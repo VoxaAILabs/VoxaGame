@@ -120,6 +120,7 @@ export interface Studio3dStageCallbacks {
   onModelSceneLoaded?(model: Studio3dActiveModel): void;
   onModelSceneError?(model: Studio3dActiveModel, error: Error): void;
   onWorkspaceGlbSelected?(file: WorkspaceFileEntry, meta: { readonly title: string; readonly userInitiated: boolean }): void;
+  onCloudPreviewSelected?(title: string, operationId: string): void;
   getLocal3dShelfEntry?(): Local3dShelfEntry | null;
   getLocal3dShelfEntries?(): Local3dShelfEntry[];
   hasUnsavedLocal3dPreview?(): boolean;
@@ -139,6 +140,7 @@ export function createStudio3dStageController(
   let loadGuardedPreview: (() => void | Promise<void>) | null = null;
   let inlineAutoSpin = false;
   let inlineWireframe = false;
+  let viewportOrigin = "";
 
   function syncInlineGlbCanvasClass(): void {
     const webglCanvas = inlineGlbViewer?.getWebGlCanvas();
@@ -220,9 +222,10 @@ export function createStudio3dStageController(
   }
 
   function setViewportOrigin(origin?: string): void {
+    viewportOrigin = origin?.trim() || "";
     const originEl = document.getElementById("studio3d-origin");
     if (!originEl) return;
-    originEl.textContent = origin?.trim() || "";
+    originEl.textContent = viewportOrigin;
   }
 
   function showLargeFileGuard(bytes: number, displayTitle: string, isRaw: boolean): void {
@@ -420,6 +423,9 @@ export function createStudio3dStageController(
     localState.studio3dSelectedKey = model.key;
     localState.studio3dActiveModel = null;
     localState.studio3dLargeGuardFile = null;
+    if (model.key === "mem:ai3d" && model.operationId) {
+      callbacks.onCloudPreviewSelected?.(model.title, model.operationId);
+    }
     if (prevModel?.glbDataUrl !== model.glbDataUrl) {
       revokeUnusedModelUrl(prevModel?.glbDataUrl, Boolean(prevModel?.isUnsavedLocalPreview));
     }
@@ -528,7 +534,6 @@ export function createStudio3dStageController(
           titleEl.textContent = displayTitle;
           titleEl.title = file.path;
         }
-        setViewportOrigin(originLabel);
         const statsParts = [
           payload.glb ? tr(`${payload.glb.triangleCount.toLocaleString("zh-CN")} 面`, `${payload.glb.triangleCount.toLocaleString(getActiveWorkbenchLocale())} tris`) : null,
           payload.glb ? tr(`${payload.glb.materialCount} 材质`, `${payload.glb.materialCount} mats`) : null,
@@ -567,7 +572,8 @@ export function createStudio3dStageController(
         ...(slotId ? { slotId } : {}),
         glbDataUrl: payload.dataUrl,
         bytes: payload.bytes,
-        originLabel,
+        // The authoritative source may have resolved before the larger GLB read.
+        originLabel: viewportOrigin,
         metaFallback: fallbackParts.join(" · "),
       }, options?.forceLargePreview);
     };
@@ -935,7 +941,16 @@ export function createStudio3dStageController(
     });
   }
 
+  function captureCleanReferenceFrame(viewedKey: string): string | null {
+    const active = localState.studio3dActiveModel;
+    if (!inlineGlbViewer || !active) return null;
+    const key = active.relPath ? `file:${active.relPath}` : `cloud:${active.operationId}`;
+    if (key !== viewedKey) return null;
+    return inlineGlbViewer.captureCleanReferenceFrame();
+  }
+
   return {
+    captureCleanReferenceFrame,
     clearInlineStudio3dViewport,
     forceLoadLargeGuardFile,
     handleEquipSelected3dModel,
@@ -945,6 +960,7 @@ export function createStudio3dStageController(
     selectWorkspaceGlbFile,
     setInlineViewerPaused,
     setInlineWireframe,
+    setViewportOrigin,
     syncStudio3dViewportControls,
     toggleInlineAutoSpin,
   };

@@ -1039,7 +1039,7 @@
   padding: 6px 2px;
 }
 
-/* Monochrome Dock Chips & Lightweight 3-Way Category Seg */
+/* Monochrome Dock Chips */
 .studio3d-dock-chip {
   display: inline-flex;
   align-items: center;
@@ -1067,59 +1067,6 @@
 }
 
 .studio3d-dock-chip:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.studio3d-category-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 28px;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--s3d-sec-bg);
-  border: 1px solid var(--s3d-hair);
-}
-
-.studio3d-category-seg.hidden {
-  display: none;
-}
-
-.studio3d-category-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 22px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--s3d-sub);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 120ms ease, color 120ms ease;
-}
-
-.studio3d-category-btn:hover:not(:disabled) {
-  color: var(--s3d-fg);
-}
-
-.studio3d-category-btn.is-active {
-  background: var(--s3d-dock);
-  color: var(--s3d-fg);
-  font-weight: 600;
-}
-
-.studio3d-category-btn:focus-visible {
-  outline: 2px solid var(--s3d-focus);
-  outline-offset: 1px;
-}
-
-.studio3d-category-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }

@@ -3,6 +3,7 @@ import {
   type ArtDirectionPresetId,
   type AudioPresetId,
   type MediaOperationKind,
+  type Model3dIntentManualOverride,
   type PixelArtCheckReport,
 } from "@pressmake/protocol";
 import type { WorkbenchAppContext } from "../app-context.js";
@@ -140,6 +141,7 @@ export interface AssetsWorkshopLocalState {
   aiAudioBusy: boolean;
   ai3dBusy: boolean;
   ai3dCategory?: "prop" | "character" | "vehicle";
+  ai3dIntentOverride?: Model3dIntentManualOverride;
   mediaNotices: Map<MediaOperationKind, WorkbenchMediaJobReadyNotice>;
   requestSeq: {
     audio: number;

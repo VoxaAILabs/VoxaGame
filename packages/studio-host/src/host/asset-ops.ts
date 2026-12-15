@@ -467,7 +467,7 @@ export async function runVerifiedAssetWriteOp<T>(
   });
 }
 
-function modelClipNames(bytes: Buffer): string[] {
+export function modelClipNames(bytes: Buffer): string[] {
   const { doc } = readGlbDocument(bytes);
   return Array.isArray(doc.animations)
     ? doc.animations.flatMap(clip => typeof clip?.name === "string" && clip.name.trim() ? [clip.name] : [])

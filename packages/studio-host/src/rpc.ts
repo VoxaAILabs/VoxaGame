@@ -1,7 +1,8 @@
 export {
   Local3dCapabilityRequestSchema, ResolveModelSourceRequestSchema, Local3dWorkerStartSchema, StartLocal3dRequestSchema,
-  ReadLocal3dRequestSchema, ReadLocal3dOriginalRequestSchema, CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema,
-  AdoptLocal3dRequestSchema,
+  ReadLocal3dRequestSchema, ReadLocal3dOriginalRequestSchema, PrepareLocal3dSlotPreviewRequestSchema,
+  CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema,
+  AdoptLocal3dRequestSchema, UndoLocal3dSlotReplaceRequestSchema,
 } from "@pressmake/protocol";
 import { z } from "zod";
 import type {

@@ -1,7 +1,8 @@
 import {
   Local3dProjectIdSchema, Local3dReferenceCheckSchema, ResolveModelSourceRequestSchema, StartLocal3dRequestSchema, Local3dWorkerStartSchema,
-  ReadLocal3dRequestSchema, ReadLocal3dOriginalRequestSchema, CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema,
-  AdoptLocal3dRequestSchema,
+  ReadLocal3dRequestSchema, ReadLocal3dOriginalRequestSchema, PrepareLocal3dSlotPreviewRequestSchema,
+  CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema,
+  AdoptLocal3dRequestSchema, UndoLocal3dSlotReplaceRequestSchema,
 } from "@pressmake/protocol";
 import { mediaBlocked, creationMediaPolicy } from "@pressmake/protocol";
 import { createHash, randomUUID } from "node:crypto";
@@ -1796,8 +1797,8 @@ export function registerDesktopIpc(params: {
     const request = parsed.data;
     return withActiveSession(localSession(request), async () => {
       const { referenceImage: ref, ...rest } = request;
-      if (ref && "sourceFilePath" in ref) {
-        if (!path.isAbsolute(ref.sourceFilePath)) throw new Error("INVALID_REFERENCE");
+      if (ref && ("sourceFilePath" in ref || "dataUrl" in ref)) {
+        if ("sourceFilePath" in ref && !path.isAbsolute(ref.sourceFilePath)) throw new Error("INVALID_REFERENCE");
         const policy = creationMediaPolicy(activeProject!.constraints?.creatorRequest ?? "", { prior: activeProject!.project.mediaPolicy });
         const scope = { slot: request.slotContext?.slotId };
         if (mediaBlocked(policy, "local", scope) || mediaBlocked(policy, "reference", scope) ||
@@ -1807,7 +1808,9 @@ export function registerDesktopIpc(params: {
         }));
         currentSessionFor(localSession(request));
         if (allowed !== true) throw new Error("POLICY_BLOCKED");
-        const image = await resolveModel3dReferenceImage(ref, activeProject!.workspaceDir);
+        const image = "dataUrl" in ref
+          ? parseValidatedRasterDataUrl(ref.dataUrl.trim())
+          : await resolveModel3dReferenceImage(ref, activeProject!.workspaceDir);
         currentSessionFor(localSession(request));
         if (!image) throw new Error("INVALID_REFERENCE");
         return params.worker.call("startLocal3d", Local3dWorkerStartSchema.parse({
@@ -1821,6 +1824,7 @@ export function registerDesktopIpc(params: {
     ["resolveModelSource", ResolveModelSourceRequestSchema],
     ["readLocal3d", ReadLocal3dRequestSchema],
     ["readLocal3dOriginal", ReadLocal3dOriginalRequestSchema],
+    ["prepareLocal3dSlotPreview", PrepareLocal3dSlotPreviewRequestSchema],
     ["cancelLocal3d", CancelLocal3dRequestSchema],
     ["discardLocal3d", DiscardLocal3dRequestSchema],
   ] as const) {
@@ -1832,6 +1836,10 @@ export function registerDesktopIpc(params: {
   handle(IPC_CHANNELS.adoptLocal3d, (_ev, raw) => {
     const req = AdoptLocal3dRequestSchema.parse(raw);
     return trackMutatingTurn(() => withActiveSession(localSession(req), () => params.worker.call("adoptLocal3d", req, Infinity)));
+  });
+  handle(IPC_CHANNELS.undoLocal3dSlotReplace, (_ev, raw) => {
+    const req = UndoLocal3dSlotReplaceRequestSchema.parse(raw);
+    return trackMutatingTurn(() => withActiveSession(localSession(req), () => params.worker.call("undoLocal3dSlotReplace", req, Infinity)));
   });
 
   // Warm up Draco WASM decoder asynchronously so GLB inspection & intake verify Draco meshes immediately.

@@ -1,32 +1,37 @@
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { z } from "zod";
 import {
   AssetsManifestSchema,
   BlenderAssetJobOrderSchema, BlenderAssetJobReceiptSchema, BlenderLibraryRecipeIdSchema,
   BlenderSourceProvenanceSchema,
   DEFAULT_BLENDER_MAX_OUTPUT_BYTES, DEFAULT_BLENDER_WALL_CLOCK_SEC,
-  Local3dPreserveNodesSchema, Local3dFailureDetailSchema, Local3dFailureReasonCodeSchema, Local3dStrictVersionSchema,
+  Local3dPreserveNodesSchema, Local3dFailureDetailSchema, Local3dFailureReasonCodeSchema, Local3dSlotIdSchema, Local3dStrictVersionSchema,
   canRunBlenderJobMode, canonicalJson, isOfflineArtSourcePath, mediaBlocked,
   type AdoptLocal3dRequest, type AdoptLocal3dResult, type BlenderAssetJobReceipt,
   type BlenderCapabilityReport, type BlenderLibraryRecipeId,
   type CancelLocal3dRequest, type DiscardLocal3dRequest, type Local3dCapabilities, type Local3dCandidate,
   type Local3dFailureDetail, type Local3dFailureStage,
   type Local3dModel, type Local3dOriginalResult, type Local3dProgress, type Local3dRootTarget,
+  type Local3dSlotPreviewIssue, type Local3dSlotPreviewResult,
   type Local3dStageDurations, type Local3dWorkerStart, type ModelSourceOrigin, type ModelSourceReasonCode,
-  type ReadLocal3dOriginalRequest, type ReadLocal3dRequest,
+  type PrepareLocal3dSlotPreviewRequest, type ReadLocal3dOriginalRequest, type ReadLocal3dRequest,
   type ResolveModelSourceRequest, type ResolveModelSourceResult,
-  type StartLocal3dResult, type UserPromptImageAttachment,
+  type StartLocal3dResult, type UndoLocal3dSlotReplaceRequest, type UndoLocal3dSlotReplaceResult,
+  type UserPromptImageAttachment,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
-  assertNoSymlinkPath,
-  createRestrictedWorkspaceOps, createTempWorkspace, local3dPermissionDigest, openSourceSnapshotForCommit,
+  assertNoSymlinkPath, buildActorContractFromInspection, buildWheelFitFromDetectedNodes,
+  createRestrictedWorkspaceOps, createTempWorkspace, inspectGlbBufferAsync, inspectGlbRigMetadata,
+  local3dPermissionDigest, openSourceSnapshotForCommit,
   prepareLocal3dReference, readRegularFileBounded, resolveHealthyTempDir,
-  validateActorContractFile, type ActorContractFile,
+  validateActorContractFile, type ActorContractFile, type GlbInspectionReport,
 } from "@pressmake/core";
+import { evaluateModelSlotFit } from "../model-slot-fit.js";
 import type { OpenProjectSession, StudioHostOpsContext, StudioHostOptions } from "./types.js";
-import { runVerifiedAssetWriteOp } from "./asset-ops.js";
+import { modelClipNames, runVerifiedAssetWriteOp } from "./asset-ops.js";
 import {
   applyParamOverridesToLibraryParams, buildEditableParamsFromLibrary,
   checkReceipt, GLB_LIMIT, inferLocal3dCategory, inspectCandidate, isWorkshopScriptCompatible,
@@ -45,6 +50,62 @@ const MANIFEST_REL_PATH = "src/assets.manifest.json";
 const LOCAL_WORKSHOP_MODEL_RE = /^assets\/models\/(local-[a-f0-9]{32})-v1\.glb$/;
 const MAX_SOURCE_REFS = 128;
 const SOURCE_REF_TTL_MS = 30 * 60_000;
+const MAX_SLOT_PREVIEW_TOKENS = 64;
+const SLOT_PREVIEW_TOKEN_TTL_MS = 15 * 60_000;
+const MAX_SLOT_UNDO_RECORDS = 32;
+const SLOT_UNDO_TTL_MS = 30 * 60_000;
+
+const WorkshopSlotReplaceRecordSchema = z.object({
+  schemaVersion: z.literal(1),
+  slotId: Local3dSlotIdSchema,
+  targetRelPath: z.string().min(1).max(400),
+  assetId: z.string().regex(/^local-[a-f0-9]{32}$/),
+  glbHash: z.string().regex(/^[a-f0-9]{64}$/),
+  commandBase: z.string().regex(/^studio-local3d-local-[a-f0-9]{32}$/),
+}).strict();
+
+const workshopSlotReplaceRelPath = (slotId: string) => `art-source/workshop-slots/${slotId}.json`;
+
+type IssuedSlotPreviewToken = {
+  readonly token: string;
+  readonly projectId: string;
+  readonly sessionId: string;
+  readonly ctx: OpenProjectSession;
+  readonly epoch: number;
+  readonly candidateId: string;
+  readonly slotId: string;
+  readonly targetRelPath: string;
+  readonly candidateGlbSha256: string;
+  readonly rootGlbSha256: string;
+  readonly sourceRev: string;
+  readonly policyDigest: string;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+};
+
+type IssuedSlotUndoRecord = {
+  readonly token: string;
+  readonly projectId: string;
+  readonly sessionId: string;
+  readonly ctx: OpenProjectSession;
+  readonly epoch: number;
+  readonly candidateId: string;
+  readonly slotId: string;
+  readonly targetRelPath: string;
+  readonly previousSourceRev: string;
+  readonly replacedSourceRev: string;
+  readonly previousGlbSha256: string;
+  readonly replacedGlbSha256: string;
+  readonly replacedFiles: ReadonlyArray<{
+    readonly relPath: string;
+    readonly expectedCurrentSha256: string;
+    readonly restoreFromPrevious: boolean;
+  }>;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+  consumed: boolean;
+  undoing: boolean;
+};
 
 interface SlotAdoptionRecordView {
   readonly slotId: string;
@@ -201,6 +262,40 @@ const paths = (asset: string) => ({
   glb: "assets/models/" + asset + "-v1.glb",
 });
 const commandId = (asset: string) => "studio-local3d-" + asset;
+
+function retainsSlotAnimations(before: Buffer, after: Buffer, required: readonly string[] = []): boolean {
+  const names = new Set(modelClipNames(after));
+  return [...modelClipNames(before), ...required].every(name => names.has(name));
+}
+
+function rebuildSlotActor(
+  previous: ActorContractFile, bytes: Buffer, hash: string, inspection: GlbInspectionReport,
+): ActorContractFile {
+  const rig = inspectGlbRigMetadata(bytes, previous.role, inspection);
+  const bounds = inspection.bounds;
+  const wheelFit = previous.role === "vehicle_prop" && rig.wheelBounds && bounds
+    ? buildWheelFitFromDetectedNodes({
+        glbSha256: hash, source: "glb-wheel-nodes", wheels: rig.wheelBounds,
+        vehicleCenter: [
+          (bounds.min[0] + bounds.max[0]) / 2,
+          (bounds.min[1] + bounds.max[1]) / 2,
+          (bounds.min[2] + bounds.max[2]) / 2,
+        ],
+      })
+    : undefined;
+  const next = buildActorContractFromInspection({
+    actorId: previous.actorId, role: previous.role, stylePreset: previous.stylePreset,
+    sourceGlbPath: previous.sourceGlbPath, sourceGlbSha256: hash, targetHeightMeters: previous.heightMeters,
+    inspection, ...rig,
+    ...(wheelFit ? { wheelFit } : {}),
+    ...(previous.styleMode ? { styleMode: previous.styleMode } : {}),
+    ...(previous.facingYawDeg !== undefined ? { facingYawDeg: previous.facingYawDeg } : {}),
+    ...(previous.clipMap ? { clipMap: previous.clipMap } : {}),
+    ...(previous.socketMap ? { socketMap: previous.socketMap } : {}),
+  });
+  if (previous.readyForAnimation && !next.readyForAnimation) throw new Error("PREVIEW_NOT_ADOPTABLE");
+  return next;
+}
 
 export function local3dCapabilities(report: BlenderCapabilityReport | undefined, model: Local3dModel,
   blocked: boolean): Local3dCapabilities {
@@ -383,6 +478,8 @@ export class Local3dOps {
   private readonly jobs = new Map<string, Job>();
   private readonly seen = new Map<string, string>();
   private readonly sourceRefs = new Map<string, IssuedSourceRef>();
+  private readonly slotPreviewTokens = new Map<string, IssuedSlotPreviewToken>();
+  private readonly slotUndoRecords = new Map<string, IssuedSlotUndoRecord>();
   private timer?: NodeJS.Timeout;
   private readonly cleanup = new Set<Promise<void>>();
   constructor(private readonly host: StudioHostOpsContext,
@@ -467,6 +564,70 @@ export class Local3dOps {
         this.sourceRefs.delete(entry.token);
       }
     }
+  }
+
+  private sweepSlotPreviewTokens() {
+    const now = Date.now();
+    for (const [token, entry] of this.slotPreviewTokens) {
+      if (entry.expiresAt <= now) this.slotPreviewTokens.delete(token);
+    }
+    if (this.slotPreviewTokens.size > MAX_SLOT_PREVIEW_TOKENS) {
+      const oldest = [...this.slotPreviewTokens.values()].sort((a, b) => a.issuedAt - b.issuedAt);
+      for (const entry of oldest.slice(0, this.slotPreviewTokens.size - MAX_SLOT_PREVIEW_TOKENS)) {
+        this.slotPreviewTokens.delete(entry.token);
+      }
+    }
+  }
+
+  private issueSlotPreviewToken(
+    input: Omit<IssuedSlotPreviewToken, "token" | "issuedAt" | "expiresAt">,
+  ): IssuedSlotPreviewToken {
+    this.sweepSlotPreviewTokens();
+    const now = Date.now();
+    const token = "sp_" + randomBytes(24).toString("base64url");
+    const entry: IssuedSlotPreviewToken = {
+      ...input,
+      token,
+      issuedAt: now,
+      expiresAt: now + SLOT_PREVIEW_TOKEN_TTL_MS,
+    };
+    this.slotPreviewTokens.set(token, entry);
+    return entry;
+  }
+
+  private sweepSlotUndoRecords() {
+    const now = Date.now();
+    for (const [token, entry] of this.slotUndoRecords) {
+      if (!entry.undoing && (entry.consumed || entry.expiresAt <= now)) {
+        this.slotUndoRecords.delete(token);
+      }
+    }
+    if (this.slotUndoRecords.size > MAX_SLOT_UNDO_RECORDS) {
+      const oldest = [...this.slotUndoRecords.values()]
+        .filter(e => !e.undoing)
+        .sort((a, b) => a.issuedAt - b.issuedAt);
+      for (const entry of oldest.slice(0, Math.max(0, this.slotUndoRecords.size - MAX_SLOT_UNDO_RECORDS))) {
+        this.slotUndoRecords.delete(entry.token);
+      }
+    }
+  }
+
+  private issueSlotUndoRecord(
+    input: Omit<IssuedSlotUndoRecord, "token" | "issuedAt" | "expiresAt" | "consumed" | "undoing">,
+  ): IssuedSlotUndoRecord {
+    this.sweepSlotUndoRecords();
+    const now = Date.now();
+    const token = "su_" + randomBytes(24).toString("base64url");
+    const entry: IssuedSlotUndoRecord = {
+      ...input,
+      token,
+      issuedAt: now,
+      expiresAt: now + SLOT_UNDO_TTL_MS,
+      consumed: false,
+      undoing: false,
+    };
+    this.slotUndoRecords.set(token, entry);
+    return entry;
   }
 
   private issueSourceRef(input: Omit<IssuedSourceRef, "token" | "recipeDigest" | "issuedAt" | "expiresAt">): IssuedSourceRef {
@@ -690,6 +851,147 @@ export class Local3dOps {
       canReplaceSlot,
       ...extra,
     });
+
+    // 0. Verified workshop single-slot replacement provenance: art-source/workshop-slots/<slotId>.json
+    if (manifestMatchingSlots.length === 1) {
+      const matchedSlot = manifestMatchingSlots[0]!;
+      const slotRecordRel = workshopSlotReplaceRelPath(matchedSlot.slotId);
+      const slotRecordFile = await readVerifiedSnapFile(slotRecordRel, 64 * 1024);
+      if (slotRecordFile) {
+        if (slotRecordFile.tamperedOnDisk) {
+          return makeResult({ origin: "blender", editKind: "visual_remake_only", reasonCode: "script_tampered" });
+        }
+        let parsedSlotRecordRaw: unknown = null;
+        try { parsedSlotRecordRaw = JSON.parse(slotRecordFile.bytes.toString("utf8")); } catch { parsedSlotRecordRaw = null; }
+        const slotRecordParsed = WorkshopSlotReplaceRecordSchema.safeParse(parsedSlotRecordRaw);
+        if (slotRecordParsed.success &&
+            slotRecordParsed.data.slotId === matchedSlot.slotId &&
+            slotRecordParsed.data.targetRelPath === relPath &&
+            slotRecordParsed.data.glbHash === targetGlbSha256) {
+          const rec = slotRecordParsed.data;
+          const suite = paths(rec.assetId);
+          const revision = ctx.ledger.getCommittedAttemptByCommandBase(ctx.project.projectId, rec.commandBase)?.committedRevision;
+          const originalSourceRev = revision ? ctx.ledger.getRevision(ctx.project.projectId, revision)?.sourceRev : null;
+          if (!originalSourceRev) {
+            return makeResult({ origin: "unknown", editKind: "visual_remake_only", reasonCode: "unverified_duplicate_or_copy" });
+          }
+          const committed = await ctx.store.openSourceSnapshot(originalSourceRev);
+          const committedGlbHash = committed.files.find(f => f.path === relPath)?.sha256Hex;
+          const committedSlotRecHash = committed.files.find(f => f.path === slotRecordRel)?.sha256Hex;
+          const committedJsonHash = committed.files.find(f => f.path === suite.json)?.sha256Hex;
+          const jsonFile = await readVerifiedSnapFile(suite.json, VERIFIED_SCRIPT_LIMIT);
+          if (!committedGlbHash || committedGlbHash !== targetGlbSha256 ||
+              !committedSlotRecHash || committedSlotRecHash !== slotRecordFile.sha256Hex ||
+              !jsonFile || jsonFile.tamperedOnDisk ||
+              !committedJsonHash || committedJsonHash !== jsonFile.sha256Hex) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", reasonCode: "script_tampered" });
+          }
+          let rawJson: unknown = null;
+          try { rawJson = JSON.parse(jsonFile.bytes.toString("utf8")); } catch { rawJson = null; }
+          const libParsed = savedLibraryRecipe.safeParse(rawJson);
+          if (libParsed.success) {
+            const meta = libParsed.data;
+            if (meta.glbHash !== targetGlbSha256) {
+              return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category, reasonCode: "script_tampered" });
+            }
+            const editableParams = buildEditableParamsFromLibrary(meta.recipeId, meta.rawRecipeParams);
+            if (!editableParams) {
+              return makeResult({
+                origin: "blender", editKind: "visual_remake_only", category: meta.category,
+                recipeId: meta.recipeId, reasonCode: "script_incompatible",
+              });
+            }
+            if (localPolicyBlocked || (meta.referenceHash && referenceBlocked)) {
+              return makeResult({
+                origin: "blender", editKind: "none", category: meta.category,
+                recipeId: meta.recipeId, reasonCode: "policy_blocked",
+              });
+            }
+            const issued = this.issueSourceRef({
+              projectId: req.projectId,
+              sessionId: req.sessionId,
+              ctx,
+              epoch: sync.workerEpoch,
+              sourceRev: currentSourceRev,
+              targetRelPath: relPath,
+              targetGlbSha256,
+              policyDigest: sourcePolicy(Boolean(meta.referenceHash)),
+              editKind: "params_only",
+              category: meta.category,
+              slotIds,
+              canReplaceSlot,
+              recipe: { kind: "library", ...meta, params: editableParams },
+              sourceFiles: [
+                { relPath, sha256Hex: targetGlbSha256 },
+                { relPath: slotRecordRel, sha256Hex: slotRecordFile.sha256Hex },
+                { relPath: suite.json, sha256Hex: jsonFile.sha256Hex },
+              ],
+            });
+            return makeResult({
+              origin: "blender",
+              editKind: "params_only",
+              sourceRef: issued.token,
+              params: editableParams,
+              category: meta.category,
+              recipeId: meta.recipeId,
+              reasonCode: "verified_workshop_recipe",
+            });
+          }
+          const scriptMetaParsed = savedRecipe.safeParse(rawJson);
+          if (!scriptMetaParsed.success) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", reasonCode: "script_tampered" });
+          }
+          const meta = scriptMetaParsed.data;
+          const committedPyHash = committed.files.find(f => f.path === suite.py)?.sha256Hex;
+          const pyFile = await readVerifiedSnapFile(suite.py, VERIFIED_SCRIPT_LIMIT);
+          if (!pyFile) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category, reasonCode: "inline_script_missing" });
+          }
+          if (pyFile.tamperedOnDisk || !committedPyHash || committedPyHash !== pyFile.sha256Hex ||
+              pyFile.sha256Hex !== meta.scriptHash || meta.glbHash !== targetGlbSha256) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category, reasonCode: "script_tampered" });
+          }
+          const scriptText = pyFile.bytes.toString("utf8");
+          const compat = isWorkshopScriptCompatible(scriptText, meta.preserveNodes, meta.params);
+          if (!compat.ok) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category,
+              ...(compat.reason === "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" ? scriptLimit : { reasonCode: "script_incompatible" }) });
+          }
+          if (localPolicyBlocked || (meta.referenceHash && referenceBlocked)) {
+            return makeResult({ origin: "blender", editKind: "none", category: meta.category, reasonCode: "policy_blocked" });
+          }
+          const issued = this.issueSourceRef({
+            projectId: req.projectId,
+            sessionId: req.sessionId,
+            ctx,
+            epoch: sync.workerEpoch,
+            sourceRev: currentSourceRev,
+            targetRelPath: relPath,
+            targetGlbSha256,
+            policyDigest: sourcePolicy(Boolean(meta.referenceHash)),
+            editKind: compat.paramsOnly ? "params_only" : "script_refine",
+            category: meta.category,
+            slotIds,
+            canReplaceSlot,
+            recipe: { kind: "script", ...meta, preserveNodes: compat.preserveNodes, script: scriptText },
+            sourceFiles: [
+              { relPath, sha256Hex: targetGlbSha256 },
+              { relPath: slotRecordRel, sha256Hex: slotRecordFile.sha256Hex },
+              { relPath: suite.json, sha256Hex: jsonFile.sha256Hex },
+              { relPath: suite.py, sha256Hex: pyFile.sha256Hex },
+            ],
+          });
+          return makeResult({
+            origin: "blender",
+            editKind: compat.paramsOnly ? "params_only" : "script_refine",
+            sourceRef: issued.token,
+            ...(meta.params ? { params: meta.params } : {}),
+            category: meta.category,
+            ...(compat.paramsOnly ? scriptLimit : { reasonCode: "verified_workshop_recipe" }),
+          });
+        }
+      }
+    }
 
     // 1. Workshop saved model suite: assets/models/local-<32hex>-v1.glb + art-source/local-<32hex>/v1.{json,py?}
     const workshopMatch = LOCAL_WORKSHOP_MODEL_RE.exec(relPath);
@@ -2082,6 +2384,240 @@ export class Local3dOps {
     } finally { j.refs--; }
   }
 
+  async prepareSlotPreview(req: PrepareLocal3dSlotPreviewRequest): Promise<Local3dSlotPreviewResult> {
+    const j = this.get(req);
+    const { ctx, state, recipe } = j;
+    const { sync, sourceRev } = this.check(j);
+    if (state.stage !== "preview_ready" || !recipe || !state.stats) {
+      throw new Error("NOT_READY");
+    }
+    const rootTarget = j.rootTarget;
+    if (!rootTarget) throw new Error("NO_ORIGINAL_TARGET");
+    if (!sourceRev) throw new Error("MISSING_PROJECT");
+
+    j.refs++;
+    try {
+      return await this.host.trackMaintenanceOp(ctx, async ac => {
+        this.check(j, ac.signal);
+        const candidateBytes = await this.bytes(j);
+        ac.signal.throwIfAborted();
+        const stats = state.stats!;
+        const issues: Local3dSlotPreviewIssue[] = [];
+        const addIssue = (issue: Local3dSlotPreviewIssue) => {
+          if (!issues.includes(issue)) issues.push(issue);
+        };
+
+        if (!rootTarget.canReplaceSlot || !rootTarget.slotIds.includes(req.slotId)) {
+          addIssue("root_target_mismatch");
+        }
+        if (rootTarget.glbSha256 !== req.expectedRootGlbSha256) {
+          addIssue("root_hash_mismatch");
+        }
+        if ((req.sourceRev && req.sourceRev !== rootTarget.sourceRev) || sourceRev !== rootTarget.sourceRev) {
+          addIssue("source_rev_mismatch");
+        }
+
+        let slotPolicyDigest = "";
+        try {
+          slotPolicyDigest = baseline(ctx, { slotContext: { slotId: req.slotId } }, j.inheritedReference, [req.slotId]).policy;
+        } catch (err) {
+          if (err instanceof Error && err.message === "POLICY_BLOCKED") {
+            addIssue("policy_blocked");
+          } else {
+            throw err;
+          }
+        }
+
+        const snap = await ctx.store.openSourceSnapshot(sourceRev);
+        const diskOps = createRestrictedWorkspaceOps(ctx.canonicalWorkspaceDir, { maxFileBytes: GLB_LIMIT });
+        const manifestSnapEntry = snap.files.find(f => f.path === MANIFEST_REL_PATH);
+        const manifestSnapBytes = manifestSnapEntry ? await snap.readFile(MANIFEST_REL_PATH, 4 * 1024 * 1024) : null;
+        let manifestDiskOk = false;
+        if (manifestSnapEntry && manifestSnapBytes && sha256Hex(manifestSnapBytes) === manifestSnapEntry.sha256Hex) {
+          try {
+            const diskManifest = await diskOps.readBytes(MANIFEST_REL_PATH, { maxFileBytes: 4 * 1024 * 1024, signal: ac.signal });
+            manifestDiskOk = sha256Hex(diskManifest) === manifestSnapEntry.sha256Hex;
+          } catch {
+            manifestDiskOk = false;
+          }
+        }
+        const manifestParsed = manifestSnapBytes && manifestDiskOk
+          ? (() => {
+              try { return AssetsManifestSchema.safeParse(JSON.parse(manifestSnapBytes.toString("utf8"))); }
+              catch { return null; }
+            })()
+          : null;
+        const manifest = manifestParsed?.success ? manifestParsed.data : null;
+        const slot = manifest?.slots.find(s => s.slotId === req.slotId && s.kind === "model3d");
+        let targetRelPath = rootTarget.assetRelPath;
+        let beforeBytes: Buffer | null = null;
+        if (!slot) {
+          addIssue(manifestDiskOk ? "slot_not_found" : "source_rev_mismatch");
+        } else {
+          targetRelPath = slot.adoptedPath;
+          const sharedCount = manifest!.slots.filter(
+            s => s.adoptedPath.toLowerCase() === slot.adoptedPath.toLowerCase(),
+          ).length;
+          if (sharedCount !== 1 || isOfflineArtSourcePath(slot.adoptedPath)) {
+            addIssue("slot_path_shared");
+          }
+          if (slot.adoptedPath !== rootTarget.assetRelPath) {
+            addIssue("root_target_mismatch");
+          }
+          const targetSnapEntry = snap.files.find(f => f.path === slot.adoptedPath);
+          const snapBytes = targetSnapEntry ? await snap.readFile(slot.adoptedPath, GLB_LIMIT) : null;
+          let diskSha: string | null = null;
+          try {
+            const diskTarget = await diskOps.readBytes(slot.adoptedPath, { maxFileBytes: GLB_LIMIT, signal: ac.signal });
+            diskSha = sha256Hex(diskTarget);
+          } catch {
+            diskSha = null;
+          }
+          if (!targetSnapEntry || !snapBytes ||
+              slot.adoptedHash.toLowerCase() !== req.expectedRootGlbSha256 ||
+              targetSnapEntry.sha256Hex !== req.expectedRootGlbSha256 ||
+              sha256Hex(snapBytes) !== req.expectedRootGlbSha256 ||
+              diskSha !== req.expectedRootGlbSha256) {
+            addIssue("root_hash_mismatch");
+          }
+          if (snapBytes) beforeBytes = snapBytes;
+        }
+
+        const afterInspection = await inspectGlbBufferAsync(candidateBytes, { signal: ac.signal, maxFileBytes: GLB_LIMIT });
+        const beforeInspection = beforeBytes
+          ? await inspectGlbBufferAsync(beforeBytes, { signal: ac.signal, maxFileBytes: GLB_LIMIT }).catch(() => null)
+          : null;
+
+        if (beforeBytes && !beforeInspection) addIssue("intake_not_eligible");
+        const beforeWheels = beforeBytes && beforeInspection
+          ? inspectGlbRigMetadata(beforeBytes, "vehicle_prop", beforeInspection).wheelNodes.length
+          : undefined;
+        const afterWheels = stats.intake.actual.wheelNodes;
+
+        // Strictly enforce M1: movable/articulated slots NEVER accept non-articulated/static replacements.
+        if (stats.intake.issues.includes("missing-independent-wheels") ||
+            ((state.category === "vehicle" || (beforeWheels !== undefined && beforeWheels >= 2)) &&
+              afterWheels < Math.max(2, beforeWheels ?? 2))) {
+          addIssue("missing_independent_wheels");
+        }
+        if (stats.intake.issues.includes("missing-humanoid-rig") ||
+            (beforeInspection?.hasSkinningAttributes && !afterInspection.hasSkinningAttributes)) {
+          addIssue("missing_humanoid_rig");
+        }
+        if (state.category === "character" && stats.pose !== "t-pose") {
+          addIssue("pose_not_t_pose");
+        }
+        const beforeAnimCount = beforeInspection
+          ? (beforeInspection.playableAnimationCount ?? beforeInspection.animationCount)
+          : 0;
+        const afterAnimCount = afterInspection.playableAnimationCount ?? afterInspection.animationCount;
+        if (afterAnimCount < beforeAnimCount ||
+            (beforeBytes && beforeInspection?.animationCount && !retainsSlotAnimations(beforeBytes, candidateBytes))) {
+          addIssue("missing_required_animations");
+        }
+        if (stats.intake.issues.includes("triangle-budget")) addIssue("triangle_budget");
+        if (stats.intake.issues.includes("byte-budget")) addIssue("byte_budget");
+        if (!state.adoptable && issues.length === 0) {
+          addIssue("intake_not_eligible");
+        }
+
+        if (beforeInspection && slot) {
+          const fit = evaluateModelSlotFit(beforeInspection, afterInspection, {
+            slotId: slot.slotId,
+            slotLabel: slot.label,
+            adoptedPath: slot.adoptedPath,
+          });
+          // The committed GLB must be byte-identical to the preview. No normalization runs later.
+          if (fit.status === "rejected" || fit.needsNormalization) {
+            addIssue(fit.reasons.includes("triangle_budget") ? "triangle_budget" : "bounds_aspect_mismatch");
+          }
+          if (beforeInspection.pivotGrounded && !stats.grounded) {
+            addIssue("grounding_mismatch");
+          }
+        }
+
+        const beforeSize = beforeInspection?.bounds?.size;
+        const afterSize = stats.size;
+        const scaleRatio: readonly [number, number, number] | undefined = beforeSize
+          ? [
+              beforeSize[0] > 1e-5 ? Number((afterSize[0] / beforeSize[0]).toFixed(3)) : 1,
+              beforeSize[1] > 1e-5 ? Number((afterSize[1] / beforeSize[1]).toFixed(3)) : 1,
+              beforeSize[2] > 1e-5 ? Number((afterSize[2] / beforeSize[2]).toFixed(3)) : 1,
+            ]
+          : undefined;
+        const beforeTriangles = beforeInspection?.triangleCount;
+        const afterTriangles = stats.intake.actual.triangles;
+        const metrics: Local3dSlotPreviewResult["metrics"] = {
+          ...(beforeSize ? { beforeSize: [beforeSize[0], beforeSize[1], beforeSize[2]] as const } : {}),
+          afterSize: [afterSize[0], afterSize[1], afterSize[2]] as const,
+          ...(scaleRatio ? { scaleRatio } : {}),
+          ...(beforeTriangles !== undefined ? { beforeTriangles, triangleDelta: afterTriangles - beforeTriangles } : {}),
+          afterTriangles,
+          ...(beforeInspection ? { beforeGrounded: beforeInspection.pivotGrounded } : {}),
+          afterGrounded: stats.grounded,
+          orientationChecked: true,
+          ...(beforeWheels !== undefined ? { wheelNodesBefore: beforeWheels } : {}),
+          ...(state.category === "vehicle" || (beforeWheels !== undefined && beforeWheels > 0)
+            ? { wheelNodesAfter: afterWheels }
+            : {}),
+          ...(stats.pose ? { pose: stats.pose } : {}),
+        };
+
+        if (this.check(j, ac.signal).sourceRev !== sourceRev) addIssue("source_rev_mismatch");
+        if (issues.length === 0 && slot) {
+          const issued = this.issueSlotPreviewToken({
+            projectId: req.projectId,
+            sessionId: req.sessionId,
+            ctx,
+            epoch: sync.workerEpoch,
+            candidateId: req.candidateId,
+            slotId: req.slotId,
+            targetRelPath: slot.adoptedPath,
+            candidateGlbSha256: recipe.glbHash,
+            rootGlbSha256: req.expectedRootGlbSha256,
+            sourceRev,
+            policyDigest: slotPolicyDigest,
+          });
+          return {
+            projectId: req.projectId,
+            sessionId: req.sessionId,
+            candidateId: req.candidateId,
+            slotId: req.slotId,
+            slotLabel: slot.label,
+            targetRelPath: slot.adoptedPath,
+            compatible: true,
+            status: "compatible",
+            previewToken: issued.token,
+            issues: [],
+            metrics,
+            rootGlbSha256: req.expectedRootGlbSha256,
+            candidateGlbSha256: recipe.glbHash,
+            sourceRev,
+            expiresAtIso: new Date(issued.expiresAt).toISOString(),
+          };
+        }
+
+        return {
+          projectId: req.projectId,
+          sessionId: req.sessionId,
+          candidateId: req.candidateId,
+          slotId: req.slotId,
+          ...(slot?.label ? { slotLabel: slot.label } : {}),
+          targetRelPath,
+          compatible: false,
+          status: "incompatible",
+          issues,
+          metrics,
+          rootGlbSha256: req.expectedRootGlbSha256,
+          candidateGlbSha256: recipe.glbHash,
+          sourceRev,
+        };
+      });
+    } finally {
+      j.refs--;
+    }
+  }
+
   async cancel(req: CancelLocal3dRequest) {
     const ctx = this.project(req);
     const job = [...this.jobs.values()].find(j => j.state.jobId === req.jobId && j.ctx === ctx);
@@ -2100,10 +2636,335 @@ export class Local3dOps {
     const j = this.get(req);
     const { ctx, state, recipe } = j;
     const { sync, sourceRev } = this.check(j);
+    const disposition = req.disposition ?? "save_new";
+
+    if (disposition === "replace_slot") {
+      if (!j.previewed || !recipe || state.category !== req.category || !state.adoptable || req.saveAsStatic) {
+        throw new Error("PREVIEW_NOT_ADOPTABLE");
+      }
+      if (j.adopting || ctx.activeCreationJob || ctx.backgroundReview || sync.activeAttemptId || sync.pendingSyncSourceRev ||
+          sync.syncedCasVersion !== sync.casVersion) throw new Error("PROJECT_BUSY");
+      this.sweepSlotPreviewTokens();
+      const previewEntry = req.previewToken ? this.slotPreviewTokens.get(req.previewToken) : undefined;
+      if (!previewEntry || previewEntry.expiresAt <= Date.now()) {
+        throw new Error("SLOT_PREVIEW_EXPIRED");
+      }
+      if (previewEntry.ctx !== ctx ||
+          previewEntry.projectId !== req.projectId ||
+          previewEntry.sessionId !== req.sessionId ||
+          previewEntry.epoch !== sync.workerEpoch ||
+          previewEntry.candidateId !== req.candidateId ||
+          previewEntry.slotId !== req.slotId ||
+          previewEntry.candidateGlbSha256 !== recipe.glbHash ||
+          !j.rootTarget ||
+          previewEntry.rootGlbSha256 !== j.rootTarget.glbSha256) {
+        throw new Error("INVALID_SLOT_PREVIEW_TOKEN");
+      }
+      if (j.adopted) throw new Error("PREVIEW_NOT_ADOPTABLE");
+      const slotPolicy = baseline(ctx, { slotContext: { slotId: previewEntry.slotId } }, j.inheritedReference, [previewEntry.slotId]);
+      if (slotPolicy.policy !== previewEntry.policyDigest) {
+        throw new Error("POLICY_CHANGED");
+      }
+      if (!sourceRev || sourceRev !== previewEntry.sourceRev) {
+        throw new Error("SLOT_TARGET_CONFLICT");
+      }
+      if ((sync.previewRev ?? 0) !== req.expectedRevision || sync.casVersion !== req.expectedCasVersion) {
+        j.conflicted = true;
+        throw new Error("LOCAL_3D_CAS_CONFLICT");
+      }
+      const replaceAssetId = "local-" + state.candidateId.replaceAll("-", "");
+      const suite = paths(replaceAssetId);
+      const slotRecordRel = workshopSlotReplaceRelPath(previewEntry.slotId);
+      const targetRelPath = previewEntry.targetRelPath;
+      const actorRelPath = targetRelPath.replace(/\.glb$/i, ".actor.json");
+      const isScriptRecipe = recipe.kind === "script";
+      const scriptText = isScriptRecipe ? recipe.script : undefined;
+      const recipeJson = isScriptRecipe
+        ? (() => { const { kind: _k, script: _s, ...metadata } = recipe; return JSON.stringify(metadata); })()
+        : (() => { const { kind: _k, ...metadata } = recipe; return JSON.stringify(metadata); })();
+      const slotRecordJson = JSON.stringify({
+        schemaVersion: 1,
+        slotId: previewEntry.slotId,
+        targetRelPath,
+        assetId: replaceAssetId,
+        glbHash: recipe.glbHash,
+        commandBase: commandId(replaceAssetId),
+      }, null, 2) + "\n";
+
+      type StagedSlotReplaceEvidence = {
+        readonly manifestHash: string;
+        readonly updatedActorJson?: string;
+        readonly updatedActorHash?: string;
+        readonly replacedFiles: ReadonlyArray<{
+          readonly relPath: string;
+          readonly expectedCurrentSha256: string;
+          readonly restoreFromPrevious: boolean;
+        }>;
+      };
+
+      j.adopting = true;
+      let replaceStageError: Error | null = null;
+      try {
+        // Reserve the candidate before the first await, including the disk preflight.
+        const disk = createRestrictedWorkspaceOps(ctx.canonicalWorkspaceDir, { maxFileBytes: GLB_LIMIT });
+        const liveTarget = await disk.readBytes(targetRelPath, { maxFileBytes: GLB_LIMIT }).catch(() => null);
+        if (!liveTarget || sha256Hex(liveTarget) !== previewEntry.rootGlbSha256) throw new Error("SLOT_TARGET_CONFLICT");
+        if (previewEntry.expiresAt <= Date.now() || !this.slotPreviewTokens.has(previewEntry.token)) {
+          throw new Error("SLOT_PREVIEW_EXPIRED");
+        }
+        const result = await runVerifiedAssetWriteOp<StagedSlotReplaceEvidence>(this.host, {
+          projectId: req.projectId, projectSessionId: req.sessionId, expectedRevision: req.expectedRevision,
+          expectedCasVersion: req.expectedCasVersion, turnToken: "local-3d-write-" + req.writeToken,
+        }, `Replace 3D model slot ${previewEntry.slotId} (${targetRelPath})`, async (workspace, signal) => {
+          try {
+          this.check(j, signal);
+          const currentSlotPolicy = baseline(ctx, { slotContext: { slotId: previewEntry.slotId } }, j.inheritedReference, [previewEntry.slotId]);
+          if (currentSlotPolicy.policy !== previewEntry.policyDigest) throw new Error("POLICY_CHANGED");
+          if (currentSlotPolicy.sourceRev !== previewEntry.sourceRev) throw new Error("SLOT_TARGET_CONFLICT");
+
+          const candidateBytes = await this.bytes(j);
+          if (sha256Hex(candidateBytes) !== previewEntry.candidateGlbSha256) {
+            throw new Error("CANDIDATE_HASH_MISMATCH");
+          }
+
+          const prevSnap = await ctx.store.openSourceSnapshot(previewEntry.sourceRev);
+          const diskOps = createRestrictedWorkspaceOps(ctx.canonicalWorkspaceDir, { maxFileBytes: GLB_LIMIT });
+          const wsOps = createRestrictedWorkspaceOps(workspace, { maxFileBytes: GLB_LIMIT });
+
+          // Verify target GLB matches expected root hash across snapshot, live disk, and staged workspace.
+          const snapTargetEntry = prevSnap.files.find(f => f.path === targetRelPath);
+          let diskTargetBytes: Buffer;
+          let wsTargetBytes: Buffer;
+          try {
+            [diskTargetBytes, wsTargetBytes] = await Promise.all([
+              diskOps.readBytes(targetRelPath, { maxFileBytes: GLB_LIMIT, signal }),
+              wsOps.readBytes(targetRelPath, { maxFileBytes: GLB_LIMIT, signal }),
+            ]);
+          } catch {
+            throw new Error("SLOT_TARGET_CONFLICT");
+          }
+          if (!snapTargetEntry ||
+              snapTargetEntry.sha256Hex !== previewEntry.rootGlbSha256 ||
+              sha256Hex(diskTargetBytes) !== previewEntry.rootGlbSha256 ||
+              sha256Hex(wsTargetBytes) !== previewEntry.rootGlbSha256) {
+            throw new Error("SLOT_TARGET_CONFLICT");
+          }
+
+          // Verify manifest matches snapshot and live disk without drift, and slot uniquely owns targetRelPath.
+          const snapManifestEntry = prevSnap.files.find(f => f.path === MANIFEST_REL_PATH);
+          let diskManifestBytes: Buffer;
+          let wsManifestBytes: Buffer;
+          try {
+            [diskManifestBytes, wsManifestBytes] = await Promise.all([
+              diskOps.readBytes(MANIFEST_REL_PATH, { maxFileBytes: 4 * 1024 * 1024, signal }),
+              wsOps.readBytes(MANIFEST_REL_PATH, { maxFileBytes: 4 * 1024 * 1024, signal }),
+            ]);
+          } catch {
+            throw new Error("SLOT_TARGET_CONFLICT");
+          }
+          if (!snapManifestEntry ||
+              sha256Hex(diskManifestBytes) !== snapManifestEntry.sha256Hex ||
+              sha256Hex(wsManifestBytes) !== snapManifestEntry.sha256Hex) {
+            throw new Error("SLOT_TARGET_CONFLICT");
+          }
+          // Validate ownership with the schema, but keep extensions and absent optional fields intact.
+          const rawManifest = JSON.parse(wsManifestBytes.toString("utf8")) as { slots: Record<string, unknown>[] };
+          const manifest = AssetsManifestSchema.parse(rawManifest);
+          const matchingSlots = manifest.slots.filter(
+            s => s.adoptedPath.toLowerCase() === targetRelPath.toLowerCase(),
+          );
+          const targetSlot = manifest.slots.find(s => s.slotId === previewEntry.slotId && s.kind === "model3d");
+          if (!targetSlot || matchingSlots.length !== 1 ||
+              targetSlot.adoptedPath !== targetRelPath ||
+              targetSlot.adoptedHash.toLowerCase() !== previewEntry.rootGlbSha256) {
+            throw new Error("SLOT_TARGET_CONFLICT");
+          }
+
+          // Re-verify M1 movable requirements inside exclusive transaction against live target bytes.
+          const beforeInspect = await inspectGlbBufferAsync(wsTargetBytes, { signal, maxFileBytes: GLB_LIMIT });
+          const afterInspect = await inspectGlbBufferAsync(candidateBytes, { signal, maxFileBytes: GLB_LIMIT });
+          const beforeWheels = inspectGlbRigMetadata(wsTargetBytes, "vehicle_prop", beforeInspect).wheelNodes.length;
+          const afterWheels = state.stats?.intake.actual.wheelNodes ?? 0;
+          if ((state.category === "vehicle" || beforeWheels >= 2) &&
+              (state.stats?.intake.issues.includes("missing-independent-wheels") ||
+                afterWheels < Math.max(2, beforeWheels))) {
+            throw new Error("PREVIEW_NOT_ADOPTABLE");
+          }
+          if ((beforeInspect.hasSkinningAttributes && !afterInspect.hasSkinningAttributes) ||
+              (state.category === "character" && state.stats?.pose !== "t-pose")) {
+            throw new Error("PREVIEW_NOT_ADOPTABLE");
+          }
+
+          const license = recipe.kind === "library"
+            ? `pressmake-host-library:${recipe.recipeId}:v1`
+            : "Original asset generated via local Blender";
+          const nextManifest = {
+            ...rawManifest,
+            slots: rawManifest.slots.map(s => s.slotId === previewEntry.slotId
+              ? {
+                  ...s,
+                  adoptedHash: recipe.glbHash,
+                  provenance: {
+                    source: "generated" as const,
+                    provider: "Blender",
+                    license,
+                  },
+                }
+              : s),
+          };
+          const nextManifestText = `${JSON.stringify(nextManifest, null, 2)}\n`;
+          const nextManifestBytes = Buffer.from(nextManifestText, "utf8");
+          const nextManifestHash = sha256Hex(nextManifestBytes);
+
+          // Geometry-derived fields (including wheelFit) must be bound to the new GLB.
+          let updatedActorJson: string | undefined;
+          let updatedActorHash: string | undefined;
+          const prevActorEntry = prevSnap.files.find(f => f.path === actorRelPath);
+          if (prevActorEntry) {
+            let parsedActor: ActorContractFile;
+            try {
+              const prevActorBytes = await wsOps.readBytes(actorRelPath, { maxFileBytes: 2 * 1024 * 1024, signal });
+              if (sha256Hex(prevActorBytes) !== prevActorEntry.sha256Hex) throw new Error("SLOT_TARGET_CONFLICT");
+              parsedActor = validateActorContractFile(JSON.parse(prevActorBytes.toString("utf8")));
+            } catch {
+              signal.throwIfAborted();
+              throw new Error("SLOT_TARGET_CONFLICT");
+            }
+            if (parsedActor.sourceGlbPath !== targetRelPath ||
+                parsedActor.sourceGlbSha256.toLowerCase() !== previewEntry.rootGlbSha256) {
+              throw new Error("SLOT_TARGET_CONFLICT");
+            }
+            if (parsedActor.clipMap && !retainsSlotAnimations(wsTargetBytes, candidateBytes, Object.values(parsedActor.clipMap))) {
+              throw new Error("PREVIEW_NOT_ADOPTABLE");
+            }
+            const nextActor = rebuildSlotActor(parsedActor, candidateBytes, recipe.glbHash, afterInspect);
+            updatedActorJson = `${JSON.stringify(nextActor, null, 2)}\n`;
+            updatedActorHash = sha256Hex(Buffer.from(updatedActorJson, "utf8"));
+          }
+
+          const prevHadSlotRecord = prevSnap.files.some(f => f.path === slotRecordRel);
+          const prevHadSuiteJson = prevSnap.files.some(f => f.path === suite.json);
+          const prevHadSuitePy = scriptText !== undefined && prevSnap.files.some(f => f.path === suite.py);
+
+          // Write updated GLB, manifest, optional actor sidecar, and offline provenance suite under art-source/.
+          await wsOps.writeBytes(targetRelPath, candidateBytes, {
+            maxFileBytes: GLB_LIMIT, expectedBaseHash: previewEntry.rootGlbSha256, signal,
+          });
+          await wsOps.writeBytes(MANIFEST_REL_PATH, nextManifestBytes, {
+            maxFileBytes: 4 * 1024 * 1024, expectedBaseHash: snapManifestEntry.sha256Hex, signal,
+          });
+          if (updatedActorJson !== undefined && prevActorEntry) {
+            await wsOps.writeBytes(actorRelPath, Buffer.from(updatedActorJson, "utf8"), {
+              maxFileBytes: 2 * 1024 * 1024, expectedBaseHash: prevActorEntry.sha256Hex, signal,
+            });
+          }
+          const recipeBuf = Buffer.from(recipeJson, "utf8");
+          const slotRecBuf = Buffer.from(slotRecordJson, "utf8");
+          const scriptBuf = scriptText !== undefined ? Buffer.from(scriptText, "utf8") : undefined;
+          if (scriptBuf !== undefined) {
+            await wsOps.writeBytes(suite.py, scriptBuf, {
+              maxFileBytes: GLB_LIMIT, expectedBaseHash: null, claimCreation: true, signal,
+            });
+          }
+          await wsOps.writeBytes(suite.json, recipeBuf, {
+            maxFileBytes: GLB_LIMIT, expectedBaseHash: null, claimCreation: true, signal,
+          });
+          await wsOps.writeBytes(slotRecordRel, slotRecBuf, {
+            maxFileBytes: 64 * 1024,
+            ...(prevHadSlotRecord
+              ? { expectedBaseHash: prevSnap.files.find(f => f.path === slotRecordRel)!.sha256Hex }
+              : { expectedBaseHash: null, claimCreation: true }),
+            signal,
+          });
+
+          const replacedFiles: Array<{ relPath: string; expectedCurrentSha256: string; restoreFromPrevious: boolean }> = [
+            { relPath: targetRelPath, expectedCurrentSha256: recipe.glbHash, restoreFromPrevious: true },
+            { relPath: MANIFEST_REL_PATH, expectedCurrentSha256: nextManifestHash, restoreFromPrevious: true },
+            { relPath: slotRecordRel, expectedCurrentSha256: sha256Hex(slotRecBuf), restoreFromPrevious: prevHadSlotRecord },
+            { relPath: suite.json, expectedCurrentSha256: sha256Hex(recipeBuf), restoreFromPrevious: prevHadSuiteJson },
+          ];
+          if (scriptBuf !== undefined) {
+            replacedFiles.push({
+              relPath: suite.py,
+              expectedCurrentSha256: sha256Hex(scriptBuf),
+              restoreFromPrevious: prevHadSuitePy,
+            });
+          }
+          if (updatedActorHash !== undefined) {
+            replacedFiles.push({
+              relPath: actorRelPath,
+              expectedCurrentSha256: updatedActorHash,
+              restoreFromPrevious: true,
+            });
+          }
+
+          return {
+            manifestHash: nextManifestHash,
+            ...(updatedActorJson !== undefined && updatedActorHash !== undefined
+              ? { updatedActorJson, updatedActorHash }
+              : {}),
+            replacedFiles,
+          };
+          } catch (err) {
+            replaceStageError = err instanceof Error ? err : new Error(String(err));
+            throw replaceStageError;
+          }
+        }, (staged, artifact, candidateSource) => {
+          this.check(j);
+          const source = openSourceSnapshotForCommit(ctx.store.storeRoot, candidateSource);
+          if ((scriptText !== undefined && source.readFile(suite.py) !== scriptText) ||
+              source.readFile(suite.json) !== recipeJson ||
+              source.readFile(slotRecordRel) !== slotRecordJson ||
+              source.files.find(file => file.path === targetRelPath)?.sha256Hex !== recipe.glbHash ||
+              source.files.find(file => file.path === MANIFEST_REL_PATH)?.sha256Hex !== staged.manifestHash ||
+              (staged.updatedActorHash !== undefined &&
+                source.files.find(file => file.path === actorRelPath)?.sha256Hex !== staged.updatedActorHash) ||
+              artifact.manifest.files.some(file => isOfflineArtSourcePath(file.path)) ||
+              artifact.manifest.files.find(file => file.path === targetRelPath)?.sha256Hex !== recipe.glbHash) {
+            throw new Error("LOCAL_3D_BUILD_MISMATCH");
+          }
+        }, commandId(replaceAssetId) + "-r" + req.writeToken);
+
+        if (!result.committed) {
+          if (replaceStageError) throw replaceStageError;
+          return { committed: false, workspaceSyncPending: false };
+        }
+        this.slotPreviewTokens.delete(previewEntry.token);
+        const undoRecord = result.assetResult && result.revision ? this.issueSlotUndoRecord({
+          projectId: req.projectId,
+          sessionId: req.sessionId,
+          ctx,
+          epoch: sync.workerEpoch,
+          candidateId: previewEntry.candidateId,
+          slotId: previewEntry.slotId,
+          targetRelPath,
+          previousSourceRev: previewEntry.sourceRev,
+          replacedSourceRev: result.revision.sourceRev,
+          previousGlbSha256: previewEntry.rootGlbSha256,
+          replacedGlbSha256: recipe.glbHash,
+          replacedFiles: result.assetResult.replacedFiles,
+        }) : undefined;
+        j.adopted = {
+          committed: true,
+          workspaceSyncPending: Boolean(result.workspaceSyncPending),
+          ...(result.revision ? { revision: result.revision.revision } : {}),
+          assetRelPath: targetRelPath,
+          adoptedRelPath: targetRelPath,
+          sha256: recipe.glbHash,
+          disposition: "replace_slot",
+          replacedSlotId: previewEntry.slotId,
+        };
+        return undoRecord ? { ...j.adopted, undoToken: undoRecord.token } : j.adopted;
+      } finally {
+        j.adopting = false;
+      }
+    }
+
     if (!j.previewed || !recipe || state.category !== req.category ||
         !(req.saveAsStatic ? state.staticAdoptable : state.adoptable)) {
       throw new Error("PREVIEW_NOT_ADOPTABLE");
     }
+    if (j.adopted?.disposition === "replace_slot") throw new Error("PREVIEW_NOT_ADOPTABLE");
     if (j.adopted) return j.adopted;
     if (j.adopting || ctx.activeCreationJob || ctx.backgroundReview || sync.activeAttemptId || sync.pendingSyncSourceRev ||
         sync.syncedCasVersion !== sync.casVersion) throw new Error("PROJECT_BUSY");
@@ -2176,8 +3037,153 @@ export class Local3dOps {
       }, commandId(asset) + "-r" + req.writeToken);
       if (!result.committed) return { committed: false, workspaceSyncPending: false };
       return j.adopted = { committed: true, workspaceSyncPending: Boolean(result.workspaceSyncPending),
-        ...(result.revision ? { revision: result.revision.revision } : {}), assetRelPath: files.glb, sha256: recipe.glbHash };
+        ...(result.revision ? { revision: result.revision.revision } : {}),
+        assetRelPath: files.glb, adoptedRelPath: files.glb, sha256: recipe.glbHash, disposition: "save_new" };
     } finally { j.adopting = false; }
+  }
+
+  async undoSlotReplace(req: UndoLocal3dSlotReplaceRequest): Promise<UndoLocal3dSlotReplaceResult> {
+    const ctx = this.project(req);
+    this.sweepSlotUndoRecords();
+    const record = this.slotUndoRecords.get(req.undoToken);
+    if (!record || record.consumed || record.expiresAt <= Date.now() ||
+        record.ctx !== ctx || record.projectId !== req.projectId || record.sessionId !== req.sessionId) {
+      throw new Error("UNDO_TOKEN_EXPIRED");
+    }
+    const { sync, sourceRev } = baseline(ctx, { slotContext: { slotId: record.slotId } }, false, [record.slotId]);
+    if (sync.workerEpoch !== record.epoch) {
+      throw new Error("UNDO_TOKEN_EXPIRED");
+    }
+    if (record.undoing || ctx.activeCreationJob || ctx.backgroundReview || sync.activeAttemptId ||
+        sync.pendingSyncSourceRev || sync.syncedCasVersion !== sync.casVersion) {
+      throw new Error("PROJECT_BUSY");
+    }
+    if ((sync.previewRev ?? 0) !== req.expectedRevision || sync.casVersion !== req.expectedCasVersion) {
+      throw new Error("LOCAL_3D_CAS_CONFLICT");
+    }
+    if (!sourceRev || sourceRev !== record.replacedSourceRev) throw new Error("UNDO_TARGET_CONFLICT");
+    record.undoing = true;
+    let undoStageError: Error | null = null;
+    try {
+      const preDiskOps = createRestrictedWorkspaceOps(ctx.canonicalWorkspaceDir, { maxFileBytes: GLB_LIMIT });
+      for (const item of record.replacedFiles) {
+        const liveBytes = await preDiskOps.readBytes(item.relPath, { maxFileBytes: GLB_LIMIT }).catch(() => null);
+        if (!liveBytes || sha256Hex(liveBytes) !== item.expectedCurrentSha256) {
+          throw new Error("UNDO_TARGET_CONFLICT");
+        }
+      }
+      if (record.expiresAt <= Date.now()) throw new Error("UNDO_TOKEN_EXPIRED");
+      type StagedUndoEvidence = {
+        readonly expectedRestoredHashes: ReadonlyArray<{ readonly relPath: string; readonly sha256Hex: string }>;
+        readonly expectedRemovedPaths: readonly string[];
+      };
+      const result = await runVerifiedAssetWriteOp<StagedUndoEvidence>(this.host, {
+        projectId: req.projectId,
+        projectSessionId: req.sessionId,
+        expectedRevision: req.expectedRevision,
+        expectedCasVersion: req.expectedCasVersion,
+        turnToken: "local-3d-write-" + req.writeToken,
+      }, `Undo 3D model slot replacement ${record.slotId} (${record.targetRelPath})`, async (workspace, signal) => {
+        try {
+        const latest = baseline(ctx, { slotContext: { slotId: record.slotId } }, false, [record.slotId]);
+        if (latest.sync.workerEpoch !== record.epoch) throw new Error("SESSION_CHANGED");
+        if (latest.sourceRev !== record.replacedSourceRev) throw new Error("UNDO_TARGET_CONFLICT");
+
+        const currentSnap = await ctx.store.openSourceSnapshot(latest.sourceRev);
+        const prevSnap = await ctx.store.openSourceSnapshot(record.previousSourceRev);
+        const diskOps = createRestrictedWorkspaceOps(ctx.canonicalWorkspaceDir, { maxFileBytes: GLB_LIMIT });
+        const wsOps = createRestrictedWorkspaceOps(workspace, { maxFileBytes: GLB_LIMIT });
+
+        // Strictly verify disk, workspace, and snapshot STILL equal the exact replaced hashes (zero silent clobber!).
+        for (const item of record.replacedFiles) {
+          signal.throwIfAborted();
+          const snapEntry = currentSnap.files.find(f => f.path === item.relPath);
+          let diskBytes: Buffer;
+          let wsBytes: Buffer;
+          try {
+            [diskBytes, wsBytes] = await Promise.all([
+              diskOps.readBytes(item.relPath, { maxFileBytes: GLB_LIMIT, signal }),
+              wsOps.readBytes(item.relPath, { maxFileBytes: GLB_LIMIT, signal }),
+            ]);
+          } catch {
+            throw new Error("UNDO_TARGET_CONFLICT");
+          }
+          if (!snapEntry ||
+              snapEntry.sha256Hex !== item.expectedCurrentSha256 ||
+              sha256Hex(diskBytes) !== item.expectedCurrentSha256 ||
+              sha256Hex(wsBytes) !== item.expectedCurrentSha256) {
+            throw new Error("UNDO_TARGET_CONFLICT");
+          }
+        }
+
+        const expectedRestoredHashes: Array<{ relPath: string; sha256Hex: string }> = [];
+        const expectedRemovedPaths: string[] = [];
+
+        for (const item of record.replacedFiles) {
+          signal.throwIfAborted();
+          if (item.restoreFromPrevious) {
+            const origEntry = prevSnap.files.find(f => f.path === item.relPath);
+            const origBytes = origEntry ? await prevSnap.readFile(item.relPath, GLB_LIMIT) : null;
+            if (!origEntry || !origBytes || sha256Hex(origBytes) !== origEntry.sha256Hex) {
+              throw new Error("UNDO_TARGET_CONFLICT");
+            }
+            if (item.relPath === record.targetRelPath && origEntry.sha256Hex !== record.previousGlbSha256) {
+              throw new Error("UNDO_TARGET_CONFLICT");
+            }
+            await wsOps.writeBytes(item.relPath, origBytes, {
+              maxFileBytes: GLB_LIMIT,
+              expectedBaseHash: item.expectedCurrentSha256,
+              signal,
+            });
+            expectedRestoredHashes.push({ relPath: item.relPath, sha256Hex: origEntry.sha256Hex });
+          } else {
+            const absTarget = path.join(workspace, ...item.relPath.split("/"));
+            await assertNoSymlinkPath(absTarget, { leaf: "file", allowMissing: true });
+            await rm(absTarget, { force: true });
+            expectedRemovedPaths.push(item.relPath);
+          }
+        }
+
+        return { expectedRestoredHashes, expectedRemovedPaths };
+        } catch (err) {
+          undoStageError = err instanceof Error ? err : new Error(String(err));
+          throw undoStageError;
+        }
+      }, (staged, artifact, candidateSource) => {
+        const source = openSourceSnapshotForCommit(ctx.store.storeRoot, candidateSource);
+        for (const restored of staged.expectedRestoredHashes) {
+          if (source.files.find(f => f.path === restored.relPath)?.sha256Hex !== restored.sha256Hex) {
+            throw new Error("LOCAL_3D_BUILD_MISMATCH");
+          }
+        }
+        for (const removed of staged.expectedRemovedPaths) {
+          if (source.files.some(f => f.path === removed)) {
+            throw new Error("LOCAL_3D_BUILD_MISMATCH");
+          }
+        }
+        if (artifact.manifest.files.some(file => isOfflineArtSourcePath(file.path)) ||
+            artifact.manifest.files.find(file => file.path === record.targetRelPath)?.sha256Hex !== record.previousGlbSha256) {
+          throw new Error("LOCAL_3D_BUILD_MISMATCH");
+        }
+      }, `studio-local3d-undo-${record.slotId}-r${req.writeToken}`);
+
+      if (!result.committed) {
+        if (undoStageError) throw undoStageError;
+        return { committed: false, workspaceSyncPending: false };
+      }
+      record.consumed = true;
+      this.slotUndoRecords.delete(record.token);
+      return {
+        committed: true,
+        workspaceSyncPending: Boolean(result.workspaceSyncPending),
+        ...(result.revision ? { revision: result.revision.revision } : {}),
+        restoredSlotId: record.slotId,
+        restoredRelPath: record.targetRelPath,
+        restoredSha256: record.previousGlbSha256,
+      };
+    } finally {
+      record.undoing = false;
+    }
   }
 
   async close() {
@@ -2187,6 +3193,8 @@ export class Local3dOps {
     clearTimeout(this.timer);
     this.seen.clear();
     this.sourceRefs.clear();
+    this.slotPreviewTokens.clear();
+    this.slotUndoRecords.clear();
     await Promise.allSettled([...jobs.map(j => this.remove(j)), ...this.cleanup]);
   }
 }

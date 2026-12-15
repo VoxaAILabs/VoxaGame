@@ -1,15 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  AdoptLocal3dRequestSchema,
   BlenderSourceProvenanceSchema,
   Local3dCandidateSchema, Local3dPreserveNodesSchema, Local3dRootTargetSchema,
   Local3dFailureDetailSchema,
   Local3dLastFailureRecordSchema,
   Local3dProgressSchema,
   Local3dWorkerStartSchema,
+  PrepareLocal3dSlotPreviewRequestSchema,
   ReadLocal3dOriginalRequestSchema,
   ResolveModelSourceRequestSchema,
   StartLocal3dRequestSchema,
+  UndoLocal3dSlotReplaceRequestSchema,
 } from "./local-3d.js";
 
 describe("local-3d protocol schemas (PR 3 provenance & parentSourceRef)", () => {
@@ -312,4 +315,120 @@ it("preserves every Unicode node up to production bounds without dropping invali
   for (const invalid of [[...names, "extra"], ["车".repeat(201)], ["A", "B\n"], ["名", "名"], ["A", "\u0085"]]) {
     expect(Local3dPreserveNodesSchema.safeParse(invalid).success).toBe(false);
   }
+});
+
+describe("Wave 2 PR 4 schemas: slot preview, replace_slot adopt, undo, and inline dataUrl reference", () => {
+  const cid = randomUUID();
+  const sha = "a".repeat(64);
+  const previewToken = "sp_0123456789abcdefABCDEF_-012345";
+  const undoToken = "su_0123456789abcdefABCDEF_-012345";
+
+  it("validates PrepareLocal3dSlotPreviewRequestSchema strictly", () => {
+    expect(
+      PrepareLocal3dSlotPreviewRequestSchema.safeParse({
+        projectId: "proj-1",
+        sessionId: "sess-1",
+        candidateId: cid,
+        slotId: "car.body",
+        expectedRootGlbSha256: sha,
+        sourceRev: sha,
+      }).success,
+    ).toBe(true);
+
+    for (const bad of [
+      { projectId: "proj-1", sessionId: "sess-1", candidateId: "bad", slotId: "car", expectedRootGlbSha256: sha },
+      { projectId: "proj-1", sessionId: "sess-1", candidateId: cid, slotId: "../car", expectedRootGlbSha256: sha },
+      { projectId: "proj-1", sessionId: "sess-1", candidateId: cid, slotId: "car", expectedRootGlbSha256: "short" },
+      { projectId: "proj-1", sessionId: "sess-1", candidateId: cid, slotId: "car", expectedRootGlbSha256: sha, extra: 1 },
+    ]) {
+      expect(PrepareLocal3dSlotPreviewRequestSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  it("keeps AdoptLocal3dRequestSchema backward-compatible for save_new and enforces strict replace_slot bounds", () => {
+    const baseAdopt = {
+      projectId: "proj-1",
+      sessionId: "sess-1",
+      candidateId: cid,
+      expectedRevision: 2,
+      expectedCasVersion: 3,
+      category: "vehicle" as const,
+      writeToken: "write_token_12345678",
+    };
+
+    // Legacy save_new calls (omitting disposition) stay 100% valid
+    expect(AdoptLocal3dRequestSchema.safeParse(baseAdopt).success).toBe(true);
+    expect(AdoptLocal3dRequestSchema.safeParse({ ...baseAdopt, saveAsNew: true, saveAsStatic: true }).success).toBe(true);
+    expect(AdoptLocal3dRequestSchema.safeParse({ ...baseAdopt, disposition: "save_new" }).success).toBe(true);
+
+    // Valid replace_slot requires slotId + opaque sp_* previewToken
+    expect(
+      AdoptLocal3dRequestSchema.safeParse({
+        ...baseAdopt,
+        disposition: "replace_slot",
+        slotId: "car.body",
+        previewToken,
+      }).success,
+    ).toBe(true);
+
+    // Reject missing/forged tokens, M1 static downgrade in replace_slot, or previewToken on save_new
+    for (const bad of [
+      { ...baseAdopt, disposition: "replace_slot", slotId: "hero" },
+      { ...baseAdopt, disposition: "replace_slot", previewToken },
+      { ...baseAdopt, disposition: "replace_slot", slotId: "hero", previewToken: "forged_token_1234567890" },
+      { ...baseAdopt, disposition: "replace_slot", slotId: "hero", previewToken, saveAsStatic: true },
+      { ...baseAdopt, disposition: "replace_slot", slotId: "hero", previewToken, saveAsNew: true },
+      { ...baseAdopt, disposition: "save_new", previewToken },
+    ]) {
+      expect(AdoptLocal3dRequestSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  it("validates UndoLocal3dSlotReplaceRequestSchema and StartLocal3dRequestSchema dataUrl reference", () => {
+    expect(
+      UndoLocal3dSlotReplaceRequestSchema.safeParse({
+        projectId: "proj-1",
+        sessionId: "sess-1",
+        undoToken,
+        expectedRevision: 3,
+        expectedCasVersion: 4,
+        writeToken: "undo_write_token_123",
+      }).success,
+    ).toBe(true);
+
+    for (const bad of [
+      { projectId: "proj-1", sessionId: "sess-1", undoToken: "sp_wrong_prefix_0123456789abcdef", expectedRevision: 3, expectedCasVersion: 4, writeToken: "w12345678" },
+      { projectId: "proj-1", sessionId: "sess-1", undoToken: "su_short", expectedRevision: 3, expectedCasVersion: 4, writeToken: "w12345678" },
+      { projectId: "proj-1", sessionId: "sess-1", undoToken, expectedRevision: -1, expectedCasVersion: 4, writeToken: "w12345678" },
+      { projectId: "proj-1", sessionId: "sess-1", undoToken, expectedRevision: 3, expectedCasVersion: 4, writeToken: "w12345678", extra: true },
+    ]) {
+      expect(UndoLocal3dSlotReplaceRequestSchema.safeParse(bad).success).toBe(false);
+    }
+
+    const baseStart = {
+      projectId: "proj-1",
+      sessionId: "sess-1",
+      idempotencyKey: "k-ref",
+      category: "vehicle" as const,
+      prompt: "cyberpunk coupe based on reference",
+    };
+    expect(
+      StartLocal3dRequestSchema.safeParse({
+        ...baseStart,
+        referenceImage: { dataUrl: "data:image/png;base64,iVBORw0KGgo=" },
+      }).success,
+    ).toBe(true);
+    expect(
+      StartLocal3dRequestSchema.safeParse({
+        ...baseStart,
+        referenceImage: { dataUrl: "data:image/svg+xml;base64,PHN2Zz4=" },
+      }).success,
+    ).toBe(false);
+    expect(
+      StartLocal3dRequestSchema.safeParse({
+        ...baseStart,
+        referenceImage: { dataUrl: "data:image/png;base64,iVBORw0KGgo=", workspaceRelPath: "assets/ref.png" },
+      }).success,
+    ).toBe(false);
+  });
 });

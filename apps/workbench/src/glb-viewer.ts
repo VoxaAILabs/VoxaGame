@@ -1134,7 +1134,21 @@ export class GlbTurntableViewer {
     this.rafId = requestAnimationFrame(tick);
   }
 
-  renderFrame(): void {
+  captureCleanReferenceFrame(): string | null {
+    if (!this.scene) return null;
+    try {
+      this.renderFrame({ cleanReference: true });
+      const dataUrl = this.canvas.toDataURL("image/png");
+      return /^data:image\/png;base64,/i.test(dataUrl) ? dataUrl : null;
+    } catch {
+      return null;
+    } finally {
+      this.renderFrame();
+    }
+  }
+
+  renderFrame(opts?: { readonly cleanReference?: boolean }): void {
+    const cleanRef = Boolean(opts?.cleanReference);
     const ctx = this.canvas.getContext("2d");
     if (!ctx) return;
     const cssW = this.canvas.clientWidth || this.canvas.width || 480;
@@ -1150,12 +1164,17 @@ export class GlbTurntableViewer {
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Studio radial backdrop
-    const bg = ctx.createRadialGradient(cssW * 0.5, cssH * 0.42, 20, cssW * 0.5, cssH * 0.5, Math.max(cssW, cssH) * 0.72);
-    bg.addColorStop(0, "#1c2436");
-    bg.addColorStop(1, "#0d111a");
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, cssW, cssH);
+    // Studio radial backdrop (or clean neutral backdrop when capturing pure visual reference frame)
+    if (cleanRef) {
+      ctx.fillStyle = "#f5f6f8";
+      ctx.fillRect(0, 0, cssW, cssH);
+    } else {
+      const bg = ctx.createRadialGradient(cssW * 0.5, cssH * 0.42, 20, cssW * 0.5, cssH * 0.5, Math.max(cssW, cssH) * 0.72);
+      bg.addColorStop(0, "#1c2436");
+      bg.addColorStop(1, "#0d111a");
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, cssW, cssH);
+    }
 
     const scene = this.scene;
     if (!scene) {
@@ -1190,33 +1209,35 @@ export class GlbTurntableViewer {
       return [cx + (c[0] * fov) / z, cy - (c[1] * fov) / z];
     };
 
-    // Subtle 3D turntable ground grid beneath model minY
-    const floorY = min[1] - 0.02 * radius;
-    const gridHalf = radius * 1.45;
-    const gridSteps = 6;
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let i = -gridSteps; i <= gridSteps; i++) {
-      const t = (i / gridSteps) * gridHalf;
-      const xA = toCam([center[0] - gridHalf, floorY, center[2] + t]);
-      const xB = toCam([center[0] + gridHalf, floorY, center[2] + t]);
-      if (xA[2] > 0.2 && xB[2] > 0.2) {
-        const pA = project(xA);
-        const pB = project(xB);
-        ctx.moveTo(pA[0], pA[1]);
-        ctx.lineTo(pB[0], pB[1]);
+    // Subtle 3D turntable ground grid beneath model minY (omitted for pure visual reference frames)
+    if (!cleanRef) {
+      const floorY = min[1] - 0.02 * radius;
+      const gridHalf = radius * 1.45;
+      const gridSteps = 6;
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = -gridSteps; i <= gridSteps; i++) {
+        const t = (i / gridSteps) * gridHalf;
+        const xA = toCam([center[0] - gridHalf, floorY, center[2] + t]);
+        const xB = toCam([center[0] + gridHalf, floorY, center[2] + t]);
+        if (xA[2] > 0.2 && xB[2] > 0.2) {
+          const pA = project(xA);
+          const pB = project(xB);
+          ctx.moveTo(pA[0], pA[1]);
+          ctx.lineTo(pB[0], pB[1]);
+        }
+        const zA = toCam([center[0] + t, floorY, center[2] - gridHalf]);
+        const zB = toCam([center[0] + t, floorY, center[2] + gridHalf]);
+        if (zA[2] > 0.2 && zB[2] > 0.2) {
+          const pA = project(zA);
+          const pB = project(zB);
+          ctx.moveTo(pA[0], pA[1]);
+          ctx.lineTo(pB[0], pB[1]);
+        }
       }
-      const zA = toCam([center[0] + t, floorY, center[2] - gridHalf]);
-      const zB = toCam([center[0] + t, floorY, center[2] + gridHalf]);
-      if (zA[2] > 0.2 && zB[2] > 0.2) {
-        const pA = project(zA);
-        const pB = project(zB);
-        ctx.moveTo(pA[0], pA[1]);
-        ctx.lineTo(pB[0], pB[1]);
-      }
+      ctx.stroke();
     }
-    ctx.stroke();
 
     // Key & rim directional lights in camera space
     const keyL: Vec3 = [0.46, 0.72, -0.52];
@@ -1272,7 +1293,7 @@ export class GlbTurntableViewer {
       ctx.lineTo(item.pb[0], item.pb[1]);
       ctx.lineTo(item.pc[0], item.pc[1]);
       ctx.closePath();
-      if (this.wireframe) {
+      if (this.wireframe && !cleanRef) {
         ctx.fillStyle = "rgba(56, 189, 248, 0.08)";
         ctx.fill();
         ctx.strokeStyle = "rgba(56, 189, 248, 0.78)";
@@ -1354,6 +1375,7 @@ export interface GlbWebGlViewer {
   resize(): void;
   setPaused?(paused: boolean): void;
   isLoopRunning?(): boolean;
+  captureCleanReferenceFrame?(): string | null;
   clear(): void;
   dispose(): void;
 }
@@ -1756,6 +1778,16 @@ export class AdaptiveGlbViewer {
       return Boolean(this.canvas2dViewer?.isLoopRunning());
     }
     return false;
+  }
+
+  captureCleanReferenceFrame(): string | null {
+    if (this.activeRenderer === "webgl") {
+      return this.webglViewer?.captureCleanReferenceFrame?.() ?? null;
+    }
+    if (this.activeRenderer === "canvas2d") {
+      return this.canvas2dViewer?.captureCleanReferenceFrame() ?? null;
+    }
+    return null;
   }
 
   clear(): void {
