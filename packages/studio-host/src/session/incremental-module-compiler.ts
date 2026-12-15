@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import * as esbuild from "esbuild";
+import { parse, type AnyNode } from "acorn";
+import { ancestor } from "acorn-walk";
 import { RuntimeSession, type RuntimeBehaviorModule, type RuntimeGameDocument, type RuntimeHotSwapResult, type RuntimeInputActionFrameEvent } from "@pressmake/three-runtime/runtime-session";
 import { instantiateIsolatedBehaviorModule } from "./isolated-behavior-module.js";
 import {
@@ -181,15 +183,10 @@ const REQUIRED_MODULE_METHODS = [
 ] as const;
 const hostGenerations = new WeakMap<LiveModuleSessionHost, Map<string, number>>();
 
-const FORBIDDEN_CONTROLLED_APIS: ReadonlyArray<{ readonly pattern: RegExp; readonly label: string }> = [
-  { pattern: /\bwindow\s*\./, label: "DOM global `window` access" },
-  { pattern: /\bdocument\s*\./, label: "DOM global `document` access" },
-  { pattern: /\bfetch\s*\(/, label: "network `fetch()` call" },
-  { pattern: /\bXMLHttpRequest\b/, label: "network `XMLHttpRequest` access" },
-  { pattern: /\bDate\.now\s*\(/, label: "wall-clock `Date.now()` call" },
-  { pattern: /\bperformance\.now\s*\(/, label: "wall-clock `performance.now()` call" },
-  { pattern: /\bMath\.random\s*\(/, label: "unseeded `Math.random()` call" },
-  { pattern: /\b(?:setTimeout|setInterval)\s*\(/, label: "wall-clock timer `setTimeout`/`setInterval` call" },
+const CONTROLLED_GLOBALS = [
+  "window", "document", "navigator", "location", "self", "globalThis", "fetch", "XMLHttpRequest",
+  "WebSocket", "EventSource", "Date", "performance", "setTimeout", "setInterval", "requestAnimationFrame",
+  "crypto", "Math",
 ];
 
 function resolveEsbuildLoader(sourcePath: string): esbuild.Loader {
@@ -245,23 +242,49 @@ function computeDependencyFingerprint(
   );
 }
 
-function inspectControlledPurity(compiledCode: string, sourcePath: string): IncrementalCompileDiagnostic[] {
-  // Strip single-line and multi-line comments before scanning so doc comments never cause false positives.
-  const stripped = compiledCode
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/\/\/[^\n]*/g, " ");
-  const diagnostics: IncrementalCompileDiagnostic[] = [];
-  for (const rule of FORBIDDEN_CONTROLLED_APIS) {
-    if (rule.pattern.test(stripped)) {
-      diagnostics.push({
-        stage: "static_purity_check",
-        severity: "error",
-        file: sourcePath,
-        message: `Controlled behavior module violates deterministic simulation purity via ${rule.label}. Declare capabilityMode: "opaque_unknown" to use the conservative escape hatch.`,
-      });
-    }
+function staticMember(node: AnyNode | undefined): string | undefined {
+  if (node?.type !== "MemberExpression") return undefined;
+  if (!node.computed && node.property.type === "Identifier") return node.property.name;
+  if (node.property.type === "Literal" && typeof node.property.value === "string") return node.property.value;
+  return undefined;
+}
+
+async function inspectControlledPurity(compiledCode: string, sourcePath: string): Promise<IncrementalCompileDiagnostic[]> {
+  const blocked = new Set<string>();
+  try {
+    // Have the bundler resolve lexical bindings, including defaults, catch/loop scopes,
+    // destructuring and shadowing. Never execute or cache this instrumented copy.
+    const marker = "__pmGlobal_" + randomUUID().replaceAll("-", "");
+    const { code } = await esbuild.transform(compiledCode, {
+      target: "es2022",
+      define: Object.fromEntries(CONTROLLED_GLOBALS.map(name => [name, marker + "." + name])),
+    });
+    ancestor(parse(code, { ecmaVersion: "latest" }), {
+      MemberExpression(node, _, ancestors) {
+        if (node.object.type !== "Identifier" || node.object.name !== marker) return;
+        const name = staticMember(node)!;
+        if (name === "Math") {
+          // A dynamically chosen method or an escaped Math object could expose random.
+          const parent = ancestors.at(-2);
+          if (parent?.type === "MemberExpression" && parent.object === node) {
+            const member = staticMember(parent);
+            if (member && member !== "random") return;
+          }
+          if (parent?.type === "VariableDeclarator" && parent.id.type === "ObjectPattern" &&
+              parent.id.properties.every(p => p.type === "Property" && !p.computed &&
+                p.key.type === "Identifier" && p.key.name !== "random")) return;
+          blocked.add("Math.random");
+        } else blocked.add(name);
+      },
+    });
+  } catch {
+    return [{ stage: "static_purity_check", severity: "error", file: sourcePath,
+      message: "Could not resolve controlled module global references." }];
   }
-  return diagnostics;
+  return [...blocked].map(name => ({
+    stage: "static_purity_check", severity: "error", file: sourcePath,
+    message: `Controlled behavior module violates deterministic simulation purity via global ${name}. Declare capabilityMode: "opaque_unknown" to use the conservative escape hatch.`,
+  }));
 }
 
 function validateBehaviorModuleInstance(
@@ -561,7 +584,7 @@ export class IncrementalModuleCompiler {
 
     // Controlled modules MUST satisfy static simulation purity checks; opaque_unknown uses the conservative escape hatch.
     if (contract.capabilityMode === "controlled") {
-      const purityDiagnostics = inspectControlledPurity(compiledCode, input.sourcePath);
+      const purityDiagnostics = await inspectControlledPurity(compiledCode, input.sourcePath);
       if (purityDiagnostics.length > 0) {
         this.failedCompileCount += 1;
         return {

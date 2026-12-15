@@ -553,6 +553,11 @@ export async function writeFileExclusiveTracked(
   }
 }
 
+/** Authored and job-generated scene masters stay in the source digest only. */
+export function isOfflineBlendMaster(relative: string): boolean {
+  return relative.startsWith("assets/") && /\.blend$/i.test(relative);
+}
+
 export async function captureBuildSourceSinglePass(
   canonicalStaging: string,
   canonicalOutDir: string,
@@ -568,7 +573,7 @@ export async function captureBuildSourceSinglePass(
   const owned = await readOwnedSlotFiles(canonicalStaging);
   const identities = new Map(owned.map(record => [record.path, record.identity]));
   const plan = relFiles.map((relative) => {
-    const outputRel = outputRelFor(relative);
+    const outputRel = isOfflineBlendMaster(relative) ? undefined : outputRelFor(relative);
     return {
       relative,
       source: path.join(canonicalStaging, relative),

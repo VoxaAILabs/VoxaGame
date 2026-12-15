@@ -3,7 +3,7 @@ import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { BrowserWindow, app, dialog, protocol, session, type Session } from "electron";
+import { BrowserWindow, app, dialog, protocol, session, type Session, type WebContents, type WebFrameMain } from "electron";
 import { resolveHealthyTempDir } from "@pressmake/core";
 import { redactMediaProviderText } from "@pressmake/agent";
 import {
@@ -245,6 +245,56 @@ function isAllowedGameServicesRequestUrl(
   return true;
 }
 
+// Permission requests carry the frame URL but no gesture flag. Bind recent native
+// input to the focused preview document, with one grant per capability per gesture.
+export function installPreviewPermissions(workbench: Session, getActivePreviewOrigin: () => string | null) {
+  let owner: WebContents | undefined;
+  let gesture: { frame: WebFrameMain; expires: number; used: Set<string> } | undefined;
+  const focusedPreview = (wc: WebContents) => {
+    if (wc !== owner || wc.isDestroyed() || !wc.isFocused() || !isTrustedWorkbenchUrl(wc.getURL())) return;
+    const frame = wc.focusedFrame;
+    const origin = getActivePreviewOrigin();
+    if (!origin || !frame || frame.parent !== wc.mainFrame || frame.origin !== origin) return;
+    const url = URL.parse(frame.url);
+    if (url?.protocol === "http:" && url.hostname === "127.0.0.1" && url.port &&
+        !url.username && !url.password && url.origin === origin) return frame;
+  };
+  const allowed = (wc: WebContents | null, permission: string, details: { isMainFrame: boolean; requestingUrl?: string }) => {
+    if (!wc || details.isMainFrame !== false || (permission !== "pointerLock" && permission !== "fullscreen")) return false;
+    if (!gesture || performance.now() > gesture.expires || gesture.used.has(permission)) return false;
+    const frame = focusedPreview(wc);
+    return frame === gesture.frame && details.requestingUrl === frame.url;
+  };
+  workbench.setPermissionCheckHandler((wc, permission, origin, details) =>
+    allowed(wc, permission, details) && URL.parse(origin)?.origin === getActivePreviewOrigin() &&
+      (!details.embeddingOrigin || isTrustedWorkbenchUrl(details.embeddingOrigin)));
+  workbench.setPermissionRequestHandler((wc, permission, cb, details) => {
+    const grant = allowed(wc, permission, details);
+    if (grant) gesture!.used.add(permission);
+    cb(grant);
+  });
+  return (wc: WebContents) => {
+    owner = wc;
+    const clear = () => { gesture = undefined; };
+    const record = () => {
+      const frame = focusedPreview(wc);
+      gesture = frame ? { frame, expires: performance.now() + 750, used: new Set() } : undefined;
+    };
+    wc.on("before-mouse-event", (_, input) => {
+      if (input.button !== "left") return;
+      // The first press can focus the iframe between down and up.
+      if (input.type === "mouseDown" || (input.type === "mouseUp" && !gesture)) record();
+    });
+    wc.on("before-input-event", (_, input) => {
+      if (input.key === "Escape") clear();
+      else if (input.type === "keyDown" && !input.isAutoRepeat && !input.control && !input.alt && !input.meta) record();
+    });
+    wc.on("did-start-navigation", clear);
+    wc.on("blur", clear);
+    wc.on("destroyed", clear);
+  };
+}
+
 function lockWorkbenchSession(
   workbench: Session,
   getActivePreviewOrigin: () => string | null,
@@ -252,9 +302,8 @@ function lockWorkbenchSession(
   getGameServicesGrant?: DesktopIpcController["getPreviewGameServicesGrant"],
   cloudOrigins: NormalizedCloudOriginConfig = DESKTOP_CLOUD_ORIGINS,
   getPendingPreviewOrigin: () => string | null = () => null,
-): void {
-  workbench.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
-  workbench.setPermissionCheckHandler(() => false);
+) {
+  const bindPreviewPermissions = installPreviewPermissions(workbench, getActivePreviewOrigin);
   const getScopedToken = (details: {
     url: string;
     initiatorOrigin?: string;
@@ -302,6 +351,7 @@ function lockWorkbenchSession(
     requestHeaders.Authorization = `Bearer ${token}`;
     callback({ requestHeaders });
   });
+  return bindPreviewPermissions;
 }
 
 function registerWorkbenchProtocol(
@@ -474,7 +524,7 @@ async function bootstrapDesktopApp(): Promise<void> {
   const workbench = session.fromPartition(workbenchPartition, { cache: false });
   const cloudOrigins = resolveDesktopCloudOriginConfigFromEnv(process.env);
   const blockedWorkbenchRequests = new Set<string>();
-  lockWorkbenchSession(
+  const bindPreviewPermissions = lockWorkbenchSession(
     workbench,
     () => ipcController?.getActivePreviewOrigin() ?? null,
     IS_SMOKE_TEST ? (url) => { blockedWorkbenchRequests.add(url); } : undefined,
@@ -583,6 +633,7 @@ async function bootstrapDesktopApp(): Promise<void> {
     getPendingPreviewOrigin: () => ipcController?.getPendingPreviewOrigin() ?? null,
     cloudOrigins,
   });
+  bindPreviewPermissions(win.webContents);
   mainWindow = win;
 
   // Ensure closing the main window on macOS deterministically closes any open project,
