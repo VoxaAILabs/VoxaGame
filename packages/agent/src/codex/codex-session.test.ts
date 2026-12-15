@@ -1,0 +1,155 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
+import type { CodingRunRequest } from "@pressmake/protocol";
+import { CodexCodingSession } from "./codex-session.js";
+import { CodexServerPool } from "./codex-server-pool.js";
+
+const roots: string[] = [];
+const pool = new CodexServerPool();
+afterEach(async () => {
+  await pool.disposeAll();
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+// The fixture records RPC order and checks the actual grants. It never invokes a model.
+const script = String.raw`
+import { appendFileSync, readFileSync, writeSync } from "node:fs";
+import { createInterface } from "node:readline";
+const reply = data => process.stdout.write(JSON.stringify(data) + "\n");
+let cwd, developerInstructions;
+createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line);
+  const mode = readFileSync(process.env.MODE, "utf8");
+  appendFileSync(process.env.LOG, JSON.stringify({ method, pid: process.pid, tmp: process.env.TMPDIR }) + "\n");
+  const respond = result => reply({ id, result });
+  if (method === "command/exec") {
+    const { sandboxPolicy: policy, env, command } = params;
+    cwd = params.cwd;
+    if (policy.networkAccess || !policy.excludeSlashTmp || !policy.excludeTmpdirEnvVar ||
+        env.TMPDIR !== process.env.TMPDIR || !policy.writableRoots.includes(cwd) ||
+        !policy.writableRoots.includes(env.TMPDIR) || env.PM_PROBE_CWD !== cwd ||
+        !/pwd -P.*command -v ls.*command -v cat|if not exist/.test(command.join(" "))) return respond({ exitCode: 5 });
+    if (mode === "shell-exit" && developerInstructions) return respond({ exitCode: 134, stderr: "aborted token=probe-key" });
+    if (mode === "bad-probe") return reply({ id, error: { message: "probe failed token=hidden-fixture" } });
+    if (mode === "crash-probe" && developerInstructions) process.exit(134);
+    return respond({ exitCode: 0 });
+  }
+  if (method === "thread/start") {
+    developerInstructions = params.developerInstructions;
+    const grant = params.config.permissions[params.permissions];
+    if (cwd !== params.cwd || grant.network.enabled ||
+        grant.filesystem[cwd] !== "write" || grant.filesystem[process.env.TMPDIR] !== "write") process.exit(5);
+    return respond({ thread: { id: "thread", cwd }, activePermissionProfile: { id: params.permissions },
+      sandbox: { type: "workspaceWrite", writableRoots: [cwd, process.env.TMPDIR],
+        networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } });
+  }
+  if (method === "turn/start") {
+    respond({ turn: { id: "turn" } });
+    if (mode === "crash-turn") {
+      writeSync(2, "app aborted Authorization: Bearer secret-value " + cwd);
+      process.exit(134);
+    }
+    const delta = JSON.stringify({ developerInstructions, input: params.input, effort: params.effort });
+    reply({ method: "item/agentMessage/delta", params: { threadId: "thread", turnId: "turn", delta } });
+    reply({ method: "turn/completed", params: { threadId: "thread", turn: { id: "turn", status: "completed" } } });
+    return;
+  }
+  if (id !== undefined) respond({});
+});
+`;
+
+async function fixture() {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pm-lease-"));
+  roots.push(root);
+  const workspaceDir = path.join(root, "work");
+  const file = path.join(root, "server.mjs");
+  const MODE = path.join(root, "mode");
+  const LOG = path.join(root, "log");
+  await mkdir(workspaceDir);
+  await writeFile(file, script);
+  const prompt = "  " + "选择与反馈\n".repeat(2000) + " End  ";
+  const request: CodingRunRequest = {
+    mode: "execute", attemptId: "test-attempt", workspaceDir, effortMode: "fast",
+    stageRouting: { stage: "bootstrap-playable", depthMode: "auto-refine" },
+    systemPrompt: "Creative contract", userPrompt: prompt,
+    command: { kind: "create", commandId: "cmd", projectId: "p", prompt, expectedRevision: 0,
+      expectedCasVersion: 0, workerEpoch: 1, createdAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00.000Z" },
+  };
+  return {
+    prompt,
+    log: async () => (await readFile(LOG, "utf8")).trim().split("\n")
+      .map(line => JSON.parse(line) as { pid: number; method: string; tmp: string }),
+    run: async (mode: string) => {
+      await writeFile(MODE, mode);
+      const session = new CodexCodingSession({
+        serverPool: pool, projectDir: workspaceDir, sandboxBaseDir: path.join(root, "isolated"),
+        spawnSpec: { command: process.execPath, args: [file] }, reasoningEffort: "xhigh", toolSurface: "unified",
+        env: { HOME: root, CODEX_HOME: root, LOG, MODE },
+      });
+      const result = await session.run(request, undefined, undefined, { runId: "test-run" });
+      return { ...result, telemetry: session.getLastRunTelemetry() };
+    },
+  };
+}
+
+it("never replays an interrupted turn and probes a fresh private instance on the next request", async () => {
+  const { run, log, prompt } = await fixture();
+  const failure = await run("crash-turn");
+  expect(failure.disposition).toBe("failed");
+  expect(failure.telemetry.processExits).toMatchObject([{
+    runId: "test-run", stage: "bootstrap-playable", lastRpc: "turn/start", exitCode: 134,
+    role: "codex-app-server", pooled: true, quarantined: true, cwd: "ready", privateTmp: "ready",
+  }]);
+  expect(failure.errorMessage).toContain("app aborted");
+  expect(failure.errorMessage).not.toMatch(/secret-value|pm-lease/);
+  expect(pool.getStats()).toMatchObject({ warmCount: 0, activeCount: 0 });
+  expect((await log()).filter(e => e.method === "turn/start")).toHaveLength(1);
+  const recovered = await run("healthy");
+  expect(recovered.settled, recovered.errorMessage).toBe(true);
+  const payload = JSON.parse(recovered.finalText);
+  expect(payload.input[0].text).toBe(prompt);
+  expect(payload.effort).toBe("xhigh");
+  expect(payload.developerInstructions.split("yield_time_ms")).toHaveLength(2);
+  const events = await log();
+  const probes = events.filter(e => e.method === "command/exec");
+  expect(probes).toHaveLength(2);
+  expect(probes[0]!.pid).not.toBe(probes[1]!.pid);
+  expect(probes[0]!.tmp).not.toBe(probes[1]!.tmp);
+  expect(events.indexOf(probes[1]!)).toBeLessThan(events.findLastIndex(e => e.method === "thread/start"));
+});
+
+it("rebuilds a failed warm probe without poisoning the replacement turn promise", async () => {
+  const { run, log } = await fixture();
+  expect((await run("healthy")).settled).toBe(true);
+  const replacement = await run("crash-probe");
+  expect(replacement.settled, replacement.errorMessage).toBe(true);
+  expect(replacement.telemetry.warmServerReused).toBe(false);
+  expect(replacement.telemetry.processExits).toMatchObject([{ lastRpc: "command/exec", exitCode: 134 }]);
+  expect(replacement.telemetry.probeFailures).toHaveLength(1);
+  expect((await log()).filter(e => e.method === "turn/start")).toHaveLength(2);
+});
+
+it("fails closed with both sanitized reasons if the isolated replacement also fails preflight", async () => {
+  const { run, log } = await fixture();
+  const failed = await run("bad-probe");
+  expect(failed.disposition).toBe("failed");
+  expect(failed.errorMessage).not.toContain("hidden-fixture");
+  expect(failed.telemetry.probeFailures).toHaveLength(2);
+  expect(failed.telemetry.probeFailures.join()).not.toContain("hidden-fixture");
+  expect((await log()).some(e => e.method === "turn/start")).toBe(false);
+  expect(pool.getStats()).toMatchObject({ warmCount: 0, activeCount: 0 });
+});
+
+it("distinguishes a probe command exit from an app-server crash", async () => {
+  const { run } = await fixture();
+  expect((await run("healthy")).settled).toBe(true);
+  const replacement = await run("shell-exit");
+  expect(replacement.settled, replacement.errorMessage).toBe(true);
+  expect(replacement.telemetry.processExits).toMatchObject([{
+    role: "codex-probe-shell", pid: null, exitCode: 134, signal: null, lastRpc: "command/exec",
+  }]);
+  expect(replacement.telemetry.probeFailures[0]).toContain("aborted");
+  expect(JSON.stringify(replacement.telemetry)).not.toContain("probe-key");
+});

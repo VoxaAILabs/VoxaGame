@@ -50,7 +50,8 @@ it("offers local tools only for fitting deep-mode briefs and verified capabiliti
   expect(readyLocalAssetTools({ ...input, depthMode: "fast-prototype" })).toEqual([]);
   expect(readyLocalAssetTools({ ...input, engineId: "phaser-2d" })).toEqual([]);
   expect(readyLocalAssetTools({ ...input, proceduralArtOnly: true })).toEqual([]);
-  expect(readyLocalAssetTools({ ...input, bootstrapBrief: "A simple puzzle" })).toEqual([]);
+  expect(readyLocalAssetTools({ ...input, bootstrapBrief: "A simple puzzle" })).toEqual(["compile_environment_asset"]);
+  expect(inferCreationDepthMode("不要 Blender，WebGPU 可选")).toBe("auto-refine");
 });
 
 it.each([
@@ -632,4 +633,15 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
     expect(cancelRes.stageReceipts[0]?.actualModelId).toBeUndefined();
     expect(cancelReceipts.at(-1)?.status).toBe("cancelled");
   });
+});
+
+it("holds the verbatim brief and locks outside the diagnostics budget", () => {
+  const originalPrompt = "  \n" + "原文✨".repeat(15_000) + "\n  ";
+  const ctx = buildStageBoundedContext({
+    stage: "targeted-refinement", originalPrompt, hardConstraints: ["No downloads"], maxContextChars: 1024,
+    sealedArtifact: { summary: "s".repeat(10_000) },
+  });
+  expect(ctx.promptText).toContain(originalPrompt);
+  expect(ctx.promptText).toContain("No downloads");
+  expect(ctx.promptText).not.toContain("s".repeat(500));
 });

@@ -1,8 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
+import { accessSync, constants, lstatSync, realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { CodexDiscoveryStatus, CodexModelInfo } from "@pressmake/protocol";
+import { scrubMediaProviderText, type CodexDiscoveryStatus, type CodexModelInfo } from "@pressmake/protocol";
+import { redactSecrets } from "../redact.js";
 import {
   augmentPosixCodexPath,
   buildCodexChildEnv,
@@ -12,6 +16,7 @@ import {
 } from "./discovery.js";
 
 const DEFAULT_RPC_TIMEOUT_MS = 45_000;
+const processExitChannel = channel("voxagame.codex.process-exit");
 
 export const CODEX_MEMORY_ISOLATION_VERSION = 1;
 export const CODEX_ISOLATION_CONFIG = {
@@ -28,7 +33,40 @@ export class CodexCompatibilityError extends Error {
   }
 }
 
+type DirectoryState = "ready" | "missing" | "inaccessible" | "unsafe" | "unset";
+
+function directoryState(dir: string | undefined, privateTemp = false): DirectoryState {
+  if (!dir) return "unset";
+  try {
+    const stat = lstatSync(dir);
+    if (!stat.isDirectory() || realpathSync.native(dir) !== dir) return "unsafe";
+    if (privateTemp && process.getuid && (stat.uid !== process.getuid() || stat.mode & 0o077)) return "unsafe";
+    accessSync(dir, constants.R_OK | constants.X_OK | (privateTemp ? constants.W_OK : 0));
+    return "ready";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "inaccessible";
+  }
+}
+
+export interface CodexProcessDiagnostic {
+  runId: string;
+  role: "codex-app-server" | "codex-probe-shell";
+  stage: string;
+  instanceId: string;
+  pid: number | null;
+  pooled: boolean;
+  quarantined: true;
+  lastRpc: string | null;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  cwd: DirectoryState;
+  privateTmp: DirectoryState;
+  stderrTail: string;
+}
+
 export interface CodexAppServerHandlers {
+  context?: { runId: string; stage: string; cwd: string; pooled: boolean };
+  onDiagnostic?: (diagnostic: CodexProcessDiagnostic) => void;
   onNotification?: (method: string, params: Record<string, unknown>) => void;
   onServerRequest?: (
     id: string | number,
@@ -144,7 +182,14 @@ export class CodexAppServer {
   >();
   private readonly stdoutParts: string[] = [];
   private stdoutBytes = 0;
+  private readonly instanceId = randomUUID();
+  private readonly privateTmp: string | undefined;
+  private readonly processSecrets: string[];
+  private context: NonNullable<CodexAppServerHandlers["context"]>;
+  private lastRpc: string | null = null;
   private stderrTail = "";
+  private exiting = false;
+  private skippingLongLine = false;
   private closed = false;
   private spawnFailed = false;
   private exitDrainTimer: NodeJS.Timeout | null = null;
@@ -159,6 +204,11 @@ export class CodexAppServer {
     private handlers: CodexAppServerHandlers = {},
     spawnSpec?: CodexSpawnSpec,
   ) {
+    this.privateTmp = env.TMPDIR ?? env.TEMP;
+    this.context = handlers.context ?? { runId: randomUUID(), stage: "standalone", cwd, pooled: false };
+    this.processSecrets = Object.entries(env)
+      .filter(([name]) => /token|secret|password|credential|api[_-]?key/i.test(name))
+      .map(([, value]) => value);
     const cmd = spawnSpec?.command ?? binaryPath;
     const args = spawnSpec?.args ?? ["app-server"];
     const spawnEnv =
@@ -180,8 +230,8 @@ export class CodexAppServer {
     });
 
     this.child.stdin.on("error", (err) => {
-      if (this.closed || !this.child.pid) return;
-      this.failAll(`Codex app-server stdin error: ${err.message}`);
+      if (this.isClosed() || !this.child.pid) return;
+      this.failAll(`Codex app-server stdin error: ${this.sanitize(err.message)}`);
       void this.stop();
     });
 
@@ -190,10 +240,10 @@ export class CodexAppServer {
       this.consumeStdout(chunk);
     });
     this.child.stdout.once("end", () => {
-      if (this.closed) return;
+      if (this.isClosed()) return;
       this.stdoutEofTimer = setTimeout(() => {
         this.stdoutEofTimer = null;
-        if (!this.closed) {
+        if (!this.isClosed()) {
           this.flushTrailingStdout();
           this.failAll("Codex app-server protocol stdout closed unexpectedly");
         }
@@ -202,30 +252,45 @@ export class CodexAppServer {
     });
     this.child.stdout.once("error", (err) => {
       if (this.closed) return;
-      this.failAll(`Codex app-server stdout error: ${err.message}`);
+      this.failAll(`Codex app-server stdout error: ${this.sanitize(err.message)}`);
     });
 
     this.child.stderr.setEncoding("utf8");
     this.child.stderr.on("data", (chunk: string) => {
-      this.stderrTail = (this.stderrTail + chunk).slice(-2000);
+      // Keep complete lines so a truncated credential cannot lose its field name.
+      if (this.skippingLongLine) {
+        const newline = chunk.indexOf("\n");
+        if (newline < 0) return;
+        this.skippingLongLine = false;
+        chunk = chunk.slice(newline + 1);
+      }
+      this.stderrTail += chunk;
+      if (this.stderrTail.length > 4096) {
+        const tail = this.stderrTail.slice(-4096);
+        const newline = tail.indexOf("\n");
+        this.skippingLongLine = newline < 0;
+        this.stderrTail = newline < 0 ? "[long line omitted]" : tail.slice(newline + 1);
+      }
     });
 
     this.child.on("error", (err) => {
       this.spawnFailed = this.child.pid === undefined;
-      this.failAll(`Codex app-server ${this.spawnFailed ? "spawn" : "process"} error: ${err.message}`);
+      this.failAll(`Codex app-server ${this.spawnFailed ? "spawn" : "process"} error: ${this.sanitize(err.message)}`);
     });
 
     const finalizeExit = (code: number | null, signal: NodeJS.Signals | null) => {
       if (this.closed) return;
       this.flushTrailingStdout();
       const detail = signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`;
-      const suffix = this.stderrTail.trim() ? ` (${this.stderrTail.trim().slice(-240)})` : "";
-      this.failAll(`Codex app-server exited with ${detail}${suffix}`);
+      const diagnostic = this.recordExit("codex-app-server", code, signal, this.stderrTail);
+      this.failAll("Codex app-server exited with " + detail + " " + JSON.stringify(diagnostic));
     };
 
     this.child.once("exit", (code, signal) => {
       if (this.closed) return;
-      // Descendant processes may hold inherited stdio pipes open; drain briefly then settle once.
+      // Fence the process immediately, even while inherited stderr pipes drain.
+      this.exiting = true;
+      if (this.stdoutEofTimer) clearTimeout(this.stdoutEofTimer);
       this.exitDrainTimer = setTimeout(() => {
         this.exitDrainTimer = null;
         finalizeExit(code, signal);
@@ -236,6 +301,53 @@ export class CodexAppServer {
     this.child.once("close", (code, signal) => {
       finalizeExit(code, signal);
     });
+  }
+
+  private recordExit(role: CodexProcessDiagnostic["role"], exitCode: number | null,
+    signal: NodeJS.Signals | null, stderr: string): CodexProcessDiagnostic {
+    const diagnostic: CodexProcessDiagnostic = {
+      runId: this.context.runId, role, stage: this.context.stage, instanceId: this.instanceId,
+      pid: role === "codex-app-server" ? this.child.pid ?? null : null,
+      pooled: this.context.pooled, quarantined: true, lastRpc: this.lastRpc, exitCode, signal,
+      cwd: directoryState(this.context.cwd), privateTmp: directoryState(this.privateTmp, true),
+      stderrTail: this.sanitize(stderr).trim().slice(-240),
+    };
+    processExitChannel.publish(diagnostic);
+    this.handlers.onDiagnostic?.(diagnostic);
+    return diagnostic;
+  }
+
+  /** Inspect a lease under the same restricted candidate policy, before any model turn.
+   * Only fixed read-only commands run. Never source user scripts or execute project code. */
+  async probeExecutionLease(cwd: string, temp: string): Promise<void> {
+    const cwdState = directoryState(cwd);
+    const tmpState = directoryState(temp, true);
+    if (cwd !== this.context.cwd || temp !== this.privateTmp || cwdState !== "ready" || tmpState !== "ready") {
+      throw new Error("Invalid execution lease (cwd=" + cwdState + ", privateTmp=" + tmpState + ")");
+    }
+    const command = process.platform === "win32"
+      ? ["cmd.exe", "/d", "/c", 'if not exist . exit /b 1 & if /i not "%CD%"=="%PM_PROBE_CWD%" exit /b 2 & cd']
+      : [process.platform === "darwin" ? "/bin/zsh" : "/bin/sh", "-fc",
+        'test -r . && test -x . && test -d "$TMPDIR" && test -w "$TMPDIR" && test "$(pwd -P)" = "$PM_PROBE_CWD" && command -v ls && command -v cat && /bin/ls -d .'];
+    const probe = await this.request<{ exitCode: number; stderr?: string }>("command/exec", {
+      command, cwd, env: { TMPDIR: temp, TEMP: temp, TMP: temp, PM_PROBE_CWD: cwd },
+      timeoutMs: 3_000, outputBytesCap: 512,
+      sandboxPolicy: { type: "workspaceWrite", writableRoots: [cwd, temp], networkAccess: false,
+        excludeTmpdirEnvVar: true, excludeSlashTmp: true },
+    }, 5_000);
+    if (probe?.exitCode !== 0) {
+      const exitCode = Number.isInteger(probe?.exitCode) ? probe.exitCode : null;
+      const diagnostic = this.recordExit("codex-probe-shell", exitCode, null,
+        typeof probe?.stderr === "string" ? probe.stderr : "");
+      throw new Error("Isolated shell probe failed (exit " + (exitCode ?? "unknown") + ") " + diagnostic.stderrTail);
+    }
+  }
+
+  sanitize(message: string): string {
+    return redactSecrets(scrubMediaProviderText(message), this.processSecrets)
+      .replace(/(?:[a-z]:[\\/]|\/)[^\s"']+/giu, "[path]")
+      .replace(/\b(?:password|secret|token)\s*[:=]\s*\S+/giu, "[redacted]")
+      .replace(/[\u0000-\u001f]+/gu, " ");
   }
 
   private flushTrailingStdout(): void {
@@ -335,9 +447,10 @@ export class CodexAppServer {
   }
 
   private sendRaw(payload: Record<string, unknown>): void {
-    if (this.closed || this.child.killed || !this.child.stdin.writable) return;
+    if (this.isClosed() || this.child.killed || !this.child.stdin.writable) return;
     try {
       this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+      if (typeof payload.method === "string") this.lastRpc = payload.method;
     } catch {
       // Pipe already closed
     }
@@ -364,10 +477,16 @@ export class CodexAppServer {
 
   setHandlers(next: CodexAppServerHandlers): void {
     this.handlers = next;
+    if (next.context) {
+      this.context = next.context;
+      this.lastRpc = null;
+      this.stderrTail = "";
+      this.skippingLongLine = false;
+    }
   }
 
   isClosed(): boolean {
-    return this.closed;
+    return this.closed || this.exiting || this.child.exitCode !== null || this.child.signalCode !== null;
   }
 
   async initialize(timeoutMs = DEFAULT_RPC_TIMEOUT_MS): Promise<Record<string, unknown>> {
@@ -392,7 +511,7 @@ export class CodexAppServer {
     params: Record<string, unknown> = {},
     timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
   ): Promise<T> {
-    if (this.closed) {
+    if (this.isClosed()) {
       return Promise.reject(new Error(`Codex app-server is closed (cannot call ${method})`));
     }
     const id = this.nextId++;

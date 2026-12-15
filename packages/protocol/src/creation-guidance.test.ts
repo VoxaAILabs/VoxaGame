@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { firstPlayablePolicy, lightingGaps, requiresRealisticLighting } from "./creation-guidance.js";
+import { EXPERIENCE_PROBE_RULE, firstPlayablePolicy, lightingGaps, parseCreationConstraints, renderCreationRules, requiresRealisticLighting } from "./creation-guidance.js";
 import type { PlaytestEvidence } from "./playtest.js";
 
 it("targets lighting contradictions in realistic 3D briefs without changing stylized or 2D projects", () => {
@@ -18,4 +18,61 @@ it("targets lighting contradictions in realistic 3D briefs without changing styl
   expect(check({})[0]).toContain("88%");
   expect(check({ unlitOpaqueWorldTriangleRatio: 0.12, activeLightCount: 2, environmentActive: true,
     roughnessLayers: 3, contactShadowObserved: true })).toEqual([]);
+});
+
+it("renders each rule once per request with its origin, preserving opaque system content", () => {
+  const rule = { source: "core" as const, ...EXPERIENCE_PROBE_RULE };
+  const first = renderCreationRules([rule, { ...rule, source: "director", text: "duplicate" }]);
+  expect(first).toEqual({ text: rule.text, sources: [{ id: "playable.probe", source: "core" }] });
+  expect(renderCreationRules([rule], first.text).text).toBe(first.text);
+  const text = "  " + rule.text + "  \n";
+  expect(renderCreationRules([], text).text).toBe(text);
+});
+
+it.each([
+  ["不要 Blender", "blender", "forbidden"],
+  ["without Blender", "blender", "forbidden"],
+  ["No external models", "externalModels", "forbidden"],
+  ["不要外部生成模型", "externalModels", "forbidden"],
+  ["禁止下载", "downloads", "forbidden"],
+  ["WebGPU 可选", "webgpu", "preferred"],
+  ["WebGPU optional", "webgpu", "preferred"],
+  ["WebGPU is not required", "webgpu", "preferred"],
+  ["优先 WebGPU 但允许降级", "webgpu", "preferred"],
+  ["是否使用 WebGPU 待定", "webgpu", "undecided"],
+  ["Maybe use external models", "externalModels", "undecided"],
+  ["Do not use Blender or WebGPU", "webgpu", "forbidden"],
+  ["Display the label “Blender”", "blender", "mentioned"],
+  ["WebGPU", "webgpu", "mentioned"],
+  ["必须使用 ＷｅｂＧＰＵ", "webgpu", "required"],
+  ["Use Blender and WebGPU", "webgpu", "required"],
+  ["Use TSL", "tsl", "required"],
+] as const)("classifies %s against its original evidence", (prompt, target, state) => {
+  const input = "🎯；" + prompt + "。";
+  const decision = parseCreationConstraints(input)[target];
+  expect(decision.state).toBe(state);
+  const evidence = decision.evidence[0]!;
+  expect(input.slice(evidence.start, evidence.end)).toBe(prompt);
+  expect(evidence.text).toBe(prompt);
+});
+
+it("keeps contradictory evidence, scopes negation to its target and never promotes preferences", () => {
+  const constraints = parseCreationConstraints("Use Blender but avoid WebGPU. 禁止 Blender，WebGPU 可选");
+  expect(constraints.blender.state).toBe("forbidden");
+  expect(constraints.webgpu.state).toBe("forbidden");
+  expect(constraints.blender.evidence.map(item => item.state)).toEqual(["required", "forbidden"]);
+  expect(constraints.webgpu.evidence.map(item => item.state)).toEqual(["forbidden", "preferred"]);
+  expect(constraints.downloads).toEqual({ state: "undecided", evidence: [] });
+});
+
+it.each([
+  ["Use Blender but prefer WebGPU", "required", "preferred"],
+  ["WebGPU optional and Blender required", "required", "preferred"],
+  ["必须使用 Blender 且禁止 WebGPU", "required", "forbidden"],
+  ["Blender 禁用，WebGPU 必需", "forbidden", "required"],
+  ["不要 Blender 但要用 WebGPU", "forbidden", "required"],
+] as const)("keeps modifiers local to each target in %s", (prompt, blender, webgpu) => {
+  const constraints = parseCreationConstraints(prompt);
+  expect(constraints.blender.state).toBe(blender);
+  expect(constraints.webgpu.state).toBe(webgpu);
 });

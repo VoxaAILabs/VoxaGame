@@ -1064,7 +1064,7 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     });
   });
 
-  it("formats dynamic unified tool guidance strictly matching registered tools/actions and honors callbacks.toolSurface without env mutation", () => {
+  it("formats registered tool names without copying action schemas and respects the turn surface", () => {
     const { callbacks } = makeAllMockCallbacks();
     const ops = createRestrictedWorkspaceOps(workspaceDir);
 
@@ -1088,7 +1088,7 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     expect(minimalGuidance).not.toContain("pressmake_plan");
     expect(minimalGuidance).not.toContain("pressmake_godot");
 
-    // 1b. External audio actions wired -> proactive BGM + SFX guidance to assets/audio/
+    // External audio availability is independent of the author’s event selection.
     const fullAudioGuidance = formatUnifiedToolGuidance({
       mode: "execute",
       engineId: "three-3d",
@@ -1099,9 +1099,9 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     });
     expect(fullAudioGuidance).toContain("`music` + `sfx`");
     expect(fullAudioGuidance).toContain("assets/audio/");
-    expect(fullAudioGuidance).toContain("1 首循环 BGM");
-    expect(fullAudioGuidance).toContain("3–5 个核心交互/战斗音效");
-    expect(fullAudioGuidance).toContain("createThreeAudioBridge");
+    expect(fullAudioGuidance).not.toMatch(/\d+\s*首|\d+\s*个|必须停止/);
+    expect(fullAudioGuidance).toContain("禁止静默切换");
+    expect(fullAudioGuidance).toContain("继续其他工作");
 
     // 1c. Only SFX wired -> mentions `sfx` without leaking unregistered `music`
     const sfxOnlyGuidance = formatUnifiedToolGuidance({
@@ -1128,7 +1128,7 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     });
     expect(proceduralOnlyGuidance).toContain("当前未接入外部音频生成服务");
     expect(proceduralOnlyGuidance).toContain("`procedural`");
-    expect(proceduralOnlyGuidance).toContain("createThreeAudioBridge");
+    expect(proceduralOnlyGuidance).toContain("Web Audio");
     expect(proceduralOnlyGuidance).not.toContain("当前已接入外部音效/音乐生成服务");
 
     // 1e. Partial external audio (MiniMax music + procedural SFX) -> only claims external `music`
@@ -1147,10 +1147,7 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     expect(minimaxMusicOnlyGuidance).toContain("当前已接入外部音效/音乐生成服务（MiniMax 音频）");
     expect(minimaxMusicOnlyGuidance).toContain("`music`");
     expect(minimaxMusicOnlyGuidance).not.toContain("`music` + `sfx`");
-    expect(minimaxMusicOnlyGuidance).toContain("1 首循环 BGM");
-    expect(minimaxMusicOnlyGuidance).not.toContain("3–5 个核心交互/战斗音效");
-
-    // 2. Partial callbacks: lists ONLY wired actions
+    // Partial callbacks still use the registered schema as the only action list.    // 2. Partial callbacks: lists ONLY wired actions
     const partialGuidance = formatUnifiedToolGuidance({
       mode: "execute",
       engineId: "three-3d",
@@ -1160,14 +1157,8 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
         playtestCandidate: callbacks.playtestCandidate,
       },
     });
-    expect(partialGuidance).toContain("\"generate_image\"");
-    expect(partialGuidance).not.toContain("\"generate_3d_model\"");
-    expect(partialGuidance).toContain("\"tts\"");
-    expect(partialGuidance).not.toContain("\"music\"");
     expect(partialGuidance).toContain("`pressmake_verify`");
-    expect(partialGuidance).toContain("\"playtest_candidate\"");
-    expect(partialGuidance).not.toContain("\"play_session\"");
-    expect(partialGuidance).not.toContain("\"simulate\"");
+    expect(partialGuidance).not.toMatch(/actions =|generate_image|generate_3d_model|playtest_candidate|play_session/);
 
     // 3. Plan mode: strictly read-only actions + pressmake_plan
     const planGuidance = formatUnifiedToolGuidance({
@@ -1177,8 +1168,7 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     });
     expect(planGuidance).toContain("Plan Mode — Read-Only");
     expect(planGuidance).toContain("`pressmake_plan`");
-    expect(planGuidance).toContain("\"ask_questionnaire\"");
-    expect(planGuidance).toContain("\"submit_plan\"");
+    expect(planGuidance).not.toMatch(/ask_questionnaire|submit_plan/);
     expect(planGuidance).not.toContain("\"generate_image\"");
     expect(planGuidance).not.toContain("`pressmake_audio`");
     expect(planGuidance).not.toContain("`pressmake_verify`");
@@ -1193,10 +1183,7 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
       callbacks: { godot: { probeStatus: callbacks.godot!.probeStatus, runHeadless: callbacks.godot!.runHeadless } },
     });
     expect(godotGuidance).toContain("`pressmake_godot`");
-    expect(godotGuidance).toContain("\"run_headless\"");
-    expect(godotGuidance).not.toContain("\"export_web\"");
-    expect(godotGuidance).toContain("Progressive Live-Growth Workflow");
-    expect(godotGuidance).toContain("runnable playable scene");
+    expect(godotGuidance).not.toMatch(/run_headless|export_web|Progressive Live-Growth/);
     expect(godotGuidance).not.toContain("src/main.ts");
     expect(formatUnifiedToolGuidance({ mode: "text", engineId: "godot-4", callbacks })).toBe("");
 
@@ -1231,17 +1218,12 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     }
   });
 
-  it("injects Progressive Live-Growth 60-second graybox guidance in execute mode and omits it in plan/text mode", () => {
+  it("leaves pace, entry points and verification to the creation scope", () => {
     const { callbacks } = makeAllMockCallbacks();
-
     for (const engineId of ["three-3d", "phaser-2d"] as const) {
-      const executeGuidance = formatUnifiedToolGuidance({ mode: "execute", engineId, callbacks });
-      expect(executeGuidance).toContain("[Progressive Live-Growth Workflow (60-Second First Playable)]");
-      expect(executeGuidance).toContain("playable graybox (`src/main.ts`)");
-      expect(executeGuidance).toContain("~60s");
-      expect(executeGuidance).toContain("hot-swap async generated assets one-by-one");
-      expect(executeGuidance).toContain("An occupied stage offers the next candidate");
-      expect(executeGuidance).toContain("Exercise the main action and restart");
+      const executeGuidance = formatUnifiedToolGuidance({ mode: "execute", engineId, callbacks, bootstrapDepth: "deep-aaa" });
+      expect(executeGuidance).not.toMatch(/60s|graybox|experienceProbe|src\/main.ts|actions =/);
+      expect(executeGuidance.length).toBeLessThan(600);
     }
 
     const planGuidance = formatUnifiedToolGuidance({ mode: "plan", engineId: "three-3d", callbacks });
@@ -1604,7 +1586,6 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     expect(READ_ONLY_TOOLS.has("run_blender_asset_job")).toBe(false);
 
     const guidance = formatUnifiedToolGuidance({ mode: "execute", engineId: "three-3d", callbacks });
-    expect(guidance).toContain('"blender_capabilities"');
-    expect(guidance).toContain('"run_blender_asset_job"');
+    expect(guidance).not.toMatch(/blender_capabilities|run_blender_asset_job/);
   });
 });

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ProjectMeta } from "@pressmake/protocol";
+import { EXPERIENCE_PROBE_RULE, type ProjectMeta } from "@pressmake/protocol";
 import {
   CREATOR_REPORTING_PROMPT_BLOCK,
   auditSystemPromptBudget,
@@ -47,11 +47,18 @@ describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool s
     expect(prompt).toContain("AI generation is prohibited for: image");
     expect(prompt).not.toContain("generate_image");
     expect(prompt).toContain("library_search");
-    expect(prompt).toContain('action: "music"');
-    expect(buildSystemPrompt(project, "", [], { ...options, creatorRequests: ["不要 AI 对手；允许用 AI 生图。"] }))
+    expect(prompt).not.toContain('action: "music"');
+    expect(buildSystemPrompt(project, "", [], { ...options, toolSurface: "legacy" })).toContain("pressmake_library_search");
+    expect(buildSystemPrompt(project, "", [], { ...options, toolSurface: "legacy", creatorRequests: ["允许用 AI 生图。"] }))
       .toContain("generate_image");
     expect(buildSystemPrompt(makeProject(), "", [], { ...options, creatorRequests: ["不用 AI 素材。"] }))
       .not.toContain("generate_3d_model");
+  });
+  it("emits the host verification instruction once without changing creator constraints", () => {
+    const rule = EXPERIENCE_PROBE_RULE.text;
+    const prompt = buildSystemPrompt(makeProject(), "Keep the requested controls.", [rule, rule]);
+    expect(prompt.split(rule)).toHaveLength(2);
+    expect(prompt).toContain("Keep the requested controls.");
   });
   it("defaults resolvePromptToolSurface() to unified while preserving explicit and env legacy overrides", () => {
     delete process.env.PRESSMAKE_TOOL_SURFACE;

@@ -1,6 +1,5 @@
-import { createRestrictedWorkspaceOps, permittedStageModel } from "@pressmake/core";
+import { createRestrictedWorkspaceOps, mediaPermissionDigest, permittedStageModel } from "@pressmake/core";
 import { executeUnifiedHostTool } from "@pressmake/agent";
-import { blockedMediaKinds, creatorMediaPolicy, mediaBlocked } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { app } from "electron";
@@ -32,6 +31,14 @@ import {
   type UnifiedHostToolCallbacks,
 } from "@pressmake/agent";
 import {
+  BOOTSTRAP_HEADER,
+  blockedMediaKinds,
+  bootstrapRules,
+  creatorMediaPolicy,
+  mediaBlocked,
+  playableCheckRule,
+  renderCreationRules,
+  restrictCreationMediaPolicy,
   CodexProjectPermissionsSchema,
   DEFAULT_ACP_AGENT_SETTINGS,
   DEFAULT_ACP_SETTINGS,
@@ -685,13 +692,25 @@ export async function runDesktopAgentTurn(
 ): Promise<DesktopAgentTurnResult> {
   const { command } = params.request;
   const legacyPrompt = !params.request.mediaPolicy && command && "prompt" in command ? command.prompt : "";
-  const requestedPolicy = creatorMediaPolicy(legacyPrompt, {
+  const incomingPolicy = creatorMediaPolicy(legacyPrompt, {
     prior: params.project.mediaPolicy,
     approvedRules: [...(params.request.mediaPolicy?.rules ?? []), ...(params.request.blockedMediaKinds ?? []).filter(source => !mediaBlocked(params.request.mediaPolicy, source)).map(source =>
       ({ source, origin: "creator" as const, effect: "deny" as const, evidence: "Host exclusion" }))],
   });
-  const mediaPolicy = params.request.mode === "plan" ? requestedPolicy : mediaExecutor.bindPolicy(params.project.projectId, requestedPolicy);
-  const blocked = blockedMediaKinds(mediaPolicy);
+  const requestedPolicy = restrictCreationMediaPolicy(incomingPolicy);
+  const boundPolicy = params.request.mode === "plan" ? requestedPolicy
+    : restrictCreationMediaPolicy(mediaExecutor.bindPolicy(params.project.projectId, requestedPolicy));
+  const routing = params.request.stageRouting ?? params.stageRouting;
+  const narrowed = (source: "model3d" | "downloads") =>
+    incomingPolicy.rules.some(rule => rule.source === source && rule.effect === "allow") &&
+    !requestedPolicy.rules.some(rule => rule.source === source && rule.effect === "allow");
+  // Apply a turn-local restriction. A later explicit approval can grant access.
+  const mediaPolicy = narrowed("downloads") ? creatorMediaPolicy("", { prior: boundPolicy, approvedRules: [
+    { source: "downloads", effect: "deny", origin: "creator", evidence: "Download authorization unclear" },
+  ] }) : boundPolicy;
+  const staleGrant = routing?.mediaScope && routing.mediaScope.policyDigest !== mediaPermissionDigest(mediaPolicy);
+  // Retiring an ambiguous grant must not fall back to unscoped paid generation.
+  const blocked = blockedMediaKinds(mediaPolicy, narrowed("model3d") || staleGrant ? ["model3d"] : []);
   params = { ...params, request: { ...params.request, mediaPolicy, blockedMediaKinds: blocked } };
   const refinement = params.request.stageRouting?.isolatedRefinement === true;
   if (refinement && (stageRouting?.stage !== "targeted-refinement" || params.request.stageRouting?.stage !== stageRouting.stage ||
@@ -784,11 +803,11 @@ export async function runDesktopAgentTurn(
     onEvent(projectAudioNoticeToRuntimeEvent(notice, params.request.attemptId, allSecrets));
   };
 
-  const routing = params.request.stageRouting ?? params.stageRouting;
-  const scope = routing?.mediaScope;
+  const grant = routing?.mediaScope;
+  const scope = staleGrant ? undefined : grant;
   const projectId = params.project.projectId;
-  if (scope && (!stageRouting || scope.creationJobId !== routing?.jobId ||
-      scope.revision !== params.request.baseRevision || scope.casVersion !== params.request.command.expectedCasVersion)) {
+  if (grant && (!stageRouting || grant.creationJobId !== routing?.jobId ||
+      grant.revision !== params.request.baseRevision || grant.casVersion !== params.request.command.expectedCasVersion)) {
     throw new Error("Invalid stage media authority");
   }
   const currentModels = new Set<string>();
@@ -801,9 +820,10 @@ export async function runDesktopAgentTurn(
   };
   const observedStageEvidenceTools: string[] = [];
   const attemptFailures: string[] = [];
+  const runId = randomUUID();
   const withAttemptDiagnostics = (receipt: StageExecutionReceipt) => StageExecutionReceiptSchema.parse({
     ...handoff(),
-    ...receipt, attemptId: params.request.attemptId, runId: randomUUID(),
+    ...receipt, attemptId: params.request.attemptId, runId,
     ...(observedStageEvidenceTools.length ? { attemptActions: observedStageEvidenceTools.slice(-128) } : {}),
     ...(attemptFailures.length ? { attemptFailures: attemptFailures.slice(-128) } : {}),
   });
@@ -1264,27 +1284,33 @@ export async function runDesktopAgentTurn(
           "Use loadConfiguredGlb(createConfiguredGltfLoader(), outputPath, signal, sha256) from @pressmake/three-runtime. Verify scale, pivot, collisions, motion and visibility in both action views.",
         ].join("\n").slice(0, 1200);
       } else {
-        pendingMediaContext = "For authorized generation, start with at most one focal subject. Use the versioned outputPath in the Host receipt, never replace the local fallback.";
+        pendingMediaContext = "Stay within the authorized media grant. Use the versioned outputPath in the host receipt and retain a local fallback.";
       }
     }
-    const globalInstructions = settings.customInstructions?.trim();
-    const boundedStageContext = stageRouting?.boundedContextPrompt?.trim();
+    const globalInstructions = settings.customInstructions;
+    const stageContext = stageRouting?.boundedContextPrompt ?? routing?.boundedContextPrompt ?? "";
+    const stageRules = stageRouting?.stage === "bootstrap-playable"
+      ? bootstrapRules(stageContext)
+      : [{ source: "director" as const, id: "stage.context", text: stageContext }];
+    const check = playableCheckRule(toolSurface);
+    const systemPrefix = stageRouting?.stage === "bootstrap-playable" &&
+      params.request.userPrompt.startsWith(BOOTSTRAP_HEADER + "\n" + check.text + "\n")
+      ? params.request.systemPrompt.replace("\n" + check.text, "") : params.request.systemPrompt;
+    const guidance = renderCreationRules([
+      ...stageRules,
+      { source: "tools", id: "tools.availability", text: unifiedToolGuidance },
+      { source: "desktop", id: "audio.legacy", text: isExecuteMode && toolSurface === "legacy"
+        ? "外部音频不可用或任务未完成时，保留原任务并报告状态。内置试听须由用户在音频工坊明确操作。" : "" },
+    ], systemPrefix);
     const effectiveSystemPrompt = [
-      params.request.systemPrompt,
-      boundedStageContext || "",
-      unifiedToolGuidance,
-      isExecuteMode && toolSurface === "legacy"
-        ? "外部音频不可用或任务未完成时，保留原任务并报告状态。内置试听须由用户在音频工坊明确操作。"
-        : "",
-      pendingMediaContext,
-      globalInstructions ? `[Global Creator Custom Instructions]\n${globalInstructions}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+      guidance.text, pendingMediaContext,
+      globalInstructions?.trim() ? `[Global Creator Custom Instructions]\n${globalInstructions}` : "",
+    ].filter(Boolean).join("\n\n");
+    const { mediaScope: _mediaScope, ...stageDetails } = params.request.stageRouting ?? {};
     const effectiveRequest = {
       ...params.request,
       // Direct staged calls may supply routing separately from the serialized worker request.
-      ...(stageRouting ? { stageRouting: { ...params.request.stageRouting, stage: stageRouting.stage } } : {}),
+      ...(stageRouting ? { stageRouting: { ...stageDetails, ...(scope ? { mediaScope: scope } : {}), stage: stageRouting.stage } } : {}),
       systemPrompt: effectiveSystemPrompt,
       signal,
     };
@@ -1352,7 +1378,7 @@ export async function runDesktopAgentTurn(
         }
       }
       result = await activeSession.run(effectiveRequest, safeOnEvent, effectiveHostToolCallbacks, {
-        toolSurface,
+        toolSurface, runId,
       });
     } else if (effectiveEngine === "claude-code") {
       const claudeCfg: NonNullable<AiSettings["claudeCode"]> = {

@@ -37,7 +37,14 @@ export function prepareOriginalIdea(result: EnhancePromptResult): EnhancePromptR
       : route.archetypeId === "street-racer-3d" && direction.gameplay === "road-racing" ? "road-racing"
       : route.archetypeId === "ocean-skiff-3d" && direction.gameplay === "water-racing" ? "water-racing"
       : "other";
-    direction = { ...direction, dimension, gameplay };
+    // Routing metadata is useful to the host. Generated staging and module choices
+    // remain suggestions until the creator approves a plan.
+    const { openingShot, moduleContract, ...spec } = direction.directorSpec;
+    direction = { ...direction, dimension, gameplay, directorSpec: {
+      ...spec,
+      ...(openingShot ? { openingShot: "Optional framing: " + openingShot } : {}),
+      ...(moduleContract ? { moduleContract: "Optional approach: " + moduleContract } : {}),
+    } };
   }
   return { ...result, enhancedPrompt: expandedPrompt, engineId, ...(direction ? { direction } : {}) };
 }

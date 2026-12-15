@@ -1,4 +1,4 @@
-import { creatorMediaPolicy, type CreatorMediaPolicy } from "@pressmake/protocol";
+import { creatorMediaPolicy, parseCreationConstraints, restrictCreationMediaPolicy, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -49,9 +49,6 @@ import { inferCreationDepthMode } from "./stage-model-router.js";
 
 export const CREATION_JOB_RECEIPT_REL_PATH = ".pressmake/creation-job.json";
 export const DEFAULT_MAX_REFINEMENT_ROUNDS = 3;
-
-const WEBGPU_REQUIREMENT_RE = /\bwebgpu\b|\btsl\b/i;
-const BLENDER_REQUIREMENT_RE = /\bblender\b/i;
 
 export interface HostCapabilitySnapshot {
   /** Active rendering backend actually observed/available (e.g. "webgl2" vs "webgpu"). */
@@ -427,11 +424,13 @@ export function detectHardRequirementGaps(
 ): {
   readonly hardConstraints: string[];
   readonly unmetRequirements: string[];
+  readonly constraints: ReturnType<typeof parseCreationConstraints>;
 } {
   const hardConstraints: string[] = [];
   const unmetRequirements: string[] = [];
 
-  if (WEBGPU_REQUIREMENT_RE.test(originalPrompt)) {
+  const constraints = parseCreationConstraints(originalPrompt);
+  if (constraints.webgpu.state === "required") {
     hardConstraints.push("WebGPU rendering backend requested in creator prompt");
     if (capabilities.activeBackend && capabilities.activeBackend !== "webgpu") {
       unmetRequirements.push(
@@ -440,7 +439,7 @@ export function detectHardRequirementGaps(
     }
   }
 
-  if (BLENDER_REQUIREMENT_RE.test(originalPrompt)) {
+  if (constraints.blender.state === "required") {
     hardConstraints.push("Blender asset pipeline requested in creator prompt");
     if (capabilities.blenderAvailable === false) {
       unmetRequirements.push(
@@ -457,6 +456,7 @@ export function detectHardRequirementGaps(
   }
 
   return {
+    constraints,
     hardConstraints: dedupeStrings(hardConstraints),
     unmetRequirements: boundedRequirements(unmetRequirements),
   };
@@ -487,7 +487,7 @@ export function createCreationJobReceipt(params: CreateCreationJobParams): Creat
     jobId: params.jobId?.trim() || `job-${randomUUID().slice(0, 12)}`,
     projectId: params.projectId,
     promptSha256: sha256Hex(params.originalPrompt),
-    mediaPolicy: creatorMediaPolicy(params.originalPrompt, { prior: params.mediaPolicy }),
+    mediaPolicy: restrictCreationMediaPolicy(creatorMediaPolicy(params.originalPrompt, { prior: params.mediaPolicy })),
     originalPrompt: params.originalPrompt,
     hardConstraints: dedupeStrings(params.hardConstraints ?? []),
     startedAtIso: timestamp(params.now),
