@@ -37,9 +37,11 @@ import {
 } from "../workshop-helpers.js";
 import {
   filterVisibleMediaTasks,
+  formatCompact3dProviderLabel,
   formatPlain3dTaskLabel,
   normalizeWorkshopRelPath,
   resolveDefaultTextured3dModel,
+  resolveStudio3dOriginLabel,
 } from "./studio3d-models.js";
 import {
   acceptAudioJobReadyNotice,
@@ -858,6 +860,7 @@ export interface MediaTasksAndAiGenCallbacks {
   refreshWorkspaceMediaSection(): Promise<void>;
   closeStudio3dPopovers?(): void;
   isLocal3dEngineActive?(): boolean;
+  isLocal3dEditing?(): boolean;
   isLocal3dBusy?(): boolean;
   getLocal3dPromptMaxChars?(): number;
   onAi3dCategoryChanged?(): void;
@@ -910,8 +913,8 @@ export function createMediaTasksAndAiGenController(
       return;
     }
     textEl.textContent = tr(
-      `为「${activeSlotContext.label}」生成备选模型，预览后再决定是否替换`,
-      `Generating alternate model for "${activeSlotContext.label}" — preview before replacing`,
+      `为「${activeSlotContext.label}」生成备选`,
+      `Generate alternate for "${activeSlotContext.label}"`,
     );
     banner.classList.remove("hidden");
   }
@@ -1098,7 +1101,11 @@ export function createMediaTasksAndAiGenController(
         }
       }
     }
-    if (!isLocalEngine) dom.btnAi3dGenerate.textContent = tr("用参考图生成 3D", "Generate 3D from Image");
+    if (!isLocalEngine) {
+      dom.btnAi3dGenerate.textContent = isVoxaSelected()
+        ? tr("仅按图片生成", "Generate from Image")
+        : tr("用参考图生成 3D", "Generate 3D from Image");
+    }
   }
 
   function setSelectedReferenceImage(selection: Ai3dReferenceImageSelection | null): void {
@@ -1128,12 +1135,13 @@ export function createMediaTasksAndAiGenController(
   }
 
   function renderCategorySegState(): void {
+    const lockedByEdit = Boolean(callbacks.isLocal3dEditing?.());
     for (const btn of collectCategoryButtons()) {
       const cat = normalizeAi3dCategory(btn.dataset.ai3dCategory);
       const active = cat === selectedCategory;
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-checked", String(active));
-      btn.disabled = localState.ai3dBusy;
+      btn.disabled = localState.ai3dBusy || lockedByEdit;
     }
   }
 
@@ -1514,9 +1522,10 @@ export function createMediaTasksAndAiGenController(
         actions.appendChild(checkBtn);
         row.append(info, actions);
       } else if (task.status === "ready") {
-        const badge = document.createElement("span");
-        badge.className = "studio3d-task-ready-dot";
-        badge.setAttribute("aria-hidden", "true");
+        const mark = document.createElement("span");
+        mark.className = "studio3d-task-ready-mark";
+        mark.setAttribute("aria-hidden", "true");
+        mark.textContent = "✓";
 
         const text = document.createElement("span");
         text.className = "studio3d-task-title";
@@ -1524,22 +1533,24 @@ export function createMediaTasksAndAiGenController(
           ? tr(`新 ${kindWord}「${cleanLabel}」已生成好`, `New ${kindWord} "${cleanLabel}" is ready`)
           : tr(`新 ${kindWord}已生成好`, `New ${kindWord} is ready`);
 
-        info.append(badge, text);
+        info.append(mark, text);
 
         const actions = document.createElement("div");
         actions.className = "studio3d-task-actions";
 
         const importBtn = document.createElement("button");
         importBtn.type = "button";
-        importBtn.className = "primary-btn studio3d-task-btn";
-        importBtn.textContent = tr("放入项目", "Add to Project");
+        importBtn.className = kindGroup === "model3d" ? "outline-btn studio3d-task-btn" : "primary-btn studio3d-task-btn";
+        importBtn.textContent = kindGroup === "model3d"
+          ? tr("查看结果", "View Result")
+          : tr("查看结果", "View Result");
         importBtn.disabled = busy;
         importBtn.addEventListener("click", () => { if (isCurrent()) onRecover(task); });
 
         const dismissBtn = document.createElement("button");
         dismissBtn.type = "button";
         dismissBtn.className = "quiet-btn studio3d-task-btn";
-        dismissBtn.textContent = tr("暂不导入", "Later");
+        dismissBtn.textContent = tr("忽略", "Dismiss");
         dismissBtn.disabled = busy;
         dismissBtn.addEventListener("click", () => deleteMediaTask(projectId, task.operationId, task.kind));
 
@@ -1550,7 +1561,7 @@ export function createMediaTasksAndAiGenController(
           task.detail && /no_more_concurrent_tasks|active-task limit|排队等待空位|生成通道仍然繁忙|queue is (?:full|still busy)/i.test(task.detail),
         );
         const badge = document.createElement("span");
-        badge.className = "secret-badge warn";
+        badge.className = kindGroup === "model3d" ? "studio3d-task-fault-label" : "secret-badge warn";
         badge.textContent = isConcurrencyBusy ? tr("通道繁忙", "Queue Busy") : tr("未完成", "Incomplete");
 
         const text = document.createElement("span");
@@ -1880,8 +1891,8 @@ export function createMediaTasksAndAiGenController(
     if (element) {
       element.textContent = status.outcome === "completed"
         ? (kind === "model3d"
-            ? tr("新 3D 模型已生成好，点击「放入项目」即可预览", "New 3D model is ready — click Add to Project to preview")
-            : tr("新音频已生成好，点击「放入项目」即可试听", "New audio is ready — click Add to Project to audition"))
+            ? tr("新 3D 模型已生成好，点击「查看结果」即可预览", "New 3D model is ready — click View Result to preview")
+            : tr("新音频已生成好，点击「查看结果」即可试听", "New audio is ready — click View Result to audition"))
         : mediaOperationStatus(status);
     }
   }
@@ -1964,8 +1975,8 @@ export function createMediaTasksAndAiGenController(
               task.kind === notice.kind && task.operationId === notice.operationId && task.status === "ready")) return;
           shell.showToast(
             notice.kind === "model3d"
-              ? tr("新 3D 模型已生成好，点击「放入项目」即可查看", "New 3D model ready — click Add to Project to inspect")
-              : tr("新音频已生成好，点击「放入项目」即可试听", "New audio ready — click Add to Project to audition"),
+              ? tr("新 3D 模型已生成好，点击「查看结果」即可查看", "New 3D model ready — click View Result to inspect")
+              : tr("新音频已生成好，点击「查看结果」即可试听", "New audio ready — click View Result to audition"),
             3200,
           );
         });
@@ -2343,7 +2354,7 @@ export function createMediaTasksAndAiGenController(
     dom.ai3dPromptLimit.hidden = !(imageOnly || nearLimit || tooLong);
     dom.ai3dPromptLimit.classList.toggle("is-over-limit", tooLong);
     dom.ai3dPromptLimit.textContent = imageOnly
-      ? tr("Voxa3D 会根据参考图生成模型", "Voxa3D will generate from your reference image")
+      ? tr("仅按参考图生成（文字草稿已保留）", "Image-only generation (text draft preserved)")
       : tooLong
         ? `${rawPrompt.length}/${limit}${tr(" · 超出上限", " · Over limit")}`
         : `${rawPrompt.length}/${limit}`;
@@ -2521,6 +2532,12 @@ export function createMediaTasksAndAiGenController(
       const glbDataUrl = `data:model/gltf-binary;base64,${res.glbBase64}`;
       const cleanTaskLabel = formatPlain3dTaskLabel(taskLabel);
       const modelTitle = resume ? (cleanTaskLabel || tr("新 3D 模型", "New 3D Model")) : (rawPrompt || taskLabel).slice(0, 28);
+      const providerLabel =
+        res.provider === "voxa3d"
+          ? "Voxa3D"
+          : res.provider
+            ? formatCompact3dProviderLabel(res.provider)
+            : undefined;
       localState.ai3dLastPreview = {
         title: modelTitle,
         meta,
@@ -2528,6 +2545,7 @@ export function createMediaTasksAndAiGenController(
         bytes: res.bytes,
         prompt: cleanTaskLabel || modelTitle,
         operationId,
+        ...(providerLabel ? { providerLabel } : {}),
       };
       recordMediaTask(projectId, {
         operationId,
@@ -2543,6 +2561,7 @@ export function createMediaTasksAndAiGenController(
         bytes: res.bytes,
         promptHint: cleanTaskLabel || modelTitle,
         operationId,
+        originLabel: resolveStudio3dOriginLabel({ cloudProviderLabel: providerLabel }),
         metaFallback: meta,
       });
       shell.showToast(tr("新 3D 模型已生成", "New 3D model generated"), 3000);

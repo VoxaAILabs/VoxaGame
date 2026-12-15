@@ -560,23 +560,20 @@
             <div class="agent-muted studio3d-shelf-empty" data-i18n="studio3d.shelfEmpty">打开项目后自动扫描 3D 模型</div>
           </div>
           <div class="studio3d-shelf-foot">
-            <button class="studio3d-shelf-item studio3d-shelf-new" id="btn-studio3d-new" type="button">
+            <button class="studio3d-shelf-new" id="btn-studio3d-new" type="button">
               <span data-i18n="studio3d.newBtn">＋ 新建 3D</span>
             </button>
-            <button class="studio3d-shelf-secondary" id="btn-studio3d-import-local" type="button" aria-expanded="false" aria-controls="studio3d-import-popover" data-i18n="studio3d.importLocal">导入 / 转换本地模型</button>
+            <button class="studio3d-shelf-secondary" id="btn-studio3d-import-local" type="button" aria-expanded="false" aria-controls="studio3d-import-popover" data-i18n="studio3d.importLocal">导入…</button>
           </div>
         </aside>
 
         <section class="studio3d-viewport-pane" id="studio3d-viewport-pane">
           <div class="studio3d-viewport-head hidden" id="studio3d-viewport-head">
-            <div class="studio3d-viewport-info" style="min-width:0;flex:1;">
-              <div class="studio3d-title-row">
-                <strong id="studio3d-viewport-title" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" data-i18n="studio3d.previewTitle">3D 模型预览</strong>
-                <span class="studio3d-size-pill hidden" id="studio3d-size-pill"></span>
-              </div>
-              <div class="studio3d-telemetry" id="studio3d-telemetry" data-i18n="studio3d.telemetryDefault">点选左侧模型即可拖拽旋转查看</div>
+            <div class="studio3d-head-left">
+              <strong id="studio3d-viewport-title" data-i18n="studio3d.previewTitle">3D 模型预览</strong>
+              <span class="studio3d-origin" id="studio3d-origin"></span>
             </div>
-            <div class="studio3d-viewport-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;pointer-events:auto;">
+            <div class="studio3d-viewport-actions">
               <div class="studio3d-render-seg" role="group" aria-label="3D 显示模式" data-i18n-aria-label="studio3d.displayModeAria">
                 <button type="button" class="studio3d-seg-btn" id="btn-studio3d-solid" aria-pressed="false" disabled data-i18n="studio3d.solidBtn">材质</button>
                 <button type="button" class="studio3d-seg-btn" id="btn-studio3d-wire" aria-pressed="false" disabled data-i18n="studio3d.wireBtn">线框</button>
@@ -587,21 +584,31 @@
                   <path d="M3 4.8V8h3.2" />
                 </svg>
               </button>
-              <button class="icon-btn studio3d-tool-icon" id="btn-studio3d-spin" type="button" title="开启 / 关闭自动旋转" aria-label="切换自动旋转" data-i18n-title="studio3d.autoSpinTitle" data-i18n-aria-label="studio3d.autoSpinAria" aria-pressed="false" disabled>
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <ellipse cx="8" cy="8" rx="6" ry="2.8" />
-                  <path d="M11.6 5.9l1.8.8-.8 1.8" />
-                  <circle cx="8" cy="8" r="1.3" fill="currentColor" stroke="none" />
+              <button class="icon-btn studio3d-tool-icon" id="btn-studio3d-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="studio3d-more-popover" title="模型信息与更多操作" aria-label="模型信息与更多操作" data-i18n-title="studio3d.moreMenuAria" data-i18n-aria-label="studio3d.moreMenuAria" disabled>
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <circle cx="3.2" cy="8" r="1.25" />
+                  <circle cx="8" cy="8" r="1.25" />
+                  <circle cx="12.8" cy="8" r="1.25" />
                 </svg>
               </button>
-              <button class="icon-btn studio3d-tool-icon" id="btn-studio3d-fullscreen" type="button" title="全屏查看" aria-label="全屏查看" data-i18n-title="studio3d.fullscreen" data-i18n-aria-label="studio3d.fullscreen" disabled>
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" />
-                </svg>
+              <button class="outline-btn studio3d-head-sec-btn hidden" id="btn-studio3d-replace-local" type="button" title="用本地 3D 模型文件替换此模型" data-i18n="studio3d.replaceLocal" data-i18n-title="studio3d.replaceLocalTitle">从文件替换…</button>
+              <button class="outline-btn studio3d-head-sec-btn" id="btn-studio3d-equip" type="button" title="将此 3D 模型带入对话" data-i18n="studio3d.equipBtn" data-i18n-title="studio3d.equipTitle" disabled>带入对话</button>
+            </div>
+            <!-- Stage More Menu (Info, Auto-Rotate, Fullscreen) -->
+            <div class="studio3d-menu studio3d-popover-more hidden" id="studio3d-more-popover" role="menu" aria-label="模型信息与更多操作" data-i18n-aria-label="studio3d.moreMenuAria">
+              <div class="studio3d-more-info" role="none">
+                <div class="studio3d-telemetry" id="studio3d-telemetry" data-i18n="studio3d.telemetryDefault">点选左侧模型即可拖拽旋转查看</div>
+                <div class="studio3d-more-info-path hidden" id="studio3d-info-path"></div>
+              </div>
+              <div class="studio3d-menu-sep" role="separator"></div>
+              <button class="studio3d-menu-item" id="btn-studio3d-spin" type="button" role="menuitemcheckbox" aria-checked="false" aria-pressed="false" disabled>
+                <span class="studio3d-menu-check" aria-hidden="true"></span>
+                <span class="studio3d-menu-label" data-i18n="studio3d.autoSpinMenu">自动旋转</span>
               </button>
-              <button class="outline-btn hidden" id="btn-studio3d-replace-local" type="button" title="用本地 3D 模型文件替换此模型" data-i18n="studio3d.replaceLocal" data-i18n-title="studio3d.replaceLocalTitle">替换模型</button>
-              <button class="outline-btn hidden" id="btn-studio3d-local3d-refine-saved" type="button" title="使用本地 Blender 基于此模型继续微调" data-i18n="studio3d.localRefineBtn" data-i18n-title="studio3d.localRefineSavedTitle">继续修改</button>
-              <button class="primary-btn" id="btn-studio3d-equip" type="button" title="将此 3D 模型带入对话并用到游戏里" data-i18n="studio3d.equipBtn" data-i18n-title="studio3d.equipTitle" disabled>用到游戏里</button>
+              <button class="studio3d-menu-item" id="btn-studio3d-fullscreen" type="button" role="menuitem" disabled>
+                <span class="studio3d-menu-check" aria-hidden="true"></span>
+                <span class="studio3d-menu-label" data-i18n="studio3d.fullscreen">全屏查看</span>
+              </button>
             </div>
           </div>
 
@@ -615,7 +622,7 @@
                 </svg>
               </div>
               <strong id="studio3d-empty-title" data-i18n="studio3d.previewTitle">3D 模型预览</strong>
-              <span class="agent-muted" id="studio3d-empty-sub" data-i18n="studio3d.emptySub">在下方描述想生成的 3D 模型，或从左侧导入本地模型即可拖拽旋转查看</span>
+              <span class="agent-muted" id="studio3d-empty-sub" data-i18n="studio3d.emptySub">在下方描述想新建的 3D 模型，或从左侧导入本地模型即可拖拽旋转查看</span>
             </div>
             <div class="studio3d-large-guard hidden" id="studio3d-large-guard" role="region" aria-label="大文件预览提示" data-i18n-aria-label="studio3d.largeGuardAria">
               <div class="studio3d-large-guard-card">
@@ -627,10 +634,10 @@
             </div>
           </div>
 
-          <!-- Active 3D Generation Progress / Ready-to-Import Strip -->
+          <!-- Active 3D Generation Progress / Ready Strip -->
           <div class="studio3d-task-strip hidden" id="studio3d-task-strip" role="region" aria-label="3D 生成进度" data-i18n-aria-label="studio3d.taskStripAria"></div>
 
-          <!-- Local Blender Live Progress Capsule -->
+          <!-- Local Blender Live Progress Strip -->
           <div class="studio3d-local3d-progress hidden" id="studio3d-local3d-progress" role="status" aria-live="polite">
             <div class="studio3d-local3d-progress-left">
               <span class="studio3d-local3d-spinner" aria-hidden="true"></span>
@@ -642,9 +649,9 @@
           </div>
           <div class="studio3d-local3d-error hidden" id="studio3d-local3d-error" role="alert"></div>
 
-          <!-- Local Blender Out-of-Project Unsaved Preview Bar -->
+          <!-- Quiet Hairline Unsaved Preview Bar -->
           <div class="studio3d-local3d-preview hidden" id="studio3d-local3d-preview" role="region" aria-label="本地建模未保存预览" data-i18n-aria-label="studio3d.localPreviewAria">
-            <!-- Popover 5: Local Blender Parameter Tuning (anchored upward above preview bar) -->
+            <!-- Upward Popover: Local Blender Parameter Tuning -->
             <div class="studio3d-popover studio3d-popover-params hidden" id="studio3d-local3d-params-popover" role="dialog" aria-label="调整模型参数" data-i18n-aria-label="studio3d.localParamsAria">
               <div class="studio3d-popover-head">
                 <span data-i18n="studio3d.localParamsTitle">调整模型参数</span>
@@ -659,37 +666,49 @@
                 </div>
               </div>
             </div>
+            <!-- Upward Menu: Preview More Actions (Params / Refine / Discard) -->
+            <div class="studio3d-menu studio3d-popover-preview-more hidden" id="studio3d-preview-more-popover" role="menu" aria-label="预览更多操作" data-i18n-aria-label="studio3d.previewMoreAria">
+              <button class="studio3d-menu-item hidden" id="btn-local3d-params" type="button" role="menuitem" aria-expanded="false" aria-controls="studio3d-local3d-params-popover">
+                <span class="studio3d-menu-check" aria-hidden="true"></span>
+                <span class="studio3d-menu-label" data-i18n="studio3d.localParamsBtn">调整参数…</span>
+              </button>
+              <button class="studio3d-menu-item hidden" id="btn-local3d-refine" type="button" role="menuitem">
+                <span class="studio3d-menu-check" aria-hidden="true"></span>
+                <span class="studio3d-menu-label" data-i18n="studio3d.localRefineBtn">继续修改</span>
+              </button>
+              <button class="studio3d-menu-item" id="btn-local3d-discard" type="button" role="menuitem">
+                <span class="studio3d-menu-check" aria-hidden="true"></span>
+                <span class="studio3d-menu-label" data-i18n="studio3d.localDiscardBtn">放弃</span>
+              </button>
+            </div>
             <div class="studio3d-local3d-preview-main">
               <div class="studio3d-local3d-preview-meta">
-                <span class="studio3d-local3d-badge" id="studio3d-local3d-badge" data-i18n="studio3d.localUnsavedBadge">未保存预览</span>
+                <strong class="studio3d-local3d-badge" id="studio3d-local3d-badge" data-i18n="studio3d.localUnsavedBadge">未保存</strong>
                 <span class="studio3d-local3d-stats" id="studio3d-local3d-stats"></span>
               </div>
               <div class="studio3d-local3d-preview-actions">
-                <button class="quiet-btn studio3d-local3d-action-btn" id="btn-local3d-discard" type="button" data-i18n="studio3d.localDiscardBtn">放弃</button>
-                <button class="outline-btn studio3d-local3d-action-btn hidden" id="btn-local3d-compare" type="button" data-i18n="studio3d.localComparePrev">对比上一版</button>
-                <button class="outline-btn studio3d-local3d-action-btn hidden" id="btn-local3d-params" type="button" aria-expanded="false" aria-controls="studio3d-local3d-params-popover" data-i18n="studio3d.localParamsBtn">调整参数</button>
-                <button class="outline-btn studio3d-local3d-action-btn" id="btn-local3d-refine" type="button" data-i18n="studio3d.localRefineBtn">继续修改</button>
-                <button class="primary-btn studio3d-local3d-save-btn" id="btn-local3d-adopt" type="button" disabled data-i18n="studio3d.localSaveBtn">保存到项目</button>
+                <button class="outline-btn studio3d-local3d-action-btn hidden" id="btn-local3d-compare" type="button" data-i18n="studio3d.localComparePrev">对比原版</button>
+                <button class="icon-btn studio3d-tool-icon" id="btn-local3d-preview-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="studio3d-preview-more-popover" title="调整参数与放弃" aria-label="调整参数与放弃" data-i18n-title="studio3d.previewMoreAria" data-i18n-aria-label="studio3d.previewMoreAria">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                    <circle cx="3.2" cy="8" r="1.25" />
+                    <circle cx="8" cy="8" r="1.25" />
+                    <circle cx="12.8" cy="8" r="1.25" />
+                  </svg>
+                </button>
+                <button class="primary-btn studio3d-local3d-save-btn" id="btn-local3d-adopt" type="button" disabled data-i18n="studio3d.localSaveBtn">保存为新模型</button>
               </div>
             </div>
             <div class="studio3d-local3d-preview-notice hidden" id="studio3d-local3d-preview-notice" role="status">
               <span class="studio3d-local3d-preview-notice-text" id="studio3d-local3d-preview-notice-text"></span>
-              <button class="outline-btn studio3d-local3d-save-as-new-btn hidden" id="btn-local3d-save-as-new" type="button" data-i18n="studio3d.localSaveAsNewBtn">另存为新模型</button>
+              <button class="outline-btn studio3d-local3d-save-as-new-btn hidden" id="btn-local3d-save-as-new" type="button" data-i18n="studio3d.localSaveAsNewBtn">保存为新模型</button>
             </div>
           </div>
 
-          <!-- Bottom Single-Surface Omni-Dock + Upward Floating Popovers -->
+          <!-- Bottom Single-Layer Minimal Dock + Upward Floating Popovers -->
           <div class="studio3d-dock-wrap" id="studio3d-dock-wrap">
-            <!-- Popover 4: Unified 3D Engine Switcher -->
-            <div class="studio3d-popover studio3d-popover-engine hidden" id="studio3d-engine-popover" role="dialog" aria-label="选择 3D 生成引擎" data-i18n-aria-label="studio3d.enginePopoverAria">
-              <div class="studio3d-popover-head">
-                <span data-i18n="studio3d.enginePopoverTitle">3D 生成引擎</span>
-                <button class="studio3d-popover-close" type="button" data-popover-close="true" aria-label="关闭浮层" data-i18n-aria-label="studio3d.closePopoverAria">×</button>
-              </div>
-              <div class="studio3d-engine-options" id="studio3d-engine-options"></div>
-              <div class="studio3d-engine-upsell hidden" id="studio3d-engine-upsell">
-                <button class="studio3d-engine-upsell-btn" id="btn-studio3d-engine-upsell" type="button" data-i18n="studio3d.localCloudUpsell">想要更精细的贴图与角色？连接云端 3D 服务（Voxa3D）↗</button>
-              </div>
+            <!-- 3-Line Native-Style Engine Menu (ZERO title, ZERO close X, ZERO cards, ZERO dots) -->
+            <div class="studio3d-menu studio3d-popover-engine hidden" id="studio3d-engine-popover" role="menu" aria-label="选择 3D 生成引擎" data-i18n-aria-label="studio3d.enginePopoverAria">
+              <div class="studio3d-engine-options" id="studio3d-engine-options" role="none"></div>
             </div>
             <!-- Popover 1: Reference Image Selector -->
             <div class="studio3d-popover studio3d-popover-ref hidden" id="studio3d-ref-popover" role="dialog" aria-label="添加 3D 参考图" data-i18n-aria-label="studio3d.refPopoverAria">
@@ -747,76 +766,34 @@
             </div>
 
             <div class="studio3d-omni-dock" id="studio3d-omni-dock">
-              <div class="studio3d-dock-header">
-                <span class="studio3d-dock-title" data-i18n="studio3d.dockTitle">3D 生成</span>
-                <div class="studio3d-dock-header-meta">
-                  <span class="agent-muted studio3d-prompt-limit" id="ai-3d-prompt-limit" hidden></span>
-                  <div class="studio3d-service-meta" id="studio3d-service-meta">
-                    <button
-                      class="studio3d-engine-trigger warn"
-                      id="ai-3d-cap-badge"
-                      type="button"
-                      aria-expanded="false"
-                      aria-controls="studio3d-engine-popover"
-                      title="查看或配置 AI 3D 服务"
-                      data-i18n-title="studio3d.configServiceTitle"
-                    >
-                      <span class="studio3d-engine-text" id="ai-3d-cap-badge-text" data-i18n="studio3d.configService">配置 3D 服务</span>
-                      <svg class="studio3d-engine-chevron" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-                        <path d="M4.5 6.5L8 10l3.5-3.5" />
-                      </svg>
-                    </button>
-                    <a
-                      class="studio3d-voxa-powered hidden"
-                      id="studio3d-voxa-powered"
-                      href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=desktop_app"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      data-voxa3d-external="true"
-                      data-voxa3d-configured="false"
-                      data-i18n="voxa3dPromo.studio3dPoweredBy"
-                      data-i18n-title="voxa3dPromo.homeFooterTitle"
-                      title="在系统浏览器打开 voxa3d.ai"
-                    >Powered by Voxa3D ↗</a>
-                  </div>
-                </div>
-              </div>
-
-              <!-- AI High-Detail 3D -->
               <div id="assets-ai-3d-section">
-                <div class="studio3d-voxa-guide" id="studio3d-voxa-guide" role="region" aria-label="Voxa3D 连接引导" data-i18n-aria-label="voxa3dPromo.studio3dGuideAria">
-                  <span class="studio3d-voxa-guide-text" data-i18n="voxa3dPromo.studio3dGuideText">连接 Voxa3D 后，可直接用文字或参考图生成 3D 模型</span>
-                  <div class="studio3d-voxa-guide-actions">
-                    <button
-                      class="studio3d-voxa-config-btn"
-                      id="btn-studio3d-voxa-config"
-                      type="button"
-                      data-i18n="voxa3dPromo.studio3dConfigureKey"
-                    >配置 Key</button>
-                    <a
-                      class="studio3d-voxa-ext-link"
-                      id="link-studio3d-voxa-visit"
-                      href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=desktop_app"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      data-voxa3d-external="true"
-                      data-i18n="voxa3dPromo.studio3dVisitLink"
-                      data-i18n-title="voxa3dPromo.getKeyTitle"
-                      title="在系统浏览器打开 voxa3d.ai 获取 API Key"
-                    >前往 voxa3d.ai ↗</a>
-                  </div>
-                </div>
                 <div class="studio3d-slot-context hidden" id="ai-3d-slot-context" role="status">
                   <span class="studio3d-slot-context-text" id="ai-3d-slot-context-text"></span>
                   <button class="quiet-btn studio3d-slot-context-clear" id="btn-ai-3d-slot-context-clear" type="button" data-i18n="studio3d.unlinkSlot">取消关联</button>
                 </div>
+
+                <!-- Target Header Row: ONLY visible in Refine mode -->
                 <div class="studio3d-local3d-edit-bar hidden" id="studio3d-local3d-edit-bar" role="status">
                   <span class="studio3d-local3d-edit-text" id="studio3d-local3d-edit-text"></span>
-                  <button class="quiet-btn studio3d-slot-context-clear" id="btn-local3d-edit-exit" type="button" data-i18n="studio3d.localExitRefine">退出微调</button>
+                  <button class="studio3d-target-exit" id="btn-local3d-edit-exit" type="button" data-i18n="studio3d.localExitRefine">新建 3D</button>
                 </div>
-                <div class="studio3d-local3d-dock-note hidden" id="studio3d-local3d-dock-note" role="status">
-                  <span class="studio3d-local3d-dock-note-text" id="studio3d-local3d-dock-note-text"></span>
-                  <button class="quiet-btn studio3d-slot-context-clear hidden" id="btn-local3d-dock-note-action" type="button"></button>
+
+                <!-- One-Time Honest Referential Edit Confirmation Guard -->
+                <div class="studio3d-referential-guard hidden" id="studio3d-referential-guard" role="region" aria-label="修改目标确认" data-i18n-aria-label="studio3d.refGuardAria">
+                  <div class="studio3d-ref-guard-head">
+                    <svg class="studio3d-alert-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M8 2.2 14.2 13H1.8L8 2.2Z" />
+                      <path d="M8 6.2v3.3" />
+                      <path d="M8 11.4v.3" />
+                    </svg>
+                    <span class="studio3d-ref-guard-text" id="studio3d-ref-guard-text"></span>
+                  </div>
+                  <div class="studio3d-ref-guard-actions">
+                    <button class="outline-btn studio3d-guard-btn hidden" id="btn-studio3d-ref-guard-refine" type="button" data-i18n="studio3d.refGuardRefine">优化此模型</button>
+                    <button class="outline-btn studio3d-guard-btn" id="btn-studio3d-ref-guard-new" type="button" data-i18n="studio3d.refGuardNew">仍按新模型生成</button>
+                    <button class="outline-btn studio3d-guard-btn hidden" id="btn-studio3d-ref-guard-chat" type="button" data-i18n="studio3d.refGuardChat">带入对话修改</button>
+                    <button class="quiet-btn studio3d-guard-btn" id="btn-studio3d-ref-guard-cancel" type="button" data-i18n="settings.cancel">取消</button>
+                  </div>
                 </div>
 
                 <textarea
@@ -824,9 +801,18 @@
                   class="text-field studio3d-prompt-input studio3d-prompt-textarea"
                   rows="2"
                   aria-describedby="ai-3d-prompt-limit"
-                  placeholder="描述你想生成的 3D 模型（外观、材质、配色等，Shift+Enter 换行）…"
+                  placeholder="描述你想新建的 3D 模型（外观、材质、配色等）…"
                   data-i18n-placeholder="studio3d.promptPh"
                 ></textarea>
+
+                <!-- Quiet Single-Line Status / Boundary / Fault Note -->
+                <div class="studio3d-local3d-dock-note hidden" id="studio3d-local3d-dock-note" role="status">
+                  <div class="studio3d-dock-note-left">
+                    <span class="studio3d-dock-note-icon hidden" id="studio3d-local3d-dock-note-icon" aria-hidden="true"></span>
+                    <span class="studio3d-local3d-dock-note-text" id="studio3d-local3d-dock-note-text"></span>
+                  </div>
+                  <button class="studio3d-inline-action hidden" id="btn-local3d-dock-note-action" type="button"></button>
+                </div>
 
                 <div class="studio3d-dock-bar">
                   <div class="studio3d-dock-left">
@@ -842,6 +828,23 @@
                       </div>
                     </div>
 
+                    <!-- Monochrome Engine Trigger (Next to + Reference Image, ZERO colored dots!) -->
+                    <button
+                      class="studio3d-engine-trigger"
+                      id="ai-3d-cap-badge"
+                      type="button"
+                      aria-haspopup="menu"
+                      aria-expanded="false"
+                      aria-controls="studio3d-engine-popover"
+                      title="切换 3D 生成引擎"
+                      data-i18n-title="studio3d.configServiceTitle"
+                    >
+                      <span class="studio3d-engine-icon" id="ai-3d-engine-icon" aria-hidden="true"></span>
+                      <span class="studio3d-engine-text" id="ai-3d-cap-badge-text" data-i18n="studio3d.configService">配置 3D</span>
+                      <span class="studio3d-engine-chevron" id="ai-3d-engine-chevron" aria-hidden="true">⌄</span>
+                    </button>
+
+                    <!-- Lightweight 3-way Category Seg (Visible in Free Create, HIDDEN & locked in Refine mode) -->
                     <div
                       class="studio3d-category-seg"
                       id="ai-3d-category-seg"
@@ -865,7 +868,7 @@
                         data-ai3d-category="character"
                         role="radio"
                         aria-checked="false"
-                        title="角色：10 万面精细档位，自动附带自然站姿便于绑骨动画"
+                        title="角色：精细档位，默认自然站姿"
                         data-i18n="studio3d.categoryCharacter"
                         data-i18n-title="studio3d.categoryCharacterTitle"
                       >角色</button>
@@ -875,7 +878,7 @@
                         data-ai3d-category="vehicle"
                         role="radio"
                         aria-checked="false"
-                        title="载具：10 万面精细档位，载具结构友好规范"
+                        title="载具：精细档位，载具结构规范"
                         data-i18n="studio3d.categoryVehicle"
                         data-i18n-title="studio3d.categoryVehicleTitle"
                       >载具</button>
@@ -893,6 +896,7 @@
                   </div>
 
                   <div class="studio3d-dock-right">
+                    <span class="studio3d-prompt-limit" id="ai-3d-prompt-limit" hidden></span>
                     <button class="primary-btn studio3d-gen-btn" id="btn-ai-3d-generate" type="button" data-i18n="studio3d.generateBtn">生成 3D</button>
                   </div>
                 </div>

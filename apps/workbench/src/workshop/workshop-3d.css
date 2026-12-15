@@ -1,11 +1,167 @@
 /* ============================================================================
- * VoxaGame — 3D Model Workshop Single-Surface Dock, Floating Popovers & Contrast
- * Apple Craft Restrained Surfaces · Single Pure-White CTA · Dark + Light Parity
+ * VoxaGame — 3D Model Workshop V3 Apple Craft Shell
+ * Zero Colored Dots · Zero Status Pills · Single Primary CTA · WCAG AA (>= 4.5:1)
  * ============================================================================ */
 
-/* ---------- 1. Viewport Top Head & Canvas Sizing (Zero Bottom Clipping) ---------- */
-.studio3d-viewport-pane {
-  background: radial-gradient(ellipse 64% 54% at 50% 46%, #1c1e24 0%, #111216 58%, #0c0d10 100%);
+/* ---------- 0. Scoped Design Tokens (Dark Default + Light Parity) ---------- */
+.studio3d-shell {
+  --s3d-bg: #111216;
+  --s3d-shelf: #131419;
+  --s3d-stage: radial-gradient(circle at 50% 48%, #1a1d26 0%, #12141b 66%, #0e1015 100%);
+  --s3d-dock: #181920;
+  --s3d-hair: rgba(255, 255, 255, 0.085);
+  --s3d-hair-strong: rgba(255, 255, 255, 0.14);
+  --s3d-fg: #f3f4f6;
+  --s3d-sub: #a3a9b6;
+  --s3d-hover: rgba(255, 255, 255, 0.06);
+  --s3d-sel: rgba(255, 255, 255, 0.10);
+  --s3d-cta-bg: #f4f4f5;
+  --s3d-cta-fg: #111216;
+  --s3d-sec-bg: rgba(255, 255, 255, 0.07);
+  --s3d-sec-fg: #f3f4f6;
+  --s3d-menu-bg: rgba(28, 30, 38, 0.97);
+  --s3d-menu-shadow: 0 16px 40px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  --s3d-focus: rgba(243, 244, 246, 0.45);
+  --s3d-error-bg: rgba(239, 68, 68, 0.12);
+  --s3d-error-fg: #fca5a5;
+}
+
+[data-theme="light"] .studio3d-shell,
+:root[data-theme="light"] .studio3d-shell {
+  --s3d-bg: #f7f7f8;
+  --s3d-shelf: #f9f9fa;
+  --s3d-stage: radial-gradient(circle at 50% 48%, #eef0f4 0%, #e5e8ee 68%, #dfe3ea 100%);
+  --s3d-dock: #ffffff;
+  --s3d-hair: rgba(15, 23, 42, 0.09);
+  --s3d-hair-strong: rgba(15, 23, 42, 0.15);
+  --s3d-fg: #14161a;
+  --s3d-sub: #4f5563;
+  --s3d-hover: rgba(15, 23, 42, 0.05);
+  --s3d-sel: rgba(15, 23, 42, 0.09);
+  --s3d-cta-bg: #14161a;
+  --s3d-cta-fg: #ffffff;
+  --s3d-sec-bg: #eef0f4;
+  --s3d-sec-fg: #14161a;
+  --s3d-menu-bg: rgba(255, 255, 255, 0.98);
+  --s3d-menu-shadow: 0 16px 36px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.11);
+  --s3d-focus: rgba(20, 22, 26, 0.36);
+  --s3d-error-bg: #fdf2f0;
+  --s3d-error-fg: #9a2c16;
+}
+
+/* ---------- 1. Left Shelf (Single-Line Monochrome Rows) ---------- */
+.studio3d-shelf {
+  background: var(--s3d-shelf);
+  border-right: 1px solid var(--s3d-hair);
+}
+
+.studio3d-shelf-title {
+  color: var(--s3d-sub);
+}
+
+.studio3d-shelf-list {
+  gap: 2px;
+}
+
+.studio3d-shelf-section-label {
+  padding: 8px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--s3d-sub);
+  letter-spacing: 0.01em;
+}
+
+.studio3d-shelf-list > .studio3d-shelf-section-label:first-child {
+  padding-top: 2px;
+}
+
+.studio3d-shelf-list .studio3d-shelf-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 34px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--s3d-fg);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 450;
+  text-align: left;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.studio3d-shelf-list .studio3d-shelf-item:hover {
+  background: var(--s3d-hover);
+  color: var(--s3d-fg);
+}
+
+.studio3d-shelf-list .studio3d-shelf-item.active {
+  background: var(--s3d-sel);
+  border-color: transparent;
+  color: var(--s3d-fg);
+  font-weight: 560;
+}
+
+.studio3d-shelf-list .studio3d-shelf-item:focus-visible,
+.studio3d-shelf-new:focus-visible,
+.studio3d-shelf-secondary:focus-visible {
+  outline: 2px solid var(--s3d-focus);
+  outline-offset: -2px;
+}
+
+.studio3d-shelf-icon {
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  color: var(--s3d-sub);
+}
+
+.studio3d-shelf-item.active .studio3d-shelf-icon {
+  color: var(--s3d-fg);
+}
+
+.studio3d-shelf-name {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: inherit;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio3d-shelf-note {
+  flex: 0 0 auto;
+  max-width: 78px;
+  font-size: 11px;
+  color: var(--s3d-sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio3d-shelf-item .studio3d-shelf-progress {
+  flex-basis: 100%;
+  margin-top: 2px;
+}
+
+.studio3d-shelf-empty {
+  color: var(--s3d-sub);
+}
+
+/* ---------- 2. Stage Pane & Hairline Top Bar ---------- */
+.studio3d-shell .studio3d-viewport-pane,
+[data-theme="light"] .studio3d-shell .studio3d-viewport-pane {
+  background: var(--s3d-stage);
+  color: var(--s3d-fg);
 }
 
 .studio3d-viewport-head {
@@ -13,17 +169,16 @@
   top: auto;
   left: auto;
   right: auto;
-  z-index: 6;
+  z-index: 8;
   flex: 0 0 auto;
-  min-height: 52px;
-  padding: 10px 20px;
+  min-height: 50px;
+  padding: 0 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-  background: rgba(16, 18, 23, 0.80);
-  backdrop-filter: blur(18px);
+  border-bottom: 1px solid var(--s3d-hair);
+  background: var(--s3d-bg);
   pointer-events: auto;
 }
 
@@ -31,103 +186,193 @@
   display: none;
 }
 
+.studio3d-head-left {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
 #studio3d-viewport-title {
   font-size: 14px !important;
   font-weight: 600;
   letter-spacing: -0.015em;
-  color: rgba(255, 255, 255, 0.94);
+  color: var(--s3d-fg);
   line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.studio3d-viewport-pane .studio3d-telemetry {
-  margin-top: 2px;
-  font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.48);
+.studio3d-origin {
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--s3d-sub);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.studio3d-viewport-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  pointer-events: auto;
 }
 
 .studio3d-render-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   padding: 2px;
-  border: 0;
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.065);
+  background: var(--s3d-sec-bg);
+  border: 1px solid var(--s3d-hair);
 }
 
 .studio3d-seg-btn {
   height: 24px;
-  padding: 0 10px;
+  padding: 0 9px;
+  border: 0;
   border-radius: 5px;
+  background: transparent;
+  font-family: inherit;
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.62);
+  font-weight: 500;
+  color: var(--s3d-sub);
+  cursor: pointer;
+}
+
+.studio3d-seg-btn:hover:not(:disabled) {
+  color: var(--s3d-fg);
 }
 
 .studio3d-seg-btn.active {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
-  font-weight: 560;
+  background: var(--s3d-dock);
+  color: var(--s3d-fg);
+  font-weight: 600;
 }
 
 .studio3d-tool-icon {
   width: 28px;
   height: 28px;
-  border: 0;
+  border: 1px solid var(--s3d-hair);
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.065);
-  color: rgba(255, 255, 255, 0.78);
+  background: transparent;
+  color: var(--s3d-sub);
+  display: inline-grid;
+  place-items: center;
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
-.studio3d-tool-icon:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+.studio3d-tool-icon:hover:not(:disabled),
+.studio3d-tool-icon.is-popover-open {
+  background: var(--s3d-hover);
+  border-color: var(--s3d-hair-strong);
+  color: var(--s3d-fg);
 }
 
-.studio3d-tool-icon.active {
-  background: rgba(255, 255, 255, 0.16);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
-  color: #ffffff;
+.studio3d-tool-icon:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
-.studio3d-viewport-head .outline-btn {
-  height: 28px;
-  padding: 0 11px;
-  border: 0;
+.studio3d-shell .studio3d-head-sec-btn,
+.studio3d-shell #btn-studio3d-equip,
+.studio3d-shell #btn-studio3d-replace-local {
+  height: 29px;
+  padding: 0 12px;
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.075);
-  color: rgba(255, 255, 255, 0.88);
-  font-size: 12px;
-}
-
-.studio3d-viewport-head .outline-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
-}
-
-#btn-studio3d-equip {
-  height: 30px;
-  padding: 0 14px;
-  border-radius: 8px;
+  border: 1px solid var(--s3d-hair-strong);
+  background: var(--s3d-sec-bg);
+  color: var(--s3d-sec-fg);
+  font-family: inherit;
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
 }
 
-/* Sensible viewport min-height so 1280x760 / 1280x800 NEVER clip the dock */
+.studio3d-shell .studio3d-head-sec-btn:hover:not(:disabled),
+.studio3d-shell #btn-studio3d-equip:hover:not(:disabled),
+.studio3d-shell #btn-studio3d-replace-local:hover:not(:disabled) {
+  background: var(--s3d-sel);
+  color: var(--s3d-fg);
+}
+
+.studio3d-shell #btn-studio3d-equip:disabled,
+.studio3d-shell #btn-studio3d-replace-local:disabled {
+  background: var(--s3d-sec-bg);
+  color: var(--s3d-sec-fg);
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.studio3d-shell #btn-studio3d-equip.hidden,
+.studio3d-shell #btn-studio3d-replace-local.hidden {
+  display: none;
+}
+
+/* Stage More Menu (Anchored Downward Right) */
+.studio3d-popover-more {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 16px;
+  min-width: 224px;
+  max-width: 300px;
+}
+
+.studio3d-more-info {
+  padding: 6px 9px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.studio3d-viewport-pane .studio3d-telemetry {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--s3d-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.studio3d-more-info-path {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--s3d-sub);
+  word-break: break-all;
+}
+
+.studio3d-more-info-path.hidden {
+  display: none;
+}
+
+/* ---------- 3. Viewport Canvas Sizing (Zero Bottom Clipping) ---------- */
 .studio3d-viewport-canvas-wrap {
   flex: 1 1 0;
-  min-height: 200px;
+  min-height: 190px;
   display: flex;
   align-items: center;
   justify-content: center;
+  background: transparent;
 }
 
 #studio3d-inline-canvas,
 .studio3d-viewport-canvas-wrap .studio3d-inline-canvas {
-  min-height: 200px;
+  min-height: 190px;
 }
 
-@media (max-height: 800px) {
+@media (max-height: 780px) {
   .studio3d-viewport-canvas-wrap,
   #studio3d-inline-canvas,
   .studio3d-viewport-canvas-wrap .studio3d-inline-canvas {
-    min-height: 160px;
+    min-height: 140px;
   }
 }
 
@@ -135,12 +380,12 @@
   width: 44px;
   height: 44px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.045);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  background: var(--s3d-sec-bg);
+  border: 1px solid var(--s3d-hair);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: rgba(255, 255, 255, 0.56);
+  color: var(--s3d-sub);
   margin-bottom: 4px;
 }
 
@@ -151,53 +396,137 @@
 .studio3d-viewport-empty strong {
   font-size: 14px;
   font-weight: 600;
-  color: rgba(255, 255, 255, 0.92);
+  color: var(--s3d-fg);
 }
 
 .studio3d-viewport-empty .agent-muted {
   font-size: 12.5px;
   line-height: 1.5;
-  color: rgba(255, 255, 255, 0.44);
+  color: var(--s3d-sub);
 }
 
-/* ---------- 2. Dock Wrapper & Upward Floating Popovers ---------- */
+/* ---------- 4. Single-Layer Minimal Dock & Upward Popovers ---------- */
 .studio3d-dock-wrap {
   position: relative;
   flex: 0 0 auto;
-  padding: 0 18px 14px;
+  padding: 10px 14px 14px;
+  background: var(--s3d-bg);
+  border-top: 1px solid var(--s3d-hair);
   z-index: 12;
 }
 
-.studio3d-omni-dock {
+.studio3d-shell .studio3d-omni-dock,
+[data-theme="light"] .studio3d-shell .studio3d-omni-dock {
   margin: 0;
-  padding: 10px 12px 11px;
-  border: 0;
-  border-radius: 14px;
-  background: rgba(24, 26, 32, 0.94);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.11), 0 10px 28px rgba(0, 0, 0, 0.34);
-  color: rgba(255, 255, 255, 0.92);
+  padding: 10px 12px 9px;
+  border: 1px solid var(--s3d-hair-strong);
+  border-radius: 12px;
+  background: var(--s3d-dock);
+  box-shadow: none;
+  color: var(--s3d-fg);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   max-height: min(46vh, 300px);
   overflow-y: auto;
 }
 
-/* Floating frosted-glass popovers opening UPWARD over the 3D stage (0 bottom clip!) */
+/* Native-Style Menus (3-Line Engine Menu, Stage More, Preview More) */
+.studio3d-menu {
+  position: absolute;
+  min-width: 204px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--s3d-menu-bg);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: var(--s3d-menu-shadow);
+  color: var(--s3d-fg);
+  z-index: 32;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow-y: auto;
+}
+
+.studio3d-menu.hidden {
+  display: none;
+}
+
+.studio3d-menu-item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--s3d-fg);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 450;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 100ms ease;
+}
+
+.studio3d-menu-item:hover:not(:disabled),
+.studio3d-menu-item:focus-visible {
+  background: var(--s3d-hover);
+  outline: none;
+}
+
+.studio3d-menu-item:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--s3d-focus);
+}
+
+.studio3d-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.studio3d-menu-item.hidden {
+  display: none;
+}
+
+.studio3d-menu-check {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--s3d-fg);
+  text-align: center;
+  line-height: 1;
+}
+
+.studio3d-menu-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio3d-menu-sep {
+  height: 1px;
+  background: var(--s3d-hair);
+  margin: 4px 6px;
+}
+
+/* Dialog Popovers (Reference Picker, Dev Task ID, Local .blend Import, Params) */
 .studio3d-popover {
   position: absolute;
   bottom: calc(100% + 6px);
-  left: 18px;
-  width: min(368px, calc(100% - 36px));
-  max-height: min(380px, calc(100vh - 260px));
+  left: 14px;
+  width: min(368px, calc(100% - 28px));
+  max-height: min(360px, calc(100vh - 250px));
   overflow-y: auto;
   padding: 12px 14px;
   border-radius: 12px;
-  background: rgba(26, 28, 35, 0.96);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), 0 16px 40px rgba(0, 0, 0, 0.52);
-  color: rgba(255, 255, 255, 0.92);
+  background: var(--s3d-menu-bg);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: var(--s3d-menu-shadow);
+  color: var(--s3d-fg);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -210,11 +539,11 @@
 }
 
 .studio3d-popover-ref {
-  width: min(340px, calc(100% - 36px));
+  width: min(340px, calc(100% - 28px));
 }
 
 .studio3d-popover-dev-task {
-  width: min(352px, calc(100% - 36px));
+  width: min(352px, calc(100% - 28px));
 }
 
 .studio3d-popover-dev-task .secret-row {
@@ -224,31 +553,32 @@
 }
 
 .studio3d-popover-dev-task .secret-row label {
-  font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.62);
+  font-size: 12px;
+  color: var(--s3d-sub);
   white-space: nowrap;
 }
 
-.studio3d-popover-dev-task .secret-row .text-field {
+.studio3d-popover-dev-task .secret-row .text-field,
+.studio3d-pop-field .text-field {
   flex: 1 1 0;
   min-width: 0;
-  height: 28px;
+  height: 30px;
   font-size: 12px;
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.055);
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  color: rgba(255, 255, 255, 0.92);
+  background: var(--s3d-dock);
+  border: 1px solid var(--s3d-hair-strong);
+  color: var(--s3d-fg);
 }
 
 .studio3d-popover-dev-task .secret-row .outline-btn {
-  height: 28px;
+  height: 30px;
   padding: 0 10px;
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
 .studio3d-popover-import {
-  width: min(388px, calc(100% - 36px));
+  width: min(388px, calc(100% - 28px));
 }
 
 .studio3d-popover-head {
@@ -257,10 +587,10 @@
   justify-content: space-between;
   gap: 8px;
   padding-bottom: 7px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 12px;
+  border-bottom: 1px solid var(--s3d-hair);
+  font-size: 12.5px;
   font-weight: 600;
-  color: rgba(255, 255, 255, 0.92);
+  color: var(--s3d-fg);
 }
 
 .studio3d-popover-close {
@@ -269,7 +599,7 @@
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: rgba(255, 255, 255, 0.52);
+  color: var(--s3d-sub);
   font-size: 14px;
   line-height: 1;
   display: inline-flex;
@@ -279,14 +609,14 @@
 }
 
 .studio3d-popover-close:hover {
-  background: rgba(255, 255, 255, 0.09);
-  color: #ffffff;
+  background: var(--s3d-hover);
+  color: var(--s3d-fg);
 }
 
 .studio3d-pop-status {
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
-  color: rgba(255, 255, 255, 0.52);
+  color: var(--s3d-sub);
 }
 
 .studio3d-pop-foot {
@@ -295,7 +625,7 @@
   justify-content: space-between;
   gap: 8px;
   padding-top: 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid var(--s3d-hair);
 }
 
 .studio3d-pop-field {
@@ -305,17 +635,8 @@
 }
 
 .studio3d-pop-field > span {
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.58);
-}
-
-.studio3d-pop-field .text-field {
-  height: 30px;
-  font-size: 12px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.055);
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  color: rgba(255, 255, 255, 0.92);
+  font-size: 11.5px;
+  color: var(--s3d-sub);
 }
 
 .studio3d-pop-actions {
@@ -332,84 +653,57 @@
   align-items: center;
 }
 
-/* ---------- 3. Dock Header, Service Trigger & Voxa3D Attribution ---------- */
-.studio3d-dock-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: nowrap;
-  min-height: 26px;
-}
-
-.studio3d-dock-title {
-  font-size: 12px;
-  font-weight: 560;
-  letter-spacing: -0.01em;
-  color: rgba(244, 244, 245, 0.72);
-  white-space: nowrap;
-}
-
-.studio3d-dock-header-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  margin-left: auto;
-  min-width: 0;
-}
-
-.studio3d-service-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
+/* ---------- 5. Monochrome Engine Trigger (ZERO Colored Dots!) ---------- */
 .studio3d-engine-trigger {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
-  padding: 0 8px;
-  border: 0;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--s3d-hair);
   border-radius: 7px;
   background: transparent;
-  color: rgba(244, 244, 245, 0.72);
+  color: var(--s3d-fg);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
-  max-width: 220px;
-  transition: background 140ms ease, color 140ms ease;
+  max-width: 190px;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.studio3d-engine-trigger::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.34);
-  flex-shrink: 0;
-}
-
-.studio3d-engine-trigger.saved::before {
-  background: #34d399;
-}
-
-.studio3d-engine-trigger.warn::before {
-  background: rgba(251, 191, 36, 0.88);
-}
-
-.studio3d-engine-trigger:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.075);
-  color: rgba(255, 255, 255, 0.96);
+.studio3d-engine-trigger:hover:not(:disabled):not(.is-static),
+.studio3d-engine-trigger.is-popover-open,
+.studio3d-engine-trigger[aria-expanded="true"] {
+  background: var(--s3d-hover);
+  border-color: var(--s3d-hair-strong);
+  color: var(--s3d-fg);
 }
 
 .studio3d-engine-trigger:focus-visible {
-  outline: 2px solid rgba(255, 255, 255, 0.34);
+  outline: 2px solid var(--s3d-focus);
   outline-offset: 1px;
+}
+
+.studio3d-engine-trigger.is-static {
+  cursor: default;
+  border-color: transparent;
+  background: transparent;
+  color: var(--s3d-sub);
+  padding-left: 5px;
+  padding-right: 5px;
+}
+
+.studio3d-engine-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: currentColor;
 }
 
 .studio3d-engine-text {
@@ -421,109 +715,35 @@
 
 .studio3d-engine-chevron {
   flex: 0 0 auto;
-  opacity: 0.66;
+  font-size: 10.5px;
+  line-height: 1;
+  color: var(--s3d-sub);
 }
 
-.studio3d-prompt-limit {
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: rgba(244, 244, 245, 0.56);
-  white-space: nowrap;
-}
-
-.studio3d-prompt-limit.is-over-limit {
-  color: #f87171;
-  font-weight: 560;
-}
-
-.studio3d-voxa-powered {
-  font-size: 11.5px;
-  line-height: 1.3;
-  color: rgba(244, 244, 245, 0.64);
-  text-decoration: none;
-  white-space: nowrap;
-  padding-left: 8px;
-  border-left: 1px solid rgba(255, 255, 255, 0.12);
-  transition: color 140ms ease;
-}
-
-.studio3d-voxa-powered:hover {
-  color: rgba(244, 244, 245, 0.84);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.studio3d-voxa-powered.hidden {
+.studio3d-engine-chevron.hidden {
   display: none;
 }
 
-/* Compact Single-Line Unconfigured Voxa3D Strip */
-.studio3d-voxa-guide {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: nowrap;
-  padding: 5px 9px;
-  margin-bottom: 4px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.045);
-}
-
-.studio3d-voxa-guide.hidden {
-  display: none;
-}
-
-.studio3d-voxa-guide-text {
-  font-size: 11.5px;
-  line-height: 1.35;
-  color: rgba(244, 244, 245, 0.68);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.studio3d-voxa-guide-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+.studio3d-inline-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 1.5px solid var(--s3d-hair-strong);
+  border-top-color: currentColor;
+  display: inline-block;
   flex-shrink: 0;
+  animation: studio3dLocalSpin 0.85s linear infinite;
 }
 
-.studio3d-voxa-config-btn {
-  height: 24px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.10);
-  color: rgba(244, 244, 245, 0.92);
-  font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 520;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease;
+/* ---------- 6. Prompt Area & Bottom Action Row ---------- */
+#assets-ai-3d-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
 }
 
-.studio3d-voxa-config-btn:hover {
-  background: rgba(255, 255, 255, 0.17);
-  color: #ffffff;
-}
-
-.studio3d-voxa-ext-link {
-  font-size: 11.5px;
-  line-height: 1.4;
-  color: rgba(244, 244, 245, 0.60);
-  text-decoration: none;
-  white-space: nowrap;
-  transition: color 140ms ease;
-}
-
-.studio3d-voxa-ext-link:hover {
-  color: #ffffff;
-  text-decoration: underline;
-  text-underline-offset: 3px;
+#assets-ai-3d-section.hidden {
+  display: none;
 }
 
 .studio3d-slot-context {
@@ -531,12 +751,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 9px;
-  margin-bottom: 4px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.065);
-  color: rgba(255, 255, 255, 0.88);
-  font-size: 11.5px;
+  padding: 2px 0;
+  color: var(--s3d-fg);
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -546,6 +763,7 @@
 
 .studio3d-slot-context-text {
   min-width: 0;
+  font-weight: 560;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -553,33 +771,27 @@
 
 .studio3d-slot-context-clear {
   flex-shrink: 0;
-  font-size: 11px;
-  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--s3d-sub);
+  padding: 2px 4px;
 }
 
-/* ---------- 4. Borderless Single-Surface Prompt Area & Integrated Action Bar ---------- */
-#assets-ai-3d-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.studio3d-slot-context-clear:hover {
+  color: var(--s3d-fg);
 }
 
-#assets-ai-3d-section.hidden {
-  display: none;
-}
-
-.studio3d-omni-dock .studio3d-prompt-textarea {
+.studio3d-shell .studio3d-omni-dock .studio3d-prompt-textarea {
   width: 100%;
   height: auto;
   min-height: 44px;
   max-height: 108px;
-  padding: 4px 4px 2px;
+  padding: 2px 0;
   border: 0;
   border-radius: 0;
   outline: none;
   box-shadow: none;
   background: transparent;
-  color: rgba(255, 255, 255, 0.94);
+  color: var(--s3d-fg);
   line-height: 1.5;
   font-family: inherit;
   font-size: 13px;
@@ -588,19 +800,31 @@
   box-sizing: border-box;
 }
 
-.studio3d-omni-dock .studio3d-prompt-textarea::placeholder {
-  color: rgba(255, 255, 255, 0.36);
+.studio3d-shell .studio3d-omni-dock .studio3d-prompt-textarea::placeholder {
+  color: var(--s3d-sub);
 }
 
-.studio3d-omni-dock .studio3d-prompt-textarea:focus {
+.studio3d-shell .studio3d-omni-dock .studio3d-prompt-textarea:focus {
   border: 0;
   box-shadow: none;
   background: transparent;
 }
 
-.studio3d-omni-dock .studio3d-prompt-textarea:disabled {
-  opacity: 0.55;
+.studio3d-shell .studio3d-omni-dock .studio3d-prompt-textarea:disabled {
+  opacity: 0.65;
   cursor: not-allowed;
+}
+
+.studio3d-prompt-limit {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--s3d-sub);
+  white-space: nowrap;
+}
+
+.studio3d-prompt-limit.is-over-limit {
+  color: var(--s3d-error-fg);
+  font-weight: 600;
 }
 
 .studio3d-dock-bar {
@@ -608,15 +832,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-top: 7px;
-  border-top: 1px solid rgba(255, 255, 255, 0.075);
   flex-wrap: nowrap;
 }
 
 .studio3d-dock-left {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
   flex-wrap: wrap;
 }
@@ -624,11 +846,11 @@
 .studio3d-dock-right {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   flex: 0 0 auto;
 }
 
-/* Inline Reference Image Pill (replaces bulky full-width nested strip) */
+/* Inline Reference Image Control */
 .studio3d-ref-inline {
   display: inline-flex;
   align-items: center;
@@ -647,12 +869,12 @@
 }
 
 .studio3d-ref-selected {
-  height: 27px;
+  height: 28px;
   padding: 0 6px 0 4px;
   gap: 6px;
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.14);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  background: var(--s3d-sec-bg);
+  border: 1px solid var(--s3d-hair-strong);
   max-width: 176px;
 }
 
@@ -661,7 +883,7 @@
   height: 19px;
   border-radius: 4px;
   object-fit: cover;
-  background: #0e1015;
+  background: var(--s3d-bg);
   flex-shrink: 0;
 }
 
@@ -670,9 +892,9 @@
 }
 
 .studio3d-ref-name {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
-  color: rgba(255, 255, 255, 0.94);
+  color: var(--s3d-fg);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -690,7 +912,7 @@
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: rgba(244, 244, 245, 0.68);
+  color: var(--s3d-sub);
   font-size: 12px;
   line-height: 1;
   display: inline-flex;
@@ -701,32 +923,30 @@
 }
 
 .studio3d-ref-clear:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  background: var(--s3d-hover);
+  color: var(--s3d-fg);
 }
 
-/* Reference Picker Triggers & Project Thumbnail Grid inside Popover */
+/* Reference Picker inside Popover */
 .studio3d-ref-trigger {
   height: 28px;
   padding: 0 10px;
-  border: 0;
+  border: 1px solid var(--s3d-hair-strong);
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.085);
-  color: rgba(244, 244, 245, 0.92);
+  background: var(--s3d-sec-bg);
+  color: var(--s3d-fg);
   font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 520;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  transition: background 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease;
 }
 
 .studio3d-ref-trigger:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
+  background: var(--s3d-sel);
 }
 
 .studio3d-ref-trigger:disabled {
-  opacity: 0.42;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
@@ -735,7 +955,7 @@
   flex-direction: column;
   gap: 7px;
   padding-top: 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid var(--s3d-hair);
 }
 
 .studio3d-ref-picker-head {
@@ -743,12 +963,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
-  color: rgba(244, 244, 245, 0.68);
+  font-size: 12px;
+  color: var(--s3d-sub);
 }
 
 .studio3d-ref-picker-close {
-  font-size: 11px;
+  font-size: 11.5px;
   padding: 2px 6px;
 }
 
@@ -766,22 +986,20 @@
   align-items: center;
   gap: 4px;
   padding: 4px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.05);
-  color: rgba(244, 244, 245, 0.86);
+  background: var(--s3d-sec-bg);
+  color: var(--s3d-fg);
   cursor: pointer;
-  transition: background 140ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .studio3d-ref-picker-item:hover {
-  background: rgba(255, 255, 255, 0.12);
-  transform: translateY(-1px);
+  background: var(--s3d-sel);
 }
 
 .studio3d-ref-picker-item.is-selected {
-  background: rgba(255, 255, 255, 0.15);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
+  background: var(--s3d-sel);
+  border-color: var(--s3d-hair-strong);
 }
 
 .studio3d-ref-picker-thumb {
@@ -789,7 +1007,7 @@
   aspect-ratio: 1 / 1;
   border-radius: 5px;
   object-fit: cover;
-  background: #0e1015;
+  background: var(--s3d-bg);
   display: block;
 }
 
@@ -797,17 +1015,17 @@
   width: 100%;
   aspect-ratio: 1 / 1;
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--s3d-hover);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 10px;
-  color: rgba(244, 244, 245, 0.45);
+  font-size: 11px;
+  color: var(--s3d-sub);
 }
 
 .studio3d-ref-picker-caption {
   width: 100%;
-  font-size: 10px;
+  font-size: 11px;
   text-align: center;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -816,50 +1034,40 @@
 
 .studio3d-ref-picker-empty {
   grid-column: 1 / -1;
-  font-size: 11.5px;
-  color: rgba(244, 244, 245, 0.56);
+  font-size: 12px;
+  color: var(--s3d-sub);
   padding: 6px 2px;
 }
 
-/* ---------- 5. Neutral Tonal Dock Controls & 3-Way Type Segmented Control ---------- */
+/* Monochrome Dock Chips & Lightweight 3-Way Category Seg */
 .studio3d-dock-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 27px;
+  height: 28px;
   padding: 0 9px;
-  border: 0;
+  border: 1px solid var(--s3d-hair);
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.055);
-  color: rgba(244, 244, 245, 0.72);
+  background: transparent;
+  color: var(--s3d-fg);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease;
+  transition: background 120ms ease, border-color 120ms ease;
 }
 
-.studio3d-dock-chip:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.11);
-  color: rgba(255, 255, 255, 0.94);
-}
-
+.studio3d-dock-chip:hover:not(:disabled),
 .studio3d-dock-chip.is-active,
 .studio3d-dock-chip.is-popover-open {
-  background: rgba(255, 255, 255, 0.15);
-  color: #ffffff;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
-  font-weight: 540;
-}
-
-.studio3d-dock-chip.is-active:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.20);
-  color: #ffffff;
+  background: var(--s3d-hover);
+  border-color: var(--s3d-hair-strong);
+  color: var(--s3d-fg);
 }
 
 .studio3d-dock-chip:disabled {
-  opacity: 0.42;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
@@ -867,420 +1075,98 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 27px;
+  height: 28px;
   padding: 2px;
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.055);
+  background: var(--s3d-sec-bg);
+  border: 1px solid var(--s3d-hair);
+}
+
+.studio3d-category-seg.hidden {
+  display: none;
 }
 
 .studio3d-category-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 23px;
-  padding: 0 10px;
+  height: 22px;
+  padding: 0 9px;
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: rgba(244, 244, 245, 0.60);
+  color: var(--s3d-sub);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease;
+  transition: background 120ms ease, color 120ms ease;
 }
 
 .studio3d-category-btn:hover:not(:disabled) {
-  color: rgba(255, 255, 255, 0.92);
+  color: var(--s3d-fg);
 }
 
 .studio3d-category-btn.is-active {
-  background: rgba(255, 255, 255, 0.15);
-  color: #ffffff;
-  font-weight: 560;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
-}
-
-.studio3d-category-btn.is-active:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.19);
-  color: #ffffff;
+  background: var(--s3d-dock);
+  color: var(--s3d-fg);
+  font-weight: 600;
 }
 
 .studio3d-category-btn:focus-visible {
-  outline: 2px solid rgba(255, 255, 255, 0.34);
+  outline: 2px solid var(--s3d-focus);
   outline-offset: 1px;
 }
 
 .studio3d-category-btn:disabled {
-  opacity: 0.42;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-.studio3d-omni-dock .studio3d-gen-btn {
-  height: 30px;
-  padding: 0 14px;
-  border-radius: 8px;
+/* Primary Dock CTA */
+.studio3d-shell .studio3d-omni-dock .studio3d-gen-btn {
+  height: 29px;
+  padding: 0 13px;
+  border-radius: 7px;
+  border: 0;
+  background: var(--s3d-cta-bg);
+  color: var(--s3d-cta-fg);
+  font-family: inherit;
   font-size: 12.5px;
   font-weight: 600;
   white-space: nowrap;
+  cursor: pointer;
 }
 
-/* ---------- 6. Light Theme Parity (Complete WCAG AA >= 4.5:1 Contrast) ---------- */
-[data-theme="light"] .studio3d-viewport-pane,
-:root[data-theme="light"] .studio3d-viewport-pane {
-  background: radial-gradient(ellipse 68% 58% at 50% 44%, #f8fafc 0%, #eff2f6 58%, #e6ebf2 100%);
+.studio3d-shell .studio3d-omni-dock .studio3d-gen-btn:hover:not(:disabled) {
+  background: var(--s3d-cta-bg);
+  color: var(--s3d-cta-fg);
+  opacity: 0.92;
 }
 
-[data-theme="light"] .studio3d-viewport-head,
-:root[data-theme="light"] .studio3d-viewport-head {
-  background: rgba(255, 255, 255, 0.88);
-  border-bottom-color: rgba(15, 23, 42, 0.08);
+.studio3d-shell .studio3d-omni-dock .studio3d-gen-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
-[data-theme="light"] #studio3d-viewport-title,
-:root[data-theme="light"] #studio3d-viewport-title {
-  color: #161618;
+.studio3d-shell .studio3d-omni-dock .primary-btn.is-secondary-cta:not(:disabled) {
+  background: var(--s3d-sec-bg);
+  color: var(--s3d-sec-fg);
+  border: 1px solid var(--s3d-hair-strong);
+  box-shadow: none;
+  font-weight: 500;
 }
 
-[data-theme="light"] .studio3d-viewport-pane .studio3d-telemetry,
-:root[data-theme="light"] .studio3d-viewport-pane .studio3d-telemetry {
-  color: rgba(22, 22, 24, 0.56);
-}
-
-[data-theme="light"] .studio3d-render-seg,
-:root[data-theme="light"] .studio3d-render-seg {
-  background: rgba(15, 23, 42, 0.06);
-  border: 0;
-}
-
-[data-theme="light"] .studio3d-seg-btn,
-:root[data-theme="light"] .studio3d-seg-btn {
-  color: rgba(22, 22, 24, 0.64);
-}
-
-[data-theme="light"] .studio3d-seg-btn.active,
-:root[data-theme="light"] .studio3d-seg-btn.active {
-  background: #ffffff;
-  color: #161618;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
-}
-
-[data-theme="light"] .studio3d-tool-icon,
-[data-theme="light"] .studio3d-viewport-head .outline-btn,
-:root[data-theme="light"] .studio3d-tool-icon,
-:root[data-theme="light"] .studio3d-viewport-head .outline-btn {
-  background: rgba(15, 23, 42, 0.06);
-  border: 0;
-  color: #1e293b;
-}
-
-[data-theme="light"] .studio3d-tool-icon:hover:not(:disabled),
-[data-theme="light"] .studio3d-viewport-head .outline-btn:hover:not(:disabled) {
-  background: rgba(15, 23, 42, 0.11);
-  color: #0f172a;
-}
-
-[data-theme="light"] .studio3d-tool-icon.active,
-:root[data-theme="light"] .studio3d-tool-icon.active {
-  background: rgba(15, 23, 42, 0.12);
-  border: 0;
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.16);
-  color: #161618;
-}
-
-[data-theme="light"] #btn-studio3d-equip,
-:root[data-theme="light"] #btn-studio3d-equip {
-  background: #161618;
-  color: #ffffff;
-}
-
-[data-theme="light"] #btn-studio3d-equip:hover:not(:disabled),
-:root[data-theme="light"] #btn-studio3d-equip:hover:not(:disabled) {
-  background: #27272a;
-}
-
-[data-theme="light"] .studio3d-empty-emblem {
-  background: rgba(15, 23, 42, 0.05);
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.08);
-  color: rgba(15, 23, 42, 0.52);
-}
-
-[data-theme="light"] .studio3d-viewport-empty strong {
-  color: #161618;
-}
-
-[data-theme="light"] .studio3d-viewport-empty .agent-muted {
-  color: rgba(22, 22, 24, 0.56);
-}
-
-/* Light Mode Omni-Dock — Full Contrast Override (Fixes White-on-White Regression!) */
-[data-theme="light"] .studio3d-omni-dock,
-:root[data-theme="light"] .studio3d-omni-dock {
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.11), 0 8px 26px rgba(15, 23, 42, 0.08);
-  color: #161618;
-}
-
-[data-theme="light"] .studio3d-omni-dock .agent-muted,
-[data-theme="light"] .studio3d-omni-dock .field-label > span,
-[data-theme="light"] .studio3d-omni-dock .checkbox-inline {
-  color: rgba(22, 22, 24, 0.62);
-}
-
-[data-theme="light"] .studio3d-dock-title,
-:root[data-theme="light"] .studio3d-dock-title {
-  color: rgba(15, 23, 42, 0.72);
-}
-
-[data-theme="light"] .studio3d-prompt-limit {
-  color: rgba(22, 22, 24, 0.62);
-}
-
-[data-theme="light"] .studio3d-prompt-limit.is-over-limit {
-  color: #dc2626;
-}
-
-[data-theme="light"] .studio3d-engine-trigger,
-:root[data-theme="light"] .studio3d-engine-trigger {
-  color: rgba(15, 23, 42, 0.76);
-}
-
-[data-theme="light"] .studio3d-engine-trigger::before,
-:root[data-theme="light"] .studio3d-engine-trigger::before {
-  background: rgba(15, 23, 42, 0.30);
-}
-
-[data-theme="light"] .studio3d-engine-trigger.saved::before,
-:root[data-theme="light"] .studio3d-engine-trigger.saved::before {
-  background: #10b981;
-}
-
-[data-theme="light"] .studio3d-engine-trigger.warn::before,
-:root[data-theme="light"] .studio3d-engine-trigger.warn::before {
-  background: #d97706;
-}
-
-[data-theme="light"] .studio3d-engine-trigger:hover:not(:disabled),
-:root[data-theme="light"] .studio3d-engine-trigger:hover:not(:disabled) {
-  background: rgba(15, 23, 42, 0.065);
-  color: #0f172a;
-}
-
-[data-theme="light"] .studio3d-voxa-powered,
-:root[data-theme="light"] .studio3d-voxa-powered {
-  color: rgba(15, 23, 42, 0.70);
-  border-left-color: rgba(15, 23, 42, 0.14);
-}
-
-[data-theme="light"] .studio3d-voxa-powered:hover,
-:root[data-theme="light"] .studio3d-voxa-powered:hover {
-  color: #0f172a;
-}
-
-[data-theme="light"] .studio3d-voxa-guide,
-:root[data-theme="light"] .studio3d-voxa-guide {
-  background: rgba(15, 23, 42, 0.045);
-}
-
-[data-theme="light"] .studio3d-voxa-guide-text,
-:root[data-theme="light"] .studio3d-voxa-guide-text {
-  color: rgba(15, 23, 42, 0.74);
-}
-
-[data-theme="light"] .studio3d-voxa-config-btn,
-:root[data-theme="light"] .studio3d-voxa-config-btn {
-  background: rgba(15, 23, 42, 0.085);
-  color: #161618;
-}
-
-[data-theme="light"] .studio3d-voxa-config-btn:hover,
-:root[data-theme="light"] .studio3d-voxa-config-btn:hover {
-  background: rgba(15, 23, 42, 0.14);
-  color: #09090b;
-}
-
-[data-theme="light"] .studio3d-voxa-ext-link,
-:root[data-theme="light"] .studio3d-voxa-ext-link {
-  color: rgba(15, 23, 42, 0.72);
-}
-
-[data-theme="light"] .studio3d-voxa-ext-link:hover,
-:root[data-theme="light"] .studio3d-voxa-ext-link:hover {
-  color: #0f172a;
-}
-
-[data-theme="light"] .studio3d-slot-context,
-:root[data-theme="light"] .studio3d-slot-context {
-  background: rgba(15, 23, 42, 0.06);
-  color: #1e293b;
-}
-
-[data-theme="light"] .studio3d-omni-dock .studio3d-prompt-textarea {
-  background: transparent;
-  color: #161618;
-}
-
-[data-theme="light"] .studio3d-omni-dock .studio3d-prompt-textarea::placeholder {
-  color: rgba(22, 22, 24, 0.42);
-}
-
-[data-theme="light"] .studio3d-dock-bar {
-  border-top-color: rgba(15, 23, 42, 0.08);
-}
-
-[data-theme="light"] .studio3d-dock-chip,
-:root[data-theme="light"] .studio3d-dock-chip {
-  background: rgba(15, 23, 42, 0.06);
-  color: rgba(15, 23, 42, 0.78);
-}
-
-[data-theme="light"] .studio3d-dock-chip:hover:not(:disabled) {
-  background: rgba(15, 23, 42, 0.11);
-  color: #0f172a;
-}
-
-[data-theme="light"] .studio3d-dock-chip.is-active,
-[data-theme="light"] .studio3d-dock-chip.is-popover-open,
-:root[data-theme="light"] .studio3d-dock-chip.is-active {
-  background: rgba(15, 23, 42, 0.12);
-  color: #161618;
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.16);
-}
-
-[data-theme="light"] .studio3d-dock-chip.is-active:hover:not(:disabled) {
-  background: rgba(15, 23, 42, 0.17);
-  color: #09090b;
-}
-
-[data-theme="light"] .studio3d-category-seg,
-:root[data-theme="light"] .studio3d-category-seg {
-  background: rgba(15, 23, 42, 0.06);
-}
-
-[data-theme="light"] .studio3d-category-btn,
-:root[data-theme="light"] .studio3d-category-btn {
-  color: rgba(15, 23, 42, 0.68);
-}
-
-[data-theme="light"] .studio3d-category-btn:hover:not(:disabled),
-:root[data-theme="light"] .studio3d-category-btn:hover:not(:disabled) {
-  color: #0f172a;
-}
-
-[data-theme="light"] .studio3d-category-btn.is-active,
-:root[data-theme="light"] .studio3d-category-btn.is-active {
-  background: rgba(15, 23, 42, 0.12);
-  color: #161618;
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.14);
-}
-
-[data-theme="light"] .studio3d-category-btn.is-active:hover:not(:disabled),
-:root[data-theme="light"] .studio3d-category-btn.is-active:hover:not(:disabled) {
-  background: rgba(15, 23, 42, 0.16);
-  color: #09090b;
-}
-
-[data-theme="light"] .studio3d-ref-selected {
-  background: rgba(15, 23, 42, 0.10);
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.14);
-}
-
-[data-theme="light"] .studio3d-ref-name {
-  color: #161618;
-}
-
-[data-theme="light"] .studio3d-ref-clear {
-  color: rgba(15, 23, 42, 0.56);
-}
-
-[data-theme="light"] .studio3d-ref-clear:hover:not(:disabled) {
-  background: rgba(15, 23, 42, 0.10);
-  color: #0f172a;
-}
-
-[data-theme="light"] .studio3d-omni-dock .outline-btn {
-  border-color: rgba(15, 23, 42, 0.16);
-  color: #1e293b;
-}
-
-[data-theme="light"] .studio3d-omni-dock .outline-btn:hover:not(:disabled) {
-  background: rgba(15, 23, 42, 0.07);
-  color: #0f172a;
-}
-
-[data-theme="light"] .studio3d-omni-dock .primary-btn {
-  background: #161618;
-  color: #ffffff;
-}
-
-[data-theme="light"] .studio3d-omni-dock .primary-btn:hover:not(:disabled) {
-  background: #27272a;
-}
-
-/* Light Mode Floating Popovers */
-[data-theme="light"] .studio3d-popover {
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.11), 0 14px 36px rgba(15, 23, 42, 0.14);
-  color: #161618;
-}
-
-[data-theme="light"] .studio3d-popover-head {
-  border-bottom-color: rgba(15, 23, 42, 0.08);
-  color: #161618;
-}
-
-[data-theme="light"] .studio3d-popover-close {
-  color: rgba(15, 23, 42, 0.52);
-}
-
-[data-theme="light"] .studio3d-popover-close:hover {
-  background: rgba(15, 23, 42, 0.08);
-  color: #0f172a;
-}
-
-[data-theme="light"] .studio3d-pop-status,
-[data-theme="light"] .studio3d-popover-dev-task .secret-row label,
-[data-theme="light"] .studio3d-pop-field > span,
-[data-theme="light"] .studio3d-ref-picker-head,
-[data-theme="light"] .studio3d-ref-picker-empty {
-  color: rgba(15, 23, 42, 0.62);
-}
-
-[data-theme="light"] .studio3d-popover-dev-task .secret-row .text-field,
-[data-theme="light"] .studio3d-pop-field .text-field {
-  background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.14);
-  color: #161618;
-}
-
-[data-theme="light"] .studio3d-pop-foot,
-[data-theme="light"] .studio3d-ref-picker {
-  border-top-color: rgba(15, 23, 42, 0.08);
-}
-
-[data-theme="light"] .studio3d-ref-trigger {
-  background: rgba(15, 23, 42, 0.075);
-  color: #1e293b;
-}
-
-[data-theme="light"] .studio3d-ref-trigger:hover:not(:disabled) {
-  background: rgba(15, 23, 42, 0.13);
-  color: #0f172a;
-}
-
-[data-theme="light"] .studio3d-ref-picker-item {
-  background: rgba(15, 23, 42, 0.045);
-  color: #1e293b;
-}
-
-[data-theme="light"] .studio3d-ref-picker-item:hover {
-  background: rgba(15, 23, 42, 0.10);
+.studio3d-shell .studio3d-omni-dock .primary-btn.is-secondary-cta:hover:not(:disabled) {
+  background: var(--s3d-sel);
+  color: var(--s3d-fg);
+  opacity: 1;
 }
 
 @media (max-width: 1020px) {
   .studio3d-dock-wrap {
-    padding: 0 14px 12px;
+    padding: 8px 12px 12px;
   }
 
   .studio3d-dock-bar {
