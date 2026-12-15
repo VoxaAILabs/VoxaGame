@@ -13,7 +13,8 @@ macOS 常规安装包由 electron-builder 用已配置的 Developer ID Applicati
 - `CSC_LINK`：Base64 编码的 Developer ID Application `.p12` 证书（或文件路径）
 - `CSC_KEY_PASSWORD`：`.p12` 证书密码
 - **推荐公证方式（Keychain Profile）**：先通过 `xcrun notarytool store-credentials "pressmake-notary" --apple-id ... --team-id ...` 按安全提示录入，再配置 `APPLE_NOTARY_KEYCHAIN_PROFILE=pressmake-notary`
-- **CI 备用方式**：配置 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`（`apps/desktop/electron-builder.yml` 已设 `mac.notarize: false` 确保仅走 `afterSign` 单通道，且失败日志自动脱敏）
+- **App Store Connect API Key 方式**：配置 `APPLE_API_KEY`（`.p8` 路径）、`APPLE_API_KEY_ID`（及团队密钥所需的 `APPLE_API_ISSUER`）
+- **CI 备用方式**：配置 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`（`apps/desktop/electron-builder.yml` 已设 `mac.notarize: false`，通过 `scripts/notarize-mac.mjs` 统一执行非 Mach-O 静态资源忽略、DMG 自动签章、单次 DMG 公证提交 + `.dmg`/`.app` 双装订 + 从已装订 `.app` 刷新 `.zip`，失败日志自动脱敏）
 
 权限声明文件位于 `apps/desktop/packaging/entitlements.mac.plist`（已启用 `hardenedRuntime: true`）。构建命令：
 ```bash

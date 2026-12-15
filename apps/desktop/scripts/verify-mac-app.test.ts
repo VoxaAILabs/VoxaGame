@@ -7,6 +7,7 @@ import {
   EXPECTED_MAC_BUNDLE_NAME,
   resolveMacSigning,
   verifyMacApp,
+  verifyMacDmg,
 } from "./verify-mac-app.mjs";
 
 const { run, readFile } = vi.hoisted(() => ({ run: vi.fn(), readFile: vi.fn() }));
@@ -108,6 +109,47 @@ describe("macOS installation signature gate", () => {
       .mockResolvedValueOnce({ stdout: `designated => ${stableRequirement}\n` })
       .mockRejectedValueOnce(new Error("nested signature invalid, Developer ID Application: fixture signatory"));
     await expect(verifyMacApp(bundle, team)).rejects.toThrow(/^VoxaGame failed macOS signature verification$/);
+  });
+
+  it("verifies a signed DMG has matching Team ID, Developer ID authority, secure timestamp, and deep strict validity", async () => {
+    const dmg = "/tmp/VoxaGame-0.1.0-mac-arm64.dmg";
+    run.mockReset();
+    run.mockImplementation(async (_binary: string, args: string[]) => {
+      if (args[0] === "-dv") {
+        return {
+          stderr: [
+            `Authority=Developer ID Application: Fixture (${team})`,
+            "Authority=Developer ID Certification Authority",
+            "Authority=Apple Root CA",
+            "Timestamp=Dec 15, 2026 at 11:30:00",
+            `TeamIdentifier=${team}`,
+          ].join("\n"),
+        };
+      }
+      return {};
+    });
+
+    await expect(verifyMacDmg(dmg, team)).resolves.toBe(team);
+    expect(run).toHaveBeenCalledWith("/usr/bin/codesign", ["-dv", "--verbose=2", dmg]);
+    expect(run).toHaveBeenCalledWith("/usr/bin/codesign", ["--verify", "--deep", "--strict", dmg]);
+
+    await expect(verifyMacDmg(dmg, undefined)).rejects.toThrow("Configure the expected");
+    await expect(verifyMacDmg(dmg, "BBBBB11111")).rejects.toThrow("Signing team mismatch");
+
+    run.mockResolvedValueOnce({
+      stderr: `Authority=Apple Development: Fixture (${team})\nTimestamp=Dec 15, 2026 at 11:30:00\nTeamIdentifier=${team}\n`,
+    });
+    await expect(verifyMacDmg(dmg, team)).rejects.toThrow("Missing Developer ID Application authority");
+
+    run.mockResolvedValueOnce({
+      stderr: `Authority=Developer ID Application: Fixture (${team})\nSigned Time=Dec 15, 2026 at 11:30:00\nTeamIdentifier=${team}\n`,
+    });
+    await expect(verifyMacDmg(dmg, team)).rejects.toThrow("Missing secure timestamp");
+
+    run.mockResolvedValueOnce({
+      stderr: `Authority=Developer ID Application: Fixture (${team})\nTimestamp=Dec 15, 2026 at 11:30:00\nTeamIdentifier=${team}\n`,
+    }).mockRejectedValueOnce(new Error("sealed resource missing, Developer ID Application: secret"));
+    await expect(verifyMacDmg(dmg, team)).rejects.toThrow(/^VoxaGame DMG failed macOS signature verification$/);
   });
 
   it("lets the certificate-free macOS CI smoke build run even when electron-builder calls afterSign", async () => {

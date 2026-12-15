@@ -10,21 +10,29 @@ import { resolveMacSigning } from "./verify-mac-app.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(__dirname, "..");
 
-// Non-Mach-O static assets sealed inside bundle CodeResources; skipping per-file codesign on local --dir
-// builds avoids hundreds of redundant codesign invocations while preserving Mach-O/bundle signing and Team ID.
-export const MAC_DIR_NON_MACHO_SIGN_IGNORE = String.raw`\.(?:pak|dat|bin|nib|icns|hdr|glb|jpe?g|png|webp|ttf|wasm)$`;
+// Non-Mach-O static assets sealed inside bundle CodeResources; skipping per-file codesign on both
+// local --dir and release dist builds avoids 415+ redundant `codesign --timestamp` TSA round-trips
+// while preserving full Mach-O, .dylib, .so, .node, .framework, nested .app, and top-level bundle signing.
+export const MAC_NON_MACHO_SIGN_IGNORE = String.raw`\.(?:pak|dat|bin|nib|icns|hdr|glb|jpe?g|png|webp|ttf|wasm)$`;
+export const MAC_DIR_NON_MACHO_SIGN_IGNORE = MAC_NON_MACHO_SIGN_IGNORE;
 
 export function parseBuilderCliArgs(argv) {
   const isDirOnly = argv.includes("--dir");
   const archFlagIndex = argv.indexOf("--arch");
   const arch = archFlagIndex >= 0 && argv[archFlagIndex + 1] ? argv[archFlagIndex + 1] : process.arch;
-  return { isDirOnly, arch };
+  const targetsFlagIndex = argv.indexOf("--targets");
+  const rawTargets = targetsFlagIndex >= 0 && argv[targetsFlagIndex + 1] ? argv[targetsFlagIndex + 1] : "";
+  const macTargets = rawTargets
+    ? rawTargets.split(",").map((target) => target.trim()).filter(Boolean)
+    : undefined;
+  return { isDirOnly, arch, ...(macTargets?.length ? { macTargets } : {}) };
 }
 
 export function createBuilderInvocation({
   platform = process.platform,
   arch = process.arch,
   isDirOnly = false,
+  macTargets = ["dmg", "zip"],
   signing = null,
   env = process.env,
 } = {}) {
@@ -32,25 +40,35 @@ export function createBuilderInvocation({
   const nextEnv = { ...env };
   const stageDir = path.join(desktopDir, signing ? "build-stage-signed" : "build-stage");
   const notarization = resolveMacNotarizationConfig(nextEnv);
+  const effectiveMacTargets = isDirOnly
+    ? ["dir"]
+    : (Array.isArray(macTargets) && macTargets.length > 0 ? macTargets : ["dmg", "zip"]);
+  const hasMacDmgTarget = platform === "darwin" && effectiveMacTargets.includes("dmg");
   const shouldNotarize = Boolean(platform === "darwin" && signing && notarization.shouldNotarize);
   const requireMacTimestamp =
     !isDirOnly ||
     shouldNotarize ||
     isTruthyEnvFlag(nextEnv.PRESSMAKE_MAC_TIMESTAMP);
+  const notarizationMode = !shouldNotarize
+    ? "none"
+    : hasMacDmgTarget
+      ? "dmg-single-submission"
+      : "app-direct";
 
   if (platform === "darwin") {
     if (signing) {
       if (signing.name) nextEnv.CSC_NAME = signing.name;
       nextEnv.PRESSMAKE_MAC_EXPECTED_TEAM = signing.team;
-      builderArgs.push("--config.forceCodeSigning=true", "--config.directories.output=../release/signed");
+      builderArgs.push(
+        "--config.forceCodeSigning=true",
+        "--config.directories.output=../release/signed",
+        `--config.mac.signIgnore=${MAC_NON_MACHO_SIGN_IGNORE}`,
+      );
       if (!requireMacTimestamp) {
-        builderArgs.push(
-          "--config.mac.timestamp=none",
-          `--config.mac.signIgnore=${MAC_DIR_NON_MACHO_SIGN_IGNORE}`,
-        );
+        builderArgs.push("--config.mac.timestamp=none");
       }
     }
-    builderArgs.push("--mac", ...(isDirOnly ? ["dir"] : ["dmg", "zip"]), `--${arch}`);
+    builderArgs.push("--mac", ...effectiveMacTargets, `--${arch}`);
   } else if (platform === "win32") {
     builderArgs.push("--win", ...(isDirOnly ? ["dir"] : ["nsis"]), `--${arch}`);
   } else {
@@ -81,6 +99,7 @@ export function createBuilderInvocation({
     builderEnv,
     requireMacTimestamp,
     shouldNotarize,
+    notarizationMode,
   };
 }
 
@@ -94,7 +113,9 @@ async function runNodeScript(scriptPath, scriptArgs, cwd, env, hideMacIdentity =
     const signingValues = [
       env.CSC_NAME, env.CSC_LINK, env.CSC_KEY_PASSWORD, env.CSC_KEYCHAIN,
       env.CSC_INSTALLER_LINK, env.CSC_INSTALLER_KEY_PASSWORD, env.PRESSMAKE_MAC_EXPECTED_TEAM,
-      env.APPLE_ID, env.APPLE_TEAM_ID, env.APPLE_APP_SPECIFIC_PASSWORD, env.APPLE_NOTARY_KEYCHAIN_PROFILE,
+      env.APPLE_ID, env.APPLE_TEAM_ID, env.APPLE_APP_SPECIFIC_PASSWORD,
+      env.APPLE_NOTARY_KEYCHAIN_PROFILE, env.APPLE_KEYCHAIN,
+      env.APPLE_API_KEY, env.APPLE_API_KEY_ID, env.APPLE_API_ISSUER,
     ].flatMap((value) => value?.trim().split(/\r?\n/) ?? []).filter(Boolean);
     for (const [input, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
       createInterface({ input }).on("line", (line) => {
@@ -117,13 +138,14 @@ async function runNodeScript(scriptPath, scriptArgs, cwd, env, hideMacIdentity =
 }
 
 async function main() {
-  const { isDirOnly, arch } = parseBuilderCliArgs(process.argv.slice(2));
+  const { isDirOnly, arch, macTargets } = parseBuilderCliArgs(process.argv.slice(2));
   const platform = process.platform;
   const signing = platform === "darwin" ? await resolveMacSigning(process.env) : null;
   const { stageDir, stageArgs, stageEnv, builderArgs, builderEnv } = createBuilderInvocation({
     platform,
     arch,
     isDirOnly,
+    macTargets,
     signing,
     env: process.env,
   });
