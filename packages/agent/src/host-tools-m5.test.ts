@@ -1160,11 +1160,8 @@ rl.on("line", (line) => {
       decimateRatio: 0.5,
     });
     expect(unknownKey.ok).toBe(false);
-    expect(unknownKey.text).toContain("Unsupported parameter(s)");
-    expect(unknownKey.text).toContain("<unknown field>");
-    expect(unknownKey.text).toContain("Allowed parameters:");
-    expect(unknownKey.text).not.toContain("targetPolycount");
-    expect(unknownKey.text).not.toContain("decimateRatio");
+    expect(unknownKey.text).toContain("Unknown argument(s): targetPolycount, decimateRatio");
+    expect(unknownKey.text).toContain("Valid arguments for process_3d_actor:");
     expect(treeReport.valid).toBe(true);
   });
 });
