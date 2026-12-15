@@ -564,6 +564,11 @@ export function formatStudio3dDisplayName(relPath: string, friendlyLabel?: strin
   if (legacyLabel) {
     return tr(legacyLabel[0], legacyLabel[1]);
   }
+  const localMatch = /^local-([a-f0-9]{32})-v1$/i.exec(base);
+  if (localMatch) {
+    const shortId = localMatch[1]!.slice(0, 6);
+    return tr(`本地模型 · ${shortId}`, `Local Model · ${shortId}`);
+  }
   return base.replace(/[_]+/g, " ").trim() || base;
 }
 

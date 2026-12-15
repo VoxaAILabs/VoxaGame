@@ -14,6 +14,7 @@ import {
   isLargeGlbPreviewFile,
   isRawSourceModelPath,
 } from "./studio3d-models.js";
+import type { Local3dShelfEntry } from "./local-3d.js";
 import {
   mediaCacheKey,
   type AssetsWorkshopContext,
@@ -114,6 +115,11 @@ export interface Studio3dStageCallbacks {
   insertInstructionIntoComposer(instruction: string, dedupeToken?: string | null): void;
   readProjectMediaTasks(projectId: string): PersistedMediaTask[];
   handleAi3d(resume: boolean, taskLabelOverride?: string): Promise<void>;
+  onModelSceneLoaded?(model: Studio3dActiveModel): void;
+  onModelSceneError?(model: Studio3dActiveModel, error: Error): void;
+  onWorkspaceGlbSelected?(file: WorkspaceFileEntry): void;
+  getLocal3dShelfEntry?(): Local3dShelfEntry | null;
+  hasUnsavedLocal3dPreview?(): boolean;
 }
 
 export function createStudio3dStageController(
@@ -163,9 +169,11 @@ export function createStudio3dStageController(
         if (telemetryEl) {
           telemetryEl.textContent = statsLine;
         }
+        if (active) callbacks.onModelSceneLoaded?.(active);
         syncStudio3dViewportControls();
       },
       onError: (err) => {
+        const active = localState.studio3dActiveModel;
         const telemetryEl = document.getElementById("studio3d-telemetry");
         const emptyEl = document.getElementById("studio3d-viewport-empty");
         const emptyTitle = document.getElementById("studio3d-empty-title");
@@ -180,6 +188,7 @@ export function createStudio3dStageController(
         emptyEl?.classList.remove("hidden");
         inlineCanvas.classList.add("hidden");
         inlineGlbViewer?.getWebGlCanvas()?.classList.add("hidden");
+        if (active) callbacks.onModelSceneError?.(active, err);
         syncStudio3dViewportControls();
       },
     });
@@ -287,11 +296,13 @@ export function createStudio3dStageController(
     const isWire = Boolean(inlineGlbViewer?.getWireframe());
     const isSpinning = Boolean(inlineGlbViewer?.getAutoSpin());
     const isRawActive = Boolean(active?.relPath && isRawSourceModelPath(active.relPath));
+    const isUnsavedLocal = Boolean(active?.isUnsavedLocalPreview);
 
     viewportHead?.classList.toggle("hidden", !hasHeadTarget);
-    // Keep ONE pure-white primary CTA per screen: when top-right Use-in-Game is active, soften dock submit CTA.
-    const equipActive = hasModel && Boolean(snap) && !isRawActive;
-    dom.btnAi3dGenerate.classList.toggle("is-secondary-cta", equipActive);
+    // Keep ONE pure-white primary CTA per screen: when top-right Use-in-Game or unsaved preview Save CTA is active, soften dock submit CTA.
+    const equipActive = hasModel && Boolean(snap) && !isRawActive && !isUnsavedLocal;
+    const localSaveActive = Boolean(callbacks.hasUnsavedLocal3dPreview?.() && isUnsavedLocal);
+    dom.btnAi3dGenerate.classList.toggle("is-secondary-cta", equipActive || localSaveActive);
 
     if (btnSolid) {
       btnSolid.disabled = !hasModel;
@@ -311,7 +322,8 @@ export function createStudio3dStageController(
     }
     if (btnFullscreen) btnFullscreen.disabled = !hasModel;
     if (btnEquip) {
-      btnEquip.disabled = !hasModel || !snap || isRawActive;
+      btnEquip.classList.toggle("hidden", isUnsavedLocal);
+      btnEquip.disabled = !hasModel || !snap || isRawActive || isUnsavedLocal;
       btnEquip.textContent = tr("用到游戏里", "Use in Game");
       btnEquip.title = isRawActive
         ? tr("未压缩源文件不直接进游戏，请选择优化后的游戏模型", "Uncompressed source files cannot go directly into the game. Select an optimized game model.")
@@ -320,7 +332,7 @@ export function createStudio3dStageController(
           : tr("将此 3D 模型带入对话并用到游戏里", "Send this 3D model to chat to use in the game");
     }
     if (btnReplace) {
-      const canShowReplace = Boolean(active?.slotId && !isRawActive && desktop.pickLocalAssetFile);
+      const canShowReplace = Boolean(active?.slotId && !isRawActive && !isUnsavedLocal && desktop.pickLocalAssetFile);
       btnReplace.classList.toggle("hidden", !canShowReplace);
       btnReplace.disabled =
         !canShowReplace ||
@@ -335,11 +347,11 @@ export function createStudio3dStageController(
 
   function clearInlineStudio3dViewport(emptyTitle?: string, emptySub?: string): void {
     localState.studio3dLoadSeq++;
-    const prevUrl = localState.studio3dActiveModel?.glbDataUrl;
+    const prevModel = localState.studio3dActiveModel;
     localState.studio3dActiveModel = null;
     localState.studio3dLargeGuardFile = null;
     inlineGlbViewer?.clear();
-    revokeUnusedModelUrl(prevUrl);
+    revokeUnusedModelUrl(prevModel?.glbDataUrl, Boolean(prevModel?.isUnsavedLocalPreview));
     clearBoundedMediaPreviewCache(previewCache);
     hideLargeFileGuard();
     setViewportSizePill(undefined);
@@ -360,29 +372,35 @@ export function createStudio3dStageController(
   }
 
   function renderInlineModel(model: Studio3dActiveModel, loadSeq: number): void {
+    if (!inlineGlbViewer) initInlineViewer();
     const viewer = inlineGlbViewer;
     if (!viewer) return;
     document.getElementById("studio3d-inline-canvas")?.classList.remove("hidden");
-    void viewer.loadGlbDataUrl(model.glbDataUrl).then(() => {
+    const loadPromise = model.glbBytes
+      ? viewer.loadGlbBytes(model.glbBytes)
+      : viewer.loadGlbDataUrl(model.glbDataUrl);
+    void loadPromise.then(() => {
       if (viewer !== inlineGlbViewer || loadSeq !== localState.studio3dLoadSeq) return;
       syncInlineGlbCanvasClass();
       viewer.resize();
     });
   }
 
-  function revokeUnusedModelUrl(url: string | undefined): void {
-    if (!url?.startsWith("blob:") || localState.studio3dActiveModel?.glbDataUrl === url) return;
+  function revokeUnusedModelUrl(url: string | undefined, isLocalOwned = false): void {
+    if (isLocalOwned || !url?.startsWith("blob:") || localState.studio3dActiveModel?.glbDataUrl === url) return;
     if (![...previewCache.values()].some((payload) => payload.dataUrl === url)) revokeBlobUrlIfNeeded(url);
   }
 
   function loadModelIntoInlineViewport(model: Studio3dActiveModel, forceLargePreview = false): void {
     const loadSeq = ++localState.studio3dLoadSeq;
-    const prevUrl = localState.studio3dActiveModel?.glbDataUrl;
+    const prevModel = localState.studio3dActiveModel;
     inlineGlbViewer?.clear();
     localState.studio3dSelectedKey = model.key;
     localState.studio3dActiveModel = null;
     localState.studio3dLargeGuardFile = null;
-    if (prevUrl !== model.glbDataUrl) revokeUnusedModelUrl(prevUrl);
+    if (prevModel?.glbDataUrl !== model.glbDataUrl) {
+      revokeUnusedModelUrl(prevModel?.glbDataUrl, Boolean(prevModel?.isUnsavedLocalPreview));
+    }
     hideLargeFileGuard();
     setViewportSizePill(model.bytes);
     const titleEl = document.getElementById("studio3d-viewport-title");
@@ -410,12 +428,13 @@ export function createStudio3dStageController(
   ): Promise<void> {
     const snap = projectState.snapshot;
     if (!snap) return;
-    const previousUrl = localState.studio3dActiveModel?.glbDataUrl;
+    const prevModel = localState.studio3dActiveModel;
     localState.studio3dActiveModel = null;
     inlineGlbViewer?.clear();
-    revokeUnusedModelUrl(previousUrl);
+    revokeUnusedModelUrl(prevModel?.glbDataUrl, Boolean(prevModel?.isUnsavedLocalPreview));
     const key = `file:${file.path}`;
     localState.studio3dSelectedKey = key;
+    callbacks.onWorkspaceGlbSelected?.(file);
 
     const slotLabelByPath = new Map(
       (snap.assetsManifest?.slots ?? []).map((s) => [s.adoptedPath.replace(/^\.?\//, ""), s.label]),
@@ -672,16 +691,31 @@ export function createStudio3dStageController(
     const activeTasks = tasks.filter(
       (t) => t.kind === "model3d" && (t.status === "pending" || t.status === "ready"),
     );
+    const local3dEntry = callbacks.getLocal3dShelfEntry?.() ?? null;
     const totalCount =
       glbFiles.length +
       activeTasks.length +
-      (localState.ai3dLastPreview ? 1 : 0);
+      (localState.ai3dLastPreview ? 1 : 0) +
+      (local3dEntry ? 1 : 0);
     if (countEl) countEl.textContent = totalCount > 0 ? String(totalCount) : "";
     newBtn?.classList.toggle("active", localState.studio3dSelectedKey === "__new__");
 
     const slotLabelByPath = new Map(
       (snap?.assetsManifest?.slots ?? []).map((s) => [s.adoptedPath.replace(/^\.?\//, ""), s.label]),
     );
+
+    if (local3dEntry) {
+      list.appendChild(
+        createStudio3dShelfCard({
+          title: local3dEntry.title,
+          subtitle: local3dEntry.subtitle,
+          tooltip: local3dEntry.tooltip,
+          active: local3dEntry.active,
+          variant: local3dEntry.variant,
+          onClick: local3dEntry.onClick,
+        }),
+      );
+    }
 
     if (localState.ai3dLastPreview) {
       const preview = localState.ai3dLastPreview;

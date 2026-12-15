@@ -600,6 +600,7 @@
                 </svg>
               </button>
               <button class="outline-btn hidden" id="btn-studio3d-replace-local" type="button" title="用本地 3D 模型文件替换此模型" data-i18n="studio3d.replaceLocal" data-i18n-title="studio3d.replaceLocalTitle">替换模型</button>
+              <button class="outline-btn hidden" id="btn-studio3d-local3d-refine-saved" type="button" title="使用本地 Blender 基于此模型继续微调" data-i18n="studio3d.localRefineBtn" data-i18n-title="studio3d.localRefineSavedTitle">继续修改</button>
               <button class="primary-btn" id="btn-studio3d-equip" type="button" title="将此 3D 模型带入对话并用到游戏里" data-i18n="studio3d.equipBtn" data-i18n-title="studio3d.equipTitle" disabled>用到游戏里</button>
             </div>
           </div>
@@ -629,8 +630,65 @@
           <!-- Active 3D Generation Progress / Ready-to-Import Strip -->
           <div class="studio3d-task-strip hidden" id="studio3d-task-strip" role="region" aria-label="3D 生成进度" data-i18n-aria-label="studio3d.taskStripAria"></div>
 
+          <!-- Local Blender Live Progress Capsule -->
+          <div class="studio3d-local3d-progress hidden" id="studio3d-local3d-progress" role="status" aria-live="polite">
+            <div class="studio3d-local3d-progress-left">
+              <span class="studio3d-local3d-spinner" aria-hidden="true"></span>
+              <span class="studio3d-local3d-stage" id="studio3d-local3d-stage" data-i18n="studio3d.localProbing">检测本地环境…</span>
+              <span class="studio3d-local3d-queue-pill hidden" id="studio3d-local3d-queue-pill"></span>
+            </div>
+            <button class="quiet-btn studio3d-local3d-cancel-btn" id="btn-local3d-cancel" type="button" data-i18n="settings.cancel">取消</button>
+          </div>
+
+          <!-- Local Blender Out-of-Project Unsaved Preview Bar -->
+          <div class="studio3d-local3d-preview hidden" id="studio3d-local3d-preview" role="region" aria-label="本地建模未保存预览" data-i18n-aria-label="studio3d.localPreviewAria">
+            <!-- Popover 5: Local Blender Parameter Tuning (anchored upward above preview bar) -->
+            <div class="studio3d-popover studio3d-popover-params hidden" id="studio3d-local3d-params-popover" role="dialog" aria-label="调整模型参数" data-i18n-aria-label="studio3d.localParamsAria">
+              <div class="studio3d-popover-head">
+                <span data-i18n="studio3d.localParamsTitle">调整模型参数</span>
+                <button class="studio3d-popover-close" type="button" data-popover-close="true" aria-label="关闭浮层" data-i18n-aria-label="studio3d.closePopoverAria">×</button>
+              </div>
+              <div class="studio3d-params-list" id="studio3d-local3d-params-list"></div>
+              <div class="studio3d-pop-foot studio3d-params-foot">
+                <span class="studio3d-pop-status" data-i18n="studio3d.localParamsHint">直接由 Blender 重建</span>
+                <div class="studio3d-params-actions">
+                  <button class="quiet-btn studio3d-params-reset-btn" id="btn-local3d-params-reset" type="button" data-i18n="tuning.reset">还原</button>
+                  <button class="primary-btn studio3d-gen-btn studio3d-params-apply-btn" id="btn-local3d-params-apply" type="button" disabled data-i18n="studio3d.localParamsApply">应用微调</button>
+                </div>
+              </div>
+            </div>
+            <div class="studio3d-local3d-preview-main">
+              <div class="studio3d-local3d-preview-meta">
+                <span class="studio3d-local3d-badge" id="studio3d-local3d-badge" data-i18n="studio3d.localUnsavedBadge">未保存预览</span>
+                <span class="studio3d-local3d-stats" id="studio3d-local3d-stats"></span>
+              </div>
+              <div class="studio3d-local3d-preview-actions">
+                <button class="quiet-btn studio3d-local3d-action-btn" id="btn-local3d-discard" type="button" data-i18n="studio3d.localDiscardBtn">放弃</button>
+                <button class="outline-btn studio3d-local3d-action-btn hidden" id="btn-local3d-compare" type="button" data-i18n="studio3d.localComparePrev">对比上一版</button>
+                <button class="outline-btn studio3d-local3d-action-btn hidden" id="btn-local3d-params" type="button" aria-expanded="false" aria-controls="studio3d-local3d-params-popover" data-i18n="studio3d.localParamsBtn">调整参数</button>
+                <button class="outline-btn studio3d-local3d-action-btn" id="btn-local3d-refine" type="button" data-i18n="studio3d.localRefineBtn">继续修改</button>
+                <button class="primary-btn studio3d-local3d-save-btn" id="btn-local3d-adopt" type="button" disabled data-i18n="studio3d.localSaveBtn">保存到项目</button>
+              </div>
+            </div>
+            <div class="studio3d-local3d-preview-notice hidden" id="studio3d-local3d-preview-notice" role="status">
+              <span class="studio3d-local3d-preview-notice-text" id="studio3d-local3d-preview-notice-text"></span>
+              <button class="outline-btn studio3d-local3d-save-as-new-btn hidden" id="btn-local3d-save-as-new" type="button" data-i18n="studio3d.localSaveAsNewBtn">另存为新模型</button>
+            </div>
+          </div>
+
           <!-- Bottom Single-Surface Omni-Dock + Upward Floating Popovers -->
           <div class="studio3d-dock-wrap" id="studio3d-dock-wrap">
+            <!-- Popover 4: Unified 3D Engine Switcher -->
+            <div class="studio3d-popover studio3d-popover-engine hidden" id="studio3d-engine-popover" role="dialog" aria-label="选择 3D 生成引擎" data-i18n-aria-label="studio3d.enginePopoverAria">
+              <div class="studio3d-popover-head">
+                <span data-i18n="studio3d.enginePopoverTitle">3D 生成引擎</span>
+                <button class="studio3d-popover-close" type="button" data-popover-close="true" aria-label="关闭浮层" data-i18n-aria-label="studio3d.closePopoverAria">×</button>
+              </div>
+              <div class="studio3d-engine-options" id="studio3d-engine-options"></div>
+              <div class="studio3d-engine-upsell hidden" id="studio3d-engine-upsell">
+                <button class="studio3d-engine-upsell-btn" id="btn-studio3d-engine-upsell" type="button" data-i18n="studio3d.localCloudUpsell">想要更精细的贴图与角色？连接云端 3D 服务（Voxa3D）↗</button>
+              </div>
+            </div>
             <!-- Popover 1: Reference Image Selector -->
             <div class="studio3d-popover studio3d-popover-ref hidden" id="studio3d-ref-popover" role="dialog" aria-label="添加 3D 参考图" data-i18n-aria-label="studio3d.refPopoverAria">
               <div class="studio3d-popover-head">
@@ -696,6 +754,8 @@
                       class="studio3d-engine-trigger warn"
                       id="ai-3d-cap-badge"
                       type="button"
+                      aria-expanded="false"
+                      aria-controls="studio3d-engine-popover"
                       title="查看或配置 AI 3D 服务"
                       data-i18n-title="studio3d.configServiceTitle"
                     >
@@ -747,6 +807,14 @@
                 <div class="studio3d-slot-context hidden" id="ai-3d-slot-context" role="status">
                   <span class="studio3d-slot-context-text" id="ai-3d-slot-context-text"></span>
                   <button class="quiet-btn studio3d-slot-context-clear" id="btn-ai-3d-slot-context-clear" type="button" data-i18n="studio3d.unlinkSlot">取消关联</button>
+                </div>
+                <div class="studio3d-local3d-edit-bar hidden" id="studio3d-local3d-edit-bar" role="status">
+                  <span class="studio3d-local3d-edit-text" id="studio3d-local3d-edit-text"></span>
+                  <button class="quiet-btn studio3d-slot-context-clear" id="btn-local3d-edit-exit" type="button" data-i18n="studio3d.localExitRefine">退出微调</button>
+                </div>
+                <div class="studio3d-local3d-dock-note hidden" id="studio3d-local3d-dock-note" role="status">
+                  <span class="studio3d-local3d-dock-note-text" id="studio3d-local3d-dock-note-text"></span>
+                  <button class="quiet-btn studio3d-slot-context-clear hidden" id="btn-local3d-dock-note-action" type="button"></button>
                 </div>
 
                 <textarea

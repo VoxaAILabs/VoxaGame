@@ -41,6 +41,13 @@ import {
 } from "./workshop-helpers.js";
 import { formatModel3dPendingTaskTitle, formatWorkshopAudioNoticeCopy } from "./workshop/media-tasks-and-ai-gen.js";
 import {
+  formatLocal3dError,
+  formatLocal3dLocalityNote,
+  formatLocal3dReasonCode,
+  formatLocal3dStage,
+  getLocal3dEngineCopy,
+} from "./workshop/local-3d.js";
+import {
   classifyTurnTermination,
   formatTurnTerminationCopy,
   projectAudioRuntimeEventNotice,
@@ -354,6 +361,18 @@ describe("App-wide i18n completeness regression gate", () => {
       mediaOperationStatus({ outcome: "pending", phase: "animating", stageMessage: "正在生成角色动作" }),
       formatModel3dPendingTaskTitle("3D model", "Toy Kart", "正在生成 3D 概念参考图…", null),
       formatModel3dPendingTaskTitle("3D model", "Toy Kart", "正在基于参考图调用 Voxa3D 生成 3D 模型", 55),
+      getLocal3dEngineCopy().localTitle,
+      getLocal3dEngineCopy().localSubtitle,
+      getLocal3dEngineCopy().cloudSubtitle,
+      getLocal3dEngineCopy().cloudUpsell,
+      getLocal3dEngineCopy().characterStaticNote,
+      getLocal3dEngineCopy().imageUnsupportedNote,
+      formatLocal3dReasonCode("no_blender"),
+      formatLocal3dReasonCode("sandbox_unverified"),
+      formatLocal3dLocalityNote({ activeModelLabel: "Claude", modelDataLocality: "remote" }),
+      formatLocal3dStage("running_blender"),
+      formatLocal3dError("LOCAL_3D_CAS_CONFLICT"),
+      formatLocal3dError("PROJECT_BUSY"),
       formatUnreadableSecretBadgeLabel(),
       formatUnreadableSecretShortStatus(),
       formatUnreadableSecretHint(),

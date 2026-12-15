@@ -30,10 +30,13 @@ export interface Studio3dActiveModel {
   relPath?: string;
   slotId?: string;
   glbDataUrl: string;
+  glbBytes?: Uint8Array;
   bytes?: number;
   promptHint?: string;
   operationId?: string;
   metaFallback?: string;
+  local3dCandidateId?: string;
+  isUnsavedLocalPreview?: boolean;
 }
 
 export interface AudioStageProvenance {

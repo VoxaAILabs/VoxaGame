@@ -17,6 +17,7 @@ import {
 } from "./workshop-helpers.js";
 import { createAudioWaveformStageController } from "./workshop/audio-waveform-stage.js";
 import { createLightboxAndArtBibleController } from "./workshop/lightbox-and-art-bible.js";
+import { createLocal3dWorkshopController } from "./workshop/local-3d.js";
 import { createMediaTasksAndAiGenController } from "./workshop/media-tasks-and-ai-gen.js";
 import { createStudio3dStageController } from "./workshop/studio3d-stage.js";
 import { createStudio3dPopoverController } from "./workshop/workshop-popovers.js";
@@ -26,11 +27,8 @@ import {
   renderVisualAssetsStage,
 } from "./workshop/visual-assets-gallery.js";
 import {
-  formatCompact3dProviderLabel,
   partitionStudio3dFiles,
   pickDefaultStudio3dSelection,
-  resolveDefaultTextured3dModel,
-  resolveStudio3dVoxaPromoState,
 } from "./workshop/studio3d-models.js";
 import { VOXA3D_DESKTOP_PROMO_URL, openVoxa3dExternal } from "./voxa3d-promo.js";
 import {
@@ -143,10 +141,17 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     dom.composerInput.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
+  let local3d: ReturnType<typeof createLocal3dWorkshopController> | null = null;
+
   const studio3dStage = createStudio3dStageController(context, localState, {
     insertInstructionIntoComposer,
     readProjectMediaTasks: (projectId) => mediaTasks.readVisibleProjectMediaTasks(projectId),
     handleAi3d: (resume, taskLabelOverride) => mediaTasks.handleAi3d(resume, taskLabelOverride),
+    onModelSceneLoaded: (model) => local3d?.handleSceneLoaded(model),
+    onModelSceneError: (model, err) => local3d?.handleSceneError(model, err),
+    onWorkspaceGlbSelected: (file) => local3d?.handleWorkspaceModelSelected(file.path),
+    getLocal3dShelfEntry: () => local3d?.getShelfEntry() ?? null,
+    hasUnsavedLocal3dPreview: () => local3d?.hasUnsavedPreview() ?? false,
   });
 
   const audioStage = createAudioWaveformStageController(context, localState, {
@@ -160,6 +165,11 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     renderAssetsPanel,
     refreshWorkspaceMediaSection,
   });
+
+  const local3dSupported =
+    typeof desktop.getLocal3dCapabilities === "function" &&
+    typeof desktop.startLocal3d === "function" &&
+    typeof desktop.readLocal3d === "function";
 
   const studio3dPopovers = createStudio3dPopoverController([
     {
@@ -177,6 +187,26 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       triggerId: "btn-studio3d-import-local",
       onOpen: () => dom.blenderInputPath.focus(),
     },
+    ...(local3dSupported
+      ? [
+          {
+            popoverId: "studio3d-engine-popover" as const,
+            triggerId: "ai-3d-cap-badge",
+            onOpen: () => {
+              local3d?.render();
+              const caps = local3d?.getCapabilities();
+              if (!caps || caps.reasonCode === "probing") {
+                void local3d?.refreshCapabilities(true);
+              }
+            },
+          },
+          {
+            popoverId: "studio3d-local3d-params-popover" as const,
+            triggerId: "btn-local3d-params",
+            onOpen: () => local3d?.render(),
+          },
+        ]
+      : []),
   ]);
 
   const mediaTasks = createMediaTasksAndAiGenController(context, localState, {
@@ -188,6 +218,34 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     renderAssetsPanel,
     refreshWorkspaceMediaSection,
     closeStudio3dPopovers: () => studio3dPopovers.close(),
+    isLocal3dEngineActive: () => local3d?.isLocalEngineActive() ?? false,
+    isLocal3dBusy: () => local3d?.isBusy() ?? false,
+    getLocal3dPromptMaxChars: () => local3d?.getPromptMaxChars() ?? 8000,
+    onAi3dCategoryChanged: () => local3d?.handleCategoryChanged(),
+    onAi3dReferenceChanged: () => local3d?.render(),
+  });
+
+  local3d = createLocal3dWorkshopController(context, localState, {
+    getCloudCapabilities: () => context.settings.getEffectiveMediaCapabilities(),
+    getSelectedCategory: () => mediaTasks.getSelectedCategory(),
+    setSelectedCategory: (cat) => mediaTasks.setAi3dCategory(cat),
+    getSelectedReferenceImage: () => mediaTasks.getSelectedReferenceImage(),
+    clearSelectedReferenceImage: () => mediaTasks.clearSelectedReferenceImage(),
+    getActiveSlotContext: () => mediaTasks.getActiveSlotContext(),
+    clearActiveSlotContext: () => mediaTasks.clearActiveSlotContext(),
+    loadModelIntoInlineViewport: (model) => studio3dStage.loadModelIntoInlineViewport(model),
+    clearInlineStudio3dViewport: () => studio3dStage.clearInlineStudio3dViewport(),
+    renderStudio3dShelf: () => studio3dStage.renderStudio3dShelf(),
+    syncStudio3dViewportControls: () => studio3dStage.syncStudio3dViewportControls(),
+    closeStudio3dPopovers: (id) => studio3dPopovers.close(id),
+    toggleStudio3dPopover: (id) => studio3dPopovers.toggle(id),
+    isStudio3dPopoverOpen: (id) => studio3dPopovers.isOpen(id),
+    refreshWorkspaceMediaSection,
+    resetWorkspaceMedia,
+    renderAssetsPanel,
+    syncAi3dPromptLimit: () => {
+      mediaTasks.syncAi3dPromptLimit();
+    },
   });
 
   const lightboxAndArtBible = createLightboxAndArtBibleController(context, localState, {
@@ -256,39 +314,9 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
           )
         : tr("先连接一个支持配音的服务商，即可生成游戏旁白与角色台词", "Connect a voiceover provider to generate game narration and character lines");
 
-    // AI 3D capability status (always textured + PBR; clean zero-duplication dock header trigger)
-    const textured3d = resolveDefaultTextured3dModel(caps);
-    const voxaPromoState = resolveStudio3dVoxaPromoState(caps);
-    const voxaConfigured = voxaPromoState === "configured";
-    const isActiveVoxa = Boolean(
-      textured3d && (textured3d.providerId === "voxa3d" || textured3d.protocol === "voxa-3d-mcp"),
-    );
-    const ai3dBadgeTextEl =
-      dom.ai3dCapBadge.querySelector<HTMLElement>(".studio3d-engine-text") ?? dom.ai3dCapBadge;
+    // Unified 3D engine status (Voxa3D / Local Blender) + prompt limit sync
+    local3d?.syncFromSettingsUpdate();
     mediaTasks.syncAi3dPromptLimit();
-
-    if (caps.model3dAvailable && textured3d) {
-      if (voxaConfigured && isActiveVoxa) {
-        ai3dBadgeTextEl.textContent = tr("3D 已连接", "3D Connected");
-      } else {
-        const providerShort = formatCompact3dProviderLabel(
-          textured3d.providerName,
-          textured3d.displayName,
-        );
-        ai3dBadgeTextEl.textContent = tr(`${providerShort} 已连接`, `${providerShort} Connected`);
-      }
-      dom.ai3dCapBadge.title = tr(
-        `当前 3D 服务：${textured3d.providerName}（默认带贴图 PBR，点击切换或配置）`,
-        `Active 3D provider: ${textured3d.providerName} (Textured PBR default — click to configure)`,
-      );
-      dom.ai3dCapBadge.classList.add("saved");
-      dom.ai3dCapBadge.classList.remove("warn");
-    } else {
-      ai3dBadgeTextEl.textContent = tr("配置 3D 服务", "Configure 3D");
-      dom.ai3dCapBadge.title = tr("点击前往服务商设置连接 3D 模型生成服务", "Open Provider Settings to connect a 3D model generator");
-      dom.ai3dCapBadge.classList.remove("saved");
-      dom.ai3dCapBadge.classList.add("warn");
-    }
 
     const audioReady = Boolean(caps.sfxAvailable || caps.musicAvailable);
     if (audioReady) {
@@ -299,19 +327,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       dom.aiAudioCapBadge.textContent = tr("配置音频服务", "Configure Audio");
       dom.aiAudioCapBadge.classList.remove("saved");
       dom.aiAudioCapBadge.classList.add("warn");
-    }
-
-    const getById =
-      typeof document !== "undefined" && typeof document.getElementById === "function"
-        ? (id: string) => document.getElementById(id)
-        : () => null;
-    const voxaGuideEl = getById("studio3d-voxa-guide");
-    const voxaPoweredEl = getById("studio3d-voxa-powered");
-    voxaGuideEl?.classList.toggle("hidden", voxaConfigured || caps.model3dAvailable);
-    const showVoxaPowered = voxaConfigured && (!textured3d || isActiveVoxa);
-    if (voxaPoweredEl) {
-      voxaPoweredEl.dataset.voxa3dConfigured = String(voxaConfigured);
-      voxaPoweredEl.classList.toggle("hidden", !showVoxaPowered);
     }
   }
 
@@ -360,6 +375,10 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     studio3dStage.setInlineViewerPaused(!shouldRender3d);
     if (showModel3d) {
       dom.assetsAi3dSection.classList.remove("hidden");
+      local3d?.render();
+      if (local3d?.isSupported() && !local3d.getCapabilities()) {
+        void local3d.refreshCapabilities();
+      }
     } else {
       studio3dPopovers.close();
       dom.assetsAi3dSection.classList.add("hidden");
@@ -1017,6 +1036,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     }
     document.getElementById("btn-studio3d-new")?.addEventListener("click", () => {
       localState.studio3dSelectedKey = "__new__";
+      local3d?.handleNew3dClicked();
       studio3dStage.renderStudio3dShelf();
       dom.ai3dPromptInput.focus();
     });
@@ -1044,7 +1064,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       const active = localState.studio3dActiveModel;
       if (!active) return;
       const telemetryText = document.getElementById("studio3d-telemetry")?.textContent ?? active.metaFallback ?? "";
-      lightboxAndArtBible.openGlbLightbox(active.title, telemetryText, active.glbDataUrl);
+      lightboxAndArtBible.openGlbLightbox(active.title, telemetryText, active.glbBytes ?? active.glbDataUrl);
     });
     document.getElementById("btn-studio3d-replace-local")?.addEventListener("click", () => {
       const slotId = localState.studio3dActiveModel?.slotId;
@@ -1094,9 +1114,19 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     dom.aiAudioCapBadge.addEventListener("click", () => {
       void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "audio" });
     });
-    dom.ai3dCapBadge.addEventListener("click", () => {
-      void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "model3d" });
-    });
+    if (!local3d?.isSupported()) {
+      dom.ai3dCapBadge.addEventListener("click", () => {
+        void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "model3d" });
+      });
+    }
+    local3d?.bindEvents();
+    const submit3dGenerate = () => {
+      if (local3d?.isLocalEngineActive()) {
+        void local3d.handleGenerateSubmit();
+      } else {
+        void mediaTasks.handleAi3d(false);
+      }
+    };
     if (typeof document !== "undefined" && typeof document.getElementById === "function") {
       document.getElementById("btn-studio3d-voxa-config")?.addEventListener("click", () => {
         void context.settings.openAiSettingsModal("providers", undefined, {
@@ -1115,13 +1145,13 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     dom.ai3dPromptInput.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" && !ev.isComposing && !ev.shiftKey) {
         ev.preventDefault();
-        void mediaTasks.handleAi3d(false);
+        submit3dGenerate();
       }
     });
     dom.aiAudioKindSelect.addEventListener("change", () => mediaTasks.syncAiAudioKind());
     dom.btnAiAudioGenerate.addEventListener("click", () => void mediaTasks.handleAiAudio(false));
     dom.btnAiAudioResume.addEventListener("click", () => void mediaTasks.handleAiAudio(true));
-    dom.btnAi3dGenerate.addEventListener("click", () => void mediaTasks.handleAi3d(false));
+    dom.btnAi3dGenerate.addEventListener("click", () => submit3dGenerate());
     dom.btnAi3dResume?.addEventListener("click", () => void mediaTasks.handleAi3d(true));
     dom.btnBlenderProbe.addEventListener("click", () => void mediaTasks.handleProbeBlender());
     dom.btnBlenderConvert.addEventListener("click", () => void mediaTasks.handleConvertBlend());
@@ -1187,6 +1217,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     localState.studio3dSelectedKey = null;
     localState.studio3dRawBackupsExpanded = false;
     localState.studio3dLargeGuardFile = null;
+    local3d?.resetForProjectSwitch();
     localState.audioStageSelectedKey = null;
     localState.sfxLastPreview = null;
     localState.aiAudioLastPreview = null;

@@ -25,6 +25,7 @@ import type {
   ImageAssetGenerationOutcome,
   LiveGrowthMediaRef,
   LiveStageProgressSnapshot,
+  Local3dApi,
   LocalPlayablePlanMetadata,
   MediaOperationKind,
   Model3dAssetTier,
@@ -803,7 +804,7 @@ export interface RenameInactiveProjectResult {
   updatedAt: string;
 }
 
-export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBridge> {
+export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBridge>, Partial<Local3dApi> {
   getDesktopInfo(): Promise<DesktopInfo>;
   getSystemLanguage?(): Promise<string | null>;
   getHostStatus(): Promise<Record<string, unknown>>;
