@@ -163,6 +163,30 @@ describe("IncrementalModuleCompiler — Phase 2B content-addressed incremental c
   });
   const inputFor = (sourceCode = V1_SOURCE) => ({ moduleId: MODULE_ID, sourcePath: SOURCE_PATH, sourceCode, contract: makeContract() });
 
+  it("resolves lexical bindings and allows deterministic member access and literal text", async () => {
+    const compiler = new IncrementalModuleCompiler();
+    const compiled = await compiler.compileModule(inputFor(V1_SOURCE + `
+      export function inspect(state, catalog, { document, window, Math }, fetch) {
+        const text = "Math.random() unavailable; fetch() window.document";
+        const pattern = /XMLHttpRequest/;
+        try { return [state.window.width, catalog.fetch(3), fetch(2), document.x, window.value, Math.random(), text, pattern]; }
+        catch (performance) { return performance.now(); }
+      }
+      export function round(x) { const { max } = Math; return max(Math.floor(x), Math["abs"](x)); }
+    `));
+    expect(compiled.diagnostics).toEqual([]);
+    expect(compiled.ok).toBe(true);
+  });
+
+  it.each(["fetch", "window?.location", "document['body']", "Math['random']()", "Date.now", "globalThis.fetch",
+    "performance?.now()", "setInterval", "XMLHttpRequest", "new WebSocket('test')", "crypto.getRandomValues",
+    "(() => { const { random } = Math; return random(); })()", "(() => { { const fetch = () => 1; fetch(); } return fetch; })()",
+  ])("blocks a real controlled global reference %s", async expr => {
+    const compiler = new IncrementalModuleCompiler();
+    const compiled = await compiler.compileModule(inputFor(V1_SOURCE + "export function unsafe() { return " + expr + "; }"));
+    expect(compiled.failureStage).toBe("static_purity_check");
+  });
+
   async function playing() {
     const compiler = new IncrementalModuleCompiler();
     const host = new LiveBehaviorModuleHost();

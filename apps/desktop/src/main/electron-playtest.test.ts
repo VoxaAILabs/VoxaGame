@@ -104,8 +104,8 @@ vi.mock("electron", async () => {
           return {
             result: {
               value: mockBehavior.startVisible
-                ? { found: true, visible: true, enabled: true, x: 20, y: 20 }
-                : { found: false, visible: false, enabled: false, x: 0, y: 0 },
+                ? { found: true, visible: true, enabled: true, x: 20, y: 20, selector: "#btn-start" }
+                : { found: false, visible: false, enabled: false, canvas: true, x: 32, y: 32 },
             },
           };
         }

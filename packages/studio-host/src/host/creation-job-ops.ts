@@ -9,6 +9,7 @@ import {
   stageModelVisible,
 } from "@pressmake/core";
 import { requiresRealisticLighting, parseCreationConstraints, mediaBlocked, type CodingRunResult } from "@pressmake/protocol";
+import { isOfflineBlendMaster } from "@pressmake/protocol/node";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -97,6 +98,25 @@ import type { ActiveCreationJobEntry, OpenProjectSession, StudioHostOpsContext }
 
 const SLOT_ADOPTIONS_REL_PATH = "assets/slot-adoptions.json";
 const SLOT_ROLLBACKS_REL_PATH = ".pressmake/asset-jobs/slot-rollbacks.json";
+
+type SnapshotInput = { readonly path: string; readonly sha256Hex: string };
+
+export function hasPublishedRefinement(
+  before: readonly SnapshotInput[], after: readonly SnapshotInput[],
+  previousDigest: string | undefined, publishedDigest: string,
+): boolean {
+  if (!previousDigest || previousDigest === publishedDigest) return false;
+  // The engine may consume entries, workers, styles and their dependencies from any tracked folder.
+  const inputs = (files: readonly SnapshotInput[]) => new Map(files
+    .filter(({ path }) => !path.split("/").includes(".pressmake") && path !== SLOT_ADOPTIONS_REL_PATH &&
+      !isOfflineArtSourcePath(path) && !isOfflineBlendMaster(path) && !/\.(?:md|markdown)$/i.test(path))
+    .map(file => [file.path, file.sha256Hex]));
+  const prior = inputs(before);
+  const current = inputs(after);
+  if (prior.size !== current.size) return true;
+  for (const [file, digest] of current) if (prior.get(file) !== digest) return true;
+  return false;
+}
 
 interface PersistedSlotAdoptionRecord {
   readonly slotId: string;
@@ -1827,12 +1847,15 @@ export async function prepareDeepStageTurnRoutingOp(
               ctx.store.openSourceSnapshot(publication.baseSourceRev),
               ctx.store.openSourceSnapshot(revision.sourceRev),
             ]);
-            const prior = new Map(before.files.map(file => [file.path, file.sha256Hex]));
-            proven = after.files.some(file =>
-              file.bytes > 0 && prior.get(file.path) !== file.sha256Hex &&
-              (stage === "asset-production"
-                ? [...staged.keys()].some(slot => file.path.startsWith("assets/blender/jobs/" + slot + "/") || file.path.startsWith("assets/env/jobs/" + slot + "/"))
-                : /^(src|assets)\//.test(file.path) && file.path !== "assets/slot-adoptions.json"));
+            if (stage === "asset-production") {
+              const prior = new Map(before.files.map(file => [file.path, file.sha256Hex]));
+              proven = after.files.some(file =>
+                file.bytes > 0 && prior.get(file.path) !== file.sha256Hex &&
+                [...staged.keys()].some(slot => file.path.startsWith("assets/blender/jobs/" + slot + "/") || file.path.startsWith("assets/env/jobs/" + slot + "/")));
+            } else {
+              const previous = ctx.ledger.getRevision(projectId, expectedRevision);
+              proven = hasPublishedRefinement(before.files, after.files, previous?.artifactDigestHex, revision.artifactDigestHex);
+            }
           }
           status = proven ? "completed" : "failed";
         }

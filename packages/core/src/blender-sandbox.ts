@@ -9,6 +9,7 @@ import {
   type BlenderSandboxEngine,
   type BlenderSandboxMode,
   type BlenderSandboxVerification,
+  type Local3dFailureRuleId,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { runProcessCollect, type BlenderSpawnSpec } from "./blender-tools.js";
@@ -63,6 +64,7 @@ export interface BlenderStaticScriptCheckResult {
   sha256: string;
   violations: string[];
   firstViolationLine?: number;
+  firstRuleId?: Local3dFailureRuleId;
 }
 
 export interface BlenderOutputScanFile {
@@ -341,15 +343,139 @@ const FORBIDDEN_PYTHON_MODULES = new Set([
   "asyncio",
 ]);
 
-const FORBIDDEN_PYTHON_PATTERNS: ReadonlyArray<{ code: string; re: RegExp }> = [
-  { code: "FORBIDDEN_EXEC_OR_EVAL", re: /\b(?:eval|exec|compile|__import__|breakpoint)\s*\(/ },
-  { code: "FORBIDDEN_OS_CALL", re: /\bos\s*\.\s*(?:system|popen|spawn\w*|exec\w*|fork\w*|kill\w*|symlink|link|chmod|chown|chroot|environ)\b/ },
-  { code: "FORBIDDEN_DUNDER_ESCAPE", re: /\b__(?:subclasses__|globals__|builtins__|import__|loader__|spec__)__/ },
+export const ALLOWED_WORKSHOP_PYTHON_MODULES: ReadonlySet<string> = new Set([
+  "bpy",
+  "bmesh",
+  "mathutils",
+  "math",
+  "random",
+  "colorsys",
+  "itertools",
+  "functools",
+  "collections",
+  "dataclasses",
+  "typing",
+  "enum",
+  "copy",
+  "statistics",
+  "bisect",
+  "heapq",
+  "array",
+  "re",
+  "json",
+  "fractions",
+  "decimal",
+]);
+
+export const FORBIDDEN_ESCAPE_DUNDERS: ReadonlySet<string> = new Set([
+  "__class__",
+  "__bases__",
+  "__subclasses__",
+  "__globals__",
+  "__builtins__",
+  "__code__",
+  "__dict__",
+  "__import__",
+  "__loader__",
+  "__spec__",
+  "__mro__",
+  "__getattribute__",
+]);
+
+const FORBIDDEN_PYTHON_PATTERNS: ReadonlyArray<{
+  code: string;
+  ruleId: Local3dFailureRuleId;
+  re: RegExp;
+  codeOnly?: boolean;
+}> = [
+  { code: "FORBIDDEN_EXEC_OR_EVAL", ruleId: "ast_forbidden_call", re: /\b(?:eval|exec|compile|__import__|breakpoint)\s*\(/, codeOnly: true },
+  { code: "FORBIDDEN_OS_CALL", ruleId: "ast_forbidden_attr", re: /\bos\s*\.\s*(?:system|popen|spawn\w*|exec\w*|fork\w*|kill\w*|symlink|link|chmod|chown|chroot|environ)\b/, codeOnly: true },
+  {
+    code: "FORBIDDEN_DUNDER_ESCAPE",
+    ruleId: "ast_forbidden_dunder",
+    re: /\b__(?:class|bases|subclasses|globals|builtins|code|dict|import|loader|spec|mro|getattribute)__\b/,
+    codeOnly: true,
+  },
   {
     code: "FORBIDDEN_HARDCODED_ABS_PATH",
+    ruleId: "ast_forbidden_abs_path",
     re: /(["'`])(?:\s*(?:\/(?:Users|home|etc|var|tmp|private|Library|System|root|proc|sys)\b|~\/|[A-Za-z]:\\|\\\\))/i,
   },
 ];
+
+const WORKSHOP_FORBIDDEN_PATTERNS: ReadonlyArray<{
+  code: string;
+  ruleId: Local3dFailureRuleId;
+  re: RegExp;
+}> = [
+  { code: "WORKSHOP_FORBIDDEN_HOST_VAR", ruleId: "workshop_forbidden_host_var", re: /(?<![.\w])(?:PM_OUTPUT_DIR|PM_INPUTS)\b/ },
+  { code: "WORKSHOP_FORBIDDEN_OPS", ruleId: "workshop_forbidden_ops", re: /\bbpy\s*\.\s*ops\s*\.\s*(?:export\w*|wm|render|import\w*)\b/ },
+  { code: "WORKSHOP_FORBIDDEN_FILEPATH", ruleId: "workshop_forbidden_filepath", re: /\.\s*filepath(?:_raw)?\b|(?<![.\w])filepath(?:_raw)?\s*=/ },
+  {
+    code: "WORKSHOP_FORBIDDEN_BUILTIN",
+    ruleId: "workshop_forbidden_builtin",
+    re: /(?<![.\w])(?:(?:open|globals|locals|vars|getattr|setattr|delattr|help|breakpoint|memoryview)\b|(?:input|dir)\s*\()/,
+  },
+  {
+    code: "WORKSHOP_FORBIDDEN_ATTR",
+    ruleId: "workshop_forbidden_attr",
+    re: /\.\s*(?:save_as_mainfile|save_render|export_scene|export_mesh|import_scene|import_mesh|wm|libraries|scripts|addons|handlers|timers|driver_add|render_write|load|save)\b/,
+  },
+];
+
+const FORBIDDEN_OS_ATTR_CALL_RE =
+  /\.\s*(system|popen|fork|forkpty|kill|killpg|symlink|chmod|chown|chroot|spawnl|spawnle|spawnlp|spawnlpe|spawnv|spawnve|spawnvp|spawnvpe|execl|execle|execlp|execlpe|execv|execve|execvp|execvpe)\s*\(/g;
+
+export function normalizeStaticViolationRuleId(violation: string): Local3dFailureRuleId | undefined {
+  if (violation.startsWith("SCRIPT_SHA256_MISMATCH")) return "script_sha256_mismatch";
+  if (violation === "EMPTY_SCRIPT") return "empty_script";
+  if (violation === "FORBIDDEN_ATTR_CALL:link") return "ast_forbidden_attr_link";
+  if (violation.startsWith("FORBIDDEN_ATTR_CALL:") || violation === "FORBIDDEN_OS_CALL") return "ast_forbidden_attr";
+  if (violation.startsWith("FORBIDDEN_IMPORT:")) return "ast_forbidden_import";
+  if (violation === "FORBIDDEN_EXEC_OR_EVAL") return "ast_forbidden_call";
+  if (violation === "FORBIDDEN_DUNDER_ESCAPE") return "ast_forbidden_dunder";
+  if (violation === "FORBIDDEN_HARDCODED_ABS_PATH") return "ast_forbidden_abs_path";
+  if (violation === "WORKSHOP_FORBIDDEN_HOST_VAR") return "workshop_forbidden_host_var";
+  if (violation === "WORKSHOP_FORBIDDEN_OPS") return "workshop_forbidden_ops";
+  if (violation === "WORKSHOP_FORBIDDEN_FILEPATH") return "workshop_forbidden_filepath";
+  if (violation.startsWith("WORKSHOP_FORBIDDEN_BUILTIN")) return "workshop_forbidden_builtin";
+  if (violation.startsWith("WORKSHOP_FORBIDDEN_ATTR")) return "workshop_forbidden_attr";
+  return undefined;
+}
+
+/** Masks Python string literal contents with spaces while preserving line breaks & offsets. */
+function maskPythonStringLiterals(source: string): string {
+  const out: string[] = [];
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    if (ch === "'" || ch === '"') {
+      const triple = source.slice(i, i + 3) === ch.repeat(3);
+      const quoteLen = triple ? 3 : 1;
+      const quote = ch.repeat(quoteLen);
+      out.push(quote);
+      i += quoteLen;
+      while (i < source.length) {
+        if (!triple && source[i] === "\\" && i + 1 < source.length) {
+          out.push(" ", source[i + 1] === "\n" ? "\n" : " ");
+          i += 2;
+          continue;
+        }
+        if (source.slice(i, i + quoteLen) === quote) {
+          out.push(quote);
+          i += quoteLen;
+          break;
+        }
+        out.push(source[i] === "\n" ? "\n" : " ");
+        i += 1;
+      }
+      continue;
+    }
+    out.push(ch);
+    i += 1;
+  }
+  return out.join("");
+}
 
 function stripPythonComments(source: string): string {
   return source
@@ -379,7 +505,9 @@ function stripPythonComments(source: string): string {
 export function checkBlenderPythonScriptSafety(
   scriptSource: string,
   expectedSha256?: string,
+  options?: { readonly workshopScope?: boolean },
 ): BlenderStaticScriptCheckResult {
+  const workshopScope = options?.workshopScope === true;
   const sha256 = sha256Hex(Buffer.from(scriptSource, "utf8"));
   const violations: string[] = [];
 
@@ -389,45 +517,92 @@ export function checkBlenderPythonScriptSafety(
 
   if (scriptSource.trim().length === 0) {
     violations.push("EMPTY_SCRIPT");
-    return { ok: false, sha256, violations };
+    return {
+      ok: false,
+      sha256,
+      violations,
+      firstRuleId: expectedSha256 !== undefined && violations.length > 1 ? "script_sha256_mismatch" : "empty_script",
+    };
   }
 
   const cleaned = stripPythonComments(scriptSource);
+  const codeOnly = maskPythonStringLiterals(cleaned);
   let firstViolation = Infinity;
-  const mark = (index: number) => { firstViolation = Math.min(firstViolation, index); };
-  const importRegex = /^[ \t]*(?:import\s+([^\n;]+)|from\s+([A-Za-z0-9_.]+)\s+import\b)/gm;
+  let firstRuleId: Local3dFailureRuleId | undefined =
+    violations.length > 0 ? "script_sha256_mismatch" : undefined;
+  const mark = (index: number, ruleId: Local3dFailureRuleId) => {
+    if (index < firstViolation) {
+      firstViolation = index;
+      if (violations[0]?.startsWith("SCRIPT_SHA256_MISMATCH") !== true) {
+        firstRuleId = ruleId;
+      }
+    }
+  };
+  const importRegex = /(?:^|(?<=;))[ \t]*(?:import\s+([^\n;]+)|from\s+(\.+[A-Za-z0-9_.]*|[A-Za-z0-9_.]+)\s+import\b)/gm;
   let m: RegExpExecArray | null;
-  while ((m = importRegex.exec(cleaned)) !== null) {
+  while ((m = importRegex.exec(codeOnly)) !== null) {
     if (m[1]) {
       for (const rawPart of m[1].split(",")) {
         const rootMod = rawPart.trim().split(/\s+as\s+/)[0]?.split(".")[0]?.trim() ?? "";
-        if (FORBIDDEN_PYTHON_MODULES.has(rootMod)) {
-          mark(m.index);
+        if (!rootMod) continue;
+        if (FORBIDDEN_PYTHON_MODULES.has(rootMod) || (workshopScope && !ALLOWED_WORKSHOP_PYTHON_MODULES.has(rootMod))) {
+          mark(m.index, "ast_forbidden_import");
           violations.push(`FORBIDDEN_IMPORT:${rootMod}`);
         }
       }
     } else if (m[2]) {
-      const rootMod = m[2].split(".")[0]?.trim() ?? "";
-      if (FORBIDDEN_PYTHON_MODULES.has(rootMod)) {
-        mark(m.index);
-        violations.push(`FORBIDDEN_IMPORT:${rootMod}`);
+      const modSpec = m[2].trim();
+      if (modSpec.startsWith(".")) {
+        if (workshopScope) {
+          mark(m.index, "ast_forbidden_import");
+          violations.push("FORBIDDEN_IMPORT:relative");
+        }
+      } else {
+        const rootMod = modSpec.split(".")[0]?.trim() ?? "";
+        if (FORBIDDEN_PYTHON_MODULES.has(rootMod) || (workshopScope && !ALLOWED_WORKSHOP_PYTHON_MODULES.has(rootMod))) {
+          mark(m.index, "ast_forbidden_import");
+          violations.push(`FORBIDDEN_IMPORT:${rootMod}`);
+        }
       }
     }
   }
 
   for (const rule of FORBIDDEN_PYTHON_PATTERNS) {
-    const match = rule.re.exec(cleaned);
+    const match = rule.re.exec(rule.codeOnly ? codeOnly : cleaned);
     if (match) {
-      mark(match.index);
+      mark(match.index, rule.ruleId);
       violations.push(rule.code);
     }
   }
 
+  // Front-load other forbidden attribute calls blocked by _PM_FORBIDDEN_OS_ATTRS (non-os aliases too).
+  // Harmless collection/node .link(...) calls are allowed; os.link is caught by FORBIDDEN_OS_CALL + import policy.
+  FORBIDDEN_OS_ATTR_CALL_RE.lastIndex = 0;
+  let attrMatch: RegExpExecArray | null;
+  while ((attrMatch = FORBIDDEN_OS_ATTR_CALL_RE.exec(codeOnly)) !== null) {
+    const prefix = codeOnly.slice(Math.max(0, attrMatch.index - 16), attrMatch.index);
+    if (/(?:^|[^A-Za-z0-9_])os\s*$/.test(prefix)) continue;
+    mark(attrMatch.index, "ast_forbidden_attr");
+    violations.push(`FORBIDDEN_ATTR_CALL:${attrMatch[1]!}`);
+  }
+
+  if (workshopScope) {
+    for (const rule of WORKSHOP_FORBIDDEN_PATTERNS) {
+      const match = rule.re.exec(codeOnly);
+      if (match) {
+        mark(match.index, rule.ruleId);
+        violations.push(rule.code);
+      }
+    }
+  }
+
+  const deduped = [...new Set(violations)];
   return {
-    ok: violations.length === 0,
+    ok: deduped.length === 0,
     sha256,
-    violations: [...new Set(violations)],
+    violations: deduped,
     ...(Number.isFinite(firstViolation) ? { firstViolationLine: cleaned.slice(0, firstViolation).split("\n").length } : {}),
+    ...(firstRuleId ? { firstRuleId } : {}),
   };
 }
 
@@ -446,19 +621,40 @@ _PM_FORBIDDEN_MODULES = {
     "importlib", "runpy", "code", "codeop", "shutil", "pathlib", "glob",
     "tempfile", "ssl", "asyncio",
 }
+_PM_ALLOWED_WORKSHOP_MODULES = {
+    "bpy", "bmesh", "mathutils", "math", "random", "colorsys", "itertools",
+    "functools", "collections", "dataclasses", "typing", "enum", "copy",
+    "statistics", "bisect", "heapq", "array", "re", "json", "fractions",
+    "decimal",
+}
 _PM_FORBIDDEN_BUILTINS = {"eval", "exec", "compile", "__import__", "breakpoint"}
 _PM_FORBIDDEN_OS_ATTRS = {
-    "system", "popen", "fork", "forkpty", "kill", "killpg", "symlink", "link",
+    "system", "popen", "fork", "forkpty", "kill", "killpg", "symlink",
     "chmod", "chown", "chroot", "environ", "spawnl", "spawnle", "spawnlp",
     "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "execl", "execle",
     "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
+}
+_PM_FORBIDDEN_DUNDERS = {
+    "__class__", "__bases__", "__subclasses__", "__globals__", "__builtins__",
+    "__code__", "__dict__", "__import__", "__loader__", "__spec__", "__mro__",
+    "__getattribute__",
+}
+_PM_WORKSHOP_FORBIDDEN_NAMES = {
+    "open", "globals", "locals", "vars", "getattr", "setattr", "delattr",
+    "help", "breakpoint", "memoryview", "PM_OUTPUT_DIR", "PM_INPUTS",
+}
+_PM_WORKSHOP_FORBIDDEN_CALL_NAMES = _PM_WORKSHOP_FORBIDDEN_NAMES | {"input", "dir"}
+_PM_WORKSHOP_FORBIDDEN_ATTRS = {
+    "filepath", "filepath_raw", "load", "save", "save_render", "save_as_mainfile",
+    "export_scene", "export_mesh", "import_scene", "import_mesh", "wm", "libraries",
+    "scripts", "addons", "handlers", "timers", "driver_add", "render_write",
 }
 _PM_ABS_PATH_PREFIXES = (
     "/Users/", "/home/", "/etc/", "/var/", "/tmp/", "/private/", "/Library/",
     "/System/", "/root/", "/proc/", "/sys/", "~/", "\\\\",
 )
 
-def pm_verify_sandboxed_script_ast(source_text, expected_sha256):
+def pm_verify_sandboxed_script_ast(source_text, expected_sha256, workshop_scope=False):
     actual_sha = _pm_hashlib.sha256(source_text.encode("utf-8")).hexdigest()
     if expected_sha256 and actual_sha != expected_sha256.lower():
         raise PermissionError(f"SCRIPT_SHA256_MISMATCH: expected {expected_sha256}, actual {actual_sha}")
@@ -467,30 +663,36 @@ def pm_verify_sandboxed_script_ast(source_text, expected_sha256):
         if isinstance(node, _pm_ast.Import):
             for alias in node.names:
                 root = alias.name.split(".")[0]
-                if root in _PM_FORBIDDEN_MODULES:
+                if root in _PM_FORBIDDEN_MODULES or (workshop_scope and root not in _PM_ALLOWED_WORKSHOP_MODULES):
                     raise PermissionError(f"AST_FORBIDDEN_IMPORT:{root} at <sandboxed-script>:{node.lineno}")
         elif isinstance(node, _pm_ast.ImportFrom):
+            if workshop_scope and (node.level != 0 or not node.module):
+                raise PermissionError(f"AST_FORBIDDEN_IMPORT:relative at <sandboxed-script>:{node.lineno}")
             if node.module:
                 root = node.module.split(".")[0]
-                if root in _PM_FORBIDDEN_MODULES:
+                if root in _PM_FORBIDDEN_MODULES or (workshop_scope and root not in _PM_ALLOWED_WORKSHOP_MODULES):
                     raise PermissionError(f"AST_FORBIDDEN_IMPORT:{root} at <sandboxed-script>:{node.lineno}")
         elif isinstance(node, _pm_ast.Call):
-            if isinstance(node.func, _pm_ast.Name) and node.func.id in _PM_FORBIDDEN_BUILTINS:
-                raise PermissionError(f"AST_FORBIDDEN_CALL:{node.func.id} at <sandboxed-script>:{node.lineno}")
-            if isinstance(node.func, _pm_ast.Attribute):
-                # Only the two literal bpy collection expressions. Never allow generic .link or aliases.
-                collection_link = (node.func.attr == "link" and len(node.args) == 1 and not node.keywords
-                    and _pm_ast.unparse(node.func.value) in {
-                        "bpy.context.collection.objects", "bpy.context.scene.collection.objects"})
-                if collection_link:
-                    # Resolve through a trusted bpy handle even if the script locally shadows bpy.
-                    helper = "_pm_link_scene" if ".scene." in _pm_ast.unparse(node.func.value) else "_pm_link_active"
-                    node.func = _pm_ast.copy_location(_pm_ast.Name(id=helper, ctx=_pm_ast.Load()), node.func)
+            if isinstance(node.func, _pm_ast.Name):
+                if node.func.id in _PM_FORBIDDEN_BUILTINS:
+                    raise PermissionError(f"AST_FORBIDDEN_CALL:{node.func.id} at <sandboxed-script>:{node.lineno}")
+                if workshop_scope and node.func.id in _PM_WORKSHOP_FORBIDDEN_CALL_NAMES:
+                    raise PermissionError(f"AST_FORBIDDEN_WORKSHOP_NAME:{node.func.id} at <sandboxed-script>:{node.lineno}")
+            elif isinstance(node.func, _pm_ast.Attribute):
+                if node.func.attr == "link" and isinstance(node.func.value, _pm_ast.Name) and node.func.value.id == "os":
+                    raise PermissionError(f"AST_FORBIDDEN_ATTR_CALL:link at <sandboxed-script>:{node.lineno}")
                 elif node.func.attr in _PM_FORBIDDEN_OS_ATTRS:
                     raise PermissionError(f"AST_FORBIDDEN_ATTR_CALL:{node.func.attr} at <sandboxed-script>:{node.lineno}")
         elif isinstance(node, _pm_ast.Attribute):
-            if node.attr in {"__subclasses__", "__globals__", "__builtins__", "__import__", "__loader__"}:
+            if node.attr in _PM_FORBIDDEN_DUNDERS:
                 raise PermissionError(f"AST_FORBIDDEN_DUNDER:{node.attr} at <sandboxed-script>:{node.lineno}")
+            if workshop_scope and node.attr in _PM_WORKSHOP_FORBIDDEN_ATTRS:
+                raise PermissionError(f"AST_FORBIDDEN_WORKSHOP_ATTR:{node.attr} at <sandboxed-script>:{node.lineno}")
+        elif isinstance(node, _pm_ast.Name):
+            if node.id in _PM_FORBIDDEN_DUNDERS:
+                raise PermissionError(f"AST_FORBIDDEN_DUNDER:{node.id} at <sandboxed-script>:{node.lineno}")
+            if workshop_scope and node.id in _PM_WORKSHOP_FORBIDDEN_NAMES:
+                raise PermissionError(f"AST_FORBIDDEN_WORKSHOP_NAME:{node.id} at <sandboxed-script>:{node.lineno}")
         elif isinstance(node, _pm_ast.Constant) and isinstance(node.value, str):
             val = node.value.strip()
             if val.startswith(_PM_ABS_PATH_PREFIXES) or (len(val) >= 3 and val[1] == ":" and val[2] in ("\\", "/")):

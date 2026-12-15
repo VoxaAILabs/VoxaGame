@@ -14,8 +14,22 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import { generateProceduralGlbBuffer } from "@pressmake/core";
 import { StudioHost } from "../index.js";
 import { makePassingPlaytest } from "../session/handoff-playtest.fixture.js";
-import { createStagedAssetProducer } from "./creation-job-ops.js";
+import { createStagedAssetProducer, hasPublishedRefinement } from "./creation-job-ops.js";
 import type { OpenProjectSession, StudioHostOpsContext } from "./types.js";
+
+it("requires changed published bytes and a tracked build input including deletions", () => {
+  const file = (path: string, sha256Hex = "a") => ({ path, sha256Hex });
+  for (const path of ["index.html", "app/start.ts", "workers/layout.ts", "voxa.project.json", "assets/unused.glb"]) {
+    expect(hasPublishedRefinement([], [file(path)], "old", "new")).toBe(true);
+    expect(hasPublishedRefinement([file(path)], [file(path, "b")], "old", "new")).toBe(true);
+    expect(hasPublishedRefinement([file(path)], [], "old", "new")).toBe(true);
+    expect(hasPublishedRefinement([file(path)], [], "same", "same")).toBe(false);
+  }
+  for (const path of [".pressmake/ledger.json", "assets/slot-adoptions.json", "assets/source.blend", "art-source/model.py", "README.md"]) {
+    expect(hasPublishedRefinement([], [file(path)], "old", "new")).toBe(false);
+  }
+  expect(hasPublishedRefinement([], [file("index.html")], undefined, "new")).toBe(false);
+});
 
 it.each(["cancel", "session", "edit"])("quarantines a late private asset after %s", async reason => {
   const root = await mkdtemp(path.join(os.tmpdir(), "vx-late-asset-"));

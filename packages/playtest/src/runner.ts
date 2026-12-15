@@ -1,4 +1,5 @@
 import { ensureLauncherTempDir } from "@pressmake/core";
+import { findDomMobileGesture } from "./ui-layout-audit.js";
 import { executeGameSelfTests } from "./game-self-tests.js";
 import {
   armRepresentativeCadence, measurePlayingAnimationFrames, type BehaviorSummary,
@@ -68,6 +69,9 @@ import {
   IN_PAGE_READ_GAMEPLAY_CANVAS_FN,
   IN_PAGE_READ_INPUT_DELIVERY_FN,
   IN_PAGE_RELEASE_POINTER_LOCK_FN,
+  IN_PAGE_FIND_START_TARGET,
+  runStartProbe,
+  type StartTarget,
   REAL_RESTART_SELECTORS,
   buildGpuCapabilityProbe,
   classifyRenderMode,
@@ -709,51 +713,8 @@ export class PlaywrightPlaytestRunner {
       // Brief single smoke input tick: verify visible Start button leaves menu, or dispatch native touch/key input
       if (!navigationError) {
         try {
-          const primaryStart = page.locator("#btn-start");
-          const hasPrimaryStart =
-            (await primaryStart.count()) > 0 && (await primaryStart.first().isVisible());
-          const altStart = page.locator("[data-pressmake-start]");
-          const hasAltStart =
-            !hasPrimaryStart &&
-            (await altStart.count()) > 0 &&
-            (await altStart.first().isVisible());
-          if (hasPrimaryStart || hasAltStart) {
-            clickedVisibleStart = true;
-            if (hasPrimaryStart) {
-              await triggerRealStart(smokeContext, page, vp, trace);
-            } else {
-              trace.push({ tick: smokeTick ?? 0, action: "click_selector", selector: "[data-pressmake-start]" });
-              if (await altStart.first().isDisabled()) {
-                throw new Error("Start control [data-pressmake-start] is disabled");
-              }
-              if (useTouch) {
-                await nativeTouchTap(smokeContext, page, altStart.first());
-              } else {
-                await altStart.first().click({ timeout: 12_000 });
-              }
-            }
-            if (hookDetected && bootPhase === "menu") {
-              const started = await page
-                .waitForFunction(
-                  () => {
-                    const hook = (
-                      window as unknown as { __PRESSMAKE__?: { getSnapshot?: () => { phase?: string } | null } }
-                    ).__PRESSMAKE__;
-                    const snap = hook?.getSnapshot?.();
-                    return snap?.phase === "playing";
-                  },
-                  undefined,
-                  { timeout: 1000, polling: 40 },
-                )
-                .then(() => true, () => false);
-              if (!started) {
-                startTransitionError = "Visible Start button did not transition game to 'playing' phase";
-                throw new Error(startTransitionError);
-              }
-              await page.waitForTimeout(60);
-            } else {
-              await page.waitForTimeout(80);
-            }
+          clickedVisibleStart = await triggerRealStart(smokeContext, page, vp, trace, hookDetected && bootPhase === "menu");
+          if (clickedVisibleStart) {
             if (!useTouch) {
               trace.push({ tick: smokeTick ?? 1, action: "key_down", key: "Space" });
               await page.keyboard.press("Space");
@@ -763,13 +724,7 @@ export class PlaywrightPlaytestRunner {
               await nativeTouchTapAt(smokeContext, page, Math.round(vp.width * 0.5), Math.round(vp.height * 0.5));
               await page.waitForTimeout(60);
             }
-          } else if (useTouch) {
-            trace.push({ tick: smokeTick ?? 0, action: "pointer_tap", xRatio: 0.5, yRatio: 0.5 });
-            await nativeTouchTapAt(smokeContext, page, Math.round(vp.width * 0.5), Math.round(vp.height * 0.5));
-            await page.waitForTimeout(100);
           } else {
-            trace.push({ tick: smokeTick ?? 0, action: "key_down", key: "Space" });
-            await page.keyboard.press("Space");
             await page.waitForTimeout(100);
           }
         } catch (err) {
@@ -946,10 +901,6 @@ export class PlaywrightPlaytestRunner {
       if (!beforeStart.ok || beforeStart.snapshot.phase !== "playing") {
         await triggerRealStart(context, page, viewport, []);
       }
-      await page.waitForFunction(() => {
-        const hook = (window as typeof window & { __PRESSMAKE__?: { getSnapshot?: () => { phase?: string } | null } }).__PRESSMAKE__;
-        return hook?.getSnapshot?.()?.phase === "playing";
-      }, undefined, { timeout: 2500 });
       await page.waitForTimeout(350);
       const cadence = await page.evaluate(measurePlayingAnimationFrames, 1500);
       return cadence ? summarizeFrameCadence(cadence) : undefined;
@@ -1361,8 +1312,7 @@ export class PlaywrightPlaytestRunner {
       let startInteractionError: string | undefined;
       if (!navigationError) {
         try {
-          await triggerRealStart(ctrlContext, page, vp, trace);
-          await page.waitForTimeout(80);
+          await triggerRealStart(ctrlContext, page, vp, trace, probe.hasHook);
         } catch (err) {
           startInteractionError = err instanceof Error ? err.message : String(err);
         }
@@ -1542,9 +1492,8 @@ export class PlaywrightPlaytestRunner {
           await page.waitForTimeout(160);
           await page.evaluate(inPageInstallRecorder(gameplayMode, hasExtendedProbes));
 
-          // Start via the EXACT same `#btn-start` cold path as Phase A!
+          // Use the same real start interaction as the control run.
           await triggerRealStart(inputContext, page, vp, trace);
-          await page.waitForTimeout(60);
 
           let snapInStartRes = await readSnapshotSafe(page);
           const earliestCtrlTick = Math.min(
@@ -1575,7 +1524,8 @@ export class PlaywrightPlaytestRunner {
           await page.evaluate(IN_PAGE_ARM_INPUT_DELIVERY_FN);
           const firstInputTraceIndex = trace.length;
           const gesture = vp.hasTouch && !params.profile.experienceProbe
-            ? await findDeclaredMobileGesture(vp, { evaluate: script => page.evaluate(script) })
+            ? await findDeclaredMobileGesture(vp, { evaluate: script => page.evaluate(script) }) ??
+              await findDomMobileGesture(vp, script => page.evaluate(script))
             : undefined;
           if (params.profile.experienceProbe) {
             const probe = params.profile.experienceProbe;
@@ -1918,7 +1868,6 @@ export class PlaywrightPlaytestRunner {
           if (snapAfterRestart && snapAfterRestart.phase === "menu") {
             await page.evaluate(IN_PAGE_CLEAR_RECORDER_FN);
             await triggerRealStart(inputContext, page, vp, trace);
-            await page.waitForTimeout(80);
             const afterMenuStartRes = await readSnapshotSafe(page);
             if (!afterMenuStartRes.ok) {
               postRestartDrained.violations.push(
@@ -2014,7 +1963,7 @@ export class PlaywrightPlaytestRunner {
         evaluate: script => page.evaluate(script),
         capture: () => page.screenshot(screenshotOpts),
         ...(params.signal ? { signal: params.signal } : {}),
-        ...(startOk ? { startGameplay: () => triggerRealStart(inputContext, page, vp, []) } : {}),
+        ...(startOk ? { startGameplay: async () => { await triggerRealStart(inputContext, page, vp, []); } } : {}),
         observeGameplayCanvas: async () => {
           const probe = await page.evaluate<GameplayCanvasProbe | null>(IN_PAGE_READ_GAMEPLAY_CANVAS_FN);
           if (probe) latestCanvasProbe = probe;
@@ -2144,7 +2093,6 @@ export class PlaywrightPlaytestRunner {
               await waitForPlaytestBootReady(idlePage, true, timeout);
               await idlePage.evaluate(inPageInstallRecorder(gameplayMode, hasExtendedProbes || Boolean(params.softwareWebgl)));
               await triggerRealStart(context, idlePage, vp, []);
-              await idlePage.waitForTimeout(80);
               const started = await readSnapshotSafe(idlePage);
               if (!started.ok) return null;
               await waitForRecordedTick(idlePage, targetTick, params.softwareWebgl ? 65_000 : 2800);
@@ -2276,7 +2224,7 @@ export class PlaywrightPlaytestRunner {
                 await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
               },
               waitForBootReady: (timeoutMs) => waitForPlaytestBootReady(page, true, timeoutMs),
-              triggerRealStart: (targetTrace) => triggerRealStart(ctx, page, targetVp, targetTrace),
+              triggerRealStart: async (targetTrace) => { await triggerRealStart(ctx, page, targetVp, targetTrace); },
               evaluate: <T = unknown>(expression: string) => page.evaluate(expression) as Promise<T>,
               readSnapshot: async () => {
                 const res = await readSnapshotSafe(page);
@@ -2691,7 +2639,6 @@ export class PlaywrightPlaytestRunner {
       await page.evaluate(inPageInstallRecorder(params.gameplayMode, true));
 
       await triggerRealStart(probeContext, page, vp, params.trace);
-      await page.waitForTimeout(60);
 
       const startSnapRes = await readSnapshotSafe(page);
       if (!startSnapRes.ok) {
@@ -2852,7 +2799,6 @@ export class PlaywrightPlaytestRunner {
       await page.waitForTimeout(160);
       await page.evaluate(inPageInstallRecorder(params.gameplayMode, true));
       await triggerRealStart(context, page, params.viewport, []);
-      await page.waitForTimeout(60);
       await waitForRecordedTick(
         page,
         params.targetTick,
@@ -3109,30 +3055,20 @@ async function triggerRealStart(
   page: Page,
   vp: ViewportPreset,
   trace: InputTraceStep[],
-): Promise<void> {
-  const useTouch = vp.hasTouch || vp.isMobile;
-  const startBtn = page.locator("#btn-start");
-  const hasStartBtn = (await startBtn.count()) > 0 && (await startBtn.first().isVisible());
-  if (hasStartBtn) {
-    trace.push({ tick: 0, action: "click_selector", selector: "#btn-start" });
-    if (await startBtn.first().isDisabled()) {
-      throw new Error("Start control #btn-start is disabled");
-    }
-    if (useTouch) {
-      await nativeTouchTap(context, page, startBtn.first());
-    } else {
-      await startBtn.first().click({ timeout: 30_000 });
-    }
-  } else {
-    trace.push({ tick: 0, action: "pointer_tap", xRatio: 0.5, yRatio: 0.5 });
-    const x = Math.round(vp.width * 0.5);
-    const y = Math.round(vp.height * 0.5);
-    if (useTouch) {
-      await nativeTouchTapAt(context, page, x, y);
-    } else {
-      await page.mouse.click(x, y);
-    }
-  }
+  requirePlaying = true,
+): Promise<boolean> {
+  const touch = vp.hasTouch || vp.isMobile;
+  return runStartProbe({
+    locate: () => page.evaluate<StartTarget>(IN_PAGE_FIND_START_TARGET),
+    tap: (x, y) => touch ? nativeTouchTapAt(context, page, x, y) : page.mouse.click(x, y),
+    space: () => page.keyboard.press("Space"),
+    isPlaying: async () => {
+      const state = await readSnapshotSafe(page);
+      return state.ok && state.snapshot.phase === "playing";
+    },
+    delay: ms => page.waitForTimeout(ms),
+    touch, trace, requirePlaying, width: vp.width, height: vp.height,
+  });
 }
 
 let bootReadyProbeSeq = 0;

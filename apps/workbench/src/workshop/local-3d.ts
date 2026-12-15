@@ -5,6 +5,8 @@ import type {
   DiscardLocal3dRequest,
   Local3dCapabilities,
   Local3dCandidate,
+  Local3dFailureDetail,
+  Local3dFailureStage,
   Local3dModel,
   Local3dParams,
   Local3dProgress,
@@ -39,6 +41,7 @@ const SNAPSHOT_IMAGE_RE = /^assets\/.+\.(?:png|jpe?g|webp)$/i;
 const LOCAL_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
 const HEX_COLOR_RE = /^#[a-fA-F0-9]{6}$/;
 const ERROR_CODE_RE = /^[A-Z0-9_]{2,80}$/;
+const DIAGNOSTIC_ID_RE = /^l3d_[a-f0-9]{8}$/;
 
 export type Studio3dEngineId = "cloud" | "local";
 
@@ -332,6 +335,38 @@ export function formatLocal3dStage(stage: Local3dProgress["stage"]): string {
   }
 }
 
+export function formatLocal3dFailureStage(stage: Local3dFailureStage): string {
+  switch (stage) {
+    case "capability":
+      return tr("环境检测阶段", "environment check");
+    case "model_generation":
+      return tr("脚本生成阶段", "script generation");
+    case "static_check":
+      return tr("脚本安全校验阶段", "script safety check");
+    case "blender_exec":
+      return tr("执行阶段", "execution");
+    case "output_scan":
+      return tr("输出扫描阶段", "output scan");
+    case "pbr_bake":
+      return tr("贴图烘焙阶段", "texture baking");
+    case "lod_optimize":
+      return tr("模型优化阶段", "LOD optimization");
+    case "intake":
+      return tr("模型质检阶段", "mesh inspection");
+    case "publish":
+      return tr("输出写入阶段", "output publishing");
+    case "cleanup":
+      return tr("临时清理阶段", "cleanup");
+  }
+}
+
+function appendLocal3dDiagnosticRef(message: string, diagnosticId: string | undefined): string {
+  if (!diagnosticId || !DIAGNOSTIC_ID_RE.test(diagnosticId) || message.includes(diagnosticId)) {
+    return message;
+  }
+  return tr(`${message}（诊断号 ${diagnosticId}）`, `${message} (ref ${diagnosticId})`);
+}
+
 export function extractLocal3dErrorCode(err: unknown): string | null {
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   const trimmed = raw.trim();
@@ -339,63 +374,273 @@ export function extractLocal3dErrorCode(err: unknown): string | null {
   if (ERROR_CODE_RE.test(trimmed)) return trimmed;
   const ipcMatch = /(?:Error invoking remote method [^:]+:\s*)?(?:Error:\s*)?([A-Z0-9_]{2,80})\s*$/.exec(trimmed);
   if (ipcMatch?.[1] && ERROR_CODE_RE.test(ipcMatch[1])) return ipcMatch[1];
-  const tokenMatch = /\b(IMAGE_UNSUPPORTED|POLICY_BLOCKED|POLICY_CHANGED|SESSION_CHANGED|CANDIDATE_EXPIRED|CANDIDATE_BUSY|CANDIDATE_HASH_MISMATCH|GLB_HASH_MISMATCH|LOCAL_3D_BUILD_MISMATCH|PATCH_BASE_CONFLICT|PARENT_CONFLICT|MISSING_RECIPE|UNTRUSTED_RECIPE|INVALID_PARENT|PREVIEW_NOT_ADOPTABLE|LOCAL_3D_BUSY|PROJECT_BUSY|LOCAL_3D_CAS_CONFLICT|IDEMPOTENCY_CONFLICT|INVALID_REFERENCE|REFERENCE_CONFLICT|NO_BLENDER|NO_GLTF_EXPORTER|SANDBOX_UNSUPPORTED|SANDBOX_UNVERIFIED|NO_CHAT_MODEL|MODEL_FAILED|REPEATED_OUTPUT|INVALID_JSON|INVALID_RECIPE|INVALID_EDIT|RESPONSE_LIMIT|MISSING_EDITABLE_PARTS|SCRIPT_SECURITY_REJECTED|BLENDER_TIMEOUT|TIMEOUT|EMPTY_GEOMETRY|MISSING_PRESERVED_NODE|INVALID_LOD|UNCHANGED_OUTPUT|UNKNOWN_PARAMETER|INVALID_PARAMETER|UNKNOWN_JOB|NOT_READY|MISSING_PROJECT|LOCAL_3D_FAILED)\b/.exec(trimmed);
+  const tokenMatch = /\b(INVALID_LOCAL_3D_REQUEST|MODEL_TIMEOUT|LOCAL_3D_MODEL_FAILED|LOCAL_3D_CONNECTION_LOST|IMAGE_UNSUPPORTED|POLICY_BLOCKED|POLICY_CHANGED|SESSION_CHANGED|CANDIDATE_EXPIRED|CANDIDATE_BUSY|CANDIDATE_HASH_MISMATCH|GLB_HASH_MISMATCH|LOCAL_3D_BUILD_MISMATCH|PATCH_BASE_CONFLICT|PARENT_CONFLICT|MISSING_RECIPE|UNTRUSTED_RECIPE|INVALID_PARENT|PARAMS_ONLY_SOURCE|SOURCE_REF_EXPIRED|PREVIEW_NOT_ADOPTABLE|LOCAL_3D_BUSY|PROJECT_BUSY|LOCAL_3D_CAS_CONFLICT|IDEMPOTENCY_CONFLICT|INVALID_REFERENCE|REFERENCE_CONFLICT|NO_BLENDER|NO_GLTF_EXPORTER|SANDBOX_UNSUPPORTED|SANDBOX_UNVERIFIED|NO_CHAT_MODEL|PROBING|MODEL_FAILED|REPEATED_OUTPUT|INVALID_JSON|INVALID_RECIPE|INVALID_EDIT|RESPONSE_LIMIT|MISSING_EDITABLE_PARTS|SCRIPT_SECURITY_REJECTED|SANDBOX_REJECTED|SANDBOX_VIOLATION|OUTPUT_SCAN_REJECTED|MAX_OUTPUT_BYTES_EXCEEDED|MISSING_RAW_GLB|MISSING_UV|BLENDER_TIMEOUT|BLENDER_IN_PROGRESS_TIMEOUT|BLENDER_SCRIPT_REPAIR_EXHAUSTED|BLENDER_FAILED|BLENDER_EXIT_NONZERO|BLENDER_RUNNER_ERROR|TIMEOUT|EMPTY_GEOMETRY|MISSING_PRESERVED_NODE|INVALID_LOD|UNCHANGED_OUTPUT|UNKNOWN_PARAMETER|INVALID_PARAMETER|UNKNOWN_JOB|NOT_READY|MISSING_PROJECT|CLEANUP_FAILED|LOCAL_3D_FAILED)\b/.exec(trimmed);
   return tokenMatch?.[1] ?? null;
 }
 
-export function formatLocal3dError(codeOrErr: unknown): string {
+export function formatLocal3dError(codeOrErr: unknown, detail?: Local3dFailureDetail | null): string {
   const message = codeOrErr instanceof Error ? codeOrErr.message : String(codeOrErr);
   const code = /Project session has changed|Project handle mismatch|project is closing|Missing required projectSessionId/i.test(message)
     ? "SESSION_CHANGED" : extractLocal3dErrorCode(codeOrErr);
   if (/No handler registered|Studio UtilityProcess|Studio worker RPC.*timed out/i.test(message)) {
     return tr("本地建模服务未响应，请重新打开项目后重试", "The local modeling service did not respond. Reopen the project and retry.");
   }
+
+  const withRef = (msg: string) => appendLocal3dDiagnosticRef(msg, detail?.diagnosticId);
+
+  // 1. Prefer structured, redacted failureDetail when available for precise user guidance.
+  if (detail) {
+    switch (detail.ruleId) {
+      case "ast_forbidden_attr_link":
+        return withRef(tr(
+          "脚本安全校验拦截（集合挂接方式不受支持），请直接重试",
+          "Blocked by script safety check (unsupported collection link call). Please retry.",
+        ));
+      case "ast_forbidden_import":
+      case "workshop_forbidden_import":
+        return withRef(tr(
+          "脚本安全校验拦截（包含受限模块导入），请直接重试",
+          "Blocked by script safety check (restricted module import). Please retry.",
+        ));
+      case "ast_forbidden_call":
+      case "workshop_forbidden_builtin":
+        return withRef(tr(
+          "脚本安全校验拦截（包含受限内置调用），请直接重试",
+          "Blocked by script safety check (restricted built-in call). Please retry.",
+        ));
+      case "ast_forbidden_dunder":
+      case "workshop_forbidden_dunder":
+        return withRef(tr(
+          "脚本安全校验拦截（包含受限内部属性访问），请直接重试",
+          "Blocked by script safety check (restricted internal attribute access). Please retry.",
+        ));
+      case "ast_forbidden_abs_path":
+        return withRef(tr(
+          "脚本安全校验拦截（包含本地绝对路径），请直接重试",
+          "Blocked by script safety check (hardcoded local path). Please retry.",
+        ));
+      case "ast_forbidden_attr":
+      case "ast_forbidden_workshop_operation":
+      case "workshop_forbidden_attr":
+      case "workshop_forbidden_ops":
+      case "workshop_forbidden_host_var":
+      case "workshop_forbidden_filepath":
+        return withRef(tr(
+          "脚本安全校验拦截（包含受限操作），请直接重试或调整描述",
+          "Blocked by script safety check (restricted operation). Please retry or adjust your prompt.",
+        ));
+      case "script_sha256_mismatch":
+        return withRef(tr(
+          "脚本完整性校验未通过，请重试",
+          "Script integrity verification failed. Please retry.",
+        ));
+      case "sandbox_os_permission_denied":
+        return withRef(tr(
+          "Blender 沙箱拦截了越权系统访问，请调整描述后重试",
+          "Blender sandbox blocked an unauthorized system access attempt. Adjust your description and retry.",
+        ));
+      case "output_bytes_exceeded":
+        return withRef(tr(
+          "导出模型文件总量超过 64 MiB 上限，请简化细节后重试",
+          "Exported model files exceeded the 64 MiB limit. Simplify details and retry.",
+        ));
+      case "output_files_exceeded":
+        return withRef(tr(
+          "导出文件数量超出安全上限，请简化描述后重试",
+          "Exported file count exceeded the safety limit. Simplify your description and retry.",
+        ));
+      case "output_external_gltf_uri":
+        return withRef(tr(
+          "导出模型包含未允许的外部资源引用，已被安全拦截，请重试",
+          "Exported model referenced external resources and was blocked for safety. Please retry.",
+        ));
+      case "output_symlink_escape":
+      case "output_path_escape":
+      case "output_non_regular_file":
+        return withRef(tr(
+          "导出产物路径未通过安全扫描，请重试",
+          "Exported output failed path security checks. Please retry.",
+        ));
+      case "output_invalid_glb":
+        return withRef(tr(
+          "导出的 GLB 模型格式无效，请重试",
+          "Exported GLB file is malformed. Please retry.",
+        ));
+      case "missing_raw_glb":
+        return withRef(tr(
+          "Blender 未产出可导出的模型文件，请补充结构描述后重试",
+          "Blender did not produce an exportable model file. Add structural detail and retry.",
+        ));
+      case "missing_uv":
+        return withRef(tr(
+          "导出模型缺少 UV 坐标，无法完成贴图烘焙",
+          "Exported model is missing UV coordinates for texture baking.",
+        ));
+      case "missing_preserved_node":
+        return withRef(tr(
+          "模型优化时丢失了必需部件节点，请重试",
+          "Required part nodes were lost during model optimization. Please retry.",
+        ));
+      case "non_finite_bounds":
+        return withRef(tr(
+          "导出模型尺寸边界异常，请调整描述后重试",
+          "Exported model bounds are invalid. Adjust your description and retry.",
+        ));
+      case "deprecated_use_auto_smooth":
+      case "deprecated_calc_normals_split":
+        return withRef(detail.lineNumber
+          ? tr(
+              `Blender 脚本第 ${detail.lineNumber} 行属性与当前版本不兼容，请重试或简化描述`,
+              `Blender script line ${detail.lineNumber} used an incompatible attribute. Please retry or simplify the prompt.`,
+            )
+          : tr(
+              "Blender 脚本使用了与当前版本不兼容的属性，请重试或简化描述",
+              "Blender script used an attribute incompatible with the installed Blender version. Please retry or simplify the prompt.",
+            ));
+      case "operator_context_error":
+        return withRef(detail.lineNumber
+          ? tr(
+              `Blender 脚本第 ${detail.lineNumber} 行执行失败（操作上下文异常），请重试`,
+              `Blender script failed on line ${detail.lineNumber} (invalid operator context). Please retry.`,
+            )
+          : tr(
+              "Blender 脚本执行失败（操作上下文异常），请重试",
+              "Blender script failed (invalid operator context). Please retry.",
+            ));
+      case "gltf_export_failed":
+        return withRef(tr(
+          "Blender glTF 模型导出未完成，请重试或简化模型",
+          "Blender glTF export did not complete. Please retry or simplify the model.",
+        ));
+      default:
+        break;
+    }
+
+    if (detail.reasonCode === "MAX_OUTPUT_BYTES_EXCEEDED") {
+      return withRef(tr(
+        "导出模型文件总量超过 64 MiB 上限，请简化细节后重试",
+        "Exported model files exceeded the 64 MiB limit. Simplify details and retry.",
+      ));
+    }
+    if (detail.reasonCode === "MISSING_UV") {
+      return withRef(tr(
+        "导出模型缺少 UV 坐标，无法完成贴图烘焙",
+        "Exported model is missing UV coordinates for texture baking.",
+      ));
+    }
+    if (detail.reasonCode === "MISSING_PRESERVED_NODE") {
+      return withRef(tr(
+        "模型优化时丢失了必需部件节点，请重试",
+        "Required part nodes were lost during model optimization. Please retry.",
+      ));
+    }
+    if (detail.reasonCode === "MISSING_RAW_GLB") {
+      return withRef(tr(
+        "Blender 未产出可导出的模型文件，请补充结构描述后重试",
+        "Blender did not produce an exportable model file. Add structural detail and retry.",
+      ));
+    }
+    if (detail.exceptionType === "AttributeError") {
+      return withRef(detail.lineNumber
+        ? tr(
+            `Blender 脚本第 ${detail.lineNumber} 行属性与当前版本不兼容，请重试或简化描述`,
+            `Blender script line ${detail.lineNumber} used an incompatible attribute. Please retry or simplify the prompt.`,
+          )
+        : tr(
+            "Blender 脚本使用了与当前版本不兼容的属性，请重试或简化描述",
+            "Blender script used an attribute incompatible with the installed Blender version. Please retry or simplify the prompt.",
+          ));
+    }
+    if (detail.exceptionType === "RuntimeError") {
+      return withRef(detail.lineNumber
+        ? tr(
+            `Blender 脚本第 ${detail.lineNumber} 行执行失败（操作上下文异常），请重试`,
+            `Blender script failed on line ${detail.lineNumber} (invalid operator context). Please retry.`,
+          )
+        : tr(
+            "Blender 脚本执行失败（操作上下文异常），请重试",
+            "Blender script failed (invalid operator context). Please retry.",
+          ));
+    }
+    if (detail.exceptionType === "SyntaxError" || detail.exceptionType === "IndentationError") {
+      return withRef(detail.lineNumber
+        ? tr(
+            `Blender 脚本第 ${detail.lineNumber} 行存在语法错误，请重试或换一种描述`,
+            `Blender script has a syntax error on line ${detail.lineNumber}. Please retry or rephrase.`,
+          )
+        : tr(
+            "Blender 脚本存在语法错误，请重试或换一种描述",
+            "Blender script has a syntax error. Please retry or rephrase.",
+          ));
+    }
+    if (detail.exceptionType === "MemoryError") {
+      return withRef(tr(
+        "Blender 建模时内存不足，请降低细节复杂度后重试",
+        "Blender ran out of memory while building the model. Reduce complexity and retry.",
+      ));
+    }
+    if (detail.exceptionType && detail.exceptionType !== "PermissionError") {
+      return withRef(detail.lineNumber
+        ? tr(
+            `Blender 脚本第 ${detail.lineNumber} 行执行异常（${detail.exceptionType}），请重试或简化描述`,
+            `Blender script failed on line ${detail.lineNumber} (${detail.exceptionType}). Please retry or simplify the prompt.`,
+          )
+        : tr(
+            `Blender 脚本执行异常（${detail.exceptionType}），请重试或简化描述`,
+            `Blender script failed (${detail.exceptionType}). Please retry or simplify the prompt.`,
+          ));
+    }
+  }
+
   switch (code) {
     case "INVALID_LOCAL_3D_REQUEST":
-      return tr("本地建模请求无效，请检查描述、参考图和当前项目后重试", "Invalid local 3D request. Check the prompt, reference and current project, then retry.");
+      return withRef(tr("本地建模请求无效，请检查描述、参考图和当前项目后重试", "Invalid local 3D request. Check the prompt, reference and current project, then retry."));
     case "MODEL_TIMEOUT":
-      return tr("对话模型生成脚本超时，请简化描述或换用更快的模型后重试", "The chat model timed out writing the script. Shorten the description or try a faster model.");
+      return withRef(tr("对话模型生成脚本超时，请简化描述或换用更快的模型后重试", "The chat model timed out writing the script. Shorten the description or try a faster model."));
     case "LOCAL_3D_MODEL_FAILED":
-      return tr("对话模型调用失败，请检查模型连接和登录状态后重试", "Chat model request failed. Check the connection and sign-in status, then retry.");
+      return withRef(tr("对话模型调用失败，请检查模型连接和登录状态后重试", "Chat model request failed. Check the connection and sign-in status, then retry."));
     case "LOCAL_3D_CONNECTION_LOST":
-      return tr("已失去与本地建模服务的连接，请重新打开项目后重试", "Lost connection to the local modeling service. Reopen the project and try again.");
+      return withRef(tr("已失去与本地建模服务的连接，请重新打开项目后重试", "Lost connection to the local modeling service. Reopen the project and try again."));
     case "IMAGE_UNSUPPORTED":
-      return tr("当前对话模型不支持图片输入，暂不可用参考图", "Active chat model does not support image input.");
+      return withRef(tr("当前对话模型不支持图片输入，暂不可用参考图", "Active chat model does not support image input."));
     case "POLICY_BLOCKED":
-      return tr("当前项目素材策略不允许此本地建模操作", "This local 3D action is restricted by the project's asset policy.");
+      return withRef(tr("当前项目素材策略不允许此本地建模操作", "This local 3D action is restricted by the project's asset policy."));
     case "POLICY_CHANGED":
-      return tr("项目素材策略已变更，本次本地建模任务已中止", "Project asset policy changed, so the local 3D job stopped.");
+      return withRef(tr("项目素材策略已变更，本次本地建模任务已中止", "Project asset policy changed, so the local 3D job stopped."));
     case "SESSION_CHANGED":
-      return tr("当前项目会话已切换，请在新会话中重新操作", "Project session changed. Retry in the active session.");
+      return withRef(tr("当前项目会话已切换，请在新会话中重新操作", "Project session changed. Retry in the active session."));
     case "CANDIDATE_EXPIRED":
-      return tr("该预览模型已过期，请重新生成", "This preview has expired. Please generate a new one.");
+      return withRef(tr("该预览模型已过期，请重新生成", "This preview has expired. Please generate a new one."));
     case "CANDIDATE_BUSY":
-      return tr("当前预览正在处理中，请稍候再试", "This preview is currently busy. Please try again shortly.");
+      return withRef(tr("当前预览正在处理中，请稍候再试", "This preview is currently busy. Please try again shortly."));
     case "CANDIDATE_HASH_MISMATCH":
     case "GLB_HASH_MISMATCH":
     case "LOCAL_3D_BUILD_MISMATCH":
-      return tr("预览文件校验不一致，请重新生成后再保存", "Preview integrity check failed. Please regenerate before saving.");
+      return withRef(tr("预览文件校验不一致，请重新生成后再保存", "Preview integrity check failed. Please regenerate before saving."));
     case "PATCH_BASE_CONFLICT":
-      return tr("增量修改未能对齐原模型脚本，请重试或重新生成", "Incremental edit did not match the base model script. Retry or regenerate.");
+      return withRef(tr("增量修改未能对齐原模型脚本，请重试或重新生成", "Incremental edit did not match the base model script. Retry or regenerate."));
     case "PARENT_CONFLICT":
     case "MISSING_RECIPE":
     case "UNTRUSTED_RECIPE":
-      return tr("原模型配方已变更或不可追溯，请重新生成模型", "The base model recipe changed or is unavailable. Generate a new model.");
+    case "SOURCE_REF_EXPIRED":
+      return withRef(tr("原模型配方已变更或不可追溯，请重新生成模型", "The base model recipe changed or is unavailable. Generate a new model."));
     case "INVALID_PARENT":
-      return tr("增量微调需要与原模型保持相同类型且处于就绪状态", "Incremental refinement must match the original model's category and ready state.");
+      return withRef(tr("增量微调需要与原模型保持相同类型且处于就绪状态", "Incremental refinement must match the original model's category and ready state."));
+    case "PARAMS_ONLY_SOURCE":
+      return withRef(tr("该模型仅支持参数微调，请通过参数面板调整或重新生成", "This model supports parameter adjustments only. Use the parameter controls or generate a new model."));
     case "PREVIEW_NOT_ADOPTABLE":
-      return tr("当前预览暂未通过可用性检查，请继续修改或放弃", "This preview did not pass readiness checks. Refine or discard it.");
+      return withRef(tr("当前预览暂未通过可用性检查，请继续修改或放弃", "This preview did not pass readiness checks. Refine or discard it."));
     case "LOCAL_3D_BUSY":
-      return tr("本地建模队列已满（最多 1 个构建 + 1 个排队），请稍候或先取消已有任务", "Local Blender queue is full (max 1 active + 1 queued). Wait or cancel a task first.");
+      return withRef(tr("本地建模队列已满（最多 1 个构建 + 1 个排队），请稍候或先取消已有任务", "Local Blender queue is full (max 1 active + 1 queued). Wait or cancel a task first."));
     case "PROJECT_BUSY":
-      return tr("项目正忙（正在保存或同步中），已保留当前预览，请稍后再点击保存", "Project is busy with another save or sync. Your preview is preserved — click Save again shortly.");
+      return withRef(tr("项目正忙（正在保存或同步中），已保留当前预览，请稍后再点击保存", "Project is busy with another save or sync. Your preview is preserved — click Save again shortly."));
     case "LOCAL_3D_CAS_CONFLICT":
-      return tr("项目版本已更新，已保留当前预览，可选择「保存为新模型」", "Project version changed. Your preview is preserved — you can Save as New Model.");
+      return withRef(tr("项目版本已更新，已保留当前预览，可选择「保存为新模型」", "Project version changed. Your preview is preserved — you can Save as New Model."));
     case "IDEMPOTENCY_CONFLICT":
-      return tr("重复提交冲突，请重试", "Duplicate submission conflict. Please retry.");
+      return withRef(tr("重复提交冲突，请重试", "Duplicate submission conflict. Please retry."));
     case "INVALID_REFERENCE":
     case "REFERENCE_CONFLICT":
-      return tr("参考图无法读取或已变更，请重新选择参考图", "Reference image could not be read or has changed. Pick the reference image again.");
+      return withRef(tr("参考图无法读取或已变更，请重新选择参考图", "Reference image could not be read or has changed. Pick the reference image again."));
     case "NO_BLENDER":
       return formatLocal3dReasonCode("no_blender");
     case "NO_GLTF_EXPORTER":
@@ -408,33 +653,80 @@ export function formatLocal3dError(codeOrErr: unknown): string {
       return formatLocal3dReasonCode("no_chat_model");
     case "PROBING":
       return formatLocal3dReasonCode("probing");
-    case "MODEL_FAILED":
-    case "REPEATED_OUTPUT":
     case "INVALID_JSON":
+      return withRef(tr("AI 输出格式异常（非有效 JSON），请重试或切换模型", "AI output format was invalid (not valid JSON). Please retry or switch models."));
     case "INVALID_RECIPE":
     case "INVALID_EDIT":
-    case "RESPONSE_LIMIT":
+      return withRef(tr("AI 生成的模型配方不合法，请重试或调整描述", "AI produced an invalid model recipe. Please retry or adjust your description."));
     case "MISSING_EDITABLE_PARTS":
-      return tr("当前对话模型未能产出有效的 Blender 建模脚本，请换一种描述重试", "The active chat model could not produce a valid Blender script. Rephrase and retry.");
+      return withRef(tr("AI 生成的脚本缺少必需的模型结构或参数定义，请重试", "AI script is missing required part functions or parameters. Please retry."));
+    case "RESPONSE_LIMIT":
+      return withRef(tr("AI 返回的脚本内容超出长度上限，请简化描述后重试", "AI script output exceeded the size limit. Simplify your description and retry."));
+    case "REPEATED_OUTPUT":
+      return withRef(tr("对话模型连续返回重复脚本，请换一种描述后重试", "The chat model repeated the same script output. Rephrase your prompt and retry."));
+    case "MODEL_FAILED":
+      return withRef(tr("当前对话模型未能产出有效的 Blender 建模脚本，请换一种描述重试", "The active chat model could not produce a valid Blender script. Rephrase and retry."));
     case "SCRIPT_SECURITY_REJECTED":
-      return tr("生成的脚本未通过安全沙箱检查，请调整描述后重试", "Generated script did not pass sandbox security checks. Adjust your description and retry.");
-    case "BLENDER_TIMEOUT":
-    case "TIMEOUT":
-      return tr("本地 Blender 构建超时，请简化模型描述后重试", "Local Blender build timed out. Simplify the description and retry.");
-    case "EMPTY_GEOMETRY":
+      return withRef(tr("生成的脚本未通过安全沙箱检查，请调整描述后重试", "Generated script did not pass sandbox security checks. Adjust your description and retry."));
+    case "SANDBOX_REJECTED":
+    case "SANDBOX_VIOLATION":
+    case "OUTPUT_SCAN_REJECTED":
+      return withRef(tr("生成的脚本或导出产物被本地安全策略拦截，请调整描述后重试", "Generated script or output was blocked by local security policy. Adjust your description and retry."));
+    case "MAX_OUTPUT_BYTES_EXCEEDED":
+      return withRef(tr("导出模型文件总量超过 64 MiB 上限，请简化细节后重试", "Exported model files exceeded the 64 MiB limit. Simplify details and retry."));
+    case "MISSING_RAW_GLB":
+      return withRef(tr("Blender 未产出可导出的模型文件，请补充结构描述后重试", "Blender did not produce an exportable model file. Add structural detail and retry."));
+    case "MISSING_UV":
+      return withRef(tr("导出模型缺少 UV 坐标，无法完成贴图烘焙", "Exported model is missing UV coordinates for texture baking."));
     case "MISSING_PRESERVED_NODE":
+      return withRef(tr("模型优化时丢失了必需部件节点，请重试", "Required part nodes were lost during model optimization. Please retry."));
+    case "BLENDER_TIMEOUT":
+    case "BLENDER_IN_PROGRESS_TIMEOUT":
+      return withRef(tr("本地 Blender 执行构建超时，请简化模型细节后重试", "Local Blender execution timed out. Simplify model detail and retry."));
+    case "TIMEOUT":
+      return withRef(tr("本地建模总耗时超出限制，请简化描述后重试", "Local modeling exceeded the overall time budget. Simplify the description and retry."));
+    case "BLENDER_SCRIPT_REPAIR_EXHAUSTED":
+      return withRef(tr("Blender 脚本多次自动修复后仍执行失败，请简化描述或换用其他模型重试", "Blender script still failed after automatic repairs. Simplify the prompt or try another model."));
+    case "EMPTY_GEOMETRY":
     case "INVALID_LOD":
     case "UNCHANGED_OUTPUT":
-      return tr("本次构建未产出有效的模型变化，请补充细节后重试", "This build did not produce a valid geometry update. Add more detail and retry.");
+      return withRef(tr("本次构建未产出有效的模型变化，请补充细节后重试", "This build did not produce a valid geometry update. Add more detail and retry."));
     case "UNKNOWN_PARAMETER":
     case "INVALID_PARAMETER":
-      return tr("参数值超出允许范围，请还原参数后重试", "Parameter value is out of range. Reset parameters and retry.");
+      return withRef(tr("参数值超出允许范围，请还原参数后重试", "Parameter value is out of range. Reset parameters and retry."));
     case "UNKNOWN_JOB":
     case "NOT_READY":
     case "MISSING_PROJECT":
-      return tr("任务状态已失效，请重新生成", "Task state is no longer active. Please generate again.");
-    default:
-      return tr("本地 Blender 建模未完成，请调整描述或稍后重试", "Local Blender build could not complete. Adjust your prompt or try again.");
+      return withRef(tr("任务状态已失效，请重新生成", "Task state is no longer active. Please generate again."));
+    case "BLENDER_FAILED":
+    case "BLENDER_EXIT_NONZERO":
+    case "BLENDER_RUNNER_ERROR":
+    case "LOCAL_3D_FAILED":
+    default: {
+      if (detail?.stage) {
+        const stageLabel = formatLocal3dFailureStage(detail.stage);
+        if (detail.diagnosticId && DIAGNOSTIC_ID_RE.test(detail.diagnosticId)) {
+          return tr(
+            `本地 Blender 建模在${stageLabel}中断（诊断号 ${detail.diagnosticId}），请调整描述或稍后重试`,
+            `Local Blender modeling stopped during ${stageLabel} (ref ${detail.diagnosticId}). Adjust your description or retry.`,
+          );
+        }
+        return tr(
+          `本地 Blender 建模在${stageLabel}中断，请调整描述或稍后重试`,
+          `Local Blender modeling stopped during ${stageLabel}. Adjust your description or retry.`,
+        );
+      }
+      if (code === "BLENDER_FAILED" || code === "BLENDER_EXIT_NONZERO" || code === "BLENDER_RUNNER_ERROR") {
+        return withRef(tr(
+          "Blender 本地构建执行失败，请调整描述或重试",
+          "Local Blender execution failed. Adjust your description or retry.",
+        ));
+      }
+      return withRef(tr(
+        "本地 Blender 建模未完成，请调整描述或稍后重试",
+        "Local Blender build could not complete. Adjust your prompt or try again.",
+      ));
+    }
   }
 }
 
@@ -1201,7 +1493,7 @@ export function createLocal3dWorkshopController(
       return;
     }
     if (!shouldAcceptLocal3dProgress(job, event)) return;
-    applyStageTransition(job, event.stage, event.sequence, event.errorCode);
+    applyStageTransition(job, event.stage, event.sequence, event.errorCode, event.failureDetail);
   }
 
   function applyStageTransition(
@@ -1209,6 +1501,7 @@ export function createLocal3dWorkshopController(
     nextStage: Local3dProgress["stage"],
     sequence: number,
     errorCode?: string,
+    failureDetail?: Local3dFailureDetail,
   ): void {
     job.lastSequence = sequence;
     job.stage = nextStage;
@@ -1216,7 +1509,9 @@ export function createLocal3dWorkshopController(
 
     if (isTerminalStage(nextStage)) {
       activeJobs.delete(job.jobId);
-      if (nextStage === "failed") showGenerationError(formatLocal3dError(errorCode ?? "LOCAL_3D_FAILED"));
+      if (nextStage === "failed") {
+        showGenerationError(formatLocal3dError(errorCode ?? "LOCAL_3D_FAILED", failureDetail));
+      }
       syncSubmissionUi();
       if (nextStage === "preview_ready") void loadReadyPreviewCandidate(job);
       return;
@@ -1237,7 +1532,7 @@ export function createLocal3dWorkshopController(
       });
       if (gen !== sessionGeneration || !activeJobs.has(job.jobId)) return;
       if (shouldAcceptLocal3dProgress(job, snapshot)) {
-        applyStageTransition(job, snapshot.stage, snapshot.sequence, snapshot.errorCode);
+        applyStageTransition(job, snapshot.stage, snapshot.sequence, snapshot.errorCode, snapshot.failureDetail);
       }
     } catch (err) {
       if (gen === sessionGeneration && activeJobs.has(job.jobId)) {
@@ -1355,6 +1650,10 @@ export function createLocal3dWorkshopController(
       if (candidate.projectId !== job.projectId || candidate.sessionId !== job.sessionId ||
           candidate.jobId !== job.jobId || candidate.candidateId !== job.candidateId ||
           candidate.sequence < job.lastSequence || candidate.stage !== "preview_ready" || !candidate.glbBase64) {
+        if (candidate.stage === "failed") {
+          showGenerationError(formatLocal3dError(candidate.errorCode ?? "LOCAL_3D_FAILED", candidate.failureDetail));
+          return;
+        }
         throw new Error(candidate.errorCode ?? "NOT_READY");
       }
       const { bytes, blobUrl } = blobUrls.createFromBase64(candidate.glbBase64);

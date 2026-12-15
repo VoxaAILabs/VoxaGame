@@ -1,10 +1,55 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { PlaytestEvidenceSchema } from "@pressmake/protocol";
+import { chromium } from "playwright-core";
+import { resolveChromiumBinary } from "./browser.js";
+import { IN_PAGE_FIND_START_TARGET, runStartProbe, type StartTarget } from "./core-assertions.js";
 import { PlaywrightPlaytestRunner } from "./runner.js";
 import { verifyVisualReviewEvidenceManifestFiles } from "./visual-review-evidence.js";
+
+it("bounds start polling even when a snapshot never resolves", async () => {
+  vi.useFakeTimers();
+  try {
+    const probe = runStartProbe({
+      locate: async () => ({ visible: true, enabled: true, x: 20, y: 20 }),
+      tap: async () => {}, space: async () => {}, isPlaying: () => new Promise(() => {}),
+      delay: async () => {}, touch: false, trace: [], requirePlaying: true, width: 100, height: 100,
+    });
+    const failure = expect(probe).rejects.toThrow(/playing/);
+    await vi.advanceTimersByTimeAsync(2500);
+    await failure;
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it("targets a real actionable start after settings and waits through a delayed transition", async () => {
+  const { executablePath } = await resolveChromiumBinary();
+  const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+  try {
+    for (const touch of [false, true]) {
+      const page = await browser.newPage({ viewport: { width: 400, height: 700 }, hasTouch: touch });
+      await page.setContent(`<button onclick="document.title='wrong'">Settings</button>
+        <button data-pressmake-start hidden>Start</button>
+        <button id="go" ${touch ? 'aria-label="Start game"' : 'data-pressmake-start'} disabled
+          style="position:fixed; bottom:20px" onclick="if(event.isTrusted) setTimeout(() => document.title='playing', 300)">Go</button>
+        <script>setTimeout(() => document.getElementById('go').disabled=false, 100)</script>`);
+      const locate = () => page.evaluate<StartTarget>(IN_PAGE_FIND_START_TARGET);
+      expect(await runStartProbe({ touch, width: 400, height: 700, trace: [], locate, requirePlaying: true,
+        delay: ms => page.waitForTimeout(ms), space: () => page.keyboard.press("Space"),
+        isPlaying: async () => await page.title() === "playing",
+        tap: (x, y) => touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y),
+      })).toBe(true);
+      expect(await page.title()).toBe("playing");
+      await page.setContent('<button id="btn-start">Start</button><div style="position:fixed;inset:0"></div>');
+      expect(await locate()).toMatchObject({ enabled: false, reason: "obscured" });
+      await page.setContent('<button style="position:fixed;inset:0">Settings</button>');
+      expect(await locate()).toMatchObject({ visible: false, canvas: false });
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
 
 it("returns both viewport manifests for the same self-managed scene, matching real clean action frames", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pm-dual-viewport-"));

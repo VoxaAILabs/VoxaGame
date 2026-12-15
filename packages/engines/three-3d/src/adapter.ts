@@ -30,6 +30,7 @@ import {
   type ValidationReport,
 } from "@pressmake/protocol";
 import {
+  isOfflineBlendMaster,
   normalizeAndHashManifest,
   computeTrackedSourceDigest,
   listTrackedSourceFiles,
@@ -478,7 +479,8 @@ function createConstrainedResolverPlugin(
         if (args.path.startsWith("./") || args.path.startsWith("../")) {
           const baseDir = args.resolveDir || canonicalSourceRoot;
           const candidate = path.resolve(baseDir, args.path);
-          if (isOfflineArtSourcePath(path.relative(canonicalSourceRoot, candidate).split(path.sep).join("/"))) {
+          const relative = path.relative(canonicalSourceRoot, candidate).split(path.sep).join("/");
+          if (isOfflineArtSourcePath(relative) || isOfflineBlendMaster(relative)) {
             return { errors: [{ text: "Runtime imports must use a derived asset outside art-source/" }] };
           }
           try {
@@ -596,7 +598,7 @@ function createConstrainedResolverPlugin(
 export class Three3DEngineAdapter implements EngineAdapter {
   readonly id = "three-3d" as const;
   readonly displayName = "Three.js 3D";
-  readonly compilerVersion = `esbuild@${esbuild.version}+ts@${CANDIDATE_TYPESCRIPT_VERSION}+${CANDIDATE_TYPECHECK_RULE_VERSION}`;
+  readonly compilerVersion = `esbuild@${esbuild.version}+ts@${CANDIDATE_TYPESCRIPT_VERSION}+${CANDIDATE_TYPECHECK_RULE_VERSION}+runtime-assets-v2`;
   readonly runtimePackVersion = "three-3d@0.1.0+three-runtime@0.1.0+game-sdk@0.1.0";
   private readonly templatesRoot: string;
   private readonly skillsRoot: string;

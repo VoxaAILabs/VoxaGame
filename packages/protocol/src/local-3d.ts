@@ -1,7 +1,16 @@
 import { z } from "zod";
 import type { GlbRuntimeIntake } from "./media.js";
 import { AssetOriginModeSchema } from "./asset-production.js";
-import { BlenderLibraryRecipeIdSchema, BlenderSandboxModeSchema } from "./blender-production.js";
+import {
+  BlenderAssetJobStatusSchema,
+  BlenderFailureDetailSchema,
+  BlenderLibraryRecipeIdSchema,
+  BlenderSandboxModeSchema,
+  Local3dFailureReasonCodeSchema,
+  Local3dFailureRuleIdSchema,
+  Local3dFailureStageSchema,
+  Local3dPythonExceptionTypeSchema,
+} from "./blender-production.js";
 import { assertSafeRelativePosixPath, isOfflineArtSourcePath } from "./codec.js";
 
 const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/);
@@ -251,13 +260,177 @@ export interface Local3dCapabilities extends Local3dModel {
   sandboxMode?: string;
   canConvertBlend: boolean;
 }
+export const Local3dDiagnosticIdSchema = z.string().regex(/^l3d_[a-f0-9]{8}$/);
+export type Local3dDiagnosticId = z.infer<typeof Local3dDiagnosticIdSchema>;
+
+const STRICT_LOCAL_3D_VERSION_RE =
+  /^(?:unknown|\d{1,4}(?:\.\d{1,4}){1,3}(?:-(?:alpha|beta|rc|dev|preview|nightly)(?:[.-]?\d{1,4})?)?)$/i;
+export const Local3dStrictVersionSchema = z.string().min(1).max(48).regex(STRICT_LOCAL_3D_VERSION_RE);
+
+export const Local3dIntakeIssueSchema = z.enum([
+  "not-self-contained",
+  "no-drawable-geometry",
+  "triangle-budget",
+  "byte-budget",
+  "texture-dimension-budget",
+  "missing-humanoid-rig",
+  "missing-independent-wheels",
+  "unverified-compressed-geometry",
+  "invalid-skinning",
+  "unsupported-skinning-influences",
+]);
+export type Local3dIntakeIssue = z.infer<typeof Local3dIntakeIssueSchema>;
+
+const durationMs = z.number().int().nonnegative().max(86_400_000);
+export const Local3dStageDurationsSchema = z.object({
+  capability: durationMs.optional(),
+  model_generation: durationMs.optional(),
+  static_check: durationMs.optional(),
+  blender_exec: durationMs.optional(),
+  output_scan: durationMs.optional(),
+  pbr_bake: durationMs.optional(),
+  lod_optimize: durationMs.optional(),
+  intake: durationMs.optional(),
+  publish: durationMs.optional(),
+  cleanup: durationMs.optional(),
+}).strict();
+export type Local3dStageDurations = z.infer<typeof Local3dStageDurationsSchema>;
+
+export const Local3dResourceCountsSchema = z.object({
+  modelCalls: z.number().int().nonnegative().max(64).optional(),
+  repairRounds: z.number().int().nonnegative().max(16).optional(),
+  outputFiles: z.number().int().nonnegative().max(1024).optional(),
+  totalBytes: z.number().int().nonnegative().max(2_147_483_647).optional(),
+  triangles: z.number().int().nonnegative().max(10_000_000).optional(),
+  materials: z.number().int().nonnegative().max(4096).optional(),
+}).strict();
+export type Local3dResourceCounts = z.infer<typeof Local3dResourceCountsSchema>;
+
+export const Local3dFailureDetailSchema = BlenderFailureDetailSchema.extend({
+  diagnosticId: Local3dDiagnosticIdSchema.optional(),
+  receiptStatus: BlenderAssetJobStatusSchema.optional(),
+  attempt: z.number().int().positive().max(16).optional(),
+  category: category.optional(),
+  blenderVersion: Local3dStrictVersionSchema.optional(),
+  elapsedMs: durationMs.optional(),
+  remainingBudgetMs: durationMs.optional(),
+  stageDurationsMs: Local3dStageDurationsSchema.optional(),
+  resourceCounts: Local3dResourceCountsSchema.optional(),
+  intakeIssues: z.array(Local3dIntakeIssueSchema).max(16).optional(),
+  cleanupFailed: z.boolean().optional(),
+}).strict();
+export type Local3dFailureDetail = z.infer<typeof Local3dFailureDetailSchema>;
+
+export const Local3dLastFailureRecordSchema = z.object({
+  schemaVersion: z.literal(1),
+  diagnosticId: Local3dDiagnosticIdSchema,
+  recordedAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+  appVersion: Local3dStrictVersionSchema,
+  blenderVersion: Local3dStrictVersionSchema,
+  category: z.union([category, z.literal("unknown")]),
+  errorCode: z.string().regex(/^[A-Z0-9_]{1,80}$/),
+  stage: Local3dFailureStageSchema,
+  reasonCode: Local3dFailureReasonCodeSchema,
+  ruleId: Local3dFailureRuleIdSchema.optional(),
+  receiptStatus: BlenderAssetJobStatusSchema.optional(),
+  exceptionType: Local3dPythonExceptionTypeSchema.optional(),
+  lineNumber: z.number().int().positive().max(1_000_000).optional(),
+  exitCode: z.number().int().min(-1024).max(1024).optional(),
+  attempt: z.number().int().positive().max(16).optional(),
+  elapsedMs: durationMs.optional(),
+  remainingBudgetMs: durationMs.optional(),
+  stageDurationsMs: Local3dStageDurationsSchema.optional(),
+  resourceCounts: Local3dResourceCountsSchema.optional(),
+  intakeIssues: z.array(Local3dIntakeIssueSchema).max(16).optional(),
+  cleanupFailed: z.boolean().optional(),
+}).strict();
+export type Local3dLastFailureRecord = z.infer<typeof Local3dLastFailureRecordSchema>;
+
 export const Local3dProgressSchema = session.extend({
   jobId: uuid, candidateId: uuid, sequence: z.number().int().positive(),
   stage: z.enum(["probing", "queued", "authoring_script", "running_blender", "baking_pbr",
     "optimizing_lods", "repairing", "inspecting_mesh", "preview_ready", "failed", "cancelled"]),
   errorCode: z.string().regex(/^[A-Z0-9_]{1,80}$/).optional(),
-});
+  failureDetail: Local3dFailureDetailSchema.optional(),
+}).strict();
 export type Local3dProgress = z.infer<typeof Local3dProgressSchema>;
+
+const vec3Tuple = z.tuple([number, number, number]);
+export const Local3dMeshChecksSchema = z.object({
+  zeroAreaFaces: z.number().int().nonnegative(),
+  invalidNormals: z.number().int().nonnegative(),
+  mirroredPrimitives: z.number().int().nonnegative(),
+  inconsistentEdges: z.number().int().nonnegative(),
+  inwardClosedComponents: z.number().int().nonnegative(),
+  openComponents: z.number().int().nonnegative(),
+}).strict();
+export const Local3dStatsSchema = z.object({
+  sha256,
+  intake: z.object({
+    profile: z.enum(["static", "animated-humanoid", "articulated-vehicle"]),
+    status: z.enum(["eligible-for-scene-review", "source-only"]),
+    issues: z.array(Local3dIntakeIssueSchema),
+    actual: z.object({
+      triangles: z.number().int().nonnegative(),
+      bytes: z.number().int().nonnegative(),
+      textures: z.number().int().nonnegative(),
+      mappedHumanoidCoverage: z.number().finite().nonnegative(),
+      jointCount: z.number().int().nonnegative(),
+      animationClips: z.number().int().nonnegative(),
+      wheelNodes: z.number().int().nonnegative(),
+      hasUsableHumanoidRig: z.boolean(),
+      animationReadiness: z.enum(["clips", "rigged-no-clips", "static"]).optional(),
+    }).strict(),
+    budget: z.object({
+      triangles: z.number().int().nonnegative(),
+      bytes: z.number().int().nonnegative(),
+      maxTextureDimension: z.number().int().positive().optional(),
+    }).strict(),
+    sceneReviewRequired: z.literal(true),
+  }).strict(),
+  mesh: Local3dMeshChecksSchema,
+  size: vec3Tuple,
+  grounded: z.boolean(),
+  materials: z.number().int().nonnegative(),
+  playableClips: z.number().int().nonnegative(),
+  nodeNames: z.array(z.string().min(1).max(200)).max(256),
+  nodes: z.array(z.object({
+    name: z.string().min(1).max(200),
+    translation: vec3Tuple,
+    scale: vec3Tuple,
+  }).strict()).max(256),
+  pose: z.enum(["t-pose", "other", "unknown"]).optional(),
+}).strict();
+export const Local3dRootTargetSchema = z.object({
+  assetRelPath: safeModelRelPath,
+  glbSha256: sha256,
+  sourceRev: sha256,
+  category,
+  slotIds: z.array(id).max(32),
+  canReplaceSlot: z.boolean(),
+  editKind: ModelSourceEditKindSchema,
+  recipeId: z.string().min(1).max(120).optional(),
+}).strict();
+export const Local3dCandidateSchema = Local3dProgressSchema.extend({
+  activeModelLabel: z.string().min(1).max(160).optional(),
+  modelDataLocality: z.enum(["remote", "local", "unknown"]),
+  supportsInlineImages: z.boolean(),
+  category,
+  expectedRevision: z.number().int().safe().nonnegative(),
+  expectedCasVersion: z.number().int().safe().nonnegative(),
+  modelCalls: z.number().int().nonnegative(),
+  adoptable: z.boolean(),
+  params: Local3dParamsSchema.optional(),
+  stats: Local3dStatsSchema.optional(),
+  before: Local3dStatsSchema.optional(),
+  original: Local3dStatsSchema.optional(),
+  parentCandidateId: uuid.optional(),
+  parentAssetRelPath: z.string().regex(/^assets\/models\/local-[a-f0-9]{32}-v1\.glb$/).optional(),
+  parentSourceRef: sourceRefToken.optional(),
+  rootTarget: Local3dRootTargetSchema.optional(),
+  glbBase64: z.string().optional(),
+}).strict();
 export interface Local3dMeshChecks {
   zeroAreaFaces: number;
   invalidNormals: number;

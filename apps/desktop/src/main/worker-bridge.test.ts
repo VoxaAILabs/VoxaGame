@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, lstat, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, lstat, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -24,6 +24,7 @@ import { expect, it, vi } from "vitest";
 import { attachStudioHost } from "../worker/studio-worker.js";
 import type { MainToWorkerRpcRequest, VisualReviewRequest } from "../shared/ipc-contract.js";
 import { DesktopAiRuntime, type MainAgentTurnRequest } from "./ai-runtime.js";
+import { LOCAL_3D_LAST_FAILURE_FILENAME } from "./diagnostics.js";
 import { StudioWorkerBridge, resolveExternalStagingBaseDir } from "./worker-bridge.js";
 
 const fixture = vi.hoisted(() => ({
@@ -80,7 +81,7 @@ vi.mock("electron", async () => {
     kill() { this.emit("exit", 0); }
   }
   return {
-    app: { getPath: () => fixture.root },
+    app: { getPath: () => fixture.root, getVersion: () => "0.2.0" },
     utilityProcess: { fork: () => {
       const child = new Process();
       fixture.exit = () => child.emit("exit", 1);
@@ -120,8 +121,141 @@ it("ends local progress with the same identity and next sequence when the worker
     await bridge.start();
     expect(listener).toHaveBeenCalledWith(progress);
     fixture.exit!();
-    expect(listener).toHaveBeenLastCalledWith({ ...progress, sequence: 3, stage: "failed", errorCode: "LOCAL_3D_CONNECTION_LOST" });
+    expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({
+      ...progress,
+      sequence: 3,
+      stage: "failed",
+      errorCode: "LOCAL_3D_CONNECTION_LOST",
+      failureDetail: expect.objectContaining({
+        diagnosticId: expect.stringMatching(/^l3d_[a-f0-9]{8}$/),
+        stage: "model_generation",
+        reasonCode: "LOCAL_3D_CONNECTION_LOST",
+      }),
+    }));
     expect(bridge.hasActiveCreationWork()).toBe(false);
+    await bridge.flushLocal3dDiagnostics();
+    const persisted = JSON.parse(await readFile(path.join(fixture.root, LOCAL_3D_LAST_FAILURE_FILENAME), "utf8"));
+    expect(persisted).toMatchObject({
+      schemaVersion: 1,
+      appVersion: "0.2.0",
+      errorCode: "LOCAL_3D_CONNECTION_LOST",
+      stage: "model_generation",
+      reasonCode: "LOCAL_3D_CONNECTION_LOST",
+    });
+  } finally {
+    fixture.attach = attachStudioHost;
+    await bridge.stop();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+it("forwards failureDetail intact and persists local-3d-last-failure.json atomically (0600, <=4KiB) without failing on write errors", async () => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-workshop-diag-"));
+  const jobId = crypto.randomUUID();
+  const candidateId = crypto.randomUUID();
+  const failureDetail = {
+    diagnosticId: "l3d_deadbeef",
+    stage: "blender_exec" as const,
+    reasonCode: "BLENDER_EXIT_NONZERO" as const,
+    ruleId: "deprecated_use_auto_smooth" as const,
+    receiptStatus: "failed" as const,
+    exceptionType: "AttributeError" as const,
+    lineNumber: 4,
+    exitCode: 1,
+    attempt: 2,
+    category: "vehicle" as const,
+    blenderVersion: "5.3.0",
+    elapsedMs: 1193,
+    remainingBudgetMs: 898807,
+    stageDurationsMs: { capability: 20, model_generation: 500, blender_exec: 673 },
+    resourceCounts: { modelCalls: 2, repairRounds: 1, outputFiles: 0, totalBytes: 0 },
+  };
+  const failedProgress = {
+    projectId: "proj-diag",
+    sessionId: "sess-diag",
+    jobId,
+    candidateId,
+    sequence: 4,
+    stage: "failed" as const,
+    errorCode: "BLENDER_SCRIPT_REPAIR_EXHAUSTED",
+    failureDetail,
+  };
+  let workerPort: { postMessage: (msg: unknown) => void } | undefined;
+  fixture.attach = port => {
+    workerPort = port;
+    port.on("message", ({ data }) => {
+      const req = data as MainToWorkerRpcRequest;
+      if (req.type === "rpc_request") {
+        port.postMessage({ type: "rpc_response", id: req.id, ok: true, result: {} });
+      }
+    });
+    port.start();
+    port.postMessage({ type: "worker_ready", pid: process.pid });
+    port.postMessage({ type: "local_3d_progress", progress: failedProgress });
+  };
+  const bridge = new StudioWorkerBridge({
+    workerEntryPath: "fixture",
+    engineOptions: {},
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("unexpected"); } },
+  });
+  const received: unknown[] = [];
+  bridge.onLocal3dProgress(ev => received.push(ev));
+  try {
+    await bridge.start();
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]).toEqual(failedProgress);
+    await bridge.flushLocal3dDiagnostics();
+    const receiptPath = path.join(fixture.root, LOCAL_3D_LAST_FAILURE_FILENAME);
+    const st = await lstat(receiptPath);
+    expect(st.isFile()).toBe(true);
+    expect(st.size).toBeLessThanOrEqual(4096);
+    if (process.platform !== "win32") {
+      expect(st.mode & 0o777).toBe(0o600);
+    }
+    const saved = JSON.parse(await readFile(receiptPath, "utf8"));
+    expect(saved).toMatchObject({
+      schemaVersion: 1,
+      diagnosticId: "l3d_deadbeef",
+      appVersion: "0.2.0",
+      blenderVersion: "5.3.0",
+      category: "vehicle",
+      errorCode: "BLENDER_SCRIPT_REPAIR_EXHAUSTED",
+      stage: "blender_exec",
+      reasonCode: "BLENDER_EXIT_NONZERO",
+      ruleId: "deprecated_use_auto_smooth",
+      receiptStatus: "failed",
+      exceptionType: "AttributeError",
+      lineNumber: 4,
+      exitCode: 1,
+      attempt: 2,
+    });
+
+    // Replace receipt with a symlink -> write MUST refuse symlink escape and NEVER alter business event delivery!
+    await rm(receiptPath, { force: true });
+    const outsideTarget = path.join(fixture.root, "outside.txt");
+    await writeFile(outsideTarget, "untouched", "utf8");
+    await symlink(outsideTarget, receiptPath);
+    const secondFailed = {
+      ...failedProgress,
+      jobId: crypto.randomUUID(),
+      candidateId: crypto.randomUUID(),
+      sequence: 1,
+      errorCode: "MISSING_UV",
+      failureDetail: {
+        diagnosticId: "l3d_12345678",
+        stage: "pbr_bake" as const,
+        reasonCode: "MISSING_UV" as const,
+        ruleId: "missing_uv" as const,
+      },
+    };
+    workerPort!.postMessage({ type: "local_3d_progress", progress: secondFailed });
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+    expect(received[1]).toEqual(secondFailed);
+    await bridge.flushLocal3dDiagnostics();
+    expect(await readFile(outsideTarget, "utf8")).toBe("untouched");
+    if (process.platform !== "win32") {
+      await chmod(fixture.root, 0o700).catch(() => {});
+    }
   } finally {
     fixture.attach = attachStudioHost;
     await bridge.stop();

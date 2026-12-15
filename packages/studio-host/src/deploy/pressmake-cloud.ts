@@ -63,6 +63,7 @@ import {
   type CloudViewSource,
   type ValidatedCoverImage,
 } from "@pressmake/cloud-contract";
+import { isOfflineBlendMaster } from "@pressmake/protocol/node";
 import { redactSecrets } from "./audit.js";
 
 const DEFAULT_JSON_TIMEOUT_MS = 30_000;
@@ -642,14 +643,14 @@ export async function prepareAndScanCloudPublishManifest(
       const absPath = path.join(currentDir, entry.name);
       const relPosix = path.relative(canonicalFilesDir, absPath).split(path.sep).join("/");
 
-      const secretFileCheck = detectBlockedSecretFilePath(relPosix);
+      const st = await lstat(absPath);
+      const secretFileCheck = detectBlockedSecretFilePath(relPosix, st.isDirectory() ? "directory" : "file");
       if (secretFileCheck.blocked) {
         throw new PressMakeCloudApiError("SECRET_FILE_BLOCKED", secretFileCheck.reason, {
           details: { path: relPosix },
         });
       }
 
-      const st = await lstat(absPath);
       if (st.isSymbolicLink()) {
         throw new PressMakeCloudApiError(
           "PATH_UNSAFE",
@@ -674,8 +675,12 @@ export async function prepareAndScanCloudPublishManifest(
         });
       }
 
-      const mimeCheck = inferAllowedCloudContentType(pathCheck.value);
-      if (!mimeCheck.ok) {
+      // Masters are never uploaded. If a legacy seal lists one, verify it before
+      // excluding it so that a missing or modified sealed file still fails closed.
+      const offline = isOfflineBlendMaster(pathCheck.value);
+      if (offline && !expectedByPath?.has(pathCheck.value)) continue;
+      const mimeCheck = offline ? undefined : inferAllowedCloudContentType(pathCheck.value);
+      if (mimeCheck && !mimeCheck.ok) {
         throw new PressMakeCloudApiError(mimeCheck.error.code, mimeCheck.error.message, {
           ...(mimeCheck.error.details ? { details: mimeCheck.error.details } : {}),
         });
@@ -712,6 +717,10 @@ export async function prepareAndScanCloudPublishManifest(
         }
       }
 
+      if (!mimeCheck) {
+        expectedByPath?.delete(pathCheck.value);
+        continue;
+      }
       totalBytes += hashed.bytes;
       collectedFiles.push({
         path: pathCheck.value,

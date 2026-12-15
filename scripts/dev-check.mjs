@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 
 const full = [
   ["pnpm", "build"],
-  ["pnpm", "typecheck"],
+  ["pnpm", "typecheck:after-build"],
   ["pnpm", "test"],
 ];
 // This is local feedback, NOT an affected-test proof or a release gate. Add only

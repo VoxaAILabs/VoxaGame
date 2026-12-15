@@ -9,8 +9,10 @@ import {
   type UiCraftProfile,
   type UiLayoutAuditDimensions,
   type UiLayoutAuditIssue,
+  type ViewportPreset,
   type ViewportId,
 } from "@pressmake/protocol";
+import type { GestureProbeSpec } from "./experience-replay.js";
 import { decodeStandardPngRgba } from "./png.js";
 import { hasSparseCanvasDetail } from "./delivery-health-gate.js";
 
@@ -2077,6 +2079,52 @@ export const IN_PAGE_COLLECT_PURE_CANVAS_FN = String.raw`((readSnapshot = () =>
 
 export const IN_PAGE_SAMPLE_PURE_CANVAS_FN = IN_PAGE_COLLECT_PURE_CANVAS_FN + "()";
 
+const IN_PAGE_GESTURE_ACTIONS = String.raw`
+    const gestureActions = (ids) => Array.isArray(ids)
+      ? [...new Set(ids.slice(0, 64).map(sanitizeId).filter(Boolean))].slice(0, 12) : [];
+    const domGestureActions = el => {
+      const raw = el.getAttribute("data-pm-action-ids") || el.getAttribute("data-pm-gesture-action-ids") ||
+        el.getAttribute("data-pm-gesture-actions") ||
+        el.getAttribute("data-pm-actions") || el.getAttribute("data-pm-action") || "";
+      if (raw.length > 1024) return [];
+      if (raw.trim().startsWith("[")) {
+        try { return gestureActions(JSON.parse(raw)); } catch { return []; }
+      }
+      return gestureActions(raw.split(/[\s,]+/));
+    };`;
+
+// A DOM-only game may have no runtime layout registry. Probe the actual visible
+// contact point and send it through the same native gesture and differential checks.
+export async function findDomMobileGesture(
+  view: ViewportPreset, evaluate: (script: string) => Promise<unknown>,
+): Promise<GestureProbeSpec | undefined> {
+  if (!view.hasTouch) return undefined;
+  const hit = await evaluate(String.raw`(() => {
+    const sanitizeId = id => typeof id === "string" && /^[A-Za-z0-9_#.:/\-]{1,48}$/.test(id) ? id : "";
+    ${IN_PAGE_GESTURE_ACTIONS}
+    const zones = document.querySelectorAll("[data-pm-gesture-zone], [data-pm-gesture-surface]");
+    for (let i = 0; i < Math.min(zones.length, 64); i++) {
+      const el = zones[i];
+      const actionId = domGestureActions(el)[0];
+      if (!actionId || el.matches(":disabled") || el.closest('[inert], [aria-disabled="true"]') ||
+          !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      if (r.width < 44 || r.height < 44 || !el.contains(document.elementFromPoint(x, y))) continue;
+      return { x, y, actionId, id: sanitizeId(el.id),
+        paradigm: el.getAttribute("data-pm-gesture-surface") || el.getAttribute("data-pm-gesture-zone") };
+    }
+    return null;
+  })()`) as { x: number; y: number; actionId: string; id: string; paradigm: string } | null;
+  if (!hit || !(hit.x >= 0 && hit.x < view.width && hit.y >= 0 && hit.y < view.height)) return undefined;
+  const from = { x: hit.x / (view.width - 1), y: hit.y / (view.height - 1) };
+  const common = { from, actionId: hit.actionId, ...(hit.id ? { zoneId: hit.id } : {}) };
+  if (hit.paradigm === "one-thumb-drag-steer" || hit.paradigm === "floating-stick-minimal-arc") {
+    return { ...common, gestureType: "swipe", to: { x: Math.min(0.96, (hit.x + 58) / (view.width - 1)), y: from.y } };
+  }
+  return { ...common, gestureType: hit.paradigm === "steer-zones" ? "hold" : "tap" };
+}
+
 /**
  * Browser-evaluated DOM layout, hit-occlusion (`elementsFromPoint`), offscreen HUD/control,
  * mobile touch-target, and safe-area collector for all viewports (Desktop 1280x720 + Mobile 390x844).
@@ -2368,7 +2416,9 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
       return false;
     };
 
-    const isVirtualTouchControl = (el, st) => {
+    ${IN_PAGE_GESTURE_ACTIONS}
+
+    const isVirtualTouchControl = (el) => {
       if (isShellChromeControl(el)) return false;
       const tag = String(el.tagName || "").toUpperCase();
       const role = String(getAttr(el, "role") || "").toLowerCase();
@@ -2387,9 +2437,7 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
         hasAttr(el, "data-touch") ||
         hasAttr(el, "data-pm-touch") ||
         hasAttr(el, "data-pm-gesture-zone") ||
-        hasAttr(el, "data-pm-gesture-surface") ||
-        hasAttr(el, "data-dir") ||
-        hasAttr(el, "data-direction")
+        hasAttr(el, "data-pm-gesture-surface")
       ) {
         return true;
       }
@@ -2397,13 +2445,7 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
       if (/\b(?:pm-orig-touch-btn|touch-btn|touch_btn|dpad|touch-dpad|joystick|virtual-pad|mobile-btn|mobile-ctrl|mobile-pad)\b/.test(cls)) {
         return true;
       }
-      // Preserve ordinary desktop clickable action buttons inside #control-bar.control-bar (e.g. clockwork/harbor pilots).
-      const isDesktopActionBarBtn = cls.includes("action-btn") &&
-        typeof el.closest === "function" && Boolean(el.closest("#control-bar, .control-bar"));
-      if (isDesktopActionBarBtn) return false;
-      if (hasAttr(el, "data-pm-action") && (String(getAttr(el, "data-pm-kind") || "").toLowerCase() === "hold" || (st && st.touchAction === "none"))) {
-        return true;
-      }
+      // Direction, hold semantics and touch-action are shared by mouse controls.
       return false;
     };
 
@@ -2497,7 +2539,7 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
       if (isDecorative(el)) continue;
       const active = !el.disabled && getAttr(el, "aria-disabled") !== "true" && !pointerEventsNone;
       const shellChrome = isShellChromeControl(el);
-      const virtualTouch = active && isVirtualTouchControl(el, st);
+      const virtualTouch = active && isVirtualTouchControl(el);
       const touch = active && isTouchControl(el, st);
       const isButtonLike = tag === "BUTTON" || (tag === "A" && hasAttr(el, "href")) ||
         ["INPUT", "SELECT", "TEXTAREA"].includes(tag) || String(getAttr(el, "role") || "").toLowerCase() === "button";
@@ -2508,6 +2550,7 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
         declaredGestureRegions.push({
           id: target,
           rectCss,
+          actionIds: active ? domGestureActions(el) : [],
           paradigm: sanitizeId(getAttr(el, "data-pm-gesture-surface") || getAttr(el, "data-pm-gesture-zone") || "gesture"),
           visible: true,
         });
@@ -2650,7 +2693,7 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
               id: target,
               rectCss,
               ...(typeof item.paradigm === "string" ? { paradigm: sanitizeId(item.paradigm) } : {}),
-              ...(Array.isArray(item.actionIds) ? { actionIds: item.actionIds.map((a) => sanitizeId(String(a))).filter(Boolean).slice(0, 12) } : {}),
+              actionIds: gestureActions(item.actionIds),
               visible: item.visible !== false,
             });
             continue;

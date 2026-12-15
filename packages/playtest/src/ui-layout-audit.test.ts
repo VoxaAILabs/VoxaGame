@@ -14,6 +14,7 @@ import {
   buildInPageUiLayoutAuditScript,
   evaluateCanvasVisualCredibility,
   evaluateUiLayoutAudit,
+  findDomMobileGesture,
   parsePureCanvasSample,
   rankAndCapUiLayoutFixHints,
   sanitizeDomToken,
@@ -283,6 +284,24 @@ function makeSolidColorPng(r: number, g: number, b: number, a = 255): Buffer {
 }
 
 describe("Batch 2B Item 62 — Dual-viewport UI layout, touch safe-area & pure canvas credibility audit", () => {
+  it("reaches a pure DOM gesture surface with native touch and rejects a covered surface", async () => {
+    const { executablePath } = await resolveChromiumBinary();
+    const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+    try {
+      const view = { id: "mobile", width: 390, height: 844, hasTouch: true, isMobile: true } as const;
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+      await page.setContent(`<div id="aim" style="width:300px;height:300px" data-pm-gesture-surface="one-thumb-gesture"
+        data-pm-action-ids='["select"]' ontouchstart="if(event.isTrusted) document.title='selected'"></div>`);
+      const gesture = await findDomMobileGesture(view, script => page.evaluate(script));
+      expect(gesture).toMatchObject({ zoneId: "aim", actionId: "select", gestureType: "tap" });
+      if (!gesture || !("x" in gesture.from)) throw new Error("Expected reachable gesture");
+      await page.touchscreen.tap(gesture.from.x * (view.width - 1), gesture.from.y * (view.height - 1));
+      expect(await page.title()).toBe("selected");
+      await page.evaluate("document.body.insertAdjacentHTML('beforeend', '<div style=\"position:fixed;inset:0\"></div>')");
+      expect(await findDomMobileGesture(view, script => page.evaluate(script))).toBeUndefined();
+    } finally { await browser.close(); }
+  });
+
   it("distinguishes hidden drawers, transparent wrappers and opaque hit blockers in Chromium touch emulation", async () => {
     const { executablePath } = await resolveChromiumBinary();
     const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
@@ -1562,6 +1581,38 @@ describe("Batch 2B Item 62 — Dual-viewport UI layout, touch safe-area & pure c
   });
 
   describe("DESKTOP_TOUCH_CONTROLS_LEAKED — capability-based desktop no-touch enforcement", () => {
+    it("requires touch-specific evidence for desktop directional buttons", () => {
+      const audit = (extra: Record<string, string>, className = "") => evaluateUiLayoutAudit(runMockDomAudit({
+        width: 1280, height: 720, elements: [
+          { tagName: "BUTTON", id: "rotate", className, rect: { left: 20, top: 100, width: 52, height: 52 },
+            attrs: { "data-dir": "left", "data-direction": "left", ...extra }, style: { touchAction: "none" } },
+        ],
+      }), { viewport: "desktop", hasTouch: false, enforceDesktopNoTouchControls: true });
+      expect(audit({})?.passed).toBe(true);
+      expect(audit({ "data-pm-action": "rotate", "data-pm-kind": "hold" })?.passed).toBe(true);
+      for (const report of [audit({ "data-pm-touch": "" }), audit({}, "joystick"), audit({}, "touch-controls")]) {
+        expect(report?.findings?.some(issue => issue.code === "DESKTOP_TOUCH_CONTROLS_LEAKED")).toBe(true);
+      }
+    });
+
+    it("collects matching DOM and canvas gesture actions and still requires a real safe hit", () => {
+      const raw = runMockDomAudit({ width: 390, height: 844, elements: [
+        { tagName: "DIV", id: "swipe", rect: { left: 0, top: 0, width: 240, height: 200 },
+          attrs: { "data-pm-gesture-zone": "one-thumb-gesture", "data-pm-action-ids": "move, jump move" } },
+      ], runtimeUiLayout: [{ id: "swipe2", kind: "gesture-zone", rect: [100, 400, 100, 100], actionIds: ["move", "jump"] }] });
+      expect(raw).toMatchObject({ declaredGestureRegions: [
+        { id: "swipe", actionIds: ["move", "jump"] }, { id: "swipe2", actionIds: ["move", "jump"] },
+      ] });
+      const audit = (y: number, gameplayTarget: boolean) => evaluateUiLayoutAudit(raw, {
+        viewport: "mobile", injectedSafeAreaInsets: { left: 0, top: 32, right: 0, bottom: 0 },
+        gameplayTouchProbe: { x: 60, y, gameplayTarget },
+      })?.dimensions?.touchErgonomics;
+      expect(audit(100, true)).toBe("passed");
+      expect(audit(10, true)).toBe("unverified");
+      expect(audit(300, true)).toBe("unverified");
+      expect(audit(100, false)).toBe("unverified");
+    });
+
     it("blocks visible DOM and canvas virtual touch controls on non-touch desktop (1280x720 AND narrow 640x480)", () => {
       // 1. Standard 1280x720 non-touch desktop with leaked virtual touch button
       const desktopLeakRaw = runMockDomAudit({

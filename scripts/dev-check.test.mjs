@@ -73,6 +73,7 @@ test("lockfile and unusual untracked path require full without auto-running it",
   writeFileSync(path.join(root, unusualPath), "");
   const result = plan();
   assert.equal(result.status, "full");
+  assert.deepEqual(result.commands, [["pnpm", "build"], ["pnpm", "typecheck:after-build"], ["pnpm", "test"]]);
   assert.ok(result.changes.some((c) => c.layer === "untracked" && c.paths[0] === unusualPath));
   const applied = run("--base", head, "--apply");
   assert.notEqual(applied.status, 0);

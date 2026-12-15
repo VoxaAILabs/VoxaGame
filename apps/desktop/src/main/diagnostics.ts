@@ -1,23 +1,222 @@
 import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   assertLocalNonNetworkRootAsync,
   assertNoSymlinkPath,
   decodePngRgba,
   encodePngRgba,
+  readRegularFileBounded,
   renameWithWindowsRetry,
   resizeRgba,
 } from "@pressmake/core";
 import { BUILTIN_PROVIDER_IDS } from "@pressmake/agent";
-import { AiEngineModeSchema } from "@pressmake/protocol";
+import {
+  AiEngineModeSchema,
+  Local3dFailureReasonCodeSchema,
+  Local3dLastFailureRecordSchema,
+  Local3dStrictVersionSchema,
+  type Local3dFailureStage,
+  type Local3dLastFailureRecord,
+  type Local3dProgress,
+} from "@pressmake/protocol";
 import { buildDeterministicZip } from "@pressmake/studio-host/main";
 import { writeProjectCoverFile } from "./project-cover-files.js";
 
 export const MAX_COVER_PNG_INPUT_BYTES = 12 * 1024 * 1024;
 export const MAX_COVER_PNG_OUTPUT_BYTES = 190 * 1024; // safely under recent-projects.ts 192 KiB cap
 export const MAX_STAGE_CLIP_BYTES = 40 * 1024 * 1024;
+export const LOCAL_3D_LAST_FAILURE_FILENAME = "local-3d-last-failure.json";
+export const LOCAL_3D_LAST_FAILURE_MAX_BYTES = 4096;
+export const LOCAL_3D_LAST_FAILURE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function mapLocal3dProgressStageToFailureStage(stage: Local3dProgress["stage"]): Local3dFailureStage {
+  switch (stage) {
+    case "probing":
+    case "queued":
+      return "capability";
+    case "authoring_script":
+    case "repairing":
+      return "model_generation";
+    case "running_blender":
+      return "blender_exec";
+    case "baking_pbr":
+      return "pbr_bake";
+    case "optimizing_lods":
+      return "lod_optimize";
+    case "inspecting_mesh":
+      return "intake";
+    case "preview_ready":
+      return "publish";
+    default:
+      return "blender_exec";
+  }
+}
+
+function normalizeStrictVersion(raw: string | undefined): string {
+  const trimmed = raw?.trim();
+  if (trimmed && Local3dStrictVersionSchema.safeParse(trimmed).success) {
+    return trimmed;
+  }
+  return "unknown";
+}
+
+export function buildLocal3dLastFailureRecord(
+  progress: Local3dProgress,
+  opts?: {
+    readonly appVersion?: string;
+    readonly now?: Date;
+    readonly fallbackStage?: Local3dFailureStage;
+  },
+): Local3dLastFailureRecord {
+  const now = opts?.now ?? new Date();
+  const detail = progress.failureDetail;
+  const diagnosticId =
+    detail?.diagnosticId && /^l3d_[a-f0-9]{8}$/.test(detail.diagnosticId)
+      ? detail.diagnosticId
+      : `l3d_${randomBytes(4).toString("hex")}`;
+  const errorCode =
+    progress.errorCode && /^[A-Z0-9_]{1,80}$/.test(progress.errorCode)
+      ? progress.errorCode
+      : "LOCAL_3D_FAILED";
+  const parsedReason = Local3dFailureReasonCodeSchema.safeParse(detail?.reasonCode ?? errorCode);
+  const reasonCode = parsedReason.success ? parsedReason.data : "LOCAL_3D_FAILED";
+  const stage: Local3dFailureStage = detail?.stage ?? opts?.fallbackStage ?? "blender_exec";
+
+  return Local3dLastFailureRecordSchema.parse({
+    schemaVersion: 1,
+    diagnosticId,
+    recordedAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + LOCAL_3D_LAST_FAILURE_TTL_MS).toISOString(),
+    appVersion: normalizeStrictVersion(opts?.appVersion),
+    blenderVersion: normalizeStrictVersion(detail?.blenderVersion),
+    category: detail?.category ?? "unknown",
+    errorCode,
+    stage,
+    reasonCode,
+    ...(detail?.ruleId ? { ruleId: detail.ruleId } : {}),
+    ...(detail?.receiptStatus ? { receiptStatus: detail.receiptStatus } : {}),
+    ...(detail?.exceptionType ? { exceptionType: detail.exceptionType } : {}),
+    ...(detail?.lineNumber !== undefined ? { lineNumber: detail.lineNumber } : {}),
+    ...(detail?.exitCode !== undefined ? { exitCode: detail.exitCode } : {}),
+    ...(detail?.attempt !== undefined ? { attempt: detail.attempt } : {}),
+    ...(detail?.elapsedMs !== undefined ? { elapsedMs: detail.elapsedMs } : {}),
+    ...(detail?.remainingBudgetMs !== undefined ? { remainingBudgetMs: detail.remainingBudgetMs } : {}),
+    ...(detail?.stageDurationsMs ? { stageDurationsMs: detail.stageDurationsMs } : {}),
+    ...(detail?.resourceCounts ? { resourceCounts: detail.resourceCounts } : {}),
+    ...(detail?.intakeIssues ? { intakeIssues: detail.intakeIssues } : {}),
+    ...(detail?.cleanupFailed !== undefined ? { cleanupFailed: detail.cleanupFailed } : {}),
+  });
+}
+
+function isLocal3dLastFailureFresh(record: Local3dLastFailureRecord, now = new Date()): boolean {
+  const recordedMs = Date.parse(record.recordedAt);
+  const expiresMs = Date.parse(record.expiresAt);
+  const nowMs = now.getTime();
+  if (!Number.isFinite(recordedMs) || !Number.isFinite(expiresMs)) return false;
+  if (expiresMs <= nowMs) return false;
+  if (nowMs - recordedMs > LOCAL_3D_LAST_FAILURE_TTL_MS) return false;
+  if (recordedMs > nowMs + 5 * 60_000) return false;
+  if (expiresMs - recordedMs > LOCAL_3D_LAST_FAILURE_TTL_MS + 60_000) return false;
+  return true;
+}
+
+/**
+ * Atomically writes a strictly whitelisted, redacted local-3d failure receipt to
+ * `<userDataDir>/local-3d-last-failure.json` (mode 0600, <= 4096 bytes, anti-symlink).
+ * Never throws and never masks or alters business errors.
+ */
+export async function writeLocal3dLastFailureAtomic(
+  userDataDir: string,
+  record: Local3dLastFailureRecord,
+): Promise<boolean> {
+  let tmpPath: string | null = null;
+  try {
+    const parsed = Local3dLastFailureRecordSchema.parse(record);
+    let payload: Local3dLastFailureRecord = parsed;
+    let buf = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    if (buf.byteLength > LOCAL_3D_LAST_FAILURE_MAX_BYTES) {
+      const { stageDurationsMs: _sd, resourceCounts: _rc, intakeIssues: _ii, ...trimmed } = parsed;
+      payload = Local3dLastFailureRecordSchema.parse(trimmed);
+      buf = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, "utf8");
+      if (buf.byteLength > LOCAL_3D_LAST_FAILURE_MAX_BYTES) return false;
+    }
+
+    const dirRequested = path.resolve(userDataDir);
+    await assertNoSymlinkPath(dirRequested, { leaf: "directory", allowMissing: true });
+    await mkdir(dirRequested, { recursive: true, mode: 0o700 });
+    const realDir = await realpath(dirRequested);
+    await assertNoSymlinkPath(realDir, { leaf: "directory" });
+    const resolvedTarget = path.join(realDir, LOCAL_3D_LAST_FAILURE_FILENAME);
+    await assertNoSymlinkPath(resolvedTarget, { leaf: "file", allowMissing: true });
+
+    try {
+      const existing = await lstat(resolvedTarget);
+      if (existing.isSymbolicLink() || !existing.isFile()) return false;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") return false;
+    }
+
+    const dirIdentity = await lstat(realDir, { bigint: true });
+    tmpPath = path.join(realDir, `.local-3d-last-failure-${randomUUID()}.tmp`);
+    const fh = await open(tmpPath, "wx", 0o600);
+    try {
+      if (process.platform !== "win32") {
+        await fh.chmod(0o600);
+      }
+      await fh.writeFile(buf);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+
+    await assertNoSymlinkPath(realDir, { leaf: "directory" });
+    await assertNoSymlinkPath(resolvedTarget, { leaf: "file", allowMissing: true });
+    const currentDir = await lstat(realDir, { bigint: true });
+    if (!currentDir.isDirectory() || currentDir.dev !== dirIdentity.dev || currentDir.ino !== dirIdentity.ino) {
+      await rm(tmpPath, { force: true }).catch(() => {});
+      return false;
+    }
+    await renameWithWindowsRetry(tmpPath, resolvedTarget);
+    tmpPath = null;
+    return true;
+  } catch {
+    if (tmpPath) {
+      await rm(tmpPath, { force: true }).catch(() => {});
+    }
+    return false;
+  }
+}
+
+/**
+ * Reads `<userDataDir>/local-3d-last-failure.json` strictly fail-closed:
+ * rejects symlinks, non-regular files, > 4 KiB payloads, invalid schema fields, or records older than 7 days.
+ */
+export async function readValidLocal3dLastFailure(
+  userDataDir: string,
+  now = new Date(),
+): Promise<Local3dLastFailureRecord | null> {
+  try {
+    const dirRequested = path.resolve(userDataDir);
+    await assertNoSymlinkPath(dirRequested, { leaf: "directory" });
+    const realDir = await realpath(dirRequested);
+    await assertNoSymlinkPath(realDir, { leaf: "directory" });
+    const targetPath = path.join(realDir, LOCAL_3D_LAST_FAILURE_FILENAME);
+    const st = await lstat(targetPath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > LOCAL_3D_LAST_FAILURE_MAX_BYTES) {
+      return null;
+    }
+    const raw = await readRegularFileBounded(targetPath, LOCAL_3D_LAST_FAILURE_MAX_BYTES);
+    const parsedJson: unknown = JSON.parse(raw.toString("utf8"));
+    const parsed = Local3dLastFailureRecordSchema.safeParse(parsedJson);
+    if (!parsed.success) return null;
+    if (!isLocal3dLastFailureFresh(parsed.data, now)) return null;
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
 
 export function processProjectCoverPng(pngDataUrl: string): {
   pngBuffer: Buffer;
@@ -152,6 +351,7 @@ export interface DiagnosticsBundleInput {
     revisionCount: number;
     needsRepair: boolean;
   } | null;
+  local3dLastFailure?: Local3dLastFailureRecord | null;
   knownSecrets?: readonly string[];
 }
 
@@ -253,6 +453,23 @@ export function buildRedactedDiagnosticsZip(input: DiagnosticsBundleInput): {
     } : null,
   };
 
+  const extraEntries: Array<{ path: string; data: Buffer }> = [];
+  if (input.local3dLastFailure) {
+    const parsedFailure = Local3dLastFailureRecordSchema.safeParse(input.local3dLastFailure);
+    if (parsedFailure.success && isLocal3dLastFailureFresh(parsedFailure.data)) {
+      const serialized = `${JSON.stringify(parsedFailure.data, null, 2)}\n`;
+      if (
+        Buffer.byteLength(serialized, "utf8") <= LOCAL_3D_LAST_FAILURE_MAX_BYTES &&
+        safeString(serialized) !== null
+      ) {
+        extraEntries.push({
+          path: LOCAL_3D_LAST_FAILURE_FILENAME,
+          data: Buffer.from(serialized, "utf8"),
+        });
+      }
+    }
+  }
+
   const readme = [
     "VoxaGame Redacted Diagnostics Bundle",
     "====================================",
@@ -263,14 +480,19 @@ export function buildRedactedDiagnosticsZip(input: DiagnosticsBundleInput): {
     "- AI chat prompts, transcripts, and custom instructions",
     "",
   ].join("\n");
-  return packDiagnosticsZip(payload, readme);
+  return packDiagnosticsZip(payload, readme, extraEntries);
 }
 
-function packDiagnosticsZip(payload: object, readme: string) {
+function packDiagnosticsZip(
+  payload: object,
+  readme: string,
+  extraEntries: ReadonlyArray<{ path: string; data: Buffer }> = [],
+) {
   const diagJson = `${JSON.stringify(payload, null, 2)}\n`;
   const entries = [
     { path: "diagnostics.json", data: Buffer.from(diagJson, "utf8") },
     { path: "README.txt", data: Buffer.from(readme, "utf8") },
+    ...extraEntries,
   ];
   return {
     zipBuffer: buildDeterministicZip(entries),

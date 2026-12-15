@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
@@ -1125,10 +1125,11 @@ it("PR3 security & provenance matrix: distinguishes Voxa3D/cloud/user-upload/con
     "build_car()",
   ].join("\n");
   const incompatibleScript = [
-    "import math",
     "def build_car():",
     "    s = PM_PARAMS['wheel_scale']",
-    "    bpy.ops.mesh.primitive_cube_add(size=math.fabs(s))",
+    "    with open(PM_OUTPUT_DIR + '/meta.txt', 'w') as fp:",
+    "        fp.write(str(s))",
+    "    bpy.ops.mesh.primitive_cube_add(size=s)",
     "build_car()",
   ].join("\n");
   const glbValid = buildTestVehicleGlb(1.0);
@@ -1220,7 +1221,7 @@ it("PR3 security & provenance matrix: distinguishes Voxa3D/cloud/user-upload/con
     mediaType: "model/gltf-binary", outputPath: "assets/models/conflict_model.glb",
   });
 
-  // Produce two Blender jobs: one valid (trusted_car) and one incompatible (incompat_car with `import math`)
+  // Produce two Blender jobs: one valid (trusted_car) and one incompatible (incompat_car with host I/O `PM_OUTPUT_DIR`/`open`)
   let validJobPath = "";
   let incompatJobPath = "";
   let validProvScriptPath = "";
@@ -1476,3 +1477,317 @@ it("PR3 security & provenance matrix: distinguishes Voxa3D/cloud/user-upload/con
   expect(sameSizeRes).toMatchObject({ origin: "unknown", editKind: "visual_remake_only", reasonCode: "snapshot_disk_mismatch" });
   expect(sameSizeRes.sourceRef).toBeUndefined();
 }, 120_000);
+
+it("Item 304 + Plan A: injects Blender version, allows normal imports/collection links, repairs safe RuntimeError, and preserves failureDetail identically on progress and readLocal3d", async () => {
+  const planAScript = [
+    "import math, bmesh",
+    "from mathutils import Vector, Matrix",
+    "class Spec:",
+    "    def __init__(self, w):",
+    "        self.w = w",
+    "def body():",
+    "    spec = Spec(PM_PARAMS['width'])",
+    "    col = bpy.data.collections.new('Hero')",
+    "    bpy.context.scene.collection.children.link(col)",
+    "    mesh = bpy.data.meshes.new('PropMesh')",
+    "    obj = bpy.data.objects.new('prop-crate', mesh)",
+    "    col.objects.link(obj)",
+    "body()",
+  ].join("\n");
+
+  // 1. Plan A positive + Blender version injected in system prompt
+  {
+    const { host, calls, req, wait } = await setup(async () => author(planAScript));
+    const res = await wait(host.startLocal3d(req).candidateId);
+    expect(res.stage).toBe("preview_ready");
+    expect(calls[0]!.systemPrompt).toContain("5.3");
+    expect(calls[0]!.systemPrompt).toContain("use_auto_smooth");
+    expect(calls[0]!.systemPrompt).not.toMatch(/No imports/i);
+  }
+
+  // 2. Bounded RuntimeError repair (context error with <sandboxed-script> line repairs cleanly on round 2)
+  //    vs RuntimeError without line or with permission text (0 retries!)
+  {
+    let runIndex = 0;
+    const runtimeRunner: BlenderAssetExecutor = {
+      async probeCapabilities() { return report; },
+      async runAssetJob(order, ctx) {
+        runIndex++;
+        ctx.onProgress?.("running_blender", "");
+        if (runIndex === 1) {
+          return {
+            status: "failed",
+            errorCode: "BLENDER_EXIT_NONZERO",
+            errorMessage: 'File "<sandboxed-script>", line 7\nRuntimeError: Operator bpy.ops.object.modifier_apply.poll() failed, context is incorrect',
+            failureDetail: {
+              stage: "blender_exec",
+              reasonCode: "BLENDER_EXIT_NONZERO",
+              ruleId: "operator_context_error",
+              exceptionType: "RuntimeError",
+              lineNumber: 7,
+              exitCode: 1,
+            },
+          } as unknown as BlenderAssetJobReceipt;
+        }
+        if (runIndex === 3) {
+          return {
+            status: "failed",
+            errorCode: "BLENDER_EXIT_NONZERO",
+            errorMessage: "RuntimeError: Operator failed without script line",
+            failureDetail: {
+              stage: "blender_exec",
+              reasonCode: "BLENDER_EXIT_NONZERO",
+              ruleId: "operator_context_error",
+              exceptionType: "RuntimeError",
+              exitCode: 1,
+            },
+          } as unknown as BlenderAssetJobReceipt;
+        }
+        const bytes = generateProceduralGlbBuffer({ preset: "crate", scale: 1 }).glbBuffer;
+        const glbRelPath = ctx.outputRelDir + "/test.glb";
+        await mkdir(path.join(ctx.workspaceDir, ctx.outputRelDir), { recursive: true });
+        await writeFile(path.join(ctx.workspaceDir, glbRelPath), bytes);
+        return {
+          ...order,
+          sandboxMode: report.sandboxMode,
+          optimizerVersion: "test",
+          status: "completed",
+          validation: { zeroExternalUris: true, zeroSymlinkEscapes: true, boundsFinite: true },
+          lodEntries: [{ lodTier: "near-0-30m", glbRelPath, glbSha256Hex: sha256Hex(bytes) }],
+        } as unknown as BlenderAssetJobReceipt;
+      },
+    };
+    const { host, req, wait } = await setup(async (_, i) => author(i === 1 ? "# ctx\n" + script : script), runtimeRunner);
+    const repaired = await wait(host.startLocal3d({ ...req, idempotencyKey: randomUUID() }).candidateId);
+    expect(repaired.stage).toBe("preview_ready");
+    expect(repaired.modelCalls).toBe(2);
+
+    const noLine = await wait(host.startLocal3d({ ...req, idempotencyKey: randomUUID() }).candidateId);
+    expect(noLine.stage).toBe("failed");
+    expect(noLine.modelCalls).toBe(1);
+    expect(noLine.errorCode).toBe("BLENDER_FAILED");
+    expect(noLine.failureDetail).toMatchObject({
+      stage: "blender_exec",
+      reasonCode: "BLENDER_EXIT_NONZERO",
+      ruleId: "operator_context_error",
+      exceptionType: "RuntimeError",
+    });
+  }
+
+  // 3. Structured failures: AttributeError_LINE_4 exhaustion, non-JSON, MISSING_UV, MISSING_PRESERVED_NODE,
+  //    MAX_OUTPUT_BYTES_EXCEEDED, Plan A security blocks (0 retries), live progress === readLocal3d, and temp cleanup
+  {
+    let scenario = "";
+    const diagRunner: BlenderAssetExecutor = {
+      async probeCapabilities() { return report; },
+      async runAssetJob(_order, ctx) {
+        ctx.onProgress?.("running_blender", "");
+        if (scenario === "attr_line4") {
+          return {
+            status: "failed",
+            errorCode: "BLENDER_EXIT_NONZERO",
+            errorMessage: 'File "<sandboxed-script>", line 4\nAttributeError: \'Mesh\' object has no attribute \'use_auto_smooth\'',
+            failureDetail: {
+              stage: "blender_exec",
+              reasonCode: "BLENDER_EXIT_NONZERO",
+              ruleId: "deprecated_use_auto_smooth",
+              exceptionType: "AttributeError",
+              lineNumber: 4,
+              exitCode: 1,
+            },
+          } as unknown as BlenderAssetJobReceipt;
+        }
+        if (scenario === "missing_uv") {
+          ctx.onProgress?.("scanning_outputs", "");
+          ctx.onProgress?.("baking_pbr", "");
+          return {
+            status: "failed",
+            errorCode: "MISSING_UV",
+            errorMessage: "Missing Blender UVs for Chassis",
+            failureDetail: { stage: "pbr_bake", reasonCode: "MISSING_UV", ruleId: "missing_uv" },
+          } as unknown as BlenderAssetJobReceipt;
+        }
+        if (scenario === "missing_preserved_node") {
+          ctx.onProgress?.("scanning_outputs", "");
+          ctx.onProgress?.("baking_pbr", "");
+          ctx.onProgress?.("optimizing_lods", "");
+          return {
+            status: "failed",
+            errorCode: "MISSING_PRESERVED_NODE",
+            errorMessage: "Multi-LOD LOD0 lost required preserved nodes: Wheel_FL",
+            failureDetail: { stage: "lod_optimize", reasonCode: "MISSING_PRESERVED_NODE", ruleId: "missing_preserved_node" },
+          } as unknown as BlenderAssetJobReceipt;
+        }
+        if (scenario === "max_bytes") {
+          ctx.onProgress?.("scanning_outputs", "");
+          ctx.onProgress?.("baking_pbr", "");
+          ctx.onProgress?.("optimizing_lods", "");
+          return {
+            status: "sandbox_rejected",
+            errorCode: "MAX_OUTPUT_BYTES_EXCEEDED",
+            errorMessage: "Total promoted output size exceeds 64 MiB",
+            failureDetail: { stage: "lod_optimize", reasonCode: "MAX_OUTPUT_BYTES_EXCEEDED", ruleId: "output_bytes_exceeded" },
+          } as unknown as BlenderAssetJobReceipt;
+        }
+        throw new Error("unexpected scenario " + scenario);
+      },
+    };
+
+    let callSeq = 0;
+    const { host, calls, events, req, wait } = await setup(async () => {
+      callSeq++;
+      if (scenario === "non_json") return `not valid json ${callSeq}`;
+      if (scenario === "sec_open") return author("f = open('x', 'w')\n" + script);
+      if (scenario === "sec_eval") return author("eval('1')\n" + script);
+      if (scenario === "sec_dunder_import") return author("__import__('os')\n" + script);
+      if (scenario === "sec_wm") return author("bpy.ops.wm.save_as_mainfile(filepath='a.blend')\n" + script);
+      if (scenario === "sec_libs") return author("bpy.data.libraries.load('a.blend')\n" + script);
+      if (scenario === "sec_mro") return author("x = ().__class__.__mro__\n" + script);
+      return author(`# run ${callSeq}\n${script}`);
+    }, diagRunner);
+
+    const assertLiveMatchesRead = (candidateId: string, readState: Awaited<ReturnType<typeof wait>>) => {
+      const terminalEvent = [...events].reverse().find(e => e.candidateId === candidateId && e.stage === "failed");
+      expect(terminalEvent).toBeDefined();
+      expect(readState.errorCode).toBe(terminalEvent!.errorCode);
+      expect(readState.failureDetail).toEqual(terminalEvent!.failureDetail);
+      expect(readState.failureDetail?.diagnosticId).toMatch(/^l3d_[a-f0-9]{8}$/);
+    };
+
+    scenario = "attr_line4";
+    const attrJob = host.startLocal3d({ ...req, idempotencyKey: randomUUID() });
+    const attrRes = await wait(attrJob.candidateId);
+    expect(attrRes.stage).toBe("failed");
+    expect(attrRes.errorCode).toBe("BLENDER_SCRIPT_REPAIR_EXHAUSTED");
+    expect(attrRes.modelCalls).toBe(2);
+    expect(attrRes.failureDetail).toMatchObject({
+      stage: "blender_exec",
+      reasonCode: "BLENDER_EXIT_NONZERO",
+      ruleId: "deprecated_use_auto_smooth",
+      exceptionType: "AttributeError",
+      lineNumber: 4,
+      exitCode: 1,
+      category: "prop",
+      blenderVersion: "5.3",
+    });
+    assertLiveMatchesRead(attrJob.candidateId, attrRes);
+    // Temp directory cleaned up after terminal failure
+    const failedRoot = path.resolve(calls.at(-1)!.workspaceDir, "../..");
+    await expect(stat(failedRoot)).rejects.toMatchObject({ code: "ENOENT" });
+
+    scenario = "non_json";
+    const nonJsonJob = host.startLocal3d({ ...req, idempotencyKey: randomUUID() });
+    const nonJsonRes = await wait(nonJsonJob.candidateId);
+    expect(nonJsonRes.errorCode).toBe("INVALID_JSON");
+    expect(nonJsonRes.failureDetail).toMatchObject({ stage: "model_generation", reasonCode: "INVALID_JSON" });
+    assertLiveMatchesRead(nonJsonJob.candidateId, nonJsonRes);
+
+    scenario = "missing_uv";
+    const uvJob = host.startLocal3d({ ...req, idempotencyKey: randomUUID() });
+    const uvRes = await wait(uvJob.candidateId);
+    expect(uvRes.errorCode).toBe("MISSING_UV");
+    expect(uvRes.modelCalls).toBe(1);
+    expect(uvRes.failureDetail).toMatchObject({ stage: "pbr_bake", reasonCode: "MISSING_UV", ruleId: "missing_uv" });
+    assertLiveMatchesRead(uvJob.candidateId, uvRes);
+
+    scenario = "missing_preserved_node";
+    const nodeJob = host.startLocal3d({ ...req, idempotencyKey: randomUUID() });
+    const nodeRes = await wait(nodeJob.candidateId);
+    expect(nodeRes.errorCode).toBe("MISSING_PRESERVED_NODE");
+    expect(nodeRes.modelCalls).toBe(2);
+    expect(nodeRes.failureDetail).toMatchObject({ stage: "lod_optimize", reasonCode: "MISSING_PRESERVED_NODE", ruleId: "missing_preserved_node" });
+    assertLiveMatchesRead(nodeJob.candidateId, nodeRes);
+
+    scenario = "max_bytes";
+    const maxBytesJob = host.startLocal3d({ ...req, idempotencyKey: randomUUID() });
+    const maxBytesRes = await wait(maxBytesJob.candidateId);
+    expect(maxBytesRes.errorCode).toBe("MAX_OUTPUT_BYTES_EXCEEDED");
+    expect(maxBytesRes.modelCalls).toBe(1);
+    expect(maxBytesRes.failureDetail).toMatchObject({ stage: "lod_optimize", reasonCode: "MAX_OUTPUT_BYTES_EXCEEDED", ruleId: "output_bytes_exceeded" });
+    assertLiveMatchesRead(maxBytesJob.candidateId, maxBytesRes);
+
+    for (const [secScenario, expectedRule] of [
+      ["sec_open", "workshop_forbidden_builtin"],
+      ["sec_eval", "ast_forbidden_call"],
+      ["sec_dunder_import", "ast_forbidden_call"],
+      ["sec_wm", "workshop_forbidden_ops"],
+      ["sec_libs", "workshop_forbidden_attr"],
+      ["sec_mro", "ast_forbidden_dunder"],
+    ] as const) {
+      scenario = secScenario;
+      const secJob = host.startLocal3d({ ...req, idempotencyKey: randomUUID() });
+      const secRes = await wait(secJob.candidateId);
+      expect(secRes.errorCode, secScenario).toBe("SCRIPT_SECURITY_REJECTED");
+      expect(secRes.modelCalls, secScenario).toBe(1);
+      expect(secRes.failureDetail, secScenario).toMatchObject({
+        stage: "static_check",
+        reasonCode: "SCRIPT_SECURITY_REJECTED",
+        ruleId: expectedRule,
+      });
+      assertLiveMatchesRead(secJob.candidateId, secRes);
+    }
+  }
+}, 60_000);
+
+it("Item 304: cleanup rm failure never masks primary failure and cancel race settles cleanly as cancelled", async () => {
+  if (process.platform === "win32") return;
+  let lockedDir = "";
+  const cleanupFailRunner: BlenderAssetExecutor = {
+    async probeCapabilities() { return report; },
+    async runAssetJob(_order, ctx) {
+      ctx.onProgress?.("running_blender", "");
+      ctx.onProgress?.("baking_pbr", "");
+      // Make round dir read-only so `finally { await rm(dir) }` throws EACCES!
+      lockedDir = path.dirname(ctx.workspaceDir);
+      await chmod(lockedDir, 0o500);
+      return {
+        status: "failed",
+        errorCode: "MISSING_UV",
+        errorMessage: "Missing Blender UVs for Body",
+        failureDetail: { stage: "pbr_bake", reasonCode: "MISSING_UV", ruleId: "missing_uv" },
+      } as unknown as BlenderAssetJobReceipt;
+    },
+  };
+  try {
+    const { host, req, wait } = await setup(async () => author(), cleanupFailRunner);
+    const job = host.startLocal3d({ ...req, idempotencyKey: randomUUID() });
+    const res = await wait(job.candidateId);
+    // Primary error MUST survive intact and record cleanupFailed as secondary diagnostic!
+    expect(res.stage).toBe("failed");
+    expect(res.errorCode).toBe("MISSING_UV");
+    expect(res.failureDetail).toMatchObject({
+      stage: "pbr_bake",
+      reasonCode: "MISSING_UV",
+      ruleId: "missing_uv",
+      cleanupFailed: true,
+    });
+  } finally {
+    if (lockedDir) {
+      await chmod(lockedDir, 0o700).catch(() => {});
+      await rm(path.dirname(lockedDir), { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  // Cancel vs timeout race: explicit cancellation settles as cancelled with no failure errorCode
+  let onRunning!: () => void;
+  const runningPromise = new Promise<void>(resolve => { onRunning = resolve; });
+  const slowRunner: BlenderAssetExecutor = {
+    async probeCapabilities() { return report; },
+    async runAssetJob(_order, ctx) {
+      ctx.onProgress?.("running_blender", "");
+      onRunning();
+      await new Promise<void>((_resolve, reject) => {
+        ctx.signal?.addEventListener("abort", () => reject(ctx.signal!.reason), { once: true });
+      });
+      throw new Error("unreachable");
+    },
+  };
+  const { host, identity, req, wait } = await setup(async () => author(), slowRunner);
+  const started = host.startLocal3d({ ...req, idempotencyKey: randomUUID() });
+  await runningPromise;
+  await host.cancelLocal3d({ ...identity, jobId: started.jobId });
+  const cancelledState = await wait(started.candidateId);
+  expect(cancelledState.stage).toBe("cancelled");
+  expect(cancelledState.errorCode).toBeUndefined();
+  expect(cancelledState.failureDetail).toBeUndefined();
+}, 60_000);

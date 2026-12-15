@@ -2,9 +2,15 @@ import { z } from "zod";
 import {
   BlenderLibraryRecipeIdSchema,
   DEFAULT_BLENDER_MAX_OUTPUT_BYTES,
+  Local3dFailureReasonCodeSchema,
   Local3dParamsSchema, Local3dOverridesSchema,
   type BlenderLibraryRecipeId,
+  type Local3dFailureDetail,
+  type Local3dFailureReasonCode,
+  type Local3dFailureRuleId,
+  type Local3dFailureStage,
   type Local3dParams,
+  type Local3dPythonExceptionType,
   type Local3dWorkerStart, type Local3dMeshChecks, type Local3dStats, type BlenderAssetJobReceipt,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
@@ -12,15 +18,13 @@ import {
   ACTOR_ROLE_BUDGETS,
   inspectGlbBufferAsync, assessGlbRuntimeIntakeAsync, collectGltfSceneNodes,
   decodeAndAnalyzeActorGlb, preflightAndFitHumanoidPose,
-  readGlbDocument, checkBlenderPythonScriptSafety, resolveBlenderParams,
+  readGlbDocument, checkBlenderPythonScriptSafety, normalizeStaticViolationRuleId, resolveBlenderParams,
 } from "@pressmake/core";
 
 export const RESPONSE_LIMIT = 128 * 1024;
 export const PATCH_SNIPPET_LIMIT = 32 * 1024;
 export const GLB_LIMIT = DEFAULT_BLENDER_MAX_OUTPUT_BYTES;
 export const PRESERVE_NODE_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/;
-const WORKSHOP_FORBIDDEN_RE =
-  /(?:^|[;\n])\s*(?:from|import)\s+|PM_OUTPUT_DIR|PM_INPUTS|bpy\.ops\.(?:export|wm|render)|\bfilepath(?:_raw)?\b|\b(?:open|input|globals|locals|vars|dir|getattr|setattr|delattr|help|breakpoint|memoryview)\s*\(|\.\s*(?:save_as_mainfile|save_render|export_scene|export_mesh|import_scene|import_mesh|wm|libraries|scripts|addons|handlers|timers|driver_add|render_write)\b|(?:^|[^\w])__[A-Za-z0-9_]*__/;
 
 export const triangles = (category: Local3dWorkerStart["category"]) =>
   category === "prop" ? ACTOR_ROLE_BUDGETS.environment_prop.maxTriangles : ACTOR_ROLE_BUDGETS.hero.maxTriangles;
@@ -86,18 +90,68 @@ const patch = z.union([
   }).strict(),
 ]);
 
-export class Repairable extends Error {}
+export class Local3dStructuredError extends Error {
+  readonly errorCode: string;
+  readonly failureDetail: Local3dFailureDetail;
+  constructor(errorCode: string, failureDetail: Local3dFailureDetail) {
+    super(errorCode);
+    this.name = "Local3dStructuredError";
+    this.errorCode = errorCode;
+    this.failureDetail = failureDetail;
+  }
+}
+
+export class Repairable extends Local3dStructuredError {
+  readonly repairSignature: string;
+  readonly repairHint?: string;
+  constructor(
+    repairSignature: string,
+    options?: {
+      readonly errorCode?: string;
+      readonly failureDetail?: Local3dFailureDetail;
+      readonly repairHint?: string;
+    },
+  ) {
+    const wireCode =
+      options?.errorCode ?? (/^[A-Z0-9_]{1,80}$/.test(repairSignature) ? repairSignature : "BLENDER_FAILED");
+    const parsedReason = Local3dFailureReasonCodeSchema.safeParse(wireCode);
+    const detail: Local3dFailureDetail = options?.failureDetail ?? {
+      stage: "model_generation",
+      reasonCode: parsedReason.success ? parsedReason.data : "LOCAL_3D_FAILED",
+    };
+    super(wireCode, detail);
+    this.name = "Repairable";
+    this.repairSignature = repairSignature;
+    if (options?.repairHint) this.repairHint = options.repairHint;
+  }
+}
+
 export function parseModel(text: string, parent?: Recipe): ModelOutput {
   let value: unknown;
-  try { value = JSON.parse(text); } catch { throw new Repairable("INVALID_JSON"); }
+  try { value = JSON.parse(text); } catch {
+    throw new Repairable("INVALID_JSON", {
+      errorCode: "INVALID_JSON",
+      failureDetail: { stage: "model_generation", reasonCode: "INVALID_JSON" },
+    });
+  }
   if (parent) {
     const delta = patch.safeParse(value);
-    if (!delta.success) throw new Error("INVALID_EDIT");
+    if (!delta.success) {
+      throw new Local3dStructuredError("INVALID_EDIT", {
+        stage: "model_generation",
+        reasonCode: "INVALID_EDIT",
+      });
+    }
     if ("params" in delta.data) return override(parent, delta.data.params);
     const { baseHash, old, replacement } = delta.data;
     const offset = parent.script.indexOf(old);
     if (baseHash !== parent.scriptHash || sha256Hex(parent.script) !== baseHash ||
-        offset < 0 || offset !== parent.script.lastIndexOf(old)) throw new Error("PATCH_BASE_CONFLICT");
+        offset < 0 || offset !== parent.script.lastIndexOf(old)) {
+      throw new Local3dStructuredError("PATCH_BASE_CONFLICT", {
+        stage: "model_generation",
+        reasonCode: "PATCH_BASE_CONFLICT",
+      });
+    }
     return validate({
       script: parent.script.slice(0, offset) + replacement + parent.script.slice(offset + old.length),
       ...(parent.params ? { params: parent.params } : {}),
@@ -105,35 +159,65 @@ export function parseModel(text: string, parent?: Recipe): ModelOutput {
     }, Boolean(parent.params));
   }
   const result = generated.safeParse(value);
-  if (!result.success) throw new Repairable("INVALID_RECIPE");
+  if (!result.success) {
+    throw new Repairable("INVALID_RECIPE", {
+      errorCode: "INVALID_RECIPE",
+      failureDetail: { stage: "model_generation", reasonCode: "INVALID_RECIPE" },
+    });
+  }
   return validate(result.data, true);
 }
 
 export function override(parent: Recipe, values: NonNullable<Local3dWorkerStart["paramOverrides"]>): ModelOutput {
-  if (!parent.params) throw new Error("UNKNOWN_PARAMETER");
+  if (!parent.params) {
+    throw new Local3dStructuredError("UNKNOWN_PARAMETER", { stage: "capability", reasonCode: "UNKNOWN_PARAMETER" });
+  }
   const params = structuredClone(parent.params);
   for (const [key, value] of Object.entries(values)) {
-    if (!Object.hasOwn(params, key)) throw new Error("UNKNOWN_PARAMETER");
+    if (!Object.hasOwn(params, key)) {
+      throw new Local3dStructuredError("UNKNOWN_PARAMETER", { stage: "capability", reasonCode: "UNKNOWN_PARAMETER" });
+    }
     Object.assign(params[key]!, { value });
   }
-  if (!Local3dParamsSchema.safeParse(params).success) throw new Error("INVALID_PARAMETER");
+  if (!Local3dParamsSchema.safeParse(params).success) {
+    throw new Local3dStructuredError("INVALID_PARAMETER", { stage: "capability", reasonCode: "INVALID_PARAMETER" });
+  }
   return validate({ script: parent.script, params, preserveNodes: parent.preserveNodes }, true);
 }
 
 function validate(output: ModelOutput, requireParams = true) {
   const { script } = output;
-  if (Buffer.byteLength(script) > RESPONSE_LIMIT) throw new Error("RESPONSE_LIMIT");
-  const safety = checkBlenderPythonScriptSafety(script, sha256Hex(script));
-  if (!safety.ok || WORKSHOP_FORBIDDEN_RE.test(script)) {
-    throw new Error("SCRIPT_SECURITY_REJECTED");
+  if (Buffer.byteLength(script) > RESPONSE_LIMIT) {
+    throw new Local3dStructuredError("RESPONSE_LIMIT", {
+      stage: "model_generation",
+      reasonCode: "RESPONSE_LIMIT",
+    });
+  }
+  const safety = checkBlenderPythonScriptSafety(script, sha256Hex(script), { workshopScope: true });
+  if (!safety.ok) {
+    const ruleId =
+      safety.firstRuleId ??
+      (safety.violations[0] ? normalizeStaticViolationRuleId(safety.violations[0]) : undefined);
+    throw new Local3dStructuredError("SCRIPT_SECURITY_REJECTED", {
+      stage: "static_check",
+      reasonCode: "SCRIPT_SECURITY_REJECTED",
+      ...(ruleId ? { ruleId } : {}),
+      ...(safety.firstViolationLine !== undefined ? { lineNumber: safety.firstViolationLine } : {}),
+    });
   }
   const hasParams = Boolean(output.params && Object.keys(output.params).length > 0);
   if (!/^def \w+\(/m.test(script)) {
-    throw new Repairable("MISSING_EDITABLE_PARTS");
+    throw new Repairable("MISSING_EDITABLE_PARTS", {
+      errorCode: "MISSING_EDITABLE_PARTS",
+      failureDetail: { stage: "model_generation", reasonCode: "MISSING_EDITABLE_PARTS" },
+    });
   }
   if ((requireParams || hasParams) && (!script.includes("PM_PARAMS") || !output.params ||
       !Object.keys(output.params).every(key => script.includes('"' + key + '"') || script.includes("'" + key + "'")))) {
-    throw new Repairable("MISSING_EDITABLE_PARTS");
+    throw new Repairable("MISSING_EDITABLE_PARTS", {
+      errorCode: "MISSING_EDITABLE_PARTS",
+      failureDetail: { stage: "model_generation", reasonCode: "MISSING_EDITABLE_PARTS" },
+    });
   }
   return output;
 }
@@ -146,8 +230,8 @@ export function isWorkshopScriptCompatible(
   if (!script.trim() || Buffer.byteLength(script, "utf8") > RESPONSE_LIMIT) {
     return { ok: false, reason: "RESPONSE_LIMIT" };
   }
-  const safety = checkBlenderPythonScriptSafety(script, sha256Hex(script));
-  if (!safety.ok || WORKSHOP_FORBIDDEN_RE.test(script)) {
+  const safety = checkBlenderPythonScriptSafety(script, sha256Hex(script), { workshopScope: true });
+  if (!safety.ok) {
     return { ok: false, reason: "SCRIPT_SECURITY_REJECTED" };
   }
   if (!/^def \w+\(/m.test(script)) {
@@ -362,10 +446,17 @@ export function inferLocal3dCategory(hints: {
   return "prop";
 }
 
-export function systemPrompt(req: Local3dWorkerStart, editing: boolean) {
+export function systemPrompt(req: Local3dWorkerStart, editing: boolean, blenderVersion?: string) {
+  const cleanVersion =
+    blenderVersion && /^\d{1,3}(?:\.\d{1,3}){1,2}/.test(blenderVersion.trim())
+      ? blenderVersion.trim()
+      : undefined;
   return [
     "Design an original game model in Blender using the supplied brief only. Return exactly one JSON object, no fences.",
-    "Use bpy, bmesh, Vector, Euler, Matrix, random, math already in scope. No imports, I/O, paths, network, export or tools.",
+    cleanVersion
+      ? `Target local Blender version: ${cleanVersion}. Do NOT use APIs removed in Blender 4.1+/5.x (such as mesh.use_auto_smooth, mesh.auto_smooth_angle, or mesh.calc_normals_split()). Prefer bmesh and direct bpy.data APIs over context-sensitive bpy.ops operators (e.g., bpy.ops.object.modifier_apply or mode switches) that fail with poll() context errors.`
+      : "Target Blender 4.1+/5.x compatibility. Do NOT use removed APIs (such as mesh.use_auto_smooth, mesh.auto_smooth_angle, or mesh.calc_normals_split()). Prefer bmesh and direct bpy.data APIs over context-sensitive bpy.ops operators that fail with poll() context errors.",
+    "bpy, bmesh, Vector, Euler, Matrix, random, math are preloaded; standard modeling/math imports (bpy, bmesh, mathutils, math, random, colorsys, itertools, functools, collections, dataclasses, typing, enum, copy, statistics, bisect, heapq, array, re, json, fractions, decimal), collections/sub-collections (.objects.link/.children.link), shader node_tree.links.new, and helper classes are allowed. Never use OS/file/network/subprocess/dynamic-eval imports or APIs (os, sys, subprocess, open, eval, exec, bpy.ops.wm, bpy.data.libraries, filepath). Host owns file I/O and glTF export.",
     "Use random.seed(PM_SEED) for randomness. Build distinct named parts in functions and call them, use independent named materials, bevels and readable proportions.",
     "Use stable ASCII node names, meters, Z up, ground at z=0, front -Y. Host exports glTF. Preserve salient silhouette and 2-3 identifying features.",
     req.category === "character" ? "Character in neutral T-pose, separated arms, no promised rig." :
@@ -376,6 +467,112 @@ export function systemPrompt(req: Local3dWorkerStart, editing: boolean) {
   ].join("\n");
 }
 
+const STANDARD_REPAIRABLE_PYTHON_EXCEPTIONS: ReadonlySet<Local3dPythonExceptionType> = new Set([
+  "SyntaxError",
+  "IndentationError",
+  "TypeError",
+  "NameError",
+  "AttributeError",
+  "KeyError",
+  "IndexError",
+  "ZeroDivisionError",
+  "ValueError",
+]);
+
+const NON_REPAIRABLE_SECURITY_OR_RESOURCE_RE =
+  /PermissionError|Operation not permitted|AST_FORBIDDEN_|SCRIPT_SHA256_MISMATCH|SANDBOX_VIOLATION|MemoryError|\b(?:permission|forbidden|timeout|timed_out|memory|out of memory)\b/i;
+
+const SECURITY_RULE_IDS: ReadonlySet<Local3dFailureRuleId> = new Set([
+  "ast_forbidden_attr_link",
+  "ast_forbidden_import",
+  "ast_forbidden_call",
+  "ast_forbidden_attr",
+  "ast_forbidden_dunder",
+  "ast_forbidden_abs_path",
+  "ast_forbidden_workshop_operation",
+  "script_sha256_mismatch",
+  "empty_script",
+  "sandbox_os_permission_denied",
+  "workshop_forbidden_import",
+  "workshop_forbidden_builtin",
+  "workshop_forbidden_attr",
+  "workshop_forbidden_dunder",
+  "workshop_forbidden_host_var",
+  "workshop_forbidden_ops",
+  "workshop_forbidden_filepath",
+]);
+
+const RUNTIME_CONTEXT_OR_GEOMETRY_RE =
+  /Operator\s+[^\n]+poll\(\)\s*failed|context is incorrect|\bbmesh\b|\bmesh\b|\bmodifier\b|\bobject\b|\bgeometry\b|\bfaces?\b|\bverts?\b|\bedges?\b|\bnormal\b|\bboolean\b|\bmanifold\b|\bextrude\b|\bbevel\b/i;
+
+function deriveFailureDetailFromReceipt(receipt: BlenderAssetJobReceipt): Local3dFailureDetail {
+  const trace = receipt.errorMessage ?? "";
+  const existing = receipt.failureDetail;
+  const parsedReason = Local3dFailureReasonCodeSchema.safeParse(existing?.reasonCode ?? receipt.errorCode);
+  let reasonCode: Local3dFailureReasonCode = parsedReason.success
+    ? parsedReason.data
+    : receipt.status === "timed_out"
+      ? "BLENDER_TIMEOUT"
+      : receipt.status === "sandbox_rejected"
+        ? "SANDBOX_REJECTED"
+        : "BLENDER_FAILED";
+
+  let stage: Local3dFailureStage = existing?.stage ?? (
+    reasonCode === "MISSING_UV" ? "pbr_bake" :
+    reasonCode === "MISSING_PRESERVED_NODE" || reasonCode === "MAX_OUTPUT_BYTES_EXCEEDED" ? "lod_optimize" :
+    reasonCode === "OUTPUT_SCAN_REJECTED" || reasonCode === "MISSING_RAW_GLB" ? "output_scan" :
+    reasonCode === "SCRIPT_SECURITY_REJECTED" || reasonCode === "MISSING_SCRIPT_SOURCE" ? "static_check" :
+    reasonCode === "SANDBOX_MODE_REJECTED" ? "capability" :
+    "blender_exec"
+  );
+
+  let ruleId: Local3dFailureRuleId | undefined = existing?.ruleId;
+  if (!ruleId) {
+    if (/Missing Blender UVs/i.test(trace)) {
+      reasonCode = "MISSING_UV";
+      stage = "pbr_bake";
+      ruleId = "missing_uv";
+    } else if (/Multi-LOD\s+LOD\d+\s+lost required preserved nodes/i.test(trace)) {
+      reasonCode = "MISSING_PRESERVED_NODE";
+      stage = "lod_optimize";
+      ruleId = "missing_preserved_node";
+    } else if (/AST_FORBIDDEN_ATTR_CALL:link\b/.test(trace)) {
+      ruleId = "ast_forbidden_attr_link";
+    } else if (/\buse_auto_smooth\b/.test(trace) && /AttributeError|has no attribute/i.test(trace)) {
+      ruleId = "deprecated_use_auto_smooth";
+    } else if (/\bcalc_normals_split\b/.test(trace) && /AttributeError|has no attribute/i.test(trace)) {
+      ruleId = "deprecated_calc_normals_split";
+    } else if (/Operator\s+[^\n]+poll\(\)\s*failed|context is incorrect/i.test(trace)) {
+      ruleId = "operator_context_error";
+    }
+  }
+
+  let exceptionType: Local3dPythonExceptionType | undefined = existing?.exceptionType;
+  if (!exceptionType) {
+    const match = /\b(SyntaxError|IndentationError|TypeError|NameError|AttributeError|KeyError|IndexError|ZeroDivisionError|ValueError|RuntimeError|PermissionError|MemoryError)\b/.exec(trace);
+    if (match?.[1]) exceptionType = match[1] as Local3dPythonExceptionType;
+  }
+
+  let lineNumber: number | undefined = existing?.lineNumber;
+  if (lineNumber === undefined) {
+    const lineMatch = /(?:model\.py:|<sandboxed-script>(?:", line |:))(\d+)/.exec(trace);
+    if (lineMatch?.[1]) {
+      const parsed = Number(lineMatch[1]);
+      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 1_000_000) lineNumber = parsed;
+    }
+  }
+
+  return {
+    stage,
+    reasonCode,
+    receiptStatus: receipt.status,
+    ...(ruleId ? { ruleId } : {}),
+    ...(exceptionType ? { exceptionType } : {}),
+    ...(lineNumber !== undefined ? { lineNumber } : {}),
+    ...(existing?.exitCode !== undefined ? { exitCode: existing.exitCode } : {}),
+  };
+}
+
 export function checkReceipt(receipt: BlenderAssetJobReceipt) {
   if (receipt.status === "completed" &&
       (receipt.mode === "parametric-library"
@@ -383,16 +580,97 @@ export function checkReceipt(receipt: BlenderAssetJobReceipt) {
         : (receipt.mode === "sandboxed-script" && receipt.sandboxMode === "os-sandbox-verified")) &&
       receipt.validation.zeroExternalUris &&
       receipt.validation.zeroSymlinkEscapes && receipt.validation.boundsFinite) return;
-  if (receipt.status === "failed" && receipt.errorCode === "BLENDER_EXIT_NONZERO") {
-    const trace = receipt.errorMessage ?? "";
-    const cause = /\b(SyntaxError|IndentationError|TypeError|NameError|AttributeError|KeyError|IndexError|ZeroDivisionError|ValueError)\b/.exec(trace);
-    const line = /(?:model\.py:|<sandboxed-script>", line )(\d+)/.exec(trace);
-    if (cause && line && !/permission|forbidden|timeout|memory|sandbox_violation/i.test(trace)) {
-      throw new Repairable(cause[1] + "_LINE_" + line[1]);
+
+  const detail = deriveFailureDetailFromReceipt(receipt);
+  const trace = receipt.errorMessage ?? "";
+
+  // Never retry security/sandbox rejections
+  if (receipt.status === "sandbox_rejected") {
+    if (receipt.errorCode === "MAX_OUTPUT_BYTES_EXCEEDED" || detail.reasonCode === "MAX_OUTPUT_BYTES_EXCEEDED") {
+      throw new Local3dStructuredError("MAX_OUTPUT_BYTES_EXCEEDED", {
+        ...detail,
+        reasonCode: "MAX_OUTPUT_BYTES_EXCEEDED",
+        ruleId: "output_bytes_exceeded",
+      });
+    }
+    if (receipt.errorCode === "SCRIPT_SECURITY_REJECTED" || detail.reasonCode === "SCRIPT_SECURITY_REJECTED") {
+      throw new Local3dStructuredError("SCRIPT_SECURITY_REJECTED", {
+        ...detail,
+        reasonCode: "SCRIPT_SECURITY_REJECTED",
+      });
+    }
+    throw new Local3dStructuredError("SANDBOX_REJECTED", detail);
+  }
+
+  if (receipt.status === "timed_out") {
+    throw new Local3dStructuredError("BLENDER_TIMEOUT", {
+      ...detail,
+      stage: detail.stage ?? "blender_exec",
+      reasonCode: detail.reasonCode === "BLENDER_IN_PROGRESS_TIMEOUT" ? "BLENDER_IN_PROGRESS_TIMEOUT" : "BLENDER_TIMEOUT",
+    });
+  }
+
+  if (receipt.status === "failed") {
+    if (detail.reasonCode === "MISSING_UV") {
+      throw new Local3dStructuredError("MISSING_UV", {
+        ...detail,
+        stage: "pbr_bake",
+        reasonCode: "MISSING_UV",
+        ruleId: "missing_uv",
+      });
+    }
+    if (detail.reasonCode === "MISSING_PRESERVED_NODE") {
+      throw new Repairable("MISSING_PRESERVED_NODE", {
+        errorCode: "MISSING_PRESERVED_NODE",
+        failureDetail: {
+          ...detail,
+          stage: "lod_optimize",
+          reasonCode: "MISSING_PRESERVED_NODE",
+          ruleId: "missing_preserved_node",
+        },
+        repairHint: "Ensure every node name in preserveNodes matches an exported Blender object with non-empty geometry.",
+      });
+    }
+    if (detail.reasonCode === "MISSING_RAW_GLB") {
+      throw new Local3dStructuredError("MISSING_RAW_GLB", {
+        ...detail,
+        stage: "output_scan",
+        reasonCode: "MISSING_RAW_GLB",
+        ruleId: "missing_raw_glb",
+      });
+    }
+
+    if (
+      (receipt.errorCode === "BLENDER_EXIT_NONZERO" || detail.reasonCode === "BLENDER_EXIT_NONZERO") &&
+      detail.exceptionType &&
+      detail.lineNumber !== undefined &&
+      !NON_REPAIRABLE_SECURITY_OR_RESOURCE_RE.test(trace) &&
+      !(detail.ruleId && SECURITY_RULE_IDS.has(detail.ruleId))
+    ) {
+      const isStandardRepairable = STANDARD_REPAIRABLE_PYTHON_EXCEPTIONS.has(detail.exceptionType);
+      const isSafeRuntimeRepairable =
+        detail.exceptionType === "RuntimeError" &&
+        detail.ruleId !== "gltf_export_failed" &&
+        !/Blender glTF export did not finish/i.test(trace) &&
+        (detail.ruleId === "operator_context_error" || RUNTIME_CONTEXT_OR_GEOMETRY_RE.test(trace));
+
+      if (isStandardRepairable || isSafeRuntimeRepairable) {
+        const repairHint =
+          detail.ruleId === "deprecated_use_auto_smooth" || detail.ruleId === "deprecated_calc_normals_split"
+            ? "Remove Blender 3.x/4.0 removed mesh smooth/normal APIs (e.g. use_auto_smooth, calc_normals_split)."
+            : detail.ruleId === "operator_context_error" || detail.exceptionType === "RuntimeError"
+              ? "Replace context-sensitive bpy.ops operators with bmesh or direct bpy.data APIs."
+              : undefined;
+        throw new Repairable(`${detail.exceptionType}_LINE_${detail.lineNumber}`, {
+          errorCode: "BLENDER_FAILED",
+          failureDetail: detail,
+          ...(repairHint ? { repairHint } : {}),
+        });
+      }
     }
   }
-  throw new Error(receipt.status === "timed_out" ? "BLENDER_TIMEOUT" :
-    receipt.status === "sandbox_rejected" ? "SANDBOX_REJECTED" : "BLENDER_FAILED");
+
+  throw new Local3dStructuredError("BLENDER_FAILED", detail);
 }
 
 export async function inspectCandidate(bytes: Buffer, category: Local3dWorkerStart["category"],
@@ -413,11 +691,31 @@ export async function inspectCandidate(bytes: Buffer, category: Local3dWorkerSta
   });
   if (!inspection.valid || !inspection.selfContained || !inspection.bounds || inspection.geometryVerified === false ||
       inspection.bounds.size.some(n => !Number.isFinite(n)) || !inspection.triangleCount ||
-      mesh.zeroAreaFaces >= inspection.triangleCount) throw new Repairable("EMPTY_GEOMETRY");
+      mesh.zeroAreaFaces >= inspection.triangleCount) {
+    throw new Repairable("EMPTY_GEOMETRY", {
+      errorCode: "EMPTY_GEOMETRY",
+      failureDetail: {
+        stage: "intake",
+        reasonCode: "EMPTY_GEOMETRY",
+        ruleId: "empty_geometry",
+        ...(intake.issues.length > 0 ? { intakeIssues: [...intake.issues] } : {}),
+      },
+    });
+  }
   const scene = [...collectGltfSceneNodes(readGlbDocument(bytes).doc).values()];
   const nodes: Local3dStats["nodes"] = preserve.map(name => {
     const found = scene.filter(({ node }) => node.name === name);
-    if (found.length !== 1) throw new Repairable("MISSING_PRESERVED_NODE");
+    if (found.length !== 1) {
+      throw new Repairable("MISSING_PRESERVED_NODE", {
+        errorCode: "MISSING_PRESERVED_NODE",
+        failureDetail: {
+          stage: "intake",
+          reasonCode: "MISSING_PRESERVED_NODE",
+          ruleId: "missing_preserved_node",
+          ...(intake.issues.length > 0 ? { intakeIssues: [...intake.issues] } : {}),
+        },
+      });
+    }
     const m = found[0]!.matrix;
     const scale = (axis: number) => Math.hypot(m[axis]!, m[axis+1]!, m[axis+2]!);
     return { name, translation: [m[12]!,m[13]!,m[14]!], scale: [scale(0),scale(4),scale(8)] };

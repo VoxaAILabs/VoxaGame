@@ -47,6 +47,8 @@ jobs:
       run_unit_and_typecheck: ${{ steps.matrix.outputs.run_unit_and_typecheck }}
       run_browser_gates: ${{ steps.matrix.outputs.run_browser_gates }}
       run_package_and_smoke: ${{ steps.matrix.outputs.run_package_and_smoke }}
+      shared_builds: ${{ steps.matrix.outputs.shared_builds }}
+      shared_labels: ${{ steps.matrix.outputs.shared_labels }}
       platforms: ${{ steps.matrix.outputs.platforms }}
       browser_shards: ${{ steps.matrix.outputs.browser_shards }}
     steps:
@@ -76,10 +78,62 @@ jobs:
           AFTER_SHA: ${{ github.event.after || github.sha }}
         run: node .github/scripts/plan-ci-matrix.mjs
 
+  shared-build:
+    name: Build shared outputs (${{ matrix.label }})
+    needs: plan
+    if: needs.plan.outputs.shared_builds != '[]'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.shared_builds) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.3"
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+          cache: pnpm
+
+      - name: Install frozen dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build once and preserve executable modes
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm build
+          tar -czf dist.tgz apps/*/dist packages/*/dist packages/engines/*/dist cli/dist evals/dist
+          node -e "const fs = require('node:fs'); fs.writeFileSync('dist.sha256', require('node:crypto').createHash('sha256').update(fs.readFileSync('dist.tgz')).digest('hex'))"
+
+      - name: Publish this run's platform outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: &build-name dist-${{ github.sha }}-${{ runner.os }}-${{ runner.arch }}-node22.23.3-pnpm10.33.0-${{ hashFiles('pnpm-lock.yaml') }}
+          path: |
+            dist.tgz
+            dist.sha256
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
   unit-and-typecheck:
     name: Build, Typecheck & Unit (${{ matrix.label }})
-    needs: plan
-    if: needs.plan.outputs.run_unit_and_typecheck == 'true'
+    needs: [plan, shared-build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.shared-build.result == 'success' || needs.shared-build.result == 'skipped') &&
+      needs.plan.outputs.run_unit_and_typecheck == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -105,11 +159,30 @@ jobs:
       - name: Install frozen dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build all packages
+      - &build-local
+        name: Build for a single consumer
+        if: "!contains(fromJSON(needs.plan.outputs.shared_labels), matrix.label)"
         run: pnpm build
 
-      - name: Typecheck all packages
-        run: pnpm typecheck
+      - &download-build
+        name: Download matching platform outputs
+        if: contains(fromJSON(needs.plan.outputs.shared_labels), matrix.label)
+        uses: actions/download-artifact@v4
+        with:
+          name: *build-name
+
+      - &restore-build
+        name: Verify and restore compiled outputs
+        if: contains(fromJSON(needs.plan.outputs.shared_labels), matrix.label)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e "const fs = require('node:fs'); require('node:assert').strictEqual(require('node:crypto').createHash('sha256').update(fs.readFileSync('dist.tgz')).digest('hex'), fs.readFileSync('dist.sha256','utf8'))"
+          tar -xzf dist.tgz
+          rm dist.tgz dist.sha256
+
+      - name: Typecheck configurations not covered by the build
+        run: pnpm typecheck:after-build
 
       - name: Prepare native Blender for desktop integration
         run: node .github/scripts/ci-blender.mjs
@@ -161,8 +234,11 @@ jobs:
 
   browser-gates:
     name: Browser Gates (${{ matrix.label }} · ${{ matrix.shard }})
-    needs: plan
-    if: needs.plan.outputs.run_browser_gates == 'true'
+    needs: [plan, shared-build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.shared-build.result == 'success' || needs.shared-build.result == 'skipped') &&
+      needs.plan.outputs.run_browser_gates == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     strategy:
@@ -206,8 +282,9 @@ jobs:
             pnpm --filter @pressmake/playtest exec playwright-core install chromium --only-shell
           fi
 
-      - name: Build all packages
-        run: pnpm build
+      - *build-local
+      - *download-build
+      - *restore-build
 
       - name: Prepare native Blender for host integration
         if: matrix.script == 'test:ci:host-core'
@@ -218,10 +295,11 @@ jobs:
 
   package-and-smoke:
     name: Desktop Package & Smoke (${{ matrix.label }})
-    needs: [plan, unit-and-typecheck, browser-gates, native-modeling]
+    needs: [plan, shared-build, unit-and-typecheck, browser-gates, native-modeling]
     if: >-
       !cancelled() &&
       needs.plan.result == 'success' &&
+      needs.shared-build.result == 'success' &&
       needs.plan.outputs.run_package_and_smoke == 'true' &&
       (needs.unit-and-typecheck.result == 'success' || needs.unit-and-typecheck.result == 'skipped') &&
       (needs.native-modeling.result == 'success' || needs.native-modeling.result == 'skipped') &&
@@ -251,11 +329,19 @@ jobs:
       - name: Install frozen dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build all packages
-        run: pnpm build
+      - *download-build
+      - *restore-build
+
+      - name: Check packaging inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in apps/workbench/dist/{index.html,app.js,glb-webgl.js,vfx-webgl.js} apps/desktop/dist/{main/index.js,preload/index.cjs,worker/studio-worker.js}; do
+            test -s "$file" || { echo "Missing build output $file"; exit 1; }
+          done
 
       - name: Build Desktop Installer (${{ matrix.label }})
-        run: pnpm --filter @pressmake/desktop pack:dist
+        run: pnpm --filter @pressmake/desktop pack:dist:prebuilt
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 

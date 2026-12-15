@@ -200,9 +200,12 @@ function normalizeMimeBase(contentType: string): string {
  */
 export function detectBlockedSecretFilePath(
   relPath: string,
+  kind: "file" | "directory" = "file",
 ): { readonly blocked: true; readonly reason: string } | { readonly blocked: false } {
   const segments = relPath.split("/");
-  for (const segment of segments) {
+  for (const [index, segment] of segments.entries()) {
+    const directory = index < segments.length - 1 || kind === "directory";
+    if (directory && index === 1 && segments[0] === "assets" && segment === "env") continue;
     const lower = segment.toLowerCase();
     if (/^\.env(?:\.|$)/i.test(lower)) {
       return { blocked: true, reason: `Environment secret file blocked: ${segment}` };
@@ -213,7 +216,7 @@ export function detectBlockedSecretFilePath(
     if (BLOCKED_SECRET_FILENAMES.has(lower)) {
       return { blocked: true, reason: `Sensitive credential filename blocked: ${segment}` };
     }
-    if (/^env(?:\.(?:local|prod|production|dev|development|staging))?$/i.test(lower)) {
+    if (/^env(?:\.(?:local|prod|production|dev|development|staging))?(?:\.(?:json|ya?ml|toml|ini|js|mjs|txt))?$/i.test(lower)) {
       return { blocked: true, reason: `Environment config filename blocked: ${segment}` };
     }
   }

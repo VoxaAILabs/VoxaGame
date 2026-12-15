@@ -10,6 +10,7 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import {
   DEFAULT_BLENDER_CAPABILITY_CACHE_TTL_MS,
   MAX_BLENDER_CONCURRENCY,
+  classifyBlenderExitFailure,
   createLocalBlenderExecutor,
   resolveDefaultBlenderConcurrency,
   runBlenderAssetJob,
@@ -967,4 +968,241 @@ fi
       executor.close();
     }
   });
+
+  it("classifies Blender exit diagnostics cleanly into strict failureDetail fields", () => {
+    const linkViolation = classifyBlenderExitFailure(
+      'Traceback (most recent call last):\n  File "<sandboxed-script>", line 6, in <module>\nPermissionError: AST_FORBIDDEN_ATTR_CALL:link at <sandboxed-script>:6\n',
+      1,
+    );
+    expect(linkViolation).toMatchObject({
+      status: "sandbox_rejected",
+      errorCode: "SANDBOX_VIOLATION",
+      failureDetail: {
+        stage: "blender_exec",
+        reasonCode: "SANDBOX_VIOLATION",
+        ruleId: "ast_forbidden_attr_link",
+        exceptionType: "PermissionError",
+        lineNumber: 6,
+        exitCode: 1,
+      },
+    });
+  });
+
+  it(
+    "Item 304 + Plan A: allows normal Blender modeling idioms in real Blender 5.3.0, blocks escape vectors, and preserves structured failureDetail",
+    async () => {
+      const discovery = await discoverBlenderCli();
+      if (!discovery.compatible || process.platform !== "darwin") return;
+
+      const workspaceDir = await makeTempDir("pm-blender-item304-ws-");
+      const executor = createLocalBlenderExecutor({ maxConcurrency: 1 });
+      try {
+        const cap = await executor.probeCapabilities({ verifySandbox: true });
+        expect(cap.sandboxMode).toBe("os-sandbox-verified");
+
+        // 1. Plan A Positive: safe imports, helper class with __init__, sub-collection .children.link & col.objects.link, shader node_tree.links.new
+        const positiveScript = [
+          "import math, bmesh",
+          "from mathutils import Vector, Matrix",
+          "class PartSpec:",
+          "    def __init__(self, name, size):",
+          "        self.name = name",
+          "        self.size = size",
+          "def build_hero():",
+          "    spec = PartSpec('HeroBody', float(PM_PARAMS.get('size', 1.2)))",
+          "    col = bpy.data.collections.new('Hero')",
+          "    bpy.context.scene.collection.children.link(col)",
+          "    mesh = bpy.data.meshes.new('HeroMesh')",
+          "    bm = bmesh.new()",
+          "    bmesh.ops.create_cube(bm, size=spec.size, matrix=Matrix.Translation(Vector((0, 0, spec.size * 0.5))))",
+          "    bm.to_mesh(mesh)",
+          "    bm.free()",
+          "    obj = bpy.data.objects.new(spec.name, mesh)",
+          "    col.objects.link(obj)",
+          "    mat = bpy.data.materials.new('HeroPaint')",
+          "    mat.use_nodes = True",
+          "    nt = mat.node_tree",
+          "    nt.nodes.clear()",
+          "    out = nt.nodes.new('ShaderNodeOutputMaterial')",
+          "    bsdf = nt.nodes.new('ShaderNodeBsdfPrincipled')",
+          "    bsdf.inputs['Base Color'].default_value = (0.15, 0.45, 0.85, 1.0)",
+          "    nt.links.new(bsdf.outputs['BSDF'], out.inputs['Surface'])",
+          "    obj.data.materials.append(mat)",
+          "build_hero()",
+        ].join("\n");
+        const okReceipt = await executor.runAssetJob(
+          {
+            jobId: "item304-pos",
+            slotId: "hero_plan_a",
+            mode: "sandboxed-script",
+            originMode: "strict-original",
+            seed: 101,
+            scriptSourceSha256: sha256Hex(Buffer.from(positiveScript, "utf8")),
+            recipeParams: { size: 1.2 },
+            preserveNodes: ["HeroBody"],
+            wallClockLimitSec: 60,
+            maxOutputBytes: 16 * 1024 * 1024,
+            offlineOnly: true,
+          },
+          {
+            workspaceDir,
+            outputRelDir: "assets/plan-a-ok",
+            scriptSource: positiveScript,
+            previewScope: true,
+          },
+        );
+        expect(okReceipt.status, okReceipt.errorMessage).toBe("completed");
+        expect(okReceipt.validation.preservedNodeNames).toContain("HeroBody");
+        expect(okReceipt.validation.dracoVerified).toBe(true);
+
+        // 2. Plan A Negative Security Matrix (all blocked deterministically with ruleId, zero retries)
+        const forbiddenCases: Array<{ name: string; code: string; expectedRule: string }> = [
+          { name: "import-os", code: "import os\nbpy.ops.mesh.primitive_cube_add()", expectedRule: "ast_forbidden_import" },
+          { name: "import-subprocess", code: "import subprocess\nbpy.ops.mesh.primitive_cube_add()", expectedRule: "ast_forbidden_import" },
+          { name: "open-call", code: "f = open('x.txt', 'w')\nf.write('no')", expectedRule: "workshop_forbidden_builtin" },
+          { name: "eval-call", code: "x = eval('1 + 1')", expectedRule: "ast_forbidden_call" },
+          { name: "dunder-import", code: "m = __import__('os')", expectedRule: "ast_forbidden_call" },
+          { name: "wm-save", code: "bpy.ops.wm.save_as_mainfile(filepath='a.blend')", expectedRule: "workshop_forbidden_ops" },
+          { name: "libraries-load", code: "bpy.data.libraries.load('a.blend')", expectedRule: "workshop_forbidden_attr" },
+          { name: "dunder-mro", code: "x = ().__class__.__mro__", expectedRule: "ast_forbidden_dunder" },
+        ];
+        for (const tc of forbiddenCases) {
+          const rec = await executor.runAssetJob(
+            {
+              jobId: `item304-sec-${tc.name}`,
+              slotId: `sec_${tc.name}`,
+              mode: "sandboxed-script",
+              originMode: "strict-original",
+              seed: 102,
+              scriptSourceSha256: sha256Hex(Buffer.from(tc.code, "utf8")),
+              wallClockLimitSec: 60,
+              maxOutputBytes: 16 * 1024 * 1024,
+              offlineOnly: true,
+            },
+            {
+              workspaceDir,
+              outputRelDir: `assets/sec-${tc.name}`,
+              scriptSource: tc.code,
+              previewScope: true,
+            },
+          );
+          expect(rec.status, tc.name).toBe("sandbox_rejected");
+          expect(rec.errorCode, tc.name).toBe("SCRIPT_SECURITY_REJECTED");
+          expect(rec.failureDetail, tc.name).toMatchObject({
+            stage: "static_check",
+            reasonCode: "SCRIPT_SECURITY_REJECTED",
+            ruleId: tc.expectedRule,
+          });
+        }
+
+        // 3. Real Blender 5.3.0 RuntimeError operator context error
+        const ctxErrScript = [
+          "def build():",
+          "    bpy.ops.object.modifier_apply(modifier='Bevel')",
+          "build()",
+        ].join("\n");
+        const ctxErrReceipt = await executor.runAssetJob(
+          {
+            jobId: "item304-ctx-err",
+            slotId: "ctx_err",
+            mode: "sandboxed-script",
+            originMode: "strict-original",
+            seed: 103,
+            scriptSourceSha256: sha256Hex(Buffer.from(ctxErrScript, "utf8")),
+            wallClockLimitSec: 60,
+            maxOutputBytes: 16 * 1024 * 1024,
+            offlineOnly: true,
+          },
+          {
+            workspaceDir,
+            outputRelDir: "assets/ctx-err",
+            scriptSource: ctxErrScript,
+            previewScope: true,
+          },
+        );
+        expect(ctxErrReceipt.status).toBe("failed");
+        expect(ctxErrReceipt.errorCode).toBe("BLENDER_EXIT_NONZERO");
+        expect(ctxErrReceipt.failureDetail).toMatchObject({
+          stage: "blender_exec",
+          reasonCode: "BLENDER_EXIT_NONZERO",
+          ruleId: "operator_context_error",
+          exceptionType: "RuntimeError",
+          lineNumber: 2,
+          exitCode: 1,
+        });
+
+        // 4. Real Blender 5.3.0 AttributeError on line 4 (removed Mesh.use_auto_smooth)
+        const attrErrScript = [
+          "mesh = bpy.data.meshes.new('BoxMesh')",
+          "bm = bmesh.new()",
+          "bmesh.ops.create_cube(bm, size=1.0)",
+          "mesh.use_auto_smooth = True",
+          "bm.to_mesh(mesh)",
+          "bm.free()",
+        ].join("\n");
+        const attrErrReceipt = await executor.runAssetJob(
+          {
+            jobId: "item304-attr-err",
+            slotId: "attr_err",
+            mode: "sandboxed-script",
+            originMode: "strict-original",
+            seed: 104,
+            scriptSourceSha256: sha256Hex(Buffer.from(attrErrScript, "utf8")),
+            wallClockLimitSec: 60,
+            maxOutputBytes: 16 * 1024 * 1024,
+            offlineOnly: true,
+          },
+          {
+            workspaceDir,
+            outputRelDir: "assets/attr-err",
+            scriptSource: attrErrScript,
+            previewScope: true,
+          },
+        );
+        expect(attrErrReceipt.status).toBe("failed");
+        expect(attrErrReceipt.errorCode).toBe("BLENDER_EXIT_NONZERO");
+        expect(attrErrReceipt.failureDetail).toMatchObject({
+          stage: "blender_exec",
+          reasonCode: "BLENDER_EXIT_NONZERO",
+          ruleId: "deprecated_use_auto_smooth",
+          exceptionType: "AttributeError",
+          lineNumber: 4,
+          exitCode: 1,
+        });
+
+        // 5. Real Blender 5.3.0 LOD0 missing preserved node -> MISSING_PRESERVED_NODE (not BLENDER_RUNNER_ERROR!)
+        const missingNodeReceipt = await executor.runAssetJob(
+          {
+            jobId: "item304-missing-node",
+            slotId: "missing_node",
+            mode: "sandboxed-script",
+            originMode: "strict-original",
+            seed: 105,
+            scriptSourceSha256: sha256Hex(Buffer.from(positiveScript, "utf8")),
+            recipeParams: { size: 1.2 },
+            preserveNodes: ["MissingWheelTestNode"],
+            wallClockLimitSec: 60,
+            maxOutputBytes: 16 * 1024 * 1024,
+            offlineOnly: true,
+          },
+          {
+            workspaceDir,
+            outputRelDir: "assets/missing-node",
+            scriptSource: positiveScript,
+            previewScope: true,
+          },
+        );
+        expect(missingNodeReceipt.status).toBe("failed");
+        expect(missingNodeReceipt.errorCode).toBe("MISSING_PRESERVED_NODE");
+        expect(missingNodeReceipt.failureDetail).toMatchObject({
+          stage: "lod_optimize",
+          reasonCode: "MISSING_PRESERVED_NODE",
+          ruleId: "missing_preserved_node",
+        });
+      } finally {
+        executor.close();
+      }
+    },
+    120_000,
+  );
 });

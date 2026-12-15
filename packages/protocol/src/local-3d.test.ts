@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   BlenderSourceProvenanceSchema,
+  Local3dCandidateSchema,
+  Local3dFailureDetailSchema,
+  Local3dLastFailureRecordSchema,
+  Local3dProgressSchema,
   Local3dWorkerStartSchema,
   ReadLocal3dOriginalRequestSchema,
   ResolveModelSourceRequestSchema,
@@ -185,5 +189,105 @@ describe("local-3d protocol schemas (PR 3 provenance & parentSourceRef)", () => 
         scriptRelPath: "assets/models/source.py",
       }).success,
     ).toBe(false);
+  });
+
+  it("enforces strict enums and rejects paths, stack traces, and arbitrary fields on failureDetail schemas", () => {
+    const validDetail = {
+      diagnosticId: "l3d_a1b2c3d4",
+      stage: "blender_exec" as const,
+      reasonCode: "BLENDER_EXIT_NONZERO" as const,
+      ruleId: "deprecated_use_auto_smooth" as const,
+      receiptStatus: "failed" as const,
+      exceptionType: "AttributeError" as const,
+      lineNumber: 4,
+      exitCode: 1,
+      attempt: 2,
+      category: "vehicle" as const,
+      blenderVersion: "5.3.0",
+      elapsedMs: 1240,
+      remainingBudgetMs: 898760,
+      stageDurationsMs: { capability: 40, model_generation: 800, blender_exec: 400 },
+      resourceCounts: { modelCalls: 2, repairRounds: 1, outputFiles: 0, totalBytes: 0 },
+      intakeIssues: ["missing-independent-wheels" as const],
+      cleanupFailed: false,
+    };
+    expect(Local3dFailureDetailSchema.safeParse(validDetail).success).toBe(true);
+
+    const validProgress = {
+      projectId: "proj-1",
+      sessionId: "sess-1",
+      jobId: randomUUID(),
+      candidateId: validCandidateId,
+      sequence: 4,
+      stage: "failed" as const,
+      errorCode: "BLENDER_SCRIPT_REPAIR_EXHAUSTED",
+      failureDetail: validDetail,
+    };
+    expect(Local3dProgressSchema.safeParse(validProgress).success).toBe(true);
+
+    const validCandidate = {
+      ...validProgress,
+      activeModelLabel: "GPT-5",
+      modelDataLocality: "remote" as const,
+      supportsInlineImages: true,
+      category: "vehicle" as const,
+      expectedRevision: 1,
+      expectedCasVersion: 2,
+      modelCalls: 2,
+      adoptable: false,
+    };
+    expect(Local3dCandidateSchema.safeParse(validCandidate).success).toBe(true);
+
+    const validRecord = {
+      schemaVersion: 1 as const,
+      diagnosticId: "l3d_a1b2c3d4",
+      recordedAt: "2026-12-16T01:00:00.000Z",
+      expiresAt: "2026-12-23T01:00:00.000Z",
+      appVersion: "0.2.0",
+      blenderVersion: "5.3.0",
+      category: "vehicle" as const,
+      errorCode: "SANDBOX_REJECTED",
+      stage: "blender_exec" as const,
+      reasonCode: "SANDBOX_VIOLATION" as const,
+      ruleId: "ast_forbidden_attr_link" as const,
+      receiptStatus: "sandbox_rejected" as const,
+      exceptionType: "PermissionError" as const,
+      lineNumber: 6,
+      exitCode: 1,
+      attempt: 1,
+      elapsedMs: 361,
+      remainingBudgetMs: 899639,
+      stageDurationsMs: { blender_exec: 361 },
+      resourceCounts: { modelCalls: 1, repairRounds: 0 },
+    };
+    expect(Local3dLastFailureRecordSchema.safeParse(validRecord).success).toBe(true);
+
+    // Negative cases: reject non-whitelisted fields, paths, raw tracebacks, oversized strings, bad enums
+    for (const badDetail of [
+      { ...validDetail, extraField: "leak" },
+      { ...validDetail, rawMessage: "Traceback (most recent call last)..." },
+      { ...validDetail, scriptPath: "/Users/alice/secret.py" },
+      { ...validDetail, diagnosticId: "l3d_NOTHEX!!" },
+      { ...validDetail, diagnosticId: "l3d_" + "a".repeat(64) },
+      { ...validDetail, stage: "unknown_stage" },
+      { ...validDetail, reasonCode: "AttributeError_LINE_4" },
+      { ...validDetail, ruleId: "custom_unlisted_rule_with_/Users/path" },
+      { ...validDetail, exceptionType: "CustomSecretException" },
+      { ...validDetail, lineNumber: 0 },
+      { ...validDetail, lineNumber: -5 },
+      { ...validDetail, lineNumber: 1.5 },
+      { ...validDetail, blenderVersion: "/Applications/Blender.app/5.3.0" },
+      { ...validDetail, stageDurationsMs: { unknown_stage: 10 } },
+      { ...validDetail, intakeIssues: ["arbitrary_free_text"] },
+    ]) {
+      expect(Local3dFailureDetailSchema.safeParse(badDetail).success).toBe(false);
+    }
+
+    // Reject unknown fields on Local3dProgressSchema, Local3dCandidateSchema, and Local3dLastFailureRecordSchema
+    expect(Local3dProgressSchema.safeParse({ ...validProgress, stderr: "secret" }).success).toBe(false);
+    expect(Local3dCandidateSchema.safeParse({ ...validCandidate, prompt: "secret prompt" }).success).toBe(false);
+    expect(Local3dLastFailureRecordSchema.safeParse({ ...validRecord, prompt: "make a car" }).success).toBe(false);
+    expect(Local3dLastFailureRecordSchema.safeParse({ ...validRecord, stdout: "raw output" }).success).toBe(false);
+    expect(Local3dLastFailureRecordSchema.safeParse({ ...validRecord, appVersion: "0.2.0 /Users/secret" }).success).toBe(false);
   });
 });

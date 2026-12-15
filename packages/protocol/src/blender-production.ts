@@ -178,6 +178,148 @@ export const BlenderAssetJobStatusSchema = z.enum([
 ]);
 export type BlenderAssetJobStatus = z.infer<typeof BlenderAssetJobStatusSchema>;
 
+export const Local3dFailureStageSchema = z.enum([
+  "capability",
+  "model_generation",
+  "static_check",
+  "blender_exec",
+  "output_scan",
+  "pbr_bake",
+  "lod_optimize",
+  "intake",
+  "publish",
+  "cleanup",
+]);
+export type Local3dFailureStage = z.infer<typeof Local3dFailureStageSchema>;
+
+export const Local3dFailureReasonCodeSchema = z.enum([
+  "NO_BLENDER",
+  "NO_GLTF_EXPORTER",
+  "PROBING",
+  "SANDBOX_UNSUPPORTED",
+  "SANDBOX_UNVERIFIED",
+  "NO_CHAT_MODEL",
+  "POLICY_BLOCKED",
+  "POLICY_CHANGED",
+  "SESSION_CHANGED",
+  "IMAGE_UNSUPPORTED",
+  "INVALID_REFERENCE",
+  "REFERENCE_CONFLICT",
+  "INVALID_PARENT",
+  "PARAMS_ONLY_SOURCE",
+  "SOURCE_REF_EXPIRED",
+  "PARENT_CONFLICT",
+  "MISSING_RECIPE",
+  "UNTRUSTED_RECIPE",
+  "UNKNOWN_PARAMETER",
+  "INVALID_PARAMETER",
+  "MODEL_FAILED",
+  "LOCAL_3D_MODEL_FAILED",
+  "MODEL_TIMEOUT",
+  "RESPONSE_LIMIT",
+  "REPEATED_OUTPUT",
+  "INVALID_JSON",
+  "INVALID_RECIPE",
+  "INVALID_EDIT",
+  "PATCH_BASE_CONFLICT",
+  "MISSING_EDITABLE_PARTS",
+  "SANDBOX_MODE_REJECTED",
+  "SANDBOX_ENFORCEMENT_FAILED",
+  "MISSING_SCRIPT_SOURCE",
+  "SCRIPT_SECURITY_REJECTED",
+  "SANDBOX_VIOLATION",
+  "SANDBOX_REJECTED",
+  "BLENDER_EXIT_NONZERO",
+  "BLENDER_TIMEOUT",
+  "BLENDER_IN_PROGRESS_TIMEOUT",
+  "BLENDER_SCRIPT_REPAIR_EXHAUSTED",
+  "BLENDER_FAILED",
+  "OUTPUT_SCAN_REJECTED",
+  "MAX_OUTPUT_BYTES_EXCEEDED",
+  "MISSING_RAW_GLB",
+  "MISSING_UV",
+  "MISSING_PRESERVED_NODE",
+  "INVALID_LOD",
+  "GLB_HASH_MISMATCH",
+  "EMPTY_GEOMETRY",
+  "UNCHANGED_OUTPUT",
+  "BLENDER_RUNNER_ERROR",
+  "TIMEOUT",
+  "LOCAL_3D_CONNECTION_LOST",
+  "CLEANUP_FAILED",
+  "LOCAL_3D_FAILED",
+]);
+export type Local3dFailureReasonCode = z.infer<typeof Local3dFailureReasonCodeSchema>;
+
+export const Local3dFailureRuleIdSchema = z.enum([
+  "ast_forbidden_attr_link",
+  "ast_forbidden_import",
+  "ast_forbidden_call",
+  "ast_forbidden_attr",
+  "ast_forbidden_dunder",
+  "ast_forbidden_abs_path",
+  "ast_forbidden_workshop_operation",
+  "script_sha256_mismatch",
+  "empty_script",
+  "sandbox_os_permission_denied",
+  "workshop_forbidden_import",
+  "workshop_forbidden_builtin",
+  "workshop_forbidden_attr",
+  "workshop_forbidden_dunder",
+  "workshop_forbidden_host_var",
+  "workshop_forbidden_ops",
+  "workshop_forbidden_filepath",
+  "deprecated_use_auto_smooth",
+  "deprecated_calc_normals_split",
+  "operator_context_error",
+  "gltf_export_failed",
+  "output_symlink_escape",
+  "output_path_escape",
+  "output_non_regular_file",
+  "output_files_exceeded",
+  "output_bytes_exceeded",
+  "output_external_gltf_uri",
+  "output_invalid_glb",
+  "missing_raw_glb",
+  "missing_uv",
+  "missing_preserved_node",
+  "non_finite_bounds",
+  "empty_geometry",
+  "unchanged_output",
+  "repair_budget_exhausted",
+  "repair_duplicate_error",
+  "temp_dir_cleanup_failed",
+]);
+export type Local3dFailureRuleId = z.infer<typeof Local3dFailureRuleIdSchema>;
+
+export const Local3dPythonExceptionTypeSchema = z.enum([
+  "SyntaxError",
+  "IndentationError",
+  "TypeError",
+  "NameError",
+  "AttributeError",
+  "KeyError",
+  "IndexError",
+  "ZeroDivisionError",
+  "ValueError",
+  "RuntimeError",
+  "PermissionError",
+  "MemoryError",
+]);
+export type Local3dPythonExceptionType = z.infer<typeof Local3dPythonExceptionTypeSchema>;
+
+export const BlenderFailureDetailSchema = z
+  .object({
+    stage: Local3dFailureStageSchema,
+    reasonCode: Local3dFailureReasonCodeSchema,
+    ruleId: Local3dFailureRuleIdSchema.optional(),
+    exceptionType: Local3dPythonExceptionTypeSchema.optional(),
+    lineNumber: z.number().int().positive().max(1_000_000).optional(),
+    exitCode: z.number().int().min(-1024).max(1024).optional(),
+  })
+  .strict();
+export type BlenderFailureDetail = z.infer<typeof BlenderFailureDetailSchema>;
+
 export const BlenderAssetJobReceiptSchema = z
   .object({
     receiptVersion: z.literal(1),
@@ -208,6 +350,7 @@ export const BlenderAssetJobReceiptSchema = z
     warnings: z.array(z.string()),
     errorCode: z.string().trim().min(1).max(120).optional(),
     errorMessage: z.string().trim().min(1).max(1000).optional(),
+    failureDetail: BlenderFailureDetailSchema.optional(),
     completedAtIso: z.string().datetime(),
   })
   .strict()

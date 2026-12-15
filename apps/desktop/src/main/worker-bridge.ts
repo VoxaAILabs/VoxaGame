@@ -1,8 +1,15 @@
-import { Local3dProgressSchema, type Local3dProgress, type CancelLocal3dRequest, reviewFailure } from "@pressmake/protocol";
+import {
+  Local3dFailureDetailSchema,
+  Local3dProgressSchema,
+  type Local3dFailureStage,
+  type Local3dProgress,
+  type CancelLocal3dRequest,
+  reviewFailure,
+} from "@pressmake/protocol";
 import { mkdir, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   MessageChannelMain,
   app,
@@ -26,6 +33,11 @@ import type {
   WorkerToMainMessage,
 } from "../shared/ipc-contract.js";
 import type { DesktopAiRuntime } from "./ai-runtime.js";
+import {
+  buildLocal3dLastFailureRecord,
+  mapLocal3dProgressStageToFailureStage,
+  writeLocal3dLastFailureAtomic,
+} from "./diagnostics.js";
 
 function isSubpath(parent: string, child: string, caseInsensitive: boolean): boolean {
   const norm = (p: string) => {
@@ -141,10 +153,35 @@ export class StudioWorkerBridge {
   >();
   private readonly local3dJobs = new Map<string, Local3dProgress>();
   private readonly local3dListeners = new Set<(progress: Local3dProgress) => void>();
+  private local3dFailureWriteChain: Promise<void> = Promise.resolve();
 
   onLocal3dProgress(fn: (event: Local3dProgress) => void) {
     this.local3dListeners.add(fn);
     return () => this.local3dListeners.delete(fn);
+  }
+
+  private persistLocal3dFailure(progress: Local3dProgress, fallbackStage?: Local3dFailureStage): void {
+    let userDataDir = "";
+    try {
+      userDataDir = app.getPath("userData");
+    } catch {
+      return;
+    }
+    if (!userDataDir) return;
+    const appVersion = typeof app.getVersion === "function" ? app.getVersion() : undefined;
+    const record = buildLocal3dLastFailureRecord(progress, {
+      ...(appVersion ? { appVersion } : {}),
+      ...(fallbackStage ? { fallbackStage } : {}),
+    });
+    const next = this.local3dFailureWriteChain
+      .catch(() => {})
+      .then(() => writeLocal3dLastFailureAtomic(userDataDir, record))
+      .then(() => undefined, () => undefined);
+    this.local3dFailureWriteChain = next;
+  }
+
+  async flushLocal3dDiagnostics(): Promise<void> {
+    await this.local3dFailureWriteChain.catch(() => {});
   }
 
   private cancelLocal3d({ jobId, projectId, sessionId }: CancelLocal3dRequest) {
@@ -296,8 +333,21 @@ export class StudioWorkerBridge {
         // the workshop about a worker lost midway through an isolated build.
         for (const job of this.local3dJobs.values()) {
           this.opts.aiRuntime?.releaseTurnPin(job.jobId);
+          const failureStage = mapLocal3dProgressStageToFailureStage(job.stage);
+          const failedEvent: Local3dProgress = {
+            ...job,
+            sequence: job.sequence + 1,
+            stage: "failed",
+            errorCode: "LOCAL_3D_CONNECTION_LOST",
+            failureDetail: Local3dFailureDetailSchema.parse({
+              diagnosticId: `l3d_${randomBytes(4).toString("hex")}`,
+              stage: failureStage,
+              reasonCode: "LOCAL_3D_CONNECTION_LOST",
+            }),
+          };
+          this.persistLocal3dFailure(failedEvent, failureStage);
           for (const fn of this.local3dListeners) {
-            fn({ ...job, sequence: job.sequence + 1, stage: "failed", errorCode: "LOCAL_3D_CONNECTION_LOST" });
+            fn(failedEvent);
           }
         }
         this.local3dJobs.clear();
@@ -334,9 +384,16 @@ export class StudioWorkerBridge {
           const parsed = Local3dProgressSchema.safeParse(msg.progress);
           if (!parsed.success) return;
           const { jobId, stage } = parsed.data;
+          const prev = this.local3dJobs.get(jobId);
           if (["failed", "cancelled", "preview_ready"].includes(stage)) {
             this.local3dJobs.delete(jobId);
             this.opts.aiRuntime?.releaseTurnPin(jobId);
+            if (stage === "failed") {
+              this.persistLocal3dFailure(
+                parsed.data,
+                prev ? mapLocal3dProgressStageToFailureStage(prev.stage) : undefined,
+              );
+            }
           } else this.local3dJobs.set(jobId, parsed.data);
           for (const fn of this.local3dListeners) fn(parsed.data);
           return;
@@ -982,6 +1039,7 @@ export class StudioWorkerBridge {
     await Promise.allSettled([
       this.opts.aiRuntime?.disposeAll(),
       this.playSessions?.closeAll(),
+      this.local3dFailureWriteChain,
     ]);
     this.activeSharedVerifications.clear();
     for (const [, pending] of this.pendingRpc) pending.reject(new Error("Studio UtilityProcess stopped"));
