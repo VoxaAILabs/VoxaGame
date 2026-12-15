@@ -1,9 +1,16 @@
-import type { UserPromptImageAttachment } from "@pressmake/protocol";
+import {
+  MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFERENCE_IMAGE_DATA_URL_CHARS,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
+  type UserPromptImageAttachment,
+} from "@pressmake/protocol";
 import { tr } from "./i18n/runtime-locale.js";
 
-export const MAX_COMPOSER_ATTACHMENTS = 4;
+export const MAX_COMPOSER_ATTACHMENTS = MAX_REFERENCE_IMAGE_ATTACHMENTS;
 
-export const MAX_ATTACHMENT_DATA_URL_LENGTH = 12 * 1024 * 1024;
+export const MAX_ATTACHMENT_RAW_BYTES = MAX_REFERENCE_IMAGE_RAW_BYTES;
+
+export const MAX_ATTACHMENT_DATA_URL_LENGTH = MAX_REFERENCE_IMAGE_DATA_URL_CHARS;
 
 export const ALLOWED_ATTACHMENT_MIME_TYPES = new Set<UserPromptImageAttachment["mediaType"]>([
   "image/png",
@@ -47,6 +54,105 @@ export function validateComposerAttachment(
       dataUrl,
     },
   };
+}
+
+export interface ComposerAttachmentCompressor {
+  (input: {
+    readonly dataUrl: string;
+    readonly mediaType: UserPromptImageAttachment["mediaType"];
+    readonly maxDataUrlLength: number;
+  }): Promise<{
+    readonly dataUrl: string;
+    readonly mediaType: UserPromptImageAttachment["mediaType"];
+  } | null>;
+}
+
+async function defaultBrowserCompressAttachment(input: {
+  readonly dataUrl: string;
+  readonly mediaType: UserPromptImageAttachment["mediaType"];
+  readonly maxDataUrlLength: number;
+}): Promise<{
+  readonly dataUrl: string;
+  readonly mediaType: UserPromptImageAttachment["mediaType"];
+} | null> {
+  if (typeof Image === "undefined" || typeof document === "undefined") return null;
+  const img = await new Promise<HTMLImageElement | null>((resolve) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => resolve(null);
+    el.src = input.dataUrl;
+  });
+  if (!img) return null;
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  if (w <= 0 || h <= 0) return null;
+  const longest = Math.max(w, h);
+  for (const edge of [2048, 1600, 1280, 960, 720]) {
+    const scale = longest > edge ? edge / longest : 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const tries: Array<readonly [UserPromptImageAttachment["mediaType"], number | undefined]> =
+      input.mediaType === "image/png"
+        ? [["image/png", undefined], ["image/webp", 0.9], ["image/jpeg", 0.88]]
+        : [[input.mediaType, 0.88], [input.mediaType, 0.78], ["image/jpeg", 0.78]];
+    for (const [mime, quality] of tries) {
+      try {
+        const encoded = quality !== undefined ? canvas.toDataURL(mime, quality) : canvas.toDataURL(mime);
+        if (encoded.startsWith(`data:${mime};base64,`) && encoded.length <= input.maxDataUrlLength) {
+          return { dataUrl: encoded, mediaType: mime };
+        }
+      } catch {
+        // Try next encoding format
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Validates an attachment candidate; when the image data URL exceeds the unified contract
+ * budget, attempts automatic downscaling/compression before rejecting.
+ */
+export async function prepareComposerAttachment(
+  candidate: unknown,
+  opts?: { readonly compress?: ComposerAttachmentCompressor; readonly maxDataUrlLength?: number },
+): Promise<{ ok: true; attachment: UserPromptImageAttachment; compressed: boolean } | { ok: false; reason: string }> {
+  const direct = validateComposerAttachment(candidate);
+  if (direct.ok) return { ok: true, attachment: direct.attachment, compressed: false };
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return direct;
+  const obj = candidate as Record<string, unknown>;
+  const id = typeof obj.id === "string" ? obj.id.trim() : "";
+  const mediaType = typeof obj.mediaType === "string" ? obj.mediaType.toLowerCase() : "";
+  const dataUrl = typeof obj.dataUrl === "string" ? obj.dataUrl.trim() : "";
+  const maxDataUrlLength = opts?.maxDataUrlLength ?? MAX_ATTACHMENT_DATA_URL_LENGTH;
+  if (
+    !id ||
+    id.length > 64 ||
+    !ALLOWED_ATTACHMENT_MIME_TYPES.has(mediaType as UserPromptImageAttachment["mediaType"]) ||
+    dataUrl.length <= maxDataUrlLength
+  ) {
+    return direct;
+  }
+  const prefixMatch = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl);
+  if (!prefixMatch || prefixMatch[1]!.toLowerCase() !== mediaType) return direct;
+  const compressor = opts?.compress ?? defaultBrowserCompressAttachment;
+  const compressed = await compressor({
+    dataUrl,
+    mediaType: mediaType as UserPromptImageAttachment["mediaType"],
+    maxDataUrlLength,
+  });
+  if (!compressed) return direct;
+  const revalidated = validateComposerAttachment({
+    ...obj,
+    mediaType: compressed.mediaType,
+    dataUrl: compressed.dataUrl,
+  });
+  if (!revalidated.ok) return revalidated;
+  return { ok: true, attachment: revalidated.attachment, compressed: true };
 }
 
 export function appendComposerAttachment(

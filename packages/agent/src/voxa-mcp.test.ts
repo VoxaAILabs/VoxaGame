@@ -1244,7 +1244,8 @@ describe("Voxa 3D MCP adapter (voxa-mcp.ts)", () => {
     }
   });
 
-  it("composes articulated-vehicle prompts with symmetric 4-wheel/arch-gap/pivot/-Z/no-loose-parts cues within 600 chars across text and image-to-3d", async () => {
+  it("composes articulated-vehicle prompts with symmetric 4-wheel/arch-gap/pivot/-Z/no-loose-parts cues within 2000 chars across text and image-to-3d", async () => {
+    expect(MAX_VOXA_PROMPT_CHARS).toBe(2000);
     expect(MAX_VOXA_VEHICLE_PROMPT_CHARS).toBe(MAX_VOXA_PROMPT_CHARS);
     const composed = composeVoxaArticulatedVehiclePrompt({
       prompt: "Formula 1 racing car in scarlet livery with carbon wings",
@@ -1265,15 +1266,15 @@ describe("Voxa 3D MCP adapter (voxa-mcp.ts)", () => {
     const twice = composeVoxaArticulatedVehiclePrompt({ prompt: composed.prompt });
     expect(twice.prompt).toBe(composed.prompt);
 
-    // Long description > 600 chars is trimmed cleanly while keeping the entire canonical clause intact
-    const longDesc = "Red Formula 1 racing car with detailed aero bargeboards, ".repeat(20);
+    // Long description > 2000 chars is trimmed cleanly while keeping the entire canonical clause intact
+    const longDesc = "Red Formula 1 racing car with detailed aero bargeboards, ".repeat(45);
     const bounded = composeVoxaArticulatedVehiclePrompt({ prompt: longDesc });
     expect(bounded.truncatedBasePrompt).toBe(true);
     expect(bounded.prompt.length).toBeLessThanOrEqual(MAX_VOXA_PROMPT_CHARS);
     expect(bounded.prompt.endsWith(CANONICAL_ARTICULATED_VEHICLE_CLAUSE)).toBe(true);
 
-    // Surrogate pairs are never split during truncation within 600 UTF-16 code units
-    const emojiDesc = "🏎️ ".repeat(260);
+    // Surrogate pairs are never split during truncation within 2000 UTF-16 code units
+    const emojiDesc = "🏎️ ".repeat(600);
     const emojiBounded = composeVoxaArticulatedVehiclePrompt({ prompt: emojiDesc });
     expect(emojiBounded.truncatedBasePrompt).toBe(true);
     expect(emojiBounded.prompt.length).toBeLessThanOrEqual(MAX_VOXA_PROMPT_CHARS);

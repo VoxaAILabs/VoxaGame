@@ -1,5 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  CANONICAL_ARTICULATED_VEHICLE_CLAUSE,
+  CANONICAL_HUMANOID_TPOSE_CLAUSE,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
+  MAX_VOXA_PROMPT_CHARS,
+} from "@pressmake/protocol";
 import { createAssetsWorkshop } from "../assets-workshop.js";
 import {
   AI3D_PROMPT_PRESET_CHIPS,
@@ -7,6 +13,7 @@ import {
   DEFAULT_AI3D_PRESET_IDS,
   DEFAULT_AI3D_TARGET_POLYCOUNT,
   HERO_AI3D_TARGET_POLYCOUNT,
+  MAX_AI3D_REFERENCE_IMAGE_BYTES,
   autoGrowAi3dTextarea,
   buildAi3dGeneratePayload,
   composeAi3dPrompt,
@@ -589,26 +596,46 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(thirdCall.texture).toBe(true);
     expect(thirdCall.pbr).toBe(true);
 
-    // 5) Switching back to Prop restores 50k standard; 600-char Voxa prompt works cleanly while 601 chars stays blocked.
+    // 5) Switching back to Prop restores 50k standard; 2000-char Voxa prompt works cleanly while 2001 chars stays blocked.
+    expect(MAX_VOXA_PROMPT_CHARS).toBe(2000);
+    expect(MAX_AI3D_REFERENCE_IMAGE_BYTES).toBe(MAX_REFERENCE_IMAGE_RAW_BYTES);
     propBtn.click();
     expect(ctrl.getSelectedCategory()).toBe("prop");
     expect(ctrl.getTargetPolycount()).toBe(50_000);
 
-    promptTextarea.value = "x".repeat(601);
+    promptTextarea.value = "x".repeat(2001);
     expect(ctrl.syncAi3dPromptLimit()).toBe(true);
-    expect(promptLimit.textContent).toContain("601/600");
+    expect(promptLimit.textContent).toContain("2001/2000");
     expect(promptTextarea.getAttribute("aria-invalid")).toBe("true");
     expect(genBtn.disabled).toBe(true);
 
-    const exact600 = `${"x".repeat(599)}Z`;
-    promptTextarea.value = exact600;
+    // Character & Vehicle honestly show user-available budget after canonical pose/vehicle clauses,
+    // and a detailed 1200-char prompt (previously broken by the 8000->600 cliff) stays enabled across categories!
+    const expectedCharBudget = MAX_VOXA_PROMPT_CHARS - CANONICAL_HUMANOID_TPOSE_CLAUSE.length - 1;
+    const expectedVehicleBudget = MAX_VOXA_PROMPT_CHARS - CANONICAL_ARTICULATED_VEHICLE_CLAUSE.length - 1;
+    promptTextarea.value = "a".repeat(1200);
+    charBtn.click();
+    expect(ctrl.syncAi3dPromptLimit()).toBe(false);
+    expect(genBtn.disabled).toBe(false);
+    promptTextarea.value = "a".repeat(expectedCharBudget + 1);
+    expect(ctrl.syncAi3dPromptLimit()).toBe(true);
+    expect(promptLimit.textContent).toContain(`${expectedCharBudget + 1}/${expectedCharBudget}`);
+
+    promptTextarea.value = "v".repeat(expectedVehicleBudget + 1);
+    vehicleBtn.click();
+    expect(ctrl.syncAi3dPromptLimit()).toBe(true);
+    expect(promptLimit.textContent).toContain(`${expectedVehicleBudget + 1}/${expectedVehicleBudget}`);
+
+    propBtn.click();
+    const exact2000 = `${"x".repeat(1999)}Z`;
+    promptTextarea.value = exact2000;
     expect(ctrl.syncAi3dPromptLimit()).toBe(false);
     expect(promptTextarea.getAttribute("aria-invalid")).toBeNull();
     expect(genBtn.disabled).toBe(false);
     await ctrl.handleAi3d(false);
     expect(generateModel3dAsset).toHaveBeenCalledTimes(4);
     const fourthCall = (generateModel3dAsset.mock.calls[3] as unknown as [Record<string, unknown>])[0];
-    expect(fourthCall.prompt).toBe(exact600);
+    expect(fourthCall.prompt).toBe(exact2000);
     expect(fourthCall.assetProfile).toBe("static");
     expect(fourthCall.targetPolycount).toBe(50_000);
   });

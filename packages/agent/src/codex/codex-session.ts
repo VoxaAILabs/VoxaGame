@@ -13,6 +13,8 @@ import {
   resolveWorkspacePath,
 } from "@pressmake/core";
 import {
+  MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFERENCE_IMAGE_DATA_URL_CHARS,
   mediaBlocked,
   ExternalCliSnapshotSchema,
   formatQuestionnaireAnswers,
@@ -293,7 +295,7 @@ function parseStageImageDataUrl(dataUrl?: string): string | null {
   const cleanB64 = match[2]!.replace(/\s+/g, "");
   if (!cleanB64) return null;
   const normalized = `data:${mime};base64,${cleanB64}`;
-  if (normalized.length > 14 * 1024 * 1024) return null;
+  if (normalized.length > MAX_REFERENCE_IMAGE_DATA_URL_CHARS) return null;
   return normalized;
 }
 
@@ -1577,7 +1579,10 @@ export class CodexCodingSession implements CodingSession {
       }
       attempt.threadId = activeThreadId;
 
-      const userAttachments = (request.userAttachments ?? []).slice(0, blind ? 24 : refinement ? 16 : 4);
+      const userAttachments = (request.userAttachments ?? []).slice(
+        0,
+        blind ? 24 : refinement ? 16 : MAX_REFERENCE_IMAGE_ATTACHMENTS,
+      );
       const attachedNames: string[] = [];
       const attachedImageUrls: string[] = [];
       for (const att of userAttachments) {
@@ -1604,7 +1609,11 @@ export class CodexCodingSession implements CodingSession {
       const inputItems: Array<Record<string, unknown>> = [
         { type: "text", text: fullPrompt, text_elements: [] },
       ];
-      const stageImg = parseStageImageDataUrl(request.stageScreenshotDataUrl);
+      const stageImg =
+        parseStageImageDataUrl(request.stageScreenshotDataUrl) ??
+        (request.stageScreenshotDataUrl
+          ? parseStageImageDataUrl(downscalePngDataUrlForAi(request.stageScreenshotDataUrl, 1280))
+          : null);
       if (stageImg) {
         inputItems.push({ type: "image", url: stageImg });
       }
@@ -1613,7 +1622,9 @@ export class CodexCodingSession implements CodingSession {
       }
       // M3.3-3 Multimodal Repair: attach failed Playtest keyframe screenshots directly to the repair turn!
       for (const failUrl of (request.repairFeedback?.screenshotDataUrls ?? []).slice(0, 4)) {
-        const parsedFail = parseStageImageDataUrl(failUrl);
+        const parsedFail =
+          parseStageImageDataUrl(failUrl) ??
+          parseStageImageDataUrl(downscalePngDataUrlForAi(failUrl, 1280));
         if (parsedFail) {
           inputItems.push({ type: "image", url: parsedFail });
         }

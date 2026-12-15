@@ -1,4 +1,8 @@
-import { AUDIO_ASSET_EXTENSIONS, MAX_AUTOMATIC_MODEL3D_PREVIEW_BYTES } from "@pressmake/protocol";
+import {
+  AUDIO_ASSET_EXTENSIONS,
+  MAX_AUTOMATIC_MODEL3D_PREVIEW_BYTES,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
+} from "@pressmake/protocol";
 import type {
   AssetsManifest,
   AudioPresetId,
@@ -103,11 +107,11 @@ export const CODE_EXTS = new Set([
 export const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".svg"]);
 export const AUDIO_EXTS = new Set<string>(Object.values(AUDIO_ASSET_EXTENSIONS));
 export const MODEL3D_EXTS = new Set([".glb", ".gltf", ".blend", ".obj", ".fbx"]);
-export const MAX_AUDIO_PREVIEW_BYTES = 8 * 1024 * 1024;
-export const MAX_IMAGE_PREVIEW_BYTES = 4 * 1024 * 1024;
+export const MAX_AUDIO_PREVIEW_BYTES = 32 * 1024 * 1024;
+export const MAX_IMAGE_PREVIEW_BYTES = MAX_REFERENCE_IMAGE_RAW_BYTES;
 export const MAX_GLB_PREVIEW_BYTES = MAX_AUTOMATIC_MODEL3D_PREVIEW_BYTES;
 export const MAX_SOURCE_ZIP_TOTAL_BYTES = 256 * 1024 * 1024;
-export const MAX_LOCAL_IMPORT_BYTES = 16 * 1024 * 1024;
+export const MAX_LOCAL_IMPORT_BYTES = 32 * 1024 * 1024;
 export const MAX_TTS_AUDIO_BYTES = 32 * 1024 * 1024;
 export const MAX_TTS_PREVIEW_BASE64_CHARS = Math.ceil(MAX_TTS_AUDIO_BYTES / 3) * 4;
 export const MAX_TTS_PREVIEW_CANDIDATES = 4;

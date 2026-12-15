@@ -7,10 +7,14 @@ import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AdaptiveGlbViewer,
+  DEFAULT_MAX_TRIANGLES,
   GLB_WEBGL_BUNDLE_FILENAME,
   GLB_WEBGL_GLOBAL_KEY,
   GlbViewerBudgetError,
   MAX_GLB_VIEWER_BYTES,
+  MAX_PROCESSED_INDICES,
+  MAX_PROCESSED_TRIANGLES,
+  MAX_TRANSFORMED_VERTICES,
   preflightGlbForViewer,
   decodeBase64ToBytes,
   decodeGlbDataUrl,
@@ -1162,5 +1166,95 @@ describe("3D Previewer on-demand rendering, DPR cap, renderer reuse & pause life
     expect(reportedErr.message).toContain("启用 3D 加速");
     expect(reportedErr.message).toContain("压缩模型");
     viewer.dispose();
+  });
+
+  it("L7: parses 50k standard and 100k hero meshes in full and falls back to deterministic stride sampling above 120k tris / 360k verts", () => {
+    expect(DEFAULT_MAX_TRIANGLES).toBe(120_000);
+    expect(MAX_PROCESSED_TRIANGLES).toBe(120_000);
+    expect(MAX_TRANSFORMED_VERTICES).toBe(360_000);
+    expect(MAX_PROCESSED_INDICES).toBe(360_000);
+
+    function makeMultiNodeMeshGlb(opts: {
+      nodeCopies: number;
+      vertexCount: number;
+      trianglesPerNode: number;
+    }): Uint8Array {
+      const posBytes = Buffer.alloc(opts.vertexCount * 12);
+      for (let i = 0; i < opts.vertexCount; i++) {
+        posBytes.writeFloatLE((i % 3) + (i === opts.vertexCount - 1 ? 4 : 0), i * 12);
+        posBytes.writeFloatLE((i % 2) * 2, i * 12 + 4);
+        posBytes.writeFloatLE(0, i * 12 + 8);
+      }
+      const indexCount = opts.trianglesPerNode * 3;
+      const idxBytes = Buffer.alloc(indexCount * 4);
+      for (let t = 0; t < opts.trianglesPerNode; t++) {
+        idxBytes.writeUInt32LE(0, t * 12);
+        idxBytes.writeUInt32LE(1, t * 12 + 4);
+        idxBytes.writeUInt32LE(Math.min(2, opts.vertexCount - 1), t * 12 + 8);
+      }
+      const bin = pad4(Buffer.concat([posBytes, idxBytes]), 0x00);
+      const nodes = Array.from({ length: opts.nodeCopies }, (_, i) => ({
+        mesh: 0,
+        translation: [i, 0, 0],
+      }));
+      const gltf = {
+        asset: { version: "2.0" },
+        scene: 0,
+        scenes: [{ nodes: nodes.map((_, i) => i) }],
+        nodes,
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+        buffers: [{ byteLength: bin.length }],
+        bufferViews: [
+          { buffer: 0, byteOffset: 0, byteLength: posBytes.length },
+          { buffer: 0, byteOffset: posBytes.length, byteLength: idxBytes.length },
+        ],
+        accessors: [
+          { bufferView: 0, componentType: 5126, count: opts.vertexCount, type: "VEC3" },
+          { bufferView: 1, componentType: 5125, count: indexCount, type: "SCALAR" },
+        ],
+      };
+      const jsonChunk = pad4(Buffer.from(JSON.stringify(gltf), "utf8"), 0x20);
+      const totalLen = 12 + 8 + jsonChunk.length + 8 + bin.length;
+      const glb = Buffer.alloc(totalLen);
+      glb.writeUInt32LE(0x46546c67, 0);
+      glb.writeUInt32LE(2, 4);
+      glb.writeUInt32LE(totalLen, 8);
+      glb.writeUInt32LE(jsonChunk.length, 12);
+      glb.writeUInt32LE(0x4e4f534a, 16);
+      jsonChunk.copy(glb, 20);
+      const binStart = 20 + jsonChunk.length;
+      glb.writeUInt32LE(bin.length, binStart);
+      glb.writeUInt32LE(0x004e4942, binStart + 4);
+      bin.copy(glb, binStart + 8);
+      return new Uint8Array(glb.buffer, glb.byteOffset, glb.byteLength);
+    }
+
+    // 1. 100k hero mesh (100 nodes x 1,000 tris) parses completely without truncation or error
+    const heroGlb = makeMultiNodeMeshGlb({ nodeCopies: 100, vertexCount: 300, trianglesPerNode: 1_000 });
+    const heroScene = parseGlbForViewer(heroGlb);
+    expect(heroScene.totalTriangles).toBe(100_000);
+    expect(heroScene.triangles).toHaveLength(100_000);
+    expect(heroScene.truncated).toBe(false);
+
+    // 2. 180k-triangle mesh (>120k CPU cap, <=500k preflight cap) uses deterministic stride sampling instead of throwing
+    const highPolyGlb = makeMultiNodeMeshGlb({ nodeCopies: 90, vertexCount: 300, trianglesPerNode: 2_000 });
+    const sampledA = parseGlbForViewer(highPolyGlb);
+    const sampledB = parseGlbForViewer(highPolyGlb);
+    expect(sampledA.totalTriangles).toBe(180_000);
+    expect(sampledA.truncated).toBe(true);
+    expect(sampledA.triangles.length).toBeGreaterThan(0);
+    expect(sampledA.triangles.length).toBeLessThanOrEqual(MAX_PROCESSED_TRIANGLES);
+    // Deterministic stride = ceil(180_000 / 120_000) = 2 -> 90,000 evenly distributed triangles covering full X extent
+    expect(sampledA.triangles).toHaveLength(90_000);
+    expect(sampledA.bounds.max[0]).toBeGreaterThanOrEqual(88);
+    expect(sampledA.triangles[0]).toEqual(sampledB.triangles[0]);
+    expect(sampledA.triangles[sampledA.triangles.length - 1]).toEqual(sampledB.triangles[sampledB.triangles.length - 1]);
+
+    // 3. >360k aggregate vertices (600 nodes x 800 vertices = 480k verts, 600 tris) previews safely via on-demand transform
+    const manyVertsGlb = makeMultiNodeMeshGlb({ nodeCopies: 600, vertexCount: 800, trianglesPerNode: 1 });
+    const manyVertsScene = parseGlbForViewer(manyVertsGlb);
+    expect(manyVertsScene.totalTriangles).toBe(600);
+    expect(manyVertsScene.triangles).toHaveLength(600);
+    expect(manyVertsScene.truncated).toBe(false);
   });
 });

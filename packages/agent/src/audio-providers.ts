@@ -44,6 +44,10 @@ export {
   isAudioPreConnectError,
 } from "./audio-network.js";
 export const DEFAULT_AUDIO_PROVIDER_TIMEOUT_MS = 120_000;
+export const MAX_AUDIO_PROVIDER_TIMEOUT_MS = 300_000;
+export const MAX_FAL_POLLS = 180;
+export const FAL_POLL_INTERVAL_MS = 1_000;
+const DEFAULT_FAL_QUEUE_TIMEOUT_MS = 195_000;
 
 export const DEFAULT_MINIMAX_BASE_URL = AUDIO_PROVIDER_DEFAULTS.minimax.baseUrl;
 export const DEFAULT_MINIMAX_MUSIC_MODEL = AUDIO_PROVIDER_DEFAULTS.minimax.musicModel;
@@ -58,8 +62,6 @@ export const DEFAULT_OPENAI_COMPAT_SFX_MODEL = "sfx-1";
 export const DEFAULT_OPENAI_COMPAT_MUSIC_MODEL = "music-1";
 
 const MAX_AUDIO_REDIRECTS = 3;
-const MAX_FAL_POLLS = 60;
-const FAL_POLL_INTERVAL_MS = 1_000;
 const AUDIO_ACCEPT = "audio/mpeg, audio/wav, audio/ogg, audio/flac, audio/mp4, application/json";
 const FAL_MODEL_PATH_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
 
@@ -109,6 +111,7 @@ export interface FalSfxRequest {
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  pollIntervalMs?: number;
 }
 
 export interface FalMusicRequest {
@@ -124,6 +127,7 @@ export interface FalMusicRequest {
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  pollIntervalMs?: number;
 }
 
 export interface OpenAiCompatAudioRequest {
@@ -142,10 +146,14 @@ export interface OpenAiCompatAudioRequest {
   timeoutMs?: number;
 }
 
-function combineSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-  const timeout = Number.isFinite(timeoutMs)
-    ? Math.max(1, Math.min(DEFAULT_AUDIO_PROVIDER_TIMEOUT_MS, Math.trunc(timeoutMs)))
+export function resolveAudioProviderTimeoutMs(timeoutMs?: number): number {
+  return timeoutMs !== undefined && Number.isFinite(timeoutMs)
+    ? Math.max(1, Math.min(MAX_AUDIO_PROVIDER_TIMEOUT_MS, Math.trunc(timeoutMs)))
     : DEFAULT_AUDIO_PROVIDER_TIMEOUT_MS;
+}
+
+function combineSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const timeout = resolveAudioProviderTimeoutMs(timeoutMs);
   const timeoutSignal = AbortSignal.timeout(timeout);
   return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 }
@@ -752,6 +760,7 @@ async function executeFalAudioRequest(params: {
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  pollIntervalMs?: number;
   onQueueSubmitted?: ObserveFalSubmission;
 }): Promise<DecodedAudioPayload> {
   const apiKey = params.apiKey?.trim() || "";
@@ -773,7 +782,7 @@ async function executeFalAudioRequest(params: {
     ...(apiKey ? { authorization: `Key ${apiKey}` } : {}),
   };
 
-  const signal = combineSignal(params.signal, params.timeoutMs ?? DEFAULT_AUDIO_PROVIDER_TIMEOUT_MS);
+  const signal = combineSignal(params.signal, params.timeoutMs ?? DEFAULT_FAL_QUEUE_TIMEOUT_MS);
   const response = await requestAudioProvider({
     operation: params.operation,
     provider: params.provider,
@@ -808,7 +817,15 @@ async function executeFalAudioRequest(params: {
       onQueueSubmitted({ requestId, endpointFingerprint: receipt.endpointFingerprint });
     }
   }
-  return collectFalAudio(root, { operation, provider, baseUrl, signal, apiKey, fetchImpl });
+  return collectFalAudio(root, {
+    operation,
+    provider,
+    baseUrl,
+    signal,
+    apiKey,
+    fetchImpl,
+    ...(params.pollIntervalMs !== undefined ? { pollIntervalMs: params.pollIntervalMs } : {}),
+  });
 }
 
 function falQueueRoutes(baseUrl: string, modelPath: string, requestId: string) {
@@ -832,8 +849,13 @@ async function collectFalAudio(root: Record<string, unknown>, params: {
   signal: AbortSignal;
   apiKey: string;
   fetchImpl: typeof fetch | undefined;
+  pollIntervalMs?: number;
 }): Promise<DecodedAudioPayload> {
   const { operation, provider, baseUrl, signal, apiKey, fetchImpl } = params;
+  const pollIntervalMs =
+    params.pollIntervalMs !== undefined && Number.isFinite(params.pollIntervalMs)
+      ? Math.max(0, Math.min(FAL_POLL_INTERVAL_MS * 10, Math.trunc(params.pollIntervalMs)))
+      : FAL_POLL_INTERVAL_MS;
   if (isFalQueueResponse(root)) {
     const origin = new URL(baseUrl).origin;
     const loopbackOrigin = configuredAudioLoopbackOrigin(baseUrl);
@@ -878,7 +900,7 @@ async function collectFalAudio(root: Record<string, unknown>, params: {
       if (polls >= MAX_FAL_POLLS) throw makeRedactedError(operation + " exceeded the queue polling limit", apiKey);
       if (polls > 0) {
         try {
-          await sleep(FAL_POLL_INTERVAL_MS, undefined, { signal });
+          await sleep(pollIntervalMs, undefined, { signal });
         } catch (error) {
           throw makeRedactedError(operation + " queue polling aborted or timed out", apiKey, error);
         }
@@ -960,6 +982,7 @@ export async function generateSfxWithFal(req: FalSfxRequest): Promise<SfxGenerat
     ...(req.signal ? { signal: req.signal } : {}),
     ...(req.fetchImpl ? { fetchImpl: req.fetchImpl } : {}),
     ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+    ...(req.pollIntervalMs !== undefined ? { pollIntervalMs: req.pollIntervalMs } : {}),
     ...(req.onQueueSubmitted ? { onQueueSubmitted: req.onQueueSubmitted } : {}),
   });
 
@@ -1006,6 +1029,7 @@ export async function generateMusicWithFal(req: FalMusicRequest): Promise<MusicG
     ...(req.signal ? { signal: req.signal } : {}),
     ...(req.fetchImpl ? { fetchImpl: req.fetchImpl } : {}),
     ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+    ...(req.pollIntervalMs !== undefined ? { pollIntervalMs: req.pollIntervalMs } : {}),
     ...(req.onQueueSubmitted ? { onQueueSubmitted: req.onQueueSubmitted } : {}),
   });
 
@@ -1030,6 +1054,8 @@ export async function resumeFalAudioQueue(req: {
   apiKey?: string;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  pollIntervalMs?: number;
 }): Promise<SfxGenerationResult> {
   const apiKey = req.apiKey?.trim() || "";
   const baseUrl = normalizeAudioBaseUrl(req.baseUrl?.trim() || DEFAULT_FAL_BASE_URL, "fal.ai", apiKey);
@@ -1044,9 +1070,10 @@ export async function resumeFalAudioQueue(req: {
     operation: "fal.ai audio collection",
     provider: req.providerId,
     baseUrl,
-    signal: combineSignal(req.signal, DEFAULT_AUDIO_PROVIDER_TIMEOUT_MS),
+    signal: combineSignal(req.signal, req.timeoutMs ?? DEFAULT_FAL_QUEUE_TIMEOUT_MS),
     apiKey,
     fetchImpl: req.fetchImpl,
+    ...(req.pollIntervalMs !== undefined ? { pollIntervalMs: req.pollIntervalMs } : {}),
   });
   return SfxGenerationResultSchema.parse({
     bytesBase64: audio.bytes.toString("base64"),

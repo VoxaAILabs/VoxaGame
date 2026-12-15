@@ -968,4 +968,79 @@ describe("media-workshop sprite & PBR asset upgrades", () => {
       op: "bg_remove", inputPath: "assets/ring.png", despill: "yes" as never,
     })).rejects.toThrow(/despill must be a boolean/);
   });
+
+  it("L4: allows 4096x4096 4K images through decode, bg_remove, crop, grid_split, and AI downscaling while rejecting >4096px", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-4k-workshop-"));
+    dirs.push(root);
+    const ops = createRestrictedWorkspaceOps(root);
+
+    // Construct a 4096x4096 solid white PNG with a central colored block (compresses to ~65 KiB)
+    const size = 4096;
+    const rgba = new Uint8Array(size * size * 4);
+    rgba.fill(255);
+    for (let y = 1024; y < 3072; y++) {
+      const rowOff = y * size * 4;
+      for (let x = 1024; x < 3072; x++) {
+        const i = rowOff + x * 4;
+        rgba[i] = 40;
+        rgba[i + 1] = 120;
+        rgba[i + 2] = 220;
+        rgba[i + 3] = 255;
+      }
+    }
+    const png4k = encodePngRgba({ width: size, height: size, rgba });
+    await ops.writeBytes("assets/atlas_4k.png", png4k);
+
+    const decoded = decodeImageRgba(png4k);
+    expect(decoded.width).toBe(4096);
+    expect(decoded.height).toBe(4096);
+
+    const cropped = await processImageInWorkspace(ops, {
+      op: "crop",
+      inputPath: "assets/atlas_4k.png",
+      outputPath: "assets/atlas_4k_crop.png",
+      x: 1024,
+      y: 1024,
+      width: 2048,
+      height: 2048,
+    });
+    expect(cropped).toMatchObject({ op: "crop", width: 2048, height: 2048 });
+
+    const split = await processImageInWorkspace(ops, {
+      op: "grid_split",
+      inputPath: "assets/atlas_4k.png",
+      outputDir: "assets/tiles_4k",
+      cols: 2,
+      rows: 2,
+    });
+    expect(split).toMatchObject({ op: "grid_split", frameCount: 4, frameWidth: 2048, frameHeight: 2048 });
+
+    const bgRemoved = await processImageInWorkspace(ops, {
+      op: "bg_remove",
+      inputPath: "assets/atlas_4k.png",
+      outputPath: "assets/atlas_4k_cut.png",
+      tolerance: 16,
+      feather: 0,
+    });
+    expect(bgRemoved).toMatchObject({ op: "bg_remove", width: 4096, height: 4096 });
+    const cutDecoded = decodePngRgba(await ops.readBytes("assets/atlas_4k_cut.png"));
+    expect(cutDecoded.rgba[3]).toBe(0);
+    expect(cutDecoded.rgba[(2048 * 4096 + 2048) * 4 + 3]).toBe(255);
+
+    const downscaledUrl = downscalePngDataUrlForAi(`data:image/png;base64,${png4k.toString("base64")}`, 512);
+    const downscaledBuf = Buffer.from(downscaledUrl.split(",")[1]!, "base64");
+    const downscaledImg = decodePngRgba(downscaledBuf);
+    expect(downscaledImg.width).toBe(512);
+    expect(downscaledImg.height).toBe(512);
+
+    // Exceeding single-edge 4096px limit still fails cleanly
+    await expect(
+      processImageInWorkspace(ops, {
+        op: "resize",
+        inputPath: "assets/atlas_4k_crop.png",
+        width: 4097,
+        height: 4097,
+      }),
+    ).rejects.toThrow(/dimensions/i);
+  });
 });

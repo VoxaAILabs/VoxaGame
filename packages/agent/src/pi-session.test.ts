@@ -1,0 +1,210 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import zlib from "node:zlib";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import {
+  MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
+  type TurnCommand,
+} from "@pressmake/protocol";
+import { MAX_PI_LENGTH_CONTINUATIONS, PiCodingSession } from "./pi-session.js";
+
+function crc32(buf: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i]!;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const typeBuf = Buffer.from(type, "ascii");
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const crcInput = Buffer.concat([typeBuf, data]);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(crcInput), 0);
+  return Buffer.concat([len, typeBuf, data, crcBuf]);
+}
+
+/** Build a genuine, spec-valid uncompressed (zlib level 0) RGBA PNG of exact size ~width*height*4 bytes. */
+function makeValidUncompressedPng(width: number, height: number): Buffer {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  const rowBytes = 1 + width * 4;
+  const raw = Buffer.alloc(rowBytes * height);
+  for (let y = 0; y < height; y += 1) {
+    const off = y * rowBytes;
+    raw[off] = 0; // filter None
+    for (let x = 0; x < width; x += 1) {
+      const p = off + 1 + x * 4;
+      raw[p] = (x * 255) / width;
+      raw[p + 1] = (y * 255) / height;
+      raw[p + 2] = 180;
+      raw[p + 3] = 255;
+    }
+  }
+  const idat = zlib.deflateSync(raw, { level: 0 });
+  return Buffer.concat([sig, pngChunk("IHDR", ihdr), pngChunk("IDAT", idat), pngChunk("IEND", Buffer.alloc(0))]);
+}
+
+function makeCmd(commandId: string, prompt: string): TurnCommand {
+  return {
+    commandId,
+    projectId: "proj-pi-session-test",
+    workerEpoch: 1,
+    kind: "create",
+    prompt,
+    expectedRevision: 0,
+    expectedCasVersion: 0,
+    expiresAt: "2099-01-01T00:00:00.000Z",
+    createdAt: "2026-12-15T00:00:00.000Z",
+  };
+}
+
+describe("PiCodingSession (L15c length continuations & L8 reference image contract)", () => {
+  let workspaceDir: string;
+
+  beforeEach(async () => {
+    workspaceDir = await mkdtemp(path.join(os.tmpdir(), "pressmake-pi-session-test-"));
+  });
+
+  afterEach(async () => {
+    await rm(workspaceDir, { recursive: true, force: true });
+  });
+
+  async function createVisionPiSession(maxTokens = 16384) {
+    const faux = fauxProvider({
+      provider: "faux-pi-l15c",
+      models: [{ id: "faux-vision", name: "Faux Vision", input: ["text", "image"], maxTokens }],
+    });
+    const runtime = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false });
+    runtime.registerNativeProvider(faux.provider);
+    const session = new PiCodingSession({
+      cwd: workspaceDir,
+      provider: "faux-pi-l15c",
+      modelId: "faux-vision",
+      model: faux.getModel(),
+      modelRuntime: runtime,
+      apiKey: "unused-fixture-key",
+      retrySettings: { enabled: false },
+    });
+    return { faux, session };
+  }
+
+  it("L15c: auto-continues up to 5 times on stopReason='length' and succeeds on the 5th continuation", async () => {
+    expect(MAX_PI_LENGTH_CONTINUATIONS).toBe(5);
+    // Low maxTokens simulates genuine output-token-cap truncation (usage.output >= maxTokens)
+    const { faux, session } = await createVisionPiSession(2);
+
+    // Initial response + 4 truncated continuations (total 5 length stops), then final completion on 5th continuation
+    faux.setResponses([
+      fauxAssistantMessage([fauxText("Part 1 truncated output")], { stopReason: "length" }),
+      fauxAssistantMessage([fauxText("Part 2 truncated output")], { stopReason: "length" }),
+      fauxAssistantMessage([fauxText("Part 3 truncated output")], { stopReason: "length" }),
+      fauxAssistantMessage([fauxText("Part 4 truncated output")], { stopReason: "length" }),
+      fauxAssistantMessage([fauxText("Part 5 truncated output")], { stopReason: "length" }),
+      fauxAssistantMessage([fauxText("Finished all modules cleanly.")], { stopReason: "stop" }),
+    ]);
+
+    const result = await session.run({
+      attemptId: "att-pi-len-5",
+      command: makeCmd("cmd-pi-len-5", "Generate a complete multi-module game"),
+      workspaceDir,
+      systemPrompt: "Press Make agent",
+      userPrompt: "Generate a complete multi-module game",
+    });
+
+    expect(faux.state.callCount).toBe(6);
+    expect(result.settled).toBe(true);
+    expect(result.disposition).toBe("settled");
+    expect(result.finalText).toContain("Finished all modules cleanly.");
+    expect(result.errorMessage).toBeUndefined();
+  });
+
+  it("L15c: fails cleanly with truncation guidance if still truncated after 5 auto-continuations (including early provider stops)", async () => {
+    // Default maxTokens=16384 exercises early provider length stops even when pi-coding-agent omits the truncated message via context_edit
+    const { faux, session } = await createVisionPiSession(16384);
+
+    // 6 consecutive length-truncated responses (initial + 5 continuations)
+    faux.setResponses(
+      Array.from({ length: 6 }, (_, idx) =>
+        fauxAssistantMessage([fauxText(`Truncated chunk ${idx + 1}`)], { stopReason: "length" }),
+      ),
+    );
+
+    const result = await session.run({
+      attemptId: "att-pi-len-6",
+      command: makeCmd("cmd-pi-len-6", "Generate unbounded output"),
+      workspaceDir,
+      systemPrompt: "Press Make agent",
+      userPrompt: "Generate unbounded output",
+    });
+
+    expect(faux.state.callCount).toBe(6);
+    expect(result.settled).toBe(false);
+    expect(result.disposition).toBe("failed");
+    expect(result.errorMessage).toContain("最大 Token 上限");
+  });
+
+  it("L8: forwards up to 6 userAttachments and accepts a 12.9 MiB valid PNG attachment under the unified 16 MiB contract", async () => {
+    expect(MAX_REFERENCE_IMAGE_ATTACHMENTS).toBe(6);
+    const { faux, session } = await createVisionPiSession();
+    faux.setResponses([fauxAssistantMessage([fauxText("Reviewed all 6 references.")])]);
+
+    const tinyPngB64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    // Construct a real ~12.96 MiB valid PNG (> old 10 MiB Pi limit & > old 12 MiB DataURL limit, <= 16 MiB unified contract)
+    const bigRawBuf = makeValidUncompressedPng(1800, 1800);
+    expect(bigRawBuf.byteLength).toBeGreaterThan(12 * 1024 * 1024);
+    expect(bigRawBuf.byteLength).toBeLessThanOrEqual(MAX_REFERENCE_IMAGE_RAW_BYTES);
+    const bigDataUrl = `data:image/png;base64,${bigRawBuf.toString("base64")}`;
+
+    const attachments = [
+      { id: "att-big", name: "concept-12mb.png", mediaType: "image/png" as const, dataUrl: bigDataUrl },
+      ...Array.from({ length: 5 }, (_, i) => ({
+        id: `att-${i + 2}`,
+        name: `ref-${i + 2}.png`,
+        mediaType: "image/png" as const,
+        dataUrl: `data:image/png;base64,${tinyPngB64}`,
+      })),
+    ];
+
+    const result = await session.run({
+      attemptId: "att-pi-l8",
+      command: makeCmd("cmd-pi-l8", "Use all 6 reference images"),
+      workspaceDir,
+      systemPrompt: "Press Make agent",
+      userPrompt: "Use all 6 reference images",
+      userAttachments: attachments,
+    });
+
+    expect(result.settled).toBe(true);
+    const userMsg = session
+      .getInternalSessionManager()
+      .getEntries()
+      .find((entry) => entry.type === "message" && entry.message.role === "user");
+    expect(userMsg).toBeDefined();
+    const imageBlocks =
+      userMsg &&
+      userMsg.type === "message" &&
+      userMsg.message.role === "user" &&
+      Array.isArray(userMsg.message.content)
+        ? userMsg.message.content.filter((block) => block.type === "image")
+        : [];
+    expect(imageBlocks).toHaveLength(6);
+  });
+});

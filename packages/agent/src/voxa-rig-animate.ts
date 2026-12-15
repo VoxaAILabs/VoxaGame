@@ -41,6 +41,8 @@ const MAX_TRANSIENT_POLL_RETRIES = 4;
 
 const VOXA_PRESET_SET = new Set<string>(VOXA_ALLOWED_ANIMATION_PRESETS);
 
+export { VOXA_MAX_ANIMATION_CLIPS };
+
 const SLOT_TO_CANONICAL_CLIP: Readonly<Record<string, string>> = {
   idle: "idle",
   move: "walk",
