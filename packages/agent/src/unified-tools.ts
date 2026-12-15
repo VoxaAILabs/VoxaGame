@@ -1,4 +1,4 @@
-import { firstPlayablePolicy, type CreationDepthMode } from "@pressmake/protocol";
+import { renderCreationRules, type CreationDepthMode } from "@pressmake/protocol";
 import type {
   CodexDynamicToolSpec,
   UnifiedHostToolCallbacks,
@@ -191,10 +191,7 @@ function extractRegisteredActionEnum(spec: CodexDynamicToolSpec): string[] {
   return rawEnum.filter((item): item is string => typeof item === "string" && item.length > 0);
 }
 
-/**
- * Formats concise, dynamic system prompt guidance listing ONLY the unified host tools
- * and `action` values actually registered for this turn's mode, engine, and wired callbacks.
- */
+/** Tool schemas own the action catalog. Supply only turn-specific availability and media policy. */
 export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx: T): string {
   if (ctx.mode === "text" || resolveToolSurface(ctx.toolSurface ?? ctx.callbacks?.toolSurface) !== "unified") {
     return "";
@@ -203,26 +200,13 @@ export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx
   if (specs.length === 0) {
     return "";
   }
-  const lines: string[] = [
-    `[Registered Press Make Unified Tools (${ctx.mode === "plan" ? "Plan Mode — Read-Only" : "Execute Mode"})]`,
-    "Call ONLY these registered host tools with an exact listed `action` value (do not call undeclared legacy tool names):",
-  ];
+  const names = specs.map(spec => "`" + spec.name + "`").join(", ");
+  const lines = [ctx.mode === "plan"
+    ? "[Plan Mode — Read-Only] " + names
+    : "[Registered Press Make Unified Tools (Execute Mode)] " + names];
   for (const spec of specs) {
-    const actions = extractRegisteredActionEnum(spec);
-    if (spec.name === "pressmake_tuning") {
-      lines.push("- `pressmake_tuning`: atomically update `src/config.json` via `{ patch }`.");
-      continue;
-    }
-    const actionList = actions.map((action) => `"${action}"`).join(", ");
-    if (spec.name === "pressmake_verify" && actions.includes("play_session")) {
-      lines.push(
-        `- \`pressmake_verify\`: actions = ${actionList} (for "play_session", also pass \`sessionAction: "open"|"act"|"inspect"|"capture"|"close"\`).`,
-      );
-      continue;
-    }
     if (spec.name === "pressmake_audio") {
-      lines.push(`- \`pressmake_audio\`: actions = ${actionList} (requires \`outputPath\`).`);
-      lines.push("  - `providerId` 可指定服务商。外部音频不可用或任务未完成时，如实报告状态。内置试听须由用户在音频工坊明确操作。");
+      const actions = extractRegisteredActionEnum(spec);
       const hasSfx = actions.includes("sfx");
       const hasMusic = actions.includes("music");
       const sfxInfo = ctx.audioProviders?.sfx;
@@ -259,22 +243,10 @@ export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx
           ),
         );
         const providerNote = providerNames.length > 0 ? `（${providerNames.join(" / ")}）` : "";
-        const assetPlan =
-          hasExternalMusic && hasExternalSfx
-            ? "生成 1 首循环 BGM 与 3–5 个核心交互/战斗音效"
-            : hasExternalMusic
-              ? "生成 1 首循环 BGM"
-              : "生成 3–5 个核心交互/战斗音效";
-        const threeBridgeHint =
-          ctx.engineId === "three-3d"
-            ? "，并通过 `@pressmake/three-runtime` 的 `createThreeAudioBridge`（搭配 `fallbackSynth` 与 `getAudioTelemetry()`）统一接入"
-            : "";
-        lines.push(
-          `  - 当前已接入外部音效/音乐生成服务${providerNote}。开发游戏时使用 \`pressmake_audio\`（${activeAudioActions}）${assetPlan}，按返回格式保存至 \`assets/audio/\`${threeBridgeHint}。`,
-        );
-        lines.push(
-          "  - 严禁静默降级：若外部音频生成失败、超时或处于等待/待确认状态，禁止自行改用 `procedural` 或 `providerId=\"pressmake-procedural\"` 替代；必须如实回报状态，等待用户检查服务商连接或明确选择「试用内置音效/音乐」。",
-        );
+        lines.push(`当前已接入外部音效/音乐生成服务${providerNote}。按体验和授权选用 ${activeAudioActions}，保存至 \`assets/audio/\`。`);
+      }
+      if (hasExternalSfx || hasExternalMusic || sfxUnavailable || musicUnavailable) {
+        lines.push("外部音频未完成或失败时保留原任务，如实报告并继续其他工作。禁止静默切换服务，内置试听由用户明确选择。");
       }
       if (sfxUnavailable || musicUnavailable) {
         const unavailableParts = [
@@ -286,48 +258,16 @@ export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx
             : []),
         ];
         lines.push(
-          `  - 外部音频配置当前不可用：${unavailableParts.join(" ")} 严禁擅自调用 \`procedural\` 或 \`providerId="pressmake-procedural"\` 静默替代，必须停止并如实告知用户。`,
+          "外部音频配置当前不可用：" + unavailableParts.join(" "),
         );
       } else if (ctx.blockedMediaKinds?.includes("sfx") && ctx.blockedMediaKinds.includes("music")) {
         lines.push("  - 按创作者的要求使用程序合成或获准的现有音频。");
       } else if (!hasExternalSfx && !hasExternalMusic) {
-        const threeFallbackHint =
-          ctx.engineId === "three-3d"
-            ? "（或通过 `createThreeAudioBridge` + `combatJuice` 内置程序化合成）"
-            : "";
-        lines.push(
-          `  - 当前未接入外部音频生成服务，请使用 \`procedural\` 动作（\`.wav\` 输出）或 Web Audio${threeFallbackHint}合成基础音效与循环配乐。`,
-        );
-      }
-      continue;
-    }
-    if (spec.name === "pressmake_plan") {
-      lines.push(`- \`pressmake_plan\`: actions = ${actionList} (read-only planning workflow).`);
-      continue;
-    }
-    lines.push(`- \`${spec.name}\`: actions = ${actionList}.`);
-  }
-  if (ctx.mode === "execute" && !ctx.refinement) {
-    const policy = ctx.bootstrapDepth && firstPlayablePolicy(ctx.bootstrapDepth, ctx.engineId === "three-3d", "");
-    const godot = ctx.engineId === "godot-4";
-    const grayboxTarget = godot ? "a runnable playable scene" : "a compiling, playable graybox (`src/main.ts`)";
-    const keepCompilingTarget = godot ? "Keep the project runnable" : "Keep `src/main.ts` compiling";
-    lines.push(
-      "",
-      policy ? "[First playable] " + policy.goal : "[Progressive Live-Growth Workflow (60-Second First Playable)]",
-      policy ? policy.verification : `- Aim for ${grayboxTarget} in the first few edits (~60s). Start with the genre's main action, a readable outcome, and restart. When a playable template exists, evolve it in place.`,
-      ctx.blockedMediaKinds?.length
-        ? `- ${keepCompilingTarget} between coherent edit batches. Follow the creator’s media restrictions throughout.`
-        : `- ${keepCompilingTarget} between coherent edit batches, and hot-swap async generated assets one-by-one with a fallback.`,
-    );
-    if (!godot) {
-      lines.push("- A ready candidate can fill an empty Game stage. An occupied stage offers the next candidate for the player to switch to. Media progress and visual readiness are separate from verified input and restart.");
-      if (specs.some((spec) => spec.name === "pressmake_verify" && extractRegisteredActionEnum(spec).includes("play_session"))) {
-        lines.push("- After a coherent shell-written batch, use `pressmake_verify` with `action: \"play_session\"` and `sessionAction: \"open\"` to offer an explicit preview. Exercise the main action and restart, then finish the normal verification before sealing.");
+        lines.push("当前未接入外部音频生成服务。可按需使用 \`procedural\` 或 Web Audio。");
       }
     }
   }
-  return lines.join("\n");
+  return renderCreationRules([{ source: "tools", id: "tools.availability", text: lines.join("\n") }]).text;
 }
 
 /**

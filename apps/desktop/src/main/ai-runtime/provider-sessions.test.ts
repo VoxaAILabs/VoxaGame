@@ -1,4 +1,4 @@
-import { creatorMediaPolicy } from "@pressmake/protocol";
+import { creatorMediaPolicy, firstPlayablePolicy } from "@pressmake/protocol";
 import { executeUnifiedHostTool } from "@pressmake/agent";
 import { modelScope, stageModelPlan, generateProceduralGlbBuffer } from "@pressmake/core";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -155,15 +155,24 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
     const dir = path.join(rootDir, "project");
     const modelId = "gpt-6.3-astra";
     const runtime = makeMockHost({ rootDir, secrets: {}, settings: AiSettingsSchema.parse({
-      activeEngine: "codex-cli", codex: { enabled: true, modelId },
+      activeEngine: "codex-cli", codex: { enabled: true, modelId, reasoningEffort: "xhigh" },
     }) });
+    let initialRequest: { payload: string; runId?: string; effort: string } | undefined;
     const screenshots: string[] = [];
     const prompts: string[] = [];
     const prompt = "Build a detailed 3D night rally game with street lamps.";
     // Simulate only the provider. No item/started, item/completed or MCP stream
     // events. The real HTTP bridge executes operations against the active grant.
-    vi.spyOn(CodexCodingSession.prototype, "run").mockImplementation(async (req, _emit, callbacks) => {
+    vi.spyOn(CodexCodingSession.prototype, "run").mockImplementation(async function (this: CodexCodingSession, req, _emit, callbacks, turn) {
       const refining = req.stageRouting!.stage === "targeted-refinement";
+      if (!refining) {
+        const { options } = this as unknown as { options: { reasoningEffort: string } };
+        initialRequest = {
+          payload: req.systemPrompt + "\n\n" + req.userPrompt,
+          ...(turn?.runId ? { runId: turn.runId } : {}),
+          effort: options.reasoningEffort,
+        };
+      }
       prompts.push(req.stageRouting!.stage);
       if (refining) expect(req.userAttachments!.length).toBeGreaterThan(1);
       const ops = createRestrictedWorkspaceOps(req.workspaceDir);
@@ -294,6 +303,28 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         ["bootstrap-playable", "completed"], ["visual-critic", "completed"], ["targeted-refinement", "completed"],
       ]);
       expect(prompts).toEqual(["bootstrap-playable", "targeted-refinement"]);
+      // Snapshot the merged request at provider dispatch, including the live host's
+      // bootstrap, skills, stage-routing and unified tool layers.
+      const payload = initialRequest!.payload;
+      const policy = firstPlayablePolicy(receipt.depthMode!, true, prompt);
+      expect(initialRequest).toMatchObject({ runId: receipt.stageReceipts![0]!.runId, effort: "xhigh" });
+      expect(initialRequest!.runId).toBeTruthy();
+      const count = (text: string) => payload.split(text).length - 1;
+      expect({
+        goal: count(policy.goal), verification: count(policy.verification),
+        finish: count(policy.finish), original: count(prompt), tools: count("Registered Press Make Unified Tools"),
+        check: count('pressmake_verify (action: "playtest_candidate")'),
+      }).toMatchInlineSnapshot(`
+        {
+          "check": 1,
+          "finish": 1,
+          "goal": 1,
+          "original": 1,
+          "tools": 1,
+          "verification": 1,
+        }
+      `);
+      expect(payload).not.toMatch(/one subject|one nearby|one focal subject|Compose the existing modules|Camera Shots|actions =|Stop once|3–5 个/);
       expect(receipt.activeDraftRevision).toBe(2);
       for (const revision of [1, 2]) {
         const { evidence } = await host.getRevisionEvidence({ ...ids, revision });
@@ -866,3 +897,32 @@ it("reconciles one delayed Voxa model across staging, notification drain, restar
     host.getOrOpenMediaJobJournal().close();
   }
 }, 30_000);
+
+it("continues creation without a stale paid grant from tentative model language", async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-ambiguous-"));
+  tempDirs.push(rootDir);
+  const settings = AiSettingsSchema.parse({ activeEngine: "codex-cli", codex: { enabled: true, modelId: "gpt-6.3-astra" } });
+  const host = makeMockHost({ rootDir, settings, secrets: { voxa3d: "local-test-secret" } });
+  const params = makeTurnRequest(rootDir);
+  const policy = creatorMediaPolicy("Maybe use external models. Consider using downloads.");
+  const scope = modelScope("pending", policy, 0, 0, false)!;
+  expect(scope).toBeDefined();
+  params.request.baseRevision = 0;
+  params.request.mediaPolicy = policy;
+  params.request.stageRouting = { stage: "bootstrap-playable", jobId: "pending", mediaScope: scope };
+  vi.spyOn(CodexCodingSession.prototype, "run").mockImplementation(async (request, _emit, callbacks) => {
+    expect(request.blockedMediaKinds).toContain("model3d");
+    expect(request.stageRouting?.mediaScope).toBeUndefined();
+    expect(request.mediaPolicy?.rules).toContainEqual(expect.objectContaining({ source: "downloads", effect: "deny" }));
+    expect(request.mediaPolicy?.rules.some(rule => rule.effect === "allow")).toBe(false);
+    expect(callbacks?.generateModel3d).toBeUndefined();
+    expect(callbacks?.stageModelScope).toBeUndefined();
+    expect(request.systemPrompt).not.toContain("authorized media grant");
+    return makeSettledRunResult("codex-cli", "gpt-6.3-astra");
+  });
+  try {
+    const result = await runDesktopStagedAgentTurn(host, makeMockMediaExecutor(), params,
+      { stage: "bootstrap-playable" }, () => {}, new AbortController().signal);
+    expect(result.settled, result.errorMessage).toBe(true);
+  } finally { host.getOrOpenMediaJobJournal().close(); }
+});

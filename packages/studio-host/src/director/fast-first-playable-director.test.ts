@@ -31,7 +31,7 @@ import { createMechanismGraphCapability, createTurnOrTickPuzzleCapability } from
 it("separates the playable slice from refinement without truncating the brief", () => {
   const originalPrompt = "  Build a WebGPU rally with Blender.\n" + "夜景".repeat(18_000) + " Take several hours.\n";
   const scope = bootstrapPlayableScope("Build an AAA driving game");
-  expect(scope.split("\n").length).toBeGreaterThan(5);
+  expect(scope).not.toMatch(/Compose the existing|fov=|dist=|action-driving/);
   expect(scope).not.toContain("\\n");
   for (const depthMode of ["auto-refine", "deep-aaa", "fast-prototype"] as const) {
     const message = buildBootstrapTurnPrompt({ depthMode, originalPrompt, userPrompt: originalPrompt,
@@ -39,9 +39,14 @@ it("separates the playable slice from refinement without truncating the brief", 
     expect(message.startsWith("Phase 1")).toBe(true);
     expect(message.endsWith(originalPrompt)).toBe(true);
     expect(message.split(originalPrompt)).toHaveLength(2);
-    expect(message).toContain("mountOriginalThreeGame");
+    expect(message).not.toMatch(/mountOriginalThreeGame|experienceProbe/);
     expect(message).toContain("playtest_candidate");
     expect(message.includes("Phase 2")).toBe(depthMode !== "fast-prototype");
+    const staged = bootstrapPlayableScope(originalPrompt, ["compile_environment_asset"], depthMode, true);
+    expect(staged).toContain("experienceProbe");
+    expect(staged.includes("~60s")).toBe(depthMode === "fast-prototype");
+    expect(staged.includes("Stop once")).toBe(depthMode === "fast-prototype");
+    expect(staged.includes("screen coverage")).toBe(depthMode !== "fast-prototype");
   }
   const prepared = buildBootstrapTurnPrompt({ depthMode: "auto-refine", originalPrompt, userPrompt: "Supplemental plan",
     engineId: "phaser-2d", toolSurface: "legacy" });
@@ -54,7 +59,8 @@ it("separates the playable slice from refinement without truncating the brief", 
   for (const term of [...tools, "createConfiguredGltfLoader", "clearance", "LOD0"]) expect(upgrade).toContain(term);
   const first = buildBootstrapTurnPrompt({ depthMode: "deep-aaa", originalPrompt: "A realistic 3D bird sanctuary",
     userPrompt: "A realistic 3D bird sanctuary", engineId: "three-3d", toolSurface: "unified", readyTools: tools });
-  expect(first.split("Phase 2")[0]).toContain("run_blender_asset_job");
+  expect(first).not.toContain("run_blender_asset_job");
+  expect(bootstrapPlayableScope("A realistic 3D bird sanctuary", tools, "deep-aaa", true)).toContain("run_blender_asset_job");
   expect(first + upgrade).not.toMatch(/73k|1024 PBR|sports-car|driving-presets/);
 });
 
@@ -508,8 +514,7 @@ describe("FastFirstPlayableDirector — Phase 2B fast routing, intent preservati
         expect(plan.artRecipe.worldTheme).toBe("coastal");
         expect(plan.artRecipe.setting).toBe("open-water");
         expect(plan.starterAssetPlan.every((asset) => asset.kind === "procedural")).toBe(true);
-        expect(plan.firstPlayablePromptBlock).toContain("Matched Capability Packs: none\n");
-        expect(plan.firstPlayablePromptBlock).toContain("Capability Modules: pilot.harbor-post.boat-sim");
+        expect(plan.firstPlayablePromptBlock).not.toMatch(/Capability Modules|Matched Capability Packs|fov=|dist=/);
         expect(plan.localPlayable).toEqual({
           eligible: true,
           engineId: "three-3d",

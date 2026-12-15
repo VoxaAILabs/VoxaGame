@@ -331,7 +331,7 @@ describe("Wave 1C Studio-Host — decoupled LookSpec, zero boilerplate tax & leg
     // 4. FastFirstPlayableDirector frames ArtRecipe as optional adjustable reference + preserves verbatim prompt
     const plan = planFastFirstPlayable({ prompt: COMPLEX_NEO_KYOTO_PROMPT });
     expect(plan.firstPlayablePromptBlock).toContain(COMPLEX_NEO_KYOTO_PROMPT);
-    expect(plan.firstPlayablePromptBlock).toContain("Optional Visual Reference (Adjustable; not a hard lock)");
+    expect(plan.firstPlayablePromptBlock).toContain("Inferred plans are optional");
     expect(plan.firstPlayablePromptBlock).toContain("Visual Intent (Decoupled)");
     expect(plan.firstPlayablePromptBlock).toContain("playable_draft");
   });
@@ -2198,4 +2198,30 @@ describe("Wave 3D — CreationJobManager deep mode, pause/resume/cancel, receipt
       await hostFast.closeProject().catch(() => {});
     }
   }, 60_000);
+});
+
+it.each([
+  ["不要 Blender；WebGPU 可选", []],
+  ["Without Blender, prefer WebGPU", []],
+  ["No external models. WebGPU optional", []],
+  ["不要外部生成模型，优先 WebGPU 但允许降级", []],
+  ["Do not use WebGPU but use Blender", ["Blender"]],
+  ["必须使用 WebGPU，不要 Blender", ["WebGPU"]],
+  ["Use Blender. 禁用 Blender。必须使用 WebGPU", ["WebGPU"]],
+  ["Use WebGPU and Blender", ["WebGPU", "Blender"]],
+  ["WebGPU required. Blender required.", ["WebGPU", "Blender"]],
+] as const)("binds only hard positive requirements for %s", (prompt, expected) => {
+  const gaps = detectHardRequirementGaps(prompt, { activeBackend: "webgl2", blenderAvailable: false });
+  expect(gaps.hardConstraints.map(item => item.split(" ")[0])).toEqual(expected);
+  expect(gaps.unmetRequirements.map(item => item.split(" ")[0])).toEqual(expected);
+});
+
+it("does not create paid media or download permission from a tentative proposal", () => {
+  for (const originalPrompt of ["Maybe use external models", "使用外部模型可选", "Consider using downloads", "不要外部生成模型"]) {
+    const receipt = createCreationJobReceipt({ projectId: "p", originalPrompt });
+    expect(receipt.mediaPolicy?.rules.filter(rule => rule.effect === "allow")).toEqual([]);
+  }
+  const originalPrompt = "Use external models. No external models.";
+  const receipt = createCreationJobReceipt({ projectId: "p", originalPrompt });
+  expect(receipt.mediaPolicy?.rules).toContainEqual(expect.objectContaining({ source: "model3d", effect: "deny" }));
 });

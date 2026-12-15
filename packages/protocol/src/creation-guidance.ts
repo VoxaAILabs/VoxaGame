@@ -1,3 +1,4 @@
+import type { CreatorMediaPolicy } from "./creator-media.js";
 import type { CreationDepthMode } from "./deep-creation.js";
 import type { PlaytestEvidence } from "./playtest.js";
 
@@ -5,19 +6,85 @@ export function requiresExperienceProbe(input: { originalCreate: boolean; visibl
   return input.originalCreate || (input.visibleTurn && input.baselineHasProbe);
 }
 
+export interface CreationRule {
+  readonly id: string;
+  readonly source: "core" | "director" | "tools" | "desktop" | "codex";
+  readonly text: string;
+}
+
+/**
+ * Each renderer owns a single request scope. Across string-only worker boundaries,
+ * recognize complete generated rules in the existing system prefix. Never parse,
+ * trim or deduplicate creator text, custom instructions, or evidence.
+ */
+export function renderCreationRules(rules: readonly CreationRule[], systemPrefix = "") {
+  const seen = new Set<string>();
+  const texts = new Set<string>();
+  const prefix = "\n" + systemPrefix + "\n";
+  const emitted = rules.filter(rule => {
+    if (!rule.text || seen.has(rule.id) || texts.has(rule.text)) return false;
+    seen.add(rule.id);
+    texts.add(rule.text);
+    return !prefix.includes("\n" + rule.text + "\n");
+  });
+  return {
+    text: [systemPrefix, ...emitted.map(rule => rule.text)].filter(Boolean).join("\n"),
+    sources: emitted.map(({ id, source }) => ({ id, source })),
+  };
+}
+
+export const EXPERIENCE_PROBE_RULE = {
+  id: "playable.probe",
+  text: "Preserve any agreed design-constraints.json.experienceProbe or define one for a representative action before formal visual review.",
+} as const;
+
+export function playableCheckRule(surface: "unified" | "legacy") {
+  const tool = surface === "unified" ? 'pressmake_verify (action: "playtest_candidate")' : "pressmake_playtest_candidate";
+  return { id: "playable.check", text: "Use " + tool + " when available. Omit viewports for full verification." };
+}
+
+export const BOOTSTRAP_HEADER = "Phase 1 — playable_draft";
+export const ASSET_PRIORITY = "Prioritize assets by screen coverage, close interaction risk and impact on the experience. Keep controls responsive during loading.";
+
+const preview = "Offer an interactive preview early.";
+const playableRules = {
+  goal: preview,
+  deepGoal: preview + " Use a soft 4–8 minute first-pass target if helpful.",
+  fastGoal: "Aim for a runnable representative slice in ~60s.",
+  presentation: "Choose a compatible lookSpec or author the lighting. Check local reflections, contact, material variation and exposure in motion. Use only authorized resources.",
+  finish: "Keep improving the experience against the full brief. Report what you tested and what remains.",
+  fastFinish: "Stop once the slice is verified. Report remaining goals.",
+};
+
 export function firstPlayablePolicy(depth: CreationDepthMode, three: boolean, prompt: string) {
   const fast = depth === "fast-prototype";
-  const deep = depth === "deep-aaa";
-  const goal = fast ? "Aim for a runnable entry in ~60s. Stop once the representative slice is verified."
-    : deep ? "Offer an interactive preview early. Use a soft 4–8 minute first-pass target if needed, with no minimum wait."
-    : "Offer an interactive preview early. Aim for a verified first playable in 1–3 minutes.";
-  const verification = "Define design-constraints.json.experienceProbe for a representative action. Verify start, input, result and restart on desktop and touch before formal visual review.";
-  const presentation = three && requiresRealisticLighting(prompt)
-    ? "Choose one lighting owner. Bind a compatible lookSpec with verified permitted local resources, or self-manage local environment reflections, key/fill lights, cast or contact shadows, varied roughness and exposure. Inspect the focal object, contact surface and background in motion in both viewports. Never fetch implicit HDRIs."
-    : "";
-  const finish = fast ? "Leave optional work for a later turn." :
-    "Resolve the largest first-view gap before sealing. Report unmet requirements. Preserve playable controls and defer secondary polish to the separately budgeted review.";
-  return { goal, verification, presentation, finish };
+  return {
+    goal: fast ? playableRules.fastGoal : depth === "deep-aaa" ? playableRules.deepGoal : playableRules.goal,
+    verification: EXPERIENCE_PROBE_RULE.text,
+    presentation: three && requiresRealisticLighting(prompt) ? playableRules.presentation : "",
+    finish: fast ? playableRules.fastFinish : playableRules.finish,
+  };
+}
+
+const ruleIds = new Map<string, string>([
+  [EXPERIENCE_PROBE_RULE.text, EXPERIENCE_PROBE_RULE.id],
+  [ASSET_PRIORITY, "playable.assetPriority"],
+  ...Object.entries(playableRules).map(([id, text]) => [text, "playable." + id] as const),
+]);
+
+/** Only split a host-generated bootstrap scope. Other stage payloads may contain a verbatim brief. */
+export function bootstrapRules(scope: string): CreationRule[] {
+  const lines = scope.split("\n");
+  if (!ruleIds.has(lines[0]!)) return [{ id: "stage.context", source: "director", text: scope }];
+  const rules: CreationRule[] = [];
+  const assetNotes: string[] = [];
+  for (const text of lines) {
+    const id = ruleIds.get(text);
+    if (id) rules.push({ id, source: "director", text });
+    else assetNotes.push(text);
+  }
+  if (assetNotes.length) rules.push({ id: "playable.localAssets", source: "director", text: assetNotes.join("\n") });
+  return rules;
 }
 
 export function requiresRealisticLighting(prompt: string) {
@@ -48,4 +115,108 @@ export function lightingGaps(ev: Pick<PlaytestEvidence, "sceneAudit" | "visualAs
     }
   }
   return gaps;
+}
+
+export type CreationConstraintState = "required" | "forbidden" | "preferred" | "mentioned" | "undecided";
+export interface CreationConstraintEvidence {
+  readonly state: CreationConstraintState;
+  /** Half-open UTF-16 offsets into the original, unnormalized brief. */
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+
+const targets = {
+  webgpu: /\bwebgpu\b/iu,
+  tsl: /\btsl\b/iu,
+  blender: /\bblender\b/iu,
+  externalModels: /\b(?:external|remote|cloud|downloaded|third[- ]party)(?:[- ](?:generated|3d|ai))* models?\b|(?:外部|远程|云端|第三方|下载)(?:生成|的|3D|\s)*模型/iu,
+  downloads: /\bdownload(?:s|ed|ing)?\b|下载/iu,
+};
+type ConstraintTarget = keyof typeof targets;
+type ConstraintDecision = { state: CreationConstraintState; evidence: CreationConstraintEvidence[] };
+const priority: Record<CreationConstraintState, number> = {
+  undecided: 0, mentioned: 1, preferred: 2, required: 3, forbidden: 4,
+};
+
+const negative = /(?:不要|不需要|不必|不采用|不依赖|不支持|不使用|不允许|不准|不可|不用|禁止|禁用|拒绝|避免|别用|不能|不得|无需|无须)|\b(?:no|without|avoid|never|forbid|exclude|cannot|can’t|can't|not|don['’]t)\b/iu;
+const optional = /(?:可选|可以|酌情|非必[须需]|不强制|优先|偏好|尽量|最好|建议|可考虑|可以考虑|允许降级|可降级|不要求)|\b(?:prefer(?:red|ably)?|optional(?:ly)?|may|could|can|ideally|consider|if (?:available|possible)|not (?:required|necessary|mandatory)|fallback (?:allowed|permitted))\b/iu;
+const directive = /(?:必须|务必|指定|要求|需要|只用|采用|使用|用|基于|启用|依赖)|\b(?:must|require[sd]?|mandatory|only|use|using|with|via|enable|based on|need(?:ed)?|built (?:in|on))\b/iu;
+const uncertain = /(?:待定|未定|是否|也许|可能|要不要|暂不确定|看情况|酌情决定)|\b(?:maybe|undecided|possibly|whether|unsure|might)\b/iu;
+
+function classifyMention(before: string, after: string): CreationConstraintState {
+  if (/(?:示例|字样|标题|引用|提到|提及|\b(?:example|label|title|quote|phrase))\s*[:=]?\s*["“「]?\s*$/iu.test(before)) return "mentioned";
+  if (/(?:并非|不是|并不|不)(?:不要|禁止|禁用)|\bnot (?:forbidden|prohibited)\b/iu.test(before)) return "undecided";
+  const suffix = after.replace(/^\s*(?:is\s+|为|是)?/iu, "");
+  if (negative.test(before.replace(/\bnot (?:required|necessary|mandatory)\b|要不要/giu, "")) ||
+      /^(?:禁用|禁止|不可用|不允许|不得使用|不能用|不要用|forbidden|prohibited|banned|disallowed|not allowed|must not|shall not|[- ]free\b)/iu.test(suffix)) return "forbidden";
+  if (uncertain.test(before) || /^(?:待定|未定|undecided)/iu.test(suffix)) return "undecided";
+  if (optional.test(before) || optional.test(suffix)) return "preferred";
+  if (directive.test(before) ||
+      /\b(?:build|make|create)\s+(?:(?:a|an|the|original|aaa|3d|2d)\s+)*$/iu.test(before) ||
+      /^(?:必须|必需|强制|required|mandatory|only|a must|must be used)/iu.test(suffix)) return "required";
+  return "mentioned";
+}
+
+/** Evidence describes intent only. It cannot grant a download or a paid operation. */
+export function parseCreationConstraints(prompt: string) {
+  const result = {} as Record<ConstraintTarget, ConstraintDecision>;
+  const keys = Object.keys(targets) as ConstraintTarget[];
+  for (const key of keys) result[key] = { state: "undecided", evidence: [] };
+
+  // Carry an explicit modifier through a coordinated list, never across a sentence
+  // or a new instruction. Classify each occurrence before resolving conflicts.
+  const terms = new RegExp(keys.map(key => targets[key].source).join("|"), "giu");
+  let listState: CreationConstraintState = "mentioned";
+  let listStart = 0;
+  const separator = /(?:\b(?:and|or|but)\b|、|以及|和|与|且|但是|但|然而)/iu;
+  for (const clause of prompt.matchAll(/(?:[^。.!?！？；;\n，,]|\.(?=\w))+/gu)) {
+    const start = clause.index;
+    const text = clause[0];
+    const normalized = text.normalize("NFKC");
+    if (!/[,，]/u.test(prompt[start - 1] ?? "")) listState = "mentioned";
+    const mentions = [...normalized.matchAll(terms)];
+    for (const [index, term] of mentions.entries()) {
+      const prev = mentions[index - 1];
+      const next = mentions[index + 1];
+      const left = normalized.slice(prev ? prev.index + prev[0].length : 0, term.index);
+      const right = normalized.slice(term.index + term[0].length, next?.index);
+      const before = left.split(separator).at(-1)!;
+      const after = right.split(separator)[0]!;
+      const list = /^(?:\s|、|以及|和|与|或|及|\/|\+|&|\b(?:and|or)\b)*$/iu.test(left) ||
+        /^\s*[\w.-]+\s+(?:and|or)\s+$/iu.test(left) && !directive.test(left) && !negative.test(left);
+      const local = classifyMention(before, after);
+      const inherited: boolean = list && local === "mentioned" && listState !== "mentioned";
+      if (!inherited) listStart = start;
+      const state: CreationConstraintState = inherited ? listState : local;
+      const key = keys.find(candidate => targets[candidate].test(term[0]))!;
+      const decision = result[key];
+      const end = start + text.length;
+      decision.evidence.push({ state, start: listStart, end, text: prompt.slice(listStart, end) });
+      if (priority[state] > priority[decision.state]) decision.state = state;
+      listState = state;
+    }
+    if (!mentions.length && !/^\s*[\w.-]+\s*$/u.test(normalized)) listState = "mentioned";
+  }
+  return result;
+}
+
+/** Never turn a tentative creator suggestion into an external media grant. */
+export function restrictCreationMediaPolicy(policy: CreatorMediaPolicy): CreatorMediaPolicy {
+  return {
+    version: policy.version,
+    rules: policy.rules.filter(rule => {
+      if (rule.origin !== "creator" || rule.effect !== "allow" ||
+          (rule.source !== "model3d" && rule.source !== "downloads")) return true;
+      const evidence = rule.evidence.normalize("NFKC");
+      const target = rule.source === "downloads" ? "downloads" : "externalModels";
+      const decision = parseCreationConstraints(evidence)[target];
+      if (decision.evidence.length) {
+        return decision.state === "required" ||
+          (decision.state === "mentioned" && /允许|同意|\b(?:allow|permit)\b/iu.test(evidence));
+      }
+      // A scoped provider grant can name just the provider.
+      return !optional.test(evidence) && !uncertain.test(evidence) && !negative.test(evidence);
+    }),
+  };
 }

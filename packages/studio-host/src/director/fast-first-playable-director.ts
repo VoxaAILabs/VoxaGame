@@ -1,4 +1,4 @@
-import { firstPlayablePolicy } from "@pressmake/protocol";
+import { ASSET_PRIORITY, BOOTSTRAP_HEADER, bootstrapRules, firstPlayablePolicy, parseCreationConstraints, playableCheckRule, renderCreationRules } from "@pressmake/protocol";
 import type { LocalAssetTool } from "./stage-model-router.js";
 import { performance } from "node:perf_hooks";
 import { z } from "zod";
@@ -861,63 +861,17 @@ function buildStarterAssetPlan(
   ]);
 }
 
-function buildCompactFirstPlayablePromptBlock(params: {
-  intentRecord: IntentRecord;
-  creationLane: CreationLane;
-  matchedPacks: readonly CapabilityPackId[];
-  capabilityModules?: readonly string[];
-  customModuleIds: readonly string[];
-  recipe: ArtRecipe;
-  declaredParameters: readonly DeclaredParameterSpec[];
-  explicitArtRecipeSelected?: boolean;
-  decoupledLookSpec?: LookSpec;
-}): string {
-  const {
-    intentRecord,
-    creationLane,
-    matchedPacks,
-    capabilityModules,
-    customModuleIds,
-    recipe,
-    declaredParameters,
-    explicitArtRecipeSelected,
-    decoupledLookSpec,
-  } = params;
-  const reqLines = intentRecord.explicitRequirements.map((r) =>
-    `- [${r.category}${r.deliveredInFirstPlayable ? " · 首版交付" : " · 后续阶段保留"}] ${r.text}${r.deferredPhaseNote ? ` (${r.deferredPhaseNote})` : ""}`,
-  );
-  const cam = recipe.cameraComposition;
-  const keyParams = declaredParameters
-    .slice(0, 8)
-    .map((p) => `${p.key}=${String(p.defaultValue)}${p.unit ? p.unit : ""} (${p.applyPolicy})`)
-    .join(", ");
-  const visualIntentLine = decoupledLookSpec
-    ? `Visual Intent (Decoupled): preset=${decoupledLookSpec.presetId}, reflections=${decoupledLookSpec.reflectionMode ?? decoupledLookSpec.wetReflections}, atmosphere=${decoupledLookSpec.atmosphereIntent ?? "project-defined"}, backend=${decoupledLookSpec.backendPreference ?? "auto"}`
-    : undefined;
-
+function buildCompactFirstPlayablePromptBlock(
+  intent: IntentRecord, recipe: ArtRecipe, selected: boolean, look?: LookSpec,
+): string {
   return [
-    `[Fast First-Playable Director Plan — Playable Draft Stage]`,
-    `Title: ${intentRecord.normalizedTitle}`,
-    `Original Creator Prompt (verbatim; authoritative):\n${intentRecord.rawPrompt}`,
-    `Creation Lane: ${creationLane}`,
-    `Matched Capability Packs: ${matchedPacks.length > 0 ? matchedPacks.join(", ") : capabilityModules?.length ? "none" : "none (brand-new controlled module)"}`,
-    ...(capabilityModules?.length ? [`Capability Modules: ${capabilityModules.join(", ")}`] : []),
-    ...(customModuleIds.length > 0 ? [`Custom Behavior Modules: ${customModuleIds.join(", ")}`] : []),
-    explicitArtRecipeSelected
-      ? `ArtRecipe Family (Selected): ${recipe.family} (${recipe.displayName})`
-      : `Optional Visual Reference (Adjustable; not a hard lock): ${recipe.family} (${recipe.displayName})`,
-    ...(visualIntentLine ? [visualIntentLine] : []),
-    `Camera Shots (Adjustable Suggestions):`,
-    `  - Opening: fov=${cam.opening.fov}, dist=${cam.opening.distance}m, h=${cam.opening.height}m — ${cam.opening.compositionRule}`,
-    `  - Core Action: fov=${cam.coreAction.fov}, dist=${cam.coreAction.distance}m, h=${cam.coreAction.height}m — ${cam.coreAction.compositionRule}`,
-    `  - Climax: fov=${cam.climax.fov}, dist=${cam.climax.distance}m, h=${cam.climax.height}m — ${cam.climax.compositionRule}`,
-    `Declared Live Parameters: ${keyParams}`,
-    `Core Loop: ${intentRecord.firstPlayableScope.coreAction} -> ${intentRecord.firstPlayableScope.primaryOutcome}`,
-    `Error/Restart: ${intentRecord.firstPlayableScope.errorRecoveryPath} | ${intentRecord.firstPlayableScope.restartPath}`,
-    `Creator Explicit Requirements (NEVER drop):`,
-    ...reqLines,
-    `Offer an early playable_draft preview. Formal visual review follows (skip round-1 UI skin / handwritten directEditBridge boilerplate unless requested).`,
-  ].join("\n");
+    "[playable_draft]",
+    selected ? "Selected visual family: " + recipe.family : "",
+    look ? "Optional Visual Intent (Decoupled): " + look.presetId : "",
+    "Choose framing, modules and asset techniques for the requested experience. Inferred plans are optional.",
+    "[Original Creator Prompt (Verbatim)]",
+    intent.rawPrompt,
+  ].filter(Boolean).join("\n");
 }
 
 /**
@@ -1056,7 +1010,7 @@ export function planFastFirstPlayable(input: FastFirstPlayableDirectorInput): Fa
       hasDeferredExplicitScope: deferredPhases.length > 0,
       firstPlayableDeliverables: [
         `核心玩法闭环：${routing.coreAction}`,
-        `统一视觉家族：${artRecipe.displayName} + 三机位构图`,
+        `可选视觉参考：${artRecipe.displayName}，镜头按体验需要设计`,
         `阶段一实时可调参数：${declaredParameters.length} 项声明参数支持零 Agent 热调与撤销`,
       ],
       deferredPhases,
@@ -1066,17 +1020,13 @@ export function planFastFirstPlayable(input: FastFirstPlayableDirectorInput): Fa
   });
 
   const compactDirectorSpec = DirectorSpecSchema.parse({
-    openingShot: `${artRecipe.cameraComposition.opening.compositionRule} [fov=${artRecipe.cameraComposition.opening.fov}, dist=${artRecipe.cameraComposition.opening.distance}m, height=${artRecipe.cameraComposition.opening.height}m, portraitPullback=+${artRecipe.cameraComposition.opening.portraitPullback}m]`,
+    openingShot: "Optional framing reference: " + artRecipe.cameraComposition.opening.compositionRule,
     paletteAndLighting: `${artRecipe.displayName}: primary ${artRecipe.palette.primary}, secondary ${artRecipe.palette.secondary}, accent ${artRecipe.palette.accent}, lighting=${artRecipe.lightingRig.lighting} (${artRecipe.lightingRig.iblPreset}), shading=${artRecipe.materialRules.shadingModel}.`,
     landmarksAndLife: [...artRecipe.shapeLanguage.primaryMotifs],
     distinctSilhouettes: [artRecipe.shapeLanguage.silhouetteStyle],
     feelAndSecondaryMotion: `${artRecipe.motionAndAudioCues.primaryImpulseCurve}; lag=${artRecipe.motionAndAudioCues.secondaryMotionLagSec}s; audio=${artRecipe.motionAndAudioCues.audioPalette}.`,
-    moduleContract:
-      localHarborMatch
-        ? `Compose harbor pilot modules [${capabilityModules.join(", ")}] with bounded reactive water and Starter Presentation; declared hull color & main-camera chaseDistance editable via Phase 1 EditCommand.`
-        : routing.matchedCapabilityPacks.length > 0
-          ? `Compose capability packs [${routing.matchedCapabilityPacks.join(", ")}]${routing.customModuleIds.length ? ` + custom controlled module [${routing.customModuleIds.join(", ")}]` : ""}; all declared parameters editable via Phase 1 EditCommand.`
-          : `Implement self-contained BehaviorModule [${routing.customModuleIds.join(", ")}] (${routing.capabilityMode}) with init/step/snapshot/restore/migrate/present.`,
+    moduleContract: "Optional modules to consider where helpful: " +
+      [...capabilityModules, ...routing.customModuleIds].join(", "),
     verificationChecklist: [
       `核心动作可执行：${routing.coreAction}`,
       `错误路径与恢复可验证：${routing.errorRecoveryPath}`,
@@ -1097,17 +1047,9 @@ export function planFastFirstPlayable(input: FastFirstPlayableDirectorInput): Fa
           ...(input.artDirectionHint ? { artDirectionHint: input.artDirectionHint } : {}),
         })
       : undefined;
-  const firstPlayablePromptBlock = buildCompactFirstPlayablePromptBlock({
-    intentRecord,
-    creationLane: routing.creationLane,
-    matchedPacks: routing.matchedCapabilityPacks,
-    ...(localHarborMatch ? { capabilityModules } : {}),
-    customModuleIds: routing.customModuleIds,
-    recipe: artRecipe,
-    declaredParameters,
-    explicitArtRecipeSelected: Boolean(preferredFamily || localPilotMatch),
-    ...(decoupledLookSpec ? { decoupledLookSpec } : {}),
-  });
+  const firstPlayablePromptBlock = buildCompactFirstPlayablePromptBlock(
+    intentRecord, artRecipe, Boolean(preferredFamily), decoupledLookSpec,
+  );
 
   const deferredAsyncDoc = {
     ...DEFAULT_DEFERRED_ASYNC_DOC,
@@ -1223,13 +1165,7 @@ export function buildLightFirstPlayableEnrichmentMessages(plan: FastFirstPlayabl
       "HARD BUDGET: Keep every string concise (<=200 chars), max 4 followUpSuggestions, ZERO markdown fences, ZERO long-form essays (long production docs are deferred asynchronously).",
       "NEVER drop or contradict any explicit requirement or exclusion from the creator's original sentence.",
     ].join("\n"),
-    userPrompt: [
-      `Original Creator Prompt: ${plan.intentRecord.rawPrompt}`,
-      `Routed Lane: ${plan.creationLane}`,
-      `Matched Capability Packs: ${plan.matchedCapabilityPacks.join(", ") || "none"}`,
-      `Selected ArtRecipe Family: ${plan.artRecipeFamily}`,
-      `Explicit Requirements:\n${plan.intentRecord.explicitRequirements.map((r) => `- ${r.text}`).join("\n")}`,
-    ].join("\n\n"),
+    userPrompt: plan.firstPlayablePromptBlock,
   };
 }
 
@@ -1275,17 +1211,7 @@ export function applyLightRemoteEnrichment(
     lookSpec: projectArtRecipeToLookSpec(nextRecipe),
     threeCameraComposition: nextRecipe.cameraComposition,
     compactDirectorSpec: nextDirectorSpec,
-    firstPlayablePromptBlock: buildCompactFirstPlayablePromptBlock({
-      intentRecord: nextIntent,
-      creationLane: basePlan.creationLane,
-      matchedPacks: basePlan.matchedCapabilityPacks,
-      ...(basePlan.matchedCapabilityPacks.length === 0 && basePlan.capabilityModules.length > 0
-        ? { capabilityModules: basePlan.capabilityModules }
-        : {}),
-      customModuleIds: basePlan.customModuleBudget.suggestedModuleIds,
-      recipe: nextRecipe,
-      declaredParameters: basePlan.declaredParameters,
-    }),
+    firstPlayablePromptBlock: basePlan.firstPlayablePromptBlock,
   };
 }
 
@@ -1320,15 +1246,12 @@ export function projectFastPlanToOriginalIdeaDirection(plan: FastFirstPlayablePl
 export function bootstrapPlayableScope(prompt: string, tools: readonly LocalAssetTool[] = [],
   depth: CreationDepthMode = "auto-refine", three = false): string {
   const policy = firstPlayablePolicy(depth, three, prompt);
-  const { intentRecord: { firstPlayableScope }, capabilityModules } = planFastFirstPlayable({ prompt });
-  return [
-    policy.goal, policy.presentation,
-    "Keep the start flow, a clear objective, real controls, reachable feedback, restart and touch controls in both viewports.",
-    ...bootstrapAssetInstructions(tools),
-    ...(capabilityModules.length ? ["Compose the existing modules: " + capabilityModules.join(", ")] : []),
-    firstPlayableScope.coreAction, firstPlayableScope.primaryOutcome, firstPlayableScope.restartPath,
-    policy.verification, policy.finish,
-  ].join("\n");
+  const fast = depth === "fast-prototype";
+  const localTools = fast || !three ? [] : tools;
+  return renderCreationRules(bootstrapRules([
+    policy.goal, policy.presentation, fast ? "" : ASSET_PRIORITY, policy.verification, policy.finish,
+    ...localAssetInstructions(localTools),
+  ].filter(Boolean).join("\n"))).text;
 }
 
 /** Scope only the model-facing message. Keep the command, chat and design record free of host instructions. */
@@ -1340,46 +1263,27 @@ export function buildBootstrapTurnPrompt(input: {
   toolSurface: "unified" | "legacy";
   readyTools?: readonly LocalAssetTool[];
 }): string {
-  const { originalPrompt, userPrompt, depthMode, engineId, toolSurface } = input;
-  const three = engineId === "three-3d";
-  const policy = firstPlayablePolicy(depthMode, three, originalPrompt);
-  const context = StagedCreativeContextSchema.parse({ stage: "playable_draft", originalPrompt });
-  // A prepared plan or repair may already include the full request and additional instructions.
-  const brief = formatStagedCreativeContextPromptBlock(context);
-  const message = userPrompt.trim() === originalPrompt.trim() ? brief
+  const { originalPrompt, userPrompt } = input;
+  const brief = formatStagedCreativeContextPromptBlock(
+    StagedCreativeContextSchema.parse({ stage: "playable_draft", originalPrompt }),
+  );
+  const message = userPrompt === originalPrompt ? brief
     : userPrompt.includes(originalPrompt) ? userPrompt : brief + "\n\n" + userPrompt;
-  const verify = toolSurface === "unified" ? 'pressmake_verify (action: "playtest_candidate")' : "pressmake_playtest_candidate";
   return [
-    "Phase 1 — " + policy.goal, policy.presentation,
-    three ? "Write the runnable entry first with mountOriginalThreeGame and @pressmake/three-runtime. Use three-runtime-api.md for exact signatures."
-      : "Write the runnable entry first with the built-in engine modules.",
-    ...(three && depthMode !== "fast-prototype" && toolSurface === "unified"
-      ? bootstrapAssetInstructions(input.readyTools ?? []) : []),
-    policy.verification + " Run " + verify + ". " + policy.finish,
-    depthMode === "fast-prototype" ? "Leave further work for a later turn."
-      : "Phase 2 uses live evidence to refine visual defects and missing requirements while preserving the verified gameplay.",
-    "",
+    BOOTSTRAP_HEADER,
+    playableCheckRule(input.toolSurface).text,
+    input.depthMode === "fast-prototype" ? "" : "Phase 2 — refine from evidence against the full brief.",
     message,
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 }
 
 function localAssetInstructions(tools: readonly LocalAssetTool[]): string[] {
   if (!tools.length) return [];
   return [
-    "Ready local pressmake_asset actions: " + tools.join(", ") + ". Respect the original asset restrictions.",
+    "Optional local pressmake_asset actions: " + tools.join(", ") + ".",
     ...(tools.includes("run_blender_asset_job")
       ? ['Check pressmake_context (action: "blender_capabilities"). Use compatible recipes or sandboxed-script only with verified OS isolation.'] : []),
-    ...(tools.includes("compile_environment_asset")
-      ? ["Compile only relevant near geometry. For signage set materialHints entries signLabel=<original text>, locale=<language tag>, theme=<style>, palette=<#RRGGBB>. Repeat labels and colors per subject."] : []),
-    "Bind returned slot paths with createConfiguredGltfLoader from @pressmake/three-runtime. Use LOD0/near for the focal view and appropriate lower LODs at distance. Verify decoding, on-screen placement, clearance and material roles. Report load failures.",
-  ];
-}
-
-function bootstrapAssetInstructions(tools: readonly LocalAssetTool[]): string[] {
-  if (!tools.length) return [];
-  return [
-    "In v1 use a fitting ready local asset for the defining subject or close environment now. Limit this to one subject and one nearby module. Keep the entry responsive during loading. Avoid disposable stand-ins and bulk generation.",
-    ...localAssetInstructions(tools),
+    "For returned slots use createConfiguredGltfLoader, choosing LOD0 or lower detail for the view. Check decoding, placement, clearance and materials.",
   ];
 }
 
@@ -1420,7 +1324,9 @@ export function buildRefinementTurnPrompt(input: {
     };
   });
   return [
-    assetUpgradeGuidance(input.engineId, input.constraints, input.defects, true, input.readyTools),
+    assetUpgradeGuidance(input.engineId, input.constraints, input.defects, true,
+      parseCreationConstraints(input.brief).blender.state === "forbidden"
+        ? input.readyTools.filter(tool => tool !== "run_blender_asset_job") : input.readyTools),
     "Continue in the current private workspace. Re-read its files and use only this turn's tools. Earlier paths and permissions are obsolete.",
     "You may rework composition, lighting, materials, layout and motion together. Preserve locked rules and working controls.",
     'Baseline images follow frameLabels order, then creator references. Use pressmake_verify action "play_session" with sessionAction open, act, capture, close. Reopen after editing. Use screenshotMode "original" or crop {x,y,width,height} in pixels for detail.',

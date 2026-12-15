@@ -1,5 +1,6 @@
 import {
   CreationDepthModeSchema,
+  parseCreationConstraints,
   DeepCreationBudgetSchema,
   DeepCreationStageIdSchema,
   StageExecutionReceiptSchema,
@@ -32,11 +33,11 @@ export function readyLocalAssetTools(input: {
   proceduralArtOnly: boolean;
 }): LocalAssetTool[] {
   if (input.engineId !== "three-3d" || input.proceduralArtOnly || input.depthMode === "fast-prototype") return [];
-  if (input.bootstrapBrief !== undefined &&
-      !/\b(?:aaa|3d|blender|photorealis\w*|realistic|detailed|immersive|open[- ]world|complex|cinematic|high[- ]fidelity)\b|3D|三维|立体|写实|拟真|高精|精细|沉浸|复杂|开放世界|电影级/iu.test(input.bootstrapBrief)) return [];
+  const blenderAllowed = !input.bootstrapBrief ||
+    parseCreationConstraints(input.bootstrapBrief).blender.state !== "forbidden";
   const tools: LocalAssetTool[] = [];
   const cap = input.blenderCapability;
-  if (cap?.available && cap.gltfExporterAvailable && cap.sandboxMode === "os-sandbox-verified") {
+  if (blenderAllowed && cap?.available && cap.gltfExporterAvailable && cap.sandboxMode === "os-sandbox-verified") {
     tools.push("run_blender_asset_job");
   }
   if (input.offlineCompiler) tools.push("compile_environment_asset");
@@ -62,7 +63,7 @@ const DEFECT_SEVERITY_ORDER: Record<VisualCriticDefect["severity"], number> = {
 };
 
 const DEEP_AAA_CUE_RE =
-  /\b(?:aaa|photoreal(?:istic)?|forza|blender|webgpu|open[- ]world|cinematic|ray[- ]?trac(?:ed|ing)|deep[- ]?aaa|ultra[- ]?detail)\b|3a\s*级|写实|电影级|开放世界/i;
+  /\b(?:aaa|photoreal(?:istic)?|open[- ]world|cinematic|ray[- ]?trac(?:ed|ing)|deep[- ]?aaa|ultra[- ]?detail)\b|3a\s*级|写实|电影级|开放世界/i;
 
 export interface SealedArtifactSummary {
   readonly revision?: number;
@@ -202,7 +203,9 @@ export function inferCreationDepthMode(
   if (explicitMode) {
     return CreationDepthModeSchema.parse(explicitMode);
   }
-  if (DEEP_AAA_CUE_RE.test(originalPrompt)) {
+  const constraints = parseCreationConstraints(originalPrompt);
+  if (DEEP_AAA_CUE_RE.test(originalPrompt) || constraints.blender.state === "required" ||
+      constraints.webgpu.state === "required") {
     return "deep-aaa";
   }
   return "auto-refine";
@@ -312,6 +315,7 @@ export function buildStageBoundedContext(
     summaryLimit: number;
     maxAssets: number;
     defectLimit: number;
+    requiredOnly?: boolean;
   }): string => {
     const blocks: string[] = [];
     blocks.push(`## Stage: ${stage}`);
@@ -323,6 +327,7 @@ export function buildStageBoundedContext(
       );
     }
 
+    if (opts.requiredOnly) return blocks.join("\n\n");
     if (input.sealedArtifact) {
       const artifactLines: string[] = [];
       if (input.sealedArtifact.revision !== undefined) {
@@ -375,8 +380,10 @@ export function buildStageBoundedContext(
     });
   }
   if (promptText.length > maxChars) {
+    // Budgets apply to optional context only, never to the brief or explicit constraints.
+    const required = renderSections({ summaryLimit: 0, maxAssets: 0, defectLimit: 0, requiredOnly: true });
     truncatedSections.push("boundedCap");
-    promptText = `${promptText.slice(0, maxChars - 1)}…`;
+    promptText = required.length >= maxChars ? required : `${promptText.slice(0, maxChars - 1)}…`;
   }
 
   return {

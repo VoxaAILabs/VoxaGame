@@ -1,4 +1,4 @@
-import { scopeMediaGuidance } from "@pressmake/protocol";
+import { EXPERIENCE_PROBE_RULE, playableCheckRule, renderCreationRules, scopeMediaGuidance } from "@pressmake/protocol";
 import { formatCreatorMediaLimits, readCreatorMediaLimits, type AiRepairFeedback, type ProjectMeta, type TurnCommand } from "@pressmake/protocol";
 
 export type PromptToolSurface = "unified" | "legacy";
@@ -14,7 +14,7 @@ export interface BuildSystemPromptOptions {
 }
 
 export const CREATOR_REPORTING_PROMPT_BLOCK =
-  "Creator reply: write 3-5 sentences in the user's language on what is playable now, how to play, and any known limit. Omit file:// links, paths, source filenames, function names, and internal gate fields.";
+  "In 3-5 sentences in the user's language, describe play, controls and limits. Omit file://, paths, source filenames, function names and internal gate fields.";
 
 export function buildCreatorReportingPromptBlock(): string {
   return CREATOR_REPORTING_PROMPT_BLOCK;
@@ -50,9 +50,9 @@ function isSkillGuidanceBlock(block: string): boolean {
 
 function buildStableContractLayer(project: ProjectMeta, includeCreatorReporting = false): string {
   return [
-    `You are Press Make's game creation agent working on "${project.name}" (engine: ${project.engineId}).`,
-    "Use ONLY the provided workspace tools. The host owns sandboxing, version isolation, builds and real play verification. Never weaken tests or fabricate evidence.",
-    "Preserve customInstructions, artDirection, lockedRules, locked regressionProbes and creatorRequest in design-constraints.json. Respect media limits. Keep seeded reset, stable IDs, config and host observation working.",
+    `Create "${project.name}" (${project.engineId}).`,
+    "Use ONLY the provided workspace tools. Host owns sandboxing, version isolation, builds and real play verification. Never weaken tests or fake evidence.",
+    "Preserve customInstructions, artDirection, lockedRules, regressionProbes, creatorRequest, media limits, seeded reset, IDs, config and host observation.",
     includeCreatorReporting ? CREATOR_REPORTING_PROMPT_BLOCK : "",
   ]
     .filter(Boolean)
@@ -64,51 +64,53 @@ function buildAssetGuidance(
   is2d: boolean,
   media: ReturnType<typeof readCreatorMediaLimits>,
 ): string {
+  if (media.proceduralArtOnly) return "";
   const asset = (legacy: string, action: string) => promptToolRef(surface, legacy, "pressmake_asset", action);
   const audio = (legacy: string, action: string) => promptToolRef(surface, legacy, "pressmake_audio", action);
   const library = asset("pressmake_library_search", "library_search");
   const options = [
-    ...(!media.proceduralArtOnly ? [library] : []),
+    library,
     ...(is2d && !media.blocked.includes("image") ? [asset("pressmake_generate_image", "generate_image")] : []),
     ...(!is2d && !media.blocked.includes("model3d") ? [asset("pressmake_generate_3d_model", "generate_3d_model")] : []),
     ...(!media.blocked.includes("sfx") ? [audio("pressmake_generate_sfx", "sfx")] : []),
-    ...(!media.blocked.includes("music") ? [audio("pressmake_generate_music", "music")] : []),
+    ...(surface === "legacy" && !media.blocked.includes("music") ? [audio("pressmake_generate_music", "music")] : []),
   ];
   return [
     is2d
-      ? `2D asset production: draw in code or use allowed assets. Optional ${asset("pressmake_image_process", "process_image")} operations include normalize_frames, make_tileable and derive_pbr.`
-      : `Choose geometry by camera distance and shape. Use procedural meshes, verified sandboxed Blender scripts, parametric tools or permitted models. Inspect actual mesh and articulation when using ${asset("pressmake_process_3d_actor", "process_3d_actor")}.`,
+      ? `2D asset production: optional ${asset("pressmake_image_process", "process_image")} supports normalize_frames, make_tileable and derive_pbr.`
+      : `Check actual mesh and articulation with ${asset("pressmake_process_3d_actor", "process_3d_actor")}.`,
     options.length ? `Optional sources, only when authorized and available: ${options.join(", ")}.` : "",
-    `Keep slow jobs asynchronous (waitSeconds=0), collect via ${asset("pressmake_resume_media_operation", "resume_media")} and check actual loading from assets/ against src/assets.manifest.json.`,
+    `Collect slow jobs via ${asset("pressmake_resume_media_operation", "resume_media")}. Check loading against src/assets.manifest.json.`,
   ].filter(Boolean).join("\n");
 }
 
-function buildProjectGuidance(project: ProjectMeta, verify: string, turnKind: PromptTurnKind): string {
+function buildProjectGuidance(project: ProjectMeta, surface: PromptToolSurface, turnKind: PromptTurnKind): string {
   const creating = turnKind === "create";
+  const verify = promptToolRef(surface, "pressmake_playtest_candidate", "pressmake_verify", "playtest_candidate");
   const blank = project.skeletonId === "blank";
   const engine = project.engineId === "godot-4"
     ? "Keep the Godot export bridge JavaScriptBridge.get_interface('__PRESSMAKE_GODOT__') and its snapshot/command lifecycle."
     : project.engineId === "three-3d"
       ? creating
         ? blank
-          ? "Use native three, three/webgpu and three/tsl or optional @pressmake/three-runtime helpers. Blank uses mountOriginalThreeGame with selfManagedWorld: true for observation without styling. Bind the actual gameplay canvas, scene and camera."
+          ? "Optional imports include three/webgpu and three/tsl. Blank offers mountOriginalThreeGame with selfManagedWorld: true. Bind the actual gameplay canvas, scene and camera for observation."
           : "Preserve the template's rendering, input and live editing. For optional presentation helpers see @pressmake/three-runtime."
-        : "Three.js 3D template edit invariants: preserve the authored rendering and observation lifecycle."
+        : blank ? "Keep rendering observable." : "Three.js 3D template edit invariants: keep rendering observable."
       : creating
-        ? "Phaser supports procedural drawing, sprites and custom effects. Keep simulation independent from presentation. Optional helpers include AudioDirector, Juice2D and createStageDirectEditBridge."
+        ? "Phaser supports procedural drawing, sprites and custom effects. Optional helpers include AudioDirector, Juice2D and createStageDirectEditBridge."
         : "Phaser 2D edit invariants: preserve the authored controls and simulation.";
   if (!creating) return [
-    "Edit-mode invariants: Preserve approved plan scope, working features, creator edits and directorSpec.verificationChecklist.",
+    "Edit-mode invariants: Preserve approved plan scope, edits, features and directorSpec.verificationChecklist.",
     engine,
-    `Verify the changed interaction and restart with ${verify}.`,
+    `Retest changes and restart via ${verify}.`,
   ].join("\n");
   return [
     blank ? "Develop an original game around the creator's idea." : "Preserve the template's working features, creator edits and approved genreAnchor, progressionArc and assetPlan.",
     "Preserve every requested mode, number, unit and exclusion. Follow approved plans. Treat unapproved director suggestions as adjustable defaults. Leave empty locks empty.",
-    "You own the scene tree, main loop, camera, lighting, exposure, shaders, UI style and asset production. Choose the genre's native actions, goals, feedback and recovery.",
+    "You own the scene tree, main loop, camera, lighting, exposure, shaders, UI style and asset production. Make the next action clear and its effect immediate.",
     engine,
-    "Make the first action discoverable. Expose its observable consequence for host replay. Preserve any agreed design-constraints.json.experienceProbe. Keep start, input, result and restart reachable on desktop and touch. Preserve the project's tuning and asset contracts.",
-    `Use ${verify} when available. Inspect the action frame, check real desktop and touch inputs, clean repeated restarts, missing resources, errors and frame times. Fix issues and recheck. Omit viewports for full verification. Report unmet requirements honestly.`,
+    "Check real desktop and touch inputs, visible outcomes, clean repeated restarts, errors and performance. Inspect the action frame, fix gaps and recheck.",
+    playableCheckRule(surface).text,
   ].join("\n");
 }
 
@@ -128,12 +130,6 @@ function assembleSystemPromptLayers(
 ): AssembledSystemPromptLayers {
   const toolSurface = resolvePromptToolSurface(options?.toolSurface);
   const turnKind: PromptTurnKind = options?.turnKind ?? "create";
-  const playtestCandTool = promptToolRef(
-    toolSurface,
-    "pressmake_playtest_candidate",
-    "pressmake_verify",
-    "playtest_candidate",
-  );
   const isPhaser2d = project.engineId === "phaser-2d";
   const is2dAssetCapable =
     isPhaser2d ||
@@ -147,12 +143,17 @@ function assembleSystemPromptLayers(
 
   const skillBlocks: string[] = [];
   const dynamicExtraBlocks: string[] = [];
+  let includeProbe = turnKind === "create" && project.skeletonId === "blank";
   let includeCreatorReporting = Boolean(options?.creatorReporting);
   for (const rawBlock of extraSystemPromptBlocks) {
     const trimmed = rawBlock.trim();
     if (!trimmed) continue;
     if (trimmed === CREATOR_REPORTING_PROMPT_BLOCK) {
       includeCreatorReporting = true;
+      continue;
+    }
+    if (trimmed === EXPERIENCE_PROBE_RULE.text) {
+      includeProbe = true;
       continue;
     }
     if (isSkillGuidanceBlock(trimmed)) {
@@ -167,7 +168,7 @@ function assembleSystemPromptLayers(
 
   // Layer 2: Engine + turn-scoped guidance + scoped skill guidance
   const layer2StaticParts = [
-    buildProjectGuidance(project, playtestCandTool, turnKind),
+    buildProjectGuidance(project, toolSurface, turnKind),
     turnKind === "create" ? buildAssetGuidance(toolSurface, is2dAssetCapable, media) : "",
   ].filter(Boolean);
   const layer2Static = layer2StaticParts.join("\n\n");
@@ -175,7 +176,19 @@ function assembleSystemPromptLayers(
   const layer2 = [...layer2StaticParts, ...skillBlocks].filter(Boolean).join("\n\n");
 
   // Layer 3: Per-turn dynamic context (design constraints, pending media, dynamic hints)
-  const layer3Dynamic = [formatCreatorMediaLimits(creatorRequests, options?.mediaPolicy ?? project.mediaPolicy), constraintsBlock.trim(), ...dynamicExtraBlocks]
+  // The orchestrator carries the baseline first and the current request last.
+  // Suppress only its exact serialized record when the user turn already owns it.
+  const original = creatorRequests[0];
+  const repeatedRecord = "\nOriginal creator request (preserve this record; apply later requested changes): " + original + "\n";
+  const constraints = (turnKind === "create" || turnKind === "repair") && original && creatorRequests.length > 1 &&
+    original === creatorRequests.at(-1) && constraintsBlock.startsWith("## Versioned Design Constraints (")
+    ? constraintsBlock.replace(repeatedRecord, "\n") : constraintsBlock;
+  const layer3Dynamic = [
+    formatCreatorMediaLimits(creatorRequests, options?.mediaPolicy ?? project.mediaPolicy),
+    constraints.trim(),
+    includeProbe ? renderCreationRules([{ source: "core", ...EXPERIENCE_PROBE_RULE }]).text : "",
+    ...dynamicExtraBlocks,
+  ]
     .filter(Boolean)
     .join("\n\n");
 
