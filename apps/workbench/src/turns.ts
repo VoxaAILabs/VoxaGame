@@ -17,7 +17,7 @@ import {
   type TurnEffortMode,
   type UserPromptImageAttachment,
 } from "@pressmake/protocol";
-import { projectDeepStageTimelinePresentation } from "./live-growth/live-growth-state.js";
+import { projectDeepStageTimelinePresentation, savedJobRevision } from "./live-growth/live-growth-state.js";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { hasCompleteStageObjectList } from "./bridge-client.js";
 import {
@@ -969,8 +969,14 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   let progressGeneration = 0;
+  let progressSignature = "";
   let progressExpiry: ReturnType<typeof setTimeout> | undefined;
   function applyLiveStageProgressSnapshot(next: LiveStageProgressSnapshot | null): void {
+    // The studio stream and the dedicated push deliver the same canonical snapshot.
+    // heartbeatAtIso is part of the signature, so a renewed lease still reschedules expiry.
+    const signature = JSON.stringify([projectState.snapshot?.projectSessionId, turnState.activeTurnToken, next]);
+    if (progressSignature === signature) return;
+    progressSignature = signature;
     ++progressGeneration;
     clearTimeout(progressExpiry);
     if (next?.hasOwner && next.heartbeatAtIso) {
@@ -1052,14 +1058,9 @@ export function createTurnController(context: TurnControllerContext) {
       }
       shell.showToast(context.settings.t("deepStage.toastPaused"));
       return true;
-    } catch (err) {
+    } catch {
       if (!current()) return false;
-      shell.showToast(
-        tr(
-          `暂停失败：${err instanceof Error ? err.message : String(err)}`,
-          `Pause failed: ${err instanceof Error ? err.message : String(err)}`,
-        ),
-      );
+      shell.showToast(context.settings.t("deepStage.toastPauseFailed"));
       return false;
     }
   }
@@ -1100,14 +1101,9 @@ export function createTurnController(context: TurnControllerContext) {
       }
       shell.showToast(context.settings.t("deepStage.toastResumed"));
       return true;
-    } catch (err) {
+    } catch {
       if (!current()) return false;
-      shell.showToast(
-        tr(
-          `继续失败：${err instanceof Error ? err.message : String(err)}`,
-          `Resume failed: ${err instanceof Error ? err.message : String(err)}`,
-        ),
-      );
+      shell.showToast(context.settings.t("deepStage.toastResumeFailed"));
       return false;
     }
   }
@@ -1118,6 +1114,13 @@ export function createTurnController(context: TurnControllerContext) {
     const token = turnState.activeTurnToken;
     const effectiveJobId = jobId ?? localState.latestStageProgress?.jobId;
     const current = controlFence(snap, effectiveJobId);
+    const saved = savedJobRevision(snap, localState.latestStageProgress);
+    const stopped = (ack?: LiveStageProgressSnapshot | null) => {
+      const kept = saved && ack?.jobId === effectiveJobId && ack?.bestRevision === saved &&
+        savedJobRevision(projectState.snapshot, ack) === saved;
+      shell.showToast(kept ? context.settings.t("deepStage.toastStoppedSaved", { revision: saved })
+        : context.settings.t("deepStage.toastStopped"));
+    };
     try {
       if (typeof desktopDeepExt.cancelCreationJob === "function") {
         const res = await desktopDeepExt.cancelCreationJob({
@@ -1142,7 +1145,7 @@ export function createTurnController(context: TurnControllerContext) {
           ? LiveStageProgressSnapshotSchema.safeParse(res.snapshot)
           : null;
         applyLiveStageProgressSnapshot(parsedAck?.success ? parsedAck.data : null);
-        shell.showToast(context.settings.t("deepStage.toastStopped"));
+        stopped(parsedAck?.success ? parsedAck.data : null);
         return true;
       }
       if (typeof desktop.cancelActiveTurn === "function") {
@@ -1163,19 +1166,14 @@ export function createTurnController(context: TurnControllerContext) {
           pendingCancelTokens.add(token);
         }
         applyLiveStageProgressSnapshot(null);
-        shell.showToast(context.settings.t("deepStage.toastStopped"));
+        stopped();
         return true;
       }
       shell.showToast(context.settings.t("deepStage.toastStopUnsupported"));
       return false;
-    } catch (err) {
+    } catch {
       if (!current()) return false;
-      shell.showToast(
-        tr(
-          `停止精修失败：${err instanceof Error ? err.message : String(err)}`,
-          `Failed to stop refining: ${err instanceof Error ? err.message : String(err)}`,
-        ),
-      );
+      shell.showToast(context.settings.t("deepStage.toastStopFailed"));
       return false;
     }
   }
@@ -4377,6 +4375,8 @@ export function createTurnController(context: TurnControllerContext) {
         }
         return;
       }
+      if ((type === "candidate_preview_evicted" || type === "candidate_preview_ready") &&
+          seqEv.projectId !== snap.project.projectId) return;
       if (type === "candidate_preview_evicted" && seqEv.turnToken && typeof ev.candidateId === "string") {
         context.liveGrowth?.handleCandidateEvicted(ev.candidateId, seqEv.turnToken);
         return;

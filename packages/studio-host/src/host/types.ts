@@ -265,6 +265,21 @@ export interface BuiltInteractiveCandidate {
   sourceRevocationSignal?: AbortSignal;
 }
 
+/** Immutable scope of an addressable live preview, including the effective playtest inputs. */
+export interface InteractiveCandidate extends BuiltInteractiveCandidate {
+  readonly id: string;
+  readonly projectSessionId: string;
+  readonly attemptId: string;
+  readonly turnToken: string;
+  readonly ctx: OpenProjectSession;
+  readonly seed: number;
+  readonly sceneId: string;
+  readonly casVersion: number;
+  readonly workerEpoch: number;
+  order: number;
+  previewReadyEmitted: boolean;
+}
+
 export interface PlaySessionReceipt {
   accept(): void;
   discard(): Promise<void>;

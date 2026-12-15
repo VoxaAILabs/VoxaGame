@@ -132,7 +132,7 @@ function startWorkbench(): void {
     const tab = shellState.activeTab;
     dom.appWindow.dataset.activeTab = tab;
     const onAssets = tab === "assets";
-    dom.btnPickMode.classList.toggle("hidden", onAssets);
+    dom.btnPickMode.classList.toggle("hidden", onAssets || !stage.getCurrentPreview());
     if (onAssets) {
       dom.btnPickMode.disabled = true;
     }
@@ -511,7 +511,22 @@ function startWorkbench(): void {
     },
   });
   revisions.setVersionPopover(versionHistory);
+  const liveTools = el("live-growth-tools");
+  const secondaryTools = [dom.btnStagePointEdit, dom.btnStageRestart, dom.btnAspectToggle, dom.btnStageFullscreen];
   const liveGrowth = createLiveGrowthController({
+    detailsContainer: el("live-growth-details"),
+    onVisibility: visible => {
+      // Keep one More menu and one set of shortcuts in both workspace modes.
+      if (visible === (dom.btnStageRestart.parentElement === liveTools)) return;
+      if (visible) liveTools.append(...secondaryTools);
+      else dom.btnStageMore.before(...secondaryTools);
+      dom.stageMorePopover.classList.toggle("has-live-progress", visible);
+    },
+    onDiagnostic: event => stage.recordLiveMount(event),
+    onTurnMetric: (name, elapsedMs) => stage.recordLiveMetric(name, elapsedMs),
+    getActiveJobId: () => turns.getLiveStageProgress()?.jobId,
+    isStageVisible: () => controllersReady && preview.hasUsableStageBox(),
+    isStageOccupied: () => controllersReady && preview.isStageOccupied(),
     hudContainer: dom.liveGrowthHud,
     bubblesContainer: dom.liveGrowthBubbles,
     timelineContainer: dom.liveGrowthTimeline,
@@ -528,9 +543,7 @@ function startWorkbench(): void {
     isProjectSwitching: () => projectState.projectSwitching,
     setPreviewMuted: (muted) => stage.setPreviewMuted(muted),
     isPreviewMuted: () => stage.isPreviewMuted(),
-    onMountLiveCandidate: async (candidateId, opts) => {
-      return await preview.startDraftPreview([], candidateId, opts);
-    },
+    onMountLiveCandidate: (candidateId, opts) => preview.startLiveDraftPreview(candidateId, opts),
     onCaptureThumbnail: () => preview.captureCurrentThumbnail(),
     readWorkspaceMediaAsset: (req) => desktop.readWorkspaceMediaAsset(req),
     onChromeUpdated: () => {
@@ -1061,6 +1074,7 @@ function startWorkbench(): void {
       el(id).classList.toggle("active", k === tab || (isFloatingTuning && k === "game"));
     }
     preview.syncSceneInspectorVisibility();
+    if (controllersReady) liveGrowth.refreshStageAvailability?.();
     if (!isWorkspaceForeground) return;
     if (tab === "game" || isFloatingTuning) preview.resumeDeferredMount();
     if (tab === "game") projects.resumeWorkspaceStage();
@@ -1160,6 +1174,8 @@ function startWorkbench(): void {
     }
     dom.btnWelcomeHeroCreate.disabled = quickDisabled;
     dom.btnStageTitle.disabled = !currentPreview;
+    dom.stagePane.dataset.hasPreview = String(!!currentPreview);
+    dom.btnPickMode.classList.toggle("hidden", !currentPreview || shellState.activeTab === "assets");
     dom.btnStageRestart.disabled = !currentPreview;
     dom.btnStageFullscreen.disabled = !currentPreview;
     dom.btnStageFullscreen.classList.toggle("active", stageState.stageFullscreen);

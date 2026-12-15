@@ -789,6 +789,7 @@ function createWelcomeHarness(opts?: {
 }) {
   const state = createWorkbenchState();
   const dom = makeWelcomeDom();
+  let rollback: PreviewSessionInfo | null = null;
   let welcomeStyle: ArtRecipeFamilyId | null = opts?.initialStyle ?? null;
   let composerStyle: ArtRecipeFamilyId | null = null;
   let currentPreview: PreviewSessionInfo | null = null;
@@ -898,6 +899,7 @@ function createWelcomeHarness(opts?: {
       setAbState: vi.fn(),
       unmount: unmountSpy,
       getCurrentPreview: () => currentPreview,
+      getRollbackPreview: () => currentPreview ?? rollback,
       getBridgeMode: () => bridgeMode,
       getAbState: () => null,
       getLastProjection: () => null,
@@ -1060,6 +1062,7 @@ function createWelcomeHarness(opts?: {
       welcomeStyle = next;
     },
     setBridgeMode: (next: string) => { bridgeMode = next; },
+    setRollback: (preview: PreviewSessionInfo | null) => { rollback = preview; },
     setMountedDigestHex: (next: string) => { mountedDigestHex = next; },
     getComposerStyle: () => composerStyle,
     setActiveSnapshot: (snap: StudioProjectSnapshot | null) => {
@@ -3207,6 +3210,15 @@ describe("Lane R6-A: Shared Offline Playable Pilots & Harbor Post Welcome Channe
     expect(h.dom.btnBlankStartPlan.classList.contains("hidden")).toBe(true);
     expect(h.dom.btnBlankOpenCode.classList.contains("hidden")).toBe(true);
     expect(h.dom.btnBlankStartAi.disabled).toBe(true);
+
+    // During the single-iframe blank navigation, a heartbeat must not put
+    // the creation terrain above a frozen, restorable preview.
+    h.setRollback({ projectSessionId: blankSnap.projectSessionId } as PreviewSessionInfo);
+    h.workspace.renderBlankStageBanner();
+    expect(h.dom.blankStageBanner.classList.contains("hidden")).toBe(true);
+    h.setRollback(null);
+    h.workspace.renderBlankStageBanner();
+    expect(h.dom.blankStageBanner.classList.contains("hidden")).toBe(false);
 
     // Real phase updates reflect creator-friendly Chinese copy
     h.state.turn.activeTurnPhase = "打包游戏";

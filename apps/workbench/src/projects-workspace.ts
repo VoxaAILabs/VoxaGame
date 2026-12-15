@@ -2485,6 +2485,8 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const show = Boolean(
       isBlankUninitializedProject(snap) &&
       !stage.getCurrentPreview() &&
+      stage.getRollbackPreview?.()?.projectSessionId !== snap?.projectSessionId &&
+      !dom.freezeOverlay?.classList.contains("visible") &&
       !context.liveGrowth?.hasLivePreview() &&
       !godotBannerVisible,
     );

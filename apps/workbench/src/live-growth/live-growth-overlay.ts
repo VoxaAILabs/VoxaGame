@@ -1,7 +1,6 @@
 import { tr } from "../i18n/runtime-locale.js";
 import {
   formatAudioDurationLabel,
-  formatLivePreviewBadgeLabel,
   formatModel3dMetrics,
   type LiveGrowthBubbleItem,
   type LiveGrowthStateStore,
@@ -26,8 +25,6 @@ export interface LiveGrowthOverlayDeps {
   bubblesContainer: HTMLElement;
   store: LiveGrowthStateStore;
   onToggleMute: () => void;
-  onApplyPendingCandidate: () => void;
-  isStageAwaitingFirstPreview?: () => boolean;
   resolveBubbleAudioUrl: (item: LiveGrowthBubbleItem) => Promise<string | null>;
   onAuditionChange?: (playing: boolean) => void;
   createAudio?: (src: string) => AuditionAudioHandle;
@@ -57,19 +54,6 @@ function svgPath(d: string): SVGPathElement {
   const p = document.createElementNS(SVG_NS, "path");
   p.setAttribute("d", d);
   return p;
-}
-
-function createSpeakerIcon(muted: boolean): SVGSVGElement {
-  return createSvgIcon("0 0 16 16", 13, 13, (svg) => {
-    svg.appendChild(svgPath("M2.8 6.2h2.5L8.6 3.5v9l-3.3-2.7H2.8V6.2z"));
-    if (muted) {
-      svg.appendChild(svgPath("M11 6l3 4"));
-      svg.appendChild(svgPath("M14 6l-3 4"));
-    } else {
-      svg.appendChild(svgPath("M10.9 5.8a3.2 3.2 0 0 1 0 4.4"));
-      svg.appendChild(svgPath("M12.7 4.2a5.4 5.4 0 0 1 0 7.6"));
-    }
-  });
 }
 
 function createCubeIcon(): SVGSVGElement {
@@ -108,13 +92,6 @@ function createPlayPauseIcon(playing: boolean): SVGSVGElement {
   });
 }
 
-function createChevronRightIcon(): SVGSVGElement {
-  return createSvgIcon("0 0 16 16", 11, 11, (svg) => {
-    svg.setAttribute("stroke-width", "1.7");
-    svg.appendChild(svgPath("M6.2 3.8L10.4 8l-4.2 4.2"));
-  });
-}
-
 function defaultCreateAudio(src: string): AuditionAudioHandle {
   if (typeof Audio !== "undefined") {
     return new Audio(src) as unknown as AuditionAudioHandle;
@@ -130,7 +107,15 @@ export class LiveGrowthOverlay {
   private activeAudioBubbleId: string | null = null;
   private audioRequestSeq = 0;
 
-  constructor(private readonly deps: LiveGrowthOverlayDeps) {}
+  private readonly mute = document.createElement("button");
+
+  constructor(private readonly deps: LiveGrowthOverlayDeps) {
+    this.mute.type = "button";
+    this.mute.className = "quiet-btn pm-lg-mute-btn";
+    this.mute.dataset.action = "toggle-mute";
+    this.mute.addEventListener("click", deps.onToggleMute);
+    deps.hudContainer.appendChild(this.mute);
+  }
 
   stopAudio(): void {
     this.audioRequestSeq += 1;
@@ -246,120 +231,14 @@ export class LiveGrowthOverlay {
   renderHud(): void {
     const snap = this.deps.store.getSnapshot();
     const hud = this.deps.hudContainer;
-    const awaitingFirstPreview = Boolean(this.deps.isStageAwaitingFirstPreview?.());
-    const isBuilding = snap.probeState === "probing" || snap.probeState === "editing_in_progress";
-    const hasPending = Boolean(snap.pendingCandidate);
-    const hasLiveCandidate = snap.turnActive && Boolean(snap.activeLiveCandidateId);
-    const shouldShow =
-      !awaitingFirstPreview &&
-      (hasPending ||
-        (snap.turnActive && (isBuilding || (hasLiveCandidate && Boolean(snap.latestBadgeLabel)))));
-
-    hud.classList.toggle("hidden", !shouldShow);
-    if (!shouldShow) {
-      hud.replaceChildren();
-      return;
-    }
-
-    const pill = document.createElement("div");
-    pill.className = "pm-lg-pill";
-    if (snap.pendingCandidate) {
-      pill.classList.add("is-ready", "pm-lg-pill-pending");
-      pill.dataset.probeState = "pending_swap";
-      const swapBtn = document.createElement("button");
-      swapBtn.type = "button";
-      swapBtn.className = "pm-lg-swap-btn";
-      swapBtn.dataset.action = "apply-pending-candidate";
-      swapBtn.dataset.candidateId = snap.pendingCandidate.candidateId;
-
-      const swapDot = document.createElement("span");
-      swapDot.className = "pm-lg-dot is-ready";
-      swapDot.setAttribute("aria-hidden", "true");
-      swapBtn.appendChild(swapDot);
-
-      const swapLabel = document.createElement("span");
-      swapLabel.className = "pm-lg-swap-label";
-      swapLabel.textContent = tr("新版本已就绪 · 切换", "Updated version ready · Switch");
-      swapBtn.appendChild(swapLabel);
-
-      const swapChevron = document.createElement("span");
-      swapChevron.className = "pm-lg-swap-chevron";
-      swapChevron.appendChild(createChevronRightIcon());
-      swapBtn.appendChild(swapChevron);
-
-      swapBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        this.deps.onApplyPendingCandidate();
-      });
-      pill.appendChild(swapBtn);
-      hud.replaceChildren(pill);
-      return;
-    }
-    if (isBuilding) {
-      pill.classList.add("is-building");
-      pill.dataset.probeState = snap.probeState;
-    } else {
-      pill.classList.add("is-ready");
-      pill.dataset.probeState = "live_ready";
-    }
-
-    const dot = document.createElement("span");
-    dot.className = `pm-lg-dot ${isBuilding ? "is-building" : "is-ready"}`;
-    dot.setAttribute("aria-hidden", "true");
-    pill.appendChild(dot);
-
-    const copy = document.createElement("div");
-    copy.className = "pm-lg-pill-copy";
-
-    const title = document.createElement("span");
-    title.className = "pm-lg-pill-title";
-    title.textContent =
-      isBuilding && snap.statusMessage
-        ? snap.statusMessage
-        : formatLivePreviewBadgeLabel(snap.latestBadgeLabel, {
-            stageKind: snap.latestStageKind,
-          });
-    copy.appendChild(title);
-
-    if (isBuilding && snap.keepingLastGood) {
-      const sub = document.createElement("span");
-      sub.className = "pm-lg-pill-sub";
-      sub.textContent = tr("当前画面保持运行", "Current preview stays playable");
-      copy.appendChild(sub);
-    }
-
-    pill.appendChild(copy);
-
-    if (hasLiveCandidate) {
-      const muteBtn = document.createElement("button");
-      muteBtn.type = "button";
-      muteBtn.className = `pm-lg-mute-btn${snap.autoMuted ? " is-muted" : ""}${!snap.autoMuted && snap.muteAwaitingGesture ? " is-awaiting-gesture" : ""}`;
-      muteBtn.dataset.action = "toggle-mute";
-      muteBtn.setAttribute("aria-pressed", String(snap.autoMuted));
-      muteBtn.title = snap.autoMuted
-        ? tr("当前自动静音，点此实时开启游戏声音", "Auto-muted — click to enable game audio")
-        : snap.muteAwaitingGesture
-          ? tr("浏览器需要一次点击手势，请点一下游戏画面开启声音", "Browser requires a click — click the game canvas to enable sound")
-          : tr("点击静音当前实时画面", "Click to mute live preview");
-
-      muteBtn.appendChild(createSpeakerIcon(snap.autoMuted));
-      const muteLabel = document.createElement("span");
-      muteLabel.className = "pm-lg-mute-label";
-      muteLabel.textContent = snap.autoMuted
-        ? tr("已静音 · 点此开启声音", "Muted · Click to Unmute")
-        : snap.muteAwaitingGesture
-          ? tr("点一下画面开启声音", "Click Canvas for Audio")
-          : tr("静音", "Mute");
-      muteBtn.appendChild(muteLabel);
-
-      muteBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        this.deps.onToggleMute();
-      });
-      pill.appendChild(muteBtn);
-    }
-
-    hud.replaceChildren(pill);
+    const visible = snap.turnActive && !!snap.activeLiveCandidateId;
+    hud.classList.toggle("hidden", !visible);
+    if (!visible) return;
+    this.mute.setAttribute("aria-pressed", String(snap.autoMuted));
+    const label = snap.autoMuted ? tr("开启游戏声音", "Unmute game")
+      : snap.muteAwaitingGesture ? tr("点一下画面开启声音", "Click the stage for sound")
+        : tr("静音", "Mute game");
+    if (this.mute.textContent !== label) this.mute.textContent = label;
   }
 
   renderBubbles(): void {

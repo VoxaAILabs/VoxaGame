@@ -1082,9 +1082,9 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header {
 /* Frosted Bottom Stage Control Bar — Borderless Ghost Controls */
 .stage-floating-hud,
 .stage-bottom-bar {
-  height: 38px;
-  min-height: 38px;
-  padding: 0 14px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
   gap: 10px;
   background: var(--pm-craft-stage-glass);
   backdrop-filter: blur(18px) saturate(160%);
@@ -1440,129 +1440,66 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header {
 .pm-deep-stage-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex: 1 1 auto;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-}
-
-.pm-deep-stage-meta {
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
+  flex: 1 1 0;
   min-width: 0;
-  overflow: hidden;
+  color: var(--pm-text);
+  font-family: var(--pm-font-sans);
 }
 
 .pm-deep-stage-status {
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--pm-text);
-  white-space: nowrap;
+  min-width: 0;
+  margin-right: auto;
   overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
 
 .pm-deep-stage-elapsed {
-  font-size: 11px;
-  color: var(--pm-text-3);
+  font-size: 12px;
+  color: var(--pm-text-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.pm-deep-stage-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
 }
 
 .pm-deep-stage-btn {
-  height: 22px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 6px;
+  flex: none;
+  height: 25px;
+  padding-inline: 10px;
+  border: none;
+  border-radius: 7px;
   background: var(--pm-craft-tonal-btn);
   color: var(--pm-text);
-  font-family: var(--pm-font-sans);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
+  font: 500 12px var(--pm-font-sans);
   white-space: nowrap;
-  transition: background 140ms ease, color 140ms ease;
+  cursor: pointer;
 }
 
-.pm-deep-stage-btn:hover:not(:disabled) {
-  background: var(--pm-craft-tonal-btn-hover);
-  color: #ffffff;
+.pm-deep-stage-btn:hover:not(:disabled) { background: var(--pm-craft-tonal-btn-hover); }
+.pm-deep-stage-btn:disabled { cursor: default; opacity: 0.55; }
+.pm-deep-stage-btn:focus-visible { outline: 2px solid var(--pm-text-2); outline-offset: 1px; }
+
+.pm-deep-stage-btn.pm-lg-primary {
+  background: var(--pm-lg-primary-bg);
+  color: var(--pm-lg-primary-fg);
+  font-weight: 600;
 }
+
+.pm-deep-stage-btn.pm-lg-primary:hover:not(:disabled) { background: var(--pm-lg-primary-hover); }
 
 .pm-deep-stage-stop-btn {
-  border: 0;
-  background: transparent;
-  color: rgba(248, 113, 113, 0.86);
+  margin: 6px 6px 0 0;
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 27px;
 }
 
-.pm-deep-stage-stop-btn:hover:not(:disabled) {
-  border: 0;
-  background: rgba(248, 113, 113, 0.08);
-  color: rgba(252, 165, 165, 0.96);
+.pm-deep-stage-stop-btn.is-confirming {
+  color: #ff9893;
+  background: rgba(244, 100, 94, 0.11);
 }
 
-.pm-deep-stage-gaps {
-  padding: 2px 14px 6px;
-  font-size: 11px;
-  color: var(--pm-text-3);
-  border: 0;
-  background: transparent;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.pm-deep-stage-steps {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 2px 0 6px;
-}
-
-.pm-deep-stage-step {
-  font-size: 11px;
-  color: var(--pm-text-3);
-  border: 0;
-  background: transparent;
-  padding: 2px 6px;
-  border-radius: 5px;
-}
-
-.pm-deep-stage-step.is-running,
-.pm-deep-stage-step.is-completed {
-  color: var(--pm-text);
-  background: var(--pm-craft-tonal-btn);
-}
-
-.pm-deep-stage-step.is-paused {
-  color: var(--pm-text-2);
-  background: var(--pm-craft-step-bg);
-}
-
-[data-theme="light"] .pm-deep-stage-btn:hover:not(:disabled),
-:root[data-theme="light"] .pm-deep-stage-btn:hover:not(:disabled) {
-  color: var(--pm-text);
-}
-
-[data-theme="light"] .pm-deep-stage-stop-btn,
-:root[data-theme="light"] .pm-deep-stage-stop-btn {
-  color: rgba(185, 28, 28, 0.82);
-}
-
-[data-theme="light"] .pm-deep-stage-stop-btn:hover:not(:disabled),
-:root[data-theme="light"] .pm-deep-stage-stop-btn:hover:not(:disabled) {
-  background: rgba(185, 28, 28, 0.07);
-  color: rgba(153, 27, 27, 0.96);
-}
+[data-theme="light"] .pm-deep-stage-stop-btn.is-confirming { color: #ab3431; }

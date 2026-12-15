@@ -27,6 +27,9 @@
     </div>
   </div>
   <div class="popover stage-more-popover" id="stage-more-popover" popover="manual" role="group" aria-label="更多舞台工具" data-i18n-aria-label="stage.moreToolsAria">
+    <div id="live-growth-details"></div>
+    <div class="pm-lg-hud hidden" id="live-growth-hud"></div>
+    <div class="pm-lg-tools" id="live-growth-tools"></div>
     <button class="quiet-btn" id="btn-more-annotate" type="button" title="冻结当前画面画圈标注并直接发给 AI 精修" data-i18n="stage.annotate" data-i18n-title="stage.annotateTitle" disabled>
       画圈标注
     </button>
@@ -122,7 +125,6 @@
         </div>
       </div>
 
-      <div class="pm-lg-hud hidden" id="live-growth-hud" role="status" aria-live="polite" aria-label="实时成长预览状态" data-i18n-aria-label="stage.liveGrowthHudAria"></div>
       <aside class="pm-lg-bubbles hidden" id="live-growth-bubbles" aria-label="实时资产与试玩动态" data-i18n-aria-label="stage.liveGrowthBubblesAria"></aside>
 
       <div class="godot-stage-banner hidden" id="godot-stage-banner">
@@ -234,7 +236,8 @@
     </div>
 
     <div class="stage-floating-hud stage-bottom-bar" id="stage-floating-hud" role="toolbar" aria-label="试玩舞台快捷控制" data-i18n-aria-label="stage.hudAria">
-      <div class="stage-hud-hint" id="stage-hud-hint" data-i18n="stage.hudHintDefault">WASD / 方向键移动 · 点击画面试玩</div>
+      <section class="pm-lg-timeline hidden" id="live-growth-timeline" aria-label="制作进度与试玩" data-i18n-aria-label="stage.liveGrowthTimelineAria"></section>
+      <div class="stage-hud-hint" id="stage-hud-hint" data-i18n="stage.hudHintDefault">点击画面试玩</div>
       <div class="stage-hud-actions">
         <button class="stage-hud-btn" id="btn-stage-point-edit" type="button" aria-pressed="false" title="在画面上点一下或拖一个框，把精准位置和截图带进对话让 AI 修改" data-i18n-title="stage.pointEditBtnTitle" disabled>
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -269,8 +272,6 @@
         </button>
       </div>
     </div>
-
-    <section class="pm-lg-timeline hidden" id="live-growth-timeline" aria-label="本轮试玩进度与版本历史" data-i18n-aria-label="stage.liveGrowthTimelineAria"></section>
 
     <section class="pm-art-recipe-dock hidden" id="stage-art-recipe-bar" aria-label="画风切换" data-i18n-aria-label="artRecipe.switcherBarAria"></section>
 

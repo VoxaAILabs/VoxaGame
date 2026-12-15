@@ -45,6 +45,33 @@ export type LiveGrowthBubbleEvent = Extract<LiveGrowthEvent, { type: "live_growt
 export type LiveGrowthVfxSummary = NonNullable<LiveGrowthBubblePayload["vfxSummary"]>;
 export type LiveGrowthModel3dSummary = NonNullable<LiveGrowthBubblePayload["model3dSummary"]>;
 
+export type LiveStageGuard = "project" | "tab" | "recording" | "annotation" | "comparison" | "tuning" | "picking" | "pointer" | "hidden" | "occupied";
+export type LiveMountFailure = "prepare" | "expired" | "identity" | "base" | "blocked" | "cancelled" |
+  "freeze" | "load" | "frame" | "runtime" | "confirmation";
+export type LiveMountPhase = "prepare" | "freeze" | "load" | "frame" | "confirm" | "rollback" | "focus" | "focus-skipped";
+export type LiveMountResult =
+  | { ok: true; preview: PreviewSessionInfo }
+  | { ok: false; reason: LiveMountFailure; restored: boolean };
+export type LiveTurnMetric = "first-build" | "first-confirmed-frame" | "first-playable";
+export interface LiveMountTrace {
+  request: number;
+  intent: "manual" | "auto";
+  phases: Partial<Record<LiveMountPhase, number>>;
+  guard?: LiveStageGuard;
+  outcome: LiveMountFailure | LiveStageGuard | "mounted" | "focused";
+  elapsedMs: number;
+}
+export interface LiveGrowthMountCandidateOptions {
+  captureFreeze: boolean;
+  muted: boolean;
+  isLiveGrowth: true;
+  intent: "manual" | "auto";
+  expected: { projectId: string; projectSessionId: string; turnToken: string; candidateId: string; artifactDigestHex: string };
+  canSwap: () => boolean;
+  signal: AbortSignal;
+  trace: (phase: LiveMountPhase) => void;
+}
+
 export interface LiveGrowthController {
   beginTurn(turnToken: string, projectSessionId: string): void;
   handleStudioEvent(seqEv: SequencedStudioEvent): boolean;
@@ -79,6 +106,7 @@ export interface LiveGrowthController {
   getDeepStageProgress(): LiveStageProgressSnapshot | null;
   getStatusMessage?(): string | null;
   closeMilestonePopover(): boolean;
+  refreshStageAvailability?(): void;
   refreshLocale?(): void;
   dispose(): void;
 }

@@ -94,6 +94,16 @@ describe("App-wide i18n completeness regression gate", () => {
     expect(placeholderMismatches).toEqual([]);
   });
 
+  it("never promises to keep playable content without a version-bound stop receipt", () => {
+    for (const locale of ["zh-CN", "en-US"] as const) {
+      const dict = I18N_DICTIONARIES[locale];
+      expect(dict["deepStage.stopRefining"] + dict["deepStage.toastStopped"]).not.toMatch(/保留|可玩|keep|preserv|playable/i);
+      expect(dict["deepStage.stopSaved"]).toContain("v{revision}");
+      expect(dict["deepStage.toastStoppedSaved"]).toContain("v{revision}");
+      expect(dict["stage.hudHintDefault"]).not.toMatch(/WASD/i);
+    }
+  });
+
   it("ensures every HTML partial has valid data-i18n* keys and 0 Chinese leaks after en-US translation", () => {
     const srcDir = path.resolve(path.dirname(new URL(import.meta.url).pathname));
     const partialsDir = path.join(srcDir, "partials");

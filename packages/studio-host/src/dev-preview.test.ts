@@ -681,7 +681,7 @@ describe("DraftPreviewManager", () => {
       expect(manager.getActiveDraft()?.draftId).toBe(pending4.draftId);
       expect((await fetch(`${pending4.baseUrl}/`)).status).toBe(200);
 
-      // 5. Built candidate pending lease timeout also invokes onActivated release cleanup hook
+      // 5. Built candidate pending lease timeout and scoped activation also invokes onActivated release cleanup hook
       const builtOut = path.join(os.tmpdir(), `pm-cand-timeout-${Date.now()}`);
       tempRoots.push(builtOut);
       const workspaceCopy = path.join(builtOut, "work");
@@ -710,6 +710,21 @@ describe("DraftPreviewManager", () => {
       expect(releaseLease).toHaveBeenCalledTimes(1);
       expect(manager.getPendingDraft()).toBeNull();
       await expect(fetch(`${timedOutCand.baseUrl}/`)).rejects.toThrow();
+
+      const scoped = await manager.startBuiltCandidate({
+        projectId: "proj-draft", projectSessionId: "sess-defer", baseRevision: null, baseSourceRev,
+        frameAncestorsOrigin: "pressmake://workbench", candidateId: "22222222-2222-4222-8222-222222222222",
+        turnToken: "another-turn", artifact: builtArtifact, seed: 91, sceneId: "new-scene",
+        deferActivation: true, onActivated: () => releaseLease,
+      });
+      if (scoped.superseded) throw new Error("Expected a pending scoped candidate");
+      expect(scoped).toMatchObject({ seed: 91, sceneId: "new-scene", turnToken: "another-turn", baseRevision: null });
+      expect(await manager.settleCandidate("wrong-session", scoped.draftGeneration, true)).toBe(false);
+      expect(await manager.settleCandidate("sess-defer", timedOutCand.draftGeneration, true)).toBe(false);
+      expect(manager.getPendingDraft()?.candidateId).toBe(scoped.candidateId);
+      expect(await manager.settleCandidate("sess-defer", scoped.draftGeneration, true, "0".repeat(64))).toBe(false);
+      expect(manager.getPendingDraft()).toBeNull();
+      expect(releaseLease).toHaveBeenCalledTimes(2);
       expect(manager.getActiveDraft()?.draftId).toBe(pending4.draftId);
       expect((await fetch(`${pending4.baseUrl}/`)).status).toBe(200);
     } finally {

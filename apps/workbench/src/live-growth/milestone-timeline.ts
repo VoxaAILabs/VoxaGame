@@ -1,538 +1,254 @@
-import { tr } from "../i18n/runtime-locale.js";
-import { formatRelativeTime } from "../state.js";
-import {
-  formatMilestoneStepCode,
-  projectDeepStageTimelinePresentation,
-  type LiveGrowthStateStore,
-} from "./live-growth-state.js";
-import {
-  isSafeImageDataUrl,
-  type GrowthMilestoneEntry,
-  type LiveGrowthStageKind,
-} from "./types.js";
+import { tr, tt } from "../i18n/runtime-locale.js";
+import { projectDeepStageTimelinePresentation, type LiveGrowthStateStore } from "./live-growth-state.js";
+import type { LiveMountFailure, LiveStageGuard } from "./types.js";
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-const POPOVER_WIDTH = 264;
-const POPOVER_HEIGHT = 236;
-const VIEWPORT_MARGIN = 12;
-
-export interface MilestoneRectLike {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-  width: number;
-  height: number;
+export interface LiveStagePresentation {
+  mounted: boolean;
+  switching: boolean;
+  opening: boolean;
+  engaged: boolean;
+  blocked: LiveStageGuard | null;
+  failure: { reason: LiveMountFailure; restored: boolean; retryId: string | null } | null;
+  savedRevision: number | null;
 }
 
-export interface AnchoredMilestonePopoverPosition {
-  left: number;
-  top: number;
-  placement: "above" | "below";
-}
-
-export function computeMilestonePopoverPosition(
-  anchor: MilestoneRectLike,
-  viewportWidth: number,
-  viewportHeight: number,
-  popoverWidth = POPOVER_WIDTH,
-  popoverHeight = POPOVER_HEIGHT,
-): AnchoredMilestonePopoverPosition {
-  const maxLeft = Math.max(VIEWPORT_MARGIN, viewportWidth - popoverWidth - VIEWPORT_MARGIN);
-  const centeredLeft = anchor.left + anchor.width / 2 - popoverWidth / 2;
-  const left = Math.round(Math.min(Math.max(centeredLeft, VIEWPORT_MARGIN), maxLeft));
-
-  const spaceAbove = anchor.top - VIEWPORT_MARGIN - 8;
-  if (spaceAbove >= popoverHeight || anchor.top >= viewportHeight - anchor.bottom) {
-    const top = Math.max(VIEWPORT_MARGIN, Math.round(anchor.top - popoverHeight - 8));
-    return { left, top, placement: "above" };
-  }
-  const maxTop = Math.max(VIEWPORT_MARGIN, viewportHeight - popoverHeight - VIEWPORT_MARGIN);
-  const top = Math.min(maxTop, Math.round(anchor.bottom + 8));
-  return { left, top, placement: "below" };
-}
-
-export interface MilestoneTimelineDeps {
+type Control = (jobId: string) => void | boolean | Promise<void | boolean>;
+interface TimelineDeps {
   container: HTMLElement;
+  detailsContainer?: HTMLElement;
   store: LiveGrowthStateStore;
+  stage?: () => LiveStagePresentation;
+  onVisibility?: (visible: boolean) => void;
   onSelectLiveCandidate: (candidateId: string) => void;
-  onPauseDeepCreation?: (jobId: string) => void | boolean | Promise<void | boolean>;
-  onResumeDeepCreation?: (jobId: string) => void | boolean | Promise<void | boolean>;
-  onCancelDeepCreation?: (jobId: string) => void | boolean | Promise<void | boolean>;
+  onPauseDeepCreation?: Control;
+  onResumeDeepCreation?: Control;
+  onCancelDeepCreation?: Control;
 }
 
-function stageGlyphPath(stageKind: LiveGrowthStageKind): string {
-  switch (stageKind) {
-    case "graybox":
-      return "M3 4.5h10v7H3zM6 8h4";
-    case "gameplay":
-      return "M3.5 9.5a2.5 2.5 0 0 1 2.2-2.5h4.6a2.5 2.5 0 0 1 2.2 2.5l.4 2a1.3 1.3 0 0 1-2.2 1l-1.3-1.2H6.6L5.3 12.5a1.3 1.3 0 0 1-2.2-1l.4-2z";
-    case "model3d":
-      return "M8 2.2L13 5v6L8 13.8 3 11V5L8 2.2zM8 8v5.8M8 8L3 5M8 8l5-3";
-    case "vfx_audio":
-      return "M8 2.4l1.4 3.6 3.6 1.4-3.6 1.4L8 12.4 6.6 8.8 3 7.4l3.6-1.4L8 2.4z";
-    case "polish":
-      return "M3.5 8.4l3 3 6-6.2";
-    default:
-      return "M4 8h8M8 4v8";
+function guardHint(reason: LiveStageGuard): string {
+  switch (reason) {
+    case "annotation": return tr("完成标注后可切换", "Finish annotating to switch");
+    case "recording": return tr("停止录制后可切换", "Stop recording to switch");
+    case "comparison": return tr("退出对比后可切换", "Exit comparison to switch");
+    case "tuning": return tr("保存或还原调参后可切换", "Save or reset tuning to switch");
+    case "picking": return tr("退出选取后可切换", "Finish picking to switch");
+    case "pointer": return tr("释放鼠标后可切换", "Release the pointer to switch");
+    case "project": return tr("正在切换项目", "Switching projects");
+    case "tab": case "hidden": return tr("返回舞台后可试玩", "Return to the stage to play");
+    case "occupied": return tr("舞台正在切换", "Stage is busy");
   }
 }
 
-function createStageGlyph(stageKind: LiveGrowthStageKind): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("width", "16");
-  svg.setAttribute("height", "16");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.45");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(SVG_NS, "path");
-  path.setAttribute("d", stageGlyphPath(stageKind));
-  svg.appendChild(path);
-  return svg;
+function failureHint(reason: LiveMountFailure): string {
+  switch (reason) {
+    case "base": return tr("项目版本已变更", "Project revision changed");
+    case "identity": case "expired": return tr("草稿已失效", "Draft expired");
+    case "freeze": return tr("无法冻结上一帧", "Could not freeze the previous frame");
+    case "load": return tr("草稿加载失败", "Draft failed to load");
+    case "frame": return tr("未收到有效首帧", "No valid first frame");
+    case "runtime": return tr("草稿运行出错", "Draft runtime error");
+    case "confirmation": return tr("未能确认新画面", "Preview confirmation failed");
+    case "blocked": case "cancelled": return tr("切换已中断", "Switch interrupted");
+    case "prepare": return tr("草稿准备失败", "Draft preparation failed");
+  }
 }
 
-function createChevronIcon(expanded: boolean): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("width", "12");
-  svg.setAttribute("height", "12");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.6");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(SVG_NS, "path");
-  path.setAttribute("d", expanded ? "M4 6.2l4 4 4-4" : "M6.2 4l4 4-4 4");
-  svg.appendChild(path);
-  return svg;
+function update(node: HTMLElement, text: string): void {
+  if (node.textContent !== text) node.textContent = text;
 }
 
+function button(className: string): HTMLButtonElement {
+  const node = document.createElement("button");
+  node.type = "button";
+  node.className = className;
+  return node;
+}
+
+/** One toolbar for the lifetime of the workspace. Only its status is a live region. */
 export class MilestoneTimelineView {
-  private hoveredMilestoneId: string | null = null;
-  private popoverAnchorRect: MilestoneRectLike | null = null;
-  private closePopoverTimer: ReturnType<typeof setTimeout> | null = null;
-  private popoverEl: HTMLElement | null = null;
+  private readonly status = document.createElement("span");
+  private readonly time = document.createElement("span");
+  private readonly warning = document.createElement("span");
+  private readonly primary = button("pm-deep-stage-btn pm-lg-primary");
+  private readonly pause = button("pm-deep-stage-btn");
+  private readonly details = document.createElement("div");
+  private readonly receipt = document.createElement("div");
+  private readonly phase = document.createElement("div");
+  private readonly gap = document.createElement("div");
+  private readonly reason = document.createElement("div");
+  private readonly stop = button("pm-deep-stage-btn pm-deep-stage-stop-btn");
+  private readonly cancel = button("pm-deep-stage-btn");
+  private confirming = "";
+  private busy: string | null = null;
+  private disposed = false;
+  private pressedTarget: string | null = null;
 
-  constructor(private readonly deps: MilestoneTimelineDeps) {}
+  constructor(private readonly deps: TimelineDeps) {
+    this.status.className = "pm-deep-stage-status";
+    this.status.setAttribute("role", "status");
+    this.time.className = "pm-deep-stage-elapsed";
+    this.warning.className = "pm-lg-warning";
+    this.warning.id = "live-switch-warning";
+    this.primary.setAttribute("aria-describedby", this.warning.id);
+    this.primary.addEventListener("pointerdown", () => { this.pressedTarget = this.primary.dataset.candidateId ?? null; });
+    this.primary.addEventListener("pointercancel", () => { this.pressedTarget = null; });
+    this.primary.addEventListener("keydown", () => { this.pressedTarget = null; });
+    this.primary.addEventListener("click", event => {
+      const id = event.detail ? this.pressedTarget ?? this.primary.dataset.candidateId : this.primary.dataset.candidateId;
+      this.pressedTarget = null;
+      if (id) deps.onSelectLiveCandidate(id);
+    });
+    this.pause.addEventListener("click", () => void this.control(false));
+    this.stop.addEventListener("click", () => void this.control(true));
+    this.cancel.addEventListener("click", () => { this.closePopover(); this.stop.focus(); });
+    this.details.className = "pm-lg-details";
+    this.details.hidden = true;
+    this.receipt.className = "pm-lg-receipt";
+    this.phase.className = "pm-lg-phase";
+    this.gap.className = "pm-lg-gap";
+    this.reason.className = "pm-lg-reason";
+    this.details.append(this.receipt, this.phase, this.gap, this.reason, this.stop, this.cancel);
+    deps.container.classList.add("pm-deep-stage-bar");
+    deps.container.append(this.status, this.time, this.warning, this.primary, this.pause);
+    (deps.detailsContainer ?? deps.container).appendChild(this.details);
+  }
+
+  private async control(stop: boolean): Promise<void> {
+    const progress = this.deps.store.getDeepStageProgress();
+    if (!progress || this.busy || this.disposed) return;
+    const view = projectDeepStageTimelinePresentation(progress);
+    const snap = this.deps.store.getSnapshot();
+    if (!snap.turnActive && snap.activeTurnToken) return;
+    if (stop ? !view.showStopRefining : !view.showPauseResume) return;
+    const job = progress.jobId;
+    const key = this.confirmationKey(job);
+    if (stop && this.confirming !== key) {
+      this.confirming = key;
+      this.render();
+      return;
+    }
+    const run = stop ? this.deps.onCancelDeepCreation :
+      progress.paused ? this.deps.onResumeDeepCreation : this.deps.onPauseDeepCreation;
+    if (!run) return;
+    this.confirming = "";
+    this.busy = job;
+    this.render();
+    try {
+      // Only the fenced receipt in turns.ts may change the job or its paused state.
+      await run(job);
+    } finally {
+      if (this.busy === job) this.busy = null;
+      this.render();
+    }
+  }
+
+  private confirmationKey(job: string): string {
+    return JSON.stringify([this.deps.store.getSnapshot().projectSessionId, job, this.deps.stage?.().savedRevision]);
+  }
 
   closePopover(): boolean {
-    this.clearCloseTimer();
-    if (!this.hoveredMilestoneId) return false;
-    this.hoveredMilestoneId = null;
-    this.popoverAnchorRect = null;
-    if (this.popoverEl) {
-      this.popoverEl.classList.add("hidden");
-      this.popoverEl.replaceChildren();
-    }
+    if (!this.confirming) return false;
+    this.confirming = "";
+    this.render();
     return true;
   }
 
-  private clearCloseTimer(): void {
-    if (this.closePopoverTimer !== null) {
-      clearTimeout(this.closePopoverTimer);
-      this.closePopoverTimer = null;
-    }
-  }
-
-  private scheduleClosePopover(): void {
-    this.clearCloseTimer();
-    this.closePopoverTimer = setTimeout(() => {
-      this.closePopoverTimer = null;
-      this.closePopover();
-    }, 140);
-  }
-
-  private openPopoverFor(entry: GrowthMilestoneEntry, anchorEl: HTMLElement): void {
-    this.clearCloseTimer();
-    this.hoveredMilestoneId = entry.id;
-    const rect =
-      typeof anchorEl.getBoundingClientRect === "function"
-        ? anchorEl.getBoundingClientRect()
-        : { left: 120, top: 420, right: 240, bottom: 510, width: 120, height: 90 };
-    this.popoverAnchorRect = {
-      left: rect.left,
-      top: rect.top,
-      right: rect.right,
-      bottom: rect.bottom,
-      width: rect.width,
-      height: rect.height,
-    };
-    this.renderPopover();
-  }
-
   render(): void {
+    if (this.disposed) return;
     const { container, store } = this.deps;
     const snap = store.getSnapshot();
-    const milestones = snap.inTurnMilestones;
     const visible = store.shouldShowTimeline();
-
     container.classList.toggle("hidden", !visible);
-    if (!visible) {
-      this.closePopover();
-      container.replaceChildren();
-      this.popoverEl = null;
-      return;
+    this.deps.onVisibility?.(visible);
+    const progress = snap.deepStageProgress;
+    const stage = visible ? this.deps.stage?.() : undefined;
+    const fenced = !snap.turnActive && !!snap.activeTurnToken;
+    const saved = stage?.savedRevision;
+    const view = progress && projectDeepStageTimelinePresentation(progress);
+    const active = snap.activeLiveCandidateId;
+    const pending = snap.pendingCandidate?.candidateId;
+    const failure = stage?.failure;
+    const playable = active && store.isVerified(active);
+    let status = stage?.mounted ? tr("正在制作新草稿", "Building a new draft") : tr("正在制作第一版", "Building first playable");
+    let target = "";
+    let action = "";
+    let label = "";
+    if (stage?.opening) {
+      status = stage.switching ? tr("正在切换…", "Switching…") : tr("正在打开草稿…", "Opening draft…");
     }
-
-    const expanded = store.isTimelineExpanded();
-    container.classList.toggle("is-expanded", expanded);
-    container.classList.toggle("is-collapsed", !expanded);
-
-    const deepSnap = snap.deepStageProgress;
-    const deepPresentation = deepSnap ? projectDeepStageTimelinePresentation(deepSnap) : null;
-
-    const head = document.createElement("div");
-    head.className = "pm-lg-timeline-head";
-
-    const toggleBtn = document.createElement("button");
-    toggleBtn.type = "button";
-    toggleBtn.className = "pm-lg-timeline-toggle";
-    toggleBtn.dataset.action = "toggle-timeline";
-    toggleBtn.setAttribute("aria-expanded", String(expanded));
-    toggleBtn.appendChild(createChevronIcon(expanded));
-
-    if (snap.turnActive && snap.inTurnMilestones.length > 0) {
-      const liveDot = document.createElement("span");
-      liveDot.className = "pm-lg-timeline-live-dot";
-      liveDot.setAttribute("aria-hidden", "true");
-      toggleBtn.appendChild(liveDot);
-    }
-
-    const toggleLabel = document.createElement("span");
-    toggleLabel.className = "pm-lg-timeline-title";
-    toggleLabel.textContent = deepPresentation
-      ? deepPresentation.depthModeLabel
-      : tr("本轮试玩", "This Turn");
-    toggleBtn.appendChild(toggleLabel);
-
-    toggleBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      this.closePopover();
-      store.toggleTimelineExpanded();
-      this.render();
-    });
-    head.appendChild(toggleBtn);
-
-    if (deepSnap && deepPresentation) {
-      const deepBar = document.createElement("div");
-      deepBar.className = "pm-deep-stage-bar";
-      deepBar.dataset.depthMode = deepPresentation.depthMode;
-      deepBar.dataset.paused = String(deepPresentation.isPaused);
-
-      const meta = document.createElement("div");
-      meta.className = "pm-deep-stage-meta";
-
-      const statusEl = document.createElement("span");
-      statusEl.className = "pm-deep-stage-status";
-      statusEl.textContent = deepPresentation.headline;
-      meta.appendChild(statusEl);
-
-      const elapsedEl = document.createElement("span");
-      elapsedEl.className = "pm-deep-stage-elapsed";
-      elapsedEl.textContent = deepPresentation.progressText;
-      meta.appendChild(elapsedEl);
-
-      deepBar.appendChild(meta);
-
-      if (deepPresentation.showControlBar) {
-        const actions = document.createElement("div");
-        actions.className = "pm-deep-stage-actions";
-
-        if (deepPresentation.showPauseResume) {
-          const pauseResumeBtn = document.createElement("button");
-          pauseResumeBtn.type = "button";
-          pauseResumeBtn.className = "pm-deep-stage-btn";
-          pauseResumeBtn.dataset.action = deepPresentation.isPaused
-            ? "deep-stage-resume"
-            : "deep-stage-pause";
-          pauseResumeBtn.textContent = deepPresentation.pauseResumeLabel;
-          pauseResumeBtn.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            const targetPaused = !deepPresentation.isPaused;
-            const handler = targetPaused
-              ? this.deps.onPauseDeepCreation
-              : this.deps.onResumeDeepCreation;
-            if (!handler) {
-              // Never optimistically flip local paused state without a real host handler/ACK.
-              return;
-            }
-            const jobId = deepSnap.jobId;
-            void Promise.resolve()
-              .then(() => handler(jobId))
-              .then((ack) => {
-                if (ack === true && store.getDeepStageProgress()?.jobId === jobId) {
-                  store.setDeepStagePaused(targetPaused);
-                  this.render();
-                }
-              })
-              .catch(() => {
-                // Keep existing state intact on host rejection.
-              });
-          });
-          actions.appendChild(pauseResumeBtn);
-        }
-
-        if (deepPresentation.showStopRefining) {
-          const stopBtn = document.createElement("button");
-          stopBtn.type = "button";
-          stopBtn.className = "pm-deep-stage-btn pm-deep-stage-stop-btn";
-          stopBtn.dataset.action = "deep-stage-stop";
-          stopBtn.textContent = deepPresentation.stopRefiningLabel;
-          stopBtn.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            this.deps.onCancelDeepCreation?.(deepSnap.jobId);
-          });
-          actions.appendChild(stopBtn);
-        }
-
-        deepBar.appendChild(actions);
+    if (failure && !stage?.opening) {
+      status = failure.restored ? tr("新版没能打开，已返回上一版", "New draft failed · Back to previous version")
+        : tr("草稿没能打开", "Draft couldn’t open");
+      if (!pending && !failure.retryId) status = tr("等待下一版", "Waiting for the next draft");
+      if (pending && pending !== failure.retryId) {
+        target = pending;
+        action = "apply-pending-candidate";
+        label = tr("打开新版", "Open New");
+      } else if (failure.retryId) {
+        target = failure.retryId;
+        action = "retry-draft";
+        label = tr("重试", "Retry");
       }
-
-      head.appendChild(deepBar);
-    }
-
-    const body = document.createElement("div");
-    body.className = `pm-lg-timeline-body${expanded ? "" : " hidden"}`;
-
-    if (expanded) {
-      if (deepPresentation) {
-        const stepsList = document.createElement("div");
-        stepsList.className = "pm-deep-stage-steps";
-        stepsList.setAttribute("role", "list");
-        for (const step of deepPresentation.stages) {
-          const stepEl = document.createElement("span");
-          stepEl.className = `pm-deep-stage-step is-${step.status}`;
-          stepEl.setAttribute("role", "listitem");
-          stepEl.dataset.stage = step.stage;
-          stepEl.dataset.status = step.status;
-          stepEl.textContent = step.label;
-          stepsList.appendChild(stepEl);
+    } else if (pending) {
+      if (!stage?.opening) status = tr("有新草稿", "New draft ready");
+      target = pending;
+      action = "apply-pending-candidate";
+      label = tr("试新版", "Try New");
+    } else if (!stage?.opening) {
+      if (active) {
+        status = playable ? tr("草稿可玩 · 尚未保存", "Playable draft · Unsaved")
+          : tr("画面预览 · 正在检查玩法", "Visual preview · Checking gameplay");
+        if (playable && !stage?.engaged) {
+          target = active;
+          action = "play-draft";
+          label = tr("试玩", "Play");
         }
-        body.appendChild(stepsList);
-      }
-
-      if (milestones.length > 0) {
-        const track = document.createElement("div");
-        track.className = "pm-lg-timeline-track";
-        track.setAttribute("role", "list");
-
-        for (const entry of milestones) {
-          track.appendChild(this.buildMilestoneItem(entry, snap.selectedMilestoneId === entry.id));
-        }
-        body.appendChild(track);
+      } else if (saved && view?.showStopRefining && progress?.activeStage !== "bootstrap-playable") {
+        status = tr(`v${saved} 已保存 · 正在改善画面`, `v${saved} saved · Refining visuals`);
+      } else if (view && !snap.turnActive) {
+        status = !saved && progress?.deliverableRevision
+          ? tr("正在核对保存记录", "Checking saved revision") : view.headline;
       }
     }
-
-    const popover = document.createElement("div");
-    popover.className = "pm-lg-milestone-popover hidden";
-    popover.setAttribute("role", "dialog");
-    popover.setAttribute("aria-label", tr("里程碑预览", "Milestone Preview"));
-    popover.addEventListener("mouseenter", () => {
-      this.clearCloseTimer();
-    });
-    popover.addEventListener("mouseleave", () => {
-      this.scheduleClosePopover();
-    });
-    this.popoverEl = popover;
-
-    const nodes: HTMLElement[] = [head];
-    if (deepPresentation?.unmetHint) {
-      const gapsEl = document.createElement("div");
-      gapsEl.className = "pm-deep-stage-gaps";
-      gapsEl.textContent = deepPresentation.unmetHint;
-      nodes.push(gapsEl);
-    }
-    nodes.push(body, popover);
-    container.replaceChildren(...nodes);
-    if (expanded && this.hoveredMilestoneId) {
-      this.renderPopover();
-    }
-  }
-
-  private buildMilestoneItem(
-    entry: GrowthMilestoneEntry,
-    isActive: boolean,
-  ): HTMLElement {
-    const item = document.createElement("div");
-    item.className = `pm-lg-milestone-item${isActive ? " is-active" : ""}${entry.source === "live_candidate" ? " is-live" : ""}`;
-    item.setAttribute("role", "listitem");
-    item.dataset.milestoneId = entry.id;
-    if (entry.candidateId) {
-      item.dataset.candidateId = entry.candidateId;
-    }
-
-    const cardBtn = document.createElement("button");
-    cardBtn.type = "button";
-    cardBtn.className = "pm-lg-milestone-card";
-    cardBtn.dataset.action = "mount-live-candidate";
-    cardBtn.setAttribute("aria-current", isActive ? "true" : "false");
-    cardBtn.title = `${formatMilestoneStepCode(entry)} · ${entry.label}`;
-
-    const thumb = document.createElement("div");
-    thumb.className = "pm-lg-milestone-thumb";
-    if (isSafeImageDataUrl(entry.thumbnailDataUrl)) {
-      const img = document.createElement("img");
-      img.className = "pm-lg-milestone-img";
-      img.src = entry.thumbnailDataUrl;
-      img.alt = entry.label;
-      thumb.appendChild(img);
-    } else {
-      const placeholder = document.createElement("div");
-      placeholder.className = "pm-lg-milestone-placeholder";
-      placeholder.appendChild(createStageGlyph(entry.stageKind));
-      thumb.appendChild(placeholder);
-    }
-    cardBtn.appendChild(thumb);
-
-    const caption = document.createElement("div");
-    caption.className = "pm-lg-milestone-caption";
-
-    const code = document.createElement("span");
-    code.className = "pm-lg-milestone-code";
-    code.textContent = formatMilestoneStepCode(entry);
-    caption.appendChild(code);
-
-    const label = document.createElement("span");
-    label.className = "pm-lg-milestone-label";
-    label.textContent = entry.label;
-    caption.appendChild(label);
-
-    cardBtn.appendChild(caption);
-
-    cardBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      this.closePopover();
-      if (entry.candidateId) this.deps.onSelectLiveCandidate(entry.candidateId);
-    });
-
-    item.appendChild(cardBtn);
-
-    item.addEventListener("mouseenter", () => {
-      this.openPopoverFor(entry, item);
-    });
-    item.addEventListener("mouseleave", () => {
-      this.scheduleClosePopover();
-    });
-    item.addEventListener("focusin", () => {
-      this.openPopoverFor(entry, item);
-    });
-    item.addEventListener("focusout", () => {
-      this.scheduleClosePopover();
-    });
-
-    return item;
-  }
-
-  private renderPopover(): void {
-    const popover = this.popoverEl;
-    if (!popover || !this.hoveredMilestoneId || !this.popoverAnchorRect) {
-      if (popover) {
-        popover.classList.add("hidden");
-        popover.replaceChildren();
-      }
-      return;
-    }
-
-    const snap = this.deps.store.getSnapshot();
-    const entry = snap.inTurnMilestones.find((item) => item.id === this.hoveredMilestoneId);
-    if (!entry) {
-      this.closePopover();
-      return;
-    }
-
-    const viewportWidth = typeof window !== "undefined" ? window.innerWidth || 1280 : 1280;
-    const viewportHeight = typeof window !== "undefined" ? window.innerHeight || 800 : 800;
-    const pos = computeMilestonePopoverPosition(this.popoverAnchorRect, viewportWidth, viewportHeight);
-    popover.style.left = `${pos.left}px`;
-    popover.style.top = `${pos.top}px`;
-    popover.dataset.placement = pos.placement;
-    popover.dataset.milestoneId = entry.id;
-
-    const previewBox = document.createElement("div");
-    previewBox.className = "pm-lg-popover-media";
-    if (isSafeImageDataUrl(entry.thumbnailDataUrl)) {
-      const img = document.createElement("img");
-      img.className = "pm-lg-popover-img";
-      img.src = entry.thumbnailDataUrl;
-      img.alt = entry.label;
-      previewBox.appendChild(img);
-    } else {
-      const placeholder = document.createElement("div");
-      placeholder.className = "pm-lg-popover-placeholder";
-      placeholder.appendChild(createStageGlyph(entry.stageKind));
-      const hint = document.createElement("span");
-      hint.textContent =
-        entry.source === "live_candidate"
-          ? tr("本轮临时画面（未保存为版本）", "Temporary turn preview (unsaved)")
-          : tr(`已保存正式版本 v${entry.revision ?? entry.order}`, `Saved version v${entry.revision ?? entry.order}`);
-      placeholder.appendChild(hint);
-      previewBox.appendChild(placeholder);
-    }
-
-    const metaHead = document.createElement("div");
-    metaHead.className = "pm-lg-popover-head";
-
-    const stepTag = document.createElement("span");
-    stepTag.className = "pm-lg-popover-code";
-    stepTag.textContent = `${tr("本轮试玩", "This Turn")} · ${formatMilestoneStepCode(entry)}`;
-    metaHead.appendChild(stepTag);
-
-    const timeText = formatRelativeTime(entry.createdAt);
-    if (timeText) {
-      const timeEl = document.createElement("span");
-      timeEl.className = "pm-lg-popover-time";
-      timeEl.textContent = timeText;
-      metaHead.appendChild(timeEl);
-    }
-
-    const title = document.createElement("div");
-    title.className = "pm-lg-popover-title";
-    title.textContent = entry.label;
-
-    const bodyNodes: HTMLElement[] = [previewBox, metaHead, title];
-
-    if (entry.detail && entry.detail !== entry.label) {
-      const detail = document.createElement("div");
-      detail.className = "pm-lg-popover-detail";
-      detail.textContent = entry.detail;
-      bodyNodes.push(detail);
-    }
-
-    const actions = document.createElement("div");
-    actions.className = "pm-lg-popover-actions";
-    const isSelected = snap.selectedMilestoneId === entry.id;
-
-    if (entry.candidateId) {
-      const candidateId = entry.candidateId;
-      const mountBtn = document.createElement("button");
-      mountBtn.type = "button";
-      mountBtn.className = "pm-lg-popover-btn is-primary";
-      mountBtn.dataset.action = "popover-mount-live";
-      mountBtn.textContent = isSelected ? tr("重新加载此节点", "Reload Milestone") : tr("试玩此节点", "Play Milestone");
-      mountBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        this.closePopover();
-        this.deps.onSelectLiveCandidate(candidateId);
-      });
-      actions.appendChild(mountBtn);
-    }
-
-    if (actions.childElementCount > 0) {
-      bodyNodes.push(actions);
-    }
-
-    popover.replaceChildren(...bodyNodes);
-    popover.classList.remove("hidden");
+    if (progress?.paused && !failure && !stage?.opening) status = tr("已暂停", "Paused");
+    if (target && stage?.blocked) status = guardHint(stage.blocked);
+    update(this.status, status);
+    update(this.time, view?.elapsedText ?? "");
+    const restarts = !!(target && (stage?.mounted || stage?.switching) && action !== "play-draft");
+    update(this.warning, restarts ? tr("切换将重新开始", "Switching restarts play") : "");
+    this.primary.hidden = !target;
+    this.primary.disabled = !target || !!stage?.blocked;
+    this.primary.dataset.action = action;
+    this.primary.dataset.candidateId = target;
+    update(this.primary, label);
+    const pause = !fenced && view?.showPauseResume && (progress?.paused ? this.deps.onResumeDeepCreation : this.deps.onPauseDeepCreation);
+    this.pause.hidden = !pause;
+    this.pause.disabled = !pause || this.busy === progress?.jobId;
+    this.pause.dataset.action = pause ? (progress?.paused ? "deep-stage-resume" : "deep-stage-pause") : "";
+    update(this.pause, pause ? view!.pauseResumeLabel : "");
+    const stop = !fenced && !!view?.showStopRefining && !!this.deps.onCancelDeepCreation;
+    if (!stop || !progress || this.confirming !== this.confirmationKey(progress.jobId)) this.confirming = "";
+    const stopLabel = saved ? tt("deepStage.stopSaved", { revision: saved }) : view?.stopRefiningLabel ?? "";
+    this.stop.hidden = !stop;
+    this.stop.dataset.action = stop ? "deep-stage-stop" : "";
+    this.stop.disabled = !stop || this.busy === progress?.jobId;
+    this.stop.classList.toggle("is-confirming", !!this.confirming);
+    update(this.stop, !stop ? "" : this.confirming ? tt("deepStage.confirmStop") : stopLabel);
+    this.cancel.hidden = !this.confirming;
+    update(this.cancel, this.confirming ? tr("取消", "Cancel") : "");
+    this.details.hidden = !visible || !(view || failure || stage?.blocked || restarts);
+    update(this.receipt, view ? `${view.depthModeLabel} · ${view.progressText}` : "");
+    const currentPhase = view?.stages.find(s => s.stage === progress?.activeStage);
+    update(this.phase, progress?.paused ? tr("已暂停", "Paused")
+      : currentPhase?.status === "running" ? currentPhase.label : view ? status : "");
+    update(this.gap, view?.unmetHint ?? "");
+    update(this.reason, this.confirming ? stopLabel : stage?.blocked ? guardHint(stage.blocked)
+      : failure ? failureHint(failure.reason) : this.warning.textContent ?? "");
   }
 
   dispose(): void {
-    this.closePopover();
-    this.deps.container.replaceChildren();
-    this.popoverEl = null;
+    this.disposed = true;
+    this.details.remove?.();
+    this.deps.container.textContent = "";
   }
 }
