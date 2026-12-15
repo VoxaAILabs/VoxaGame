@@ -867,3 +867,35 @@ describe("MediaJobJournal", () => {
     }
   });
 });
+
+it("reserves paid work once across accounts and restarts, without limiting local work", async () => {
+  const { paidMediaOperationId } = await import("./stage-model.js");
+  const db = path.join(await makeTempDir(), "jobs.sqlite");
+  const grant = { projectId: "project", kind: "image" as const, creationJobId: "creation", intentVersion: 1, slot: "a", policyDigest: FP_A,
+    model: "model", providerAccountId: "account", providerId: "provider", outputPath: "assets/a.png",
+    reserveMicros: 100, budgetMicros: 100 };
+  const claim = { projectId: "project", kind: "image" as const, requestFingerprint: FP_A,
+    idempotencyKey: paidMediaOperationId("project", "image", grant), model: "model",
+    providerId: "provider", providerAccountId: "account", paidAuthorization: grant,
+    collectionOptions: { outputPath: grant.outputPath, expectedOutputBaseHash: null } };
+  const original = new MediaJobJournal(db);
+  const started = original.claimSubmission(claim);
+  original.recordFailed(started.job.jobId, { errorMessage: "uncertain", confirmedNotExecuted: true });
+  original.close();
+  const journal = new MediaJobJournal(db);
+  try {
+    expect(journal.claimSubmission(claim).action).toBe("failed_terminal");
+    expect(() => journal.claimSubmission({ ...claim, providerAccountId: "other" })).toThrow();
+    expect(() => journal.claimSubmission({ ...claim, requestFingerprint: FP_B })).toThrow();
+    const next = { ...grant, slot: "b", budgetMicros: 200 };
+    expect(() => journal.claimSubmission({ ...claim, idempotencyKey: paidMediaOperationId("project", "image", next),
+      paidAuthorization: next })).toThrow(/budget/);
+    const { paidAuthorization: _omitted, ...unscoped } = claim;
+    expect(() => journal.claimSubmission(unscoped)).toThrow(/authorization/);
+    for (let i = 0; i < 8; i++) {
+      const jobKey = sha256Hex("local-" + i);
+      expect(journal.claimBlenderJob({ jobKey, jobId: "job-" + i, slotId: "a", outputRelDir: "assets/local-" + i }).action).toBe("execute");
+    }
+    expect(journal.listJobs({ projectId: "project" })).toHaveLength(1);
+  } finally { journal.close(); }
+});

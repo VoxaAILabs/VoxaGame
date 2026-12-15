@@ -1,5 +1,6 @@
 import { constants as fsConstants } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { mkdtemp, copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +36,7 @@ import {
   sha256FileStreaming,
   sha256Hex,
   captureBuildSourceSinglePass,
+  captureBuildSource,
   upgradeTemplateAssetConsumers,
   verifyTemplateRasterSlotConsumer,
   renderedTemplateConsumerEditions,
@@ -53,6 +55,7 @@ import {
   CandidateTypecheckError,
   getTypecheckToolchainFingerprint,
   typecheckThreeCandidate,
+  resolveTypecheckToolchain,
 } from "./candidate-typecheck.js";
 
 const RAW_PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -68,6 +71,7 @@ export interface Three3DEngineOptions {
   templatesDir?: string;
   skillsDir?: string;
   nodeModulesDir?: string;
+  approvedDependencies?: readonly ReviewedModule[];
 }
 
 const ALLOWED_SKELETONS = new Set<string>([
@@ -168,6 +172,7 @@ const THREE_RUNTIME_IMPORTS = new Set([
   `${THREE_RUNTIME_PACKAGE}/stylized-vfx`,
   `${THREE_RUNTIME_PACKAGE}/vfx-presets`,
   `${THREE_RUNTIME_PACKAGE}/scene-probe`,
+  `${THREE_RUNTIME_PACKAGE}/environment-lighting`,
   `${THREE_RUNTIME_PACKAGE}/world-presentation`,
   `${THREE_RUNTIME_PACKAGE}/terrain-surface`,
   `${THREE_RUNTIME_PACKAGE}/path-surface`,
@@ -201,6 +206,182 @@ function isNonRuntimeStaticAssetDoc(relativePath: string): boolean {
 }
 const DRACO_ASSET_RE = /[\\/]draco[\\/]gltf[\\/](?:draco_wasm_wrapper\.js|draco_decoder\.wasm)$/;
 const BUILD_IO_CONCURRENCY = 8;
+/** Supplied by the host's reviewed, read-only cache. No package manager or filesystem lookup. */
+const moduleName = z.string().regex(/^(?:@[a-z0-9-]+\/)?[a-z0-9-]+(?:\/[a-z0-9-]+)*$/)
+  .refine(name => !/^(?:three|phaser|@pressmake)(?:\/|$)/.test(name));
+const lock = z.record(moduleName, z.string().regex(/^[a-f0-9]{64}$/));
+const reviewedModule = z.object({
+  name: moduleName,
+  version: z.string().regex(/^\d+\.\d+\.\d+$/),
+  capability: z.enum(["physics", "pathfinding", "math", "solver", "layout", "typography", "geometry"]),
+  platform: z.literal("browser"),
+  license: z.string().trim().min(1),
+  origin: z.string().trim().min(1),
+  imports: lock,
+  source: z.string().min(1).refine(s => Buffer.byteLength(s) <= 4 * 1024 * 1024),
+}).strict();
+export type ReviewedModule = z.infer<typeof reviewedModule>;
+
+export function reviewedModuleDigest(input: ReviewedModule): string {
+  const module = reviewedModule.parse(input);
+  return sha256Hex(JSON.stringify({ ...module, imports: Object.entries(module.imports).sort() }));
+}
+
+const projectPath = z.string().regex(/^(?:[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\/)*[\p{L}\p{N}_.-]+$/u)
+  .refine(p => !/(^|\/)(?:node_modules|\.{1,2})(\/|$)/i.test(p) && !isOfflineArtSourcePath(p));
+const entryPath = projectPath.refine(p => /\.(?:[cm]?js|tsx?)$/.test(p) && !p.endsWith(".d.ts"));
+const description = z.object({
+  version: z.literal(1),
+  entry: entryPath,
+  style: projectPath.refine(p => p.endsWith(".css")).optional(),
+  workers: z.record(z.string().regex(/^[a-z][a-z0-9-]{0,63}$/), entryPath).default({}),
+  dependencies: lock.default({}),
+}).strict();
+const descriptorPath = "voxa.project.json";
+const shader = /\.(?:glsl|wgsl|vert|frag)$/i;
+
+async function readProject(root: string, files?: ReadonlyMap<string, BuildSourceEntry>) {
+  const captured = files?.get(descriptorPath);
+  const legacy = { entry: "src/main.ts", style: "src/style.css", workers: {}, dependencies: {}, native: false };
+  if (files && !captured) return legacy;
+  let bytes: Buffer;
+  if (captured) {
+    if (captured.bytes > 65536) throw new Error("Oversized project description");
+    bytes = await readVerifiedBuildSource(captured);
+  } else {
+    const file = path.join(root, descriptorPath);
+    const st = await lstat(file).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (!st) return legacy;
+    if (!st.isFile() || st.size > 65536) throw new Error("Invalid project description");
+    bytes = await readFile(file, { flag: fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW });
+  }
+  const parsed = description.parse(JSON.parse(bytes.toString("utf8")));
+  if (Object.keys(parsed.workers).length > 32) throw new Error("Too many worker entries");
+  return { ...parsed, native: true };
+}
+
+type WebProject = Awaited<ReturnType<typeof readProject>>;
+function projectEntries(project: WebProject, root: string) {
+  return Object.fromEntries([["main", path.join(root, project.entry)],
+    ...Object.entries(project.workers).map(([name, file]) => ["worker-" + name, path.join(root, file)])]);
+}
+
+function resolveLockedModules(project: WebProject, cache: ReadonlyMap<string, ReviewedModule>) {
+  const modules = new Map<string, ReviewedModule>();
+  let bytes = 0;
+  for (const [name, digest] of Object.entries(project.dependencies)) {
+    const item = cache.get(digest);
+    if (!item || item.name !== name) throw new Error("Unapproved dependency lock for " + name);
+    bytes += Buffer.byteLength(item.source);
+    if (bytes > 16 * 1024 * 1024) throw new Error("Dependency graph exceeds byte limit");
+    modules.set(name, item);
+  }
+  for (const item of modules.values()) {
+    for (const [name, digest] of Object.entries(item.imports)) {
+      if (!modules.has(name) || Reflect.get(project.dependencies, name) !== digest) {
+        throw new Error("Missing or mismatched transitive lock for " + name);
+      }
+    }
+  }
+  return modules;
+}
+
+function lockedResolver(modules: ReadonlyMap<string, ReviewedModule>): esbuild.Plugin {
+  return {
+    name: "reviewed-browser-modules",
+    setup(build) {
+      build.onResolve({ filter: /.*/ }, args => {
+        if (args.namespace === "reviewed" && !Object.hasOwn(modules.get(args.importer)!.imports, args.path)) {
+          throw new Error("Undeclared reviewed module import " + args.path);
+        }
+        if ((args.namespace === "pressmake-immutable-src" || args.namespace === "reviewed") && modules.has(args.path)) {
+          return { path: args.path, namespace: "reviewed" };
+        }
+      });
+      build.onLoad({ filter: /.*/, namespace: "reviewed" }, args => ({
+        contents: modules.get(args.path)!.source, loader: "ts",
+      }));
+    },
+  };
+}
+
+// The sealed semantic checker has a legacy root. Give it a private entry importing
+// every real entry, and the exact locked modules used by the browser linker.
+async function checkProject(project: WebProject, modules: ReadonlyMap<string, ReviewedModule>,
+  options: Parameters<typeof typecheckThreeCandidate>[0]) {
+  if (!project.native && ![...options.immutableSourceFiles!.keys()].some(file => shader.test(file))) {
+    return typecheckThreeCandidate(options);
+  }
+  for (const entry of [project.entry, ...Object.values(project.workers)]) {
+    if (entry.endsWith(".js") && options.immutableSourceFiles!.has(entry.slice(0, -3) + ".ts")) {
+      throw new Error("Ambiguous typed entry " + entry);
+    }
+  }
+  const { tsModule: ts } = await resolveTypecheckToolchain(options);
+  const temp = await mkdtemp(path.join(tmpdir(), "voxa-types-"));
+  const files = new Map<string, BuildSourceEntry>();
+  const put = async (key: string, source: string) => {
+    const filePath = path.join(temp, String(files.size));
+    await writeFile(filePath, source, { flag: "wx", mode: 0o600 });
+    files.set(key, { filePath, bytes: Buffer.byteLength(source), sha256Hex: sha256Hex(source) });
+  };
+  try {
+    const targets = new Map([...modules].map(([name], i) => [name, "locked/" + i + ".ts"]));
+    const rewrite = (key: string, source: string) => {
+      const tree = ts.createSourceFile(key, source, ts.ScriptTarget.Latest, true);
+      const edits: Array<[number, number, string]> = [];
+      function visit(node: import("typescript").Node) {
+        if (ts.isStringLiteralLike(node)) {
+          const parent = node.parent;
+          if ((ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) && parent.moduleSpecifier === node ||
+              ts.isCallExpression(parent) && parent.expression.kind === ts.SyntaxKind.ImportKeyword ||
+              ts.isLiteralTypeNode(parent) && ts.isImportTypeNode(parent.parent) ||
+              ts.isExternalModuleReference(parent)) {
+            const target = targets.get(node.text);
+            const replacement = target ? "./" + path.posix.relative(path.posix.dirname(key), target)
+              : shader.test(node.text) ? node.text + ".ts" : undefined;
+            if (replacement) edits.push([node.getStart(tree), node.end, JSON.stringify(replacement)]);
+          }
+        }
+        ts.forEachChild(node, visit);
+      }
+      visit(tree);
+      for (const [start, end, replacement] of edits.reverse()) {
+        source = source.slice(0, start) + replacement + source.slice(end);
+      }
+      return source;
+    };
+    for (const [name, module] of modules) {
+      const key = targets.get(name)!;
+      await put(key, rewrite(key, module.source));
+    }
+    const needsRewrite = modules.size || [...options.immutableSourceFiles!.keys()].some(p => shader.test(p));
+    for (const [rel, file] of options.immutableSourceFiles!) {
+      options.limits.signal?.throwIfAborted();
+      if (isOfflineArtSourcePath(rel) || rel.startsWith(".pressmake/")) continue;
+      const key = "project/" + rel;
+      if (shader.test(rel)) {
+        if (options.immutableSourceFiles!.has(rel + ".ts")) throw new Error("Ambiguous shader module " + rel);
+        await put(key + ".ts", 'export default "" as string;');
+      } else if (/\.(?:[cm]?js|tsx?)$/.test(rel) && needsRewrite) {
+        const source = (await readVerifiedBuildSource(file)).toString("utf8");
+        const updated = rewrite(key, source);
+        if (source !== updated) await put(key, updated);
+        else files.set(key, file);
+      } else files.set(key, file);
+    }
+    await put("src/main.ts", [project.entry, ...Object.values(project.workers)]
+      .map(file => "import " + JSON.stringify("../project/" + file) + ";").join("\n"));
+    const result = await typecheckThreeCandidate({ ...options, immutableSourceFiles: files });
+    return { ...result, issues: result.issues.map(i => i.file ? { ...i, file: i.file.replace(/^project\//, "") } : i) };
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
 const REQUIRED_FILES = [
   "index.html",
   "src/main.ts",
@@ -321,6 +502,9 @@ function createConstrainedResolverPlugin(
           }
         }
 
+        if (/^(three|phaser)\//.test(args.path) && !/^(three|phaser)(?:\/[\w-][\w.-]*)+$/.test(args.path)) {
+          throw new Error("Disallowed package import " + args.path);
+        }
         const allowedRoot = GAME_SDK_IMPORTS.has(args.path)
           ? canonicalSdkRoot
           : THREE_RUNTIME_IMPORTS.has(args.path)
@@ -388,7 +572,7 @@ function createConstrainedResolverPlugin(
             return { errors: [{ text: `Immutable snapshot missing file: ${rel}` }] };
           }
           const ext = path.extname(rel).toLowerCase();
-          const loader: esbuild.Loader =
+          const loader: esbuild.Loader = shader.test(rel) ? "text" :
             ext === ".ts"
               ? "ts"
               : ext === ".tsx"
@@ -418,11 +602,16 @@ export class Three3DEngineAdapter implements EngineAdapter {
   private readonly skillsRoot: string;
   private readonly engineNodeModules: string;
   private readonly resolveBaseDir: string;
+  private readonly cache = new Map<string, ReviewedModule>();
 
   constructor(options?: Three3DEngineOptions) {
     this.templatesRoot = options?.templatesDir ?? DEFAULT_TEMPLATES_DIR;
     this.skillsRoot = options?.skillsDir ?? DEFAULT_SKILLS_DIR;
     this.engineNodeModules = path.resolve(options?.nodeModulesDir ?? DEFAULT_ENGINE_NODE_MODULES);
+    for (const raw of options?.approvedDependencies ?? []) {
+      const item = reviewedModule.parse(raw);
+      this.cache.set(reviewedModuleDigest(item), item);
+    }
     this.resolveBaseDir = path.dirname(this.engineNodeModules);
   }
 
@@ -438,6 +627,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
     const canonicalSdkRoot = await realpath(gameSdkRoot).catch(() => null);
     const canonicalRuntimeRoot = await realpath(threeRuntimeRoot).catch(() => null);
     const entries = await Promise.all([
+      JSON.stringify([...this.cache.keys()].sort()),
       cachedFileSha256(fileURLToPath(import.meta.url)),
       installedSlotConsumerContracts(this.templatesRoot),
       cachedFileSha256(threePkg),
@@ -533,8 +723,21 @@ export class Three3DEngineAdapter implements EngineAdapter {
   private async validateStructure(workspaceDir: string): Promise<ValidationIssue[]> {
     const issues: ValidationIssue[] = [];
 
-    for (const rel of REQUIRED_FILES) {
+    let project: WebProject;
+    try {
+      await assertNoSymlinkAncestors(workspaceDir);
+      project = await readProject(workspaceDir);
+      resolveLockedModules(project, this.cache);
+      await assertNoSymlinkAncestors(path.join(workspaceDir, "src"));
+    } catch (error) {
+      return [{ severity: "error", code: "SCHEMA_INVALID", file: descriptorPath, message: String(error) }];
+    }
+    const required = project.native
+      ? ["index.html", project.entry, ...Object.values(project.workers), ...(project.style ? [project.style] : [])]
+      : REQUIRED_FILES;
+    for (const rel of required) {
       try {
+        await assertNoSymlinkAncestors(path.join(workspaceDir, rel));
         const st = await lstat(path.join(workspaceDir, rel));
         if (st.isSymbolicLink() || !st.isFile()) {
           issues.push({
@@ -554,24 +757,22 @@ export class Three3DEngineAdapter implements EngineAdapter {
       }
     }
 
-    await validateJsonSchema(
-      path.join(workspaceDir, "src/config.json"),
-      "src/config.json",
-      GameConfigSchema,
-      issues,
-    );
-    await validateJsonSchema(
-      path.join(workspaceDir, "design-constraints.json"),
-      "design-constraints.json",
-      DesignConstraintsSchema,
-      issues,
-    );
-    await validateJsonSchema(
-      path.join(workspaceDir, "src/assets.manifest.json"),
-      "src/assets.manifest.json",
-      AssetsManifestSchema,
-      issues,
-    );
+    for (const [rel, schema] of [
+      ["src/config.json", GameConfigSchema],
+      ["design-constraints.json", DesignConstraintsSchema],
+      ["src/assets.manifest.json", AssetsManifestSchema],
+    ] as const) {
+      const file = path.join(workspaceDir, rel);
+      try {
+        const st = await lstat(file);
+        if (!st.isFile()) throw new Error("Expected regular file");
+        await validateJsonSchema(file, rel, schema, issues);
+      } catch (error) {
+        if (!project.native || (error as NodeJS.ErrnoException).code !== "ENOENT") {
+          issues.push({ severity: "error", code: "JSON_INVALID", message: String(error), file: rel });
+        }
+      }
+    }
     const editableDocAbs = path.join(workspaceDir, "src/editable-document.json");
     try {
       const st = await lstat(editableDocAbs);
@@ -617,10 +818,14 @@ export class Three3DEngineAdapter implements EngineAdapter {
       const canonicalThree = await realpath(path.join(this.engineNodeModules, "three"));
       const canonicalSdkRoot = await realpath(path.join(this.engineNodeModules, GAME_SDK_PACKAGE)).catch(() => null);
       const canonicalRuntimeRoot = await realpath(path.join(this.engineNodeModules, THREE_RUNTIME_PACKAGE)).catch(() => null);
+      const { entries: immutableSourceFiles } = await captureBuildSource(canonicalRoot, () => undefined, limits.signal);
+      const project = await readProject(canonicalRoot, immutableSourceFiles);
+      const modules = resolveLockedModules(project, this.cache);
       await runEsbuildCancellable(
         {
           absWorkingDir: canonicalRoot,
-          entryPoints: [path.join(canonicalRoot, "src/main.ts")],
+          entryPoints: projectEntries(project, canonicalRoot),
+          outdir: "assets",
           bundle: true,
           write: false,
           format: "esm",
@@ -629,19 +834,22 @@ export class Three3DEngineAdapter implements EngineAdapter {
           tsconfigRaw: {},
           nodePaths: [this.engineNodeModules],
           plugins: [
+            lockedResolver(modules),
             createConstrainedResolverPlugin(
               canonicalRoot,
               canonicalThree,
               canonicalSdkRoot,
               canonicalRuntimeRoot,
               this.resolveBaseDir,
+              immutableSourceFiles,
             ),
           ],
           logLevel: "silent",
         },
         limits,
       );
-      const tc = await typecheckThreeCandidate({
+      const tc = await checkProject(project, modules, {
+        immutableSourceFiles,
         canonicalSourceRoot: canonicalRoot,
         engineNodeModules: this.engineNodeModules,
         defaultEngineNodeModules: DEFAULT_ENGINE_NODE_MODULES,
@@ -692,11 +900,13 @@ export class Three3DEngineAdapter implements EngineAdapter {
 
   async build(stagingDir: string, outDir: string, limits: RunLimits): Promise<BuiltArtifact> {
     const start = Date.now();
-    const assetsOut = path.join(outDir, "assets");
+    await assertNoSymlinkAncestors(stagingDir);
+    await assertNoSymlinkAncestors(path.join(outDir, "assets"));
     await mkdir(outDir, { recursive: true });
 
     const canonicalStaging = await realpath(stagingDir);
     const canonicalOutDir = await realpath(outDir);
+    const assetsOut = path.join(canonicalOutDir, "assets");
     const canonicalThree = await realpath(path.join(this.engineNodeModules, "three"));
     const canonicalSdkRoot = await realpath(path.join(this.engineNodeModules, GAME_SDK_PACKAGE)).catch(() => null);
     const canonicalRuntimeRoot = await realpath(path.join(this.engineNodeModules, THREE_RUNTIME_PACKAGE)).catch(() => null);
@@ -726,19 +936,19 @@ export class Three3DEngineAdapter implements EngineAdapter {
       this.templatesRoot,
     );
 
+    const project = await readProject(canonicalStaging, immutableSourceFiles);
+    const modules = resolveLockedModules(project, this.cache);
     const indexHtml = immutableSourceFiles.get("index.html");
-    const styleCss = immutableSourceFiles.get("src/style.css");
-    if (!indexHtml || !styleCss) {
-      throw new Error("Staging snapshot missing required index.html or src/style.css");
-    }
+    const styleCss = project.style ? immutableSourceFiles.get(project.style) : undefined;
+    if (!indexHtml || (project.style && !styleCss)) throw new Error("Missing HTML or declared style");
 
     const warnings: string[] = [];
     const bundleStartedAt = performance.now();
     const bundle = runEsbuildCancellable(
       {
         absWorkingDir: canonicalStaging,
-        entryPoints: [path.join(canonicalStaging, "src/main.ts")],
-        outfile: path.join(assetsOut, "main.js"),
+        entryPoints: projectEntries(project, canonicalStaging),
+        outdir: assetsOut,
         bundle: true,
         write: false,
         minify: true,
@@ -750,6 +960,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
         tsconfigRaw: {},
         nodePaths: [this.engineNodeModules],
         plugins: [
+          lockedResolver(modules),
           createConstrainedResolverPlugin(
             canonicalStaging,
             canonicalThree,
@@ -765,7 +976,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
     );
     // Both consumers read the same captured source. TypeScript can prepare its
     // declarations while esbuild is working in its native subprocess.
-    const typecheck = typecheckThreeCandidate({
+    const typecheck = checkProject(project, modules, {
       canonicalSourceRoot: canonicalStaging,
       engineNodeModules: this.engineNodeModules,
       defaultEngineNodeModules: DEFAULT_ENGINE_NODE_MODULES,
@@ -786,7 +997,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
 
     if (result.metafile) {
       const externalInputs = Object.keys(result.metafile.inputs).filter(
-        (inputKey) => !inputKey.startsWith("pressmake-immutable-src:"),
+        (inputKey) => !inputKey.startsWith("reviewed:") && !inputKey.startsWith("pressmake-immutable-src:"),
       );
       const bundledThreeCorePaths = new Set<string>();
       const bundledThreeSrcEntries = new Set<string>();
@@ -837,22 +1048,13 @@ export class Three3DEngineAdapter implements EngineAdapter {
       throw new CandidateTypecheckError(typecheckResult.issues);
     }
 
-    const mainOutputFile = result.outputFiles?.find(
-      (f) => path.resolve(f.path) === path.resolve(assetsOut, "main.js"),
-    ) ?? result.outputFiles?.[0];
-    if (!mainOutputFile) {
-      throw new Error("esbuild did not produce assets/main.js output");
-    }
-    const mainBundleBytes = Buffer.from(mainOutputFile.contents);
-    const mainBundleDigest = sha256Hex(mainBundleBytes);
-
     for (const w of result.warnings) {
       warnings.push(w.text);
     }
 
     const [rawIndexBytes, styleBytes] = await Promise.all([
       readVerifiedBuildSource(indexHtml),
-      readVerifiedBuildSource(styleCss),
+      styleCss ? readVerifiedBuildSource(styleCss) : Buffer.alloc(0),
     ]);
     let html = rawIndexBytes.toString("utf8");
     const manifestEntry = immutableSourceFiles.get("src/assets.manifest.json");
@@ -896,10 +1098,15 @@ export class Three3DEngineAdapter implements EngineAdapter {
     html = hardenGameHtmlForMobilePlay(html, { includeInlineScript: false });
     const indexBytes = Buffer.from(html, "utf8");
     const indexDigest = sha256Hex(indexBytes);
+    if (!result.outputFiles?.some(file => file.path === path.join(assetsOut, "main.js"))) throw new Error("Missing browser bundle");
     const generated = [
-      { relative: "assets/main.js", data: mainBundleBytes, digest: mainBundleDigest },
+      ...(result.outputFiles ?? []).map(output => {
+        const name = path.relative(assetsOut, output.path);
+        if (!/^(?:main|worker-[a-z0-9-]+)\.(?:js|css)$/.test(name)) throw new Error("Unexpected compiler output");
+        return { relative: "assets/" + name, data: Buffer.from(output.contents), digest: sha256Hex(output.contents) };
+      }),
       { relative: "index.html", data: indexBytes, digest: indexDigest },
-      { relative: "assets/style.css", data: styleBytes, digest: styleCss.sha256Hex },
+      { relative: "assets/style.css", data: styleBytes, digest: sha256Hex(styleBytes) },
     ];
     await runBoundedParallel(generated, 3, async ({ relative, data, digest }) => {
       writtenOutputs.set(relative, await writeFileExclusiveTracked(path.join(canonicalOutDir, relative), data, digest));
@@ -1096,6 +1303,7 @@ async function resolveExistingModulePath(
   canonicalRoot: string,
   forbidSymlinks: boolean,
 ): Promise<string> {
+  if (!isInsideDir(baseCandidate, canonicalRoot)) throw new Error("Module escaped sealed root");
   for (const c of candidateModulePaths(baseCandidate)) {
     try {
       const st = await stat(c);

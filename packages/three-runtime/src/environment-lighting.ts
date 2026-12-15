@@ -913,3 +913,62 @@ export function createEnvironmentLightingController(
     },
   };
 }
+
+/** Opt-in local cube map. The owner decides which materials sample texture.
+ * Pass an initialized renderer, and call update outside the main render pass. */
+export function createLocalReflectionProbe(options: {
+  subject: THREE.Object3D;
+  resolution?: 32 | 64 | 128 | 256;
+  minDistance?: number;
+  minIntervalMs?: number;
+  near?: number;
+  far?: number;
+}) {
+  const { subject, resolution = 64, minDistance = 0.5, minIntervalMs = 200, near = 0.1, far = 100 } = options;
+  if (![32, 64, 128, 256].includes(resolution) || ![minDistance, minIntervalMs, near, far].every(Number.isFinite)
+    || minDistance < 0 || minIntervalMs < 0 || near <= 0 || near >= far) throw new RangeError("Invalid reflection probe limits");
+  const target = new THREE.WebGLCubeRenderTarget(resolution, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+  const camera = new THREE.CubeCamera(near, far, target);
+  const last = new THREE.Vector3();
+  let sampledAt = -Infinity;
+  let dirty = true, busy = false, disposed = false;
+  return {
+    texture: target.texture,
+    invalidate() { dirty = true; },
+    update(renderer: THREE.WebGLRenderer | import("three/webgpu").WebGPURenderer, scene: THREE.Scene, nowMs = performance.now()) {
+      if (busy || disposed || !Number.isFinite(nowMs) || nowMs - sampledAt < minIntervalMs) return false;
+      subject.getWorldPosition(camera.position);
+      if (!dirty && camera.position.distanceToSquared(last) < minDistance * minDistance) return false;
+      const visible = subject.visible;
+      const previous = renderer.getRenderTarget();
+      const face = renderer.getActiveCubeFace();
+      const level = renderer.getActiveMipmapLevel();
+      const xr = renderer.xr.enabled;
+      const mipmaps = target.texture.generateMipmaps;
+      busy = true;
+      subject.visible = false;
+      dirty = false;
+      try {
+        // Both initialized backends implement CubeCamera's synchronous six-face API.
+        camera.update(renderer as THREE.WebGLRenderer, scene);
+        last.copy(camera.position);
+        sampledAt = nowMs;
+        return true;
+      } catch (error) {
+        dirty = true;
+        target.texture.generateMipmaps = mipmaps;
+        renderer.xr.enabled = xr;
+        (renderer as THREE.WebGLRenderer).setRenderTarget(previous as THREE.WebGLRenderTarget | null, face, level);
+        throw error;
+      } finally {
+        subject.visible = visible;
+        busy = false;
+      }
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      target.dispose();
+    },
+  };
+}

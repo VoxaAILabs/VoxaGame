@@ -801,3 +801,58 @@ bpy.context.collection.objects.link(obj)
     60_000,
   );
 });
+
+it("reports actual defaults, ignored keys and invalid recipe inputs", async () => {
+  const { resolveBlenderParams } = await import("./blender-asset-runner.js");
+  const order: BlenderAssetJobOrder = {
+    jobId: "local", slotId: "shape", mode: "parametric-library", originMode: "strict-original",
+    seed: 12, wallClockLimitSec: 60, maxOutputBytes: 1024 * 1024, offlineOnly: true,
+    recipeId: "architectural-facade-block", recipeParams: { width: 8, primaryHex: "#fff" },
+  };
+  expect(resolveBlenderParams(order)).toMatchObject({
+    adoptedParams: { width: 8 }, ignoredParams: ["primaryHex"],
+    supportedParams: { width: { type: "number", default: 12 }, stories: { type: "integer", default: 4 } },
+  });
+  expect(() => resolveBlenderParams({ ...order, recipeParams: { stories: 6.1 } })).toThrow("stories");
+});
+
+it("snapshots source and data, pins digests, rejects escapes and locates sandbox errors", async ctx => {
+  const { prepareBlenderSource } = await import("./blender-asset-runner.js");
+  const { symlink } = await import("node:fs/promises");
+  const workspaceDir = await makeTempDir("voxa-script-");
+  const order: BlenderAssetJobOrder = {
+    jobId: "source", slotId: "shape", mode: "sandboxed-script", originMode: "strict-original",
+    seed: 4, wallClockLimitSec: 60, maxOutputBytes: 16 * 1024 * 1024, offlineOnly: true,
+    recipeParams: { size: 1 }, preserveNodes: ["Shape"],
+  };
+  await mkdir(path.join(workspaceDir, "tools"));
+  const options = { workspaceDir, outputRelDir: "assets/out", scriptPath: "tools/source.py",
+    inputs: { data: "shape.json" }, params: { size: 2 } };
+  const script = 'n = json.load(open(PM_INPUTS["data"]))\r\nbpy.ops.mesh.primitive_cube_add(size=n*PM_PARAMS["size"])\r\nbpy.context.active_object.name = "Shape"\r\n';
+  const file = path.join(workspaceDir, options.scriptPath);
+  await writeFile(file, script);
+  await writeFile(path.join(workspaceDir, "shape.json"), "1");
+  const prepared = await prepareBlenderSource(order, options);
+  expect(prepared.order).toMatchObject({ scriptSourceSha256: sha256Hex(script), inputAssetHashes: { data: sha256Hex("1") } });
+  expect(prepared.adoptedParams).toEqual({ size: 2 });
+  await writeFile(path.join(workspaceDir, "shape.json"), "2");
+  await expect(prepareBlenderSource(prepared.order, options)).rejects.toThrow("digest mismatch");
+  await expect(prepareBlenderSource(order, { ...options, scriptPath: "../outside.py" })).rejects.toThrow();
+  if (process.platform !== "win32") {
+    await symlink(path.dirname(workspaceDir), path.join(workspaceDir, "bad"));
+    await expect(prepareBlenderSource(order, { ...options, inputs: { data: "bad/file" } })).rejects.toThrow(/symlink/i);
+  }
+  const executor = createLocalBlenderExecutor();
+  try {
+    if ((await executor.warmSandboxVerification()).sandboxMode !== "os-sandbox-verified") return ctx.skip();
+    const first = await executor.runAssetJob(order, options);
+    expect(first.status, first.errorMessage).toBe("completed");
+    expect(first.adoptedParams).toEqual({ size: 2 });
+    const second = await executor.runAssetJob(order, options);
+    expect(second.reusedFromCache).toBe(true);
+    await writeFile(file, "n = 1\nraise ValueError('shape error')\n");
+    const failure = await executor.runAssetJob(order, options);
+    expect(failure.jobKey).not.toBe(first.jobKey);
+    expect(failure.errorMessage).toContain("tools/source.py:2");
+  } finally { executor.close(); }
+}, 90000);

@@ -50,6 +50,7 @@ function syncGlobalProbe(): void {
  */
 export function registerSceneProbe<R extends SceneProbeRenderer>(entry: PressMakeSceneProbeEntry<R>): PressMakeSceneProbeEntry<R>;
 export function registerSceneProbe(entry: CanvasSceneProbeOptions): PressMakeSceneProbeEntry;
+export function registerSceneProbe(input: PressMakeSceneProbeEntry | CanvasSceneProbeOptions): PressMakeSceneProbeEntry;
 export function registerSceneProbe(input: PressMakeSceneProbeEntry | CanvasSceneProbeOptions): PressMakeSceneProbeEntry {
   const entry: PressMakeSceneProbeEntry = "renderer" in input ? input : {
     ...input,
@@ -144,4 +145,57 @@ export async function renderSceneFrame(
   } finally {
     end?.();
   }
+}
+
+/** Optional host hooks for an author-owned loop. Missing evidence stays missing. */
+export type WorldObservationHooks = Partial<Omit<import("./original-game.js").PressMakeOriginalGameHook,
+  "schemaVersion" | "getSnapshot" | "restart" | "step">> & {
+  getSnapshot?: () => unknown;
+  restart?: (seed?: number, autoPlay?: boolean) => unknown;
+  step?: (ticks?: number, actions?: readonly unknown[]) => unknown;
+};
+
+type HookLayer = { previous?: unknown; hadPrevious: boolean; disposed: boolean };
+const layers = new WeakMap<object, HookLayer>();
+
+/** Attach to an existing canvas without creating a shell, graphics device or scheduler.
+ * Call draw around the actual final pass. Getters follow scene and camera replacements. */
+export function observeSelfManagedWorld(
+  input: (PressMakeSceneProbeEntry | CanvasSceneProbeOptions) & { hooks?: WorldObservationHooks },
+) {
+  const host = (typeof window === "undefined" ? globalThis : window) as unknown as Record<string, unknown>;
+  const probe = registerSceneProbe(input);
+  Object.defineProperties(probe, {
+    camera: { get: () => input.camera, enumerable: true },
+    scene: { get: () => input.scene, enumerable: true },
+  });
+  const state: HookLayer = {
+    previous: host.__PRESSMAKE__, hadPrevious: Object.hasOwn(host, "__PRESSMAKE__"), disposed: false,
+  };
+  const hook = input.hooks && { ...input.hooks, schemaVersion: 1 };
+  if (hook) {
+    layers.set(hook, state);
+    host.__PRESSMAKE__ = hook;
+  }
+  return {
+    probe,
+    draw(pass: () => void | Promise<void>) {
+      if (state.disposed) throw new Error("World observer disposed");
+      return renderSceneFrame(probe, pass);
+    },
+    dispose() {
+      if (state.disposed) return;
+      state.disposed = true;
+      unregisterSceneProbe(probe);
+      if (!hook || host.__PRESSMAKE__ !== hook) return;
+      let prior = state;
+      while (prior.previous && typeof prior.previous === "object") {
+        const nested = layers.get(prior.previous);
+        if (!nested?.disposed) break;
+        prior = nested;
+      }
+      if (prior.hadPrevious) host.__PRESSMAKE__ = prior.previous;
+      else delete host.__PRESSMAKE__;
+    },
+  };
 }

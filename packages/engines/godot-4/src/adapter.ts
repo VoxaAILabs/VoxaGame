@@ -72,14 +72,10 @@ const DEFAULT_SCENE_BY_SKELETON: Record<string, string> = {
   "puzzle-room-3d": "puzzle-room-main",
   "forward-plus-3d": "forward-plus-main",
 };
-const REQUIRED_FILES = [
-  "project.godot",
-  "src/config.json",
-  "design-constraints.json",
-  "src/assets.manifest.json",
-] as const;
+const REQUIRED_FILES = ["project.godot"] as const;
 
 async function forwardPlusVersionError(workspace: string, env: GodotEnvironmentStatus): Promise<string | undefined> {
+  await assertNoSymlinkAncestors(path.join(workspace, "project.godot"));
   const project = await readFile(path.join(workspace, "project.godot"), "utf8");
   const features = /^config\/features\s*=\s*PackedStringArray\(([^\n]*)\)/m.exec(project)?.[1] ?? "";
   // Legacy Forward+ projects are allowed on older Godot versions. The starter
@@ -263,19 +259,25 @@ export class Godot4EngineAdapter implements EngineAdapter {
       }
     }
 
-    await validateJsonSchema(path.join(workspaceDir, "src/config.json"), "src/config.json", GameConfigSchema, issues);
-    await validateJsonSchema(
-      path.join(workspaceDir, "design-constraints.json"),
-      "design-constraints.json",
-      DesignConstraintsSchema,
-      issues,
-    );
-    await validateJsonSchema(
-      path.join(workspaceDir, "src/assets.manifest.json"),
-      "src/assets.manifest.json",
-      AssetsManifestSchema,
-      issues,
-    );
+    // Native projects own run/main_scene and export presets. Validate platform
+    // metadata only when supplied, preserving the schema gate on old templates.
+    for (const [rel, schema] of [
+      ["src/config.json", GameConfigSchema],
+      ["design-constraints.json", DesignConstraintsSchema],
+      ["src/assets.manifest.json", AssetsManifestSchema],
+      ["export_presets.cfg", null],
+    ] as const) {
+      try {
+        const file = path.join(workspaceDir, rel);
+        await assertNoSymlinkAncestors(file);
+        if (!(await lstat(file)).isFile()) throw new Error("Expected regular file");
+        if (schema) await validateJsonSchema(file, rel, schema, issues);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          issues.push({ severity: "error", code: "SCHEMA_INVALID", file: rel, message: String(error) });
+        }
+      }
+    }
 
     const unsafeScripts = await scanGodotScriptsForUnsafeApis(workspaceDir);
     for (const u of unsafeScripts) {
@@ -327,6 +329,8 @@ export class Godot4EngineAdapter implements EngineAdapter {
 
   async build(stagingDir: string, outDir: string, limits: RunLimits): Promise<BuiltArtifact> {
     const start = Date.now();
+    await assertNoSymlinkAncestors(stagingDir);
+    await assertNoSymlinkAncestors(outDir);
     const env = await probeGodotEnvironment(
       this.godotPath,
       limits.signal,

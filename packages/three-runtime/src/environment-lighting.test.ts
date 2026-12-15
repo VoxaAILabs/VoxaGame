@@ -203,3 +203,37 @@ describe("environment-lighting & look-spec decoupling", () => {
     world.dispose();
   });
 });
+
+it.each([THREE.WebGLCoordinateSystem, THREE.WebGPUCoordinateSystem])("captures local reflections on demand and restores state on failure (%s)", async coordinateSystem => {
+  const { createLocalReflectionProbe } = await import("./environment-lighting.js");
+  const subject = new THREE.Object3D(), scene = new THREE.Scene();
+  const probe = createLocalReflectionProbe({ subject, minIntervalMs: 50, minDistance: 1 });
+  let draws = 0, fail = false;
+  let bound: unknown = null;
+  const renderer = {
+    coordinateSystem, xr: { enabled: true }, getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,
+    getRenderTarget: () => bound, setRenderTarget: (target: unknown) => { bound = target; },
+    render() {
+      expect(subject.visible).toBe(false);
+      if (fail) throw new Error("draw");
+      draws++;
+    },
+  };
+  const step = (ms: number) => probe.update(renderer as unknown as THREE.WebGLRenderer, scene, ms);
+  expect(step(0)).toBe(true);
+  expect(draws).toBe(6);
+  expect(step(51)).toBe(false);
+  subject.position.x = 2;
+  expect(step(52)).toBe(true);
+  probe.invalidate();
+  expect(step(53)).toBe(false);
+  fail = true;
+  expect(() => step(104)).toThrow("draw");
+  expect(subject.visible).toBe(true);
+  expect(bound).toBeNull();
+  expect(renderer.xr.enabled).toBe(true);
+  fail = false;
+  expect(step(105)).toBe(true);
+  probe.dispose();
+  expect(step(200)).toBe(false);
+});

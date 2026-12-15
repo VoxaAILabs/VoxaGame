@@ -2,12 +2,22 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { assertNoSymlinkPath, BLENDER_RUNNER_OPTIMIZER_VERSION, checkBlenderPythonScriptSafety } from "@pressmake/core";
+import {
+  BLENDER_RUNNER_OPTIMIZER_VERSION,
+  assertNoSymlinkPath,
+  checkBlenderPythonScriptSafety,
+  mediaPermissionDigest,
+  prepareBlenderSource,
+  readRegularFileBounded,
+  resolveWorkspacePath,
+  type BlenderSourceOptions,
+} from "@pressmake/core";
 import {
   ActiveAssetJobSnapshotSchema,
   ActiveAssetJobStatusSchema,
   AssetProductionTrackSchema,
   AssetStageReceiptSchema,
+  MAX_BLENDER_OUTPUT_BYTES,
   BlenderAssetJobOrderSchema,
   BlenderAssetJobReceiptSchema,
   CompiledEnvironmentAssetReceiptSchema,
@@ -16,6 +26,8 @@ import {
   assertSafeRelativePosixPath,
   canRunBlenderJobMode,
   canonicalJson,
+  mediaBlocked,
+  type CreatorMediaPolicy,
   truncateCreationDiagnostic,
   computeBlenderJobKeyPayload,
   isValidSha256Hex,
@@ -108,12 +120,11 @@ export interface EnvironmentAssetJobSpec {
   readonly wallClockLimitMs?: number;
 }
 
-export interface BlenderAssetJobSpec {
+export interface BlenderAssetJobSpec extends BlenderSourceOptions {
   readonly track: "blender-managed";
   readonly jobId: string;
   readonly label?: string;
   readonly order: BlenderAssetJobOrder;
-  readonly scriptSource?: string;
   readonly platform?: string;
   readonly optimizerVersion?: string;
   readonly wallClockLimitMs?: number;
@@ -133,6 +144,14 @@ const PersistedAssetJobRecordSchema = z
     artifactDigestHex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex").optional(),
     entries: z.array(EnvironmentSlotManifestEntrySchema).max(64).default([]),
     blenderReceipt: BlenderAssetJobReceiptSchema.optional(),
+    sourcePath: z.string().optional(),
+    sourceInputs: z.record(z.string()).optional(),
+    rawHashes: z.record(z.string().refine(isValidSha256Hex)).optional(),
+    leaseDigest: z.string().refine(isValidSha256Hex).optional(),
+    adoptedParams: z.record(z.unknown()).optional(),
+    ignoredParams: z.array(z.string()).optional(),
+    supportedParams: z.record(z.unknown()).optional(),
+    baseline: z.object({ casVersion: z.number().int().nonnegative(), workerEpoch: z.number().int().positive() }).optional(),
     blenderJobReceipts: z.array(z.string().min(1).max(200)).default([]),
     assetReceipt: AssetStageReceiptSchema.optional(),
     environmentReceipt: CompiledEnvironmentAssetReceiptSchema.optional(),
@@ -154,6 +173,7 @@ const PersistedAssetProductionJobsFileSchema = z
     currentCasVersion: z.number().int().nonnegative().default(0),
     workerEpoch: z.number().int().positive().default(1),
     jobs: z.record(z.string(), PersistedAssetJobRecordSchema),
+    latest: z.record(z.string()).optional(),
     unmetRequirements: z.array(z.string().trim().min(1).max(500)).default([]),
     updatedAtIso: z.string().datetime(),
   })
@@ -163,6 +183,10 @@ export type PersistedAssetProductionJobsFile = z.infer<typeof PersistedAssetProd
 
 export interface AssetProductionJobManagerOptions {
   readonly projectDir: string;
+  /** Host ownership and policy for local production, independent of paid grants. */
+  readonly readSlotLease?: (slotId: string) => {
+    owner: string; baselineDigest: string; policy: CreatorMediaPolicy;
+  } | null;
   readonly candidateDir?: string;
   readonly maxConcurrency?: number;
   readonly environmentCompiler?: EnvironmentAssetCompiler;
@@ -200,6 +224,14 @@ export interface AdoptCompletedAssetJobOptions {
   readonly expectedCasVersion?: number;
   readonly expectedArtifactDigestHex?: string;
   readonly workerEpoch?: number;
+}
+
+function freezeChange<T>(value: T): T {
+  if (value && typeof value === "object") {
+    for (const item of Object.values(value)) freezeChange(item);
+    Object.freeze(value);
+  }
+  return value;
 }
 
 function clampConcurrency(raw: number | undefined): number {
@@ -342,6 +374,9 @@ export class AssetProductionJobManager {
   private readonly optimizerVersion: string;
   private readonly onProgress?: (snapshot: ActiveAssetJobSnapshot) => void;
 
+  private readonly readSlotLease: AssetProductionJobManagerOptions["readSlotLease"];
+  private readonly latest = new Map<string, string>();
+  private readonly pendingOutputs = new Set<string>();
   private currentCasVersion: number;
   private workerEpoch: number;
   private readonly persistedByJobKey = new Map<string, PersistedAssetJobRecord>();
@@ -357,7 +392,9 @@ export class AssetProductionJobManager {
 
   constructor(options: AssetProductionJobManagerOptions) {
     this.projectDir = path.resolve(options.projectDir);
-    this.candidateDir = path.resolve(options.candidateDir ?? options.projectDir);
+    this.readSlotLease = options.readSlotLease;
+    this.candidateDir = path.resolve(options.candidateDir ?? path.join(this.projectDir, ".pressmake", "asset-jobs", "candidates"));
+    if (this.candidateDir === this.projectDir) throw new Error("Asset staging requires an isolated candidate root");
     this.maxConcurrency = clampConcurrency(options.maxConcurrency);
     if (options.environmentCompiler) this.environmentCompiler = options.environmentCompiler;
     if (options.blenderExecutor) this.blenderExecutor = options.blenderExecutor;
@@ -378,9 +415,12 @@ export class AssetProductionJobManager {
   async loadPersistedState(): Promise<void> {
     const filePath = resolveAssetProductionJobsPath(this.projectDir);
     try {
+      await assertNoSymlinkPath(filePath, { leaf: "file" });
       const raw = await readFile(filePath, "utf8");
       const parsed = PersistedAssetProductionJobsFileSchema.parse(JSON.parse(raw));
       this.persistedByJobKey.clear();
+      this.latest.clear();
+      for (const [slot, key] of Object.entries(parsed.latest ?? {})) this.latest.set(slot, key);
       for (const [key, record] of Object.entries(parsed.jobs)) {
         this.persistedByJobKey.set(key, record);
       }
@@ -405,6 +445,7 @@ export class AssetProductionJobManager {
   async savePersistedState(): Promise<void> {
     return this.serializePersist(async () => {
       const filePath = resolveAssetProductionJobsPath(this.projectDir);
+      await assertNoSymlinkPath(path.dirname(filePath), { leaf: "directory", allowMissing: true });
       await mkdir(path.dirname(filePath), { recursive: true });
       const jobsObj: Record<string, PersistedAssetJobRecord> = {};
       for (const key of [...this.persistedByJobKey.keys()].sort()) {
@@ -415,6 +456,7 @@ export class AssetProductionJobManager {
         currentCasVersion: this.currentCasVersion,
         workerEpoch: this.workerEpoch,
         jobs: jobsObj,
+        latest: Object.fromEntries(this.latest),
         unmetRequirements: [...this.unmetRequirements],
         updatedAtIso: new Date().toISOString(),
       });
@@ -437,6 +479,7 @@ export class AssetProductionJobManager {
   }
 
   setCurrentCasVersion(casVersion: number): void {
+    if (casVersion !== this.currentCasVersion && this.activeControllers.size) this.cancelAll("Asset baseline changed");
     this.currentCasVersion = Math.max(0, Math.floor(casVersion));
   }
 
@@ -492,7 +535,10 @@ export class AssetProductionJobManager {
         blenderVersion: capability?.version?.trim() || "blender-unavailable",
         optimizerVersion: spec.optimizerVersion?.trim() || this.optimizerVersion,
       });
-      return sha256Hex(canonicalJson(payload));
+      return sha256Hex(canonicalJson({
+        payload, sandbox: capability?.sandboxMode ?? null, policy: capability?.sandboxPolicyHash ?? null,
+        output: DEFAULT_BLENDER_JOBS_OUTPUT_ROOT, sourcePath: spec.scriptPath ?? null, inputs: spec.inputs ?? {},
+      }));
     }
     const order = EnvironmentAssetOrderSchema.parse(spec.order);
     const { orderId: _volatileOrderId, ...stableOrder } = order;
@@ -561,9 +607,13 @@ export class AssetProductionJobManager {
     await this.cancelAndWait();
   }
 
-  private trackExecution<T>(execution: Promise<T>): Promise<T> {
+  private trackExecution<T>(key: string, execution: Promise<T>): Promise<T> {
+    this.pendingOutputs.add(key);
     this.executions.add(execution);
-    return execution.finally(() => this.executions.delete(execution));
+    return execution.finally(() => {
+      this.pendingOutputs.delete(key);
+      this.executions.delete(execution);
+    });
   }
 
   runBatch(
@@ -571,7 +621,7 @@ export class AssetProductionJobManager {
     opts: RunAssetProductionBatchOptions = {},
   ): Promise<AssetProductionBatchResult> {
     if (this.closed) return Promise.reject(new Error("Asset production manager closed"));
-    const batch = this.executeBatch(specs, opts);
+    const batch = this.executeBatch(structuredClone(specs), opts);
     this.batches.add(batch);
     const done = () => this.batches.delete(batch);
     void batch.then(done, done);
@@ -582,13 +632,10 @@ export class AssetProductionJobManager {
     specs: readonly AssetProductionJobSpec[],
     opts: RunAssetProductionBatchOptions = {},
   ): Promise<AssetProductionBatchResult> {
-    if (opts.expectedCasVersion !== undefined) {
-      this.currentCasVersion = Math.max(0, Math.floor(opts.expectedCasVersion));
+    if ((opts.expectedCasVersion !== undefined && opts.expectedCasVersion !== this.currentCasVersion) ||
+        (opts.workerEpoch !== undefined && opts.workerEpoch !== this.workerEpoch)) {
+      throw new Error("Stale asset batch CAS or worker epoch");
     }
-    if (opts.workerEpoch !== undefined) {
-      this.workerEpoch = Math.max(1, Math.floor(opts.workerEpoch));
-    }
-
     const batchController = new AbortController();
     this.activeControllers.add(batchController);
     const onExternalAbort = () => {
@@ -660,7 +707,7 @@ export class AssetProductionJobManager {
               signal: batchController.signal,
               blenderCapability,
               ...(blenderProbeError !== undefined ? { blenderProbeError } : {}),
-              adoptOnComplete: opts.adoptOnComplete ?? true,
+              adoptOnComplete: opts.adoptOnComplete ?? false,
             }),
           );
         }
@@ -682,7 +729,7 @@ export class AssetProductionJobManager {
       const cancelledCount = results.filter((rec) => rec.status === "cancelled").length;
 
       return {
-        records: results,
+        records: Object.freeze(results.map(record => freezeChange(structuredClone(record)))),
         blenderJobReceipts: dedupeStrings(results.flatMap((r) => r.blenderJobReceipts)),
         activeAssetJobs: this.getActiveAssetJobSnapshots(),
         unmetRequirements: this.getUnmetRequirements(),
@@ -707,6 +754,10 @@ export class AssetProductionJobManager {
     jobKey: string,
     opts: AdoptCompletedAssetJobOptions = {},
   ): Promise<SlotAdoptionResult> {
+    return this.commitCompletedJob(jobKey, opts);
+  }
+
+  private commitCompletedJob(jobKey: string, opts: AdoptCompletedAssetJobOptions, batchSignal?: AbortSignal): Promise<SlotAdoptionResult> {
     return this.serializeAdoption(async () => {
       const record = this.persistedByJobKey.get(jobKey);
       if (!record) {
@@ -733,7 +784,10 @@ export class AssetProductionJobManager {
           reason: `Artifact digest mismatch for slot "${record.slotId}": expected ${opts.expectedArtifactDigestHex}, got ${record.artifactDigestHex}`,
         };
       }
-      const expectedCas = opts.expectedCasVersion ?? this.currentCasVersion;
+      // Earlier sibling slots may have advanced CAS while waiting for this lock.
+      // External baseline changes cancel the entire batch via setCurrentCasVersion.
+      const expectedCas = batchSignal ? this.currentCasVersion
+        : opts.expectedCasVersion ?? record.baseline?.casVersion ?? this.currentCasVersion;
       if (expectedCas !== this.currentCasVersion) {
         return {
           adopted: false,
@@ -756,7 +810,9 @@ export class AssetProductionJobManager {
       }
 
       const epoch = opts.workerEpoch ?? this.workerEpoch;
-      const result = await this.slotAdoptionHandler.adoptSlot({
+      if (batchSignal?.aborted || this.closed || epoch !== this.workerEpoch || (record.baseline && record.baseline.workerEpoch !== epoch) ||
+          expectedCas !== this.currentCasVersion) return { adopted: false, reason: "Stale worker epoch or CAS" };
+      const result = await this.slotAdoptionHandler.adoptSlot(freezeChange(structuredClone({
         jobId: record.jobId,
         jobKey: record.jobKey,
         slotId: record.slotId,
@@ -768,7 +824,7 @@ export class AssetProductionJobManager {
         entries: record.entries,
         ...(record.blenderReceipt ? { blenderReceipt: record.blenderReceipt } : {}),
         ...(record.environmentReceipt ? { environmentReceipt: record.environmentReceipt } : {}),
-      });
+      })));
 
       if (result.adopted) {
         const nextCas =
@@ -862,6 +918,16 @@ export class AssetProductionJobManager {
     });
   }
 
+  private leaseFor(slot: string) {
+    if (!this.readSlotLease) return undefined;
+    const lease = this.readSlotLease(slot);
+    if (!lease?.owner || !isValidSha256Hex(lease.baselineDigest) || mediaBlocked(lease.policy, "local", { slot })) {
+      throw new Error("Local production denied or slot lease expired");
+    }
+    return sha256Hex(canonicalJson({ owner: lease.owner, baseline: lease.baselineDigest,
+      policy: mediaPermissionDigest(lease.policy) }));
+  }
+
   private async executeSingleJob(
     spec: AssetProductionJobSpec,
     ctx: {
@@ -873,7 +939,29 @@ export class AssetProductionJobManager {
   ): Promise<PersistedAssetJobRecord> {
     const slotId = sanitizeSlotIdForDir(spec.order.slotId);
     const label = defaultJobLabel(spec);
-    const jobKey = this.computeJobKey(spec, ctx.blenderCapability);
+    const baseline = { casVersion: this.currentCasVersion, workerEpoch: this.workerEpoch };
+    let leaseDigest: string | undefined;
+    let prepared: Awaited<ReturnType<typeof prepareBlenderSource>> | undefined;
+    try {
+      if (!ctx.signal.aborted) leaseDigest = this.leaseFor(slotId);
+      if (spec.track === "blender-managed" && !ctx.signal.aborted) {
+        prepared = await prepareBlenderSource(spec.order, {
+          ...spec, workspaceDir: this.projectDir, signal: ctx.signal,
+        });
+        spec = { ...spec, order: prepared.order, ...(prepared.scriptSource !== undefined ? { scriptSource: prepared.scriptSource } : {}) };
+      }
+    } catch (error) {
+      const message = String(error);
+      const jobKey = sha256Hex(canonicalJson(["invalid", slotId, spec.jobId, message]));
+      return this.recordTerminalFailure({
+        jobKey, jobId: spec.jobId, slotId, track: spec.track, label,
+        outputRelDir: this.getSlotOutputRelDir(slotId, jobKey, spec.track),
+        status: ctx.signal.aborted ? "cancelled" : "failed",
+        errorMessage: message, unmetRequirement: slotId + ": " + message,
+      });
+    }
+    const jobKey = ctx.signal.aborted ? sha256Hex(canonicalJson(["cancelled", slotId, spec.jobId]))
+      : this.computeJobKey(spec, ctx.blenderCapability);
     const outputRelDir = this.getSlotOutputRelDir(slotId, jobKey, spec.track);
 
     // 1. Check cancellation before starting work
@@ -892,22 +980,33 @@ export class AssetProductionJobManager {
     }
 
     // Even a cache hit requires a trusted script hash and a currently verified host.
-    if (spec.track === "blender-managed" && spec.order.mode === "sandboxed-script" &&
-        (!ctx.blenderCapability || !canRunBlenderJobMode(ctx.blenderCapability, spec.order.mode) ||
-          !spec.scriptSource || !checkBlenderPythonScriptSafety(spec.scriptSource, spec.order.scriptSourceSha256).ok)) {
+    if (spec.track === "blender-managed" && spec.order.mode === "sandboxed-script") {
+      const check = checkBlenderPythonScriptSafety(spec.scriptSource ?? "", spec.order.scriptSourceSha256);
+      if (!ctx.blenderCapability || !canRunBlenderJobMode(ctx.blenderCapability, spec.order.mode) || !check.ok) {
+        const errorMessage = check.ok ? "Verified OS sandbox required"
+          : (spec.scriptPath ?? "<sandboxed-script>") + ":" + (check.firstViolationLine ?? 1) + " " + check.violations.join(", ");
+        return this.recordTerminalFailure({
+          jobKey, jobId: spec.jobId, slotId, track: spec.track, label, outputRelDir, status: "failed",
+          errorMessage, unmetRequirement: slotId + ": sandboxed script rejected",
+        });
+      }
+    }
+
+    if (this.pendingOutputs.has(jobKey)) {
       return this.recordTerminalFailure({
         jobKey, jobId: spec.jobId, slotId, track: spec.track, label, outputRelDir, status: "failed",
-        errorMessage: "Verified OS sandbox and valid script hash required",
-        unmetRequirement: slotId + ": sandboxed script rejected",
+        errorMessage: "Prior execution has not finished draining", unmetRequirement: slotId + ": output still in use",
       });
     }
+    this.latest.set(slotId, jobKey);
+    const ownership = { baseline, leaseDigest };
 
     // 2. Content-hash cache check for restart/rerun recovery (never regenerate verified cached outputs
     //    that still live intact inside this job's assigned outputRelDir)
     const cached = this.persistedByJobKey.get(jobKey);
     if (
       cached &&
-      cached.outputRelDir === outputRelDir &&
+      cached.outputRelDir === outputRelDir && cached.leaseDigest === leaseDigest &&
       (cached.status === "completed" || cached.status === "reused_cache") &&
       cached.entries.length > 0 &&
       cached.assetReceipt &&
@@ -917,12 +1016,19 @@ export class AssetProductionJobManager {
     ) {
       let reusedRecord: PersistedAssetJobRecord = PersistedAssetJobRecordSchema.parse({
         ...cached,
+        ...ownership,
         jobId: spec.jobId,
         label,
         status: "reused_cache",
         reusedFromCache: true,
         updatedAtIso: new Date().toISOString(),
       });
+      if (ctx.signal.aborted) {
+        return this.recordTerminalFailure({
+          jobKey, jobId: spec.jobId, slotId, track: spec.track, label, outputRelDir, status: "cancelled",
+          errorMessage: "Cancelled during cache verification", unmetRequirement: slotId + ": cancelled",
+        });
+      }
       this.persistedByJobKey.set(jobKey, reusedRecord);
       this.emitSnapshot({
         jobId: spec.jobId,
@@ -934,7 +1040,7 @@ export class AssetProductionJobManager {
       });
 
       if (ctx.adoptOnComplete && this.slotAdoptionHandler && !reusedRecord.adopted) {
-        const adopted = await this.adoptCompletedJob(jobKey);
+        const adopted = await this.commitCompletedJob(jobKey, {}, ctx.signal);
         if (adopted.adopted) {
           reusedRecord = this.persistedByJobKey.get(jobKey) ?? reusedRecord;
         }
@@ -1040,7 +1146,9 @@ export class AssetProductionJobManager {
       if (spec.track === "blender-managed") {
         const parsedOrder = BlenderAssetJobOrderSchema.parse(spec.order);
         const receipt = await Promise.race([
-          this.trackExecution(this.blenderExecutor!.runAssetJob(parsedOrder, {
+          this.trackExecution(jobKey, this.blenderExecutor!.runAssetJob(parsedOrder, {
+            ...(prepared?.data.size ? { inputData: prepared.data } : {}),
+            ...(spec.scriptPath ? { sourceLabel: spec.scriptPath } : {}),
             workspaceDir: this.candidateDir,
             outputRelDir,
             ...(spec.scriptSource !== undefined ? { scriptSource: spec.scriptSource } : {}),
@@ -1059,6 +1167,7 @@ export class AssetProductionJobManager {
           timeoutPromise,
         ]);
 
+        jobController.signal.throwIfAborted();
         const validatedReceipt = BlenderAssetJobReceiptSchema.parse(receipt);
         if (validatedReceipt.status !== "completed") {
           const isCancelled = validatedReceipt.status === "cancelled";
@@ -1084,6 +1193,12 @@ export class AssetProductionJobManager {
             (parsedOrder.mode === "sandboxed-script" && validatedReceipt.sandboxMode !== "os-sandbox-verified")) {
           throw new Error("Blender receipt does not match the requested slot, mode, seed or provenance");
         }
+        const rawHashes: Record<string, string> = {};
+        for (const rel of [validatedReceipt.rawBlendRelPath, validatedReceipt.rawGlbRelPath]) {
+          if (!rel) continue;
+          const file = await resolveWorkspacePath(this.candidateDir, assertPathWithinOutputRoot(rel, outputRelDir));
+          rawHashes[rel] = sha256Hex(await readRegularFileBounded(file, parsedOrder.maxOutputBytes, jobController.signal));
+        }
         const artifactDigestHex = computeEntriesArtifactDigest(validatedReceipt.lodEntries);
         let completedRecord = PersistedAssetJobRecordSchema.parse({
           jobKey,
@@ -1095,6 +1210,13 @@ export class AssetProductionJobManager {
           outputRelDir,
           artifactDigestHex,
           entries: validatedReceipt.lodEntries,
+          rawHashes,
+          ...ownership,
+          ...(spec.inputs ? { sourceInputs: spec.inputs } : {}),
+          ...(spec.scriptPath ? { sourcePath: spec.scriptPath } : {}),
+          ...(prepared && parsedOrder.mode === "parametric-library" ? {
+            adoptedParams: prepared.adoptedParams, ignoredParams: prepared.ignoredParams, supportedParams: prepared.supportedParams,
+          } : {}),
           ...productionFields(spec, jobKey, validatedReceipt.lodEntries, artifactDigestHex, validatedReceipt),
           blenderReceipt: validatedReceipt,
           adopted: false,
@@ -1116,6 +1238,7 @@ export class AssetProductionJobManager {
             blenderReceipt: validatedReceipt,
           });
         }
+        jobController.signal.throwIfAborted();
         this.persistedByJobKey.set(jobKey, completedRecord);
         this.emitSnapshot({
           jobId: spec.jobId,
@@ -1127,7 +1250,7 @@ export class AssetProductionJobManager {
         });
 
         if (ctx.adoptOnComplete && this.slotAdoptionHandler) {
-          const adoption = await this.adoptCompletedJob(jobKey);
+          const adoption = await this.commitCompletedJob(jobKey, {}, ctx.signal);
           if (adoption.adopted) {
             completedRecord = this.persistedByJobKey.get(jobKey) ?? completedRecord;
           } else if (adoption.reason) {
@@ -1140,7 +1263,7 @@ export class AssetProductionJobManager {
       // Track A: zero-blender offline environment asset compilation
       const parsedOrder = EnvironmentAssetOrderSchema.parse(spec.order);
       const receipt = await Promise.race([
-        this.trackExecution(this.environmentCompiler!.compileEnvironmentAsset(parsedOrder, {
+        this.trackExecution(jobKey, this.environmentCompiler!.compileEnvironmentAsset(parsedOrder, {
           ...(spec.lodTiers ? { lodTiers: spec.lodTiers } : {}),
           workspaceDir: this.candidateDir,
           outputRelDir,
@@ -1159,7 +1282,10 @@ export class AssetProductionJobManager {
         timeoutPromise,
       ]);
 
+      jobController.signal.throwIfAborted();
       const validatedReceipt = CompiledEnvironmentAssetReceiptSchema.parse(receipt);
+      if (validatedReceipt.orderId !== parsedOrder.orderId || validatedReceipt.originMode !== parsedOrder.originMode ||
+          validatedReceipt.seed !== parsedOrder.seed) throw new Error("Environment receipt provenance mismatch");
       for (const unmet of validatedReceipt.unmetCapabilities) {
         const trimmed = unmet.trim();
         if (trimmed) this.unmetRequirements.add(truncateCreationDiagnostic(`${slotId}: ${trimmed}`));
@@ -1194,6 +1320,7 @@ export class AssetProductionJobManager {
         outputRelDir,
         artifactDigestHex,
         entries: validatedReceipt.entries,
+        ...ownership,
         ...productionFields(spec, jobKey, validatedReceipt.entries, artifactDigestHex),
         environmentReceipt: validatedReceipt,
         adopted: false,
@@ -1215,6 +1342,7 @@ export class AssetProductionJobManager {
           environmentReceipt: validatedReceipt,
         });
       }
+      jobController.signal.throwIfAborted();
       this.persistedByJobKey.set(jobKey, completedRecord);
       this.emitSnapshot({
         jobId: spec.jobId,
@@ -1226,7 +1354,7 @@ export class AssetProductionJobManager {
       });
 
       if (ctx.adoptOnComplete && this.slotAdoptionHandler) {
-        const adoption = await this.adoptCompletedJob(jobKey);
+        const adoption = await this.commitCompletedJob(jobKey, {}, ctx.signal);
         if (adoption.adopted) {
           completedRecord = this.persistedByJobKey.get(jobKey) ?? completedRecord;
         } else if (adoption.reason) {
@@ -1263,6 +1391,10 @@ export class AssetProductionJobManager {
   private async verifyRecordArtifactsOnDisk(
     record: PersistedAssetJobRecord,
   ): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
+    if ((this.latest.has(record.slotId) && this.latest.get(record.slotId) !== record.jobKey) ||
+        (record.baseline && record.baseline.workerEpoch !== this.workerEpoch)) {
+      return { ok: false, reason: "Superseded slot or worker epoch" };
+    }
     if (!record.artifactDigestHex || record.entries.length === 0) {
       return { ok: false, reason: "missing verified artifact entries or digest" };
     }
@@ -1280,6 +1412,9 @@ export class AssetProductionJobManager {
     let safeOutputRoot: string;
     try {
       safeOutputRoot = assertNoReservedPressmakeSegment(record.outputRelDir);
+      if (safeOutputRoot !== this.getSlotOutputRelDir(record.slotId, record.jobKey, record.track)) {
+        throw new Error("Output root belongs to a different slot or job");
+      }
     } catch (err) {
       return { ok: false, reason: err instanceof Error ? err.message : String(err) };
     }
@@ -1287,8 +1422,10 @@ export class AssetProductionJobManager {
     let rootReal: string;
     let outputRootReal: string;
     try {
+      await assertNoSymlinkPath(this.candidateDir, { leaf: "directory" });
       rootReal = await realpath(this.candidateDir);
       const outputAbs = path.resolve(this.candidateDir, safeOutputRoot);
+      await assertNoSymlinkPath(outputAbs, { leaf: "directory" });
       const outStat = await lstat(outputAbs);
       if (outStat.isSymbolicLink() || !outStat.isDirectory()) {
         return { ok: false, reason: `output root "${safeOutputRoot}" is not a real directory` };
@@ -1325,7 +1462,7 @@ export class AssetProductionJobManager {
           return { ok: false, reason: `artifact "${safeRel}" resolves outside "${safeOutputRoot}"` };
         }
         if (expectedSha256Hex) {
-          const bytes = await readFile(absPath);
+          const bytes = await readRegularFileBounded(absPath, MAX_BLENDER_OUTPUT_BYTES);
           const actualSha = sha256Hex(bytes);
           if (actualSha !== expectedSha256Hex) {
             return {
@@ -1349,14 +1486,30 @@ export class AssetProductionJobManager {
     }
 
     if (record.blenderReceipt?.rawGlbRelPath) {
-      const rawGlbCheck = await verifyFileOnDisk(record.blenderReceipt.rawGlbRelPath);
+      const rawGlbCheck = await verifyFileOnDisk(record.blenderReceipt.rawGlbRelPath, record.rawHashes?.[record.blenderReceipt.rawGlbRelPath]);
       if (!rawGlbCheck.ok) return rawGlbCheck;
     }
     if (record.blenderReceipt?.rawBlendRelPath) {
-      const rawBlendCheck = await verifyFileOnDisk(record.blenderReceipt.rawBlendRelPath);
+      const rawBlendCheck = await verifyFileOnDisk(record.blenderReceipt.rawBlendRelPath, record.rawHashes?.[record.blenderReceipt.rawBlendRelPath]);
       if (!rawBlendCheck.ok) return rawBlendCheck;
     }
 
+    try {
+      const verifyInput = async (rel: string, expected: string | undefined) => {
+        const source = await resolveWorkspacePath(this.projectDir, rel);
+        if (!expected || sha256Hex(await readRegularFileBounded(source, 32 * 1024 * 1024)) !== expected) {
+          throw new Error("Asset source changed: " + rel);
+        }
+      };
+      if (record.sourcePath) await verifyInput(record.sourcePath, trace?.scriptSourceSha256);
+      for (const [name, source] of Object.entries(record.sourceInputs ?? {})) {
+        await verifyInput(source, trace?.inputAssetHashes[name]);
+      }
+      if (record.leaseDigest !== this.leaseFor(record.slotId) ||
+          (this.latest.has(record.slotId) && this.latest.get(record.slotId) !== record.jobKey)) {
+        throw new Error("Asset policy, baseline or slot ownership changed");
+      }
+    } catch (error) { return { ok: false, reason: String(error) }; }
     return { ok: true };
   }
 

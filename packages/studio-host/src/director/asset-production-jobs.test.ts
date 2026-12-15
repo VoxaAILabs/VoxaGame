@@ -274,7 +274,7 @@ describe("AssetProductionJobManager — Wave 3D dual-track parallel slot schedul
       },
     ];
 
-    const res = await manager.runBatch(specs);
+    const res = await manager.runBatch(specs, { adoptOnComplete: true });
     expect(res.completedCount).toBe(4);
     expect(res.failedCount).toBe(0);
     expect(res.cancelledCount).toBe(0);
@@ -427,7 +427,7 @@ describe("AssetProductionJobManager — Wave 3D dual-track parallel slot schedul
     expect(compileSpy).toHaveBeenCalledTimes(1); // ZERO redundant generation!
 
     // Tamper with the cached .glb on disk -> SHA-256 check MUST fail and trigger clean rebuild
-    const cachedGlbPath = path.join(projectDir, run2.records[0]!.entries[0]!.glbRelPath);
+    const cachedGlbPath = path.join(mgr2.candidateDir, run2.records[0]!.entries[0]!.glbRelPath);
     await writeFile(cachedGlbPath, Buffer.from("corrupted-bytes", "utf8"));
 
     const mgr3 = await AssetProductionJobManager.open({
@@ -573,7 +573,7 @@ describe("AssetProductionJobManager — Wave 3D dual-track parallel slot schedul
     expect(record.entries).toHaveLength(2);
 
     // 2. Delete one generated LOD GLB from disk BEFORE calling adoptCompletedJob
-    const midGlbAbs = path.join(projectDir, record.entries[1]!.glbRelPath);
+    const midGlbAbs = path.join(manager.candidateDir, record.entries[1]!.glbRelPath);
     await rm(midGlbAbs);
 
     const adoptAfterDelete = await manager.adoptCompletedJob(record.jobKey, {
@@ -740,3 +740,48 @@ describe("AssetProductionJobManager — Wave 3D dual-track parallel slot schedul
     expect(cancelled.records[0]?.status).toBe("cancelled");
   });
 });
+
+it("stages workspace source jobs independently and invalidates adoption on source or lease changes", async ctx => {
+  const projectDir = await mkdtemp(path.join(os.tmpdir(), "voxa-source-jobs-"));
+  tempDirs.push(projectDir);
+  const blenderExecutor = createLocalBlenderExecutor();
+  const adoptSlot = vi.fn(async () => ({ adopted: true }));
+  let owner = "owner";
+  try {
+    if ((await blenderExecutor.warmSandboxVerification()).sandboxMode !== "os-sandbox-verified") return ctx.skip();
+    const manager = await AssetProductionJobManager.open({
+      projectDir, blenderExecutor, initialCasVersion: 2, slotAdoptionHandler: { adoptSlot },
+      readSlotLease: () => ({ owner, baselineDigest: "a".repeat(64), policy: { version: 1, rules: [
+        { source: "model3d", effect: "deny", origin: "creator", evidence: "offline" },
+      ] } }),
+    });
+    await mkdir(path.join(projectDir, "tools"));
+    const source = 'n = json.load(open(PM_INPUTS["settings"]))\nbpy.ops.mesh.primitive_cube_add(size=n*PM_PARAMS["size"])\nbpy.context.active_object.name="Shape"\n';
+    await writeFile(path.join(projectDir, "tools/shape.py"), source);
+    await writeFile(path.join(projectDir, "input.json"), "2");
+    const order: BlenderAssetJobOrder = {
+      jobId: "local", slotId: "shape", seed: 1, mode: "sandboxed-script", originMode: "strict-original",
+      wallClockLimitSec: 60, maxOutputBytes: 16 * 1024 * 1024, offlineOnly: true, preserveNodes: ["Shape"],
+    };
+    const spec = { track: "blender-managed" as const, order, jobId: order.jobId,
+      scriptPath: "tools/shape.py", inputs: { settings: "input.json" }, params: { size: 1 } };
+    const first = (await manager.runBatch([spec])).records[0]!;
+    expect(first.status, first.errorMessage).toBe("completed");
+    expect(first.assetReceipt?.scriptSourceSha256).toBe(sha256Hex(source));
+    expect(first.assetReceipt?.inputAssetHashes).toEqual({ settings: sha256Hex("2") });
+    expect(Object.isFrozen(first.entries[0])).toBe(true);
+    await expect(readFile(path.join(projectDir, first.entries[0]!.glbRelPath))).rejects.toMatchObject({ code: "ENOENT" });
+    const second = (await manager.runBatch([{ ...spec, params: { size: 2 } }])).records[0]!;
+    expect(first.jobKey).not.toBe(second.jobKey);
+    expect((await manager.adoptCompletedJob(first.jobKey)).reason).toContain("Superseded");
+    owner = "different";
+    expect((await manager.adoptCompletedJob(second.jobKey)).reason).toContain("ownership");
+    owner = "owner";
+    await writeFile(path.join(projectDir, "input.json"), "3");
+    expect((await manager.adoptCompletedJob(second.jobKey)).reason).toContain("source changed");
+    await writeFile(path.join(projectDir, "input.json"), "2");
+    await writeFile(path.join(manager.candidateDir, second.blenderReceipt!.rawBlendRelPath!), "tamper");
+    expect((await manager.adoptCompletedJob(second.jobKey)).reason).toContain("SHA-256 mismatch");
+    expect(adoptSlot).not.toHaveBeenCalled();
+  } finally { blenderExecutor.close(); }
+}, 60000);

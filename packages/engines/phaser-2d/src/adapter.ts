@@ -12,6 +12,7 @@ import {
   DesignConstraintsSchema,
   GameConfigSchema,
   hardenGameHtmlForMobilePlay,
+  isOfflineArtSourcePath,
   type BuiltArtifact,
   type EngineAdapter,
   type EngineCompileResult,
@@ -29,6 +30,7 @@ import {
   sha256FileStreaming,
   sha256Hex,
   captureBuildSourceSinglePass,
+  captureBuildSource,
   upgradeTemplateAssetConsumers,
   installedSlotConsumerContracts,
   assertNoPortablePathCollisions,
@@ -52,6 +54,7 @@ export interface Phaser2DEngineOptions {
   templatesDir?: string;
   skillsDir?: string;
   nodeModulesDir?: string;
+  approvedDependencies?: readonly ReviewedModule[];
 }
 
 const ALLOWED_SKELETONS = new Set(["blank", "pixel-dash", "gate-rush"]);
@@ -169,6 +172,108 @@ if (typeof origBoot === "function" && !origBoot.__pmSafeFocusGuarded) {
 }
 `;
 const BUILD_IO_CONCURRENCY = 8;
+/** Supplied by the host's reviewed, read-only cache. No package manager or filesystem lookup. */
+const moduleName = z.string().regex(/^(?:@[a-z0-9-]+\/)?[a-z0-9-]+(?:\/[a-z0-9-]+)*$/)
+  .refine(name => !/^(?:three|phaser|@pressmake)(?:\/|$)/.test(name));
+const lock = z.record(moduleName, z.string().regex(/^[a-f0-9]{64}$/));
+const reviewedModule = z.object({
+  name: moduleName,
+  version: z.string().regex(/^\d+\.\d+\.\d+$/),
+  capability: z.enum(["physics", "pathfinding", "math", "solver", "layout", "typography", "geometry"]),
+  platform: z.literal("browser"),
+  license: z.string().trim().min(1),
+  origin: z.string().trim().min(1),
+  imports: lock,
+  source: z.string().min(1).refine(s => Buffer.byteLength(s) <= 4 * 1024 * 1024),
+}).strict();
+export type ReviewedModule = z.infer<typeof reviewedModule>;
+
+export function reviewedModuleDigest(input: ReviewedModule): string {
+  const module = reviewedModule.parse(input);
+  return sha256Hex(JSON.stringify({ ...module, imports: Object.entries(module.imports).sort() }));
+}
+
+const projectPath = z.string().regex(/^(?:[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\/)*[\p{L}\p{N}_.-]+$/u)
+  .refine(p => !/(^|\/)(?:node_modules|\.{1,2})(\/|$)/i.test(p) && !isOfflineArtSourcePath(p));
+const entryPath = projectPath.refine(p => /\.(?:[cm]?js|tsx?)$/.test(p) && !p.endsWith(".d.ts"));
+const description = z.object({
+  version: z.literal(1),
+  entry: entryPath,
+  style: projectPath.refine(p => p.endsWith(".css")).optional(),
+  workers: z.record(z.string().regex(/^[a-z][a-z0-9-]{0,63}$/), entryPath).default({}),
+  dependencies: lock.default({}),
+}).strict();
+const descriptorPath = "voxa.project.json";
+const shader = /\.(?:glsl|wgsl|vert|frag)$/i;
+
+async function readProject(root: string, files?: ReadonlyMap<string, BuildSourceEntry>) {
+  const captured = files?.get(descriptorPath);
+  const legacy = { entry: "src/main.ts", style: "src/style.css", workers: {}, dependencies: {}, native: false };
+  if (files && !captured) return legacy;
+  let bytes: Buffer;
+  if (captured) {
+    if (captured.bytes > 65536) throw new Error("Oversized project description");
+    bytes = await readVerifiedBuildSource(captured);
+  } else {
+    const file = path.join(root, descriptorPath);
+    const st = await lstat(file).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (!st) return legacy;
+    if (!st.isFile() || st.size > 65536) throw new Error("Invalid project description");
+    bytes = await readFile(file, { flag: fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW });
+  }
+  const parsed = description.parse(JSON.parse(bytes.toString("utf8")));
+  if (Object.keys(parsed.workers).length > 32) throw new Error("Too many worker entries");
+  return { ...parsed, native: true };
+}
+
+type WebProject = Awaited<ReturnType<typeof readProject>>;
+function projectEntries(project: WebProject, root: string) {
+  return Object.fromEntries([["main", path.join(root, project.entry)],
+    ...Object.entries(project.workers).map(([name, file]) => ["worker-" + name, path.join(root, file)])]);
+}
+
+function resolveLockedModules(project: WebProject, cache: ReadonlyMap<string, ReviewedModule>) {
+  const modules = new Map<string, ReviewedModule>();
+  let bytes = 0;
+  for (const [name, digest] of Object.entries(project.dependencies)) {
+    const item = cache.get(digest);
+    if (!item || item.name !== name) throw new Error("Unapproved dependency lock for " + name);
+    bytes += Buffer.byteLength(item.source);
+    if (bytes > 16 * 1024 * 1024) throw new Error("Dependency graph exceeds byte limit");
+    modules.set(name, item);
+  }
+  for (const item of modules.values()) {
+    for (const [name, digest] of Object.entries(item.imports)) {
+      if (!modules.has(name) || Reflect.get(project.dependencies, name) !== digest) {
+        throw new Error("Missing or mismatched transitive lock for " + name);
+      }
+    }
+  }
+  return modules;
+}
+
+function lockedResolver(modules: ReadonlyMap<string, ReviewedModule>): esbuild.Plugin {
+  return {
+    name: "reviewed-browser-modules",
+    setup(build) {
+      build.onResolve({ filter: /.*/ }, args => {
+        if (args.namespace === "reviewed" && !Object.hasOwn(modules.get(args.importer)!.imports, args.path)) {
+          throw new Error("Undeclared reviewed module import " + args.path);
+        }
+        if ((args.namespace === "pressmake-immutable-src" || args.namespace === "reviewed") && modules.has(args.path)) {
+          return { path: args.path, namespace: "reviewed" };
+        }
+      });
+      build.onLoad({ filter: /.*/, namespace: "reviewed" }, args => ({
+        contents: modules.get(args.path)!.source, loader: "ts",
+      }));
+    },
+  };
+}
+
 const REQUIRED_FILES = [
   "index.html",
   "src/main.ts",
@@ -262,6 +367,7 @@ function createConstrainedResolverPlugin(
         if (args.path.startsWith("./") || args.path.startsWith("../")) {
           const baseDir = args.resolveDir || canonicalSourceRoot;
           const candidate = path.resolve(baseDir, args.path);
+          if (isOfflineArtSourcePath(path.relative(canonicalSourceRoot, candidate).split(path.sep).join("/"))) throw new Error("Offline source is not a runtime module");
           try {
             if (immutableSourceFiles) {
               const rel = resolveImmutableRelativePath(candidate, canonicalSourceRoot, immutableSourceFiles);
@@ -292,6 +398,9 @@ function createConstrainedResolverPlugin(
           return { path: runtimeFile };
         }
         const isPhaserImport = args.path.split("/")[0] === "phaser";
+        if (/^(three|phaser)\//.test(args.path) && !/^(three|phaser)(?:\/[\w-][\w.-]*)+$/.test(args.path)) {
+          throw new Error("Disallowed package import " + args.path);
+        }
         const allowedRoot = GAME_SDK_IMPORTS.has(args.path)
           ? canonicalSdkRoot
           : isPhaserImport ? canonicalPhaserRoot : null;
@@ -352,7 +461,7 @@ function createConstrainedResolverPlugin(
             return { errors: [{ text: `Immutable snapshot missing file: ${rel}` }] };
           }
           const ext = path.extname(rel).toLowerCase();
-          const loader: esbuild.Loader =
+          const loader: esbuild.Loader = shader.test(rel) ? "text" :
             ext === ".ts"
               ? "ts"
               : ext === ".tsx"
@@ -382,11 +491,16 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
   private readonly skillsRoot: string;
   private readonly engineNodeModules: string;
   private readonly resolveBaseDir: string;
+  private readonly cache = new Map<string, ReviewedModule>();
 
   constructor(options?: Phaser2DEngineOptions) {
     this.templatesRoot = options?.templatesDir ?? DEFAULT_TEMPLATES_DIR;
     this.skillsRoot = options?.skillsDir ?? DEFAULT_SKILLS_DIR;
     this.engineNodeModules = options?.nodeModulesDir ?? DEFAULT_ENGINE_NODE_MODULES;
+    for (const raw of options?.approvedDependencies ?? []) {
+      const item = reviewedModule.parse(raw);
+      this.cache.set(reviewedModuleDigest(item), item);
+    }
     this.resolveBaseDir = path.dirname(this.engineNodeModules);
   }
 
@@ -402,6 +516,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
       }),
     );
     const entries = await Promise.all([
+      JSON.stringify([...this.cache.keys()].sort()),
       cachedFileSha256(fileURLToPath(import.meta.url)),
       installedSlotConsumerContracts(this.templatesRoot),
       ...runtimeDigests,
@@ -494,8 +609,21 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
   private async validateStructure(workspaceDir: string): Promise<ValidationIssue[]> {
     const issues: ValidationIssue[] = [];
 
-    for (const rel of REQUIRED_FILES) {
+    let project: WebProject;
+    try {
+      await assertNoSymlinkAncestors(workspaceDir);
+      project = await readProject(workspaceDir);
+      resolveLockedModules(project, this.cache);
+      await assertNoSymlinkAncestors(path.join(workspaceDir, "src"));
+    } catch (error) {
+      return [{ severity: "error", code: "SCHEMA_INVALID", file: descriptorPath, message: String(error) }];
+    }
+    const required = project.native
+      ? ["index.html", project.entry, ...Object.values(project.workers), ...(project.style ? [project.style] : [])]
+      : REQUIRED_FILES;
+    for (const rel of required) {
       try {
+        await assertNoSymlinkAncestors(path.join(workspaceDir, rel));
         const st = await lstat(path.join(workspaceDir, rel));
         if (st.isSymbolicLink() || !st.isFile()) {
           issues.push({
@@ -515,24 +643,22 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
       }
     }
 
-    await validateJsonSchema(
-      path.join(workspaceDir, "src/config.json"),
-      "src/config.json",
-      GameConfigSchema,
-      issues,
-    );
-    await validateJsonSchema(
-      path.join(workspaceDir, "design-constraints.json"),
-      "design-constraints.json",
-      DesignConstraintsSchema,
-      issues,
-    );
-    await validateJsonSchema(
-      path.join(workspaceDir, "src/assets.manifest.json"),
-      "src/assets.manifest.json",
-      AssetsManifestSchema,
-      issues,
-    );
+    for (const [rel, schema] of [
+      ["src/config.json", GameConfigSchema],
+      ["design-constraints.json", DesignConstraintsSchema],
+      ["src/assets.manifest.json", AssetsManifestSchema],
+    ] as const) {
+      const file = path.join(workspaceDir, rel);
+      try {
+        const st = await lstat(file);
+        if (!st.isFile()) throw new Error("Expected regular file");
+        await validateJsonSchema(file, rel, schema, issues);
+      } catch (error) {
+        if (!project.native || (error as NodeJS.ErrnoException).code !== "ENOENT") {
+          issues.push({ severity: "error", code: "JSON_INVALID", message: String(error), file: rel });
+        }
+      }
+    }
     const editableDocAbs = path.join(workspaceDir, "src/editable-document.json");
     try {
       const st = await lstat(editableDocAbs);
@@ -578,17 +704,23 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
       const canonicalPhaser = await realpath(path.join(this.engineNodeModules, "phaser"));
       const canonicalSdkRoot = await realpath(path.join(this.engineNodeModules, GAME_SDK_PACKAGE)).catch(() => null);
       const canonicalRuntimeFiles = await this.resolveCanonicalEngineRuntimeFiles();
+      const { entries: immutableSourceFiles } = await captureBuildSource(canonicalRoot, () => undefined, limits.signal);
+      const project = await readProject(canonicalRoot, immutableSourceFiles);
+      const modules = resolveLockedModules(project, this.cache);
       await runEsbuildCancellable(
         {
           absWorkingDir: canonicalRoot,
-          entryPoints: [path.join(canonicalRoot, "src/main.ts")],
+          entryPoints: projectEntries(project, canonicalRoot),
+          outdir: "assets",
           bundle: true,
           write: false,
+          tsconfigRaw: {},
           format: "esm",
           platform: "browser",
           target: ["es2022"],
           nodePaths: [this.engineNodeModules],
           plugins: [
+            lockedResolver(modules),
             createConstrainedResolverPlugin(
               canonicalRoot,
               canonicalPhaser,
@@ -596,6 +728,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
               canonicalSdkRoot,
               canonicalRuntimeFiles,
               this.resolveBaseDir,
+              immutableSourceFiles,
             ),
           ],
           logLevel: "silent",
@@ -634,11 +767,13 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
 
   async build(stagingDir: string, outDir: string, limits: RunLimits): Promise<BuiltArtifact> {
     const start = Date.now();
-    const assetsOut = path.join(outDir, "assets");
+    await assertNoSymlinkAncestors(stagingDir);
+    await assertNoSymlinkAncestors(path.join(outDir, "assets"));
     await mkdir(outDir, { recursive: true });
 
     const canonicalStaging = await realpath(stagingDir);
     const canonicalOutDir = await realpath(outDir);
+    const assetsOut = path.join(canonicalOutDir, "assets");
     const canonicalPhaser = await realpath(path.join(this.engineNodeModules, "phaser"));
     const canonicalSdkRoot = await realpath(path.join(this.engineNodeModules, GAME_SDK_PACKAGE)).catch(() => null);
     const canonicalRuntimeFiles = await this.resolveCanonicalEngineRuntimeFiles();
@@ -652,7 +787,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
       canonicalStaging,
       canonicalOutDir,
       (relative) => {
-        if (!relative.startsWith("assets/") || isNonRuntimeStaticAssetDoc(relative)) return undefined;
+        if (!relative.startsWith("assets/") || isOfflineArtSourcePath(relative) || isNonRuntimeStaticAssetDoc(relative)) return undefined;
         const assetRel = relative.slice("assets/".length);
         if (RESERVED_STATIC_ASSET_NAMES_LOWER.has(assetRel.toLowerCase())) {
           throw new Error(`Static asset "assets/${assetRel}" conflicts with reserved generated bundle filename`);
@@ -663,11 +798,11 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
       this.templatesRoot,
     );
 
+    const project = await readProject(canonicalStaging, immutableSourceFiles);
+    const modules = resolveLockedModules(project, this.cache);
     const indexHtml = immutableSourceFiles.get("index.html");
-    const styleCss = immutableSourceFiles.get("src/style.css");
-    if (!indexHtml || !styleCss) {
-      throw new Error("Staging snapshot missing required index.html or src/style.css");
-    }
+    const styleCss = project.style ? immutableSourceFiles.get(project.style) : undefined;
+    if (!indexHtml || (project.style && !styleCss)) throw new Error("Missing HTML or declared style");
 
     const warnings: string[] = [];
 
@@ -675,10 +810,12 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
     const result = await runEsbuildCancellable(
       {
         absWorkingDir: canonicalStaging,
-        entryPoints: [path.join(canonicalStaging, "src/main.ts")],
-        outfile: path.join(assetsOut, "main.js"),
+        entryPoints: projectEntries(project, canonicalStaging),
+        outdir: assetsOut,
         bundle: true,
         minify: true,
+        write: false,
+        tsconfigRaw: {},
         metafile: true,
         format: "esm",
         platform: "browser",
@@ -686,6 +823,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
         banner: { js: MOBILE_ANTI_ZOOM_GUARD_JS },
         nodePaths: [this.engineNodeModules],
         plugins: [
+          lockedResolver(modules),
           createConstrainedResolverPlugin(
             canonicalStaging,
             canonicalPhaser,
@@ -705,7 +843,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
     if (result.metafile) {
       const externalInputs = Object.keys(result.metafile.inputs).filter(
         (inputKey) =>
-          !inputKey.startsWith("pressmake-immutable-src:") &&
+          !inputKey.startsWith("reviewed:") && !inputKey.startsWith("pressmake-immutable-src:") &&
           !inputKey.startsWith(`${PHASER_SHIM_NAMESPACE}:`),
       );
       await runBoundedParallel(
@@ -734,7 +872,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
 
     const [rawIndexBytes, styleBytes] = await Promise.all([
       readVerifiedBuildSource(indexHtml),
-      readVerifiedBuildSource(styleCss),
+      styleCss ? readVerifiedBuildSource(styleCss) : Buffer.alloc(0),
     ]);
     let html = rawIndexBytes.toString("utf8");
     const editableDocEntry = immutableSourceFiles.get("src/editable-document.json");
@@ -745,9 +883,15 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
     html = hardenGameHtmlForMobilePlay(html, { includeInlineScript: false });
     const indexBytes = Buffer.from(html, "utf8");
     const indexDigest = sha256Hex(indexBytes);
+    if (!result.outputFiles?.some(file => file.path === path.join(assetsOut, "main.js"))) throw new Error("Missing browser bundle");
     const generated = [
+      ...(result.outputFiles ?? []).map(output => {
+        const name = path.relative(assetsOut, output.path);
+        if (!/^(?:main|worker-[a-z0-9-]+)\.(?:js|css)$/.test(name)) throw new Error("Unexpected compiler output");
+        return { relative: "assets/" + name, data: Buffer.from(output.contents), digest: sha256Hex(output.contents) };
+      }),
       { relative: "index.html", data: indexBytes, digest: indexDigest },
-      { relative: "assets/style.css", data: styleBytes, digest: styleCss.sha256Hex },
+      { relative: "assets/style.css", data: styleBytes, digest: sha256Hex(styleBytes) },
     ];
     await runBoundedParallel(generated, 2, async ({ relative, data, digest }) => {
       writtenOutputs.set(relative, await writeFileExclusiveTracked(path.join(canonicalOutDir, relative), data, digest));
@@ -923,6 +1067,7 @@ async function resolveExistingModulePath(
   canonicalRoot: string,
   forbidSymlinks: boolean,
 ): Promise<string> {
+  if (!isInsideDir(candidate, canonicalRoot)) throw new Error("Module escaped sealed root");
   const candidates: string[] = [candidate];
   if (candidate.endsWith(".js")) {
     candidates.unshift(`${candidate.slice(0, -3)}.ts`);
