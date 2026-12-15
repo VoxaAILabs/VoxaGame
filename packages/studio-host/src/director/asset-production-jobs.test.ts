@@ -2,18 +2,20 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  BlenderAssetExecutor,
-  BlenderAssetJobOrder,
-  BlenderCapabilityReport,
-  EnvironmentAssetOrder,
-  EnvironmentSlotManifestEntry,
+import {
+  BlenderAssetJobOrderSchema,
+  type BlenderAssetExecutor,
+  type BlenderAssetJobOrder,
+  type BlenderCapabilityReport,
+  type EnvironmentAssetOrder,
+  type EnvironmentSlotManifestEntry,
 } from "@pressmake/protocol";
 import { createLocalBlenderExecutor } from "@pressmake/core";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
   ASSET_PRODUCTION_JOBS_REL_PATH,
   AssetProductionJobManager,
+  DEFAULT_ASSET_JOB_WALL_CLOCK_MS,
   DEFAULT_BLENDER_JOBS_OUTPUT_ROOT,
   DEFAULT_ENV_JOBS_OUTPUT_ROOT,
   type AssetProductionJobSpec,
@@ -785,3 +787,17 @@ it("stages workspace source jobs independently and invalidates adoption on sourc
     expect(adoptSlot).not.toHaveBeenCalled();
   } finally { blenderExecutor.close(); }
 }, 60000);
+
+it("aligns default asset job wall-clock timeout and Blender order timeout to 600s (L2)", () => {
+  expect(DEFAULT_ASSET_JOB_WALL_CLOCK_MS).toBe(600_000);
+  const parsed = BlenderAssetJobOrderSchema.parse({
+    jobId: "job-600s-default",
+    slotId: "hero_car",
+    mode: "parametric-library",
+    originMode: "strict-original",
+    seed: 7,
+    recipeId: "hero-sports-car-lod0",
+  });
+  expect(parsed.wallClockLimitSec).toBe(600);
+  expect(parsed.wallClockLimitSec * 1000).toBe(DEFAULT_ASSET_JOB_WALL_CLOCK_MS);
+});

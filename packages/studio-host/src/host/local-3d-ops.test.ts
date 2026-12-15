@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   createLocalBlenderExecutor, generateProceduralGlbBuffer, encodePngRgba, MediaJobJournal,
 } from "@pressmake/core";
+import { buildStaticHumanoidGlb } from "@pressmake/core/test-fixtures";
 import {
   type BlenderAssetExecutor, type BlenderAssetJobReceipt, type BlenderCapabilityReport, type Local3dProgress,
   type Local3dWorkerStart, type CodingRunRequest, StartLocal3dRequestSchema,
@@ -43,7 +44,7 @@ function executor(): BlenderAssetExecutor {
       expect(ctx.previewScope).toBe(true);
       expect(ctx.scriptPath).toBe("model.py");
       expect(order.mode).toBe("sandboxed-script");
-      expect(order.wallClockLimitSec).toBe(60);
+      expect(order.wallClockLimitSec).toBe(600);
       const source = await readFile(path.join(ctx.workspaceDir, "model.py"));
       expect(sha256Hex(source)).toBe(order.scriptSourceSha256);
       ctx.onProgress?.("running_blender", "");
@@ -131,13 +132,13 @@ it("reports the model deadline even when the isolated session masks the abort as
     throw new Error("LOCAL_3D_MODEL_FAILED");
   });
   const timeout = AbortSignal.timeout.bind(AbortSignal);
-  const timer = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms === 240_000 ? deadline.signal : timeout(ms));
+  const timer = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms === 900_000 ? deadline.signal : timeout(ms));
   try {
     const start = Date.now();
     const job = host.startLocal3d(req);
     expect(await wait(job.candidateId)).toMatchObject({ stage: "failed", errorCode: "MODEL_TIMEOUT" });
     expect(calls[0]!.signal!.aborted).toBe(true);
-    expect(Date.parse(calls[0]!.command.expiresAt) - start).toBeGreaterThanOrEqual(240_000);
+    expect(Date.parse(calls[0]!.command.expiresAt) - start).toBeGreaterThanOrEqual(900_000);
     expect(timer).not.toHaveBeenCalledWith(90_000);
   } finally { timer.mockRestore(); }
 });
@@ -222,16 +223,227 @@ it("preserves a parent after natural-language deltas and separates static previe
   const original = await host.readLocal3d({ ...identity, candidateId: parent.candidateId });
   expect(original.params!.width!.value).toBe(1);
   expect(original.glbBase64).toBeUndefined();
-  for (const category of ["character", "vehicle"] as const) {
-    const source = await wait(host.startLocal3d({ ...req, category, idempotencyKey: randomUUID() }).candidateId);
-    expect(source.stats!.intake).toMatchObject({ status: "source-only", budget: { triangles: 100_000 },
-      actual: { hasUsableHumanoidRig: false, wheelNodes: 0, animationClips: 0 } });
-    await expect(host.adoptLocal3d({ ...identity, category, candidateId: source.candidateId, writeToken: randomUUID(),
-      expectedCasVersion: source.expectedCasVersion, expectedRevision: source.expectedRevision })).rejects.toThrow("NOT_ADOPTABLE");
+  const charNonTPose = await wait(host.startLocal3d({ ...req, category: "character", idempotencyKey: randomUUID() }).candidateId);
+  expect(charNonTPose.stats!.intake).toMatchObject({
+    status: "eligible-for-scene-review",
+    budget: { triangles: 100_000, bytes: 24 * 1024 * 1024 },
+    actual: { hasUsableHumanoidRig: false, wheelNodes: 0, animationClips: 0 },
+  });
+  expect(charNonTPose.stats!.pose).not.toBe("t-pose");
+  expect(charNonTPose.adoptable).toBe(false);
+  await expect(host.adoptLocal3d({ ...identity, category: "character", candidateId: charNonTPose.candidateId, writeToken: randomUUID(),
+    expectedCasVersion: charNonTPose.expectedCasVersion, expectedRevision: charNonTPose.expectedRevision })).rejects.toThrow("NOT_ADOPTABLE");
+
+  const vehicleNoWheels = await wait(host.startLocal3d({ ...req, category: "vehicle", idempotencyKey: randomUUID() }).candidateId);
+  expect(vehicleNoWheels.stats!.intake).toMatchObject({
+    status: "source-only",
+    budget: { triangles: 100_000, bytes: 24 * 1024 * 1024 },
+    actual: { hasUsableHumanoidRig: false, wheelNodes: 0, animationClips: 0 },
+  });
+  expect(vehicleNoWheels.adoptable).toBe(false);
+  await expect(host.adoptLocal3d({ ...identity, category: "vehicle", candidateId: vehicleNoWheels.candidateId, writeToken: randomUUID(),
+    expectedCasVersion: vehicleNoWheels.expectedCasVersion, expectedRevision: vehicleNoWheels.expectedRevision })).rejects.toThrow("NOT_ADOPTABLE");
+
+  // Candidate retention pool holds up to 6 completed candidates before evicting oldest
+  const retained = await Promise.allSettled([parent, child, charNonTPose, vehicleNoWheels].map(({ candidateId }) =>
+    host.readLocal3d({ ...identity, candidateId })));
+  expect(retained.every(r => r.status === "fulfilled")).toBe(true);
+});
+
+it("L1: marks valid unrigged static T-pose Blender characters adoptable and commits adoptLocal3d to disk", async () => {
+  const staticTPoseGlb = await buildStaticHumanoidGlb({ variant: "t-pose", targetTriangles: 1_800 });
+  const charScript = [
+    "def body():",
+    "    height = PM_PARAMS['height']",
+    "    bpy.ops.mesh.primitive_cube_add(size=height, location=(0,0,height/2))",
+    "    bpy.context.object.name = 'HumanoidRoot'",
+    "body()",
+  ].join("\n");
+  const charAuthor = () => JSON.stringify({
+    script: charScript,
+    params: { height: { type: "number", min: 1.2, max: 2.2, value: 1.75 } },
+    preserveNodes: ["HumanoidRoot"],
+  });
+  const runner: BlenderAssetExecutor = {
+    async probeCapabilities() { return report; },
+    async runAssetJob(order, ctx) {
+      expect(order.wallClockLimitSec).toBe(600);
+      expect(order.lodTargets?.lod0MaxTris).toBe(100_000);
+      const glbRelPath = ctx.outputRelDir + "/hero-character.glb";
+      await mkdir(path.join(ctx.workspaceDir, ctx.outputRelDir), { recursive: true });
+      await writeFile(path.join(ctx.workspaceDir, glbRelPath), staticTPoseGlb);
+      return {
+        ...order,
+        sandboxMode: report.sandboxMode,
+        optimizerVersion: "test",
+        status: "completed",
+        validation: { zeroExternalUris: true, zeroSymlinkEscapes: true, boundsFinite: true },
+        lodEntries: [{ lodTier: "near-0-30m", glbRelPath, glbSha256Hex: sha256Hex(staticTPoseGlb) }],
+      } as unknown as BlenderAssetJobReceipt;
+    },
+  };
+
+  const { host, req, identity, targetDir, wait } = await setup(async () => charAuthor(), runner);
+  const v1 = await host.ensureV1Bootstrapped({ projectId: identity.projectId });
+  expect(v1?.committed).toBe(true);
+
+  const started = host.startLocal3d({
+    ...req,
+    category: "character",
+    prompt: "stylized explorer in neutral T-pose",
+    idempotencyKey: randomUUID(),
+  });
+  const state = await wait(started.candidateId);
+  expect(state.stage).toBe("preview_ready");
+  expect(state.stats?.pose).toBe("t-pose");
+  expect(state.stats?.intake).toMatchObject({
+    profile: "static",
+    status: "eligible-for-scene-review",
+    issues: [],
+    actual: { hasUsableHumanoidRig: false, animationReadiness: "static" },
+    budget: { triangles: 100_000, bytes: 24 * 1024 * 1024, maxTextureDimension: 2048 },
+  });
+  expect(state.adoptable).toBe(true);
+
+  const saved = await host.adoptLocal3d({
+    ...identity,
+    category: "character",
+    candidateId: state.candidateId,
+    expectedRevision: state.expectedRevision,
+    expectedCasVersion: state.expectedCasVersion,
+    writeToken: randomUUID(),
+  });
+  expect(saved).toMatchObject({ committed: true, sha256: state.stats!.sha256 });
+  expect(await readFile(path.join(targetDir, saved.assetRelPath!))).toEqual(staticTPoseGlb);
+});
+
+it("L2: defers execution timeout until after dequeue, gives Blender 600s, repairs edits up to 2 rounds, and retains 6 candidates", async () => {
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeoutMsCalls: number[] = [];
+  const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    timeoutMsCalls.push(ms);
+    return realTimeout(ms);
+  });
+
+  try {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const { host, req, wait, calls, identity, events } = await setup(async (_, i) => {
+      if (i === 1) {
+        await firstGate;
+        return author();
+      }
+      if (i === 2) return author();
+      // Edit mode auto-repair: round 0 SyntaxError (line 2), round 1 NameError (line 3), round 2 fixed patch
+      if (i === 3) {
+        return JSON.stringify({
+          baseHash: sha256Hex(script),
+          old: "def body():",
+          replacement: "# error line2\ndef body():",
+        });
+      }
+      if (i === 4) {
+        return JSON.stringify({
+          baseHash: sha256Hex(script),
+          old: "def body():",
+          replacement: "# name_err\ndef body():",
+        });
+      }
+      if (i === 5) {
+        return JSON.stringify({
+          baseHash: sha256Hex(script),
+          old: "'paint'",
+          replacement: "'emerald'",
+        });
+      }
+      // Duplicate error in edit mode aborts early without burning round 2
+      if (i === 6 || i === 7) {
+        return JSON.stringify({
+          baseHash: sha256Hex(script),
+          old: "def body():",
+          replacement: `# error dup ${i}\ndef body():`,
+        });
+      }
+      return author();
+    }, {
+      async probeCapabilities() { return report; },
+      async runAssetJob(order, ctx) {
+        expect(order.wallClockLimitSec).toBe(600);
+        const source = await readFile(path.join(ctx.workspaceDir, "model.py"), "utf8");
+        if (source.startsWith("# error")) {
+          return { status: "failed", errorCode: "BLENDER_EXIT_NONZERO", errorMessage: "model.py:2 SyntaxError" } as BlenderAssetJobReceipt;
+        }
+        if (source.startsWith("# name_err")) {
+          return { status: "failed", errorCode: "BLENDER_EXIT_NONZERO", errorMessage: "model.py:3 NameError" } as BlenderAssetJobReceipt;
+        }
+        const scale = source.includes("'emerald'") ? 1.25 : Number(order.recipeParams!.width);
+        const bytes = generateProceduralGlbBuffer({ preset: "crate", scale }).glbBuffer;
+        const glbRelPath = ctx.outputRelDir + "/test.glb";
+        await mkdir(path.join(ctx.workspaceDir, ctx.outputRelDir), { recursive: true });
+        await writeFile(path.join(ctx.workspaceDir, glbRelPath), bytes);
+        return {
+          ...order,
+          sandboxMode: report.sandboxMode,
+          optimizerVersion: "test",
+          status: "completed",
+          validation: { zeroExternalUris: true, zeroSymlinkEscapes: true, boundsFinite: true },
+          lodEntries: [{ lodTier: "near-0-30m", glbRelPath, glbSha256Hex: sha256Hex(bytes) }],
+        } as unknown as BlenderAssetJobReceipt;
+      },
+    });
+
+    // 1. Queued job MUST NOT start its 900_000ms execution timeout while waiting on preceding job
+    const job1 = host.startLocal3d({ ...req, idempotencyKey: randomUUID() });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const job2 = host.startLocal3d({ ...req, idempotencyKey: randomUUID() });
+    expect(job2.queued).toBe(true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(timeoutMsCalls.filter((ms) => ms === 900_000)).toHaveLength(1);
+
+    // Release job1 -> job2 dequeues and starts its fresh 900_000ms timeout + 600_000ms Blender timeout
+    releaseFirst();
+    const [res1, res2] = await Promise.all([wait(job1.candidateId), wait(job2.candidateId)]);
+    expect(res1.stage).toBe("preview_ready");
+    expect(res2.stage).toBe("preview_ready");
+    expect(timeoutMsCalls.filter((ms) => ms === 900_000)).toHaveLength(2);
+    expect(timeoutMsCalls.filter((ms) => ms === 600_000).length).toBeGreaterThanOrEqual(2);
+
+    // 2. Edit-mode auto-repair runs up to 2 repair rounds and succeeds on round 2
+    const edited = await wait(host.startLocal3d({
+      ...req,
+      idempotencyKey: randomUUID(),
+      parentCandidateId: res1.candidateId,
+      editInstruction: "recolor emerald",
+    }).candidateId);
+    expect(edited).toMatchObject({ stage: "preview_ready", modelCalls: 3 });
+    expect(events.filter((e) => e.candidateId === edited.candidateId && e.stage === "repairing")).toHaveLength(2);
+
+    // 3. Edit-mode auto-repair still stops immediately on duplicate error signature
+    const dupFailed = await wait(host.startLocal3d({
+      ...req,
+      idempotencyKey: randomUUID(),
+      parentCandidateId: res1.candidateId,
+      editInstruction: "break with same syntax error",
+    }).candidateId);
+    expect(dupFailed).toMatchObject({ stage: "failed", modelCalls: 2 });
+
+    // 4. Candidate retention pool holds 6 terminal candidates and evicts oldest on the 7th
+    // Already have 4 terminal candidates (res1, res2, edited, dupFailed). Add 2 more -> 6 total, all retained!
+    const cand5 = await wait(host.startLocal3d({ ...req, idempotencyKey: randomUUID() }).candidateId);
+    const cand6 = await wait(host.startLocal3d({ ...req, idempotencyKey: randomUUID() }).candidateId);
+    for (const c of [res1, res2, edited, dupFailed, cand5, cand6]) {
+      const read = await host.readLocal3d({ ...identity, candidateId: c.candidateId });
+      expect(read.candidateId).toBe(c.candidateId);
+    }
+    // 7th terminal candidate evicts the least recently touched one
+    const cand7 = await wait(host.startLocal3d({ ...req, idempotencyKey: randomUUID() }).candidateId);
+    const all7 = await Promise.allSettled([res1, res2, edited, dupFailed, cand5, cand6, cand7].map((c) =>
+      host.readLocal3d({ ...identity, candidateId: c.candidateId })));
+    expect(all7.filter((r) => r.status === "fulfilled")).toHaveLength(6);
+    expect(all7.filter((r) => r.status === "rejected")).toHaveLength(1);
+  } finally {
+    timeoutSpy.mockRestore();
   }
-  const older = await Promise.allSettled([parent, child].map(({ candidateId }) => host.readLocal3d({ ...identity, candidateId })));
-  expect(older.filter(r => r.status === "fulfilled")).toHaveLength(1);
-  expect(older.find(r => r.status === "rejected")?.reason.message).toBe("CANDIDATE_EXPIRED");
 });
 
 it("allows a local job under external restrictions and aborts the live request on local revocation", async () => {

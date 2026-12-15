@@ -25,6 +25,8 @@ import {
 } from "./voxa-humanoid-skeleton.js";
 
 export const DEFAULT_MAX_GLB_FILE_BYTES = 256 * 1024 * 1024;
+export const GLB_WARNING_MAX_TRIANGLES = 100_000;
+export const GLB_WARNING_MAX_BYTES = 24 * 1024 * 1024;
 export const DRACO_EXTENSION = "KHR_draco_mesh_compression";
 
 interface DracoWasmStatus extends DracoBorrowedHandle {
@@ -1079,10 +1081,10 @@ function parseGlbJsonChunk(
   if (meshCountIsEmpty(meshes.length, primitiveCount)) {
     warnings.push("GLB contains zero renderable mesh primitives.");
   }
-  if (triangleCount > 120_000) {
+  if (triangleCount > GLB_WARNING_MAX_TRIANGLES) {
     warnings.push(`High polygon count (${triangleCount.toLocaleString()} triangles) may reduce mobile WebGL framerate.`);
   }
-  if (fileBytes > 32 * 1024 * 1024) {
+  if (fileBytes > GLB_WARNING_MAX_BYTES) {
     warnings.push(`Large GLB asset (${(fileBytes / (1024 * 1024)).toFixed(1)} MiB); consider triangle budget and EXT_texture_webp optimization.`);
   }
   if (compressedExtensionsFound.size > 0) {

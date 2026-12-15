@@ -500,7 +500,7 @@ it("supports creature_actor role with capsule collider, default height 1.4m, and
   expect(resolveActorRuntimeBudget("creature_actor")).toEqual({
     maxTriangles: 50_000,
     maxTextureDimension: 2048,
-    maxBytes: 10 * 1024 * 1024,
+    maxBytes: 20 * 1024 * 1024,
   });
 
   const ws = await mkdtemp(path.join(os.tmpdir(), "pm-creature-test-"));
@@ -1192,16 +1192,16 @@ function embedWebpTextureInGlb(baseGlb: Buffer, webpBytes: Buffer): Buffer {
   return Buffer.concat([header, json, jsonPad, binHeader, newBin]);
 }
 
-it("accepts a 7.24 MiB 50k Draco + 2K WebP creature_actor and still rejects files exceeding the raised byte budget", async () => {
-  // All actor tier byte budgets remain strictly below the 15 MiB Cloud single-file cap.
-  const CLOUD_SINGLE_FILE_CAP = 15 * 1024 * 1024;
-  expect(ACTOR_ROLE_BUDGETS.hero.maxBytes).toBe(12 * 1024 * 1024);
-  expect(ACTOR_ROLE_BUDGETS.humanoid_actor.maxBytes).toBe(10 * 1024 * 1024);
-  expect(ACTOR_ROLE_BUDGETS.creature_actor.maxBytes).toBe(10 * 1024 * 1024);
-  expect(ACTOR_ROLE_BUDGETS.vehicle_prop.maxBytes).toBe(10 * 1024 * 1024);
-  expect(ACTOR_ROLE_BUDGETS.environment_prop.maxBytes).toBe(8 * 1024 * 1024);
+it("accepts a 7.24 MiB 50k Draco + 2K WebP creature_actor and still rejects files exceeding the unified byte budget", async () => {
+  // All actor tier byte budgets remain strictly below the 64 MiB export/parse hard limit.
+  const HARD_PARSE_CAP = 64 * 1024 * 1024;
+  expect(ACTOR_ROLE_BUDGETS.hero.maxBytes).toBe(24 * 1024 * 1024);
+  expect(ACTOR_ROLE_BUDGETS.humanoid_actor.maxBytes).toBe(20 * 1024 * 1024);
+  expect(ACTOR_ROLE_BUDGETS.creature_actor.maxBytes).toBe(20 * 1024 * 1024);
+  expect(ACTOR_ROLE_BUDGETS.vehicle_prop.maxBytes).toBe(20 * 1024 * 1024);
+  expect(ACTOR_ROLE_BUDGETS.environment_prop.maxBytes).toBe(16 * 1024 * 1024);
   for (const budget of Object.values(ACTOR_ROLE_BUDGETS)) {
-    expect(budget.maxBytes).toBeLessThan(CLOUD_SINGLE_FILE_CAP);
+    expect(budget.maxBytes).toBeLessThan(HARD_PARSE_CAP);
   }
 
   const base2kWebp = await sharp({

@@ -1,14 +1,17 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BlenderAssetJobReceiptSchema,
   type BlenderAssetJobOrder,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
+  DEFAULT_BLENDER_CAPABILITY_CACHE_TTL_MS,
+  MAX_BLENDER_CONCURRENCY,
   createLocalBlenderExecutor,
+  resolveDefaultBlenderConcurrency,
   runBlenderAssetJob,
 } from "./blender-asset-runner.js";
 import { discoverBlenderCli } from "./blender-tools.js";
@@ -856,3 +859,105 @@ it("snapshots source and data, pins digests, rejects escapes and locates sandbox
     expect(failure.errorMessage).toContain("tools/source.py:2");
   } finally { executor.close(); }
 }, 90000);
+
+describe("blender-asset-runner L11 concurrency & capability cache TTL", () => {
+  it("adapts default concurrency across 1..4 based on CPU count and honors maxConcurrency up to 4", async (ctx) => {
+    expect(MAX_BLENDER_CONCURRENCY).toBe(4);
+    expect(resolveDefaultBlenderConcurrency(1)).toBe(1);
+    expect(resolveDefaultBlenderConcurrency(2)).toBe(1);
+    expect(resolveDefaultBlenderConcurrency(4)).toBe(2);
+    expect(resolveDefaultBlenderConcurrency(6)).toBe(3);
+    expect(resolveDefaultBlenderConcurrency(8)).toBe(4);
+    expect(resolveDefaultBlenderConcurrency(16)).toBe(4);
+
+    if (process.platform === "win32") return ctx.skip();
+    const dir = await makeTempDir("pm-blender-conc4-");
+    const command = path.join(dir, "blender");
+    await writeFile(
+      command,
+      `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "Blender 5.3.0"
+else
+  echo 'PM_GLTF_PROBE_JSON:{"available":true}'
+fi
+`,
+      { mode: 0o700 },
+    );
+
+    const exec4 = createLocalBlenderExecutor({ spawnSpec: { command, args: [] }, maxConcurrency: 4 });
+    const execClamped = createLocalBlenderExecutor({ spawnSpec: { command, args: [] }, maxConcurrency: 12 });
+    try {
+      const cap4 = await exec4.probeCapabilities({ verifySandbox: false });
+      expect(cap4.maxConcurrency).toBe(4);
+      expect(cap4.defaultWallClockSec).toBe(600);
+
+      const capClamped = await execClamped.probeCapabilities({ verifySandbox: false });
+      expect(capClamped.maxConcurrency).toBe(4);
+    } finally {
+      exec4.close();
+      execClamped.close();
+    }
+  });
+
+  it("caches capability probes across 30m session TTL (past 60s) and invalidates on forceRefresh, expiry, or binary change", async (ctx) => {
+    if (process.platform === "win32") return ctx.skip();
+    expect(DEFAULT_BLENDER_CAPABILITY_CACHE_TTL_MS).toBe(30 * 60_000);
+
+    const dir = await makeTempDir("pm-blender-cache-ttl-");
+    const command = path.join(dir, "blender");
+    const counterFile = path.join(dir, "count.log");
+    const writeHelper = async (version: string) =>
+      writeFile(
+        command,
+        `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "hit" >> "${counterFile}"
+  echo "Blender ${version}"
+else
+  echo 'PM_GLTF_PROBE_JSON:{"available":true}'
+fi
+`,
+        { mode: 0o700 },
+      );
+    await writeHelper("5.3.0");
+
+    const countProbes = async () => {
+      const raw = await readFile(counterFile, "utf8").catch(() => "");
+      return raw.split("\n").filter(Boolean).length;
+    };
+
+    let fakeNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const executor = createLocalBlenderExecutor({ spawnSpec: { command, args: [] } });
+    try {
+      const first = await executor.probeCapabilities({ verifySandbox: false });
+      expect(first.version).toBe("5.3.0");
+      expect(await countProbes()).toBe(1);
+
+      // Advancing 2 minutes (past the old 60s limit) MUST NOT cold-start Blender again
+      fakeNow += 2 * 60_000;
+      const cached = await executor.probeCapabilities({ verifySandbox: false });
+      expect(cached.version).toBe("5.3.0");
+      expect(await countProbes()).toBe(1);
+
+      // Explicit forceRefresh invalidates cache immediately
+      await executor.probeCapabilities({ verifySandbox: false, forceRefresh: true });
+      expect(await countProbes()).toBe(2);
+
+      // Advancing past 30-minute session TTL triggers clean re-probe
+      fakeNow += DEFAULT_BLENDER_CAPABILITY_CACHE_TTL_MS + 1_000;
+      await executor.probeCapabilities({ verifySandbox: false });
+      expect(await countProbes()).toBe(3);
+
+      // Updating the binary on disk invalidates cache immediately even within TTL
+      await writeHelper("5.4.0");
+      const updated = await executor.probeCapabilities({ verifySandbox: false });
+      expect(updated.version).toBe("5.4.0");
+      expect(await countProbes()).toBe(4);
+    } finally {
+      nowSpy.mockRestore();
+      executor.close();
+    }
+  });
+});
