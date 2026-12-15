@@ -28,7 +28,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { computePkceS256Challenge, sha256Hex } from "./auth/pkce.js";
 import { verifyTurnstileServerSide } from "./auth/turnstile.js";
-import { resolveDefaultRuntimeDeps } from "./env.js";
+import { resolveCloudConfig, resolveDefaultRuntimeDeps } from "./env.js";
 import {
   createTestCloudHarness,
   type TestCloudHarness,
@@ -1175,6 +1175,18 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
 
   it("enforces account/IP quotas, global circuit breaker, and scheduled cron cleanup of expired staging uploads", async () => {
     // 1. Account daily quota + global circuit breaker
+    const defaultHarness = makeHarness();
+    const defaultConfig = resolveCloudConfig(defaultHarness.env);
+    expect(defaultConfig.quotas.dailyUploadBytesPerAccount).toBe(500 * 1024 * 1024);
+    expect(defaultConfig.quotas.totalStorageBytesPerAccount).toBe(2 * 1024 * 1024 * 1024);
+    const overriddenConfig = resolveCloudConfig({
+      ...defaultHarness.env,
+      QUOTA_DAILY_UPLOAD_BYTES_PER_ACCOUNT: String(200 * 1024 * 1024),
+      QUOTA_TOTAL_STORAGE_BYTES_PER_ACCOUNT: String(1024 * 1024 * 1024),
+    });
+    expect(overriddenConfig.quotas.dailyUploadBytesPerAccount).toBe(200 * 1024 * 1024);
+    expect(overriddenConfig.quotas.totalStorageBytesPerAccount).toBe(1024 * 1024 * 1024);
+
     const h = makeHarness({
       envOverrides: {
         QUOTA_DAILY_PUBLISHES_PER_ACCOUNT: "2",

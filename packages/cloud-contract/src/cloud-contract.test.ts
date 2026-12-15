@@ -236,6 +236,11 @@ describe("@pressmake/cloud-contract errors & constants", () => {
     expect(CLOUD_LIMITS.maxFilesPerRelease).toBe(512);
     expect(CLOUD_REMIX_LIMITS.maxTotalBytes).toBe(100 * 1024 * 1024);
     expect(CLOUD_REMIX_LIMITS.maxFilesPerRemix).toBe(512);
+    expect(CLOUD_DEFAULT_QUOTAS.dailyUploadBytesPerAccount).toBe(500 * 1024 * 1024);
+    expect(CLOUD_DEFAULT_QUOTAS.totalStorageBytesPerAccount).toBe(2 * 1024 * 1024 * 1024);
+    expect(CLOUD_DEFAULT_QUOTAS.dailyPublishesPerAccount).toBe(10);
+    expect(CLOUD_DEFAULT_QUOTAS.dailyPublishesPerIp).toBe(20);
+    expect(CLOUD_DEFAULT_QUOTAS.globalDailyPublishes).toBe(500);
     expect(CLOUD_ZERO_TOLERANCE_AUTO_HIDE_REASONS).toEqual(["illegal_or_csam"]);
     expect(CLOUD_HIGH_CONFIDENCE_AUTO_HIDE_REASONS).toEqual(["malware_or_phishing", "privacy_or_secrets"]);
     expect(CLOUD_DEFAULT_QUOTAS.zeroToleranceAutoHideThreshold).toBe(1);

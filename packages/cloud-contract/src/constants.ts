@@ -274,8 +274,8 @@ export const CLOUD_REMIX_LIMITS = {
 export const CLOUD_DEFAULT_QUOTAS = {
   dailyPublishesPerAccount: 10,
   activeReleasesPerAccount: 50,
-  dailyUploadBytesPerAccount: 150 * MIB,
-  totalStorageBytesPerAccount: 500 * MIB,
+  dailyUploadBytesPerAccount: 500 * MIB,
+  totalStorageBytesPerAccount: 2 * GIB,
   dailyPublishesPerIp: 20,
   globalDailyPublishes: 500,
   globalDailyUploadBytes: 5 * GIB,
