@@ -895,7 +895,11 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     expect(chatScroll.querySelectorAll(".card-quick-actions button")).toHaveLength(0);
     expect(chatScroll.querySelectorAll(".stream-result")).toHaveLength(2);
     expect(chatScroll.querySelectorAll(".is-resumed")).toHaveLength(1);
+    expect(chatScroll.querySelector(".is-resumed .timeline-timer")).toBeNull();
     expect(chatScroll.textContent).toContain(zh ? "已继续" : "Resumed");
+    expect(chatScroll.querySelectorAll(".stream-result-play").map(el => el.textContent)).toEqual(
+      zh ? ["试玩 v2", "正在试玩 v1"] : ["Play v2", "Playing v1"],
+    );
     expect(chatScroll.textContent).toContain(zh ? "用时 12 分 30 秒" : "12m 30s");
     expect(chatScroll.textContent).not.toMatch(/stdout|node check|command|tokens|\d+ steps?|\d+ 步/);
     expect(chatScroll.textContent).toContain("Drive ready");
@@ -945,6 +949,11 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     await vi.waitFor(() => expect(chatScroll.querySelectorAll(".stream-result img")).toHaveLength(2));
     const cards = chatScroll.querySelectorAll(".stream-result");
     expect(cards.map(card => card.querySelector("img")!.src.slice(-4))).toEqual(["CCCC", "BBBB"]);
+    const playingLabels = () => chatScroll.querySelectorAll(".stream-result-play").map(button =>
+      [button.textContent, button.getAttribute("aria-current")]);
+    expect(playingLabels()).toEqual([["Playing v1", "true"], ["Play v2", null]]);
+    expect(cards[0]!.querySelector(".stream-result-identity")?.textContent).toContain("Playing");
+    expect(cards[1]!.querySelector(".stream-result-identity")?.textContent).toContain("Playable");
     expect(cards[0]!.textContent).not.toMatch(/Editing|Ready to Publish|Point & Edit/);
     expect(cards[1]!.textContent).toContain("Playing v1 · Latest adopted v2");
     expect(cards[1]!.textContent).toContain("Verified");
@@ -956,6 +965,8 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     cards[1]!.querySelector(".stream-result-play")!.click();
     await Promise.resolve();
     expect(mounted.revision).toBe(2);
+    expect(playingLabels()).toEqual([["Play v1", null], ["Playing v2", "true"]]);
+    expect(chatScroll.querySelectorAll(".stream-result-identity")[1]?.textContent).toContain("Playing");
     expect(chatScroll.textContent).not.toContain("Playing v1");
     for (const name of ["Point & Edit", "Tune"]) {
       chatScroll.querySelectorAll("button").find(btn => btn.textContent === name)!.click();
@@ -965,6 +976,19 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     chatScroll.querySelector(".stream-result-play")!.click();
     expect(mountPreviewRevision).toHaveBeenCalledWith({ projectSessionId: "road-1", revision: 1, captureFreeze: true });
     expect(getRevisionEvidence).toHaveBeenCalledTimes(2);
+  });
+
+  it("never marks a draft, an unrelated session or a mismatched build as the playing revision", () => {
+    setActiveWorkbenchLocale("en-US");
+    const { stream, mounted, chatScroll, getRevisionEvidence } = createResultFixture();
+    getRevisionEvidence.mockRejectedValue(new Error("offline"));
+    const original = { ...mounted };
+    for (const overrides of [{ isDraft: true }, { projectSessionId: "other" }, { artifactDigestHex: "e".repeat(64) }]) {
+      Object.assign(mounted, original, { isDraft: false }, overrides);
+      stream.renderStream();
+      expect(chatScroll.querySelectorAll(".stream-result-play").map(el => el.getAttribute("aria-current"))).toEqual([null, null]);
+      expect(chatScroll.textContent).not.toContain("Playing");
+    }
   });
 
   it("drops mismatched proof and preserves the history position when a new note arrives", async () => {

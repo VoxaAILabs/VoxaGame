@@ -116,8 +116,15 @@
  * ---------------------------------------------------------------------------- */
 
 .chat-pane {
+  --pm-stream-secondary: #adaeb5;
+  --pm-stream-disabled: #74757b;
   background: var(--pm-pane);
   border-right: 1px solid var(--pm-craft-hairline);
+}
+
+[data-theme="light"] .chat-pane {
+  --pm-stream-secondary: #626267;
+  --pm-stream-disabled: #8e8e93;
 }
 
 .chat-pane > .pane-header,
@@ -129,7 +136,7 @@
   font-size: 12px;
   font-weight: 560;
   letter-spacing: -0.005em;
-  color: var(--pm-text-2);
+  color: var(--pm-stream-secondary);
 }
 
 html[data-ui-mode="creator"] .chat-pane-header,
@@ -140,20 +147,26 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header {
   border-bottom: 0;
   font-size: 11.5px;
   font-weight: 500;
-  color: var(--pm-text-3);
+  color: var(--pm-stream-secondary);
 }
 
-.chat-pane-header .pane-header-btn,
+html[data-ui-mode="creator"] .chat-pane > .pane-header .pane-header-btn,
 .chat-pane > .pane-header .pane-header-btn {
   height: 24px;
   padding: 0 8px;
   border-radius: 7px;
   border: 0;
   background: transparent;
-  color: var(--pm-text-3);
+  color: inherit;
   font-size: 11.5px;
   font-weight: 500;
   transition: background 140ms ease, color 140ms ease;
+}
+
+html[data-ui-mode="creator"] .chat-pane > .pane-header .pane-header-btn:disabled,
+.chat-pane > .pane-header .pane-header-btn:disabled {
+  color: var(--pm-stream-disabled);
+  opacity: 1;
 }
 
 .chat-pane-header .pane-header-btn:hover:not(:disabled),
@@ -322,7 +335,22 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header {
   border-left: 7px solid currentColor;
 }
 
-.stream-result-play:hover:not(:disabled) span {
+.stream-result-play[aria-current="true"] span::before {
+  width: 6px;
+  height: 6px;
+  border: 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.stream-result-play[aria-current="true"] img + span {
+  background: rgba(16, 17, 21, 0.82);
+  color: #fff;
+  backdrop-filter: blur(12px);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+
+.stream-result-play:not([aria-current="true"]):hover:not(:disabled) span {
   background: var(--pm-text);
   color: var(--pm-pane);
 }
@@ -356,6 +384,7 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header {
 .stream-result .stream-result-controls > button[aria-expanded="true"] {
   color: var(--pm-text);
   background: var(--pm-craft-tonal-btn-hover);
+  box-shadow: none;
 }
 
 .stream-result button:disabled {
@@ -631,13 +660,13 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header {
 
 .timeline-step-meta {
   font-variant-numeric: tabular-nums;
-  color: var(--pm-text-3);
+  color: var(--pm-stream-secondary);
 }
 
 .timeline-ok-badge {
   font-size: 10.5px;
   font-weight: 560;
-  padding: 1px 5px;
+  padding: 1px 0 1px 5px;
 }
 
 /* Verification / Proof Capsule (Sibling to Timeline Capsule) */
@@ -775,14 +804,6 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header {
 
 .proof-critic-defect-problem {
   color: var(--pm-text-2);
-}
-
-[data-theme="light"] .proof-line.turn-verify-pill,
-[data-theme="light"] .turn-verify-pill,
-:root[data-theme="light"] .proof-line.turn-verify-pill,
-:root[data-theme="light"] .turn-verify-pill {
-  background: var(--pm-craft-step-bg);
-  box-shadow: inset 0 0 0 1px var(--pm-craft-hairline-subtle);
 }
 
 .turn-verify-text {

@@ -854,15 +854,15 @@ export function createStreamView(context: StreamViewContext) {
 
     const right = document.createElement("span");
     right.className = "timeline-head-right";
-    const timerEl = document.createElement("span");
-    timerEl.className = "timeline-timer";
-    timerEl.textContent = opts.elapsedSec > 0 ? formatStreamDuration(opts.elapsedSec, false) : "";
-    const countEl = document.createElement("span");
-    countEl.className = "timeline-count-pill";
-    countEl.textContent = tr(`${opts.steps.length} 步`, `${opts.steps.length} step${opts.steps.length === 1 ? "" : "s"}`);
+    if (opts.elapsedSec > 0) {
+      const timerEl = document.createElement("span");
+      timerEl.className = "timeline-timer";
+      timerEl.textContent = formatStreamDuration(opts.elapsedSec, false);
+      right.appendChild(timerEl);
+    }
     const chev = document.createElement("span");
     chev.textContent = opts.expanded ? "▾" : "▸";
-    right.append(timerEl, chev);
+    right.appendChild(chev);
     head.title = tr("技术详情", "Technical details");
     head.append(left, right);
     head.addEventListener("click", opts.onToggle);
@@ -871,7 +871,12 @@ export function createStreamView(context: StreamViewContext) {
     if (opts.expanded) {
       const body = document.createElement("div");
       body.className = "timeline-body";
-      if (opts.steps.length) body.appendChild(countEl);
+      if (opts.steps.length) {
+        const countEl = document.createElement("span");
+        countEl.className = "timeline-count-pill";
+        countEl.textContent = tr(`${opts.steps.length} 步`, `${opts.steps.length} step${opts.steps.length === 1 ? "" : "s"}`);
+        body.appendChild(countEl);
+      }
       for (const step of opts.steps) {
         body.appendChild(createTimelineStepElement(step));
       }
@@ -1785,6 +1790,7 @@ export function createStreamView(context: StreamViewContext) {
   function appendResult(wrap: HTMLElement, snap: StudioProjectSnapshot, rev: Revision, playUpdate?: () => void): void {
     const latest = snap.pointers.previewRev === rev.revision;
     const playing = lastMountedRevision;
+    const onStage = playing === rev.revision;
     const card = document.createElement("section");
     card.className = "stream-result";
     card.dataset.revision = String(rev.revision);
@@ -1823,7 +1829,7 @@ export function createStreamView(context: StreamViewContext) {
     identity.appendChild(name);
     const statuses = [
       latest && tr("正在编辑", "Editing"),
-      verifyState.status !== "failed" && tr("目前可玩", "Playable"),
+      onStage ? tr("正在试玩", "Playing") : verifyState.status !== "failed" && tr("目前可玩", "Playable"),
       verified && tr("已独立验证", "Verified"),
       ready && tr("可发布", "Ready to Publish"),
     ];
@@ -1867,6 +1873,7 @@ export function createStreamView(context: StreamViewContext) {
     const playButton = document.createElement("button");
     playButton.type = "button";
     playButton.className = "stream-result-play";
+    if (onStage) playButton.setAttribute("aria-current", "true");
     playButton.disabled = !isCurrent() || (!latest && !!stage.getAbState()?.active);
     playButton.addEventListener("click", () => {
       if (playUpdate && latest && stageState.aiPreviewPending && mountedRevision(snap) !== rev.revision && !stage.getAbState()?.active) {
@@ -1887,7 +1894,9 @@ export function createStreamView(context: StreamViewContext) {
       playButton.appendChild(image);
     }
     const label = document.createElement("span");
-    label.textContent = tr(`试玩 ${version}`, `Play ${version}`);
+    label.textContent = onStage
+      ? tr(`正在试玩 ${version}`, `Playing ${version}`)
+      : tr(`试玩 ${version}`, `Play ${version}`);
     playButton.appendChild(label);
     actions.appendChild(playButton);
     card.appendChild(actions);
