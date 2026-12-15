@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { assertSafeRelativePosixPath } from "./codec.js";
+import { normalizeRuntimeAssetPath } from "./codec.js";
 
 export const INFLATE_3D_PRESETS = ["sign", "sticker", "plush", "food", "pillow"] as const;
 export type Inflate3DPresetId = (typeof INFLATE_3D_PRESETS)[number];
@@ -190,19 +190,9 @@ export const InflateImageTo3DConfigSchema = z
 
 export type InflateImageTo3DConfig = z.input<typeof InflateImageTo3DConfigSchema>;
 
-/**
- * Validates and normalizes an inflated 3D GLB destination path strictly inside `assets/models/.../*.glb`.
- * Rejects traversal, absolute paths, paths outside `assets/models/`, and non-`.glb` extensions.
- */
+/** Validate a runtime GLB destination, including offline source exclusions. */
 export function assertInflate3DModelsOutputPath(rawOutputPath: string): string {
-  const trimmed = rawOutputPath.trim();
-  if (!trimmed) {
-    throw new Error("outputPath is required and must reside inside assets/models/*.glb");
-  }
-  const normalized = assertSafeRelativePosixPath(trimmed);
-  if (!normalized.toLowerCase().startsWith("assets/models/") || normalized.length <= "assets/models/".length) {
-    throw new Error(`Inflated 3D outputPath must reside under assets/models/ (got "${normalized}")`);
-  }
+  const normalized = normalizeRuntimeAssetPath(rawOutputPath.trim());
   if (!normalized.toLowerCase().endsWith(".glb")) {
     throw new Error(`Inflated 3D outputPath must end with .glb (got "${normalized}")`);
   }

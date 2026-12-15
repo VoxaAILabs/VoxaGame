@@ -979,7 +979,7 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     expect(piOut.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("\"speed\": 11") });
   });
 
-  it("executes pressmake_asset(action='inflate_image_to_3d'), validates intake, registers src/assets.manifest.json, and enforces assets/models sandbox", async () => {
+  it("executes pressmake_asset(action='inflate_image_to_3d'), validates intake, registers src/assets.manifest.json, and enforces the runtime asset boundary", async () => {
     const ops = createRestrictedWorkspaceOps(workspaceDir);
     const { callbacks } = makeAllMockCallbacks();
     const ctx = { workspaceDir, ops, mode: "execute" as const, engineId: "three-3d", callbacks };
@@ -1001,16 +1001,18 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     const pngBuf = encodePngRgba({ width: size, height: size, rgba });
     await ops.writeBytes("assets/props/neon-badge.png", pngBuf, { maxFileBytes: 1024 * 1024 });
 
-    // Rejects outputPath outside assets/models/ with schema-locked minimal example
-    const badPath = await executeUnifiedHostTool(ctx, "pressmake_asset", {
-      action: "inflate_image_to_3d",
-      inputPath: "assets/props/neon-badge.png",
-      outputPath: "assets/neon-badge.glb",
-      preset: "sign",
-    });
-    expect(badPath.ok).toBe(false);
-    expect(badPath.text).toContain("assets/models/");
-    expect(badPath.text).toContain('"action":"inflate_image_to_3d"');
+    for (const outputPath of ["src/neon-badge.glb", "assets/art-source/neon-badge.glb", "assets/../neon-badge.glb"]) {
+      const badPath = await executeUnifiedHostTool(ctx, "pressmake_asset", {
+        action: "inflate_image_to_3d",
+        inputPath: "assets/props/neon-badge.png",
+        outputPath,
+        preset: "sign",
+      });
+      expect(badPath.ok).toBe(false);
+      expect(badPath.text).toContain("under assets/ and outside art-source/");
+      expect(badPath.text).not.toContain("under assets/models/");
+      expect(badPath.text).toContain('"action":"inflate_image_to_3d"');
+    }
 
     // Rejects conflicting widthMeters + heightMeters
     const badDims = await executeUnifiedHostTool(ctx, "pressmake_asset", {
@@ -1023,11 +1025,11 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     expect(badDims.ok).toBe(false);
     expect(badDims.text).toContain("widthMeters");
 
-    // Happy path: inflates PNG to assets/models/neon-badge.glb and registers manifest slot
+    // A GLB directly under assets/ is a valid runtime destination.
     const okRes = await executeUnifiedHostTool(ctx, "pressmake_asset", {
       action: "inflate_image_to_3d",
       inputPath: "assets/props/neon-badge.png",
-      outputPath: "assets/models/neon-badge.glb",
+      outputPath: "assets/neon-badge.glb",
       preset: "sign",
       widthMeters: 1.4,
       orient: "upright",
@@ -1042,7 +1044,7 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
       intake: { status: string; issues: string[] };
       dimensionsMeters: { x: number; y: number; z: number };
     };
-    expect(details.outputPath).toBe("assets/models/neon-badge.glb");
+    expect(details.outputPath).toBe("assets/neon-badge.glb");
     expect(details.slotId).toBe("neon-badge");
     expect(details.manifestUpdated).toBe(true);
     expect(details.preset).toBe("sign");
@@ -1050,7 +1052,7 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     expect(details.intake.issues).toEqual([]);
     expect(details.dimensionsMeters.x).toBeCloseTo(1.4, 1);
 
-    const writtenGlb = await readFile(path.join(workspaceDir, "assets/models/neon-badge.glb"));
+    const writtenGlb = await readFile(path.join(workspaceDir, "assets/neon-badge.glb"));
     expect(sha256Hex(writtenGlb)).toBe(details.adoptedHash);
     expect(inspectGlbBuffer(writtenGlb).valid).toBe(true);
     expect(assessGlbRuntimeIntake(writtenGlb).status).toBe("eligible-for-scene-review");
@@ -1062,7 +1064,7 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     expect(slot).toMatchObject({
       slotId: "neon-badge",
       kind: "model3d",
-      adoptedPath: "assets/models/neon-badge.glb",
+      adoptedPath: "assets/neon-badge.glb",
       adoptedHash: details.adoptedHash,
       provenance: {
         source: "procedural",

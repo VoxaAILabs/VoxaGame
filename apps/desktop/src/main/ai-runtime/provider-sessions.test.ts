@@ -30,6 +30,7 @@ import {
   type PaidModelSlot,
   collectConfiguredDesktopStageCandidates,
   resolveDesktopStageSessionTarget,
+  runLocalChat,
   runDesktopAgentTurn,
   runDesktopStagedAgentTurn,
 } from "./provider-sessions.js";
@@ -155,6 +156,29 @@ function makeSettledRunResult(provider: string, modelId: string): CodingRunResul
     }),
   };
 }
+
+it("accepts isolated sort code unchanged and rejects responses containing credentials", async () => {
+  const { project, workspaceDir, request } = makeTurnRequest("/unused");
+  const params: MainAgentTurnRequest = {
+    project, workspaceDir, purpose: "local-3d", turnToken: "isolated",
+    request: { ...request, mode: "text", privateTmpDir: "/unused/private" },
+  };
+  const result = makeSettledRunResult("mock", "test-model");
+  const run = (finalText: string) => runLocalChat({
+    fingerprint: "test",
+    info: { activeModelLabel: result.modelId, supportsInlineImages: false, modelDataLocality: "local" },
+    create: () => ({
+      adapterKind: "mock", run: async () => ({ ...result, finalText }),
+      awaitSettled: async () => {}, cancel: async () => {}, restore: async () => {},
+      exportSnapshot: async () => result.snapshot,
+    }),
+  }, params, new AbortController().signal, ["known_value"]);
+  const code = "sorted(parts, key=lambda p: p.name)";
+  await expect(run(code)).resolves.toMatchObject({ finalText: code });
+  for (const credential of ["key=private", "Bearer private", "known_value", "[REDACTED_SECRET]"]) {
+    await expect(run(code + "\n" + credential)).rejects.toThrow(/^INVALID_MODEL_RESPONSE$/);
+  }
+});
 
 describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution Receipts", () => {
   it("publishes v1, blind review and staging self-review to v2 with MCP inside exec and zero provider tool items", async () => {
@@ -990,18 +1014,24 @@ it("reserves a paid slot once across restart, replay, different inputs and late 
   } finally { journal.close(); }
 });
 
-it("continues creation without a stale paid grant from tentative model language", async () => {
+it.each([true, false])("defers tentative paid work, including stale grants (legacy grant %s)", async legacy => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-ambiguous-"));
   tempDirs.push(rootDir);
   const settings = AiSettingsSchema.parse({ activeEngine: "codex-cli", codex: { enabled: true, modelId: "gpt-6.3-astra" } });
   const host = makeMockHost({ rootDir, settings, secrets: { voxa3d: "local-test-secret" } });
   const params = makeTurnRequest(rootDir);
-  const policy = creatorMediaPolicy("Maybe use external models. Consider using downloads.");
-  const scope = modelScope("pending", policy, 0, 0, false)!;
-  expect(scope).toBeDefined();
+  const prompt = "Maybe use external models. Consider using downloads.";
+  // Reconstruct the old persisted grant independently of today's parser.
+  const policy = legacy ? creatorMediaPolicy("", { approvedRules: [
+    { source: "model3d", origin: "creator", effect: "allow", evidence: "Maybe use external models" },
+    { source: "downloads", origin: "creator", effect: "allow", evidence: "Consider using downloads" },
+  ] }) : creatorMediaPolicy(prompt);
+  if (!legacy && "prompt" in params.request.command) params.request.command.prompt = prompt;
+  const scope = modelScope("pending", policy, 0, 0, false);
+  expect(Boolean(scope)).toBe(legacy);
   params.request.baseRevision = 0;
   params.request.mediaPolicy = policy;
-  params.request.stageRouting = { stage: "bootstrap-playable", jobId: "pending", mediaScope: scope };
+  params.request.stageRouting = { stage: "bootstrap-playable", jobId: "pending", ...(scope ? { mediaScope: scope } : {}) };
   vi.spyOn(CodexCodingSession.prototype, "run").mockImplementation(async (request, _emit, callbacks) => {
     expect(request.blockedMediaKinds).toContain("model3d");
     expect(request.stageRouting?.mediaScope).toBeUndefined();

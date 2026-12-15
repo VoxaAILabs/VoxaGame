@@ -8,6 +8,8 @@ import { executeUnifiedHostTool } from "./host-tools.js";
 import { createRestrictedWorkspaceOps, encodePngRgba } from "@pressmake/core";
 import {
   AUDIO_PRESETS,
+  DEFAULT_BLENDER_WALL_CLOCK_SEC,
+  MAX_BLENDER_WALL_CLOCK_SEC,
   GLB_RUNTIME_PROFILES,
   INFLATE_3D_PRESETS,
   MediaOperationKindSchema,
@@ -35,6 +37,62 @@ import {
 } from "./index.js";
 
 describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
+  it("enforces sound-only and exact slot denials before dispatch without blocking other slots", async () => {
+    const unused = async () => { throw new Error("Unexpected media call"); };
+    const ctx: UnifiedHostToolContext = {
+      workspaceDir: "/unused", ops: {} as UnifiedHostToolContext["ops"], mode: "execute",
+      mediaPolicy: creatorMediaPolicy("音效使用纯程序化合成。No images for slot car. No external models for slot car."),
+      callbacks: { generateImage: unused, generateModel3d: unused, generateSfx: unused, resumeMediaOperation: unused },
+    };
+    const exec = vi.fn(async () => ({ ok: true, text: "{}" }));
+    const run = (args: Record<string, unknown>) => DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, "pressmake_asset", args, exec);
+    const image = { action: "generate_image", slotId: "cart", prompt: "wood", outputPath: "assets/cart.png" };
+    const model = { action: "generate_3d_model", prompt: "wood", outputPath: "assets/cart.glb" };
+    for (const args of [{ ...image, slotId: "car" }, { ...image, outputPath: "assets/car.png" },
+      { ...model, outputPath: "assets/car.glb" },
+      { action: "resume_media", kind: "model3d", operationId: "job", outputPath: "assets/car.glb" }]) {
+      expect(await run(args)).toMatchObject({ ok: false, errorCode: "CREATOR_MEDIA_RESTRICTED" });
+    }
+    expect(await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, "pressmake_audio",
+      { action: "sfx", prompt: "bell", outputPath: "assets/bell.wav" }, exec))
+      .toMatchObject({ ok: false, errorCode: "CREATOR_MEDIA_RESTRICTED" });
+    expect(exec).not.toHaveBeenCalled();
+    expect((await run(image)).ok).toBe(true);
+    expect((await run(model)).ok).toBe(true);
+    expect(exec).toHaveBeenCalledTimes(2);
+  });
+
+  it("publishes role budgets, managed directories and logical input digests consistently", () => {
+    const props = (id: string) => DEFAULT_OPERATION_REGISTRY.get("asset." + id)!.inputSchema.properties;
+    const blender = props("run_blender_asset_job");
+    expect(blender.inputAssetHashes?.description).toMatch(/logical names in inputs/i);
+    expect(blender.inputAssetHashes?.description).not.toContain("relative path");
+    expect(blender.lodTargets?.description).toContain("capped by the preceding level");
+    for (const properties of [blender, props("compile_environment_asset")]) {
+      expect(properties.outputDir?.description).toMatch(/host assigns.*ignores/i);
+    }
+    expect(blender.wallClockLimitSec?.maximum).toBe(MAX_BLENDER_WALL_CLOCK_SEC);
+    expect(blender.wallClockLimitSec?.description).toContain("default " + DEFAULT_BLENDER_WALL_CLOCK_SEC);
+    expect(blender.wallClockLimitSec?.description).toContain("outer deadline");
+    for (const id of ["inspect_glb", "generate_3d_model", "process_3d_actor", "resume_media"]) {
+      const properties = props(id);
+      expect(properties.assetTier?.description).toContain("24 MiB");
+      expect(properties.budgetTier?.description).toMatch(/hero = .*24 MiB.*vehicle_prop = .*20 MiB.*environment_prop = .*16 MiB/);
+      expect(JSON.stringify(properties)).not.toMatch(/12 MiB|8-10 MiB|four independent wheels/);
+      if (properties.assetProfile) expect(properties.assetProfile.description).toContain("2/4/6/8");
+    }
+    const tool = DEFAULT_OPERATION_REGISTRY.buildUnifiedToolSpecs({ mode: "execute" }).find(spec => spec.name === "pressmake_asset")!;
+    const validate = (args: Record<string, unknown>) => DEFAULT_OPERATION_REGISTRY.validateTransportToolCall(tool, "execute", args);
+    const inspect = { action: "inspect_glb", path: "assets/prop.glb", budgetTier: "hero", assetTier: "hero", maxTextureDimension: 512 };
+    expect(validate(inspect)).toBeNull();
+    expect(validate({ ...inspect, unknownLimit: 5 })).toContain("unknownLimit");
+    expect(validate({ ...inspect, assetTier: "standard" })).toContain("Conflicting");
+    const job = { action: "run_blender_asset_job", mode: "parametric-library", seed: 42,
+      slotId: "sign", recipeId: "street-prop-hero", recipeParams: { spanMeters: 10 } };
+    expect(validate({ ...job, params: { variant: "traffic-gantry" } })).toBeNull();
+    expect(validate({ ...job, params: { variant: "street-lamp" } })).toContain("/recipeParams");
+  });
+
   it("enforces original media exclusions before unified and legacy operations can run", async () => {
     const blockedMediaKinds = readCreatorMediaLimits("不生图。不要 AI 对手。可以用合法图库，也可以生成音乐。").blocked;
     const unused = async () => { throw new Error("Expected to use the stub executor."); };
@@ -634,7 +692,8 @@ describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
       });
       expect(badInflatePath).not.toBeNull();
       expect(badInflatePath).toContain("/outputPath");
-      expect(badInflatePath).toContain("assets/models/");
+      expect(badInflatePath).toContain("under assets/");
+      expect(badInflatePath).not.toContain("under assets/models/");
       expect(badInflatePath).not.toContain("SECRET_OUTSIDE");
 
       // 7. validateHostMcpToolArguments delegates through the exact same strict transport boundary

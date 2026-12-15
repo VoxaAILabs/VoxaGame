@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { mediaBlocked } from "./creator-media.js";
+import { formatCreatorMediaLimits, mediaBlocked } from "./creator-media.js";
 import { creationMediaPolicy, EXPERIENCE_PROBE_RULE, firstPlayablePolicy, lightingGaps, parseCreationConstraints, renderCreationRules, requiresRealisticLighting } from "./creation-guidance.js";
 import type { PlaytestEvidence } from "./playtest.js";
 
@@ -77,6 +77,22 @@ it("compiles paid operation denials independently from download and local permis
   expect(creationMediaPolicy('Display the label "no paid assets".').rules).toEqual([]);
   expect(creationMediaPolicy("标题「零付费」").rules).toEqual([]);
   expect(mediaBlocked(creationMediaPolicy("禁止下载"), "music")).toBe(false);
+});
+
+it("keeps synthesis and per-slot constraints scoped during compilation without granting paid work", () => {
+  expect(parseCreationConstraints("Use external models?").externalModels.state).toBe("undecided");
+  expect(creationMediaPolicy("Use external models?").rules).toEqual([]);
+  const policy = creationMediaPolicy("音效使用纯程序化合成。不要纯程序化。Maybe use external models.");
+  expect(policy.rules).toEqual([expect.objectContaining({ source: "sfx", effect: "deny" })]);
+  expect(formatCreatorMediaLimits(["音效使用纯程序化合成", "不要纯程序化"])).not.toMatch(/Draw the artwork|No downloads/);
+  const scoped = creationMediaPolicy("No external models for slot car.");
+  expect(mediaBlocked(scoped, "model3d", { slot: "cart" })).toBe(false);
+  expect(mediaBlocked(scoped, "model3d", { slot: "car" })).toBe(true);
+  for (const subject of ["car", "cart"]) {
+    const global = creationMediaPolicy("External models are forbidden in this " + subject + " game.", { prior: scoped });
+    expect(mediaBlocked(global, "model3d", { slot: "other" })).toBe(true);
+  }
+  expect(mediaBlocked(creationMediaPolicy("音乐使用纯程序化。零付费。"), "image")).toBe(true);
 });
 
 it("keeps contradictory evidence, scopes negation to its target and never promotes preferences", () => {

@@ -37,3 +37,48 @@ it("preserves scoped exceptions, unscoped legacy locks and quoted instructions",
   for (const prompt of ["做一个有趣的立体跳跃游戏", 'Use the label "no external models"', "do not ban external models",
     "Build a farm without stock environments", "不要 AI 对手"]) expect(readCreatorMediaLimits(prompt).blocked).toEqual([]);
 });
+
+it.each(["不要纯程序化", "音效不要纯程序化", "Do not make it purely procedural",
+  "Maybe use purely procedural art", "纯程序化？", "是否纯程序化待定", "纯程序化天气",
+  "Purely procedural weather for my game", "Use the label “purely procedural”"])(
+  "keeps negated, tentative and unrelated constraints out of authorization: %s", prompt => {
+    expect(creatorMediaPolicy(prompt).rules).toEqual([]);
+    expect(readCreatorMediaLimits(prompt)).toEqual({ blocked: [], proceduralArtOnly: false });
+  });
+
+it.each([
+  ["音效使用纯程序化合成", ["sfx"]],
+  ["Use purely procedural sound effects", ["sfx"]],
+  ["音乐仅用代码生成", ["music"]],
+  ["Purely procedural audio", ["music", "sfx", "speech"]],
+  ["纯程序化贴图", ["image"]],
+  ["模型使用纯程序化", ["model3d"]],
+] as const)("limits synthesis to the requested medium: %s", (prompt, blocked) => {
+  expect(readCreatorMediaLimits(prompt)).toEqual({ blocked, proceduralArtOnly: false });
+  expect(creatorMediaPolicy(prompt).rules.every(r => r.effect === "deny" && blocked.some(k => k === r.source))).toBe(true);
+});
+
+it("preserves explicit global procedural constraints and prior denials", () => {
+  for (const prompt of ["纯程序化", "只用代码绘制", "Only use procedural art", "purely procedural"]) {
+    const prior = creatorMediaPolicy(prompt);
+    expect(readCreatorMediaLimits(prompt).proceduralArtOnly).toBe(true);
+    for (const source of ["image", "reference", "model3d", "downloads"] as const) {
+      expect(mediaBlocked(creatorMediaPolicy("不要纯程序化", { prior }), source)).toBe(true);
+    }
+  }
+});
+
+it("matches whole slots or path components without extending paid grants", () => {
+  const policy = creatorMediaPolicy("No external models for slot car");
+  for (const slot of ["car", "CAR", "car.glb", "assets/car.glb", "assets/car/body.glb", undefined]) {
+    expect(mediaBlocked(policy, "model3d", { slot })).toBe(true);
+  }
+  for (const slot of ["cart", "sidecar", "car-blue", "assets/cart.glb", "assets/cart/car-blue.glb"]) {
+    expect(mediaDecision(policy, "model3d", { slot })).toBe("unspecified");
+  }
+  const allow = creatorMediaPolicy("Allow external models for slot car");
+  expect(mediaDecision(allow, "model3d", { slot: "assets/car.glb" })).toBe("allow");
+  for (const slot of ["cart", "assets/cart.glb", "assets/car/different.glb", "assets/../car.glb", undefined]) {
+    expect(mediaDecision(allow, "model3d", { slot })).toBe("unspecified");
+  }
+});

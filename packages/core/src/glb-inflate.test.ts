@@ -654,22 +654,21 @@ describe("Pure-TS 2D Image -> 3D Inflated GLB Generator (glb-inflate)", () => {
     const ops = createRestrictedWorkspaceOps(ws);
     const inflated = await inflateImageToGlb(badge, { preset: "sign", widthMeters: 1.2 });
 
-    // Paths outside assets/models/ are strictly rejected
-    await expect(
-      writeInflated3DPropToWorkspace(ops, inflated, { outputPath: "assets/badge.glb" }),
-    ).rejects.toThrow(/assets\/models\//i);
+    for (const outputPath of ["src/badge.glb", "assets/art-source/badge.glb"]) {
+      await expect(writeInflated3DPropToWorkspace(ops, inflated, { outputPath })).rejects.toThrow(/inside assets\//);
+    }
     await expect(
       writeInflated3DPropToWorkspace(ops, inflated, { outputPath: "assets/models/badge.png" }),
     ).rejects.toThrow(/\.glb/i);
 
-    // Valid write under assets/models/ registers slot in src/assets.manifest.json
+    // Canonicalize the tool-relative path before writing and registering the slot.
     const inputHash = sha256Hex(badge);
     const written = await writeInflated3DPropToWorkspace(ops, inflated, {
-      outputPath: "assets/models/neon-badge.glb",
+      outputPath: "./assets/props/neon-badge.glb",
       inputPath: "assets/props/neon-badge.png",
       inputSha256: inputHash,
     });
-    expect(written.outputPath).toBe("assets/models/neon-badge.glb");
+    expect(written.outputPath).toBe("assets/props/neon-badge.glb");
     expect(written.slotId).toBe("neon-badge");
     expect(written.manifestUpdated).toBe(true);
     expect(written.intake.status).toBe("eligible-for-scene-review");
@@ -679,7 +678,7 @@ describe("Pure-TS 2D Image -> 3D Inflated GLB Generator (glb-inflate)", () => {
       referenceHash: inputHash,
     });
 
-    const onDiskGlb = await readFile(path.join(ws, "assets/models/neon-badge.glb"));
+    const onDiskGlb = await readFile(path.join(ws, "assets/props/neon-badge.glb"));
     expect(sha256Hex(onDiskGlb)).toBe(written.adoptedHash);
     const manifest = AssetsManifestSchema.parse(
       JSON.parse(await readFile(path.join(ws, "src/assets.manifest.json"), "utf8")),
@@ -688,7 +687,7 @@ describe("Pure-TS 2D Image -> 3D Inflated GLB Generator (glb-inflate)", () => {
     expect(manifest.slots[0]).toMatchObject({
       slotId: "neon-badge",
       kind: "model3d",
-      adoptedPath: "assets/models/neon-badge.glb",
+      adoptedPath: "assets/props/neon-badge.glb",
       adoptedHash: written.adoptedHash,
       provenance: {
         source: "procedural",

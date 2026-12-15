@@ -291,7 +291,10 @@ describe("creator-schema-examples (Lane E minimal schema-locked examples)", () =
     expect(InflateImageTo3DConfigSchema.safeParse({ preset: "unknown" }).success).toBe(false);
 
     expect(assertInflate3DModelsOutputPath("assets/models/neon-sign.glb")).toBe("assets/models/neon-sign.glb");
-    expect(() => assertInflate3DModelsOutputPath("assets/neon-sign.glb")).toThrow(/assets\/models\//);
+    expect(assertInflate3DModelsOutputPath("assets/neon-sign.glb")).toBe("assets/neon-sign.glb");
+    expect(assertInflate3DModelsOutputPath("./assets/props/neon-sign.glb")).toBe("assets/props/neon-sign.glb");
+    expect(() => assertInflate3DModelsOutputPath("src/neon-sign.glb")).toThrow(/inside assets\//);
+    expect(() => assertInflate3DModelsOutputPath("assets/art-source/neon-sign.glb")).toThrow(/art-source\//);
     expect(() => assertInflate3DModelsOutputPath("assets/models/neon-sign.png")).toThrow(/\.glb/);
     expect(() => assertInflate3DModelsOutputPath("../assets/models/neon-sign.glb")).toThrow();
 
@@ -307,6 +310,8 @@ describe("creator-schema-examples (Lane E minimal schema-locked examples)", () =
     const hint = formatInflateImageTo3dSchemaHint({ fieldPath: `/${sensitiveKey}` });
     expect(hint.length).toBeLessThanOrEqual(MAX_CREATOR_SCHEMA_HINT_CHARS);
     expect(hint).toContain('"action":"inflate_image_to_3d"');
+    expect(hint).toContain(".glb path under assets/ and outside art-source/");
+    expect(hint).not.toContain("under assets/models/");
     expect(hint).toContain("assets/models/neon-sign.glb");
     for (const preset of INFLATE_3D_PRESETS) {
       expect(hint).toContain(preset);
