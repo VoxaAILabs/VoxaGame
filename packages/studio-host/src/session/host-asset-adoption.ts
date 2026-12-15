@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import {
   AssetsManifestSchema,
   AssetProvenanceSchema,
+  MAX_MODEL3D_FILE_BYTES,
   canonicalJson,
   assertSafeRelativePosixPath,
   isValidSha256Hex,
@@ -42,7 +43,7 @@ import {
   type VerifiedAssetIntakeRecord,
 } from "./creator-session.js";
 
-const MAX_STAGED_ASSET_BYTES = 64 * 1024 * 1024;
+export const MAX_STAGED_ASSET_BYTES = MAX_MODEL3D_FILE_BYTES;
 const MAX_ACTOR_CONTRACT_BYTES = 256 * 1024;
 const stagedProvenancePath = (safePath: string, hash: string) =>
   `provenance/${sha256Hex(JSON.stringify([hash.toLowerCase(), safePath]))}.json`;

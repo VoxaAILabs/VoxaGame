@@ -278,6 +278,7 @@ function detectFirstNonLoopbackIpv4(): string | null {
 }
 
 const DEFAULT_MAX_FEEDBACK_BODY_BYTES = 64 * 1024;
+export const DEFAULT_LAN_FEEDBACK_SHARE_TTL_MS = 60 * 60_000;
 
 function writeJsonResponse(res: ServerResponse, statusCode: number, payload: Record<string, unknown>): void {
   const body = Buffer.from(`${JSON.stringify(payload)}\n`, "utf8");
@@ -370,7 +371,7 @@ export async function startLanFeedbackServer(
   }
 
   const nowFn = options.now ?? (() => Date.now());
-  const ttlMs = Math.max(1000, options.ttlMs ?? 30 * 60 * 1000);
+  const ttlMs = Math.max(1000, options.ttlMs ?? DEFAULT_LAN_FEEDBACK_SHARE_TTL_MS);
   const expiresAt = new Date(nowFn() + ttlMs).toISOString();
   const maxBodyBytes = Math.max(1024, options.maxBodyBytes ?? DEFAULT_MAX_FEEDBACK_BODY_BYTES);
   const rawSessionToken = options.sessionToken?.trim();

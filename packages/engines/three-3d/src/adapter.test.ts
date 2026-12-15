@@ -54,3 +54,16 @@ it("builds custom module and worker entries from a locked graph and rejects esca
     expect((await adapter.validate(root, limits)).ok).toBe(false);
   } finally { await rm(base, { recursive: true, force: true }); }
 }, 60_000);
+
+it("Y4: relaxes Three.js hardware playtest profile bootTimeoutMs to 30_000 ms", () => {
+  const adapter = new Three3DEngineAdapter();
+  const profile = adapter.playtestProfile({
+    projectId: "proj-boot-timeout",
+    name: "Boot Timeout Check",
+    engineId: "three-3d",
+    skeletonId: "blank",
+    servingProfile: "standard-static",
+    createdAt: new Date().toISOString(),
+  });
+  expect(profile.bootTimeoutMs).toBe(30_000);
+});

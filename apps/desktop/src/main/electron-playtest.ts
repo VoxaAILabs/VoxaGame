@@ -115,6 +115,9 @@ interface ElectronPlaytestPageHandle {
   close(): Promise<void>;
 }
 
+export const ELECTRON_PLAYTEST_RUNNER_DEADLINE_MS = 180_000;
+export const ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS = 15_000;
+
 const TRACE_PLAYTEST = process.env.PRESSMAKE_SMOKE_TEST === "1";
 function tracePt(startMs: number, tag: string, msg: string): void {
   if (!TRACE_PLAYTEST) return;
@@ -220,7 +223,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           activeHandles,
         });
         const send = (method: string, args: Record<string, unknown>) =>
-          cdpSendWithTimeout(handle, method, args, 8000);
+          cdpSendWithTimeout(handle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS);
         const click: PlaySessionPage["click"] = async ({ x, y }, { button, doubleClick, touch }) => {
           if (touch) {
             await cdpTouchHold(handle, x, y, 40);
@@ -329,15 +332,15 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     const startMs = Date.now();
     tracePt(startMs, "runner", `start seed=${params.seed} scene=${params.startSceneId} viewports=${params.profile.viewports.map((v) => v.id).join(",")}`);
 
-    // Install internal 90-second runner deadline & external AbortSignal BEFORE any disk/server I/O
+    // Install internal 180-second runner deadline & external AbortSignal BEFORE any disk/server I/O
     // so every phase of `run()` is covered by cancellation and deadline cleanup!
     const runnerAc = new AbortController();
     let timedOutInternal = false;
     const internalTimer = setTimeout(() => {
       timedOutInternal = true;
-      tracePt(startMs, "runner", "INTERNAL 90s DEADLINE REACHED — aborting active playtest");
+      tracePt(startMs, "runner", "INTERNAL 180s DEADLINE REACHED — aborting active playtest");
       runnerAc.abort(makeAbortError());
-    }, 90_000);
+    }, ELECTRON_PLAYTEST_RUNNER_DEADLINE_MS);
     const onExternalAbort = () => runnerAc.abort(makeAbortError());
     params.signal?.addEventListener("abort", onExternalAbort, { once: true });
     const effectiveSignal = runnerAc.signal;
@@ -555,7 +558,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     } catch (err) {
       if (timedOutInternal) {
         throw new Error(
-          `ElectronPlaytestRunner hit 90s internal deadline (${err instanceof Error ? err.message : String(err)})`,
+          `ElectronPlaytestRunner hit 180s internal deadline (${err instanceof Error ? err.message : String(err)})`,
         );
       }
       effectiveSignal.throwIfAborted();
@@ -1261,29 +1264,29 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
 
       tracePt(params.startMs, params.tag, "openIsolatedPage: cdp attach & enable");
       cdp.attach("1.3");
-      await cdpSendWithTimeout(handle, "Page.enable", undefined, 8_000, params.signal);
-      await cdpSendWithTimeout(handle, "Runtime.enable", undefined, 8_000, params.signal);
-      await cdpSendWithTimeout(handle, "Log.enable", undefined, 8_000, params.signal);
+      await cdpSendWithTimeout(handle, "Page.enable", undefined, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
+      await cdpSendWithTimeout(handle, "Runtime.enable", undefined, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
+      await cdpSendWithTimeout(handle, "Log.enable", undefined, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
       await cdpSendWithTimeout(
         handle,
         "Page.addScriptToEvaluateOnNewDocument",
         { source: IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN },
-        8_000,
+        ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
         params.signal,
       );
       if (params.profile.engineId === "three-3d" || params.profile.requiresWebGL || params.profile.requireHardware3D) {
         await cdpSendWithTimeout(handle, "Page.addScriptToEvaluateOnNewDocument",
-          { source: IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN }, 8_000, params.signal);
+          { source: IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
       }
       await cdpSendWithTimeout(handle, "Page.addScriptToEvaluateOnNewDocument",
-        { source: IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN }, 8_000, params.signal);
+        { source: IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
       // Defense-in-depth alongside CSP `worker-src 'none'`: explicitly block WebRTC peer
       // connections & ServiceWorker registrations before any game script executes!
       await cdpSendWithTimeout(
         handle,
         "Page.addScriptToEvaluateOnNewDocument",
         { source: ELECTRON_OFFLINE_SCRIPT },
-        8_000,
+        ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
         params.signal,
       );
       await cdpSendWithTimeout(
@@ -1305,7 +1308,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               }
             : {}),
         },
-        8_000,
+        ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
         params.signal,
       );
       if (vp.hasTouch) {
@@ -1316,7 +1319,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
             enabled: true,
             maxTouchPoints: 5,
           },
-          8_000,
+          ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
           params.signal,
         );
       }
@@ -1810,7 +1813,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
 
             try {
               probeResult = await replayExperience(probe, vp, {
-                send: (method, args) => cdpSendWithTimeout(inputHandle, method, args, 8_000, params.signal),
+                send: (method, args) => cdpSendWithTimeout(inputHandle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
                 evaluate: script => evalJson(inputHandle, script, params.signal),
                 readSnapshot: async () => { const r = await readSnapshotSafe(inputHandle, params.signal); return r.ok ? r.snapshot : null; },
                 pause: ms => sleep(ms, params.signal),
@@ -1824,7 +1827,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
             inputDrained.violations.push(...drained.violations);
           } else if (gesture) {
             gestureEvidence = await runMobileGestureProbe(gesture, vp, {
-              send: (method, args) => cdpSendWithTimeout(inputHandle, method, args, 8_000, params.signal),
+              send: (method, args) => cdpSendWithTimeout(inputHandle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
               evaluate: script => evalJson(inputHandle, script, params.signal),
               readSnapshot: async () => { const result = await readSnapshotSafe(inputHandle, params.signal); return result.ok ? result.snapshot : null; },
               pause: ms => sleep(ms, params.signal),
@@ -1942,15 +1945,15 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
             trace.push({ tick: snapInputStart?.tick ?? 1, action: "pointer_tap", xRatio: 0.48, yRatio: 0.52 });
             await cdpMouseClick(inputHandle, cx, cy, params.signal);
             await sleep(80, params.signal);
-            await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mouseMoved", x: dx1, y: cy }, 8000, params.signal);
-            await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mousePressed", x: dx1, y: cy, button: "left", clickCount: 1 }, 8000, params.signal);
+            await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mouseMoved", x: dx1, y: cy }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
+            await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mousePressed", x: dx1, y: cy, button: "left", clickCount: 1 }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
             for (let step = 1; step <= 6; step++) {
               const mx = Math.round(dx1 + ((dx2 - dx1) * step) / 6);
               const my = Math.round(cy + (24 * step) / 6);
-              await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mouseMoved", x: mx, y: my, button: "left", buttons: 1 }, 8000, params.signal);
+              await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mouseMoved", x: mx, y: my, button: "left", buttons: 1 }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
               await sleep(20, params.signal);
             }
-            await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mouseReleased", x: dx2, y: cy + 24, button: "left", clickCount: 1 }, 8000, params.signal);
+            await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mouseReleased", x: dx2, y: cy + 24, button: "left", clickCount: 1 }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
             const reachedIn = await waitForRecordedTick(inputHandle, 28, 3500, params.signal);
             const drained = await drainRecordedTrajectory(inputHandle, params.signal, gameplayMode);
             tracePt(params.startMs, inputTag, `desktop sandbox pointer trajectory reachedTick=${reachedIn} samples=${drained.points.length}`);
@@ -1996,17 +1999,17 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
             trace.push({ tick: midTick, action: "pointer_tap", xRatio: 0.48, yRatio: 0.52 });
             await cdpMouseClick(inputHandle, cx, cy, params.signal);
             await sleep(80, params.signal);
-            await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mouseMoved", x: dx1, y: cy }, 8000, params.signal);
-            await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mousePressed", x: dx1, y: cy, button: "left", clickCount: 1 }, 8000, params.signal);
+            await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mouseMoved", x: dx1, y: cy }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
+            await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mousePressed", x: dx1, y: cy, button: "left", clickCount: 1 }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
             try {
               for (let step = 1; step <= 6; step++) {
                 const mx = Math.round(dx1 + ((dx2 - dx1) * step) / 6);
                 const my = Math.round(cy + (24 * step) / 6);
-                await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mouseMoved", x: mx, y: my, button: "left", buttons: 1 }, 8000, params.signal);
+                await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mouseMoved", x: mx, y: my, button: "left", buttons: 1 }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
                 await sleep(20, params.signal);
               }
             } finally {
-              await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mouseReleased", x: dx2, y: cy + 24, button: "left", clickCount: 1 }, 8000, params.signal).catch(() => {});
+              await cdpSendWithTimeout(inputHandle, "Input.dispatchMouseEvent", { type: "mouseReleased", x: dx2, y: cy + 24, button: "left", clickCount: 1 }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal).catch(() => {});
             }
             const reachedIn = await waitForRecordedTick(inputHandle, 28, 2500, params.signal);
             const drained = await drainRecordedTrajectory(inputHandle, params.signal, gameplayMode);
@@ -2254,7 +2257,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         },
         replayRepresentativeAction: async probe => {
           await replayExperience(probe, vp, {
-            send: (method, args) => cdpSendWithTimeout(inputHandle, method, args, 8_000, params.signal),
+            send: (method, args) => cdpSendWithTimeout(inputHandle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
             evaluate: script => evalJson(inputHandle, script, params.signal),
             readSnapshot: async () => {
               const result = await readSnapshotSafe(inputHandle, params.signal);
@@ -2267,7 +2270,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           const target = await evalJson<Parameters<typeof withQualityGameplayInput>[1]>(
             inputHandle, inPageQualityInputTarget(vp.hasTouch), params.signal);
           await withQualityGameplayInput(
-            (method, args) => cdpSendWithTimeout(inputHandle, method, args, 8_000, params.signal),
+            (method, args) => cdpSendWithTimeout(inputHandle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
             target, vp.hasTouch, observe);
         },
       });
@@ -2419,7 +2422,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
                 const res = await readSnapshotSafe(handle, params.signal);
                 return res.ok ? res.snapshot : null;
               },
-              sendCdp: (method, args) => cdpSendWithTimeout(handle, method, args, 8_000, params.signal),
+              sendCdp: (method, args) => cdpSendWithTimeout(handle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
               pause: (ms) => sleep(ms, params.signal),
               clickPoint: (x, y) => cdpMouseClick(handle, x, y, params.signal),
               tapPoint: (x, y) => cdpTouchHold(handle, x, y, 45, params.signal),
@@ -2579,7 +2582,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               wheelHandle,
               "Input.dispatchTouchEvent",
               { type: "touchStart", touchPoints: [throttle] },
-              8_000,
+              ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
               params.signal,
             );
             for (let slice = 0; slice < 4; slice++) {
@@ -2596,7 +2599,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               wheelHandle,
               "Input.dispatchTouchEvent",
               { type: "touchStart", touchPoints: [throttle, steerRight] },
-              8_000,
+              ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
               params.signal,
             );
           } else {
@@ -2942,7 +2945,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           params.probe,
           vp,
           {
-            send: (method, args) => cdpSendWithTimeout(probeHandle, method, args, 8_000, params.signal),
+            send: (method, args) => cdpSendWithTimeout(probeHandle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
             evaluate: (script) => evalJson(probeHandle, script, params.signal),
             readSnapshot: async () => {
               const r = await readSnapshotSafe(probeHandle, params.signal);
@@ -3134,7 +3137,7 @@ async function cdpSendWithTimeout<T = any>(
   handle: ElectronPlaytestPageHandle,
   method: string,
   params?: Record<string, unknown>,
-  timeoutMs = 10_000,
+  timeoutMs = ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
   signal?: AbortSignal,
 ): Promise<T> {
   if (signal?.aborted) throw makeAbortError();
@@ -3176,7 +3179,7 @@ async function evalJson<T>(
   handle: ElectronPlaytestPageHandle,
   expression: string,
   signal?: AbortSignal,
-  timeoutMs = 8_000,
+  timeoutMs = ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
 ): Promise<T> {
   const res = await cdpSendWithTimeout<{
     exceptionDetails?: { exception?: { description?: string }; text?: string };
@@ -3362,19 +3365,19 @@ async function cdpMouseClick(
   y: number,
   signal?: AbortSignal,
 ): Promise<void> {
-  await cdpSendWithTimeout(handle, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, 8000, signal);
+  await cdpSendWithTimeout(handle, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, signal);
   await cdpSendWithTimeout(
     handle,
     "Input.dispatchMouseEvent",
     { type: "mousePressed", x, y, button: "left", clickCount: 1 },
-    8000,
+    ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
     signal,
   );
   await cdpSendWithTimeout(
     handle,
     "Input.dispatchMouseEvent",
     { type: "mouseReleased", x, y, button: "left", clickCount: 1 },
-    8000,
+    ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
     signal,
   );
 }
@@ -3390,7 +3393,7 @@ async function cdpTouchHold(
     handle,
     "Input.dispatchTouchEvent",
     { type: "touchStart", touchPoints: [{ x, y, id: 1, radiusX: 8, radiusY: 8, force: 1 }] },
-    8000,
+    ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
     signal,
   );
   await sleep(holdMs, signal);
@@ -3398,7 +3401,7 @@ async function cdpTouchHold(
     handle,
     "Input.dispatchTouchEvent",
     { type: "touchEnd", touchPoints: [] },
-    8000,
+    ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
     signal,
   );
 }
@@ -3415,7 +3418,7 @@ async function cdpTouchHoldUntilTick(
     handle,
     "Input.dispatchTouchEvent",
     { type: "touchStart", touchPoints: [{ x, y, id: 1, radiusX: 12, radiusY: 12, force: 1 }] },
-    8000,
+    ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
     signal,
   );
   try {
@@ -3435,7 +3438,7 @@ async function cdpTouchHoldUntilTick(
       handle,
       "Input.dispatchTouchEvent",
       { type: "touchEnd", touchPoints: [] },
-      8000,
+      ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
       signal,
     ).catch(() => {});
   }
@@ -3507,7 +3510,7 @@ async function cdpTouchDragHoldUntilTick(
     handle,
     "Input.dispatchTouchEvent",
     { type: "touchStart", touchPoints: [{ x: startX, y: startY, id: 1, radiusX: 14, radiusY: 14, force: 1 }] },
-    8000,
+    ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
     signal,
   );
   try {
@@ -3521,7 +3524,7 @@ async function cdpTouchDragHoldUntilTick(
         handle,
         "Input.dispatchTouchEvent",
         { type: "touchMove", touchPoints: [{ x, y, id: 1, radiusX: 14, radiusY: 14, force: 1 }] },
-        8000,
+        ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
         signal,
       );
       await sleep(24, signal);
@@ -3542,7 +3545,7 @@ async function cdpTouchDragHoldUntilTick(
       handle,
       "Input.dispatchTouchEvent",
       { type: "touchEnd", touchPoints: [] },
-      8000,
+      ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
       signal,
     ).catch(() => {});
   }
@@ -3567,7 +3570,7 @@ async function cdpKeyEvent(
       nativeVirtualKeyCode: spec.vk,
       ...(type === "char" && spec.text ? { text: spec.text } : {}),
     },
-    8000,
+    ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
     signal,
   );
 }

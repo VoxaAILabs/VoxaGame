@@ -1,9 +1,18 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { expect, it } from "vitest";
-import { settleProcessGroup } from "./settle-process-group.js";
+import { expect, it, vi } from "vitest";
+import {
+  DEFAULT_PROCESS_GROUP_SETTLE_TIMEOUT_MS,
+  DEFAULT_PROCESS_GROUP_SIGKILL_GRACE_MS,
+  settleProcessGroup,
+} from "./settle-process-group.js";
 
-it.skipIf(process.platform === "win32")("reaps a stubborn CLI descendant after the leader has already exited", async () => {
+it("exports relaxed default SIGKILL grace (1_500ms) and total settle timeout (3_500ms)", () => {
+  expect(DEFAULT_PROCESS_GROUP_SIGKILL_GRACE_MS).toBe(1_500);
+  expect(DEFAULT_PROCESS_GROUP_SETTLE_TIMEOUT_MS).toBe(3_500);
+});
+
+it.skipIf(process.platform === "win32")("reaps a stubborn CLI descendant after the leader has already exited using caller-overridden short grace", async () => {
   const child = spawn(process.execPath, ["-e", [
     'const {spawn} = require("node:child_process");',
     'const leaf = spawn(process.execPath, ["-e", "process.on(\'SIGTERM\', () => {}); process.send(\'ready\'); setTimeout(() => {}, 15000)"],',
@@ -16,9 +25,54 @@ it.skipIf(process.platform === "win32")("reaps a stubborn CLI descendant after t
     await once(child, "close");
     expect(Number(pid)).toBeGreaterThan(1);
     expect(process.kill(Number(pid), 0)).toBe(true);
-    await settleProcessGroup(child.pid);
+    const started = Date.now();
+    await settleProcessGroup(child.pid, { sigkillGraceMs: 120, settleTimeoutMs: 1_000, pollIntervalMs: 15 });
+    expect(Date.now() - started).toBeLessThan(1_000);
     expect(() => process.kill(Number(pid), 0)).toThrow();
   } finally {
     try { process.kill(-child.pid!, "SIGKILL"); } catch { /* group already gone */ }
+  }
+});
+
+it.skipIf(process.platform === "win32")("allows a descendant exiting gracefully within the 1_500ms SIGTERM window to settle without SIGKILL", async () => {
+  const child = spawn(process.execPath, ["-e", [
+    'const {spawn} = require("node:child_process");',
+    'const leaf = spawn(process.execPath, ["-e", "process.on(\'SIGTERM\', () => { setTimeout(() => process.exit(0), 500); }); process.send(\'ready\'); setTimeout(() => {}, 15000)"],',
+    '  { stdio: ["ignore","ignore","ignore","ipc"] });',
+    'leaf.once("message", () => { console.log(leaf.pid); process.exit(0); });',
+  ].join("\n")], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  let pid = "";
+  child.stdout.on("data", data => { pid += String(data); });
+  const signals: Array<NodeJS.Signals | number | undefined> = [];
+  const origKill = process.kill.bind(process);
+  const killSpy = vi.spyOn(process, "kill").mockImplementation(((targetPid: number, sig?: string | number) => {
+    if (targetPid === -child.pid!) signals.push(sig as NodeJS.Signals | number | undefined);
+    return origKill(targetPid, sig as never);
+  }) as typeof process.kill);
+  try {
+    await once(child, "close");
+    await settleProcessGroup(child.pid);
+    expect(signals).toContain("SIGTERM");
+    expect(signals).not.toContain("SIGKILL");
+  } finally {
+    killSpy.mockRestore();
+    try { origKill(-child.pid!, "SIGKILL"); } catch { /* group already gone */ }
+  }
+});
+
+it.skipIf(process.platform === "win32")("escalates to SIGKILL and throws when a process group refuses to exit past settleTimeoutMs", async () => {
+  const signals: Array<NodeJS.Signals | number | undefined> = [];
+  const killSpy = vi.spyOn(process, "kill").mockImplementation(((_pid: number, sig?: string | number) => {
+    signals.push(sig as NodeJS.Signals | number | undefined);
+    return true;
+  }) as typeof process.kill);
+  try {
+    await expect(
+      settleProcessGroup(999_999, { sigkillGraceMs: 40, settleTimeoutMs: 90, pollIntervalMs: 10 }),
+    ).rejects.toThrow("CLI process group did not exit");
+    expect(signals[0]).toBe("SIGTERM");
+    expect(signals).toContain("SIGKILL");
+  } finally {
+    killSpy.mockRestore();
   }
 });

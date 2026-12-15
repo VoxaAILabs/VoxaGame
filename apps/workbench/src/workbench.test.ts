@@ -1763,15 +1763,29 @@ describe("@pressmake/workbench M5R — Capability-driven Providers Registry, Def
     expect(readNew).toHaveBeenCalledTimes(1);
   });
 
-  it("M11: separates raw HTML bytes from gzip estimates and validates CTA URLs", () => {
+  it("M11 / Y19: separates Web/3D vs Playable Ad export size badges and validates CTA URLs", () => {
     const mib = 1024 * 1024;
-    expect(formatPlayableAdBudgetBadge(6 * mib, 2 * mib, "ad_ready_2mb")).toEqual({
+    // Standard Web / 3D game default thresholds: <= 25 MiB green, 25-80 MiB yellow, > 80 MiB red
+    expect(formatPlayableAdBudgetBadge(8 * mib, 6 * mib, "web_only")).toEqual({
+      labelZh: "gzip 估算 ≤ 25 MiB", status: "ok", detailZh: "原始 HTML 8.00 MiB · gzip 估算 6.00 MiB",
+    });
+    expect(formatPlayableAdBudgetBadge(32 * mib, 25 * mib, "web_only"))
+      .toMatchObject({ status: "ok", labelZh: "gzip 估算 ≤ 25 MiB" });
+    expect(formatPlayableAdBudgetBadge(50 * mib, 40 * mib, "web_only", "standard"))
+      .toMatchObject({ status: "warn", labelZh: expect.stringMatching(/gzip 估算.*25–80 MiB/) });
+    expect(formatPlayableAdBudgetBadge(110 * mib, 85 * mib, "web_only", "web"))
+      .toMatchObject({ status: "over", labelZh: "gzip 估算 > 80 MiB" });
+
+    // Playable Ad (MRAID) strict thresholds preserved: <= 2 MiB green, 2-5 MiB yellow, > 5 MiB red
+    expect(formatPlayableAdBudgetBadge(6 * mib, 2 * mib, "ad_ready_2mb", "mraid")).toEqual({
       labelZh: "gzip 估算 ≤ 2 MiB", status: "ok", detailZh: "原始 HTML 6.00 MiB · gzip 估算 2.00 MiB",
     });
-    expect(formatPlayableAdBudgetBadge(7 * mib, 5 * mib, "ad_ready_5mb"))
+    expect(formatPlayableAdBudgetBadge(7 * mib, 5 * mib, "ad_ready_5mb", "mraid"))
       .toMatchObject({ status: "warn", labelZh: expect.stringMatching(/gzip 估算.*2–5 MiB/) });
-    expect(formatPlayableAdBudgetBadge(8 * mib, 6 * mib, "web_only"))
+    expect(formatPlayableAdBudgetBadge(8 * mib, 6 * mib, "web_only", "playable_ad"))
       .toMatchObject({ status: "over", labelZh: "gzip 估算 > 5 MiB" });
+    expect(formatPlayableAdBudgetBadge(8 * mib, 4 * mib, undefined, "playable_ad"))
+      .toMatchObject({ status: "warn", labelZh: expect.stringMatching(/gzip 估算.*2–5 MiB/) });
 
     expect(validatePlayableCtaUrlInput("")).toEqual({ ok: true });
     expect(validatePlayableCtaUrlInput("https://apps.apple.com/app/id1")).toEqual({

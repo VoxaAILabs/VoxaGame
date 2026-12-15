@@ -13,6 +13,7 @@ import {
 } from "@pressmake/core";
 
 export const RESPONSE_LIMIT = 128 * 1024;
+export const PATCH_SNIPPET_LIMIT = 32 * 1024;
 export const GLB_LIMIT = DEFAULT_BLENDER_MAX_OUTPUT_BYTES;
 export const triangles = (category: Local3dWorkerStart["category"]) =>
   category === "prop" ? ACTOR_ROLE_BUDGETS.environment_prop.maxTriangles : ACTOR_ROLE_BUDGETS.hero.maxTriangles;
@@ -36,7 +37,11 @@ export type Recipe = z.infer<typeof savedRecipe> & { script: string };
 export type ModelOutput = z.infer<typeof generated>;
 const patch = z.union([
   z.object({ params: Local3dOverridesSchema }).strict(),
-  z.object({ baseHash: hash, old: z.string().min(1).max(8192), replacement: z.string().max(8192) }).strict(),
+  z.object({
+    baseHash: hash,
+    old: z.string().min(1).max(PATCH_SNIPPET_LIMIT),
+    replacement: z.string().max(PATCH_SNIPPET_LIMIT),
+  }).strict(),
 ]);
 
 export class Repairable extends Error {}
