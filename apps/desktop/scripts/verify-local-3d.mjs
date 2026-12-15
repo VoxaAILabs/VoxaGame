@@ -158,8 +158,8 @@ async function verify(app, BrowserWindow, session) {
     await run(`q('#studio3d-shelf-list [data-rel-path="assets/models/shiro_gt.glb"]').click();
       q('[data-ai3d-category="vehicle"]').click(); window.input = q("#ai-3d-prompt-input");
       input.value = "把这个汽车优化的精致一些，像个3A游戏的载具"; input.dispatchEvent(new Event("input", { bubbles: true }))`);
-    await until(`q("#ai-3d-cap-badge").classList.contains("saved")`);
-    await until(`q("#studio3d-telemetry").innerText.includes("面")`);
+    await until(`q("#ai-3d-cap-badge").dataset.engineState === "ready"`);
+    await until(`q("#studio3d-telemetry").textContent.includes("面")`);
     for (const height of [700, 760, 720]) {
       win.setContentSize(1280, height);
       await until("innerWidth === 1280 && innerHeight === " + height);
@@ -172,10 +172,20 @@ async function verify(app, BrowserWindow, session) {
       assert.ok(gaps.every(gap => gap >= 0));
       await capture("workshop-" + height);
     }
+    // Referential edit prompt on non-editable shiro_gt.glb first shows the honest V3 guard;
+    // confirming "Generate as New Model" then submits immediately.
+    const submitBtnCoords = await run(`(() => {
+      const r = q("#btn-ai-3d-generate").getBoundingClientRect();
+      return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+    })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await cdp.sendCommand("Input.dispatchMouseEvent", { type, ...submitBtnCoords, button: "left", clickCount: 1 });
+    }
+    await until('q("#studio3d-referential-guard").offsetHeight > 0');
     const state = `[q("#btn-ai-3d-generate").disabled, q("#studio3d-local3d-progress").offsetHeight > 0,
       !!q("#studio3d-shelf-list .is-generating")]`;
     const coords = await run(`(() => {
-      const button = q("#btn-ai-3d-generate");
+      const button = q("#btn-studio3d-ref-guard-new");
       button.addEventListener("click", () => { window.atClick = ${state}; }, { once: true });
       const r = button.getBoundingClientRect();
       return {x: r.left + r.width / 2, y: r.top + r.height / 2};
@@ -196,10 +206,13 @@ async function verify(app, BrowserWindow, session) {
     assert.match(requests[0], /vehicle/);
     await until('q("#studio3d-local3d-preview").offsetHeight > 0 && !q("#btn-local3d-adopt").disabled');
     await capture("preview");
-    await run(`q('#studio3d-shelf-list [data-rel-path="assets/models/shiro_gt.glb"]').click(); input.focus()`);
+    await run(`q('#studio3d-shelf-list [data-rel-path="assets/models/shiro_gt.glb"]').click();
+      q("#btn-studio3d-new").click(); input.focus()`);
     for (const type of ["keyDown", "keyUp"]) {
       await cdp.sendCommand("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
     }
+    await until('q("#studio3d-referential-guard").offsetHeight > 0');
+    await run('q("#btn-studio3d-ref-guard-new").click()');
     await until('q("#studio3d-local3d-error").offsetHeight > 0');
     assert.equal(events.at(-1).stage, "failed");
     assert.equal(requests.length, 2);

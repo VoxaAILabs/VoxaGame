@@ -1131,10 +1131,13 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       "assets/models/char_bear.glb",
     ]);
     expect(await p.locator("#studio3d-viewport-title").textContent()).toBe("胖胖熊");
-    expect(await p.locator("#studio3d-size-pill").textContent()).toContain("MB");
-    expect(await p.locator("#btn-studio3d-equip").textContent()).toBe("用到游戏里");
-    expect(await p.locator("#btn-studio3d-spin").getAttribute("aria-pressed")).toBe("false");
+    expect(await p.locator("#studio3d-size-pill").count()).toBe(0);
+    expect(await p.locator("#studio3d-origin").isVisible()).toBe(true);
+    expect(await p.locator("#btn-studio3d-replace-local").textContent()).toBe("从文件替换…");
+    expect(await p.locator("#btn-studio3d-equip").textContent()).toBe("带入对话");
     expect(await p.locator("#btn-studio3d-reset").isVisible()).toBe(true);
+    expect(await p.locator("#btn-studio3d-more").isVisible()).toBe(true);
+    expect(await p.locator("#btn-studio3d-spin").getAttribute("aria-pressed")).toBe("false");
 
     // Real Chromium on-demand render verification: once static GLB finishes loading, idle rAF MUST be 0!
     await expect.poll(() => p.locator("#studio3d-telemetry").textContent()).toContain("1 面");
@@ -1157,42 +1160,69 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     const stripText = await taskStrip.innerText();
     expect(stripText).toContain("正在生成 3D 模型「可爱机械猫」");
     expect(stripText).toContain("新 3D 模型已生成好");
-    expect(stripText).toContain("放入项目");
-    expect(stripText).toContain("暂不导入");
+    expect(stripText).toContain("查看结果");
+    expect(stripText).toContain("忽略");
     expect(stripText).not.toContain("已完成");
     expect(stripText).not.toContain("71.0 MB");
 
     await taskStrip.getByRole("button", { name: "查看进度" }).click();
     await expect.poll(() => taskStrip.innerText(), { timeout: ACTION_TIMEOUT_MS }).toContain("74%");
-    await taskStrip.getByRole("button", { name: "放入项目" }).click();
+    await taskStrip.getByRole("button", { name: "查看结果" }).click();
     await expect.poll(() => taskStrip.innerText()).not.toContain("新 3D 模型已生成好");
     expect(await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.resumeCalls)).toEqual([
       "active-pending-1",
       "ready-new-1",
     ]);
 
-    // Plain-language jargon audit across the entire visible Assets panel
+    // V3 minimal shell & brand hygiene audit across the entire visible Assets panel:
+    // zero Powered-by clutter, zero colored dots, single brand occurrence inside the engine trigger.
     const visibleAssetsText = await p.locator("#view-assets").innerText();
     expect(visibleAssetsText).not.toContain("恢复 / 拉取结果");
     expect(visibleAssetsText).not.toContain("后台 3D 模型");
-    // Only the dedicated provider credit can show a brand. Controls and status copy remain vendor-neutral.
-    const credit = p.locator("#studio3d-voxa-powered");
-    expect(await credit.isVisible()).toBe(true);
-    expect(await credit.innerText()).toContain("Powered by Voxa3D");
-    expect(visibleAssetsText.replace(await credit.innerText(), "")).not.toContain("Voxa3D");
+    expect(visibleAssetsText).not.toContain("Powered by Voxa3D");
+    expect(await p.locator("#studio3d-voxa-powered").count()).toBe(0);
+    expect(await p.locator("#studio3d-shell .status-dot, #studio3d-shell .studio3d-task-ready-dot").count()).toBe(0);
+
+    const engineTrigger = p.locator("#ai-3d-cap-badge");
+    expect(await engineTrigger.isVisible()).toBe(true);
+    expect(await engineTrigger.innerText()).toContain("Voxa3D");
+    expect(await engineTrigger.evaluate((el) => el.classList.contains("saved") || el.classList.contains("warn"))).toBe(false);
+    // Brand name appears at most once across visible #view-assets text (solely in engine trigger)
+    expect(visibleAssetsText.match(/Voxa3D/g)?.length ?? 0).toBe(1);
     expect(visibleAssetsText).not.toContain("PBR 材质 (textured)");
     expect(visibleAssetsText).not.toContain("Blender 转换");
 
-    // The textured default now exposes category choices instead of a style selector.
+    // 3-line native-style engine menu keyboard navigation (ArrowDown -> Escape restores trigger focus)
+    await engineTrigger.focus();
+    await p.keyboard.press("ArrowDown");
+    const enginePopover = p.locator("#studio3d-engine-popover");
+    await enginePopover.waitFor({ state: "visible" });
+    expect(await enginePopover.getAttribute("role")).toBe("menu");
+    expect(await enginePopover.locator('[role="menuitemradio"]').count()).toBeGreaterThanOrEqual(1);
+    await p.keyboard.press("Escape");
+    await enginePopover.waitFor({ state: "hidden" });
+    expect(await p.evaluate(() => document.activeElement?.id)).toBe("ai-3d-cap-badge");
+
+    // The textured default exposes lightweight category choices instead of a style selector.
     const categories = p.locator("#ai-3d-category-seg [role=radio]");
     expect(await categories.allTextContents()).toEqual(["道具", "角色", "载具"]);
     await categories.last().click();
     expect(await categories.last().getAttribute("aria-checked")).toBe("true");
     expect(await p.locator("#ai-3d-model-select").count()).toBe(0);
 
-    await p.locator("#ai-3d-prompt-input").fill("a".repeat(601));
+    // Referential edit prompt on non-editable project model triggers one-time confirmation guard without calling AI
+    await p.locator("#ai-3d-prompt-input").fill("把这个模型优化得更精致一些");
+    await p.locator("#btn-ai-3d-generate").click();
+    await p.locator("#studio3d-referential-guard").waitFor({ state: "visible" });
+    expect(await p.locator("#studio3d-ref-guard-text").textContent()).toContain("胖胖熊");
+    expect(await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.aiCalls)).toBe(0);
+    await p.locator("#btn-studio3d-ref-guard-cancel").click();
+    await p.locator("#studio3d-referential-guard").waitFor({ state: "hidden" });
+    expect(await p.locator("#ai-3d-prompt-input").inputValue()).toBe("把这个模型优化得更精致一些");
+
+    await p.locator("#ai-3d-prompt-input").fill("a".repeat(2001));
     const limitText = (await p.locator("#ai-3d-prompt-limit").textContent()) ?? "";
-    expect(limitText).toContain("601/600");
+    expect(limitText).toContain("2001/");
     expect(limitText).toContain("超出上限");
     expect(await p.locator("#btn-ai-3d-generate").isDisabled()).toBe(true);
     expect(await p.locator("#ai-3d-prompt-input").getAttribute("aria-invalid")).toBe("true");

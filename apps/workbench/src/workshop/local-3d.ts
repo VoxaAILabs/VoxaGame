@@ -10,29 +10,31 @@ import type {
   Local3dProgress,
   Local3dStats,
   MediaCapabilitiesStatus,
-  ReadLocal3dRequest,
   StartLocal3dRequest,
   StartLocal3dResult,
 } from "@pressmake/protocol";
 import { decodeBase64ToBytes } from "../glb-viewer.js";
 import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
 import { formatBytes } from "../state.js";
+import { formatStudio3dDisplayName } from "../workshop-helpers.js";
 import type { Ai3dCategoryPreset, Ai3dReferenceImageSelection } from "./media-tasks-and-ai-gen.js";
 import {
   formatCompact3dProviderLabel,
+  isReferentialEditPrompt,
   resolveDefaultTextured3dModel,
-  resolveStudio3dVoxaPromoState,
 } from "./studio3d-models.js";
 import type { AssetsWorkshopContext, AssetsWorkshopLocalState, Studio3dActiveModel } from "./types.js";
 import type { Studio3dPopoverId } from "./workshop-popovers.js";
 
 export const LOCAL_3D_ENGINE_STORAGE_KEY = "pressmake.studio3d.engine";
 export const LOCAL_3D_SAVED_CATEGORY_STORAGE_KEY = "pressmake.studio3d.local-categories";
+export const LOCAL_3D_REMOTE_NOTICE_STORAGE_KEY = "pressmake.studio3d.remote-locality-seen";
 export const LOCAL_3D_SAVED_ASSET_RE = /^assets\/models\/local-[a-f0-9]{32}-v1\.glb$/;
 export const LOCAL_3D_PROMPT_MAX_CHARS = 8000;
 export const LOCAL_3D_EDIT_MAX_CHARS = 4000;
 export const BLENDER_DOWNLOAD_URL = "https://www.blender.org/download/";
 
+const MAX_STORED_CANDIDATES = 6;
 const SNAPSHOT_IMAGE_RE = /^assets\/.+\.(?:png|jpe?g|webp)$/i;
 const LOCAL_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
 const HEX_COLOR_RE = /^#[a-fA-F0-9]{6}$/;
@@ -72,6 +74,37 @@ export type Local3dEditTarget =
       readonly title: string;
     };
 
+export type ViewedStudio3dAsset =
+  | {
+      readonly kind: "workspace-file";
+      readonly relPath: string;
+      readonly title: string;
+      readonly editable: boolean;
+      readonly userSelected: boolean;
+    }
+  | {
+      readonly kind: "local-candidate";
+      readonly candidateId: string;
+      readonly title: string;
+    }
+  | {
+      readonly kind: "cloud-preview";
+      readonly operationId: string;
+      readonly title: string;
+    };
+
+export type Studio3dIntentState =
+  | { readonly mode: "create" }
+  | { readonly mode: "refine"; readonly target: Local3dEditTarget };
+
+export interface Studio3dReferentialGuardState {
+  readonly prompt: string;
+  readonly targetTitle: string;
+  readonly targetRelPath?: string;
+  readonly targetEditable: boolean;
+  readonly targetCategory?: Ai3dCategoryPreset;
+}
+
 export interface Local3dProgressKey {
   readonly projectId: string;
   readonly sessionId: string;
@@ -94,6 +127,7 @@ export interface Local3dShelfEntry {
   readonly tooltip: string;
   readonly active: boolean;
   readonly variant: "mesh" | "pending" | "ready";
+  readonly group: "in-progress" | "unsaved";
   readonly onClick: () => void;
 }
 
@@ -109,13 +143,17 @@ export interface Local3dWorkshopHooks {
   clearInlineStudio3dViewport(): void;
   renderStudio3dShelf(): void;
   syncStudio3dViewportControls(): void;
-  closeStudio3dPopovers(id?: Studio3dPopoverId): void;
+  closeStudio3dPopovers(id?: Studio3dPopoverId, opts?: { readonly restoreFocus?: boolean }): void;
+  openStudio3dPopover?(id: Studio3dPopoverId): void;
   toggleStudio3dPopover(id: Studio3dPopoverId): boolean;
   isStudio3dPopoverOpen(id: Studio3dPopoverId): boolean;
   refreshWorkspaceMediaSection(): Promise<void>;
   resetWorkspaceMedia(): void;
   renderAssetsPanel(): void;
   syncAi3dPromptLimit(): void;
+  insertInstructionIntoComposer?(instruction: string, dedupeToken?: string | null): void;
+  submitViaActiveCreateEngine?(): void;
+  restoreWorkspaceModel?(relPath: string): Promise<void>;
 }
 
 export function isSavedLocal3dAssetPath(relPath: string | null | undefined): boolean {
@@ -183,7 +221,7 @@ export function resolveStudio3dEngineRoute(
     activeEngine = "cloud";
   }
 
-  const showCloudUpsellInPopover = !input.cloudAvailable && localUsable;
+  const showCloudUpsellInPopover = false;
   const showUnconfiguredGuide = bothUnavailable || (activeEngine === "cloud" && !input.cloudAvailable);
 
   return {
@@ -199,23 +237,19 @@ export function resolveStudio3dEngineRoute(
 
 export function getLocal3dEngineCopy() {
   return {
-    localTitle: tr("本地 Blender", "Local Blender"),
+    localTitle: "Blender",
+    localMenuLabel: tr("Blender（本机建模）", "Blender (Local)"),
+    localLockedLabel: tr("本机建模", "Local Modeling"),
     localSubtitle: tr(
       "使用本机 Blender 与当前对话模型生成",
       "Built locally in Blender with your active chat model",
     ),
     cloudTitle: "Voxa3D",
-    cloudSubtitle: tr(
-      "云端 3D 生成 · 精细材质与角色推荐",
-      "Cloud 3D generation · Best for detailed textures & characters",
-    ),
-    cloudUpsell: tr(
-      "想要更精细的贴图与角色？连接云端 3D 服务（Voxa3D）↗",
-      "Want finer textures & characters? Connect cloud 3D (Voxa3D) ↗",
-    ),
+    cloudSubtitle: tr("云端 3D 生成", "Cloud 3D generation"),
+    cloudUpsell: tr("3D 服务设置…", "3D Service Settings…"),
     characterStaticNote: tr(
-      "静态角色造型，不含自动绑骨",
-      "Static character mesh (no auto-rigging)",
+      "生成静态造型，未绑骨",
+      "Generates a static pose (not rigged)",
     ),
     imageUnsupportedNote: tr(
       "当前对话模型不支持图片输入，暂不可用参考图",
@@ -227,32 +261,38 @@ export function getLocal3dEngineCopy() {
 export function formatLocal3dReasonCode(reasonCode: Local3dCapabilities["reasonCode"]): string {
   switch (reasonCode) {
     case "ready":
-      return tr("本机环境已就绪", "Local environment ready");
+      return tr("本机建模就绪", "Local modeling ready");
     case "probing":
-      return tr("正在检测本机 Blender 与隔离环境…", "Checking local Blender and sandbox environment…");
+      return tr("正在检测本机 Blender 环境…", "Checking local Blender environment…");
     case "no_blender":
-      return tr("未检测到本机 Blender 4.0+，安装后即可本地建模", "Blender 4.0+ not detected. Install Blender to build locally.");
+      return tr("未检测到本机 Blender 4.0+", "Blender 4.0+ not detected");
     case "no_gltf_exporter":
-      return tr("当前 Blender 缺少 glTF 2.0 导出器，请升级或启用插件", "Installed Blender is missing the glTF 2.0 exporter add-on.");
+      return tr("当前 Blender 缺少 glTF 2.0 导出器", "Installed Blender is missing the glTF 2.0 exporter");
     case "sandbox_unsupported":
-      return tr("当前系统不支持本地 Blender 安全沙箱", "Local Blender sandbox is not supported on this system.");
+      return tr("当前系统不支持本地 Blender 沙箱", "Local Blender sandbox is not supported on this system");
     case "sandbox_unverified":
-      return tr("本地 Blender 沙箱校验未通过，可点击重新检测", "Local Blender sandbox check did not pass. Try rechecking.");
+      return tr("本地 Blender 沙箱校验未通过", "Local Blender sandbox check did not pass");
     case "no_chat_model":
-      return tr("请先在设置中配置可用的对话模型", "Configure an active chat model in Settings first.");
+      return tr("请先配置可用的对话模型", "Configure an active chat model first");
     case "policy_blocked":
-      return tr("当前项目素材策略限制使用本地建模", "Local 3D generation is restricted by this project's asset policy.");
+      return tr("当前项目素材策略限制使用本地建模", "Local modeling is restricted by project asset policy");
   }
 }
 
 export function formatLocal3dLocalityNote(
   caps: Pick<Local3dModel, "activeModelLabel" | "modelDataLocality">,
+  hasReferenceImage = false,
 ): string {
   if (caps.modelDataLocality === "remote") {
-    return tr(
-      "使用当前已配置的对话模型（按该模型自身计费规则）",
-      "Uses your active chat model (billed under that model's plan)",
-    );
+    return hasReferenceImage
+      ? tr(
+          "将把建模脚本、参考图和要求发送给当前对话模型，可能计费",
+          "Sends modeling script, reference image, and prompt to your active chat model (usage may apply)",
+        )
+      : tr(
+          "将把建模脚本和要求发送给当前对话模型，可能计费",
+          "Sends modeling script and prompt to your active chat model (usage may apply)",
+        );
   }
   if (caps.modelDataLocality === "local") {
     return tr(
@@ -297,8 +337,6 @@ export function extractLocal3dErrorCode(err: unknown): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   if (ERROR_CODE_RE.test(trimmed)) return trimmed;
-  // Unwrap Electron IPC error messages such as:
-  // "Error invoking remote method 'pressmake:adoptLocal3d': Error: PROJECT_BUSY"
   const ipcMatch = /(?:Error invoking remote method [^:]+:\s*)?(?:Error:\s*)?([A-Z0-9_]{2,80})\s*$/.exec(trimmed);
   if (ipcMatch?.[1] && ERROR_CODE_RE.test(ipcMatch[1])) return ipcMatch[1];
   const tokenMatch = /\b(IMAGE_UNSUPPORTED|POLICY_BLOCKED|POLICY_CHANGED|SESSION_CHANGED|CANDIDATE_EXPIRED|CANDIDATE_BUSY|CANDIDATE_HASH_MISMATCH|GLB_HASH_MISMATCH|LOCAL_3D_BUILD_MISMATCH|PATCH_BASE_CONFLICT|PARENT_CONFLICT|MISSING_RECIPE|UNTRUSTED_RECIPE|INVALID_PARENT|PREVIEW_NOT_ADOPTABLE|LOCAL_3D_BUSY|PROJECT_BUSY|LOCAL_3D_CAS_CONFLICT|IDEMPOTENCY_CONFLICT|INVALID_REFERENCE|REFERENCE_CONFLICT|NO_BLENDER|NO_GLTF_EXPORTER|SANDBOX_UNSUPPORTED|SANDBOX_UNVERIFIED|NO_CHAT_MODEL|MODEL_FAILED|REPEATED_OUTPUT|INVALID_JSON|INVALID_RECIPE|INVALID_EDIT|RESPONSE_LIMIT|MISSING_EDITABLE_PARTS|SCRIPT_SECURITY_REJECTED|BLENDER_TIMEOUT|TIMEOUT|EMPTY_GEOMETRY|MISSING_PRESERVED_NODE|INVALID_LOD|UNCHANGED_OUTPUT|UNKNOWN_PARAMETER|INVALID_PARAMETER|UNKNOWN_JOB|NOT_READY|MISSING_PROJECT|LOCAL_3D_FAILED)\b/.exec(trimmed);
@@ -352,7 +390,7 @@ export function formatLocal3dError(codeOrErr: unknown): string {
     case "PROJECT_BUSY":
       return tr("项目正忙（正在保存或同步中），已保留当前预览，请稍后再点击保存", "Project is busy with another save or sync. Your preview is preserved — click Save again shortly.");
     case "LOCAL_3D_CAS_CONFLICT":
-      return tr("项目版本已更新，已保留当前预览，可选择「另存为新模型」", "Project version changed. Your preview is preserved — you can Save as New Model.");
+      return tr("项目版本已更新，已保留当前预览，可选择「保存为新模型」", "Project version changed. Your preview is preserved — you can Save as New Model.");
     case "IDEMPOTENCY_CONFLICT":
       return tr("重复提交冲突，请重试", "Duplicate submission conflict. Please retry.");
     case "INVALID_REFERENCE":
@@ -466,8 +504,8 @@ export function formatLocal3dStatsSummary(
     const delta = tris - prevTris;
     const deltaStr = delta === 0 ? "±0" : delta > 0 ? `+${delta.toLocaleString(locale)}` : delta.toLocaleString(locale);
     return tr(
-      `${tris.toLocaleString("zh-CN")} 面（较上一版 ${deltaStr}） · ${mats} 材质`,
-      `${tris.toLocaleString(locale)} tris (${deltaStr} vs prev) · ${mats} mats`,
+      `${tris.toLocaleString("zh-CN")} 面（${deltaStr}） · ${mats} 材质`,
+      `${tris.toLocaleString(locale)} tris (${deltaStr}) · ${mats} mats`,
     );
   }
   return tr(
@@ -493,19 +531,13 @@ export function computeLocal3dSliderPct(value: number, min: number, max: number)
 }
 
 export function formatLocal3dPreviewHeadSubtitle(
-  category: Ai3dCategoryPreset,
+  _category: Ai3dCategoryPreset,
   showingBefore = false,
 ): string {
   if (showingBefore) {
-    return tr("本地 Blender · 正在对比上一版预览", "Local Blender · Comparing previous preview");
+    return tr("由 Blender 生成 · 正在对比上一版", "Built with Blender · Viewing previous");
   }
-  if (category === "character") {
-    return tr("本地 Blender · 静态角色预览（未保存）", "Local Blender · Static character preview (unsaved)");
-  }
-  if (category === "vehicle") {
-    return tr("本地 Blender · 载具预览（未保存）", "Local Blender · Vehicle preview (unsaved)");
-  }
-  return tr("本地 Blender · 道具预览（未保存）", "Local Blender · Prop preview (unsaved)");
+  return tr("由 Blender 生成", "Built with Blender");
 }
 
 export function shouldAcceptLocal3dProgress(
@@ -633,7 +665,7 @@ export function buildLocal3dStartRequest(
       return {
         ok: false,
         reasonCode: "EMPTY_EDIT",
-        message: tr("请输入要微调的内容", "Enter a refinement instruction first."),
+        message: tr("请输入要修改的内容", "Enter what you would like to change first."),
       };
     }
     if (trimmedEdit.length > LOCAL_3D_EDIT_MAX_CHARS) {
@@ -641,7 +673,7 @@ export function buildLocal3dStartRequest(
         ok: false,
         reasonCode: "EDIT_TOO_LONG",
         message: tr(
-          `微调说明不能超过 ${LOCAL_3D_EDIT_MAX_CHARS} 个字符`,
+          `修改说明不能超过 ${LOCAL_3D_EDIT_MAX_CHARS} 个字符`,
           `Refinement instruction cannot exceed ${LOCAL_3D_EDIT_MAX_CHARS} characters.`,
         ),
       };
@@ -654,7 +686,10 @@ export function buildLocal3dStartRequest(
       projectId: params.projectId,
       sessionId: params.sessionId,
       idempotencyKey: params.idempotencyKey,
-      category: params.editTarget.kind === "candidate" ? params.editTarget.category : params.category,
+      category:
+        params.editTarget.kind === "candidate"
+          ? params.editTarget.category
+          : (params.editTarget.category ?? params.category),
       prompt: "",
       ...parentField,
       ...(hasParams ? { paramOverrides: params.paramOverrides } : { editInstruction: trimmedEdit }),
@@ -780,6 +815,10 @@ interface TrackedLocal3dJob {
   lastSequence: number;
   cancelling: boolean;
   slotContext?: { slotId: string; label: string } | null;
+  launchedViewedKey: string | null;
+  originWorkspaceRelPath: string | null;
+  parentCandidateId: string | null;
+  submittedPrompt: string;
 }
 
 interface ActivePreviewState {
@@ -804,6 +843,8 @@ interface ActivePreviewState {
   beforeBytes: Uint8Array | null;
   beforeLoading: boolean;
   paramDraft: Record<string, number | string | boolean>;
+  originWorkspaceRelPath: string | null;
+  supersedesCandidateId: string | null;
 }
 
 function buildInitialParamDraft(params: Local3dParams | undefined): Record<string, number | string | boolean> {
@@ -835,6 +876,49 @@ function makeFreshLocal3dToken(): string {
   return `l3d-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function editTargetKey(target: Local3dEditTarget): string {
+  return target.kind === "candidate" ? `cand:${target.candidateId}` : `asset:${target.assetRelPath}`;
+}
+
+function buildMonochromeIconSvg(kind: "cube" | "cloud" | "alert"): SVGSVGElement | HTMLElement {
+  const ns = "http://www.w3.org/2000/svg";
+  if (typeof document.createElementNS !== "function") {
+    const fallback = document.createElement("span");
+    fallback.className = `studio3d-icon-glyph is-${kind}`;
+    return fallback;
+  }
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", "13");
+  svg.setAttribute("height", "13");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.35");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  if (kind === "cube") {
+    const p1 = document.createElementNS(ns, "path");
+    p1.setAttribute("d", "M8 1.8 13.5 5v6L8 14.2 2.5 11V5L8 1.8Z");
+    const p2 = document.createElementNS(ns, "path");
+    p2.setAttribute("d", "M8 8.2V14M8 8.2 13.4 5M8 8.2 2.6 5");
+    svg.append(p1, p2);
+  } else if (kind === "cloud") {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", "M4.5 12.2h7.3a2.7 2.7 0 0 0 .4-5.37 3.7 3.7 0 0 0-7.14-.9A2.6 2.6 0 0 0 4.5 12.2Z");
+    svg.append(p);
+  } else {
+    const tri = document.createElementNS(ns, "path");
+    tri.setAttribute("d", "M8 2.2 14.2 13H1.8L8 2.2Z");
+    const line = document.createElementNS(ns, "path");
+    line.setAttribute("d", "M8 6.2v3.3");
+    const mark = document.createElementNS(ns, "path");
+    mark.setAttribute("d", "M8 11.4v.3");
+    svg.append(tri, line, mark);
+  }
+  return svg;
+}
+
 export function createLocal3dWorkshopController(
   context: AssetsWorkshopContext,
   localState: AssetsWorkshopLocalState,
@@ -848,9 +932,29 @@ export function createLocal3dWorkshopController(
   const activeJobs = new Map<string, TrackedLocal3dJob>();
   const earlyEventBuffer: Local3dProgress[] = [];
 
-  let manualPreference: Studio3dEngineId | null = readStudio3dEnginePreference(
+  // ---- 4 Strictly Isolated State Slices ----
+  // 1. viewedAsset: currently inspected model on the 3D stage
+  let viewedAsset: ViewedStudio3dAsset | null = null;
+  // 2. intentState: explicit Create vs Refine(target) intent
+  let intentState: Studio3dIntentState = { mode: "create" };
+  // 3. candidatesById: unsaved local previews keyed by candidateId (never clobbering siblings)
+  const candidatesById = new Map<string, ActivePreviewState>();
+  let activeCandidateId: string | null = null;
+  // 4. preferredCreateEngine: personal Create-mode preference (never mutated by Refine lock)
+  let preferredCreateEngine: Studio3dEngineId | null = readStudio3dEnginePreference(
     typeof window !== "undefined" ? window.localStorage : null,
   );
+
+  // Per-intent drafts & honest guardrails
+  let createDraft = "";
+  const refineDrafts = new Map<string, string>();
+  let pendingSwitchOffer: Local3dEditTarget | null = null;
+  let boundaryNoticeTarget: { readonly title: string; readonly relPath: string } | null = null;
+  let pendingReferentialGuard: Studio3dReferentialGuardState | null = null;
+  let confirmedReferentialBypass: { readonly prompt: string; readonly viewedKey: string } | null = null;
+  let explicitFaultNotice: { readonly reasonCode: Local3dCapabilities["reasonCode"] } | null = null;
+  let dismissedRemoteLocalityKey: string | null = null;
+
   let localCaps: Local3dCapabilities | null = null;
   let localProbing = false;
   let hasCompletedFirstProbe = false;
@@ -862,8 +966,6 @@ export function createLocal3dWorkshopController(
   let pendingStart: { label: string } | null = null;
   let progressTimer: ReturnType<typeof setInterval> | undefined;
   let unsubscribeProgress: (() => void) | null = null;
-  let previewState: ActivePreviewState | null = null;
-  let editTarget: Local3dEditTarget | null = null;
   let lastRenderedParamCandidateId: string | null = null;
   let lastRenderedParamLocale: string | null = null;
   let eventsBound = false;
@@ -872,6 +974,15 @@ export function createLocal3dWorkshopController(
     typeof document !== "undefined" && typeof document.getElementById === "function"
       ? (document.getElementById(id) as T | null)
       : null;
+
+  function getPreviewState(): ActivePreviewState | null {
+    if (!activeCandidateId) return null;
+    return candidatesById.get(activeCandidateId) ?? null;
+  }
+
+  function getEditTarget(): Local3dEditTarget | null {
+    return intentState.mode === "refine" ? intentState.target : null;
+  }
 
   function isSupported(): boolean {
     return (
@@ -884,15 +995,22 @@ export function createLocal3dWorkshopController(
   function loadSavedAssetCategories(): void {
     try {
       const raw = typeof window !== "undefined" ? window.localStorage.getItem(LOCAL_3D_SAVED_CATEGORY_STORAGE_KEY) : null;
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      for (const [k, v] of Object.entries(parsed)) {
-        if (v === "prop" || v === "character" || v === "vehicle") {
-          savedAssetCategories.set(k, v);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v === "prop" || v === "character" || v === "vehicle") {
+            savedAssetCategories.set(k, v);
+          }
         }
       }
     } catch {
       // Ignore malformed cache entries.
+    }
+    try {
+      const seen = typeof window !== "undefined" ? window.localStorage.getItem(LOCAL_3D_REMOTE_NOTICE_STORAGE_KEY) : null;
+      if (seen) dismissedRemoteLocalityKey = seen;
+    } catch {
+      // Ignore restricted storage.
     }
   }
 
@@ -908,17 +1026,40 @@ export function createLocal3dWorkshopController(
     }
   }
 
+  function markRemoteLocalitySeen(modelKey: string): void {
+    dismissedRemoteLocalityKey = modelKey;
+    try {
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(LOCAL_3D_REMOTE_NOTICE_STORAGE_KEY, modelKey);
+      }
+    } catch {
+      // Ignore storage failures.
+    }
+  }
+
   loadSavedAssetCategories();
 
-  function getRoute(): Studio3dEngineRouteResult {
+  function getCreateRoute(): Studio3dEngineRouteResult {
     const cloudCaps = hooks.getCloudCapabilities();
     return resolveStudio3dEngineRoute({
-      manualPreference,
+      manualPreference: preferredCreateEngine,
       cloudAvailable: Boolean(cloudCaps.model3dAvailable),
       localSupported: isSupported(),
       localCaps,
       localProbing: localProbing || (!hasCompletedFirstProbe && isSupported()),
     });
+  }
+
+  function getRoute(): Studio3dEngineRouteResult {
+    const createRoute = getCreateRoute();
+    if (intentState.mode === "refine" && isSupported()) {
+      return {
+        ...createRoute,
+        activeEngine: "local",
+        showUnconfiguredGuide: false,
+      };
+    }
+    return createRoute;
   }
 
   function getActiveEngine(): Studio3dEngineId {
@@ -927,6 +1068,30 @@ export function createLocal3dWorkshopController(
 
   function isLocalEngineActive(): boolean {
     return isSupported() && getActiveEngine() === "local";
+  }
+
+  function resolveCloudProviderShortName(cloudCaps: MediaCapabilitiesStatus): string {
+    const textured3d = resolveDefaultTextured3dModel(cloudCaps);
+    if (textured3d) {
+      if (textured3d.providerId === "voxa3d" || textured3d.protocol === "voxa-3d-mcp") {
+        return "Voxa3D";
+      }
+      return formatCompact3dProviderLabel(textured3d.providerName, textured3d.displayName);
+    }
+    return "Voxa3D";
+  }
+
+  function hasUnsentDraft(): boolean {
+    return dom.ai3dPromptInput.value.trim().length > 0 || hooks.getSelectedReferenceImage() !== null;
+  }
+
+  function stashCurrentDraft(): void {
+    const val = dom.ai3dPromptInput.value;
+    if (intentState.mode === "create") {
+      createDraft = val;
+    } else {
+      refineDrafts.set(editTargetKey(intentState.target), val);
+    }
   }
 
   function clearReprobeTimer(): void {
@@ -960,6 +1125,9 @@ export function createLocal3dWorkshopController(
       localCaps = caps;
       localProbing = false;
       hasCompletedFirstProbe = true;
+      if (caps.eligible) {
+        explicitFaultNotice = null;
+      }
       if (caps.reasonCode === "probing" && reprobeRetries < 6) {
         reprobeRetries++;
         reprobeTimer = setTimeout(() => {
@@ -1084,6 +1252,91 @@ export function createLocal3dWorkshopController(
     }
   }
 
+  function revokeCandidateChain(startCandidateId: string): void {
+    const visited = new Set<string>();
+    let currentId: string | null | undefined = startCandidateId;
+    while (currentId && !visited.has(currentId)) {
+      visited.add(currentId);
+      const entry = candidatesById.get(currentId);
+      if (!entry) break;
+      blobUrls.revoke(entry.blobUrl);
+      blobUrls.revoke(entry.beforeBlobUrl);
+      candidatesById.delete(currentId);
+      currentId = entry.supersedesCandidateId;
+    }
+  }
+
+  function evictExcessCandidatesIfNeeded(protectedId: string): void {
+    while (candidatesById.size > MAX_STORED_CANDIDATES) {
+      const oldestKey = [...candidatesById.keys()].find(
+        (id) => id !== protectedId && id !== activeCandidateId,
+      );
+      if (!oldestKey) break;
+      const old = candidatesById.get(oldestKey);
+      if (old) {
+        blobUrls.revoke(old.blobUrl);
+        blobUrls.revoke(old.beforeBlobUrl);
+      }
+      candidatesById.delete(oldestKey);
+    }
+  }
+
+  function mountCandidatePreview(entry: ActivePreviewState, bindRefineIfIdle: boolean): void {
+    const key = `local3d:${entry.candidate.candidateId}`;
+    activeCandidateId = entry.candidate.candidateId;
+    entry.showingBefore = false;
+    entry.viewerLoaded = false;
+    entry.viewerError = null;
+    viewedAsset = {
+      kind: "local-candidate",
+      candidateId: entry.candidate.candidateId,
+      title: entry.title,
+    };
+    boundaryNoticeTarget = null;
+    pendingReferentialGuard = null;
+    confirmedReferentialBypass = null;
+    pendingSwitchOffer = null;
+
+    const candidateTarget: Local3dEditTarget = {
+      kind: "candidate",
+      candidateId: entry.candidate.candidateId,
+      category: entry.candidate.category,
+      title: entry.title,
+    };
+    if (bindRefineIfIdle) {
+      if (!hasUnsentDraft()) {
+        intentState = { mode: "refine", target: candidateTarget };
+        dom.ai3dPromptInput.value = refineDrafts.get(editTargetKey(candidateTarget)) ?? "";
+      } else if (
+        intentState.mode !== "refine" ||
+        intentState.target.kind !== "candidate" ||
+        intentState.target.candidateId !== entry.candidate.candidateId
+      ) {
+        pendingSwitchOffer = candidateTarget;
+      }
+    }
+
+    lastRenderedParamCandidateId = null;
+    hooks.closeStudio3dPopovers("studio3d-local3d-params-popover");
+    hooks.closeStudio3dPopovers("studio3d-preview-more-popover");
+
+    hooks.loadModelIntoInlineViewport({
+      key,
+      title: entry.title,
+      glbDataUrl: entry.blobUrl,
+      glbBytes: entry.bytes,
+      bytes: entry.bytes.byteLength,
+      local3dCandidateId: entry.candidate.candidateId,
+      isUnsavedLocalPreview: true,
+      originLabel: tr("由 Blender 生成", "Built with Blender"),
+      metaFallback: formatLocal3dPreviewHeadSubtitle(entry.candidate.category, false),
+    });
+    render();
+    hooks.renderStudio3dShelf();
+    hooks.syncStudio3dViewportControls();
+    hooks.syncAi3dPromptLimit();
+  }
+
   async function loadReadyPreviewCandidate(job: TrackedLocal3dJob): Promise<void> {
     if (typeof desktop.readLocal3d !== "function") return;
     const gen = sessionGeneration;
@@ -1105,13 +1358,13 @@ export function createLocal3dWorkshopController(
         throw new Error(candidate.errorCode ?? "NOT_READY");
       }
       const { bytes, blobUrl } = blobUrls.createFromBase64(candidate.glbBase64);
-      const prev = previewState;
-      if (prev) {
-        blobUrls.revoke(prev.blobUrl);
-        blobUrls.revoke(prev.beforeBlobUrl);
+      const existing = candidatesById.get(candidate.candidateId);
+      if (existing) {
+        blobUrls.revoke(existing.blobUrl);
+        blobUrls.revoke(existing.beforeBlobUrl);
       }
       const title = job.label || tr("本地 3D 预览", "Local 3D Preview");
-      previewState = {
+      const entry: ActivePreviewState = {
         candidate,
         title,
         blobUrl,
@@ -1129,26 +1382,49 @@ export function createLocal3dWorkshopController(
         beforeBytes: null,
         beforeLoading: false,
         paramDraft: buildInitialParamDraft(candidate.params),
+        originWorkspaceRelPath: job.originWorkspaceRelPath,
+        supersedesCandidateId: job.parentCandidateId ?? candidate.parentCandidateId ?? null,
       };
-      // Completed an edit or new build — clear edit bar so user can inspect first.
-      editTarget = null;
-      lastRenderedParamCandidateId = null;
-      hooks.closeStudio3dPopovers("studio3d-local3d-params-popover");
+      candidatesById.set(candidate.candidateId, entry);
+      evictExcessCandidatesIfNeeded(candidate.candidateId);
 
-      hooks.loadModelIntoInlineViewport({
-        key: `local3d:${candidate.candidateId}`,
+      // Only hijack the stage if the user stayed on the same view (or has no active model).
+      // If they navigated to another workspace model while waiting, keep their view undisturbed
+      // and surface the new preview under "Unsaved" in the left shelf.
+      const currentKey = localState.studio3dSelectedKey;
+      const userNavigatedElsewhere = Boolean(
+        currentKey &&
+        currentKey !== "__new__" &&
+        currentKey !== job.launchedViewedKey &&
+        !currentKey.startsWith("local3d:"),
+      );
+
+      if (userNavigatedElsewhere) {
+        shell.showToast(
+          tr(`「${title}」预览已就绪，可在左侧「未保存」查看`, `Preview "${title}" is ready under Unsaved`),
+          3400,
+        );
+        render();
+        hooks.renderStudio3dShelf();
+        hooks.syncStudio3dViewportControls();
+        hooks.syncAi3dPromptLimit();
+        return;
+      }
+
+      // Fresh build completed on the active view: enter preview & clear already-submitted prompt if unchanged.
+      if (job.submittedPrompt && dom.ai3dPromptInput.value.trim() === job.submittedPrompt) {
+        dom.ai3dPromptInput.value = "";
+        if (intentState.mode === "create") createDraft = "";
+        else refineDrafts.delete(editTargetKey(intentState.target));
+      }
+      const targetAfterReady: Local3dEditTarget = {
+        kind: "candidate",
+        candidateId: candidate.candidateId,
+        category: candidate.category,
         title,
-        glbDataUrl: blobUrl,
-        glbBytes: bytes,
-        bytes: bytes.byteLength,
-        local3dCandidateId: candidate.candidateId,
-        isUnsavedLocalPreview: true,
-        metaFallback: formatLocal3dPreviewHeadSubtitle(candidate.category, false),
-      });
-      render();
-      hooks.renderStudio3dShelf();
-      hooks.syncStudio3dViewportControls();
-      hooks.syncAi3dPromptLimit();
+      };
+      intentState = { mode: "refine", target: targetAfterReady };
+      mountCandidatePreview(entry, false);
     } catch (err) {
       if (gen !== sessionGeneration) return;
       showGenerationError(formatLocal3dError(err));
@@ -1158,82 +1434,274 @@ export function createLocal3dWorkshopController(
   }
 
   function handleSceneLoaded(model: Studio3dActiveModel): void {
-    if (!previewState) return;
-    if (model.local3dCandidateId !== previewState.candidate.candidateId) return;
-    if (previewState.showingBefore) return;
-    previewState.viewerLoaded = true;
-    previewState.viewerError = null;
+    const prev = getPreviewState();
+    if (!prev) return;
+    if (model.local3dCandidateId !== prev.candidate.candidateId) return;
+    if (prev.showingBefore) return;
+    prev.viewerLoaded = true;
+    prev.viewerError = null;
     render();
     hooks.syncStudio3dViewportControls();
   }
 
   function handleSceneError(model: Studio3dActiveModel, error: Error): void {
-    if (!previewState) return;
-    if (model.local3dCandidateId !== previewState.candidate.candidateId) return;
-    if (previewState.showingBefore) return;
-    previewState.viewerLoaded = false;
-    previewState.viewerError = error.message || tr("3D 视口未能加载此预览", "3D viewport failed to load this preview");
+    const prev = getPreviewState();
+    if (!prev) return;
+    if (model.local3dCandidateId !== prev.candidate.candidateId) return;
+    if (prev.showingBefore) return;
+    prev.viewerLoaded = false;
+    prev.viewerError = error.message || tr("3D 视口未能加载此预览", "3D viewport failed to load this preview");
     render();
     hooks.syncStudio3dViewportControls();
   }
 
-  function handleWorkspaceModelSelected(relPath: string): void {
-    // Switching to view a saved project model does not destroy an unsaved local preview —
-    // the user can click it back from the shelf — but closes the params popover cleanly.
+  function handleWorkspaceModelSelected(
+    relPath: string,
+    options?: { readonly title?: string; readonly userInitiated?: boolean },
+  ): void {
     hooks.closeStudio3dPopovers("studio3d-local3d-params-popover");
-    if (previewState && previewState.showingBefore) {
-      previewState.showingBefore = false;
+    hooks.closeStudio3dPopovers("studio3d-preview-more-popover");
+    const prev = getPreviewState();
+    if (prev && prev.showingBefore) {
+      prev.showingBefore = false;
     }
-    if (editTarget && (editTarget.kind !== "saved-asset" || editTarget.assetRelPath !== relPath)) {
-      editTarget = null;
+
+    const normalized = relPath.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "");
+    const title = options?.title?.trim() || formatStudio3dDisplayName(normalized);
+    const editable = isSupported() && isSavedLocal3dAssetPath(normalized);
+    const userInitiated = options?.userInitiated ?? true;
+
+    viewedAsset = {
+      kind: "workspace-file",
+      relPath: normalized,
+      title,
+      editable,
+      userSelected: userInitiated,
+    };
+    pendingReferentialGuard = null;
+    confirmedReferentialBypass = null;
+    pendingSwitchOffer = null;
+    boundaryNoticeTarget = null;
+
+    const snap = projectState.snapshot;
+    const rememberedCat = snap
+      ? savedAssetCategories.get(`${snap.project.projectId}:${normalized}`)
+      : undefined;
+    const draftPresent = hasUnsentDraft();
+
+    if (!userInitiated) {
+      // Automatic initial selection or background refresh NEVER auto-enters Refine mode.
+      if (
+        intentState.mode === "refine" &&
+        !draftPresent &&
+        (intentState.target.kind !== "saved-asset" || intentState.target.assetRelPath !== normalized)
+      ) {
+        intentState = { mode: "create" };
+      }
+      render();
       hooks.syncAi3dPromptLimit();
+      return;
     }
+
+    if (editable) {
+      const target: Local3dEditTarget = {
+        kind: "saved-asset",
+        assetRelPath: normalized,
+        ...(rememberedCat ? { category: rememberedCat } : {}),
+        title,
+      };
+      if (!draftPresent) {
+        stashCurrentDraft();
+        intentState = { mode: "refine", target };
+        dom.ai3dPromptInput.value = refineDrafts.get(editTargetKey(target)) ?? "";
+      } else if (
+        intentState.mode !== "refine" ||
+        intentState.target.kind !== "saved-asset" ||
+        intentState.target.assetRelPath !== normalized
+      ) {
+        // Protect active draft: never wipe text or silently rebind to another model!
+        pendingSwitchOffer = target;
+      }
+    } else {
+      // Non-editable GLB (e.g. Shiro GT without trusted recipe): stay in browse/create,
+      // show honest boundary, and protect any existing draft.
+      if (!draftPresent && intentState.mode === "refine") {
+        stashCurrentDraft();
+        intentState = { mode: "create" };
+        dom.ai3dPromptInput.value = createDraft;
+      }
+      boundaryNoticeTarget = { title, relPath: normalized };
+    }
+
     render();
+    hooks.syncAi3dPromptLimit();
   }
 
-  function startSavedAssetRefine(relPath: string, title: string): void {
+  function startSavedAssetRefine(relPath: string, title: string, opts?: { readonly preserveDraft?: boolean }): void {
     const normalized = relPath.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "");
     if (!isSavedLocal3dAssetPath(normalized) || !isSupported()) return;
     const snap = projectState.snapshot;
     if (!snap) return;
-    manualPreference = "local";
-    writeStudio3dEnginePreference(typeof window !== "undefined" ? window.localStorage : null, "local");
     const rememberedCat = savedAssetCategories.get(`${snap.project.projectId}:${normalized}`);
-    if (rememberedCat) {
-      hooks.setSelectedCategory(rememberedCat);
-    }
-    editTarget = {
+    const target: Local3dEditTarget = {
       kind: "saved-asset",
       assetRelPath: normalized,
       ...(rememberedCat ? { category: rememberedCat } : {}),
       title,
     };
-    dom.ai3dPromptInput.value = "";
+    if (!opts?.preserveDraft) {
+      stashCurrentDraft();
+      dom.ai3dPromptInput.value = refineDrafts.get(editTargetKey(target)) ?? "";
+    }
+    // IMPORTANT: Never overwrite preferredCreateEngine! Refine lock is strictly temporary.
+    intentState = { mode: "refine", target };
+    pendingSwitchOffer = null;
+    pendingReferentialGuard = null;
+    confirmedReferentialBypass = null;
+    boundaryNoticeTarget = null;
     render();
     hooks.syncAi3dPromptLimit();
     dom.ai3dPromptInput.focus();
   }
 
-  function enterPreviewRefineMode(): void {
-    if (!previewState) return;
-    hooks.setSelectedCategory(previewState.candidate.category);
-    editTarget = {
+  function enterPreviewRefineMode(opts?: { readonly preserveDraft?: boolean }): void {
+    const prev = getPreviewState();
+    if (!prev) return;
+    const target: Local3dEditTarget = {
       kind: "candidate",
-      candidateId: previewState.candidate.candidateId,
-      category: previewState.candidate.category,
-      title: previewState.title,
+      candidateId: prev.candidate.candidateId,
+      category: prev.candidate.category,
+      title: prev.title,
     };
-    dom.ai3dPromptInput.value = "";
+    if (!opts?.preserveDraft) {
+      stashCurrentDraft();
+      dom.ai3dPromptInput.value = refineDrafts.get(editTargetKey(target)) ?? "";
+    }
+    intentState = { mode: "refine", target };
+    pendingSwitchOffer = null;
+    pendingReferentialGuard = null;
+    confirmedReferentialBypass = null;
+    boundaryNoticeTarget = null;
     render();
     hooks.syncAi3dPromptLimit();
     dom.ai3dPromptInput.focus();
   }
 
   function exitEditMode(): void {
-    if (!editTarget) return;
-    editTarget = null;
+    if (intentState.mode !== "refine") return;
+    stashCurrentDraft();
+    intentState = { mode: "create" };
+    dom.ai3dPromptInput.value = createDraft;
+    pendingSwitchOffer = null;
+    pendingReferentialGuard = null;
+    confirmedReferentialBypass = null;
+    boundaryNoticeTarget = null;
+    hooks.clearActiveSlotContext();
     render();
     hooks.syncAi3dPromptLimit();
+  }
+
+  function handlePromptInputEdited(): void {
+    if (intentState.mode === "create") {
+      createDraft = dom.ai3dPromptInput.value;
+    } else {
+      refineDrafts.set(editTargetKey(intentState.target), dom.ai3dPromptInput.value);
+    }
+    if (pendingReferentialGuard || confirmedReferentialBypass) {
+      pendingReferentialGuard = null;
+      confirmedReferentialBypass = null;
+      renderReferentialGuard();
+    }
+  }
+
+  function checkReferentialGuardBeforeSubmit(): "proceed" | "blocked" {
+    if (intentState.mode !== "create") return "proceed";
+    if (!viewedAsset || viewedAsset.kind !== "workspace-file") return "proceed";
+    const prompt = dom.ai3dPromptInput.value.trim();
+    if (!prompt) return "proceed";
+    // Cloud Voxa3D image-only mode does not send text prompt.
+    const isLocal = isLocalEngineActive();
+    if (!isLocal && hooks.getSelectedReferenceImage()) {
+      const textured = resolveDefaultTextured3dModel(hooks.getCloudCapabilities());
+      if (textured?.protocol === "voxa-3d-mcp") return "proceed";
+    }
+    if (!isReferentialEditPrompt(prompt)) return "proceed";
+
+    const viewedKey = `file:${viewedAsset.relPath}`;
+    if (
+      confirmedReferentialBypass &&
+      confirmedReferentialBypass.prompt === prompt &&
+      confirmedReferentialBypass.viewedKey === viewedKey
+    ) {
+      return "proceed";
+    }
+
+    const snap = projectState.snapshot;
+    const targetCategory =
+      viewedAsset.editable && snap
+        ? savedAssetCategories.get(`${snap.project.projectId}:${viewedAsset.relPath}`)
+        : undefined;
+    pendingReferentialGuard = {
+      prompt,
+      targetTitle: viewedAsset.title,
+      targetRelPath: viewedAsset.relPath,
+      targetEditable: viewedAsset.editable,
+      ...(targetCategory ? { targetCategory } : {}),
+    };
+    render();
+    return "blocked";
+  }
+
+  function confirmReferentialCreateAsNew(): void {
+    const guard = pendingReferentialGuard;
+    if (!guard) return;
+    const viewedKey = guard.targetRelPath ? `file:${guard.targetRelPath}` : "";
+    confirmedReferentialBypass = { prompt: guard.prompt, viewedKey };
+    pendingReferentialGuard = null;
+    render();
+    if (hooks.submitViaActiveCreateEngine) {
+      hooks.submitViaActiveCreateEngine();
+    } else if (isLocalEngineActive()) {
+      void submitLocal3d();
+    }
+  }
+
+  function confirmReferentialSendToChat(): void {
+    const guard = pendingReferentialGuard;
+    if (!guard) return;
+    pendingReferentialGuard = null;
+    confirmedReferentialBypass = null;
+    render();
+    const targetRef = guard.targetRelPath
+      ? tr(`「${guard.targetTitle}」（\`${guard.targetRelPath}\`）`, `"${guard.targetTitle}" (\`${guard.targetRelPath}\`)`)
+      : tr(`「${guard.targetTitle}」`, `"${guard.targetTitle}"`);
+    const instruction = tr(
+      `请帮我修改项目里的 3D 模型 ${targetRef}：${guard.prompt}`,
+      `Please refine the project 3D model ${targetRef}: ${guard.prompt}`,
+    );
+    if (hooks.insertInstructionIntoComposer) {
+      hooks.insertInstructionIntoComposer(instruction, guard.targetRelPath ?? null);
+    }
+    shell.showToast(
+      tr(`已将「${guard.targetTitle}」和修改要求带入对话栏`, `Sent "${guard.targetTitle}" and your request to chat`),
+      3200,
+    );
+  }
+
+  function confirmReferentialSwitchToRefine(): void {
+    const guard = pendingReferentialGuard;
+    if (!guard || !guard.targetEditable || !guard.targetRelPath) return;
+    pendingReferentialGuard = null;
+    confirmedReferentialBypass = null;
+    startSavedAssetRefine(guard.targetRelPath, guard.targetTitle, { preserveDraft: true });
+    void submitLocal3d();
+  }
+
+  function dismissReferentialGuard(): void {
+    if (!pendingReferentialGuard) return;
+    pendingReferentialGuard = null;
+    render();
+    dom.ai3dPromptInput.focus();
   }
 
   function showGenerationError(message: string): void {
@@ -1253,6 +1721,9 @@ export function createLocal3dWorkshopController(
 
   async function submitLocal3d(overrides?: Record<string, number | string | boolean>): Promise<void> {
     if (pendingStart) return;
+    if (!overrides && checkReferentialGuardBeforeSubmit() === "blocked") {
+      return;
+    }
     const gen = sessionGeneration;
     let focusPrompt = false;
     try {
@@ -1266,23 +1737,40 @@ export function createLocal3dWorkshopController(
         showGenerationError(tr("当前宿主不支持本地 Blender 建模", "Local Blender modeling is unavailable in this host."));
         return;
       }
-      if (activeJobs.size >= 2 || previewState?.adopting) {
+      const activePrev = getPreviewState();
+      if (activeJobs.size >= 2 || activePrev?.adopting) {
         showGenerationError(formatLocal3dError(activeJobs.size >= 2 ? "LOCAL_3D_BUSY" : "PROJECT_BUSY"));
         return;
       }
 
-      // Capture the user's choice before an asynchronous probe can change the selection.
-      const prev = overrides ? previewState : null;
+      const prev = overrides ? activePrev : null;
       if (overrides && !prev) throw new Error("CANDIDATE_EXPIRED");
-      const target: Local3dEditTarget | null = prev ? {
-        kind: "candidate", candidateId: prev.candidate.candidateId, category: prev.candidate.category, title: prev.title,
-      } : editTarget;
+      const target: Local3dEditTarget | null = prev
+        ? {
+            kind: "candidate",
+            candidateId: prev.candidate.candidateId,
+            category: prev.candidate.category,
+            title: prev.title,
+          }
+        : getEditTarget();
       const input = dom.ai3dPromptInput.value.trim();
       const reference = overrides ? null : hooks.getSelectedReferenceImage();
       const slot = prev ? prev.slotContext : hooks.getActiveSlotContext();
-      const category = prev?.candidate.category ?? hooks.getSelectedCategory();
+      const category =
+        prev?.candidate.category ??
+        (target?.kind === "candidate"
+          ? target.category
+          : target?.kind === "saved-asset" && target.category
+            ? target.category
+            : hooks.getSelectedCategory());
       const label = target?.title || input.slice(0, 26) ||
         (reference ? tr(`参考图 · ${reference.label}`, `Ref · ${reference.label}`) : tr("本地 3D 模型", "Local 3D Model"));
+
+      const launchedViewedKey = localState.studio3dSelectedKey;
+      const originWorkspaceRelPath =
+        viewedAsset?.kind === "workspace-file"
+          ? viewedAsset.relPath
+          : activePrev?.originWorkspaceRelPath ?? null;
 
       pendingStart = { label };
       getById("studio3d-local3d-error")?.classList.add("hidden");
@@ -1316,6 +1804,10 @@ export function createLocal3dWorkshopController(
         return;
       }
 
+      if (caps.modelDataLocality === "remote" && caps.activeModelLabel) {
+        markRemoteLocalitySeen(caps.activeModelLabel);
+      }
+
       ensureProgressSubscribed();
       if (!unsubscribeProgress) throw new Error("LOCAL_3D_CONNECTION_LOST");
       const started: StartLocal3dResult = await desktop.startLocal3d(built.request);
@@ -1323,15 +1815,25 @@ export function createLocal3dWorkshopController(
       if (!started?.jobId || !started.candidateId) throw new Error("LOCAL_3D_CONNECTION_LOST");
       const job: TrackedLocal3dJob = {
         startedAt: Date.now(),
-        jobId: started.jobId, candidateId: started.candidateId,
-        projectId: built.request.projectId, sessionId: built.request.sessionId,
-        category: built.request.category, label, queued: started.queued,
+        jobId: started.jobId,
+        candidateId: started.candidateId,
+        projectId: built.request.projectId,
+        sessionId: built.request.sessionId,
+        category: built.request.category,
+        label,
+        queued: started.queued,
         stage: started.queued ? "queued" : "probing",
-        lastSequence: 0, cancelling: false, slotContext: slot,
+        lastSequence: 0,
+        cancelling: false,
+        slotContext: slot,
+        launchedViewedKey,
+        originWorkspaceRelPath,
+        parentCandidateId: built.request.parentCandidateId ?? null,
+        submittedPrompt: input,
       };
       pendingStart = null;
+      confirmedReferentialBypass = null;
       activeJobs.set(job.jobId, job);
-      // The host emits probing before replying to start. Replay it only for this receipt.
       for (const event of earlyEventBuffer.sort((a, b) => a.sequence - b.sequence)) {
         if (activeJobs.has(job.jobId) && shouldAcceptLocal3dProgress(job, event)) {
           applyStageTransition(job, event.stage, event.sequence, event.errorCode);
@@ -1355,8 +1857,9 @@ export function createLocal3dWorkshopController(
   }
 
   async function handleApplyParamOverrides(): Promise<void> {
-    if (!previewState?.candidate.params) return;
-    const overrides = collectChangedLocal3dParams(previewState.candidate.params, previewState.paramDraft);
+    const prev = getPreviewState();
+    if (!prev?.candidate.params) return;
+    const overrides = collectChangedLocal3dParams(prev.candidate.params, prev.paramDraft);
     if (!overrides) return;
     hooks.closeStudio3dPopovers("studio3d-local3d-params-popover");
     await submitLocal3d(overrides);
@@ -1393,11 +1896,11 @@ export function createLocal3dWorkshopController(
 
   async function handleDiscardPreview(): Promise<void> {
     const snap = projectState.snapshot;
-    const prev = previewState;
+    const prev = getPreviewState();
     if (!snap && !prev) return;
     const gen = sessionGeneration;
 
-    // If any active jobs are running/queued for this session, cancel them and wait to settle BEFORE discarding!
+    // Cancel any active jobs BEFORE discarding preview!
     const jobsToCancel = [...activeJobs.values()].filter((j) => !isTerminalStage(j.stage));
     if (jobsToCancel.length > 0 && typeof desktop.cancelLocal3d === "function") {
       for (const j of jobsToCancel) j.cancelling = true;
@@ -1421,20 +1924,31 @@ export function createLocal3dWorkshopController(
       if (gen !== sessionGeneration) return;
     }
 
+    const restorePath = prev?.originWorkspaceRelPath ?? null;
     if (prev) {
-      blobUrls.revoke(prev.blobUrl);
-      blobUrls.revoke(prev.beforeBlobUrl);
-      if (editTarget?.kind === "candidate" && editTarget.candidateId === prev.candidate.candidateId) {
-        editTarget = null;
+      revokeCandidateChain(prev.candidate.candidateId);
+      if (
+        intentState.mode === "refine" &&
+        intentState.target.kind === "candidate" &&
+        intentState.target.candidateId === prev.candidate.candidateId
+      ) {
+        intentState = { mode: "create" };
+        dom.ai3dPromptInput.value = createDraft;
       }
     }
-    previewState = null;
+    activeCandidateId = null;
     lastRenderedParamCandidateId = null;
     hooks.closeStudio3dPopovers("studio3d-local3d-params-popover");
+    hooks.closeStudio3dPopovers("studio3d-preview-more-popover");
 
     if (localState.studio3dActiveModel?.isUnsavedLocalPreview) {
-      localState.studio3dSelectedKey = null;
-      hooks.clearInlineStudio3dViewport();
+      if (restorePath && hooks.restoreWorkspaceModel) {
+        await hooks.restoreWorkspaceModel(restorePath);
+      } else {
+        localState.studio3dSelectedKey = null;
+        viewedAsset = null;
+        hooks.clearInlineStudio3dViewport();
+      }
     }
     render();
     hooks.renderStudio3dShelf();
@@ -1443,7 +1957,7 @@ export function createLocal3dWorkshopController(
   }
 
   async function handleToggleComparePrevious(): Promise<void> {
-    const prev = previewState;
+    const prev = getPreviewState();
     if (!prev || !prev.candidate.parentCandidateId) return;
     if (prev.beforeLoading) return;
 
@@ -1459,6 +1973,7 @@ export function createLocal3dWorkshopController(
         bytes: prev.bytes.byteLength,
         local3dCandidateId: prev.candidate.candidateId,
         isUnsavedLocalPreview: true,
+        originLabel: tr("由 Blender 生成", "Built with Blender"),
         metaFallback: formatLocal3dPreviewHeadSubtitle(prev.candidate.category, false),
       });
       render();
@@ -1477,7 +1992,7 @@ export function createLocal3dWorkshopController(
           candidateId: prev.candidate.parentCandidateId,
           includeGlb: true,
         });
-        if (gen !== sessionGeneration || previewState !== prev) return;
+        if (gen !== sessionGeneration || getPreviewState() !== prev) return;
         if (!parent.glbBase64) {
           shell.showToast(tr("上一版预览已不可读取，仅显示统计变化", "Previous preview GLB is unavailable; showing stats comparison only."), 3600);
           return;
@@ -1486,11 +2001,11 @@ export function createLocal3dWorkshopController(
         prev.beforeBytes = decoded.bytes;
         prev.beforeBlobUrl = decoded.blobUrl;
       } catch (err) {
-        if (gen !== sessionGeneration || previewState !== prev) return;
+        if (gen !== sessionGeneration || getPreviewState() !== prev) return;
         shell.showToast(formatLocal3dError(err), 4000);
         return;
       } finally {
-        if (previewState === prev) {
+        if (getPreviewState() === prev) {
           prev.beforeLoading = false;
         }
       }
@@ -1505,6 +2020,7 @@ export function createLocal3dWorkshopController(
       bytes: prev.beforeBytes!.byteLength,
       local3dCandidateId: prev.candidate.parentCandidateId,
       isUnsavedLocalPreview: true,
+      originLabel: tr("由 Blender 生成 · 上一版", "Built with Blender · Previous"),
       metaFallback: formatLocal3dPreviewHeadSubtitle(prev.candidate.category, true),
     });
     render();
@@ -1512,7 +2028,7 @@ export function createLocal3dWorkshopController(
 
   function canAdoptCurrentPreview(): boolean {
     const snap = projectState.snapshot;
-    const prev = previewState;
+    const prev = getPreviewState();
     return Boolean(
       snap &&
       prev &&
@@ -1532,7 +2048,7 @@ export function createLocal3dWorkshopController(
 
   async function handleAdoptPreview(saveAsNew = false): Promise<void> {
     const snap = projectState.snapshot;
-    const prev = previewState;
+    const prev = getPreviewState();
     if (!snap || !prev || typeof desktop.adoptLocal3d !== "function") return;
     if (!saveAsNew && !canAdoptCurrentPreview()) return;
     if (pendingStart || prev.adopting || prev.adopted) return;
@@ -1556,7 +2072,7 @@ export function createLocal3dWorkshopController(
 
     try {
       const res: AdoptLocal3dResult = await desktop.adoptLocal3d(req);
-      if (gen !== sessionGeneration || previewState !== prev) return;
+      if (gen !== sessionGeneration || getPreviewState() !== prev) return;
       if (!res.committed) {
         prev.adoptNotice = tr("模型尚未保存，请稍后重试", "Model was not committed yet. Please retry.");
         shell.showToast(prev.adoptNotice, 3800);
@@ -1586,13 +2102,13 @@ export function createLocal3dWorkshopController(
         rememberSavedAssetCategory(prev.candidate.projectId, res.assetRelPath, prev.candidate.category);
       }
 
-      // Cleanly revoke preview Blob URLs and switch selection to the newly saved workspace model.
-      blobUrls.revoke(prev.blobUrl);
-      blobUrls.revoke(prev.beforeBlobUrl);
-      previewState = null;
-      editTarget = null;
+      revokeCandidateChain(prev.candidate.candidateId);
+      activeCandidateId = null;
+      intentState = { mode: "create" };
+      dom.ai3dPromptInput.value = createDraft;
       lastRenderedParamCandidateId = null;
       hooks.closeStudio3dPopovers("studio3d-local3d-params-popover");
+      hooks.closeStudio3dPopovers("studio3d-preview-more-popover");
       hooks.clearActiveSlotContext();
 
       if (res.assetRelPath) {
@@ -1603,7 +2119,6 @@ export function createLocal3dWorkshopController(
       await hooks.refreshWorkspaceMediaSection();
       if (gen !== sessionGeneration) return;
 
-      // Scroll newly saved model card into view in the left shelf.
       if (res.assetRelPath) {
         const list = getById("studio3d-shelf-list");
         const savedCard = list?.querySelector<HTMLElement>(`[data-rel-path="${res.assetRelPath}"]`);
@@ -1612,23 +2127,21 @@ export function createLocal3dWorkshopController(
 
       shell.showToast(
         res.revision !== undefined
-          ? tr(`已保存到项目（v${res.revision}）`, `Saved to project (v${res.revision})`)
-          : tr("已保存 3D 模型到项目", "Saved 3D model to project"),
+          ? tr(`已保存为新模型（v${res.revision}）`, `Saved as new model (v${res.revision})`)
+          : tr("已保存为新模型", "Saved as new model"),
         3400,
       );
     } catch (err) {
-      if (gen !== sessionGeneration || previewState !== prev) return;
+      if (gen !== sessionGeneration || getPreviewState() !== prev) return;
       const code = extractLocal3dErrorCode(err);
       if (code === "PROJECT_BUSY") {
-        // Keep current preview & 3D stage intact; offer gentle retry hint.
         prev.adoptNotice = formatLocal3dError("PROJECT_BUSY");
         shell.showToast(prev.adoptNotice, 4200);
         return;
       }
       if (code === "LOCAL_3D_CAS_CONFLICT") {
-        // Keep current preview intact; refresh baseline and offer explicit "Save as New Model" recovery.
         const latestSnap = await context.projects.refreshSnapshot(prev.candidate.sessionId).catch(() => null);
-        if (gen !== sessionGeneration || previewState !== prev) return;
+        if (gen !== sessionGeneration || getPreviewState() !== prev) return;
         const slotBlocked = Boolean(prev.slotContext) || saveAsNew;
         prev.adoptConflict = {
           latestRevision: latestSnap?.pointers.previewRev ?? snap.pointers.previewRev ?? 0,
@@ -1642,11 +2155,11 @@ export function createLocal3dWorkshopController(
             )
           : saveAsNew
             ? tr(
-                "另存为新模型被拒绝或项目再次更新，已保留当前预览，请重试",
+                "保存为新模型被拒绝或项目再次更新，已保留当前预览，请重试",
                 "Could not save as new model (project updated again or slot-restricted). Preview preserved — retry if ready.",
               )
             : tr(
-                "项目版本已更新，已保留当前预览。你可以另存为新模型：",
+                "项目版本已更新，已保留当前预览，可重新保存为新模型：",
                 "Project version changed. Preview preserved — save as a new model:",
               );
         if (!slotBlocked) {
@@ -1659,7 +2172,7 @@ export function createLocal3dWorkshopController(
       prev.adoptNotice = formatLocal3dError(err);
       shell.showToast(prev.adoptNotice, 4600);
     } finally {
-      if (previewState === prev) {
+      if (getPreviewState() === prev) {
         prev.adopting = false;
       }
       render();
@@ -1675,305 +2188,268 @@ export function createLocal3dWorkshopController(
     return { blocked: false };
   }
 
+  function renderEngineIcon(kind: "cube" | "cloud" | "alert" | "spinner"): void {
+    const iconSlot = getById("ai-3d-engine-icon");
+    if (!iconSlot) return;
+    iconSlot.replaceChildren();
+    if (kind === "spinner") {
+      const spin = document.createElement("span");
+      spin.className = "studio3d-inline-spinner";
+      spin.setAttribute("aria-hidden", "true");
+      iconSlot.appendChild(spin);
+      return;
+    }
+    iconSlot.appendChild(buildMonochromeIconSvg(kind) as unknown as Node);
+  }
+
   function renderEngineHeaderAndGuide(route: Studio3dEngineRouteResult): void {
     const cloudCaps = hooks.getCloudCapabilities();
-    const textured3d = resolveDefaultTextured3dModel(cloudCaps);
-    const voxaPromoState = resolveStudio3dVoxaPromoState(cloudCaps);
-    const voxaConfigured = voxaPromoState === "configured";
-    const isActiveVoxa = Boolean(
-      textured3d && (textured3d.providerId === "voxa3d" || textured3d.protocol === "voxa-3d-mcp"),
-    );
+    const copy = getLocal3dEngineCopy();
+    const isRefineLocked = intentState.mode === "refine" && isSupported();
+    const cloudLabel = resolveCloudProviderShortName(cloudCaps);
     const badgeTextEl =
-      dom.ai3dCapBadge.querySelector<HTMLElement>(".studio3d-engine-text") ?? dom.ai3dCapBadge;
+      getById("ai-3d-cap-badge-text") ??
+      dom.ai3dCapBadge.querySelector<HTMLElement>(".studio3d-engine-text") ??
+      dom.ai3dCapBadge;
+    const chevronEl = getById("ai-3d-engine-chevron");
+
+    // Clean semantic state — ZERO colored status dot classes!
+    dom.ai3dCapBadge.classList.remove("saved", "warn", "probing");
+    dom.ai3dCapBadge.classList.toggle("is-static", isRefineLocked);
+    dom.ai3dCapBadge.dataset.engine = route.activeEngine;
+
+    if (isRefineLocked) {
+      dom.ai3dCapBadge.setAttribute("aria-disabled", "true");
+      dom.ai3dCapBadge.removeAttribute("aria-haspopup");
+      dom.ai3dCapBadge.tabIndex = -1;
+      chevronEl?.classList.add("hidden");
+      if (route.localReady) {
+        dom.ai3dCapBadge.dataset.engineState = "locked";
+        renderEngineIcon("cube");
+        badgeTextEl.textContent = copy.localLockedLabel;
+        dom.ai3dCapBadge.title = tr("优化已有模型时使用本机建模", "Refining an existing model uses Local Modeling");
+      } else if (route.isProbing) {
+        dom.ai3dCapBadge.dataset.engineState = "probing";
+        renderEngineIcon("spinner");
+        badgeTextEl.textContent = copy.localLockedLabel;
+        dom.ai3dCapBadge.title = tr("正在检测本机 Blender 环境", "Checking local Blender environment");
+      } else {
+        dom.ai3dCapBadge.dataset.engineState = "fault";
+        renderEngineIcon("alert");
+        badgeTextEl.textContent = copy.localLockedLabel;
+        dom.ai3dCapBadge.title = localCaps
+          ? formatLocal3dReasonCode(localCaps.reasonCode)
+          : tr("本机建模暂不可用", "Local modeling is currently unavailable");
+      }
+      return;
+    }
+
+    dom.ai3dCapBadge.removeAttribute("aria-disabled");
+    dom.ai3dCapBadge.setAttribute("aria-haspopup", "menu");
+    dom.ai3dCapBadge.tabIndex = 0;
+    chevronEl?.classList.remove("hidden");
 
     if (route.activeEngine === "local" && isSupported()) {
       if (route.localReady) {
-        badgeTextEl.textContent = tr("本地 Blender", "Local Blender");
-        dom.ai3dCapBadge.title = tr(
-          "当前使用本地 Blender（点击切换 3D 引擎或查看环境状态）",
-          "Using Local Blender (click to switch 3D engine or check environment)",
-        );
-        dom.ai3dCapBadge.classList.add("saved");
-        dom.ai3dCapBadge.classList.remove("warn", "probing");
+        dom.ai3dCapBadge.dataset.engineState = "ready";
+        renderEngineIcon("cube");
+        badgeTextEl.textContent = copy.localTitle;
+        dom.ai3dCapBadge.title = tr("当前引擎：Blender（点击切换）", "Active engine: Blender (click to switch)");
       } else if (route.isProbing) {
-        badgeTextEl.textContent = tr("本地 Blender · 检测中", "Local Blender · Checking");
-        dom.ai3dCapBadge.title = tr(
-          "正在检测本机 Blender 与对话模型环境",
-          "Checking local Blender and chat model environment",
-        );
-        dom.ai3dCapBadge.classList.remove("saved", "warn");
-        dom.ai3dCapBadge.classList.add("probing");
+        dom.ai3dCapBadge.dataset.engineState = "probing";
+        renderEngineIcon("spinner");
+        badgeTextEl.textContent = copy.localTitle;
+        dom.ai3dCapBadge.title = tr("正在检测本机 Blender 环境", "Checking local Blender environment");
       } else {
-        badgeTextEl.textContent = tr("本地 Blender", "Local Blender");
+        dom.ai3dCapBadge.dataset.engineState = "fault";
+        renderEngineIcon("alert");
+        badgeTextEl.textContent = copy.localTitle;
         dom.ai3dCapBadge.title = localCaps
           ? formatLocal3dReasonCode(localCaps.reasonCode)
-          : tr("点击查看本地 Blender 状态或切换云端 3D", "Click to check Local Blender status or switch to cloud 3D");
-        dom.ai3dCapBadge.classList.remove("saved", "probing");
-        dom.ai3dCapBadge.classList.add("warn");
+          : tr("本机建模暂不可用（点击查看选项）", "Local modeling unavailable (click for options)");
       }
-    } else if (cloudCaps.model3dAvailable && textured3d) {
-      if (voxaConfigured && isActiveVoxa) {
-        badgeTextEl.textContent = isSupported() ? "Voxa3D" : tr("3D 已连接", "3D Connected");
-      } else {
-        const providerShort = formatCompact3dProviderLabel(textured3d.providerName, textured3d.displayName);
-        badgeTextEl.textContent = isSupported()
-          ? providerShort
-          : tr(`${providerShort} 已连接`, `${providerShort} Connected`);
-      }
-      dom.ai3dCapBadge.title = isSupported()
-        ? tr(
-            `当前 3D 引擎：${textured3d.providerName}（点击切换引擎或配置服务）`,
-            `Active 3D engine: ${textured3d.providerName} (click to switch engine or configure)`,
-          )
-        : tr(
-            `当前 3D 服务：${textured3d.providerName}（默认带贴图 PBR，点击切换或配置）`,
-            `Active 3D provider: ${textured3d.providerName} (Textured PBR default — click to configure)`,
-          );
-      dom.ai3dCapBadge.classList.add("saved");
-      dom.ai3dCapBadge.classList.remove("warn", "probing");
+    } else if (cloudCaps.model3dAvailable) {
+      dom.ai3dCapBadge.dataset.engineState = "ready";
+      renderEngineIcon("cloud");
+      badgeTextEl.textContent = cloudLabel;
+      dom.ai3dCapBadge.title = tr(`当前引擎：${cloudLabel}（点击切换）`, `Active engine: ${cloudLabel} (click to switch)`);
     } else {
-      badgeTextEl.textContent = tr("配置 3D 服务", "Configure 3D");
-      dom.ai3dCapBadge.title = isSupported()
-        ? tr("点击选择本地 Blender 或连接云端 3D 服务", "Click to choose Local Blender or connect cloud 3D")
-        : tr("点击前往服务商设置连接 3D 模型生成服务", "Open Provider Settings to connect a 3D model generator");
-      dom.ai3dCapBadge.classList.remove("saved", "probing");
-      dom.ai3dCapBadge.classList.add("warn");
+      dom.ai3dCapBadge.dataset.engineState = "unconfigured";
+      renderEngineIcon("alert");
+      badgeTextEl.textContent = tr("配置 3D", "Configure 3D");
+      dom.ai3dCapBadge.title = tr("选择本地建模或配置云端 3D 服务", "Choose local modeling or configure cloud 3D");
     }
+  }
 
-    const voxaGuideEl = getById("studio3d-voxa-guide");
-    const voxaGuideText = voxaGuideEl?.querySelector<HTMLElement>(".studio3d-voxa-guide-text");
-    const voxaPoweredEl = getById("studio3d-voxa-powered");
-    voxaGuideEl?.classList.toggle("hidden", !route.showUnconfiguredGuide);
-    if (voxaGuideText && route.showUnconfiguredGuide) {
-      if (isSupported() && route.bothUnavailable) {
-        voxaGuideText.textContent = tr(
-          "可安装本机 Blender 4.0+ 本地建模，或连接云端 3D 服务（Voxa3D）",
-          "Install Blender 4.0+ for local modeling, or connect cloud 3D (Voxa3D)",
-        );
-      } else {
-        voxaGuideText.textContent = tr(
-          "连接 Voxa3D 后，可直接用文字或参考图生成 3D 模型",
-          "Connect Voxa3D to generate 3D models from text or reference images",
-        );
-      }
+  function createNativeMenuItem(params: {
+    readonly role: "menuitemradio" | "menuitem";
+    readonly label: string;
+    readonly checked?: boolean;
+    readonly disabled?: boolean;
+    readonly engineOption?: Studio3dEngineId;
+    readonly onClick: () => void;
+  }): HTMLButtonElement {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "studio3d-menu-item";
+    btn.setAttribute("role", params.role);
+    if (params.role === "menuitemradio") {
+      btn.setAttribute("aria-checked", String(Boolean(params.checked)));
     }
-    const voxaGuideActions = voxaGuideEl?.querySelector<HTMLElement>(".studio3d-voxa-guide-actions");
-    if (voxaGuideActions) {
-      const needBlenderGuide = Boolean(
-        route.showUnconfiguredGuide &&
-          isSupported() &&
-          route.bothUnavailable &&
-          (!localCaps || localCaps.reasonCode === "no_blender" || localCaps.reasonCode === "no_gltf_exporter"),
-      );
-      let blenderLink = voxaGuideActions.querySelector<HTMLButtonElement>(".studio3d-blender-guide-link");
-      if (needBlenderGuide) {
-        if (!blenderLink) {
-          blenderLink = document.createElement("button");
-          blenderLink.type = "button";
-          blenderLink.className = "studio3d-voxa-ext-link studio3d-blender-guide-link";
-          blenderLink.addEventListener("click", () => {
-            void desktop.openExternalUrl?.({ url: BLENDER_DOWNLOAD_URL });
-          });
-          voxaGuideActions.appendChild(blenderLink);
-        }
-        blenderLink.textContent = tr("安装 Blender ↗", "Get Blender ↗");
-        blenderLink.classList.remove("hidden");
-      } else {
-        blenderLink?.classList.add("hidden");
-      }
+    if (params.engineOption) {
+      btn.dataset.engineOption = params.engineOption;
     }
-    const showVoxaPowered =
-      route.activeEngine === "cloud" && voxaConfigured && (!textured3d || isActiveVoxa);
-    if (voxaPoweredEl) {
-      voxaPoweredEl.dataset.voxa3dConfigured = String(voxaConfigured);
-      voxaPoweredEl.classList.toggle("hidden", !showVoxaPowered);
+    if (params.disabled) {
+      btn.disabled = true;
     }
+    const chk = document.createElement("span");
+    chk.className = "studio3d-menu-check";
+    chk.setAttribute("aria-hidden", "true");
+    chk.textContent = params.checked ? "✓" : "";
+
+    const text = document.createElement("span");
+    text.className = "studio3d-menu-label";
+    text.textContent = params.label;
+
+    btn.append(chk, text);
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (btn.disabled) return;
+      params.onClick();
+    });
+    return btn;
   }
 
   function renderEnginePopover(route: Studio3dEngineRouteResult): void {
     const optionsEl = getById("studio3d-engine-options");
-    const upsellEl = getById("studio3d-engine-upsell");
     if (!optionsEl) return;
     optionsEl.replaceChildren();
 
-    const copy = getLocal3dEngineCopy();
     const cloudCaps = hooks.getCloudCapabilities();
-    const textured3d = resolveDefaultTextured3dModel(cloudCaps);
     const cloudConnected = Boolean(cloudCaps.model3dAvailable);
-    const cloudLabel =
-      textured3d && textured3d.providerId !== "voxa3d" && textured3d.protocol !== "voxa-3d-mcp"
-        ? formatCompact3dProviderLabel(textured3d.providerName, textured3d.displayName)
-        : copy.cloudTitle;
+    const cloudLabel = resolveCloudProviderShortName(cloudCaps);
 
-    // Option 1: Cloud 3D (Voxa3D)
-    const cloudCard = document.createElement("div");
-    cloudCard.className = `studio3d-engine-option${route.activeEngine === "cloud" ? " is-selected" : ""}`;
-    cloudCard.dataset.engineOption = "cloud";
+    // Row 1: Cloud 3D provider (shows real provider name; never pretends connected if unconfigured)
+    const cloudRowLabel = cloudConnected
+      ? tr(`${cloudLabel}（云端）`, `${cloudLabel} (Cloud)`)
+      : tr(`${cloudLabel}（未配置）`, `${cloudLabel} (Not Configured)`);
+    optionsEl.appendChild(
+      createNativeMenuItem({
+        role: "menuitemradio",
+        engineOption: "cloud",
+        checked: route.activeEngine === "cloud" && cloudConnected,
+        label: cloudRowLabel,
+        onClick: () => {
+          if (!cloudConnected) {
+            hooks.closeStudio3dPopovers("studio3d-engine-popover");
+            void context.settings.openAiSettingsModal("providers", undefined, {
+              providerFilter: "model3d",
+              ...(cloudLabel === "Voxa3D" ? { expandProviderId: "voxa3d" } : {}),
+            });
+            return;
+          }
+          preferredCreateEngine = "cloud";
+          explicitFaultNotice = null;
+          getById("studio3d-local3d-error")?.classList.add("hidden");
+          writeStudio3dEnginePreference(typeof window !== "undefined" ? window.localStorage : null, "cloud");
+          hooks.closeStudio3dPopovers("studio3d-engine-popover", { restoreFocus: true });
+          render();
+          hooks.syncAi3dPromptLimit();
+        },
+      }),
+    );
 
-    const cloudSelectBtn = document.createElement("button");
-    cloudSelectBtn.type = "button";
-    cloudSelectBtn.className = "studio3d-engine-option-main";
-    cloudSelectBtn.setAttribute("aria-pressed", String(route.activeEngine === "cloud"));
-    cloudSelectBtn.addEventListener("click", () => {
-      manualPreference = "cloud";
-      getById("studio3d-local3d-error")?.classList.add("hidden");
-      writeStudio3dEnginePreference(typeof window !== "undefined" ? window.localStorage : null, "cloud");
-      editTarget = null;
-      hooks.closeStudio3dPopovers("studio3d-engine-popover");
-      render();
-      hooks.syncAi3dPromptLimit();
-    });
-
-    const cloudTop = document.createElement("div");
-    cloudTop.className = "studio3d-engine-option-top";
-    const cloudTitleRow = document.createElement("span");
-    cloudTitleRow.className = "studio3d-engine-option-title";
-    cloudTitleRow.textContent = cloudLabel;
-    const cloudStatus = document.createElement("span");
-    cloudStatus.className = `studio3d-engine-status-pill ${cloudConnected ? "is-ready" : "is-muted"}`;
-    cloudStatus.textContent = cloudConnected ? tr("已连接", "Connected") : tr("未配置", "Not connected");
-    cloudTop.append(cloudTitleRow, cloudStatus);
-
-    const cloudSub = document.createElement("div");
-    cloudSub.className = "studio3d-engine-option-sub";
-    cloudSub.textContent = copy.cloudSubtitle;
-    cloudSelectBtn.append(cloudTop, cloudSub);
-
-    const cloudSide = document.createElement("div");
-    cloudSide.className = "studio3d-engine-option-foot";
-    const cloudSettingsBtn = document.createElement("button");
-    cloudSettingsBtn.type = "button";
-    cloudSettingsBtn.className = "studio3d-engine-link-btn";
-    cloudSettingsBtn.textContent = tr("设置 ↗", "Settings ↗");
-    cloudSettingsBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      hooks.closeStudio3dPopovers("studio3d-engine-popover");
-      void context.settings.openAiSettingsModal("providers", undefined, {
-        providerFilter: "model3d",
-        expandProviderId: "voxa3d",
-      });
-    });
-    cloudSide.appendChild(cloudSettingsBtn);
-    cloudCard.append(cloudSelectBtn, cloudSide);
-    optionsEl.appendChild(cloudCard);
-
-    // Option 2: Local Blender
+    // Row 2: Local Blender (when desktop supports local3d)
     if (isSupported()) {
-      const localCard = document.createElement("div");
-      localCard.className = `studio3d-engine-option${route.activeEngine === "local" ? " is-selected" : ""}`;
-      localCard.dataset.engineOption = "local";
+      const localRowLabel = route.localReady
+        ? tr("Blender（本机建模）", "Blender (Local)")
+        : route.isProbing
+          ? tr("Blender（检测中…）", "Blender (Checking…)")
+          : tr("Blender（不可用）", "Blender (Unavailable)");
+      optionsEl.appendChild(
+        createNativeMenuItem({
+          role: "menuitemradio",
+          engineOption: "local",
+          checked: route.activeEngine === "local" && (route.localReady || route.isProbing),
+          label: localRowLabel,
+          onClick: () => {
+            if (!route.localReady && !route.isProbing) {
+              explicitFaultNotice = { reasonCode: localCaps?.reasonCode ?? "no_blender" };
+              hooks.closeStudio3dPopovers("studio3d-engine-popover", { restoreFocus: true });
+              render();
+              return;
+            }
+            preferredCreateEngine = "local";
+            explicitFaultNotice = null;
+            writeStudio3dEnginePreference(typeof window !== "undefined" ? window.localStorage : null, "local");
+            hooks.closeStudio3dPopovers("studio3d-engine-popover", { restoreFocus: true });
+            if (!localCaps || localCaps.reasonCode === "probing") {
+              void refreshCapabilities(true);
+            }
+            render();
+            hooks.syncAi3dPromptLimit();
+          },
+        }),
+      );
+    }
 
-      const localSelectBtn = document.createElement("button");
-      localSelectBtn.type = "button";
-      localSelectBtn.className = "studio3d-engine-option-main";
-      localSelectBtn.setAttribute("aria-pressed", String(route.activeEngine === "local"));
-      localSelectBtn.addEventListener("click", () => {
-        manualPreference = "local";
-        writeStudio3dEnginePreference(typeof window !== "undefined" ? window.localStorage : null, "local");
-        hooks.closeStudio3dPopovers("studio3d-engine-popover");
-        if (!localCaps || localCaps.reasonCode === "probing") {
-          void refreshCapabilities(true);
-        }
-        render();
-        hooks.syncAi3dPromptLimit();
-      });
+    // Hairline separator
+    const sep = document.createElement("div");
+    sep.className = "studio3d-menu-sep";
+    sep.setAttribute("role", "separator");
+    optionsEl.appendChild(sep);
 
-      const localTop = document.createElement("div");
-      localTop.className = "studio3d-engine-option-top";
-      const localTitleRow = document.createElement("span");
-      localTitleRow.className = "studio3d-engine-option-title";
-      localTitleRow.textContent = copy.localTitle;
-
-      const localStatus = document.createElement("span");
-      if (route.localReady) {
-        localStatus.className = "studio3d-engine-status-pill is-ready";
-        localStatus.textContent = localCaps?.blenderVersion
-          ? `Blender ${localCaps.blenderVersion}`
-          : tr("就绪", "Ready");
-      } else if (route.isProbing) {
-        localStatus.className = "studio3d-engine-status-pill is-probing";
-        localStatus.textContent = tr("检测中…", "Checking…");
-      } else {
-        localStatus.className = "studio3d-engine-status-pill is-warn";
-        localStatus.textContent = tr("不可用", "Unavailable");
+    // Dynamic single-line recovery actions ONLY when local probe failed / fault
+    if (isSupported() && localCaps && !localCaps.eligible && localCaps.reasonCode !== "probing") {
+      if (localCaps.reasonCode === "no_chat_model") {
+        optionsEl.appendChild(
+          createNativeMenuItem({
+            role: "menuitem",
+            label: tr("设置对话模型…", "Configure Chat Model…"),
+            onClick: () => {
+              hooks.closeStudio3dPopovers("studio3d-engine-popover");
+              void context.settings.openAiSettingsModal("agent");
+            },
+          }),
+        );
+      } else if (localCaps.reasonCode === "no_blender" || localCaps.reasonCode === "no_gltf_exporter") {
+        optionsEl.appendChild(
+          createNativeMenuItem({
+            role: "menuitem",
+            label: tr("下载 Blender…", "Download Blender…"),
+            onClick: () => {
+              hooks.closeStudio3dPopovers("studio3d-engine-popover", { restoreFocus: true });
+              void desktop.openExternalUrl?.({ url: BLENDER_DOWNLOAD_URL });
+            },
+          }),
+        );
       }
-      localTop.append(localTitleRow, localStatus);
+      optionsEl.appendChild(
+        createNativeMenuItem({
+          role: "menuitem",
+          label: tr("重新检测", "Recheck"),
+          disabled: localProbing,
+          onClick: () => {
+            hooks.closeStudio3dPopovers("studio3d-engine-popover", { restoreFocus: true });
+            void refreshCapabilities(true);
+          },
+        }),
+      );
+    }
 
-      const localSub = document.createElement("div");
-      localSub.className = "studio3d-engine-option-sub";
-      localSub.textContent = copy.localSubtitle;
-
-      localSelectBtn.append(localTop, localSub);
-
-      // Honest model & locality detail line
-      if (localCaps?.activeModelLabel) {
-        const modelRow = document.createElement("div");
-        modelRow.className = "studio3d-engine-option-detail";
-        const localityNote = formatLocal3dLocalityNote(localCaps);
-        modelRow.textContent = localityNote
-          ? tr(
-              `当前模型：${localCaps.activeModelLabel} · ${localityNote}`,
-              `Model: ${localCaps.activeModelLabel} · ${localityNote}`,
-            )
-          : tr(`当前模型：${localCaps.activeModelLabel}`, `Model: ${localCaps.activeModelLabel}`);
-        localSelectBtn.appendChild(modelRow);
-      }
-
-      if (localCaps && !localCaps.eligible) {
-        const reasonEl = document.createElement("div");
-        reasonEl.className = "studio3d-engine-option-reason";
-        reasonEl.textContent = formatLocal3dReasonCode(localCaps.reasonCode);
-        localSelectBtn.appendChild(reasonEl);
-      }
-
-      localCard.appendChild(localSelectBtn);
-
-      const localFoot = document.createElement("div");
-      localFoot.className = "studio3d-engine-option-foot";
-
-      if (localCaps?.reasonCode === "no_blender" || localCaps?.reasonCode === "no_gltf_exporter") {
-        const dlBtn = document.createElement("button");
-        dlBtn.type = "button";
-        dlBtn.className = "studio3d-engine-link-btn";
-        dlBtn.textContent = tr("下载 Blender ↗", "Get Blender ↗");
-        dlBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          void desktop.openExternalUrl?.({ url: BLENDER_DOWNLOAD_URL });
-        });
-        localFoot.appendChild(dlBtn);
-      }
-      if (localCaps?.reasonCode === "no_chat_model") {
-        const cfgModelBtn = document.createElement("button");
-        cfgModelBtn.type = "button";
-        cfgModelBtn.className = "studio3d-engine-link-btn";
-        cfgModelBtn.textContent = tr("配置对话模型 ↗", "Configure Chat Model ↗");
-        cfgModelBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
+    // Row 3: 3D Service Settings…
+    optionsEl.appendChild(
+      createNativeMenuItem({
+        role: "menuitem",
+        label: tr("3D 服务设置…", "3D Service Settings…"),
+        onClick: () => {
           hooks.closeStudio3dPopovers("studio3d-engine-popover");
-          void context.settings.openAiSettingsModal("agent");
-        });
-        localFoot.appendChild(cfgModelBtn);
-      }
-
-      const recheckBtn = document.createElement("button");
-      recheckBtn.type = "button";
-      recheckBtn.className = "studio3d-engine-link-btn";
-      recheckBtn.textContent = tr("重新检测", "Recheck");
-      recheckBtn.disabled = localProbing;
-      recheckBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        void refreshCapabilities(true);
-      });
-      localFoot.appendChild(recheckBtn);
-      localCard.appendChild(localFoot);
-      optionsEl.appendChild(localCard);
-    }
-
-    if (upsellEl) {
-      upsellEl.classList.toggle("hidden", !route.showCloudUpsellInPopover);
-      const upsellBtn = getById("btn-studio3d-engine-upsell");
-      if (upsellBtn) upsellBtn.textContent = copy.cloudUpsell;
-    }
+          void context.settings.openAiSettingsModal("providers", undefined, {
+            providerFilter: "model3d",
+          });
+        },
+      }),
+    );
   }
 
   function renderElapsedTime(): void {
@@ -1999,7 +2475,6 @@ export function createLocal3dWorkshopController(
       let ticks = 0;
       progressTimer = setInterval(() => {
         renderElapsedTime();
-        // Reconcile a missed terminal notification without polling the GLB payload.
         if (++ticks % 10 === 0) {
           for (const active of activeJobs.values()) void backfillJobState(active, sessionGeneration);
         }
@@ -2044,12 +2519,13 @@ export function createLocal3dWorkshopController(
     const paramsBtn = getById<HTMLButtonElement>("btn-local3d-params");
     const refineBtn = getById<HTMLButtonElement>("btn-local3d-refine");
     const adoptBtn = getById<HTMLButtonElement>("btn-local3d-adopt");
+    const moreBtn = getById<HTMLButtonElement>("btn-local3d-preview-more");
     const noticeRow = getById("studio3d-local3d-preview-notice");
     const noticeText = getById("studio3d-local3d-preview-notice-text");
     const saveAsNewBtn = getById<HTMLButtonElement>("btn-local3d-save-as-new");
     if (!bar) return;
 
-    const prev = previewState;
+    const prev = getPreviewState();
     const viewingThisPreview = Boolean(
       prev &&
       (localState.studio3dActiveModel?.isUnsavedLocalPreview ||
@@ -2062,19 +2538,17 @@ export function createLocal3dWorkshopController(
 
     bar.classList.remove("hidden");
 
+    // Plain bold text status — ZERO colored pills!
     if (badgeEl) {
+      badgeEl.className = "studio3d-local3d-badge";
       if (prev.workspaceSyncPending) {
         badgeEl.textContent = tr("已提交 · 等待同步", "Committed · Sync Pending");
-        badgeEl.className = "studio3d-local3d-badge is-sync";
       } else if (prev.showingBefore) {
         badgeEl.textContent = tr("正在对比上一版", "Viewing Previous");
-        badgeEl.className = "studio3d-local3d-badge is-compare";
       } else if (!prev.candidate.adoptable) {
-        badgeEl.textContent = tr("待修改预览", "Needs Refinement");
-        badgeEl.className = "studio3d-local3d-badge is-warn";
+        badgeEl.textContent = tr("待修改", "Needs Refinement");
       } else {
-        badgeEl.textContent = tr("未保存预览", "Unsaved Preview");
-        badgeEl.className = "studio3d-local3d-badge";
+        badgeEl.textContent = tr("未保存", "Unsaved");
       }
     }
 
@@ -2089,8 +2563,8 @@ export function createLocal3dWorkshopController(
     if (localState.studio3dActiveModel?.isUnsavedLocalPreview) {
       const headSub = formatLocal3dPreviewHeadSubtitle(prev.candidate.category, prev.showingBefore);
       localState.studio3dActiveModel.metaFallback = headSub;
-      const telemetryEl = getById("studio3d-telemetry");
-      if (telemetryEl && !prev.viewerError) telemetryEl.textContent = headSub;
+      const originEl = getById("studio3d-origin");
+      if (originEl && !prev.viewerError) originEl.textContent = headSub;
     }
 
     const hasParams = Boolean(prev.candidate.params && Object.keys(prev.candidate.params).length > 0);
@@ -2100,23 +2574,25 @@ export function createLocal3dWorkshopController(
       compareBtn.classList.toggle("hidden", !hasParent);
       compareBtn.disabled = prev.beforeLoading || prev.adopting;
       compareBtn.textContent = prev.beforeLoading
-        ? tr("加载上一版…", "Loading…")
+        ? tr("加载原版…", "Loading…")
         : prev.showingBefore
           ? tr("返回当前版", "Back to Latest")
-          : tr("对比上一版", "Compare Previous");
+          : tr("对比原版", "Compare Previous");
     }
 
     if (paramsBtn) {
       paramsBtn.classList.toggle("hidden", !hasParams || prev.adopted);
       paramsBtn.disabled = prev.adopting || activeJobs.size >= 2;
-      paramsBtn.textContent = tr("调整参数", "Adjust Params");
+      paramsBtn.textContent = tr("调整参数…", "Adjust Params…");
     }
 
     if (refineBtn) {
       const isRefiningThisPreview = Boolean(
-        editTarget?.kind === "candidate" && editTarget.candidateId === prev.candidate.candidateId,
+        intentState.mode === "refine" &&
+        intentState.target.kind === "candidate" &&
+        intentState.target.candidateId === prev.candidate.candidateId,
       );
-      refineBtn.classList.toggle("hidden", prev.adopted);
+      refineBtn.classList.toggle("hidden", prev.adopted || isRefiningThisPreview);
       refineBtn.classList.toggle("is-active", isRefiningThisPreview);
       refineBtn.setAttribute("aria-pressed", String(isRefiningThisPreview));
       refineBtn.disabled = prev.adopting || activeJobs.size >= 2;
@@ -2129,6 +2605,11 @@ export function createLocal3dWorkshopController(
       discardBtn.textContent = tr("放弃", "Discard");
     }
 
+    if (moreBtn) {
+      moreBtn.classList.toggle("hidden", prev.adopted);
+      moreBtn.disabled = prev.adopting;
+    }
+
     if (adoptBtn) {
       const saveReady = canAdoptCurrentPreview();
       adoptBtn.disabled = !saveReady;
@@ -2139,7 +2620,8 @@ export function createLocal3dWorkshopController(
         adoptBtn.textContent = tr("保存中…", "Saving…");
         adoptBtn.title = "";
       } else {
-        adoptBtn.textContent = tr("保存到项目", "Save to Project");
+        // Honest PR 1 copy: NEVER claim in-place overwrite!
+        adoptBtn.textContent = tr("保存为新模型", "Save as New Model");
         if (!prev.viewerLoaded && !prev.viewerError) {
           adoptBtn.title = tr("等待 3D 视口加载完成后可保存", "Wait for the 3D viewport to finish loading before saving");
         } else if (prev.viewerError) {
@@ -2151,12 +2633,11 @@ export function createLocal3dWorkshopController(
         } else if (activeJobs.size > 0) {
           adoptBtn.title = tr("正在重新构建新版本，请等待完成或取消后再保存", "Wait for the active rebuild to finish or cancel before saving");
         } else {
-          adoptBtn.title = tr("将此预览原子保存到项目资产目录", "Save this preview atomically to project assets");
+          adoptBtn.title = tr("将此预览保存为项目中的新模型文件", "Save this preview as a new model file in the project");
         }
       }
     }
 
-    // Inline notice row (unadoptable reason, viewer load error, PROJECT_BUSY, or CAS conflict with Save as New)
     const unadoptableMsg = !prev.candidate.adoptable ? formatLocal3dUnadoptableReason(prev.candidate) : "";
     const effectiveNotice = prev.adoptNotice || prev.viewerError || unadoptableMsg || null;
     const showSaveAsNew = Boolean(prev.adoptConflict && !prev.adoptConflict.slotBlocked && !prev.adopted);
@@ -2172,7 +2653,7 @@ export function createLocal3dWorkshopController(
       saveAsNewBtn.disabled = Boolean(pendingStart) || prev.adopting || !prev.viewerLoaded || !prev.candidate.adoptable;
       saveAsNewBtn.textContent = prev.adopting
         ? tr("保存中…", "Saving…")
-        : tr("另存为新模型", "Save as New Model");
+        : tr("保存为新模型", "Save as New Model");
     }
   }
 
@@ -2182,7 +2663,7 @@ export function createLocal3dWorkshopController(
     const resetBtn = getById<HTMLButtonElement>("btn-local3d-params-reset");
     if (!listEl) return;
 
-    const prev = previewState;
+    const prev = getPreviewState();
     const params = prev?.candidate.params;
     if (!prev || !params) {
       listEl.replaceChildren();
@@ -2292,62 +2773,312 @@ export function createLocal3dWorkshopController(
     syncButtons();
   }
 
+  function renderReferentialGuard(): void {
+    const guardEl = getById("studio3d-referential-guard");
+    const msgEl = getById("studio3d-ref-guard-text");
+    const refineBtn = getById<HTMLButtonElement>("btn-studio3d-ref-guard-refine");
+    const newBtn = getById<HTMLButtonElement>("btn-studio3d-ref-guard-new");
+    const chatBtn = getById<HTMLButtonElement>("btn-studio3d-ref-guard-chat");
+    const cancelBtn = getById<HTMLButtonElement>("btn-studio3d-ref-guard-cancel");
+    if (!guardEl || !msgEl) return;
+
+    const guard = pendingReferentialGuard;
+    if (!guard) {
+      guardEl.classList.add("hidden");
+      return;
+    }
+
+    guardEl.classList.remove("hidden");
+    if (guard.targetEditable) {
+      msgEl.textContent = tr(
+        `当前在新建模式，描述提到了「${guard.targetTitle}」。要基于它优化还是新建？`,
+        `You are in Create mode, and your prompt refers to "${guard.targetTitle}". Refine it or create a new model?`,
+      );
+      if (refineBtn) {
+        refineBtn.classList.remove("hidden");
+        refineBtn.textContent = tr(`优化 ${guard.targetTitle}`, `Refine ${guard.targetTitle}`);
+      }
+      chatBtn?.classList.add("hidden");
+    } else {
+      msgEl.textContent = tr(
+        `「${guard.targetTitle}」暂无可编辑源码，无法直接原地修改。`,
+        `"${guard.targetTitle}" has no editable source and cannot be modified in place.`,
+      );
+      refineBtn?.classList.add("hidden");
+      if (chatBtn) {
+        chatBtn.classList.remove("hidden");
+        chatBtn.textContent = tr("带入对话修改", "Send to Chat");
+      }
+    }
+    if (newBtn) {
+      newBtn.textContent = tr("仍按新模型生成", "Generate as New Model");
+    }
+    if (cancelBtn) {
+      cancelBtn.textContent = tr("取消", "Cancel");
+    }
+  }
+
+  function configureDockNote(params: {
+    readonly show: boolean;
+    readonly isAlert?: boolean | undefined;
+    readonly text?: string | undefined;
+    readonly actionLabel?: string | undefined;
+    readonly onAction?: (() => void) | undefined;
+  }): void {
+    const noteBar = getById("studio3d-local3d-dock-note");
+    const noteIcon = getById("studio3d-local3d-dock-note-icon");
+    const noteText = getById("studio3d-local3d-dock-note-text");
+    const noteAction = getById<HTMLButtonElement>("btn-local3d-dock-note-action");
+    if (!noteBar || !noteText) return;
+
+    if (!params.show || !params.text) {
+      noteBar.classList.add("hidden");
+      noteBar.classList.remove("is-warn");
+      noteIcon?.classList.add("hidden");
+      noteAction?.classList.add("hidden");
+      return;
+    }
+
+    noteBar.classList.remove("hidden");
+    noteBar.classList.toggle("is-warn", Boolean(params.isAlert));
+    if (noteIcon) {
+      noteIcon.replaceChildren();
+      if (params.isAlert) {
+        noteIcon.appendChild(buildMonochromeIconSvg("alert") as unknown as Node);
+        noteIcon.classList.remove("hidden");
+      } else {
+        noteIcon.classList.add("hidden");
+      }
+    }
+    noteText.textContent = params.text;
+    if (noteAction) {
+      if (params.actionLabel && params.onAction) {
+        noteAction.classList.remove("hidden");
+        noteAction.textContent = params.actionLabel;
+        noteAction.onclick = params.onAction;
+      } else {
+        noteAction.classList.add("hidden");
+        noteAction.onclick = null;
+      }
+    }
+  }
+
+  function resolveLocalFaultAction(reasonCode: Local3dCapabilities["reasonCode"]): {
+    readonly label: string;
+    readonly run: () => void;
+  } {
+    if (reasonCode === "no_chat_model") {
+      return {
+        label: tr("设置对话模型…", "Configure Chat Model…"),
+        run: () => void context.settings.openAiSettingsModal("agent"),
+      };
+    }
+    if (reasonCode === "no_blender" || reasonCode === "no_gltf_exporter") {
+      return {
+        label: tr("下载 Blender ↗", "Download Blender ↗"),
+        run: () => void desktop.openExternalUrl?.({ url: BLENDER_DOWNLOAD_URL }),
+      };
+    }
+    return {
+      label: tr("重新检测", "Recheck"),
+      run: () => void refreshCapabilities(true),
+    };
+  }
+
   function renderDockLocalState(route: Studio3dEngineRouteResult): void {
     const isLocal = route.activeEngine === "local" && isSupported();
     const copy = getLocal3dEngineCopy();
+    const editTarget = getEditTarget();
+    const cloudCaps = hooks.getCloudCapabilities();
+    const activePrev = getPreviewState();
+    const viewingActivePreview = Boolean(
+      activePrev &&
+      !activePrev.adopted &&
+      (localState.studio3dActiveModel?.isUnsavedLocalPreview ||
+        localState.studio3dSelectedKey?.startsWith("local3d:")),
+    );
 
-    // Incremental Edit Bar
+    // 1. Target header row — ONLY visible in Refine mode!
     const editBar = getById("studio3d-local3d-edit-bar");
     const editText = getById("studio3d-local3d-edit-text");
+    const editExitBtn = getById<HTMLButtonElement>("btn-local3d-edit-exit");
     if (editBar && editText) {
-      const showEdit = isLocal && Boolean(editTarget);
+      const showEdit = Boolean(editTarget);
       editBar.classList.toggle("hidden", !showEdit);
       if (showEdit && editTarget) {
-        editText.textContent = tr(
-          `正在微调当前模型 · ${editTarget.title}`,
-          `Refining current model · ${editTarget.title}`,
-        );
+        editText.textContent = tr(`优化 ${editTarget.title}`, `Refine ${editTarget.title}`);
+      }
+    }
+    if (editExitBtn) {
+      editExitBtn.textContent = tr("新建 3D", "New 3D");
+    }
+
+    // 2. Category segmented control: visible in Free Create, HIDDEN & locked in Refine mode!
+    const catSeg = dom.ai3dCategorySeg ?? getById("ai-3d-category-seg");
+    if (catSeg) {
+      catSeg.classList.toggle("hidden", Boolean(editTarget));
+      const charBtn = catSeg.querySelector<HTMLButtonElement>('[data-ai3d-category="character"]');
+      if (charBtn) {
+        charBtn.title = isLocal
+          ? tr("角色：本机建模生成静态造型，未绑骨", "Character: Local Blender static pose (not rigged)")
+          : tr("角色：精细档位，默认自然站姿", "Character: Detailed tier with natural standing pose");
       }
     }
 
-    // Honest single-line dock note (image unsupported with ref attached OR static character note)
-    const noteBar = getById("studio3d-local3d-dock-note");
-    const noteText = getById("studio3d-local3d-dock-note-text");
-    const noteAction = getById<HTMLButtonElement>("btn-local3d-dock-note-action");
+    // 3. Referential confirmation guard
+    renderReferentialGuard();
+
+    // 4. Single restrained Dock note (strictly priority-ordered; silent when healthy!)
     const refImage = hooks.getSelectedReferenceImage();
     const refBlocked = isReferenceImageBlocked();
-    const selectedCategory = hooks.getSelectedCategory();
+    const effectiveCategory =
+      editTarget?.kind === "candidate"
+        ? editTarget.category
+        : editTarget?.kind === "saved-asset" && editTarget.category
+          ? editTarget.category
+          : hooks.getSelectedCategory();
 
-    if (noteBar && noteText) {
-      if (isLocal && refBlocked.blocked && refImage) {
-        noteBar.classList.remove("hidden");
-        noteBar.classList.add("is-warn");
-        noteText.textContent = tr(
-          "当前对话模型不支持图片输入，请先清除参考图后再生成",
-          "Active chat model does not support image input. Clear the reference image before generating.",
-        );
-        if (noteAction) {
-          noteAction.classList.remove("hidden");
-          noteAction.textContent = tr("移除参考图", "Remove Reference");
-          noteAction.onclick = () => hooks.clearSelectedReferenceImage();
-        }
-      } else if (isLocal && selectedCategory === "character") {
-        noteBar.classList.remove("hidden");
-        noteBar.classList.remove("is-warn");
-        noteText.textContent = copy.characterStaticNote;
-        noteAction?.classList.add("hidden");
-      } else if (isLocal && !editTarget && localState.studio3dSelectedKey?.startsWith("file:")) {
-        noteBar.classList.remove("hidden", "is-warn");
-        noteText.textContent = tr("将按描述新建模型，当前模型保持不变", "Generates a new model from your prompt. The selected model stays unchanged.");
-        noteAction?.classList.add("hidden");
-      } else {
-        noteBar.classList.add("hidden");
-        noteBar.classList.remove("is-warn");
-        noteAction?.classList.add("hidden");
-      }
+    if (pendingReferentialGuard) {
+      configureDockNote({ show: false });
+    } else if (pendingSwitchOffer) {
+      const offer = pendingSwitchOffer;
+      configureDockNote({
+        show: true,
+        text: tr("当前草稿已保留", "Current draft preserved"),
+        actionLabel: tr(`改为优化 ${offer.title}`, `Refine ${offer.title}`),
+        onAction: () => {
+          pendingSwitchOffer = null;
+          if (offer.kind === "saved-asset") {
+            startSavedAssetRefine(offer.assetRelPath, offer.title, { preserveDraft: true });
+          } else {
+            enterPreviewRefineMode({ preserveDraft: true });
+          }
+        },
+      });
+    } else if (explicitFaultNotice && isSupported() && (!localCaps || !localCaps.eligible)) {
+      const reasonCode = localCaps?.reasonCode ?? explicitFaultNotice.reasonCode;
+      const act = resolveLocalFaultAction(reasonCode);
+      configureDockNote({
+        show: true,
+        isAlert: true,
+        text: formatLocal3dReasonCode(reasonCode),
+        actionLabel: act.label,
+        onAction: act.run,
+      });
+    } else if (editTarget && isSupported() && !route.localReady && !route.isProbing) {
+      const reasonCode = localCaps?.reasonCode ?? "no_blender";
+      const act = resolveLocalFaultAction(reasonCode);
+      configureDockNote({
+        show: true,
+        isAlert: true,
+        text: formatLocal3dReasonCode(reasonCode),
+        actionLabel: act.label,
+        onAction: act.run,
+      });
+    } else if (!editTarget && route.bothUnavailable) {
+      configureDockNote({
+        show: true,
+        isAlert: true,
+        text: isSupported()
+          ? tr("未配置云端 3D 服务，且本机未检测到可用 Blender", "Cloud 3D is unconfigured and local Blender is unavailable")
+          : tr("请先配置 3D 生成服务", "Configure a 3D generation service first"),
+        actionLabel: tr("3D 服务设置…", "3D Service Settings…"),
+        onAction: () => {
+          void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "model3d" });
+        },
+      });
+    } else if (!editTarget && route.activeEngine === "cloud" && !cloudCaps.model3dAvailable) {
+      configureDockNote({
+        show: true,
+        isAlert: true,
+        text: tr("云端 3D 服务未配置", "Cloud 3D service is not configured"),
+        actionLabel: tr("3D 服务设置…", "3D Service Settings…"),
+        onAction: () => {
+          void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "model3d" });
+        },
+      });
+    } else if (!editTarget && isLocal && !route.localReady && !route.isProbing) {
+      const reasonCode = localCaps?.reasonCode ?? "no_blender";
+      const act = resolveLocalFaultAction(reasonCode);
+      configureDockNote({
+        show: true,
+        isAlert: true,
+        text: formatLocal3dReasonCode(reasonCode),
+        actionLabel: act.label,
+        onAction: act.run,
+      });
+    } else if (isLocal && refBlocked.blocked && refImage) {
+      configureDockNote({
+        show: true,
+        isAlert: true,
+        text: tr(
+          "当前对话模型不支持图片输入，请先移除参考图后再生成",
+          "Active chat model does not support image input. Remove the reference image first.",
+        ),
+        actionLabel: tr("移除参考图", "Remove Reference"),
+        onAction: () => hooks.clearSelectedReferenceImage(),
+      });
+    } else if (pendingReferentialGuard) {
+      configureDockNote({ show: false });
+    } else if (boundaryNoticeTarget && intentState.mode === "create") {
+      const target = boundaryNoticeTarget;
+      configureDockNote({
+        show: true,
+        text: tr(
+          `「${target.title}」暂无可编辑源码，无法原地修改`,
+          `"${target.title}" has no editable source and cannot be modified in place`,
+        ),
+        actionLabel: hooks.insertInstructionIntoComposer ? tr("带入对话", "Send to Chat") : undefined,
+        onAction: hooks.insertInstructionIntoComposer
+          ? () => {
+              const instruction = tr(
+                `请帮我修改项目里的 3D 模型「${target.title}」（\`${target.relPath}\`）：`,
+                `Please modify the project 3D model "${target.title}" (\`${target.relPath}\`): `,
+              );
+              hooks.insertInstructionIntoComposer!(instruction, target.relPath);
+            }
+          : undefined,
+      });
+    } else if (
+      intentState.mode === "create" &&
+      viewedAsset?.kind === "workspace-file" &&
+      viewedAsset.editable &&
+      !viewedAsset.userSelected
+    ) {
+      const v = viewedAsset;
+      configureDockNote({
+        show: true,
+        text: tr(`当前展示「${v.title}」`, `Viewing "${v.title}"`),
+        actionLabel: tr("优化此模型", "Refine Model"),
+        onAction: () => startSavedAssetRefine(v.relPath, v.title),
+      });
+    } else if (isLocal && effectiveCategory === "character") {
+      configureDockNote({
+        show: true,
+        text: copy.characterStaticNote,
+      });
+    } else if (
+      isLocal &&
+      route.localReady &&
+      localCaps?.modelDataLocality === "remote" &&
+      localCaps.activeModelLabel &&
+      dismissedRemoteLocalityKey !== localCaps.activeModelLabel
+    ) {
+      const modelKey = localCaps.activeModelLabel;
+      configureDockNote({
+        show: true,
+        text: formatLocal3dLocalityNote(localCaps, Boolean(refImage)),
+        actionLabel: tr("知道了", "Got it"),
+        onAction: () => {
+          markRemoteLocalitySeen(modelKey);
+          render();
+        },
+      });
+    } else {
+      configureDockNote({ show: false });
     }
 
-    // Guard "+ Reference" trigger when active chat model does not support inline images
+    // 5. Reference image trigger guard
     const refToggleBtn = getById<HTMLButtonElement>("btn-ai-3d-ref-toggle");
     const refProjectBtn = getById<HTMLButtonElement>("btn-ai-3d-ref-project");
     const refLocalBtn = getById<HTMLButtonElement>("btn-ai-3d-ref-local");
@@ -2367,34 +3098,28 @@ export function createLocal3dWorkshopController(
       if (refLocalBtn) refLocalBtn.disabled = true;
     }
 
-    // Honest category tooltips for Local Blender vs Cloud 3D
-    const catSeg = dom.ai3dCategorySeg ?? getById("ai-3d-category-seg");
-    const charBtn = catSeg?.querySelector<HTMLButtonElement>('[data-ai3d-category="character"]');
-    if (charBtn) {
-      charBtn.title = isLocal
-        ? tr("角色：本地 Blender 生成静态角色造型，不含自动绑骨", "Character: Local Blender static character mesh (no auto-rigging)")
-        : tr("角色：10 万面精细档位，自动附带自然站姿便于绑骨动画", "Character: 100k hero detail with natural T-pose for auto-rigging");
-    }
-
-    // Prompt placeholder & submit button copy
+    // 6. Prompt placeholder & honest single-primary CTA copy
     if (dom.ai3dPromptInput) {
-      dom.ai3dPromptInput.placeholder =
-        isLocal && editTarget
-          ? tr(
-              "描述想微调的地方（例如：把握柄加长、主体换成暖金色，Shift+Enter 换行）…",
-              "Describe what to refine (e.g. lengthen the handle, switch to warm gold; Shift+Enter for new line)…",
-            )
-          : tr(
-              "描述你想生成的 3D 模型（外观、材质、配色等，Shift+Enter 换行）…",
-              "Describe the 3D model (silhouette, material, colors; Shift+Enter for new line)…",
-            );
+      if (editTarget?.kind === "candidate") {
+        dom.ai3dPromptInput.placeholder = tr(
+          "继续补充修改要求，例如：轮毂换成拉丝金属…",
+          "Describe follow-up changes, e.g. brushed metal rims…",
+        );
+      } else if (editTarget) {
+        dom.ai3dPromptInput.placeholder = tr("想改哪里？", "What would you like to change?");
+      } else {
+        dom.ai3dPromptInput.placeholder = tr(
+          "描述你想新建的 3D 模型（外观、材质、配色等）…",
+          "Describe a new 3D model (silhouette, materials, colors)…",
+        );
+      }
     }
 
     if (isLocal) {
       if (pendingStart) {
         dom.btnAi3dGenerate.textContent = tr("提交中…", "Submitting…");
       } else if (editTarget) {
-        dom.btnAi3dGenerate.textContent = tr("应用修改", "Apply Edit");
+        dom.btnAi3dGenerate.textContent = tr("预览修改", "Preview Changes");
       } else if (activeJobs.size === 1) {
         dom.btnAi3dGenerate.textContent = tr("加入排队", "Queue 3D");
       } else {
@@ -2402,25 +3127,8 @@ export function createLocal3dWorkshopController(
       }
     }
 
-    // Refine-saved button in viewport head for saved local-<32hex>-v1.glb project models
-    const refineSavedBtn = getById<HTMLButtonElement>("btn-studio3d-local3d-refine-saved");
-    if (refineSavedBtn) {
-      const active = localState.studio3dActiveModel;
-      const canRefineSaved = Boolean(
-        isSupported() &&
-        active &&
-        !active.isUnsavedLocalPreview &&
-        isSavedLocal3dAssetPath(active.relPath) &&
-        projectState.snapshot,
-      );
-      refineSavedBtn.classList.toggle("hidden", !canRefineSaved);
-      refineSavedBtn.disabled = !canRefineSaved || activeJobs.size >= 2;
-    }
-
-    // Maintain Single Pure-White Primary CTA rule when unsaved preview bar's Save CTA is visible
-    if (previewState && !previewState.adopted) {
-      dom.btnAi3dGenerate.classList.add("is-secondary-cta");
-    }
+    // Single primary CTA per screen: ONLY soften dock CTA when preview strip's Save CTA is visible!
+    dom.btnAi3dGenerate.classList.toggle("is-secondary-cta", viewingActivePreview);
   }
 
   function render(): void {
@@ -2433,57 +3141,63 @@ export function createLocal3dWorkshopController(
     renderDockLocalState(route);
   }
 
-  function getShelfEntry(): Local3dShelfEntry | null {
+  function getShelfEntries(): Local3dShelfEntry[] {
+    const entries: Local3dShelfEntry[] = [];
     const running = currentRunningJob();
     if (pendingStart && !running) {
-      return {
-        key: "local3d-start", title: pendingStart.label, subtitle: tr("正在提交…", "Submitting…"),
-        tooltip: pendingStart.label, active: false, variant: "pending", onClick: () => {},
-      };
-    }
-    if (running) {
-      return {
-        key: `local3d-job:${running.jobId}`,
-        title: running.label || tr("本地 3D 模型", "Local 3D Model"),
-        subtitle: formatLocal3dStage(running.stage),
-        tooltip: `${running.label} · ${formatLocal3dStage(running.stage)}`,
+      entries.push({
+        key: "local3d-start",
+        title: pendingStart.label,
+        subtitle: tr("正在提交…", "Submitting…"),
+        tooltip: pendingStart.label,
         active: false,
         variant: "pending",
+        group: "in-progress",
         onClick: () => {},
-      };
+      });
     }
-    if (previewState && !previewState.adopted) {
-      const prev = previewState;
+    for (const job of activeJobs.values()) {
+      if (isTerminalStage(job.stage)) continue;
+      entries.push({
+        key: `local3d-job:${job.jobId}`,
+        title: job.label || tr("本地 3D 模型", "Local 3D Model"),
+        subtitle: formatLocal3dStage(job.stage),
+        tooltip: `${job.label} · ${formatLocal3dStage(job.stage)}`,
+        active: false,
+        variant: "pending",
+        group: "in-progress",
+        onClick: () => {},
+      });
+    }
+    const supersededIds = new Set<string>();
+    for (const prev of candidatesById.values()) {
+      if (!prev.adopted && prev.supersedesCandidateId) {
+        supersededIds.add(prev.supersedesCandidateId);
+      }
+    }
+    for (const prev of [...candidatesById.values()].reverse()) {
+      if (prev.adopted) continue;
       const key = `local3d:${prev.candidate.candidateId}`;
-      return {
+      const isSelected = localState.studio3dSelectedKey === key || localState.studio3dSelectedKey === `${key}:before`;
+      if (supersededIds.has(prev.candidate.candidateId) && !isSelected) continue;
+      entries.push({
         key,
         title: prev.title,
-        subtitle: tr(
-          `未保存预览 · ${formatBytes(prev.bytes.byteLength)}`,
-          `Unsaved Preview · ${formatBytes(prev.bytes.byteLength)}`,
-        ),
+        subtitle: tr("未保存", "Unsaved"),
         tooltip: `${prev.title} (${formatBytes(prev.bytes.byteLength)})`,
-        active: localState.studio3dSelectedKey === key || localState.studio3dSelectedKey === `${key}:before`,
+        active: isSelected,
         variant: prev.candidate.adoptable ? "ready" : "mesh",
+        group: "unsaved",
         onClick: () => {
-          prev.showingBefore = false;
-          prev.viewerLoaded = false;
-          prev.viewerError = null;
-          hooks.loadModelIntoInlineViewport({
-            key,
-            title: prev.title,
-            glbDataUrl: prev.blobUrl,
-            glbBytes: prev.bytes,
-            bytes: prev.bytes.byteLength,
-            local3dCandidateId: prev.candidate.candidateId,
-            isUnsavedLocalPreview: true,
-            metaFallback: formatLocal3dPreviewHeadSubtitle(prev.candidate.category, false),
-          });
-          render();
+          mountCandidatePreview(prev, true);
         },
-      };
+      });
     }
-    return null;
+    return entries;
+  }
+
+  function getShelfEntry(): Local3dShelfEntry | null {
+    return getShelfEntries()[0] ?? null;
   }
 
   function bindEvents(): void {
@@ -2494,12 +3208,23 @@ export function createLocal3dWorkshopController(
       void handleCancelActiveJob();
     });
     getById("btn-local3d-discard")?.addEventListener("click", () => {
+      hooks.closeStudio3dPopovers("studio3d-preview-more-popover");
       void handleDiscardPreview();
     });
     getById("btn-local3d-compare")?.addEventListener("click", () => {
       void handleToggleComparePrevious();
     });
+    getById("btn-local3d-params")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      hooks.closeStudio3dPopovers("studio3d-preview-more-popover");
+      if (hooks.openStudio3dPopover) {
+        hooks.openStudio3dPopover("studio3d-local3d-params-popover");
+      } else {
+        hooks.toggleStudio3dPopover("studio3d-local3d-params-popover");
+      }
+    });
     getById("btn-local3d-refine")?.addEventListener("click", () => {
+      hooks.closeStudio3dPopovers("studio3d-preview-more-popover");
       enterPreviewRefineMode();
     });
     getById("btn-local3d-adopt")?.addEventListener("click", () => {
@@ -2512,26 +3237,26 @@ export function createLocal3dWorkshopController(
       exitEditMode();
     });
     getById("btn-local3d-params-reset")?.addEventListener("click", () => {
-      if (!previewState?.candidate.params) return;
-      previewState.paramDraft = buildInitialParamDraft(previewState.candidate.params);
+      const prev = getPreviewState();
+      if (!prev?.candidate.params) return;
+      prev.paramDraft = buildInitialParamDraft(prev.candidate.params);
       lastRenderedParamCandidateId = null;
       renderParamsPopover();
     });
     getById("btn-local3d-params-apply")?.addEventListener("click", () => {
       void handleApplyParamOverrides();
     });
-    getById("btn-studio3d-engine-upsell")?.addEventListener("click", () => {
-      hooks.closeStudio3dPopovers("studio3d-engine-popover");
-      void context.settings.openAiSettingsModal("providers", undefined, {
-        providerFilter: "model3d",
-        expandProviderId: "voxa3d",
-      });
+    getById("btn-studio3d-ref-guard-new")?.addEventListener("click", () => {
+      confirmReferentialCreateAsNew();
     });
-    getById("btn-studio3d-local3d-refine-saved")?.addEventListener("click", () => {
-      const active = localState.studio3dActiveModel;
-      if (active?.relPath && isSavedLocal3dAssetPath(active.relPath)) {
-        startSavedAssetRefine(active.relPath, active.title);
-      }
+    getById("btn-studio3d-ref-guard-chat")?.addEventListener("click", () => {
+      confirmReferentialSendToChat();
+    });
+    getById("btn-studio3d-ref-guard-refine")?.addEventListener("click", () => {
+      confirmReferentialSwitchToRefine();
+    });
+    getById("btn-studio3d-ref-guard-cancel")?.addEventListener("click", () => {
+      dismissReferentialGuard();
     });
 
     if (isSupported()) {
@@ -2545,16 +3270,26 @@ export function createLocal3dWorkshopController(
     sessionGeneration++;
     pendingStart = null;
     localCaps = null;
+    explicitFaultNotice = null;
     getById("studio3d-local3d-error")?.classList.add("hidden");
     clearReprobeTimer();
     reprobeRetries = 0;
     earlyEventBuffer.length = 0;
     activeJobs.clear();
     blobUrls.revokeAll();
-    previewState = null;
-    editTarget = null;
+    candidatesById.clear();
+    activeCandidateId = null;
+    viewedAsset = null;
+    intentState = { mode: "create" };
+    createDraft = "";
+    refineDrafts.clear();
+    pendingSwitchOffer = null;
+    boundaryNoticeTarget = null;
+    pendingReferentialGuard = null;
+    confirmedReferentialBypass = null;
     lastRenderedParamCandidateId = null;
     hooks.closeStudio3dPopovers("studio3d-local3d-params-popover");
+    hooks.closeStudio3dPopovers("studio3d-preview-more-popover");
     hooks.closeStudio3dPopovers("studio3d-engine-popover");
     render();
     if (isSupported()) {
@@ -2571,23 +3306,37 @@ export function createLocal3dWorkshopController(
     earlyEventBuffer.length = 0;
     activeJobs.clear();
     blobUrls.revokeAll();
-    previewState = null;
-    editTarget = null;
+    candidatesById.clear();
+    activeCandidateId = null;
+    viewedAsset = null;
+    intentState = { mode: "create" };
   }
 
   return {
     isSupported,
     getActiveEngine,
+    getPreferredCreateEngine: () => preferredCreateEngine,
+    getViewedAsset: () => viewedAsset,
+    getIntentState: () => intentState,
+    getCandidateIds: () => [...candidatesById.keys()],
+    getPendingReferentialGuard: () => pendingReferentialGuard,
     isLocalEngineActive,
     getCapabilities: () => localCaps,
     refreshCapabilities,
-    isBusy: () => Boolean(pendingStart) || activeJobs.size >= 2 || Boolean(previewState?.adopting),
+    isBusy: () => Boolean(pendingStart) || activeJobs.size >= 2 || Boolean(getPreviewState()?.adopting),
     hasActiveJobs: () => activeJobs.size > 0,
-    hasUnsavedPreview: () => Boolean(previewState && !previewState.adopted),
-    isEditing: () => Boolean(editTarget),
-    getPromptMaxChars: () => (editTarget ? LOCAL_3D_EDIT_MAX_CHARS : LOCAL_3D_PROMPT_MAX_CHARS),
+    hasUnsavedPreview: () => Boolean(getPreviewState() && !getPreviewState()!.adopted),
+    isEditing: () => intentState.mode === "refine",
+    getPromptMaxChars: () => (intentState.mode === "refine" ? LOCAL_3D_EDIT_MAX_CHARS : LOCAL_3D_PROMPT_MAX_CHARS),
     isReferenceImageBlocked,
     getShelfEntry,
+    getShelfEntries,
+    checkReferentialGuardBeforeSubmit,
+    confirmReferentialCreateAsNew,
+    confirmReferentialSendToChat,
+    confirmReferentialSwitchToRefine,
+    dismissReferentialGuard,
+    handlePromptInputEdited,
     handleGenerateSubmit,
     handleApplyParamOverrides,
     handleCancelActiveJob,
@@ -2606,8 +3355,16 @@ export function createLocal3dWorkshopController(
     },
     handleNew3dClicked: () => {
       getById("studio3d-local3d-error")?.classList.add("hidden");
-      if (editTarget) exitEditMode();
-      else render();
+      boundaryNoticeTarget = null;
+      pendingSwitchOffer = null;
+      pendingReferentialGuard = null;
+      confirmedReferentialBypass = null;
+      hooks.clearActiveSlotContext();
+      if (intentState.mode === "refine") exitEditMode();
+      else {
+        render();
+        hooks.syncAi3dPromptLimit();
+      }
     },
     render,
     syncFromSettingsUpdate: () => {

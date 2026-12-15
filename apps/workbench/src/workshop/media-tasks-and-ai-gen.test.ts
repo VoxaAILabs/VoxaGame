@@ -521,9 +521,9 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(refName.textContent).toBe("绯红战姬立绘");
     expect(refThumb.src).toBe(VALID_PNG_DATA_URL);
     expect(refModeTag.textContent).toBe("用参考图生成 3D");
-    expect(genBtn.textContent).toBe("用参考图生成 3D");
+    expect(genBtn.textContent).toBe("仅按图片生成");
     expect(promptTextarea.disabled).toBe(true);
-    expect(promptLimit.textContent).toBe("Voxa3D 会根据参考图生成模型");
+    expect(promptLimit.textContent).toBe("仅按参考图生成（文字草稿已保留）");
 
     await ctrl.handleAi3d(false);
     expect(generateModel3dAsset).toHaveBeenCalledTimes(1);
@@ -668,6 +668,15 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(stagePaneHtml).toContain('data-ai3d-category="character"');
     expect(stagePaneHtml).toContain('data-ai3d-category="vehicle"');
     expect(stagePaneHtml).toContain('id="ai-3d-cap-badge"');
+    expect(stagePaneHtml).toContain('id="studio3d-origin"');
+    expect(stagePaneHtml).toContain('id="studio3d-referential-guard"');
+    expect(stagePaneHtml).toContain('id="btn-studio3d-more"');
+    expect(stagePaneHtml).toContain('id="studio3d-more-popover"');
+    expect(stagePaneHtml).not.toContain('id="studio3d-voxa-powered"');
+    expect(stagePaneHtml).not.toContain('id="studio3d-voxa-guide"');
+    expect(stagePaneHtml).not.toContain('id="studio3d-engine-upsell"');
+    expect(stagePaneHtml).not.toContain('id="studio3d-size-pill"');
+    expect(stagePaneHtml).not.toContain("Powered by Voxa3D");
     expect(stagePaneHtml).toContain('id="assets-ai-3d-section"');
     expect(stagePaneHtml).not.toContain('id="studio3d-mode-tabs"');
     expect(stagePaneHtml).not.toContain('id="assets-3d-section"');
@@ -737,14 +746,21 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     reg("div", "studio3d-task-strip");
     reg("div", "ai-audio-task-strip");
     reg("div", "studio3d-shell");
-    const voxaGuide = reg("div", "studio3d-voxa-guide");
-    const voxaPowered = reg("a", "studio3d-voxa-powered");
+    const capBadge = reg("button", "ai-3d-cap-badge");
+    const capBadgeText = reg("span", "ai-3d-cap-badge-text");
+    capBadge.appendChild(capBadgeText);
+    const dockNote = reg("div", "studio3d-local3d-dock-note");
+    dockNote.classList.add("hidden");
+    const dockNoteText = reg("span", "studio3d-local3d-dock-note-text");
+    const dockNoteAction = reg("button", "btn-local3d-dock-note-action");
+    dockNote.append(dockNoteText, dockNoteAction);
 
     const storageMap = new Map<string, string>();
     globalThis.document = {
       documentElement: { dataset: {} },
       getElementById: (id: string) => byId.get(id) ?? null,
       createElement: (tag: string) => new FakeElement(tag),
+      createElementNS: (_ns: string, tag: string) => new FakeElement(tag),
       querySelector: () => null,
       addEventListener: () => {},
     } as unknown as Document;
@@ -763,7 +779,7 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
       btnAi3dGenerate: genBtn,
       ai3dCategorySeg: categorySeg,
       ai3dPromptLimit: new FakeElement("span"),
-      ai3dCapBadge: new FakeElement("button"),
+      ai3dCapBadge: capBadge,
       assetsAi3dSection: new FakeElement("div", "assets-ai-3d-section"),
     };
     const fallbackDom = new Map<string, FakeElement>();
@@ -860,8 +876,10 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
 
     workshop.bindEvents();
     workshop.renderMediaCapabilitiesUi();
-    expect(voxaGuide.classList.contains("hidden")).toBe(true);
-    expect(voxaPowered.classList.contains("hidden")).toBe(false);
+    // Ready state is silent: dock note stays hidden, engine trigger shows concise provider name with zero colored status classes
+    expect(dockNote.classList.contains("hidden")).toBe(true);
+    expect(capBadgeText.textContent).toBe("Voxa3D");
+    expect(capBadge.classList.contains("saved")).toBe(false);
 
     // Shift+Enter and IME composition must NOT submit
     promptTextarea.value = "青铜徽章";
@@ -888,11 +906,12 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     delete clickReq.idempotencyKey;
     expect(enterReq).toEqual(clickReq);
 
-    // Disconnected state: clean guide strip, hidden Powered by Voxa3D, toast without Free Low-Poly copy
+    // Disconnected state: concise monochrome fault note + actionable settings link, zero upsell/Free Low-Poly copy
     model3dAvailable = false;
     workshop.renderMediaCapabilitiesUi();
-    expect(voxaGuide.classList.contains("hidden")).toBe(false);
-    expect(voxaPowered.classList.contains("hidden")).toBe(true);
+    expect(dockNote.classList.contains("hidden")).toBe(false);
+    expect(dockNoteText.textContent).toContain("配置 3D 生成服务");
+    expect(dockNoteAction.textContent).toContain("设置");
     genBtn.click();
     await new Promise((r) => setTimeout(r, 0));
     expect(generateModel3dAsset).toHaveBeenCalledTimes(2);

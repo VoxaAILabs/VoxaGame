@@ -10,9 +10,11 @@ import {
 } from "../workshop-helpers.js";
 import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
 import {
+  buildStudio3dShelfDisambiguators,
   formatPlain3dTaskLabel,
   isLargeGlbPreviewFile,
   isRawSourceModelPath,
+  resolveStudio3dOriginLabel,
 } from "./studio3d-models.js";
 import type { Local3dShelfEntry } from "./local-3d.js";
 import {
@@ -117,8 +119,9 @@ export interface Studio3dStageCallbacks {
   handleAi3d(resume: boolean, taskLabelOverride?: string): Promise<void>;
   onModelSceneLoaded?(model: Studio3dActiveModel): void;
   onModelSceneError?(model: Studio3dActiveModel, error: Error): void;
-  onWorkspaceGlbSelected?(file: WorkspaceFileEntry): void;
+  onWorkspaceGlbSelected?(file: WorkspaceFileEntry, meta: { readonly title: string; readonly userInitiated: boolean }): void;
   getLocal3dShelfEntry?(): Local3dShelfEntry | null;
+  getLocal3dShelfEntries?(): Local3dShelfEntry[];
   hasUnsavedLocal3dPreview?(): boolean;
 }
 
@@ -156,25 +159,30 @@ export function createStudio3dStageController(
         syncInlineGlbCanvasClass();
         const active = localState.studio3dActiveModel;
         const telemetryEl = document.getElementById("studio3d-telemetry");
+        const originEl = document.getElementById("studio3d-origin");
         const emptyEl = document.getElementById("studio3d-viewport-empty");
         emptyEl?.classList.add("hidden");
         hideLargeFileGuard();
         if (active?.isUnsavedLocalPreview) {
-          // Single source of truth: preview bar exclusively owns authoritative candidate stats & size.
-          setViewportSizePill(undefined);
+          if (originEl && active.originLabel) {
+            originEl.textContent = active.originLabel;
+          }
           if (telemetryEl && active.metaFallback) {
             telemetryEl.textContent = active.metaFallback;
           }
         } else {
-          setViewportSizePill(active?.bytes);
           const texPart = scene.textureCount > 0 ? tr("带贴图", "Textured") : tr(`${scene.materialCount} 材质`, `${scene.materialCount} mats`);
           const animPart = scene.animations.length > 0 ? tr(` · ${scene.animations.length} 动画`, ` · ${scene.animations.length} anims`) : "";
+          const sizePart = active?.bytes && Number.isFinite(active.bytes) && active.bytes > 0 ? ` · ${formatBytes(active.bytes)}` : "";
           const statsLine = tr(
-            `${scene.totalTriangles.toLocaleString("zh-CN")} 面 · ${texPart}${animPart}`,
-            `${scene.totalTriangles.toLocaleString(getActiveWorkbenchLocale())} tris · ${texPart}${animPart}`,
+            `${scene.totalTriangles.toLocaleString("zh-CN")} 面 · ${texPart}${animPart}${sizePart}`,
+            `${scene.totalTriangles.toLocaleString(getActiveWorkbenchLocale())} tris · ${texPart}${animPart}${sizePart}`,
           );
           if (telemetryEl) {
             telemetryEl.textContent = statsLine;
+          }
+          if (originEl && active?.originLabel) {
+            originEl.textContent = active.originLabel;
           }
         }
         if (active) callbacks.onModelSceneLoaded?.(active);
@@ -211,16 +219,10 @@ export function createStudio3dStageController(
     }
   }
 
-  function setViewportSizePill(bytes?: number): void {
-    const pill = document.getElementById("studio3d-size-pill");
-    if (!pill) return;
-    if (bytes !== undefined && Number.isFinite(bytes) && bytes > 0) {
-      pill.textContent = formatBytes(bytes);
-      pill.classList.remove("hidden");
-    } else {
-      pill.textContent = "";
-      pill.classList.add("hidden");
-    }
+  function setViewportOrigin(origin?: string): void {
+    const originEl = document.getElementById("studio3d-origin");
+    if (!originEl) return;
+    originEl.textContent = origin?.trim() || "";
   }
 
   function showLargeFileGuard(bytes: number, displayTitle: string, isRaw: boolean): void {
@@ -296,10 +298,12 @@ export function createStudio3dStageController(
     const btnSolid = document.getElementById("btn-studio3d-solid") as HTMLButtonElement | null;
     const btnWire = document.getElementById("btn-studio3d-wire") as HTMLButtonElement | null;
     const btnReset = document.getElementById("btn-studio3d-reset") as HTMLButtonElement | null;
+    const btnMore = document.getElementById("btn-studio3d-more") as HTMLButtonElement | null;
     const btnSpin = document.getElementById("btn-studio3d-spin") as HTMLButtonElement | null;
     const btnFullscreen = document.getElementById("btn-studio3d-fullscreen") as HTMLButtonElement | null;
     const btnEquip = document.getElementById("btn-studio3d-equip") as HTMLButtonElement | null;
     const btnReplace = document.getElementById("btn-studio3d-replace-local") as HTMLButtonElement | null;
+    const infoPathEl = document.getElementById("studio3d-info-path");
     const snap = projectState.snapshot;
     const isWire = Boolean(inlineGlbViewer?.getWireframe());
     const isSpinning = Boolean(inlineGlbViewer?.getAutoSpin());
@@ -307,10 +311,15 @@ export function createStudio3dStageController(
     const isUnsavedLocal = Boolean(active?.isUnsavedLocalPreview);
 
     viewportHead?.classList.toggle("hidden", !hasHeadTarget);
-    // Keep ONE pure-white primary CTA per screen: when top-right Use-in-Game or unsaved preview Save CTA is active, soften dock submit CTA.
-    const equipActive = hasModel && Boolean(snap) && !isRawActive && !isUnsavedLocal;
+    // Keep strictly ONE primary CTA per screen: soften dock submit ONLY when unsaved preview's Save CTA is visible.
     const localSaveActive = Boolean(callbacks.hasUnsavedLocal3dPreview?.() && isUnsavedLocal);
-    dom.btnAi3dGenerate.classList.toggle("is-secondary-cta", equipActive || localSaveActive);
+    dom.btnAi3dGenerate.classList.toggle("is-secondary-cta", localSaveActive);
+
+    if (infoPathEl) {
+      const displayPath = active?.relPath ?? localState.studio3dLargeGuardFile?.path ?? "";
+      infoPathEl.textContent = displayPath;
+      infoPathEl.classList.toggle("hidden", !displayPath);
+    }
 
     if (btnSolid) {
       btnSolid.disabled = !hasModel;
@@ -323,25 +332,30 @@ export function createStudio3dStageController(
       btnWire.setAttribute("aria-pressed", String(hasModel && isWire));
     }
     if (btnReset) btnReset.disabled = !hasModel;
+    if (btnMore) btnMore.disabled = !hasHeadTarget;
     if (btnSpin) {
       btnSpin.disabled = !hasModel;
       btnSpin.classList.toggle("active", hasModel && isSpinning);
       btnSpin.setAttribute("aria-pressed", String(hasModel && isSpinning));
+      btnSpin.setAttribute("aria-checked", String(hasModel && isSpinning));
+      const chk = btnSpin.querySelector<HTMLElement>(".studio3d-menu-check");
+      if (chk) chk.textContent = hasModel && isSpinning ? "✓" : "";
     }
     if (btnFullscreen) btnFullscreen.disabled = !hasModel;
     if (btnEquip) {
       btnEquip.classList.toggle("hidden", isUnsavedLocal);
       btnEquip.disabled = !hasModel || !snap || isRawActive || isUnsavedLocal;
-      btnEquip.textContent = tr("用到游戏里", "Use in Game");
+      btnEquip.textContent = tr("带入对话", "Send to Chat");
       btnEquip.title = isRawActive
         ? tr("未压缩源文件不直接进游戏，请选择优化后的游戏模型", "Uncompressed source files cannot go directly into the game. Select an optimized game model.")
         : active?.slotId
-          ? tr(`将「${active.title}」用到游戏里`, `Use "${active.title}" in the game`)
-          : tr("将此 3D 模型带入对话并用到游戏里", "Send this 3D model to chat to use in the game");
+          ? tr(`将「${active.title}」带入对话`, `Send "${active.title}" to chat`)
+          : tr("将此 3D 模型带入对话", "Send this 3D model to chat");
     }
     if (btnReplace) {
       const canShowReplace = Boolean(active?.slotId && !isRawActive && !isUnsavedLocal && desktop.pickLocalAssetFile);
       btnReplace.classList.toggle("hidden", !canShowReplace);
+      btnReplace.textContent = tr("从文件替换…", "Replace from File…");
       btnReplace.disabled =
         !canShowReplace ||
         !snap ||
@@ -362,7 +376,7 @@ export function createStudio3dStageController(
     revokeUnusedModelUrl(prevModel?.glbDataUrl, Boolean(prevModel?.isUnsavedLocalPreview));
     clearBoundedMediaPreviewCache(previewCache);
     hideLargeFileGuard();
-    setViewportSizePill(undefined);
+    setViewportOrigin("");
     const inlineCanvas = document.getElementById("studio3d-inline-canvas");
     inlineCanvas?.classList.add("hidden");
     inlineGlbViewer?.getWebGlCanvas()?.classList.add("hidden");
@@ -410,29 +424,36 @@ export function createStudio3dStageController(
       revokeUnusedModelUrl(prevModel?.glbDataUrl, Boolean(prevModel?.isUnsavedLocalPreview));
     }
     hideLargeFileGuard();
-    setViewportSizePill(model.isUnsavedLocalPreview ? undefined : model.bytes);
+    const resolvedOrigin = model.originLabel ?? resolveStudio3dOriginLabel({
+      relPath: model.relPath,
+      isUnsavedLocalPreview: model.isUnsavedLocalPreview,
+      cloudProviderLabel: model.key === "mem:ai3d" ? localState.ai3dLastPreview?.providerLabel : undefined,
+      manifestSlots: projectState.snapshot?.assetsManifest?.slots,
+    });
+    const modelWithOrigin: Studio3dActiveModel = { ...model, originLabel: resolvedOrigin };
+    setViewportOrigin(resolvedOrigin);
     const titleEl = document.getElementById("studio3d-viewport-title");
     const telemetryEl = document.getElementById("studio3d-telemetry");
     const emptyEl = document.getElementById("studio3d-viewport-empty");
-    if (titleEl) titleEl.textContent = model.title;
-    if (!forceLargePreview && model.bytes !== undefined && isLargeGlbPreviewFile(model.bytes)) {
-      loadGuardedPreview = () => loadModelIntoInlineViewport(model, true);
-      showLargeFileGuard(model.bytes, model.title, Boolean(model.relPath && isRawSourceModelPath(model.relPath)));
+    if (titleEl) titleEl.textContent = modelWithOrigin.title;
+    if (!forceLargePreview && modelWithOrigin.bytes !== undefined && isLargeGlbPreviewFile(modelWithOrigin.bytes)) {
+      loadGuardedPreview = () => loadModelIntoInlineViewport(modelWithOrigin, true);
+      showLargeFileGuard(modelWithOrigin.bytes, modelWithOrigin.title, Boolean(modelWithOrigin.relPath && isRawSourceModelPath(modelWithOrigin.relPath)));
       renderStudio3dShelf();
       syncStudio3dViewportControls();
       return;
     }
-    localState.studio3dActiveModel = model;
-    if (telemetryEl) telemetryEl.textContent = model.metaFallback ?? tr("正在加载 3D 预览…", "Loading 3D preview…");
+    localState.studio3dActiveModel = modelWithOrigin;
+    if (telemetryEl) telemetryEl.textContent = modelWithOrigin.metaFallback ?? tr("正在加载 3D 预览…", "Loading 3D preview…");
     emptyEl?.classList.add("hidden");
     renderStudio3dShelf();
     syncStudio3dViewportControls();
-    renderInlineModel(model, loadSeq);
+    renderInlineModel(modelWithOrigin, loadSeq);
   }
 
   async function selectWorkspaceGlbFile(
     file: WorkspaceFileEntry,
-    options?: { forceLargePreview?: boolean },
+    options?: { forceLargePreview?: boolean; userInitiated?: boolean },
   ): Promise<void> {
     const snap = projectState.snapshot;
     if (!snap) return;
@@ -442,7 +463,6 @@ export function createStudio3dStageController(
     revokeUnusedModelUrl(prevModel?.glbDataUrl, Boolean(prevModel?.isUnsavedLocalPreview));
     const key = `file:${file.path}`;
     localState.studio3dSelectedKey = key;
-    callbacks.onWorkspaceGlbSelected?.(file);
 
     const slotLabelByPath = new Map(
       (snap.assetsManifest?.slots ?? []).map((s) => [s.adoptedPath.replace(/^\.?\//, ""), s.label]),
@@ -453,6 +473,14 @@ export function createStudio3dStageController(
     const slotId = matchingModels.length === 1 ? matchingModels[0]!.slotId : undefined;
     const friendlyLabel = slotLabelByPath.get(file.path.replace(/^\.?\//, ""));
     const displayTitle = formatStudio3dDisplayName(file.path, friendlyLabel);
+    const originLabel = resolveStudio3dOriginLabel({
+      relPath: file.path,
+      manifestSlots: snap.assetsManifest?.slots,
+    });
+    callbacks.onWorkspaceGlbSelected?.(file, {
+      title: displayTitle,
+      userInitiated: Boolean(options?.userInitiated),
+    });
 
     const titleEl = document.getElementById("studio3d-viewport-title");
     const telemetryEl = document.getElementById("studio3d-telemetry");
@@ -463,18 +491,20 @@ export function createStudio3dStageController(
       titleEl.textContent = displayTitle;
       titleEl.title = file.path;
     }
-    setViewportSizePill(file.bytes);
+    setViewportOrigin(originLabel);
 
     if (!options?.forceLargePreview && isLargeGlbPreviewFile(file.bytes)) {
       localState.studio3dLoadSeq++;
       localState.studio3dLargeGuardFile = file;
       if (telemetryEl) {
         telemetryEl.textContent = isRawSourceModelPath(file.path)
-          ? tr("未压缩源文件 · 已跳过自动预览", "Uncompressed source file · Auto-preview skipped")
-          : tr("模型体积超过 20 MB · 已跳过自动预览", "Model exceeds 20 MB · Auto-preview skipped");
+          ? tr(`${formatBytes(file.bytes)} · 未压缩源文件`, `${formatBytes(file.bytes)} · Uncompressed source`)
+          : tr(`${formatBytes(file.bytes)} · 超过 20 MB`, `${formatBytes(file.bytes)} · Exceeds 20 MB`);
       }
       loadGuardedPreview = () => {
-        if (shell.isCurrentWorkspaceRevision(snap)) return selectWorkspaceGlbFile(file, { forceLargePreview: true });
+        if (shell.isCurrentWorkspaceRevision(snap)) {
+          return selectWorkspaceGlbFile(file, { forceLargePreview: true, userInitiated: false });
+        }
       };
       showLargeFileGuard(file.bytes, displayTitle, isRawSourceModelPath(file.path));
       renderStudio3dShelf();
@@ -498,10 +528,11 @@ export function createStudio3dStageController(
           titleEl.textContent = displayTitle;
           titleEl.title = file.path;
         }
-        setViewportSizePill(payload.bytes ?? file.bytes);
+        setViewportOrigin(originLabel);
         const statsParts = [
           payload.glb ? tr(`${payload.glb.triangleCount.toLocaleString("zh-CN")} 面`, `${payload.glb.triangleCount.toLocaleString(getActiveWorkbenchLocale())} tris`) : null,
           payload.glb ? tr(`${payload.glb.materialCount} 材质`, `${payload.glb.materialCount} mats`) : null,
+          formatBytes(payload.bytes ?? file.bytes),
         ].filter(Boolean);
         if (telemetryEl) {
           telemetryEl.textContent = statsParts.length > 0
@@ -511,7 +542,7 @@ export function createStudio3dStageController(
         if (emptyTitleEl) emptyTitleEl.textContent = tr(`${displayTitle}（体积超出实时预览上限）`, `${displayTitle} (Exceeds live preview limit)`);
         if (emptySubEl) {
           emptySubEl.textContent = statsParts.length > 0
-            ? tr(`${formatBytes(file.bytes)} · ${statsParts.join(" · ")}，请使用优化后的游戏模型进行交互预览`, `${formatBytes(file.bytes)} · ${statsParts.join(" · ")}. Use an optimized game model for interactive preview.`)
+            ? tr(`${statsParts.join(" · ")}，请使用优化后的游戏模型进行交互预览`, `${statsParts.join(" · ")}. Use an optimized game model for interactive preview.`)
             : tr(`${formatBytes(file.bytes)} · 请使用优化后的游戏模型进行交互预览`, `${formatBytes(file.bytes)} · Use an optimized game model for interactive preview.`);
         }
         emptyEl?.classList.remove("hidden");
@@ -527,6 +558,7 @@ export function createStudio3dStageController(
       const fallbackParts = [
         payload.glb ? tr(`${payload.glb.triangleCount.toLocaleString("zh-CN")} 面`, `${payload.glb.triangleCount.toLocaleString(getActiveWorkbenchLocale())} tris`) : null,
         payload.glb ? tr(`${payload.glb.materialCount} 材质`, `${payload.glb.materialCount} mats`) : null,
+        formatBytes(payload.bytes ?? file.bytes),
       ].filter(Boolean);
       loadModelIntoInlineViewport({
         key,
@@ -535,6 +567,7 @@ export function createStudio3dStageController(
         ...(slotId ? { slotId } : {}),
         glbDataUrl: payload.dataUrl,
         bytes: payload.bytes,
+        originLabel,
         metaFallback: fallbackParts.join(" · "),
       }, options?.forceLargePreview);
     };
@@ -573,64 +606,45 @@ export function createStudio3dStageController(
     await loadGuardedPreview?.();
   }
 
-  function createStudio3dThumbIcon(variant: "mesh" | "pending" | "ready"): HTMLSpanElement {
+  function createStudio3dRowIcon(variant: "mesh" | "pending" | "ready"): HTMLSpanElement {
     const box = document.createElement("span");
-    box.className = `studio3d-shelf-thumb${variant === "pending" ? " is-pending" : variant === "ready" ? " is-ready" : ""}`;
+    box.className = `studio3d-shelf-icon${variant === "pending" ? " is-pending" : ""}`;
     box.setAttribute("aria-hidden", "true");
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("width", "22");
-    svg.setAttribute("height", "22");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("fill", "none");
     if (variant === "pending") {
-      const outer = document.createElementNS(ns, "circle");
-      outer.setAttribute("cx", "12");
-      outer.setAttribute("cy", "12");
-      outer.setAttribute("r", "8.5");
-      outer.setAttribute("stroke", "currentColor");
-      outer.setAttribute("stroke-opacity", "0.22");
-      outer.setAttribute("stroke-width", "1.8");
-      const arc = document.createElementNS(ns, "path");
-      arc.setAttribute("d", "M12 3.5a8.5 8.5 0 0 1 7.8 5.2");
-      arc.setAttribute("stroke", "currentColor");
-      arc.setAttribute("stroke-width", "1.8");
-      arc.setAttribute("stroke-linecap", "round");
-      const cube = document.createElementNS(ns, "path");
-      cube.setAttribute("d", "M12 7.8l4 2.2v4.4l-4 2.2-4-2.2V10l4-2.2z");
-      cube.setAttribute("stroke", "currentColor");
-      cube.setAttribute("stroke-opacity", "0.72");
-      cube.setAttribute("stroke-width", "1.3");
-      cube.setAttribute("stroke-linejoin", "round");
-      svg.append(outer, arc, cube);
-    } else {
-      const top = document.createElementNS(ns, "path");
-      top.setAttribute("d", "M12 3.4L19.4 7.6 12 11.8 4.6 7.6 12 3.4z");
-      top.setAttribute("fill", variant === "ready" ? "rgba(52,211,153,0.22)" : "currentColor");
-      if (variant !== "ready") top.setAttribute("fill-opacity", "0.14");
-      const left = document.createElementNS(ns, "path");
-      left.setAttribute("d", "M4.6 7.6L12 11.8v8.6l-7.4-4.2V7.6z");
-      left.setAttribute("fill", variant === "ready" ? "rgba(52,211,153,0.12)" : "currentColor");
-      if (variant !== "ready") left.setAttribute("fill-opacity", "0.07");
-      const right = document.createElementNS(ns, "path");
-      right.setAttribute("d", "M19.4 7.6L12 11.8v8.6l7.4-4.2V7.6z");
-      right.setAttribute("fill", "currentColor");
-      right.setAttribute("fill-opacity", "0.03");
-      const stroke = document.createElementNS(ns, "path");
-      stroke.setAttribute("d", "M12 3.4L19.4 7.6v8.6L12 20.4l-7.4-4.2V7.6L12 3.4zM12 11.8v8.6M12 11.8L4.6 7.6M12 11.8l7.4-4.2");
-      stroke.setAttribute("stroke", variant === "ready" ? "#34d399" : "currentColor");
-      if (variant !== "ready") stroke.setAttribute("stroke-opacity", "0.86");
-      stroke.setAttribute("stroke-width", "1.35");
-      stroke.setAttribute("stroke-linejoin", "round");
-      svg.append(top, left, right, stroke);
+      const spin = document.createElement("span");
+      spin.className = "studio3d-inline-spinner";
+      box.appendChild(spin);
+      return box;
     }
+    const ns = "http://www.w3.org/2000/svg";
+    if (typeof document.createElementNS !== "function") return box;
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("width", "15");
+    svg.setAttribute("height", "15");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.3");
+    svg.setAttribute("stroke-linejoin", "round");
+    const p1 = document.createElementNS(ns, "path");
+    p1.setAttribute("d", "M8 1.8 13.5 5v6L8 14.2 2.5 11V5L8 1.8Z");
+    const p2 = document.createElementNS(ns, "path");
+    p2.setAttribute("d", "M8 8.2V14M8 8.2 13.4 5M8 8.2 2.6 5");
+    svg.append(p1, p2);
     box.appendChild(svg);
     return box;
   }
 
-  function createStudio3dShelfCard(params: {
+  function createShelfSectionLabel(text: string): HTMLDivElement {
+    const el = document.createElement("div");
+    el.className = "studio3d-shelf-section-label";
+    el.textContent = text;
+    return el;
+  }
+
+  function createStudio3dShelfRow(params: {
     title: string;
-    subtitle: string;
+    note?: string | undefined;
     tooltip: string;
     active: boolean;
     variant: "mesh" | "pending" | "ready";
@@ -644,44 +658,32 @@ export function createStudio3dStageController(
     btn.title = params.tooltip;
     if (params.relPath) btn.dataset.relPath = params.relPath;
 
-    const thumb = createStudio3dThumbIcon(params.variant);
-    const metaWrap = document.createElement("div");
-    metaWrap.className = "studio3d-shelf-meta";
-    metaWrap.style.minWidth = "0";
-    metaWrap.style.flex = "1";
-    metaWrap.style.display = "flex";
-    metaWrap.style.flexDirection = "column";
-    metaWrap.style.gap = "3px";
-
+    const icon = createStudio3dRowIcon(params.variant);
     const name = document.createElement("span");
     name.className = "studio3d-shelf-name";
-    name.style.overflow = "hidden";
-    name.style.textOverflow = "ellipsis";
-    name.style.whiteSpace = "nowrap";
     name.textContent = params.title;
+    btn.append(icon, name);
 
-    const sub = document.createElement("span");
-    sub.className = "studio3d-shelf-sub agent-muted";
-    sub.style.overflow = "hidden";
-    sub.style.textOverflow = "ellipsis";
-    sub.style.whiteSpace = "nowrap";
-    sub.style.fontSize = "11.5px";
-    sub.textContent = params.subtitle;
+    if (params.note) {
+      const note = document.createElement("span");
+      note.className = "studio3d-shelf-note";
+      note.textContent = params.note;
+      btn.appendChild(note);
+    }
 
-    metaWrap.append(name, sub);
-    if (params.variant === "pending") {
+    if (params.variant === "pending" && params.progressPct !== undefined) {
       const track = document.createElement("div");
       track.className = "studio3d-shelf-progress";
-      const hasRealPct = params.progressPct !== null && params.progressPct !== undefined;
+      const hasRealPct = params.progressPct !== null;
       const fill = document.createElement("div");
       fill.className = `studio3d-shelf-progress-fill${hasRealPct ? "" : " is-indeterminate"}`;
       if (hasRealPct) {
         fill.style.width = `${Math.max(4, Math.min(100, params.progressPct!))}%`;
       }
       track.appendChild(fill);
-      metaWrap.appendChild(track);
+      btn.appendChild(track);
     }
-    btn.append(thumb, metaWrap);
+
     btn.addEventListener("click", params.onClick);
     return btn;
   }
@@ -696,106 +698,161 @@ export function createStudio3dStageController(
     const glbFiles = localState.workspaceGlbFiles;
     const rawGlbFiles = localState.workspaceRawGlbFiles;
     const tasks = snap ? callbacks.readProjectMediaTasks(snap.project.projectId) : [];
-    const activeTasks = tasks.filter(
-      (t) => t.kind === "model3d" && (t.status === "pending" || t.status === "ready"),
-    );
-    const local3dEntry = callbacks.getLocal3dShelfEntry?.() ?? null;
-    const totalCount =
-      glbFiles.length +
-      activeTasks.length +
-      (localState.ai3dLastPreview ? 1 : 0) +
-      (local3dEntry ? 1 : 0);
-    if (countEl) countEl.textContent = totalCount > 0 ? String(totalCount) : "";
+    const seenTaskIds = new Set<string>();
+    const activeTasks = tasks.filter((t) => {
+      if (t.kind !== "model3d" || (t.status !== "pending" && t.status !== "ready")) return false;
+      if (seenTaskIds.has(t.operationId)) return false;
+      seenTaskIds.add(t.operationId);
+      return true;
+    });
+    const pendingCloudTasks = activeTasks.filter((t) => t.status === "pending").slice(0, 3);
+    const readyCloudTasks = activeTasks.filter((t) => t.status === "ready").slice(0, 3);
+
+    const localEntries = callbacks.getLocal3dShelfEntries
+      ? callbacks.getLocal3dShelfEntries()
+      : (() => {
+          const single = callbacks.getLocal3dShelfEntry?.();
+          return single ? [single] : [];
+        })();
+    const inProgressLocal = localEntries.filter((e) => e.group === "in-progress");
+    const unsavedLocal = localEntries.filter((e) => e.group === "unsaved");
+
+    // Project model count strictly counts project models (excluding in-progress & unsaved items).
+    if (countEl) countEl.textContent = glbFiles.length > 0 ? String(glbFiles.length) : "";
     newBtn?.classList.toggle("active", localState.studio3dSelectedKey === "__new__");
 
     const slotLabelByPath = new Map(
       (snap?.assetsManifest?.slots ?? []).map((s) => [s.adoptedPath.replace(/^\.?\//, ""), s.label]),
     );
 
-    if (local3dEntry) {
-      list.appendChild(
-        createStudio3dShelfCard({
-          title: local3dEntry.title,
-          subtitle: local3dEntry.subtitle,
-          tooltip: local3dEntry.tooltip,
-          active: local3dEntry.active,
-          variant: local3dEntry.variant,
-          onClick: local3dEntry.onClick,
-        }),
-      );
+    const hasInProgress = inProgressLocal.length > 0 || pendingCloudTasks.length > 0;
+    const hasUnsaved = unsavedLocal.length > 0 || Boolean(localState.ai3dLastPreview) || readyCloudTasks.length > 0;
+
+    // Group 1: In Progress
+    if (hasInProgress) {
+      list.appendChild(createShelfSectionLabel(tr("进行中", "In Progress")));
+      for (const entry of inProgressLocal) {
+        list.appendChild(
+          createStudio3dShelfRow({
+            title: entry.title,
+            note: entry.subtitle,
+            tooltip: entry.tooltip,
+            active: entry.active,
+            variant: "pending",
+            onClick: entry.onClick,
+          }),
+        );
+      }
+      for (const task of pendingCloudTasks) {
+        const pct = extractMediaTaskProgressPct(task.detail, task.progressPct);
+        const cleanTitle = formatPlain3dTaskLabel(task.label) || tr("新 3D 模型", "New 3D Model");
+        list.appendChild(
+          createStudio3dShelfRow({
+            title: cleanTitle,
+            note: pct !== null ? `${pct}%` : tr("生成中", "Building"),
+            tooltip: cleanTitle,
+            active: false,
+            variant: "pending",
+            progressPct: pct,
+            onClick: () => {
+              if (localState.ai3dBusy) return;
+              if (dom.ai3dOperationId) dom.ai3dOperationId.value = task.operationId;
+              void callbacks.handleAi3d(true, task.label);
+            },
+          }),
+        );
+      }
     }
 
-    if (localState.ai3dLastPreview) {
-      const preview = localState.ai3dLastPreview;
-      const displayName = preview.prompt.slice(0, 18) || tr("新 3D 模型", "New 3D Model");
-      list.appendChild(
-        createStudio3dShelfCard({
-          title: displayName,
-          subtitle: tr(`新生成 · ${formatBytes(preview.bytes)}`, `Generated · ${formatBytes(preview.bytes)}`),
-          tooltip: `${preview.title} (${formatBytes(preview.bytes)})`,
-          active: localState.studio3dSelectedKey === "mem:ai3d",
-          variant: "mesh",
-          onClick: () => {
-            loadModelIntoInlineViewport({
-              key: "mem:ai3d",
-              title: displayName,
-              glbDataUrl: preview.glbDataUrl,
-              bytes: preview.bytes,
-              promptHint: preview.prompt,
-              operationId: preview.operationId,
-              metaFallback: preview.meta,
-            });
-          },
-        }),
-      );
+    // Group 2: Unsaved Previews & Ready Results
+    if (hasUnsaved) {
+      list.appendChild(createShelfSectionLabel(tr("未保存", "Unsaved")));
+      for (const entry of unsavedLocal) {
+        list.appendChild(
+          createStudio3dShelfRow({
+            title: entry.title,
+            tooltip: entry.tooltip,
+            active: entry.active,
+            variant: "mesh",
+            onClick: entry.onClick,
+          }),
+        );
+      }
+      if (localState.ai3dLastPreview) {
+        const preview = localState.ai3dLastPreview;
+        const displayName = preview.prompt.slice(0, 18) || tr("新 3D 模型", "New 3D Model");
+        list.appendChild(
+          createStudio3dShelfRow({
+            title: displayName,
+            tooltip: `${preview.title} (${formatBytes(preview.bytes)})`,
+            active: localState.studio3dSelectedKey === "mem:ai3d",
+            variant: "mesh",
+            onClick: () => {
+              loadModelIntoInlineViewport({
+                key: "mem:ai3d",
+                title: displayName,
+                glbDataUrl: preview.glbDataUrl,
+                bytes: preview.bytes,
+                promptHint: preview.prompt,
+                operationId: preview.operationId,
+                originLabel: resolveStudio3dOriginLabel({ cloudProviderLabel: preview.providerLabel }),
+                metaFallback: preview.meta,
+              });
+            },
+          }),
+        );
+      }
+      for (const task of readyCloudTasks) {
+        const cleanTitle = formatPlain3dTaskLabel(task.label) || tr("新 3D 模型", "New 3D Model");
+        list.appendChild(
+          createStudio3dShelfRow({
+            title: cleanTitle,
+            note: tr("查看结果", "View Result"),
+            tooltip: cleanTitle,
+            active: false,
+            variant: "ready",
+            onClick: () => {
+              if (localState.ai3dBusy) return;
+              if (dom.ai3dOperationId) dom.ai3dOperationId.value = task.operationId;
+              void callbacks.handleAi3d(true, task.label);
+            },
+          }),
+        );
+      }
     }
 
-    for (const file of glbFiles) {
-      const key = `file:${file.path}`;
+    // Group 3: Project Models (clean single-line rows; disambiguator ONLY on duplicate names)
+    if ((hasInProgress || hasUnsaved) && glbFiles.length > 0) {
+      list.appendChild(createShelfSectionLabel(tr("项目模型", "Project Models")));
+    }
+    const projectEntries = glbFiles.map((file) => {
       const friendlyLabel = slotLabelByPath.get(file.path.replace(/^\.?\//, ""));
-      const displayName = formatStudio3dDisplayName(file.path, friendlyLabel);
+      return {
+        file,
+        displayName: formatStudio3dDisplayName(file.path, friendlyLabel),
+      };
+    });
+    const disambiguators = buildStudio3dShelfDisambiguators(
+      projectEntries.map((e) => ({ path: e.file.path, displayName: e.displayName })),
+    );
+    for (const { file, displayName } of projectEntries) {
+      const key = `file:${file.path}`;
       list.appendChild(
-        createStudio3dShelfCard({
+        createStudio3dShelfRow({
           title: displayName,
-          subtitle: formatBytes(file.bytes),
-          tooltip: file.path,
+          note: disambiguators.get(file.path),
+          tooltip: `${file.path} · ${formatBytes(file.bytes)}`,
           active: localState.studio3dSelectedKey === key,
           variant: "mesh",
           relPath: file.path,
           onClick: () => {
-            void selectWorkspaceGlbFile(file);
+            void selectWorkspaceGlbFile(file, { userInitiated: true });
           },
         }),
       );
     }
 
-    for (const task of activeTasks.slice(0, 3)) {
-      const pct = extractMediaTaskProgressPct(task.detail, task.progressPct);
-      const isReady = task.status === "ready";
-      const cleanTitle = formatPlain3dTaskLabel(task.label) || tr("新 3D 模型", "New 3D Model");
-      const subtitle = isReady
-        ? tr("已生成好 · 点击放入项目", "Ready · Click to add to project")
-        : pct !== null
-          ? tr(`生成中 ${pct}%`, `Generating ${pct}%`)
-          : tr("正在生成…", "Generating…");
-      list.appendChild(
-        createStudio3dShelfCard({
-          title: cleanTitle,
-          subtitle,
-          tooltip: cleanTitle,
-          active: false,
-          variant: isReady ? "ready" : "pending",
-          progressPct: pct,
-          onClick: () => {
-            if (localState.ai3dBusy) return;
-            if (dom.ai3dOperationId) dom.ai3dOperationId.value = task.operationId;
-            void callbacks.handleAi3d(true, task.label);
-          },
-        }),
-      );
-    }
-
-    if (totalCount === 0) {
+    if (glbFiles.length === 0 && !hasInProgress && !hasUnsaved) {
       const empty = document.createElement("div");
       empty.className = "agent-muted studio3d-shelf-empty";
       empty.textContent = !snap
@@ -830,15 +887,15 @@ export function createStudio3dStageController(
       for (const file of rawGlbFiles) {
         const key = `file:${file.path}`;
         const displayName = formatStudio3dDisplayName(file.path);
-        const card = createStudio3dShelfCard({
+        const card = createStudio3dShelfRow({
           title: displayName,
-          subtitle: tr(`${formatBytes(file.bytes)} · 源文件`, `${formatBytes(file.bytes)} · Source`),
+          note: formatBytes(file.bytes),
           tooltip: tr(`${file.path}（未压缩源文件）`, `${file.path} (uncompressed source)`),
           active: localState.studio3dSelectedKey === key,
           variant: "mesh",
           relPath: file.path,
           onClick: () => {
-            void selectWorkspaceGlbFile(file);
+            void selectWorkspaceGlbFile(file, { userInitiated: true });
           },
         });
         card.classList.add("is-raw-backup");
