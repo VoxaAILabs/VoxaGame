@@ -26,6 +26,7 @@ import { gzipSync } from "node:zlib";
 import { chromium, type Browser, type BrowserContext, type Frame, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { BuiltArtifact, RunLimits } from "@pressmake/protocol";
+import { isSharedPullRequest } from "../../../.github/scripts/test-timing.mjs";
 import { chromiumPlatformArgs, resolveChromiumBinary, resolveRunnerWebglPolicy } from "./browser.js";
 import { decodeStandardPngRgba } from "./png.js";
 
@@ -592,8 +593,11 @@ async function readFrameSnapshot(frame: Frame): Promise<GameSnapshot> {
 }
 
 async function waitForGamePhase(frame: Frame, phase: "menu" | "playing"): Promise<void> {
-  await frame.waitForFunction((expected) => (window as GameWindow).__PRESSMAKE__?.getSnapshot().phase === expected,
-    phase, { timeout: 10_000 });
+  const timeout = phase === "menu" && isSharedPullRequest() ? 20_000 : 10_000;
+  await frame.waitForFunction((expected) => {
+    if ((window as GameWindow).__PRESSMAKE__?.getSnapshot().phase !== expected) return false;
+    return expected !== "menu" || !!document.querySelector("#btn-start:enabled");
+  }, phase, { timeout });
 }
 
 async function auditPlayShellLayout(page: Page): Promise<LayoutAudit> {
@@ -752,11 +756,11 @@ async function holdTouchUntil(page: Page, x: number, y: number, observeMovement:
   }
 }
 
-async function waitForNonBlankIframeFirstFrame(page: Page, frame: Frame, navStartMs: number): Promise<number> {
+async function waitForNonBlankIframeFirstFrame(page: Page, frame: Frame, navStartMs: number, bootTimeoutMs = 15_000): Promise<number> {
   await frame.waitForFunction(() => {
     const snapshot = (window as GameWindow).__PRESSMAKE__?.getSnapshot();
     return snapshot?.metrics.rendererBackend === "webgl2" || snapshot?.metrics.heroTextureLoaded === true;
-  }, undefined, { timeout: 15_000 });
+  }, undefined, { timeout: bootTimeoutMs });
   await frame.locator("canvas").first().waitFor({ state: "visible", timeout: 15_000 });
   let capturedMs = 0;
   await expect.poll(async () => {
@@ -969,17 +973,25 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
 
     for (const c of cases) {
       let context: BrowserContext | undefined;
+      let stage = "cold navigation";
+      const pageErrors: string[] = [];
+      const consoleErrors: Array<{ text: string; url: string }> = [];
+      const failedResponses: Array<{ url: string; status: number }> = [];
+      const failedLoads: string[] = [];
+      const loaded: string[] = [];
       try {
         context = await browser.newContext(MOBILE_CONTEXT);
         const page = await context.newPage();
         const cdp = await context.newCDPSession(page);
         await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: PORTRAIT_INSETS });
-        const pageErrors: string[] = [];
-        const consoleErrors: Array<{ text: string; url: string }> = [];
         const externalRequests: string[] = [];
-        const failedResponses: Array<{ url: string; status: number }> = [];
 
         page.on("pageerror", (err) => pageErrors.push(err.message));
+        page.on("requestfailed", req => {
+          if (["document", "script"].includes(req.resourceType())) {
+            failedLoads.push(`${req.url()} ${req.failure()?.errorText}`);
+          }
+        });
         page.on("console", (msg) => {
           if (msg.type() === "error") {
             const url = msg.location().url || "";
@@ -988,6 +1000,9 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
           }
         });
         page.on("response", (res) => {
+          if (["document", "script"].includes(res.request().resourceType())) {
+            loaded.push(`${Math.round(performance.now() - navStart)}ms ${res.status()} ${res.url()}`);
+          }
           if (res.status() >= 400) {
             if (res.status() === 404 && res.url() === `${cloud.portalOrigin}/favicon.ico`) {
               return;
@@ -1011,12 +1026,16 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
         expect(response?.status()).toBe(200);
 
         const frame = await waitForSandboxFrame(page, c.sandboxOrigin);
+        stage = "cold menu, enabled start control and nonblank frame";
+        // The first render and menu boot in parallel. A shorter renderer wait
+        // would still fail a healthy cold menu before it can become interactive.
         const [firstFrameMs, interactiveMs] = await Promise.all([
-          waitForNonBlankIframeFirstFrame(page, frame, navStart),
+          waitForNonBlankIframeFirstFrame(page, frame, navStart, isSharedPullRequest() ? 20_000 : 15_000),
           waitForGamePhase(frame, "menu")
             .then(() => getFrameElementPageCenter(page, frame, "#btn-start:enabled"))
             .then(() => Math.round(performance.now() - navStart)),
         ]);
+        stage = "cross-origin layout";
         await expect.poll(async () => {
           const { targetInfos } = await cdp.send("Target.getTargets");
           return targetInfos.some((target) => target.type === "iframe" && target.url === frame.url());
@@ -1041,7 +1060,9 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
         expect(audit.minTouchHeight, JSON.stringify(audit.interactiveControls)).toBeGreaterThanOrEqual(44);
         expect(externalRequests).toEqual([]);
 
+        stage = "real touch and gameplay feedback";
         const firstTouchFeedbackMs = await c.verifyTouchGameplay(page, frame);
+        stage = "toolbar resize and final checks";
 
         // Simulate mobile browser toolbar expanding/collapsing (dynamic viewport height 844 -> 664 -> 844)
         await page.setViewportSize({ width: 390, height: 664 });
@@ -1065,6 +1086,7 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
         await page.setViewportSize({ width: 390, height: 844 });
 
         expect(pageErrors, c.label).toEqual([]);
+        expect(failedLoads, c.label).toEqual([]);
         expect(failedResponses, c.label).toEqual([]);
         expect(consoleErrors, c.label).toEqual([]);
 
@@ -1078,6 +1100,9 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
           minTouchPx: Math.min(audit.minTouchWidth, audit.minTouchHeight),
           overflowX: audit.overflowX,
         });
+      } catch (cause) {
+        const diagnostics = { pageErrors, failedLoads, failedResponses, consoleErrors, loaded };
+        throw new Error(`${c.label} failed during ${stage}. ${String(cause)} ${JSON.stringify(diagnostics)}`, { cause });
       } finally {
         await context?.close();
       }

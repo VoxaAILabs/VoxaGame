@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { planFastFirstPlayable } from "@pressmake/studio-host";
+import { checkTimingTarget } from "../../.github/scripts/test-timing.mjs";
 import {
   PHASE2_LANES,
   aggregatePhase2Reports,
@@ -48,13 +49,14 @@ describe("Phase 2B three-lane matrix x FastFirstPlayableDirector offline baselin
     for (const item of matrix.cases) {
       const plan = planFastFirstPlayable({ prompt: item.prompt });
 
+      expect(plan.planningMode, `case=${item.id}`).toBe("local_deterministic");
       expect(plan.creationLane, `case=${item.id}`).toBe(item.lane);
       expect([...plan.matchedCapabilityPacks], `case=${item.id}`).toEqual(item.expectedCapabilityPacks);
       expect(plan.engineId, `case=${item.id}`).toBe(item.engineTarget);
       if (item.expectedArtRecipeFamily) {
         expect(plan.artRecipeFamily, `case=${item.id}`).toBe(item.expectedArtRecipeFamily);
       }
-      expect(plan.routingDurationMs, `case=${item.id}`).toBeLessThan(25);
+      checkTimingTarget(`Offline routing ${item.id}`, plan.routingDurationMs, 25);
       expect(plan.deferredAsyncDoc.blocksFirstPlayable).toBe(false);
       expect(plan.intentRecord.rawPrompt).toBe(item.prompt);
       const parameterKeys = new Set(plan.declaredParameters.map((p) => p.key));
@@ -104,7 +106,8 @@ describe("Phase 2B three-lane matrix x FastFirstPlayableDirector offline baselin
     const compOff = summary.lanes.capability_composition.byExternalMediaMode.off;
     expect(compOff.uniqueCaseCount).toBe(5);
     expect(compOff.minRepeatsPerCase).toBe(3);
-    expect(compOff.timingsMs.directorPlanMs.p90).toBeLessThan(25);
+    // Planning-only repeats reference the same cold observation for each case.
+    checkTimingTarget("Offline composition routing p90", compOff.timingsMs.directorPlanMs.p90, 25);
     expect(compOff.stopLineChecks.latencySloPassed).toBe(false);
     expect(compOff.stopLineChecks.phase1ZeroAgentBarPassed).toBe(false);
     expect(compOff.stopLineChecks.humanBlindEval.qualityImprovementClaimAllowed).toBe(false);

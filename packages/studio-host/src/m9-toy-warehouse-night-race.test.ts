@@ -16,6 +16,7 @@ import {
   startSealedArtifactServer,
 } from "@pressmake/playtest";
 import { AssetsManifestSchema, type GameSnapshot } from "@pressmake/protocol";
+import { checkTimingTarget, isSharedPullRequest } from "../../../.github/scripts/test-timing.mjs";
 import { createStudioEngineAdapter, initStudioProject } from "./index.js";
 
 const tempDirs: string[] = [];
@@ -107,12 +108,13 @@ async function verifyVoxaHeroRuntime(artifact: Parameters<typeof startSealedArti
       expect(menuPose2.poseChecksum).not.toBe(menuPose1.poseChecksum);
       expect(Math.max(menuPose1.poseDelta, menuPose2.poseDelta)).toBeGreaterThan(0.001);
 
-      // Click Start and verify instant phase transition + live bone playback while accelerating
+      // Bound the complete real click and phase transition independently of the performance target.
+      const startTimeoutMs = isSharedPullRequest() ? 15_000 : 5_000;
       const startClickAt = performance.now();
-      await page.locator("#btn-start").click();
+      await page.locator("#btn-start").click({ timeout: startTimeoutMs });
       const clickMs = performance.now() - startClickAt;
       await expect
-        .poll(async () => (await page.evaluate(readGameSnapshot)).phase, { timeout: 5_000 })
+        .poll(async () => (await page.evaluate(readGameSnapshot)).phase, { timeout: Math.max(1, startTimeoutMs - clickMs) })
         .toBe("playing");
       const startClickMs = performance.now() - startClickAt;
       console.info("Warehouse cold start", {
@@ -130,9 +132,7 @@ async function verifyVoxaHeroRuntime(artifact: Parameters<typeof startSealedArti
           };
         }),
       });
-      expect(startClickMs, `Expected snappy start click, got ${startClickMs.toFixed(0)}ms`).toBeLessThan(
-        process.env.CI === "true" ? 3_000 : 1_500,
-      );
+      checkTimingTarget("Start click to playing", startClickMs, process.env.CI === "true" ? 3_000 : 1_500);
 
       // Verify 3-2-1 countdown starts cleanly on the 3-lap format, then hold throttle across 1 -> GO for Rocket Start!
       const startSnap = await page.evaluate(readGameSnapshot);
