@@ -25,4 +25,6 @@ If a capability fails, continue with another permitted method. Report any unmet 
 
 Keep masters under `art-source/` and runtime assets under `assets/`. Inspect GLBs with `inspect_glb`. For actor derivatives use `process_3d_actor` (legacy `pressmake_process_3d_actor`). Check the returned triangle, texture and byte budgets, scale, pivots, orientation, skin, clips and sockets. Preserve authored material assignments. Keep slot identity, provenance, license and adopted bytes consistent with `src/assets.manifest.json`.
 
-Verify that the winning version loads the intended LOD offline. Inspect it at gameplay distance, in motion and at both viewport sizes. A completed job alone proves neither adoption nor visibility.
+Verify the intended LOD loads offline. Inspect a native gameplay frame at the closest reachable camera and the action most likely to reveal seams, sliding, penetration or a wrong pivot. Compare the same frame after repair, including touch layouts. Use a native pixel crop for fine details.
+
+When the style benefits from reflections, compare a local environment probe or a selectively updated reflection with a simple baked alternative. Keep nearby moving objects and contact shadows consistent with the light direction. Limit probe resolution and update frequency, avoid reflecting the probe surface into itself and compare frame intervals on the target devices. Flat materials and graphic shading can express depth through value separation alone.

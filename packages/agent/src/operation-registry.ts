@@ -1040,7 +1040,7 @@ export const BLENDER_CAPABILITIES_UNIFIED_DOC =
   "`blender_capabilities` (probe controlled Blender and glTF, verificationStatus and allowed modes. Wait for os-sandbox-verified before sandboxed-script)";
 
 export const RUN_BLENDER_ASSET_JOB_UNIFIED_DOC =
-  "`run_blender_asset_job` (preferred hero-sports-car-lod0 + embedded PBR, via `parametric-library` or `sandboxed-script` when OS sandbox is verified; fail-closed with Track A `compile_environment_asset` fallback guidance when unavailable)";
+  "`run_blender_asset_job` (choose a supported `parametric-library` recipe for the intended geometry. Use `sandboxed-script` only after OS sandbox verification)";
 
 export const BLENDER_CAPABILITIES_INPUT_PROPERTIES: Readonly<Record<string, Record<string, unknown>>> =
   Object.freeze({
@@ -1050,6 +1050,14 @@ export const BLENDER_CAPABILITIES_INPUT_PROPERTIES: Readonly<Record<string, Reco
         "blender_capabilities: optional flag requesting active OS sandbox verification probe.",
     },
   });
+
+const RECIPE_FIELDS: Record<typeof BlenderLibraryRecipeIdSchema.options[number], readonly string[]> = {
+  "architectural-facade-block": ["stories", "bays", "width", "depth", "storyHeight", "groundHeight"],
+  "hero-character-rigged": ["heightMeters"],
+  "street-prop-hero": ["variant", "spanMeters", "heightMeters"],
+  "terrain-cliff-setpiece": ["width", "depth", "cliffHeight", "strataCount", "hasWaterfall", "hasRiverbank"],
+  "hero-sports-car-lod0": ["subsurfLevels", "wheelSegments", "paintColor"],
+};
 
 export const RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES: Readonly<Record<string, Record<string, unknown>>> =
   Object.freeze({
@@ -1085,11 +1093,11 @@ export const RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES: Readonly<Record<string, Rec
       type: "string",
       enum: [...BlenderLibraryRecipeIdSchema.options],
       description:
-        "run_blender_asset_job: required for mode=\"parametric-library\" (hero-sports-car-lod0 | hero-character-rigged | architectural-facade-block | street-prop-hero | terrain-cliff-setpiece).",
+        "run_blender_asset_job: required for parametric-library. Select a supported recipe by geometry, scale and articulation.",
     },
     recipeParams: {
       type: "object",
-      description: "run_blender_asset_job: optional parameter bag for the selected parametric library recipe.",
+      description: "Parametric fields depend on recipeId. Facade uses stories (2–12), bays (2–8), width, depth, storyHeight, groundHeight. Terrain uses width, depth, cliffHeight, strataCount (3–10), hasWaterfall, hasRiverbank. Rig uses heightMeters (1.2–2.4). Street prop uses variant (street-lamp, vending-machine or traffic-gantry), spanMeters and heightMeters for gantries. Articulated body uses subsurfLevels, wheelSegments, paintColor [r,g,b]. Scripts receive their own parameter bag.",
     },
     scriptSource: {
       type: "string",
@@ -1326,7 +1334,7 @@ const playSessionActionItemsSchema: Record<string, unknown> = {
     toY: { type: "number", minimum: 0, maximum: 1 },
     steps: { type: "integer", minimum: 1, maximum: 60 },
     ms: { type: "number", minimum: 0, maximum: 5000 },
-    viewport: { type: "string", enum: ["desktop", "mobile"] },
+    viewport: { type: "string", enum: ["desktop", "mobile", "mobile-landscape"] },
     command: { type: "string", enum: ["reset", "setSeed", "step", "warp"] },
     seed: { type: "number" },
     ticks: { type: "integer", minimum: 1, maximum: 1000 },
@@ -1340,7 +1348,7 @@ const playSessionActionItemsSchema: Record<string, unknown> = {
 };
 
 const screenshotProperties = {
-  screenshotMode: { type: "string", enum: ["compact", "original"], description: "Default compact. Original keeps native pixels." },
+  screenshotMode: { type: "string", enum: ["compact", "original"], description: "Default original. Compact requests a 640px long-edge PNG preview. A crop always uses original pixels." },
   crop: {
     type: "object", additionalProperties: false, required: ["x", "y", "width", "height"],
     description: "Native-pixel PNG region. Origin is the upper left of the full frame.",
@@ -1353,7 +1361,7 @@ const screenshotProperties = {
 
 const playSessionSharedProps: Record<string, Record<string, unknown>> = {
   sessionId: { type: "string", description: "play_session: session ID returned by open." },
-  viewport: { type: "string", enum: ["desktop", "mobile"], description: "play_session (open): viewport preset." },
+  viewport: { type: "string", enum: ["desktop", "mobile", "mobile-landscape"], description: "play_session (open): desktop 1280×720, mobile 390×844 or mobile-landscape 844×390." },
   seed: { type: "number", description: "Optional deterministic seed for open." },
   sceneId: { type: "string", description: "Optional scene ID for open." },
   actions: {
@@ -1363,6 +1371,7 @@ const playSessionSharedProps: Record<string, Record<string, unknown>> = {
     description: "play_session (act): sequential input steps.",
     items: playSessionActionItemsSchema,
   },
+  replayOnRefresh: { type: "boolean", description: "During refinement, replay previous successful inputs after rebuilding an edited session. Use the returned new sessionId." },
   ...screenshotProperties,
   burstCount: { type: "integer", minimum: 1, maximum: 4 },
   intervalMs: { type: "integer", minimum: 100, maximum: 1500 },
@@ -1877,6 +1886,25 @@ export class OperationRegistry {
         "scriptSource",
         "/scriptSource",
       );
+    }
+    if (operation.operationId === "asset.run_blender_asset_job" && normalizedArgs.mode === "parametric-library") {
+      const recipe = BlenderLibraryRecipeIdSchema.safeParse(normalizedArgs.recipeId);
+      const params = normalizedArgs.recipeParams;
+      if (recipe.success && params && typeof params === "object" && !Array.isArray(params)) {
+        const fields = RECIPE_FIELDS[recipe.data];
+        const variant = "variant" in params && typeof params.variant === "string" ? params.variant.trim().toLowerCase() : "";
+        const allowed = recipe.data === "street-prop-hero" && variant !== "traffic-gantry"
+          ? ["variant"] : fields;
+        if (Object.keys(params).some(key => !allowed.includes(key))) {
+          pushSemanticIssue(`/recipeParams: unsupported field for ${recipe.data}. Supported fields are ${allowed.join(", ")}.`,
+            "recipeParams", "/recipeParams");
+        }
+        if (recipe.data === "street-prop-hero" && "variant" in params &&
+            !["vending-machine", "street-lamp", "traffic-gantry"].includes(variant)) {
+          pushSemanticIssue("/recipeParams/variant: choose street-lamp, vending-machine or traffic-gantry",
+            "recipeParams", "/recipeParams/variant");
+        }
+      }
     }
     if (operation.operationId === "asset.inflate_image_to_3d") {
       if (normalizedArgs.widthMeters !== undefined && normalizedArgs.heightMeters !== undefined) {
@@ -3793,7 +3821,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     requiredCallback: "playSession",
     description: "Stateful multi-turn browser playtest session.",
     unifiedActionDoc:
-      "`play_session` (stateful multi-turn Chromium session: pass sessionAction='open'|'act'|'inspect'|'capture'|'close')",
+      "`play_session` (pass sessionAction='open'|'act'|'inspect'|'capture'|'close'. Native key frames, failedStep and firstError included)",
     legacyDescription:
       "Run a stateful multi-turn Chromium playtest session on the candidate workspace (`open` -> `act` -> `inspect` -> `capture` -> `close`).",
     inputSchema: {
@@ -3809,7 +3837,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
       },
       required: ["sessionAction"],
     },
-    resultSchema: makeResultSchema("JSON play session state (sessionId, viewport, snapshot, and optional burst screenshots)."),
+    resultSchema: makeResultSchema("Session identity, viewport, snapshot, failedStep, firstError, frame dimensions and native image attachments."),
   },
   {
     operationId: "verify.simulate",
@@ -3823,8 +3851,8 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     idempotent: true,
     longRunning: true,
     requiredCallback: "simulateGame",
-    description: "Multi-seed idle vs active simulation report.",
-    unifiedActionDoc: "`simulate` (multi-seed idle vs active gameplay simulation report)",
+    description: "Same-seed idle and active runs with first feedback, state divergence, frame intervals and matching candidate deltas.",
+    unifiedActionDoc: "`simulate` (compare the same inputs with idle and prior candidates by seed and viewport)",
     legacyDescription:
       "Build the current candidate in isolation and compare idle and active gameplay across seeds. Returns observed scenarios, input divergence, and score summaries.",
     inputSchema: {

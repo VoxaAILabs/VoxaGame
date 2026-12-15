@@ -22,6 +22,11 @@ import {
   UI_LAYOUT_REPAIR_GUARDRAIL,
   rankAndCapUiLayoutFixHints,
   type PlaySessionViewportId,
+  compareBehavior,
+  type BehaviorSummary,
+  type PlayDiagnostic,
+  type PlayFrameMetadata,
+  type PlaySessionActionStepResult,
   type UiLayoutAuditReport,
 } from "@pressmake/playtest/kernel";
 import {
@@ -43,8 +48,32 @@ import {
   type StudioPlaySessionActionResult,
 } from "../types.js";
 
-function legacySessionViewport(viewport: PlaySessionViewportId): Pick<StudioPlaySessionActionResult, "viewport"> {
-  return viewport === "mobile-landscape" ? {} : { viewport };
+type SessionRequest = Omit<StudioPlaySessionActionRequest, "viewport"> & { viewport?: PlaySessionViewportId };
+type SessionDetails = {
+  frameMetadata?: PlayFrameMetadata[];
+  diagnostics?: PlayDiagnostic[];
+  firstError?: PlayDiagnostic;
+  failedStep?: PlaySessionActionStepResult;
+  affectedState?: { phase?: string; tick?: number; subsequentSteps: number };
+};
+type SessionResult = Omit<StudioPlaySessionActionResult, "viewport"> & SessionDetails & { viewport?: PlaySessionViewportId };
+
+function observation(res: SessionDetails & {
+  viewport: PlaySessionViewportId;
+  screenshotDataUrls?: string[];
+  pageErrors: string[];
+  consoleErrors: string[];
+}) {
+  const errorMessage = res.firstError?.message ?? res.pageErrors[0] ?? res.consoleErrors[0];
+  return {
+    viewport: res.viewport,
+    ok: !errorMessage,
+    ...(errorMessage ? { errorMessage } : {}),
+    ...(res.firstError ? { firstError: res.firstError } : {}),
+    ...(res.diagnostics ? { diagnostics: res.diagnostics } : {}),
+    ...(res.screenshotDataUrls ? { screenshotDataUrls: res.screenshotDataUrls } : {}),
+    ...(res.frameMetadata ? { frameMetadata: res.frameMetadata } : {}),
+  };
 }
 
 export function formatUiLayoutFixHintLine(hint: UiLayoutAuditIssue): string {
@@ -332,6 +361,28 @@ export async function buildCandidateInspectionOp(
   }
 }
 
+// Only compare diagnostic observations from the same project session and
+// workspace. Nothing here participates in the evidence cache or promotion.
+const recentBehavior = new WeakMap<OpenProjectSession, Array<{ workspace: string; sample: BehaviorSummary }>>();
+export function candidateBehavior(
+  ctx: OpenProjectSession, workspace: string, artifactDigestHex: string, report: object,
+) {
+  const samples: BehaviorSummary[] = "behaviorSummaries" in report && Array.isArray(report.behaviorSummaries)
+    ? report.behaviorSummaries.filter(sample => sample?.artifactDigestHex === artifactDigestHex).slice(0, 20) : [];
+  if (!samples.length) return {};
+  const history = recentBehavior.get(ctx) ?? [];
+  const behaviorDeltas = samples.flatMap(sample => {
+    for (const entry of history) {
+      if (entry.workspace !== workspace || entry.sample.artifactDigestHex === artifactDigestHex) continue;
+      const comparison = compareBehavior(entry.sample, sample);
+      if (comparison) return [comparison];
+    }
+    return [];
+  });
+  recentBehavior.set(ctx, [...samples.map(sample => ({ workspace, sample: structuredClone(sample) })), ...history].slice(0, 60));
+  return { behaviorSummaries: samples, behaviorDeltas };
+}
+
 export async function simulateCandidateWorkspaceOp(
   host: StudioHostOpsContext,
   params: SimulateGameRequest & { simulateGameOverride?: StudioHostOptions["simulateGame"] },
@@ -349,7 +400,7 @@ export async function simulateCandidateWorkspaceOp(
     const built = await buildCandidateInspectionOp(ctx, params.candidateWorkspaceDir, tmpBase, signal, undefined, host.compilationCache);
     if ("errors" in built) throw new Error(`Candidate validation failed: ${built.errors.join("; ")}`);
     signal?.throwIfAborted();
-    return await simulator({
+    const report = await simulator({
       artifact: built.artifact,
       sceneId: params.sceneId ?? policy.profile.defaultSceneId,
       gameplayMode: policy.profile.gameplayMode ?? "action",
@@ -358,16 +409,26 @@ export async function simulateCandidateWorkspaceOp(
       ...(params.strategies ? { strategies: params.strategies } : {}),
       ...(signal ? { signal } : {}),
     });
+    signal?.throwIfAborted();
+    return { ...report, ...candidateBehavior(ctx, params.candidateWorkspaceDir, built.artifact.artifactDigestHex, report) };
   } finally {
     await rm(tmpBase, { recursive: true, force: true }).catch(() => {});
   }
 }
 
+// The existing host facade uses the two-preset signature. The operation
+// accepts the full backend viewport set, including a rotated session.
+export function handlePlaySessionActionOp(
+  host: StudioHostOpsContext, params: StudioPlaySessionActionRequest, turnContext?: InteractiveTurnContext,
+): Promise<StudioPlaySessionActionResult & SessionDetails>;
+export function handlePlaySessionActionOp(
+  host: StudioHostOpsContext, params: SessionRequest, turnContext?: InteractiveTurnContext,
+): Promise<SessionResult>;
 export async function handlePlaySessionActionOp(
   host: StudioHostOpsContext,
-  params: StudioPlaySessionActionRequest,
+  params: SessionRequest,
   turnContext?: InteractiveTurnContext,
-): Promise<StudioPlaySessionActionResult> {
+): Promise<SessionResult> {
   const ctx = host.requireProject();
   host.assertNotClosing(ctx);
   const signal = params.signal && turnContext?.signal
@@ -397,6 +458,9 @@ export async function handlePlaySessionActionOp(
             summary: failureText,
           };
         }
+        if (params.expectedCandidateSourceRev && candidate.candidateSourceDigest !== params.expectedCandidateSourceRev) {
+          throw new Error("Candidate changed before opening the requested session");
+        }
         host.assertNotClosing(ctx);
         const policy = ctx.ledger.getProjectPolicy(ctx.project.projectId);
         const usedSeed = params.seed ?? policy?.profile.defaultSeed;
@@ -412,6 +476,10 @@ export async function handlePlaySessionActionOp(
           ...(signal ? { signal } : {}),
         });
         try {
+          if (params.expectedCandidateSourceRev &&
+              await ctx.store.computeSourceDigest(candidateWorkspaceDir, signal) !== candidate.candidateSourceDigest) {
+            throw new Error("Candidate changed while opening the requested session");
+          }
           signal?.throwIfAborted();
           host.assertNotClosing(ctx);
         } catch (err) {
@@ -423,7 +491,7 @@ export async function handlePlaySessionActionOp(
         }
         host.playSessionTmpDirs.set(opened.sessionId, tmpBase);
         turnContext?.sessionIds?.add(opened.sessionId);
-        if (opened.snapshot && !opened.consoleErrors.length && !opened.pageErrors.length) {
+        if (opened.snapshot && !opened.firstError && !opened.consoleErrors.length && !opened.pageErrors.length) {
           turnContext?.onCandidate?.({
             artifact: candidate.artifact, tmpDir: tmpBase,
             ...(usedSeed !== undefined ? { seed: usedSeed } : {}),
@@ -431,12 +499,11 @@ export async function handlePlaySessionActionOp(
           });
         }
         return {
-          ok: true,
           action: "open",
           candidateSourceDigest: candidate.candidateSourceDigest,
           artifactDigestHex: candidate.artifact.artifactDigestHex,
           sessionId: opened.sessionId,
-          ...legacySessionViewport(opened.viewport),
+          ...observation(opened),
           url: opened.url,
           snapshot: opened.snapshot as Record<string, unknown> | null,
           interactiveElements: opened.interactiveElements,
@@ -519,11 +586,20 @@ export async function handlePlaySessionActionOp(
         ...(signal ? { signal } : {}),
       });
       const failedSteps = res.actionResults.filter((r) => !r.ok).length;
+      const failedStep = res.failedStep ?? res.actionResults.find(step => !step.ok);
       return {
-        ok: true,
         action: "act",
         sessionId: res.sessionId,
-        ...legacySessionViewport(res.viewport),
+        ...observation(res),
+        ...(failedStep ? {
+          ok: false,
+          failedStep,
+          errorMessage: `actions[${failedStep.index}] ${failedStep.type}: ${failedStep.error ?? failedStep.detail ?? "input failed"}`,
+          affectedState: {
+            ...(res.snapshot ? { phase: res.snapshot.phase, tick: res.snapshot.tick } : {}),
+            subsequentSteps: res.actionResults.length - failedStep.index - 1,
+          },
+        } : {}),
         snapshot: res.snapshot as Record<string, unknown> | null,
         interactiveElements: res.interactiveElements,
         actionResults: res.actionResults,
@@ -541,10 +617,9 @@ export async function handlePlaySessionActionOp(
       });
       const enrichedUiLayout = enrichPlaySessionUiLayoutAudit(res.uiLayoutAudit, res.uiLayoutFixHints);
       return {
-        ok: true,
         action: "inspect",
         sessionId: res.sessionId,
-        ...legacySessionViewport(res.viewport),
+        ...observation(res),
         url: res.url,
         snapshot: res.snapshot as Record<string, unknown> | null,
         interactiveElements: res.interactiveElements,
@@ -566,10 +641,9 @@ export async function handlePlaySessionActionOp(
       ...(signal ? { signal } : {}),
     });
     return {
-      ok: true,
       action: "capture",
       sessionId: cap.sessionId,
-      ...legacySessionViewport(cap.viewport),
+      ...observation(cap),
       visualMetrics: cap.visualMetrics as unknown as Record<string, unknown>,
       motionDeltas: cap.motionDeltas,
       screenshotDataUrls: cap.frames.map((f) => f.dataUrl),

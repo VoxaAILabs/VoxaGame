@@ -5,6 +5,10 @@ import type {
   MobileGestureProbeEvidence,
   ViewportPreset,
 } from "@pressmake/protocol";
+import { canonicalJson, GameSnapshotSchema } from "@pressmake/protocol";
+import { sha256Hex } from "@pressmake/protocol/node";
+import { describeInteractiveSnapshotDiff, isFrameTimingKey, type InputDeliveryBoundary, type ReplayResponse } from "./core-assertions.js";
+import { summarizeRepresentativeCadence, type BehaviorSummary } from "./frame-cadence.js";
 import { readFile } from "node:fs/promises";
 import { decodeStandardPngRgba } from "./png.js";
 import type { DrainedTrajectory, QualityInputCommand } from "./assertion-primitives.js";
@@ -465,21 +469,88 @@ export async function findDeclaredMobileGesture(view: ViewportPreset, driver: Pi
   return { gestureType: zone.paradigm === "steer-zones" ? "hold" : "tap", from, zoneId: zone.id, actionId };
 }
 
+/** Compare the same simulation ticks, including event and object changes.
+ * Latency is the first sampled state consequence after trusted input delivery.
+ * Browser animation intervals describe scheduling, not display presentation. */
+interface ResponseInput {
+  delivery: (InputDeliveryBoundary & { responseTiming?: {
+    delivered: number; samples: [number, number][]; frames: number[]; hidden: boolean;
+  } }) | null;
+  active: DrainedTrajectory;
+  control: DrainedTrajectory;
+}
+
+export function summarizeBehavior(params: ResponseInput & {
+  artifactDigestHex: string;
+  viewport: Pick<ViewportPreset, "id" | "width" | "height">;
+  input: unknown;
+}): BehaviorSummary | undefined {
+  const response = measureReplayResponse(params);
+  const { viewport } = params;
+  return response && {
+    ...response, artifactDigestHex: params.artifactDigestHex, inputDigest: sha256Hex(canonicalJson(params.input)),
+    viewport: { id: viewport.id, width: viewport.width, height: viewport.height },
+  };
+}
+
+function measureReplayResponse({ delivery, active, control }: ResponseInput): ReplayResponse | undefined {
+  if (!delivery?.snapshot || active.violations.length || control.violations.length) return undefined;
+  const start = GameSnapshotSchema.safeParse(delivery.snapshot).data;
+  if (!start) return undefined;
+  const idle = new Map(control.points.map(p => [p.tick, p.snapshot]));
+  const idleStart = idle.get(delivery.tick);
+  if (!idleStart || start.tick !== delivery.tick || start.phase !== "playing" ||
+      describeInteractiveSnapshotDiff(idleStart, start, "idle", "start", true).length) return undefined;
+  let firstTick: number | undefined;
+  let matchedTicks = 0, stateChangeCount = 0, idleChangeCount = 0, differentFromIdleCount = 0;
+  const changes = (a: GameSnapshot, b: GameSnapshot) => describeInteractiveSnapshotDiff(a, b, "a", "b", true).length;
+  for (const { tick, snapshot } of active.points) {
+    if (tick <= start.tick) continue;
+    const reference = idle.get(tick);
+    if (!reference) continue;
+    if (snapshot.seed !== start.seed || reference.seed !== start.seed ||
+        snapshot.sceneId !== start.sceneId || reference.sceneId !== start.sceneId) return undefined;
+    matchedTicks++;
+    const difference = changes(reference, snapshot);
+    if (difference && firstTick === undefined) firstTick = tick;
+    differentFromIdleCount = Math.max(differentFromIdleCount, difference);
+    stateChangeCount = Math.max(stateChangeCount, changes(start, snapshot));
+    idleChangeCount = Math.max(idleChangeCount, changes(idleStart, reference));
+  }
+  if (!matchedTicks) return undefined;
+  const timing = delivery.responseTiming;
+  const stamps = timing && !timing.hidden && Array.isArray(timing.frames) ? timing.frames : undefined;
+  const cadence = summarizeRepresentativeCadence(stamps);
+  const sample = firstTick !== undefined && stamps && Array.isArray(timing?.samples)
+    ? timing.samples.find(p => Array.isArray(p) && p[0] === firstTick)?.[1] : undefined;
+  const latency = sample !== undefined && timing ? sample - timing.delivered : NaN;
+  return {
+    seed: start.seed, sceneId: start.sceneId,
+    deliveryTick: delivery.tick, matchedTicks,
+    firstFeedbackTicks: firstTick === undefined ? null : firstTick - delivery.tick,
+    firstFeedbackMs: Number.isFinite(latency) && latency >= 0 ? Number(latency.toFixed(2)) : null,
+    stateChangeCount, idleChangeCount, differentFromIdleCount, frameIntervals: cadence?.intervals ?? 0,
+    rafP50Ms: cadence?.medianFrameIntervalMs ?? null, rafP95Ms: cadence?.p95FrameIntervalMs ?? null,
+    rafP99Ms: cadence?.p99FrameIntervalMs ?? null,
+  };
+}
+
 export async function assessExperienceResult(params: {
   probe: ExperienceProbe; result?: string | undefined; error?: string | undefined; deliveryTick?: number | undefined;
   control: DrainedTrajectory; active: DrainedTrajectory; before?: string | undefined; after?: string | undefined;
-}): Promise<{ passed: boolean; message: string }> {
+}): Promise<{ passed: boolean; message: string; response?: ReplayResponse }> {
   if (params.error || !params.result) return { passed: false, message: params.error ?? "The representative action did not finish" };
   if (!params.before || !params.after || params.deliveryTick === undefined) {
     return { passed: false, message: "A real input and two frames from the same playthrough are required" };
   }
   const metric = params.probe.metric;
   if (metric) {
+    if (isFrameTimingKey(metric.name)) return { passed: false, message: "Frame timing cannot establish a gameplay response" };
     const idle = new Map(params.control.points.map(p => [p.tick, p.snapshot]));
     const afterInput = params.deliveryTick;
     const observed = params.active.points.some(p => {
       const control = idle.get(p.tick);
-      return p.tick >= afterInput && control && p.snapshot.metrics[metric.name] === metric.equals &&
+      return p.tick >= afterInput && control && control.seed === p.snapshot.seed && control.sceneId === p.snapshot.sceneId && p.snapshot.metrics[metric.name] === metric.equals &&
         control.metrics[metric.name] !== metric.equals;
     });
     if (!observed) return { passed: false, message: "Could not distinguish the requested " + metric.name + " result from an idle run at the same tick" };
@@ -493,5 +564,9 @@ export async function assessExperienceResult(params: {
   } catch {
     return { passed: false, message: "Could not decode the representative-action frame pair" };
   }
-  return { passed: true, message: params.result };
+  const last = params.active.points.at(-1);
+  const delivery = last && "delivery" in last ? last.delivery as ResponseInput["delivery"] : undefined;
+  const response = delivery && delivery.tick === params.deliveryTick
+    ? measureReplayResponse({ delivery, control: params.control, active: params.active }) : undefined;
+  return { passed: true, message: params.result, ...(response ? { response } : {}) };
 }

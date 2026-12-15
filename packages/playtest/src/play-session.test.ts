@@ -1,3 +1,5 @@
+import { runInNewContext } from "node:vm";
+import { IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN } from "./core-assertions.js";
 import * as png from "./png.js";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -7,6 +9,25 @@ import type { BuiltArtifact } from "@pressmake/protocol";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
 import { DEFAULT_PLAY_SESSION_IDLE_TTL_MS, PlaytestSessionLifecycle, PlaytestSessionManager, type PlaySessionPage } from "./index.js";
 import { IN_PAGE_SCAN_INTERACTIVE_ELEMENTS_FN } from "./play-session.js";
+
+it("observes an actual uncaptured error event and unexpected device loss without consuming the device promise", async () => {
+  const error = vi.fn();
+  const device = Object.assign(new EventTarget(), {
+    lost: Promise.resolve({ reason: "unknown", message: "unexpected reset" }),
+  });
+  class Adapter { requestDevice() { return Promise.resolve(device); } }
+  const window = Object.assign(new EventTarget(), {
+    GPUAdapter: Adapter, requestAnimationFrame: vi.fn(), cancelAnimationFrame: vi.fn(), setTimeout, clearTimeout,
+  });
+  runInNewContext(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN, {
+    window, HTMLCanvasElement: class {}, console: { error }, structuredClone, document: {},
+  });
+  expect(await new Adapter().requestDevice()).toBe(device);
+  device.dispatchEvent(Object.assign(new Event("uncapturederror"), { error: { message: "binding limit" } }));
+  await Promise.resolve();
+  expect(error).toHaveBeenCalledWith("[WebGPU uncapturederror] binding limit");
+  expect(error).toHaveBeenCalledWith("[WebGPU device lost] unexpected reset");
+});
 
 function stubPage(close: PlaySessionPage["close"]): PlaySessionPage {
   return {
@@ -365,6 +386,8 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
     });
     expect(opened.sessionId).toMatch(/^ps-/);
     expect(opened.viewport).toBe("desktop");
+    expect(opened.frameMetadata?.[0]).toMatchObject({ sourceWidth: 1280, sourceHeight: 720, dpr: 1 });
+    expect(opened.screenshotDataUrls?.[0]).toMatch(/^data:image\/png;base64,/);
     expect(opened.consoleErrors).toEqual([]);
     expect(opened.pageErrors).toEqual([]);
     expect(opened.snapshot?.phase).toBe("menu");
@@ -385,6 +408,7 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
         { type: "debug", command: "warp", level: 2, phase: "upgrade" },
       ],
     });
+    expect(act1.screenshotDataUrls).toHaveLength(1);
     expect(act1.actionResults.every((r) => r.ok)).toBe(true);
     expect(act1.actionResults.at(-1)?.debugSupported).toBe(true);
     expect(act1.snapshot?.phase).toBe("upgrade");
@@ -620,6 +644,7 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
         { type: "click", x: 0.04, y: 0.05 },
       ],
     });
+    expect(actRes.failedStep).toMatchObject({ index: 0, type: "debug", error: expect.any(String) });
     expect(actRes.actionResults[0]).toMatchObject({
       index: 0,
       type: "debug",
@@ -627,6 +652,26 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
       debugSupported: false,
     });
     expect(actRes.actionResults[1]?.ok).toBe(true);
+  }, 30_000);
+
+  it("reports source, network and GPU faults on a rotated inspection without losing the key frame", async () => {
+    const artifact = await buildHtmlArtifact(tmpRoot, makeInteractiveTestHtml().replace("</body>", `<script>
+      console.error("WebGPU uncapturederror: binding buffer size exceeds limit");
+      console.error("Shader compile error in fragment stage");
+      document.querySelector("canvas").dispatchEvent(new Event("webglcontextlost"));
+      fetch("/missing.png");
+      setTimeout(() => { throw new Error("broken handler"); }, 1);
+    </script></body>`));
+    const manager = new PlaytestSessionManager();
+    managers.push(manager);
+    const opened = await manager.open({ artifact, viewport: "mobile-landscape" });
+    expect(opened.firstError).toMatchObject({ kind: "webgpu-limit", viewport: "mobile-landscape" });
+    const inspected = await manager.inspect({ sessionId: opened.sessionId });
+    expect(inspected.frameMetadata?.[0]).toMatchObject({ sourceWidth: 844, sourceHeight: 390, dpr: 1 });
+    expect(inspected.diagnostics?.map(d => d.kind)).toEqual(expect.arrayContaining([
+      "webgpu-limit", "shader", "webgl-context", "javascript", "asset-http",
+    ]));
+    expect(inspected.pageErrors.join(" ")).toContain("broken handler");
   }, 30_000);
 
   it("aborts a pending debug hook and releases its Chromium and HTTP session", async () => {

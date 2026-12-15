@@ -4,7 +4,7 @@ import { lstat, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { transform } from "esbuild";
+import { build, transform } from "esbuild";
 import {
   VFX_RECIPE_LIMITS,
   canonicalJson,
@@ -15,6 +15,8 @@ import {
 } from "@pressmake/protocol";
 import {
   listTrackedSourceFiles,
+  readOwnedSlotFiles,
+  slotOwnershipFields,
   probeAudioAsset,
   sha256Hex,
 } from "@pressmake/protocol/node";
@@ -50,7 +52,9 @@ export const MAX_INLINE_BUBBLE_IMAGE_BYTES = 220 * 1024;
 export const MAX_INLINE_BUBBLE_IMAGE_DATA_URL_CHARS = 320_000;
 
 const ENTRY_SCRIPT_REL_PATH = "src/main.ts";
+const PROJECT_DESCRIPTOR = "voxa.project.json";
 const MAX_ENTRY_SEMANTIC_BYTES = 512 * 1024;
+const MAX_STABILITY_RETRIES = 4;
 const ALWAYS_HASH_MAX_BYTES = 512 * 1024;
 const BGM_FILENAME_RE = /bgm|music|loop|theme/i;
 const IMAGE_ASSET_RE = /\.(?:png|jpg|jpeg|webp)$/i;
@@ -323,6 +327,58 @@ interface WorkspaceSnapshot {
   readonly digest: string;
 }
 
+// Follow only local runtime imports from the captured file set. The resolver
+// never falls through to the host filesystem, package resolution or plugins.
+async function changedDependency(
+  workspace: string, snapshot: WorkspaceSnapshot, changes: readonly string[], signal: AbortSignal,
+): Promise<boolean> {
+  const ops = createRestrictedWorkspaceOps(workspace);
+  const files = snapshot.files;
+  const descriptor = files.get(PROJECT_DESCRIPTOR);
+  if (changes.includes(PROJECT_DESCRIPTOR)) return true; // The engine validates the new entry contract.
+  const changed = new Set(changes.filter(file => descriptor || file !== ENTRY_SCRIPT_REL_PATH));
+  if (!changed.size) return false;
+  let roots = [ENTRY_SCRIPT_REL_PATH];
+  if (descriptor) {
+    const bytes = await ops.readBytes(PROJECT_DESCRIPTOR, { maxFileBytes: 65_536, signal });
+    if (sha256Hex(bytes) !== descriptor.sha256Hex) throw new Error("Project entry changed during preview");
+    const project = JSON.parse(bytes.toString("utf8")) as { entry?: unknown; style?: unknown; workers?: unknown };
+    const workers = project.workers && typeof project.workers === "object" ? Object.values(project.workers) : [];
+    if (workers.length > 32) return false;
+    roots = [project.entry, project.style, ...workers].filter((v): v is string => typeof v === "string" && files.has(v));
+  }
+  if (!roots.length || !roots.every(file => files.has(file))) return false;
+  if (roots.some(file => changed.has(file))) return true;
+  let found = false;
+  await build({
+    entryPoints: roots.map((input, i) => ({ in: input, out: "entry-" + i })),
+    outdir: "preview", bundle: true, write: false, logLevel: "silent",
+    plugins: [{
+      name: "tracked-imports",
+      setup(api) {
+        api.onResolve({ filter: /.*/ }, args => {
+          signal.throwIfAborted();
+          if (args.kind !== "entry-point" && !args.path.startsWith(".")) return { path: args.path, external: true };
+          const base = path.posix.join(path.posix.dirname(args.importer), args.path);
+          const stem = base.replace(/\.jsx?$/, "");
+          const file = [base, stem + ".ts", stem + ".tsx", base + ".js", base + ".json",
+            base + "/index.ts", base + "/index.js"].find(name => files.has(name));
+          if (!file) return { path: args.path, external: true };
+          if (changed.has(file)) found = true;
+          return { path: file, namespace: "tracked" };
+        });
+        api.onLoad({ filter: /.*/, namespace: "tracked" }, async args => {
+          if (found || !/\.(?:[cm]?js|tsx?|css)$/.test(args.path)) return { contents: "" };
+          const bytes = await ops.readBytes(args.path, { maxFileBytes: MAX_ENTRY_SEMANTIC_BYTES, signal });
+          if (sha256Hex(bytes) !== files.get(args.path)?.sha256Hex) throw new Error("Module changed during preview");
+          return { contents: bytes, loader: args.path.endsWith(".css") ? "css" : args.path.endsWith("x") ? "tsx" : "ts" };
+        });
+      },
+    }],
+  });
+  return found;
+}
+
 function estimateBase64DecodedBytes(base64Payload: string): number {
   const clean = base64Payload.replace(/\s+/g, "");
   if (clean.length === 0) return 0;
@@ -396,7 +452,10 @@ async function captureWorkspaceSnapshot(
 
   return {
     files,
-    digest: sha256Hex(canonicalJson({ schemaVersion: 1, files: digestEntries })),
+    digest: sha256Hex(canonicalJson({
+      schemaVersion: 1, files: digestEntries,
+      ...slotOwnershipFields(await readOwnedSlotFiles(workspaceDir), digestEntries),
+    })),
   };
 }
 
@@ -446,7 +505,7 @@ export interface PlaytestScreenshotBubbleInput {
   readonly screenshotDataUrls: readonly string[];
   readonly passed: boolean;
   readonly visualPassed?: boolean;
-  readonly viewport?: "desktop" | "mobile";
+  readonly viewport?: "desktop" | "mobile" | "mobile-landscape";
   readonly passedCount?: number;
   readonly totalCount?: number;
 }
@@ -489,7 +548,6 @@ export class LiveGrowthWatcher {
   private baselineDigest = "";
   private baselineEntryFileHash: string | null = null;
   private baselineEntrySemanticDigest: string | null = null;
-  private coordinatedEntryHash: string | null = null;
   private lastObservedFiles = new Map<string, WorkspaceFileFinger>();
   private lastGoodFiles = new Map<string, WorkspaceFileFinger>();
   private lastProbedDigest = "";
@@ -499,8 +557,10 @@ export class LiveGrowthWatcher {
 
   private started = false;
   private writeGeneration = 0;
-  private uncoordinatedWrites = false;
-  private readonly writeCalls = new Map<string, { kind: LiveGrowthToolKind; dirtyPath: string | null }>();
+  private shellDirty = false;
+  private stabilityRetries = 0;
+  private quietDigest: string | null = null;
+  private readonly writeCalls = new Map<string, LiveGrowthToolKind>();
   private readonly asyncMediaCalls = new Set<string>();
   private coordinatedEntryWrite: { readonly tool: string; readonly atMs: number } | null = null;
   private firstEntryPreviewSucceeded = false;
@@ -597,7 +657,7 @@ export class LiveGrowthWatcher {
       } else {
         missStage = "compile_slow";
       }
-    } else if (this.uncoordinatedWrites) {
+    } else if (this.shellDirty) {
       firstPlayableSloMet = false;
       missStage = "uncoordinated_writes";
     } else if (this.firstCompileOk === false) {
@@ -654,7 +714,7 @@ export class LiveGrowthWatcher {
       candidateId: this.candidateId,
       candidateArtifactDigestHex: this.candidateArtifactDigestHex,
       usedFirstEntryFastPath: this.usedFirstEntryFastPath,
-      uncoordinatedWriteBlocked: this.uncoordinatedWrites,
+      uncoordinatedWriteBlocked: this.shellDirty,
       fencedAtMs: this.fencedAtMs,
       lateFramesBlockedCount: this.lateFramesBlockedCount,
       totalCompilesStarted: this.totalCompilesStarted,
@@ -669,7 +729,7 @@ export class LiveGrowthWatcher {
    */
   notifyCoordinatedWrite(paths?: readonly string[], sourceTool = "coordinated_snapshot"): void {
     if (!this.started || this.signal.aborted || !this.isStillActiveContext()) return;
-    if (!paths?.length || paths.some((rawPath) => extractDirtyRelativePath(rawPath, this.workspaceDir) === ENTRY_SCRIPT_REL_PATH)) {
+    if (!paths?.length || paths.some(rawPath => extractDirtyRelativePath(rawPath, this.workspaceDir) !== null)) {
       this.coordinatedEntryWrite = { tool: sourceTool, atMs: performance.now() };
     }
     this.invalidateProbe();
@@ -681,16 +741,13 @@ export class LiveGrowthWatcher {
     if (!this.started || this.signal.aborted || event.attemptId !== this.attemptId) return;
     if (event.type === "tool_started") {
       const kind = classifyLiveGrowthTool(event.toolName, event.target);
-      const dirtyPath = event.target?.includes("…") || /^(?:file_?change|multi_?edit|apply_?patch)$/i.test(event.toolName)
-        ? null
-        : extractDirtyRelativePath(event.target, this.workspaceDir);
       if (kind === "uncoordinated") {
-        this.uncoordinatedWrites = true;
-        this.writeCalls.set(event.callId, { kind, dirtyPath });
+        this.shellDirty = true;
+        this.writeCalls.set(event.callId, kind);
         this.invalidateProbe(true);
         this.publishTimeline();
       } else if (kind === "code_write" || kind === "local_asset_write") {
-        this.writeCalls.set(event.callId, { kind, dirtyPath });
+        this.writeCalls.set(event.callId, kind);
         this.invalidateProbe();
       } else if (kind === "async_media") {
         // Long-running remote media jobs (e.g., >120s 3D model generation) run asynchronously
@@ -702,9 +759,10 @@ export class LiveGrowthWatcher {
       if (trackedWrite) this.writeCalls.delete(event.callId);
       const trackedAsync = this.asyncMediaCalls.delete(event.callId);
 
-      const kind = trackedWrite?.kind ?? (trackedAsync ? "async_media" : classifyLiveGrowthTool(event.toolName));
+      const kind = trackedWrite ?? (trackedAsync ? "async_media" : classifyLiveGrowthTool(event.toolName));
       if (kind === "uncoordinated") {
-        this.uncoordinatedWrites = true;
+        this.shellDirty = true;
+        this.coordinatedEntryWrite = { tool: event.toolName, atMs: performance.now() };
         this.invalidateProbe(true);
         this.checkpointQueued = true;
         this.publishTimeline();
@@ -712,8 +770,7 @@ export class LiveGrowthWatcher {
         return;
       }
       if (kind === "code_write" || kind === "local_asset_write") {
-        if (kind === "code_write" && event.ok &&
-            (!trackedWrite?.dirtyPath || trackedWrite.dirtyPath === ENTRY_SCRIPT_REL_PATH)) {
+        if (kind === "code_write" && event.ok) {
           this.coordinatedEntryWrite = { tool: event.toolName, atMs: performance.now() };
         }
         this.invalidateProbe();
@@ -777,7 +834,7 @@ export class LiveGrowthWatcher {
         ? isBlankOriginal && input.passed && input.visualPassed !== true
           ? `${input.passedCount}/${input.totalCount} 项玩法与基础检查通过 · 正式视觉评审待完成`
           : `${input.passedCount}/${input.totalCount} 项检查通过`
-        : input.viewport === "mobile"
+        : input.viewport === "mobile-landscape" ? "移动端横屏实机画面" : input.viewport === "mobile"
           ? "移动端实机画面"
           : "桌面端实机画面";
 
@@ -807,6 +864,8 @@ export class LiveGrowthWatcher {
 
   private invalidateProbe(abortInFlight = false): void {
     this.writeGeneration += 1;
+    this.quietDigest = null;
+    this.stabilityRetries = 0;
     if (this.debounceTimer !== null) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -873,24 +932,35 @@ export class LiveGrowthWatcher {
   }
 
   private shouldUseFirstEntryFastPath(): boolean {
-    if (!this.autoProbeEnabled || this.uncoordinatedWrites || this.firstEntryPreviewSucceeded) {
+    if (!this.autoProbeEnabled || this.shellDirty || this.firstEntryPreviewSucceeded) {
       return false;
     }
     return this.coordinatedEntryWrite !== null;
+  }
+
+  private retryStability(generation: number): void {
+    if (generation !== this.writeGeneration || !this.isStillActiveContext() ||
+        this.stabilityRetries >= MAX_STABILITY_RETRIES) return;
+    this.stabilityRetries++;
+    this.shellDirty = true;
+    this.quietDigest = null;
+    this.checkpointQueued = true;
   }
 
   private scheduleCheckpoint(): void {
     if (!this.checkpointQueued || this.signal.aborted || this.inFlight || this.writeCalls.size ||
         this.foregroundVerifications || this.debounceTimer !== null) return;
     const fastPath = this.shouldUseFirstEntryFastPath();
-    const delayMs = fastPath ? this.fastEntryDebounceMs : this.debounceMs;
+    const delayMs = this.shellDirty ? Math.max(50, Math.min(500, this.debounceMs)) :
+      fastPath ? this.fastEntryDebounceMs : this.debounceMs;
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
       this.checkpointQueued = false;
       const controller = new AbortController();
       const signal = AbortSignal.any([this.signal, controller.signal]);
+      const generation = this.writeGeneration;
       const done = this.runCheckpoint(signal, fastPath).catch(() => {
-        // Unstable files stay out of the preview until the next write checkpoint.
+        if (!signal.aborted) this.retryStability(generation);
       }).finally(() => {
         this.inFlight = null;
         this.scheduleCheckpoint();
@@ -914,33 +984,62 @@ export class LiveGrowthWatcher {
     const snapshot = await captureWorkspaceSnapshot(this.workspaceDir, this.lastObservedFiles, signal);
     signal.throwIfAborted();
     if (generation !== this.writeGeneration) return;
+    const shellCheckpoint = this.shellDirty;
+    if (shellCheckpoint) {
+      // Two equal observations separated by a quiet window, followed by
+      // the store's strict digest (including its tracked-path validation).
+      if (this.quietDigest === null) {
+        this.quietDigest = snapshot.digest;
+        this.checkpointQueued = true;
+        return;
+      }
+      if (this.quietDigest !== snapshot.digest ||
+          await this.ctx.store.computeSourceDigest(this.workspaceDir, signal) !== snapshot.digest) {
+        this.retryStability(generation);
+        return;
+      }
+      signal.throwIfAborted();
+      if (generation !== this.writeGeneration || !this.isStillActiveContext()) return;
+      this.shellDirty = false;
+      this.quietDigest = null;
+      this.publishTimeline();
+    }
     this.lastObservedFiles = snapshot.files;
 
     const entryHash = snapshot.files.get(ENTRY_SCRIPT_REL_PATH)?.sha256Hex ?? null;
     let entrySemanticallyChanged = false;
-    if (!this.firstEntryPreviewSucceeded && entryHash !== null && entryHash !== this.baselineEntryFileHash) {
+    if (!this.firstEntryPreviewSucceeded && !snapshot.files.has(PROJECT_DESCRIPTOR) && entryHash !== null && entryHash !== this.baselineEntryFileHash) {
       const entry = fastEntry?.hash === entryHash ? fastEntry : await this.readEntryVersion(signal);
       signal.throwIfAborted();
-      if (generation !== this.writeGeneration || (entry && entry.hash !== entryHash)) return;
+      if (generation !== this.writeGeneration) return;
+      if (entry && entry.hash !== entryHash) {
+        this.retryStability(generation);
+        return;
+      }
       entrySemanticallyChanged = (entry?.semanticDigest ?? entryHash) !== this.baselineEntrySemanticDigest;
     }
 
-    if (entryWrite && !this.uncoordinatedWrites && entrySemanticallyChanged) {
-      this.coordinatedEntryHash = entryHash;
+    const changes = diffChangedPaths(this.lastGoodFiles, snapshot.files);
+    if (this.autoProbeEnabled && entryWrite && !this.firstEntryPreviewSucceeded && !entrySemanticallyChanged && changes.length) {
+      entrySemanticallyChanged = await changedDependency(this.workspaceDir, snapshot, changes, signal);
+      signal.throwIfAborted();
+      if (generation !== this.writeGeneration || !this.isStillActiveContext()) return;
+    }
+    if (entryWrite && !this.shellDirty && entrySemanticallyChanged) {
       if (this.firstCoordinatedEntryWriteAtMs === null) {
         this.firstCoordinatedEntryWriteAtMs = entryWrite.atMs;
         this.firstCoordinatedWriteTool = entryWrite.tool;
         this.publishTimeline();
       }
     }
-    const coordinatedEntryChanged = entrySemanticallyChanged && this.coordinatedEntryHash === entryHash;
+    const coordinatedEntryChanged = entrySemanticallyChanged && entryWrite !== null;
 
     const canAutoProbe =
       this.autoProbeEnabled &&
-      !this.uncoordinatedWrites &&
+      !this.shellDirty &&
       Boolean(this.baselineDigest) &&
       snapshot.digest !== this.lastProbedDigest;
-    const changedFiles = canAutoProbe ? diffChangedPaths(this.lastGoodFiles, snapshot.files) : [];
+    const changedFiles = canAutoProbe ? changes : [];
 
     // Skip untouched blank scaffolds. An asset event alone cannot authorize an
     // undisclosed change to the entry script.
@@ -963,6 +1062,7 @@ export class LiveGrowthWatcher {
           generation,
           retainCandidate,
           true,
+          shellCheckpoint,
         );
       }
       signal.throwIfAborted();
@@ -985,6 +1085,7 @@ export class LiveGrowthWatcher {
       generation,
       retainCandidate,
       false,
+      shellCheckpoint,
     );
   }
 
@@ -995,6 +1096,7 @@ export class LiveGrowthWatcher {
     generation: number,
     retainCandidate: (candidate: BuiltInteractiveCandidate) => string | null,
     isFirstEntryCandidate: boolean,
+    shellCheckpoint: boolean,
   ): Promise<void> {
     const cappedChangedFiles = changedFiles.slice(0, 12).map((rel) => truncateText(rel, 260));
     this.emitEvent({
@@ -1019,7 +1121,10 @@ export class LiveGrowthWatcher {
       const copiedDigest = await this.ctx.store.computeSourceDigest(workCopy, probeSignal);
       const afterCopy = await captureWorkspaceSnapshot(this.workspaceDir, snapshot.files, probeSignal);
       if (copiedDigest !== snapshot.digest || afterCopy.digest !== snapshot.digest ||
-          generation !== this.writeGeneration) return;
+          generation !== this.writeGeneration) {
+        this.retryStability(generation);
+        return;
+      }
       await this.prepareSnapshot?.(workCopy);
       await this.ctx.engine.prepareCandidateWorkspace?.(workCopy);
       probeSignal.throwIfAborted();
@@ -1049,6 +1154,7 @@ export class LiveGrowthWatcher {
       if (generation !== this.writeGeneration) return;
       const latest = await captureWorkspaceSnapshot(this.workspaceDir, afterCopy.files, probeSignal);
       if (latest.digest !== snapshot.digest || generation !== this.writeGeneration || !this.isStillActiveContext()) {
+        this.retryStability(generation);
         if (!this.isStillActiveContext()) {
           this.lateFramesBlockedCount += 1;
           this.publishTimeline();
@@ -1061,7 +1167,13 @@ export class LiveGrowthWatcher {
 
       if (!compiled.validation.ok || !compiled.artifact) {
         this.lastProbedDigest = snapshot.digest;
-        this.coordinatedEntryWrite = null;
+        // A shell may leave a background writer finishing a partial file.
+        // Check once more after quiet, never rebuild an identical failed digest.
+        if (shellCheckpoint) {
+          this.retryStability(generation);
+        } else {
+          this.coordinatedEntryWrite = null;
+        }
         this.emitEvent({
           type: "live_preview_building",
           probeState: "editing_in_progress",
@@ -1075,6 +1187,13 @@ export class LiveGrowthWatcher {
 
       const artifact = compiled.artifact;
       await rm(workCopy, { recursive: true, force: true });
+      probeSignal.throwIfAborted();
+      if (generation !== this.writeGeneration) return;
+      if (shellCheckpoint &&
+          await this.ctx.store.computeSourceDigest(this.workspaceDir, probeSignal) !== snapshot.digest) {
+        this.retryStability(generation);
+        return;
+      }
       probeSignal.throwIfAborted();
       if (generation !== this.writeGeneration) return;
       if (artifact.artifactDigestHex === this.lastGoodDigestRef.value) {

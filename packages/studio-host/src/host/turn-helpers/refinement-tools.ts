@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { LedgerConflictError } from "@pressmake/core";
 import type {
-  OpenProjectSession, StudioCodingSessionFactoryParams, StudioHostOpsContext,
+  OpenProjectSession, StudioCodingSessionFactoryParams, StudioHostOpsContext, StudioPlaySessionActionRequest,
 } from "../types.js";
 import type { createStagedAssetProducer } from "../creation-job-ops.js";
 import { playtestCandidateWorkspaceOp } from "./playtest-evidence.js";
@@ -16,7 +16,15 @@ export function refinementTools(
   const lifetime = new AbortController();
   const active = AbortSignal.any([signal, lifetime.signal]);
   const sessionIds = new Set<string>();
-  const sessions = new Map<string, { candidateSourceDigest: string; artifactDigestHex?: string }>();
+  type Request = StudioPlaySessionActionRequest & { sourceRevocationSignal?: AbortSignal; replayOnRefresh?: boolean };
+  type Trace = NonNullable<Request["actions"]>;
+  const sessions = new Map<string, {
+    candidateSourceDigest: string; artifactDigestHex: string;
+    settings: Pick<Request, "seed" | "sceneId" | "viewport">;
+    trace: Trace | null;
+  }>();
+  // Serialize opens, replacements and input history within this grant.
+  let queue = Promise.resolve();
   const pending = new Set<Promise<unknown>>();
   function check(requested?: string) {
     active.throwIfAborted();
@@ -37,7 +45,112 @@ export function refinementTools(
     return work.finally(() => { pending.delete(work); });
   }
   const prepareSnapshot = (copy: string) => assets.checkStagedAssets(copy);
-  const callbacks: Required<Pick<StudioCodingSessionFactoryParams, "produceStageAsset" | "playSession" | "playtestCandidate">> = {
+  async function play(args: Request) {
+    const signal = AbortSignal.any([active, args.signal, args.sourceRevocationSignal].filter((s): s is AbortSignal => !!s));
+    const invoke = (request: StudioPlaySessionActionRequest) => {
+      check(args.candidateWorkspaceDir);
+      signal.throwIfAborted();
+      return host.handlePlaySessionAction({ ...request, signal, candidateWorkspaceDir: workspace },
+        { sessionIds, signal, beforeBuild: prepareSnapshot });
+    };
+    const id = args.sessionId?.trim();
+    const previous = id ? sessions.get(id) : undefined;
+    if (args.action !== "open" && (id || args.action !== "close") && (!id || !previous || !sessionIds.has(id))) {
+      return { action: args.action, ok: false, errorMessage: "Unknown or retired refinement session" };
+    }
+    if (args.action === "close") {
+      const result = await invoke(args);
+      if (result.ok) {
+        if (id) sessions.delete(id);
+        else sessions.clear();
+      }
+      return result;
+    }
+    const currentDigest = async () => {
+      if (await realpath(workspace) !== path.resolve(workspace)) throw new LedgerConflictError("Refinement workspace was redirected");
+      const digest = await ctx.store.computeSourceDigest(workspace, signal);
+      check();
+      signal.throwIfAborted();
+      return digest;
+    };
+    const digest = await currentDigest();
+    if (args.expectedCandidateSourceRev && args.expectedCandidateSourceRev !== digest) {
+      throw new LedgerConflictError("Stale refinement source digest");
+    }
+    let sid = id;
+    const refresh = args.action !== "open" && previous && previous.candidateSourceDigest !== digest;
+    const replay = refresh && args.replayOnRefresh ? previous.trace : [];
+    if (!replay) throw new LedgerConflictError("Cannot replay an incomplete, debug or oversized input trace");
+    const ensureBound = async (result: Awaited<ReturnType<typeof invoke>>) => {
+      if (!sid || result.sessionId !== sid || !sessionIds.has(sid) || await currentDigest() !== digest) {
+        throw new LedgerConflictError("Missing or stale play session source or identity");
+      }
+      const source = sessions.get(sid);
+      if (!source || source.candidateSourceDigest !== digest ||
+          (result.candidateSourceDigest && result.candidateSourceDigest !== digest) ||
+          (result.artifactDigestHex && result.artifactDigestHex !== source.artifactDigestHex)) {
+        throw new LedgerConflictError("Play session does not match the current candidate");
+      }
+      return source;
+    };
+    if (args.action === "open" || refresh) {
+      const settings = refresh ? previous.settings : {
+        ...(args.seed !== undefined ? { seed: args.seed } : {}),
+        ...(args.sceneId ? { sceneId: args.sceneId } : {}),
+        ...(args.viewport ? { viewport: args.viewport } : {}),
+      };
+      const owned = new Set(sessionIds);
+      const opened = await invoke({ action: "open", ...settings, expectedCandidateSourceRev: digest });
+      sid = opened.sessionId;
+      if (!sid && !opened.ok) return { ...opened, action: args.action };
+      if (!sid || owned.has(sid) || !sessionIds.has(sid) || sessions.has(sid)) {
+        throw new LedgerConflictError("Invalid replacement play session identity");
+      }
+      try {
+        if (opened.candidateSourceDigest !== digest || !opened.artifactDigestHex || await currentDigest() !== digest) {
+          throw new LedgerConflictError("Stale refinement build");
+        }
+        sessions.set(sid, { candidateSourceDigest: digest, artifactDigestHex: opened.artifactDigestHex, settings, trace: [] });
+        if (refresh && id) {
+          const retired = await invoke({ action: "close", sessionId: id });
+          if (!retired.ok || retired.sessionId !== id) throw new LedgerConflictError("Failed to retire previous session");
+          sessions.delete(id);
+        }
+      } catch (error) {
+        sessions.delete(sid);
+        sessionIds.delete(sid);
+        await host.getPlaySessionManager()?.close({ sessionId: sid }).catch(() => {});
+        await host.cleanupPlaySessionTmpDir(sid);
+        throw error;
+      }
+      if (args.action === "open" || !opened.ok) {
+        await ensureBound(opened);
+        return { ...opened, action: args.action, ...(refresh ? { refreshedFrom: id } : {}) };
+      }
+      if (replay.length) {
+        const replayed = await invoke({ action: "act", sessionId: sid, actions: replay });
+        const source = await ensureBound(replayed);
+        if (!replayed.ok || replayed.actionResults?.length !== replay.length || replayed.actionResults.some(step => !step.ok)) {
+          source.trace = null;
+          return { ...replayed, ok: false, refreshedFrom: id, replayFailed: true, candidateSourceDigest: digest,
+            artifactDigestHex: source.artifactDigestHex, errorMessage: replayed.errorMessage ?? "Replay failed" };
+        }
+        source.trace = replay.slice();
+      }
+    }
+    const result = await invoke({ ...args, sessionId: sid! });
+    const source = await ensureBound(result);
+    if (args.action === "act" && source.trace) {
+      const steps = args.actions ?? [];
+      source.trace = result.ok && result.actionResults?.length === steps.length && result.actionResults.every(step => step.ok) &&
+        source.trace.length + steps.length <= 25 && !steps.some(step => step.type === "debug")
+        ? [...source.trace, ...structuredClone(steps)] : null;
+    }
+    return { ...result, candidateSourceDigest: digest, artifactDigestHex: source.artifactDigestHex,
+      ...(refresh ? { refreshedFrom: id, replayedSteps: replay.length } : {}) };
+  }
+
+  const callbacks = {
     produceStageAsset: spec => guarded(undefined, () => assets.produceAsset(spec, workspace)),
     playtestCandidate: opts => guarded(opts?.candidateWorkspaceDir, async () => {
       const verification = AbortSignal.any([active, opts?.signal, opts?.sourceRevocationSignal, opts?.evidenceCancelSignal]
@@ -56,43 +169,18 @@ export function refinementTools(
       }
       return result;
     }),
-    playSession: args => guarded(args.candidateWorkspaceDir, async () => {
-      const sessionSignal = args.sourceRevocationSignal ? AbortSignal.any([active, args.sourceRevocationSignal]) : active;
-      sessionSignal.throwIfAborted();
-      const id = args.sessionId?.trim();
-      const previous = id && sessions.get(id);
-      if (args.action !== "open" && args.action !== "close" && previous &&
-          await ctx.store.computeSourceDigest(workspace, active) !== previous.candidateSourceDigest) {
-        throw new LedgerConflictError("Candidate edited. Close and reopen the play session to capture the new source.");
-      }
-      check();
-      const result = await host.handlePlaySessionAction(
-        { ...args, candidateWorkspaceDir: workspace },
-        { sessionIds, signal: sessionSignal, beforeBuild: prepareSnapshot },
-      );
-      if (result.ok && args.action === "open" && result.sessionId && result.candidateSourceDigest) {
-        sessions.set(result.sessionId, {
-          candidateSourceDigest: result.candidateSourceDigest,
-          ...(result.artifactDigestHex ? { artifactDigestHex: result.artifactDigestHex } : {}),
-        });
-      }
-      if (args.action === "close") {
-        if (id) sessions.delete(id);
-        else sessions.clear();
-      }
-      const source = result.sessionId && sessions.get(result.sessionId);
-      if (result.ok && args.action !== "close" && (!source ||
-          (args.expectedCandidateSourceRev && args.expectedCandidateSourceRev !== source.candidateSourceDigest))) {
-        throw new LedgerConflictError("Missing or stale play session source");
-      }
-      return source ? { ...result, ...source } : result;
-    }),
-  };
+    playSession: (args: Request) => {
+      const work = queue.then(() => guarded(args.candidateWorkspaceDir, () => play(args)));
+      queue = work.then(() => {}, () => {});
+      return work;
+    },
+  } satisfies Required<Pick<StudioCodingSessionFactoryParams, "produceStageAsset" | "playSession" | "playtestCandidate">>;
 
   return {
     callbacks,
     async drain() {
       lifetime.abort(new LedgerConflictError("Refinement authoring ended"));
+      await queue;
       await Promise.allSettled(pending);
       await Promise.allSettled([...sessionIds].map(async sessionId => {
         try { await host.getPlaySessionManager()?.close({ sessionId }); }

@@ -9,6 +9,9 @@ import {
   type UiCraftReport,
   type ViewportPreset,
 } from "@pressmake/protocol";
+import {
+  collectInPageHealthFailures, IN_PAGE_READ_DELIVERY_HEALTH_PROBE_FN, parseInPageDeliveryHealthSnapshot,
+} from "./delivery-health-gate.js";
 import { decodeStandardPngRgba } from "./png.js";
 import {
   IN_PAGE_COLLECT_UI_CRAFT_FN,
@@ -128,7 +131,41 @@ export interface OpenPlaytestSessionArgs {
   signal?: AbortSignal;
 }
 
-export interface OpenPlaytestSessionResult {
+export interface PlayDiagnostic {
+  kind: "webgpu-limit" | "webgpu" | "webgl-context" | "shader" | "asset-http" | "asset-decode" | "javascript" | "console" | "capture";
+  message: string;
+  viewport: PlaySessionViewportId;
+  count: number;
+}
+
+function diagnosticKind(message: string, pageError: boolean): PlayDiagnostic["kind"] {
+  if (/\[MISSING_ASSET:|Failed to load resource|decodeAudioData/i.test(message)) {
+    return /HTTP \d+|network failure|Failed to load resource/i.test(message) ? "asset-http" : "asset-decode";
+  }
+  if (/webglcontextlost|WebGL context (?:was )?lost|CONTEXT_LOST_WEBGL/i.test(message)) return "webgl-context";
+  if (/shader.*(?:compil|error)|compil.*shader|WGSL.*error/i.test(message)) return "shader";
+  if (/(?:binding|buffer)/i.test(message) && /max(?:imum)?|exceed|too (?:many|large)|limit/i.test(message)) return "webgpu-limit";
+  if (/webgpu|GPUValidationError|uncapturederror|GPUDevice/i.test(message)) return "webgpu";
+  return pageError ? "javascript" : "console";
+}
+
+export interface PlayFrameMetadata {
+  sourceWidth: number;
+  sourceHeight: number;
+  cssWidth: number;
+  cssHeight: number;
+  dpr: number;
+  timestampMs: number;
+}
+
+interface PlayObservation {
+  firstError?: PlayDiagnostic;
+  diagnostics?: PlayDiagnostic[];
+  screenshotDataUrls?: string[];
+  frameMetadata?: PlayFrameMetadata[];
+}
+
+export interface OpenPlaytestSessionResult extends PlayObservation {
   sessionId: string;
   viewport: PlaySessionViewportId;
   url: string;
@@ -144,7 +181,7 @@ export interface ActPlaytestSessionArgs {
   signal?: AbortSignal;
 }
 
-export interface ActPlaytestSessionResult {
+export interface ActPlaytestSessionResult extends PlayObservation {
   sessionId: string;
   viewport: PlaySessionViewportId;
   snapshot: GameSnapshot | null;
@@ -153,6 +190,7 @@ export interface ActPlaytestSessionResult {
   pageErrors: string[];
   hostAudio?: HostAudioObservation;
   actionResults: PlaySessionActionStepResult[];
+  failedStep?: PlaySessionActionStepResult;
 }
 
 export interface InspectPlaytestSessionArgs {
@@ -160,7 +198,7 @@ export interface InspectPlaytestSessionArgs {
   signal?: AbortSignal;
 }
 
-export interface InspectPlaytestSessionResult {
+export interface InspectPlaytestSessionResult extends PlayObservation {
   sessionId: string;
   viewport: PlaySessionViewportId;
   url: string;
@@ -190,7 +228,7 @@ export interface CapturePlaytestSessionFrame {
   metrics: VisualFrameMetrics;
 }
 
-export interface CapturePlaytestSessionResult {
+export interface CapturePlaytestSessionResult extends PlayObservation {
   sessionId: string;
   viewport: PlaySessionViewportId;
   buffer: Buffer;
@@ -223,6 +261,7 @@ export interface PlaytestSessionLifecycleOptions {
 }
 
 export interface OpenInteractivePageParams {
+  artifact: BuiltArtifact;
   url: string;
   port: number;
   viewport: ViewportPreset;
@@ -276,6 +315,7 @@ interface ActivePlaySession {
   readonly sceneAuditPolicy?: SceneAuditPolicy;
   readonly consoleErrors: string[];
   readonly pageErrors: string[];
+  readonly diagnostics: PlayDiagnostic[];
   viewport: PlaySessionViewportId;
   lastActivityAt: number;
   inFlight: number;
@@ -287,6 +327,60 @@ interface ActivePlaySession {
 
 const MAX_CAPTURED_ERRORS = 80;
 const OPERATION_TIMEOUT_MS = 60_000;
+
+function recordDiagnostic(diagnostics: PlayDiagnostic[], viewport: PlaySessionViewportId, kind: PlayDiagnostic["kind"], message: string) {
+  const text = message.slice(0, 2048);
+  const prior = diagnostics.find(d => d.kind === kind && d.viewport === viewport && d.message === text);
+  if (prior) prior.count++;
+  else if (diagnostics.length < MAX_CAPTURED_ERRORS) diagnostics.push({ kind, viewport, message: text, count: 1 });
+}
+
+// Capture under the same session lock as the input and snapshot. No second
+// getSnapshot() call and no chance for a queued viewport change to interleave.
+async function observeSession(session: ActivePlaySession, now: () => number, burst?: CapturePlaytestSessionFrame[]): Promise<PlayObservation> {
+  const result: PlayObservation = {};
+  const vp = PLAY_SESSION_VIEWPORTS[session.viewport];
+  try {
+    const frames = burst ?? [{ buffer: await session.page.capture(), timestampMs: now() }];
+    if (!frames[0]?.buffer) throw new Error("Missing PNG key frame");
+    const info = await session.page.evaluate<{ cssWidth: number; cssHeight: number; dpr: number; health: unknown }>(
+      `({cssWidth: innerWidth, cssHeight: innerHeight, dpr: devicePixelRatio, health: ${IN_PAGE_READ_DELIVERY_HEALTH_PROBE_FN}})`,
+    ).catch(() => null);
+    result.frameMetadata = frames.map(({ buffer, timestampMs }) => {
+      if (buffer?.length < 24 || buffer?.readUInt32BE(0) !== 0x89504e47) throw new Error("Expected a PNG key frame");
+      return {
+        sourceWidth: buffer.readUInt32BE(16), sourceHeight: buffer.readUInt32BE(20),
+        cssWidth: info && Number.isFinite(info.cssWidth) && info.cssWidth > 0 ? info.cssWidth : vp.width,
+        cssHeight: info && Number.isFinite(info.cssHeight) && info.cssHeight > 0 ? info.cssHeight : vp.height,
+        dpr: info && Number.isFinite(info.dpr) && info.dpr > 0 ? info.dpr : 1, timestampMs,
+      };
+    });
+    if (!burst) result.screenshotDataUrls = frames.map(f => "data:image/png;base64," + f.buffer.toString("base64"));
+    const health = parseInPageDeliveryHealthSnapshot(info?.health);
+    if (health) {
+      const failures = collectInPageHealthFailures({
+        snapshot: health, viewportId: session.viewport, allowedOrigin: new URL(session.url).origin,
+        existingPageErrors: session.pageErrors, existingMissingAssets: session.consoleErrors,
+      });
+      for (const message of failures.extraMissingAssets) {
+        pushBounded(session.consoleErrors, message);
+        recordDiagnostic(session.diagnostics, session.viewport, diagnosticKind(message, false), message);
+      }
+      for (const message of failures.extraPageErrors) {
+        pushBounded(session.pageErrors, message);
+        recordDiagnostic(session.diagnostics, session.viewport, diagnosticKind(message, true), message);
+      }
+      if (health.webglContextLost && !session.diagnostics.some(d => d.kind === "webgl-context")) {
+        recordDiagnostic(session.diagnostics, session.viewport, "webgl-context", "WebGL context lost");
+      }
+    }
+  } catch (err) {
+    recordDiagnostic(session.diagnostics, session.viewport, "capture", err instanceof Error ? err.message : String(err));
+  }
+  const errors = session.diagnostics.map(d => ({ ...d }));
+  const first = errors.find(d => d.kind !== "console") ?? errors[0];
+  return first ? { ...result, firstError: first, diagnostics: errors.slice(0, 12) } : result;
+}
 
 function makeAbortError(message = "Playtest session aborted"): Error {
   const err = new Error(message);
@@ -800,7 +894,9 @@ export class PlaytestSessionLifecycle {
         const url = targetUrl.toString();
         const consoleErrors: string[] = [];
         const pageErrors: string[] = [];
+        const diagnostics: PlayDiagnostic[] = [];
         page = await this.openPage({
+          artifact: args.artifact,
           url,
           port: server.port,
           viewport: vp,
@@ -810,9 +906,15 @@ export class PlaytestSessionLifecycle {
           engineId: args.artifact.manifest.engineId,
           onConsoleError: (message) => {
             const text = `[${sessionState?.viewport ?? vp.id}] ${message}`;
-            if (!isConsoleErrorWaived(text, args.waivedConsolePatterns)) pushBounded(consoleErrors, text);
+            if (!isConsoleErrorWaived(text, args.waivedConsolePatterns)) {
+              pushBounded(consoleErrors, text);
+              recordDiagnostic(diagnostics, sessionState?.viewport ?? viewportId, diagnosticKind(message, false), message);
+            }
           },
-          onPageError: (message) => pushBounded(pageErrors, `[${sessionState?.viewport ?? vp.id}] ${message}`),
+          onPageError: message => {
+            pushBounded(pageErrors, `[${sessionState?.viewport ?? vp.id}] ${message}`);
+            recordDiagnostic(diagnostics, sessionState?.viewport ?? viewportId, diagnosticKind(message, true), message);
+          },
           signal: combinedSignal,
         });
         sessionState = {
@@ -824,6 +926,7 @@ export class PlaytestSessionLifecycle {
           ...(args.sceneAuditPolicy ? { sceneAuditPolicy: args.sceneAuditPolicy } : {}),
           consoleErrors,
           pageErrors,
+          diagnostics,
           viewport: viewportId,
           lastActivityAt: this.now(),
           inFlight: 0,
@@ -845,6 +948,7 @@ export class PlaytestSessionLifecycle {
         await sleepWithAbort(150, combinedSignal);
 
         const { snapshot, interactiveElements } = await readSessionPage(page, "open", combinedSignal);
+        const observation = await observeSession(sessionState, this.now);
 
         if (combinedSignal?.aborted) throw makeAbortError();
 
@@ -859,6 +963,7 @@ export class PlaytestSessionLifecycle {
         this.ensureIdleTimer();
 
         return {
+          ...observation,
           sessionId: sessionState.sessionId,
           viewport: sessionState.viewport,
           url: sessionState.url,
@@ -894,12 +999,15 @@ export class PlaytestSessionLifecycle {
       }
 
       const { snapshot, interactiveElements, hostAudio } = await readSessionPage(session.page, "act", operationSignal);
+      const failedStep = actionResults.find(step => !step.ok);
 
       return {
         sessionId: session.sessionId,
         viewport: session.viewport,
         snapshot,
         interactiveElements,
+        ...(failedStep ? { failedStep } : {}),
+        ...await observeSession(session, this.now),
         consoleErrors: [...session.consoleErrors],
         pageErrors: [...session.pageErrors],
         ...(hostAudio ? { hostAudio } : {}),
@@ -1196,6 +1304,7 @@ export class PlaytestSessionLifecycle {
         sessionId: session.sessionId,
         viewport: session.viewport,
         url: session.url,
+        ...await observeSession(session, this.now),
         snapshot,
         interactiveElements,
         ...(uiLayoutAudit?.probeDetected ? { uiLayoutAudit } : {}),
@@ -1253,6 +1362,7 @@ export class PlaytestSessionLifecycle {
       return {
         sessionId: session.sessionId,
         viewport: session.viewport,
+        ...await observeSession(session, this.now, frames),
         buffer: latest.buffer,
         dataUrl: latest.dataUrl,
         visualMetrics: latest.metrics,

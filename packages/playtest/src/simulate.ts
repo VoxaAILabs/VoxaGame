@@ -20,11 +20,14 @@ import {
   inPageInstallRecorder,
   IN_PAGE_READ_INPUT_DELIVERY_FN,
   evaluateSameTickDifferential,
+  isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey,
   parseDrainedTrajectory,
   type DrainedTrajectory,
   type GameplayVerificationMode,
   type InputDeliveryBoundary,
 } from "./core-assertions.js";
+import { summarizeBehavior } from "./experience-replay.js";
+import type { BehaviorSummary } from "./frame-cadence.js";
 import { PlaytestInfraError } from "./runner.js";
 import { startSealedArtifactServer, type SealedArtifactServer } from "./server.js";
 
@@ -51,7 +54,6 @@ const DEFAULT_SEEDS = [1, 7, 42] as const;
 const DEFAULT_STRATEGIES: readonly SimulationStrategy[] = ["reference", "idle"];
 const DEFAULT_DURATION_MS_PER_SEED = 650;
 const SIM_VIEWPORT = { width: 1280, height: 720 } as const;
-const CLOCK_METRIC_RE = /^(?:tick|elapsed|elapsedSec|elapsedMs|time|dt|frame|fps)$/i;
 const VITALITY_METRICS = ["hull", "hp", "health", "lives", "shield", "integrity", "armor"] as const;
 const PROGRESS_METRICS = [
   "score", "ringsPassed", "distance", "progress", "moves", "kills", "wave", "level", "collected", "clearedCount",
@@ -113,7 +115,7 @@ function snapshotsShowFeedback(active: GameSnapshot, baseline: GameSnapshot): bo
   if (eventsAdded(active.recentEvents, baseline.recentEvents)) return true;
   const keys = new Set([...Object.keys(active.metrics), ...Object.keys(baseline.metrics)]);
   for (const k of keys) {
-    if (CLOCK_METRIC_RE.test(k)) continue;
+    if (k === "dt" || isClockMetricKey(k) || isFrameTimingKey(k) || isNonDeterministicAudioAmplitudeKey(k)) continue;
     const va = active.metrics[k];
     const vb = baseline.metrics[k];
     if (typeof va === "number" && typeof vb === "number") {
@@ -140,14 +142,14 @@ export function computeFirstFeedbackTick(
   const minTick = deliveryTick ?? (startSnap ? startSnap.tick + 1 : 0);
   const idleByTick = new Map(idlePoints.map((pt) => [pt.tick, pt.snapshot]));
   for (const pt of activePoints) {
-    const baseline = idleByTick.get(pt.tick) ?? startSnap;
-    if (!baseline) continue;
-    if (pt.tick < minTick && pt.snapshot.phase === baseline.phase) continue;
+    const baseline = idleByTick.get(pt.tick);
+    if (!baseline || pt.tick < minTick || baseline.seed !== pt.snapshot.seed || baseline.sceneId !== pt.snapshot.sceneId) continue;
     if (snapshotsShowFeedback(pt.snapshot, baseline)) return pt.tick;
   }
   if (activeEnd) {
-    const baseline = idleByTick.get(activeEnd.tick) ?? idleEnd ?? startSnap;
-    if (baseline && (activeEnd.tick >= minTick || activeEnd.phase !== baseline.phase) && snapshotsShowFeedback(activeEnd, baseline)) {
+    const baseline = idleByTick.get(activeEnd.tick) ?? (idleEnd?.tick === activeEnd.tick ? idleEnd : null);
+    if (baseline && activeEnd.tick >= minTick && baseline.seed === activeEnd.seed && baseline.sceneId === activeEnd.sceneId &&
+        snapshotsShowFeedback(activeEnd, baseline)) {
       return activeEnd.tick;
     }
   }
@@ -362,7 +364,7 @@ async function triggerSimStart(page: Page): Promise<void> {
   await page.mouse.click(cx, cy);
 }
 
-async function performCanvasClickAndDrag(page: Page): Promise<void> {
+async function performCanvasClickAndDrag(page: Page) {
   const canvas = page.locator("canvas").first();
   const box =
     (await canvas.count().catch(() => 0)) > 0
@@ -381,6 +383,7 @@ async function performCanvasClickAndDrag(page: Page): Promise<void> {
   } finally {
     await page.mouse.up().catch(() => {});
   }
+  return [cx, cy, dx1, cy, dx2, cy + 24];
 }
 
 function checkObservedScenario(
@@ -405,7 +408,7 @@ async function performWeakAction(
   gameplayMode: GameplayVerificationMode,
   activeKeyMs: number,
   activeTailMs: number,
-): Promise<void> {
+): Promise<number[]> {
   // Weak strategy waits noticeably longer before reacting and only performs minimal brief input without boost/combos.
   await page.waitForTimeout(Math.max(50, Math.round(activeKeyMs * 0.65)));
   if (gameplayMode === "sandbox-pointer") {
@@ -418,7 +421,7 @@ async function performWeakAction(
     const cy = box ? Math.round(box.y + box.height * 0.5) : Math.round(SIM_VIEWPORT.height * 0.5);
     await page.mouse.click(cx, cy);
     await page.waitForTimeout(Math.max(60, activeTailMs));
-    return;
+    return [cx, cy];
   }
   const tapMs = Math.max(40, Math.round(activeKeyMs * 0.35));
   await page.keyboard.down("ArrowRight");
@@ -428,9 +431,16 @@ async function performWeakAction(
     await page.keyboard.up("ArrowRight").catch(() => {});
   }
   await page.waitForTimeout(Math.max(60, activeTailMs));
+  return [];
 }
 
-async function runActiveStrategyPass(params: {
+type StrategyBehavior = BehaviorSummary & { strategy: "reference" | "weak" };
+interface SimulationDiagnostics {
+  artifactDigestHex: string;
+  behaviorSummaries: StrategyBehavior[];
+}
+
+async function runActiveStrategyPass(params: SimulationDiagnostics & {
   browser: Browser;
   url: string;
   allowedOrigin: string;
@@ -455,6 +465,7 @@ async function runActiveStrategyPass(params: {
   result: StrategySimulationResult;
 }> {
   const passStartMs = Date.now();
+  let pointer: number[] = [];
   let start: GameSnapshot | null = null;
   let end: GameSnapshot | null = null;
   let drained: DrainedTrajectory = { points: [], violations: [] };
@@ -495,9 +506,9 @@ async function runActiveStrategyPass(params: {
 
     await page.evaluate(IN_PAGE_ARM_INPUT_DELIVERY_FN);
     if (params.strategy === "weak") {
-      await performWeakAction(page, params.gameplayMode, params.activeKeyMs, params.activeTailMs);
+      pointer = await performWeakAction(page, params.gameplayMode, params.activeKeyMs, params.activeTailMs);
     } else if (params.gameplayMode === "sandbox-pointer") {
-      await performCanvasClickAndDrag(page);
+      pointer = await performCanvasClickAndDrag(page);
       await page.waitForTimeout(params.activeKeyMs + params.activeTailMs);
     } else if (params.gameplayMode === "action") {
       await page.keyboard.down("Space");
@@ -519,7 +530,7 @@ async function runActiveStrategyPass(params: {
         await page.keyboard.up("ArrowRight").catch(() => {});
         await page.keyboard.up("Space").catch(() => {});
       }
-      await performCanvasClickAndDrag(page);
+      pointer = await performCanvasClickAndDrag(page);
       await page.waitForTimeout(params.activeTailMs);
     }
 
@@ -559,6 +570,15 @@ async function runActiveStrategyPass(params: {
     );
     inputDiverged = diff.ok;
   }
+  if (!interactionError && !scenarioErrors.length && !params.consoleErrors.length && !params.pageErrors.length) {
+    const behavior = summarizeBehavior({
+      artifactDigestHex: params.artifactDigestHex, viewport: { id: "desktop", ...SIM_VIEWPORT },
+      input: { strategy: params.strategy, mode: params.gameplayMode, pointer,
+        keyMs: params.activeKeyMs, tailMs: params.activeTailMs },
+      active: drained, control: params.idleDrained, delivery,
+    });
+    if (behavior) params.behaviorSummaries.push({ ...behavior, strategy: params.strategy });
+  }
   const metrics = extractNumericMetrics(scenarioErrors.length === 0 ? end ?? start : null);
   const score = typeof metrics.score === "number" ? metrics.score : null;
   const firstFeedbackTick = computeFirstFeedbackTick(
@@ -590,7 +610,7 @@ async function runActiveStrategyPass(params: {
   };
 }
 
-async function runSingleSeed(params: {
+async function runSingleSeed(params: SimulationDiagnostics & {
   browser: Browser;
   baseUrl: string;
   allowedOrigin: string;
@@ -746,6 +766,7 @@ async function runSingleSeed(params: {
 
   if (bootOk && hookDetected && startOk && wantReference) {
     const refPass = await runActiveStrategyPass({
+      artifactDigestHex: params.artifactDigestHex, behaviorSummaries: params.behaviorSummaries,
       browser: params.browser,
       url,
       allowedOrigin: params.allowedOrigin,
@@ -773,6 +794,7 @@ async function runSingleSeed(params: {
   if (bootOk && hookDetected && startOk && wantWeak) {
     params.signal?.throwIfAborted();
     const weakPass = await runActiveStrategyPass({
+      artifactDigestHex: params.artifactDigestHex, behaviorSummaries: params.behaviorSummaries,
       browser: params.browser,
       url,
       allowedOrigin: params.allowedOrigin,
@@ -922,7 +944,7 @@ export function evaluateMultiStrategyBalance(params: {
  */
 export async function runMultiSeedSimulation(
   params: MultiSeedSimulationParams,
-): Promise<MultiSeedSimulationReport> {
+): Promise<MultiSeedSimulationReport & { behaviorSummaries: StrategyBehavior[] }> {
   const startMs = Date.now();
   const seeds = SimulationSeedsSchema.parse(params.seeds ?? [...DEFAULT_SEEDS]);
   const strategies = params.strategies
@@ -1001,9 +1023,11 @@ export async function runMultiSeedSimulation(
     params.signal?.throwIfAborted();
 
     const perSeed: SeedSimulationResult[] = [];
+    const behaviorSummaries: StrategyBehavior[] = [];
     for (const seed of seeds) {
       params.signal?.throwIfAborted();
       const res = await runSingleSeed({
+        artifactDigestHex: params.artifact.artifactDigestHex, behaviorSummaries,
         browser,
         baseUrl: server.baseUrl,
         allowedOrigin,
@@ -1061,6 +1085,7 @@ export async function runMultiSeedSimulation(
     return {
       ok,
       seedsRun,
+      behaviorSummaries,
       bootPassRate,
       startPassRate,
       inputDivergenceRate,

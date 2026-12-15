@@ -66,6 +66,19 @@ it("isolates restart projection jitter from logic, camera, collision and identit
 });
 
 describe("core-assertions determinism diffing & overflow diagnostics", () => {
+  it("isolates exact numeric frame timings while preserving gameplay and malformed values", () => {
+    for (const key of ["frameMs", "frameTimeMs", "cpuFrameMs", "gpuFrameMs", "renderMs", "hostFrameMs"]) {
+      const base = makeSnapshot({ [key]: 16.7 });
+      expect(describeMetricsDiff(base, makeSnapshot({ [key]: 29 }))).toEqual([]);
+      for (const invalid of ["ready", false, -1, NaN]) {
+        expect(describeMetricsDiff(base, makeSnapshot({ [key]: invalid }))).toHaveLength(1);
+      }
+    }
+    for (const key of ["frameMsScore", "hitFrameMs", "actionTimeMs", "cooldownMs", "renderCount", "score"]) {
+      expect(describeMetricsDiff(makeSnapshot({ [key]: 1 }), makeSnapshot({ [key]: 2 }))).toHaveLength(1);
+    }
+  });
+
   it("ignores real-time hardware audio amplitude jitter in describeMetricsDiff while strictly catching deterministic state divergence", () => {
     for (const key of ["audioOutputPeak", "audioPeakDelta", "audioRms", "audioWindLevel"]) {
       expect(isNonDeterministicAudioAmplitudeKey(key)).toBe(true);
