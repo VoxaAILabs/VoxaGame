@@ -1054,14 +1054,18 @@ fi
 
         // 1. Plan A Positive: safe imports, helper class with __init__, sub-collection .children.link & col.objects.link, shader node_tree.links.new
         const positiveScript = [
-          "import math, bmesh",
+          "import math, bmesh, re",
           "from mathutils import Vector, Matrix",
           "class PartSpec:",
+          "    load = 1.5",
           "    def __init__(self, name, size):",
           "        self.name = name",
           "        self.size = size",
-          "def build_hero():",
+          "def build_hero(open=False):",
           "    spec = PartSpec('HeroBody', float(PM_PARAMS.get('size', 1.2)))",
+          "    assert re.compile('Body').search(spec.name)",
+          "    spec.load = 2.0 if open else spec.load",
+          "    assert spec.load == 1.5",
           "    col = bpy.data.collections.new('Hero')",
           "    bpy.context.scene.collection.children.link(col)",
           "    mesh = bpy.data.meshes.new('HeroMesh')",

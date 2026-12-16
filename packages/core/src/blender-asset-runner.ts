@@ -1031,7 +1031,6 @@ def main():
             source_text = fp.read()
         is_preview_scope = bool(spec.get("previewScope"))
         tree = pm_verify_sandboxed_script_ast(source_text, expected_sha, workshop_scope=is_preview_scope)
-        code_obj = compile(tree, "<sandboxed-script>", "exec")
         safe_globals = {
             "__name__": "__main__",
             "bpy": bpy,
@@ -1089,6 +1088,7 @@ def main():
                 def copy(self):
                     return dict(self)
             safe_globals["PM_PARAMS"] = WorkshopParams()
+        code_obj = _pm_compile_guarded(tree, safe_globals, is_preview_scope)
         exec(code_obj, safe_globals, safe_globals)
         if is_preview_scope:
             if not any(isinstance(n, (_pm_ast.FunctionDef, _pm_ast.AsyncFunctionDef)) for n in _pm_ast.walk(tree)):
