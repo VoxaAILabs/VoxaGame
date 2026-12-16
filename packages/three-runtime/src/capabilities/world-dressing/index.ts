@@ -46,3 +46,17 @@ export {
   type MergedStaticPropsResult,
   type StaticPropMergeInput,
 } from "./static-prop-batching.js";
+
+export {
+  createInstancedDressing,
+  createMechanicalCueDriver,
+  mergeRigidDressing,
+  type DressingChunk,
+  type DressingRejection,
+  type DressingSource,
+  type InstancedDressing,
+  type MechanicalCue,
+  type MechanicalCueOptions,
+  type RigidDressing,
+  type RigidDressingSource,
+} from "./animated-dressing.js";
