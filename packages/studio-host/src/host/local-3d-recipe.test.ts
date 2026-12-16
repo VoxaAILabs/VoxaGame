@@ -1,12 +1,26 @@
 import { expect, it } from "vitest";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { isWorkshopScriptCompatible, parseModel, Repairable, RESPONSE_LIMIT, VERIFIED_SCRIPT_LIMIT, type Recipe } from "./local-3d-recipe.js";
+import { isWorkshopScriptCompatible, parseModel, Repairable, RESPONSE_LIMIT, systemPrompt, VERIFIED_SCRIPT_LIMIT, type Recipe } from "./local-3d-recipe.js";
 
 const script = "def build (\n):\n    for key, value in PM_PARAMS.items():\n        pass\nbuild()";
 const params = { span: { type: "number" as const, min: 1, max: 10, value: 3 } };
 const source = { script, params, preserveNodes: ["Body", "车身"] };
 const parent: Recipe = { ...source, scriptHash: sha256Hex(script), glbHash: "a".repeat(64), category: "prop",
   seed: 1, version: 1, origin: "strict-original", blenderVersion: "5.3", optimizerVersion: "fixture", maxTriangles: 1000 };
+
+it("targets Blender 4.1 and newer with current shading, material and host export APIs", () => {
+  const req = { projectId: "p", sessionId: "s", idempotencyKey: "k", category: "vehicle" as const, prompt: "car" };
+  for (const version of ["4.1", "4.10.0", "5.3.0", undefined]) {
+    const prompt = systemPrompt(req, true, version);
+    expect(prompt).toContain(version ?? "4.1+/5.x");
+    for (const api of ["Mesh.use_auto_smooth", "Mesh.calc_normals_split()", "mesh.shade_smooth()", "edge.smooth = False",
+      "Specular IOR Level", "Coat Weight", "Transmission Weight", "Emission Color", "Emission Strength",
+      "Leave finished objects in the scene", "never call bpy.ops.export_scene.gltf()"]) expect(prompt).toContain(api);
+  }
+  for (const version of ["3.6.0", "4.0.2"]) {
+    expect(systemPrompt(req, false, version)).not.toContain("4.1+ removed");
+  }
+});
 
 it("accepts a single complete JSON fence for authoring and edits and reports malformed edit fields", () => {
   const fence = (text: string) => "```json\n" + text + "\n```";

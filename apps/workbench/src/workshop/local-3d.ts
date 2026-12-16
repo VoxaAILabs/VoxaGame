@@ -2788,7 +2788,7 @@ export function createLocal3dWorkshopController(
       activeJobs.set(job.jobId, job);
       for (const event of earlyEventBuffer.sort((a, b) => a.sequence - b.sequence)) {
         if (activeJobs.has(job.jobId) && shouldAcceptLocal3dProgress(job, event)) {
-          applyStageTransition(job, event.stage, event.sequence, event.errorCode);
+          applyStageTransition(job, event.stage, event.sequence, event.errorCode, event.failureDetail);
         }
       }
       if (activeJobs.has(job.jobId)) void backfillJobState(job, gen);

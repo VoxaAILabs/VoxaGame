@@ -884,9 +884,9 @@ export class StudioWorkerBridge {
   async call<T>(
     method: MainToWorkerRpcRequest["method"],
     params?: unknown,
-    timeoutMs = method === "ensureV1Bootstrapped"
-      ? ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS
-      : DEFAULT_WORKER_RPC_TIMEOUT_MS,
+    timeoutMs = method === "startLocal3d" || method === "adoptLocal3d" || method === "undoLocal3dSlotReplace"
+      ? 0
+      : method === "ensureV1Bootstrapped" ? ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS : DEFAULT_WORKER_RPC_TIMEOUT_MS,
     signal?: AbortSignal,
   ): Promise<T> {
     signal?.throwIfAborted();

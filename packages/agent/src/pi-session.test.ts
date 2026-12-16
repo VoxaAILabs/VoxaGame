@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
@@ -86,7 +86,7 @@ describe("PiCodingSession (L15c length continuations & L8 reference image contra
     await rm(workspaceDir, { recursive: true, force: true });
   });
 
-  async function createVisionPiSession(maxTokens = 16384) {
+  async function createVisionPiSession(maxTokens = 16384, isolatedText = false) {
     const faux = fauxProvider({
       provider: "faux-pi-l15c",
       models: [{ id: "faux-vision", name: "Faux Vision", input: ["text", "image"], maxTokens }],
@@ -94,6 +94,7 @@ describe("PiCodingSession (L15c length continuations & L8 reference image contra
     const runtime = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false });
     runtime.registerNativeProvider(faux.provider);
     const session = new PiCodingSession({
+      isolatedText,
       cwd: workspaceDir,
       provider: "faux-pi-l15c",
       modelId: "faux-vision",
@@ -102,8 +103,21 @@ describe("PiCodingSession (L15c length continuations & L8 reference image contra
       apiKey: "unused-fixture-key",
       retrySettings: { enabled: false },
     });
-    return { faux, session };
+    return { faux, session, runtime };
   }
+
+  it.each([true, false])("disables Pi's default HTTP idle timer only for isolated workshop text (%s)", async isolated => {
+    const { faux, session, runtime } = await createVisionPiSession(16384, isolated);
+    const stream = vi.spyOn(runtime, "streamSimple");
+    faux.setResponses([fauxAssistantMessage([fauxText("done")], { stopReason: "stop" })]);
+    const result = await session.run({
+      attemptId: "workshop", mode: "text", command: makeCmd("workshop", "Model"),
+      workspaceDir, systemPrompt: "Return text only", userPrompt: "Model",
+    });
+    expect(result.finalText).toBe("done");
+    // Pi 1.7 maps the disabled setting (0) to the largest supported request delay.
+    expect(stream.mock.calls[0]?.[2]?.timeoutMs).toBe(isolated ? 2_147_483_647 : 300_000);
+  });
 
   it("L15c: auto-continues up to 5 times on stopReason='length' and succeeds on the 5th continuation", async () => {
     expect(MAX_PI_LENGTH_CONTINUATIONS).toBe(5);

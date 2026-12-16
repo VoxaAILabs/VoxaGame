@@ -463,18 +463,19 @@ export function inferLocal3dCategory(hints: {
 
 export function systemPrompt(req: Local3dWorkerStart, editing: boolean, blenderVersion?: string,
   boundSlot = Boolean(req.slotContext)) {
-  const cleanVersion =
-    blenderVersion && /^\d{1,3}(?:\.\d{1,3}){1,2}/.test(blenderVersion.trim())
-      ? blenderVersion.trim()
-      : undefined;
+  const version = /^(\d{1,3})\.(\d{1,3})(?:\.\d{1,3})?\b/.exec(blenderVersion?.trim() ?? "");
+  const modern = !version || Number(version[1]) > 4 || (Number(version[1]) === 4 && Number(version[2]) >= 1);
   return [
     "Design an original game model in Blender using the supplied brief only. Return exactly one JSON object (at most 1 MiB UTF-8), no fences.",
-    cleanVersion
-      ? `Target local Blender version: ${cleanVersion}. Do NOT use APIs removed in Blender 4.1+/5.x (such as mesh.use_auto_smooth, mesh.auto_smooth_angle, or mesh.calc_normals_split()). Prefer bmesh and direct bpy.data APIs over context-sensitive bpy.ops operators (e.g., bpy.ops.object.modifier_apply or mode switches) that fail with poll() context errors.`
-      : "Target Blender 4.1+/5.x compatibility. Do NOT use removed APIs (such as mesh.use_auto_smooth, mesh.auto_smooth_angle, or mesh.calc_normals_split()). Prefer bmesh and direct bpy.data APIs over context-sensitive bpy.ops operators that fail with poll() context errors.",
+    `Target Blender ${version?.[0] ?? "4.1+/5.x"}. Prefer bmesh and bpy.data over context-sensitive bpy.ops that can fail poll().`,
+    ...(modern ? [
+      "Blender 4.1+ removed Mesh.use_auto_smooth, Mesh.auto_smooth_angle and Mesh.calc_normals_split(), so use mesh.shade_smooth() and mark sharp edges with bmesh (edge.smooth = False).",
+      'Use Principled BSDF inputs "Specular IOR Level", "Coat Weight", "Transmission Weight", "Emission Color" and "Emission Strength" instead of legacy 3.x names.',
+    ] : []),
+    "Leave finished objects in the scene for the host exporter and never call bpy.ops.export_scene.gltf().",
     "bpy, bmesh, Vector, Euler, Matrix, random, math are preloaded; standard modeling/math imports (bpy, bmesh, mathutils, bl_math, numpy and numpy.* math submodules, safe bpy_extras submodules mesh_utils/object_utils/node_shader_utils/bmesh_utils/view3d_utils/anim_utils/armature_utils, math, cmath, random, colorsys, itertools, functools, operator, collections, dataclasses, typing, enum, copy, statistics, bisect, heapq, array, re, json, fractions, decimal, numbers, string, abc, contextlib, struct, hashlib, uuid, textwrap, unicodedata, pprint), collections/sub-collections (.objects.link/.children.link), shader node_tree.links.new, and helper classes are allowed. Never use OS/file/network/subprocess/dynamic-eval imports or APIs (os, sys, subprocess, socket, pathlib, shutil, bpy_extras.io_utils, open, eval, exec, bpy.ops.wm, bpy.data.libraries, filepath). Host owns file I/O and glTF export.",
     "Use random.seed(PM_SEED) for randomness. Build distinct named parts in functions and call them, use independent named materials, bevels and readable proportions.",
-    "Use stable, unique Unicode node names without control characters, meters, Z up, ground at z=0, front -Y. Host exports glTF. Preserve salient silhouette and 2-3 identifying features.",
+    "Use stable, unique Unicode node names without control characters, meters, Z up, ground at z=0, front -Y. Preserve salient silhouette and 2-3 identifying features.",
     !boundSlot ? "Static display model. Honor the brief's pose, anatomy and wheel layout." :
       req.category === "character" ? "Character in neutral T-pose, separated arms, no promised rig." :
       req.category === "vehicle" ? "For this vehicle slot, preserve separate wheels and centered axle pivots." : "Static prop.",

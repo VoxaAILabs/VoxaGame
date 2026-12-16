@@ -485,6 +485,8 @@ type StudioCodingSession = CodingSession & {
 };
 
 export interface StudioHostOptions {
+  /** Optional post-dequeue deadline for local 3D only. Interactive jobs have no deadline. */
+  jobTimeoutMs?: number;
   probeLocal3dModel?: (jobId?: string) => Promise<import("@pressmake/protocol").Local3dModel | undefined>;
   onLocal3dProgress?: (progress: import("@pressmake/protocol").Local3dProgress) => void;
   /** Pluggable Playtest executor: CLI/tests inject PlaywrightPlaytestRunner; Desktop injects ElectronPlaytestRunner! */

@@ -77,6 +77,22 @@ describe("local-3d last-failure persistence & diagnostics ZIP inclusion", () => 
     },
   };
 
+  it("persists the repair cause and final provider failure without inventing a job budget", async () => {
+    const dir = await makeTempDir("pm-l3d-repair-");
+    const detail = {
+      stage: "model_generation", reasonCode: "LOCAL_3D_MODEL_FAILED", modelSubreason: "stream_disconnected",
+      repairCause: { stage: "blender_exec", reasonCode: "BLENDER_EXIT_NONZERO", exceptionType: "AttributeError",
+        ruleId: "deprecated_use_auto_smooth", lineNumber: 4 },
+      attempt: 2, resourceCounts: { modelCalls: 2, repairRounds: 1 },
+    } as const;
+    const record = buildLocal3dLastFailureRecord({ ...sampleProgress, errorCode: detail.reasonCode, failureDetail: detail });
+    expect(await writeLocal3dLastFailureAtomic(dir, record)).toBe(true);
+    const saved = await readValidLocal3dLastFailure(dir);
+    expect(saved).toMatchObject(detail);
+    expect(saved).not.toHaveProperty("remainingBudgetMs");
+    expect(saved).not.toHaveProperty("timeoutMs");
+  });
+
   it("stores only typed model evidence with the same reference, 0600 permissions and 4 KiB bound", async () => {
     const dir = await makeTempDir("pm-l3d-model-");
     const model = { modelSubreason: "stream_disconnected", modelProvider: "codex-cli", modelId: "gpt-6.3-astra",

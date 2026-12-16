@@ -381,11 +381,16 @@ export class Local3dModelError extends Error {
 }
 
 const modelFields = Local3dModelFailureSchema.partial().shape;
-export const Local3dFailureDetailSchema = BlenderFailureDetailSchema.extend({
-  ...modelFields,
-  diagnosticId: Local3dDiagnosticIdSchema.optional(),
+// Preserve only the last redacted cause sent for repair, never the script or repair prompt.
+const repairCause = BlenderFailureDetailSchema.extend({
   editField: z.enum(["params", "baseHash", "old", "replacement", "conflict", "object"]).optional(),
   receiptStatus: BlenderAssetJobStatusSchema.optional(),
+  intakeIssues: z.array(Local3dIntakeIssueSchema).max(16).optional(),
+}).strict();
+export const Local3dFailureDetailSchema = repairCause.extend({
+  ...modelFields,
+  diagnosticId: Local3dDiagnosticIdSchema.optional(),
+  repairCause: repairCause.optional(),
   attempt: z.number().int().positive().max(16).optional(),
   category: category.optional(),
   blenderVersion: Local3dStrictVersionSchema.optional(),
@@ -393,7 +398,6 @@ export const Local3dFailureDetailSchema = BlenderFailureDetailSchema.extend({
   remainingBudgetMs: durationMs.optional(),
   stageDurationsMs: Local3dStageDurationsSchema.optional(),
   resourceCounts: Local3dResourceCountsSchema.optional(),
-  intakeIssues: z.array(Local3dIntakeIssueSchema).max(16).optional(),
   cleanupFailed: z.boolean().optional(),
 }).strict();
 export type Local3dFailureDetail = z.infer<typeof Local3dFailureDetailSchema>;
@@ -409,6 +413,7 @@ export const Local3dLastFailureRecordSchema = z.object({
   errorCode: z.string().regex(/^[A-Z0-9_]{1,80}$/),
   stage: Local3dFailureStageSchema,
   reasonCode: Local3dFailureReasonCodeSchema,
+  repairCause: repairCause.optional(),
   ruleId: Local3dFailureRuleIdSchema.optional(),
   blockedModule: Local3dBlockedModuleSchema.optional(),
   receiptStatus: BlenderAssetJobStatusSchema.optional(),
