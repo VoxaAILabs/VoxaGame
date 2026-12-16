@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   hexToBase32Digest,
   type BuiltArtifact,
@@ -1184,11 +1184,14 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
   it("enforces visual-review-v2 formal publish and full ship gate while allowing draft preview", async () => {
     const h = await setupHarness({ visualGateMode: "visual-review-v2" });
 
-    const frameRelPath = "frames/visual-review-desktop-01.png";
+    let frameRelPath = "";
     const framePng = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(180) });
-    const frameAbsPath = path.join(h.store.storeRoot, frameRelPath);
-    await mkdir(path.dirname(frameAbsPath), { recursive: true });
-    await writeFile(frameAbsPath, framePng);
+    h.setOnPlaytestRun(async ({ evidenceOutputDir }) => {
+      const frameAbsPath = path.join(evidenceOutputDir, "frames", "visual-review-desktop-01.png");
+      await mkdir(path.dirname(frameAbsPath), { recursive: true });
+      await writeFile(frameAbsPath, framePng);
+      frameRelPath = path.relative(h.store.storeRoot, frameAbsPath).split(path.sep).join("/");
+    });
     const frameSha = sha256Hex(framePng);
 
     const makeManifest = (digestHex: string) => ({
@@ -1293,6 +1296,27 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
     expect(() => h.ledger.publishVerifiedRevision(h.project.projectId, 1)).toThrow(PromotionGateError);
     expect(h.ledger.getProject(h.project.projectId)!.pointers.publishedRev).toBeNull();
 
+    // A fresh check cannot supply the previous run's real, byte-identical frame path.
+    const previousManifest = reusedShip.evidence.visualReviewEvidence!;
+    h.setTransformFullEvidence((ev) => ({
+      ...ev, visualGateMode: "visual-review-v2", visualDeliveryStatus: "pending_visual_review",
+      visualReviewEvidence: previousManifest,
+    }));
+    const staleFrames = await h.orchestrator.runFullShipVerification();
+    expect(staleFrames.promotable).toBe(false);
+    expect(staleFrames.reasons.join(" ")).toContain("outside this attempt");
+
+    // A single-manifest engine cannot bypass the frame check by dropping every manifest.
+    h.setTransformFullEvidence((ev) => ({
+      ...ev, visualGateMode: "visual-review-v2", visualDeliveryStatus: "pending_visual_review",
+    }));
+    const missing = await h.orchestrator.runFullShipVerification();
+    expect(missing.promotable).toBe(false);
+    expect(missing.reasons).toContain("Missing visual review evidence manifest");
+    expect(() => h.ledger.publishVerifiedRevision(h.project.projectId, 1, {
+      purpose: "creator_distribution",
+    })).toThrow(PromotionGateError);
+
     // 4b. Forged visual_passed status string WITHOUT a bound verdict MUST fail full ship check & formal publish
     h.setTransformFullEvidence((ev) => ({
       ...ev,
@@ -1335,10 +1359,10 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
     const pngB = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(210) });
     let activePng = pngA;
     let frameSeq = 0;
-    const writeFrameForRun = async (png: Buffer) => {
+    const writeFrameForRun = async (png: Buffer, outputDir = h.store.storeRoot) => {
       frameSeq += 1;
-      const relPath = `frames/ship-run-${frameSeq}.png`;
-      const absPath = path.join(h.store.storeRoot, relPath);
+      const absPath = path.join(outputDir, "frames", `ship-run-${frameSeq}.png`);
+      const relPath = path.relative(h.store.storeRoot, absPath).split(path.sep).join("/");
       await mkdir(path.dirname(absPath), { recursive: true });
       await writeFile(absPath, png);
       return { relPath, absPath, sha: sha256Hex(png) };
@@ -1405,14 +1429,17 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
       reviewedAtIso: "2026-12-16T00:00:00.000Z",
     });
 
-    h.setOnPlaytestRun(async () => {
-      currentFrame = await writeFrameForRun(activePng);
+    let attachDuringPlaytest: (() => void) | undefined;
+    let freshDowngrade = false;
+    h.setOnPlaytestRun(async ({ evidenceOutputDir }) => {
+      currentFrame = await writeFrameForRun(activePng, evidenceOutputDir);
+      attachDuringPlaytest?.();
     });
     h.setTransformFullEvidence((ev) => ({
       ...ev,
       visualGateMode: "visual-review-v2",
       playabilityStatus: "verified",
-      visualDeliveryStatus: "pending_visual_review",
+      visualDeliveryStatus: freshDowngrade ? "visual_needs_refinement" : "pending_visual_review",
       visualReviewEvidence: makeManifest(ev.artifactDigestHex, currentFrame),
     }));
 
@@ -1443,24 +1470,46 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
     expect(shipPreserves86.promotable).toBe(true);
     expect(shipPreserves86.evidence.visualCriticVerdict?.overallScore).toBe(86);
     expect(shipPreserves86.evidence.visualDeliveryStatus).toBe("visual_passed");
+    expect(h.ledger.getCurrentShipEvidence(rev1)).toBeNull();
+    expect(h.ledger.getCurrentShipEvidence({ ...shipPreserves86.revision, projectId: "foreign" })).toBeNull();
+
+    freshDowngrade = true;
+    const downgraded = await h.orchestrator.runFullShipVerification();
+    expect(downgraded.promotable).toBe(true);
+    expect(downgraded.evidence.visualDeliveryStatus).toBe("visual_needs_refinement");
+    expect(() => h.ledger.assertRevisionPublishable(h.project.projectId, 1)).toThrow(PromotionGateError);
+    freshDowngrade = false;
 
     // 3. Attach a newer 77-score verdict with 5 suggestions on top of v1:
     //    MUST NOT be masked by the earlier 86-score pass in immutable history!
-    const attached77 = h.ledger.attachVisualCriticVerdict({
+    const attach77 = () => h.ledger.attachVisualCriticVerdict({
       projectId: h.project.projectId,
       revision: 1,
       expectedCasVersion: 1,
       expectedArtifactDigestHex: rev1.artifactDigestHex,
       verdict: makeVerdict(rev1.artifactDigestHex, hashA, 77, "needs_targeted_refinement", 5),
     });
-    expect(attached77.evidence.visualDeliveryStatus).toBe("visual_needs_refinement");
-    expect(attached77.evidence.visualCriticVerdict?.defects).toHaveLength(5);
-
+    attachDuringPlaytest = attach77;
     const shipPreserves77 = await h.orchestrator.runFullShipVerification({ skipIfAlreadyVerified: false });
+    attachDuringPlaytest = undefined;
     expect(shipPreserves77.promotable).toBe(true);
     expect(shipPreserves77.evidence.visualCriticVerdict?.overallScore).toBe(77);
     expect(shipPreserves77.evidence.visualCriticVerdict?.defects).toHaveLength(5);
     expect(shipPreserves77.evidence.visualDeliveryStatus).toBe("visual_needs_refinement");
+
+    // A verdict written after the read but before SQLite persistence must win the pointer race.
+    const saveBundle = h.store.saveEvidenceBundle.bind(h.store);
+    const saveSpy = vi.spyOn(h.store, "saveEvidenceBundle").mockImplementationOnce(async (bundle) => {
+      const saved = await saveBundle(bundle);
+      attach77();
+      return saved;
+    });
+    try {
+      await expect(h.orchestrator.runFullShipVerification()).rejects.toThrow(/evidence changed/);
+      expect(h.ledger.getRevision(h.project.projectId, 1)!.evidenceId).not.toBe(shipPreserves77.revision.evidenceId);
+    } finally {
+      saveSpy.mockRestore();
+    }
 
     // 4. Construct v5-style failed ship check row under lease (playabilityStatus="verified" but verificationLevel="failed")
     const preFailEvidence = h.ledger.getEvidence(h.ledger.getRevision(h.project.projectId, 1)!.evidenceId)!;
@@ -1542,6 +1591,7 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
 
     // 6. Changed frame pixels (pngB): fresh frames are valid with a DIFFERENT manifest hash ->
     //    never transplant old 86 or 77 verdict onto different frames; keep pending!
+    expect(attach77().evidence.visualCriticVerdict?.overallScore).toBe(77);
     activePng = pngB;
     const changedFramesShip = await h.orchestrator.runFullShipVerification({ skipIfAlreadyVerified: false });
     expect(changedFramesShip.promotable).toBe(true);

@@ -4116,6 +4116,9 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       );
       const runFullShipVerification = vi.fn();
       const publishProjectToCloud = vi.fn();
+      const secretError = new Error("This version /opt/private/keyring?access_token=opaque-value");
+      const setDeploySecret = vi.fn().mockRejectedValue(secretError);
+      const deleteDeploySecret = vi.fn().mockRejectedValue(secretError);
       const showToast = vi.fn();
       const i18n = createWorkbenchI18n({ initialLocale: locale, storage: null });
       const exporter = createExportPopover({
@@ -4124,6 +4127,8 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
           getShareSummary,
           runFullShipVerification,
           publishProjectToCloud,
+          setDeploySecret,
+          deleteDeploySecret,
           pickExportZipPath: vi.fn(async () => ({ canceled: false, path: "/tmp/out.zip" })),
           listDeploySecrets: vi.fn(async () => []),
         } as never,
@@ -4156,7 +4161,8 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
         engineId: "three-3d",
         artifactDigestHex: V5_DIGEST,
       };
-      return { dom, exporter, cloudTarget, summaryResolvers, runFullShipVerification, publishProjectToCloud, showToast };
+      return { dom, exporter, cloudTarget, summaryResolvers, runFullShipVerification, publishProjectToCloud,
+        setDeploySecret, deleteDeploySecret, showToast };
     };
 
     const flush = async () => {
@@ -4208,14 +4214,37 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       await flush();
       expect(zh.exporter.getShipCheckStateForCloudTarget(zh.cloudTarget)?.status).toBe("passed");
 
+      // A host response without a full pass must revoke the cached technical pass.
+      zh.exporter.refreshExportShipReadiness(zh.exporter.getExportTarget());
+      zh.summaryResolvers.shift()!({
+        revision: 5,
+        readiness: { status: "unknown", readyForInstantShare: true, recommendsFullShipCheck: false },
+      });
+      await flush();
+      expect(zh.exporter.getShipCheckStateForCloudTarget(zh.cloudTarget)?.status).toBe("needs_check");
+
+      // Local exports with warnings have no verified online deployment.
+      zh.publishProjectToCloud.mockResolvedValueOnce({
+        ok: true, providerId: "byo-zip", verifiedLive: false, uploadedFiles: 2, totalBytes: 1024,
+        warnings: ["当前版本 /opt/staging/unlisted-key"],
+      });
+      zh.dom.btnCloudPublishRun.click();
+      await flush();
+      expect(zh.dom.cloudPublishResult.textContent).toContain("请检查导出包");
+      expect(zh.dom.cloudPublishResult.textContent).not.toContain("已成功发布到云端");
+      expect(zh.dom.cloudPublishResult.textContent).not.toContain("unlisted-key");
+
       // Post-publish warning sanitizes internal details & clearly says game was already published
+      zh.dom.selCloudProvider.value = "github-pages";
+      zh.dom.inpGhOwner.value = "example";
+      zh.dom.inpGhRepo.value = "sample";
+      zh.dom.chkCloudVerifyLive.checked = true;
       zh.publishProjectToCloud.mockResolvedValueOnce({
         ok: true,
-        providerId: "byo-zip",
-        verifiedLive: false,
+        providerId: "github-pages",
+        verifiedLive: true,
         uploadedFiles: 2,
         totalBytes: 1024,
-        outZipPath: "/tmp/out.zip",
         warnings: [
           'Release published, but local published revision status could not be updated: PromotionGateError: Cannot publish v5: visualDeliveryStatus="visual_passed" at /Users/kf/.pressmake/ledger.sqlite Bearer sk-secret9999999',
         ],
@@ -4228,6 +4257,20 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       expect(zhResultText).not.toContain("visualDeliveryStatus");
       expect(zhResultText).not.toContain("/Users/kf");
       expect(zhResultText).not.toContain("sk-secret");
+
+      zh.dom.inpCloudSecret.value = "test-only";
+      zh.dom.btnCloudSaveSecret.click();
+      await flush();
+      expect(zh.setDeploySecret).toHaveBeenCalledOnce();
+      zh.setDeploySecret.mockResolvedValueOnce({ configuredProviders: ["github-pages"] });
+      zh.dom.inpCloudSecret.value = "test-only";
+      zh.dom.btnCloudSaveSecret.click();
+      await flush();
+      expect(zh.dom.btnCloudDeleteSecret.disabled).toBe(false);
+      zh.dom.btnCloudDeleteSecret.click();
+      await flush();
+      expect(zh.deleteDeploySecret).toHaveBeenCalledOnce();
+      expect(JSON.stringify(zh.showToast.mock.calls)).not.toContain("opaque-value");
 
       // 2. en-US: legacy protocol error + unknown exception with stack/path/token sanitized cleanly!
       const en = makeExporter("en-US");

@@ -90,7 +90,7 @@ export { CREATOR_REPORTING_PROMPT_BLOCK, buildCreatorReportingPromptBlock };
 
 const LIVE_CHAT_REVISION = -1;
 
-export type RevisionPublishPurpose = "creator_distribution" | "formal_visual_delivery";
+type RevisionPublishPurpose = "creator_distribution" | "formal_visual_delivery";
 
 export function computeVisualReviewManifestHashes(manifest: VisualReviewEvidenceManifest): {
   contentHash: string;
@@ -2649,7 +2649,7 @@ export class LocalLedger {
     });
   }
 
-  private verifyVisualReviewFrameFiles(evidence: PlaytestEvidence): VisualReviewEvidenceManifest | undefined {
+  private verifyVisualReviewFrameFiles(evidence: PlaytestEvidence, attemptId?: string): VisualReviewEvidenceManifest | undefined {
     const topManifest = evidence.visualReviewEvidence;
     const nestedManifest = evidence.visualAssessment?.visualReviewEvidence;
     const captures = evidence.visualReviewManifests;
@@ -2668,6 +2668,10 @@ export class LocalLedger {
         throw new PromotionGateError(
           `Nested visual review evidence manifest binding mismatch (digest=${parsed.artifactDigestHex}, seed=${parsed.seed})`,
         );
+      }
+      if (topManifest && (canonicalJson(topManifest.frames) !== canonicalJson(parsed.frames) ||
+          canonicalJson(topManifest.viewport) !== canonicalJson(parsed.viewport))) {
+        throw new PromotionGateError("Inconsistent primary and nested visual review frames");
       }
     }
     if (captures?.length) {
@@ -2698,7 +2702,10 @@ export class LocalLedger {
       }
     }
 
-    if (manifestsToVerify.length > 0 && this.dbPath !== ":memory:") {
+    if (manifestsToVerify.length > 0) {
+      if (this.dbPath === ":memory:") {
+        throw new PromotionGateError("Visual review frames require a persistent evidence store");
+      }
       const casRoot = path.join(path.dirname(this.dbPath), "cas");
       const verifiedPaths = new Map<string, string>();
       for (const currentManifest of manifestsToVerify) {
@@ -2714,17 +2721,20 @@ export class LocalLedger {
             }
             continue;
           }
-          const candidatePath = path.join(casRoot, normalized);
-          const fallbackPath = path.join(casRoot, "evidence", normalized);
-          let candidatePresent = false;
+          let targetPath = path.join(casRoot, normalized);
           try {
-            lstatSync(candidatePath);
-            candidatePresent = true;
-          } catch {
-            candidatePresent = false;
-          }
-          const targetPath = candidatePresent ? candidatePath : fallbackPath;
-          try {
+            if (attemptId) {
+              const dir = /^evidence\/([^/]+)\//.exec(normalized)?.[1];
+              if (!dir || (dir !== attemptId &&
+                  (!dir.startsWith(attemptId + "-r") || !/^\d+$/.test(dir.slice(attemptId.length + 2))))) {
+                throw new Error("Visual review frame is outside this attempt's evidence directory");
+              }
+            } else if (!normalized.startsWith("evidence/")) {
+              // Older stored manifests can be relative to either the CAS or the evidence root.
+              if (!lstatSync(targetPath, { throwIfNoEntry: false })) {
+                targetPath = path.join(casRoot, "evidence", normalized);
+              }
+            }
             assertNoSymlinkPathSync(targetPath, { leaf: "file" });
             const fd = openSync(targetPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK);
             try {
@@ -2753,16 +2763,12 @@ export class LocalLedger {
     return manifest;
   }
 
-  verifyVisualReviewManifestFiles(evidence: PlaytestEvidence): VisualReviewEvidenceManifest | undefined {
-    const manifest = this.verifyVisualReviewFrameFiles(evidence);
+  verifyVisualReviewManifestFiles(evidence: PlaytestEvidence, attemptId?: string): VisualReviewEvidenceManifest | undefined {
+    const manifest = this.verifyVisualReviewFrameFiles(evidence, attemptId);
     const verdict = evidence.visualCriticVerdict;
     const explicitVisualPassed =
       evidence.visualDeliveryStatus === "visual_passed" ||
       evidence.visualAssessment?.visualDeliveryStatus === "visual_passed";
-
-    if (verdict?.decision === "visual_passed" && !manifest) {
-      throw new PromotionGateError("Inconsistent desktop and mobile visual capture");
-    }
 
     if (!verdict) {
       if (explicitVisualPassed) {
@@ -2779,13 +2785,14 @@ export class LocalLedger {
       );
     }
 
-    if (manifest) {
-      const { contentHash, rawHash } = computeVisualReviewManifestHashes(manifest);
-      if (verdict.evidenceManifestHash !== contentHash && verdict.evidenceManifestHash !== rawHash) {
-        throw new PromotionGateError(
-          "Visual critic verdict evidenceManifestHash does not match visualReviewEvidence manifest",
-        );
-      }
+    if (!manifest) {
+      throw new PromotionGateError("Missing visual review evidence manifest for visual critic verdict");
+    }
+    const { contentHash, rawHash } = computeVisualReviewManifestHashes(manifest);
+    if (verdict.evidenceManifestHash !== contentHash && verdict.evidenceManifestHash !== rawHash) {
+      throw new PromotionGateError(
+        "Visual critic verdict evidenceManifestHash does not match visualReviewEvidence manifest",
+      );
     }
 
     if (verdict.decision === "visual_passed") {
@@ -3104,6 +3111,7 @@ export class LocalLedger {
   recordFailedShipVerification(params: {
     projectId: string;
     revision: number;
+    expectedEvidenceId?: string;
     evidence: PlaytestEvidence;
     attemptId?: string;
     lease: { leaseId: string; workerEpoch: number };
@@ -3114,6 +3122,9 @@ export class LocalLedger {
       const rev = this.getRevision(params.projectId, params.revision);
       if (!rev) {
         throw new Error(`Revision v${params.revision} not found for project ${params.projectId}`);
+      }
+      if (params.expectedEvidenceId !== undefined && rev.evidenceId !== params.expectedEvidenceId) {
+        throw new LedgerConflictError("Revision evidence changed during ship verification");
       }
       if (rawEvidence.artifactDigestHex !== rev.artifactDigestHex) {
         throw new PromotionGateError(
@@ -3147,6 +3158,28 @@ export class LocalLedger {
     });
   }
 
+  /** Only the currently linked row may serve as cached proof or supply a previous verdict. */
+  getCurrentShipEvidence(rev: RevisionRecord): PlaytestEvidence | null {
+    const row = this.db.prepare(`
+      SELECT e.evidence_json, e.verification_level, e.promotable
+      FROM revisions r JOIN playtest_evidence e ON e.evidence_id = r.evidence_id
+      WHERE r.project_id = ? AND r.revision = ? AND r.evidence_id = ?
+        AND e.project_id = r.project_id AND e.artifact_digest_hex = r.artifact_digest_hex
+        AND r.artifact_digest_hex = ?
+    `).get(rev.projectId, rev.revision, rev.evidenceId, rev.artifactDigestHex) as
+      | { evidence_json: string; verification_level: string; promotable: number }
+      | undefined;
+    if (!row) return null;
+    try {
+      const ev = PlaytestEvidenceSchema.parse(JSON.parse(row.evidence_json));
+      return ev.evidenceId === rev.evidenceId && ev.artifactDigestHex === rev.artifactDigestHex &&
+        ev.verificationLevel === row.verification_level && Number(ev.promotable) === row.promotable
+        ? ev : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Shared DB-trusted full-ship technical verification used by new writes (`recordFullShipVerification`),
    * cached ship reuse (`skipIfAlreadyVerified`), and creator distribution checks.
@@ -3167,6 +3200,9 @@ export class LocalLedger {
     manifest?: VisualReviewEvidenceManifest;
   } {
     const evidence = PlaytestEvidenceSchema.parse(params.evidence);
+    if (evidence.needsFullShipCheck || evidence.verificationTrack === "fast_tweak") {
+      throw new PromotionGateError("Evidence still requires full gameplay_verified ship verification");
+    }
     const policy = this.getProjectPolicy(params.projectId);
     if (!policy) {
       throw new PromotionGateError(
@@ -3216,7 +3252,7 @@ export class LocalLedger {
       throw new PromotionGateError(`Full ship verification rejected v${params.revision.revision}: ${detail}`);
     }
     this.verifyVisualAssessmentFiles(evidence, params.attemptId);
-    const manifest = this.verifyVisualReviewManifestFiles(evidence);
+    const manifest = this.verifyVisualReviewManifestFiles(evidence, params.attemptId);
     this.verifyUiCraftFiles(evidence, profile, params.attemptId);
     this.verifyTerminalFrames(evidence, profile, params.attemptId);
     return {
@@ -3234,6 +3270,7 @@ export class LocalLedger {
   recordFullShipVerification(params: {
     projectId: string;
     revision: number;
+    expectedEvidenceId?: string;
     evidence: PlaytestEvidence;
     seed: number;
     startSceneId: string;
@@ -3247,6 +3284,9 @@ export class LocalLedger {
       const rev = this.getRevision(params.projectId, params.revision);
       if (!rev) {
         throw new Error(`Revision v${params.revision} not found for project ${params.projectId}`);
+      }
+      if (params.expectedEvidenceId !== undefined && rev.evidenceId !== params.expectedEvidenceId) {
+        throw new LedgerConflictError("Revision evidence changed during ship verification");
       }
       this.verifyFullShipEvidence({
         projectId: params.projectId,
@@ -3994,6 +4034,7 @@ export class LocalLedger {
     }
     const ev = PlaytestEvidenceSchema.parse(JSON.parse(evRow.evidence_json));
     if (
+      ev.evidenceId !== rev.evidenceId ||
       !ev.promotable ||
       ev.artifactDigestHex !== rev.artifactDigestHex ||
       ev.verificationLevel === "failed" ||
@@ -4370,9 +4411,7 @@ export class LocalLedger {
         if (verdict.decision !== "visual_passed") continue;
         if (!evaluateVisualCriticGate(verdict).passed) continue;
         this.verifyVisualReviewManifestFiles(ev);
-        // The ship orchestrator copies a singular manifest when supplied. Never overwrite
-        // fresh viewport paths with a flattened historical set. Its verdict is rechecked
-        // against the fresh combined hash and files during promotion.
+        // Background reviewers consume singular manifests only. Ship checks use the current revision.
         const manifest = ev.visualReviewManifests ? undefined : reviewManifestForEvidence(ev);
         return {
           evidence: ev,

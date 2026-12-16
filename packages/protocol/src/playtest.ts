@@ -1162,7 +1162,8 @@ export function resolveVisualDeliveryStatus(
       ? "pending_visual_review"
       : "not_captured";
   }
-  if (explicit) return explicit;
+  // A status label alone cannot certify a v2 capture without an evaluated verdict.
+  if (explicit && (mode !== "visual-review-v2" || explicit !== "visual_passed")) return explicit;
   if (mode === "legacy-proxy") {
     return evidence.visualAssessment ? "legacy_proxy_only" : "not_captured";
   }
@@ -1745,6 +1746,11 @@ export function evaluatePromotionGate(
   }
 
   if (isVisualReviewV2) {
+    const requireFrames = expected.requireVisualDelivery === true || expected.requireVisualReviewFrames === true;
+    const reviewManifest = ev.visualReviewEvidence ?? va?.visualReviewEvidence;
+    if (requireFrames && !reviewManifest && !ev.visualReviewManifests?.length) {
+      reasons.push("Missing visual review evidence manifest");
+    }
     for (const vp of profile.viewports) {
       const env = ev.environments.find(e => e.viewportId === vp.id);
       if (env?.gameplayCanvasBackend === "webgpu") {
@@ -1758,8 +1764,7 @@ export function evaluatePromotionGate(
           reasons.push("Missing same-frame WebGPU scene evidence for " + vp.id);
         }
       }
-      if ((expected.requireVisualDelivery === true || expected.requireVisualReviewFrames === true) &&
-          profile.engineId === "three-3d" &&
+      if (requireFrames && profile.engineId === "three-3d" &&
           (profile.viewports.length > 1 || ev.visualReviewManifests)) {
         const manifest = ev.visualReviewManifests?.find(m => m.viewport.id === vp.id);
         if (!manifest || manifest.viewport.width !== vp.width || manifest.viewport.height !== vp.height ||
@@ -1771,7 +1776,6 @@ export function evaluatePromotionGate(
         }
       }
     }
-    const reviewManifest = ev.visualReviewEvidence ?? va?.visualReviewEvidence;
     if (reviewManifest) {
       if (reviewManifest.artifactDigestHex !== expected.artifactDigestHex) {
         reasons.push(

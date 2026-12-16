@@ -1804,7 +1804,10 @@ export class CloudPublishPanel {
       this.quickFlowBanner = {
         tone: "warn",
         kind: "target-changed",
-        message: prepared.reason ?? this.opts.t("pmCloud.quick.targetChanged"),
+        message: formatPublishErrorReason(prepared.reason, {
+          locale: detectLocaleFromTranslator(this.opts.t),
+          fallback: this.opts.t("pmCloud.quick.targetChanged"),
+        }),
       };
       return;
     }
@@ -2202,10 +2205,10 @@ export class CloudPublishPanel {
         } finally {
           if (gen === this.generation) this.shipCheckBusyLocal = false;
         }
-        if (!isCurrent()) return null;
+        if (!isCurrent() || !isSameCloudPublishTarget(this.getReadyTarget(), target)) return null;
         if (passed !== false && typeof this.opts.onEnsureShipCheckReadiness === "function") {
           const confirmed = await this.opts.onEnsureShipCheckReadiness(target).catch(() => null);
-          if (!isCurrent()) return null;
+          if (!isCurrent() || !isSameCloudPublishTarget(this.getReadyTarget(), target)) return null;
           const expectedKey = makeDraftKey(target)!;
           const confirmedMatchesTarget =
             confirmed !== null &&

@@ -2290,12 +2290,21 @@ export class TurnOrchestrator {
     const seed = options?.seed ?? candidateProfile.defaultSeed;
     const startSceneId = options?.startSceneId ?? candidateProfile.defaultSceneId;
 
+    const ensured = await ensureSealedArtifactForRevision({
+      store: this.deps.store,
+      engine: this.deps.engine,
+      revision: rev,
+      timeoutMs: this.buildTimeoutMs,
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+    assertNotAborted(options.signal, "after verifying sealed artifact");
     if (options?.skipIfAlreadyVerified) {
-      const existingEvidence = this.deps.ledger.getEvidence(rev.evidenceId);
+      const existingEvidence = this.deps.ledger.getCurrentShipEvidence(rev);
       if (
         existingEvidence &&
         existingEvidence.verificationLevel === "gameplay_verified" &&
-        rev.needsFullShipCheck !== true
+        rev.needsFullShipCheck !== true &&
+        rev.verificationTrack !== "fast_tweak"
       ) {
         let reusable = false;
         try {
@@ -2313,14 +2322,6 @@ export class TurnOrchestrator {
           reusable = false;
         }
         if (reusable) {
-          await ensureSealedArtifactForRevision({
-            store: this.deps.store,
-            engine: this.deps.engine,
-            revision: rev,
-            timeoutMs: this.buildTimeoutMs,
-            ...(options?.signal ? { signal: options.signal } : {}),
-          });
-          assertNotAborted(options?.signal, "after verifying sealed artifact");
           return {
             revision: rev,
             promotable: true,
@@ -2332,13 +2333,6 @@ export class TurnOrchestrator {
       }
     }
 
-    const ensured = await ensureSealedArtifactForRevision({
-      store: this.deps.store,
-      engine: this.deps.engine,
-      revision: rev,
-      timeoutMs: this.buildTimeoutMs,
-      ...(options?.signal ? { signal: options.signal } : {}),
-    });
     assertNotAborted(options?.signal, "before full ship playtest");
     const sealedArtifact: BuiltArtifact = {
       manifest: ensured.manifest,
@@ -2378,15 +2372,23 @@ export class TurnOrchestrator {
       needsFullShipCheck: rawEvidence.verificationLevel !== "gameplay_verified",
     };
 
+    // A background verdict can replace the evidence pointer without changing the project CAS.
+    // Re-read after the playtest, then compare this pointer again in the write transaction.
+    const currentRevision = this.deps.ledger.getRevision(projectId, targetRevNum);
+    if (!currentRevision || currentRevision.artifactDigestHex !== rev.artifactDigestHex ||
+        currentRevision.sourceRev !== rev.sourceRev) {
+      throw new LedgerConflictError("Revision changed during ship verification");
+    }
     const isVisualReviewV2 = resolveVisualGateMode(evidence, candidateProfile) === "visual-review-v2";
     if (isVisualReviewV2 && !evidence.visualCriticVerdict) {
       // Carry forward the target revision's current verdict ONLY when both evidence records bind
       // the same artifact digest, exact merged visual-review manifest hash, and intact on-disk frames.
-      const currentEvidence = this.deps.ledger.getEvidence(rev.evidenceId);
+      const currentEvidence = this.deps.ledger.getCurrentShipEvidence(currentRevision);
       const priorVerdict = currentEvidence?.visualCriticVerdict;
       if (
         currentEvidence &&
         priorVerdict &&
+        evidence.artifactDigestHex === rev.artifactDigestHex &&
         currentEvidence.artifactDigestHex === rev.artifactDigestHex &&
         priorVerdict.artifactDigestHex === rev.artifactDigestHex
       ) {
@@ -2403,13 +2405,17 @@ export class TurnOrchestrator {
             let bothVerified = false;
             try {
               this.deps.ledger.verifyVisualReviewManifestFiles(currentEvidence);
-              this.deps.ledger.verifyVisualReviewManifestFiles(evidence);
+              this.deps.ledger.verifyVisualReviewManifestFiles(evidence, verificationAttemptId);
               bothVerified = true;
             } catch {
               bothVerified = false;
             }
             if (bothVerified) {
-              const preservedStatus = resolveVisualDeliveryStatus(currentEvidence, candidateProfile);
+              const preservedStatus =
+                evidence.visualDeliveryStatus === "visual_needs_refinement" ||
+                evidence.visualAssessment?.visualDeliveryStatus === "visual_needs_refinement"
+                  ? "visual_needs_refinement"
+                  : resolveVisualDeliveryStatus(currentEvidence, candidateProfile);
               evidence = PlaytestEvidenceSchema.parse({
                 ...evidence,
                 visualCriticVerdict: priorVerdict,
@@ -2463,6 +2469,7 @@ export class TurnOrchestrator {
         updatedRevision = this.deps.ledger.recordFullShipVerification({
           projectId,
           revision: rev.revision,
+          expectedEvidenceId: currentRevision.evidenceId,
           evidence: persistedEvidence,
           seed,
           startSceneId,
@@ -2483,6 +2490,7 @@ export class TurnOrchestrator {
       updatedRevision = this.deps.ledger.recordFailedShipVerification({
         projectId,
         revision: rev.revision,
+        expectedEvidenceId: currentRevision.evidenceId,
         evidence: persistedEvidence,
         attemptId: verificationAttemptId,
         lease,

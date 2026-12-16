@@ -36,6 +36,7 @@ import {
   type CloudPublishTargetInfo,
 } from "./index.js";
 import { renderLocalCloudQrSvg } from "./local-qr-svg.js";
+import { formatPublishErrorReason, formatPublishWarning, sanitizeRenderedPublishError } from "./publish-errors.js";
 
 // ============================================================================
 // Lightweight Safe DOM Harness (throws on any unsafe innerHTML assignment)
@@ -2680,6 +2681,54 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     expect(captured[3]?.publishOpId).toBe("op-3");
   });
 
+  it.each(["zh-CN", "en-US"])("never trusts diagnostic suffixes after localized prefixes in %s", (locale) => {
+    const privateSuffix = " /opt/private/creator-key?access_token=opaque-value";
+    for (const prefix of ["当前版本", "发布失败：当前版本", "This version", "Pre-publish check failed · Retry: This version"]) {
+      expect(formatPublishErrorReason(prefix + privateSuffix, { locale })).not.toContain("opaque-value");
+      expect(sanitizeRenderedPublishError(prefix + privateSuffix, { locale })).not.toContain("/opt/");
+    }
+    for (const prefix of ["游戏已成功发布", "Your game is already published"]) {
+      expect(formatPublishWarning(prefix + privateSuffix, { locale })).not.toContain("opaque-value");
+    }
+    const warning = formatPublishErrorReason("Release published, but local published revision failed: visualDeliveryStatus" +
+      privateSuffix, { locale });
+    expect(warning).toContain(locale === "zh-CN" ? "无需重复上传" : "No need to upload again");
+    expect(warning).not.toContain("opaque-value");
+  });
+
+  it.each(["unlisted", "public"] as const)("blocks %s upload on a stale host confirmation despite local success", async (visibility) => {
+    const target = makeTarget({ revision: 5, casVersion: 7, artifactDigestHex: "e".repeat(64) });
+    for (const mismatch of ["key", "digest", "cas", "missing"] as const) {
+      let current = target;
+      let state: CloudShipCheckState = {
+        revKey: "sess-a:5", status: "failed", message: "Failed", artifactDigestHex: "e".repeat(64),
+      };
+      const run = vi.fn(async () => {
+        state = { ...state, status: "passed" };
+        return true;
+      });
+      const ensure = vi.fn(async () => {
+        if (mismatch === "missing") return null;
+        if (mismatch === "cas") current = { ...current, casVersion: 8 };
+        return {
+          ...state,
+          ...(mismatch === "key" ? { revKey: "sess-a:4" } : {}),
+          ...(mismatch === "digest" ? { artifactDigestHex: "d".repeat(64) } : {}),
+        };
+      });
+      const h = setupHarness({
+        target, getStageGuard: () => ({ kind: "ready", target: current }),
+        getShipCheckState: () => state, onRunFullShipCheck: run, onEnsureShipCheckReadiness: ensure,
+      });
+      await h.panel.refreshAll();
+      if (visibility === "public") h.container.querySelector('[data-cloud-visibility="public"]')!.click();
+      expect(await h.panel.handlePrimaryPublishClick()).toBeNull();
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(ensure).toHaveBeenCalledTimes(1);
+      expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
+    }
+  });
+
   it("Item 336: recovers v5-style failed ship state in 1 click (1 check, 1 upload) for BOTH unlisted and public visibility, stops with 0 uploads when readiness re-check fails or drifts, and sanitizes bilingual protocol errors & post-publish warnings", async () => {
     const V5_HEX = "5".repeat(64);
 
@@ -2726,7 +2775,9 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       const btn = h.container.querySelector('[data-cloud-action="publish"]')!;
       expect(btn.disabled).toBe(false);
 
-      const published = await h.panel.handlePrimaryPublishClick();
+      const pendingPublish = h.panel.handlePrimaryPublishClick();
+      expect(await h.panel.handlePrimaryPublishClick()).toBeNull();
+      const published = await pendingPublish;
       expect(published).not.toBeNull();
       expect(onRunFullShipCheck).toHaveBeenCalledTimes(1);
       expect(onEnsureShipCheckReadiness).toHaveBeenCalledTimes(1);

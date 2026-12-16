@@ -1215,7 +1215,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
       await host2.closeProject().catch(() => {});
     }
 
-    // Negative gate verification: low score / blocker / unmet / missing manifest MUST still reject ship & publish!
+    // A low score blocks formal delivery. Missing frames also block creator distribution.
     const badProjectDir = await mkdtemp(path.join(os.tmpdir(), "pm-p1-1-reject-e2e-"));
     tempDirs.push(badProjectDir);
     let lowScoreCriticCalls = 0;
@@ -1748,6 +1748,23 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
       });
       expect(entries.artifactDigestHex).toBe(originalDigest);
 
+      // A mobile-only file change after upload preparation must still block the pointer write.
+      const scope = { projectId, projectSessionId: reopened.projectSessionId, revision: 1 };
+      const mobileHud = evAfter.evidence.visualReviewManifests!
+        .find((m) => m.viewport.id === "mobile")!.frames.find((f) => f.kind === "hud_frame")!;
+      const hudPath = path.join(projectDir, ".pressmake", "cas", mobileHud.relPath);
+      const originalHud = await readFile(hudPath);
+      await writeFile(hudPath, "damaged");
+      expect((await host2.getShareSummary(scope)).readiness.status).toBe("failed");
+      await expect(host2.prepareSealedArtifactForCloudPublish({ ...scope, publication: "public" }))
+        .rejects.toThrow(/frame verification failed/);
+      await expect(host2.readSealedArtifactEntries({ ...scope, publication: "public" }))
+        .rejects.toThrow(/frame verification failed/);
+      await expect(host2.markRevisionPublished({ ...scope, expectedDigestHex: originalDigest }))
+        .rejects.toThrow(/frame verification failed/);
+      expect((await host2.getProjectState()).pointers.publishedRev).toBeNull();
+      await writeFile(hudPath, originalHud);
+
       const marked = await host2.markRevisionPublished({
         projectId,
         projectSessionId: reopened.projectSessionId,
@@ -1755,6 +1772,9 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
         expectedDigestHex: originalDigest,
       });
       expect(marked.pointers.publishedRev).toBe(1);
+      expect(marked.pointers.casVersion).toBe(reopened.pointers.casVersion);
+      expect(marked.pointers.previewRev).toBe(reopened.pointers.previewRev);
+      expect(marked.revisions[0]?.evidenceId).toBe(evAfter.evidence.evidenceId);
       expect(marked.revisions).toHaveLength(1);
       expect(throwingCriticCalls).toBe(0);
 

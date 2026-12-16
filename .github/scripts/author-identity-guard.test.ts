@@ -78,9 +78,10 @@ describe("author-identity-guard.yml bash script", () => {
   function makeCommit(repoDir: string, spec: CommitSpec): string {
     writeFileSync(path.join(repoDir, spec.file), spec.content, "utf8");
     execFileSync("git", ["add", spec.file], { cwd: repoDir, stdio: "pipe" });
-    execFileSync("git", ["commit", "-m", spec.message], {
+    execFileSync("git", ["commit", "-F", "-"], {
       cwd: repoDir,
       stdio: "pipe",
+      input: spec.message,
       env: {
         ...process.env,
         GIT_AUTHOR_NAME: spec.authorName,
@@ -314,6 +315,20 @@ describe("author-identity-guard.yml bash script", () => {
     });
     expect(forbiddenRes.status).not.toBe(0);
     expect(forbiddenRes.stdout).toContain("forbidden identity marker");
+
+    // Exceed the pipe buffer after an early match. A short-circuiting grep under pipefail
+    // can otherwise make the producer exit with SIGPIPE and skip the forbidden marker.
+    const longTrailerSha = makeCommit(repo, {
+      file: "large-trailers.txt", content: "long\n",
+      message: `feat: long trailers\n\n${forbiddenTrailer}\nDetails: ${"a".repeat(256 * 1024)}`,
+      authorName: EXPECTED_NAME, authorEmail: EXPECTED_EMAIL,
+      committerName: "GitHub", committerEmail: "noreply@github.com",
+    });
+    const longTrailerResult = runGuard(repo, {
+      EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", BEFORE_SHA: forbiddenSha, AFTER_SHA: longTrailerSha,
+    });
+    expect(longTrailerResult.status).toBe(1);
+    expect(longTrailerResult.stdout).toContain("forbidden identity marker");
 
     // 4. Mid-range violation across multiple commits (good -> bad -> good)
     const clean1 = makeCommit(repo, {

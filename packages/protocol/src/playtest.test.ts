@@ -980,12 +980,25 @@ describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
         relPath: "evidence/frames/" + id + "-" + kind + ".png",
       })),
     }));
-    // Real visual_passed with complete evidence unlocks formal visual delivery.
-    const v2PassedEv = makeBaseEvidence(v2Profile, {
+    // Complete frames alone permit distribution, never formal visual certification.
+    const barePass = makeBaseEvidence(v2Profile, {
       ...v2PendingEv,
       visualReviewEvidence: visualReviewManifests[0]!,
       visualReviewManifests,
       visualDeliveryStatus: "visual_passed",
+    });
+    expect(resolveVisualDeliveryStatus(barePass, v2Profile)).toBe("pending_visual_review");
+    expect(isVisuallyDeliverable(barePass, v2Profile)).toBe(false);
+    expect(evaluatePromotionGate(barePass, v2Profile, { ...expected, requireVisualDelivery: true }).promotable).toBe(false);
+    const v2PassedEv = makeBaseEvidence(v2Profile, {
+      ...barePass,
+      visualCriticVerdict: VisualCriticVerdictSchema.parse({
+        reviewVersion: 1, reviewerModelId: "independent", evidenceManifestHash: OTHER_DIGEST, artifactDigestHex: DIGEST,
+        blindIsolationVerified: true, overallScore: 86, minCriticalScore: 86,
+        dimensionScores: VisualCriticDimensionIdSchema.options.map(dimension =>
+          ({ dimension, score: 86, rationale: "Observed in motion" })),
+        confidence: 0.9, defects: [], unmetUserRequirements: [], decision: "visual_passed", reviewedAtIso: barePass.createdAt,
+      }),
     });
     expect(isVisuallyDeliverable(v2PassedEv, v2Profile)).toBe(true);
     expect(

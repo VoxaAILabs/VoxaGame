@@ -355,7 +355,8 @@ export function createExportPopover(
       }
     }
 
-    if (!current()) return false;
+    if (!current() || getExportTarget()?.revision !== target.revision ||
+        requestedDigestHex !== getLedgerDigest(target.scope.projectSessionId, target.revision)) return false;
     const receiptDigestHex = failureMessage ? requestedDigestHex : verifiedDigestHex;
     if (failureMessage) {
       shipCheckVerifiedKeys.delete(revKey);
@@ -384,11 +385,6 @@ export function createExportPopover(
       });
     }
 
-    const selected = getExportTarget();
-    if (selected?.revision !== target.revision) {
-      refreshExportShipReadiness(selected);
-      return false;
-    }
     // Earlier summary responses describe evidence from before this check.
     requests.shareSummary++;
     if (failureMessage) {
@@ -458,7 +454,8 @@ export function createExportPopover(
         runButtonLabel: tr("重试发布前全量体检", "Retry Pre-Publish Check", locale),
       };
     }
-    if (readinessStatus === "unverified") {
+    if (readinessStatus === "unverified" || (!summary.readiness.recommendsFullShipCheck &&
+        (readinessStatus !== "gameplay_verified" || summary.readiness.readyForInstantShare !== true))) {
       shipCheckVerifiedKeys.delete(revKey);
       const defaultUnverifiedMsg = tr(
         "尚未记录当前版本的试玩验收证据，建议先运行发布前全量体检",
@@ -1166,29 +1163,32 @@ export function createExportPopover(
   async function ensureShipCheckReadinessForCloudTarget(
     cloudTarget: CloudPublishTargetInfo,
   ): Promise<CloudShipCheckState | null> {
-    if (typeof desktop.getShareSummary === "function") {
-      const current = beginExportRequest("shareSummary");
-      try {
-        const summary = await desktop.getShareSummary({
-          projectId: cloudTarget.projectId,
-          projectSessionId: cloudTarget.projectSessionId,
-          revision: cloudTarget.revision,
-        });
-        if (!current() || summary.revision !== cloudTarget.revision ||
-            !isSameCloudPublishTarget(getCloudPublishTargetInfo(), cloudTarget)) {
-          return null;
-        }
-        applyShareSummaryReadiness(
-          {
-            projectSessionId: cloudTarget.projectSessionId,
-            revision: cloudTarget.revision,
-            ...(cloudTarget.artifactDigestHex ? { artifactDigestHex: cloudTarget.artifactDigestHex } : {}),
-          },
-          summary,
-        );
-      } catch {
+    if (!isSameCloudPublishTarget(getCloudPublishTargetInfo(), cloudTarget)) return null;
+    // A technical pass is provisional until the host confirms shared verification and machine checks.
+    // Never leave an optimistic pass available to the next click after a missing or stale response.
+    const revKey = `${cloudTarget.projectSessionId}:${cloudTarget.revision}`;
+    if (getShipCheckStateForCloudTarget(cloudTarget)?.status === "passed") {
+      shipCheckVerifiedKeys.delete(revKey);
+      shipCheckStateByKey.set(revKey, {
+        revKey, status: "needs_check", message: t("pmCloud.shipCheck.needsCheck"),
+        ...(cloudTarget.artifactDigestHex ? { artifactDigestHex: cloudTarget.artifactDigestHex.toLowerCase() } : {}),
+      });
+    }
+    if (typeof desktop.getShareSummary !== "function") return null;
+    const current = beginExportRequest("shareSummary");
+    try {
+      const summary = await desktop.getShareSummary({
+        projectId: cloudTarget.projectId,
+        projectSessionId: cloudTarget.projectSessionId,
+        revision: cloudTarget.revision,
+      });
+      if (!current() || summary.revision !== cloudTarget.revision ||
+          !isSameCloudPublishTarget(getCloudPublishTargetInfo(), cloudTarget)) {
         return null;
       }
+      applyShareSummaryReadiness(cloudTarget, summary);
+    } catch {
+      return null;
     }
     return getShipCheckStateForCloudTarget(cloudTarget);
   }
@@ -2101,7 +2101,9 @@ export function createExportPopover(
         shell.showToast(context.settings.t("cloud.savedSecret", { provider: providerId }));
       }
     } catch (err) {
-      if (current()) shell.showToast(context.settings.t("cloud.saveError", { error: String(err) }), 4200);
+      if (current()) shell.showToast(t("cloud.saveError", {
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(t) }),
+      }), 4200);
     } finally {
       if (current()) finishCloudOperation();
     }
@@ -2121,7 +2123,9 @@ export function createExportPopover(
       syncCloudflareTechDetails(true);
       shell.showToast(context.settings.t("cloud.deletedSecret", { provider: providerId }));
     } catch (err) {
-      if (current()) shell.showToast(context.settings.t("cloud.deleteError", { error: String(err) }), 4200);
+      if (current()) shell.showToast(t("cloud.deleteError", {
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(t) }),
+      }), 4200);
     } finally {
       if (current()) finishCloudOperation();
     }
@@ -2341,7 +2345,12 @@ export function createExportPopover(
       );
       const warningLocale = detectLocaleFromTranslator(t);
       for (const warn of res.warnings) {
-        nodes.push(createCheckRow("warn", "WARN", formatPublishWarning(warn, { locale: warningLocale })));
+        const message = res.verifiedLive
+          ? formatPublishWarning(warn, { locale: warningLocale })
+          : providerId === "byo-zip"
+            ? tr("请检查导出包后再部署。", "Check the exported package before deploying it.", warningLocale)
+            : tr("暂未确认部署结果，请检查托管服务状态。", "Deployment is unconfirmed. Check your hosting service.", warningLocale);
+        nodes.push(createCheckRow("warn", "WARN", message));
       }
       dom.cloudPublishResult.classList.remove("hidden");
       dom.cloudPublishResult.replaceChildren(...nodes);
