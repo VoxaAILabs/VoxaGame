@@ -19,6 +19,11 @@ import {
   formatQuestionnaireAnswers,
   formatCreatorMediaLimits,
   readCreatorMediaLimits,
+  creatorMediaPolicy,
+  mediaBlocked,
+  UserPromptImageAttachmentSchema,
+  type CreatorMediaPolicy,
+  type VisualReviewEvidenceManifest,
   truncateCreationDiagnostic,
   type AiRepairFeedback,
   type AuthorLease,
@@ -55,7 +60,7 @@ import {
   type AuthorWrite,
 } from "@pressmake/core";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { buildRefinementTurnPrompt, buildBootstrapTurnPrompt } from "../../director/fast-first-playable-director.js";
+import { buildRefinementTurnPrompt, buildBootstrapTurnPrompt, type AuthorShot } from "../../director/fast-first-playable-director.js";
 import { inferCreationDepthMode, readyLocalAssetTools, StageModelRouter } from "../../director/stage-model-router.js";
 import { startDirectorArtwork } from "../director-artwork.js";
 import {
@@ -76,6 +81,7 @@ import {
   compareCandidatesBlindAB,
   evaluateBlindVisualCritic,
   setProjectVisualCriticAdapter,
+  type BlindVisualCriticFrame,
   type VisualCriticModelAdapter,
 } from "../../verification/visual-critic.js";
 import { refinementTools } from "./refinement-tools.js";
@@ -1326,6 +1332,52 @@ function settledAuthor(run: CodingRunResult): boolean {
   return !run.cancelled && run.settled && !run.errorMessage && run.disposition === "settled";
 }
 
+const shotPhases = new Map<string, AuthorShot["phase"]>([
+  ["gameplay-action", "action"], ["hud-action", "action"], ["gameplay-start", "start"],
+  ["gameplay-before-input", "before input"], ["rear-quarter", "alternate view"],
+]);
+
+/** Project the verified packet into author-only hints without changing it or selecting frames again. */
+export function refinementAttachments(frames: readonly BlindVisualCriticFrame[], manifest: VisualReviewEvidenceManifest,
+  images: ReviewOptions["referenceImages"], policy: CreatorMediaPolicy) {
+  // An image generation restriction alone does not revoke creator-supplied images.
+  const denied = policy.rules.filter(r => r.effect === "deny" && !r.provider && !r.slot);
+  // A single external-asset prohibition covers all three sources. Independent
+  // limits on paid generation and downloads still allow local creator files.
+  const noExternal = images?.length && denied.some(rule => {
+    if (rule.evidence === "strictZeroExternalAssets") return true;
+    // A previous ban can already own one of the sources in the merged policy.
+    const sources = creatorMediaPolicy(rule.evidence).rules.filter(r => r.effect === "deny").map(r => r.source);
+    return sources.includes("downloads") && sources.includes("image") && sources.includes("model3d");
+  });
+  const references = noExternal || denied.some(r => r.source === "reference") || mediaBlocked(policy, "user") ? [] :
+    (images ?? []).flatMap((image, index) => UserPromptImageAttachmentSchema.safeParse(image).success
+      ? [{ number: index + 1, image }] : []);
+  const shots = frames.map(({ slotLabel: label, role, bytes }, index): AuthorShot => {
+    if (!references.length) return { label, role };
+    // Oversized manifests are sampled and reordered by the critic. Do not
+    // attribute an ambiguous repeated image to a specific viewport or phase.
+    const ordered = frames.length === manifest.frames.length;
+    const digest = ordered ? undefined : sha256Hex(bytes);
+    const candidates = ordered ? [manifest.frames[index]!] : manifest.frames.filter(f => f.sha256Hex === digest);
+    if (candidates.length !== 1) return { label, role };
+    const frame = candidates[0]!;
+    const viewport = frame.id.startsWith("mobile-landscape-") ? "mobile-landscape" :
+      frame.id.startsWith("mobile-") ? "mobile" : frame.id.startsWith("desktop-") ? "desktop" : manifest.viewport.id;
+    const phase = shotPhases.get(frame.cameraLabel ?? "");
+    return { label, role, viewport, ...(phase ? { phase } : {}) };
+  });
+  return {
+    shots,
+    references: references.map(({ number, image }) => ({ number, ...(image.name ? { name: image.name } : {}) })),
+    userAttachments: [
+      ...frames.map(frame => ({ id: randomUUID(), name: frame.slotLabel, mediaType: frame.mimeType,
+        dataUrl: "data:" + frame.mimeType + ";base64," + frame.base64 })),
+      ...references.map(r => r.image),
+    ],
+  };
+}
+
 async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSession, manager: CreationJobManager,
   input: AgentTurnTargetedRefinementContext, assignments: ReviewOptions | undefined,
   assets: ReturnType<typeof createStagedAssetProducer>, remaining: () => number,
@@ -1367,9 +1419,10 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
     const files = (await ctx.store.openSourceSnapshot(resumeSource)).files.map(f => f.path)
       .filter(name => /\.(?:[cm]?[jt]sx?|json|css|html|gd|godot|tscn|gdshader|glsl|wgsl)$/i.test(name));
     const snapshot = resumeSource === rev.sourceRev ? ctx.ledger.getSessionSnapshot(projectId, baselineRevision) : undefined;
+    const { shots, references, userAttachments } = refinementAttachments(frames, manifest, assignments?.referenceImages, mediaPolicy);
     const prompt = buildRefinementTurnPrompt({
       engineId: ctx.project.engineId, brief: receipt.originalPrompt, constraints: receipt.hardConstraints,
-      defects: selected, frameLabels: frames.map(f => f.slotLabel),
+      defects: selected, shots, references,
       directives: plan.fixPromptDirectives, unmetRequirementIds: plan.unmetRequirementIds ?? [],
       handoff: {
         baselineRevision, sourceRev: rev.sourceRev, artifactDigestHex: rev.artifactDigestHex,
@@ -1383,7 +1436,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
         },
         keyFiles: files.slice(0, 96), availableSkills: skills.map(skill => skill.slug),
         unmetRequirements: baselineVerdict.unmetUserRequirements,
-        referenceCount: assignments?.referenceImages?.length ?? 0,
+        referenceCount: references.length,
       },
       readyTools: readyLocalAssetTools({ engineId: ctx.project.engineId, depthMode: receipt.depthMode,
         blenderCapability: blenderContext.blenderCapability, offlineCompiler: true, proceduralArtOnly }),
@@ -1433,8 +1486,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
             ...(prior?.stageAssignment ? { stageAssignment: prior.stageAssignment } : {}),
             ...(assignments?.stageRouting?.stageAssignments ? { stageAssignments: assignments.stageRouting.stageAssignments } : {}) },
           ...(assignments?.stageScreenshotDataUrl ? { stageScreenshotDataUrl: assignments.stageScreenshotDataUrl } : {}),
-          userAttachments: [...frames.map(frame => ({ id: randomUUID(), name: frame.slotLabel, mediaType: frame.mimeType,
-            dataUrl: "data:" + frame.mimeType + ";base64," + frame.base64 })), ...(assignments?.referenceImages ?? [])],
+          userAttachments,
         });
         ctx.ledger.recordCost({
           entryId: randomUUID(), attemptId: checkpoint.attemptId, projectId, category: "llm",

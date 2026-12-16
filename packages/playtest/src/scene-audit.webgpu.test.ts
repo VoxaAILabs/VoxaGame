@@ -7,7 +7,7 @@ import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
 import { resolveChromiumBinary } from "./browser.js";
 import { IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN, IN_PAGE_READ_GAMEPLAY_CANVAS_FN } from "./core-assertions.js";
-import { IN_PAGE_RUN_SCENE_AUDIT_FN, parseSceneAuditViewportReport, parseRenderObservation } from "./scene-audit.js";
+import { IN_PAGE_READ_CAMERA_FN, IN_PAGE_RUN_SCENE_AUDIT_FN, parseSceneAuditViewportReport, parseRenderObservation } from "./scene-audit.js";
 import { decodeStandardPngRgba } from "./png.js";
 import type { GameplayCanvasProbe } from "./assertion-primitives.js";
 
@@ -137,6 +137,15 @@ it.for(["webgpu", "webgl2", "native"])("binds the submitted %s action to the liv
     await page.waitForFunction("typeof window.pose === 'function' && window.__pmReadGameplayCanvas()?.frameTiming?.frameCount >= 3");
     const observed = await page.evaluate<GameplayCanvasProbe>(IN_PAGE_READ_GAMEPLAY_CANVAS_FN);
     expect(observed.backend).toBe(backend === "native" ? "webgpu" : backend);
+    const cameraFrame = await page.evaluate(`window.__pmCaptureGameplayAuditFrame(() => ${IN_PAGE_READ_CAMERA_FN})
+      .then(frame => frame && { ...frame, png: frame.png.slice(0, 22) })`);
+    expect(cameraFrame, errors.join("\n")).toMatchObject({
+      seed: 42, phase: "playing", tick: expect.any(Number), png: expect.stringMatching(/^data:image\/png/),
+      audit: {
+        backend: backend === "webgl2" ? "webgl" : "webgpu", projection: "perspective",
+        ...(backend === "native" ? { position: [0, 0, 3], fov: 55, canvasWidth: 800, canvasHeight: 450 } : {}),
+      },
+    });
     if (backend === "native") {
       expect(observed.frameTiming?.source).toBe("webgpu-submit");
       const frame = await page.evaluate<{ tick: number; audit: unknown }>(
