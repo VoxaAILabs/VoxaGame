@@ -5,7 +5,9 @@ import {
   ContactBus,
   attachSmoothOutline,
   computeSmoothNormalsAttribute,
+  createAsyncThreeGameShell,
   createCinemaPostPipeline,
+  createThreeGameShell,
   createMergedCelSmoke,
   createPlanarWetRoad,
   createStudioIblEnvironment,
@@ -316,6 +318,99 @@ describe("Web 3D rendering primitives (@pressmake/three-runtime)", () => {
         clock.mockRestore();
         pipeline.dispose();
       }
+    });
+
+    it("keeps the budgeted HDR, bloom, grade and AA sizes aligned through fallback and restore", () => {
+      const { renderer, canvas } = createMockWebGL2Renderer({ sampleCounts: [], dpr: 2 });
+      const pipeline = createCinemaPostPipeline(renderer, new THREE.Scene(), new THREE.PerspectiveCamera(), {
+        width: 1920, height: 1080, tier: "balanced-laptop", dpr: 2, maxScenePixels: 2_670_000,
+      });
+      const assertTargets = () => {
+        expect(pipeline.composer!.readBuffer).toMatchObject({ width: 2178, height: 1225 });
+        expect(pipeline.composer!.writeBuffer).toMatchObject({ width: 2178, height: 1225 });
+        expect(pipeline.bloomPass!.renderTargetBright).toMatchObject({ width: 1089, height: 612 });
+        expect(pipeline.gradePass!.uniforms.uResolution!.value.toArray()).toEqual([2178, 1225]);
+        expect(pipeline.aaPass!.uniforms.resolution!.value.toArray()).toEqual([1 / 2178, 1 / 1225]);
+        expect(pipeline.getTelemetry().resolution).toMatchObject({
+          scenePixels: 2_668_050, drawingBufferPixels: 2880 * 1620, budgetClamped: true,
+        });
+      };
+      try {
+        assertTargets();
+        const hdrResize = vi.spyOn(pipeline.composer!, "setSize");
+        pipeline.resize(1920, 1080, 3);
+        expect(hdrResize).not.toHaveBeenCalled();
+        vi.spyOn(pipeline.composer!, "render").mockImplementationOnce(() => { throw new Error("lost pass"); });
+        pipeline.render(1 / 60);
+        expect(pipeline.composer).toBeNull();
+        expect(renderer.getDrawingBufferSize(new THREE.Vector2()).toArray()).toEqual([2178, 1225]);
+        expect(pipeline.getTelemetry().resolution?.drawingBufferPixels).toBe(2_668_050);
+        canvas.dispatchEvent(new Event("webglcontextlost"));
+        canvas.dispatchEvent(new Event("webglcontextrestored"));
+        assertTargets();
+        pipeline.setTier("low-capability");
+        expect(renderer.getDrawingBufferSize(new THREE.Vector2()).toArray()).toEqual([1344, 756]);
+        expect(pipeline.getTelemetry().resolution?.budgetClamped).toBe(false);
+      } finally {
+        pipeline.dispose();
+      }
+    });
+
+    it("lets the async native pipeline keep the sharp canvas and own tier changes and rotations", async () => {
+      const { renderer, gl, canvas } = createMockWebGL2Renderer({ width: 300, height: 150 });
+      const initial = vi.fn();
+      const shell = await createAsyncThreeGameShell({
+        requestedBackend: "webgl2", autoResize: false, sky: false, environmentLighting: false, registerProbe: false,
+        width: 1920, height: 1080, dpr: 2, maxScenePixels: 2_670_000, tier: "balanced-laptop",
+        backendOptions: {
+          canvasFactory: () => Object.assign(canvas, { getContext: () => gl }) as unknown as HTMLCanvasElement,
+          createWebGlRenderer: () => renderer,
+          verifyFirstFrame: () => initial(renderer.getDrawingBufferSize(new THREE.Vector2()).toArray()),
+        },
+      });
+      try {
+        expect(initial).toHaveBeenCalledWith([2880, 1620]);
+        const post = shell.world.post;
+        expect(post.composer!.readBuffer).toMatchObject({ width: 2178, height: 1225 });
+        for (let i = 0; i < 5; i++) shell.resize(1920, 1080, 2);
+        expect(renderer.setDrawingBufferSize).toHaveBeenCalledTimes(1);
+        shell.resize(1080, 1920, 2);
+        expect(shell.camera.aspect).toBe(1080 / 1920);
+        expect(post.composer!.readBuffer).toMatchObject({ width: 1225, height: 2178 });
+        expect(renderer.setDrawingBufferSize).toHaveBeenLastCalledWith(1080, 1920, 1.5);
+        post.setTier("low-capability");
+        shell.resize(1080, 1920, 2);
+        expect(renderer.getDrawingBufferSize(new THREE.Vector2()).toArray()).toEqual([756, 1344]);
+        expect(renderer.setDrawingBufferSize).toHaveBeenCalledTimes(3);
+        expect(shell.getTelemetry().resolution).toEqual(shell.backendHandle.resolution);
+      } finally {
+        shell.dispose();
+      }
+    });
+
+    it("respects external sizing and leaves the pixel grid independent", () => {
+      const { renderer } = createMockWebGL2Renderer({ width: 300, height: 150 });
+      const opts = {
+        renderer, width: 1920, height: 1080, dpr: 2, maxScenePixels: 100_000,
+        autoResize: false, sky: false, registerProbe: false,
+      };
+      const external = createThreeGameShell({ ...opts, manageOutputSize: false });
+      external.resize(1080, 1920, 2);
+      expect(renderer.setDrawingBufferSize).not.toHaveBeenCalled();
+      expect(external.getTelemetry().resolution).toMatchObject({
+        drawingBufferWidth: 300, drawingBufferHeight: 150, budgetClamped: true,
+      });
+      external.dispose();
+      const grid = createThreeGameShell({ ...opts, look: "pixel-diorama-3d" });
+      const original = grid.getTelemetry().pixelDiorama;
+      expect(original).not.toBeNull();
+      expect(grid.getTelemetry().resolution).toBeUndefined();
+      expect(renderer.getDrawingBufferSize(new THREE.Vector2()).toArray()).toEqual([3840, 2160]);
+      grid.dispose();
+      const { maxScenePixels: _cap, ...withoutBudget } = opts;
+      const uncapped = createThreeGameShell({ ...withoutBudget, look: "pixel-diorama-3d" });
+      expect(uncapped.getTelemetry().pixelDiorama).toEqual(original);
+      uncapped.dispose();
     });
 
     it("scales the visible canvas independently of the scene target and allows an integration to own its output size", () => {

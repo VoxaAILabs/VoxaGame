@@ -1,5 +1,8 @@
 import * as THREE from "three";
-import type { WebGpuRendererLike } from "./renderer-backend.js";
+import {
+  applyRendererResolution, readRendererResolution, type RendererBackendHandle, type WebGpuRendererLike,
+} from "./renderer-backend.js";
+import { resolveResolutionBudget, type ResolutionBudget } from "./resolution-budget.js";
 
 export type WebGpuQualityTier = "high" | "medium" | "low";
 
@@ -137,10 +140,17 @@ export interface WebGpuPostProcessingHandle {
 
 export interface WebGpuFrameRunnerOptions extends WebGpuPostProcessingOptions {
   readonly usePostProcessing?: boolean;
+  /** The async shell shares a single buffer with the backend and its TSL scene pass. */
+  readonly resolutionOwner?: Pick<RendererBackendHandle, "resize" | "resolution">;
+  /** Standalone runner options, used on resize when no backend owns the buffer. */
+  readonly maxDpr?: number;
+  readonly maxScenePixels?: number;
+  readonly manageOutputSize?: boolean;
   readonly nowMs?: () => number;
 }
 
 export interface WebGpuFrameMetrics {
+  readonly resolution: ResolutionBudget | null;
   readonly firstFrameMs: number | null;
   readonly submittedFrames: number;
   readonly lastFrameMs: number;
@@ -592,7 +602,11 @@ export async function createWebGpuFrameRunner(
   let totalFrameMs = 0;
   let disposed = false;
 
+  let rawDpr = renderer.getPixelRatio?.() ?? 1;
+  let resolution: ResolutionBudget | undefined;
   const getMetrics = (): WebGpuFrameMetrics => ({
+    resolution: options.resolutionOwner ? options.resolutionOwner.resolution :
+      resolution ? readRendererResolution(renderer, resolution) : null,
     firstFrameMs,
     submittedFrames,
     lastFrameMs,
@@ -624,13 +638,19 @@ export async function createWebGpuFrameRunner(
       return getMetrics();
     },
     resize(width: number, height: number, dpr?: number): void {
-      if (disposed) return;
-      if (dpr !== undefined && Number.isFinite(dpr) && dpr > 0) {
-        renderer.setPixelRatio?.(dpr);
+      if (disposed || options.manageOutputSize === false) return;
+      if (options.resolutionOwner) {
+        options.resolutionOwner.resize(width, height, dpr);
+        return;
       }
-      if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
-        renderer.setSize?.(Math.floor(width), Math.floor(height), false);
-      }
+      if (dpr !== undefined && Number.isFinite(dpr) && dpr > 0) rawDpr = dpr;
+      if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) return;
+      resolution = resolveResolutionBudget({
+        cssWidth: width, cssHeight: height, devicePixelRatio: rawDpr,
+        maxDpr: options.maxDpr ?? rawDpr, minDpr: Math.min(0.5, rawDpr, options.maxDpr ?? rawDpr),
+        internalScale: 1, maxScenePixels: options.maxScenePixels,
+      });
+      applyRendererResolution(renderer, resolution);
     },
     setQualityTier(nextTier: WebGpuQualityTier): void {
       if (disposed) return;
