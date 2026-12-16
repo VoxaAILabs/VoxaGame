@@ -497,12 +497,20 @@ export interface StudioHostOptions {
     params: StudioCodingSessionFactoryParams,
   ) => Promise<StudioCodingSession> | StudioCodingSession;
   /** Pluggable MediaProvider factory for idempotent AI image generation. */
-  mediaProviderFactory?: (params: { turnToken: string | undefined; projectId?: string }) =>
+  mediaProviderFactory?: (params: {
+    turnToken: string | undefined;
+    projectId?: string;
+    caller?: "workbench" | "director";
+  }) =>
     | Promise<StudioMediaProviderHandle | null>
     | StudioMediaProviderHandle
     | null;
   /** Pluggable speech/TTS provider factory for voiceover/dialogue audio synthesis (.wav / .mp3). */
-  ttsProviderFactory?: (params: { turnToken: string | undefined; projectId?: string }) =>
+  ttsProviderFactory?: (params: {
+    turnToken: string | undefined;
+    projectId?: string;
+    caller?: "workbench" | "director";
+  }) =>
     | Promise<StudioTtsProvider | null>
     | StudioTtsProvider
     | null;

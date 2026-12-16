@@ -693,8 +693,13 @@ export class DesktopAiRuntime {
     return this.mediaExecutor.generateImageOperationWithSettings(settings, params, signal, opts);
   }
 
-  async recoverWorkerImage(projectId: string, operationId: string, signal: AbortSignal): Promise<ImageAssetGenerationOutcome> {
-    return this.mediaExecutor.recoverWorkerImage(projectId, operationId, signal);
+  async recoverWorkerImage(
+    projectId: string,
+    operationId: string,
+    signal: AbortSignal,
+    opts?: { caller?: "agent" | "workbench" | "system" },
+  ): Promise<ImageAssetGenerationOutcome> {
+    return this.mediaExecutor.recoverWorkerImage(projectId, operationId, signal, opts);
   }
 
   async generateTts(
@@ -743,7 +748,7 @@ export class DesktopAiRuntime {
     kind: MediaOperationKind,
     operationId: string,
     signal: AbortSignal,
-    opts?: { waitBudgetMs?: number; noticeScope?: string },
+    opts?: { waitBudgetMs?: number; noticeScope?: string; caller?: "agent" | "workbench" | "system" },
   ): Promise<MediaAssetOperationResult> {
     return this.mediaExecutor.resumeMediaOperation(projectId, kind, operationId, signal, opts);
   }

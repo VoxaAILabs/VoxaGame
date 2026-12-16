@@ -1761,6 +1761,43 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
         enMatch: /restricted module import.*ref l3d_11223344/i,
       },
       {
+        code: "SANDBOX_REJECTED",
+        detail: {
+          diagnosticId: "l3d_e2b648a8",
+          stage: "blender_exec",
+          reasonCode: "SANDBOX_VIOLATION",
+          ruleId: "ast_forbidden_import",
+          blockedModule: "bpy_extras.io_utils",
+        },
+        zhMatch: /禁止导入受限模块 bpy_extras\.io_utils.*l3d_e2b648a8/,
+        enMatch: /restricted module import: bpy_extras\.io_utils.*ref l3d_e2b648a8/i,
+      },
+      {
+        code: "SCRIPT_SECURITY_REJECTED",
+        detail: {
+          diagnosticId: "l3d_12345678",
+          stage: "static_check",
+          reasonCode: "SCRIPT_SECURITY_REJECTED",
+          ruleId: "workshop_forbidden_import",
+          blockedModule: "nonexistent_math_helper",
+        },
+        zhMatch: /脚本导入了未开放模块 nonexistent_math_helper.*l3d_12345678/,
+        enMatch: /unavailable module \(nonexistent_math_helper\).*ref l3d_12345678/i,
+      },
+      {
+        code: "BLENDER_FAILED",
+        detail: {
+          diagnosticId: "l3d_22334455",
+          stage: "blender_exec",
+          reasonCode: "BLENDER_EXIT_NONZERO",
+          exceptionType: "ModuleNotFoundError",
+          blockedModule: "scipy",
+          lineNumber: 12,
+        },
+        zhMatch: /脚本导入了未开放模块 scipy.*l3d_22334455/,
+        enMatch: /unavailable module \(scipy\).*ref l3d_22334455/i,
+      },
+      {
         code: "BLENDER_SCRIPT_REPAIR_EXHAUSTED",
         detail: {
           diagnosticId: "l3d_44556677",

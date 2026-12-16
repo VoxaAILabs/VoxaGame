@@ -1,10 +1,10 @@
 import {
-  Local3dProjectIdSchema, Local3dReferenceCheckSchema, ResolveModelSourceRequestSchema, StartLocal3dRequestSchema, Local3dWorkerStartSchema,
+  Local3dProjectIdSchema, ResolveModelSourceRequestSchema, StartLocal3dRequestSchema, Local3dWorkerStartSchema,
   ReadLocal3dRequestSchema, ReadLocal3dOriginalRequestSchema, PrepareLocal3dSlotPreviewRequestSchema,
   CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema,
   AdoptLocal3dRequestSchema, UndoLocal3dSlotReplaceRequestSchema,
 } from "@pressmake/protocol";
-import { mediaBlocked, creationMediaPolicy } from "@pressmake/protocol";
+import { creationMediaPolicy } from "@pressmake/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -1799,15 +1799,6 @@ export function registerDesktopIpc(params: {
       const { referenceImage: ref, ...rest } = request;
       if (ref && ("sourceFilePath" in ref || "dataUrl" in ref)) {
         if ("sourceFilePath" in ref && !path.isAbsolute(ref.sourceFilePath)) throw new Error("INVALID_REFERENCE");
-        const policy = creationMediaPolicy(activeProject!.constraints?.creatorRequest ?? "", { prior: activeProject!.project.mediaPolicy });
-        const scope = { slot: request.slotContext?.slotId };
-        if (mediaBlocked(policy, "local", scope) || mediaBlocked(policy, "reference", scope) ||
-            mediaBlocked(policy, "user", scope)) throw new Error("POLICY_BLOCKED");
-        const allowed = await params.worker.call<boolean>("checkLocal3dReference", Local3dReferenceCheckSchema.parse({
-          projectId: request.projectId, sessionId: request.sessionId, slotContext: request.slotContext,
-        }));
-        currentSessionFor(localSession(request));
-        if (allowed !== true) throw new Error("POLICY_BLOCKED");
         const image = "dataUrl" in ref
           ? parseValidatedRasterDataUrl(ref.dataUrl.trim())
           : await resolveModel3dReferenceImage(ref, activeProject!.workspaceDir);
@@ -1938,8 +1929,6 @@ export function registerDesktopIpc(params: {
           }
         : undefined;
     return await withActiveSession({ projectId: req.projectId, projectSessionId }, async () => {
-      const policy = creationMediaPolicy(activeProject!.constraints?.creatorRequest ?? "", { prior: activeProject!.project.mediaPolicy });
-      if (mediaBlocked(policy, "model3d", { provider: req.providerId })) throw new Error("CREATOR_MEDIA_RESTRICTED: model3d");
       const resolvedReferenceImage = await resolveModel3dReferenceImage(referenceImage, activeProject!.workspaceDir);
       currentSessionFor({ projectId: req.projectId, projectSessionId });
       let projectArtDirection: ArtDirection | undefined;
@@ -1960,6 +1949,7 @@ export function registerDesktopIpc(params: {
       const result = await requireAiRuntime().generateModel3d(
         {
           ...req,
+          caller: "workbench",
           prompt: effectivePrompt,
           ...(assetProfile !== undefined ? { assetProfile } : {}),
           ...(posePreset !== undefined ? { posePreset } : {}),
@@ -1971,7 +1961,7 @@ export function registerDesktopIpc(params: {
           ...(animationInPlace !== undefined ? { animationInPlace } : {}),
           ...(effectiveMode !== undefined ? { mode: effectiveMode } : {}),
           ...(resolvedReferenceImage ? { referenceImage: resolvedReferenceImage } : {}),
-          ...(mediaBlocked(policy, "reference") ? { skipReferenceImage: true } : skipReferenceImage !== undefined ? { skipReferenceImage } : {}),
+          ...(skipReferenceImage !== undefined ? { skipReferenceImage } : {}),
           ...(projectArtDirection !== undefined ? { artDirection: projectArtDirection } : {}),
           ...(collectionOptions ? { collectionOptions } : {}),
         },
@@ -1996,14 +1986,15 @@ export function registerDesktopIpc(params: {
       waitSeconds: mediaWaitSeconds,
     }).strict().parse(rawReq);
     return await withActiveSession(req, async () => {
-      const policy = creationMediaPolicy(activeProject!.constraints?.creatorRequest ?? "", { prior: activeProject!.project.mediaPolicy });
-      if (mediaBlocked(policy, req.kind)) throw new Error("CREATOR_MEDIA_RESTRICTED: " + req.kind);
       const result = await requireAiRuntime().resumeMediaOperation(
         req.projectId,
         req.kind,
         req.operationId,
         new AbortController().signal,
-        ...mediaWait(req.waitSeconds),
+        {
+          caller: "workbench",
+          ...(req.waitSeconds !== undefined ? { waitBudgetMs: Math.round(req.waitSeconds * 1000) } : {}),
+        },
       );
       if (result.kind !== "model3d") return result;
       currentSessionFor(req);

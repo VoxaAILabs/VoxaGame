@@ -310,16 +310,22 @@ export const Local3dPythonExceptionTypeSchema = z.enum([
   "ZeroDivisionError",
   "ValueError",
   "RuntimeError",
+  "ImportError",
+  "ModuleNotFoundError",
   "PermissionError",
   "MemoryError",
 ]);
 export type Local3dPythonExceptionType = z.infer<typeof Local3dPythonExceptionTypeSchema>;
+
+export const Local3dBlockedModuleSchema = z.string().regex(/^[a-zA-Z0-9_.]{1,40}$/);
+export type Local3dBlockedModule = z.infer<typeof Local3dBlockedModuleSchema>;
 
 export const BlenderFailureDetailSchema = z
   .object({
     stage: Local3dFailureStageSchema,
     reasonCode: Local3dFailureReasonCodeSchema,
     ruleId: Local3dFailureRuleIdSchema.optional(),
+    blockedModule: Local3dBlockedModuleSchema.optional(),
     exceptionType: Local3dPythonExceptionTypeSchema.optional(),
     lineNumber: z.number().int().positive().max(1_000_000).optional(),
     exitCode: z.number().int().min(-1024).max(1024).optional(),

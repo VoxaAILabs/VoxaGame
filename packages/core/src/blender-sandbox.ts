@@ -68,6 +68,8 @@ export interface BlenderStaticScriptCheckResult {
   hasParamsToken?: boolean;
   firstViolationLine?: number;
   firstRuleId?: Local3dFailureRuleId;
+  firstBlockedModule?: string;
+  hasHighRiskViolation?: boolean;
 }
 
 export interface BlenderOutputScanFile {
@@ -313,7 +315,7 @@ export function buildMacosSeatbeltProfile(opts: {
   ].join("\n");
 }
 
-const FORBIDDEN_PYTHON_MODULES = new Set([
+const FORBIDDEN_PYTHON_MODULE_LIST = [
   "subprocess",
   "socket",
   "urllib",
@@ -344,12 +346,136 @@ const FORBIDDEN_PYTHON_MODULES = new Set([
   "tempfile",
   "ssl",
   "asyncio",
+] as const;
+
+const FORBIDDEN_PYTHON_MODULES: ReadonlySet<string> = new Set(FORBIDDEN_PYTHON_MODULE_LIST);
+
+const WORKSHOP_EXTRA_HIGH_RISK_MODULE_LIST = [
+  "os",
+  "posix",
+  "nt",
+  "sys",
+  "builtins",
+  "io",
+  "_io",
+  "pickle",
+  "_pickle",
+  "marshal",
+  "shelve",
+  "threading",
+  "_thread",
+  "concurrent",
+  "signal",
+  "inspect",
+  "gc",
+  "sysconfig",
+  "site",
+  "pkgutil",
+  "zipimport",
+  "venv",
+  "ensurepip",
+  "pip",
+  "mmap",
+  "sqlite3",
+  "dbm",
+  "tarfile",
+  "zipfile",
+  "gzip",
+  "bz2",
+  "lzma",
+  "codecs",
+  "fileinput",
+  "linecache",
+  "stat",
+  "fnmatch",
+  "netrc",
+  "getpass",
+  "platform",
+  "distutils",
+  "setuptools",
+  "faulthandler",
+  "tracemalloc",
+  "pdb",
+  "bdb",
+  "profile",
+  "cProfile",
+  "timeit",
+  "dis",
+  "ast",
+  "tokenize",
+  "compileall",
+  "py_compile",
+  "types",
+  "weakref",
+  "atexit",
+  "logging",
+  "curses",
+  "termios",
+  "tty",
+  "select",
+  "selectors",
+  "socketserver",
+  "wsgiref",
+  "email",
+  "xml",
+  "html",
+  "cgi",
+  "cgitb",
+  "cmd",
+  "shlex",
+  "pipes",
+  "msvcrt",
+  "winreg",
+  "winsound",
+  "pwd",
+  "grp",
+  "spwd",
+  "crypt",
+  "syslog",
+] as const;
+
+export const WORKSHOP_HIGH_RISK_PYTHON_MODULES: ReadonlySet<string> = new Set([
+  ...FORBIDDEN_PYTHON_MODULE_LIST,
+  ...WORKSHOP_EXTRA_HIGH_RISK_MODULE_LIST,
 ]);
 
-export const ALLOWED_WORKSHOP_PYTHON_MODULES: ReadonlySet<string> = new Set([
+const WORKSHOP_HIGH_RISK_SUBMODULE_LIST = [
+  "bpy_extras.io_utils",
+  "bpy_extras.image_utils",
+  "bpy_extras.asset_utils",
+  "numpy.ctypeslib",
+  "numpy.f2py",
+  "numpy.distutils",
+  "numpy.testing",
+] as const;
+
+export const WORKSHOP_HIGH_RISK_PYTHON_SUBMODULES: ReadonlySet<string> = new Set(
+  WORKSHOP_HIGH_RISK_SUBMODULE_LIST,
+);
+
+const WORKSHOP_FORBIDDEN_NUMPY_SYMBOL_LIST = [
+  "load",
+  "save",
+  "savez",
+  "savez_compressed",
+  "loadtxt",
+  "savetxt",
+  "genfromtxt",
+  "fromfile",
+  "memmap",
+  "DataSource",
+] as const;
+
+const WORKSHOP_FORBIDDEN_NUMPY_SYMBOLS: ReadonlySet<string> = new Set(
+  WORKSHOP_FORBIDDEN_NUMPY_SYMBOL_LIST,
+);
+
+const ALLOWED_WORKSHOP_PYTHON_MODULE_LIST = [
   "bpy",
   "bmesh",
   "mathutils",
+  "bl_math",
+  "numpy",
   "math",
   "random",
   "colorsys",
@@ -358,6 +484,7 @@ export const ALLOWED_WORKSHOP_PYTHON_MODULES: ReadonlySet<string> = new Set([
   "collections",
   "dataclasses",
   "typing",
+  "typing_extensions",
   "enum",
   "copy",
   "statistics",
@@ -368,7 +495,217 @@ export const ALLOWED_WORKSHOP_PYTHON_MODULES: ReadonlySet<string> = new Set([
   "json",
   "fractions",
   "decimal",
-]);
+  "operator",
+  "string",
+  "cmath",
+  "numbers",
+  "abc",
+  "contextlib",
+  "struct",
+  "hashlib",
+  "uuid",
+  "textwrap",
+  "unicodedata",
+  "pprint",
+] as const;
+
+export const ALLOWED_WORKSHOP_PYTHON_MODULES: ReadonlySet<string> = new Set(
+  ALLOWED_WORKSHOP_PYTHON_MODULE_LIST,
+);
+
+const ALLOWED_WORKSHOP_PYTHON_SUBMODULE_LIST = [
+  "bpy_extras.mesh_utils",
+  "bpy_extras.object_utils",
+  "bpy_extras.node_shader_utils",
+  "bpy_extras.bmesh_utils",
+  "bpy_extras.view3d_utils",
+  "bpy_extras.anim_utils",
+  "bpy_extras.armature_utils",
+] as const;
+
+export const ALLOWED_WORKSHOP_PYTHON_SUBMODULES: ReadonlySet<string> = new Set(
+  ALLOWED_WORKSHOP_PYTHON_SUBMODULE_LIST,
+);
+
+const ALLOWED_WORKSHOP_SUBMODULE_PARENTS: ReadonlySet<string> = new Set(
+  ALLOWED_WORKSHOP_PYTHON_SUBMODULE_LIST.map((sub) => sub.split(".")[0]!),
+);
+
+const WORKSHOP_FORBIDDEN_ATTR_LIST = [
+  "filepath",
+  "filepath_raw",
+  "load",
+  "save",
+  "save_render",
+  "save_as_mainfile",
+  "export_scene",
+  "export_mesh",
+  "import_scene",
+  "import_mesh",
+  "wm",
+  "libraries",
+  "scripts",
+  "addons",
+  "handlers",
+  "timers",
+  "driver_add",
+  "render_write",
+  "io_utils",
+  "image_utils",
+  "asset_utils",
+  "ctypeslib",
+  "f2py",
+  "distutils",
+  "loadtxt",
+  "savetxt",
+  "genfromtxt",
+  "fromfile",
+  "tofile",
+  "memmap",
+  "savez",
+  "savez_compressed",
+] as const;
+
+export function sanitizeBlockedModuleName(raw: string | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !/^[a-zA-Z0-9_.]+$/.test(trimmed)) return undefined;
+  if (trimmed.startsWith(".") || trimmed.endsWith(".") || trimmed.includes("..")) return undefined;
+  if (trimmed.length <= 40) return trimmed;
+  const root = trimmed.split(".")[0];
+  return root && root.length <= 40 ? root : undefined;
+}
+
+function matchesModulePrefix(mod: string, allowedOrDenied: ReadonlySet<string>): boolean {
+  for (const entry of allowedOrDenied) {
+    if (mod === entry || mod.startsWith(`${entry}.`)) return true;
+  }
+  return false;
+}
+
+export interface BlenderImportViolation {
+  readonly kind: "high_risk" | "unlisted";
+  readonly moduleName: string;
+  readonly ruleId: "ast_forbidden_import" | "workshop_forbidden_import";
+  readonly violation: string;
+}
+
+export function classifyBlenderPythonImport(
+  rawModule: string,
+  importedNames: readonly string[] | null,
+  workshopScope: boolean,
+): BlenderImportViolation[] {
+  const mod = rawModule.replace(/\s+/g, "");
+  if (!mod || mod.startsWith(".")) {
+    return workshopScope
+      ? [{ kind: "high_risk", moduleName: "relative", ruleId: "ast_forbidden_import", violation: "FORBIDDEN_IMPORT:relative" }]
+      : [];
+  }
+  const root = mod.split(".")[0] ?? "";
+  if (FORBIDDEN_PYTHON_MODULES.has(root)) {
+    const safeMod = sanitizeBlockedModuleName(mod) ?? sanitizeBlockedModuleName(root) ?? "unknown";
+    return [{ kind: "high_risk", moduleName: safeMod, ruleId: "ast_forbidden_import", violation: `FORBIDDEN_IMPORT:${root}` }];
+  }
+  if (!workshopScope) return [];
+
+  const safeMod = sanitizeBlockedModuleName(mod) ?? sanitizeBlockedModuleName(root) ?? "unknown";
+  if (WORKSHOP_HIGH_RISK_PYTHON_MODULES.has(root)) {
+    return [{ kind: "high_risk", moduleName: safeMod, ruleId: "ast_forbidden_import", violation: `FORBIDDEN_IMPORT:${safeMod}` }];
+  }
+  if (matchesModulePrefix(mod, WORKSHOP_HIGH_RISK_PYTHON_SUBMODULES)) {
+    return [{ kind: "high_risk", moduleName: safeMod, ruleId: "ast_forbidden_import", violation: `FORBIDDEN_IMPORT:${safeMod}` }];
+  }
+  if (ALLOWED_WORKSHOP_PYTHON_MODULES.has(root)) {
+    if (importedNames && importedNames.length > 0) {
+      const issues: BlenderImportViolation[] = [];
+      for (const rawName of importedNames) {
+        const name = rawName.trim();
+        if (!name) continue;
+        if (name === "*") {
+          if (root === "numpy") {
+            issues.push({
+              kind: "unlisted",
+              moduleName: safeMod,
+              ruleId: "workshop_forbidden_import",
+              violation: `WORKSHOP_UNLISTED_IMPORT:${safeMod}`,
+            });
+          }
+          continue;
+        }
+        const full = `${mod}.${name}`;
+        const safeFull = sanitizeBlockedModuleName(full) ?? safeMod;
+        if (
+          matchesModulePrefix(full, WORKSHOP_HIGH_RISK_PYTHON_SUBMODULES) ||
+          (root === "numpy" && WORKSHOP_FORBIDDEN_NUMPY_SYMBOLS.has(name))
+        ) {
+          issues.push({
+            kind: "high_risk",
+            moduleName: safeFull,
+            ruleId: "ast_forbidden_import",
+            violation: `FORBIDDEN_IMPORT:${safeFull}`,
+          });
+        }
+      }
+      return issues;
+    }
+    return [];
+  }
+  if (matchesModulePrefix(mod, ALLOWED_WORKSHOP_PYTHON_SUBMODULES)) {
+    return [];
+  }
+  if (ALLOWED_WORKSHOP_SUBMODULE_PARENTS.has(mod)) {
+    if (importedNames && importedNames.length > 0) {
+      const issues: BlenderImportViolation[] = [];
+      for (const rawName of importedNames) {
+        const name = rawName.trim();
+        if (!name) continue;
+        if (name === "*") {
+          issues.push({
+            kind: "unlisted",
+            moduleName: safeMod,
+            ruleId: "workshop_forbidden_import",
+            violation: `WORKSHOP_UNLISTED_IMPORT:${safeMod}`,
+          });
+          continue;
+        }
+        const full = `${mod}.${name}`;
+        const safeFull = sanitizeBlockedModuleName(full) ?? safeMod;
+        if (matchesModulePrefix(full, WORKSHOP_HIGH_RISK_PYTHON_SUBMODULES)) {
+          issues.push({
+            kind: "high_risk",
+            moduleName: safeFull,
+            ruleId: "ast_forbidden_import",
+            violation: `FORBIDDEN_IMPORT:${safeFull}`,
+          });
+        } else if (!matchesModulePrefix(full, ALLOWED_WORKSHOP_PYTHON_SUBMODULES)) {
+          issues.push({
+            kind: "unlisted",
+            moduleName: safeFull,
+            ruleId: "workshop_forbidden_import",
+            violation: `WORKSHOP_UNLISTED_IMPORT:${safeFull}`,
+          });
+        }
+      }
+      return issues;
+    }
+    return [{
+      kind: "unlisted",
+      moduleName: safeMod,
+      ruleId: "workshop_forbidden_import",
+      violation: `WORKSHOP_UNLISTED_IMPORT:${safeMod}`,
+    }];
+  }
+  return [{
+    kind: "unlisted",
+    moduleName: safeMod,
+    ruleId: "workshop_forbidden_import",
+    violation: `WORKSHOP_UNLISTED_IMPORT:${safeMod}`,
+  }];
+}
+
+function pyStringSet(values: readonly string[]): string {
+  return `{${values.map((v) => JSON.stringify(v)).join(", ")}}`;
+}
 
 export const FORBIDDEN_ESCAPE_DUNDERS: ReadonlySet<string> = new Set([
   "__class__",
@@ -422,7 +759,7 @@ const WORKSHOP_FORBIDDEN_PATTERNS: ReadonlyArray<{
   {
     code: "WORKSHOP_FORBIDDEN_ATTR",
     ruleId: "workshop_forbidden_attr",
-    re: /\.\s*(?:save_as_mainfile|save_render|export_scene|export_mesh|import_scene|import_mesh|wm|libraries|scripts|addons|handlers|timers|driver_add|render_write)\b|\.\s*(?:load|save)\b(?![ \t]*=(?!=))/,
+    re: /\.\s*(?:save_as_mainfile|save_render|export_scene|export_mesh|import_scene|import_mesh|wm|libraries|scripts|addons|handlers|timers|driver_add|render_write|io_utils|image_utils|asset_utils|ctypeslib|f2py|distutils|loadtxt|savetxt|genfromtxt|fromfile|tofile|memmap|savez|savez_compressed)\b|\.\s*(?:load|save)\b(?![ \t]*=(?!=))/,
   },
 ];
 
@@ -435,6 +772,7 @@ export function normalizeStaticViolationRuleId(violation: string): Local3dFailur
   if (violation === "FORBIDDEN_ATTR_CALL:link") return "ast_forbidden_attr_link";
   if (violation.startsWith("FORBIDDEN_ATTR_CALL:") || violation === "FORBIDDEN_OS_CALL") return "ast_forbidden_attr";
   if (violation.startsWith("FORBIDDEN_IMPORT:")) return "ast_forbidden_import";
+  if (violation.startsWith("WORKSHOP_UNLISTED_IMPORT:")) return "workshop_forbidden_import";
   if (violation === "FORBIDDEN_EXEC_OR_EVAL") return "ast_forbidden_call";
   if (violation === "FORBIDDEN_DUNDER_ESCAPE") return "ast_forbidden_dunder";
   if (violation === "FORBIDDEN_HARDCODED_ABS_PATH") return "ast_forbidden_abs_path";
@@ -506,6 +844,104 @@ function stripPythonComments(source: string): string {
 }
 
 /**
+ * Scans Python import / from-import statements from comment-stripped, string-masked source,
+ * handling single-line suites after `:` / `;`, backslash continuations, and parenthesized `from ... import (...)`.
+ */
+function scanPythonImportStatements(codeOnly: string): Array<{
+  readonly index: number;
+  readonly moduleSpec: string;
+  readonly importedNames: readonly string[] | null;
+}> {
+  const results: Array<{ index: number; moduleSpec: string; importedNames: readonly string[] | null }> = [];
+  const stmtStartRe = /(?:^|[;:])[ \t]*(?:(import)\b|(from)\b)/gm;
+  let match: RegExpExecArray | null;
+
+  const readLogicalClause = (start: number): { text: string; end: number } => {
+    let i = start;
+    let parenDepth = 0;
+    while (i < codeOnly.length) {
+      const ch = codeOnly[i]!;
+      if (ch === "(") {
+        parenDepth += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === ")" && parenDepth > 0) {
+        parenDepth -= 1;
+        i += 1;
+        continue;
+      }
+      if (ch === "\\" && i + 1 < codeOnly.length) {
+        if (codeOnly[i + 1] === "\n") {
+          i += 2;
+          continue;
+        }
+        if (codeOnly[i + 1] === "\r" && codeOnly[i + 2] === "\n") {
+          i += 3;
+          continue;
+        }
+      }
+      if (parenDepth === 0 && (ch === "\n" || ch === "\r" || ch === ";")) {
+        break;
+      }
+      i += 1;
+    }
+    return { text: codeOnly.slice(start, i), end: i };
+  };
+
+  while ((match = stmtStartRe.exec(codeOnly)) !== null) {
+    const keyword = match[1] ?? match[2];
+    const keywordStart = match.index + match[0].lastIndexOf(keyword!);
+    const afterKeyword = keywordStart + keyword!.length;
+    if (afterKeyword >= codeOnly.length) continue;
+    const nextChar = codeOnly[afterKeyword]!;
+    if (!/[ \t\\.]/.test(nextChar)) continue;
+
+    if (keyword === "import") {
+      const clause = readLogicalClause(afterKeyword);
+      const rawClause = clause.text.replace(/\\[ \t]*\r?\n/g, " ");
+      let relOffset = 0;
+      for (const rawPart of rawClause.split(",")) {
+        const trimmed = rawPart.trim();
+        if (trimmed) {
+          const targetPart = trimmed.split(/\s+as\s+/)[0]?.replace(/\s+/g, "") ?? "";
+          if (targetPart) {
+            const idx = clause.text.indexOf(trimmed.split(/\s+/)[0] ?? trimmed, relOffset);
+            results.push({
+              index: idx >= 0 ? afterKeyword + idx : keywordStart,
+              moduleSpec: targetPart,
+              importedNames: null,
+            });
+          }
+        }
+        relOffset += rawPart.length + 1;
+      }
+      stmtStartRe.lastIndex = Math.max(stmtStartRe.lastIndex, clause.end);
+    } else {
+      const clause = readLogicalClause(afterKeyword);
+      const flat = clause.text.replace(/\\[ \t]*\r?\n/g, " ");
+      const fromMatch = /^\s*(\.+[A-Za-z0-9_.\s]*|[A-Za-z0-9_]+(?:\s*\.\s*[A-Za-z0-9_]+)*)\s+import\b([\s\S]*)$/.exec(flat);
+      if (!fromMatch) continue;
+      const modSpec = fromMatch[1]!.replace(/\s+/g, "");
+      const namesRaw = fromMatch[2]!.trim().replace(/^\(/, "").replace(/\)$/, "");
+      const importedNames = namesRaw
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .map((part) => part.split(/\s+as\s+/)[0]?.trim() ?? "")
+        .filter(Boolean);
+      results.push({
+        index: keywordStart,
+        moduleSpec: modSpec,
+        importedNames,
+      });
+      stmtStartRe.lastIndex = Math.max(stmtStartRe.lastIndex, clause.end);
+    }
+  }
+  return results;
+}
+
+/**
  * Host-side static pre-flight check + exact SHA-256 verification for `sandboxed-script` Python sources.
  * Complemented by real Python `ast.parse` enforcement inside `BLENDER_PYTHON_AST_GUARD_SNIPPET`.
  */
@@ -529,47 +965,44 @@ export function checkBlenderPythonScriptSafety(
       sha256,
       violations,
       firstRuleId: expectedSha256 !== undefined && violations.length > 1 ? "script_sha256_mismatch" : "empty_script",
+      hasHighRiskViolation: true,
     };
   }
 
   const cleaned = stripPythonComments(scriptSource);
   const codeOnly = maskPythonStringLiterals(cleaned);
-  let firstViolation = Infinity;
-  let firstRuleId: Local3dFailureRuleId | undefined =
+  let hasHighRiskViolation = violations.length > 0;
+  let firstHighRiskIndex = violations.length > 0 ? -1 : Infinity;
+  let firstHighRiskRuleId: Local3dFailureRuleId | undefined =
     violations.length > 0 ? "script_sha256_mismatch" : undefined;
-  const mark = (index: number, ruleId: Local3dFailureRuleId) => {
-    if (index < firstViolation) {
-      firstViolation = index;
+  let firstHighRiskBlockedModule: string | undefined;
+  let firstUnlistedIndex = Infinity;
+  let firstUnlistedBlockedModule: string | undefined;
+
+  const markHighRisk = (index: number, ruleId: Local3dFailureRuleId, blockedModule?: string) => {
+    hasHighRiskViolation = true;
+    if (index < firstHighRiskIndex) {
+      firstHighRiskIndex = index;
       if (violations[0]?.startsWith("SCRIPT_SHA256_MISMATCH") !== true) {
-        firstRuleId = ruleId;
+        firstHighRiskRuleId = ruleId;
+        firstHighRiskBlockedModule = blockedModule;
       }
     }
   };
-  const importRegex = /(?:^|(?<=;))[ \t]*(?:import\s+([^\n;]+)|from\s+(\.+[A-Za-z0-9_.]*|[A-Za-z0-9_.]+)\s+import\b)/gm;
-  let m: RegExpExecArray | null;
-  while ((m = importRegex.exec(codeOnly)) !== null) {
-    if (m[1]) {
-      for (const rawPart of m[1].split(",")) {
-        const rootMod = rawPart.trim().split(/\s+as\s+/)[0]?.split(".")[0]?.trim() ?? "";
-        if (!rootMod) continue;
-        if (FORBIDDEN_PYTHON_MODULES.has(rootMod) || (workshopScope && !ALLOWED_WORKSHOP_PYTHON_MODULES.has(rootMod))) {
-          mark(m.index, "ast_forbidden_import");
-          violations.push(`FORBIDDEN_IMPORT:${rootMod}`);
-        }
-      }
-    } else if (m[2]) {
-      const modSpec = m[2].trim();
-      if (modSpec.startsWith(".")) {
-        if (workshopScope) {
-          mark(m.index, "ast_forbidden_import");
-          violations.push("FORBIDDEN_IMPORT:relative");
-        }
+  const markUnlisted = (index: number, blockedModule?: string) => {
+    if (index < firstUnlistedIndex) {
+      firstUnlistedIndex = index;
+      firstUnlistedBlockedModule = blockedModule;
+    }
+  };
+
+  for (const stmt of scanPythonImportStatements(codeOnly)) {
+    for (const issue of classifyBlenderPythonImport(stmt.moduleSpec, stmt.importedNames, workshopScope)) {
+      violations.push(issue.violation);
+      if (issue.kind === "high_risk") {
+        markHighRisk(stmt.index, issue.ruleId, issue.moduleName);
       } else {
-        const rootMod = modSpec.split(".")[0]?.trim() ?? "";
-        if (FORBIDDEN_PYTHON_MODULES.has(rootMod) || (workshopScope && !ALLOWED_WORKSHOP_PYTHON_MODULES.has(rootMod))) {
-          mark(m.index, "ast_forbidden_import");
-          violations.push(`FORBIDDEN_IMPORT:${rootMod}`);
-        }
+        markUnlisted(stmt.index, issue.moduleName);
       }
     }
   }
@@ -577,7 +1010,7 @@ export function checkBlenderPythonScriptSafety(
   for (const rule of FORBIDDEN_PYTHON_PATTERNS) {
     const match = rule.re.exec(rule.codeOnly ? codeOnly : cleaned);
     if (match) {
-      mark(match.index, rule.ruleId);
+      markHighRisk(match.index, rule.ruleId);
       violations.push(rule.code);
     }
   }
@@ -589,7 +1022,7 @@ export function checkBlenderPythonScriptSafety(
   while ((attrMatch = FORBIDDEN_OS_ATTR_CALL_RE.exec(codeOnly)) !== null) {
     const prefix = codeOnly.slice(Math.max(0, attrMatch.index - 16), attrMatch.index);
     if (/(?:^|[^A-Za-z0-9_])os\s*$/.test(prefix)) continue;
-    mark(attrMatch.index, "ast_forbidden_attr");
+    markHighRisk(attrMatch.index, "ast_forbidden_attr");
     violations.push(`FORBIDDEN_ATTR_CALL:${attrMatch[1]!}`);
   }
 
@@ -597,13 +1030,23 @@ export function checkBlenderPythonScriptSafety(
     for (const rule of WORKSHOP_FORBIDDEN_PATTERNS) {
       const match = rule.re.exec(codeOnly);
       if (match) {
-        mark(match.index, rule.ruleId);
+        markHighRisk(match.index, rule.ruleId);
         violations.push(rule.code);
       }
     }
   }
 
   const deduped = [...new Set(violations)];
+  const firstViolation = hasHighRiskViolation
+    ? (firstHighRiskIndex >= 0 ? firstHighRiskIndex : Infinity)
+    : firstUnlistedIndex;
+  const firstRuleId: Local3dFailureRuleId | undefined = hasHighRiskViolation
+    ? firstHighRiskRuleId
+    : Number.isFinite(firstUnlistedIndex)
+      ? "workshop_forbidden_import"
+      : undefined;
+  const firstBlockedModule = hasHighRiskViolation ? firstHighRiskBlockedModule : firstUnlistedBlockedModule;
+
   return {
     ok: deduped.length === 0,
     sha256,
@@ -614,30 +1057,27 @@ export function checkBlenderPythonScriptSafety(
     } : {}),
     ...(Number.isFinite(firstViolation) ? { firstViolationLine: cleaned.slice(0, firstViolation).split("\n").length } : {}),
     ...(firstRuleId ? { firstRuleId } : {}),
+    ...(firstBlockedModule ? { firstBlockedModule } : {}),
+    ...(deduped.length > 0 ? { hasHighRiskViolation } : {}),
   };
 }
 
 /**
  * Python AST validator embedded inside the trusted host loader so `sandboxed-script` sources are
  * also parsed and verified by CPython's real `ast` parser before execution inside the OS sandbox.
+ * Module lists are generated directly from the TypeScript single source of truth above.
  */
-export const BLENDER_PYTHON_AST_GUARD_SNIPPET = String.raw`
+export const BLENDER_PYTHON_AST_GUARD_SNIPPET = `
 import ast as _pm_ast
 import hashlib as _pm_hashlib
 
-_PM_FORBIDDEN_MODULES = {
-    "subprocess", "socket", "urllib", "http", "requests", "httpx", "aiohttp",
-    "ftplib", "smtplib", "poplib", "imaplib", "telnetlib", "xmlrpc", "ctypes",
-    "cffi", "multiprocessing", "pty", "fcntl", "resource", "webbrowser",
-    "importlib", "runpy", "code", "codeop", "shutil", "pathlib", "glob",
-    "tempfile", "ssl", "asyncio",
-}
-_PM_ALLOWED_WORKSHOP_MODULES = {
-    "bpy", "bmesh", "mathutils", "math", "random", "colorsys", "itertools",
-    "functools", "collections", "dataclasses", "typing", "enum", "copy",
-    "statistics", "bisect", "heapq", "array", "re", "json", "fractions",
-    "decimal",
-}
+_PM_FORBIDDEN_MODULES = ${pyStringSet(FORBIDDEN_PYTHON_MODULE_LIST)}
+_PM_WORKSHOP_HIGH_RISK_MODULES = ${pyStringSet([...FORBIDDEN_PYTHON_MODULE_LIST, ...WORKSHOP_EXTRA_HIGH_RISK_MODULE_LIST])}
+_PM_WORKSHOP_HIGH_RISK_SUBMODULES = ${pyStringSet(WORKSHOP_HIGH_RISK_SUBMODULE_LIST)}
+_PM_WORKSHOP_FORBIDDEN_NUMPY_SYMBOLS = ${pyStringSet(WORKSHOP_FORBIDDEN_NUMPY_SYMBOL_LIST)}
+_PM_ALLOWED_WORKSHOP_MODULES = ${pyStringSet(ALLOWED_WORKSHOP_PYTHON_MODULE_LIST)}
+_PM_ALLOWED_WORKSHOP_SUBMODULES = ${pyStringSet(ALLOWED_WORKSHOP_PYTHON_SUBMODULE_LIST)}
+_PM_ALLOWED_WORKSHOP_SUBMODULE_PARENTS = ${pyStringSet([...ALLOWED_WORKSHOP_SUBMODULE_PARENTS])}
 _PM_FORBIDDEN_BUILTINS = {"eval", "exec", "compile", "__import__", "breakpoint"}
 _PM_FORBIDDEN_OS_ATTRS = {
     "system", "popen", "fork", "forkpty", "kill", "killpg", "symlink",
@@ -655,34 +1095,105 @@ _PM_WORKSHOP_FORBIDDEN_NAMES = {
     "help", "breakpoint", "memoryview", "PM_OUTPUT_DIR", "PM_INPUTS",
 }
 _PM_WORKSHOP_FORBIDDEN_CALL_NAMES = _PM_WORKSHOP_FORBIDDEN_NAMES | {"input", "dir"}
-_PM_WORKSHOP_FORBIDDEN_ATTRS = {
-    "filepath", "filepath_raw", "load", "save", "save_render", "save_as_mainfile",
-    "export_scene", "export_mesh", "import_scene", "import_mesh", "wm", "libraries",
-    "scripts", "addons", "handlers", "timers", "driver_add", "render_write",
-}
+_PM_WORKSHOP_FORBIDDEN_ATTRS = ${pyStringSet(WORKSHOP_FORBIDDEN_ATTR_LIST)}
 _PM_ABS_PATH_PREFIXES = (
     "/Users/", "/home/", "/etc/", "/var/", "/tmp/", "/private/", "/Library/",
-    "/System/", "/root/", "/proc/", "/sys/", "~/", "\\\\",
+    "/System/", "/root/", "/proc/", "/sys/", "~/", "\\\\\\\\",
 )
+
+def _pm_matches_prefix(mod, entries):
+    for entry in entries:
+        if mod == entry or mod.startswith(entry + "."):
+            return True
+    return False
+
+def _pm_classify_import(mod, imported_names=None, workshop_scope=False):
+    if not isinstance(mod, str) or not mod or mod.startswith("."):
+        return [("high_risk", "relative")] if workshop_scope else []
+    root = mod.split(".")[0]
+    if root in _PM_FORBIDDEN_MODULES:
+        return [("high_risk", mod)]
+    if not workshop_scope:
+        return []
+    if root in _PM_WORKSHOP_HIGH_RISK_MODULES:
+        return [("high_risk", mod)]
+    if _pm_matches_prefix(mod, _PM_WORKSHOP_HIGH_RISK_SUBMODULES):
+        return [("high_risk", mod)]
+    if root in _PM_ALLOWED_WORKSHOP_MODULES:
+        if imported_names:
+            issues = []
+            for name in imported_names:
+                if not isinstance(name, str) or not name:
+                    continue
+                if name == "*":
+                    if root == "numpy":
+                        issues.append(("unlisted", mod))
+                    continue
+                full = f"{mod}.{name}"
+                if _pm_matches_prefix(full, _PM_WORKSHOP_HIGH_RISK_SUBMODULES) or (
+                    root == "numpy" and name in _PM_WORKSHOP_FORBIDDEN_NUMPY_SYMBOLS
+                ):
+                    issues.append(("high_risk", full))
+            return issues
+        return []
+    if _pm_matches_prefix(mod, _PM_ALLOWED_WORKSHOP_SUBMODULES):
+        return []
+    if mod in _PM_ALLOWED_WORKSHOP_SUBMODULE_PARENTS:
+        if imported_names:
+            issues = []
+            for name in imported_names:
+                if not isinstance(name, str) or not name:
+                    continue
+                if name == "*":
+                    issues.append(("unlisted", mod))
+                    continue
+                full = f"{mod}.{name}"
+                if _pm_matches_prefix(full, _PM_WORKSHOP_HIGH_RISK_SUBMODULES):
+                    issues.append(("high_risk", full))
+                elif not _pm_matches_prefix(full, _PM_ALLOWED_WORKSHOP_SUBMODULES):
+                    issues.append(("unlisted", full))
+            return issues
+        return [("unlisted", mod)]
+    return [("unlisted", mod)]
+
+def _pm_check_runtime_import(name, fromlist=(), level=0, workshop_scope=True):
+    if level != 0 or not isinstance(name, str) or not name:
+        raise PermissionError("AST_FORBIDDEN_IMPORT:relative")
+    names = [x for x in (fromlist or ()) if isinstance(x, str)] if fromlist else None
+    issues = _pm_classify_import(name, names, workshop_scope=workshop_scope)
+    first_unlisted = None
+    for kind, mod_name in issues:
+        if kind == "high_risk":
+            raise PermissionError(f"AST_FORBIDDEN_IMPORT:{mod_name}")
+        if first_unlisted is None:
+            first_unlisted = mod_name
+    if first_unlisted is not None:
+        raise PermissionError(f"AST_UNLISTED_WORKSHOP_IMPORT:{first_unlisted}")
 
 def pm_verify_sandboxed_script_ast(source_text, expected_sha256, workshop_scope=False):
     actual_sha = _pm_hashlib.sha256(source_text.encode("utf-8")).hexdigest()
     if expected_sha256 and actual_sha != expected_sha256.lower():
         raise PermissionError(f"SCRIPT_SHA256_MISMATCH: expected {expected_sha256}, actual {actual_sha}")
     tree = _pm_ast.parse(source_text, filename="<sandboxed-script>", mode="exec")
+    first_unlisted = None
     for node in _pm_ast.walk(tree):
         if isinstance(node, _pm_ast.Import):
             for alias in node.names:
-                root = alias.name.split(".")[0]
-                if root in _PM_FORBIDDEN_MODULES or (workshop_scope and root not in _PM_ALLOWED_WORKSHOP_MODULES):
-                    raise PermissionError(f"AST_FORBIDDEN_IMPORT:{root} at <sandboxed-script>:{node.lineno}")
+                for kind, mod_name in _pm_classify_import(alias.name, None, workshop_scope=workshop_scope):
+                    if kind == "high_risk":
+                        raise PermissionError(f"AST_FORBIDDEN_IMPORT:{mod_name} at <sandboxed-script>:{node.lineno}")
+                    if first_unlisted is None:
+                        first_unlisted = (mod_name, node.lineno)
         elif isinstance(node, _pm_ast.ImportFrom):
             if workshop_scope and (node.level != 0 or not node.module):
                 raise PermissionError(f"AST_FORBIDDEN_IMPORT:relative at <sandboxed-script>:{node.lineno}")
             if node.module:
-                root = node.module.split(".")[0]
-                if root in _PM_FORBIDDEN_MODULES or (workshop_scope and root not in _PM_ALLOWED_WORKSHOP_MODULES):
-                    raise PermissionError(f"AST_FORBIDDEN_IMPORT:{root} at <sandboxed-script>:{node.lineno}")
+                imported_names = [alias.name for alias in node.names]
+                for kind, mod_name in _pm_classify_import(node.module, imported_names, workshop_scope=workshop_scope):
+                    if kind == "high_risk":
+                        raise PermissionError(f"AST_FORBIDDEN_IMPORT:{mod_name} at <sandboxed-script>:{node.lineno}")
+                    if first_unlisted is None:
+                        first_unlisted = (mod_name, node.lineno)
         elif isinstance(node, _pm_ast.Call):
             if isinstance(node.func, _pm_ast.Name):
                 if node.func.id in _PM_FORBIDDEN_BUILTINS:
@@ -710,8 +1221,11 @@ def pm_verify_sandboxed_script_ast(source_text, expected_sha256, workshop_scope=
             raise PermissionError(f"AST_FORBIDDEN_WORKSHOP_ATTR:{node.arg} at <sandboxed-script>:{node.lineno}")
         elif isinstance(node, _pm_ast.Constant) and isinstance(node.value, str):
             val = node.value.strip()
-            if val.startswith(_PM_ABS_PATH_PREFIXES) or (len(val) >= 3 and val[1] == ":" and val[2] in ("\\", "/")):
+            if val.startswith(_PM_ABS_PATH_PREFIXES) or (len(val) >= 3 and val[1] == ":" and val[2] in ("\\\\", "/")):
                 raise PermissionError(f"AST_FORBIDDEN_ABS_PATH:{val[:48]} at <sandboxed-script>:{node.lineno}")
+    if first_unlisted is not None:
+        mod_name, lineno = first_unlisted
+        raise PermissionError(f"AST_UNLISTED_WORKSHOP_IMPORT:{mod_name} at <sandboxed-script>:{lineno}")
     return tree
 `;
 

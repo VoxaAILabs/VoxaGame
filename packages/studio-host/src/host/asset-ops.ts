@@ -1,4 +1,3 @@
-import { mediaBlocked } from "@pressmake/protocol";
 import path from "node:path";
 import os from "node:os";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
@@ -1013,7 +1012,11 @@ async function synthesizeTtsOp(
   turnToken: string | undefined,
   signal: AbortSignal,
 ): Promise<TtsGenerationResult> {
-  const provider = await host.ttsProviderFactory?.({ turnToken, projectId: ctx.project.projectId });
+  const provider = await host.ttsProviderFactory?.({
+    turnToken,
+    projectId: ctx.project.projectId,
+    caller: "workbench",
+  });
   if (!provider) {
     throw new Error("当前未启用语音合成引擎：请先在「设置 → 服务商」连接支持配音能力的服务商。");
   }
@@ -2430,7 +2433,11 @@ export async function generateAndAdoptAssetOp(
 
   const turnRes = await host.trackProjectWrite(ctx, turnToken, async (abortController) => {
     const { signal } = abortController;
-    const handle = await host.mediaProviderFactory!({ turnToken, projectId: ctx.project.projectId });
+    const handle = await host.mediaProviderFactory!({
+      turnToken,
+      projectId: ctx.project.projectId,
+      caller: "workbench",
+    });
     if (!handle) {
       throw new Error("当前未启用生图引擎：请先在「设置 → 服务商」连接支持图片能力的服务商。");
     }
@@ -3021,9 +3028,9 @@ async function adoptSessionAsset(
 
   if (req.mediaJobId) {
     const job = mediaContext.mediaJobJournal.getJob(req.mediaJobId);
-    if (job && (job.collectionOptions?.stageModel || mediaBlocked(ctx.project.mediaPolicy, job.kind, {
-      provider: job.providerId, slot: job.collectionOptions?.outputPath,
-    }))) throw new Error("Media receipt is restricted or requires verified stage adoption");
+    if (job?.collectionOptions?.stageModel) {
+      throw new Error("Media receipt requires verified stage adoption");
+    }
     const effectivePath = job?.collectionOptions?.outputPath
       ? assertSafeRelativePosixPath(job.collectionOptions.outputPath.replace(/^\.\//, ""))
       : defaultTargetPath;

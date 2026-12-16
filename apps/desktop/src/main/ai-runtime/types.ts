@@ -62,6 +62,7 @@ export interface MainAgentTurnRequest {
 
 export interface MainImageGenRequest {
   projectId?: string;
+  caller?: "agent" | "workbench" | "system" | undefined;
   prompt: string;
   providerId?: string;
   modelId?: string;
@@ -87,6 +88,7 @@ export interface MainImageGenResult {
 
 export interface MainTtsGenRequest {
   projectId?: string;
+  caller?: "agent" | "workbench" | "system" | undefined;
   text: string;
   providerId?: string;
   voice?: string;
@@ -129,6 +131,7 @@ export type MainSfxGenRequest = Omit<SfxGenerationRequest, "idempotencyKey"> & M
 export type MainMusicGenRequest = Omit<MusicGenerationRequest, "idempotencyKey"> & MainAudioOperation;
 
 export interface MainModel3dGenRequest extends MainMediaOperation {
+  caller?: "agent" | "workbench" | "system" | undefined;
   prompt: string;
   providerId?: string | undefined;
   modelId?: string | undefined;

@@ -439,11 +439,29 @@ export function formatLocal3dError(codeOrErr: unknown, detail?: Local3dFailureDe
           "Blocked by script safety check (unsupported collection link call). Please retry.",
         ));
       case "ast_forbidden_import":
+        return withRef(
+          detail.blockedModule
+            ? tr(
+                `脚本安全校验拦截（禁止导入受限模块 ${detail.blockedModule}），请调整描述后重试`,
+                `Blocked by script safety check (restricted module import: ${detail.blockedModule}). Adjust your prompt and retry.`,
+              )
+            : tr(
+                "脚本安全校验拦截（包含受限模块导入），请直接重试",
+                "Blocked by script safety check (restricted module import). Please retry.",
+              ),
+        );
       case "workshop_forbidden_import":
-        return withRef(tr(
-          "脚本安全校验拦截（包含受限模块导入），请直接重试",
-          "Blocked by script safety check (restricted module import). Please retry.",
-        ));
+        return withRef(
+          detail.blockedModule
+            ? tr(
+                `脚本导入了未开放模块 ${detail.blockedModule}，请直接重试或调整描述`,
+                `Script imported an unavailable module (${detail.blockedModule}). Please retry or adjust your prompt.`,
+              )
+            : tr(
+                "脚本安全校验拦截（包含受限模块导入），请直接重试",
+                "Blocked by script safety check (restricted module import). Please retry.",
+              ),
+        );
       case "ast_forbidden_call":
       case "workshop_forbidden_builtin":
         return withRef(tr(
@@ -620,6 +638,24 @@ export function formatLocal3dError(codeOrErr: unknown, detail?: Local3dFailureDe
         "Blender 建模时内存不足，请降低细节复杂度后重试",
         "Blender ran out of memory while building the model. Reduce complexity and retry.",
       ));
+    }
+    if (detail.exceptionType === "ModuleNotFoundError" || detail.exceptionType === "ImportError") {
+      return withRef(
+        detail.blockedModule
+          ? tr(
+              `脚本导入了未开放模块 ${detail.blockedModule}，请直接重试或调整描述`,
+              `Script imported an unavailable module (${detail.blockedModule}). Please retry or adjust your prompt.`,
+            )
+          : detail.lineNumber
+            ? tr(
+                `Blender 脚本第 ${detail.lineNumber} 行导入了未开放模块，请重试或简化描述`,
+                `Blender script line ${detail.lineNumber} imported an unavailable module. Please retry or simplify the prompt.`,
+              )
+            : tr(
+                "Blender 脚本导入了未开放模块，请重试或简化描述",
+                "Blender script imported an unavailable module. Please retry or simplify the prompt.",
+              ),
+      );
     }
     if (detail.exceptionType && detail.exceptionType !== "PermissionError") {
       return withRef(detail.lineNumber

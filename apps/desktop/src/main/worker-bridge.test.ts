@@ -847,7 +847,7 @@ it("Wave B: forwards fastSmoke across Worker<->Main playtest bridge and handles 
       previewDataUrl: `data:image/png;base64,${png.toString("base64")}`,
     });
     expect(generateImage).toHaveBeenCalledOnce();
-    expect(recoverWorkerImage).toHaveBeenCalledWith(ids.projectId, request.idempotencyKey, expect.any(AbortSignal));
+    expect(recoverWorkerImage).toHaveBeenCalledWith(ids.projectId, request.idempotencyKey, expect.any(AbortSignal), { caller: "workbench" });
     const originalSlot = afterBootstrap.assetsManifest?.slots.find((slot) => slot.slotId === "hero-fox");
     expect(originalSlot).toBeDefined();
     await expect(bridge.call("generateAndAdoptAsset", {

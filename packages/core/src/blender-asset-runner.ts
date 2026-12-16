@@ -46,6 +46,7 @@ import {
   checkBlenderPythonScriptSafety,
   normalizeStaticViolationRuleId,
   runBlenderInSandbox,
+  sanitizeBlockedModuleName,
   scanBlenderJobOutputs,
   verifyBlenderOsSandbox,
 } from "./blender-sandbox.js";
@@ -1051,11 +1052,7 @@ def main():
             safe_globals.pop("PM_INPUTS")
             import builtins as _pm_builtins
             def _pm_safe_import(name, globals=None, locals=None, fromlist=(), level=0):
-                if level != 0 or not isinstance(name, str) or not name:
-                    raise PermissionError("AST_FORBIDDEN_IMPORT:relative")
-                root = name.split(".")[0]
-                if root in _PM_FORBIDDEN_MODULES or root not in _PM_ALLOWED_WORKSHOP_MODULES:
-                    raise PermissionError(f"AST_FORBIDDEN_IMPORT:{root}")
+                _pm_check_runtime_import(name, fromlist, level, workshop_scope=True)
                 return _pm_builtins.__import__(name, globals, locals, fromlist, level)
             _pm_safe_builtins = {name: getattr(_pm_builtins, name) for name in (
                 "abs", "all", "any", "bin", "bool", "bytearray", "bytes", "callable", "chr", "classmethod",
@@ -1067,6 +1064,7 @@ def main():
                 "Exception", "ValueError", "TypeError", "KeyError", "IndexError", "AttributeError",
                 "RuntimeError", "ZeroDivisionError", "StopIteration", "NotImplementedError",
                 "AssertionError", "ArithmeticError", "FloatingPointError", "OverflowError", "LookupError",
+                "ImportError", "ModuleNotFoundError",
                 "hasattr", "UnboundLocalError", "NameError", "RecursionError", "StopAsyncIteration",
             )}
             _pm_safe_builtins["__build_class__"] = _pm_builtins.__build_class__
@@ -1309,9 +1307,9 @@ export interface LocalBlenderAssetExecutor extends BlenderAssetExecutor {
 }
 
 const PYTHON_EXCEPTION_LINE_RE =
-  /^\s*(SyntaxError|IndentationError|TypeError|NameError|AttributeError|KeyError|IndexError|ZeroDivisionError|ValueError|RuntimeError|PermissionError|MemoryError)\s*(?::|$)/gm;
+  /^\s*(SyntaxError|IndentationError|TypeError|NameError|AttributeError|KeyError|IndexError|ZeroDivisionError|ValueError|ImportError|ModuleNotFoundError|RuntimeError|PermissionError|MemoryError)\s*(?::|$)/gm;
 const PYTHON_EXCEPTION_WORD_RE =
-  /\b(SyntaxError|IndentationError|TypeError|NameError|AttributeError|KeyError|IndexError|ZeroDivisionError|ValueError|RuntimeError|PermissionError|MemoryError)\b/g;
+  /\b(SyntaxError|IndentationError|TypeError|NameError|AttributeError|KeyError|IndexError|ZeroDivisionError|ValueError|ImportError|ModuleNotFoundError|RuntimeError|PermissionError|MemoryError)\b/g;
 
 function extractWhitelistedPythonException(text: string): Local3dPythonExceptionType | undefined {
   const lineMatch = [...text.matchAll(PYTHON_EXCEPTION_LINE_RE)].at(-1)?.[1];
@@ -1337,15 +1335,19 @@ export function classifyBlenderExitFailure(
       : undefined;
   const exceptionType = extractWhitelistedPythonException(combinedOut);
   const isPermissionBlock =
-    /PermissionError|Operation not permitted|AST_FORBIDDEN_|SCRIPT_SHA256_MISMATCH/i.test(combinedOut);
+    /PermissionError|Operation not permitted|AST_FORBIDDEN_|AST_UNLISTED_WORKSHOP_IMPORT:|SCRIPT_SHA256_MISMATCH/i.test(combinedOut);
 
   let ruleId: Local3dFailureRuleId | undefined;
+  let blockedModule: string | undefined;
+  const forbiddenImportMatch = /AST_FORBIDDEN_IMPORT:([a-zA-Z0-9_.]+)/.exec(combinedOut);
+  const unlistedImportMatch = /AST_UNLISTED_WORKSHOP_IMPORT:([a-zA-Z0-9_.]+)/.exec(combinedOut);
   if (/AST_FORBIDDEN_ATTR_CALL:link\b/.test(combinedOut)) {
     ruleId = "ast_forbidden_attr_link";
   } else if (/AST_FORBIDDEN_ATTR_CALL:\w+/.test(combinedOut)) {
     ruleId = "ast_forbidden_attr";
-  } else if (/AST_FORBIDDEN_IMPORT:\w+/.test(combinedOut)) {
+  } else if (forbiddenImportMatch) {
     ruleId = "ast_forbidden_import";
+    blockedModule = sanitizeBlockedModuleName(forbiddenImportMatch[1]);
   } else if (/AST_FORBIDDEN_CALL:\w+/.test(combinedOut)) {
     ruleId = "ast_forbidden_call";
   } else if (/AST_FORBIDDEN_DUNDER:\w+/.test(combinedOut)) {
@@ -1366,6 +1368,9 @@ export function classifyBlenderExitFailure(
     ruleId = "ast_forbidden_workshop_operation";
   } else if (/SCRIPT_SHA256_MISMATCH\b/.test(combinedOut)) {
     ruleId = "script_sha256_mismatch";
+  } else if (unlistedImportMatch) {
+    ruleId = "workshop_forbidden_import";
+    blockedModule = sanitizeBlockedModuleName(unlistedImportMatch[1]);
   } else if (isPermissionBlock) {
     ruleId = "sandbox_os_permission_denied";
   } else if (/\buse_auto_smooth\b/.test(combinedOut) && /AttributeError|has no attribute/i.test(combinedOut)) {
@@ -1376,6 +1381,12 @@ export function classifyBlenderExitFailure(
     ruleId = "operator_context_error";
   } else if (/Blender glTF export did not finish/i.test(combinedOut)) {
     ruleId = "gltf_export_failed";
+  }
+  if (!blockedModule && (exceptionType === "ModuleNotFoundError" || exceptionType === "ImportError")) {
+    const missingMatch = /No module named ['"]([a-zA-Z0-9_.]+)['"]/.exec(combinedOut);
+    if (missingMatch?.[1]) {
+      blockedModule = sanitizeBlockedModuleName(missingMatch[1]);
+    }
   }
 
   const status: "sandbox_rejected" | "failed" = isPermissionBlock ? "sandbox_rejected" : "failed";
@@ -1391,6 +1402,7 @@ export function classifyBlenderExitFailure(
     stage: "blender_exec",
     reasonCode: errorCode,
     ...(ruleId ? { ruleId } : {}),
+    ...(blockedModule ? { blockedModule } : {}),
     ...(exceptionType ? { exceptionType } : {}),
     ...(lineNumber !== undefined ? { lineNumber } : {}),
     ...(safeExitCode !== undefined ? { exitCode: safeExitCode } : {}),
@@ -2049,6 +2061,7 @@ export function createLocalBlenderExecutor(
             stage: "static_check",
             reasonCode: "SCRIPT_SECURITY_REJECTED",
             ...(ruleId ? { ruleId } : {}),
+            ...(staticCheck.firstBlockedModule ? { blockedModule: staticCheck.firstBlockedModule } : {}),
             ...(staticCheck.firstViolationLine !== undefined ? { lineNumber: staticCheck.firstViolationLine } : {}),
           },
         });
