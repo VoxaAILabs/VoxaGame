@@ -1917,7 +1917,13 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
     }
   }, 60_000);
 
-  it("M3.1: runs real Playwright dual-viewport Playtest on Three.js 3D (skyward-drift), live tuning, rename & itch.io ZIP", async () => {
+  it("M3.1: runs real Playwright dual-viewport Playtest on Three.js 3D (reedlight-post), live tuning, rename & itch.io ZIP", async () => {
+    let previous = performance.now();
+    function recordStage(stage: string) {
+      const now = performance.now();
+      console.info("reedlight-post", stage, Math.round(now - previous), "ms");
+      previous = now;
+    }
     const projectDir = path.join(tmpRoot, "m3-three-3d-real");
     const host = new StudioHost({
       playtest: new PlaywrightPlaytestRunner(),
@@ -1932,11 +1938,13 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
       });
       expect(created.project.engineId).toBe("three-3d");
       expect(created.project.skeletonId).toBe("reedlight-post");
+      recordStage("create");
 
       const v1 = await host.ensureV1Bootstrapped({
         projectId: created.project.projectId,
         projectSessionId: created.projectSessionId,
       });
+      recordStage("bootstrap");
       expect(v1?.committed, v1?.errorMessage).toBe(true);
       expect(v1?.revision?.revision).toBe(1);
 
@@ -1948,6 +1956,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
         expectedCasVersion: st1.pointers.casVersion,
         tuningPatch: { paddlePower: 8.6, glow: 1.4 },
       });
+      recordStage("tune");
       expect(tuned.committed, tuned.errorMessage).toBe(true);
       expect(tuned.revision?.revision).toBe(2);
 
@@ -1956,6 +1965,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
         projectSessionId: st1.projectSessionId,
         name: "Cloud Glider 3D",
       });
+      recordStage("rename");
       expect(renamed.project.name).toBe("Cloud Glider 3D");
       const metaOnDisk = JSON.parse(
         await readFile(path.join(projectDir, ".pressmake", "project.json"), "utf8"),
@@ -1969,6 +1979,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
         revision: 2,
         outZipPath: zipPath,
       });
+      recordStage("export");
       expect(exported.fileCount).toBeGreaterThanOrEqual(2);
       const zipBytes = await readFile(zipPath);
       const checked = verifyItchHtml5Zip(zipBytes);
@@ -4103,16 +4114,33 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
       expect(retry.committed, retry.errorMessage).toBe(true);
       expect(retry.revision?.revision).toBe(1);
       expect((await host.getProjectState()).constraints?.creatorRequest).toBe("Plan again");
-      expect(attempts).toHaveLength(2);
+      const approvals = attempts.filter(a => !a.stageRouting?.continuation && !a.repairFeedback);
+      expect(approvals).toHaveLength(2);
+      const [failed, approved] = approvals;
+      expect(failed!.attemptId).not.toBe(approved!.attemptId);
+      expect(attempts.slice(0, 2)).toEqual(approvals);
+      for (const call of attempts) {
+        expect(call.stageRouting?.stage).toBe("bootstrap-playable");
+        expect(call.systemPrompt).toContain(instructions);
+        expect(call.repairFeedback).toBeUndefined();
+        if (call !== failed && call !== approved) {
+          expect(call.stageRouting?.continuation).toBe(true);
+          expect(call.attemptId).toBe(approved!.attemptId);
+          expect(call.workspaceDir).toBe(approved!.workspaceDir);
+          expect(call.userPrompt).toContain("Plan again");
+          expect(call.userPrompt).toContain("Creator plan");
+        }
+      }
+      expect((await host.getProjectState()).revisions.map(r => r.revision)).toEqual([1]);
+      const callsBeforeStaleApproval = attempts.length;
       expect(attempts[0]?.userPrompt).toContain(
         "Plan again\n\nImplement this creator-approved plan within the creator's original requirements.",
       );
       expect(attempts[0]?.userPrompt).toContain("Creator plan\nAdd pixel art\n1. Draw — Use a fixed palette");
       expect(attempts[0]?.userPrompt).not.toContain(approval.prompt);
       expect(attempts[1]?.userPrompt).toBe(attempts[0]?.userPrompt);
-      expect(attempts[0]?.systemPrompt).toContain(instructions);
-      expect(attempts[1]?.systemPrompt).toContain(instructions);
       await expect(host.submitAgentTurn(approval)).rejects.toMatchObject({ code: "PLAN_STALE" });
+      expect(attempts).toHaveLength(callsBeforeStaleApproval);
     } finally {
       await host.closeProject();
     }

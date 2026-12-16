@@ -64,9 +64,10 @@ it("builds custom module and worker entries from a locked graph and rejects esca
   } finally { await rm(base, { recursive: true, force: true }); }
 }, 60_000);
 
-it("Y4: relaxes Three.js hardware playtest profile bootTimeoutMs to 30_000 ms", () => {
+it.each([undefined, "generic-interactive"] as const)("requires a renderer even for blank (%s)", archetypeId => {
   const adapter = new Three3DEngineAdapter();
   const profile = adapter.playtestProfile({
+    ...(archetypeId ? { archetypeId } : {}),
     projectId: "proj-boot-timeout",
     name: "Boot Timeout Check",
     engineId: "three-3d",
@@ -74,5 +75,6 @@ it("Y4: relaxes Three.js hardware playtest profile bootTimeoutMs to 30_000 ms", 
     servingProfile: "standard-static",
     createdAt: new Date().toISOString(),
   });
+  expect(profile.requiresWebGL).toBe(true);
   expect(profile.bootTimeoutMs).toBe(30_000);
 });

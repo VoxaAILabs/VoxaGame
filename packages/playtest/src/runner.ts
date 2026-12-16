@@ -1360,6 +1360,20 @@ export class PlaywrightPlaytestRunner {
           gameplayMode === "action" ? ACTION_CONTROL_END_TICK :
             gameplayMode === "sandbox-pointer" ? SANDBOX_CONTROL_END_TICK : 36;
         await waitForRecordedTick(page, controlEnd, params.softwareWebgl ? 5000 : 3500);
+        if (gameplayMode === "generic-interactive") {
+          // A slow GPU can batch many fixed simulation steps per paint. Finish an
+          // incomplete idle control via the game's own step hook where available.
+          // Only snapshots actually emitted by the game are usable for comparison.
+          await page.evaluate(target => {
+            const hook = (window as unknown as { __PRESSMAKE__?: {
+              getSnapshot(): GameSnapshot; step?(ticks: number): unknown;
+            } }).__PRESSMAKE__;
+            const state = hook?.getSnapshot();
+            if (state?.phase === "playing" && state.tick < target && state.tick > 0) {
+              hook?.step?.(target - state.tick);
+            }
+          }, controlEnd);
+        }
         const drained = await drainRecordedTrajectory(page, gameplayMode);
         ctrlDrained = {
           points: drained.points,
@@ -1546,6 +1560,10 @@ export class PlaywrightPlaytestRunner {
               }
               await cdp.detach().catch(() => {});
             }
+            // Separate input delivery from simulation progress. The screenshot
+            // below waits for the compositor, after the recorder sees a response tick.
+            const boundary = await page.evaluate<InputDeliveryBoundary | null>(IN_PAGE_READ_INPUT_DELIVERY_FN);
+            if (boundary) await waitForRecordedTick(page, boundary.tick + 1, params.softwareWebgl ? 5000 : 3500);
             const drained = await drainRecordedTrajectory(page, gameplayMode);
             inputDrained.points.push(...drained.points);
             inputDrained.violations.push(...drained.violations);
@@ -1623,13 +1641,13 @@ export class PlaywrightPlaytestRunner {
                   : 0;
               if (!genericTouch || movedAfterBtn < 0.25) {
                 const dragStartTick = afterBtnSnap.ok ? afterBtnSnap.snapshot.tick : startTick + 12;
-                trace.push({ tick: dragStartTick, action: "pointer_tap", xRatio: 0.5, yRatio: 0.55 });
-                await nativeTouchDragHoldUntilTick(
+                const drag = await nativeTouchDragHoldUntilTick(
                   inputContext,
                   page,
                   Math.max(dragStartTick + 16, 28),
                   2800,
                 );
+                trace.push(canvasTouchDragTrace(dragStartTick, drag, vp.width, vp.height));
               }
             }
             const delivery = gameplayMode === "action"
@@ -1858,6 +1876,25 @@ export class PlaywrightPlaytestRunner {
           // dynamics and seed/scene binding are ALWAYS verified (never skipped!)
           const maxCtrlTick = ctrlDrained.points.at(-1)?.tick;
           const postRestartTimeoutMs = params.softwareWebgl ? 5000 : 3000;
+          const recordRestart = async (startTick: number) => {
+            const target = postRestartRecordingEndTick(startTick, maxCtrlTick);
+            const controlTicks = gameplayMode === "generic-interactive"
+              ? ctrlDrained.points.filter(pt => pt.tick >= target).map(pt => pt.tick) : [];
+            // Stop at the first observed shared endpoint, even when one rAF
+            // advances several ticks and the next CDP round trip sees a later one.
+            if (controlTicks.length) {
+              await page.evaluate(ticks => {
+                const recorder = window as unknown as { __pmRestartEnds?: Set<number> };
+                recorder.__pmRestartEnds = new Set(ticks);
+              }, controlTicks);
+            }
+            await waitForRecordedTick(page, target, postRestartTimeoutMs);
+            const drained = await drainRecordedTrajectory(page, gameplayMode);
+            postRestartDrained = {
+              points: drained.points,
+              violations: [...postRestartDrained.violations, ...drained.violations],
+            };
+          };
           if (snapAfterRestart && snapAfterRestart.phase === "menu") {
             await page.evaluate(IN_PAGE_CLEAR_RECORDER_FN);
             await triggerRealStart(inputContext, page, vp, trace);
@@ -1879,28 +1916,10 @@ export class PlaywrightPlaytestRunner {
                   `post-restart start changed seed/scene: got (seed=${afterMenuStartRes.snapshot.seed}, scene=${afterMenuStartRes.snapshot.sceneId}), expected (seed=${params.seed}, scene=${params.startSceneId})`,
                 );
               }
-              await waitForRecordedTick(
-                page,
-                postRestartRecordingEndTick(afterMenuStartRes.snapshot.tick, maxCtrlTick),
-                postRestartTimeoutMs,
-              );
-              const drained = await drainRecordedTrajectory(page, gameplayMode);
-              postRestartDrained = {
-                points: drained.points,
-                violations: [...postRestartDrained.violations, ...drained.violations],
-              };
+              await recordRestart(afterMenuStartRes.snapshot.tick);
             }
           } else if (snapAfterRestart && snapAfterRestart.phase === "playing") {
-            await waitForRecordedTick(
-              page,
-              postRestartRecordingEndTick(snapAfterRestart.tick, maxCtrlTick),
-              postRestartTimeoutMs,
-            );
-            const drained = await drainRecordedTrajectory(page, gameplayMode);
-            postRestartDrained = {
-              points: drained.points,
-              violations: [...postRestartDrained.violations, ...drained.violations],
-            };
+            await recordRestart(snapAfterRestart.tick);
           }
         } catch (err) {
           if (params.signal?.aborted) throw err;
@@ -2951,11 +2970,15 @@ async function nativeTouchDragHoldUntilTick(
       });
       await page.waitForTimeout(24);
     }
+    // A queued touchStart and the move sequence can already have consumed
+    // the entire pre-dispatch target. Observe progress with the drag held.
+    const moved = await readSnapshotSafe(page);
+    const holdThrough = moved.ok ? Math.max(targetTick, moved.snapshot.tick + 2) : targetTick;
     const minHoldEnd = Date.now() + 240;
     const deadline = Date.now() + maxMs;
     while (Date.now() < deadline) {
       const snap = await readSnapshotSafe(page);
-      if (snap.ok && snap.snapshot.tick >= targetTick && Date.now() >= minHoldEnd) {
+      if (snap.ok && (snap.snapshot.phase !== "playing" || snap.snapshot.tick >= holdThrough) && Date.now() >= minHoldEnd) {
         break;
       }
       await page.waitForTimeout(25);
@@ -3152,7 +3175,8 @@ async function waitForRecordedTick(
       (t: number) => {
         const w = window as unknown as { __pmSamples?: Array<{ tick: number; phase: string }> };
         const last = w.__pmSamples?.at(-1);
-        return Boolean(last && (last.tick >= t || last.phase !== "playing"));
+        const ends = (window as unknown as { __pmRestartEnds?: Set<number> }).__pmRestartEnds;
+        return Boolean(last && (last.phase !== "playing" || (ends ? ends.has(last.tick) : last.tick >= t)));
       },
       targetTick,
       { timeout: maxWaitMs, polling: 16 },

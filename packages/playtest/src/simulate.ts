@@ -31,7 +31,18 @@ import type { BehaviorSummary } from "./frame-cadence.js";
 import { PlaytestInfraError } from "./runner.js";
 import { startSealedArtifactServer, type SealedArtifactServer } from "./server.js";
 
+export interface StrategyObservation {
+  seed: number;
+  strategy: SimulationStrategy;
+  deliveryTick?: number;
+  matchedTicks: number[];
+  firstFeedbackTick: number | null;
+  scenarioErrors: string[];
+  divergenceReason?: string;
+}
+
 export interface MultiSeedSimulationParams {
+  onStrategyObservation?: (observation: StrategyObservation) => void;
   artifact: BuiltArtifact;
   seeds?: number[];
   sceneId?: string;
@@ -372,6 +383,16 @@ async function triggerSimStart(page: Page): Promise<void> {
   await page.mouse.click(cx, cy);
 }
 
+// Align both cold starts with recorded simulation progress. A 60 ms sleep
+// can cover zero frames under load, or outlive a short game on a fast display.
+async function waitForSimStart(page: Page, mode: GameplayVerificationMode): Promise<void> {
+  await page.waitForFunction(minTick => {
+    const w = window as unknown as { __pmSamples?: GameSnapshot[]; __PRESSMAKE__?: { getSnapshot(): GameSnapshot } };
+    const last = w.__pmSamples?.at(-1);
+    return last && (last.tick >= minTick || w.__PRESSMAKE__?.getSnapshot()?.phase !== "playing");
+  }, mode === "action" ? 4 : 1, { timeout: 5000 });
+}
+
 async function performCanvasClickAndDrag(page: Page) {
   const canvas = page.locator("canvas").first();
   const box =
@@ -443,7 +464,7 @@ async function performWeakAction(
 }
 
 type StrategyBehavior = BehaviorSummary & { strategy: "reference" | "weak" };
-interface SimulationDiagnostics {
+interface SimulationDiagnostics extends Pick<MultiSeedSimulationParams, "onStrategyObservation"> {
   artifactDigestHex: string;
   behaviorSummaries: StrategyBehavior[];
 }
@@ -507,7 +528,7 @@ async function runActiveStrategyPass(params: SimulationDiagnostics & {
     await page.evaluate(inPageInstallRecorder(params.gameplayMode));
 
     await triggerSimStart(page);
-    await page.waitForTimeout(60);
+    await waitForSimStart(page, params.gameplayMode);
 
     const startRes = await readSnapshotSafe(page);
     start = startRes.ok ? startRes.snapshot : null;
@@ -567,6 +588,7 @@ async function runActiveStrategyPass(params: SimulationDiagnostics & {
   );
   const scenarioErrors = scenarioError ? [scenarioError] : [];
   let inputDiverged = false;
+  let divergenceReason = interactionError;
   if (!interactionError && scenarioErrors.length === 0 && start?.phase === "playing") {
     const diff = evaluateSameTickDifferential(
       params.idleDrained,
@@ -577,6 +599,7 @@ async function runActiveStrategyPass(params: SimulationDiagnostics & {
       params.gameplayMode,
     );
     inputDiverged = diff.ok;
+    divergenceReason = diff.reason;
   }
   if (!interactionError && !scenarioErrors.length && !params.consoleErrors.length && !params.pageErrors.length) {
     const behavior = summarizeBehavior({
@@ -598,6 +621,15 @@ async function runActiveStrategyPass(params: SimulationDiagnostics & {
     params.snapIdleEnd,
   );
 
+  if (params.onStrategyObservation) {
+    const idleTicks = new Set(params.idleDrained.points.map(pt => pt.tick));
+    params.onStrategyObservation({
+      seed: params.expectedSeed, strategy: params.strategy, firstFeedbackTick, scenarioErrors,
+      ...(delivery ? { deliveryTick: delivery.tick } : {}),
+      ...(divergenceReason ? { divergenceReason } : {}),
+      matchedTicks: [...new Set(drained.points.filter(pt => pt.tick >= (delivery?.tick ?? 0) && idleTicks.has(pt.tick)).map(pt => pt.tick))],
+    });
+  }
   return {
     start,
     end,
@@ -709,7 +741,7 @@ async function runSingleSeed(params: SimulationDiagnostics & {
       await page.evaluate(inPageInstallRecorder(params.gameplayMode));
       try {
         await triggerSimStart(page);
-        await page.waitForTimeout(60);
+        await waitForSimStart(page, params.gameplayMode);
       } catch (err) {
         idleDrained.violations.push(
           `Start interaction failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -761,6 +793,8 @@ async function runSingleSeed(params: SimulationDiagnostics & {
   };
 
   const wantReference = params.strategies.includes("reference");
+  params.onStrategyObservation?.({ seed: params.seed, strategy: "idle", firstFeedbackTick: null,
+    scenarioErrors: [...idleSummary.scenarioErrors], matchedTicks: idleDrained.points.map(pt => pt.tick) });
   const wantWeak = params.strategies.includes("weak");
 
   // Cold-start the requested active strategies against the same idle baseline.
@@ -774,6 +808,7 @@ async function runSingleSeed(params: SimulationDiagnostics & {
 
   if (bootOk && hookDetected && startOk && wantReference) {
     const refPass = await runActiveStrategyPass({
+      ...(params.onStrategyObservation ? { onStrategyObservation: params.onStrategyObservation } : {}),
       artifactDigestHex: params.artifactDigestHex, behaviorSummaries: params.behaviorSummaries,
       browser: params.browser,
       url,
@@ -802,6 +837,7 @@ async function runSingleSeed(params: SimulationDiagnostics & {
   if (bootOk && hookDetected && startOk && wantWeak) {
     params.signal?.throwIfAborted();
     const weakPass = await runActiveStrategyPass({
+      ...(params.onStrategyObservation ? { onStrategyObservation: params.onStrategyObservation } : {}),
       artifactDigestHex: params.artifactDigestHex, behaviorSummaries: params.behaviorSummaries,
       browser: params.browser,
       url,
@@ -1032,6 +1068,7 @@ export async function runMultiSeedSimulation(
     for (const seed of seeds) {
       params.signal?.throwIfAborted();
       const res = await runSingleSeed({
+        ...(params.onStrategyObservation ? { onStrategyObservation: params.onStrategyObservation } : {}),
         artifactDigestHex: params.artifact.artifactDigestHex, behaviorSummaries,
         browser,
         baseUrl: server.baseUrl,

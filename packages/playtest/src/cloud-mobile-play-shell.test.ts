@@ -593,7 +593,39 @@ async function readFrameSnapshot(frame: Frame): Promise<GameSnapshot> {
 
 async function waitForGamePhase(frame: Frame, phase: "menu" | "playing"): Promise<void> {
   await frame.waitForFunction((expected) => (window as GameWindow).__PRESSMAKE__?.getSnapshot().phase === expected,
-    phase, { timeout: 10_000 });
+    phase, { timeout: 10_000, polling: 50 });
+}
+
+async function checkPortraitToolbar(page: Page) {
+  const layout = await auditPlayShellLayout(page);
+  expect(layout.overflowX).toBe(0);
+  expect(layout.iframeRect.top).toBeCloseTo(layout.navRect.bottom);
+  expect(layout.iframeRect.bottom).toBeCloseTo(layout.innerHeight - PORTRAIT_INSETS.bottom);
+  const usable = layout.innerHeight - PORTRAIT_INSETS.top - PORTRAIT_INSETS.bottom;
+  expect(layout.iframeRect.height / usable).toBeGreaterThanOrEqual(0.7);
+  expect(layout.stageRect.height / usable).toBeGreaterThanOrEqual(0.7);
+  expect(layout.minTouchWidth).toBeGreaterThanOrEqual(44);
+  expect(layout.minTouchHeight).toBeGreaterThanOrEqual(44);
+  const items = await page.locator(".pm-play-left, .pm-play-actions > :is(.pm-like-btn,.pm-play-fs-btn,.pm-play-more-btn)").evaluateAll(nodes => nodes.map(node => {
+    const { top, bottom, left, right, width, height } = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    return { top, bottom, left, right, width, height, visible: style.visibility === "visible" && Number(style.opacity) > 0,
+      control: node.matches("a,button") };
+  }));
+  expect(items).toHaveLength(4);
+  for (const [index, item] of items.entries()) {
+    expect(item.visible).toBe(true);
+    expect(item.width).toBeGreaterThanOrEqual(item.control ? 44 : 1);
+    expect(item.height).toBeGreaterThanOrEqual(44);
+    expect(item.left).toBeGreaterThanOrEqual(0);
+    expect(item.right).toBeLessThanOrEqual(layout.innerWidth);
+    expect(item.bottom).toBeLessThanOrEqual(layout.iframeRect.top);
+    for (const other of items.slice(index + 1)) {
+      expect(item.right <= other.left || other.right <= item.left || item.bottom <= other.top || other.bottom <= item.top,
+        JSON.stringify({ item, other })).toBe(true);
+    }
+  }
+  return layout;
 }
 
 async function auditPlayShellLayout(page: Page): Promise<LayoutAudit> {
@@ -892,6 +924,29 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
     }
   });
 
+  it("reflows the same live stage when the toolbar gains a full-width row", async () => {
+    const page = await browser.newPage(MOBILE_CONTEXT);
+    try {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: PORTRAIT_INSETS });
+      await page.goto(gateRushRelease.playUrl, { waitUntil: "domcontentloaded" });
+      const frame = await waitForSandboxFrame(page, gateRushRelease.sandboxOrigin);
+      await waitForGamePhase(frame, "menu");
+      const unchanged = await trackLiveIframe(page);
+      const before = await checkPortraitToolbar(page);
+      await page.locator(".pm-play-nav-in").evaluate(actions => {
+        const row = document.createElement("span");
+        row.style.cssText = "flex: 0 0 100%;height:44px";
+        row.textContent = "Reflow fixture";
+        actions.append(row);
+      });
+      const after = await checkPortraitToolbar(page);
+      expect(after.navRect.height).toBeGreaterThanOrEqual(before.navRect.height + 44);
+      expect(before.iframeRect.height - after.iframeRect.height).toBeCloseTo(after.navRect.height - before.navRect.height);
+      await unchanged();
+    } finally { await page.close(); }
+  });
+
   it("renders >=70% portrait viewport stage with >=44px controls, zero overflow, and real touch gameplay on 2D Phaser (/g/:id) and 3D Clockwork (/p/:slug) anonymously", async () => {
     const cases = [
       {
@@ -1011,18 +1066,23 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
         expect(response?.status()).toBe(200);
 
         const frame = await waitForSandboxFrame(page, c.sandboxOrigin);
+        // Check OOPIF attachment independently of in-frame rAF and compositor capture.
+        const hasTarget = async () => (await cdp.send("Target.getTargets")).targetInfos
+          .some(target => target.type === "iframe" && target.url === frame.url());
+        await expect.poll(hasTarget, { message: `${c.label} must render in a cross-process Chromium iframe` }).toBe(true);
         const [firstFrameMs, interactiveMs] = await Promise.all([
           waitForNonBlankIframeFirstFrame(page, frame, navStart),
           waitForGamePhase(frame, "menu")
             .then(() => getFrameElementPageCenter(page, frame, "#btn-start:enabled"))
             .then(() => Math.round(performance.now() - navStart)),
-        ]);
-        await expect.poll(async () => {
-          const { targetInfos } = await cdp.send("Target.getTargets");
-          return targetInfos.some((target) => target.type === "iframe" && target.url === frame.url());
-        }, { message: `${c.label} must render in a cross-process Chromium iframe` }).toBe(true);
+        ]).catch(async cause => {
+          const snapshot = await readFrameSnapshot(frame).catch(() => null);
+          throw new Error(JSON.stringify({ label: c.label, oopif: await hasTarget(), detached: frame.isDetached(),
+            phase: snapshot?.phase, tick: snapshot?.tick, renderer: snapshot?.metrics.rendererBackend,
+            canvases: await frame.locator("canvas").count().catch(() => 0), pageErrors, failedResponses, consoleErrors }), { cause });
+        });
 
-        const audit = await auditPlayShellLayout(page);
+        const audit = await checkPortraitToolbar(page);
         expect(audit.hasPlayBodyClass).toBe(true);
         expect(audit.viewportMeta).toContain("viewport-fit=cover");
         expect(audit.overflowX, c.label).toBe(0);
@@ -1045,23 +1105,19 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
 
         // Simulate mobile browser toolbar expanding/collapsing (dynamic viewport height 844 -> 664 -> 844)
         await page.setViewportSize({ width: 390, height: 664 });
-        const toolbarAudit = await auditPlayShellLayout(page);
-        expect(toolbarAudit.overflowX, c.label).toBe(0);
-        expect(toolbarAudit.iframeRect.height / (664 - PORTRAIT_INSETS.top - PORTRAIT_INSETS.bottom), c.label)
-          .toBeGreaterThanOrEqual(0.7);
-        expect(toolbarAudit.iframeRect.bottom, c.label).toBeCloseTo(664 - PORTRAIT_INSETS.bottom);
+        const toolbarAudit = await checkPortraitToolbar(page);
 
-        // A wrap in the real toolbar must reduce the stage height without pushing its bottom offscreen.
+        // Counts may already wrap with the platform's default fonts.
         await page.evaluate(() => {
           for (const el of Array.from(document.querySelectorAll("[data-play-view-count], .pm-like-count"))) {
             el.textContent = String(Number.MAX_SAFE_INTEGER);
           }
         });
-        const wrapped = await auditPlayShellLayout(page);
-        expect(wrapped.navRect.height).toBeGreaterThan(toolbarAudit.navRect.height);
-        expect(wrapped.overflowX).toBe(0);
-        expect(wrapped.iframeRect.bottom).toBeCloseTo(664 - PORTRAIT_INSETS.bottom);
-        expect(wrapped.iframeRect.height / (664 - PORTRAIT_INSETS.top - PORTRAIT_INSETS.bottom)).toBeGreaterThanOrEqual(0.7);
+        const long = await checkPortraitToolbar(page);
+        expect(long.iframeRect.height - toolbarAudit.iframeRect.height)
+          .toBeCloseTo(toolbarAudit.navRect.height - long.navRect.height);
+        await page.setViewportSize({ width: 360, height: 844 });
+        await checkPortraitToolbar(page);
         await page.setViewportSize({ width: 390, height: 844 });
 
         expect(pageErrors, c.label).toEqual([]);

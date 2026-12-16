@@ -1214,6 +1214,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
       ],
       bootTimeoutMs: 30_000,
       requiresWebGL:
+        project.skeletonId === "blank" ||
         project.skeletonId === "toy-warehouse-night-race" ||
         isDrivingDemo ||
         isRunespire ||

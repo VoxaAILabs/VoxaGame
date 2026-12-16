@@ -182,13 +182,173 @@ jobs:
           rm dist.tgz dist.sha256
 
       - name: Typecheck configurations not covered by the build
+        id: typecheck
         run: pnpm typecheck:after-build
 
-      - name: Run fast unit, core, agent, desktop & script tests
+      # Targeted pushes can select Linux Unit. Use the distribution's Chrome
+      # profile so the browser sandbox works without changing userns policy.
+      - name: Provision Chrome on Linux x64
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v google-chrome >/dev/null; then
+            pnpm --filter @pressmake/playtest exec playwright-core install chrome
+          fi
+          google-chrome --version
+          echo "PRESSMAKE_CHROMIUM_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV"
+
+      - name: Cache matching Chromium for Worker Bridge
+        if: runner.os == 'macOS' || (runner.os == 'Windows' && runner.arch == 'X64')
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/worker-chromium
+          key: chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Playwright Chromium
+        if: runner.os == 'macOS' || (runner.os == 'Windows' && runner.arch == 'X64')
         env:
-          # Unit tests launch zero browsers; allow 2 workers on Windows CI too (vitest.config.ts defaults to 1 for Chromium shards).
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/worker-chromium
+        run: pnpm --filter @pressmake/playtest exec playwright-core install chromium --no-shell
+
+      # Playwright distributes x64 Chrome on Windows. Use native Chromium-based Edge on arm64.
+      - name: Provision native Edge on Windows arm64
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        shell: pwsh
+        run: |
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          if (!(Test-Path $edge)) {
+            $products = Invoke-RestMethod 'https://edgeupdates.microsoft.com/api/products?view=enterprise'
+            $release = ($products | Where-Object Product -eq Stable).Releases |
+              Where-Object { $_.Platform -eq 'Windows' -and $_.Architecture -eq 'arm64' } | Select-Object -First 1
+            $msi = $release.Artifacts | Where-Object ArtifactName -eq msi
+            $file = Join-Path $env:RUNNER_TEMP 'edge-arm64.msi'
+            Invoke-WebRequest $msi.Location -OutFile $file
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $msi.Hash -or
+                (Get-AuthenticodeSignature $file).Status -ne 'Valid') { throw 'Invalid Edge installer' }
+            $install = Start-Process msiexec.exe -ArgumentList "/i `"$file`" /qn /norestart" -PassThru -Wait
+            if ($install.ExitCode -ne 0) { throw "Edge installation failed: $($install.ExitCode)" }
+          }
+          "PRESSMAKE_CHROMIUM_PATH=$((Get-Item $edge).FullName)" >> $env:GITHUB_ENV
+
+      - name: Verify native Chromium WebGL2 and exercise private authors serially
+        shell: bash
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/worker-chromium
+          PRESSMAKE_WORKER_TESTS: browser
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFileSync } from "node:fs";
+            import { execFileSync } from "node:child_process";
+            import { chromium, chromiumRenderingArgs } from "./packages/playtest/dist/browser.js";
+            const executablePath = process.env.PRESSMAKE_CHROMIUM_PATH || chromium.executablePath();
+            if (process.platform === "win32") {
+              const image = readFileSync(executablePath);
+              const machine = image.readUInt16LE(image.readUInt32LE(60) + 4);
+              assert(process.arch === "arm64" ? [0xaa64, 0xa641, 0xa64e].includes(machine) : machine === 0x8664);
+            } else if (process.platform === "darwin") {
+              assert.equal(process.arch, "arm64");
+              execFileSync("lipo", ["-verify_arch", "arm64", executablePath]);
+            } else {
+              assert.equal(process.arch, "x64");
+            }
+            const args = chromiumRenderingArgs(true);
+            const browser = await chromium.launch({ executablePath, chromiumSandbox: true, args });
+            try {
+              const renderer = await (await browser.newPage()).evaluate(() => {
+                const gl = document.createElement("canvas").getContext("webgl2");
+                if (!gl || gl.isContextLost()) throw new Error("WebGL2 unavailable");
+                return gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info")?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
+              });
+              console.log({ source: process.env.PRESSMAKE_CHROMIUM_PATH ? "system-chromium" : "playwright", arch: process.arch, args, renderer });
+            } finally { await browser.close(); }'
+          pnpm exec vitest run --no-file-parallelism apps/desktop/src/main/worker-bridge.test.ts -t "drives the background review"
+
+      - name: Run fast unit, core, agent, desktop & script tests
+        # Report both suites even if the isolated browser step failed.
+        if: "!cancelled() && steps.typecheck.outcome == 'success'"
+        env:
           PRESSMAKE_VITEST_MAX_WORKERS: "2"
+          PRESSMAKE_WORKER_TESTS: unit
+          PRESSMAKE_WAVE3E: portable
         run: pnpm test:unit
+
+  blender-seatbelt:
+    name: Blender and Seatbelt (macOS arm64)
+    needs: [plan, shared-build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.shared-build.result == 'success' || needs.shared-build.result == 'skipped') &&
+      (needs.plan.outputs.run_unit_and_typecheck == 'true' ||
+       contains(fromJSON(needs.plan.outputs.browser_shards).*.shard, 'host-core'))
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        label: ["macOS arm64"]
+    env:
+      PRESSMAKE_WAVE3E: seatbelt
+      # 4.x crashes in Metal startup under this Seatbelt policy. Keep the
+      # sandbox intact and pin the verified native build and its official digest.
+      BLENDER_DMG: blender-5.3.0-macos-arm64.dmg
+      BLENDER_SHA256: 2d802b54766741e612cead50b03ebbc8eb64dadc71eda932573d256b8a784720
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.3"
+          architecture: arm64
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - *build-local
+      - *download-build
+      - *restore-build
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/${{ env.BLENDER_DMG }}
+          key: blender-${{ env.BLENDER_SHA256 }}
+      - name: Verify official Blender archive and extract into runner temp
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test -x /usr/bin/sandbox-exec
+          if [[ ! -f "$BLENDER_DMG" ]]; then
+            curl -fsSL --retry 3 "https://download.blender.org/release/Blender5.3/$BLENDER_DMG" -o "$BLENDER_DMG"
+          fi
+          echo "$BLENDER_SHA256  $BLENDER_DMG" | shasum -a 256 -c -
+          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/mount" "$BLENDER_DMG"
+          trap 'hdiutil detach "$RUNNER_TEMP/mount"' EXIT
+          ditto "$RUNNER_TEMP/mount/Blender.app" "$RUNNER_TEMP/Blender.app"
+          echo "$RUNNER_TEMP/Blender.app/Contents/MacOS" >> "$GITHUB_PATH"
+      - name: Preflight glTF export and real OS sandbox
+        shell: bash
+        run: |
+          set -euo pipefail
+          blender --version | grep '^Blender 5\.3\.0'
+          blender --background --factory-startup --disable-autoexec --python-exit-code 1 --python-expr 'import bpy, os; bpy.ops.export_scene.gltf(filepath=os.path.join(os.environ["RUNNER_TEMP"], "probe.glb"), export_format="GLB")'
+          test -s "$RUNNER_TEMP/probe.glb"
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { createLocalBlenderExecutor } from "./packages/core/dist/index.js";
+            const executor = createLocalBlenderExecutor();
+            try {
+              const cap = await executor.probeCapabilities({ verifySandbox: true });
+              console.log({ available: cap.available, version: cap.version, gltf: cap.gltfExporterAvailable, sandbox: cap.sandboxMode });
+              assert.equal(cap.version, "5.3.0");
+              assert(cap.available && cap.gltfExporterAvailable && cap.sandboxMode === "os-sandbox-verified");
+            } finally { executor.close(); await executor.drainProbes(); }'
+      - name: Exercise real dual assets, promotion, receipts, cancellation and shutdown
+        run: >-
+          pnpm exec vitest run --no-file-parallelism
+          apps/desktop/src/main/wave3e-desktop-wiring.test.ts
+          packages/studio-host/src/wave3e-production-wiring.test.ts
+          -t '\[Seatbelt\]|seals only verified improvements after a recovered tool failure \((win|second round)\)'
 
   browser-gates:
     name: Browser Gates (${{ matrix.label }} · ${{ matrix.shard }})
@@ -222,6 +382,13 @@ jobs:
       - name: Install frozen dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Cache full macOS Chromium for browser gates
+        if: runner.os == 'macOS'
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: browser-gates-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+
       - name: Install Playwright Chromium for CLI/CI tests
         shell: bash
         run: |
@@ -230,9 +397,8 @@ jobs:
             if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
               sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
             fi
-          elif [ "${{ runner.os }}" = "macOS" ] &&
-               ([ "${{ matrix.shard }}" = "mobile-shell" ] || [ "${{ matrix.shard }}" = "playtest-pilots" ]); then
-            # The mobile play shell and pilot gates need full Chromium for out-of-process iframes on macOS.
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            # Full Chromium for out-of-process iframes and compositor screenshot capture.
             pnpm --filter @pressmake/playtest exec playwright-core install chromium
           elif [ "${{ runner.os }}" = "Windows" ] && [ "${{ runner.arch }}" = "ARM64" ]; then
             echo "Windows arm64 uses system Edge/Chromium for Playwright CLI/CI tests (Electron uses bundled Chromium)."
@@ -246,16 +412,26 @@ jobs:
       - *restore-build
 
       - name: Run browser gate shard (${{ matrix.shard }})
-        run: pnpm run ${{ matrix.script }}
+        id: shard
+        env:
+          PRESSMAKE_WAVE3E: portable
+        run: pnpm run ${{ matrix.script }} ${{ matrix.shard == 'host-core' && '--exclude packages/studio-host/src/studio-host.test.ts' || '' }}
+
+      - name: Isolate the real dual-viewport bootstrap, tuning and export cycle
+        if: >-
+          !cancelled() && matrix.shard == 'host-core' &&
+          (steps.shard.outcome == 'success' || steps.shard.outcome == 'failure')
+        run: pnpm exec vitest run --no-file-parallelism packages/studio-host/src/studio-host.test.ts
 
   package-and-smoke:
     name: Desktop Package & Smoke (${{ matrix.label }})
-    needs: [plan, shared-build, unit-and-typecheck, browser-gates]
+    needs: [plan, shared-build, unit-and-typecheck, browser-gates, blender-seatbelt]
     if: >-
       !cancelled() &&
       needs.plan.result == 'success' &&
       needs.shared-build.result == 'success' &&
       needs.plan.outputs.run_package_and_smoke == 'true' &&
+      needs.blender-seatbelt.result == 'success' &&
       (needs.unit-and-typecheck.result == 'success' || needs.unit-and-typecheck.result == 'skipped') &&
       (needs.browser-gates.result == 'success' || needs.browser-gates.result == 'skipped')
     runs-on: ${{ matrix.os }}

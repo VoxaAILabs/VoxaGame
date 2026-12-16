@@ -406,7 +406,9 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
     }
   }, 60_000);
 
-  it("isolates Pi history, verifies actual actions, stages dual-track tools and fences a blocked IPC pause", async () => {
+  const seatbelt = process.env.PRESSMAKE_WAVE3E === "seatbelt" ||
+    (process.env.PRESSMAKE_WAVE3E === undefined && process.platform === "darwin");
+  it(`${seatbelt ? "[Seatbelt] dual-track" : "Environment"} assets isolate Pi history, verify actual actions and fence a blocked IPC pause`, async () => {
     hoisted.root = await mkdtemp(path.join(os.tmpdir(), "wave3e-stage-ipc-"));
     hoisted.attach = attachStudioHost;
     hoisted.handlers.clear();
@@ -427,6 +429,8 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
     const observed: Array<{ history: boolean; provider: string; bounded: boolean }> = [];
     const outputs: string[] = [];
     let operation: "read" | "write" | "assets" = "read";
+    let capability: unknown;
+    const actions: Array<{ action: string; ok: boolean }> = [];
     const stub = vi.spyOn(PiCodingSession.prototype, "run").mockImplementation(async function (this: PiCodingSession, req, emit) {
       const { provider, modelId, hostToolCallbacks } = (this as unknown as { options: PiCodingSessionOptions }).options;
       const messages = this.getInternalSessionManager().buildSessionContext().messages;
@@ -442,6 +446,7 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
             mode: "execute", toolSurface: "unified", callbacks: hostToolCallbacks!,
             ...(req.signal ? { signal: req.signal } : {}),
           }, "pressmake_asset", args);
+          actions.push({ action: String(args.action), ok: result.ok });
           if (!result.ok) throw new Error(result.text);
           emit?.({
             type: "tool_finished", attemptId: req.attemptId, toolName: "pressmake_asset",
@@ -467,22 +472,27 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
             styleIntent: "wet asphalt neon tokyo corridor", colliderKind: "spline-ribbon",
             strictZeroExternalAssets: true,
           });
-          const probe = await hostToolCallbacks!.blenderExecutor!.probeCapabilities({ verifySandbox: true });
-          expect(probe.available).toBe(true);
-          if (req.stageRouting.blenderCapability?.sandboxPolicyHash) {
-            expect(probe.sandboxPolicyHash).toBe(req.stageRouting.blenderCapability.sandboxPolicyHash);
+          outputs.push(String(road?.outputDir));
+          if (seatbelt) {
+            const probe = await hostToolCallbacks!.blenderExecutor!.probeCapabilities({ verifySandbox: true });
+            capability = { available: probe.available, version: probe.version, sandboxMode: probe.sandboxMode, gltf: probe.gltfExporterAvailable };
+            expect(probe.sandboxMode).toBe("os-sandbox-verified");
+            expect(probe.available).toBe(true);
+            if (req.stageRouting.blenderCapability?.sandboxPolicyHash) {
+              expect(probe.sandboxPolicyHash).toBe(req.stageRouting.blenderCapability.sandboxPolicyHash);
+            }
+            const lamp = await invoke({
+              action: "run_blender_asset_job", jobId: "lamp-123", slotId: "lamp-a",
+              mode: "parametric-library", originMode: "strict-original", recipeId: "street-prop-hero",
+              recipeParams: { variant: "street-lamp" }, params: { heightMeters: 3.8, accentWarmth: 0.7 }, seed: 20260418,
+              lodTargets: { lod0MaxTris: 12000, lod1MaxTris: 4000, lod2MaxTris: 1200, preserveArticulatedNodes: true },
+              preserveNodes: ["Prop_Base", "Prop_Primary", "Prop_Detail"],
+              wallClockLimitSec: 120, maxOutputBytes: 64 * 1024 * 1024, offlineOnly: true,
+            });
+            expect(lamp?.adoptedParams).toEqual({ variant: "street-lamp" });
+            expect(lamp?.ignoredParams).toEqual(["accentWarmth", "heightMeters"]);
+            outputs.push(String(lamp?.outputDir));
           }
-          const lamp = await invoke({
-            action: "run_blender_asset_job", jobId: "lamp-123", slotId: "lamp-a",
-            mode: "parametric-library", originMode: "strict-original", recipeId: "street-prop-hero",
-            recipeParams: { variant: "street-lamp" }, params: { heightMeters: 3.8, accentWarmth: 0.7 }, seed: 20260418,
-            lodTargets: { lod0MaxTris: 12000, lod1MaxTris: 4000, lod2MaxTris: 1200, preserveArticulatedNodes: true },
-            preserveNodes: ["Prop_Base", "Prop_Primary", "Prop_Detail"],
-            wallClockLimitSec: 120, maxOutputBytes: 64 * 1024 * 1024, offlineOnly: true,
-          });
-          expect(lamp?.adoptedParams).toEqual({ variant: "street-lamp" });
-          expect(lamp?.ignoredParams).toEqual(["accentWarmth", "heightMeters"]);
-          outputs.push(String(road?.outputDir), String(lamp?.outputDir));
         }
       }
       return {
@@ -532,7 +542,10 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
           ...ids, expectedRevision: pointers.previewRev ?? 0, expectedCasVersion: pointers.casVersion,
           turnToken: crypto.randomUUID(), prompt: "Improve the neon skyline", ...(depthMode ? { depthMode } : {}),
         }) as { committed: boolean; errorMessage?: string };
-        expect(result.committed, result.errorMessage).toBe(true);
+        const receipt = await loadCreationJobReceipt(dir);
+        expect(result.committed, JSON.stringify({ operation, capability, actions, stages:
+          receipt?.stageReceipts?.map(({ stage, status }) => ({ stage, status })), proofs: receipt?.blenderJobReceipts?.length,
+        })).toBe(true);
       };
       await submit();
       await submit();
@@ -552,9 +565,9 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
       operation = "assets";
       await submit("deep-aaa");
       expect(outputs[0]).toMatch(/^assets\/env\/jobs\/road-a\/[a-f0-9]{64}$/);
-      expect(outputs[1]).toMatch(/^assets\/blender\/jobs\/lamp-a\/[a-f0-9]{64}$/);
+      if (seatbelt) expect(outputs[1]).toMatch(/^assets\/blender\/jobs\/lamp-a\/[a-f0-9]{64}$/);
       const slots = JSON.parse(await readFile(path.join(dir, "assets", "slot-adoptions.json"), "utf8")).slots;
-      expect(Object.keys(slots).sort()).toEqual(["lamp-a", "road-a"]);
+      expect(Object.keys(slots).sort()).toEqual(seatbelt ? ["lamp-a", "road-a"] : ["road-a"]);
       const receipt = await loadCreationJobReceipt(dir);
       expect(receipt?.stageReceipts?.find(s => s.stage === "asset-production")).toMatchObject({
         status: "completed", artifactDigestHex: expect.stringMatching(/^[0-9a-f]{64}$/),

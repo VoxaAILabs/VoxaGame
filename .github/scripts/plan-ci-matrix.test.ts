@@ -57,6 +57,40 @@ describe("plan-ci-matrix", () => {
     expect(release.browser_shards.some(s => s.os === "ubuntu-latest")).toBe(true);
   });
 
+  it("requires the macOS tool gate for unit and host selections and keeps pruned changes cheap", () => {
+    const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
+    const tools = workflow.slice(workflow.indexOf("  blender-seatbelt:"), workflow.indexOf("  browser-gates:"));
+    expect(tools).toContain("runs-on: macos-latest");
+    expect(tools).toMatch(/run_unit_and_typecheck == 'true' \|\|\s+contains\(fromJSON\(needs.plan.outputs.browser_shards\)\.\*\.shard, 'host-core'\)/);
+    const selected = (plan: ReturnType<typeof planCiMatrix>) =>
+      plan.run_unit_and_typecheck || plan.browser_shards.some(({ shard }) => shard === "host-core");
+    for (const file of ["README.md", "website/README.md"]) {
+      expect(selected(planCiMatrix({ eventName: "pull_request", changedFiles: [file] })), file).toBe(false);
+    }
+    for (const plan of [
+      planCiMatrix({ eventName: "pull_request", changedFiles: ["apps/desktop/src/main/worker-bridge.test.ts"] }),
+      planCiMatrix({ eventName: "push", ref: "refs/heads/main", changedFiles: ["packages/studio-host/src/studio-host.ts"] }),
+      planCiMatrix({ eventName: "push", ref: "refs/tags/v1" }),
+      planCiMatrix({ eventName: "workflow_dispatch", inputs: { full_ci: true } }),
+    ]) expect(selected(plan)).toBe(true);
+    expect(tools).toContain("actions/cache@v4");
+    expect(tools).toMatch(/BLENDER_SHA256: [0-9a-f]{64}\s/);
+    expect(tools).toContain("shasum -a 256 -c -");
+    expect(tools).toContain('cap.sandboxMode === "os-sandbox-verified"');
+    expect(tools).toContain("PRESSMAKE_WAVE3E: seatbelt");
+    const selector = new RegExp(tools.match(/-t '([^']+)'/)![1]!);
+    for (const scenario of ["win", "second round"]) {
+      expect(selector.test("seals only verified improvements after a recovered tool failure (" + scenario + ")")).toBe(true);
+    }
+    expect(selector.test("[Seatbelt] drains a live Blender process and its journal before cancel returns")).toBe(true);
+    const pack = workflow.slice(workflow.indexOf("  package-and-smoke:"));
+    expect(pack).toMatch(/needs: \[.*blender-seatbelt/);
+    expect(pack).toContain("needs.blender-seatbelt.result == 'success'");
+    const unit = workflow.slice(workflow.indexOf("  unit-and-typecheck:"), workflow.indexOf("  blender-seatbelt:"));
+    expect(unit).toContain("PRESSMAKE_WORKER_TESTS: unit");
+    expect(unit).toMatch(/PRESSMAKE_WORKER_TESTS: browser[\s\S]+getContext\("webgl2"\)[\s\S]+--no-file-parallelism apps\/desktop\/src\/main\/worker-bridge.test.ts/);
+  });
+
   it("preserves standalone checks and local packaging while CI restores before packaging", () => {
     const scripts = (file: string) => JSON.parse(readFileSync(file, "utf8")).scripts;
     const root = scripts("package.json");

@@ -1769,6 +1769,15 @@ describe("@pressmake/playtest — exact same-tick differential, WS egress block,
     const capture = runInNewContext(IN_PAGE_DRAIN_RECORDER_FN, vm);
     expect(capture.samples.map((sample: { tick: number }) => sample.tick)).toEqual([1, 2, 3, 4]);
     expect(capture.errors).toEqual([]);
+
+    // A slow render may run past the end of the cold-start control before
+    // Playwright can drain. Stop at an actual shared tick and reset on drain.
+    Object.assign(hooks, { __pmRestartEnds: new Set([22, 24]) });
+    for (tick = 19; tick <= 27; tick++) hooks.__pmSampleNow?.();
+    const restart = runInNewContext(IN_PAGE_DRAIN_RECORDER_FN, vm);
+    expect(restart.samples.map((sample: { tick: number }) => sample.tick)).toEqual([19, 20, 21, 22]);
+    expect(hooks).not.toHaveProperty("__pmRestartEnds");
+    expect(restart.errors).toEqual([]);
   });
 
   it("captures synchronous tick-0 playing transition on start click before the first rAF steps the simulation", () => {
@@ -2129,7 +2138,7 @@ describe("@pressmake/playtest — exact same-tick differential, WS egress block,
         "puzzle-grid",
         "generic-interactive",
       ),
-    ).toEqual({ ok: true });
+    ).toEqual({ ok: true, detail: "matchedEndTick=10" });
 
     // 7. Leaked score after restart -> FAIL
     expect(
@@ -2378,6 +2387,15 @@ describe("@pressmake/playtest — exact same-tick differential, WS egress block,
       makeSnap(2, { hp: 100, progress: 1 }),
       makeSnap(10, { hp: 80, progress: 2 }),
     ], [], "generic-interactive");
+    for (const [controlTick, postTick] of [[9, 15], [18, 39]] as const) {
+      const trajectory = (tick: number) => parseDrainedTrajectory([
+        makeSnap(2, { hp: 100 }), makeSnap(tick, { hp: 100 }),
+      ], [], "generic-interactive");
+      expect(evaluateRestartCleanliness(ctrlStart, inEnd, ctrlStart, trajectory(controlTick).points,
+        trajectory(postTick), 42, "arena", "generic-interactive")).toMatchObject({
+        ok: false, reason: expect.stringContaining("no exact control sample at end tick " + postTick),
+      });
+    }
     const missingMetricAfterRestart = parseDrainedTrajectory([
       makeSnap(2, { hp: 100 }),
       makeSnap(10, { hp: 80, progress: 2 }),
@@ -2579,10 +2597,17 @@ describe("@pressmake/playtest — exact same-tick differential, WS egress block,
       expect(badReport.startPassRate).toBe(1);
       expect(badReport.inputDivergenceRate).toBe(0);
       expect(badReport.perSeed.every((s) => !s.inputDiverged)).toBe(true);
+      const observations: import("./simulate.js").StrategyObservation[] = [];
       const immediateReport = await runMultiSeedSimulation({
+        onStrategyObservation: sample => observations.push(sample),
         artifact: immediate.artifact, seeds: [1], sceneId: "arena", durationMsPerSeed: 350,
       });
-      expect(immediateReport.perSeed[0]).toMatchObject({ finalPhase: "cleared", inputDiverged: true, scenarioErrors: [] });
+      const instant = immediateReport.perSeed[0]!;
+      expect(instant, JSON.stringify(instant)).toMatchObject({ finalPhase: "cleared", inputDiverged: true, scenarioErrors: [] });
+      const active = observations.find(sample => sample.strategy === "reference");
+      expect(active?.deliveryTick, JSON.stringify(observations)).toBe(instant.finalTick);
+      expect(active?.matchedTicks).toContain(instant.finalTick);
+      expect(instant.firstFeedbackTick).toBe(instant.finalTick);
 
       for (const [artifact, mismatch] of [[wrongIdle.artifact, "Idle pass"], [wrongActive.artifact, "Active pass"]] as const) {
         const rejected = await runMultiSeedSimulation({ artifact, seeds: [7], sceneId: "arena", durationMsPerSeed: 350 });
@@ -2667,7 +2692,7 @@ describe("@pressmake/playtest — exact same-tick differential, WS egress block,
     expect(failEv.verificationLevel).toBe("failed");
   }, 60_000);
 
-  it("verifies host AnalyserNode audio, flags silent fake audio, and blocks undersized (<36px) touch controls on custom 2D games", async () => {
+  it.each(["real", "silent-fake", "tiny-touch"] as const)("checks custom 2D audio and touch delivery (%s)", async scenario => {
     const buildRichCustom2d = async (dirName: string, opts: { audioMode: "real" | "silent-fake"; tinyTouchButton?: boolean }) => {
       const html = `<!doctype html>
 <html>
@@ -2811,37 +2836,31 @@ describe("@pressmake/playtest — exact same-tick differential, WS egress block,
     };
     const runner = new PlaywrightPlaytestRunner();
 
-    const realAudioArt = await buildRichCustom2d("custom-2d-real-audio", { audioMode: "real" });
-    const realEv = await runner.run({
-      artifact: realAudioArt, profile: custom2dProfile, seed: 42, startSceneId: "custom-2d",
-      evidenceOutputDir: path.join(tmpRoot, "ev-custom-2d-real"),
+    const artifact = await buildRichCustom2d("custom-2d-" + scenario, {
+      audioMode: scenario === "silent-fake" ? "silent-fake" : "real", tinyTouchButton: scenario === "tiny-touch",
     });
-    expect(realEv.promotable).toBe(true);
-    expect(realEv.qualityAssessment?.archetypeId).toBe("custom-2d-runtime");
-    expect(realEv.qualityAssessment?.tier).toBe("deliverable");
-    expect(realEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.detail).toContain("hostAudioVerified=true");
-
-    const fakedAudioArt = await buildRichCustom2d("custom-2d-fake-audio", { audioMode: "silent-fake" });
-    const fakeEv = await runner.run({
-      artifact: fakedAudioArt, profile: custom2dProfile, seed: 42, startSceneId: "custom-2d",
-      evidenceOutputDir: path.join(tmpRoot, "ev-custom-2d-fake"),
+    const ev = await runner.run({
+      artifact, profile: custom2dProfile, seed: 42, startSceneId: "custom-2d",
+      evidenceOutputDir: path.join(tmpRoot, "ev-custom-2d-" + scenario),
     });
-    const fakeAudioDetail = fakeEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.detail ?? "";
-    expect(fakeAudioDetail).toContain("hostAudioVerified=false");
-    expect(fakeAudioDetail).toMatch(/silent output/i);
-    expect(fakeEv.qualityAssessment?.checks.find(c => c.id === "audio_responsiveness")?.passed).toBe(false);
-    expect(fakeEv.promotable).toBe(false);
-
-    const tinyTouchArt = await buildRichCustom2d("custom-2d-tiny-touch", { audioMode: "real", tinyTouchButton: true });
-    const tinyEv = await runner.run({
-      artifact: tinyTouchArt, profile: custom2dProfile, seed: 42, startSceneId: "custom-2d",
-      evidenceOutputDir: path.join(tmpRoot, "ev-custom-2d-tiny"),
-    });
-    expect(tinyEv.qualityAssessment?.tier).toBe("graybox_rejected");
-    expect(tinyEv.qualityAssessment?.checks.find((c) => c.id === "visual_scene_craft_audit")).toMatchObject({
-      required: true, passed: false,
-    });
-    expect(tinyEv.promotable).toBe(false);
+    const audio = ev.qualityAssessment?.checks.find(c => c.id === "audio_responsiveness");
+    if (scenario === "real") {
+      expect(ev.promotable).toBe(true);
+      expect(ev.qualityAssessment?.archetypeId).toBe("custom-2d-runtime");
+      expect(ev.qualityAssessment?.tier).toBe("deliverable");
+      expect(audio?.detail).toContain("hostAudioVerified=true");
+    } else if (scenario === "silent-fake") {
+      expect(audio?.detail).toContain("hostAudioVerified=false");
+      expect(audio?.detail).toMatch(/silent output/i);
+      expect(audio?.passed).toBe(false);
+      expect(ev.promotable).toBe(false);
+    } else {
+      expect(ev.qualityAssessment?.tier).toBe("graybox_rejected");
+      expect(ev.qualityAssessment?.checks.find(c => c.id === "visual_scene_craft_audit")).toMatchObject({
+        required: true, passed: false,
+      });
+      expect(ev.promotable).toBe(false);
+    }
   }, 60_000);
 
   it("replays locked regressionProbes per viewport (deduping experienceProbe) and blocks promotion when a secondary mechanic regresses", async () => {
