@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { VisualCriticVerdictSchema } from "@pressmake/protocol";
 import {
   RevisionEvidenceCache,
   buildPlaytestPolishPrompt,
@@ -550,6 +551,30 @@ describe("Wave 1B — Workbench Honest Status Badges (visual-review-v2 vs legacy
     };
   }
 
+  const manifestHash = "b".repeat(64);
+  const passingVerdict = VisualCriticVerdictSchema.parse({
+    reviewVersion: 1,
+    artifactDigestHex: digest,
+    evidenceManifestHash: manifestHash,
+    reviewerModelId: "blind-critic-v1",
+    blindIsolationVerified: true,
+    dimensionScores: [
+      { dimension: "composition_spatial_depth", score: 84, rationale: "Layered skyline depth." },
+      { dimension: "lighting_pbr_reflections", score: 85, rationale: "Perspective wet reflections." },
+      { dimension: "geometry_proportion", score: 84, rationale: "Crisp forms." },
+      { dimension: "atmosphere_color_cohesion", score: 84, rationale: "Balanced contrast." },
+      { dimension: "motion_camera_craft", score: 84, rationale: "Stable framing." },
+      { dimension: "gameplay_readability", score: 84, rationale: "Readable targets." },
+    ],
+    overallScore: 84,
+    minCriticalScore: 84,
+    defects: [],
+    unmetUserRequirements: [],
+    confidence: 0.94,
+    decision: "visual_passed",
+    reviewedAtIso: "2026-12-14T00:10:00.000Z",
+  });
+
   const baseRev = {
     evidenceId: "ev-v2-wb",
     verificationTrack: "full_gate" as const,
@@ -589,23 +614,24 @@ describe("Wave 1B — Workbench Honest Status Badges (visual-review-v2 vs legacy
     expect(/[\u4e00-\u9fff]/.test(pillEn.label)).toBe(false);
   });
 
-  it("displays Playable & Visual Verified only when visualDeliveryStatus === visual_passed", () => {
-    const ev = makeV2Evidence({ visualDeliveryStatus: "visual_passed" });
+  it("item339 requires a passing critic verdict bound to the displayed artifact", () => {
+    const ev = makeV2Evidence({ visualDeliveryStatus: "visual_passed", visualCriticVerdict: passingVerdict });
     const resp = { revision: { revision: 2 }, evidence: ev, frames: [] } as unknown as RevisionEvidenceResponse;
+    const bare = makeV2Evidence({ visualDeliveryStatus: "visual_passed" });
+    const mismatched = makeV2Evidence({ ...ev, artifactDigestHex: "c".repeat(64) });
 
-    setActiveWorkbenchLocale("zh-CN");
-    expect(summarizeRevisionEvidence(ev).label).toBe("可玩与画质均已通过");
-    expect(resolveVerifyPillState(baseRev, resp)).toEqual({
-      label: "可玩与画质均已通过",
-      status: "passed",
-    });
-
-    setActiveWorkbenchLocale("en-US");
-    expect(summarizeRevisionEvidence(ev).label).toBe("Playable & Visual Verified");
-    expect(resolveVerifyPillState(baseRev, resp)).toEqual({
-      label: "Playable & Visual Verified",
-      status: "passed",
-    });
+    for (const [locale, passed, pending] of [
+      ["zh-CN", "画质评审通过（84/100）", "可玩检查通过 · 画质待评审"],
+      ["en-US", "Visual review passed (84/100)", "Playable · Visual review pending"],
+    ] as const) {
+      setActiveWorkbenchLocale(locale);
+      expect(summarizeRevisionEvidence(ev)).toMatchObject({ label: passed, visualDeliveryStatus: "visual_passed" });
+      expect(resolveVerifyPillState(baseRev, resp)).toEqual({ label: passed, status: "passed", visualCriticScore: 84 });
+      for (const evidence of [bare, mismatched]) {
+        expect(summarizeRevisionEvidence(evidence).label).toBe(pending);
+        expect(resolveVerifyPillState(baseRev, { ...resp, evidence })).toEqual({ label: pending, status: "pending_visual" });
+      }
+    }
   });
 
   it("displays unresolved visual defect summary when visualDeliveryStatus === visual_needs_refinement", () => {
@@ -723,31 +749,9 @@ describe("Wave 1B — Workbench Honest Status Badges (visual-review-v2 vs legacy
   });
 
   it("Wave 2D: renders honest neutral visualCriticVerdict scores, targeted refinement round/defects, and 0 CJK in en-US", () => {
-    const manifestHash = "b".repeat(64);
     const passedCriticEv = makeV2Evidence({
       visualDeliveryStatus: "visual_passed",
-      visualCriticVerdict: {
-        reviewVersion: 1,
-        artifactDigestHex: digest,
-        evidenceManifestHash: manifestHash,
-        reviewerModelId: "blind-critic-v1",
-        blindIsolationVerified: true,
-        dimensionScores: [
-          { dimension: "composition_spatial_depth", score: 84, rationale: "Layered skyline depth." },
-          { dimension: "lighting_pbr_reflections", score: 85, rationale: "Perspective wet reflections." },
-          { dimension: "geometry_proportion", score: 84, rationale: "Crisp forms." },
-          { dimension: "atmosphere_color_cohesion", score: 84, rationale: "Balanced contrast." },
-          { dimension: "motion_camera_craft", score: 84, rationale: "Stable framing." },
-          { dimension: "gameplay_readability", score: 84, rationale: "Readable targets." },
-        ],
-        overallScore: 84,
-        minCriticalScore: 84,
-        defects: [],
-        unmetUserRequirements: [],
-        confidence: 0.94,
-        decision: "visual_passed",
-        reviewedAtIso: "2026-12-14T00:10:00.000Z",
-      },
+      visualCriticVerdict: passingVerdict,
     });
     const passedResp = { revision: { revision: 2 }, evidence: passedCriticEv, frames: [] } as unknown as RevisionEvidenceResponse;
 

@@ -73,6 +73,10 @@ interface Lan3dQaState {
   lanMode: "single" | "multi" | "legacy" | "no-nic";
   saveOutcome: "pass" | "fail" | "cancel";
   shipCheckOutcome: "pass" | "fail" | "mismatched-receipt";
+  bootProof: Record<number, "valid" | "missing" | "failed" | "blocked">;
+  bootOutcome: "pass" | "fail";
+  bootChecks: number;
+  uploads: number;
   cloudSignedIn: boolean;
   startLanCalls: Array<{ revision?: number; seed?: number; sceneId?: string }>;
   stopLanCalls: number;
@@ -323,6 +327,10 @@ async function openLan3dWorkbench(opts: {
         lanMode: initialLanMode,
         saveOutcome: "pass",
         shipCheckOutcome: "pass",
+        bootProof: { 1: "valid", 2: "valid" },
+        bootOutcome: "pass",
+        bootChecks: 0,
+        uploads: 0,
         cloudSignedIn: initialCloudSignedIn,
         startLanCalls: [],
         stopLanCalls: 0,
@@ -592,7 +600,7 @@ async function openLan3dWorkbench(opts: {
                 providers: ["github"],
               },
               quotas: {
-                dailyPublishesUsed: qaLan3d.cloudPublishCalls.length,
+                dailyPublishesUsed: qaLan3d.uploads,
                 dailyPublishesLimit: 20,
                 activeReleasesUsed: cloudReleases.length,
                 activeReleasesLimit: 50,
@@ -621,13 +629,24 @@ async function openLan3dWorkbench(opts: {
           },
           cloudPublishRevision: async (req: Record<string, unknown>) => {
             qaLan3d.cloudPublishCalls.push(req);
-            const rev = Number(req.revision ?? currentRev);
-            const expectedHex =
-              typeof req.expectedArtifactDigestHex === "string"
-                ? req.expectedArtifactDigestHex.toLowerCase()
-                : rev === 2
-                  ? V2_HEX
-                  : V1_HEX;
+            const rev = currentRev;
+            const expectedHex = makeRevision(rev).artifactDigestHex;
+            if (req.projectId !== projectId || req.projectSessionId !== sessionId || req.revision !== rev ||
+                req.expectedCasVersion !== currentCas || req.expectedArtifactDigestHex !== expectedHex ||
+                req.expectedCloudAuthorId !== "usr-r5b-1" || !qaLan3d.cloudSignedIn) {
+              throw new Error("Publish target changed");
+            }
+            // A desktop publish request can fail its local preflight before any upload.
+            if (qaLan3d.bootProof[rev] === "blocked") throw new Error("Creator boot blocked");
+            if (qaLan3d.bootProof[rev] !== "valid") {
+              qaLan3d.bootChecks++;
+              if (qaLan3d.bootOutcome === "fail") {
+                qaLan3d.bootProof[rev] = "failed";
+                throw new Error("Creator boot verification failed");
+              }
+              qaLan3d.bootProof[rev] = "valid";
+            }
+            qaLan3d.uploads++;
             cloudRevSeq += 1;
             const releaseId = `relr5b00000000${String(cloudRevSeq).padStart(2, "0")}`;
             const slug = (typeof req.projectSlug === "string" && req.projectSlug) || "plush-brawl-3d";
@@ -650,7 +669,7 @@ async function openLan3dWorkbench(opts: {
               engineId: "three-3d",
               servingProfile: "standard-static",
               artifactDigestHex: expectedHex,
-              revisionNumber: cloudRevSeq,
+              revisionNumber: rev,
               ...(previousReleaseId ? { previousReleaseId } : {}),
               isLatestRelease: true,
               allowRemix: Boolean(req.allowRemix),
@@ -688,28 +707,29 @@ async function openLan3dWorkbench(opts: {
             return { ok: true, release, receipt, projectUrl, warnings: [] };
           },
           getShareSummary: async (req: { revision: number }) => {
-            const needsCheck = req.revision === 1 ? v1NeedsFullShipCheck : v2NeedsFullShipCheck;
+            const rev = makeRevision(req.revision);
+            const proof = qaLan3d.bootProof[rev.revision];
+            const ready = proof === "valid";
+            const status = ready ? rev.verificationLevel : proof === "missing" ? "unverified" : "failed";
             return {
-              revision: req.revision,
-              readiness: needsCheck
-                ? {
-                    status: "fast_track",
-                    readyForInstantShare: true,
-                    recommendsFullShipCheck: true,
-                    reasonZh: "当前版本经快轨微调生成（仅快速冒烟检查）",
-                  }
-                : {
-                    status: "passed",
-                    readyForInstantShare: true,
-                    recommendsFullShipCheck: false,
-                    reasonZh: "已通过双视口发布体检",
-                  },
+              projectSessionId: sessionId,
+              casVersion: currentCas,
+              artifactDigestHex: rev.artifactDigestHex,
+              revision: rev.revision,
+              readiness: {
+                status,
+                readyForInstantShare: ready,
+                canVerifyOnPublish: proof === "missing" || proof === "failed",
+                recommendsFullShipCheck: !ready || rev.needsFullShipCheck,
+                reasonZh: !ready ? "尚未通过启动检查" : rev.needsFullShipCheck ? "已通过启动检查，可分享" : "已通过完整试玩，可分享",
+              },
               options: { configuredProviders: [], oneClickCloudReady: true, primary: [] },
             };
           },
           runFullShipVerification: async (req: { revision: number }) => {
             qaLan3d.shipCheckCalls.push(req);
             if (qaLan3d.shipCheckOutcome === "fail") {
+              qaLan3d.bootProof[req.revision] = "blocked";
               return {
                 ok: false,
                 promotable: false,
@@ -721,6 +741,7 @@ async function openLan3dWorkbench(opts: {
             }
             const digest = req.revision === 1 ? V1_HEX : V2_HEX;
             const mismatched = qaLan3d.shipCheckOutcome === "mismatched-receipt";
+            if (!mismatched) qaLan3d.bootProof[req.revision] = "valid";
             if (!mismatched && req.revision === 1) v1NeedsFullShipCheck = false;
             if (!mismatched && req.revision === 2) v2NeedsFullShipCheck = false;
             return {
@@ -1487,12 +1508,12 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     }
   }, SUITE_TIMEOUT_MS);
 
-  it("R5-B E2E: LAN QR secondary CTA keeps LAN and stage alive, publishes sealed v1 once, and reuses its exact /p/ link", async () => {
+  it.each([false, true])("R5-B E2E: LAN QR secondary CTA keeps LAN and stage alive, publishes sealed v1 once, and reuses its exact /p/ link (needsFullShipCheck=%s)", async (needsFullShipCheck) => {
     const { page: p, pageErrors, consoleErrors } = await openLan3dWorkbench({
       lanMode: "single",
       uiMode: "creator",
       cloudSignedIn: true,
-      needsFullShipCheck: false,
+      needsFullShipCheck,
     });
 
     const lanBtn = p.locator("#tb-ws-right #btn-lan-preview");
@@ -1525,6 +1546,8 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
         stopLanCalls: qa.stopLanCalls,
         saveCalls: qa.saveCalls,
         shipCheckCalls: qa.shipCheckCalls.length,
+        bootChecks: qa.bootChecks,
+        uploads: qa.uploads,
         publishCount: qa.cloudPublishCalls.length,
         firstPublishReq: qa.cloudPublishCalls[0] ?? null,
         lanActiveClass: document.getElementById("btn-lan-preview")?.classList.contains("active") ?? false,
@@ -1533,10 +1556,13 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     expect(statsAfterFirst.stopLanCalls).toBe(0);
     expect(statsAfterFirst.saveCalls).toBe(0);
     expect(statsAfterFirst.shipCheckCalls).toBe(0);
+    expect(statsAfterFirst.bootChecks).toBe(0);
+    expect(statsAfterFirst.uploads).toBe(1);
     expect(statsAfterFirst.publishCount).toBe(1);
     expect(statsAfterFirst.lanActiveClass).toBe(true);
     expect(statsAfterFirst.firstPublishReq).toMatchObject({
       revision: 1,
+      expectedCasVersion: 3,
       expectedArtifactDigestHex: "a".repeat(64),
       visibility: "unlisted",
     });
@@ -1570,7 +1596,35 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     expect(consoleErrors).toEqual([]);
   }, SUITE_TIMEOUT_MS);
 
-  it("R5-B E2E: enforces 「保存并生成公网链接」 (fail keeps draft / pass emits v2 only), 「体检并发布」 (fail 0 upload / pass 1 check + 1 upload), existing public community guard, and focus login return", async () => {
+  it("item339 R5-B E2E: retries missing startup proof on publish with no automatic full check or upload on failure", async () => {
+    const { page: p, pageErrors, consoleErrors } = await openLan3dWorkbench({
+      lanMode: "single", uiMode: "creator", cloudSignedIn: true, needsFullShipCheck: true,
+    });
+    await p.evaluate(() => {
+      const qa = (window as unknown as Lan3dFixtureWindow).qaLan3d;
+      qa.bootProof[1] = "missing";
+      qa.bootOutcome = "fail";
+    });
+    const counts = () => p.evaluate(() => {
+      const qa = (window as unknown as Lan3dFixtureWindow).qaLan3d;
+      return { requests: qa.cloudPublishCalls.length, boots: qa.bootChecks, full: qa.shipCheckCalls.length, uploads: qa.uploads };
+    });
+    await p.locator("#tb-ws-right #btn-lan-preview").click();
+    await p.locator("#lan-qr-card").waitFor({ state: "visible" });
+    await p.locator("#btn-lan-create-public-link").click();
+    await p.locator('[data-cloud-alert="form-error"]').waitFor({ state: "visible" });
+    expect(await counts()).toEqual({ requests: 1, boots: 1, full: 0, uploads: 0 });
+    expect(await p.locator('[data-cloud-section="result"]').count()).toBe(0);
+
+    await p.evaluate(() => { (window as unknown as Lan3dFixtureWindow).qaLan3d.bootOutcome = "pass"; });
+    await p.locator('[data-cloud-action="publish"]').click();
+    await p.locator('[data-cloud-section="result"]').waitFor({ state: "visible" });
+    expect(await counts()).toEqual({ requests: 2, boots: 2, full: 0, uploads: 1 });
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  }, SUITE_TIMEOUT_MS);
+
+  it("R5-B E2E: enforces 「保存并生成公网链接」 (fail keeps draft / pass emits v2 only), manual 体检并发布, existing public community guard, and focus login return", async () => {
     // 1) Dirty live draft -> 「保存并生成公网链接」 fails (0 upload, draft kept) -> passes (emits ONLY v2)
     {
       const { page: p, pageErrors, consoleErrors } = await openLan3dWorkbench({
@@ -1595,14 +1649,17 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       await publishBtn.waitFor({ state: "visible" });
       expect(await publishBtn.textContent()).toBe("一键发布");
 
-      // Save fails -> 0 upload, draft preserved, plain error beneath button
+      // A blocked v1 cannot be uploaded on failure or supply the readiness for the newly sealed v2.
       await p.evaluate(() => {
-        (window as unknown as Lan3dFixtureWindow).qaLan3d.saveOutcome = "fail";
+        const qa = (window as unknown as Lan3dFixtureWindow).qaLan3d;
+        qa.bootProof[1] = "blocked";
+        qa.saveOutcome = "fail";
       });
       await publishBtn.click();
       await p.locator('[data-cloud-alert="form-error"]').waitFor({ state: "visible" });
       expect(await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length)).toBe(0);
       expect(await p.locator("#btn-quick-save").isDisabled()).toBe(false);
+      expect(await p.locator("#quick-turnRate").inputValue()).toBe("4.4");
 
       // Save passes -> commits v2 and publishes ONLY v2 with V2_HEX
       await p.evaluate(() => {
@@ -1612,8 +1669,13 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       await p.locator('[data-cloud-section="result"]').waitFor({ state: "visible" });
       const pubReqs = await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls);
       expect(pubReqs).toHaveLength(1);
+      expect(await p.evaluate(() => {
+        const qa = (window as unknown as Lan3dFixtureWindow).qaLan3d;
+        return { saves: qa.saveCalls, checks: qa.shipCheckCalls.length, boots: qa.bootChecks, uploads: qa.uploads };
+      })).toEqual({ saves: 2, checks: 0, boots: 0, uploads: 1 });
       expect(pubReqs[0]).toMatchObject({
         revision: 2,
+        expectedCasVersion: 4,
         expectedArtifactDigestHex: "b".repeat(64),
       });
       await p.locator('[data-cloud-section="result"] [data-cloud-action="toggle-qr"]').click();
@@ -1624,7 +1686,7 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       await p.close();
     }
 
-    // 2) Fast-track unverified build -> 1-click 「一键发布」 auto-verifies (fail = 0 upload; pass = 1 check + 1 upload)
+    // 2) A blocked build stays local until the creator explicitly completes a full check.
     {
       const { page: p, pageErrors, consoleErrors } = await openLan3dWorkbench({
         lanMode: "single",
@@ -1633,6 +1695,7 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
         needsFullShipCheck: true,
       });
 
+      await p.evaluate(() => { (window as unknown as Lan3dFixtureWindow).qaLan3d.bootProof[1] = "blocked"; });
       await p.locator("#tb-ws-right #btn-lan-preview").click();
       await p.locator("#lan-qr-card").waitFor({ state: "visible" });
       await p.locator("#btn-lan-create-public-link").click();
@@ -1643,10 +1706,13 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       expect(await publishBtn.textContent()).toBe("一键发布");
       expect(await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length)).toBe(0);
 
+      const checkBtn = p.locator('[data-cloud-action="run-full-ship-check"]');
       // Ship check fails -> 1 check, 0 upload
       await p.evaluate(() => {
         (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckOutcome = "fail";
       });
+      await checkBtn.click();
+      await expect.poll(() => p.locator("#toast").textContent()).toContain("发布前全量体检未通过");
       await publishBtn.click();
       await p.locator('[data-cloud-alert="form-error"]').waitFor({ state: "visible" });
       expect(await p.evaluate(() => ({
@@ -1658,6 +1724,8 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       await p.evaluate(() => {
         (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckOutcome = "mismatched-receipt";
       });
+      await checkBtn.click();
+      await expect.poll(() => p.locator("#toast").textContent()).toContain("体检回执未确认当前封存产物");
       await publishBtn.click();
       await expect.poll(() => p.locator('[data-cloud-alert="form-error"]').textContent())
         .toContain("体检回执未确认当前封存产物");
@@ -1670,6 +1738,9 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       await p.evaluate(() => {
         (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckOutcome = "pass";
       });
+      await checkBtn.click();
+      await expect.poll(() => p.locator("#toast").textContent()).toContain("已通过双视口发布体检");
+      expect(await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length)).toBe(0);
       await publishBtn.click();
       await p.locator('[data-cloud-section="result"]').waitFor({ state: "visible" });
       expect(await p.evaluate(() => ({

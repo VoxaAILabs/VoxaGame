@@ -2983,8 +2983,9 @@ export class LocalLedger {
         throw new Error(`PNG dimensions ${png.width}x${png.height} do not match ${viewport.width}x${viewport.height}`);
       }
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new MissingFrameError(`${label} frame missing`);
-      throw new PromotionGateError(`${label} screenshot verification failed for ${viewport.id}: ${String(err)}`);
+      const message = `${label} screenshot verification failed for ${viewport.id}: ${String(err)}`;
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new MissingFrameError(message);
+      throw new PromotionGateError(message);
     }
   }
 
