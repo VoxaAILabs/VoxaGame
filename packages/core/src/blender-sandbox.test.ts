@@ -408,7 +408,31 @@ it("keeps static rejection codes and reports the source line", () => {
 });
 
 it("Plan A: keeps Layer-1 workshop static checks and Layer-2 Python AST guard 100% aligned", async () => {
+  const modelingSamples = [
+    "import re; p = re.compile('body'); assert p.match('body')",
+    "import re as rx\ndef match(): return rx.compile('body').match('body')\nassert match()",
+    "open = True; angle = 0.4 if open else 0.0\nassert angle == 0.4",
+    "def make_door(open: bool = False): return open\nassert make_door(open=True)",
+    "def build(open):\n    def angle(): return open\n    return angle()\nassert build(True)",
+    "open: bool = True\nif open: assert open",
+    "if True: open = True\nelse: open = False\nassert open",
+    "open, width = True, 3\nassert open and width == 3",
+    "assert (lambda open: open)(True)",
+    "for open in [False, True]:\n    angle = 0.4 if open else 0.0\nassert angle == 0.4",
+    "assert [open for open in [False, True] if open] == [True]",
+    "assert any(open for _, open in [(0, True)])",
+    "assert {open: x for open in [True] for x in [open]} == {True: True}",
+    "class Door:\n    open = True\n    angle = 0.4 if open else 0.0\nassert Door().open",
+    "class Door:\n    open = True\n    def angle(self, state=open): return state\nassert Door().angle()",
+    "class Shape: load = 1.5\nshape = Shape()\nassert shape.load == 1.5\nshape.load = 2.0\nassert shape.load == 2.0",
+    "class Spring: pass\nspring = Spring()\nspring.load = 0.8\nforce = spring.load * 2\nassert force == 1.6",
+    "import json\nassert json.loads('[1]') == [1]",
+  ];
   const allowedSamples = [
+    ...modelingSamples,
+    "p.load == 1\n",
+    "x = mesh_cfg.load\ny = chassis.load_factor\nz = door.open",
+    "def angle(open): return f'{open}'",
     "# no filepath\nname = '__trim__'\ndir = 1\ninput = 5\np.load = 1\nfilepath = 2\n",
     "s = '''# no filepath\nimport os\nopen('x')\n'''\n",
     "p.save = 4\nwidth = dir + input\n",
@@ -427,7 +451,6 @@ it("Plan A: keeps Layer-1 workshop static checks and Layer-2 Python AST guard 10
     { code: "import subprocess\n", ruleId: "ast_forbidden_import" },
     { code: "import sys\n", ruleId: "ast_forbidden_import" },
     { code: "p.load('file')\n", ruleId: "workshop_forbidden_attr" },
-    { code: "p.load == 1\n", ruleId: "workshop_forbidden_attr" },
     { code: "p = bpy.data.libraries\n", ruleId: "workshop_forbidden_attr" },
     { code: "dir()\n", ruleId: "workshop_forbidden_builtin" },
     { code: "input()\n", ruleId: "workshop_forbidden_builtin" },
@@ -441,6 +464,44 @@ it("Plan A: keeps Layer-1 workshop static checks and Layer-2 Python AST guard 10
     { code: "bpy.data.libraries.load('a.blend')\n", ruleId: "workshop_forbidden_attr" },
     { code: "x = ().__class__.__mro__\n", ruleId: "ast_forbidden_dunder" },
     { code: "x = ().__class__.__bases__[0].__subclasses__()\n", ruleId: "ast_forbidden_dunder" },
+    ...[
+      "compile('1', '', 'eval')", "f = compile", "[compile][0]('1', '', 'eval')",
+      "builtins.compile('1', '', 'eval')", "f = builtins.compile", "other.compile('body')",
+      "import re\nre = other\nre.compile('body')",
+      "import re\ndef bad(re): return re.compile('body')",
+      "import re\nr = re.X\nr.compile('body')",
+      "def bad(): return compile", "f = compile; f('1', '', 'eval')",
+    ].map((code) => ({ code, ruleId: "ast_forbidden_call" })),
+    ...[
+      "open('/etc/passwd')", "f = open", "f = open; f('relative')", "[open][0]('relative')",
+      "x = open; open = True", "open = open", "open: bool\nf = open",
+      "def hatch(open=open): return open", "def f(open): pass\nf = open",
+      "def open(x=open): pass", "open += 1", "def f():\n    x = open\n    open = True",
+      "def f(open):\n    def inner():\n        global open\n        return open",
+      "open = True\ntry: pass\nexcept Exception as open: pass\nf = open",
+      "class Door:\n    open = True\n    def angle(self): return open",
+      "class Door:\n    open = True\n    states = [open for i in (0,)]",
+      "if flag: open = True\nx = open", "for open in []: pass\nf = open",
+      "for open in [open]: pass", "[open for open in [open]]", "[open for open in []]\nf = open",
+      "open = True\ndel open\nf = open", "x = f'{open}'", "getattr(builtins, 'compile')",
+      "f = f'{getattr(builtins, \"compile\")}'",
+    ].map((code) => ({ code, ruleId: "workshop_forbidden_builtin" })),
+    ...[
+      "io.open('relative')", "builtins.open('relative')", "f = io.open", "f = builtins.open",
+      "bpy.data.images.load('/tmp/x.png')", "bpy.data.libraries.load('/tmp/x.blend')",
+      "bpy.data.sounds.load('x')", "bpy.data.fonts.load('x')", "bpy.data.movieclips.load('x')",
+      "f = bpy.data.images.load", "images = bpy.data.images\nf = images.load",
+      "@bpy.data.images.load\ndef bad(): pass", "f = f'{np.loadtxt(s)}'",
+      "numpy.load('/tmp/x.npy')", "np.load('x')", "np.loadtxt('x')",
+      "import numpy as arr\nf = arr.load", "import numpy as arr\nf = [arr.load][0]",
+      "np.save('x', a)", "np.savez('x', a)", "np.savetxt('x', a)",
+      "pickle.load('x')", "marshal.load(fp)", "json.load(fp)", "f = json.load",
+      "pickle.loads(data)", "marshal.loads(data)", "(obj.load)('x')", "p.save('x')",
+    ].map((code) => ({ code, ruleId: "workshop_forbidden_attr" })),
+    { code: "__builtins__.compile('1', '', 'eval')", ruleId: "ast_forbidden_dunder" },
+    { code: "bpy.ops.wm.open_mainfile(filepath='x')", ruleId: "workshop_forbidden_ops" },
+    { code: "from json import load as read", ruleId: "ast_forbidden_import" },
+    { code: "from builtins import compile as run", ruleId: "ast_forbidden_import" },
   ];
   for (const sample of blockedSamples) {
     const check = checkBlenderPythonScriptSafety(sample.code, sha256Hex(Buffer.from(sample.code, "utf8")), { workshopScope: true });
@@ -448,11 +509,20 @@ it("Plan A: keeps Layer-1 workshop static checks and Layer-2 Python AST guard 10
     expect(check.firstRuleId, sample.code).toBe(sample.ruleId);
   }
 
+  // Production jobs still support declared input files, but never code compilation.
+  const blockedProduction = ["compile('1', '', 'eval')", "f = compile", "builtins.compile('1', '', 'eval')",
+    "from builtins import compile as c", "import builtins as b\ngetattr(b, 'compile')"];
+  for (const sample of blockedProduction) {
+    expect(checkBlenderPythonScriptSafety(sample).firstRuleId, sample).toBe("ast_forbidden_call");
+  }
+
   // Also verify Layer-2 CPython AST guard directly via python3 (or Blender's Python)
   const discovery = await discoverBlenderCli();
   if (!discovery.compatible || !discovery.realPath) return;
   const dir = await makeTempDir("pm-plan-a-ast-");
-  const probePath = path.join(dir, "check_ast.py");
+  const paths = { inputDir: path.join(dir, "in"), outputDir: path.join(dir, "out"), scratchDir: path.join(dir, "scratch") };
+  await Promise.all(Object.values(paths).map((p) => mkdir(p)));
+  const probePath = path.join(paths.inputDir, "check_ast.py");
   const pyCode = [
     BLENDER_PYTHON_AST_GUARD_SNIPPET,
     "import json",
@@ -460,6 +530,28 @@ it("Plan A: keeps Layer-1 workshop static checks and Layer-2 Python AST guard 10
     `blocked = ${JSON.stringify(blockedSamples.map((s) => s.code))}`,
     "for src in allowed:",
     "    pm_verify_sandboxed_script_ast(src, None, workshop_scope=True)",
+    "def run_checked(src):",
+    "    tree = pm_verify_sandboxed_script_ast(src, None, workshop_scope=True)",
+    "    namespace = {}",
+    "    exec(_pm_compile_guarded(tree, namespace, True), namespace)",
+    `for src in ${JSON.stringify(modelingSamples)}:`,
+    "    run_checked(src)",
+    "try:",
+    "    run_checked('import bpy\\ndef field(obj): return obj.load\\nf = field(bpy.data.images)')",
+    "    raise AssertionError('a dynamically supplied Blender loader escaped')",
+    "except PermissionError as exc:",
+    "    assert 'AST_FORBIDDEN_WORKSHOP_ATTR:load' in str(exc)",
+    "try:",
+    "    run_checked('import re\\ndef delayed(): return re.compile(\"body\")\\nclass Fake:\\n    def compile(self, x): return x\\nre = Fake()\\ndelayed()')",
+    "    raise AssertionError('a rebound regex module escaped')",
+    "except PermissionError as exc:",
+    "    assert 'AST_FORBIDDEN_CALL:compile' in str(exc)",
+    `for src in ${JSON.stringify(blockedProduction)}:`,
+    "    try:",
+    "        pm_verify_sandboxed_script_ast(src, None, workshop_scope=False)",
+    "        raise AssertionError('Expected compilation rejection for: ' + src)",
+    "    except PermissionError as exc:",
+    "        assert 'AST_FORBIDDEN_CALL:compile' in str(exc)",
     "blocked_errors = []",
     "for src in blocked:",
     "    try:",
@@ -470,11 +562,12 @@ it("Plan A: keeps Layer-1 workshop static checks and Layer-2 Python AST guard 10
     "print('PLAN_A_AST_OK:' + json.dumps(blocked_errors))",
   ].join("\n");
   await writeFile(probePath, pyCode, "utf8");
-  const res = await runProcessCollect(
-    discovery.realPath,
-    ["--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1", "--python", probePath],
-    { cwd: dir, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, timeoutMs: 30_000 },
-  );
+  const res = await runBlenderInSandbox({
+    executablePath: discovery.realPath, hostLoaderPath: probePath, paths,
+    sandboxMode: process.platform === "darwin" ? "os-sandbox-verified" : "library-only",
+    wallClockLimitMs: 30_000,
+  });
+  if (process.platform === "darwin") expect(res.engine).toBe("macos-seatbelt");
   expect(res.code, res.stderr || res.stdout).toBe(0);
   expect(res.stdout).toContain("PLAN_A_AST_OK:");
 }, 45_000);
