@@ -194,7 +194,7 @@ export function evalGradient(
 }
 
 /**
- * Allocates a 64×2 RGBA8 DataTexture for Three.js r174:
+ * Allocates a 64×2 RGBA8 DataTexture for Three.js:
  * - Row 0 (v = 0.25): gradient RGB + alphaCurve in A
  * - Row 1 (v = 0.75): sizeCurve in R + visCurve in G
  * Uses LinearSRGBColorSpace to keep scalar curve channels and RGB ramp lookup exact with zero sRGB hardware decode distortion.

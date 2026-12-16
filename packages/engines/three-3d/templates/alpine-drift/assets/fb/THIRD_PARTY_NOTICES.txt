@@ -9,9 +9,9 @@ animation clips, and their packaged dependencies with embedded notices.
 The original project authorship and asset provenance are retained. The
 restored template runs these dependencies from local files.
 
-Three.js 0.187.0 (r187) - MIT
+Three.js shader helper adaptations - MIT
 Source: https://github.com/mrdoob/three.js/tree/7e89746a687bb88271253698fa108b1dd59825d0
-The bundled assets/fb/play.js contains Three.js core, TSL, WebGPU, and BloomNode.
+The template retains adapted sampling functions and controller interfaces.
 
 The MIT License
 
@@ -35,9 +35,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-Three.js 0.174.0 (r174) - MIT
-Source: https://github.com/mrdoob/three.js/tree/r174
-The generated assets/main.js contains the project's locked Three.js runtime.
+Three.js 0.180.0 (r180) - MIT
+Source: https://github.com/mrdoob/three.js/tree/r180
+The generated assets/main.js provides Three.js core, WebGL, WebGPU, TSL and
+BloomNode for the game, the offline controller and the fallback renderer.
 
 The MIT License
 

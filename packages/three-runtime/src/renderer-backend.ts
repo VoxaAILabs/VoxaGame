@@ -87,6 +87,7 @@ export interface WebGpuRendererLike {
     readonly isWebGPUBackend?: boolean;
     readonly isWebGLBackend?: boolean;
     readonly device?: GpuDeviceLike;
+    dispose?(): void;
   };
   toneMapping: THREE.ToneMapping;
   toneMappingExposure: number;
@@ -96,6 +97,7 @@ export interface WebGpuRendererLike {
     type: THREE.ShadowMapType;
   };
   init(): Promise<unknown>;
+  hasInitialized?(): boolean;
   render(scene: THREE.Scene, camera: THREE.Camera): void | Promise<void>;
   renderAsync?(scene: THREE.Scene, camera: THREE.Camera): Promise<void>;
   setPixelRatio?(value: number): void;
@@ -874,7 +876,14 @@ export async function createRendererBackend(
       let renderer: WebGpuRendererLike | null = null;
       const cleanupFailed = (): void => {
         try {
-          renderer?.dispose?.();
+          // r180 dispose() calls setAnimationLoop(null), which re-enters init()
+          // on a rejected renderer and leaves the second rejection unhandled.
+          if (renderer?.hasInitialized?.() === false) {
+            renderer.backend?.device?.destroy?.();
+            renderer.backend?.dispose?.();
+          } else {
+            renderer?.dispose();
+          }
         } catch {
           // Ignore failed init cleanup
         }
@@ -912,7 +921,7 @@ export async function createRendererBackend(
         }
 
         // Verify the ACTUAL runtime backend initialized by Three.js before running first-frame / committing canvas.
-        // In three@0.174.0, if WebGPURenderer's internal adapter request returns null, Three.js silently
+        // If WebGPURenderer's internal adapter request returns null, Three.js silently
         // switches to internal WebGLBackend (`isWebGPUBackend=false`, `isWebGLBackend=true`).
         const runtimeBackend = renderer.backend;
         const isActualWebGpu = runtimeBackend?.isWebGPUBackend === true;

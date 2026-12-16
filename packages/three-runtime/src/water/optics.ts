@@ -19,7 +19,7 @@ export interface BedCaptureOptions {
 /**
  * Owns the HalfFloat color + DepthTexture render target used to refract a caller-provided
  * underwater `bedScene`. Borrows `bedScene` and `renderer`; disposes only its own render target
- * (Three r174 `WebGLRenderTarget.dispose()` releases the attached `depthTexture` automatically).
+ * (Three `WebGLRenderTarget.dispose()` releases the attached `depthTexture` automatically).
  */
 export class BedCapturePass {
   readonly target: THREE.WebGLRenderTarget;
@@ -89,7 +89,7 @@ export class BedCapturePass {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    // Three r174 WebGLTextures.deallocateRenderTarget disposes target.depthTexture automatically.
+    // Three WebGLTextures.deallocateRenderTarget disposes target.depthTexture automatically.
     this.target.dispose();
   }
 }

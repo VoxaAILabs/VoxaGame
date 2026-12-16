@@ -6,7 +6,7 @@ import {
   lerpPresentationValue,
 } from '@pressmake/game-sdk';
 import { createConfiguredGltfLoader } from '@pressmake/three-runtime/actor-loader';
-import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import type { CameraViewMode, CarState, PlayMode, ShotMode, TuningValues } from './types';
 import { getCircuitTrack } from './track';
 import { createWetRoadRig } from './road';
@@ -179,8 +179,8 @@ async function boot() {
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
 
-  const rgbeLoader = new RGBELoader();
-  const hdrTex = await rgbeLoader.loadAsync('./assets/hdri/shanghai_bund_2k.hdr');
+  const hdrLoader = new HDRLoader();
+  const hdrTex = await hdrLoader.loadAsync('./assets/hdri/shanghai_bund_2k.hdr');
   hdrTex.mapping = THREE.EquirectangularReflectionMapping;
   const envRT = pmrem.fromEquirectangular(hdrTex);
   scene.environment = envRT.texture;

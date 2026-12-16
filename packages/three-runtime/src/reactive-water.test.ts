@@ -223,7 +223,7 @@ function createMockWebGLRenderer(cfg: MockRendererConfig = {}) {
     capabilities: {
       isWebGL2: cfg.isWebGL2 ?? true,
       maxSamples: 4,
-      reverseDepthBuffer: false,
+      reversedDepthBuffer: false,
       logarithmicDepthBuffer: false,
     },
     domElement: canvas,
@@ -969,10 +969,10 @@ describe("@pressmake/three-runtime/reactive-water", () => {
         refraction: true,
         planarReflection: true,
       });
-      env.mock.capabilities.reverseDepthBuffer = true;
+      env.mock.capabilities.reversedDepthBuffer = true;
       water.prepare(persp, { time: 0.25 });
       expect(water.getStatus()).toMatchObject({ refraction: false, planarReflection: false });
-      env.mock.capabilities.reverseDepthBuffer = false;
+      env.mock.capabilities.reversedDepthBuffer = false;
       env.mock.capabilities.logarithmicDepthBuffer = true;
       water.prepare(persp, { time: 0.26 });
       expect(water.getStatus()).toMatchObject({ refraction: false, planarReflection: false });

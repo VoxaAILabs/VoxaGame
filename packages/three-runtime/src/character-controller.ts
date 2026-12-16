@@ -434,9 +434,11 @@ function makeLocomotionInPlace(
     const { nodeName, objectName, propertyName } = THREE.PropertyBinding.parseTrackName(track.name);
     if (objectName || propertyName !== "position") continue;
     const node = THREE.PropertyBinding.findNode(root, nodeName);
-    if (!node || (node !== root && node !== hipsBone && !ROOT_MOTION_NODE_RE.test(node.name))) continue;
-    const factory = track.createInterpolant as typeof track.createInterpolant & { isInterpolantFactoryMethodGLTFCubicSpline?: boolean };
-    const cubic = factory.isInterpolantFactoryMethodGLTFCubicSpline === true;
+    if (!(node instanceof THREE.Object3D) || (node !== root && node !== hipsBone && !ROOT_MOTION_NODE_RE.test(node.name))) continue;
+    // GLTFLoader marks its custom factory, which isn't part of the public KeyframeTrack type.
+    const factory = "createInterpolant" in track ? track.createInterpolant : undefined;
+    const cubic = typeof factory === "function" && "isInterpolantFactoryMethodGLTFCubicSpline" in factory &&
+      factory.isInterpolantFactoryMethodGLTFCubicSpline === true;
     const stride = cubic ? 9 : 3;
     if (track.getValueSize() !== stride || track.times.length < 2) continue;
     const first = cubic ? 3 : 0;

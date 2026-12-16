@@ -320,6 +320,14 @@ describe("renderer-backend & render-webgpu", () => {
     const container = makeFakeContainer();
     const createdCanvases: FakeCanvas[] = [];
     let webglCtorCalls = 0;
+    const rendererDispose = vi.fn();
+    const backendDispose = vi.fn();
+    const { WebGPURenderer } = makeMockWebGpuModule({ failInit: true });
+    class RejectedRenderer extends WebGPURenderer {
+      readonly backend = { isWebGPUBackend: true, dispose: backendDispose };
+      hasInitialized() { return false; }
+      dispose = rendererDispose;
+    }
 
     const handle = await createRendererBackend({
       requestedBackend: "webgpu",
@@ -331,7 +339,7 @@ describe("renderer-backend & render-webgpu", () => {
         createdCanvases.push(c);
         return c;
       },
-      loadWebGpuModule: async () => makeMockWebGpuModule({ failInit: true }),
+      loadWebGpuModule: async () => ({ WebGPURenderer: RejectedRenderer }),
       createWebGlRenderer: ({ canvas, context }) => {
         webglCtorCalls += 1;
         return makeMockWebGlRenderer(canvas, context);
@@ -346,6 +354,8 @@ describe("renderer-backend & render-webgpu", () => {
     expect(handle.canvas).toBe(createdCanvases[1]);
     expect(container.childrenList).toEqual([createdCanvases[1]]);
     expect(handle.probe.fallbackReason).toContain("webgpu-init-failed");
+    expect(backendDispose).toHaveBeenCalledOnce();
+    expect(rendererDispose).not.toHaveBeenCalled();
     handle.dispose();
   });
 
@@ -691,7 +701,7 @@ describe("renderer-backend & render-webgpu", () => {
       WebGPURenderer: class SilentInternalWebGlRenderer implements WebGpuRendererLike {
         readonly domElement: HTMLCanvasElement;
         readonly isWebGPURenderer = true;
-        // Simulates three@0.174.0 WebGPURenderer silently falling back to internal WebGLBackend
+        // Simulates WebGPURenderer silently falling back to the internal WebGLBackend.
         readonly backend = {
           isWebGPUBackend: false,
           isWebGLBackend: true,
@@ -710,7 +720,7 @@ describe("renderer-backend & render-webgpu", () => {
           this.domElement = params?.canvas as HTMLCanvasElement;
         }
         async init(): Promise<void> {
-          // Resolves without throwing, just like three@0.174.0 when internal adapter returns null.
+          // Resolves without throwing when the internal adapter request returns null.
         }
       },
     };

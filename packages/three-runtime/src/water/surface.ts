@@ -736,7 +736,7 @@ export class GpuWaterSurface {
     this.disposed = true;
     this.mesh.removeFromParent();
     if (this.reflector) {
-      // Three r174 Reflector.dispose() disposes its renderTarget and material once.
+      // Three Reflector.dispose() disposes its renderTarget and material once.
       this.reflector.dispose();
     } else if (this.ownedMaterial) {
       this.ownedMaterial.dispose();

@@ -717,7 +717,7 @@ export const MAX_WEBGL_PREVIEW_PIXEL_RATIO = 1.5;
 const MAX_DAMPING_FRAMES = 120;
 
 function disposeOrbitControls(controls: OrbitControls, canvas: HTMLCanvasElement): void {
-  // Three r174 disconnects keydown but can leave this listener while Control is held.
+  // Three disconnects keydown but can leave this listener while Control is held.
   const keyup = (controls as OrbitControls & { _interceptControlUp?: EventListener })._interceptControlUp;
   if (keyup) canvas.getRootNode().removeEventListener("keyup", keyup, true);
   controls.dispose();

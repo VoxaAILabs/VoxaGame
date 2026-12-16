@@ -5,8 +5,8 @@
  */
 
 /**
- * WebGL2 GLSL shader chunks and programs adapted for Three.js r174 ShaderMaterial.
- * Note: Three.js r174 upgrades ShaderMaterial to `#version 300 es` on WebGL2,
+ * WebGL2 GLSL shader chunks and programs adapted for Three.js ShaderMaterial.
+ * Note: Three.js upgrades ShaderMaterial to `#version 300 es` on WebGL2,
  * enabling `texelFetch` alongside Three.js built-in uniforms (`modelMatrix`,
  * `modelViewMatrix`, `viewMatrix`, `projectionMatrix`, `normalMatrix`, `cameraPosition`).
  */
