@@ -1,3 +1,4 @@
+import { modelFailure, providerFailure } from "./ai-runtime/local-3d-failure.js";
 import { reviewFailure, type ReviewPhase } from "@pressmake/protocol";
 import { createHash } from "node:crypto";
 import type { VisualReviewRequest } from "../shared/ipc-contract.js";
@@ -570,12 +571,19 @@ export class DesktopAiRuntime {
   ): Promise<DesktopAgentTurnResult> {
     if (params.purpose === "local-3d") {
       try {
-        if (!params.turnToken || playSession || playtestCandidate || stageRouting) throw new Error("Invalid job");
+        if (!params.turnToken || playSession || playtestCandidate || stageRouting) {
+          throw modelFailure(undefined, { modelSubreason: "invalid_isolated_request" });
+        }
         const route = await this.localChatRoute(false);
         const secrets = await this.collectAllStoredSecrets();
-        if (this.local3dPins.get(params.turnToken) !== route.fingerprint) throw new Error("Model changed");
+        if (this.local3dPins.get(params.turnToken) !== route.fingerprint) {
+          throw modelFailure(route, { modelSubreason: "route_pin_changed" });
+        }
         return await runLocalChat(route, params, signal, secrets);
-      } catch { throw new Error("LOCAL_3D_MODEL_FAILED"); }
+      } catch (error) {
+        signal.throwIfAborted();
+        throw providerFailure(error);
+      }
     }
     const rawStage: CodingStageRoutingContext | undefined =
       params.stageRouting ?? params.request.stageRouting;

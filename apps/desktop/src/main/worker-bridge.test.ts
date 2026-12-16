@@ -9,7 +9,7 @@ import { InMemorySecretStore } from "@pressmake/studio-host/main";
 import { createRestrictedWorkspaceOps, decodePngRgba } from "@pressmake/core";
 import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import { Phaser2DEngineAdapter } from "@pressmake/engine-phaser-2d";
-import { ExternalCliSnapshotSchema, PLAYTEST_SUITE_VERSION, PlaytestEvidenceSchema } from "@pressmake/protocol";
+import { Local3dModelError, ExternalCliSnapshotSchema, PLAYTEST_SUITE_VERSION, PlaytestEvidenceSchema } from "@pressmake/protocol";
 import {
   CasVerificationEvidenceStore,
   makeInitialEmptySessionSnapshot,
@@ -262,6 +262,45 @@ it("forwards failureDetail intact and persists local-3d-last-failure.json atomic
     await rm(fixture.root, { recursive: true, force: true });
   }
 });
+
+it("propagates a typed provider failure across both utility port directions, backfill and disk", async t => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-model-port-"));
+  fixture.attach = attachStudioHost;
+  const fields = { modelSubreason: "process_exited", modelProvider: "codex-cli", modelId: "gpt-6.3-astra",
+    reasoningEffort: "xhigh", exitCode: 134, outputBytes: 370 } as const;
+  const runtime = {
+    releaseTurnPin: vi.fn(), disposeAll: vi.fn(async () => {}),
+    probeLocal3dModel: async () => ({ activeModelLabel: fields.modelId, supportsInlineImages: false, modelDataLocality: "remote" }),
+    async runAgentTurn() {
+      const failure = new Local3dModelError(fields);
+      failure.message = "private /Users/test prompt";
+      throw failure;
+    },
+  } as unknown as DesktopAiRuntime;
+  const bridge = new StudioWorkerBridge({ workerEntryPath: "fixture", engineOptions: {}, aiRuntime: runtime,
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("unexpected"); } } });
+  const progress: import("@pressmake/protocol").Local3dProgress[] = [];
+  bridge.onLocal3dProgress(ev => progress.push(ev));
+  try {
+    await bridge.start();
+    const created = await bridge.call<StudioProjectSnapshot>("createProject", { name: "Isolated", engineId: "three-3d",
+      targetDir: path.join(fixture.root, "project"), skeletonId: "reedlight-post", autoBootstrapV1: false });
+    const identity = { projectId: created.project.projectId, sessionId: created.projectSessionId };
+    const caps = await bridge.call<import("@pressmake/protocol").Local3dCapabilities>("getLocal3dCapabilities", identity);
+    if (!caps.eligible) return t.skip();
+    const { candidateId } = await bridge.call<import("@pressmake/protocol").StartLocal3dResult>("startLocal3d",
+      { ...identity, idempotencyKey: "port", category: "prop", prompt: "private" });
+    await vi.waitFor(() => expect(progress.at(-1)?.stage).toBe("failed"), { timeout: 5000 });
+    const snapshot = await bridge.call<import("@pressmake/protocol").Local3dCandidate>("readLocal3d", { ...identity, candidateId });
+    expect(snapshot.failureDetail).toEqual(progress.at(-1)?.failureDetail);
+    expect(snapshot.failureDetail).toMatchObject({ ...fields, stage: "model_generation", reasonCode: "LOCAL_3D_MODEL_FAILED" });
+    await bridge.flushLocal3dDiagnostics();
+    const raw = await readFile(path.join(fixture.root, LOCAL_3D_LAST_FAILURE_FILENAME), "utf8");
+    expect(raw).not.toMatch(/private|\/Users|prompt/);
+    expect(JSON.parse(raw)).toMatchObject({ ...fields, diagnosticId: snapshot.failureDetail!.diagnosticId,
+      errorCode: "LOCAL_3D_MODEL_FAILED" });
+  } finally { await bridge.stop(); await rm(fixture.root, { recursive: true, force: true }); }
+}, 60_000);
 
 it("isolates local workshop cancellation from a concurrent main session across the actual utility port", async t => {
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-local-worker-"));
@@ -1348,10 +1387,8 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     // Chromium input/capture below. The independent seal uses the fixture observations.
     const play = async (req: MainAgentTurnRequest["request"], callbacks: UnifiedHostToolCallbacks, session: unknown) => {
       const options = (session as { options: { initialSnapshot?: MainAgentTurnRequest["initialSnapshot"] } }).options;
-      if (scenario === "pi-byok") expect(options.initialSnapshot).toBeUndefined();
-      else expect(options.initialSnapshot).toMatchObject({
-        creationStage: "bootstrap-playable", provider, modelId, cliSessionId: "committed-author",
-      });
+      // A committed checkpoint is not a private lease. No binding was issued for this fixture.
+      expect(options.initialSnapshot).toBeUndefined();
       expect(req.stageRouting?.isolatedRefinement).toBe(true);
       expect(req.skills?.length).toBeGreaterThan(0);
       expect(req.userAttachments).toHaveLength(2);
@@ -1377,14 +1414,21 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       for (const red of [30, 210]) {
         await writeFile(main, source + '\nconst marker = document.createElement("div");' +
           `marker.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:rgb(${red},40,50)";document.body.append(marker);\n`);
-        if (previous) {
-          await expect(callbacks.playSession!({ action: "capture", sessionId: previous })).rejects.toThrow(/reopen/);
-          await callbacks.playSession!({ action: "close", sessionId: previous });
-        }
         const digest = await store.computeSourceDigest(workspaceDir);
-        const opened = await verify("play_session", { sessionAction: "open", viewport: "desktop" });
-        const sessionId = String(opened.details?.sessionId);
-        expect(opened.details?.candidateSourceDigest).toBe(digest);
+        let sessionId: string;
+        if (previous) {
+          // Changed sources automatically retire the old session and capture a fresh build.
+          const refreshed = await callbacks.playSession!({ action: "capture", sessionId: previous });
+          expect(refreshed).toMatchObject({ ok: true, refreshedFrom: previous, candidateSourceDigest: digest });
+          expect(refreshed.sessionId).toBeTruthy();
+          sessionId = refreshed.sessionId!;
+          expect(sessionId).not.toBe(previous);
+          await expect(callbacks.playSession!({ action: "capture", sessionId: previous })).resolves.toMatchObject({ ok: false });
+        } else {
+          const opened = await verify("play_session", { sessionAction: "open", viewport: "desktop" });
+          sessionId = String(opened.details?.sessionId);
+          expect(opened.details?.candidateSourceDigest).toBe(digest);
+        }
         const acted = await verify("play_session", { sessionAction: "act", sessionId,
           actions: [{ type: "key", code: "ArrowRight", holdMs: 100 }] });
         expect(acted.details?.actionResults).toMatchObject([{ ok: true }]);
@@ -1423,6 +1467,11 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       if (privateAuthor && params.request.stageRouting?.stage === "targeted-refinement") {
         await expect(playSession!({ action: "open", candidateWorkspaceDir: dir })).rejects.toThrow(/Unauthorized/);
         await expect(playtestCandidate!({ candidateWorkspaceDir: dir })).rejects.toThrow(/Unauthorized/);
+        if (scenario !== "pi-byok") expect(params.initialSnapshot).toMatchObject({
+          creationStage: "bootstrap-playable", cliSessionId: "committed-author",
+          provider: scenario === "acp-cli" ? "antigravity-cli" : "codex-cli",
+          modelId: scenario === "acp-cli" ? "gemini-4-neon" : "gpt-6.2-sol",
+        });
         return ai.runAgentTurn(...args);
       }
       const req = params.request;
@@ -1585,7 +1634,8 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
         ...ids, expectedRevision: 1, expectedCasVersion: 1, prompt: "Make a small edit",
       });
       expect(edited.committed, edited.errorMessage).toBe(true);
-      expect(authors[1]?.request.stageRouting).toBeUndefined();
+      expect(authors.at(-1)?.request.userPrompt).toContain("Make a small edit");
+      expect(authors.at(-1)?.request.stageRouting).toBeUndefined();
       const receipt = JSON.parse(await readFile(path.join(dir, ".pressmake/creation-job.json"), "utf8"));
       expect(receipt.jobId).toBe(requests[0]!.scope.jobId);
       expect(receipt.machineChecks).toMatchObject([{ revision: 1, webgpu: "unmet" }, { revision: 2, webgpu: "satisfied" }]);
@@ -1613,12 +1663,14 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       ids.projectSessionId = reopened.projectSessionId;
     }
     release();
+    // A verified bootstrap checkpoint can continue before the separate private refinement.
+    const refinement = () => authors.find(a => a.request.stageRouting?.stage === "targeted-refinement");
     await vi.waitFor(async () => {
       const job = await bridge.call<{ terminal: boolean; hasOwner: boolean }>("getCreationJobProgress", ids);
       expect(job).toMatchObject({ terminal: true, hasOwner: false });
       // Terminal publication can precede the review's finally block by one filesystem turn.
-      if (privateAuthor && authors[1]) {
-        await expect(lstat(authors[1].request.workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
+      if (privateAuthor && refinement()) {
+        await expect(lstat(refinement()!.request.workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
       }
     }, { timeout: 12_000 });
     const snapshot = await bridge.call<StudioProjectSnapshot>("getProjectState");
@@ -1644,11 +1696,11 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       } else {
         await expect(lstat(adoptions)).rejects.toMatchObject({ code: "ENOENT" });
       }
-      expect(authors[1]?.request.effortMode).toBe("deep");
-      expect(authors[1]?.request.userPrompt).toContain("compile_environment_asset");
-      expect(authors[1]?.request.userPrompt).toContain("createConfiguredGltfLoader");
-      expect(authors[1]?.request.userPrompt.includes("run_blender_asset_job")).toBe(
-        authors[1]?.request.stageRouting?.blenderCapability?.sandboxMode === "os-sandbox-verified");
+      expect(refinement()?.request.effortMode).toBe("deep");
+      expect(refinement()?.request.userPrompt).toContain("compile_environment_asset");
+      expect(refinement()?.request.userPrompt).toContain("createConfiguredGltfLoader");
+      expect(refinement()?.request.userPrompt.includes("run_blender_asset_job")).toBe(
+        refinement()?.request.stageRouting?.blenderCapability?.sandboxMode === "os-sandbox-verified");
     }
     if (scenario === "win") {
       expect(requests.map(r => r.kind)).toEqual(["review", "review", "compare"]);
@@ -1658,11 +1710,11 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
         actualProviderId: "test", actualModelId: "author", inputTokens: 50, outputTokens: 12,
         attemptFailures: ["pressmake_playtest_candidate"],
       }));
-      expect(authors[1]?.request.stageRouting?.stage).toBe("targeted-refinement");
-      expect(authors[1]?.request.workspaceDir).not.toBe(dir);
-      expect(authors[1]?.request.userAttachments).toHaveLength(2);
-      expect(authors[1]?.request.userPrompt).toContain("Weak paint contrast");
-      expect(authors[1]?.initialSnapshot).toBeUndefined();
+      expect(refinement()?.request.stageRouting?.stage).toBe("targeted-refinement");
+      expect(refinement()?.request.workspaceDir).not.toBe(dir);
+      expect(refinement()?.request.userAttachments).toHaveLength(2);
+      expect(refinement()?.request.userPrompt).toContain("Weak paint contrast");
+      expect(refinement()?.initialSnapshot).toBeUndefined();
     } else if (scenario === "slow") {
       expect(report.refinementRoundsCompleted).toBe(0);
       expect(report.refinementFailures[0]).toMatchObject({ outcome: "performance_regressed" });

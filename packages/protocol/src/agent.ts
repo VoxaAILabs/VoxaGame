@@ -1683,6 +1683,8 @@ export interface CodingRunResult {
   stageReceipt?: StageExecutionReceipt;
   stageAssignment?: StageModelAssignment;
   errorMessage?: string;
+  /** Unexpected CLI exit, separate from any free-form provider message. */
+  processExit?: { code: number | null; signal: string | null };
 }
 
 /**

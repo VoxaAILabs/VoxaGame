@@ -1096,6 +1096,7 @@ export interface MainToWorkerAgentResult {
 
 export interface MainToWorkerAgentError {
   type: "agent_error";
+  modelFailure?: import("@pressmake/protocol").Local3dModelFailure;
   runId: string;
   ok: false;
   name: string;

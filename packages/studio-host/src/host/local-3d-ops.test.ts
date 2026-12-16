@@ -10,7 +10,7 @@ import {
 } from "@pressmake/core";
 import { buildStaticHumanoidGlb } from "@pressmake/core/test-fixtures";
 import {
-  BlenderAssetJobOrderSchema, canonicalJson, isOfflineArtSourcePath,
+  BlenderAssetJobOrderSchema, Local3dModelError, canonicalJson, isOfflineArtSourcePath,
   type BlenderAssetExecutor, type BlenderAssetJobReceipt, type BlenderCapabilityReport, type Local3dProgress,
   type Local3dWorkerStart, type CodingRunRequest, StartLocal3dRequestSchema,
 } from "@pressmake/protocol";
@@ -20,7 +20,7 @@ import { makePassingPlaytest } from "../session/handoff-playtest.fixture.js";
 import { createStagedAssetProducer } from "./creation-job-ops.js";
 import { runVerifiedAssetWriteOp } from "./asset-ops.js";
 import { local3dCapabilities } from "./local-3d-ops.js";
-import { PATCH_SNIPPET_LIMIT, parseModel, type Recipe } from "./local-3d-recipe.js";
+import { RESPONSE_LIMIT, parseModel, type Recipe } from "./local-3d-recipe.js";
 
 const model = { activeModelLabel: "test-model", modelDataLocality: "remote" as const, supportsInlineImages: true };
 const report: BlenderCapabilityReport = {
@@ -129,19 +129,34 @@ it("rejects script, credentials, non-snapshot paths, prototype parameters and am
   expect(parseModel(JSON.stringify({ baseHash: parent.scriptHash, old: "'paint'", replacement: "'red'" }), parent).script)
     .toContain("'red'");
 
-  // Y11: single-edit patch snippet cap relaxed from 8_192 to 32_768 chars (32 KiB)
-  expect(PATCH_SNIPPET_LIMIT).toBe(32_768);
-  const longComment = "# " + "a".repeat(PATCH_SNIPPET_LIMIT - 2);
+  const longComment = "# " + "a".repeat(64 * 1024);
   const longScript = `${script}\n${longComment}`;
   const longParent = { ...parent, script: longScript, scriptHash: sha256Hex(longScript) } as Recipe;
-  const replacement32k = "# " + "b".repeat(PATCH_SNIPPET_LIMIT - 2);
-  expect(
-    parseModel(JSON.stringify({ baseHash: longParent.scriptHash, old: longComment, replacement: replacement32k }), longParent).script,
-  ).toContain(replacement32k);
-  const tooLong = "# " + "c".repeat(PATCH_SNIPPET_LIMIT - 1);
-  expect(
-    () => parseModel(JSON.stringify({ baseHash: longParent.scriptHash, old: longComment, replacement: tooLong }), longParent),
-  ).toThrow("INVALID_EDIT");
+  const patch = (replacement: string) => JSON.stringify({ baseHash: longParent.scriptHash, old: longComment, replacement });
+  const replacement = "# " + "b".repeat(128 * 1024);
+  expect(parseModel(patch(replacement), longParent).script).toContain(replacement);
+  expect(() => parseModel(patch("x".repeat(RESPONSE_LIMIT)), longParent)).toThrow("RESPONSE_LIMIT");
+});
+
+it("accepts large UTF-8 scripts, reports actual overflows and keeps private model failure fields", async () => {
+  const large = author(script + "\n# " + "车".repeat(70_000));
+  const oversized = "车".repeat(Math.floor(RESPONSE_LIMIT / 3) + 1);
+  const { host, req, wait, events } = await setup(async (_, i) => {
+    if (i === 1) return large;
+    if (i === 2) return oversized;
+    throw new Local3dModelError({ modelSubreason: "process_exited", modelProvider: "codex-cli",
+      modelId: "gpt-6.3-astra", reasoningEffort: "xhigh", exitCode: 134, outputBytes: 22 });
+  });
+  const run = () => wait(host.startLocal3d({ ...req, idempotencyKey: randomUUID() }).candidateId);
+  expect(await run()).toMatchObject({ stage: "preview_ready", modelCalls: 1 });
+  expect(await run()).toMatchObject({ stage: "failed", errorCode: "RESPONSE_LIMIT", modelCalls: 1,
+    failureDetail: { stage: "model_generation", reasonCode: "RESPONSE_LIMIT", modelSubreason: "response_limit",
+      outputBytes: Buffer.byteLength(oversized) } });
+  const failed = await run();
+  expect(failed).toMatchObject({ stage: "failed", errorCode: "LOCAL_3D_MODEL_FAILED", modelCalls: 1,
+    failureDetail: { stage: "model_generation", modelSubreason: "process_exited", modelProvider: "codex-cli",
+      modelId: "gpt-6.3-astra", reasoningEffort: "xhigh", exitCode: 134, outputBytes: 22 } });
+  expect(events.at(-1)?.failureDetail).toEqual(failed.failureDetail);
 });
 
 it("reports the model deadline even when the isolated session masks the abort as a provider failure", async () => {
@@ -155,7 +170,8 @@ it("reports the model deadline even when the isolated session masks the abort as
   try {
     const start = Date.now();
     const job = host.startLocal3d(req);
-    expect(await wait(job.candidateId)).toMatchObject({ stage: "failed", errorCode: "MODEL_TIMEOUT" });
+    expect(await wait(job.candidateId)).toMatchObject({ stage: "failed", errorCode: "MODEL_TIMEOUT",
+      failureDetail: { modelSubreason: "model_timeout", timedOut: true, timeoutMs: 900_000 } });
     expect(calls[0]!.signal!.aborted).toBe(true);
     expect(Date.parse(calls[0]!.command.expiresAt) - start).toBeGreaterThanOrEqual(900_000);
     expect(timer).not.toHaveBeenCalledWith(90_000);
@@ -1439,10 +1455,9 @@ it("PR3 security & provenance matrix: distinguishes Voxa3D/cloud/user-upload/con
   expect(derivedRes).toMatchObject({ origin: "blender", editKind: "script_refine", category: "vehicle", reasonCode: "verified_blender_provenance" });
   expect(derivedRes.sourceRef).toMatch(/^sr_/);
   const large = await host.resolveModelSource({ ...id2, relPath: largeJobPath });
-  expect(large).toMatchObject({ origin: "blender", editKind: "params_only", editLimitBytes: 128 * 1024,
-    reasonCode: "script_too_large_for_text_edit", params: { wheel_scale: { value: 1 } } });
-  expect(() => host.startLocal3d({ ...id2, category: "vehicle", idempotencyKey: randomUUID(),
-    prompt: "", parentSourceRef: large.sourceRef!, editInstruction: "text change" })).toThrow("PARAMS_ONLY_SOURCE");
+  expect(large).toMatchObject({ origin: "blender", editKind: "script_refine",
+    reasonCode: "verified_blender_provenance", params: { wheel_scale: { value: 1 } } });
+  expect(large.sourceRef).toMatch(/^sr_/);
 
   // Cloud / Voxa3D / user-upload / conflict / .blend-only / missing inline / incompatible / arbitrary / copy
   expect(await host.resolveModelSource({ ...id2, relPath: "assets/models/voxa_model.glb" })).toMatchObject({
@@ -1892,6 +1907,10 @@ it("runs a fenced editable Unicode hover model through real Blender and saves st
   cleanup.push(async () => runner.close());
   if ((await runner.warmSandboxVerification()).sandboxMode !== "os-sandbox-verified") return t.skip();
   const source = [
+    "# " + "车".repeat(50_000),
+    "key = (1, 2)", "token = 'wheel'", "secret_door = 'door'", "password_hint = 'frame'",
+    "assert min(key, key=abs) == 1 and max(key, key=lambda k: k) == 2",
+    "# [REDACTED_SECRET] api_key=fixture Authorization: Bearer sample",
     "# no filepath", "class Part:", "    def __init__(self):", "        self.load = 1",
     "def build ():", "    dir = 1", "    input = 5", "    p = Part()", "    p.load = 1",
     "    assert hasattr(p, 'load') and dir + input == 6",

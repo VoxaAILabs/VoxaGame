@@ -77,6 +77,24 @@ describe("local-3d last-failure persistence & diagnostics ZIP inclusion", () => 
     },
   };
 
+  it("stores only typed model evidence with the same reference, 0600 permissions and 4 KiB bound", async () => {
+    const dir = await makeTempDir("pm-l3d-model-");
+    const model = { modelSubreason: "stream_disconnected", modelProvider: "codex-cli", modelId: "gpt-6.3-astra",
+      reasoningEffort: "xhigh", httpStatus: 502, timedOut: false, timeoutMs: 900000, outputBytes: 0,
+      exitCode: 134, signalName: "SIGABRT" } as const;
+    const detail = { ...model, diagnosticId: "l3d_1234abcd", stage: "model_generation",
+      reasonCode: "LOCAL_3D_MODEL_FAILED", prompt: "private", script: "model.py", stderrTail: "/Users/private" } as const;
+    const record = buildLocal3dLastFailureRecord({ ...sampleProgress, errorCode: detail.reasonCode, failureDetail: detail });
+    expect(record).toMatchObject({ ...model, diagnosticId: detail.diagnosticId, stage: detail.stage, errorCode: detail.reasonCode });
+    expect(await writeLocal3dLastFailureAtomic(dir, record)).toBe(true);
+    const file = path.join(dir, LOCAL_3D_LAST_FAILURE_FILENAME);
+    const info = await lstat(file);
+    expect(info.size).toBeLessThanOrEqual(4096);
+    if (process.platform !== "win32") expect(info.mode & 0o777).toBe(0o600);
+    expect(await readFile(file, "utf8")).not.toMatch(/private|prompt|stderr|script|model\.py|\/Users/);
+    expect(await readValidLocal3dLastFailure(dir)).toEqual(record);
+  });
+
   it("writes 0600 atomic <=4KiB whitelisted JSON and includes it in diagnostics ZIP only when valid and non-expired", async () => {
     const userDataDir = await makeTempDir("pm-l3d-diag-");
     const now = new Date();

@@ -28,13 +28,13 @@ it("accepts a single complete JSON fence for authoring and edits and reports mal
   }
 });
 
-it("handles verified scripts up to 1 MiB independently of model limits and preserves exact node names", () => {
+it("shares the 1 MiB limit across verified and generated scripts and preserves exact node names", () => {
   const compatible = (s: string, nodes = source.preserveNodes) => isWorkshopScriptCompatible(s, nodes, params);
-  expect(compatible(script)).toEqual({ ok: true, preserveNodes: source.preserveNodes, paramsOnly: false });
-  expect(compatible(script + "\n#" + "x".repeat(200 * 1024))).toMatchObject({ ok: true, paramsOnly: true });
+  expect(compatible(script)).toEqual({ ok: true, preserveNodes: source.preserveNodes });
+  expect(compatible(script + "\n#" + "x".repeat(200 * 1024))).toMatchObject({ ok: true, preserveNodes: source.preserveNodes });
   const full = (script + "\n#").padEnd(VERIFIED_SCRIPT_LIMIT);
   expect(compatible(full + "x").ok).toBe(false);
-  expect(isWorkshopScriptCompatible(full, ["车身"])).toEqual({ ok: false, reason: "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" });
+  expect(isWorkshopScriptCompatible(full, ["车身"])).toEqual({ ok: true, preserveNodes: ["车身"] });
   for (const nodes of [["Body", "Body"], ["车身", "Bad\nName"], ["A".repeat(201)]]) {
     expect(compatible(script, nodes)).toEqual({ ok: false, reason: "INVALID_PRESERVE_NODES" });
   }

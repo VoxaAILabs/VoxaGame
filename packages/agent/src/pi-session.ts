@@ -493,7 +493,7 @@ export class PiCodingSession implements CodingSession {
       };
 
       const secretValues = [this.options.apiKey];
-      const deltaRedactor = new StreamingSecretRedactor(secretValues);
+      const deltaRedactor = this.options.isolatedText ? undefined : new StreamingSecretRedactor(secretValues);
       const waitTracker = new AgentWaitStateTracker({
         attemptId: request.attemptId,
         emit,
@@ -501,7 +501,7 @@ export class PiCodingSession implements CodingSession {
         ...(this.options.waitExtendedMs !== undefined ? { extendedMs: this.options.waitExtendedMs } : {}),
       });
       const flushDeltaRedactor = (ts: string) => {
-        const tail = deltaRedactor.flush();
+        const tail = deltaRedactor?.flush();
         if (tail) {
           streamedText += tail;
           emit({
@@ -550,7 +550,7 @@ export class PiCodingSession implements CodingSession {
               });
             } else if (ame.type === "text_delta" && ame.delta) {
               waitTracker.noteProgress(toolStartTimes.size > 0 ? "tool" : "provider");
-              const safeChunk = deltaRedactor.push(ame.delta);
+              const safeChunk = deltaRedactor?.push(ame.delta) ?? ame.delta;
               if (safeChunk) {
                 streamedText += safeChunk;
                 emit({
@@ -739,7 +739,8 @@ export class PiCodingSession implements CodingSession {
         runError = "Pi session prompt returned without observing authoritative agent_settled event";
       }
 
-      const finalText = redactSecrets(extractAssistantText(lastAssistant) || streamedText, secretValues);
+      const text = extractAssistantText(lastAssistant) || streamedText;
+      const finalText = this.options.isolatedText ? text : redactSecrets(text, secretValues);
       const snapshot = await this.exportSnapshot();
 
       const disposition = cancelled
@@ -806,8 +807,9 @@ export class PiCodingSession implements CodingSession {
       timestamp: new Date().toISOString(),
       cwd: this.sessionManager.getCwd(),
     };
-    const entries: SessionEntry[] = this.sessionManager.getEntries();
-    const activeLeafId = this.sessionManager.getLeafId();
+    // Workshop output is private source. It has no resumable transcript to scrub or store.
+    const entries: SessionEntry[] = this.options.isolatedText ? [] : this.sessionManager.getEntries();
+    const activeLeafId = this.options.isolatedText ? null : this.sessionManager.getLeafId();
 
     const rawSnap = PiSessionSnapshotSchema.parse({
       formatVersion: 1,

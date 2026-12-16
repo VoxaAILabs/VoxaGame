@@ -39,6 +39,11 @@ createInterface({ input: process.stdin }).on("line", line => {
   if (method === "thread/start") {
     developerInstructions = params.developerInstructions;
     const grant = params.config.permissions[params.permissions];
+    if (params.ephemeral) {
+      if (grant.network.enabled || grant.filesystem[":root"] !== "none" || params.dynamicTools.length) process.exit(5);
+      return respond({ thread: { id: "thread", cwd: params.cwd }, activePermissionProfile: { id: params.permissions },
+        sandbox: { type: "readOnly", networkAccess: false } });
+    }
     if (cwd !== params.cwd || grant.network.enabled ||
         grant.filesystem[cwd] !== "write" || grant.filesystem[process.env.TMPDIR] !== "write") process.exit(5);
     return respond({ thread: { id: "thread", cwd }, activePermissionProfile: { id: params.permissions },
@@ -50,6 +55,32 @@ createInterface({ input: process.stdin }).on("line", line => {
     if (mode === "crash-turn") {
       writeSync(2, "app aborted Authorization: Bearer secret-value " + cwd);
       process.exit(134);
+    }
+    const notify = (method, detail) => reply({ method, params: { threadId: "thread", turnId: "turn", ...detail } });
+    if (mode === "lifecycle") {
+      notify("error", { willRetry: true, error: { message: "stream disconnected" } });
+      for (const type of ["contextCompaction", "enteredReviewMode", "exitedReviewMode", "reasoning", "progress"]) {
+        notify("item/started", { item: { type, id: type } });
+        notify("item/completed", { item: { type, id: type } });
+      }
+      notify("item/reasoning/summaryTextDelta", { delta: "still thinking" });
+      const item = { type: "agentMessage", id: "progress", phase: "commentary", text: "Drafting..." };
+      notify("item/started", { item });
+      notify("item/agentMessage/delta", { itemId: item.id, delta: item.text });
+      notify("item/completed", { item });
+    }
+    if (mode === "stream") {
+      notify("error", { willRetry: false, error: { message: "stream disconnected before completion",
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } } });
+      return notify("turn/completed", { turn: { id: "turn", status: "failed" } });
+    }
+    if (mode === "turn-only-tool") return notify("turn/completed", {
+      turn: { id: "turn", status: "completed", items: [{ type: "dynamicToolCall" }] },
+    });
+    if (mode === "approval") return reply({ id: 900, method: "item/commandExecution/requestApproval", params: {} });
+    if (mode.startsWith("tool:")) {
+      return notify(mode.endsWith("fileChange") ? "item/completed" : "item/started",
+        { item: { type: mode.slice(5), id: "danger" } });
     }
     const delta = JSON.stringify({ developerInstructions, input: params.input, effort: params.effort });
     reply({ method: "item/agentMessage/delta", params: { threadId: "thread", turnId: "turn", delta } });
@@ -81,14 +112,14 @@ async function fixture() {
     prompt,
     log: async () => (await readFile(LOG, "utf8")).trim().split("\n")
       .map(line => JSON.parse(line) as { pid: number; method: string; tmp: string }),
-    run: async (mode: string) => {
+    run: async (mode: string, isolatedText = false) => {
       await writeFile(MODE, mode);
       const session = new CodexCodingSession({
-        serverPool: pool, projectDir: workspaceDir, sandboxBaseDir: path.join(root, "isolated"),
+        isolatedText, serverPool: pool, projectDir: workspaceDir, sandboxBaseDir: path.join(root, "isolated"),
         spawnSpec: { command: process.execPath, args: [file] }, reasoningEffort: "xhigh", toolSurface: "unified",
         env: { HOME: root, CODEX_HOME: root, LOG, MODE },
       });
-      const result = await session.run(request, undefined, undefined, { runId: "test-run" });
+      const result = await session.run(isolatedText ? { ...request, mode: "text" } : request, undefined, undefined, { runId: "test-run" });
       return { ...result, telemetry: session.getLastRunTelemetry() };
     },
   };
@@ -152,4 +183,25 @@ it("distinguishes a probe command exit from an app-server crash", async () => {
   }]);
   expect(replacement.telemetry.probeFailures[0]).toContain("aborted");
   expect(JSON.stringify(replacement.telemetry)).not.toContain("probe-key");
+});
+
+it("allows isolated lifecycle events, reasoning and successful reconnects without reducing effort", async () => {
+  const { run } = await fixture();
+  const result = await run("lifecycle", true);
+  expect(result.settled, result.errorMessage).toBe(true);
+  expect(JSON.parse(result.finalText).effort).toBe("xhigh");
+});
+
+it.each(["tool:commandExecution", "tool:fileChange", "tool:webSearch", "tool:imageGeneration",
+  "tool:dynamicToolCall", "tool:mcpToolCall", "turn-only-tool", "approval"])("fails isolated %s explicitly without reporting user cancellation", async mode => {
+  const { run } = await fixture();
+  expect(await run(mode, true)).toMatchObject({ disposition: "failed", cancelled: false, errorMessage: "forbidden_tool_item" });
+});
+
+it("keeps terminal stream and process evidence for isolated callers", async () => {
+  const { run } = await fixture();
+  expect(await run("stream", true)).toMatchObject({ disposition: "failed",
+    errorMessage: expect.stringMatching(/stream disconnected.*HTTP 502/) });
+  expect(await run("crash-turn", true)).toMatchObject({ disposition: "failed",
+    telemetry: { processExits: [{ role: "codex-app-server", exitCode: 134, signal: null }] } });
 });

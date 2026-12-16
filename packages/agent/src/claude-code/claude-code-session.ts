@@ -1270,7 +1270,8 @@ export class ClaudeCodeCodingSession implements CodingSession {
         throw exitResult.spawnError;
       }
 
-      const finalText = redactHostCredential(streamedText.trim() || resultText.trim());
+      const text = streamedText.trim() || resultText.trim();
+      const finalText = this.options.isolatedText ? text : redactHostCredential(text);
       if (timeoutError || resultIsError || exitResult.code !== 0) {
         const errMsg =
           timeoutError ||
@@ -1291,6 +1292,8 @@ export class ClaudeCodeCodingSession implements CodingSession {
           modelId,
           snapshot: await this.exportSnapshot(),
           errorMessage: redactHostCredential(errMsg),
+          ...(this.options.isolatedText && exitResult.code !== 0
+            ? { processExit: { code: exitResult.code, signal: exitResult.signal } } : {}),
         };
       }
 

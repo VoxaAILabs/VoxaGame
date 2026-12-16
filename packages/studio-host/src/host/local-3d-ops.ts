@@ -7,7 +7,7 @@ import {
   BlenderAssetJobOrderSchema, BlenderAssetJobReceiptSchema, BlenderLibraryRecipeIdSchema,
   BlenderSourceProvenanceSchema,
   DEFAULT_BLENDER_MAX_OUTPUT_BYTES, DEFAULT_BLENDER_WALL_CLOCK_SEC,
-  Local3dPreserveNodesSchema, Local3dFailureDetailSchema, Local3dFailureReasonCodeSchema, Local3dSlotIdSchema, Local3dStrictVersionSchema,
+  Local3dModelError, Local3dPreserveNodesSchema, Local3dFailureDetailSchema, Local3dFailureReasonCodeSchema, Local3dSlotIdSchema, Local3dStrictVersionSchema,
   canRunBlenderJobMode, canonicalJson, isOfflineArtSourcePath,
   type AdoptLocal3dRequest, type AdoptLocal3dResult, type BlenderAssetJobReceipt,
   type BlenderCapabilityReport, type BlenderLibraryRecipeId,
@@ -34,8 +34,8 @@ import type { OpenProjectSession, StudioHostOpsContext, StudioHostOptions } from
 import { modelClipNames, runVerifiedAssetWriteOp } from "./asset-ops.js";
 import {
   applyParamOverridesToLibraryParams, buildEditableParamsFromLibrary,
-  checkReceipt, GLB_LIMIT, inferLocal3dCategory, inspectCandidate, isWorkshopScriptCompatible,
-  Local3dStructuredError, override, parseModel, Repairable, RESPONSE_LIMIT, VERIFIED_SCRIPT_LIMIT, savedLibraryRecipe, savedRecipe,
+  checkLocal3dResponseSize, checkReceipt, GLB_LIMIT, inferLocal3dCategory, inspectCandidate, isWorkshopScriptCompatible,
+  Local3dStructuredError, override, parseModel, Repairable, VERIFIED_SCRIPT_LIMIT, savedLibraryRecipe, savedRecipe,
   synthesizeEditableScriptParams, systemPrompt, triangles,
   type EditableRecipe, type ModelOutput,
 } from "./local-3d-recipe.js";
@@ -806,10 +806,6 @@ export class Local3dOps {
     }
     const derivedFromHash = actorContract?.originalSourceGlbSha256?.toLowerCase();
 
-    const scriptLimit = {
-      reasonCode: "script_too_large_for_text_edit" as const,
-      editLimitBytes: RESPONSE_LIMIT,
-    };
     const makeResult = (extra: Omit<ResolveModelSourceResult, "relPath" | "sourceRev" | "glbSha256" | "slotIds" | "canReplaceSlot">): ResolveModelSourceResult => ({
       relPath,
       sourceRev: currentSourceRev,
@@ -915,7 +911,7 @@ export class Local3dOps {
           const compat = isWorkshopScriptCompatible(scriptText, meta.preserveNodes, meta.params);
           if (!compat.ok) {
             return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category,
-              ...(compat.reason === "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" ? scriptLimit : { reasonCode: "script_incompatible" }) });
+              reasonCode: "script_incompatible" });
           }
           const issued = this.issueSourceRef({
             projectId: req.projectId,
@@ -925,7 +921,7 @@ export class Local3dOps {
             sourceRev: currentSourceRev,
             targetRelPath: relPath,
             targetGlbSha256,
-            editKind: compat.paramsOnly ? "params_only" : "script_refine",
+            editKind: "script_refine",
             category: meta.category,
             slotIds,
             canReplaceSlot,
@@ -939,11 +935,11 @@ export class Local3dOps {
           });
           return makeResult({
             origin: "blender",
-            editKind: compat.paramsOnly ? "params_only" : "script_refine",
+            editKind: "script_refine",
             sourceRef: issued.token,
             ...(meta.params ? { params: meta.params } : {}),
             category: meta.category,
-            ...(compat.paramsOnly ? scriptLimit : { reasonCode: "verified_workshop_recipe" }),
+            reasonCode: "verified_workshop_recipe",
           });
         }
       }
@@ -1037,7 +1033,7 @@ export class Local3dOps {
       const compat = isWorkshopScriptCompatible(scriptText, meta.preserveNodes, meta.params);
       if (!compat.ok) {
         return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category,
-          ...(compat.reason === "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" ? scriptLimit : { reasonCode: "script_incompatible" }) });
+          reasonCode: "script_incompatible" });
       }
       const issued = this.issueSourceRef({
         projectId: req.projectId,
@@ -1047,7 +1043,7 @@ export class Local3dOps {
         sourceRev: currentSourceRev,
         targetRelPath: relPath,
         targetGlbSha256,
-        editKind: compat.paramsOnly ? "params_only" : "script_refine",
+        editKind: "script_refine",
         category: meta.category,
         slotIds,
         canReplaceSlot,
@@ -1060,11 +1056,11 @@ export class Local3dOps {
       });
       return makeResult({
         origin: "blender",
-        editKind: compat.paramsOnly ? "params_only" : "script_refine",
+        editKind: "script_refine",
         sourceRef: issued.token,
         ...(meta.params ? { params: meta.params } : {}),
         category: meta.category,
-        ...(compat.paramsOnly ? scriptLimit : { reasonCode: "verified_workshop_recipe" }),
+        reasonCode: "verified_workshop_recipe",
       });
     }
 
@@ -1246,7 +1242,7 @@ export class Local3dOps {
           const compat = isWorkshopScriptCompatible(scriptText, prov.preserveNodes, editableParams);
           if (!compat.ok) {
             return makeResult({ origin: "blender", editKind: "visual_remake_only", category: prov.category,
-              ...(compat.reason === "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" ? scriptLimit : { reasonCode: "script_incompatible" }) });
+              reasonCode: "script_incompatible" });
           }
           const scriptRecipe: EditableRecipe = {
             kind: "script",
@@ -1272,7 +1268,7 @@ export class Local3dOps {
             sourceRev: currentSourceRev,
             targetRelPath: relPath,
             targetGlbSha256,
-            editKind: compat.paramsOnly ? "params_only" : "script_refine",
+            editKind: "script_refine",
             category: prov.category,
             slotIds,
             canReplaceSlot,
@@ -1285,11 +1281,11 @@ export class Local3dOps {
           });
           return makeResult({
             origin: "blender",
-            editKind: compat.paramsOnly ? "params_only" : "script_refine",
+            editKind: "script_refine",
             sourceRef: issued.token,
             ...(editableParams ? { params: editableParams } : {}),
             category: prov.category,
-            ...(compat.paramsOnly ? scriptLimit : { reasonCode: "verified_blender_provenance" }),
+            reasonCode: "verified_blender_provenance",
           });
         }
 
@@ -1399,7 +1395,7 @@ export class Local3dOps {
         const compat = isWorkshopScriptCompatible(legacyScript, receipt.validation.preservedNodeNames, editableParams);
         if (!compat.ok) {
           return makeResult({ origin: "blender", editKind: "visual_remake_only", category: legacyCategory,
-            ...(compat.reason === "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" ? scriptLimit : { reasonCode: "script_incompatible" }) });
+            reasonCode: "script_incompatible" });
         }
         const legacyRecipe: EditableRecipe = {
           kind: "script",
@@ -1425,7 +1421,7 @@ export class Local3dOps {
           sourceRev: currentSourceRev,
           targetRelPath: relPath,
           targetGlbSha256,
-          editKind: compat.paramsOnly ? "params_only" : "script_refine",
+          editKind: "script_refine",
           category: legacyCategory,
           slotIds,
           canReplaceSlot,
@@ -1437,11 +1433,11 @@ export class Local3dOps {
         });
         return makeResult({
           origin: "blender",
-          editKind: compat.paramsOnly ? "params_only" : "script_refine",
+          editKind: "script_refine",
           sourceRef: issued.token,
           ...(editableParams ? { params: editableParams } : {}),
           category: legacyCategory,
-          ...(compat.paramsOnly ? scriptLimit : { reasonCode: "verified_legacy_blender_script" }),
+          reasonCode: "verified_legacy_blender_script",
         });
       }
     }
@@ -1707,8 +1703,8 @@ export class Local3dOps {
       await this.build(job, signal);
       this.check(job, signal);
     }).finally(() => clearInterval(sessionWatch)).then(() => this.finish(job, "preview_ready"), async error => {
-      // The main process deliberately redacts provider errors. The worker still owns
-      // the deadline and can distinguish a slow author from an explicit cancellation.
+      // The worker owns the overall deadline. It takes precedence over any provider
+      // failure reported while the cancelled model process drains.
       const outerTimedOut = Boolean(timeout?.aborted);
       const isBlenderTimeout = error instanceof Local3dStructuredError && error.errorCode === "BLENDER_TIMEOUT";
       const timedOut = outerTimedOut || (!isBlenderTimeout && error?.name === "TimeoutError");
@@ -1728,8 +1724,11 @@ export class Local3dOps {
         baseDetail = {
           stage: authoring ? "model_generation" : job.lastStage,
           reasonCode: authoring ? "MODEL_TIMEOUT" : "TIMEOUT",
+          timedOut: true,
+          ...(outerTimedOut ? { timeoutMs: jobTimeoutMs } : {}),
+          ...(authoring ? { modelSubreason: "model_timeout" } : {}),
         };
-      } else if (error instanceof Local3dStructuredError) {
+      } else if (error instanceof Local3dStructuredError || error instanceof Local3dModelError) {
         code = /^[A-Z0-9_]{1,80}$/.test(error.errorCode) ? error.errorCode : "LOCAL_3D_FAILED";
         baseDetail = { ...error.failureDetail };
       } else {
@@ -1850,18 +1849,13 @@ export class Local3dOps {
           createdAt: new Date().toISOString(), expiresAt: new Date(job.expiresAt).toISOString() },
       });
       this.check(job, signal);
+      checkLocal3dResponseSize(result.finalText);
       if (result.attemptId !== attemptId || result.disposition !== "settled" || !result.settled ||
-          result.cancelled || result.errorMessage || !result.finalText.trim()) {
-        throw new Local3dStructuredError("MODEL_FAILED", {
-          stage: "model_generation",
-          reasonCode: "MODEL_FAILED",
-        });
+          result.cancelled || result.errorMessage) {
+        throw new Local3dModelError({ modelSubreason: "provider_error" });
       }
-      if (Buffer.byteLength(result.finalText) > RESPONSE_LIMIT) {
-        throw new Local3dStructuredError("RESPONSE_LIMIT", {
-          stage: "model_generation",
-          reasonCode: "RESPONSE_LIMIT",
-        });
+      if (!result.finalText.trim()) {
+        throw new Local3dModelError({ modelSubreason: "empty_response", outputBytes: Buffer.byteLength(result.finalText) });
       }
       return result.finalText;
     } finally {
@@ -2041,9 +2035,6 @@ export class Local3dOps {
       }
     }
 
-    if (parent && !req.paramOverrides && Buffer.byteLength(parent.script) > RESPONSE_LIMIT) {
-      throw new Local3dStructuredError("PARAMS_ONLY_SOURCE", { stage: "capability", reasonCode: "PARAMS_ONLY_SOURCE" });
-    }
     let image: UserPromptImageAttachment | undefined;
     if (req.referenceImage) {
       this.check(job, signal);

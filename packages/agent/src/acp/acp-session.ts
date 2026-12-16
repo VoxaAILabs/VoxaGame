@@ -597,6 +597,8 @@ export class AcpCodingSession implements CodingSession {
     let canCloseSession = false;
     let mcpBridge: HostMcpBridge | null = null;
     let cancelPromise: Promise<void> | null = null;
+    let forbiddenTool = false;
+    let processExit: CodingRunResult["processExit"];
 
     const triggerCancel = async (): Promise<void> => {
       if (cancelPromise) return cancelPromise;
@@ -725,9 +727,10 @@ export class AcpCodingSession implements CodingSession {
 
     const makeCancelledResult = async (): Promise<CodingRunResult> => ({
       attemptId: request.attemptId,
-      disposition: "cancelled",
+      disposition: forbiddenTool ? "failed" : "cancelled",
       settled: false,
-      cancelled: true,
+      cancelled: !forbiddenTool,
+      ...(forbiddenTool ? { errorMessage: "forbidden_tool_item" } : {}),
       finalText: "",
       inputTokens: 0,
       outputTokens: 0,
@@ -931,7 +934,7 @@ export class AcpCodingSession implements CodingSession {
 
       const advertisedTools = mcpBridge?.advertisedToolNames ?? new Set<string>();
       const correlator = new AcpToolCorrelator(advertisedTools, PRESSMAKE_MCP_SERVER_NAME);
-      const textRedactor = new StreamingSecretRedactor(mcpBridge ? [mcpBridge.authToken] : []);
+      const textRedactor = this.options.isolatedText ? undefined : new StreamingSecretRedactor(mcpBridge ? [mcpBridge.authToken] : []);
       const thinkingRedactor = new StreamingSecretRedactor(mcpBridge ? [mcpBridge.authToken] : []);
 
       let streamedText = "";
@@ -1050,6 +1053,9 @@ export class AcpCodingSession implements CodingSession {
         label: this.profile.displayName,
         handlers: {
           onActivity: () => resetIdleTimer(),
+          onExit: (_reason, code, signal) => {
+            if (this.options.isolatedText && (code !== null || signal)) processExit = { code, signal };
+          },
           redactSecretsList: () => (mcpBridge ? [mcpBridge.authToken] : []),
           onNotification: (method, params) => {
             if (method !== "session/update") return;
@@ -1080,7 +1086,7 @@ export class AcpCodingSession implements CodingSession {
                   return;
                 }
                 waitTracker.noteProgress(currentWaitPhase());
-                const safe = textRedactor.push(content.text);
+                const safe = textRedactor?.push(content.text) ?? content.text;
                 if (safe) {
                   streamedText += safe;
                   emit({
@@ -1108,7 +1114,7 @@ export class AcpCodingSession implements CodingSession {
               }
               case "tool_call":
               case "tool_call_update": {
-                if (blind) { void triggerCancel(); return; }
+                if (blind) { forbiddenTool = true; void triggerCancel(); return; }
                 const merged = correlator.mergeUpdate(update);
                 if (!merged) return;
                 if (merged.emitStart) {
@@ -1560,7 +1566,7 @@ export class AcpCodingSession implements CodingSession {
       waitTracker.dispose();
 
       // Flush streaming redactors
-      const tailText = textRedactor.flush();
+      const tailText = textRedactor?.flush();
       if (tailText) {
         streamedText += tailText;
         emit({
@@ -1608,7 +1614,7 @@ export class AcpCodingSession implements CodingSession {
       const stopReason =
         typeof promptResponse?.stopReason === "string" ? promptResponse.stopReason : "end_turn";
 
-      if (attempt.aborted || stopReason === "cancelled") {
+      if (forbiddenTool || attempt.aborted || stopReason === "cancelled") {
         return makeCancelledResult();
       }
 
@@ -1617,7 +1623,7 @@ export class AcpCodingSession implements CodingSession {
       const cachedInputTokens = nonNegativeInt(usageRec?.cachedReadTokens);
       const outputTokens = nonNegativeInt(usageRec?.outputTokens);
       const resolvedModelId = currentChoices.model?.current || effectiveModelLabel;
-      const finalText = redactWithBridge(streamedText.trim());
+      const finalText = this.options.isolatedText ? streamedText.trim() : redactWithBridge(streamedText.trim());
 
       if (stopReason === "refusal") {
         return {
@@ -1781,6 +1787,7 @@ export class AcpCodingSession implements CodingSession {
         modelId: effectiveModelLabel,
         snapshot: await this.exportSnapshot(),
         errorMessage: message,
+        ...(processExit ? { processExit } : {}),
       };
     } finally {
       clearWatchdogs();

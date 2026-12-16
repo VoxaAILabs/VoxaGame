@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   BlenderLibraryRecipeIdSchema,
   DEFAULT_BLENDER_MAX_OUTPUT_BYTES,
+  LOCAL_3D_RESPONSE_LIMIT_BYTES, Local3dModelError,
   Local3dFailureReasonCodeSchema,
   Local3dParamsSchema, Local3dOverridesSchema, Local3dPreserveNodesSchema,
   type BlenderLibraryRecipeId,
@@ -22,9 +23,8 @@ import {
   sanitizeBlockedModuleName,
 } from "@pressmake/core";
 
-export const RESPONSE_LIMIT = 128 * 1024;
-export const VERIFIED_SCRIPT_LIMIT = 1024 * 1024;
-export const PATCH_SNIPPET_LIMIT = 32 * 1024;
+export const RESPONSE_LIMIT = LOCAL_3D_RESPONSE_LIMIT_BYTES;
+export const VERIFIED_SCRIPT_LIMIT = LOCAL_3D_RESPONSE_LIMIT_BYTES;
 export const GLB_LIMIT = DEFAULT_BLENDER_MAX_OUTPUT_BYTES;
 const materialStyle = z.enum(["pbr", "flat", "vertex-color"]).optional();
 
@@ -90,8 +90,8 @@ export type ModelOutput = {
 const paramPatch = z.object({ params: Local3dOverridesSchema }).strict();
 const textPatch = z.object({
   baseHash: hash,
-  old: z.string().min(1).max(PATCH_SNIPPET_LIMIT),
-  replacement: z.string().max(PATCH_SNIPPET_LIMIT),
+  old: z.string().min(1),
+  replacement: z.string(),
 }).strict();
 
 export class Local3dStructuredError extends Error {
@@ -130,11 +130,14 @@ export class Repairable extends Local3dStructuredError {
   }
 }
 
+export function checkLocal3dResponseSize(text: string) {
+  const outputBytes = Buffer.byteLength(text);
+  if (outputBytes > RESPONSE_LIMIT) throw new Local3dModelError({ modelSubreason: "response_limit", outputBytes });
+}
+
 export function parseModel(text: string, parent?: Recipe): ModelOutput {
   let value: unknown;
-  if (Buffer.byteLength(text) > RESPONSE_LIMIT) throw new Local3dStructuredError("RESPONSE_LIMIT", {
-    stage: "model_generation", reasonCode: "RESPONSE_LIMIT",
-  });
+  checkLocal3dResponseSize(text);
   const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text.trim());
   try { value = JSON.parse(fenced?.[1] ?? text); } catch {
     throw new Repairable("INVALID_JSON", {
@@ -197,18 +200,12 @@ export function override(parent: Recipe, values: NonNullable<Local3dWorkerStart[
   if (!Local3dParamsSchema.safeParse(params).success) {
     throw new Local3dStructuredError("INVALID_PARAMETER", { stage: "capability", reasonCode: "INVALID_PARAMETER" });
   }
-  return validate({ script: parent.script, params, preserveNodes: parent.preserveNodes, materialStyle: parent.materialStyle },
-    VERIFIED_SCRIPT_LIMIT);
+  return validate({ script: parent.script, params, preserveNodes: parent.preserveNodes, materialStyle: parent.materialStyle });
 }
 
-function validate(output: ModelOutput, limit = RESPONSE_LIMIT) {
+function validate(output: ModelOutput) {
   const { script } = output;
-  if (Buffer.byteLength(script) > limit) {
-    throw new Local3dStructuredError("RESPONSE_LIMIT", {
-      stage: "model_generation",
-      reasonCode: "RESPONSE_LIMIT",
-    });
-  }
+  checkLocal3dResponseSize(script);
   const safety = checkBlenderPythonScriptSafety(script, sha256Hex(script), { workshopScope: true });
   if (!safety.ok) {
     const ruleId =
@@ -255,7 +252,7 @@ export function isWorkshopScriptCompatible(
   script: string,
   preserveNodes: readonly string[],
   params?: Local3dParams,
-): { readonly ok: true; readonly preserveNodes: string[]; readonly paramsOnly: boolean } | { readonly ok: false; readonly reason: string } {
+): { readonly ok: true; readonly preserveNodes: string[] } | { readonly ok: false; readonly reason: string } {
   if (!script.trim() || Buffer.byteLength(script, "utf8") > VERIFIED_SCRIPT_LIMIT) {
     return { ok: false, reason: "RESPONSE_LIMIT" };
   }
@@ -269,9 +266,7 @@ export function isWorkshopScriptCompatible(
   if (params !== undefined && !Local3dParamsSchema.safeParse(params).success) {
     return { ok: false, reason: "INVALID_PARAMS" };
   }
-  const paramsOnly = Buffer.byteLength(script) > RESPONSE_LIMIT;
-  if (paramsOnly && !params) return { ok: false, reason: "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" };
-  return { ok: true, preserveNodes: nodes.data, paramsOnly };
+  return { ok: true, preserveNodes: nodes.data };
 }
 
 function rgbTupleToHex(raw: unknown): string | null {
@@ -473,7 +468,7 @@ export function systemPrompt(req: Local3dWorkerStart, editing: boolean, blenderV
       ? blenderVersion.trim()
       : undefined;
   return [
-    "Design an original game model in Blender using the supplied brief only. Return exactly one JSON object, no fences.",
+    "Design an original game model in Blender using the supplied brief only. Return exactly one JSON object (at most 1 MiB UTF-8), no fences.",
     cleanVersion
       ? `Target local Blender version: ${cleanVersion}. Do NOT use APIs removed in Blender 4.1+/5.x (such as mesh.use_auto_smooth, mesh.auto_smooth_angle, or mesh.calc_normals_split()). Prefer bmesh and direct bpy.data APIs over context-sensitive bpy.ops operators (e.g., bpy.ops.object.modifier_apply or mode switches) that fail with poll() context errors.`
       : "Target Blender 4.1+/5.x compatibility. Do NOT use removed APIs (such as mesh.use_auto_smooth, mesh.auto_smooth_angle, or mesh.calc_normals_split()). Prefer bmesh and direct bpy.data APIs over context-sensitive bpy.ops operators that fail with poll() context errors.",

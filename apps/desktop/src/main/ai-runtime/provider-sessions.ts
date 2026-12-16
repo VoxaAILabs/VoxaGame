@@ -5,6 +5,7 @@ import { executeUnifiedHostTool, generateModel3dWithJournal, resumeModel3dWithJo
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { app } from "electron";
+import { modelFailure, providerFailure } from "./local-3d-failure.js";
 import {
   AcpCodingSession,
   ClaudeCodeCodingSession,
@@ -36,6 +37,7 @@ import {
   type UnifiedHostToolCallbacks,
 } from "@pressmake/agent";
 import {
+  LOCAL_3D_RESPONSE_LIMIT_BYTES,
   BOOTSTRAP_HEADER,
   Model3dGenerationRequestSchema, mediaDecision, CreationTimer, type StageModelScope,
   blockedMediaKinds,
@@ -800,6 +802,8 @@ function chatCli(settings: AiSettings) {
 }
 
 export interface LocalChatRoute {
+  modelProvider?: AiEngineMode;
+  reasoningEffort?: string | undefined;
   fingerprint: string;
   info: import("@pressmake/protocol").Local3dModel;
   create: (dir: string, tmp: string) => import("@pressmake/protocol").CodingSession;
@@ -808,17 +812,23 @@ export interface LocalChatRoute {
 /** Resolve only the active conversation configuration. A failed check never selects another route. */
 export async function resolveLocalChat(settings: AiSettings, deps: ChatDeps): Promise<LocalChatRoute> {
   const engine = settings.activeEngine;
+  const { codex, claude, acp, agentId } = chatCli(settings);
+  const reasoningEffort = engine === "codex-cli" ? codex.reasoningEffort : engine === "claude-code" ? claude.effort
+    : engine === "acp-cli" ? acp.effort : settings.byok.thinkingLevel;
   const route = (id: string, supportsInlineImages: boolean, identity: unknown, create: LocalChatRoute["create"],
     modelDataLocality: "local" | "remote" | "unknown" = "remote"): LocalChatRoute => ({
-    fingerprint: hashBinding([engine, id, identity, supportsInlineImages]), create,
+    fingerprint: hashBinding([engine, id, identity, supportsInlineImages]), create, modelProvider: engine, reasoningEffort,
     info: { activeModelLabel: id, modelDataLocality, supportsInlineImages },
   });
-  const { codex, claude, acp, agentId } = chatCli(settings);
   const unavailable = () => new Error("NO_CHAT_MODEL");
+  const checkSignIn = (status: { found: boolean; compatible: boolean; signedIn: boolean }) => {
+    if (status.found && status.compatible && !status.signedIn) throw new Error("NO_CHAT_MODEL: not signed in");
+  };
   if (settings.providers?.[engine]?.enabled === false) throw unavailable();
   if (engine === "codex-cli") {
     if (!codex.enabled) throw unavailable();
     const status = await deps.probeCodex();
+    checkSignIn(status);
     const model = status.models.find(m => codex.modelId ? m.id === codex.modelId : m.isDefault);
     if (!status.found || !status.compatible || !status.signedIn || !model ||
         (codex.reasoningEffort && model.reasoningEfforts.length && !model.reasoningEfforts.includes(codex.reasoningEffort))) throw unavailable();
@@ -833,6 +843,7 @@ export async function resolveLocalChat(settings: AiSettings, deps: ChatDeps): Pr
   if (engine === "claude-code") {
     if (!claude.enabled) throw unavailable();
     const status = await deps.probeClaudeCode();
+    checkSignIn(status);
     const id = claude.modelId;
     if (!id) throw unavailable();
     if (!status.found || !status.compatible || !status.signedIn || !status.models.some(m => m.id === id)) throw unavailable();
@@ -844,6 +855,7 @@ export async function resolveLocalChat(settings: AiSettings, deps: ChatDeps): Pr
     const profile = getAcpAgentProfile(agentId);
     if (!profile || !acp.enabled || settings.providers?.[profile.providerId]?.enabled === false) throw unavailable();
     const status = await deps.probeAcpAgent({ agentId });
+    checkSignIn(status);
     const model = status.models.find(m => m.id === (acp.modelId || status.currentModelId));
     if (!status.found || !status.compatible || !status.signedIn || status.agentId !== agentId || !model ||
         (acp.effort && model.reasoningEfforts.length && !model.reasoningEfforts.includes(acp.effort))) throw unavailable();
@@ -876,28 +888,64 @@ export async function runLocalChat(route: LocalChatRoute, params: MainAgentTurnR
       params.stageRouting || r.stageRouting || r.skills || r.repairFeedback || r.stageScreenshotDataUrl || params.toolSurface ||
       !r.privateTmpDir || r.workspaceDir !== params.workspaceDir || r.command.projectId !== params.project.projectId ||
       (r.userAttachments?.length && (!route.info.supportsInlineImages || r.userAttachments.length !== 1))) {
-    throw new Error("INVALID_ISOLATED_REQUEST");
+    throw modelFailure(route, { modelSubreason: "invalid_isolated_request" });
   }
   signal.throwIfAborted();
-  const session = route.create(r.workspaceDir, r.privateTmpDir);
   const controller = new AbortController();
   let size = 0;
+  let pendingSurrogate = "";
+  let session: import("@pressmake/protocol").CodingSession | undefined;
+  let blocked: "forbidden_tool_item" | "response_limit" | undefined;
+  let primaryFailure = false;
+  const failure = (error: unknown, result?: CodingRunResult) => {
+    signal.throwIfAborted();
+    if (blocked) return modelFailure(route, { modelSubreason: blocked, outputBytes: size });
+    const exit = session instanceof CodexCodingSession
+      ? session.getLastRunTelemetry().processExits.findLast(item => item.role === "codex-app-server") : undefined;
+    return providerFailure(error, route, exit ? { code: exit.exitCode, signal: exit.signal } : result?.processExit,
+      Math.max(size, Buffer.byteLength(result?.finalText ?? "")));
+  };
   try {
+    session = route.create(r.workspaceDir, r.privateTmpDir);
     const result = await session.run({ ...r, signal: AbortSignal.any([signal, controller.signal]) }, event => {
-      if (event.type === "assistant_delta" && (size += Buffer.byteLength(event.text)) > 128 * 1024) controller.abort();
+      if (blocked) return;
+      if (event.type === "tool_started" || event.type === "tool_finished") blocked = "forbidden_tool_item";
+      if (event.type === "assistant_delta") {
+        // A split UTF-16 surrogate pair must count as one UTF-8 character.
+        const chunk = pendingSurrogate + event.text;
+        const last = chunk.charCodeAt(chunk.length - 1);
+        pendingSurrogate = last >= 0xd800 && last <= 0xdbff ? chunk.slice(-1) : "";
+        size += Buffer.byteLength(pendingSurrogate ? chunk.slice(0, -1) : chunk);
+        if (size > LOCAL_3D_RESPONSE_LIMIT_BYTES) blocked = "response_limit";
+      }
+      if (blocked) controller.abort();
     });
     signal.throwIfAborted();
-    if (controller.signal.aborted || result.finalText.includes("[REDACTED_SECRET]") || result.disposition !== "settled" || !result.settled || result.errorMessage ||
-        result.cancelled || result.modelId !== route.info.activeModelLabel || !result.finalText.trim() ||
-        Buffer.byteLength(result.finalText) > 128 * 1024 || redactSecrets(result.finalText, secrets) !== result.finalText) {
-      throw new Error("INVALID_MODEL_RESPONSE");
+    const outputBytes = Buffer.byteLength(result.finalText);
+    if (outputBytes > LOCAL_3D_RESPONSE_LIMIT_BYTES) {
+      throw modelFailure(route, { modelSubreason: "response_limit", outputBytes });
+    }
+    if (blocked || result.disposition !== "settled" || !result.settled || result.errorMessage || result.cancelled) {
+      throw failure(result.errorMessage, result);
+    }
+    if (result.modelId !== route.info.activeModelLabel) throw modelFailure(route, { modelSubreason: "route_pin_changed" });
+    if (!result.finalText.trim()) throw modelFailure(route, { modelSubreason: "empty_response", outputBytes });
+    // This private response is executable source. Log scrubbers must never rewrite or veto it.
+    if (secrets.some(secret => secret.length >= 16 && result.finalText.includes(secret))) {
+      throw modelFailure(route, { modelSubreason: "secret_redaction_blocked", outputBytes });
     }
     return { attemptId: result.attemptId, provider: result.provider, modelId: result.modelId,
       disposition: "settled", settled: true, cancelled: false, finalText: result.finalText,
       inputTokens: result.inputTokens, outputTokens: result.outputTokens, costUsd: result.costUsd,
       snapshot: MockSessionSnapshotSchema.parse({ formatVersion: 1, adapterKind: "mock", provider: result.provider,
         modelId: result.modelId, headerJson: "{}", entriesJson: "[]", activeLeafId: null, savedAt: new Date().toISOString() }) };
-  } finally { await session.awaitSettled(r.attemptId); }
+  } catch (error) {
+    primaryFailure = true;
+    throw failure(error);
+  } finally {
+    try { await session?.awaitSettled(r.attemptId); }
+    catch (error) { if (!primaryFailure) throw failure(error); }
+  }
 }
 
 export async function runDesktopAgentTurn(
