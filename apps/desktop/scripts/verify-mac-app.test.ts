@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import notarizeMacApp from "./notarize-mac.mjs";
 import {
@@ -74,8 +75,8 @@ describe("macOS installation signature gate", () => {
   });
 
   it("locks electron-builder.yml and stage-app.mjs to Keychain-stable appId and productName", () => {
-    const scriptsDir = path.dirname(new URL(import.meta.url).pathname);
-    const desktopDir = path.resolve(scriptsDir, "..");
+    const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
+    const desktopDir = path.join(scriptsDir, "..");
     const builderYaml = readFileSync(path.join(desktopDir, "electron-builder.yml"), "utf8");
     const stageScript = readFileSync(path.join(scriptsDir, "stage-app.mjs"), "utf8");
 

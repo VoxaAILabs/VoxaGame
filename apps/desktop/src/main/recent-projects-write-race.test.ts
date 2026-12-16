@@ -68,6 +68,32 @@ it("orders record and remove across window stores sharing one recent file", asyn
   expect((await fresh.readEntries()).map(item => item.name)).toEqual(["second", "first"]);
 });
 
+it("discards a verified but stale read if another window removes the grant before close returns", async () => {
+  const file = path.join(root, "recent.json");
+  const store = new RecentProjectsStore(file);
+  const recent = entry("known");
+  const remaining = entry("other");
+  await store.record(remaining);
+  await store.record(recent);
+  const open = fs.open.bind(fs);
+  let removed = false;
+  vi.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
+    const handle = await open(...args);
+    const close = handle.close.bind(handle);
+    vi.spyOn(handle, "close").mockImplementationOnce(async () => {
+      await close();
+      await store.remove(recent.workspaceDir);
+      removed = true;
+    });
+    return handle;
+  });
+  syncBuiltinESMExports();
+  const result = await new RecentProjectsStore(file).readEntries();
+  expect(removed).toBe(true);
+  expect(result).toEqual([remaining]);
+  expect(await store.readEntries()).toEqual([remaining]);
+});
+
 it.each([1, 3])("revalidates %i atomic replacements for external open and keeps sender, marker and file checks", async count => {
   const file = path.join(root, "recent.json");
   const store = new RecentProjectsStore(file);
@@ -102,19 +128,37 @@ it.each([1, 3])("revalidates %i atomic replacements for external open and keeps 
     const open = fs.open.bind(fs);
     let replaced = 0;
     let recording = false;
+    let writerError: unknown;
+    let markerReads = 0;
     vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-      const handle = await open(...args);
-      if (String(args[0]) === file && !recording && replaced < count) {
-        recording = true;
-        try {
-          await store.record(recent);
-          replaced++;
-        } finally { recording = false; }
+      if (String(args[0]) === marker) markerReads++;
+      if (String(args[0]) !== file || recording || replaced >= count) return open(...args);
+      // The sandbox already captured the expected identity. Windows forbids
+      // replacing an open destination, so inject before opening its handle.
+      const held = process.platform === "win32" ? undefined : await open(...args);
+      let handedOff = false;
+      recording = true;
+      try {
+        await store.record(recent);
+        replaced++;
+        const handle = held ?? await open(...args);
+        handedOff = true;
+        return handle;
+      } catch (error) {
+        writerError = error;
+        throw error;
+      } finally {
+        recording = false;
+        if (!handedOff) await held?.close();
       }
-      return handle;
     });
     syncBuiltinESMExports();
-    await expect(invoke(recent.workspaceDir)).resolves.toMatchObject({ workspaceDir: recent.workspaceDir });
+    const opened = await invoke(recent.workspaceDir).catch(error => {
+      if (writerError) throw writerError;
+      throw new Error(`Open failed after ${replaced} replacements and ${markerReads} marker reads`, { cause: error });
+    });
+    expect(opened).toMatchObject({ workspaceDir: recent.workspaceDir });
+    expect(markerReads).toBe(1);
     expect(replaced).toBe(count);
     expect(workerCall).toHaveBeenCalledOnce();
   } finally {

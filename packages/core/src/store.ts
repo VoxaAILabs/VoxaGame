@@ -836,7 +836,7 @@ async function collectTrackedFilesStrict(rootDir: string, trackedSource: boolean
   return results.sort();
 }
 
-type FileMove = { from: string; to: string };
+type FileMove = { from: string; to: string; displacedFile?: { dev: bigint; ino: bigint } };
 
 interface PublicationInput {
   workspaceDir: string;
@@ -1030,6 +1030,21 @@ async function installIntoEmptyPath(from: string, to: string, metadata: string,
         proofs.set(to, installed);
         published?.();
       });
+    } else if (published && process.platform === "win32") {
+      // The verified staging file is already an independent copy. Publish it
+      // in one no-replace operation. A rollback must instead copy the backup
+      // so that its original inode remains available to late writers.
+      const staged = lstatSync(from, { bigint: true });
+      const id = stageReceipt(staged);
+      if (!id || (receipts && receipts.get(from) !== id)) throw new Error("Staged file changed before transfer");
+      moveSlotExclusive(from, to);
+      const landed = lstatSync(to, { bigint: true });
+      if (!landed.isFile() || landed.dev !== staged.dev || landed.ino !== staged.ino || landed.nlink !== 1n) {
+        throw new Error("Published file replaced during transfer");
+      }
+      receipts?.delete(from);
+      published();
+      return;
     } else {
       await copyFile(from, to, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
       published?.();
@@ -1051,22 +1066,36 @@ async function installIntoEmptyPath(from: string, to: string, metadata: string,
  * Prepare a reversible move list before modifying the live workspace. Keep directories containing
  * ignored descendants in place, so nested Git metadata and project metadata survive restoration.
  */
-async function prepareRestoreMoves(target: string, staged: string, backup: string, unchanged: Set<string>) {
+async function prepareRestoreMoves(target: string, staged: string, backup: string, unchanged: Set<string>,
+  verified: SourceSnapshotManifest) {
   const backups: FileMove[] = [];
   const installs: FileMove[] = [];
   const retained = new Set<string>();
+  // Windows denies a directory rename if an editor holds a descendant open.
+  // Only keep directories present in the verified staging tree AND observed
+  // as directories in the live walk. Type changes still displace the subtree.
+  const stagedDirs = new Set<string>();
+  if (process.platform === "win32") {
+    for (const file of verified.files) {
+      let dir = path.dirname(path.join(target, file.path));
+      while (dir !== target && !stagedDirs.has(dir)) {
+        stagedDirs.add(dir);
+        dir = path.dirname(dir);
+      }
+    }
+  }
   let displacedBytes = 0;
 
   async function inspectExisting(dir: string, depth: number): Promise<boolean> {
     const firstBackup = backups.length;
-    let keepDir = false;
+    let keepDir = stagedDirs.has(dir);
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       if (isIgnoredSourceEntry(entry.name, depth)) {
         keepDir = true;
         continue;
       }
       const full = path.join(dir, entry.name);
-      const st = await lstat(full);
+      const st = await lstat(full, { bigint: true });
       if (!st.isFile() && !st.isDirectory()) {
         throw new SandboxViolationError(`Refusing to restore over symlink or special file: ${full}`);
       }
@@ -1076,12 +1105,13 @@ async function prepareRestoreMoves(target: string, staged: string, backup: strin
           keepDir = true;
           continue;
         }
-        displacedBytes += Math.max(4096, st.size);
+        displacedBytes += Math.max(4096, Number(st.size));
       }
       if (st.isDirectory() && await inspectExisting(full, depth + 1)) {
         keepDir = true;
       } else {
-        backups.push({ from: full, to: path.join(backup, path.relative(target, full)) });
+        backups.push({ from: full, to: path.join(backup, path.relative(target, full)),
+          ...(st.isFile() ? { displacedFile: { dev: st.dev, ino: st.ino } } : {}) });
       }
     }
     if (keepDir) {
@@ -1862,14 +1892,17 @@ export class LocalCasStore {
         }
         await mkdir(backup);
         const destination = path.join(canonicalTarget, entry.path);
-        displacedBytes = Math.max(4096, (await lstat(destination)).size);
+        const original = await lstat(destination, { bigint: true });
+        if (!original.isFile()) throw new SandboxViolationError("Expected a regular design constraints file");
+        displacedBytes = Math.max(4096, Number(original.size));
         if (options.expectedDisplacedSourceRev) {
           const { manifest: before } = await this.readSourceManifest(options.expectedDisplacedSourceRev);
           expectedConstraintsHash = before.files.find((file) => file.path === entry.path)?.sha256Hex;
           if (!expectedConstraintsHash) throw new Error("Missing original design constraints");
         }
         moves = expectedConstraintsHash === entry.sha256Hex ? [] : [
-          { from: destination, to: path.join(backup, entry.path) },
+          { from: destination, to: path.join(backup, entry.path),
+            displacedFile: { dev: original.dev, ino: original.ino } },
           { from: replacement, to: destination },
         ];
       } else {
@@ -1887,7 +1920,7 @@ export class LocalCasStore {
           witnessed = witnessed.filter(w => !unchanged.has(w.path));
           expectedBackup = plan.digest;
         }
-        ({ moves, displacedBytes } = await prepareRestoreMoves(canonicalTarget, staged, backup, unchanged));
+        ({ moves, displacedBytes } = await prepareRestoreMoves(canonicalTarget, staged, backup, unchanged, manifest));
       }
       const displaces = moves.some(move => move.to.startsWith(backup + path.sep));
       let previous: string | undefined;
@@ -1926,7 +1959,8 @@ export class LocalCasStore {
           // Move the live inode intact, including any edit saved after verification.
           // Assume it may have moved even if the filesystem reports an error.
           preserveBackup = true;
-          await renameWithWindowsRetry(move.from, move.to);
+          if (process.platform === "win32" && move.displacedFile) moveSlotExclusive(move.from, move.to);
+          else await renameWithWindowsRetry(move.from, move.to);
           applied.push(move);
         }
       }
@@ -1966,8 +2000,11 @@ export class LocalCasStore {
           return;
         }
         try {
-          const displaced = moves.filter(move => move.to.startsWith(backup + path.sep));
-          const singleFile = receipts && displaced.length === 1 ? displaced[0]!.to : undefined;
+          // Admission covers the actual displacement, including ordinary
+          // source files in projects with no managed texture receipts.
+          const displaced = applied.filter(move => move.to.startsWith(backup + path.sep));
+          const only = displaced.length === 1 ? displaced[0] : undefined;
+          const singleFile = only?.displacedFile ? { path: only.to, ...only.displacedFile } : undefined;
           const archive = await archiveWorkspaceBackup(backup, previous, singleFile);
           if (!archive) return relativeBackup;
           retainedArchive = path.relative(canonicalTarget, archive.path).split(path.sep).join("/");
@@ -1992,7 +2029,7 @@ export class LocalCasStore {
             // remaining staged file or an editor's replacement during rollback.
             const retained = lstatSync(move.from, { throwIfNoEntry: false })
               ? path.join(await mkdtemp(path.join(transaction, "conflict-")), "installed") : move.from;
-            if (receipts && (await lstat(move.to)).isFile()) moveSlotExclusive(move.to, retained);
+            if ((receipts || process.platform === "win32") && (await lstat(move.to)).isFile()) moveSlotExclusive(move.to, retained);
             else await renameWithWindowsRetry(move.to, retained);
           } else {
             await installIntoEmptyPath(move.to, move.from, metadata, originals);

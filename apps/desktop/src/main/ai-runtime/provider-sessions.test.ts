@@ -89,9 +89,16 @@ function makeMockHost(opts: {
   rootDir: string;
   settings: AiSettings;
   secrets: Record<string, string>;
-}): ProviderSessionHost {
+}): ProviderSessionHost & AsyncDisposable {
   const journal = new MediaJobJournal(path.join(opts.rootDir, "media-jobs.sqlite"));
   return {
+    async [Symbol.asyncDispose]() {
+      try {
+        await this.backgroundMediaJobs.disposeAll();
+      } finally {
+        journal.close();
+      }
+    },
     settingsPath: path.join(opts.rootDir, "ai-settings.json"),
     libraryRoots: [],
     pinnedTurnSettings: new Map(),
@@ -456,7 +463,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         openai: { enabled: false }, // explicitly disabled even if secret exists
       },
     });
-    const host = makeMockHost({
+    await using host = makeMockHost({
       rootDir,
       settings,
       secrets: {
@@ -517,7 +524,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         modelId: "deepseek-v4-pro",
       },
     });
-    const host = makeMockHost({
+    await using host = makeMockHost({
       rootDir,
       settings,
       secrets: { deepseek: "sk-deepseek-only" },
@@ -565,7 +572,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         },
       },
     });
-    const host = makeMockHost({
+    await using host = makeMockHost({
       rootDir,
       settings,
       secrets: {
@@ -680,7 +687,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         modelId: "gemini-4-hydrogen",
       },
     });
-    const host = makeMockHost({
+    await using host = makeMockHost({
       rootDir,
       settings,
       secrets: { google: "AIza-google-live-secret" },
@@ -764,7 +771,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         modelId: "gemini-4-hydrogen",
       },
     });
-    const host = makeMockHost({
+    await using host = makeMockHost({
       rootDir,
       settings,
       secrets: { google: "AIza-google-plan-secret" },

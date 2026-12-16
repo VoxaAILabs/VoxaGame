@@ -226,7 +226,10 @@ async function readRecentFile(file: string, forUpdate: boolean): Promise<Buffer>
     for (;;) {
       reader.replaced = false;
       try {
-        return await readRegularFileBounded(file, 1024 * 1024);
+        const data = await readRegularFileBounded(file, 1024 * 1024);
+        // A local rename may also complete after handle verification, while
+        // reading or closing. Reopen and verify the replacement from scratch.
+        if (!reader.replaced) return data;
       } catch (error) {
         if (!(error instanceof SandboxViolationError) || error.message !== `File changed while opening: ${file}`) throw error;
         // The reader may observe the rename before the writer's completion callback.

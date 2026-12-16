@@ -270,7 +270,7 @@ describe("@pressmake/agent — BYOK presets, Codex CLI app-server, dual-channel 
   let tempDir: string;
 
   beforeEach(async () => {
-    tempDir = await mkdtemp(path.join(os.tmpdir(), "pressmake-codex-test-"));
+    tempDir = await realpath(await mkdtemp(path.join(os.tmpdir(), "pressmake-codex-test-")));
   });
 
   it.each(["raw", "URL", "Base64"] as const)("holds back the full %s variant of a long credential", (encoding) => {
@@ -413,12 +413,14 @@ describe("@pressmake/agent — BYOK presets, Codex CLI app-server, dual-channel 
   });
 
   it("selects the exact trimmed writable temp path in TMPDIR, TEMP, TMP order", async () => {
+    const preferred = path.join(tempDir, "preferred");
     const temp = path.join(tempDir, "temp");
     const tmp = path.join(tempDir, "tmp");
+    await mkdir(preferred);
     await mkdir(temp);
     await mkdir(tmp);
     const invalid = path.join(tempDir, "missing");
-    expect(resolveHealthyTempDir({ TMPDIR: `  ${tmp}  `, TEMP: temp, TMP: invalid })).toBe(tmp);
+    expect(resolveHealthyTempDir({ TMPDIR: `  ${preferred}  `, TEMP: temp, TMP: tmp })).toBe(preferred);
     expect(resolveHealthyTempDir({ TMPDIR: invalid, TEMP: `  ${temp}  `, TMP: tmp })).toBe(temp);
     expect(resolveHealthyTempDir({ TMPDIR: invalid, TEMP: invalid, TMP: `  ${tmp}  ` })).toBe(tmp);
     expect(await import("node:fs/promises").then(fs => fs.readdir(temp))).toEqual([]);

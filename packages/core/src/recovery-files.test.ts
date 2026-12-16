@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import fs, { mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -32,18 +33,23 @@ async function versions() {
   const prev = await store.snapshotSource(live);
   const apply = (beforeApply = async () => {}) =>
     store.restoreSource(next.sourceRev, live, { expectedDisplacedSourceRev: prev.sourceRev, beforeApply });
-  return { file, apply, next };
+  return { file, apply, next, prev };
 }
 
 it("keeps the displaced inode writable after cleanup without duplicating shared assets", async () => {
   const asset = path.join(live, "asset.bin");
   await writeFile(asset, Buffer.alloc(1024 * 1024, 7));
-  const ino = (await fs.stat(asset)).ino;
+  const ino = (await fs.stat(asset, { bigint: true })).ino;
+  const parent = await stat(path.join(live, "src"), { bigint: true });
   const { file, apply, next } = await versions();
   const handle = await open(file, "r+");
+  const prior = await handle.stat({ bigint: true });
   try {
     expect(await apply()).toBeUndefined();
-    expect(await fs.stat(asset)).toMatchObject({ ino });
+    expect(await fs.stat(asset, { bigint: true })).toMatchObject({ ino });
+    if (process.platform === "win32") {
+      expect(await stat(path.dirname(file), { bigint: true })).toMatchObject({ dev: parent.dev, ino: parent.ino });
+    }
     await handle.writeFile("external write after restore returned");
     await handle.sync();
   } finally { await handle.close(); }
@@ -51,8 +57,94 @@ it("keeps the displaced inode writable after cleanup without duplicating shared 
   const history = path.join(live, rel!);
   const [name] = await readdir(history);
   expect(await readdir(path.join(history, name!))).toEqual(["src"]);
-  expect(await readFile(path.join(history, name!, "src/main.ts"), "utf8")).toBe("external write after restore returned");
+  const saved = path.join(history, name!, "src/main.ts");
+  expect(await stat(saved, { bigint: true })).toMatchObject({ dev: prior.dev, ino: prior.ino, nlink: 1n });
+  expect(await readFile(saved, "utf8")).toBe("external write after restore returned");
   await store.verifyWorkspaceMatchesSourceRev(live, next.sourceRev);
+});
+
+it.each(["original", "unknown-entry", "same-byte-replacement"])(
+  "reconciles an ordinary single-file backup after directory EPERM: %s", async scenario => {
+    // Retain the common directory on all platforms, even without slot receipts.
+    await writeFile(path.join(live, "src/shared"), "unchanged");
+    const { file, apply, next } = await versions();
+    const parked = path.join(root, "parked");
+    const editor = await open(file, "r+");
+    try {
+      const original = await editor.stat({ bigint: true });
+      const move = fs.rename;
+      let denied = false;
+      vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        if (path.basename(String(from)) !== "backup") return move(from, to);
+        const displaced = path.join(String(from), "src/main.ts");
+        if (!denied && scenario === "unknown-entry") {
+          await writeFile(path.join(String(from), "src/note.txt"), "author note", { flag: "wx" });
+        }
+        if (!denied && scenario === "same-byte-replacement") {
+          await move(displaced, parked);
+          await writeFile(displaced, "prev", { flag: "wx" });
+        }
+        denied = true;
+        throw Object.assign(new Error("open descendant"), { code: "EPERM" });
+      });
+      syncBuiltinESMExports();
+      const retained = await apply();
+      expect(denied).toBe(true);
+      const history = path.join(live, ".pressmake/previous-workspaces");
+      const names = await readdir(history);
+      let saved: string;
+      if (scenario === "original") {
+        expect(retained).toBeUndefined();
+        expect(names).toHaveLength(1);
+        saved = path.join(history, names[0]!, "src/main.ts");
+        expect((await projectHistoryCapacity(live))[0]).toMatchObject({ count: 1, admittedBytes: 4096 });
+      } else {
+        expect(retained).toMatch(/^\.pressmake\/restore-\w+\/backup$/);
+        expect(await workspaceRecoveryPaths(live)).toContain(path.posix.dirname(retained!));
+        expect(names).toEqual([]);
+        const backup = path.join(live, retained!, "src");
+        saved = path.join(backup, "main.ts");
+        if (scenario === "unknown-entry") {
+          expect(await readFile(path.join(backup, "note.txt"), "utf8")).toBe("author note");
+        } else {
+          expect((await stat(saved, { bigint: true })).ino).not.toBe(original.ino);
+          expect(await readFile(saved, "utf8")).toBe("prev");
+          saved = parked;
+        }
+      }
+      expect(await stat(saved, { bigint: true })).toMatchObject({ dev: original.dev, ino: original.ino, nlink: 1n });
+      await editor.writeFile("late");
+      await editor.sync();
+      expect(await readFile(saved, "utf8")).toBe("late");
+      await store.verifyWorkspaceMatchesSourceRev(live, next.sourceRev);
+    } finally { await editor.close(); }
+  },
+);
+
+it("never overwrites an author save arriving after the final destination check", async () => {
+  await writeFile(path.join(live, "src/shared"), "unchanged");
+  const { file, next, prev } = await versions();
+  const original = await stat(file, { bigint: true });
+  let checks = 0;
+  await expect(store.restoreSource(next.sourceRev, live, {
+    expectedDisplacedSourceRev: prev.sourceRev,
+    beforeApply: () => store.verifyWorkspaceMatchesSourceRev(live, prev.sourceRev),
+    assertCurrent() {
+      // First the live file is displaced, then the replacement is installed.
+      if (++checks === 2) writeFileSync(file, "concurrent save", { flag: "wx" });
+    },
+  })).rejects.toThrow(/Restore interrupted.*backup retained/);
+  expect(checks).toBe(2);
+  expect(await readFile(file, "utf8")).toBe("concurrent save");
+  const paths = await workspaceRecoveryPaths(live);
+  const transactions = paths.filter(name => name.startsWith(".pressmake/restore-"));
+  expect(transactions).toHaveLength(1);
+  const backup = path.join(live, transactions[0]!, "backup/src/main.ts");
+  expect(await stat(backup, { bigint: true })).toMatchObject({ dev: original.dev, ino: original.ino, nlink: 1n });
+  expect(await readFile(backup, "utf8")).toBe("prev");
+  expect(await readFile(path.join(live, transactions[0]!, "work/src/main.ts"), "utf8")).toBe("next");
+  await store.verifySealedSource(prev.sourceRev);
+  await store.verifySealedSource(next.sourceRev);
 });
 
 it("keeps the old transaction discoverable if retiring the backup fails", async () => {
@@ -85,10 +177,10 @@ it("stops before publication when the sole latest entry exhausts the admitted by
 it.each([1048575, 1048576, 1048577])("reuses proved paths at %i bytes without linking history to current or sealed files", async size => {
   const asset = path.join(live, "src/asset.bin");
   await writeFile(asset, Buffer.alloc(size - 4, 13));
-  const initial = await fs.stat(asset);
+  const initial = await fs.stat(asset, { bigint: true });
   const { file, apply, next } = await versions();
   const old = await open(file, "r+");
-  const previous = await old.stat();
+  const previous = await old.stat({ bigint: true });
   try {
     expect(await apply()).toBeUndefined();
     await store.restoreSource(next.sourceRev, live, {
@@ -103,9 +195,9 @@ it.each([1048575, 1048576, 1048577])("reuses proved paths at %i bytes without li
   expect(names).toHaveLength(1);
   expect(names[0]).toMatch(/^4096-/);
   const saved = path.join(history, names[0]!, "src/main.ts");
-  expect(await fs.stat(saved)).toMatchObject({ dev: previous.dev, ino: previous.ino, nlink: 1 });
+  expect(await fs.stat(saved, { bigint: true })).toMatchObject({ dev: previous.dev, ino: previous.ino, nlink: 1n });
   expect(await readFile(saved, "utf8")).toBe("late");
-  expect(await fs.stat(asset)).toMatchObject({ ino: initial.ino });
+  expect(await fs.stat(asset, { bigint: true })).toMatchObject({ ino: initial.ino });
   await store.verifyWorkspaceMatchesSourceRev(live, next.sourceRev);
   await store.verifySealedSource(next.sourceRev);
 });

@@ -1,8 +1,9 @@
-import fs, { mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, open, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { checkHistoryCapacity, historyCapacity } from "@pressmake/core";
 import { editSpeed, initializeDraftWorkspace, openDraft } from "./draft-publication.fixture.js";
 import { recoverProjectConfig } from "./draft-config-mirror.js";
 
@@ -130,9 +131,8 @@ it.each(["previous-workspaces/4096-older", "restore-abc123/backup"])(
 
 it("reuses a persisted admission when the old descriptor grows and capacity changes", async () => {
   const s = await openDraft(dir, true);
-  await writeFile(path.join(history, "134209536-fixture"), "");
   const fd = await open(live, "r+");
-  const ino = (await fd.stat()).ino;
+  const { dev, ino } = await fd.stat({ bigint: true });
   const body = text(13).padEnd(4097, " ");
   try {
     vi.spyOn(fs, "link").mockImplementation(async (src, dest) => {
@@ -152,22 +152,48 @@ it("reuses a persisted admission when the old descriptor grows and capacity chan
   const intent = JSON.parse(await read(path.join(pending, "intent.json")));
   expect(intent).toMatchObject({ phase: "installed", reservation: { charge: 4096 } });
   await writeFile(path.join(history, "4096-added"), "");
+  // The first edit already retired a config. Fill the remaining budget only
+  // after admission, so a new admission cannot evict that earlier history.
+  const capacity = await historyCapacity(session, "config");
+  expect(capacity.count).toBe(2);
+  const filler = capacity.maxBytes - capacity.admittedBytes - intent.reservation.charge;
+  expect(filler).toBeGreaterThan(0);
+  await writeFile(path.join(history, filler + "-fixture"), "", { flag: "wx" });
   const saved = path.join(history, intent.reservation.name);
   for (let i = 0; i < 2; i++) {
     const cold = await openDraft(dir, true);
     expect(cold.getSnapshot().documentView.values.speed).toBe(7);
     const inventory = await cold.getRecoveryInfo();
     expect(inventory.capacity.find(row => row.kind === "config")).toMatchObject({
-      count: 4, nearLimit: true, full: true, remainingBytes: 0,
+      count: 4, admittedBytes: capacity.maxBytes, nearLimit: true, full: true, remainingBytes: 0,
     });
     expect(inventory.records.find(row => row.path.endsWith(intent.reservation.name))).toMatchObject({
       admittedBytes: 4096, logicalBytes: 4097, files: 1, incomplete: false,
     });
     expect(await read(saved)).toBe(body);
-    expect((await stat(saved)).ino).toBe(ino);
+    expect(await stat(saved, { bigint: true })).toMatchObject({ dev, ino, nlink: 1n });
     expect(await readdir(history)).toHaveLength(4);
     await unique([saved, live]);
   }
+});
+
+it("evicts only eligible old configs while protecting the pending reservation and newest file", async () => {
+  const [newest] = await readdir(history);
+  const current = await read(path.join(history, newest!));
+  const reserved = "4096-reserved.json";
+  await mkdir(pending);
+  await writeFile(path.join(pending, "intent.json"), JSON.stringify({ reservation: { name: reserved, charge: 4096 } }));
+  await writeFile(path.join(history, reserved), "pending");
+  const { remainingBytes } = await historyCapacity(session, "config");
+  const eligible = path.join(history, remainingBytes + "-eligible");
+  await writeFile(eligible, "old");
+  await utimes(path.join(history, reserved), 1, 1);
+  await utimes(eligible, 2, 2);
+  expect(await historyCapacity(session, "config")).toMatchObject({ count: 3, remainingBytes: 0 });
+  expect(await checkHistoryCapacity(session, "config", 4096)).toBe(4096);
+  expect((await readdir(history)).sort()).toEqual([reserved, newest].sort());
+  expect(await read(path.join(history, reserved))).toBe("pending");
+  expect(await read(path.join(history, newest!))).toBe(current);
 });
 
 it.each(["before-retire", "after-retire", "upgrade"])("never exposes a completed installation link: %s", async phase => {
