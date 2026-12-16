@@ -215,7 +215,7 @@ it.each(["archive", "resume", "split", "early"])(
       }));
     }
     const fd = await open(src, "r+");
-    const old = await fd.stat();
+    const old = await fd.stat({ bigint: true });
     let replaced = false;
     const save = async () => {
       await writeFile(dst + ".tmp", other, { flag: "wx" });
@@ -242,7 +242,7 @@ it.each(["archive", "resume", "split", "early"])(
         const files = (await readdir(meta, { recursive: true })).map(item => path.join(meta, item));
         const found: string[] = [];
         for (const file of files) {
-          const s = await stat(file);
+          const s = await stat(file, { bigint: true });
           if (s.isFile() && s.ino === old.ino && s.dev === old.dev) {
             found.push(file);
           }
@@ -281,10 +281,10 @@ it.each(["park", "return", "competing-directory"])(
     await mkdir(pending, { recursive: true });
     await mkdir(history);
     await writeFile(sibling, "unrelated");
-    const identity = await stat(sibling);
+    const identity = await stat(sibling, { bigint: true });
     await writeFile(prev, "original");
     const editor = await open(prev, "r+");
-    const original = await editor.stat();
+    const original = await editor.stat({ bigint: true });
     await writeFile(path.join(pending, "intent.json"), JSON.stringify({
       phase: "installed", generation: "test", hadJournal: false, reservation: { name, charge: 4096 },
     }));
@@ -317,9 +317,9 @@ it.each(["park", "return", "competing-directory"])(
       for (let i = 0; i < 2; i++) {
         await recoverProjectConfig(dir);
         expect(await readFile(path.join(dir, "src/config.json"), "utf8")).toBe(body);
-        expect(await stat(sibling)).toMatchObject({ ino: identity.ino, dev: identity.dev, nlink: 1 });
+        expect(await stat(sibling, { bigint: true })).toMatchObject({ ino: identity.ino, dev: identity.dev, nlink: 1n });
         expect(await readFile(sibling, "utf8")).toBe("unrelated");
-        expect(await stat(saved)).toMatchObject({ ino: original.ino, dev: original.dev, nlink: 1 });
+        expect(await stat(saved, { bigint: true })).toMatchObject({ ino: original.ino, dev: original.dev, nlink: 1n });
         expect(await readFile(saved, "utf8")).toBe("late");
         const info = await workspaceRecoveryInventory(dir);
         expect(info.capacity.find(r => r.kind === "config")).toMatchObject({ count: 2, admittedBytes: 8192 });
@@ -354,7 +354,7 @@ it.each(["config.json", "level.txt"])("continues a three-name split after its an
     await link(live, f);
   }
   const fd = await open(live, "r+");
-  const old = await fd.stat();
+  const old = await fd.stat({ bigint: true });
   let changed = false;
   const remove = fs.rm;
   const move = fs.rename;
@@ -389,7 +389,7 @@ it.each(["config.json", "level.txt"])("continues a three-name split after its an
       const inventory = await workspaceRecoveryInventory(dir);
       const conflict = inventory.records.find(row => row.path.includes("mirror-conflict-"));
       const retained = path.join(dir, conflict!.path, "retained-original");
-      expect(await stat(retained)).toMatchObject({ dev: old.dev, ino: old.ino, nlink: 1 });
+      expect(await stat(retained, { bigint: true })).toMatchObject({ dev: old.dev, ino: old.ino, nlink: 1n });
       expect(await readFile(backup, "utf8")).toBe("different");
       expect(await readFile(work, "utf8")).toBe(original);
       expect(await readFile(retained, "utf8")).toBe(original + "\n");

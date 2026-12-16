@@ -15,7 +15,7 @@ it("installs a single changed file without ever linking a recovery name to it", 
     await store.init();
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(sibling, "same");
-    const shared = await stat(sibling);
+    const shared = await stat(sibling, { bigint: true });
     await writeFile(file, "270");
     const target = await store.snapshotSource(workspace);
     await writeFile(file, "350");
@@ -28,7 +28,7 @@ it("installs a single changed file without ever linking a recovery name to it", 
     });
     expect(link.mock.calls.filter(([, dest]) => dest === file)).toEqual([]);
     expect(await stat(file)).toMatchObject({ nlink: 1 });
-    expect((await stat(sibling)).ino).toBe(shared.ino);
+    expect((await stat(sibling, { bigint: true })).ino).toBe(shared.ino);
     expect(await readFile(file, "utf8")).toBe("270");
     await store.verifySealedSource(target.sourceRev);
     await store.verifySealedSource(before.sourceRev);

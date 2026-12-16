@@ -37,7 +37,7 @@ it.each([false, true])("isolates an interrupted legacy displacement from history
     await mkdir(path.dirname(history));
     await link(live, history);
     await rename(live, prior);
-    const original = await stat(prior);
+    const original = await stat(prior, { bigint: true });
     const config = JSON.parse(old);
     config.values.speed = 7;
     const next = path.join(pending, "next-config");
@@ -51,7 +51,7 @@ it.each([false, true])("isolates an interrupted legacy displacement from history
       const conflict = (await session.getRecoveryPaths()).find(p => p.includes("mirror-conflict-"));
       expect(conflict).toBeTruthy();
       saved = path.join(dir, conflict!, "previous-config");
-      expect(await stat(saved)).toMatchObject({ ino: original.ino, dev: original.dev, nlink: 1 });
+      expect(await stat(saved, { bigint: true })).toMatchObject({ ino: original.ino, dev: original.dev, nlink: 1n });
       expect(await readFile(saved, "utf8")).toBe(old);
       expect(await readFile(history, "utf8")).toBe(old);
       expect((await stat(live)).nlink).toBe(1);

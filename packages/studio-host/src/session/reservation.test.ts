@@ -13,7 +13,7 @@ it("keeps both originals if a writer claims the reserved name at the archive ope
     await editSpeed(s, 3);
     const file = path.join(dir, "src/config.json");
     const prior = await readFile(file, "utf8");
-    const old = await stat(file);
+    const old = await stat(file, { bigint: true });
     const external = JSON.parse(prior);
     external.values.speed = 13;
     const bytes = JSON.stringify(external);
@@ -40,7 +40,7 @@ it("keeps both originals if a writer claims the reserved name at the archive ope
       expect(record).toMatchObject({ kind: "transaction", incomplete: false });
       const saved = path.join(dir, record!.path, "previous-config");
       expect(await readFile(saved, "utf8")).toBe(prior);
-      expect(await stat(saved)).toMatchObject({ ino: old.ino, dev: old.dev, nlink: 1 });
+      expect(await stat(saved, { bigint: true })).toMatchObject({ ino: old.ino, dev: old.dev, nlink: 1n });
       expect(await stat(occupied)).toMatchObject({ nlink: 1 });
       expect(await stat(file)).toMatchObject({ nlink: 1 });
     }
@@ -60,7 +60,7 @@ it("finishes an interrupted exclusive claim exactly once while retaining the ori
     const live = path.join(dir, "src/config.json");
     const handle = await fs.open(live, "r+");
     try {
-      const original = await handle.stat();
+      const original = await handle.stat({ bigint: true });
       const remove = fs.rm;
       const pending = path.join(s.getSessionDir(), "mirror-pending");
       vi.spyOn(fs, "rm").mockImplementation(async (file, options) => {
@@ -73,14 +73,14 @@ it("finishes an interrupted exclusive claim exactly once while retaining the ori
       syncBuiltinESMExports();
       const intent = JSON.parse(await readFile(path.join(pending, "intent.json"), "utf8"));
       const saved = path.join(s.getSessionDir(), "previous-configs", intent.reservation.name);
-      expect((await stat(saved)).ino).toBe(original.ino);
+      expect((await stat(saved, { bigint: true })).ino).toBe(original.ino);
       expect((await stat(live)).nlink).toBe(1);
       for (let i = 0; i < 2; i++) {
         const fresh = await openDraft(dir, true);
         expect(fresh.getSnapshot().documentView.values.speed).toBe(7);
         const info = await fresh.getRecoveryInfo();
         expect(info.records.map(r => r.kind)).toEqual(["config", "config"]);
-        expect(await stat(saved)).toMatchObject({ dev: original.dev, ino: original.ino, nlink: 1 });
+        expect(await stat(saved, { bigint: true })).toMatchObject({ dev: original.dev, ino: original.ino, nlink: 1n });
       }
       const bytes = JSON.parse(await readFile(saved, "utf8"));
       bytes.values.speed = 16;

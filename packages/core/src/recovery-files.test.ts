@@ -207,7 +207,7 @@ it("retains file-to-directory and directory-to-file changes beside a shared file
   const type = path.join(live, "src/item");
   await writeFile(shared, "same");
   await writeFile(type, "leaf");
-  const ino = (await fs.stat(shared)).ino;
+  const ino = (await fs.stat(shared, { bigint: true })).ino;
   const leaf = await store.snapshotSource(live);
   await rm(type);
   await mkdir(type);
@@ -219,7 +219,7 @@ it("retains file-to-directory and directory-to-file changes beside a shared file
       beforeApply: () => store.verifyWorkspaceMatchesSourceRev(live, from.sourceRev),
     })).toBeUndefined();
     await store.verifyWorkspaceMatchesSourceRev(live, to.sourceRev);
-    expect((await fs.stat(shared)).ino).toBe(ino);
+    expect((await fs.stat(shared, { bigint: true })).ino).toBe(ino);
   }
   const history = path.join(live, ".pressmake/previous-workspaces");
   const saved = await Promise.all((await readdir(history)).map(async key => {

@@ -24,7 +24,7 @@ it("checks final admission inside the SQL boundary and keeps status inert after 
         rev: sync.previewRev, cas: sync.casVersion, synced: sync.syncedCasVersion,
         pending: sync.pendingSyncSourceRev, active: sync.activeAttemptId,
         count: ctx.ledger.listRevisions(ctx.project.projectId).length,
-        text: await readFile(file, "utf8"), ino: (await stat(file)).ino,
+        text: await readFile(file, "utf8"), ino: (await stat(file, { bigint: true })).ino,
       };
     } finally { ctx.ledger.close(); }
   };
@@ -65,7 +65,7 @@ it("checks final admission inside the SQL boundary and keeps status inert after 
     const repeat = await runCliCommand(["rollback", dir, "2"]);
     expect(repeat.exitCode, repeat.stderr).toBe(0);
     expect(await readdir(history)).toEqual(names);
-    expect((await stat(file)).ino).toBe(prior.ino);
+    expect((await stat(file, { bigint: true })).ino).toBe(prior.ino);
     play.mockClear();
     const edited = JSON.parse(prior.text);
     edited.values.runSpeed = 310;

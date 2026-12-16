@@ -15,9 +15,9 @@ const body = async (speed: number) => {
   return JSON.stringify(value, null, 2) + "\n";
 };
 const identities = (files: string[]) => Promise.all(files.map(async f => {
-  const st = await stat(f);
-  expect(st.nlink).toBe(1);
-  return [st.dev, st.ino];
+  const st = await stat(f, { bigint: true });
+  expect(st.nlink).toBe(1n);
+  return [st.dev, st.ino] as const;
 }));
 
 beforeEach(async () => {
@@ -59,13 +59,13 @@ it.each([
   const initial = await Promise.all(files.map(read));
   const fd = await open(first, "r+");
   try {
-    const ino = (await fd.stat()).ino;
+    const original = await fd.stat({ bigint: true });
     await recoverProjectConfig(dir);
     const ids = await identities(files);
     await recoverProjectConfig(dir);
     expect(await identities(files)).toEqual(ids);
     expect(await Promise.all(files.map(read))).toEqual(initial);
-    const index = ids.findIndex(([, id]) => id === ino);
+    const index = ids.findIndex(([dev, id]) => dev === original.dev && id === original.ino);
     expect(index).toBeGreaterThan(0);
     const late = await body(16);
     await fd.truncate(0);
