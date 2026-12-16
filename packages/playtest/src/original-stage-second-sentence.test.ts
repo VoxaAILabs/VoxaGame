@@ -17,7 +17,7 @@ import {
 import { chromiumPlatformArgs, chromiumRenderingArgs, resolveChromiumBinary } from "./browser.js";
 import { decodeStandardPngRgba } from "./png.js";
 import { PlaywrightPlaytestRunner } from "./runner.js";
-import { createBuiltWorkbenchDistLoader } from "./workbench-dist-fixture.js";
+import { createBuiltWorkbenchDistLoader, createWorkbenchContextOptions } from "./workbench-dist-fixture.js";
 
 const workbenchDist = createBuiltWorkbenchDistLoader();
 
@@ -828,10 +828,11 @@ async function createWorkbenchHostHarness(
   const workbenchServer = await startBuiltWorkbenchServer();
   const workbenchOrigin = workbenchServer.origin;
 
-  const page = await browser.newPage({
+  const page = await browser.newPage(createWorkbenchContextOptions({
     viewport: { width: 1360, height: 860 },
     deviceScaleFactor: 2,
-  });
+    locale: "zh-CN",
+  }));
   page.setDefaultTimeout(15_000);
 
   const stats = {
@@ -1346,21 +1347,44 @@ async function createWorkbenchHostHarness(
     },
     async pointClickEntity(entityId: string) {
       await clearComposerAttachments();
+      const waitFrozenOverlayReady = async (): Promise<string> => {
+        await page.waitForFunction(() => {
+          const overlay = document.querySelector<HTMLElement>("#point-edit-overlay");
+          const frameBox = document.querySelector<HTMLElement>("#stage-frame-box");
+          const canvas = document.querySelector<HTMLCanvasElement>("#point-edit-frame-canvas");
+          const hint = document.querySelector("#point-edit-hint-text")?.textContent?.trim() ?? "";
+          return Boolean(
+            overlay &&
+            !overlay.classList.contains("hidden") &&
+            frameBox &&
+            !frameBox.classList.contains("point-edit-capturing") &&
+            canvas &&
+            canvas.width > 0 &&
+            canvas.height > 0 &&
+            hint.length > 0 &&
+            !/正在截取|Capturing game frame/i.test(hint),
+          );
+        });
+        return (await page.locator("#point-edit-hint-text").textContent())?.trim() ?? "";
+      };
+
+      let hintText = "";
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await page.locator("#btn-stage-point-edit").click();
+        hintText = await waitFrozenOverlayReady();
+        if (!/截取时画面已变化|Frame changed during capture/i.test(hintText)) break;
+        await page.locator("#btn-point-edit-cancel").click();
+        await page.locator("#point-edit-overlay").waitFor({ state: "hidden" });
+      }
       const proj = await page.evaluate(() =>
         (window as unknown as { __PM_WORKBENCH_TEST__: WorkbenchTestApi }).__PM_WORKBENCH_TEST__.getLastProjection(),
       );
       const obj = proj?.objects.find((o) => o.objectId === entityId);
       if (!obj?.screenBounds) {
-        throw new Error(`Entity "${entityId}" has no screenBounds in projection: ${JSON.stringify(proj?.objects)}`);
+        throw new Error(`Entity "${entityId}" has no screenBounds in frozen projection: ${JSON.stringify(proj?.objects)}`);
       }
       const nx = obj.screenBounds.x + obj.screenBounds.w / 2;
       const ny = obj.screenBounds.y + obj.screenBounds.h / 2;
-      await page.locator("#btn-stage-point-edit").click();
-      await page.waitForFunction(() => {
-        const overlay = document.querySelector("#point-edit-overlay");
-        const hint = document.querySelector("#point-edit-hint-text")?.textContent ?? "";
-        return Boolean(overlay && !overlay.classList.contains("hidden") && hint.length > 0 && !hint.includes("正在截取"));
-      });
       const pt = await computeViewportPointForNormalized(nx, ny);
       await page.mouse.click(pt.x, pt.y);
       const chip = page.locator("#composer-attachments-row .composer-att-chip:not([data-point-edit-mode='synchronizing'])").first();
@@ -1392,9 +1416,21 @@ async function createWorkbenchHostHarness(
       await clearComposerAttachments();
       await page.locator("#btn-stage-point-edit").click();
       await page.waitForFunction(() => {
-        const overlay = document.querySelector("#point-edit-overlay");
-        const hint = document.querySelector("#point-edit-hint-text")?.textContent ?? "";
-        return Boolean(overlay && !overlay.classList.contains("hidden") && hint.length > 0 && !hint.includes("正在截取"));
+        const overlay = document.querySelector<HTMLElement>("#point-edit-overlay");
+        const frameBox = document.querySelector<HTMLElement>("#stage-frame-box");
+        const canvas = document.querySelector<HTMLCanvasElement>("#point-edit-frame-canvas");
+        const hint = document.querySelector("#point-edit-hint-text")?.textContent?.trim() ?? "";
+        return Boolean(
+          overlay &&
+          !overlay.classList.contains("hidden") &&
+          frameBox &&
+          !frameBox.classList.contains("point-edit-capturing") &&
+          canvas &&
+          canvas.width > 0 &&
+          canvas.height > 0 &&
+          hint.length > 0 &&
+          !/正在截取|Capturing game frame/i.test(hint),
+        );
       });
       const pt = await computeViewportPointForNormalized(nx, ny);
       await page.mouse.click(pt.x, pt.y);
@@ -1408,9 +1444,21 @@ async function createWorkbenchHostHarness(
       await clearComposerAttachments();
       await page.locator("#btn-stage-point-edit").click();
       await page.waitForFunction(() => {
-        const overlay = document.querySelector("#point-edit-overlay");
-        const hint = document.querySelector("#point-edit-hint-text")?.textContent ?? "";
-        return Boolean(overlay && !overlay.classList.contains("hidden") && hint.length > 0 && !hint.includes("正在截取"));
+        const overlay = document.querySelector<HTMLElement>("#point-edit-overlay");
+        const frameBox = document.querySelector<HTMLElement>("#stage-frame-box");
+        const canvas = document.querySelector<HTMLCanvasElement>("#point-edit-frame-canvas");
+        const hint = document.querySelector("#point-edit-hint-text")?.textContent?.trim() ?? "";
+        return Boolean(
+          overlay &&
+          !overlay.classList.contains("hidden") &&
+          frameBox &&
+          !frameBox.classList.contains("point-edit-capturing") &&
+          canvas &&
+          canvas.width > 0 &&
+          canvas.height > 0 &&
+          hint.length > 0 &&
+          !/正在截取|Capturing game frame/i.test(hint),
+        );
       });
       const p0 = await computeViewportPointForNormalized(nx0, ny0);
       const p1 = await computeViewportPointForNormalized(nx1, ny1);

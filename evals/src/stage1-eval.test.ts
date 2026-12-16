@@ -5,6 +5,12 @@ describe("@pressmake/evals — Stage 1 Hard Gates + 3 Mutation Faults + 10-Turn 
   it("passes all 5 Stage 1 reliability & quality gates end-to-end", async () => {
     const report = await runStage1HardGates();
     expect(report.gate1CreateV1Passed).toBe(true);
+    expect(report.gate2Details.v2Committed).toBe(true);
+    expect(report.gate2Details.strafeSpeedUpdated).toBe(true);
+    expect(report.gate2Details.i18nSubtitleUpdated).toBe(true);
+    expect(report.gate2Details.piActiveLeafInParentChain).toBe(true);
+    expect(report.gate2Details.contextIncludesTurn1).toBe(true);
+    expect(report.gate2Details.contextIncludesTurn2).toBe(true);
     expect(report.gate2ChildProcessRestartAndLineagePassed).toBe(true);
     expect(report.gate3BadFixRejectedAndFullTreeRestored).toBe(true);
     expect(report.gate4MutationBrokenRestartCaught).toBe(true);

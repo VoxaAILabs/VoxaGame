@@ -13,7 +13,7 @@ import {
   type SessionSnapshot,
 } from "@pressmake/protocol";
 import { resolveChromiumBinary } from "./browser.js";
-import { createBuiltWorkbenchDistLoader } from "./workbench-dist-fixture.js";
+import { createBuiltWorkbenchDistLoader, createWorkbenchContextOptions } from "./workbench-dist-fixture.js";
 
 const WORKBENCH_ORIGIN = "http://workbench.creator-boundary";
 const workbenchDist = createBuiltWorkbenchDistLoader();
@@ -354,7 +354,7 @@ describe("Lane B browser boundary — real StudioHost.subscribe + real Chromium 
     expect(boot?.committed).toBe(true);
 
     // Mount real built Workbench in Chromium backed by REAL StudioHost!
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" }));
     pages.push(page);
     page.setDefaultTimeout(15_000);
 
@@ -367,6 +367,7 @@ describe("Lane B browser boundary — real StudioHost.subscribe + real Chromium 
     const openedExternalUrls: string[] = [];
     const forwardedHostEvents: Array<Record<string, unknown>> = [];
     const executedTurns: Array<Record<string, unknown>> = [];
+    const submittedTurnTokens: string[] = [];
 
     await page.exposeFunction("__pmHostRpc", async (method: string, arg?: unknown) => {
       const req = (arg ?? {}) as Record<string, unknown>;
@@ -376,6 +377,7 @@ describe("Lane B browser boundary — real StudioHost.subscribe + real Chromium 
         case "getChatHistory":
           return host.getChatHistory(req);
         case "submitAgentTurn":
+          if (typeof req.turnToken === "string") submittedTurnTokens.push(req.turnToken);
           const result = await host.submitAgentTurn(req);
           executedTurns.push(result);
           return result;
@@ -546,12 +548,30 @@ describe("Lane B browser boundary — real StudioHost.subscribe + real Chromium 
       await page.locator("#composer-input").fill("取消这次漂移调整");
       await page.locator("#btn-composer-send").click();
       await cancelFragmentReceived;
+      const cancelTurnToken = submittedTurnTokens[1];
+      expect(cancelTurnToken).toBeTruthy();
       await page.locator("#btn-cancel-turn").click();
+      await expect.poll(() => executedTurns.length, { timeout: 15_000 }).toBe(2);
+      expect(executedTurns[1]).toMatchObject({ committed: false, errorCode: "CANCELLED" });
+      await expect
+        .poll(() =>
+          forwardedHostEvents.some(
+            (ev) =>
+              ev.turnToken === cancelTurnToken &&
+              typeof ev.event === "object" &&
+              ev.event !== null &&
+              ((ev.event as { type?: string }).type === "turn_cancelled" ||
+                ((ev.event as { type?: string }).type === "turn_failed" &&
+                  ((ev.event as { code?: string }).code === "CANCELLED" ||
+                    (ev.event as { code?: string }).code === "TURN_CANCELLED"))),
+          ),
+          { timeout: 15_000 },
+        )
+        .toBe(true);
+      await eventDeliveryChain;
       await expect
         .poll(() => page.locator("#chat-scroll").textContent(), { timeout: 15_000 })
         .toContain("已取消");
-      await expect.poll(() => executedTurns.length).toBe(2);
-      await eventDeliveryChain;
 
       // 3. Failed execute turn with dirty paths in tool & errorMessage
       nextTurnMode = "fail-dirty";

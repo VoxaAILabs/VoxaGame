@@ -64,7 +64,7 @@ describe("pressmake_play_session unified host tool registration & execution", ()
     expect(piTools.map((t) => t.name)).toContain("pressmake_play_session");
   });
 
-  it("executes open/act/inspect/capture/close, downscales capture images for AI context, and enforces plan-mode block", async () => {
+  it("executes open/act/inspect/capture/close, preserves original captures by default with compact downscaling, and enforces plan-mode block", async () => {
     const ops = createRestrictedWorkspaceOps(workspaceDir);
     const largeShot = makeWidePngDataUrl(1280, 720);
     const calls: UnifiedHostPlaySessionArgs[] = [];
@@ -130,11 +130,28 @@ describe("pressmake_play_session unified host tool registration & execution", ()
     });
     expect(actRes.ok).toBe(true);
 
+    // Default screenshotMode preserves original full-resolution capture (1280x720)
+    const defaultCapRes = await executeUnifiedHostTool(execCtx, "pressmake_play_session", {
+      action: "capture",
+      sessionId: "ps-demo",
+      burstCount: 2,
+      intervalMs: 150,
+    });
+    expect(defaultCapRes.ok).toBe(true);
+    expect(defaultCapRes.images).toHaveLength(2);
+    expect(defaultCapRes.images![0]!.dataUrl).toEqual(largeShot);
+    const defaultDecoded = decodePngRgba(Buffer.from(defaultCapRes.images![0]!.dataUrl.split(",")[1]!, "base64"));
+    expect([defaultDecoded.width, defaultDecoded.height]).toEqual([1280, 720]);
+    expect(defaultCapRes.text).not.toContain(largeShot);
+    expect(defaultCapRes.details).toMatchObject({ attachedScreenshots: 2, motionDeltas: [0.12] });
+
+    // Explicit compact mode downscales wide captures to <= 640px for AI context
     const capRes = await executeUnifiedHostTool(execCtx, "pressmake_play_session", {
       action: "capture",
       sessionId: "ps-demo",
       burstCount: 2,
       intervalMs: 150,
+      screenshotMode: "compact",
     });
     expect(capRes.ok).toBe(true);
     expect(capRes.images).toHaveLength(2);

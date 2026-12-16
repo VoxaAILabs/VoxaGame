@@ -1,7 +1,7 @@
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { resolveChromiumBinary } from "./browser.js";
-import { createBuiltWorkbenchDistLoader } from "./workbench-dist-fixture.js";
+import { createBuiltWorkbenchDistLoader, createWorkbenchContextOptions } from "./workbench-dist-fixture.js";
 
 const WORKBENCH = "http://localhost";
 const GAME = "http://127.0.0.1:31923";
@@ -253,8 +253,19 @@ async function makeClip(page: Page) {
   });
 }
 
+async function clickMoreDevTool(page: Page, selector: string): Promise<void> {
+  const isOpen = await page.locator("#stage-more-popover").evaluate((el) => el.matches(":popover-open"));
+  if (!isOpen) {
+    await page.locator("#btn-stage-more").click();
+    await page.locator("#stage-more-popover").waitFor({ state: "visible" });
+    // Flush Chromium's cross-origin iframe hit-test regions after showing the popover.
+    await page.screenshot();
+  }
+  await page.locator(selector).click();
+}
+
 it("fences Clip Studio imports and exports and reopens the active clip at its retained trim range", async () => {
-  const page = await browser.newPage({ viewport: { width: 1320, height: 900 } });
+  const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1320, height: 900 }, locale: "zh-CN" }));
   page.setDefaultTimeout(6000);
   try {
     await startFixture(page);
@@ -265,7 +276,7 @@ it("fences Clip Studio imports and exports and reopens the active clip at its re
     const title = page.locator("#clip-title-input");
     const endCard = page.locator("#clip-end-input");
     const exportButton = page.locator("#btn-clip-export-trimmed");
-    const open = () => page.locator("#btn-clip-studio").click();
+    const open = () => clickMoreDevTool(page, "#btn-clip-studio");
     const close = () => page.locator("#btn-close-clip-studio").click();
     const select = (bytes: number[], options: ClipFileOptions = {}) =>
       page.evaluate(({ bytes, options }) => (window as unknown as TestWindow).qa.selectFile(bytes, options), { bytes, options });
@@ -352,11 +363,11 @@ it("fences Clip Studio imports and exports and reopens the active clip at its re
 });
 
 it("preserves scene row focus, stops hidden polling and releases annotations across stage transitions", async () => {
-  const page = await browser.newPage({ viewport: { width: 1320, height: 900 } });
+  const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1320, height: 900 }, locale: "zh-CN" }));
   page.setDefaultTimeout(6000);
   try {
     await startFixture(page);
-    await page.locator("#btn-inspector-toggle").click();
+    await clickMoreDevTool(page, "#btn-inspector-toggle");
     const drawer = page.locator("#stage-inspector-drawer");
     const boat = page.locator("#inspector-node-list button").filter({ hasText: "Boat" });
     const game = page.frame({ url: /127\.0\.0\.1:31923/ })!;
@@ -380,10 +391,9 @@ it("preserves scene row focus, stops hidden polling and releases annotations acr
     await drawer.waitFor({ state: "visible" });
     await game.waitForFunction((count) => (window as unknown as TestWindow).game.requests > count, hiddenAt);
 
-    const annotate = page.locator("#btn-stage-annotate");
     const canvas = page.locator("#stage-annotator-canvas");
     await page.evaluate(() => { (window as unknown as TestWindow).qa.holdCapture = true; });
-    await annotate.click();
+    await clickMoreDevTool(page, "#btn-stage-annotate");
     await page.waitForFunction(() => Boolean((window as unknown as TestWindow).qa.releaseCapture));
     await page.evaluate(() => (window as unknown as TestWindow).__PM_WORKBENCH_TEST__.setActiveTab("tuning"));
     hiddenAt = await requests();
@@ -395,7 +405,16 @@ it("preserves scene row focus, stops hidden polling and releases annotations acr
       qa.releaseCapture!();
     });
     expect(await canvas.isVisible()).toBe(false);
-    await annotate.click();
+    // Enter Theatre mode first (More stays accessible in Theatre), then verify Escape unwinds Clip Studio -> Annotator -> Theatre cleanly
+    await clickMoreDevTool(page, "#btn-theatre-toggle");
+    expect(await page.locator(".window.stage-theatre").count()).toBe(1);
+    await clickMoreDevTool(page, "#btn-clip-studio");
+    expect(await page.locator("#clip-studio-modal").isVisible()).toBe(true);
+    await page.keyboard.press("Escape");
+    expect(await page.locator("#clip-studio-modal").isVisible()).toBe(false);
+    expect(await page.locator(".window.stage-theatre").count()).toBe(1);
+
+    await clickMoreDevTool(page, "#btn-stage-annotate");
     await canvas.waitFor({ state: "visible" });
     // Flush the compositor's iframe hit-test regions after showing the overlay.
     await page.screenshot();
@@ -412,11 +431,6 @@ it("preserves scene row focus, stops hidden polling and releases annotations acr
     expect(await undo.isEnabled()).toBe(true);
     expect(await page.evaluate(() => (window as unknown as TestWindow).qa.rollback)).toBe(0);
 
-    await page.locator("#btn-theatre-toggle").click();
-    await page.locator("#btn-clip-studio").click();
-    await page.keyboard.press("Escape");
-    expect(await page.locator("#clip-studio-modal").isVisible()).toBe(false);
-    expect(await canvas.isVisible()).toBe(true);
     await page.keyboard.press("Escape");
     expect(await canvas.isVisible()).toBe(false);
     expect(await canvas.evaluate((element) => [(element as HTMLCanvasElement).width, (element as HTMLCanvasElement).height]))
@@ -428,10 +442,11 @@ it("preserves scene row focus, stops hidden polling and releases annotations acr
     await page.evaluate(async (origin) => {
       const app = (window as unknown as TestWindow).__PM_WORKBENCH_TEST__;
       await app.mountPreview({ baseUrl: origin, origin, projectSessionId: "A", seed: 1, sceneId: "main", revision: 2, bridgeNonce: "workbench-wave3" });
+      await app.syncFromHost();
     }, GAME);
     expect(await page.locator("#inspector-filter-input").inputValue()).toBe("");
     expect(await page.locator("#inspector-node-list .selected").count()).toBe(0);
-    await page.locator("#btn-clip-studio").click();
+    await clickMoreDevTool(page, "#btn-clip-studio");
     await page.evaluate(() => (window as unknown as TestWindow).__PM_WORKBENCH_TEST__.setStageFullscreen(true));
     await page.keyboard.press("Escape");
     expect(await page.locator("#clip-studio-modal").isVisible()).toBe(false);
@@ -442,7 +457,7 @@ it("preserves scene row focus, stops hidden polling and releases annotations acr
 });
 
 it("keeps More and active recording fully visible at 960px and updates native geometry on resize", async () => {
-  const page = await browser.newPage({ viewport: { width: 960, height: 760 } });
+  const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 960, height: 760 }, locale: "zh-CN" }));
   page.setDefaultTimeout(6000);
   try {
     await startFixture(page);

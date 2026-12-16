@@ -2,7 +2,11 @@ import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { CANONICAL_TEMPLATE_CATALOG, type TuningParamSpec } from "@pressmake/protocol";
 import { resolveChromiumBinary } from "./browser.js";
-import { createBuiltWorkbenchDistLoader } from "./workbench-dist-fixture.js";
+import {
+  createBuiltWorkbenchDistLoader,
+  createWorkbenchContextOptions,
+  type WorkbenchFixtureLocale,
+} from "./workbench-dist-fixture.js";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ioAAAAASUVORK5CYII=";
 const WORKBENCH_ORIGIN = "http://workbench.fixture";
@@ -70,6 +74,7 @@ afterAll(async () => { await browser?.close(); });
 async function openWorkbench(opts: {
   aiReady?: boolean;
   uiMode?: "creator" | "developer";
+  locale?: WorkbenchFixtureLocale;
   godotEnabled?: boolean;
   history?: number;
   hasProject?: boolean;
@@ -92,7 +97,10 @@ async function openWorkbench(opts: {
     finishedAt?: string;
   };
 } = {}): Promise<Page> {
-  page = await browser.newPage({ viewport: { width: opts.width ?? 1440, height: opts.height ?? 900 } });
+  page = await browser.newPage(createWorkbenchContextOptions({
+    viewport: { width: opts.width ?? 1440, height: opts.height ?? 900 },
+    locale: opts.locale ?? "zh-CN",
+  }));
   page.setDefaultTimeout(4500);
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
@@ -386,11 +394,15 @@ it("keeps composer text, image and object selection through blocked sends until 
   await expect.poll(() => page.locator("#chat-scroll").textContent()).toContain("尚未连接 AI 引擎");
   await expectDraft();
 
+  await page.locator("#composer-options > summary").click();
   await page.locator("#btn-mode-plan").click();
   await page.locator("#btn-composer-send").click();
   await expect.poll(() => page.locator("#chat-scroll").textContent()).toContain("再使用规划模式");
   await expectDraft();
   expect(await page.evaluate(() => (window as FixtureWindow).qa.planRequests)).toHaveLength(0);
+  if (!(await page.locator("#composer-options").evaluate((el: HTMLDetailsElement) => el.open))) {
+    await page.locator("#composer-options > summary").click();
+  }
   await page.locator("#btn-mode-execute").click();
 
   await page.evaluate(async () => {
@@ -446,14 +458,16 @@ it("keeps composer text, image and object selection through blocked sends until 
   expect(await chip.getAttribute("class")).not.toContain("open");
 });
 
-it("patches only the live assistant during streaming and follows the bottom only when already nearby", async () => {
+it("patches only the live assistant during streaming, never hijacks 20px+ scroll-up, and resumes auto-follow via Jump-to-Latest", async () => {
   await openWorkbench({ aiReady: true, history: 18 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await send("Test streaming");
   const baseline = await page.evaluate(() => {
     const { qa } = window as FixtureWindow;
     qa.emit({ type: "turn_started" }, String(qa.agentRequests[0]?.turnToken));
     const chat = document.querySelector<HTMLElement>("#chat-scroll")!;
     chat.scrollTop = 90;
+    chat.dispatchEvent(new Event("scroll"));
     qa.historyNode = chat.querySelector(".proof-line");
     qa.liveNode = chat.querySelector(".live-stream-card .agent-prose");
     qa.emit({ type: "assistant_delta", text: "First delta " });
@@ -474,13 +488,44 @@ it("patches only the live assistant during streaming and follows the bottom only
       text: qa.liveNode?.textContent,
     };
   })).toEqual({ top: baseline.top, sameHistory: true, sameAssistant: true, text: "First delta second delta" });
-  const distance = await page.evaluate(() => {
+
+  // Scrolled up by 20px (> 2px bottom threshold): new deltas MUST NOT hijack scroll, and Jump-to-Latest appears.
+  const scrollUpState = await page.evaluate(() => {
     const chat = document.querySelector<HTMLElement>("#chat-scroll")!;
-    chat.scrollTop = chat.scrollHeight - chat.clientHeight - 20;
-    (window as FixtureWindow).qa.emit({ type: "assistant_delta", text: "\nAnother line".repeat(20) });
-    return chat.scrollHeight - chat.clientHeight - chat.scrollTop;
+    const pinnedTop = Math.max(0, chat.scrollHeight - chat.clientHeight - 20);
+    chat.scrollTop = pinnedTop;
+    chat.dispatchEvent(new Event("scroll"));
+    (window as FixtureWindow).qa.emit({ type: "assistant_delta", text: "\nWhile scrolled up".repeat(6) });
+    const latestBtn = document.querySelector<HTMLButtonElement>(".stream-latest");
+    return {
+      pinnedTop,
+      scrollTopAfterDelta: chat.scrollTop,
+      distanceToBottom: chat.scrollHeight - chat.clientHeight - chat.scrollTop,
+      latestVisible: Boolean(latestBtn && !latestBtn.hidden),
+    };
   });
-  expect(distance).toBeLessThan(2);
+  expect(scrollUpState.scrollTopAfterDelta).toBeCloseTo(scrollUpState.pinnedTop, 0);
+  expect(scrollUpState.distanceToBottom).toBeGreaterThanOrEqual(20);
+  expect(scrollUpState.latestVisible).toBe(true);
+
+  // Clicking Jump-to-Latest scrolls to true bottom (<= 2px) and resumes auto-follow on subsequent deltas.
+  await page.locator(".stream-latest").click();
+  await expect.poll(() => page.evaluate(() => {
+    const chat = document.querySelector<HTMLElement>("#chat-scroll")!;
+    return chat.scrollHeight - chat.clientHeight - chat.scrollTop;
+  })).toBeLessThanOrEqual(2);
+  const followDistance = await page.evaluate(() => {
+    const chat = document.querySelector<HTMLElement>("#chat-scroll")!;
+    (window as FixtureWindow).qa.emit({ type: "assistant_delta", text: "\nAnother line".repeat(20) });
+    return {
+      distance: chat.scrollHeight - chat.clientHeight - chat.scrollTop,
+      sameHistory: (window as FixtureWindow).qa.historyNode === chat.querySelector(".proof-line"),
+      sameAssistant: (window as FixtureWindow).qa.liveNode === chat.querySelector(".live-stream-card .agent-prose"),
+    };
+  });
+  expect(followDistance.distance).toBeLessThan(2);
+  expect(followDistance.sameHistory).toBe(true);
+  expect(followDistance.sameAssistant).toBe(true);
 });
 
 const diagnosis = {
@@ -734,12 +779,22 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     await openWorkbench({ uiMode: "developer" });
     const more = page.locator("#btn-stage-more");
     const popover = page.locator("#stage-more-popover");
-    const secondary = ["btn-more-annotate", "btn-capture-cover", "btn-record-clip", "btn-console-toggle", "btn-diagnostics-toggle", "btn-rail-ai-settings"];
-    const visibleDevToolbar = page.locator(".stage-icons > button:visible");
+    const visibleDevPopoverButtons = [
+      "btn-capture-cover",
+      "btn-record-clip",
+      "btn-stage-annotate",
+      "btn-inspector-toggle",
+      "btn-clip-studio",
+      "btn-theatre-toggle",
+      "btn-stage-title",
+      "btn-ab-toggle",
+      "bridgeIcon",
+      "btn-console-toggle",
+      "btn-diagnostics-toggle",
+      "btn-rail-ai-settings",
+    ];
     const visibleStageHud = page.locator("#stage-floating-hud .stage-hud-actions > button:visible");
-    expect(await visibleDevToolbar.evaluateAll((buttons) => buttons.map((button) => button.id))).toEqual([
-      "btn-stage-title", "btn-ab-toggle", "bridgeIcon",
-    ]);
+    expect(await page.locator(".stage-icons").count()).toBe(0);
     expect(await visibleStageHud.evaluateAll((buttons) => buttons.map((button) => button.id))).toEqual([
       "btn-stage-point-edit", "btn-stage-restart", "btn-aspect-toggle", "btn-stage-fullscreen", "btn-stage-more",
     ]);
@@ -755,8 +810,8 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     expect(await page.locator("#stage-more-warn-badge").isVisible()).toBe(true);
     await more.click();
     expect(await more.getAttribute("aria-expanded")).toBe("true");
-    expect(await popover.locator("button").evaluateAll((buttons) => buttons.map((button) => button.id)))
-      .toEqual(secondary);
+    expect(await popover.locator("button:visible").evaluateAll((buttons) => buttons.map((button) => button.id)))
+      .toEqual(visibleDevPopoverButtons);
     // Flush Chromium's cross-origin iframe hit-test regions after showing the overlay.
     await page.screenshot();
     await page.locator("#btn-console-toggle").click();
@@ -889,8 +944,8 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     // Flush the old game iframe's hit-test region after switching to the assets view.
     await page.screenshot();
     await slot.locator("[data-gen-slot-id]").click();
-    await slot.getByRole("textbox", { name: "描述候选贴图" }).fill("画一艘水彩帆船");
-    await slot.getByRole("button", { name: "生成候选贴图" }).click();
+    await slot.getByRole("textbox", { name: "描述候选图片" }).fill("画一艘水彩帆船");
+    await slot.getByRole("button", { name: "生成候选图片" }).click();
     const candidate = slot.locator(".slot-candidate");
     await candidate.waitFor();
     expect(await candidate.locator("img").getAttribute("src")).toBe("data:image/png;base64," + PNG);
@@ -983,8 +1038,11 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     await expect.poll(() => page.locator("#appWindow").getAttribute("data-surface")).toBe("workspace");
     await expect.poll(() => page.locator("#welcome-overlay").isVisible()).toBe(false);
 
-    // 2. One-click return to the game's own start/title screen via #btn-stage-title
+    // 2. One-click return to the game's own start/title screen via More -> #btn-stage-title
     const previewsBefore = await page.evaluate(() => (window as FixtureWindow).qa.previewRequests.length);
+    await page.locator("#btn-stage-more").click();
+    await page.locator("#stage-more-popover").waitFor({ state: "visible" });
+    await page.screenshot();
     await page.locator("#btn-stage-title").click();
     await expect.poll(() => page.evaluate(() => (window as FixtureWindow).qa.previewRequests.length)).toBe(previewsBefore + 1);
 
@@ -994,8 +1052,8 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     const slot = page.locator('[data-asset-slot-id="hero-boat"]');
     await slot.locator("[data-gen-slot-id]").click();
     expect(await slot.locator(".slot-gen-context-hint").textContent()).toContain("自动附带当前游戏");
-    await slot.getByRole("textbox", { name: "描述候选贴图" }).fill("测试贴图");
-    await slot.getByRole("button", { name: "生成候选贴图" }).click();
+    await slot.getByRole("textbox", { name: "描述候选图片" }).fill("测试贴图");
+    await slot.getByRole("button", { name: "生成候选图片" }).click();
     const candidate = slot.locator(".slot-candidate");
     await candidate.waitFor();
     await page.evaluate(() => {
@@ -1167,6 +1225,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     await openWorkbench({ aiReady: true, readyCli: "codex", tuning });
     expect(await page.evaluate(() => document.documentElement.dataset.uiMode)).toBe("creator");
     for (const devSel of [
+      "#composer-options",
       "#btn-composer-skills",
       "#btn-composer-enhance",
       "#btn-composer-effort",
@@ -1191,7 +1250,11 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     await page.locator("#btn-close-ai-modal").click();
     expect(await page.evaluate(() => document.documentElement.dataset.uiMode)).toBe("developer");
     expect(await page.locator('[data-tab="code"]').isVisible()).toBe(true);
+    expect(await page.locator("#composer-options > summary").isVisible()).toBe(true);
+    expect(await page.locator("#btn-composer-skills").isVisible()).toBe(false);
+    await page.locator("#composer-options > summary").click();
     expect(await page.locator("#btn-composer-skills").isVisible()).toBe(true);
+    await page.locator("#composer-options > summary").click();
     await page.locator('[data-tab="code"]').click();
     await page.keyboard.press("ControlOrMeta+,");
     await page.locator('[data-settings-tab="studio"]').click();
@@ -1201,19 +1264,27 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     expect(await page.locator('[data-tab="game"]').getAttribute("class")).toContain("active");
   });
 
-  it("keeps all composer footer controls inside .chat-pane without overlapping #quick-tune-strip across viewports", async () => {
+  it("keeps collapsed and expanded composer options inside .chat-pane without overlapping #quick-tune-strip across viewports", async () => {
     await openWorkbench({ aiReady: true, readyCli: "codex", tuning, uiMode: "developer" });
-    const controls = [
+    const collapsedControls = [
+      "#btn-composer-attach",
       "#btn-composer-ai",
+      "#composer-options > summary",
+      "#btn-composer-send",
+    ];
+    const expandedOptionControls = [
       "#btn-composer-skills",
       "#btn-composer-enhance",
       "#btn-composer-auto-enhance",
-      "#btn-composer-attach",
       "#btn-composer-effort",
       "#btn-mode-execute",
       "#btn-mode-plan",
-      "#btn-composer-send",
     ];
+    const checkNoOverlap = (
+      a: { x: number; y: number; width: number; height: number },
+      b: { x: number; y: number; width: number; height: number },
+    ) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+
     for (const [width, height] of [[1440, 900], [1280, 720], [1024, 768], [960, 740]] as const) {
       await page.setViewportSize({ width, height });
       await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -1225,22 +1296,36 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
       expect(quickTuneBox).not.toBeNull();
       expect(composerBox!.x + composerBox!.width).toBeLessThanOrEqual(chatPaneBox!.x + chatPaneBox!.width);
 
-      for (const selector of controls) {
+      // Collapsed layout: options stay collapsed, footer controls stay inside #composer-box & .chat-pane, and pass hit-testing.
+      if (await page.locator("#composer-options").evaluate((el: HTMLDetailsElement) => el.open)) {
+        await page.locator("#composer-options > summary").click();
+      }
+      expect(await page.locator("#btn-composer-skills").isVisible()).toBe(false);
+      for (const selector of collapsedControls) {
         const box = await page.locator(selector).boundingBox();
-        expect(box, `${selector} at ${width}x${height}`).not.toBeNull();
-        expect(box!.x, `${selector} left edge at ${width}x${height}`).toBeGreaterThanOrEqual(composerBox!.x);
+        expect(box, `collapsed ${selector} at ${width}x${height}`).not.toBeNull();
+        expect(box!.x, `${selector} left edge at ${width}x${height}`).toBeGreaterThanOrEqual(composerBox!.x - 0.5);
         expect(box!.x + box!.width, `${selector} right edge in composer at ${width}x${height}`).toBeLessThanOrEqual(
           composerBox!.x + composerBox!.width + 0.5,
         );
         expect(box!.x + box!.width, `${selector} right edge in chat pane at ${width}x${height}`).toBeLessThanOrEqual(
           chatPaneBox!.x + chatPaneBox!.width + 0.5,
         );
-        const overlapsQuickTune =
-          box!.x < quickTuneBox!.x + quickTuneBox!.width &&
-          box!.x + box!.width > quickTuneBox!.x &&
-          box!.y < quickTuneBox!.y + quickTuneBox!.height &&
-          box!.y + box!.height > quickTuneBox!.y;
-        expect(overlapsQuickTune, `${selector} overlap with #quick-tune-strip at ${width}x${height}`).toBe(false);
+        expect(checkNoOverlap(box!, quickTuneBox!), `${selector} overlap with #quick-tune-strip at ${width}x${height}`).toBe(false);
+      }
+
+      // Expanded layout: opening #composer-options reveals every dev option cleanly within .chat-pane, non-overlapping and hit-testable.
+      await page.locator("#composer-options > summary").click();
+      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      for (const selector of expandedOptionControls) {
+        const box = await page.locator(selector).boundingBox();
+        expect(box, `expanded ${selector} at ${width}x${height}`).not.toBeNull();
+        expect(box!.x, `${selector} left edge in chat pane at ${width}x${height}`).toBeGreaterThanOrEqual(chatPaneBox!.x - 0.5);
+        expect(box!.x + box!.width, `${selector} right edge in chat pane at ${width}x${height}`).toBeLessThanOrEqual(
+          chatPaneBox!.x + chatPaneBox!.width + 0.5,
+        );
+        expect(box!.y, `${selector} top edge at ${width}x${height}`).toBeGreaterThanOrEqual(0);
+        expect(checkNoOverlap(box!, quickTuneBox!), `${selector} overlap with #quick-tune-strip at ${width}x${height}`).toBe(false);
       }
 
       const sendHit = await page.evaluate(() => {
@@ -1259,11 +1344,55 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     // Verify direct clicking on #btn-mode-plan / #btn-composer-send and unclipped upward popover at tightest width
     await page.locator("#btn-mode-plan").click();
     expect(await page.locator("#btn-mode-plan").getAttribute("class")).toContain("active");
+    if (!(await page.locator("#composer-options").evaluate((el: HTMLDetailsElement) => el.open))) {
+      await page.locator("#composer-options > summary").click();
+    }
     await page.locator("#btn-mode-execute").click();
+    if (await page.locator("#composer-options").evaluate((el: HTMLDetailsElement) => el.open)) {
+      await page.locator("#composer-options > summary").click();
+    }
     await page.locator("#btn-composer-ai").click();
     const popoverBox = await page.locator("#model-switcher-popover").boundingBox();
     expect(popoverBox).not.toBeNull();
     expect(popoverBox!.y).toBeGreaterThanOrEqual(0);
     expect(popoverBox!.height).toBeGreaterThan(80);
+  });
+
+  it("follows system en-US locale by default, renders key English translations, and switches cleanly between locales", async () => {
+    await openWorkbench({ hasProject: false, locale: "en-US" });
+    expect(await page.evaluate(() => ({
+      stored: localStorage.getItem("pressmake.locale"),
+      lang: document.documentElement.lang,
+      navigatorLang: navigator.language,
+    }))).toEqual({ stored: null, lang: "en-US", navigatorLang: "en-US" });
+    await page.locator("#welcome-overlay").getByRole("heading", { name: "What game would you like to make?" }).waitFor();
+    expect(await page.locator("#welcome-overlay").textContent()).not.toContain("今天想做什么游戏");
+    await page.close();
+
+    await openWorkbench({ hasProject: true, locale: "en-US", revision: 1 });
+    expect(await page.evaluate(() => document.documentElement.lang)).toBe("en-US");
+    expect(await page.locator('#stage-tabs [data-tab="game"]').textContent()).toBe("Play");
+    expect(await page.locator('#stage-tabs [data-tab="tuning"]').textContent()).toBe("Tuning");
+    expect(await page.locator('#stage-tabs [data-tab="assets"]').textContent()).toBe("Assets");
+    expect(await page.locator("#btn-export-zip").textContent()).toContain("Publish");
+
+    await page.locator("#btn-stage-more").click();
+    await page.locator("#btn-rail-ai-settings").click();
+    await page.locator('[data-settings-tab="studio"]').click();
+    const localeSelect = page.locator("#sel-studio-locale");
+    expect(await localeSelect.inputValue()).toBe("system");
+
+    await localeSelect.selectOption("zh-CN");
+    expect(await page.evaluate(() => ({
+      stored: localStorage.getItem("pressmake.locale"),
+      lang: document.documentElement.lang,
+    }))).toEqual({ stored: "zh-CN", lang: "zh-CN" });
+    expect(await page.locator('#stage-tabs [data-tab="game"]').textContent()).toBe("试玩");
+    expect(await page.locator("#btn-export-zip").textContent()).toContain("发布");
+
+    await localeSelect.selectOption("system");
+    expect(await page.evaluate(() => document.documentElement.lang)).toBe("en-US");
+    expect(await page.locator('#stage-tabs [data-tab="game"]').textContent()).toBe("Play");
+    expect(await page.locator("#btn-export-zip").textContent()).toContain("Publish");
   });
 });

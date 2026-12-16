@@ -43,6 +43,7 @@ import {
   DesktopAiRuntime,
   detectManagedCloudGateway,
   resolveDesktopToolSurface,
+  type MainAgentTurnRequest,
 } from "./ai-runtime.js";
 import { DesktopGodotService } from "./godot-service.js";
 
@@ -1222,24 +1223,42 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
           snapshot: await this.exportSnapshot(),
         };
       });
-      await runtime.runAgentTurn(
-        {
-          project: {
+      const managedTs = "2026-01-01T00:00:00.000Z";
+      const makeManagedTurnRequest = (
+        attemptId: string,
+        mode: "execute" | "plan",
+        prompt: string,
+      ): MainAgentTurnRequest => ({
+        project: {
+          projectId: "proj-managed",
+          name: "Managed",
+          engineId: "three-3d",
+          skeletonId: "blank",
+          servingProfile: "standard-static",
+          createdAt: managedTs,
+        },
+        workspaceDir: tempDir,
+        request: {
+          attemptId,
+          workspaceDir: tempDir,
+          mode,
+          systemPrompt: "sys",
+          userPrompt: prompt,
+          command: {
+            commandId: attemptId,
+            kind: "edit",
             projectId: "proj-managed",
-            name: "Managed",
-            engineId: "three-3d",
-            skeletonId: "blank",
-            createdAt: "2026-01-01T00:00:00.000Z",
-            updatedAt: "2026-01-01T00:00:00.000Z",
-          },
-          request: {
-            attemptId: "att-managed-unified",
-            workspaceDir: tempDir,
-            mode: "execute",
-            systemPrompt: "sys",
-            userPrompt: "make it shine",
+            expectedCasVersion: 1,
+            expectedRevision: 1,
+            workerEpoch: 1,
+            createdAt: managedTs,
+            expiresAt: "2099-01-01T00:00:00.000Z",
+            prompt,
           },
         },
+      });
+      await runtime.runAgentTurn(
+        makeManagedTurnRequest("att-managed-unified", "execute", "make it shine"),
         () => {},
         new AbortController().signal,
       );
@@ -1284,23 +1303,7 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
         };
       });
       await runtime.runAgentTurn(
-        {
-          project: {
-            projectId: "proj-managed",
-            name: "Managed",
-            engineId: "three-3d",
-            skeletonId: "blank",
-            createdAt: "2026-01-01T00:00:00.000Z",
-            updatedAt: "2026-01-01T00:00:00.000Z",
-          },
-          request: {
-            attemptId: "att-codex-unified",
-            workspaceDir: tempDir,
-            mode: "plan",
-            systemPrompt: "sys",
-            userPrompt: "plan check",
-          },
-        },
+        makeManagedTurnRequest("att-codex-unified", "plan", "plan check"),
         () => {},
         new AbortController().signal,
       );
@@ -1338,23 +1341,7 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
         };
       });
       await runtime.runAgentTurn(
-        {
-          project: {
-            projectId: "proj-managed",
-            name: "Managed",
-            engineId: "three-3d",
-            skeletonId: "blank",
-            createdAt: "2026-01-01T00:00:00.000Z",
-            updatedAt: "2026-01-01T00:00:00.000Z",
-          },
-          request: {
-            attemptId: "att-managed-legacy",
-            workspaceDir: tempDir,
-            mode: "execute",
-            systemPrompt: "sys",
-            userPrompt: "legacy check",
-          },
-        },
+        makeManagedTurnRequest("att-managed-legacy", "execute", "legacy check"),
         () => {},
         new AbortController().signal,
       );

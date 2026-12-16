@@ -2,7 +2,7 @@ import { chromium, type Page } from "playwright-core";
 import { expect, it } from "vitest";
 import type { AiSettings, CodexDiscoveryStatus } from "@pressmake/protocol";
 import { resolveChromiumBinary } from "./browser.js";
-import { createBuiltWorkbenchDistLoader } from "./workbench-dist-fixture.js";
+import { createBuiltWorkbenchDistLoader, createWorkbenchContextOptions } from "./workbench-dist-fixture.js";
 
 const workbenchDist = createBuiltWorkbenchDistLoader();
 
@@ -53,7 +53,7 @@ it("keeps planning read-only without AI, retries questionnaires, refreshes stale
   const { executablePath } = await resolveChromiumBinary();
   const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
   try {
-    const page = await browser.newPage({ viewport: { width: 1380, height: 900 } });
+    const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1380, height: 900 }, locale: "zh-CN" }));
     page.setDefaultTimeout(5000);
     const origin = "http://workbench.fixture";
     await page.route("**/*", async (route) => {
@@ -173,6 +173,9 @@ it("keeps planning read-only without AI, retries questionnaires, refreshes stale
     await page.goto(`${origin}/?uiMode=developer`);
     await page.evaluate(() => (window as unknown as WorkbenchWindow).__PM_WORKBENCH_TEST__.waitForInit());
 
+    if (!(await page.locator("#composer-options").evaluate((el: HTMLDetailsElement) => el.open))) {
+      await page.locator("#composer-options > summary").click();
+    }
     await page.locator("#btn-mode-plan").click();
     await sendPrompt(page, "让小船转向更快");
     await page.getByText("请先在 Agent 设置中连接一个对话引擎，再使用规划模式。").waitFor();
@@ -208,7 +211,9 @@ it("keeps planning read-only without AI, retries questionnaires, refreshes stale
     await page.getByRole("button", { name: "硬核" }).click();
     const questionnaireButton = page.getByRole("button", { name: "提交回答并生成方案" });
     await questionnaireButton.click();
-    await page.getByText(/temporary transport failure/).waitFor();
+    const rawErrorDetails = page.locator(".ai-error-card .failure-raw-details").last();
+    await rawErrorDetails.locator("summary").click();
+    await rawErrorDetails.getByText(/temporary transport failure/).waitFor();
     await questionnaireButton.click();
     await page.getByRole("button", { name: "批准并开始执行" }).click();
     const errorCard = page.locator(".ai-error-card").filter({ hasText: "HTTP 401" });
@@ -250,7 +255,7 @@ it("auto-discovers selectable BYOK models in Settings and supports 1-click quick
   const { executablePath } = await resolveChromiumBinary();
   const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
   try {
-    const page = await browser.newPage({ viewport: { width: 1380, height: 900 } });
+    const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1380, height: 900 }, locale: "zh-CN" }));
     page.setDefaultTimeout(5000);
     const origin = "http://workbench.fixture";
     await page.route("**/*", async (route) => {
@@ -378,7 +383,7 @@ async function withM6Workbench(revisionCount: number, test: (page: Page) => Prom
   const { executablePath } = await resolveChromiumBinary();
   const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
   try {
-    const page = await browser.newPage({ viewport: { width: 1380, height: 900 } });
+    const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1380, height: 900 }, locale: "zh-CN" }));
     page.setDefaultTimeout(5000);
     const origin = "http://workbench.fixture";
     await page.route("**/*", async (route) => {
@@ -552,7 +557,7 @@ it("settles chat actions against the original project, preserves live compaction
       await page.locator("#btn-open-project-top").click();
       const hubCard = page.locator('#hub-project-grid [data-hub-project-dir="/fixture/b"]');
       await hubCard.waitFor({ state: "visible" });
-      await hubCard.getByRole("button", { name: "打开", exact: true }).click();
+      await hubCard.locator('button[data-hub-action="open"]').click();
     };
     const compaction = page.locator("#btn-chat-compact");
     const reset = page.locator("#btn-chat-new");
@@ -580,7 +585,8 @@ it("settles chat actions against the original project, preserves live compaction
     expect(await page.getByText("A live note", { exact: true }).count()).toBe(0);
     expect(await page.getByText("A saved turn", { exact: true }).count()).toBe(0);
 
-    await page.getByRole("button", { name: "撤销回 v1", exact: true }).click();
+    await page.locator("#verBtn").click();
+    await page.locator('#verPopover [data-ver-action="quick-rollback"]').click();
     await page.waitForFunction(() => Boolean((window as unknown as M6Window).m6.rollbackMountHold));
     await trySwitchToProjectB();
     expect(await page.evaluate(() => (window as unknown as M6Window).m6.opens)).toEqual([]);
@@ -650,7 +656,7 @@ it("caps cached diffs, requests lightweight A/B metadata, and binds opening a hi
     await page.locator("#btn-open-project-top").click();
     const hubCardB = page.locator('#hub-project-grid [data-hub-project-dir="/fixture/b"]');
     await hubCardB.waitFor({ state: "visible" });
-    await hubCardB.getByRole("button", { name: "打开", exact: true }).click();
+    await hubCardB.locator('button[data-hub-action="open"]').click();
     await page.getByText("B saved planning turn", { exact: true }).waitFor();
     await page.evaluate(async () => {
       (window as unknown as M6Window).m6.fileListHold!();
@@ -683,7 +689,7 @@ it("keeps the Diff filmstrip in sync and closes an evicted proof drawer", async 
     const filmstripMeta = page.locator("#diff-filmstrip-meta");
     const target = page.locator("#diff-to-select");
     const from = page.locator("#diff-from-select");
-    const proof = page.locator(".proof-line").filter({ has: page.locator(".vtag", { hasText: /^v2$/ }) });
+    const proof = page.locator(".proof-line").filter({ has: page.locator("span") }).and(page.locator('[aria-label$="· v2"]'));
     const readsOfV2 = () => page.evaluate(() =>
       (window as unknown as M6Window).m6.evidenceReads.filter((req) => req.revision === 2).length,
     );
@@ -734,7 +740,7 @@ it("keeps the Diff filmstrip in sync and closes an evicted proof drawer", async 
     expect(await filmstrip.locator("button").count()).toBe(0);
     await page.evaluate(() => (window as unknown as M6Window).m6.releaseDiff!());
     await filmstripMeta.filter({ hasText: "v1 ↔ v3" }).waitFor();
-    expect(await proof.textContent()).toContain("›");
+    expect(await proof.getAttribute("aria-expanded")).toBe("false");
     expect(await page.getByText("正在加载试玩截图…").count()).toBe(0);
     await proof.click();
     await page.locator(".proof-thumbs").waitFor();
@@ -746,7 +752,7 @@ it("keeps Workshop results scoped to the current project and revision and cleans
   const { executablePath } = await resolveChromiumBinary();
   const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
   try {
-    const page = await browser.newPage({ viewport: { width: 1380, height: 900 } });
+    const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1380, height: 900 }, locale: "zh-CN" }));
     page.setDefaultTimeout(5000);
     const origin = "http://workbench.fixture";
     await page.route("**/*", async (route) => {
@@ -891,7 +897,7 @@ it("keeps Workshop results scoped to the current project and revision and cleans
     expect(await auditionAudio.getAttribute("src")).toBeNull();
     expect(await page.locator("#toast").textContent()).not.toContain("97×6");
     await page.evaluate(() => (window as unknown as WorkshopWindow).workshopQa.auditions[1]!.resolve("Qg=="));
-    await page.locator('#sfx-preview-audio[src$="Qg=="]').waitFor();
+    await page.locator('#sfx-preview-audio[src$="Qg=="]').waitFor({ state: "attached" });
     expect(await audition.isEnabled()).toBe(true);
 
     await page.locator('[data-assets-cat="visual"]').click();
@@ -977,8 +983,8 @@ it("keeps Workshop results scoped to the current project and revision and cleans
 
     await page.locator("#btn-sfx-adopt").click();
     await page.locator("#toast").filter({ hasText: "音效版本已保存，工作区待恢复同步" }).waitFor();
-    expect(await page.locator("#sfx-preview-meta").innerText()).toContain("仅内存试听");
-    expect(await page.locator("#sfx-preview-meta").innerText()).not.toContain("assets/audio");
+    expect(await page.locator("#sfx-preview-meta").textContent()).toContain("（试听）");
+    expect(await page.locator("#sfx-preview-meta").textContent()).not.toContain("assets/audio");
     expect(await audition.isEnabled()).toBe(true);
     expect(await page.locator("#btn-sfx-adopt").isDisabled()).toBe(true);
     await switchProject("project-c");

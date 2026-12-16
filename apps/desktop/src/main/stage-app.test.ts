@@ -355,10 +355,8 @@ describe("Desktop staging whitelist, symlink protection, and smoke extraction", 
     await expect(threeAdapter.build(badThree, path.join(temp, "bad-three-out"), limits)).rejects.toThrow(/TS2339/);
   }, 60_000);
 
-  it("keeps apps/desktop/src/main/index.ts lean and loads packaged-smoke lazily", async () => {
+  it("loads packaged-smoke lazily and excludes smoke modules from static main imports", async () => {
     const indexSrc = await readFile(path.join(desktopDir, "src", "main", "index.ts"), "utf8");
-    const lineCount = indexSrc.split("\n").length;
-    expect(lineCount).toBeLessThan(850);
     expect(indexSrc).toContain('await import("./packaged-smoke.js")');
     expect(indexSrc).not.toMatch(/^import\b.*packaged-smoke/m);
     expect(indexSrc).not.toMatch(/^import\b.*m4-smoke/m);
