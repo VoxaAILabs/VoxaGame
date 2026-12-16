@@ -1,10 +1,11 @@
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import * as acorn from "acorn";
-import { simple as walkAcornSimple, ancestor as walkAcornAncestor } from "acorn-walk";
+import { ancestor as walkAcornAncestor } from "acorn-walk";
 import { parse as parseHtml, type DefaultTreeAdapterTypes } from "parse5";
+import { readGlbDocument } from "@pressmake/core";
 import { CLOUD_LIMITS } from "@pressmake/cloud-contract";
-import { isOfflineArtSourcePath } from "@pressmake/protocol";
+import { assertTrackedSourcePath, isOfflineArtSourcePath } from "@pressmake/protocol";
 import { decodeUtf8, isOfflineBlendMaster } from "@pressmake/protocol/node";
 import {
   locateTypeScriptAssetLiterals,
@@ -17,7 +18,9 @@ import {
   AssetImportPathError,
   isWebAssetImportEngine,
   planAssetImport,
+  readWorkspaceFileBeforeHash,
   readWorkspaceFileWithIdentity,
+  validateRawAssetImportPath,
   scanWorkspaceForAssetImport,
   type AssetImportCandidateInput,
   type AssetImportPlan,
@@ -338,6 +341,11 @@ function resolvePublicDiscoveryMatch(
   if (!resolved) return null;
   const direct = publicFilesByNfc.get(resolved);
   if (direct) return direct;
+  if (ctx.consumerOriginalBaseDir && ctx.consumerOriginalRelPath.toLowerCase().endsWith(".json") &&
+      !decoded.isRootRelative && WORKSPACE_ASSET_PREFIX_HINT_RE.test(decoded.decodedPath)) {
+    const fromRoot = resolvePosixSegmentsInsideRoot("", decoded.decodedPath, false);
+    if (fromRoot) return publicFilesByNfc.get(fromRoot) ?? null;
+  }
   if (
     ctx.allowPublicRootFallback &&
     decoded.isRootRelative &&
@@ -386,7 +394,9 @@ function rewriteSingleUrlReference(
       decoded.decodedPath,
       decoded.isRootRelative,
     );
-    if (resolved && tables.renamedNonAsciiParentDirsNfc.has(resolved)) {
+    if (resolved && (tables.renamedNonAsciiParentDirsNfc.has(resolved) ||
+        (decoded.decodedPath.endsWith("/") && tables.renamedEntries.some(entry =>
+          entry.nfcRelPath.startsWith(`${resolved}/`))))) {
       throw new AssetImportPathError(
         "UNPROVABLE_REFERENCE",
         `Unprovable asset directory prefix "${rawRef}" in ${ctx.consumerOriginalRelPath}; bind each imported asset URL explicitly instead of building paths dynamically`,
@@ -420,7 +430,7 @@ function escapeHtmlAttrValue(value: string, quote: "\"" | "'"): string {
 }
 
 function escapeJsStringLiteral(value: string, quote: "\"" | "'" | "`"): string {
-  if (quote === "\"") return JSON.stringify(value);
+  if (quote === "\"") return JSON.stringify(value).replace(/</g, "\\u003c");
   if (quote === "'") {
     const escaped = value
       .replace(/\\/g, "\\\\")
@@ -429,13 +439,13 @@ function escapeJsStringLiteral(value: string, quote: "\"" | "'" | "`"): string {
       .replace(/\n/g, "\\n")
       .replace(/\u2028/g, "\\u2028")
       .replace(/\u2029/g, "\\u2029");
-    return `'${escaped}'`;
+    return `'${escaped.replace(/</g, "\\u003c")}'`;
   }
   const escaped = value
     .replace(/\\/g, "\\\\")
     .replace(/`/g, "\\`")
     .replace(/\$\{/g, "\\${");
-  return `\`${escaped}\``;
+  return `\`${escaped.replace(/</g, "\\u003c")}\``;
 }
 
 function unescapeCssString(raw: string): string {
@@ -457,7 +467,7 @@ function rewriteCssContent(
   onPublicDiscover?: (rawRef: string) => void,
 ): string {
   const stringToken = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/y;
-  const urlToken = /url\(\s*(?:"((?:\\[\s\S]|[^"\\])*)"|'((?:\\[\s\S]|[^'\\])*)'|((?:\\.|[^)\r\n'"])+))\s*\)/iy;
+  const urlToken = /url\(\s*(?:"((?:\\[\s\S]|[^"\\])*)"|'((?:\\[\s\S]|[^'\\])*)'|((?:\\[\s\S]|[^\\)\r\n'"])+))\s*\)/iy;
   const importToken = /@import\s+(?:"((?:\\[\s\S]|[^"\\])*)"|'((?:\\[\s\S]|[^'\\])*)')/iy;
   const edits: TextEdit[] = [];
 
@@ -480,7 +490,7 @@ function rewriteCssContent(
           const rewritten = rewriteSingleUrlReference(unescaped, { ...ctx, explicitUrlSlot: true }, tables);
           if (rewritten !== null) {
             const quoted = quote === "\"" ? JSON.stringify(rewritten) : `'${rewritten.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
-            const replaced = `@import ${quoted}`;
+            const replaced = `@import ${quoted.replace(/</g, "\\3c ")}`;
             edits.push({ start: i, end: importToken.lastIndex, replacement: replaced });
           }
         }
@@ -512,7 +522,7 @@ function rewriteCssContent(
               quote === "\""
                 ? JSON.stringify(rewritten)
                 : `'${rewritten.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
-            edits.push({ start: i, end: urlToken.lastIndex, replacement: `url(${quoted})` });
+            edits.push({ start: i, end: urlToken.lastIndex, replacement: `url(${quoted.replace(/</g, "\\3c ")})` });
           }
         }
         i = urlToken.lastIndex;
@@ -550,8 +560,26 @@ function rewriteSrcsetValue(
   return { changed, value: out.join(",") };
 }
 
-function escapeRegExp(literal: string): string {
-  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// Match ordered literal parts without turning user-provided concatenations into
+// a backtracking regular expression. Query/fragment text is outside the path.
+function matchesDynamicPath(parts: readonly TypeScriptDynamicStringPart[], candidate: string): boolean {
+  let offset = 0;
+  let wildcard = false;
+  for (const [index, part] of parts.entries()) {
+    if (part.kind === "dynamic") {
+      wildcard = true;
+      continue;
+    }
+    const literal = part.value.split(/[?#]/, 1)[0]!.normalize("NFC");
+    const last = index === parts.length - 1 || literal.length !== part.value.normalize("NFC").length;
+    if (wildcard && last) return candidate.length - literal.length >= offset && candidate.endsWith(literal);
+    const at = wildcard ? candidate.indexOf(literal, offset) : offset;
+    if (at < 0 || !candidate.startsWith(literal, at)) return false;
+    offset = at + literal.length;
+    wildcard = false;
+    if (last) return offset === candidate.length;
+  }
+  return wildcard || offset === candidate.length;
 }
 
 function dynamicExpressionCouldMatchRenamedAsset(
@@ -566,17 +594,6 @@ function dynamicExpressionCouldMatchRenamedAsset(
     .map((p) => p.value);
   if (literalParts.length === 0) return null;
 
-  // Build regex from static parts with `.*` for dynamic holes.
-  const regexBody = expr.parts
-    .map((part) => (part.kind === "dynamic" ? ".*" : escapeRegExp(part.value)))
-    .join("");
-  let pattern: RegExp;
-  try {
-    pattern = new RegExp(`^${regexBody}(?:[?#].*)?$`);
-  } catch {
-    return null;
-  }
-
   const joinedLiterals = literalParts.join("");
   const hasPathNamespaceHint =
     /(?:^|\/)(?:assets|public)(?:\/|$)/i.test(joinedLiterals) ||
@@ -584,16 +601,11 @@ function dynamicExpressionCouldMatchRenamedAsset(
 
   for (const entry of tables.renamedEntries) {
     const stem = entry.displayName.slice(0, Math.max(0, entry.displayName.lastIndexOf(".")));
-    const ext = `.${entry.verifiedExt}`;
+    const ext = path.posix.extname(entry.nfcRelPath).toLowerCase();
     const hasEntryNameHint =
+      literalParts.some(lit => lit.split(/[?#]/, 1)[0]!.toLowerCase().endsWith(ext)) ||
       (stem.length > 0 && literalParts.some((lit) => lit.includes(stem))) ||
-      literalParts.some((lit) => lit.includes(entry.displayName)) ||
-      literalParts.some((lit) => lit.toLowerCase().endsWith(ext) && lit.length > ext.length) ||
-      literalParts.some((lit) => {
-        // E.g. `${base}.png` when the expression ends with the renamed asset's extension
-        const lastPart = expr.parts[expr.parts.length - 1];
-        return lastPart?.kind === "literal" && lastPart.value.toLowerCase() === ext;
-      });
+      literalParts.some((lit) => lit.includes(entry.displayName));
     const hasNonAsciiLiteralHint = literalParts.some((lit) => /[^\x00-\x7f]/.test(lit));
 
     if (!hasPathNamespaceHint && !hasEntryNameHint && !hasNonAsciiLiteralHint) {
@@ -628,7 +640,7 @@ function dynamicExpressionCouldMatchRenamedAsset(
     }
 
     for (const candidate of candidates) {
-      if (pattern.test(candidate)) {
+      if (matchesDynamicPath(expr.parts, candidate.normalize("NFC"))) {
         return entry;
       }
     }
@@ -725,6 +737,9 @@ function scanJavaScriptLiteralsWithAcorn(
     Literal(node, _state, ancestors) {
       if (typeof node.value !== "string") return;
       const parent = ancestors[ancestors.length - 2];
+      if (parent?.type === "MemberExpression" && parent.property === node) return;
+      if (parent && (parent.type === "Property" || parent.type === "MethodDefinition" ||
+          parent.type === "PropertyDefinition") && parent.key === node) return;
       const isModuleSpecifier = Boolean(
         parent &&
         ((parent.type === "ImportDeclaration" && parent.source === node) ||
@@ -826,9 +841,22 @@ function scanJavaScriptLiteralsWithAcorn(
     },
   });
 
-  // Avoid unused import warning while retaining acorn-walk helper availability.
-  void walkAcornSimple;
   return { literals, dynamicExpressions };
+}
+
+function scriptUrlContext(
+  ctx: ReferenceResolutionContext,
+  importMetaUrl: boolean,
+): ReferenceResolutionContext {
+  if (!importMetaUrl) return ctx;
+  // Inline modules use the document URL. Bundled code runs as /assets/main.js.
+  const base = (file: string) => file.startsWith("assets/") || /\.html?$/i.test(file)
+    ? path.posix.dirname(file).replace(/^\.$/, "") : "assets";
+  return {
+    ...ctx, explicitUrlSlot: true,
+    consumerOriginalBaseDir: base(ctx.consumerOriginalRelPath),
+    consumerFinalBaseDir: base(ctx.consumerFinalRelPath),
+  };
 }
 
 function rewriteScriptScanResult(
@@ -842,7 +870,8 @@ function rewriteScriptScanResult(
 ): string {
   // 1. Check all dynamic string concatenations / template expressions first!
   for (const dyn of scan.dynamicExpressions) {
-    const matched = dynamicExpressionCouldMatchRenamedAsset(dyn, ctx, tables);
+    const matched = dynamicExpressionCouldMatchRenamedAsset(dyn, ctx, tables) ??
+      dynamicExpressionCouldMatchRenamedAsset(dyn, scriptUrlContext(ctx, true), tables);
     if (matched) {
       throw new AssetImportPathError(
         "UNPROVABLE_REFERENCE",
@@ -859,19 +888,15 @@ function rewriteScriptScanResult(
   // 2. Rewrite complete URL string literals with targeted AST spans.
   const edits: TextEdit[] = [];
   for (const lit of scan.literals) {
-    if (lit.isModuleSpecifier) continue;
-    const effectiveCtx: ReferenceResolutionContext = lit.isImportMetaUrlArg
-      ? {
-          ...ctx,
-          // Bundled `src/**` runs as `/assets/main.js`, so `import.meta.url` resolves against `assets`.
-          consumerOriginalBaseDir: ctx.consumerOriginalRelPath.startsWith("assets/")
-            ? path.posix.dirname(ctx.consumerOriginalRelPath)
-            : "assets",
-          consumerFinalBaseDir: ctx.consumerFinalRelPath.startsWith("assets/")
-            ? path.posix.dirname(ctx.consumerFinalRelPath)
-            : "assets",
-        }
-      : ctx;
+    if (lit.isModuleSpecifier) {
+      const dir = path.posix.dirname(ctx.consumerOriginalRelPath);
+      const moduleCtx = { ...ctx, consumerOriginalBaseDir: dir === "." ? "" : dir };
+      if (rewriteSingleUrlReference(lit.value, moduleCtx, tables) !== null) {
+        throw new AssetImportPathError("UNPROVABLE_REFERENCE", `Use a complete runtime URL instead of importing "${lit.value}" as a module`);
+      }
+      continue;
+    }
+    const effectiveCtx = scriptUrlContext(ctx, lit.isImportMetaUrlArg);
     const rewritten = rewriteSingleUrlReference(lit.value, effectiveCtx, tables);
     if (rewritten !== null && rewritten !== lit.value) {
       edits.push({
@@ -885,68 +910,63 @@ function rewriteScriptScanResult(
   return applyTextEdits(source, edits);
 }
 
-function rewriteJsonValueRecursive(
-  value: unknown,
-  keyPath: readonly string[],
+// Validate once, then edit only string *values*. JSON.parse/stringify of the
+// whole document would round large integers, drop duplicate keys and change trivia.
+function rewriteJsonStrings(
+  source: string,
+  rewrite: (value: string, key: string | undefined, section: string | undefined) => string | null,
+): string {
+  try {
+    JSON.parse(source.replace(/^\uFEFF/, ""));
+  } catch {
+    return source;
+  }
+  const edits: TextEdit[] = [];
+  const stack: (string | undefined)[] = [];
+  let key: string | undefined;
+  for (const match of source.matchAll(/"(?:\\[\s\S]|[^"\\])*"\s*:?|[{}\[\],]/g)) {
+    const token = match[0];
+    if (token === "{" || token === "[") {
+      stack.push(key);
+      key = undefined;
+    } else if (token === "}" || token === "]") {
+      stack.pop();
+      key = undefined;
+    } else if (token === ",") {
+      key = undefined;
+    } else if (token.endsWith(":")) {
+      key = JSON.parse(token.slice(0, -1)) as string;
+    } else {
+      const literal = token.trimEnd();
+      const value = JSON.parse(literal) as string;
+      const updated = rewrite(value, key, stack.length === 3 ? stack[1] : undefined);
+      if (updated !== null && updated !== value) {
+        edits.push({
+          start: match.index!, end: match.index! + literal.length,
+          replacement: JSON.stringify(updated).replace(/</g, "\\u003c"),
+        });
+      }
+    }
+  }
+  return applyTextEdits(source, edits);
+}
+
+function rewriteJsonContent(
+  source: string,
   ctx: ReferenceResolutionContext,
   tables: LookupTables,
   isManifestOrEditableDoc: boolean,
   onPublicDiscover?: (rawRef: string) => void,
-): { readonly value: unknown; readonly changed: boolean } {
-  if (typeof value === "string") {
-    const lastKey = keyPath[keyPath.length - 1];
-    const isExplicitSlotPath =
-      isManifestOrEditableDoc &&
-      (lastKey === "adoptedPath" || lastKey === "sourceGlbPath" || lastKey === "path");
+): string {
+  return rewriteJsonStrings(source, (value, key) => {
     if (onPublicDiscover) {
       onPublicDiscover(value);
-      return { value, changed: false };
+      return null;
     }
-    const rewritten = rewriteSingleUrlReference(
-      value,
-      { ...ctx, explicitUrlSlot: isExplicitSlotPath },
-      tables,
-    );
-    if (rewritten !== null && rewritten !== value) {
-      return { value: rewritten, changed: true };
-    }
-    return { value, changed: false };
-  }
-  if (Array.isArray(value)) {
-    let changed = false;
-    const next = value.map((item, idx) => {
-      const res = rewriteJsonValueRecursive(
-        item,
-        [...keyPath, String(idx)],
-        ctx,
-        tables,
-        isManifestOrEditableDoc,
-        onPublicDiscover,
-      );
-      if (res.changed) changed = true;
-      return res.value;
-    });
-    return { value: changed ? next : value, changed };
-  }
-  if (value && typeof value === "object") {
-    let changed = false;
-    const rec = value as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(rec)) {
-      const res = rewriteJsonValueRecursive(
-        v,
-        [...keyPath, k],
-        ctx,
-        tables,
-        isManifestOrEditableDoc,
-        onPublicDiscover,
-      );
-      if (res.changed) changed = true;
-      out[k] = res.value;
-    }
-    return { value: changed ? out : value, changed };
-  }
-  return { value, changed: false };
+    const explicitUrlSlot = isManifestOrEditableDoc &&
+      (key === "adoptedPath" || key === "sourceGlbPath" || key === "path");
+    return rewriteSingleUrlReference(value, { ...ctx, explicitUrlSlot }, tables);
+  });
 }
 
 function rewriteGltfDocument(
@@ -968,7 +988,7 @@ function rewriteGltfDocument(
     throw new AssetImportPathError("MEDIA_FORMAT_MISMATCH", `glTF root must be a JSON object: ${ctx.consumerOriginalRelPath}`);
   }
   const doc = parsed as Record<string, unknown>;
-  let changed = false;
+  const replacements = new Map<string, string>();
 
   const rewriteUriList = (sectionName: "buffers" | "images"): void => {
     const list = doc[sectionName];
@@ -1017,7 +1037,10 @@ function rewriteGltfDocument(
         );
       }
       const mapped = tables.byNfcOriginal.get(resolved);
-      const finalTargetPath = mapped?.targetRelPath ?? (tables.allWorkspaceFilesNfc.has(resolved) ? resolved : null);
+      const finalTargetPath = mapped?.targetRelPath ??
+        (tables.allWorkspaceFilesNfc.has(resolved) && resolved.startsWith("assets/") &&
+          !isOfflineArtSourcePath(resolved) && !isOfflineBlendMaster(resolved) &&
+          !/\.(?:md|markdown)$/i.test(resolved) ? resolved : null);
       if (!finalTargetPath) {
         throw new AssetImportPathError(
           "UNPROVABLE_REFERENCE",
@@ -1025,10 +1048,14 @@ function rewriteGltfDocument(
           { filePath: ctx.consumerOriginalRelPath, uri: rawUri, resolved },
         );
       }
+      if (mapped && (sectionName === "buffers"
+          ? mapped.verifiedExt !== "bin" || rec.byteLength !== mapped.bytes
+          : !mapped.mediaType.startsWith("image/"))) {
+        throw new AssetImportPathError("MEDIA_FORMAT_MISMATCH", `Invalid glTF ${sectionName} dependency: ${rawUri}`);
+      }
       const nextUri = formatRewrittenReference(decoded, finalTargetPath, ctx.consumerFinalBaseDir);
       if (nextUri !== rec.uri) {
-        rec.uri = nextUri;
-        changed = true;
+        replacements.set(rec.uri, nextUri);
       }
     }
   };
@@ -1036,7 +1063,10 @@ function rewriteGltfDocument(
   rewriteUriList("buffers");
   rewriteUriList("images");
 
-  return changed ? `${JSON.stringify(doc, null, 2)}\n` : source;
+  if (!replacements.size) return source;
+  return rewriteJsonStrings(source, (value, key, section) =>
+    key === "uri" && (section === "buffers" || section === "images") ? replacements.get(value) ?? null : null,
+  );
 }
 
 function rewriteHtmlContent(
@@ -1113,6 +1143,9 @@ function rewriteHtmlContent(
         }
       }
 
+      if ("content" in el && el.tagName === "template") {
+        visitNode((el as DefaultTreeAdapterTypes.Template).content);
+      }
       if (el.tagName === "style") {
         for (const child of el.childNodes) {
           if ("value" in child && child.nodeName === "#text" && child.sourceCodeLocation) {
@@ -1147,25 +1180,13 @@ function rewriteHtmlContent(
           if (!("value" in child) || child.nodeName !== "#text" || !child.sourceCodeLocation) continue;
           if (!child.value.trim()) continue;
           if (isJsonScript) {
-            let parsed: unknown;
-            try {
-              parsed = JSON.parse(child.value);
-            } catch {
-              continue;
-            }
-            const res = rewriteJsonValueRecursive(
-              parsed,
-              [],
-              ctx,
-              tables,
-              idAttr === "pm-asset-paths" || idAttr === "pm-editable-document",
-              onPublicDiscover,
-            );
-            if (!onPublicDiscover && res.changed) {
+            const nextJson = rewriteJsonContent(child.value, ctx, tables,
+              idAttr === "pm-asset-paths" || idAttr === "pm-editable-document", onPublicDiscover);
+            if (!onPublicDiscover && nextJson !== child.value) {
               edits.push({
                 start: child.sourceCodeLocation.startOffset,
                 end: child.sourceCodeLocation.endOffset,
-                replacement: JSON.stringify(res.value).replace(/</g, "\\u003c"),
+                replacement: nextJson,
               });
             }
           } else if (isJsScript) {
@@ -1310,15 +1331,8 @@ export async function rewriteConsumerFileReferences(params: {
     return rewriteCssContent(content, ctx, tables);
   }
   if (ext === ".json") {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(content);
-    } catch {
-      return content;
-    }
     const isManifestOrDoc = relPath === "src/assets.manifest.json" || relPath === "src/editable-document.json";
-    const res = rewriteJsonValueRecursive(parsed, [], ctx, tables, isManifestOrDoc);
-    return res.changed ? `${JSON.stringify(res.value, null, 2)}\n` : content;
+    return rewriteJsonContent(content, ctx, tables, isManifestOrDoc);
   }
   if (JS_EXTENSIONS.has(ext)) {
     const scan = scanJavaScriptLiteralsWithAcorn(content, relPath);
@@ -1350,7 +1364,7 @@ function extractGltfRelativeDependencies(
   for (const [section, isBuffer] of [["buffers", true], ["images", false]] as const) {
     const list = doc[section];
     if (!Array.isArray(list)) continue;
-    for (const item of list) {
+    for (const [index, item] of list.entries()) {
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const rec = item as Record<string, unknown>;
       if (typeof rec.uri !== "string" || !rec.uri.trim() || /^data:/i.test(rec.uri.trim())) continue;
@@ -1365,9 +1379,18 @@ function extractGltfRelativeDependencies(
         isBuffer && typeof rec.byteLength === "number" && Number.isSafeInteger(rec.byteLength) && rec.byteLength > 0
           ? rec.byteLength
           : undefined;
+      // An arbitrary JSON file declaring a matching byte count cannot vouch
+      // for a binary. Require glTF 2 and a real, in-bounds view into this buffer.
+      const hasValidView = byteLength !== undefined && (doc.asset as { version?: unknown } | null)?.version === "2.0" &&
+        Array.isArray(doc.bufferViews) && doc.bufferViews.some(view => {
+          if (view?.buffer !== index) return false;
+          const offset = view.byteOffset ?? 0;
+          return Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(view.byteLength) &&
+            view.byteLength > 0 && offset + view.byteLength <= byteLength;
+        });
       out.push({
         resolvedNfcPath: resolved,
-        ...(byteLength !== undefined ? { byteLength } : {}),
+        ...(hasValidView && byteLength !== undefined ? { byteLength } : {}),
         isBuffer,
       });
     }
@@ -1416,7 +1439,7 @@ async function discoverReferencedPublicFiles(params: {
     signal?.throwIfAborted();
     if (!isEligibleConsumerFile(rel)) continue;
     const ext = path.posix.extname(rel).toLowerCase();
-    const { bytes } = await readWorkspaceFileWithIdentity(canonicalRoot, rel, MAX_CONSUMER_TEXT_BYTES, signal);
+    const { bytes } = await readWorkspaceFileBeforeHash(canonicalRoot, rel, MAX_CONSUMER_TEXT_BYTES, signal);
     if (bytes.includes(0)) continue;
     let content: string;
     try {
@@ -1426,13 +1449,13 @@ async function discoverReferencedPublicFiles(params: {
     }
 
     const ctx = buildConsumerResolutionContext(rel, rel, declaredStylePath);
-    const onRef = (rawRef: string) => {
+    const onRef = (rawRef: string, importMetaUrl = false) => {
       const decoded = decodeReferenceUrlOnceStrict(rawRef, {
         strictOnInvalidEncoding: shouldEnforceStrictReferenceValidation(rawRef, false),
         filePath: rel,
       });
       if (!decoded) return;
-      const hit = resolvePublicDiscoveryMatch(decoded, ctx, allFilesNfc, publicByNfc);
+      const hit = resolvePublicDiscoveryMatch(decoded, scriptUrlContext(ctx, importMetaUrl), allFilesNfc, publicByNfc);
       if (hit) discovered.add(hit);
     };
 
@@ -1441,12 +1464,7 @@ async function discoverReferencedPublicFiles(params: {
     } else if (ext === ".css") {
       rewriteCssContent(content, ctx, emptyTables, onRef);
     } else if (ext === ".json") {
-      try {
-        const parsed = JSON.parse(content);
-        rewriteJsonValueRecursive(parsed, [], ctx, emptyTables, false, onRef);
-      } catch {
-        // Ignore non-JSON files during discovery.
-      }
+      rewriteJsonContent(content, ctx, emptyTables, false, onRef);
     } else if (ext === ".gltf") {
       for (const dep of extractGltfRelativeDependencies(content, rel)) {
         const hit = publicByNfc.get(dep.resolvedNfcPath);
@@ -1455,12 +1473,12 @@ async function discoverReferencedPublicFiles(params: {
     } else if (JS_EXTENSIONS.has(ext)) {
       const scan = scanJavaScriptLiteralsWithAcorn(content, rel);
       for (const lit of scan.literals) {
-        if (!lit.isModuleSpecifier) onRef(lit.value);
+        if (!lit.isModuleSpecifier) onRef(lit.value, lit.isImportMetaUrlArg);
       }
     } else if (TS_EXTENSIONS.has(ext)) {
       const scan = await locateTypeScriptAssetLiterals(content, rel, threeEngineOptions);
       for (const lit of scan.literals) {
-        if (!lit.isModuleSpecifier) onRef(lit.value);
+        if (!lit.isModuleSpecifier) onRef(lit.value, lit.isImportMetaUrlArg);
       }
     }
   }
@@ -1472,7 +1490,8 @@ async function discoverReferencedPublicFiles(params: {
     signal?.throwIfAborted();
     const cur = queue.shift()!;
     if (!cur.toLowerCase().endsWith(".gltf")) continue;
-    const { bytes } = await readWorkspaceFileWithIdentity(canonicalRoot, cur, MAX_CONSUMER_TEXT_BYTES, signal);
+    validateRawAssetImportPath(cur);
+    const { bytes } = await readWorkspaceFileBeforeHash(canonicalRoot, cur, MAX_CONSUMER_TEXT_BYTES, signal);
     if (bytes.includes(0)) continue;
     const text = decodeUtf8(bytes);
     for (const dep of extractGltfRelativeDependencies(text, cur)) {
@@ -1518,10 +1537,10 @@ export async function prepareWorkspaceAssetImport(params: {
     ...(signal ? { signal } : {}),
   });
 
-  // Fast path: zero non-ASCII/space files under `assets/` and zero files under `public/`.
+  // Existing ASCII-only workspaces do not opt into normalization through adoption alone.
   if (
     scanned.unsafeAssetFiles.length === 0 &&
-    scanned.publicFiles.length === 0 &&
+    !scanned.publicFiles.some(rel => /[^\x21-\x7e]/.test(rel)) &&
     (!selectedPublicPaths || selectedPublicPaths.length === 0)
   ) {
     return null;
@@ -1552,24 +1571,38 @@ export async function prepareWorkspaceAssetImport(params: {
     ...scanned.unsafeAssetFiles,
     ...referencedPublicFiles,
   ]);
-  if (candidatePaths.size === 0) {
-    return null;
+  for (const rel of scanned.publicFiles) {
+    if (!candidatePaths.has(rel) && /[^\x21-\x7e]/.test(rel)) {
+      throw new AssetImportPathError("UNPROVABLE_REFERENCE", `Bind public asset "${rel}" using a complete URL before adopting`);
+    }
   }
+  if (candidatePaths.size === 0) return null;
 
   const maxSingleFileBytes = limits?.maxSingleFileBytes ?? CLOUD_LIMITS.maxSingleFileBytes;
+  const maxTotalBytes = limits?.maxTotalBytes ?? CLOUD_LIMITS.maxTotalBytes;
+  const runtimeFiles = scanned.allTrackedFiles.filter(rel => !isOfflineArtSourcePath(rel) && !isOfflineBlendMaster(rel));
+  if (runtimeFiles.length > (limits?.maxFiles ?? CLOUD_LIMITS.maxFilesPerRelease)) {
+    throw new AssetImportPathError("LIMIT_EXCEEDED", "Too many workspace files for asset import");
+  }
+  for (const rel of runtimeFiles) {
+    if (candidatePaths.has(rel)) validateRawAssetImportPath(rel, limits);
+    else assertTrackedSourcePath(rel);
+  }
 
   // Read every candidate asset strictly with no-symlink + bounded post-open identity verification.
   const candidateInputs: AssetImportCandidateInput[] = [];
   const allowedGltfBinByteLengths = new Map<string, number>();
 
+  let loadedBytes = 0;
   for (const rel of [...candidatePaths].sort()) {
     signal?.throwIfAborted();
-    const { bytes, identity } = await readWorkspaceFileWithIdentity(
+    const { bytes, identity } = await readWorkspaceFileBeforeHash(
       scanned.canonicalRoot,
       rel,
-      maxSingleFileBytes,
+      Math.min(maxSingleFileBytes, maxTotalBytes - loadedBytes),
       signal,
     );
+    loadedBytes += bytes.length;
     candidateInputs.push({
       rawRelPath: rel,
       bytes,
@@ -1586,8 +1619,18 @@ export async function prepareWorkspaceAssetImport(params: {
     }
   }
 
-  // Also check untouched `.gltf` files under `assets/` for `.bin` dependencies being imported.
+  // A binary GLB already at an ASCII path can also have external URIs that
+  // would break when a loose dependency is moved. Do not edit the binary.
   for (const rel of scanned.safeAssetFiles) {
+    if (rel.toLowerCase().endsWith(".glb")) {
+      const { bytes } = await readWorkspaceFileBeforeHash(scanned.canonicalRoot, rel, maxSingleFileBytes, signal);
+      const { doc } = readGlbDocument(bytes);
+      for (const list of [doc.buffers, doc.images]) {
+        if (Array.isArray(list) && list.some(item => typeof item?.uri === "string" && !/^data:/i.test(item.uri))) {
+          throw new AssetImportPathError("EXTERNAL_GLB_DEPENDENCY", `Re-export "${rel}" as a self-contained GLB before importing`);
+        }
+      }
+    }
     if (!rel.toLowerCase().endsWith(".gltf")) continue;
     const { bytes } = await readWorkspaceFileWithIdentity(scanned.canonicalRoot, rel, MAX_CONSUMER_TEXT_BYTES, signal);
     if (bytes.includes(0)) continue;
@@ -1614,7 +1657,7 @@ export async function prepareWorkspaceAssetImport(params: {
   }
 
   const plan = await planAssetImport(candidateInputs, {
-    existingWorkspacePaths: scanned.allTrackedFiles,
+    existingWorkspacePaths: runtimeFiles,
     existingWorkspaceBytes: existingUntouchedBytes,
     allowedGltfBinByteLengths,
     ...(limits ? { limits } : {}),
@@ -1653,12 +1696,14 @@ export async function prepareWorkspaceAssetImport(params: {
     const loaded =
       item.preRead ??
       (await readWorkspaceFileWithIdentity(scanned.canonicalRoot, item.relPath, MAX_CONSUMER_TEXT_BYTES, signal));
-    if (loaded.bytes.includes(0)) continue;
+    if (loaded.bytes.includes(0)) {
+      throw new AssetImportPathError("UNPROVABLE_REFERENCE", `Binary data in asset consumer: ${item.relPath}`);
+    }
     let originalContent: string;
     try {
       originalContent = decodeUtf8(loaded.bytes);
     } catch {
-      continue;
+      throw new AssetImportPathError("UNPROVABLE_REFERENCE", `Invalid UTF-8 in asset consumer: ${item.relPath}`);
     }
 
     const updatedContent = await rewriteConsumerFileReferences({

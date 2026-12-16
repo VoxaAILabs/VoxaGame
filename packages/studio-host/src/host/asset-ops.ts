@@ -130,6 +130,7 @@ import {
   assertExternalSourceMatchesExpectedMedia,
   isAlreadySafeAsciiAssetPath,
   planAssetImport,
+  validateExternalSourceName,
   verifyImportedMediaBytes,
   type AssetImportPlanLimits,
   type PlannedAssetImportEntry,
@@ -744,6 +745,7 @@ async function importLocalModelForSlotOp(
         throw new Error("此模型文件被多个素材槽位共用，不能从单个槽位替换");
       }
       const maxFileBytes = MAX_LOCAL_IMPORT_BYTES;
+      validateExternalSourceName(req.sourceFilePath, "model3d");
       const bytes = await readRegularFileBounded(path.resolve(req.sourceFilePath), maxFileBytes, signal);
       signal.throwIfAborted();
       const old = await ops.readBytes(targetPath, { maxFileBytes, signal });
@@ -3067,7 +3069,14 @@ async function adoptSessionAsset(
     signal?.throwIfAborted();
     if (!declaredSlot) return { bytes };
     checkDestination(targetPath);
+    if (req.sourceFilePath && ["sprite", "spritesheet", "background", "poster"].includes(declaredSlot.kind)) {
+      await assertExternalSourceMatchesExpectedMedia({
+        sourceFilePath: req.sourceFilePath, bytes, expectedKind: "image",
+        maxSingleFileBytes: MAX_LOCAL_IMPORT_BYTES, ...(signal ? { signal } : {}),
+      });
+    }
     if (declaredSlot.kind === "model3d") {
+      if (req.sourceFilePath) validateExternalSourceName(req.sourceFilePath, "model3d");
       if (!/\.glb$/i.test(targetPath)) throw new Error("A 3D asset slot requires a GLB destination");
       const old = await mediaContext.readVerifiedSlotBytes(declaredSlot.adoptedPath, declaredSlot.adoptedHash);
       const previousContract = await mediaContext.getStagedActorContract(declaredSlot.adoptedPath, declaredSlot.adoptedHash);

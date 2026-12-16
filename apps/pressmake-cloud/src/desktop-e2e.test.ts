@@ -33,6 +33,7 @@ import {
   isAllowedDesktopCloudSubresourceUrl,
   validateRemixBundleManifest,
   validateSafeRelativeArtifactPath,
+  inferAllowedCloudContentType,
   type CloudAdminAuditLogsResponse,
   type CloudAdminTakedownResponse,
   type CloudApiResponse,
@@ -2677,6 +2678,12 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
 
     const sha256 = (buf: Uint8Array): string => createHash("sha256").update(buf).digest("hex");
 
+    const expectedCloudFile = ({ path, bytes, sha256Hex }: { path: string; bytes: number; sha256Hex: string }) => {
+      const mime = inferAllowedCloudContentType(path);
+      if (!mime.ok) throw new Error(mime.error.message);
+      return { path, bytes, sha256Hex, contentType: mime.value.contentType };
+    };
+
     const root = await makeTempDir("pm-item339-e2e-");
     const extDir = path.join(root, "ext");
     await mkdir(extDir, { recursive: true });
@@ -2788,6 +2795,8 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
         projectId: created2d.project.projectId,
         revision: rev2d,
         filesDir: sealed2d.filesDir,
+        artifactDigestHex: revRecord2d.artifactDigestHex,
+        expectedFiles: sealed2d.manifest.files.map(expectedCloudFile),
         engineId: "phaser-2d",
         servingProfile: "standard-static",
         entry: "index.html",
@@ -2803,10 +2812,13 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
       });
       const sandboxHost2d = `g-${pub2d.release.releaseId}.bigsmart.cc`;
 
-      for (const file of sealed2d.manifest.files) {
-        expect(validateSafeRelativeArtifactPath(file.path).ok, `2D path must be safe ASCII: ${file.path}`).toBe(true);
-      }
-      for (const relPath of ["index.html", "assets/main.js", "assets/style.css", expectedCarTarget, expectedMp3Target, expectedPublicTarget]) {
+      expect(pub2d.manifest.artifactDigestHex).toBe(revRecord2d.artifactDigestHex);
+      expect(pub2d.manifest.files.map(f => f.path).sort()).toEqual(sealed2d.manifest.files.map(f => f.path).sort());
+      expect(pub2d.manifest.files.map(f => f.path)).toEqual(expect.arrayContaining(["index.html", "assets/main.js", "assets/style.css", expectedCarTarget, expectedMp3Target, expectedPublicTarget]));
+      for (const sealedEntry of sealed2d.manifest.files) {
+        const relPath = sealedEntry.path;
+        expect(validateSafeRelativeArtifactPath(relPath).ok, `2D path must be safe ASCII: ${relPath}`).toBe(true);
+        expect(relPath).toMatch(/^[\x21-\x7e]+$/);
         const res = await rawHttpRequest({
           port: cloud.port,
           hostHeader: sandboxHost2d,
@@ -2814,13 +2826,16 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
           path: `/${relPath}`,
         });
         expect(res.status, `sandbox 2D GET /${relPath}`).toBe(200);
-        const sealedEntry = sealed2d.manifest.files.find((f) => f.path === relPath)!;
+        expect(res.body.byteLength).toBe(sealedEntry.bytes);
         expect(sha256(res.body)).toBe(sealedEntry.sha256Hex);
         if (relPath === "assets/main.js") {
           const jsText = res.text();
           expect(jsText).toContain(expectedCarTarget);
           expect(jsText).toContain(expectedMp3Target);
           expect(jsText).toContain(expectedPublicTarget);
+          expect(jsText).not.toMatch(/赛车贴图|背景音乐|海报 贴图|%E8%83%8C/i);
+        } else if (relPath === "assets/style.css") {
+          expect(res.text()).toContain(path.posix.relative("assets", expectedCarTarget));
         }
       }
 
@@ -2880,6 +2895,8 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
         projectId: created3d.project.projectId,
         revision: rev3d,
         filesDir: sealed3d.filesDir,
+        artifactDigestHex: revRecord3d.artifactDigestHex,
+        expectedFiles: sealed3d.manifest.files.map(expectedCloudFile),
         engineId: "three-3d",
         servingProfile: "standard-static",
         entry: "index.html",
@@ -2895,10 +2912,13 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
       });
       const sandboxHost3d = `g-${pub3d.release.releaseId}.bigsmart.cc`;
 
-      for (const file of sealed3d.manifest.files) {
-        expect(validateSafeRelativeArtifactPath(file.path).ok, `3D path must be safe ASCII: ${file.path}`).toBe(true);
-      }
-      for (const relPath of ["index.html", "assets/main.js", expectedCarTarget, expectedMp3Target, expectedGlbTarget]) {
+      expect(pub3d.manifest.artifactDigestHex).toBe(revRecord3d.artifactDigestHex);
+      expect(pub3d.manifest.files.map(f => f.path).sort()).toEqual(sealed3d.manifest.files.map(f => f.path).sort());
+      expect(pub3d.manifest.files.map(f => f.path)).toEqual(expect.arrayContaining(["index.html", "assets/main.js", expectedCarTarget, expectedMp3Target, expectedGlbTarget]));
+      for (const sealedEntry of sealed3d.manifest.files) {
+        const relPath = sealedEntry.path;
+        expect(validateSafeRelativeArtifactPath(relPath).ok, `3D path must be safe ASCII: ${relPath}`).toBe(true);
+        expect(relPath).toMatch(/^[\x21-\x7e]+$/);
         const res = await rawHttpRequest({
           port: cloud.port,
           hostHeader: sandboxHost3d,
@@ -2906,7 +2926,13 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
           path: `/${relPath}`,
         });
         expect(res.status, `sandbox 3D GET /${relPath}`).toBe(200);
-        const sealedEntry = sealed3d.manifest.files.find((f) => f.path === relPath)!;
+        if (relPath === "assets/main.js") {
+          expect(res.text()).toContain(expectedCarTarget);
+          expect(res.text()).toContain(expectedMp3Target);
+          expect(res.text()).toContain(expectedGlbTarget);
+          expect(res.text()).not.toMatch(/赛车贴图|背景音乐|赛车模型/);
+        }
+        expect(res.body.byteLength).toBe(sealedEntry.bytes);
         expect(sha256(res.body)).toBe(sealedEntry.sha256Hex);
       }
 

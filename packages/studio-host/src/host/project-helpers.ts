@@ -1277,6 +1277,7 @@ export async function resolveExternalWorkspaceChangesOp(
           });
           let localAppliedImport: AppliedAssetImportTransaction | null = null;
           if (preparedImport && preparedImport.plan.entries.length > 0) {
+            ctx.ledger.assertActiveLease(ctx.project.projectId, preSnapshotLease.leaseId, preSnapshotLease.workerEpoch);
             localAppliedImport = await applyWorkspaceAssetImportTransaction({
               canonicalWorkspaceDir: ctx.canonicalWorkspaceDir,
               plan: preparedImport.plan,
@@ -1295,6 +1296,8 @@ export async function resolveExternalWorkspaceChangesOp(
                 : { workspaceDir: ctx.canonicalWorkspaceDir, publishedSourceRev: baselineSourceRev },
             );
             snapSourceRev = snap.sourceRev;
+            await localAppliedImport?.verifyInstalled();
+            ctx.ledger.assertActiveLease(ctx.project.projectId, preSnapshotLease.leaseId, preSnapshotLease.workerEpoch);
           } catch (err) {
             if (localAppliedImport) {
               await localAppliedImport.rollbackOwnedChanges();
@@ -1308,6 +1311,7 @@ export async function resolveExternalWorkspaceChangesOp(
           }
 
           if (sync.previewRev === null) {
+            let committed = false;
             try {
               signal.throwIfAborted();
               host.assertNotClosing(ctx);
@@ -1320,6 +1324,7 @@ export async function resolveExternalWorkspaceChangesOp(
                 previousSourceRev: baselineSourceRev,
                 sourceRev: snapSourceRev,
               });
+              committed = true;
               ctx.ledger.completeWorkspaceSync({
                 projectId: ctx.project.projectId,
                 attemptId: preSnapshotLease.leaseId,
@@ -1329,7 +1334,8 @@ export async function resolveExternalWorkspaceChangesOp(
               await localAppliedImport?.cleanupBackup();
               return { unchanged: false as const, committedV0: true as const, sourceRev: snapSourceRev, appliedAssetImport: null };
             } catch (err) {
-              if (localAppliedImport) {
+              // Once the baseline has advanced, recovery owns the pending sync.
+              if (localAppliedImport && !committed) {
                 await localAppliedImport.rollbackOwnedChanges();
               }
               throw err;
@@ -1366,51 +1372,60 @@ export async function resolveExternalWorkspaceChangesOp(
       host.safeReleaseMaintenanceLease(ctx, preSnapshotLease.leaseId);
     }
 
-    const latestProj = ctx.ledger.getProject(ctx.project.projectId);
-    if (!latestProj) throw new Error("Project missing from ledger");
-    const summary = req.summary?.trim() || "采纳外部编辑器修改";
-    const preservedSnap =
-      ctx.ledger.getSessionSnapshot(ctx.project.projectId, sync.previewRev!) ??
-      (await (await createDeterministicStudioSession()).exportSnapshot());
-
-    const adoptSession: CodingSession = {
-      adapterKind: preservedSnap.adapterKind,
-      async run(runReq) {
-        signal.throwIfAborted();
-        await ctx.store.restoreSource(adoptedSourceRev, runReq.workspaceDir);
-        return {
-          attemptId: runReq.attemptId,
-          disposition: "settled",
-          settled: true,
-          cancelled: false,
-          finalText: summary,
-          inputTokens: 0,
-          outputTokens: 0,
-          costUsd: 0,
-          provider: "external-sync",
-          modelId: "external-workspace-adopt",
-          snapshot: preservedSnap,
-        };
-      },
-      async cancel() {},
-      async awaitSettled() {},
-      async exportSnapshot() {
-        return preservedSnap;
-      },
-      async restore() {},
-    };
-
     const rollbackAppliedImport = async (): Promise<void> => {
       if (!appliedAssetImport) return;
       const tx = appliedAssetImport;
       appliedAssetImport = null;
-      await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, () =>
-        tx.rollbackOwnedChanges(),
-      );
+      const lease = ctx.ledger.acquireMaintenanceLease(ctx.project.projectId);
+      try {
+        await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+          ctx.ledger.assertActiveLease(ctx.project.projectId, lease.leaseId, lease.workerEpoch);
+          const live = ctx.ledger.getProjectSyncState(ctx.project.projectId);
+          if (live?.casVersion !== req.expectedCasVersion || live.pendingSyncSourceRev !== null) {
+            throw new LedgerConflictError(`Project advanced during adoption. Recovery backup kept at ${tx.backupRelDir}`);
+          }
+          await tx.rollbackOwnedChanges();
+        });
+      } finally {
+        host.safeReleaseMaintenanceLease(ctx, lease.leaseId);
+      }
     };
 
     let turnResult: TurnExecutionResult;
     try {
+      const latestProj = ctx.ledger.getProject(ctx.project.projectId);
+      if (!latestProj) throw new Error("Project missing from ledger");
+      const summary = req.summary?.trim() || "采纳外部编辑器修改";
+      const preservedSnap =
+        ctx.ledger.getSessionSnapshot(ctx.project.projectId, sync.previewRev!) ??
+        (await (await createDeterministicStudioSession()).exportSnapshot());
+
+      const adoptSession: CodingSession = {
+        adapterKind: preservedSnap.adapterKind,
+        async run(runReq) {
+          signal.throwIfAborted();
+          await ctx.store.restoreSource(adoptedSourceRev, runReq.workspaceDir);
+          return {
+            attemptId: runReq.attemptId,
+            disposition: "settled",
+            settled: true,
+            cancelled: false,
+            finalText: summary,
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 0,
+            provider: "external-sync",
+            modelId: "external-workspace-adopt",
+            snapshot: preservedSnap,
+          };
+        },
+        async cancel() {},
+        async awaitSettled() {},
+        async exportSnapshot() {
+          return preservedSnap;
+        },
+        async restore() {},
+      };
       turnResult = await host.runOrchestratedTurn({
         ctx,
         kind: "edit",

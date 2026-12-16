@@ -1,4 +1,4 @@
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, linkSync, lstatSync } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -8,7 +8,6 @@ import {
   realpath,
   rm,
   rmdir,
-  unlink,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
@@ -20,13 +19,14 @@ import {
   validateSafeRelativeArtifactPath,
 } from "@pressmake/cloud-contract";
 import {
-  SandboxViolationError,
   WorkspaceEditConflictError,
   assertLocalNonNetworkRoot,
   assertNoSymlinkPath,
+  assertNoSymlinkPathSync,
   ensureParentDirsNoSymlink,
   inspectGlbBufferAsync,
   isOutsideRoot,
+  probeAmbientCgTextureBytes,
   probeImageBytes,
   readGlbDocument,
   renameWithWindowsRetry,
@@ -39,7 +39,7 @@ import {
   isOfflineArtSourceEntry,
   isOfflineArtSourcePath,
 } from "@pressmake/protocol";
-import { decodeUtf8, probeAudioAsset, sha256Hex } from "@pressmake/protocol/node";
+import { decodeUtf8, isOfflineBlendMaster, probeAudioAsset, sha256Hex } from "@pressmake/protocol/node";
 
 const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
 const O_NONBLOCK = process.platform === "win32" ? 0 : fsConstants.O_NONBLOCK;
@@ -56,7 +56,6 @@ const VARIANT_SEPARATOR_RE = /[\u2044\u2215\u2216\u29F5\u29F8\u29F9\uFE68\uFF0F\
 const RESERVED_GENERATED_ASSET_RE = /^assets\/(?:main\.js|style\.css|worker-[a-z0-9-]+\.(?:js|css))$/i;
 const WEB_ASSET_IMPORT_ENGINES = new Set(["phaser-2d", "three-3d"]);
 const KTX2_MAGIC = Buffer.from([0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a]);
-const EXR_MAGIC = Buffer.from([0x76, 0x2f, 0x31, 0x01]);
 const WOFF2_MAGIC = Buffer.from([0x77, 0x4f, 0x46, 0x32]);
 const EBML_MAGIC = Buffer.from([0x1a, 0x45, 0xdf, 0xa3]);
 
@@ -81,26 +80,11 @@ export const IMPORTABLE_MEDIA_EXTENSIONS = new Set([
   ".woff2",
 ]);
 
-const KNOWN_DISGUISE_CHECK_EXTENSIONS = new Set([
-  ...IMPORTABLE_MEDIA_EXTENSIONS,
-  ".bin",
-  ".env",
-  ".pem",
-  ".key",
-  ".sqlite",
-  ".sqlite3",
-  ".db",
-  ".map",
-  ".json",
-  ".txt",
-  ".js",
-  ".ts",
-  ".html",
-  ".css",
-  ".exe",
-  ".sh",
-  ".zip",
-]);
+// Lowercasing alone misses e.g. sharp S and the two lowercase Greek sigmas.
+// Keep this comparison key separate from the NFC spelling used for hashes and URLs.
+function collisionKey(relative: string): string {
+  return relative.normalize("NFKC").toLowerCase().toUpperCase().normalize("NFKC").toLowerCase();
+}
 
 export type AssetImportErrorCode =
   | "PATH_UNSAFE"
@@ -146,7 +130,7 @@ export interface VerifiedMediaInfo {
 export interface AssetImportCandidateInput {
   readonly rawRelPath: string;
   readonly bytes: Buffer;
-  readonly identity?: SourceFileIdentity;
+  readonly identity?: Omit<SourceFileIdentity, "sha256Hex"> & { readonly sha256Hex?: string };
   readonly sourceScope?: "assets" | "public" | "user-target";
 }
 
@@ -194,6 +178,7 @@ export interface AppliedAssetImportTransaction {
   readonly backupRelDir: string;
   readonly plan: AssetImportPlan;
   readonly rewrites: readonly PlannedConsumerFileRewrite[];
+  verifyInstalled(): Promise<void>;
   rollbackOwnedChanges(signal?: AbortSignal): Promise<void>;
   cleanupBackup(): Promise<void>;
 }
@@ -412,7 +397,7 @@ export function validateRawAssetImportPath(
     }
   }
 
-  const nfkcLowerPath = nfkcRelPath.toLowerCase();
+  const nfkcLowerPath = collisionKey(nfkcRelPath);
   if (
     nfkcLowerPath === "api/v1" ||
     nfkcLowerPath.startsWith("api/v1/") ||
@@ -430,6 +415,13 @@ export function validateRawAssetImportPath(
     throw new AssetImportPathError("PATH_COLLISION", `Asset path conflicts with reserved generated output filename: ${rawRelPath}`);
   }
 
+  if (!rawRelPath.startsWith("assets/") && !rawRelPath.startsWith("public/")) {
+    throw new AssetImportPathError("PATH_UNSAFE", `Import path must be under assets/ or public/: ${rawRelPath}`);
+  }
+  // Only the literal directory assets/env/ has the contract exception.
+  if (nfkcRelPath.startsWith("assets/env/") && !rawRelPath.startsWith("assets/env/")) {
+    throw new AssetImportPathError("SECRET_FILE_BLOCKED", `Invalid environment directory alias: ${rawRelPath}`);
+  }
   // Run secret file path check BEFORE any hashing/mapping (preserving exact `assets/env/` exception).
   for (const candidate of [rawRelPath, nfcRelPath, nfkcRelPath]) {
     const secretCheck = detectBlockedSecretFilePath(candidate, "file");
@@ -439,8 +431,9 @@ export function validateRawAssetImportPath(
   }
 
   const declaredExt = getLowercaseExtension(nfkcRelPath);
-  if (!declaredExt) {
-    throw new AssetImportPathError("EXTENSION_NOT_ALLOWED", `Asset file is missing an allowed media extension: ${rawRelPath}`);
+  if (declaredExt !== getLowercaseExtension(rawRelPath) ||
+      (!IMPORTABLE_MEDIA_EXTENSIONS.has(declaredExt) && declaredExt !== ".bin")) {
+    throw new AssetImportPathError("EXTENSION_NOT_ALLOWED", `Unsupported asset extension: ${rawRelPath}`);
   }
 
   return {
@@ -481,7 +474,8 @@ function hasWavRiffChunks(bytes: Buffer): boolean {
 function isAvifBytes(bytes: Buffer): boolean {
   if (bytes.byteLength < 16 || bytes.toString("latin1", 4, 8) !== "ftyp") return false;
   const boxSize = bytes.readUInt32BE(0);
-  if (boxSize < 16 || boxSize > bytes.byteLength) return false;
+  if (boxSize < 16 || boxSize > bytes.byteLength || !bytes.includes("av01", boxSize) ||
+      (!bytes.includes("mdat", boxSize) && !bytes.includes("idat", boxSize))) return false;
   const major = bytes.toString("latin1", 8, 12);
   if (major === "avif" || major === "avis") return true;
   for (let offset = 16; offset + 4 <= boxSize; offset += 4) {
@@ -494,13 +488,25 @@ function isAvifBytes(bytes: Buffer): boolean {
 function isWebmBytes(bytes: Buffer): boolean {
   if (bytes.byteLength < 20 || !bytes.subarray(0, 4).equals(EBML_MAGIC)) return false;
   const headerSlice = bytes.subarray(0, Math.min(bytes.byteLength, 128)).toString("latin1").toLowerCase();
-  return headerSlice.includes("webm");
+  return headerSlice.includes("webm") &&
+    bytes.includes(Buffer.from([0x18, 0x53, 0x80, 0x67])) && // Segment
+    bytes.includes(Buffer.from([0x16, 0x54, 0xae, 0x6b])) && // Tracks
+    bytes.includes(Buffer.from([0x1f, 0x43, 0xb6, 0x75])); // Cluster
 }
 
-function isRadianceHdrBytes(bytes: Buffer): boolean {
-  if (bytes.byteLength < 24) return false;
-  const head = bytes.subarray(0, Math.min(bytes.byteLength, 512)).toString("latin1");
-  return (head.startsWith("#?RADIANCE") || head.startsWith("#?RGBE")) && /FORMAT=32-bit_rle_(?:rgbe|xyze)/i.test(head);
+function isKtx2Texture(bytes: Buffer): boolean {
+  if (bytes.length < 104 || !bytes.subarray(0, 12).equals(KTX2_MAGIC) ||
+      !bytes.readUInt32LE(20) || ![1, 6].includes(bytes.readUInt32LE(36))) return false;
+  // A zero levelCount still requires one level index entry.
+  const levels = Math.max(1, bytes.readUInt32LE(40));
+  const endOfIndex = 80 + levels * 24;
+  if (levels > 32 || endOfIndex > bytes.length) return false;
+  for (let pos = 80; pos < endOfIndex; pos += 24) {
+    const offset = bytes.readBigUInt64LE(pos);
+    const length = bytes.readBigUInt64LE(pos + 8);
+    if (!length || offset < endOfIndex || offset + length > bytes.length) return false;
+  }
+  return true;
 }
 
 /**
@@ -531,6 +537,16 @@ export async function verifyImportedMediaBytes(params: {
   const ext = declaredExt.toLowerCase();
   if (ext === ".bin") {
     if (params.allowedGltfBinByteLength !== undefined && params.allowedGltfBinByteLength === bytes.byteLength) {
+      // glTF buffers have no magic of their own. Reject recognized foreign containers
+      // and credential material even when a document claims their exact length.
+      const head = bytes.toString("latin1", 0, 32);
+      if (/^(?:SQLite format 3\x00|MZ|\x7fELF|PK\x03\x04|\x89PNG|\xff\xd8\xff|glTF|RIFF|OggS|ID3|fLaC)/.test(head) ||
+          probeAudioAsset(bytes)) {
+        throw new AssetImportPathError("MEDIA_FORMAT_MISMATCH", `Unexpected file format in glTF buffer: ${rawRelPath}`);
+      }
+      if (scanTextForSecrets(bytes.toString("utf8"), rawRelPath).length) {
+        throw new AssetImportPathError("SECRET_FILE_BLOCKED", `Sensitive data in glTF buffer: ${rawRelPath}`);
+      }
       return { verifiedExt: "bin", mediaType: "application/octet-stream", declaredExt: ext };
     }
     throw new AssetImportPathError(
@@ -585,7 +601,7 @@ export async function verifyImportedMediaBytes(params: {
   }
 
   if (ext === ".ktx2") {
-    if (bytes.byteLength < 80 || !bytes.subarray(0, 12).equals(KTX2_MAGIC)) {
+    if (!isKtx2Texture(bytes)) {
       throw new AssetImportPathError("MEDIA_FORMAT_MISMATCH", `File "${rawRelPath}" is not a valid KTX2 texture`, {
         path: rawRelPath,
       });
@@ -607,7 +623,8 @@ export async function verifyImportedMediaBytes(params: {
         path: rawRelPath,
       });
     }
-    if (!/<svg[\s>]/i.test(text)) {
+    const svg = text.trim().replace(/^<\?xml\s[^?]*\?>\s*/i, "").replace(/^(?:<!--[\s\S]*?-->\s*)+/, "");
+    if (!/^<svg(?:[\s/>])/i.test(svg) || !/(?:<\/svg\s*>|\/>)$/i.test(svg)) {
       throw new AssetImportPathError("MEDIA_FORMAT_MISMATCH", `File "${rawRelPath}" does not contain a valid <svg> root`, {
         path: rawRelPath,
       });
@@ -706,7 +723,7 @@ export async function verifyImportedMediaBytes(params: {
       assetObj && typeof assetObj === "object" && !Array.isArray(assetObj)
         ? (assetObj as { version?: unknown }).version
         : null;
-    if (typeof version !== "string" || !version.trim()) {
+    if (version !== "2.0") {
       throw new AssetImportPathError("MEDIA_FORMAT_MISMATCH", `glTF file "${rawRelPath}" is missing valid asset.version`, {
         path: rawRelPath,
       });
@@ -722,26 +739,22 @@ export async function verifyImportedMediaBytes(params: {
     return { verifiedExt: "gltf", mediaType: "model/gltf+json", declaredExt: ext };
   }
 
-  if (ext === ".hdr") {
-    if (!isRadianceHdrBytes(bytes)) {
-      throw new AssetImportPathError("MEDIA_FORMAT_MISMATCH", `File "${rawRelPath}" is not a valid Radiance HDR image`, {
-        path: rawRelPath,
-      });
+  if (ext === ".hdr" || ext === ".exr") {
+    try {
+      probeAmbientCgTextureBytes(rawRelPath, bytes, Number.MAX_SAFE_INTEGER);
+      if (ext === ".hdr" && !/FORMAT=32-bit_rle_(?:rgbe|xyze)/i.test(bytes.toString("latin1", 0, 4096))) {
+        throw new Error("Missing HDR format");
+      }
+    } catch {
+      throw new AssetImportPathError("MEDIA_FORMAT_MISMATCH", `Invalid environment texture: ${rawRelPath}`);
     }
-    return { verifiedExt: "hdr", mediaType: "application/octet-stream", declaredExt: ext };
-  }
-
-  if (ext === ".exr") {
-    if (bytes.byteLength < 32 || !bytes.subarray(0, 4).equals(EXR_MAGIC)) {
-      throw new AssetImportPathError("MEDIA_FORMAT_MISMATCH", `File "${rawRelPath}" is not a valid OpenEXR image`, {
-        path: rawRelPath,
-      });
-    }
-    return { verifiedExt: "exr", mediaType: "application/octet-stream", declaredExt: ext };
+    return { verifiedExt: ext.slice(1), mediaType: "application/octet-stream", declaredExt: ext };
   }
 
   if (ext === ".woff2") {
-    if (bytes.byteLength < 48 || !bytes.subarray(0, 4).equals(WOFF2_MAGIC)) {
+    if (bytes.byteLength <= 48 || !bytes.subarray(0, 4).equals(WOFF2_MAGIC) ||
+        bytes.readUInt32BE(8) !== bytes.length || !bytes.readUInt16BE(12) ||
+        !bytes.readUInt32BE(20) || bytes.readUInt32BE(20) > bytes.length - 48) {
       throw new AssetImportPathError("MEDIA_FORMAT_MISMATCH", `File "${rawRelPath}" is not a valid WOFF2 font`, {
         path: rawRelPath,
       });
@@ -763,8 +776,20 @@ export async function assertExternalSourceMatchesExpectedMedia(params: {
   readonly maxSingleFileBytes?: number;
   readonly signal?: AbortSignal;
 }): Promise<VerifiedMediaInfo> {
-  const baseName = path.basename(params.sourceFilePath);
-  const secretCheck = detectBlockedSecretFilePath(baseName, "file");
+  const declaredExt = validateExternalSourceName(params.sourceFilePath, params.expectedKind);
+  return verifyImportedMediaBytes({
+    rawRelPath: path.basename(params.sourceFilePath),
+    declaredExt,
+    bytes: params.bytes,
+    ...(params.maxSingleFileBytes !== undefined ? { maxSingleFileBytes: params.maxSingleFileBytes } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
+  });
+}
+
+// The picker authorizes an absolute path. Only its leaf is a media declaration.
+export function validateExternalSourceName(sourceFilePath: string, expectedKind: "image" | "audio" | "model3d"): string {
+  const baseName = path.basename(sourceFilePath);
+  const secretCheck = detectBlockedSecretFilePath(baseName.normalize("NFKC"), "file");
   if (secretCheck.blocked) {
     throw new AssetImportPathError("SECRET_FILE_BLOCKED", secretCheck.reason, { sourceFilePath: baseName });
   }
@@ -775,31 +800,25 @@ export async function assertExternalSourceMatchesExpectedMedia(params: {
       `Local asset file "${baseName}" must include a valid media file extension`,
     );
   }
-  if (!KNOWN_DISGUISE_CHECK_EXTENSIONS.has(declaredExt) || !IMPORTABLE_MEDIA_EXTENSIONS.has(declaredExt)) {
+  if (!IMPORTABLE_MEDIA_EXTENSIONS.has(declaredExt)) {
     throw new AssetImportPathError(
       "EXTENSION_NOT_ALLOWED",
       `Local asset file "${baseName}" has unsupported extension "${declaredExt}"`,
     );
   }
   const expectedExts =
-    params.expectedKind === "image"
+    expectedKind === "image"
       ? new Set([".png", ".jpg", ".jpeg", ".webp"])
-      : params.expectedKind === "audio"
+      : expectedKind === "audio"
         ? new Set([".wav", ".mp3", ".ogg", ".flac", ".m4a"])
         : new Set([".glb"]);
   if (!expectedExts.has(declaredExt)) {
     throw new AssetImportPathError(
       "MEDIA_FORMAT_MISMATCH",
-      `Local ${params.expectedKind} asset "${baseName}" has incompatible extension "${declaredExt}"`,
+      `Local ${expectedKind} asset "${baseName}" has incompatible extension "${declaredExt}"`,
     );
   }
-  return verifyImportedMediaBytes({
-    rawRelPath: baseName,
-    declaredExt,
-    bytes: params.bytes,
-    ...(params.maxSingleFileBytes !== undefined ? { maxSingleFileBytes: params.maxSingleFileBytes } : {}),
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
+  return declaredExt;
 }
 
 function assertNoFileDirectoryPrefixCollisions(
@@ -816,6 +835,7 @@ function assertNoFileDirectoryPrefixCollisions(
       );
     }
     const segs = item.nfkcLower.split("/");
+    const spelling = item.display.split("/");
     let prefix = "";
     for (let i = 0; i < segs.length - 1; i++) {
       prefix = prefix ? `${prefix}/${segs[i]!}` : segs[i]!;
@@ -826,7 +846,12 @@ function assertNoFileDirectoryPrefixCollisions(
           `File/directory collision between file "${existingFile}" and ancestor of "${item.display}"`,
         );
       }
-      if (!dirSet.has(prefix)) dirSet.set(prefix, item.display);
+      const originalPrefix = spelling.slice(0, i + 1).join("/");
+      const prior = dirSet.get(prefix);
+      if (prior && prior !== originalPrefix) {
+        throw new AssetImportPathError("PATH_COLLISION", `Directory aliases: "${prior}" and "${originalPrefix}"`);
+      }
+      dirSet.set(prefix, originalPrefix);
     }
     if (!fileSet.has(item.nfkcLower)) fileSet.set(item.nfkcLower, item.display);
   }
@@ -862,7 +887,7 @@ export async function planAssetImport(
   const existingNfkcLowerSet = new Map<string, string>();
   for (const existing of existingPaths) {
     const nfc = existing.normalize("NFC");
-    const nfkcLower = existing.normalize("NFKC").toLowerCase();
+    const nfkcLower = collisionKey(existing);
     const prevNfc = existingNfcSet.get(nfc);
     if (prevNfc && prevNfc !== existing) {
       throw new AssetImportPathError(
@@ -881,7 +906,7 @@ export async function planAssetImport(
     existingNfkcLowerSet.set(nfkcLower, existing);
   }
 
-  const candidateRawSet = new Set(candidates.map((c) => c.rawRelPath));
+  const candidateRawSet = new Set<string>();
   const candidateNfcSet = new Map<string, string>();
   const candidateNfkcLowerSet = new Map<string, string>();
 
@@ -893,6 +918,9 @@ export async function planAssetImport(
   for (const input of candidates) {
     options.signal?.throwIfAborted();
     const validated = validateRawAssetImportPath(input.rawRelPath, { maxPathLength, maxPathDepth });
+    if (input.sourceScope && !input.rawRelPath.startsWith(input.sourceScope === "public" ? "public/" : "assets/")) {
+      throw new AssetImportPathError("PATH_UNSAFE", "Asset import scope does not match its source directory");
+    }
     const prevCandidateNfc = candidateNfcSet.get(validated.nfcRelPath);
     if (prevCandidateNfc !== undefined) {
       throw new AssetImportPathError(
@@ -926,8 +954,15 @@ export async function planAssetImport(
       );
     }
 
-    validatedInputs.push({ input, validated });
+    if (!isAlreadySafeAsciiAssetPath(input.rawRelPath)) {
+      candidateRawSet.add(input.rawRelPath);
+      validatedInputs.push({ input, validated });
+    }
   }
+
+  assertNoFileDirectoryPrefixCollisions(
+    [...existingNfkcLowerSet, ...candidateNfkcLowerSet].map(([nfkcLower, display]) => ({ nfkcLower, display })),
+  );
 
   // Sort deterministically by canonical NFC relative path.
   validatedInputs.sort((a, b) =>
@@ -957,7 +992,7 @@ export async function planAssetImport(
   const targetNfkcLowerSet = new Map<string, string>();
   const untouchedNfkcLowerSet = new Map<string, string>();
   for (const untouched of untouchedExistingPaths) {
-    untouchedNfkcLowerSet.set(untouched.normalize("NFKC").toLowerCase(), untouched);
+    untouchedNfkcLowerSet.set(collisionKey(untouched), untouched);
   }
 
   for (const { input, validated } of validatedInputs) {
@@ -983,13 +1018,20 @@ export async function planAssetImport(
       );
     }
 
-    const byteSha256 = input.identity?.sha256Hex ?? sha256Hex(input.bytes);
+    const byteSha256 = sha256Hex(input.bytes);
+    if (input.identity && (input.identity.size !== input.bytes.byteLength ||
+        (input.identity.sha256Hex !== undefined && input.identity.sha256Hex !== byteSha256))) {
+      throw new AssetImportPathError("MEDIA_FORMAT_MISMATCH", `Asset identity mismatch: ${input.rawRelPath}`);
+    }
     const targetRelPath = computeDeterministicImportedAssetPath(
       validated.nfcRelPath,
       byteSha256,
       verified.verifiedExt,
     );
-    const targetNfkcLower = targetRelPath.normalize("NFKC").toLowerCase();
+    if (targetRelPath.length > maxPathLength || targetRelPath.split("/").length > maxPathDepth) {
+      throw new AssetImportPathError("LIMIT_EXCEEDED", `Normalized path exceeds workspace limits: ${targetRelPath}`);
+    }
+    const targetNfkcLower = collisionKey(targetRelPath);
 
     const conflictingExisting = untouchedNfkcLowerSet.get(targetNfkcLower);
     if (conflictingExisting !== undefined) {
@@ -1022,7 +1064,7 @@ export async function planAssetImport(
       sourceScope:
         input.sourceScope ??
         (validated.nfcRelPath.startsWith("public/") ? "public" : "assets"),
-      ...(input.identity ? { identity: input.identity } : {}),
+      ...(input.identity ? { identity: { ...input.identity, sha256Hex: byteSha256 } } : {}),
       payload: input.bytes,
     };
 
@@ -1034,8 +1076,8 @@ export async function planAssetImport(
 
   // Enforce file/directory prefix collision checks across the final post-import tree!
   assertNoFileDirectoryPrefixCollisions([
-    ...untouchedExistingPaths.map((p) => ({ nfkcLower: p.normalize("NFKC").toLowerCase(), display: p })),
-    ...entries.map((e) => ({ nfkcLower: e.targetRelPath.normalize("NFKC").toLowerCase(), display: e.targetRelPath })),
+    ...[...existingNfkcLowerSet].map(([nfkcLower, display]) => ({ nfkcLower, display })),
+    ...entries.map((e) => ({ nfkcLower: collisionKey(e.targetRelPath), display: e.targetRelPath })),
   ]);
 
   return {
@@ -1056,6 +1098,17 @@ export async function readWorkspaceFileWithIdentity(
   maxBytes: number,
   signal?: AbortSignal,
 ): Promise<{ readonly bytes: Buffer; readonly identity: SourceFileIdentity }> {
+  const { bytes, identity } = await readWorkspaceFileBeforeHash(canonicalWorkspaceRoot, relPosixPath, maxBytes, signal);
+  return { bytes, identity: { ...identity, sha256Hex: sha256Hex(bytes) } };
+}
+
+// Candidate digests are computed only after validating the original name and probing the bytes.
+export async function readWorkspaceFileBeforeHash(
+  canonicalWorkspaceRoot: string,
+  relPosixPath: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<{ readonly bytes: Buffer; readonly identity: Omit<SourceFileIdentity, "sha256Hex"> }> {
   signal?.throwIfAborted();
   assertLocalNonNetworkRoot(canonicalWorkspaceRoot);
   if (
@@ -1109,6 +1162,7 @@ export async function readWorkspaceFileWithIdentity(
   const handle = await open(cur, fsConstants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   try {
     const opened = await handle.stat({ bigint: true });
+    await assertNoSymlinkPath(cur, { leaf: "file" });
     const postOpen = await lstat(cur, { bigint: true });
     if (
       !opened.isFile() ||
@@ -1153,8 +1207,12 @@ export async function readWorkspaceFileWithIdentity(
       chunks.push(buf.subarray(0, bytesRead));
     }
 
+    await assertNoSymlinkPath(cur, { leaf: "file" });
+    const named = await lstat(cur, { bigint: true });
     const afterRead = await handle.stat({ bigint: true });
     if (
+      named.dev !== opened.dev || named.ino !== opened.ino ||
+      afterRead.mtimeNs !== opened.mtimeNs || afterRead.ctimeNs !== opened.ctimeNs ||
       afterRead.dev !== opened.dev ||
       afterRead.ino !== opened.ino ||
       afterRead.size !== BigInt(total) ||
@@ -1176,7 +1234,6 @@ export async function readWorkspaceFileWithIdentity(
         size: total,
         mtimeNs: afterRead.mtimeNs,
         ctimeNs: afterRead.ctimeNs,
-        sha256Hex: sha256Hex(bytes),
       },
     };
   } finally {
@@ -1233,20 +1290,16 @@ export async function scanWorkspaceForAssetImport(
         });
       }
       if (st.isDirectory()) {
-        if (depth + 1 > (options.limits?.maxPathDepth ?? CLOUD_LIMITS.maxPathDepth)) {
-          throw new AssetImportPathError(
-            "LIMIT_EXCEEDED",
-            `Directory depth exceeds maximum (${options.limits?.maxPathDepth ?? CLOUD_LIMITS.maxPathDepth}): ${rel}`,
-            { path: rel },
-          );
-        }
+        await assertNoSymlinkPath(full, { leaf: "directory" });
         await walk(full, rel, depth + 1);
       } else if (st.isFile()) {
         allTrackedFiles.push(rel);
-        if (rel.startsWith("assets/") && !isOfflineArtSourcePath(rel)) {
+        if (isOfflineArtSourcePath(rel) || isOfflineBlendMaster(rel)) continue;
+        if (rel.startsWith("assets/")) {
           if (isAlreadySafeAsciiAssetPath(rel)) {
             safeAssetFiles.push(rel);
           } else {
+            validateRawAssetImportPath(rel, options.limits);
             unsafeAssetFiles.push(rel);
           }
         } else if (rel.startsWith("public/")) {
@@ -1283,6 +1336,7 @@ async function verifyDiskIdentityMatches(
       live.identity.dev === expected.dev &&
       live.identity.ino === expected.ino &&
       live.identity.size === expected.size &&
+      live.identity.mtimeNs === expected.mtimeNs &&
       live.identity.sha256Hex === expected.sha256Hex
     );
   } catch (err) {
@@ -1301,75 +1355,6 @@ async function pathExistsOnDisk(absPath: string): Promise<boolean> {
   }
 }
 
-async function writeFileExclusiveVerified(
-  canonicalRoot: string,
-  relPosixPath: string,
-  bytes: Buffer,
-  signal?: AbortSignal,
-): Promise<{ readonly absPath: string; readonly dev: bigint; readonly ino: bigint; readonly sha256Hex: string }> {
-  signal?.throwIfAborted();
-  const segments = relPosixPath.split("/");
-  await ensureParentDirsNoSymlink(canonicalRoot, segments);
-  const absPath = path.join(canonicalRoot, ...segments);
-  const handle = await open(
-    absPath,
-    fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | O_NOFOLLOW,
-    0o644,
-  );
-  try {
-    await handle.writeFile(bytes);
-    await handle.sync();
-    const st = await handle.stat({ bigint: true });
-    return {
-      absPath,
-      dev: st.dev,
-      ino: st.ino,
-      sha256Hex: sha256Hex(bytes),
-    };
-  } catch (err) {
-    await handle.close().catch(() => {});
-    await unlink(absPath).catch(() => {});
-    throw err;
-  } finally {
-    await handle.close().catch(() => {});
-  }
-}
-
-async function atomicReplaceExistingFile(
-  canonicalRoot: string,
-  relPosixPath: string,
-  bytes: Buffer,
-  signal?: AbortSignal,
-): Promise<{ readonly sha256Hex: string; readonly dev: bigint; readonly ino: bigint }> {
-  signal?.throwIfAborted();
-  const segments = relPosixPath.split("/");
-  const parentDir = await ensureParentDirsNoSymlink(canonicalRoot, segments);
-  const destPath = path.join(canonicalRoot, ...segments);
-  const tempPath = path.join(parentDir, `.pm-import-tmp-${randomUUID()}`);
-  const handle = await open(
-    tempPath,
-    fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | O_NOFOLLOW,
-    0o644,
-  );
-  try {
-    await handle.writeFile(bytes);
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  try {
-    await renameWithWindowsRetry(tempPath, destPath, signal);
-    const st = await lstat(destPath, { bigint: true });
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new SandboxViolationError(`Replaced file failed regular-file verification: ${relPosixPath}`);
-    }
-    return { sha256Hex: sha256Hex(bytes), dev: st.dev, ino: st.ino };
-  } catch (err) {
-    await unlink(tempPath).catch(() => {});
-    throw err;
-  }
-}
-
 async function removeEmptyDirsUpTo(
   canonicalRoot: string,
   relFilePath: string,
@@ -1380,6 +1365,7 @@ async function removeEmptyDirsUpTo(
     if (keepTopLevelAssets && segs.length === 1 && segs[0] === "assets") break;
     const dirAbs = path.join(canonicalRoot, ...segs);
     try {
+      await assertNoSymlinkPath(dirAbs, { leaf: "directory" });
       const entries = await readdir(dirAbs);
       if (entries.length > 0) break;
       await rmdir(dirAbs);
@@ -1419,6 +1405,29 @@ export async function applyWorkspaceAssetImportTransaction(params: {
   const maxBytes = params.maxSingleFileBytes ?? CLOUD_LIMITS.maxSingleFileBytes;
   signal?.throwIfAborted();
 
+  // Revalidate destinations before ever joining them to the private backup root.
+  for (const entry of plan.entries) {
+    const raw = validateRawAssetImportPath(entry.rawRelPath);
+    if (!entry.identity || entry.byteSha256 !== entry.identity.sha256Hex ||
+        sha256Hex(entry.payload) !== entry.byteSha256 ||
+        entry.targetRelPath !== computeDeterministicImportedAssetPath(raw.nfcRelPath, entry.byteSha256, entry.verifiedExt)) {
+      throw new AssetImportPathError("PATH_UNSAFE", `Invalid asset import plan: ${entry.rawRelPath}`);
+    }
+  }
+  for (const rw of rewrites) {
+    if (rw.isImportedGltf) {
+      const entry = plan.byRawRelPath.get(rw.relPath);
+      if (entry?.verifiedExt !== "gltf" || entry.targetRelPath !== rw.finalRelPath ||
+          entry.byteSha256 !== rw.identity.sha256Hex) {
+        throw new AssetImportPathError("PATH_UNSAFE", "Unexpected glTF rewrite destination");
+      }
+    } else {
+      assertTrackedSourcePath(rw.relPath);
+    }
+    if (sha256Hex(rw.originalContent) !== rw.identity.sha256Hex || Buffer.byteLength(rw.updatedContent) > maxBytes) {
+      throw new AssetImportPathError("PATH_UNSAFE", `Invalid or oversized reference rewrite: ${rw.relPath}`);
+    }
+  }
   await assertNoSymlinkPath(canonicalWorkspaceDir, { leaf: "directory" });
   const canonicalRoot = await realpath(canonicalWorkspaceDir);
   const metaDir = path.join(canonicalRoot, ".pressmake");
@@ -1443,92 +1452,145 @@ export async function applyWorkspaceAssetImportTransaction(params: {
     }
   }
 
-  // Track owned disk mutations for precise rollback that NEVER clobbers concurrent external edits.
-  const createdTargets: Array<{ readonly relPath: string; readonly sha256Hex: string }> = [];
-  const modifiedConsumers: Array<{
-    readonly relPath: string;
-    readonly backupAbsPath: string;
-    readonly newSha256Hex: string;
-  }> = [];
-  const removedSources: Array<{
-    readonly relPath: string;
-    readonly backupAbsPath: string;
-  }> = [];
-
+  const installed = new Map<string, SourceFileIdentity>();
+  const displaced = new Map<string, { saved: string; identity: SourceFileIdentity }>();
   let preserveBackupOnCleanup = false;
+  const absolute = (rel: string) => path.join(canonicalRoot, ...rel.split("/"));
+  const conflict = (rel: string) => new WorkspaceEditConflictError(
+    `Concurrent external edit during asset import: ${rel}`,
+    { reason: "changed", changedFiles: [rel], changedFileCount: 1 },
+  );
+  const cleanupBackup = async () => {
+    if (preserveBackupOnCleanup) return;
+    // A process may have kept an editor handle to a displaced original during
+    // the build. Never delete its late save along with our recovery files.
+    for (const [rel, { saved, identity }] of displaced) {
+      if (!await verifyDiskIdentityMatches(txDir, path.basename(saved), identity, maxBytes)) {
+        preserveBackupOnCleanup = true;
+        throw new WorkspaceEditConflictError(
+          `Late edit of "${rel}" retained in ${path.relative(canonicalRoot, saved)}. Original backup: ${backupRelDir}`,
+          { reason: "changed", changedFiles: [rel], changedFileCount: 1 },
+        );
+      }
+    }
+    await assertNoSymlinkPath(txDir, { leaf: "directory" });
+    await rm(txDir, { recursive: true, force: true });
+  };
+
+  // A check followed by rename-over or unlink can destroy a racing editor save.
+  // Claim the old inode into private storage, then verify what actually moved.
+  // A hard link publishes the complete new file only if the destination is absent.
+  const claim = async (
+    rel: string,
+    expected: SourceFileIdentity,
+    abort?: AbortSignal,
+    replacing = false,
+  ) => {
+    if (!await verifyDiskIdentityMatches(canonicalRoot, rel, expected, maxBytes, abort)) throw conflict(rel);
+    const saved = path.join(txDir, randomUUID());
+    const original = absolute(rel);
+    await renameWithWindowsRetry(original, saved, abort, () => {
+      assertNoSymlinkPathSync(original, { leaf: "file" });
+      assertNoSymlinkPathSync(txDir, { leaf: "directory" });
+      const st = lstatSync(original, { bigint: true });
+      if (st.dev !== expected.dev || st.ino !== expected.ino ||
+          st.mtimeNs !== expected.mtimeNs || st.ctimeNs !== expected.ctimeNs) throw conflict(rel);
+    });
+    try {
+      // Keep the replace window free of asynchronous I/O. The old bytes were
+      // hashed just before rename and verifyInstalled checks the saved file again.
+      const held = lstatSync(saved, { bigint: true });
+      if (!held.isFile() || held.dev !== expected.dev || held.ino !== expected.ino ||
+          held.size !== BigInt(expected.size) || held.mtimeNs !== expected.mtimeNs) throw conflict(rel);
+      if (!replacing && !await verifyDiskIdentityMatches(txDir, path.basename(saved), expected, maxBytes)) {
+        throw conflict(rel);
+      }
+    } catch (err) {
+      preserveBackupOnCleanup = true;
+      await restoreClaim(rel, saved).catch(() => {});
+      throw err;
+    }
+    return saved;
+  };
+  const restoreClaim = async (rel: string, saved: string) => {
+    await ensureParentDirsNoSymlink(canonicalRoot, rel.split("/"));
+    assertNoSymlinkPathSync(saved, { leaf: "file" });
+    assertNoSymlinkPathSync(path.dirname(absolute(rel)), { leaf: "directory" });
+    linkSync(saved, absolute(rel));
+  };
+  const install = async (rel: string, bytes: Buffer, replace?: SourceFileIdentity) => {
+    signal?.throwIfAborted();
+    const staged = path.join(txDir, randomUUID());
+    await assertNoSymlinkPath(txDir, { leaf: "directory" });
+    const handle = await open(staged, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | O_NOFOLLOW, 0o644);
+    try {
+      await handle.writeFile(bytes);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    const { identity } = await readWorkspaceFileWithIdentity(txDir, path.basename(staged), maxBytes, signal);
+    if (identity.sha256Hex !== sha256Hex(bytes)) throw conflict(rel);
+    const parent = await ensureParentDirsNoSymlink(canonicalRoot, rel.split("/"));
+    if (replace) {
+      displaced.set(rel, { saved: await claim(rel, replace, signal, true), identity: replace });
+    }
+    signal?.throwIfAborted();
+    assertNoSymlinkPathSync(parent, { leaf: "directory" });
+    assertNoSymlinkPathSync(staged, { leaf: "file" });
+    try {
+      linkSync(staged, absolute(rel));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") throw conflict(rel);
+      throw err;
+    }
+    // Linking changes ctime. Record the installed inode before yielding to any editor.
+    const st = lstatSync(staged, { bigint: true });
+    installed.set(rel, { ...identity, ctimeNs: st.ctimeNs });
+  };
+  const verifyInstalled = async () => {
+    for (const [rel, identity] of installed) {
+      if (!await verifyDiskIdentityMatches(canonicalRoot, rel, identity, maxBytes, signal)) throw conflict(rel);
+    }
+    for (const [rel, { saved, identity }] of displaced) {
+      if ((!installed.has(rel) && await pathExistsOnDisk(absolute(rel))) ||
+          !await verifyDiskIdentityMatches(txDir, path.basename(saved), identity, maxBytes, signal)) {
+        throw conflict(rel);
+      }
+    }
+  };
 
   const rollbackOwnedChanges = async (rollbackSignal?: AbortSignal): Promise<void> => {
-    const conflictFiles: string[] = [];
-
-    // 1. Restore removed original source files ONLY if path is still empty.
-    for (let i = removedSources.length - 1; i >= 0; i--) {
-      const removed = removedSources[i]!;
-      const destAbs = path.join(canonicalRoot, ...removed.relPath.split("/"));
-      if (await pathExistsOnDisk(destAbs)) {
-        conflictFiles.push(removed.relPath);
-        preserveBackupOnCleanup = true;
-        continue;
-      }
-      const backupBytes = await readFileNoSymlink(removed.backupAbsPath);
-      await ensureParentDirsNoSymlink(canonicalRoot, removed.relPath.split("/"));
-      await writeFileExclusiveVerified(canonicalRoot, removed.relPath, backupBytes, rollbackSignal);
-    }
-
-    // 2. Restore modified consumer files ONLY if disk still holds our exact post-install bytes.
-    for (let i = modifiedConsumers.length - 1; i >= 0; i--) {
-      const mod = modifiedConsumers[i]!;
-      let currentMatches = false;
+    const conflicts = new Set<string>();
+    for (const [rel, identity] of [...installed].reverse()) {
       try {
-        const live = await readWorkspaceFileWithIdentity(canonicalRoot, mod.relPath, maxBytes, rollbackSignal);
-        currentMatches = live.identity.sha256Hex === mod.newSha256Hex;
+        await claim(rel, identity, rollbackSignal);
       } catch {
-        currentMatches = false;
+        conflicts.add(rel);
       }
-      if (!currentMatches) {
-        conflictFiles.push(mod.relPath);
-        preserveBackupOnCleanup = true;
-        continue;
-      }
-      const backupBytes = await readFileNoSymlink(mod.backupAbsPath);
-      await atomicReplaceExistingFile(canonicalRoot, mod.relPath, backupBytes, rollbackSignal);
     }
-
-    // 3. Remove newly created targets ONLY if disk still holds our exact written bytes.
-    for (let i = createdTargets.length - 1; i >= 0; i--) {
-      const created = createdTargets[i]!;
-      let currentMatches = false;
+    for (const [rel, { saved, identity }] of [...displaced].reverse()) {
+      if (conflicts.has(rel)) continue;
       try {
-        const live = await readWorkspaceFileWithIdentity(canonicalRoot, created.relPath, maxBytes, rollbackSignal);
-        currentMatches = live.identity.sha256Hex === created.sha256Hex;
+        const intact = await verifyDiskIdentityMatches(txDir, path.basename(saved), identity, maxBytes);
+        // Reattach even an edited original inode, keeping the pristine backup for recovery.
+        await restoreClaim(rel, saved);
+        if (!intact) conflicts.add(rel);
       } catch {
-        currentMatches = false;
+        conflicts.add(rel);
       }
-      if (!currentMatches) {
-        conflictFiles.push(created.relPath);
-        preserveBackupOnCleanup = true;
-        continue;
-      }
-      await unlink(path.join(canonicalRoot, ...created.relPath.split("/"))).catch(() => {});
     }
-
     if (!importedDirExistedBefore) {
       await removeEmptyDirsUpTo(canonicalRoot, "assets/imported/placeholder", true);
     }
-
-    if (!preserveBackupOnCleanup) {
-      await rm(txDir, { recursive: true, force: true }).catch(() => {});
-    }
-
-    if (conflictFiles.length > 0) {
+    if (conflicts.size || preserveBackupOnCleanup) {
+      preserveBackupOnCleanup = true;
       throw new WorkspaceEditConflictError(
-        `Concurrent external edit detected during rollback; external changes were preserved (${conflictFiles.join(", ")}). Backup kept at ${backupRelDir}`,
-        {
-          reason: "changed",
-          changedFiles: [...new Set(conflictFiles)],
-          changedFileCount: new Set(conflictFiles).size,
-        },
+        `Concurrent edits preserved during rollback (${[...conflicts].join(", ")}). Backup kept at ${backupRelDir}`,
+        { reason: "changed", changedFiles: [...conflicts], changedFileCount: conflicts.size },
       );
     }
+    await cleanupBackup();
   };
 
   try {
@@ -1545,13 +1607,12 @@ export async function applyWorkspaceAssetImportTransaction(params: {
       consumers: [],
     };
 
-    const sourceBackupAbs = new Map<string, string>();
     for (const entry of plan.entries) {
       signal?.throwIfAborted();
       const backupAbs = path.join(backupDir, ...entry.rawRelPath.split("/"));
-      await mkdir(path.dirname(backupAbs), { recursive: true });
+      await assertNoSymlinkPath(backupDir, { leaf: "directory" });
+      await ensureParentDirsNoSymlink(backupDir, path.relative(backupDir, backupAbs).split(path.sep));
       await writeFile(backupAbs, entry.payload, { flag: "wx", mode: 0o600 });
-      sourceBackupAbs.set(entry.rawRelPath, backupAbs);
       backupManifest.assets.push({
         rawRelPath: entry.rawRelPath,
         targetRelPath: entry.targetRelPath,
@@ -1559,13 +1620,12 @@ export async function applyWorkspaceAssetImportTransaction(params: {
       });
     }
 
-    const consumerBackupAbs = new Map<string, string>();
     for (const rw of consumerFileRewrites) {
       signal?.throwIfAborted();
       const backupAbs = path.join(backupDir, ...rw.relPath.split("/"));
-      await mkdir(path.dirname(backupAbs), { recursive: true });
+      await assertNoSymlinkPath(backupDir, { leaf: "directory" });
+      await ensureParentDirsNoSymlink(backupDir, path.relative(backupDir, backupAbs).split(path.sep));
       await writeFile(backupAbs, Buffer.from(rw.originalContent, "utf8"), { flag: "wx", mode: 0o600 });
-      consumerBackupAbs.set(rw.relPath, backupAbs);
       backupManifest.consumers.push({
         relPath: rw.relPath,
         sha256Hex: rw.identity.sha256Hex,
@@ -1611,12 +1671,11 @@ export async function applyWorkspaceAssetImportTransaction(params: {
       }
     }
 
-    // Step 3: Install new ASCII target files exclusively (O_CREAT | O_EXCL).
+    // Step 3: Publish complete staged files with exclusive destination links.
     for (const entry of plan.entries) {
       signal?.throwIfAborted();
       const bytesToWrite = importedGltfContentByTarget.get(entry.targetRelPath) ?? entry.payload;
-      const written = await writeFileExclusiveVerified(canonicalRoot, entry.targetRelPath, bytesToWrite, signal);
-      createdTargets.push({ relPath: entry.targetRelPath, sha256Hex: written.sha256Hex });
+      await install(entry.targetRelPath, bytesToWrite);
     }
     await onStep?.({ phase: "after_install_targets" });
 
@@ -1624,43 +1683,20 @@ export async function applyWorkspaceAssetImportTransaction(params: {
     for (const rw of consumerFileRewrites) {
       signal?.throwIfAborted();
       await onStep?.({ phase: "before_write_consumer", relPath: rw.relPath });
-      const stillMatches = await verifyDiskIdentityMatches(canonicalRoot, rw.relPath, rw.identity, maxBytes, signal);
-      if (!stillMatches) {
-        throw new WorkspaceEditConflictError(
-          `Concurrent external edit modified "${rw.relPath}" during import; external edits were preserved.`,
-          { reason: "changed", changedFiles: [rw.relPath], changedFileCount: 1 },
-        );
-      }
-      const nextBytes = Buffer.from(rw.updatedContent, "utf8");
-      const replaced = await atomicReplaceExistingFile(canonicalRoot, rw.relPath, nextBytes, signal);
-      modifiedConsumers.push({
-        relPath: rw.relPath,
-        backupAbsPath: consumerBackupAbs.get(rw.relPath)!,
-        newSha256Hex: replaced.sha256Hex,
-      });
+      await install(rw.relPath, Buffer.from(rw.updatedContent, "utf8"), rw.identity);
     }
 
     // Step 5: Remove original moved source files ONLY AFTER re-verifying identity!
     for (const entry of plan.entries) {
       signal?.throwIfAborted();
       await onStep?.({ phase: "before_unlink_source", relPath: entry.rawRelPath });
-      const stillMatches = await verifyDiskIdentityMatches(canonicalRoot, entry.rawRelPath, entry.identity!, maxBytes, signal);
-      if (!stillMatches) {
-        throw new WorkspaceEditConflictError(
-          `Concurrent external edit modified "${entry.rawRelPath}" during import; external edits were preserved.`,
-          { reason: "changed", changedFiles: [entry.rawRelPath], changedFileCount: 1 },
-        );
-      }
-      const origAbs = path.join(canonicalRoot, ...entry.rawRelPath.split("/"));
-      await unlink(origAbs);
-      removedSources.push({
-        relPath: entry.rawRelPath,
-        backupAbsPath: sourceBackupAbs.get(entry.rawRelPath)!,
-      });
+      const saved = await claim(entry.rawRelPath, entry.identity!, signal);
+      displaced.set(entry.rawRelPath, { saved, identity: entry.identity! });
       await removeEmptyDirsUpTo(canonicalRoot, entry.rawRelPath, true);
     }
 
     await onStep?.({ phase: "after_install_complete" });
+    await verifyInstalled();
 
     return {
       backupDir,
@@ -1668,11 +1704,8 @@ export async function applyWorkspaceAssetImportTransaction(params: {
       plan,
       rewrites,
       rollbackOwnedChanges,
-      cleanupBackup: async () => {
-        if (!preserveBackupOnCleanup) {
-          await rm(txDir, { recursive: true, force: true }).catch(() => {});
-        }
-      },
+      verifyInstalled,
+      cleanupBackup,
     };
   } catch (err) {
     try {
@@ -1685,15 +1718,5 @@ export async function applyWorkspaceAssetImportTransaction(params: {
       preserveBackupOnCleanup = true;
     }
     throw err;
-  }
-}
-
-async function readFileNoSymlink(absPath: string): Promise<Buffer> {
-  await assertNoSymlinkPath(absPath, { leaf: "file" });
-  const handle = await open(absPath, fsConstants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-  try {
-    return await handle.readFile();
-  } finally {
-    await handle.close();
   }
 }

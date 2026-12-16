@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -177,6 +177,9 @@ describe("item339 asset import ASCII normalization & reference rewriting", () =>
       expect(validateSafeRelativeArtifactPath(entry.targetRelPath).ok).toBe(true);
     }
 
+    expect((await planAssetImport([{ rawRelPath: "assets/hero-car.png", bytes: png }])).entries).toEqual([]);
+    await expect(planUserAssetImportTarget({ requestedRelPath: "public/hero.png", bytes: png }))
+      .rejects.toMatchObject({ code: "PATH_UNSAFE" });
     // Existing safe ASCII target stays byte-for-byte unchanged
     expect(isAlreadySafeAsciiAssetPath("assets/hero-car.png")).toBe(true);
     expect(isAlreadySafeAsciiAssetPath("assets/env/skybox.hdr")).toBe(true);
@@ -439,6 +442,20 @@ describe("item339 asset import ASCII normalization & reference rewriting", () =>
       ),
     ).rejects.toMatchObject({ code: "PATH_COLLISION" });
 
+    for (const [first, second] of [
+      ["assets/Straße.png", "assets/STRASSE.png"],
+      ["assets/ΟΣ.png", "assets/οσ.png"],
+      ["assets/图集/A.png", "assets/图集/a.PNG"],
+      ["assets/Textures/甲.png", "assets/textures/乙.png"],
+      ["assets/图.png", "assets/图.PNG/乙.png"],
+    ] as const) {
+      await expect(planAssetImport([{ rawRelPath: first, bytes: png1 }, { rawRelPath: second, bytes: png2 }]))
+        .rejects.toMatchObject({ code: "PATH_COLLISION" });
+    }
+    await expect(planAssetImport([{ rawRelPath: "assets/新图.png", bytes: png1 }], {
+      existingWorkspacePaths: ["assets/Imported/old.png"],
+    })).rejects.toMatchObject({ code: "PATH_COLLISION" });
+
     // Duplicate name
     await expect(
       planAssetImport([
@@ -499,6 +516,11 @@ describe("item339 asset import ASCII normalization & reference rewriting", () =>
       ["assets/.env", "SECRET_FILE_BLOCKED"],
       ["assets/env/.env", "SECRET_FILE_BLOCKED"],
       ["assets/ENV/天空 1.hdr", "SECRET_FILE_BLOCKED"],
+      ["assets/ｅｎｖ/天空 1.hdr", "SECRET_FILE_BLOCKED"],
+      ["assets/foo/env/天空 1.hdr", "SECRET_FILE_BLOCKED"],
+      ["public/env/天空 1.hdr", "SECRET_FILE_BLOCKED"],
+      ["assets/车.ｇｌｔｆ", "EXTENSION_NOT_ALLOWED"],
+      ["src/车.png", "PATH_UNSAFE"],
       ["assets/.hidden/赛车贴图.png", "SECRET_FILE_BLOCKED"],
       ["assets/密钥 1.pem", "SECRET_FILE_BLOCKED"],
       ["assets/数据 1.sqlite", "SECRET_FILE_BLOCKED"],
@@ -558,10 +580,100 @@ describe("item339 asset import ASCII normalization & reference rewriting", () =>
       }),
     ).rejects.toMatchObject({ code: "MEDIA_FORMAT_MISMATCH" });
 
+    // A magic prefix alone does not make a truncated header a media container.
+    for (const [ext, magic] of [
+      [".ktx2", "ab4b5458203230bb0d0a1a0a"],
+      [".woff2", "774f4632"],
+      [".webm", "1a45dfa37765626d"],
+      [".avif", "000000106674797061766966"],
+      [".exr", "762f3101"],
+    ] as const) {
+      await expect(planAssetImport([{
+        rawRelPath: "assets/伪装" + ext, bytes: Buffer.concat([Buffer.from(magic, "hex"), Buffer.alloc(128)]),
+      }])).rejects.toMatchObject({ code: "MEDIA_FORMAT_MISMATCH" });
+    }
+
     // GLB with external URI dependency MUST be rejected with EXTERNAL_GLB_DEPENDENCY
     await expect(
       verifyImportedMediaBytes({ rawRelPath: "assets/外置模型 1.glb", declaredExt: ".glb", bytes: externalGlb }),
     ).rejects.toMatchObject({ code: "EXTERNAL_GLB_DEPENDENCY" });
+  });
+
+  it("item339: admits only bound glTF buffers and rejects non-runtime dependencies and disguised content", async () => {
+    const ws = await makeTempDir("pm-item339-buffer-");
+    const assets = path.join(ws, "assets");
+    await mkdir(assets);
+    const prepare = () => prepareWorkspaceAssetImport({ workspaceDir: ws, engineId: "three-3d" });
+    const buffer = Buffer.from([0, 1, 2, 3, 4, 5, 6, 7]);
+    const setModel = (bytes: Buffer, hasView: boolean) => writeFile(path.join(assets, "car.gltf"), JSON.stringify({
+      asset: { version: "2.0" }, buffers: [{ uri: "网格.bin", byteLength: bytes.length }],
+      bufferViews: hasView ? [{ buffer: 0, byteLength: bytes.length }] : [],
+    }));
+    await writeFile(path.join(assets, "网格.bin"), buffer);
+    await setModel(buffer, false);
+    await expect(prepare()).rejects.toMatchObject({ code: "EXTENSION_NOT_ALLOWED" });
+    for (const bad of [makeValidMp3(), Buffer.from("SQLite format 3\0data")]) {
+      await setModel(bad, true);
+      await writeFile(path.join(assets, "网格.bin"), bad);
+      await expect(prepare()).rejects.toMatchObject({ code: "MEDIA_FORMAT_MISMATCH" });
+      expect(await readFile(path.join(assets, "网格.bin"))).toEqual(bad);
+    }
+    await setModel(buffer, true);
+    await writeFile(path.join(assets, "网格.bin"), buffer);
+    const prepared = (await prepare())!;
+    expect(prepared.plan.entries[0]?.verifiedExt).toBe("bin");
+    expect(JSON.parse(prepared.rewrites[0]!.updatedContent).buffers[0].uri)
+      .toBe(path.posix.relative("assets", prepared.plan.entries[0]!.targetRelPath));
+    await writeFile(path.join(assets, "existing.glb"), buildMinimalValidGlb({ externalUri: "网格.bin" }));
+    await expect(prepare()).rejects.toMatchObject({ code: "EXTERNAL_GLB_DEPENDENCY" });
+    await expect(planAssetImport([{ rawRelPath: "assets/图.svg", bytes: Buffer.from("unrelated data <svg/>") }]))
+      .rejects.toMatchObject({ code: "MEDIA_FORMAT_MISMATCH" });
+    await expect(rewriteConsumerFileReferences({
+      relPath: "assets/other.gltf", plan: prepared.plan,
+      content: '{"asset":{"version":"2.0"},"images":[{"uri":"art-source/foo.png"}]}',
+      allWorkspaceFiles: ["assets/art-source/foo.png"],
+    })).rejects.toMatchObject({ code: "UNPROVABLE_REFERENCE" });
+  });
+
+  it("item339: keeps JSON trivia, precision, property names and inline HTML boundaries intact", async () => {
+    const rawRelPath = "assets/图.png";
+    const plan = await planAssetImport([{ rawRelPath, bytes: makeValidPng() }]);
+    const target = plan.entries[0]!.targetRelPath;
+    const rewrite = (relPath: string, content: string) =>
+      rewriteConsumerFileReferences({ relPath, content, allWorkspaceFiles: [rawRelPath, relPath], plan });
+    const json = '\ufeff{ "assets/图.png" : 9007199254740993, "__proto__": { "url": "assets/图.png" } }\r\n';
+    expect(await rewrite("src/data.json", json)).toBe(json.replace('"url": "assets/图.png"', '"url": "' + target + '"'));
+    for (const script of ["src/main.js", "src/main.ts"]) {
+      const code = 'const lookup = { "assets/图.png": "assets/图.png" };';
+      expect(await rewrite(script, code)).toBe('const lookup = { "assets/图.png": "' + target + '" };');
+      await expect(rewrite(script, 'const img = "assets/" + name + ".png?v=2";'))
+        .rejects.toMatchObject({ code: "UNPROVABLE_REFERENCE" });
+    }
+    const html = '<template><img src="assets/图.png"></template><script type="module">' +
+      'const img = new URL("./assets/图.png?x=\\u003c/script>", import.meta.url)</script>';
+    const output = await rewrite("index.html", html);
+    expect(output).toContain('<img src="' + target + '">');
+    expect(output).toContain('"./' + target + '?x=\\u003c/script>"');
+    expect(output.match(/<\/script>/g)).toHaveLength(1);
+  });
+
+  it("item339: discovers public URLs using the same final base as rewriting and leaves ASCII projects alone", async () => {
+    const ws = await makeTempDir("pm-item339-public-");
+    const prepare = () => prepareWorkspaceAssetImport({ workspaceDir: ws, engineId: "phaser-2d" });
+    for (const dir of ["assets", "public", "src"]) await mkdir(path.join(ws, dir));
+    const png = makeValidPng();
+    await writeFile(path.join(ws, "public", "old.png"), png);
+    await writeFile(path.join(ws, "index.html"), '<img src="/old.png">');
+    expect(await prepare()).toBeNull();
+    await writeFile(path.join(ws, "index.html"), "<main></main>");
+    await writeFile(path.join(ws, "public", "海报 图.png"), png);
+    await writeFile(path.join(ws, "src", "main.ts"), 'const img = new URL("../public/海报%20图.png", import.meta.url);');
+    const planned = (await prepare())!;
+    expect(planned.plan.entries.map(e => e.rawRelPath)).toEqual(["public/海报 图.png"]);
+    expect(planned.rewrites[0]!.updatedContent).toContain(path.posix.relative("assets", planned.plan.entries[0]!.targetRelPath));
+    await writeFile(path.join(ws, "src", "main.ts"), 'const img = "public/" + name + ".png";');
+    await expect(prepare()).rejects.toMatchObject({ code: "UNPROVABLE_REFERENCE" });
+    expect(await readFile(path.join(ws, "public", "海报 图.png"))).toEqual(png);
   });
 
   it("item339: rejects double-encoding, encoded separators/dots, and unprovable dynamic references while keeping source intact", async () => {
@@ -596,6 +708,9 @@ describe("item339 asset import ASCII normalization & reference rewriting", () =>
     const dynamicCases = [
       'export function load(name: string) { return `assets/${name}.png`; }',
       'export function load(file: string) { return "assets/" + file; }',
+      'const root = "assets/"; export function load(file: string) { return root + file; }',
+      'export function load(file: string) { return `${file}.png?v=3`; }',
+      'import poster from "../assets/赛车贴图.png";',
       'export function load(name: string) { return ["assets", name].join("/"); }',
       'export function load(dir: string) { return `${dir}/赛车贴图.png`; }',
     ];
@@ -716,6 +831,62 @@ describe("item339 asset import ASCII normalization & reference rewriting", () =>
     await expect(lstat(path.join(ws, ...prepared2!.plan.entries[0]!.targetRelPath.split("/")))).rejects.toMatchObject({
       code: "ENOENT",
     });
+  });
+
+  it("item339: detects changed targets after install, keeps same-byte replacement inodes and restores independent files", async () => {
+    for (const sameBytes of [true, false]) {
+      const ws = await makeTempDir("pm-item339-late-conflict-");
+      const raw = "assets/原图.png";
+      const main = 'const image = "assets/原图.png";';
+      const png = makeValidPng();
+      await mkdir(path.join(ws, "assets"));
+      await mkdir(path.join(ws, "src"));
+      await writeFile(path.join(ws, raw), png);
+      await writeFile(path.join(ws, "src/main.js"), main);
+      const prepared = (await prepareWorkspaceAssetImport({ workspaceDir: ws, engineId: "phaser-2d" }))!;
+      const target = path.join(ws, prepared.plan.entries[0]!.targetRelPath);
+      const other = sameBytes ? png : makeValidPng(16, 16);
+      let replacementIno: bigint | undefined;
+      await expect(applyWorkspaceAssetImportTransaction({
+        canonicalWorkspaceDir: ws, ...prepared,
+        onStep: async step => {
+          if (step.phase !== "after_install_complete") return;
+          const edit = path.join(ws, "editor-save");
+          await writeFile(edit, other);
+          replacementIno = (await lstat(edit, { bigint: true })).ino;
+          await rename(edit, target);
+        },
+      })).rejects.toBeInstanceOf(WorkspaceEditConflictError);
+      expect((await lstat(target, { bigint: true })).ino).toBe(replacementIno);
+      expect(await readFile(target)).toEqual(other);
+      expect(await readFile(path.join(ws, raw))).toEqual(png);
+      expect(await readFile(path.join(ws, "src/main.js"), "utf8")).toBe(main);
+      const saved = (await readdir(path.join(ws, ".pressmake"))).find(name => name.startsWith("asset-import-"));
+      expect(await readFile(path.join(ws, ".pressmake", saved!, "backup", raw))).toEqual(png);
+    }
+  });
+
+  it("item339: retains late edits through open source handles instead of deleting them during cleanup", async () => {
+    if (process.platform === "win32") return;
+    const ws = await makeTempDir("pm-item339-late-save-");
+    const raw = "assets/原图.png";
+    await mkdir(path.join(ws, "assets"));
+    const png = makeValidPng();
+    await writeFile(path.join(ws, raw), png);
+    const editor = await open(path.join(ws, raw), "r+");
+    try {
+      const prepared = (await prepareWorkspaceAssetImport({ workspaceDir: ws, engineId: "three-3d" }))!;
+      const tx = await applyWorkspaceAssetImportTransaction({ canonicalWorkspaceDir: ws, ...prepared });
+      const edited = makeValidPng(17, 17);
+      await editor.truncate(0);
+      await editor.writeFile(edited);
+      await expect(tx.cleanupBackup()).rejects.toBeInstanceOf(WorkspaceEditConflictError);
+      expect(await readFile(path.join(tx.backupDir, raw))).toEqual(png);
+      expect((await editor.stat()).nlink).toBeGreaterThan(0);
+      expect(await readFile(path.join(ws, prepared.plan.entries[0]!.targetRelPath))).toEqual(png);
+    } finally {
+      await editor.close();
+    }
   });
 
   it("item339: runs full StudioHost Workshop & external adoption -> Phaser & Three build -> seal -> ZIP/single HTML, preserves safe digest, and rejects raw unsafe RPC paths", async () => {

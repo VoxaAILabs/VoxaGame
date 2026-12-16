@@ -240,6 +240,10 @@ export async function locateTypeScriptAssetLiterals(
       const firstChar = source[start];
       const quote: "\"" | "'" | "`" = firstChar === "'" ? "'" : firstChar === "`" ? "`" : "\"";
       const parent = node.parent;
+      // Property keys and type annotations are identifiers, not runtime URLs.
+      if (ts.isLiteralTypeNode(parent) || ts.isElementAccessExpression(parent) || ts.isComputedPropertyName(parent) ||
+          (ts.isPropertyAssignment(parent) || ts.isMethodDeclaration(parent) ||
+            ts.isPropertyDeclaration(parent) || ts.isPropertySignature(parent)) && parent.name === node) return;
       const isImportMetaUrlArg = Boolean(
         parent &&
         ts.isNewExpression(parent) &&
