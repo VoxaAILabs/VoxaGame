@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -18,7 +18,9 @@ import {
   IN_PAGE_READ_HOST_AUDIO_PROBE_FN,
   parseHostAudioObservation,
 } from "./representative-audio.js";
-import { PlaywrightPlaytestRunner } from "./runner.js";
+import { sha256Hex } from "@pressmake/protocol/node";
+import { computeViewportFrameMotionStats } from "./quality-gate.js";
+import { PlaywrightPlaytestRunner, type PlaytestRunParams } from "./runner.js";
 
 interface StudioHostLike {
   planFastFirstPlayable(req: { prompt: string }): {
@@ -827,7 +829,34 @@ describe("Local Rule-Puzzle Pilot — Real Zero-Key StudioHost v1 Promotion & Du
   it("promotes both puzzle-box and brass-clock offline to sealed v1, passes dual-viewport full loops, audio/mute, live edits, and persists params across reopen", async () => {
     const { StudioHost } = await loadStudioHostModule();
     const { Three3DEngineAdapter } = await loadThreeEngineModule();
-    const runner = new PlaywrightPlaytestRunner();
+    // Inspect the real evidence before the host relocates it to CAS. This
+    // preset has no visual-review manifest, including on a rejected seal.
+    const runner = new class extends PlaywrightPlaytestRunner {
+      observations = new Map<string, { playing: string; action: string; motion: number; input: string[] }>();
+
+      override async run(params: PlaytestRunParams) {
+        const result = await super.run(params);
+        this.observations.clear();
+        const trace = JSON.parse(await readFile(path.join(params.evidenceOutputDir, "trace.json"), "utf8")) as {
+          traceSteps: Array<{ viewportId: string; steps: Array<{ tick: number; action: string }> }>;
+        };
+        for (const { viewportId, steps } of trace.traceSteps) {
+          const capture = (label: string) => readFile(path.join(params.evidenceOutputDir, "frames",
+            `quality-${viewportId}-${label}.png`)).catch((err: NodeJS.ErrnoException) => {
+              if (err.code !== "ENOENT") throw err;
+              return undefined;
+            });
+          const [playing, action] = await Promise.all([capture("playing"), capture("action")]);
+          this.observations.set(viewportId, {
+            playing: playing ? sha256Hex(playing) : "missing",
+            action: action ? sha256Hex(action) : "missing",
+            motion: playing && action ? computeViewportFrameMotionStats(playing, action).meanDelta : 0,
+            input: steps.map(step => `${step.tick} ${step.action}`),
+          });
+        }
+        return result;
+      }
+    }();
     const adapter = new Three3DEngineAdapter();
 
     // Measure planning p50 / p95 over 25 offline calls (target p95 <= 25ms)
@@ -906,6 +935,10 @@ describe("Local Rule-Puzzle Pilot — Real Zero-Key StudioHost v1 Promotion & Du
               consoleErrors: v1Res?.evidence?.consoleErrors,
               failedAssertions: v1Res?.evidence?.assertions.filter((a) => !a.passed),
               quality: v1Res?.evidence?.qualityAssessment,
+              input: v1Res?.evidence?.assertions.filter(a => a.id === "real_input_moves_player" || a.id === "representative_action_replayed"),
+              renderer: v1Res?.evidence?.environments.map(({ viewportId, gpuRenderer, frameTiming }) =>
+                ({ viewportId, gpuRenderer, frameTiming })),
+              frames: Object.fromEntries(runner.observations),
             },
             null,
             2,
@@ -933,6 +966,13 @@ describe("Local Rule-Puzzle Pilot — Real Zero-Key StudioHost v1 Promotion & Du
           expect(evidence.promotable, diag).toBe(true);
           expect(evidence.verificationLevel, diag).toBe("gameplay_verified");
           expect(evidence.qualityAssessment?.tier, diag).toBe("deliverable");
+          for (const viewport of ["desktop", "mobile"]) {
+            expect(evidence.assertions.find(a => a.viewportId === viewport && a.id === "real_input_moves_player"), diag)
+              .toMatchObject({ passed: true, tick: expect.any(Number) });
+            const pair = runner.observations.get(viewport);
+            expect(pair?.motion, diag).toBeGreaterThan(0);
+            expect(pair?.action, diag).not.toBe(pair?.playing);
+          }
           expect(evidence.pageErrors, diag).toEqual([]);
           expect(evidence.consoleErrors, diag).toEqual([]);
           expect(evidence.environments.map((e) => e.viewportId), diag).toEqual(["desktop", "mobile"]);

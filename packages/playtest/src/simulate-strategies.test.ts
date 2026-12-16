@@ -240,7 +240,9 @@ describe("multi-strategy simulation & rhythm/balance diagnostics", () => {
 
   it("evaluates reference, weak, and idle strategies in Chromium to distinguish balanced games from trivial auto-win games", async () => {
     const balanced = await buildStrategyTestArtifact("balanced");
+    const diagnostics: unknown[] = [];
     const balancedReport = await runMultiSeedSimulation({
+      onStrategyObservation: sample => diagnostics.push(sample),
       artifact: balanced,
       seeds: [1, 7],
       sceneId: "arena",
@@ -248,7 +250,9 @@ describe("multi-strategy simulation & rhythm/balance diagnostics", () => {
       gameplayMode: "action",
       strategies: ["reference", "weak", "idle"],
     });
-    expect(balancedReport.ok).toBe(true);
+    const explanation = JSON.stringify({ diagnostics, perSeed: balancedReport.perSeed });
+    expect(balancedReport.ok, explanation).toBe(true);
+    expect(diagnostics, explanation).toHaveLength(6);
     expect(balancedReport.firstFeedbackTick).not.toBeNull();
     expect(balancedReport.behaviorSummaries).toContainEqual(expect.objectContaining({
       strategy: "reference", viewport: { id: "desktop", width: 1280, height: 720 },

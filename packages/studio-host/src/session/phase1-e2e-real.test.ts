@@ -1655,8 +1655,8 @@ describe("Phase 1 Real Browser & Real StudioHost E2E Acceptance (3 Playable Genr
 
     const measureCanvasPixels = async (
       pngDataUrl: string,
-      region: { x: number; y: number; w: number; h: number },
-    ): Promise<{ r: number; g: number; b: number; nonBgCount: number; totalCount: number }> => {
+      region: { x: number; y: number; w: number; h: number; ring?: boolean },
+    ): Promise<{ brass: number; red: number; green: number; nonBgCount: number; totalCount: number }> => {
       return page.evaluate(
         ({ dataUrl, rect }) =>
           new Promise((resolve, reject) => {
@@ -1673,27 +1673,29 @@ describe("Phase 1 Real Browser & Real StudioHost E2E Acceptance (3 Playable Genr
               const sw = Math.max(1, Math.min(canvas.width - sx, Math.ceil((rect.w / 960) * canvas.width)));
               const sh = Math.max(1, Math.min(canvas.height - sy, Math.ceil((rect.h / 540) * canvas.height)));
               const data = ctx.getImageData(sx, sy, sw, sh).data;
-              let rSum = 0;
-              let gSum = 0;
-              let bSum = 0;
-              let nonBgCount = 0;
-              const totalCount = sw * sh;
+              let brass = 0, red = 0, green = 0, nonBgCount = 0, totalCount = 0;
               for (let i = 0; i < data.length; i += 4) {
-                const r = data[i]!;
-                const g = data[i + 1]!;
-                const b = data[i + 2]!;
-                rSum += r;
-                gSum += g;
-                bSum += b;
+                if (rect.ring) {
+                  // Normalize backing pixels independently on both axes (including DPR).
+                  const x = ((i / 4) % sw + 0.5) / sw - 0.5;
+                  const y = (Math.floor(i / 4 / sw) + 0.5) / sh - 0.5;
+                  const radius = Math.hypot(x, y);
+                  if (radius < 0.24 || radius > 0.43) continue;
+                }
+                totalCount++;
+                const r = data[i]!, g = data[i + 1]!, b = data[i + 2]!;
+                const near = (rr: number, gg: number, bb: number) =>
+                  Math.max(Math.abs(r - rr), Math.abs(g - gg), Math.abs(b - bb)) <= 24;
+                if (near(212, 162, 76)) brass++;
+                if (near(239, 68, 68)) red++;
+                if (near(34, 197, 94)) green++;
                 // Background is #1e293b (30, 41, 59) with grid lines #334155 (51, 65, 85)
                 const distBg = Math.abs(r - 30) + Math.abs(g - 41) + Math.abs(b - 59);
                 const distGrid = Math.abs(r - 51) + Math.abs(g - 65) + Math.abs(b - 85);
                 if (distBg > 45 && distGrid > 45) nonBgCount += 1;
               }
               resolve({
-                r: Math.round(rSum / totalCount),
-                g: Math.round(gSum / totalCount),
-                b: Math.round(bSum / totalCount),
+                brass: brass / totalCount, red: red / totalCount, green: green / totalCount,
                 nonBgCount,
                 totalCount,
               });
@@ -1895,15 +1897,27 @@ describe("Phase 1 Real Browser & Real StudioHost E2E Acceptance (3 Playable Genr
         await mountWorkbenchSession(host1, projectSnap, preview);
         await waitTwoFrames();
 
-        // Capture baseline pixels of master-gear rim (320, 225) & area + exit-gate (760, 270)
+        // The 14px rotating spoke obscures part of the 56px gear. Sample the
+        // full annulus inside its stroke and the interior of the separate door.
+        const state = (await inspectStageFrame(page)).runtime as {
+          gearX: number; gearY: number; gearScale: number; gearFillHex: string; gateX: number; gateFillHex: string;
+          cameraZoom: number; cameraScrollX: number; cameraScrollY: number;
+        };
+        expect(state.gearFillHex).toBe("#d4a24c");
+        expect(state.gateFillHex).toBe("#22c55e");
+        const projectX = (x: number) => 480 + (x - state.cameraScrollX - 480) * state.cameraZoom;
+        const projectY = (y: number) => 270 + (y - state.cameraScrollY - 270) * state.cameraZoom;
+        const radius = 56 * state.gearScale * state.cameraZoom;
+        const gear = { x: projectX(state.gearX) - radius, y: projectY(state.gearY) - radius,
+          w: 2 * radius, h: 2 * radius, ring: true };
+        const gate = { x: projectX(state.gateX) - 12, y: projectY(270) - 12, w: 24, h: 24 };
         const basePng = await captureCanvasPngDataUrl();
-        const baseGearRim = await measureCanvasPixels(basePng, { x: 312, y: 218, w: 16, h: 14 });
+        const baseGearRim = await measureCanvasPixels(basePng, gear);
         const baseGearArea = await measureCanvasPixels(basePng, { x: 200, y: 140, w: 240, h: 240 });
-        const baseGate = await measureCanvasPixels(basePng, { x: 748, y: 258, w: 24, h: 24 });
-        // Brass #d4a24c -> warm yellow-orange; Gate #22c55e -> green
-        expect(baseGearRim.r).toBeGreaterThan(170);
-        expect(baseGearRim.g).toBeGreaterThan(120);
-        expect(baseGate.g).toBeGreaterThan(160);
+        const baseGate = await measureCanvasPixels(basePng, gate);
+        expect(baseGearRim.brass).toBeGreaterThan(0.7);
+        expect(baseGearRim.red).toBeLessThan(0.05);
+        expect(baseGate.green).toBeGreaterThan(0.9);
 
         // 1A. Color edit on master-gear via Chinese pronoun ("把这个改成红色")
         const pickGear1 = await pickWithFrozenFrame(0.33, 0.48);
@@ -1927,12 +1941,12 @@ describe("Phase 1 Real Browser & Real StudioHost E2E Acceptance (3 Playable Genr
         await waitTwoFrames();
 
         const afterColorPng = await captureCanvasPngDataUrl();
-        const afterColorRim = await measureCanvasPixels(afterColorPng, { x: 312, y: 218, w: 16, h: 14 });
-        const afterColorGate = await measureCanvasPixels(afterColorPng, { x: 748, y: 258, w: 24, h: 24 });
-        expect(afterColorRim.r).toBeGreaterThan(200);
-        expect(afterColorRim.g).toBeLessThan(100);
-        expect(afterColorGate.g).toBeGreaterThan(160); // Gate untouched!
-        expect(((await inspectStageFrame(page)).runtime as { gearFillHex: string }).gearFillHex).toBe("#ef4444");
+        const afterColorRim = await measureCanvasPixels(afterColorPng, gear);
+        const afterColorGate = await measureCanvasPixels(afterColorPng, gate);
+        expect(afterColorRim.red).toBeGreaterThan(0.7);
+        expect(afterColorRim.brass).toBeLessThan(0.05);
+        expect(afterColorGate.green).toBeGreaterThan(0.9);
+        expect((await inspectStageFrame(page)).runtime).toMatchObject({ gearFillHex: "#ef4444", gateFillHex: "#22c55e" });
 
         // 1B. Scale edit on master-gear ("把这个尺寸调到 1.5")
         const pickGear2 = await pickWithFrozenFrame(0.33, 0.48);

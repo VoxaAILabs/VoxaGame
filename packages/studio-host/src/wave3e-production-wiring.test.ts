@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { LocalCasStore, encodePngRgba, generateProceduralGlbBuffer, type PlaytestExecutor } from "@pressmake/core";
+import { runBlenderInSandbox, verifyBlenderOsSandbox, LocalCasStore, encodePngRgba, generateProceduralGlbBuffer, type PlaytestExecutor } from "@pressmake/core";
 import {
   reviewFailure,
   PLAYTEST_SUITE_VERSION,
@@ -152,9 +152,35 @@ function road(slotId: string): AssetProductionJobSpec {
   return { ...envSpec, jobId: `job-${slotId}`, order: { ...envSpec.order, slotId, orderId: `env-${slotId}` } };
 }
 
+// Routing is fixed before execution. A failed capability probe must fail the Seatbelt job.
+const seatbelt = process.env.PRESSMAKE_WAVE3E === "seatbelt" ||
+  (process.env.PRESSMAKE_WAVE3E === undefined && process.platform === "darwin");
+
 describe("Wave 3E — Real StudioHost production wiring E2E", () => {
-  it(
-    "injects real createLocalBlenderExecutor() by default and executes Track B street-prop-hero + Track A road-corridor + disk SHA-256 + SQLite ledger CAS adoption & revert",
+  it.runIf(process.platform !== "darwin")("rejects unverified Blender work without publishing assets", async () => {
+    const probe = await verifyBlenderOsSandbox({ executablePath: "blender" });
+    expect(probe).toMatchObject({ sandboxMode: "library-only", verification: {
+      platform: process.platform, engine: "none", denyNetwork: false, denySubprocess: false,
+    } });
+    const { host, dir, cleanup } = await blankProject();
+    try {
+      const loader = path.join(dir, "loader.py");
+      await writeFile(loader, "");
+      // Even a forged verified mode must be rejected before any executable starts.
+      await expect(runBlenderInSandbox({
+        executablePath: process.execPath, hostLoaderPath: loader, sandboxMode: "os-sandbox-verified",
+        paths: { inputDir: path.join(dir, "input"), outputDir: path.join(dir, "output"), scratchDir: path.join(dir, "scratch") },
+        wallClockLimitMs: 1000,
+      })).rejects.toMatchObject({ code: "SANDBOX_ENFORCEMENT_FAILED", message: expect.stringContaining("unavailable on platform") });
+      expect((await host.getProjectState()).pointers.previewRev).toBeNull();
+      expect((await loadCreationJobReceipt(dir))?.blenderJobReceipts ?? []).toEqual([]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it.runIf(seatbelt)(
+    "[Seatbelt] injects real createLocalBlenderExecutor() by default and executes Track B street-prop-hero + Track A road-corridor + disk SHA-256 + SQLite ledger CAS adoption & revert",
     async () => {
       const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-wave3e-blender-e2e-"));
       const projectDir = path.join(root, "city-project");
@@ -805,7 +831,7 @@ describe("Background refinement promotion", () => {
       const host = new StudioHost({
         playtest,
         ...(!deep ? { maxVisualRefinementRounds: scenario === "head before return" ? 0 : lastRound } : {}),
-        ...(!withAssets ? { blenderExecutor: null } : {}),
+        ...(!withAssets || !seatbelt ? { blenderExecutor: null } : {}),
         visualCriticAdapter: {
           modelId: "blind-model", requiresDualViewport: scenario !== "single regression",
           async evaluateBlindFrames(packet) {
@@ -984,7 +1010,7 @@ describe("Background refinement promotion", () => {
             if (withAssets && authorBases.length === 1) {
               const second = { ...blenderSpec, jobId: "lamp-b", order: { ...blenderSpec.order,
                 jobId: "lamp-b", slotId: "lamp-b", seed: 8 } };
-              const specs = [blenderSpec, second, envSpec];
+              const specs = seatbelt ? [blenderSpec, second, envSpec] : [envSpec];
               await writeFile(path.join(req.workspaceDir, "src/assets.manifest.json"), JSON.stringify({
                 schemaVersion: 1, slots: specs.map(({ order: { slotId } }) => ({
                   slotId, label: slotId, kind: "model3d", adoptedPath: "assets/" + slotId + ".glb",
@@ -1031,7 +1057,9 @@ describe("Background refinement promotion", () => {
         const ids = { projectId: opened.project.projectId, projectSessionId: opened.projectSessionId };
         const first = await host.submitAgentTurn({ ...ids, expectedRevision: 0, expectedCasVersion: 0,
           ...(deep ? { depthMode: "deep-aaa" as const } : {}),
-          prompt: continuous ? brief : "Build an AAA WebGPU rally game with Blender street lamps." });
+          prompt: continuous ? brief : withAssets && !seatbelt
+            ? "Build an AAA WebGPU rally game with a wet asphalt road."
+            : "Build an AAA WebGPU rally game with Blender street lamps." });
         expect(first.committed, first.errorMessage).toBe(true);
         await host.awaitCreationReview();
         const receipt = (await loadCreationJobReceipt(dir))!;
@@ -1338,13 +1366,15 @@ describe("Background refinement promotion", () => {
         expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).toContain("refinement " + lastRound);
         const manifest = AssetsManifestSchema.parse(JSON.parse(await readFile(path.join(dir, "src/assets.manifest.json"), "utf8")));
         const keys = produced.flatMap(record => record.blenderJobReceipts).sort();
-        expect(keys).toHaveLength(2);
+        expect(produced).toHaveLength(lastRound + (seatbelt ? 2 : 0));
+        expect(keys).toHaveLength(seatbelt ? 2 : 0);
         expect(receipt.blenderJobReceipts?.sort()).toEqual(keys);
         const manager = await host.getAssetProductionJobManager();
         const undo = JSON.parse(await readFile(path.join(dir, ".pressmake/asset-jobs/slot-rollbacks.json"), "utf8"));
         for (const job of produced) {
           const record = manager.getPersistedRecords().find(r => r.jobKey === job.jobKey)!;
           expect(record.adopted).toBe(true);
+          if (job.blenderJobReceipts.length) expect(record.blenderReceipt?.sandboxMode).toBe("os-sandbox-verified");
           expect(undo.rollbacks[record.rollbackToken!].jobKey).toBe(job.jobKey);
           if (record.slotId !== "road-b") expect(manifest.slots.find(s => s.slotId === record.slotId)?.adoptedPath)
             .toBe(job.entries.find(l => l.lodTier === "near-0-30m")!.glbRelPath);
@@ -1354,9 +1384,9 @@ describe("Background refinement promotion", () => {
           }
         }
         const db = new DatabaseSync(path.join(dir, ".pressmake/ledger.sqlite"), { readOnly: true });
-        const journal = new DatabaseSync(path.join(manager.candidateDir, ".pressmake/blender-jobs.sqlite"), { readOnly: true });
+        const journal = seatbelt ? new DatabaseSync(path.join(manager.candidateDir, ".pressmake/blender-jobs.sqlite"), { readOnly: true }) : undefined;
         try {
-          expect(journal.prepare("SELECT job_key FROM blender_jobs WHERE status='completed'").all()
+          if (journal) expect(journal.prepare("SELECT job_key FROM blender_jobs WHERE status='completed'").all()
             .map(row => row.job_key).sort()).toEqual(keys);
           expect(db.prepare("SELECT count(*) AS n FROM revisions").get()?.n).toBe(2);
           {
@@ -1368,7 +1398,7 @@ describe("Background refinement promotion", () => {
             expect(db.prepare("SELECT receipt_key FROM creation_blender_proofs WHERE revision=? AND digest=?")
               .all(revision, evidence.artifactDigestHex).map(row => row.receipt_key).sort()).toEqual(keys);
           }
-        } finally { db.close(); journal.close(); }
+        } finally { db.close(); journal?.close(); }
       } finally {
         await host.close();
         await rm(dir, { recursive: true, force: true });
@@ -1965,7 +1995,7 @@ describe("Production receipt and asset regressions", () => {
     }
   });
 
-  it("warms Seatbelt and records only a CAS-published produceStageAsset Blender receipt", async () => {
+  it.runIf(seatbelt)("[Seatbelt] warms Seatbelt and records only a CAS-published produceStageAsset Blender receipt", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "w35-blender-receipt-"));
     let key = "";
     const host = new StudioHost({
@@ -2172,7 +2202,7 @@ describe("Production receipt and asset regressions", () => {
     }
   });
 
-  it.each(["cancel", "close"])("drains a live Blender process and its journal before %s returns", async action => {
+  it.runIf(seatbelt).each(["cancel", "close"])("[Seatbelt] drains a live Blender process and its journal before %s returns", async action => {
     const { host, dir, ids, cleanup } = await blankProject();
     try {
       const manager = await host.getAssetProductionJobManager();

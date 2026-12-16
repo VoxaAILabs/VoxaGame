@@ -104,6 +104,14 @@ export function canvasTouchDragTrace(tick: number, drag: CanvasTouchDrag, width:
 }
 
 
+// Older ledgers recorded false even though the Three.js blank entry mounts a renderer.
+export function effectiveWebGLRequirement(
+  project: { engineId: string; skeletonId?: string },
+  declared: boolean,
+): boolean {
+  return declared || (project.engineId === "three-3d" && project.skeletonId === "blank");
+}
+
 export function actionRecordingEndTick(startTick: number, deliveryTick?: number, responseTicks = 18): number {
   return Math.max(28, Math.max(startTick, deliveryTick ?? 0) + responseTicks);
 }
@@ -475,57 +483,12 @@ function evaluateInteractiveDifferential(
   };
 }
 
-function findNearestTrajectoryPoint(
-  points: readonly TrajectoryPoint[],
-  targetTick: number,
-): TrajectoryPoint {
-  let best = points[0]!;
-  let bestDist = Math.abs(best.tick - targetTick);
-  for (let i = 1; i < points.length; i++) {
-    const pt = points[i]!;
-    const dist = Math.abs(pt.tick - targetTick);
-    if (dist < bestDist) {
-      best = pt;
-      bestDist = dist;
-    }
-  }
-  return best;
-}
-
 function countOccurrences(list: readonly string[], item: string): number {
   let count = 0;
   for (const el of list) {
     if (el === item) count++;
   }
   return count;
-}
-
-function constantControlMetricKeys(ctrlPoints: readonly TrajectoryPoint[]): Set<string> {
-  const stable = new Set<string>();
-  if (ctrlPoints.length === 0) return stable;
-  const first = ctrlPoints[0]!.snapshot.metrics;
-  const allKeys = new Set<string>();
-  for (const pt of ctrlPoints) {
-    for (const k of Object.keys(pt.snapshot.metrics)) allKeys.add(k);
-  }
-  for (const k of allKeys) {
-    const base = first[k];
-    let isStable = true;
-    for (let i = 1; i < ctrlPoints.length; i++) {
-      const cur = ctrlPoints[i]!.snapshot.metrics[k];
-      if (typeof base === "number" && typeof cur === "number") {
-        if (!Number.isFinite(base) || !Number.isFinite(cur) || Math.abs(base - cur) > 0.01) {
-          isStable = false;
-          break;
-        }
-      } else if (base !== cur) {
-        isStable = false;
-        break;
-      }
-    }
-    if (isStable) stable.add(k);
-  }
-  return stable;
 }
 
 /**
@@ -945,9 +908,13 @@ export function evaluateRestartCleanliness(
       }
     }
     const postEnd = postRestartDrained.points[postRestartDrained.points.length - 1]!.snapshot;
-    const exactEndBaseline = ctrlByTick.get(postEnd.tick)?.snapshot;
-    const baselineRef =
-      exactEndBaseline ?? findNearestTrajectoryPoint(ctrlPoints, postEnd.tick).snapshot;
+    const baselineRef = ctrlByTick.get(postEnd.tick)?.snapshot;
+    if (!baselineRef) {
+      return {
+        ok: false,
+        reason: `Insufficient restart evidence: no exact control sample at end tick ${postEnd.tick} (lastControlTick=${ctrlPoints.at(-1)?.tick})`,
+      };
+    }
     const postRestartObjDiffs = describeObjectsDiff(baselineRef, postEnd, "ctrl", "postRestart", RESTART_PROJECTION_TOLERANCE);
     if (postRestartObjDiffs.length > 0) {
       return {
@@ -955,15 +922,14 @@ export function evaluateRestartCleanliness(
         reason: `Post-restart object identities or state diverged from clean baseline at tick ${postEnd.tick} (baselineTick=${baselineRef.tick}): ${formatSnapshotDiffSummary(postRestartObjDiffs)}`,
       };
     }
-    const stableCtrlMetrics = constantControlMetricKeys(ctrlPoints);
-    const metricDiffs = describeMetricsDiff(baselineRef, postEnd, exactEndBaseline ? undefined : stableCtrlMetrics, "ctrl", "postRestart");
+    const metricDiffs = describeMetricsDiff(baselineRef, postEnd, undefined, "ctrl", "postRestart");
     if (metricDiffs.length > 0) {
       return {
         ok: false,
         reason: `Post-restart metrics diverged from clean baseline at tick ${postEnd.tick} (baselineTick=${baselineRef.tick}): ${formatSnapshotDiffSummary(metricDiffs)}`,
       };
     }
-    return { ok: true };
+    return { ok: true, detail: `matchedEndTick=${postEnd.tick}` };
   }
   const missingStart = missingRequiredMetrics(inStart);
   const missingEnd = missingRequiredMetrics(inEnd);
@@ -2106,6 +2072,7 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
         } else {
           const arr = window.__pmSamples;
           const prev = arr.length > 0 ? arr[arr.length - 1] : null;
+          if (prev && window.__pmRestartEnds?.has(prev.tick)) return;
           if (!prev || prev.tick !== s.tick || prev.phase !== s.phase) {
             arr.push(structuredClone(s));
             const timing = window.__pmInputDelivery?.responseTiming;
@@ -2144,6 +2111,7 @@ export const IN_PAGE_CLEAR_RECORDER_FN = `(() => {
   window.__pmSamples = [];
   window.__pmRecorderErrors = [];
   window.__pmSawPlaying = false;
+  delete window.__pmRestartEnds;
 })()`;
 
 export const IN_PAGE_DRAIN_RECORDER_FN = `(() => {
@@ -2157,6 +2125,7 @@ export const IN_PAGE_DRAIN_RECORDER_FN = `(() => {
   }
   window.__pmSamples = [];
   window.__pmRecorderErrors = [];
+  delete window.__pmRestartEnds;
   return { samples, errors };
 })()`;
 

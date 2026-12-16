@@ -20,6 +20,7 @@ import {
 import { copyTrackedWorkspace } from "@pressmake/core";
 import {
   UI_LAYOUT_REPAIR_GUARDRAIL,
+  effectiveWebGLRequirement,
   rankAndCapUiLayoutFixHints,
   type PlaySessionViewportId,
   compareBehavior,
@@ -470,7 +471,9 @@ export async function handlePlaySessionActionOp(
           ...(params.viewport ? { viewport: params.viewport } : {}),
           ...(usedSeed !== undefined ? { seed: usedSeed } : {}),
           ...(usedSceneId ? { sceneId: usedSceneId } : {}),
-          ...(policy?.profile.requiresWebGL !== undefined ? { requiresWebGL: policy.profile.requiresWebGL } : {}),
+          ...(policy?.profile.requiresWebGL !== undefined ? {
+            requiresWebGL: effectiveWebGLRequirement(ctx.project, policy.profile.requiresWebGL),
+          } : {}),
           ...(policy?.profile.waivedConsolePatterns ? { waivedConsolePatterns: policy.profile.waivedConsolePatterns } : {}),
           ...(policy?.profile.sceneAuditPolicy ? { sceneAuditPolicy: policy.profile.sceneAuditPolicy } : {}),
           ...(signal ? { signal } : {}),

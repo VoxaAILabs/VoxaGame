@@ -1360,8 +1360,13 @@ it("waits for cancellation settlement and the Worker shutdown ACK before disposi
   }
 });
 
-it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "unsafe",
-  "codex-cli", "acp-cli", "pi-byok"] as const)(
+const browserAuthors = ["codex-cli", "acp-cli", "pi-byok"] as const;
+const reviewScenarios = ["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "unsafe"] as const;
+const reviewLane = process.env.PRESSMAKE_WORKER_TESTS;
+it.each([
+  ...(reviewLane === "browser" ? [] : reviewScenarios),
+  ...(reviewLane === "unit" ? [] : browserAuthors),
+])(
   "drives the background review across the actual utility port, %s", async scenario => {
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "review-port-"));
   fixture.attach = attachStudioHost;
@@ -1376,6 +1381,10 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
   const ai = new DesktopAiRuntime(secrets, { settingsFilePath: path.join(fixture.root, "settings.json"), blenderExecutor: null });
   let stale: UnifiedHostToolCallbacks["playtestCandidate"];
   const captures: string[] = [];
+  const startedAt = performance.now();
+  const mark = (phase: string) => {
+    if (privateAuthor) console.info("private author", scenario, phase, Math.round(performance.now() - startedAt), "ms");
+  };
   if (privateAuthor) {
     const modelId = scenario === "codex-cli" ? "gpt-6.2-sol" : "gemini-4-neon";
     const provider = scenario === "pi-byok" ? "google" : scenario === "acp-cli" ? "antigravity-cli" : "codex-cli";
@@ -1405,6 +1414,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
         toolSurface: "unified" as const, callbacks };
       const verify = async (action: string, options: Record<string, unknown>) => {
         const output = await executeUnifiedHostTool(ctx, "pressmake_verify", { action, ...options });
+        mark(String(options.sessionAction ?? action));
         expect(output.ok, output.text).toBe(true);
         return output;
       };
@@ -1520,6 +1530,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     },
     async runVisualReview(msg: VisualReviewRequest, signal: AbortSignal) {
       requests.push(msg);
+      mark(msg.kind);
       const first = requests.length === 1;
       if (first) await Promise.race([gate, untilAborted(signal)]);
       const score = first ? 70 : 90;
@@ -1542,6 +1553,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     suiteVersion: PLAYTEST_SUITE_VERSION,
     async run(p) {
       const first = ++attempts === 1;
+      mark("verification " + attempts);
       const paths = new Map<string, string>();
       const shots = new Map<string, Buffer>();
       await mkdir(p.evidenceOutputDir, { recursive: true });
@@ -1603,9 +1615,23 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
   };
   const closedSessions: string[] = [];
   const bridge = new StudioWorkerBridge({ workerEntryPath: "fixture", engineOptions: {}, playtest,
-    ...(privateAuthor ? { createPlaySessionManager: (onClosed: (id: string) => void) =>
-      new PlaytestSessionManager({ onSessionClosed: id => { closedSessions.push(id); onClosed(id); } }) } : {}),
+    ...(privateAuthor ? { createPlaySessionManager: (onClosed: (id: string) => void) => {
+      const manager = new PlaytestSessionManager({ onSessionClosed: id => { closedSessions.push(id); onClosed(id); } });
+      const open = manager.open.bind(manager);
+      vi.spyOn(manager, "open").mockImplementation(args => {
+        expect(args.artifact.manifest.engineId).toBe("three-3d");
+        expect(args.requiresWebGL).toBe(true);
+        return open(args);
+      });
+      return manager;
+    } } : {}),
     aiRuntime: runtime as unknown as DesktopAiRuntime });
+  let terminal!: () => void;
+  const published = new Promise<void>(resolve => { terminal = resolve; });
+  const unsubscribe = bridge.onEvent(({ event }) => {
+    if (event.type === "live_stage_progress" && event.snapshot.terminal &&
+        event.snapshot.jobId === requests[0]?.scope.jobId) terminal();
+  });
   try {
     await bridge.start();
     const project = await bridge.call<StudioProjectSnapshot>("createProject", {
@@ -1616,6 +1642,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       ...ids, expectedRevision: 0, expectedCasVersion: 0,
       prompt: scenario === "preempt" ? "Build an AAA WebGPU mountain rally game" : "Build an AAA mountain rally game",
     });
+    mark("v1");
     expect(v1.committed, v1.errorMessage).toBe(true);
     if (scenario === "unsafe" || scenario === "mismatch") {
       expect(requests).toHaveLength(0);
@@ -1663,6 +1690,12 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       ids.projectSessionId = reopened.projectSessionId;
     }
     release();
+    // The private author builds twice and launches two browsers before review can finish.
+    // Wait for the matching publication before checking owner and workspace cleanup.
+    if (privateAuthor) {
+      await published;
+      mark("terminal");
+    }
     // A verified bootstrap checkpoint can continue before the separate private refinement.
     const refinement = () => authors.find(a => a.request.stageRouting?.stage === "targeted-refinement");
     await vi.waitFor(async () => {
@@ -1673,6 +1706,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
         await expect(lstat(refinement()!.request.workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
       }
     }, { timeout: 12_000 });
+    mark("owner released and staging removed");
     const snapshot = await bridge.call<StudioProjectSnapshot>("getProjectState");
     const report = JSON.parse(await readFile(path.join(dir, ".pressmake/creation-job.json"), "utf8"));
     expect(snapshot.pointers.previewRev, JSON.stringify({ report, attempts, calls: requests.map(r => r.kind), authors: authors.length }))
@@ -1725,8 +1759,10 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     }
   } finally {
     release();
+    unsubscribe();
     await bridge.stop();
     await ai.disposeAll();
+    mark("shutdown");
     vi.restoreAllMocks();
     await rm(fixture.root, { recursive: true, force: true });
   }

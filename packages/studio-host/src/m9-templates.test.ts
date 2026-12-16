@@ -249,11 +249,19 @@ describe("M9 — Multi-Genre Curated Playable Template Gallery", () => {
             console: evidence.consoleErrors,
             page: evidence.pageErrors,
             quality: evidence.qualityAssessment?.rejectionReasons,
+            environments: evidence.environments.map(({ viewportId, gpuRenderer, frameTiming }) => ({ viewportId, gpuRenderer, frameTiming })),
+            assertions: evidence.assertions.map(({ viewportId, id, tick, message }) => ({ viewportId, id, tick, message })),
           })}`,
         ).toBe(true);
         expect(evidence.verificationLevel).toBe("gameplay_verified");
         expect(failures).toEqual([]);
 
+        if (target.skeletonId === "runespire-vale") {
+          for (const viewport of profile.viewports) {
+            const restart = evidence.assertions.find(a => a.viewportId === viewport.id && a.id === "restart_resets_state_cleanly");
+            expect(restart?.message).toMatch(/^matchedEndTick=[1-9]\d*$/);
+          }
+        }
         if (target.skeletonId === "reedlight-post") {
           if (process.platform === "linux" && process.env.CI === "true" && process.env.PRESSMAKE_REQUIRE_HARDWARE_3D !== "1") {
             expect(evidence.environments).toEqual(["desktop", "mobile"].map(viewportId => expect.objectContaining({

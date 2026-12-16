@@ -3,6 +3,7 @@ import { access, readdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "playwright-core";
+import { effectiveWebGLRequirement } from "./core-assertions.js";
 
 // Exposed by the browser entry point. The verifier kernel stays browser-package-free.
 export { chromium };
@@ -160,7 +161,7 @@ export interface RunnerWebglPolicy {
 }
 
 export function resolveRunnerWebglPolicy(
-  profile: { engineId: string; requiresWebGL: boolean; requireHardware3D?: boolean },
+  profile: { engineId: string; skeletonId?: string; requiresWebGL: boolean; requireHardware3D?: boolean },
   env: {
     platform?: NodeJS.Platform;
     ci?: string | undefined;
@@ -180,7 +181,7 @@ export function resolveRunnerWebglPolicy(
       : process.env.PRESSMAKE_DISABLE_WEBGL;
   const strictHardware = profile.requireHardware3D === true || requireHardware3DEnv === "1";
   const usesWebgl =
-    profile.requiresWebGL ||
+    effectiveWebGLRequirement(profile, profile.requiresWebGL) ||
     (ci === "true" && platform !== "win32" && profile.engineId === "three-3d");
   const renderingArgs = strictHardware
     ? []
@@ -204,7 +205,7 @@ export function resolveRunnerWebglPolicy(
 }
 
 export function chromiumRenderingArgs(requiresWebGL: boolean, requireHardware3D = false): string[] {
-  if (requireHardware3D) return [];
+  if (requireHardware3D || process.env.PRESSMAKE_REQUIRE_HARDWARE_3D === "1") return [];
   if (requiresWebGL) {
     if (process.platform === "win32") return ["--enable-unsafe-swiftshader", "--use-angle=swiftshader"];
     if (process.platform === "linux" && process.env.CI === "true") {

@@ -1,5 +1,6 @@
 import { runInNewContext } from "node:vm";
-import { IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN } from "./core-assertions.js";
+import { resolveRunnerWebglPolicy } from "./browser.js";
+import { effectiveWebGLRequirement, IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN } from "./core-assertions.js";
 import * as png from "./png.js";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -10,6 +11,21 @@ import type { BuiltArtifact } from "@pressmake/protocol";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
 import { DEFAULT_PLAY_SESSION_IDLE_TTL_MS, PlaytestSessionLifecycle, PlaytestSessionManager, type PlaySessionPage } from "./index.js";
 import { comparePlayCameras, IN_PAGE_SCAN_INTERACTIVE_ELEMENTS_FN } from "./play-session.js";
+
+it("normalizes legacy blank projects for both runner and candidate sessions without downgrading hardware", () => {
+  const env = { platform: "win32", ci: "true", requireHardware3DEnv: undefined } as const;
+  const legacy = { engineId: "three-3d", skeletonId: "blank", requiresWebGL: false };
+  expect(effectiveWebGLRequirement(legacy, false)).toBe(true);
+  expect(resolveRunnerWebglPolicy(legacy, env).renderingArgs).toEqual(["--enable-unsafe-swiftshader", "--use-angle=swiftshader"]);
+  expect(resolveRunnerWebglPolicy({ ...legacy, requireHardware3D: true }, env)).toEqual({
+    renderingArgs: [], softwareWebgl: false, relaxedHardwareForSoftwareHost: false,
+  });
+  for (const project of [{ ...legacy, engineId: "phaser-2d" }, { ...legacy, skeletonId: "custom" }]) {
+    expect(effectiveWebGLRequirement(project, false)).toBe(false);
+    expect(effectiveWebGLRequirement(project, true)).toBe(true);
+    expect(resolveRunnerWebglPolicy(project, env).renderingArgs).toContain("--disable-webgl2");
+  }
+});
 
 it("observes an actual uncaptured error event and unexpected device loss without consuming the device promise", async () => {
   const error = vi.fn();

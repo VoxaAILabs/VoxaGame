@@ -94,18 +94,23 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
           });
         });
 
-        await page.goto(`${ORIGIN}/host`, { waitUntil: "domcontentloaded", timeout: 90_000 });
+        const [nonceResponse] = await Promise.all([
+          page.waitForResponse(`${ORIGIN}/__pm_bridge_nonce`, { timeout: 60_000 }),
+          page.goto(`${ORIGIN}/host`, { waitUntil: "domcontentloaded", timeout: 90_000 }),
+        ]);
+        expect(nonceResponse.ok()).toBe(true);
+        await nonceResponse.finished();
         await page.locator("iframe").waitFor({ state: "attached", timeout: 30_000 });
 
-        const frameUrlRe = new RegExp(`/${entry}\\?`);
-        let frame = page.frame({ url: frameUrlRe });
-        const frameDeadline = Date.now() + 30_000;
-        while (!frame && Date.now() < frameDeadline) {
-          await page.waitForTimeout(100);
-          frame = page.frame({ url: frameUrlRe });
-        }
-        expect(frame, `Expected iframe matching ${frameUrlRe}`).toBeTruthy();
-        await frame!.waitForLoadState("domcontentloaded", { timeout: 60_000 });
+        const frame = page.frame({ url: url => url.origin === ORIGIN && url.pathname === "/" + entry });
+        expect(frame, "Expected the sealed game iframe").toBeTruthy();
+        // The SDK registers its connection listener after reading the nonce.
+        // Wait through a real render after that response before transferring the sole port.
+        await frame!.waitForFunction(() => {
+          const hook = (window as unknown as { __PRESSMAKE__?: { isReady?: () => boolean; getSnapshot?: () => unknown } }).__PRESSMAKE__;
+          return Boolean(hook?.getSnapshot?.() && (hook.isReady?.() ?? true));
+        });
+        await frame!.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
 
         const bridgeTimeoutMs = softwareWebgl ? 60_000 : 30_000;
         const result = await frame!.evaluate(
@@ -129,27 +134,31 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
               };
             }>((resolve, reject) => {
               let port: MessagePort | null = null;
+              let ready = false;
+              const trace: string[] = ["nonce received"];
+              const mark = (label: string) => trace.push(Math.round(performance.now()) + "ms " + label);
               let lastProjection: Record<string, unknown> | null = null;
               let reqCounter = 0;
               const pending = new Map<string, (msg: Record<string, unknown>) => void>();
 
               const finishErr = (err: Error) => {
-                clearInterval(retry);
                 clearTimeout(overallTimer);
                 port?.close();
-                reject(err);
+                reject(new Error(err.message + " | " + trace.join(" -> ")));
               };
 
               const sendReq = (payload: Record<string, unknown>, expectedType: string, label: string) =>
                 new Promise<Record<string, unknown>>((res, rej) => {
                   if (!port) return rej(new Error("Port disconnected"));
                   const reqId = `art-req-${++reqCounter}`;
+                  mark(reqId + " " + label);
                   const t = setTimeout(() => {
                     pending.delete(reqId);
                     rej(new Error(`Timed out waiting for ${expectedType} (${label})`));
                   }, 10_000);
                   pending.set(reqId, (msg) => {
-                    if (msg.type !== expectedType) return;
+                    mark(reqId + " " + String(msg.type));
+                    if (msg.type !== expectedType) return rej(new Error("Unexpected reply for " + label));
                     clearTimeout(t);
                     res(msg);
                   });
@@ -195,7 +204,7 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
               const runFlow = async () => {
                 if (startedFlow || !lastProjection) return;
                 startedFlow = true;
-                clearInterval(retry);
+                mark("first art projection");
                 const initialProjection = lastProjection;
                 await sendReq({ type: "pm:bridge:restart", seed: 42, autoPlay: true }, "pm:bridge:restarted", "restart");
                 await waitTwoFrames();
@@ -254,14 +263,20 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
               };
 
               const connect = () => {
-                if (startedFlow) return;
-                port?.close();
+                mark("connect");
                 const ch = new MessageChannel();
                 port = ch.port1;
                 port.onmessage = ({ data }) => {
                   const msg = data as Record<string, unknown> | null;
                   if (!msg || typeof msg !== "object") return;
+                  if (msg.type === "pm:bridge:ready") {
+                    if (msg.nonce !== nonce || msg.protocolVersion !== 1) return finishErr(new Error("Invalid ready acknowledgement"));
+                    ready = true;
+                    mark("ready");
+                    return;
+                  }
                   if (msg.type === "pm:bridge:projection") {
+                    if (!ready) return finishErr(new Error("Projection before bridge ready"));
                     lastProjection = msg;
                     const objects = Array.isArray(msg.objects) ? msg.objects : [];
                     if (!startedFlow && objects.some((o: Record<string, unknown>) => o.objectId === "world-art-recipe")) {
@@ -277,6 +292,7 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
                     }
                   }
                 };
+                port.onmessageerror = () => finishErr(new Error("Bridge message decoding failed"));
                 port.start();
                 window.dispatchEvent(
                   new MessageEvent("message", {
@@ -288,9 +304,8 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
                 );
               };
 
-              const retry = setInterval(connect, 250);
               const overallTimer = setTimeout(
-                () => finishErr(new Error("Timed out waiting for world-art-recipe bridge projection")),
+                () => finishErr(new Error("Timed out during art recipe verification")),
                 timeoutMs,
               );
               connect();

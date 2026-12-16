@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { PlaytestEvidenceSchema } from "@pressmake/protocol";
 import { chromium } from "playwright-core";
 import { resolveChromiumBinary } from "./browser.js";
+import { decodeStandardPngRgba } from "./png.js";
 import { IN_PAGE_FIND_START_TARGET, runStartProbe, type StartTarget } from "./core-assertions.js";
 import { PlaywrightPlaytestRunner } from "./runner.js";
 import { verifyVisualReviewEvidenceManifestFiles } from "./visual-review-evidence.js";
@@ -68,11 +69,13 @@ it("returns both viewport manifests for the same self-managed scene, matching re
         ctx.scene.background = new THREE.Color(0x334455);
         const mark = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 1.4),
           new THREE.MeshBasicMaterial({ color: 0xff9955 }));
+        mark.position.x = -0.55;
         ctx.scene.add(mark);
         ctx.setFocalObject(mark);
       },
       onFrame(ctx) {
-        ctx.scene.children[0]!.position.x = actionCount ? 0.55 : -0.55;`));
+        const mark = ctx.scene.children[0]!;
+        mark.position.x = actionCount ? 0.55 : -0.55;`));
     const artifact = await engine.build(workspace, path.join(root, "out"), { timeoutMs: 30000 });
     const evidence = await new PlaywrightPlaytestRunner().run({
       artifact,
@@ -100,6 +103,19 @@ it("returns both viewport manifests for the same self-managed scene, matching re
     expect(evidence.assertions.filter(a => !a.passed && a.mandatory)).toEqual([]);
     expect(evidence.visualDeliveryStatus).toBe("pending_visual_review");
     expect(evidence.promotable, JSON.stringify(evidence.qualityAssessment?.rejectionReasons)).toBe(true);
+    const markerCenter = async (file: string) => {
+      const { pixels, width, channels } = decodeStandardPngRgba(await readFile(path.join(root, "evidence", "frames", file)));
+      let count = 0, sum = 0;
+      for (let i = 0; i < pixels.length; i += channels) {
+        const r = pixels[i]!, g = pixels[i + 1]!, b = pixels[i + 2]!;
+        if (r > g + 35 && g > b + 25) {
+          count++;
+          sum += (i / channels) % width;
+        }
+      }
+      expect(count, file).toBeGreaterThan(100);
+      return sum / count / width;
+    };
     const manifests = evidence.visualReviewManifests!;
     expect(manifests.map(m => m.viewport)).toEqual([
       { id: "desktop", width: 1280, height: 720, dpr: 1 },
@@ -109,6 +125,13 @@ it("returns both viewport manifests for the same self-managed scene, matching re
     const trace = JSON.parse(await readFile(path.join(root, "evidence", "trace.json"), "utf8"));
     expect(trace.renderObservations).toHaveLength(2);
     for (const manifest of manifests) {
+      const viewport = manifest.viewport.id;
+      const before = await markerCenter(`02-${viewport}-before-input.png`);
+      const after = await markerCenter(`03-${viewport}-action.png`);
+      expect(after, JSON.stringify({ viewport, before, after })).toBeGreaterThan(before + 0.05);
+      expect(evidence).toMatchObject({ behaviorSummaries: expect.arrayContaining([
+        expect.objectContaining({ viewport: expect.objectContaining({ id: viewport }), firstFeedbackMs: expect.any(Number) }),
+      ]) });
       const env = evidence.environments.find(e => e.viewportId === manifest.viewport.id)!;
       expect(env.frameTiming!.frameCount).toBeGreaterThan(1);
       expect(env.frameTiming!.steadyIntervals).toBeGreaterThanOrEqual(10);

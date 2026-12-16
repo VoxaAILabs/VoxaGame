@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
   evaluatePromotionGate,
   playtestProfileRequiresFullGate,
@@ -327,8 +327,8 @@ describe("PlaywrightPlaytestRunner fastSmoke mode", () => {
     ).toEqual({ promotable: true, reasons: [] });
   }, 30_000);
 
-  it("rejects broken tweaks: pageError, unwaived console.error, blank canvas, missing hook, and seed mismatch", async () => {
-    const runner = new PlaywrightPlaytestRunner();
+  describe("broken tweaks", () => {
+    const durations: number[] = [];
     const cases: Array<{
       name: string;
       html: string;
@@ -417,7 +417,12 @@ describe("PlaywrightPlaytestRunner fastSmoke mode", () => {
       },
     ];
 
-    for (const c of cases) {
+    afterAll(() => {
+      expect(durations.reduce((sum, ms) => sum + ms, 0)).toBeLessThan(60_000);
+    });
+    it.each(cases)("rejects $name", async c => {
+      const started = performance.now();
+      const runner = new PlaywrightPlaytestRunner();
       const root = await mkdtemp(path.join(os.tmpdir(), "pm-fast-smoke-fail-"));
       tempDirs.push(root);
       const artifact = await buildSealedTestArtifact(root, c.html);
@@ -434,9 +439,10 @@ describe("PlaywrightPlaytestRunner fastSmoke mode", () => {
       expect(ev.verificationLevel, c.name).toBe("failed");
       expect(ev.verificationTrack, c.name).toBe("fast_tweak");
       expect(ev.needsFullShipCheck, c.name).toBe(true);
+      durations.push(performance.now() - started);
       c.verify(ev);
-    }
-  }, 60_000);
+    });
+  });
 
   it("selects mobile viewport and dispatches real CDP touch events for 9:16 portrait templates (gate-rush)", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "pm-fast-smoke-portrait-"));
