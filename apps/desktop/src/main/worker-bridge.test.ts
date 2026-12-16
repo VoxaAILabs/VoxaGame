@@ -1348,10 +1348,8 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     // Chromium input/capture below. The independent seal uses the fixture observations.
     const play = async (req: MainAgentTurnRequest["request"], callbacks: UnifiedHostToolCallbacks, session: unknown) => {
       const options = (session as { options: { initialSnapshot?: MainAgentTurnRequest["initialSnapshot"] } }).options;
-      if (scenario === "pi-byok") expect(options.initialSnapshot).toBeUndefined();
-      else expect(options.initialSnapshot).toMatchObject({
-        creationStage: "bootstrap-playable", provider, modelId, cliSessionId: "committed-author",
-      });
+      // A committed checkpoint is not a private lease. No binding was issued for this fixture.
+      expect(options.initialSnapshot).toBeUndefined();
       expect(req.stageRouting?.isolatedRefinement).toBe(true);
       expect(req.skills?.length).toBeGreaterThan(0);
       expect(req.userAttachments).toHaveLength(2);
@@ -1377,14 +1375,21 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       for (const red of [30, 210]) {
         await writeFile(main, source + '\nconst marker = document.createElement("div");' +
           `marker.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:rgb(${red},40,50)";document.body.append(marker);\n`);
-        if (previous) {
-          await expect(callbacks.playSession!({ action: "capture", sessionId: previous })).rejects.toThrow(/reopen/);
-          await callbacks.playSession!({ action: "close", sessionId: previous });
-        }
         const digest = await store.computeSourceDigest(workspaceDir);
-        const opened = await verify("play_session", { sessionAction: "open", viewport: "desktop" });
-        const sessionId = String(opened.details?.sessionId);
-        expect(opened.details?.candidateSourceDigest).toBe(digest);
+        let sessionId: string;
+        if (previous) {
+          // Changed sources automatically retire the old session and capture a fresh build.
+          const refreshed = await callbacks.playSession!({ action: "capture", sessionId: previous });
+          expect(refreshed).toMatchObject({ ok: true, refreshedFrom: previous, candidateSourceDigest: digest });
+          expect(refreshed.sessionId).toBeTruthy();
+          sessionId = refreshed.sessionId!;
+          expect(sessionId).not.toBe(previous);
+          await expect(callbacks.playSession!({ action: "capture", sessionId: previous })).resolves.toMatchObject({ ok: false });
+        } else {
+          const opened = await verify("play_session", { sessionAction: "open", viewport: "desktop" });
+          sessionId = String(opened.details?.sessionId);
+          expect(opened.details?.candidateSourceDigest).toBe(digest);
+        }
         const acted = await verify("play_session", { sessionAction: "act", sessionId,
           actions: [{ type: "key", code: "ArrowRight", holdMs: 100 }] });
         expect(acted.details?.actionResults).toMatchObject([{ ok: true }]);
@@ -1423,6 +1428,11 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       if (privateAuthor && params.request.stageRouting?.stage === "targeted-refinement") {
         await expect(playSession!({ action: "open", candidateWorkspaceDir: dir })).rejects.toThrow(/Unauthorized/);
         await expect(playtestCandidate!({ candidateWorkspaceDir: dir })).rejects.toThrow(/Unauthorized/);
+        if (scenario !== "pi-byok") expect(params.initialSnapshot).toMatchObject({
+          creationStage: "bootstrap-playable", cliSessionId: "committed-author",
+          provider: scenario === "acp-cli" ? "antigravity-cli" : "codex-cli",
+          modelId: scenario === "acp-cli" ? "gemini-4-neon" : "gpt-6.2-sol",
+        });
         return ai.runAgentTurn(...args);
       }
       const req = params.request;
@@ -1585,7 +1595,8 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
         ...ids, expectedRevision: 1, expectedCasVersion: 1, prompt: "Make a small edit",
       });
       expect(edited.committed, edited.errorMessage).toBe(true);
-      expect(authors[1]?.request.stageRouting).toBeUndefined();
+      expect(authors.at(-1)?.request.userPrompt).toContain("Make a small edit");
+      expect(authors.at(-1)?.request.stageRouting).toBeUndefined();
       const receipt = JSON.parse(await readFile(path.join(dir, ".pressmake/creation-job.json"), "utf8"));
       expect(receipt.jobId).toBe(requests[0]!.scope.jobId);
       expect(receipt.machineChecks).toMatchObject([{ revision: 1, webgpu: "unmet" }, { revision: 2, webgpu: "satisfied" }]);
@@ -1613,12 +1624,14 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       ids.projectSessionId = reopened.projectSessionId;
     }
     release();
+    // A verified bootstrap checkpoint can continue before the separate private refinement.
+    const refinement = () => authors.find(a => a.request.stageRouting?.stage === "targeted-refinement");
     await vi.waitFor(async () => {
       const job = await bridge.call<{ terminal: boolean; hasOwner: boolean }>("getCreationJobProgress", ids);
       expect(job).toMatchObject({ terminal: true, hasOwner: false });
       // Terminal publication can precede the review's finally block by one filesystem turn.
-      if (privateAuthor && authors[1]) {
-        await expect(lstat(authors[1].request.workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
+      if (privateAuthor && refinement()) {
+        await expect(lstat(refinement()!.request.workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
       }
     }, { timeout: 12_000 });
     const snapshot = await bridge.call<StudioProjectSnapshot>("getProjectState");
@@ -1644,11 +1657,11 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       } else {
         await expect(lstat(adoptions)).rejects.toMatchObject({ code: "ENOENT" });
       }
-      expect(authors[1]?.request.effortMode).toBe("deep");
-      expect(authors[1]?.request.userPrompt).toContain("compile_environment_asset");
-      expect(authors[1]?.request.userPrompt).toContain("createConfiguredGltfLoader");
-      expect(authors[1]?.request.userPrompt.includes("run_blender_asset_job")).toBe(
-        authors[1]?.request.stageRouting?.blenderCapability?.sandboxMode === "os-sandbox-verified");
+      expect(refinement()?.request.effortMode).toBe("deep");
+      expect(refinement()?.request.userPrompt).toContain("compile_environment_asset");
+      expect(refinement()?.request.userPrompt).toContain("createConfiguredGltfLoader");
+      expect(refinement()?.request.userPrompt.includes("run_blender_asset_job")).toBe(
+        refinement()?.request.stageRouting?.blenderCapability?.sandboxMode === "os-sandbox-verified");
     }
     if (scenario === "win") {
       expect(requests.map(r => r.kind)).toEqual(["review", "review", "compare"]);
@@ -1658,11 +1671,11 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
         actualProviderId: "test", actualModelId: "author", inputTokens: 50, outputTokens: 12,
         attemptFailures: ["pressmake_playtest_candidate"],
       }));
-      expect(authors[1]?.request.stageRouting?.stage).toBe("targeted-refinement");
-      expect(authors[1]?.request.workspaceDir).not.toBe(dir);
-      expect(authors[1]?.request.userAttachments).toHaveLength(2);
-      expect(authors[1]?.request.userPrompt).toContain("Weak paint contrast");
-      expect(authors[1]?.initialSnapshot).toBeUndefined();
+      expect(refinement()?.request.stageRouting?.stage).toBe("targeted-refinement");
+      expect(refinement()?.request.workspaceDir).not.toBe(dir);
+      expect(refinement()?.request.userAttachments).toHaveLength(2);
+      expect(refinement()?.request.userPrompt).toContain("Weak paint contrast");
+      expect(refinement()?.initialSnapshot).toBeUndefined();
     } else if (scenario === "slow") {
       expect(report.refinementRoundsCompleted).toBe(0);
       expect(report.refinementFailures[0]).toMatchObject({ outcome: "performance_regressed" });
