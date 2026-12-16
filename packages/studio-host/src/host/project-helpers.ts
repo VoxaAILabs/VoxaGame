@@ -1,4 +1,4 @@
-import { lstatSync, renameSync } from "node:fs";
+import { existsSync, lstatSync, renameSync } from "node:fs";
 import { lstat, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -32,6 +32,12 @@ import {
   type VerifiedSourceSnapshot,
 } from "@pressmake/core";
 import { decodeUtf8, listTrackedSourceFiles, sha256Hex } from "@pressmake/protocol/node";
+import { Three3DEngineAdapter, type Three3DEngineOptions } from "@pressmake/engine-three-3d";
+import {
+  applyWorkspaceAssetImportTransaction,
+  type AppliedAssetImportTransaction,
+} from "./asset-import-paths.js";
+import { prepareWorkspaceAssetImport } from "./asset-import-references.js";
 import {
   META_DIR_NAME,
   PROJECT_JSON,
@@ -1146,6 +1152,25 @@ export async function verifyActiveWorkspaceOp(
   }
 }
 
+function resolveTrustedThreeOptionsForProject(
+  ctx: OpenProjectSession,
+): Three3DEngineOptions | undefined {
+  if (ctx.engine instanceof Three3DEngineAdapter) {
+    return ctx.engine.getTrustedToolchainOptions();
+  }
+  if (ctx.project.engineId === "phaser-2d") {
+    const candidateEngineLibs = path.resolve(ctx.engine.skillsDir(), "../engine-libs");
+    const candidateStagedTs = path.resolve(
+      candidateEngineLibs,
+      "../typecheck/node_modules/typescript/lib/typescript.js",
+    );
+    if (existsSync(candidateEngineLibs) && existsSync(candidateStagedTs)) {
+      return { nodeModulesDir: candidateEngineLibs };
+    }
+  }
+  return undefined;
+}
+
 export async function resolveExternalWorkspaceChangesOp(
   host: StudioHostOpsContext,
   rawReq: ResolveExternalWorkspaceChangesRequest,
@@ -1216,105 +1241,224 @@ export async function resolveExternalWorkspaceChangesOp(
     }
 
     // mode === "adopt"
-    const { sourceRev: adoptedSourceRev } = await ctx.store.snapshotSource(ctx.canonicalWorkspaceDir, signal,
-      sync.previewRev === null ? undefined : { workspaceDir: ctx.canonicalWorkspaceDir, publishedSourceRev: baselineSourceRev });
-    if (adoptedSourceRev === baselineSourceRev) {
-      return {
-        ok: true,
-        mode: "adopt" as const,
-        unchanged: true,
-        snapshot: await host.getProjectState(),
-      };
-    }
-
-    if (sync.previewRev === null) {
-      const { leaseId, workerEpoch } = ctx.ledger.acquireMaintenanceLease(ctx.project.projectId);
-      try {
-        await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+    // Plan and atomically install normalized ASCII paths & rewritten references for
+    // loose non-ASCII/space Web media BEFORE `snapshotSource`, under maintenance lease + lock + CAS.
+    let appliedAssetImport: AppliedAssetImportTransaction | null = null;
+    let adoptedSourceRev: string;
+    const preSnapshotLease = ctx.ledger.acquireMaintenanceLease(ctx.project.projectId);
+    try {
+      const preSnapshotOutcome = await withExclusiveWorkspaceLock(
+        ctx.store.locksDir,
+        ctx.canonicalWorkspaceDir,
+        async () => {
           signal.throwIfAborted();
           host.assertNotClosing(ctx);
-          await verifyActiveWorkspaceOp(ctx, adoptedSourceRev, signal);
-          const committedVersion = ctx.ledger.commitUpdatedBaseline({
-            projectId: ctx.project.projectId,
-            leaseId,
-            workerEpoch,
-            expectedCasVersion: req.expectedCasVersion,
-            previousSourceRev: baselineSourceRev,
-            sourceRev: adoptedSourceRev,
+          ctx.ledger.assertActiveLease(
+            ctx.project.projectId,
+            preSnapshotLease.leaseId,
+            preSnapshotLease.workerEpoch,
+          );
+          const lockedSync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
+          if (!lockedSync || lockedSync.casVersion !== req.expectedCasVersion) {
+            throw new LedgerConflictError("Project state changed while resolving external edits; please retry.");
+          }
+          if (lockedSync.pendingSyncSourceRev !== null || lockedSync.syncedCasVersion < lockedSync.casVersion) {
+            throw new WorkspaceEditConflictError("Active workspace synchronization is pending.", {
+              reason: "sync_pending", changedFiles: [], changedFileCount: 0,
+            });
+          }
+
+          const threeEngineOptions = resolveTrustedThreeOptionsForProject(ctx);
+          const preparedImport = await prepareWorkspaceAssetImport({
+            workspaceDir: ctx.canonicalWorkspaceDir,
+            engineId: ctx.project.engineId,
+            ...(threeEngineOptions ? { threeEngineOptions } : {}),
+            signal,
           });
-          ctx.ledger.completeWorkspaceSync({
-            projectId: ctx.project.projectId,
-            attemptId: leaseId,
-            expectedWorkerEpoch: workerEpoch,
-            expectedCasVersion: committedVersion,
-          });
-        });
+          let localAppliedImport: AppliedAssetImportTransaction | null = null;
+          if (preparedImport && preparedImport.plan.entries.length > 0) {
+            ctx.ledger.assertActiveLease(ctx.project.projectId, preSnapshotLease.leaseId, preSnapshotLease.workerEpoch);
+            localAppliedImport = await applyWorkspaceAssetImportTransaction({
+              canonicalWorkspaceDir: ctx.canonicalWorkspaceDir,
+              plan: preparedImport.plan,
+              rewrites: preparedImport.rewrites,
+              signal,
+            });
+          }
+
+          let snapSourceRev: string;
+          try {
+            const snap = await ctx.store.snapshotSource(
+              ctx.canonicalWorkspaceDir,
+              signal,
+              sync.previewRev === null
+                ? undefined
+                : { workspaceDir: ctx.canonicalWorkspaceDir, publishedSourceRev: baselineSourceRev },
+            );
+            snapSourceRev = snap.sourceRev;
+            await localAppliedImport?.verifyInstalled();
+            ctx.ledger.assertActiveLease(ctx.project.projectId, preSnapshotLease.leaseId, preSnapshotLease.workerEpoch);
+          } catch (err) {
+            if (localAppliedImport) {
+              await localAppliedImport.rollbackOwnedChanges();
+            }
+            throw err;
+          }
+
+          if (snapSourceRev === baselineSourceRev) {
+            await localAppliedImport?.cleanupBackup();
+            return { unchanged: true as const, sourceRev: snapSourceRev, appliedAssetImport: null };
+          }
+
+          if (sync.previewRev === null) {
+            let committed = false;
+            try {
+              signal.throwIfAborted();
+              host.assertNotClosing(ctx);
+              await verifyActiveWorkspaceOp(ctx, snapSourceRev, signal);
+              const committedVersion = ctx.ledger.commitUpdatedBaseline({
+                projectId: ctx.project.projectId,
+                leaseId: preSnapshotLease.leaseId,
+                workerEpoch: preSnapshotLease.workerEpoch,
+                expectedCasVersion: req.expectedCasVersion,
+                previousSourceRev: baselineSourceRev,
+                sourceRev: snapSourceRev,
+              });
+              committed = true;
+              ctx.ledger.completeWorkspaceSync({
+                projectId: ctx.project.projectId,
+                attemptId: preSnapshotLease.leaseId,
+                expectedWorkerEpoch: preSnapshotLease.workerEpoch,
+                expectedCasVersion: committedVersion,
+              });
+              await localAppliedImport?.cleanupBackup();
+              return { unchanged: false as const, committedV0: true as const, sourceRev: snapSourceRev, appliedAssetImport: null };
+            } catch (err) {
+              // Once the baseline has advanced, recovery owns the pending sync.
+              if (localAppliedImport && !committed) {
+                await localAppliedImport.rollbackOwnedChanges();
+              }
+              throw err;
+            }
+          }
+
+          return {
+            unchanged: false as const,
+            committedV0: false as const,
+            sourceRev: snapSourceRev,
+            appliedAssetImport: localAppliedImport,
+          };
+        },
+      );
+
+      if (preSnapshotOutcome.unchanged) {
+        return {
+          ok: true,
+          mode: "adopt" as const,
+          unchanged: true,
+          snapshot: await host.getProjectState(),
+        };
+      }
+      if (preSnapshotOutcome.committedV0) {
         return {
           ok: true,
           mode: "adopt" as const,
           snapshot: await host.getProjectState(),
         };
-      } finally {
-        host.safeReleaseMaintenanceLease(ctx, leaseId);
       }
+      adoptedSourceRev = preSnapshotOutcome.sourceRev;
+      appliedAssetImport = preSnapshotOutcome.appliedAssetImport;
+    } finally {
+      host.safeReleaseMaintenanceLease(ctx, preSnapshotLease.leaseId);
     }
 
-    const latestProj = ctx.ledger.getProject(ctx.project.projectId);
-    if (!latestProj) throw new Error("Project missing from ledger");
-    const summary = req.summary?.trim() || "采纳外部编辑器修改";
-    const preservedSnap =
-      ctx.ledger.getSessionSnapshot(ctx.project.projectId, sync.previewRev) ??
-      (await (await createDeterministicStudioSession()).exportSnapshot());
-
-    const adoptSession: CodingSession = {
-      adapterKind: preservedSnap.adapterKind,
-      async run(runReq) {
-        signal.throwIfAborted();
-        await ctx.store.restoreSource(adoptedSourceRev, runReq.workspaceDir);
-        return {
-          attemptId: runReq.attemptId,
-          disposition: "settled",
-          settled: true,
-          cancelled: false,
-          finalText: summary,
-          inputTokens: 0,
-          outputTokens: 0,
-          costUsd: 0,
-          provider: "external-sync",
-          modelId: "external-workspace-adopt",
-          snapshot: preservedSnap,
-        };
-      },
-      async cancel() {},
-      async awaitSettled() {},
-      async exportSnapshot() {
-        return preservedSnap;
-      },
-      async restore() {},
+    const rollbackAppliedImport = async (): Promise<void> => {
+      if (!appliedAssetImport) return;
+      const tx = appliedAssetImport;
+      appliedAssetImport = null;
+      const lease = ctx.ledger.acquireMaintenanceLease(ctx.project.projectId);
+      try {
+        await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+          ctx.ledger.assertActiveLease(ctx.project.projectId, lease.leaseId, lease.workerEpoch);
+          const live = ctx.ledger.getProjectSyncState(ctx.project.projectId);
+          if (live?.casVersion !== req.expectedCasVersion || live.pendingSyncSourceRev !== null) {
+            throw new LedgerConflictError(`Project advanced during adoption. Recovery backup kept at ${tx.backupRelDir}`);
+          }
+          await tx.rollbackOwnedChanges();
+        });
+      } finally {
+        host.safeReleaseMaintenanceLease(ctx, lease.leaseId);
+      }
     };
 
-    const turnResult = await host.runOrchestratedTurn({
-      ctx,
-      kind: "edit",
-      turnToken,
-      abortController,
-      sessionOverride: adoptSession,
-      expectedLiveSourceRev: adoptedSourceRev,
-      allowCustomInstructionsChange: true,
-      allowArtDirectionChange: true,
-      maxAiRepairRounds: 0,
-      command: {
-        commandId: `studio-adopt-ext-${randomUUID().slice(0, 8)}`,
-        projectId: ctx.project.projectId,
-        expectedRevision: sync.previewRev,
-        expectedCasVersion: req.expectedCasVersion,
-        workerEpoch: latestProj.pointers.workerEpoch,
+    let turnResult: TurnExecutionResult;
+    try {
+      const latestProj = ctx.ledger.getProject(ctx.project.projectId);
+      if (!latestProj) throw new Error("Project missing from ledger");
+      const summary = req.summary?.trim() || "采纳外部编辑器修改";
+      const preservedSnap =
+        ctx.ledger.getSessionSnapshot(ctx.project.projectId, sync.previewRev!) ??
+        (await (await createDeterministicStudioSession()).exportSnapshot());
+
+      const adoptSession: CodingSession = {
+        adapterKind: preservedSnap.adapterKind,
+        async run(runReq) {
+          signal.throwIfAborted();
+          await ctx.store.restoreSource(adoptedSourceRev, runReq.workspaceDir);
+          return {
+            attemptId: runReq.attemptId,
+            disposition: "settled",
+            settled: true,
+            cancelled: false,
+            finalText: summary,
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 0,
+            provider: "external-sync",
+            modelId: "external-workspace-adopt",
+            snapshot: preservedSnap,
+          };
+        },
+        async cancel() {},
+        async awaitSettled() {},
+        async exportSnapshot() {
+          return preservedSnap;
+        },
+        async restore() {},
+      };
+      turnResult = await host.runOrchestratedTurn({
+        ctx,
         kind: "edit",
-        prompt: summary,
-        createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
-      },
-    });
+        turnToken,
+        abortController,
+        sessionOverride: adoptSession,
+        expectedLiveSourceRev: adoptedSourceRev,
+        allowCustomInstructionsChange: true,
+        allowArtDirectionChange: true,
+        maxAiRepairRounds: 0,
+        command: {
+          commandId: `studio-adopt-ext-${randomUUID().slice(0, 8)}`,
+          projectId: ctx.project.projectId,
+          expectedRevision: sync.previewRev!,
+          expectedCasVersion: req.expectedCasVersion,
+          workerEpoch: latestProj.pointers.workerEpoch,
+          kind: "edit",
+          prompt: summary,
+          createdAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+        },
+      });
+    } catch (err) {
+      await rollbackAppliedImport();
+      throw err;
+    }
+
+    if (turnResult.committed) {
+      await appliedAssetImport?.cleanupBackup();
+      appliedAssetImport = null;
+    } else {
+      await rollbackAppliedImport();
+    }
 
     return {
       ok: Boolean(turnResult.committed),

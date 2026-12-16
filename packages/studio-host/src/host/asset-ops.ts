@@ -126,6 +126,16 @@ import {
 } from "../session/session-asset-adoption-router.js";
 import { withAssetIntake } from "../session/host-asset-adoption.js";
 import {
+  AssetImportPathError,
+  assertExternalSourceMatchesExpectedMedia,
+  isAlreadySafeAsciiAssetPath,
+  planAssetImport,
+  validateExternalSourceName,
+  verifyImportedMediaBytes,
+  type AssetImportPlanLimits,
+  type PlannedAssetImportEntry,
+} from "./asset-import-paths.js";
+import {
   AUDIO_EXTS,
   CODE_EXTS,
   IMAGE_EXTS,
@@ -399,6 +409,57 @@ export function resolveSafeInflate3DOutputPath(
   return assertTrackedSourcePath(assertInflate3DModelsOutputPath(`assets/models/${stem || `inflated-${preset}`}.glb`));
 }
 
+export async function planUserAssetImportTarget(params: {
+  readonly requestedRelPath: string;
+  readonly bytes: Buffer;
+  readonly existingWorkspacePaths?: readonly string[];
+  readonly limits?: AssetImportPlanLimits;
+  readonly signal?: AbortSignal;
+}): Promise<{
+  readonly targetRelPath: string;
+  readonly displayName: string;
+  readonly normalized: boolean;
+  readonly verifiedExt: string;
+  readonly mediaType: string;
+  readonly entry?: PlannedAssetImportEntry;
+}> {
+  const { requestedRelPath, bytes, existingWorkspacePaths, limits, signal } = params;
+  if (isAlreadySafeAsciiAssetPath(requestedRelPath)) {
+    const declaredExt = path.posix.extname(requestedRelPath).toLowerCase();
+    const verified = await verifyImportedMediaBytes({
+      rawRelPath: requestedRelPath,
+      declaredExt,
+      bytes,
+      ...(limits?.maxSingleFileBytes !== undefined ? { maxSingleFileBytes: limits.maxSingleFileBytes } : {}),
+      ...(signal ? { signal } : {}),
+    });
+    return {
+      targetRelPath: requestedRelPath,
+      displayName: path.posix.basename(requestedRelPath),
+      normalized: false,
+      verifiedExt: verified.verifiedExt,
+      mediaType: verified.mediaType,
+    };
+  }
+  const plan = await planAssetImport(
+    [{ rawRelPath: requestedRelPath, bytes, sourceScope: "user-target" }],
+    {
+      ...(existingWorkspacePaths ? { existingWorkspacePaths } : {}),
+      ...(limits ? { limits } : {}),
+      ...(signal ? { signal } : {}),
+    },
+  );
+  const entry = plan.entries[0]!;
+  return {
+    targetRelPath: entry.targetRelPath,
+    displayName: entry.displayName,
+    normalized: true,
+    verifiedExt: entry.verifiedExt,
+    mediaType: entry.mediaType,
+    entry,
+  };
+}
+
 export async function runVerifiedAssetWriteOp<T>(
   host: StudioHostOpsContext,
   req: Pick<ConvertBlendToGlbRequest, "projectId" | "projectSessionId" | "expectedRevision" | "expectedCasVersion" | "turnToken">,
@@ -504,6 +565,13 @@ export async function adaptLocalModelForSlotIfNeeded(params: {
       throw new Error("新模型面数或顶点数过多，请简化后再使用");
     }
     throw new Error("无法读取新模型的网格、骨骼或尺寸，请重新导出为自包含的 GLB 文件");
+  }
+  if (!afterInspection.selfContained || afterInspection.externalUris.length > 0) {
+    throw new AssetImportPathError(
+      "EXTERNAL_GLB_DEPENDENCY",
+      `GLB references external dependency URI(s) (${afterInspection.externalUris.join(", ")}); re-export as a self-contained GLB before importing`,
+      { externalUris: afterInspection.externalUris },
+    );
   }
   // Stage 1: validate raw geometry & slot proportions BEFORE auto-rigging.
   const fitOpts: ModelSlotFitOptions = {
@@ -677,6 +745,7 @@ async function importLocalModelForSlotOp(
         throw new Error("此模型文件被多个素材槽位共用，不能从单个槽位替换");
       }
       const maxFileBytes = MAX_LOCAL_IMPORT_BYTES;
+      validateExternalSourceName(req.sourceFilePath, "model3d");
       const bytes = await readRegularFileBounded(path.resolve(req.sourceFilePath), maxFileBytes, signal);
       signal.throwIfAborted();
       const old = await ops.readBytes(targetPath, { maxFileBytes, signal });
@@ -799,6 +868,15 @@ export async function importAndAdoptLocalAssetOp(
       ? decodeRasterSlotReference(req.referenceImageDataUrl)
       : { bytes: await readRegularFileBounded(path.resolve(req.sourceFilePath), MAX_IMAGE_BYTES, signal), mediaType: undefined };
     signal.throwIfAborted();
+    if ("sourceFilePath" in req) {
+      await assertExternalSourceMatchesExpectedMedia({
+        sourceFilePath: req.sourceFilePath,
+        bytes,
+        expectedKind: "image",
+        maxSingleFileBytes: MAX_IMAGE_BYTES,
+        signal,
+      });
+    }
     host.assertNotClosing(ctx);
     const importCandidate = () => importLocalCandidateAsset({
       projectId: ctx.project.projectId,
@@ -2991,7 +3069,14 @@ async function adoptSessionAsset(
     signal?.throwIfAborted();
     if (!declaredSlot) return { bytes };
     checkDestination(targetPath);
+    if (req.sourceFilePath && ["sprite", "spritesheet", "background", "poster"].includes(declaredSlot.kind)) {
+      await assertExternalSourceMatchesExpectedMedia({
+        sourceFilePath: req.sourceFilePath, bytes, expectedKind: "image",
+        maxSingleFileBytes: MAX_LOCAL_IMPORT_BYTES, ...(signal ? { signal } : {}),
+      });
+    }
     if (declaredSlot.kind === "model3d") {
+      if (req.sourceFilePath) validateExternalSourceName(req.sourceFilePath, "model3d");
       if (!/\.glb$/i.test(targetPath)) throw new Error("A 3D asset slot requires a GLB destination");
       const old = await mediaContext.readVerifiedSlotBytes(declaredSlot.adoptedPath, declaredSlot.adoptedHash);
       const previousContract = await mediaContext.getStagedActorContract(declaredSlot.adoptedPath, declaredSlot.adoptedHash);
@@ -3013,9 +3098,19 @@ async function adoptSessionAsset(
         if (extension !== ".wav") throw new Error("游戏音效需要 WAV 文件");
         assertEventWav(bytes);
       }
+      if (req.sourceFilePath) {
+        await assertExternalSourceMatchesExpectedMedia({
+          sourceFilePath: req.sourceFilePath,
+          bytes,
+          expectedKind: "audio",
+          maxSingleFileBytes: MAX_LOCAL_IMPORT_BYTES,
+          ...(signal ? { signal } : {}),
+        });
+      }
       const info = probeAudioAsset(bytes);
-      const matching = extension === ".wav" ? hasWavChunks(bytes) : extension === ".mp3" ? hasMp3Header(bytes)
-        : info && AUDIO_ASSET_EXTENSIONS[info.mediaType] === extension;
+      const matching = extension === ".wav"
+        ? Boolean(info && info.mediaType === "audio/wav" && hasWavChunks(bytes))
+        : Boolean(info && AUDIO_ASSET_EXTENSIONS[info.mediaType] === extension);
       if (!matching) {
         throw new Error("Verified audio format does not match the destination extension");
       }

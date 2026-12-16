@@ -75,6 +75,255 @@ export interface Three3DEngineOptions {
   approvedDependencies?: readonly ReviewedModule[];
 }
 
+export interface TypeScriptStringLiteralLocation {
+  readonly start: number;
+  readonly end: number;
+  readonly value: string;
+  readonly quote: "\"" | "'" | "`";
+  readonly isImportMetaUrlArg: boolean;
+  readonly isModuleSpecifier: boolean;
+}
+
+export type TypeScriptDynamicStringPart =
+  | { readonly kind: "literal"; readonly value: string }
+  | { readonly kind: "dynamic" };
+
+export interface TypeScriptDynamicStringLocation {
+  readonly start: number;
+  readonly end: number;
+  readonly snippet: string;
+  readonly parts: readonly TypeScriptDynamicStringPart[];
+}
+
+export interface TypeScriptAssetLiteralScanResult {
+  readonly literals: readonly TypeScriptStringLiteralLocation[];
+  readonly dynamicExpressions: readonly TypeScriptDynamicStringLocation[];
+}
+
+function resolveScriptKindForPath(
+  ts: typeof import("typescript"),
+  filePath: string,
+): import("typescript").ScriptKind {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".tsx")) return ts.ScriptKind.TSX;
+  if (lower.endsWith(".jsx")) return ts.ScriptKind.JSX;
+  if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
+}
+
+function isImportMetaUrlExpression(
+  ts: typeof import("typescript"),
+  expr: import("typescript").Expression | undefined,
+): boolean {
+  if (!expr || !ts.isPropertyAccessExpression(expr) || expr.name.text !== "url") return false;
+  return ts.isMetaProperty(expr.expression) && expr.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
+    expr.expression.name.text === "meta";
+}
+
+function isModuleSpecifierNode(
+  ts: typeof import("typescript"),
+  node: import("typescript").StringLiteralLike,
+): boolean {
+  const parent = node.parent;
+  if (!parent) return false;
+  return (
+    ((ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) && parent.moduleSpecifier === node) ||
+    (ts.isCallExpression(parent) && parent.expression.kind === ts.SyntaxKind.ImportKeyword && parent.arguments[0] === node) ||
+    (ts.isLiteralTypeNode(parent) && Boolean(parent.parent) && ts.isImportTypeNode(parent.parent)) ||
+    ts.isExternalModuleReference(parent)
+  );
+}
+
+function flattenTsPlusExpression(
+  ts: typeof import("typescript"),
+  node: import("typescript").Expression,
+  out: TypeScriptDynamicStringPart[],
+): void {
+  if (ts.isParenthesizedExpression(node)) {
+    flattenTsPlusExpression(ts, node.expression, out);
+    return;
+  }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    flattenTsPlusExpression(ts, node.left, out);
+    flattenTsPlusExpression(ts, node.right, out);
+    return;
+  }
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    out.push({ kind: "literal", value: node.text });
+    return;
+  }
+  if (ts.isTemplateExpression(node)) {
+    if (node.head.text) out.push({ kind: "literal", value: node.head.text });
+    for (const span of node.templateSpans) {
+      out.push({ kind: "dynamic" });
+      if (span.literal.text) out.push({ kind: "literal", value: span.literal.text });
+    }
+    return;
+  }
+  out.push({ kind: "dynamic" });
+}
+
+function pushMergedDynamicParts(parts: readonly TypeScriptDynamicStringPart[]): TypeScriptDynamicStringPart[] {
+  const merged: TypeScriptDynamicStringPart[] = [];
+  for (const part of parts) {
+    const prev = merged[merged.length - 1];
+    if (part.kind === "literal" && prev?.kind === "literal") {
+      merged[merged.length - 1] = { kind: "literal", value: prev.value + part.value };
+    } else if (part.kind === "dynamic" && prev?.kind === "dynamic") {
+      continue;
+    } else if (part.kind === "literal" && part.value === "") {
+      continue;
+    } else {
+      merged.push(part);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Pure AST literal & dynamic-concatenation locator for TS/TSX source files.
+ * Loads the validated TypeScript compiler lazily via `resolveTypecheckToolchain`
+ * (never statically importing `"typescript"`, never reading project `node_modules`,
+ * and never executing user code).
+ */
+export async function locateTypeScriptAssetLiterals(
+  source: string,
+  filePath: string,
+  options?: Three3DEngineOptions,
+): Promise<TypeScriptAssetLiteralScanResult> {
+  const engineNodeModules = path.resolve(options?.nodeModulesDir ?? DEFAULT_ENGINE_NODE_MODULES);
+  const threeRoot = path.join(engineNodeModules, "three");
+  const canonicalThree = await realpath(threeRoot);
+  const canonicalSdkRoot = await realpath(path.join(engineNodeModules, GAME_SDK_PACKAGE)).catch(() => null);
+  const canonicalRuntimeRoot = await realpath(path.join(engineNodeModules, THREE_RUNTIME_PACKAGE)).catch(() => null);
+  const { tsModule: ts } = await resolveTypecheckToolchain({
+    engineNodeModules,
+    defaultEngineNodeModules: DEFAULT_ENGINE_NODE_MODULES,
+    canonicalThreeRoot: canonicalThree,
+    canonicalRuntimeRoot,
+    canonicalSdkRoot,
+    allowedRuntimeImports: THREE_RUNTIME_IMPORTS,
+    allowedSdkImports: GAME_SDK_IMPORTS,
+  });
+
+  const scriptKind = resolveScriptKindForPath(ts, filePath);
+  const tree = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, scriptKind);
+  const diagnostics = (tree as unknown as {
+    parseDiagnostics?: readonly { messageText: string | { messageText: string } }[];
+  }).parseDiagnostics;
+  if (diagnostics && diagnostics.length > 0) {
+    const first = diagnostics[0]!.messageText;
+    const msg = typeof first === "string" ? first : first.messageText;
+    throw new Error(`Failed to parse TypeScript file "${filePath}" for asset reference rewriting: ${msg}`);
+  }
+
+  const literals: TypeScriptStringLiteralLocation[] = [];
+  const dynamicExpressions: TypeScriptDynamicStringLocation[] = [];
+
+  function recordDynamic(node: import("typescript").Node, rawParts: readonly TypeScriptDynamicStringPart[]): void {
+    const parts = pushMergedDynamicParts(rawParts);
+    if (!parts.some((p) => p.kind === "literal")) return;
+    const start = node.getStart(tree);
+    const end = node.end;
+    dynamicExpressions.push({
+      start,
+      end,
+      snippet: source.slice(start, Math.min(end, start + 160)),
+      parts,
+    });
+  }
+
+  function visit(node: import("typescript").Node): void {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      const start = node.getStart(tree);
+      const end = node.end;
+      const firstChar = source[start];
+      const quote: "\"" | "'" | "`" = firstChar === "'" ? "'" : firstChar === "`" ? "`" : "\"";
+      const parent = node.parent;
+      // Property keys and type annotations are identifiers, not runtime URLs.
+      if (ts.isLiteralTypeNode(parent) || ts.isElementAccessExpression(parent) || ts.isComputedPropertyName(parent) ||
+          (ts.isPropertyAssignment(parent) || ts.isMethodDeclaration(parent) ||
+            ts.isPropertyDeclaration(parent) || ts.isPropertySignature(parent)) && parent.name === node) return;
+      const isImportMetaUrlArg = Boolean(
+        parent &&
+        ts.isNewExpression(parent) &&
+        ts.isIdentifier(parent.expression) &&
+        parent.expression.text === "URL" &&
+        parent.arguments?.[0] === node &&
+        isImportMetaUrlExpression(ts, parent.arguments[1]),
+      );
+      literals.push({
+        start,
+        end,
+        value: node.text,
+        quote,
+        isImportMetaUrlArg,
+        isModuleSpecifier: isModuleSpecifierNode(ts, node),
+      });
+      return;
+    }
+
+    if (ts.isTemplateExpression(node)) {
+      const parts: TypeScriptDynamicStringPart[] = [];
+      if (node.head.text) parts.push({ kind: "literal", value: node.head.text });
+      for (const span of node.templateSpans) {
+        parts.push({ kind: "dynamic" });
+        if (span.literal.text) parts.push({ kind: "literal", value: span.literal.text });
+      }
+      recordDynamic(node, parts);
+    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const parent = node.parent;
+      const insideParentPlus = Boolean(
+        parent && ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.PlusToken,
+      );
+      if (!insideParentPlus) {
+        const parts: TypeScriptDynamicStringPart[] = [];
+        flattenTsPlusExpression(ts, node, parts);
+        recordDynamic(node, parts);
+      }
+    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const method = node.expression.name.text;
+      const receiver = node.expression.expression;
+      if (method === "concat" && (ts.isStringLiteral(receiver) || ts.isNoSubstitutionTemplateLiteral(receiver))) {
+        const parts: TypeScriptDynamicStringPart[] = [{ kind: "literal", value: receiver.text }];
+        for (const arg of node.arguments) {
+          if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
+            parts.push({ kind: "literal", value: arg.text });
+          } else {
+            parts.push({ kind: "dynamic" });
+          }
+        }
+        recordDynamic(node, parts);
+      } else if (method === "join" && ts.isArrayLiteralExpression(receiver)) {
+        const sepArg = node.arguments[0];
+        const sep =
+          sepArg === undefined
+            ? ","
+            : ts.isStringLiteral(sepArg) || ts.isNoSubstitutionTemplateLiteral(sepArg)
+              ? sepArg.text
+              : null;
+        if (sep !== null) {
+          const parts: TypeScriptDynamicStringPart[] = [];
+          receiver.elements.forEach((el, idx) => {
+            if (idx > 0 && sep) parts.push({ kind: "literal", value: sep });
+            if (ts.isStringLiteral(el) || ts.isNoSubstitutionTemplateLiteral(el)) {
+              parts.push({ kind: "literal", value: el.text });
+            } else {
+              parts.push({ kind: "dynamic" });
+            }
+          });
+          recordDynamic(node, parts);
+        }
+      }
+    }
+
+    ts.forEachChild(node, visit);
+  }
+
+  visit(tree);
+  return { literals, dynamicExpressions };
+}
+
 const ALLOWED_SKELETONS = new Set<string>([
   "blank",
   "reedlight-post",
@@ -662,6 +911,11 @@ export class Three3DEngineAdapter implements EngineAdapter {
 
   skillsDir(): string {
     return this.skillsRoot;
+  }
+
+  /** Returns the trusted engine toolchain options without exposing internal project node_modules. */
+  getTrustedToolchainOptions(): Three3DEngineOptions {
+    return { nodeModulesDir: this.engineNodeModules };
   }
 
   async prepareCandidateWorkspace(workspace: string): Promise<void> {
