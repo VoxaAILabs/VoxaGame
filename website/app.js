@@ -52,6 +52,8 @@
   let presetHistory = [];
   let gameReady = false;
   let runespireManual = false;
+  let audioMuted = true;
+  let userAudioPref = null; // null (auto on takeover) | 'muted' | 'unmuted'
   let lowFpsStreak = 0;
   let demoGeneration = 0;
   let switchHeroDemoFn = null;
@@ -176,6 +178,16 @@
       remixDockWrap.hidden = activeDemo !== "nightline";
     }
 
+    const loadingPill = document.getElementById("stageLoadingPill");
+    const loadingLabel = document.getElementById("stageLoadingLabel");
+    if (loadingPill) {
+      const showSwitchLoader = activeDemo === "nightline" && mode === "webgl" && !gameReady;
+      loadingPill.hidden = !showSwitchLoader;
+      if (showSwitchLoader && loadingLabel) {
+        loadingLabel.textContent = "Loading 3D street…";
+      }
+    }
+
     const runespirePill = document.getElementById("runespireHudPill");
     const nightlinePill = document.getElementById("liveHudPill");
     if (runespirePill) {
@@ -198,6 +210,33 @@
     }
     if (btn) {
       btn.textContent = runespireManual ? "Resume Auto" : "Replay";
+    }
+  }
+
+  function updateAudioButtons() {
+    const muted = Boolean(audioMuted);
+    for (const id of ["runespireMuteBtn", "nightlineMuteBtn"]) {
+      const btn = document.getElementById(id);
+      if (!btn) continue;
+      btn.classList.toggle("is-muted", muted);
+      btn.setAttribute("aria-pressed", String(!muted));
+      btn.setAttribute("aria-label", muted ? "Unmute game audio" : "Mute game audio");
+      btn.title = muted ? "Sound off — click to unmute" : "Sound on — click to mute";
+    }
+  }
+
+  function setAudioMuted(nextMuted, userExplicit) {
+    audioMuted = Boolean(nextMuted);
+    if (userExplicit) {
+      userAudioPref = audioMuted ? "muted" : "unmuted";
+    }
+    updateAudioButtons();
+    const frame = document.getElementById("heroGameFrame");
+    if (mode === "webgl" && frame?.contentWindow) {
+      frame.contentWindow.postMessage(
+        { type: "voxa:mute", muted: audioMuted, userExplicit: Boolean(userExplicit) },
+        "*"
+      );
     }
   }
 
@@ -421,7 +460,9 @@
       gameReady = false;
       lowFpsStreak = 0;
       runespireManual = false;
+      audioMuted = userAudioPref === "unmuted" ? false : true;
       updateRunespireHudState();
+      updateAudioButtons();
 
       const meta = findDemoMeta(activeDemo);
       const poster = document.getElementById("heroPoster");
@@ -440,6 +481,7 @@
       }
 
       mode = "webgl";
+      updateSwitcherUi();
       updateHeroHintCopy();
 
       const loadSrc = () => {
@@ -487,6 +529,8 @@
       getPreset: () => activePreset,
       isGameReady: () => gameReady,
       isManual: () => runespireManual,
+      isMuted: () => audioMuted,
+      setMuted: (m) => setAudioMuted(Boolean(m), true),
       applyPreset: (id) => applyHeroPreset(id, { fromChip: true }),
     };
 
@@ -513,6 +557,12 @@
         if (data.type === "voxa:ready") {
           gameReady = true;
           frame.classList.add("ready");
+          if (userAudioPref === "muted" || userAudioPref === "unmuted") {
+            setAudioMuted(userAudioPref === "muted", true);
+          } else {
+            audioMuted = typeof data.muted === "boolean" ? data.muted : true;
+            updateAudioButtons();
+          }
           updateSwitcherUi();
         } else if (data.type === "voxa:state") {
           if (!gameReady) {
@@ -520,6 +570,10 @@
             frame.classList.add("ready");
           }
           runespireManual = Boolean(data.manual);
+          if (typeof data.muted === "boolean") {
+            audioMuted = data.muted;
+            updateAudioButtons();
+          }
           updateRunespireHudState();
           updateSwitcherUi();
         }
@@ -531,6 +585,12 @@
       if (data.type === "voxa:ready") {
         gameReady = true;
         frame.classList.add("ready");
+        if (userAudioPref === "muted" || userAudioPref === "unmuted") {
+          setAudioMuted(userAudioPref === "muted", true);
+        } else {
+          audioMuted = typeof data.muted === "boolean" ? data.muted : true;
+          updateAudioButtons();
+        }
         updateSwitcherUi();
         if (activePreset !== data.preset && frame.contentWindow) {
           frame.contentWindow.postMessage({ type: "voxa:preset", preset: activePreset }, "*");
@@ -540,6 +600,10 @@
           gameReady = true;
           frame.classList.add("ready");
           updateSwitcherUi();
+        }
+        if (typeof data.muted === "boolean") {
+          audioMuted = data.muted;
+          updateAudioButtons();
         }
         if (speedEl) speedEl.textContent = `${data.speedKmh} KM/H`;
         if (stateEl) {
@@ -572,6 +636,12 @@
         frame.contentWindow.postMessage({ type: "voxa:reset", autopilot: true }, "*");
       }
     });
+
+    for (const muteId of ["runespireMuteBtn", "nightlineMuteBtn"]) {
+      document.getElementById(muteId)?.addEventListener("click", () => {
+        setAudioMuted(!audioMuted, true);
+      });
+    }
 
     // Forward gameplay keys directly from the page without needing an extra click inside the iframe
     const isTypingTarget = (el) => {

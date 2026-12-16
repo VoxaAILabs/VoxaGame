@@ -117,15 +117,58 @@
             </button>
           </div>
 
+          <div class="live-hud-pill stage-loading-pill" id="stageLoadingPill" role="status" aria-live="polite" hidden>
+            <span class="stage-loading-ring" aria-hidden="true"></span>
+            <span id="stageLoadingLabel">Loading 3D street…</span>
+          </div>
+
           <div class="live-hud-pill" id="runespireHudPill" hidden>
             <span id="runespireModeLabel">Auto-Battle</span>
             <button type="button" class="hud-reset-btn" id="runespireActionBtn">Replay</button>
+            <button
+              type="button"
+              class="hud-mute-btn is-muted"
+              id="runespireMuteBtn"
+              aria-label="Unmute game audio"
+              aria-pressed="false"
+              title="Toggle sound"
+            >
+              <svg class="icon-vol-off" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <line x1="23" y1="9" x2="17" y2="15"></line>
+                <line x1="17" y1="9" x2="23" y2="15"></line>
+              </svg>
+              <svg class="icon-vol-on" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+              </svg>
+            </button>
           </div>
 
           <div class="live-hud-pill" id="liveHudPill" hidden>
             <span id="liveModeLabel">Auto-Cruise</span>
             <span class="live-speed" id="liveSpeedVal">0 KM/H</span>
             <button type="button" class="hud-reset-btn" id="hudResetBtn">Reset</button>
+            <button
+              type="button"
+              class="hud-mute-btn is-muted"
+              id="nightlineMuteBtn"
+              aria-label="Unmute game audio"
+              aria-pressed="false"
+              title="Toggle sound"
+            >
+              <svg class="icon-vol-off" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <line x1="23" y1="9" x2="17" y2="15"></line>
+                <line x1="17" y1="9" x2="23" y2="15"></line>
+              </svg>
+              <svg class="icon-vol-on" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+              </svg>
+            </button>
           </div>
         </div>
       </div>
