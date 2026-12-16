@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { NodeIO, Logger } from "@gltf-transform/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { assertTimingTarget } from "../../../.github/scripts/test-timing.mjs";
 import {
   CompiledEnvironmentAssetReceiptSchema,
   type EnvironmentArchetype,
@@ -163,7 +164,11 @@ describe("Track A offline zero-blender environment asset compiler", () => {
       expect(parsedReceipt.originMode).toBe("strict-original");
       expect(parsedReceipt.entries).toHaveLength(3);
       expect(parsedReceipt.unmetCapabilities).toEqual([]);
-      expect(result.compileDurationMs).toBeLessThan(1500);
+      assertTimingTarget({
+        label: `Offline environment compile (${archetype})`,
+        actualMs: result.compileDurationMs,
+        thresholdMs: 1500,
+      });
 
       // Disk manifest and receipt match returned structures
       const diskReceipt = CompiledEnvironmentAssetReceiptSchema.parse(
