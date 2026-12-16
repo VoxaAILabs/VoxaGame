@@ -18,6 +18,12 @@
   <img src="https://img.shields.io/badge/OS-macOS%20%7C%20Windows-334155?style=flat-square" alt="macOS & Windows" />
 </p>
 
+<p align="center">
+  <strong>English</strong> &nbsp;·&nbsp;
+  <a href="./README.zh-CN.md">简体中文</a> &nbsp;·&nbsp;
+  <a href="./README.ja.md">日本語</a>
+</p>
+
 <p>
   <a href="https://voxa3d.ai/voxagame/"><strong>Website ↗</strong></a> &nbsp;·&nbsp;
   <a href="#live-studio-workbench">Workbench</a> &nbsp;·&nbsp;
