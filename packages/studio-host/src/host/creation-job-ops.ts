@@ -94,6 +94,7 @@ import { assetUpgradeGuidance, bootstrapPlayableScope } from "../director/fast-f
 import { updateBlankProjectConstraintsOp } from "./turn-helpers/constraints-updates.js";
 import { createDeterministicStudioSession } from "../project-lifecycle.js";
 import type { ActiveCreationJobEntry, OpenProjectSession, StudioHostOpsContext } from "./types.js";
+import { evaluateExplicitFrameRateGaps } from "./turn-helpers/refinement-decision.js";
 
 const SLOT_ADOPTIONS_REL_PATH = "assets/slot-adoptions.json";
 const SLOT_ROLLBACKS_REL_PATH = ".pressmake/asset-jobs/slot-rollbacks.json";
@@ -1146,11 +1147,22 @@ export async function refreshCreationChecks(ctx: OpenProjectSession, manager: Cr
     }
   }
   const { check, gaps } = ctx.ledger.creationMachineChecks(projectId, revision.revision, proof);
+  const frameRateGaps = evaluateExplicitFrameRateGaps(proof, [previous.originalPrompt, ...previous.hardConstraints])
+    .map(gap => gap.message);
+  const mergedGaps = [...new Set([...gaps, ...frameRateGaps])];
   await manager.checkpoint({
     ...(!userEdit ? { checkpoint: { revision: revision.revision, artifactDigestHex: proof.artifactDigestHex, casVersion, attemptId } } : {}),
     machineChecks: [...(previous.machineChecks ?? []), check].slice(-128),
-    unmetRequirements: gaps, blenderJobReceipts: [...new Set([...(previous.blenderJobReceipts ?? []), ...adopted])].slice(-64),
+    unmetRequirements: mergedGaps, blenderJobReceipts: [...new Set([...(previous.blenderJobReceipts ?? []), ...adopted])].slice(-64),
   });
+}
+
+export interface StagedAssetGrant {
+  readonly jobKey: string;
+  readonly token: string;
+  readonly blenderJobReceipts: readonly string[];
+  readonly provenanceRelPath?: string;
+  readonly provenanceSha256Hex?: string;
 }
 
 /** Produce into an isolated candidate. Only the winning, published source can confirm adoption. */
@@ -1160,17 +1172,13 @@ export function createStagedAssetProducer(params: {
   workerEpoch: number;
   expectedCasVersion: number;
   attemptId?: string;
+  /** Verified staged grants carried forward from a sealed private draft (never from a rejected edit). */
+  initialStaged?: ReadonlyMap<string, StagedAssetGrant>;
   ownsCandidate: () => boolean;
   signal?: AbortSignal;
 }) {
   const { host, ctx, workerEpoch, expectedCasVersion, attemptId, ownsCandidate } = params;
-  const staged = new Map<string, {
-    jobKey: string;
-    token: string;
-    blenderJobReceipts: readonly string[];
-    provenanceRelPath?: string;
-    provenanceSha256Hex?: string;
-  }>();
+  const staged = new Map<string, StagedAssetGrant>(params.initialStaged);
   const sessionId = ctx.projectSessionId;
   const projectId = ctx.project.projectId;
   const latest = new Map<string, symbol>();
@@ -1308,7 +1316,8 @@ export function createStagedAssetProducer(params: {
     if (!staged.size) return;
     const tracked = createRestrictedWorkspaceOps(workspace, { maxFileBytes: MAX_BLENDER_OUTPUT_BYTES });
     const { slots } = JSON.parse(await tracked.readText(SLOT_ADOPTIONS_REL_PATH)) as PersistedSlotAdoptionsFile;
-    const records = ctx.assetProductionJobs!.getPersistedRecords();
+    const jobs = ctx.assetProductionJobs ?? await host.getAssetProductionJobManager();
+    const records = jobs.getPersistedRecords();
     for (const [slot, { jobKey, provenanceRelPath, provenanceSha256Hex }] of staged) {
       const job = records.find(record => record.jobKey === jobKey && record.slotId === slot);
       if (!job || !matchesSlot(slots[slot], job)) throw new Error(`Staged asset slot changed: ${slot}`);

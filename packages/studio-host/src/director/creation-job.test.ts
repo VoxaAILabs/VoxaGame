@@ -36,6 +36,7 @@ import {
   buildLiveStageProgressSnapshot,
   buildTargetedRefinementPlan,
   createCreationJobReceipt,
+  creationMachineGaps,
   describeCreationJobStatus,
   detectHardRequirementGaps,
   enterCreationJobVisualReview,
@@ -728,12 +729,14 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
     const g3 = makeCriticVerdictFixture({ overallScore: 77 }); // +4, still < 80 at round 3 -> stop!
     const r3 = recordCreationJobVisualCriticVerdict(baseReceipt, {
       verdict: g3,
+      plan: buildTargetedRefinementPlan({ verdict: g2, roundIndex: 3, maxRounds: 3 }),
       verdictHistory: [g0, g1, g2, g3],
       refinementRoundsCompleted: 3,
     });
     expect(r3.stopReason).toBe("max_rounds_reached");
     expect(r3.receipt.stage).toBe("stopped_with_gaps");
     expect(r3.receipt.refinementRoundsCompleted).toBe(3);
+    expect(r3.receipt.targetedRefinementPlan?.stopReason).toBe("max_rounds_reached");
 
     // Case 3: deep-aaa defaults to 6 refinement rounds (and allows up to 10), advancing past round 3
     //         on steady +4pt improvements while still triggering no_improvement_plateau on 2 <3pt rounds.
@@ -795,6 +798,48 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
       maxRounds: 12,
     });
     expect(tenRoundPlan).toMatchObject({ roundIndex: 8, maxRounds: 10 });
+    expect(createCreationJobReceipt({
+      projectId: "proj-capped", originalPrompt: COMPLEX_NEO_KYOTO_PROMPT,
+      depthMode: "deep-aaa", maxRefinementRounds: 12,
+    })).toMatchObject({ maxRefinementRounds: 10, budget: { maxRefinementRounds: 10 } });
+    expect(createCreationJobReceipt({
+      projectId: "proj-budget-capped", originalPrompt: COMPLEX_NEO_KYOTO_PROMPT,
+      depthMode: "deep-aaa", budget: { maxRefinementRounds: 2 }, maxRefinementRounds: 6,
+    })).toMatchObject({ maxRefinementRounds: 2, budget: { maxRefinementRounds: 2 } });
+
+    // Restoring a baseline verdict with a pre-stopped private-draft plan preserves stopped_with_gaps.
+    const preStoppedPlan = buildTargetedRefinementPlan({
+      verdict: deepScores[1]!,
+      roundIndex: 2,
+      maxRounds: 6,
+      stopReason: "no_improvement_plateau",
+    });
+    const restoredStop = recordCreationJobVisualCriticVerdict(deepReceipt, {
+      verdict: deepScores[0]!,
+      plan: preStoppedPlan,
+      refinementRoundsCompleted: 2,
+    });
+    expect(restoredStop.stopReason).toBe("no_improvement_plateau");
+    expect(restoredStop.receipt.stage).toBe("stopped_with_gaps");
+    expect(restoredStop.receipt.targetedRefinementPlan?.stopReason).toBe("no_improvement_plateau");
+
+    // Frame rate machine gaps are preserved by creationMachineGaps and mapped to a stable task ID.
+    const fpsGap = "Frame rate gap: desktop cannot verify the requested 60 fps (measured ~30 fps)";
+    const fpsPending = "Frame rate pending: mobile cannot verify the requested 60 fps";
+    const fpsReceipt = {
+      ...deepReceipt,
+      machineChecks: [{ revision: 1, artifactDigestHex: "a".repeat(64) }],
+      unmetRequirements: [fpsGap, fpsPending, "Unrelated soft visual suggestion"],
+    };
+    const extracted = creationMachineGaps(fpsReceipt);
+    expect(extracted).toEqual([fpsGap, fpsPending]);
+    const fpsPlan = buildTargetedRefinementPlan({
+      verdict: deepScores[0]!,
+      machineGaps: extracted,
+      roundIndex: 1,
+      maxRounds: 6,
+    });
+    expect(fpsPlan.unmetRequirementIds).toContain("performance.frame_rate");
   });
 
   it("requires a blind win, rejects per-dimension drops and compares requirement IDs across split observations", () => {

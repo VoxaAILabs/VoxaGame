@@ -311,7 +311,7 @@ export function buildTargetedRefinementPlan(params: {
   const gaps = params.machineGaps ?? [];
   const machineTasks = gaps.map(text => ({
     id: /^WebGPU backend/.test(text) ? "backend.webgpu" : /^Blender pipeline/.test(text)
-      ? "pipeline.blender" : "constraint-" + sha256Hex(text).slice(0, 16), text,
+      ? "pipeline.blender" : /^Frame rate/.test(text) ? "performance.frame_rate" : "constraint-" + sha256Hex(text).slice(0, 16), text,
   }));
   const fixPromptDirectives = machineTasks.slice(0, 12).map(({ id, text }) => ("[" + id + "] " + text).slice(0, 600));
   for (const defect of topDefects) {
@@ -485,8 +485,10 @@ export function createCreationJobReceipt(params: CreateCreationJobParams): Creat
       ? { maxRefinementRounds: Math.min(MAX_REFINEMENT_ROUNDS, Math.max(0, Math.floor(params.maxRefinementRounds))) }
       : {}),
   });
-  const maxRefinementRounds =
-    params.maxRefinementRounds ?? resolvedBudget.maxRefinementRounds ?? DEFAULT_MAX_REFINEMENT_ROUNDS;
+  const maxRefinementRounds = Math.min(
+    resolvedBudget.maxRefinementRounds,
+    Math.max(0, Math.floor(params.maxRefinementRounds ?? resolvedBudget.maxRefinementRounds)),
+  );
 
   return CreationJobReceiptSchema.parse({
     schemaVersion: 1,
@@ -988,7 +990,7 @@ export function markCreationJobVisualPassed(
 
 export function creationMachineGaps(receipt: CreationJobReceipt): string[] {
   return receipt.machineChecks?.length
-    ? receipt.unmetRequirements.filter(gap => /^(WebGPU backend|Blender pipeline|Lighting|External model) (gap|pending)/.test(gap))
+    ? receipt.unmetRequirements.filter(gap => /^(WebGPU backend|Blender pipeline|Lighting|External model|Frame rate) (gap|pending)/.test(gap))
     : receipt.unmetRequirements;
 }
 
@@ -1138,8 +1140,11 @@ export function recordCreationJobVisualCriticVerdict(
     ...(options.minCriticalScore !== undefined ? { minCriticalScore: options.minCriticalScore } : {}),
   });
 
-  if (loopStop.stop || inferredRoundsCompleted >= cappedMaxRounds) {
-    const reason: TargetedRefinementStopReason = loopStop.stop ? loopStop.reason : "max_rounds_reached";
+  const explicitStop = options.plan?.stopReason;
+  if (loopStop.stop || explicitStop || inferredRoundsCompleted >= cappedMaxRounds) {
+    const reason: TargetedRefinementStopReason = loopStop.stop
+      ? loopStop.reason
+      : explicitStop ?? "max_rounds_reached";
     const finalPlan =
       options.plan ??
       (cappedMaxRounds > 0
@@ -1160,7 +1165,9 @@ export function recordCreationJobVisualCriticVerdict(
       refinementRound: Math.min(parsedReceipt.maxRefinementRounds, Math.max(parsedReceipt.refinementRound, inferredRoundsCompleted)),
       refinementRoundsCompleted: inferredRoundsCompleted,
       latestCriticVerdictHash: verdictHash,
-      ...(finalPlan ? { targetedRefinementPlan: finalPlan } : {}),
+      ...(finalPlan
+        ? { targetedRefinementPlan: TargetedRefinementPlanSchema.parse({ ...finalPlan, stopReason: reason }) }
+        : {}),
       unmetRequirements: nextUnmet,
       openDefects: reviewDefects,
       updatedAt: timestamp(options.now),
@@ -1447,7 +1454,7 @@ export class CreationJobManager {
     });
   }
 
-  async checkpoint(patch: Pick<Partial<CreationJobReceipt>, "checkpoint" | "refinementFailures" | "machineChecks" | "unmetRequirements" | "runs" | "blenderJobReceipts">) {
+  async checkpoint(patch: Pick<Partial<CreationJobReceipt>, "checkpoint" | "refinementFailures" | "targetedRefinementPlan" | "refinementRoundsCompleted" | "machineChecks" | "unmetRequirements" | "runs" | "blenderJobReceipts">) {
     this.receipt = await saveCreationJobReceipt(this.projectDir, {
       ...this.receipt, ...patch, updatedAt: timestamp(),
     });
