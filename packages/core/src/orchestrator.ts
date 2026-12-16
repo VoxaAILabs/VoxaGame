@@ -230,6 +230,8 @@ export async function ensureSealedArtifactForRevision(params: {
 }
 
 export interface PlaytestExecutor {
+  probeBoot?(params: Omit<Parameters<PlaytestExecutor["run"]>[0], "fastSmoke">):
+    Promise<import("@pressmake/protocol").BootObservation>;
   readonly suiteVersion: string;
   run(params: {
     artifact: BuiltArtifact;

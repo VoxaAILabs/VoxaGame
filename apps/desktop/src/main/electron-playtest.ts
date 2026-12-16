@@ -1,3 +1,4 @@
+import type { BootObservation } from "@pressmake/protocol";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -49,7 +50,7 @@ import {
   classifyAssetUrlKind,
   classifyHttpResponseAssetFailure,
   collectInPageHealthFailures,
-  finalizeFastSmokeEvidence,
+  bootFramePath, hasBootFrame, finalizeFastSmokeEvidence,
   formatCdpExceptionDetails,
   inspectSealedArtifactBinaryAsset,
   isHarmlessAssetPath,
@@ -320,16 +321,19 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     });
   }
 
-  async run(params: {
-    artifact: BuiltArtifact;
-    profile: PlaytestProfile;
-    seed: number;
-    startSceneId: string;
-    evidenceOutputDir: string;
-    evidenceBaseDir?: string;
-    fastSmoke?: boolean;
-    signal?: AbortSignal;
-  }): Promise<PlaytestEvidence> {
+  async probeBoot(params: Omit<Parameters<PlaytestExecutor["run"]>[0], "fastSmoke">): Promise<BootObservation> {
+    const result = await this.execute(params, "boot");
+    if (!("environment" in result)) throw new Error("Expected boot observation");
+    return result;
+  }
+
+  async run(params: Parameters<PlaytestExecutor["run"]>[0]): Promise<PlaytestEvidence> {
+    const result = await this.execute(params, "playtest");
+    if ("environment" in result) throw new Error("Expected playtest evidence");
+    return result;
+  }
+
+  private async execute(params: Parameters<PlaytestExecutor["run"]>[0], mode: "boot" | "playtest"): Promise<PlaytestEvidence | BootObservation> {
     if (params.signal?.aborted) {
       throw makeAbortError();
     }
@@ -371,8 +375,9 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       effectiveSignal.throwIfAborted();
 
       const browserVersion = process.versions.chrome || "unknown";
-      if (params.fastSmoke && !playtestProfileRequiresFullGate(params.profile)) {
-        return await this.runFastSmoke({
+      if (mode === "boot" || (params.fastSmoke && !playtestProfileRequiresFullGate(params.profile))) {
+        return await this.sampleViewport({
+          mode,
           params,
           browserVersion,
           server,
@@ -576,7 +581,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     }
   }
 
-  private async runFastSmoke(ctx: {
+  private async sampleViewport(ctx: {
+    mode: "boot" | "playtest";
     params: {
       artifact: BuiltArtifact;
       profile: PlaytestProfile;
@@ -591,7 +597,10 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     startMs: number;
     activeHandles: Set<ElectronPlaytestPageHandle>;
     signal: AbortSignal;
-  }): Promise<PlaytestEvidence> {
+  }): Promise<PlaytestEvidence | BootObservation> {
+    const bootOnly = ctx.mode === "boot";
+    let rendered = false;
+    let contextLost = false;
     const { params, browserVersion, server, framesDir, startMs, activeHandles, signal } = ctx;
     const vp = resolveFastSmokeViewport(params.profile);
     const useTouch = vp.hasTouch || vp.isMobile;
@@ -723,7 +732,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         }
       }
 
-      if (!navigationError) {
+      if (!bootOnly && !navigationError) {
         try {
           clickedVisibleStart = await triggerRealStart(handle, vp, trace, signal, hookDetected && bootPhase === "menu");
           if (clickedVisibleStart) {
@@ -748,7 +757,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         }
       }
 
-      if (!navigationError && hookDetected) {
+      if (!bootOnly && !navigationError && hookDetected) {
         const afterSnap = await readSnapshotSafe(handle, signal);
         if (!afterSnap.ok) {
           pageErrors.push(`[${vp.id}] Malformed __PRESSMAKE__ snapshot after smoke input: ${afterSnap.error}`);
@@ -830,7 +839,11 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         return null;
       });
       const runtimeHealth = parseInPageDeliveryHealthSnapshot(rawHealth);
-      if (decoded) canvasCheck = assessNonBlankCanvasFrame(decoded, canvasRect, vp, runtimeHealth);
+      if (bootOnly) {
+        contextLost = Boolean(runtimeHealth?.webglContextLost || runtimeHealth?.webglContextLostCount ||
+          smokeGpuCapabilityProbe?.deviceLostCount);
+        rendered = Boolean(decoded && hasBootFrame(decoded, canvasRect, runtimeHealth));
+      } else if (decoded) canvasCheck = assessNonBlankCanvasFrame(decoded, canvasRect, vp, runtimeHealth);
 
       await Promise.allSettled(pendingAssetChecks);
       const extraHealth = collectInPageHealthFailures({
@@ -854,6 +867,18 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     signal.throwIfAborted();
 
     const writeOptions = { encoding: "utf8" as const, signal };
+    if (bootOnly) {
+      signal.throwIfAborted();
+      return {
+        artifactDigestHex: params.artifact.artifactDigestHex, testSuiteVersion: this.suiteVersion,
+        seed: params.seed, startSceneId: params.startSceneId, environment: env, hookDetected,
+        navigationSucceeded: !navigationError, sceneMatched: !seedSceneMismatch,
+        rendered: hasCanvas && capturedSmoke && rendered, contextLost,
+        pageErrors, consoleErrors, waivedConsoleErrors, missingAssets,
+        screenshotPath: bootFramePath(frameSmoke, params.evidenceBaseDir),
+        screenshotSha256Hex: frameSha256Hex ?? "",
+      };
+    }
     const tracePath = path.join(params.evidenceOutputDir, "trace.json");
     await writeFile(
       tracePath,

@@ -41,7 +41,6 @@ import {
   detectLocaleFromTranslator,
   formatPublishErrorReason,
   formatPublishWarning,
-  formatShipCheckFailureSummary,
   sanitizeRenderedPublishError,
 } from "./publish-errors.js";
 
@@ -53,6 +52,8 @@ export interface CloudShipCheckState {
   /** Exact `${projectSessionId}:${revision}` key this check receipt belongs to. */
   readonly revKey: string;
   readonly status: CloudShipCheckStatus;
+  readonly canVerifyOnPublish?: boolean;
+  readonly casVersion?: number;
   readonly message: string;
   readonly reasons?: readonly string[];
   /** Optional lowercase 64-hex sealed artifact digest bound to this verification receipt. */
@@ -863,7 +864,10 @@ export class CloudPublishPanel {
       const guard = this.resolveStageGuard();
       const changed = guard.kind === "ready"
         ? !isSameCloudPublishTarget(guard.target, this.preCommitTarget)
-        : !(guard.reason === "busy" && this.shipCheckBusyLocal);
+        : !(guard.reason === "busy" && (this.shipCheckBusyLocal ||
+            (this.activePublish?.attempt && this.progressEvent?.stage === "preflight" &&
+             this.activePublish.publishOpId === this.progressEvent.publishOpId &&
+             isSameCloudPublishTarget(this.activePublish.target, this.preCommitTarget))));
       if (changed) {
         this.formError = this.opts.t("pmCloud.quick.targetChanged");
         this.endUnsubmittedIntent();
@@ -1165,23 +1169,19 @@ export class CloudPublishPanel {
     const receipt = provider?.(target);
     const digestMatches = !target.artifactDigestHex ||
       receipt?.artifactDigestHex?.toLowerCase() === target.artifactDigestHex.toLowerCase();
-    if (!this.shipCheckBusyLocal && receipt?.revKey === expectedKey && digestMatches) {
-      return { required: true, state: receipt, canPublish: receipt.status === "passed" };
+    if (!this.shipCheckBusyLocal && receipt?.revKey === expectedKey && digestMatches &&
+        (receipt.casVersion === undefined || receipt.casVersion === target.casVersion)) {
+      return { required: true, state: receipt, canPublish: receipt.status === "passed" || (receipt.status !== "running" && receipt.canVerifyOnPublish === true) };
     }
-    if (provider || target.needsFullShipCheck || this.shipCheckBusyLocal) {
-      return {
-        required: true,
-        state: {
-          revKey: expectedKey,
-          status: this.shipCheckBusyLocal ? "running" : "needs_check",
-          message: this.opts.t(
-            this.shipCheckBusyLocal ? "pmCloud.shipCheck.running" : "pmCloud.shipCheck.needsCheck",
-          ),
-        },
-        canPublish: false,
-      };
-    }
-    return { required: false, state: null, canPublish: true };
+    return {
+      required: true,
+      state: {
+        revKey: expectedKey,
+        status: this.shipCheckBusyLocal ? "running" : "needs_check",
+        message: this.opts.t(this.shipCheckBusyLocal ? "pmCloud.shipCheck.running" : "pmCloud.shipCheck.needsCheck"),
+      },
+      canPublish: false,
+    };
   }
 
   private resolveValidatedQrPairForUrl(rawUrl: string): ValidatedCloudQrPair | null {
@@ -1776,7 +1776,6 @@ export class CloudPublishPanel {
   private async continueQuickPublish(
     target: CloudPublishTargetInfo,
     flowSeq: number,
-    verifyIfNeeded: boolean,
   ): Promise<void> {
     const author = this.authStatus;
     if (!author?.signedIn || !author.user) return;
@@ -1841,15 +1840,9 @@ export class CloudPublishPanel {
       this.publishError = this.opts.t("pmCloud.shipCheck.blockedError");
       return;
     }
-    const canPublish = this.resolveEffectiveShipCheck(target).canPublish;
-    if (!canPublish && (!verifyIfNeeded || !this.opts.onRunFullShipCheck)) return;
-
+    if (!this.resolveEffectiveShipCheck(target).canPublish) return;
     this.quickFlowBusy = false;
-    if (canPublish) {
-      await this.publish(target, { release: pointer });
-    } else {
-      await this.verifyAndPublish(target, { release: pointer });
-    }
+    await this.publish(target, { release: pointer });
   }
 
   private async runLanQuickPublicLinkFlow(expectedHandoff?: CloudQuickLinkHandoff): Promise<void> {
@@ -1899,7 +1892,7 @@ export class CloudPublishPanel {
         await this.refreshReleases();
         return;
       }
-      await this.continueQuickPublish(prepared.target, flowSeq, false);
+      await this.continueQuickPublish(prepared.target, flowSeq);
     } catch (err) {
       if (this.isFlowCurrent(flowSeq)) {
         const locale = detectLocaleFromTranslator(this.opts.t);
@@ -1985,7 +1978,7 @@ export class CloudPublishPanel {
         return true;
       }
       if (!this.matchesAuthor(initialAuthor)) return false;
-      await this.continueQuickPublish(target, flowSeq, true);
+      await this.continueQuickPublish(target, flowSeq);
       return true;
     } catch (err) {
       if (this.isFlowCurrent(flowSeq)) {
@@ -2116,25 +2109,10 @@ export class CloudPublishPanel {
         this.title = sealResult.target.projectName.slice(0, CLOUD_LIMITS.maxTitleLength);
       }
       this.migrateDraftToTarget(sealResult.target);
-      const ship = this.resolveEffectiveShipCheck(sealResult.target);
-      if (!ship.canPublish) {
-        if (typeof this.opts.onRunFullShipCheck === "function") {
-          return this.verifyAndPublish(sealResult.target);
-        }
-        this.formError = this.opts.t("pmCloud.shipCheck.blockedError");
-        this.render();
-        return null;
-      }
-      return this.publish(sealResult.target);
+      return this.verifyAndPublish(sealResult.target);
     }
 
-    if (guard.kind === "ready") {
-      const ship = this.resolveEffectiveShipCheck(guard.target);
-      if (!ship.canPublish && typeof this.opts.onRunFullShipCheck === "function") {
-        return this.verifyAndPublish(guard.target);
-      }
-      return this.publish(guard.target);
-    }
+    if (guard.kind === "ready") return this.verifyAndPublish(guard.target);
 
     this.formError = guard.description;
     this.render();
@@ -2145,9 +2123,8 @@ export class CloudPublishPanel {
     expectedTarget?: CloudPublishTargetInfo,
     confirmedPointer?: { readonly release: CloudPublishedRelease | null },
   ): Promise<CloudDesktopPublishResult | null> {
-    const runCheck = this.opts.onRunFullShipCheck;
     if (this.publishBusy || this.shipCheckBusyLocal || this.verifyThenPublishInFlight ||
-        this.stageGuardActionBusy || this.quickFlowBusy || !this.isModalVisible() || !runCheck) return null;
+        this.stageGuardActionBusy || this.quickFlowBusy || !this.isModalVisible()) return null;
     this.syncDraftWithTarget();
     const guard = this.resolveStageGuard();
     if (guard.kind !== "ready" || (expectedTarget && !isSameCloudPublishTarget(guard.target, expectedTarget))) {
@@ -2194,64 +2171,19 @@ export class CloudPublishPanel {
         return null;
       }
 
-      const ship = this.resolveEffectiveShipCheck(target);
-      if (!ship.canPublish) {
-        if (ship.state?.status === "running") return null;
-        this.shipCheckBusyLocal = true;
-        this.render();
-        let passed: boolean | void;
-        try {
-          passed = await runCheck(target);
-        } finally {
-          if (gen === this.generation) this.shipCheckBusyLocal = false;
-        }
-        if (!isCurrent() || !isSameCloudPublishTarget(this.getReadyTarget(), target)) return null;
-        if (passed !== false && typeof this.opts.onEnsureShipCheckReadiness === "function") {
-          const confirmed = await this.opts.onEnsureShipCheckReadiness(target).catch(() => null);
-          if (!isCurrent() || !isSameCloudPublishTarget(this.getReadyTarget(), target)) return null;
-          const expectedKey = makeDraftKey(target)!;
-          const confirmedMatchesTarget =
-            confirmed !== null &&
-            confirmed.revKey === expectedKey &&
-            (!target.artifactDigestHex ||
-              confirmed.artifactDigestHex?.toLowerCase() === target.artifactDigestHex.toLowerCase());
-          if (!confirmedMatchesTarget || confirmed.status !== "passed") {
-            const shipAfterConfirm = this.resolveEffectiveShipCheck(target);
-            const failSource =
-              confirmedMatchesTarget && confirmed.status === "failed"
-                ? confirmed.reasons?.length
-                  ? formatShipCheckFailureSummary(confirmed.reasons, { locale })
-                  : confirmed.message
-                : shipAfterConfirm.state?.status === "failed"
-                  ? shipAfterConfirm.state.reasons?.length
-                    ? formatShipCheckFailureSummary(shipAfterConfirm.state.reasons, { locale })
-                    : shipAfterConfirm.state.message
-                  : undefined;
-            this.formError = failSource
-              ? sanitizeRenderedPublishError(failSource, {
-                  locale,
-                  fallback: this.opts.t("pmCloud.shipCheck.blockedError"),
-                })
-              : this.opts.t("pmCloud.shipCheck.blockedError");
-            return null;
-          }
-        }
-        const shipAfter = this.resolveEffectiveShipCheck(target);
-        if (passed === false || !shipAfter.canPublish) {
-          const failSource =
-            shipAfter.state?.status === "failed"
-              ? shipAfter.state.reasons?.length
-                ? formatShipCheckFailureSummary(shipAfter.state.reasons, { locale })
-                : shipAfter.state.message
-              : undefined;
-          this.formError = failSource
-            ? sanitizeRenderedPublishError(failSource, {
-                locale,
-                fallback: this.opts.t("pmCloud.shipCheck.blockedError"),
-              })
-            : this.opts.t("pmCloud.shipCheck.blockedError");
-          return null;
-        }
+      const confirmed = await this.opts.onEnsureShipCheckReadiness?.(target);
+      if (!isCurrent() || !isSameCloudPublishTarget(this.getReadyTarget(), target)) return null;
+      if ((this.opts.onEnsureShipCheckReadiness && (!confirmed ||
+          confirmed.revKey !== makeDraftKey(target) ||
+          (confirmed.casVersion !== undefined && confirmed.casVersion !== target.casVersion) ||
+          (target.artifactDigestHex && confirmed.artifactDigestHex !== target.artifactDigestHex) ||
+          (confirmed.status !== "passed" && !confirmed.canVerifyOnPublish))) ||
+          !this.resolveEffectiveShipCheck(target).canPublish) {
+        const fallback = this.opts.t("pmCloud.shipCheck.blockedError");
+        this.formError = confirmed?.status === "failed"
+          ? formatPublishErrorReason(confirmed.message, { locale, fallback })
+          : fallback;
+        return null;
       }
     } catch (err) {
       if (isCurrent()) {
@@ -2442,6 +2374,7 @@ export class CloudPublishPanel {
         projectId: target.projectId,
         projectSessionId: sessionId,
         expectedCloudAuthorId: author.user.id,
+        ...(target.casVersion !== undefined ? { expectedCasVersion: target.casVersion } : {}),
         revision: target.revision,
         ...(expectedDigestHex ? { expectedArtifactDigestHex: expectedDigestHex } : {}),
         title: metadata.title,
@@ -2515,6 +2448,9 @@ export class CloudPublishPanel {
       if (this.activePublish === active) {
         this.activePublish = null;
         this.publishBusy = false;
+        if (active.attempt && isSameCloudPublishTarget(this.getReadyTarget(), target)) {
+          void this.opts.onEnsureShipCheckReadiness?.(target).then(() => this.notifyShipCheckChanged()).catch(() => {});
+        }
         this.canceling = false;
         this.progressEvent = null;
         if (gen === this.generation && flowSeq === this.quickFlowSeq) this.preCommitTarget = null;
@@ -3659,17 +3595,35 @@ export class CloudPublishPanel {
         existingStable,
     );
 
-    const publishBlockedWithoutAutoVerify =
+    const publishBlocked =
       guard.kind === "ready" &&
       shipCheck.required &&
       !shipCheck.canPublish &&
-      typeof this.opts.onRunFullShipCheck !== "function";
+      typeof this.opts.onEnsureShipCheckReadiness !== "function";
+
+    if (shipCheck.state) {
+      const status = document.createElement("p");
+      status.className = "pm-pub-note is-centered";
+      status.textContent = sanitizeRenderedPublishError(shipCheck.state.message, { locale: detectLocaleFromTranslator(t),
+        fallback: t("pmCloud.shipCheck.needsCheck") });
+      ctaStack.appendChild(status);
+    }
+    if (guard.kind === "ready" && this.opts.onRunFullShipCheck) {
+      const check = document.createElement("button");
+      check.type = "button";
+      check.className = "pm-pub-btn-secondary";
+      check.dataset.cloudAction = "run-full-ship-check";
+      check.disabled = formDisabled;
+      check.textContent = t("pmCloud.shipCheck.runBtn");
+      check.addEventListener("click", () => { void this.runFullShipCheck(); });
+      ctaStack.appendChild(check);
+    }
 
     const btnPublish = document.createElement("button");
     btnPublish.type = "button";
     btnPublish.className = "pm-pub-btn-primary";
     btnPublish.dataset.cloudAction = "publish";
-    btnPublish.disabled = formDisabled || !signedIn || publishBlockedWithoutAutoVerify;
+    btnPublish.disabled = formDisabled || !signedIn || publishBlocked;
     btnPublish.textContent = isPreparing
       ? t("pmCloud.form.preparingBtn")
       : this.publishBusy

@@ -752,7 +752,7 @@ export class StudioHost {
       refreshBusyFlag: (ctx) => this.refreshBusyFlag(ctx),
       emit: (event, attemptId, turnToken, source) => this.emit(event, attemptId, turnToken, source),
       withPreviewLock: (fn) => this.withPreviewLock(fn),
-      trackMaintenanceOp: (ctx, run) => this.trackMaintenanceOp(ctx, run),
+      trackMaintenanceOp: (ctx, run, opts) => this.trackMaintenanceOp(ctx, run, opts),
       safeReleaseMaintenanceLease: (ctx, leaseId) => this.safeReleaseMaintenanceLease(ctx, leaseId),
       trackProjectWrite: (ctx, turnToken, run) => this.trackProjectWrite(ctx, turnToken, run),
       addProtectedFailedCandidates: (ctx, protectedSourceRevs) =>
@@ -2714,12 +2714,13 @@ export class StudioHost {
 
   prepareSealedArtifactForCloudPublish(
     rawReq: PrepareSealedArtifactForCloudPublishRequest,
+    signal?: AbortSignal,
   ): Promise<PrepareSealedArtifactForCloudPublishResult> {
-    return prepareSealedArtifactForCloudPublishOp(this.opsCtx, rawReq);
+    return prepareSealedArtifactForCloudPublishOp(this.opsCtx, rawReq, signal);
   }
 
-  markRevisionPublished(rawReq: MarkRevisionPublishedRequest): Promise<StudioProjectSnapshot> {
-    return markRevisionPublishedOp(this.opsCtx, rawReq);
+  markRevisionPublished(rawReq: MarkRevisionPublishedRequest, expectedTargetKey?: string): Promise<StudioProjectSnapshot> {
+    return markRevisionPublishedOp(this.opsCtx, rawReq, expectedTargetKey);
   }
 
   listInstalledPlugins(rawReq?: ListInstalledPluginsRequest): Promise<DiscoverPluginManifestsResult> {

@@ -908,6 +908,7 @@ export interface StudioHostOpsContext {
   trackMaintenanceOp<T>(
     ctx: OpenProjectSession,
     run: (controller: AbortController) => Promise<T>,
+    options?: { writesProject?: boolean },
   ): Promise<T>;
   safeReleaseMaintenanceLease(ctx: OpenProjectSession, leaseId: string): void;
   trackProjectWrite<T = TurnExecutionResult>(

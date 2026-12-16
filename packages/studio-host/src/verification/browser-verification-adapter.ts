@@ -31,6 +31,7 @@ import {
 import {
   isVerificationEvidenceSealValid,
   loadOrCreatePersistentEvidenceSigningKey,
+  loadPersistentEvidenceSigningKey,
   sealVerificationEvidence,
 } from "./evidence-auth.js";
 import {
@@ -402,6 +403,7 @@ export class CasVerificationEvidenceStore implements VerificationEvidencePersist
         return { valid: false, reason: "Persisted evidence CAS blob digest or content mismatch" };
       }
     } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return { valid: false, reason: "not_found" };
       return {
         valid: false,
         reason: `Persisted evidence CAS blob verification failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -411,7 +413,7 @@ export class CasVerificationEvidenceStore implements VerificationEvidencePersist
     // Verify persistent HMAC seal using store's persistent signing key
     let persistentKey: Awaited<ReturnType<typeof loadOrCreatePersistentEvidenceSigningKey>>;
     try {
-      persistentKey = await loadOrCreatePersistentEvidenceSigningKey(this.storeRoot);
+      persistentKey = await loadPersistentEvidenceSigningKey(this.storeRoot);
     } catch (err) {
       return {
         valid: false,
@@ -450,6 +452,18 @@ export class CasVerificationEvidenceStore implements VerificationEvidencePersist
       valid: true,
       evidence: rehydrated,
       envelope,
+    };
+  }
+
+  /** Publish retries may reuse signed successes, never a cached failure. */
+  forPublish(): VerificationEvidencePersistenceAdapter {
+    return {
+      saveEvidence: (record, metadata) => this.saveEvidence(record, metadata),
+      loadVerifiedByCacheKey: async (key) => {
+        const hit = await this.loadVerifiedByCacheKey(key);
+        if (!hit.valid && hit.reason !== "not_found") throw new Error("Invalid shared verification cache");
+        return hit.valid && hit.evidence?.passed ? hit : { valid: false, reason: "not_found" };
+      },
     };
   }
 

@@ -1,3 +1,4 @@
+import type { BootObservation } from "@pressmake/protocol";
 import { ReviewUnavailable, ReviewFailureSchema, type ReviewFailure } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -178,9 +179,10 @@ export function attachStudioHost(
 ): void {
   const post = (msg: WorkerToMainMessage) => port.postMessage(msg);
 
+  const publishPrepares = new Map<string, { publishOpId: string; controller: AbortController }>();
   const pendingPlaytests = new Map<
     string,
-    { resolve: (ev: PlaytestEvidence) => void; reject: (err: Error) => void }
+    { resolve: (ev: PlaytestEvidence | BootObservation) => void; reject: (err: Error) => void }
   >();
   const pendingSharedVerificationEnv = new Map<
     string,
@@ -308,48 +310,58 @@ export function attachStudioHost(
     closeAll: () => runInteractive({ method: "closeAll" }),
     listSessionIds: () => [...interactiveSessionIds],
   };
+  function requestPlaytest(params: Parameters<PlaytestExecutor["run"]>[0], type: "run_playtest" | "probe_boot") {
+    if (params.signal?.aborted) {
+      const err = new Error("Playtest cancelled");
+      err.name = "AbortError";
+      return Promise.reject(err);
+    }
+    const runId = randomUUID();
+    const { turnToken } = params;
+    return new Promise<PlaytestEvidence | BootObservation>((resolve, reject) => {
+      const onAbort = () => {
+        post({ type: "cancel_playtest", runId });
+      };
+      params.signal?.addEventListener("abort", onAbort, { once: true });
+
+      pendingPlaytests.set(runId, {
+        resolve: (ev) => {
+          params.signal?.removeEventListener("abort", onAbort);
+          resolve(ev);
+        },
+        reject: (err) => {
+          params.signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      });
+
+      post({
+        type,
+        runId,
+        ...(turnToken ? { turnToken } : {}),
+        params: {
+          artifact: params.artifact,
+          profile: params.profile,
+          seed: params.seed,
+          startSceneId: params.startSceneId,
+          evidenceOutputDir: params.evidenceOutputDir,
+          ...(params.evidenceBaseDir ? { evidenceBaseDir: params.evidenceBaseDir } : {}),
+          ...(params.fastSmoke !== undefined ? { fastSmoke: params.fastSmoke } : {}),
+        },
+      });
+    });
+  }
   const proxyPlaytest: PlaytestExecutor = {
     suiteVersion: PLAYTEST_SUITE_VERSION,
-    run(params) {
-      if (params.signal?.aborted) {
-        const err = new Error("Playtest cancelled");
-        err.name = "AbortError";
-        return Promise.reject(err);
-      }
-      const runId = randomUUID();
-      const { turnToken } = params;
-      return new Promise<PlaytestEvidence>((resolve, reject) => {
-        const onAbort = () => {
-          post({ type: "cancel_playtest", runId });
-        };
-        params.signal?.addEventListener("abort", onAbort, { once: true });
-
-        pendingPlaytests.set(runId, {
-          resolve: (ev) => {
-            params.signal?.removeEventListener("abort", onAbort);
-            resolve(ev);
-          },
-          reject: (err) => {
-            params.signal?.removeEventListener("abort", onAbort);
-            reject(err);
-          },
-        });
-
-        post({
-          type: "run_playtest",
-          runId,
-          ...(turnToken ? { turnToken } : {}),
-          params: {
-            artifact: params.artifact,
-            profile: params.profile,
-            seed: params.seed,
-            startSceneId: params.startSceneId,
-            evidenceOutputDir: params.evidenceOutputDir,
-            ...(params.evidenceBaseDir ? { evidenceBaseDir: params.evidenceBaseDir } : {}),
-            ...(params.fastSmoke !== undefined ? { fastSmoke: params.fastSmoke } : {}),
-          },
-        });
-      });
+    async run(params) {
+      const result = await requestPlaytest(params, "run_playtest");
+      if ("environment" in result) throw new Error("Expected playtest evidence");
+      return result;
+    },
+    async probeBoot(params) {
+      const result = await requestPlaytest(params, "probe_boot");
+      if (!("environment" in result)) throw new Error("Expected boot observation");
+      return result;
     },
   };
 
@@ -1076,14 +1088,21 @@ export function attachStudioHost(
         return host.readSealedArtifactEntries(
           req.params as Parameters<StudioHost["readSealedArtifactEntries"]>[0],
         );
-      case "prepareSealedArtifactForCloudPublish":
-        return host.prepareSealedArtifactForCloudPublish(
-          req.params as Parameters<StudioHost["prepareSealedArtifactForCloudPublish"]>[0],
-        );
-      case "markRevisionPublished":
-        return host.markRevisionPublished(
-          req.params as Parameters<StudioHost["markRevisionPublished"]>[0],
-        );
+      case "prepareSealedArtifactForCloudPublish": {
+        const { publishOpId, ...target } = req.params as Parameters<StudioHost["prepareSealedArtifactForCloudPublish"]>[0] & { publishOpId: string };
+        const controller = new AbortController();
+        publishPrepares.set(req.id, { publishOpId, controller });
+        try {
+          return await host.prepareSealedArtifactForCloudPublish(target, controller.signal);
+        } finally {
+          publishPrepares.delete(req.id);
+        }
+      }
+      case "markRevisionPublished": {
+        const { expectedTargetKey, ...target } = req.params as Parameters<StudioHost["markRevisionPublished"]>[0] &
+          { expectedTargetKey?: string };
+        return host.markRevisionPublished(target, expectedTargetKey);
+      }
       case "listInstalledPlugins":
         return host.listInstalledPlugins(
           req.params as Parameters<StudioHost["listInstalledPlugins"]>[0],
@@ -1252,11 +1271,16 @@ export function attachStudioHost(
       return;
     }
 
-    if (msg.type === "playtest_result") {
+    if (msg.type === "cancel_publish_prepare") {
+      const task = publishPrepares.get(msg.rpcId);
+      if (task?.publishOpId === msg.publishOpId) task.controller.abort();
+      return;
+    }
+    if (msg.type === "playtest_result" || msg.type === "boot_result") {
       const p = pendingPlaytests.get(msg.runId);
       if (p) {
         pendingPlaytests.delete(msg.runId);
-        p.resolve(msg.evidence);
+        p.resolve(msg.type === "boot_result" ? msg.observation : msg.evidence);
       }
       return;
     }

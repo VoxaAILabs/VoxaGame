@@ -48,6 +48,7 @@ import {
   type PrepareSealedArtifactForCloudPublishResult,
   type SecretStore,
   type StudioProjectSnapshot,
+  type StudioShareSummaryResult,
 } from "@pressmake/studio-host/main";
 import {
   CloudBeginBrowserLoginRequestSchema,
@@ -419,6 +420,7 @@ export function registerCloudPublishIpc(
         throw new Error("No active VoxaGame project");
       }
       const targetWorkspaceDir = activeProject.workspaceDir;
+      const expectedCasVersion = req.expectedCasVersion ?? activeProject.pointers.casVersion;
 
       if (activePublishes.has(req.publishOpId)) {
         throw new Error(`Publish operation "${req.publishOpId}" is already in progress`);
@@ -458,8 +460,11 @@ export function registerCloudPublishIpc(
             projectId: req.projectId,
             projectSessionId,
             revision: req.revision,
+            publishOpId: req.publishOpId,
+            expectedCasVersion,
+            expectedDigestHex: req.expectedArtifactDigestHex,
             publication: req.allowPreviewShare === true ? "preview" : "public",
-          },
+          }, undefined, ac.signal,
         );
 
         params.currentSessionFor({ projectId: req.projectId, projectSessionId });
@@ -501,19 +506,35 @@ export function registerCloudPublishIpc(
           }
         }
 
-        const currentCreds = await authManager.getActiveCredentials();
-        params.currentSessionFor(req);
-        ac.signal.throwIfAborted();
-        if (!currentCreds || currentCreds.user.id !== creds.user.id ||
-            currentCreds.portalOrigin !== creds.portalOrigin || currentCreds.accessToken !== creds.accessToken) {
-          throw new Error("[UNAUTHORIZED] 登录账号已切换，请刷新后再发布");
-        }
+        const assertCurrentTarget = async () => {
+          ac.signal.throwIfAborted();
+          params.currentSessionFor(req);
+          const summary = await params.worker.call<StudioShareSummaryResult>("getShareSummary", {
+            projectId: req.projectId, projectSessionId, revision: req.revision,
+          }, undefined, ac.signal);
+          const currentCreds = await authManager.getActiveCredentials();
+          params.currentSessionFor(req);
+          ac.signal.throwIfAborted();
+          if (!currentCreds || currentCreds.user.id !== creds.user.id ||
+              currentCreds.portalOrigin !== creds.portalOrigin || currentCreds.accessToken !== creds.accessToken) {
+            throw new Error("[UNAUTHORIZED] 登录账号已切换，请刷新后再发布");
+          }
+          if (!prepared.targetKey || prepared.casVersion !== expectedCasVersion ||
+              summary.targetKey !== prepared.targetKey || summary.projectSessionId !== projectSessionId ||
+              summary.revision !== req.revision || summary.casVersion !== expectedCasVersion ||
+              summary.artifactDigestHex !== preparedDigestHex || !summary.readiness.readyForInstantShare ||
+              !["gameplay_verified", "boot_smoke_only"].includes(summary.readiness.status)) {
+            throw new Error("[ARTIFACT_DIGEST_MISMATCH] Publish target changed during preflight");
+          }
+        };
+        await assertCurrentTarget();
 
         delegatedToClient = true;
         const published = await publishArtifactToPressMakeCloud({
           portalOrigin: creds.portalOrigin,
           accessToken: creds.accessToken,
           expectedAuthorId: creds.user.id,
+          assertCurrentTarget,
           publishOpId: req.publishOpId,
           projectId: req.projectId,
           revision: req.revision,
@@ -548,6 +569,12 @@ export function registerCloudPublishIpc(
           onProgress: pushProgress,
         });
 
+        if (published.release.author.id !== creds.user.id || published.release.projectKey !== req.projectId ||
+            published.release.revisionNumber !== req.revision || published.release.status !== "active" ||
+            published.release.isLatestRelease === false || published.release.artifactDigestHex !== preparedDigestHex ||
+            published.release.visibility !== req.visibility) {
+          throw new Error("[CONFLICT] Cloud receipt does not match publish target");
+        }
         const projectUrl = published.release.projectUrl?.trim() || undefined;
         const qrFields = buildValidatedCloudQrFields({
           playUrl: published.release.playUrl,
@@ -619,6 +646,8 @@ export function registerCloudPublishIpc(
                 projectSessionId,
                 revision: req.revision,
                 expectedDigestHex: preparedDigestHex,
+                expectedTargetKey: prepared.targetKey,
+                expectedCasVersion,
               },
             );
             if (params.getActiveProject()?.projectSessionId === updatedSnapshot.projectSessionId) {

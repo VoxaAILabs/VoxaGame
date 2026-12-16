@@ -1830,15 +1830,15 @@ export function createStreamView(context: StreamViewContext) {
     }).then(async data => {
       if (!data || !current()) return;
       renderStream();
-      if (!desktop.getShareSummary || resolveVerifyPillState(rev, data).status !== "passed") return;
+      // Share eligibility is independent of optional review frames and the critic verdict.
+      if (!desktop.getShareSummary) return;
       const result = await desktop.getShareSummary(scope);
-      if (!current() || result.revision !== rev.revision || result.readiness.status !== "gameplay_verified" ||
-          !result.readiness.readyForInstantShare || result.readiness.recommendsFullShipCheck) return;
+      if (!current() || result.revision !== rev.revision || result.artifactDigestHex !== rev.artifactDigestHex ||
+          result.projectSessionId !== snap.projectSessionId || result.casVersion !== projectState.snapshot?.pointers.casVersion ||
+          !["gameplay_verified", "boot_smoke_only"].includes(result.readiness.status) || !result.readiness.readyForInstantShare) return;
       localState.publishReady.add(key);
       renderStream();
-    }).catch(() => {
-      // A missing historical frame cannot prevent play. The drawer can retry.
-    });
+    }).catch(() => {});
   }
 
   const visibleResults = typeof IntersectionObserver === "function"
@@ -1901,8 +1901,7 @@ export function createStreamView(context: StreamViewContext) {
       ev.verificationLevel === "gameplay_verified" && ev.visualCriticVerdict?.blindIsolationVerified &&
       ev.visualCriticVerdict.artifactDigestHex === rev.artifactDigestHex &&
       summary?.visualDeliveryStatus === "visual_passed" && !summary.qualityGaps.length;
-    const ready = verified && rev.verificationTrack === "full_gate" && !rev.needsFullShipCheck &&
-      !ev.needsFullShipCheck && ev.verificationTrack !== "fast_tweak" && localState.publishReady.has(key) &&
+    const ready = localState.publishReady.has(key) &&
       !shell.isSyncPendingSnapshot(snap) && !snap.needsRepair;
     const isCurrent = () => shell.isCurrentWorkspaceRevision(snap) && !shell.isAnyWriteRunning() &&
       !shell.isSyncPendingSnapshot(projectState.snapshot) && !context.preview.isStageRecording?.();
@@ -1990,7 +1989,7 @@ export function createStreamView(context: StreamViewContext) {
       : verifyState.status === "needs_refinement" || summary?.qualityGaps.length
         ? localizedDetail(safeDetail(summary?.qualityGaps[0] || tr("画面待精修", "Visual refinement needed")), "Visual refinement needed")
         : verifyState.status === "pending_visual" ? tr("画面待评审", "Visual review pending")
-        : rev.needsFullShipCheck || ev?.needsFullShipCheck ? tr("发布前还需双端验证", "Desktop and touch checks needed before publishing")
+        : rev.needsFullShipCheck || ev?.needsFullShipCheck ? tr("可选完整双端体检", "Optional desktop and touch playtest")
         : "";
     if (gap) {
       const hint = document.createElement("div");

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  BehaviorModuleContractSchema,
+  canonicalJson, canonicalCompilationInputIdentity, BehaviorModuleContractSchema,
   type BehaviorModuleContractInput,
   type BuiltArtifact,
   type CompilationReceipt,
@@ -87,6 +87,7 @@ export type HostSharedVerificationOutcome =
 export interface RunHostSharedVerificationInput {
   readonly ctx: OpenProjectSession;
   readonly revision: RevisionRecord;
+  readonly retryFailedCache?: boolean;
   readonly compilationCache: CompilationReceiptCache;
   readonly loadVerifiedBuiltArtifact: (
     ctx: OpenProjectSession,
@@ -218,7 +219,7 @@ export async function runHostSharedVerificationIfDeclared(
     store: ctx.store,
     projectId: ctx.project.projectId,
   });
-  const scheduler = new VerificationScheduler({ evidenceStore });
+  const scheduler = new VerificationScheduler({ evidenceStore: input.retryFailedCache ? evidenceStore.forPublish() : evidenceStore });
 
   const actionBindings: Record<string, BrowserActionBinding> | undefined = contract.actionBindings
     ? Object.fromEntries(
@@ -390,12 +391,49 @@ export async function hasVerifiedSharedShipEvidence(
   if (raw === null) return true;
   const assertion = evidence?.assertions.find((item) => item.id === SHARED_SHIP_ASSERTION_ID);
   if (!assertion?.passed || !assertion.message || evidence?.verificationLevel !== "gameplay_verified") return false;
+  try {
+    return Boolean(await verifySharedBrowserRecord(ctx, revision, raw, assertion.message));
+  } catch {
+    return false;
+  }
+}
+
+export function parseSharedSuite(ctx: OpenProjectSession, raw: string) {
+  const contract = DeclaredProjectVerificationContractSchema.parse(JSON.parse(raw));
+  if (contract.suite.projectId !== ctx.project.projectId) throw new Error("Wrong shared suite project");
+  return contract;
+}
+
+/** Only a signed, complete browser integration run for this exact sealed source can satisfy a declaration. */
+export async function verifySharedBrowserRecord(ctx: OpenProjectSession, revision: RevisionRecord,
+  raw: string, evidenceId: string, expectedReceiptId?: string) {
+  const contract = parseSharedSuite(ctx, raw);
   const store = new CasVerificationEvidenceStore({ store: ctx.store, projectId: ctx.project.projectId });
-  const verified = await store.loadAndVerifyEvidence(assertion.message);
+  const verified = await store.loadAndVerifyEvidence(evidenceId);
+  if (verified.reason === "not_found") return null;
   const record = verified.evidence;
-  const isRealBrowserDriver =
-    record?.driverKind === "browser_playwright" || record?.driverKind === "browser_electron";
-  return Boolean(verified.valid && record?.passed && isRealBrowserDriver &&
-    record.keyInput.artifactDigest === revision.artifactDigestHex && record.keyInput.sourceRev === revision.sourceRev &&
-    record.keyInput.compilationReceiptId);
+  if (!verified.valid || !record || !verified.envelope) throw new Error("Invalid signed shared browser evidence");
+  const key = record.keyInput;
+  const driverVersion = verified.envelope.provenance.driverVersion;
+  const missingCoverage = key.environmentProfile.isRealTargetDevice ? [] : ["real_target_device_unverified"];
+  const testVersion = sha256Hex(canonicalJson({ suite: contract.suite, driverVersion, missingCoverage }));
+  const profile = ctx.engine.playtestProfile(ctx.project);
+  const constraints = await ctx.store.readSourceFile(revision.sourceRev, "design-constraints.json");
+  const requirement = contract.requirementVersion ?? (constraints ? sha256Hex(constraints) : revision.sourceRev);
+  const compilationReceiptId = sha256Hex(canonicalCompilationInputIdentity({
+    engineId: ctx.engine.id, compilerVersion: ctx.engine.compilerVersion ?? "esbuild@default",
+    runtimePackVersion: ctx.engine.runtimePackVersion ?? `${ctx.engine.id}@0.1.0`,
+    assetSetHash: key.assetSetHash, documentHash: key.documentHash, codeHash: key.codeHash,
+  }));
+  if ((record.driverKind !== "browser_playwright" && record.driverKind !== "browser_electron") ||
+      record.taskScope !== "full_integration" || key.taskScope !== "full_integration" ||
+      key.artifactDigest !== revision.artifactDigestHex || key.sourceRev !== revision.sourceRev ||
+      key.requirementVersion !== requirement || key.projectId !== ctx.project.projectId ||
+      key.compilationReceiptId !== compilationReceiptId || (expectedReceiptId && expectedReceiptId !== compilationReceiptId) ||
+      key.testVersion !== testVersion || key.seed !== (contract.seed ?? profile.defaultSeed) ||
+      key.environmentProfile.viewport !== "desktop_and_mobile" ||
+      canonicalJson(record.missingCoverage) !== canonicalJson(missingCoverage) || contract.suite.milestones.some((m) => !key.milestones.includes(m.milestone))) {
+    throw new Error("Shared browser verification binding mismatch");
+  }
+  return record.passed ? { evidenceId, compilationReceiptId } : null;
 }

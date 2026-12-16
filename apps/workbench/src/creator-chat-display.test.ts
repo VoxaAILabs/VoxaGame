@@ -1010,12 +1010,30 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     expect(chatScroll.textContent).not.toContain("Ready to Publish");
     expect(chatScroll.textContent).not.toContain("Visual review pending");
     expect(chatScroll.textContent).toContain("2m 0s");
-    share.resolve({ revision: 1, readiness: {
+    share.resolve({ revision: 1, artifactDigestHex, projectSessionId: snap.projectSessionId, casVersion: snap.pointers.casVersion, readiness: {
       status: "gameplay_verified", readyForInstantShare: true, recommendsFullShipCheck: false,
     } });
     await vi.waitFor(() => expect(chatScroll.textContent).toContain("Ready to Publish"));
     expect(getRevisionEvidence).toHaveBeenCalledTimes(2);
     expect(chatScroll.querySelectorAll(".stream-result")).toHaveLength(1);
+  });
+
+  it("item339 shows a shareable smoke result without granting the independent verification badge", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const { stream, chatScroll, getRevisionEvidence, getShareSummary, snap } = createResultFixture();
+    const revision = snap.revisions[0]!;
+    snap.revisions = [revision];
+    getRevisionEvidence.mockResolvedValue({ revision, frames: [], evidence: {
+      evidenceId: revision.evidenceId, artifactDigestHex: revision.artifactDigestHex, verificationLevel: "boot_smoke_only",
+      promotable: true, assertions: [], environments: [{ viewportId: "desktop" }], needsFullShipCheck: true,
+    } });
+    getShareSummary.mockResolvedValue({ projectSessionId: snap.projectSessionId, casVersion: snap.pointers.casVersion,
+      revision: 1, artifactDigestHex: revision.artifactDigestHex, readiness: {
+        status: "boot_smoke_only", readyForInstantShare: true, recommendsFullShipCheck: true,
+      } });
+    stream.addNote("agent", "Ready to drive", { aiRevision: 1 });
+    await vi.waitFor(() => expect(chatScroll.textContent).toContain("Ready to Publish"));
+    expect(chatScroll.querySelector(".stream-result-identity")?.textContent).not.toContain("Verified");
   });
 
   it("binds each frame, verification and editing action to its own revision without stealing the live stage", async () => {
@@ -1041,8 +1059,10 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     });
     const old = deferred<ReturnType<typeof result>>();
     getRevisionEvidence.mockImplementation(({ revision }) => revision === 1 ? old.promise : Promise.resolve(result(two, "BBBB")));
-    getShareSummary.mockImplementation(async ({ revision }) => ({ revision, readiness: {
-      status: "gameplay_verified", readyForInstantShare: true, recommendsFullShipCheck: revision === 1,
+    getShareSummary.mockImplementation(async ({ revision }) => ({ revision,
+      projectSessionId: snap.projectSessionId, casVersion: snap.pointers.casVersion,
+      artifactDigestHex: snap.revisions.find(r => r.revision === revision)?.artifactDigestHex, readiness: {
+      status: revision === 1 ? "unverified" : "gameplay_verified", readyForInstantShare: revision === 2, recommendsFullShipCheck: true,
     } }));
     stream.addNote("user", "Turn faster");
     stream.addNote("agent", "First drive", { aiRevision: 1 });

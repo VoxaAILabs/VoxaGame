@@ -2273,7 +2273,7 @@ it("pre-gates public cloud uploads before reading or uploading bytes, allows byo
     await controller.authorizeProjectDir(root);
     await invoke(IPC_CHANNELS.openProject, { projectDir: root });
 
-    // 1. boot_smoke_only revision MUST be refused BEFORE readSealedArtifactEntries or upload!
+    // item339: ready smoke reaches credential validation without automatic replay.
     shareStatus = "boot_smoke_only";
     await expect(
       invoke(IPC_CHANNELS.publishProjectToCloud, {
@@ -2283,8 +2283,9 @@ it("pre-gates public cloud uploads before reading or uploading bytes, allows byo
         providerId: "cloudflare-pages",
         config: { accountId: "acc", projectName: "demo" },
       }),
-    ).rejects.toThrow(/runFullShipVerification/);
-    expect(call).not.toHaveBeenCalledWith("readSealedArtifactEntries", expect.anything());
+    ).rejects.toThrow(/Save credentials/i);
+    const reads = () => call.mock.calls.filter(([method]) => method === "readSealedArtifactEntries").length;
+    expect(reads()).toBe(1);
 
     // 2. failed ship verification revision MUST also be refused BEFORE readSealedArtifactEntries!
     shareStatus = "failed";
@@ -2296,8 +2297,8 @@ it("pre-gates public cloud uploads before reading or uploading bytes, allows byo
         providerId: "github-pages",
         config: { owner: "o", repo: "r" },
       }),
-    ).rejects.toThrow(/runFullShipVerification/);
-    expect(call).not.toHaveBeenCalledWith("readSealedArtifactEntries", expect.anything());
+    ).rejects.toThrow(/启动检查/);
+    expect(reads()).toBe(1);
 
     // 3. Local byo-zip bypasses the public cloud gameplay_verified gate cleanly
     const outZipPath = path.join(root, "local-byo.zip");
@@ -2336,10 +2337,10 @@ it("pre-gates public cloud uploads before reading or uploading bytes, allows byo
     };
     shareStatus = "gameplay_verified";
     failShipCheckAfterReading = true;
-    await expect(invoke(IPC_CHANNELS.publishProjectToCloud, cloudRequest)).rejects.toThrow(/runFullShipVerification/);
+    await expect(invoke(IPC_CHANNELS.publishProjectToCloud, cloudRequest)).rejects.toThrow(/启动检查/);
     expect(deploy).not.toHaveBeenCalled();
     failShipCheckAfterReading = false;
-    shareStatus = "gameplay_verified";
+    shareStatus = "boot_smoke_only";
     await expect(invoke(IPC_CHANNELS.publishProjectToCloud, cloudRequest)).resolves.toMatchObject({ verifiedLive: true });
     expect(deploy).toHaveBeenCalledTimes(1);
     const recorded = JSON.parse(await readFile(path.join(root, ".pressmake", "deploy-receipts.json"), "utf8"));

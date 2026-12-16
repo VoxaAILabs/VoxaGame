@@ -49,22 +49,9 @@ export async function loadOrCreatePersistentEvidenceSigningKey(
   const keyPath = path.join(evidenceDir, ".signing-key");
   await assertNoSymlinkPath(keyPath, { leaf: "file", allowMissing: true });
 
-  const parseHexKey = (raw: Buffer): PersistentEvidenceSigningKey => {
-    const hex = raw.toString("utf8").trim();
-    if (!isValidSha256Hex(hex)) {
-      throw new Error(`Corrupted persistent evidence signing key at ${keyPath}`);
-    }
-    const key = Buffer.from(hex, "hex");
-    return {
-      keyId: sha256Hex(key).slice(0, 16),
-      key,
-      keyPath,
-    };
-  };
-
   try {
     const existing = await readRegularFileBounded(keyPath, 256);
-    return parseHexKey(existing);
+    return parseHexKey(existing, keyPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
       throw err;
@@ -97,10 +84,25 @@ export async function loadOrCreatePersistentEvidenceSigningKey(
     if ((err as NodeJS.ErrnoException).code === "EEXIST") {
       await assertNoSymlinkPath(keyPath, { leaf: "file" });
       const raced = await readRegularFileBounded(keyPath, 256);
-      return parseHexKey(raced);
+      return parseHexKey(raced, keyPath);
     }
     throw err;
   } finally {
     await rm(temporaryKey, { force: true }).catch(() => {});
   }
+}
+
+
+function parseHexKey(raw: Buffer, keyPath: string): PersistentEvidenceSigningKey {
+  const hex = raw.toString("utf8").trim();
+  if (!isValidSha256Hex(hex)) throw new Error("Invalid project signing key");
+  const key = Buffer.from(hex, "hex");
+  return { keyId: sha256Hex(key).slice(0, 16), key, keyPath };
+}
+
+/** A verification read must never replace a missing trust root. */
+export async function loadPersistentEvidenceSigningKey(storeRoot: string): Promise<PersistentEvidenceSigningKey> {
+  const keyPath = path.resolve(storeRoot, "evidence", ".signing-key");
+  await assertNoSymlinkPath(keyPath, { leaf: "file" });
+  return parseHexKey(await readRegularFileBounded(keyPath, 256), keyPath);
 }

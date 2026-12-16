@@ -1865,3 +1865,38 @@ it("defaults ensureV1Bootstrapped RPC timeout to 360_000ms while preserving 120_
     await rm(fixture.root, { recursive: true, force: true });
   }
 });
+
+it("item339 cancels only the exact publish preparation RPC and operation", async () => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-prepare-"));
+  const cancellations: unknown[] = [];
+  const pending = new Map<string, string>();
+  fixture.attach = (port) => {
+    port.on("message", ({ data }) => {
+      const msg = data as { type: string; id: string; method: string; params: { publishOpId: string }; rpcId: string };
+      if (msg.method === "prepareSealedArtifactForCloudPublish") {
+        pending.set(msg.params.publishOpId, msg.id);
+      } else if (msg.type === "cancel_publish_prepare") {
+        cancellations.push(msg);
+        for (const [op, id] of pending) port.postMessage({ type: "rpc_response", id, ok: true, result: op });
+      } else if (msg.type === "rpc_request") port.postMessage({ type: "rpc_response", id: msg.id, ok: true, result: {} });
+    });
+    port.start();
+    port.postMessage({ type: "worker_ready", pid: process.pid });
+  };
+  const bridge = new StudioWorkerBridge({ workerEntryPath: "fixture", engineOptions: {},
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("Unexpected replay"); } } });
+  try {
+    await bridge.start();
+    const ac = new AbortController();
+    const first = bridge.call("prepareSealedArtifactForCloudPublish", { publishOpId: "first" }, 5000, ac.signal);
+    const second = bridge.call("prepareSealedArtifactForCloudPublish", { publishOpId: "second" }, 5000);
+    await vi.waitFor(() => expect(pending.size).toBe(2));
+    ac.abort(new Error("closed"));
+    await expect(first).rejects.toThrow("closed");
+    await expect(second).resolves.toBe("second");
+    expect(cancellations).toEqual([{ type: "cancel_publish_prepare", publishOpId: "first", rpcId: pending.get("first") }]);
+  } finally {
+    await bridge.stop();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});

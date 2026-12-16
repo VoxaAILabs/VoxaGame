@@ -11,14 +11,14 @@ import {
   type CloudSupportedEngineId,
   type CloudSupportedServingProfile,
 } from "@pressmake/cloud-contract";
-import { PromotionGateError, assertNoSymlinkPath } from "@pressmake/core";
+import { PromotionGateError, assertNoSymlinkPath, withExclusiveWorkspaceLock } from "@pressmake/core";
 import { META_DIR_NAME } from "../project-lifecycle.js";
 import {
   PrepareSealedArtifactForCloudPublishRequestSchema,
   type PrepareSealedArtifactForCloudPublishRequest,
   type PrepareSealedArtifactForCloudPublishResult,
 } from "../rpc.js";
-import { hasVerifiedSharedShipEvidence } from "../verification/host-verification-bridge.js";
+import { assertCreatorDistribution, ensureCreatorDistribution, creatorTargetKey } from "./creator-distribution.js";
 import type { StudioHostOpsContext } from "./types.js";
 
 function isSupportedCloudEngine(engineId: string): engineId is CloudSupportedEngineId {
@@ -84,6 +84,7 @@ export async function resolveOptionalProjectCoverPath(
 export async function prepareSealedArtifactForCloudPublishOp(
   host: StudioHostOpsContext,
   rawReq: PrepareSealedArtifactForCloudPublishRequest,
+  externalSignal?: AbortSignal,
 ): Promise<PrepareSealedArtifactForCloudPublishResult> {
   const req = PrepareSealedArtifactForCloudPublishRequestSchema.parse(rawReq);
   const ctx = host.requireProject();
@@ -97,111 +98,121 @@ export async function prepareSealedArtifactForCloudPublishOp(
   }
 
   return host.trackMaintenanceOp(ctx, async (ac) => {
+    const signal = externalSignal ? AbortSignal.any([ac.signal, externalSignal]) : ac.signal;
+    signal.throwIfAborted();
     const lease = ctx.ledger.acquireMaintenanceLease(ctx.project.projectId);
     try {
-      const rev = ctx.ledger.assertRevisionPublishable(ctx.project.projectId, req.revision, {
-        allowPreviewPublish: req.publication === "preview",
-        purpose: "creator_distribution",
-      });
-      if (
-        !(await hasVerifiedSharedShipEvidence(ctx, rev, ctx.ledger.getEvidence(rev.evidenceId)))
-      ) {
-        throw new PromotionGateError(
-          "The sealed revision requires signed shared browser verification before publishing",
-        );
-      }
-      await host.loadVerifiedBuiltArtifact(ctx, rev, {
-        alreadyHoldingMaintenanceLease: true,
-        signal: ac.signal,
-      });
-      const verified = await ctx.store.verifySealedArtifact(rev.artifactDigestHex, ac.signal);
-
-      if (verified.manifest.engineId !== ctx.project.engineId) {
-        throw new Error(
-          `[MANIFEST_INVALID] Sealed artifact engineId "${verified.manifest.engineId}" does not match project engine "${ctx.project.engineId}"`,
-        );
-      }
-      if (!isSupportedCloudEngine(verified.manifest.engineId)) {
-        throw new Error(
-          `[UNSUPPORTED_ENGINE] PressMake Cloud Phase 1 does not support engine "${verified.manifest.engineId}"`,
-        );
-      }
-      if (!isSupportedCloudServingProfile(verified.manifest.servingProfile)) {
-        throw new Error(
-          `[UNSUPPORTED_SERVING_PROFILE] PressMake Cloud Phase 1 does not support servingProfile "${verified.manifest.servingProfile}". Only ${CLOUD_PHASE1_SUPPORTED_SERVING_PROFILES.join(", ")} is supported.`,
-        );
-      }
-
-      await assertNoSymlinkPath(verified.filesDir, { leaf: "directory" });
-      const canonicalFilesDir = await realpath(verified.filesDir);
-
-      const files: CloudPublishManifestFile[] = [];
-      let totalBytes = 0;
-      for (const file of verified.manifest.files) {
-        ac.signal.throwIfAborted();
-        const pathCheck = validateSafeRelativeArtifactPath(file.path);
-        if (!pathCheck.ok) {
-          throw new Error(`[${pathCheck.error.code}] ${pathCheck.error.message}`);
+      return await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+        const rev = ctx.ledger.getRevision(ctx.project.projectId, req.revision);
+        const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
+        if (!rev || !sync || ctx.needsRepair || ctx.busyByOtherProcess || sync.pendingSyncSourceRev || sync.syncedCasVersion !== sync.casVersion ||
+            (req.expectedCasVersion !== undefined && req.expectedCasVersion !== sync.casVersion) ||
+            (req.expectedDigestHex && req.expectedDigestHex !== rev.artifactDigestHex)) {
+          throw new PromotionGateError("Cloud publish target changed");
         }
-        const mimeCheck = inferAllowedCloudContentType(pathCheck.value);
-        if (!mimeCheck.ok) {
-          throw new Error(`[${mimeCheck.error.code}] ${mimeCheck.error.message}`);
-        }
-        const absFilePath = path.join(canonicalFilesDir, pathCheck.value);
-        await assertNoSymlinkPath(absFilePath, { leaf: "file" });
-        const canonicalFile = await realpath(absFilePath);
-        const relCheck = path.relative(canonicalFilesDir, canonicalFile);
-        if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
+        const artifact = await host.loadVerifiedBuiltArtifact(ctx, rev, {
+          alreadyHoldingMaintenanceLease: true,
+          signal,
+        });
+        const verified = await ctx.store.verifySealedArtifact(rev.artifactDigestHex, signal);
+
+        if (verified.manifest.engineId !== ctx.project.engineId) {
           throw new Error(
-            `[PATH_UNSAFE] Sealed artifact file escapes canonical filesDir: ${pathCheck.value}`,
+            `[MANIFEST_INVALID] Sealed artifact engineId "${verified.manifest.engineId}" does not match project engine "${ctx.project.engineId}"`,
           );
         }
-        const normalizedSha = file.sha256Hex.toLowerCase();
-        totalBytes += file.bytes;
-        files.push({
-          path: pathCheck.value,
-          bytes: file.bytes,
-          sha256Hex: normalizedSha,
-          contentType: mimeCheck.value.contentType,
+        if (!isSupportedCloudEngine(verified.manifest.engineId)) {
+          throw new Error(
+            `[UNSUPPORTED_ENGINE] PressMake Cloud Phase 1 does not support engine "${verified.manifest.engineId}"`,
+          );
+        }
+        if (!isSupportedCloudServingProfile(verified.manifest.servingProfile)) {
+          throw new Error(
+            `[UNSUPPORTED_SERVING_PROFILE] PressMake Cloud Phase 1 does not support servingProfile "${verified.manifest.servingProfile}". Only ${CLOUD_PHASE1_SUPPORTED_SERVING_PROFILES.join(", ")} is supported.`,
+          );
+        }
+
+        await assertNoSymlinkPath(verified.filesDir, { leaf: "directory" });
+        const canonicalFilesDir = await realpath(verified.filesDir);
+
+        const files: CloudPublishManifestFile[] = [];
+        let totalBytes = 0;
+        for (const file of verified.manifest.files) {
+          signal.throwIfAborted();
+          const pathCheck = validateSafeRelativeArtifactPath(file.path);
+          if (!pathCheck.ok) {
+            throw new Error(`[${pathCheck.error.code}] ${pathCheck.error.message}`);
+          }
+          const mimeCheck = inferAllowedCloudContentType(pathCheck.value);
+          if (!mimeCheck.ok) {
+            throw new Error(`[${mimeCheck.error.code}] ${mimeCheck.error.message}`);
+          }
+          const absFilePath = path.join(canonicalFilesDir, pathCheck.value);
+          await assertNoSymlinkPath(absFilePath, { leaf: "file" });
+          const canonicalFile = await realpath(absFilePath);
+          const relCheck = path.relative(canonicalFilesDir, canonicalFile);
+          if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
+            throw new Error(
+              `[PATH_UNSAFE] Sealed artifact file escapes canonical filesDir: ${pathCheck.value}`,
+            );
+          }
+          const normalizedSha = file.sha256Hex.toLowerCase();
+          totalBytes += file.bytes;
+          files.push({
+            path: pathCheck.value,
+            bytes: file.bytes,
+            sha256Hex: normalizedSha,
+            contentType: mimeCheck.value.contentType,
+          });
+        }
+
+        files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+        const manifestCheck = validatePublishManifest({
+          schemaVersion: 1,
+          engineId: verified.manifest.engineId,
+          servingProfile: verified.manifest.servingProfile,
+          entry: verified.manifest.entry,
+          artifactDigestHex: rev.artifactDigestHex.toLowerCase(),
+          files,
+          totalBytes,
         });
-      }
+        if (!manifestCheck.ok) {
+          throw new Error(`[${manifestCheck.error.code}] ${manifestCheck.error.message}`);
+        }
 
-      files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+        if (req.publication === "public") {
+          await ensureCreatorDistribution(host, ctx, rev, artifact, lease, sync.casVersion, signal);
+        } else {
+          ctx.ledger.assertRevisionPublishable(rev.projectId, rev.revision, { allowPreviewPublish: true });
+        }
+        const proof = await assertCreatorDistribution(ctx, rev, sync.casVersion);
+        const coverImagePath = await resolveOptionalProjectCoverPath(ctx.canonicalWorkspaceDir);
+        host.assertNotClosing(ctx);
 
-      const manifestCheck = validatePublishManifest({
-        schemaVersion: 1,
-        engineId: verified.manifest.engineId,
-        servingProfile: verified.manifest.servingProfile,
-        entry: verified.manifest.entry,
-        artifactDigestHex: rev.artifactDigestHex.toLowerCase(),
-        files,
-        totalBytes,
+        signal.throwIfAborted();
+        ctx.ledger.assertActiveLease(rev.projectId, lease.leaseId, lease.workerEpoch);
+        return {
+          targetKey: creatorTargetKey(proof),
+          casVersion: sync.casVersion,
+          revision: rev.revision,
+          projectId: ctx.project.projectId,
+          projectName: ctx.project.name,
+          workspaceDir: ctx.canonicalWorkspaceDir,
+          engineId: manifestCheck.value.engineId,
+          servingProfile: manifestCheck.value.servingProfile,
+          sourceRev: rev.sourceRev,
+          entry: manifestCheck.value.entry,
+          artifactDigestHex: manifestCheck.value.artifactDigestHex,
+          artifactDigestLabel: rev.artifactDigestLabel,
+          filesDir: canonicalFilesDir,
+          totalBytes: manifestCheck.value.totalBytes,
+          files: manifestCheck.value.files,
+          ...(coverImagePath ? { coverImagePath } : {}),
+        };
       });
-      if (!manifestCheck.ok) {
-        throw new Error(`[${manifestCheck.error.code}] ${manifestCheck.error.message}`);
-      }
-
-      const coverImagePath = await resolveOptionalProjectCoverPath(ctx.canonicalWorkspaceDir);
-      host.assertNotClosing(ctx);
-
-      return {
-        revision: rev.revision,
-        projectId: ctx.project.projectId,
-        projectName: ctx.project.name,
-        workspaceDir: ctx.canonicalWorkspaceDir,
-        engineId: manifestCheck.value.engineId,
-        servingProfile: manifestCheck.value.servingProfile,
-        sourceRev: rev.sourceRev,
-        entry: manifestCheck.value.entry,
-        artifactDigestHex: manifestCheck.value.artifactDigestHex,
-        artifactDigestLabel: rev.artifactDigestLabel,
-        filesDir: canonicalFilesDir,
-        totalBytes: manifestCheck.value.totalBytes,
-        files: manifestCheck.value.files,
-        ...(coverImagePath ? { coverImagePath } : {}),
-      };
     } finally {
       host.safeReleaseMaintenanceLease(ctx, lease.leaseId);
     }
-  });
+  }, { writesProject: true });
 }

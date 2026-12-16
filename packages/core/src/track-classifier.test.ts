@@ -1557,13 +1557,13 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
     ).toBe(1);
     expect(() => h.ledger.publishVerifiedRevision(h.project.projectId, 1)).toThrow(/visual_passed/);
 
-    // 5. Physical file integrity on 77-score (low score) evidence: tamper bytes -> blocks skip, direct write, and creator publish!
+    // 5. Physical file integrity on 77-score (low score) evidence: tamper bytes -> blocks skip and direct full writes. Creator boot does not consume critic frames.
     const lowScoreFrameAbs = path.join(h.store.storeRoot, recoveredShip.evidence.visualReviewEvidence!.frames[0]!.relPath);
     const originalLowScoreBytes = await readFile(lowScoreFrameAbs);
     await writeFile(lowScoreFrameAbs, Buffer.from("TAMPERED_BYTES"));
     expect(() =>
       h.ledger.assertRevisionPublishable(h.project.projectId, 1, { purpose: "creator_distribution" }),
-    ).toThrow(PromotionGateError);
+    ).not.toThrow();
     const badLease = h.ledger.acquireMaintenanceLease(h.project.projectId);
     try {
       expect(() =>
@@ -1598,20 +1598,20 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
     expect(changedFramesShip.evidence.visualCriticVerdict).toBeUndefined();
     expect(changedFramesShip.evidence.visualDeliveryStatus).toBe("pending_visual_review");
 
-    // 7. Physical file integrity on NO-VERDICT (pending) evidence: delete & symlink MUST block skip, direct write, and creator publish!
+    // 7. Physical file integrity on NO-VERDICT (pending) evidence: delete & symlink block full verification only.
     const pendingFrameAbs = path.join(h.store.storeRoot, changedFramesShip.evidence.visualReviewEvidence!.frames[0]!.relPath);
     await unlink(pendingFrameAbs);
     expect(() =>
       h.ledger.assertRevisionPublishable(h.project.projectId, 1, { purpose: "creator_distribution" }),
-    ).toThrow(PromotionGateError);
+    ).not.toThrow();
 
-    // Replace deleted frame with symlink pointing to another valid file -> MUST STILL BE REJECTED!
+    // Replace deleted frame with symlink pointing to another valid file -> full verification must still reject it.
     const externalCopy = path.join(h.store.storeRoot, "frames", "symlink-target.png");
     await writeFile(externalCopy, pngB);
     await symlink(externalCopy, pendingFrameAbs);
     expect(() =>
       h.ledger.assertRevisionPublishable(h.project.projectId, 1, { purpose: "creator_distribution" }),
-    ).toThrow(PromotionGateError);
+    ).not.toThrow();
     const symLease = h.ledger.acquireMaintenanceLease(h.project.projectId);
     try {
       expect(() =>

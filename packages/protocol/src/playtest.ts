@@ -759,6 +759,26 @@ export const RuntimeEnvironmentInfoSchema = z.object({
 });
 export type RuntimeEnvironmentInfo = z.infer<typeof RuntimeEnvironmentInfoSchema>;
 
+/** Internal runner output. It cannot be submitted as promotion or ship evidence. */
+export interface BootObservation {
+  artifactDigestHex: string;
+  testSuiteVersion: string;
+  seed: number;
+  startSceneId: string;
+  environment: RuntimeEnvironmentInfo;
+  hookDetected: boolean;
+  navigationSucceeded: boolean;
+  sceneMatched: boolean;
+  rendered: boolean;
+  contextLost: boolean;
+  pageErrors: string[];
+  consoleErrors: string[];
+  waivedConsoleErrors: string[];
+  missingAssets: string[];
+  screenshotPath: string;
+  screenshotSha256Hex: string;
+}
+
 export const InputTraceStepSchema = z.discriminatedUnion("action", [
   z.object({
     tick: SafeNonNegativeIntSchema, action: z.literal("pointer_drag"),

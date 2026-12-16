@@ -36,7 +36,8 @@ import {
 } from "../rpc.js";
 import type { DeployProviderId } from "../deploy/types.js";
 import { buildShareOptionsSummary, normalizeDeployedUrl } from "./share-publisher.js";
-import { hasVerifiedSharedShipEvidence } from "../verification/host-verification-bridge.js";
+import { detectBlockedSecretFilePath, isScannableTextPath, scanTextForSecrets } from "@pressmake/cloud-contract";
+import { assertCreatorDistribution, creatorTargetKey, inspectCreatorDistribution } from "./creator-distribution.js";
 import {
   buildDeterministicZip,
   exportSealedArtifactToZip,
@@ -178,7 +179,6 @@ export async function getShareSummaryOp(
   if (req.revision !== undefined && !rev) {
     throw new Error(`Revision v${req.revision} not found`);
   }
-  const evidence = rev ? ctx.ledger.getEvidence(rev.evidenceId) : null;
   const activeLan = host.getActiveLanPreviewInfo();
   const matchingLan =
     activeLan && activeLan.projectSessionId === ctx.projectSessionId ? activeLan.info : null;
@@ -261,31 +261,11 @@ export async function getShareSummaryOp(
     };
   }
 
-  let latestShipVerificationFailed = Boolean(
-    evidence?.verificationLevel === "failed" ||
-      evidence?.promotable === false ||
-      (rev?.verificationTrack === "full_gate" && rev?.needsFullShipCheck === true),
-  );
-  if (rev && evidence?.verificationLevel === "gameplay_verified" && !latestShipVerificationFailed) {
-    try {
-      ctx.ledger.assertRevisionPublishable(ctx.project.projectId, rev.revision, {
-        purpose: "creator_distribution",
-      });
-    } catch (err) {
-      if (!(err instanceof PromotionGateError)) throw err;
-      latestShipVerificationFailed = true;
-    }
-  }
-  const sharedShipMissing = rev ? !(await hasVerifiedSharedShipEvidence(ctx, rev, evidence)) : false;
-
+  const inspection = rev ? await inspectCreatorDistribution(host, ctx, rev) : null;
   const summary = buildShareOptionsSummary({
     projectTitle: ctx.project.name,
     revision: rev?.revision ?? null,
-    verificationLevel: sharedShipMissing && !latestShipVerificationFailed ? null : evidence?.verificationLevel ?? null,
-    promotable: evidence?.promotable ?? null,
-    verificationTrack: sharedShipMissing && !latestShipVerificationFailed ? null : rev?.verificationTrack ?? evidence?.verificationTrack ?? null,
-    needsFullShipCheck: sharedShipMissing ? true : rev?.needsFullShipCheck ?? evidence?.needsFullShipCheck ?? null,
-    latestShipVerificationFailed,
+    ...(inspection ? { resolvedReadiness: inspection.readiness } : {}),
     hasSealedArtifact: Boolean(rev?.artifactDigestHex),
     isDraftOrSample: !rev,
     ...(opts?.configuredDeployProviders
@@ -297,6 +277,10 @@ export async function getShareSummaryOp(
 
   return {
     ...summary,
+    projectSessionId: ctx.projectSessionId,
+    casVersion: proj.pointers.casVersion,
+    ...(rev ? { artifactDigestHex: rev.artifactDigestHex } : {}),
+    ...(inspection?.targetKey ? { targetKey: inspection.targetKey } : {}),
     readiness: {
       ...summary.readiness,
       status: summary.readiness.verificationStatus,
@@ -465,16 +449,12 @@ export async function readSealedArtifactEntriesOp(
   return host.trackMaintenanceOp(ctx, async (ac) => {
     const lease = ctx.ledger.acquireMaintenanceLease(ctx.project.projectId);
     try {
-      const rev = req.publication
-        ? ctx.ledger.assertRevisionPublishable(ctx.project.projectId, req.revision, {
-            allowPreviewPublish: req.publication === "preview",
-            purpose: "creator_distribution",
-          })
-        : ctx.ledger.getRevision(ctx.project.projectId, req.revision);
+      const rev = ctx.ledger.getRevision(ctx.project.projectId, req.revision);
       if (!rev) throw new Error(`Revision v${req.revision} not found`);
-      if (req.publication && !(await hasVerifiedSharedShipEvidence(ctx, rev, ctx.ledger.getEvidence(rev.evidenceId)))) {
-        throw new PromotionGateError("The sealed revision requires signed shared browser verification before publishing");
+      if (req.publication === "preview") {
+        ctx.ledger.assertRevisionPublishable(rev.projectId, rev.revision, { allowPreviewPublish: true });
       }
+      if (req.publication) await assertCreatorDistribution(ctx, rev);
       await host.loadVerifiedBuiltArtifact(ctx, rev, {
         alreadyHoldingMaintenanceLease: true,
         signal: ac.signal,
@@ -507,6 +487,15 @@ export async function readSealedArtifactEntriesOp(
         if (data.byteLength !== file.bytes || sha256Hex(data) !== file.sha256Hex) {
           throw new Error(`Artifact byte verification failed while reading ${relPath}`);
         }
+        if (req.publication) {
+          if (detectBlockedSecretFilePath(relPath).blocked) throw new PromotionGateError("Blocked sensitive artifact file");
+          if (isScannableTextPath(relPath)) {
+            const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
+            if (text.includes("\0") || scanTextForSecrets(text, relPath).length) {
+              throw new PromotionGateError("Blocked sensitive artifact content");
+            }
+          }
+        }
         files.push({ relPath, bytesBase64: data.toString("base64") });
       }
       host.assertNotClosing(ctx);
@@ -530,6 +519,7 @@ export async function readSealedArtifactEntriesOp(
 export async function markRevisionPublishedOp(
   host: StudioHostOpsContext,
   rawReq: MarkRevisionPublishedRequest,
+  expectedTargetKey?: string,
 ): Promise<StudioProjectSnapshot> {
   const req = MarkRevisionPublishedRequestSchema.parse(rawReq);
   const ctx = host.requireProject();
@@ -549,16 +539,17 @@ export async function markRevisionPublishedOp(
     try {
       ac.signal.throwIfAborted();
       await ctx.store.verifySealedArtifact(rev.artifactDigestHex);
-      const currentRevision = ctx.ledger.getRevision(ctx.project.projectId, req.revision);
-      if (!currentRevision || !(await hasVerifiedSharedShipEvidence(ctx, currentRevision,
-        ctx.ledger.getEvidence(currentRevision.evidenceId)))) {
-        throw new PromotionGateError("The sealed revision requires signed shared browser verification before publishing");
+      const proof = await assertCreatorDistribution(ctx, rev, req.expectedCasVersion);
+      if (expectedTargetKey && creatorTargetKey(proof) !== expectedTargetKey) {
+        throw new LedgerConflictError("Publish verification changed before local commit");
       }
       host.assertNotClosing(ctx);
       const meta = await readWorkspaceMetadataFiles(ctx.canonicalWorkspaceDir);
       host.assertNotClosing(ctx);
+      ac.signal.throwIfAborted();
+      ctx.ledger.assertActiveLease(rev.projectId, lease.leaseId, lease.workerEpoch);
       ctx.ledger.publishVerifiedRevision(ctx.project.projectId, req.revision, {
-        purpose: "creator_distribution",
+        purpose: "creator_distribution", proof,
       });
       const committed = host.buildProjectSnapshot(ctx, meta);
       return {

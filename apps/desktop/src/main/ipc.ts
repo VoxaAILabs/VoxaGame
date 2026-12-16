@@ -2241,11 +2241,12 @@ export function registerDesktopIpc(params: {
     const req = GetShareSummaryRequestSchema.parse(rawReq);
     const projectSessionId = currentSessionFor(req);
     const configuredDeployProviders = await listDeployCredentialIds();
-    return params.worker.call<StudioShareSummaryResult>("getShareSummary", {
+    const { targetKey: _internal, ...summary } = await params.worker.call<StudioShareSummaryResult>("getShareSummary", {
       ...req,
       projectSessionId,
       configuredDeployProviders,
     });
+    return summary;
   });
 
   handle(IPC_CHANNELS.getRevisionEvidence, async (_ev, rawReq) => {
@@ -2387,16 +2388,24 @@ export function registerDesktopIpc(params: {
         : undefined;
     currentSessionFor({ ...req, projectSessionId });
 
-    const assertCloudShareReady = async () => {
+    let targetKey: string | undefined;
+    let expectedCasVersion: number | undefined;
+    const assertCloudShareReady = async (digest?: string) => {
       const shareSummary = await params.worker.call<StudioShareSummaryResult>("getShareSummary", {
         projectId: req.projectId,
         projectSessionId,
         revision: req.revision,
       });
       const status = shareSummary?.readiness?.status ?? shareSummary?.readiness?.verificationStatus ?? "unverified";
-      if (status === "gameplay_verified" || (allowPreviewShare && status === "boot_smoke_only")) return;
-      const detail = status === "failed" ? "未通过发布前全量体检" : "尚未通过双端全量验收";
-      throw new Error(`当前版本 (v${req.revision}) ${detail}。请先运行「发布前全量体检」(runFullShipVerification) 后再上传。`);
+      if (shareSummary?.readiness?.readyForInstantShare && (status === "gameplay_verified" || status === "boot_smoke_only") &&
+          (!targetKey || targetKey === shareSummary.targetKey) &&
+          (expectedCasVersion === undefined || expectedCasVersion === shareSummary.casVersion) &&
+          (!digest || !shareSummary.artifactDigestHex || shareSummary.artifactDigestHex === digest)) {
+        targetKey = shareSummary.targetKey;
+        expectedCasVersion = shareSummary.casVersion;
+        return;
+      }
+      throw new Error(`当前版本 (v${req.revision}) 尚未通过启动检查或已变更，请重新检查后分享。`);
     };
     if (req.providerId !== "byo-zip") {
       await assertSavedDeployEndpointMatches(
@@ -2439,7 +2448,7 @@ export function registerDesktopIpc(params: {
         path.join(targetWorkspaceDir, ".pressmake", "cas", "locks"),
         targetWorkspaceDir,
         async () => {
-          await assertCloudShareReady();
+          await assertCloudShareReady(sealed.artifactDigestHex);
           currentSessionFor({ ...req, projectSessionId });
           const uploaded = await deploy();
           if (uploaded.artifactDigestHex.toLowerCase() !== sealed.artifactDigestHex.toLowerCase()) {
@@ -2524,6 +2533,8 @@ export function registerDesktopIpc(params: {
             projectSessionId,
             revision: req.revision,
             expectedDigestHex: sealed.artifactDigestHex,
+            expectedTargetKey: targetKey,
+            expectedCasVersion,
           });
           if (activeProject?.projectSessionId === updated.projectSessionId) activeProject = updated;
         } catch (err) {

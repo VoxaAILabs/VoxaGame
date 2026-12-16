@@ -1,4 +1,6 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
+import { evaluateCreatorBoot } from "@pressmake/core";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -162,3 +164,61 @@ it("returns both viewport manifests for the same self-managed scene, matching re
     await rm(root, { recursive: true, force: true });
   }
 }, 90000);
+
+
+it("item339 probes a custom menu without scripted input or strict category replay and blocks runtime faults", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pm-boot-"));
+  try {
+    const runner = new PlaywrightPlaytestRunner();
+    const profile = {
+      engineId: "phaser-2d", defaultSeed: 0, defaultSceneId: "dock", requiresWebGL: false,
+      requiresPressMakeHook: true, requiresFourWheelRotation: true, uiCraftProfile: "fighting-ui-v1",
+      mandatoryAssertions: ["boot_no_errors"], bootTimeoutMs: 1000,
+      viewports: [{ id: "desktop", width: 640, height: 360, isMobile: false, hasTouch: false }],
+    } as const;
+    async function sample(script: string) {
+      const files = [
+        ["index.html", '<!doctype html><canvas width="640" height="360"></canvas><script src="./game.js"></script>'],
+        ["game.js", `
+          const ctx = document.querySelector("canvas").getContext("2d");
+          const paint = () => { ctx.fillStyle = "#073142"; ctx.fillRect(0,0,640,360);
+            ctx.fillStyle = "#eeeeee"; ctx.fillText("Embark at dusk",32,52); };
+          for (const event of ["keydown", "click", "pointerdown", "touchstart"])
+            addEventListener(event, () => { throw new Error("unexpected input"); });
+          window.__PRESSMAKE__ = { isReady: () => true, getSnapshot: () => ({
+            schemaVersion: 1, tick: 0, seed: 0, sceneId: "dock", phase: "menu", objects: [], metrics: {}, recentEvents: [],
+          }) };
+          ${script}`],
+      ] as const;
+      const outDir = path.join(root, "files");
+      await mkdir(outDir, { recursive: true });
+      for (const [name, content] of files) await writeFile(path.join(outDir, name), content);
+      const manifest = normalizeAndHashManifest({
+        schemaVersion: 1, engineId: "phaser-2d", entry: "index.html", servingProfile: "standard-static",
+        files: files.map(([name, content]) => ({ path: name, bytes: Buffer.byteLength(content),
+          sha256Hex: sha256Hex(Buffer.from(content)), contentType: name.endsWith(".js")
+            ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8" })),
+        totalBytes: files.reduce((n, [, text]) => n + Buffer.byteLength(text), 0),
+      });
+      const params = {
+        profile, seed: 0, startSceneId: "dock", evidenceBaseDir: root, evidenceOutputDir: path.join(root, "evidence"),
+        artifact: { ...manifest, manifest: manifest.canonicalManifest, outDir, durationMs: 0, warnings: [] },
+      };
+      const observation = await runner.probeBoot(params);
+      expect(observation).not.toHaveProperty("promotable");
+      expect(observation).not.toHaveProperty("smokePromotionAuthorized");
+      return { observation, passed: evaluateCreatorBoot(observation, profile, {
+        ...params, artifactDigestHex: manifest.artifactDigestHex, testSuiteVersion: runner.suiteVersion,
+      }) };
+    }
+    const menu = await sample("paint()");
+    expect(menu.passed, JSON.stringify(menu.observation)).toBe(true);
+    expect((await sample("")).passed).toBe(false);
+    expect((await sample("paint(); Promise.reject(new Error('runtime failure'))")).passed).toBe(false);
+    expect((await sample("paint(); new Image().src='/missing.png'")).passed).toBe(false);
+    expect((await sample("paint(); fetch('https://invalid.example/game.js').catch(()=>{})")).passed).toBe(false);
+    expect((await sample("paint(); window.__PRESSMAKE__.isReady = () => false")).passed).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);
