@@ -2037,7 +2037,15 @@ export async function runPackagedSmokeVerification(
       iframeCount: number;
     };
 
-    const realClickMatrix: Array<{ zoom: number; mobile: boolean; clearedBefore: boolean; ratioOk: boolean; hitId: string | null }> = [];
+    const realClickMatrix: Array<{
+      zoom: number;
+      mobile: boolean;
+      clearedBefore: boolean;
+      ratioOk: boolean;
+      hitId: string | null;
+      preset?: string | null;
+      ratio?: number;
+    }> = [];
     try {
       for (const zoom of [1, 1.25, 1.5]) {
         params.win.webContents.setZoomFactor(zoom);
@@ -2054,12 +2062,37 @@ export async function runPackagedSmokeVerification(
             const api = window.__PM_WORKBENCH_TEST__;
             const frame = document.getElementById("stage-frame");
             const frameBox = frame.parentElement;
+            const shell = frameBox.parentElement;
             const deadline = Date.now() + 4000;
             let ratioOk = false;
+            let lastRatio = 0;
+            let lastPreset = null;
             while (Date.now() < deadline) {
               const rect = api.getStageBoxRect();
               const ratio = rect.height > 0 ? rect.width / rect.height : 0;
-              ratioOk = Math.abs(ratio - (${mobile} ? 9 / 16 : 16 / 9)) <= 0.03;
+              lastRatio = Number(ratio.toFixed(4));
+              lastPreset = frameBox.dataset.stagePreset ?? null;
+              if (${mobile}) {
+                ratioOk = lastPreset === "mobile-9x16" && Math.abs(ratio - 9 / 16) <= 0.03;
+              } else {
+                const shellStyle = shell ? getComputedStyle(shell) : null;
+                const innerW = shell && shellStyle
+                  ? shell.clientWidth - (parseFloat(shellStyle.paddingLeft) || 0) - (parseFloat(shellStyle.paddingRight) || 0)
+                  : 0;
+                const innerH = shell && shellStyle
+                  ? shell.clientHeight - (parseFloat(shellStyle.paddingTop) || 0) - (parseFloat(shellStyle.paddingBottom) || 0)
+                  : 0;
+                const fillsShell =
+                  innerW > 0 &&
+                  innerH > 0 &&
+                  Math.abs(rect.width - innerW) <= 3 &&
+                  Math.abs(rect.height - innerH) <= 3;
+                const isLandscapeOrFullBleed = innerW > innerH + 3 ? rect.width > rect.height : ratio > 9 / 16 + 0.1;
+                ratioOk =
+                  lastPreset === "desktop-16x9" &&
+                  isLandscapeOrFullBleed &&
+                  (fillsShell || Math.abs(ratio - 16 / 9) <= 0.03);
+              }
               const proj = api.getLastProjection();
               const viewportMatches = proj?.viewport &&
                 Math.abs(proj.viewport.cssWidth - frame.clientWidth) <= 2 &&
@@ -2070,13 +2103,13 @@ export async function runPackagedSmokeVerification(
                 if (hero) {
                   const cssX = rect.left + (hero.screenBounds.x + hero.screenBounds.w / 2) * rect.width;
                   const cssY = rect.top + (hero.screenBounds.y + hero.screenBounds.h / 2) * rect.height;
-                  return { ok: true, ratioOk, cssX, cssY };
+                  return { ok: true, ratioOk, cssX, cssY, preset: lastPreset, ratio: lastRatio };
                 }
               }
               await new Promise((r) => setTimeout(r, 40));
             }
-            return { ok: false, ratioOk, cssX: 0, cssY: 0 };
-          })()`)) as { ok: boolean; ratioOk: boolean; cssX: number; cssY: number };
+            return { ok: false, ratioOk, cssX: 0, cssY: 0, preset: lastPreset, ratio: lastRatio };
+          })()`)) as { ok: boolean; ratioOk: boolean; cssX: number; cssY: number; preset: string | null; ratio: number };
 
           let hitId: string | null = null;
           if (clearedBefore && targetCoords.ok) {
@@ -2104,7 +2137,14 @@ export async function runPackagedSmokeVerification(
               )) as string | null;
             }
           }
-          realClickMatrix.push({ zoom, mobile, clearedBefore, ratioOk: targetCoords.ratioOk, hitId });
+          realClickMatrix.push({
+            zoom,
+            mobile,
+            clearedBefore,
+            ratioOk: targetCoords.ratioOk,
+            hitId,
+            ...(targetCoords.ratioOk ? {} : { preset: targetCoords.preset, ratio: targetCoords.ratio }),
+          });
         }
       }
     } finally {

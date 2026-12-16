@@ -250,7 +250,7 @@ jobs:
               assert(process.arch === "arm64" ? [0xaa64, 0xa641, 0xa64e].includes(machine) : machine === 0x8664);
             } else if (process.platform === "darwin") {
               assert.equal(process.arch, "arm64");
-              execFileSync("lipo", ["-verify_arch", "arm64", executablePath]);
+              execFileSync("lipo", [executablePath, "-verify_arch", "arm64"]);
             } else {
               assert.equal(process.arch, "x64");
             }
@@ -415,7 +415,7 @@ jobs:
         id: shard
         env:
           PRESSMAKE_WAVE3E: portable
-        run: pnpm run ${{ matrix.script }} ${{ matrix.shard == 'host-core' && '--exclude packages/studio-host/src/studio-host.test.ts' || '' }}
+        run: pnpm run ${{ matrix.script }} ${{ matrix.shard == 'host-core' && '--exclude packages/studio-host/src/studio-host.test.ts' || '' }} ${{ runner.os == 'macOS' && (matrix.shard == 'workbench-cli' || matrix.shard == 'playtest-core') && '--no-file-parallelism' || '' }}
 
       - name: Isolate the real dual-viewport bootstrap, tuning and export cycle
         if: >-
