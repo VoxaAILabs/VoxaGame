@@ -1299,3 +1299,12 @@ describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
     expect(resolveVisualDeliveryStatus(legacyEv, legacyProfile)).toBe("not_captured");
   });
 });
+
+it("item339 keeps category probes mandatory for promotion even with successful boot assertions", () => {
+  const profile = { ...makeFightingProfile(), requiresFourWheelRotation: true };
+  const ev = makeBaseEvidence(profile);
+  const decision = evaluatePromotionGate(ev, profile, { artifactDigestHex: DIGEST, testSuiteVersion: ev.testSuiteVersion, seed: 42, startSceneId: "arena" });
+  expect(decision.promotable).toBe(false);
+  expect(decision.reasons.join(" ")).toMatch(/wheel/i);
+  expect(decision.reasons.join(" ")).toMatch(/UI.?Craft/i);
+});

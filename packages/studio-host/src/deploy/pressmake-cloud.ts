@@ -863,6 +863,7 @@ export interface PublishArtifactToPressMakeCloudParams {
   /** Explicitly asserts that `(author, projectKey)` has no published release yet (first publish). */
   readonly expectProjectAbsent?: boolean;
   readonly expectedAuthorId?: string;
+  readonly assertCurrentTarget?: () => Promise<void>;
   readonly onProgress?: (event: CloudUploadProgressEvent) => void;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
@@ -992,6 +993,8 @@ export async function publishArtifactToPressMakeCloud(
       return release;
     };
 
+    await params.assertCurrentTarget?.();
+    params.signal?.throwIfAborted();
     const session = await createSession();
     const alreadyPublished = recoveredRelease(session);
     if (alreadyPublished) {
@@ -1151,7 +1154,6 @@ export async function publishArtifactToPressMakeCloud(
     }
 
     params.signal?.throwIfAborted();
-    emitProgress("committing", { message: "Committing immutable cloud release" });
 
     const commit = () => cloudFetchJson<CloudPublishedRelease>({
       portalOrigin,
@@ -1162,6 +1164,9 @@ export async function publishArtifactToPressMakeCloud(
       fetchImpl: fetchFn,
       ...(params.signal ? { signal: params.signal } : {}),
     });
+    await params.assertCurrentTarget?.();
+    params.signal?.throwIfAborted();
+    emitProgress("committing", { message: "Committing immutable cloud release" });
     commitAttempted = true;
     let release: CloudPublishedRelease;
     try {
@@ -1173,13 +1178,16 @@ export async function publishArtifactToPressMakeCloud(
         throw err;
       }
       // Replay the same creation payload so the server can match the operation and return its receipt.
+      await params.assertCurrentTarget?.();
       const replay = await createSession();
       if (replay.sessionId !== session.sessionId || replay.releaseId !== session.releaseId) {
         throw new PressMakeCloudApiError("CONFLICT", "Cloud publish session changed during recovery", {
           secretsToRedact: secrets,
         });
       }
-      release = recoveredRelease(replay) ?? await commit();
+      const recovered = recoveredRelease(replay);
+      if (!recovered) await params.assertCurrentTarget?.();
+      release = recovered ?? await commit();
     }
     committed = true;
 

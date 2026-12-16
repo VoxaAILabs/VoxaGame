@@ -432,26 +432,24 @@ export class StudioWorkerBridge {
           return;
         }
 
-        if (msg.type === "run_playtest") {
+        if (msg.type === "run_playtest" || msg.type === "probe_boot") {
           const ac = new AbortController();
           this.activePlaytests.set(msg.runId, {
             ac,
             ...(msg.turnToken ? { turnToken: msg.turnToken } : {}),
           });
-          void this.opts.playtest
-            .run({
-              ...msg.params,
-              signal: ac.signal,
-            })
-            .then((evidence) => {
-              this.activePlaytests.delete(msg.runId);
-              this.safePost({
-                type: "playtest_result",
-                runId: msg.runId,
-                ok: true,
-                evidence,
-              });
-            })
+          void (async () => {
+            const args = { ...msg.params, signal: ac.signal };
+            if (msg.type === "probe_boot") {
+              if (!this.opts.playtest.probeBoot) throw new Error("Boot runner unavailable");
+              const observation = await this.opts.playtest.probeBoot(args);
+              this.safePost({ type: "boot_result", runId: msg.runId, observation });
+            } else {
+              const evidence = await this.opts.playtest.run(args);
+              this.safePost({ type: "playtest_result", runId: msg.runId, ok: true, evidence });
+            }
+            this.activePlaytests.delete(msg.runId);
+          })()
             .catch((err) => {
               this.activePlaytests.delete(msg.runId);
               const e = err instanceof Error ? err : new Error(String(err));
@@ -941,7 +939,9 @@ export class StudioWorkerBridge {
 
     return new Promise<T>((resolve, reject) => {
       const cancelCandidate = () => {
-        if (method === "startLocal3d") {
+        if (method === "prepareSealedArtifactForCloudPublish") {
+          this.safePost({ type: "cancel_publish_prepare", rpcId: id, publishOpId: (params as { publishOpId: string }).publishOpId });
+        } else if (method === "startLocal3d") {
           this.safePost({ type: "cancel_local_3d_start", rpcId: id });
         } else if (method === "playtestCandidateWorkspace" || method === "playSessionAction") {
           this.safePost({ type: "cancel_candidate_playtest", playtestRunId: id });

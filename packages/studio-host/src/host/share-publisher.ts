@@ -13,6 +13,7 @@ export type ShareVerificationStatus =
 
 export interface RevisionShareReadiness {
   readyForInstantShare: boolean;
+  canVerifyOnPublish?: boolean;
   recommendsFullShipCheck: boolean;
   verificationStatus: ShareVerificationStatus;
   status: ShareVerificationStatus;
@@ -20,6 +21,7 @@ export interface RevisionShareReadiness {
 }
 
 export interface EvaluateRevisionShareReadinessInput {
+  resolvedReadiness?: RevisionShareReadiness;
   revision?: number | null;
   verificationLevel?: PlaytestEvidence["verificationLevel"] | "full" | string | null;
   promotable?: boolean | null;
@@ -146,6 +148,8 @@ export function evaluateRevisionShareReadiness(
     };
   }
 
+  if (input.resolvedReadiness) return input.resolvedReadiness;
+
   const rawLevel = input.verificationLevel?.trim().toLowerCase() ?? "";
   const latestShipLevel = input.latestShipVerification?.verificationLevel?.trim().toLowerCase() ?? "";
   const latestShipFailed =
@@ -175,7 +179,7 @@ export function evaluateRevisionShareReadiness(
       recommendsFullShipCheck: true,
       verificationStatus: "boot_smoke_only",
       status: "boot_smoke_only",
-      reasonZh: "该版本已通过快速微调冒烟验证，可直接分享试玩；公开发布前建议一键执行完整双端验收。",
+      reasonZh: "已通过启动检查，可分享。可按需运行完整双端验收。",
     };
   }
 

@@ -906,7 +906,7 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
     }
   });
 
-  it("Suite 1.1.0: routes finite terminal/wheel profiles away from fastSmoke, aggregates 1.1.0 terminal+wheel evidence, fails on missing checkpoint PNGs, and cleans up all windows on cancellation", async () => {
+  it("item339 Suite 1.1.0: routes finite terminal/wheel profiles away from fastSmoke, aggregates 1.1.0 terminal+wheel evidence, fails on missing checkpoint PNGs, and cleans up all windows on cancellation", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-electron-110-"));
     const outDir = path.join(root, "artifact");
     try {
@@ -965,6 +965,31 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
         terminalPlaytest: { kind: "endless" },
         waivedConsolePatterns: [],
       };
+      const inputs: string[] = [];
+      const boot = () => runner.probeBoot({
+        artifact, profile: { ...endlessProfile, requiresFourWheelRotation: true, terminalPlaytest: finiteContract,
+          uiCraftProfile: "fighting-ui-v1" },
+        seed: 42, startSceneId: "main", evidenceOutputDir: path.join(root, "ev-boot"), evidenceBaseDir: root,
+      });
+      mockBehavior.phase = "menu";
+      mockBehavior.customHarness = { cdp: (method) => { if (method.startsWith("Input.dispatch")) inputs.push(method); } };
+      try {
+        const result = await boot();
+        expect(result).toMatchObject({ rendered: true, contextLost: false, sceneMatched: true, pageErrors: [], consoleErrors: [] });
+        expect(result).not.toHaveProperty("smokePromotionAuthorized");
+        expect(result).not.toHaveProperty("promotable");
+        expect(browserWindowInstances.count).toBe(1);
+        mockBehavior.webglContextLost = true;
+        expect(await boot()).toMatchObject({ contextLost: true, rendered: false });
+        expect(inputs).toEqual([]);
+      } finally {
+        mockBehavior.customHarness = null;
+        mockBehavior.phase = "playing";
+        mockBehavior.webglContextLost = false;
+        browserWindowInstances.count = 0;
+        browserWindowInstances.destroyedCount = 0;
+      }
+
       const endlessSmoke = await runner.run({
         artifact,
         profile: endlessProfile,

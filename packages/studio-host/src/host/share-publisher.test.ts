@@ -196,3 +196,11 @@ describe("share-publisher", () => {
     expect(unverifiedSummary.latestPublishedLink?.deploymentId).toBeUndefined();
   });
 });
+
+it("item339 prefers the current signed boot over a historical failed full check", () => {
+  const current = evaluateRevisionShareReadiness({ revision: 5, verificationLevel: "boot_smoke_only" });
+  expect(evaluateRevisionShareReadiness({
+    revision: 5, verificationTrack: "full_gate", needsFullShipCheck: true, latestShipVerificationFailed: true,
+    resolvedReadiness: current,
+  })).toMatchObject({ readyForInstantShare: true, status: "boot_smoke_only", recommendsFullShipCheck: true });
+});

@@ -1,3 +1,5 @@
+import { evaluateCreatorBoot, requiredBootViewports, hasKnownRuntimeFailure, type CreatorBinding, type CreatorCheck, type CreatorProof } from "./creator-boot.js";
+export * from "./creator-boot.js";
 import { lightingGaps, isValidSha256Hex } from "@pressmake/protocol";
 import { CreatorMediaPolicySchema, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { DatabaseSync } from "node:sqlite";
@@ -923,6 +925,22 @@ export class LocalLedger {
         PRIMARY KEY (project_id, revision)
       );
 
+      CREATE TABLE IF NOT EXISTS creator_distribution_checks (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        check_id TEXT NOT NULL UNIQUE,
+        project_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        evidence_id TEXT NOT NULL REFERENCES playtest_evidence(evidence_id),
+        status TEXT NOT NULL CHECK(status IN ('started','passed','failed')),
+        created_at TEXT NOT NULL,
+        record_json TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        seal TEXT NOT NULL,
+        FOREIGN KEY(project_id, revision) REFERENCES revisions(project_id, revision)
+      );
+      CREATE INDEX IF NOT EXISTS creator_checks_latest
+        ON creator_distribution_checks(project_id, revision, evidence_id, seq DESC);
+
       CREATE TABLE IF NOT EXISTS session_snapshots (
         project_id TEXT NOT NULL REFERENCES projects(project_id),
         revision INTEGER NOT NULL,
@@ -1397,7 +1415,7 @@ export class LocalLedger {
 
     const revRows = this.db
       .prepare(
-        `SELECT r.revision, r.source_rev, r.artifact_digest_hex, r.evidence_id,
+        `SELECT r.revision, r.source_rev, r.artifact_source_rev, r.artifact_digest_hex, r.evidence_id,
                 pe.attempt_id AS attempt_id, pe.evidence_json AS evidence_json
          FROM revisions r
          LEFT JOIN playtest_evidence pe ON pe.evidence_id = r.evidence_id
@@ -1407,6 +1425,7 @@ export class LocalLedger {
       .all(projectId) as Array<{
       revision: number;
       attempt_id: string | null;
+      artifact_source_rev: string | null;
       source_rev: string;
       artifact_digest_hex: string;
       evidence_id: string;
@@ -1425,6 +1444,13 @@ export class LocalLedger {
         keepArtifactDigests.add(rev.artifact_digest_hex);
         keepEvidenceIds.add(rev.evidence_id);
         addEvidenceFrameDirs(rev.evidence_json, rev.attempt_id);
+        if (rev.artifact_source_rev) protectedSourceRevs.add(rev.artifact_source_rev);
+        const check = this.latestCreatorCheck(projectId, rev.revision, rev.evidence_id)?.record;
+        if (check?.boot) keepEvidenceIds.add(check.boot.attemptId);
+        for (const extra of check?.additionalBoots ?? []) keepEvidenceIds.add(extra.attemptId);
+        if (check?.suite || rev.evidence_json?.includes("pressmake.shared-ship-verification")) {
+          keepEvidenceIds.add("verification");
+        }
       }
     });
 
@@ -2957,6 +2983,7 @@ export class LocalLedger {
         throw new Error(`PNG dimensions ${png.width}x${png.height} do not match ${viewport.width}x${viewport.height}`);
       }
     } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new MissingFrameError(`${label} frame missing`);
       throw new PromotionGateError(`${label} screenshot verification failed for ${viewport.id}: ${String(err)}`);
     }
   }
@@ -3182,7 +3209,7 @@ export class LocalLedger {
 
   /**
    * Shared DB-trusted full-ship technical verification used by new writes (`recordFullShipVerification`),
-   * cached ship reuse (`skipIfAlreadyVerified`), and creator distribution checks.
+   * and cached ship reuse (`skipIfAlreadyVerified`).
    * Enforces technical playability, sealed design probes, visual-review-v2 frame completeness, and
    * physical on-disk integrity for all evidence files without requiring AI visual critic sign-off.
    */
@@ -3993,61 +4020,154 @@ export class LocalLedger {
     });
   }
 
+  private latestCreatorCheck(projectId: string, revision: number, evidenceId: string) {
+    const row = this.db.prepare(`SELECT * FROM creator_distribution_checks
+      WHERE project_id=? AND revision=? AND evidence_id=? ORDER BY seq DESC LIMIT 1`)
+      .get(projectId, revision, evidenceId);
+    if (!row) return null;
+    const record = JSON.parse(String(row.record_json)) as CreatorCheck;
+    const digest = sha256Hex(canonicalJson(record));
+    if (digest !== row.digest || record.binding.projectId !== projectId ||
+        record.binding.revision !== revision || record.binding.evidenceId !== evidenceId ||
+        record.status !== row.status || record.checkId !== row.check_id || record.createdAt !== row.created_at) {
+      throw new PromotionGateError("Invalid creator check identity");
+    }
+    return { record, digest, seal: String(row.seal) };
+  }
+
+  private verifyCreatorFrames(check: CreatorCheck, evidence: PlaytestEvidence, profile: PlaytestProfile) {
+    const frames = [check.boot, ...(check.additionalBoots ?? [])];
+    for (const [index, vp] of requiredBootViewports(evidence, profile).entries()) {
+      const frame = frames[index];
+      if (!frame || !frame.attemptId ||
+          !evaluateCreatorBoot(frame.observation, { ...profile, smokeViewportId: vp.id }, check.binding)) {
+        throw new PromotionGateError("Invalid boot observation");
+      }
+      this.verifyViewportPng(frame.observation.screenshotPath, frame.observation.screenshotSha256Hex,
+        vp, "Creator boot", frame.attemptId);
+    }
+  }
+
+  creatorState(rev: RevisionRecord, suiteHash: string | null) {
+    const { projectId, revision, evidenceId, sourceRev, artifactDigestHex } = rev;
+    const current = this.getRevision(projectId, revision);
+    const evidence = this.getCurrentShipEvidence(rev);
+    const policy = this.getProjectPolicy(projectId);
+    const sync = this.getProjectSyncState(projectId);
+    if (!current || !evidence || !policy || !sync || current.sourceRev !== sourceRev ||
+        current.artifactSourceRev !== rev.artifactSourceRev || current.evidenceId !== evidenceId ||
+        current.artifactDigestHex !== artifactDigestHex) {
+      throw new PromotionGateError("Creator revision or evidence binding mismatch");
+    }
+    const declared = this.dbPath === ":memory:" ? null :
+      openSourceSnapshotForCommit(path.join(path.dirname(this.dbPath), "cas"), sourceRev)
+        .files.find((entry) => entry.path === "src/verification-suite.json")?.sha256Hex ?? null;
+    if (declared !== suiteHash) throw new PromotionGateError("Creator verification suite binding mismatch");
+    const owner = this.db.prepare(`SELECT e.attempt_id, a.expected_seed, a.expected_scene_id
+      FROM playtest_evidence e LEFT JOIN attempts a ON a.project_id=e.project_id AND a.attempt_id=e.attempt_id
+      WHERE e.evidence_id=?`).get(evidenceId)!;
+    const binding: CreatorBinding = {
+      projectId, revision, evidenceId, sourceRev, artifactSourceRev: rev.artifactSourceRev ?? sourceRev,
+      artifactDigestHex, policyHash: computeProjectPolicyHash(policy), checkerVersion: 1,
+      evidenceHash: sha256Hex(canonicalJson(stripUndefinedForJson(evidence))),
+      testSuiteVersion: policy.expectedSuiteVersion,
+      seed: Number(owner.expected_seed ?? policy.profile.defaultSeed),
+      startSceneId: String(owner.expected_scene_id ?? policy.profile.defaultSceneId), suiteHash,
+    };
+    const latest = this.latestCreatorCheck(projectId, revision, evidenceId);
+    const check = latest?.record;
+    if (check && (check.binding.sourceRev !== sourceRev || check.binding.artifactSourceRev !== binding.artifactSourceRev ||
+        check.binding.artifactDigestHex !== artifactDigestHex || check.binding.suiteHash !== suiteHash ||
+        check.binding.evidenceHash !== binding.evidenceHash)) {
+      throw new PromotionGateError("Immutable creator verification identity changed");
+    }
+    const matches = check && canonicalJson(check.binding) === canonicalJson(binding);
+    const unsafe = hasKnownRuntimeFailure(evidence, policy.profile);
+    let level: "boot_smoke_only" | "gameplay_verified" | null = null;
+    // A failed suite can retain this attempt's clean boot, never its release authorization.
+    if (!unsafe && (!check || (matches && (check.status === "passed" || check.failureStage === "suite")))) {
+      try {
+        if (check?.boot) {
+          this.verifyCreatorFrames(check, evidence, policy.profile);
+          level = "boot_smoke_only";
+        } else if (evaluateCreatorBoot(evidence, policy.profile, binding)) {
+          if (evidence.verificationLevel === "boot_smoke_only") {
+            if (!owner.attempt_id) throw new PromotionGateError("Missing smoke attempt");
+            this.verifyFastSmokeFrame(evidence, policy.profile, String(owner.attempt_id));
+            level = "boot_smoke_only";
+          } else {
+            level = "gameplay_verified";
+          }
+        }
+      } catch (err) {
+        if (!(err instanceof MissingFrameError)) throw err;
+      }
+    }
+    return { binding, evidence, latest, level, unsafe, profile: policy.profile, casVersion: sync.casVersion };
+  }
+
+  appendCreatorCheck(record: CreatorCheck, seal: string, expectedLatest: string | null, casVersion: number,
+    lease: { leaseId: string; workerEpoch: number }) {
+    return this.runTransaction(() => {
+      const { projectId, revision, evidenceId, suiteHash } = record.binding;
+      this.assertActiveLease(projectId, lease.leaseId, lease.workerEpoch);
+      const rev = this.getRevision(projectId, revision);
+      if (!rev) throw new LedgerConflictError("Revision disappeared");
+      const state = this.creatorState(rev, suiteHash);
+      if (state.casVersion !== casVersion || canonicalJson(state.binding) !== canonicalJson(record.binding) ||
+          (state.latest?.digest ?? null) !== expectedLatest ||
+          (record.status !== "started" && state.latest?.record.status !== "started")) {
+        throw new LedgerConflictError("Creator verification target changed");
+      }
+      if (record.status === "passed") {
+        if (state.unsafe || (suiteHash && !record.suite)) throw new PromotionGateError("Incomplete creator check");
+        if (record.boot) this.verifyCreatorFrames(record, state.evidence, state.profile);
+        else if (!evaluateCreatorBoot(state.evidence, state.profile, state.binding)) {
+          throw new PromotionGateError("Missing verified startup");
+        }
+      }
+      const json = canonicalJson(record);
+      const digest = sha256Hex(json);
+      this.db.prepare(`INSERT INTO creator_distribution_checks
+        (check_id, project_id, revision, evidence_id, status, created_at, record_json, digest, seal)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(record.checkId, projectId, revision, evidenceId,
+          record.status, record.createdAt, json, digest, seal);
+      return digest;
+    });
+  }
+
   assertRevisionPublishable(
     projectId: string,
     revision: number,
-    options?: { allowPreviewPublish?: boolean; purpose?: RevisionPublishPurpose },
+    options?: { allowPreviewPublish?: boolean; purpose?: RevisionPublishPurpose; proof?: CreatorProof },
   ): RevisionRecord {
     const rev = this.getRevision(projectId, revision);
     if (!rev) throw new Error(`Revision v${revision} not found`);
 
-    const evRow = this.db
-      .prepare(
-        `SELECT project_id, artifact_digest_hex, verification_level, promotable, evidence_json
-         FROM playtest_evidence WHERE evidence_id = ?`,
-      )
-      .get(rev.evidenceId) as
-      | {
-          project_id: string;
-          artifact_digest_hex: string;
-          verification_level: string;
-          promotable: number;
-          evidence_json: string;
-        }
-      | undefined;
-    if (!evRow) {
-      throw new PromotionGateError(`Cannot publish v${revision}: missing evidence ${rev.evidenceId}`);
+    const ev = this.getCurrentShipEvidence(rev);
+    if (!ev) throw new PromotionGateError(`Cannot publish v${revision}: inconsistent or missing evidence`);
+    if (options?.allowPreviewPublish && options.purpose !== undefined) {
+      throw new PromotionGateError("Cannot combine a publication purpose with preview");
     }
-    if (evRow.project_id !== projectId) {
-      throw new PromotionGateError(
-        `Cannot publish v${revision}: evidence ${rev.evidenceId} belongs to another project`,
-      );
+    if (options?.purpose === "creator_distribution") {
+      const proof = options.proof;
+      const state = this.creatorState(rev, proof?.binding.suiteHash ?? null);
+      if (!state.level || (state.latest && (state.latest.record.status !== "passed" || !proof)) || (proof && (
+          state.casVersion !== proof.casVersion || canonicalJson(state.binding) !== canonicalJson(proof.binding) ||
+          (state.latest?.digest ?? null) !== proof.latestDigest || (state.latest?.seal ?? null) !== proof.latestSeal ||
+          (state.binding.suiteHash !== null && (!proof.suiteEvidenceId ||
+            proof.suiteEvidenceId !== (state.latest?.record.suite?.evidenceId ??
+              ev.assertions.find((item) => item.id === "pressmake.shared-ship-verification" && item.passed)?.message)))))) {
+        throw new PromotionGateError("Missing or stale creator boot verification");
+      }
+      return rev;
     }
-    if (
-      evRow.artifact_digest_hex !== rev.artifactDigestHex ||
-      evRow.promotable !== 1 ||
-      evRow.verification_level === "failed"
-    ) {
-      throw new PromotionGateError(
-        `Cannot publish v${revision}: evidence digest/promotable/verification mismatch (${evRow.verification_level})`,
-      );
-    }
-    const ev = PlaytestEvidenceSchema.parse(JSON.parse(evRow.evidence_json));
-    if (
-      ev.evidenceId !== rev.evidenceId ||
-      !ev.promotable ||
-      ev.artifactDigestHex !== rev.artifactDigestHex ||
-      ev.verificationLevel === "failed" ||
-      ev.playabilityStatus === "failed"
-    ) {
-      throw new PromotionGateError(
-        `Cannot publish v${revision}: parsed evidence is not promotable for ${rev.artifactDigestHex}`,
-      );
+    if (!ev.promotable || ev.verificationLevel === "failed" || ev.playabilityStatus === "failed") {
+      throw new PromotionGateError(`Cannot publish v${revision}: parsed evidence is not promotable`);
     }
     if (
       !options?.allowPreviewPublish &&
-      (evRow.verification_level !== "gameplay_verified" ||
-        ev.verificationLevel !== "gameplay_verified" ||
+      (ev.verificationLevel !== "gameplay_verified" ||
         rev.needsFullShipCheck === true ||
         this.getFastTrackDriftStatus(projectId, revision).lastFullRevision !== revision)
     ) {
@@ -4059,31 +4179,21 @@ export class LocalLedger {
       const policy = this.getProjectPolicy(projectId);
       const { gaps } = this.creationMachineChecks(projectId, revision, ev);
       if (gaps.length) throw new PromotionGateError(gaps.join(", "));
-      if (options?.purpose === "creator_distribution") {
-        this.verifyFullShipEvidence({
-          projectId,
-          revision: rev,
-          evidence: ev,
-          seed: ev.seed,
-          startSceneId: ev.startSceneId,
-        });
-      } else {
-        const visualGateMode = resolveVisualGateMode(ev, policy?.profile);
-        if (visualGateMode === "visual-review-v2") {
-          const manifest = this.verifyVisualReviewManifestFiles(ev);
-          const digestBound =
-            ev.artifactDigestHex === rev.artifactDigestHex &&
-            (!manifest || manifest.artifactDigestHex === rev.artifactDigestHex);
-          const deliveryStatus = resolveVisualDeliveryStatus(ev, policy?.profile);
-          const verifiedPair =
-            Boolean(manifest) &&
-            ev.visualCriticVerdict?.decision === "visual_passed" &&
-            evaluateVisualCriticGate(ev.visualCriticVerdict).passed;
-          if (!verifiedPair || !digestBound || !isVisuallyDeliverable(ev, policy?.profile)) {
-            throw new PromotionGateError(
-              `Cannot publish v${revision}: visual-review-v2 requires digest-matching visualDeliveryStatus="visual_passed" (got "${deliveryStatus}") before formal publication`,
-            );
-          }
+      const visualGateMode = resolveVisualGateMode(ev, policy?.profile);
+      if (visualGateMode === "visual-review-v2") {
+        const manifest = this.verifyVisualReviewManifestFiles(ev);
+        const digestBound =
+          ev.artifactDigestHex === rev.artifactDigestHex &&
+          (!manifest || manifest.artifactDigestHex === rev.artifactDigestHex);
+        const deliveryStatus = resolveVisualDeliveryStatus(ev, policy?.profile);
+        const verifiedPair =
+          Boolean(manifest) &&
+          ev.visualCriticVerdict?.decision === "visual_passed" &&
+          evaluateVisualCriticGate(ev.visualCriticVerdict).passed;
+        if (!verifiedPair || !digestBound || !isVisuallyDeliverable(ev, policy?.profile)) {
+          throw new PromotionGateError(
+            `Cannot publish v${revision}: visual-review-v2 requires digest-matching visualDeliveryStatus="visual_passed" (got "${deliveryStatus}") before formal publication`,
+          );
         }
       }
     }
@@ -4093,11 +4203,15 @@ export class LocalLedger {
   publishVerifiedRevision(
     projectId: string,
     revision: number,
-    options?: { allowPreviewPublish?: boolean; purpose?: RevisionPublishPurpose },
+    options?: { allowPreviewPublish?: boolean; purpose?: RevisionPublishPurpose; proof?: CreatorProof },
   ): ProjectPointers {
     return this.runTransaction(() => {
       const proj = this.getProject(projectId);
       if (!proj) throw new Error(`Project not found: ${projectId}`);
+      if (options?.allowPreviewPublish) throw new PromotionGateError("Preview cannot set the published revision");
+      if (options?.purpose === "creator_distribution" && !options.proof) {
+        throw new PromotionGateError("Missing verified creator binding");
+      }
       const rev = this.assertRevisionPublishable(projectId, revision, options);
 
       const now = new Date().toISOString();
@@ -5337,3 +5451,5 @@ function mapCandidateRow(row: Record<string, unknown>): AssetCandidate {
     updatedAt: String(row.updated_at),
   };
 }
+
+class MissingFrameError extends PromotionGateError {}

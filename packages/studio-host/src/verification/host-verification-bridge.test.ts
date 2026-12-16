@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import os from "node:os";
@@ -150,7 +150,7 @@ window.addEventListener("keydown", (e) => {
 
 describe("StudioHost.runFullShipVerification -> VerificationScheduler + Playwright + CAS Evidence Bridge", () => {
   it(
-    "executes dual-viewport Playwright VerificationScheduler bound to CompilationReceipt, persists verifiable CAS evidence across restarts, and produces honest Four-Layer Qualification",
+    "item339 executes dual-viewport Playwright VerificationScheduler bound to CompilationReceipt, persists verifiable CAS evidence across restarts, and produces honest Four-Layer Qualification",
     async () => {
       const root = await mkdtemp(path.join(os.tmpdir(), "pm-host-verify-bridge-"));
       tempDirs.push(root);
@@ -426,20 +426,60 @@ describe("StudioHost.runFullShipVerification -> VerificationScheduler + Playwrig
           expect(shared2!.schedulerResult.cacheMisses).toBe(0);
           expect(shared2!.schedulerResult.browserEvidence?.evidenceId).toBe(browserEv.evidenceId);
           expect((await host2.getShareSummary({ projectId, revision: rev2 })).readiness.readyForInstantShare).toBe(true);
+          const scope = { projectId, revision: rev2 };
+          const envelopePath = freshCasStore.getEnvelopePath(browserEv.evidenceId);
+          const original = await readFile(envelopePath);
+          await writeFile(envelopePath, Buffer.concat([original, Buffer.from(" ")]));
+          expect((await host2.getShareSummary(scope)).readiness.canVerifyOnPublish).toBe(false);
+          await expect(host2.prepareSealedArtifactForCloudPublish(scope)).rejects.toThrow();
+          await writeFile(envelopePath, original);
+          await host2.prepareSealedArtifactForCloudPublish(scope);
           const state = await host2.getProjectState();
+          // Changing only the sealed suite keeps the artifact digest but invalidates the prior source proof.
+          const changed = await host2.submitManualFileEdit({ projectId, expectedRevision: rev2,
+            expectedCasVersion: state.pointers.casVersion,
+            edits: [{ path: "src/verification-suite.json", content: JSON.stringify(contract) }],
+            summary: "Reformat the declared suite" });
+          expect(changed.committed).toBe(true);
+          expect(changed.revision!.artifactDigestHex).toBe(editRes.revision!.artifactDigestHex);
+          const changedScope = { projectId, revision: changed.revision!.revision };
+          expect((await host2.getShareSummary(changedScope)).readiness).toMatchObject({
+            readyForInstantShare: false, canVerifyOnPublish: true,
+          });
+          const prepared = await host2.prepareSealedArtifactForCloudPublish(changedScope);
+          expect((await host2.getShareSummary(changedScope)).readiness.readyForInstantShare).toBe(true);
+          await host2.closeProject();
+          await host2.openProject({ projectDir, autoBootstrapV1: false });
+          expect((await host2.prepareSealedArtifactForCloudPublish(changedScope)).targetKey).toBe(prepared.targetKey);
           const failedContract = structuredClone(contract);
           failedContract.suite.milestones[0]!.assertions[0]!.expected = 999_999;
-          const next = await host2.submitManualFileEdit({ projectId, expectedRevision: rev2,
-            expectedCasVersion: state.pointers.casVersion,
+          const next = await host2.submitManualFileEdit({ projectId, expectedRevision: changedScope.revision,
+            expectedCasVersion: (await host2.getProjectState()).pointers.casVersion,
             edits: [{ path: "src/verification-suite.json", content: JSON.stringify(failedContract) }],
             summary: "Inject a failing shared ship assertion" });
           expect(next.committed).toBe(true);
+          // A clean underlying boot needs only the declared suite, including on retry.
+          const nextScope = { projectId, revision: next.revision!.revision };
+          const recordCount = async () => (await readdir(freshCasStore.verificationDir)).filter(n => n.endsWith(".json")).length;
+          const prior = await recordCount();
+          for (const attempt of [1, 2]) {
+            await expect(host2.prepareSealedArtifactForCloudPublish(nextScope)).rejects.toThrow();
+            expect(await recordCount()).toBe(prior + attempt);
+            expect((await host2.getShareSummary(nextScope)).readiness.readyForInstantShare).toBe(false);
+          }
           const failed = await host2.runFullShipVerification({ projectId, revision: next.revision!.revision, skipIfAlreadyVerified: true });
           expect(failed.promotable).toBe(false);
           expect(failed.verificationLevel).toBe("failed");
           expect(failed.revisionRecord.needsFullShipCheck).toBe(true);
           expect(failed.reasons.join(" ")).toMatch(/shared-ship-verification|shared_verification/);
           await expect(host2.markRevisionPublished({ projectId, revision: next.revision!.revision })).rejects.toThrow(/signed shared browser/);
+          const malformed = await host2.submitManualFileEdit({ projectId, expectedRevision: nextScope.revision,
+            expectedCasVersion: (await host2.getProjectState()).pointers.casVersion,
+            edits: [{ path: "src/verification-suite.json", content: "{" }], summary: "Inject invalid JSON" });
+          expect(malformed.committed).toBe(true);
+          const bad = { projectId, revision: malformed.revision!.revision };
+          expect((await host2.getShareSummary(bad)).readiness.canVerifyOnPublish).toBe(false);
+          await expect(host2.prepareSealedArtifactForCloudPublish(bad)).rejects.toThrow();
         } finally {
           await host2.closeProject().catch(() => {});
         }

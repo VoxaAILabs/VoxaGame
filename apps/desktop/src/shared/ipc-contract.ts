@@ -531,6 +531,7 @@ export const CloudDesktopPublishRequestSchema = z
     projectSessionId: z.string().uuid().optional(),
     expectedCloudAuthorId: z.string().min(1).max(128).optional(),
     revision: z.number().int().positive(),
+    expectedCasVersion: z.number().int().nonnegative().optional(),
     expectedArtifactDigestHex: z
       .string()
       .regex(CLOUD_ARTIFACT_DIGEST_PATTERN, "expectedArtifactDigestHex must be a 64-character SHA-256 hex digest")
@@ -1176,6 +1177,8 @@ export type MainToWorkerMessage =
   | { type: "play_session_result"; runId: string; result: unknown }
   | { type: "play_session_error"; runId: string; name: string; message: string }
   | { type: "play_session_closed"; sessionId: string }
+  | { type: "cancel_publish_prepare"; rpcId: string; publishOpId: string }
+  | { type: "boot_result"; runId: string; observation: import("@pressmake/protocol").BootObservation }
   | MainToWorkerCandidatePlaytestCancel
   | MainToWorkerEnhancePromptCancel
   | MainToWorkerPlaytestResult
@@ -1331,6 +1334,7 @@ export type WorkerToMainMessage =
   | WorkerToMainReady
   | WorkerToMainRpcResponse
   | WorkerToMainEventPush
+  | (Omit<WorkerToMainPlaytestRun, "type"> & { type: "probe_boot" })
   | WorkerToMainPlaytestRun
   | WorkerToMainPlaytestCancel
   | WorkerToMainSharedVerificationEnv

@@ -511,9 +511,13 @@ export interface FullShipVerificationResult {
 }
 
 export interface ShareSummaryResponse {
+  projectSessionId?: string;
+  casVersion?: number;
+  artifactDigestHex?: string;
   revision: number | null;
   readiness: {
     readyForInstantShare: boolean;
+    canVerifyOnPublish?: boolean;
     recommendsFullShipCheck: boolean;
     reasonZh: string;
     status: string;

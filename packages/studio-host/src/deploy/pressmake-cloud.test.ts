@@ -17,7 +17,8 @@ import {
   type CloudRemixBundleManifest,
   type CloudUploadProgressEvent,
 } from "@pressmake/cloud-contract";
-import { PromotionGateError, encodePngRgba } from "@pressmake/core";
+import { PlaytestEvidenceSchema, type PlaytestProfile } from "@pressmake/protocol";
+import { PromotionGateError, encodePngRgba, evaluateCreatorBoot } from "@pressmake/core";
 import {
   PressMakeCloudApiError,
   PressMakeCloudClient,
@@ -152,7 +153,7 @@ function makeSampleRelease(origin: string, releaseId = "rel0123456789abc"): Clou
 }
 
 describe("deploy/pressmake-cloud streaming client", () => {
-  it("streams multi-chunk files and validated cover directly over HTTP PUT with live progress", async () => {
+  it("item339 streams multi-chunk files and validated cover directly over HTTP PUT with live progress", async () => {
     const artifactDir = await makeTempDir("pm-cloud-stream-");
     const coverDir = await makeTempDir("pm-cloud-cover-");
     await mkdir(path.join(artifactDir, "assets"), { recursive: true });
@@ -271,7 +272,9 @@ describe("deploy/pressmake-cloud streaming client", () => {
     });
 
     const progressEvents: CloudUploadProgressEvent[] = [];
+    const boundaries: number[] = [];
     const result = await publishArtifactToPressMakeCloud({
+      assertCurrentTarget: async () => { boundaries.push(uploadedFiles.size); },
       portalOrigin: origin,
       accessToken: token,
       publishOpId: "op-stream-1",
@@ -292,6 +295,7 @@ describe("deploy/pressmake-cloud streaming client", () => {
       onProgress: (ev) => progressEvents.push(ev),
     });
 
+    expect(boundaries).toEqual([0, 3]);
     expect(committed).toBe(true);
     expect(result.coverUploaded).toBe(true);
     expect(result.release.releaseId).toBe("rel0123456789abc");
@@ -1587,13 +1591,33 @@ describe("host/cloud-publish-ops prepareSealedArtifactForCloudPublishOp", () => 
       needsFullShipCheck: false,
     };
 
-    const mockEvidence = {
+    const mockEvidence = PlaytestEvidenceSchema.parse({
+      contactSheetPaths: [], durationMs: 1, createdAt: new Date().toISOString(),
       evidenceId: "ev-1",
       verificationLevel: "gameplay_verified",
       promotable: true,
-      assertions: [],
+      artifactDigestHex: digest,
+      seed: 42, startSceneId: "main", testSuiteVersion: "1.1.0", hookDetected: true,
+      pageErrors: [], consoleErrors: [], waivedConsoleErrors: [],
+      environments: ["desktop", "mobile"].map((viewportId) => ({
+        viewportId, viewportWidth: 400, viewportHeight: 300, browserName: "chromium",
+        browserVersion: "136", gpuBackend: "canvas2d", renderMode: "hardware", webgl2Available: true,
+      })),
+      assertions: ["desktop", "mobile"].map((viewportId) => ({
+        id: "boot_no_errors", viewportId, name: "Boot", passed: true, mandatory: true,
+      })),
+    });
+    const binding = { ...revRecord, artifactSourceRev: revRecord.sourceRev, checkerVersion: 1,
+      evidenceHash: sha256(JSON.stringify(mockEvidence)), policyHash: "d".repeat(64),
+      seed: 42, startSceneId: "main", testSuiteVersion: "1.1.0", suiteHash: null };
+    const profile: PlaytestProfile = {
+      engineId: opts.engineId, defaultSeed: 42, defaultSceneId: "main", requiresWebGL: false,
+      mandatoryAssertions: ["boot_no_errors"], bootTimeoutMs: 3000,
+      viewports: (["desktop", "mobile"] as const).map((id) => ({
+        id, width: 400, height: 300, isMobile: id === "mobile", hasTouch: id === "mobile",
+      })),
+      requiresPressMakeHook: true, waivedConsolePatterns: [],
     };
-
     const ctx = {
       project: {
         projectId: "proj-1",
@@ -1603,7 +1627,13 @@ describe("host/cloud-publish-ops prepareSealedArtifactForCloudPublishOp", () => 
       projectSessionId: "11111111-1111-4111-8111-111111111111",
       canonicalWorkspaceDir: workspaceDir,
       ledger: {
-        acquireMaintenanceLease: vi.fn(() => ({ leaseId: "lease-1" })),
+        acquireMaintenanceLease: vi.fn(() => ({ leaseId: "lease-1", workerEpoch: 1 })),
+        getRevision: () => revRecord,
+        assertActiveLease: vi.fn(),
+        getProjectSyncState: () => ({ casVersion: 3, syncedCasVersion: 3 }),
+        creatorState: () => ({ binding, evidence: mockEvidence, latest: null,
+          level: evaluateCreatorBoot(mockEvidence, profile, binding) ? "gameplay_verified" : null,
+          unsafe: false, profile, casVersion: 3 }),
         assertRevisionPublishable: vi.fn(() => {
           if (opts.publishable === false) {
             throw new PromotionGateError("Revision failed promotion gate");
@@ -1614,6 +1644,7 @@ describe("host/cloud-publish-ops prepareSealedArtifactForCloudPublishOp", () => 
       },
       store: {
         verifySealedArtifact,
+        locksDir: path.join(workspaceDir, ".pressmake/cas/locks"),
         readSourceFile: vi.fn(async () => (opts.requireSignedSuite ? "{}" : null)),
       },
     };

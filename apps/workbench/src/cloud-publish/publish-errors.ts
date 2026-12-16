@@ -11,6 +11,11 @@ export interface PublishErrorFormatOptions {
 // Match diagnostic patterns only to select fixed copy, never to authorize the input string.
 const REASONS: ReadonlyArray<readonly [RegExp, string, string]> = [
   [
+    /creator (?:verification|revision|check|boot)|invalid boot observation|boot runner unavailable|publish target changed/i,
+    "无法确认当前版本的启动状态，请检查游戏和封存文件后重试。",
+    "Could not verify startup for this version. Check the game and sealed files, then try again.",
+  ],
+  [
     /^当前版本未通过自动试玩验收/,
     "当前版本未通过自动试玩验收，建议先修复并运行完整发布前检查后再分享。",
     "This version failed the playtest. Fix the issue and run the full pre-publish check before sharing.",
@@ -135,6 +140,8 @@ const SAFE_MESSAGES = new Set([
     dict["pmCloud.result.revisionConflictHint"], dict["pmCloud.result.pointerUnavailable"],
     dict["pmCloud.result.confirmRetry"], dict["pmCloud.result.receiptMismatch"],
     dict["pmCloud.shipCheck.receiptMismatch"], dict["pmCloud.shipCheck.blockedError"],
+    dict["pmCloud.shipCheck.bootPassed"], dict["pmCloud.shipCheck.passed"], dict["pmCloud.shipCheck.onPublish"],
+    dict["pmCloud.shipCheck.running"], dict["pmCloud.shipCheck.needsCheck"],
     dict["pmCloud.quick.targetChanged"], dict["pmCloud.autoSeal.failed"],
     dict["pmCloud.guard.snapshotUnavailable"], dict["pmCloud.bridgeUnavailable"],
     dict["pmCloud.guard.saveCanceled"], dict["pmCloud.guard.syncPendingDesc"],

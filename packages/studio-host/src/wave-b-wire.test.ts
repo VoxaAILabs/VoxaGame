@@ -173,7 +173,7 @@ describe("Wave B StudioHost wiring — Dual-Track, Share Summary, Godot Plugin R
     }
   });
 
-  it("forwards verificationTrack, upgrades fast-track revisions via runFullShipVerification, and builds share readiness summaries", async () => {
+  it("item339 forwards verificationTrack, upgrades fast-track revisions via runFullShipVerification, and builds share readiness summaries", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-waveb-host-"));
     const playtestCalls: Array<{ fastSmoke: boolean | undefined; digest: string }> = [];
     const secretStore = new InMemorySecretStore();
@@ -273,6 +273,12 @@ describe("Wave B StudioHost wiring — Dual-Track, Share Summary, Godot Plugin R
       expect(fastShare.readiness.readyForInstantShare).toBe(true);
       expect(fastShare.readiness.recommendsFullShipCheck).toBe(true);
       expect(fastShare.readiness.status).toBe("boot_smoke_only");
+      const beforePublish = playtestCalls.length;
+      for (const revision of [1, 2]) {
+        const prepared = await host.prepareSealedArtifactForCloudPublish({ ...ids, revision });
+        expect(prepared.revision).toBe(revision);
+      }
+      expect(playtestCalls).toHaveLength(beforePublish);
       expect(fastShare.latestPublishedLink?.normalizedUrl).toBe("https://demo.pages.dev/play");
       expect(fastShare.latestPublishedLink?.verifiedLive).toBe(false);
       expect(fastShare.latestPublishedLink?.verified).toBe(false);

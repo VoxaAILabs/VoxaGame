@@ -186,6 +186,7 @@ const SAMPLE_QUOTAS: CloudAccountQuotaSnapshot = {
 async function startMockCloudPortal(opts: {
   readonly accessToken: string;
   readonly onPublishSessionCreate?: () => void;
+  readonly onPublishCommit?: () => void;
   readonly onStagingFilePut?: (relPath: string, signalHold?: boolean) => Promise<void> | void;
 }) {
   const issuedCodes = new Map<string, { codeChallenge: string; used: boolean }>();
@@ -385,6 +386,7 @@ async function startMockCloudPortal(opts: {
 
       const commitMatch = /^\/api\/v1\/publish\/sessions\/([^/]+)\/commit$/.exec(url.pathname);
       if (req.method === "POST" && commitMatch) {
+        opts.onPublishCommit?.();
         const sessionId = commitMatch[1]!;
         const rel = releases.get(sessionId)!;
         releases.set(rel.releaseId, rel);
@@ -685,7 +687,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
       project: { projectId: "proj-cloud", name: "Cloud Quest", engineId: "phaser-2d", skeletonId: "cozy-garden", createdAt: "2026-12-01" },
       projectSessionId,
       workspaceDir: root,
-      pointers: { previewRev: 4, publishedRev: 4 },
+      pointers: { casVersion: 4, previewRev: 4, publishedRev: 4 },
       revisions: [],
       bootstrapState: "ready",
     }));
@@ -696,13 +698,18 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
           project: { projectId: "proj-cloud", name: "Cloud Quest", engineId: "phaser-2d", skeletonId: "cozy-garden", createdAt: "2026-12-01" },
           projectSessionId,
           workspaceDir: root,
-          pointers: { previewRev: 4, publishedRev: null },
+          pointers: { casVersion: 4, previewRev: 4, publishedRev: null },
           revisions: [],
           bootstrapState: "ready",
         };
       }
+      if (method === "getShareSummary") return {
+        revision: 4, casVersion: 4, projectSessionId, targetKey: "current", artifactDigestHex: artifactDigestHex,
+        readiness: { readyForInstantShare: true, status: "boot_smoke_only" },
+      };
       if (method === "prepareSealedArtifactForCloudPublish") {
         const prepared: PrepareSealedArtifactForCloudPublishResult = {
+          casVersion: 4, targetKey: "current",
           revision: 4,
           projectId: "proj-cloud",
           projectName: "Cloud Quest",
@@ -1423,6 +1430,8 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
             200,
             cloudOk({
               releaseId: newReleaseId,
+              projectKey: capturedPublishMetadata?.projectKey,
+              revisionNumber: capturedPublishMetadata?.revisionNumber,
               title: "Neon Harbor Remix",
               description: "My remix",
               tags: ["remix"],
@@ -1529,13 +1538,18 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
           },
           projectSessionId,
           workspaceDir: openedWorkspaceDir,
-          pointers: { previewRev: 1, publishedRev: null },
+          pointers: { casVersion: 4, previewRev: 1, publishedRev: null },
           revisions: [],
           bootstrapState: "ready",
         };
       }
+      if (method === "getShareSummary") return {
+        revision: 1, casVersion: 4, projectSessionId, targetKey: "current", artifactDigestHex: "f".repeat(64),
+        readiness: { readyForInstantShare: true, status: "boot_smoke_only" },
+      };
       if (method === "prepareSealedArtifactForCloudPublish") {
         const prepared: PrepareSealedArtifactForCloudPublishResult = {
+          casVersion: 4, targetKey: "current",
           revision: 1,
           projectId: openedProjectId,
           projectName: "Neon Harbor Remix",
@@ -1566,7 +1580,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
           },
           projectSessionId,
           workspaceDir: openedWorkspaceDir,
-          pointers: { previewRev: 1, publishedRev: 1 },
+          pointers: { casVersion: 4, previewRev: 1, publishedRev: 1 },
           revisions: [],
           bootstrapState: "ready",
         };
@@ -1873,7 +1887,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
     expect(collided.warnings.some((w) => w.includes("validation failed"))).toBe(true);
   });
 
-  it("enforces expectedArtifactDigestHex fail-closed before Cloud upload while remaining backward-compatible when omitted", async () => {
+  it("item339 enforces expectedArtifactDigestHex fail-closed before Cloud upload while remaining backward-compatible when omitted", async () => {
     const root = await makeTempDir("pm-cloud-digest-lock-proj-");
     const filesDir = await makeTempDir("pm-cloud-digest-lock-files-");
     getAppPathMock.mockReturnValue(root);
@@ -1887,12 +1901,17 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
     const accessToken = "pm_digest_lock_token_abcdef1234567890";
 
     let stagingUploads = 0;
+    let summaryKey = "current";
+    let driftDuringUpload = false;
+    let commits = 0;
     let sessionCreates = 0;
     const portal = await startMockCloudPortal({
       accessToken,
+      onPublishCommit: () => { commits += 1; },
       onPublishSessionCreate: () => { sessionCreates += 1; },
       onStagingFilePut: async () => {
         stagingUploads += 1;
+        if (driftDuringUpload) summaryKey = "changed";
       },
     });
 
@@ -1917,15 +1936,20 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
           project: { projectId: "proj-digest", name: "Digest Quest", engineId: "phaser-2d", skeletonId: "cozy-garden", createdAt: "2026-12-01" },
           projectSessionId,
           workspaceDir: root,
-          pointers: { previewRev: 2, publishedRev: null },
+          pointers: { casVersion: 4, previewRev: 2, publishedRev: null },
           revisions: [],
           bootstrapState: "ready",
         };
       }
+      if (method === "getShareSummary") return {
+        revision: preparedRevision, casVersion: 4, projectSessionId, targetKey: summaryKey, artifactDigestHex: verifiedDigestHex,
+        readiness: { readyForInstantShare: true, status: "boot_smoke_only" },
+      };
       if (method === "prepareSealedArtifactForCloudPublish") {
         prepareCalls += 1;
         await pausePreparation();
         const prepared: PrepareSealedArtifactForCloudPublishResult = {
+          casVersion: 4, targetKey: "current",
           revision: preparedRevision,
           projectId: "proj-digest",
           projectName: "Digest Quest",
@@ -1949,7 +1973,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
           project: { projectId: "proj-digest", name: "Digest Quest", engineId: "phaser-2d", skeletonId: "cozy-garden", createdAt: "2026-12-01" },
           projectSessionId,
           workspaceDir: root,
-          pointers: { previewRev: 2, publishedRev: 2 },
+          pointers: { casVersion: 4, previewRev: 2, publishedRev: 2 },
           revisions: [],
           bootstrapState: "ready",
         };
@@ -2029,6 +2053,21 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
       expect(sessionCreates).toBe(0);
       preparedRevision = 2;
 
+      await expect(invoke(CLOUD_IPC_CHANNELS.publishRevision, {
+        publishOpId: "op-cas-drift", projectId: "proj-digest", projectSessionId, revision: 2,
+        expectedCasVersion: 3, expectedArtifactDigestHex: verifiedDigestHex, title: "Digest Quest", visibility: "public",
+      })).rejects.toThrow(/ARTIFACT_DIGEST_MISMATCH/);
+      expect(sessionCreates).toBe(0);
+      expect(stagingUploads).toBe(0);
+
+      summaryKey = "stale";
+      await expect(invoke(CLOUD_IPC_CHANNELS.publishRevision, {
+        publishOpId: "op-stale-proof", projectId: "proj-digest", projectSessionId, revision: 2,
+        expectedCasVersion: 4, expectedArtifactDigestHex: verifiedDigestHex, title: "Digest Quest", visibility: "public",
+      })).rejects.toThrow(/ARTIFACT_DIGEST_MISMATCH/);
+      expect([sessionCreates, stagingUploads, commits]).toEqual([0, 0, 0]);
+      summaryKey = "current";
+
       // 3) Matching expectedArtifactDigestHex (even uppercase) passes and writes normalized receipt
       const matchedRes = (await invoke(CLOUD_IPC_CHANNELS.publishRevision, {
         publishOpId: "op-digest-matched-01",
@@ -2058,6 +2097,15 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
       expect(legacyRes.ok).toBe(true);
       expect(legacyRes.receipt.artifactDigestHex).toBe(verifiedDigestHex);
       expect(stagingUploads).toBe(2);
+      expect(commits).toBe(2);
+      driftDuringUpload = true;
+      await expect(invoke(CLOUD_IPC_CHANNELS.publishRevision, {
+        publishOpId: "op-mid-upload", projectId: "proj-digest", projectSessionId, revision: 2,
+        expectedCasVersion: 4, expectedArtifactDigestHex: verifiedDigestHex, title: "Digest Quest", visibility: "public",
+      })).rejects.toThrow(/ARTIFACT_DIGEST_MISMATCH/);
+      expect([sessionCreates, stagingUploads, commits]).toEqual([3, 3, 2]);
+      driftDuringUpload = false;
+      summaryKey = "current";
 
       // A cached author token cannot start a Cloud session after logout during Host preflight.
       let enterPreparation!: () => void;
@@ -2086,8 +2134,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
         finishPreparation();
       }
       await rejected;
-      expect(sessionCreates).toBe(2);
-      expect(stagingUploads).toBe(2);
+      expect([sessionCreates, stagingUploads, commits]).toEqual([3, 3, 2]);
     } finally {
       controller.dispose();
     }

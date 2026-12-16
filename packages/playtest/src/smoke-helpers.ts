@@ -74,6 +74,34 @@ export function assessNonBlankCanvasFrame(
   return assessCanvasFrameHealth(decoded, canvasRect, viewport, runtimeHealth);
 }
 
+/** A first frame needs actual pixels in the visible canvas, with no score, luma or telemetry quota. */
+export function hasBootFrame(
+  image: { width: number; height: number; channels: number; pixels: Uint8Array },
+  rect: CanvasFrameRect | null,
+  health: InPageDeliveryHealthSnapshot | null,
+): boolean {
+  if (!rect || !rect.backingWidth || !rect.backingHeight || !health?.hasCanvasContext ||
+      health.webglContextLost || health.webglContextLostCount) return false;
+  const x0 = Math.max(0, Math.ceil(rect.x)) + 1;
+  const y0 = Math.max(0, Math.ceil(rect.y)) + 1;
+  const x1 = Math.min(image.width, Math.floor(rect.x + rect.width)) - 1;
+  const y1 = Math.min(image.height, Math.floor(rect.y + rect.height)) - 1;
+  const first = (y0 * image.width + x0) * image.channels;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const offset = (y * image.width + x) * image.channels;
+      for (let c = 0; c < 3; c++) {
+        if (image.pixels[offset + c] !== image.pixels[first + c]) return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function bootFramePath(file: string, base?: string): string {
+  return formatStoredEvidencePath(file, base);
+}
+
 export interface FastSmokeAssertionInput {
   viewport: ViewportPreset;
   profile: PlaytestProfile;

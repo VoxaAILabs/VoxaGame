@@ -3431,12 +3431,13 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       needsFullShipCheck: false,
     }));
     const getShareSummary = vi.fn(async () => ({
+      projectSessionId: state.project.snapshot!.projectSessionId, artifactDigestHex: "b".repeat(64), casVersion: 3,
       revision: 2,
       readiness: {
         readyForInstantShare: true,
         recommendsFullShipCheck: true,
         reasonZh: "当前版本经快轨微调生成",
-        status: "fast_track",
+        status: "boot_smoke_only",
       },
       options: {
         configuredProviders: ["cloudflare-pages"],
@@ -3499,7 +3500,9 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
     };
     const initialShipState = exporter.getShipCheckStateForCloudTarget(cloudTarget);
     expect(initialShipState?.status).toBe("needs_check");
-    expect(initialShipState?.message).toContain("当前版本经快轨微调生成");
+    await vi.waitFor(() => expect(exporter.getShipCheckStateForCloudTarget(cloudTarget)).toMatchObject({
+      status: "passed", message: "已通过启动检查，可分享",
+    }));
 
     const ok = await exporter.handleRunFullShipVerification(target);
     expect(ok).toBe(true);
@@ -3927,7 +3930,7 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
     for (const resolveSummary of summaryResolvers.splice(0)) {
       resolveSummary({
         revision: 2,
-        readiness: { readyForInstantShare: true, recommendsFullShipCheck: true, reasonZh: "当前版本经快轨微调生成", status: "fast_track" },
+        readiness: { readyForInstantShare: true, recommendsFullShipCheck: true, reasonZh: "当前版本经快轨微调生成", status: "boot_smoke_only" },
         options: { configuredProviders: [], oneClickCloudReady: false, primary: [] },
       });
     }

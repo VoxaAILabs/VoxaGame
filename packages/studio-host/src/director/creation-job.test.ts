@@ -1403,7 +1403,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
     }
   });
 
-  it("Item 336 E2E: recovers v5-style failed ship verification through StudioHost without invoking visualCriticAdapter, unlocks share/cloud/markRevisionPublished, and keeps formal visual delivery strict", async () => {
+  it("item339 / Item 336 E2E: recovers v5-style failed ship verification through StudioHost without invoking visualCriticAdapter, unlocks share/cloud/markRevisionPublished, and keeps formal visual delivery strict", async () => {
     const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-item336-v5-e2e-"));
     tempDirs.push(projectDir);
     const png1 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(155) });
@@ -1748,20 +1748,14 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
       });
       expect(entries.artifactDigestHex).toBe(originalDigest);
 
-      // A mobile-only file change after upload preparation must still block the pointer write.
+      // Creator boot does not consume critic-only HUD frames. Explicit ship verification still does.
       const scope = { projectId, projectSessionId: reopened.projectSessionId, revision: 1 };
       const mobileHud = evAfter.evidence.visualReviewManifests!
         .find((m) => m.viewport.id === "mobile")!.frames.find((f) => f.kind === "hud_frame")!;
       const hudPath = path.join(projectDir, ".pressmake", "cas", mobileHud.relPath);
       const originalHud = await readFile(hudPath);
       await writeFile(hudPath, "damaged");
-      expect((await host2.getShareSummary(scope)).readiness.status).toBe("failed");
-      await expect(host2.prepareSealedArtifactForCloudPublish({ ...scope, publication: "public" }))
-        .rejects.toThrow(/frame verification failed/);
-      await expect(host2.readSealedArtifactEntries({ ...scope, publication: "public" }))
-        .rejects.toThrow(/frame verification failed/);
-      await expect(host2.markRevisionPublished({ ...scope, expectedDigestHex: originalDigest }))
-        .rejects.toThrow(/frame verification failed/);
+      expect((await host2.getShareSummary(scope)).readiness.readyForInstantShare).toBe(true);
       expect((await host2.getProjectState()).pointers.publishedRev).toBeNull();
       await writeFile(hudPath, originalHud);
 

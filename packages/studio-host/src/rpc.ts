@@ -559,6 +559,11 @@ export const GetShareSummaryRequestSchema = z
 export type GetShareSummaryRequest = z.infer<typeof GetShareSummaryRequestSchema>;
 
 export interface StudioShareSummaryResult extends ShareOptionsSummary {
+  readonly projectSessionId?: string;
+  readonly artifactDigestHex?: string;
+  readonly casVersion?: number;
+  /** Opaque concurrency stamp stripped by Main before renderer delivery. */
+  readonly targetKey?: string;
   readiness: RevisionShareReadiness & {
     status: ShareVerificationStatus;
   };
@@ -1187,6 +1192,8 @@ export const PrepareSealedArtifactForCloudPublishRequestSchema = z
   .object({
     ...ProjectSessionFields,
     revision: z.number().int().positive(),
+    expectedCasVersion: z.number().int().nonnegative().optional(),
+    expectedDigestHex: z.string().refine(isValidSha256Hex).optional(),
     publication: z.enum(["public", "preview"]).default("public"),
   })
   .strict();
@@ -1195,6 +1202,8 @@ export type PrepareSealedArtifactForCloudPublishRequest = z.input<
 >;
 
 export interface PrepareSealedArtifactForCloudPublishResult {
+  readonly targetKey: string;
+  readonly casVersion: number;
   readonly revision: number;
   readonly projectId: string;
   readonly projectName: string;
@@ -1215,6 +1224,7 @@ export const MarkRevisionPublishedRequestSchema = z
   .object({
     ...ProjectSessionFields,
     revision: z.number().int().positive(),
+    expectedCasVersion: z.number().int().nonnegative().optional(),
     expectedDigestHex: z
       .string()
       .trim()

@@ -106,7 +106,6 @@ export function createExportPopover(
   let fullShipCheckBusy = false;
   let shipCheckOwnerSeq: number | null = null;
   let shipCheckOwnerKey: string | null = null;
-  const shipCheckVerifiedKeys = new Set<string>();
   const shipCheckFailureMessages = new Map<string, string>();
   const shipCheckFailureReasons = new Map<string, readonly string[]>();
   const shipCheckStateByKey = new Map<string, CloudShipCheckState>();
@@ -137,7 +136,6 @@ export function createExportPopover(
     fullShipCheckBusy = false;
     shipCheckOwnerSeq = null;
     shipCheckOwnerKey = null;
-    shipCheckVerifiedKeys.clear();
     shipCheckFailureMessages.clear();
     shipCheckFailureReasons.clear();
     shipCheckStateByKey.clear();
@@ -359,7 +357,6 @@ export function createExportPopover(
         requestedDigestHex !== getLedgerDigest(target.scope.projectSessionId, target.revision)) return false;
     const receiptDigestHex = failureMessage ? requestedDigestHex : verifiedDigestHex;
     if (failureMessage) {
-      shipCheckVerifiedKeys.delete(revKey);
       shipCheckFailureMessages.set(revKey, failureMessage);
       if (failureReasons && failureReasons.length > 0) {
         shipCheckFailureReasons.set(revKey, failureReasons);
@@ -367,18 +364,17 @@ export function createExportPopover(
         shipCheckFailureReasons.delete(revKey);
       }
       shipCheckStateByKey.set(revKey, {
-        revKey,
+        revKey, casVersion: target.casVersion,
         status: "failed",
         message: failureMessage,
         ...(receiptDigestHex ? { artifactDigestHex: receiptDigestHex } : {}),
         ...(failureReasons && failureReasons.length > 0 ? { reasons: failureReasons } : {}),
       });
     } else {
-      shipCheckVerifiedKeys.add(revKey);
       shipCheckFailureMessages.delete(revKey);
       shipCheckFailureReasons.delete(revKey);
       shipCheckStateByKey.set(revKey, {
-        revKey,
+        revKey, casVersion: target.casVersion,
         status: "passed",
         message: tr("已通过双视口发布体检，可直接在线分享", "Dual-viewport publish check passed — ready to share online"),
         ...(receiptDigestHex ? { artifactDigestHex: receiptDigestHex } : {}),
@@ -413,11 +409,13 @@ export function createExportPopover(
   function applyShareSummaryReadiness(
     target: { readonly projectSessionId: string; readonly revision: number; readonly artifactDigestHex?: string },
     summary: {
+      readonly casVersion?: number;
       readonly readiness: {
         readonly status: string;
         readonly reasonZh?: string;
         readonly recommendsFullShipCheck?: boolean;
         readonly readyForInstantShare?: boolean;
+        readonly canVerifyOnPublish?: boolean;
       };
     },
   ): {
@@ -428,19 +426,34 @@ export function createExportPopover(
   } | null {
     const revKey = `${target.projectSessionId}:${target.revision}`;
     const digestHex = target.artifactDigestHex;
+    const version = summary.casVersion === undefined ? {} : { casVersion: summary.casVersion };
     const readinessStatus = summary.readiness.status;
     const locale = detectLocaleFromTranslator(t);
     const summaryReasons = summary.readiness.reasonZh
       ? sanitizeShipCheckReasons([summary.readiness.reasonZh], { locale })
       : undefined;
-    if (readinessStatus === "failed") {
-      shipCheckVerifiedKeys.delete(revKey);
+    const canVerifyOnPublish = summary.readiness.canVerifyOnPublish === true;
+    if (summary.readiness.readyForInstantShare === true &&
+        (readinessStatus === "gameplay_verified" || readinessStatus === "boot_smoke_only")) {
+      const boot = readinessStatus === "boot_smoke_only";
+      shipCheckFailureMessages.delete(revKey);
+      shipCheckFailureReasons.delete(revKey);
+      const message = boot ? t("pmCloud.shipCheck.bootPassed") : t("pmCloud.shipCheck.passed");
+      shipCheckStateByKey.set(revKey, {
+        ...version,
+        revKey, status: "passed", message,
+        ...(digestHex ? { artifactDigestHex: digestHex } : {}),
+      });
+      return { tone: "pass", message, showRunButton: boot || Boolean(summary.readiness.recommendsFullShipCheck) };
+    }
+    if (readinessStatus === "failed" && !canVerifyOnPublish) {
       const failMessage =
         shipCheckFailureMessages.get(revKey) ??
-        formatShipCheckFailMessage(summaryReasons);
+        t("pmCloud.shipCheck.blockedError");
       const reasons =
         shipCheckFailureReasons.get(revKey) ?? (summaryReasons && summaryReasons.length > 0 ? summaryReasons : undefined);
       shipCheckStateByKey.set(revKey, {
+        ...version,
         revKey,
         status: "failed",
         message: failMessage,
@@ -454,63 +467,19 @@ export function createExportPopover(
         runButtonLabel: tr("重试发布前全量体检", "Retry Pre-Publish Check", locale),
       };
     }
-    if (readinessStatus === "unverified" || (!summary.readiness.recommendsFullShipCheck &&
-        (readinessStatus !== "gameplay_verified" || summary.readiness.readyForInstantShare !== true))) {
-      shipCheckVerifiedKeys.delete(revKey);
-      const defaultUnverifiedMsg = tr(
-        "尚未记录当前版本的试玩验收证据，建议先运行发布前全量体检",
-        "No playtest verification recorded for this version yet. Run Pre-Publish Check first.",
-        locale,
-      );
-      const msg = summary.readiness.reasonZh
-        ? formatPublishErrorReason(summary.readiness.reasonZh, { locale, fallback: defaultUnverifiedMsg })
-        : defaultUnverifiedMsg;
-      shipCheckStateByKey.set(revKey, {
-        revKey,
-        status: "needs_check",
-        message: msg,
-        ...(digestHex ? { artifactDigestHex: digestHex } : {}),
-      });
-      return { tone: "warn", message: msg, showRunButton: true };
-    }
-    if (summary.readiness.recommendsFullShipCheck) {
-      shipCheckVerifiedKeys.delete(revKey);
-      const isFail = !summary.readiness.readyForInstantShare;
-      const failMessage =
-        shipCheckFailureMessages.get(revKey) ??
-        formatShipCheckFailMessage(summaryReasons);
-      const msg = isFail
-        ? failMessage
-        : tr("当前版本经快轨微调生成（仅快速冒烟检查，建议发布前全量体检）", "Fast-tweak build (quick smoke check only — full pre-publish check recommended)", locale);
-      shipCheckStateByKey.set(revKey, {
-        revKey,
-        status: isFail ? "failed" : "needs_check",
-        message: msg,
-        ...(digestHex ? { artifactDigestHex: digestHex } : {}),
-      });
-      return {
-        tone: isFail ? "fail" : "warn",
-        message: msg,
-        showRunButton: true,
-        ...(isFail ? { runButtonLabel: tr("重试发布前全量体检", "Retry Pre-Publish Check", locale) } : {}),
-      };
-    }
-    if (summary.readiness.readyForInstantShare) {
-      shipCheckVerifiedKeys.add(revKey);
-      shipCheckFailureMessages.delete(revKey);
-      shipCheckFailureReasons.delete(revKey);
-      const readyMsg = tr("已通过双视口发布体检，可直接在线分享", "Dual-viewport publish check passed — ready to share online");
-      shipCheckStateByKey.set(revKey, {
-        revKey,
-        status: "passed",
-        message: readyMsg,
-        ...(digestHex ? { artifactDigestHex: digestHex } : {}),
-      });
-      return { tone: "pass", message: readyMsg, showRunButton: false };
-    }
-    return null;
+    const message = canVerifyOnPublish ? t("pmCloud.shipCheck.onPublish") : t("pmCloud.shipCheck.blockedError");
+    shipCheckStateByKey.set(revKey, {
+      ...version, revKey, status: "needs_check", message, canVerifyOnPublish,
+      ...(digestHex ? { artifactDigestHex: digestHex } : {}),
+    });
+    return { tone: "warn", message, showRunButton: true };
   }
 
+  function readinessKey(target: NonNullable<ReturnType<typeof getExportTarget>>) {
+    return JSON.stringify([target.scope.projectSessionId, target.revision, target.casVersion, target.abSide,
+      getLedgerDigest(target.scope.projectSessionId, target.revision)]);
+  }
+  let lastReadinessTarget: string | undefined;
   function refreshExportShipReadiness(target: ReturnType<typeof getExportTarget>): void {
     const snap = projectState.snapshot;
     if (!snap || !target?.revision) {
@@ -518,6 +487,8 @@ export function createExportPopover(
       return;
     }
     const revKey = `${target.scope.projectSessionId}:${target.revision}`;
+    lastReadinessTarget = readinessKey(target);
+    if (!fullShipCheckBusy) shipCheckStateByKey.delete(revKey);
     notifyShipCheckChanged();
 
     if (typeof desktop.getShareSummary !== "function") return;
@@ -529,8 +500,9 @@ export function createExportPopover(
         revision: target.revision,
       })
       .then((summary) => {
-        if (!current() || getExportTarget()?.revision !== target.revision ||
-            summary.revision !== target.revision ||
+        if (!current() || getExportTarget()?.revision !== target.revision || getExportTarget()?.casVersion !== target.casVersion ||
+            summary.revision !== target.revision || summary.casVersion !== target.casVersion ||
+            summary.projectSessionId !== target.scope.projectSessionId || !digest || summary.artifactDigestHex !== digest ||
             digest !== getLedgerDigest(target.scope.projectSessionId, target.revision)) return;
         if (fullShipCheckBusy && shipCheckOwnerKey === revKey) return;
         const bannerState = applyShareSummaryReadiness(
@@ -731,79 +703,18 @@ export function createExportPopover(
     }
     const tracked = shipCheckStateByKey.get(revKey);
     const trackedMatchesDigest = Boolean(digestHex && tracked?.artifactDigestHex === digestHex);
-    if (shipCheckVerifiedKeys.has(revKey) && trackedMatchesDigest) {
-      return {
-        revKey,
-        status: "passed",
-        message: tr("已通过双视口发布体检，可直接在线分享", "Dual-viewport publish check passed — ready to share online"),
-        ...(digestHex ? { artifactDigestHex: digestHex } : {}),
-      };
-    }
-    const cachedFail = shipCheckFailureMessages.get(revKey);
-    if (cachedFail && trackedMatchesDigest) {
-      const reasons = shipCheckFailureReasons.get(revKey);
-      return {
-        revKey,
-        status: "failed",
-        message: cachedFail,
-        ...(digestHex ? { artifactDigestHex: digestHex } : {}),
-        ...(reasons && reasons.length > 0 ? { reasons } : {}),
-      };
-    }
-    if (tracked && tracked.revKey === revKey && trackedMatchesDigest) {
-      return tracked;
-    }
-
     const snap = projectState.snapshot;
     if (!snap || snap.projectSessionId !== target.projectSessionId ||
         !digestHex || getLedgerDigest(target.projectSessionId, target.revision) !== digestHex) {
       return {
         revKey,
         status: "needs_check",
-        message: tr("当前版本尚未完成发布前全量体检，建议先运行检查后再公开发布", "Pre-publish check not yet completed for this version. Run check before publishing publicly."),
+        message: t("pmCloud.shipCheck.needsCheck"),
       };
     }
-    const revRecord = snap.revisions.find((r) => r.revision === target.revision);
-    const revVerificationLevel = (revRecord as { verificationLevel?: string } | undefined)?.verificationLevel
-      ?.trim()
-      .toLowerCase();
-    if (revVerificationLevel === "failed") {
-      return { revKey, status: "failed", message: formatShipCheckFailMessage(), artifactDigestHex: digestHex };
-    }
-    const localFastTrack = Boolean(
-      revRecord?.needsFullShipCheck ||
-        revRecord?.verificationTrack === "fast_tweak" ||
-        revVerificationLevel === "boot_smoke_only",
-    );
-    if (localFastTrack) {
-      return {
-        revKey,
-        status: "needs_check",
-        message: tr("当前版本经快轨微调生成（仅快速冒烟检查，建议发布前全量体检）", "Fast-tweak build (quick smoke check only — full pre-publish check recommended)"),
-        artifactDigestHex: digestHex,
-      };
-    }
-    const hasConfirmedFullEvidence =
-      ((revVerificationLevel === "gameplay_verified" || revVerificationLevel === "full") &&
-        !revRecord?.needsFullShipCheck) ||
-      (revRecord?.verificationTrack === "full_gate" &&
-        !revRecord?.needsFullShipCheck &&
-        revVerificationLevel !== "failed" &&
-        revVerificationLevel !== "boot_smoke_only");
-    if (hasConfirmedFullEvidence) {
-      return {
-        revKey,
-        status: "passed",
-        message: tr("已通过双视口发布体检，可直接在线分享", "Dual-viewport publish check passed — ready to share online"),
-        ...(digestHex ? { artifactDigestHex: digestHex } : {}),
-      };
-    }
-    return {
-      revKey,
-      status: "needs_check",
-      message: tr("当前版本尚未完成发布前全量体检，建议先运行检查后再公开发布", "Pre-publish check not yet completed for this version. Run check before publishing publicly."),
-      ...(digestHex ? { artifactDigestHex: digestHex } : {}),
-    };
+    if (trackedMatchesDigest && tracked && tracked.casVersion === snap.pointers.casVersion &&
+        (target.casVersion === undefined || target.casVersion === tracked.casVersion)) return tracked;
+    return { revKey, status: "needs_check", message: t("pmCloud.shipCheck.needsCheck"), artifactDigestHex: digestHex };
   }
 
   function hasUnsavedLiveDraftFallback(): boolean {
@@ -1164,16 +1075,9 @@ export function createExportPopover(
     cloudTarget: CloudPublishTargetInfo,
   ): Promise<CloudShipCheckState | null> {
     if (!isSameCloudPublishTarget(getCloudPublishTargetInfo(), cloudTarget)) return null;
-    // A technical pass is provisional until the host confirms shared verification and machine checks.
-    // Never leave an optimistic pass available to the next click after a missing or stale response.
+    // Invalidate stale successes and failed runs before querying the exact target.
     const revKey = `${cloudTarget.projectSessionId}:${cloudTarget.revision}`;
-    if (getShipCheckStateForCloudTarget(cloudTarget)?.status === "passed") {
-      shipCheckVerifiedKeys.delete(revKey);
-      shipCheckStateByKey.set(revKey, {
-        revKey, status: "needs_check", message: t("pmCloud.shipCheck.needsCheck"),
-        ...(cloudTarget.artifactDigestHex ? { artifactDigestHex: cloudTarget.artifactDigestHex.toLowerCase() } : {}),
-      });
-    }
+    shipCheckStateByKey.delete(revKey);
     if (typeof desktop.getShareSummary !== "function") return null;
     const current = beginExportRequest("shareSummary");
     try {
@@ -1183,6 +1087,8 @@ export function createExportPopover(
         revision: cloudTarget.revision,
       });
       if (!current() || summary.revision !== cloudTarget.revision ||
+          summary.projectSessionId !== cloudTarget.projectSessionId || summary.casVersion !== cloudTarget.casVersion ||
+          !cloudTarget.artifactDigestHex || summary.artifactDigestHex !== cloudTarget.artifactDigestHex ||
           !isSameCloudPublishTarget(getCloudPublishTargetInfo(), cloudTarget)) {
         return null;
       }
@@ -2059,6 +1965,9 @@ export function createExportPopover(
     renderExportAdvancedControls();
     renderCloudPublishForm();
     pressmakeCloudPanel?.notifyWorkspaceChanged();
+    if (!shell.isAnyWriteRunning() && !fullShipCheckBusy && target && readinessKey(target) !== lastReadinessTarget) {
+      refreshExportShipReadiness(target);
+    }
   }
 
   async function saveCloudProviderSecretIfEntered(

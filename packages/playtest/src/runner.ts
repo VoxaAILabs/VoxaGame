@@ -1,3 +1,4 @@
+import type { BootObservation } from "@pressmake/protocol";
 import { ensureLauncherTempDir } from "@pressmake/core";
 import { findDomMobileGesture } from "./ui-layout-audit.js";
 import { executeGameSelfTests } from "./game-self-tests.js";
@@ -107,7 +108,7 @@ import { startSealedArtifactServer, type SealedArtifactServer } from "./server.j
 import {
   IN_PAGE_FIND_LARGEST_CANVAS_RECT_FN,
   assessNonBlankCanvasFrame,
-  finalizeFastSmokeEvidence,
+  bootFramePath, hasBootFrame, finalizeFastSmokeEvidence,
   type NonBlankCanvasAssessment,
 } from "./smoke-helpers.js";
 import { observePageFailures } from "./play-session-playwright.js";
@@ -204,7 +205,19 @@ export class PlaywrightPlaytestRunner {
 
   constructor(private readonly options: PlaywrightPlaytestRunnerOptions = {}) {}
 
+  async probeBoot(params: Omit<PlaytestRunParams, "fastSmoke">): Promise<BootObservation> {
+    const result = await this.execute(params, "boot");
+    if (!("environment" in result)) throw new Error("Expected boot observation");
+    return result;
+  }
+
   async run(params: PlaytestRunParams): Promise<PlaytestEvidence> {
+    const result = await this.execute(params, "playtest");
+    if ("environment" in result) throw new Error("Expected playtest evidence");
+    return result;
+  }
+
+  private async execute(params: PlaytestRunParams, mode: "boot" | "playtest"): Promise<PlaytestEvidence | BootObservation> {
     const startMs = Date.now();
     const evidenceId = `ev-${randomUUID()}`;
 
@@ -296,8 +309,9 @@ export class PlaywrightPlaytestRunner {
       }
 
       const browserVersion = browser.version();
-      if (params.fastSmoke && !playtestProfileRequiresFullGate(params.profile)) {
-        return await this.runFastSmoke({
+      if (mode === "boot" || (params.fastSmoke && !playtestProfileRequiresFullGate(params.profile))) {
+        return await this.sampleViewport({
+          mode,
           params,
           browser,
           browserVersion,
@@ -520,7 +534,8 @@ export class PlaywrightPlaytestRunner {
    * - Captures 1 frame PNG into `evidenceOutputDir` and skips secondary viewport, slow same-tick
    *   differential replay, audio cadence sweeps, and regression probes.
    */
-  private async runFastSmoke(ctx: {
+  private async sampleViewport(ctx: {
+    mode: "boot" | "playtest";
     params: PlaytestRunParams;
     browser: Browser;
     browserVersion: string;
@@ -529,7 +544,10 @@ export class PlaywrightPlaytestRunner {
     framesDir: string;
     startMs: number;
     softwareWebgl?: boolean;
-  }): Promise<PlaytestEvidence> {
+  }): Promise<PlaytestEvidence | BootObservation> {
+    const bootOnly = ctx.mode === "boot";
+    let rendered = false;
+    let contextLost = false;
     const { params, browser, browserVersion, server, evidenceId, framesDir, startMs, softwareWebgl } = ctx;
     let vp: ViewportPreset;
     try {
@@ -711,7 +729,7 @@ export class PlaywrightPlaytestRunner {
       }
 
       // Brief single smoke input tick: verify visible Start button leaves menu, or dispatch native touch/key input
-      if (!navigationError) {
+      if (!bootOnly && !navigationError) {
         try {
           clickedVisibleStart = await triggerRealStart(smokeContext, page, vp, trace, hookDetected && bootPhase === "menu");
           if (clickedVisibleStart) {
@@ -732,7 +750,7 @@ export class PlaywrightPlaytestRunner {
         }
       }
 
-      if (!navigationError && hookDetected) {
+      if (!bootOnly && !navigationError && hookDetected) {
         const afterSnap = await readSnapshotSafe(page);
         if (!afterSnap.ok) {
           pageErrors.push(`[${vp.id}] Malformed __PRESSMAKE__ snapshot after smoke input: ${afterSnap.error}`);
@@ -798,7 +816,11 @@ export class PlaywrightPlaytestRunner {
         .evaluate<unknown>(IN_PAGE_READ_DELIVERY_HEALTH_PROBE_FN)
         .catch(() => null);
       const runtimeHealth = parseInPageDeliveryHealthSnapshot(rawHealth);
-      if (decoded) canvasCheck = assessNonBlankCanvasFrame(decoded, canvasRect, vp, runtimeHealth);
+      if (bootOnly) {
+        contextLost = Boolean(runtimeHealth?.webglContextLost || runtimeHealth?.webglContextLostCount ||
+          smokeGpuCapabilityProbe?.deviceLostCount);
+        rendered = Boolean(decoded && hasBootFrame(decoded, canvasRect, runtimeHealth));
+      } else if (decoded) canvasCheck = assessNonBlankCanvasFrame(decoded, canvasRect, vp, runtimeHealth);
 
       await Promise.allSettled(pendingAssetChecks);
 
@@ -826,6 +848,18 @@ export class PlaywrightPlaytestRunner {
       }
     }
 
+    if (bootOnly) {
+      params.signal?.throwIfAborted();
+      return {
+        artifactDigestHex: params.artifact.artifactDigestHex, testSuiteVersion: this.suiteVersion,
+        seed: params.seed, startSceneId: params.startSceneId, environment: env, hookDetected,
+        navigationSucceeded: !navigationError, sceneMatched: !seedSceneMismatch,
+        rendered: hasCanvas && capturedSmoke && rendered, contextLost,
+        pageErrors, consoleErrors, waivedConsoleErrors, missingAssets,
+        screenshotPath: bootFramePath(frameSmoke, params.evidenceBaseDir),
+        screenshotSha256Hex: frameSha256Hex ?? "",
+      };
+    }
     const tracePath = path.join(params.evidenceOutputDir, "trace.json");
     await writeFile(
       tracePath,
