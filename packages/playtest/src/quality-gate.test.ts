@@ -1611,6 +1611,84 @@ describe("Visual Craft Pipeline Gate & Authoritative VisualAssessment in finaliz
       expect(run.frames.localizedInputExercised ?? false).toBe(!sameChangeDuringIdle);
     }
 
+    // 3b. Deterministic step-driven idle control matches exact action.tick without rAF overshoot
+    // while still strictly rejecting ambient-only changes present in the idle run.
+    for (const sameChangeDuringIdle of [false, true]) {
+      let tick = 0;
+      let automaticStep = true;
+      let acted = false;
+      let idleSteppedTo = 0;
+      let usedRafWait = false;
+      const run = await collectViewportQuality({
+        viewport: "desktop",
+        seed: 42,
+        profile: { ...BLANK_PROFILE, lookPreset: "stylized-cel", experienceProbe },
+        capture: async () => undefined,
+        replayRepresentativeAction: async () => {
+          acted = true;
+          tick = 36;
+        },
+        evaluate: async script => {
+          if (script === "typeof window.__PRESSMAKE__.step === 'function'") return true;
+          if (script.startsWith("typeof window.__PRESSMAKE__.setAutomaticStep")) {
+            automaticStep = false;
+            return true;
+          }
+          if (script === "window.__PRESSMAKE__.setAutomaticStep(true)") {
+            automaticStep = true;
+            return null;
+          }
+          if (script.includes(".restart?.(")) {
+            tick = 0;
+            acted = false;
+            if (script.includes(".setAutomaticStep(false)")) automaticStep = false;
+            return null;
+          }
+          if (script.startsWith("typeof window.__pmCaptureGameplayAuditFrame")) return true;
+          const stepMatch = script.match(/window\.__PRESSMAKE__\.step\?\.\((\d+)\)/);
+          if (stepMatch && !script.includes("__pmCaptureGameplayAuditFrame")) {
+            tick += Number(stepMatch[1]);
+            return null;
+          }
+          if (script.includes("__pmCaptureGameplayAuditFrame?.(")) {
+            if (stepMatch) tick += Number(stepMatch[1]);
+            const isIdleCapture = !acted && !automaticStep && tick === 36;
+            if (isIdleCapture) idleSteppedTo = tick;
+            const png = acted || (isIdleCapture && sameChangeDuringIdle) ? sculptedPng : idlePng;
+            return {
+              phase: "playing",
+              seed: 42,
+              sceneId: "main",
+              tick,
+              png: "data:image/png;base64," + png.toString("base64"),
+              audit: { probeDetected: true, worldLuminanceSpreadP95P10: 0.3 },
+            };
+          }
+          if (script === "window.__PRESSMAKE__?.getSnapshot?.()") {
+            return {
+              schemaVersion: 1,
+              phase: "playing",
+              seed: 42,
+              sceneId: "main",
+              tick,
+              metrics: { ...craftRuntime },
+              recentEvents: [],
+              objects: [],
+            };
+          }
+          if (script.includes("const deadline = performance.now()")) {
+            usedRafWait = true;
+            return true;
+          }
+          return null;
+        },
+      });
+      expect(usedRafWait).toBe(false);
+      expect(idleSteppedTo).toBe(36);
+      expect(automaticStep).toBe(true);
+      expect(run.frames.localizedInputExercised ?? false).toBe(!sameChangeDuringIdle);
+    }
+
     // 4. Negative: truly frozen fixed-camera frame STILL strictly fails even with localizedInteractionVerified
     const frozenCraft = evaluateDeliverableQuality({
       artifactDigestHex: DIGEST,

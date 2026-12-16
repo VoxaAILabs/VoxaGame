@@ -2369,9 +2369,9 @@ describe("Lane R6-B: Original 2D/3D second-sentence real declaration E2E (Built 
       playerXReadout: (snap) => Number(snap.metrics.playerX ?? 0),
     });
     expect(report.warmHits).toBe(report.warmTotal);
-  }, process.platform === "linux" && process.env.CI === "true" ? 180_000 : 120_000);
+  }, 180_000);
 
-  // Linux CI uses SwiftShader for the full-size DPR 2 stage and pixel readbacks.
+  // Full Chromium on macOS CI and SwiftShader on Linux CI run DPR 2 stages and pixel readbacks.
   it("Three 3D original work: cold sync + 32 real hot edits (color/scale/camera/speed) + continuous play + 29 negative/race cases", async () => {
     const report = await runOriginalEngineAcceptance({
       engine: "three-3d",
@@ -2382,7 +2382,7 @@ describe("Lane R6-B: Original 2D/3D second-sentence real declaration E2E (Built 
       playerXReadout: (snap) => Number(snap.metrics.playerX ?? 0),
     });
     expect(report.warmHits).toBe(report.warmTotal);
-  }, process.platform === "linux" && process.env.CI === "true" ? 180_000 : 120_000);
+  }, 240_000);
 
   it("preserves honest pixel-reference fallback on undeclared legacy originals and keeps Clockwork 3D warm point-edit green", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-r6b-legacy-clockwork-"));
@@ -2492,5 +2492,5 @@ describe("Lane R6-B: Original 2D/3D second-sentence real declaration E2E (Built 
     } finally {
       await harness.dispose();
     }
-  }, 120_000);
+  }, 180_000);
 });

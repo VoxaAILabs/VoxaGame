@@ -1766,6 +1766,7 @@ export async function collectViewportQuality(options: {
     const hasAuditCapturer = profile.engineId === "three-3d" &&
       await evaluate("typeof window.__pmCaptureGameplayAuditFrame === 'function'") === true;
     let automaticStepDisabled = false;
+    let supportsAutomaticStep = false;
     // Capture playing frame before disabling automatic stepping so live-rAF games render naturally,
     // and fall back to a 1-tick armed step for step-driven renderers that only draw inside step().
     let canvasStart = hasAuditCapturer ? await captureAuditFrame(false) : undefined;
@@ -1779,6 +1780,7 @@ export async function collectViewportQuality(options: {
       automaticStepDisabled = await evaluate(
         "typeof " + hook + ".setAutomaticStep === 'function' && (" + hook + ".setAutomaticStep(false), true)",
       ) === true;
+      supportsAutomaticStep = automaticStepDisabled;
     }
     const canvasCapture = canvasStart?.seed === playing.seed && canvasStart?.sceneId === playing.sceneId &&
       canvasStart.tick >= playing.tick ? canvasStart : undefined;
@@ -2003,7 +2005,10 @@ export async function collectViewportQuality(options: {
         (v2 || profile.gameplayMode === "generic-interactive" || profile.gameplayMode === "sandbox-pointer") &&
         ((v2 && isCustom2DOrGodot && profile.gameplayMode !== "action") || !frames.playingPng || !frames.actionPng ||
           !hasGameplayMotion(computeViewportFrameMotionStats(frames.playingPng, frames.actionPng)))) {
-      if (automaticStepDisabled) await evaluate(hook + ".setAutomaticStep(true)");
+      if (automaticStepDisabled) {
+        await evaluate(hook + ".setAutomaticStep(true)");
+        automaticStepDisabled = false;
+      }
       await evaluate(reset);
       const before = await captureReplayFrame(false);
       if (before && before.seed === baseline.seed && before.sceneId === baseline.sceneId) {
@@ -2023,20 +2028,39 @@ export async function collectViewportQuality(options: {
             let localizedMotion = false;
             let idlePng: Buffer | undefined;
             if (v2 || !normalMotion) {
-              await evaluate(reset);
-              // Sample the same seeded playing state with no input, near the action frame's tick.
-              const targetTick = Math.max(0, action.tick - 2);
-              const reached = await evaluate(`new Promise(resolve => {
-                const deadline = performance.now() + 3500;
-                function check() {
-                  const state = window.__PRESSMAKE__?.getSnapshot?.();
-                  if (!state || state.phase !== "playing" || performance.now() > deadline) return resolve(false);
-                  if (state.tick >= ${targetTick}) return resolve(true);
-                  requestAnimationFrame(check);
+              let idle: Awaited<ReturnType<typeof captureReplayFrame>>;
+              if (isCustom3D && hasStep && supportsAutomaticStep && action.tick >= 1 && action.tick <= 600) {
+                // Step deterministically to action.tick when supported so slow/virtualized GPUs
+                // that advance multiple fixed ticks per rAF do not overshoot the +-5 tick match window.
+                await evaluate(reset + hook + ".setAutomaticStep(false);");
+                try {
+                  if (action.tick > 1) {
+                    await evaluate(hook + ".step?.(" + (action.tick - 1) + ")");
+                  }
+                  idle = await captureAuditFrame(false, hook + ".step?.(1)");
+                } finally {
+                  await evaluate(hook + ".setAutomaticStep(true)").catch(() => {});
                 }
-                check();
-              })`);
-              const idle = reached === true ? await captureReplayFrame(false) : undefined;
+                if (idle && (idle.seed !== action.seed || idle.sceneId !== action.sceneId || Math.abs(idle.tick - action.tick) > 5)) {
+                  idle = undefined;
+                }
+              }
+              if (!idle) {
+                await evaluate(reset);
+                // Sample the same seeded playing state with no input, near the action frame's tick.
+                const targetTick = Math.max(0, action.tick - 2);
+                const reached = await evaluate(`new Promise(resolve => {
+                  const deadline = performance.now() + 3500;
+                  function check() {
+                    const state = window.__PRESSMAKE__?.getSnapshot?.();
+                    if (!state || state.phase !== "playing" || performance.now() > deadline) return resolve(false);
+                    if (state.tick >= ${targetTick}) return resolve(true);
+                    requestAnimationFrame(check);
+                  }
+                  check();
+                })`);
+                idle = reached === true ? await captureReplayFrame(false) : undefined;
+              }
               if (idle && idle.seed === action.seed && idle.sceneId === action.sceneId && Math.abs(idle.tick - action.tick) <= 5) {
                 idlePng = idle.png;
                 const motionStats = measureMotionAgainstIdle(before.png, action.png, idle.png, v2);
