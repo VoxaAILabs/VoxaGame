@@ -1,10 +1,14 @@
 import * as THREE from "three";
-import { detectRenderCapabilityTier, resolveWebGpuTier } from "./render-pipeline.js";
+import {
+  detectRenderCapabilityTier, resolveCinemaOutput, resolveWebGpuTier, withScenePixelBudget,
+} from "./render-pipeline.js";
+import { resolveResolutionBudget } from "./resolution-budget.js";
 import {
   resolveShellOptionsFromLookSpec,
   type BoundThreeLookSpecInput,
 } from "./look-spec-adapter.js";
 import {
+  applyRendererResolution,
   createRendererBackend,
   type ActiveRendererBackend,
   type CreateRendererBackendOptions,
@@ -126,6 +130,8 @@ export interface ThreeGameShellOptions extends Omit<WorldPresentationOptions, "w
   readonly dpr?: number;
   /** Maximum DPR applied on creation and resize (default 2). */
   readonly maxDpr?: number;
+  /** Opt-in main scene area. Self-managed worlds and pixel-art grids keep their own policy. */
+  readonly maxScenePixels?: number;
   readonly ariaLabel?: string;
   /** Attach `ResizeObserver` / `window` resize listener automatically (default true). */
   readonly autoResize?: boolean;
@@ -401,6 +407,7 @@ function extractWorldOptions(opts: ThreeGameShellOptions): Omit<WorldPresentatio
     height: _height,
     dpr: _dpr,
     maxDpr: _maxDpr,
+    maxScenePixels: _maxScenePixels,
     ariaLabel: _ariaLabel,
     autoResize: _autoResize,
     disposeRenderer: _disposeRenderer,
@@ -479,8 +486,12 @@ function observeWorld(
         camera.aspect = width / height;
         camera.updateProjectionMatrix();
       }
-      if (opts.manageOutputSize !== false && typeof renderer.setDrawingBufferSize === "function") {
-        renderer.setDrawingBufferSize(width, height, dpr ?? renderer.getPixelRatio());
+      if (opts.manageOutputSize !== false) {
+        const ratio = dpr ?? renderer.getPixelRatio?.() ?? 1;
+        applyRendererResolution(renderer, resolveResolutionBudget({
+          cssWidth: width, cssHeight: height, devicePixelRatio: ratio,
+          maxDpr: ratio, minDpr: Math.min(0.5, ratio), internalScale: 1,
+        }));
       }
     },
     setReducedMotion(value) { reducedMotion = value; },
@@ -515,16 +526,20 @@ export function createThreeGameShell(options: ThreeGameShellOptions = {}): Three
   return createShell(options, !options.camera);
 }
 
-function createShell(options: ThreeGameShellOptions, ownsCamera: boolean): ThreeGameShellHandle {
+function createShell(
+  options: ThreeGameShellOptions,
+  ownsCamera: boolean,
+  asyncOutput?: { backend: RendererBackendHandle; adapter: THREE.WebGLRenderer },
+): ThreeGameShellHandle {
   const maxDpr = typeof options.maxDpr === "number" && Number.isFinite(options.maxDpr) && options.maxDpr > 0
     ? options.maxDpr
     : 2;
-  const resolveDpr = (explicit?: number): number => {
+  const resolveDpr = (explicit?: number, fallback = 1): number => {
     const raw = typeof explicit === "number" && Number.isFinite(explicit) && explicit > 0
       ? explicit
       : typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
         ? window.devicePixelRatio
-        : 1;
+        : fallback;
     return Math.min(maxDpr, raw);
   };
 
@@ -582,13 +597,6 @@ function createShell(options: ThreeGameShellOptions, ownsCamera: boolean): Three
     }
   }
 
-  try {
-    renderer.setPixelRatio?.(currentDpr);
-    renderer.setSize?.(currentWidth, currentHeight, false);
-  } catch {
-    // Allow minimal mock renderers without setSize
-  }
-
   const scene = options.scene ?? new THREE.Scene();
   const camera = options.camera ?? new THREE.PerspectiveCamera(
     options.fov ?? 58,
@@ -604,15 +612,21 @@ function createShell(options: ThreeGameShellOptions, ownsCamera: boolean): Three
   }
 
   const worldOpts = extractWorldOptions(options);
+  const backend = asyncOutput?.backend;
+  const backendOwnsOutput = backend && (options.selfManagedWorld || renderer === asyncOutput?.adapter);
   const worldOptions = {
     ...worldOpts,
+    ...(backendOwnsOutput ? { manageOutputSize: false } : {}),
     width: currentWidth,
     height: currentHeight,
     dpr: currentDpr,
   };
   const world = options.selfManagedWorld
     ? observeWorld(renderer, scene, camera, worldOptions, ownsCamera)
-    : createWorldPresentation(renderer, scene, camera, worldOptions);
+    : withScenePixelBudget(renderer,
+        backendOwnsOutput || worldOpts.look === "pixel-diorama-3d" ? undefined : options.maxScenePixels,
+        () => createWorldPresentation(renderer, scene, camera, worldOptions));
+  if (options.selfManagedWorld && !backend) world.resize(currentWidth, currentHeight, currentDpr);
   if (!options.selfManagedWorld && !world.sky && !scene.background && worldOpts.fogColor !== undefined) {
     scene.background = new THREE.Color(worldOpts.fogColor);
   }
@@ -747,17 +761,19 @@ function createShell(options: ThreeGameShellOptions, ownsCamera: boolean): Three
       typeof window !== "undefined" ? window.innerHeight : undefined,
       currentHeight,
     );
-    currentDpr = resolveDpr(dpr);
-    world.resize(currentWidth, currentHeight, currentDpr);
-    // Minimal mock renderers or callers opting out of post size management still need setSize synced.
-    if (typeof renderer.setDrawingBufferSize !== "function" && worldOpts.manageOutputSize !== false) {
-      try {
-        renderer.setPixelRatio?.(currentDpr);
-        renderer.setSize?.(currentWidth, currentHeight, false);
-      } catch {
-        // Ignore minimal mock renderers
+    currentDpr = resolveDpr(dpr, currentDpr);
+    // Always remember the raw viewport for recreation, including observer
+    // resizes. Only the active owner writes the drawing buffer.
+    backend?.resize(currentWidth, currentHeight, currentDpr);
+    if (backend && renderer !== asyncOutput?.adapter && renderer !== backend.renderer) {
+      // The original WebGL pipeline belongs to the lost context.
+      if (ownsCamera || !options.selfManagedWorld) {
+        camera.aspect = currentWidth / currentHeight;
+        camera.updateProjectionMatrix();
       }
+      return;
     }
+    world.resize(currentWidth, currentHeight, currentDpr);
   };
 
   let resizeObserver: ResizeObserver | null = null;
@@ -777,7 +793,11 @@ function createShell(options: ThreeGameShellOptions, ownsCamera: boolean): Three
     if (params || dt !== undefined) {
       world.update({ ...(params ?? {}), ...(dt !== undefined ? { dt } : {}) });
     }
-    world.render(dt);
+    if (asyncOutput && renderer !== asyncOutput.adapter && renderer !== backend?.renderer) {
+      asyncOutput.adapter.render(scene, camera);
+    } else {
+      world.render(dt);
+    }
   };
 
   const stop = (): void => {
@@ -961,9 +981,6 @@ function createNonWebGlRendererAdapter(
   let toneMapping: THREE.ToneMapping = THREE.ACESFilmicToneMapping;
   let toneMappingExposure = 1.0;
   let outputColorSpace: THREE.ColorSpace = THREE.SRGBColorSpace;
-  let pixelRatio = 1;
-  let width = 1280;
-  let height = 720;
   const shadowMap = {
     enabled: true,
     type: THREE.PCFSoftShadowMap as THREE.ShadowMapType,
@@ -1029,22 +1046,17 @@ function createNonWebGlRendererAdapter(
       syncToActive("outputColorSpace");
     },
     getContext: () => backendHandle.webglRenderer?.getContext() ?? null,
-    getPixelRatio: () => pixelRatio,
+    getPixelRatio: () => backendHandle.resolution?.outputDpr ?? backendHandle.renderer?.getPixelRatio?.() ?? 1,
     setPixelRatio: (dpr: number) => {
-      if (Number.isFinite(dpr) && dpr > 0) pixelRatio = dpr;
-      backendHandle.resize(width, height, pixelRatio);
+      const size = backendHandle.resolution;
+      if (size) backendHandle.resize(size.cssWidth, size.cssHeight, dpr);
     },
-    getSize: (target: THREE.Vector2) => target.set(width, height),
-    setSize: (w: number, h: number) => {
-      if (Number.isFinite(w) && w > 0) width = Math.floor(w);
-      if (Number.isFinite(h) && h > 0) height = Math.floor(h);
-      const runner = getWebGpuRunner();
-      if (runner) {
-        runner.resize(width, height, pixelRatio);
-      } else {
-        backendHandle.resize(width, height, pixelRatio);
-      }
+    getSize: (target: THREE.Vector2) => {
+      const size = backendHandle.resolution;
+      return size ? target.set(size.outputWidth, size.outputHeight)
+        : backendHandle.renderer?.getSize?.(target) ?? target.set(0, 0);
     },
+    setSize: (w: number, h: number) => backendHandle.resize(w, h),
     render: (scene: THREE.Scene, camera: THREE.Camera) => {
       const active = backendHandle.renderer;
       if (!active) return;
@@ -1090,10 +1102,9 @@ export function createAsyncThreeGameShell<SelfManaged extends boolean = false>(
 export async function createAsyncThreeGameShell(
   options: AsyncThreeGameShellOptions = {},
 ): Promise<AsyncThreeGameShellHandle> {
-  const maxDpr =
-    typeof options.maxDpr === "number" && Number.isFinite(options.maxDpr) && options.maxDpr > 0
-      ? options.maxDpr
-      : 2;
+  const requestedDprLimit = options.maxDpr ?? options.backendOptions?.maxDpr;
+  const maxDpr = requestedDprLimit !== undefined && Number.isFinite(requestedDprLimit) && requestedDprLimit > 0
+    ? requestedDprLimit : 2;
   const initialWidth = measureDimension(
     options.width,
     options.container?.clientWidth,
@@ -1118,7 +1129,6 @@ export async function createAsyncThreeGameShell(
   let recovering: Promise<RendererBackendHandle> | null = null;
   let recoveryGen = 0;
   let webgpuRunner: WebGpuFrameRunnerHandle | null = null;
-  let recoveredWebGlRenderer: THREE.WebGLRenderer | null = null;
   let shellDisposed = false;
   let shellRef: ThreeGameShellHandle | null = null;
 
@@ -1131,6 +1141,7 @@ export async function createAsyncThreeGameShell(
     webgpuRunner = null;
     if (!options.selfManagedWorld && handle.isWebGpu && handle.webgpuRenderer) {
       webgpuRunner = await createWebGpuFrameRunner(handle.webgpuRenderer, scene, camera, {
+        resolutionOwner: handle,
         qualityTier: options.webgpuQualityTier ?? resolveWebGpuTier(
           handle.getProbe(),
           (handle.webgpuRenderer as { backend?: { device?: { limits?: { maxTextureDimension2D?: number } } } })
@@ -1147,9 +1158,25 @@ export async function createAsyncThreeGameShell(
     }
   };
 
+  const worldOpts = extractWorldOptions(options);
+  const pixelGrid = worldOpts.look === "pixel-diorama-3d";
+  let webGlTier = worldOpts.tier;
+  const { maxScenePixels: backendBudget, ...backendOptions } = options.backendOptions ?? {};
+  const maxScenePixels = pixelGrid || options.selfManagedWorld ? undefined : options.maxScenePixels ?? backendBudget;
+  const manageOutputSize = worldOpts.manageOutputSize ?? options.backendOptions?.manageOutputSize ?? true;
   const backendHandle = await createRendererBackend({
-    ...(options.backendOptions ?? {}),
+    ...backendOptions,
     selfManagedWorld: options.selfManagedWorld ?? false,
+    manageOutputSize,
+    ...(maxScenePixels !== undefined ? { maxScenePixels } : {}),
+    resolveWebGlResolution(renderer, input) {
+      if (options.selfManagedWorld) return resolveResolutionBudget(input);
+      if (renderer === shellRef?.renderer) return null; // The live world owns the pipeline.
+      if (pixelGrid) return resolveResolutionBudget(input);
+      const plan = resolveCinemaOutput(renderer, input, webGlTier, shellRef !== null);
+      webGlTier = plan.tier;
+      return plan.resolution;
+    },
     requestedBackend:
       options.requestedBackend ?? options.backendOptions?.requestedBackend ?? "auto",
     ...(options.container !== undefined ? { container: options.container } : {}),
@@ -1191,10 +1218,8 @@ export async function createAsyncThreeGameShell(
 
   await rebuildWebGpuRunnerIfNeeded(backendHandle, scene, camera);
 
-  const rendererForShell: THREE.WebGLRenderer =
-    backendHandle.activeBackend === "webgl2" && backendHandle.webglRenderer
-      ? backendHandle.webglRenderer
-      : createNonWebGlRendererAdapter(backendHandle, () => webgpuRunner, !!options.selfManagedWorld);
+  const adapter = createNonWebGlRendererAdapter(backendHandle, () => webgpuRunner, !!options.selfManagedWorld);
+  const rendererForShell = backendHandle.webglRenderer ?? adapter;
 
   const {
     requestedBackend: _reqBackend,
@@ -1210,6 +1235,7 @@ export async function createAsyncThreeGameShell(
 
   const baseShell = createShell({
     ...syncShellOpts,
+    ...(webGlTier && backendHandle.webglRenderer ? { tier: webGlTier } : {}),
     environmentLighting: syncShellOpts.environmentLighting ?? syncShellOpts.world?.environmentLighting ??
       (syncShellOpts.lookSpec?.strictLegacyLookLock !== true &&
         !syncShellOpts.lightingPreset && !syncShellOpts.world?.lightingPreset &&
@@ -1223,8 +1249,10 @@ export async function createAsyncThreeGameShell(
     height: initialHeight,
     dpr: initialDpr,
     maxDpr,
+    ...(maxScenePixels !== undefined ? { maxScenePixels } : {}),
+    manageOutputSize,
     disposeRenderer: false,
-  }, !options.camera);
+  }, !options.camera, { backend: backendHandle, adapter });
   shellRef = baseShell;
 
   const recoverBackend = async (
@@ -1249,8 +1277,6 @@ export async function createAsyncThreeGameShell(
           if (shellDisposed) backendHandle.dispose();
           return backendHandle;
         }
-        recoveredWebGlRenderer =
-          backendHandle.activeBackend === "webgl2" ? backendHandle.webglRenderer : null;
         options.onBackendRecovered?.(backendHandle);
         return backendHandle;
       } finally {
@@ -1258,39 +1284,6 @@ export async function createAsyncThreeGameShell(
       }
     })();
     return recovering;
-  };
-
-  const render = (dt?: number, params?: WorldPresentationUpdateParams): void => {
-    if (shellDisposed) return;
-    if (recoveredWebGlRenderer && recoveredWebGlRenderer !== baseShell.renderer) {
-      if (params || dt !== undefined) {
-        baseShell.world.update({ ...(params ?? {}), ...(dt !== undefined ? { dt } : {}) });
-      }
-      recoveredWebGlRenderer.render(scene, camera);
-      return;
-    }
-    baseShell.render(dt, params);
-  };
-
-  const resize = (width?: number, height?: number, dpr?: number): void => {
-    if (shellDisposed) return;
-    baseShell.resize(width, height, dpr);
-    const w = measureDimension(
-      width,
-      options.container?.clientWidth,
-      typeof window !== "undefined" ? window.innerWidth : undefined,
-      initialWidth,
-    );
-    const h = measureDimension(
-      height,
-      options.container?.clientHeight,
-      typeof window !== "undefined" ? window.innerHeight : undefined,
-      initialHeight,
-    );
-    const resolvedDpr =
-      typeof dpr === "number" && Number.isFinite(dpr) && dpr > 0 ? Math.min(maxDpr, dpr) : undefined;
-    webgpuRunner?.resize(w, h, resolvedDpr);
-    backendHandle.resize(w, h, resolvedDpr);
   };
 
   const setReducedMotion = (reduced: boolean): void => {
@@ -1305,7 +1298,6 @@ export async function createAsyncThreeGameShell(
     recoveryGen += 1;
     webgpuRunner?.dispose();
     webgpuRunner = null;
-    recoveredWebGlRenderer = null;
     // NodeMaterial disposal releases cached pipeline references on the live renderer.
     try {
       shellRef?.dispose();
@@ -1317,7 +1309,7 @@ export async function createAsyncThreeGameShell(
   return {
     ...baseShell,
     get renderer() {
-      return recoveredWebGlRenderer ?? baseShell.renderer;
+      return backendHandle.webglRenderer ?? adapter;
     },
     get domElement() {
       return backendHandle.canvas ?? baseShell.domElement;
@@ -1334,7 +1326,15 @@ export async function createAsyncThreeGameShell(
     getTelemetry(): WorldPresentationTelemetry | SelfManagedTelemetry {
       const base = baseShell.getTelemetry();
       const gpu = webgpuRunner?.getMetrics();
-      if (!gpu) return base;
+      if (!gpu) {
+        if (backendHandle.webglRenderer === baseShell.renderer || options.selfManagedWorld) return base;
+        const resolution = backendHandle.resolution;
+        return {
+          ...base, backend: backendHandle.activeBackend, postProcessActive: false,
+          bloomEnabled: false, bloomStrength: 0, renderScale: resolution?.renderScale ?? 1,
+          ...(resolution ? { resolution } : {}),
+        };
+      }
       // The WebGL composer is bypassed by the adapter. Its low-capability
       // fallback describes neither the active GPU tier nor the TSL post pass.
       return {
@@ -1346,13 +1346,12 @@ export async function createAsyncThreeGameShell(
           gpu.qualityTier === "medium" ? "balanced-laptop" : "low-capability",
         postProcessActive: gpu.postProcessingActive,
         fallbackReason: gpu.postProcessingActive ? null : "webgpu-direct",
-        renderScale: 1,
+        renderScale: gpu.resolution?.renderScale ?? 1,
+        ...(gpu.resolution ? { resolution: gpu.resolution } : {}),
         avgFrameTimeMs: gpu.avgFrameMs,
       };
     },
     recoverBackend,
-    render,
-    resize,
     setReducedMotion,
     dispose,
   };

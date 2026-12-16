@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { WebGPURenderer } from "three/webgpu";
+import { createAsyncThreeGameShell, createThreeGameShell } from "./game-shell.js";
 import { detectRenderCapabilityTier, resolveWebGpuTier } from "./render-pipeline.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -408,6 +410,196 @@ describe("renderer-backend & render-webgpu", () => {
     expect(handle.activeBackend).toBe("webgl2");
     expect(handle.probe.fallbackReason).toBe("forced-legacy-webgl2-switch");
     handle.dispose();
+  });
+
+  it("sizes a real r180 WebGPU canvas atomically before device init, retaining the raw DPR", async () => {
+    const canvas = makeFakeCanvas(null);
+    const renderer = new WebGPURenderer({ canvas });
+    const write = vi.spyOn(renderer, "setDrawingBufferSize");
+    const runner = await createWebGpuFrameRunner(renderer as unknown as WebGpuRendererLike, new THREE.Scene(), new THREE.PerspectiveCamera(), {
+      usePostProcessing: false, maxScenePixels: 2_670_000, maxDpr: 2,
+    });
+    try {
+      runner.resize(1920, 1080, 3);
+      runner.resize(1920, 1080, 2);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect([canvas.width, canvas.height]).toEqual([2178, 1225]);
+      expect(canvas.style).toEqual({});
+      expect(runner.getMetrics().resolution).toMatchObject({
+        drawingBufferWidth: canvas.width, drawingBufferHeight: canvas.height, scenePixels: 2_668_050,
+      });
+      runner.resize(390, 844);
+      expect([canvas.width, canvas.height]).toEqual([780, 1688]);
+      expect(renderer.getPixelRatio()).toBe(2);
+      expect(write).toHaveBeenCalledTimes(2);
+    } finally {
+      runner.dispose();
+    }
+  });
+
+  it("uses one owner for WebGPU verification, observer resizing, rotation and loss during resize", async () => {
+    let lose!: (info: GpuDeviceLostInfoLike) => void;
+    const lost = new Promise<GpuDeviceLostInfoLike>(resolve => { lose = resolve; });
+    let notify!: () => void;
+    let verifying!: () => void;
+    let finish!: () => void;
+    const verifyingGl = new Promise<void>(resolve => { verifying = resolve; });
+    const resume = new Promise<void>(resolve => { finish = resolve; });
+    let recovered!: () => void;
+    const ready = new Promise<void>(resolve => { recovered = resolve; });
+    const container = makeFakeContainer();
+    const firstRatio = Math.sqrt(2_670_000 / (1920 * 1080));
+    const glWrites = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { notify = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      const shell = await createAsyncThreeGameShell({
+        container, width: 1920, height: 1080, dpr: 2, maxScenePixels: 2_670_000,
+        webgpuUsePostProcessing: false, environmentLighting: false, registerProbe: false,
+        onBackendRecovered: () => recovered(),
+        backendOptions: {
+          isSecureContext: true, navigatorGpu: makeMockNavigatorGpu(),
+          canvasFactory: () => makeFakeCanvas(makeFakeGl2()),
+          loadWebGpuModule: async () => makeMockWebGpuModule({ lostDeferred: { promise: lost } }),
+          createWebGlRenderer: ({ canvas, context }) => {
+            const renderer = makeMockWebGlRenderer(canvas, context);
+            renderer.setDrawingBufferSize = (w, h, dpr) => {
+              glWrites(w, h, dpr);
+              renderer.setSize(w, h, false);
+              renderer.setPixelRatio(dpr);
+            };
+            return renderer;
+          },
+          verifyFirstFrame: async (renderer, backend) => {
+            if (backend === "webgpu") {
+              expect(renderer.setPixelRatio).toHaveBeenCalledWith(firstRatio);
+              expect(renderer.setSize).toHaveBeenCalledWith(1920, 1080, false);
+            } else {
+              verifying();
+              await resume;
+            }
+          },
+        },
+      });
+      try {
+        const gpu = shell.backendHandle.webgpuRenderer!;
+        expect(shell.getTelemetry().renderScale).toBeCloseTo(firstRatio / 2, 8);
+        expect(shell.getTelemetry().resolution?.effectiveScale).toBeCloseTo(firstRatio, 8);
+        expect(shell.getWebGpuFrameMetrics()?.resolution).toEqual(shell.getTelemetry().resolution);
+        for (let i = 0; i < 4; i++) shell.resize(1920, 1080, i % 2 ? 2 : undefined);
+        expect(gpu.setSize).toHaveBeenCalledTimes(1);
+        expect(gpu.setPixelRatio).toHaveBeenCalledTimes(1);
+        shell.resize(1080, 1920, 2);
+        expect(shell.camera.aspect).toBe(1080 / 1920);
+        expect(shell.getTelemetry().resolution).toMatchObject({ sceneWidth: 1225, sceneHeight: 2178 });
+        expect(gpu.setSize).toHaveBeenCalledTimes(2);
+        expect(gpu.setPixelRatio).toHaveBeenCalledTimes(1);
+        Object.assign(container, { clientWidth: 3840, clientHeight: 2160 });
+        notify();
+        notify();
+        expect(gpu.setSize).toHaveBeenCalledTimes(3);
+        expect(shell.getTelemetry().resolution?.effectiveScale).toBeCloseTo(firstRatio / 2, 8);
+        lose({ reason: "destroyed" });
+        await verifyingGl;
+        expect(glWrites).toHaveBeenLastCalledWith(3840, 2160, firstRatio / 2);
+        shell.resize(390, 844, 2);
+        finish();
+        await ready;
+        expect(shell.activeBackend).toBe("webgl2");
+        expect(shell.getWebGpuFrameMetrics()).toBeNull();
+        expect(glWrites).toHaveBeenLastCalledWith(390, 844, 2);
+        shell.resize(390, 844, 2);
+        expect(glWrites).toHaveBeenCalledTimes(2);
+        expect(shell.getTelemetry().resolution).toMatchObject({ sceneWidth: 780, sceneHeight: 1688 });
+        shell.resize(1920, 1080, 2);
+        expect(glWrites).toHaveBeenLastCalledWith(1920, 1080, firstRatio);
+        expect(glWrites).toHaveBeenCalledTimes(3);
+        shell.render();
+        expect(shell.renderer.render).toHaveBeenCalledWith(shell.scene, shell.camera);
+      } finally {
+        finish();
+        shell.dispose();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retains a native direct tier and raw viewport across WebGL renderer replacement", async () => {
+    const writes = vi.fn();
+    const shell = await createAsyncThreeGameShell({
+      requestedBackend: "webgl2", autoResize: false, sky: false, environmentLighting: false, registerProbe: false,
+      width: 1920, height: 1080, dpr: 2, tier: "low-capability", maxScenePixels: 2_670_000,
+      backendOptions: {
+        canvasFactory: () => makeFakeCanvas(makeFakeGl2()),
+        createWebGlRenderer: ({ canvas, context }) => {
+          const renderer = makeMockWebGlRenderer(canvas, context);
+          vi.spyOn(renderer, "setSize");
+          return renderer;
+        },
+        verifyFirstFrame: renderer => {
+          const size = renderer.getSize!(new THREE.Vector2());
+          writes(size.multiplyScalar(renderer.getPixelRatio!()).floor().toArray());
+        },
+      },
+    });
+    try {
+      expect(writes).toHaveBeenLastCalledWith([1344, 756]);
+      shell.resize(2160, 3840, 2);
+      expect(shell.getTelemetry().resolution?.scenePixels).toBe(2_668_050);
+      const original = shell.renderer;
+      await shell.recoverBackend("webgl2");
+      expect(writes).toHaveBeenLastCalledWith([1225, 2178]);
+      expect(shell.renderer).not.toBe(original);
+      shell.resize(2160, 3840, 2);
+      expect(shell.renderer.setSize).toHaveBeenCalledTimes(1);
+      shell.resize(1080, 1920, 2);
+      expect(shell.getTelemetry().resolution).toMatchObject({ sceneWidth: 756, sceneHeight: 1344 });
+      expect(original.setSize).toHaveBeenCalledTimes(2);
+    } finally {
+      shell.dispose();
+    }
+  });
+
+  it("leaves externally owned buffers and cameras untouched, including recreation", async () => {
+    const camera = new THREE.PerspectiveCamera(55, 1.7);
+    const renderer = makeMockWebGlRenderer(makeFakeCanvas(null), makeFakeGl2());
+    const setSize = vi.spyOn(renderer, "setSize");
+    const setRatio = vi.spyOn(renderer, "setPixelRatio");
+    const options = {
+      selfManagedWorld: true, manageOutputSize: false, autoResize: false, registerProbe: false,
+      width: 1920, height: 1080, dpr: 2, maxScenePixels: 100_000, camera,
+    } as const;
+    const sync = createThreeGameShell({ ...options, renderer });
+    sync.resize(390, 844, 2);
+    sync.dispose();
+    const shell = await createAsyncThreeGameShell({
+      ...options,
+      backendOptions: {
+        isSecureContext: true, navigatorGpu: makeMockNavigatorGpu(),
+        canvasFactory: () => makeFakeCanvas(makeFakeGl2()),
+        loadWebGpuModule: async () => makeMockWebGpuModule(),
+        createWebGlRenderer: () => renderer,
+      },
+    });
+    try {
+      const gpu = shell.backendHandle.webgpuRenderer!;
+      shell.resize(390, 844, 2);
+      expect(gpu.setPixelRatio).not.toHaveBeenCalled();
+      expect(gpu.setSize).not.toHaveBeenCalled();
+      expect(shell.webgpuFrameRunner).toBeNull();
+      await shell.recoverBackend("webgl2");
+      shell.resize(1080, 1920, 2);
+      expect(setRatio).not.toHaveBeenCalled();
+      expect(setSize).not.toHaveBeenCalled();
+      expect(camera.aspect).toBe(1.7);
+      expect(shell.backendHandle.resolution).toBeNull();
+    } finally {
+      shell.dispose();
+    }
   });
 
   it("handles WebGPU device.lost and recovers cleanly onto a fresh WebGL2 canvas while preserving state", async () => {

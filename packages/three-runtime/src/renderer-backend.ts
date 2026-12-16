@@ -1,4 +1,7 @@
 import * as THREE from "three";
+import { resolveResolutionBudget, type ResolutionBudget, type ResolutionBudgetInput } from "./resolution-budget.js";
+
+export { resolveResolutionBudget, type ResolutionBudget, type ResolutionBudgetInput } from "./resolution-budget.js";
 
 export type RequestedRendererBackend = "auto" | "webgpu" | "webgl2";
 
@@ -100,6 +103,10 @@ export interface WebGpuRendererLike {
   hasInitialized?(): boolean;
   render(scene: THREE.Scene, camera: THREE.Camera): void | Promise<void>;
   renderAsync?(scene: THREE.Scene, camera: THREE.Camera): Promise<void>;
+  getPixelRatio?(): number;
+  getSize?(target: THREE.Vector2): THREE.Vector2;
+  getDrawingBufferSize?(target: THREE.Vector2): THREE.Vector2;
+  setDrawingBufferSize?(width: number, height: number, pixelRatio: number): void;
   setPixelRatio?(value: number): void;
   setSize?(width: number, height: number, updateStyle?: boolean): void;
   dispose(): void;
@@ -110,6 +117,47 @@ export interface WebGpuModuleLike {
 }
 
 export type UnifiedRendererLike = THREE.WebGLRenderer | WebGpuRendererLike;
+
+// r180 setPixelRatio itself calls setSize. Use the atomic, CSS-neutral
+// setter on both renderers, retaining the two-call fallback for older hosts.
+const appliedSizes = new WeakMap<UnifiedRendererLike, ResolutionBudget>();
+const measuredSize = new THREE.Vector2();
+
+export function applyRendererResolution(renderer: UnifiedRendererLike, size: ResolutionBudget): void {
+  const { outputWidth: width, outputHeight: height, outputDpr: dpr } = size;
+  const previous = appliedSizes.get(renderer);
+  const current = renderer.getSize?.(measuredSize);
+  const sameSize = (current?.x ?? previous?.outputWidth) === width &&
+    (current?.y ?? previous?.outputHeight) === height;
+  const sameRatio = (renderer.getPixelRatio?.() ?? previous?.outputDpr) === dpr;
+  if (!sameSize || !sameRatio) {
+    if (renderer.setDrawingBufferSize) {
+      renderer.setDrawingBufferSize(width, height, dpr);
+    } else {
+      if (!sameRatio) renderer.setPixelRatio?.(dpr);
+      if (!sameSize) renderer.setSize?.(width, height, false);
+    }
+  }
+  appliedSizes.set(renderer, size);
+}
+
+export function readRendererResolution(
+  renderer: UnifiedRendererLike,
+  size = appliedSizes.get(renderer),
+  separateTarget = false,
+): ResolutionBudget | null {
+  if (!size) return null;
+  const buffer = renderer.getDrawingBufferSize?.(measuredSize);
+  if (!buffer || (buffer.x === size.drawingBufferWidth && buffer.y === size.drawingBufferHeight)) return size;
+  const drawingBufferPixels = buffer.x * buffer.y;
+  return {
+    ...size, drawingBufferWidth: buffer.x, drawingBufferHeight: buffer.y, drawingBufferPixels,
+    ...(!separateTarget ? {
+      sceneWidth: buffer.x, sceneHeight: buffer.y, scenePixels: drawingBufferPixels,
+      softLimitExceeded: size.maxScenePixels !== null && drawingBufferPixels > size.maxScenePixels,
+    } : {}),
+  };
+}
 
 export interface ProbeGpuCapabilitiesOptions {
   readonly requestedBackend?: RequestedRendererBackend;
@@ -139,6 +187,13 @@ export interface CreateRendererBackendOptions {
   readonly height?: number;
   readonly dpr?: number;
   readonly maxDpr?: number;
+  readonly maxScenePixels?: number;
+  readonly manageOutputSize?: boolean;
+  /** A shell may negotiate the first WebGL buffer with its post pipeline.
+   * Return null when the live pipeline owns subsequent resizes. */
+  readonly resolveWebGlResolution?: (
+    renderer: THREE.WebGLRenderer, input: ResolutionBudgetInput,
+  ) => ResolutionBudget | null;
   readonly antialias?: boolean;
   readonly alpha?: boolean;
   readonly powerPreference?: "low-power" | "high-performance";
@@ -178,6 +233,7 @@ export interface RendererBackendHandle {
   readonly webgpuRenderer: WebGpuRendererLike | null;
   readonly canvas: HTMLCanvasElement | null;
   readonly isWebGpu: boolean;
+  readonly resolution: ResolutionBudget | null;
   readonly probe: GpuCapabilityProbe;
   readonly limits?: GpuAdapterLimitsSummary | undefined;
   getProbe(): GpuCapabilityProbe;
@@ -678,6 +734,21 @@ export async function createRendererBackend(
         ? Math.floor(options.container.clientHeight)
         : 720;
   let currentDpr = resolveDpr(options.dpr);
+  let viewportVersion = 0;
+
+  const sizeRenderer = (renderer: UnifiedRendererLike, webgl: THREE.WebGLRenderer | null, software: boolean) => {
+    if (options.manageOutputSize === false) return;
+    const input: ResolutionBudgetInput = {
+      cssWidth: currentWidth, cssHeight: currentHeight, devicePixelRatio: currentDpr,
+      maxDpr: software ? Math.min(maxDpr, 1) : maxDpr,
+      minDpr: Math.min(0.5, currentDpr), internalScale: 1,
+      maxScenePixels: options.selfManagedWorld ? undefined : options.maxScenePixels,
+    };
+    const size = webgl && options.resolveWebGlResolution
+      ? options.resolveWebGlResolution(webgl, input)
+      : resolveResolutionBudget(input);
+    if (size) applyRendererResolution(renderer, size);
+  };
 
   const requestedBackend: RequestedRendererBackend = options.requestedBackend ?? "auto";
   const rollbackForced = isLegacyWebGl2RollbackForced();
@@ -713,6 +784,7 @@ export async function createRendererBackend(
   let detachGlobalProbe: (() => void) | null = null;
 
   interface InitializedBackendAttempt {
+    readonly sizedVersion?: number;
     readonly activeBackend: ActiveRendererBackend;
     readonly renderer: UnifiedRendererLike | null;
     readonly webglRenderer: THREE.WebGLRenderer | null;
@@ -905,8 +977,8 @@ export async function createRendererBackend(
           powerPreference,
           ...(forceWebGL ? { forceWebGL: true } : {}),
         });
-        renderer.setPixelRatio?.(currentDpr);
-        renderer.setSize?.(currentWidth, currentHeight, false);
+        const sizedVersion = viewportVersion;
+        sizeRenderer(renderer, null, attemptSoftware);
         if (!options.selfManagedWorld) {
           renderer.toneMapping = THREE.ACESFilmicToneMapping;
           renderer.toneMappingExposure = 1.0;
@@ -962,6 +1034,7 @@ export async function createRendererBackend(
             : undefined;
         return {
           activeBackend: resolvedBackend,
+          sizedVersion,
           renderer: boundRenderer,
           webglRenderer: null,
           webgpuRenderer: boundRenderer,
@@ -1052,8 +1125,8 @@ export async function createRendererBackend(
         renderer = options.createWebGlRenderer
           ? options.createWebGlRenderer({ canvas, context: gl2, attrs })
           : new THREE.WebGLRenderer({ canvas, context: gl2, ...attrs });
-        renderer.setPixelRatio?.(glClass.isSoftwareFallback ? Math.min(currentDpr, 1) : currentDpr);
-        renderer.setSize?.(currentWidth, currentHeight, false);
+        const sizedVersion = viewportVersion;
+        sizeRenderer(renderer, renderer, glClass.isSoftwareFallback);
         if (!options.selfManagedWorld) {
           renderer.toneMapping = THREE.ACESFilmicToneMapping;
           renderer.toneMappingExposure = 1.0;
@@ -1078,6 +1151,7 @@ export async function createRendererBackend(
 
         return {
           activeBackend: "webgl2",
+          sizedVersion,
           renderer: boundRenderer,
           webglRenderer: boundRenderer,
           webgpuRenderer: null,
@@ -1188,6 +1262,11 @@ export async function createRendererBackend(
     hasNavigatorGpuVal = attempt.hasNavigatorGpu;
     limits = attempt.limits;
 
+    // A resize may have arrived while init or first-frame verification was awaiting.
+    if (activeRenderer && attempt.sizedVersion !== viewportVersion) {
+      sizeRenderer(activeRenderer, activeWebglRenderer, isSoftwareFallback);
+    }
+
     // Commit canvas to container ONLY after verifying outer handle is still live and generation matches.
     if (activeCanvas) {
       attachCanvasToContainer(options.container, activeCanvas);
@@ -1220,6 +1299,9 @@ export async function createRendererBackend(
     get canvas() {
       return activeCanvas;
     },
+    get resolution() {
+      return activeRenderer && options.manageOutputSize !== false ? readRendererResolution(activeRenderer) : null;
+    },
     get isWebGpu() {
       return activeBackend === "webgpu" || activeBackend === "webgpu-force-webgl";
     },
@@ -1239,12 +1321,16 @@ export async function createRendererBackend(
     },
     resize(width: number, height: number, dpr?: number): void {
       if (disposed) return;
-      if (Number.isFinite(width) && width > 0) currentWidth = Math.floor(width);
-      if (Number.isFinite(height) && height > 0) currentHeight = Math.floor(height);
-      if (dpr !== undefined) currentDpr = resolveDpr(dpr);
+      const w = Number.isFinite(width) && width > 0 ? Math.max(1, Math.floor(width)) : currentWidth;
+      const h = Number.isFinite(height) && height > 0 ? Math.max(1, Math.floor(height)) : currentHeight;
+      const ratio = dpr !== undefined ? resolveDpr(dpr) : currentDpr;
+      if (w === currentWidth && h === currentHeight && ratio === currentDpr) return;
+      currentWidth = w;
+      currentHeight = h;
+      currentDpr = ratio;
+      viewportVersion++;
       try {
-        activeRenderer?.setPixelRatio?.(isSoftwareFallback ? Math.min(currentDpr, 1) : currentDpr);
-        activeRenderer?.setSize?.(currentWidth, currentHeight, false);
+        if (activeRenderer) sizeRenderer(activeRenderer, activeWebglRenderer, isSoftwareFallback);
       } catch {
         // Ignore partial mock resize failures
       }

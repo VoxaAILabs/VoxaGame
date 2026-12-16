@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { applyRendererResolution, readRendererResolution } from "./renderer-backend.js";
+import { resolveResolutionBudget, type ResolutionBudget, type ResolutionBudgetInput } from "./resolution-budget.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
@@ -78,6 +80,7 @@ export interface ActionIntensityDetail {
 }
 
 export interface CinemaPostTelemetry {
+  readonly resolution?: ResolutionBudget;
   readonly postProcessActive: boolean;
   readonly tier: RenderCapabilityTier;
   readonly preset: CinemaLookPreset;
@@ -109,6 +112,7 @@ export interface CinemaPostPipelineOptions {
   readonly width?: number;
   readonly height?: number;
   readonly dpr?: number;
+  readonly maxScenePixels?: number;
   /** Set false when another integration owns the renderer's output viewport or drawing buffer. */
   readonly manageOutputSize?: boolean;
   readonly exposure?: number;
@@ -506,6 +510,52 @@ function getNextLowerTier(tier: RenderCapabilityTier): RenderCapabilityTier | nu
   return RENDER_TIER_ORDER[idx + 1] ?? null;
 }
 
+// WorldPresentation constructs the pipeline synchronously and forwards a
+// fixed list of options. Scope the shell's opt-in to that construction only,
+// without mutating a caller-owned renderer or leaking it to another world.
+const shellBudgets = new WeakMap<THREE.WebGLRenderer, number>();
+
+export function withScenePixelBudget<T>(
+  renderer: THREE.WebGLRenderer, maxScenePixels: number | undefined, create: () => T,
+): T {
+  if (maxScenePixels === undefined) return create();
+  const previous = shellBudgets.get(renderer);
+  shellBudgets.set(renderer, maxScenePixels);
+  try {
+    return create();
+  } finally {
+    if (previous === undefined) shellBudgets.delete(renderer);
+    else shellBudgets.set(renderer, previous);
+  }
+}
+
+function cinemaResolution(
+  input: ResolutionBudgetInput, cfg: RenderTierConfig, software: boolean, separate: boolean,
+): ResolutionBudget {
+  const softwareScale = software ? 0.35 : 1;
+  return resolveResolutionBudget({
+    ...input,
+    minDpr: 0.5,
+    maxDpr: Math.min(input.maxDpr, cfg.maxDpr, software ? 1 : Infinity),
+    internalScale: cfg.renderScale * softwareScale,
+    ...(separate ? { outputScale: softwareScale } : {}),
+  });
+}
+
+/** Negotiate the verification buffer and the tier for the incoming world.
+ * A replacement backend draws directly and cannot use the lost composer. */
+export function resolveCinemaOutput(
+  renderer: THREE.WebGLRenderer, input: ResolutionBudgetInput,
+  requestedTier: RenderCapabilityTier | undefined, direct: boolean,
+): { tier: RenderCapabilityTier; resolution: ResolutionBudget } {
+  const supported = !direct && probePostCapabilities(renderer).supported;
+  const tier = requestedTier ?? (direct ? "high-desktop" : supported
+    ? preferredTier({ width: input.cssWidth, height: input.cssHeight }) : "low-capability");
+  const cfg = RENDER_TIER_CONFIGS[tier];
+  const software = isSoftwareWebGlContext(renderer.getContext?.());
+  return { tier, resolution: cinemaResolution(input, cfg, software, supported && cfg.postProcessEnabled) };
+}
+
 /**
  * Unified linear HDR post-processing pipeline:
  * RenderPass -> half-res UnrealBloomPass -> optional color-grade/lens pass -> single OutputPass (ACESFilmic).
@@ -542,7 +592,7 @@ export function createCinemaPostPipeline(
   const glContext = typeof renderer.getContext === "function" ? renderer.getContext() : null;
   const softwareRasterizer = isSoftwareWebGlContext(glContext);
   const virtualizedGpu = isVirtualizedWebGlContext(glContext);
-  const softwareScale = softwareRasterizer ? 0.35 : 1;
+  const maxScenePixels = opts?.maxScenePixels ?? shellBudgets.get(renderer);
   let tier: RenderCapabilityTier = opts?.tier ?? preferredTier({
     ...(opts?.width !== undefined ? { width: opts.width } : {}),
     ...(opts?.height !== undefined ? { height: opts.height } : {}),
@@ -627,11 +677,11 @@ export function createCinemaPostPipeline(
   const samplesForTier = () =>
     softwareRasterizer ? 0 : (caps.samples.find(count => count <= getActiveConfig().msaaSamples) ?? 0);
 
-  const computeEffectiveDpr = (): number => {
-    const cfg = getActiveConfig();
-    const maxDpr = softwareRasterizer ? Math.min(cfg.maxDpr, 1) : cfg.maxDpr;
-    return Math.max(0.5, Math.min(rawDpr, maxDpr));
-  };
+  const resolveSize = (separate: boolean) => cinemaResolution({
+    cssWidth: viewportWidth, cssHeight: viewportHeight, devicePixelRatio: rawDpr,
+    maxDpr: getActiveConfig().maxDpr, internalScale: 1, maxScenePixels,
+  }, getActiveConfig(), softwareRasterizer, separate);
+  let resolution: ResolutionBudget | undefined;
 
   const syncUniformsAndBloom = (): void => {
     const cfg = getActiveConfig();
@@ -676,31 +726,19 @@ export function createCinemaPostPipeline(
     }
   };
 
-  const outputSize = new THREE.Vector2();
-  const resizeOutput = (): void => {
-    if (!outputSizeSpecified || opts?.manageOutputSize === false || contextLost ||
-        typeof renderer.setDrawingBufferSize !== "function") return;
+  const applySizes = (size = resolveSize(Boolean(composer))): void => {
+    if (contextLost) return;
     const cfg = getActiveConfig();
-    // The compositor's scene target is scaled independently. Keep its final canvas
-    // sharp; for direct rendering honor the tier's rendering budget on the canvas.
-    const scale = (composer ? 1 : cfg.renderScale) * softwareScale;
-    const width = Math.max(1, Math.floor(viewportWidth * scale));
-    const height = Math.max(1, Math.floor(viewportHeight * scale));
-    const dpr = computeEffectiveDpr();
-    renderer.getSize(outputSize);
-    if (outputSize.x === width && outputSize.y === height && renderer.getPixelRatio() === dpr) return;
-    // Unlike setPixelRatio/setSize with updateStyle=true, this does not write CSS dimensions.
-    renderer.setDrawingBufferSize(width, height, dpr);
-  };
-
-  const applySizes = (): void => {
-    const cfg = getActiveConfig();
-    const effDpr = computeEffectiveDpr();
-    const scaledW = Math.max(1, Math.floor(viewportWidth * cfg.renderScale * softwareScale));
-    const scaledH = Math.max(1, Math.floor(viewportHeight * cfg.renderScale * softwareScale));
-
-    resizeOutput();
+    const ownsOutput = outputSizeSpecified && opts?.manageOutputSize !== false;
+    resolution = size;
+    if (ownsOutput) applyRendererResolution(renderer, size);
     if (composer) {
+      // r180 multiplies both target and pass dimensions by the composer
+      // ratio. Budgeted targets are already in physical pixels.
+      const physical = size.maxScenePixels !== null;
+      const effDpr = physical ? 1 : size.dpr;
+      const scaledW = physical ? size.sceneWidth : Math.max(1, Math.floor(viewportWidth * size.internalScale));
+      const scaledH = physical ? size.sceneHeight : Math.max(1, Math.floor(viewportHeight * size.internalScale));
       const last = appliedPostSize;
       if (last?.width === scaledW && last.height === scaledH && last.dpr === effDpr &&
           last.bloomScale === cfg.bloomScale) return;
@@ -824,14 +862,12 @@ export function createCinemaPostPipeline(
     }
 
     try {
-      const effDpr = computeEffectiveDpr();
-      const scaledW = Math.max(1, Math.floor(viewportWidth * cfg.renderScale * softwareScale));
-      const scaledH = Math.max(1, Math.floor(viewportHeight * cfg.renderScale * softwareScale));
+      const size = resolveSize(true);
       const samples = samplesForTier();
 
       const rt = new THREE.WebGLRenderTarget(
-        Math.max(1, Math.floor(scaledW * effDpr)),
-        Math.max(1, Math.floor(scaledH * effDpr)),
+        size.sceneWidth,
+        size.sceneHeight,
         {
           type: THREE.HalfFloatType,
           samples,
@@ -841,6 +877,10 @@ export function createCinemaPostPipeline(
       try {
         composerDpr = renderer.getPixelRatio();
         composer = new EffectComposer(renderer, rt);
+        if (size.maxScenePixels !== null && composerDpr !== 1) {
+          composer.setPixelRatio(1);
+          composerDpr = 1;
+        }
         composerTargets.add(composer.renderTarget1).add(composer.renderTarget2);
       } catch (error) {
         rt.dispose();
@@ -850,8 +890,8 @@ export function createCinemaPostPipeline(
       composer.addPass(renderPass);
 
       if (opts?.bloom !== false && !softwareRasterizer) {
-        const bloomW = Math.max(1, Math.floor(scaledW * effDpr * cfg.bloomScale));
-        const bloomH = Math.max(1, Math.floor(scaledH * effDpr * cfg.bloomScale));
+        const bloomW = Math.max(1, Math.floor(size.sceneWidth * cfg.bloomScale));
+        const bloomH = Math.max(1, Math.floor(size.sceneHeight * cfg.bloomScale));
         bloomPass = new UnrealBloomPass(
           new THREE.Vector2(bloomW * 2, bloomH * 2),
           baseBloomStrength * cfg.bloomStrengthScale,
@@ -887,7 +927,7 @@ export function createCinemaPostPipeline(
         // an unused second full-screen render target on frame 2.
         outputPass.needsSwap = false;
       }
-      applySizes();
+      applySizes(size);
       fallbackReason = null;
     } catch (err) {
       disposeComposerInternal();
@@ -909,7 +949,7 @@ export function createCinemaPostPipeline(
     tier = nextTier;
     if (composer && composer.renderTarget1.samples !== samplesForTier()) disposeComposerInternal();
     buildComposerIfNeeded();
-    resizeOutput();
+    if (!composer) applySizes();
     syncUniformsAndBloom();
   };
 
@@ -1010,7 +1050,7 @@ export function createCinemaPostPipeline(
     lastRenderWallMs = null;
     resetAdaptiveQuality();
     buildComposerIfNeeded();
-    resizeOutput();
+    if (!composer) applySizes();
     syncUniformsAndBloom();
   };
   const canvas = renderer.domElement;
@@ -1018,7 +1058,7 @@ export function createCinemaPostPipeline(
   canvas?.addEventListener?.("webglcontextrestored", onContextRestored);
 
   buildComposerIfNeeded();
-  resizeOutput();
+  if (!composer) applySizes();
   syncUniformsAndBloom();
 
   return {
@@ -1040,17 +1080,18 @@ export function createCinemaPostPipeline(
     },
     resize(width: number, height: number, dpr?: number): void {
       if (disposed || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
-      const previousWidth = viewportWidth, previousHeight = viewportHeight, previousDpr = computeEffectiveDpr();
+      const previousWidth = viewportWidth, previousHeight = viewportHeight, previousDpr = resolution?.dpr;
       outputSizeSpecified = true;
       viewportWidth = Math.max(1, Math.floor(width));
       viewportHeight = Math.max(1, Math.floor(height));
       if (typeof dpr === "number" && Number.isFinite(dpr) && dpr > 0) {
         rawDpr = dpr;
       }
-      if (viewportWidth !== previousWidth || viewportHeight !== previousHeight || computeEffectiveDpr() !== previousDpr) {
+      const size = resolveSize(Boolean(composer));
+      if (viewportWidth !== previousWidth || viewportHeight !== previousHeight || size.dpr !== previousDpr) {
         resetAdaptiveQuality();
       }
-      applySizes();
+      applySizes(size);
     },
     setActionIntensity(intensity: number, detail?: ActionIntensityDetail): void {
       if (disposed) return;
@@ -1092,7 +1133,7 @@ export function createCinemaPostPipeline(
           // Graceful runtime fallback if composer pass fails mid-frame (e.g. context loss / incomplete mock)
           const screenRestored = disposeComposerInternal(originalAutoClear);
           fallbackReason = err instanceof Error ? err.message : "composer-render-failed";
-          resizeOutput();
+          applySizes();
           syncUniformsAndBloom();
           if (screenRestored && !contextLost) renderer.render(scene, camera);
         }
@@ -1114,12 +1155,15 @@ export function createCinemaPostPipeline(
     getTelemetry(): CinemaPostTelemetry {
       const cfg = getActiveConfig();
       const postProcessActive = Boolean(composer && cfg.postProcessEnabled && !disposed);
+      const measured = resolution && (postProcessActive || (outputSizeSpecified && opts?.manageOutputSize !== false))
+        ? readRendererResolution(renderer, resolution, postProcessActive) : null;
       return {
         postProcessActive,
         tier: postProcessActive ? tier : "low-capability",
         preset,
         bloomStrength: postProcessActive ? currentBloomStrength : 0,
-        renderScale: cfg.renderScale,
+        renderScale: measured?.budgetClamped ? measured.renderScale : cfg.renderScale,
+        ...(measured ? { resolution: measured } : {}),
         reducedMotion,
         actionIntensity,
         avgFrameTimeMs: computeRollingAvgMs(),
