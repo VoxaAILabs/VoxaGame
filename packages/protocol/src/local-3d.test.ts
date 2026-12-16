@@ -265,6 +265,19 @@ describe("local-3d protocol schemas (PR 3 provenance & parentSourceRef)", () => 
     };
     expect(Local3dLastFailureRecordSchema.safeParse(validRecord).success).toBe(true);
 
+    const repairCause = { stage: "blender_exec", reasonCode: "BLENDER_EXIT_NONZERO", lineNumber: 7 };
+    const { remainingBudgetMs: _detailBudget, ...unboundedDetail } = validDetail;
+    const { remainingBudgetMs: _recordBudget, ...unboundedRecord } = validRecord;
+    for (const [schema, data] of [[Local3dFailureDetailSchema, unboundedDetail],
+      [Local3dLastFailureRecordSchema, unboundedRecord]] as const) {
+      const parsed = schema.parse({ ...data, repairCause });
+      expect(parsed).not.toHaveProperty("remainingBudgetMs");
+      expect(parsed.repairCause).toEqual(repairCause);
+      for (const bad of [{ script: "private" }, { repairCause }, { lineNumber: -1 }]) {
+        expect(schema.safeParse({ ...data, repairCause: { ...repairCause, ...bad } }).success).toBe(false);
+      }
+    }
+
     const model = { modelProvider: "codex-cli", modelId: "gpt-6.3-astra", reasoningEffort: "xhigh",
       modelSubreason: "process_exited", signalName: "SIGABRT", exitCode: 134,
       timedOut: false, timeoutMs: 900000, outputBytes: 1048577, httpStatus: 502 };

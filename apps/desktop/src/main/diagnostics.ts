@@ -95,6 +95,7 @@ export function buildLocal3dLastFailureRecord(
     errorCode,
     stage,
     reasonCode,
+    ...(detail?.repairCause ? { repairCause: detail.repairCause } : {}),
     ...(detail?.ruleId ? { ruleId: detail.ruleId } : {}),
     ...(detail?.blockedModule ? { blockedModule: detail.blockedModule } : {}),
     ...(detail?.receiptStatus ? { receiptStatus: detail.receiptStatus } : {}),

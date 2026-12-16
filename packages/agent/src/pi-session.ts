@@ -314,8 +314,12 @@ export class PiCodingSession implements CodingSession {
       const emit = (event: RuntimeEvent) => onEvent?.(event);
 
       const settingsManager = SettingsManager.inMemory({
-        // Host has already re-encoded these. A second resize can silently omit an attachment.
-        ...(this.options.isolatedText ? { images: { autoResize: false } } : {}),
+        ...(this.options.isolatedText ? {
+          // The workshop can wait silently for a complete script. Pi defaults to a 5 min HTTP idle timeout.
+          httpIdleTimeoutMs: 0,
+          // Host has already re-encoded these. A second resize can silently omit an attachment.
+          images: { autoResize: false },
+        } : {}),
         ...(this.options.retrySettings ? { retry: this.options.retrySettings } : {}),
       });
 

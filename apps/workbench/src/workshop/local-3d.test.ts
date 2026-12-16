@@ -707,6 +707,30 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
     h.controller.dispose();
   });
 
+  it("keeps polling past 900 seconds until the user cancels", async () => {
+    vi.useFakeTimers();
+    const h = createControllerHarness();
+    try {
+      h.controller.bindEvents();
+      await Promise.resolve();
+      h.promptInput.value = "vehicle";
+      await h.controller.handleGenerateSubmit();
+      const first = await h.readLocal3d.mock.results[0]!.value;
+      h.emitProgress({ ...first, sequence: 2, stage: "authoring_script" });
+      await vi.advanceTimersByTimeAsync(910_000);
+      expect(h.controller.hasActiveJobs()).toBe(true);
+      expect(h.readLocal3d.mock.calls.length).toBeGreaterThan(90);
+      expect(h.cancelLocal3d).not.toHaveBeenCalled();
+      h.byId.get("btn-local3d-cancel")!.click();
+      expect(h.cancelLocal3d).toHaveBeenCalledWith({ projectId: first.projectId, sessionId: first.sessionId, jobId: first.jobId });
+      h.emitProgress({ ...first, sequence: 3, stage: "cancelled" });
+      expect(h.controller.hasActiveJobs()).toBe(false);
+    } finally {
+      h.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("recovers missed terminal progress from metadata, ignoring a different candidate and stopping the clock", async () => {
     vi.useFakeTimers();
     const h = createControllerHarness();
@@ -1969,6 +1993,23 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
       const liveText = live.byId.get("studio3d-local3d-error")!.textContent;
       expect(liveText).toContain("第 4 行属性与当前版本不兼容");
       expect(liveText).toContain("l3d_9876fedc");
+
+      // A failure can reach the renderer before the start RPC returns its job id.
+      const early = createControllerHarness();
+      try {
+        early.controller.bindEvents();
+        await Promise.resolve();
+        early.startLocal3d.mockImplementationOnce(async () => {
+          early.emitProgress({ projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, candidateId,
+            sequence: 3, stage: "failed", errorCode: "BLENDER_SCRIPT_REPAIR_EXHAUSTED", failureDetail: detail });
+          return { jobId, candidateId, queued: false };
+        });
+        early.promptInput.value = "retro cyber sports car";
+        await early.controller.handleGenerateSubmit();
+        expect(early.byId.get("studio3d-local3d-error")!.textContent).toBe(liveText);
+      } finally {
+        early.controller.dispose();
+      }
 
       // Path B: missed progress recovered via readLocal3d backfill
       const reload = createControllerHarness();

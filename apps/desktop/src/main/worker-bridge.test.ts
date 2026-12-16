@@ -1732,7 +1732,61 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
   }
 }, 30_000);
 
-it("defaults ensureV1Bootstrapped RPC timeout to 360_000ms while preserving 120_000ms default for other RPCs", async () => {
+it("keeps delayed local 3D start and adoption replies and the isolated model alive until cancelled", async () => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-workshop-wait-"));
+  const replies: Array<() => void> = [];
+  const cancelStart = vi.fn();
+  const jobId = crypto.randomUUID();
+  const runId = crypto.randomUUID();
+  let agentSignal: AbortSignal | undefined;
+  let cancelAgent!: () => void;
+  fixture.attach = port => {
+    cancelAgent = () => port.postMessage({ type: "cancel_agent_turn", runId });
+    port.on("message", event => {
+      const msg = event.data as { type: string; method?: string; id?: string };
+      if (msg.type === "cancel_local_3d_start") cancelStart();
+      if (msg.type !== "rpc_request") return;
+      const reply = () => port.postMessage({ type: "rpc_response", id: msg.id, ok: true, result: msg.method });
+      if (msg.method === "startLocal3d") {
+        port.postMessage({ type: "run_agent_turn", turnToken: jobId, runId, params: { purpose: "local-3d", request: {} } });
+      }
+      if (msg.method === "startLocal3d" || msg.method === "adoptLocal3d") replies.push(reply);
+      else reply();
+    });
+    port.start();
+    port.postMessage({ type: "worker_ready", pid: process.pid });
+  };
+  const aiRuntime = {
+    async runAgentTurn(_params: unknown, _emit: unknown, signal: AbortSignal) {
+      agentSignal = signal;
+      return untilAborted(signal);
+    },
+    releaseTurnPin: vi.fn(), disposeAll: vi.fn(async () => {}),
+  } as unknown as DesktopAiRuntime;
+  const bridge = new StudioWorkerBridge({ workerEntryPath: "fixture", engineOptions: {}, aiRuntime,
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("unexpected"); } } });
+  try {
+    await bridge.start();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const pending = Promise.allSettled([bridge.call("startLocal3d", {}), bridge.call("adoptLocal3d", { writeToken: "a" })]);
+    await vi.advanceTimersByTimeAsync(900_001);
+    expect(cancelStart).not.toHaveBeenCalled();
+    expect(agentSignal?.aborted).toBe(false);
+    expect(replies).toHaveLength(2);
+    for (const reply of replies) reply();
+    expect(await pending).toEqual([{ status: "fulfilled", value: "startLocal3d" }, { status: "fulfilled", value: "adoptLocal3d" }]);
+    cancelAgent();
+    await Promise.resolve();
+    expect(agentSignal?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    fixture.attach = attachStudioHost;
+    await bridge.stop();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+it("defaults ensureV1Bootstrapped RPC timeout to 360_000ms while preserving 120_000ms for ordinary RPCs", async () => {
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "pressmake-ensure-v1-bridge-timeout-"));
   fixture.attach = (port) => {
     port.on("message", (event) => {

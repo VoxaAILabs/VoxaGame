@@ -10,7 +10,7 @@ import {
 } from "@pressmake/core";
 import { buildStaticHumanoidGlb } from "@pressmake/core/test-fixtures";
 import {
-  BlenderAssetJobOrderSchema, Local3dModelError, canonicalJson, isOfflineArtSourcePath,
+  BlenderAssetJobOrderSchema, Local3dModelError, TurnCommandSchema, canonicalJson, isOfflineArtSourcePath,
   type BlenderAssetExecutor, type BlenderAssetJobReceipt, type BlenderCapabilityReport, type Local3dProgress,
   type Local3dWorkerStart, type CodingRunRequest, StartLocal3dRequestSchema,
 } from "@pressmake/protocol";
@@ -67,12 +67,14 @@ function executor(): BlenderAssetExecutor {
 }
 
 async function setup(output: (r: CodingRunRequest, i: number) => Promise<string> = async () => author(),
-  runner = executor()) {
+  runner = executor(), jobTimeoutMs?: number) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "pm-workshop-test-"));
   cleanup.push(() => rm(dir, { force: true, recursive: true }));
   const events: Local3dProgress[] = [];
   const calls: CodingRunRequest[] = [];
+  const cancel = vi.fn(async (_attemptId: string) => {});
   const host = new StudioHost({ playtest: makePassingPlaytest(), blenderExecutor: runner,
+    ...(jobTimeoutMs !== undefined ? { jobTimeoutMs } : {}),
     probeLocal3dModel: async () => model, onLocal3dProgress: event => events.push(event),
     codingSessionFactory: args => {
       expect(args.purpose).toBe("local-3d");
@@ -86,7 +88,7 @@ async function setup(output: (r: CodingRunRequest, i: number) => Promise<string>
         const i = calls.push(r);
         return { attemptId: r.attemptId, provider: "test", modelId: "test-model", snapshot, cancelled: false,
           inputTokens: 0, outputTokens: 0, costUsd: 0, settled: true, disposition: "settled", finalText: await output(r, i) };
-      }, async awaitSettled() {}, async cancel() {}, async restore() {}, async exportSnapshot() { return snapshot; } };
+      }, async awaitSettled() {}, cancel, async restore() {}, async exportSnapshot() { return snapshot; } };
     },
   });
   cleanup.push(() => host.close());
@@ -100,7 +102,7 @@ async function setup(output: (r: CodingRunRequest, i: number) => Promise<string>
       ["cancelled", "failed", "preview_ready"].includes(e.stage))).toBe(true), { timeout: 60_000 });
     return host.readLocal3d({ ...identity, candidateId, includeGlb: true });
   };
-  return { host, calls, events, wait, req, identity, targetDir };
+  return { host, calls, cancel, events, wait, req, identity, targetDir };
 }
 
 it("requires all sandbox probes, exporter, model and effective local permission", () => {
@@ -159,23 +161,116 @@ it("accepts large UTF-8 scripts, reports actual overflows and keeps private mode
   expect(events.at(-1)?.failureDetail).toEqual(failed.failureDetail);
 });
 
-it("reports the model deadline even when the isolated session masks the abort as a provider failure", async () => {
-  const deadline = new AbortController();
+it("allows authoring and repair past 900s and renews the isolated command envelope on each call", async () => {
+  const runner = executor();
+  const run = vi.spyOn(runner, "runAssetJob");
+  const { host, req, wait, calls, cancel } = await setup(async (_, i) => {
+    await vi.advanceTimersByTimeAsync(i === 1 ? 86_400_001 : 900_001);
+    return i === 1 ? author("# error\n" + script) : author();
+  }, runner);
+  const timer = vi.spyOn(AbortSignal, "timeout");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const result = await wait(host.startLocal3d(req).candidateId);
+    expect(result).toMatchObject({ stage: "preview_ready", modelCalls: 2 });
+    expect(cancel).not.toHaveBeenCalled();
+    for (const ms of [240_000, 300_000, 600_000, 900_000]) expect(timer).not.toHaveBeenCalledWith(ms);
+    for (const call of calls) {
+      expect(call.signal!.aborted).toBe(false);
+      const command = TurnCommandSchema.parse(call.command);
+      expect(Date.parse(command.expiresAt)).toBeGreaterThan(Date.parse(command.createdAt));
+    }
+    expect(Date.parse(calls[1]!.command.createdAt)).toBeGreaterThan(Date.parse(calls[0]!.command.expiresAt));
+    expect(run.mock.calls.map(([order]) => order.wallClockLimitSec)).toEqual([600, 600]);
+  } finally {
+    vi.useRealTimers();
+    timer.mockRestore();
+  }
+});
+
+it.each([0, -1, NaN, Infinity])("ignores invalid or disabled job timeout %s without fabricating a budget", async ms => {
   const { host, req, wait, calls } = await setup(async () => {
-    deadline.abort(new DOMException("deadline", "TimeoutError"));
+    throw new Local3dModelError({ modelSubreason: "stream_disconnected" });
+  }, executor(), ms);
+  const result = await wait(host.startLocal3d(req).candidateId);
+  expect(result.failureDetail).toMatchObject({ modelSubreason: "stream_disconnected" });
+  expect(result.failureDetail).not.toHaveProperty("remainingBudgetMs");
+  expect(result.failureDetail).not.toHaveProperty("timeoutMs");
+  expect(TurnCommandSchema.safeParse(calls[0]!.command).success).toBe(true);
+});
+
+it("reports an explicit job deadline even when the isolated session masks the abort as a provider failure", async () => {
+  const { host, req, wait, calls, cancel } = await setup(async () => {
+    await vi.advanceTimersByTimeAsync(12_345);
     throw new Error("LOCAL_3D_MODEL_FAILED");
-  });
-  const timeout = AbortSignal.timeout.bind(AbortSignal);
-  const timer = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms === 900_000 ? deadline.signal : timeout(ms));
+  }, executor(), 12_345);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   try {
     const start = Date.now();
     const job = host.startLocal3d(req);
     expect(await wait(job.candidateId)).toMatchObject({ stage: "failed", errorCode: "MODEL_TIMEOUT",
-      failureDetail: { modelSubreason: "model_timeout", timedOut: true, timeoutMs: 900_000 } });
+      failureDetail: { stage: "model_generation", modelSubreason: "model_timeout", timedOut: true,
+        timeoutMs: 12_345, remainingBudgetMs: 0 } });
     expect(calls[0]!.signal!.aborted).toBe(true);
-    expect(Date.parse(calls[0]!.command.expiresAt) - start).toBeGreaterThanOrEqual(900_000);
-    expect(timer).not.toHaveBeenCalledWith(90_000);
-  } finally { timer.mockRestore(); }
+    expect(cancel).toHaveBeenCalledWith(calls[0]!.attemptId);
+    expect(Date.parse(calls[0]!.command.expiresAt) - start).toBeGreaterThanOrEqual(12_345);
+  } finally { vi.useRealTimers(); }
+});
+
+it("does not overflow Node timers or invalidate the command for large explicit deadlines", async () => {
+  const { host, req, wait, calls } = await setup(async () => {
+    await vi.advanceTimersByTimeAsync(900_001);
+    throw new Local3dModelError({ modelSubreason: "empty_response" });
+  }, executor(), Number.MAX_VALUE);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const result = await wait(host.startLocal3d(req).candidateId);
+    expect(result.failureDetail).toMatchObject({ modelSubreason: "empty_response" });
+    expect(result.failureDetail).not.toHaveProperty("remainingBudgetMs");
+    expect(TurnCommandSchema.safeParse(calls[0]!.command).success).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it("keeps the process timeout in the Blender stage without consuming a model deadline", async () => {
+  const runner = executor();
+  runner.runAssetJob = async order => {
+    expect(order.wallClockLimitSec).toBe(600);
+    return { status: "timed_out", errorCode: "BLENDER_TIMEOUT" } as BlenderAssetJobReceipt;
+  };
+  const { host, req, wait, calls } = await setup(undefined, runner);
+  const result = await wait(host.startLocal3d(req).candidateId);
+  expect(result).toMatchObject({ stage: "failed", modelCalls: 1, errorCode: "BLENDER_TIMEOUT",
+    failureDetail: { stage: "blender_exec", reasonCode: "BLENDER_TIMEOUT", receiptStatus: "timed_out" } });
+  expect(result.failureDetail).not.toHaveProperty("remainingBudgetMs");
+  expect(calls[0]!.signal!.aborted).toBe(false);
+});
+
+it("preserves the matching Blender failure if repair returns an identical script", async () => {
+  const { host, events, req, wait } = await setup(async () => author("# error\n" + script));
+  const result = await wait(host.startLocal3d(req).candidateId);
+  expect(result).toMatchObject({ stage: "failed", errorCode: "REPEATED_OUTPUT", failureDetail: {
+    stage: "blender_exec", reasonCode: "BLENDER_EXIT_NONZERO", exceptionType: "SyntaxError",
+    lineNumber: 2, attempt: 2, resourceCounts: { modelCalls: 2, repairRounds: 1 },
+  } });
+  expect(result.failureDetail).not.toHaveProperty("remainingBudgetMs");
+  expect(events.at(-1)?.failureDetail).toEqual(result.failureDetail);
+});
+
+it("keeps the latest repair cause alongside a final model failure without an interactive deadline", async () => {
+  const { host, events, req, wait } = await setup(async (_, i) => {
+    if (i === 1) return "invalid JSON";
+    if (i === 2) return author("# error\n" + script);
+    throw new Local3dModelError({ modelSubreason: "stream_disconnected", httpStatus: 502 });
+  });
+  const result = await wait(host.startLocal3d(req).candidateId);
+  expect(result.failureDetail).toMatchObject({
+    stage: "model_generation", modelSubreason: "stream_disconnected", httpStatus: 502,
+    repairCause: { stage: "blender_exec", reasonCode: "BLENDER_EXIT_NONZERO", exceptionType: "SyntaxError", lineNumber: 2 },
+    attempt: 3, resourceCounts: { modelCalls: 3, repairRounds: 2 },
+  });
+  expect(result.failureDetail).not.toHaveProperty("remainingBudgetMs");
+  expect(result.failureDetail).not.toHaveProperty("timeoutMs");
+  expect(events.at(-1)?.failureDetail).toEqual(result.failureDetail);
 });
 
 it("repairs only attributable errors once per signature, never retries security or a failed model", async () => {
@@ -356,13 +451,10 @@ it("L1: marks valid unrigged static T-pose Blender characters adoptable and comm
   expect(await readFile(path.join(targetDir, saved.assetRelPath!))).toEqual(staticTPoseGlb);
 });
 
-it("L2: defers execution timeout until after dequeue, gives Blender 600s, repairs edits up to 2 rounds, and retains 6 candidates", async () => {
-  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
-  const timeoutMsCalls: number[] = [];
-  const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    timeoutMsCalls.push(ms);
-    return realTimeout(ms);
-  });
+it("L2: defers an explicit deadline until dequeue, gives Blender 600s, repairs edits up to 2 rounds, and retains 6 candidates", async () => {
+  const timeoutSpy = vi.spyOn(globalThis, "setTimeout");
+  const jobTimeoutMs = 123_456;
+  const deadlines = () => timeoutSpy.mock.calls.filter(([, ms]) => ms === jobTimeoutMs);
 
   try {
     let releaseFirst!: () => void;
@@ -429,23 +521,22 @@ it("L2: defers execution timeout until after dequeue, gives Blender 600s, repair
           lodEntries: [{ lodTier: "near-0-30m", glbRelPath, glbSha256Hex: sha256Hex(bytes) }],
         } as unknown as BlenderAssetJobReceipt;
       },
-    });
+    }, jobTimeoutMs);
 
-    // 1. Queued job MUST NOT start its 900_000ms execution timeout while waiting on preceding job
+    // 1. Queued time never consumes the opt-in deadline.
     const job1 = host.startLocal3d({ ...req, idempotencyKey: randomUUID() });
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     const job2 = host.startLocal3d({ ...req, idempotencyKey: randomUUID() });
     expect(job2.queued).toBe(true);
     await new Promise((r) => setTimeout(r, 30));
-    expect(timeoutMsCalls.filter((ms) => ms === 900_000)).toHaveLength(1);
+    expect(deadlines()).toHaveLength(1);
 
-    // Release job1 -> job2 dequeues and starts its fresh 900_000ms timeout + 600_000ms Blender timeout
+    // Both executions receive their own deadline and the full per-process Blender budget.
     releaseFirst();
     const [res1, res2] = await Promise.all([wait(job1.candidateId), wait(job2.candidateId)]);
     expect(res1.stage).toBe("preview_ready");
     expect(res2.stage).toBe("preview_ready");
-    expect(timeoutMsCalls.filter((ms) => ms === 900_000)).toHaveLength(2);
-    expect(timeoutMsCalls.filter((ms) => ms === 600_000).length).toBeGreaterThanOrEqual(2);
+    expect(deadlines()).toHaveLength(2);
 
     // 2. Edit-mode auto-repair runs up to 2 repair rounds and succeeds on round 2
     const edited = await wait(host.startLocal3d({
@@ -502,7 +593,7 @@ it("allows a manual local workshop job even when historical mediaPolicy changes 
 
 it("cancels queued and active model runs by id and waits through late provider settlement", async () => {
   let settled = false;
-  const { host, req, calls, identity, events } = await setup(async r => {
+  const { host, req, calls, cancel, identity, events, wait } = await setup(async r => {
     await new Promise<void>(resolve => r.signal!.addEventListener("abort", () => setTimeout(resolve, 25)));
     settled = true;
     return author();
@@ -514,8 +605,12 @@ it("cancels queued and active model runs by id and waits through late provider s
   await vi.waitFor(() => expect(calls).toHaveLength(1));
   await host.cancelLocal3d({ ...identity, jobId: second.jobId });
   expect(calls[0]!.signal!.aborted).toBe(false);
-  await host.cancelLocal3d({ ...identity, jobId: first.jobId });
+  const cancelled = host.cancelLocal3d({ ...identity, jobId: first.jobId });
+  expect(calls[0]!.signal!.aborted).toBe(true);
+  expect(cancel).toHaveBeenCalledWith(calls[0]!.attemptId);
+  await cancelled;
   expect(settled).toBe(true);
+  expect((await wait(first.candidateId)).stage).toBe("cancelled");
   expect(events.filter(e => e.stage === "cancelled")).toHaveLength(2);
   await expect(stat(path.resolve(calls[0]!.workspaceDir, "../.."))).rejects.toMatchObject({ code: "ENOENT" });
 });
