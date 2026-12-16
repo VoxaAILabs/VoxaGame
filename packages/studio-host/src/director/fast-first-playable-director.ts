@@ -1299,12 +1299,79 @@ export function assetUpgradeGuidance(
   ].join("\n");
 }
 
+export interface AuthorShot {
+  label: string;
+  role: "clean_gameplay" | "hud_overlay" | "action_burst";
+  viewport?: "desktop" | "mobile" | "mobile-landscape";
+  phase?: "action" | "start" | "before input" | "alternate view";
+}
+
+interface AuthorReference {
+  number: number;
+  name?: string;
+}
+
+// The attachment schema has no semantic role. Prefer a numbered creator hint,
+// then the filename. Never interpolate untrusted names or guess from position.
+function referenceRole(hint?: string, name?: string) {
+  for (const text of [hint, name]) {
+    if (!text) continue;
+    const words = text.replace(/[_-]/g, " ");
+    if (/\b(ui|hud|interface|menu|layout|overlay)\b|界面|菜单|面板|按钮/iu.test(words)) return "UI";
+    if (/\b(world|scene|environment|landscape|composition|background)\b|场景|世界|构图|环境|背景/iu.test(words)) return "scene";
+    if (/\b(3d|asset|model|prop|hero|character|object|turnaround)\b|单体|资产|角色|道具|模型|三视图/iu.test(words)) return "asset";
+  }
+  return "unclassified";
+}
+
+function authorShotIndex(brief: string, shots: readonly AuthorShot[], references: readonly AuthorReference[]) {
+  const replay = "Prioritize one high-impact gameplay or visual issue. Recapture with the same seed, inputs, phase and viewport after editing.";
+  const fallback = "Use the original brief and numbered gameplay baseline for any missing or unsuitable reference.";
+  if (!references.length || !shots.length) return [fallback, replay].join(" ");
+  const cues = {
+    scene: "subject size, key-light direction, depth layers and readable play space",
+    asset: "single-object silhouette, proportions and materials at gameplay scale",
+    UI: "information hierarchy, contrast, occlusion and control readability",
+  };
+  const describe = (s: AuthorShot) => [s.viewport, s.role, s.phase, s.label].filter(Boolean).join(" ");
+  return [
+    "Author-only shot index. Creator images follow the baseline in listed order, keeping original numbers. Check the suggested roles visually.",
+    ...references.map(({ number, name }) => {
+      const hint = brief.match(new RegExp(
+        "(?:图(?:片)?|\\b(?:image|reference|ref))\\s*#?\\s*" + number +
+        "(?!\\d)([^,，。;；\\n]{1,60})", "iu",
+      ))?.[1];
+      const role = referenceRole(hint, name);
+      const view = [hint, name].find(text => text && /mobile|手机|移动端|desktop|桌面/iu.test(text));
+      const viewport = view && (/mobile|手机|移动端/iu.test(view) ? "mobile" : "desktop");
+      const pick = (target: AuthorShot["role"]) => {
+        const choices = shots.filter(s => s.role === target);
+        const preferred = choices.filter(s => viewport && s.viewport === viewport);
+        const matches = preferred.length ? preferred : choices;
+        return matches.find(s => s.phase === "action") ?? matches[0];
+      };
+      const gameplay = pick("clean_gameplay") ?? pick("action_burst") ?? shots[0]!;
+      const hud = pick("hud_overlay");
+      if (role === "unclassified") {
+        return `Reference ${number} (unclassified) — if scene or individual asset ↔ ${describe(gameplay)}` +
+          (hud ? `, if UI ↔ ${describe(hud)}.` : ". No HUD view supplied.");
+      }
+      if (role === "UI" && !hud) return `Reference ${number} (UI) — no HUD baseline. Check the interface in play.`;
+      const shot = role === "UI" && hud ? hud : gameplay;
+      return `Reference ${number} (${role}) ↔ ${describe(shot)} — compare ${cues[role]}.`;
+    }),
+    "Without camera intrinsics, 2D references only approximate composition, lighting and density. Never claim matched projection.",
+    fallback, replay,
+  ].join("\n");
+}
+
 export function buildRefinementTurnPrompt(input: {
   engineId: string;
   brief: string;
   constraints: readonly string[];
   defects: readonly VisualCriticDefect[];
-  frameLabels: readonly string[];
+  shots: readonly AuthorShot[];
+  references: readonly AuthorReference[];
   handoff?: Record<string, unknown>;
   unmetRequirementIds: readonly string[];
   directives: readonly string[];
@@ -1312,13 +1379,14 @@ export function buildRefinementTurnPrompt(input: {
 }): string {
   // Keep all ranked IDs and frame references. Compress verbose lower-ranked
   // findings once the detailed portion of the handoff reaches its text budget.
+  const frameLabels = input.shots.map(s => s.label);
   let budget = 24_000;
   const defects = input.defects.map(defect => {
     budget -= JSON.stringify(defect).length;
     if (budget >= 0) return defect;
     return {
       defectId: defect.defectId, severity: defect.severity, dimension: defect.dimension,
-      frameIds: defect.frameIds.filter(label => input.frameLabels.includes(label)),
+      frameIds: defect.frameIds.filter(label => frameLabels.includes(label)),
       observedProblem: defect.observedProblem.slice(0, 220), targetSlotOrModule: defect.targetSlotOrModule,
       reproducibleCheck: defect.reproducibleCheck.slice(0, 140),
     };
@@ -1331,7 +1399,8 @@ export function buildRefinementTurnPrompt(input: {
     "You may rework composition, lighting, materials, layout and motion together. Preserve locked rules and working controls.",
     'Baseline images follow frameLabels order, then creator references. Use pressmake_verify action "play_session" with sessionAction open, act, capture, close. Reopen after editing. Use screenshotMode "original" or crop {x,y,width,height} in pixels for detail.',
     'For rapid iteration use action "playtest_candidate" with viewports ["desktop"] or ["mobile"]. Check candidateSourceDigest and errors, revise and recapture. The host independently verifies both viewports and compares against the baseline.',
-    JSON.stringify({ brief: input.brief, constraints: input.constraints, frameLabels: input.frameLabels,
+    authorShotIndex(input.brief, input.shots, input.references),
+    JSON.stringify({ brief: input.brief, constraints: input.constraints, frameLabels,
       defects, unmetRequirementIds: input.unmetRequirementIds, directives: input.directives, handoff: input.handoff }),
   ].join("\n\n");
 }

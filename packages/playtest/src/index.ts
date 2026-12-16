@@ -7,6 +7,7 @@ export * from "./quality-gate.js";
 export * from "./ui-layout-audit.js";
 export * from "./delivery-health-gate.js";
 export * from "./play-session.js";
+export * from "./motion-diagnostics.js";
 export * from "./play-session-playwright.js";
 export * from "./vfx-preview.js";
 export * from "./frame-cadence.js";

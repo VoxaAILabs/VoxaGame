@@ -161,6 +161,55 @@ export function parseSceneAuditViewportReport(
   return normalizeSceneAuditViewportReport(parsed.data, lookPreset, policy, cameraContext, options);
 }
 
+const RESOLVE_SCENE_PROBE = String.raw`const resolveProbe = () => {
+    const win = typeof window !== "undefined" ? window : undefined;
+    const raw = (win && win.__PRESSMAKE_SCENE_PROBE__) || globalThis.__PRESSMAKE_SCENE_PROBE__;
+    if (!raw) return null;
+    if (typeof raw === "function") {
+      try { const res = raw(); return res && res.scene ? res : null; } catch { return null; }
+    }
+    if (raw.scene) return raw;
+    if (raw.active && raw.active.scene) return raw.active;
+    return null;
+  };`;
+
+/** Read only the submitted world pose, inside the canvas probe's identity check.
+ * Do not force matrix updates, render a new view or touch the live camera. */
+export const IN_PAGE_READ_CAMERA_FN = String.raw`(() => {
+  ${RESOLVE_SCENE_PROBE}
+  const entry = resolveProbe();
+  const context = entry && window.__pmGetGameplayAuditContext?.(entry);
+  const camera = entry?.camera;
+  const world = camera?.matrixWorld?.elements;
+  if (!context || !world || world.length !== 16) return null;
+  const backend = window.__pmWebGpuSubmissionCount?.(context) >= 2 ? "webgpu" : context.getParameter ? "webgl" : null;
+  const canvas = entry.renderer?.domElement;
+  if (!backend || !canvas || !(canvas.width > 0 && canvas.height > 0 && camera.zoom > 0)) return null;
+  const axis = (i, sign) => {
+    const length = Math.hypot(world[i], world[i+1], world[i+2]);
+    return [0, 1, 2].map(j => sign * world[i+j] / length);
+  };
+  const position = [world[12], world[13], world[14]];
+  const forward = axis(8, -1), up = axis(4, 1);
+  const perspective = camera.isPerspectiveCamera || camera.type === "PerspectiveCamera";
+  const orthographic = camera.isOrthographicCamera || camera.type === "OrthographicCamera";
+  if (!perspective && !orthographic) return null;
+  const { fov, aspect, left, right, top, bottom, near, far, zoom } = camera;
+  const projection = perspective ? { fov, aspect, filmOffset: camera.filmOffset ?? 0 } : { left, right, top, bottom };
+  const v = camera.view;
+  const view = v?.enabled ? [v.fullWidth, v.fullHeight, v.offsetX, v.offsetY, v.width, v.height] : [];
+  if (![...position, ...forward, ...up, ...Object.values(projection), ...view, near, far, zoom,
+        canvas.width, canvas.height, innerWidth, innerHeight, devicePixelRatio].every(Number.isFinite)) return null;
+  if (perspective ? !(fov > 0 && fov < 180 && aspect > 0) : left === right || top === bottom) return null;
+  const exposure = entry.renderer.activeRenderer?.toneMappingExposure ?? entry.renderer.toneMappingExposure;
+  return {
+    backend, position, forward, up, near, far, zoom, view,
+    projection: perspective ? "perspective" : "orthographic", ...projection,
+    canvasWidth: canvas.width, canvasHeight: canvas.height, cssWidth: innerWidth, cssHeight: innerHeight, dpr: devicePixelRatio,
+    ...(Number.isFinite(exposure) ? { exposure } : {}),
+  };
+})()`;
+
 /**
  * Self-contained browser script evaluated inside Playwright Chromium & Electron playtest runners.
  * Inspects `window.__PRESSMAKE_SCENE_PROBE__` directly on the live Three.js scene graph without
@@ -183,17 +232,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
 
   const round4 = (v) => Number(Math.max(0, Math.min(1, v)).toFixed(4));
 
-  const resolveProbe = () => {
-    const win = typeof window !== "undefined" ? window : undefined;
-    const raw = (win && win.__PRESSMAKE_SCENE_PROBE__) || globalThis.__PRESSMAKE_SCENE_PROBE__;
-    if (!raw) return null;
-    if (typeof raw === "function") {
-      try { const res = raw(); return res && res.scene ? res : null; } catch { return null; }
-    }
-    if (raw.scene) return raw;
-    if (raw.active && raw.active.scene) return raw.active;
-    return null;
-  };
+  ${RESOLVE_SCENE_PROBE}
 
   const entry = resolveProbe();
   if (!entry || !entry.scene) return empty();

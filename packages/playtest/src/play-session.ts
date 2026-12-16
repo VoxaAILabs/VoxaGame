@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   GameSnapshotSchema,
+  canonicalJson,
   isConsoleErrorWaived,
   type BuiltArtifact,
   type GameSnapshot,
@@ -9,6 +10,8 @@ import {
   type UiCraftReport,
   type ViewportPreset,
 } from "@pressmake/protocol";
+import { sha256Hex } from "@pressmake/protocol/node";
+import { IN_PAGE_READ_CAMERA_FN } from "./scene-audit.js";
 import {
   collectInPageHealthFailures, IN_PAGE_READ_DELIVERY_HEALTH_PROBE_FN, parseInPageDeliveryHealthSnapshot,
 } from "./delivery-health-gate.js";
@@ -121,6 +124,8 @@ export interface PlaySessionActionStepResult {
 
 export interface OpenPlaytestSessionArgs {
   artifact: BuiltArtifact;
+  /** Author only. Track the input trace and sample a separate submitted canvas on capture. */
+  cameraDiagnostics?: boolean;
   viewport?: PlaySessionViewportId;
   seed?: number;
   sceneId?: string;
@@ -230,6 +235,7 @@ export interface CapturePlaytestSessionFrame {
 
 export interface CapturePlaytestSessionResult extends PlayObservation {
   sessionId: string;
+  cameraDiagnostic?: PlayCameraDiagnostic;
   viewport: PlaySessionViewportId;
   buffer: Buffer;
   dataUrl: string;
@@ -308,6 +314,7 @@ export interface PlaySessionPage {
 
 interface ActivePlaySession {
   readonly sessionId: string;
+  cameraTrace?: CameraTrace | null;
   readonly artifactDigestHex: string;
   readonly server: SealedArtifactServer;
   readonly page: PlaySessionPage;
@@ -327,6 +334,105 @@ interface ActivePlaySession {
 
 const MAX_CAPTURED_ERRORS = 80;
 const OPERATION_TIMEOUT_MS = 60_000;
+
+type CameraTrace = { inputTraceDigest: string; inputPhase: string };
+type CameraVector = readonly [number, number, number];
+type CameraView = {
+  backend: "webgl" | "webgpu";
+  position: CameraVector;
+  forward: CameraVector;
+  up: CameraVector;
+  zoom: number;
+  near: number;
+  far: number;
+  view: readonly number[];
+  exposure?: number;
+  cssWidth: number;
+  cssHeight: number;
+  dpr: number;
+  canvasWidth: number;
+  canvasHeight: number;
+} & (
+  | { projection: "perspective"; fov: number; aspect: number; filmOffset: number }
+  | { projection: "orthographic"; left: number; right: number; top: number; bottom: number }
+);
+
+/** The page screenshot may include DOM or a different tick. Only frameDigestHex
+ * identifies the PNG observed atomically with the associated camera. */
+export type PlayCameraDiagnostic =
+  | { status: "missing" | "unavailable"; reason: string }
+  | (CameraTrace & {
+    status: "ok";
+    artifactDigestHex: string;
+    mainFrameDigestHex: string;
+    frameDigestHex: string;
+    seed: number;
+    phase: "playing";
+    sceneId: string;
+    tick: number;
+    viewport: PlaySessionViewportId;
+    camera: CameraView;
+  });
+
+// Use the live draw under the existing probe's before/after identity checks.
+// No camera overrides, debug steps or writes to the main capture, even on timeout.
+async function sampleCamera(session: ActivePlaySession, main: Buffer): Promise<PlayCameraDiagnostic> {
+  const trace = session.cameraTrace;
+  if (!trace) return { status: "unavailable", reason: "Incomplete input trace" };
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const atom = await Promise.race([
+      session.page.evaluate<{
+        phase: string; seed: number; sceneId: string; tick: number; png: string; audit: CameraView | null;
+      } | null | false>(`typeof window.__pmCaptureGameplayAuditFrame === "function" &&
+        window.__pmCaptureGameplayAuditFrame(() => ${IN_PAGE_READ_CAMERA_FN})`),
+      new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), 250); }),
+    ]);
+    if (atom === false) return { status: "unavailable", reason: "No submitted-frame hook" };
+    if (!atom?.audit || atom.phase !== "playing" || !Number.isSafeInteger(atom.seed) || !Number.isSafeInteger(atom.tick) ||
+        atom.tick < 0 || typeof atom.sceneId !== "string" || !atom.sceneId || !atom.png?.startsWith("data:image/png;base64,")) {
+      return { status: "missing", reason: "No matching gameplay draw, camera and tick" };
+    }
+    const png = Buffer.from(atom.png.slice("data:image/png;base64,".length), "base64");
+    if (png.length < 24 || png.readUInt32BE(0) !== 0x89504e47 ||
+        png.readUInt32BE(16) !== atom.audit.canvasWidth || png.readUInt32BE(20) !== atom.audit.canvasHeight) {
+      return { status: "missing", reason: "Canvas readback missing or resized" };
+    }
+    return {
+      status: "ok", ...trace, artifactDigestHex: session.artifactDigestHex, viewport: session.viewport,
+      mainFrameDigestHex: sha256Hex(main), frameDigestHex: sha256Hex(png),
+      seed: atom.seed, phase: atom.phase, sceneId: atom.sceneId, tick: atom.tick, camera: atom.audit,
+    };
+  } catch {
+    return { status: "unavailable", reason: "Camera readback failed" };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/** Compare like-for-like replays across revisions and rendering backends.
+ * Clip-space matrix conventions, artifacts and pixel digests may differ. */
+export function comparePlayCameras(a?: PlayCameraDiagnostic, b?: PlayCameraDiagnostic) {
+  if (a?.status !== "ok" || b?.status !== "ok") return { status: "unavailable", differences: ["sample"] } as const;
+  const context = (["seed", "sceneId", "phase", "tick", "inputPhase", "inputTraceDigest", "viewport"] as const)
+    .filter(key => a[key] !== b[key]);
+  if (context.length) return { status: "unavailable", differences: context } as const;
+  const x = a.camera, y = b.camera;
+  const differences: string[] = [];
+  const different = (v: number, w: number) => Math.abs(v - w) > 1e-6;
+  for (const key of ["position", "forward", "up", "view"] as const) {
+    if (x[key].length !== y[key].length || x[key].some((v, i) => different(v, y[key][i]!))) differences.push(key);
+  }
+  for (const key of ["zoom", "near", "far", "canvasWidth", "canvasHeight", "cssWidth", "cssHeight", "dpr"] as const) {
+    if (different(x[key], y[key])) differences.push(key);
+  }
+  if (x.projection === "perspective" && y.projection === "perspective") {
+    for (const key of ["fov", "aspect", "filmOffset"] as const) if (different(x[key], y[key])) differences.push(key);
+  } else if (x.projection === "orthographic" && y.projection === "orthographic") {
+    for (const key of ["left", "right", "top", "bottom"] as const) if (different(x[key], y[key])) differences.push(key);
+  } else differences.push("projection");
+  return { status: differences.length ? "drift_detected" : "matched", differences } as const;
+}
 
 function recordDiagnostic(diagnostics: PlayDiagnostic[], viewport: PlaySessionViewportId, kind: PlayDiagnostic["kind"], message: string) {
   const text = message.slice(0, 2048);
@@ -919,6 +1025,9 @@ export class PlaytestSessionLifecycle {
         });
         sessionState = {
           sessionId: `ps-${randomUUID().slice(0, 12)}`,
+          ...(args.cameraDiagnostics ? { cameraTrace: {
+            inputTraceDigest: sha256Hex(viewportId), inputPhase: "before-input",
+          } } : {}),
           artifactDigestHex: args.artifact.artifactDigestHex,
           server,
           page,
@@ -996,6 +1105,14 @@ export class PlaytestSessionLifecycle {
         const step = args.actions[i]!;
         const stepRes = await this.executeActionStep(session, i, step, operationSignal);
         actionResults.push(stepRes);
+        if (session.cameraTrace) {
+          try {
+            session.cameraTrace = stepRes.ok ? {
+              inputTraceDigest: sha256Hex(session.cameraTrace.inputTraceDigest + canonicalJson(step)),
+              inputPhase: "after-" + step.type,
+            } : null;
+          } catch { session.cameraTrace = null; }
+        }
       }
 
       const { snapshot, interactiveElements, hostAudio } = await readSessionPage(session.page, "act", operationSignal);
@@ -1358,11 +1475,14 @@ export class PlaytestSessionLifecycle {
         readHostAudioSafe(session.page),
       ]);
       const latest = frames[frames.length - 1]!;
+      const observation = await observeSession(session, this.now, frames);
+      const cameraDiagnostic = session.cameraTrace !== undefined ? await sampleCamera(session, latest.buffer) : undefined;
 
       return {
         sessionId: session.sessionId,
         viewport: session.viewport,
-        ...await observeSession(session, this.now, frames),
+        ...observation,
+        ...(cameraDiagnostic ? { cameraDiagnostic } : {}),
         buffer: latest.buffer,
         dataUrl: latest.dataUrl,
         visualMetrics: latest.metrics,

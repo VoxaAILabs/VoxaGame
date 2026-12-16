@@ -5,10 +5,11 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { encodePngRgba } from "@pressmake/core";
 import type { BuiltArtifact } from "@pressmake/protocol";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
 import { DEFAULT_PLAY_SESSION_IDLE_TTL_MS, PlaytestSessionLifecycle, PlaytestSessionManager, type PlaySessionPage } from "./index.js";
-import { IN_PAGE_SCAN_INTERACTIVE_ELEMENTS_FN } from "./play-session.js";
+import { comparePlayCameras, IN_PAGE_SCAN_INTERACTIVE_ELEMENTS_FN } from "./play-session.js";
 
 it("observes an actual uncaptured error event and unexpected device loss without consuming the device promise", async () => {
   const error = vi.fn();
@@ -341,6 +342,96 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
       await managers.pop()!.closeAll().catch(() => {});
     }
     await rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it("keeps optional camera samples separate from main frames and compares only aligned replays", async () => {
+    const artifact = await buildHtmlArtifact(tmpRoot, "<div>test</div>");
+    const page = stubPage(async () => {});
+    const main = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(255) });
+    const canvas = encodePngRgba({ width: 4, height: 3, rgba: new Uint8Array(48).fill(150) });
+    vi.mocked(page.capture).mockResolvedValue(main);
+    vi.mocked(page.key).mockResolvedValue(undefined);
+    const camera = {
+      type: "PerspectiveCamera", zoom: 1, near: 0.1, far: 100, fov: 50, aspect: 4 / 3,
+      left: -4, right: 4, top: 3, bottom: -3, projectionMatrix: { elements: [1] },
+      matrixWorld: { elements: [1,0,0,0, 0,1,0,0, 0,0,1,0, 2,3,4,1] },
+    };
+    const probe = { scene: {}, camera, renderer: { domElement: { width: 4, height: 3 }, toneMappingExposure: 1.2 } };
+    let gpu = false, tick = 27;
+    const draw = vi.fn((read: () => unknown) => ({
+      seed: 33, phase: "playing", sceneId: "garden", tick, png: "data:image/png;base64," + canvas.toString("base64"), audit: read(),
+    }));
+    const window = {
+      __PRESSMAKE_SCENE_PROBE__: { active: probe },
+      __pmGetGameplayAuditContext: () => gpu ? {} : { getParameter: () => 1 },
+      __pmWebGpuSubmissionCount: () => gpu ? 3 : 0,
+      __pmCaptureGameplayAuditFrame: draw as unknown,
+    };
+    vi.mocked(page.evaluate).mockImplementation(async script =>
+      typeof script === "string" && script.includes("__pmCaptureGameplayAuditFrame")
+        ? runInNewContext(script, { window, innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 }) : true);
+    const manager = new PlaytestSessionLifecycle({ openPage: async () => page });
+    const replay = async (code = "KeyW") => {
+      const { sessionId } = await manager.open({ artifact, seed: 33, cameraDiagnostics: true });
+      expect((await manager.act({ sessionId, actions: [{ type: "key", code, holdMs: 0 }] })).failedStep).toBeUndefined();
+      const result = await manager.capture({ sessionId });
+      await manager.close(sessionId);
+      return result.cameraDiagnostic;
+    };
+    try {
+      const { sessionId } = await manager.open({ artifact });
+      expect(await manager.capture({ sessionId })).not.toHaveProperty("cameraDiagnostic");
+      expect(draw).not.toHaveBeenCalled();
+      await manager.close(sessionId);
+      const gl = await replay();
+      expect(gl).toMatchObject({
+        status: "ok", seed: 33, tick: 27, inputPhase: "after-key", viewport: "desktop",
+        artifactDigestHex: artifact.artifactDigestHex, frameDigestHex: sha256Hex(canvas), mainFrameDigestHex: sha256Hex(main),
+        camera: { projection: "perspective", backend: "webgl", position: [2, 3, 4], fov: 50, zoom: 1,
+          exposure: 1.2, canvasWidth: 4, canvasHeight: 3, dpr: 2 },
+      });
+      gpu = true;
+      camera.projectionMatrix.elements[0] = -7;
+      const other = await replay();
+      expect(other).toMatchObject({ camera: { backend: "webgpu" } });
+      expect(comparePlayCameras(gl, other).status).toBe("matched");
+      expect(comparePlayCameras(gl, await replay("KeyA"))).toEqual({ status: "unavailable", differences: ["inputTraceDigest"] });
+      camera.matrixWorld.elements[12] = 5;
+      camera.fov = 36;
+      camera.aspect = 16 / 9;
+      expect(comparePlayCameras(gl, await replay())).toEqual({ status: "drift_detected", differences: ["position", "fov", "aspect"] });
+      camera.type = "OrthographicCamera";
+      const ortho = await replay();
+      expect(ortho).toMatchObject({ camera: { projection: "orthographic", left: -4, right: 4, top: 3, bottom: -3 } });
+      camera.left = -2;
+      expect(comparePlayCameras(ortho, await replay()).differences).toEqual(["left"]);
+      tick++;
+      expect(comparePlayCameras(ortho, await replay())).toEqual({ status: "unavailable", differences: ["tick"] });
+
+      const opened = await manager.open({ artifact, cameraDiagnostics: true });
+      camera.zoom = NaN;
+      expect((await manager.capture(opened)).cameraDiagnostic?.status).toBe("missing");
+      camera.zoom = 1;
+      const before = JSON.stringify(probe);
+      for (const [hook, status] of [
+        [undefined, "unavailable"], [() => null, "missing"], [() => { throw Error("failed"); }, "unavailable"],
+        [() => new Promise(() => {}), "missing"],
+      ] as const) {
+        window.__pmCaptureGameplayAuditFrame = hook;
+        const result = await manager.capture(opened);
+        expect(result.cameraDiagnostic?.status).toBe(status);
+        expect(result.buffer).toBe(main);
+        expect(result.frames).toHaveLength(1);
+        expect(result.firstError).toBeUndefined();
+        expect(JSON.stringify(probe)).toBe(before);
+      }
+      window.__pmCaptureGameplayAuditFrame = draw;
+      expect((await manager.capture(opened)).cameraDiagnostic?.status).toBe("ok");
+      await manager.act({ sessionId: opened.sessionId, actions: [{ type: "key", code: "" }] });
+      expect((await manager.capture(opened)).cameraDiagnostic).toMatchObject({ status: "unavailable", reason: "Incomplete input trace" });
+    } finally {
+      await manager.closeAll();
+    }
   });
 
   it("does not decode a same-size burst twice for motion and preserves resized deltas", async () => {
