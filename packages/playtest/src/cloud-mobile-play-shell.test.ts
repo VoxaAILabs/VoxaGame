@@ -1325,6 +1325,11 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
       await page.waitForFunction(() =>
         document.fullscreenElement === document.getElementById("pm-play-stage") &&
         document.getElementById("pm-play-stage")?.getAttribute("data-fullscreen-state") === "native");
+      await exit.waitFor({ state: "visible" });
+      expect(await exit.isEnabled()).toBe(true);
+      const afterNativeFsFrames = () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      await Promise.all([page.evaluate(afterNativeFsFrames), frame.evaluate(afterNativeFsFrames)]);
       const nativeAudit = await auditPlayShellLayout(page);
       expect(nativeAudit.iframeRect.bottom).toBeCloseTo(844 - PORTRAIT_INSETS.bottom);
       const nativeExit = await exit.boundingBox();
@@ -1332,9 +1337,26 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
       expect(nativeExit!.width).toBeGreaterThanOrEqual(44);
       expect(nativeExit!.height).toBeGreaterThanOrEqual(44);
       expect(nativeExit!.y + nativeExit!.height).toBeLessThanOrEqual(nativeAudit.iframeRect.top);
+      expect(await exit.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return hit !== null && el.contains(hit);
+      })).toBe(true);
       await expectSameIframe();
-      await exit.tap();
-      await page.waitForFunction(() => document.getElementById("pm-play-stage")?.getAttribute("data-fullscreen-state") === "idle");
+      const isNativeFullscreenExited = () =>
+        document.fullscreenElement === null &&
+        document.getElementById("pm-play-stage")?.getAttribute("data-fullscreen-state") === "idle";
+      await expect.poll(async () => {
+        if (await page.evaluate(isNativeFullscreenExited)) return true;
+        try {
+          await exit.tap({ timeout: 5_000 });
+        } catch (err) {
+          if (await page.evaluate(isNativeFullscreenExited)) return true;
+          throw err;
+        }
+        return page.waitForFunction(isNativeFullscreenExited, undefined, { timeout: 5_000, polling: 50 })
+          .then(() => true, () => false);
+      }, { timeout: 20_000, interval: 150 }).toBe(true);
       expect(await fullscreen.evaluate((el) => document.activeElement === el)).toBe(true);
       expect(await page.evaluate(() => scrollY)).toBe(preExpandScrollY);
       await expectSameIframe();

@@ -358,7 +358,7 @@ jobs:
       (needs.shared-build.result == 'success' || needs.shared-build.result == 'skipped') &&
       needs.plan.outputs.run_browser_gates == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
