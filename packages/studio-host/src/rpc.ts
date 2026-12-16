@@ -1365,10 +1365,12 @@ export const CreateCreatorCheckpointRequestSchema = z
     !req.promoteToRevision && !req.expectedSlotPreview && !req.turnToken), "Named snapshots require a current draft and a name");
 export type CreateCreatorCheckpointRequest = z.input<typeof CreateCreatorCheckpointRequestSchema>;
 
+export const MAX_RESOLVE_DECLARED_NL_EDIT_TEXT_CHARS = 200_000;
+
 export const ResolveDeclaredNaturalLanguageEditRequestSchema = z
   .object({
     ...ProjectSessionFields,
-    text: z.string().trim().min(1).max(1000),
+    text: z.string().trim().min(1).max(MAX_RESOLVE_DECLARED_NL_EDIT_TEXT_CHARS),
     selectedEntityId: z.string().trim().min(1).max(128).nullable().optional(),
     operationId: z.string().trim().min(1).max(128).optional(),
   })

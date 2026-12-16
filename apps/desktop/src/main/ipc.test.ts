@@ -2524,6 +2524,15 @@ it("routes CreatorSession and UI skin IPC with active session fencing and strict
       }),
     ).resolves.toMatchObject({ ok: true, method: "resolveDeclaredNaturalLanguageEdit", timeoutMs: 15_000 });
 
+    const longPromptText = "Perform an extensive AAA-quality polishing pass. ".repeat(70);
+    expect(longPromptText.length).toBeGreaterThan(3000);
+    await expect(
+      invoke(IPC_CHANNELS.resolveDeclaredNaturalLanguageEdit, {
+        ...baseReq,
+        text: longPromptText,
+      }),
+    ).resolves.toMatchObject({ ok: true, method: "resolveDeclaredNaturalLanguageEdit", timeoutMs: 15_000 });
+
     expect(call).toHaveBeenCalledWith("getCreatorSessionState", { ...baseReq }, 30_000);
     expect(call).toHaveBeenCalledWith("dispatchEditCommand", { ...baseReq, command: editCommand }, 30_000);
     expect(call).toHaveBeenCalledWith("undoEditCommand", { ...baseReq, projectSessionEpoch: 1 }, 30_000);

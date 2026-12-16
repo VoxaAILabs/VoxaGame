@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { deflateRawSync, deflateSync, gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  PLAYTEST_SUITE_VERSION,
   PiSessionSnapshotSchema,
   PlaytestEvidenceSchema,
   type BuiltArtifact,
@@ -4567,6 +4568,193 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
     } finally {
       turnCtrl.release?.();
       await host.closeProject().catch(() => {});
+    }
+  }, 60_000);
+
+  it("Item 315: opens and executes submitAgentTurn on a v0.2.0 three-3d project (bootTimeoutMs 14000, suite 1.1.0) under v0.2.1 defaults without PromotionGateError", async () => {
+    const projectDir = path.join(tmpRoot, "legacy-v020-open-world-racing");
+    const v020PlaytestProfile: PlaytestProfile = {
+      engineId: "three-3d",
+      skeletonId: "blank",
+      archetypeId: "street-racer-3d",
+      lookPreset: "standard-pbr",
+      worldTheme: "urban-neon",
+      sceneAuditPolicy: {
+        lighting: "daylight",
+        setting: "land",
+        worldTheme: "urban-neon",
+        briefFidelity: {
+          worldTheme: "urban-neon",
+          excludeCoastalKit: true,
+          requiresVisibleDriver: false,
+          requiresCohesiveFleet: false,
+        },
+      },
+      viewports: [
+        { id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false },
+        { id: "mobile", width: 390, height: 844, isMobile: true, hasTouch: true },
+      ],
+      bootTimeoutMs: 14_000,
+      requiresWebGL: false,
+      requiresPressMakeHook: true,
+      allowSmokePromotion: false,
+      mandatoryAssertions: [
+        "boot_no_errors",
+        "seed_and_scene_bound",
+        "start_transitions_to_playing",
+        "real_input_moves_player",
+        "restart_resets_state_cleanly",
+        "no_horizontal_overflow",
+      ],
+      gameplayMode: "generic-interactive",
+      defaultSeed: 42,
+      defaultSceneId: "main",
+      visualGateMode: "visual-review-v2",
+    };
+
+    const observedBootTimeouts: number[] = [];
+    const playtestV110: PlaytestExecutor = {
+      suiteVersion: PLAYTEST_SUITE_VERSION,
+      async run(params) {
+        observedBootTimeouts.push(params.profile.bootTimeoutMs);
+        const frameDir = path.join(params.evidenceOutputDir, "frames");
+        await mkdir(frameDir, { recursive: true });
+        const frameFor = (id: string) => path.join(frameDir, `${id}.png`);
+        await Promise.all(
+          params.profile.viewports.map((vp) => writeFile(frameFor(vp.id), makeRealPng(1, 1, [20, 120, 220]))),
+        );
+        return PlaytestEvidenceSchema.parse({
+          evidenceId: `ev-v021-${Math.random().toString(36).slice(2)}`,
+          artifactDigestHex: params.artifact.artifactDigestHex,
+          testSuiteVersion: PLAYTEST_SUITE_VERSION,
+          seed: params.seed,
+          startSceneId: params.startSceneId,
+          gameplayMode: params.profile.gameplayMode ?? "generic-interactive",
+          ...(params.profile.experienceProbe ? { experienceProbe: params.profile.experienceProbe } : {}),
+          visualGateMode: params.profile.visualGateMode ?? "visual-review-v2",
+          visualDeliveryStatus: "pending_visual_review",
+          hookDetected: true,
+          smokePromotionAuthorized: false,
+          verificationLevel: "gameplay_verified",
+          promotable: true,
+          environments: params.profile.viewports.map((vp) => ({
+            browserName: "chromium",
+            browserVersion: "136.0.0.0",
+            gpuBackend: "angle-metal",
+            renderMode: "hardware",
+            webgl2Available: true,
+            viewportId: vp.id,
+            viewportWidth: vp.width,
+            viewportHeight: vp.height,
+          })),
+          assertions: params.profile.viewports.flatMap((vp) =>
+            [...params.profile.mandatoryAssertions, ...(params.profile.experienceProbe ? ["representative_action_replayed"] : [])].map((id) => ({
+              id,
+              viewportId: vp.id,
+              name: id,
+              mandatory: true,
+              passed: true,
+              screenshotPath: frameFor(vp.id),
+            })),
+          ),
+          contactSheetPaths: params.profile.viewports.map((vp) => frameFor(vp.id)),
+          consoleErrors: [],
+          waivedConsoleErrors: [],
+          pageErrors: [],
+          durationMs: 12,
+          createdAt: new Date().toISOString(),
+        });
+      },
+    };
+
+    const codingSessionFactory = ({ initialSnapshot }: { initialSnapshot?: SessionSnapshot }) => {
+      const base = createDeterministicStudioSession(initialSnapshot);
+      return {
+        ...base,
+        async run(req: CodingRunRequest): Promise<CodingRunResult> {
+          const cfgPath = path.join(req.workspaceDir, "src", "config.json");
+          const cfg = JSON.parse(await readFile(cfgPath, "utf8")) as Record<string, unknown>;
+          await writeFile(cfgPath, JSON.stringify({ ...cfg, polishPass: true }, null, 2), "utf8");
+          const designPath = path.join(req.workspaceDir, "design-constraints.json");
+          const design = JSON.parse(await readFile(designPath, "utf8")) as Record<string, unknown>;
+          design.experienceProbe = {
+            action: "踩油门加速驶离起跑线",
+            expected: "赛车向前加速并触发推进状态",
+            metric: { name: "boostActive", equals: true },
+            desktop: [{ type: "key", code: "ArrowUp", holdMs: 400 }],
+            mobile: [{ type: "tap", at: { x: 0.8, y: 0.8 }, holdMs: 200 }],
+          };
+          await writeFile(designPath, JSON.stringify(design, null, 2), "utf8");
+          return base.run(req);
+        },
+      };
+    };
+
+    const seedHost = new StudioHost({ playtest: playtestV110 });
+    const upgradedHost = new StudioHost({ playtest: playtestV110, codingSessionFactory });
+    try {
+      const created = await seedHost.createProject({
+        targetDir: projectDir,
+        name: "Open-World Racing",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        initialPrompt: "Open-world neon street racing game in 3D",
+        autoBootstrapV1: false,
+      });
+      await seedHost.closeProject();
+
+      // Simulate exact v0.2.0 persisted SQLite record (bootTimeoutMs=14000, suite=1.1.0, pm-f0f698f6 profile).
+      const ledgerPath = path.join(projectDir, ".pressmake", "ledger.sqlite");
+      const db = new DatabaseSync(ledgerPath);
+      try {
+        db.prepare(
+          `UPDATE projects
+           SET archetype_id = ?, look_preset = ?, world_theme = ?, scene_audit_policy_json = ?,
+               playtest_profile_json = ?, expected_suite_version = ?
+           WHERE project_id = ?`,
+        ).run(
+          v020PlaytestProfile.archetypeId!,
+          v020PlaytestProfile.lookPreset!,
+          v020PlaytestProfile.worldTheme!,
+          JSON.stringify(v020PlaytestProfile.sceneAuditPolicy),
+          JSON.stringify(v020PlaytestProfile),
+          PLAYTEST_SUITE_VERSION,
+          created.project.projectId,
+        );
+      } finally {
+        db.close();
+      }
+
+      const opened = await upgradedHost.openProject({ projectDir, autoBootstrapV1: false });
+      expect(opened.needsRepair).toBe(false);
+
+      // Submit an AI edit turn under v0.2.1 (Three3DEngineAdapter default bootTimeoutMs=30000):
+      // MUST NOT throw PromotionGateError ("Refusing to overwrite immutable PlaytestPolicy").
+      const turnRes = await upgradedHost.submitAgentTurn({
+        projectId: opened.project.projectId,
+        projectSessionId: opened.projectSessionId,
+        expectedRevision: 0,
+        expectedCasVersion: opened.pointers.casVersion,
+        prompt: "Perform an extensive polishing pass on the open-world racing track and lighting.",
+        maxAiRepairRounds: 0,
+      });
+      expect(turnRes.committed, turnRes.errorMessage).toBe(true);
+      expect(observedBootTimeouts).toContain(30_000);
+
+      const verifyLedger = new LocalLedger(ledgerPath);
+      try {
+        const persisted = verifyLedger.getProjectPolicy(opened.project.projectId);
+        expect(persisted?.expectedSuiteVersion).toBe(PLAYTEST_SUITE_VERSION);
+        expect(persisted?.profile.bootTimeoutMs).toBe(30_000);
+        expect(persisted?.profile.allowSmokePromotion).toBe(false);
+        expect(persisted?.profile.requiresPressMakeHook).toBe(true);
+        expect(persisted?.profile.visualGateMode).toBe("visual-review-v2");
+      } finally {
+        verifyLedger.close();
+      }
+    } finally {
+      await upgradedHost.closeProject().catch(() => {});
+      await seedHost.closeProject().catch(() => {});
     }
   }, 60_000);
 });

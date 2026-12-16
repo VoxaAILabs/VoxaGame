@@ -1087,8 +1087,36 @@ function matchesSingleEditPhrase(
   );
 }
 
+export const MAX_DECLARED_NL_EDIT_CANDIDATE_CHARS = 500;
+
+export function isDeclaredNaturalLanguageEditCandidate(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > MAX_DECLARED_NL_EDIT_CANDIDATE_CHARS) return false;
+  // Declared live-edit grammar only handles a single short imperative sentence;
+  // multi-line / multi-paragraph instructions always route to the coding agent.
+  if (/[\r\n]/.test(trimmed)) return false;
+  return true;
+}
+
 export function resolveDeclaredNaturalLanguageEdit(input: ResolveNaturalLanguageEditInput): NaturalLanguageEditResolution {
-  const norm = compact(input.text);
+  const trimmed = input.text.trim();
+  if (!trimmed) {
+    return NaturalLanguageEditResolutionSchema.parse({
+      kind: "not_declared",
+      reason: "Empty edit request",
+      impactScope: "unknown",
+      suggestedPath: "coding_agent",
+    });
+  }
+  if (!isDeclaredNaturalLanguageEditCandidate(trimmed)) {
+    return NaturalLanguageEditResolutionSchema.parse({
+      kind: "not_declared",
+      reason: "Request exceeds single-edit live-routing bounds; routing to coding agent.",
+      impactScope: "unknown",
+      suggestedPath: "coding_agent",
+    });
+  }
+  const norm = compact(trimmed);
   const mentionedEntities = input.documentView.entities.filter((entity) =>
     [entity.label, entity.entityId, ...(entity.aliases ?? [])].some((term) => {
       const token = compact(term);

@@ -6,6 +6,7 @@ import { Three3DEngineAdapter } from "@pressmake/engine-three-3d";
 import type { EngineAdapter } from "@pressmake/protocol";
 import { LocalCasStore } from "@pressmake/core";
 import { StudioHost } from "../host.js";
+import { ResolveDeclaredNaturalLanguageEditRequestSchema } from "../rpc.js";
 import { CompilationReceiptCache } from "./compilation-receipt-cache.js";
 import { CreatorSession } from "./creator-session.js";
 import { materializePhase1FixtureWorkspace, PHASE1_FIXTURES } from "./phase1-fixtures.js";
@@ -98,6 +99,87 @@ describe("Phase 1 architecture review regressions", () => {
   ])("routes the entire unsupported request to the agent: %s", async text => {
     const { session } = await openModel();
     expect(resolveDeclaredNaturalLanguageEdit({ text, documentView: session.getSnapshot().documentView, projectSessionEpoch: 1 }).kind).toBe("not_declared");
+  });
+
+  it("Item 315: handles 3,000+ char prompts in resolveDeclaredNaturalLanguageEdit without ZodError while keeping short live edits working", async () => {
+    const { session } = await openModel();
+    const docView = session.getSnapshot().documentView;
+    const longPrompt = (
+      "Perform an extensive AAA-quality polishing pass. Replace every placeholder with highly detailed, " +
+      "handcrafted neon city architecture, wet asphalt reflections, volumetric headlights, dynamic skidmarks, " +
+      "and rich roadside landmarks. "
+    ).repeat(20);
+    expect(longPrompt.length).toBeGreaterThan(3000);
+
+    // 1. RPC schema accepts 3,000+ char prompts without throwing ZodError.
+    const parsedReq = ResolveDeclaredNaturalLanguageEditRequestSchema.parse({
+      projectId: "proj-long-nl",
+      text: longPrompt,
+    });
+    expect(parsedReq.text.length).toBeGreaterThan(3000);
+
+    // 2. Direct router short-circuits long & multiline prompts cleanly to coding_agent.
+    const directLong = resolveDeclaredNaturalLanguageEdit({
+      text: longPrompt,
+      documentView: docView,
+      projectSessionEpoch: 1,
+    });
+    expect(directLong).toMatchObject({
+      kind: "not_declared",
+      impactScope: "unknown",
+      suggestedPath: "coding_agent",
+    });
+
+    const directMultiline = resolveDeclaredNaturalLanguageEdit({
+      text: "把追尾镜头拉近一点\n同时优化城市灯光氛围",
+      documentView: docView,
+      projectSessionEpoch: 1,
+    });
+    expect(directMultiline).toMatchObject({
+      kind: "not_declared",
+      suggestedPath: "coding_agent",
+    });
+
+    // 3. Normal short declared live edits still resolve to edit_command.
+    const shortSpeed = resolveDeclaredNaturalLanguageEdit({
+      text: "把最高车速调到 45",
+      documentView: docView,
+      projectSessionEpoch: 1,
+    });
+    expect(shortSpeed.kind).toBe("edit_command");
+    const shortCamera = resolveDeclaredNaturalLanguageEdit({
+      text: "把镜头拉近一点",
+      documentView: docView,
+      projectSessionEpoch: 1,
+    });
+    expect(shortCamera.kind).toBe("edit_command");
+
+    // 4. End-to-end StudioHost.resolveDeclaredNaturalLanguageEdit handles 3,000+ chars with zero ZodError.
+    const root = await temp();
+    const host = new StudioHost({
+      playtest: { suiteVersion: "1.1.0", run: async () => { throw new Error("unused"); } },
+    });
+    try {
+      const created = await host.createProject({
+        targetDir: path.join(root, "long-nl-host"),
+        name: "Long NL Host",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        autoBootstrapV1: false,
+      });
+      const hostRes = await host.resolveDeclaredNaturalLanguageEdit({
+        projectId: created.project.projectId,
+        projectSessionId: created.projectSessionId,
+        text: longPrompt,
+      });
+      expect(hostRes).toMatchObject({
+        kind: "not_declared",
+        impactScope: "unknown",
+        suggestedPath: "coding_agent",
+      });
+    } finally {
+      await host.closeProject();
+    }
   });
 
   it("serializes duplicate commands, persists idempotency and refuses forged/partial ACKs", async () => {

@@ -24,6 +24,8 @@ export {
 } from "./host-asset-adoption.js";
 
 export {
+  MAX_DECLARED_NL_EDIT_CANDIDATE_CHARS,
+  isDeclaredNaturalLanguageEditCandidate,
   resolveDeclaredNaturalLanguageEdit,
   type ResolveNaturalLanguageEditInput,
 } from "./natural-language-edit-router.js";
