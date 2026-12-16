@@ -36,6 +36,7 @@ import {
   type CloudPublishTargetInfo,
 } from "./index.js";
 import { renderLocalCloudQrSvg } from "./local-qr-svg.js";
+import { formatPublishErrorReason, formatPublishWarning, sanitizeRenderedPublishError } from "./publish-errors.js";
 
 // ============================================================================
 // Lightweight Safe DOM Harness (throws on any unsafe innerHTML assignment)
@@ -2678,6 +2679,246 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     expect(captured[2]?.publishOpId).toBe("op-2");
     expect(await hRetry.panel.publish()).toBeNull();
     expect(captured[3]?.publishOpId).toBe("op-3");
+  });
+
+  it.each(["zh-CN", "en-US"])("never trusts diagnostic suffixes after localized prefixes in %s", (locale) => {
+    const privateSuffix = " /opt/private/creator-key?access_token=opaque-value";
+    for (const prefix of ["当前版本", "发布失败：当前版本", "This version", "Pre-publish check failed · Retry: This version"]) {
+      expect(formatPublishErrorReason(prefix + privateSuffix, { locale })).not.toContain("opaque-value");
+      expect(sanitizeRenderedPublishError(prefix + privateSuffix, { locale })).not.toContain("/opt/");
+    }
+    for (const prefix of ["游戏已成功发布", "Your game is already published"]) {
+      expect(formatPublishWarning(prefix + privateSuffix, { locale })).not.toContain("opaque-value");
+    }
+    const warning = formatPublishErrorReason("Release published, but local published revision failed: visualDeliveryStatus" +
+      privateSuffix, { locale });
+    expect(warning).toContain(locale === "zh-CN" ? "无需重复上传" : "No need to upload again");
+    expect(warning).not.toContain("opaque-value");
+  });
+
+  it.each(["unlisted", "public"] as const)("blocks %s upload on a stale host confirmation despite local success", async (visibility) => {
+    const target = makeTarget({ revision: 5, casVersion: 7, artifactDigestHex: "e".repeat(64) });
+    for (const mismatch of ["key", "digest", "cas", "missing"] as const) {
+      let current = target;
+      let state: CloudShipCheckState = {
+        revKey: "sess-a:5", status: "failed", message: "Failed", artifactDigestHex: "e".repeat(64),
+      };
+      const run = vi.fn(async () => {
+        state = { ...state, status: "passed" };
+        return true;
+      });
+      const ensure = vi.fn(async () => {
+        if (mismatch === "missing") return null;
+        if (mismatch === "cas") current = { ...current, casVersion: 8 };
+        return {
+          ...state,
+          ...(mismatch === "key" ? { revKey: "sess-a:4" } : {}),
+          ...(mismatch === "digest" ? { artifactDigestHex: "d".repeat(64) } : {}),
+        };
+      });
+      const h = setupHarness({
+        target, getStageGuard: () => ({ kind: "ready", target: current }),
+        getShipCheckState: () => state, onRunFullShipCheck: run, onEnsureShipCheckReadiness: ensure,
+      });
+      await h.panel.refreshAll();
+      if (visibility === "public") h.container.querySelector('[data-cloud-visibility="public"]')!.click();
+      expect(await h.panel.handlePrimaryPublishClick()).toBeNull();
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(ensure).toHaveBeenCalledTimes(1);
+      expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
+    }
+  });
+
+  it("Item 336: recovers v5-style failed ship state in 1 click (1 check, 1 upload) for BOTH unlisted and public visibility, stops with 0 uploads when readiness re-check fails or drifts, and sanitizes bilingual protocol errors & post-publish warnings", async () => {
+    const V5_HEX = "5".repeat(64);
+
+    for (const visibility of ["unlisted", "public"] as const) {
+      const target = makeTarget({ revision: 5, casVersion: 7, artifactDigestHex: V5_HEX });
+      let shipState: CloudShipCheckState = {
+        revKey: "sess-a:5",
+        status: "failed",
+        message: 'Visual review v2 requires visualDeliveryStatus="visual_passed" (legacy proxy verdict is not sufficient)',
+        artifactDigestHex: V5_HEX,
+      };
+      const onRunFullShipCheck = vi.fn(async () => {
+        shipState = {
+          revKey: "sess-a:5",
+          status: "passed",
+          message: "已通过双视口发布体检，可直接在线分享",
+          artifactDigestHex: V5_HEX,
+        };
+        h.panel.notifyShipCheckChanged();
+        return true;
+      });
+      const onEnsureShipCheckReadiness = vi.fn(async () => shipState);
+
+      const h = setupHarness({
+        target,
+        getStageGuard: () => ({ kind: "ready", target }),
+        getShipCheckState: () => shipState,
+        onRunFullShipCheck,
+        onEnsureShipCheckReadiness,
+        bridge: {
+          cloudPublishRevision: vi.fn(async (req) => ({
+            ...makeBoundPublishResult(req),
+            warnings: [
+              'Release published, but local published revision status could not be updated: PromotionGateError: Cannot publish v5: visualDeliveryStatus="visual_passed" at /Users/kf/.pressmake/ledger.sqlite Bearer sk-live-secret12345',
+            ],
+          })),
+        },
+      });
+      await h.panel.refreshAll();
+
+      if (visibility === "public") {
+        h.container.querySelector('[data-cloud-visibility="public"]')!.click();
+      }
+      const btn = h.container.querySelector('[data-cloud-action="publish"]')!;
+      expect(btn.disabled).toBe(false);
+
+      const pendingPublish = h.panel.handlePrimaryPublishClick();
+      expect(await h.panel.handlePrimaryPublishClick()).toBeNull();
+      const published = await pendingPublish;
+      expect(published).not.toBeNull();
+      expect(onRunFullShipCheck).toHaveBeenCalledTimes(1);
+      expect(onEnsureShipCheckReadiness).toHaveBeenCalledTimes(1);
+      expect(h.bridge.cloudPublishRevision).toHaveBeenCalledTimes(1);
+      expect(h.bridge.cloudPublishRevision).toHaveBeenCalledWith(
+        expect.objectContaining({
+          revision: 5,
+          visibility,
+          expectedArtifactDigestHex: V5_HEX,
+        }),
+      );
+
+      // Post-publish warning MUST state clearly that the game was already published and leak ZERO internals
+      const resultText = h.container.querySelector('[data-cloud-section="result"]')?.textContent ?? "";
+      expect(resultText).toContain("游戏已成功发布到云端");
+      expect(resultText).toContain("无需重复上传");
+      expect(resultText).not.toContain("visualDeliveryStatus");
+      expect(resultText).not.toContain("/Users/kf");
+      expect(resultText).not.toContain("sk-live-secret");
+    }
+
+    // Post-check readiness failure (e.g., missing signed shared verification / machine gap) -> 0 uploads, no retry loop
+    const targetBlocked = makeTarget({ revision: 5, casVersion: 7, artifactDigestHex: V5_HEX });
+    let blockedState: CloudShipCheckState = {
+      revKey: "sess-a:5",
+      status: "failed",
+      message: "Failed",
+      artifactDigestHex: V5_HEX,
+    };
+    const blockedRun = vi.fn(async () => true);
+    const blockedEnsure = vi.fn(async () => {
+      blockedState = {
+        revKey: "sess-a:5",
+        status: "failed",
+        message: "shared_verification: signed shared browser verification missing at /Users/kf/app/suite.json",
+        artifactDigestHex: V5_HEX,
+      };
+      return blockedState;
+    });
+    const hBlocked = setupHarness({
+      target: targetBlocked,
+      getStageGuard: () => ({ kind: "ready", target: targetBlocked }),
+      getShipCheckState: () => blockedState,
+      onRunFullShipCheck: blockedRun,
+      onEnsureShipCheckReadiness: blockedEnsure,
+    });
+    await hBlocked.panel.refreshAll();
+    expect(await hBlocked.panel.handlePrimaryPublishClick()).toBeNull();
+    expect(blockedRun).toHaveBeenCalledTimes(1);
+    expect(blockedEnsure).toHaveBeenCalledTimes(1);
+    expect(hBlocked.bridge.cloudPublishRevision).not.toHaveBeenCalled();
+    const blockedAlert = hBlocked.container.querySelector('[data-cloud-alert="form-error"]')?.textContent ?? "";
+    expect(blockedAlert).toContain("签名浏览器验证");
+    expect(blockedAlert).not.toContain("/Users/kf");
+    expect(blockedAlert).not.toContain("shared_verification");
+
+    // Modal closed while onEnsureShipCheckReadiness is pending -> 0 uploads
+    let modalOpen = true;
+    const ensureDeferred = deferred<CloudShipCheckState | null>();
+    const hCloseReadiness = setupHarness({
+      target: targetBlocked,
+      getStageGuard: () => ({ kind: "ready", target: targetBlocked }),
+      getShipCheckState: () => ({
+        revKey: "sess-a:5",
+        status: "failed",
+        message: "Failed",
+        artifactDigestHex: V5_HEX,
+      }),
+      onRunFullShipCheck: vi.fn(async () => true),
+      onEnsureShipCheckReadiness: vi.fn(() => ensureDeferred.promise),
+      isModalOpen: () => modalOpen,
+    });
+    await hCloseReadiness.panel.refreshAll();
+    const pendingClick = hCloseReadiness.panel.handlePrimaryPublishClick();
+    await flushMicrotasks();
+    modalOpen = false;
+    hCloseReadiness.panel.notifyModalClosed();
+    ensureDeferred.resolve({
+      revKey: "sess-a:5",
+      status: "passed",
+      message: "Passed",
+      artifactDigestHex: V5_HEX,
+    });
+    expect(await pendingClick).toBeNull();
+    expect(hCloseReadiness.bridge.cloudPublishRevision).not.toHaveBeenCalled();
+
+    // English (en-US) sanitization of legacy visual-review-v2 error + unknown error with stack/path/token
+    const hEn = setupHarness({
+      locale: "en-US",
+      target: targetBlocked,
+      getStageGuard: () => ({ kind: "ready", target: targetBlocked }),
+      getShipCheckState: () => ({
+        revKey: "sess-a:5",
+        status: "passed",
+        message: "Passed",
+        artifactDigestHex: V5_HEX,
+      }),
+      bridge: {
+        cloudPublishRevision: vi.fn(async () => {
+          throw new Error(
+            'Cannot publish v5: visual-review-v2 requires digest-matching visualDeliveryStatus="visual_passed" (legacy proxy verdict is not sufficient)\n    at /Users/kf/voxa/ledger.ts:3879 Bearer ghp_secret1234567890',
+          );
+        }),
+      },
+    });
+    await hEn.panel.refreshAll();
+    expect(await hEn.panel.publish()).toBeNull();
+    const enAlert = hEn.container.querySelector('[data-cloud-alert="form-error"]')?.textContent ?? "";
+    expect(enAlert).toContain("The previous check was incomplete. Run it again for this version.");
+    expect(enAlert).not.toContain("visualDeliveryStatus");
+    expect(enAlert).not.toContain("legacy proxy verdict");
+    expect(enAlert).not.toContain("/Users/kf");
+    expect(enAlert).not.toContain("ghp_secret");
+
+    // English post-publish warning states already published without leaking internals
+    const hEnWarn = setupHarness({
+      locale: "en-US",
+      target: targetBlocked,
+      getStageGuard: () => ({ kind: "ready", target: targetBlocked }),
+      getShipCheckState: () => ({
+        revKey: "sess-a:5",
+        status: "passed",
+        message: "Passed",
+        artifactDigestHex: V5_HEX,
+      }),
+      bridge: {
+        cloudPublishRevision: vi.fn(async (req) => ({
+          ...makeBoundPublishResult(req),
+          warnings: [
+            'Release published, but local published revision status could not be updated: visualDeliveryStatus="visual_passed" /tmp/ledger.sqlite',
+          ],
+        })),
+      },
+    });
+    await hEnWarn.panel.refreshAll();
+    expect(await hEnWarn.panel.publish()).not.toBeNull();
+    const enWarnText = hEnWarn.container.querySelector('[data-cloud-section="result"]')?.textContent ?? "";
+    expect(enWarnText).toContain("Your game is already published online");
+    expect(enWarnText).toContain("No need to upload again");
+    expect(enWarnText).not.toContain("visualDeliveryStatus");
+    expect(enWarnText).not.toContain("/tmp/ledger.sqlite");
   });
 });
 

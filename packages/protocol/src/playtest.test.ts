@@ -980,12 +980,25 @@ describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
         relPath: "evidence/frames/" + id + "-" + kind + ".png",
       })),
     }));
-    // Real visual_passed with complete evidence unlocks formal visual delivery.
-    const v2PassedEv = makeBaseEvidence(v2Profile, {
+    // Complete frames alone permit distribution, never formal visual certification.
+    const barePass = makeBaseEvidence(v2Profile, {
       ...v2PendingEv,
       visualReviewEvidence: visualReviewManifests[0]!,
       visualReviewManifests,
       visualDeliveryStatus: "visual_passed",
+    });
+    expect(resolveVisualDeliveryStatus(barePass, v2Profile)).toBe("pending_visual_review");
+    expect(isVisuallyDeliverable(barePass, v2Profile)).toBe(false);
+    expect(evaluatePromotionGate(barePass, v2Profile, { ...expected, requireVisualDelivery: true }).promotable).toBe(false);
+    const v2PassedEv = makeBaseEvidence(v2Profile, {
+      ...barePass,
+      visualCriticVerdict: VisualCriticVerdictSchema.parse({
+        reviewVersion: 1, reviewerModelId: "independent", evidenceManifestHash: OTHER_DIGEST, artifactDigestHex: DIGEST,
+        blindIsolationVerified: true, overallScore: 86, minCriticalScore: 86,
+        dimensionScores: VisualCriticDimensionIdSchema.options.map(dimension =>
+          ({ dimension, score: 86, rationale: "Observed in motion" })),
+        confidence: 0.9, defects: [], unmetUserRequirements: [], decision: "visual_passed", reviewedAtIso: barePass.createdAt,
+      }),
     });
     expect(isVisuallyDeliverable(v2PassedEv, v2Profile)).toBe(true);
     expect(
@@ -1008,6 +1021,152 @@ describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
     const hardBlocked = evaluatePromotionGate(v2HardDefectEv, v2Profile, expected);
     expect(hardBlocked.promotable).toBe(false);
     expect(hardBlocked.reasons.some((r) => r.includes("HERO_FRAMING_OFF"))).toBe(true);
+
+    // 3. Matrix: requireVisualReviewFrames (creator ship gate) vs requireVisualDelivery (formal visual gate)
+    const score77Verdict = {
+      reviewVersion: 1 as const,
+      artifactDigestHex: DIGEST,
+      evidenceManifestHash: HASH("c"),
+      reviewerModelId: "gemini-2.5-pro",
+      blindIsolationVerified: true,
+      dimensionScores: [
+        { dimension: "composition_spatial_depth" as const, score: 78, rationale: "Solid layout." },
+        { dimension: "geometry_proportion" as const, score: 77, rationale: "Readable silhouettes." },
+        { dimension: "lighting_pbr_reflections" as const, score: 75, rationale: "Needs stronger highlights." },
+        { dimension: "atmosphere_color_cohesion" as const, score: 77, rationale: "Cohesive palette." },
+        { dimension: "motion_camera_craft" as const, score: 78, rationale: "Smooth follow cam." },
+        { dimension: "gameplay_readability" as const, score: 77, rationale: "Clear cues." },
+      ],
+      overallScore: 77,
+      minCriticalScore: 75,
+      defects: [],
+      unmetUserRequirements: [],
+      confidence: 0.9,
+      decision: "needs_targeted_refinement" as const,
+      reviewedAtIso: "2026-12-14T00:00:00.000Z",
+    };
+
+    const dualPendingEv = makeBaseEvidence(v2Profile, {
+      ...v2PendingEv,
+      visualReviewEvidence: visualReviewManifests[0]!,
+      visualReviewManifests,
+      visualDeliveryStatus: "pending_visual_review",
+    });
+    const dual77Ev = makeBaseEvidence(v2Profile, {
+      ...dualPendingEv,
+      visualDeliveryStatus: "visual_needs_refinement",
+      visualCriticVerdict: score77Verdict,
+    });
+
+    // Complete dual-viewport frames pass requireVisualReviewFrames even when pending or 77-score,
+    // while formal visual delivery (requireVisualDelivery: true) still blocks both!
+    expect(
+      evaluatePromotionGate(dualPendingEv, v2Profile, { ...expected, requireVisualReviewFrames: true }),
+    ).toEqual({ promotable: true, reasons: [] });
+    expect(
+      evaluatePromotionGate(dual77Ev, v2Profile, { ...expected, requireVisualReviewFrames: true }),
+    ).toEqual({ promotable: true, reasons: [] });
+    expect(
+      evaluatePromotionGate(dualPendingEv, v2Profile, { ...expected, requireVisualDelivery: true }).promotable,
+    ).toBe(false);
+    expect(
+      evaluatePromotionGate(dual77Ev, v2Profile, { ...expected, requireVisualDelivery: true }).promotable,
+    ).toBe(false);
+
+    // Missing mobile viewport manifest blocks BOTH requireVisualReviewFrames and requireVisualDelivery
+    const missingMobilePending = { ...v2PendingEv };
+    const missingMobileFramesGate = evaluatePromotionGate(missingMobilePending, v2Profile, {
+      ...expected,
+      requireVisualReviewFrames: true,
+    });
+    expect(missingMobileFramesGate.promotable).toBe(false);
+    expect(missingMobileFramesGate.reasons).toContain("Incomplete visual review frames for mobile");
+    expect(
+      evaluatePromotionGate(missingMobilePending, v2Profile, { ...expected, requireVisualDelivery: true })
+        .reasons,
+    ).toContain("Incomplete visual review frames for mobile");
+
+    // Wrong seed in viewport manifest (both schema-inconsistent and mismatched expected seed) blocks BOTH modes
+    const wrongSeedManifests = visualReviewManifests.map((m, idx) =>
+      idx === 1 ? { ...m, seed: 999 } : m,
+    );
+    const inconsistentSeedEv: PlaytestEvidence = {
+      ...dual77Ev,
+      visualReviewManifests: wrongSeedManifests,
+    };
+    expect(
+      evaluatePromotionGate(inconsistentSeedEv, v2Profile, { ...expected, requireVisualReviewFrames: true })
+        .promotable,
+    ).toBe(false);
+    expect(
+      evaluatePromotionGate(inconsistentSeedEv, v2Profile, { ...expected, requireVisualDelivery: true })
+        .promotable,
+    ).toBe(false);
+
+    const wrongSeedManifestsAll = visualReviewManifests.map((m) => ({ ...m, seed: 999 }));
+    const wrongSeedEv = makeBaseEvidence(v2Profile, {
+      ...dual77Ev,
+      seed: 999,
+      visualReviewEvidence: wrongSeedManifestsAll[0]!,
+      visualReviewManifests: wrongSeedManifestsAll,
+    });
+    expect(
+      evaluatePromotionGate(wrongSeedEv, v2Profile, { ...expected, requireVisualReviewFrames: true }).reasons,
+    ).toContain("Incomplete visual review frames for mobile");
+    expect(
+      evaluatePromotionGate(wrongSeedEv, v2Profile, { ...expected, requireVisualDelivery: true }).reasons,
+    ).toContain("Incomplete visual review frames for mobile");
+
+    // WebGPU same-frame anomaly blocks BOTH modes
+    const webgpuBadEv = makeBaseEvidence(v2Profile, {
+      ...dual77Ev,
+      environments: dual77Ev.environments.map((env) =>
+        env.viewportId === "desktop"
+          ? {
+              ...env,
+              gameplayCanvasBackend: "webgpu" as const,
+              frameTiming: {
+                source: "webgl-default-draw" as const,
+                firstSceneFrameMs: 120,
+                frameCount: 10,
+                steadyIntervals: 9,
+                steadyP50Ms: 16,
+                steadyP95Ms: 18,
+                steadyP99Ms: 20,
+                over50ms: 0,
+              },
+            }
+          : env,
+      ),
+    });
+    expect(
+      evaluatePromotionGate(webgpuBadEv, v2Profile, { ...expected, requireVisualReviewFrames: true }).reasons,
+    ).toContain("Missing same-frame WebGPU scene evidence for desktop");
+    expect(
+      evaluatePromotionGate(webgpuBadEv, v2Profile, { ...expected, requireVisualDelivery: true }).reasons,
+    ).toContain("Missing same-frame WebGPU scene evidence for desktop");
+
+    // Hard technical defect & explicit playabilityStatus="failed" block BOTH modes
+    expect(
+      evaluatePromotionGate(v2HardDefectEv, v2Profile, { ...expected, requireVisualReviewFrames: true })
+        .promotable,
+    ).toBe(false);
+    expect(
+      evaluatePromotionGate(v2HardDefectEv, v2Profile, { ...expected, requireVisualDelivery: true })
+        .promotable,
+    ).toBe(false);
+    const playabilityFailedEv = makeBaseEvidence(v2Profile, {
+      ...dual77Ev,
+      playabilityStatus: "failed",
+    });
+    expect(
+      evaluatePromotionGate(playabilityFailedEv, v2Profile, { ...expected, requireVisualReviewFrames: true })
+        .promotable,
+    ).toBe(false);
+    expect(
+      evaluatePromotionGate(playabilityFailedEv, v2Profile, { ...expected, requireVisualDelivery: true })
+        .promotable,
+    ).toBe(false);
   });
 
   it("wires visualCriticVerdict and gpuCapabilityProbe into resolveVisualDeliveryStatus strictly under visual-review-v2", () => {

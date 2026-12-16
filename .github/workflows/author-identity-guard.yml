@@ -81,12 +81,21 @@ jobs:
               echo "::error::Commit $sha has unexpected author: $an <$ae> (expected $EXPECTED_NAME <$EXPECTED_EMAIL>)"
               commit_ok=0
             fi
-            if [ "$cn" != "$EXPECTED_NAME" ] || [ "$ce" != "$EXPECTED_EMAIL" ]; then
+            if [[ "$cn" == "$EXPECTED_NAME" && "$ce" == "$EXPECTED_EMAIL" ]]; then
+              :
+            elif [[ "$EVENT_NAME" == "push" && "${GITHUB_REF:-}" == "refs/heads/main" && \
+                    "$cn" == "GitHub" && "$ce" == "noreply@github.com" ]]; then
+              :
+            else
               echo "::error::Commit $sha has unexpected committer: $cn <$ce> (expected $EXPECTED_NAME <$EXPECTED_EMAIL>)"
               commit_ok=0
             fi
-            if printf '%s\n%s\n%s\n%s\n%s\n' "$an" "$ae" "$cn" "$ce" "$trailers" | grep -Eiq "$FORBIDDEN_RE"; then
+            # Read all trailers. With pipefail, grep -q can turn a match into a false negative via SIGPIPE.
+            if printf '%s\n%s\n%s\n%s\n%s\n' "$an" "$ae" "$cn" "$ce" "$trailers" | grep -Ei "$FORBIDDEN_RE" > /dev/null; then
               echo "::error::Commit $sha contains a forbidden identity marker in author/committer/trailers."
+              commit_ok=0
+            elif [ "$?" -ne 1 ]; then
+              echo "::error::Commit $sha identity scan failed."
               commit_ok=0
             fi
 
@@ -102,4 +111,4 @@ jobs:
             exit 1
           fi
 
-          echo "Identity guard passed: verified $CHECKED commit(s) are authored and committed by $EXPECTED_NAME <$EXPECTED_EMAIL>."
+          echo "Identity guard passed: verified $CHECKED commit(s) satisfy the repository identity policy."

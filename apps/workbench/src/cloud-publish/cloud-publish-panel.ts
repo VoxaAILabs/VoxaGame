@@ -37,6 +37,13 @@ import {
   renderLocalCloudQrSvg,
   type ValidatedCloudQrPair,
 } from "./local-qr-svg.js";
+import {
+  detectLocaleFromTranslator,
+  formatPublishErrorReason,
+  formatPublishWarning,
+  formatShipCheckFailureSummary,
+  sanitizeRenderedPublishError,
+} from "./publish-errors.js";
 
 export type CloudPublishPanelMode = "pressmake-cloud" | "lan-qr" | "self-host";
 export type CloudReleasesFilter = "project" | "all";
@@ -1386,7 +1393,9 @@ export class CloudPublishPanel {
       if (gen !== this.generation || makeDraftKey(this.opts.getTarget()) !== draftKey) {
         return null;
       }
-      const msg = this.opts.t("pmCloud.cover.captureError", { error: errorToMessage(err) });
+      const msg = this.opts.t("pmCloud.cover.captureError", {
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+      });
       this.coverCaptureError = msg;
       this.opts.showToast?.(msg, 3800);
       return null;
@@ -1477,7 +1486,9 @@ export class CloudPublishPanel {
       return status;
     } catch (err) {
       if (gen !== this.generation || seq !== this.authReqSeq) return null;
-      this.authError = this.opts.t("pmCloud.auth.error", { error: errorToMessage(err) });
+      this.authError = this.opts.t("pmCloud.auth.error", {
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+      });
       return null;
     } finally {
       if (gen === this.generation && seq === this.authReqSeq) {
@@ -1504,7 +1515,9 @@ export class CloudPublishPanel {
       return result;
     } catch (err) {
       if (gen !== this.generation || seq !== this.authReqSeq) return null;
-      this.authError = this.opts.t("pmCloud.auth.error", { error: errorToMessage(err) });
+      this.authError = this.opts.t("pmCloud.auth.error", {
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+      });
       return null;
     } finally {
       if (gen === this.generation && seq === this.authReqSeq) {
@@ -1548,7 +1561,9 @@ export class CloudPublishPanel {
       return status;
     } catch (err) {
       if (gen !== this.generation || seq !== this.authReqSeq) return null;
-      this.authError = this.opts.t("pmCloud.auth.error", { error: errorToMessage(err) });
+      this.authError = this.opts.t("pmCloud.auth.error", {
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+      });
       return null;
     } finally {
       if (gen === this.generation && seq === this.authReqSeq) {
@@ -1586,7 +1601,9 @@ export class CloudPublishPanel {
       this.opts.showToast?.(this.opts.t("pmCloud.auth.loggedOutToast"), 2600);
     } catch (err) {
       if (gen !== this.generation || seq !== this.authReqSeq) return;
-      this.authError = this.opts.t("pmCloud.auth.error", { error: errorToMessage(err) });
+      this.authError = this.opts.t("pmCloud.auth.error", {
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+      });
     } finally {
       if (gen === this.generation && seq === this.authReqSeq) {
         this.authBusy = false;
@@ -1787,7 +1804,10 @@ export class CloudPublishPanel {
       this.quickFlowBanner = {
         tone: "warn",
         kind: "target-changed",
-        message: prepared.reason ?? this.opts.t("pmCloud.quick.targetChanged"),
+        message: formatPublishErrorReason(prepared.reason, {
+          locale: detectLocaleFromTranslator(this.opts.t),
+          fallback: this.opts.t("pmCloud.quick.targetChanged"),
+        }),
       };
       return;
     }
@@ -1863,7 +1883,13 @@ export class CloudPublishPanel {
       const prepared = await this.preparePublishTarget(expectedHandoff);
       if (!this.isFlowCurrent(flowSeq)) return;
       if (!prepared.ok || !prepared.target) {
-        this.publishError = prepared.reason ?? this.opts.t("pmCloud.quick.targetChanged");
+        const locale = detectLocaleFromTranslator(this.opts.t);
+        this.publishError = prepared.reason
+          ? sanitizeRenderedPublishError(prepared.reason, {
+              locale,
+              fallback: this.opts.t("pmCloud.quick.targetChanged"),
+            })
+          : this.opts.t("pmCloud.quick.targetChanged");
         await this.refreshAll();
         return;
       }
@@ -1876,7 +1902,10 @@ export class CloudPublishPanel {
       await this.continueQuickPublish(prepared.target, flowSeq, false);
     } catch (err) {
       if (this.isFlowCurrent(flowSeq)) {
-        this.publishError = this.opts.t("pmCloud.result.error", { error: errorToMessage(err) });
+        const locale = detectLocaleFromTranslator(this.opts.t);
+        this.publishError = this.opts.t("pmCloud.result.error", {
+          error: formatPublishErrorReason(err, { locale }),
+        });
       }
     } finally {
       this.finishQuickFlow(flowSeq);
@@ -1918,11 +1947,12 @@ export class CloudPublishPanel {
     this.lastPublishReused = false;
     this.render();
 
+    const locale = detectLocaleFromTranslator(this.opts.t);
     let result: CloudStageGuardActionResult;
     try {
       result = await this.opts.onStageGuardAction(guard.action.id, guard);
     } catch (err) {
-      result = { ok: false, errorMessage: errorToMessage(err) };
+      result = { ok: false, errorMessage: formatPublishErrorReason(err, { locale }) };
     } finally {
       if (gen === this.generation) this.stageGuardActionBusy = false;
     }
@@ -1931,7 +1961,9 @@ export class CloudPublishPanel {
       return false;
     }
     if (!result.ok) {
-      this.stageGuardActionError = result.errorMessage ?? "";
+      this.stageGuardActionError = result.errorMessage
+        ? sanitizeRenderedPublishError(result.errorMessage, { locale })
+        : "";
       this.syncDraftWithTarget();
       this.render();
       return false;
@@ -1957,7 +1989,9 @@ export class CloudPublishPanel {
       return true;
     } catch (err) {
       if (this.isFlowCurrent(flowSeq)) {
-        this.publishError = this.opts.t("pmCloud.result.error", { error: errorToMessage(err) });
+        this.publishError = this.opts.t("pmCloud.result.error", {
+          error: formatPublishErrorReason(err, { locale }),
+        });
       }
       return false;
     } finally {
@@ -2051,11 +2085,12 @@ export class CloudPublishPanel {
       this.lastPublishReused = false;
       this.render();
 
+      const sealLocale = detectLocaleFromTranslator(this.opts.t);
       let sealResult: CloudStageGuardActionResult;
       try {
         sealResult = await this.opts.onStageGuardAction!(guard.action.id, guard);
       } catch (err) {
-        sealResult = { ok: false, errorMessage: errorToMessage(err) };
+        sealResult = { ok: false, errorMessage: formatPublishErrorReason(err, { locale: sealLocale }) };
       } finally {
         if (gen === this.generation) {
           this.stageGuardActionBusy = false;
@@ -2067,7 +2102,12 @@ export class CloudPublishPanel {
         return null;
       }
       if (!sealResult.ok || !sealResult.target) {
-        this.formError = sealResult.errorMessage || this.opts.t("pmCloud.autoSeal.failed");
+        this.formError = sealResult.errorMessage
+          ? sanitizeRenderedPublishError(sealResult.errorMessage, {
+              locale: sealLocale,
+              fallback: this.opts.t("pmCloud.autoSeal.failed"),
+            })
+          : this.opts.t("pmCloud.autoSeal.failed");
         this.render();
         return null;
       }
@@ -2140,11 +2180,17 @@ export class CloudPublishPanel {
     this.lastPublishResult = null;
     this.render();
 
+    const locale = detectLocaleFromTranslator(this.opts.t);
     try {
       const before = await this.preparePublishTarget(target);
       if (!isCurrent()) return null;
       if (!before.ok) {
-        this.formError = before.reason ?? this.opts.t("pmCloud.quick.targetChanged");
+        this.formError = before.reason
+          ? sanitizeRenderedPublishError(before.reason, {
+              locale,
+              fallback: this.opts.t("pmCloud.quick.targetChanged"),
+            })
+          : this.opts.t("pmCloud.quick.targetChanged");
         return null;
       }
 
@@ -2159,19 +2205,59 @@ export class CloudPublishPanel {
         } finally {
           if (gen === this.generation) this.shipCheckBusyLocal = false;
         }
-        if (!isCurrent()) return null;
+        if (!isCurrent() || !isSameCloudPublishTarget(this.getReadyTarget(), target)) return null;
+        if (passed !== false && typeof this.opts.onEnsureShipCheckReadiness === "function") {
+          const confirmed = await this.opts.onEnsureShipCheckReadiness(target).catch(() => null);
+          if (!isCurrent() || !isSameCloudPublishTarget(this.getReadyTarget(), target)) return null;
+          const expectedKey = makeDraftKey(target)!;
+          const confirmedMatchesTarget =
+            confirmed !== null &&
+            confirmed.revKey === expectedKey &&
+            (!target.artifactDigestHex ||
+              confirmed.artifactDigestHex?.toLowerCase() === target.artifactDigestHex.toLowerCase());
+          if (!confirmedMatchesTarget || confirmed.status !== "passed") {
+            const shipAfterConfirm = this.resolveEffectiveShipCheck(target);
+            const failSource =
+              confirmedMatchesTarget && confirmed.status === "failed"
+                ? confirmed.reasons?.length
+                  ? formatShipCheckFailureSummary(confirmed.reasons, { locale })
+                  : confirmed.message
+                : shipAfterConfirm.state?.status === "failed"
+                  ? shipAfterConfirm.state.reasons?.length
+                    ? formatShipCheckFailureSummary(shipAfterConfirm.state.reasons, { locale })
+                    : shipAfterConfirm.state.message
+                  : undefined;
+            this.formError = failSource
+              ? sanitizeRenderedPublishError(failSource, {
+                  locale,
+                  fallback: this.opts.t("pmCloud.shipCheck.blockedError"),
+                })
+              : this.opts.t("pmCloud.shipCheck.blockedError");
+            return null;
+          }
+        }
         const shipAfter = this.resolveEffectiveShipCheck(target);
         if (passed === false || !shipAfter.canPublish) {
-          this.formError =
-            shipAfter.state?.status === "failed" && shipAfter.state.message
-              ? shipAfter.state.message
-              : this.opts.t("pmCloud.shipCheck.blockedError");
+          const failSource =
+            shipAfter.state?.status === "failed"
+              ? shipAfter.state.reasons?.length
+                ? formatShipCheckFailureSummary(shipAfter.state.reasons, { locale })
+                : shipAfter.state.message
+              : undefined;
+          this.formError = failSource
+            ? sanitizeRenderedPublishError(failSource, {
+                locale,
+                fallback: this.opts.t("pmCloud.shipCheck.blockedError"),
+              })
+            : this.opts.t("pmCloud.shipCheck.blockedError");
           return null;
         }
       }
     } catch (err) {
       if (isCurrent()) {
-        this.formError = this.opts.t("pmCloud.result.error", { error: errorToMessage(err) });
+        this.formError = this.opts.t("pmCloud.result.error", {
+          error: formatPublishErrorReason(err, { locale }),
+        });
       }
       return null;
     } finally {
@@ -2288,7 +2374,12 @@ export class CloudPublishPanel {
       const prep = await this.preparePublishTarget(target);
       if (!isCurrentPreCommit()) return false;
       if (!prep.ok) {
-        this.publishError = prep.reason ?? this.opts.t("pmCloud.quick.targetChanged");
+        this.publishError = prep.reason
+          ? sanitizeRenderedPublishError(prep.reason, {
+              locale: detectLocaleFromTranslator(this.opts.t),
+              fallback: this.opts.t("pmCloud.quick.targetChanged"),
+            })
+          : this.opts.t("pmCloud.quick.targetChanged");
         return false;
       }
       return true;
@@ -2414,7 +2505,9 @@ export class CloudPublishPanel {
       } else {
         this.publishError = interruptedCommit
           ? this.opts.t("pmCloud.result.confirmRetry")
-          : this.opts.t("pmCloud.result.error", { error: errorToMessage(err) });
+          : this.opts.t("pmCloud.result.error", {
+              error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+            });
         this.opts.showToast?.(this.publishError, 4200);
       }
       return null;
@@ -2457,7 +2550,9 @@ export class CloudPublishPanel {
     } catch (err) {
       if (this.activePublish === active) {
         this.canceling = false;
-        this.publishError = this.opts.t("pmCloud.result.error", { error: errorToMessage(err) });
+        this.publishError = this.opts.t("pmCloud.result.error", {
+          error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+        });
         this.render();
       }
       return false;
@@ -2497,7 +2592,7 @@ export class CloudPublishPanel {
             projectSessionId: target.projectSessionId,
           })
           .catch((err) => {
-            errors.push(errorToMessage(err));
+            errors.push(formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }));
             return null;
           })
       : Promise.resolve(null);
@@ -2509,7 +2604,7 @@ export class CloudPublishPanel {
             ...(this.releasesFilter === "project" && target ? { projectId: target.projectId } : {}),
           })
           .catch((err) => {
-            errors.push(errorToMessage(err));
+            errors.push(formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }));
             return null;
           })
       : Promise.resolve(null);
@@ -2588,7 +2683,9 @@ export class CloudPublishPanel {
       return updated;
     } catch (err) {
       if (!this.isCurrent(gen, sessionId)) return null;
-      const msg = this.opts.t("pmCloud.releases.actionError", { error: errorToMessage(err) });
+      const msg = this.opts.t("pmCloud.releases.actionError", {
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+      });
       this.releasesError = msg;
       this.opts.showToast?.(msg, 3800);
       return null;
@@ -2628,7 +2725,9 @@ export class CloudPublishPanel {
       return updated;
     } catch (err) {
       if (!this.isCurrent(gen, sessionId)) return null;
-      const msg = this.opts.t("pmCloud.releases.actionError", { error: errorToMessage(err) });
+      const msg = this.opts.t("pmCloud.releases.actionError", {
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+      });
       this.releasesError = msg;
       this.opts.showToast?.(msg, 3800);
       return null;
@@ -2680,7 +2779,9 @@ export class CloudPublishPanel {
       return updated;
     } catch (err) {
       if (!this.isCurrent(gen, sessionId)) return null;
-      const msg = this.opts.t("pmCloud.releases.actionError", { error: errorToMessage(err) });
+      const msg = this.opts.t("pmCloud.releases.actionError", {
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+      });
       this.editError = msg;
       this.opts.showToast?.(msg, 3800);
       return null;
@@ -2736,7 +2837,9 @@ export class CloudPublishPanel {
       return true;
     } catch (err) {
       if (!this.isCurrent(gen, sessionId)) return false;
-      const msg = this.opts.t("pmCloud.releases.actionError", { error: errorToMessage(err) });
+      const msg = this.opts.t("pmCloud.releases.actionError", {
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+      });
       this.releasesError = msg;
       this.opts.showToast?.(msg, 3800);
       return false;
@@ -3577,13 +3680,15 @@ export class CloudPublishPanel {
     });
     ctaStack.appendChild(btnPublish);
 
-    const combinedError = this.formError || this.publishError || this.stageGuardActionError;
-    if (combinedError) {
+    const rawCombinedError = this.formError || this.publishError || this.stageGuardActionError;
+    if (rawCombinedError) {
       const errEl = document.createElement("p");
       errEl.className = "pm-pub-error-text";
       errEl.setAttribute("role", "alert");
       errEl.dataset.cloudAlert = "form-error";
-      errEl.textContent = combinedError;
+      errEl.textContent = sanitizeRenderedPublishError(rawCombinedError, {
+        locale: detectLocaleFromTranslator(this.opts.t),
+      });
       ctaStack.appendChild(errEl);
     }
 
@@ -4167,10 +4272,11 @@ export class CloudPublishPanel {
       warnSummary.textContent = t("pmCloud.result.warnings");
       const warnBody = document.createElement("div");
       warnBody.className = "pm-pub-disclosure-body";
+      const warningLocale = detectLocaleFromTranslator(this.opts.t);
       for (const warning of summary.warnings) {
         const p = document.createElement("p");
         p.className = "pm-pub-note";
-        p.textContent = warning;
+        p.textContent = formatPublishWarning(warning, { locale: warningLocale });
         warnBody.appendChild(p);
       }
       warnDetails.append(warnSummary, warnBody);

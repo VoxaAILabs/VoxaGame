@@ -101,6 +101,7 @@ export async function prepareSealedArtifactForCloudPublishOp(
     try {
       const rev = ctx.ledger.assertRevisionPublishable(ctx.project.projectId, req.revision, {
         allowPreviewPublish: req.publication === "preview",
+        purpose: "creator_distribution",
       });
       if (
         !(await hasVerifiedSharedShipEvidence(ctx, rev, ctx.ledger.getEvidence(rev.evidenceId)))
