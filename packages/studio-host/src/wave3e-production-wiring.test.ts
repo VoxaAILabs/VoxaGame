@@ -2413,6 +2413,7 @@ describe("Managed 3D model replacement dual-viewport usage evidence & cold-edit 
       let baselineHash = "";
       let replacementHash = "";
       let candidateAuditRuns = 0;
+      let metadataEdits = 0;
       let capturedHandoffPrompt = "";
 
       playtest.run = async (params) => {
@@ -2578,7 +2579,28 @@ describe("Managed 3D model replacement dual-viewport usage evidence & cold-edit 
                     JSON.stringify({ ...existingDesign, gameTitle: "Updated Cold Title" }, null, 2),
                     "utf8",
                   );
-                  await writeFile(path.join(req.workspaceDir, "src/main.ts"), "export const v = 3;\n");
+                  metadataEdits++;
+                  const file = path.join(req.workspaceDir, "assets/slot-adoptions.json");
+                  const adoptions = JSON.parse(await readFile(file, "utf8"));
+                  const slot = adoptions.slots["street-lamp-hero"];
+                  // Bind the manifest after production, then remove it for two edits.
+                  await writeFile(path.join(req.workspaceDir, "src/assets.manifest.json"), JSON.stringify({
+                    schemaVersion: 1, slots: [2, 3].includes(metadataEdits) ? [] : [{
+                      slotId: slot.slotId, label: "Lamp", kind: "model3d",
+                      adoptedPath: slot.primaryGlbRelPath, adoptedHash: replacementHash,
+                      provenance: { source: "procedural", license: "CC0" },
+                    }],
+                  }));
+                  if (metadataEdits === 5) {
+                    // Rewrite provenance and its claimed digest together. The following
+                    // edit keeps the forged pair, so checking just the parent would pass.
+                    const proofFile = path.join(req.workspaceDir, slot.provenanceRelPath);
+                    const rewritten = Buffer.from((await readFile(proofFile, "utf8")) + "\n");
+                    await writeFile(proofFile, rewritten);
+                    slot.provenanceSha256Hex = sha256Hex(rewritten);
+                    await writeFile(file, JSON.stringify(adoptions));
+                  }
+                  await writeFile(path.join(req.workspaceDir, "src/main.ts"), `export const v = ${metadataEdits + 2};\n`);
                   return {
                     attemptId: req.attemptId,
                     disposition: "settled",
@@ -2699,9 +2721,21 @@ describe("Managed 3D model replacement dual-viewport usage evidence & cold-edit 
             expect(edit.committed, edit.errorMessage).toBe(true);
             expect(coldCtx.assetProductionJobs).toBeDefined();
             const refreshed = (await loadCreationJobReceipt(dir))!;
+            expect(refreshed.machineChecks?.at(-1)).toMatchObject({ revision: 3, blender: "satisfied" });
             expect(refreshed.unmetRequirements).not.toEqual(
               expect.arrayContaining([expect.stringMatching(/Blender pipeline gap/i)]),
             );
+            for (const revision of [4, 5, 6, 7, 8]) {
+              const { pointers } = await host.getProjectState();
+              const change = await host.submitAgentTurn({
+                projectId: reopened.project.projectId, projectSessionId: reopened.projectSessionId,
+                expectedRevision: pointers.previewRev!, expectedCasVersion: pointers.casVersion,
+                prompt: "Update title metadata again",
+              });
+              expect(change.committed, change.errorMessage).toBe(true);
+              const changed = (await loadCreationJobReceipt(dir))!;
+              expect(changed.machineChecks?.at(-1)).toMatchObject({ revision, blender: revision === 6 ? "satisfied" : "unmet" });
+            }
           }
         } else if (mode === "stale_mobile") {
           expect(candidateAuditRuns).toBe(1);

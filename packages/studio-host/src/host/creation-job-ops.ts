@@ -26,6 +26,7 @@ import {
 } from "@pressmake/core";
 import {
   AssetsManifestSchema,
+  AssetStageReceiptSchema,
   BlenderLibraryRecipeIdSchema,
   BlenderLodTargetsSchema,
   BlenderSourceProvenanceSchema,
@@ -96,6 +97,7 @@ import { assetUpgradeGuidance, bootstrapPlayableScope } from "../director/fast-f
 import { updateBlankProjectConstraintsOp } from "./turn-helpers/constraints-updates.js";
 import { createDeterministicStudioSession } from "../project-lifecycle.js";
 import type { ActiveCreationJobEntry, OpenProjectSession, StudioHostOpsContext } from "./types.js";
+import { artifactSceneAudit } from "./turn-helpers/surface-feedback.js";
 import { evaluateExplicitFrameRateGaps } from "./turn-helpers/refinement-decision.js";
 
 const SLOT_ADOPTIONS_REL_PATH = "assets/slot-adoptions.json";
@@ -160,6 +162,10 @@ interface PersistedSlotRollbackEntry {
   readonly baseCasVersion?: number;
   readonly token: string;
   readonly slotId: string;
+  /** Host-only anchor for the exact binding issued before the candidate can edit it. */
+  readonly slotDigest?: string;
+  /** Monotonic even if the author first installs the manifest after production. */
+  readonly manifestBound?: boolean;
   readonly previousSlotRecord: PersistedSlotAdoptionRecord | null;
   /** Version 1 tokens from before per-slot rollback. */
   readonly previousManifestRaw?: string | null;
@@ -587,6 +593,7 @@ async function applySlotChange(ctx: OpenProjectSession, workspace: string, chang
         ? { attemptId: ctx.ledger.getProjectSyncState(ctx.project.projectId)!.activeAttemptId! } : {}),
       token, slotId, previousSlotRecord: current ?? null, previousSlot: slot ?? null,
       jobKey: adoption.jobKey, adoptedPath, adoptedHash, createdAtIso: now,
+      ...(adoption.track === "blender-managed" ? { slotDigest: slotBindingDigest(slots[slotId]!) } : {}),
     };
     // Prewrite the undo data. It is unreachable unless publication succeeds and
     // the manager associates the token with this specific job.
@@ -1037,6 +1044,13 @@ export async function blenderStageContext(executor: BlenderRunner | undefined, s
   }
 }
 
+function slotBindingDigest(slot: PersistedSlotAdoptionRecord) {
+  // A cached retry may publish the earlier sealed copy of the identical job.
+  // The timestamp belongs to the undo grant, not to the source binding.
+  const { adoptedAtIso: _timestamp, ...binding } = slot;
+  return sha256Hex(Buffer.from(canonicalJson(binding)));
+}
+
 function matchesSlot(slot: PersistedSlotAdoptionRecord | undefined, job: PersistedAssetJobRecord) {
   const primary = job.entries.find(e => e.lodTier === "near-0-30m") ?? job.entries[0];
   return !!slot && !!primary && slot.jobId === job.jobId && slot.outputRelDir === job.outputRelDir && Array.isArray(slot.entries) && slot.slotId === job.slotId && slot.track === job.track &&
@@ -1081,14 +1095,25 @@ export function verifyAssetStageReceipt(
   }
   const trace = job.assetReceipt;
   if (!trace) return "insufficient_provenance";
+  const receipt = job.blenderReceipt;
+  if (!AssetStageReceiptSchema.safeParse(trace).success || !receipt ||
+      !BlenderAssetJobReceiptSchema.safeParse(receipt).success || receipt.status !== "completed" ||
+      receipt.slotId !== job.slotId || !job.blenderJobReceipts.includes(receipt.jobKey) ||
+      canonicalJson(receipt.lodEntries) !== canonicalJson(job.entries) ||
+      (receipt.mode === "sandboxed-script" && !trace.scriptSourceSha256) ||
+      job.entries.some(entry => entry.slotId !== job.slotId || !entry.glbRelPath.startsWith(job.outputRelDir + "/"))) {
+    return "mismatch";
+  }
   const baseMatches =
     trace.jobKey === job.jobKey &&
     trace.slotId === job.slotId &&
     trace.outputSha256Hex === job.artifactDigestHex &&
     canonicalJson(trace.lodEntries) === canonicalJson(job.entries);
   if (!baseMatches) return "mismatch";
-  if (options?.requireAdopted) {
+  if (options?.requireAdopted || job.adopted || job.adoptedCasVersion !== undefined ||
+      trace.stages[2] === "adopted" || trace.adoptedCasVersion !== undefined) {
     const adoptedMatches =
+      job.adopted &&
       trace.stages[2] === "adopted" &&
       trace.adoptedCasVersion === job.adoptedCasVersion &&
       job.adoptedCasVersion !== undefined &&
@@ -1136,6 +1161,8 @@ export async function verifyBlenderSlotProvenance(
     return { status: "mismatch", reason: "Incomplete or non-offline provenance reference" };
   }
   if (
+    (prev?.provenanceRelPath && slot.provenanceRelPath !== prev.provenanceRelPath) ||
+    (prev?.provenanceSha256Hex && slot.provenanceSha256Hex !== prev.provenanceSha256Hex) ||
     (options?.expectedProvenanceRelPath && slot.provenanceRelPath !== options.expectedProvenanceRelPath) ||
     (options?.expectedProvenanceSha256Hex && slot.provenanceSha256Hex !== options.expectedProvenanceSha256Hex)
   ) {
@@ -1152,10 +1179,13 @@ export async function verifyBlenderSlotProvenance(
     }
     const proof = parsed.data;
     if (
+      proof.jobId !== slot.jobId ||
       proof.jobKey !== slot.jobKey ||
       proof.slotId !== slot.slotId ||
       proof.artifacts.artifactDigestHex.toLowerCase() !== slot.artifactDigestHex.toLowerCase() ||
-      proof.artifacts.primaryGlbRelPath !== slot.primaryGlbRelPath
+      proof.artifacts.primaryGlbRelPath !== slot.primaryGlbRelPath ||
+      proof.artifacts.primaryGlbSha256Hex.toLowerCase() !==
+        slot.entries.find(entry => entry.glbRelPath === slot.primaryGlbRelPath)?.glbSha256Hex.toLowerCase()
     ) {
       return { status: "mismatch", reason: "Provenance metadata does not match slot adoption" };
     }
@@ -1166,6 +1196,7 @@ export async function verifyBlenderSlotProvenance(
           (lod) =>
             lod.lodTier === entry.lodTier &&
             lod.glbRelPath === entry.glbRelPath &&
+            lod.triangleCount === entry.triangleCount && lod.materialCount === entry.materialCount &&
             lod.glbSha256Hex.toLowerCase() === entry.glbSha256Hex.toLowerCase(),
         ),
       )
@@ -1175,16 +1206,23 @@ export async function verifyBlenderSlotProvenance(
     const job = options?.job;
     if (job) {
       if (
-        job.jobKey !== slot.jobKey ||
-        job.slotId !== slot.slotId ||
-        job.artifactDigestHex?.toLowerCase() !== slot.artifactDigestHex.toLowerCase()
+        !matchesSlot(slot, job) ||
+        job.blenderReceipt?.mode !== proof.mode || job.blenderReceipt.seed !== proof.seed ||
+        job.blenderReceipt.originMode !== proof.originMode || job.blenderReceipt.sandboxMode !== proof.policy.sandboxMode
       ) {
         return { status: "mismatch", reason: "Job record does not match slot adoption" };
       }
-      if (job.assetReceipt?.scriptSourceSha256 && proof.scriptSourceSha256 &&
-          job.assetReceipt.scriptSourceSha256.toLowerCase() !== proof.scriptSourceSha256.toLowerCase()) {
-        return { status: "mismatch", reason: "Job script digest does not match provenance" };
+      const trace = job.assetReceipt;
+      if (!trace) return { status: "insufficient_provenance", reason: "No issued stage receipt" };
+      if (trace.scriptSourceSha256?.toLowerCase() !== proof.scriptSourceSha256?.toLowerCase() ||
+          new Set(proof.inputs.map(input => input.name)).size !== proof.inputs.length ||
+          canonicalJson(trace.inputAssetHashes) !== canonicalJson(Object.fromEntries(
+            proof.inputs.map(input => [input.name, input.sha256Hex])))) {
+        return { status: "mismatch", reason: "Script or input digests diverged from production receipt" };
       }
+    }
+    if (proof.mode === "sandboxed-script" && (!proof.scriptRelPath || !proof.scriptSourceSha256)) {
+      return { status: "mismatch", reason: "Retained Blender script binding missing" };
     }
     if (proof.scriptRelPath) {
       if (
@@ -1196,14 +1234,17 @@ export async function verifyBlenderSlotProvenance(
       }
     }
     const expectedScriptDigest = (job?.assetReceipt?.scriptSourceSha256 ?? proof.scriptSourceSha256)?.toLowerCase();
-    if (slot.scriptPath) {
-      if (!expectedScriptDigest || !(await matchesFileHash(slot.scriptPath, expectedScriptDigest))) {
+    const editable = slot.scriptPath ?? proof.originalScriptPath;
+    if (editable) {
+      if ((proof.originalScriptPath && proof.originalScriptPath !== editable) ||
+          !expectedScriptDigest || !(await matchesFileHash(editable, expectedScriptDigest))) {
         return { status: "mismatch", reason: "Editable Blender script missing or tampered" };
       }
     }
     for (const input of proof.inputs) {
       if (
         !isOfflineArtSourcePath(input.relPath) ||
+        (input.originalPath && !(await matchesFileHash(input.originalPath, input.sha256Hex.toLowerCase()))) ||
         !(await matchesFileHash(input.relPath, input.sha256Hex.toLowerCase()))
       ) {
         return { status: "mismatch", reason: `Retained input "${input.name}" missing or tampered` };
@@ -1214,7 +1255,8 @@ export async function verifyBlenderSlotProvenance(
     const { rawGlbRelPath, rawGlbSha256Hex, rawBlendRelPath, rawBlendSha256Hex } = proof.artifacts;
     const jobRawGlb = job?.blenderReceipt?.rawGlbRelPath;
     const jobRawGlbHash = jobRawGlb ? job.rawHashes?.[jobRawGlb]?.toLowerCase() : undefined;
-    if (jobRawGlb && jobRawGlbHash && (rawGlbRelPath !== jobRawGlb || rawGlbSha256Hex?.toLowerCase() !== jobRawGlbHash)) {
+    if (Boolean(rawGlbRelPath) !== Boolean(rawGlbSha256Hex) ||
+        (job && (rawGlbRelPath !== jobRawGlb || rawGlbSha256Hex?.toLowerCase() !== jobRawGlbHash))) {
       return { status: "mismatch", reason: "Provenance raw GLB metadata diverged from job receipt" };
     }
     if (rawGlbRelPath) {
@@ -1224,7 +1266,8 @@ export async function verifyBlenderSlotProvenance(
     }
     const jobRawBlend = job?.blenderReceipt?.rawBlendRelPath;
     const jobRawBlendHash = jobRawBlend ? job.rawHashes?.[jobRawBlend]?.toLowerCase() : undefined;
-    if (jobRawBlend && jobRawBlendHash && (rawBlendRelPath !== jobRawBlend || rawBlendSha256Hex?.toLowerCase() !== jobRawBlendHash)) {
+    if (Boolean(rawBlendRelPath) !== Boolean(rawBlendSha256Hex) ||
+        (job && (rawBlendRelPath !== jobRawBlend || rawBlendSha256Hex?.toLowerCase() !== jobRawBlendHash))) {
       return { status: "mismatch", reason: "Provenance raw .blend metadata diverged from job receipt" };
     }
     if (rawBlendRelPath) {
@@ -1274,6 +1317,7 @@ export async function preservesBlenderAdoption(ctx: OpenProjectSession, sourceRe
         return false;
       }
     };
+    const jobs = ctx.assetProductionJobs?.getPersistedRecords();
     let retained = false;
     for (const slot of Object.values(slots)) {
       if (slot.track !== "blender-managed") continue;
@@ -1292,12 +1336,17 @@ export async function preservesBlenderAdoption(ctx: OpenProjectSession, sourceRe
         const snapScript = files.files.find((f) => f.path === slot.scriptPath);
         if (!snapScript || !(await workspaceMatches(slot.scriptPath, snapScript.sha256Hex))) return false;
       }
-      const snapProv = await verifySnapshotBlenderProvenance(slot, files);
+      const job = jobs?.find(record => record.jobKey === slot.jobKey && record.slotId === slot.slotId);
+      if (!job && slot.provenanceRelPath) return false;
+      if (job && (!matchesSlot(slot, job) || verifyAssetStageReceipt(job,
+          ctx.ledger.getProjectSyncState(ctx.project.projectId)?.casVersion ?? -1,
+          { requireAdopted: true }) !== "verified")) return false;
+      const snapProv = await verifySnapshotBlenderProvenance(slot, files, job ? { job } : {});
       const diskProv = await verifyBlenderSlotProvenance(
         candidate,
         (rel) => tracked.readBytes(rel).catch(() => null),
         workspaceMatches,
-        { previousSlot: slot },
+        { previousSlot: slot, ...(job ? { job } : {}) },
       );
       if (snapProv.status === "mismatch" || diskProv.status === "mismatch") return false;
       if (snapProv.status === "verified" && diskProv.status !== "verified") return false;
@@ -1328,6 +1377,70 @@ export function stageModelGrants(journal: import("@pressmake/core").MediaJobJour
   });
 }
 
+async function verifiedBlenderAdoptions(ctx: OpenProjectSession, revision: RevisionRecord, casVersion: number) {
+  const adopted: string[] = [];
+  const projectId = ctx.project.projectId;
+  const records = ctx.assetProductionJobs?.getPersistedRecords().filter(job => job.adopted && job.track === "blender-managed");
+  if (!records?.length) return adopted;
+  try {
+    const bytes = await ctx.store.readSourceFile(revision.sourceRev, SLOT_ADOPTIONS_REL_PATH);
+    if (!bytes) return adopted;
+    const slots = (JSON.parse(bytes) as PersistedSlotAdoptionsFile).slots;
+    const files = await ctx.store.openSourceSnapshot(revision.sourceRev);
+    const manifestBytes = await ctx.store.readSourceFile(revision.sourceRev, MANIFEST_PATH);
+    const manifest = manifestBytes !== null ? AssetsManifestSchema.parse(JSON.parse(manifestBytes)) : undefined;
+    // Carry forward historical manifest/provenance bindings from the prior revision to block silent downgrade edits.
+    const priorRevision = revision.parentRevision ? ctx.ledger.getRevision(projectId, revision.parentRevision) : null;
+    const priorManifestBytes = priorRevision ? await ctx.store.readSourceFile(priorRevision.sourceRev, MANIFEST_PATH) : null;
+    const priorManifest = priorManifestBytes ? AssetsManifestSchema.parse(JSON.parse(priorManifestBytes)) : undefined;
+    const priorSlotsBytes = priorRevision ? await ctx.store.readSourceFile(priorRevision.sourceRev, SLOT_ADOPTIONS_REL_PATH) : null;
+    const priorSlots = priorSlotsBytes ? (JSON.parse(priorSlotsBytes) as PersistedSlotAdoptionsFile).slots : undefined;
+    const rollbackFile = path.join(ctx.canonicalWorkspaceDir, SLOT_ROLLBACKS_REL_PATH);
+    await assertNoSymlinkPath(rollbackFile, { leaf: "file", allowMissing: true });
+    const history = await readJsonFileOrNull<PersistedSlotRollbacksFile>(rollbackFile);
+    let updatedHistory = false;
+    for (const record of records) {
+      const slot = slots?.[record.slotId];
+      if (!slot || !record.blenderReceipt || !matchesSlot(slot, record) ||
+          verifyAssetStageReceipt(record, casVersion, { requireAdopted: true }) !== "verified") continue;
+      const priorSameJob = priorSlots?.[record.slotId]?.jobKey === record.jobKey ? priorSlots[record.slotId] : undefined;
+      // Match the host-issued binding even after two or more metadata edits. A new
+      // adoption of a cached job may legitimately bind a different editable script.
+      const grant = record.rollbackToken ? history?.rollbacks[record.rollbackToken] : undefined;
+      if (record.rollbackToken && (!grant || grant.token !== record.rollbackToken ||
+          (grant.projectId && grant.projectId !== projectId) || grant.slotId !== slot.slotId || grant.jobKey !== record.jobKey ||
+          (grant.slotDigest && grant.slotDigest !== slotBindingDigest(slot)))) continue;
+      const binding = manifest?.slots.find(s => s.slotId === slot.slotId);
+      const wasManifestBound = Boolean(grant?.manifestBound || grant?.previousSlot ||
+        priorManifest?.slots.some(s => s.slotId === slot.slotId));
+      if (verifyManifestSlotBinding(binding, slot, { wasManifestBound }) === "mismatch") {
+        continue;
+      }
+      const provCheck = await verifySnapshotBlenderProvenance(slot, files, {
+        job: record,
+        ...(!grant?.slotDigest && priorSameJob ? { previousSlot: priorSameJob } : {}),
+      });
+      if (provCheck.status !== "verified" || !record.entries.every(lod =>
+          files.files.some(file => file.path === lod.glbRelPath && file.sha256Hex === lod.glbSha256Hex))) continue;
+      if (history && grant && binding && !grant.previousSlot && !grant.manifestBound) {
+        history.rollbacks[grant.token] = { ...grant, manifestBound: true };
+        updatedHistory = true;
+      }
+      adopted.push(record.blenderReceipt.jobKey);
+    }
+    if (updatedHistory) {
+      // Under the same project lock as slot adoption. Preserve all undo payloads.
+      const live = ctx.ledger.getProjectSyncState(projectId);
+      if (live?.casVersion !== casVersion || live.previewRev !== revision.revision) return [];
+      await atomicWriteJsonFile(rollbackFile, history);
+    }
+  } catch {
+    // Corrupt metadata cannot establish adoption. Still checkpoint the current gaps.
+    return [];
+  }
+  return adopted;
+}
+
 // Called under the project lock. A cached job or a generated but unused file is not adoption.
 export async function refreshCreationChecks(ctx: OpenProjectSession, manager: CreationJobManager,
   revision: RevisionRecord, proof: PlaytestEvidence, casVersion: number, attemptId: string, userEdit = false,
@@ -1336,47 +1449,7 @@ export async function refreshCreationChecks(ctx: OpenProjectSession, manager: Cr
   if (proof.artifactDigestHex !== revision.artifactDigestHex || !proof.promotable) {
     throw new LedgerConflictError("Creation checkpoint evidence changed");
   }
-  const adopted: string[] = [];
-  if (ctx.assetProductionJobs) {
-    const bytes = await ctx.store.readSourceFile(revision.sourceRev, SLOT_ADOPTIONS_REL_PATH);
-    const slots = bytes ? (JSON.parse(bytes.toString()) as PersistedSlotAdoptionsFile).slots : {};
-    const files = await ctx.store.openSourceSnapshot(revision.sourceRev);
-    const manifestBytes = await ctx.store.readSourceFile(revision.sourceRev, MANIFEST_PATH);
-    const manifest = manifestBytes ? AssetsManifestSchema.parse(JSON.parse(manifestBytes)) : undefined;
-    // Carry forward historical manifest/provenance bindings from the prior revision to block silent downgrade edits.
-    const priorRevision = revision.revision > 1 ? ctx.ledger.getRevision(projectId, revision.revision - 1) : null;
-    const priorManifestBytes = priorRevision ? await ctx.store.readSourceFile(priorRevision.sourceRev, MANIFEST_PATH).catch(() => null) : null;
-    const priorManifest = priorManifestBytes ? AssetsManifestSchema.parse(JSON.parse(priorManifestBytes)) : undefined;
-    const priorSlotsBytes = priorRevision ? await ctx.store.readSourceFile(priorRevision.sourceRev, SLOT_ADOPTIONS_REL_PATH).catch(() => null) : null;
-    const priorSlots = priorSlotsBytes ? (JSON.parse(priorSlotsBytes) as PersistedSlotAdoptionsFile).slots : undefined;
-    for (const record of ctx.assetProductionJobs.getPersistedRecords()) {
-      const result = BlenderAssetJobReceiptSchema.safeParse(record.blenderReceipt);
-      const slot = slots?.[record.slotId];
-      if (!result.success || result.data.status !== "completed" || !slot || !record.adopted ||
-          verifyAssetStageReceipt(record, casVersion, { requireAdopted: true }) !== "verified" ||
-          !record.blenderJobReceipts.includes(result.data.jobKey) ||
-          !matchesSlot(slot, record) || result.data.slotId !== record.slotId ||
-          canonicalJson(result.data.lodEntries) !== canonicalJson(record.entries)) continue;
-      const priorSameJob = priorSlots?.[record.slotId]?.jobKey === record.jobKey ? priorSlots[record.slotId] : undefined;
-      const wasManifestBound = Boolean(priorManifest?.slots.some((s) => s.slotId === slot.slotId));
-      if (verifyManifestSlotBinding(manifest?.slots.find((s) => s.slotId === slot.slotId), slot, { wasManifestBound }) === "mismatch") {
-        continue;
-      }
-      if (slot.scriptPath && record.assetReceipt?.scriptSourceSha256 &&
-          !files.files.some((f) => f.path === slot.scriptPath && f.sha256Hex === record.assetReceipt?.scriptSourceSha256)) {
-        continue;
-      }
-      const provCheck = await verifySnapshotBlenderProvenance(slot, files, {
-        job: record,
-        ...(priorSameJob ? { previousSlot: priorSameJob } : {}),
-      });
-      if (provCheck.status === "mismatch") continue;
-      if (!result.data.lodEntries.some(lod => lod.glbRelPath === slot.primaryGlbRelPath) ||
-          !result.data.lodEntries.every(lod =>
-            files.files.some(file => file.path === lod.glbRelPath && file.sha256Hex === lod.glbSha256Hex))) continue;
-      adopted.push(result.data.jobKey);
-    }
-  }
+  const adopted = await verifiedBlenderAdoptions(ctx, revision, casVersion);
   const sync = ctx.ledger.getProjectSyncState(projectId);
   if (sync?.casVersion !== casVersion || sync.previewRev !== revision.revision ||
       ctx.ledger.getRevision(projectId, revision.revision)?.artifactDigestHex !== proof.artifactDigestHex) {
@@ -1428,7 +1501,8 @@ export type ReplacementVerificationStatus =
   | "verified"
   | "stale_model_loaded"
   | "observation_missing"
-  | "no_replaced_slots";
+  | "no_replaced_slots"
+  | "no_baseline_observation";
 
 export type ReplacementMissingReason =
   | "viewport_audit_missing"
@@ -1548,6 +1622,13 @@ export function createStagedAssetProducer(params: {
       throw new Error(spec.track === "blender-managed" && spec.scriptPath
         ? message.replaceAll("<sandboxed-script>", () => spec.scriptPath!) : message);
     }
+    if (pinned.track === "blender-managed" && pinned.scriptSource !== undefined &&
+        job.assetReceipt?.scriptSourceSha256 !== sha256Hex(Buffer.from(pinned.scriptSource))) {
+      throw new LedgerConflictError("Model source digest changed");
+    }
+    if (job.track === "blender-managed" && verifyAssetStageReceipt(job, expectedCasVersion) !== "verified") {
+      throw new LedgerConflictError("Invalid Blender production receipt");
+    }
     const { blenderReceipt, environmentReceipt, ...record } = job;
     const adopt: SlotAdoptionContext = {
       ...record, artifactDigestHex: job.artifactDigestHex, workerEpoch, expectedCasVersion,
@@ -1575,24 +1656,11 @@ export function createStagedAssetProducer(params: {
       }
       const isolated = await ctx.store.createIsolatedStagingFromSourceRev(before, params.signal ? { signal: params.signal } : {});
       try {
-        let scriptPath = spec.track === "blender-managed" && spec.scriptPath
+        // Inline source is retained in provenance. An unrelated file with identical bytes
+        // does not establish an editable source path.
+        const scriptPath = spec.track === "blender-managed" && spec.scriptPath
           ? normalizePosixRel(spec.scriptPath)
           : undefined;
-        if (spec.track === "blender-managed" && pinned.track === "blender-managed" && pinned.scriptSource !== undefined) {
-          const digest = sha256Hex(Buffer.from(pinned.scriptSource));
-          if (job.assetReceipt?.scriptSourceSha256 !== digest) throw new LedgerConflictError("Model source digest changed");
-          if (!scriptPath) {
-            const source = await ctx.store.openSourceSnapshot(before);
-            scriptPath =
-              source.files.find((f) => f.sha256Hex === digest && /\.py$/i.test(f.path) && !isOfflineArtSourcePath(f.path))?.path ??
-              source.files.find((f) => f.sha256Hex === digest && /\.py$/i.test(f.path))?.path;
-            if (!scriptPath) {
-              scriptPath = "art-source/" + digest + ".py";
-              if (source.files.some((f) => f.path === scriptPath)) throw new LedgerConflictError("Model source exists");
-              await createRestrictedWorkspaceOps(isolated.stagingWorkspace).writeText(scriptPath, pinned.scriptSource);
-            }
-          }
-        }
         const token = await applySlotChange(ctx, isolated.stagingWorkspace, {
           adopt: structuredClone(adopt),
           ...(scriptPath ? { scriptPath } : {}),
@@ -1646,6 +1714,10 @@ export function createStagedAssetProducer(params: {
     for (const [slot, { jobKey, scriptPath, manifestBound, provenanceRelPath, provenanceSha256Hex }] of staged) {
       const job = records.find(record => record.jobKey === jobKey && record.slotId === slot);
       if (!job || !matchesSlot(slots[slot], job)) throw new Error(`Staged asset slot changed: ${slot}`);
+      if (job.track === "blender-managed" &&
+          (!provenanceRelPath || !provenanceSha256Hex || verifyAssetStageReceipt(job, expectedCasVersion) !== "verified")) {
+        throw new Error(`Staged asset receipt or provenance changed: ${slot}`);
+      }
       const binding = slots[slot]!;
       const entry = manifest?.slots.find(s => s.slotId === slot);
       if (verifyManifestSlotBinding(entry, binding, { wasManifestBound: Boolean(manifestBound) }) === "mismatch") {
@@ -1687,6 +1759,8 @@ export function createStagedAssetProducer(params: {
     for (const [slot, { jobKey, token, blenderJobReceipts, scriptPath, manifestBound, provenanceRelPath, provenanceSha256Hex }] of staged) {
       const published = adopted?.slots[slot];
       const job = ctx.assetProductionJobs?.getPersistedRecords().find(r => r.jobKey === jobKey && r.slotId === slot);
+      if (job?.track === "blender-managed" &&
+          (!provenanceRelPath || !provenanceSha256Hex || verifyAssetStageReceipt(job, casVersion) !== "verified")) continue;
       const entry = manifest?.slots.find(s => s.slotId === slot);
       const manifestStatus = published
         ? verifyManifestSlotBinding(entry, published, { wasManifestBound: Boolean(manifestBound) })
@@ -1734,66 +1808,77 @@ export function createStagedAssetProducer(params: {
     }
     const { slots: priorSlots } = JSON.parse(bytes.toString()) as PersistedSlotAdoptionsFile;
     const jobs = ctx.assetProductionJobs?.getPersistedRecords() ?? [];
-    const before = baseline?.sceneAudit ?? baseline?.visualAssessment?.sceneAudit;
-    const after = candidate.sceneAudit ?? candidate.visualAssessment?.sceneAudit;
-
-    // Collect hashes still legitimately owned by UN-replaced slots so shared-GLB reuse never causes false stale hits.
-    const unreplacedHashes = new Set<string>();
-    for (const prior of Object.values(priorSlots)) {
-      if (prior.track !== "blender-managed") continue;
-      const replacement = staged.get(prior.slotId);
-      if (!replacement || replacement.jobKey === prior.jobKey) {
-        for (const entry of prior.entries) unreplacedHashes.add(entry.glbSha256Hex.toLowerCase());
+    const before = baseline && artifactSceneAudit(baseline);
+    const after = artifactSceneAudit(candidate);
+    const nextJobs = new Map(jobs.filter(job => staged.get(job.slotId)?.jobKey === job.jobKey)
+      .map(job => [job.slotId, job]));
+    // Hash-only evidence is ambiguous if another slot also owns the same bytes.
+    // Include both retained slots and other simultaneous replacements.
+    const indexOwners = (slots: (PersistedSlotAdoptionRecord | PersistedAssetJobRecord)[]) => {
+      const owners = new Map<string, Set<string>>();
+      for (const slot of slots) {
+        for (const entry of slot.entries) {
+          const hash = entry.glbSha256Hex.toLowerCase();
+          const ids = owners.get(hash) ?? new Set<string>();
+          ids.add(slot.slotId);
+          owners.set(hash, ids);
+        }
       }
-    }
+      return owners;
+    };
+    const priorOwners = indexOwners(Object.values(priorSlots));
+    const candidateOwners = indexOwners([...Object.values(priorSlots), ...nextJobs.values()]);
 
     const checkedSlots: string[] = [];
     const gaps: ReplacementVerificationGap[] = [];
+    let unobserved = false;
     for (const [slotId, replacement] of staged) {
       const prior = priorSlots[slotId];
-      if (!prior || prior.track !== "blender-managed" || replacement.jobKey === prior.jobKey) continue;
-      checkedSlots.push(slotId);
-      const next = jobs.find((job) => job.jobKey === replacement.jobKey && job.slotId === slotId);
-      const allowedNextHashes = next && next.track === "blender-managed"
-        ? [
-            ...new Set(
-              next.entries
-                .filter((entry) => !/(?:^|[./_-])raw\.glb$/i.test(entry.glbRelPath))
-                .map((entry) => entry.glbSha256Hex.toLowerCase()),
-            ),
-          ]
-        : [];
+      const next = nextJobs.get(slotId);
+      if (prior?.track !== "blender-managed" || next?.track !== "blender-managed" || replacement.jobKey === prior.jobKey) continue;
+      const allowedNextHashes = [...new Set(next.entries
+        .filter(entry => !/(?:^|[./_-])raw\.glb$/i.test(entry.glbRelPath))
+        .map(entry => entry.glbSha256Hex.toLowerCase()))];
       const allowedNextSet = new Set(allowedNextHashes);
-      const priorHashes = prior.entries.map((entry) => entry.glbSha256Hex.toLowerCase());
-      const exclusiveStaleHashes = priorHashes.filter((h) => !allowedNextSet.has(h) && !unreplacedHashes.has(h));
+      const priorHashes = new Set(prior.entries.map(entry => entry.glbSha256Hex.toLowerCase()));
+      if (priorHashes.size === allowedNextSet.size && allowedNextHashes.every(hash => priorHashes.has(hash))) continue;
 
-      // Determine all viewports where the replaced slot was previously observed, plus any candidate viewport
-      // explicitly rendering an exclusive stale hash.
+      const observations = (audit: typeof after, owners: typeof priorOwners) => {
+        const views = new Map<ViewportId, Set<string>>();
+        for (const view of audit?.viewports ?? []) {
+          if (!view.probeDetected || !view.viewportId) continue;
+          const models = views.get(view.viewportId) ?? new Set<string>();
+          for (const hash of view.visibleModelHashes ?? []) {
+            const tags = view.visibleModelSlots?.filter(tag => tag.hash === hash);
+            const ids = owners.get(hash);
+            if (tags?.length ? tags.some(tag => tag.slotId === slotId) : ids?.size === 1 && ids.has(slotId)) {
+              models.add(hash);
+            }
+          }
+          views.set(view.viewportId, models);
+        }
+        return views;
+      };
+      const observed = observations(after, candidateOwners);
       const viewportsToCheck = new Set<ViewportId>();
-      for (const view of before?.viewports ?? []) {
-        if (!view.probeDetected || !view.viewportId) continue;
-        const visible = new Set((view.visibleModelHashes ?? []).map((h) => h.toLowerCase()));
-        if (priorHashes.some((h) => visible.has(h))) {
-          viewportsToCheck.add(view.viewportId);
-        }
+      for (const [viewport, hashes] of observations(before, priorOwners)) {
+        if ([...hashes].some(hash => priorHashes.has(hash))) viewportsToCheck.add(viewport);
       }
-      for (const view of after?.viewports ?? []) {
-        if (!view.probeDetected || !view.viewportId) continue;
-        const visible = new Set((view.visibleModelHashes ?? []).map((h) => h.toLowerCase()));
-        if (exclusiveStaleHashes.some((h) => visible.has(h))) {
-          viewportsToCheck.add(view.viewportId);
-        }
+      for (const [viewport, hashes] of observed) {
+        if ([...hashes].some(hash => !allowedNextSet.has(hash))) viewportsToCheck.add(viewport);
       }
-
+      // Unseen optional scenery has no baseline action view to compare. Never
+      // report it as verified or impose new visibility requirements on it.
+      if (!viewportsToCheck.size) {
+        unobserved = true;
+        continue;
+      }
+      checkedSlots.push(slotId);
       for (const viewport of viewportsToCheck) {
-        const observedView = after?.viewports.find((v) => v.viewportId === viewport);
-        const observedHashes = new Set(
-          (observedView?.probeDetected ? (observedView.visibleModelHashes ?? []) : []).map((h) => h.toLowerCase()),
-        );
-        if (allowedNextHashes.length > 0 && allowedNextHashes.some((h) => observedHashes.has(h))) {
-          continue;
-        }
-        const observedStaleHashes = exclusiveStaleHashes.filter((h) => observedHashes.has(h));
+        const observedView = after?.viewports.find(v => v.viewportId === viewport);
+        const observedHashes = observed.get(viewport);
+        const observedStaleHashes = [...(observedHashes ?? [])].filter(hash => !allowedNextSet.has(hash));
+        // An old draw remains a regression even when the new asset also drew.
         if (observedStaleHashes.length > 0) {
           gaps.push({
             status: "stale_model_loaded",
@@ -1805,7 +1890,7 @@ export function createStagedAssetProducer(params: {
             allowedNextHashes,
             message: `Replaced model slot "${slotId}" still rendered stale artifact hash in the ${viewport} action view.`,
           });
-        } else {
+        } else if (!observedHashes?.size) {
           const missingReason: ReplacementMissingReason = !observedView
             ? "viewport_audit_missing"
             : !observedView.probeDetected
@@ -1829,7 +1914,7 @@ export function createStagedAssetProducer(params: {
     }
 
     if (!checkedSlots.length) {
-      return { status: "no_replaced_slots", checkedSlots: [], gaps: [] };
+      return { status: unobserved ? "no_baseline_observation" : "no_replaced_slots", checkedSlots, gaps };
     }
     if (gaps.some((g) => g.status === "stale_model_loaded")) {
       return { status: "stale_model_loaded", checkedSlots, gaps };
@@ -2123,7 +2208,7 @@ export async function prepareDeepStageTurnRoutingOp(
         entry.baseCasVersion === expectedCasVersion && entry.createdAtIso === slot!.adoptedAtIso &&
         entry.slotId === job.slotId && entry.jobKey === job.jobKey && entry.adoptedPath === slot!.primaryGlbRelPath &&
         job.entries.some(lod => lod.glbRelPath === entry.adoptedPath && lod.glbSha256Hex === entry.adoptedHash));
-      if (grant) staged.set(job.slotId, {
+      if (grant && (!grant[1].slotDigest || grant[1].slotDigest === slotBindingDigest(slot!))) staged.set(job.slotId, {
         jobKey: job.jobKey,
         token: grant[0],
         blenderJobReceipts: job.blenderJobReceipts,

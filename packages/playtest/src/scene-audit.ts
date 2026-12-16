@@ -90,6 +90,7 @@ export function parseSceneAuditViewportReport(
     ...(typeof record.environmentActive === "boolean" ? { environmentActive: record.environmentActive } : {}),
     ...(typeof record.roughnessLayers === "number" ? { roughnessLayers: record.roughnessLayers } : {}),
     ...(typeof record.contactShadowObserved === "boolean" ? { contactShadowObserved: record.contactShadowObserved } : {}),
+    ...(Array.isArray(record.visibleModelSlots) ? { visibleModelSlots: record.visibleModelSlots } : {}),
     ...(Array.isArray(record.visibleModelHashes) ? { visibleModelHashes: record.visibleModelHashes } : {}),
     activeShadowLightCount: typeof record.activeShadowLightCount === "number" ? Math.max(0, Math.round(record.activeShadowLightCount)) : 0,
     visibleShadowCasterCount: typeof record.visibleShadowCasterCount === "number" ? Math.max(0, Math.round(record.visibleShadowCasterCount)) : 0,
@@ -794,7 +795,12 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   let contactShadowObserved = false;
   const roughnessLayers = new Set();
   const visibleModelHashes = new Set();
-  const surfaceRegistry = globalThis[Symbol.for("pressmake.surfaceSourceRegistry")];
+  const visibleModelSlots = [];
+  let surfaceRegistry;
+  try { surfaceRegistry = globalThis[Symbol.for("pressmake.surfaceSourceRegistry")]; } catch {}
+  const getVerifiedModel = (geometry) => {
+    try { return surfaceRegistry?.verifiedModel?.(geometry); } catch { return undefined; }
+  };
   const getSurfaceSource = (obj) => {
     try {
       return surfaceRegistry && typeof surfaceRegistry.get === "function" ? surfaceRegistry.get(obj) : undefined;
@@ -804,7 +810,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   };
   const modelSurfaces = [];
   const surfaceArea = (s) => (s.bounds[2] - s.bounds[0]) * (s.bounds[3] - s.bounds[1]);
-  const observeSurface = (obj, source, mats, triangles, localBox) => {
+  const observeSurface = (obj, source, mats, triangles, localBox, hash) => {
     try {
       if (!Array.isArray(source?.sources) || obj.isInstancedMesh || !localBox ||
           typeof source.positionSample !== "string" || !/^[a-f0-9]{1,8}$/.test(source.positionSample)) return;
@@ -818,7 +824,6 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
         if (!mat || !Array.isArray(original?.channels) || mat.visible === false || mat.colorWrite === false || mat.opacity <= 0.05) continue;
         const sourceMaps = ["map", "normalMap", "roughnessMap", "metalnessMap"].filter((key) => original.channels.includes(key));
         const intent = mat.userData?.pressmakeMaterialIntent;
-        const hash = obj.geometry?.userData?.pressmakeVerifiedModelHash;
         modelSurfaces.push({
           mesh: typeof obj.name === "string" ? obj.name.slice(0, 80) : "",
           material: typeof original.material === "string" ? original.material.slice(0, 80) : "",
@@ -844,13 +849,19 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   const submittedMeshes = renderList ? new Set([
     ...renderList.opaque, ...renderList.transmissive, ...renderList.transparent,
   ].map(item => item.object)) : null;
-  const observeModel = (obj, geom, instances) => {
-    const hash = geom?.userData?.pressmakeVerifiedModelHash;
-    if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash) || visibleModelHashes.size >= 16) return;
+  const observeModel = (obj, geom, instances, { hash, slotId }) => {
+    if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash) ||
+        (visibleModelHashes.size >= 16 && !visibleModelHashes.has(hash))) return;
     countVisibleInstancesInCameraFrustum(obj, getLocalBox(geom), obj.isInstancedMesh, instances, rect => {
       const w = Math.min(1, rect[2]) - Math.max(-1, rect[0]);
       const h = Math.min(1, rect[3]) - Math.max(-1, rect[1]);
-      if (w > 0 && h > 0 && w * h >= 0.001) visibleModelHashes.add(hash);
+      if (w > 0 && h > 0 && w * h >= 0.001) {
+        visibleModelHashes.add(hash);
+        if (typeof slotId === "string" && slotId.length && slotId.length <= 120 &&
+            visibleModelSlots.length < 32 && !visibleModelSlots.some(s => s.slotId === slotId && s.hash === hash)) {
+          visibleModelSlots.push({ slotId, hash });
+        }
+      }
     });
   };
   let activeShadowLightCount = 0;
@@ -925,16 +936,16 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
         const baseTris = iCount > 0 ? Math.floor(iCount / 3) : Math.floor(vCount / 3);
         if (transparent && mats.some(m => m.opacity > 0 && (m.isShadowMaterial ||
             (m.map && /(?:contact|shadow|occlusion)/i.test(name))))) contactShadowObserved = true;
-        const surfaceSource = !isInstanced ? getSurfaceSource(obj) : undefined;
-        if (surfaceSource && baseTris && geom.drawRange?.count !== 0 && !outline && !vfx && !isSkyOrCloud &&
+        if (baseTris && (geom.drawRange?.count ?? Infinity) >= 3 && !outline && !vfx && !isSkyOrCloud &&
             (submittedMeshes ? submittedMeshes.has(obj) : webgpuSubmittedFrames >= 2) &&
             (!obj.layers || !camera?.layers || obj.layers.test(camera.layers))) {
-          observeSurface(obj, surfaceSource, mats, baseTris, localBox);
+          const verified = getVerifiedModel(geom);
+          if (verified && mats.some(m => m.visible !== false && m.colorWrite !== false && m.opacity > 0.05)) {
+            observeModel(obj, geom, instances, verified);
+          }
+          const source = !isInstanced && getSurfaceSource(obj);
+          if (source) observeSurface(obj, source, mats, baseTris, localBox, verified?.hash);
         }
-        if (geom.userData?.pressmakeVerifiedModelHash && baseTris && !outline && !vfx && !isSkyOrCloud &&
-            (submittedMeshes ? submittedMeshes.has(obj) : webgpuSubmittedFrames >= 2) &&
-            (!obj.layers || !camera?.layers || obj.layers.test(camera.layers)) &&
-            mats.some(m => m.visible !== false && m.colorWrite !== false && m.opacity > 0.05)) observeModel(obj, geom, instances);
         const specialPresentation = vfx || outline || isSkyOrCloud;
         if (!specialPresentation && !transparent) {
           if (obj.castShadow === true && !isPureBackSide) {
@@ -1035,7 +1046,8 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
       const plainBox = !hasDrawnSurfaceDetail(mat) &&
         (/^Box(?:Buffer)?Geometry$/i.test(geom.type || "") || hasBoxTopology(geom, vCount, tris, getLocalBox(geom)));
       const instances = obj.isInstancedMesh ? obj.count : 1;
-      observeModel(obj, geom, instances);
+      const verified = getVerifiedModel(geom);
+      if (verified && mat.colorWrite !== false) observeModel(obj, geom, instances, verified);
       const projected = (plainBox || focal) ? rect => {
         const left = Math.max(-1, rect[0]), bottom = Math.max(-1, rect[1]);
         const right = Math.min(1, rect[2]), top = Math.min(1, rect[3]);
@@ -1831,6 +1843,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
     ...(modelSurfaces.length ? { modelSurfaces } : {}),
     roughnessLayers: roughnessLayers.size,
     visibleModelHashes: Array.from(visibleModelHashes),
+    ...(visibleModelSlots.length ? { visibleModelSlots } : {}),
     activeShadowLightCount,
     visibleShadowCasterCount,
     visibleShadowReceiverCount,

@@ -218,6 +218,20 @@ describe("surface-feedback", () => {
     expect(readOnlyOut.models![0]!.scriptPath).toBeUndefined();
     expect(readOnlyOut.models![0]!.retainedScriptPath).toBe(retainedScriptPath);
     expect(readOnlyOut.models![0]!.scriptReadOnly).toBe(true);
+    const withCopy = { ...readOnly.source, files: [
+      ...readOnly.source.files, { path: "unrelated.py", sha256Hex: scriptHash, bytes: scriptText.length },
+    ] };
+    const inline = await refinementModels(readOnly.ctx, withCopy, evidence, []);
+    expect(inline.models![0]!.scriptPath).toBeUndefined();
+    expect(inline.models![0]!.scriptReadOnly).toBe(true);
+    const wrongProof = { ...withCopy, files: withCopy.files.map(file =>
+      file.path === provPath ? { ...file, sha256Hex: "0".repeat(64) } : file) };
+    expect((await refinementModels(readOnly.ctx, wrongProof, evidence, [])).models![0]!.retainedScriptPath).toBeUndefined();
+    const stale = { ...evidence, sceneAudit: undefined, visualAssessment: {
+      artifactDigestHex: "0".repeat(64), sceneAudit: evidence.sceneAudit,
+    } } as PlaytestEvidence;
+    expect(surfaceFeedback(stale)).toEqual([]);
+    expect((await refinementModels(editable.ctx, editable.source, stale, [])).models![0]!.observed).toEqual([]);
   });
 
   it("classifies new lighting and dual-viewport probe gaps with stable structured (viewport, code) keys", () => {

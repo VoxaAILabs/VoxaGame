@@ -116,7 +116,7 @@ describe("role-based model binding", () => {
       expect(bad.get("vessel")?.error).toMatch(/digest mismatch/);
       bad.dispose();
 
-      // 2. Default loader verifies matching digest without crypto.subtle and marks geometry hash.
+      // 2. Default loader verifies matching digest without crypto.subtle and records a read-only verification sidecar.
       const good = await preloadManifestModels({
         slots: [{ kind: "model3d", slotId: "vessel", adoptedPath: "assets/body.glb", adoptedHash: exactDigest }],
       });
@@ -128,7 +128,19 @@ describe("role-based model binding", () => {
         verifiedHash: exactDigest,
       });
       const loadedMesh = good.getScene("vessel")?.getObjectByName("VesselHull") as THREE.Mesh;
-      expect(loadedMesh.geometry.userData.pressmakeVerifiedModelHash).toBe(exactDigest);
+      const audit = (globalThis as Record<symbol, { verifiedModel(g: THREE.BufferGeometry): unknown }>)[Symbol.for("pressmake.surfaceSourceRegistry")]!;
+      expect(Object.keys(audit).sort()).toEqual(["get", "verifiedModel"]);
+      expect(audit.verifiedModel(loadedMesh.geometry)).toEqual({ hash: exactDigest, slotId: "vessel" });
+      expect(loadedMesh.geometry.userData.pressmakeVerifiedModelHash).toBeUndefined();
+      const forged = loadedMesh.geometry.clone();
+      forged.userData.pressmakeVerifiedModelHash = exactDigest;
+      expect(audit.verifiedModel(forged)).toBeUndefined();
+      const blank = await preloadManifestModels({
+        slots: [{ kind: "model3d", slotId: "blank", adoptedPath: "assets/body.glb", adoptedHash: "   " }],
+      });
+      expect(blank.get("blank")?.status).toBe("error");
+      expect(blank.get("blank")?.error).toMatch(/digest mismatch/);
+      blank.dispose();
       good.dispose();
 
       // 3. Default loader marks legacy hash-less slot explicitly unverified_missing_hash.
@@ -174,7 +186,7 @@ describe("role-based model binding", () => {
       expect(Object.keys(meshA.userData)).toEqual([]);
       expect("pressmakeSurfaceSource" in meshA.userData).toBe(false);
       expect(Object.keys(gltf.scene.userData)).toEqual([]);
-      expect(meshA.geometry.userData.pressmakeVerifiedModelHash).toBe(digest);
+      expect(meshA.geometry.userData.pressmakeVerifiedModelHash).toBeUndefined();
 
       const metaA = getSurfaceSourceMetadata(meshA);
       expect(metaA).toBeDefined();
@@ -195,6 +207,7 @@ describe("role-based model binding", () => {
 
       // Replacing geometry invalidates stale object-level position sample.
       const swapped = meshA.clone();
+      copySurfaceSourceMetadata(meshA, swapped);
       swapped.geometry = new THREE.BoxGeometry(1, 1, 1);
       expect(getSurfaceSourceMetadata(swapped)).toBeUndefined();
 

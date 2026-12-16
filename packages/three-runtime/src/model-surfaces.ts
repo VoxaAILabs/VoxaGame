@@ -23,11 +23,19 @@ interface GeometrySurfaceBucket {
   readonly byMeshName: Map<string, SurfaceSourceRecord | null>;
 }
 
-interface SurfaceSourceRegistry {
-  readonly objects: WeakMap<Object3D, StoredObjectSurface>;
-  readonly geometries: WeakMap<BufferGeometry, GeometrySurfaceBucket>;
-  get(obj: Object3D | null | undefined): SurfaceSourceRecord | undefined;
+interface VerifiedModel {
+  readonly hash: string;
+  readonly slotId?: string;
 }
+
+interface AuditReader {
+  get(obj: Object3D): SurfaceSourceRecord | undefined;
+  verifiedModel(geometry: BufferGeometry): VerifiedModel | undefined;
+}
+
+const objects = new WeakMap<Object3D, StoredObjectSurface>();
+const geometries = new WeakMap<BufferGeometry, GeometrySurfaceBucket>();
+const verified = new WeakMap<BufferGeometry, VerifiedModel>();
 
 const SURFACE_MAP_CHANNELS: readonly SurfaceMapChannel[] = [
   "map",
@@ -38,7 +46,7 @@ const SURFACE_MAP_CHANNELS: readonly SurfaceMapChannel[] = [
 
 // Shared across module instances and in-page scene audits without touching mesh.userData
 // (keeping animated-dressing / rigid-dressing userData whitelists 100% intact).
-export const SURFACE_SOURCE_REGISTRY_SYMBOL = Symbol.for("pressmake.surfaceSourceRegistry");
+const SURFACE_SOURCE_REGISTRY_SYMBOL = Symbol.for("pressmake.surfaceSourceRegistry");
 
 function recordsEqual(a: SurfaceSourceRecord, b: SurfaceSourceRecord): boolean {
   if (a === b) return true;
@@ -54,50 +62,46 @@ function recordsEqual(a: SurfaceSourceRecord, b: SurfaceSourceRecord): boolean {
   return true;
 }
 
-function getRegistry(): SurfaceSourceRegistry {
-  const host = globalThis as Record<symbol, unknown>;
-  const existing = host[SURFACE_SOURCE_REGISTRY_SYMBOL] as SurfaceSourceRegistry | undefined;
-  if (existing && existing.objects instanceof WeakMap && existing.geometries instanceof WeakMap && typeof existing.get === "function") {
-    return existing;
+// Only expose lookups to the injected audit. Neither glTF extras nor a geometry
+// clone carrying copied userData can confer byte verification on another model.
+let installed = false;
+function installAuditReader() {
+  if (installed) return;
+  try {
+    const host = globalThis as Record<symbol, AuditReader | undefined>;
+    const prior = host[SURFACE_SOURCE_REGISTRY_SYMBOL];
+    host[SURFACE_SOURCE_REGISTRY_SYMBOL] = Object.freeze({
+      get: (obj: Object3D) => getSurfaceSourceMetadata(obj) ?? prior?.get?.(obj),
+      verifiedModel: (geometry: BufferGeometry) => verified.get(geometry) ?? prior?.verifiedModel?.(geometry),
+    });
+    installed = true;
+  } catch {
+    // Frozen globals can disable the cross-bundle audit, never the loader.
   }
-  const objects = new WeakMap<Object3D, StoredObjectSurface>();
-  const geometries = new WeakMap<BufferGeometry, GeometrySurfaceBucket>();
-  const registry: SurfaceSourceRegistry = {
-    objects,
-    geometries,
-    get(obj: Object3D | null | undefined): SurfaceSourceRecord | undefined {
-      if (!obj || typeof obj !== "object") return undefined;
-      const mesh = obj as Partial<Mesh>;
-      const currentGeomId = typeof mesh.geometry?.id === "number" ? mesh.geometry.id : undefined;
-      const direct = objects.get(obj);
-      if (direct && (currentGeomId === undefined || direct.geometryId === currentGeomId)) {
-        return direct.record;
-      }
-      if (!mesh.isMesh || !mesh.geometry) return undefined;
-      const bucket = geometries.get(mesh.geometry);
-      if (!bucket) return undefined;
-      if (bucket.single) return bucket.single;
-      if (typeof mesh.name === "string" && mesh.name) {
-        return bucket.byMeshName.get(mesh.name) ?? undefined;
-      }
-      return undefined;
-    },
-  };
-  host[SURFACE_SOURCE_REGISTRY_SYMBOL] = registry;
-  return registry;
+}
+
+export function recordVerifiedModel(gltf: GLTF, hash: string, slotId?: string): void {
+  const model = Object.freeze({ hash, ...(slotId ? { slotId } : {}) });
+  installAuditReader();
+  for (const root of new Set([gltf.scene, ...(gltf.scenes ?? [])])) {
+    root?.traverse(node => {
+      const mesh = node as Mesh;
+      if (mesh.isMesh && mesh.geometry) verified.set(mesh.geometry, model);
+    });
+  }
 }
 
 function recordMeshSurface(mesh: Mesh, record: SurfaceSourceRecord): void {
-  const registry = getRegistry();
+  installAuditReader();
   const geometry = mesh.geometry;
   if (!geometry) return;
-  registry.objects.set(mesh, { record, geometryId: geometry.id });
-  const existing = registry.geometries.get(geometry);
+  objects.set(mesh, { record, geometryId: geometry.id });
+  const existing = geometries.get(geometry);
   const name = typeof mesh.name === "string" ? mesh.name : "";
   if (!existing) {
     const byMeshName = new Map<string, SurfaceSourceRecord | null>();
     if (name) byMeshName.set(name, record);
-    registry.geometries.set(geometry, { single: record, byMeshName });
+    geometries.set(geometry, { single: record, byMeshName });
     return;
   }
   if (existing.single && !recordsEqual(existing.single, record)) {
@@ -117,7 +121,12 @@ function recordMeshSurface(mesh: Mesh, record: SurfaceSourceRecord): void {
 
 /** Read-only lookup for glTF surface diagnostics stored off `mesh.userData`. */
 export function getSurfaceSourceMetadata(obj: Object3D | null | undefined): SurfaceSourceRecord | undefined {
-  return getRegistry().get(obj);
+  const mesh = obj as Mesh | null | undefined;
+  if (!mesh?.isMesh || !mesh.geometry) return undefined;
+  const direct = objects.get(mesh);
+  if (direct && direct.geometryId === mesh.geometry.id) return direct.record;
+  const bucket = geometries.get(mesh.geometry);
+  return bucket?.single ?? bucket?.byMeshName.get(mesh.name) ?? undefined;
 }
 
 /**
@@ -125,7 +134,6 @@ export function getSurfaceSourceMetadata(obj: Object3D | null | undefined): Surf
  * (for example when geometry is cloned independently or shared ambiguously across names).
  */
 export function copySurfaceSourceMetadata(from: Object3D, to: Object3D, recursive = true): void {
-  const registry = getRegistry();
   const direct = getSurfaceSourceMetadata(from);
   if (direct && (to as Partial<Mesh>).isMesh && (to as Mesh).geometry) {
     recordMeshSurface(to as Mesh, direct);

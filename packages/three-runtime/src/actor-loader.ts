@@ -5,6 +5,7 @@ import {
   copySurfaceSourceMetadata,
   getSurfaceSourceMetadata,
   modelSurfacePlugin,
+  recordVerifiedModel,
   type SurfaceMapChannel,
   type SurfaceMaterialSource,
   type SurfaceSourceRecord,
@@ -177,11 +178,15 @@ const defaultGltf = /* @__PURE__ */ (() => ({
 }))();
 
 export function loadConfiguredGlb(
-  loader: GLTFLoader, url: string, signal: AbortSignal, expectedSha256?: string,
+  loader: GLTFLoader, url: string, signal: AbortSignal, expectedSha256?: string, slotId?: string,
 ): ReturnType<GLTFLoader["loadAsync"]> {
   if (signal.aborted) {
     try { signal.throwIfAborted(); }
     catch (err) { return Promise.reject(err); }
+  }
+  const normalizedExpected = expectedSha256?.trim().toLowerCase();
+  if (expectedSha256 !== undefined && !/^[a-f0-9]{64}$/.test(normalizedExpected ?? "")) {
+    return Promise.reject(new Error("Asset digest mismatch: invalid SHA-256"));
   }
   if (loader.loadAsync !== defaultGltf.loadAsync || loader.load !== defaultGltf.load) {
     if (expectedSha256) return Promise.reject(new Error("Cannot verify digest through an opaque loader"));
@@ -193,7 +198,6 @@ export function loadConfiguredGlb(
     if (!response.ok) throw new Error(`Model request failed (${response.status})`);
     const bytes = await response.arrayBuffer();
     signal.throwIfAborted();
-    const normalizedExpected = expectedSha256?.trim().toLowerCase();
     if (normalizedExpected) {
       const hex = await sha256HexAsync(bytes);
       if (hex !== normalizedExpected) throw new Error("Asset digest mismatch");
@@ -201,17 +205,7 @@ export function loadConfiguredGlb(
     }
     const gltf = await loader.parseAsync(bytes, THREE.LoaderUtils.extractUrlBase(url));
     if (normalizedExpected) {
-      const roots = [gltf.scene, ...(gltf.scenes ?? [])];
-      const visited = new Set<THREE.Object3D>();
-      for (const root of roots) {
-        root?.traverse((node) => {
-          if (visited.has(node)) return;
-          visited.add(node);
-          if ((node as THREE.Mesh).isMesh && (node as THREE.Mesh).geometry) {
-            (node as THREE.Mesh).geometry.userData.pressmakeVerifiedModelHash = normalizedExpected;
-          }
-        });
-      }
+      recordVerifiedModel(gltf, normalizedExpected, slotId);
     }
     return gltf;
   })();

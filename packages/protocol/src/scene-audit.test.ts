@@ -268,6 +268,7 @@ describe("scene-audit HERO_FRAMING_OFF thresholds for third-person vs top-down-a
       unlitOpaqueWorldTriangleRatio: 0.88,
       repeatedPrimitiveDressingInstances: 96,
       foregroundBoxScreenCoverage: 0.72,
+      visibleModelSlots: [{ slotId: "bowl", hash: "a".repeat(64) }],
       modelSurfaces: [{
         mesh: "Bowl",
         material: "Glaze",
@@ -289,7 +290,8 @@ describe("scene-audit HERO_FRAMING_OFF thresholds for third-person vs top-down-a
         { lighting: "daylight", setting: "land" },
       );
       expect(summary.passed, `style=${style}`).toBe(true);
-      expect(summary.viewports[0]).toMatchObject({ artStyle: style, modelSurfaces: stylizedBase.modelSurfaces });
+      expect(summary.viewports[0]).toMatchObject({ artStyle: style, modelSurfaces: stylizedBase.modelSurfaces,
+        visibleModelSlots: stylizedBase.visibleModelSlots });
       expect(summary.blockingDefectCodes, `style=${style}`).toEqual([]);
       expect(summary.warningDefectCodes, `style=${style}`).toEqual(
         expect.arrayContaining(["UNLIT_WORLD_MATERIALS", "PRIMITIVE_DRESSING_SPAM"]),

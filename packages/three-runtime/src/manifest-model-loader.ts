@@ -355,12 +355,12 @@ export async function loadModelForRole(options: {
 }) {
   const selected = selectModelLod(options.levels, options.role);
   const signal = options.signal ?? new AbortController().signal;
-  const gltf = await loadConfiguredGlb(createConfiguredGltfLoader(), selected.url, signal, selected.sha256);
+  const gltf = await loadConfiguredGlb(createConfiguredGltfLoader(), selected.url, signal, selected.sha256, options.slotId);
   const root = gltf.scene;
   const release = () => disposeLoadedObjects(gltfScenes(gltf));
   if (signal.aborted) { release(); signal.throwIfAborted(); }
   const stats = { slotId: options.slotId, role: options.role, level: selected.level,
-    verifiedSha256: selected.sha256?.toLowerCase() ?? null, meshes: 0, triangles: 0, mainDraws: 0 };
+    verifiedSha256: selected.sha256?.trim().toLowerCase() ?? null, meshes: 0, triangles: 0, mainDraws: 0 };
   const detach: (() => void)[] = [];
   const drawn = new Set<THREE.Mesh>();
   const frustum = new THREE.Frustum();
@@ -588,9 +588,9 @@ export async function preloadManifestModels(
   }
 
   const effectiveLoader = loader ?? createConfiguredGltfLoader();
-  const load = (url: string, signal: AbortSignal, expectedHash?: string) => loader
+  const load = (url: string, signal: AbortSignal, slotId: string, expectedHash?: string) => loader
     ? loader.loadWithSignal?.(url, signal) ?? loader.loadAsync(url)
-    : loadConfiguredGlb(effectiveLoader as ReturnType<typeof createConfiguredGltfLoader>, url, signal, expectedHash);
+    : loadConfiguredGlb(effectiveLoader as ReturnType<typeof createConfiguredGltfLoader>, url, signal, expectedHash, slotId);
   const slotTimeoutMs =
     typeof options.slotTimeoutMs === "number" && Number.isFinite(options.slotTimeoutMs) && options.slotTimeoutMs > 0
       ? options.slotTimeoutMs
@@ -616,10 +616,8 @@ export async function preloadManifestModels(
     let timedOut = false;
     let entry: PreloadedManifestModelEntry;
 
-    const expectedHash = typeof slot.adoptedHash === "string" && slot.adoptedHash.trim().length > 0
-      ? slot.adoptedHash.trim()
-      : undefined;
     try {
+      const expectedHash = slot.adoptedHash === undefined ? undefined : slot.adoptedHash.trim();
       options.signal?.throwIfAborted();
       url = resolveSlotUrl(slot, options);
       const remainingBatchMs = batchDeadline - Date.now();
@@ -646,7 +644,7 @@ export async function preloadManifestModels(
         }, effectiveTimeoutMs);
         void Promise.resolve().then(() => {
           controller.signal.throwIfAborted();
-          return load(url, controller.signal, expectedHash);
+          return load(url, controller.signal, slot.slotId, expectedHash);
         }).then((result) => {
           if (controller.signal.aborted) disposeLoadedObjects(gltfScenes(result));
           else resolve(result);

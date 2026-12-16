@@ -234,6 +234,7 @@ it("retains verified Blender source script, pinned inputs, raw/LOD hashes, and p
       await expect(producer.checkStagedAssets(isolated.stagingWorkspace)).resolves.toBeUndefined();
       for (const rel of [
         "author_crate.py",
+        "palette.json",
         prov.scriptRelPath!,
         prov.inputs[0]!.relPath,
         prov.artifacts.rawGlbRelPath!,
@@ -262,6 +263,32 @@ it("retains verified Blender source script, pinned inputs, raw/LOD hashes, and p
       expect((await verifyBlenderSlotProvenance(boundSlot, diskRead, diskMatch, { job })).status).toBe("verified");
       expect((await verifyBlenderSlotProvenance(legacySlot, diskRead, diskMatch)).status).toBe("insufficient_provenance");
       expect((await verifyBlenderSlotProvenance(legacySlot, diskRead, diskMatch, { previousSlot: boundSlot })).status).toBe("mismatch");
+
+      const changedProof = async (value: unknown, comparePrior = false) => {
+        const replacement = Buffer.from(JSON.stringify(value));
+        return (await verifyBlenderSlotProvenance(
+          { ...boundSlot, provenanceSha256Hex: sha256Hex(replacement) },
+          async rel => rel === boundSlot.provenanceRelPath ? replacement : diskRead(rel),
+          diskMatch, { job, ...(comparePrior ? { previousSlot: boundSlot } : {}) },
+        )).status;
+      };
+      expect(await changedProof({ ...prov, seed: prov.seed + 1 }, true)).toBe("mismatch");
+      expect(await changedProof({ ...prov, scriptRelPath: undefined, scriptSourceSha256: undefined })).toBe("mismatch");
+      expect(await changedProof({ ...prov, inputs: [] })).toBe("mismatch");
+      expect(await changedProof({ ...prov, artifacts: { ...prov.artifacts, primaryGlbSha256Hex: "0".repeat(64) } })).toBe("mismatch");
+      expect(await changedProof({ ...prov, artifacts: { ...prov.artifacts,
+        lodEntries: [{ ...prov.artifacts.lodEntries[0], triangleCount: 999 }] } })).toBe("mismatch");
+      expect((await verifyBlenderSlotProvenance(boundSlot, diskRead, diskMatch,
+        { job: { ...job, rawHashes: {} } })).status).toBe("mismatch");
+      const manager = ctx.assetProductionJobs!;
+      const saved = manager.getPersistedRecords();
+      const mock = vi.spyOn(manager, "getPersistedRecords").mockReturnValue(saved.map(record =>
+        ({ ...record, assetReceipt: { ...record.assetReceipt!, lodEntries: [] } })));
+      try {
+        await expect(producer.checkStagedAssets(isolated.stagingWorkspace)).rejects.toThrow(/receipt/i);
+      } finally {
+        mock.mockRestore();
+      }
 
       // Manifest tri-state: unbound legacy -> insufficient_provenance; previously bound but stripped -> mismatch; matching -> verified.
       expect(verifyManifestSlotBinding(undefined, boundSlot)).toBe("insufficient_provenance");
@@ -412,6 +439,44 @@ it("verifyReplacedSlotUsage checks only target replaced slots and distinguishes 
     viewport: "mobile",
     observedStaleHashes: [hashA1],
   }]);
+
+  const nextViews = (mobile: string[]) => ({
+    sceneAudit: { viewports: [
+      { viewportId: "desktop", probeDetected: true, visibleModelHashes: [hashA2] },
+      { viewportId: "mobile", probeDetected: true, visibleModelHashes: mobile },
+    ] },
+  } as unknown as import("@pressmake/protocol").PlaytestEvidence);
+  expect((await producer.verifyReplacedSlotUsage("rev-1", baseline, nextViews([hashA2, hashA1]))).status)
+    .toBe("stale_model_loaded");
+  expect((await producer.verifyReplacedSlotUsage("rev-1", undefined, {} as typeof baseline)).status)
+    .not.toBe("verified");
+  const otherArtifact = { ...nextViews([]), artifactDigestHex: "f".repeat(64), sceneAudit: undefined,
+    visualAssessment: { artifactDigestHex: "e".repeat(64), sceneAudit: nextViews([hashA2]).sceneAudit } } as typeof baseline;
+  expect((await producer.verifyReplacedSlotUsage("rev-1", baseline, otherArtifact)).status)
+    .toBe("observation_missing");
+
+  const taggedMobile = (slotId: string, hash: string) => {
+    const ev = nextViews([hash]);
+    ev.sceneAudit!.viewports[1]!.visibleModelSlots = [{ slotId, hash }];
+    return ev;
+  };
+  expect((await producer.verifyReplacedSlotUsage("rev-1", baseline, taggedMobile("slot_b", hashA2))).status)
+    .toBe("observation_missing");
+  expect((await producer.verifyReplacedSlotUsage("rev-1", baseline, taggedMobile("slot_a", "9".repeat(64)))).status)
+    .toBe("stale_model_loaded");
+  // The new bytes are also used by slot_b. Hash-only evidence cannot identify the draw.
+  const shared = JSON.parse(priorAdoptions);
+  shared.slots.slot_b.entries[0].glbSha256Hex = hashA2;
+  const sharedRead = vi.spyOn(ctx.store, "readSourceFile").mockResolvedValue(JSON.stringify(shared));
+  try {
+    expect((await producer.verifyReplacedSlotUsage("rev-1", baseline, nextViews([hashA2]))).status)
+      .toBe("observation_missing");
+    const tagged = taggedMobile("slot_a", hashA2);
+    tagged.sceneAudit!.viewports[0]!.visibleModelSlots = [{ slotId: "slot_a", hash: hashA2 }];
+    expect((await producer.verifyReplacedSlotUsage("rev-1", baseline, tagged)).status).toBe("verified");
+  } finally {
+    sharedRead.mockRestore();
+  }
 
   // 3. Desktop loads new hashA2, mobile is occluded (neither old nor new hash seen) -> observation_missing (NOT stale_model_loaded!).
   const occluded = await producer.verifyReplacedSlotUsage("rev-1", baseline, {

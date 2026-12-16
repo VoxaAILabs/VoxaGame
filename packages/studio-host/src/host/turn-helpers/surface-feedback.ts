@@ -84,8 +84,13 @@ function sanitizeRelPath(value: string | undefined): string | undefined {
   return normalized.slice(0, 240);
 }
 
+export function artifactSceneAudit(evidence: Pick<PlaytestEvidence, "sceneAudit" | "visualAssessment" | "artifactDigestHex">) {
+  return evidence.sceneAudit ?? (evidence.visualAssessment?.artifactDigestHex === evidence.artifactDigestHex
+    ? evidence.visualAssessment?.sceneAudit : undefined);
+}
+
 export function surfaceFeedback(evidence: PlaytestEvidence): SurfaceViewFeedback[] {
-  const audit = evidence.sceneAudit ?? evidence.visualAssessment?.sceneAudit;
+  const audit = artifactSceneAudit(evidence);
   if (!audit?.viewports?.length) return [];
   const views: SurfaceViewFeedback[] = [];
   for (const view of audit.viewports) {
@@ -172,7 +177,7 @@ export async function refinementModels(
   targets: readonly string[],
 ): Promise<{ readonly views: SurfaceViewFeedback[]; readonly models?: RefinementModelClue[] }> {
   const views = surfaceFeedback(evidence);
-  const file = await source.readFile("assets/slot-adoptions.json", 4 * 1024 * 1024);
+  const file = await source.readFile("assets/slot-adoptions.json", 4 * 1024 * 1024).catch(() => null);
   if (!file) return { views };
   let slots: Record<string, {
     slotId?: string;
@@ -190,24 +195,26 @@ export async function refinementModels(
   }
   if (!slots || typeof slots !== "object") return { views };
 
-  const manifestFile = await source.readFile("src/assets.manifest.json", 16 * 1024 * 1024);
+  const manifestFile = await source.readFile("src/assets.manifest.json", 16 * 1024 * 1024).catch(() => null);
+  if (!manifestFile && source.files.some(f => f.path === "src/assets.manifest.json")) return { views };
   let bindings: ReturnType<typeof AssetsManifestSchema.parse>["slots"] = [];
   if (manifestFile) {
     try {
       const parsed = AssetsManifestSchema.safeParse(JSON.parse(manifestFile.toString("utf8")));
-      if (parsed.success) bindings = parsed.data.slots;
+      if (!parsed.success) return { views };
+      bindings = parsed.data.slots;
     } catch {
-      bindings = [];
+      return { views };
     }
   }
   const hashes = new Map(source.files.map((f) => [f.path, f.sha256Hex]));
-  const audit = evidence.sceneAudit ?? evidence.visualAssessment?.sceneAudit;
+  const audit = artifactSceneAudit(evidence);
   const probedViewports = (audit?.viewports ?? []).filter((v) => v.probeDetected);
 
   const models: RefinementModelClue[] = [];
   for (const job of ctx.assetProductionJobs?.getPersistedRecords() ?? []) {
     const slot = slots[job.slotId];
-    if (!slot || slot.jobKey !== job.jobKey || slot.artifactDigestHex !== job.artifactDigestHex) continue;
+    if (!slot || slot.slotId !== job.slotId || slot.jobKey !== job.jobKey || slot.artifactDigestHex !== job.artifactDigestHex) continue;
     const verifiedLods = job.entries.filter((lod) => hashes.get(lod.glbRelPath) === lod.glbSha256Hex);
     const binding = bindings.find((b) => b.slotId === job.slotId);
     const primary = verifiedLods.find((lod) =>
@@ -221,43 +228,32 @@ export async function refinementModels(
     let editableScriptPath: string | undefined;
     let retainedScriptPath: string | undefined;
     if (digest) {
-      // 1. Explicit editable workspace script path bound on slot
-      if (slot.scriptPath && !isOfflineArtSourcePath(slot.scriptPath) && hashes.get(slot.scriptPath) === digest) {
-        editableScriptPath = sanitizeRelPath(slot.scriptPath);
-      } else {
-        // 2. Unique non-offline editable .py matching exact script digest
-        const editableMatches = source.files.filter(
-          (f) => f.sha256Hex === digest && /\.py$/i.test(f.path) && !isOfflineArtSourcePath(f.path),
-        );
-        if (editableMatches.length === 1) {
-          editableScriptPath = sanitizeRelPath(editableMatches[0]!.path);
-        }
-      }
-      // 3. Read-only retained offline copy under art-source/ (never conflated with editable scriptPath)
-      if (!editableScriptPath) {
-        if (slot.provenanceRelPath && slot.provenanceSha256Hex && isOfflineArtSourcePath(slot.provenanceRelPath)) {
-          const provBytes = await source.readFile(slot.provenanceRelPath, 1024 * 1024).catch(() => null);
-          if (provBytes) {
-            try {
-              const parsedProv = BlenderSourceProvenanceSchema.safeParse(JSON.parse(provBytes.toString("utf8")));
-              if (
-                parsedProv.success &&
-                parsedProv.data.jobKey === job.jobKey &&
-                parsedProv.data.scriptRelPath &&
-                isOfflineArtSourcePath(parsedProv.data.scriptRelPath) &&
-                hashes.get(parsedProv.data.scriptRelPath) === digest
-              ) {
-                retainedScriptPath = sanitizeRelPath(parsedProv.data.scriptRelPath);
-              }
-            } catch {
-              // Ignore malformed provenance during advisory hint lookup.
+      const editable = (path: string | undefined) =>
+        typeof path === "string" && /\.py$/i.test(path) && !isOfflineArtSourcePath(path) && hashes.get(path) === digest
+          ? sanitizeRelPath(path) : undefined;
+      editableScriptPath = editable(slot.scriptPath);
+      if (!editableScriptPath && typeof slot.provenanceRelPath === "string" && slot.provenanceSha256Hex &&
+          hashes.get(slot.provenanceRelPath) === slot.provenanceSha256Hex && isOfflineArtSourcePath(slot.provenanceRelPath)) {
+        try {
+          const bytes = await source.readFile(slot.provenanceRelPath, 1024 * 1024);
+          const proof = bytes && BlenderSourceProvenanceSchema.parse(JSON.parse(bytes.toString("utf8")));
+          if (proof && proof.jobKey === job.jobKey && proof.slotId === job.slotId &&
+              proof.artifacts.artifactDigestHex === job.artifactDigestHex && proof.scriptSourceSha256 === digest) {
+            if (!slot.scriptPath) editableScriptPath = editable(proof.originalScriptPath);
+            if (proof.scriptRelPath && hashes.get(proof.scriptRelPath) === digest) {
+              retainedScriptPath = sanitizeRelPath(proof.scriptRelPath);
             }
           }
-        }
-        if (!retainedScriptPath && slot.scriptPath && isOfflineArtSourcePath(slot.scriptPath) && hashes.get(slot.scriptPath) === digest) {
-          retainedScriptPath = sanitizeRelPath(slot.scriptPath);
+        } catch {
+          // Advisory metadata is optional. Never infer an editable path from a broken binding.
         }
       }
+      if (!slot.scriptPath && !slot.provenanceRelPath && !slot.provenanceSha256Hex) {
+        const matches = source.files.filter(f => f.sha256Hex === digest && editable(f.path));
+        if (matches.length === 1) editableScriptPath = sanitizeRelPath(matches[0]!.path);
+      }
+      if (!retainedScriptPath && typeof slot.scriptPath === "string" && isOfflineArtSourcePath(slot.scriptPath) &&
+          hashes.get(slot.scriptPath) === digest) retainedScriptPath = sanitizeRelPath(slot.scriptPath);
     }
 
     const lodHashSet = new Set(verifiedLods.map((lod) => lod.glbSha256Hex));
@@ -266,7 +262,8 @@ export async function refinementModels(
     for (const view of probedViewports) {
       const visibleHashes = new Set(view.visibleModelHashes ?? []);
       for (const lod of verifiedLods) {
-        if (visibleHashes.has(lod.glbSha256Hex)) {
+        const tagged = view.visibleModelSlots?.filter(s => s.hash === lod.glbSha256Hex);
+        if (visibleHashes.has(lod.glbSha256Hex) && (!tagged?.length || tagged.some(s => s.slotId === job.slotId))) {
           observedPaths.add(lod.glbRelPath);
           observedByViewport.push({
             viewport: view.viewportId ?? "unknown",
@@ -390,7 +387,7 @@ export function findNewLightingGap(
   baseline: Pick<PlaytestEvidence, "sceneAudit" | "visualAssessment" | "artifactDigestHex" | "environments">,
   candidate: Pick<PlaytestEvidence, "sceneAudit" | "visualAssessment" | "artifactDigestHex" | "environments">,
 ): StructuredLightingGap | undefined {
-  const baselineAudit = baseline.sceneAudit ?? baseline.visualAssessment?.sceneAudit;
+  const baselineAudit = artifactSceneAudit(baseline);
   const expectedViewports = [
     ...new Set<ViewportId>([
       ...(baseline.environments?.map((e) => e.viewportId) ?? []),

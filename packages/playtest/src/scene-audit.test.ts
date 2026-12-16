@@ -20,6 +20,7 @@ import {
   type SceneAuditPolicy,
   type SceneAuditViewportReport,
 } from "@pressmake/protocol";
+import { generateProceduralGlbBuffer } from "@pressmake/core";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -1193,6 +1194,40 @@ describe("Three.js r174 scene audit in Chromium WebGL2", () => {
     expect(report).toBeDefined();
     return report!;
   }
+
+  it("observes only byte-verified GLB slot draws in desktop and mobile action views", async () => {
+    const glb = generateProceduralGlbBuffer({ preset: "crate", scale: 2 }).glbBuffer;
+    const hash = sha256Hex(glb);
+    await page.evaluate(`(async () => {
+      const { preloadManifestModels } = await import("/runtime/manifest-model-loader.js");
+      const { hero, caster, renderer, scene, camera } = window.fixture;
+      caster.geometry.userData.pressmakeVerifiedModelHash = "e".repeat(64);
+      const batch = await preloadManifestModels({ slots: [{
+        slotId: "hero_crate", kind: "model3d", adoptedHash: "${hash}",
+        adoptedPath: "data:model/gltf-binary;base64,${Buffer.from(glb).toString("base64")}",
+      }] });
+      const model = batch.getScene("hero_crate");
+      if (!model) throw new Error(batch.get("hero_crate")?.error);
+      hero.add(model);
+      window.renderCrate = visible => {
+        model.visible = visible;
+        camera.aspect = innerWidth / innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(innerWidth, innerHeight);
+        renderer.render(scene, camera);
+      };
+    })()`);
+    for (const [viewport, width, height] of [["desktop", 480, 270], ["mobile", 270, 480]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate("renderCrate(true)");
+      const report = parseSceneAuditViewportReport(await page.evaluate(IN_PAGE_RUN_SCENE_AUDIT_FN), viewport, "stylized-cel");
+      expect(report?.visibleModelHashes).toEqual([hash]);
+      expect(report?.visibleModelSlots).toEqual([{ slotId: "hero_crate", hash }]);
+      expect(report?.modelSurfaces?.some(s => s.modelHash === hash)).toBe(true);
+      await page.evaluate("renderCrate(false)");
+      expect((await audit()).visibleModelHashes).toEqual([]);
+    }
+  });
 
   it("reports lost glTF maps via sidecar metadata without mutating mesh.userData and respects explicit material intent", async () => {
     const userDataKeys = await page.evaluate<string[]>(`(async () => {

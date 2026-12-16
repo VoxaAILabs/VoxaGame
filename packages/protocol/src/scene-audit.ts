@@ -385,6 +385,10 @@ export const SceneAuditViewportReportSchema = z
     roughnessLayers: z.number().int().min(0).optional(),
     contactShadowObserved: z.boolean().optional(),
     modelSurfaces: ModelSurfaceEvidenceSchema.optional(),
+    visibleModelSlots: z.array(z.object({
+      slotId: z.string().min(1).max(120),
+      hash: z.string().regex(/^[a-f0-9]{64}$/),
+    }).strict()).max(32).optional(),
     visibleModelHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(16).optional(),
     visibleShadowCasterCount: z.number().int().min(0),
     visibleShadowReceiverCount: z.number().int().min(0),
@@ -792,6 +796,7 @@ export function normalizeSceneAuditViewportReport(
     ...(audit.roughnessLayers === undefined ? {} : { roughnessLayers: audit.roughnessLayers }),
     ...(audit.contactShadowObserved === undefined ? {} : { contactShadowObserved: audit.contactShadowObserved }),
     ...(audit.modelSurfaces ? { modelSurfaces: audit.modelSurfaces } : {}),
+    ...(audit.visibleModelSlots ? { visibleModelSlots: audit.visibleModelSlots } : {}),
     ...(audit.visibleModelHashes ? { visibleModelHashes: audit.visibleModelHashes } : {}),
     visibleShadowCasterCount: audit.visibleShadowCasterCount,
     visibleShadowReceiverCount: audit.visibleShadowReceiverCount,
