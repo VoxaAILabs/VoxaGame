@@ -285,6 +285,11 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
             if (req.stageRouting) {
               await writeFile(path.join(req.workspaceDir, "src", "stage-output.ts"),
                 `export const revision = ${req.nextRevision};`);
+              const mainPath = path.join(req.workspaceDir, "src", "main.ts");
+              await writeFile(
+                mainPath,
+                `${await readFile(mainPath, "utf8")}\nconsole.info("stage-revision", ${req.nextRevision});\n`,
+              );
             }
             if (holdNextTurn) {
               holdNextTurn = false;
@@ -664,21 +669,43 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
 // evidence relocation, comparison, publication and project storage run on the real Host.
 describe("Background refinement promotion", () => {
   it.each(["win", "second round", "repair", "CAS changed", "crash", "fatal", "cancelled", "unsettled", "no change", "bad build",
-    "head win", "head loss", "head invalid", "head drift", "head before return",
+    "head edit", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
+    "head paced", "head missing timing", "head slow", "head required fps", "head fixed fps", "head split fps",
+    "head cycle", "head recapture", "head slow tie",
+    "head unchanged", "head win", "head loss", "head invalid", "head drift", "head before return",
     "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline",
     "single regression", "hard gap only", "timeout", "invalid frames", "invalid candidate review",
     "unavailable baseline", "transient baseline", "no comparison", "tie"])(
     "seals only verified improvements after a recovered tool failure (%s)", async scenario => {
       const dir = await mkdtemp(path.join(os.tmpdir(), "w35-promotion-"));
       const withAssets = scenario === "win" || scenario === "second round";
+      const fallback = scenario === "head broken fallback";
+      const floor = scenario === "head floor";
+      const timingHead = ["head paced", "head slow"].includes(scenario);
+      const needsEdit =
+        timingHead ||
+        floor ||
+        scenario === "head split fps" ||
+        scenario === "head edit" ||
+        scenario === "head cycle" ||
+        scenario === "head unchanged" ||
+        scenario === "head late drift";
       const continuous = scenario.startsWith("head ");
-      const brief = "Make a stylized 3D experience without external downloads or paid assets.\n" +
+      const deep = scenario === "head deep" || scenario === "head plateau";
+      const reviewedDigests = new Set<string>();
+      const brief =
+        (scenario === "head required fps" || scenario === "head fixed fps"
+          ? "Maintain 60 fps. "
+          : scenario === "head split fps"
+            ? "Maintain desktop 60 fps and mobile 30 fps. "
+            : "") +
+        "Make a stylized 3D diorama experience without external downloads or paid assets.\n" +
         "Keep motion readable and controls responsive. ".repeat(16).trim();
       const pushes: LiveStageProgressSnapshot[] = [];
       const selfChecks: string[] = [];
       const shouldRetry = ["bad build", "slow mobile", "repair"].includes(scenario);
       const grants: Array<() => Promise<unknown>> = [];
-      const lastRound = scenario === "second round" ? 2 : 1;
+      const lastRound = scenario === "second round" || scenario === "head slow tie" ? 2 : 1;
       const produced: PersistedAssetJobRecord[] = [];
       const authorBases: number[] = [];
       const commits: string[] = [];
@@ -690,9 +717,11 @@ describe("Background refinement promotion", () => {
       const pass = playtest.run;
       const builds: string[] = [];
       const checkedGlbs: string[] = [];
+      let headCaptures = 0;
       let stagingDir = "";
       playtest.run = async params => {
         const base = await pass(params);
+        if (reviewSizes.length === 1 && !authorBases.length) headCaptures++;
         const digest = params.artifact.artifactDigestHex;
         builds.push(digest);
         for (const job of produced) {
@@ -732,47 +761,104 @@ describe("Background refinement promotion", () => {
           gpuCapabilityProbe: { isSecureContext: true, hasNavigatorGpu: true, adapterInfoRedacted: false,
             isSoftwareFallback: false, confidence: "verified", requestedBackend: "webgpu", activeBackend: "webgpu", deviceLostCount: 0 },
           // Run 2 offscreen measurements must survive comparison to a clean 60 Hz draft.
-          environments: base.environments.map(env => ({ ...env, gameplayCanvasBackend: "webgpu",
-            frameTiming: { source: "webgpu-submit", ...(builds.length === 1
-              ? { firstSceneFrameMs: 410, frameCount: 180, steadyIntervals: 170, over50ms: 0,
-                  steadyP50Ms: 16.7, steadyP95Ms: 16.7, steadyP99Ms: 16.8 }
-              : env.viewportId === "mobile"
-                ? { firstSceneFrameMs: 401.3, frameCount: 168, steadyIntervals: 163, over50ms: 1,
-                    steadyP50Ms: 16.4, steadyP95Ms: 19.6, steadyP99Ms: scenario === "slow mobile" ? 80 : 42.4 }
-                : { firstSceneFrameMs: 468.5, frameCount: 177, steadyIntervals: 172, over50ms: 0,
-                    steadyP50Ms: 16.7, steadyP95Ms: 19.2, steadyP99Ms: 39 }) } })),
+          environments: base.environments.map(env => ({
+            ...env,
+            gameplayCanvasBackend: "webgpu" as const,
+            frameTiming: {
+              source: "webgpu-submit" as const,
+              ...(builds.length === 1
+                ? {
+                    firstSceneFrameMs: 410, frameCount: 180, steadyIntervals: 170, over50ms: 0,
+                    steadyP50Ms: 16.7, steadyP95Ms: 16.7, steadyP99Ms: 16.8,
+                  }
+                : env.viewportId === "mobile"
+                  ? {
+                      firstSceneFrameMs: 401.3, frameCount: 168, steadyIntervals: 163, over50ms: 1,
+                      steadyP50Ms: 16.4, steadyP95Ms: 19.6, steadyP99Ms: scenario === "slow mobile" ? 80 : 42.4,
+                    }
+                  : {
+                      firstSceneFrameMs: 468.5, frameCount: 177, steadyIntervals: 172, over50ms: 0,
+                      steadyP50Ms: 16.7, steadyP95Ms: 19.2, steadyP99Ms: 39,
+                    }),
+              ...(scenario === "head paced" || scenario === "head required fps" ||
+                (scenario === "head fixed fps" && !authorBases.length) ||
+                (scenario === "head cycle" && authorBases.length > 0) ||
+                ((scenario === "head slow" || scenario === "head slow tie") && reviewSizes.length === 1 && !authorBases.length)
+                ? { steadyP50Ms: 33.3, steadyP95Ms: 35.6, steadyP99Ms: 80, over50ms: 20 }
+                : {}),
+              ...(scenario === "head split fps" && env.viewportId === "mobile"
+                ? { steadyP50Ms: 33.3, steadyP95Ms: 35.6, steadyP99Ms: 68, over50ms: 2 }
+                : {}),
+              ...(scenario === "head missing timing" && builds.length >= 4 && env.viewportId === "mobile"
+                ? { steadyIntervals: 4, steadyP50Ms: undefined }
+                : {}),
+              ...(scenario === "head recapture" && headCaptures === 1 && env.viewportId === "mobile"
+                ? { steadyP99Ms: undefined } : {}),
+            },
+          })),
         });
       };
       const host = new StudioHost({
-        playtest, maxVisualRefinementRounds: scenario === "head before return" ? 0 : lastRound,
+        playtest,
+        ...(!deep ? { maxVisualRefinementRounds: scenario === "head before return" ? 0 : lastRound } : {}),
         ...(!withAssets ? { blenderExecutor: null } : {}),
         visualCriticAdapter: {
           modelId: "blind-model", requiresDualViewport: scenario !== "single regression",
           async evaluateBlindFrames(packet) {
             reviewSizes.push(packet.frames.length);
+            reviewedDigests.add(packet.artifactDigestHex);
             if (scenario === "transient baseline" || (scenario === "hard gap only" && reviewSizes.length === 1)) {
               throw reviewFailure(Object.assign(new Error("/private/path-do-not-leak"), { code: "ENOENT" }), "scratch", Date.now());
             }
-            const passed = continuous || scenario === "hard gap only" || reviewSizes.length > lastRound;
+            const passed = deep
+              ? reviewSizes.length === 8
+              : fallback
+                ? reviewSizes.length > 1
+                : needsEdit
+                  ? reviewSizes.length > 2
+                  : continuous || scenario === "hard gap only" || reviewSizes.length > lastRound;
             if (scenario === "invalid candidate review" && passed) return {};
             if (scenario === "unavailable baseline" && reviewSizes.length <= 2) return {};
-            const score = continuous && reviewSizes.length === 1 ? 84 : passed ? 90 : reviewSizes.length === 1 ? 27 : 65;
+            const score = deep
+              ? (passed ? 90 : 50 + (scenario === "head plateau" ? 2 : 4) * reviewSizes.length)
+              : fallback
+                ? (passed ? 90 : 61)
+                : needsEdit
+                  ? (passed ? 90 : reviewSizes.length === 1 ? 61 : 72)
+                  : continuous && reviewSizes.length === 1
+                    ? 84
+                    : passed
+                      ? 90
+                      : reviewSizes.length === 1
+                        ? 27
+                        : 65;
+            const geometry = floor && passed ? 69 : score;
             return {
               dimensionScores: ["composition_spatial_depth", "geometry_proportion", "lighting_pbr_reflections",
                 "atmosphere_color_cohesion", "motion_camera_craft", "gameplay_readability"]
-                .map(dimension => ({ dimension, score, rationale: "Vehicle and street detail" })),
-              overallScore: score, minCriticalScore: score, confidence: 0.95,
-              defects: passed ? [] : [{ defectId: "street", severity: "blocker", dimension: "geometry_proportion",
-                frameIds: ["Frame 1", "Frame 2"], observedProblem: "Missing street lamps", regionHint: "Road",
-                targetSlotOrModule: "street-lamp-hero", reproducibleCheck: "Look at the street" }],
-              unmetUserRequirements: passed ? [] : ["Detailed street lamps"],
-              decision: passed ? "visual_passed" : scenario === "single regression" ? "rejected_regression" : "needs_targeted_refinement",
+                .map(dimension => ({
+                  dimension,
+                  score: dimension === "geometry_proportion" ? geometry : score,
+                  rationale: "Shape and surface detail",
+                })),
+              overallScore: score, minCriticalScore: Math.min(score, geometry), confidence: 0.95,
+              defects: passed && !floor ? [] : [{
+                defectId: "street", severity: floor ? "major" : "blocker", dimension: "geometry_proportion",
+                frameIds: ["Frame 1", "Frame 2"],
+                observedProblem: needsEdit && reviewSizes.length === 2 ? "Visible split at the rim" : "Missing street lamps",
+                regionHint: "Road",
+                targetSlotOrModule: "street-lamp-hero", reproducibleCheck: "Look at the street",
+              }],
+              unmetUserRequirements: passed || needsEdit || fallback || deep ? [] : ["Detailed street lamps"],
+              decision: passed && !floor ? "visual_passed" : scenario === "single regression" ? "rejected_regression" : "needs_targeted_refinement",
             };
           },
           ...(scenario === "no comparison" ? {} : { async compareBlindPairwise(packet) {
             pairs.push([packet.leftFrames.length, packet.rightFrames.length]);
             if (scenario === "critic offline") throw new Error("offline");
-            if (scenario === "tie") return { winner: "tie", scoreDelta: 0, rationale: "Equivalent quality" };
+            if (scenario === "tie" || (scenario === "head slow tie" && pairs.length === 1)) {
+              return { winner: "tie", scoreDelta: 0, rationale: "Equivalent quality" };
+            }
             if (scenario === "CAS changed") {
               await writeFile(path.join(dir, "src/main.ts"), "// preserved user edit");
               const db = new DatabaseSync(path.join(dir, ".pressmake/ledger.sqlite"));
@@ -790,7 +876,7 @@ describe("Background refinement promotion", () => {
         codingSessionFactory: ({ produceStageAsset, initialSnapshot, playtestCandidate, playSession }) => {
           const session = makeMockSession();
           return { ...session, async run(req) {
-            if (continuous) {
+            if (continuous && req.stageRouting?.stage !== "targeted-refinement") {
               expect(req.stageRouting?.stage).toBe("bootstrap-playable");
               const resumed = !!req.stageRouting?.continuation;
               expect([req.systemPrompt, req.userPrompt, req.stageRouting?.boundedContextPrompt].join("\n").split(brief)).toHaveLength(2);
@@ -808,7 +894,7 @@ describe("Background refinement promotion", () => {
                 gameTitle: resumed ? "Final Title" : "Intermediate" }));
               await writeFile(main, await readFile(main, "utf8") + (resumed ? "\nconsole.info('latest head');" : "\nconsole.info('intermediate');"));
               await check();
-              if (resumed && scenario === "head invalid") await writeFile(main, "const broken =");
+              if (resumed && (scenario === "head invalid" || fallback)) await writeFile(main, "const broken =");
               return { ...result, inputTokens: resumed ? 51 : 27, outputTokens: resumed ? 14 : 8,
                 stageReceipt: StageExecutionReceiptSchema.parse({
                   stage: "bootstrap-playable", runId: resumed ? "continued" : "initial", status: "pending",
@@ -818,6 +904,47 @@ describe("Background refinement promotion", () => {
             }
             if (req.stageRouting?.stage !== "targeted-refinement") return session.run(req);
             authorBases.push(req.baseRevision!);
+            if (scenario === "head slow tie") {
+              const source = await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8");
+              expect(source).toContain("latest head");
+              expect(source).not.toContain("refinement 1");
+              expect(initialSnapshot).toBeUndefined();
+              expect(req.userPrompt).toMatch(/draw cadence regressed.*16\.7.*33\.3/);
+              expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("latest head");
+            }
+            if (scenario === "head required fps" || scenario === "head fixed fps") {
+              expect(req.userPrompt).toContain("cannot verify the requested 60 fps");
+              expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).toContain("latest head");
+              if (req.repairFeedback) expect(req.repairFeedback.summary).toContain("33.3");
+            }
+            if (deep) {
+              const source = await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8");
+              expect(source).toContain("latest head");
+              expect(req.userPrompt).toContain(builds.at(-1)!);
+              expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("latest head");
+            }
+            if (fallback) {
+              expect(req.userPrompt).toContain(selfChecks[0]!);
+              expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).not.toContain("latest head");
+            }
+            if (needsEdit) {
+              expect(initialSnapshot).toBeUndefined();
+              expect(req.workspaceDir).not.toBe(dir);
+              expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).toContain("latest head");
+              expect(req.userPrompt).toContain("Visible split at the rim");
+              if (timingHead) {
+                expect(req.userPrompt).toContain("presentation FPS unverified");
+                expect(req.userPrompt).toContain(scenario === "head slow" ? "draw cadence regressed" : "Diagnostic only");
+              }
+              expect(req.userPrompt).toContain(selfChecks.at(-1)!);
+              expect(req.userPrompt).toContain(JSON.stringify(brief));
+              expect(req.blockedMediaKinds).toContain("model3d");
+              expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("latest head");
+              const uri = req.userAttachments![0]!.dataUrl!;
+              expect(Buffer.from(uri.split(",")[1]!, "base64")).toEqual(encodePngRgba({
+                width: 2, height: 2, rgba: new Uint8Array(16).fill(builds.length * 20),
+              }));
+            }
             if (req.repairFeedback) {
               expect(req.workspaceDir).toBe(stagingDir);
               expect(req.repairFeedback.round).toBe(1);
@@ -847,10 +974,10 @@ describe("Background refinement promotion", () => {
             const stageReceipt = StageExecutionReceiptSchema.parse({
               stage: "targeted-refinement", status: scenario === "win" ? "failed" : "pending",
               assignedProviderId: "assigned", assignedModelId: "assigned-model",
-              attemptFailures: ["read_file", "pressmake_playtest_candidate"], runId: "round-" + req.baseRevision,
+              attemptFailures: ["read_file", "pressmake_playtest_candidate"], runId: "round-" + authorBases.length,
               wallTimeMs: 32, updatedAtIso: new Date().toISOString(),
             });
-            if (withAssets && req.baseRevision === 1) {
+            if (withAssets && authorBases.length === 1) {
               const second = { ...blenderSpec, jobId: "lamp-b", order: { ...blenderSpec.order,
                 jobId: "lamp-b", slotId: "lamp-b", seed: 8 } };
               const specs = [blenderSpec, second, envSpec];
@@ -862,15 +989,19 @@ describe("Background refinement promotion", () => {
               }));
               for (const spec of specs) produced.push(await produceStageAsset!(spec));
             } else if (withAssets) {
+              expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).toContain("refinement 1");
+              expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("refinement 1");
               produced.push(await produceStageAsset!(road("road-b")));
             } else if (scenario === "tampered GLB") {
               const job = await produceStageAsset!(envSpec);
               await writeFile(path.join(req.workspaceDir, job.entries.at(-1)!.glbRelPath), "tampered");
             }
-            if (scenario !== "no change") {
+            if (scenario === "head cycle") {
+              await writeFile(path.join(req.workspaceDir, "src/main.ts"), await readFile(path.join(dir, "src/main.ts")));
+            } else if (scenario !== "no change" && scenario !== "head unchanged") {
               const main = path.join(req.workspaceDir, "src/main.ts");
               await writeFile(main, scenario === "bad build" ? "const broken =" :
-                await readFile(main, "utf8") + "\nconsole.info('refinement " + req.baseRevision + "');\n");
+                await readFile(main, "utf8") + "\nconsole.info('refinement " + (withAssets || scenario === "head slow tie" ? authorBases.length : req.baseRevision) + "');\n");
             }
             return { attemptId: req.attemptId, disposition: "settled",
               settled: scenario !== "unsettled", cancelled: scenario === "cancelled",
@@ -881,6 +1012,10 @@ describe("Background refinement promotion", () => {
         },
       });
       host.subscribe(({ event, turnToken }) => {
+        if (scenario === "head late drift" && event.type === "turn_started" && turnToken?.startsWith("review-")) {
+          const db = new DatabaseSync(path.join(dir, ".pressmake/ledger.sqlite"));
+          try { db.exec("UPDATE author_writers SET working_head=NULL"); } finally { db.close(); }
+        }
         if (event.type === "live_stage_progress") pushes.push(event.snapshot);
         if (event.type === "turn_committed" && turnToken?.startsWith("review-")) commits.push(event.attemptId);
         if (event.type === "turn_settled" && turnToken?.startsWith("review-")) settled.push(event.committedRevision);
@@ -891,13 +1026,158 @@ describe("Background refinement promotion", () => {
           skeletonId: "blank", autoBootstrapV1: false });
         const ids = { projectId: opened.project.projectId, projectSessionId: opened.projectSessionId };
         const first = await host.submitAgentTurn({ ...ids, expectedRevision: 0, expectedCasVersion: 0,
+          ...(deep ? { depthMode: "deep-aaa" as const } : {}),
           prompt: continuous ? brief : "Build an AAA WebGPU rally game with Blender street lamps." });
         expect(first.committed, first.errorMessage).toBe(true);
         await host.awaitCreationReview();
         const receipt = (await loadCreationJobReceipt(dir))!;
         const stage = receipt.stageReceipts!.find(r => r.stage === "targeted-refinement");
+        if (scenario === "head required fps" || scenario === "head fixed fps") {
+          const baseline = await host.getRevisionEvidence({ ...ids, revision: 1 });
+          expect(baseline.evidence.visualDeliveryStatus).toBe("visual_needs_refinement");
+          expect(baseline.evidence.visualCriticVerdict).toMatchObject({
+            decision: "needs_targeted_refinement", reportedDecision: "visual_passed", normalizationReason: "gate_failed",
+          });
+          if (scenario === "head fixed fps") {
+            expect(authorBases, stage?.unmetNote).toEqual([1]);
+            expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: 2, unmetRequirements: [] });
+            expect(pairs).toHaveLength(1);
+            expect(commits).toHaveLength(1);
+            return;
+          }
+          expect(pushes.at(-1)?.approvedRevision).toBeNull();
+          expect(authorBases, stage?.unmetNote).toEqual([1, 1]);
+          expect(reviewSizes).toEqual([8, 8]);
+          expect(pairs).toHaveLength(0);
+          expect(commits).toHaveLength(0);
+          expect(stage?.outcome).toBe("hard_gate_failed");
+          expect(receipt.deliverableRevision).toBeUndefined();
+          expect(pushes.at(-1)?.deliverableRevision).toBeUndefined();
+          expect(receipt.unmetRequirements.join(" ")).toContain("cannot verify the requested 60 fps");
+          expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 1, casVersion: 1 });
+          expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("latest head");
+          return;
+        }
+        if (scenario === "head missing timing") {
+          // Missing mobile draw timing MUST NOT silently pass: recaptures once, blocks promotion, preserves v1.
+          expect(commits).toHaveLength(0);
+          expect(builds.filter(d => d === selfChecks.at(-1))).toHaveLength(3);
+          expect(pairs).toHaveLength(0);
+          expect(stage?.outcome).toBe("evidence_invalid");
+          expect(stage?.unmetNote).toMatch(/timing unverified/i);
+          expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 1, casVersion: 1 });
+          expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("latest head");
+          return;
+        }
+        if (scenario === "head slow tie") {
+          expect(authorBases, stage?.unmetNote).toEqual([1, 1]);
+          expect(reviewSizes).toEqual([8, 8, 8, 8]);
+          expect(pairs).toHaveLength(2);
+          expect(commits).toHaveLength(1);
+          expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: 2, refinementRoundsCompleted: 2 });
+          expect(receipt.refinementFailures).toMatchObject([{ outcome: "comparison_tied", comparison: { winner: "tie" } }]);
+          const final = await host.getRevisionEvidence({ ...ids, revision: 2 });
+          expect(final.evidence.visualCriticVerdict?.pairwise).toMatchObject({ candidateAId: "rev-1", winner: "B" });
+          return;
+        }
+        if (scenario === "head recapture") {
+          expect(headCaptures).toBe(2);
+          expect(builds.filter(d => d === selfChecks.at(-1))).toHaveLength(3);
+          expect(reviewSizes).toEqual([8, 8]);
+          expect(pairs).toHaveLength(1);
+          expect(commits).toHaveLength(1);
+          expect(receipt).toMatchObject({ deliverableRevision: 2, refinementRoundsCompleted: 0 });
+          return;
+        }
+        if (scenario === "head cycle") {
+          expect(authorBases, stage?.unmetNote).toEqual([1]);
+          expect(builds.at(-1)).toBe(selfChecks[0]);
+          expect(reviewSizes).toEqual([8, 8]);
+          expect(pairs).toHaveLength(1);
+          expect(commits).toHaveLength(0);
+          expect(stage?.unmetNote).toMatch(/unchanged/i);
+          return;
+        }
+        if (deep) {
+          // Both the playable baseline and the uncommitted working head precede author round one.
+          const plateau = scenario === "head plateau";
+          const rounds = plateau ? 2 : 6;
+          expect(receipt.maxRefinementRounds).toBe(6);
+          expect(authorBases, stage?.unmetNote).toEqual(Array(rounds).fill(1));
+          expect(receipt.refinementRoundsCompleted).toBe(rounds);
+          expect(receipt.refinementRound).toBe(rounds);
+          expect(reviewSizes).toEqual(Array(rounds + 2).fill(8));
+          expect(reviewedDigests.size).toBe(rounds + 2);
+          expect(pairs).toHaveLength(rounds + 1);
+          expect(commits).toHaveLength(plateau ? 0 : 1);
+          expect(receipt.refinementFailures ?? []).toEqual([]);
+          expect((await host.getProjectState()).pointers.previewRev).toBe(plateau ? 1 : 2);
+          if (plateau) {
+            expect(receipt.targetedRefinementPlan?.stopReason).toBe("no_improvement_plateau");
+            expect(receipt.deliverableRevision).toBeUndefined();
+          } else {
+            expect(receipt.deliverableRevision).toBe(2);
+          }
+          return;
+        }
+        if (fallback) {
+          expect(authorBases, stage?.unmetNote).toEqual([1]);
+          expect(reviewSizes).toEqual([8, 8]);
+          expect(pairs).toHaveLength(1);
+          expect(receipt.refinementFailures?.[0]?.outcome).toBe("refinement_build_failed");
+          expect(receipt).toMatchObject({ deliverableRevision: 2, refinementRoundsCompleted: 1 });
+          return;
+        }
+        if (scenario === "head late drift") {
+          expect(authorBases, stage?.unmetNote).toEqual([1]);
+          expect(commits).toEqual([]);
+          expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 1, casVersion: 1 });
+          expect(receipt.deliverableRevision).toBeUndefined();
+          expect(pairs).toHaveLength(2);
+          expect(stage?.unmetNote).toMatch(/expired|changed|ended/i);
+          return;
+        }
+        if (needsEdit) {
+          const changed = scenario !== "head unchanged";
+          expect(authorBases, stage?.unmetNote).toEqual([1]);
+          expect(reviewSizes, stage?.unmetNote).toEqual(changed ? [8, 8, 8] : [8, 8]);
+          expect(pairs).toHaveLength(changed && scenario !== "head slow" ? 2 : 1);
+          if (changed && !floor) {
+            // Sealed intermediate visual improvements must never pollute refinementFailures.
+            expect(receipt.refinementFailures ?? []).toEqual([]);
+          }
+          const promoted = changed && !floor;
+          expect(commits).toHaveLength(promoted ? 1 : 0);
+          const revision = promoted ? 2 : 1;
+          expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: revision, casVersion: revision });
+          const { evidence } = await host.getRevisionEvidence({ ...ids, revision });
+          expect(evidence.artifactDigestHex).toBe(promoted ? builds.at(-1) : selfChecks[0]);
+          const main = await readFile(path.join(dir, "src/main.ts"), "utf8");
+          expect(main.includes("latest head")).toBe(promoted);
+          expect(main.includes("refinement 1")).toBe(promoted);
+          if (floor) {
+            expect(stage?.outcome).toBe("needs_targeted_refinement");
+            expect(receipt.stage).toBe("stopped_with_gaps");
+            expect(receipt.refinementRoundsCompleted).toBe(1);
+            expect(receipt.deliverableRevision).toBeUndefined();
+            expect(receipt.targetedRefinementPlan?.stopReason).toBe("max_rounds_reached");
+            expect(receipt.refinementFailures ?? []).toEqual([]);
+            // Reopening after an unpromoted private draft must never promote or forge sign-off.
+            await host.closeProject();
+            const reopened = await host.openProject({ projectDir: dir, autoBootstrapV1: false });
+            expect(reopened.pointers).toMatchObject({ previewRev: 1, casVersion: 1 });
+            expect((await loadCreationJobReceipt(dir))?.deliverableRevision).toBeUndefined();
+          } else if (promoted) {
+            expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: 2, refinementRoundsCompleted: 1 });
+            expect(evidence.visualCriticVerdict?.pairwise?.winner).toBe("B");
+          } else {
+            expect(stage?.unmetNote).toMatch(/unchanged/i);
+          }
+          return;
+        }
         if (continuous) {
           const early = scenario === "head before return";
+          expect(receipt.refinementRoundsCompleted).toBe(0);
           const won = scenario === "head win" || early;
           const latest = early ? 1 : 2;
           const revision = won ? 2 : 1;
@@ -936,7 +1216,7 @@ describe("Background refinement promotion", () => {
             // Diagnostics include measured but rejected candidates, independently of approval.
             expect(JSON.parse(String(shadows[0]!.shadow)).overallScore).toBe(84);
             const headReports = shadows.filter(row => row.digest === selfChecks[latest]);
-            expect(headReports.length).toBe(scenario === "head invalid" ? 0 : scenario === "head win" || scenario === "head drift" ? 2 : 1);
+            expect(headReports.length).toBe(scenario === "head invalid" ? 0 : scenario === "head win" ? 2 : 1);
             for (const row of headReports) expect(JSON.parse(String(row.shadow)).overallScore).toBe(90);
             expect(db.prepare("SELECT count(*) AS n FROM revisions").get()?.n).toBe(revision);
             const saved = db.prepare("SELECT snapshot FROM creation_progress WHERE revision=?").get(revision);
@@ -962,7 +1242,7 @@ describe("Background refinement promotion", () => {
           expect(commits).toHaveLength(0);
           return;
         }
-        expect(authorBases, stage?.unmetNote).toEqual(lastRound === 2 ? [1, 2] : shouldRetry ? [1, 1] : [1]);
+        expect(authorBases, stage?.unmetNote).toEqual(lastRound === 2 || shouldRetry ? [1, 1] : [1]);
         await expect(grants.at(-1)!()).rejects.toThrow(/ended/);
         if (scenario === "CAS changed") {
           expect(pairs).toEqual([[4, 4]]);
@@ -1041,15 +1321,16 @@ describe("Background refinement promotion", () => {
           return;
         }
         expect(stage, stage?.unmetNote).toMatchObject({ status: "completed", outcome: "visual_passed" });
-        expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: lastRound + 1,
-          activeDraftRevision: lastRound + 1, refinementRoundsCompleted: lastRound });
-        expect(commits).toHaveLength(lastRound);
-        expect(settled).toEqual(authorBases.map(revision => revision + 1));
+        expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: 2,
+          activeDraftRevision: 2, refinementRoundsCompleted: lastRound });
+        expect(commits).toHaveLength(1);
+        expect(settled).toEqual([2]);
+        expect(receipt.refinementFailures ?? []).toEqual([]);
         expect(reviewSizes).toEqual(Array(lastRound + 1).fill(8));
         expect(pairs).toEqual(Array(lastRound).fill([4, 4]));
         expect(builds).toHaveLength(lastRound + 1);
         expect(receipt.runs?.filter(r => r.stage === "targeted-refinement").map(r => r.runId))
-          .toEqual(authorBases.map(i => "round-" + i));
+          .toEqual(authorBases.map((_base, i) => "round-" + (i + 1)));
         expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).toContain("refinement " + lastRound);
         const manifest = AssetsManifestSchema.parse(JSON.parse(await readFile(path.join(dir, "src/assets.manifest.json"), "utf8")));
         const keys = produced.flatMap(record => record.blenderJobReceipts).sort();
@@ -1073,11 +1354,13 @@ describe("Background refinement promotion", () => {
         try {
           expect(journal.prepare("SELECT job_key FROM blender_jobs WHERE status='completed'").all()
             .map(row => row.job_key).sort()).toEqual(keys);
-          for (const revision of authorBases.map(r => r + 1)) {
+          expect(db.prepare("SELECT count(*) AS n FROM revisions").get()?.n).toBe(2);
+          {
+            const revision = 2;
             const { evidence } = await host.getRevisionEvidence({ ...ids, revision });
             expect(evidence.visualCriticVerdict?.pairwise?.winner).toBe("B");
             expect(evidence.visualReviewManifests?.map(m => m.frames.length)).toEqual([4, 4]);
-            expect(evidence.artifactDigestHex).toBe(builds[revision - 1]);
+            expect(evidence.artifactDigestHex).toBe(builds.at(-1));
             expect(db.prepare("SELECT receipt_key FROM creation_blender_proofs WHERE revision=? AND digest=?")
               .all(revision, evidence.artifactDigestHex).map(row => row.receipt_key).sort()).toEqual(keys);
           }
@@ -1087,6 +1370,237 @@ describe("Background refinement promotion", () => {
         await rm(dir, { recursive: true, force: true });
       }
     }, 90_000);
+
+  it.each([
+    { label: "2D tea-house with allowed references", engineId: "phaser-2d" as const, allowRefs: true },
+    { label: "3D conservatory with forbidden references", engineId: "three-3d" as const, allowRefs: false },
+  ])("feeds sealed private draft frames into #119 reference pairing without exposing references to the blind critic ($label)", async ({ engineId, allowRefs }) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "w35-private-refs-"));
+    const refScenePng = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(211) });
+    const refHudPng = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(222) });
+    const userAttachments = [
+      { id: "ref-1", name: "scene.png", mediaType: "image/png" as const, dataUrl: "data:image/png;base64," + refScenePng.toString("base64") },
+      { id: "ref-2", name: "hud.png", mediaType: "image/png" as const, dataUrl: "data:image/png;base64," + refHudPng.toString("base64") },
+    ];
+    const brief = engineId === "phaser-2d"
+      ? "Build a cozy 2D tea-house puzzle game. 图 1 用作场景构图，图 2 是界面布局。\n" +
+        "Keep gameplay crisp and responsive. ".repeat(14).trim()
+      : "Build a quiet 3D botanical conservatory diorama. No reference images.\n" +
+        "Keep lighting atmospheric and controls responsive. ".repeat(14).trim();
+    const builds: string[] = [];
+    const firstFrameByDigest = new Map<string, Buffer>();
+    const evaluatedDigests: string[] = [];
+    const criticPrompts: string[] = [];
+    const criticFrameBytes: Buffer[] = [];
+    const authorReqs: CodingRunRequest[] = [];
+    const commits: string[] = [];
+    const playtest = makePassingPlaytest();
+    const pass = playtest.run;
+    playtest.run = async params => {
+      const base = await pass(params);
+      const digest = params.artifact.artifactDigestHex;
+      builds.push(digest);
+      const captures = await Promise.all(params.profile.viewports.map(async vp => ({
+        schemaVersion: 2, artifactDigestHex: digest, seed: params.seed, backend: engineId === "phaser-2d" ? "webgl2" : "webgpu",
+        viewport: { id: vp.id, width: vp.width, height: vp.height, dpr: 1 }, exposure: 1, qualityTier: "high",
+        frames: await Promise.all([
+          ["clean_frame", "gameplay-action"],
+          ["hud_frame", "hud-action"],
+          ["clean_frame", "gameplay-start"],
+          ["burst_frame", "gameplay-before-input"],
+        ].map(async ([kind, cameraLabel], i) => {
+          const id = `${vp.id}-${i}`;
+          const image = encodePngRgba({ width: 2, height: 2,
+            rgba: new Uint8Array(16).fill(builds.length * 17 + i + (vp.id === "mobile" ? 5 : 0)) });
+          if (vp.id === "desktop" && i === 0) firstFrameByDigest.set(digest, image);
+          const file = path.join(params.evidenceOutputDir, "frames", `${id}.png`);
+          await writeFile(file, image);
+          return { id, kind, cameraLabel, tick: i, timestampMs: i * 16,
+            relPath: path.relative(params.evidenceBaseDir!, file).split(path.sep).join("/"), sha256Hex: sha256Hex(image) };
+        })),
+      })));
+      return PlaytestEvidenceSchema.parse({
+        ...base,
+        visualReviewEvidence: captures.find(c => c.viewport.id === "desktop"),
+        visualReviewManifests: captures,
+        ...(engineId === "three-3d"
+          ? {
+              sceneAudit: {
+                schemaVersion: 2, passed: true, probeDetected: true, defects: [], blockingDefectCodes: [],
+                warningDefectCodes: [], viewports: captures.map(c => ({
+                  schemaVersion: 2, viewportId: c.viewport.id, probeDetected: true, webgpuSubmittedFrames: 150,
+                  actionFrame: { tick: 0, sha256Hex: c.frames[0]!.sha256Hex }, worldLuminanceSpreadP95P10: 0.48,
+                  shadowMapEnabled: true, activeShadowLightCount: 1, visibleShadowCasterCount: 4, visibleShadowReceiverCount: 2,
+                  unlitOpaqueWorldMeshRatio: 0, unlitOpaqueWorldTriangleRatio: 0,
+                  repeatedPrimitiveDressingInstances: 0, texturedWorldSurfaceCount: 30,
+                })),
+              },
+              gpuCapabilityProbe: {
+                isSecureContext: true, hasNavigatorGpu: true, adapterInfoRedacted: false,
+                isSoftwareFallback: false, confidence: "verified", requestedBackend: "webgpu",
+                activeBackend: "webgpu", deviceLostCount: 0,
+              },
+            }
+          : {}),
+        environments: base.environments.map(env => ({
+          ...env,
+          ...(engineId === "phaser-2d"
+            ? {
+                gameplayCanvasBackend: "canvas2d" as const,
+                actionFrameCadence: {
+                  mode: "representative-action-raf" as const,
+                  intervals: 120, measuredMs: 2000, medianFrameIntervalMs: 16.7, p95FrameIntervalMs: 17.5, over33ms: 0, over50ms: 0,
+                },
+              }
+            : {
+                gameplayCanvasBackend: "webgpu" as const,
+                frameTiming: {
+                  source: "webgpu-submit" as const, firstSceneFrameMs: 420, frameCount: 180, steadyIntervals: 170,
+                  steadyP50Ms: 16.7, steadyP95Ms: 17.2, steadyP99Ms: 18.0, over50ms: 0,
+                },
+              }),
+        })),
+      });
+    };
+
+    let evalCalls = 0;
+    const host = new StudioHost({
+      playtest, maxVisualRefinementRounds: 2, blenderExecutor: null,
+      visualCriticAdapter: {
+        modelId: "blind-model", requiresDualViewport: true,
+        async evaluateBlindFrames(packet) {
+          evalCalls += 1;
+          evaluatedDigests.push(packet.artifactDigestHex);
+          criticPrompts.push(packet.userPrompt);
+          for (const frame of packet.frames) criticFrameBytes.push(frame.bytes);
+          const passed = evalCalls >= 3;
+          const score = evalCalls === 1 ? 62 : evalCalls === 2 ? 79 : 88;
+          const minCritical = evalCalls === 2 ? 62 : score;
+          return {
+            dimensionScores: ["composition_spatial_depth", "geometry_proportion", "lighting_pbr_reflections",
+              "atmosphere_color_cohesion", "motion_camera_craft", "gameplay_readability"]
+              .map((dimension, idx) => ({ dimension, score: idx === 1 ? minCritical : score, rationale: "Checked" })),
+            overallScore: score, minCriticalScore: minCritical, confidence: 0.95,
+            defects: passed ? [] : [{
+              defectId: "frame-focus", severity: "major", dimension: "geometry_proportion",
+              frameIds: ["Frame 1", "Frame 2"],
+              observedProblem: evalCalls === 2 ? "Refine foreground silhouette contrast" : "Flat composition",
+              regionHint: "Center", targetSlotOrModule: "foreground", reproducibleCheck: "Inspect main action frame",
+            }],
+            unmetUserRequirements: [],
+            decision: passed ? "visual_passed" : "needs_targeted_refinement",
+          };
+        },
+        async compareBlindPairwise(packet) {
+          for (const frame of [...packet.leftFrames, ...packet.rightFrames]) criticFrameBytes.push(frame.bytes);
+          const leftIsB = packet.presentedOrder[0] === "B";
+          return { winner: leftIsB ? "left" : "right", scoreDelta: leftIsB ? -15 : 15, rationale: "Clear upgrade" };
+        },
+      },
+      codingSessionFactory: ({ playtestCandidate }) => {
+        const session = makeMockSession();
+        return {
+          ...session,
+          async run(req) {
+            if (req.stageRouting?.stage === "targeted-refinement") {
+              authorReqs.push(req);
+              const main = path.join(req.workspaceDir, "src/main.ts");
+              expect(await readFile(main, "utf8")).toContain("private working head");
+              expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("private working head");
+              await writeFile(main, await readFile(main, "utf8") + "\nconsole.info('author final polish');\n");
+              return {
+                attemptId: req.attemptId, disposition: "settled", settled: true, cancelled: false,
+                finalText: "Polished foreground silhouette", provider: "mock", modelId: "mock-model",
+                inputTokens: 100, outputTokens: 50, costUsd: 0.05,
+                snapshot: await session.exportSnapshot(),
+                stageReceipt: StageExecutionReceiptSchema.parse({
+                  stage: "targeted-refinement", status: "pending", assignedProviderId: "mock",
+                  assignedModelId: "mock-model", runId: "author-r1", wallTimeMs: 15,
+                  updatedAtIso: new Date().toISOString(),
+                }),
+              };
+            }
+            const resumed = !!req.stageRouting?.continuation;
+            const result = await session.run(req);
+            const main = path.join(req.workspaceDir, "src/main.ts");
+            if (!resumed) {
+              const firstCheck = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
+              expect(firstCheck.promotable, firstCheck.summary).toBe(true);
+            }
+            await writeFile(main, await readFile(main, "utf8") + (resumed ? "\nconsole.info('private working head');" : "\nconsole.info('v1 draft');"));
+            const checked = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
+            expect(checked.promotable, checked.summary).toBe(true);
+            return {
+              ...result,
+              stageReceipt: StageExecutionReceiptSchema.parse({
+                stage: "bootstrap-playable", runId: resumed ? "cont" : "init", status: "pending",
+                assignedProviderId: "mock", assignedModelId: "mock-model", wallTimeMs: 10,
+                updatedAtIso: new Date().toISOString(),
+              }),
+            };
+          },
+        };
+      },
+    });
+    host.subscribe(({ event, turnToken }) => {
+      if (event.type === "turn_committed" && turnToken?.startsWith("review-")) commits.push(event.attemptId);
+    });
+    try {
+      const opened = await host.createProject({
+        targetDir: dir, name: "PrivateRefTest", engineId, initialPrompt: brief,
+        skeletonId: "blank", autoBootstrapV1: false,
+      });
+      const ids = { projectId: opened.project.projectId, projectSessionId: opened.projectSessionId };
+      const first = await host.submitAgentTurn({
+        ...ids, expectedRevision: 0, expectedCasVersion: 0, prompt: brief, userAttachments,
+      });
+      expect(first.committed, first.errorMessage).toBe(true);
+      await host.awaitCreationReview();
+
+      const receipt = (await loadCreationJobReceipt(dir))!;
+      expect(receipt).toMatchObject({
+        stage: "deliverable", deliverableRevision: 2, activeDraftRevision: 2, refinementRoundsCompleted: 1,
+      });
+      expect(commits).toHaveLength(1);
+      expect(receipt.refinementFailures ?? []).toEqual([]);
+      expect(authorReqs).toHaveLength(1);
+
+      const authorReq = authorReqs[0]!;
+      expect(authorReq.userPrompt).toContain("Refine foreground silhouette contrast");
+      // First attachment is the sealed private draft's verified frame (distinct from v1).
+      expect(evaluatedDigests).toHaveLength(3);
+      expect(evaluatedDigests[1]).not.toBe(evaluatedDigests[0]);
+      const draftFrameBytes = Buffer.from(authorReq.userAttachments![0]!.dataUrl!.split(",")[1]!, "base64");
+      expect(draftFrameBytes).toEqual(firstFrameByDigest.get(evaluatedDigests[1]!)!);
+
+      if (allowRefs) {
+        expect(authorReq.userPrompt).toContain("Author-only shot index");
+        expect(authorReq.userPrompt).toContain("Reference 1 (scene)");
+        expect(authorReq.userPrompt).toContain("Reference 2 (UI)");
+        expect(authorReq.userAttachments).toHaveLength(10); // 8 verified draft frames + 2 creator refs
+        expect(authorReq.userAttachments!.slice(8)).toEqual(userAttachments);
+      } else {
+        expect(authorReq.userPrompt).not.toContain("Author-only shot index");
+        expect(authorReq.userAttachments).toHaveLength(8); // 8 verified draft frames only, refs stripped by policy
+      }
+
+      // Blind critic MUST NEVER see creator reference images or author-only shot index!
+      for (const prompt of criticPrompts) {
+        expect(prompt).not.toContain("Author-only shot index");
+      }
+      for (const bytes of criticFrameBytes) {
+        expect(bytes.equals(refScenePng)).toBe(false);
+        expect(bytes.equals(refHudPng)).toBe(false);
+      }
+
+      const finalMain = await readFile(path.join(dir, "src/main.ts"), "utf8");
+      expect(finalMain).toContain("private working head");
+      expect(finalMain).toContain("author final polish");
+    } finally {
+      await host.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 90_000);
 });
 
 describe("Production receipt and asset regressions", () => {

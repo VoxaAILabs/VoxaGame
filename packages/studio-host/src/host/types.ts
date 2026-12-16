@@ -540,9 +540,9 @@ export interface StudioHostOptions {
    * Pass `null` to explicitly disable environment-variable auto-discovery.
    */
   visualCriticAdapter?: VisualCriticModelAdapter | null;
-  /** Optional isolated targeted refinement round handler (<= 3 rounds) for `visual-review-v2` turns. */
+  /** Optional isolated targeted refinement round handler for `visual-review-v2` turns. */
   onTargetedRefinementRound?: AgentTurnVisualCriticConfig["onTargetedRefinementRound"];
-  /** Optional max targeted visual refinement rounds (0..3, default 3). */
+  /** Author round limit, bounded by the selected creation depth budget (0..10). */
   maxVisualRefinementRounds?: number;
   /** Optional output locale hint forwarded to blind visual critic prompts (`"en-US"` | `"zh-CN"`). */
   visualCriticOutputLocale?: "en-US" | "zh-CN";
