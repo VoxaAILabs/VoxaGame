@@ -445,6 +445,21 @@ describe("refinement-decision pure state machine", () => {
       replaceDraft: false,
       continueLoop: true,
     });
+    // Returning from 73 to 76 is still no progress against the retained 76-point draft.
+    const recovered = decideAfterCandidateReview({
+      isWorkingHead: false,
+      authorRound: 3,
+      configuredMaxRounds: 6,
+      canInvokeAuthor: true,
+      canRepairBaseline: true,
+      baselineVerdict: baseline,
+      currentDraftVerdict: draft1,
+      candidateVerdict: { ...round2Lower, artifactDigestHex: "4".repeat(64), overallScore: 76 },
+      performance: PASSING_PERF,
+      hardGates: PASSING_GATES,
+      history: d.nextHistory,
+    });
+    expect(recovered).toMatchObject({ continueLoop: false, stopReason: "no_improvement_plateau" });
   });
 
   it("preserves a slow measured working head as a perf_repair draft, refuses unverified timing drafts, and promotes once independent gate passes", () => {
@@ -472,6 +487,15 @@ describe("refinement-decision pure state machine", () => {
       continueLoop: true,
       outcome: "performance_regressed",
     });
+    for (const changes of [{ gameplayHardGatePassed: false }, { hardConstraintsRegressed: true }]) {
+      expect(decideAfterCandidateReview({
+        isWorkingHead: true, authorRound: 0, configuredMaxRounds: 2, canInvokeAuthor: true,
+        canRepairBaseline: true, baselineVerdict: baseline, candidateVerdict: headVerdict,
+        performance: slowPerf,
+        hardGates: { ...PASSING_GATES, performanceHardGatePassed: false, ...changes },
+        history: [baseline],
+      }).action).toBe("reject_and_stop");
+    }
 
     // Unverified (missing) timing must NEVER be sealed as a private draft or promoted.
     const missingTiming = makePerf();
@@ -559,6 +583,17 @@ describe("refinement-decision pure state machine", () => {
     expect(parseExplicitFrameRateRequirements(["桌面端60fps且移动端30fps"])).toEqual({
       required: { desktop: 60, mobile: 30 },
       preferred: {},
+    });
+    for (const brief of ["桌面60fps 手机30fps", "桌面60帧/秒和手机30帧/秒", "桌面60帧，手机30帧"]) {
+      expect(parseExplicitFrameRateRequirements([brief]), brief).toEqual({
+        required: { desktop: 60, mobile: 30 }, preferred: {},
+      });
+    }
+    expect(parseExplicitFrameRateRequirements(["Prefer rich colors and maintain desktop 60 fps"])).toEqual({
+      required: { desktop: 60 }, preferred: {},
+    });
+    expect(parseExplicitFrameRateRequirements(["desktop 59.94 fps and mobile 30 fps"])).toEqual({
+      required: { desktop: 59.94, mobile: 30 }, preferred: {},
     });
     expect(parseExplicitFrameRateRequirements(["60 fps if possible", "up to 60 fps", "每秒60个粒子", "播放60帧动画"])).toEqual({
       required: {},

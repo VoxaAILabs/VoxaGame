@@ -129,6 +129,69 @@ describe("comparable relative refinement performance judgment", () => {
     });
   });
 
+  it("requires complete draw percentiles on both sides, including when both P99 values were stripped", () => {
+    const incomplete = evidence({ steadyP99Ms: undefined });
+    expect(assessRefinementPerformance(incomplete, evidence({ steadyP99Ms: 150 }), [])).toMatchObject({
+      status: "unverified", blocked: true, baselineTimingIncomplete: true, repairDraft: false,
+    });
+    expect(assessRefinementPerformance(incomplete, incomplete, ["60 fps"])).toMatchObject({
+      status: "unverified", blocked: true, requiresRecapture: true, candidateTimingIncomplete: true,
+      requirementGaps: [{ viewport: "mobile", status: "unverified" }],
+    });
+  });
+
+  it("judges hitch rates over comparable samples of different lengths, even with fewer total hitches", () => {
+    const before = evidence({}, { steadyIntervals: 160, over50ms: 6, steadyP95Ms: 45, steadyP99Ms: 62 });
+    const after = evidence({}, { steadyIntervals: 50, over50ms: 5, steadyP95Ms: 52, steadyP99Ms: 62 });
+    expect(assessRefinementPerformance(before, after, [])).toMatchObject({
+      status: "regressed", feedback: expect.stringContaining("desktop hitch ratio regressed"),
+    });
+    const cadence = {
+      mode: "representative-action-raf" as const, measuredMs: 3000, intervals: 160,
+      medianFrameIntervalMs: 16.7, p95FrameIntervalMs: 45, over33ms: 10, over50ms: 6,
+    };
+    const prior = evidence();
+    const next = evidence();
+    prior.environments[0]!.actionFrameCadence = cadence;
+    next.environments[0]!.actionFrameCadence = { ...cadence, intervals: 50, p95FrameIntervalMs: 52, over50ms: 5 };
+    expect(assessRefinementPerformance(prior, next, [])).toMatchObject({
+      status: "regressed", feedback: expect.stringContaining("desktop action hitch ratio regressed"),
+    });
+    delete next.environments[0]!.actionFrameCadence.over50ms;
+    expect(assessRefinementPerformance(prior, next, [])).toMatchObject({ status: "unverified", requiresRecapture: true });
+  });
+
+  it("rejects backend downgrades hidden by stale submit timing and unknown-backend rAF-only samples", () => {
+    const stale = evidence();
+    stale.environments[0]!.gameplayCanvasBackend = "webgl2";
+    expect(assessRefinementPerformance(evidence(), stale, ["60 fps"])).toMatchObject({
+      status: "incompatible", blocked: true, repairDraft: false,
+      requirementGaps: [{ status: "unverified", viewport: "desktop" }],
+    });
+    const stripped = evidence();
+    const env = stripped.environments[0]!;
+    delete env.gameplayCanvasBackend;
+    delete env.frameTiming;
+    env.actionFrameCadence = {
+      mode: "representative-action-raf", measuredMs: 2000, intervals: 120,
+      medianFrameIntervalMs: 16.7, p95FrameIntervalMs: 17, over33ms: 0, over50ms: 0,
+    };
+    expect(assessRefinementPerformance(stripped, stripped, [])).toMatchObject({ status: "unverified", blocked: true });
+  });
+
+  it("uses landscape mobile evidence for the mobile floor and compares each captured viewport", () => {
+    const prior = evidence();
+    const next = evidence({ steadyP50Ms: 33.3, steadyP95Ms: 34, steadyP99Ms: 35 });
+    prior.environments[1]!.viewportId = next.environments[1]!.viewportId = "mobile-landscape";
+    expect(assessRefinementPerformance(prior, prior, ["60 fps"])).toMatchObject({ status: "passed" });
+    expect(assessRefinementPerformance(prior, next, ["mobile 60 fps"])).toMatchObject({
+      status: "requirement_unmet", requirementGaps: [{ viewport: "mobile", measuredFps: 30 }],
+    });
+    prior.environments.push(evidence().environments[1]!);
+    next.environments.push(evidence().environments[1]!);
+    expect(assessRefinementPerformance(prior, next, [])).toMatchObject({ status: "regressed" });
+  });
+
   it("enforces explicit global and per-viewport FPS requirements without cross-viewport bleed", () => {
     for (const sample of [paced(), evidence({ steadyIntervals: 9 }), evidence({ steadyP50Ms: undefined })]) {
       sample.environments[1]!.actionFrameCadence = {

@@ -983,7 +983,10 @@ export function markCreationJobVisualPassed(
     ...next,
     ...(params.latestCriticVerdictHash ? { latestCriticVerdictHash: params.latestCriticVerdictHash } : {}),
     ...(params.refinementRoundsCompleted !== undefined
-      ? { refinementRoundsCompleted: params.refinementRoundsCompleted }
+      ? {
+          refinementRoundsCompleted: params.refinementRoundsCompleted,
+          refinementRound: Math.min(parsed.maxRefinementRounds, Math.max(parsed.refinementRound, params.refinementRoundsCompleted)),
+        }
       : {}),
   });
 }
@@ -1456,7 +1459,11 @@ export class CreationJobManager {
 
   async checkpoint(patch: Pick<Partial<CreationJobReceipt>, "checkpoint" | "refinementFailures" | "targetedRefinementPlan" | "refinementRoundsCompleted" | "machineChecks" | "unmetRequirements" | "runs" | "blenderJobReceipts">) {
     this.receipt = await saveCreationJobReceipt(this.projectDir, {
-      ...this.receipt, ...patch, updatedAt: timestamp(),
+      ...this.receipt, ...patch,
+      ...(patch.refinementRoundsCompleted !== undefined ? {
+        refinementRound: Math.min(this.receipt.maxRefinementRounds, Math.max(this.receipt.refinementRound, patch.refinementRoundsCompleted)),
+      } : {}),
+      updatedAt: timestamp(),
     });
   }
 

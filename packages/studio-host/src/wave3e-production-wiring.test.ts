@@ -670,7 +670,8 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
 describe("Background refinement promotion", () => {
   it.each(["win", "second round", "repair", "CAS changed", "crash", "fatal", "cancelled", "unsettled", "no change", "bad build",
     "head edit", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
-    "head paced", "head missing timing", "head slow", "head required fps", "head split fps",
+    "head paced", "head missing timing", "head slow", "head required fps", "head fixed fps", "head split fps",
+    "head cycle", "head recapture", "head slow tie",
     "head unchanged", "head win", "head loss", "head invalid", "head drift", "head before return",
     "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline",
     "single regression", "hard gap only", "timeout", "invalid frames", "invalid candidate review",
@@ -686,13 +687,14 @@ describe("Background refinement promotion", () => {
         floor ||
         scenario === "head split fps" ||
         scenario === "head edit" ||
+        scenario === "head cycle" ||
         scenario === "head unchanged" ||
         scenario === "head late drift";
       const continuous = scenario.startsWith("head ");
       const deep = scenario === "head deep" || scenario === "head plateau";
       const reviewedDigests = new Set<string>();
       const brief =
-        (scenario === "head required fps"
+        (scenario === "head required fps" || scenario === "head fixed fps"
           ? "Maintain 60 fps. "
           : scenario === "head split fps"
             ? "Maintain desktop 60 fps and mobile 30 fps. "
@@ -703,7 +705,7 @@ describe("Background refinement promotion", () => {
       const selfChecks: string[] = [];
       const shouldRetry = ["bad build", "slow mobile", "repair"].includes(scenario);
       const grants: Array<() => Promise<unknown>> = [];
-      const lastRound = scenario === "second round" ? 2 : 1;
+      const lastRound = scenario === "second round" || scenario === "head slow tie" ? 2 : 1;
       const produced: PersistedAssetJobRecord[] = [];
       const authorBases: number[] = [];
       const commits: string[] = [];
@@ -715,9 +717,11 @@ describe("Background refinement promotion", () => {
       const pass = playtest.run;
       const builds: string[] = [];
       const checkedGlbs: string[] = [];
+      let headCaptures = 0;
       let stagingDir = "";
       playtest.run = async params => {
         const base = await pass(params);
+        if (reviewSizes.length === 1 && !authorBases.length) headCaptures++;
         const digest = params.artifact.artifactDigestHex;
         builds.push(digest);
         for (const job of produced) {
@@ -777,7 +781,9 @@ describe("Background refinement promotion", () => {
                       steadyP50Ms: 16.7, steadyP95Ms: 19.2, steadyP99Ms: 39,
                     }),
               ...(scenario === "head paced" || scenario === "head required fps" ||
-                (scenario === "head slow" && reviewSizes.length === 1 && !authorBases.length)
+                (scenario === "head fixed fps" && !authorBases.length) ||
+                (scenario === "head cycle" && authorBases.length > 0) ||
+                ((scenario === "head slow" || scenario === "head slow tie") && reviewSizes.length === 1 && !authorBases.length)
                 ? { steadyP50Ms: 33.3, steadyP95Ms: 35.6, steadyP99Ms: 80, over50ms: 20 }
                 : {}),
               ...(scenario === "head split fps" && env.viewportId === "mobile"
@@ -786,6 +792,8 @@ describe("Background refinement promotion", () => {
               ...(scenario === "head missing timing" && builds.length >= 4 && env.viewportId === "mobile"
                 ? { steadyIntervals: 4, steadyP50Ms: undefined }
                 : {}),
+              ...(scenario === "head recapture" && headCaptures === 1 && env.viewportId === "mobile"
+                ? { steadyP99Ms: undefined } : {}),
             },
           })),
         });
@@ -848,7 +856,9 @@ describe("Background refinement promotion", () => {
           ...(scenario === "no comparison" ? {} : { async compareBlindPairwise(packet) {
             pairs.push([packet.leftFrames.length, packet.rightFrames.length]);
             if (scenario === "critic offline") throw new Error("offline");
-            if (scenario === "tie") return { winner: "tie", scoreDelta: 0, rationale: "Equivalent quality" };
+            if (scenario === "tie" || (scenario === "head slow tie" && pairs.length === 1)) {
+              return { winner: "tie", scoreDelta: 0, rationale: "Equivalent quality" };
+            }
             if (scenario === "CAS changed") {
               await writeFile(path.join(dir, "src/main.ts"), "// preserved user edit");
               const db = new DatabaseSync(path.join(dir, ".pressmake/ledger.sqlite"));
@@ -894,7 +904,15 @@ describe("Background refinement promotion", () => {
             }
             if (req.stageRouting?.stage !== "targeted-refinement") return session.run(req);
             authorBases.push(req.baseRevision!);
-            if (scenario === "head required fps") {
+            if (scenario === "head slow tie") {
+              const source = await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8");
+              expect(source).toContain("latest head");
+              expect(source).not.toContain("refinement 1");
+              expect(initialSnapshot).toBeUndefined();
+              expect(req.userPrompt).toMatch(/draw cadence regressed.*16\.7.*33\.3/);
+              expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("latest head");
+            }
+            if (scenario === "head required fps" || scenario === "head fixed fps") {
               expect(req.userPrompt).toContain("cannot verify the requested 60 fps");
               expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).toContain("latest head");
               if (req.repairFeedback) expect(req.repairFeedback.summary).toContain("33.3");
@@ -910,6 +928,7 @@ describe("Background refinement promotion", () => {
               expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).not.toContain("latest head");
             }
             if (needsEdit) {
+              expect(initialSnapshot).toBeUndefined();
               expect(req.workspaceDir).not.toBe(dir);
               expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).toContain("latest head");
               expect(req.userPrompt).toContain("Visible split at the rim");
@@ -977,10 +996,12 @@ describe("Background refinement promotion", () => {
               const job = await produceStageAsset!(envSpec);
               await writeFile(path.join(req.workspaceDir, job.entries.at(-1)!.glbRelPath), "tampered");
             }
-            if (scenario !== "no change" && scenario !== "head unchanged") {
+            if (scenario === "head cycle") {
+              await writeFile(path.join(req.workspaceDir, "src/main.ts"), await readFile(path.join(dir, "src/main.ts")));
+            } else if (scenario !== "no change" && scenario !== "head unchanged") {
               const main = path.join(req.workspaceDir, "src/main.ts");
               await writeFile(main, scenario === "bad build" ? "const broken =" :
-                await readFile(main, "utf8") + "\nconsole.info('refinement " + (withAssets ? authorBases.length : req.baseRevision) + "');\n");
+                await readFile(main, "utf8") + "\nconsole.info('refinement " + (withAssets || scenario === "head slow tie" ? authorBases.length : req.baseRevision) + "');\n");
             }
             return { attemptId: req.attemptId, disposition: "settled",
               settled: scenario !== "unsettled", cancelled: scenario === "cancelled",
@@ -1011,7 +1032,20 @@ describe("Background refinement promotion", () => {
         await host.awaitCreationReview();
         const receipt = (await loadCreationJobReceipt(dir))!;
         const stage = receipt.stageReceipts!.find(r => r.stage === "targeted-refinement");
-        if (scenario === "head required fps") {
+        if (scenario === "head required fps" || scenario === "head fixed fps") {
+          const baseline = await host.getRevisionEvidence({ ...ids, revision: 1 });
+          expect(baseline.evidence.visualDeliveryStatus).toBe("visual_needs_refinement");
+          expect(baseline.evidence.visualCriticVerdict).toMatchObject({
+            decision: "needs_targeted_refinement", reportedDecision: "visual_passed", normalizationReason: "gate_failed",
+          });
+          if (scenario === "head fixed fps") {
+            expect(authorBases, stage?.unmetNote).toEqual([1]);
+            expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: 2, unmetRequirements: [] });
+            expect(pairs).toHaveLength(1);
+            expect(commits).toHaveLength(1);
+            return;
+          }
+          expect(pushes.at(-1)?.approvedRevision).toBeNull();
           expect(authorBases, stage?.unmetNote).toEqual([1, 1]);
           expect(reviewSizes).toEqual([8, 8]);
           expect(pairs).toHaveLength(0);
@@ -1027,11 +1061,41 @@ describe("Background refinement promotion", () => {
         if (scenario === "head missing timing") {
           // Missing mobile draw timing MUST NOT silently pass: recaptures once, blocks promotion, preserves v1.
           expect(commits).toHaveLength(0);
+          expect(builds.filter(d => d === selfChecks.at(-1))).toHaveLength(3);
           expect(pairs).toHaveLength(0);
           expect(stage?.outcome).toBe("evidence_invalid");
           expect(stage?.unmetNote).toMatch(/timing unverified/i);
           expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 1, casVersion: 1 });
           expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("latest head");
+          return;
+        }
+        if (scenario === "head slow tie") {
+          expect(authorBases, stage?.unmetNote).toEqual([1, 1]);
+          expect(reviewSizes).toEqual([8, 8, 8, 8]);
+          expect(pairs).toHaveLength(2);
+          expect(commits).toHaveLength(1);
+          expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: 2, refinementRoundsCompleted: 2 });
+          expect(receipt.refinementFailures).toMatchObject([{ outcome: "comparison_tied", comparison: { winner: "tie" } }]);
+          const final = await host.getRevisionEvidence({ ...ids, revision: 2 });
+          expect(final.evidence.visualCriticVerdict?.pairwise).toMatchObject({ candidateAId: "rev-1", winner: "B" });
+          return;
+        }
+        if (scenario === "head recapture") {
+          expect(headCaptures).toBe(2);
+          expect(builds.filter(d => d === selfChecks.at(-1))).toHaveLength(3);
+          expect(reviewSizes).toEqual([8, 8]);
+          expect(pairs).toHaveLength(1);
+          expect(commits).toHaveLength(1);
+          expect(receipt).toMatchObject({ deliverableRevision: 2, refinementRoundsCompleted: 0 });
+          return;
+        }
+        if (scenario === "head cycle") {
+          expect(authorBases, stage?.unmetNote).toEqual([1]);
+          expect(builds.at(-1)).toBe(selfChecks[0]);
+          expect(reviewSizes).toEqual([8, 8]);
+          expect(pairs).toHaveLength(1);
+          expect(commits).toHaveLength(0);
+          expect(stage?.unmetNote).toMatch(/unchanged/i);
           return;
         }
         if (deep) {
@@ -1041,6 +1105,7 @@ describe("Background refinement promotion", () => {
           expect(receipt.maxRefinementRounds).toBe(6);
           expect(authorBases, stage?.unmetNote).toEqual(Array(rounds).fill(1));
           expect(receipt.refinementRoundsCompleted).toBe(rounds);
+          expect(receipt.refinementRound).toBe(rounds);
           expect(reviewSizes).toEqual(Array(rounds + 2).fill(8));
           expect(reviewedDigests.size).toBe(rounds + 2);
           expect(pairs).toHaveLength(rounds + 1);
@@ -1077,12 +1142,7 @@ describe("Background refinement promotion", () => {
           expect(authorBases, stage?.unmetNote).toEqual([1]);
           expect(reviewSizes, stage?.unmetNote).toEqual(changed ? [8, 8, 8] : [8, 8]);
           expect(pairs).toHaveLength(changed && scenario !== "head slow" ? 2 : 1);
-          if (scenario === "head slow") {
-            expect(receipt.refinementFailures).toContainEqual(expect.objectContaining({
-              outcome: "performance_regressed",
-              error: expect.stringMatching(/draw cadence regressed.*16\.7.*33\.3/),
-            }));
-          } else if (changed && !floor) {
+          if (changed && !floor) {
             // Sealed intermediate visual improvements must never pollute refinementFailures.
             expect(receipt.refinementFailures ?? []).toEqual([]);
           }
@@ -1117,6 +1177,7 @@ describe("Background refinement promotion", () => {
         }
         if (continuous) {
           const early = scenario === "head before return";
+          expect(receipt.refinementRoundsCompleted).toBe(0);
           const won = scenario === "head win" || early;
           const latest = early ? 1 : 2;
           const revision = won ? 2 : 1;

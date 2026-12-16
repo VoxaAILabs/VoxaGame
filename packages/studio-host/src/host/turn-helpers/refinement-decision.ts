@@ -1,7 +1,7 @@
 import {
   evaluateVisualCriticGate,
+  MIN_VISUAL_CRITIC_CONFIDENCE,
   shouldStopRefinementLoop,
-  VisualCriticVerdictSchema,
   type PlaytestEvidence,
   type RuntimeEnvironmentInfo,
   type StageExecutionReceipt,
@@ -17,6 +17,18 @@ import type { RefinementDraftKind } from "./refinement-draft.js";
 export type StageExecutionOutcome = NonNullable<StageExecutionReceipt["outcome"]>;
 export type PerformanceEvidence = Pick<PlaytestEvidence, "environments" | "visualReviewManifests">;
 export type PerformanceViewport = "desktop" | "mobile";
+type ViewportId = RuntimeEnvironmentInfo["viewportId"];
+
+function comparisonViewports(a: PerformanceEvidence | undefined, b: PerformanceEvidence): ViewportId[] {
+  const views = new Set<ViewportId>(["desktop"]);
+  for (const env of [...(a?.environments ?? []), ...b.environments]) views.add(env.viewportId);
+  if (!views.has("mobile-landscape")) views.add("mobile");
+  return [...views];
+}
+
+function targetViewport(view: ViewportId): PerformanceViewport {
+  return view === "desktop" ? "desktop" : "mobile";
+}
 
 /**
  * Strict diagnostic targets for headless offscreen compositing.
@@ -65,8 +77,8 @@ export function performancePreserved(
   best: PerformanceEvidence | undefined,
   candidate: PerformanceEvidence,
 ): boolean {
-  return (["desktop", "mobile"] as const).every((view) => {
-    const limits = OFFSCREEN_LIMITS[view];
+  return comparisonViewports(best, candidate).every((view) => {
+    const limits = OFFSCREEN_LIMITS[targetViewport(view)];
     const sample = candidate.environments.find((e) => e.viewportId === view);
     const baseline = best?.environments.find((e) => e.viewportId === view);
     const stats = sample?.actionFrameCadence;
@@ -74,15 +86,16 @@ export function performancePreserved(
     const prior = baseline?.frameTiming;
     // Program draw/submit measurements cannot be replaced by browser rAF cadence.
     if (!sample || !baseline || (baseline.renderMode === "hardware" && sample.renderMode !== "hardware")) return false;
-    if (prior || timing || candidate.visualReviewManifests?.length) {
+    if (baseline.gameplayCanvasBackend !== sample.gameplayCanvasBackend ||
+        !compatibleTimingSource(baseline) || !compatibleTimingSource(sample)) return false;
+    if (sample.gameplayCanvasBackend !== "canvas2d") {
       if (
-        !timing ||
-        timing.steadyIntervals < OFFSCREEN_LIMITS.minSteadyIntervals ||
+        !hasUsableDrawTiming(prior) || !hasUsableDrawTiming(timing) ||
+        prior.source !== timing.source ||
         !withinFrameBudget(timing.steadyP50Ms, limits.p50Ms, prior?.steadyP50Ms) ||
         !withinFrameBudget(timing.steadyP95Ms, limits.p95Ms, prior?.steadyP95Ms, OFFSCREEN_LIMITS.p95JitterMs) ||
         !withinFrameBudget(timing.steadyP99Ms, limits.p99Ms) ||
         timing.over50ms / timing.steadyIntervals > limits.over50Ratio ||
-        (sample.gameplayCanvasBackend === "webgpu" && timing.source !== "webgpu-submit") ||
         !(
           timing.firstSceneFrameMs >= 0 &&
           timing.firstSceneFrameMs <=
@@ -136,9 +149,9 @@ const DESKTOP_MARKER_RE = /\bdesktop\b|桌面(?:端)?|电脑(?:端)?/iu;
 const MOBILE_MARKER_RE = /\b(?:mobile|phone)\b|移动端|手机(?:端)?/iu;
 const VIEWPORT_TOKEN_RE = /\b(?:desktop|mobile|phone)\b|桌面(?:端)?|电脑(?:端)?|移动端|手机(?:端)?/giu;
 const FPS_MATCH_RE =
-  /(?:^|\D)(\d{1,3})\s*(?:fps\b|frames?\s+per\s+second\b|帧\/秒|帧每秒)|\bfps\s*(?:>=|≥|:|of|at\s+least|min(?:imum)?(?:\s+of)?)\s*(\d{1,3})\b|(?:每秒|稳定|至少|保持|必须|不低于|达到|锁定|锁|维持|跑满)\s*(\d{1,3})\s*帧(?!动画|序列|截图)|帧率(?:至少|不低于|保持|稳定|达到|为|要|需)?\s*(\d{1,3})/giu;
+  /(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*(?:fps\b|frames?\s+per\s+second\b|帧\/秒|帧每秒)|\bfps\s*(?:>=|≥|:|of|at\s+least|min(?:imum)?(?:\s+of)?)\s*(\d{1,3})\b|(?:每秒|稳定|至少|保持|必须|不低于|达到|锁定|锁|维持|跑满|桌面端?|电脑端?|移动端|手机端?)\s*(\d{1,3})\s*帧(?!动画|序列|截图)|帧率(?:至少|不低于|保持|稳定|达到|为|要|需)?\s*(\d{1,3})/giu;
 const SUBCLAUSE_SPLIT_RE =
-  /(?:\s+(?:and|while|whereas|but|with)\s+|\s*[/|&]\s*|\s*(?:且|并且|同时|而|以及|和)\s*)/i;
+  /(?:\s+(?:and|while|whereas|but|with)\s+|\s*(?:[|&]|(?<!帧)\/)\s*|\s*(?:且|并且|同时|而|以及|和)\s*)/i;
 
 interface RawFpsMatch {
   readonly fps: number;
@@ -162,13 +175,21 @@ function findFpsMatches(text: string): RawFpsMatch[] {
 
 function classifyClauseSegments(clause: string): string[] {
   const topMatches = findFpsMatches(clause);
-  if (topMatches.length <= 1) return topMatches.length === 1 ? [clause] : [];
+  if (!topMatches.length) return [];
 
   const split = clause
     .split(SUBCLAUSE_SPLIT_RE)
     .map((part) => part.trim())
     .filter(Boolean);
 
+  // Preserve a shared floor ("desktop and mobile 60 fps"), but keep a qualifier
+  // from an unrelated subclause ("prefer rich colors and maintain 60 fps") local.
+  if (topMatches.length === 1) {
+    const scoped = split.find(part => findFpsMatches(part).length);
+    if (!scoped || DESKTOP_MARKER_RE.test(clause) !== DESKTOP_MARKER_RE.test(scoped) ||
+        MOBILE_MARKER_RE.test(clause) !== MOBILE_MARKER_RE.test(scoped)) return [clause];
+    return [scoped];
+  }
   const segments: string[] = [];
   for (const part of split) {
     const partMatches = findFpsMatches(part);
@@ -216,7 +237,7 @@ export function parseExplicitFrameRateRequirements(constraints: readonly string[
   const required: { desktop?: number; mobile?: number } = {};
   const preferred: { desktop?: number; mobile?: number } = {};
 
-  for (const clause of constraints.join("\n").split(/[。.!?！？；;\n，,]/)) {
+  for (const clause of constraints.join("\n").split(/[。!?！？；;\n，,]|\.(?!\d)/)) {
     const trimmed = clause.trim();
     if (!trimmed) continue;
     for (const segment of classifyClauseSegments(trimmed)) {
@@ -239,22 +260,23 @@ export function parseExplicitFrameRateRequirements(constraints: readonly string[
   return { required, preferred };
 }
 
+function compatibleTimingSource(env: RuntimeEnvironmentInfo): boolean {
+  if (!env.frameTiming) return true;
+  switch (env.gameplayCanvasBackend) {
+    case "webgpu": return env.frameTiming.source === "webgpu-submit";
+    case "webgl":
+    case "webgl2": return env.frameTiming.source === "webgl-default-draw";
+    case "canvas2d": return false;
+    default: return true;
+  }
+}
+
 function verifiedMedianMsForFpsRequirement(env: RuntimeEnvironmentInfo | undefined): number | undefined {
-  if (!env) return undefined;
-  const timing = env.frameTiming;
-  if (timing) {
-    if (env.gameplayCanvasBackend === "webgpu" && timing.source !== "webgpu-submit") return undefined;
-    if (timing.steadyIntervals < OFFSCREEN_LIMITS.minSteadyIntervals) return undefined;
-    if (timing.steadyP50Ms === undefined || !(timing.steadyP50Ms > 0)) return undefined;
-    return timing.steadyP50Ms;
+  if (!env || !compatibleTimingSource(env)) return undefined;
+  if (env.gameplayCanvasBackend === "canvas2d" && hasUsableActionCadence(env.actionFrameCadence)) {
+    return env.actionFrameCadence.medianFrameIntervalMs;
   }
-  if (env.gameplayCanvasBackend === "canvas2d" && env.actionFrameCadence) {
-    const action = env.actionFrameCadence;
-    if (action.intervals >= OFFSCREEN_LIMITS.minSteadyIntervals && action.medianFrameIntervalMs > 0) {
-      return action.medianFrameIntervalMs;
-    }
-  }
-  return undefined;
+  return hasUsableDrawTiming(env.frameTiming) ? env.frameTiming.steadyP50Ms : undefined;
 }
 
 /**
@@ -268,17 +290,18 @@ export function evaluateExplicitFrameRateGaps(
   const { required } = parseExplicitFrameRateRequirements(constraints);
   const gaps: FrameRateGapDetail[] = [];
 
-  for (const viewport of ["desktop", "mobile"] as const) {
+  for (const view of comparisonViewports(undefined, evidence)) {
+    const viewport = targetViewport(view);
     const requestedFps = required[viewport];
     if (!requestedFps) continue;
-    const env = evidence.environments.find((e) => e.viewportId === viewport);
+    const env = evidence.environments.find((e) => e.viewportId === view);
     const medianMs = verifiedMedianMsForFpsRequirement(env);
     if (medianMs === undefined) {
       gaps.push({
         viewport,
         requestedFps,
         status: "unverified",
-        message: `Frame rate pending: ${viewport} cannot verify the requested ${requestedFps} fps`,
+        message: `Frame rate pending: ${view} cannot verify the requested ${requestedFps} fps`,
       });
       continue;
     }
@@ -289,7 +312,7 @@ export function evaluateExplicitFrameRateGaps(
         requestedFps,
         status: "below_target",
         measuredFps,
-        message: `Frame rate gap: ${viewport} cannot verify the requested ${requestedFps} fps (measured ~${measuredFps} fps)`,
+        message: `Frame rate gap: ${view} cannot verify the requested ${requestedFps} fps (measured ~${measuredFps} fps)`,
       });
     }
   }
@@ -320,15 +343,18 @@ export interface RefinementPerformanceAssessment {
 
 function hasUsableDrawTiming(
   timing: RuntimeEnvironmentInfo["frameTiming"],
-  requireP99: boolean,
-): timing is NonNullable<RuntimeEnvironmentInfo["frameTiming"]> {
-  if (!timing) return false;
-  if (timing.steadyIntervals < OFFSCREEN_LIMITS.minSteadyIntervals) return false;
-  if (timing.steadyP50Ms === undefined || !(timing.steadyP50Ms > 0)) return false;
-  if (timing.steadyP95Ms === undefined || !(timing.steadyP95Ms > 0)) return false;
-  if (requireP99 && (timing.steadyP99Ms === undefined || !(timing.steadyP99Ms > 0))) return false;
-  if (!(timing.firstSceneFrameMs >= 0)) return false;
-  return true;
+): timing is NonNullable<RuntimeEnvironmentInfo["frameTiming"]> & {
+  steadyP50Ms: number; steadyP95Ms: number; steadyP99Ms: number;
+} {
+  // The collector emits all three percentiles together once it has ten intervals.
+  return !!timing &&
+    timing.steadyIntervals >= OFFSCREEN_LIMITS.minSteadyIntervals &&
+    timing.steadyIntervals < timing.frameCount &&
+    timing.over50ms >= 0 && timing.over50ms <= timing.steadyIntervals &&
+    (timing.steadyP50Ms ?? 0) > 0 &&
+    (timing.steadyP95Ms ?? 0) > 0 &&
+    (timing.steadyP99Ms ?? 0) > 0 &&
+    timing.firstSceneFrameMs >= 0;
 }
 
 function hasUsableActionCadence(
@@ -382,8 +408,8 @@ export function assessRefinementPerformance(
   const cadenceRegressed = (prior: number, next: number, tolerance = 0) =>
     next > relativeFrameBudget(prior, tolerance);
 
-  for (const view of ["desktop", "mobile"] as const) {
-    const limits = OFFSCREEN_LIMITS[view];
+  for (const view of comparisonViewports(best, candidate)) {
+    const limits = OFFSCREEN_LIMITS[targetViewport(view)];
     const before = best?.environments.find((e) => e.viewportId === view);
     const after = candidate.environments.find((e) => e.viewportId === view);
     const prior = before?.frameTiming;
@@ -399,29 +425,20 @@ export function assessRefinementPerformance(
       incompatibleProblems.push(`${view} render mode downgraded (${before.renderMode} -> ${after.renderMode}).`);
       continue;
     }
-    if (after.gameplayCanvasBackend === "webgpu" && next && next.source !== "webgpu-submit") {
-      incompatibleProblems.push(`${view} WebGPU timing source incompatible (${next.source}).`);
+    if (before.viewportWidth !== after.viewportWidth || before.viewportHeight !== after.viewportHeight ||
+        before.gameplayCanvasBackend !== after.gameplayCanvasBackend ||
+        !compatibleTimingSource(before) || !compatibleTimingSource(after)) {
+      incompatibleProblems.push(`${view} viewport, backend or timing source incompatible.`);
       continue;
     }
 
     notes.push(`${view} ${describeViewportTiming(prior, baseAction)} -> ${describeViewportTiming(next, action)}`);
 
-    const drawExpected = Boolean(
-      prior ||
-        next ||
-        before.gameplayCanvasBackend === "webgpu" ||
-        after.gameplayCanvasBackend === "webgpu" ||
-        before.gameplayCanvasBackend === "webgl2" ||
-        after.gameplayCanvasBackend === "webgl2" ||
-        before.gameplayCanvasBackend === "webgl" ||
-        after.gameplayCanvasBackend === "webgl",
-    );
-
+    // Only an explicitly identified Canvas2D capture may rely on action rAF alone.
+    const drawExpected = before.gameplayCanvasBackend !== "canvas2d";
     if (drawExpected) {
-      const priorUsable = hasUsableDrawTiming(prior, false);
-      const requireNextP99 = prior?.steadyP99Ms !== undefined && prior.steadyP99Ms > 0;
-      const nextUsable = hasUsableDrawTiming(next, requireNextP99);
-
+      const priorUsable = hasUsableDrawTiming(prior);
+      const nextUsable = hasUsableDrawTiming(next);
       if (!priorUsable || !nextUsable) {
         if (!priorUsable) baselineTimingIncomplete = true;
         if (!nextUsable) candidateTimingIncomplete = true;
@@ -440,20 +457,18 @@ export function assessRefinementPerformance(
         }
 
         if (
-          cadenceRegressed(prior.steadyP50Ms!, next.steadyP50Ms!) ||
-          cadenceRegressed(prior.steadyP95Ms!, next.steadyP95Ms!, OFFSCREEN_LIMITS.p95JitterMs)
+          cadenceRegressed(prior.steadyP50Ms, next.steadyP50Ms) ||
+          cadenceRegressed(prior.steadyP95Ms, next.steadyP95Ms, OFFSCREEN_LIMITS.p95JitterMs)
         ) {
           regressionProblems.push(`${view} draw cadence regressed`);
         }
 
-        if (prior.steadyP99Ms && next.steadyP99Ms) {
-          const p99Limit = Math.max(
-            limits.p99Ms,
-            prior.steadyP99Ms * OFFSCREEN_LIMITS.p99RelativeMultiplier + OFFSCREEN_LIMITS.p99RelativeJitterMs,
-          );
-          if (next.steadyP99Ms > p99Limit) {
-            regressionProblems.push(`${view} tail latency (P99) regressed (${prior.steadyP99Ms} -> ${next.steadyP99Ms}ms)`);
-          }
+        const p99Limit = Math.max(
+          limits.p99Ms,
+          prior.steadyP99Ms * OFFSCREEN_LIMITS.p99RelativeMultiplier + OFFSCREEN_LIMITS.p99RelativeJitterMs,
+        );
+        if (next.steadyP99Ms > p99Limit) {
+          regressionProblems.push(`${view} tail latency (P99) regressed (${prior.steadyP99Ms} -> ${next.steadyP99Ms}ms)`);
         }
 
         const priorHitchRatio = prior.over50ms / prior.steadyIntervals;
@@ -462,30 +477,21 @@ export function assessRefinementPerformance(
           limits.over50Ratio,
           priorHitchRatio * OFFSCREEN_LIMITS.hitchRelativeMultiplier + OFFSCREEN_LIMITS.hitchRelativeBuffer,
         );
-        if (next.over50ms > prior.over50ms && nextHitchRatio > hitchLimit) {
+        if (nextHitchRatio > hitchLimit) {
           regressionProblems.push(
             `${view} hitch ratio regressed (${prior.over50ms}/${prior.steadyIntervals} -> ${next.over50ms}/${next.steadyIntervals})`,
           );
         }
       }
-
-      // If baseline had action cadence, candidate must not strip it or regress it.
-      if (baseAction || action) {
-        if (baseAction && !hasUsableActionCadence(action)) {
-          candidateTimingIncomplete = true;
-          unverifiedProblems.push(`${view} action cadence unverified`);
-        } else if (hasUsableActionCadence(baseAction) && hasUsableActionCadence(action)) {
-          checkActionCadenceRegression(view, limits.over50Ratio, baseAction, action, cadenceRegressed, regressionProblems);
-        }
-      }
-    } else {
-      // Non-WebGL/WebGPU (e.g. canvas2d or rAF-only): require comparable action cadence on both sides.
-      const baseActionUsable = hasUsableActionCadence(baseAction);
-      const nextActionUsable = hasUsableActionCadence(action);
-      if (!baseActionUsable || !nextActionUsable) {
-        if (!baseActionUsable) baselineTimingIncomplete = true;
-        if (!nextActionUsable) candidateTimingIncomplete = true;
-        unverifiedProblems.push(`${view} timing unverified`);
+    }
+    if (!drawExpected || baseAction) {
+      const priorUsable = hasUsableActionCadence(baseAction);
+      const nextUsable = hasUsableActionCadence(action) &&
+        (baseAction?.over50ms === undefined || action.over50ms !== undefined);
+      if (!priorUsable || !nextUsable) {
+        if (!priorUsable) baselineTimingIncomplete = true;
+        if (!nextUsable) candidateTimingIncomplete = true;
+        unverifiedProblems.push(`${view} action cadence unverified`);
       } else {
         checkActionCadenceRegression(view, limits.over50Ratio, baseAction, action, cadenceRegressed, regressionProblems);
       }
@@ -557,7 +563,7 @@ export function assessRefinementPerformance(
 }
 
 function checkActionCadenceRegression(
-  view: PerformanceViewport,
+  view: ViewportId,
   hitchFloor: number,
   baseAction: NonNullable<RuntimeEnvironmentInfo["actionFrameCadence"]>,
   action: NonNullable<RuntimeEnvironmentInfo["actionFrameCadence"]>,
@@ -580,7 +586,7 @@ function checkActionCadenceRegression(
     hitchFloor,
     priorRatio * OFFSCREEN_LIMITS.hitchRelativeMultiplier + OFFSCREEN_LIMITS.hitchRelativeBuffer,
   );
-  if (nextCount > priorCount && nextRatio > limit) {
+  if (nextRatio > limit) {
     problems.push(`${view} action hitch ratio regressed (${nextCount}/${action.intervals})`);
   }
 }
@@ -713,7 +719,6 @@ export interface CandidateReviewDecisionInput {
   readonly performance: RefinementPerformanceAssessment;
   readonly hardGates: CandidateAdoptionHardGates;
   readonly history: readonly VisualCriticVerdict[];
-  readonly machineGapsCount?: number;
   readonly minGainPoints?: number;
   readonly minOverallScore?: number;
   readonly minCriticalScore?: number;
@@ -764,18 +769,6 @@ function shouldReplacePrivateDraft(
   return false;
 }
 
-function withMachineGapLoopHistory(
-  history: readonly VisualCriticVerdict[],
-  machineGapsCount: number,
-): readonly VisualCriticVerdict[] {
-  if (machineGapsCount <= 0) return history;
-  return history.map((verdict) =>
-    verdict.decision === "visual_passed"
-      ? { ...verdict, decision: "needs_targeted_refinement" as const }
-      : verdict,
-  );
-}
-
 /**
  * Pure transition after independent visual review (and blind A/B comparison against the
  * public baseline anchor):
@@ -803,14 +796,13 @@ export function decideAfterCandidateReview(
     performance,
     hardGates,
     history,
-    machineGapsCount = 0,
     minGainPoints,
     minOverallScore,
     minCriticalScore,
   } = input;
 
   // 1. Slow working head preserved privately for performance optimization (never promoted or A/B adopted).
-  if (!hardGates.performanceHardGatePassed) {
+  if (performance.blocked || !hardGates.performanceHardGatePassed) {
     const perfOutcome: StageExecutionOutcome =
       performance.status === "unverified"
         ? "evidence_invalid"
@@ -821,6 +813,10 @@ export function decideAfterCandidateReview(
     const canPreserveSlowHead =
       isWorkingHead &&
       performance.repairDraft &&
+      hardGates.gameplayHardGatePassed &&
+      !hardGates.hardConstraintsRegressed &&
+      !candidateVerdict.pairwise &&
+      candidateVerdict.confidence >= MIN_VISUAL_CRITIC_CONFIDENCE &&
       canInvokeAuthor &&
       authorRound < configuredMaxRounds &&
       candidateVerdict.blindIsolationVerified &&
@@ -828,7 +824,7 @@ export function decideAfterCandidateReview(
       candidateVerdict.decision !== "rejected_regression";
 
     if (canPreserveSlowHead) {
-      const nextHistory = history.length > 0 ? [candidateVerdict, ...history.slice(1)] : [candidateVerdict];
+      const nextHistory = [candidateVerdict];
       return {
         action: "seal_private_draft",
         draftKind: "perf_repair",
@@ -857,19 +853,21 @@ export function decideAfterCandidateReview(
     hardGates,
     ...(minCriticalScore !== undefined ? { minCriticalScore } : {}),
   });
-  const pairwise = candidateVerdict.pairwise;
-  const beatPublicBaseline =
-    adoption.adopt &&
-    pairwise?.winner === "B" &&
-    pairwise.scoreDelta > 0 &&
-    candidateVerdict.overallScore >= baselineVerdict.overallScore;
+  const stopAfter = (nextHistory: readonly VisualCriticVerdict[]) => {
+    const stop = shouldStopRefinementLoop(nextHistory, {
+      maxRounds: configuredMaxRounds,
+      ...(minGainPoints !== undefined ? { minGainPoints } : {}),
+      ...(minOverallScore !== undefined ? { minOverallScore } : {}),
+      ...(minCriticalScore !== undefined ? { minCriticalScore } : {}),
+    });
+    if (stop.stop) return stop.reason;
+    if (authorRound >= configuredMaxRounds) return "max_rounds_reached" as const;
+    return undefined;
+  };
 
-  if (!beatPublicBaseline) {
-    const outcome: StageExecutionOutcome =
-      pairwise?.winner === "tie" ? "comparison_tied" : "refinement_regressed";
-    const reason = adoption.adopt
-      ? "Refinement did not win blind A/B with a non-decreasing score."
-      : adoption.reason;
+  if (!adoption.adopt) {
+    const outcome = candidateVerdict.pairwise?.winner === "tie" ? "comparison_tied" : "refinement_regressed";
+    const reason = adoption.reason;
 
     if (isWorkingHead) {
       const canFallback = canRepairBaseline && canInvokeAuthor && authorRound < configuredMaxRounds;
@@ -892,26 +890,20 @@ export function decideAfterCandidateReview(
       };
     }
 
-    const rejectedVerdict = VisualCriticVerdictSchema.parse({
-      ...candidateVerdict,
-      decision: outcome === "comparison_tied" ? "needs_targeted_refinement" : "rejected_regression",
-    });
-    const nextHistory = [...history, rejectedVerdict];
-    const loopStop = shouldStopRefinementLoop(withMachineGapLoopHistory(nextHistory, machineGapsCount), {
-      maxRounds: configuredMaxRounds,
-      ...(minGainPoints !== undefined ? { minGainPoints } : {}),
-      ...(minOverallScore !== undefined ? { minOverallScore } : {}),
-      ...(minCriticalScore !== undefined ? { minCriticalScore } : {}),
-    });
-
-    if (loopStop.stop || authorRound >= configuredMaxRounds || !canInvokeAuthor) {
+    // Measure progress on the source retained for editing. A rejected score must
+    // neither reset a plateau nor make a return to the previous draft look like a gain.
+    const retained = history.at(-1) ?? currentDraftVerdict ?? baselineVerdict;
+    const nextHistory = [...history, retained];
+    // The retained source may itself have passed visual review before this loss.
+    const stopReason = stopAfter([...history, { ...retained, decision: "rejected_regression" }]);
+    if (stopReason || !canInvokeAuthor) {
       return {
         action: "reject_and_stop",
         recordInHistory: true,
         nextHistory,
         outcome,
         reason,
-        stopReason: loopStop.stop ? loopStop.reason : "max_rounds_reached",
+        ...(stopReason ? { stopReason } : {}),
       };
     }
     return {
@@ -941,66 +933,23 @@ export function decideAfterCandidateReview(
   }
 
   // 4. Improved over public baseline, but below independent sign-off threshold -> seal privately.
-  const nextHistory = isWorkingHead
-    ? history.length > 0
-      ? [candidateVerdict, ...history.slice(1)]
-      : [candidateVerdict]
-    : [...history, candidateVerdict];
-
   const replaceDraft = isWorkingHead || shouldReplacePrivateDraft(currentDraftVerdict, candidateVerdict);
-  const loopStop = shouldStopRefinementLoop(withMachineGapLoopHistory(nextHistory, machineGapsCount), {
-    maxRounds: configuredMaxRounds,
-    ...(minGainPoints !== undefined ? { minGainPoints } : {}),
-    ...(minOverallScore !== undefined ? { minOverallScore } : {}),
-    ...(minCriticalScore !== undefined ? { minCriticalScore } : {}),
-  });
-
-  if (loopStop.stop && loopStop.reason === "no_improvement_plateau") {
-    return {
-      action: "seal_private_draft",
-      draftKind: "visual_improvement",
-      replaceDraft,
-      continueLoop: false,
-      outcome: "needs_targeted_refinement",
-      reason: "Independent visual review still requires changes. Successive edits did not improve the independent score enough.",
-      nextHistory,
-      stopReason: "no_improvement_plateau",
-    };
-  }
-
-  if (!canInvokeAuthor) {
-    return {
-      action: "seal_private_draft",
-      draftKind: "visual_improvement",
-      replaceDraft,
-      continueLoop: false,
-      outcome: "needs_targeted_refinement",
-      reason: "Independent visual review still requires changes. Author unavailable.",
-      nextHistory,
-      ...(loopStop.stop ? { stopReason: loopStop.reason } : {}),
-    };
-  }
-
-  if (authorRound >= configuredMaxRounds || (loopStop.stop && loopStop.reason === "max_rounds_reached")) {
-    return {
-      action: "seal_private_draft",
-      draftKind: "visual_improvement",
-      replaceDraft,
-      continueLoop: false,
-      outcome: "needs_targeted_refinement",
-      reason: "Independent visual review still requires changes. No author rounds remain.",
-      nextHistory,
-      stopReason: "max_rounds_reached",
-    };
-  }
+  const nextHistory = isWorkingHead ? [candidateVerdict] :
+    [...history, replaceDraft ? candidateVerdict : currentDraftVerdict!];
+  const stopReason = stopAfter(nextHistory);
+  const detail = stopReason === "no_improvement_plateau"
+    ? " Successive edits did not improve the independent score enough."
+    : stopReason === "max_rounds_reached" ? " No author rounds remain."
+    : !canInvokeAuthor ? " Author unavailable." : "";
 
   return {
     action: "seal_private_draft",
     draftKind: "visual_improvement",
     replaceDraft,
-    continueLoop: true,
+    continueLoop: canInvokeAuthor && !stopReason,
     outcome: "needs_targeted_refinement",
-    reason: "Independent visual review still requires changes.",
+    reason: "Independent visual review still requires changes." + detail,
+    ...(stopReason ? { stopReason } : {}),
     nextHistory,
   };
 }
