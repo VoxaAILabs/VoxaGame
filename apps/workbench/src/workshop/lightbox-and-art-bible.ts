@@ -1,5 +1,5 @@
 import { ART_DIRECTION_PRESETS, type ArtDirection } from "@pressmake/protocol";
-import { AdaptiveGlbViewer, GlbViewerBudgetError } from "../glb-viewer.js";
+import { AdaptiveGlbViewer, GlbViewerBudgetError, type GlbLightingPreset } from "../glb-viewer.js";
 import { SpriteSheetPlayer } from "../sprite-animator.js";
 import { makeTurnToken } from "../state.js";
 import type { PressMakeDesktopBridge, StudioProjectSnapshot } from "../types.js";
@@ -61,8 +61,16 @@ export function createLightboxAndArtBibleController(
         dom.btnLightboxPlayToggle.textContent = playing ? tr("暂停", "Pause") : tr("播放", "Play");
       },
     });
+    const softbox = document.createElement("option");
+    softbox.value = "studio-softbox";
     glbViewer = new AdaptiveGlbViewer(dom.lightboxGlbCanvas, {
       onSceneLoaded: (scene) => {
+        if (scene.renderer === "webgl") {
+          softbox.textContent = tr("柔光箱", "Softbox");
+          dom.lightboxGlbLightingSelect.appendChild(softbox);
+        } else {
+          softbox.remove();
+        }
         const dims = scene.bounds.size.map((n) => n.toFixed(1)).join("×");
         const modeTag = scene.renderer === "webgl" ? "WebGL PBR" : "Canvas2D";
         const texPart = scene.textureCount > 0 ? tr(` · ${scene.textureCount} 贴图`, ` · ${scene.textureCount} textures`) : "";
@@ -263,9 +271,18 @@ export function createLightboxAndArtBibleController(
     });
     dom.btnLightboxGlbReset.addEventListener("click", () => glbViewer?.resetView());
     dom.lightboxGlbLightingSelect.addEventListener("change", () => {
+      if (!glbViewer) return;
       const val = dom.lightboxGlbLightingSelect.value;
-      if (val === "studio" || val === "warm" || val === "neutral") {
-        glbViewer?.setLightingPreset(val);
+      if (val !== "studio" && val !== "warm" && val !== "neutral" && val !== "studio-softbox") return;
+      const previous = glbViewer.getLightingPreset();
+      try {
+        // The adaptive viewer forwards the additional key to the lazy WebGL bundle.
+        glbViewer.setLightingPreset(val as GlbLightingPreset);
+      } catch {
+        // The adaptive viewer records the requested key before the environment is ready.
+        dom.lightboxGlbLightingSelect.value = previous;
+        glbViewer.setLightingPreset(previous);
+        shell.showToast(tr("灯光切换失败，已保留原灯光", "Lighting change failed. Previous lighting kept."));
       }
     });
     dom.lightboxGlbClipSelect.addEventListener("change", () => {

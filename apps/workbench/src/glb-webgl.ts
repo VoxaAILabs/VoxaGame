@@ -16,6 +16,7 @@
 import * as THREE from "three";
 import { InlineDracoLoader } from "@pressmake/three-runtime/draco-decoder";
 import { MAX_DRACO_OUTPUT_BYTES } from "@pressmake/three-runtime/draco-wasm";
+import { createStudioIblEnvironment, type StudioIblHandle } from "@pressmake/three-runtime/studio-ibl";
 import {
   GLTFLoader,
   type GLTF,
@@ -716,6 +717,28 @@ export function parseGlbWithOfflineLoader(bytes: Uint8Array): Promise<GLTF> {
 export const MAX_WEBGL_PREVIEW_PIXEL_RATIO = 1.5;
 const MAX_DAMPING_FRAMES = 120;
 
+type WebGlLightingPreset = GlbLightingPreset | "studio-softbox";
+
+interface StudioWebGlViewer extends Omit<GlbWebGlViewer, "getLightingPreset"> {
+  setLightingPreset(preset: WebGlLightingPreset): void;
+  getLightingPreset(): WebGlLightingPreset;
+}
+
+function createRoomTarget(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+  const generator = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  try {
+    return generator.fromScene(room, 0.04);
+  } finally {
+    // RoomEnvironment.dispose() releases geometry/materials, but not instance buffers.
+    room.traverse((object) => {
+      if (object instanceof THREE.InstancedMesh) object.dispose();
+    });
+    room.dispose();
+    generator.dispose();
+  }
+}
+
 function disposeOrbitControls(controls: OrbitControls, canvas: HTMLCanvasElement): void {
   // Three disconnects keydown but can leave this listener while Control is held.
   const keyup = (controls as OrbitControls & { _interceptControlUp?: EventListener })._interceptControlUp;
@@ -726,7 +749,7 @@ function disposeOrbitControls(controls: OrbitControls, canvas: HTMLCanvasElement
 export function createWebGlGlbViewer(
   canvas: HTMLCanvasElement,
   callbacks: GlbWebGlViewerCallbacks = {},
-): GlbWebGlViewer {
+): StudioWebGlViewer {
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: true,
@@ -749,21 +772,16 @@ export function createWebGlGlbViewer(
   controls.autoRotateSpeed = 2.0;
   controls.screenSpacePanning = true;
 
-  const pmremGenerator = new THREE.PMREMGenerator(renderer);
-  const roomEnv = new RoomEnvironment();
-  let envRenderTarget: THREE.WebGLRenderTarget;
+  let environment: THREE.WebGLRenderTarget | StudioIblHandle;
   try {
-    envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    environment = createRoomTarget(renderer);
+    scene.environment = environment.texture;
   } catch (error) {
     disposeOrbitControls(controls, canvas);
     renderer.dispose();
     renderer.forceContextLoss();
     throw error;
-  } finally {
-    roomEnv.dispose();
-    pmremGenerator.dispose();
   }
-  scene.environment = envRenderTarget.texture;
 
   const hemiLight = new THREE.HemisphereLight(0xdce8ff, 0x1e2433, 0.65);
   const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
@@ -775,7 +793,7 @@ export function createWebGlGlbViewer(
   gridHelper.visible = false;
   scene.add(gridHelper);
 
-  let lightingPreset: GlbLightingPreset = "studio";
+  let lightingPreset: WebGlLightingPreset = "studio";
   let autoSpin = false;
   let wireframe = false;
   let paused = false;
@@ -809,9 +827,34 @@ export function createWebGlGlbViewer(
   const canRenderNow = (): boolean =>
     !disposed && !contextLost && !paused && !isDocumentHidden() && !isCanvasHidden();
 
-  const applyLightingPreset = (preset: GlbLightingPreset) => {
+  const applyLightingPreset = (preset: WebGlLightingPreset) => {
+    // Hold exposure, background and direct lighting constant for the studio A/B.
+    const softbox = preset === "studio-softbox";
+    const spec = LIGHTING_PRESETS[softbox ? "studio" : preset] ?? LIGHTING_PRESETS.studio;
+    if (softbox !== (lightingPreset === "studio-softbox")) {
+      const previous = environment;
+      const previousTexture = scene.environment;
+      try {
+        if (softbox) {
+          // The IBL handle must never restore a room texture that has been disposed.
+          scene.environment = null;
+          environment = createStudioIblEnvironment(renderer, scene, {
+            softbox: {},
+            intensity: spec.environmentIntensity,
+          });
+        } else {
+          environment = createRoomTarget(renderer);
+          scene.environment = environment.texture;
+        }
+      } catch (error) {
+        scene.environment = previousTexture;
+        if (!callbacks.onError) throw error;
+        callbacks.onError(toError(error));
+        return;
+      }
+      previous.dispose();
+    }
     lightingPreset = preset;
-    const spec = LIGHTING_PRESETS[preset] ?? LIGHTING_PRESETS.studio;
     scene.background = new THREE.Color(spec.backgroundHex);
     scene.environmentIntensity = spec.environmentIntensity;
     renderer.toneMappingExposure = spec.exposure;
@@ -985,7 +1028,7 @@ export function createWebGlGlbViewer(
     if (currentModel) {
       flushControlDamping();
       scene.remove(currentModel);
-      disposeObject3DResources(currentModel, envRenderTarget.texture);
+      disposeObject3DResources(currentModel, scene.environment);
       currentModel = null;
       renderer.renderLists?.dispose();
     }
@@ -1083,7 +1126,7 @@ export function createWebGlGlbViewer(
     }
 
     if (disposed || contextLost || token !== loadToken) {
-      disposeObject3DResources(gltf.scene, envRenderTarget.texture);
+      disposeObject3DResources(gltf.scene, scene.environment);
       throw new Error("GLB load superseded or viewer disposed");
     }
 
@@ -1117,7 +1160,7 @@ export function createWebGlGlbViewer(
         if (!mat) continue;
         uniqueMaterials.add(mat);
         if (mat.transparent) hasBlendAlpha = true;
-        collectMaterialTextures(mat, uniqueTextures, envRenderTarget.texture);
+        collectMaterialTextures(mat, uniqueTextures, scene.environment);
       }
     });
 
@@ -1227,9 +1270,9 @@ export function createWebGlGlbViewer(
     resizeObserver = null;
 
     scene.remove(gridHelper);
-    disposeObject3DResources(gridHelper, envRenderTarget.texture);
+    disposeObject3DResources(gridHelper, scene.environment);
     scene.environment = null;
-    envRenderTarget.dispose();
+    environment.dispose();
     disposeOrbitControls(controls, canvas);
     renderer.renderLists?.dispose();
     renderer.dispose();
@@ -1261,7 +1304,8 @@ export function createWebGlGlbViewer(
     getWireframe() {
       return wireframe;
     },
-    setLightingPreset(preset: GlbLightingPreset) {
+    setLightingPreset(preset) {
+      if (disposed || contextLost) return;
       applyLightingPreset(preset);
       renderSingleFrame();
     },
@@ -1329,7 +1373,8 @@ export function createWebGlGlbViewer(
 export const glbWebGlBundleApi: GlbWebGlBundleApi = {
   version: 1,
   isWebGlAvailable,
-  createWebGlGlbViewer,
+  // The v1 adaptive viewer forwards lighting keys verbatim and only declares the base presets.
+  createWebGlGlbViewer: createWebGlGlbViewer as GlbWebGlBundleApi["createWebGlGlbViewer"],
 };
 
 if (typeof window !== "undefined") {
