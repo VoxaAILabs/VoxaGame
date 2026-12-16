@@ -1218,9 +1218,11 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
     // Negative gate verification: low score / blocker / unmet / missing manifest MUST still reject ship & publish!
     const badProjectDir = await mkdtemp(path.join(os.tmpdir(), "pm-p1-1-reject-e2e-"));
     tempDirs.push(badProjectDir);
+    let lowScoreCriticCalls = 0;
     const lowScoreAdapter: VisualCriticModelAdapter = {
       modelId: "blind-critic-strict",
       async evaluateBlindFrames() {
+        lowScoreCriticCalls += 1;
         return {
           dimensionScores: [
             { dimension: "lighting_pbr_reflections", score: 62, rationale: "Chalky fake puddles." },
@@ -1328,14 +1330,52 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
         projectSessionId: openedBad.projectSessionId, revision: 1 });
       expect(badEvidence.evidence.visualCriticVerdict?.decision).toBe("needs_targeted_refinement");
 
-      // Ship check rejects low score / blocker / unmet
+      // Ship check succeeds technically despite low visual critic score and MUST NOT invoke visual critic LLM!
+      const criticCallsBeforeShip = lowScoreCriticCalls;
       const badShip = await badHost.runFullShipVerification({
         projectId: openedBad.project.projectId,
         projectSessionId: openedBad.projectSessionId,
         revision: 1,
         skipIfAlreadyVerified: false,
       });
-      expect(badShip.ok).toBe(false);
+      expect(badShip.ok, badShip.reasons.join("; ")).toBe(true);
+      expect(lowScoreCriticCalls).toBe(criticCallsBeforeShip);
+
+      // Between checks: creator distribution (summary, cloud prepare, public artifact read) succeeds,
+      // while default strict formal publish in SQLite STILL rejects low visual critic score!
+      const badSummary = await badHost.getShareSummary({
+        projectId: openedBad.project.projectId,
+        projectSessionId: openedBad.projectSessionId,
+        revision: 1,
+      });
+      expect(badSummary.readiness.status).toBe("gameplay_verified");
+      expect(badSummary.readiness.readyForInstantShare).toBe(true);
+
+      const preparedCloud = await badHost.prepareSealedArtifactForCloudPublish({
+        projectId: openedBad.project.projectId,
+        projectSessionId: openedBad.projectSessionId,
+        revision: 1,
+        publication: "public",
+      });
+      expect(preparedCloud.revision).toBe(1);
+
+      const publicEntries = await badHost.readSealedArtifactEntries({
+        projectId: openedBad.project.projectId,
+        projectSessionId: openedBad.projectSessionId,
+        revision: 1,
+        publication: "public",
+      });
+      expect(publicEntries.revision).toBe(1);
+
+      // Default strict formal publish MUST still reject low visual score
+      const midLedger = new LocalLedger(path.join(badProjectDir, ".pressmake", "ledger.sqlite"));
+      try {
+        expect(() => midLedger.assertRevisionPublishable(openedBad.project.projectId, 1)).toThrow(
+          PromotionGateError,
+        );
+      } finally {
+        midLedger.close();
+      }
 
       // Missing manifest frames also rejects ship check
       omitManifest = true;
@@ -1346,6 +1386,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
         skipIfAlreadyVerified: false,
       });
       expect(missingFrameShip.ok).toBe(false);
+      expect(lowScoreCriticCalls).toBe(criticCallsBeforeShip);
       omitManifest = false;
 
       await badHost.closeProject();
@@ -1359,6 +1400,377 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
       }
     } finally {
       await badHost.closeProject().catch(() => {});
+    }
+  });
+
+  it("Item 336 E2E: recovers v5-style failed ship verification through StudioHost without invoking visualCriticAdapter, unlocks share/cloud/markRevisionPublished, and keeps formal visual delivery strict", async () => {
+    const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-item336-v5-e2e-"));
+    tempDirs.push(projectDir);
+    const png1 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(155) });
+
+    const makeDualPlaytest = (): PlaytestExecutor => ({
+      suiteVersion: PLAYTEST_SUITE_VERSION,
+      async run(params): Promise<PlaytestEvidence> {
+        const framesDir = path.join(params.evidenceOutputDir, "frames");
+        await mkdir(framesDir, { recursive: true });
+        const contactSheetPaths: string[] = [];
+        const framePathByVp = new Map<string, string>();
+        for (const vp of params.profile.viewports) {
+          const abs = path.join(framesDir, `01-${vp.id}-playing.png`);
+          await writeFile(abs, png1);
+          const rel = path.relative(params.evidenceBaseDir!, abs).split(path.sep).join("/");
+          contactSheetPaths.push(rel);
+          framePathByVp.set(vp.id, rel);
+        }
+        const captures = await Promise.all(
+          params.profile.viewports.map(async (vp) => {
+            const hudAbs = path.join(framesDir, `hud-${vp.id}.png`);
+            await writeFile(hudAbs, png1);
+            const hudRel = path.relative(params.evidenceBaseDir!, hudAbs).split(path.sep).join("/");
+            return {
+              schemaVersion: 2 as const,
+              artifactDigestHex: params.artifact.artifactDigestHex,
+              seed: params.seed,
+              backend: "webgl2" as const,
+              viewport: { id: vp.id, width: vp.width, height: vp.height, dpr: 1 },
+              exposure: 1,
+              qualityTier: "high-desktop",
+              frames: [
+                {
+                  id: "clean-1",
+                  kind: "clean_frame" as const,
+                  cameraLabel: "gameplay-action",
+                  tick: 15,
+                  timestampMs: 250,
+                  relPath: framePathByVp.get(vp.id)!,
+                  sha256Hex: sha256Hex(png1),
+                },
+                {
+                  id: "hud-1",
+                  kind: "hud_frame" as const,
+                  cameraLabel: "hud-action",
+                  tick: 15,
+                  timestampMs: 250,
+                  relPath: hudRel,
+                  sha256Hex: sha256Hex(png1),
+                },
+              ],
+            };
+          }),
+        );
+        const requiredIds = Array.from(
+          new Set([
+            ...params.profile.mandatoryAssertions,
+            ...(params.profile.experienceProbe ? ["representative_action_replayed"] : []),
+          ]),
+        );
+        return {
+          sceneAudit: litScene(params.profile.viewports),
+          evidenceId: `ev-v5-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+          artifactDigestHex: params.artifact.artifactDigestHex,
+          testSuiteVersion: PLAYTEST_SUITE_VERSION,
+          verificationLevel: "gameplay_verified",
+          verificationTrack: "full_gate",
+          needsFullShipCheck: false,
+          promotable: true,
+          hookDetected: true,
+          smokePromotionAuthorized: false,
+          gameplayMode: params.profile.gameplayMode ?? "action",
+          ...(params.profile.experienceProbe ? { experienceProbe: params.profile.experienceProbe } : {}),
+          visualGateMode: params.profile.visualGateMode ?? "visual-review-v2",
+          playabilityStatus: "verified",
+          visualDeliveryStatus: "pending_visual_review",
+          visualReviewEvidence: captures.find((m) => m.viewport.id === "desktop")!,
+          visualReviewManifests: captures,
+          seed: params.seed,
+          startSceneId: params.startSceneId,
+          environments: params.profile.viewports.map((vp) => ({
+            browserName: "chromium",
+            browserVersion: "136",
+            gpuBackend: "angle-metal",
+            renderMode: "hardware",
+            webgl2Available: true,
+            viewportId: vp.id,
+            viewportWidth: vp.width,
+            viewportHeight: vp.height,
+          })),
+          assertions: params.profile.viewports.flatMap((vp) =>
+            requiredIds.map((id) => ({
+              id,
+              viewportId: vp.id,
+              name: id,
+              mandatory: true,
+              passed: true,
+              screenshotPath: framePathByVp.get(vp.id),
+            })),
+          ),
+          contactSheetPaths,
+          consoleErrors: [],
+          waivedConsoleErrors: [],
+          pageErrors: [],
+          durationMs: 20,
+          createdAt: "2026-12-16T00:00:00.000Z",
+        };
+      },
+    });
+
+    const mockSnap: SessionSnapshot = {
+      formatVersion: 1,
+      adapterKind: "mock",
+      provider: "mock",
+      modelId: "mock-model",
+      headerJson: "{}",
+      entriesJson: "[]",
+      activeLeafId: "leaf-v5",
+      savedAt: "2026-12-16T00:00:00.000Z",
+    };
+
+    const score77Adapter: VisualCriticModelAdapter = {
+      modelId: "blind-critic-77",
+      async evaluateBlindFrames() {
+        return {
+          dimensionScores: [
+            { dimension: "composition_spatial_depth", score: 78, rationale: "Clear layout." },
+            { dimension: "geometry_proportion", score: 77, rationale: "Readable scale." },
+            { dimension: "lighting_pbr_reflections", score: 75, rationale: "Needs stronger highlights." },
+            { dimension: "atmosphere_color_cohesion", score: 77, rationale: "Good contrast." },
+            { dimension: "motion_camera_craft", score: 78, rationale: "Steady chase cam." },
+            { dimension: "gameplay_readability", score: 77, rationale: "Clear track." },
+          ],
+          overallScore: 77,
+          minCriticalScore: 75,
+          defects: Array.from({ length: 5 }, (_, idx) => ({
+            defectId: `v5-def-${idx + 1}`,
+            severity: "minor" as const,
+            dimension: "lighting_pbr_reflections" as const,
+            frameIds: ["Frame 1"],
+            regionHint: `Area ${idx + 1}`,
+            observedProblem: `Polish suggestion ${idx + 1}`,
+            targetSlotOrModule: "src/render.ts",
+            reproducibleCheck: `Check area ${idx + 1}`,
+          })),
+          unmetUserRequirements: [],
+          confidence: 0.91,
+          decision: "needs_targeted_refinement",
+        };
+      },
+    };
+
+    // 1. Create project & persist a 77-score revision with 5 suggestions
+    const host1 = new StudioHost({
+      playtest: makeDualPlaytest(),
+      visualCriticAdapter: score77Adapter,
+      codingSessionFactory: () => ({
+        adapterKind: "mock",
+        async run(runReq) {
+          await writeFile(
+            path.join(runReq.workspaceDir, "design-constraints.json"),
+            JSON.stringify(
+              {
+                schemaVersion: 1,
+                gameTitle: "V5 Recovery Drift",
+                engineId: "three-3d",
+                creatorRequest: "Build a sunset coastal street racer",
+                coreFantasy: "Coastal drift",
+                coreLoop: "Steer and boost",
+                keyChoices: ["Boost timing"],
+                lockedRules: [],
+                visualDirection: {
+                  palette: ["#0B1026", "#F59E0B"],
+                  camera: "Chase camera",
+                  readabilityHierarchy: ["Car", "Road"],
+                  uiSafeZones: "Top bar",
+                  referenceAssetHashes: [],
+                },
+                audioDirection: { mood: "Upbeat", eventCues: ["boost"] },
+                experienceProbe: {
+                  action: "Hold W",
+                  expected: "Car accelerates",
+                  desktop: [{ type: "key", code: "KeyW", holdMs: 200 }],
+                  mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 } }],
+                },
+                updatedAt: "2026-12-16T00:00:00.000Z",
+              },
+              null,
+              2,
+            ),
+            "utf8",
+          );
+          return {
+            attemptId: runReq.attemptId,
+            disposition: "settled",
+            settled: true,
+            cancelled: false,
+            finalText: "Built v1.",
+            provider: "mock",
+            modelId: "mock-model",
+            inputTokens: 10,
+            outputTokens: 10,
+            costUsd: 0,
+            snapshot: mockSnap,
+          };
+        },
+        async cancel() {},
+        async awaitSettled() {},
+        async exportSnapshot() {
+          return mockSnap;
+        },
+        async restore() {},
+      }),
+    });
+
+    let projectId = "";
+    let failedEvId = "";
+    let originalDigest = "";
+    try {
+      const opened = await host1.createProject({
+        targetDir: projectDir,
+        name: "V5 Recovery Drift",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        autoBootstrapV1: false,
+      });
+      projectId = opened.project.projectId;
+      const v1 = await host1.submitAgentTurn({
+        projectId,
+        projectSessionId: opened.projectSessionId,
+        prompt: "Build a sunset coastal street racer",
+        expectedRevision: 0,
+        expectedCasVersion: opened.pointers.casVersion,
+      });
+      expect(v1.committed, v1.errorMessage).toBe(true);
+      await host1.awaitCreationReview();
+      const ev1 = await host1.getRevisionEvidence({
+        projectId,
+        projectSessionId: opened.projectSessionId,
+        revision: 1,
+      });
+      expect(ev1.evidence.visualCriticVerdict?.overallScore).toBe(77);
+      expect(ev1.evidence.visualCriticVerdict?.defects).toHaveLength(5);
+      originalDigest = ev1.revision.artifactDigestHex;
+    } finally {
+      await host1.closeProject().catch(() => {});
+    }
+
+    // 2. Inject v5-style failed full-ship record under lease (simulating prior visual-gate block)
+    const setupLedger = new LocalLedger(path.join(projectDir, ".pressmake", "ledger.sqlite"));
+    try {
+      const rev = setupLedger.getRevision(projectId, 1)!;
+      const evBefore = setupLedger.getEvidence(rev.evidenceId)!;
+      failedEvId = `ev-v5-stuck-${Date.now()}`;
+      const lease = setupLedger.acquireMaintenanceLease(projectId);
+      try {
+        setupLedger.recordFailedShipVerification({
+          projectId,
+          revision: 1,
+          evidence: {
+            ...evBefore,
+            evidenceId: failedEvId,
+            playabilityStatus: "verified",
+            verificationLevel: "failed",
+            promotable: false,
+            needsFullShipCheck: true,
+          },
+          lease,
+        });
+      } finally {
+        setupLedger.releaseMaintenanceLease(projectId, lease.leaseId);
+      }
+    } finally {
+      setupLedger.close();
+    }
+
+    // 3. Reopen StudioHost with a THROWING visualCriticAdapter -> publish/ship MUST make 0 LLM calls!
+    let throwingCriticCalls = 0;
+    const throwingAdapter: VisualCriticModelAdapter = {
+      modelId: "must-not-be-called-on-publish",
+      async evaluateBlindFrames() {
+        throwingCriticCalls += 1;
+        throw new Error("Visual critic adapter MUST NOT be called during ship verification or publish");
+      },
+    };
+    const host2 = new StudioHost({
+      playtest: makeDualPlaytest(),
+      visualCriticAdapter: throwingAdapter,
+    });
+    try {
+      const reopened = await host2.openProject({ projectDir, autoBootstrapV1: false });
+      const beforeSummary = await host2.getShareSummary({
+        projectId,
+        projectSessionId: reopened.projectSessionId,
+        revision: 1,
+      });
+      expect(beforeSummary.readiness.status).toBe("failed");
+
+      const shipRes = await host2.runFullShipVerification({
+        projectId,
+        projectSessionId: reopened.projectSessionId,
+        revision: 1,
+        skipIfAlreadyVerified: false,
+      });
+      expect(shipRes.ok, shipRes.reasons.join("; ")).toBe(true);
+      expect(shipRes.revision).toBe(1);
+      expect(shipRes.needsFullShipCheck).toBe(false);
+      expect(throwingCriticCalls).toBe(0);
+
+      // Verify 77 score & 5 suggestions preserved without becoming visual_passed
+      const evAfter = await host2.getRevisionEvidence({
+        projectId,
+        projectSessionId: reopened.projectSessionId,
+        revision: 1,
+      });
+      expect(evAfter.evidence.visualCriticVerdict?.overallScore).toBe(77);
+      expect(evAfter.evidence.visualCriticVerdict?.defects).toHaveLength(5);
+      expect(evAfter.evidence.visualDeliveryStatus).toBe("visual_needs_refinement");
+
+      // Verify ALL 4 creator distribution host ops succeed with 0 critic calls!
+      const afterSummary = await host2.getShareSummary({
+        projectId,
+        projectSessionId: reopened.projectSessionId,
+        revision: 1,
+      });
+      expect(afterSummary.readiness.status).toBe("gameplay_verified");
+      expect(afterSummary.readiness.readyForInstantShare).toBe(true);
+
+      const prepared = await host2.prepareSealedArtifactForCloudPublish({
+        projectId,
+        projectSessionId: reopened.projectSessionId,
+        revision: 1,
+        publication: "public",
+      });
+      expect(prepared.artifactDigestHex).toBe(originalDigest);
+
+      const entries = await host2.readSealedArtifactEntries({
+        projectId,
+        projectSessionId: reopened.projectSessionId,
+        revision: 1,
+        publication: "public",
+      });
+      expect(entries.artifactDigestHex).toBe(originalDigest);
+
+      const marked = await host2.markRevisionPublished({
+        projectId,
+        projectSessionId: reopened.projectSessionId,
+        revision: 1,
+        expectedDigestHex: originalDigest,
+      });
+      expect(marked.pointers.publishedRev).toBe(1);
+      expect(marked.revisions).toHaveLength(1);
+      expect(throwingCriticCalls).toBe(0);
+
+      await host2.closeProject();
+
+      // Verify SQLite kept the old failed evidence row AND default formal publish still rejects 77 score!
+      const verifyLedger = new LocalLedger(path.join(projectDir, ".pressmake", "ledger.sqlite"));
+      try {
+        expect(verifyLedger.getEvidence(failedEvId)?.verificationLevel).toBe("failed");
+        expect(() => verifyLedger.assertRevisionPublishable(projectId, 1)).toThrow(PromotionGateError);
+        expect(() => verifyLedger.publishVerifiedRevision(projectId, 1)).toThrow(/visual_passed/);
+      } finally {
+        verifyLedger.close();
+      }
+    } finally {
+      await host2.closeProject().catch(() => {});
     }
   });
 

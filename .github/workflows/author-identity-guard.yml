@@ -81,7 +81,12 @@ jobs:
               echo "::error::Commit $sha has unexpected author: $an <$ae> (expected $EXPECTED_NAME <$EXPECTED_EMAIL>)"
               commit_ok=0
             fi
-            if [ "$cn" != "$EXPECTED_NAME" ] || [ "$ce" != "$EXPECTED_EMAIL" ]; then
+            if [[ "$cn" == "$EXPECTED_NAME" && "$ce" == "$EXPECTED_EMAIL" ]]; then
+              :
+            elif [[ "$EVENT_NAME" == "push" && "${GITHUB_REF:-}" == "refs/heads/main" && \
+                    "$cn" == "GitHub" && "$ce" == "noreply@github.com" ]]; then
+              :
+            else
               echo "::error::Commit $sha has unexpected committer: $cn <$ce> (expected $EXPECTED_NAME <$EXPECTED_EMAIL>)"
               commit_ok=0
             fi
@@ -102,4 +107,4 @@ jobs:
             exit 1
           fi
 
-          echo "Identity guard passed: verified $CHECKED commit(s) are authored and committed by $EXPECTED_NAME <$EXPECTED_EMAIL>."
+          echo "Identity guard passed: verified $CHECKED commit(s) satisfy the repository identity policy."

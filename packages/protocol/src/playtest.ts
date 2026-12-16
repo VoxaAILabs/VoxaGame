@@ -1287,6 +1287,11 @@ export function evaluatePromotionGate(
     gameplayMode?: GameplayMode;
     allowFastTrackSmoke?: boolean;
     /**
+     * When true under `visual-review-v2`, requires complete visual review frame capture
+     * without requiring formal AI visual critic sign-off (`visualDeliveryStatus === "visual_passed"`).
+     */
+    requireVisualReviewFrames?: boolean;
+    /**
      * When true under `visual-review-v2`, requires formal visual delivery
      * (`visualDeliveryStatus === "visual_passed"`) in addition to technical playability.
      * Defaults to false so `visual-review-v2` allows technically verified playable drafts
@@ -1753,7 +1758,8 @@ export function evaluatePromotionGate(
           reasons.push("Missing same-frame WebGPU scene evidence for " + vp.id);
         }
       }
-      if (expected.requireVisualDelivery && profile.engineId === "three-3d" &&
+      if ((expected.requireVisualDelivery === true || expected.requireVisualReviewFrames === true) &&
+          profile.engineId === "three-3d" &&
           (profile.viewports.length > 1 || ev.visualReviewManifests)) {
         const manifest = ev.visualReviewManifests?.find(m => m.viewport.id === vp.id);
         if (!manifest || manifest.viewport.width !== vp.width || manifest.viewport.height !== vp.height ||

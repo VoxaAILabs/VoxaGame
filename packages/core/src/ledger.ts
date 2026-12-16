@@ -90,6 +90,39 @@ export { CREATOR_REPORTING_PROMPT_BLOCK, buildCreatorReportingPromptBlock };
 
 const LIVE_CHAT_REVISION = -1;
 
+export type RevisionPublishPurpose = "creator_distribution" | "formal_visual_delivery";
+
+export function computeVisualReviewManifestHashes(manifest: VisualReviewEvidenceManifest): {
+  contentHash: string;
+  rawHash: string;
+} {
+  const parsedManifest = VisualReviewEvidenceManifestSchema.parse(manifest);
+  const contentHash = sha256Hex(
+    canonicalJson({
+      schemaVersion: parsedManifest.schemaVersion,
+      artifactDigestHex: parsedManifest.artifactDigestHex,
+      seed: parsedManifest.seed,
+      backend: parsedManifest.backend,
+      viewport: parsedManifest.viewport,
+      exposure: parsedManifest.exposure,
+      qualityTier: parsedManifest.qualityTier,
+      frames: parsedManifest.frames.map((frame) => ({
+        id: frame.id,
+        kind: frame.kind,
+        tick: frame.tick,
+        timestampMs: frame.timestampMs,
+        sha256Hex: frame.sha256Hex,
+        ...(frame.cameraLabel ? { cameraLabel: frame.cameraLabel } : {}),
+        ...(frame.weatherLabel ? { weatherLabel: frame.weatherLabel } : {}),
+      })),
+      ...(parsedManifest.shortClipSha256Hex ? { shortClipSha256Hex: parsedManifest.shortClipSha256Hex } : {}),
+      ...(parsedManifest.inputTraceDigest ? { inputTraceDigest: parsedManifest.inputTraceDigest } : {}),
+    }),
+  );
+  const rawHash = sha256Hex(canonicalJson(parsedManifest));
+  return { contentHash, rawHash };
+}
+
 export interface ProjectPrepareOriginalTelemetryLink {
   preparationId: string;
   projectId: string;
@@ -2616,58 +2649,81 @@ export class LocalLedger {
     });
   }
 
-  private verifyVisualReviewManifestFiles(evidence: PlaytestEvidence): void {
-    const verdict = evidence.visualCriticVerdict;
-    const manifest = reviewManifestForEvidence(evidence);
-    if (verdict?.decision === "visual_passed" && !manifest) {
-      throw new PromotionGateError("Inconsistent desktop and mobile visual capture");
-    }
-    if (!verdict) return;
+  private verifyVisualReviewFrameFiles(evidence: PlaytestEvidence): VisualReviewEvidenceManifest | undefined {
+    const topManifest = evidence.visualReviewEvidence;
+    const nestedManifest = evidence.visualAssessment?.visualReviewEvidence;
+    const captures = evidence.visualReviewManifests;
 
-    if (verdict.artifactDigestHex !== evidence.artifactDigestHex) {
-      throw new PromotionGateError(
-        `Visual critic verdict artifactDigestHex (${verdict.artifactDigestHex}) does not match evidence (${evidence.artifactDigestHex})`,
-      );
-    }
-
-    if (manifest) {
-      const parsedManifest = VisualReviewEvidenceManifestSchema.parse(manifest);
-      const contentHash = sha256Hex(
-        canonicalJson({
-          schemaVersion: parsedManifest.schemaVersion,
-          artifactDigestHex: parsedManifest.artifactDigestHex,
-          seed: parsedManifest.seed,
-          backend: parsedManifest.backend,
-          viewport: parsedManifest.viewport,
-          exposure: parsedManifest.exposure,
-          qualityTier: parsedManifest.qualityTier,
-          frames: parsedManifest.frames.map((frame) => ({
-            id: frame.id,
-            kind: frame.kind,
-            tick: frame.tick,
-            timestampMs: frame.timestampMs,
-            sha256Hex: frame.sha256Hex,
-            ...(frame.cameraLabel ? { cameraLabel: frame.cameraLabel } : {}),
-            ...(frame.weatherLabel ? { weatherLabel: frame.weatherLabel } : {}),
-          })),
-          ...(parsedManifest.shortClipSha256Hex ? { shortClipSha256Hex: parsedManifest.shortClipSha256Hex } : {}),
-          ...(parsedManifest.inputTraceDigest ? { inputTraceDigest: parsedManifest.inputTraceDigest } : {}),
-        }),
-      );
-      const rawHash = sha256Hex(canonicalJson(parsedManifest));
-      if (verdict.evidenceManifestHash !== contentHash && verdict.evidenceManifestHash !== rawHash) {
+    if (topManifest) {
+      const parsed = VisualReviewEvidenceManifestSchema.parse(topManifest);
+      if (parsed.artifactDigestHex !== evidence.artifactDigestHex || parsed.seed !== evidence.seed) {
         throw new PromotionGateError(
-          "Visual critic verdict evidenceManifestHash does not match visualReviewEvidence manifest",
+          `Visual review evidence manifest binding mismatch (digest=${parsed.artifactDigestHex}, seed=${parsed.seed})`,
         );
       }
+    }
+    if (nestedManifest) {
+      const parsed = VisualReviewEvidenceManifestSchema.parse(nestedManifest);
+      if (parsed.artifactDigestHex !== evidence.artifactDigestHex || parsed.seed !== evidence.seed) {
+        throw new PromotionGateError(
+          `Nested visual review evidence manifest binding mismatch (digest=${parsed.artifactDigestHex}, seed=${parsed.seed})`,
+        );
+      }
+    }
+    if (captures?.length) {
+      for (const capture of captures) {
+        const parsed = VisualReviewEvidenceManifestSchema.parse(capture);
+        if (parsed.artifactDigestHex !== evidence.artifactDigestHex || parsed.seed !== evidence.seed) {
+          throw new PromotionGateError(
+            `Per-viewport visual review manifest binding mismatch for "${parsed.viewport.id}"`,
+          );
+        }
+      }
+    }
 
-      if (verdict.decision === "visual_passed" && this.dbPath !== ":memory:") {
-        const casRoot = path.join(path.dirname(this.dbPath), "cas");
+    const manifest = reviewManifestForEvidence(evidence);
+    if (captures?.length && !manifest) {
+      throw new PromotionGateError("Inconsistent desktop and mobile visual capture");
+    }
+
+    const manifestsToVerify: VisualReviewEvidenceManifest[] = [];
+    if (manifest) manifestsToVerify.push(manifest);
+    if (topManifest && topManifest !== manifest) manifestsToVerify.push(topManifest);
+    if (nestedManifest && nestedManifest !== manifest && nestedManifest !== topManifest) {
+      manifestsToVerify.push(nestedManifest);
+    }
+    if (captures?.length) {
+      for (const capture of captures) {
+        manifestsToVerify.push(capture);
+      }
+    }
+
+    if (manifestsToVerify.length > 0 && this.dbPath !== ":memory:") {
+      const casRoot = path.join(path.dirname(this.dbPath), "cas");
+      const verifiedPaths = new Map<string, string>();
+      for (const currentManifest of manifestsToVerify) {
+        const parsedManifest = VisualReviewEvidenceManifestSchema.parse(currentManifest);
         for (const frame of parsedManifest.frames) {
           const normalized = assertSafeRelativePosixPath(frame.relPath);
+          const cachedSha = verifiedPaths.get(normalized);
+          if (cachedSha !== undefined) {
+            if (cachedSha !== frame.sha256Hex) {
+              throw new PromotionGateError(
+                `Visual review frame verification failed for "${frame.id}" (${frame.relPath}): Visual review frame SHA-256 mismatch`,
+              );
+            }
+            continue;
+          }
           const candidatePath = path.join(casRoot, normalized);
           const fallbackPath = path.join(casRoot, "evidence", normalized);
-          const targetPath = existsSync(candidatePath) ? candidatePath : fallbackPath;
+          let candidatePresent = false;
+          try {
+            lstatSync(candidatePath);
+            candidatePresent = true;
+          } catch {
+            candidatePresent = false;
+          }
+          const targetPath = candidatePresent ? candidatePath : fallbackPath;
           try {
             assertNoSymlinkPathSync(targetPath, { leaf: "file" });
             const fd = openSync(targetPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK);
@@ -2677,9 +2733,11 @@ export class LocalLedger {
                 throw new Error("Visual review frame must be a nonempty bounded regular file");
               }
               const bytes = readFileSync(fd);
-              if (sha256Hex(bytes) !== frame.sha256Hex) {
+              const actualSha = sha256Hex(bytes);
+              if (actualSha !== frame.sha256Hex) {
                 throw new Error("Visual review frame SHA-256 mismatch");
               }
+              verifiedPaths.set(normalized, actualSha);
             } finally {
               closeSync(fd);
             }
@@ -2692,6 +2750,44 @@ export class LocalLedger {
       }
     }
 
+    return manifest;
+  }
+
+  verifyVisualReviewManifestFiles(evidence: PlaytestEvidence): VisualReviewEvidenceManifest | undefined {
+    const manifest = this.verifyVisualReviewFrameFiles(evidence);
+    const verdict = evidence.visualCriticVerdict;
+    const explicitVisualPassed =
+      evidence.visualDeliveryStatus === "visual_passed" ||
+      evidence.visualAssessment?.visualDeliveryStatus === "visual_passed";
+
+    if (verdict?.decision === "visual_passed" && !manifest) {
+      throw new PromotionGateError("Inconsistent desktop and mobile visual capture");
+    }
+
+    if (!verdict) {
+      if (explicitVisualPassed) {
+        throw new PromotionGateError(
+          'Cannot claim visualDeliveryStatus="visual_passed" without a bound visualCriticVerdict',
+        );
+      }
+      return manifest;
+    }
+
+    if (verdict.artifactDigestHex !== evidence.artifactDigestHex) {
+      throw new PromotionGateError(
+        `Visual critic verdict artifactDigestHex (${verdict.artifactDigestHex}) does not match evidence (${evidence.artifactDigestHex})`,
+      );
+    }
+
+    if (manifest) {
+      const { contentHash, rawHash } = computeVisualReviewManifestHashes(manifest);
+      if (verdict.evidenceManifestHash !== contentHash && verdict.evidenceManifestHash !== rawHash) {
+        throw new PromotionGateError(
+          "Visual critic verdict evidenceManifestHash does not match visualReviewEvidence manifest",
+        );
+      }
+    }
+
     if (verdict.decision === "visual_passed") {
       const gate = evaluateVisualCriticGate(verdict);
       if (!gate.passed) {
@@ -2699,7 +2795,13 @@ export class LocalLedger {
           `Visual critic verdict cannot be visual_passed: ${gate.reasons.join("; ")}`,
         );
       }
+    } else if (explicitVisualPassed) {
+      throw new PromotionGateError(
+        `Cannot claim visualDeliveryStatus="visual_passed" with verdict decision "${verdict.decision}"`,
+      );
     }
+
+    return manifest;
   }
 
   private verifyVisualAssessmentFiles(evidence: PlaytestEvidence, attemptId?: string): void {
@@ -3046,6 +3148,85 @@ export class LocalLedger {
   }
 
   /**
+   * Shared DB-trusted full-ship technical verification used by new writes (`recordFullShipVerification`),
+   * cached ship reuse (`skipIfAlreadyVerified`), and creator distribution checks.
+   * Enforces technical playability, sealed design probes, visual-review-v2 frame completeness, and
+   * physical on-disk integrity for all evidence files without requiring AI visual critic sign-off.
+   */
+  verifyFullShipEvidence(params: {
+    projectId: string;
+    revision: RevisionRecord;
+    evidence: PlaytestEvidence;
+    seed: number;
+    startSceneId: string;
+    expectedTestSuiteVersion?: string;
+    attemptId?: string;
+  }): {
+    policy: ProjectPlaytestPolicy;
+    profile: PlaytestProfile;
+    manifest?: VisualReviewEvidenceManifest;
+  } {
+    const evidence = PlaytestEvidenceSchema.parse(params.evidence);
+    const policy = this.getProjectPolicy(params.projectId);
+    if (!policy) {
+      throw new PromotionGateError(
+        `Project "${params.projectId}" has no trusted DB PlaytestPolicy registered; refusing ship verification`,
+      );
+    }
+    if (
+      params.expectedTestSuiteVersion &&
+      params.expectedTestSuiteVersion !== policy.expectedSuiteVersion
+    ) {
+      throw new PromotionGateError(
+        `Caller testSuiteVersion (${params.expectedTestSuiteVersion}) conflicts with DB-trusted policy (${policy.expectedSuiteVersion})`,
+      );
+    }
+    const expectedGameplayMode = policy.profile.gameplayMode ?? "action";
+    const profile =
+      this.dbPath === ":memory:"
+        ? policy.profile
+        : buildPlaytestProfileWithDesignProbes(
+            policy.profile,
+            readCommitDesign(
+              openSourceSnapshotForCommit(
+                path.join(path.dirname(this.dbPath), "cas"),
+                params.revision.sourceRev,
+              ),
+            ),
+          );
+    if (evidence.playabilityStatus === "failed") {
+      throw new PromotionGateError(
+        `Full ship verification rejected v${params.revision.revision}: evidence playabilityStatus is "failed"`,
+      );
+    }
+    const requireVisualReviewFrames = resolveVisualGateMode(evidence, profile) === "visual-review-v2";
+    const gate = evaluatePromotionGate(evidence, profile, {
+      artifactDigestHex: params.revision.artifactDigestHex,
+      testSuiteVersion: policy.expectedSuiteVersion,
+      seed: params.seed,
+      startSceneId: params.startSceneId,
+      gameplayMode: expectedGameplayMode,
+      allowFastTrackSmoke: false,
+      ...(requireVisualReviewFrames ? { requireVisualReviewFrames: true } : {}),
+    });
+    if (!gate.promotable || evidence.verificationLevel !== "gameplay_verified") {
+      const detail = gate.reasons.length
+        ? gate.reasons.join("; ")
+        : `verificationLevel=${evidence.verificationLevel} does not satisfy full ship gate`;
+      throw new PromotionGateError(`Full ship verification rejected v${params.revision.revision}: ${detail}`);
+    }
+    this.verifyVisualAssessmentFiles(evidence, params.attemptId);
+    const manifest = this.verifyVisualReviewManifestFiles(evidence);
+    this.verifyUiCraftFiles(evidence, profile, params.attemptId);
+    this.verifyTerminalFrames(evidence, profile, params.attemptId);
+    return {
+      policy,
+      profile,
+      ...(manifest ? { manifest } : {}),
+    };
+  }
+
+  /**
    * Records an on-demand full-gate (`gameplay_verified`) ship check for an already committed
    * revision's exact sealed artifact, clearing `needsFullShipCheck` once the DB-trusted strict
    * promotion gate approves it.
@@ -3063,49 +3244,19 @@ export class LocalLedger {
     const evidence = PlaytestEvidenceSchema.parse(params.evidence);
     return this.runTransaction(() => {
       this.assertActiveLease(params.projectId, params.lease.leaseId, params.lease.workerEpoch);
-      const policy = this.getProjectPolicy(params.projectId);
-      if (!policy) {
-        throw new PromotionGateError(
-          `Project "${params.projectId}" has no trusted DB PlaytestPolicy registered; refusing ship verification`,
-        );
-      }
-      if (
-        params.expectedTestSuiteVersion &&
-        params.expectedTestSuiteVersion !== policy.expectedSuiteVersion
-      ) {
-        throw new PromotionGateError(
-          `Caller testSuiteVersion (${params.expectedTestSuiteVersion}) conflicts with DB-trusted policy (${policy.expectedSuiteVersion})`,
-        );
-      }
       const rev = this.getRevision(params.projectId, params.revision);
       if (!rev) {
         throw new Error(`Revision v${params.revision} not found for project ${params.projectId}`);
       }
-      const expectedGameplayMode = policy.profile.gameplayMode ?? "action";
-      const profile = buildPlaytestProfileWithDesignProbes(
-        policy.profile,
-        readCommitDesign(openSourceSnapshotForCommit(path.join(path.dirname(this.dbPath), "cas"), rev.sourceRev)),
-      );
-      const requireVisualDelivery = resolveVisualGateMode(evidence, profile) === "visual-review-v2";
-      const gate = evaluatePromotionGate(evidence, profile, {
-        artifactDigestHex: rev.artifactDigestHex,
-        testSuiteVersion: policy.expectedSuiteVersion,
+      this.verifyFullShipEvidence({
+        projectId: params.projectId,
+        revision: rev,
+        evidence,
         seed: params.seed,
         startSceneId: params.startSceneId,
-        gameplayMode: expectedGameplayMode,
-        allowFastTrackSmoke: false,
-        requireVisualDelivery,
+        ...(params.expectedTestSuiteVersion ? { expectedTestSuiteVersion: params.expectedTestSuiteVersion } : {}),
+        ...(params.attemptId ? { attemptId: params.attemptId } : {}),
       });
-      if (!gate.promotable || evidence.verificationLevel !== "gameplay_verified") {
-        const detail = gate.reasons.length
-          ? gate.reasons.join("; ")
-          : `verificationLevel=${evidence.verificationLevel} does not satisfy full ship gate`;
-        throw new PromotionGateError(`Full ship verification rejected v${params.revision}: ${detail}`);
-      }
-      this.verifyVisualAssessmentFiles(evidence, params.attemptId);
-      this.verifyVisualReviewManifestFiles(evidence);
-      this.verifyUiCraftFiles(evidence, profile, params.attemptId);
-      this.verifyTerminalFrames(evidence, profile, params.attemptId);
       const normalizedEvidence = PlaytestEvidenceSchema.parse({
         ...evidence,
         verificationTrack: "full_gate",
@@ -3805,7 +3956,7 @@ export class LocalLedger {
   assertRevisionPublishable(
     projectId: string,
     revision: number,
-    options?: { allowPreviewPublish?: boolean },
+    options?: { allowPreviewPublish?: boolean; purpose?: RevisionPublishPurpose },
   ): RevisionRecord {
     const rev = this.getRevision(projectId, revision);
     if (!rev) throw new Error(`Revision v${revision} not found`);
@@ -3845,7 +3996,8 @@ export class LocalLedger {
     if (
       !ev.promotable ||
       ev.artifactDigestHex !== rev.artifactDigestHex ||
-      ev.verificationLevel === "failed"
+      ev.verificationLevel === "failed" ||
+      ev.playabilityStatus === "failed"
     ) {
       throw new PromotionGateError(
         `Cannot publish v${revision}: parsed evidence is not promotable for ${rev.artifactDigestHex}`,
@@ -3866,19 +4018,31 @@ export class LocalLedger {
       const policy = this.getProjectPolicy(projectId);
       const { gaps } = this.creationMachineChecks(projectId, revision, ev);
       if (gaps.length) throw new PromotionGateError(gaps.join(", "));
-      const visualGateMode = resolveVisualGateMode(ev, policy?.profile);
-      if (visualGateMode === "visual-review-v2") {
-        const manifest = reviewManifestForEvidence(ev);
-        this.verifyVisualReviewManifestFiles(ev);
-        const digestBound =
-          ev.artifactDigestHex === rev.artifactDigestHex &&
-          (!manifest || manifest.artifactDigestHex === rev.artifactDigestHex);
-        const deliveryStatus = resolveVisualDeliveryStatus(ev, policy?.profile);
-        const verifiedPair = !ev.visualReviewManifests || (manifest && ev.visualCriticVerdict?.decision === "visual_passed");
-        if (!verifiedPair || !digestBound || !isVisuallyDeliverable(ev, policy?.profile)) {
-          throw new PromotionGateError(
-            `Cannot publish v${revision}: visual-review-v2 requires digest-matching visualDeliveryStatus="visual_passed" (got "${deliveryStatus}") before formal publication`,
-          );
+      if (options?.purpose === "creator_distribution") {
+        this.verifyFullShipEvidence({
+          projectId,
+          revision: rev,
+          evidence: ev,
+          seed: ev.seed,
+          startSceneId: ev.startSceneId,
+        });
+      } else {
+        const visualGateMode = resolveVisualGateMode(ev, policy?.profile);
+        if (visualGateMode === "visual-review-v2") {
+          const manifest = this.verifyVisualReviewManifestFiles(ev);
+          const digestBound =
+            ev.artifactDigestHex === rev.artifactDigestHex &&
+            (!manifest || manifest.artifactDigestHex === rev.artifactDigestHex);
+          const deliveryStatus = resolveVisualDeliveryStatus(ev, policy?.profile);
+          const verifiedPair =
+            Boolean(manifest) &&
+            ev.visualCriticVerdict?.decision === "visual_passed" &&
+            evaluateVisualCriticGate(ev.visualCriticVerdict).passed;
+          if (!verifiedPair || !digestBound || !isVisuallyDeliverable(ev, policy?.profile)) {
+            throw new PromotionGateError(
+              `Cannot publish v${revision}: visual-review-v2 requires digest-matching visualDeliveryStatus="visual_passed" (got "${deliveryStatus}") before formal publication`,
+            );
+          }
         }
       }
     }
@@ -3888,7 +4052,7 @@ export class LocalLedger {
   publishVerifiedRevision(
     projectId: string,
     revision: number,
-    options?: { allowPreviewPublish?: boolean },
+    options?: { allowPreviewPublish?: boolean; purpose?: RevisionPublishPurpose },
   ): ProjectPointers {
     return this.runTransaction(() => {
       const proj = this.getProject(projectId);

@@ -13,15 +13,15 @@ import {
   GameplayModeSchema,
   PlaytestEvidenceSchema,
   TurnCommandSchema,
-  VisualCriticVerdictSchema,
   buildBoundThreeLookSpec,
   canonicalJson,
   evaluatePromotionGate,
-  evaluateVisualCriticGate,
   formatDirectorSpecPromptBlock,
   formatGameplayDepthPromptLines,
   formatPlaytestFailureDiagnosisZh,
+  resolveVisualDeliveryStatus,
   resolveVisualGateMode,
+  reviewManifestForEvidence,
   type AiRepairFeedback,
   type BuiltArtifact,
   type CodingSkill,
@@ -46,7 +46,6 @@ import {
   type TurnVerificationTrack,
   type UserPromptImageAttachment,
   type ViewportId,
-  type VisualCriticVerdict,
   type WorkspaceEditConflict,
 } from "@pressmake/protocol";
 import { sha256Hex, verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
@@ -61,6 +60,7 @@ import {
   buildPlaytestProfileWithDesignProbes,
   canReuseParentEvidenceForDesignProbes,
   computeProjectPolicyHash,
+  computeVisualReviewManifestHashes,
 } from "./ledger.js";
 import { isProcessAlive, withExclusiveWorkspaceLock } from "./lock.js";
 import { SandboxViolationError, assertNoSymlinkPath, createRestrictedWorkspaceOps, isOutsideRoot } from "./sandbox.js";
@@ -589,18 +589,6 @@ interface FullShipVerificationOptions {
   skipIfAlreadyVerified?: boolean;
   signal?: AbortSignal;
   onEvent?: (event: RuntimeEvent) => void;
-  /**
-   * Optional blind visual critic hook evaluated on freshly captured `visual-review-v2` frames
-   * during formal ship verification prior to promotion gate adjudication and SQLite persistence.
-   */
-  evaluateVisualCritic?: (params: {
-    revision: RevisionRecord;
-    evidence: PlaytestEvidence;
-    evidenceBaseDir: string;
-    evidenceOutputDir: string;
-    originalPrompt: string;
-    signal?: AbortSignal;
-  }) => Promise<VisualCriticVerdict | null | undefined>;
 }
 
 export class TurnOrchestrator {
@@ -2307,32 +2295,40 @@ export class TurnOrchestrator {
       if (
         existingEvidence &&
         existingEvidence.verificationLevel === "gameplay_verified" &&
-        rev.needsFullShipCheck !== true &&
-        evaluatePromotionGate(existingEvidence, candidateProfile, {
-          artifactDigestHex: rev.artifactDigestHex,
-          testSuiteVersion: policy.expectedSuiteVersion,
-          seed: options.seed ?? existingEvidence.seed,
-          startSceneId: options.startSceneId ?? existingEvidence.startSceneId,
-          allowFastTrackSmoke: false,
-          requireVisualDelivery:
-            resolveVisualGateMode(existingEvidence, candidateProfile) === "visual-review-v2",
-        }).promotable
+        rev.needsFullShipCheck !== true
       ) {
-        await ensureSealedArtifactForRevision({
-          store: this.deps.store,
-          engine: this.deps.engine,
-          revision: rev,
-          timeoutMs: this.buildTimeoutMs,
-          ...(options?.signal ? { signal: options.signal } : {}),
-        });
-        assertNotAborted(options?.signal, "after verifying sealed artifact");
-        return {
-          revision: rev,
-          promotable: true,
-          evidence: existingEvidence,
-          reasons: [],
-          alreadyFullVerified: true,
-        };
+        let reusable = false;
+        try {
+          this.deps.ledger.verifyFullShipEvidence({
+            projectId,
+            revision: rev,
+            evidence: existingEvidence,
+            seed: options.seed ?? existingEvidence.seed,
+            startSceneId: options.startSceneId ?? existingEvidence.startSceneId,
+            expectedTestSuiteVersion: this.deps.playtest.suiteVersion,
+          });
+          reusable = true;
+        } catch (err) {
+          if (!(err instanceof PromotionGateError)) throw err;
+          reusable = false;
+        }
+        if (reusable) {
+          await ensureSealedArtifactForRevision({
+            store: this.deps.store,
+            engine: this.deps.engine,
+            revision: rev,
+            timeoutMs: this.buildTimeoutMs,
+            ...(options?.signal ? { signal: options.signal } : {}),
+          });
+          assertNotAborted(options?.signal, "after verifying sealed artifact");
+          return {
+            revision: rev,
+            promotable: true,
+            evidence: existingEvidence,
+            reasons: [],
+            alreadyFullVerified: true,
+          };
+        }
       }
     }
 
@@ -2382,85 +2378,52 @@ export class TurnOrchestrator {
       needsFullShipCheck: rawEvidence.verificationLevel !== "gameplay_verified",
     };
 
-    if (resolveVisualGateMode(evidence, candidateProfile) === "visual-review-v2") {
-      if (options.evaluateVisualCritic) {
-        const evaluatedVerdict = await options.evaluateVisualCritic({
-          revision: rev,
-          evidence,
-          evidenceBaseDir: this.deps.store.storeRoot,
-          evidenceOutputDir: evidenceOutDir,
-          originalPrompt: design?.creatorRequest ?? "",
-          ...(options.signal ? { signal: options.signal } : {}),
-        });
-        assertNotAborted(options.signal, "after ship visual critic evaluation");
-        if (evaluatedVerdict) {
-          const parsedVerdict = VisualCriticVerdictSchema.parse(evaluatedVerdict);
-          const digestMatches = parsedVerdict.artifactDigestHex === rev.artifactDigestHex;
-          const gateOk =
-            digestMatches &&
-            parsedVerdict.decision === "visual_passed" &&
-            evaluateVisualCriticGate(parsedVerdict).passed;
-          const nextDeliveryStatus = gateOk
-            ? "visual_passed"
-            : parsedVerdict.decision === "pending_visual_review" || !parsedVerdict.blindIsolationVerified
-              ? "pending_visual_review"
-              : "visual_needs_refinement";
-          if (digestMatches) {
-            evidence = PlaytestEvidenceSchema.parse({
-              ...evidence,
-              visualCriticVerdict: parsedVerdict,
-              visualDeliveryStatus: nextDeliveryStatus,
-              ...(evidence.visualAssessment
-                ? {
-                    visualAssessment: {
-                      ...evidence.visualAssessment,
-                      visualDeliveryStatus: nextDeliveryStatus,
-                    },
-                  }
-                : {}),
-            });
-          }
-        }
-      } else if (!evidence.visualCriticVerdict) {
-        // No live critic adapter configured for this ship run: check if SQLite already holds
-        // a gate-verified visual_passed verdict (with intact on-disk frames) for this exact digest.
-        const verifiedPrior = this.deps.ledger.getVerifiedVisualCriticEvidenceForDigest(
-          projectId,
-          rev.artifactDigestHex,
-        );
-        if (verifiedPrior) {
-          const freshManifest =
-            evidence.visualReviewEvidence ?? evidence.visualAssessment?.visualReviewEvidence;
-          let freshManifestIntact = true;
-          if (freshManifest) {
-            for (const frame of freshManifest.frames) {
-              const absCandidate = path.resolve(this.deps.store.storeRoot, frame.relPath);
-              const absFallback = path.resolve(this.deps.store.evidenceDir, frame.relPath);
-              const bytes = await readFile(absCandidate)
-                .catch(() => readFile(absFallback))
-                .catch(() => null);
-              if (!bytes || sha256Hex(bytes) !== frame.sha256Hex) {
-                freshManifestIntact = false;
-                break;
-              }
+    const isVisualReviewV2 = resolveVisualGateMode(evidence, candidateProfile) === "visual-review-v2";
+    if (isVisualReviewV2 && !evidence.visualCriticVerdict) {
+      // Carry forward the target revision's current verdict ONLY when both evidence records bind
+      // the same artifact digest, exact merged visual-review manifest hash, and intact on-disk frames.
+      const currentEvidence = this.deps.ledger.getEvidence(rev.evidenceId);
+      const priorVerdict = currentEvidence?.visualCriticVerdict;
+      if (
+        currentEvidence &&
+        priorVerdict &&
+        currentEvidence.artifactDigestHex === rev.artifactDigestHex &&
+        priorVerdict.artifactDigestHex === rev.artifactDigestHex
+      ) {
+        const priorManifest = reviewManifestForEvidence(currentEvidence);
+        const freshManifest = reviewManifestForEvidence(evidence);
+        if (priorManifest && freshManifest) {
+          const priorHashes = computeVisualReviewManifestHashes(priorManifest);
+          const freshHashes = computeVisualReviewManifestHashes(freshManifest);
+          const manifestMatches =
+            priorHashes.contentHash === freshHashes.contentHash &&
+            (priorVerdict.evidenceManifestHash === freshHashes.contentHash ||
+              priorVerdict.evidenceManifestHash === freshHashes.rawHash);
+          if (manifestMatches) {
+            let bothVerified = false;
+            try {
+              this.deps.ledger.verifyVisualReviewManifestFiles(currentEvidence);
+              this.deps.ledger.verifyVisualReviewManifestFiles(evidence);
+              bothVerified = true;
+            } catch {
+              bothVerified = false;
             }
-          }
-          if (freshManifestIntact) {
-            evidence = PlaytestEvidenceSchema.parse({
-              ...evidence,
-              ...(verifiedPrior.manifest ? { visualReviewEvidence: verifiedPrior.manifest } : {}),
-              visualCriticVerdict: verifiedPrior.verdict,
-              visualDeliveryStatus: "visual_passed",
-              ...(evidence.visualAssessment
-                ? {
-                    visualAssessment: {
-                      ...evidence.visualAssessment,
-                      ...(verifiedPrior.manifest ? { visualReviewEvidence: verifiedPrior.manifest } : {}),
-                      visualDeliveryStatus: "visual_passed",
-                    },
-                  }
-                : {}),
-            });
+            if (bothVerified) {
+              const preservedStatus = resolveVisualDeliveryStatus(currentEvidence, candidateProfile);
+              evidence = PlaytestEvidenceSchema.parse({
+                ...evidence,
+                visualCriticVerdict: priorVerdict,
+                visualDeliveryStatus: preservedStatus,
+                ...(evidence.visualAssessment
+                  ? {
+                      visualAssessment: {
+                        ...evidence.visualAssessment,
+                        visualDeliveryStatus: preservedStatus,
+                      },
+                    }
+                  : {}),
+              });
+            }
           }
         }
       }
@@ -2472,7 +2435,7 @@ export class TurnOrchestrator {
       seed,
       startSceneId,
       allowFastTrackSmoke: false,
-      requireVisualDelivery: resolveVisualGateMode(evidence, candidateProfile) === "visual-review-v2",
+      ...(isVisualReviewV2 ? { requireVisualReviewFrames: true } : {}),
     });
     let passed = gate.promotable && evidence.verificationLevel === "gameplay_verified";
     const reasons = passed

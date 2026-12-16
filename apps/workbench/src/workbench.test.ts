@@ -3975,6 +3975,287 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
     expect(exporter.getShipCheckStateForCloudTarget(cloudTargetFor(snapB))?.status).toBe("passed");
   });
 
+  it("Item 336: isolates late stale getShareSummary responses after ship check passes and sanitizes legacy protocol errors, raw stacks/paths/tokens, and post-publish warnings in both zh-CN and en-US", async () => {
+    const V5_DIGEST = "e".repeat(64);
+    const makeExporter = (locale: "zh-CN" | "en-US") => {
+      const byId = new Map<string, MockDomNode>();
+      const makeEl = (tag: string, id: string, initialClass = "") => {
+        const node = new MockDomNode(tag, id);
+        if (initialClass) node.className = initialClass;
+        byId.set(id, node);
+        return node;
+      };
+      vi.stubGlobal("document", {
+        createElement: (tag: string) => new MockDomNode(tag),
+        getElementById: (id: string) => byId.get(id) ?? null,
+      });
+      const dom = {
+        btnExportZip: makeEl("button", "btn-export-zip"),
+        verPopover: makeEl("div", "verPopover"),
+        bridgePopover: makeEl("div", "bridgePopover"),
+        btnLanPreview: makeEl("button", "btn-lan-preview"),
+        btnExportMraidHtml: makeEl("button", "btn-export-mraid-html"),
+        exportMraidHtmlSub: makeEl("span", "export-mraid-html-sub"),
+        exportMraidCtaInput: makeEl("input", "export-mraid-cta-input"),
+        btnExportMenuSourceZip: makeEl("button", "btn-export-menu-source-zip"),
+        btnExportSourceZip: makeEl("button", "btn-export-source-zip"),
+        btnOpenExportFactory: makeEl("button", "btn-open-export-factory"),
+        exportFactoryModal: makeEl("div", "export-factory-modal"),
+        btnCloseExportFactory: makeEl("button", "btn-close-export-factory"),
+        btnExportFactoryDone: makeEl("button", "btn-export-factory-done"),
+        exportFactoryTargetMeta: makeEl("p", "export-factory-target-meta"),
+        exportFactoryFormatBadge: makeEl("span", "export-factory-format-badge"),
+        selExportFactoryTarget: makeEl("select", "sel-export-factory-target"),
+        exportFactoryProfileMeta: makeEl("p", "export-factory-profile-meta"),
+        selExportFactoryOrientation: makeEl("select", "sel-export-factory-orientation"),
+        inpExportFactoryAppId: makeEl("input", "inp-export-factory-appid"),
+        inpExportFactoryCta: makeEl("input", "inp-export-factory-cta"),
+        btnExportFactoryRun: makeEl("button", "btn-export-factory-run"),
+        exportFactoryStatus: makeEl("span", "export-factory-status"),
+        exportFactoryChecks: makeEl("div", "export-factory-checks"),
+        exportFactoryGodotSection: makeEl("section", "export-factory-godot-section"),
+        godotDesktopAvailBadge: makeEl("span", "godot-desktop-avail-badge"),
+        godotDesktopHint: makeEl("p", "godot-desktop-hint"),
+        selGodotDesktopPlatform: makeEl("select", "sel-godot-desktop-platform"),
+        selGodotDesktopArch: makeEl("select", "sel-godot-desktop-arch"),
+        inpGodotDesktopAppName: makeEl("input", "inp-godot-desktop-appname"),
+        inpGodotDesktopBundleId: makeEl("input", "inp-godot-desktop-bundleid"),
+        btnCheckGodotDesktopTpl: makeEl("button", "btn-check-godot-desktop-tpl"),
+        btnExportGodotDesktop: makeEl("button", "btn-export-godot-desktop"),
+        godotDesktopTplStatus: makeEl("div", "godot-desktop-tpl-status"),
+        cloudPublishModal: makeEl("div", "cloud-publish-modal"),
+        btnCloseCloudPublish: makeEl("button", "btn-close-cloud-publish"),
+        btnCloudPublishCancel: makeEl("button", "btn-cloud-publish-cancel"),
+        cloudPublishTargetMeta: makeEl("p", "cloud-publish-target-meta"),
+        selCloudProvider: makeEl("select", "sel-cloud-provider"),
+        cloudFieldsCloudflare: makeEl("div", "cloud-fields-cloudflare"),
+        inpCfAccountId: makeEl("input", "inp-cf-account-id"),
+        inpCfProjectName: makeEl("input", "inp-cf-project-name"),
+        inpCfBranch: makeEl("input", "inp-cf-branch"),
+        inpCfCustomUrl: makeEl("input", "inp-cf-custom-url"),
+        cloudFieldsS3: makeEl("div", "cloud-fields-s3"),
+        inpS3Bucket: makeEl("input", "inp-s3-bucket"),
+        inpS3Region: makeEl("input", "inp-s3-region"),
+        inpS3Endpoint: makeEl("input", "inp-s3-endpoint"),
+        inpS3Prefix: makeEl("input", "inp-s3-prefix"),
+        inpS3PublicUrl: makeEl("input", "inp-s3-public-url"),
+        inpS3AccessKeyId: makeEl("input", "inp-s3-access-key-id"),
+        cloudFieldsGithub: makeEl("div", "cloud-fields-github"),
+        inpGhOwner: makeEl("input", "inp-gh-owner"),
+        inpGhRepo: makeEl("input", "inp-gh-repo"),
+        inpGhBranch: makeEl("input", "inp-gh-branch"),
+        inpGhCname: makeEl("input", "inp-gh-cname"),
+        cloudFieldsByo: makeEl("div", "cloud-fields-byo"),
+        chkByoLaunchers: makeEl("input", "chk-byo-launchers"),
+        inpByoPlannedUrl: makeEl("input", "inp-byo-planned-url"),
+        cloudSecretSection: makeEl("section", "cloud-secret-section"),
+        cloudSecretLabel: makeEl("span", "cloud-secret-label"),
+        cloudSecretBadge: makeEl("span", "cloud-secret-badge"),
+        inpCloudSecret: makeEl("input", "inp-cloud-secret"),
+        btnCloudSaveSecret: makeEl("button", "btn-cloud-save-secret"),
+        btnCloudDeleteSecret: makeEl("button", "btn-cloud-delete-secret"),
+        cloudSecretHint: makeEl("p", "cloud-secret-hint"),
+        cloudVerifyLiveRow: makeEl("label", "cloud-verify-live-row"),
+        chkCloudVerifyLive: makeEl("input", "chk-cloud-verify-live"),
+        cloudPublishResult: makeEl("div", "cloud-publish-result", "hidden"),
+        cloudPublishStatus: makeEl("span", "cloud-publish-status"),
+        btnCloudPublishRun: makeEl("button", "btn-cloud-publish-run"),
+      };
+      dom.selCloudProvider.value = "byo-zip";
+
+      setActiveWorkbenchLocale(locale);
+      const state = createWorkbenchState();
+      state.project.snapshot = {
+        projectSessionId: "55555555-5555-4555-8555-555555555555",
+        project: {
+          projectId: "pm-f0f698f6",
+          name: "Stale & Sanitize",
+          engineId: "three-3d",
+          skeletonId: "blank",
+          servingProfile: "standard-static",
+          createdAt: "2026-12-16T00:00:00.000Z",
+        },
+        workspaceDir: "/tmp/pm-f0f698f6",
+        pointers: {
+          projectId: "pm-f0f698f6",
+          previewRev: 5,
+          casVersion: 6,
+          workerEpoch: 1,
+          publishedRev: null,
+          publishedDigestLabel: null,
+          updatedAt: "2026-12-16T00:00:00.000Z",
+        },
+        syncState: { projectId: "pm-f0f698f6", syncedCasVersion: 6, activeAttemptId: null, updatedAt: "2026-12-16T00:00:00.000Z" },
+        bootstrapState: "ready",
+        busyByOtherProcess: false,
+        needsRepair: false,
+        activeTurn: null,
+        revisions: [
+          {
+            revision: 5,
+            parentRevision: 4,
+            summary: "v5",
+            sourceRev: "a".repeat(64),
+            artifactDigestHex: V5_DIGEST,
+            artifactDigestLabel: "eeeeeeee",
+            createdAt: "2026-12-16T00:00:00.000Z",
+            verificationTrack: "full_gate",
+            needsFullShipCheck: true,
+          } as never,
+        ],
+        config: null,
+        assetsManifest: null,
+        preview: null,
+      };
+      const summaryResolvers: Array<(res: unknown) => void> = [];
+      const getShareSummary = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            summaryResolvers.push(resolve);
+          }),
+      );
+      const runFullShipVerification = vi.fn();
+      const publishProjectToCloud = vi.fn();
+      const showToast = vi.fn();
+      const i18n = createWorkbenchI18n({ initialLocale: locale, storage: null });
+      const exporter = createExportPopover({
+        dom: dom as never,
+        desktop: {
+          getShareSummary,
+          runFullShipVerification,
+          publishProjectToCloud,
+          pickExportZipPath: vi.fn(async () => ({ canceled: false, path: "/tmp/out.zip" })),
+          listDeploySecrets: vi.fn(async () => []),
+        } as never,
+        stage: {
+          getAbState: () => null,
+          getCurrentPreview: () => ({ projectSessionId: state.project.snapshot!.projectSessionId, revision: 5 }),
+        } as never,
+        shell: {
+          isAnyWriteRunning: () => false,
+          showToast,
+          updateStatusChrome: vi.fn(),
+          isCurrentWorkspaceRevision: () => true,
+          setActiveTab: vi.fn(),
+          isSyncPendingSnapshot: () => false,
+          copyTextWithToast: vi.fn(async () => {}),
+          writeClipboardText: vi.fn(),
+        },
+        state,
+        settings: { t: i18n.t, isGodotSurfaceVisible: () => false } as never,
+        preview: { setStageMoreOpen: vi.fn() } as never,
+        projects: { refreshSnapshot: vi.fn(async () => state.project.snapshot), runBackgroundV1Bootstrap: vi.fn() } as never,
+        stream: { addNote: vi.fn() } as never,
+      });
+      exporter.bindEvents();
+      const cloudTarget = {
+        projectId: "pm-f0f698f6",
+        projectSessionId: state.project.snapshot.projectSessionId,
+        projectName: "Stale & Sanitize",
+        revision: 5,
+        engineId: "three-3d",
+        artifactDigestHex: V5_DIGEST,
+      };
+      return { dom, exporter, cloudTarget, summaryResolvers, runFullShipVerification, publishProjectToCloud, showToast };
+    };
+
+    const flush = async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    };
+
+    try {
+      // 1. zh-CN: stale late failed summary MUST NOT pollute passed state, and legacy protocol error is sanitized!
+      const zh = makeExporter("zh-CN");
+      zh.exporter.refreshExportShipReadiness(zh.exporter.getExportTarget());
+      zh.runFullShipVerification.mockResolvedValueOnce({
+        ok: false,
+        revision: 5,
+        verificationLevel: "failed",
+        needsFullShipCheck: true,
+        reasons: [
+          'Visual review v2 requires visualDeliveryStatus="visual_passed" for formal visual delivery (got "visual_needs_refinement"; legacy proxy verdict is not sufficient)',
+        ],
+      });
+      expect(await zh.exporter.handleRunFullShipVerification(zh.exporter.getExportTarget()!)).toBe(false);
+      const zhFailed = zh.exporter.getShipCheckStateForCloudTarget(zh.cloudTarget);
+      expect(zhFailed?.status).toBe("failed");
+      expect(zhFailed?.message).toContain("上次发布检查未完成，请重新检查当前版本。");
+      expect(zhFailed?.message).not.toContain("visualDeliveryStatus");
+      expect(zhFailed?.message).not.toContain("legacy proxy verdict");
+
+      // Next run succeeds -> stale earlier getShareSummary resolving LATE as "failed" MUST NOT overwrite "passed"!
+      zh.runFullShipVerification.mockResolvedValueOnce({
+        ok: true,
+        revision: 5,
+        verificationLevel: "gameplay_verified",
+        needsFullShipCheck: false,
+        revisionRecord: { artifactDigestHex: V5_DIGEST },
+      });
+      expect(await zh.exporter.handleRunFullShipVerification(zh.exporter.getExportTarget()!, V5_DIGEST)).toBe(true);
+      expect(zh.exporter.getShipCheckStateForCloudTarget(zh.cloudTarget)?.status).toBe("passed");
+
+      // Resolve stale summary after check passed
+      zh.summaryResolvers.shift()!({
+        revision: 5,
+        readiness: {
+          status: "failed",
+          readyForInstantShare: false,
+          recommendsFullShipCheck: true,
+          reasonZh: 'visualDeliveryStatus="visual_passed" required',
+        },
+        options: { configuredProviders: [], oneClickCloudReady: false, primary: [] },
+      });
+      await flush();
+      expect(zh.exporter.getShipCheckStateForCloudTarget(zh.cloudTarget)?.status).toBe("passed");
+
+      // Post-publish warning sanitizes internal details & clearly says game was already published
+      zh.publishProjectToCloud.mockResolvedValueOnce({
+        ok: true,
+        providerId: "byo-zip",
+        verifiedLive: false,
+        uploadedFiles: 2,
+        totalBytes: 1024,
+        outZipPath: "/tmp/out.zip",
+        warnings: [
+          'Release published, but local published revision status could not be updated: PromotionGateError: Cannot publish v5: visualDeliveryStatus="visual_passed" at /Users/kf/.pressmake/ledger.sqlite Bearer sk-secret9999999',
+        ],
+      });
+      zh.dom.btnCloudPublishRun.click();
+      await flush();
+      const zhResultText = zh.dom.cloudPublishResult.textContent;
+      expect(zhResultText).toContain("游戏已成功发布到云端");
+      expect(zhResultText).toContain("无需重复上传");
+      expect(zhResultText).not.toContain("visualDeliveryStatus");
+      expect(zhResultText).not.toContain("/Users/kf");
+      expect(zhResultText).not.toContain("sk-secret");
+
+      // 2. en-US: legacy protocol error + unknown exception with stack/path/token sanitized cleanly!
+      const en = makeExporter("en-US");
+      en.runFullShipVerification.mockRejectedValueOnce(
+        new Error(
+          'Visual review v2 requires visualDeliveryStatus="visual_passed" (legacy proxy verdict is not sufficient)\n    at /Users/kf/app/ledger.ts:3879',
+        ),
+      );
+      expect(await en.exporter.handleRunFullShipVerification(en.exporter.getExportTarget()!)).toBe(false);
+      const enFailed = en.exporter.getShipCheckStateForCloudTarget(en.cloudTarget);
+      expect(enFailed?.message).toContain("The previous check was incomplete. Run it again for this version.");
+      expect(enFailed?.message).not.toContain("visualDeliveryStatus");
+      expect(enFailed?.message).not.toContain("/Users/kf");
+
+      en.publishProjectToCloud.mockRejectedValueOnce(
+        new Error("SQLITE_CORRUPT: unexpected internal blob at /Users/kf/secret.db token=ghp_1234567890abcdef"),
+      );
+      en.dom.btnCloudPublishRun.click();
+      await flush();
+      expect(en.dom.cloudPublishResult.textContent).not.toContain("SQLITE_CORRUPT");
+      expect(en.dom.cloudPublishResult.textContent).not.toContain("/Users/kf");
+      expect(en.dom.cloudPublishResult.textContent).not.toContain("ghp_");
+    } finally {
+      setActiveWorkbenchLocale("zh-CN");
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("Y19: passes playableAdMode from single-file HTML export into formatPlayableAdBudgetBadge", async () => {
     setActiveWorkbenchLocale("zh-CN");
     const byId = new Map<string, MockDomNode>();

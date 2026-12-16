@@ -41,6 +41,13 @@ import {
   type CloudStageGuardEvaluation,
 } from "./cloud-publish/cloud-publish-panel.js";
 import { captureCleanCloudCover } from "./cloud-publish/clean-cover-capture.js";
+import {
+  detectLocaleFromTranslator,
+  formatPublishErrorReason,
+  formatPublishWarning,
+  formatShipCheckFailureSummary,
+  sanitizeShipCheckReasons,
+} from "./cloud-publish/publish-errors.js";
 import type {
   ExportTargetProfileItem,
   ExportTargetsGroupedResponse,
@@ -281,10 +288,9 @@ export function createExportPopover(
   }
 
   function formatShipCheckFailMessage(reasons?: readonly string[]): string {
-    const cleaned = (reasons ?? []).map((item) => item.trim()).filter(Boolean);
-    return cleaned.length > 0
-      ? tr(`发布前全量体检未通过 · 点击重试：${cleaned.join("；")}`, `Pre-publish check failed · Retry: ${cleaned.join("; ")}`)
-      : tr("发布前全量体检未通过 · 点击重试", "Pre-publish check failed · Click to retry");
+    return formatShipCheckFailureSummary(reasons, {
+      locale: detectLocaleFromTranslator(t),
+    });
   }
 
   async function handleRunFullShipVerification(
@@ -319,7 +325,9 @@ export function createExportPopover(
         verifiedDigestHex = record.artifactDigestHex.toLowerCase();
       }
       if (!res.ok || res.needsFullShipCheck || res.revision !== target.revision) {
-        failureReasons = (res.reasons ?? []).map((item) => item.trim()).filter(Boolean);
+        failureReasons = sanitizeShipCheckReasons(res.reasons, {
+          locale: detectLocaleFromTranslator(t),
+        });
         failureMessage = formatShipCheckFailMessage(failureReasons);
       } else if (expectedArtifactDigestHex &&
           (!isValidFullSha256Hex(record?.artifactDigestHex) ||
@@ -329,8 +337,15 @@ export function createExportPopover(
         failureMessage = formatShipCheckFailMessage(failureReasons);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      failureReasons = [msg];
+      const mapped = formatPublishErrorReason(err, {
+        locale: detectLocaleFromTranslator(t),
+        fallback: tr(
+          "发布前检查未能完成，请重试。",
+          "Pre-publish check could not be completed. Please try again.",
+          detectLocaleFromTranslator(t),
+        ),
+      });
+      failureReasons = [mapped];
       failureMessage = formatShipCheckFailMessage(failureReasons);
     } finally {
       if (shipCheckOwnerSeq === ownerSeq) {
@@ -418,13 +433,17 @@ export function createExportPopover(
     const revKey = `${target.projectSessionId}:${target.revision}`;
     const digestHex = target.artifactDigestHex;
     const readinessStatus = summary.readiness.status;
+    const locale = detectLocaleFromTranslator(t);
+    const summaryReasons = summary.readiness.reasonZh
+      ? sanitizeShipCheckReasons([summary.readiness.reasonZh], { locale })
+      : undefined;
     if (readinessStatus === "failed") {
       shipCheckVerifiedKeys.delete(revKey);
       const failMessage =
         shipCheckFailureMessages.get(revKey) ??
-        formatShipCheckFailMessage(summary.readiness.reasonZh ? [summary.readiness.reasonZh] : undefined);
+        formatShipCheckFailMessage(summaryReasons);
       const reasons =
-        shipCheckFailureReasons.get(revKey) ?? (summary.readiness.reasonZh ? [summary.readiness.reasonZh] : undefined);
+        shipCheckFailureReasons.get(revKey) ?? (summaryReasons && summaryReasons.length > 0 ? summaryReasons : undefined);
       shipCheckStateByKey.set(revKey, {
         revKey,
         status: "failed",
@@ -436,12 +455,19 @@ export function createExportPopover(
         tone: "fail",
         message: failMessage,
         showRunButton: true,
-        runButtonLabel: tr("重试发布前全量体检", "Retry Pre-Publish Check"),
+        runButtonLabel: tr("重试发布前全量体检", "Retry Pre-Publish Check", locale),
       };
     }
     if (readinessStatus === "unverified") {
       shipCheckVerifiedKeys.delete(revKey);
-      const msg = summary.readiness.reasonZh || tr("尚未记录当前版本的试玩验收证据，建议先运行发布前全量体检", "No playtest verification recorded for this version yet. Run Pre-Publish Check first.");
+      const defaultUnverifiedMsg = tr(
+        "尚未记录当前版本的试玩验收证据，建议先运行发布前全量体检",
+        "No playtest verification recorded for this version yet. Run Pre-Publish Check first.",
+        locale,
+      );
+      const msg = summary.readiness.reasonZh
+        ? formatPublishErrorReason(summary.readiness.reasonZh, { locale, fallback: defaultUnverifiedMsg })
+        : defaultUnverifiedMsg;
       shipCheckStateByKey.set(revKey, {
         revKey,
         status: "needs_check",
@@ -455,10 +481,10 @@ export function createExportPopover(
       const isFail = !summary.readiness.readyForInstantShare;
       const failMessage =
         shipCheckFailureMessages.get(revKey) ??
-        formatShipCheckFailMessage(summary.readiness.reasonZh ? [summary.readiness.reasonZh] : undefined);
+        formatShipCheckFailMessage(summaryReasons);
       const msg = isFail
         ? failMessage
-        : tr("当前版本经快轨微调生成（仅快速冒烟检查，建议发布前全量体检）", "Fast-tweak build (quick smoke check only — full pre-publish check recommended)");
+        : tr("当前版本经快轨微调生成（仅快速冒烟检查，建议发布前全量体检）", "Fast-tweak build (quick smoke check only — full pre-publish check recommended)", locale);
       shipCheckStateByKey.set(revKey, {
         revKey,
         status: isFail ? "failed" : "needs_check",
@@ -469,7 +495,7 @@ export function createExportPopover(
         tone: isFail ? "fail" : "warn",
         message: msg,
         showRunButton: true,
-        ...(isFail ? { runButtonLabel: tr("重试发布前全量体检", "Retry Pre-Publish Check") } : {}),
+        ...(isFail ? { runButtonLabel: tr("重试发布前全量体检", "Retry Pre-Publish Check", locale) } : {}),
       };
     }
     if (summary.readiness.readyForInstantShare) {
@@ -1185,10 +1211,14 @@ export function createExportPopover(
       try {
         receipt = await context.tuning.handleSaveTuning();
       } catch (err) {
+        const locale = detectLocaleFromTranslator(t);
         return {
           ok: false,
           errorMessage: t("pmCloud.guard.saveFailed", {
-            reason: err instanceof Error ? err.message : String(err),
+            reason: formatPublishErrorReason(err, {
+              locale,
+              fallback: tr("试玩门禁未通过", "Playtest verification failed", locale),
+            }),
           }),
         };
       }
@@ -1258,15 +1288,30 @@ export function createExportPopover(
         };
       }
       if (receipt.status === "noop" || receipt.status === "superseded") {
+        const locale = detectLocaleFromTranslator(t);
         return {
           ok: false,
           guard: evaluateCloudStageGuard(),
-          errorMessage: receipt.reason || t("pmCloud.quick.targetChanged"),
+          errorMessage: receipt.reason
+            ? formatPublishErrorReason(receipt.reason, {
+                locale,
+                fallback: t("pmCloud.quick.targetChanged"),
+              })
+            : t("pmCloud.quick.targetChanged"),
         };
       }
+      const saveFailLocale = detectLocaleFromTranslator(t);
+      const defaultSaveFailReason = tr("试玩门禁未通过", "Playtest verification failed", saveFailLocale);
       return {
         ok: false,
-        errorMessage: t("pmCloud.guard.saveFailed", { reason: receipt.reason ?? tr("试玩门禁未通过", "Playtest verification failed") }),
+        errorMessage: t("pmCloud.guard.saveFailed", {
+          reason: receipt.reason
+            ? formatPublishErrorReason(receipt.reason, {
+                locale: saveFailLocale,
+                fallback: defaultSaveFailReason,
+              })
+            : defaultSaveFailReason,
+        }),
       };
     }
 
@@ -2294,8 +2339,9 @@ export function createExportPopover(
           { key: res.verifiedLive ? "cloud.verifiedDetail" : res.ok ? "cloud.zipDetail" : "cloud.pendingDetail" },
         ),
       );
+      const warningLocale = detectLocaleFromTranslator(t);
       for (const warn of res.warnings) {
-        nodes.push(createCheckRow("warn", "WARN", warn));
+        nodes.push(createCheckRow("warn", "WARN", formatPublishWarning(warn, { locale: warningLocale })));
       }
       dom.cloudPublishResult.classList.remove("hidden");
       dom.cloudPublishResult.replaceChildren(...nodes);
@@ -2312,7 +2358,8 @@ export function createExportPopover(
       shell.showToast(t(res.verifiedLive ? "cloud.verified" : res.ok ? "cloud.packagedTitle" : "cloud.pending"), 4000);
     } catch (err) {
       if (!current()) return;
-      const msg = err instanceof Error ? err.message : String(err);
+      const errLocale = detectLocaleFromTranslator(t);
+      const msg = formatPublishErrorReason(err, { locale: errLocale });
       localizedText(dom.cloudPublishStatus, "cloud.error", { error: msg });
       dom.cloudPublishResult.classList.remove("hidden");
       dom.cloudPublishResult.replaceChildren(createCheckRow("fail", "FAIL", msg));

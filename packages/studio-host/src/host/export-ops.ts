@@ -268,7 +268,9 @@ export async function getShareSummaryOp(
   );
   if (rev && evidence?.verificationLevel === "gameplay_verified" && !latestShipVerificationFailed) {
     try {
-      ctx.ledger.assertRevisionPublishable(ctx.project.projectId, rev.revision);
+      ctx.ledger.assertRevisionPublishable(ctx.project.projectId, rev.revision, {
+        purpose: "creator_distribution",
+      });
     } catch (err) {
       if (!(err instanceof PromotionGateError)) throw err;
       latestShipVerificationFailed = true;
@@ -466,6 +468,7 @@ export async function readSealedArtifactEntriesOp(
       const rev = req.publication
         ? ctx.ledger.assertRevisionPublishable(ctx.project.projectId, req.revision, {
             allowPreviewPublish: req.publication === "preview",
+            purpose: "creator_distribution",
           })
         : ctx.ledger.getRevision(ctx.project.projectId, req.revision);
       if (!rev) throw new Error(`Revision v${req.revision} not found`);
@@ -554,7 +557,9 @@ export async function markRevisionPublishedOp(
       host.assertNotClosing(ctx);
       const meta = await readWorkspaceMetadataFiles(ctx.canonicalWorkspaceDir);
       host.assertNotClosing(ctx);
-      ctx.ledger.publishVerifiedRevision(ctx.project.projectId, req.revision);
+      ctx.ledger.publishVerifiedRevision(ctx.project.projectId, req.revision, {
+        purpose: "creator_distribution",
+      });
       const committed = host.buildProjectSnapshot(ctx, meta);
       return {
         ...committed,
