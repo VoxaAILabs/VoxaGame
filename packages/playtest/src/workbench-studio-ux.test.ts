@@ -9,7 +9,7 @@ import {
 } from "@pressmake/protocol";
 import { EXPORT_TARGET_PROFILE_LIST } from "@pressmake/protocol/export-profiles";
 import { resolveChromiumBinary } from "./browser.js";
-import { createBuiltWorkbenchDistLoader } from "./workbench-dist-fixture.js";
+import { createBuiltWorkbenchDistLoader, createWorkbenchContextOptions } from "./workbench-dist-fixture.js";
 
 const WORKBENCH_ORIGIN = "http://workbench.studio-ux.fixture";
 const GAME_ORIGIN = "http://game.studio-ux.fixture";
@@ -107,7 +107,7 @@ async function openStudioUxWorkbench(opts: {
   pageErrors: string[];
   consoleErrors: string[];
 }> {
-  page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" }));
   page.setDefaultTimeout(5000);
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
@@ -1153,7 +1153,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
   });
 
   it("anchors #verPopover below #verBtn, keeps template draft clickable with Save as v1, and executes 1-click rollback to v(N-1)", async () => {
-    page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" }));
     page.setDefaultTimeout(8000);
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
@@ -1367,7 +1367,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
   });
 
   it("renders compact model & thinking depth switcher with search, recent recall, all-models expand, settings sync, and Esc close", async () => {
-    page = await browser.newPage({ viewport: { width: 1360, height: 860 } });
+    page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1360, height: 860 }, locale: "zh-CN" }));
     page.setDefaultTimeout(8000);
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
@@ -2520,7 +2520,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     const nextDroneDataUrl = `data:image/png;base64,${nextDronePng.toString("base64")}`;
     const refDroneDataUrl = `data:image/png;base64,${refDronePng.toString("base64")}`;
 
-    page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" }));
     page.setDefaultTimeout(6000);
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];

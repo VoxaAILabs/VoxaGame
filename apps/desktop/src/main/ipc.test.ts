@@ -843,14 +843,57 @@ it("isolates saved project permissions, preserves a Codex repair session and red
   const secret = "fixture-plan-secret-44331";
   const library = path.join(root, "starter-assets");
   const runtime = new DesktopAiRuntime(secretStore, { settingsFilePath, libraryRoots: [library] });
-  const instances: CodexCodingSession[] = [];
+  const options = (session: CodexCodingSession) =>
+    (session as unknown as { options: CodexCodingSessionOptions }).options;
+  type RecordedCodexRun = {
+    threadId: string;
+    priorPrompts: string[];
+    modelId: string | undefined;
+    shellNetworkMode: string | undefined;
+    allowedMcpServers: readonly string[] | undefined;
+    materializationStrategy: "in-place" | "isolated-copy";
+  };
+  let nextThreadSeq = 0;
+  let nextMaterializationStrategy: "in-place" | "isolated-copy" = "in-place";
+  const threadStateBySession = new WeakMap<CodexCodingSession, { threadId: string; prompts: string[] }>();
+  const lastStrategyBySession = new WeakMap<CodexCodingSession, "in-place" | "isolated-copy">();
+  const recordedRuns: RecordedCodexRun[] = [];
+  const getTelemetry = vi.spyOn(CodexCodingSession.prototype, "getLastRunTelemetry").mockImplementation(function (
+    this: CodexCodingSession,
+  ) {
+    return {
+      materializationStrategy: lastStrategyBySession.get(this) ?? null,
+      warmServerReused: false,
+      threadForked: false,
+      successfulHostActions: 0,
+      processExits: [],
+      probeFailures: [],
+    };
+  });
   const run = vi.spyOn(CodexCodingSession.prototype, "run").mockImplementation(async function (
     this: CodexCodingSession,
     req,
     emit,
     callbacks,
   ) {
-    instances.push(this);
+    let state = threadStateBySession.get(this);
+    if (!state) {
+      state = { threadId: `codex-thread-${++nextThreadSeq}`, prompts: [] };
+      threadStateBySession.set(this, state);
+    }
+    const priorPrompts = [...state.prompts];
+    state.prompts.push(req.userPrompt);
+    const materializationStrategy = nextMaterializationStrategy;
+    lastStrategyBySession.set(this, materializationStrategy);
+    const sessionOpts = options(this);
+    recordedRuns.push({
+      threadId: state.threadId,
+      priorPrompts,
+      modelId: sessionOpts.modelId,
+      shellNetworkMode: sessionOpts.shellNetworkMode,
+      allowedMcpServers: sessionOpts.allowedMcpServers,
+      materializationStrategy,
+    });
     const ts = new Date().toISOString();
     expect(callbacks?.libraryRoots).toEqual([library]);
     if (req.mode === "plan") {
@@ -872,8 +915,6 @@ it("isolates saved project permissions, preserves a Codex repair session and red
       } : {}),
     };
   });
-  const options = (session: CodexCodingSession) =>
-    (session as unknown as { options: CodexCodingSessionOptions }).options;
   try {
     await secretStore.setSecret("openai", secret);
     await writeFile(settingsFilePath, JSON.stringify({
@@ -900,7 +941,7 @@ it("isolates saved project permissions, preserves a Codex repair session and red
     const request = (
       id: string,
       attemptId: string,
-      token: string,
+      token: string | undefined,
       requestOverrides: Partial<CodingRunRequest> = {},
     ) => runtime.runAgentTurn({
       project: {
@@ -908,36 +949,92 @@ it("isolates saved project permissions, preserves a Codex repair session and red
         skeletonId: "sunlit-cove", servingProfile: "standard-static", createdAt: ts,
       },
       workspaceDir: path.join(root, id),
-      turnToken: token,
+      ...(token !== undefined ? { turnToken: token } : {}),
       request: {
         attemptId, workspaceDir: root, userPrompt: "creator prompt", systemPrompt: "Studio",
         command: {
           commandId: attemptId, kind: "edit", projectId: id, expectedCasVersion: 1, expectedRevision: 1,
-          workerEpoch: 1, createdAt: ts, expiresAt: "2099-01-01T00:00:00.000Z", prompt: "creator prompt",
+          workerEpoch: 1, createdAt: ts, expiresAt: "2099-01-01T00:00:00.000Z", prompt: requestOverrides.userPrompt ?? "creator prompt",
         },
         ...requestOverrides,
       },
     }, (ev) => events.push(ev), new AbortController().signal);
-    await request("proj-a", "attempt", "a-turn");
+
+    // Same-token in-place repair preserves thread context, pinned model, and project permissions
+    nextMaterializationStrategy = "in-place";
+    await request("proj-a", "attempt", "a-turn", { userPrompt: "initial creator prompt" });
     await runtime.saveSettings({ activeEngine: "codex-cli", codex: { enabled: true, modelId: "second" } });
     await request("proj-a", "attempt", "a-turn", {
+      userPrompt: "repair build failure",
       repairFeedback: { round: 1, stage: "build", summary: "fixture", details: [] },
     });
-    expect(instances[0]).toBe(instances[1]);
-    expect(options(instances[0]!)).toMatchObject({
+    expect(recordedRuns[1]!.threadId).toBe(recordedRuns[0]!.threadId);
+    expect(recordedRuns[1]!.priorPrompts).toEqual(["initial creator prompt"]);
+    expect(recordedRuns[0]).toMatchObject({
       modelId: "first", shellNetworkMode: "project-allowed", allowedMcpServers: ["alpha"],
     });
-    await request("proj-b", "attempt", "b-turn");
-    expect(options(instances[2]!)).toMatchObject({
+    expect(recordedRuns[1]).toMatchObject({
+      modelId: "first", shellNetworkMode: "project-allowed", allowedMcpServers: ["alpha"],
+    });
+
+    // Isolated-copy turn does NOT bind session continuity for subsequent repairs
+    nextMaterializationStrategy = "isolated-copy";
+    await request("proj-a", "copy-attempt", "copy-turn", { userPrompt: "isolated copy pass" });
+    nextMaterializationStrategy = "in-place";
+    await request("proj-a", "copy-attempt", "copy-turn", {
+      userPrompt: "repair after isolated copy",
+      repairFeedback: { round: 1, stage: "build", summary: "fixture", details: [] },
+    });
+    expect(recordedRuns[3]!.threadId).not.toBe(recordedRuns[2]!.threadId);
+    expect(recordedRuns[3]!.priorPrompts).toEqual([]);
+
+    // Permission changes isolate subsequent repair sessions instead of reusing old thread context
+    await request("proj-a", "perm-attempt", undefined, { userPrompt: "before permission update" });
+    await runtime.saveSettings({
+      activeEngine: "codex-cli",
+      codex: {
+        enabled: true, modelId: "second",
+        projectPermissions: {
+          "proj-a": { shellNetworkMode: "disabled", allowedMcpServers: ["beta"] },
+        },
+      },
+    }, "proj-a");
+    await request("proj-a", "perm-attempt", undefined, {
+      userPrompt: "after permission update",
+      repairFeedback: { round: 1, stage: "build", summary: "fixture", details: [] },
+    });
+    expect(recordedRuns[5]!.threadId).not.toBe(recordedRuns[4]!.threadId);
+    expect(recordedRuns[5]!.priorPrompts).toEqual([]);
+    expect(recordedRuns[5]).toMatchObject({
+      modelId: "second", shellNetworkMode: "disabled", allowedMcpServers: ["beta"],
+    });
+
+    // Cross-project turns remain isolated and receive default restricted permissions
+    await request("proj-b", "attempt", "b-turn", { userPrompt: "project b prompt" });
+    expect(recordedRuns[6]!.threadId).not.toBe(recordedRuns[0]!.threadId);
+    expect(recordedRuns[6]!.priorPrompts).toEqual([]);
+    expect(recordedRuns[6]).toMatchObject({
       modelId: "second", shellNetworkMode: "disabled", allowedMcpServers: [],
     });
+
+    // Restore elevated execute permissions on proj-a so Plan mode isolation is exercised against them
+    await runtime.saveSettings({
+      activeEngine: "codex-cli",
+      codex: {
+        enabled: true, modelId: "second",
+        projectPermissions: {
+          "proj-a": { shellNetworkMode: "project-allowed", allowedMcpServers: ["alpha"] },
+        },
+      },
+    }, "proj-a");
     const planned = await request("proj-a", "planner", "plan-turn", { mode: "plan" });
-    expect(options(instances[3]!)).toMatchObject({ shellNetworkMode: "disabled", allowedMcpServers: [] });
+    expect(recordedRuns[7]).toMatchObject({ shellNetworkMode: "disabled", allowedMcpServers: [] });
     expect(JSON.stringify({ planned, events })).not.toContain(secret);
     expect(planned.plan?.steps[0]?.detail).toBe("[REDACTED_SECRET]");
     expect(planned.questionnaire?.questions[0]?.options).toEqual(["[REDACTED_SECRET]", "fixture"]);
   } finally {
     run.mockRestore();
+    getTelemetry.mockRestore();
     await runtime.disposeAll();
     await rm(root, { force: true, recursive: true });
   }

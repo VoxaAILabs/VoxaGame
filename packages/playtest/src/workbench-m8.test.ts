@@ -1,7 +1,7 @@
 import { chromium, type Page } from "playwright-core";
 import { expect, it } from "vitest";
 import { resolveChromiumBinary } from "./browser.js";
-import { createBuiltWorkbenchDistLoader } from "./workbench-dist-fixture.js";
+import { createBuiltWorkbenchDistLoader, createWorkbenchContextOptions } from "./workbench-dist-fixture.js";
 
 const workbenchDist = createBuiltWorkbenchDistLoader();
 
@@ -40,7 +40,7 @@ it("keeps recording and saves single-owner across rapid clicks, refreshes an ope
   const { executablePath } = await resolveChromiumBinary();
   const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
   try {
-    const page = await browser.newPage({ viewport: { width: 1380, height: 900 } });
+    const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1380, height: 900 }, locale: "zh-CN" }));
     page.setDefaultTimeout(4500);
     const origin = "http://workbench.fixture";
     const playOrigin = "http://game.fixture";

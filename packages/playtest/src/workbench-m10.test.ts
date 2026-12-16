@@ -2,7 +2,7 @@ import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
 import type { ArtDirection, ProjectSkillSummary } from "@pressmake/protocol";
 import { resolveChromiumBinary } from "./browser.js";
-import { createBuiltWorkbenchDistLoader } from "./workbench-dist-fixture.js";
+import { createBuiltWorkbenchDistLoader, createWorkbenchContextOptions } from "./workbench-dist-fixture.js";
 
 const workbenchDist = createBuiltWorkbenchDistLoader();
 
@@ -33,7 +33,7 @@ it("binds skill drafts and Art Style Bible fields to the current project/session
   const { executablePath } = await resolveChromiumBinary();
   const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
   try {
-    const page = await browser.newPage({ viewport: { width: 1380, height: 900 } });
+    const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1380, height: 900 }, locale: "zh-CN" }));
     page.setDefaultTimeout(5000);
     const origin = "http://workbench.fixture";
     const previewOrigin = "http://game.fixture";
@@ -170,10 +170,20 @@ it("binds skill drafts and Art Style Bible fields to the current project/session
     });
     expect(await composer.inputValue()).toBe("use $hud-style and $cam");
 
-    const openSkills = page.locator("#btn-composer-skills");
+    const ensureComposerOptionsOpen = async () => {
+      const isOpen = await page.locator("#composer-options").evaluate((el: HTMLDetailsElement) => el.open);
+      if (!isOpen) {
+        await page.locator("#composer-options > summary").click();
+      }
+    };
+    const clickComposerOption = async (selector: string) => {
+      await ensureComposerOptionsOpen();
+      await page.locator(selector).click();
+    };
+
     const editor = page.locator("#inp-skill-body");
     const rows = page.locator(".skills-list-item");
-    await openSkills.click();
+    await clickComposerOption("#btn-composer-skills");
     await expect.poll(() => editor.inputValue()).toBe("HUD body for session-a");
     await editor.fill("unsaved A Markdown");
     await rows.filter({ hasText: "$camera-shake" }).click();
@@ -182,7 +192,7 @@ it("binds skill drafts and Art Style Bible fields to the current project/session
     expect(await editor.inputValue()).toBe("unsaved A Markdown");
     await page.locator("#btn-close-skills-modal").click();
     await page.evaluate(() => { (window as unknown as M10Window).fixture.skillDigest = "b".repeat(64); });
-    await openSkills.click();
+    await clickComposerOption("#btn-composer-skills");
     await expect.poll(() => editor.inputValue()).toBe("unsaved A Markdown");
     await page.locator("#btn-skill-save").press("Enter");
     await expect.poll(() => page.locator("#toast").textContent()).toContain("Skill changed on disk");
@@ -195,7 +205,7 @@ it("binds skill drafts and Art Style Bible fields to the current project/session
     await page.screenshot();
     await page.locator("#btn-close-skills-modal").click();
     await page.evaluate(() => { (window as unknown as M10Window).fixture.holdCatalog = true; });
-    await openSkills.click();
+    await clickComposerOption("#btn-composer-skills");
     await page.waitForFunction(() => Boolean((window as unknown as M10Window).fixture.releaseCatalog));
     await page.locator("#btn-close-skills-modal").click();
     await page.locator("#btn-open-project-top").click();
@@ -217,7 +227,7 @@ it("binds skill drafts and Art Style Bible fields to the current project/session
       fixture.releaseCatalog!();
     });
     await expect.poll(() => page.locator("#top-project-name").textContent()).toBe("session-b");
-    await openSkills.click();
+    await clickComposerOption("#btn-composer-skills");
     await expect.poll(() => editor.inputValue()).toBe("HUD body for session-b");
     await page.locator("#btn-close-skills-modal").click();
 
@@ -229,9 +239,9 @@ it("binds skill drafts and Art Style Bible fields to the current project/session
     await page.locator("#assets-cat-pills [data-assets-cat='visual']").click();
     expect(await page.locator("#assets-art-bible-section").isVisible()).toBe(true);
     await page.locator("#btn-toggle-art-style").click();
-    await page.locator("#btn-mode-plan").click();
+    await clickComposerOption("#btn-mode-plan");
     expect(await page.locator("#composer-plan-banner").isVisible()).toBe(true);
-    await page.locator("#btn-mode-execute").click();
+    await clickComposerOption("#btn-mode-execute");
     expect(await page.locator("#composer-plan-banner").isVisible()).toBe(false);
     const style = page.locator("#art-bible-style-input");
     const saveArt = page.locator("#btn-art-bible-save");

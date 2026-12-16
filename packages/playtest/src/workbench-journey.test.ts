@@ -9,7 +9,7 @@ import type {
 import { chromium, type Locator, type Page } from "playwright-core";
 import { expect, it } from "vitest";
 import { chromiumPlatformArgs, chromiumRenderingArgs, resolveChromiumBinary } from "./browser.js";
-import { createBuiltWorkbenchDistLoader } from "./workbench-dist-fixture.js";
+import { createBuiltWorkbenchDistLoader, createWorkbenchContextOptions } from "./workbench-dist-fixture.js";
 
 const JOURNEY_ACTION_TIMEOUT_MS = 15_000;
 
@@ -87,13 +87,13 @@ type Activity =
   | { kind: "enhance"; request: EnhanceRequest }
   | { kind: "cancel-enhance"; requestId?: string }
   | { kind: "open"; projectDir: string }
-  | { kind: "preview"; revision: number | null; seed: number; sceneId: string; values: TuningValues }
+  | { kind: "preview"; revision: number | null; seed: number; sceneId: string; values: TuningValues; artifactDigestHex?: string }
   | { kind: "tune"; expectedRevision: number; expectedCasVersion: number; tuningPatch: TuningValues }
   | { kind: "turn"; request: TurnRequest }
   | { kind: "cancel-turn"; projectId?: string; projectSessionId?: string; turnToken?: string }
   | { kind: "rename"; request: RenameActivityRequest }
   | { kind: "export"; format: ExportFormat; revision: number; ctaUrl?: string }
-  | { kind: "draft"; expectedBaseRevision: number; expectedBaseCasVersion: number; candidateId?: string }
+  | { kind: "draft"; expectedBaseRevision: number; expectedBaseCasVersion: number; candidateId?: string; artifactDigestHex?: string }
   | { kind: "stop-draft" }
   | { kind: "bootstrap" };
 
@@ -180,7 +180,25 @@ function gameScript(preview: Extract<Activity, { kind: "preview" }>): string {
       }
     }
     window.addEventListener("message", ({ data, origin, ports }) => {
-      if (origin !== workbenchOrigin || data?.type !== "pm:bridge:connect") return;
+      if (origin !== workbenchOrigin) return;
+      if (data?.type === "pm:preview:checkFrame" && data.protocolVersion === 1 && typeof data.nonce === "string") {
+        render();
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            parent.postMessage(
+              {
+                type: "pm:preview:frameReady",
+                protocolVersion: 1,
+                nonce: data.nonce,
+                artifactDigestHex: preview.artifactDigestHex,
+              },
+              workbenchOrigin,
+            );
+          });
+        });
+        return;
+      }
+      if (data?.type !== "pm:bridge:connect") return;
       port?.close();
       port = ports[0];
       port.onmessage = onRequest;
@@ -394,15 +412,17 @@ async function routeBuiltWorkbench(page: Page, activity: Activity[]): Promise<vo
       const match = /^\/(draft|v\d+)\/(game\.js)?$/.exec(url.pathname);
       if (match) {
         const revision = match[1] === "draft" ? null : Number(match[1]!.slice(1));
+        const latestDraft = activity.findLast((call) => call.kind === "draft");
         const preview =
           activity.findLast((call) => call.kind === "preview" && call.revision === revision) ??
-          (revision === null && activity.some((call) => call.kind === "draft")
+          (revision === null && latestDraft?.kind === "draft"
             ? {
                 kind: "preview" as const,
                 revision: null,
                 seed: SEED,
                 sceneId: SCENE,
                 values: Object.fromEntries(SPECS.map((spec) => [spec.key, spec.defaultValue])),
+                ...(latestDraft.artifactDigestHex ? { artifactDigestHex: latestDraft.artifactDigestHex } : {}),
               }
             : undefined);
         if (preview?.kind === "preview") {
@@ -436,7 +456,7 @@ async function dragSlider(page: Page, slider: Locator, fraction: number): Promis
 it("completes a creator journey through the built Workbench using Chromium UI and a live preview bridge", async () => {
   const browser = await launchJourneyBrowser();
   try {
-    const page = await browser.newPage({ viewport: { width: 960, height: 620 }, reducedMotion: "reduce" });
+    const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 960, height: 620 }, reducedMotion: "reduce", locale: "zh-CN" }));
     page.setDefaultTimeout(JOURNEY_ACTION_TIMEOUT_MS);
     const activity: Activity[] = [];
     const pageErrors: string[] = [];
@@ -668,7 +688,7 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     await more.click();
     await page.locator("#btn-console-toggle").press("Enter");
 
-    await page.getByRole("button", { name: "指点画面", exact: true }).click();
+    await page.locator("#btn-pick-mode").click();
     await page.locator("#pick-overlay").click();
     await expect.poll(() => page.locator("#selection-chip-text").textContent()).toBe("已选中：Boat (hero-boat)");
     await page.locator("#btn-sel-tune").click();
@@ -688,11 +708,19 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     expect(await page.locator("#view-game iframe").count()).toBe(1);
 
     const frameBox = page.locator("#stage-frame-box");
+    const canvasShell = page.locator("#stage-canvas-shell");
     const aspect = async () => {
       const size = await frameBox.boundingBox();
       return size ? size.width / size.height : 0;
     };
-    expect(await aspect()).toBeCloseTo(16 / 9, 2);
+    expect(await frameBox.getAttribute("data-stage-preset")).toBe("desktop-16x9");
+    const [desktopBox, shellBox] = await Promise.all([frameBox.boundingBox(), canvasShell.boundingBox()]);
+    expect(desktopBox).not.toBeNull();
+    expect(shellBox).not.toBeNull();
+    expect(desktopBox!.width).toBeGreaterThan(200);
+    expect(desktopBox!.height).toBeGreaterThan(200);
+    expect(desktopBox!.width).toBeLessThanOrEqual(shellBox!.width + 1);
+    expect(desktopBox!.height).toBeLessThanOrEqual(shellBox!.height + 1);
     for (const [preset, ratio] of [["square-1x1", 1], ["mobile-landscape", 667 / 375]] as const) {
       await more.click();
       await diagnostics.press("Enter");
@@ -721,7 +749,7 @@ it("completes a creator journey through the built Workbench using Chromium UI an
 it("restores a cancelled workspace-entry Home reference from IndexedDB after reload and degrades explicitly when it is missing", async () => {
   const browser = await launchJourneyBrowser();
   try {
-    const page = await browser.newPage({ viewport: { width: 1080, height: 700 } });
+    const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1080, height: 700 }, locale: "zh-CN" }));
     page.setDefaultTimeout(JOURNEY_ACTION_TIMEOUT_MS);
     const activity: Activity[] = [];
     await Promise.all([
@@ -816,7 +844,7 @@ it("restores a cancelled workspace-entry Home reference from IndexedDB after rel
 it("creates a blank 3D project directly from the simplified New Project Modal without an idea input", async () => {
   const browser = await launchJourneyBrowser();
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage(createWorkbenchContextOptions({ locale: "zh-CN" }));
     const activity: Activity[] = [];
     await Promise.all([routeBuiltWorkbench(page, activity), installFixtureHost(page, activity)]);
     await page.goto(WORKBENCH_ORIGIN);
@@ -837,7 +865,7 @@ it.each(["blank", "template"] as const)("keeps the explicit %s starter and enter
   let resolve!: () => void;
   const promise = new Promise<void>(done => { resolve = done; });
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage(createWorkbenchContextOptions({ locale: "zh-CN" }));
     const activity: Activity[] = [];
     await Promise.all([routeBuiltWorkbench(page, activity), installFixtureHost(page, activity, () => promise)]);
     await page.goto(WORKBENCH_ORIGIN);
@@ -886,7 +914,7 @@ it.each(["blank", "template"] as const)("keeps the explicit %s starter and enter
 it("starts the original AI turn once when a connected creator creates a blank project and submits a brief in studio", async () => {
   const browser = await launchJourneyBrowser();
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage(createWorkbenchContextOptions({ locale: "zh-CN" }));
     const activity: Activity[] = [];
     await Promise.all([routeBuiltWorkbench(page, activity), installFixtureHost(page, activity, undefined, true)]);
     await page.goto(WORKBENCH_ORIGIN);
@@ -1304,19 +1332,25 @@ async function installWelcomeOriginalFixtureHost(
             expectedBaseCasVersion: number;
             candidateId?: string;
           }) => {
+            const artifactDigestHex = "c".repeat(64);
             await record({
               kind: "draft",
               expectedBaseRevision: request.expectedBaseRevision,
               expectedBaseCasVersion: request.expectedBaseCasVersion,
               ...(request.candidateId ? { candidateId: request.candidateId } : {}),
+              artifactDigestHex,
             });
             const proj = activeDir ? storedProjects.get(activeDir) : null;
             const baseRevision = proj?.revisions.length || null;
             return {
               isDraft: true,
               draftId: request.candidateId ?? "draft-test",
+              ...(request.candidateId ? { candidateId: request.candidateId } : {}),
+              ...(activeTurnState?.turnToken ? { turnToken: activeTurnState.turnToken } : {}),
               draftGeneration: 1,
+              revision: baseRevision,
               baseRevision,
+              projectId: proj?.projectId ?? scope.projectId,
               projectSessionId: `${scope.projectSessionId}-${proj?.projectId ?? "none"}`,
               seed: fixture.seed,
               sceneId: fixture.scene,
@@ -1324,14 +1358,14 @@ async function installWelcomeOriginalFixtureHost(
               origin: fixture.stageOrigin,
               bridgeNonce: "creator-journey-nonce",
               frameAncestorsOrigin: location.origin,
-              artifactDigestHex: "c".repeat(64),
+              artifactDigestHex,
             };
           },
           stopDraftPreview: async () => {
             await record({ kind: "stop-draft" });
             return { ok: true, stoppedActiveDraft: true };
           },
-          settleDraftPreview: async () => ({ ok: true }),
+          settleDraftPreview: async () => true,
           cancelActiveTurn: async (req?: { projectId?: string; projectSessionId?: string; turnToken?: string }) => {
             await record({
               kind: "cancel-turn",
@@ -1514,7 +1548,7 @@ it("Item 95: enters workspace < 1000ms with 0 prepare-original, survives 47s tur
       { prompt: "做一个 2D 像素风霓虹屋顶跳跃游戏", expectedEngine: "phaser-2d", expectedTitle: "2D 像素风霓虹屋顶跳跃游戏", attachImage: true },
       { prompt: "帮我做个写实f1赛车游戏", expectedEngine: "three-3d", expectedTitle: "写实 F1 赛车游戏", attachImage: false },
     ] as const) {
-      const page = await browser.newPage({ viewport: { width: 1080, height: 700 }, reducedMotion: "reduce" });
+      const page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1080, height: 700 }, reducedMotion: "reduce", locale: "zh-CN" }));
       page.setDefaultTimeout(JOURNEY_ACTION_TIMEOUT_MS);
       const activity: Activity[] = [];
       const pageErrors: string[] = [];
@@ -1615,7 +1649,7 @@ it("Item 95: enters workspace < 1000ms with 0 prepare-original, survives 47s tur
     );
 
     // 2. 47s provider stall in workspace + scoped early delta & verifiable candidate preview + in-flight active/inactive rename + stale list protection + real cancel + terminal fence!
-    const stallPage = await browser.newPage({ viewport: { width: 1080, height: 700 }, reducedMotion: "reduce" });
+    const stallPage = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1080, height: 700 }, reducedMotion: "reduce", locale: "zh-CN" }));
     stallPage.setDefaultTimeout(JOURNEY_ACTION_TIMEOUT_MS);
     const stallActivity: Activity[] = [];
     const stallErrors: string[] = [];
@@ -1755,7 +1789,7 @@ it("Item 95: enters workspace < 1000ms with 0 prepare-original, survives 47s tur
     expect(stallErrors).toEqual([]);
     await stallPage.close();
 
-    const preAcceptPage = await browser.newPage({ viewport: { width: 1080, height: 700 } });
+    const preAcceptPage = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1080, height: 700 }, locale: "zh-CN" }));
     const preAcceptActivity: Activity[] = [];
     await Promise.all([
       routeBuiltWorkbench(preAcceptPage, preAcceptActivity),
@@ -1790,7 +1824,7 @@ it("Legacy R5-A compatibility: seeded v1 restart recovery opens sealed v1 with 0
   const browser = await launchJourneyBrowser();
   try {
     // 1. Seeded schemaVersion: 1 v1 restart recovery: zero automatic outbound calls on boot; clicking "打开试玩" opens v1 directly with 0 AI calls!
-    const recoveryPage = await browser.newPage({ viewport: { width: 1080, height: 700 }, reducedMotion: "reduce" });
+    const recoveryPage = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1080, height: 700 }, reducedMotion: "reduce", locale: "zh-CN" }));
     const recoveryActivity: Activity[] = [];
     const savedDir = "/fixture/managed/aurora-mech-3d-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     await Promise.all([
@@ -1851,7 +1885,7 @@ it("Legacy R5-A compatibility: seeded v1 restart recovery opens sealed v1 with 0
     await recoveryPage.close();
 
     // 2. Seeded schemaVersion: 1 expired prepared draft still supports explicit legacy prepare-original RPC!
-    const legacyPage = await browser.newPage({ viewport: { width: 1080, height: 700 }, reducedMotion: "reduce" });
+    const legacyPage = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1080, height: 700 }, reducedMotion: "reduce", locale: "zh-CN" }));
     const legacyActivity: Activity[] = [];
     await Promise.all([
       routeBuiltWorkbench(legacyPage, legacyActivity),

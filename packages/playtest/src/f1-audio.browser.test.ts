@@ -93,8 +93,9 @@ interface HarnessServer {
 async function startF1AudioHarnessServer(opts?: {
   slowStartLightDelayMs?: number;
 }): Promise<HarnessServer> {
-  const [audioBridgeJs, combatJuiceJs, threeModuleJs, threeCoreJs] = await Promise.all([
+  const [audioBridgeJs, assetDigestJs, combatJuiceJs, threeModuleJs, threeCoreJs] = await Promise.all([
     readFile(path.join(THREE_RUNTIME_DIST, "audio-bridge.js"), "utf8"),
+    readFile(path.join(THREE_RUNTIME_DIST, "asset-digest.js"), "utf8"),
     readFile(path.join(THREE_RUNTIME_DIST, "combat-juice.js"), "utf8"),
     readFile(path.join(THREE_BUILD_DIR, "three.module.js"), "utf8"),
     readFile(path.join(THREE_BUILD_DIR, "three.core.js"), "utf8"),
@@ -270,6 +271,11 @@ async function startF1AudioHarnessServer(opts?: {
     if (reqUrl.pathname === "/runtime/audio-bridge.js") {
       res.writeHead(200, { "content-type": "application/javascript; charset=utf-8" });
       res.end(audioBridgeJs);
+      return;
+    }
+    if (reqUrl.pathname === "/runtime/asset-digest.js") {
+      res.writeHead(200, { "content-type": "application/javascript; charset=utf-8" });
+      res.end(assetDigestJs);
       return;
     }
     if (reqUrl.pathname === "/runtime/combat-juice.js") {
@@ -579,10 +585,17 @@ describe("Item 99 · F1 Audio Browser Verification (Real Chromium Trusted Gestur
       headless: true,
       ...(executablePath ? { executablePath } : {}),
     });
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
     try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+      page.on("console", (msg) => {
+        if (msg.type() === "error") consoleErrors.push(msg.text());
+      });
       await page.addInitScript(IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN);
       await page.goto(`${harness.baseUrl}/?preload=0&skipReadyWait=1&waitWindowMs=55`, { waitUntil: "load" });
+      await page.waitForFunction(() => Boolean((window as unknown as { __f1Audio?: { bridge?: unknown } }).__f1Audio?.bridge), undefined, { timeout: 5_000 });
       await page.click("#btn-start");
       await page.waitForTimeout(160);
 
@@ -608,6 +621,9 @@ describe("Item 99 · F1 Audio Browser Verification (Real Chromium Trusted Gestur
       });
       const hostAudio = parseHostAudioObservation(await page.evaluate(IN_PAGE_READ_HOST_AUDIO_PROBE_FN));
       expect(hostAudio?.peak ?? 0).toBeGreaterThan(0.01);
+      expect(harness.getMissingPaths()).toEqual([]);
+      expect(pageErrors).toEqual([]);
+      expect(consoleErrors).toEqual([]);
     } finally {
       await browser.close();
     }

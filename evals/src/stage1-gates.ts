@@ -22,9 +22,19 @@ import { PiCodingSession, buildSessionManagerFromSnapshot } from "@pressmake/age
 import { Phaser2DEngineAdapter } from "@pressmake/engine-phaser-2d";
 import { PlaywrightPlaytestRunner, verifyAdoptedAssetRendered } from "@pressmake/playtest";
 
+export interface Stage1Gate2Details {
+  v2Committed: boolean;
+  strafeSpeedUpdated: boolean;
+  i18nSubtitleUpdated: boolean;
+  piActiveLeafInParentChain: boolean;
+  contextIncludesTurn1: boolean;
+  contextIncludesTurn2: boolean;
+}
+
 export interface Stage1GateReport {
   gate1CreateV1Passed: boolean;
   gate2ChildProcessRestartAndLineagePassed: boolean;
+  gate2Details: Stage1Gate2Details;
   gate3BadFixRejectedAndFullTreeRestored: boolean;
   gate4MutationBrokenRestartCaught: boolean;
   gate4MutationMissingHookCaught: boolean;
@@ -250,9 +260,9 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
         fauxAssistantMessage([
           fauxToolCall("update_tuning_config", { patch: { strafeSpeed: 320 } }),
           fauxToolCall("edit_file", {
-            path: "index.html",
-            target: "GATEFRONT LEGION · SKYBRIDGE CAMPAIGN",
-            replacement: "GATEFRONT LEGION · TWILIGHT CAMPAIGN",
+            path: "src/game/i18n.ts",
+            target: 'eyebrow: "GATEFRONT LEGION · SKYBRIDGE CAMPAIGN",',
+            replacement: 'eyebrow: "GATEFRONT LEGION · TWILIGHT CAMPAIGN",',
           }),
         ]),
         fauxAssistantMessage("Refined strafeSpeed to 320 and updated the campaign subtitle."),
@@ -310,26 +320,43 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
     ledger = new LocalLedger(dbPath);
     const v2Rev = ledger.getRevision(project.projectId, 2);
     const v2Snap = ledger.getSessionSnapshot(project.projectId, 2);
-    let lineageVerified = false;
+    let piActiveLeafInParentChain = false;
+    let contextIncludesTurn1 = false;
+    let contextIncludesTurn2 = false;
     if (v2Snap && v2Snap.adapterKind === "pi-sdk" && v2Snap.activeLeafId) {
       const sm = buildSessionManagerFromSnapshot(workspaceDir, v2Snap);
       const branchIds = sm.getBranch(v2Snap.activeLeafId).map((e) => e.id);
       const ctxStr = JSON.stringify(sm.buildSessionContext().messages);
-      lineageVerified =
-        branchIds.includes(v1Snap.activeLeafId) &&
-        ctxStr.includes("Created Gatefront Legion v1") &&
-        ctxStr.includes("Refined strafeSpeed to 320");
+      piActiveLeafInParentChain = branchIds.includes(v1Snap.activeLeafId);
+      contextIncludesTurn1 = ctxStr.includes("Created Gatefront Legion v1");
+      contextIncludesTurn2 = ctxStr.includes("Refined strafeSpeed to 320");
     }
 
+    const v2Committed = v2Rev?.revision === 2;
+    const strafeSpeedUpdated =
+      JSON.parse(await readFile(path.join(workspaceDir, "src/config.json"), "utf8")).values.strafeSpeed === 320;
+    const i18nSubtitleUpdated = (await readFile(path.join(workspaceDir, "src/game/i18n.ts"), "utf8")).includes(
+      'eyebrow: "GATEFRONT LEGION · TWILIGHT CAMPAIGN",',
+    );
+    const gate2Details: Stage1Gate2Details = {
+      v2Committed,
+      strafeSpeedUpdated,
+      i18nSubtitleUpdated,
+      piActiveLeafInParentChain,
+      contextIncludesTurn1,
+      contextIncludesTurn2,
+    };
+
     const gate2ChildProcessRestartAndLineagePassed =
-      Boolean(v2Rev) &&
-      lineageVerified &&
-      (await readFile(path.join(workspaceDir, "index.html"), "utf8")).includes(
-        "TWILIGHT CAMPAIGN",
-      );
+      v2Committed &&
+      strafeSpeedUpdated &&
+      i18nSubtitleUpdated &&
+      piActiveLeafInParentChain &&
+      contextIncludesTurn1 &&
+      contextIncludesTurn2;
 
     if (!gate2ChildProcessRestartAndLineagePassed || !v2Rev || !v2Snap) {
-      throw new Error("Gate 2 failed lineage or commit verification");
+      throw new Error(`Gate 2 failed verification: ${JSON.stringify(gate2Details)}`);
     }
 
     // =========================================================================
@@ -692,6 +719,7 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
     return {
       gate1CreateV1Passed,
       gate2ChildProcessRestartAndLineagePassed,
+      gate2Details,
       gate3BadFixRejectedAndFullTreeRestored,
       gate4MutationBrokenRestartCaught,
       gate4MutationMissingHookCaught,

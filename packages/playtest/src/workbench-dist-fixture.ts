@@ -1,7 +1,27 @@
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Route } from "playwright-core";
+import type { BrowserContextOptions, Route } from "playwright-core";
+
+export type WorkbenchFixtureLocale = "zh-CN" | "en-US";
+
+export interface WorkbenchFixtureContextOptions extends BrowserContextOptions {
+  locale?: WorkbenchFixtureLocale;
+}
+
+/**
+ * Builds explicit Playwright browser-context options (including opt-in `locale`
+ * configured BEFORE navigation) for Workbench browser tests. Product locale
+ * defaults remain unchanged; tests explicitly choose `"zh-CN"` or `"en-US"`.
+ */
+export function createWorkbenchContextOptions(
+  opts: WorkbenchFixtureContextOptions = {},
+): BrowserContextOptions {
+  return {
+    ...opts,
+    ...(opts.locale ? { locale: opts.locale } : {}),
+  };
+}
 
 export const WORKBENCH_DIST_DIR = path.resolve(
   fileURLToPath(new URL("../../../apps/workbench/dist/", import.meta.url)),

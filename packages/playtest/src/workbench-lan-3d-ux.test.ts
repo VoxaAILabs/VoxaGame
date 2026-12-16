@@ -1,7 +1,7 @@
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { chromiumPlatformArgs, resolveChromiumBinary } from "./browser.js";
-import { createBuiltWorkbenchDistLoader } from "./workbench-dist-fixture.js";
+import { createBuiltWorkbenchDistLoader, createWorkbenchContextOptions } from "./workbench-dist-fixture.js";
 
 const WORKBENCH_ORIGIN = "http://workbench.lan3d.fixture";
 const GAME_ORIGIN = "http://game.lan3d.fixture";
@@ -281,7 +281,7 @@ async function openLan3dWorkbench(opts: {
   needsFullShipCheck?: boolean;
   existingPublicRelease?: boolean;
 } = {}, dist = workbenchDist) {
-  page = await browser.newPage({ viewport: { width: 1360, height: 880 } });
+  page = await browser.newPage(createWorkbenchContextOptions({ viewport: { width: 1360, height: 880 }, locale: "zh-CN" }));
   page.setDefaultTimeout(ACTION_TIMEOUT_MS);
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];

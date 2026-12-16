@@ -1,7 +1,11 @@
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { resolveChromiumBinary } from "./browser.js";
-import { createBuiltWorkbenchDistLoader } from "./workbench-dist-fixture.js";
+import {
+  createBuiltWorkbenchDistLoader,
+  createWorkbenchContextOptions,
+  type WorkbenchFixtureLocale,
+} from "./workbench-dist-fixture.js";
 
 const WORKBENCH_ORIGIN = "http://workbench.lane-f-display";
 const GAME_ORIGIN = "http://game.lane-f-display";
@@ -81,6 +85,7 @@ async function openWorkbenchFixture(opts: {
   width?: number;
   height?: number;
   historyCount?: number;
+  locale?: WorkbenchFixtureLocale;
 } = {}): Promise<Page> {
   const defaultProjects: FixtureProjectConfig[] = opts.projects ?? [
     {
@@ -98,9 +103,10 @@ async function openWorkbenchFixture(opts: {
     },
   ];
 
-  page = await browser.newPage({
+  page = await browser.newPage(createWorkbenchContextOptions({
     viewport: { width: opts.width ?? 1440, height: opts.height ?? 900 },
-  });
+    locale: opts.locale ?? "zh-CN",
+  }));
   page.setDefaultTimeout(5000);
 
   await page.route("**/*", async (route) => {
@@ -436,6 +442,13 @@ describe("Lane F — Real Chromium DOM audit for Workbench chat display safety n
         qa.snapshotDom(`delta-${i}`);
       }
 
+      // Expand the collapsed progress row under continuous DOM audit before asserting benign relative targets.
+      const timelineBody = document.querySelector<HTMLElement>(".live-stream-card .timeline-body");
+      if (timelineBody?.hidden) {
+        document.querySelector<HTMLButtonElement>(".live-stream-card .timeline-head")?.click();
+        await nextMacrotask();
+        qa.snapshotDom("after-timeline-expand");
+      }
       const timelineCardText = document.querySelector(".live-stream-card .timeline-card")?.textContent ?? "";
 
       // Complete the turn with leaky assistantMessage + safe HTTPS link
@@ -575,7 +588,7 @@ describe("Lane F — Real Chromium DOM audit for Workbench chat display safety n
     await page.locator("#btn-open-project-top").click();
     await expect.poll(() => page.locator("#projects-hub-modal.open").count()).toBe(1);
     const betaCard = page.locator("#hub-project-grid .proj-card", { hasText: "Project Beta" });
-    await betaCard.getByRole("button", { name: "打开" }).click();
+    await betaCard.locator('button[data-hub-action="open"]').click();
 
     await expect.poll(() => page.locator("#chat-scroll").textContent()).toContain("BETA_CLEAN_HISTORY");
 
@@ -635,6 +648,7 @@ describe("Lane F — Real Chromium DOM audit for Workbench chat display safety n
 
     // 2. Workspace scroll-follow & composer keyboard focus stay intact across sanitized live streaming
     await openWorkbenchFixture({ hasProject: true, historyCount: 18 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.locator("#composer-input").fill("验证滚动与焦点");
     await page.locator("#btn-composer-send").click();
     await page.waitForFunction(() => (window as FixtureWindow).qa.agentRequests.length === 1);
@@ -647,6 +661,7 @@ describe("Lane F — Real Chromium DOM audit for Workbench chat display safety n
       const composer = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
       composer.focus();
       chat.scrollTop = 90;
+      chat.dispatchEvent(new Event("scroll"));
       const historyNode = chat.querySelector(".proof-line");
       const liveNode = chat.querySelector(".live-stream-card .agent-prose");
 
@@ -662,12 +677,21 @@ describe("Lane F — Real Chromium DOM audit for Workbench chat display safety n
         focusedId: document.activeElement?.id ?? "",
       };
 
-      // Scroll near bottom -> subsequent stream deltas MUST auto-follow bottom while keeping composer focus!
-      chat.scrollTop = chat.scrollHeight - chat.clientHeight - 20;
-      qa.emit({ type: "assistant_delta", text: "\nSafe streamed line".repeat(20) }, token);
-      const followDistance = chat.scrollHeight - chat.clientHeight - chat.scrollTop;
-      const focusedAfterFollow = document.activeElement?.id ?? "";
-      return { pinnedResult, followDistance, focusedAfterFollow };
+      // Scrolled up by 20px (> 2px bottom threshold): MUST NOT hijack scroll, and Jump-to-Latest appears while composer keeps focus.
+      const scrolledUpTop = Math.max(0, chat.scrollHeight - chat.clientHeight - 20);
+      chat.scrollTop = scrolledUpTop;
+      chat.dispatchEvent(new Event("scroll"));
+      qa.emit({ type: "assistant_delta", text: "\nScrolled-up safe line".repeat(6) }, token);
+      const latestBtn = document.querySelector<HTMLButtonElement>(".stream-latest");
+      const scrollUpCheck = {
+        scrolledUpTop,
+        scrollTopAfterDelta: chat.scrollTop,
+        distanceToBottom: chat.scrollHeight - chat.clientHeight - chat.scrollTop,
+        latestVisible: Boolean(latestBtn && !latestBtn.hidden),
+        focusedId: document.activeElement?.id ?? "",
+      };
+
+      return { pinnedResult, scrollUpCheck };
     });
 
     expect(streamCheck.pinnedResult).toEqual({
@@ -677,7 +701,30 @@ describe("Lane F — Real Chromium DOM audit for Workbench chat display safety n
       liveText: "First safe delta 赛道 ready",
       focusedId: "composer-input",
     });
-    expect(streamCheck.followDistance).toBeLessThan(2);
-    expect(streamCheck.focusedAfterFollow).toBe("composer-input");
+    expect(streamCheck.scrollUpCheck.scrollTopAfterDelta).toBeCloseTo(streamCheck.scrollUpCheck.scrolledUpTop, 0);
+    expect(streamCheck.scrollUpCheck.distanceToBottom).toBeGreaterThanOrEqual(20);
+    expect(streamCheck.scrollUpCheck.latestVisible).toBe(true);
+    expect(streamCheck.scrollUpCheck.focusedId).toBe("composer-input");
+
+    // Click Jump-to-Latest to resume true-bottom (<= 2px) auto-follow and keep composer keyboard focus across new deltas!
+    await page.locator(".stream-latest").click();
+    await expect.poll(() => page.evaluate(() => {
+      const chat = document.querySelector<HTMLElement>("#chat-scroll")!;
+      return chat.scrollHeight - chat.clientHeight - chat.scrollTop;
+    })).toBeLessThanOrEqual(2);
+    const followCheck = await page.evaluate(() => {
+      const { qa } = window as FixtureWindow;
+      const token = String(qa.agentRequests[0]?.turnToken);
+      const chat = document.querySelector<HTMLElement>("#chat-scroll")!;
+      const composer = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
+      composer.focus();
+      qa.emit({ type: "assistant_delta", text: "\nSafe streamed line".repeat(20) }, token);
+      return {
+        followDistance: chat.scrollHeight - chat.clientHeight - chat.scrollTop,
+        focusedAfterFollow: document.activeElement?.id ?? "",
+      };
+    });
+    expect(followCheck.followDistance).toBeLessThan(2);
+    expect(followCheck.focusedAfterFollow).toBe("composer-input");
   });
 });
