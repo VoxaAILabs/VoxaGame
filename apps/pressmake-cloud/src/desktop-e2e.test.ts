@@ -32,6 +32,7 @@ import {
   isAllowedDesktopCloudFrameUrl,
   isAllowedDesktopCloudSubresourceUrl,
   validateRemixBundleManifest,
+  validateSafeRelativeArtifactPath,
   type CloudAdminAuditLogsResponse,
   type CloudAdminTakedownResponse,
   type CloudApiResponse,
@@ -65,6 +66,15 @@ import {
   importCloudRemixProject,
   readWorkspaceRemixAttribution,
 } from "../../desktop/src/main/cloud-remix-import.js";
+import {
+  LocalCasStore,
+  buildMinimalValidGlb,
+  type PlaytestExecutor,
+} from "../../../packages/core/src/index.js";
+import { PlaytestEvidenceSchema } from "../../../packages/protocol/src/index.js";
+import { StudioHost } from "../../../packages/studio-host/src/host.js";
+import { computeDeterministicImportedAssetPath } from "../../../packages/studio-host/src/host/asset-import-paths.js";
+import { extractZipEntries } from "../../../packages/studio-host/src/zip-export.js";
 import type { ExecutionContext } from "./cf-types.js";
 import type { CloudGitHubProfile, CloudWorkerEnv } from "./env.js";
 import { createCloudWorker } from "./index.js";
@@ -2600,4 +2610,365 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
       }),
     ).rejects.toMatchObject({ status: 451, code: "RELEASE_TAKEN_DOWN" });
   }, 60_000);
+
+  it("item339: normalizes external Chinese/space image, audio, and GLB via Workshop & external adoption -> Phaser & Three builds -> seal -> ZIP/HTML -> local Worker publish & sandbox GET (and rejects raw unsafe submission)", async () => {
+    const cloud = await mountRealCloudWorkerOverHttp();
+    const { accessToken } = await signInDesktopViaGitHub(cloud, "gh-oauth-code-creator");
+
+    const makeValidMp3Bytes = (frames = 5): Buffer => {
+      const id3 = Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+      const hdr = Buffer.from([0xff, 0xfb, 0x90, 0x00]);
+      const body = Buffer.alloc(417 - 4, 0x4b);
+      const chunks: Buffer[] = [id3];
+      for (let i = 0; i < frames; i++) chunks.push(hdr, body);
+      return Buffer.concat(chunks);
+    };
+
+    const makePassingPlaytest = (): PlaytestExecutor => {
+      const png1x1 = makeValidPngBuffer(1, 1);
+      return {
+        suiteVersion: "1.0.0",
+        async run(params) {
+          const frameDir = path.join(params.evidenceOutputDir, "frames");
+          await mkdir(frameDir, { recursive: true });
+          const frameFor = (id: string) => path.join(frameDir, `${id}.png`);
+          await Promise.all(params.profile.viewports.map((vp) => writeFile(frameFor(vp.id), png1x1)));
+          return PlaytestEvidenceSchema.parse({
+            evidenceId: `ev-item339-e2e-${randomBytes(6).toString("hex")}`,
+            artifactDigestHex: params.artifact.artifactDigestHex,
+            testSuiteVersion: "1.0.0",
+            seed: params.seed,
+            startSceneId: params.startSceneId,
+            gameplayMode: params.profile.gameplayMode ?? "action",
+            hookDetected: true,
+            smokePromotionAuthorized: false,
+            verificationLevel: "gameplay_verified",
+            promotable: true,
+            environments: params.profile.viewports.map((vp) => ({
+              browserName: "chromium",
+              browserVersion: "136.0.0.0",
+              gpuBackend: "angle-metal",
+              renderMode: "hardware",
+              webgl2Available: true,
+              viewportId: vp.id,
+              viewportWidth: vp.width,
+              viewportHeight: vp.height,
+            })),
+            assertions: params.profile.viewports.flatMap((vp) =>
+              params.profile.mandatoryAssertions.map((id) => ({
+                id,
+                viewportId: vp.id,
+                name: id,
+                mandatory: true,
+                passed: true,
+                screenshotPath: frameFor(vp.id),
+              })),
+            ),
+            contactSheetPaths: params.profile.viewports.map((vp) => frameFor(vp.id)),
+            consoleErrors: [],
+            waivedConsoleErrors: [],
+            pageErrors: [],
+            durationMs: 10,
+            createdAt: new Date().toISOString(),
+          });
+        },
+      };
+    };
+
+    const sha256 = (buf: Uint8Array): string => createHash("sha256").update(buf).digest("hex");
+
+    const root = await makeTempDir("pm-item339-e2e-");
+    const extDir = path.join(root, "ext");
+    await mkdir(extDir, { recursive: true });
+    const coverPath = path.join(extDir, "cover.png");
+    await writeFile(coverPath, makeValidPngBuffer(320, 180));
+
+    const carPng = makeValidPngBuffer(192, 128);
+    const posterPng = makeValidPngBuffer(64, 64);
+    const bgmMp3 = makeValidMp3Bytes(6);
+    const carGlb = buildMinimalValidGlb({ name: "Item339Car", triangles: 2 });
+
+    const extPngPath = path.join(extDir, "赛车贴图.png");
+    await writeFile(extPngPath, carPng);
+
+    const expectedCarTarget = computeDeterministicImportedAssetPath("assets/赛车贴图.png", sha256(carPng), "png");
+    const expectedMp3Target = computeDeterministicImportedAssetPath("assets/背景音乐 1.mp3", sha256(bgmMp3), "mp3");
+    const expectedPublicTarget = computeDeterministicImportedAssetPath("public/海报 贴图.png", sha256(posterPng), "png");
+    const expectedGlbTarget = computeDeterministicImportedAssetPath("assets/赛车模型 1.glb", sha256(carGlb), "glb");
+
+    const host = new StudioHost({ playtest: makePassingPlaytest() });
+    try {
+      // =========================================================================
+      // 1. Phaser 2D: Safe baseline + Workshop PNG + External adoption (PNG/MP3/public PNG) -> Build -> Seal -> ZIP/HTML -> Cloud Publish -> Sandbox GET
+      // =========================================================================
+      const phaserDir = path.join(root, "phaser-e2e");
+      const created2d = await host.createProject({
+        targetDir: phaserDir,
+        name: "Item 339 Phaser Cloud",
+        engineId: "phaser-2d",
+        skeletonId: "pixel-dash",
+        autoBootstrapV1: false,
+      });
+      const scope2d = { projectId: created2d.project.projectId, projectSessionId: created2d.projectSessionId };
+      const v1_2d = await host.ensureV1Bootstrapped(scope2d);
+      expect(v1_2d?.committed).toBe(true);
+      const safeOriginalDigest = v1_2d!.revision!.artifactDigestHex;
+
+      // Safe ASCII project preserves exact original digest when no non-ASCII assets are added
+      const safeAdoptCheck = await host.resolveExternalWorkspaceChanges({
+        ...scope2d,
+        expectedCasVersion: (await host.getProjectState()).pointers.casVersion,
+        mode: "adopt",
+      });
+      expect(safeAdoptCheck.ok).toBe(true);
+      expect(safeAdoptCheck.unchanged).toBe(true);
+      expect((await host.getProjectState()).revisions.find((r) => r.revision === 1)?.artifactDigestHex).toBe(
+        safeOriginalDigest,
+      );
+
+      // Workshop local Chinese PNG adoption
+      const state2dBeforeWorkshop = await host.getProjectState();
+      const workshopAdopt = await host.importAndAdoptLocalAsset({
+        ...scope2d,
+        slotId: "hero-fox",
+        sourceFilePath: extPngPath,
+        expectedRevision: state2dBeforeWorkshop.pointers.previewRev!,
+        expectedCasVersion: state2dBeforeWorkshop.pointers.casVersion,
+      });
+      expect(workshopAdopt.committed).toBe(true);
+
+      // External edit adoption with Chinese/space PNG + MP3 + referenced public/ PNG (plus unreferenced public/ file)
+      const state2dBeforeExt = await host.getProjectState();
+      await writeFile(path.join(phaserDir, "assets", "赛车贴图.png"), carPng);
+      await writeFile(path.join(phaserDir, "assets", "背景音乐 1.mp3"), bgmMp3);
+      await mkdir(path.join(phaserDir, "public"), { recursive: true });
+      await writeFile(path.join(phaserDir, "public", "海报 贴图.png"), posterPng);
+      await writeFile(path.join(phaserDir, "public", "unused.png"), posterPng);
+
+      const main2dPath = path.join(phaserDir, "src", "main.ts");
+      await writeFile(
+        main2dPath,
+        `${await readFile(main2dPath, "utf8")}\nexport const __item339_2d = ["assets/赛车贴图.png?v=1", "./assets/%E8%83%8C%E6%99%AF%E9%9F%B3%E4%B9%90%201.mp3", "public/海报 贴图.png"];\n`,
+      );
+      const css2dPath = path.join(phaserDir, "src", "style.css");
+      await writeFile(
+        css2dPath,
+        `${await readFile(css2dPath, "utf8")}\n.item339-2d { background-image: url("./赛车贴图.png"); }\n`,
+      );
+
+      const ext2d = await host.resolveExternalWorkspaceChanges({
+        ...scope2d,
+        expectedCasVersion: state2dBeforeExt.pointers.casVersion,
+        mode: "adopt",
+        summary: "Item 339 Phaser external adoption",
+      });
+      expect(ext2d.ok, ext2d.turnResult?.errorMessage).toBe(true);
+      const rev2d = ext2d.revision!;
+      const revRecord2d = (await host.getProjectState()).revisions.find((r) => r.revision === rev2d)!;
+
+      // Export ZIP & Single HTML from sealed revision
+      const zip2dPath = path.join(root, "phaser-cloud.zip");
+      const html2dPath = path.join(root, "phaser-cloud.html");
+      await host.exportRevisionZip({ ...scope2d, revision: rev2d, outZipPath: zip2dPath });
+      await host.exportSingleFileHtml({ ...scope2d, revision: rev2d, outHtmlPath: html2dPath });
+      const zip2dEntries = extractZipEntries(await readFile(zip2dPath));
+      expect(zip2dEntries.get(expectedCarTarget)?.equals(carPng)).toBe(true);
+      expect(zip2dEntries.get(expectedMp3Target)?.equals(bgmMp3)).toBe(true);
+      expect(zip2dEntries.get(expectedPublicTarget)?.equals(posterPng)).toBe(true);
+      expect([...zip2dEntries.keys()].some((k) => k.includes("unused"))).toBe(false);
+      expect(await readFile(html2dPath, "utf8")).toContain(expectedCarTarget);
+
+      // Publish sealed CAS artifact directory to local Cloudflare Worker
+      const cas2d = new LocalCasStore(path.join(phaserDir, ".pressmake", "cas"));
+      const sealed2d = await cas2d.verifySealedArtifact(revRecord2d.artifactDigestHex);
+      const pub2d = await publishArtifactToPressMakeCloud({
+        portalOrigin: cloud.portalOrigin,
+        accessToken,
+        publishOpId: "item339-e2e-phaser-1",
+        projectId: created2d.project.projectId,
+        revision: rev2d,
+        filesDir: sealed2d.filesDir,
+        engineId: "phaser-2d",
+        servingProfile: "standard-static",
+        entry: "index.html",
+        coverImagePath: coverPath,
+        metadata: {
+          title: "Item 339 Phaser Racing",
+          description: "Normalized non-ASCII Phaser build",
+          tags: ["2d", "racing"],
+          visibility: "public",
+          projectKey: created2d.project.projectId,
+          revisionNumber: rev2d,
+        },
+      });
+      const sandboxHost2d = `g-${pub2d.release.releaseId}.bigsmart.cc`;
+
+      for (const file of sealed2d.manifest.files) {
+        expect(validateSafeRelativeArtifactPath(file.path).ok, `2D path must be safe ASCII: ${file.path}`).toBe(true);
+      }
+      for (const relPath of ["index.html", "assets/main.js", "assets/style.css", expectedCarTarget, expectedMp3Target, expectedPublicTarget]) {
+        const res = await rawHttpRequest({
+          port: cloud.port,
+          hostHeader: sandboxHost2d,
+          method: "GET",
+          path: `/${relPath}`,
+        });
+        expect(res.status, `sandbox 2D GET /${relPath}`).toBe(200);
+        const sealedEntry = sealed2d.manifest.files.find((f) => f.path === relPath)!;
+        expect(sha256(res.body)).toBe(sealedEntry.sha256Hex);
+        if (relPath === "assets/main.js") {
+          const jsText = res.text();
+          expect(jsText).toContain(expectedCarTarget);
+          expect(jsText).toContain(expectedMp3Target);
+          expect(jsText).toContain(expectedPublicTarget);
+        }
+      }
+
+      await host.closeProject();
+
+      // =========================================================================
+      // 2. Three.js 3D: External adoption (PNG/MP3/GLB) -> Build -> Seal -> ZIP/HTML -> Cloud Publish -> Sandbox GET
+      // =========================================================================
+      const threeDir = path.join(root, "three-e2e");
+      const created3d = await host.createProject({
+        targetDir: threeDir,
+        name: "Item 339 Three Cloud",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        autoBootstrapV1: false,
+      });
+      const scope3d = { projectId: created3d.project.projectId, projectSessionId: created3d.projectSessionId };
+      const v1_3d = await host.ensureV1Bootstrapped(scope3d);
+      expect(v1_3d?.committed).toBe(true);
+
+      const state3dBeforeExt = await host.getProjectState();
+      await mkdir(path.join(threeDir, "assets"), { recursive: true });
+      await writeFile(path.join(threeDir, "assets", "赛车贴图.png"), carPng);
+      await writeFile(path.join(threeDir, "assets", "背景音乐 1.mp3"), bgmMp3);
+      await writeFile(path.join(threeDir, "assets", "赛车模型 1.glb"), carGlb);
+
+      const main3dPath = path.join(threeDir, "src", "main.ts");
+      await writeFile(
+        main3dPath,
+        `${await readFile(main3dPath, "utf8")}\nexport const __item339_3d: readonly string[] = ["assets/赛车贴图.png", "assets/背景音乐 1.mp3", "./assets/赛车模型 1.glb"];\n`,
+      );
+
+      const ext3d = await host.resolveExternalWorkspaceChanges({
+        ...scope3d,
+        expectedCasVersion: state3dBeforeExt.pointers.casVersion,
+        mode: "adopt",
+        summary: "Item 339 Three external adoption",
+      });
+      expect(ext3d.ok, ext3d.turnResult?.errorMessage).toBe(true);
+      const rev3d = ext3d.revision!;
+      const revRecord3d = (await host.getProjectState()).revisions.find((r) => r.revision === rev3d)!;
+
+      const zip3dPath = path.join(root, "three-cloud.zip");
+      const html3dPath = path.join(root, "three-cloud.html");
+      await host.exportRevisionZip({ ...scope3d, revision: rev3d, outZipPath: zip3dPath });
+      await host.exportSingleFileHtml({ ...scope3d, revision: rev3d, outHtmlPath: html3dPath });
+      const zip3dEntries = extractZipEntries(await readFile(zip3dPath));
+      expect(zip3dEntries.get(expectedGlbTarget)?.equals(carGlb)).toBe(true);
+      expect(await readFile(html3dPath, "utf8")).toContain(expectedGlbTarget);
+
+      const cas3d = new LocalCasStore(path.join(threeDir, ".pressmake", "cas"));
+      const sealed3d = await cas3d.verifySealedArtifact(revRecord3d.artifactDigestHex);
+      const pub3d = await publishArtifactToPressMakeCloud({
+        portalOrigin: cloud.portalOrigin,
+        accessToken,
+        publishOpId: "item339-e2e-three-1",
+        projectId: created3d.project.projectId,
+        revision: rev3d,
+        filesDir: sealed3d.filesDir,
+        engineId: "three-3d",
+        servingProfile: "standard-static",
+        entry: "index.html",
+        coverImagePath: coverPath,
+        metadata: {
+          title: "Item 339 Three Racing",
+          description: "Normalized non-ASCII Three.js build",
+          tags: ["3d", "racing"],
+          visibility: "unlisted",
+          projectKey: created3d.project.projectId,
+          revisionNumber: rev3d,
+        },
+      });
+      const sandboxHost3d = `g-${pub3d.release.releaseId}.bigsmart.cc`;
+
+      for (const file of sealed3d.manifest.files) {
+        expect(validateSafeRelativeArtifactPath(file.path).ok, `3D path must be safe ASCII: ${file.path}`).toBe(true);
+      }
+      for (const relPath of ["index.html", "assets/main.js", expectedCarTarget, expectedMp3Target, expectedGlbTarget]) {
+        const res = await rawHttpRequest({
+          port: cloud.port,
+          hostHeader: sandboxHost3d,
+          method: "GET",
+          path: `/${relPath}`,
+        });
+        expect(res.status, `sandbox 3D GET /${relPath}`).toBe(200);
+        const sealedEntry = sealed3d.manifest.files.find((f) => f.path === relPath)!;
+        expect(sha256(res.body)).toBe(sealedEntry.sha256Hex);
+      }
+
+      // =========================================================================
+      // 3. Direct raw unsafe path submission to local Cloudflare Worker MUST still fail!
+      // =========================================================================
+      const rawUnsafeSession = await rawHttpRequest({
+        port: cloud.port,
+        hostHeader: cloud.portalHost,
+        method: "POST",
+        path: CLOUD_API_ROUTES.publishSessions,
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          idempotencyKey: "item339-raw-unsafe-reject-1",
+          metadata: {
+            title: "Raw Unsafe Test",
+            description: "Must be rejected by Worker manifest validator",
+            tags: ["test"],
+            visibility: "unlisted",
+          },
+          manifest: {
+            schemaVersion: 1,
+            engineId: "three-3d",
+            servingProfile: "standard-static",
+            entry: "index.html",
+            artifactDigestHex: "a".repeat(64),
+            totalBytes: carPng.byteLength + 16,
+            files: [
+              {
+                path: "index.html",
+                bytes: 16,
+                sha256Hex: sha256(Buffer.from("<html>ok!</html>")),
+                contentType: "text/html; charset=utf-8",
+              },
+              {
+                path: "assets/赛车贴图.png",
+                bytes: carPng.byteLength,
+                sha256Hex: sha256(carPng),
+                contentType: "image/png",
+              },
+            ],
+          },
+        }),
+      });
+      expect(rawUnsafeSession.status).toBe(400);
+      expect(rawUnsafeSession.json<{ ok: false; error: { code: string } }>()).toMatchObject({
+        ok: false,
+        error: { code: "PATH_UNSAFE" },
+      });
+
+      const rawUnsafeSandboxGet = await rawHttpRequest({
+        port: cloud.port,
+        hostHeader: sandboxHost3d,
+        method: "GET",
+        path: "/assets/%E8%B5%9B%E8%BD%A6%E8%B4%B4%E5%9B%BE.png",
+      });
+      expect(rawUnsafeSandboxGet.status).toBeGreaterThanOrEqual(400);
+    } finally {
+      await host.closeProject();
+    }
+  }, 120_000);
 });
