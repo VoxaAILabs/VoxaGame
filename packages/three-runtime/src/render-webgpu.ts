@@ -333,7 +333,7 @@ export async function createWebGpuReflectorNode(
 
   try {
     const refNode = tsl.reflector({
-      resolution: resolutionScale,
+      resolutionScale,
       bounces: options.bounces ?? false,
       generateMipmaps: options.generateMipmaps ?? true,
     });
@@ -446,7 +446,8 @@ export async function createWebGpuPostProcessing(
             const normalTex = scenePass.getTextureNode?.("normal");
             const metalTex = scenePass.getTextureNode?.("metalness");
             if (colorTex && depthTex && normalTex) {
-              const reflection = ssrMod.ssr(colorTex, depthTex, normalTex, metalTex ?? null, camera) as
+              // r180 added optional roughness before the camera. Keep the existing three MRT outputs.
+              const reflection = ssrMod.ssr(colorTex, depthTex, normalTex, metalTex ?? null, null, camera) as
                 { rgb?: unknown; a?: unknown } | undefined;
               // Constructing SSRNode alone does not schedule its render pass.
               if (reflection?.rgb && reflection.a && tslMod.mix) {

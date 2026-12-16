@@ -765,7 +765,7 @@ export function createWetAsphaltSurface(
       const oneMinus = tslMod.sub!(1.0, ndotv);
       const f0 = tslMod.mix!(0.04, 0.02, puddleMaskNode);
       const fresnel = tslMod.add!(f0, tslMod.mul!(tslMod.sub!(1.0, f0), tslMod.pow!(oneMinus, 5.0)));
-      // r174 ReflectorNode inherits TextureNode. Sample mip levels explicitly
+      // ReflectorNode inherits TextureNode. Sample mip levels explicitly
       // so rough surfaces never receive a sharp unfiltered mirror term.
       const mirror = reflectorHandle.node as { rgb?: unknown; uvNode?: unknown; levelNode?: unknown };
       const rough = tslMod.texture!(webgpuRoughnessMap!) as { g: unknown };

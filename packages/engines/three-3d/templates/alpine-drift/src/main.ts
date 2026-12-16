@@ -1,3 +1,5 @@
+// The two offline game modules import these bindings from assets/main.js.
+export * from "./game/three-bindings.js";
 import { createFixedStepPresentation, lerpPresentationAngle, lerpPresentationValue } from "@pressmake/game-sdk";
 import { webGpuPhysicsTuning } from "./game/liveTuning.js";
 import configFile from "./config.json" with { type: "json" };

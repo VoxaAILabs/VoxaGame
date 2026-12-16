@@ -524,5 +524,5 @@ export function isUnsupportedOpticsCamera(
   if (renderer.xr?.isPresenting) return true;
   if (!(camera instanceof THREE.PerspectiveCamera)) return true;
   if ((camera as THREE.Camera & { isArrayCamera?: boolean }).isArrayCamera) return true;
-  return Boolean(renderer.capabilities?.reverseDepthBuffer || renderer.capabilities?.logarithmicDepthBuffer);
+  return Boolean(renderer.capabilities?.reversedDepthBuffer || renderer.capabilities?.logarithmicDepthBuffer);
 }

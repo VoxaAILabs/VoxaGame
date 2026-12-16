@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Three3DEngineAdapter } from "./adapter.js";
 import {
@@ -353,5 +354,26 @@ describe("Alpine Drift WebGPU boot cancellation guard", () => {
     expect(result.validation.issues).toEqual([]);
     expect(result.validation.ok).toBe(true);
     expect(result.artifact).toBeDefined();
+
+    // These modules are copied as static assets and loaded at run time. Link
+    // them here so a missing alias or a second embedded core breaks the test.
+    const assets = path.join(outDir, "assets");
+    const controller = "cdn/shopifycloud/data_stories_website/assets/";
+    const linked = await build({
+      absWorkingDir: assets,
+      entryPoints: ["fb/play.js", controller + "fb-early.js", controller + "application-DzXrTmrs.js"],
+      bundle: true, splitting: true, format: "esm", target: "es2022", outdir: "check",
+      write: false, metafile: true,
+    });
+    const inputs = Object.entries(linked.metafile.inputs);
+    const consumers = inputs.filter(([file]) => file === "fb/play.js" || /\/three\.(core|webgpu|tsl)-/.test(file));
+    expect(consumers).toHaveLength(4);
+    for (const [file, input] of consumers) {
+      expect(input.imports.map(item => item.path), file).toContain("main.js");
+    }
+    const registrations = linked.outputFiles.flatMap(file =>
+      [...file.text.matchAll(/window\.__THREE__\s*=\s*["'`](\d+)["'`]/g)].map(match => match[1]),
+    );
+    expect(registrations).toEqual(["180"]);
   });
 });

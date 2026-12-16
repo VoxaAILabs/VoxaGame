@@ -24,9 +24,9 @@
     "@pressmake/game-sdk": "workspace:*",
     "@pressmake/protocol": "workspace:*",
     "@pressmake/three-runtime": "workspace:*",
-    "@types/three": "0.174.0",
+    "@types/three": "0.180.0",
     "esbuild": "^0.25.2",
-    "three": "^0.174.0",
+    "three": "0.180.0",
     "typescript": "5.9.3",
     "zod": "^3.24.2"
   }

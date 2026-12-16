@@ -33,11 +33,11 @@
     "@pressmake/cloud-contract": "workspace:*",
     "@pressmake/protocol": "workspace:*",
     "@pressmake/three-runtime": "workspace:*",
-    "three": "^0.174.0"
+    "three": "0.180.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.3",
-    "@types/three": "^0.174.0",
+    "@types/three": "0.180.0",
     "esbuild": "^0.25.0",
     "typescript": "^5.9.3"
   }

@@ -230,7 +230,7 @@ async function loadDracoAssets(): Promise<{ factory: DracoModuleFactory; wasmBin
   let wasmBytes: Uint8Array | null = null;
 
   try {
-    // @ts-expect-error — three@0.174 ships draco_wasm_wrapper.js without a .d.ts file; bundled via esbuild UMD->ESM plugin.
+    // @ts-expect-error — three ships draco_wasm_wrapper.js without a .d.ts file; bundled via esbuild UMD->ESM plugin.
     const wrapperMod: unknown = await import("three/addons/libs/draco/gltf/draco_wasm_wrapper.js");
     factory = extractDracoFactory(wrapperMod);
   } catch {
@@ -442,7 +442,7 @@ function assignVertexColorSpace(attribute: THREE.BufferAttribute, inputColorSpac
   const color = new THREE.Color();
   for (let i = 0; i < attribute.count; i++) {
     color.fromBufferAttribute(attribute, i);
-    THREE.ColorManagement.toWorkingColorSpace(color, THREE.SRGBColorSpace);
+    THREE.ColorManagement.colorSpaceToWorking(color, THREE.SRGBColorSpace);
     attribute.setXYZ(i, color.r, color.g, color.b);
   }
 }
@@ -569,7 +569,7 @@ function decodeGeometrySync(
 }
 
 /**
- * Zero-Worker, zero-fetch, main-thread Draco glTF decoder compatible with Three.js r174
+ * Zero-Worker, zero-fetch, main-thread Draco glTF decoder compatible with Three.js
  * `GLTFLoader.setDRACOLoader(...)` and strict CSP sandboxes (`worker-src 'none'; child-src 'none';
  * connect-src 'none'`).
  */

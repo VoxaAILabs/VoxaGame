@@ -571,7 +571,7 @@ function createShell(options: ThreeGameShellOptions, ownsCamera: boolean): Three
       powerPreference: "high-performance",
       ...(options.rendererOptions ?? {}),
     };
-    // Three.js r174 strictly requires WebGL2; never fall back to a WebGL1 context.
+    // Three.js strictly requires WebGL2; never fall back to a WebGL1 context.
     const gl2 = canvas.getContext("webgl2", attrs as WebGLContextAttributes) as WebGL2RenderingContext | null;
     if (!gl2) {
       throw new Error("WebGL2 context unavailable for createThreeGameShell");

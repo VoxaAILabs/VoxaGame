@@ -974,7 +974,7 @@ export function createAlpineView(stage: HTMLElement, initialSim: AlpineDriftSim,
 
   let gl2: WebGL2RenderingContext | null = null;
   try {
-    // Three.js r174 strictly requires WebGL2; NEVER request WebGL1 on this canvas!
+    // Three.js strictly requires WebGL2; NEVER request WebGL1 on this canvas!
     gl2 = webglCanvas.getContext("webgl2", {
       alpha: false,
       antialias: true,

@@ -130,7 +130,7 @@ describe("Desktop staging whitelist, symlink protection, and smoke extraction", 
       path.join(fakeThree, "package.json"),
       JSON.stringify({
         name: "three",
-        version: "0.174.0",
+        version: "0.180.0",
         type: "module",
         main: "./build/three.cjs",
         module: "./build/three.module.js",
@@ -151,7 +151,7 @@ describe("Desktop staging whitelist, symlink protection, and smoke extraction", 
     );
     await writeFile(path.join(fakeThree, "LICENSE"), "MIT");
     await writeFile(path.join(fakeThree, "build", "three.module.js"), "export * from './three.core.js';\n");
-    await writeFile(path.join(fakeThree, "build", "three.core.js"), "export const REVISION = '174';\n");
+    await writeFile(path.join(fakeThree, "build", "three.core.js"), "export const REVISION = '180';\n");
     await writeFile(path.join(fakeThree, "build", "three.module.min.js"), "dead-min");
     await writeFile(path.join(fakeThree, "build", "three.cjs"), "cjs");
     await writeFile(path.join(fakeThree, "build", "three.webgpu.js"), "webgpu");
@@ -262,6 +262,7 @@ describe("Desktop staging whitelist, symlink protection, and smoke extraction", 
     for (const rel of [
       "typescript/lib/typescript.js",
       "@types/three/index.d.ts",
+      "@dimforge/rapier3d-compat/package.json",
       "@types/webxr/package.json",
       "@webgpu/types/package.json",
       "@types/stats.js/package.json",

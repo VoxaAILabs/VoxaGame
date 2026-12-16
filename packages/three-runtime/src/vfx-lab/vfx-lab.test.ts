@@ -47,7 +47,7 @@ describe("vfx-lab GPU 3D VFX core & 26 skill presets", () => {
     }
   });
 
-  it("uses Three.js r174 DataTexture format/type/colorSpace for ramps and deterministic math", () => {
+  it("uses Three.js DataTexture format/type/colorSpace for ramps and deterministic math", () => {
     const ramp = makeRampTexture();
     expect(ramp.format).toBe(THREE.RGBAFormat);
     expect(ramp.type).toBe(THREE.UnsignedByteType);

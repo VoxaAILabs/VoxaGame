@@ -216,7 +216,7 @@ function readStraightRgba(src: Uint8Array, width: number, height: number, output
       const alpha = src[i + 3]!;
       if (alpha === 0) continue;
       color.setRGB(src[i]! / alpha, src[i + 1]! / alpha, src[i + 2]! / alpha);
-      THREE.ColorManagement.fromWorkingColorSpace(color, outputColorSpace);
+      THREE.ColorManagement.workingToColorSpace(color, outputColorSpace);
       out[j] = Math.round(255 * THREE.MathUtils.clamp(color.r, 0, 1));
       out[j + 1] = Math.round(255 * THREE.MathUtils.clamp(color.g, 0, 1));
       out[j + 2] = Math.round(255 * THREE.MathUtils.clamp(color.b, 0, 1));

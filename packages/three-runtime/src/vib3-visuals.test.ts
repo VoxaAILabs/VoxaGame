@@ -171,7 +171,7 @@ describe("Vib3 Visual Kits (@pressmake/three-runtime)", () => {
       // Every palette entry should snap back to its exact index in OKLab space.
       for (let i = 0; i < OKLAB_90_PALETTE_HEX.length; i++) {
         const c = new THREE.Color(OKLAB_90_PALETTE_HEX[i]);
-        // Color.r/g/b are linear in Three.js r174
+        // Color.r/g/b are linear in Three.js
         expect(findNearestOklabPaletteIndex(c.r, c.g, c.b, true)).toBe(i);
       }
     });

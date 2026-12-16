@@ -691,7 +691,7 @@ function normalizeFrameSize(input: number | undefined): number {
 }
 
 /**
- * Renders a declarative custom 3D VFX recipe in headless Chromium WebGL2 (Three.js r174)
+ * Renders a declarative custom 3D VFX recipe in headless Chromium WebGL2 (Three.js)
  * against a calibrated 84.5% bright sunlit stone-tile stage (`daylight`) or deep night stage (`dark`),
  * measures pixel visibility / clipped-white ratio / GL errors / VRAM disposal, and optionally writes a PNG strip.
  */

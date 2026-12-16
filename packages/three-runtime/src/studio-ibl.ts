@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { RGBELoader } from "three/addons/loaders/RGBELoader.js";
+import { HDRLoader } from "three/addons/loaders/HDRLoader.js";
 
 export type StudioIblPreset = "golden-coast" | "night-city" | "alpine-day";
 
@@ -253,7 +253,7 @@ function disposeRecordResources(record: CachedIblRecord): void {
 }
 
 /**
- * Loads a local RGBE .hdr environment via RGBELoader + PMREMGenerator with renderer-scoped WeakMap
+ * Loads a local RGBE .hdr environment via HDRLoader + PMREMGenerator with renderer-scoped WeakMap
  * caching and synchronous procedural HDR fallback when hdrUrl is omitted, offline, or in Node tests.
  */
 export function createStudioIblEnvironment(
@@ -331,7 +331,7 @@ export function createStudioIblEnvironment(
       installProcedural();
       newRecord.ready = Promise.resolve();
     } else {
-      const loader: StudioIblLoaderLike = opts?.loader ?? new RGBELoader();
+      const loader: StudioIblLoaderLike = opts?.loader ?? new HDRLoader();
       newRecord.ready = loader
         .loadAsync(hdrUrl)
         .then((hdrTex) => {
