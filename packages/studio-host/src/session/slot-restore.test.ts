@@ -67,7 +67,7 @@ async function restore(p: Project, from: string, to: string, published?: string)
 for (const large of [false, true]) {
   it("restores both custody directions and distributes only authorized versions, large=" + large, async () => {
     const { p, full, old, current, art, author, file } = await fixture(large);
-    const authorIno = (await stat(path.join(p.project, author))).ino;
+    const authorIno = (await stat(path.join(p.project, author), { bigint: true })).ino;
     await sameBytesNewInode(file, art);
     const unowned = (await p.store.snapshotSource(p.project)).sourceRev;
     expect(listChangedSourceEntries((await p.store.openSourceSnapshot(full)).files,
@@ -84,38 +84,38 @@ for (const large of [false, true]) {
       expect(sha256Hex(entries.get(current.adoptedPath)!)).toBe(current.contentHash);
       expect(entries.has(old.adoptedPath)).toBe(!owned);
       if (!owned) expect(sha256Hex(entries.get(old.adoptedPath)!)).toBe(old.contentHash);
-      expect((await stat(path.join(p.project, author))).ino).toBe(authorIno);
+      expect((await stat(path.join(p.project, author), { bigint: true })).ino).toBe(authorIno);
       expect(sha256Hex(await readFile(file))).toBe(old.contentHash);
       console.log("ARCHIVE", JSON.stringify({ name, large, source, members: entries.size, zip: sha256Hex(bytes),
         old: old.adoptedPath, oldPresent: entries.has(old.adoptedPath), author: old.contentHash, current: current.contentHash }));
     };
-    const before = await stat(file);
+    const before = await stat(file, { bigint: true });
     await restore(p, unowned, full);
-    const managed = await stat(file);
-    expect(managed.nlink).toBe(1);
+    const managed = await stat(file, { bigint: true });
+    expect(managed.nlink).toBe(1n);
     expect(managed.ino).not.toBe(before.ino);
     await checkZip("managed", full, true);
     await restore(p, full, full);
-    expect((await stat(file)).ino).toBe(managed.ino);
+    expect((await stat(file, { bigint: true })).ino).toBe(managed.ino);
     await restore(p, full, unowned);
-    const released = await stat(file);
-    expect(released.nlink).toBe(1);
+    const released = await stat(file, { bigint: true });
+    expect(released.nlink).toBe(1n);
     expect(released.ino).not.toBe(managed.ino);
     await checkZip("author", unowned, false);
     await restore(p, unowned, unowned);
-    expect((await stat(file)).ino).toBe(released.ino);
+    expect((await stat(file, { bigint: true })).ino).toBe(released.ino);
     // A manual import matches the live bytes but differs from the published custody.
     await restore(p, unowned, unowned, full);
-    expect((await stat(file)).ino).not.toBe(released.ino);
+    expect((await stat(file, { bigint: true })).ino).not.toBe(released.ino);
     const history = path.join(p.project, ".pressmake/previous-workspaces");
     const names = await readdir(history);
     expect(names).toHaveLength(3);
-    const inodes = [];
+    const inodes: bigint[] = [];
     for (const name of names) {
       expect(Number(name.split("-")[0])).toBe(Math.max(4096, art.length));
       const saved = path.join(history, name, old.adoptedPath);
       expect(sha256Hex(await readFile(saved))).toBe(old.contentHash);
-      inodes.push((await stat(saved)).ino);
+      inodes.push((await stat(saved, { bigint: true })).ino);
     }
     expect(new Set(inodes)).toEqual(new Set([before.ino, managed.ino, released.ino]));
   });
@@ -148,7 +148,7 @@ it("charges a custody-only change before rollback or manual publication, without
   const { p, full, file, art } = await fixture(false);
   await sameBytesNewInode(file, art);
   const before = (await p.store.snapshotSource(p.project)).sourceRev;
-  const inode = (await stat(file)).ino;
+  const inode = (await stat(file, { bigint: true })).ino;
   // Same tiny admission marker as recovery-files.test.ts. No real disk exhaustion.
   const marker = path.join(p.project, ".pressmake/previous-workspaces/1073741824-existing");
   await mkdir(marker, { recursive: true });
@@ -164,7 +164,7 @@ it("charges a custody-only change before rollback or manual publication, without
   })).rejects.toMatchObject({ code: "HISTORY_CAPACITY" });
   expect(beforeApply).not.toHaveBeenCalled();
   expect(await readFile(path.join(marker, "old"), "utf8")).toBe("keep");
-  expect((await stat(file)).ino).toBe(inode);
+  expect((await stat(file, { bigint: true })).ino).toBe(inode);
   await p.store.verifyWorkspaceMatchesSourceRev(p.project, before);
   await p.store.verifySealedSource(full);
 });
@@ -177,8 +177,8 @@ it("preserves the original and rebinds only the exclusive rollback copy on verif
   await p.store.restoreSource(full, p.project);
   await sameBytesNewInode(b, await readFile(b));
   const before = (await p.store.snapshotSource(p.project)).sourceRev;
-  const ino = (await stat(b)).ino;
-  const originalManaged = await stat(file);
+  const ino = (await stat(b, { bigint: true })).ino;
+  const originalManaged = await stat(file, { bigint: true });
   const original = p.store.verifyWorkspaceMatchesSourceRev.bind(p.store);
   const verify = vi.spyOn(p.store, "verifyWorkspaceMatchesSourceRev").mockImplementation(async (dir, rev) => {
     await original(dir, rev);
@@ -189,8 +189,8 @@ it("preserves the original and rebinds only the exclusive rollback copy on verif
   })).rejects.toThrow(/Restore interrupted/);
   verify.mockRestore();
   await original(p.project, before);
-  expect((await stat(b)).ino).not.toBe(ino);
-  expect((await stat(file)).ino).not.toBe(originalManaged.ino);
+  expect((await stat(b, { bigint: true })).ino).not.toBe(ino);
+  expect((await stat(file, { bigint: true })).ino).not.toBe(originalManaged.ino);
   expect((await stat(file)).nlink).toBe(1);
   expect((await stat(b)).nlink).toBe(1);
   expect((await readOwnedSlotFiles(p.project)).map(r => r.path)).toEqual([old.adoptedPath]);
@@ -199,8 +199,8 @@ it("preserves the original and rebinds only the exclusive rollback copy on verif
   const recovery = (await readdir(meta)).find(n => n.startsWith("restore-"));
   expect(recovery).toBeDefined();
   const saved = (name: string) => path.join(meta, recovery!, "backup", name);
-  expect(await stat(saved(current.adoptedPath))).toMatchObject({ ino, nlink: 1 });
-  expect(await stat(saved(old.adoptedPath))).toMatchObject({ ino: originalManaged.ino, nlink: 1 });
+  expect(await stat(saved(current.adoptedPath), { bigint: true })).toMatchObject({ ino, nlink: 1n });
+  expect(await stat(saved(old.adoptedPath), { bigint: true })).toMatchObject({ ino: originalManaged.ino, nlink: 1n });
   await writeFile(saved(old.adoptedPath), "editor writes again");
   await original(p.project, before);
   expect(sha256Hex(await readFile(file))).toBe(old.contentHash);
@@ -213,7 +213,7 @@ it("preserves late writes on the displaced author's handle without sharing the m
   const before = (await p.store.snapshotSource(p.project)).sourceRev;
   const live = await open(file, "r+");
   try {
-    const author = await live.stat();
+    const author = await live.stat({ bigint: true });
     const link = vi.spyOn(fs, "link");
     syncBuiltinESMExports();
     await restore(p, before, full);
@@ -225,7 +225,7 @@ it("preserves late writes on the displaced author's handle without sharing the m
     const names = await readdir(history);
     expect(names).toHaveLength(1);
     const saved = path.join(history, names[0]!, old.adoptedPath);
-    expect(await stat(saved)).toMatchObject({ ino: author.ino, nlink: 1 });
+    expect(await stat(saved, { bigint: true })).toMatchObject({ ino: author.ino, nlink: 1n });
     expect((await readFile(saved)).subarray(0, 17).toString()).toBe("late author write");
     expect(sha256Hex(await readFile(file))).toBe(old.contentHash);
     await p.store.verifyWorkspaceMatchesSourceRev(p.project, full);
@@ -238,13 +238,13 @@ it("never certifies an identical author replacement between exclusive copy and b
   const { p, full, old, file, art } = await fixture(false);
   await sameBytesNewInode(file, art);
   const before = (await p.store.snapshotSource(p.project)).sourceRev;
-  let author: number | undefined;
+  let author: bigint | undefined;
   // The private name has already moved. Save before the new proof is bound.
   const remove = fs.rmdir;
   vi.spyOn(fs, "rmdir").mockImplementation(async (name, options) => {
     if (String(name).endsWith(path.join("work", path.dirname(old.adoptedPath))) && !author) {
       await sameBytesNewInode(file, art);
-      author = (await stat(file)).ino;
+      author = (await stat(file, { bigint: true })).ino;
     }
     return remove(name, options);
   });
@@ -259,7 +259,7 @@ it("never certifies an identical author replacement between exclusive copy and b
   const meta = path.join(p.project, ".pressmake");
   const recovery = (await readdir(meta)).find(n => n.startsWith("restore-"));
   const retained = path.join(meta, recovery!, "work", old.adoptedPath);
-  expect((await stat(retained)).ino).toBe(author);
+  expect((await stat(retained, { bigint: true })).ino).toBe(author);
   expect(sha256Hex(await readFile(retained))).toBe(old.contentHash);
 });
 

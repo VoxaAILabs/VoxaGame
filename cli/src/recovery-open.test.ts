@@ -59,10 +59,10 @@ it.each(["cli", "host"])("isolates legacy recovery copies on first %s open and k
     for (const reopen of [...order, ...order]) {
       await reopen();
       const ids = await Promise.all(files.map(async (file, index) => {
-        const st = await stat(file);
-        expect(st.nlink).toBe(1);
+        const st = await stat(file, { bigint: true });
+        expect(st.nlink).toBe(1n);
         expect(await readFile(file, "utf8")).toBe(contents[index]);
-        return st.dev + ":" + st.ino;
+        return `${st.dev}:${st.ino}`;
       }));
       expect(new Set(ids).size).toBe(files.length);
       if (prior) expect(ids).toEqual(prior);

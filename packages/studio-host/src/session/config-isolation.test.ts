@@ -49,7 +49,7 @@ it.each(["before-link", "after-link", "external"])("separates old aliases across
   await link(live, a);
   await link(live, b);
   const editor = await open(live, "r+");
-  const original = (await editor.stat()).ino;
+  const original = (await editor.stat({ bigint: true })).ino;
   try {
     vi.spyOn(fs, "link").mockImplementation(async (src, dest) => {
       if (dest !== live) return link(src, dest);
@@ -66,8 +66,8 @@ it.each(["before-link", "after-link", "external"])("separates old aliases across
     await recoverProjectConfig(dir);
     expect(await unique([live, a, b])).toEqual(ids);
     const files = [a, b];
-    const target = (await stat(a)).ino === original ? a : b;
-    expect((await stat(target)).ino).toBe(original);
+    const target = (await stat(a, { bigint: true })).ino === original ? a : b;
+    expect((await stat(target, { bigint: true })).ino).toBe(original);
     await editor.truncate(0);
     await editor.writeFile(text(16));
     await editor.sync();

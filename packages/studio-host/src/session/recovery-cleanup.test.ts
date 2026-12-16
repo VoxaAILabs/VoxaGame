@@ -17,11 +17,11 @@ it.each(["pending", "separate", "late", "unowned-journal"])(
     const pending = path.join(session, phase === "separate" ? "mirror-separate" : "mirror-pending");
     const note = phase === "unowned-journal" ? "previous-journal" : "我的备注 1.txt";
     const text = Buffer.from("私人草稿\n\0   \n");
-    let id = 0;
+    let id = 0n;
     const addNote = async (root: string) => {
       const file = path.join(root, note);
       await writeFile(file, text, { flag: "wx" });
-      id = (await stat(file)).ino;
+      id = (await stat(file, { bigint: true })).ino;
       if (phase !== "unowned-journal") {
         await mkdir(path.join(root, "用户资料"));
         await writeFile(path.join(root, "用户资料", "prepare-abcdef"), "nested");
@@ -60,7 +60,7 @@ it.each(["pending", "separate", "late", "unowned-journal"])(
         const root = path.join(dir, conflicts[0]!.path);
         expect(conflicts[0]!.incomplete).toBe(false);
         expect(await readFile(path.join(root, note))).toEqual(text);
-        expect(await stat(path.join(root, note))).toMatchObject({ ino: id, nlink: 1 });
+        expect(await stat(path.join(root, note), { bigint: true })).toMatchObject({ ino: id, nlink: 1n });
         if (phase !== "unowned-journal") expect(await readFile(path.join(root, "用户资料", "prepare-abcdef"), "utf8")).toBe("nested");
         expect(await readFile(live, "utf8")).toBe(body);
         expect((await stat(live)).nlink).toBe(1);
