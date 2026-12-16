@@ -22,7 +22,10 @@ import {
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { inspectGlbBuffer, readGlbDocument } from "./glb.js";
-import { paintStorefrontAtlas, storefrontSignRect, storefrontStyleFromOrder } from "./storefront-atlas.js";
+import {
+  dilateStorefrontGutters, paintStorefrontContent, storefrontAtlasLayout, storefrontStyleFromOrder,
+  type StorefrontTile,
+} from "./storefront-atlas.js";
 import { validateOptimizationGeometry } from "./glb-wasm-optimizer.js";
 
 export const ENVIRONMENT_ASSET_COMPILER_VERSION = "pressmake-env-compiler/1.2.0";
@@ -392,28 +395,35 @@ function buildNormalMapFromHeight(
   height: Float32Array,
   size: number,
   strength: number,
+  tiles?: readonly StorefrontTile[],
 ): Uint8Array {
   const out = new Uint8Array(size * size * 3);
-  for (let y = 0; y < size; y += 1) {
-    const ym = (y - 1 + size) % size;
-    const yp = (y + 1) % size;
-    for (let x = 0; x < size; x += 1) {
-      const xm = (x - 1 + size) % size;
-      const xp = (x + 1) % size;
-      const hL = height[y * size + xm]!;
-      const hR = height[y * size + xp]!;
-      const hD = height[ym * size + x]!;
-      const hU = height[yp * size + x]!;
-      const dx = (hR - hL) * strength;
-      const dy = (hU - hD) * strength;
-      const nx = -dx;
-      const ny = -dy;
-      const nz = 1.0;
-      const invLen = 1 / Math.hypot(nx, ny, nz);
-      const off = (y * size + x) * 3;
-      out[off] = Math.round(clamp(nx * invLen * 0.5 + 0.5, 0, 1) * 255);
-      out[off + 1] = Math.round(clamp(ny * invLen * 0.5 + 0.5, 0, 1) * 255);
-      out[off + 2] = Math.round(clamp(nz * invLen * 0.5 + 0.5, 0.5, 1) * 255);
+  // Repeating materials wrap across the image. Atlas tiles clamp to their
+  // content, so neither another tile nor an unfilled gutter enters the gradient.
+  for (const { left, top, right, bottom } of tiles ?? [{ left: 0, top: 0, right: size, bottom: size }]) {
+    const beforeX = tiles ? left : size - 1, afterX = tiles ? right - 1 : 0;
+    const beforeY = tiles ? top : size - 1, afterY = tiles ? bottom - 1 : 0;
+    for (let y = top; y < bottom; y++) {
+      const ym = y === top ? beforeY : y - 1;
+      const yp = y === bottom - 1 ? afterY : y + 1;
+      for (let x = left; x < right; x++) {
+        const xm = x === left ? beforeX : x - 1;
+        const xp = x === right - 1 ? afterX : x + 1;
+        const hL = height[y * size + xm]!;
+        const hR = height[y * size + xp]!;
+        const hD = height[ym * size + x]!;
+        const hU = height[yp * size + x]!;
+        const dx = (hR - hL) * strength;
+        const dy = (hU - hD) * strength;
+        const nx = -dx;
+        const ny = -dy;
+        const nz = 1.0;
+        const invLen = 1 / Math.hypot(nx, ny, nz);
+        const off = (y * size + x) * 3;
+        out[off] = Math.round(clamp(nx * invLen * 0.5 + 0.5, 0, 1) * 255);
+        out[off + 1] = Math.round(clamp(ny * invLen * 0.5 + 0.5, 0, 1) * 255);
+        out[off + 2] = Math.round(clamp(nz * invLen * 0.5 + 0.5, 0.5, 1) * 255);
+      }
     }
   }
   return out;
@@ -503,7 +513,7 @@ export function synthesizeProceduralPbrTextures(
   let normalStrength = 2.6;
 
   if (kind === "storefront-atlas") {
-    return paintStorefrontAtlas(size, matSeed, palette, albedo, orm, emissive!, height, style, lotCount).then(encode);
+    return paintStorefrontContent(size, matSeed, palette, albedo, orm, emissive!, height, style, lotCount).then(encode);
   }
   const proceduralRows = size;
   const fine = textureFbm(matSeed, 8, 3);
@@ -753,8 +763,12 @@ export function synthesizeProceduralPbrTextures(
 
   return encode();
 
-  function encode(): SynthesizedPbrTextureSet {
-    const normalRgb = buildNormalMapFromHeight(height, size, normalStrength);
+  function encode(tiles?: readonly StorefrontTile[]): SynthesizedPbrTextureSet {
+    const normalRgb = buildNormalMapFromHeight(height, size, normalStrength, tiles);
+    if (tiles) {
+      // The atlas is RGB. Shop_Glass owns opacity via the glTF material factor.
+      dilateStorefrontGutters(size, tiles, albedo, normalRgb, orm, emissive!);
+    }
     const baseColorPng = encodeProceduralPng(size, size, albedo, isRgba ? 4 : 3);
     const normalPng = encodeProceduralPng(size, size, normalRgb, 3);
     const ormPng = encodeProceduralPng(size, size, orm, 3);
@@ -1001,7 +1015,8 @@ function shopCount(order: EnvironmentAssetOrder) {
   return order.variantCount ?? clamp(Math.floor(order.dimensionsMeters.width / 10), 3, 6);
 }
 
-function buildShop(parts: ShopPart[], lot: number, lotCount: number, variant: number, left: number, right: number, top: number,
+function buildShop(parts: ShopPart[], lot: number, atlas: ReturnType<typeof storefrontAtlasLayout>,
+  variant: number, left: number, right: number, top: number,
   front: number, recess: number, apron: number, near: boolean, mid: boolean) {
   if (right - left < 0.7 || top < 1.1 || recess < 0.2) return;
   const x = (fraction: number) => lerp(left, right, fraction);
@@ -1015,16 +1030,19 @@ function buildShop(parts: ShopPart[], lot: number, lotCount: number, variant: nu
   const metal = new IndexedMeshBuilder();
   const face = (name: string | null, cell: number, a: number, y0: number, b: number, y1: number, z: number, glass = false) => {
     const builder = name ? new IndexedMeshBuilder() : metal;
-    const { u, v, width, height } = name === "Backlit_Sign" ? storefrontSignRect(lot, lotCount)
-      : { u: cell % 4 / 4, v: Math.floor(cell / 4) / 4, width: 0.25, height: 0.25 };
-    const l = u + width * 0.024, r = u + width * 0.976, t = v + height * 0.024, btm = v + height * 0.976;
-    builder.addQuad([a,y0,z], [b,y0,z], [b,y1,z], [a,y1,z], 1, [[l,btm],[r,btm],[r,t],[l,t]]);
+    const tile = name === "Backlit_Sign" ? atlas.signs[lot]! : atlas.surface(cell);
+    const { u0, u1, v0, v1 } = tile.uv;
+    builder.addQuad([a,y0,z], [b,y0,z], [b,y1,z], [a,y1,z], 1, [[u0,v1],[u1,v1],[u1,v0],[u0,v0]]);
     if (name) parts.push({ name: `Shop_${lot}_${name}`, builder, glass });
   };
   const box = (a: number, y0: number, z0: number, b: number, y1: number, z1: number) => {
     const start = metal.uvs.length;
     metal.addBox(a,y0,z0,b,y1,z1,0.18);
-    for (let j = start; j < metal.uvs.length; j++) metal.uvs[j] = 0.76 + Math.min(0.225, metal.uvs[j]! * 0.23);
+    const { u0, u1, v0, v1 } = atlas.surface(15).uv;
+    for (let j = start; j < metal.uvs.length; j += 2) {
+      metal.uvs[j] = lerp(u0, u1, Math.min(1, metal.uvs[j]!));
+      metal.uvs[j+1] = lerp(v0, v1, Math.min(1, metal.uvs[j+1]!));
+    }
   };
   face("Interior", 4 + variant, left, floor, right, head, back);
   if (!near && !mid) return;
@@ -1129,6 +1147,7 @@ function buildStreetBlockArchetype(
   const storiesMin = order.streetLayout?.buildingStoriesMin ?? Math.max(2, Math.round(height / 5.5));
   const storiesMax = Math.max(storiesMin, order.streetLayout?.buildingStoriesMax ?? Math.max(storiesMin + 2, Math.round(height / 3.2)));
   const lotCount = shopCount(order);
+  const atlas = storefrontAtlasLayout(resolveTierTextureResolution(lodTier, lodBudget), lotCount);
 
   const curbMesh = getOrCreateMesh(meshes, "curb-concrete");
   const concreteMesh = getOrCreateMesh(meshes, "facade-concrete-glass");
@@ -1341,7 +1360,7 @@ function buildStreetBlockArchetype(
     const top = podium ? Math.min(rawH * 0.34, 6.2) - 0.65 : variant === 3 ? Math.min(rawH * 0.3, 4.2) : groundH;
     const recess = industrial ? Math.min(storefrontDepth * 0.8, bDepth * 0.22)
       : podium ? Math.min(storefrontDepth, bDepth * 0.28) : Math.min(storefrontDepth, bDepth * 0.35);
-    buildShop(shopParts, i, lotCount, variant, left, right, top, z1, recess, sidewalkW, isNear, isMid);
+    buildShop(shopParts, i, atlas, variant, left, right, top, z1, recess, sidewalkW, isNear, isMid);
     for (const { builder } of shopParts.slice(partIndex)) marks.push({ positions: builder.positions, start: 0 });
     footprints.push(footprint(order.slotId, `building-${i}-${proto}`, marks));
   }

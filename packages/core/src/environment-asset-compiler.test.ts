@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { NodeIO, Logger } from "@gltf-transform/core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CompiledEnvironmentAssetReceiptSchema,
   type EnvironmentArchetype,
@@ -11,8 +11,11 @@ import {
 import {
   ENVIRONMENT_ASSET_COMPILER_VERSION,
   compileEnvironmentAssetOrder,
+  resolveEnvironmentStylePalette,
+  synthesizeProceduralPbrTextures,
 } from "./environment-asset-compiler.js";
-import { storefrontLabels, storefrontSignRect, storefrontStyleFromOrder } from "./storefront-atlas.js";
+import * as storefront from "./storefront-atlas.js";
+import { storefrontAtlasLayout, storefrontLabels, storefrontStyleFromOrder, type StorefrontTile } from "./storefront-atlas.js";
 import { inspectGlbBuffer, readGlbDocument } from "./glb.js";
 import { validateOptimizationGeometry } from "./glb-wasm-optimizer.js";
 
@@ -32,6 +35,30 @@ afterEach(async () => {
 });
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+function faceUvs({ left, right, top, bottom }: StorefrontTile, size: number) {
+  const l = (left + 0.5) / size, r = (right - 0.5) / size;
+  const t = (top + 0.5) / size, b = (bottom - 0.5) / size;
+  return [l, b, r, b, r, t, l, t];
+}
+
+async function checkGutters(png: Uint8Array, size: number, tiles: StorefrontTile[], name: string) {
+  const sharp = (await import("sharp")).default;
+  const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true });
+  expect(info).toMatchObject({ width: size, height: size, channels: 3 });
+  const rgb = (x: number, y: number) => data.readUIntBE((y * size + x) * 3, 3);
+  // Independently clamp each destination, including every layer of all four corners.
+  for (const { left, right, top, bottom, gutter } of tiles) {
+    for (let y = top - gutter; y < bottom + gutter; y++) {
+      for (let x = left - gutter; x < right + gutter; x++) {
+        if (x >= left && x < right && y >= top && y < bottom) continue;
+        const src = rgb(Math.max(left, Math.min(right - 1, x)), Math.max(top, Math.min(bottom - 1, y)));
+        if (rgb(x, y) !== src) expect(rgb(x, y), `${name} gutter at ${x},${y}`).toBe(src);
+      }
+    }
+  }
+  return rgb;
+}
 
 function makeBaseOrder(
   archetype: EnvironmentArchetype,
@@ -243,6 +270,80 @@ describe("Track A offline zero-blender environment asset compiler", () => {
     }
   });
 
+  it("clamps height gradients inside each sign before extending the normalized RGB and other PBR channels", async () => {
+    const size = 256;
+    const { tiles, signs } = storefrontAtlasLayout(size, 4);
+    const { left, right, top, bottom, gutter } = signs[2]!;
+    const x = right - 1, y = bottom - 1;
+    expect(gutter).toBeGreaterThan(1);
+    // Vary every neighbour and unpainted texel while keeping a red sign and
+    // a known two-axis slope at its bottom-right corner identical.
+    const painter = vi.spyOn(storefront, "paintStorefrontContent");
+    try {
+      for (const outside of [0, 1]) {
+        painter.mockImplementationOnce(async (_, _seed, _palette, base, orm, emission, height) => {
+          height.fill(outside);
+          for (let j = top; j < bottom; j++) {
+            for (let i = left; i < right; i++) {
+              const p = j * size + i;
+              height[p] = 0.5;
+              base.set([230, 9, 12], p * 3);
+              orm.set([211, 64, 32], p * 3);
+              emission.set([255, 0, 0], p * 3);
+            }
+          }
+          height[y * size + x - 1] = 0.25;
+          height[(y - 1) * size + x] = 0.75;
+          return tiles;
+        });
+        const maps = await synthesizeProceduralPbrTextures("storefront-atlas", size, 1, resolveEnvironmentStylePalette("night"));
+        const normal = await checkGutters(maps.normalPng, size, tiles, "normal");
+        for (const [i, j] of [[left, top], [x, top], [left, y], [x, top + 3], [left + 3, y]] as const) {
+          expect(normal(i, j)).toBe(0x8080ff);
+        }
+        // normalize(-0.25 * 2.6, 0.25 * 2.6, 1) packed to [66, 189, 221].
+        expect(normal(x, y)).toBe(0x42bddd);
+        expect(normal(x + gutter, y + gutter)).toBe(0x42bddd);
+        for (const [name, png, expected] of [
+          ["albedo", maps.baseColorPng, 0xe6090c], ["orm", maps.ormPng, 0xd34020], ["emissive", maps.emissivePng!, 0xff0000],
+        ] as const) {
+          const rgb = await checkGutters(png, size, tiles, name);
+          expect(rgb(x + gutter, y + gutter)).toBe(expected);
+          expect(rgb(x + gutter + 1, y)).toBe(0);
+          expect(rgb(x, y + gutter + 1)).toBe(0);
+        }
+      }
+    } finally {
+      painter.mockRestore();
+    }
+  });
+
+  it("partitions uneven rows and keeps glyph pixels even at the smallest 16-sign resolutions", async () => {
+    for (const [size, count] of [[127, 5], [64, 16], [32, 16]] as const) {
+      const { signs, tiles } = storefrontAtlasLayout(size, count);
+      const coverage = new Uint8Array(size * size);
+      for (const { left, top, right, bottom, gutter } of tiles) {
+        expect([left, top, right, bottom, gutter].every(Number.isInteger)).toBe(true);
+        expect(Math.min(right - left, bottom - top)).toBeGreaterThanOrEqual(2);
+        expect(gutter).toBeGreaterThanOrEqual(size === 32 ? 0 : 1);
+        for (let y = top - gutter; y < bottom + gutter; y++) {
+          for (let x = left - gutter; x < right + gutter; x++) coverage[y * size + x]!++;
+        }
+      }
+      expect(coverage.every(n => n === 1)).toBe(true);
+      const height = new Float32Array(size * size);
+      const rgb = () => new Uint8Array(size * size * 3);
+      await storefront.paintStorefrontAtlas(size, 1, resolveEnvironmentStylePalette("night"), rgb(), rgb(), rgb(), height,
+        { signLabels: Array.from("ABCDEFGHIJKLMNOP").slice(0, count) }, count);
+      expect(signs).toHaveLength(count);
+      for (const { left, right, top, bottom } of signs) {
+        const rows = Array.from({ length: bottom - top }, (_, i) => height.subarray((top+i)*size + left, (top+i)*size + right));
+        expect(rows.some(row => row.some(h => h > 0.53))).toBe(true);
+      }
+      expect(height.every(h => h > 0)).toBe(true);
+    }
+  });
+
   it("renders original multilingual labels per lot and binds the fifth sign independently", async () => {
     const labels = ["A&B", "花店", "本屋", "ORBIT", "星の工房"];
     expect(storefrontLabels()).toHaveLength(4);
@@ -260,15 +361,19 @@ describe("Track A offline zero-blender environment asset compiler", () => {
       const root = doc.getRoot();
       const signs = root.listNodes().filter(n => n.getName().endsWith("_Backlit_Sign"));
       expect(signs).toHaveLength(5);
-      const starts = signs.map(n => n.getMesh()!.listPrimitives()[0]!.getAttribute("TEXCOORD_0")!.getMin([]).join(","));
-      expect(new Set(starts).size).toBe(5);
+      const layout = storefrontAtlasLayout(1024, labels.length);
+      for (const [lot, node] of signs.entries()) {
+        const uv = node.getMesh()!.listPrimitives()[0]!.getAttribute("TEXCOORD_0")!.getArray()!;
+        expect(Array.from(uv)).toEqual(faceUvs(layout.signs[lot]!, 1024));
+      }
       const png = root.listTextures().find(t => t.getName() === "storefront-atlas_emissive")!.getImage()!;
       const sharp = (await import("sharp")).default;
       return Promise.all(labels.map((_, index) => {
-        const rect = storefrontSignRect(index, labels.length);
-        return sharp(png).extract({ left: Math.round((rect.u + 0.08 * rect.width) * 1024),
-          top: Math.round((rect.v + 0.12 * rect.height) * 1024), width: Math.floor(rect.width * 0.84 * 1024),
-          height: Math.floor(rect.height * 0.76 * 1024) }).raw().toBuffer();
+        const { left, right, top, bottom } = layout.signs[index]!;
+        const width = right - left, height = bottom - top;
+        return sharp(png).extract({ left: left + Math.round(0.08 * width),
+          top: top + Math.round(0.12 * height), width: Math.floor(width * 0.84),
+          height: Math.floor(height * 0.76) }).raw().toBuffer();
       }));
     };
     const a = await render(labels[4]!);
@@ -283,17 +388,60 @@ describe("Track A offline zero-blender environment asset compiler", () => {
     const disk = JSON.parse(await readFile(block.manifestPath,"utf8")) as typeof block.manifest;
     expect(disk.architecturalVariants).toHaveLength(4);
     expect(disk.footprints).toHaveLength(4);
+    expect(disk.collision.kind).toBe("box");
+    expect(disk.entries.map(e => e.lodTier)).toEqual(["near-0-30m", "mid-30-120m", "far-120m-plus"]);
     expect(disk.stats.totalBytes).toBeLessThan(8 * 1024 * 1024);
     const io = new NodeIO();
     for (const [index, entry] of disk.entries.entries()) {
       const doc = await io.readBinary(await readFile(path.join(dir,entry.glbRelPath)));
       const root = doc.getRoot();
+      expect(root.getAsset().extras).toMatchObject({
+        pressmakeEnvironment: { slotId: disk.slotId, lodTier: entry.lodTier, colliderKind: "box" },
+      });
       const maps = root.listTextures().filter(tex => tex.getName().startsWith("storefront-atlas_"));
       expect(maps).toHaveLength(4);
       const size = [1024,512,256][index]!;
-      for (const map of maps) expect(map.getSize()).toEqual([size,size]);
-      if (index !== 0) continue;
+      const { tiles, signs, surface } = storefrontAtlasLayout(size, 4);
+      const glass = surface(13);
+      for (const map of maps) {
+        expect(map.getSize()).toEqual([size,size]);
+        const rgb = await checkGutters(map.getImage()!, size, tiles, map.getName());
+        const glassCorner = rgb(glass.left - glass.gutter, glass.top - glass.gutter);
+        expect(glassCorner).toBe({
+          "storefront-atlas_albedo": 0x344959, "storefront-atlas_normal": 0x8080ff,
+          "storefront-atlas_orm": 0xf21b2a, "storefront-atlas_emissive": 0,
+        }[map.getName()]);
+      }
       const nodes = root.listNodes();
+      const shops = nodes.filter(n => n.getName().startsWith("Shop_"));
+      expect(shops.filter(n => n.getName().endsWith("_Interior"))).toHaveLength(4);
+      expect(shops.filter(n => n.getName().endsWith("_Backlit_Sign"))).toHaveLength(index === 2 ? 0 : 4);
+      if (index === 2) expect(shops).toHaveLength(4);
+      for (const node of shops) {
+        const [, lot, name] = /^Shop_(\d+)_(.+)$/.exec(node.getName())!;
+        const prim = node.getMesh()!.listPrimitives()[0]!;
+        const uv = Array.from<number>(prim.getAttribute("TEXCOORD_0")!.getArray()!);
+        const material = prim.getMaterial()!;
+        const isGlass = name!.startsWith("Display_") || name === "Recessed_Door";
+        expect(material.getName()).toBe(isGlass ? "Shop_Glass" : "storefront-atlas");
+        expect(material.getAlphaMode()).toBe(isGlass ? "BLEND" : "OPAQUE");
+        expect(material.getBaseColorFactor()[3]).toBe(isGlass ? 0.22 : 1);
+        if (name === "Frame") {
+          const trim = [10, 11, 14, 15].map(surface);
+          for (let i = 0; i < uv.length; i += 8) {
+            const quad = uv.slice(i, i + 8);
+            expect(trim.some(({ uv: { u0, u1, v0, v1 } }) =>
+              quad.every((n, j) => j % 2 ? n >= v0 && n <= v1 : n >= u0 && n <= u1))).toBe(true);
+          }
+        } else if (name === "Interior") {
+          expect([4, 5, 6, 7].map(cell => faceUvs(surface(cell), size))).toContainEqual(uv);
+        } else {
+          const tile = name === "Backlit_Sign" ? signs[Number(lot)]! : isGlass ? glass
+            : surface(name === "Roller_Shutter" ? 8 : 12);
+          expect(uv).toEqual(faceUvs(tile, size));
+        }
+      }
+      if (index !== 0) continue;
       expect(root.listMeshes().length).toBeLessThanOrEqual(36);
       expect(nodes.some(n => n.getName().endsWith("_Roller_Shutter"))).toBe(true);
       for (const [lot, shape] of disk.footprints!.entries()) {
