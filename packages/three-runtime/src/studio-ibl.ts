@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { HDRLoader } from "three/addons/loaders/HDRLoader.js";
+import type { UnifiedRendererLike } from "./renderer-backend.js";
 
 export type StudioIblPreset = "golden-coast" | "night-city" | "alpine-day";
 
@@ -9,8 +10,17 @@ export interface StudioIblLoaderLike {
   loadAsync(url: string): Promise<THREE.DataTexture>;
 }
 
+export interface SoftboxIblOptions {
+  /** Equirectangular width in pixels. Height is always half the width. */
+  readonly resolution?: 256 | 512 | 1024;
+  /** Yaw around +Y, in radians. */
+  readonly rotation?: number;
+}
+
 export interface StudioIblOptions {
   readonly preset?: StudioIblPreset;
+  /** Opt into the self-contained panel layout instead of loading an HDR or sampling the preset sky. */
+  readonly softbox?: SoftboxIblOptions;
   readonly hdrUrl?: string;
   readonly intensity?: number;
   readonly applyBackground?: boolean;
@@ -98,22 +108,94 @@ interface CachedIblRecord {
 
 const rendererIblCache = new WeakMap<object, Map<string, CachedIblRecord>>();
 
-function canUsePmrem(renderer: THREE.WebGLRenderer | null | undefined): renderer is THREE.WebGLRenderer {
-  if (!renderer) return false;
-  const r = renderer as unknown as Record<string, unknown>;
-  if (
-    typeof r.getContext !== "function" ||
-    typeof r.getRenderTarget !== "function" ||
-    typeof r.setRenderTarget !== "function" ||
-    typeof r.render !== "function"
-  ) {
-    return false;
-  }
+function canUsePmrem(renderer: UnifiedRendererLike | null | undefined): renderer is THREE.WebGLRenderer {
+  // WebGPURenderer also exposes getContext(), including when using its WebGL backend.
+  if (!renderer || !("getContext" in renderer) || "isWebGPURenderer" in renderer) return false;
   try {
-    return Boolean(renderer.getContext());
+    const gl = renderer.getContext();
+    return Boolean(gl && !gl.isContextLost());
   } catch {
     return false;
   }
+}
+
+const SOFTBOX_LAYOUT = "softbox-v1";
+
+// A panel lies one unit from the origin. Precompute the rolled tangent frame once
+// so the inner loop only projects directions, with no per-texel vector allocations.
+function panel(
+  direction: [number, number, number], width: number, height: number, roll: number,
+  radiance: [number, number, number],
+) {
+  const normal = new THREE.Vector3(...direction).normalize();
+  const right = new THREE.Vector3(normal.z, 0, -normal.x).normalize().applyAxisAngle(normal, roll);
+  const up = new THREE.Vector3().crossVectors(normal, right);
+  return { normal, right, up, halfWidth: width / 2, halfHeight: height / 2, radiance };
+}
+
+const SOFTBOX_PANELS = [
+  // Black flags keep distinct dark bands between reflections, even above the horizon.
+  panel([0.81, -0.01, 0.54], 0.72, 1.35, -0.24, [0.008, 0.009, 0.012]),
+  panel([-0.9, 0.02, -0.4], 0.68, 1.3, 0.18, [0.012, 0.014, 0.018]),
+  // Warm overhead key, cool side strips, rear kicker and a low bounce card.
+  panel([-0.18, 0.95, 0.26], 1.92, 0.33, -1, [12, 11.6, 10.9]),
+  panel([0.98, 0.22, -0.14], 0.22, 1.68, 0.12, [7.5, 8.4, 10]),
+  panel([-0.83, -0.09, 0.54], 0.17, 1.24, -0.22, [5.4, 5.8, 6.6]),
+  panel([-0.12, 0.55, -0.83], 1.68, 0.18, 0.16, [8.6, 9.2, 10.5]),
+  panel([0.08, -0.84, 0.68], 1.82, 0.26, -0.18, [0.48, 0.46, 0.41]),
+];
+
+function softboxSettings({ resolution, rotation = 0 }: SoftboxIblOptions) {
+  return {
+    width: resolution === 1024 || resolution === 512 ? resolution : 256,
+    yaw: Number.isFinite(rotation) ? rotation % (2 * Math.PI) : 0,
+  };
+}
+
+/** Generate a linear HDR panorama without a renderer, external files or a canvas. */
+export function createSoftboxEquirectTexture(options: SoftboxIblOptions = {}): THREE.DataTexture {
+  const { width, yaw } = softboxSettings(options);
+  const height = width / 2;
+  const data = new Uint16Array(width * height * 4);
+  const toHalf = THREE.DataUtils.toHalfFloat;
+  const ray = new THREE.Vector3();
+  const feather = 0.035;
+  let i = 0;
+  for (let y = 0; y < height; y++) {
+    const latitude = ((y + 0.5) / height - 0.5) * Math.PI;
+    const dy = Math.sin(latitude);
+    const radius = Math.cos(latitude);
+    const base = 0.065 + 0.15 * Math.max(0, dy) + 0.12 * Math.max(0, -dy);
+    for (let x = 0; x < width; x++) {
+      // Invert Three's equirectUv, rotating the sample ray opposite the rig.
+      const longitude = ((x + 0.5) / width - 0.5) * 2 * Math.PI + yaw;
+      ray.set(radius * Math.cos(longitude), dy, radius * Math.sin(longitude));
+      let r = base;
+      let g = base * 1.04;
+      let b = base * 1.12;
+      for (const p of SOFTBOX_PANELS) {
+        const depth = ray.dot(p.normal);
+        if (depth <= 0) continue;
+        // Ray-plane intersection preserves straight edges across the panorama seam.
+        const edge = Math.max(
+          Math.abs(ray.dot(p.right)) / depth - p.halfWidth,
+          Math.abs(ray.dot(p.up)) / depth - p.halfHeight,
+        );
+        if (edge >= feather) continue;
+        const weight = 1 - THREE.MathUtils.smoothstep(edge, -feather, feather);
+        r += (p.radiance[0] - r) * weight;
+        g += (p.radiance[1] - g) * weight;
+        b += (p.radiance[2] - b) * weight;
+      }
+      data[i++] = toHalf(r);
+      data[i++] = toHalf(g);
+      data[i++] = toHalf(b);
+      data[i++] = toHalf(1);
+    }
+  }
+  const texture = studioTexture(data, width, height);
+  texture.wrapS = THREE.RepeatWrapping;
+  return texture;
 }
 
 function buildProceduralStudioEquirectTexture(preset: StudioIblPreset): THREE.DataTexture {
@@ -182,6 +264,10 @@ function buildProceduralStudioEquirectTexture(preset: StudioIblPreset): THREE.Da
     }
   }
 
+  return studioTexture(data, width, height);
+}
+
+function studioTexture(data: Uint16Array, width: number, height: number): THREE.DataTexture {
   const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.HalfFloatType);
   tex.mapping = THREE.EquirectangularReflectionMapping;
   tex.colorSpace = THREE.LinearSRGBColorSpace;
@@ -193,7 +279,7 @@ function buildProceduralStudioEquirectTexture(preset: StudioIblPreset): THREE.Da
 }
 
 function prefilterEquirectangular(
-  renderer: THREE.WebGLRenderer | null | undefined,
+  renderer: UnifiedRendererLike | null | undefined,
   equirect: THREE.Texture,
   keepSourceTexture: boolean,
 ): { envTexture: THREE.Texture; pmremTarget: THREE.WebGLRenderTarget | null; disposedSource: boolean } {
@@ -204,13 +290,14 @@ function prefilterEquirectangular(
       pmrem = new THREE.PMREMGenerator(renderer);
       pmrem.compileEquirectangularShader();
       const rt = pmrem.fromEquirectangular(equirect);
-      pmrem.dispose();
       if (!keepSourceTexture) {
         equirect.dispose();
         return { envTexture: rt.texture, pmremTarget: rt, disposedSource: true };
       }
       return { envTexture: rt.texture, pmremTarget: rt, disposedSource: false };
     } catch {
+      // The source remains usable if prefiltering fails.
+    } finally {
       try {
         pmrem?.dispose();
       } catch {
@@ -257,20 +344,21 @@ function disposeRecordResources(record: CachedIblRecord): void {
  * caching and synchronous procedural HDR fallback when hdrUrl is omitted, offline, or in Node tests.
  */
 export function createStudioIblEnvironment(
-  renderer: THREE.WebGLRenderer | null | undefined,
+  renderer: UnifiedRendererLike | null | undefined,
   scene: THREE.Scene,
   opts?: StudioIblOptions,
 ): StudioIblHandle {
   const preset: StudioIblPreset = opts?.preset ?? "golden-coast";
   const palette = STUDIO_IBL_PALETTES[preset];
   // Presentation defaults may use packaged files only. Unsupported/remote URLs use local procedural PMREM.
-  const candidate = opts?.hdrUrl?.trim();
+  const softbox = opts?.softbox;
+  const candidate = softbox ? undefined : opts?.hdrUrl?.trim();
   const hdrUrl = candidate && !/^(?:[a-z][\w+.-]*:|\/\/)|[\\\u0000-\u001f]/i.test(candidate) &&
     !candidate.split("/").includes("..") ? candidate : undefined;
   const applyBackground = Boolean(opts?.applyBackground);
   const backgroundBlurriness = opts?.backgroundBlurriness ?? 0.08;
   const backgroundIntensity = opts?.backgroundIntensity ?? 0.35;
-  let intensity = Math.max(0, opts?.intensity ?? palette.defaultIntensity);
+  let intensity = Math.max(0, opts?.intensity ?? (softbox ? 1 : palette.defaultIntensity));
 
   const cacheOwner: object = renderer && typeof renderer === "object" ? renderer : {};
   let cacheMap = rendererIblCache.get(cacheOwner);
@@ -279,7 +367,9 @@ export function createStudioIblEnvironment(
     rendererIblCache.set(cacheOwner, cacheMap);
   }
 
-  const cacheKey = `${preset}::${hdrUrl ?? "__procedural__"}::bg=${applyBackground ? 1 : 0}`;
+  const cacheKey = JSON.stringify(softbox
+    ? [SOFTBOX_LAYOUT, softboxSettings(softbox), applyBackground]
+    : [preset, hdrUrl, applyBackground]);
   const existing = cacheMap.get(cacheKey);
   const cacheHit = Boolean(existing && !existing.disposed);
 
@@ -307,7 +397,7 @@ export function createStudioIblEnvironment(
 
     const installProcedural = (): void => {
       if (newRecord.disposed) return;
-      const equirect = buildProceduralStudioEquirectTexture(preset);
+      const equirect = softbox ? createSoftboxEquirectTexture(softbox) : buildProceduralStudioEquirectTexture(preset);
       const { envTexture, pmremTarget, disposedSource } = prefilterEquirectangular(
         renderer,
         equirect,
