@@ -34,7 +34,7 @@ export const CreatorMediaPolicySchema = z.object({
 export type CreatorMediaPolicy = z.infer<typeof CreatorMediaPolicySchema>;
 type Rule = z.infer<typeof RuleSchema>;
 type Scope = { provider?: string | undefined; slot?: string | undefined };
-const EXTERNAL_VISUAL = ["model3d", "downloads", "image", "reference"] as const;
+const EXTERNAL_VISUAL = ["model3d", "downloads", "image"] as const;
 const PROCEDURAL = /纯程序化|仅用代码|纯代码绘制|只用手写几何|\b(?:purely procedural|procedural only|all visual assets? from scratch|every visual asset from scratch)\b/iu;
 const TENTATIVE = /(?:\?|是否|要不要|可能|也许|考虑|可选|酌情|优先|尽量|建议|待定|不强制|不要求)|\b(?:maybe|whether|possibly|might|may|could|consider|prefer|optional|if possible|not required)\b/iu;
 
@@ -124,7 +124,7 @@ export function creatorMediaPolicy(prompt: string, options: {
         if (/download|stock|external models|下载|外部模型|现成/iu.test(clause)) add(["downloads"], clause, effect, scope);
       }
       if (/^(?:external (?:generated )?)?(?:reference |concept |AI[- ]generated )?(?:images?|pictures?|image generation)\b|^(?:外部|自动|生成|的)*(?:参考图|图片|图像|生图)/iu.test(target))
-        add(["image", "reference"], clause, effect, scope);
+        add(/reference|参考图/iu.test(target) ? ["reference"] : ["image"], clause, effect, scope);
       if (/^(?:external (?:visual )?assets?|stock environments?|asset packs?|downloads?|外部素材|外部资产|素材包|素材库|现成环境)/iu.test(target)) {
         add(/external (?:visual )?assets?(?! packs?)|外部素材(?!包)|外部资产/iu.test(target) ? EXTERNAL_VISUAL : ["downloads"], clause, effect, scope);
       }

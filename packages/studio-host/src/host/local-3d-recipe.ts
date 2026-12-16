@@ -19,6 +19,7 @@ import {
   inspectGlbBufferAsync, assessGlbRuntimeIntakeAsync, collectGltfSceneNodes,
   decodeAndAnalyzeActorGlb, preflightAndFitHumanoidPose,
   readGlbDocument, checkBlenderPythonScriptSafety, normalizeStaticViolationRuleId, resolveBlenderParams,
+  sanitizeBlockedModuleName,
 } from "@pressmake/core";
 
 export const RESPONSE_LIMIT = 128 * 1024;
@@ -213,10 +214,31 @@ function validate(output: ModelOutput, limit = RESPONSE_LIMIT) {
     const ruleId =
       safety.firstRuleId ??
       (safety.violations[0] ? normalizeStaticViolationRuleId(safety.violations[0]) : undefined);
+    const blockedModule = safety.firstBlockedModule;
+    const onlyUnlistedImports =
+      safety.hasHighRiskViolation !== true &&
+      safety.violations.length > 0 &&
+      safety.violations.every((v) => v.startsWith("WORKSHOP_UNLISTED_IMPORT:"));
+    if (onlyUnlistedImports) {
+      throw new Repairable(`UNLISTED_IMPORT_${(blockedModule ?? "MODULE").replace(/[^a-zA-Z0-9_]/g, "_").toUpperCase()}`, {
+        errorCode: "SCRIPT_SECURITY_REJECTED",
+        failureDetail: {
+          stage: "static_check",
+          reasonCode: "SCRIPT_SECURITY_REJECTED",
+          ruleId: "workshop_forbidden_import",
+          ...(blockedModule ? { blockedModule } : {}),
+          ...(safety.firstViolationLine !== undefined ? { lineNumber: safety.firstViolationLine } : {}),
+        },
+        repairHint: blockedModule
+          ? `Module "${blockedModule}" is not available in the local Blender workshop sandbox. Remove it and re-implement using allowed modules (bpy, bmesh, mathutils, numpy, bl_math, math, or safe bpy_extras.* submodules).`
+          : "Remove unlisted module imports and use only allowed modules (bpy, bmesh, mathutils, numpy, bl_math, math, or safe bpy_extras.* submodules).",
+      });
+    }
     throw new Local3dStructuredError("SCRIPT_SECURITY_REJECTED", {
       stage: "static_check",
       reasonCode: "SCRIPT_SECURITY_REJECTED",
       ...(ruleId ? { ruleId } : {}),
+      ...(blockedModule ? { blockedModule } : {}),
       ...(safety.firstViolationLine !== undefined ? { lineNumber: safety.firstViolationLine } : {}),
     });
   }
@@ -455,7 +477,7 @@ export function systemPrompt(req: Local3dWorkerStart, editing: boolean, blenderV
     cleanVersion
       ? `Target local Blender version: ${cleanVersion}. Do NOT use APIs removed in Blender 4.1+/5.x (such as mesh.use_auto_smooth, mesh.auto_smooth_angle, or mesh.calc_normals_split()). Prefer bmesh and direct bpy.data APIs over context-sensitive bpy.ops operators (e.g., bpy.ops.object.modifier_apply or mode switches) that fail with poll() context errors.`
       : "Target Blender 4.1+/5.x compatibility. Do NOT use removed APIs (such as mesh.use_auto_smooth, mesh.auto_smooth_angle, or mesh.calc_normals_split()). Prefer bmesh and direct bpy.data APIs over context-sensitive bpy.ops operators that fail with poll() context errors.",
-    "bpy, bmesh, Vector, Euler, Matrix, random, math are preloaded; standard modeling/math imports (bpy, bmesh, mathutils, math, random, colorsys, itertools, functools, collections, dataclasses, typing, enum, copy, statistics, bisect, heapq, array, re, json, fractions, decimal), collections/sub-collections (.objects.link/.children.link), shader node_tree.links.new, and helper classes are allowed. Never use OS/file/network/subprocess/dynamic-eval imports or APIs (os, sys, subprocess, open, eval, exec, bpy.ops.wm, bpy.data.libraries, filepath). Host owns file I/O and glTF export.",
+    "bpy, bmesh, Vector, Euler, Matrix, random, math are preloaded; standard modeling/math imports (bpy, bmesh, mathutils, bl_math, numpy and numpy.* math submodules, safe bpy_extras submodules mesh_utils/object_utils/node_shader_utils/bmesh_utils/view3d_utils/anim_utils/armature_utils, math, cmath, random, colorsys, itertools, functools, operator, collections, dataclasses, typing, enum, copy, statistics, bisect, heapq, array, re, json, fractions, decimal, numbers, string, abc, contextlib, struct, hashlib, uuid, textwrap, unicodedata, pprint), collections/sub-collections (.objects.link/.children.link), shader node_tree.links.new, and helper classes are allowed. Never use OS/file/network/subprocess/dynamic-eval imports or APIs (os, sys, subprocess, socket, pathlib, shutil, bpy_extras.io_utils, open, eval, exec, bpy.ops.wm, bpy.data.libraries, filepath). Host owns file I/O and glTF export.",
     "Use random.seed(PM_SEED) for randomness. Build distinct named parts in functions and call them, use independent named materials, bevels and readable proportions.",
     "Use stable, unique Unicode node names without control characters, meters, Z up, ground at z=0, front -Y. Host exports glTF. Preserve salient silhouette and 2-3 identifying features.",
     !boundSlot ? "Static display model. Honor the brief's pose, anatomy and wheel layout." :
@@ -477,6 +499,8 @@ const STANDARD_REPAIRABLE_PYTHON_EXCEPTIONS: ReadonlySet<Local3dPythonExceptionT
   "IndexError",
   "ZeroDivisionError",
   "ValueError",
+  "ImportError",
+  "ModuleNotFoundError",
 ]);
 
 const NON_REPAIRABLE_SECURITY_OR_RESOURCE_RE =
@@ -493,7 +517,6 @@ const SECURITY_RULE_IDS: ReadonlySet<Local3dFailureRuleId> = new Set([
   "script_sha256_mismatch",
   "empty_script",
   "sandbox_os_permission_denied",
-  "workshop_forbidden_import",
   "workshop_forbidden_builtin",
   "workshop_forbidden_attr",
   "workshop_forbidden_dunder",
@@ -538,6 +561,8 @@ function deriveFailureDetailFromReceipt(receipt: BlenderAssetJobReceipt): Local3
       ruleId = "missing_preserved_node";
     } else if (/AST_FORBIDDEN_ATTR_CALL:link\b/.test(trace)) {
       ruleId = "ast_forbidden_attr_link";
+    } else if (/AST_UNLISTED_WORKSHOP_IMPORT:[a-zA-Z0-9_.]+/.test(trace) && !/AST_FORBIDDEN_/.test(trace)) {
+      ruleId = "workshop_forbidden_import";
     } else if (/\buse_auto_smooth\b/.test(trace) && /AttributeError|has no attribute/i.test(trace)) {
       ruleId = "deprecated_use_auto_smooth";
     } else if (/\bcalc_normals_split\b/.test(trace) && /AttributeError|has no attribute/i.test(trace)) {
@@ -547,9 +572,19 @@ function deriveFailureDetailFromReceipt(receipt: BlenderAssetJobReceipt): Local3
     }
   }
 
+  let blockedModule: string | undefined = existing?.blockedModule;
+  if (!blockedModule) {
+    const modMatch =
+      /(?:AST_FORBIDDEN_IMPORT|AST_UNLISTED_WORKSHOP_IMPORT|FORBIDDEN_IMPORT|WORKSHOP_UNLISTED_IMPORT):([a-zA-Z0-9_.]+)/.exec(trace) ??
+      /No module named ['"]([a-zA-Z0-9_.]+)['"]/.exec(trace);
+    if (modMatch?.[1]) {
+      blockedModule = sanitizeBlockedModuleName(modMatch[1]);
+    }
+  }
+
   let exceptionType: Local3dPythonExceptionType | undefined = existing?.exceptionType;
   if (!exceptionType) {
-    const match = /\b(SyntaxError|IndentationError|TypeError|NameError|AttributeError|KeyError|IndexError|ZeroDivisionError|ValueError|RuntimeError|PermissionError|MemoryError)\b/.exec(trace);
+    const match = /\b(SyntaxError|IndentationError|TypeError|NameError|AttributeError|KeyError|IndexError|ZeroDivisionError|ValueError|ImportError|ModuleNotFoundError|RuntimeError|PermissionError|MemoryError)\b/.exec(trace);
     if (match?.[1]) exceptionType = match[1] as Local3dPythonExceptionType;
   }
 
@@ -567,6 +602,7 @@ function deriveFailureDetailFromReceipt(receipt: BlenderAssetJobReceipt): Local3
     reasonCode,
     receiptStatus: receipt.status,
     ...(ruleId ? { ruleId } : {}),
+    ...(blockedModule ? { blockedModule } : {}),
     ...(exceptionType ? { exceptionType } : {}),
     ...(lineNumber !== undefined ? { lineNumber } : {}),
     ...(existing?.exitCode !== undefined ? { exitCode: existing.exitCode } : {}),
@@ -597,13 +633,26 @@ export function checkReceipt(receipt: BlenderAssetJobReceipt) {
         "Define a model-building function and consume every declared PM_PARAMS value.",
     });
   }
-  // Never retry security/sandbox rejections
+  // Never retry high-risk security/sandbox rejections; allow bounded auto-repair only for non-dangerous unlisted imports
   if (receipt.status === "sandbox_rejected") {
     if (receipt.errorCode === "MAX_OUTPUT_BYTES_EXCEEDED" || detail.reasonCode === "MAX_OUTPUT_BYTES_EXCEEDED") {
       throw new Local3dStructuredError("MAX_OUTPUT_BYTES_EXCEEDED", {
         ...detail,
         reasonCode: "MAX_OUTPUT_BYTES_EXCEEDED",
         ruleId: "output_bytes_exceeded",
+      });
+    }
+    if (
+      detail.ruleId === "workshop_forbidden_import" &&
+      !/AST_FORBIDDEN_|FORBIDDEN_IMPORT:|FORBIDDEN_OS_CALL|FORBIDDEN_EXEC_OR_EVAL|FORBIDDEN_DUNDER_ESCAPE|FORBIDDEN_HARDCODED_ABS_PATH|WORKSHOP_FORBIDDEN_(?:HOST_VAR|OPS|FILEPATH|BUILTIN|ATTR)/i.test(trace)
+    ) {
+      const blockedMod = detail.blockedModule;
+      throw new Repairable(`UNLISTED_IMPORT_${(blockedMod ?? "MODULE").replace(/[^a-zA-Z0-9_]/g, "_").toUpperCase()}`, {
+        errorCode: receipt.errorCode === "SCRIPT_SECURITY_REJECTED" ? "SCRIPT_SECURITY_REJECTED" : "SANDBOX_REJECTED",
+        failureDetail: detail,
+        repairHint: blockedMod
+          ? `Module "${blockedMod}" is not available in the local Blender workshop sandbox. Remove it and re-implement using allowed modules (bpy, bmesh, mathutils, numpy, bl_math, math, or safe bpy_extras.* submodules).`
+          : "Remove unlisted module imports and use only allowed modules (bpy, bmesh, mathutils, numpy, bl_math, math, or safe bpy_extras.* submodules).",
       });
     }
     if (receipt.errorCode === "SCRIPT_SECURITY_REJECTED" || detail.reasonCode === "SCRIPT_SECURITY_REJECTED") {
@@ -671,9 +720,13 @@ export function checkReceipt(receipt: BlenderAssetJobReceipt) {
         const repairHint =
           detail.ruleId === "deprecated_use_auto_smooth" || detail.ruleId === "deprecated_calc_normals_split"
             ? "Remove Blender 3.x/4.0 removed mesh smooth/normal APIs (e.g. use_auto_smooth, calc_normals_split)."
-            : detail.ruleId === "operator_context_error" || detail.exceptionType === "RuntimeError"
-              ? "Replace context-sensitive bpy.ops operators with bmesh or direct bpy.data APIs."
-              : undefined;
+            : detail.exceptionType === "ModuleNotFoundError" || detail.exceptionType === "ImportError"
+              ? detail.blockedModule
+                ? `Module "${detail.blockedModule}" is not installed in local Blender. Remove it and re-implement using bpy, bmesh, mathutils, numpy, bl_math, or math.`
+                : "Replace the missing Python import with bpy, bmesh, mathutils, numpy, bl_math, or math."
+              : detail.ruleId === "operator_context_error" || detail.exceptionType === "RuntimeError"
+                ? "Replace context-sensitive bpy.ops operators with bmesh or direct bpy.data APIs."
+                : undefined;
         throw new Repairable(`${detail.exceptionType}_LINE_${detail.lineNumber}`, {
           errorCode: "BLENDER_FAILED",
           failureDetail: detail,

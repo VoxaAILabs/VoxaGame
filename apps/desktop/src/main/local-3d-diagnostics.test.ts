@@ -61,6 +61,7 @@ describe("local-3d last-failure persistence & diagnostics ZIP inclusion", () => 
       stage: "blender_exec",
       reasonCode: "SANDBOX_VIOLATION",
       ruleId: "ast_forbidden_import",
+      blockedModule: "bpy_extras.io_utils",
       receiptStatus: "sandbox_rejected",
       exceptionType: "PermissionError",
       lineNumber: 3,
@@ -154,6 +155,10 @@ describe("local-3d last-failure persistence & diagnostics ZIP inclusion", () => 
     // Non-whitelisted extra field on disk -> rejected on read
     await rm(targetPath, { force: true });
     await writeFile(targetPath, JSON.stringify({ ...record, prompt: "secret user prompt" }), "utf8");
+    expect(await readValidLocal3dLastFailure(userDataDir)).toBeNull();
+
+    // Unsafe path-like blockedModule on disk -> rejected fail-closed by schema
+    await writeFile(targetPath, JSON.stringify({ ...record, blockedModule: "/Users/secret/mod.py" }), "utf8");
     expect(await readValidLocal3dLastFailure(userDataDir)).toBeNull();
 
     // Oversized file > 4096 bytes -> rejected on read

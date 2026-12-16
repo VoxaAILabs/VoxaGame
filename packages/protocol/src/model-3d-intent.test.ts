@@ -396,6 +396,77 @@ describe("resolve3dAssetIntent · priority rules, overrides, tiers & modifier di
       assetTier: "standard",
     });
   });
+
+  it("Item 312: recognizes Chinese vehicle prompts including '优化这个车，让它达到3a游戏中的高品质' without false positives on non-vehicles", () => {
+    const ownerPrompt = resolve3dAssetIntent({
+      prompt: "优化这个车，让它达到3a游戏中的高品质",
+    });
+    expect(ownerPrompt).toMatchObject({
+      structure: "articulated-wheels",
+      mappedCategory: "vehicle",
+      assetProfile: "articulated-vehicle",
+      assetTier: "hero",
+      targetPolycount: MODEL3D_HERO_POLYCOUNT,
+      wheelPolicy: "four_detached",
+    });
+
+    for (const prompt of [
+      "这辆车",
+      "一辆车",
+      "一台车",
+      "改车",
+      "新车",
+      "车模",
+      "战车",
+      "飞车",
+      "越野车",
+      "卡车",
+    ]) {
+      expect(resolve3dAssetIntent({ prompt }), prompt).toMatchObject({
+        structure: "articulated-wheels",
+        mappedCategory: "vehicle",
+        assetProfile: "articulated-vehicle",
+        assetTier: "hero",
+        targetPolycount: MODEL3D_HERO_POLYCOUNT,
+      });
+    }
+
+    expect(resolve3dAssetIntent({ prompt: "摩托" })).toMatchObject({
+      structure: "articulated-wheels",
+      mappedCategory: "vehicle",
+      assetTier: "hero",
+      targetPolycount: MODEL3D_HERO_POLYCOUNT,
+      wheelPolicy: "preserve_wheel_count",
+    });
+
+    // Tracked tanks keep static / wheelPolicy=none (no 4-wheel rig) while getting 100k hero budget.
+    for (const prompt of ["主战坦克", "坦克"]) {
+      expect(resolve3dAssetIntent({ prompt }), prompt).toMatchObject({
+        structure: "static",
+        mappedCategory: "prop",
+        wheelPolicy: "none",
+        assetTier: "hero",
+        targetPolycount: MODEL3D_HERO_POLYCOUNT,
+      });
+    }
+
+    // Counter-examples containing '车' must stay static prop (50k) rather than vehicle.
+    for (const prompt of ["风车", "水车", "车库", "车站", "车道", "车棚", "停车牌", "推车道具"]) {
+      expect(resolve3dAssetIntent({ prompt }), prompt).toMatchObject({
+        structure: "static",
+        mappedCategory: "prop",
+        assetProfile: "static",
+        wheelPolicy: "none",
+      });
+    }
+
+    // Negated Chinese demonstrative vehicle phrase should not misclassify driver as vehicle.
+    expect(resolve3dAssetIntent({ prompt: "不要这个车，只做赛车手" })).toMatchObject({
+      structure: "humanoid-tpose",
+      mappedCategory: "character",
+      wheelPolicy: "none",
+    });
+  });
 });
 
 describe("protocol single-source prompt composition & dynamic net character budget", () => {

@@ -1342,6 +1342,7 @@ export async function runDesktopAgentTurn(
           ...(scope ? { stageScope: scope } : {}),
           ...(opts?.waitBudgetMs !== undefined ? { waitBudgetMs: opts.waitBudgetMs } : {}),
           noticeScope,
+          caller: "agent",
         });
       },
       ...(params.project.engineId === "godot-4" && host.godotToolsProvider
@@ -1392,6 +1393,7 @@ export async function runDesktopAgentTurn(
                 settings,
                 {
                   projectId: params.project.projectId,
+                  caller: "agent",
                   ...(args.operationId ? { idempotencyKey: args.operationId } : {}),
                   prompt: args.prompt,
                   ...(args.providerId ? { providerId: args.providerId } : {}),
@@ -1418,6 +1420,7 @@ export async function runDesktopAgentTurn(
                 settings,
                 {
                   projectId: params.project.projectId,
+                  caller: "agent",
                   ...(args.operationId ? { idempotencyKey: args.operationId } : {}),
                   text: args.text,
                   ...(args.providerId ? { providerId: args.providerId } : {}),
@@ -1515,6 +1518,7 @@ export async function runDesktopAgentTurn(
                 settings,
                 {
                   projectId: params.project.projectId,
+                  caller: "agent",
                   prompt: args.prompt,
                   idempotencyKey: args.operationId,
                   ...(args.providerId ? { providerId: args.providerId } : {}),

@@ -8,7 +8,7 @@ import {
   BlenderSourceProvenanceSchema,
   DEFAULT_BLENDER_MAX_OUTPUT_BYTES, DEFAULT_BLENDER_WALL_CLOCK_SEC,
   Local3dPreserveNodesSchema, Local3dFailureDetailSchema, Local3dFailureReasonCodeSchema, Local3dSlotIdSchema, Local3dStrictVersionSchema,
-  canRunBlenderJobMode, canonicalJson, isOfflineArtSourcePath, mediaBlocked,
+  canRunBlenderJobMode, canonicalJson, isOfflineArtSourcePath,
   type AdoptLocal3dRequest, type AdoptLocal3dResult, type BlenderAssetJobReceipt,
   type BlenderCapabilityReport, type BlenderLibraryRecipeId,
   type CancelLocal3dRequest, type DiscardLocal3dRequest, type Local3dCapabilities, type Local3dCandidate,
@@ -25,7 +25,7 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import {
   assertNoSymlinkPath, buildActorContractFromInspection, buildWheelFitFromDetectedNodes,
   createRestrictedWorkspaceOps, createTempWorkspace, inspectGlbBufferAsync, inspectGlbRigMetadata,
-  local3dPermissionDigest, openSourceSnapshotForCommit,
+  openSourceSnapshotForCommit,
   prepareLocal3dReference, readRegularFileBounded, resolveHealthyTempDir,
   validateActorContractFile, type ActorContractFile, type GlbInspectionReport,
 } from "@pressmake/core";
@@ -78,7 +78,6 @@ type IssuedSlotPreviewToken = {
   readonly candidateGlbSha256: string;
   readonly rootGlbSha256: string;
   readonly sourceRev: string;
-  readonly policyDigest: string;
   readonly issuedAt: number;
   readonly expiresAt: number;
 };
@@ -161,7 +160,6 @@ type IssuedSourceRef = {
   readonly targetRelPath: string;
   readonly targetGlbSha256: string;
   readonly recipeDigest: string;
-  readonly policyDigest: string;
   readonly editKind: "script_refine" | "params_only";
   readonly category: StartLocal3dRequestCategory;
   readonly slotIds: readonly string[];
@@ -180,7 +178,6 @@ type Job = {
   fingerprint: string;
   result: StartLocal3dResult;
   state: Local3dCandidate;
-  policy: string;
   epoch: number;
   sourceRev: string | null;
   controller: AbortController;
@@ -200,7 +197,6 @@ type Job = {
   previewed?: boolean;
   adopting?: boolean;
   conflicted?: boolean;
-  inheritedReference?: boolean;
   adopted?: AdoptLocal3dResult;
   startedAtMs: number;
   blenderVersion?: string;
@@ -337,28 +333,13 @@ async function reapOrphans() {
   }
 }
 
-function baseline(
-  ctx: OpenProjectSession,
-  req: Pick<Local3dWorkerStart, "slotContext" | "referenceImage">,
-  inheritedReference = false,
-  extraSlotIds: readonly string[] = [],
-) {
+function baseline(ctx: OpenProjectSession) {
   const project = ctx.ledger.getProject(ctx.project.projectId);
   const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
   if (!project || !sync) throw new Error("MISSING_PROJECT");
-  const slotIds = [...new Set([req.slotContext?.slotId, ...extraSlotIds].filter((s): s is string => Boolean(s)))];
-  const scopes = slotIds.length > 0 ? slotIds.map(slot => ({ slot })) : [{}];
-  const policies = [project.mediaPolicy, ctx.project.mediaPolicy];
-  for (const scope of scopes) {
-    if (policies.some(p => mediaBlocked(p, "local", scope) ||
-      ((inheritedReference || req.referenceImage) && (mediaBlocked(p, "reference", scope) || mediaBlocked(p, "user", scope))))) {
-      throw new Error("POLICY_BLOCKED");
-    }
-  }
   const sourceRev = sync.previewRev === null ? sync.baselineSourceRev :
     ctx.ledger.getRevision(ctx.project.projectId, sync.previewRev)?.sourceRev ?? null;
-  const usesReference = Boolean(inheritedReference || req.referenceImage);
-  return { sync, sourceRev, policy: JSON.stringify(policies.map(p => local3dPermissionDigest(p, slotIds, usesReference))) };
+  return { sync, sourceRev };
 }
 
 function extractLibraryRecipeIdFromLicense(license: string): BlenderLibraryRecipeId | undefined {
@@ -502,9 +483,8 @@ export class Local3dOps {
   private check(job: Job, signal = job.controller.signal) {
     signal.throwIfAborted();
     const ctx = this.project(job.state);
-    const latest = baseline(ctx, job.request, job.inheritedReference, job.rootSlotIds);
+    const latest = baseline(ctx);
     if (ctx !== job.ctx || latest.sync.workerEpoch !== job.epoch) throw new Error("SESSION_CHANGED");
-    if (latest.policy !== job.policy) throw new Error("POLICY_CHANGED");
     return latest;
   }
 
@@ -694,7 +674,7 @@ export class Local3dOps {
   }
 
   checkReference(req: Identity & Pick<Local3dWorkerStart, "slotContext">) {
-    baseline(this.project(req), req, true);
+    baseline(this.project(req));
     return true;
   }
 
@@ -702,12 +682,8 @@ export class Local3dOps {
     if (identity) this.project(identity);
     const [report, model] = await Promise.all([this.probe(),
       this.options.probeLocal3dModel?.().catch(() => undefined)]);
-    let blocked = false;
-    if (identity) {
-      const ctx = this.project(identity);
-      try { baseline(ctx, {}); } catch { blocked = true; }
-    }
-    return local3dCapabilities(report, this.host.codingSessionFactory && model || unavailable, blocked);
+    if (identity) baseline(this.project(identity));
+    return local3dCapabilities(report, this.host.codingSessionFactory && model || unavailable, false);
   }
 
   async resolveModelSource(req: ResolveModelSourceRequest): Promise<ResolveModelSourceResult> {
@@ -815,15 +791,6 @@ export class Local3dOps {
       manifestSlotsAtPath.length === 1 &&
       slotIds.length === 1;
 
-    const policies = [projectRow.mediaPolicy, ctx.project.mediaPolicy];
-    const policyScopes = slotIds.length > 0 ? slotIds.map(slot => ({ slot })) : [{}];
-    const localPolicyBlocked = policyScopes.some(scope => policies.some(p => mediaBlocked(p, "local", scope)));
-    const referenceBlocked = policyScopes.some(scope => policies.some(p =>
-      mediaBlocked(p, "reference", scope) || mediaBlocked(p, "user", scope)));
-    const sourcePolicy = (usesReference: boolean) =>
-      JSON.stringify(policies.map(p => local3dPermissionDigest(p, slotIds, usesReference)));
-    const policyDigest = sourcePolicy(false);
-
     const actorRelPath = relPath.replace(/\.glb$/i, ".actor.json");
     const actorFile = await readVerifiedSnapFile(actorRelPath, 2 * 1024 * 1024);
     let actorContract: ActorContractFile | null = null;
@@ -901,12 +868,6 @@ export class Local3dOps {
                 recipeId: meta.recipeId, reasonCode: "script_incompatible",
               });
             }
-            if (localPolicyBlocked || (meta.referenceHash && referenceBlocked)) {
-              return makeResult({
-                origin: "blender", editKind: "none", category: meta.category,
-                recipeId: meta.recipeId, reasonCode: "policy_blocked",
-              });
-            }
             const issued = this.issueSourceRef({
               projectId: req.projectId,
               sessionId: req.sessionId,
@@ -915,7 +876,6 @@ export class Local3dOps {
               sourceRev: currentSourceRev,
               targetRelPath: relPath,
               targetGlbSha256,
-              policyDigest: sourcePolicy(Boolean(meta.referenceHash)),
               editKind: "params_only",
               category: meta.category,
               slotIds,
@@ -957,9 +917,6 @@ export class Local3dOps {
             return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category,
               ...(compat.reason === "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" ? scriptLimit : { reasonCode: "script_incompatible" }) });
           }
-          if (localPolicyBlocked || (meta.referenceHash && referenceBlocked)) {
-            return makeResult({ origin: "blender", editKind: "none", category: meta.category, reasonCode: "policy_blocked" });
-          }
           const issued = this.issueSourceRef({
             projectId: req.projectId,
             sessionId: req.sessionId,
@@ -968,7 +925,6 @@ export class Local3dOps {
             sourceRev: currentSourceRev,
             targetRelPath: relPath,
             targetGlbSha256,
-            policyDigest: sourcePolicy(Boolean(meta.referenceHash)),
             editKind: compat.paramsOnly ? "params_only" : "script_refine",
             category: meta.category,
             slotIds,
@@ -1034,12 +990,6 @@ export class Local3dOps {
             recipeId: meta.recipeId, reasonCode: "script_incompatible",
           });
         }
-        if (localPolicyBlocked || (meta.referenceHash && referenceBlocked)) {
-          return makeResult({
-            origin: "blender", editKind: "none", category: meta.category,
-            recipeId: meta.recipeId, reasonCode: "policy_blocked",
-          });
-        }
         const issued = this.issueSourceRef({
           projectId: req.projectId,
           sessionId: req.sessionId,
@@ -1048,7 +998,6 @@ export class Local3dOps {
           sourceRev: currentSourceRev,
           targetRelPath: relPath,
           targetGlbSha256,
-          policyDigest: sourcePolicy(Boolean(meta.referenceHash)),
           editKind: "params_only",
           category: meta.category,
           slotIds,
@@ -1090,9 +1039,6 @@ export class Local3dOps {
         return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category,
           ...(compat.reason === "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" ? scriptLimit : { reasonCode: "script_incompatible" }) });
       }
-      if (localPolicyBlocked || (meta.referenceHash && referenceBlocked)) {
-        return makeResult({ origin: "blender", editKind: "none", category: meta.category, reasonCode: "policy_blocked" });
-      }
       const issued = this.issueSourceRef({
         projectId: req.projectId,
         sessionId: req.sessionId,
@@ -1101,7 +1047,6 @@ export class Local3dOps {
         sourceRev: currentSourceRev,
         targetRelPath: relPath,
         targetGlbSha256,
-        policyDigest: sourcePolicy(Boolean(meta.referenceHash)),
         editKind: compat.paramsOnly ? "params_only" : "script_refine",
         category: meta.category,
         slotIds,
@@ -1218,12 +1163,6 @@ export class Local3dOps {
                 recipeId: prov.recipeId, reasonCode: "script_incompatible",
               });
             }
-            if (localPolicyBlocked) {
-              return makeResult({
-                origin: "blender", editKind: "none", category: prov.category,
-                recipeId: prov.recipeId, reasonCode: "policy_blocked",
-              });
-            }
             const libRecipe: EditableRecipe = {
               kind: "library",
               version: 1,
@@ -1254,7 +1193,6 @@ export class Local3dOps {
               sourceRev: currentSourceRev,
               targetRelPath: relPath,
               targetGlbSha256,
-              policyDigest,
               editKind: "params_only",
               category: prov.category,
               slotIds,
@@ -1310,9 +1248,6 @@ export class Local3dOps {
             return makeResult({ origin: "blender", editKind: "visual_remake_only", category: prov.category,
               ...(compat.reason === "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" ? scriptLimit : { reasonCode: "script_incompatible" }) });
           }
-          if (localPolicyBlocked) {
-            return makeResult({ origin: "blender", editKind: "none", category: prov.category, reasonCode: "policy_blocked" });
-          }
           const scriptRecipe: EditableRecipe = {
             kind: "script",
             version: 1,
@@ -1337,7 +1272,6 @@ export class Local3dOps {
             sourceRev: currentSourceRev,
             targetRelPath: relPath,
             targetGlbSha256,
-            policyDigest,
             editKind: compat.paramsOnly ? "params_only" : "script_refine",
             category: prov.category,
             slotIds,
@@ -1383,12 +1317,6 @@ export class Local3dOps {
               recipeId: legacyRecipeId, reasonCode: "script_incompatible",
             });
           }
-          if (localPolicyBlocked) {
-            return makeResult({
-              origin: "blender", editKind: "none", category: legacyCategory,
-              recipeId: legacyRecipeId, reasonCode: "policy_blocked",
-            });
-          }
           const preserveNodes = receipt.validation.preservedNodeNames;
           if (!preserveNodes.length || !Local3dPreserveNodesSchema.safeParse(preserveNodes).success) {
             return makeResult({
@@ -1420,7 +1348,6 @@ export class Local3dOps {
             sourceRev: currentSourceRev,
             targetRelPath: relPath,
             targetGlbSha256,
-            policyDigest,
             editKind: "params_only",
             category: legacyCategory,
             slotIds,
@@ -1474,9 +1401,6 @@ export class Local3dOps {
           return makeResult({ origin: "blender", editKind: "visual_remake_only", category: legacyCategory,
             ...(compat.reason === "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" ? scriptLimit : { reasonCode: "script_incompatible" }) });
         }
-        if (localPolicyBlocked) {
-          return makeResult({ origin: "blender", editKind: "none", category: legacyCategory, reasonCode: "policy_blocked" });
-        }
         const legacyRecipe: EditableRecipe = {
           kind: "script",
           version: 1,
@@ -1501,7 +1425,6 @@ export class Local3dOps {
           sourceRev: currentSourceRev,
           targetRelPath: relPath,
           targetGlbSha256,
-          policyDigest,
           editKind: compat.paramsOnly ? "params_only" : "script_refine",
           category: legacyCategory,
           slotIds,
@@ -1684,20 +1607,9 @@ export class Local3dOps {
       ...(parent?.rootSlotIds ?? sourceRef?.slotIds ?? []),
       ...(parent?.request.slotContext ? [parent.request.slotContext.slotId] : []),
     ])];
-    const inheritedReference = Boolean(
-      parent?.inheritedReference ||
-      parent?.recipe?.referenceHash ||
-      parent?.request.referenceImage ||
-      sourceRef?.recipe.referenceHash,
-    );
-    const { policy, sync, sourceRev } = baseline(ctx, request, inheritedReference, inheritedRootSlotIds);
-    if (sourceRef) {
-      if (sync.workerEpoch !== sourceRef.epoch || sourceRev !== sourceRef.sourceRev) {
-        throw new Error("SOURCE_REF_EXPIRED");
-      }
-      if (baseline(ctx, {}, Boolean(sourceRef.recipe.referenceHash), sourceRef.slotIds).policy !== sourceRef.policyDigest) {
-        throw new Error("POLICY_CHANGED");
-      }
+    const { sync, sourceRev } = baseline(ctx);
+    if (sourceRef && (sync.workerEpoch !== sourceRef.epoch || sourceRev !== sourceRef.sourceRev)) {
+      throw new Error("SOURCE_REF_EXPIRED");
     }
 
     const rootTarget: Local3dRootTarget | undefined = parent?.rootTarget
@@ -1729,7 +1641,7 @@ export class Local3dOps {
     };
     const now = Date.now();
     const job: Job = {
-      ctx, state, request: structuredClone(request), fingerprint, result, sourceRev, policy,
+      ctx, state, request: structuredClone(request), fingerprint, result, sourceRev,
       epoch: sync.workerEpoch, controller: new AbortController(), expiresAt: now + jobTimeoutMs,
       touched: now, refs: 0, bytes: 0,
       startedAtMs: now,
@@ -1743,7 +1655,6 @@ export class Local3dOps {
       ...(sourceRef ? { sourceRef } : {}),
       ...(rootTarget ? { rootTarget } : {}),
       ...(inheritedRootSlotIds.length > 0 ? { rootSlotIds: [...inheritedRootSlotIds] } : {}),
-      ...(inheritedReference ? { inheritedReference: true } : {}),
     };
     if (parent) parent.refs++;
     this.seen.set(request.idempotencyKey, result.candidateId);
@@ -1751,11 +1662,11 @@ export class Local3dOps {
     active.add(job);
     this.emit(job, state.stage);
     let timeout: AbortSignal | undefined;
-    const policyWatch = setInterval(() => {
+    const sessionWatch = setInterval(() => {
       try { this.check(job); }
       catch { job.controller.abort(); }
     }, 500);
-    policyWatch.unref();
+    sessionWatch.unref();
     const isParamOnlyRebuild = Boolean(request.paramOverrides && (parent || sourceRef || request.parentAssetRelPath));
     const isLibraryRebuild = Boolean(
       (parent?.recipe?.kind === "library") || (sourceRef?.recipe.kind === "library"),
@@ -1795,7 +1706,7 @@ export class Local3dOps {
       }
       await this.build(job, signal);
       this.check(job, signal);
-    }).finally(() => clearInterval(policyWatch)).then(() => this.finish(job, "preview_ready"), async error => {
+    }).finally(() => clearInterval(sessionWatch)).then(() => this.finish(job, "preview_ready"), async error => {
       // The main process deliberately redacts provider errors. The worker still owns
       // the deadline and can distinguish a slow author from an explicit cancellation.
       const outerTimedOut = Boolean(timeout?.aborted);
@@ -2003,12 +1914,6 @@ export class Local3dOps {
     }
     if (parent) {
       job.parentHash = parent.glbHash;
-      if (!job.inheritedReference && parent.referenceHash) {
-        // A sealed parent can reveal reference use only after hash verification.
-        this.check(job, signal);
-        job.inheritedReference = true;
-        job.policy = baseline(job.ctx, req, true, job.rootSlotIds).policy;
-      }
       this.check(job, signal);
     }
 
@@ -2417,17 +2322,6 @@ export class Local3dOps {
           addIssue("source_rev_mismatch");
         }
 
-        let slotPolicyDigest = "";
-        try {
-          slotPolicyDigest = baseline(ctx, { slotContext: { slotId: req.slotId } }, j.inheritedReference, [req.slotId]).policy;
-        } catch (err) {
-          if (err instanceof Error && err.message === "POLICY_BLOCKED") {
-            addIssue("policy_blocked");
-          } else {
-            throw err;
-          }
-        }
-
         const snap = await ctx.store.openSourceSnapshot(sourceRev);
         const diskOps = createRestrictedWorkspaceOps(ctx.canonicalWorkspaceDir, { maxFileBytes: GLB_LIMIT });
         const manifestSnapEntry = snap.files.find(f => f.path === MANIFEST_REL_PATH);
@@ -2576,7 +2470,6 @@ export class Local3dOps {
             candidateGlbSha256: recipe.glbHash,
             rootGlbSha256: req.expectedRootGlbSha256,
             sourceRev,
-            policyDigest: slotPolicyDigest,
           });
           return {
             projectId: req.projectId,
@@ -2661,10 +2554,6 @@ export class Local3dOps {
         throw new Error("INVALID_SLOT_PREVIEW_TOKEN");
       }
       if (j.adopted) throw new Error("PREVIEW_NOT_ADOPTABLE");
-      const slotPolicy = baseline(ctx, { slotContext: { slotId: previewEntry.slotId } }, j.inheritedReference, [previewEntry.slotId]);
-      if (slotPolicy.policy !== previewEntry.policyDigest) {
-        throw new Error("POLICY_CHANGED");
-      }
       if (!sourceRev || sourceRev !== previewEntry.sourceRev) {
         throw new Error("SLOT_TARGET_CONFLICT");
       }
@@ -2717,10 +2606,8 @@ export class Local3dOps {
           expectedCasVersion: req.expectedCasVersion, turnToken: "local-3d-write-" + req.writeToken,
         }, `Replace 3D model slot ${previewEntry.slotId} (${targetRelPath})`, async (workspace, signal) => {
           try {
-          this.check(j, signal);
-          const currentSlotPolicy = baseline(ctx, { slotContext: { slotId: previewEntry.slotId } }, j.inheritedReference, [previewEntry.slotId]);
-          if (currentSlotPolicy.policy !== previewEntry.policyDigest) throw new Error("POLICY_CHANGED");
-          if (currentSlotPolicy.sourceRev !== previewEntry.sourceRev) throw new Error("SLOT_TARGET_CONFLICT");
+          const currentSlotBaseline = this.check(j, signal);
+          if (currentSlotBaseline.sourceRev !== previewEntry.sourceRev) throw new Error("SLOT_TARGET_CONFLICT");
 
           const candidateBytes = await this.bytes(j);
           if (sha256Hex(candidateBytes) !== previewEntry.candidateGlbSha256) {
@@ -3050,7 +2937,7 @@ export class Local3dOps {
         record.ctx !== ctx || record.projectId !== req.projectId || record.sessionId !== req.sessionId) {
       throw new Error("UNDO_TOKEN_EXPIRED");
     }
-    const { sync, sourceRev } = baseline(ctx, { slotContext: { slotId: record.slotId } }, false, [record.slotId]);
+    const { sync, sourceRev } = baseline(ctx);
     if (sync.workerEpoch !== record.epoch) {
       throw new Error("UNDO_TOKEN_EXPIRED");
     }
@@ -3085,7 +2972,7 @@ export class Local3dOps {
         turnToken: "local-3d-write-" + req.writeToken,
       }, `Undo 3D model slot replacement ${record.slotId} (${record.targetRelPath})`, async (workspace, signal) => {
         try {
-        const latest = baseline(ctx, { slotContext: { slotId: record.slotId } }, false, [record.slotId]);
+        const latest = baseline(ctx);
         if (latest.sync.workerEpoch !== record.epoch) throw new Error("SESSION_CHANGED");
         if (latest.sourceRev !== record.replacedSourceRev) throw new Error("UNDO_TARGET_CONFLICT");
 

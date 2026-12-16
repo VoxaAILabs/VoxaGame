@@ -340,9 +340,17 @@ export class DesktopMediaExecutor {
     return next;
   }
 
-  private authorize(projectId: string | undefined, kind: MediaOperationKind, provider?: string, slot?: string) {
+  private authorize(
+    projectId: string | undefined,
+    kind: MediaOperationKind,
+    provider?: string,
+    slot?: string,
+    caller?: "agent" | "workbench" | "system",
+  ) {
     const policy = projectId ? this.policies.get(projectId) : undefined;
-    if (mediaBlocked(policy, kind, { provider, slot })) throw new Error("CREATOR_MEDIA_RESTRICTED: " + kind);
+    if (caller !== "workbench" && mediaBlocked(policy, kind, { provider, slot })) {
+      throw new Error("CREATOR_MEDIA_RESTRICTED: " + kind);
+    }
     return policy;
   }
 
@@ -1147,7 +1155,7 @@ export class DesktopMediaExecutor {
     opts?: { waitBudgetMs?: number; noticeScope?: string },
   ): Promise<ImageAssetGenerationOutcome> {
     assertMediaWaitBudget(opts?.waitBudgetMs);
-    this.authorize(params.projectId, "image", params.providerId, params.collectionOptions?.outputPath);
+    this.authorize(params.projectId, "image", params.providerId, params.collectionOptions?.outputPath, params.caller);
     if (signal.aborted) {
       const err = new Error("Image generation cancelled");
       err.name = "AbortError";
@@ -1352,6 +1360,7 @@ export class DesktopMediaExecutor {
       providerAccountId: job.providerAccountId,
       ...(job.collectionOptions?.outputPath ? { outputPath: job.collectionOptions.outputPath } : {}),
       ...(opts?.noticeScope ? { noticeScope: opts.noticeScope } : {}),
+      ...(params.caller === "workbench" ? { userInitiated: true } : {}),
       ...(opts?.waitBudgetMs !== undefined ? { waitBudgetMs: opts.waitBudgetMs } : {}),
       waitSignal: signal,
       start: ({ signal: jobSignal }) => runJournaledImage(jobSignal),
@@ -1383,8 +1392,13 @@ export class DesktopMediaExecutor {
     };
   }
 
-  async recoverWorkerImage(projectId: string, operationId: string, signal: AbortSignal): Promise<ImageAssetGenerationOutcome> {
-    this.authorize(projectId, "image");
+  async recoverWorkerImage(
+    projectId: string,
+    operationId: string,
+    signal: AbortSignal,
+    opts?: { caller?: "agent" | "workbench" | "system" },
+  ): Promise<ImageAssetGenerationOutcome> {
+    this.authorize(projectId, "image", undefined, undefined, opts?.caller);
     signal.throwIfAborted();
     const journal = this.host.getOrOpenMediaJobJournal();
     const job = journal.getJobByOperationId(projectId, "image", MediaOperationIdSchema.parse(operationId));
@@ -1402,7 +1416,7 @@ export class DesktopMediaExecutor {
     opts?: { waitBudgetMs?: number; noticeScope?: string },
   ): Promise<SpeechAssetGenerationOutcome> {
     assertMediaWaitBudget(opts?.waitBudgetMs);
-    this.authorize(params.projectId, "speech", params.providerId);
+    this.authorize(params.projectId, "speech", params.providerId, undefined, params.caller);
     if (signal.aborted) {
       const err = new Error("TTS generation cancelled");
       err.name = "AbortError";
@@ -1586,6 +1600,7 @@ export class DesktopMediaExecutor {
       provider: job.providerId,
       model: job.model,
       providerAccountId: job.providerAccountId,
+      ...(params.caller === "workbench" ? { userInitiated: true } : {}),
       ...(job.collectionOptions?.outputPath ? { outputPath: job.collectionOptions.outputPath } : {}),
       ...(opts?.noticeScope ? { noticeScope: opts.noticeScope } : {}),
       ...(opts?.waitBudgetMs !== undefined ? { waitBudgetMs: opts.waitBudgetMs } : {}),
@@ -1735,7 +1750,7 @@ export class DesktopMediaExecutor {
     settings: AiSettings,
     job: MediaJobRecord,
     signal: AbortSignal,
-    opts?: { waitBudgetMs?: number; noticeScope?: string },
+    opts?: { waitBudgetMs?: number; noticeScope?: string; caller?: "agent" | "workbench" | "system" },
   ): Promise<MainAudioGenerationOutcome> {
     const requestId = job.providerJobId;
     const endpointFingerprint = job.checkpoint?.falQueueEndpointFingerprint;
@@ -1813,6 +1828,7 @@ export class DesktopMediaExecutor {
       key: job.jobId, projectId: job.projectId, kind: job.kind,
       operationId: job.idempotencyKey, provider: job.providerId, model: job.model,
       providerAccountId: job.providerAccountId, providerJobId: requestId,
+      ...(opts?.caller === "workbench" ? { userInitiated: true } : {}),
       ...(job.collectionOptions?.outputPath ? { outputPath: job.collectionOptions.outputPath } : {}),
       ...(opts?.noticeScope ? { noticeScope: opts.noticeScope } : {}),
       ...(opts?.waitBudgetMs !== undefined ? { waitBudgetMs: opts.waitBudgetMs } : {}),
@@ -1905,7 +1921,7 @@ export class DesktopMediaExecutor {
     signal: AbortSignal,
     opts?: DesktopAudioExecutionOptions,
   ): Promise<MainAudioGenerationOutcome> {
-    this.authorize(params.projectId, kind, params.providerId);
+    this.authorize(params.projectId, kind, params.providerId, undefined, params.caller);
     try {
       return await this.executeAudioWithSettings(kind, settings, params, signal, opts);
     } catch (error) {
@@ -2324,6 +2340,7 @@ export class DesktopMediaExecutor {
         provider: ambientJob.providerId,
         model: ambientJob.model,
         providerAccountId: ambientJob.providerAccountId,
+        ...(caller === "workbench" ? { userInitiated: true } : {}),
         ...(opts?.noticeScope ? { noticeScope: opts.noticeScope } : {}),
         ...(opts?.waitBudgetMs !== undefined ? { waitBudgetMs: opts.waitBudgetMs } : {}),
         waitSignal: signal,
@@ -2569,7 +2586,9 @@ export class DesktopMediaExecutor {
       if (attached.found) return attached.result;
       return this.readAudioJob(journal.resumeJob(claim.job.jobId).job, { secrets: allSecrets, providers: caps.providers });
     }
-    if (claim.action === "poll_remote") return this.recoverFalAudioJob(settings, claim.job, signal, opts);
+    if (claim.action === "poll_remote") {
+      return this.recoverFalAudioJob(settings, claim.job, signal, { ...opts, ...(caller ? { caller } : {}) });
+    }
     if (claim.action !== "submit") return this.readAudioJob(claim.job, { secrets: allSecrets, providers: caps.providers });
 
     let job = claim.job;
@@ -2902,6 +2921,7 @@ export class DesktopMediaExecutor {
       provider: job.providerId,
       model: job.model,
       providerAccountId: job.providerAccountId,
+      ...(caller === "workbench" ? { userInitiated: true } : {}),
       ...(job.collectionOptions?.outputPath ? { outputPath: job.collectionOptions.outputPath } : {}),
       ...(opts?.noticeScope ? { noticeScope: opts.noticeScope } : {}),
       ...(opts?.waitBudgetMs !== undefined ? { waitBudgetMs: opts.waitBudgetMs } : {}),
@@ -2962,7 +2982,9 @@ export class DesktopMediaExecutor {
         throw new Error("Invalid stage model contract");
       }
     }
-    this.authorize(params.projectId, "model3d", params.providerId, slot);
+    const isWorkbench = params.caller === "workbench" && !stage;
+    const effectiveCaller = isWorkbench ? "workbench" : params.caller;
+    this.authorize(params.projectId, "model3d", params.providerId, slot, effectiveCaller);
     if (signal.aborted) {
       const err = new Error("3D generation cancelled");
       err.name = "AbortError";
@@ -2975,11 +2997,11 @@ export class DesktopMediaExecutor {
         const caps = resolveMediaCapabilitiesStatus({ settings, configuredProviders });
         const { provider, modelId } = this.resolveTargetModel3dProvider(caps, params.providerId, params.modelId);
         const vendor = provider.model3dProtocol + "/" + provider.id;
-        const policy = this.authorize(params.projectId, "model3d", vendor, slot);
+        const policy = this.authorize(params.projectId, "model3d", vendor, slot, effectiveCaller);
         if (stage && mediaDecision(policy, "model3d", { provider: provider.id, slot }) !== "allow") {
           throw new Error("Creation model permission does not cover this provider and slot");
         }
-        if (mediaBlocked(policy, "reference", { slot })) params = { ...params, skipReferenceImage: true };
+        if (!isWorkbench && mediaBlocked(policy, "reference", { slot })) params = { ...params, skipReferenceImage: true };
         const config = await this.model3dProviderConfig(provider, modelId);
         if (!config) throw new Error(`服务商「${provider.displayName}」尚未保存 API Key。`);
         const idempotencyKey = MediaOperationIdSchema.parse(params.idempotencyKey);
@@ -3123,8 +3145,8 @@ export class DesktopMediaExecutor {
                 generate: async ({ aspectRatio, jobId, signal: refSignal }) => {
                   const execRefSignal = refSignal ?? signal;
                   execRefSignal.throwIfAborted();
-                  this.authorize(params.projectId, "model3d", vendor, slot);
-                  this.authorize(params.projectId, "image", imageTarget.provider.id, slot);
+                  this.authorize(params.projectId, "model3d", vendor, slot, effectiveCaller);
+                  this.authorize(params.projectId, "image", imageTarget.provider.id, slot, effectiveCaller);
                   try {
                     const res = await generateImageViaProtocol({
                       protocol: imageTarget.provider.imageProtocol!,
@@ -3229,13 +3251,14 @@ export class DesktopMediaExecutor {
           ...(job.providerJobId ? { providerJobId: job.providerJobId } : {}),
           ...(job.collectionOptions?.outputPath ? { outputPath: job.collectionOptions.outputPath } : {}),
           ...(opts?.noticeScope ? { noticeScope: opts.noticeScope } : {}),
+          ...(isWorkbench ? { userInitiated: true } : {}),
           ...(opts?.waitBudgetMs !== undefined ? { waitBudgetMs: opts.waitBudgetMs } : {}),
           waitSignal: signal,
           start: async ({ signal: jobSignal, update }) => {
             const execSignal =
               opts?.waitBudgetMs === undefined ? AbortSignal.any([jobSignal, signal]) : jobSignal;
             try {
-              this.authorize(params.projectId, "model3d", vendor, slot);
+              this.authorize(params.projectId, "model3d", vendor, slot, effectiveCaller);
               return (await execute(execSignal, ({ job: progressJob, poll }) => {
                 this.recordModel3dStageFromPoll(progressJob, poll);
                 update({
@@ -3259,7 +3282,7 @@ export class DesktopMediaExecutor {
     kind: MediaOperationKind,
     operationId: string,
     signal: AbortSignal,
-    opts?: { waitBudgetMs?: number; noticeScope?: string; stageScope?: StageModelScope },
+    opts?: { waitBudgetMs?: number; noticeScope?: string; stageScope?: StageModelScope; caller?: "agent" | "workbench" | "system" },
   ): Promise<MediaAssetOperationResult> {
     assertMediaWaitBudget(opts?.waitBudgetMs);
     if (signal.aborted) {
@@ -3275,8 +3298,16 @@ export class DesktopMediaExecutor {
         const options = this.mediaArtifactOptions();
         const job = options.journal.getJobByOperationId(projectId, kind, normalizedOperationId);
         if (!job) throw new Error("No media operation with this ID was found in the current project");
-        const policy = this.authorize(projectId, kind, job.providerId, job.collectionOptions?.stageModel?.slot ?? job.collectionOptions?.outputPath);
-        if (job.collectionOptions?.stageModel && (!policy || !opts?.stageScope ||
+        const isStageModel = Boolean(job.collectionOptions?.stageModel);
+        const effectiveCaller = isStageModel ? "agent" : opts?.caller;
+        const policy = this.authorize(
+          projectId,
+          kind,
+          job.providerId,
+          job.collectionOptions?.stageModel?.slot ?? job.collectionOptions?.outputPath,
+          effectiveCaller,
+        );
+        if (isStageModel && (!policy || !opts?.stageScope ||
             permittedStageModel(options.journal, projectId, policy, opts.stageScope)?.job.jobId !== job.jobId)) {
           throw new Error("Stage model requires a current private candidate lease");
         }
@@ -3359,7 +3390,10 @@ export class DesktopMediaExecutor {
             kind,
             operationId: normalizedOperationId,
             result: receipt.action === "poll_remote" && receipt.job.checkpoint?.falQueueEndpointFingerprint
-              ? await this.recoverFalAudioJob(await this.host.getSettings(), receipt.job, signal, opts)
+              ? await this.recoverFalAudioJob(await this.host.getSettings(), receipt.job, signal, {
+                  ...opts,
+                  ...(effectiveCaller ? { caller: effectiveCaller } : {}),
+                })
               : await this.readAudioJob(receipt.job, { secrets }),
             collectionOptions: collectionOptions(),
           };
@@ -3404,6 +3438,7 @@ export class DesktopMediaExecutor {
             ...(latest.providerJobId ? { providerJobId: latest.providerJobId } : {}),
             ...(latest.collectionOptions?.outputPath ? { outputPath: latest.collectionOptions.outputPath } : {}),
             ...(opts?.noticeScope ? { noticeScope: opts.noticeScope } : {}),
+            ...(!isStageModel && opts?.caller === "workbench" ? { userInitiated: true } : {}),
             ...(opts?.waitBudgetMs !== undefined ? { waitBudgetMs: opts.waitBudgetMs } : {}),
             waitSignal: signal,
             start: async ({ signal: jobSignal, update }) => {

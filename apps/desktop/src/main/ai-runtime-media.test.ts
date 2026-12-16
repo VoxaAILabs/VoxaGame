@@ -1804,3 +1804,121 @@ it("propagates a single resolved 3D intent through concept reference image and d
     targetPolycount: 100_000,
   });
 });
+
+it("Item 312: allows manual workbench media actions under historical creation-job mediaPolicy while strictly keeping AI agent turns blocked", async () => {
+  const { openRuntime, job } = await fixture();
+  const glb = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
+  const png = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(200) });
+  const wav = synthesizeProceduralWavBuffer({ preset: "coin", durationSec: 0.25 }).wavBuffer;
+  const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/images/generations")) {
+      return Response.json({ data: [{ b64_json: png.toString("base64") }] });
+    }
+    if (url.includes("/sound-generation")) {
+      return new Response(new Uint8Array(wav), { status: 200, headers: { "content-type": "audio/wav" } });
+    }
+    if (url.includes("/audio/speech")) {
+      return new Response(new Uint8Array(wav), { status: 200, headers: { "content-type": "audio/wav" } });
+    }
+    if (url === "https://voxa3d.ai/mcp") {
+      const rpc = JSON.parse(String(init?.body)) as { id: number; params?: { name?: string } };
+      const name = rpc.params?.name ?? "";
+      const wrap = (payload: unknown) =>
+        Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: { content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload },
+        });
+      if (name === "upload_image") return wrap({ id: "img_item312" });
+      if (name === "image_to_3d") return wrap({ id: "voxa_item312", status: "PENDING" });
+      if (name === "get_task") {
+        return wrap({
+          id: "voxa_item312",
+          mode: "textured",
+          status: "SUCCEEDED",
+          progress: 100,
+          model_urls: { glb: "https://cdn.voxa3d.ai/item312.glb" },
+        });
+      }
+    }
+    if (url === "https://cdn.voxa3d.ai/item312.glb") {
+      return new Response(new Uint8Array(glb), { status: 200, headers: { "content-type": "model/gltf-binary" } });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  });
+  const runtime = openRuntime(fetchImpl);
+  const historicalPolicy = {
+    version: 1 as const,
+    rules: [
+      { source: "local" as const, effect: "allow" as const, origin: "creator" as const, evidence: "using Blender" },
+      { source: "model3d" as const, effect: "deny" as const, origin: "creator" as const, evidence: "Build everything from scratch without external assets" },
+      { source: "downloads" as const, effect: "deny" as const, origin: "creator" as const, evidence: "Build everything from scratch without external assets" },
+      { source: "image" as const, effect: "deny" as const, origin: "creator" as const, evidence: "Build everything from scratch without external assets" },
+      { source: "reference" as const, effect: "deny" as const, origin: "creator" as const, evidence: "Build everything from scratch without external assets" },
+      { source: "sfx" as const, effect: "deny" as const, origin: "creator" as const, evidence: "purely procedural audio" },
+      { source: "speech" as const, effect: "deny" as const, origin: "creator" as const, evidence: "purely procedural audio" },
+    ],
+  };
+  runtime.bindCreatorMediaPolicy(projectId, historicalPolicy);
+
+  // 1. AI automatic creation (caller="agent" or omitted default) MUST STILL BE STRICTLY BLOCKED!
+  await expect(runtime.generateModel3d(
+    { projectId, caller: "agent", providerId: "voxa3d", idempotencyKey: "agent-3d-blocked", prompt: "sports car" },
+    signal,
+  )).rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
+  await expect(runtime.generateModel3d(
+    { projectId, providerId: "voxa3d", idempotencyKey: "default-3d-blocked", prompt: "sports car" },
+    signal,
+  )).rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
+  await expect(runtime.generateImageOperation(
+    { projectId, caller: "agent", providerId: "openai", idempotencyKey: "agent-img-blocked", prompt: "crate" },
+    signal,
+  )).rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
+  await expect(runtime.generateSfx(
+    { projectId, caller: "agent", providerId: "elevenlabs", idempotencyKey: "agent-sfx-blocked", prompt: "engine" },
+    signal,
+  )).rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
+  await expect(runtime.generateTts(
+    { projectId, caller: "agent", providerId: "openai", idempotencyKey: "agent-tts-blocked", text: "go" },
+    signal,
+  )).rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
+  expect(fetchImpl).not.toHaveBeenCalled();
+
+  // 2. Manual workshop operations (caller="workbench") MUST SUCCEED even with historical mediaPolicy denying all media!
+  const wbModel = await runtime.generateModel3d(
+    {
+      projectId,
+      caller: "workbench",
+      providerId: "voxa3d",
+      idempotencyKey: "wb-3d-allowed",
+      prompt: "sports car",
+      mode: "image-to-3d",
+      referenceImage: { dataBase64: png.toString("base64"), mediaType: "image/png" },
+    },
+    signal,
+  );
+  expect(wbModel.outcome).toBe("completed");
+  expect(job("model3d", "wb-3d-allowed")?.status).toBe("completed");
+
+  const wbImage = await runtime.generateImageOperation(
+    { projectId, caller: "workbench", providerId: "openai", idempotencyKey: "wb-img-allowed", prompt: "crate" },
+    signal,
+  );
+  expect(wbImage.outcome).toBe("completed");
+
+  const wbSfx = await runtime.generateSfx(
+    { projectId, caller: "workbench", providerId: "elevenlabs", idempotencyKey: "wb-sfx-allowed", prompt: "engine rev" },
+    signal,
+  );
+  expect(wbSfx.outcome).toBe("completed");
+
+  const wbTts = await runtime.generateTts(
+    { projectId, caller: "workbench", providerId: "openai", idempotencyKey: "wb-tts-allowed", text: "ready" },
+    signal,
+  );
+  expect(wbTts.bytesBase64.length).toBeGreaterThan(0);
+
+  const wbResume = await runtime.resumeMediaOperation(projectId, "model3d", "wb-3d-allowed", signal, { caller: "workbench" });
+  expect(wbResume.result.outcome).toBe("completed");
+});

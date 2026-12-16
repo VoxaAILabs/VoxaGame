@@ -227,7 +227,13 @@ export function attachStudioHost(
     resolve: (result: ImageAssetGenerationOutcome) => void;
     reject: (err: Error) => void;
   }>();
-  async function recoverImage(projectId: string, operationId: string | undefined, turnToken: string | undefined, signal?: AbortSignal) {
+  async function recoverImage(
+    projectId: string,
+    operationId: string | undefined,
+    turnToken: string | undefined,
+    signal?: AbortSignal,
+    caller?: "workbench" | "director",
+  ) {
     if (!operationId) throw new Error("Image recovery requires an operation ID");
     signal?.throwIfAborted();
     const runId = randomUUID();
@@ -247,7 +253,14 @@ export function attachStudioHost(
       });
       signal?.addEventListener("abort", onAbort, { once: true });
       try {
-        post({ type: "recover_image_gen", runId, projectId, operationId, ...(turnToken ? { turnToken } : {}) });
+        post({
+          type: "recover_image_gen",
+          runId,
+          projectId,
+          operationId,
+          ...(turnToken ? { turnToken } : {}),
+          ...(caller ? { caller } : {}),
+        });
       } catch (err) {
         settle();
         reject(err);
@@ -596,7 +609,7 @@ export function attachStudioHost(
       };
       return proxySession;
     },
-    mediaProviderFactory: ({ turnToken, projectId }) => ({
+    mediaProviderFactory: ({ turnToken, projectId, caller }) => ({
       providerAccountId: "media-default",
       modelName: "auto-image",
       provider: {
@@ -609,7 +622,7 @@ export function attachStudioHost(
         },
         ...(projectId ? {
           async checkJobStatus(query: { idempotencyKey?: string }, signal?: AbortSignal) {
-            const result = await recoverImage(projectId, query.idempotencyKey, turnToken, signal);
+            const result = await recoverImage(projectId, query.idempotencyKey, turnToken, signal, caller);
             return {
               status: result.outcome,
               ...(result.providerJobId ? { providerJobId: result.providerJobId } : {}),
@@ -618,7 +631,7 @@ export function attachStudioHost(
             };
           },
           async fetchJobArtifact(query: { idempotencyKey?: string }, signal?: AbortSignal) {
-            const result = await recoverImage(projectId, query.idempotencyKey, turnToken, signal);
+            const result = await recoverImage(projectId, query.idempotencyKey, turnToken, signal, caller);
             if (result.outcome !== "completed") throw new Error("Image artifact is not ready to collect");
             return {
               bytes: Buffer.from(result.bytesBase64, "base64"), mediaType: result.mediaType,
@@ -666,6 +679,7 @@ export function attachStudioHost(
               ...(turnToken ? { turnToken } : {}),
               params: {
                 ...(projectId ? { projectId } : {}),
+                ...(caller ? { caller } : {}),
                 prompt: req.prompt,
                 ...(req.providerId ? { providerId: req.providerId } : {}),
                 ...(req.modelId ? { modelId: req.modelId } : {}),
@@ -686,7 +700,7 @@ export function attachStudioHost(
         },
       },
     }),
-    ttsProviderFactory: ({ turnToken, projectId }) => ({
+    ttsProviderFactory: ({ turnToken, projectId, caller }) => ({
       generateTts(req, signal) {
         if (signal?.aborted) {
           const err = new Error("TTS generation cancelled");
@@ -717,6 +731,7 @@ export function attachStudioHost(
             ...(turnToken ? { turnToken } : {}),
             params: {
               ...(projectId ? { projectId } : {}),
+              ...(caller ? { caller } : {}),
               text: req.text,
               ...(req.providerId ? { providerId: req.providerId } : {}),
               ...(req.voice ? { voice: req.voice } : {}),

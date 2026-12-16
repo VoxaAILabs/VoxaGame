@@ -214,7 +214,7 @@ it("previews during a write, rejects stale adoption, saves the inspected hash an
   await expect(host.readLocal3d({ ...identity, candidateId: result.candidateId })).rejects.toThrow("EXPIRED");
 }, 90_000);
 
-it("rejects candidate tampering, stale sessions and policy revocation before adoption", async () => {
+it("rejects candidate tampering and stale sessions while allowing manual local adoption regardless of historical mediaPolicy", async () => {
   const { host, req, identity, wait, calls } = await setup();
   const result = host.startLocal3d(req);
   const state = await wait(result.candidateId);
@@ -224,10 +224,10 @@ it("rejects candidate tampering, stale sessions and policy revocation before ado
   await expect(host.readLocal3d({ ...adoption, sessionId: "changed" })).rejects.toThrow(/session has changed/);
   const ctx = host["requireProject"]();
   ctx.project.mediaPolicy = { version: 1, rules: [{ source: "local", effect: "deny", origin: "creator", evidence: "deny" }] };
-  await expect(host.adoptLocal3d(adoption)).rejects.toThrow("POLICY_BLOCKED");
-  delete ctx.project.mediaPolicy;
   await writeFile(path.join(root, "candidate.glb"), Buffer.from("changed"));
   await expect(host.readLocal3d({ ...adoption, includeGlb: true })).rejects.toThrow("HASH_MISMATCH");
+  expect(await host.adoptLocal3d(adoption)).toMatchObject({ committed: false });
+  delete ctx.project.mediaPolicy;
 });
 
 it("preserves a parent after natural-language deltas and separates static previews from rig and wheel evidence", async () => {
@@ -469,19 +469,19 @@ it("L2: defers execution timeout until after dequeue, gives Blender 600s, repair
   }
 });
 
-it("allows a local job under external restrictions and aborts the live request on local revocation", async () => {
-  const { host, req, wait, calls } = await setup(async r => {
-    await new Promise<void>(resolve => r.signal!.addEventListener("abort", () => resolve(), { once: true }));
+it("allows a manual local workshop job even when historical mediaPolicy changes mid-flight, and still aborts on explicit cancellation", async () => {
+  const { host, req, identity, wait, calls } = await setup(async () => {
+    const ctx = host["requireProject"]();
+    ctx.project.mediaPolicy?.rules.push({ source: "local", effect: "deny", origin: "creator", evidence: "local" });
     return author();
   });
   const ctx = host["requireProject"]();
   ctx.project.mediaPolicy = { version: 1, rules: [{ source: "model3d", effect: "deny", origin: "creator", evidence: "external" }] };
   const job = host.startLocal3d(req);
-  await vi.waitFor(() => expect(calls).toHaveLength(1));
-  ctx.project.mediaPolicy.rules.push({ source: "local", effect: "deny", origin: "creator", evidence: "local" });
   const result = await wait(job.candidateId);
-  expect(result.stage).toBe("cancelled");
-  expect(calls[0]!.signal!.aborted).toBe(true);
+  expect(calls).toHaveLength(1);
+  expect(result).toMatchObject({ stage: "preview_ready", adoptable: true });
+  expect(await host.getLocal3dCapabilities(identity)).toMatchObject({ eligible: true, reasonCode: "ready" });
 });
 
 it("cancels queued and active model runs by id and waits through late provider settlement", async () => {
@@ -1496,16 +1496,17 @@ it("PR3 security & provenance matrix: distinguishes Voxa3D/cloud/user-upload/con
   const freshRef = await host.resolveModelSource({ ...id3, relPath: validJobPath });
   expect(freshRef.editKind).toBe("script_refine");
 
-  // Policy revocation blocks edit and invalidates existing sourceRef
+  // Historical mediaPolicy on the project must NEVER block manual workshop resolveModelSource or script refinement
   const ctx3 = host["requireProject"]();
   ctx3.project.mediaPolicy = { version: 1, rules: [{ source: "local", effect: "deny", origin: "creator", evidence: "deny" }] };
   expect(await host.resolveModelSource({ ...id3, relPath: validJobPath })).toMatchObject({
-    origin: "blender", editKind: "none", reasonCode: "policy_blocked",
+    origin: "blender", editKind: "script_refine",
   });
-  expect(() => host.startLocal3d({
+  const startedUnderPolicy = host.startLocal3d({
     ...id3, idempotencyKey: randomUUID(), category: "vehicle", prompt: "",
-    parentSourceRef: freshRef.sourceRef!, editInstruction: "after policy deny",
-  })).toThrow("POLICY_BLOCKED");
+    parentSourceRef: freshRef.sourceRef!, editInstruction: "after historical policy",
+  });
+  await host.cancelLocal3d({ ...id3, jobId: startedUnderPolicy.jobId });
   delete ctx3.project.mediaPolicy;
 
   // Script tampering on disk -> script_tampered, no sourceRef!
@@ -1843,17 +1844,32 @@ it("Item 304: cleanup rm failure never masks primary failure and cancel race set
   expect(cancelledState.failureDetail).toBeUndefined();
 }, 60_000);
 
-it("allows music permission changes during authoring and still checks reference restrictions", async () => {
+it("allows manual local 3D generation with stage/local reference images under historical mediaPolicy restrictions", async () => {
   const { host, req, wait } = await setup(async () => {
     host["requireProject"]().project.mediaPolicy = { version: 1, rules: [
       { source: "music", effect: "deny", origin: "creator", evidence: "music" },
       { source: "image", effect: "deny", origin: "creator", evidence: "image" },
+      { source: "reference", effect: "deny", origin: "creator", evidence: "reference" },
     ] };
     return author();
   });
   expect(await wait(host.startLocal3d(req).candidateId)).toMatchObject({ stage: "preview_ready", adoptable: true });
-  expect(() => host.startLocal3d({ ...req, idempotencyKey: randomUUID(),
-    referenceImage: { dataBase64: "AA==" } })).toThrow("POLICY_BLOCKED");
+  const validPng = encodePngRgba({ width: 1, height: 1, rgba: new Uint8Array([255, 127, 0, 255]) });
+  const refJob = host.startLocal3d({
+    ...req,
+    idempotencyKey: randomUUID(),
+    referenceImage: { dataBase64: validPng.toString("base64") },
+  });
+  expect(await wait(refJob.candidateId)).toMatchObject({ stage: "preview_ready", adoptable: true });
+  // Real image-validation security gate still rejects malformed non-image bytes!
+  const invalidRefJob = host.startLocal3d({
+    ...req,
+    idempotencyKey: randomUUID(),
+    referenceImage: { dataBase64: "AA==" },
+  });
+  const invalidRefRes = await wait(invalidRefJob.candidateId);
+  expect(invalidRefRes.stage).toBe("failed");
+  expect(invalidRefRes.errorCode).not.toBe("POLICY_BLOCKED");
 });
 
 it("keeps the original slot unchanged when explicitly saving a non-T-pose static copy", async () => {
@@ -2600,3 +2616,121 @@ it("PR4 security & M1 negative gates: rejects disk drift on replace_slot and und
     expired.mockRestore();
   }
 }, 120_000);
+
+it("Item 312: reproduces historical creation-job.json mediaPolicy (reference/model3d/image/downloads deny) and allows full manual local 3D reference + adopt + slot replace + undo", async () => {
+  const { host, req, identity, wait } = await setup();
+  await host.ensureV1Bootstrapped({ projectId: identity.projectId });
+  const ctx = host["requireProject"]();
+  ctx.project.mediaPolicy = {
+    version: 1,
+    rules: [
+      { source: "local", effect: "allow", origin: "creator", evidence: "using Blender" },
+      { source: "model3d", effect: "deny", origin: "creator", evidence: "Build everything from scratch without external assets" },
+      { source: "downloads", effect: "deny", origin: "creator", evidence: "Build everything from scratch without external assets" },
+      { source: "image", effect: "deny", origin: "creator", evidence: "Build everything from scratch without external assets" },
+      { source: "reference", effect: "deny", origin: "creator", evidence: "Build everything from scratch without external assets" },
+    ],
+  };
+
+  expect(await host.getLocal3dCapabilities(identity)).toMatchObject({ eligible: true, reasonCode: "ready" });
+  const stageRefPng = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(180) });
+  const started = host.startLocal3d({
+    ...req,
+    category: "vehicle",
+    prompt: "优化这个车，让它达到3a游戏中的高品质",
+    referenceImage: { dataBase64: stageRefPng.toString("base64") },
+    idempotencyKey: randomUUID(),
+  });
+  const state = await wait(started.candidateId);
+  expect(state).toMatchObject({ stage: "preview_ready", adoptable: true });
+  expect(state.errorCode).toBeUndefined();
+
+  const saved = await host.adoptLocal3d({
+    ...identity,
+    candidateId: state.candidateId,
+    category: "vehicle",
+    expectedRevision: state.expectedRevision,
+    expectedCasVersion: state.expectedCasVersion,
+    writeToken: randomUUID(),
+  });
+  expect(saved.committed).toBe(true);
+});
+
+it("Item 312: auto-repairs non-dangerous unlisted imports while rejecting high-risk imports immediately with 0 retries and blockedModule", async () => {
+  let mode: "unlisted_recover" | "unlisted_exhaust" | "high_risk_os" | "high_risk_subprocess" | "high_risk_socket" | "high_risk_io_utils" = "unlisted_recover";
+  const seenRepairGuidance: string[] = [];
+
+  const { host, req, wait } = await setup(async (r, callIndex) => {
+    seenRepairGuidance.push(r.userPrompt);
+    if (mode === "unlisted_recover") {
+      if (r.userPrompt.includes("UNLISTED_IMPORT_")) return author();
+      return JSON.stringify({
+        script: "import nonexistent_math_helper\n" + script,
+        params: { width: { type: "number", value: 1, min: 0.5, max: 3 } },
+        preserveNodes: ["Body"],
+      });
+    }
+    if (mode === "unlisted_exhaust") {
+      return JSON.stringify({
+        script: `import nonexistent_helper_${callIndex}\n` + script,
+        params: { width: { type: "number", value: 1, min: 0.5, max: 3 } },
+        preserveNodes: ["Body"],
+      });
+    }
+    const badImport =
+      mode === "high_risk_os" ? "import os" :
+      mode === "high_risk_subprocess" ? "import subprocess" :
+      mode === "high_risk_socket" ? "import socket" :
+      "from bpy_extras.io_utils import ExportHelper";
+    return JSON.stringify({
+      script: `${badImport}\n${script}`,
+      params: { width: { type: "number", value: 1, min: 0.5, max: 3 } },
+      preserveNodes: ["Body"],
+    });
+  });
+
+  // 1. Non-dangerous unlisted import enters bounded auto-repair and succeeds on attempt 2!
+  mode = "unlisted_recover";
+  const recovered = await wait(host.startLocal3d({ ...req, idempotencyKey: randomUUID() }).candidateId);
+  expect(recovered).toMatchObject({ stage: "preview_ready", adoptable: true, modelCalls: 2 });
+  expect(seenRepairGuidance.some((g) => g.includes("nonexistent_math_helper"))).toBe(true);
+
+  // 2. Repeated distinct unlisted imports consume repair budget (2 repair rounds) and report blockedModule
+  mode = "unlisted_exhaust";
+  const exhausted = await wait(host.startLocal3d({ ...req, idempotencyKey: randomUUID() }).candidateId);
+  expect(exhausted).toMatchObject({
+    stage: "failed",
+    errorCode: "SCRIPT_SECURITY_REJECTED",
+    modelCalls: 3,
+    failureDetail: {
+      stage: "static_check",
+      reasonCode: "SCRIPT_SECURITY_REJECTED",
+      ruleId: "workshop_forbidden_import",
+      resourceCounts: { modelCalls: 3, repairRounds: 2 },
+    },
+  });
+  expect(exhausted.failureDetail?.blockedModule).toMatch(/^nonexistent_helper_\d+$/);
+
+  // 3. High-risk imports MUST fail immediately with 0 repair rounds and record sanitized blockedModule
+  for (const [m, expectedMod] of [
+    ["high_risk_os", "os"],
+    ["high_risk_subprocess", "subprocess"],
+    ["high_risk_socket", "socket"],
+    ["high_risk_io_utils", "bpy_extras.io_utils"],
+  ] as const) {
+    mode = m;
+    const failed = await wait(host.startLocal3d({ ...req, idempotencyKey: randomUUID() }).candidateId);
+    expect(failed, m).toMatchObject({
+      stage: "failed",
+      errorCode: "SCRIPT_SECURITY_REJECTED",
+      modelCalls: 1,
+      failureDetail: {
+        stage: "static_check",
+        reasonCode: "SCRIPT_SECURITY_REJECTED",
+        ruleId: "ast_forbidden_import",
+        blockedModule: expectedMod,
+        resourceCounts: { modelCalls: 1, repairRounds: 0 },
+      },
+    });
+  }
+});

@@ -1210,6 +1210,19 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
     const inlinePngUrl = `data:image/png;base64,${image.toString("base64")}`;
     await invoke(IPC_CHANNELS.startLocal3d, { ...localReq, referenceImage: { dataUrl: inlinePngUrl } });
     expect(call).toHaveBeenLastCalledWith("startLocal3d", { ...localReq, referenceImage: { dataBase64: image.toString("base64") } });
+    // Item 312: historical mediaPolicy (reference/model3d/image/downloads deny) must NOT block manual workshop startLocal3d with stage reference
+    await invoke(IPC_CHANNELS.startLocal3d, {
+      ...localReq,
+      category: "vehicle",
+      prompt: "优化这个车，让它达到3a游戏中的高品质",
+      referenceImage: { dataUrl: inlinePngUrl },
+    });
+    expect(call).toHaveBeenLastCalledWith("startLocal3d", {
+      ...localReq,
+      category: "vehicle",
+      prompt: "优化这个车，让它达到3a游戏中的高品质",
+      referenceImage: { dataBase64: image.toString("base64") },
+    });
     await expect(
       invoke(IPC_CHANNELS.startLocal3d, { ...localReq, referenceImage: { dataUrl: "data:image/svg+xml;base64,PHN2Zz4=" } }),
     ).rejects.toThrow();
@@ -1875,9 +1888,9 @@ it("fences paid media IPC, stages asset writes on the worker, and restricts work
     });
     const resume = { ...ids, kind: "sfx", operationId: "operation-1" };
     await expect(invoke(IPC_CHANNELS.resumeMediaOperation, resume)).resolves.toMatchObject({ kind: "sfx", operationId: "operation-1" });
-    expect(resumeMediaOperation).toHaveBeenCalledWith(projectId, "sfx", "operation-1", expect.any(AbortSignal));
+    expect(resumeMediaOperation).toHaveBeenCalledWith(projectId, "sfx", "operation-1", expect.any(AbortSignal), { caller: "workbench" });
     await expect(invoke(IPC_CHANNELS.resumeMediaOperation, { ...resume, waitSeconds: 0 })).resolves.toMatchObject({ kind: "sfx" });
-    expect(resumeMediaOperation).toHaveBeenLastCalledWith(projectId, "sfx", "operation-1", expect.any(AbortSignal), { waitBudgetMs: 0 });
+    expect(resumeMediaOperation).toHaveBeenLastCalledWith(projectId, "sfx", "operation-1", expect.any(AbortSignal), { caller: "workbench", waitBudgetMs: 0 });
     const notice = {
       jobId: "job-1", projectId, operationId: "operation-1", kind: "sfx", outcome: "completed",
       provider: "fixture", model: "fixture", settledAt: new Date().toISOString(), version: 1,

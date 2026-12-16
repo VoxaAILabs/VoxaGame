@@ -13,6 +13,7 @@ import {
   buildMacosSeatbeltProfile,
   checkBlenderPythonScriptSafety,
   runBlenderInSandbox,
+  sanitizeBlockedModuleName,
   scanBlenderJobOutputs,
   verifyBlenderOsSandbox,
 } from "./blender-sandbox.js";
@@ -476,4 +477,100 @@ it("Plan A: keeps Layer-1 workshop static checks and Layer-2 Python AST guard 10
   );
   expect(res.code, res.stderr || res.stdout).toBe(0);
   expect(res.stdout).toContain("PLAN_A_AST_OK:");
+}, 45_000);
+
+it("Item 312: allows numpy/bl_math/safe bpy_extras/stdlib, separates repairable unlisted imports from 0-retry high-risk imports, and keeps Layer-1/Layer-2 aligned", async () => {
+  const allowedSamples = [
+    "import numpy as np\nimport numpy.linalg as la\nfrom numpy.random import default_rng\nfrom numpy.fft import fft\nfrom numpy.polynomial import Polynomial\n",
+    "import bl_math\nfrom bl_math import clamp, lerp, smoothstep\n",
+    "from bpy_extras.object_utils import object_data_add\nfrom bpy_extras.mesh_utils import mesh_linked_uv_islands\nfrom bpy_extras.node_shader_utils import PrincipledBSDFWrapper\nfrom bpy_extras.bmesh_utils import bmesh_linked_uv_islands\nfrom bpy_extras.view3d_utils import region_2d_to_vector_3d\nfrom bpy_extras.anim_utils import bake_action\nfrom bpy_extras.armature_utils import MirrorBone\n",
+    "from bpy_extras import object_utils, mesh_utils\n",
+    "import operator, string, cmath, numbers, abc, contextlib, struct, hashlib, uuid, textwrap, unicodedata, pprint\n",
+    "try: import numpy as np\nexcept ImportError: np = None\n",
+  ];
+  for (const sample of allowedSamples) {
+    const check = checkBlenderPythonScriptSafety(sample, sha256Hex(Buffer.from(sample, "utf8")), { workshopScope: true });
+    expect(check.ok, sample).toBe(true);
+  }
+
+  const highRiskSamples: Array<{ code: string; blockedModule: string; line: number }> = [
+    { code: "import os\n", blockedModule: "os", line: 1 },
+    { code: "import subprocess\n", blockedModule: "subprocess", line: 1 },
+    { code: "import socket\n", blockedModule: "socket", line: 1 },
+    { code: "from bpy_extras.io_utils import ExportHelper\n", blockedModule: "bpy_extras.io_utils", line: 1 },
+    { code: "from bpy_extras import io_utils\n", blockedModule: "bpy_extras.io_utils", line: 1 },
+    { code: "try: import os\nexcept Exception:\n    pass\n", blockedModule: "os", line: 1 },
+    { code: "import math, \\\n    subprocess\n", blockedModule: "subprocess", line: 2 },
+    { code: "from bpy_extras import (\n    object_utils,\n    io_utils,\n)\n", blockedModule: "bpy_extras.io_utils", line: 1 },
+    { code: "from numpy import ctypeslib\n", blockedModule: "numpy.ctypeslib", line: 1 },
+    { code: "from numpy import load\n", blockedModule: "numpy.load", line: 1 },
+    // Mixed unlisted + high-risk: high-risk must always win!
+    { code: "import nonexistent_math_helper\nimport os\n", blockedModule: "os", line: 2 },
+  ];
+  for (const tc of highRiskSamples) {
+    const check = checkBlenderPythonScriptSafety(tc.code, sha256Hex(Buffer.from(tc.code, "utf8")), { workshopScope: true });
+    expect(check.ok, tc.code).toBe(false);
+    expect(check.hasHighRiskViolation, tc.code).toBe(true);
+    expect(check.firstRuleId, tc.code).toBe("ast_forbidden_import");
+    expect(check.firstBlockedModule, tc.code).toBe(tc.blockedModule);
+    expect(check.firstViolationLine, tc.code).toBe(tc.line);
+  }
+
+  const unlistedSamples: Array<{ code: string; blockedModule: string }> = [
+    { code: "import nonexistent_math_helper\n", blockedModule: "nonexistent_math_helper" },
+    { code: "from scipy.spatial import ConvexHull\n", blockedModule: "scipy.spatial" },
+    { code: "import bpy_extras\n", blockedModule: "bpy_extras" },
+    { code: "try: import nonexistent_math_helper\nexcept ImportError:\n    pass\n", blockedModule: "nonexistent_math_helper" },
+  ];
+  for (const tc of unlistedSamples) {
+    const check = checkBlenderPythonScriptSafety(tc.code, sha256Hex(Buffer.from(tc.code, "utf8")), { workshopScope: true });
+    expect(check.ok, tc.code).toBe(false);
+    expect(check.hasHighRiskViolation, tc.code).toBe(false);
+    expect(check.firstRuleId, tc.code).toBe("workshop_forbidden_import");
+    expect(check.firstBlockedModule, tc.code).toBe(tc.blockedModule);
+  }
+
+  // Sanitizer never leaks file paths or shell characters.
+  expect(sanitizeBlockedModuleName("bpy_extras.io_utils")).toBe("bpy_extras.io_utils");
+  expect(sanitizeBlockedModuleName("/Users/alice/secret.py")).toBeUndefined();
+  expect(sanitizeBlockedModuleName("os; rm -rf /")).toBeUndefined();
+  expect(sanitizeBlockedModuleName("../escape")).toBeUndefined();
+
+  // Verify Layer-2 CPython AST guard matches Layer-1 on every single sample!
+  const discovery = await discoverBlenderCli();
+  if (!discovery.compatible || !discovery.realPath) return;
+  const dir = await makeTempDir("pm-item312-ast-");
+  const probePath = path.join(dir, "check_item312_ast.py");
+  const pyCode = [
+    BLENDER_PYTHON_AST_GUARD_SNIPPET,
+    "import json",
+    `allowed = ${JSON.stringify(allowedSamples)}`,
+    `high_risk = ${JSON.stringify(highRiskSamples)}`,
+    `unlisted = ${JSON.stringify(unlistedSamples)}`,
+    "for src in allowed:",
+    "    pm_verify_sandboxed_script_ast(src, None, workshop_scope=True)",
+    "for tc in high_risk:",
+    "    try:",
+    "        pm_verify_sandboxed_script_ast(tc['code'], None, workshop_scope=True)",
+    "        raise AssertionError('Expected AST_FORBIDDEN_IMPORT for: ' + tc['code'])",
+    "    except PermissionError as exc:",
+    "        msg = str(exc)",
+    "        assert f\"AST_FORBIDDEN_IMPORT:{tc['blockedModule']}\" in msg, f'Got {msg} for {tc}'",
+    "for tc in unlisted:",
+    "    try:",
+    "        pm_verify_sandboxed_script_ast(tc['code'], None, workshop_scope=True)",
+    "        raise AssertionError('Expected AST_UNLISTED_WORKSHOP_IMPORT for: ' + tc['code'])",
+    "    except PermissionError as exc:",
+    "        msg = str(exc)",
+    "        assert f\"AST_UNLISTED_WORKSHOP_IMPORT:{tc['blockedModule']}\" in msg, f'Got {msg} for {tc}'",
+    "print('ITEM312_AST_ALIGNED_OK')",
+  ].join("\n");
+  await writeFile(probePath, pyCode, "utf8");
+  const res = await runProcessCollect(
+    discovery.realPath,
+    ["--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1", "--python", probePath],
+    { cwd: dir, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, timeoutMs: 30_000 },
+  );
+  expect(res.code, res.stderr || res.stdout).toBe(0);
+  expect(res.stdout).toContain("ITEM312_AST_ALIGNED_OK");
 }, 45_000);

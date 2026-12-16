@@ -82,3 +82,18 @@ it("matches whole slots or path components without extending paid grants", () =>
     expect(mediaDecision(allow, "model3d", { slot })).toBe("unspecified");
   }
 });
+
+it("Item 312: does not emit spurious explicit reference:deny for from-scratch external-asset prompts while still blocking AI external media", () => {
+  const prompt = "Build everything from scratch without external assets using Blender.";
+  const policy = creatorMediaPolicy(prompt);
+  expect(policy.rules.some((r) => r.source === "reference")).toBe(false);
+  expect(mediaBlocked(policy, "model3d")).toBe(true);
+  expect(mediaBlocked(policy, "downloads")).toBe(true);
+  expect(mediaBlocked(policy, "image")).toBe(true);
+  expect(mediaBlocked(policy, "local")).toBe(false);
+  // AI auto-creation still inherits image denial for external reference-image generation.
+  expect(mediaBlocked(policy, "reference")).toBe(true);
+
+  const explicitNoRef = creatorMediaPolicy("Do not use reference images for this scene.");
+  expect(explicitNoRef.rules.some((r) => r.source === "reference" && r.effect === "deny")).toBe(true);
+});

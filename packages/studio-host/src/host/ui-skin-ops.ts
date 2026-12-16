@@ -804,7 +804,11 @@ async function runUiSkinAction(
       });
     }
 
-    const handle = await providerFactory({ turnToken, projectId: ctx.project.projectId });
+    const handle = await providerFactory({
+      turnToken,
+      projectId: ctx.project.projectId,
+      caller: "workbench",
+    });
     if (!handle) {
       throw new Error("当前未启用生图引擎：请先在「设置 → 服务商」连接支持图片能力的服务商。");
     }

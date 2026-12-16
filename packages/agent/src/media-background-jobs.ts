@@ -66,6 +66,7 @@ export interface RunOrAttachBackgroundMediaJobParams<TOutcome> {
   providerJobId?: string;
   outputPath?: string;
   noticeScope?: string;
+  userInitiated?: boolean;
   waitBudgetMs?: number;
   waitSignal?: AbortSignal;
   start: (ctx: BackgroundMediaJobStartContext) => Promise<TOutcome>;
@@ -93,6 +94,7 @@ interface ActiveEntry<TOutcome> {
   readonly operationId: string;
   readonly outputPath?: string;
   readonly noticeScope?: string;
+  readonly userInitiated?: boolean;
   provider: string;
   model: string;
   providerJobId?: string;
@@ -384,6 +386,7 @@ export class BackgroundMediaJobManager {
       operationId: params.operationId,
       ...(params.outputPath ? { outputPath: redactMediaProviderText(params.outputPath) } : {}),
       ...(params.noticeScope ? { noticeScope: params.noticeScope } : {}),
+      ...(params.userInitiated ? { userInitiated: true } : {}),
       provider: redactMediaProviderText(params.provider),
       model: redactMediaProviderText(params.model),
       ...(providerJobId ? { providerJobId } : {}),
@@ -414,6 +417,7 @@ export class BackgroundMediaJobManager {
 
   revoke(projectId: string, denied: (kind: MediaOperationKind, provider: string, outputPath?: string, operationId?: string) => boolean) {
     for (const entry of this.active.values()) {
+      if (entry.userInitiated) continue;
       if (entry.projectId === projectId && denied(entry.kind, entry.provider, entry.outputPath, entry.operationId)) {
         entry.controller.abort(makeAbortError("Creator permission revoked. Remote completion is unknown."));
       }

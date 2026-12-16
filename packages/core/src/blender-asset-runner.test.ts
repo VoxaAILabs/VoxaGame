@@ -991,6 +991,53 @@ fi
         exitCode: 1,
       },
     });
+
+    expect(
+      classifyBlenderExitFailure(
+        'Traceback (most recent call last):\n  File "<sandboxed-script>", line 17, in <module>\nPermissionError: AST_FORBIDDEN_IMPORT:bpy_extras.io_utils at <sandboxed-script>:17\n',
+        1,
+      ),
+    ).toMatchObject({
+      status: "sandbox_rejected",
+      errorCode: "SANDBOX_VIOLATION",
+      failureDetail: {
+        ruleId: "ast_forbidden_import",
+        blockedModule: "bpy_extras.io_utils",
+        exceptionType: "PermissionError",
+        lineNumber: 17,
+      },
+    });
+
+    expect(
+      classifyBlenderExitFailure(
+        'Traceback (most recent call last):\n  File "<sandboxed-script>", line 9, in <module>\nPermissionError: AST_UNLISTED_WORKSHOP_IMPORT:nonexistent_math_helper at <sandboxed-script>:9\n',
+        1,
+      ),
+    ).toMatchObject({
+      status: "sandbox_rejected",
+      errorCode: "SANDBOX_VIOLATION",
+      failureDetail: {
+        ruleId: "workshop_forbidden_import",
+        blockedModule: "nonexistent_math_helper",
+        exceptionType: "PermissionError",
+        lineNumber: 9,
+      },
+    });
+
+    expect(
+      classifyBlenderExitFailure(
+        "Traceback (most recent call last):\n  File \"<sandboxed-script>\", line 4, in <module>\nModuleNotFoundError: No module named 'foo_bar'\n",
+        1,
+      ),
+    ).toMatchObject({
+      status: "failed",
+      errorCode: "BLENDER_EXIT_NONZERO",
+      failureDetail: {
+        exceptionType: "ModuleNotFoundError",
+        blockedModule: "foo_bar",
+        lineNumber: 4,
+      },
+    });
   });
 
   it(
@@ -1065,9 +1112,11 @@ fi
         expect(okReceipt.validation.dracoVerified).toBe(true);
 
         // 2. Plan A Negative Security Matrix (all blocked deterministically with ruleId, zero retries)
-        const forbiddenCases: Array<{ name: string; code: string; expectedRule: string }> = [
-          { name: "import-os", code: "import os\nbpy.ops.mesh.primitive_cube_add()", expectedRule: "ast_forbidden_import" },
-          { name: "import-subprocess", code: "import subprocess\nbpy.ops.mesh.primitive_cube_add()", expectedRule: "ast_forbidden_import" },
+        const forbiddenCases: Array<{ name: string; code: string; expectedRule: string; expectedBlockedModule?: string }> = [
+          { name: "import-os", code: "import os\nbpy.ops.mesh.primitive_cube_add()", expectedRule: "ast_forbidden_import", expectedBlockedModule: "os" },
+          { name: "import-subprocess", code: "import subprocess\nbpy.ops.mesh.primitive_cube_add()", expectedRule: "ast_forbidden_import", expectedBlockedModule: "subprocess" },
+          { name: "import-socket", code: "import socket\nbpy.ops.mesh.primitive_cube_add()", expectedRule: "ast_forbidden_import", expectedBlockedModule: "socket" },
+          { name: "import-io-utils", code: "from bpy_extras.io_utils import ExportHelper\nbpy.ops.mesh.primitive_cube_add()", expectedRule: "ast_forbidden_import", expectedBlockedModule: "bpy_extras.io_utils" },
           { name: "open-call", code: "f = open('x.txt', 'w')\nf.write('no')", expectedRule: "workshop_forbidden_builtin" },
           { name: "eval-call", code: "x = eval('1 + 1')", expectedRule: "ast_forbidden_call" },
           { name: "dunder-import", code: "m = __import__('os')", expectedRule: "ast_forbidden_call" },
@@ -1101,8 +1150,56 @@ fi
             stage: "static_check",
             reasonCode: "SCRIPT_SECURITY_REJECTED",
             ruleId: tc.expectedRule,
+            ...(tc.expectedBlockedModule ? { blockedModule: tc.expectedBlockedModule } : {}),
           });
         }
+
+        // 2b. Item 312 Real Blender 5.3.0 Seatbelt Positive: numpy + bl_math + bpy_extras.object_utils + operator + string
+        const mathRichScript = [
+          "import numpy as np",
+          "import numpy.linalg as la",
+          "import bl_math",
+          "from bpy_extras.object_utils import object_data_add",
+          "import operator, string",
+          "def build_math_mesh():",
+          "    scale = float(bl_math.lerp(0.8, 1.4, 0.5)) * float(PM_PARAMS['scale'])",
+          "    pts = np.array([[0.0, 0.0, 0.0], [scale, 0.0, 0.0], [scale, scale, 0.0], [0.0, scale, 0.0],",
+          "                    [0.0, 0.0, scale], [scale, 0.0, scale], [scale, scale, scale], [0.0, scale, scale]], dtype=np.float64)",
+          "    norm_len = float(la.norm(pts[1] - pts[0]))",
+          "    assert operator.gt(norm_len, 0.0) and 'M' in string.ascii_uppercase",
+          "    mesh = bpy.data.meshes.new('MathMeshData')",
+          "    mesh.from_pydata(pts.tolist(), [], [(0,1,2,3),(4,7,6,5),(0,4,5,1),(1,5,6,2),(2,6,7,3),(3,7,4,0)])",
+          "    mesh.update()",
+          "    obj = object_data_add(bpy.context, mesh, name='MathHero')",
+          "    obj.name = 'MathHero'",
+          "build_math_mesh()",
+        ].join("\n");
+        const mathReceipt = await executor.runAssetJob(
+          {
+            jobId: "item312-numpy-blmath-ok",
+            slotId: "math_hero",
+            mode: "sandboxed-script",
+            originMode: "strict-original",
+            seed: 312,
+            scriptSourceSha256: sha256Hex(Buffer.from(mathRichScript, "utf8")),
+            recipeParams: { scale: 1.0 },
+            preserveNodes: ["MathHero"],
+            wallClockLimitSec: 60,
+            maxOutputBytes: 16 * 1024 * 1024,
+            offlineOnly: true,
+          },
+          {
+            workspaceDir,
+            outputRelDir: "assets/item312-math-ok",
+            scriptSource: mathRichScript,
+            previewScope: true,
+          },
+        );
+        expect(mathReceipt.status, mathReceipt.errorMessage).toBe("completed");
+        expect(mathReceipt.sandboxMode).toBe("os-sandbox-verified");
+        expect(mathReceipt.validation.zeroExternalUris).toBe(true);
+        expect(mathReceipt.validation.zeroSymlinkEscapes).toBe(true);
+        expect(mathReceipt.validation.preservedNodeNames).toContain("MathHero");
 
         // 3. Real Blender 5.3.0 RuntimeError operator context error
         const ctxErrScript = [

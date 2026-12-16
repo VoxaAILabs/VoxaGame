@@ -1279,6 +1279,7 @@ export interface WorkerToMainImageGenRun {
   turnToken?: string;
   params: {
     projectId?: string;
+    caller?: "workbench" | "director";
     prompt: string;
     providerId?: string;
     modelId?: string;
@@ -1300,6 +1301,7 @@ export interface WorkerToMainTtsGenRun {
   turnToken?: string;
   params: {
     projectId?: string;
+    caller?: "workbench" | "director";
     text: string;
     providerId?: string;
     voice?: string;
@@ -1339,6 +1341,6 @@ export type WorkerToMainMessage =
   | WorkerToMainAgentCancel
   | WorkerToMainImageGenRun
   | WorkerToMainImageGenCancel
-  | { type: "recover_image_gen"; runId: string; projectId: string; operationId: string; turnToken?: string }
+  | { type: "recover_image_gen"; runId: string; projectId: string; operationId: string; turnToken?: string; caller?: "workbench" | "director" }
   | WorkerToMainTtsGenRun
   | WorkerToMainTtsGenCancel;

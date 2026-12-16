@@ -689,6 +689,7 @@ export class StudioWorkerBridge {
             .generateImage(
               {
                 ...(msg.params.projectId !== undefined ? { projectId: msg.params.projectId } : {}),
+                ...(msg.params.caller === "workbench" ? { caller: "workbench" as const } : {}),
                 prompt: msg.params.prompt,
                 ...(msg.params.providerId !== undefined ? { providerId: msg.params.providerId } : {}),
                 ...(msg.params.modelId !== undefined ? { modelId: msg.params.modelId } : {}),
@@ -733,7 +734,12 @@ export class StudioWorkerBridge {
           this.activeImageRuns.set(msg.runId, { ac, ...(msg.turnToken ? { turnToken: msg.turnToken } : {}) });
           void Promise.resolve().then(() => {
             if (!this.opts.aiRuntime) throw new Error("Main image generator is not configured");
-            return this.opts.aiRuntime.recoverWorkerImage(msg.projectId, msg.operationId, ac.signal);
+            return this.opts.aiRuntime.recoverWorkerImage(
+              msg.projectId,
+              msg.operationId,
+              ac.signal,
+              ...(msg.caller === "workbench" ? [{ caller: "workbench" as const }] : []),
+            );
           }).then((result) => {
             if (this.port === mainPort) this.safePost({ type: "image_gen_recovered", runId: msg.runId, result });
           }, (err: unknown) => {
@@ -765,7 +771,13 @@ export class StudioWorkerBridge {
             ...(msg.turnToken ? { turnToken: msg.turnToken } : {}),
           });
           void this.opts.aiRuntime
-            .generateTts(msg.params, ac.signal)
+            .generateTts(
+              {
+                ...msg.params,
+                ...(msg.params.caller === "workbench" ? { caller: "workbench" as const } : { caller: undefined }),
+              },
+              ac.signal,
+            )
             .then((res) => {
               this.activeTtsRuns.delete(msg.runId);
               this.safePost({
