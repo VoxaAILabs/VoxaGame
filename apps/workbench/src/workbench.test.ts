@@ -5308,7 +5308,7 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
         skills: { closeSkillMentionPopover: vi.fn() } as never,
         assets: { renderAssetsPanel: vi.fn() } as never,
         tuning: { renderTuningPanel: vi.fn() } as never,
-        preview: { hasUsableStageBox: () => true, captureStageFreezeUrl: vi.fn(), clearSelectionUi: vi.fn() } as never,
+        preview: { hasUsableStageBox: () => true, captureStageFreezeUrl: vi.fn(async () => null), clearSelectionUi: vi.fn() } as never,
         projects: { refreshSnapshot: vi.fn(async () => state.project.snapshot) } as never,
         revisions: { renderVersionPopover: vi.fn(), resetDiffComparison: vi.fn() } as never,
         stream: {
@@ -5443,6 +5443,105 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
         expect(dispatchEditCommand).not.toHaveBeenCalled();
         expect(submitAgentTurn).toHaveBeenCalledTimes(1);
         expect(dom.composerInput!.value).toBe("把这个改成蓝色");
+        turns.resetComposerAttachments();
+
+        // 6. Item 315: >1000-char plain-text prompt skips live-edit IPC and routes cleanly into submitAgentTurn
+        const resolveSpy = desktop.resolveDeclaredNaturalLanguageEdit as ReturnType<typeof vi.fn>;
+        resolveSpy.mockClear();
+        submitAgentTurn.mockClear();
+        dispatchEditCommand.mockClear();
+        showToast.mockClear();
+        broadcastBeforeFrame = null;
+        gearTwoX = 0.62;
+        const longPolishingPrompt = (
+          "Perform an extensive AAA-quality polishing pass. Replace every placeholder with highly detailed, " +
+          "textured 3D assets, volumetric lighting, rich roadside landmarks, dynamic reflections, and smooth camera inertia. "
+        ).repeat(8).trim();
+        expect(longPolishingPrompt.length).toBeGreaterThan(1500);
+        dom.composerInput!.value = longPolishingPrompt;
+        await turns.handleComposerSubmit();
+        expect(resolveSpy).not.toHaveBeenCalled();
+        expect(dispatchEditCommand).not.toHaveBeenCalled();
+        expect(submitAgentTurn).toHaveBeenCalledTimes(1);
+        expect(submitAgentTurn).toHaveBeenCalledWith(expect.objectContaining({ prompt: longPolishingPrompt }));
+        expect(showToast).not.toHaveBeenCalledWith(expect.stringContaining("未能完成实时编辑"), expect.anything());
+
+        // 7. Item 315: Unexpected plain-text probe IPC error logs console.warn and gracefully falls back to submitAgentTurn
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+          resolveSpy.mockClear();
+          submitAgentTurn.mockClear();
+          showToast.mockClear();
+          resolveSpy.mockRejectedValueOnce(new Error("Simulated ZodError / IPC probe rejection"));
+          dom.composerInput!.value = "优化整体光照氛围";
+          await turns.handleComposerSubmit();
+          expect(resolveSpy).toHaveBeenCalledTimes(1);
+          expect(warnSpy).toHaveBeenCalledWith(
+            "[workbench] Live local edit failed",
+            expect.objectContaining({ phase: "plain_text_probe", errorName: "Error" }),
+          );
+          expect(showToast).not.toHaveBeenCalledWith(expect.stringContaining("未能完成实时编辑"), expect.anything());
+          expect(submitAgentTurn).toHaveBeenCalledTimes(1);
+
+          // 8a. Item 315: Matched plain-text edit whose dispatchEditCommand IPC fails returns ok=false,
+          // logs console.warn, shows clear toast, keeps input, and NEVER falls back to submitAgentTurn.
+          warnSpy.mockClear();
+          submitAgentTurn.mockClear();
+          showToast.mockClear();
+          dispatchEditCommand.mockRejectedValueOnce(new Error("Simulated dispatchEditCommand IPC failure"));
+          dom.composerInput!.value = "把一号齿轮改成蓝色";
+          await turns.handleComposerSubmit();
+          expect(warnSpy).toHaveBeenCalledWith(
+            "[workbench] Live local edit not applied",
+            expect.objectContaining({
+              phase: "plain_text_dispatch",
+              reason: "Simulated dispatchEditCommand IPC failure",
+            }),
+          );
+          expect(showToast).toHaveBeenCalledWith("Simulated dispatchEditCommand IPC failure", 4200);
+          expect(submitAgentTurn).not.toHaveBeenCalled();
+          expect(dom.composerInput!.value).toBe("把一号齿轮改成蓝色");
+
+          // 8b. Item 315: Uncaught throw after matched plain-text dispatch started enters catch with phase="plain_text_dispatch"
+          // and keeps input with retry toast (no AI fallback).
+          warnSpy.mockClear();
+          submitAgentTurn.mockClear();
+          showToast.mockClear();
+          const dispatchSpy = vi.spyOn(creatorSession, "dispatchEdit").mockRejectedValueOnce(new Error("Unexpected dispatch crash"));
+          try {
+            dom.composerInput!.value = "把一号齿轮改成蓝色";
+            await turns.handleComposerSubmit();
+          } finally {
+            dispatchSpy.mockRestore();
+          }
+          expect(warnSpy).toHaveBeenCalledWith(
+            "[workbench] Live local edit failed",
+            expect.objectContaining({ phase: "plain_text_dispatch", errorName: "Error" }),
+          );
+          expect(showToast).toHaveBeenCalledWith(expect.stringContaining("未能完成实时编辑"), 4200);
+          expect(submitAgentTurn).not.toHaveBeenCalled();
+          expect(dom.composerInput!.value).toBe("把一号齿轮改成蓝色");
+
+          // 9. Item 315: Explicit Point-to-Edit throwing an IPC error keeps input & attachment and shows error toast (no AI fallback)
+          warnSpy.mockClear();
+          submitAgentTurn.mockClear();
+          showToast.mockClear();
+          await attachGearTwo();
+          resolveSpy.mockRejectedValueOnce(new Error("Simulated point-edit resolve IPC failure"));
+          dom.composerInput!.value = "把这个改成蓝色";
+          await turns.handleComposerSubmit();
+          expect(warnSpy).toHaveBeenCalledWith(
+            "[workbench] Live local edit failed",
+            expect.objectContaining({ phase: "point_edit", errorName: "Error" }),
+          );
+          expect(showToast).toHaveBeenCalledWith(expect.stringContaining("未能完成实时编辑"), 4200);
+          expect(submitAgentTurn).not.toHaveBeenCalled();
+          expect(dom.composerInput!.value).toBe("把这个改成蓝色");
+          expect(dom.composerAttachmentsRow!.classList.contains("hidden")).toBe(false);
+          turns.resetComposerAttachments();
+        } finally {
+          warnSpy.mockRestore();
+        }
       } finally {
         turns.disposePromptQueueAndRetry();
         bridge.disconnectImmediate();

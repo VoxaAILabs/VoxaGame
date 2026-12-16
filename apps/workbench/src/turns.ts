@@ -46,6 +46,7 @@ import {
   buildStageProjectionDeclarationSignature,
   canonicalizeEditablePropSpec,
   getAnnotatedProjectionEntities,
+  isDeclaredNaturalLanguageEditCandidate,
   type ClientNaturalLanguageOutcome,
   type SyncStageProjectionOptions,
 } from "./session/creator-session-client.js";
@@ -1842,7 +1843,12 @@ export function createTurnController(context: TurnControllerContext) {
     snap: StudioProjectSnapshot,
     text: string,
     selectedObj: { readonly objectId: string } | null | undefined,
+    onDispatchStart?: () => void,
   ): Promise<ClientNaturalLanguageOutcome> {
+    if (!isDeclaredNaturalLanguageEditCandidate(text)) {
+      localEditDiagnostics.sentenceUnmatched += 1;
+      return { handled: false, kind: "not_declared" };
+    }
     const creatorSession = context.creatorSession!;
     const preview = stage.getCurrentPreview();
     if (stage.getBridgeMode() !== "connected") {
@@ -1927,6 +1933,7 @@ export function createTurnController(context: TurnControllerContext) {
     const outcome = await creatorSession.resolveAndDispatchNaturalLanguage(text, selectedObj?.objectId ?? null, {
       expectedProjectSessionEpoch: origin.projectSessionEpoch,
       expectedDocumentRevision: origin.documentRevision,
+      ...(onDispatchStart ? { onDispatchStart: () => onDispatchStart() } : {}),
       validateResolution: (resolution, sessionSnap) => {
         if (resolution.kind === "edit_command" && liveFrame?.appliedRevision !== sessionSnap.documentRevision) {
           return { ok: false, fallbackToAgent: false, reason: "舞台仍在同步草稿，已保留输入，请重试。" };
@@ -3787,23 +3794,48 @@ export function createTurnController(context: TurnControllerContext) {
         Boolean(singlePointEditBinding))
     ) {
       localEditPending = true;
+      const isPointEdit = Boolean(singlePointEditBinding && singlePointEditEntry);
+      let dispatchStarted = false;
       let nlOutcome: ClientNaturalLanguageOutcome;
       try {
-        nlOutcome = singlePointEditBinding && singlePointEditEntry
-          ? await resolvePointEditPrompt(snap, attachments[0]!.id, singlePointEditEntry, singlePointEditBinding, raw)
-          : await resolvePlainTextLocalEdit(snap, raw, selectedObj);
-      } catch {
-        if (projectState.snapshot?.projectSessionId === snap.projectSessionId) {
-          shell.showToast("未能完成实时编辑，已保留输入与附件，请重试。", 4200);
+        nlOutcome = isPointEdit
+          ? await resolvePointEditPrompt(snap, attachments[0]!.id, singlePointEditEntry!, singlePointEditBinding!, raw)
+          : await resolvePlainTextLocalEdit(snap, raw, selectedObj, () => {
+              dispatchStarted = true;
+            });
+      } catch (err) {
+        const errorName = err instanceof Error ? err.name : typeof err;
+        const errorMessage = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+        console.warn("[workbench] Live local edit failed", {
+          phase: isPointEdit ? "point_edit" : dispatchStarted ? "plain_text_dispatch" : "plain_text_probe",
+          promptLength: raw.length,
+          hasSelectedObject: Boolean(selectedObj),
+          errorName,
+          errorMessage,
+        });
+        if (isPointEdit || dispatchStarted) {
+          if (projectState.snapshot?.projectSessionId === snap.projectSessionId) {
+            shell.showToast("未能完成实时编辑，已保留输入与附件，请重试。", 4200);
+          }
+          return;
         }
-        return;
+        // Plain-text pre-routing probe failed before any declared edit was matched or dispatched:
+        // degrade gracefully into the normal AI turn instead of blocking editing.
+        nlOutcome = { handled: false, kind: "not_declared" };
       } finally {
         localEditPending = false;
       }
       if (projectState.snapshot?.projectSessionId !== snap.projectSessionId) return;
       if (nlOutcome.handled) {
         if (nlOutcome.rejected || !nlOutcome.outcome?.ok) {
-          shell.showToast(nlOutcome.rejectReason ?? nlOutcome.outcome?.reason ?? "实时编辑未应用，请重试。", 4200);
+          const failureReason = nlOutcome.rejectReason ?? nlOutcome.outcome?.reason ?? "实时编辑未应用，请重试。";
+          console.warn("[workbench] Live local edit not applied", {
+            phase: isPointEdit ? "point_edit" : "plain_text_dispatch",
+            kind: nlOutcome.kind,
+            rejected: Boolean(nlOutcome.rejected),
+            reason: failureReason.slice(0, 300),
+          });
+          shell.showToast(failureReason, 4200);
           shell.updateStatusChrome();
         } else {
           emitLocalEditOutcomeNote(nlOutcome);

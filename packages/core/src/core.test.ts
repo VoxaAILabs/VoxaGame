@@ -4709,9 +4709,32 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
           "mobile-landscape",
         ]);
 
-        // registerProjectPolicy STILL rejects weakened adapter profile or changed suite version!
+        // Benign harness bootTimeoutMs evolution preserves the strict fighting-ui-v1 binding!
         expect(() =>
           ledger.registerProjectPolicy(meta.projectId, { ...baseProfile, bootTimeoutMs: baseProfile.bootTimeoutMs + 5000 }, suiteVersion),
+        ).not.toThrow();
+        expect(ledger.getProjectPolicy(meta.projectId)?.profile).toMatchObject({
+          bootTimeoutMs: baseProfile.bootTimeoutMs + 5000,
+          uiCraftProfile: "fighting-ui-v1",
+        });
+        expect(ledger.getProjectPolicy(meta.projectId)?.profile.viewports.map((v) => v.id)).toEqual([
+          "desktop",
+          "mobile",
+          "mobile-landscape",
+        ]);
+
+        // registerProjectPolicy STILL rejects weakened adapter profile, invalid timeout, or changed suite version!
+        expect(() =>
+          ledger.registerProjectPolicy(meta.projectId, { ...baseProfile, allowSmokePromotion: true }, suiteVersion),
+        ).toThrow(PromotionGateError);
+        expect(() =>
+          ledger.registerProjectPolicy(meta.projectId, { ...baseProfile, requiresPressMakeHook: false }, suiteVersion),
+        ).toThrow(PromotionGateError);
+        expect(() =>
+          ledger.registerProjectPolicy(meta.projectId, { ...baseProfile, mandatoryAssertions: ["boot_no_errors"] }, suiteVersion),
+        ).toThrow(PromotionGateError);
+        expect(() =>
+          ledger.registerProjectPolicy(meta.projectId, { ...baseProfile, bootTimeoutMs: 0 }, suiteVersion),
         ).toThrow(PromotionGateError);
         expect(() => ledger.registerProjectPolicy(meta.projectId, baseProfile, "9.9.9")).toThrow(PromotionGateError);
         expect(() =>
@@ -5225,6 +5248,216 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
         expect(commitTerminal).toThrow(/PNG digest mismatch/);
         await writeFile(path.join(casDir, outcome), outcomePng);
         expect(commitTerminal().revision.revision).toBe(2);
+      } finally {
+        ledger.close();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("Item 315: reconciles cross-version PlaytestPolicy platform defaults (v0.2.0 bootTimeoutMs 14000 -> v0.2.1 30000) while blocking every quality/security downgrade", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-policy-upgrade-"));
+    try {
+      const wsDir = path.join(root, "ws");
+      await mkdir(path.join(wsDir, "src"), { recursive: true });
+      const ledger = new LocalLedger(path.join(root, "ledger.sqlite"));
+      const store = new LocalCasStore(path.join(root, "cas"));
+      await store.init();
+
+      const legacySceneAuditPolicy = {
+        lighting: "daylight" as const,
+        setting: "land" as const,
+        worldTheme: "urban-neon" as const,
+        briefFidelity: {
+          worldTheme: "urban-neon" as const,
+          excludeCoastalKit: true,
+          requiresVisibleDriver: false,
+          requiresCohesiveFleet: false,
+        },
+      };
+
+      const legacyV020Profile: PlaytestProfile = {
+        engineId: "three-3d",
+        skeletonId: "blank",
+        archetypeId: "street-racer-3d",
+        lookPreset: "standard-pbr",
+        worldTheme: "urban-neon",
+        sceneAuditPolicy: legacySceneAuditPolicy,
+        viewports: [
+          { id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false },
+          { id: "mobile", width: 390, height: 844, isMobile: true, hasTouch: true },
+        ],
+        bootTimeoutMs: 14_000,
+        requiresWebGL: false,
+        requiresPressMakeHook: true,
+        allowSmokePromotion: false,
+        mandatoryAssertions: [
+          "boot_no_errors",
+          "seed_and_scene_bound",
+          "start_transitions_to_playing",
+          "real_input_moves_player",
+          "restart_resets_state_cleanly",
+          "no_horizontal_overflow",
+        ],
+        gameplayMode: "generic-interactive",
+        defaultSeed: 42,
+        defaultSceneId: "main",
+        visualGateMode: "visual-review-v2",
+      };
+
+      const project: ProjectMeta = {
+        projectId: "pm-f0f698f6",
+        name: "Open-World Racing",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        archetypeId: "street-racer-3d",
+        lookPreset: "standard-pbr",
+        worldTheme: "urban-neon",
+        sceneAuditPolicy: legacySceneAuditPolicy,
+        servingProfile: "standard-static",
+        createdAt: "2026-12-10T00:00:00.000Z",
+      };
+
+      // Adapter profile in v0.2.1: bootTimeoutMs relaxed to 30_000 and visualGateMode omitted by bare engine adapter.
+      const { visualGateMode: _omittedByAdapter, ...legacyWithoutVisualGate } = legacyV020Profile;
+      const v021AdapterProfile: PlaytestProfile = {
+        ...legacyWithoutVisualGate,
+        bootTimeoutMs: 30_000,
+      };
+
+      try {
+        ledger.createProject(project, {
+          profile: legacyV020Profile,
+          expectedSuiteVersion: PLAYTEST_SUITE_VERSION,
+        });
+
+        // 1. Direct registerProjectPolicy and TurnOrchestrator instantiation MUST NOT throw PromotionGateError!
+        expect(() =>
+          ledger.registerProjectPolicy(project.projectId, v021AdapterProfile, PLAYTEST_SUITE_VERSION),
+        ).not.toThrow();
+
+        const upgraded = ledger.getProjectPolicy(project.projectId)!;
+        expect(upgraded.expectedSuiteVersion).toBe(PLAYTEST_SUITE_VERSION);
+        expect(upgraded.profile.bootTimeoutMs).toBe(30_000);
+        expect(upgraded.profile.visualGateMode).toBe("visual-review-v2");
+        expect(upgraded.profile.allowSmokePromotion).toBe(false);
+        expect(upgraded.profile.requiresPressMakeHook).toBe(true);
+        expect(upgraded.profile.mandatoryAssertions).toEqual(legacyV020Profile.mandatoryAssertions);
+
+        // TurnOrchestrator with v0.2.1 adapter initializes cleanly without throwing.
+        const v021Engine: EngineAdapter = {
+          ...makeFakeEngine(),
+          id: "three-3d",
+          playtestProfile: () => v021AdapterProfile,
+        };
+        expect(
+          () =>
+            new TurnOrchestrator({
+              project,
+              workspaceDir: wsDir,
+              ledger,
+              store,
+              engine: v021Engine,
+              session: makeFakeSession(),
+              playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, run: async () => { throw new Error("unused"); } },
+            }),
+        ).not.toThrow();
+
+        // 2. Security anti-downgrade gate MUST still reject EVERY weakening attempt!
+        const { sceneAuditPolicy: _droppedSceneAudit, ...v021WithoutSceneAudit } = v021AdapterProfile;
+        const downgrades: Array<[string, PlaytestProfile, string?]> = [
+          ["allowSmokePromotion false -> true", { ...v021AdapterProfile, allowSmokePromotion: true }],
+          ["requiresPressMakeHook true -> false", { ...v021AdapterProfile, requiresPressMakeHook: false }],
+          ["dropped mandatoryAssertion", { ...v021AdapterProfile, mandatoryAssertions: legacyV020Profile.mandatoryAssertions.slice(0, 4) }],
+          ["added console waiver", { ...v021AdapterProfile, waivedConsolePatterns: ["WebGL context lost"] }],
+          ["visualGateMode v2 -> legacy-proxy", { ...v021AdapterProfile, visualGateMode: "legacy-proxy" }],
+          ["dropped mobile viewport", { ...v021AdapterProfile, viewports: [legacyV020Profile.viewports[0]!] }],
+          ["weakened mobile viewport hasTouch", {
+            ...v021AdapterProfile,
+            viewports: [
+              legacyV020Profile.viewports[0]!,
+              { ...legacyV020Profile.viewports[1]!, hasTouch: false },
+            ],
+          }],
+          ["dropped sceneAuditPolicy", v021WithoutSceneAudit],
+          ["weakened briefFidelity.excludeCoastalKit", {
+            ...v021AdapterProfile,
+            sceneAuditPolicy: {
+              ...legacySceneAuditPolicy,
+              briefFidelity: {
+                ...legacySceneAuditPolicy.briefFidelity,
+                excludeCoastalKit: false,
+              },
+            },
+          }],
+          ["invalid bootTimeoutMs = 0", { ...v021AdapterProfile, bootTimeoutMs: 0 }],
+          ["invalid bootTimeoutMs > max", { ...v021AdapterProfile, bootTimeoutMs: 500_000 }],
+          ["suite downgrade 1.1.0 -> 1.0.0", v021AdapterProfile, "1.0.0"],
+          ["arbitrary suite 9.9.9", v021AdapterProfile, "9.9.9"],
+        ];
+        for (const [label, badProfile, suite] of downgrades) {
+          expect(
+            () => ledger.registerProjectPolicy(project.projectId, badProfile, suite ?? PLAYTEST_SUITE_VERSION),
+            label,
+          ).toThrow(PromotionGateError);
+        }
+
+        // 3. Combined legacy suite 1.0.0 + bootTimeoutMs 14000 -> suite 1.1.0 + bootTimeoutMs 30000 succeeds cleanly.
+        const olderProject: ProjectMeta = { ...project, projectId: "pm-legacy-100" };
+        ledger.createProject(olderProject, {
+          profile: legacyV020Profile,
+          expectedSuiteVersion: "1.0.0",
+        });
+        expect(() =>
+          ledger.registerProjectPolicy(olderProject.projectId, v021AdapterProfile, PLAYTEST_SUITE_VERSION),
+        ).not.toThrow();
+        expect(ledger.getProjectPolicy(olderProject.projectId)).toMatchObject({
+          expectedSuiteVersion: PLAYTEST_SUITE_VERSION,
+          profile: { bootTimeoutMs: 30_000, visualGateMode: "visual-review-v2" },
+        });
+
+        // 4. Uncommitted blank v0.2.0 project (bootTimeoutMs 14000) can bind first prompt in v0.2.1 (bootTimeoutMs 30000).
+        const blankProject: ProjectMeta = {
+          projectId: "pm-blank-v020",
+          name: "Blank v0.2.0",
+          engineId: "three-3d",
+          skeletonId: "blank",
+          archetypeId: "custom-3d-runtime",
+          servingProfile: "standard-static",
+          createdAt: "2026-12-10T00:00:00.000Z",
+        };
+        const {
+          lookPreset: _lp,
+          worldTheme: _wt,
+          sceneAuditPolicy: _sap,
+          ...blankBaseProfile
+        } = legacyV020Profile;
+        ledger.createProject(blankProject, {
+          profile: { ...blankBaseProfile, archetypeId: "custom-3d-runtime", bootTimeoutMs: 14_000 },
+          expectedSuiteVersion: PLAYTEST_SUITE_VERSION,
+        });
+        const lease = ledger.acquireMaintenanceLease(blankProject.projectId);
+        try {
+          const bound = ledger.bindInitialBlankProjectPolicy({
+            projectId: blankProject.projectId,
+            projectPatch: {
+              archetypeId: "street-racer-3d",
+              lookPreset: "standard-pbr",
+              worldTheme: "urban-neon",
+              sceneAuditPolicy: legacySceneAuditPolicy,
+            },
+            policy: {
+              profile: { ...legacyV020Profile, bootTimeoutMs: 30_000 },
+              expectedSuiteVersion: PLAYTEST_SUITE_VERSION,
+            },
+            lease,
+          });
+          expect(bound.lookPreset).toBe("standard-pbr");
+          expect(ledger.getProjectPolicy(blankProject.projectId)?.profile.bootTimeoutMs).toBe(30_000);
+        } finally {
+          ledger.releaseMaintenanceLease(blankProject.projectId, lease.leaseId);
+        }
       } finally {
         ledger.close();
       }

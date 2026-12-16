@@ -64,6 +64,17 @@ export interface ClientDispatchEditOutcome {
   readonly reason?: string;
 }
 
+export const MAX_DECLARED_NL_EDIT_CANDIDATE_CHARS = 500;
+
+export function isDeclaredNaturalLanguageEditCandidate(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > MAX_DECLARED_NL_EDIT_CANDIDATE_CHARS) return false;
+  // Declared live-edit grammar only handles a single short imperative sentence;
+  // multi-line / multi-paragraph instructions always route to the coding agent.
+  if (/[\r\n]/.test(trimmed)) return false;
+  return true;
+}
+
 export interface ClientResolveNaturalLanguageOptions {
   readonly expectedProjectSessionEpoch?: number;
   readonly expectedDocumentRevision?: number;
@@ -74,6 +85,8 @@ export interface ClientResolveNaturalLanguageOptions {
     | { readonly ok: true }
     | { readonly ok: false; readonly fallbackToAgent: boolean; readonly reason?: string };
   readonly beforeDispatch?: ClientDispatchEditOptions["beforeDispatch"];
+  /** Invoked immediately before dispatching a matched undo/redo/edit_command mutation. */
+  readonly onDispatchStart?: (kind: Exclude<NaturalLanguageEditResolution["kind"], "not_declared">) => void;
 }
 
 export interface ClientNaturalLanguageOutcome {
@@ -1232,6 +1245,9 @@ export class CreatorSessionClient {
     selectedEntityId?: string | null,
     options?: ClientResolveNaturalLanguageOptions,
   ): Promise<ClientNaturalLanguageOutcome> {
+    if (!isDeclaredNaturalLanguageEditCandidate(text)) {
+      return { handled: false, kind: "not_declared" };
+    }
     const projectSnap = this.opts.getProjectSnapshot();
     if (
       !projectSnap ||
@@ -1292,10 +1308,12 @@ export class CreatorSessionClient {
       }
     }
     if (resolution.kind === "undo") {
+      options?.onDispatchStart?.("undo");
       const outcome = await this.undo();
       return { handled: true, kind: "undo", summary: resolution.summary, outcome, resolution };
     }
     if (resolution.kind === "redo") {
+      options?.onDispatchStart?.("redo");
       const outcome = await this.redo();
       return { handled: true, kind: "redo", summary: resolution.summary, outcome, resolution };
     }
@@ -1313,6 +1331,7 @@ export class CreatorSessionClient {
         resolution,
       };
     }
+    options?.onDispatchStart?.("edit_command");
     const outcome = await this.dispatchEdit({
       target: resolution.command.target,
       patch: resolution.command.patch,

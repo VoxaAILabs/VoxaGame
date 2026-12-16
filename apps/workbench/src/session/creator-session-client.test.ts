@@ -1138,4 +1138,94 @@ describe("Workbench Phase 1 CreatorSessionClient & explicit stage bindings", () 
     expect(syncCalls[3]).toMatchObject([{ label: "Current" }]);
     expect(client.getSnapshot()?.documentView.entities[0]?.label).toBe("Current");
   });
+
+  it("Item 315: bypasses resolveDeclaredNaturalLanguageEdit IPC for >500-char or multiline prompts and notifies onDispatchStart for matched short edits", async () => {
+    const snap = makeSessionSnapshot();
+    const resolveDeclaredNaturalLanguageEdit = vi.fn(async (): Promise<NaturalLanguageEditResolution> => ({
+      kind: "edit_command",
+      command: {
+        operationId: "nl-short-1",
+        projectSessionEpoch: 3,
+        expectedDocumentRevision: 1,
+        target: { kind: "material", entityId: "hero-kart" },
+        patch: { color: "#38bdf8" },
+        applyPolicy: "live",
+        source: "chat",
+      },
+      summary: "已将主角卡丁车颜色改为天蓝色",
+      matchedField: "hero-kart.color",
+      confidence: "exact",
+      usedRemoteModel: false,
+    }));
+    const dispatchEditCommand = vi.fn(async ({ command }: { command: EditCommand }): Promise<DispatchEditCommandResponse> => ({
+      result: {
+        status: "accepted",
+        operationId: command.operationId,
+        normalizedPatch: command.patch,
+        impactScope: "object_prop",
+        documentRevision: 2,
+        requiresBuild: false,
+        applyPolicy: "live",
+      },
+      snapshot: makeSessionSnapshot({ documentRevision: 2, dirty: true }),
+    }));
+    const desktop = {
+      getCreatorSessionState: vi.fn(async () => snap),
+      resolveDeclaredNaturalLanguageEdit,
+      dispatchEditCommand,
+      ackStageRevision: vi.fn(async () => ({ accepted: true, snapshot: makeSessionSnapshot({ documentRevision: 2 }) })),
+    } as unknown as PressMakeDesktopBridge;
+    const stage = {
+      getBridgeMode: () => "connected",
+      bridge: {
+        tune: vi.fn(),
+        patchObject: vi.fn(async (objectId: string, patch: Record<string, unknown>, meta: { documentRevision: number; operationId: string }) => ({
+          ok: true,
+          objectId,
+          appliedKeys: Object.keys(patch),
+          rejectedKeys: [],
+          props: patch,
+          appliedRevision: meta.documentRevision,
+          applyPolicy: "live" as const,
+          ack: {
+            ok: true,
+            operationId: meta.operationId,
+            appliedRevision: meta.documentRevision,
+            entityId: objectId,
+            appliedProps: patch,
+            applyPolicy: "live" as const,
+          },
+        })),
+      },
+    } as unknown as SingleStageController;
+    const projectSnap = {
+      project: { projectId: "proj-1" },
+      projectSessionId: "sess-1",
+    } as unknown as StudioProjectSnapshot;
+
+    const client = new CreatorSessionClient({ desktop, stage, getProjectSnapshot: () => projectSnap });
+    await client.syncFromProject(projectSnap);
+
+    // 1. Long >500-char prompt short-circuits immediately with zero IPC calls
+    const longPrompt = "Perform an extensive AAA-quality polishing pass. Replace every placeholder with highly detailed meshes. ".repeat(16);
+    expect(longPrompt.length).toBeGreaterThan(1500);
+    const longOut = await client.resolveAndDispatchNaturalLanguage(longPrompt);
+    expect(longOut).toEqual({ handled: false, kind: "not_declared" });
+    expect(resolveDeclaredNaturalLanguageEdit).not.toHaveBeenCalled();
+
+    // 2. Multiline prompt also short-circuits with zero IPC calls
+    const multiOut = await client.resolveAndDispatchNaturalLanguage("把卡丁车改成天蓝色\n并且增加更多赛道细节");
+    expect(multiOut).toEqual({ handled: false, kind: "not_declared" });
+    expect(resolveDeclaredNaturalLanguageEdit).not.toHaveBeenCalled();
+
+    // 3. Normal short <=500-char prompt calls IPC, invokes onDispatchStart, and dispatches
+    const startedKinds: string[] = [];
+    const shortOut = await client.resolveAndDispatchNaturalLanguage("把卡丁车改成天蓝色", null, {
+      onDispatchStart: (kind) => startedKinds.push(kind),
+    });
+    expect(shortOut.handled).toBe(true);
+    expect(resolveDeclaredNaturalLanguageEdit).toHaveBeenCalledTimes(1);
+    expect(startedKinds).toEqual(["edit_command"]);
+    expect(dispatchEditCommand).toHaveBeenCalledTimes(1);
+  });
 });

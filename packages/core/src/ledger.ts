@@ -57,6 +57,7 @@ import {
   type SessionSnapshot,
   type TurnCommand,
   type TurnStatus,
+  type ViewportPreset,
   type VisualCriticVerdict,
   type VisualReviewEvidenceManifest,
   type WorldThemeId,
@@ -360,43 +361,53 @@ export function computeProjectPolicyHash(policy: ProjectPlaytestPolicy): string 
   );
 }
 
-function isMonotonicInitialBlankPolicyUpgrade(
-  current: ProjectPlaytestPolicy,
-  next: ProjectPlaytestPolicy,
+const MIN_VALID_BOOT_TIMEOUT_MS = 1_000;
+const MAX_VALID_BOOT_TIMEOUT_MS = 120_000;
+
+function isValidBootTimeoutMs(value: number): boolean {
+  return Number.isFinite(value) && value >= MIN_VALID_BOOT_TIMEOUT_MS && value <= MAX_VALID_BOOT_TIMEOUT_MS;
+}
+
+function isNonDowngradingSceneAuditPolicy(
+  from: SceneAuditPolicy | undefined,
+  to: SceneAuditPolicy | undefined,
 ): boolean {
-  const { profile: from } = current;
-  const { profile: to } = next;
-  if (
-    current.expectedSuiteVersion !== next.expectedSuiteVersion ||
-    from.engineId !== to.engineId ||
-    from.skeletonId !== "blank" ||
-    to.skeletonId !== "blank" ||
-    from.lookPreset !== undefined ||
-    from.sceneAuditPolicy !== undefined ||
-    (from.requiresWebGL && !to.requiresWebGL) ||
-    (from.requiresPressMakeHook && !to.requiresPressMakeHook) ||
-    (from.requireHardware3D && !to.requireHardware3D) ||
-    (from.requiresAnimatedRig && !to.requiresAnimatedRig) ||
-    (from.requiresSurfaceTrails && !to.requiresSurfaceTrails) ||
-    (from.requireAudioResponse && !to.requireAudioResponse) ||
-    (from.actorContact !== undefined && from.actorContact !== to.actorContact) ||
-    (!from.allowSmokePromotion && to.allowSmokePromotion) ||
-    to.bootTimeoutMs > from.bootTimeoutMs ||
-    from.defaultSeed !== to.defaultSeed ||
-    from.defaultSceneId !== to.defaultSceneId ||
-    (from.gameplayMode ?? "action") !== (to.gameplayMode ?? "action")
-  ) {
-    return false;
+  if (from === undefined) {
+    return to === undefined || SceneAuditPolicySchema.safeParse(to).success;
   }
-  const fromWaivers = new Set(from.waivedConsolePatterns);
-  const toWaivers = new Set(to.waivedConsolePatterns);
-  if ([...toWaivers].some((waiver) => !fromWaivers.has(waiver))) return false;
-  const fromAssertions = new Set(from.mandatoryAssertions);
-  const toAssertions = new Set(to.mandatoryAssertions);
-  if ([...fromAssertions].some((assertion) => !toAssertions.has(assertion))) return false;
-  const nextViewports = new Map(to.viewports.map((viewport) => [viewport.id, viewport]));
-  if (nextViewports.size !== to.viewports.length) return false;
-  for (const previous of from.viewports) {
+  if (to === undefined) return false;
+  const parsedTo = SceneAuditPolicySchema.safeParse(to);
+  if (!parsedTo.success) return false;
+  if (from.briefFidelity !== undefined) {
+    const nextBrief = parsedTo.data.briefFidelity;
+    if (!nextBrief) return false;
+    if (
+      (from.briefFidelity.excludeCoastalKit && !nextBrief.excludeCoastalKit) ||
+      (from.briefFidelity.requiresVisibleDriver && !nextBrief.requiresVisibleDriver) ||
+      (from.briefFidelity.requiresCohesiveFleet && !nextBrief.requiresCohesiveFleet)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasNonDowngradingViewports(
+  fromViewports: readonly ViewportPreset[],
+  toViewports: readonly ViewportPreset[],
+): boolean {
+  const nextViewports = new Map<string, ViewportPreset>();
+  for (const vp of toViewports) {
+    if (
+      nextViewports.has(vp.id) ||
+      !Number.isInteger(vp.width) || vp.width <= 0 ||
+      !Number.isInteger(vp.height) || vp.height <= 0
+    ) {
+      return false;
+    }
+    nextViewports.set(vp.id, vp);
+  }
+  for (const previous of fromViewports) {
     const proposed = nextViewports.get(previous.id);
     if (
       !proposed ||
@@ -409,6 +420,157 @@ function isMonotonicInitialBlankPolicyUpgrade(
     }
   }
   return true;
+}
+
+/**
+ * Reconciles an existing DB-bound PlaytestPolicy with an incoming engine/host policy during
+ * normal project re-registration (e.g. across VoxaGame upgrades where platform defaults such
+ * as `bootTimeoutMs` evolve). Enforces strict anti-downgrade invariants while preserving
+ * host-bound additive fields (`fighting-ui-v1`, `visualGateMode`, probes, etc.) and allowing
+ * safe forward platform defaults without bricking older projects.
+ */
+export function resolveRegisteredProjectPolicy(
+  existing: ProjectPlaytestPolicy,
+  incoming: ProjectPlaytestPolicy,
+): ProjectPlaytestPolicy | null {
+  const sameSuite = existing.expectedSuiteVersion === incoming.expectedSuiteVersion;
+  const safeSuiteUpgrade =
+    !sameSuite && isSafePolicySuiteUpgrade(existing.expectedSuiteVersion, incoming.expectedSuiteVersion);
+  if (!sameSuite && !safeSuiteUpgrade) {
+    return null;
+  }
+
+  const from = withExplicitGameplayMode(existing.profile);
+  let to = withExplicitGameplayMode(incoming.profile);
+
+  // Preserve or verify DB-bound strict fighting-ui-v1 policy.
+  if (hasFightingUiBinding(from)) {
+    if (from.uiCraftProfile === "fighting-ui-v1" && from.fighterUiEvidence) {
+      if (to.fighterUiEvidence !== undefined) {
+        if (
+          to.uiCraftProfile !== "fighting-ui-v1" ||
+          canonicalJson(stripUndefinedForJson(to.fighterUiEvidence)) !==
+            canonicalJson(stripUndefinedForJson(from.fighterUiEvidence))
+        ) {
+          return null;
+        }
+      } else if (!hasFightingUiBinding(to) || to.uiCraftProfile === "advisory") {
+        try {
+          to = mergeFightingUiCraftProfile(to, from.fighterUiEvidence);
+        } catch {
+          return null;
+        }
+      } else {
+        return null;
+      }
+    }
+  } else if (hasFightingUiBinding(to)) {
+    return null;
+  }
+
+  // Preserve host-bound additive fields omitted by bare engine adapters while blocking downgrades.
+  if (from.visualGateMode === "visual-review-v2" && to.visualGateMode === "legacy-proxy") {
+    return null;
+  }
+  if (to.visualGateMode === undefined && from.visualGateMode !== undefined) {
+    to = { ...to, visualGateMode: from.visualGateMode };
+  }
+  if (to.skeletonId === undefined && from.skeletonId !== undefined) {
+    to = { ...to, skeletonId: from.skeletonId };
+  }
+  if (to.terminalPlaytest === undefined && from.terminalPlaytest !== undefined) {
+    to = { ...to, terminalPlaytest: from.terminalPlaytest };
+  }
+  if (to.experienceProbe === undefined && from.experienceProbe !== undefined) {
+    to = { ...to, experienceProbe: from.experienceProbe };
+  }
+  if (to.regressionProbes === undefined && from.regressionProbes !== undefined) {
+    to = { ...to, regressionProbes: from.regressionProbes };
+  }
+
+  if (
+    from.engineId !== to.engineId ||
+    (from.skeletonId !== undefined && to.skeletonId !== from.skeletonId) ||
+    from.defaultSeed !== to.defaultSeed ||
+    from.defaultSceneId !== to.defaultSceneId ||
+    (from.gameplayMode ?? "action") !== (to.gameplayMode ?? "action") ||
+    !isValidBootTimeoutMs(to.bootTimeoutMs) ||
+    (from.requiresWebGL && !to.requiresWebGL) ||
+    (from.requiresPressMakeHook && !to.requiresPressMakeHook) ||
+    (!from.allowSmokePromotion && Boolean(to.allowSmokePromotion)) ||
+    (from.requireHardware3D && !to.requireHardware3D) ||
+    (from.requiresAnimatedRig && !to.requiresAnimatedRig) ||
+    (from.requiresSurfaceTrails && !to.requiresSurfaceTrails) ||
+    (from.requireAudioResponse && !to.requireAudioResponse) ||
+    (from.enforceDesktopNoTouchControls !== false && to.enforceDesktopNoTouchControls === false) ||
+    (from.requiresFourWheelRotation && !to.requiresFourWheelRotation) ||
+    (from.actorContact !== undefined && to.actorContact !== from.actorContact) ||
+    (from.terminalPlaytest?.kind === "finite" && to.terminalPlaytest?.kind !== "finite") ||
+    (from.archetypeId !== undefined && to.archetypeId === undefined) ||
+    (from.lookPreset !== undefined && to.lookPreset === undefined) ||
+    (to.lookPreset !== undefined && !LookPresetIdSchema.safeParse(to.lookPreset).success) ||
+    (from.worldTheme !== undefined && to.worldTheme === undefined) ||
+    (to.worldTheme !== undefined && !WorldThemeIdSchema.safeParse(to.worldTheme).success) ||
+    !isNonDowngradingSceneAuditPolicy(from.sceneAuditPolicy, to.sceneAuditPolicy) ||
+    !hasNonDowngradingViewports(from.viewports, to.viewports)
+  ) {
+    return null;
+  }
+
+  const fromWaivers = new Set(from.waivedConsolePatterns ?? []);
+  for (const waiver of to.waivedConsolePatterns ?? []) {
+    if (!fromWaivers.has(waiver)) return null;
+  }
+
+  const toAssertions = new Set(to.mandatoryAssertions);
+  for (const assertion of from.mandatoryAssertions) {
+    if (!toAssertions.has(assertion)) return null;
+  }
+
+  return {
+    profile: to,
+    expectedSuiteVersion: incoming.expectedSuiteVersion,
+  };
+}
+
+function isMonotonicInitialBlankPolicyUpgrade(
+  current: ProjectPlaytestPolicy,
+  next: ProjectPlaytestPolicy,
+): boolean {
+  const { profile: from } = current;
+  const { profile: to } = next;
+  const sameSuite = current.expectedSuiteVersion === next.expectedSuiteVersion;
+  const safeSuiteUpgrade =
+    !sameSuite && isSafePolicySuiteUpgrade(current.expectedSuiteVersion, next.expectedSuiteVersion);
+  if (
+    (!sameSuite && !safeSuiteUpgrade) ||
+    from.engineId !== to.engineId ||
+    from.skeletonId !== "blank" ||
+    to.skeletonId !== "blank" ||
+    from.lookPreset !== undefined ||
+    from.sceneAuditPolicy !== undefined ||
+    (from.requiresWebGL && !to.requiresWebGL) ||
+    (from.requiresPressMakeHook && !to.requiresPressMakeHook) ||
+    (from.requireHardware3D && !to.requireHardware3D) ||
+    (from.requiresAnimatedRig && !to.requiresAnimatedRig) ||
+    (from.requiresSurfaceTrails && !to.requiresSurfaceTrails) ||
+    (from.requireAudioResponse && !to.requireAudioResponse) ||
+    (from.actorContact !== undefined && from.actorContact !== to.actorContact) ||
+    (!from.allowSmokePromotion && Boolean(to.allowSmokePromotion)) ||
+    !isValidBootTimeoutMs(to.bootTimeoutMs) ||
+    from.defaultSeed !== to.defaultSeed ||
+    from.defaultSceneId !== to.defaultSceneId ||
+    (from.gameplayMode ?? "action") !== (to.gameplayMode ?? "action")
+  ) {
+    return false;
+  }
+  const fromWaivers = new Set(from.waivedConsolePatterns);
+  const toWaivers = new Set(to.waivedConsolePatterns);
+  if ([...toWaivers].some((waiver) => !fromWaivers.has(waiver))) return false;
+  const fromAssertions = new Set(from.mandatoryAssertions);
+  const toAssertions = new Set(to.mandatoryAssertions);
+  if ([...fromAssertions].some((assertion) => !toAssertions.has(assertion))) return false;
+  return hasNonDowngradingViewports(from.viewports, to.viewports);
 }
 
 export function isMonotonicGodotUpgrade(
@@ -1361,49 +1523,35 @@ export class LocalLedger {
     this.runTransaction(() => {
       const existing = this.getProjectPolicy(projectId);
       if (existing) {
+        const resolved = resolveRegisteredProjectPolicy(existing, {
+          profile: explicitProfile,
+          expectedSuiteVersion,
+        });
+        if (!resolved) {
+          throw new PromotionGateError(
+            `Refusing to overwrite immutable PlaytestPolicy on project "${projectId}" (existing suite=${existing.expectedSuiteVersion}, attempted suite=${expectedSuiteVersion})`,
+          );
+        }
         const canonicalExisting = canonicalJson(stripUndefinedForJson(withExplicitGameplayMode(existing.profile)));
-        const sameProfile = canonicalExisting === canonicalJson(stripUndefinedForJson(explicitProfile));
-        const sameSuite = existing.expectedSuiteVersion === expectedSuiteVersion;
-        const safeSuiteUpgrade = !sameSuite && isSafePolicySuiteUpgrade(existing.expectedSuiteVersion, expectedSuiteVersion);
-        if (sameProfile && sameSuite) {
+        const canonicalResolved = canonicalJson(stripUndefinedForJson(withExplicitGameplayMode(resolved.profile)));
+        if (canonicalResolved === canonicalExisting && resolved.expectedSuiteVersion === existing.expectedSuiteVersion) {
           return;
         }
-        // Read-only compatibility branch for already-bound strict fighting projects:
-        // accept the original unbound adapter profile ONLY when same suite (or safe forward suite
-        // upgrade) AND the full deterministic fighting merge reproduces the exact already-bound policy.
-        let matchesBoundFightingProfile = false;
-        if (
-          (sameSuite || safeSuiteUpgrade) &&
-          existing.profile.uiCraftProfile === "fighting-ui-v1" &&
-          existing.profile.fighterUiEvidence &&
-          !hasFightingUiBinding(explicitProfile)
-        ) {
-          try {
-            const merged = mergeFightingUiCraftProfile(explicitProfile, existing.profile.fighterUiEvidence);
-            matchesBoundFightingProfile = canonicalJson(stripUndefinedForJson(merged)) === canonicalExisting;
-          } catch {
-            // Fall through to immutable replacement rejection
-          }
-        }
-        if (sameSuite && matchesBoundFightingProfile) {
-          return;
-        }
-        // Explicit safe one-way suite upgrade (e.g. 1.0.0 -> 1.1.0) preserving the bound profile
-        // and keeping historical 1.0.0 evidence readable while requiring fresh 1.1.0 evidence for promotion.
-        if (safeSuiteUpgrade && (sameProfile || matchesBoundFightingProfile)) {
-          const now = new Date().toISOString();
-          this.db
-            .prepare(
-              `UPDATE projects
-               SET expected_suite_version = ?, updated_at = ?
-               WHERE project_id = ? AND expected_suite_version = ?`,
-            )
-            .run(expectedSuiteVersion, now, projectId, existing.expectedSuiteVersion);
-          return;
-        }
-        throw new PromotionGateError(
-          `Refusing to overwrite immutable PlaytestPolicy on project "${projectId}" (existing suite=${existing.expectedSuiteVersion}, attempted suite=${expectedSuiteVersion})`,
-        );
+        const now = new Date().toISOString();
+        this.db
+          .prepare(
+            `UPDATE projects
+             SET playtest_profile_json = ?, expected_suite_version = ?, updated_at = ?
+             WHERE project_id = ? AND expected_suite_version = ?`,
+          )
+          .run(
+            JSON.stringify(resolved.profile),
+            resolved.expectedSuiteVersion,
+            now,
+            projectId,
+            existing.expectedSuiteVersion,
+          );
+        return;
       }
       if (hasFightingUiBinding(explicitProfile)) {
         throw new PromotionGateError("Register the base PlaytestPolicy before binding fighting-ui-v1");
