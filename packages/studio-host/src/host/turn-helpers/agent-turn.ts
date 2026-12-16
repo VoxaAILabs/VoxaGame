@@ -1,5 +1,5 @@
 import { createRestrictedWorkspaceOps, mediaPermissionDigest, modelScope, stageModelVisible } from "@pressmake/core";
-import { firstPlayablePolicy, requiresExperienceProbe } from "@pressmake/protocol";
+import { firstPlayablePolicy, requiresExperienceProbe, requiresRealisticLighting } from "@pressmake/protocol";
 import { resolveHealthyTempDir } from "@pressmake/core";
 import { creationMediaPolicy } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
@@ -83,6 +83,12 @@ import {
   type VisualCriticModelAdapter,
 } from "../../verification/visual-critic.js";
 import { sealRefinementDraft, type RefinementDraft } from "./refinement-draft.js";
+import {
+  findNewLightingGap,
+  refinementModels,
+  surfaceFeedback,
+  unchangedGeometryNotes,
+} from "./surface-feedback.js";
 import {
   assessRefinementPerformance,
   decideAfterCandidateReview,
@@ -1369,8 +1375,16 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
     const { blocked, proceduralArtOnly } = readCreatorMediaLimits(receipt.originalPrompt, mediaPolicy);
     const design = await readDesignConstraintsFromSourceRev(ctx.store, resumeSource);
     const skills = toCodingSkills(await host.listSkillsForProject(ctx));
-    const files = (await ctx.store.openSourceSnapshot(resumeSource)).files.map(f => f.path)
-      .filter(name => /\.(?:[cm]?[jt]sx?|json|css|html|gd|godot|tscn|gdshader|glsl|wgsl)$/i.test(name));
+    const source = await ctx.store.openSourceSnapshot(resumeSource);
+    const files = source.files.map(f => f.path)
+      .filter(name => /\.(?:[cm]?[jt]sx?|json|css|html|gd|godot|tscn|gdshader|glsl|wgsl|py|blend|svg)$/i.test(name));
+    if (!ctx.assetProductionJobs && ctx.project.engineId === "three-3d" &&
+        source.files.some(f => f.path === "assets/slot-adoptions.json")) {
+      await host.getAssetProductionJobManager().catch(() => undefined);
+    }
+    const models = ctx.project.engineId === "three-3d" && baselineEvidence
+      ? await refinementModels(ctx, source, baselineEvidence, selected.map(d => d.targetSlotOrModule))
+      : undefined;
     const snapshot = resumeSource === rev.sourceRev ? ctx.ledger.getSessionSnapshot(projectId, baselineRevision) : undefined;
     const { shots, references, userAttachments } = refinementAttachments(frames, manifest, assignments?.referenceImages, mediaPolicy);
     const prompt = buildRefinementTurnPrompt({
@@ -1387,6 +1401,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
           lockedRules: design.lockedRules, userHardConstraints: design.userHardConstraints,
           instructions: design.customInstructions, approvedPlan: design.directorSpecApproved ? design.directorSpec : undefined,
         },
+        ...(models ?? {}),
         keyFiles: files.slice(0, 96), availableSkills: skills.map(skill => skill.slug),
         unmetRequirements: baselineVerdict.unmetUserRequirements,
         referenceCount: references.length,
@@ -1397,15 +1412,33 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
     const depthMode = receipt.depthMode;
     const mediaScope = modelScope(receipt.jobId, mediaPolicy, baselineRevision, checkpoint.casVersion,
       receipt.hardConstraints.includes("External 3D model"));
+    const geometryRefViews =
+      ctx.project.engineId === "three-3d" &&
+      baselineEvidence &&
+      selected.some(d => d.dimension === "geometry_proportion")
+        ? surfaceFeedback(baselineEvidence)
+        : [];
     const runAuthor = async (prior?: CodingRunResult, repairFeedback?: AiRepairFeedback) => {
       if (!current() || !remaining()) throw new LedgerConflictError("Refinement grant expired");
       const tools = refinementTools(host, ctx, workspaceDir, assets, receipt.originalPrompt, signal, current);
+      const callbacks = geometryRefViews.length
+        ? {
+            ...tools.callbacks,
+            playtestCandidate: async (opts?: Parameters<typeof tools.callbacks.playtestCandidate>[0]) => {
+              const result = await tools.callbacks.playtestCandidate(opts);
+              const notes = result.reviewContext?.modelViews?.length
+                ? unchangedGeometryNotes(result.reviewContext.modelViews, geometryRefViews)
+                : [];
+              return notes.length ? { ...result, summary: `${result.summary} | ${notes.join(" | ")}` } : result;
+            },
+          }
+        : tools.callbacks;
       const previous = prior ? { ...prior.snapshot, creationStage: "targeted-refinement" as const } : snapshot;
       try {
         const session = await factory({
           project: ctx.project, workspaceDir, toolSurface: "unified", onStageReceipt,
           ...(previous?.creationStage ? { initialSnapshot: previous } : {}),
-          ...tools.callbacks,
+          ...callbacks,
         });
         const now = Date.now();
         const userPrompt = repairFeedback ? [
@@ -2032,6 +2065,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   let reviewedSourceRev: string | undefined;
                   const candPlaytestRes = await playtestCandidateWorkspaceOp(host, {
                     candidateWorkspaceDir: candidate.candidateWorkspaceDir, privateCandidate: true,
+                    ...(ctx.project.engineId === "three-3d" && feedbackEvidence ? { geometryReference: feedbackEvidence } : {}),
                     prepareSnapshot: async workspace => {
                       await assets.checkStagedAssets(workspace);
                       reviewedSourceRev = await ctx.store.computeSourceDigest(workspace, abortController.signal);
@@ -2120,6 +2154,54 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   }
                   const nextChecks = ctx.ledger.creationMachineChecks(projectId, bestRevision + 1, capturedCandidate.evidence);
                   const currentChecks = ownedJob.getReceipt().machineChecks?.at(-1);
+                  const replacementCheck = await assets.verifyReplacedSlotUsage(
+                    bestSourceRev,
+                    bestEvidence,
+                    capturedCandidate.evidence,
+                  );
+                  if (replacementCheck.status === "stale_model_loaded") {
+                    return {
+                      ok: false as const,
+                      reason: replacementCheck.gaps.map((g) => g.message).join(" "),
+                      failure: "hard_gate_failed" as const,
+                      repairable: false,
+                      requiresRecapture: false,
+                      candPlaytestRes,
+                      expectedSourceRev,
+                    };
+                  }
+                  if (replacementCheck.status === "observation_missing") {
+                    return {
+                      ok: false as const,
+                      reason: replacementCheck.gaps.map((g) => g.message).join(" "),
+                      failure: "evidence_invalid" as const,
+                      repairable: false,
+                      requiresRecapture: true,
+                      candPlaytestRes,
+                      expectedSourceRev,
+                    };
+                  }
+                  const lightingRequired =
+                    receipt.hardConstraints.includes("Realistic 3D lighting") ||
+                    (ctx.project.engineId === "three-3d" && requiresRealisticLighting(originalCreateRequest));
+                  const newLightingGap = lightingRequired && bestEvidence
+                    ? findNewLightingGap(bestEvidence, capturedCandidate.evidence)
+                    : undefined;
+                  if (newLightingGap) {
+                    const missingLightingSample =
+                      newLightingGap.code === "probe_missing" ||
+                      newLightingGap.code === "viewport_missing" ||
+                      newLightingGap.code === "viewport_probe_missing";
+                    return {
+                      ok: false as const,
+                      reason: newLightingGap.message,
+                      failure: missingLightingSample ? "evidence_invalid" as const : "hard_gate_failed" as const,
+                      repairable: false,
+                      requiresRecapture: missingLightingSample,
+                      candPlaytestRes,
+                      expectedSourceRev,
+                    };
+                  }
                   // Adoption proofs are written only after publication. Require their
                   // exact bytes here before allowing a continuation to become final.
                   if (reviewSource) {

@@ -5,11 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { LocalCasStore, encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
+import { LocalCasStore, encodePngRgba, generateProceduralGlbBuffer, type PlaytestExecutor } from "@pressmake/core";
 import {
   reviewFailure,
   PLAYTEST_SUITE_VERSION,
   AssetsManifestSchema,
+  BlenderAssetJobOrderSchema,
+  type BlenderAssetExecutor,
+  type BlenderAssetJobReceipt,
   type SessionSnapshot,
   type BlenderCapabilityReport,
   PlaytestEvidenceSchema,
@@ -19,6 +22,7 @@ import {
   type LiveStageProgressSnapshot,
   type StageExecutionReceipt,
 } from "@pressmake/protocol";
+import { buildRefinementTurnPrompt } from "./director/fast-first-playable-director.js";
 import { StageModelRouter } from "./director/stage-model-router.js";
 import { blenderStageContext } from "./host/creation-job-ops.js";
 import { performancePreserved } from "./host/turn-helpers/agent-turn.js";
@@ -2311,5 +2315,452 @@ describe("L14 offscreen frame timing gate (performancePreserved)", () => {
       { steadyP50Ms: 22.0, steadyP95Ms: 23.0, steadyP99Ms: 30.0, over50ms: 0 },
       { steadyP50Ms: 17.0, steadyP95Ms: 18.0, steadyP99Ms: 25.0, over50ms: 0 },
     ))).toBe(false);
+  });
+});
+
+describe("Managed 3D model replacement dual-viewport usage evidence & cold-edit revalidation", () => {
+  function makeFastBlenderExecutor(): BlenderAssetExecutor {
+    const capability: BlenderCapabilityReport = {
+      available: true,
+      version: "5.3",
+      sandboxMode: "os-sandbox-verified",
+      gltfExporterAvailable: true,
+      verificationStatus: "verified",
+      supportedRecipes: ["street-prop-hero"],
+      defaultWallClockSec: 120,
+      maxConcurrency: 1,
+      sandboxVerification: {
+        engine: "macos-seatbelt",
+        verifiedAtIso: new Date().toISOString(),
+        platform: "darwin",
+        denyHomeRead: true,
+        denyNetwork: true,
+        denySubprocess: true,
+        writeScopedToOutput: true,
+      },
+    };
+    return {
+      async probeCapabilities() {
+        return capability;
+      },
+      async runAssetJob(order, ctx) {
+        const outAbs = path.join(ctx.workspaceDir, ctx.outputRelDir);
+        await mkdir(outAbs, { recursive: true });
+        const lod0 = generateProceduralGlbBuffer({ preset: "crate", scale: 1 + (order.seed % 10) * 0.1 }).glbBuffer;
+        const rawGlb = generateProceduralGlbBuffer({ preset: "crate", scale: 1.5 + (order.seed % 10) * 0.1 }).glbBuffer;
+        const lod0Rel = `${ctx.outputRelDir}/${order.slotId}_lod0.glb`;
+        const rawGlbRel = `${ctx.outputRelDir}/${order.slotId}_raw.glb`;
+        await writeFile(path.join(ctx.workspaceDir, lod0Rel), lod0);
+        await writeFile(path.join(ctx.workspaceDir, rawGlbRel), rawGlb);
+        return {
+          receiptVersion: 1,
+          jobKey: sha256Hex(Buffer.from(`${order.jobId}:${order.slotId}:${order.seed}`)),
+          jobId: order.jobId,
+          slotId: order.slotId,
+          status: "completed",
+          mode: order.mode,
+          sandboxMode: "os-sandbox-verified",
+          originMode: order.originMode,
+          blenderVersion: "5.3",
+          platform: "darwin",
+          seed: order.seed,
+          optimizerVersion: "test-opt-1",
+          rawGlbRelPath: rawGlbRel,
+          lodEntries: [{
+            slotId: order.slotId,
+            archetype: "landmark-prop",
+            lodTier: "near-0-30m",
+            glbRelPath: lod0Rel,
+            glbSha256Hex: sha256Hex(lod0),
+            textureHashes: {},
+            boundsMeters: { min: [-0.5, 0, -0.5], max: [0.5, 1, 0.5] },
+            pivot: [0, 0, 0],
+            triangleCount: 12,
+            materialCount: 1,
+            colliderKind: "box",
+            provenance: {
+              track: "blender-managed",
+              originMode: order.originMode,
+              compilerVersion: "blender-asset-runner-v4+blender-5.3",
+              seed: order.seed,
+            },
+          }],
+          totalBytes: lod0.byteLength + rawGlb.byteLength,
+          validation: {
+            zeroExternalUris: true,
+            zeroSymlinkEscapes: true,
+            boundsFinite: true,
+            dracoVerified: false,
+            preservedNodeNames: order.preserveNodes ?? ["Prop_Base"],
+            animationClipsVerified: true,
+            licenseProvenance: `pressmake-host-library:${order.recipeId ?? "street-prop-hero"}:strict-original`,
+          },
+          wallTimeMs: 5,
+          reusedFromCache: false,
+          warnings: [],
+          completedAtIso: new Date().toISOString(),
+        } satisfies BlenderAssetJobReceipt;
+      },
+    };
+  }
+
+  it.each(["pass", "stale_mobile", "occluded_recapture_pass", "occluded_persistent"] as const)(
+    "verifies replaced Blender slot usage across desktop and mobile (%s)",
+    async (mode) => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), `w3e-model-replace-${mode}-`));
+      const playtest = makePassingPlaytest();
+      const baseRun = playtest.run;
+      let baselineHash = "";
+      let replacementHash = "";
+      let candidateAuditRuns = 0;
+      let capturedHandoffPrompt = "";
+
+      playtest.run = async (params) => {
+        const base = await baseRun(params);
+        const digest = params.artifact.artifactDigestHex;
+        const captures = await Promise.all(params.profile.viewports.map(async (vp) => ({
+          schemaVersion: 2,
+          artifactDigestHex: digest,
+          seed: params.seed,
+          backend: "webgpu" as const,
+          viewport: { id: vp.id, width: vp.width, height: vp.height, dpr: 1 },
+          exposure: 1,
+          qualityTier: "high" as const,
+          frames: await Promise.all(["clean_frame", "hud_frame", "hud_frame", "burst_frame"].map(async (kind, i) => {
+            const id = `${vp.id}-${i}`;
+            const image = encodePngRgba({
+              width: 2,
+              height: 2,
+              rgba: new Uint8Array(16).fill((replacementHash ? 120 : 40) + i + (vp.id === "mobile" ? 10 : 0)),
+            });
+            const file = path.join(params.evidenceOutputDir, "frames", `${id}.png`);
+            await writeFile(file, image);
+            return {
+              id,
+              kind,
+              cameraLabel: "gameplay-action",
+              tick: i,
+              timestampMs: i * 16,
+              relPath: path.relative(params.evidenceBaseDir!, file).split(path.sep).join("/"),
+              sha256Hex: sha256Hex(image),
+            };
+          })),
+        })));
+
+        const isCandidate = Boolean(replacementHash);
+        if (isCandidate) candidateAuditRuns += 1;
+
+        const visibleHashesFor = (vp: "desktop" | "mobile" | "mobile-landscape"): string[] => {
+          if (!isCandidate) return baselineHash ? [baselineHash] : [];
+          if (vp === "desktop") return [replacementHash];
+          if (mode === "pass") return [replacementHash];
+          if (mode === "stale_mobile") return [baselineHash];
+          if (mode === "occluded_recapture_pass") return candidateAuditRuns >= 2 ? [replacementHash] : [];
+          return [];
+        };
+
+        return PlaytestEvidenceSchema.parse({
+          ...base,
+          visualReviewEvidence: captures.find((c) => c.viewport.id === "desktop"),
+          visualReviewManifests: captures,
+          sceneAudit: {
+            schemaVersion: 2,
+            passed: true,
+            probeDetected: true,
+            defects: [],
+            blockingDefectCodes: [],
+            warningDefectCodes: [],
+            viewports: captures.map((c) => ({
+              schemaVersion: 2,
+              viewportId: c.viewport.id,
+              probeDetected: true,
+              webgpuSubmittedFrames: 150,
+              actionFrame: { tick: 0, sha256Hex: c.frames[0]!.sha256Hex },
+              worldLuminanceSpreadP95P10: 0.48,
+              shadowMapEnabled: true,
+              activeShadowLightCount: 1,
+              activeLightCount: 2,
+              environmentActive: true,
+              roughnessLayers: 3,
+              visibleShadowCasterCount: 4,
+              visibleShadowReceiverCount: 2,
+              unlitOpaqueWorldMeshRatio: 0,
+              unlitOpaqueWorldTriangleRatio: 0,
+              repeatedPrimitiveDressingInstances: 0,
+              texturedWorldSurfaceCount: 30,
+              ...(isCandidate && c.viewport.id === "mobile" && (mode === "occluded_persistent" || (mode === "occluded_recapture_pass" && candidateAuditRuns === 1))
+                ? { heroOcclusionRatio: 0.6 }
+                : {}),
+              visibleModelHashes: visibleHashesFor(c.viewport.id),
+            })),
+          },
+          gpuCapabilityProbe: {
+            isSecureContext: true,
+            hasNavigatorGpu: true,
+            adapterInfoRedacted: false,
+            isSoftwareFallback: false,
+            confidence: "verified",
+            requestedBackend: "webgpu",
+            activeBackend: "webgpu",
+            deviceLostCount: 0,
+          },
+          environments: base.environments.map((env) => ({
+            ...env,
+            gameplayCanvasBackend: "webgpu" as const,
+            frameTiming: {
+              source: "webgpu-submit" as const,
+              firstSceneFrameMs: 400,
+              frameCount: 180,
+              steadyIntervals: 170,
+              over50ms: 0,
+              steadyP50Ms: 16.7,
+              steadyP95Ms: 17.5,
+              steadyP99Ms: 20,
+            },
+          })),
+        });
+      };
+
+      let reviewCalls = 0;
+      const host = new StudioHost({
+        playtest,
+        blenderExecutor: makeFastBlenderExecutor(),
+        maxVisualRefinementRounds: 1,
+        visualCriticAdapter: {
+          modelId: "blind-model",
+          requiresDualViewport: true,
+          async evaluateBlindFrames() {
+            reviewCalls += 1;
+            const passed = reviewCalls >= 2;
+            const score = passed ? 91 : 58;
+            return {
+              dimensionScores: [
+                "composition_spatial_depth",
+                "geometry_proportion",
+                "lighting_pbr_reflections",
+                "atmosphere_color_cohesion",
+                "motion_camera_craft",
+                "gameplay_readability",
+              ].map((dimension) => ({ dimension, score, rationale: "Checked" })),
+              overallScore: score,
+              minCriticalScore: score,
+              confidence: 0.95,
+              defects: passed ? [] : [{
+                defectId: "lamp-silhouette",
+                severity: "blocker",
+                dimension: "geometry_proportion",
+                frameIds: ["Frame 1", "Frame 2"],
+                observedProblem: "Lamp needs sharper silhouette",
+                regionHint: "Road",
+                targetSlotOrModule: "street-lamp-hero",
+                reproducibleCheck: "Inspect lamp in desktop and mobile views",
+              }],
+              unmetUserRequirements: passed ? [] : ["Sharper lamp silhouette"],
+              decision: passed ? "visual_passed" : "needs_targeted_refinement",
+            };
+          },
+          async compareBlindPairwise(packet) {
+            const leftIsB = packet.presentedOrder[0] === "B";
+            return { winner: leftIsB ? "left" : "right", scoreDelta: leftIsB ? -14 : 14, rationale: "Cleaner geometry" };
+          },
+        },
+        codingSessionFactory: ({ produceStageAsset }) => {
+          const session = makeMockSession();
+          return {
+            ...session,
+            async run(req) {
+              if (req.stageRouting?.stage !== "targeted-refinement") {
+                if (!req.stageRouting) {
+                  // Cold metadata edit after reopening: preserve creatorRequest and adopted Blender files.
+                  const existingDesign = JSON.parse(await readFile(path.join(req.workspaceDir, "design-constraints.json"), "utf8"));
+                  await writeFile(
+                    path.join(req.workspaceDir, "design-constraints.json"),
+                    JSON.stringify({ ...existingDesign, gameTitle: "Updated Cold Title" }, null, 2),
+                    "utf8",
+                  );
+                  await writeFile(path.join(req.workspaceDir, "src/main.ts"), "export const v = 3;\n");
+                  return {
+                    attemptId: req.attemptId,
+                    disposition: "settled",
+                    settled: true,
+                    cancelled: false,
+                    finalText: "Updated title metadata",
+                    provider: "mock",
+                    modelId: "mock-model",
+                    inputTokens: 10,
+                    outputTokens: 10,
+                    costUsd: 0,
+                    snapshot: await session.exportSnapshot(),
+                  };
+                }
+                const res = await session.run(req);
+                if (req.stageRouting.stage === "bootstrap-playable" && !req.stageRouting.continuation) {
+                  const job1 = await produceStageAsset!({
+                    track: "blender-managed",
+                    jobId: "lamp-v1",
+                    order: BlenderAssetJobOrderSchema.parse({
+                      jobId: "lamp-v1",
+                      slotId: "street-lamp-hero",
+                      mode: "parametric-library",
+                      originMode: "strict-original",
+                      recipeId: "street-prop-hero",
+                      seed: 1,
+                    }),
+                  });
+                  baselineHash = job1.entries[0]!.glbSha256Hex;
+                  await writeFile(path.join(req.workspaceDir, "src/main.ts"), "export const v = 1;\n");
+                }
+                return res;
+              }
+              capturedHandoffPrompt = req.userPrompt;
+              const job2 = await produceStageAsset!({
+                track: "blender-managed",
+                jobId: "lamp-v2",
+                order: BlenderAssetJobOrderSchema.parse({
+                  jobId: "lamp-v2",
+                  slotId: "street-lamp-hero",
+                  mode: "parametric-library",
+                  originMode: "strict-original",
+                  recipeId: "street-prop-hero",
+                  seed: 2,
+                }),
+              });
+              replacementHash = job2.entries[0]!.glbSha256Hex;
+              await writeFile(path.join(req.workspaceDir, "src/main.ts"), "export const v = 2;\n");
+              return {
+                attemptId: req.attemptId,
+                disposition: "settled",
+                settled: true,
+                cancelled: false,
+                finalText: "Replaced street-lamp-hero",
+                provider: "mock",
+                modelId: "mock-model",
+                stageReceipt: StageExecutionReceiptSchema.parse({
+                  stage: "targeted-refinement",
+                  runId: "refine-1",
+                  status: "pending",
+                  assignedProviderId: "mock",
+                  assignedModelId: "mock-model",
+                  wallTimeMs: 10,
+                  updatedAtIso: new Date().toISOString(),
+                }),
+                inputTokens: 100,
+                outputTokens: 50,
+                costUsd: 0.01,
+                snapshot: await session.exportSnapshot(),
+              };
+            },
+          };
+        },
+      });
+
+      try {
+        const opened = await host.createProject({
+          targetDir: dir,
+          name: `Replace-${mode}`,
+          engineId: "three-3d",
+          skeletonId: "blank",
+          autoBootstrapV1: false,
+        });
+        const ids = { projectId: opened.project.projectId, projectSessionId: opened.projectSessionId };
+        const first = await host.submitAgentTurn({
+          ...ids,
+          expectedRevision: 0,
+          expectedCasVersion: 0,
+          prompt: "Build an AAA WebGPU street diorama with Blender street lamps.",
+        });
+        expect(first.committed, first.errorMessage).toBe(true);
+        await host.awaitCreationReview();
+
+        const receipt = (await loadCreationJobReceipt(dir))!;
+        expect(capturedHandoffPrompt).toContain(baselineHash);
+        expect(capturedHandoffPrompt).toContain("street-lamp-hero");
+
+        const refineStage = receipt.stageReceipts!.find((r) => r.stage === "targeted-refinement");
+        if (mode === "pass" || mode === "occluded_recapture_pass") {
+          expect(receipt.stage, refineStage?.unmetNote).toBe("deliverable");
+          expect(receipt.deliverableRevision).toBe(2);
+          if (mode === "occluded_recapture_pass") {
+            expect(candidateAuditRuns).toBe(2);
+          }
+          // Cold metadata edit after reopening reloads assetProductionJobs and keeps Blender adoption proof valid!
+          if (mode === "pass") {
+            await host.closeProject();
+            const reopened = await host.openProject({ projectDir: dir, autoBootstrapV1: false });
+            const coldCtx = host["requireProject"]();
+            expect(coldCtx.assetProductionJobs).toBeUndefined();
+            const edit = await host.submitAgentTurn({
+              projectId: reopened.project.projectId,
+              projectSessionId: reopened.projectSessionId,
+              expectedRevision: reopened.pointers.previewRev!,
+              expectedCasVersion: reopened.pointers.casVersion,
+              prompt: "Update title metadata",
+            });
+            expect(edit.committed, edit.errorMessage).toBe(true);
+            expect(coldCtx.assetProductionJobs).toBeDefined();
+            const refreshed = (await loadCreationJobReceipt(dir))!;
+            expect(refreshed.unmetRequirements).not.toEqual(
+              expect.arrayContaining([expect.stringMatching(/Blender pipeline gap/i)]),
+            );
+          }
+        } else if (mode === "stale_mobile") {
+          expect(candidateAuditRuns).toBe(1);
+          expect(refineStage?.outcome).toBe("hard_gate_failed");
+          expect(refineStage?.unmetNote).toContain("stale artifact hash");
+          expect(refineStage?.unmetNote).toContain("mobile");
+          expect((await host.getProjectState()).pointers.previewRev).toBe(1);
+        } else {
+          // Persistent occlusion recaptures once (without paying for another LLM call), fails with evidence_invalid (not misclassified as stale hash).
+          expect(candidateAuditRuns).toBe(2);
+          expect(refineStage?.estimatedCostUsd).toBe(0.01);
+          expect(refineStage?.outcome).toBe("evidence_invalid");
+          expect(refineStage?.unmetNote).toContain("occluded");
+          expect(refineStage?.unmetNote).not.toContain("stale artifact hash");
+          expect((await host.getProjectState()).pointers.previewRev).toBe(1);
+        }
+      } finally {
+        await host.close();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("preserves #119 author reference shot pairing alongside capability-gated 3D model guidance", () => {
+    const withBlender = buildRefinementTurnPrompt({
+      engineId: "three-3d",
+      brief: "图 1 场景构图参考，图 2 UI 界面参考",
+      constraints: [],
+      defects: [],
+      shots: [
+        { label: "Frame 1", role: "clean_gameplay", viewport: "desktop", phase: "action" },
+        { label: "Frame 2", role: "hud_overlay", viewport: "desktop", phase: "action" },
+      ],
+      references: [
+        { number: 1, name: "scene_ref.png" },
+        { number: 2, name: "hud_ref.png" },
+      ],
+      unmetRequirementIds: [],
+      directives: [],
+      readyTools: ["run_blender_asset_job"],
+    });
+    expect(withBlender).toContain("Reference 1 (scene) ↔ desktop clean_gameplay action Frame 1");
+    expect(withBlender).toContain("Reference 2 (UI) ↔ desktop hud_overlay action Frame 2");
+    expect(withBlender).toContain("mode sandboxed-script");
+    expect(withBlender).toContain("pressmakeMaterialIntent");
+
+    const withoutBlender = buildRefinementTurnPrompt({
+      engineId: "three-3d",
+      brief: "图 1 场景构图参考",
+      constraints: [],
+      defects: [],
+      shots: [{ label: "Frame 1", role: "clean_gameplay", viewport: "desktop", phase: "action" }],
+      references: [{ number: 1, name: "scene_ref.png" }],
+      unmetRequirementIds: [],
+      directives: [],
+      readyTools: [],
+    });
+    expect(withoutBlender).toContain("Reference 1 (scene) ↔ desktop clean_gameplay action Frame 1");
+    expect(withoutBlender).not.toContain("mode sandboxed-script");
+    expect(withoutBlender).toContain("loadConfiguredGlb");
   });
 });

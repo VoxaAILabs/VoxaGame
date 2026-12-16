@@ -1194,6 +1194,79 @@ describe("Three.js r174 scene audit in Chromium WebGL2", () => {
     return report!;
   }
 
+  it("reports lost glTF maps via sidecar metadata without mutating mesh.userData and respects explicit material intent", async () => {
+    const userDataKeys = await page.evaluate<string[]>(`(async () => {
+      const { THREE, renderer, scene, camera, hero, caster } = window.fixture;
+      const { createConfiguredGltfLoader } = await import("/runtime/actor-loader.js");
+      const { createGroundingContactShadow } = await import("/runtime/render-pipeline.js");
+      const positions = new Float32Array([-1,0,0, 1,0,0, 0,2,0]);
+      const bytes = btoa(String.fromCharCode(...new Uint8Array(positions.buffer)));
+      const texture = document.createElement("canvas").toDataURL();
+      const model = await createConfiguredGltfLoader().parseAsync(JSON.stringify({
+        asset: { version:"2.0" }, scenes:[{nodes:[0]}], nodes:[{mesh:0,name:"Shell"}],
+        meshes:[{primitives:[{attributes:{POSITION:0},material:0}]}],
+        accessors:[{componentType:5126,count:3,type:"VEC3",bufferView:0,min:[-1,0,0],max:[1,2,0]}],
+        buffers:[{byteLength:36,uri:"data:application/octet-stream;base64,"+bytes}],
+        bufferViews:[{buffer:0,byteLength:36}], images:[{uri:texture}], textures:[{source:0}],
+        materials:[{name:"Glaze",doubleSided:true,normalTexture:{index:0},
+          pbrMetallicRoughness:{baseColorTexture:{index:0},metallicRoughnessTexture:{index:0}}}],
+      }), "");
+      caster.visible = false;
+      const mesh = model.scene.children[0];
+      const keys = Object.keys(mesh.userData);
+      hero.add(mesh, createGroundingContactShadow().mesh);
+      window.sampleSurface = (clear, intent, x) => {
+        if (clear) for (const key of ["map","normalMap","roughnessMap","metalnessMap"]) mesh.material[key] = null;
+        if (intent) mesh.material.userData.pressmakeMaterialIntent = intent;
+        mesh.material.needsUpdate = true;
+        hero.position.x = x;
+        renderer.render(scene, camera);
+      };
+      return keys;
+    })()`);
+    expect(userDataKeys).not.toContain("pressmakeSurfaceSource");
+    expect(userDataKeys.filter((key) => key !== "name")).toEqual([]);
+    await page.evaluate("sampleSurface(false, null, 0)");
+    const initial = await audit();
+    expect(initial.contactShadowObserved).toBe(true);
+    const channels = ["map", "normalMap", "roughnessMap", "metalnessMap"];
+    expect(initial.modelSurfaces).toMatchObject([{
+      mesh: "Shell",
+      material: "Glaze",
+      sourceMaps: channels,
+      missingMaps: [],
+      intent: "unspecified",
+    }]);
+    await page.evaluate("sampleSurface(true, null, 0.8)");
+    const lost = (await audit()).modelSurfaces![0]!;
+    expect(lost.missingMaps).toEqual(channels);
+    expect(lost.intent).toBe("unspecified");
+    expect(lost.positionSample).toBe(initial.modelSurfaces![0]!.positionSample);
+    expect(lost.bounds).not.toEqual(initial.modelSurfaces![0]!.bounds);
+    await page.evaluate("sampleSurface(true, 'procedural', 0.8)");
+    expect((await audit()).modelSurfaces).toMatchObject([{ missingMaps: channels, intent: "procedural" }]);
+    const cloneKeys = await page.evaluate<string[]>(`(() => {
+      const { THREE, renderer, scene, camera, hero } = window.fixture;
+      const mesh = hero.getObjectByName("Shell");
+      const cloned = mesh.clone();
+      cloned.name = "ShellClone";
+      cloned.material = new THREE.MeshBasicMaterial({ color: 0x3388aa });
+      cloned.material.userData.pressmakeMaterialIntent = "stylized";
+      mesh.visible = false;
+      hero.add(cloned);
+      renderer.render(scene, camera);
+      return Object.keys(cloned.userData);
+    })()`);
+    expect(cloneKeys).not.toContain("pressmakeSurfaceSource");
+    expect(cloneKeys.filter((key) => key !== "name")).toEqual([]);
+    expect((await audit()).modelSurfaces).toMatchObject([{
+      mesh: "ShellClone",
+      material: "Glaze",
+      missingMaps: channels,
+      intent: "stylized",
+    }]);
+  });
+
   it("measures real r174 cast-shadow pixels and preserves the visible post-processed frame", async () => {
     const { revision, gpu } = await page.evaluate<{ revision: string; gpu: string }>(`(() => {
       const { THREE, gl } = window.fixture;

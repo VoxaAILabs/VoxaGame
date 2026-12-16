@@ -1,5 +1,15 @@
+import { createHash } from "node:crypto";
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
+import { sha256HexAsync, sha256HexBytes } from "./asset-digest.js";
+import {
+  copySurfaceSourceMetadata,
+  createConfiguredGltfLoader,
+  getSurfaceSourceMetadata,
+  loadConfiguredGlb,
+} from "./actor-loader.js";
+import { modelSurfacePlugin } from "./model-surfaces.js";
+import { createInstancedDressing, mergeRigidDressing } from "./capabilities/world-dressing/index.js";
 import {
   computeVisibleObjectBounds,
   fitGlbToSlot,
@@ -18,6 +28,207 @@ describe("role-based model binding", () => {
     expect(selectModelLod(levels, "distant").level).toBe(2);
     expect(() => selectModelLod([levels[1]!], "distant")).toThrow("LOD");
     expect(() => selectModelLod([{ level: 0, url: "model_raw.glb" }], "primary")).toThrow("LOD");
+  });
+
+  it("matches FIPS 180-4 SHA-256 test vectors, padding boundaries, and sliced buffers in pure JS and async fallback", async () => {
+    const encode = (text: string) => new TextEncoder().encode(text);
+    expect(sha256HexBytes(encode(""))).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    expect(sha256HexBytes(encode("abc"))).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    expect(sha256HexBytes(encode("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))).toBe(
+      "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+    );
+    for (const length of [1, 55, 56, 63, 64, 65, 119, 120, 128]) {
+      const payload = new Uint8Array(length);
+      for (let i = 0; i < length; i++) payload[i] = (i * 37 + 11) & 0xff;
+      const expected = createHash("sha256").update(payload).digest("hex");
+      expect(sha256HexBytes(payload)).toBe(expected);
+    }
+    const backing = new Uint8Array([9, 9, 97, 98, 99, 9]);
+    const sliced = backing.subarray(2, 5); // "abc" with non-zero byteOffset
+    expect(sha256HexBytes(sliced)).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    vi.stubGlobal("crypto", {});
+    try {
+      expect(await sha256HexAsync(sliced)).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  function makeMinimalGlb(meshName: string | undefined, materialName: string): Uint8Array {
+    const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    const normals = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]);
+    const binRaw = Buffer.concat([Buffer.from(positions.buffer), Buffer.from(normals.buffer)]);
+    const binPad = (4 - (binRaw.byteLength % 4)) % 4;
+    const binChunk = binPad ? Buffer.concat([binRaw, Buffer.alloc(binPad)]) : binRaw;
+    const jsonRaw = Buffer.from(JSON.stringify({
+      asset: { version: "2.0" },
+      scene: 0,
+      scenes: [{ nodes: [0] }],
+      nodes: [meshName ? { mesh: 0, name: meshName } : { mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, material: 0 }] }],
+      accessors: [
+        { componentType: 5126, count: 3, type: "VEC3", bufferView: 0, min: [0, 0, 0], max: [1, 1, 0] },
+        { componentType: 5126, count: 3, type: "VEC3", bufferView: 1, min: [0, 0, 1], max: [0, 0, 1] },
+      ],
+      bufferViews: [
+        { buffer: 0, byteOffset: 0, byteLength: 36 },
+        { buffer: 0, byteOffset: 36, byteLength: 36 },
+      ],
+      buffers: [{ byteLength: binRaw.byteLength }],
+      materials: [{ name: materialName, pbrMetallicRoughness: { baseColorFactor: [0.6, 0.65, 0.7, 1] } }],
+    }), "utf8");
+    const jsonPad = (4 - (jsonRaw.byteLength % 4)) % 4;
+    const jsonChunk = jsonPad ? Buffer.concat([jsonRaw, Buffer.alloc(jsonPad, 0x20)]) : jsonRaw;
+    const totalLength = 12 + 8 + jsonChunk.byteLength + 8 + binChunk.byteLength;
+    const header = Buffer.alloc(12);
+    header.writeUInt32LE(0x46546c67, 0); // "glTF"
+    header.writeUInt32LE(2, 4);
+    header.writeUInt32LE(totalLength, 8);
+    const jsonHeader = Buffer.alloc(8);
+    jsonHeader.writeUInt32LE(jsonChunk.byteLength, 0);
+    jsonHeader.writeUInt32LE(0x4e4f534a, 4); // "JSON"
+    const binHeader = Buffer.alloc(8);
+    binHeader.writeUInt32LE(binChunk.byteLength, 0);
+    binHeader.writeUInt32LE(0x004e4942, 4); // "BIN\0"
+    return new Uint8Array(Buffer.concat([header, jsonHeader, jsonChunk, binHeader, binChunk]));
+  }
+
+  it("verifies manifest digests via default preload without Web Crypto and marks custom loaders unverified", async () => {
+    const glbBytes = makeMinimalGlb("VesselHull", "CeramicGlaze");
+    const exactDigest = sha256HexBytes(glbBytes);
+
+    // 1. Default loader rejects bad digest even when crypto.subtle is absent.
+    const fetcher = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("different bytes"))
+      .mockResolvedValueOnce(new Response(glbBytes))
+      .mockResolvedValueOnce(new Response(glbBytes));
+    vi.stubGlobal("crypto", {});
+    try {
+      const bad = await preloadManifestModels({
+        slots: [{ kind: "model3d", slotId: "vessel", adoptedPath: "assets/body.glb", adoptedHash: "0".repeat(64) }],
+      });
+      expect(bad.failedSlotIds).toEqual(["vessel"]);
+      expect(bad.get("vessel")).toMatchObject({
+        status: "error",
+        digestVerified: false,
+        integrityStatus: "failed",
+      });
+      expect(bad.get("vessel")?.error).toMatch(/digest mismatch/);
+      bad.dispose();
+
+      // 2. Default loader verifies matching digest without crypto.subtle and marks geometry hash.
+      const good = await preloadManifestModels({
+        slots: [{ kind: "model3d", slotId: "vessel", adoptedPath: "assets/body.glb", adoptedHash: exactDigest }],
+      });
+      expect(good.allLoaded).toBe(true);
+      expect(good.get("vessel")).toMatchObject({
+        status: "loaded",
+        digestVerified: true,
+        integrityStatus: "verified",
+        verifiedHash: exactDigest,
+      });
+      const loadedMesh = good.getScene("vessel")?.getObjectByName("VesselHull") as THREE.Mesh;
+      expect(loadedMesh.geometry.userData.pressmakeVerifiedModelHash).toBe(exactDigest);
+      good.dispose();
+
+      // 3. Default loader marks legacy hash-less slot explicitly unverified_missing_hash.
+      const legacy = await preloadManifestModels({
+        slots: [{ kind: "model3d", slotId: "vessel", adoptedPath: "assets/body.glb" }],
+      });
+      expect(legacy.get("vessel")).toMatchObject({
+        status: "loaded",
+        digestVerified: false,
+        integrityStatus: "unverified_missing_hash",
+      });
+      legacy.dispose();
+    } finally {
+      fetcher.mockRestore();
+      vi.unstubAllGlobals();
+    }
+
+    // 4. Injected custom loader cannot verify raw bytes and MUST be reported as unverified_custom_loader.
+    const custom = await preloadManifestModels(
+      { slots: [{ kind: "model3d", slotId: "vessel", adoptedPath: "assets/body.glb", adoptedHash: exactDigest }] },
+      { loadAsync: async () => ({ scene: makeRawVoxaModel(), animations: [] }) },
+    );
+    expect(custom.allLoaded).toBe(true);
+    expect(custom.get("vessel")).toMatchObject({
+      status: "loaded",
+      digestVerified: false,
+      integrityStatus: "unverified_custom_loader",
+    });
+    expect(custom.get("vessel")?.verifiedHash).toBeUndefined();
+    custom.dispose();
+  });
+
+  it("keeps GLTF-loaded dressing meshes 100% compatible with createInstancedDressing and mergeRigidDressing while preserving sidecar surface metadata", async () => {
+    const bytes = makeMinimalGlb(undefined, "PaintedIron");
+    const digest = sha256HexBytes(bytes);
+    const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(bytes));
+    try {
+      const loader = createConfiguredGltfLoader({ surfaceEvidence: true });
+      const gltf = await loadConfiguredGlb(loader, "https://example.invalid/lantern.glb", new AbortController().signal, digest);
+      const meshA = gltf.scene.children[0] as THREE.Mesh;
+      expect(meshA).toBeInstanceOf(THREE.Mesh);
+      // Red Line 1: ZERO unknown keys written to mesh.userData or its ancestors!
+      expect(Object.keys(meshA.userData)).toEqual([]);
+      expect("pressmakeSurfaceSource" in meshA.userData).toBe(false);
+      expect(Object.keys(gltf.scene.userData)).toEqual([]);
+      expect(meshA.geometry.userData.pressmakeVerifiedModelHash).toBe(digest);
+
+      const metaA = getSurfaceSourceMetadata(meshA);
+      expect(metaA).toBeDefined();
+      expect(metaA!.sources).toEqual([{ material: "PaintedIron", channels: [] }]);
+      expect(metaA!.positionSample).toMatch(/^[a-f0-9]{1,8}$/);
+
+      // Cloned mesh shares geometry and retains sidecar metadata with zero userData mutation.
+      const meshB = meshA.clone();
+      meshB.position.set(2, 0, 0);
+      expect(Object.keys(meshB.userData)).toEqual([]);
+      expect(getSurfaceSourceMetadata(meshB)).toEqual(metaA);
+
+      // Explicit copy helper preserves metadata even across an independently cloned geometry.
+      const detachedClone = new THREE.Mesh(meshA.geometry.clone(), meshA.material);
+      expect(getSurfaceSourceMetadata(detachedClone)).toBeUndefined();
+      copySurfaceSourceMetadata(meshA, detachedClone, false);
+      expect(getSurfaceSourceMetadata(detachedClone)).toEqual(metaA);
+
+      // Replacing geometry invalidates stale object-level position sample.
+      const swapped = meshA.clone();
+      swapped.geometry = new THREE.BoxGeometry(1, 1, 1);
+      expect(getSurfaceSourceMetadata(swapped)).toBeUndefined();
+
+      // Mount under a clean dressing parent and verify ZERO rejections in both #120 batchers!
+      const dressingParent = new THREE.Group();
+      dressingParent.add(meshA, meshB);
+      const sources = [
+        { id: "lantern-1", mesh: meshA, decorative: true as const, editUnit: "street", fixed: true as const },
+        { id: "lantern-2", mesh: meshB, decorative: true as const, editUnit: "street", fixed: true as const },
+      ];
+      const instanced = createInstancedDressing(sources, 8);
+      expect(instanced.rejected).toEqual([]);
+      expect(instanced.chunks).toHaveLength(1);
+      expect(instanced.chunks[0]!.mesh.count).toBe(2);
+      instanced.dispose();
+
+      const rigid = mergeRigidDressing(sources);
+      expect(rigid.rejected).toEqual([]);
+      expect(rigid.mesh).toBeInstanceOf(THREE.Mesh);
+      rigid.dispose();
+    } finally {
+      fetcher.mockRestore();
+    }
+
+    // Plugin gracefully degrades when parser.associations is missing and across multi-scene GLTFs.
+    const fallbackMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ name: "FallbackMat" }));
+    const sceneA = new THREE.Group();
+    const sceneB = new THREE.Group().add(fallbackMesh);
+    const plugin = modelSurfacePlugin({ json: {} } as unknown as Parameters<typeof modelSurfacePlugin>[0]);
+    expect(() =>
+      plugin.afterRoot?.({ scene: sceneA, scenes: [sceneA, sceneB] } as unknown as Parameters<NonNullable<typeof plugin.afterRoot>>[0]),
+    ).not.toThrow();
+    expect(Object.keys(fallbackMesh.userData)).toEqual([]);
+    expect(getSurfaceSourceMetadata(fallbackMesh)?.sources).toEqual([{ material: "FallbackMat", channels: [] }]);
   });
 
   it("checks integrity, propagates decoder errors, tracks attachment and excludes probe-camera draws", async () => {

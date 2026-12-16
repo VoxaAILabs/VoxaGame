@@ -1,5 +1,14 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { sha256HexAsync } from "./asset-digest.js";
+import {
+  copySurfaceSourceMetadata,
+  getSurfaceSourceMetadata,
+  modelSurfacePlugin,
+  type SurfaceMapChannel,
+  type SurfaceMaterialSource,
+  type SurfaceSourceRecord,
+} from "./model-surfaces.js";
 import { createInlineDracoLoader } from "./draco-decoder.js";
 import {
   createHumanoidPoseController,
@@ -29,6 +38,13 @@ export {
   type CharacterAnimationControllerOptions,
 } from "./character-controller.js";
 export { attachToSocket, getSocket, resolveActorSockets, type ActorSocketResolver } from "./socket-resolver.js";
+export {
+  copySurfaceSourceMetadata,
+  getSurfaceSourceMetadata,
+  type SurfaceMapChannel,
+  type SurfaceMaterialSource,
+  type SurfaceSourceRecord,
+};
 
 export type ActorLoadStatus = "loading" | "loaded" | "fallback";
 
@@ -50,6 +66,8 @@ export interface LoadedGlbAsset {
 }
 
 export interface ConfiguredGltfLoaderOptions {
+  /** Retain bounded sidecar glTF surface diagnostics for scene audits without mutating mesh.userData (default true). */
+  readonly surfaceEvidence?: boolean;
   /** Attach three's bundled `MeshoptDecoder` for `EXT_meshopt_compression` GLBs (default true). */
   readonly meshopt?: boolean;
   /** Attach PressMake's zero-Worker main-thread `InlineDracoLoader` for `KHR_draco_mesh_compression` GLBs (default true). */
@@ -135,6 +153,9 @@ function createLazyMeshoptAdapter(): MeshoptDecoderLike {
  */
 export function createConfiguredGltfLoader(options: ConfiguredGltfLoaderOptions = {}): GLTFLoader {
   const loader = new GLTFLoader(options.manager);
+  if (options.surfaceEvidence !== false) {
+    loader.register(modelSurfacePlugin);
+  }
   if (options.meshopt !== false) {
     if (cachedMeshoptDecoder) {
       loader.setMeshoptDecoder(cachedMeshoptDecoder as Parameters<GLTFLoader["setMeshoptDecoder"]>[0]);
@@ -172,17 +193,25 @@ export function loadConfiguredGlb(
     if (!response.ok) throw new Error(`Model request failed (${response.status})`);
     const bytes = await response.arrayBuffer();
     signal.throwIfAborted();
-    if (expectedSha256) {
-      const digest = await crypto.subtle.digest("SHA-256", bytes);
-      const hex = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("");
-      if (hex !== expectedSha256.toLowerCase()) throw new Error("Asset digest mismatch");
+    const normalizedExpected = expectedSha256?.trim().toLowerCase();
+    if (normalizedExpected) {
+      const hex = await sha256HexAsync(bytes);
+      if (hex !== normalizedExpected) throw new Error("Asset digest mismatch");
       signal.throwIfAborted();
     }
     const gltf = await loader.parseAsync(bytes, THREE.LoaderUtils.extractUrlBase(url));
-    if (expectedSha256) {
-      gltf.scene.traverse(node => {
-        if (node instanceof THREE.Mesh) node.geometry.userData.pressmakeVerifiedModelHash = expectedSha256.toLowerCase();
-      });
+    if (normalizedExpected) {
+      const roots = [gltf.scene, ...(gltf.scenes ?? [])];
+      const visited = new Set<THREE.Object3D>();
+      for (const root of roots) {
+        root?.traverse((node) => {
+          if (visited.has(node)) return;
+          visited.add(node);
+          if ((node as THREE.Mesh).isMesh && (node as THREE.Mesh).geometry) {
+            (node as THREE.Mesh).geometry.userData.pressmakeVerifiedModelHash = normalizedExpected;
+          }
+        });
+      }
     }
     return gltf;
   })();
