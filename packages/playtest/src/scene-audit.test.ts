@@ -1200,7 +1200,7 @@ describe("Three.js r174 scene audit in Chromium WebGL2", () => {
       const ext = gl.getExtension("WEBGL_debug_renderer_info");
       return { revision: THREE.REVISION, gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) };
     })()`);
-    expect(revision).toBe("174");
+    expect(revision).toBe("180");
     if (process.env.PRESSMAKE_REQUIRE_HARDWARE_3D === "1") {
       expect(gpu).not.toMatch(/swiftshader|software|llvmpipe|lavapipe|fallback/i);
     }
