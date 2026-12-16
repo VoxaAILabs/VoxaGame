@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { spawnMock, renameMock, rmMock, verifyMacAppMock, verifyMacDmgMock } = vi.hoisted(() => ({
@@ -106,8 +107,8 @@ describe("run-builder CLI argument and macOS signing configuration", () => {
   });
 
   it("keeps electron-builder.yml signIgnore and lifecycle hooks aligned with run-builder", () => {
-    const scriptsDir = path.dirname(new URL(import.meta.url).pathname);
-    const desktopDir = path.resolve(scriptsDir, "..");
+    const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
+    const desktopDir = path.join(scriptsDir, "..");
     const builderYaml = readFileSync(path.join(desktopDir, "electron-builder.yml"), "utf8");
 
     expect(MAC_DIR_NON_MACHO_SIGN_IGNORE).toBe(MAC_NON_MACHO_SIGN_IGNORE);

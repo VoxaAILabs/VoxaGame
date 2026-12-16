@@ -4,7 +4,7 @@ import { lstat, mkdir, readdir, readFile, rm, rmdir, unlink } from "node:fs/prom
 import path from "node:path";
 import { runBoundedParallel } from "@pressmake/protocol/node";
 import { recoveryStat } from "./recovery-links.js";
-import { assertNoSymlinkPath, renameWithWindowsRetry, SandboxViolationError } from "./sandbox.js";
+import { assertNoSymlinkPath, isOutsideRoot, renameWithWindowsRetry, SandboxViolationError } from "./sandbox.js";
 import { moveSlotExclusive } from "./slot-move.js";
 
 // An editor can keep writing through a descriptor opened before rename.
@@ -322,7 +322,8 @@ async function removeArchiveScaffold(dirs: Map<string, string>) {
 
 /** Move an admitted backup intact or, on directory denial, move only a
  * verified lone file. Reconcile both destinations before reporting failure. */
-export async function archiveWorkspaceBackup(backup: string, previous: string, singleFile?: string) {
+export async function archiveWorkspaceBackup(backup: string, previous: string,
+  singleFile?: { path: string; dev: bigint; ino: bigint }) {
   const directory = await recoveryStat(backup);
   if (!directory?.isDirectory()) return;
   await assertNoSymlinkPath(path.dirname(previous), { leaf: "directory" });
@@ -340,10 +341,11 @@ export async function archiveWorkspaceBackup(backup: string, previous: string, s
   }
   if (!singleFile || (renameError as NodeJS.ErrnoException | undefined)?.code !== "EPERM") return;
 
-  await assertNoSymlinkPath(singleFile, { leaf: "file" });
-  const original = await recoveryStat(singleFile);
-  if (!original?.isFile()) return;
-  const relative = path.relative(backup, singleFile);
+  const relative = path.relative(backup, singleFile.path);
+  if (!relative || isOutsideRoot(relative)) return;
+  await assertNoSymlinkPath(singleFile.path, { leaf: "file" });
+  const original = await recoveryStat(singleFile.path);
+  if (!original?.isFile() || original.dev !== singleFile.dev || original.ino !== singleFile.ino) return;
   const parts = relative.split(path.sep);
   const sourceDirs = new Map<string, string>();
   let parent = backup;
@@ -371,7 +373,8 @@ export async function archiveWorkspaceBackup(backup: string, previous: string, s
       parent = path.join(parent, part);
     }
     await assertNoSymlinkPath(path.dirname(saved), { leaf: "directory" });
-    moveSlotExclusive(singleFile, saved);
+    await assertNoSymlinkPath(singleFile.path, { leaf: "file" });
+    moveSlotExclusive(singleFile.path, saved);
   } catch {
     interrupted = true;
   }

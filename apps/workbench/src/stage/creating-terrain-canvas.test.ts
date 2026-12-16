@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LiveStageProgressSnapshot } from "@pressmake/protocol";
 import { setActiveWorkbenchLocale } from "../i18n/runtime-locale.js";
@@ -396,7 +397,7 @@ describe("creating-terrain-canvas", () => {
   });
 
   it("removes all CSS radial-gradient banding and legacy spinner markup from blank creating stage", () => {
-    const workbenchSrcDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+    const workbenchSrcDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
     const css = fs.readFileSync(path.join(workbenchSrcDir, "styles", "blank-stage-craft.css"), "utf8");
     const html = fs.readFileSync(path.join(workbenchSrcDir, "partials", "stage-pane.html"), "utf8");
 

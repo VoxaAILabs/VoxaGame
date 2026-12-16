@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   formatProviderAutoSummary,
@@ -113,7 +114,7 @@ describe("App-wide i18n completeness regression gate", () => {
   });
 
   it("ensures every HTML partial has valid data-i18n* keys and 0 Chinese leaks after en-US translation", () => {
-    const srcDir = path.resolve(path.dirname(new URL(import.meta.url).pathname));
+    const srcDir = path.dirname(fileURLToPath(import.meta.url));
     const partialsDir = path.join(srcDir, "partials");
     const htmlFiles: Array<{ name: string; fullPath: string }> = [
       { name: "index.html", fullPath: path.join(srcDir, "index.html") },

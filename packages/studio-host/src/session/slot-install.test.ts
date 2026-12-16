@@ -32,7 +32,7 @@ async function setup() {
   await writeFile(file + ".new", bytes);
   await rename(file + ".new", file);
   const before = (await p.store.snapshotSource(p.project)).sourceRev;
-  const author = (await stat(file)).ino;
+  const author = (await stat(file, { bigint: true })).ino;
   expect(before).not.toBe(managed);
   await p.store.preflightRollback(p.project, before, managed);
   const admission = await p.store.admitWorkspaceHistory(p.project, before, managed);
@@ -48,12 +48,12 @@ async function setup() {
     const copies = [];
     for (const name of dirs) {
       const saved = path.join(meta, name, "backup", a.adoptedPath);
-      const st = await stat(saved).catch((err: NodeJS.ErrnoException) => {
+      const st = await stat(saved, { bigint: true }).catch((err: NodeJS.ErrnoException) => {
         if (err.code !== "ENOENT") throw err;
         return undefined;
       });
       if (!st) continue;
-      expect(st.nlink).toBe(1);
+      expect(st.nlink).toBe(1n);
       expect(sha256Hex(await readFile(saved))).toBe(a.contentHash);
       copies.push(st.ino);
     }
@@ -165,7 +165,7 @@ it.each(["short-error", "denied", "short-success", "wrong-bytes", "replaced-copy
     expect(digest).toBe(x.before);
     expect(live.size).toBe(x.bytes.length);
     expect(live.nlink).toBe(1);
-    expect(live.ino).not.toBe(x.author);
+    expect((await stat(x.file, { bigint: true })).ino).not.toBe(x.author);
     expect(exposed).toBe(false);
     if (fault === "replaced-copy" || fault === "changed-source") {
       expect(replaced).toBeDefined();
@@ -243,7 +243,7 @@ it("publishes one verified, independent copy and never links the displaced or st
   const names = await readdir(hist);
   expect(names).toHaveLength(1);
   expect(names[0]!.split("-")[0]).toBe("4096");
-  expect(await stat(path.join(hist, names[0]!, x.a.adoptedPath))).toMatchObject({ ino: x.author, nlink: 1 });
+  expect(await stat(path.join(hist, names[0]!, x.a.adoptedPath), { bigint: true })).toMatchObject({ ino: x.author, nlink: 1n });
   expect((await readdir(x.meta)).filter(n => n.startsWith("restore-"))).toEqual([]);
 });
 
@@ -403,7 +403,7 @@ it("rejects an unavailable exclusive transfer before displacing any author file"
   await expect(x.restore()).rejects.toThrow(/Exclusive texture transfer unavailable.*restore-/);
   expect(probe).toBeDefined();
   expect(x.started()).toBe(false);
-  expect(await stat(x.file)).toMatchObject({ ino: x.author, nlink: 1 });
+  expect(await stat(x.file, { bigint: true })).toMatchObject({ ino: x.author, nlink: 1n });
   await x.p.store.verifyWorkspaceMatchesSourceRev(x.p.project, x.before);
   expect(await readdir(path.join(x.meta, "previous-workspaces"))).toEqual([]);
   const inventory = await workspaceRecoveryInventory(x.p.project);
@@ -435,8 +435,12 @@ it.each(["writer-close", "rename", "reported-after-rename", "same-byte-replaceme
         return h;
       });
     }
+    let staged: bigint | undefined;
     let moved: bigint | undefined;
     let author: bigint | undefined;
+    let injectedError: unknown;
+    const replacement = path.join(x.p.root, "author-replacement");
+    const parked = path.join(x.p.root, "parked-publication");
     // A fresh public name can acquire the previous name's creation time.
     // All subsequent reads of this object (handle AND path) see the same time.
     const shift = <T,>(s: T): T => {
@@ -451,24 +455,45 @@ it.each(["writer-close", "rename", "reported-after-rename", "same-byte-replaceme
     vi.spyOn(native, "fstatSync").mockImplementation(((...a: Parameters<typeof fstatSync>) => shift(fstatSync(...a))) as typeof fstatSync);
     vi.spyOn(native, "lstatSync").mockImplementation(((...a: Parameters<typeof lstatSync>) => shift(lstatSync(...a))) as typeof lstatSync);
     vi.spyOn(fs, "lstat").mockImplementation((async (...a: Parameters<typeof lstat>) => shift(await lstat(...a))) as typeof lstat);
-    observeMoves(() => {}, (_, to) => {
+    observeMoves((from, to) => {
+      if (to === x.file) staged = statSync(from, { bigint: true }).ino;
+    }, (_, to) => {
       if (to !== x.file) return;
       moved = statSync(to, { bigint: true }).ino;
       if (scenario === "reported-after-rename") throw new Error("reported after rename");
       if (scenario === "same-byte-replacement") {
-        native.writeFileSync(to + ".replacement", x.bytes, { flag: "wx" });
-        native.renameSync(to + ".replacement", to);
-        author = statSync(to, { bigint: true }).ino;
+        try {
+          native.writeFileSync(replacement, x.bytes, { flag: "wx" });
+          author = statSync(replacement, { bigint: true }).ino;
+          // Windows cannot rename over the open pin. Park that exact object
+          // first, then publish the independent author save into the vacancy.
+          if (process.platform === "win32") {
+            native.renameSync(to, parked);
+            expect(statSync(parked, { bigint: true }).ino).toBe(moved);
+          }
+          native.renameSync(replacement, to);
+          expect(statSync(to, { bigint: true })).toMatchObject({ ino: author, nlink: 1n });
+        } catch (error) {
+          injectedError = error;
+          throw error;
+        }
       }
     });
     const failure = await x.restore().then(() => undefined, (e: Error) => e);
-    expect(moved).toBeDefined();
+    if (injectedError) throw injectedError;
+    expect(staged).toBeDefined();
+    expect(moved).toBe(staged);
+    expect(moved).not.toBe(x.author);
     const live = (await stat(x.file, { bigint: true })).ino;
     if (scenario === "reported-after-rename" || scenario === "same-byte-replacement") {
       expect(failure?.message).toMatch(/Restore interrupted/);
       if (scenario === "reported-after-rename") expect(failure?.cause).toMatchObject({ message: "reported after rename" });
       expect(live).not.toBe(moved);
-      if (scenario === "same-byte-replacement") expect(live).toBe(author);
+      if (scenario === "same-byte-replacement") {
+        expect(author).toBeDefined();
+        expect(live).toBe(author);
+        expect(await readFile(x.file)).toEqual(x.bytes);
+      }
       await x.original();
       await x.p.store.verifyWorkspaceMatchesSourceRev(x.p.project, x.before);
     } else {

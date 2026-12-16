@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -6,7 +6,8 @@ import { createTempWorkspace, healthyTempRoot, resolveHealthyTempDir } from "./h
 import { buildIsolatedBlenderEnv } from "./blender-sandbox.js";
 
 it("rejects stale, non-private, linked and unwritable parents without resurrecting them", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "pm-temp-test-"));
+  const requested = await mkdtemp(path.join(os.tmpdir(), "pm-temp-test-"));
+  const root = await realpath(requested);
   const parent = path.join(root, "parent");
   const prior = process.env.TMPDIR;
   try {
@@ -14,9 +15,15 @@ it("rejects stale, non-private, linked and unwritable parents without resurrecti
     process.env.TMPDIR = parent;
     expect(healthyTempRoot(parent, true)).toBe(parent);
     expect(healthyTempRoot(".")).toBeUndefined();
-    if (process.platform !== "win32") {
-      await symlink(parent, path.join(root, "link"));
-      expect(healthyTempRoot(path.join(root, "link"))).toBeUndefined();
+    const link = path.join(root, "link");
+    await symlink(parent, link, process.platform === "win32" ? "junction" : "dir");
+    expect(healthyTempRoot(link)).toBeUndefined();
+    if (process.platform === "win32") {
+      // Hosted runners may supply an 8.3 alias (RUNNER~1) even for a private parent.
+      if (requested.toLowerCase() !== root.toLowerCase()) {
+        expect(healthyTempRoot(path.join(requested, "parent"), true)).toBeUndefined();
+      }
+    } else {
       await chmod(parent, 0o777);
       expect(healthyTempRoot(parent)).toBeUndefined();
       await chmod(parent, 0o500);
