@@ -447,7 +447,7 @@ async function handleMessage(msg) {
         method: "session/update",
         params: {
           sessionId: params.sessionId,
-          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: '{"ok":true,"mode":"text"}' } },
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: process.env.FAKE_ACP_TEXT || '{"ok":true,"mode":"text"}' } },
         },
       });
       send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 12, outputTokens: 8 } } });
@@ -1410,15 +1410,18 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     const dir = await makeTempDir("acp-review-");
     const { scriptPath } = await createFakeAcpExecutable(dir);
     const trace = path.join(dir, "trace.json");
+    const source = "key = 'wheel'\\ntoken = 123\\n# " + "x".repeat(17000);
     const session = new AcpCodingSession({
       agentId: "antigravity", blindReview: !workshop, isolatedText: workshop, modelId: "gemini-4-neon",
       spawnSpec: { command: process.execPath, argsPrefix: [scriptPath] },
-      env: { ...buildAcpChildEnv(ANTIGRAVITY_ACP_PROFILE), FAKE_ACP_SCENARIO: "text-probe", FAKE_ACP_LOG: trace },
+      env: { ...buildAcpChildEnv(ANTIGRAVITY_ACP_PROFILE), FAKE_ACP_SCENARIO: "text-probe", FAKE_ACP_LOG: trace,
+        ...(workshop ? { FAKE_ACP_TEXT: source } : {}) },
     });
     const result = await session.run(makeRunRequest(dir, { mode: "text", userPrompt: "JSON",
       userAttachments: Array.from({ length: workshop ? 1 : 6 }, (_, i) => ({ id: String(i),
         mediaType: "image/png", dataUrl: makeTinyPngDataUrl() })) }));
     expect(result.settled, result.errorMessage).toBe(true);
+    if (workshop) expect(result.finalText).toBe(source);
     const log = JSON.parse(await readFile(trace, "utf8"));
     expect(log.find((e: { method: string }) => e.method === "session/new").params.mcpServers).toEqual([]);
     expect(log.some((e: { method: string }) => e.method === "session/fork")).toBe(false);

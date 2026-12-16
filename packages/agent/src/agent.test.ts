@@ -187,11 +187,12 @@ describe("@pressmake/agent — Pi SDK 1.3.0 isolated resources, tools, cancel, 5
       workspaceDir, userPrompt: "model", systemPrompt: "model", userAttachments: [{ id: "ref",
         mediaType: "image/png" as const, dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ioAAAAASUVORK5CYII=" }] };
     let sent = 0;
+    const source = "max(v, key=lambda x: x.co.z)\ntoken = 'wheel'\n# " + "x".repeat(17000);
     faux.setResponses([({ messages }) => {
       expect(JSON.stringify(messages)).not.toContain("read_file");
       expect(JSON.stringify(messages), JSON.stringify(messages)).toContain('"type":"image"');
       sent++;
-      return fauxAssistantMessage("ok");
+      return fauxAssistantMessage(source);
     }]);
     for (const [metadata, native] of [[false, true], [true, false], [true, true]] as const) {
       const session = new PiCodingSession({
@@ -200,8 +201,13 @@ describe("@pressmake/agent — Pi SDK 1.3.0 isolated resources, tools, cancel, 5
         model: { ...model, input: native ? ["text", "image"] : ["text"] },
       });
       if (metadata && native) {
-        const result = await session.run(request);
-        expect(result.finalText, result.errorMessage).toBe("ok");
+        const chunks: string[] = [];
+        const result = await session.run(request, event => {
+          if (event.type === "assistant_delta") chunks.push(event.text);
+        });
+        expect(result.finalText, result.errorMessage).toBe(source);
+        expect(chunks.join("")).toBe(source);
+        expect(result.snapshot).toMatchObject({ entriesJson: "[]", activeLeafId: null });
       }
       else await expect(session.run(request)).rejects.toThrow(/Unverified inline/);
     }

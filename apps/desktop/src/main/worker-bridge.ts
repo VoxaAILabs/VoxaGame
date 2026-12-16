@@ -1,5 +1,6 @@
 import {
   Local3dFailureDetailSchema,
+  Local3dModelError, Local3dModelFailureSchema,
   Local3dProgressSchema,
   type Local3dFailureStage,
   type Local3dProgress,
@@ -568,7 +569,9 @@ export class StudioWorkerBridge {
               runId: msg.runId,
               ok: false,
               name: "Error",
-              message: "Main AI runtime is not configured",
+              ...(msg.params.purpose === "local-3d"
+                ? { message: "LOCAL_3D_MODEL_FAILED", modelFailure: { modelSubreason: "provider_error" as const } }
+                : { message: "Main AI runtime is not configured" }),
             });
             return;
           }
@@ -650,6 +653,15 @@ export class StudioWorkerBridge {
             })
             .catch((err) => {
               this.activeAgentRuns.delete(msg.runId);
+              if (msg.params.purpose === "local-3d") {
+                const parsed = Local3dModelFailureSchema.safeParse(err instanceof Local3dModelError ? err.modelFailure : undefined);
+                const failure = new Local3dModelError(parsed.success ? parsed.data : { modelSubreason: "provider_error" });
+                this.safePost({
+                  type: "agent_error", runId: msg.runId, ok: false,
+                  name: failure.name, message: failure.errorCode, modelFailure: failure.modelFailure,
+                });
+                return;
+              }
               const e = err instanceof Error ? err : new Error(String(err));
               this.safePost({
                 type: "agent_error",

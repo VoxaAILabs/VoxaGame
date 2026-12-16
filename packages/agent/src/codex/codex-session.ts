@@ -77,6 +77,34 @@ const NON_TIMELINE_CODEX_ITEM_TYPES = new Set([
   "exitedreviewmode",
 ]);
 
+// A lifecycle notification grants no capabilities. Reject actual operations, including
+// dynamicToolCall (excluded from the normal timeline only to avoid duplicate entries).
+const ISOLATED_TOOL_ITEMS = new Set([
+  "commandexecution", "filechange", "applypatch", "websearch", "imagesearch", "imageview",
+  "imagegeneration", "tooluse", "functioncall", "localshellcall", "approvalrequest",
+]);
+
+const ISOLATED_TOOL_REQUESTS = new Set([
+  "item/tool/call", "item/tool/requestUserInput", "item/permissions/requestApproval",
+  "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "mcpServer/elicitation/request",
+  "execCommandApproval", "applyPatchApproval",
+]);
+
+function isToolItem(item: unknown) {
+  const type = String(asRecord(item)?.type ?? "").toLowerCase().replaceAll("_", "");
+  return ISOLATED_TOOL_ITEMS.has(type) || type.endsWith("toolcall");
+}
+
+function codexTurnError(error: unknown): string | undefined {
+  if (typeof error === "string") return error;
+  const detail = asRecord(error);
+  const info = detail?.codexErrorInfo;
+  const tag = typeof info === "string" ? info : Object.keys(asRecord(info) ?? {})[0];
+  const status = tag && asRecord(asRecord(info)?.[tag])?.httpStatusCode;
+  return [detail?.message, tag, typeof status === "number" ? `HTTP ${status}` : undefined]
+    .filter(value => typeof value === "string" && value).join(" ") || undefined;
+}
+
 type CodexTranscriptEntry = PortableTranscriptEntry;
 
 interface CodexStoredPayload {
@@ -652,6 +680,8 @@ export class CodexCodingSession implements CodingSession {
     });
 
     const attemptAbort = new AbortController();
+    let forbiddenTool = false;
+    const commentary = new Set<string>();
     const attempt = {
       attemptId: request.attemptId,
       server: null as CodexAppServer | null,
@@ -930,6 +960,12 @@ export class CodexCodingSession implements CodingSession {
       };
       attempt.settleAbort = () => settleTurn({ ok: false, errorMessage: "Turn cancelled" });
 
+      let providerError: string | undefined;
+      const rejectTool = () => {
+        forbiddenTool = true;
+        settleTurn({ ok: false, errorMessage: "forbidden_tool_item" });
+        void attempt.abort();
+      };
       const executable = process.platform === "darwin" ? resolved.realPath : resolved.path;
       const handlers = {
         context: { runId: turnOptions?.runId ?? request.attemptId, stage: request.stageRouting?.stage ?? mode,
@@ -942,8 +978,12 @@ export class CodexCodingSession implements CodingSession {
         },
         onServerRequest: async (_id: string | number, method: string, params: Record<string, unknown>) => {
           if (blind) {
-            void attempt.abort();
-            throw new Error("Tool requests are forbidden in visual review");
+            if (ISOLATED_TOOL_REQUESTS.has(method) || method.endsWith("/requestApproval")) {
+              rejectTool();
+              throw new Error("forbidden_tool_item");
+            }
+            // Unknown internal requests get no data or authorization.
+            throw new Error("Unsupported isolated server request");
           }
           if (method === "item/tool/call") {
             const p = (async () => {
@@ -1029,9 +1069,29 @@ export class CodexCodingSession implements CodingSession {
           if (eventTurnId !== attempt.turnId) return;
           touchActivity();
           const ts = new Date().toISOString();
+          if (method === "error") {
+            // The CLI owns reconnects. A transient error must never end a healthy turn.
+            if (params.willRetry !== true) providerError = codexTurnError(params.error);
+            return;
+          }
+          if (blind && (method === "item/started" || method === "item/completed")) {
+            const item = asRecord(params.item);
+            if (isToolItem(item)) {
+              rejectTool();
+              return;
+            }
+            const type = String(item?.type ?? "").toLowerCase();
+            if (!NON_TIMELINE_CODEX_ITEM_TYPES.has(type)) return;
+            // Commentary and reasoning are not part of an isolated script response.
+            if (this.options.isolatedText && type === "agentmessage" && item?.phase === "commentary") {
+              if (typeof item.id === "string") commentary.add(item.id);
+              return;
+            }
+          }
           if (method === "item/agentMessage/delta" || method === "agentMessage/delta") {
             const delta = typeof params.delta === "string" ? params.delta : "";
             const deltaItemId = typeof params.itemId === "string" ? params.itemId : undefined;
+            if (deltaItemId && commentary.has(deltaItemId)) return;
             if (delta) {
               if (
                 deltaItemId &&
@@ -1113,10 +1173,6 @@ export class CodexCodingSession implements CodingSession {
             const itemId = typeof item?.id === "string" ? item.id : undefined;
             const itemType = typeof item?.type === "string" ? item.type : undefined;
             const normType = itemType?.toLowerCase();
-            if (blind && !["usermessage", "agentmessage", "reasoning"].includes(normType ?? "")) {
-              void attempt.abort();
-              return;
-            }
             if (normType === "agentmessage") {
               if (
                 itemId &&
@@ -1272,11 +1328,13 @@ export class CodexCodingSession implements CodingSession {
           if (method === "turn/completed") {
             const turn = asRecord(params.turn);
             const status = turn?.status;
-            if (status === "completed") {
+            if (blind && Array.isArray(turn?.items) && turn.items.some(isToolItem)) {
+              rejectTool();
+            } else if (status === "completed") {
               settleTurn({ ok: true });
             } else {
-              const errMsg =
-                String(asRecord(turn?.error)?.message ?? `Codex turn ended with status=${String(status)}`);
+              const errMsg = [codexTurnError(turn?.error), providerError].filter(Boolean).join(" ") ||
+                `Codex turn ended with status=${String(status)}`;
               settleTurn({ ok: false, errorMessage: errMsg });
             }
           }
@@ -1673,7 +1731,7 @@ export class CodexCodingSession implements CodingSession {
         idleTimer = null;
       }
 
-      if (attemptAbort.signal.aborted) {
+      if (attemptAbort.signal.aborted && !forbiddenTool) {
         return {
           attemptId: request.attemptId,
           disposition: "cancelled",
@@ -1774,7 +1832,7 @@ export class CodexCodingSession implements CodingSession {
         ...(requestedQuestionnaire ? { questionnaire: requestedQuestionnaire } : {}),
       };
     } catch (err) {
-      const cancelled = attemptAbort.signal.aborted;
+      const cancelled = attemptAbort.signal.aborted && !forbiddenTool;
       return {
         attemptId: request.attemptId,
         disposition: cancelled ? "cancelled" : "failed",
@@ -1787,7 +1845,7 @@ export class CodexCodingSession implements CodingSession {
         provider: "codex-cli",
         modelId,
         snapshot: await this.exportSnapshot(),
-        ...(cancelled ? {} : { errorMessage: err instanceof Error ? err.message : String(err) }),
+        ...(cancelled ? {} : { errorMessage: forbiddenTool ? "forbidden_tool_item" : err instanceof Error ? err.message : String(err) }),
       };
     } finally {
       request.signal?.removeEventListener("abort", onAbort);

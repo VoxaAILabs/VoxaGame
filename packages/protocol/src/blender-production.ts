@@ -258,6 +258,13 @@ export const Local3dFailureReasonCodeSchema = z.enum([
 ]);
 export type Local3dFailureReasonCode = z.infer<typeof Local3dFailureReasonCodeSchema>;
 
+export const Local3dModelFailureSubreasonSchema = z.enum([
+  "stream_disconnected", "process_exited", "response_limit", "empty_response",
+  "secret_redaction_blocked", "forbidden_tool_item", "route_pin_changed", "auth_or_rate_limit",
+  "invalid_isolated_request", "model_timeout", "provider_error",
+]);
+export type Local3dModelFailureSubreason = z.infer<typeof Local3dModelFailureSubreasonSchema>;
+
 export const Local3dFailureRuleIdSchema = z.enum([
   "ast_forbidden_attr_link",
   "ast_forbidden_import",

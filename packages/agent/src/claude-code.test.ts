@@ -1406,6 +1406,17 @@ if (isPlan) {
     expect(/[a-f0-9]{64}/.test(visible)).toBe(false);
   });
 
+  it("returns workshop code untouched when the CLI sends only a final result", async () => {
+    const script = path.join(tempRoot, "workshop.mjs");
+    const source = "min(parts, key=length)\ntoken = 'wheel'\nkey = 42";
+    await writeFile(script, `console.log(JSON.stringify({type: "result", subtype: "success", result: ${JSON.stringify(source)}}));`);
+    const session = new ClaudeCodeCodingSession({ isolatedText: true,
+      spawnSpec: { command: process.execPath, argsPrefix: [script] } });
+    const result = await session.run({ attemptId: "local", mode: "text", command: makeCmd("local", "brief"),
+      workspaceDir, privateTmpDir, userPrompt: "brief", systemPrompt: "text" });
+    expect(result.finalText, result.errorMessage).toBe(source);
+  });
+
   it("rejects workshop images before starting the text-only process", async () => {
     const session = new ClaudeCodeCodingSession({ isolatedText: true });
     await expect(session.run({ attemptId: "local", mode: "text", command: makeCmd("local", "brief"),
