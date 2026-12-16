@@ -9,22 +9,38 @@
 <p><strong>从一句话创意到可玩 2D / 3D 游戏——在一个本地窗口里边聊边做、实时试玩、一键分享。</strong></p>
 
 <p>
+  <a href="https://voxa3d.ai/voxagame/"><img src="https://img.shields.io/badge/Website-voxa3d.ai%2Fvoxagame-111827?style=flat-square" alt="官网 - voxa3d.ai/voxagame" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2ea44f?style=flat-square" alt="Apache-2.0 协议" /></a>
   <img src="https://img.shields.io/badge/Three.js-3D-111827?style=flat-square" alt="Three.js 3D" />
+  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><img src="https://img.shields.io/badge/3D_Assets-Voxa3D-111827?style=flat-square" alt="3D 资产 - Voxa3D" /></a>
   <img src="https://img.shields.io/badge/Phaser-2D-0284c7?style=flat-square" alt="Phaser 2D" />
   <img src="https://img.shields.io/badge/Godot-4-478cbf?style=flat-square" alt="Godot 4" />
   <img src="https://img.shields.io/badge/OS-macOS%20%7C%20Windows-334155?style=flat-square" alt="macOS 与 Windows" />
-  <a href="./README.md"><img src="https://img.shields.io/badge/Lang-EN%20%7C%20%E4%B8%AD%E6%96%87-6366f1?style=flat-square" alt="中英双语" /></a>
+</p>
+
+<p align="center">
+  <a href="./README.md">English</a> &nbsp;·&nbsp;
+  <strong>简体中文</strong> &nbsp;·&nbsp;
+  <a href="./README.ja.md">日本語</a>
 </p>
 
 <p>
-  <a href="./README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong>
-  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="https://voxa3d.ai/voxagame/"><strong>官网 ↗</strong></a> &nbsp;·&nbsp;
   <a href="#实时创作工作台">工作台</a> &nbsp;·&nbsp;
   <a href="#旗舰模板画廊">旗舰模板</a> &nbsp;·&nbsp;
   <a href="#核心体验">核心体验</a> &nbsp;·&nbsp;
   <a href="#工程架构">工程架构</a> &nbsp;·&nbsp;
   <a href="#快速开始">快速开始</a>
+</p>
+
+<p>
+  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
+      <img alt="Voxa3D — AI 3D 模型生成 · 自动绑骨与动画" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
+    </picture>
+  </a>
 </p>
 
 <img src="./docs/images/showcase-zh.jpg" alt="你的游戏，即刻开玩——月光浮空灯塔岛下，披风小主角从发光石台跃向星光。" width="100%" />
@@ -39,13 +55,13 @@
   <img src="./docs/assets/readme/workbench-zh.jpg" alt="VoxaGame 中文创作工作台实机运行 UNBOUND // NIGHTLINE 3D 赛车与实时手感调节" width="100%" />
 </p>
 
-<p align="center"><em>左侧对话创作，右侧 60 fps 实机试玩——支持指哪改哪、实时手感滑条与桌面 + 手机双视口自动验收。</em></p>
+<p align="center"><em>左侧对话创作，右侧 60 fps 实机试玩——支持暂停指哪改哪、实时手感滑条与桌面 + 手机双视口自动验收。</em></p>
 
 ---
 
 ## 旗舰模板画廊
 
-内置 **6 款官方旗舰模板**（4 款 Three.js 3D + 2 款 Phaser 2D），开箱即可试玩、调手感与一句话改编（开启 Godot 4 插件另含原生 Godot 模板）。
+内置 **6 款官方旗舰模板**（4 款 Three.js 3D + 2 款 Phaser 2D），开箱即可试玩、调手感与一句话改编（另含可选 Godot 4 模板与空白起步模板）。
 
 <table>
   <tr>
@@ -97,8 +113,8 @@
     </td>
     <td width="50%" valign="top">
       <img src="./docs/assets/readme/feature-3d-zh.jpg" alt="内置 3D 资产管线 + Voxa3D 自动绑骨" width="100%" /><br />
-      <strong>内置 3D 资产管线 + Voxa3D 自动绑骨</strong><br />
-      <sub>5 万/10 万面 + 2K 贴图 + Draco、T-Pose 自动绑骨动作与 CC0 ambientCG PBR/HDRI。</sub>
+      <strong>内置 3D 资产管线 + <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">Voxa3D</a> 自动绑骨</strong><br />
+      <sub>支持通过 <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><strong>Voxa3D</strong></a> 图生 10 万面 PBR 模型、2K 贴图与 Draco 压缩、T-Pose 自动绑骨动画，以及 CC0 ambientCG PBR 与 HDRI。</sub>
     </td>
   </tr>
   <tr>
@@ -124,7 +140,7 @@
 | 模块 | 核心能力 |
 | :--- | :--- |
 | **创意与引擎路由** | 自然语言自动匹配 **Three.js 3D**、**Phaser 2D** 与可选 **Godot 4** 插件，实时渐进呈现可玩版本。 |
-| **3D 资产与绑骨管线** | 内置 5 万/10 万面 GLB 自动优化、2K 贴图、Draco 压缩、**Voxa3D** 自动绑骨动作与 CC0 **ambientCG** PBR/HDRI。 |
+| **3D 资产与绑骨管线** | 内置 5 万/10 万面 GLB 自动优化、2K 贴图、Draco 压缩、**[Voxa3D](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** 自动绑骨动作与 CC0 **ambientCG** PBR/HDRI。 |
 | **音频、VFX 与精绘 UI** | **ElevenLabs** 音效/配乐、**Gemini TTS** 配音、离线波形合成、VFX 实时预览与双轨叙事 **9-Slice** 游戏 UI。 |
 | **防崩坏自动验收** | 每次 AI 改动均在独立副本构建并通过桌面与模拟手机触控试玩后才升级版本，支持随时对比与一键回滚。 |
 | **本机优先 + 自带 AI** | 项目全留本机，支持 Codex CLI、Claude Code、Antigravity（ACP）、自有密钥、Ollama/LM Studio 与 16 项本地 MCP 工具。 |
@@ -148,7 +164,15 @@ pnpm --dir apps/desktop start
 
 - **实时开发模式**：运行 `pnpm dev:ui` 启动桌面应用并开启工作台热构建。
 - **中英文切换**：在应用 **设置** 中可随时无缝切换 **简体中文** 与 **English**。
-- **可选扩展能力**：按需接入 **Voxa3D**（3D 生成与自动绑骨）、**ElevenLabs**（音效/配乐）、**Gemini TTS**、**Godot 4** 引擎插件，或通过 **设置 → 外部 Agent (MCP)** 与 `node cli/dist/index.js --help` 连接外部 Agent。
+- **可选扩展能力**：按需接入 **[Voxa3D](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)**（图生 3D 模型、T-Pose 自动绑骨与动画——可在 [voxa3d.ai](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme) 获取 API Key）、**ElevenLabs**（音效/配乐）、**Gemini TTS**、**Godot 4** 引擎插件，或通过 **设置 → 外部 Agent (MCP)** 与 `node cli/dist/index.js --help` 连接外部 Agent。
+
+---
+
+## Voxa AI Labs 生态
+
+| **[VoxaGame 官网 ↗](https://voxa3d.ai/voxagame/)** | **[Voxa3D ↗](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** |
+| :--- | :--- |
+| 开源、本地优先的 AI 2D / 3D 可玩游戏创作工作室。 | 面向生产的 AI 3D 模型生成、T-Pose 自动绑骨与动作平台，原生集成 VoxaGame MCP 与 API。 |
 
 ---
 

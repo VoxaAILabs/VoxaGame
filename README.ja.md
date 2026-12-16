@@ -1,0 +1,181 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxagame-lockup-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxagame-lockup-light.svg" />
+  <img alt="VOXAGAME" src="./docs/assets/readme/voxagame-lockup-dark.svg" width="340" />
+</picture>
+
+<p><strong>ひとつのアイデアから、そのまま遊べる 2D・3D ゲームへ。制作・手触り調整・ローカルテストプレイまで、ひとつのウィンドウで完結。</strong></p>
+
+<p>
+  <a href="https://voxa3d.ai/voxagame/"><img src="https://img.shields.io/badge/Website-voxa3d.ai%2Fvoxagame-111827?style=flat-square" alt="公式サイト - voxa3d.ai/voxagame" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2ea44f?style=flat-square" alt="Apache-2.0 ライセンス" /></a>
+  <img src="https://img.shields.io/badge/Three.js-3D-111827?style=flat-square" alt="Three.js 3D" />
+  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><img src="https://img.shields.io/badge/3D_Assets-Voxa3D-111827?style=flat-square" alt="3D アセット - Voxa3D" /></a>
+  <img src="https://img.shields.io/badge/Phaser-2D-0284c7?style=flat-square" alt="Phaser 2D" />
+  <img src="https://img.shields.io/badge/Godot-4-478cbf?style=flat-square" alt="Godot 4" />
+  <img src="https://img.shields.io/badge/OS-macOS%20%7C%20Windows-334155?style=flat-square" alt="macOS & Windows" />
+</p>
+
+<p align="center">
+  <a href="./README.md">English</a> &nbsp;·&nbsp;
+  <a href="./README.zh-CN.md">简体中文</a> &nbsp;·&nbsp;
+  <strong>日本語</strong>
+</p>
+
+<p>
+  <a href="https://voxa3d.ai/voxagame/"><strong>公式サイト ↗</strong></a> &nbsp;·&nbsp;
+  <a href="#ライブワークベンチ">ワークベンチ</a> &nbsp;·&nbsp;
+  <a href="#フラッグシップテンプレート">テンプレート</a> &nbsp;·&nbsp;
+  <a href="#主な特徴">主な特徴</a> &nbsp;·&nbsp;
+  <a href="#アーキテクチャ">アーキテクチャ</a> &nbsp;·&nbsp;
+  <a href="#クイックスタート">クイックスタート</a>
+</p>
+
+<p>
+  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
+      <img alt="Voxa3D — AI 3D モデル生成・自動リギング＆アニメーション" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
+    </picture>
+  </a>
+</p>
+
+<img src="./docs/images/showcase-en.jpg" alt="ひらめいた瞬間から、すぐ遊べる — 月明かりの浮島で、マントの主人公が輝く星へ飛び立つシーン。" width="100%" />
+
+</div>
+
+---
+
+## ライブワークベンチ
+
+<p align="center">
+  <img src="./docs/assets/readme/workbench-en.jpg" alt="Creator Chat と手触りスライダーを備え、3D レーシング「UNBOUND // NIGHTLINE」をライブ実行中の VoxaGame ワークベンチ" width="100%" />
+</p>
+
+<p align="center"><em>左でチャット制作、右で 60 fps ライブステージ — 一時停止して画面を直接クリック編集、スライダーで手触りを微調整し、デスクトップ＆モバイル検証まで自動化。</em></p>
+
+---
+
+## フラッグシップテンプレート
+
+起動してすぐ遊べる・調整できる・リミックスできる 6 つの公式スターターワールドを収録（オプションの Godot 4 テンプレートや空のスターターも用意）。
+
+<table>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/reedlight-post.webp" alt="Reedlight Post" width="100%" /><br />
+      <strong>Reedlight Post</strong><br />
+      <sub><code>Three.js 3D · 穏やかな川辺の渡し船</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/unbound-nightline.webp" alt="UNBOUND // NIGHTLINE" width="100%" /><br />
+      <strong>UNBOUND // NIGHTLINE</strong><br />
+      <sub><code>Three.js 3D · ネオンストリートレース</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/toy-warehouse-night-race.webp" alt="Toy Warehouse Night Race" width="100%" /><br />
+      <strong>Toy Warehouse Night Race</strong><br />
+      <sub><code>Three.js 3D · カートドリフトレース</code></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/alpine-drift.webp" alt="Alpine Drift" width="100%" /><br />
+      <strong>Alpine Drift</strong><br />
+      <sub><code>Three.js 3D · 雪山スキーアクション</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/pixel-dash.webp" alt="Pixel Dash" width="100%" /><br />
+      <strong>Pixel Dash</strong><br />
+      <sub><code>Phaser 2D · 屋上 3C プラットフォーマー</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/gate-rush.webp" alt="Gatefront Legion" width="100%" /><br />
+      <strong>Gatefront Legion</strong><br />
+      <sub><code>Phaser 2D · 縦画面 9:16 軍団バトル</code></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 主な特徴
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/readme/feature-home-en.jpg" alt="ひと言生成とライブ・プログレッシブプレビュー" width="100%" /><br />
+      <strong>ひと言から生成＆ライブ・プログレッシブプレビュー</strong><br />
+      <sub>作りたいゲームをひと言で伝えるだけ。暗転待ちなしに、遊べる形へリアルタイムに組み上がります。</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/readme/feature-3d-en.jpg" alt="内蔵 3D パイプラインと Voxa3D 自動リギング" width="100%" /><br />
+      <strong>内蔵 3D パイプライン＆<a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">Voxa3D</a> 自動リギング</strong><br />
+      <sub><a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><strong>Voxa3D</strong></a> による画像からの 10 万ポリゴン PBR 生成、2K テクスチャ＆Draco 圧縮、T ポーズ自動リギング＆モーション、さらに CC0 ambientCG PBR・HDRI に対応。</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/readme/feature-audio-en.jpg" alt="AI サウンド・VFX・ペイント調 9-Slice ゲーム UI" width="100%" /><br />
+      <strong>AI 効果音・BGM · VFX · デュアルトラック 9-Slice ゲーム UI</strong><br />
+      <sub>ElevenLabs の効果音・BGM、オフラインシンセ、WebGL VFX ラボ、世界観になじむペイント調 9-Slice HUD を搭載。</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/readme/feature-share-en.jpg" alt="マルチエンジン自動ルーティングとスマホ QR 共有" width="100%" /><br />
+      <strong>マルチエンジン自動ルーティング＆ワンクリック QR 共有</strong><br />
+      <sub>Three.js 3D・Phaser 2D・Godot 4 を自動選択。その場でテストプレイ・リミックスし、QR コードでスマホへ即共有。</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## アーキテクチャ
+
+<p align="center"><img src="./docs/assets/readme/architecture-en.jpg" alt="VoxaGame アーキテクチャ — ローカルファースト・マルチエンジン AI ゲームスタジオ" width="100%" /></p>
+
+| レイヤー | 主な機能 |
+| :--- | :--- |
+| **生成＆エンジンルーティング** | ひと言のプロンプトから **Three.js 3D**・**Phaser 2D**・オプションの **Godot 4** プラグインへ自動ルーティングし、ライブ・プログレッシブプレビューで即座に可視化。 |
+| **3D＆マテリアルパイプライン** | 5 万／10 万ポリゴン GLB 最適化、2K テクスチャ、Draco 圧縮、**[Voxa3D](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** 自動リギング＆モーション、CC0 **ambientCG** PBR／HDRI を標準装備。 |
+| **サウンド・VFX・演出 UI** | **ElevenLabs** 効果音／BGM、**Gemini TTS**、オフラインシンセ、WebGL VFX プレビュー、世界観に溶け込むデュアルトラック **9-Slice** ゲーム UI。 |
+| **安全な自動検証** | AI による編集は毎回独立したコピーでビルドされ、デスクトップ＋モバイル（シミュレート環境）の自動テストプレイを通過したリビジョンのみを反映。 |
+| **Bring Your Own AI** | プロジェクトはすべてローカル完結。Codex CLI、Claude Code、Antigravity（ACP）、BYOK API キー、Ollama／LM Studio、16 ツールのローカル MCP サーバーに対応。 |
+| **公開＆エクスポート** | 同一 LAN 内のスマホ QR テストプレイ、Web ホスティング（Cloudflare / GitHub Pages / S3）、オフライン単一 HTML、itch.io ZIP、ミニゲーム用テンプレート＆プレイアブル広告出力に対応。 |
+
+> 詳細ドキュメント：[アーキテクチャ](./docs/ARCHITECTURE-MVP.md) · [リリース＆署名](./docs/RELEASE-SIGNING.md) · [コントリビュート](./CONTRIBUTING.md)
+
+---
+
+## クイックスタート
+
+**Node.js 22.19+**、**pnpm 10.x**、および自動テストプレイ用のローカル Chromium 系ブラウザが必要です。
+
+```bash
+git clone https://github.com/VoxaAILabs/VoxaGame.git
+cd VoxaGame
+pnpm install
+pnpm build
+pnpm --dir apps/desktop start
+```
+
+- **UI ライブ開発モード**：`pnpm dev:ui` を実行すると、ワークベンチのホットリビルド付きでデスクトップアプリが起動します。
+- **表示言語の切り替え**：アプリ内の **Settings** から、いつでも **English** と **簡体字中国語（Simplified Chinese）** をシームレスに切り替えられます。
+- **オプション拡張**：**[Voxa3D](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)**（画像からの 3D 生成・T ポーズ自動リギング＆アニメーション — API キーは [voxa3d.ai](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme) で取得）、**ElevenLabs**（効果音／BGM）、**Gemini TTS**、**Godot 4** プラグインを必要に応じて連携できます。外部エージェントは **Settings → External Agent (MCP)** または `node cli/dist/index.js --help` から接続可能です。
+
+---
+
+## Voxa AI Labs エコシステム
+
+| **[VoxaGame 公式サイト ↗](https://voxa3d.ai/voxagame/)** | **[Voxa3D ↗](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** |
+| :--- | :--- |
+| 遊べる 2D・3D ゲームをローカルで作れるオープンソース AI スタジオ。 | プロダクション向け AI 3D モデル生成・T ポーズ自動リギング＆モーションプラットフォーム。VoxaGame の MCP・API とネイティブ連携。 |
+
+---
+
+## ライセンス
+
+[Apache License, Version 2.0](./LICENSE) のもとで公開されています。帰属表示の詳細は [NOTICE](./NOTICE) をご覧ください。
