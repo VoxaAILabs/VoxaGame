@@ -4006,6 +4006,13 @@ export class StudioHost {
             const live = ctx.ledger.getProjectSyncState(ctx.project.projectId);
             if (live?.workerEpoch !== publication.workerEpoch || live.activeAttemptId ||
                 live.casVersion !== publication.casVersion || live.previewRev !== revision.revision) return;
+            // A metadata edit may be the first operation after reopening. Reload the persisted
+            // asset job index so published slots and bytes revalidate at this exact CAS.
+            if (!ctx.assetProductionJobs && job.getReceipt().blenderJobReceipts?.length) {
+              // An unreadable job index provides no adoption proof; still project current gaps
+              // instead of silently retaining an outdated pass.
+              await openOrGetAssetProductionJobManagerOp(this.opsCtx, ctx).catch(() => undefined);
+            }
             await refreshCreationChecks(ctx, job, revision, evidence, publication.casVersion, res.attemptId, true);
             emitLiveStageProgressForProjectOp(this.opsCtx, ctx, job);
           }).catch(() => {

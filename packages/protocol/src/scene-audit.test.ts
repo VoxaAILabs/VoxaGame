@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ModelSurfaceEvidenceSchema,
   SCENE_AUDIT_METRIC_CLASSIFICATIONS,
   SCENE_AUDIT_THRESHOLDS,
   classifySceneAuditFinding,
@@ -267,6 +268,18 @@ describe("scene-audit HERO_FRAMING_OFF thresholds for third-person vs top-down-a
       unlitOpaqueWorldTriangleRatio: 0.88,
       repeatedPrimitiveDressingInstances: 96,
       foregroundBoxScreenCoverage: 0.72,
+      visibleModelSlots: [{ slotId: "bowl", hash: "a".repeat(64) }],
+      modelSurfaces: [{
+        mesh: "Bowl",
+        material: "Glaze",
+        triangles: 120,
+        positionSample: "ae9",
+        bounds: [0.2, 0.1, 0.7, 0.9],
+        sourceMaps: ["map", "normalMap"],
+        missingMaps: ["normalMap"],
+        intent: "stylized",
+        modelHash: "a".repeat(64),
+      }],
     };
 
     // 1. Live scene declared artStyle values exempt primitive & unlit heuristics from hard blocking.
@@ -277,6 +290,8 @@ describe("scene-audit HERO_FRAMING_OFF thresholds for third-person vs top-down-a
         { lighting: "daylight", setting: "land" },
       );
       expect(summary.passed, `style=${style}`).toBe(true);
+      expect(summary.viewports[0]).toMatchObject({ artStyle: style, modelSurfaces: stylizedBase.modelSurfaces,
+        visibleModelSlots: stylizedBase.visibleModelSlots });
       expect(summary.blockingDefectCodes, `style=${style}`).toEqual([]);
       expect(summary.warningDefectCodes, `style=${style}`).toEqual(
         expect.arrayContaining(["UNLIT_WORLD_MATERIALS", "PRIMITIVE_DRESSING_SPAM"]),
@@ -331,6 +346,7 @@ describe("scene-audit HERO_FRAMING_OFF thresholds for third-person vs top-down-a
       { lighting: "daylight", setting: "land" },
     );
     expect(occludedVoxel.passed).toBe(false);
+    expect(occludedVoxel.viewports[0]?.modelSurfaces).toEqual(stylizedBase.modelSurfaces);
     expect(occludedVoxel.blockingDefectCodes).toContain("HERO_OCCLUDED");
 
     const missingSubjectVoxel = summarizeSceneAudits(
@@ -354,5 +370,13 @@ describe("scene-audit HERO_FRAMING_OFF thresholds for third-person vs top-down-a
     expect(normalizeSceneAuditArtStyle("tron")).toBe("neon-vector");
     expect(normalizeSceneAuditArtStyle("toon")).toBe("cel-cartoon");
     expect(normalizeSceneAuditArtStyle("flat-unlit")).toBe("stylized-unlit");
+
+    // 5. ModelSurfaceEvidenceSchema enforces bounds range and max-12 cardinality.
+    expect(ModelSurfaceEvidenceSchema.safeParse([
+      { ...stylizedBase.modelSurfaces![0]!, bounds: [-0.1, 0, 1, 1] },
+    ]).success).toBe(false);
+    expect(ModelSurfaceEvidenceSchema.safeParse(
+      Array.from({ length: 13 }, () => stylizedBase.modelSurfaces![0]!),
+    ).success).toBe(false);
   });
 });

@@ -355,12 +355,12 @@ export async function loadModelForRole(options: {
 }) {
   const selected = selectModelLod(options.levels, options.role);
   const signal = options.signal ?? new AbortController().signal;
-  const gltf = await loadConfiguredGlb(createConfiguredGltfLoader(), selected.url, signal, selected.sha256);
+  const gltf = await loadConfiguredGlb(createConfiguredGltfLoader(), selected.url, signal, selected.sha256, options.slotId);
   const root = gltf.scene;
   const release = () => disposeLoadedObjects(gltfScenes(gltf));
   if (signal.aborted) { release(); signal.throwIfAborted(); }
   const stats = { slotId: options.slotId, role: options.role, level: selected.level,
-    verifiedSha256: selected.sha256?.toLowerCase() ?? null, meshes: 0, triangles: 0, mainDraws: 0 };
+    verifiedSha256: selected.sha256?.trim().toLowerCase() ?? null, meshes: 0, triangles: 0, mainDraws: 0 };
   const detach: (() => void)[] = [];
   const drawn = new Set<THREE.Mesh>();
   const frustum = new THREE.Frustum();
@@ -473,6 +473,12 @@ export interface PreloadManifestModelsOptions {
 
 export type PreloadedManifestModelStatus = "loaded" | "timeout" | "error";
 
+export type ManifestModelIntegrityStatus =
+  | "verified"
+  | "unverified_custom_loader"
+  | "unverified_missing_hash"
+  | "failed";
+
 export interface PreloadedManifestModelEntry {
   readonly slotId: string;
   readonly url: string;
@@ -481,6 +487,11 @@ export interface PreloadedManifestModelEntry {
   readonly scene: THREE.Object3D | null;
   readonly animations: readonly THREE.AnimationClip[];
   readonly fitted: FitGlbToSlotResult | null;
+  /** True only when raw response bytes were hashed and matched `slot.adoptedHash`. */
+  readonly digestVerified: boolean;
+  /** Distinguishes verified default loads from custom loaders or legacy hash-less slots. */
+  readonly integrityStatus: ManifestModelIntegrityStatus;
+  readonly verifiedHash?: string;
   readonly error?: string;
   readonly durationMs: number;
 }
@@ -577,9 +588,9 @@ export async function preloadManifestModels(
   }
 
   const effectiveLoader = loader ?? createConfiguredGltfLoader();
-  const load = (url: string, signal: AbortSignal) => loader
+  const load = (url: string, signal: AbortSignal, slotId: string, expectedHash?: string) => loader
     ? loader.loadWithSignal?.(url, signal) ?? loader.loadAsync(url)
-    : loadConfiguredGlb(effectiveLoader as ReturnType<typeof createConfiguredGltfLoader>, url, signal);
+    : loadConfiguredGlb(effectiveLoader as ReturnType<typeof createConfiguredGltfLoader>, url, signal, expectedHash, slotId);
   const slotTimeoutMs =
     typeof options.slotTimeoutMs === "number" && Number.isFinite(options.slotTimeoutMs) && options.slotTimeoutMs > 0
       ? options.slotTimeoutMs
@@ -606,6 +617,7 @@ export async function preloadManifestModels(
     let entry: PreloadedManifestModelEntry;
 
     try {
+      const expectedHash = slot.adoptedHash === undefined ? undefined : slot.adoptedHash.trim();
       options.signal?.throwIfAborted();
       url = resolveSlotUrl(slot, options);
       const remainingBatchMs = batchDeadline - Date.now();
@@ -632,7 +644,7 @@ export async function preloadManifestModels(
         }, effectiveTimeoutMs);
         void Promise.resolve().then(() => {
           controller.signal.throwIfAborted();
-          return load(url, controller.signal);
+          return load(url, controller.signal, slot.slotId, expectedHash);
         }).then((result) => {
           if (controller.signal.aborted) disposeLoadedObjects(gltfScenes(result));
           else resolve(result);
@@ -657,6 +669,12 @@ export async function preloadManifestModels(
         scene.userData.assetSlotId = slot.slotId;
       }
 
+      const digestVerified = !loader && Boolean(expectedHash);
+      const integrityStatus: ManifestModelIntegrityStatus = digestVerified
+        ? "verified"
+        : loader && expectedHash
+          ? "unverified_custom_loader"
+          : "unverified_missing_hash";
       entry = {
         slotId: slot.slotId,
         url,
@@ -665,6 +683,9 @@ export async function preloadManifestModels(
         scene,
         animations,
         fitted,
+        digestVerified,
+        integrityStatus,
+        ...(digestVerified && expectedHash ? { verifiedHash: expectedHash.toLowerCase() } : {}),
         durationMs: Math.max(0, Date.now() - startMs),
       };
     } catch (err) {
@@ -679,6 +700,8 @@ export async function preloadManifestModels(
         scene: null,
         animations: [],
         fitted: null,
+        digestVerified: false,
+        integrityStatus: "failed",
         error: message,
         durationMs: Math.max(0, Date.now() - startMs),
       };
