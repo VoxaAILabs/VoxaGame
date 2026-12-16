@@ -4,7 +4,7 @@ import {
   AdoptLocal3dRequestSchema,
   BlenderSourceProvenanceSchema,
   Local3dCandidateSchema, Local3dPreserveNodesSchema, Local3dRootTargetSchema,
-  Local3dFailureDetailSchema,
+  Local3dFailureDetailSchema, Local3dModelFailureSchema,
   Local3dLastFailureRecordSchema,
   Local3dProgressSchema,
   Local3dWorkerStartSchema,
@@ -264,6 +264,23 @@ describe("local-3d protocol schemas (PR 3 provenance & parentSourceRef)", () => 
       resourceCounts: { modelCalls: 1, repairRounds: 0 },
     };
     expect(Local3dLastFailureRecordSchema.safeParse(validRecord).success).toBe(true);
+
+    const model = { modelProvider: "codex-cli", modelId: "gpt-6.3-astra", reasoningEffort: "xhigh",
+      modelSubreason: "process_exited", signalName: "SIGABRT", exitCode: 134,
+      timedOut: false, timeoutMs: 900000, outputBytes: 1048577, httpStatus: 502 };
+    expect(Local3dModelFailureSchema.parse(model)).toEqual(model);
+    const modelDetail = { ...model, stage: "model_generation", reasonCode: "LOCAL_3D_MODEL_FAILED" };
+    expect(Local3dFailureDetailSchema.parse(modelDetail)).toEqual(modelDetail);
+    const record = { ...validRecord, ...modelDetail, errorCode: "LOCAL_3D_MODEL_FAILED" };
+    expect(Buffer.byteLength(JSON.stringify(Local3dLastFailureRecordSchema.parse(record), null, 2))).toBeLessThanOrEqual(4096);
+    for (const bad of [{ modelSubreason: "raw" }, { signalName: "SIGPRIVATE" }, { reasoningEffort: "x".repeat(4000) },
+      { modelProvider: "https://private" }, { modelId: "/Users/private" }, { modelId: "sk-private" },
+      { outputBytes: -1 }, { httpStatus: 600 }, { timeoutMs: -1 }, { stderrTail: "raw" }, { prompt: "brief" },
+      { script: "model.py" }, { errorMessage: "raw" }]) {
+      expect(Local3dModelFailureSchema.safeParse({ ...model, ...bad }).success).toBe(false);
+      expect(Local3dFailureDetailSchema.safeParse({ ...modelDetail, ...bad }).success).toBe(false);
+      expect(Local3dLastFailureRecordSchema.safeParse({ ...record, ...bad }).success).toBe(false);
+    }
 
     // Negative cases: reject non-whitelisted fields, paths, raw tracebacks, oversized strings, bad enums
     for (const badDetail of [

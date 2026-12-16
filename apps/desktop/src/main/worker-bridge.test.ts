@@ -9,7 +9,7 @@ import { InMemorySecretStore } from "@pressmake/studio-host/main";
 import { createRestrictedWorkspaceOps, decodePngRgba } from "@pressmake/core";
 import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import { Phaser2DEngineAdapter } from "@pressmake/engine-phaser-2d";
-import { ExternalCliSnapshotSchema, PLAYTEST_SUITE_VERSION, PlaytestEvidenceSchema } from "@pressmake/protocol";
+import { Local3dModelError, ExternalCliSnapshotSchema, PLAYTEST_SUITE_VERSION, PlaytestEvidenceSchema } from "@pressmake/protocol";
 import {
   CasVerificationEvidenceStore,
   makeInitialEmptySessionSnapshot,
@@ -262,6 +262,45 @@ it("forwards failureDetail intact and persists local-3d-last-failure.json atomic
     await rm(fixture.root, { recursive: true, force: true });
   }
 });
+
+it("propagates a typed provider failure across both utility port directions, backfill and disk", async t => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-model-port-"));
+  fixture.attach = attachStudioHost;
+  const fields = { modelSubreason: "process_exited", modelProvider: "codex-cli", modelId: "gpt-6.3-astra",
+    reasoningEffort: "xhigh", exitCode: 134, outputBytes: 370 } as const;
+  const runtime = {
+    releaseTurnPin: vi.fn(), disposeAll: vi.fn(async () => {}),
+    probeLocal3dModel: async () => ({ activeModelLabel: fields.modelId, supportsInlineImages: false, modelDataLocality: "remote" }),
+    async runAgentTurn() {
+      const failure = new Local3dModelError(fields);
+      failure.message = "private /Users/test prompt";
+      throw failure;
+    },
+  } as unknown as DesktopAiRuntime;
+  const bridge = new StudioWorkerBridge({ workerEntryPath: "fixture", engineOptions: {}, aiRuntime: runtime,
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("unexpected"); } } });
+  const progress: import("@pressmake/protocol").Local3dProgress[] = [];
+  bridge.onLocal3dProgress(ev => progress.push(ev));
+  try {
+    await bridge.start();
+    const created = await bridge.call<StudioProjectSnapshot>("createProject", { name: "Isolated", engineId: "three-3d",
+      targetDir: path.join(fixture.root, "project"), skeletonId: "reedlight-post", autoBootstrapV1: false });
+    const identity = { projectId: created.project.projectId, sessionId: created.projectSessionId };
+    const caps = await bridge.call<import("@pressmake/protocol").Local3dCapabilities>("getLocal3dCapabilities", identity);
+    if (!caps.eligible) return t.skip();
+    const { candidateId } = await bridge.call<import("@pressmake/protocol").StartLocal3dResult>("startLocal3d",
+      { ...identity, idempotencyKey: "port", category: "prop", prompt: "private" });
+    await vi.waitFor(() => expect(progress.at(-1)?.stage).toBe("failed"), { timeout: 5000 });
+    const snapshot = await bridge.call<import("@pressmake/protocol").Local3dCandidate>("readLocal3d", { ...identity, candidateId });
+    expect(snapshot.failureDetail).toEqual(progress.at(-1)?.failureDetail);
+    expect(snapshot.failureDetail).toMatchObject({ ...fields, stage: "model_generation", reasonCode: "LOCAL_3D_MODEL_FAILED" });
+    await bridge.flushLocal3dDiagnostics();
+    const raw = await readFile(path.join(fixture.root, LOCAL_3D_LAST_FAILURE_FILENAME), "utf8");
+    expect(raw).not.toMatch(/private|\/Users|prompt/);
+    expect(JSON.parse(raw)).toMatchObject({ ...fields, diagnosticId: snapshot.failureDetail!.diagnosticId,
+      errorCode: "LOCAL_3D_MODEL_FAILED" });
+  } finally { await bridge.stop(); await rm(fixture.root, { recursive: true, force: true }); }
+}, 60_000);
 
 it("isolates local workshop cancellation from a concurrent main session across the actual utility port", async t => {
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-local-worker-"));

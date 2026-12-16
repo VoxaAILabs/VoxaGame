@@ -1904,6 +1904,38 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
     setActiveWorkbenchLocale("zh-CN");
   });
 
+  it.each([
+    ["stream_disconnected", "响应流中断", "stream disconnected"],
+    ["process_exited", "退出码 134, SIGABRT", "exit code 134, SIGABRT"],
+    ["response_limit", "1 MiB（1048577 字节）", "1 MiB (1048577 bytes)"],
+    ["empty_response", "空响应", "empty response"],
+    ["secret_redaction_blocked", "已保存的密钥", "stored secret"],
+    ["forbidden_tool_item", "禁用的工具", "tool or permission"],
+    ["route_pin_changed", "配置发生变化", "configuration changed"],
+    ["auth_or_rate_limit", "限流", "rate limit"],
+    ["invalid_isolated_request", "隔离建模请求无效", "Invalid isolated modeling request"],
+    ["model_timeout", "超时 (900 s)", "timed out during script generation (900 s)"],
+    ["provider_error", "模型服务未完成请求", "model provider could not complete"],
+  ] as const)("explains %s in both locales and preserves the reference", (modelSubreason, zh, en) => {
+    const detail: Local3dFailureDetail = { stage: "model_generation", reasonCode: "LOCAL_3D_MODEL_FAILED",
+      diagnosticId: "l3d_9876fedc", modelSubreason, exitCode: 134, signalName: "SIGABRT",
+      outputBytes: 1048577, httpStatus: 429, timeoutMs: 900000 };
+    try {
+      for (const [locale, expected] of [["zh-CN", zh], ["en-US", en]] as const) {
+        setActiveWorkbenchLocale(locale);
+        const text = formatLocal3dError(detail.reasonCode, detail);
+        expect(text).toContain(expected);
+        expect(text).toContain(detail.diagnosticId);
+        if (locale === "en-US") expect(CJK_RE.test(text)).toBe(false);
+        if (modelSubreason === "auth_or_rate_limit") {
+          expect(text).toContain("HTTP 429");
+          expect(formatLocal3dError(detail.reasonCode, { ...detail, httpStatus: 401 }))
+            .toContain(locale === "zh-CN" ? "拒绝授权" : "authorization failed");
+        }
+      }
+    } finally { setActiveWorkbenchLocale("zh-CN"); }
+  });
+
   it("Item 304: renders identical precise error messages on live onLocal3dProgress failure and readLocal3d backfill", async () => {
     vi.useFakeTimers();
     const detail: Local3dFailureDetail = {
@@ -2134,7 +2166,7 @@ describe("3D Workshop V3 Wave 2 (PR 2 auto-intent + PR 3 provenance/compare/rema
             params: { wheel_scale: { type: "number", min: 0.5, max: 2, value: 1 } },
             slotIds: [],
             canReplaceSlot: false,
-            editLimitBytes: 128 * 1024,
+            editLimitBytes: 1024 * 1024,
             reasonCode: "script_too_large_for_text_edit",
           };
         }
@@ -2254,14 +2286,14 @@ describe("3D Workshop V3 Wave 2 (PR 2 auto-intent + PR 3 provenance/compare/rema
     h.byId.get("btn-local3d-compare")!.click();
     expect(h.byId.get("studio3d-local3d-badge")!.textContent).toBe("未保存");
 
-    // 4) params_only model (>128 KB): shows Adjust Params button, disables text submit, shows honest note
+    // 4) legacy params_only model: shows Adjust Params button, disables text submit, shows honest note
     h.localState.studio3dSelectedKey = "file:assets/models/huge_library.glb";
     h.localState.studio3dActiveModel = null;
     h.controller.handleWorkspaceModelSelected("assets/models/huge_library.glb", { title: "Huge Car", userInitiated: true });
     await new Promise((r) => setTimeout(r, 0));
     expect(h.controller.isParamsOnlyRefine()).toBe(true);
     expect(h.byId.get("btn-local3d-edit-params")!.classList.contains("hidden")).toBe(false);
-    expect(h.byId.get("studio3d-local3d-dock-note-text")!.textContent).toContain("128 KB");
+    expect(h.byId.get("studio3d-local3d-dock-note-text")!.textContent).toContain("超过文本编辑上限");
     expect(h.genBtn.disabled).toBe(true);
 
     // 5) Non-editable Voxa3D model referential guard: captures clean frame ONLY on explicit click of "按外观参考新建"!

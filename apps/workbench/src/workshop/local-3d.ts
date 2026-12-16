@@ -418,11 +418,10 @@ export function formatLocal3dError(codeOrErr: unknown, detail?: Local3dFailureDe
   const message = codeOrErr instanceof Error ? codeOrErr.message : String(codeOrErr);
   const code = /Project session has changed|Project handle mismatch|project is closing|Missing required projectSessionId/i.test(message)
     ? "SESSION_CHANGED" : extractLocal3dErrorCode(codeOrErr);
-  if (/No handler registered|Studio UtilityProcess|Studio worker RPC.*timed out/i.test(message)) {
-    return tr("本地建模服务未响应，请重新打开项目后重试", "The local modeling service did not respond. Reopen the project and retry.");
-  }
-
   const withRef = (msg: string) => appendLocal3dDiagnosticRef(msg, detail?.diagnosticId);
+  if (/No handler registered|Studio UtilityProcess|Studio worker RPC.*timed out/i.test(message)) {
+    return withRef(tr("本地建模服务未响应，请重新打开项目后重试", "The local modeling service did not respond. Reopen the project and retry."));
+  }
 
   // 1. Prefer structured, redacted failureDetail when available for precise user guidance.
   if (detail) {
@@ -431,6 +430,52 @@ export function formatLocal3dError(codeOrErr: unknown, detail?: Local3dFailureDe
         "参数修改和脚本补丁不能同时提交，请分开修改", "Submit parameter changes and script patches separately.",
       ));
       return withRef(tr(`模型补丁字段 ${detail.editField} 无效，请重试`, `Invalid model patch field ${detail.editField}. Please retry.`));
+    }
+    const http = detail.httpStatus ? ` (HTTP ${detail.httpStatus})` : "";
+    switch (detail.modelSubreason) {
+      case "stream_disconnected":
+        return withRef(tr(`模型响应流中断${http}，脚本未接收完整。请检查网络或代理后重试`,
+          `The model stream disconnected${http} before the script arrived in full. Check the network or proxy and retry.`));
+      case "process_exited": {
+        const exit = [detail.exitCode !== undefined ? tr(`退出码 ${detail.exitCode}`, `exit code ${detail.exitCode}`) : "",
+          detail.signalName].filter(Boolean).join(", ");
+        const cause = exit ? ` (${exit})` : "";
+        return withRef(tr(`模型进程意外退出${cause}，请检查本机模型客户端后重试`,
+          `The model process exited unexpectedly${cause}. Check the local model client and retry.`));
+      }
+      case "response_limit":
+        return withRef(tr(`模型响应或修改后的脚本超过 1 MiB${detail.outputBytes ? `（${detail.outputBytes} 字节）` : ""}，请分部件生成或精简脚本`,
+          `The response or edited script exceeded 1 MiB${detail.outputBytes ? ` (${detail.outputBytes} bytes)` : ""}. Generate parts separately or shorten the script.`));
+      case "empty_response":
+        return withRef(tr("模型返回了空响应，请重试或切换模型", "The model returned an empty response. Retry or switch models."));
+      case "secret_redaction_blocked":
+        return withRef(tr("模型输出包含已保存的密钥，已停止执行。请检查模型服务配置和输入内容",
+          "The output contained a stored secret. Execution stopped. Check the model configuration and input."));
+      case "forbidden_tool_item":
+        return withRef(tr("模型请求了隔离模式禁用的工具或权限，请改用仅输出脚本的模型或关闭工具",
+          "The model requested a tool or permission blocked in isolation. Disable tools or use a text-only model."));
+      case "route_pin_changed":
+        return withRef(tr("任务期间模型或服务配置发生变化，请确认当前模型后重新生成",
+          "The model or provider configuration changed during the job. Confirm the selected model and regenerate."));
+      case "auth_or_rate_limit":
+        if (detail.httpStatus === 429) return withRef(tr("模型服务限流（HTTP 429），请稍后重试或检查配额",
+          "The model service rate limit was reached (HTTP 429). Retry later or check your quota."));
+        if (detail.httpStatus === 401 || detail.httpStatus === 403) return withRef(tr(
+          `模型服务拒绝授权${http}，请检查登录状态、密钥和模型权限`,
+          `Model authorization failed${http}. Check sign-in, credentials and model access.`));
+        return withRef(tr(`模型服务鉴权失败或配额受限${http}，请检查凭证和配额`,
+          `Model authentication or quota check failed${http}. Check credentials and quota.`));
+      case "invalid_isolated_request":
+        return withRef(tr("隔离建模请求无效，请检查参考图和当前模型的输入能力后重试",
+          "Invalid isolated modeling request. Check the reference image and supported model inputs, then retry."));
+      case "model_timeout": {
+        const duration = detail.timeoutMs ? ` (${detail.timeoutMs / 1000} s)` : "";
+        return withRef(tr(`生成脚本期间请求或任务超时${duration}${http}，请重试或拆分建模任务`,
+          `The request or job timed out during script generation${duration}${http}. Retry or split the modeling task.`));
+      }
+      case "provider_error":
+        return withRef(tr(`模型服务未完成请求${http}，请重试。若持续失败，请提供诊断号`,
+          `The model provider could not complete the request${http}. Retry and report the reference if it persists.`));
     }
     switch (detail.ruleId) {
       case "ast_forbidden_attr_link":
@@ -676,7 +721,7 @@ export function formatLocal3dError(codeOrErr: unknown, detail?: Local3dFailureDe
     case "MODEL_TIMEOUT":
       return withRef(tr("对话模型生成脚本超时，请简化描述或换用更快的模型后重试", "The chat model timed out writing the script. Shorten the description or try a faster model."));
     case "LOCAL_3D_MODEL_FAILED":
-      return withRef(tr("对话模型调用失败，请检查模型连接和登录状态后重试", "Chat model request failed. Check the connection and sign-in status, then retry."));
+      return withRef(tr("对话模型调用失败，请重试或切换模型", "Chat model request failed. Retry or switch models."));
     case "LOCAL_3D_CONNECTION_LOST":
       return withRef(tr("已失去与本地建模服务的连接，请重新打开项目后重试", "Lost connection to the local modeling service. Reopen the project and try again."));
     case "IMAGE_UNSUPPORTED":
@@ -751,7 +796,7 @@ export function formatLocal3dError(codeOrErr: unknown, detail?: Local3dFailureDe
     case "MISSING_EDITABLE_PARTS":
       return withRef(tr("AI 生成的脚本缺少必需的模型结构或参数定义，请重试", "AI script is missing required part functions or parameters. Please retry."));
     case "RESPONSE_LIMIT":
-      return withRef(tr("AI 返回的脚本内容超出长度上限，请简化描述后重试", "AI script output exceeded the size limit. Simplify your description and retry."));
+      return withRef(tr("模型响应或脚本超过 1 MiB，请分部件生成", "The response or script exceeded 1 MiB. Generate parts separately."));
     case "REPEATED_OUTPUT":
       return withRef(tr("对话模型连续返回重复脚本，请换一种描述后重试", "The chat model repeated the same script output. Rephrase your prompt and retry."));
     case "MODEL_FAILED":
@@ -4310,8 +4355,8 @@ export function createLocal3dWorkshopController(
         show: true,
         text: isTooLarge
           ? tr(
-              "该模型源码超过 128 KB 文本编辑上限，仅支持参数微调重建",
-              "Source exceeds the 128 KB text-edit limit; only parameter adjustments are supported",
+              "该模型源码超过文本编辑上限，仅支持参数微调重建",
+              "The source exceeds the text-edit limit. Only parameter adjustments are supported.",
             )
           : tr(
               "该模型为参数化配方，点击「调整参数…」可直接微调并重建",

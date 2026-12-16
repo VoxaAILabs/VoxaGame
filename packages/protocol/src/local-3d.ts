@@ -9,6 +9,7 @@ import {
   Local3dBlockedModuleSchema,
   Local3dFailureReasonCodeSchema,
   Local3dFailureRuleIdSchema,
+  Local3dModelFailureSubreasonSchema,
   Local3dFailureStageSchema,
   Local3dPythonExceptionTypeSchema,
 } from "./blender-production.js";
@@ -345,7 +346,43 @@ export const Local3dResourceCountsSchema = z.object({
 }).strict();
 export type Local3dResourceCounts = z.infer<typeof Local3dResourceCountsSchema>;
 
+/** One UTF-8 budget for isolated model responses, patches and verified workshop scripts. */
+export const LOCAL_3D_RESPONSE_LIMIT_BYTES = 1024 * 1024;
+
+// Only configuration identifiers may be included. Omit custom labels, paths and URLs.
+export const Local3dModelFailureSchema = z.object({
+  modelSubreason: Local3dModelFailureSubreasonSchema,
+  modelProvider: z.enum(["codex-cli", "claude-code", "acp-cli", "pi-byok"]).optional(),
+  modelId: z.string().max(96).regex(/^(?:gpt|o[134]|codex|claude|sonnet|opus|haiku|gemini|deepseek|qwen|glm|llama|mistral|grok)[a-z0-9]*(?:[._-][a-z0-9]+)*$/i).optional(),
+  reasoningEffort: z.enum(["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"]).optional(),
+  timedOut: z.boolean().optional(),
+  timeoutMs: durationMs.optional(),
+  httpStatus: z.number().int().min(100).max(599).optional(),
+  outputBytes: z.number().int().nonnegative().safe().optional(),
+  signalName: z.enum(["SIGABRT", "SIGALRM", "SIGBUS", "SIGFPE", "SIGHUP", "SIGILL", "SIGINT",
+    "SIGKILL", "SIGPIPE", "SIGQUIT", "SIGSEGV", "SIGTERM", "SIGTRAP", "SIGXCPU", "SIGXFSZ",
+    "SIGUSR1", "SIGUSR2", "SIGSYS", "SIGBREAK"]).optional(),
+  exitCode: BlenderFailureDetailSchema.shape.exitCode,
+}).strict();
+export type Local3dModelFailure = z.infer<typeof Local3dModelFailureSchema>;
+
+/** Reconstruct at the IPC boundary. Never transport the provider exception or its message. */
+export class Local3dModelError extends Error {
+  readonly failureDetail: Local3dFailureDetail;
+  readonly errorCode: "MODEL_TIMEOUT" | "RESPONSE_LIMIT" | "LOCAL_3D_MODEL_FAILED";
+  constructor(readonly modelFailure: Local3dModelFailure) {
+    const reasonCode = modelFailure.modelSubreason === "response_limit" ? "RESPONSE_LIMIT"
+      : modelFailure.modelSubreason === "model_timeout" ? "MODEL_TIMEOUT" : "LOCAL_3D_MODEL_FAILED";
+    super(reasonCode);
+    this.name = "Local3dModelError";
+    this.errorCode = reasonCode;
+    this.failureDetail = { stage: "model_generation", reasonCode, ...modelFailure };
+  }
+}
+
+const modelFields = Local3dModelFailureSchema.partial().shape;
 export const Local3dFailureDetailSchema = BlenderFailureDetailSchema.extend({
+  ...modelFields,
   diagnosticId: Local3dDiagnosticIdSchema.optional(),
   editField: z.enum(["params", "baseHash", "old", "replacement", "conflict", "object"]).optional(),
   receiptStatus: BlenderAssetJobStatusSchema.optional(),
@@ -377,7 +414,7 @@ export const Local3dLastFailureRecordSchema = z.object({
   receiptStatus: BlenderAssetJobStatusSchema.optional(),
   exceptionType: Local3dPythonExceptionTypeSchema.optional(),
   lineNumber: z.number().int().positive().max(1_000_000).optional(),
-  exitCode: z.number().int().min(-1024).max(1024).optional(),
+  ...modelFields,
   attempt: z.number().int().positive().max(16).optional(),
   elapsedMs: durationMs.optional(),
   remainingBudgetMs: durationMs.optional(),

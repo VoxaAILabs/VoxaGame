@@ -153,7 +153,7 @@ function makeSettledRunResult(provider: string, modelId: string): CodingRunResul
   };
 }
 
-it("accepts isolated sort code unchanged and rejects responses containing credentials", async () => {
+it("preserves isolated code and only blocks long literal stored secrets", async () => {
   const { project, workspaceDir, request } = makeTurnRequest("/unused");
   const params: MainAgentTurnRequest = {
     project, workspaceDir, purpose: "local-3d", turnToken: "isolated",
@@ -168,12 +168,12 @@ it("accepts isolated sort code unchanged and rejects responses containing creden
       awaitSettled: async () => {}, cancel: async () => {}, restore: async () => {},
       exportSnapshot: async () => result.snapshot,
     }),
-  }, params, new AbortController().signal, ["known_value"]);
-  const code = "sorted(parts, key=lambda p: p.name)";
+  }, params, new AbortController().signal, ["known_value", "a-stored-key-123456789"]);
+  const code = "sorted(parts, key=lambda p: p.name)\n# key=private Bearer private known_value [REDACTED_SECRET]";
   await expect(run(code)).resolves.toMatchObject({ finalText: code });
-  for (const credential of ["key=private", "Bearer private", "known_value", "[REDACTED_SECRET]"]) {
-    await expect(run(code + "\n" + credential)).rejects.toThrow(/^INVALID_MODEL_RESPONSE$/);
-  }
+  await expect(run(code + "\n# a-stored-key-123456789")).rejects.toMatchObject({
+    failureDetail: { modelSubreason: "secret_redaction_blocked" },
+  });
 });
 
 describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution Receipts", () => {

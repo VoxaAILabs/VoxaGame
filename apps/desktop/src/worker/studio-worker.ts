@@ -11,6 +11,7 @@ import type {
   PlaySessionBackend,
 } from "@pressmake/playtest/kernel";
 import {
+  Local3dModelError, Local3dModelFailureSchema,
   Local3dReferenceCheckSchema, Local3dCapabilityRequestSchema, ResolveModelSourceRequestSchema,
   Local3dWorkerStartSchema, ReadLocal3dRequestSchema, ReadLocal3dOriginalRequestSchema,
   PrepareLocal3dSlotPreviewRequestSchema, CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema,
@@ -1331,6 +1332,11 @@ export function attachStudioHost(
       const p = pendingAgents.get(msg.runId);
       if (p) {
         pendingAgents.delete(msg.runId);
+        if (msg.modelFailure !== undefined) {
+          const parsed = Local3dModelFailureSchema.safeParse(msg.modelFailure);
+          p.reject(new Local3dModelError(parsed.success ? parsed.data : { modelSubreason: "provider_error" }));
+          return;
+        }
         const err = new Error(msg.message);
         err.name = msg.name || "Error";
         p.reject(err);
