@@ -1,5 +1,5 @@
 import fs, { readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import native, { constants, statSync } from "node:fs";
+import native, { type BigIntStats, constants, statSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import child from "node:child_process";
@@ -18,6 +18,12 @@ afterEach(async () => {
   }
 });
 
+// Distinct NTFS file IDs can round to the same JavaScript number.
+type FileId = Pick<BigIntStats, "dev" | "ino">;
+function fileId({ dev, ino }: BigIntStats): FileId {
+  return { dev, ino };
+}
+
 async function setup() {
   const p = await openSlotFixture("phaser-2d", "pixel-dash");
   projects.push(p);
@@ -32,7 +38,7 @@ async function setup() {
   await writeFile(file + ".new", bytes);
   await rename(file + ".new", file);
   const before = (await p.store.snapshotSource(p.project)).sourceRev;
-  const author = (await stat(file, { bigint: true })).ino;
+  const author = fileId(await stat(file, { bigint: true }));
   expect(before).not.toBe(managed);
   await p.store.preflightRollback(p.project, before, managed);
   const admission = await p.store.admitWorkspaceHistory(p.project, before, managed);
@@ -55,7 +61,7 @@ async function setup() {
       if (!st) continue;
       expect(st.nlink).toBe(1n);
       expect(sha256Hex(await readFile(saved))).toBe(a.contentHash);
-      copies.push(st.ino);
+      copies.push(fileId(st));
     }
     expect(copies).toEqual([author]);
     expect(await readdir(path.join(meta, "previous-workspaces"))).toEqual([]);
@@ -158,14 +164,14 @@ it.each(["short-error", "denied", "short-success", "wrong-bytes", "replaced-copy
     syncBuiltinESMExports();
     const err = await x.restore().then(() => null, (e: Error) => e);
     expect(hit).toBe(1);
-    const live = await stat(x.file);
+    const live = await stat(x.file, { bigint: true });
     const digest = await computeTrackedSourceDigest(x.p.project);
-    console.log("INTERRUPT", JSON.stringify({ fault, hit, exposed, live: live.size, before: x.before, digest, error: err?.message }));
+    console.log("INTERRUPT", JSON.stringify({ fault, hit, exposed, live: Number(live.size), before: x.before, digest, error: err?.message }));
     expect(err?.message).toMatch(/Restore interrupted/);
     expect(digest).toBe(x.before);
-    expect(live.size).toBe(x.bytes.length);
-    expect(live.nlink).toBe(1);
-    expect((await stat(x.file, { bigint: true })).ino).not.toBe(x.author);
+    expect(live.size).toBe(BigInt(x.bytes.length));
+    expect(live.nlink).toBe(1n);
+    expect(fileId(live)).not.toEqual(x.author);
     expect(exposed).toBe(false);
     if (fault === "replaced-copy" || fault === "changed-source") {
       expect(replaced).toBeDefined();
@@ -193,42 +199,42 @@ function observeMoves(before: (source: string, dest: string) => void, after?: (s
 it.each([false, true])("leaves a concurrent save at the public path, same bytes %s", async same => {
   const x = await setup();
   const body = same ? x.bytes : Buffer.from("new author file");
-  let winner: number | undefined;
+  let winner: FileId | undefined;
   observeMoves((from, dest) => {
     if (String(dest) === x.file) {
       native.writeFileSync(dest, body, { flag: "wx" });
-      winner = statSync(dest).ino;
+      winner = fileId(statSync(dest, { bigint: true }));
     }
   });
   await expect(x.restore()).rejects.toThrow(/backup retained at/);
   expect(winner).toBeDefined();
-  expect((await stat(x.file)).ino).toBe(winner);
+  expect(fileId(await stat(x.file, { bigint: true }))).toEqual(winner);
   expect(sha256Hex(await readFile(x.file))).toBe(sha256Hex(body));
   await x.original();
 });
 
 it("publishes one verified, independent copy and never links the displaced or staged original", async () => {
   const x = await setup();
-  let minted: number | undefined;
+  let minted: FileId | undefined;
   let donor: string | undefined;
   observeMoves((from, dest) => {
     if (String(dest) === x.file) {
       donor = String(from);
       expect(isRestoreCopy(donor, x.meta, x.a.adoptedPath)).toBe(true);
-      const st = statSync(from);
-      minted = st.ino;
-      expect(st.nlink).toBe(1);
+      const st = statSync(from, { bigint: true });
+      minted = fileId(st);
+      expect(st.nlink).toBe(1n);
       expect(sha256Hex(native.readFileSync(from))).toBe(x.a.contentHash);
       const inputs = native.readdirSync(x.meta).filter(n => n.startsWith("restore-"))
         .flatMap(n => ["work", "backup"].map(dir => path.join(x.meta, n, dir, x.a.adoptedPath)))
         .filter(f => f !== donor && native.existsSync(f));
       expect(inputs).toHaveLength(2);
-      for (const input of inputs) expect(statSync(input).ino).not.toBe(minted);
+      for (const input of inputs) expect(fileId(statSync(input, { bigint: true }))).not.toEqual(minted);
     }
   }, (from, dest) => {
     if (dest === x.file) {
       expect(native.existsSync(from)).toBe(false);
-      expect(statSync(dest)).toMatchObject({ ino: minted, nlink: 1 });
+      expect(statSync(dest, { bigint: true })).toMatchObject({ ...minted, nlink: 1n });
     }
   });
   const link = vi.spyOn(native, "linkSync");
@@ -236,25 +242,25 @@ it("publishes one verified, independent copy and never links the displaced or st
   expect(await x.restore()).toBeUndefined();
   expect(minted).toBeDefined();
   expect(link.mock.calls.some(([, dest]) => dest === x.file)).toBe(false);
-  expect(await stat(x.file)).toMatchObject({ ino: minted, nlink: 1 });
+  expect(await stat(x.file, { bigint: true })).toMatchObject({ ...minted, nlink: 1n });
   expect(native.existsSync(donor!)).toBe(false);
   await x.p.store.verifyWorkspaceMatchesSourceRev(x.p.project, x.managed);
   const hist = path.join(x.meta, "previous-workspaces");
   const names = await readdir(hist);
   expect(names).toHaveLength(1);
   expect(names[0]!.split("-")[0]).toBe("4096");
-  expect(await stat(path.join(hist, names[0]!, x.a.adoptedPath), { bigint: true })).toMatchObject({ ino: x.author, nlink: 1n });
+  expect(await stat(path.join(hist, names[0]!, x.a.adoptedPath), { bigint: true })).toMatchObject({ ...x.author, nlink: 1n });
   expect((await readdir(x.meta)).filter(n => n.startsWith("restore-"))).toEqual([]);
 });
 
 it.each(["after-move", "replaced-stage"])("undoes a published name without replacing staging: %s", async fault => {
   const x = await setup();
   let staged: string | undefined;
-  let installed: number | undefined;
+  let installed: FileId | undefined;
   const message = "author saved to staging";
   observeMoves(() => {}, (from, dest) => {
     if (String(dest) !== x.file) return;
-    installed = statSync(dest).ino;
+    installed = fileId(statSync(dest, { bigint: true }));
     if (fault === "after-move") throw new Error("reported after move");
     staged = native.readdirSync(x.meta).filter(n => n.startsWith("restore-"))
       .map(n => path.join(x.meta, n, "work", x.a.adoptedPath))
@@ -266,13 +272,14 @@ it.each(["after-move", "replaced-stage"])("undoes a published name without repla
   await expect(x.restore()).rejects.toThrow(/Restore interrupted/);
   expect(installed).toBeDefined();
   if (fault === "replaced-stage") expect(await readFile(staged!, "utf8")).toBe(message);
-  expect((await stat(x.file)).ino).not.toBe(installed);
-  expect((await stat(x.file)).nlink).toBe(1);
+  const live = await stat(x.file, { bigint: true });
+  expect(fileId(live)).not.toEqual(installed);
+  expect(live.nlink).toBe(1n);
   await x.original();
   await x.p.store.verifyWorkspaceMatchesSourceRev(x.p.project, x.before);
 });
 
-async function retainedFile(x: Awaited<ReturnType<typeof setup>>, inode: number) {
+async function retainedFile(x: Awaited<ReturnType<typeof setup>>, id: FileId) {
   const inventory = await workspaceRecoveryInventory(x.p.project);
   const hits: string[] = [];
   for (const record of inventory.records.filter(r => r.kind === "transaction")) {
@@ -281,37 +288,42 @@ async function retainedFile(x: Awaited<ReturnType<typeof setup>>, inode: number)
     const dir = path.join(x.p.project, record.path);
     for (const rel of await readdir(dir, { recursive: true })) {
       const file = path.join(dir, rel);
-      const st = await stat(file);
-      if (st.isFile() && st.ino === inode) {
-        expect(st.nlink).toBe(1);
+      const st = await stat(file, { bigint: true });
+      if (st.isFile() && st.dev === id.dev && st.ino === id.ino) {
+        expect(st.nlink, file).toBe(1n);
         hits.push(file);
       }
     }
   }
-  expect(hits).toHaveLength(1);
+  expect(hits, `Retained paths for dev=${id.dev} ino=${id.ino} were ${JSON.stringify(hits)}`).toHaveLength(1);
   return hits[0]!;
 }
 
 it.each(["old-private-name", "swap-at-claim", "newcomer-after-claim", "unlisted-note"])(
   "retains an unowned file through cleanup: %s", async fault => {
     const x = await setup();
-    const owner = await stat(x.file, { bigint: true });
-    let saved: number | undefined;
-    let minted: number | undefined;
+    const owner = fileId(await stat(x.file, { bigint: true }));
+    let saved: FileId | undefined;
+    let minted: FileId | undefined;
+    const claims: string[] = [];
     let reportedNewFile: string | undefined;
     const text = "independent author note";
     const save = (file: string) => {
       native.writeFileSync(file + ".save", text, { flag: "wx" });
       native.renameSync(file + ".save", file);
-      saved = statSync(file).ino;
+      saved = fileId(statSync(file, { bigint: true }));
     };
     const isClaim = (from: string, to: string) => isRetirement(from, to, x.meta, x.a.adoptedPath);
     observeMoves((from, to) => {
-      if (fault === "swap-at-claim" && isClaim(from, to)) save(from);
+      if (fault === "swap-at-claim" && isClaim(from, to)) {
+        claims.push(to);
+        save(from);
+      }
     }, (from, to) => {
       if (to === x.file) {
-        minted = statSync(to).ino;
-        expect(statSync(to).nlink).toBe(1);
+        const st = statSync(to, { bigint: true });
+        minted = fileId(st);
+        expect(st.nlink).toBe(1n);
         expect(native.existsSync(from)).toBe(false);
         if (fault === "old-private-name") save(from);
       }
@@ -324,14 +336,14 @@ it.each(["old-private-name", "swap-at-claim", "newcomer-after-claim", "unlisted-
       await expect(x.restore()).rejects.toThrow(/Restore interrupted/);
       await x.original();
       await x.p.store.verifyWorkspaceMatchesSourceRev(x.p.project, x.before);
-      expect((await stat(x.file)).ino).not.toBe(minted);
+      expect(fileId(await stat(x.file, { bigint: true }))).not.toEqual(minted);
     } else {
       const report = await x.restore();
       expect(report).toMatch(/^\.pressmake\/restore-\w+$/);
       const newFile = fault === "unlisted-note" ? path.posix.join(path.posix.dirname(x.a.adoptedPath), "note.txt") : x.a.adoptedPath;
       reportedNewFile = path.join(x.p.project, report!, "work", newFile);
       await x.p.store.verifyWorkspaceMatchesSourceRev(x.p.project, x.managed);
-      expect(await stat(x.file)).toMatchObject({ ino: minted, nlink: 1 });
+      expect(await stat(x.file, { bigint: true })).toMatchObject({ ...minted, nlink: 1n });
       await x.p.store.verifySealedSource(x.before);
       await x.p.store.verifySealedSource(x.managed);
       const names = await readdir(path.join(x.meta, "previous-workspaces"));
@@ -344,12 +356,13 @@ it.each(["old-private-name", "swap-at-claim", "newcomer-after-claim", "unlisted-
       })]);
       expect(history.capacity.find(bucket => bucket.kind === "workspace")).toMatchObject({ count: 1, admittedBytes: 4096 });
       const original = path.join(x.p.project, archived[0]!.path, x.a.adoptedPath);
-      expect(await stat(original, { bigint: true })).toMatchObject({ dev: owner.dev, ino: owner.ino, nlink: 1n });
+      expect(await stat(original, { bigint: true })).toMatchObject({ ...owner, nlink: 1n });
       expect(await readFile(original)).toEqual(x.bytes);
     }
     expect(saved).toBeDefined();
     expect(minted).toBeDefined();
     const preserved = await retainedFile(x, saved!);
+    if (fault === "swap-at-claim") expect(claims).toEqual([preserved]);
     if (reportedNewFile) expect(preserved).toBe(reportedNewFile);
     expect(await readFile(preserved, "utf8")).toBe(text);
     if (fault === "old-private-name") await retainedFile(x, minted!);
@@ -361,20 +374,20 @@ it("registers a reverse transfer before cleanup and preserves both the owner and
   await x.restore();
   const history = path.join(x.meta, "previous-workspaces");
   const prior = await readdir(history);
-  const original = (await stat(x.file)).ino;
+  const original = fileId(await stat(x.file, { bigint: true }));
   const verify = x.p.store.verifyWorkspaceMatchesSourceRev.bind(x.p.store);
   vi.spyOn(x.p.store, "verifyWorkspaceMatchesSourceRev").mockImplementation(async (dir, rev) => {
     await verify(dir, rev);
     if (dir === x.p.project && rev === x.before) throw new Error("controlled final check");
   });
-  let saved: number | undefined;
-  let installed: number | undefined;
+  let saved: FileId | undefined;
+  let installed: FileId | undefined;
   observeMoves(() => {}, (from, to) => {
     if (to !== x.file) return;
-    installed = statSync(to).ino;
+    installed = fileId(statSync(to, { bigint: true }));
     expect(native.existsSync(from)).toBe(false);
     native.writeFileSync(from, "independent receipt", { flag: "wx" });
-    saved = statSync(from).ino;
+    saved = fileId(statSync(from, { bigint: true }));
   });
   const err = await x.p.store.restoreSource(x.before, x.p.project, {
     expectedDisplacedSourceRev: x.managed, beforeApply: () => verify(x.p.project, x.managed),
@@ -383,8 +396,8 @@ it("registers a reverse transfer before cleanup and preserves both the owner and
   expect(err?.errors.map(e => e.message)).toEqual(["controlled final check", expect.stringMatching(/Texture conflict retained at/)]);
   expect(saved).toBeDefined();
   expect(installed).toBeDefined();
-  expect(installed).not.toBe(original);
-  expect(await stat(x.file)).toMatchObject({ ino: installed, nlink: 1 });
+  expect(installed).not.toEqual(original);
+  expect(await stat(x.file, { bigint: true })).toMatchObject({ ...installed, nlink: 1n });
   await verify(x.p.project, x.managed);
   expect(await readFile(await retainedFile(x, saved!), "utf8")).toBe("independent receipt");
   expect(sha256Hex(await readFile(await retainedFile(x, original)))).toBe(x.a.contentHash);
@@ -403,7 +416,7 @@ it("rejects an unavailable exclusive transfer before displacing any author file"
   await expect(x.restore()).rejects.toThrow(/Exclusive texture transfer unavailable.*restore-/);
   expect(probe).toBeDefined();
   expect(x.started()).toBe(false);
-  expect(await stat(x.file, { bigint: true })).toMatchObject({ ino: x.author, nlink: 1n });
+  expect(await stat(x.file, { bigint: true })).toMatchObject({ ...x.author, nlink: 1n });
   await x.p.store.verifyWorkspaceMatchesSourceRev(x.p.project, x.before);
   expect(await readdir(path.join(x.meta, "previous-workspaces"))).toEqual([]);
   const inventory = await workspaceRecoveryInventory(x.p.project);
@@ -435,9 +448,9 @@ it.each(["writer-close", "rename", "reported-after-rename", "same-byte-replaceme
         return h;
       });
     }
-    let staged: bigint | undefined;
-    let moved: bigint | undefined;
-    let author: bigint | undefined;
+    let staged: FileId | undefined;
+    let moved: FileId | undefined;
+    let author: FileId | undefined;
     let injectedError: unknown;
     const replacement = path.join(x.p.root, "author-replacement");
     const parked = path.join(x.p.root, "parked-publication");
@@ -445,8 +458,8 @@ it.each(["writer-close", "rename", "reported-after-rename", "same-byte-replaceme
     // All subsequent reads of this object (handle AND path) see the same time.
     const shift = <T,>(s: T): T => {
       if (s && moved !== undefined && scenario !== "writer-close") {
-        const st = s as unknown as import("node:fs").BigIntStats;
-        if (st.ino === moved) Object.assign(st, { birthtimeNs: st.birthtimeNs - 1n });
+        const st = s as unknown as BigIntStats;
+        if (st.dev === moved.dev && st.ino === moved.ino) Object.assign(st, { birthtimeNs: st.birthtimeNs - 1n });
       }
       return s;
     };
@@ -456,23 +469,23 @@ it.each(["writer-close", "rename", "reported-after-rename", "same-byte-replaceme
     vi.spyOn(native, "lstatSync").mockImplementation(((...a: Parameters<typeof lstatSync>) => shift(lstatSync(...a))) as typeof lstatSync);
     vi.spyOn(fs, "lstat").mockImplementation((async (...a: Parameters<typeof lstat>) => shift(await lstat(...a))) as typeof lstat);
     observeMoves((from, to) => {
-      if (to === x.file) staged = statSync(from, { bigint: true }).ino;
+      if (to === x.file) staged = fileId(statSync(from, { bigint: true }));
     }, (_, to) => {
       if (to !== x.file) return;
-      moved = statSync(to, { bigint: true }).ino;
+      moved = fileId(statSync(to, { bigint: true }));
       if (scenario === "reported-after-rename") throw new Error("reported after rename");
       if (scenario === "same-byte-replacement") {
         try {
           native.writeFileSync(replacement, x.bytes, { flag: "wx" });
-          author = statSync(replacement, { bigint: true }).ino;
+          author = fileId(statSync(replacement, { bigint: true }));
           // Windows cannot rename over the open pin. Park that exact object
           // first, then publish the independent author save into the vacancy.
           if (process.platform === "win32") {
             native.renameSync(to, parked);
-            expect(statSync(parked, { bigint: true }).ino).toBe(moved);
+            expect(fileId(statSync(parked, { bigint: true }))).toEqual(moved);
           }
           native.renameSync(replacement, to);
-          expect(statSync(to, { bigint: true })).toMatchObject({ ino: author, nlink: 1n });
+          expect(statSync(to, { bigint: true })).toMatchObject({ ...author, nlink: 1n });
         } catch (error) {
           injectedError = error;
           throw error;
@@ -482,23 +495,23 @@ it.each(["writer-close", "rename", "reported-after-rename", "same-byte-replaceme
     const failure = await x.restore().then(() => undefined, (e: Error) => e);
     if (injectedError) throw injectedError;
     expect(staged).toBeDefined();
-    expect(moved).toBe(staged);
-    expect(moved).not.toBe(x.author);
-    const live = (await stat(x.file, { bigint: true })).ino;
+    expect(moved).toEqual(staged);
+    expect(moved).not.toEqual(x.author);
+    const live = fileId(await stat(x.file, { bigint: true }));
     if (scenario === "reported-after-rename" || scenario === "same-byte-replacement") {
       expect(failure?.message).toMatch(/Restore interrupted/);
       if (scenario === "reported-after-rename") expect(failure?.cause).toMatchObject({ message: "reported after rename" });
-      expect(live).not.toBe(moved);
+      expect(live).not.toEqual(moved);
       if (scenario === "same-byte-replacement") {
         expect(author).toBeDefined();
-        expect(live).toBe(author);
+        expect(live).toEqual(author);
         expect(await readFile(x.file)).toEqual(x.bytes);
       }
       await x.original();
       await x.p.store.verifyWorkspaceMatchesSourceRev(x.p.project, x.before);
     } else {
       expect(failure).toBeUndefined();
-      expect(live).toBe(moved);
+      expect(live).toEqual(moved);
       await x.p.store.verifyWorkspaceMatchesSourceRev(x.p.project, x.managed);
     }
   },

@@ -177,7 +177,10 @@ async function verifyVoxaHeroRuntime(artifact: Parameters<typeof startSealedArti
         .toBe(true);
       await page.waitForTimeout(350);
       const playPose1 = await page.evaluate(readDriverPoseSample);
-      await page.waitForTimeout(300);
+      const playSnap1 = await page.evaluate(readGameSnapshot);
+      await expect
+        .poll(async () => (await page.evaluate(readGameSnapshot)).tick, { timeout: 3_500 })
+        .toBeGreaterThanOrEqual(playSnap1.tick + 12);
       const playSnap2 = await page.evaluate(readGameSnapshot);
       const playPose2 = await page.evaluate(readDriverPoseSample);
       await page.keyboard.up("ArrowUp");
