@@ -13,6 +13,7 @@ import {
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { runProcessCollect, type BlenderSpawnSpec } from "./blender-tools.js";
+import { checkBlenderScriptBindings, PYTHON_BINDING_GUARD } from "./blender-script-bindings.js";
 import { externalGltfUris, readGlbDocument } from "./glb.js";
 import { isOutsideRoot, readRegularFileBounded } from "./sandbox.js";
 
@@ -534,7 +535,6 @@ const ALLOWED_WORKSHOP_SUBMODULE_PARENTS: ReadonlySet<string> = new Set(
 const WORKSHOP_FORBIDDEN_ATTR_LIST = [
   "filepath",
   "filepath_raw",
-  "load",
   "save",
   "save_render",
   "save_as_mainfile",
@@ -636,7 +636,8 @@ export function classifyBlenderPythonImport(
         const safeFull = sanitizeBlockedModuleName(full) ?? safeMod;
         if (
           matchesModulePrefix(full, WORKSHOP_HIGH_RISK_PYTHON_SUBMODULES) ||
-          (root === "numpy" && WORKSHOP_FORBIDDEN_NUMPY_SYMBOLS.has(name))
+          (root === "numpy" && WORKSHOP_FORBIDDEN_NUMPY_SYMBOLS.has(name)) ||
+          name === "open" || name === "load"
         ) {
           issues.push({
             kind: "high_risk",
@@ -728,7 +729,7 @@ const FORBIDDEN_PYTHON_PATTERNS: ReadonlyArray<{
   re: RegExp;
   codeOnly?: boolean;
 }> = [
-  { code: "FORBIDDEN_EXEC_OR_EVAL", ruleId: "ast_forbidden_call", re: /\b(?:eval|exec|compile|__import__|breakpoint)\s*\(/, codeOnly: true },
+  { code: "FORBIDDEN_EXEC_OR_EVAL", ruleId: "ast_forbidden_call", re: /\b(?:eval|exec|__import__|breakpoint)\s*\(/, codeOnly: true },
   { code: "FORBIDDEN_OS_CALL", ruleId: "ast_forbidden_attr", re: /\bos\s*\.\s*(?:system|popen|spawn\w*|exec\w*|fork\w*|kill\w*|symlink|link|chmod|chown|chroot|environ)\b/, codeOnly: true },
   {
     code: "FORBIDDEN_DUNDER_ESCAPE",
@@ -754,12 +755,12 @@ const WORKSHOP_FORBIDDEN_PATTERNS: ReadonlyArray<{
   {
     code: "WORKSHOP_FORBIDDEN_BUILTIN",
     ruleId: "workshop_forbidden_builtin",
-    re: /(?<![.\w])(?:(?:open|globals|locals|vars|getattr|setattr|delattr|help|breakpoint|memoryview)\b(?![ \t]*=(?!=))|(?:input|dir)\s*\()/,
+    re: /(?<![.\w])(?:(?:globals|locals|vars|getattr|setattr|delattr|help|breakpoint|memoryview)\b(?![ \t]*=(?!=))|(?:input|dir)\s*\()/,
   },
   {
     code: "WORKSHOP_FORBIDDEN_ATTR",
     ruleId: "workshop_forbidden_attr",
-    re: /\.\s*(?:save_as_mainfile|save_render|export_scene|export_mesh|import_scene|import_mesh|wm|libraries|scripts|addons|handlers|timers|driver_add|render_write|io_utils|image_utils|asset_utils|ctypeslib|f2py|distutils|loadtxt|savetxt|genfromtxt|fromfile|tofile|memmap|savez|savez_compressed)\b|\.\s*(?:load|save)\b(?![ \t]*=(?!=))/,
+    re: /\.\s*(?:save_as_mainfile|save_render|export_scene|export_mesh|import_scene|import_mesh|wm|libraries|scripts|addons|handlers|timers|driver_add|render_write|io_utils|image_utils|asset_utils|ctypeslib|f2py|distutils|loadtxt|savetxt|genfromtxt|fromfile|tofile|memmap|savez|savez_compressed)\b|\.\s*save\b(?![ \t]*=(?!=))/,
   },
 ];
 
@@ -1036,6 +1037,11 @@ export function checkBlenderPythonScriptSafety(
     }
   }
 
+  checkBlenderScriptBindings(cleaned, workshopScope, WORKSHOP_FORBIDDEN_ATTR_LIST, (index, violation) => {
+    markHighRisk(index, normalizeStaticViolationRuleId(violation)!);
+    violations.push(violation);
+  });
+
   const deduped = [...new Set(violations)];
   const firstViolation = hasHighRiskViolation
     ? (firstHighRiskIndex >= 0 ? firstHighRiskIndex : Infinity)
@@ -1091,7 +1097,7 @@ _PM_FORBIDDEN_DUNDERS = {
     "__getattribute__",
 }
 _PM_WORKSHOP_FORBIDDEN_NAMES = {
-    "open", "globals", "locals", "vars", "getattr", "setattr", "delattr",
+    "globals", "locals", "vars", "getattr", "setattr", "delattr",
     "help", "breakpoint", "memoryview", "PM_OUTPUT_DIR", "PM_INPUTS",
 }
 _PM_WORKSHOP_FORBIDDEN_CALL_NAMES = _PM_WORKSHOP_FORBIDDEN_NAMES | {"input", "dir"}
@@ -1130,7 +1136,7 @@ def _pm_classify_import(mod, imported_names=None, workshop_scope=False):
                         issues.append(("unlisted", mod))
                     continue
                 full = f"{mod}.{name}"
-                if _pm_matches_prefix(full, _PM_WORKSHOP_HIGH_RISK_SUBMODULES) or (
+                if name in ("open", "load") or _pm_matches_prefix(full, _PM_WORKSHOP_HIGH_RISK_SUBMODULES) or (
                     root == "numpy" and name in _PM_WORKSHOP_FORBIDDEN_NUMPY_SYMBOLS
                 ):
                     issues.append(("high_risk", full))
@@ -1169,6 +1175,8 @@ def _pm_check_runtime_import(name, fromlist=(), level=0, workshop_scope=True):
             first_unlisted = mod_name
     if first_unlisted is not None:
         raise PermissionError(f"AST_UNLISTED_WORKSHOP_IMPORT:{first_unlisted}")
+
+${PYTHON_BINDING_GUARD}
 
 def pm_verify_sandboxed_script_ast(source_text, expected_sha256, workshop_scope=False):
     actual_sha = _pm_hashlib.sha256(source_text.encode("utf-8")).hexdigest()
@@ -1209,7 +1217,7 @@ def pm_verify_sandboxed_script_ast(source_text, expected_sha256, workshop_scope=
             if node.attr in _PM_FORBIDDEN_DUNDERS:
                 raise PermissionError(f"AST_FORBIDDEN_DUNDER:{node.attr} at <sandboxed-script>:{node.lineno}")
             if workshop_scope and node.attr in _PM_WORKSHOP_FORBIDDEN_ATTRS and not (
-                    node.attr in ("load", "save") and isinstance(node.ctx, _pm_ast.Store)):
+                    node.attr == "save" and isinstance(node.ctx, _pm_ast.Store)):
                 raise PermissionError(f"AST_FORBIDDEN_WORKSHOP_ATTR:{node.attr} at <sandboxed-script>:{node.lineno}")
         elif isinstance(node, _pm_ast.Name):
             if node.id in _PM_FORBIDDEN_DUNDERS:
@@ -1223,6 +1231,7 @@ def pm_verify_sandboxed_script_ast(source_text, expected_sha256, workshop_scope=
             val = node.value.strip()
             if val.startswith(_PM_ABS_PATH_PREFIXES) or (len(val) >= 3 and val[1] == ":" and val[2] in ("\\\\", "/")):
                 raise PermissionError(f"AST_FORBIDDEN_ABS_PATH:{val[:48]} at <sandboxed-script>:{node.lineno}")
+    _pm_verify_bindings(tree, workshop_scope)
     if first_unlisted is not None:
         mod_name, lineno = first_unlisted
         raise PermissionError(f"AST_UNLISTED_WORKSHOP_IMPORT:{mod_name} at <sandboxed-script>:{lineno}")

@@ -28,6 +28,8 @@
     "@gltf-transform/core": "^4.5.1",
     "@gltf-transform/extensions": "^4.5.1",
     "@gltf-transform/functions": "^4.5.1",
+    "@lezer/common": "^1.5.7",
+    "@lezer/python": "^1.1.22",
     "@pressmake/protocol": "workspace:*",
     "draco3dgltf": "^1.5.9",
     "jpeg-js": "^0.4.4",
