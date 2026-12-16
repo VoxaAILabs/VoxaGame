@@ -5,6 +5,32 @@
   const CFG = window.VOXAGAME_CONFIG;
   if (!CFG) return;
 
+  const RUNESPIRE_KEYS = new Set([
+    "w",
+    "a",
+    "s",
+    "d",
+    "arrowup",
+    "arrowdown",
+    "arrowleft",
+    "arrowright",
+    "1",
+    "2",
+    "3",
+    "4",
+    "q",
+    "e",
+    "r",
+    " ",
+    "j",
+    "z",
+    "x",
+    "b",
+    "f",
+    "u",
+    "c",
+  ]);
+
   const DRIVE_KEYS = new Set([
     "w",
     "a",
@@ -20,11 +46,17 @@
     "c",
   ]);
 
+  let activeDemo = "runespire"; // 'runespire' | 'nightline'
   let mode = "poster"; // 'webgl' | 'video' | 'poster'
   let activePreset = "nightline";
   let presetHistory = [];
   let gameReady = false;
+  let runespireManual = false;
+  let audioMuted = true;
+  let userAudioPref = null; // null (auto on takeover) | 'muted' | 'unmuted'
   let lowFpsStreak = 0;
+  let demoGeneration = 0;
+  let switchHeroDemoFn = null;
 
   function showToast(msg) {
     const t = document.getElementById("voxaToast");
@@ -61,20 +93,197 @@
     }
   }
 
-  function shouldUseVideoFallback() {
+  function isTouchViewport() {
+    const isCoarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+    return isCoarse || window.innerWidth <= 820;
+  }
+
+  function shouldUseFallbackMode() {
     const params = new URLSearchParams(window.location.search);
     if (params.get("fallback") === "video") return true;
     if (params.get("forceWebgl") === "1") return false;
-    const isCoarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
-    const isSmall = window.innerWidth < 900;
     const reducedMotion =
       window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const lowCores = typeof navigator.hardwareConcurrency === "number" && navigator.hardwareConcurrency <= 2;
-    return isCoarse || isSmall || reducedMotion || lowCores || !supportsWebGL2();
+    return reducedMotion || !supportsWebGL2();
+  }
+
+  function resolvePageLocale() {
+    const raw = (document.documentElement.lang || "en").trim().toLowerCase();
+    return raw.startsWith("zh") ? "zh-CN" : "en";
+  }
+
+  function findDemoMeta(id) {
+    const items = CFG.heroDemos?.items || [];
+    return items.find((d) => d.id === id) || items[0] || {
+      id: "runespire",
+      title: "Runespire Vale",
+      subtitle: "5v5 MOBA",
+      iframeTitle: "Play Runespire Vale right in your browser",
+      poster: "./assets/hero/hero-runespire.jpg",
+      posterAlt: "Runespire Vale — 5v5 dark-fantasy 3D MOBA battle",
+    };
   }
 
   function findPreset(id) {
     return CFG.heroPresets.find((p) => p.id === id) || CFG.heroPresets[0];
+  }
+
+  function updateHeroHintCopy(fallbackReason) {
+    const hint = document.getElementById("driveHintText");
+    if (!hint) return;
+    const touch = isTouchViewport();
+
+    if (activeDemo === "runespire") {
+      if (mode === "poster" || fallbackReason) {
+        hint.textContent = "5v5 fantasy MOBA · WebGL2 required for interactive combat";
+        return;
+      }
+      if (touch) {
+        hint.textContent = "Drag thumbstick to move · Tap skills to cast";
+      } else {
+        hint.innerHTML =
+          'Press <span class="kbd">WASD</span> to move · <span class="kbd">1–4</span> cast · <span class="kbd">Space</span> attack · Click battlefield to play';
+      }
+      return;
+    }
+
+    if (mode === "video") {
+      hint.textContent =
+        fallbackReason === "low-fps"
+          ? "Switched to recorded gameplay for smooth playback · Tap a look below to swap"
+          : "Real gameplay capture · Tap any preset below to swap the scene";
+      return;
+    }
+
+    if (touch) {
+      hint.textContent = "Live 3D street cruise · Tap any look below to remix";
+    } else {
+      hint.innerHTML =
+        'Press <span class="kbd">WASD</span> or <span class="kbd">↑↓←→</span> to drive · <span class="kbd">Space</span> drift · <span class="kbd">Shift</span> boost';
+    }
+  }
+
+  function updateSwitcherUi() {
+    const stage = document.getElementById("heroStage");
+    if (stage) stage.setAttribute("data-demo", activeDemo);
+
+    document.querySelectorAll("[data-demo-id]").forEach((btn) => {
+      const isSelected = btn.getAttribute("data-demo-id") === activeDemo;
+      btn.classList.toggle("is-active", isSelected);
+      btn.setAttribute("aria-selected", String(isSelected));
+    });
+
+    const remixDockWrap = document.getElementById("remixDockWrap");
+    if (remixDockWrap) {
+      remixDockWrap.hidden = activeDemo !== "nightline";
+    }
+
+    const loadingPill = document.getElementById("stageLoadingPill");
+    const loadingLabel = document.getElementById("stageLoadingLabel");
+    if (loadingPill) {
+      const showSwitchLoader = activeDemo === "nightline" && mode === "webgl" && !gameReady;
+      loadingPill.hidden = !showSwitchLoader;
+      if (showSwitchLoader && loadingLabel) {
+        loadingLabel.textContent = "Loading 3D street…";
+      }
+    }
+
+    const runespirePill = document.getElementById("runespireHudPill");
+    const nightlinePill = document.getElementById("liveHudPill");
+    if (runespirePill) {
+      runespirePill.hidden = activeDemo !== "runespire" || !gameReady || mode !== "webgl";
+    }
+    if (nightlinePill) {
+      nightlinePill.hidden = activeDemo !== "nightline" || !gameReady || mode !== "webgl";
+    }
+
+    if (activeDemo !== "nightline") {
+      setFeedback("");
+    }
+  }
+
+  function updateRunespireHudState() {
+    const label = document.getElementById("runespireModeLabel");
+    const btn = document.getElementById("runespireActionBtn");
+    if (label) {
+      label.textContent = runespireManual ? "Playing" : "Auto-Battle";
+    }
+    if (btn) {
+      btn.textContent = runespireManual ? "Resume Auto" : "Replay";
+    }
+  }
+
+  function updateAudioButtons() {
+    const muted = Boolean(audioMuted);
+    for (const id of ["runespireMuteBtn", "nightlineMuteBtn"]) {
+      const btn = document.getElementById(id);
+      if (!btn) continue;
+      btn.classList.toggle("is-muted", muted);
+      btn.setAttribute("aria-pressed", String(!muted));
+      btn.setAttribute("aria-label", muted ? "Unmute game audio" : "Mute game audio");
+      btn.title = muted ? "Sound off — click to unmute" : "Sound on — click to mute";
+    }
+  }
+
+  function setAudioMuted(nextMuted, userExplicit) {
+    audioMuted = Boolean(nextMuted);
+    if (userExplicit) {
+      userAudioPref = audioMuted ? "muted" : "unmuted";
+    }
+    updateAudioButtons();
+    const frame = document.getElementById("heroGameFrame");
+    if (mode === "webgl" && frame?.contentWindow) {
+      frame.contentWindow.postMessage(
+        { type: "voxa:mute", muted: audioMuted, userExplicit: Boolean(userExplicit) },
+        "*"
+      );
+    }
+  }
+
+  function teardownIframe() {
+    const existing = document.getElementById("heroGameFrame");
+    if (!existing) return null;
+
+    try {
+      existing.contentWindow?.postMessage({ type: "voxa:dispose" }, "*");
+    } catch (_) {
+      // Ignore cross-origin or already-unloaded frame
+    }
+
+    existing.classList.remove("ready");
+    existing.hidden = true;
+    try {
+      existing.src = "about:blank";
+    } catch (_) {
+      existing.removeAttribute("src");
+    }
+
+    // Replace the iframe element cleanly so the browser discards the old WebGL browsing context
+    const parent = existing.parentNode;
+    const fresh = document.createElement("iframe");
+    fresh.id = "heroGameFrame";
+    fresh.className = "stage-frame";
+    fresh.setAttribute("allow", "autoplay");
+    fresh.hidden = true;
+    if (parent) {
+      parent.replaceChild(fresh, existing);
+    }
+    return fresh;
+  }
+
+  function stopFallbackVideo() {
+    const video = document.getElementById("heroVideo");
+    if (!video) return;
+    video.classList.remove("ready");
+    video.hidden = true;
+    try {
+      video.pause();
+    } catch (_) {
+      // Ignore pause errors
+    }
+    video.removeAttribute("src");
+    video.removeAttribute("poster");
+    video.removeAttribute("data-src-active");
   }
 
   function updatePresetButtons() {
@@ -118,39 +327,37 @@
     }
   }
 
-  function activateVideoFallback(reason) {
-    if (mode === "video") return;
-    mode = "video";
+  function activateFallback(reason) {
     gameReady = false;
+    teardownIframe();
 
-    const frame = document.getElementById("heroGameFrame");
-    if (frame) {
-      frame.classList.remove("ready");
-      frame.hidden = true;
-      frame.removeAttribute("src");
+    if (activeDemo === "nightline") {
+      mode = "video";
+      const video = document.getElementById("heroVideo");
+      if (video) {
+        video.hidden = false;
+        video.oncanplay = () => {
+          video.classList.add("ready");
+        };
+        switchVideoPreset(activePreset);
+      }
+    } else {
+      mode = "poster";
+      stopFallbackVideo();
+      const poster = document.getElementById("heroPoster");
+      const meta = findDemoMeta("runespire");
+      if (poster) {
+        poster.src = meta.poster;
+        poster.alt = meta.posterAlt;
+      }
     }
 
-    const video = document.getElementById("heroVideo");
-    if (video) {
-      video.hidden = false;
-      video.oncanplay = () => {
-        video.classList.add("ready");
-      };
-      switchVideoPreset(activePreset);
-    }
-
-    const hint = document.getElementById("driveHintText");
-    if (hint) {
-      hint.textContent =
-        reason === "low-fps"
-          ? "Switched to recorded gameplay for smooth playback · Tap a look below to swap"
-          : "Real gameplay capture · Tap any preset below to swap the scene";
-    }
-    const hud = document.getElementById("liveHudPill");
-    if (hud) hud.hidden = true;
+    updateSwitcherUi();
+    updateHeroHintCopy(reason);
   }
 
   function applyHeroPreset(nextId, opts = {}) {
+    if (activeDemo !== "nightline") return;
     const p = findPreset(nextId);
     if (!p) return;
 
@@ -185,6 +392,11 @@
     if (!stage) return;
 
     const params = new URLSearchParams(window.location.search);
+    const urlDemo = params.get("demo");
+    if (urlDemo === "nightline" || urlDemo === "runespire") {
+      activeDemo = urlDemo;
+    }
+
     const urlPreset = params.get("preset");
     if (urlPreset && CFG.heroPresets.some((p) => p.id === urlPreset)) {
       activePreset = urlPreset;
@@ -197,7 +409,6 @@
           .map(
             (p) => `
           <button type="button" class="preset-chip${p.id === activePreset ? " active" : ""}" data-preset-id="${p.id}" aria-pressed="${p.id === activePreset}">
-            <span class="chip-dot" aria-hidden="true"></span>
             <span>${p.label}</span>
           </button>`
           )
@@ -220,11 +431,12 @@
       });
     }
 
-    // Prompt bar submit — honest, zero fake AI calls
+    // Prompt bar submit — honest, zero fake AI calls (Nightline context)
     const form = document.getElementById("remixForm");
     const input = document.getElementById("remixInput");
     form?.addEventListener("submit", (e) => {
       e.preventDefault();
+      if (activeDemo !== "nightline") return;
       const raw = (input?.value || "").trim();
       if (!raw) {
         input?.focus();
@@ -243,69 +455,164 @@
       }
     });
 
-    // Expose safe test hooks
+    const mountActiveDemo = (deferUntilIdle) => {
+      const gen = ++demoGeneration;
+      gameReady = false;
+      lowFpsStreak = 0;
+      runespireManual = false;
+      audioMuted = userAudioPref === "unmuted" ? false : true;
+      updateRunespireHudState();
+      updateAudioButtons();
+
+      const meta = findDemoMeta(activeDemo);
+      const poster = document.getElementById("heroPoster");
+      if (poster) {
+        poster.src = activeDemo === "nightline" ? findPreset(activePreset).poster : meta.poster;
+        poster.alt = meta.posterAlt;
+      }
+
+      stopFallbackVideo();
+      const freshFrame = teardownIframe();
+      updateSwitcherUi();
+
+      if (shouldUseFallbackMode()) {
+        activateFallback("fallback-mode");
+        return;
+      }
+
+      mode = "webgl";
+      updateSwitcherUi();
+      updateHeroHintCopy();
+
+      const loadSrc = () => {
+        if (gen !== demoGeneration || mode !== "webgl") return;
+        const frame = freshFrame || document.getElementById("heroGameFrame");
+        if (!frame) return;
+        frame.title = meta.iframeTitle;
+        frame.hidden = false;
+        if (activeDemo === "runespire") {
+          const lang = resolvePageLocale();
+          frame.src = `./game/runespire/index.html?embed=1&locale=${encodeURIComponent(lang)}`;
+        } else {
+          frame.src = `./game/nightline/index.html?embed=1&preset=${encodeURIComponent(activePreset)}`;
+        }
+      };
+
+      if (deferUntilIdle && "requestIdleCallback" in window) {
+        window.requestIdleCallback(loadSrc, { timeout: 180 });
+      } else if (deferUntilIdle) {
+        setTimeout(loadSrc, 40);
+      } else {
+        requestAnimationFrame(loadSrc);
+      }
+    };
+
+    const switchHeroDemo = (nextDemoId) => {
+      if (nextDemoId !== "runespire" && nextDemoId !== "nightline") return;
+      if (nextDemoId === activeDemo) return;
+      activeDemo = nextDemoId;
+      mountActiveDemo(false);
+    };
+    switchHeroDemoFn = switchHeroDemo;
+
+    document.querySelectorAll("[data-demo-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchHeroDemo(btn.getAttribute("data-demo-id"));
+      });
+    });
+
+    // Expose safe test & inspection hooks
     window.__voxaHero = {
+      getDemo: () => activeDemo,
+      switchDemo: (id) => switchHeroDemo(id),
       getMode: () => mode,
       getPreset: () => activePreset,
       isGameReady: () => gameReady,
+      isManual: () => runespireManual,
+      isMuted: () => audioMuted,
+      setMuted: (m) => setAudioMuted(Boolean(m), true),
       applyPreset: (id) => applyHeroPreset(id, { fromChip: true }),
     };
 
-    if (shouldUseVideoFallback()) {
-      activateVideoFallback("mobile-or-low-end");
-      return;
-    }
-
-    // Desktop WebGL2 path: poster renders immediately (<1s), game lazy-loads right after first paint
-    mode = "webgl";
-    const frame = document.getElementById("heroGameFrame");
-    const hudPill = document.getElementById("liveHudPill");
     const speedEl = document.getElementById("liveSpeedVal");
     const stateEl = document.getElementById("liveModeLabel");
     const resetBtn = document.getElementById("hudResetBtn");
+    const runespireActionBtn = document.getElementById("runespireActionBtn");
 
-    const mountIframe = () => {
-      if (!frame || mode !== "webgl") return;
-      frame.hidden = false;
-      frame.src = `./game/nightline/index.html?embed=1&preset=${encodeURIComponent(activePreset)}`;
-    };
-
-    if ("requestIdleCallback" in window) {
-      window.requestIdleCallback(mountIframe, { timeout: 220 });
-    } else {
-      setTimeout(mountIframe, 60);
-    }
-
-    // Listen for ready, telemetry, and error messages from embedded game
+    // Listen for ready, telemetry, and error messages from the active embedded game
     window.addEventListener("message", (ev) => {
+      const frame = document.getElementById("heroGameFrame");
+      if (!frame || ev.source !== frame.contentWindow) return;
+
       const data = ev.data;
       if (!data || typeof data !== "object") return;
+
       if (data.type === "voxa:webglError") {
-        activateVideoFallback("webgl-error");
+        activateFallback("webgl-error");
         return;
       }
+
+      if (activeDemo === "runespire") {
+        if (data.demo && data.demo !== "runespire") return;
+        if (data.type === "voxa:ready") {
+          gameReady = true;
+          frame.classList.add("ready");
+          if (userAudioPref === "muted" || userAudioPref === "unmuted") {
+            setAudioMuted(userAudioPref === "muted", true);
+          } else {
+            audioMuted = typeof data.muted === "boolean" ? data.muted : true;
+            updateAudioButtons();
+          }
+          updateSwitcherUi();
+        } else if (data.type === "voxa:state") {
+          if (!gameReady) {
+            gameReady = true;
+            frame.classList.add("ready");
+          }
+          runespireManual = Boolean(data.manual);
+          if (typeof data.muted === "boolean") {
+            audioMuted = data.muted;
+            updateAudioButtons();
+          }
+          updateRunespireHudState();
+          updateSwitcherUi();
+        }
+        return;
+      }
+
+      // Unbound Nightline messages
+      if (data.demo && data.demo !== "nightline") return;
       if (data.type === "voxa:ready") {
         gameReady = true;
-        frame?.classList.add("ready");
-        if (hudPill) hudPill.hidden = false;
-        if (activePreset !== data.preset && frame?.contentWindow) {
+        frame.classList.add("ready");
+        if (userAudioPref === "muted" || userAudioPref === "unmuted") {
+          setAudioMuted(userAudioPref === "muted", true);
+        } else {
+          audioMuted = typeof data.muted === "boolean" ? data.muted : true;
+          updateAudioButtons();
+        }
+        updateSwitcherUi();
+        if (activePreset !== data.preset && frame.contentWindow) {
           frame.contentWindow.postMessage({ type: "voxa:preset", preset: activePreset }, "*");
         }
       } else if (data.type === "voxa:state") {
         if (!gameReady) {
           gameReady = true;
-          frame?.classList.add("ready");
-          if (hudPill) hudPill.hidden = false;
+          frame.classList.add("ready");
+          updateSwitcherUi();
+        }
+        if (typeof data.muted === "boolean") {
+          audioMuted = data.muted;
+          updateAudioButtons();
         }
         if (speedEl) speedEl.textContent = `${data.speedKmh} KM/H`;
         if (stateEl) {
-          stateEl.textContent = data.manual ? "Driving" : "Live Demo";
+          stateEl.textContent = data.manual ? "Driving" : "Auto-Cruise";
         }
-        // Automatic low-FPS safeguard on weak integrated GPUs
         if (typeof data.fps === "number" && data.fps > 0 && data.fps < 12) {
           lowFpsStreak += 1;
           if (lowFpsStreak >= 20) {
-            activateVideoFallback("low-fps");
+            activateFallback("low-fps");
           }
         } else {
           lowFpsStreak = 0;
@@ -314,12 +621,29 @@
     });
 
     resetBtn?.addEventListener("click", () => {
-      if (frame?.contentWindow) {
+      const frame = document.getElementById("heroGameFrame");
+      if (activeDemo === "nightline" && frame?.contentWindow) {
         frame.contentWindow.postMessage({ type: "voxa:reset", autopilot: false }, "*");
       }
     });
 
-    // Forward driving keys immediately from the page without needing an extra click inside the iframe
+    runespireActionBtn?.addEventListener("click", () => {
+      const frame = document.getElementById("heroGameFrame");
+      if (activeDemo !== "runespire" || !frame?.contentWindow) return;
+      if (runespireManual) {
+        frame.contentWindow.postMessage({ type: "voxa:autopilot", enabled: true }, "*");
+      } else {
+        frame.contentWindow.postMessage({ type: "voxa:reset", autopilot: true }, "*");
+      }
+    });
+
+    for (const muteId of ["runespireMuteBtn", "nightlineMuteBtn"]) {
+      document.getElementById(muteId)?.addEventListener("click", () => {
+        setAudioMuted(!audioMuted, true);
+      });
+    }
+
+    // Forward gameplay keys directly from the page without needing an extra click inside the iframe
     const isTypingTarget = (el) => {
       if (!el) return false;
       const tag = (el.tagName || "").toLowerCase();
@@ -329,23 +653,40 @@
     const isHeroVisible = () => window.scrollY < stage.offsetHeight * 0.65;
 
     window.addEventListener("keydown", (e) => {
+      const frame = document.getElementById("heroGameFrame");
       if (mode !== "webgl" || !frame?.contentWindow) return;
       if (isTypingTarget(document.activeElement)) return;
       if (!isHeroVisible()) return;
       const k = e.key.toLowerCase();
-      if (!DRIVE_KEYS.has(k)) return;
+      const allowed = activeDemo === "runespire" ? RUNESPIRE_KEYS : DRIVE_KEYS;
+      if (!allowed.has(k)) return;
       if (k.startsWith("arrow") || k === " ") {
         e.preventDefault();
       }
-      frame.contentWindow.postMessage({ type: "voxa:key", event: "down", key: k }, "*");
+      frame.contentWindow.postMessage(
+        { type: "voxa:key", event: "down", code: e.code, key: k },
+        "*"
+      );
     });
 
     window.addEventListener("keyup", (e) => {
+      const frame = document.getElementById("heroGameFrame");
       if (mode !== "webgl" || !frame?.contentWindow) return;
       const k = e.key.toLowerCase();
-      if (!DRIVE_KEYS.has(k)) return;
-      frame.contentWindow.postMessage({ type: "voxa:key", event: "up", key: k }, "*");
+      const allowed = activeDemo === "runespire" ? RUNESPIRE_KEYS : DRIVE_KEYS;
+      if (!allowed.has(k)) return;
+      frame.contentWindow.postMessage(
+        { type: "voxa:key", event: "up", code: e.code, key: k },
+        "*"
+      );
     });
+
+    window.addEventListener("resize", () => {
+      updateHeroHintCopy();
+    });
+
+    // Initial mount (strictly loads default active demo only)
+    mountActiveDemo(true);
   }
 
   function renderWorlds() {
@@ -376,6 +717,7 @@
     gallery.querySelectorAll("[data-drive-hero]").forEach((a) => {
       a.addEventListener("click", (e) => {
         e.preventDefault();
+        switchHeroDemoFn?.("nightline");
         window.scrollTo({ top: 0, behavior: "smooth" });
         document.getElementById("remixInput")?.blur();
       });

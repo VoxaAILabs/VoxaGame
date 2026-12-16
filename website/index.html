@@ -6,7 +6,7 @@
   <title>VoxaGame — Turn your ideas into playable games.</title>
   <meta name="description" content="Turn your ideas into playable 2D and 3D games. No coding needed. Change anything as you go, and undo back whenever you break it. Free and open source." />
   <meta property="og:title" content="VoxaGame — Turn your ideas into playable games." />
-  <meta property="og:description" content="Drive a real game right on the homepage, remix scenes live, and run VoxaGame free on your own computer." />
+  <meta property="og:description" content="Play real 3D worlds right on the homepage — from a 5v5 fantasy MOBA to neon street racing — remix scenes live, and run VoxaGame free on your own computer." />
   <meta property="og:image" content="./assets/brand/voxagame-banner-1200x400.png" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="./assets/brand/voxagame-favicon.svg" />
@@ -43,19 +43,19 @@
   </header>
 
   <!-- ====================================================================== -->
-  <!-- HERO: FULL-BLEED PLAYABLE GAME + ONE-SENTENCE PRESET REMIX             -->
+  <!-- HERO: FULL-BLEED DUAL PLAYABLE 3D STAGE (RUNESPIRE VALE + NIGHTLINE)   -->
   <!-- ====================================================================== -->
-  <section class="hero-stage" id="heroStage">
+  <section class="hero-stage" id="heroStage" data-demo="runespire">
     <div class="stage-media" id="top">
-      <!-- Instant first-frame poster (<1s) -->
+      <!-- Instant first-frame poster (<1s) for default Runespire Vale demo -->
       <img
         id="heroPoster"
         class="stage-poster"
-        src="./assets/hero/hero-nightline.jpg"
-        alt="UNBOUND // NIGHTLINE racing through rain-slick neon streets"
+        src="./assets/hero/hero-runespire.jpg"
+        alt="Runespire Vale — 5v5 dark-fantasy 3D MOBA battle"
         fetchpriority="high"
       />
-      <!-- Real gameplay fallback video for mobile / touch / low-end devices -->
+      <!-- Recorded gameplay fallback video when WebGL2 is unavailable -->
       <video
         id="heroVideo"
         class="stage-video"
@@ -63,14 +63,13 @@
         muted
         loop
         playsinline
-        poster="./assets/hero/hero-nightline.jpg"
         hidden
       ></video>
-      <!-- Live playable 3D game iframe (lazy-loaded on desktop WebGL2) -->
+      <!-- Live playable 3D game iframe (strictly lazy-loads active demo only) -->
       <iframe
         id="heroGameFrame"
         class="stage-frame"
-        title="Play UNBOUND // NIGHTLINE right in your browser"
+        title="Play Runespire Vale right in your browser"
         allow="autoplay"
         hidden
       ></iframe>
@@ -88,22 +87,94 @@
             No coding needed. Tweak anything as you go, and undo back to a working version whenever you break it.
           </p>
           <div class="drive-hint-line" id="driveHintLine">
-            <span class="drive-dot" aria-hidden="true"></span>
             <span id="driveHintText">
-              Press <span class="kbd">WASD</span> or <span class="kbd">↑↓←→</span> to drive right now · <span class="kbd">Space</span> drift · <span class="kbd">Shift</span> boost
+              Press <span class="kbd">WASD</span> to move · <span class="kbd">1–4</span> cast · <span class="kbd">Space</span> attack · Click battlefield to play
             </span>
           </div>
         </div>
 
-        <div class="live-hud-pill" id="liveHudPill" hidden>
-          <span id="liveModeLabel">Live Demo</span>
-          <span class="live-speed" id="liveSpeedVal">0 KM/H</span>
-          <button type="button" class="hud-reset-btn" id="hudResetBtn">Reset</button>
+        <div class="hero-controls-col">
+          <div class="demo-switcher" id="demoSwitcher" role="tablist" aria-label="Playable 3D demos">
+            <button
+              type="button"
+              class="demo-seg is-active"
+              role="tab"
+              aria-selected="true"
+              data-demo-id="runespire"
+            >
+              <span class="demo-seg-title">Runespire Vale</span>
+              <span class="demo-seg-sub">5v5 MOBA</span>
+            </button>
+            <button
+              type="button"
+              class="demo-seg"
+              role="tab"
+              aria-selected="false"
+              data-demo-id="nightline"
+            >
+              <span class="demo-seg-title">Unbound Nightline</span>
+              <span class="demo-seg-sub">3D Racing</span>
+            </button>
+          </div>
+
+          <div class="live-hud-pill stage-loading-pill" id="stageLoadingPill" role="status" aria-live="polite" hidden>
+            <span class="stage-loading-ring" aria-hidden="true"></span>
+            <span id="stageLoadingLabel">Loading 3D street…</span>
+          </div>
+
+          <div class="live-hud-pill" id="runespireHudPill" hidden>
+            <span id="runespireModeLabel">Auto-Battle</span>
+            <button type="button" class="hud-reset-btn" id="runespireActionBtn">Replay</button>
+            <button
+              type="button"
+              class="hud-mute-btn is-muted"
+              id="runespireMuteBtn"
+              aria-label="Unmute game audio"
+              aria-pressed="false"
+              title="Toggle sound"
+            >
+              <svg class="icon-vol-off" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <line x1="23" y1="9" x2="17" y2="15"></line>
+                <line x1="17" y1="9" x2="23" y2="15"></line>
+              </svg>
+              <svg class="icon-vol-on" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+              </svg>
+            </button>
+          </div>
+
+          <div class="live-hud-pill" id="liveHudPill" hidden>
+            <span id="liveModeLabel">Auto-Cruise</span>
+            <span class="live-speed" id="liveSpeedVal">0 KM/H</span>
+            <button type="button" class="hud-reset-btn" id="hudResetBtn">Reset</button>
+            <button
+              type="button"
+              class="hud-mute-btn is-muted"
+              id="nightlineMuteBtn"
+              aria-label="Unmute game audio"
+              aria-pressed="false"
+              title="Toggle sound"
+            >
+              <svg class="icon-vol-off" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <line x1="23" y1="9" x2="17" y2="15"></line>
+                <line x1="17" y1="9" x2="23" y2="15"></line>
+              </svg>
+              <svg class="icon-vol-on" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
 
-      <!-- One-sentence live remix bar -->
-      <div class="remix-dock-wrap">
+      <!-- Context-matched live remix dock (shown only for Unbound Nightline) -->
+      <div class="remix-dock-wrap" id="remixDockWrap" hidden>
         <div class="remix-feedback" id="remixFeedback" role="status" aria-live="polite" hidden></div>
 
         <div class="remix-dock">

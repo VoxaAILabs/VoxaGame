@@ -50,6 +50,27 @@ window.VOXAGAME_CONFIG = {
       requirement: "Windows 11 · ARM64",
     },
   },
+  heroDemos: {
+    defaultId: "runespire",
+    items: [
+      {
+        id: "runespire",
+        title: "Runespire Vale",
+        subtitle: "5v5 MOBA",
+        iframeTitle: "Play Runespire Vale right in your browser",
+        poster: "./assets/hero/hero-runespire.jpg",
+        posterAlt: "Runespire Vale — 5v5 dark-fantasy 3D MOBA battle",
+      },
+      {
+        id: "nightline",
+        title: "Unbound Nightline",
+        subtitle: "3D Racing",
+        iframeTitle: "Play Unbound Nightline right in your browser",
+        poster: "./assets/hero/hero-nightline.jpg",
+        posterAlt: "Unbound Nightline racing through rain-slick neon streets",
+      },
+    ],
+  },
   heroPresets: [
     {
       id: "nightline",

@@ -263,6 +263,13 @@ button, input {
     linear-gradient(180deg, rgba(5, 8, 15, 0.72) 0%, rgba(5, 8, 15, 0.16) 26%, rgba(5, 8, 15, 0.02) 54%, rgba(5, 8, 15, 0.78) 100%);
 }
 
+.hero-stage[data-demo="runespire"] .stage-scrim {
+  background:
+    radial-gradient(ellipse 62% 54% at 18% 22%, rgba(5, 8, 15, 0.78) 0%, rgba(5, 8, 15, 0.48) 44%, rgba(5, 8, 15, 0) 78%),
+    linear-gradient(96deg, rgba(5, 8, 15, 0.64) 0%, rgba(5, 8, 15, 0.28) 34%, rgba(5, 8, 15, 0) 60%),
+    linear-gradient(180deg, rgba(5, 8, 15, 0.68) 0%, rgba(5, 8, 15, 0.14) 24%, rgba(5, 8, 15, 0) 48%, rgba(5, 8, 15, 0.24) 100%);
+}
+
 /* Foreground overlay layer — pointer-events: none so user can click straight onto the 3D game */
 .hero-ui {
   position: relative;
@@ -271,7 +278,7 @@ button, input {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 92px 0 24px;
+  padding: 90px 0 24px;
   pointer-events: none;
 }
 
@@ -283,14 +290,14 @@ button, input {
 }
 
 .hero-copy {
-  max-width: 720px;
+  max-width: 580px;
   pointer-events: auto;
 }
 
 .hero-title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(2.2rem, 4.3vw, 3.7rem);
+  font-size: clamp(2.15rem, 3.85vw, 3.6rem);
   font-weight: 700;
   line-height: 1.03;
   letter-spacing: -0.04em;
@@ -304,35 +311,106 @@ button, input {
 
 .hero-sub {
   margin: 14px 0 0;
-  max-width: 470px;
-  font-size: clamp(1rem, 1.35vw, 1.14rem);
+  max-width: 460px;
+  font-size: clamp(0.98rem, 1.28vw, 1.12rem);
   font-weight: 500;
-  line-height: 1.52;
-  color: rgba(255, 255, 255, 0.95);
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.94);
   text-shadow: 0 2px 18px rgba(0, 0, 0, 0.72);
 }
 
 .drive-hint-line {
-  margin-top: 16px;
+  margin-top: 14px;
   display: flex;
   align-items: baseline;
   gap: 8px;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   line-height: 1.48;
-  color: rgba(255, 255, 255, 0.96);
+  color: rgba(255, 255, 255, 0.92);
   text-shadow: 0 2px 14px rgba(0, 0, 0, 0.82);
 }
 
-.drive-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--yellow);
-  box-shadow: 0 0 10px rgba(255, 212, 59, 0.85);
+.hero-controls-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
   flex-shrink: 0;
-  position: relative;
-  top: -1px;
+  pointer-events: none;
+}
+
+/* Apple Craft Dual-Demo Segmented Pill */
+.demo-switcher {
+  pointer-events: auto;
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(10, 12, 18, 0.72);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 12px 34px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.demo-seg {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.8);
+  padding: 7px 18px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 158px;
+  text-align: center;
+  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.demo-seg:hover:not(.is-active) {
+  color: var(--white);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.demo-seg:focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: 1px;
+}
+
+.demo-seg.is-active {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+}
+
+.demo-seg-title {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.18;
+  white-space: nowrap;
+}
+
+.demo-seg-sub {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.18;
+  opacity: 0.68;
+  white-space: nowrap;
+}
+
+.demo-seg.is-active .demo-seg-sub {
+  opacity: 0.66;
 }
 
 .kbd {
@@ -390,6 +468,75 @@ button, input {
 
 .hud-reset-btn:hover {
   background: rgba(255, 255, 255, 0.26);
+}
+
+.hud-reset-btn:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.hud-reset-btn:focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: 1px;
+}
+
+/* Minimalist monochrome Apple Craft speaker button (zero colored dots) */
+.hud-mute-btn {
+  appearance: none;
+  border: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin-left: -4px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--white);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.hud-mute-btn.is-muted {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.68);
+}
+
+.hud-mute-btn:hover {
+  background: rgba(255, 255, 255, 0.26);
+  color: var(--white);
+}
+
+.hud-mute-btn:focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: 1px;
+}
+
+.hud-mute-btn.is-muted .icon-vol-on,
+.hud-mute-btn:not(.is-muted) .icon-vol-off {
+  display: none;
+}
+
+/* Restrained Apple Craft loading pill over poster while switching to 3D street racing */
+.stage-loading-pill {
+  gap: 8px;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.stage-loading-ring {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.24);
+  border-top-color: rgba(255, 255, 255, 0.9);
+  animation: voxaSpin 0.85s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes voxaSpin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* Bottom "Change it in one sentence" remix dock */
@@ -503,18 +650,6 @@ button, input {
   background: var(--yellow);
   border-color: var(--yellow);
   color: var(--ink);
-}
-
-.preset-chip .chip-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.6;
-}
-
-.preset-chip.active .chip-dot {
-  opacity: 1;
 }
 
 .undo-chip {
@@ -1340,15 +1475,40 @@ button, input {
     background:
       linear-gradient(180deg, rgba(5, 8, 15, 0.88) 0%, rgba(5, 8, 15, 0.72) 28%, rgba(5, 8, 15, 0.28) 48%, rgba(5, 8, 15, 0.06) 62%, rgba(5, 8, 15, 0.82) 100%);
   }
+  .hero-stage[data-demo="runespire"] .stage-scrim {
+    background:
+      linear-gradient(180deg, rgba(5, 8, 15, 0.96) 0%, rgba(5, 8, 15, 0.91) 26%, rgba(5, 8, 15, 0.62) 34%, rgba(5, 8, 15, 0) 46%, rgba(5, 8, 15, 0.34) 100%);
+  }
   .hero-ui {
-    padding: 78px 0 18px;
+    padding: 72px 0 16px;
   }
   .hero-top-row {
     flex-direction: column;
     gap: 12px;
   }
-  .live-hud-pill {
+  .hero-controls-col {
+    width: 100%;
+    align-items: stretch;
+  }
+  .demo-switcher {
+    width: 100%;
+    max-width: 380px;
+  }
+  .demo-seg {
+    min-width: 0;
+    padding: 7px 10px;
+  }
+  .demo-seg-title {
+    font-size: 12.5px;
+  }
+  .demo-seg-sub {
+    font-size: 10px;
+  }
+  .live-hud-pill:not(.stage-loading-pill) {
     display: none;
+  }
+  .stage-loading-pill {
+    align-self: flex-start;
   }
   .step-row,
   .step-row.reverse {
@@ -1380,19 +1540,23 @@ button, input {
     height: 100svh;
   }
   .hero-ui {
-    padding: 72px 0 16px;
+    padding: 68px 0 14px;
   }
   .hero-title {
-    font-size: clamp(1.85rem, 8.8vw, 2.55rem);
+    font-size: clamp(1.78rem, 8.2vw, 2.35rem);
     line-height: 1.04;
   }
   .hero-sub {
-    font-size: 14.5px;
-    margin-top: 10px;
+    font-size: 13.5px;
+    line-height: 1.44;
+    margin-top: 8px;
   }
   .drive-hint-line {
-    margin-top: 10px;
-    font-size: 12px;
+    margin-top: 8px;
+    font-size: 11.5px;
+  }
+  .demo-switcher {
+    max-width: none;
   }
   .remix-form {
     padding: 5px 5px 5px 14px;
@@ -1406,13 +1570,18 @@ button, input {
     font-size: 13px;
   }
   .preset-row {
-    gap: 6px;
-    justify-content: flex-start;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
   }
   .preset-chip,
   .undo-chip {
-    padding: 6px 11px;
+    justify-content: center;
+    padding: 7px 11px;
     font-size: 12px;
+  }
+  .undo-chip {
+    grid-column: 1 / -1;
   }
   .launch-plate pre {
     font-size: 12px;
