@@ -1845,15 +1845,39 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           } else if (vp.hasTouch) {
             const startTick = snapInputStart?.tick ?? 1;
             let sentCanonicalTouch = false;
+            const forwardActionEl = await locateElementCenter(
+              inputHandle,
+              '[data-pm-action="move-forward"]',
+              params.signal,
+            );
+            const forwardEl =
+              forwardActionEl.found && forwardActionEl.visible && forwardActionEl.enabled
+                ? { el: forwardActionEl, selector: '[data-pm-action="move-forward"]' }
+                : {
+                    el: await locateElementCenter(inputHandle, "#touch-forward", params.signal),
+                    selector: "#touch-forward",
+                  };
+            if (forwardEl.el.found && forwardEl.el.visible && forwardEl.el.enabled) {
+              sentCanonicalTouch = true;
+              trace.push({ tick: startTick, action: "click_selector", selector: forwardEl.selector });
+              await cdpTouchHoldForTicks(
+                inputHandle,
+                forwardEl.el.x,
+                forwardEl.el.y,
+                28,
+                3500,
+                params.signal,
+              );
+            }
             const boostEl = await locateElementCenter(inputHandle, "#touch-boost", params.signal);
             if (boostEl.found && boostEl.visible && boostEl.enabled) {
               sentCanonicalTouch = true;
               trace.push({ tick: startTick, action: "click_selector", selector: "#touch-boost" });
-              await cdpTouchHoldUntilTick(
+              await cdpTouchHoldForTicks(
                 inputHandle,
                 boostEl.x,
                 boostEl.y,
-                startTick + 10,
+                10,
                 2200,
                 params.signal,
               );
@@ -1868,11 +1892,11 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
                 action: "click_selector",
                 selector: "#touch-right",
               });
-              await cdpTouchHoldUntilTick(
+              await cdpTouchHoldForTicks(
                 inputHandle,
                 rightEl.x,
                 rightEl.y,
-                midTick + 14,
+                14,
                 2500,
                 params.signal,
               );
@@ -1888,11 +1912,11 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
                   action: "click_selector",
                   selector: genericEl.selectorLabel || ".mobile-controls button",
                 });
-                await cdpTouchHoldUntilTick(
+                await cdpTouchHoldForTicks(
                   inputHandle,
                   genericEl.x,
                   genericEl.y,
-                  startTick + 18,
+                  18,
                   2800,
                   params.signal,
                 );
@@ -3388,11 +3412,11 @@ async function cdpTouchHold(
   );
 }
 
-async function cdpTouchHoldUntilTick(
+async function cdpTouchHoldForTicks(
   handle: ElectronPlaytestPageHandle,
   x: number,
   y: number,
-  targetTick: number,
+  heldTicks: number,
   maxMs: number,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -3404,13 +3428,19 @@ async function cdpTouchHoldUntilTick(
     signal,
   );
   try {
+    // Hit testing and CDP scheduling may consume ticks before the touch starts.
+    // Measure the hold from a snapshot taken after dispatch.
+    const started = await readSnapshotSafe(handle, signal);
     const minHoldEnd = Date.now() + 180;
     const deadline = Date.now() + maxMs;
     while (Date.now() < deadline) {
       if (signal?.aborted) throw makeAbortError();
       const remaining = Math.max(250, Math.min(2_000, deadline - Date.now()));
       const snap = await readSnapshotSafe(handle, signal, remaining);
-      if (snap.ok && snap.snapshot.tick >= targetTick && Date.now() >= minHoldEnd) {
+      if (snap.ok && Date.now() >= minHoldEnd && (
+        snap.snapshot.phase !== "playing" ||
+        (started.ok && snap.snapshot.tick >= started.snapshot.tick + heldTicks)
+      )) {
         break;
       }
       await sleep(25, signal);

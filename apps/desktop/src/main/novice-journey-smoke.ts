@@ -1127,7 +1127,11 @@ async function readCreatorSessionState(
 
 async function countStageEditConfirmations(win: BrowserWindow): Promise<number> {
   return (await win.webContents.executeJavaScript(`Array.from(document.querySelectorAll("#chat-scroll > .msg-agent"))
-    .filter((el) => el.getClientRects().length && el.textContent?.includes("舞台已更新")).length`)) as number;
+    .filter((el) => {
+      if (!el.getClientRects().length) return false;
+      const text = el.textContent ?? "";
+      return text.includes("舞台已更新") || text.includes("Stage updated");
+    }).length`)) as number;
 }
 
 async function readToastText(win: BrowserWindow): Promise<string> {
@@ -1198,7 +1202,7 @@ async function performRealPointEditSelection(
         const hint = document.getElementById("point-edit-hint-text");
         if (!overlay || overlay.classList.contains("hidden")) return false;
         const text = (hint?.textContent || "").trim();
-        return text.includes("单击") || text.includes("Esc");
+        return text.includes("单击") || text.includes("Click") || text.includes("Esc");
       })()`)) as boolean;
     },
     10_000,
@@ -1645,7 +1649,7 @@ async function runPresetFullJourney(params: {
     revAfterStale === revBeforeStale &&
     staleInputRemaining === "把这个改成金色" &&
     gearAColorAfterStale === "#ef4444" &&
-    (staleToast.includes("重新") || staleToast.includes("失效"));
+    (staleToast.includes("重新") || staleToast.includes("失效") || /select again|expired/i.test(staleToast));
   if (!staleSelectionRejected) {
     failures.push(
       `Stale pre-restart selection was not cleanly rejected (rev ${revBeforeStale}->${revAfterStale}, color=${gearAColorAfterStale}, toast=${staleToast})`,
@@ -2367,7 +2371,7 @@ async function runHarborFullJourney(params: {
   const staleToast = await readToastText(win);
   const staleSelectionRejected =
     revAfterStale === revBeforeStale &&
-    (staleToast.includes("重新") || staleToast.includes("失效"));
+    (staleToast.includes("重新") || staleToast.includes("失效") || /select again|expired/i.test(staleToast));
   if (!staleSelectionRejected) failures.push("Harbor stale pre-restart selection was not cleanly rejected");
   await clickWorkbenchElementNative(win, "#composer-attachments-row .composer-att-remove");
   await clickWorkbenchElementNative(win, "#composer-input");

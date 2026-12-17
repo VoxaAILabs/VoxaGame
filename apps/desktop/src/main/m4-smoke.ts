@@ -167,13 +167,21 @@ export async function verifyM4Workbench(
     ${browserHelpers}
     await api.syncFromHost();
     await waitFor(() => !isEditorDisabled(), "updated code reader");
+    const dirtyBadge = byId("code-dirty-badge");
+    const dirtyBadgeText = dirtyBadge?.textContent?.trim() ?? "";
     const audio = window.__PM_M4_AUDIO__;
     return {
-      conflict: byId("code-dirty-badge").textContent.includes("版本冲突") && save.disabled,
+      conflict: Boolean(
+        dirtyBadge &&
+        !dirtyBadge.classList.contains("hidden") &&
+        (dirtyBadgeText.includes("版本冲突") || dirtyBadgeText.includes("Version conflict")) &&
+        save.disabled,
+      ),
+      dirtyBadgeText,
       draftKept: getEditorValue().includes("M4 unique project A draft"),
       disposedAudio: !audio.isConnected && !audio.hasAttribute("src") && audio.paused,
     };
-  })()`) as { conflict: boolean; draftKept: boolean; disposedAudio: boolean };
+  })()`) as { conflict: boolean; dirtyBadgeText: string; draftKept: boolean; disposedAudio: boolean };
   record(newRevisionCheck,
     updated.conflict && updated.draftKept && updated.disposedAudio, JSON.stringify(updated));
 
@@ -217,7 +225,7 @@ export async function verifyM4Workbench(
       byId("btn-open-project-top").click();
       const openB = await waitFor(() => [...document.querySelectorAll("#hub-project-grid [data-hub-project-dir]")]
         .find((card) => card.dataset.hubProjectDir === ${JSON.stringify(b.workspaceDir)})
-        ?.querySelector(".proj-card-actions button.primary-btn"), "project B in Projects Hub");
+        ?.querySelector(".proj-card-actions button[data-hub-action='open'], .proj-card-actions button.proj-open-btn, .proj-card-actions button.primary-btn"), "project B in Projects Hub");
       openB.click();
       const synchronouslyCleared = getEditorValue() === "" && isEditorDisabled() && save.disabled &&
         !document.querySelector(".code-tree-item");

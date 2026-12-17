@@ -34,9 +34,18 @@ const isGpuProbe = args.includes("--gpu-probe");
 const forceCanvas2d = args.includes("--force-canvas2d");
 const isNoviceHarbor = args.includes("--novice-harbor");
 const isNoviceJourney = args.includes("--novice-journey") || isNoviceHarbor;
-// Keep headroom for the full 3D playtest and both shared-verification viewports
-// on Windows CI's software renderer. The standalone GPU probe keeps its budget.
-const timeoutMs = process.platform === "win32" && mode === "packaged" && !isGpuProbe ? 300_000 : 180_000;
+const requestedLocaleRaw = readArgValue("--locale") ?? process.env.PRESSMAKE_SMOKE_LOCALE ?? null;
+const smokeLocale = requestedLocaleRaw?.trim() || null;
+if (smokeLocale && !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(smokeLocale)) {
+  throw new Error(`Invalid locale tag: ${smokeLocale}`);
+}
+// Keep headroom for the full 3D playtest, both shared-verification viewports,
+// and the Item 95 restart subprocesses. The standalone GPU probe keeps its shorter budget.
+const timeoutMs = isGpuProbe
+  ? 180_000
+  : process.platform === "win32" && mode === "packaged"
+    ? 360_000
+    : 300_000;
 
 function resolvePackagedExecutable() {
   if (explicitExec) return explicitExec;
@@ -72,15 +81,20 @@ function resolvePackagedExecutable() {
 }
 
 function resolveLaunchCommand() {
+  const localeArgs = smokeLocale
+    ? process.platform === "darwin"
+      ? ["-AppleLanguages", `(${smokeLocale})`]
+      : [`--lang=${smokeLocale}`]
+    : [];
   if (mode === "packaged") {
     return {
       command: resolvePackagedExecutable(),
-      spawnArgs: process.platform === "darwin" ? ["--use-mock-keychain"] : [],
+      spawnArgs: [...(process.platform === "darwin" ? ["--use-mock-keychain"] : []), ...localeArgs],
     };
   }
   return {
     command: require("electron"),
-    spawnArgs: [desktopDir, ...(process.platform === "darwin" ? ["--use-mock-keychain"] : [])],
+    spawnArgs: [desktopDir, ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []), ...localeArgs],
   };
 }
 
@@ -710,6 +724,7 @@ if (isNoviceJourney) {
       PRESSMAKE_SMOKE_TEST: isGpuProbe ? "0" : "1",
       ...(isGpuProbe ? { PRESSMAKE_SMOKE_GPU_PROBE: "1" } : {}),
       ...(forceCanvas2d ? { PRESSMAKE_FORCE_CANVAS2D: "1" } : {}),
+      ...(smokeLocale ? { PRESSMAKE_SMOKE_LOCALE: smokeLocale } : {}),
       PRESSMAKE_USER_DATA_DIR: userDataDir,
       PRESSMAKE_MANAGED_PROJECTS_ROOT: projectsRoot,
       PRESSMAKE_SMOKE_OUT: reportPath,
