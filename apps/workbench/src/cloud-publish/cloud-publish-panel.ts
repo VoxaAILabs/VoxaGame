@@ -8,11 +8,15 @@ import {
   formatProjectSlugCandidate,
   isAllowedCloudPlayUrl,
   isAllowedCloudProjectUrl,
+  isCloudErrorCode,
+  isRetryableCloudError,
+  parsePublishFailure,
   isValidProjectSlug,
   isValidReleaseId,
   validateReleaseMetadataInput,
   validateRemixAttributionRecord,
   validateUpdateReleaseRequest,
+  type PublishFailureCode,
   type CloudAuthProvider,
   type CloudBeginBrowserLoginResult,
   type CloudCoverCaptureMode,
@@ -31,6 +35,7 @@ import {
   type CloudVisibility,
   type PressMakeCloudDesktopBridge,
 } from "@pressmake/cloud-contract";
+import { tr } from "../i18n/runtime-locale.js";
 import type { I18nKey, I18nParams } from "../i18n.js";
 import {
   canonicalizeCloudQrUrl,
@@ -41,6 +46,7 @@ import {
   detectLocaleFromTranslator,
   formatPublishErrorReason,
   formatPublishWarning,
+  publishErrorCode,
   sanitizeRenderedPublishError,
 } from "./publish-errors.js";
 
@@ -239,7 +245,6 @@ export interface CloudPublishPanelOptions {
   readonly onCaptureCleanCover?: (
     target: CloudPublishTargetInfo,
   ) => Promise<CloudDesktopSaveCoverResult | null>;
-  readonly onRunFullShipCheck?: (target: CloudPublishTargetInfo) => Promise<boolean | void> | boolean | void;
   readonly getShipCheckState?: (target: CloudPublishTargetInfo) => CloudShipCheckState | null;
   readonly onEnsureShipCheckReadiness?: (
     target: CloudPublishTargetInfo,
@@ -417,8 +422,9 @@ export function formatCloudUploadPercent(event: CloudUploadProgressEvent | null)
   }
 }
 
-function isAbortOrCancelError(err: unknown): boolean {
+function isAbortOrCancelError(err: unknown, code: PublishFailureCode | undefined): boolean {
   if (!err) return false;
+  if (code) return code === "PUBLISH_CANCELED";
   if (typeof err === "object" && "name" in err && (err as { name?: string }).name === "AbortError") {
     return true;
   }
@@ -471,18 +477,19 @@ function formatUrlHostAndPath(rawUrl: string): string {
   }
 }
 
-function isRevisionConflictError(err: unknown): boolean {
+function isRevisionConflictError(err: unknown, code: PublishFailureCode | undefined): boolean {
+  if (code) return code === "REVISION_CONFLICT";
   const msg = errorToMessage(err);
   return /\bREVISION_CONFLICT\b|409.*(?:revision|latest|already has a published release)|expectedLatestReleaseId|expectedProjectAbsent/i.test(
     msg,
   );
 }
 
-function isTerminalPublishError(err: unknown): boolean {
-  const msg = errorToMessage(err);
-  return /\[(INVALID_REQUEST|UNAUTHORIZED|FORBIDDEN|SECRET_CONTENT_BLOCKED|MANIFEST_INVALID|PROJECT_SLUG_CONFLICT|PROJECT_SLUG_INVALID|CONFLICT|STAGING_EXPIRED|RELEASE_IMMUTABLE|REVISION_CONFLICT|ARTIFACT_DIGEST_MISMATCH)\]/i.test(
-    msg,
-  );
+function isTerminalPublishError(code: PublishFailureCode | undefined): boolean {
+  if (code === "REVISION_CONFLICT" || code === "ARTIFACT_DIGEST_MISMATCH" ||
+      code === "BOOT_FAILED" || code === "RUNTIME_ERROR" ||
+      code === "SHARED_VERIFICATION_FAILED" || code === "RESTART_SAMPLE_MISSING") return true;
+  return isCloudErrorCode(code) && !isRetryableCloudError(code);
 }
 
 function hashStableString(input: string): string {
@@ -660,7 +667,6 @@ export class CloudPublishPanel {
   private coverMeta: CloudCoverCaptureMeta | null = null;
   private capturingCover = false;
   private coverCaptureError = "";
-  private shipCheckBusyLocal = false;
   private verifyThenPublishInFlight = false;
   private stageGuardActionBusy = false;
   private autoSealPhase: "preparing" | null = null;
@@ -864,10 +870,10 @@ export class CloudPublishPanel {
       const guard = this.resolveStageGuard();
       const changed = guard.kind === "ready"
         ? !isSameCloudPublishTarget(guard.target, this.preCommitTarget)
-        : !(guard.reason === "busy" && (this.shipCheckBusyLocal ||
-            (this.activePublish?.attempt && this.progressEvent?.stage === "preflight" &&
-             this.activePublish.publishOpId === this.progressEvent.publishOpId &&
-             isSameCloudPublishTarget(this.activePublish.target, this.preCommitTarget))));
+        : !(guard.reason === "busy" &&
+            this.activePublish?.attempt && this.progressEvent?.stage === "preflight" &&
+            this.activePublish.publishOpId === this.progressEvent.publishOpId &&
+            isSameCloudPublishTarget(this.activePublish.target, this.preCommitTarget));
       if (changed) {
         this.formError = this.opts.t("pmCloud.quick.targetChanged");
         this.endUnsubmittedIntent();
@@ -917,7 +923,6 @@ export class CloudPublishPanel {
     this.coverMeta = null;
     this.capturingCover = false;
     this.coverCaptureError = "";
-    this.shipCheckBusyLocal = false;
     this.verifyThenPublishInFlight = false;
     this.stageGuardActionBusy = false;
     this.autoSealPhase = null;
@@ -1169,7 +1174,7 @@ export class CloudPublishPanel {
     const receipt = provider?.(target);
     const digestMatches = !target.artifactDigestHex ||
       receipt?.artifactDigestHex?.toLowerCase() === target.artifactDigestHex.toLowerCase();
-    if (!this.shipCheckBusyLocal && receipt?.revKey === expectedKey && digestMatches &&
+    if (receipt?.revKey === expectedKey && digestMatches &&
         (receipt.casVersion === undefined || receipt.casVersion === target.casVersion)) {
       return { required: true, state: receipt, canPublish: receipt.status === "passed" || (receipt.status !== "running" && receipt.canVerifyOnPublish === true) };
     }
@@ -1177,8 +1182,8 @@ export class CloudPublishPanel {
       required: true,
       state: {
         revKey: expectedKey,
-        status: this.shipCheckBusyLocal ? "running" : "needs_check",
-        message: this.opts.t(this.shipCheckBusyLocal ? "pmCloud.shipCheck.running" : "pmCloud.shipCheck.needsCheck"),
+        status: "needs_check",
+        message: this.opts.t("pmCloud.shipCheck.needsCheck"),
       },
       canPublish: false,
     };
@@ -1324,28 +1329,11 @@ export class CloudPublishPanel {
     return null;
   }
 
-  async runFullShipCheck(): Promise<void> {
-    if (this.shipCheckBusyLocal || this.publishBusy || this.stageGuardActionBusy ||
-        this.verifyThenPublishInFlight || this.quickFlowBusy || !this.opts.onRunFullShipCheck) {
-      return;
-    }
-    const target = this.getReadyTarget();
-    if (!target || !target.revision) return;
-
-    this.persistActiveDraft();
-    const gen = this.generation;
-    this.shipCheckBusyLocal = true;
+  private clearActionErrors(): void {
     this.formError = "";
-    this.render();
-    try {
-      await this.opts.onRunFullShipCheck(target);
-    } finally {
-      if (gen === this.generation) {
-        this.shipCheckBusyLocal = false;
-        this.syncDraftWithTarget();
-        this.render();
-      }
-    }
+    this.publishError = "";
+    this.stageGuardActionError = "";
+    this.coverCaptureError = "";
   }
 
   async captureCleanCover(): Promise<CloudDesktopSaveCoverResult | null> {
@@ -1360,7 +1348,7 @@ export class CloudPublishPanel {
     const gen = this.generation;
     const draftKey = makeDraftKey(target);
     this.capturingCover = true;
-    this.coverCaptureError = "";
+    this.clearActionErrors();
     this.render();
     try {
       const saved = await this.opts.onCaptureCleanCover(target);
@@ -1445,6 +1433,7 @@ export class CloudPublishPanel {
     this.authStatus = status;
     if (previous?.user?.id === status.user?.id && previous?.portalOrigin === status.portalOrigin) return;
     if (previous?.signedIn) {
+      this.clearActionErrors();
       this.endUnsubmittedIntent();
       this.visibilityTouchedByUser = false;
       this.allowRemix = false;
@@ -1487,7 +1476,7 @@ export class CloudPublishPanel {
     } catch (err) {
       if (gen !== this.generation || seq !== this.authReqSeq) return null;
       this.authError = this.opts.t("pmCloud.auth.error", {
-        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t), stage: "auth" }),
       });
       return null;
     } finally {
@@ -1516,7 +1505,7 @@ export class CloudPublishPanel {
     } catch (err) {
       if (gen !== this.generation || seq !== this.authReqSeq) return null;
       this.authError = this.opts.t("pmCloud.auth.error", {
-        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t), stage: "auth" }),
       });
       return null;
     } finally {
@@ -1562,7 +1551,7 @@ export class CloudPublishPanel {
     } catch (err) {
       if (gen !== this.generation || seq !== this.authReqSeq) return null;
       this.authError = this.opts.t("pmCloud.auth.error", {
-        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t), stage: "auth" }),
       });
       return null;
     } finally {
@@ -1602,7 +1591,7 @@ export class CloudPublishPanel {
     } catch (err) {
       if (gen !== this.generation || seq !== this.authReqSeq) return;
       this.authError = this.opts.t("pmCloud.auth.error", {
-        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+        error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t), stage: "auth" }),
       });
     } finally {
       if (gen === this.generation && seq === this.authReqSeq) {
@@ -1785,7 +1774,7 @@ export class CloudPublishPanel {
         projectId: target.projectId,
         projectSessionId: target.projectSessionId,
       }).catch(() => null),
-      this.opts.bridge.cloudListMyReleases?.({ limit: 30, projectId: target.projectId }).catch(() => null),
+      this.opts.bridge.cloudListMyReleases?.({ limit: 30, projectId: target.projectId }),
       this.opts.onEnsureShipCheckReadiness?.(target).catch(() => null),
     ]);
     if (!isCurrent()) return;
@@ -1857,9 +1846,7 @@ export class CloudPublishPanel {
     };
     this.lastPublishResult = null;
     this.lastPublishReused = false;
-    this.stageGuardActionError = "";
-    this.formError = "";
-    this.publishError = "";
+    this.clearActionErrors();
     this.render();
 
     try {
@@ -1914,7 +1901,7 @@ export class CloudPublishPanel {
   }
 
   async runStageGuardAction(guard: CloudStageGuardBlocked): Promise<boolean> {
-    if (!guard.action || this.stageGuardActionBusy || this.publishBusy || this.shipCheckBusyLocal ||
+    if (!guard.action || this.stageGuardActionBusy || this.publishBusy ||
         this.verifyThenPublishInFlight || this.quickFlowBusy) return false;
     const current = this.resolveStageGuard();
     if (current.kind !== "blocked" || current.reason !== guard.reason ||
@@ -1933,9 +1920,7 @@ export class CloudPublishPanel {
     const flowSeq = ++this.quickFlowSeq;
     const initialAuthor = this.authStatus;
     this.stageGuardActionBusy = true;
-    this.stageGuardActionError = "";
-    this.formError = "";
-    this.publishError = "";
+    this.clearActionErrors();
     this.lastPublishResult = null;
     this.lastPublishReused = false;
     this.render();
@@ -2044,10 +2029,11 @@ export class CloudPublishPanel {
    * pre-publish verification under the hood before uploading.
    */
   async handlePrimaryPublishClick(): Promise<CloudDesktopPublishResult | null> {
-    if (this.publishBusy || this.stageGuardActionBusy || this.verifyThenPublishInFlight ||
-        this.shipCheckBusyLocal || this.quickFlowBusy || !this.isModalVisible()) {
+    if (this.capturingCover || this.publishBusy || this.stageGuardActionBusy || this.verifyThenPublishInFlight ||
+        this.quickFlowBusy || !this.isModalVisible()) {
       return null;
     }
+    this.clearActionErrors();
     this.syncDraftWithTarget();
     const author = this.authStatus;
     if (!author?.signedIn || !author.user) {
@@ -2071,9 +2057,6 @@ export class CloudPublishPanel {
       const isCurrent = () => this.isFlowCurrent(flowSeq) && this.matchesAuthor(author);
       this.autoSealPhase = "preparing";
       this.stageGuardActionBusy = true;
-      this.stageGuardActionError = "";
-      this.formError = "";
-      this.publishError = "";
       this.lastPublishResult = null;
       this.lastPublishReused = false;
       this.render();
@@ -2123,8 +2106,9 @@ export class CloudPublishPanel {
     expectedTarget?: CloudPublishTargetInfo,
     confirmedPointer?: { readonly release: CloudPublishedRelease | null },
   ): Promise<CloudDesktopPublishResult | null> {
-    if (this.publishBusy || this.shipCheckBusyLocal || this.verifyThenPublishInFlight ||
+    if (this.publishBusy || this.verifyThenPublishInFlight ||
         this.stageGuardActionBusy || this.quickFlowBusy || !this.isModalVisible()) return null;
+    this.clearActionErrors();
     this.syncDraftWithTarget();
     const guard = this.resolveStageGuard();
     if (guard.kind !== "ready" || (expectedTarget && !isSameCloudPublishTarget(guard.target, expectedTarget))) {
@@ -2152,8 +2136,6 @@ export class CloudPublishPanel {
     const isCurrent = () => this.isFlowCurrent(flowSeq) && this.matchesAuthor(author);
     this.preCommitTarget = target;
     this.verifyThenPublishInFlight = true;
-    this.formError = "";
-    this.publishError = "";
     this.lastPublishResult = null;
     this.render();
 
@@ -2181,14 +2163,14 @@ export class CloudPublishPanel {
           !this.resolveEffectiveShipCheck(target).canPublish) {
         const fallback = this.opts.t("pmCloud.shipCheck.blockedError");
         this.formError = confirmed?.status === "failed"
-          ? formatPublishErrorReason(confirmed.message, { locale, fallback })
+          ? formatPublishErrorReason(confirmed.reasons?.[0] ?? confirmed.message, { locale, fallback })
           : fallback;
         return null;
       }
     } catch (err) {
       if (isCurrent()) {
         this.formError = this.opts.t("pmCloud.result.error", {
-          error: formatPublishErrorReason(err, { locale }),
+          error: formatPublishErrorReason(err, { locale, stage: "recheck" }),
         });
       }
       return null;
@@ -2231,7 +2213,8 @@ export class CloudPublishPanel {
     confirmedPointer?: { readonly release: CloudPublishedRelease | null },
   ): Promise<CloudDesktopPublishResult | null> {
     if (this.publishBusy || this.stageGuardActionBusy || this.verifyThenPublishInFlight ||
-        this.shipCheckBusyLocal || this.quickFlowBusy || !this.isModalVisible()) return null;
+        this.quickFlowBusy || !this.isModalVisible()) return null;
+    this.clearActionErrors();
     this.syncDraftWithTarget();
     const guard = this.resolveStageGuard();
     if (guard.kind !== "ready" || (expectedTarget && !isSameCloudPublishTarget(guard.target, expectedTarget))) {
@@ -2276,6 +2259,7 @@ export class CloudPublishPanel {
     });
     const opKey = JSON.stringify([author.portalOrigin, author.user.id, fingerprint]);
     const attempt = this.pendingPublishAttempts.get(opKey);
+    const recoveringCommit = attempt?.commitStarted === true;
     const publishOpId = attempt?.publishOpId ?? (this.opts.createPublishOpId ?? defaultCreatePublishOpId)();
     const active: ActivePublish = { publishOpId, target, attempt: null };
 
@@ -2284,8 +2268,6 @@ export class CloudPublishPanel {
     this.preCommitTarget = target;
     this.publishBusy = true;
     this.canceling = false;
-    this.formError = "";
-    this.publishError = "";
     this.lastPublishResult = null;
     this.lastPublishReused = false;
     this.progressEvent = {
@@ -2421,25 +2403,37 @@ export class CloudPublishPanel {
       void this.refreshReleases();
       return result;
     } catch (err) {
-      const wasCanceled = isAbortOrCancelError(err);
-      const interruptedCommit = /\bPUBLISH_COMMIT_IN_PROGRESS\b/.test(errorToMessage(err)) ||
-        (wasCanceled && active.attempt?.commitStarted);
-      if (active.attempt && (isTerminalPublishError(err) || (wasCanceled && !interruptedCommit))) {
+      const failure = parsePublishFailure(errorToMessage(err));
+      const code = failure?.code ?? publishErrorCode(err);
+      const wasCanceled = isAbortOrCancelError(err, code);
+      const terminal = isTerminalPublishError(code);
+      const commitStarted = active.attempt?.commitStarted || failure?.stage === "commit";
+      // A rejection before a recovery replay cannot settle the previous commit.
+      // A revision conflict, in contrast, requires a fresh server pointer.
+      const interruptedCommit = code === "PUBLISH_COMMIT_IN_PROGRESS" ||
+        (commitStarted && code !== "REVISION_CONFLICT" && (
+          recoveringCommit || !terminal || code === "CONFLICT" || code === "RELEASE_IMMUTABLE" ||
+          (failure?.stage === "commit" && (failure.status === undefined || failure.status >= 500 || failure.status < 300))
+        ));
+      if (interruptedCommit && active.attempt) active.attempt.commitStarted = true;
+      if (active.attempt && !interruptedCommit && (terminal || wasCanceled)) {
         this.pendingPublishAttempts.delete(opKey);
       }
       if (!isCurrent()) return null;
-      if (isRevisionConflictError(err)) {
+      const locale = detectLocaleFromTranslator(this.opts.t);
+      const reference = failure ? tr("诊断码 ", " Reference ", locale) + failure.reference : "";
+      if (isRevisionConflictError(err, code)) {
         this.projectPointer = null;
-        this.publishError = conflictMessage;
-        this.opts.showToast?.(conflictMessage, 4200);
+        this.publishError = conflictMessage + reference;
+        this.opts.showToast?.(this.publishError, 4200);
         void this.refreshReleases();
       } else if (wasCanceled && !interruptedCommit) {
         this.opts.showToast?.(this.opts.t("pmCloud.progress.canceledToast"), 2800);
       } else {
         this.publishError = interruptedCommit
-          ? this.opts.t("pmCloud.result.confirmRetry")
+          ? this.opts.t("pmCloud.result.confirmRetry") + reference
           : this.opts.t("pmCloud.result.error", {
-              error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
+              error: formatPublishErrorReason(err, { locale, stage: active.attempt ? "prepare" : "list" }),
             });
         this.opts.showToast?.(this.publishError, 4200);
       }
@@ -3406,7 +3400,6 @@ export class CloudPublishPanel {
     const isPreparing =
       this.autoSealPhase === "preparing" ||
       this.stageGuardActionBusy ||
-      this.shipCheckBusyLocal ||
       this.verifyThenPublishInFlight ||
       shipCheck.state?.status === "running";
     const busy = this.publishBusy || isPreparing || this.quickFlowBusy;
@@ -3604,26 +3597,21 @@ export class CloudPublishPanel {
     if (shipCheck.state) {
       const status = document.createElement("p");
       status.className = "pm-pub-note is-centered";
-      status.textContent = sanitizeRenderedPublishError(shipCheck.state.message, { locale: detectLocaleFromTranslator(t),
-        fallback: t("pmCloud.shipCheck.needsCheck") });
+      const locale = detectLocaleFromTranslator(t);
+      const state = shipCheck.state;
+      status.textContent = state.status === "passed" ? tr("已验证", "Verified", locale)
+        : state.canVerifyOnPublish ? tr("发布时检查启动和声明套件", "Publishing will check startup and declared test suites.", locale)
+        : sanitizeRenderedPublishError(state.reasons?.[0] || state.message, {
+            locale, fallback: t("pmCloud.shipCheck.blockedError"),
+          });
       ctaStack.appendChild(status);
-    }
-    if (guard.kind === "ready" && this.opts.onRunFullShipCheck) {
-      const check = document.createElement("button");
-      check.type = "button";
-      check.className = "pm-pub-btn-secondary";
-      check.dataset.cloudAction = "run-full-ship-check";
-      check.disabled = formDisabled;
-      check.textContent = t("pmCloud.shipCheck.runBtn");
-      check.addEventListener("click", () => { void this.runFullShipCheck(); });
-      ctaStack.appendChild(check);
     }
 
     const btnPublish = document.createElement("button");
     btnPublish.type = "button";
     btnPublish.className = "pm-pub-btn-primary";
     btnPublish.dataset.cloudAction = "publish";
-    btnPublish.disabled = formDisabled || !signedIn || publishBlocked;
+    btnPublish.disabled = formDisabled || this.capturingCover || !signedIn || publishBlocked;
     btnPublish.textContent = isPreparing
       ? t("pmCloud.form.preparingBtn")
       : this.publishBusy

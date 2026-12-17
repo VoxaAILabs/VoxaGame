@@ -22,10 +22,14 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { deflateSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CLOUD_API_ROUTES,
   CLOUD_COOKIE_NAMES,
+  CLOUD_LIMITS,
+  CLOUD_IPC_CHANNELS,
+  parsePublishFailure,
+  validatePublishManifest,
   CLOUD_UPLOAD_HEADERS,
   buildPortalEmbedPlayUrl,
   isAllowedDesktopCloudCoverUrl,
@@ -45,6 +49,8 @@ import {
   type CloudRemixImportProgressEvent,
   type CloudUploadProgressEvent,
 } from "@pressmake/cloud-contract";
+import { registerCloudPublishIpc, type RegisterCloudPublishIpcParams } from "../../desktop/src/main/cloud-publish-ipc.js";
+import { formatPublishErrorReason, sanitizeRenderedPublishError } from "../../workbench/src/cloud-publish/publish-errors.js";
 import { CANONICAL_TEMPLATE_CATALOG } from "../../../packages/protocol/src/catalog.js";
 import {
   PressMakeCloudApiError,
@@ -84,6 +90,9 @@ import {
   InMemoryR2Bucket,
   SqliteD1Database,
 } from "./test-harness/in-memory-bindings.js";
+
+// The handler receives credentials from this test's real PKCE exchange.
+vi.mock("../../desktop/src/main/cloud-auth-manager.js", () => ({ CloudAuthManager: class {} }));
 
 const tempDirs: string[] = [];
 const activeClosers: Array<() => Promise<void> | void> = [];
@@ -278,6 +287,7 @@ interface MountedCloudHttpServer {
 }
 
 async function mountRealCloudWorkerOverHttp(opts?: {
+  readonly legacyLimits?: () => boolean;
   readonly onRequest?: (method: string, pathname: string) => Promise<void> | void;
 }): Promise<MountedCloudHttpServer> {
   const db = new SqliteD1Database();
@@ -374,6 +384,15 @@ async function mountRealCloudWorkerOverHttp(opts?: {
           : {}),
       } as RequestInit);
 
+      if (opts?.legacyLimits?.() && method === "POST" && new URL(requestUrl).pathname === CLOUD_API_ROUTES.publishSessions) {
+        const { manifest } = await webReq.clone().json() as { manifest: unknown };
+        const checked = validatePublishManifest(manifest, { maxTotalBytes: 30 * 1048576, maxFilesPerRelease: 64 });
+        if (!checked.ok) {
+          res.writeHead(413, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: checked.error }));
+          return;
+        }
+      }
       const pending: Promise<unknown>[] = [];
       const execCtx: ExecutionContext = {
         waitUntil(promise) {
@@ -511,6 +530,86 @@ async function signInDesktopViaGitHub(
 }
 
 describe("PressMake Cloud Phase 1 real HTTP cross-layer integration (2A <-> 2B)", () => {
+  it("reports the full synthetic bundle on a legacy 413 and publishes it over HTTP under the current limits", async () => {
+    let legacy = true;
+    let puts = 0;
+    let commits = 0;
+    const cloud = await mountRealCloudWorkerOverHttp({
+      legacyLimits: () => legacy,
+      onRequest(method, pathname) {
+        if (method === "PUT") puts++;
+        if (method === "POST" && pathname.endsWith("/commit")) commits++;
+      },
+    });
+    const session = await signInDesktopViaGitHub(cloud, "gh-oauth-code-creator");
+    const root = await makeTempDir("pm-large-synthetic-");
+    const filesDir = path.join(root, "files");
+    await mkdir(filesDir);
+    const totalBytes = 35_363_814;
+    const files = [];
+    // The third mesh crosses the old cap. Remaining bytes must still count.
+    const html = Buffer.from("<!doctype html><title>Limit test</title>");
+    const meshBytes = 11 * 1048576;
+    for (const name of ["a.glb", "b.glb", "c.glb", "d.glb", "index.html"]) {
+      const bytes = name === "d.glb" ? totalBytes - 3 * meshBytes - html.length : meshBytes;
+      const data = name === "index.html" ? html : makeSampleGlbBuffer(bytes - 12);
+      await writeFile(path.join(filesDir, name), data);
+      files.push({ path: name, bytes: data.length, sha256Hex: createHash("sha256").update(data).digest("hex") });
+    }
+    const project = { projectId: "proj-limit-test", projectSessionId: "55555555-5555-4555-8555-555555555555" };
+    const binding = { ...project, revision: 7, casVersion: 7, artifactDigestHex: "e".repeat(64), targetKey: "bound" };
+    const handlers = new Map<string, Parameters<RegisterCloudPublishIpcParams["handle"]>[1]>();
+    const controller = registerCloudPublishIpc({
+      handle: (channel: string, fn: Parameters<RegisterCloudPublishIpcParams["handle"]>[1]) => handlers.set(channel, fn),
+      userDataDir: root, appVersion: "0.2.4",
+      mainWindow: { isDestroyed: () => true },
+      worker: { call: async (method: string) => {
+        if (method === "prepareSealedArtifactForCloudPublish") return {
+          ...binding, engineId: "three-3d", servingProfile: "standard-static", entry: "index.html", filesDir, files,
+        };
+        if (method === "getShareSummary") return {
+          ...binding, readiness: { readyForInstantShare: true, status: "gameplay_verified" },
+        };
+        if (method === "markRevisionPublished") return { ...project };
+        throw new Error("Unexpected worker call");
+      } },
+      getActiveProject: () => ({ ...project, pointers: { casVersion: 7 }, workspaceDir: root }),
+      setActiveProject: () => {},
+      currentSessionFor: () => project.projectSessionId,
+      authManager: {
+        getActiveCredentials: async () => ({ ...session, portalOrigin: cloud.portalOrigin }),
+        invalidateAuthStatusCache() {}, dispose() {},
+      },
+    } as unknown as RegisterCloudPublishIpcParams);
+    activeClosers.push(() => controller.dispose());
+    const publish = async (publishOpId: string) => handlers.get(CLOUD_IPC_CHANNELS.publishRevision)!({} as never, {
+      ...project, publishOpId, revision: 7, title: "Synthetic Test", visibility: "unlisted",
+      expectedArtifactDigestHex: binding.artifactDigestHex, expectedCloudAuthorId: session.user.id,
+    });
+    const error = await publish("large-legacy-op").catch(err => err);
+    expect(error).toBeInstanceOf(Error);
+    const wire = "Error invoking remote method 'publish': Error: " + error.message;
+    const failure = parsePublishFailure(wire);
+    expect(failure).toMatchObject({
+      stage: "create", code: "BUNDLE_TOO_LARGE", status: 413, retryable: false, totalBytes, maxTotalBytes: 30 * 1048576,
+    });
+    expect([puts, commits]).toEqual([0, 0]);
+    expect(wire).not.toContain(session.accessToken);
+    for (const locale of ["zh-CN", "en-US"]) {
+      const copy = formatPublishErrorReason(wire, { locale });
+      expect(copy).toBe(locale === "zh-CN"
+        ? `作品包 33.73 MiB，超过当前云端 30 MiB 上限。请减小作品包或联系支持。诊断码 ${failure!.reference}`
+        : `Build size 33.73 MiB exceeds the current cloud limit of 30 MiB. Reduce the build size or contact support. Reference ${failure!.reference}`);
+      expect(sanitizeRenderedPublishError(copy, { locale })).toBe(copy);
+    }
+    legacy = false;
+    expect(CLOUD_LIMITS.maxTotalBytes).toBe(100 * 1048576);
+    expect(await publish("large-current-op")).toMatchObject({
+      ok: true, release: { totalBytes, fileCount: 5, status: "active" }, warnings: [],
+    });
+    expect([puts, commits]).toEqual([5, 1]);
+  });
+
   it("runs PKCE S256 -> streaming 2D/3D + PNG cover publish -> g-{releaseId}.bigsmart.cc sandbox & portal -> report auto-hide -> admin takedown 451", async () => {
     const cloud = await mountRealCloudWorkerOverHttp();
 

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -14,6 +14,7 @@ import {
   buildDesktopWorkbenchCloudCspSources,
   cloudFail,
   cloudOk,
+  parsePublishFailure,
   isAllowedDesktopCloudFrameUrl,
   isAllowedDesktopCloudRequest,
   isAllowedDesktopCloudSubresourceUrl,
@@ -45,6 +46,9 @@ import {
 import { IPC_CHANNELS, WORKBENCH_ORIGIN } from "../shared/ipc-contract.js";
 import { CLOUD_SESSION_STORAGE_FILENAME, CloudAuthManager } from "./cloud-auth-manager.js";
 import { CLOUD_RELEASES_RECEIPTS_FILENAME, buildValidatedCloudQrFields } from "./cloud-publish-ipc.js";
+import {
+  CLOUD_PUBLISH_LAST_FAILURE_FILENAME, readValidCloudPublishLastFailure, writeCloudPublishLastFailureAtomic,
+} from "./diagnostics.js";
 import { registerDesktopIpc } from "./ipc.js";
 import type { StudioWorkerBridge } from "./worker-bridge.js";
 
@@ -185,6 +189,7 @@ const SAMPLE_QUOTAS: CloudAccountQuotaSnapshot = {
 
 async function startMockCloudPortal(opts: {
   readonly accessToken: string;
+  readonly rejectAt?: () => string;
   readonly onPublishSessionCreate?: () => void;
   readonly onPublishCommit?: () => void;
   readonly onStagingFilePut?: (relPath: string, signalHold?: boolean) => Promise<void> | void;
@@ -280,6 +285,12 @@ async function startMockCloudPortal(opts: {
           };
           cover?: { bytes: number; sha256Hex: string; contentType: string };
         };
+        if (opts.rejectAt?.() === "create") {
+          sendJson(res, 413, cloudFail("BUNDLE_TOO_LARGE", "private server message /sensitive/path", {
+            totalBytes: 32, maxTotalBytes: 31, path: "/sensitive/path", stack: "raw-stack", bytes: -1,
+          }));
+          return;
+        }
         const sessionId = `sess_${uploadedFilesBySession.size + 1}`;
         const releaseId = `rel01234567890${uploadedFilesBySession.size + 1}`;
         uploadedFilesBySession.set(sessionId, new Map());
@@ -366,6 +377,10 @@ async function startMockCloudPortal(opts: {
         const [, sessionId, relPath] = fileMatch;
         await opts.onStagingFilePut?.(relPath!);
         const buf = await readBodyBuffer(req);
+        if (opts.rejectAt?.() === "upload") {
+          sendJson(res, 400, cloudFail("SHA256_MISMATCH", "private file"));
+          return;
+        }
         expect(req.headers[CLOUD_UPLOAD_HEADERS.sha256]).toBe(sha256(buf));
         const map = uploadedFilesBySession.get(sessionId!)!;
         map.set(relPath!, buf);
@@ -386,6 +401,10 @@ async function startMockCloudPortal(opts: {
 
       const commitMatch = /^\/api\/v1\/publish\/sessions\/([^/]+)\/commit$/.exec(url.pathname);
       if (req.method === "POST" && commitMatch) {
+        if (opts.rejectAt?.() === "commit") {
+          sendJson(res, 409, cloudFail("REVISION_CONFLICT", "private revision"));
+          return;
+        }
         opts.onPublishCommit?.();
         const sessionId = commitMatch[1]!;
         const rel = releases.get(sessionId)!;
@@ -402,6 +421,10 @@ async function startMockCloudPortal(opts: {
       }
 
       if (req.method === "GET" && url.pathname === CLOUD_API_ROUTES.myReleases) {
+        if (opts.rejectAt?.() === "list") {
+          sendJson(res, 429, cloudFail("RATE_LIMITED", "private account"));
+          return;
+        }
         const items = [...releases.values()].filter((r) => releases.has(r.releaseId) && r === releases.get(r.releaseId));
         sendJson(res, 200, cloudOk({ items, nextCursor: null }));
         return;
@@ -525,13 +548,17 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
       ).rejects.toThrow();
       await expect(invoke(CLOUD_IPC_CHANNELS.beginBrowserLogin, {
         provider: "github", portalOrigin: "https://unconfigured.example",
-      })).rejects.toThrow(/configured portal/);
+      })).rejects.toThrow(/INVALID_REQUEST/);
+      expect(openExternalMock).not.toHaveBeenCalled();
 
       // 2. Initial signed-out status
       const initial = (await invoke(CLOUD_IPC_CHANNELS.getAuthStatus)) as Record<string, unknown>;
       expect(initial.signedIn).toBe(false);
       expect(initial.portalOrigin).toBe(portal.origin);
       expect("accessToken" in initial).toBe(false);
+
+      const signInError = await invoke(CLOUD_IPC_CHANNELS.listMyReleases, {}).catch(err => err as Error) as Error;
+      expect(parsePublishFailure(signInError.message)).toMatchObject({ stage: "auth", code: "UNAUTHORIZED" });
 
       // 3. GitHub browser login via ephemeral loopback callback
       const begun = (await invoke(CLOUD_IPC_CHANNELS.beginBrowserLogin, {
@@ -585,6 +612,12 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
         provider: "email",
       })) as { state: string; authorizeUrl: string };
       const emailChallenge = new URL(emailBegun.authorizeUrl).searchParams.get("code_challenge")!;
+      const invalidCode = "unknown-authorization-code-12345";
+      const authError = await invoke(CLOUD_IPC_CHANNELS.completeDesktopLogin, {
+        code: invalidCode, state: emailBegun.state,
+      }).catch(err => err as Error) as Error;
+      expect(parsePublishFailure(authError.message)).toMatchObject({ stage: "auth", code: "AUTH_CODE_INVALID" });
+      expect(authError.message).not.toContain(invalidCode);
       const emailCode = portal.issueDesktopCode(emailChallenge);
       const completed = (await invoke(CLOUD_IPC_CHANNELS.completeDesktopLogin, {
         code: emailCode,
@@ -661,9 +694,11 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
     const projectSessionId = "22222222-2222-4222-8222-222222222222";
     const accessToken = "pm_publish_bearer_token_abcdef1234567890";
 
+    let rejectAt = "";
     let holdNextUpload: { promise: Promise<void>; release: () => void } | null = null;
     const portal = await startMockCloudPortal({
       accessToken,
+      rejectAt: () => rejectAt,
       onStagingFilePut: async (relPath) => {
         if (relPath === "index.html" && holdNextUpload) {
           await holdNextUpload.promise;
@@ -708,6 +743,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
         readiness: { readyForInstantShare: true, status: "boot_smoke_only" },
       };
       if (method === "prepareSealedArtifactForCloudPublish") {
+        if (rejectAt === "prepare") throw new Error("Runtime crash in /private/game");
         const prepared: PrepareSealedArtifactForCloudPublishResult = {
           casVersion: 4, targetKey: "current",
           revision: 4,
@@ -844,7 +880,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
           title: "Wrong Session",
           visibility: "unlisted",
         }),
-      ).rejects.toThrow(/session has changed/i);
+      ).rejects.toThrow(/"stage":"recheck"/);
 
       // Update release -> syncs local receipt
       const updated = (await invoke(CLOUD_IPC_CHANNELS.updateRelease, {
@@ -902,6 +938,47 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
       await expect(pendingPublish).rejects.toThrow(/cancel|abort/i);
       expect(portal.abortedSessions.length).toBeGreaterThanOrEqual(1);
 
+      // A real create rejection must survive IPC message-only cloning. The
+      // server's partial sum and arbitrary diagnostics must not survive.
+      const rejected = async () => invoke(CLOUD_IPC_CHANNELS.publishRevision, {
+        publishOpId: "op-rejected", projectId: "proj-cloud", projectSessionId, revision: 4,
+        title: "Private Draft", visibility: "unlisted", includeCover: false,
+      }).catch(err => err as Error);
+      rejectAt = "list";
+      const listError = await invoke(CLOUD_IPC_CHANNELS.listMyReleases, { limit: 10 }).catch(err => err as Error) as Error;
+      expect(parsePublishFailure(listError.message)).toMatchObject({ stage: "list", code: "RATE_LIMITED", status: 429 });
+      expect(listError.message).not.toContain("private");
+      for (const [stage, code] of [
+        ["prepare", "RUNTIME_ERROR"], ["scan", "SIZE_MISMATCH"], ["upload", "SHA256_MISMATCH"], ["commit", "REVISION_CONFLICT"],
+      ] as const) {
+        rejectAt = stage;
+        if (stage === "scan") await writeFile(path.join(filesDir, "app.js"), "tampered");
+        const err = await rejected() as Error;
+        expect(parsePublishFailure(err.message)).toMatchObject({ stage, code });
+        expect(err.message).not.toContain("private");
+        if (stage === "scan") await writeFile(path.join(filesDir, "app.js"), jsBuf);
+      }
+      rejectAt = "create";
+      const original = await rejected() as Error;
+      const failure = parsePublishFailure(original.message);
+      expect(failure).toEqual({
+        stage: "create", status: 413, code: "BUNDLE_TOO_LARGE", reference: expect.stringMatching(/^[A-Z0-9]{6}$/),
+        retryable: false, totalBytes: htmlBuf.length + jsBuf.length, maxTotalBytes: 31, fileCount: 2,
+      });
+      expect(original.message + JSON.stringify(pushedProgress.at(-1))).not.toMatch(/sensitive|private|raw-stack/i);
+      const receiptPath = path.join(root, CLOUD_PUBLISH_LAST_FAILURE_FILENAME);
+      const st = await lstat(receiptPath);
+      if (process.platform !== "win32") expect(st.mode & 0o777).toBe(0o600);
+      expect(st.size).toBeLessThanOrEqual(4096);
+      const record = await readValidCloudPublishLastFailure(root);
+      expect(record).toEqual({
+        stage: "create", status: 413, code: "BUNDLE_TOO_LARGE", reference: failure!.reference,
+        recordedAt: expect.any(String), appVersion: "0.1.0", revision: 4, digestPrefix: "d".repeat(12),
+        totalBytes: htmlBuf.length + jsBuf.length, maxTotalBytes: 31, fileCount: 2,
+      });
+      expect(JSON.parse(await readFile(receiptPath, "utf8"))).toEqual(record);
+      expect(await readValidCloudPublishLastFailure(root, new Date(Date.now() + 8 * 86_400_000))).toBeNull();
+
       // Diagnostics ZIP never leaks active cloud Bearer token and reads cloudSecretStore for redaction
       const diagZipPath = path.join(root, "diagnostics-cloud.zip");
       const showSaveMock = vi.mocked((await import("electron")).dialog.showSaveDialog);
@@ -918,6 +995,20 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
       const zipEntries = extractZipEntries(await readFile(exported.outZipPath));
       const allText = [...zipEntries.values()].map((b) => b.toString("utf8")).join("\n");
       expect(allText).not.toContain(accessToken);
+      expect(JSON.parse(zipEntries.get(CLOUD_PUBLISH_LAST_FAILURE_FILENAME)!.toString())).toEqual(record);
+      await writeFile(receiptPath, JSON.stringify({ ...record, message: accessToken }));
+      expect(await readValidCloudPublishLastFailure(root)).toBeNull();
+      await writeFile(receiptPath, " ".repeat(4097));
+      expect(await readValidCloudPublishLastFailure(root)).toBeNull();
+      await rm(receiptPath);
+      const victim = path.join(root, "victim");
+      await writeFile(victim, "unchanged");
+      if (process.platform !== "win32") await symlink(victim, receiptPath);
+      else await mkdir(receiptPath);
+      expect(await writeCloudPublishLastFailureAtomic(root, failure!, {})).toBe(false);
+      expect(parsePublishFailure(((await rejected()) as Error).message)).toMatchObject({ code: "BUNDLE_TOO_LARGE", status: 413 });
+      expect(await readValidCloudPublishLastFailure(root)).toBeNull();
+      expect(await readFile(victim, "utf8")).toBe("unchanged");
 
       // Disposing closes any active loopback listener cleanly
       const pendingLogin = (await invoke(CLOUD_IPC_CHANNELS.beginBrowserLogin, {
@@ -2018,7 +2109,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
           title: "Digest Quest",
           visibility: "unlisted",
         }),
-      ).rejects.toThrow(/64-character SHA-256/i);
+      ).rejects.toThrow(/"code":"INVALID_REQUEST","stage":"parse"/);
       expect(prepareCalls).toBe(0);
       expect(stagingUploads).toBe(0);
 

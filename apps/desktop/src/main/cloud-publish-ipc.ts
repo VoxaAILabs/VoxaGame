@@ -1,10 +1,19 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import { assertNoSymlinkPath } from "@pressmake/core";
+import { isOfflineBlendMaster } from "@pressmake/protocol/node";
 import {
   CLOUD_ENV_VARS,
+  CLOUD_LIMITS,
+  isPublishCount,
+  isPublishFailureCode,
+  serializePublishFailure,
+  type PublishFailure,
+  type PublishFailureCode,
+  type PublishFailureCounts,
+  type PublishFailureStage,
   CLOUD_IPC_CHANNELS,
   CLOUD_RELEASE_STATUS_VALUES,
   CLOUD_VISIBILITY_VALUES,
@@ -72,7 +81,7 @@ import {
 import { CloudAuthManager } from "./cloud-auth-manager.js";
 import { saveProjectCloudCoverAtomic } from "./cloud-cover-ops.js";
 import { importCloudRemixProject, readWorkspaceRemixAttribution } from "./cloud-remix-import.js";
-import { writeFileAtomicBytes } from "./diagnostics.js";
+import { writeCloudPublishLastFailureAtomic, writeFileAtomicBytes } from "./diagnostics.js";
 import type { RecentProjectRecord } from "./recent-projects.js";
 import type { StudioWorkerBridge } from "./worker-bridge.js";
 
@@ -102,6 +111,61 @@ function formatSafeCloudIpcError(
     return new Error(`[${err.code}] ${safeMessage}`);
   }
   return new Error(safeMessage);
+}
+
+interface PublishContext {
+  stage: PublishFailureStage;
+  revision?: number;
+  digest?: string;
+  totalBytes?: number;
+  fileCount?: number;
+}
+
+function classifyPublishError(err: unknown, stage: PublishFailureStage): PublishFailureCode {
+  if (err && typeof err === "object" && "code" in err && isPublishFailureCode(err.code)) return err.code;
+  const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  const code = /^\[([A-Z0-9_]+)\]/.exec(message)?.[1];
+  if (isPublishFailureCode(code)) return code;
+  if (stage === "parse") return "INVALID_REQUEST";
+  if ((err instanceof Error && err.name === "AbortError") || /publish cancel(?:ed|led)/i.test(message)) return "PUBLISH_CANCELED";
+  if (/sign in to .*cloud first/i.test(message)) return "UNAUTHORIZED";
+  if (/insufficient restart evidence|no exact control sample/i.test(message)) return "RESTART_SAMPLE_MISSING";
+  if (/creator (verification|revision|check|boot)|boot observation/i.test(message)) return "BOOT_FAILED";
+  if (/shared_verification|signed shared browser verification/i.test(message)) return "SHARED_VERIFICATION_FAILED";
+  if (/boot_no_errors|page error|console error|uncaught|runtime crash/i.test(message)) return "RUNTIME_ERROR";
+  if (/digest mismatch|CAS conflict|publish target changed/i.test(message)) return "ARTIFACT_DIGEST_MISMATCH";
+  if (/fetch failed|timed? ?out|ECONNRESET|ENOTFOUND/i.test(message)) return "NETWORK_ERROR";
+  return "PUBLISH_FAILED";
+}
+
+function buildPublishFailure(err: unknown, context: PublishContext): PublishFailure {
+  // The streaming client wraps local recheck and transport exceptions. A
+  // genuine API error has no local cause and keeps its structured fields.
+  const source = err instanceof PressMakeCloudApiError && err.code === "INTERNAL_ERROR" && err.cause instanceof Error
+    ? err.cause : err;
+  const code = classifyPublishError(source, context.stage);
+  const api = source instanceof PressMakeCloudApiError ? source : undefined;
+  const counts: PublishFailureCounts = {};
+  // The validator reports a running subtotal on the first overflow. Only the
+  // local manifest knows the complete total (excluding offline masters).
+  if (isPublishCount(context.totalBytes)) counts.totalBytes = context.totalBytes;
+  if (isPublishCount(context.fileCount)) counts.fileCount = context.fileCount;
+  const details = api?.details;
+  for (const field of ["maxTotalBytes", "maxSingleFileBytes", "maxFiles", "maxCoverBytes", "bytes"] as const) {
+    const value = details?.[field];
+    if (isPublishCount(value)) counts[field] = value;
+  }
+  if (code === "COVER_INVALID" && isPublishCount(details?.maxBytes)) counts.maxCoverBytes = details.maxBytes;
+  if (code === "TOO_MANY_FILES" && counts.fileCount === undefined && isPublishCount(details?.fileCount)) {
+    counts.fileCount = details.fileCount;
+  }
+  if (context.stage === "scan" && code === "FILE_TOO_LARGE") counts.maxSingleFileBytes ??= CLOUD_LIMITS.maxSingleFileBytes;
+  return {
+    code, stage: context.stage, reference: randomBytes(3).toString("hex").toUpperCase(),
+    ...(api && isPublishCount(api.status) && api.status >= 100 && api.status <= 599 ? { status: api.status } : {}),
+    ...(typeof api?.retryable === "boolean" ? { retryable: api.retryable } : {}),
+    ...counts,
+  };
 }
 
 export interface ValidatedCloudQrBinding {
@@ -289,6 +353,8 @@ export async function readCloudLocalReleaseReceipts(
 }
 
 export interface RegisterCloudPublishIpcParams {
+  readonly userDataDir?: string;
+  readonly appVersion?: string;
   readonly mainWindow: BrowserWindow;
   readonly worker: StudioWorkerBridge;
   readonly cloudSecretStore: SecretStore;
@@ -393,27 +459,51 @@ export function registerCloudPublishIpc(
     return active?.workspaceDir ?? null;
   };
 
-  params.handle(CLOUD_IPC_CHANNELS.getAuthStatus, async () => authManager.getAuthStatus());
+  const withPublishFailure = <T>(run: (raw: unknown, context: PublishContext) => Promise<T>) =>
+    async (_event: IpcMainInvokeEvent, raw: unknown): Promise<T> => {
+      const context: PublishContext = { stage: "parse" };
+      try {
+        return await run(raw, context);
+      } catch (err) {
+        const failure = buildPublishFailure(err, context);
+        if (params.userDataDir && failure.code !== "PUBLISH_CANCELED") {
+          await writeCloudPublishLastFailureAtomic(params.userDataDir, failure, {
+            ...context, appVersion: params.appVersion ?? "unknown",
+          });
+        }
+        throw new Error(serializePublishFailure(failure));
+      }
+    };
 
-  params.handle(CLOUD_IPC_CHANNELS.beginBrowserLogin, async (_ev, rawReq) => {
+  params.handle(CLOUD_IPC_CHANNELS.getAuthStatus, withPublishFailure(async (_raw, context) => {
+    context.stage = "auth";
+    return authManager.getAuthStatus();
+  }));
+
+  params.handle(CLOUD_IPC_CHANNELS.beginBrowserLogin, withPublishFailure(async (rawReq, context) => {
     const req = CloudBeginBrowserLoginRequestSchema.parse(rawReq);
     if (req.portalOrigin !== undefined && authManager.getConfiguredPortalOrigin(req.portalOrigin) !== authManager.getConfiguredPortalOrigin()) {
       throw new Error("Cloud sign-in origin must match the configured portal");
     }
+    context.stage = "auth";
     return authManager.beginBrowserLogin({ provider: req.provider });
-  });
+  }));
 
-  params.handle(CLOUD_IPC_CHANNELS.completeDesktopLogin, async (_ev, rawReq) => {
+  params.handle(CLOUD_IPC_CHANNELS.completeDesktopLogin, withPublishFailure(async (rawReq, context) => {
     const req = CloudCompleteDesktopLoginRequestSchema.parse(rawReq);
+    context.stage = "auth";
     return authManager.completeDesktopLogin(req);
-  });
+  }));
 
   params.handle(CLOUD_IPC_CHANNELS.logout, async () => authManager.logout());
 
   params.handle(
     CLOUD_IPC_CHANNELS.publishRevision,
-    async (_ev, rawReq): Promise<CloudDesktopPublishResult> => {
+    withPublishFailure(async (rawReq, context): Promise<CloudDesktopPublishResult> => {
       const req = CloudDesktopPublishRequestSchema.parse(rawReq);
+      context.revision = req.revision;
+      if (req.expectedArtifactDigestHex) context.digest = req.expectedArtifactDigestHex;
+      context.stage = "recheck";
       const projectSessionId = params.currentSessionFor(req);
       const activeProject = params.getActiveProject();
       if (!activeProject) {
@@ -432,9 +522,12 @@ export function registerCloudPublishIpc(
       let delegatedToClient = false;
 
       try {
+        context.stage = "auth";
         const creds = await authManager.getActiveCredentials();
         ac.signal.throwIfAborted();
+        context.stage = "recheck";
         params.currentSessionFor(req);
+        context.stage = "auth";
         if (!creds) {
           throw new Error("请先登录 VoxaGame Cloud 账号后再发布 (Sign in to VoxaGame Cloud first)");
         }
@@ -454,6 +547,7 @@ export function registerCloudPublishIpc(
           message: "Verifying sealed artifact and publish gates",
         });
 
+        context.stage = "prepare";
         const prepared = await params.worker.call<PrepareSealedArtifactForCloudPublishResult>(
           "prepareSealedArtifactForCloudPublish",
           {
@@ -467,6 +561,7 @@ export function registerCloudPublishIpc(
           }, undefined, ac.signal,
         );
 
+        context.stage = "recheck";
         params.currentSessionFor({ projectId: req.projectId, projectSessionId });
         ac.signal.throwIfAborted();
 
@@ -492,6 +587,7 @@ export function registerCloudPublishIpc(
           }
         }
 
+        context.digest = preparedDigestHex;
         const { allowLocalhostHttp } = resolvePressMakeCloudPortalOrigin({
           portalOrigin: creds.portalOrigin,
         });
@@ -507,6 +603,9 @@ export function registerCloudPublishIpc(
         }
 
         const assertCurrentTarget = async () => {
+          const resumeStage = context.stage;
+          // A failed recovery recheck cannot prove the original commit failed.
+          if (resumeStage !== "commit") context.stage = "recheck";
           ac.signal.throwIfAborted();
           params.currentSessionFor(req);
           const summary = await params.worker.call<StudioShareSummaryResult>("getShareSummary", {
@@ -526,9 +625,17 @@ export function registerCloudPublishIpc(
               !["gameplay_verified", "boot_smoke_only"].includes(summary.readiness.status)) {
             throw new Error("[ARTIFACT_DIGEST_MISMATCH] Publish target changed during preflight");
           }
+          context.stage = resumeStage;
         };
         await assertCurrentTarget();
 
+        context.stage = "scan";
+        // Local validation may reject before creating_session reports the final scan.
+        const uploadFiles = prepared.files.filter(file => !isOfflineBlendMaster(file.path));
+        context.fileCount = uploadFiles.length;
+        if (uploadFiles.every(file => isPublishCount(file.bytes))) {
+          context.totalBytes = uploadFiles.reduce((sum, file) => sum + file.bytes, 0);
+        }
         delegatedToClient = true;
         const published = await publishArtifactToPressMakeCloud({
           portalOrigin: creds.portalOrigin,
@@ -566,7 +673,19 @@ export function registerCloudPublishIpc(
           ...(req.expectedLatestReleaseId === undefined ? { expectProjectAbsent: true } : {}),
           signal: ac.signal,
           ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
-          onProgress: pushProgress,
+          onProgress: event => {
+            if (event.stage === "creating_session") {
+              context.stage = "create";
+              context.totalBytes = event.totalBytes;
+              context.fileCount = event.totalFiles;
+            } else if (event.stage === "uploading_files" || event.stage === "uploading_cover") {
+              context.stage = "upload";
+            } else if (event.stage === "committing" || event.stage === "done") {
+              context.stage = "commit";
+            }
+            // The client can include a server response or filesystem error in the last event.
+            pushProgress(event.stage === "error" ? { ...event, message: "Publish failed" } : event);
+          },
         });
 
         if (published.release.author.id !== creds.user.id || published.release.projectKey !== req.projectId ||
@@ -672,7 +791,6 @@ export function registerCloudPublishIpc(
           warnings,
         };
       } catch (err) {
-        const safeErr = formatSafeCloudIpcError(err, secrets);
         if (!delegatedToClient) {
           pushProgress({
             publishOpId: req.publishOpId,
@@ -683,14 +801,14 @@ export function registerCloudPublishIpc(
             totalFiles: 0,
             uploadedBytes: 0,
             totalBytes: 0,
-            message: ac.signal.aborted ? "Publish canceled" : safeErr.message,
+            message: ac.signal.aborted ? "Publish canceled" : "Publish failed",
           });
         }
-        throw safeErr;
+        throw err;
       } finally {
         activePublishes.delete(req.publishOpId);
       }
-    },
+    }),
   );
 
   params.handle(CLOUD_IPC_CHANNELS.cancelPublish, (_ev, rawReq) => {
@@ -705,12 +823,14 @@ export function registerCloudPublishIpc(
 
   params.handle(
     CLOUD_IPC_CHANNELS.listMyReleases,
-    async (_ev, rawReq): Promise<CloudMyReleasesResponse> => {
+    withPublishFailure(async (rawReq, context): Promise<CloudMyReleasesResponse> => {
       const req = CloudListMyReleasesRequestSchema.parse(rawReq);
+      context.stage = "auth";
       const creds = await authManager.getActiveCredentials();
       if (!creds) {
         throw new Error("请先登录 VoxaGame Cloud 账号 (Sign in to VoxaGame Cloud first)");
       }
+      context.stage = "list";
       return listMyReleases({
         portalOrigin: creds.portalOrigin,
         accessToken: creds.accessToken,
@@ -719,7 +839,7 @@ export function registerCloudPublishIpc(
         ...(req?.projectId ? { projectKey: req.projectId } : {}),
         ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
       });
-    },
+    }),
   );
 
   params.handle(

@@ -7,6 +7,7 @@
  * - Worker 2C builds the Workbench UI modules against this exact typed bridge
  */
 
+import { isCloudErrorCode, type CloudErrorCode } from "./errors.js";
 import type {
   CloudAuthProvider,
   CloudFeedSort,
@@ -388,3 +389,67 @@ export type PressMakeCloudDesktopBridgeComplete = Required<PressMakeCloudDesktop
 
 /** Strict Phase 2 bridge contract requiring every Phase 1 + Phase 1.5 + Phase 2 method. */
 export type PressMakeCloudDesktopBridgePhase2Complete = Required<PressMakeCloudDesktopBridge>;
+
+/** Electron invoke rejections retain the message, but may lose custom Error properties. */
+export const PUBLISH_FAILURE_STAGES = [
+  "parse", "auth", "list", "prepare", "recheck", "scan", "create", "upload", "commit",
+] as const;
+export type PublishFailureStage = typeof PUBLISH_FAILURE_STAGES[number];
+
+export const LOCAL_PUBLISH_ERROR_CODES = [
+  "PUBLISH_FAILED", "PUBLISH_CANCELED", "ARTIFACT_DIGEST_MISMATCH", "BOOT_FAILED",
+  "SHARED_VERIFICATION_FAILED", "RUNTIME_ERROR", "RESTART_SAMPLE_MISSING", "NETWORK_ERROR",
+] as const;
+export type PublishFailureCode = CloudErrorCode | typeof LOCAL_PUBLISH_ERROR_CODES[number];
+
+export function isPublishFailureCode(code: unknown): code is PublishFailureCode {
+  return isCloudErrorCode(code) || LOCAL_PUBLISH_ERROR_CODES.some(value => value === code);
+}
+
+export const PUBLISH_FAILURE_COUNTS = [
+  "totalBytes", "maxTotalBytes", "bytes", "maxSingleFileBytes", "fileCount", "maxFiles", "maxCoverBytes",
+] as const;
+export type PublishFailureCounts = Partial<Record<typeof PUBLISH_FAILURE_COUNTS[number], number>>;
+
+export interface PublishFailure extends PublishFailureCounts {
+  readonly stage: PublishFailureStage;
+  readonly code: PublishFailureCode;
+  readonly reference: string;
+  readonly status?: number;
+  readonly retryable?: boolean;
+}
+
+export function isPublishCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function isPublishFailure(value: unknown): value is PublishFailure {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  return PUBLISH_FAILURE_STAGES.some(stage => stage === rec.stage) &&
+    isPublishFailureCode(rec.code) && typeof rec.reference === "string" && /^[A-Z0-9]{6}$/.test(rec.reference) &&
+    Object.keys(rec).every(key => {
+      if (key === "stage" || key === "code" || key === "reference") return true;
+      if (key === "status") return isPublishCount(rec.status) && rec.status >= 100 && rec.status <= 599;
+      if (key === "retryable") return typeof rec.retryable === "boolean";
+      return PUBLISH_FAILURE_COUNTS.some(field => field === key) && isPublishCount(rec[key]);
+    });
+}
+
+const FAILURE_PREFIX = "PM_CLOUD_FAILURE:";
+export function serializePublishFailure(failure: PublishFailure): string {
+  if (!isPublishFailure(failure)) throw new Error("Invalid publish failure");
+  return FAILURE_PREFIX + JSON.stringify(failure);
+}
+
+export function parsePublishFailure(message: string): PublishFailure | null {
+  // Electron may prepend "Error invoking remote method ...: Error: ".
+  const start = message.indexOf(FAILURE_PREFIX);
+  if (start < 0 || message.length - start > 1024) return null;
+  try {
+    const parsed: unknown = JSON.parse(message.slice(start + FAILURE_PREFIX.length));
+    return isPublishFailure(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}

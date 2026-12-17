@@ -11,6 +11,7 @@ import {
   renameWithWindowsRetry,
   resizeRgba,
 } from "@pressmake/core";
+import { isPublishCount, isPublishFailure, type PublishFailure } from "@pressmake/cloud-contract";
 import { BUILTIN_PROVIDER_IDS } from "@pressmake/agent";
 import {
   AiEngineModeSchema,
@@ -142,7 +143,6 @@ export async function writeLocal3dLastFailureAtomic(
   userDataDir: string,
   record: Local3dLastFailureRecord,
 ): Promise<boolean> {
-  let tmpPath: string | null = null;
   try {
     const parsed = Local3dLastFailureRecordSchema.parse(record);
     let payload: Local3dLastFailureRecord = parsed;
@@ -154,12 +154,21 @@ export async function writeLocal3dLastFailureAtomic(
       if (buf.byteLength > LOCAL_3D_LAST_FAILURE_MAX_BYTES) return false;
     }
 
+    return await writePrivateFailure(userDataDir, LOCAL_3D_LAST_FAILURE_FILENAME, buf);
+  } catch {
+    return false;
+  }
+}
+
+async function writePrivateFailure(userDataDir: string, filename: string, buf: Buffer): Promise<boolean> {
+  let tmpPath: string | null = null;
+  try {
     const dirRequested = path.resolve(userDataDir);
     await assertNoSymlinkPath(dirRequested, { leaf: "directory", allowMissing: true });
     await mkdir(dirRequested, { recursive: true, mode: 0o700 });
     const realDir = await realpath(dirRequested);
     await assertNoSymlinkPath(realDir, { leaf: "directory" });
-    const resolvedTarget = path.join(realDir, LOCAL_3D_LAST_FAILURE_FILENAME);
+    const resolvedTarget = path.join(realDir, filename);
     await assertNoSymlinkPath(resolvedTarget, { leaf: "file", allowMissing: true });
 
     try {
@@ -170,7 +179,7 @@ export async function writeLocal3dLastFailureAtomic(
     }
 
     const dirIdentity = await lstat(realDir, { bigint: true });
-    tmpPath = path.join(realDir, `.local-3d-last-failure-${randomUUID()}.tmp`);
+    tmpPath = path.join(realDir, `.${filename}-${randomUUID()}.tmp`);
     const fh = await open(tmpPath, "wx", 0o600);
     try {
       if (process.platform !== "win32") {
@@ -224,6 +233,70 @@ export async function readValidLocal3dLastFailure(
     if (!parsed.success) return null;
     if (!isLocal3dLastFailureFresh(parsed.data, now)) return null;
     return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+export const CLOUD_PUBLISH_LAST_FAILURE_FILENAME = "cloud-publish-last-failure.json";
+const CLOUD_FAILURE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const CLOUD_FAILURE_MAX_BYTES = 4096;
+
+type CloudFailureRecord = Omit<PublishFailure, "retryable"> & {
+  readonly recordedAt: string;
+  readonly appVersion: string;
+  readonly revision?: number;
+  readonly digestPrefix?: string;
+};
+
+function validCloudFailure(value: unknown, now = new Date()): value is CloudFailureRecord {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { recordedAt, appVersion, revision, digestPrefix, ...failure } = value as Record<string, unknown>;
+  if (typeof recordedAt !== "string" || !Number.isFinite(Date.parse(recordedAt)) ||
+      new Date(recordedAt).toISOString() !== recordedAt) return false;
+  const age = now.getTime() - Date.parse(recordedAt);
+  return age >= -5 * 60_000 && age < CLOUD_FAILURE_TTL_MS &&
+    Local3dStrictVersionSchema.safeParse(appVersion).success &&
+    (revision === undefined || (isPublishCount(revision) && revision > 0)) &&
+    (digestPrefix === undefined || (typeof digestPrefix === "string" && /^[a-f0-9]{12}$/.test(digestPrefix))) &&
+    !("retryable" in failure) && isPublishFailure(failure);
+}
+
+export async function writeCloudPublishLastFailureAtomic(
+  userDataDir: string, failure: PublishFailure,
+  context: { appVersion?: string; revision?: number; digest?: string },
+): Promise<boolean> {
+  try {
+    if (!isPublishFailure(failure)) return false;
+    const { retryable: _retryable, ...fields } = failure;
+    const record = {
+      ...fields, recordedAt: new Date().toISOString(), appVersion: normalizeStrictVersion(context.appVersion),
+      ...(context.revision ? { revision: context.revision } : {}),
+      ...(context.digest && /^[a-f0-9]{64}$/i.test(context.digest)
+        ? { digestPrefix: context.digest.slice(0, 12).toLowerCase() } : {}),
+    };
+    if (!validCloudFailure(record)) return false;
+    const buf = Buffer.from(JSON.stringify(record, null, 2) + "\n");
+    if (buf.length > CLOUD_FAILURE_MAX_BYTES) return false;
+    return await writePrivateFailure(userDataDir, CLOUD_PUBLISH_LAST_FAILURE_FILENAME, buf);
+  } catch {
+    return false;
+  }
+}
+
+export async function readValidCloudPublishLastFailure(
+  userDataDir: string, now = new Date(),
+): Promise<CloudFailureRecord | null> {
+  try {
+    const dir = path.resolve(userDataDir);
+    await assertNoSymlinkPath(dir, { leaf: "directory" });
+    const target = path.join(await realpath(dir), CLOUD_PUBLISH_LAST_FAILURE_FILENAME);
+    await assertNoSymlinkPath(target, { leaf: "file" });
+    const stat = await lstat(target);
+    if (!stat.isFile() || stat.size > CLOUD_FAILURE_MAX_BYTES) return null;
+    const raw = await readRegularFileBounded(target, CLOUD_FAILURE_MAX_BYTES);
+    const record: unknown = JSON.parse(raw.toString("utf8"));
+    return validCloudFailure(record, now) ? record : null;
   } catch {
     return null;
   }
@@ -362,6 +435,7 @@ export interface DiagnosticsBundleInput {
     revisionCount: number;
     needsRepair: boolean;
   } | null;
+  cloudPublishLastFailure?: CloudFailureRecord | null;
   local3dLastFailure?: Local3dLastFailureRecord | null;
   knownSecrets?: readonly string[];
 }
@@ -465,6 +539,12 @@ export function buildRedactedDiagnosticsZip(input: DiagnosticsBundleInput): {
   };
 
   const extraEntries: Array<{ path: string; data: Buffer }> = [];
+  if (validCloudFailure(input.cloudPublishLastFailure)) {
+    const serialized = JSON.stringify(input.cloudPublishLastFailure, null, 2) + "\n";
+    if (Buffer.byteLength(serialized) <= CLOUD_FAILURE_MAX_BYTES && safeString(serialized) !== null) {
+      extraEntries.push({ path: CLOUD_PUBLISH_LAST_FAILURE_FILENAME, data: Buffer.from(serialized) });
+    }
+  }
   if (input.local3dLastFailure) {
     const parsedFailure = Local3dLastFailureRecordSchema.safeParse(input.local3dLastFailure);
     if (parsedFailure.success && isLocal3dLastFailureFresh(parsedFailure.data)) {

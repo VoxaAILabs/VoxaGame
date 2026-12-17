@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CLOUD_CLEAN_COVER_BRIDGE_EVENTS,
+  serializePublishFailure,
   type CloudBeginBrowserLoginResult,
   type CloudDesktopAuthStatus,
   type CloudDesktopPublishRequest,
@@ -412,7 +413,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     locale?: "zh-CN" | "en-US";
     useExternalModeBar?: boolean;
     onCaptureCleanCover?: CloudPublishPanelOptions["onCaptureCleanCover"];
-    onRunFullShipCheck?: CloudPublishPanelOptions["onRunFullShipCheck"];
     getShipCheckState?: CloudPublishPanelOptions["getShipCheckState"];
     onEnsureShipCheckReadiness?: CloudPublishPanelOptions["onEnsureShipCheckReadiness"];
     getStageGuard?: CloudPublishPanelOptions["getStageGuard"];
@@ -494,7 +494,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       onOpenExportFallback,
       onCaptureCover,
       ...(options?.onCaptureCleanCover ? { onCaptureCleanCover: options.onCaptureCleanCover } : {}),
-      ...(options?.onRunFullShipCheck ? { onRunFullShipCheck: options.onRunFullShipCheck } : {}),
       getShipCheckState: options?.getShipCheckState ?? ((target) => ({
         revKey: `${target.projectSessionId}:${target.revision}`,
         status: target.needsFullShipCheck ? "needs_check" : "passed",
@@ -1100,31 +1099,12 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
   // Phase 2 Tests: Draft Preservation, Stale Ship-Check Guard, Stable Updates, Opt-in Remix
   // ============================================================================
 
-  it("preserves per-revision form drafts across full ship check, retries, clean cover capture, and snapshot refresh", async () => {
+  it("preserves per-revision form drafts across readiness changes, clean cover capture, and snapshot refresh", async () => {
     let shipState: CloudShipCheckState = {
       status: "needs_check",
       revKey: "sess-a:3",
       message: "Run full ship check before publishing",
     };
-    let shipCheckAttempt = 0;
-    const onRunFullShipCheck = vi.fn(async () => {
-      shipCheckAttempt += 1;
-      if (shipCheckAttempt === 1) {
-        shipState = {
-          status: "failed",
-          revKey: "sess-a:3",
-          message: "Runtime console error detected",
-          reasons: ["Uncaught error on startup"],
-        };
-      } else {
-        shipState = {
-          status: "passed",
-          revKey: "sess-a:3",
-          message: "All checks green",
-        };
-      }
-      h.panel.notifyShipCheckChanged();
-    });
     const onCaptureCleanCover = vi.fn(
       async (): Promise<CloudDesktopSaveCoverResult> => ({
         ok: true,
@@ -1140,7 +1120,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
 
     const h = setupHarness({
       getShipCheckState: () => shipState,
-      onRunFullShipCheck,
       onCaptureCleanCover,
     });
     await h.panel.refreshAll();
@@ -1172,13 +1151,14 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     remixBox.checked = true;
     remixBox.dispatchEvent("change");
 
-    // Only manual full checks are available while readiness is unknown.
+    // Missing readiness and no summary provider must keep the button disabled.
     const publishBtnBefore = h.container.querySelector('[data-cloud-action="publish"]')!;
     expect(publishBtnBefore.disabled).toBe(true);
 
-    // 1. Run full ship check -> fails first -> form draft stays intact and 0 uploads
-    await h.panel.runFullShipCheck();
-    expect(onRunFullShipCheck).toHaveBeenCalledTimes(1);
+    // Receiving a failed status must not start any verification or upload.
+    shipState = { ...shipState, status: "failed", message: "Runtime console error detected" };
+    h.panel.notifyShipCheckChanged();
+    expect(h.container.querySelector('[data-cloud-action="run-full-ship-check"]')).toBeNull();
     expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
     expect(h.container.querySelector('[data-cloud-input="title"]')!.value).toBe("Sunlit Cove Deluxe");
     expect(h.container.querySelector('[data-cloud-input="description"]')!.value).toBe(
@@ -1198,9 +1178,9 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     expect(h.container.querySelector('[data-cloud-cover-mode="clean_hudless"]')).not.toBeNull();
     expect(h.container.querySelector('[data-cloud-input="title"]')!.value).toBe("Sunlit Cove Deluxe");
 
-    // 3. Retry full ship check -> passes -> unlocks direct publish while preserving drafts
-    await h.panel.runFullShipCheck();
-    expect(onRunFullShipCheck).toHaveBeenCalledTimes(2);
+    shipState = { ...shipState, status: "passed", message: "Verified" };
+    h.panel.notifyShipCheckChanged();
+    expect(h.container.querySelector('[data-cloud-action="run-full-ship-check"]')).toBeNull();
     expect(h.container.querySelector('[data-cloud-action="publish"]')!.disabled).toBe(false);
 
     // 4. Snapshot refresh does not clobber draft fields for the same projectSessionId:revision
@@ -1730,6 +1710,56 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     }
   });
 
+  it.each(["BUNDLE_TOO_LARGE", "FILE_TOO_LARGE", "TOO_MANY_FILES", "PATH_UNSAFE"] as const)(
+    "drops rejected %s attempts and clears stale alerts when switching actions", async code => {
+      const requests: string[] = [];
+      const h = setupHarness({
+        bridge: { cloudPublishRevision: async req => {
+          requests.push(req.publishOpId);
+          throw new Error(serializePublishFailure({
+            stage: "create", code, status: 413, retryable: false, reference: "P7K4Q2",
+            totalBytes: 35_363_814, maxTotalBytes: 30 * 1048576,
+          }));
+        } },
+        onCaptureCleanCover: async () => null,
+      });
+      await h.panel.refreshAuthStatus();
+      expect(h.container.querySelector('[data-cloud-action="run-full-ship-check"]')).toBeNull();
+      expect(h.container.querySelector('[data-cloud-action="publish"]')?.textContent).toBe("一键发布");
+      await h.panel.handlePrimaryPublishClick();
+      const alert = h.container.querySelector('[data-cloud-alert="form-error"]')?.textContent;
+      expect(alert).toContain("诊断码 P7K4Q2");
+      if (code === "BUNDLE_TOO_LARGE") expect(alert).toContain("33.73 MiB，超过当前云端 30 MiB 上限");
+      await h.panel.captureCleanCover();
+      expect(h.container.querySelector('[data-cloud-alert="form-error"]')).toBeNull();
+      await h.panel.handlePrimaryPublishClick();
+      expect(requests).toEqual(["op-1", "op-2"]);
+      expect(h.bridge.cloudListMyReleases).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("keeps the same operation for an uncertain commit even without a progress event", async () => {
+    const requests: string[] = [];
+    const h = setupHarness({
+      bridge: { cloudPublishRevision: async req => {
+        requests.push(req.publishOpId);
+        if (requests.length === 2) throw new Error(serializePublishFailure({
+          stage: "create", code: "BUNDLE_TOO_LARGE", status: 413, reference: "C8F217",
+        }));
+        throw new Error(serializePublishFailure({
+          stage: "commit", code: "INTERNAL_ERROR", status: 500, reference: "B9D017",
+        }));
+      } },
+    });
+    await h.panel.refreshAuthStatus();
+    await h.panel.handlePrimaryPublishClick();
+    expect(h.container.querySelector('[data-cloud-alert="form-error"]')?.textContent).toContain("暂未确认发布结果");
+    await h.panel.handlePrimaryPublishClick();
+    await h.panel.handlePrimaryPublishClick();
+    expect(requests).toEqual(["op-1", "op-1", "op-1"]);
+    expect(h.bridge.cloudListMyReleases).toHaveBeenCalledTimes(1);
+  });
+
   it("Bug 2 Workbench: fetches authoritative server pointer before publish, reuses publishOpId on transient retry, and preserves draft on 409 conflict", async () => {
     const remoteLatest = makeRelease({
       releaseId: "relauth000000001",
@@ -1849,7 +1879,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
   it("R5-B: LAN quick public link publishes clean verified v1 in 1 explicit click (0 saves, 0 ship checks), pins expectedArtifactDigestHex, and distinguishes cloud vs local revision", async () => {
     const V2_HEX = "b".repeat(64);
     const stableUrl = "https://play.bigsmart.cc/p/sunlit-cove-v2";
-    const onRunFullShipCheck = vi.fn(async () => {});
     const onStageGuardAction = vi.fn(async () => ({ ok: true }));
     const capturedReqs: Array<Record<string, unknown>> = [];
     const cloudPublishRevision = vi.fn(async (req: Record<string, unknown>) => {
@@ -1893,7 +1922,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
         message: "Passed",
         artifactDigestHex: V2_HEX,
       }),
-      onRunFullShipCheck,
       onStageGuardAction,
       bridge: {
         cloudListMyReleases: vi.fn(async () => ({
@@ -1924,7 +1952,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
 
     // Exactly 1 publish, 0 saves, 0 ship checks, defaults strictly Unlisted + Remix off + digest pinned
     expect(cloudPublishRevision).toHaveBeenCalledTimes(1);
-    expect(onRunFullShipCheck).not.toHaveBeenCalled();
     expect(onStageGuardAction).not.toHaveBeenCalled();
     expect(cloudPublishRevision).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2191,7 +2218,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     };
     let shipOutcome: "fail" | "pass" | "drift_after_check" | "close_during_check" | "switch_account" = "fail";
 
-    const onRunFullShipCheck = vi.fn(async () => {});
     const onEnsureShipCheckReadiness = vi.fn(async () => {
       if (shipOutcome === "fail") {
         shipState = {
@@ -2226,7 +2252,7 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       target: currentTarget,
       getStageGuard: () => ({ kind: "ready", target: currentTarget }),
       getShipCheckState: () => shipState,
-      onRunFullShipCheck, onEnsureShipCheckReadiness,
+      onEnsureShipCheckReadiness,
       onPrepareBeforePublish: async (expected) => {
         if (expected && expected.artifactDigestHex !== currentTarget.artifactDigestHex) {
           return { ok: false, reason: "Digest drifted" };
@@ -2260,14 +2286,12 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
 
     // 1) Failure -> exactly 0 full checks, 0 uploads
     await h.panel.verifyAndPublish();
-    expect(onRunFullShipCheck).not.toHaveBeenCalled();
     expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
 
     // 2) Modal closed during readiness refresh -> 0 uploads
     shipState = { revKey: "sess-a:3", status: "needs_check", message: "Needs check", artifactDigestHex: V3_HEX };
     shipOutcome = "close_during_check";
     await h.panel.verifyAndPublish();
-    expect(onRunFullShipCheck).not.toHaveBeenCalled();
     expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
     modalOpen = true;
 
@@ -2275,7 +2299,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     shipState = { revKey: "sess-a:3", status: "needs_check", message: "Needs check", artifactDigestHex: V3_HEX };
     shipOutcome = "drift_after_check";
     await h.panel.verifyAndPublish();
-    expect(onRunFullShipCheck).not.toHaveBeenCalled();
     expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
     currentTarget = makeTarget({ revision: 3, casVersion: 5, artifactDigestHex: V3_HEX });
     h.setTarget(currentTarget);
@@ -2285,7 +2308,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     activeAuthUserId = "usr-other-author";
     shipOutcome = "switch_account";
     await h.panel.verifyAndPublish();
-    expect(onRunFullShipCheck).not.toHaveBeenCalled();
     expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
 
     // 5) Clean pass -> 0 full checks, 1 publish with pinned expectedArtifactDigestHex
@@ -2293,7 +2315,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     shipOutcome = "pass";
     const pubRes = await h.panel.verifyAndPublish();
     expect(pubRes).not.toBeNull();
-    expect(onRunFullShipCheck).not.toHaveBeenCalled();
     expect(h.bridge.cloudPublishRevision).toHaveBeenCalledTimes(1);
     expect(h.bridge.cloudPublishRevision).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2713,10 +2734,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       let state: CloudShipCheckState = {
         revKey: "sess-a:5", status: "failed", message: "Failed", artifactDigestHex: "e".repeat(64),
       };
-      const run = vi.fn(async () => {
-        state = { ...state, status: "passed" };
-        return true;
-      });
       const ensure = vi.fn(async () => {
         state = { ...state, status: "passed" };
         if (mismatch === "missing") return null;
@@ -2729,12 +2746,11 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       });
       const h = setupHarness({
         target, getStageGuard: () => ({ kind: "ready", target: current }),
-        getShipCheckState: () => state, onRunFullShipCheck: run, onEnsureShipCheckReadiness: ensure,
+        getShipCheckState: () => state, onEnsureShipCheckReadiness: ensure,
       });
       await h.panel.refreshAll();
       if (visibility === "public") h.container.querySelector('[data-cloud-visibility="public"]')!.click();
       expect(await h.panel.handlePrimaryPublishClick()).toBeNull();
-      expect(run).not.toHaveBeenCalled();
       expect(ensure).toHaveBeenCalledTimes(1);
       expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
     }
@@ -2752,14 +2768,12 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
         message: 'Visual review v2 requires visualDeliveryStatus="visual_passed" (legacy proxy verdict is not sufficient)',
         artifactDigestHex: V5_HEX,
       };
-      const onRunFullShipCheck = vi.fn(async () => true);
       const onEnsureShipCheckReadiness = vi.fn(async () => shipState);
 
       const h = setupHarness({
         target,
         getStageGuard: () => ({ kind: "ready", target }),
         getShipCheckState: () => shipState,
-        onRunFullShipCheck,
         onEnsureShipCheckReadiness,
         bridge: {
           cloudPublishRevision: vi.fn(async (req) => ({
@@ -2782,7 +2796,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       expect(await h.panel.handlePrimaryPublishClick()).toBeNull();
       const published = await pendingPublish;
       expect(published).not.toBeNull();
-      expect(onRunFullShipCheck).not.toHaveBeenCalled();
       expect(onEnsureShipCheckReadiness).toHaveBeenCalledTimes(2);
       expect(h.bridge.cloudPublishRevision).toHaveBeenCalledTimes(1);
       expect(h.bridge.cloudPublishRevision).toHaveBeenCalledWith(
@@ -2810,7 +2823,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       message: "Failed",
       artifactDigestHex: V5_HEX,
     };
-    const blockedRun = vi.fn(async () => true);
     const blockedEnsure = vi.fn(async () => {
       blockedState = {
         revKey: "sess-a:5",
@@ -2824,12 +2836,10 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       target: targetBlocked,
       getStageGuard: () => ({ kind: "ready", target: targetBlocked }),
       getShipCheckState: () => blockedState,
-      onRunFullShipCheck: blockedRun,
       onEnsureShipCheckReadiness: blockedEnsure,
     });
     await hBlocked.panel.refreshAll();
     expect(await hBlocked.panel.handlePrimaryPublishClick()).toBeNull();
-    expect(blockedRun).not.toHaveBeenCalled();
     expect(blockedEnsure).toHaveBeenCalledTimes(1);
     expect(hBlocked.bridge.cloudPublishRevision).not.toHaveBeenCalled();
     const blockedAlert = hBlocked.container.querySelector('[data-cloud-alert="form-error"]')?.textContent ?? "";
@@ -2849,7 +2859,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
         message: "Failed",
         artifactDigestHex: V5_HEX,
       }),
-      onRunFullShipCheck: vi.fn(async () => true),
       onEnsureShipCheckReadiness: vi.fn(() => ensureDeferred.promise),
       isModalOpen: () => modalOpen,
     });

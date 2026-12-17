@@ -1470,6 +1470,11 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
 
       if (!navigationError) {
         try {
+          // Auto-start games can advance dozens of ticks during boot and the first screenshot.
+          // The recorder tolerates an absent hook until the first playing sample.
+          if (gameplayMode === "generic-interactive") {
+            await evalVoid(ctrlHandle, inPageInstallRecorder(gameplayMode, hasExtendedProbes), params.signal);
+          }
           await waitForBootReady(ctrlHandle, params.profile.bootTimeoutMs, params.profile.requiresPressMakeHook, params.signal);
           await sleep(180, params.signal);
           tracePt(params.startMs, ctrlTag, `boot ready (paintSeq=${ctrlHandle.getPaintSeq()})`);
@@ -1572,7 +1577,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         }
       }
 
-      if (!navigationError && probe.hasHook) {
+      if (!navigationError && probe.hasHook && gameplayMode !== "generic-interactive") {
         await evalVoid(ctrlHandle, inPageInstallRecorder(gameplayMode, hasExtendedProbes), params.signal);
       }
 
@@ -2154,7 +2159,14 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           if (!snapAfterRes.ok) {
             postRestartDrained.violations.push(`post-restart snapshot malformed: ${snapAfterRes.error}`);
           }
-          const maxCtrlTick = ctrlDrained.points.at(-1)?.tick;
+          const recordRestart = async (startTick: number) => {
+            const drained = await recordRestartTrajectory(inputHandle, startTick, ctrlDrained.points, gameplayMode, params.signal);
+            tracePt(params.startMs, inputTag, `post-restart trajectory endTick=${drained.points.at(-1)?.tick} samples=${drained.points.length}`);
+            postRestartDrained = {
+              points: drained.points,
+              violations: [...postRestartDrained.violations, ...drained.violations],
+            };
+          };
           if (snapAfterRestart && snapAfterRestart.phase === "menu") {
             await evalVoid(inputHandle, IN_PAGE_CLEAR_RECORDER_FN, params.signal);
             await triggerRealStart(inputHandle, vp, trace, params.signal);
@@ -2176,32 +2188,10 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
                   `post-restart start changed seed/scene: got (seed=${afterMenuStartRes.snapshot.seed}, scene=${afterMenuStartRes.snapshot.sceneId}), expected (seed=${params.seed}, scene=${params.startSceneId})`,
                 );
               }
-              const reachedRb = await waitForRecordedTick(
-                inputHandle,
-                postRestartRecordingEndTick(afterMenuStartRes.snapshot.tick, maxCtrlTick),
-                3000,
-                params.signal,
-              );
-              const drained = await drainRecordedTrajectory(inputHandle, params.signal, gameplayMode);
-              tracePt(params.startMs, inputTag, `post-restart trajectory reachedTick=${reachedRb} samples=${drained.points.length}`);
-              postRestartDrained = {
-                points: drained.points,
-                violations: [...postRestartDrained.violations, ...drained.violations],
-              };
+              await recordRestart(afterMenuStartRes.snapshot.tick);
             }
           } else if (snapAfterRestart && snapAfterRestart.phase === "playing") {
-            const reachedRb = await waitForRecordedTick(
-              inputHandle,
-              postRestartRecordingEndTick(snapAfterRestart.tick, maxCtrlTick),
-              3000,
-              params.signal,
-            );
-            const drained = await drainRecordedTrajectory(inputHandle, params.signal, gameplayMode);
-            tracePt(params.startMs, inputTag, `post-restart trajectory reachedTick=${reachedRb} samples=${drained.points.length}`);
-            postRestartDrained = {
-              points: drained.points,
-              violations: [...postRestartDrained.violations, ...drained.violations],
-            };
+            await recordRestart(snapAfterRestart.tick);
           }
         } catch (err) {
           if ((err as Error).name === "AbortError") throw err;
@@ -3273,11 +3263,31 @@ async function readSnapshotSafe(
   }
 }
 
+export async function recordRestartTrajectory(
+  handle: ElectronPlaytestPageHandle,
+  startTick: number,
+  control: DrainedTrajectory["points"],
+  gameplayMode: GameplayVerificationMode,
+  signal?: AbortSignal,
+): Promise<DrainedTrajectory> {
+  const target = postRestartRecordingEndTick(startTick, control.at(-1)?.tick);
+  const ends = gameplayMode === "generic-interactive"
+    ? new Set(control.filter(point => point.tick >= target).map(point => point.tick)) : undefined;
+  if (ends) {
+    // Freeze the first shared endpoint in-page, even if several physics steps
+    // run before the next CDP poll. Only send validated numeric ticks.
+    await evalVoid(handle, `window.__pmRestartEnds = new Set(${JSON.stringify([...ends])})`, signal);
+  }
+  await waitForRecordedTick(handle, target, 3000, signal, ends);
+  return drainRecordedTrajectory(handle, signal, gameplayMode);
+}
+
 async function waitForRecordedTick(
   handle: ElectronPlaytestPageHandle,
   targetTick: number,
   timeoutMs: number,
   signal?: AbortSignal,
+  restartEnds?: ReadonlySet<number>,
 ): Promise<number> {
   const deadline = Date.now() + timeoutMs;
   let lastTick = 0;
@@ -3295,10 +3305,11 @@ async function waitForRecordedTick(
     });
     if (last) {
       lastTick = last.tick;
-      if (last.tick >= targetTick || last.phase !== "playing") return lastTick;
+      if (last.phase !== "playing" || (restartEnds ? restartEnds.has(last.tick) : last.tick >= targetTick)) return lastTick;
     }
     await sleep(30, signal);
   }
+  if (restartEnds) throw new Error(`Insufficient restart evidence: timed out waiting for an exact control sample at or after tick ${targetTick}`);
   return lastTick;
 }
 
