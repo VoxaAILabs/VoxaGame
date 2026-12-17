@@ -4,6 +4,7 @@ import {
   serializePublishFailure,
   type CloudBeginBrowserLoginResult,
   type CloudDesktopAuthStatus,
+  type CloudDesktopCoverPreview,
   type CloudDesktopPublishRequest,
   type CloudDesktopPublishResult,
   type CloudDesktopSaveCoverResult,
@@ -539,6 +540,78 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       setTarget,
     };
   }
+
+  it("waits for the exact preview before one-click publish and ignores stale revision responses", async () => {
+    const first = deferred<CloudDesktopCoverPreview>();
+    const second = deferred<CloudDesktopCoverPreview>();
+    const cloudResolveCloudCover = vi.fn(({ revision }) => revision === 3 ? first.promise : second.promise);
+    const h = setupHarness({
+      target: makeTarget({ artifactDigestHex: "a".repeat(64) }),
+      bridge: { cloudResolveCloudCover },
+    });
+    await h.panel.refreshAll();
+    expect(h.container.querySelector(".pm-pub-thumb-img")).toBeNull();
+    h.setTarget(makeTarget({ revision: 4, artifactDigestHex: "b".repeat(64) }));
+    h.panel.notifyWorkspaceChanged();
+    expect(cloudResolveCloudCover).toHaveBeenCalledTimes(2);
+    const publishing = h.panel.handlePrimaryPublishClick();
+    first.resolve({ source: "poster", hasPoster: true, coverDataUrl: "data:image/webp;base64,OLD", coverSha256Hex: "c".repeat(64) });
+    await flushMicrotasks();
+    expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
+    expect(h.container.querySelector(".pm-pub-thumb-img")).toBeNull();
+    second.resolve({ source: "poster", hasPoster: true, coverDataUrl: "data:image/webp;base64,NEW", coverSha256Hex: "d".repeat(64) });
+    await publishing;
+    expect(h.bridge.cloudPublishRevision).toHaveBeenCalledWith(expect.objectContaining({
+      revision: 4, expectedArtifactDigestHex: "b".repeat(64), expectedCoverSha256Hex: "d".repeat(64),
+    }));
+  });
+
+  it("shows Use Game Poster only for an override and previews the restored bytes", async () => {
+    const cloudResolveCloudCover = vi.fn(async () => ({
+      source: "poster" as const, hasPoster: true,
+      coverDataUrl: "data:image/webp;base64,POSTER", coverSha256Hex: "d".repeat(64),
+    }));
+    const h = setupHarness({
+      target: makeTarget({ artifactDigestHex: "a".repeat(64) }), locale: "en-US",
+      bridge: { cloudResolveCloudCover },
+      onCaptureCleanCover: async () => ({
+        ok: true, width: 1280, height: 720, bytes: 1000, mimeType: "image/webp", extension: "webp",
+        captureMode: "clean_hudless", coverDataUrl: "data:image/webp;base64,MANUAL", coverSha256Hex: "b".repeat(64),
+      }),
+    });
+    await h.panel.refreshAll();
+    const restore = () => h.container.querySelector('[data-cloud-action="use-game-poster"]');
+    expect(restore()).toBeNull();
+    expect(h.container.querySelector(".pm-pub-thumb-img")?.src).toBe("data:image/webp;base64,POSTER");
+    await h.panel.captureCleanCover();
+    expect(h.container.querySelector(".pm-pub-thumb-img")?.src).toBe("data:image/webp;base64,MANUAL");
+    expect(restore()?.textContent).toBe("Use Game Poster");
+    restore()!.click();
+    await flushMicrotasks();
+    expect(cloudResolveCloudCover).toHaveBeenLastCalledWith(expect.objectContaining({ useGamePoster: true }));
+    expect(h.container.querySelector(".pm-pub-thumb-img")?.src).toBe("data:image/webp;base64,POSTER");
+    expect(restore()).toBeNull();
+  });
+
+  it("auto-captures a missing cover once and never submits an old project thumbnail on failure", async () => {
+    const target = makeTarget({ artifactDigestHex: "a".repeat(64) });
+    const capture = vi.fn(async (): Promise<CloudDesktopSaveCoverResult> => ({
+      ok: true, width: 1280, height: 720, bytes: 1000, mimeType: "image/webp", extension: "webp",
+      captureMode: "stage_fallback", coverDataUrl: "data:image/webp;base64,AUTO", coverSha256Hex: "b".repeat(64),
+    }));
+    const h = setupHarness({ target, bridge: { cloudResolveCloudCover: async () => null }, onCaptureCleanCover: capture });
+    await h.panel.refreshAll();
+    h.panel.notifyWorkspaceChanged();
+    expect(capture).toHaveBeenCalledExactlyOnceWith(target, true);
+    expect(h.container.querySelector(".pm-pub-thumb-img")?.src).toBe("data:image/webp;base64,AUTO");
+    expect(h.container.querySelector('[data-cloud-action="use-game-poster"]')).toBeNull();
+    capture.mockRejectedValueOnce(new Error("capture unavailable"));
+    h.setTarget(makeTarget({ revision: 4, artifactDigestHex: "e".repeat(64) }));
+    h.panel.notifyWorkspaceChanged();
+    expect(await h.panel.publish()).toBeNull();
+    expect(h.container.querySelector(".pm-pub-thumb-img")).toBeNull();
+    expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
+  });
 
   it("switches cleanly between Share Link (default) and Export (with self-host legacy disclosure) and supports LAN quick jump", async () => {
     const onExportSingleHtml = vi.fn();

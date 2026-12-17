@@ -21,6 +21,7 @@ import {
   type CloudBeginBrowserLoginResult,
   type CloudCoverCaptureMode,
   type CloudDesktopAuthStatus,
+  type CloudDesktopCoverPreview,
   type CloudDesktopPublishResult,
   type CloudDesktopSaveCoverResult,
   type CloudLocalReleaseReceipt,
@@ -242,8 +243,10 @@ export interface CloudPublishPanelOptions {
   readonly onExportSingleHtml?: () => Promise<void> | void;
   readonly onExportZip?: () => Promise<void> | void;
   readonly onCaptureCover?: () => void;
+  readonly onCoverChanged?: (target: CloudPublishTargetInfo) => void;
   readonly onCaptureCleanCover?: (
     target: CloudPublishTargetInfo,
+    automatic?: boolean,
   ) => Promise<CloudDesktopSaveCoverResult | null>;
   readonly getShipCheckState?: (target: CloudPublishTargetInfo) => CloudShipCheckState | null;
   readonly onEnsureShipCheckReadiness?: (
@@ -516,10 +519,10 @@ function buildPublishOperationFingerprint(params: {
   readonly allowRemix?: boolean;
   readonly remixedFromReleaseId?: string;
   readonly includeCover: boolean;
-  readonly coverDataUrl: string | null;
+  readonly coverFingerprint: string | null;
 }): string {
-  const coverSig = params.includeCover && params.coverDataUrl
-    ? `${params.coverDataUrl.length}:${hashStableString(params.coverDataUrl)}`
+  const coverSig = params.includeCover && params.coverFingerprint
+    ? `${params.coverFingerprint.length}:${hashStableString(params.coverFingerprint)}`
     : params.includeCover
       ? "workspace-cover"
       : "none";
@@ -665,6 +668,9 @@ export class CloudPublishPanel {
   private includeCover = true;
   private coverDataUrl: string | null = null;
   private coverMeta: CloudCoverCaptureMeta | null = null;
+  private coverTarget: CloudPublishTargetInfo | null = null;
+  private coverPreview: CloudDesktopCoverPreview | null = null;
+  private coverSync: Promise<void> | null = null;
   private capturingCover = false;
   private coverCaptureError = "";
   private verifyThenPublishInFlight = false;
@@ -804,6 +810,7 @@ export class CloudPublishPanel {
       this.endUnsubmittedIntent();
     }
     this.mode = nextMode;
+    this.syncCoverWithTarget();
     this.opts.onModeChange?.(nextMode);
     this.render();
   }
@@ -841,6 +848,7 @@ export class CloudPublishPanel {
 
   /** Cancels any unsubmitted pre-commit intent when the Cloud Publish modal closes. */
   notifyModalClosed(): void {
+    this.coverTarget = null;
     this.endUnsubmittedIntent();
   }
 
@@ -919,6 +927,9 @@ export class CloudPublishPanel {
     this.allowRemix = false;
     this.projectSlug = "";
     this.includeCover = true;
+    this.coverTarget = null;
+    this.coverSync = null;
+    this.coverPreview = null;
     this.coverDataUrl = null;
     this.coverMeta = null;
     this.capturingCover = false;
@@ -1072,7 +1083,7 @@ export class CloudPublishPanel {
       allowRemix: this.allowRemix,
       projectSlug: this.projectSlug,
       includeCover: this.includeCover,
-      coverDataUrl: this.coverDataUrl,
+      coverDataUrl: this.opts.bridge.cloudResolveCloudCover ? null : this.coverDataUrl,
       coverMeta: this.coverMeta ? { ...this.coverMeta } : null,
     });
   }
@@ -1093,6 +1104,11 @@ export class CloudPublishPanel {
   }
 
   private syncDraftWithTarget(): void {
+    this.syncDraftFields();
+    this.syncCoverWithTarget();
+  }
+
+  private syncDraftFields(): void {
     const target = this.getEffectiveDraftSource();
     const nextKey = makeDraftKey(target);
     if (!target || !nextKey) {
@@ -1336,9 +1352,76 @@ export class CloudPublishPanel {
     this.coverCaptureError = "";
   }
 
-  async captureCleanCover(): Promise<CloudDesktopSaveCoverResult | null> {
+  private syncCoverWithTarget(useGamePoster = false): void {
+    const resolve = this.opts.bridge.cloudResolveCloudCover;
+    if (!resolve || this.publishBusy) return;
+    const target = this.mode === "pressmake-cloud" && this.isModalVisible() ? this.getReadyTarget() : null;
+    if (!useGamePoster && target && isSameCloudPublishTarget(this.coverTarget, target)) return;
+    // Separate requests can share the same target object after a close/reopen.
+    const request = target ? { ...target } : null;
+    this.coverTarget = request;
+    this.coverSync = null;
+    this.coverCaptureError = "";
+    if (!useGamePoster) {
+      this.coverPreview = null;
+      this.coverDataUrl = null;
+      this.coverMeta = null;
+    }
+    if (!target?.artifactDigestHex) return;
+    const { projectId, projectSessionId, revision, artifactDigestHex } = target;
+    const current = () => this.coverTarget === request && this.isModalVisible() &&
+      isSameCloudPublishTarget(this.getReadyTarget(), target);
+    this.coverSync = resolve({
+      projectId, projectSessionId, revision, artifactDigestHex, ...(useGamePoster ? { useGamePoster } : {}),
+    }).then(async preview => {
+      if (!current()) return;
+      if (!preview && !useGamePoster) {
+        const saved = await this.opts.onCaptureCleanCover?.(target, true);
+        if (!current()) return;
+        if (saved?.coverSha256Hex) {
+          preview = {
+            source: "stage_auto", hasPoster: false,
+            coverDataUrl: saved.coverDataUrl, coverSha256Hex: saved.coverSha256Hex,
+          };
+        }
+      }
+      if (!preview || !isSafeCoverPreviewSrc(preview.coverDataUrl)) throw new Error();
+      this.coverPreview = preview;
+      this.coverDataUrl = preview.coverDataUrl;
+      this.coverMeta = null;
+      if (useGamePoster) this.includeCover = true;
+      this.persistActiveDraft();
+      this.opts.onCoverChanged?.(target);
+    }).catch(() => {
+      if (current()) this.coverCaptureError = this.opts.t("pmCloud.cover.unavailable");
+    }).finally(() => {
+      if (this.coverTarget === request) {
+        this.coverSync = null;
+        this.render();
+      }
+    });
+  }
+
+  private async uploadCover(target: CloudPublishTargetInfo, file: File): Promise<CloudDesktopSaveCoverResult> {
+    if (file.size > CLOUD_LIMITS.maxCoverBytes || !/^image\/(png|webp|jpeg)$/.test(file.type)) throw new Error();
+    const imageDataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    if (!this.isModalVisible() || !isSameCloudPublishTarget(this.getReadyTarget(), target)) throw new Error();
+    return this.opts.bridge.cloudSaveCloudCover!({
+      projectId: target.projectId, projectSessionId: target.projectSessionId,
+      captureMode: "custom_upload", imageDataUrl,
+      ...(target.artifactDigestHex ? { target: { revision: target.revision, artifactDigestHex: target.artifactDigestHex } } : {}),
+    });
+  }
+
+  async captureCleanCover(file?: File): Promise<CloudDesktopSaveCoverResult | null> {
     if (this.capturingCover || this.publishBusy || this.stageGuardActionBusy ||
-        this.verifyThenPublishInFlight || this.quickFlowBusy || !this.opts.onCaptureCleanCover) {
+        this.verifyThenPublishInFlight || this.quickFlowBusy || this.coverSync ||
+        (file ? !this.opts.bridge.cloudSaveCloudCover : !this.opts.onCaptureCleanCover)) {
       return null;
     }
     const target = this.getReadyTarget();
@@ -1346,19 +1429,23 @@ export class CloudPublishPanel {
 
     this.persistActiveDraft();
     const gen = this.generation;
-    const draftKey = makeDraftKey(target);
     this.capturingCover = true;
     this.clearActionErrors();
     this.render();
     try {
-      const saved = await this.opts.onCaptureCleanCover(target);
-      if (gen !== this.generation || makeDraftKey(this.opts.getTarget()) !== draftKey) {
+      const saved = file ? await this.uploadCover(target, file) : await this.opts.onCaptureCleanCover!(target);
+      if (gen !== this.generation || !isSameCloudPublishTarget(this.getReadyTarget(), target)) {
         return null;
       }
       if (saved) {
         if (isSafeCoverPreviewSrc(saved.coverDataUrl)) {
           this.coverDataUrl = saved.coverDataUrl;
         }
+        this.coverPreview = saved.coverSha256Hex ? {
+          source: file ? "upload" : "stage_manual", hasPoster: this.coverPreview?.hasPoster ?? false,
+          coverDataUrl: saved.coverDataUrl, coverSha256Hex: saved.coverSha256Hex,
+        } : null;
+        this.opts.onCoverChanged?.(target);
         this.coverMeta = {
           width: saved.width,
           height: saved.height,
@@ -1368,7 +1455,7 @@ export class CloudPublishPanel {
         };
         this.includeCover = true;
         this.persistActiveDraft();
-        this.opts.showToast?.(
+        if (!file) this.opts.showToast?.(
           this.opts.t("pmCloud.cover.capturedToast", {
             width: saved.width,
             height: saved.height,
@@ -1378,10 +1465,10 @@ export class CloudPublishPanel {
       }
       return saved;
     } catch (err) {
-      if (gen !== this.generation || makeDraftKey(this.opts.getTarget()) !== draftKey) {
+      if (gen !== this.generation || !isSameCloudPublishTarget(this.getReadyTarget(), target)) {
         return null;
       }
-      const msg = this.opts.t("pmCloud.cover.captureError", {
+      const msg = file ? this.opts.t("pmCloud.cover.uploadError") : this.opts.t("pmCloud.cover.captureError", {
         error: formatPublishErrorReason(err, { locale: detectLocaleFromTranslator(this.opts.t) }),
       });
       this.coverCaptureError = msg;
@@ -2241,6 +2328,18 @@ export class CloudPublishPanel {
       return null;
     }
 
+    if (this.capturingCover) return null;
+    if (this.includeCover && this.opts.bridge.cloudResolveCloudCover) {
+      const flow = this.quickFlowSeq;
+      if (this.coverSync) await this.coverSync;
+      if (!this.isFlowCurrent(flow) || this.publishBusy || !this.matchesAuthor(author) ||
+          !isSameCloudPublishTarget(this.getReadyTarget(), target)) return null;
+      if (!this.coverPreview || !isSameCloudPublishTarget(this.coverTarget, target)) {
+        this.formError = this.opts.t("pmCloud.cover.unavailable");
+        this.render();
+        return null;
+      }
+    }
     const validated = this.validatePublishForm(target);
     if (!validated) return null;
     const gen = this.generation;
@@ -2249,13 +2348,14 @@ export class CloudPublishPanel {
     const expectedDigestHex = target.artifactDigestHex?.toLowerCase();
     const conflictMessage = this.opts.t("pmCloud.result.revisionConflictHint");
     const includeCover = this.includeCover;
+    const expectedCoverSha256Hex = includeCover ? this.coverPreview?.coverSha256Hex : undefined;
     const fingerprint = buildPublishOperationFingerprint({
       ...validated,
       projectKey: target.projectId,
       revision: target.revision,
       ...(expectedDigestHex ? { artifactDigestHex: expectedDigestHex } : {}),
       includeCover,
-      coverDataUrl: this.coverDataUrl,
+      coverFingerprint: expectedCoverSha256Hex ?? this.coverDataUrl,
     });
     const opKey = JSON.stringify([author.portalOrigin, author.user.id, fingerprint]);
     const attempt = this.pendingPublishAttempts.get(opKey);
@@ -2364,6 +2464,7 @@ export class CloudPublishPanel {
         tags: [...metadata.tags],
         visibility: metadata.visibility,
         includeCover,
+        ...(expectedCoverSha256Hex ? { expectedCoverSha256Hex } : {}),
         ...(metadata.projectSlug ? { projectSlug: metadata.projectSlug } : {}),
         ...(metadata.expectedLatestReleaseId ? { expectedLatestReleaseId: metadata.expectedLatestReleaseId } : {}),
         ...(metadata.allowRemix ? { allowRemix: true } : {}),
@@ -2422,6 +2523,9 @@ export class CloudPublishPanel {
       if (!isCurrent()) return null;
       const locale = detectLocaleFromTranslator(this.opts.t);
       const reference = failure ? tr("诊断码 ", " Reference ", locale) + failure.reference : "";
+      if (code === "COVER_INVALID" && this.opts.bridge.cloudResolveCloudCover) {
+        this.coverTarget = null;
+      }
       if (isRevisionConflictError(err, code)) {
         this.projectPointer = null;
         this.publishError = conflictMessage + reference;
@@ -2442,6 +2546,7 @@ export class CloudPublishPanel {
       if (this.activePublish === active) {
         this.activePublish = null;
         this.publishBusy = false;
+        this.syncCoverWithTarget();
         if (active.attempt && isSameCloudPublishTarget(this.getReadyTarget(), target)) {
           void this.opts.onEnsureShipCheckReadiness?.(target).then(() => this.notifyShipCheckChanged()).catch(() => {});
         }
@@ -3427,11 +3532,10 @@ export class CloudPublishPanel {
     const gameStrip = document.createElement("div");
     gameStrip.className = "pm-pub-game-strip";
 
-    const effectiveCoverSrc = isSafeCoverPreviewSrc(this.coverDataUrl)
-      ? this.coverDataUrl!
-      : isSafeCoverPreviewSrc(draftSource?.coverDataUrl)
-        ? draftSource!.coverDataUrl!
-        : null;
+    const preview = this.opts.bridge.cloudResolveCloudCover
+      ? this.coverPreview?.coverDataUrl
+      : this.coverDataUrl ?? draftSource?.coverDataUrl;
+    const effectiveCoverSrc = isSafeCoverPreviewSrc(preview) ? preview! : null;
 
     const thumb = document.createElement("div");
     thumb.className = effectiveCoverSrc ? "pm-pub-thumb" : "pm-pub-thumb is-fallback";
@@ -3854,9 +3958,7 @@ export class CloudPublishPanel {
 
     // Cover toggle + optional clean HD capture
     const coverControls = document.createElement("div");
-    coverControls.className = "pm-pub-account-row";
-    coverControls.style.borderTop = "none";
-    coverControls.style.paddingTop = "0";
+    coverControls.className = "pm-pub-account-row pm-pub-cover-actions";
 
     const coverLabel = document.createElement("label");
     coverLabel.className = "pm-pub-check-row";
@@ -3874,12 +3976,46 @@ export class CloudPublishPanel {
     coverLabel.append(coverCheck, coverSpan);
     coverControls.appendChild(coverLabel);
 
+    const coverBusy = formDisabled || this.capturingCover || Boolean(this.coverSync);
+    if (this.coverPreview?.hasPoster && this.coverPreview.source !== "poster") {
+      const poster = document.createElement("button");
+      poster.type = "button";
+      poster.className = "pm-pub-btn-ghost";
+      poster.dataset.cloudAction = "use-game-poster";
+      poster.disabled = coverBusy;
+      poster.textContent = t("pmCloud.cover.usePoster");
+      poster.addEventListener("click", () => {
+        this.syncCoverWithTarget(true);
+        this.render();
+      });
+      coverControls.appendChild(poster);
+    }
+    if (this.opts.bridge.cloudSaveCloudCover && this.opts.bridge.cloudResolveCloudCover) {
+      const upload = document.createElement("button");
+      upload.type = "button";
+      upload.className = "pm-pub-btn-ghost";
+      upload.dataset.cloudAction = "upload-cover";
+      upload.disabled = coverBusy || !this.getReadyTarget();
+      upload.textContent = t("pmCloud.cover.upload");
+      upload.addEventListener("click", () => {
+        const target = this.getReadyTarget();
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = "image/png,image/jpeg,image/webp";
+        input.addEventListener("change", () => {
+          const file = input.files?.[0];
+          if (target && file && isSameCloudPublishTarget(this.getReadyTarget(), target)) void this.captureCleanCover(file);
+        });
+        input.click();
+      });
+      coverControls.appendChild(upload);
+    }
     if (typeof this.opts.onCaptureCleanCover === "function") {
       const btnCaptureHd = document.createElement("button");
       btnCaptureHd.type = "button";
       btnCaptureHd.className = "pm-pub-btn-ghost";
       btnCaptureHd.dataset.cloudAction = "capture-clean-cover";
-      btnCaptureHd.disabled = formDisabled || this.capturingCover;
+      btnCaptureHd.disabled = coverBusy || !this.getReadyTarget();
       btnCaptureHd.textContent = this.capturingCover
         ? t("pmCloud.cover.capturingBtn")
         : t("pmCloud.cover.captureHdBtn");

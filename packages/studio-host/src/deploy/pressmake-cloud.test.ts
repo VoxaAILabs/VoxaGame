@@ -39,7 +39,6 @@ import {
 } from "./pressmake-cloud.js";
 import {
   prepareSealedArtifactForCloudPublishOp,
-  resolveOptionalProjectCoverPath,
 } from "../host/cloud-publish-ops.js";
 import type { StudioHostOpsContext } from "../host/types.js";
 
@@ -187,6 +186,8 @@ describe("deploy/pressmake-cloud streaming client", () => {
         };
         expect(body.manifest.files).toHaveLength(3);
         expect(body.cover?.contentType).toBe("image/png");
+        // A later capture racing session creation must never be streamed in place of the preview.
+        await writeFile(coverPath, makeValidCoverPng(640, 360));
         sendJson(
           res,
           201,
@@ -1547,6 +1548,7 @@ describe("host/cloud-publish-ops prepareSealedArtifactForCloudPublishOp", () => 
     engineId: "phaser-2d" | "three-3d" | "godot-4";
     servingProfile: "standard-static" | "cross-origin-isolated";
     includeCover?: boolean;
+    poster?: Buffer;
     publishable?: boolean;
     requireSignedSuite?: boolean;
   }) {
@@ -1554,6 +1556,10 @@ describe("host/cloud-publish-ops prepareSealedArtifactForCloudPublishOp", () => 
     const filesDir = await makeTempDir("pm-cloud-op-files-");
     const htmlBuf = Buffer.from("<!doctype html><html><body>ok</body></html>");
     await writeFile(path.join(filesDir, "index.html"), htmlBuf);
+    if (opts.poster) {
+      await mkdir(path.join(filesDir, "assets"), { recursive: true });
+      await writeFile(path.join(filesDir, "assets/title-backdrop.png"), opts.poster);
+    }
     if (opts.includeCover) {
       await mkdir(path.join(workspaceDir, ".pressmake"), { recursive: true });
       await writeFile(path.join(workspaceDir, ".pressmake", "cover.png"), makeValidCoverPng(320, 180));
@@ -1576,6 +1582,9 @@ describe("host/cloud-publish-ops prepareSealedArtifactForCloudPublishOp", () => 
             bytes: htmlBuf.byteLength,
             sha256Hex: sha256(htmlBuf),
           },
+          ...(opts.poster ? [{
+            path: "assets/title-backdrop.png", bytes: opts.poster.length, sha256Hex: sha256(opts.poster),
+          }] : []),
         ],
       },
     }));
@@ -1686,7 +1695,7 @@ describe("host/cloud-publish-ops prepareSealedArtifactForCloudPublishOp", () => 
     expect(prepared.files).toHaveLength(1);
     expect(prepared.files[0]?.path).toBe("index.html");
     expect(prepared.files[0]?.contentType).toBe("text/html; charset=utf-8");
-    expect(prepared.coverImagePath).toMatch(/\.pressmake[\\/]cover\.png$/);
+    expect(prepared.coverImagePath).toBeUndefined(); // A local project thumbnail has no revision binding.
     expect(JSON.stringify(prepared)).not.toContain("bytesBase64");
   });
 
@@ -1736,46 +1745,21 @@ describe("host/cloud-publish-ops prepareSealedArtifactForCloudPublishOp", () => 
     expect(leaseReleased).toHaveBeenCalledWith(expect.anything(), "lease-1");
   });
 
-  it("prioritizes .pressmake/cloud-cover.{webp,png,jpg} before falling back to .pressmake/cover.png and ignores symlinks", async () => {
-    const wsDir = await makeTempDir("pm-cloud-cover-prio-");
-    const outsideDir = await makeTempDir("pm-cloud-cover-outside-");
-    const metaDir = path.join(wsDir, ".pressmake");
-    await mkdir(metaDir, { recursive: true });
-
-    const fallbackPng = path.join(metaDir, "cover.png");
-    const cloudJpg = path.join(metaDir, "cloud-cover.jpg");
-    const cloudPng = path.join(metaDir, "cloud-cover.png");
-    const cloudWebp = path.join(metaDir, "cloud-cover.webp");
-
-    // 1. Fallback to cover.png when no cloud-cover.* exists
-    await writeFile(fallbackPng, makeValidCoverPng(320, 180));
-    expect(await resolveOptionalProjectCoverPath(wsDir)).toMatch(/\.pressmake[\\/]cover\.png$/);
-
-    // 2. cloud-cover.jpg beats cover.png
-    await writeFile(cloudJpg, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
-    expect(await resolveOptionalProjectCoverPath(wsDir)).toMatch(/\.pressmake[\\/]cloud-cover\.jpg$/);
-
-    // 3. cloud-cover.png beats cloud-cover.jpg
-    await writeFile(cloudPng, makeValidCoverPng(640, 360));
-    expect(await resolveOptionalProjectCoverPath(wsDir)).toMatch(/\.pressmake[\\/]cloud-cover\.png$/);
-
-    // 4. cloud-cover.webp beats cloud-cover.png and passes inspectAndValidateCoverFile
-    await writeFile(cloudWebp, makeValidCoverWebp(1280, 720));
-    const resolvedWebp = await resolveOptionalProjectCoverPath(wsDir);
-    expect(resolvedWebp).toMatch(/\.pressmake[\\/]cloud-cover\.webp$/);
-    const inspected = await inspectAndValidateCoverFile(resolvedWebp!);
-    expect(inspected.validated).toMatchObject({
-      mimeType: "image/webp",
-      extension: "webp",
-      width: 1280,
-      height: 720,
+  it("synchronizes a legacy stage screenshot before a direct publish without opening the modal", async () => {
+    const { host, workspaceDir } = await createMockHostContext({
+      engineId: "three-3d", servingProfile: "standard-static", includeCover: true, poster: makeValidCoverPng(),
     });
-
-    // 5. Symlinked cloud-cover.webp is ignored (never escapes .pressmake) and falls back cleanly
-    await rm(cloudWebp, { force: true });
-    const outsideFile = path.join(outsideDir, "secret.webp");
-    await writeFile(outsideFile, makeValidCoverWebp(1280, 720));
-    await symlink(outsideFile, cloudWebp);
-    expect(await resolveOptionalProjectCoverPath(wsDir)).toMatch(/\.pressmake[\\/]cloud-cover\.png$/);
+    const filename = path.join(workspaceDir, ".pressmake/cloud-cover.webp");
+    const legacy = makeValidCoverWebp();
+    await writeFile(filename, legacy);
+    const request = { projectId: "proj-1", projectSessionId: "11111111-1111-4111-8111-111111111111", revision: 2 };
+    expect((await prepareSealedArtifactForCloudPublishOp(host, { ...request, includeCover: false })).coverImagePath)
+      .toBeUndefined();
+    const prepared = await prepareSealedArtifactForCloudPublishOp(host, request);
+    expect(prepared.coverImagePath).toMatch(/cloud-cover\.webp$/);
+    const inspected = await inspectAndValidateCoverFile(filename);
+    expect(inspected.validated).toMatchObject({ mimeType: "image/webp", width: 1280, height: 720 });
+    expect(prepared.coverSha256Hex).toBe(inspected.declaration.sha256Hex);
+    expect(prepared.coverSha256Hex).not.toBe(sha256(legacy));
   });
 });

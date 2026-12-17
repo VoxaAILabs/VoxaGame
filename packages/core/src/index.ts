@@ -2,6 +2,7 @@ export * from "./stage-model.js";
 export * from "./healthy-temp.js";
 export * from "./lock.js";
 export * from "./image-probe.js";
+export * from "./cover-image.js";
 export * from "./sandbox.js";
 export * from "./store.js";
 export * from "./recovery-files.js";

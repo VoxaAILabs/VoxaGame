@@ -18,7 +18,7 @@ import {
 } from "@pressmake/studio-host/main";
 import { StudioHost, renameInactiveProjectAtDirOp, type RenameInactiveProjectRequest } from "@pressmake/studio-host";
 import { expect, it, vi } from "vitest";
-import { IPC_CHANNELS, WORKBENCH_ORIGIN } from "../shared/ipc-contract.js";
+import { CLOUD_IPC_CHANNELS, IPC_CHANNELS, WORKBENCH_ORIGIN } from "../shared/ipc-contract.js";
 import { DesktopAiRuntime } from "./ai-runtime.js";
 import { CLOUD_SESSION_SECRET_KEY } from "./cloud-auth-manager.js";
 import { DesktopGodotService } from "./godot-service.js";
@@ -2221,6 +2221,7 @@ it("pre-gates public cloud uploads before reading or uploading bytes, allows byo
         options: { configuredProviders: ["cloudflare-pages"], oneClickCloudReady: true, primary: [] },
       };
     }
+    if (method === "resolveCloudCover") return null;
     if (method === "readSealedArtifactEntries") {
       if (failShipCheckAfterReading) shareStatus = "failed";
       return {
@@ -2279,6 +2280,17 @@ it("pre-gates public cloud uploads before reading or uploading bytes, allows byo
   try {
     await controller.authorizeProjectDir(root);
     await invoke(IPC_CHANNELS.openProject, { projectDir: root });
+
+    const coverRequest = { projectId, projectSessionId, revision: 2, artifactDigestHex: "a".repeat(64) };
+    await expect(invoke(CLOUD_IPC_CHANNELS.resolveCloudCover, {
+      ...coverRequest, posterPath: "../outside.png",
+    })).rejects.toThrow();
+    await expect(invoke(CLOUD_IPC_CHANNELS.resolveCloudCover, {
+      ...coverRequest, projectSessionId: "44444444-4444-4444-8444-444444444444",
+    })).rejects.toThrow();
+    expect(call.mock.calls.filter(([method]) => method === "resolveCloudCover")).toHaveLength(0);
+    await expect(invoke(CLOUD_IPC_CHANNELS.resolveCloudCover, coverRequest)).resolves.toBeNull();
+    expect(call).toHaveBeenCalledWith("resolveCloudCover", coverRequest);
 
     // item339: ready smoke reaches credential validation without automatic replay.
     shareStatus = "boot_smoke_only";

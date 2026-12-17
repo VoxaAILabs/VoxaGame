@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, readdir, readFile, realpath } from "node:fs/promises";
+import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
+import { readRegularFileBounded } from "@pressmake/core";
 import { renderCloudShareQrSvg } from "@pressmake/cloud-contract/share-qr";
 import {
   CLOUD_API_ROUTES,
@@ -797,6 +798,7 @@ export async function prepareAndScanCloudPublishManifest(
 }
 
 export interface InspectedCoverFile {
+  readonly bytes: Uint8Array;
   readonly canonicalPath: string;
   readonly declaration: CloudCoverDeclaration;
   readonly validated: ValidatedCoverImage;
@@ -826,7 +828,7 @@ export async function inspectAndValidateCoverFile(
     );
   }
   const canonicalPath = await realpath(coverImagePath);
-  const raw = await readFile(canonicalPath);
+  const raw = await readRegularFileBounded(coverImagePath, CLOUD_LIMITS.maxCoverBytes, signal);
   const validated = validateCoverImageBytes(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
   if (!validated.ok) {
     throw new PressMakeCloudApiError(validated.error.code, validated.error.message, {
@@ -836,6 +838,7 @@ export async function inspectAndValidateCoverFile(
   const sha256Hex = createHash("sha256").update(raw).digest("hex");
   return {
     canonicalPath,
+    bytes: raw,
     validated: validated.value,
     declaration: {
       bytes: raw.byteLength,
@@ -859,6 +862,7 @@ export interface PublishArtifactToPressMakeCloudParams {
   readonly expectedFiles?: readonly CloudPublishManifestFile[];
   readonly metadata: CloudReleaseMetadataInput;
   readonly coverImagePath?: string;
+  readonly expectedCoverSha256Hex?: string;
   readonly turnstileToken?: string;
   /** Explicitly asserts that `(author, projectKey)` has no published release yet (first publish). */
   readonly expectProjectAbsent?: boolean;
@@ -960,6 +964,10 @@ export async function publishArtifactToPressMakeCloud(
       inspectedCover = await inspectAndValidateCoverFile(params.coverImagePath, params.signal);
     }
 
+    if (params.expectedCoverSha256Hex && inspectedCover?.declaration.sha256Hex !== params.expectedCoverSha256Hex) {
+      throw new PressMakeCloudApiError("COVER_INVALID", "Cover changed since preview");
+    }
+
     emitProgress("creating_session", { message: "Creating cloud publish session" });
     const createBody: CloudCreatePublishSessionRequest = {
       manifest: scanned.manifest,
@@ -1018,14 +1026,7 @@ export async function publishArtifactToPressMakeCloud(
       params.signal?.throwIfAborted();
       emitProgress("uploading_cover", { message: "Uploading validated cover image" });
       const coverUrl = resolvePortalEndpointUrl(portalOrigin, session.coverUpload.uploadUrl);
-      const coverBody = createStreamingVerifiedUploadBody({
-        absPath: inspectedCover.canonicalPath,
-        relLabel: "cover",
-        expectedBytes: inspectedCover.declaration.bytes,
-        expectedSha256Hex: inspectedCover.declaration.sha256Hex,
-        onChunkBytes: () => {},
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
+      // Send the inspected, bounded snapshot even if a second modal updates the file mid-upload.
       const coverRes = await fetchFn(coverUrl, {
         method: "PUT",
         headers: {
@@ -1036,7 +1037,7 @@ export async function publishArtifactToPressMakeCloud(
           [CLOUD_UPLOAD_HEADERS.sha256]: inspectedCover.declaration.sha256Hex,
           [CLOUD_UPLOAD_HEADERS.contentLength]: String(inspectedCover.declaration.bytes),
         },
-        body: coverBody,
+        body: inspectedCover.bytes,
         duplex: "half",
         redirect: "error",
         signal: combineAbortSignals(params.signal, params.uploadTimeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS),

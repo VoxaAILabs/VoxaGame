@@ -24,6 +24,7 @@ import {
   type CloudDesktopImportRemixProjectResult,
   type CloudDesktopPortalOriginInfo,
   type CloudDesktopPublishResult,
+  type CloudDesktopCoverPreview,
   type CloudDesktopSaveCoverResult,
   type CloudFeedResponse,
   type CloudLocalReleaseReceipt,
@@ -73,6 +74,7 @@ import {
   CloudListMyReleasesRequestSchema,
   CloudRecordViewRequestSchema,
   CloudResolveProjectRequestSchema,
+  CloudResolveCloudCoverRequestSchema,
   CloudSaveCloudCoverRequestSchema,
   CloudToggleLikeRequestSchema,
   CloudUnpublishDesktopReleaseRequestSchema,
@@ -557,6 +559,7 @@ export function registerCloudPublishIpc(
             publishOpId: req.publishOpId,
             expectedCasVersion,
             expectedDigestHex: req.expectedArtifactDigestHex,
+            ...(req.includeCover === false ? { includeCover: false } : {}),
             publication: req.allowPreviewShare === true ? "preview" : "public",
           }, undefined, ac.signal,
         );
@@ -587,6 +590,11 @@ export function registerCloudPublishIpc(
           }
         }
 
+        if ((req.includeCover === true && !prepared.coverImagePath) ||
+            (req.includeCover !== false && req.expectedCoverSha256Hex &&
+             (!prepared.coverImagePath || req.expectedCoverSha256Hex !== prepared.coverSha256Hex))) {
+          throw new PressMakeCloudApiError("COVER_INVALID", "Cover changed since preview");
+        }
         context.digest = preparedDigestHex;
         const { allowLocalhostHttp } = resolvePressMakeCloudPortalOrigin({
           portalOrigin: creds.portalOrigin,
@@ -668,7 +676,10 @@ export function registerCloudPublishIpc(
             ...(remixedFromReleaseId !== undefined ? { remixedFromReleaseId } : {}),
           },
           ...(req.includeCover !== false && prepared.coverImagePath
-            ? { coverImagePath: prepared.coverImagePath }
+            ? {
+                coverImagePath: prepared.coverImagePath,
+                ...(prepared.coverSha256Hex ? { expectedCoverSha256Hex: prepared.coverSha256Hex } : {}),
+              }
             : {}),
           ...(req.expectedLatestReleaseId === undefined ? { expectProjectAbsent: true } : {}),
           signal: ac.signal,
@@ -1083,6 +1094,18 @@ export function registerCloudPublishIpc(
     },
   );
 
+  params.handle(CLOUD_IPC_CHANNELS.resolveCloudCover, async (_ev, rawReq) => {
+    const req = CloudResolveCloudCoverRequestSchema.parse(rawReq);
+    params.currentSessionFor(req);
+    try {
+      const preview = await params.worker.call<CloudDesktopCoverPreview | null>("resolveCloudCover", req);
+      params.currentSessionFor(req);
+      return preview;
+    } catch (err) {
+      throw formatSafeCloudIpcError(err, []);
+    }
+  });
+
   params.handle(
     CLOUD_IPC_CHANNELS.saveCloudCover,
     async (_ev, rawReq): Promise<CloudDesktopSaveCoverResult> => {
@@ -1096,11 +1119,18 @@ export function registerCloudPublishIpc(
         return await saveProjectCloudCoverAtomic({
           workspaceDir: targetProject.workspaceDir,
           imageDataUrl: req.imageDataUrl,
+          ...(req.target ? { target: req.target } : {}),
+          ...(req.automatic ? { automatic: true } : {}),
           ...(req.captureMode !== undefined ? { captureMode: req.captureMode } : {}),
           ...(params.driveHelperPath ? { driveHelperPath: params.driveHelperPath } : {}),
           verifyActiveWorkspace: () => {
             params.currentSessionFor({ projectId: req.projectId, projectSessionId });
-            if (params.getActiveProject()?.workspaceDir !== targetProject.workspaceDir) {
+            const active = params.getActiveProject();
+            const target = req.target;
+            if (active?.workspaceDir !== targetProject.workspaceDir ||
+                (target && !active.revisions.some(rev => rev.revision === target.revision &&
+                  rev.artifactDigestHex === target.artifactDigestHex)) ||
+                (req.automatic && !target)) {
               throw new Error("Active project changed while saving cloud cover");
             }
           },

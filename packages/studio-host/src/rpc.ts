@@ -1200,6 +1200,7 @@ export interface ReadSealedArtifactEntriesResult {
 
 export const PrepareSealedArtifactForCloudPublishRequestSchema = z
   .object({
+    includeCover: z.boolean().optional(),
     ...ProjectSessionFields,
     revision: z.number().int().positive(),
     expectedCasVersion: z.number().int().nonnegative().optional(),
@@ -1228,6 +1229,7 @@ export interface PrepareSealedArtifactForCloudPublishResult {
   readonly totalBytes: number;
   readonly files: readonly CloudPublishManifestFile[];
   readonly coverImagePath?: string;
+  readonly coverSha256Hex?: string;
 }
 
 export const MarkRevisionPublishedRequestSchema = z

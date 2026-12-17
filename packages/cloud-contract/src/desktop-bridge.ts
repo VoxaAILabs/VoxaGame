@@ -53,6 +53,7 @@ export const CLOUD_IPC_CHANNELS = {
   getPortalOrigin: "pressmake:cloud:getPortalOrigin",
   // Phase 2 stable project, HD clean cover & opt-in Remix channels
   resolveProject: "pressmake:cloud:resolveProject",
+  resolveCloudCover: "pressmake:cloud:resolveCloudCover",
   saveCloudCover: "pressmake:cloud:saveCloudCover",
   fetchRemixBundle: "pressmake:cloud:fetchRemixBundle",
   importRemixProject: "pressmake:cloud:importRemixProject",
@@ -157,6 +158,7 @@ export interface CloudDesktopPublishRequest {
   readonly tags?: readonly string[];
   readonly visibility: CloudVisibility;
   readonly includeCover?: boolean;
+  readonly expectedCoverSha256Hex?: string;
   readonly parentReleaseId?: string;
   readonly allowPreviewShare?: boolean;
   // Phase 2: stable project pointer & opt-in Remix
@@ -270,7 +272,29 @@ export interface CloudDesktopResolveProjectRequest {
   readonly slug: string;
 }
 
+export type CloudCoverSource = "poster" | "stage_auto" | "stage_manual" | "upload";
+
+export interface CloudCoverTarget {
+  readonly revision: number;
+  readonly artifactDigestHex: string;
+}
+
+export interface CloudDesktopResolveCoverRequest extends CloudCoverTarget {
+  readonly projectId: string;
+  readonly projectSessionId: string;
+  readonly useGamePoster?: boolean;
+}
+
+export interface CloudDesktopCoverPreview {
+  readonly source: CloudCoverSource;
+  readonly hasPoster: boolean;
+  readonly coverDataUrl: string;
+  readonly coverSha256Hex: string;
+}
+
 export interface CloudDesktopSaveCoverRequest {
+  readonly target?: CloudCoverTarget;
+  readonly automatic?: boolean;
   readonly projectId: string;
   readonly projectSessionId?: string;
   /** High-resolution 16:9 WebP or PNG Data URL (up to 1280x720, <= CLOUD_LIMITS.maxCoverBytes). */
@@ -279,6 +303,7 @@ export interface CloudDesktopSaveCoverRequest {
 }
 
 export interface CloudDesktopSaveCoverResult {
+  readonly coverSha256Hex?: string;
   readonly ok: true;
   readonly mimeType: CloudCoverMimeType;
   readonly extension: CloudCoverExtension;
@@ -373,6 +398,8 @@ export interface PressMakeCloudDesktopBridge extends PressMakeCloudDesktopBridge
   cloudResolveProject?(
     req: CloudDesktopResolveProjectRequest,
   ): Promise<CloudProjectResolveResponse>;
+  /** Null requests a clean capture of the mounted revision. */
+  cloudResolveCloudCover?(req: CloudDesktopResolveCoverRequest): Promise<CloudDesktopCoverPreview | null>;
   cloudSaveCloudCover?(req: CloudDesktopSaveCoverRequest): Promise<CloudDesktopSaveCoverResult>;
   cloudFetchRemixBundle?(
     req: CloudDesktopFetchRemixBundleRequest,

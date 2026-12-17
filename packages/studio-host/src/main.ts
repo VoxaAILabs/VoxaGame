@@ -4,6 +4,7 @@
  * so Electron's packaged `app.asar` Main bundle NEVER carries unbundled build-tool imports!
  */
 export * from "./env-sandbox.js";
+export { readProjectCloudCover, writeProjectCloudCover } from "./cloud-cover-files.js";
 export * from "./zip-export.js";
 export * from "./single-file-export.js";
 export * from "./credentials.js";

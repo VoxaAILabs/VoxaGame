@@ -543,6 +543,7 @@ export const CloudDesktopPublishRequestSchema = z
     tags: z.array(z.string().trim().min(1).max(24)).max(6).optional(),
     visibility: z.enum(["unlisted", "public"]),
     includeCover: z.boolean().optional(),
+    expectedCoverSha256Hex: z.string().regex(CLOUD_ARTIFACT_DIGEST_PATTERN).toLowerCase().optional(),
     parentReleaseId: z.string().trim().regex(CLOUD_RELEASE_ID_PATTERN).optional(),
     allowPreviewShare: z.boolean().optional(),
     projectSlug: CLOUD_PROJECT_SLUG_SCHEMA.optional(),
@@ -647,8 +648,21 @@ export const CloudResolveProjectRequestSchema = z
   })
   .strict();
 
+const CloudCoverTargetSchema = z.object({
+  revision: z.number().int().positive(),
+  artifactDigestHex: z.string().regex(CLOUD_ARTIFACT_DIGEST_PATTERN).toLowerCase(),
+}).strict();
+
+export const CloudResolveCloudCoverRequestSchema = CloudCoverTargetSchema.extend({
+  projectId: z.string().min(1).max(128),
+  projectSessionId: z.string().uuid(),
+  useGamePoster: z.boolean().optional(),
+});
+
 export const CloudSaveCloudCoverRequestSchema = z
   .object({
+    target: CloudCoverTargetSchema.optional(),
+    automatic: z.boolean().optional(),
     projectId: z.string().min(1).max(128),
     projectSessionId: z.string().uuid().optional(),
     imageDataUrl: z.string().min(32).max(4 * 1024 * 1024),
@@ -1024,6 +1038,7 @@ export interface MainToWorkerRpcRequest {
     | "checkGodotDesktopTemplates"
     | "exportGodotDesktop"
     | "readSealedArtifactEntries"
+    | "resolveCloudCover"
     | "prepareSealedArtifactForCloudPublish"
     | "markRevisionPublished"
     | "listInstalledPlugins"

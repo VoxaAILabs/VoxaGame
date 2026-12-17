@@ -1946,6 +1946,17 @@
   color: #8b8d94;
 }
 
+.pm-pub-cover-actions {
+  border-top: none;
+  padding-top: 0;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.pm-pub-cover-actions .pm-pub-btn-ghost {
+  padding-inline: 5px;
+}
+
 .pm-pub-account-actions {
   display: flex;
   align-items: center;
@@ -2247,6 +2258,7 @@
 [data-theme="light"] .pm-pub-adv-section-label,
 [data-theme="light"] .pm-pub-note,
 [data-theme="light"] .pm-pub-field-label,
+[data-theme="light"] .pm-pub-check-row,
 [data-theme="light"] .pm-pub-disclosure > summary {
   color: #5c5f66;
 }
