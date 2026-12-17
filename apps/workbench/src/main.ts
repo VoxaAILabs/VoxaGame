@@ -373,7 +373,7 @@ function startWorkbench(): void {
       Boolean(controllersReady && preview.isStageRecording()),
     showToast,
     copyTextWithToast,
-    getFallbackVersion: () => shellState.desktopInfo?.appVersion ?? "0.2.3",
+    getFallbackVersion: () => shellState.desktopInfo?.appVersion ?? "0.2.4",
   });
   const studioUx = createStudioUxCoordinator({
     desktop,
