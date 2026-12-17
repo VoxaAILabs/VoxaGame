@@ -164,6 +164,8 @@ export interface CloudDesktopPublishRequest {
   // Phase 2: stable project pointer & opt-in Remix
   readonly projectSlug?: string;
   readonly expectedLatestReleaseId?: string;
+  /** Cloud revision of the pinned predecessor, when known to the workbench. */
+  readonly expectedLatestRevisionNumber?: number;
   readonly allowRemix?: boolean;
   readonly remixedFromReleaseId?: string;
 }
@@ -180,7 +182,10 @@ export interface CloudLocalReleaseReceipt {
   readonly title: string;
   readonly description: string;
   readonly tags: readonly string[];
+  /** Local sealed revision. */
   readonly revision: number;
+  /** Monotonic server revision, absent from older receipts. */
+  readonly cloudRevisionNumber?: number;
   readonly artifactDigestHex: string;
   readonly fileCount: number;
   readonly totalBytes: number;

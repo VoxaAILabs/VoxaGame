@@ -801,6 +801,104 @@ describe("PressMake Cloud Phase 1.5 — Community Gallery & Sandboxed Player UI"
     expect(h.accountSlot.querySelector('[data-community-action="toggle-auth"]')).not.toBeNull();
   });
 
+  it("keeps project totals across card, player, live engagement, rollback and public cache", async () => {
+    const storage = makeMemoryStorage();
+    const card = makeCard({
+      projectSlug: "sunlit-cove", revisionNumber: 6, viewCount: 7, likeCount: 0,
+      projectTotalViewCount: 21, projectTotalLikeCount: 3, viewerHasLiked: true,
+    });
+    const toggle = vi.fn<NonNullable<PressMakeCloudDesktopBridge["cloudToggleLike"]>>()
+      .mockResolvedValueOnce({
+        releaseId: card.releaseId, liked: false, viewerHasLiked: false, likeCount: 0, projectTotalLikeCount: 2, changed: true,
+      })
+      .mockRejectedValueOnce(new Error("Temporary"))
+      .mockResolvedValueOnce({
+        releaseId: card.releaseId, liked: true, viewerHasLiked: true, likeCount: 1, projectTotalLikeCount: 4, changed: true,
+      });
+    const h = setupHarness({ storage, bridge: {
+      cloudFetchFeed: vi.fn(async () => makeFeedResponse([card])),
+      cloudRecordView: vi.fn(async () => ({
+        releaseId: card.releaseId, counted: true, viewCount: 8, projectTotalViewCount: 22, dedupeWindowSeconds: 1800,
+      })),
+      cloudToggleLike: toggle,
+    } });
+    h.gallery.open();
+    await flushMicrotasks();
+    const views = () => h.overlay.querySelector(`[data-community-card-views="${card.releaseId}"]`)?.textContent;
+    const heart = () => h.overlay.querySelector('[data-community-action="card-like"]')!;
+    expect(views()).toBe("21");
+    expect(heart().textContent).toBe("3");
+    expect(heart().getAttribute("aria-pressed")).toBe("true");
+    h.playerModal.open(h.gallery.getItems()[0]!);
+    await flushMicrotasks();
+    expect(views()).toBe("22");
+    expect(h.modalBackdrop.querySelector('[data-community-player-views-count="true"]')?.textContent).toBe("22");
+    const playerHeart = h.modalBackdrop.querySelector('[data-community-player-action="like"]')!;
+    expect(playerHeart.textContent).toBe("3");
+    playerHeart.click();
+    expect(heart().textContent).toBe("2");
+    await flushMicrotasks();
+    expect(h.playerModal.getCurrentCard()).toMatchObject({
+      viewCount: 8, projectTotalViewCount: 22, likeCount: 0, projectTotalLikeCount: 2, viewerHasLiked: false,
+    });
+    h.playerModal.close();
+    heart().click();
+    expect(heart().textContent).toBe("3");
+    await flushMicrotasks();
+    expect(heart().textContent).toBe("2");
+    heart().click();
+    await flushMicrotasks();
+    expect(heart().textContent).toBe("4");
+    const cached = readCachedCommunityPublicFeed(undefined, storage);
+    expect(cached).toMatchObject({ hit: true, items: [{
+      viewCount: 8, projectTotalViewCount: 22, likeCount: 1, projectTotalLikeCount: 4,
+    }] });
+    if (cached.hit) expect(cached.items[0]?.viewerHasLiked).toBeUndefined();
+  });
+
+  it("saves late view totals to the originating gallery card after the player closes", async () => {
+    const storage = makeMemoryStorage();
+    const view = deferred<CloudRecordViewResponse>();
+    const h = setupHarness({ storage, bridge: { cloudRecordView: vi.fn(() => view.promise) } });
+    h.gallery.open();
+    await flushMicrotasks();
+    const card = h.gallery.getItems()[0]!;
+    h.playerModal.open(card);
+    h.playerModal.close();
+    view.resolve({ releaseId: card.releaseId, counted: true, viewCount: 129, projectTotalViewCount: 201, dedupeWindowSeconds: 1800 });
+    await flushMicrotasks();
+    expect(h.playerModal.isOpen()).toBe(false);
+    expect(h.gallery.getItems()[0]?.projectTotalViewCount).toBe(201);
+    const cached = readCachedCommunityPublicFeed(undefined, storage);
+    expect(cached.hit && cached.items[0]?.projectTotalViewCount).toBe(201);
+  });
+
+  it("shows version counters in creator history and removes a shared heart from every version", async () => {
+    const shared = { projectSlug: "sunlit-cove", projectTotalViewCount: 21, projectTotalLikeCount: 1, viewerHasLiked: true };
+    const latest = makeCard({ ...shared, viewCount: 7, likeCount: 0, viewerLikeAttributedToRelease: false });
+    const older = makeCard({ ...shared, releaseId: "rel000000000001", viewCount: 14, likeCount: 1,
+      viewerLikeAttributedToRelease: true });
+    const h = setupHarness({ bridge: {
+      cloudFetchFeed: vi.fn(async () => makeFeedResponse([latest, older])),
+      cloudToggleLike: vi.fn(async () => ({
+        releaseId: latest.releaseId, liked: false, viewerHasLiked: false, likeCount: 0, projectTotalLikeCount: 0, changed: true,
+      })),
+    } });
+    h.gallery.open();
+    await flushMicrotasks();
+    h.gallery.setMine(true);
+    await flushMicrotasks();
+    expect(h.overlay.querySelector(`[data-community-card-views="${latest.releaseId}"]`)?.textContent).toBe("7");
+    expect(h.overlay.querySelector(`[data-community-card-likes="${older.releaseId}"]`)?.textContent).toBe("1");
+    h.overlay.querySelector('[data-community-action="card-like"]')!.click();
+    await flushMicrotasks();
+    for (const item of h.gallery.getItems()) {
+      expect(item).toMatchObject({
+        viewerHasLiked: false, viewerLikeAttributedToRelease: false, likeCount: 0, projectTotalLikeCount: 0,
+      });
+    }
+  });
+
   it("supports direct card optimistic like (stopping card click propagation) and rolls back cleanly on error", async () => {
     const likeDeferred = deferred<CloudToggleLikeResponse>();
     const toggleMock = vi
@@ -1498,6 +1596,7 @@ describe("PressMake Cloud Phase 1.5 — Community Gallery & Sandboxed Player UI"
       title: "Cached Sunset",
       likeCount: 10,
       viewerHasLiked: true, // MUST be stripped before persisting to public cache!
+      viewerLikeAttributedToRelease: true,
     });
     writeCachedCommunityPublicFeed([cachedCard], undefined, storage);
 
@@ -1505,6 +1604,7 @@ describe("PressMake Cloud Phase 1.5 — Community Gallery & Sandboxed Player UI"
     const persistedRaw = storage.getItem(COMMUNITY_FEED_CACHE_KEY)!;
     expect(persistedRaw).toBeTruthy();
     expect(persistedRaw).not.toContain("viewerHasLiked");
+    expect(persistedRaw).not.toContain("viewerLikeAttributedToRelease");
 
     const liveFeedDeferred = deferred<CloudFeedResponse>();
     const h = setupHarness({

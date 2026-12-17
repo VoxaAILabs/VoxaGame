@@ -291,7 +291,7 @@ interface ExistingStableProjectContext {
 
 interface PendingPublishAttempt {
   readonly publishOpId: string;
-  readonly metadata: CloudReleaseMetadataInput;
+  readonly metadata: CloudReleaseMetadataInput & { readonly expectedLatestRevisionNumber?: number };
   commitStarted: boolean;
 }
 
@@ -560,7 +560,7 @@ function mergeManagedReleases(
       playUrl: receipt.playUrl,
       sandboxOrigin: receipt.sandboxOrigin,
       ...(receipt.coverUrl ? { coverUrl: receipt.coverUrl } : {}),
-      revision: receipt.revision,
+      revision: receipt.cloudRevisionNumber ?? receipt.revision,
       fileCount: receipt.fileCount,
       totalBytes: receipt.totalBytes,
       publishedAt: receipt.publishedAt,
@@ -1282,7 +1282,9 @@ export class CloudPublishPanel {
       projectUrl = buildPortalProjectUrl(slug, originConfig);
     }
 
-    const latestRevisionNumber = "revision" in latest ? latest.revision : latest.revisionNumber ?? 1;
+    const latestRevisionNumber = "revision" in latest
+      ? latest.cloudRevisionNumber ?? latest.revision
+      : latest.revisionNumber ?? 1;
     const nextRevisionNumber = computeNextMonotonicRevisionNumber({
       currentLatestRevisionNumber: latestRevisionNumber,
       requestedRevisionNumber: target.revision,
@@ -2434,6 +2436,7 @@ export class CloudPublishPanel {
           ...validated,
           ...(pointer?.projectSlug ? { projectSlug: pointer.projectSlug } : {}),
           ...(pointer ? { expectedLatestReleaseId: pointer.releaseId } : {}),
+          ...(pointer?.revisionNumber !== undefined ? { expectedLatestRevisionNumber: pointer.revisionNumber } : {}),
         };
       }
 
@@ -2467,6 +2470,8 @@ export class CloudPublishPanel {
         ...(expectedCoverSha256Hex ? { expectedCoverSha256Hex } : {}),
         ...(metadata.projectSlug ? { projectSlug: metadata.projectSlug } : {}),
         ...(metadata.expectedLatestReleaseId ? { expectedLatestReleaseId: metadata.expectedLatestReleaseId } : {}),
+        ...(metadata.expectedLatestRevisionNumber !== undefined
+          ? { expectedLatestRevisionNumber: metadata.expectedLatestRevisionNumber } : {}),
         ...(metadata.allowRemix ? { allowRemix: true } : {}),
         ...(metadata.remixedFromReleaseId ? { remixedFromReleaseId: metadata.remixedFromReleaseId } : {}),
       });
@@ -2942,7 +2947,7 @@ export class CloudPublishPanel {
     readonly title: string;
     readonly visibility: CloudVisibility;
     readonly version: number;
-    readonly localRevision: number;
+    readonly localRevision?: number;
     readonly primaryUrl: string;
     readonly hasStableUrl: boolean;
     readonly playUrl: string;
@@ -2974,7 +2979,7 @@ export class CloudPublishPanel {
         releaseId: release.releaseId,
         title: release.title,
         visibility: release.visibility,
-        version: release.revisionNumber ?? receipt.revision,
+        version: release.revisionNumber ?? receipt.cloudRevisionNumber ?? receipt.revision,
         localRevision: receipt.revision,
         primaryUrl,
         hasStableUrl,
@@ -3001,12 +3006,15 @@ export class CloudPublishPanel {
           isAllowedCloudProjectUrl(rawStableUrl, originConfig, slug),
       );
       const primaryUrl = hasStableUrl ? canonicalizeCloudQrUrl(rawStableUrl!) : activePointer.playUrl;
+      const localReceipt = this.localReceipts.find((receipt) =>
+        receipt.releaseId === activePointer.releaseId && receipt.portalOrigin === this.authStatus?.portalOrigin &&
+        receipt.artifactDigestHex === activePointer.artifactDigestHex);
       return {
         releaseId: activePointer.releaseId,
         title: activePointer.title,
         visibility: activePointer.visibility,
         version: activePointer.revisionNumber ?? 1,
-        localRevision: activePointer.revisionNumber ?? 1,
+        ...(localReceipt ? { localRevision: localReceipt.revision } : {}),
         primaryUrl,
         hasStableUrl,
         playUrl: activePointer.playUrl,
@@ -3033,7 +3041,7 @@ export class CloudPublishPanel {
           releaseId: activeLocal.releaseId,
           title: activeLocal.title,
           visibility: activeLocal.visibility,
-          version: activeLocal.revision,
+          version: activeLocal.cloudRevisionNumber ?? activeLocal.revision,
           localRevision: activeLocal.revision,
           primaryUrl,
           hasStableUrl,
@@ -4221,7 +4229,7 @@ export class CloudPublishPanel {
     wrap.className = "pm-pub-published-view";
     wrap.dataset.cloudSection = "result";
     wrap.dataset.cloudResultCloudRevision = String(summary.version);
-    wrap.dataset.cloudResultSourceRevision = String(summary.localRevision);
+    if (summary.localRevision !== undefined) wrap.dataset.cloudResultSourceRevision = String(summary.localRevision);
     if (summary.digestMatches !== undefined) {
       wrap.dataset.cloudResultDigestVerified = String(summary.digestMatches);
     }
@@ -4246,7 +4254,7 @@ export class CloudPublishPanel {
     statusText.dataset.cloudResultVisibility = summary.visibility;
     statusText.dataset.cloudResultVersion = String(summary.version);
     statusText.dataset.cloudResultCloudRevision = String(summary.version);
-    statusText.dataset.cloudResultSourceRevision = String(summary.localRevision);
+    if (summary.localRevision !== undefined) statusText.dataset.cloudResultSourceRevision = String(summary.localRevision);
     if (summary.digestMatches !== undefined) {
       statusText.dataset.cloudResultDigestVerified = String(summary.digestMatches);
     }

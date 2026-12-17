@@ -42,6 +42,7 @@ import {
   type CloudAdminTakedownResponse,
   type CloudApiResponse,
   type CloudCommunityFeedSnapshot,
+  type CloudDesktopPublishResult,
   type CloudCreateReportResponse,
   type CloudProjectResolveResponse,
   type CloudReleasePlayResponse,
@@ -591,6 +592,70 @@ describe("PressMake Cloud Phase 1 real HTTP cross-layer integration (2A <-> 2B)"
     expect(cdn.status).toBe(200);
     expect(cdn.headers["content-type"]).toBe("image/webp");
     expect(cdn.body.equals(cover!.bytes)).toBe(true);
+  });
+
+  it("commits a cover-only IPC update from local v9 to cloud v10 and recovers it without another release", async () => {
+    const cloud = await mountRealCloudWorkerOverHttp();
+    const session = await signInDesktopViaGitHub(cloud, "gh-oauth-code-creator");
+    const root = await makeTempDir("pm-cover-only-");
+    const filesDir = await makeTempDir("pm-cover-only-build-");
+    const coverImagePath = path.join(root, "cover.png");
+    const html = "<title>Racing</title>";
+    await writeFile(path.join(filesDir, "index.html"), html);
+    const digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+    const project = { projectId: "racing", projectSessionId: "55555555-5555-4555-8555-555555555555" };
+    const binding = { ...project, revision: 9, casVersion: 9, artifactDigestHex: digest(html), targetKey: "sealed" };
+    const handlers = new Map<string, Parameters<RegisterCloudPublishIpcParams["handle"]>[1]>();
+    const controller = registerCloudPublishIpc({
+      handle: (channel: string, fn: Parameters<RegisterCloudPublishIpcParams["handle"]>[1]) => handlers.set(channel, fn),
+      userDataDir: root, appVersion: "0.2.5", mainWindow: { isDestroyed: () => true },
+      worker: { call: async (method: string) => {
+        if (method === "prepareSealedArtifactForCloudPublish") return {
+          ...binding, engineId: "three-3d", servingProfile: "standard-static", entry: "index.html", filesDir,
+          files: [{ path: "index.html", bytes: html.length, sha256Hex: digest(html) }],
+          coverImagePath, coverSha256Hex: digest(await readFile(coverImagePath)),
+        };
+        if (method === "getShareSummary") return {
+          ...binding, readiness: { readyForInstantShare: true, status: "gameplay_verified" },
+        };
+        if (method === "markRevisionPublished") return project;
+        throw new Error(method);
+      } },
+      getActiveProject: () => ({ ...project, pointers: { casVersion: 9 }, workspaceDir: root }),
+      setActiveProject: () => {}, currentSessionFor: () => project.projectSessionId,
+      authManager: {
+        getActiveCredentials: async () => ({ ...session, portalOrigin: cloud.portalOrigin }),
+        invalidateAuthStatusCache() {}, dispose() {},
+      },
+    } as unknown as RegisterCloudPublishIpcParams);
+    activeClosers.push(() => controller.dispose());
+    const publish = async (publishOpId: string, expectedLatestReleaseId?: string) =>
+      await handlers.get(CLOUD_IPC_CHANNELS.publishRevision)!({} as never, {
+        ...project, publishOpId, revision: 9, title: "Racing", visibility: "public", includeCover: true,
+        expectedLatestReleaseId, expectedArtifactDigestHex: binding.artifactDigestHex,
+        expectedCoverSha256Hex: digest(await readFile(coverImagePath)), expectedCloudAuthorId: session.user.id,
+      }) as CloudDesktopPublishResult;
+    await writeFile(coverImagePath, makeValidPngBuffer(320, 180));
+    const first = await publish("racing-original-op");
+    expect(first.release.revisionNumber).toBe(9);
+    const file = path.join(root, ".pressmake", "cloud-releases.json");
+    const initialFile = await readFile(file, "utf8");
+    cloud.clock.advanceMs(1000);
+    await writeFile(coverImagePath, makeValidPngBuffer(640, 360));
+    const update = () => publish("racing-new-cover-op", first.release.releaseId);
+    const result = await update();
+    expect(result).toMatchObject({
+      release: { revisionNumber: 10, previousReleaseId: first.release.releaseId, coverWidth: 640 },
+      receipt: { revision: 9, artifactDigestHex: binding.artifactDigestHex }, warnings: [],
+    });
+    const saved = await readFile(file, "utf8");
+    expect(JSON.parse(saved).receipts).toMatchObject([
+      { releaseId: result.release.releaseId, revision: 9 }, { releaseId: first.release.releaseId, revision: 9 },
+    ]);
+    await writeFile(file, initialFile);
+    expect((await update()).release.releaseId).toBe(result.release.releaseId);
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(JSON.parse(saved));
+    await expect(publish("racing-stale-pointer-op", first.release.releaseId)).rejects.toThrow(/REVISION_CONFLICT/);
   });
 
   it("reports the full synthetic bundle on a legacy 413 and publishes it over HTTP under the current limits", async () => {
@@ -1494,6 +1559,7 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
       releaseId: oldId,
       counted: true,
       viewCount: 1,
+      projectTotalViewCount: 1,
       dedupeWindowSeconds: 1800,
     });
 
@@ -1509,6 +1575,7 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
       releaseId: oldId,
       counted: false,
       viewCount: 1,
+      projectTotalViewCount: 1,
       dedupeWindowSeconds: 1800,
     });
 
@@ -1602,6 +1669,7 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
       liked: true,
       viewerHasLiked: true,
       likeCount: 1,
+      projectTotalLikeCount: 1,
       changed: true,
     });
 
@@ -1617,6 +1685,7 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
       liked: true,
       viewerHasLiked: true,
       likeCount: 1,
+      projectTotalLikeCount: 1,
       changed: false,
     });
 
@@ -1631,6 +1700,7 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
       liked: true,
       viewerHasLiked: true,
       likeCount: 2,
+      projectTotalLikeCount: 2,
       changed: true,
     });
 
@@ -1664,6 +1734,7 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
       liked: false,
       viewerHasLiked: false,
       likeCount: 0,
+      projectTotalLikeCount: 0,
       changed: true,
     });
     const unlikeNew2 = await toggleCloudReleaseLike({
@@ -1677,6 +1748,7 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
       liked: false,
       viewerHasLiked: false,
       likeCount: 0,
+      projectTotalLikeCount: 0,
       changed: false,
     });
 

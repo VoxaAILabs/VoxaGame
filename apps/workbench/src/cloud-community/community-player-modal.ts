@@ -15,6 +15,7 @@ import {
   type CloudRemixBundleManifest,
   type CloudRemixImportProgressEvent,
   type CloudRemixImportStage,
+  type CloudToggleLikeResponse,
   type PressMakeCloudDesktopBridge,
 } from "@pressmake/cloud-contract";
 import type { I18nKey, I18nParams } from "../i18n.js";
@@ -22,7 +23,42 @@ import type { I18nKey, I18nParams } from "../i18n.js";
 export interface CloudCommunityEngagementPatch {
   readonly viewCount?: number;
   readonly likeCount?: number;
+  readonly projectTotalViewCount?: number;
+  readonly projectTotalLikeCount?: number;
   readonly viewerHasLiked?: boolean;
+  readonly viewerLikeAttributedToRelease?: boolean;
+}
+
+// Keep version attribution separate from the project heart, including during rollback.
+export function communityLikePatches(card: CloudCommunityReleaseCard) {
+  const liked = Boolean(card.viewerHasLiked);
+  const count = card.likeCount ?? 0;
+  const total = card.projectTotalLikeCount;
+  const delta = liked ? -1 : 1;
+  const optimistic = {
+    viewerHasLiked: !liked,
+    likeCount: liked && card.viewerLikeAttributedToRelease === false ? count : Math.max(0, count + delta),
+    ...(total !== undefined ? { projectTotalLikeCount: Math.max(0, total + delta) } : {}),
+  };
+  return {
+    optimistic,
+    rollback: {
+      viewerHasLiked: liked,
+      likeCount: count,
+      ...(total !== undefined ? { projectTotalLikeCount: total } : {}),
+    },
+    confirmed(res: CloudToggleLikeResponse) {
+      const confirmedTotal = res.projectTotalLikeCount ?? (res.changed ? optimistic.projectTotalLikeCount : total);
+      return {
+        viewerHasLiked: res.viewerHasLiked,
+        likeCount: res.likeCount,
+        ...(card.viewerLikeAttributedToRelease !== undefined
+          ? { viewerLikeAttributedToRelease: res.viewerHasLiked && (res.changed || card.viewerLikeAttributedToRelease) }
+          : {}),
+        ...(confirmedTotal !== undefined ? { projectTotalLikeCount: confirmedTotal } : {}),
+      };
+    },
+  };
 }
 
 export interface CloudCommunityPlayerModalOptions {
@@ -903,9 +939,7 @@ export class CloudCommunityPlayerModal {
     if (!this.opened || !this.currentCard || this.currentCard.releaseId !== releaseId) return;
     this.currentCard = {
       ...this.currentCard,
-      ...(patch.viewCount !== undefined ? { viewCount: patch.viewCount } : {}),
-      ...(patch.likeCount !== undefined ? { likeCount: patch.likeCount } : {}),
-      ...(patch.viewerHasLiked !== undefined ? { viewerHasLiked: patch.viewerHasLiked } : {}),
+      ...patch,
     };
     this.updateMetricsDom();
   }
@@ -976,15 +1010,22 @@ export class CloudCommunityPlayerModal {
           sessionNonce: this.viewSessionNonce,
         })
         .then((res) => {
-          if (gen !== this.openGeneration || !this.opened || !this.currentCard) return;
-          if (this.currentCard.releaseId !== card.releaseId) return;
-          if (res && typeof res.viewCount === "number" && Number.isFinite(res.viewCount)) {
-            const prevCount = this.currentCard.viewCount ?? 0;
+          // A slow view may finish after close. Still update the originating
+          // gallery card without touching another game's player.
+          const current = this.currentCard?.releaseId === card.releaseId ? this.currentCard : card;
+          if (res?.releaseId === card.releaseId && Number.isSafeInteger(res.viewCount)) {
+            const prevCount = current.viewCount ?? 0;
             const nextCount = Math.max(prevCount, Math.floor(res.viewCount));
-            this.currentCard = { ...this.currentCard, viewCount: nextCount };
-            this.updateMetricsDom();
-            if (res.counted || nextCount !== prevCount) {
-              this.opts.onEngagementUpdated?.(card.releaseId, { viewCount: nextCount });
+            const previousTotal = current.projectTotalViewCount;
+            const total = res.projectTotalViewCount ??
+              (previousTotal !== undefined ? previousTotal + Number(res.counted) : undefined);
+            const patch = {
+              viewCount: nextCount,
+              ...(total !== undefined ? { projectTotalViewCount: Math.max(previousTotal ?? 0, total) } : {}),
+            };
+            if (gen === this.openGeneration) this.syncCardEngagement(card.releaseId, patch);
+            if (res.counted || nextCount !== prevCount || total !== previousTotal) {
+              this.opts.onEngagementUpdated?.(card.releaseId, patch);
             }
           }
         })
@@ -1377,14 +1418,14 @@ export class CloudCommunityPlayerModal {
     const t = this.opts.t;
 
     if (this.viewsValueEl) {
-      const rawViews = Math.max(0, Math.floor(card.viewCount ?? 0));
+      const rawViews = Math.max(0, Math.floor(card.projectTotalViewCount ?? card.viewCount ?? 0));
       this.viewsValueEl.textContent = formatCompactCount(rawViews);
       this.viewsValueEl.title = t("pmCommunity.metrics.viewsTitle", { count: rawViews });
     }
 
     if (this.likeBtnEl) {
       const liked = Boolean(card.viewerHasLiked);
-      const rawLikes = Math.max(0, Math.floor(card.likeCount ?? 0));
+      const rawLikes = Math.max(0, Math.floor(card.projectTotalLikeCount ?? card.likeCount ?? 0));
       this.likeBtnEl.classList.toggle("is-liked", liked);
       this.likeBtnEl.setAttribute("aria-pressed", liked ? "true" : "false");
       this.likeBtnEl.disabled = this.likeBusy;
@@ -1850,56 +1891,20 @@ export class CloudCommunityPlayerModal {
 
     const gen = this.openGeneration;
     const releaseId = this.currentCard.releaseId;
-    const unlock = lockCommunityLike(this.opts.bridge, releaseId);
+    const unlock = lockCommunityLike(this.opts.bridge, this.currentCard.projectSlug ? `project:${this.currentCard.projectSlug}` : releaseId);
     if (!unlock) return;
-    const prevLiked = Boolean(this.currentCard.viewerHasLiked);
-    const prevCount = Math.max(0, Math.floor(this.currentCard.likeCount ?? 0));
-    const nextLiked = !prevLiked;
-    const optimisticCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
-
-    this.likeBusy = true;
-    this.currentCard = {
-      ...this.currentCard,
-      viewerHasLiked: nextLiked,
-      likeCount: optimisticCount,
+    const patches = communityLikePatches(this.currentCard);
+    const apply = (patch: CloudCommunityEngagementPatch) => {
+      if (gen === this.openGeneration) this.syncCardEngagement(releaseId, patch);
+      this.opts.onEngagementUpdated?.(releaseId, patch);
     };
-    this.updateMetricsDom();
-    this.opts.onEngagementUpdated?.(releaseId, {
-      viewerHasLiked: nextLiked,
-      likeCount: optimisticCount,
-    });
-
+    this.likeBusy = true;
+    apply(patches.optimistic);
     try {
-      const res = await this.opts.bridge.cloudToggleLike({ releaseId, liked: nextLiked });
-      if (gen !== this.openGeneration || !this.currentCard || this.currentCard.releaseId !== releaseId) {
-        this.opts.onEngagementUpdated?.(releaseId, {
-          viewerHasLiked: res.viewerHasLiked,
-          likeCount: res.likeCount,
-        });
-        return;
-      }
-      this.currentCard = {
-        ...this.currentCard,
-        viewerHasLiked: res.viewerHasLiked,
-        likeCount: res.likeCount,
-      };
-      this.opts.onEngagementUpdated?.(releaseId, {
-        viewerHasLiked: res.viewerHasLiked,
-        likeCount: res.likeCount,
-      });
+      const res = await this.opts.bridge.cloudToggleLike({ releaseId, liked: patches.optimistic.viewerHasLiked });
+      apply(patches.confirmed(res));
     } catch (err) {
-      // Rollback optimistic like state on failure
-      if (gen === this.openGeneration && this.currentCard && this.currentCard.releaseId === releaseId) {
-        this.currentCard = {
-          ...this.currentCard,
-          viewerHasLiked: prevLiked,
-          likeCount: prevCount,
-        };
-      }
-      this.opts.onEngagementUpdated?.(releaseId, {
-        viewerHasLiked: prevLiked,
-        likeCount: prevCount,
-      });
+      apply(patches.rollback);
       if (gen !== this.openGeneration) return;
       if (isUnauthorizedCloudError(err)) {
         this.opts.showToast?.(t("pmCommunity.like.signInRequired"), 3000);

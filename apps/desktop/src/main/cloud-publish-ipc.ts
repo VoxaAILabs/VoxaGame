@@ -294,6 +294,8 @@ function normalizeStoredReceipt(raw: unknown): CloudLocalReleaseReceipt | null {
     description: rec.description,
     tags: [...rec.tags],
     revision: rec.revision,
+    ...(typeof rec.cloudRevisionNumber === "number" && Number.isSafeInteger(rec.cloudRevisionNumber) &&
+      rec.cloudRevisionNumber >= rec.revision ? { cloudRevisionNumber: rec.cloudRevisionNumber } : {}),
     artifactDigestHex: rec.artifactDigestHex.toLowerCase(),
     fileCount: rec.fileCount,
     totalBytes: rec.totalBytes,
@@ -699,8 +701,15 @@ export function registerCloudPublishIpc(
           },
         });
 
+        // The server advances the cloud revision even for cover-only updates and local rollbacks.
+        // A replay has the same pinned predecessor as the original commit.
+        const { revisionNumber, previousReleaseId, releaseId } = published.release;
+        const predecessor = req.expectedLatestReleaseId;
         if (published.release.author.id !== creds.user.id || published.release.projectKey !== req.projectId ||
-            published.release.revisionNumber !== req.revision || published.release.status !== "active" ||
+            typeof revisionNumber !== "number" || !Number.isSafeInteger(revisionNumber) || revisionNumber < 1 ||
+            (predecessor === undefined ? revisionNumber !== req.revision : revisionNumber < req.revision) ||
+            (req.expectedLatestRevisionNumber !== undefined && revisionNumber <= req.expectedLatestRevisionNumber) ||
+            previousReleaseId !== predecessor || releaseId === predecessor || published.release.status !== "active" ||
             published.release.isLatestRelease === false || published.release.artifactDigestHex !== preparedDigestHex ||
             published.release.visibility !== req.visibility) {
           throw new Error("[CONFLICT] Cloud receipt does not match publish target");
@@ -728,6 +737,7 @@ export function registerCloudPublishIpc(
           description: published.release.description,
           tags: [...published.release.tags],
           revision: req.revision,
+          cloudRevisionNumber: revisionNumber,
           artifactDigestHex: preparedDigestHex,
           fileCount: published.release.fileCount,
           totalBytes: published.release.totalBytes,

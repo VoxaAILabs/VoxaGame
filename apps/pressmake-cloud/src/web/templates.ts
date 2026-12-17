@@ -17,6 +17,7 @@ import {
   isAllowedDesktopCloudCoverUrl,
   isSafeCloudAvatarUrl,
   normalizeCloudFeedSort,
+  shouldDedupeFeedProjects,
   renderPortalOpenGraphHtml,
   type CloudCommunityReleaseCard,
   type CloudFeedQuery,
@@ -1506,6 +1507,9 @@ function renderLikeButtonHtml(params: {
   readonly releaseId: string;
   readonly likeCount: number;
   readonly liked: boolean;
+  readonly history?: boolean;
+  readonly attributed?: boolean | undefined;
+  readonly projectSlug?: string | undefined;
   readonly extraClass?: string;
   readonly label?: string;
 }): string {
@@ -1513,7 +1517,10 @@ function renderLikeButtonHtml(params: {
     .filter(Boolean)
     .join(" ");
   const labelHtml = params.label ? `<span>${escapeHtmlText(params.label)}</span>` : "";
-  return `<button class="${cls}" type="button" data-like-release-id="${escapeHtmlText(params.releaseId)}" data-liked="${params.liked ? "true" : "false"}" data-like-count="${params.likeCount}" aria-pressed="${params.liked ? "true" : "false"}" aria-label="点赞"><span class="pm-like-icon" aria-hidden="true">${HEART_ICON_SVG}</span>${labelHtml}<span class="pm-like-count">${params.likeCount}</span></button>`;
+  const scope = params.projectSlug ? ` data-like-project="${escapeHtmlText(params.projectSlug)}"` : "";
+  const history = params.history ? ` data-release-count="true" data-like-attributed="${Boolean(params.attributed)}"` : "";
+  const playCount = params.extraClass === "pm-play-act" ? ' data-play-like-count="true"' : "";
+  return `<button class="${cls}" type="button"${scope}${history} data-like-release-id="${escapeHtmlText(params.releaseId)}" data-liked="${params.liked ? "true" : "false"}" data-like-count="${params.likeCount}" aria-pressed="${params.liked ? "true" : "false"}" aria-label="点赞"><span class="pm-like-icon" aria-hidden="true">${HEART_ICON_SVG}</span>${labelHtml}<span class="pm-like-count"${playCount}>${params.likeCount}</span></button>`;
 }
 
 function renderLayout(params: {
@@ -1677,8 +1684,9 @@ export function renderCommunitySquareHtml(params: {
   } else {
     cardsHtml = `<div class="pm-grid">${items
       .map((item) => {
+        const projectCard = shouldDedupeFeedProjects(query);
         const playHref =
-          item.projectSlug && !query.mine
+          item.projectSlug && projectCard
             ? CLOUD_API_ROUTES.portalProject(item.projectSlug)
             : CLOUD_API_ROUTES.portalPlay(item.releaseId);
         const engineLabel = item.engineId === "three-3d" ? "3D" : "2D";
@@ -1689,8 +1697,8 @@ export function renderCommunitySquareHtml(params: {
             ? `<img src="${escapeHtmlText(item.coverUrl)}" alt="${escapeHtmlText(item.title)}" loading="lazy" />`
             : `<div class="pm-art-fallback"><span class="pm-art-fallback-title">${escapeHtmlText(item.title)}</span><span class="pm-art-fallback-dim">${engineLabel}</span></div>`;
         const avatarUrl = item.authorAvatarUrl ?? item.author.avatarUrl;
-        const viewCount = item.viewCount ?? 0;
-        const likeCount = item.likeCount ?? 0;
+        const viewCount = (projectCard ? item.projectTotalViewCount : undefined) ?? item.viewCount ?? 0;
+        const likeCount = (projectCard ? item.projectTotalLikeCount : undefined) ?? item.likeCount ?? 0;
         const liked = item.viewerHasLiked === true;
         const descId = `pm-desc-${item.releaseId}`;
         const hoverDescHtml = item.description
@@ -1731,7 +1739,8 @@ export function renderCommunitySquareHtml(params: {
       </span>
       <span class="pm-stats-cell">
         <span class="pm-view-stat" title="浏览量">${EYE_ICON_SVG}<span class="pm-view-count">${viewCount}</span></span>
-        ${renderLikeButtonHtml({ releaseId: item.releaseId, likeCount, liked })}
+        ${renderLikeButtonHtml({ releaseId: item.releaseId, projectSlug: item.projectSlug, history: !projectCard,
+          attributed: item.viewerLikeAttributedToRelease, likeCount, liked })}
       </span>
     </div>
     ${cardSubHtml}
@@ -1873,8 +1882,8 @@ export function renderPlayShellHtml(params: {
 }): string {
   const { release, project, canonicalUrl, iframe, noindex, turnstileSiteKey, viewer, origins, githubAvailable } = params;
   const reportEndpoint = CLOUD_API_ROUTES.releaseReport(release.releaseId);
-  const viewCount = release.viewCount ?? 0;
-  const likeCount = release.likeCount ?? 0;
+  const viewCount = release.projectTotalViewCount ?? release.viewCount ?? 0;
+  const likeCount = release.projectTotalLikeCount ?? release.likeCount ?? 0;
   const liked = release.viewerHasLiked === true;
   const avatarUrl = release.authorAvatarUrl ?? release.author.avatarUrl;
   const engineLabel = release.engineId === "three-3d" ? "3D" : "2D";
@@ -1989,7 +1998,7 @@ export function renderPlayShellHtml(params: {
 
   const projectTotalsHtml =
     release.projectTotalViewCount !== undefined && release.projectTotalLikeCount !== undefined
-      ? `<span class="pm-cinema-release-id" data-project-totals="true">项目累计 ${release.projectTotalViewCount} 浏览 · ${release.projectTotalLikeCount} 赞</span>`
+      ? `<span class="pm-cinema-release-id" data-project-totals="true">项目累计 <span data-total-views>${release.projectTotalViewCount}</span> 浏览 · <span data-total-likes>${release.projectTotalLikeCount}</span> 赞</span>`
       : "";
 
   const bodyHtml = `

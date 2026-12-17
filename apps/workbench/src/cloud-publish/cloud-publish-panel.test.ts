@@ -1833,6 +1833,35 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     expect(h.bridge.cloudListMyReleases).toHaveBeenCalledTimes(1);
   });
 
+  it("opens with a stale v9 receipt, pins cloud v10 and blocks a concurrent pointer change", async () => {
+    const stale = makeReceipt({ releaseId: "n92a18mhf3s0crnm", revision: 9, projectSlug: "racing" });
+    let pointer = makeRelease({
+      releaseId: "757wkbq3n7keg9wq", revisionNumber: 10, projectSlug: "racing", projectKey: "proj-a",
+      previousReleaseId: stale.releaseId, isLatestRelease: true, visibility: "public",
+    });
+    const h = setupHarness({
+      target: makeTarget({ revision: 9 }),
+      bridge: {
+        cloudListLocalReceipts: vi.fn(async () => [stale]),
+        cloudListMyReleases: vi.fn(async () => ({ items: [pointer], nextCursor: null, projectLatestRelease: pointer })),
+        cloudPublishRevision: vi.fn(async () => { throw new Error("[REVISION_CONFLICT] Concurrent publish"); }),
+      },
+    });
+    await h.panel.refreshAll();
+    const result = h.container.querySelector('[data-cloud-section="result"]')!;
+    expect(result.dataset.cloudResultCloudRevision).toBe("10");
+    expect(result.dataset.cloudResultSourceRevision).toBeUndefined();
+    h.container.querySelector('[data-cloud-action="start-update"]')!.click();
+    await h.panel.publish();
+    expect(h.bridge.cloudPublishRevision).toHaveBeenCalledWith(expect.objectContaining({
+      expectedLatestReleaseId: pointer.releaseId, expectedLatestRevisionNumber: 10, revision: 9,
+    }));
+    await h.panel.refreshReleases();
+    pointer = { ...pointer, revisionNumber: 11, releaseId: "relnew0000000001" };
+    await h.panel.publish();
+    expect(h.bridge.cloudPublishRevision).toHaveBeenCalledTimes(1);
+  });
+
   it("Bug 2 Workbench: fetches authoritative server pointer before publish, reuses publishOpId on transient retry, and preserves draft on 409 conflict", async () => {
     const remoteLatest = makeRelease({
       releaseId: "relauth000000001",
@@ -1897,7 +1926,7 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     expect(capturedPublishReqs[0]).toMatchObject({
       publishOpId: "op-1",
       projectSlug: "authoritative-slug",
-      expectedLatestReleaseId: "relauth000000001",
+      expectedLatestReleaseId: "relauth000000001", expectedLatestRevisionNumber: 5,
     });
 
     // Hovering back into the panel refreshes the pointer after the original commit.
@@ -1908,7 +1937,7 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     expect(retryRes).not.toBeNull();
     expect(capturedPublishReqs[1]).toMatchObject({
       publishOpId: "op-1",
-      expectedLatestReleaseId: "relauth000000001",
+      expectedLatestReleaseId: "relauth000000001", expectedLatestRevisionNumber: 5,
     });
 
     // 2. On 409 REVISION_CONFLICT: preserve user's local edits, refresh authoritative state, and show plain Chinese message!

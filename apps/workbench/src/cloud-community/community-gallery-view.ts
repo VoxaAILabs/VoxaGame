@@ -31,6 +31,7 @@ import {
   isSafeDesktopCoverImageSrc,
   isUnauthorizedCloudError,
   lockCommunityLike,
+  communityLikePatches,
   type CloudCommunityEngagementPatch,
 } from "./community-player-modal.js";
 
@@ -594,25 +595,33 @@ export class CloudCommunityGalleryView {
   }
 
   applyEngagementPatch(releaseId: string, patch: CloudCommunityEngagementPatch): void {
-    let changed = false;
+    const target = this.items.find((item) => item.releaseId === releaseId);
+    if (!target) return;
     this.items = this.items.map((item) => {
-      if (item.releaseId !== releaseId) return item;
-      changed = true;
+      if (item.releaseId === releaseId) return {
+        ...item, ...patch,
+        ...(patch.viewCount !== undefined ? { viewCount: Math.max(item.viewCount ?? 0, patch.viewCount) } : {}),
+        ...(patch.projectTotalViewCount !== undefined
+          ? { projectTotalViewCount: Math.max(item.projectTotalViewCount ?? 0, patch.projectTotalViewCount) } : {}),
+      };
+      if (!target.projectSlug || item.projectSlug !== target.projectSlug) return item;
+      // A confirmed unlike removes all historical attributions, including
+      // duplicates from before the project-like migration.
+      const removed = patch.viewerLikeAttributedToRelease === false && !patch.viewerHasLiked &&
+        item.viewerLikeAttributedToRelease;
       return {
         ...item,
-        ...(patch.viewCount !== undefined ? { viewCount: patch.viewCount } : {}),
-        ...(patch.likeCount !== undefined ? { likeCount: patch.likeCount } : {}),
+        ...(removed ? { viewerLikeAttributedToRelease: false, likeCount: Math.max(0, (item.likeCount ?? 0) - 1) } : {}),
+        ...(patch.projectTotalViewCount !== undefined
+          ? { projectTotalViewCount: Math.max(item.projectTotalViewCount ?? 0, patch.projectTotalViewCount) } : {}),
+        ...(patch.projectTotalLikeCount !== undefined ? { projectTotalLikeCount: patch.projectTotalLikeCount } : {}),
         ...(patch.viewerHasLiked !== undefined ? { viewerHasLiked: patch.viewerHasLiked } : {}),
       };
     });
-    if (changed) {
-      if (this.isDefaultPublicQuery() && this.hasLoadedOnce && this.items.length > 0) {
-        this.persistDefaultPublicFeedToCache(this.items);
-      }
-      if (this.opened) {
-        this.renderContent();
-      }
+    if (this.isDefaultPublicQuery() && this.hasLoadedOnce && this.items.length > 0) {
+      this.persistDefaultPublicFeedToCache(this.items);
     }
+    if (this.opened) this.renderContent();
   }
 
   render(): void {
@@ -731,6 +740,9 @@ export class CloudCommunityGalleryView {
         a.coverUrl !== b.coverUrl ||
         a.projectSlug !== b.projectSlug ||
         a.projectUrl !== b.projectUrl ||
+        a.viewerLikeAttributedToRelease !== b.viewerLikeAttributedToRelease ||
+        a.projectTotalViewCount !== b.projectTotalViewCount ||
+        a.projectTotalLikeCount !== b.projectTotalLikeCount ||
         a.viewCount !== b.viewCount ||
         a.likeCount !== b.likeCount ||
         Boolean(a.viewerHasLiked) !== Boolean(b.viewerHasLiked) ||
@@ -1204,48 +1216,25 @@ export class CloudCommunityGalleryView {
     }
 
     const releaseId = card.releaseId;
-    const unlock = lockCommunityLike(this.opts.bridge, releaseId);
+    const unlock = lockCommunityLike(this.opts.bridge, card.projectSlug ? `project:${card.projectSlug}` : releaseId);
     if (!unlock) return;
 
     const current = this.items.find((it) => it.releaseId === releaseId) ?? card;
-    const prevLiked = Boolean(current.viewerHasLiked);
-    const prevCount = Math.max(0, Math.floor(current.likeCount ?? 0));
-    const nextLiked = !prevLiked;
-    const optimisticCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
-
+    const patches = communityLikePatches(current);
     const viewerId = this.authStatus?.user?.id;
+    const apply = (patch: CloudCommunityEngagementPatch) => {
+      this.applyEngagementPatch(releaseId, patch);
+      this.opts.onCardEngagementUpdated?.(releaseId, patch);
+    };
     this.likeInFlight.add(releaseId);
-
-    this.applyEngagementPatch(releaseId, {
-      viewerHasLiked: nextLiked,
-      likeCount: optimisticCount,
-    });
-    this.opts.onCardEngagementUpdated?.(releaseId, {
-      viewerHasLiked: nextLiked,
-      likeCount: optimisticCount,
-    });
-
+    apply(patches.optimistic);
     try {
-      const res = await this.opts.bridge.cloudToggleLike({ releaseId, liked: nextLiked });
+      const res = await this.opts.bridge.cloudToggleLike({ releaseId, liked: patches.optimistic.viewerHasLiked });
       if (this.authStatus?.user?.id !== viewerId) return;
-      this.applyEngagementPatch(releaseId, {
-        viewerHasLiked: res.viewerHasLiked,
-        likeCount: res.likeCount,
-      });
-      this.opts.onCardEngagementUpdated?.(releaseId, {
-        viewerHasLiked: res.viewerHasLiked,
-        likeCount: res.likeCount,
-      });
+      apply(patches.confirmed(res));
     } catch (err) {
       if (this.authStatus?.user?.id !== viewerId) return;
-      this.applyEngagementPatch(releaseId, {
-        viewerHasLiked: prevLiked,
-        likeCount: prevCount,
-      });
-      this.opts.onCardEngagementUpdated?.(releaseId, {
-        viewerHasLiked: prevLiked,
-        likeCount: prevCount,
-      });
+      apply(patches.rollback);
       if (!this.opened) return;
       if (isUnauthorizedCloudError(err)) {
         this.opts.showToast?.(t("pmCommunity.like.signInRequired"), 3000);
@@ -2200,7 +2189,7 @@ export class CloudCommunityGalleryView {
     const stats = document.createElement("div");
     stats.className = "pm-community-card-stats";
 
-    const rawViews = Math.max(0, Math.floor(card.viewCount ?? 0));
+    const rawViews = Math.max(0, Math.floor((this.mine ? undefined : card.projectTotalViewCount) ?? card.viewCount ?? 0));
     const viewsEl = document.createElement("span");
     viewsEl.className = "pm-community-stat-views";
     viewsEl.dataset.communityCardViews = card.releaseId;
@@ -2212,7 +2201,7 @@ export class CloudCommunityGalleryView {
     stats.appendChild(viewsEl);
 
     const liked = Boolean(card.viewerHasLiked);
-    const rawLikes = Math.max(0, Math.floor(card.likeCount ?? 0));
+    const rawLikes = Math.max(0, Math.floor((this.mine ? undefined : card.projectTotalLikeCount) ?? card.likeCount ?? 0));
     const likeBtn = document.createElement("button");
     likeBtn.type = "button";
     likeBtn.className = `pm-community-like-btn${liked ? " is-liked" : ""}`;

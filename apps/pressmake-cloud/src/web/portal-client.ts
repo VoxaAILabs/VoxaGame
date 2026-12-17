@@ -164,9 +164,20 @@ export const PORTAL_CLIENT_JS = `(function () {
 
   // 5. One-click Like / Unlike toggle on gallery cards & /g/{releaseId}
   var pendingLikes = new Set();
-  function applyLikeState(releaseId, liked, count) {
+  function applyLikeState(releaseId, project, data) {
+    var liked = Boolean(data.liked);
+    var total = data.projectTotalLikeCount ?? data.likeCount;
+    var footer = qs("[data-project-totals] [data-total-likes]");
+    if (footer) footer.textContent = String(total);
     qsa("[data-like-release-id]").forEach(function (btn) {
-      if (btn.getAttribute("data-like-release-id") !== releaseId) return;
+      var sameRelease = btn.getAttribute("data-like-release-id") === releaseId;
+      if (!sameRelease && (!project || btn.getAttribute("data-like-project") !== project)) return;
+      var count = btn.getAttribute("data-release-count") === "true" ? data.likeCount : total;
+      if (!sameRelease) {
+        count = Number(btn.getAttribute("data-like-count"));
+        if (!liked && btn.getAttribute("data-like-attributed") === "true") count = Math.max(0, count - 1);
+      }
+      if (!liked || (sameRelease && data.changed)) btn.setAttribute("data-like-attributed", String(liked));
       btn.setAttribute("data-liked", liked ? "true" : "false");
       btn.setAttribute("data-like-count", String(count));
       btn.setAttribute("aria-pressed", liked ? "true" : "false");
@@ -190,11 +201,13 @@ export const PORTAL_CLIENT_JS = `(function () {
     ev.preventDefault();
     ev.stopPropagation();
     var releaseId = btn.getAttribute("data-like-release-id");
-    if (!releaseId || pendingLikes.has(releaseId)) return;
+    var project = btn.getAttribute("data-like-project");
+    var key = project ? "project:" + project : releaseId;
+    if (!releaseId || pendingLikes.has(key)) return;
     var currentlyLiked = btn.getAttribute("data-liked") === "true";
     var method = currentlyLiked ? "DELETE" : "POST";
 
-    pendingLikes.add(releaseId);
+    pendingLikes.add(key);
     btn.setAttribute("data-pending", "true");
     fetch("/api/v1/releases/" + encodeURIComponent(releaseId) + "/like", {
       method: method,
@@ -212,7 +225,7 @@ export const PORTAL_CLIENT_JS = `(function () {
       .then(function (body) {
         if (!body) return;
         if (body.ok && body.data) {
-          applyLikeState(releaseId, Boolean(body.data.liked), Number(body.data.likeCount) || 0);
+          applyLikeState(releaseId, project, body.data);
         } else {
           var errMsg = (body.error && body.error.message) || "点赞操作失败，请稍后重试。";
           showToast(errMsg, true);
@@ -222,7 +235,7 @@ export const PORTAL_CLIENT_JS = `(function () {
         showToast("网络异常，点赞失败。", true);
       })
       .finally(function () {
-        pendingLikes.delete(releaseId);
+        pendingLikes.delete(key);
         btn.removeAttribute("data-pending");
       });
   });
@@ -256,7 +269,10 @@ export const PORTAL_CLIENT_JS = `(function () {
         .then(function (res) {
           if (res && res.ok && res.data && typeof res.data.viewCount === "number") {
             var counterEl = qs("[data-play-view-count]");
-            if (counterEl) counterEl.textContent = String(res.data.viewCount);
+            var views = res.data.projectTotalViewCount ?? res.data.viewCount;
+            if (counterEl) counterEl.textContent = String(views);
+            var footer = qs("[data-project-totals] [data-total-views]");
+            if (footer) footer.textContent = String(views);
           }
         })
         .catch(function () {});

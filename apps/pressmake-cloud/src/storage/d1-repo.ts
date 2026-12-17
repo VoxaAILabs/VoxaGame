@@ -379,6 +379,7 @@ export interface DbReleaseWithAuthorRow {
   readonly remix_count: number;
   readonly project_total_view_count: number | null;
   readonly project_total_like_count: number | null;
+  readonly author_like_attributed?: number;
   readonly published_at: string;
   readonly updated_at: string;
   readonly author_handle: string;
@@ -510,8 +511,10 @@ export function mapReleaseRowToFeedCard(
   const coverUrl = row.cover_extension
     ? buildPortalCoverUrl(row.release_id, row.cover_extension, origins)
     : undefined;
-  const projectSlug = row.is_project_latest === 1 ? row.project_slug : null;
-  const projectUrl = projectSlug
+  // Only the creator's private history may group older versions by slug.
+  // Their share URLs must keep pointing to the selected immutable version.
+  const projectSlug = row.is_project_latest === 1 || row.author_like_attributed !== undefined ? row.project_slug : null;
+  const projectUrl = projectSlug && row.is_project_latest === 1
     ? buildPortalProjectUrl(projectSlug, origins)
     : undefined;
   return {
@@ -522,6 +525,8 @@ export function mapReleaseRowToFeedCard(
     engineId: row.engine_id,
     playUrl: buildPortalPlayUrl(row.release_id, origins),
     ...(projectSlug !== null ? { projectSlug } : {}),
+    ...(row.author_like_attributed !== undefined
+      ? { viewerLikeAttributedToRelease: row.author_like_attributed === 1 } : {}),
     ...(projectUrl !== undefined ? { projectUrl } : {}),
     ...(row.revision_number !== null ? { revisionNumber: row.revision_number } : {}),
     ...(coverUrl !== undefined ? { coverUrl } : {}),
@@ -622,8 +627,7 @@ const RELEASE_SELECT_COLUMNS = `
   u.handle AS author_handle, u.display_name AS author_display_name, u.avatar_url AS author_avatar_url
 `;
 
-const RELEASE_JOIN_CLAUSE = `
-  FROM releases r
+const RELEASE_AUTHOR_JOINS = `
   INNER JOIN users u ON u.id = r.author_id
   LEFT JOIN projects p
     ON r.project_key IS NOT NULL
@@ -631,6 +635,13 @@ const RELEASE_JOIN_CLAUSE = `
    AND p.project_key = r.project_key
   LEFT JOIN releases src ON src.release_id = r.remixed_from_release_id
 `;
+
+const RELEASE_JOIN_CLAUSE = `FROM releases r ${RELEASE_AUTHOR_JOINS}`;
+
+// A release belongs to a stable project via its author and key, including legacy rows without a slug.
+const RELEASE_PROJECT_JOIN = "LEFT JOIN projects p ON p.author_id = r.author_id AND p.project_key = r.project_key";
+const ACTIVE_PROJECT_ID = `SELECT p.project_id FROM releases r ${RELEASE_PROJECT_JOIN}
+  WHERE r.release_id = ? AND r.status = 'active'`;
 
 export class CloudD1Repo {
   public readonly db: D1Database;
@@ -2124,12 +2135,28 @@ export class CloudD1Repo {
     }
 
     const normalizedSort = normalizeCloudFeedSort(query.sort);
+    // History lists retain release metrics. Public project rankings start from
+    // the covering index, then fetch only the matching release rows by primary key.
+    const ranked = !options?.authorId && shouldDedupeFeedProjects(query) &&
+      (normalizedSort === "views" || normalizedSort === "likes");
+    if (ranked) {
+      conditions.push("k.status = 'active'", "k.visibility = 'public'");
+      if (query.engineId) {
+        conditions.push("k.engine_id = ?");
+        bindings.push(query.engineId);
+      }
+    }
+    const views = ranked ? "k.project_view_count" : "r.view_count";
+    const likes = ranked ? "k.project_like_count" : "r.like_count";
+    const source = ranked ? "k" : "r";
+    const tieBreak = `${source}.published_at, ${source}.release_id`;
+    const tieOrder = `${source}.published_at DESC, ${source}.release_id DESC`;
     if (decodedCursor) {
       if (normalizedSort === "views" && decodedCursor.v !== undefined) {
-        conditions.push("(r.view_count, r.published_at, r.release_id) < (?, ?, ?)");
+        conditions.push(`(${views}, ${tieBreak}) < (?, ?, ?)`);
         bindings.push(decodedCursor.v, decodedCursor.p, decodedCursor.id);
       } else if (normalizedSort === "likes" && decodedCursor.l !== undefined) {
-        conditions.push("(r.like_count, r.published_at, r.release_id) < (?, ?, ?)");
+        conditions.push(`(${likes}, ${tieBreak}) < (?, ?, ?)`);
         bindings.push(decodedCursor.l, decodedCursor.p, decodedCursor.id);
       } else if (normalizedSort === "featured" && decodedCursor.f !== undefined) {
         conditions.push("(r.featured_rank, r.published_at, r.release_id) < (?, ?, ?)");
@@ -2142,16 +2169,23 @@ export class CloudD1Repo {
 
     const orderBy =
       normalizedSort === "views"
-        ? "r.view_count DESC, r.published_at DESC, r.release_id DESC"
+        ? `${views} DESC, ${tieOrder}`
         : normalizedSort === "likes"
-          ? "r.like_count DESC, r.published_at DESC, r.release_id DESC"
+          ? `${likes} DESC, ${tieOrder}`
           : normalizedSort === "featured"
             ? "r.featured_rank DESC, r.published_at DESC, r.release_id DESC"
             : "r.published_at DESC, r.release_id DESC";
 
+    const from = ranked
+      ? `FROM latest_release_ranks k CROSS JOIN releases r ON r.release_id = k.release_id ${RELEASE_AUTHOR_JOINS}`
+      : RELEASE_JOIN_CLAUSE;
+    const attribution = query.mine && !shouldDedupeFeedProjects(query)
+      ? `, EXISTS (SELECT 1 FROM release_likes l
+          WHERE l.release_id = r.release_id AND l.user_id = r.author_id) AS author_like_attributed`
+      : "";
     const sql = `
-      SELECT ${RELEASE_SELECT_COLUMNS}
-      ${RELEASE_JOIN_CLAUSE}
+      SELECT ${RELEASE_SELECT_COLUMNS}${attribution}
+      ${from}
       WHERE ${conditions.join(" AND ")}
       ORDER BY ${orderBy}
       LIMIT ?
@@ -2169,9 +2203,9 @@ export class CloudD1Repo {
             id: last.release_id,
             ...(query.range && query.range !== "all" ? { r: query.range } : {}),
             ...(normalizedSort === "views"
-              ? { v: last.view_count }
+              ? { v: ranked ? last.project_total_view_count ?? last.view_count : last.view_count }
               : normalizedSort === "likes"
-                ? { l: last.like_count }
+                ? { l: ranked ? last.project_total_like_count ?? last.like_count : last.like_count }
                 : normalizedSort === "featured"
                   ? { f: last.featured_rank }
                   : {}),
@@ -2194,9 +2228,13 @@ export class CloudD1Repo {
     const placeholders = uniqueIds.map(() => "?").join(", ");
     const res = await this.db
       .prepare(
-        `SELECT release_id FROM release_likes WHERE user_id = ? AND release_id IN (${placeholders})`,
+        `SELECT r.release_id FROM releases r ${RELEASE_PROJECT_JOIN}
+         WHERE r.release_id IN (${placeholders}) AND CASE WHEN p.project_id IS NULL
+           THEN EXISTS (SELECT 1 FROM release_likes WHERE release_id = r.release_id AND user_id = ?)
+           ELSE EXISTS (SELECT 1 FROM project_likes WHERE project_id = p.project_id AND user_id = ?)
+         END`,
       )
-      .bind(userId, ...uniqueIds)
+      .bind(...uniqueIds, userId, userId)
       .all<{ release_id: string }>();
     return new Set(res.results.map((r) => r.release_id));
   }
@@ -2205,90 +2243,70 @@ export class CloudD1Repo {
     readonly releaseId: string;
     readonly userId: string;
     readonly nowIso: string;
-  }): Promise<{ readonly active: boolean; readonly changed: boolean; readonly likeCount: number }> {
-    const [inserted, , , rowRes] = await this.db.batch([
-      this.db
-        .prepare(
-          `INSERT OR IGNORE INTO release_likes (release_id, user_id, created_at)
-           SELECT ?, ?, ?
-           WHERE EXISTS (SELECT 1 FROM releases WHERE release_id = ? AND status = 'active')`,
-        )
-        .bind(params.releaseId, params.userId, params.nowIso, params.releaseId),
-      this.db
-        .prepare(
-          `UPDATE releases
-           SET like_count = like_count + 1
-           WHERE release_id = ? AND status = 'active' AND changes() = 1`,
-        )
-        .bind(params.releaseId),
-      this.db
-        .prepare(
-          `UPDATE projects
-           SET total_like_count = total_like_count + 1
-           WHERE EXISTS (
-             SELECT 1 FROM releases r
-             WHERE r.release_id = ? AND r.project_key IS NOT NULL
-               AND r.author_id = projects.author_id AND r.project_key = projects.project_key
-           ) AND changes() = 1`,
-        )
-        .bind(params.releaseId),
-      this.db
-        .prepare("SELECT status, like_count FROM releases WHERE release_id = ?")
-        .bind(params.releaseId),
+  }) {
+    const { releaseId, userId, nowIso } = params;
+    return this.mutateLike(releaseId, [
+      this.db.prepare(
+        `INSERT OR IGNORE INTO project_likes (project_id, user_id, created_at)
+         SELECT p.project_id, ?, ? FROM releases r ${RELEASE_PROJECT_JOIN}
+         WHERE r.release_id = ? AND r.status = 'active' AND p.project_id IS NOT NULL`,
+      ).bind(userId, nowIso, releaseId),
+      // Only attribute the first project like to a release. SQLite changes()
+      // excludes trigger writes, so replaying on another version is a no-op.
+      this.db.prepare(
+        `INSERT OR IGNORE INTO release_likes (release_id, user_id, created_at)
+         SELECT r.release_id, ?, ? FROM releases r ${RELEASE_PROJECT_JOIN}
+         WHERE r.release_id = ? AND r.status = 'active' AND (changes() = 1 OR p.project_id IS NULL)`,
+      ).bind(userId, nowIso, releaseId),
+      this.db.prepare(
+        "UPDATE releases SET like_count = like_count + 1 WHERE release_id = ? AND changes() = 1",
+      ).bind(releaseId),
     ]);
-    const row = rowRes?.results?.[0] as { status: CloudReleaseStatus; like_count: number } | undefined;
-    if (!row || row.status !== "active") {
-      return { active: false, changed: false, likeCount: row?.like_count ?? 0 };
-    }
-    return {
-      active: true,
-      changed: (inserted?.meta.changes ?? 0) === 1,
-      likeCount: row.like_count,
-    };
   }
 
   public async removeReleaseLike(params: {
     readonly releaseId: string;
     readonly userId: string;
-  }): Promise<{ readonly active: boolean; readonly changed: boolean; readonly likeCount: number }> {
-    const [deleted, , , rowRes] = await this.db.batch([
-      this.db
-        .prepare(
-          `DELETE FROM release_likes
-           WHERE release_id = ? AND user_id = ?
-             AND EXISTS (SELECT 1 FROM releases WHERE release_id = ? AND status = 'active')`,
-        )
-        .bind(params.releaseId, params.userId, params.releaseId),
-      this.db
-        .prepare(
-          `UPDATE releases
-           SET like_count = MAX(0, like_count - 1)
-           WHERE release_id = ? AND status = 'active' AND changes() = 1`,
-        )
-        .bind(params.releaseId),
-      this.db
-        .prepare(
-          `UPDATE projects
-           SET total_like_count = MAX(0, total_like_count - 1)
-           WHERE EXISTS (
-             SELECT 1 FROM releases r
-             WHERE r.release_id = ? AND r.project_key IS NOT NULL
-               AND r.author_id = projects.author_id AND r.project_key = projects.project_key
-           ) AND changes() = 1`,
-        )
-        .bind(params.releaseId),
-      this.db
-        .prepare("SELECT status, like_count FROM releases WHERE release_id = ?")
-        .bind(params.releaseId),
+  }) {
+    const { releaseId, userId } = params;
+    // A viewer may have liked several historical releases before migration.
+    // Clean up every attribution without changing any other viewer's counts.
+    const lineage = `SELECT r.release_id FROM releases r WHERE r.release_id = ? AND r.status = 'active'
+      UNION ALL
+      SELECT sibling.release_id FROM releases r JOIN releases sibling
+        ON sibling.author_id = r.author_id AND sibling.project_key = r.project_key
+      WHERE r.release_id = ? AND r.status = 'active' AND sibling.release_id <> r.release_id`;
+    return this.mutateLike(releaseId, [
+      this.db.prepare(
+        `DELETE FROM project_likes WHERE project_id = (${ACTIVE_PROJECT_ID}) AND user_id = ?`,
+      ).bind(releaseId, userId),
+      this.db.prepare(
+        `UPDATE releases SET like_count = MAX(0, like_count - 1)
+         WHERE release_id IN (${lineage}) AND EXISTS (
+           SELECT 1 FROM release_likes WHERE release_id = releases.release_id AND user_id = ?
+         )`,
+      ).bind(releaseId, releaseId, userId),
+      this.db.prepare(
+        `DELETE FROM release_likes WHERE release_id IN (${lineage}) AND user_id = ?`,
+      ).bind(releaseId, releaseId, userId),
     ]);
-    const row = rowRes?.results?.[0] as { status: CloudReleaseStatus; like_count: number } | undefined;
-    if (!row || row.status !== "active") {
-      return { active: false, changed: false, likeCount: row?.like_count ?? 0 };
-    }
+  }
+
+  private async mutateLike(releaseId: string, statements: D1PreparedStatement[]) {
+    const results = await this.db.batch([
+      ...statements,
+      this.db.prepare(
+        `SELECT r.status, r.like_count, p.total_like_count FROM releases r ${RELEASE_PROJECT_JOIN}
+         WHERE r.release_id = ?`,
+      ).bind(releaseId),
+    ]);
+    const row = results[statements.length]?.results[0] as
+      { status: CloudReleaseStatus; like_count: number; total_like_count: number | null } | undefined;
     return {
-      active: true,
-      changed: (deleted?.meta.changes ?? 0) === 1,
-      likeCount: row.like_count,
+      active: row?.status === "active",
+      changed: results.slice(0, statements.length).some((result) => (result.meta.changes ?? 0) > 0),
+      likeCount: row?.like_count ?? 0,
+      ...(row?.total_like_count != null ? { projectTotalLikeCount: row.total_like_count } : {}),
     };
   }
 
@@ -2297,7 +2315,7 @@ export class CloudD1Repo {
     readonly viewerHash: string;
     readonly windowBucket: number;
     readonly nowIso: string;
-  }): Promise<{ readonly active: boolean; readonly counted: boolean; readonly viewCount: number }> {
+  }): Promise<{ readonly active: boolean; readonly counted: boolean; readonly viewCount: number; readonly projectTotalViewCount?: number }> {
     const [inserted, , , rowRes] = await this.db.batch([
       this.db
         .prepare(
@@ -2323,18 +2341,15 @@ export class CloudD1Repo {
         .prepare(
           `UPDATE projects
            SET total_view_count = total_view_count + 1
-           WHERE EXISTS (
-             SELECT 1 FROM releases r
-             WHERE r.release_id = ? AND r.project_key IS NOT NULL
-               AND r.author_id = projects.author_id AND r.project_key = projects.project_key
-           ) AND changes() = 1`,
+           WHERE project_id = (${ACTIVE_PROJECT_ID}) AND changes() = 1`,
         )
         .bind(params.releaseId),
       this.db
-        .prepare("SELECT status, view_count FROM releases WHERE release_id = ?")
+        .prepare(`SELECT r.status, r.view_count, p.total_view_count FROM releases r ${RELEASE_PROJECT_JOIN}
+          WHERE r.release_id = ?`)
         .bind(params.releaseId),
     ]);
-    const row = rowRes?.results?.[0] as { status: CloudReleaseStatus; view_count: number } | undefined;
+    const row = rowRes?.results?.[0] as { status: CloudReleaseStatus; view_count: number; total_view_count: number | null } | undefined;
     if (!row || row.status !== "active") {
       return { active: false, counted: false, viewCount: row?.view_count ?? 0 };
     }
@@ -2342,6 +2357,7 @@ export class CloudD1Repo {
       active: true,
       counted: (inserted?.meta.changes ?? 0) === 1,
       viewCount: row.view_count,
+      ...(row.total_view_count !== null ? { projectTotalViewCount: row.total_view_count } : {}),
     };
   }
 

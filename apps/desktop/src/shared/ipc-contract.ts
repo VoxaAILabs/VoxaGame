@@ -548,6 +548,7 @@ export const CloudDesktopPublishRequestSchema = z
     allowPreviewShare: z.boolean().optional(),
     projectSlug: CLOUD_PROJECT_SLUG_SCHEMA.optional(),
     expectedLatestReleaseId: z.string().trim().regex(CLOUD_RELEASE_ID_PATTERN).optional(),
+    expectedLatestRevisionNumber: z.number().int().positive().safe().optional(),
     allowRemix: z.boolean().optional(),
     remixedFromReleaseId: z.string().trim().regex(CLOUD_RELEASE_ID_PATTERN).optional(),
   })

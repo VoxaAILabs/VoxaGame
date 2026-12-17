@@ -152,7 +152,7 @@ function sanitizeCachedCommunityCard(
   mode: "read" | "write",
 ): CloudCommunityReleaseCard | null {
   if (!isPlainRecord(raw)) return null;
-  if (mode === "read" && raw.viewerHasLiked !== undefined) return null;
+  if (mode === "read" && (raw.viewerHasLiked !== undefined || raw.viewerLikeAttributedToRelease !== undefined)) return null;
 
   const releaseId = raw.releaseId;
   if (typeof releaseId !== "string" || !isValidReleaseId(releaseId)) return null;

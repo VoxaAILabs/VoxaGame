@@ -2473,6 +2473,38 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
 });
 
 describe("external portal client", () => {
+  it("renders live project counters on both the play bar and totals line", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { viewCount: 1, projectTotalViewCount: 22 } }))
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { liked: true, likeCount: 1, projectTotalLikeCount: 4 } }))
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { liked: false, likeCount: 0, projectTotalLikeCount: 3 } }));
+    const views = { textContent: "" }, likes = { textContent: "" };
+    const totalViews = { textContent: "" }, totalLikes = { textContent: "" };
+    const attrs = new Map([["data-like-release-id", "release0000001"]]);
+    const button = {
+      getAttribute: (name: string) => attrs.get(name),
+      setAttribute: (name: string, value: string) => attrs.set(name, value),
+      removeAttribute: (name: string) => attrs.delete(name),
+      querySelector: (selector: string) => selector === ".pm-like-count" ? likes : null,
+      classList: { add: vi.fn(), remove: vi.fn() },
+    };
+    const click = startPortalClient({
+      fetch, selectors: {
+        "[data-play-release-id]": { getAttribute: () => "release0000001" },
+        "[data-play-view-count]": views,
+        "[data-project-totals] [data-total-views]": totalViews,
+        "[data-project-totals] [data-total-likes]": totalLikes,
+      },
+      groups: { "[data-like-release-id]": [button] },
+    });
+    await vi.waitFor(() => expect([views.textContent, totalViews.textContent]).toEqual(["22", "22"]));
+    for (const count of ["4", "3"]) {
+      click("[data-like-release-id]", button);
+      await vi.waitFor(() => expect([likes.textContent, totalLikes.textContent]).toEqual([count, count]));
+      expect(attrs.get("aria-pressed")).toBe(String(count === "4"));
+    }
+  });
+
   it("serializes likes by release, prompts on unauthorized, and keeps failed logout retryable", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>();
     const navigate = vi.fn();
@@ -3023,6 +3055,136 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     expect(updated).toMatchObject({ projectSlug: slug, revisionNumber: 3, previousReleaseId: "legacy00000002" });
   });
 
+  it("upgrades 0005 twice, deduplicates historical likes, and keeps old permalinks in sync", async () => {
+    const h = makeHarness({ throughMigration: "0005_publish_project_precondition.sql" });
+    const author = await signInDesktopViaEmailOtp(h, "legacy-game@example.com");
+    const viewer = await signInDesktopViaEmailOtp(h, "legacy-fan@example.com");
+    const db = h.db.sqlite;
+    const game = { accessToken: author.accessToken, projectKey: "legacy-game", title: "Aegis of Glory" };
+    const first = await publishSimpleGame(h, { ...game, visibility: "unlisted" });
+    const middle = await publishSimpleGame(h, { ...game, expectedLatestReleaseId: first.releaseId });
+    const latest = await publishSimpleGame(h, { ...game, expectedLatestReleaseId: middle.releaseId, revisionNumber: 6 });
+    const like = db.prepare("INSERT INTO release_likes VALUES (?, ?, ?)");
+    like.run(first.releaseId, viewer.userId, "2026-06-01");
+    like.run(middle.releaseId, viewer.userId, "2026-06-02");
+    db.exec(`UPDATE releases SET view_count = 7, like_count = 1 - is_project_latest;
+      UPDATE projects SET total_view_count = 21, total_like_count = 2;`);
+    const sql = readFileSync(new URL("../migrations/0006_project_engagement.sql", import.meta.url), "utf8");
+    db.exec(sql);
+    const writes = () => db.prepare("SELECT total_changes() AS n").get()?.n;
+    const migrated = writes();
+    db.exec(sql);
+    expect(writes()).toBe(migrated);
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    expect(db.prepare("SELECT user_id, created_at FROM project_likes").all()).toEqual([
+      { user_id: viewer.userId, created_at: "2026-06-01" },
+    ]);
+    const ranks = () => db.prepare("SELECT release_id, project_view_count, project_like_count FROM latest_release_ranks").all();
+    expect(ranks()).toEqual([{ release_id: latest.releaseId, project_view_count: 21, project_like_count: 1 }]);
+    const headers = { authorization: `Bearer ${viewer.accessToken}`, "content-type": "application/json" };
+    const read = async (path: string) => (await h.fetch(PORTAL + path, { headers })).json();
+    const engage = async (id: string, action: string, method = "POST") =>
+      (await h.fetch(`${PORTAL}/api/v1/releases/${id}/${action}`, { method, headers, body: "{}" })).json();
+    const totals = { projectTotalViewCount: 21, projectTotalLikeCount: 1 };
+    for (const url of [`/api/v1/releases/${latest.releaseId}`, `/api/v1/projects/${latest.projectSlug}`]) {
+      expect(await read(url)).toMatchObject({ data: { release: { ...totals, viewerHasLiked: true, likeCount: 0 } } });
+    }
+    expect(await read("/api/v1/feed")).toMatchObject({ data: { items: [{ ...totals, viewerHasLiked: true }] } });
+    expect(await read("/cdn/feed/snapshot.json")).toMatchObject({ items: [totals] });
+    const html = async (path: string) => (await h.fetch(PORTAL + path, { headers: { cookie: viewer.sessionCookie } })).text();
+    const home = await html("/");
+    expect(home).toContain('class="pm-view-count">21<');
+    expect(home).toContain('class="pm-like-count">1<');
+    for (const path of [`/p/${latest.projectSlug}`, `/g/${first.releaseId}`]) {
+      const page = await html(path);
+      expect(page).toContain('data-play-view-count="true">21<');
+      expect(page).toContain('data-play-like-count="true">1<');
+      expect(page).toContain('data-liked="true"');
+    }
+    const revision = () => Number(db.prepare("SELECT revision FROM community_feed_revision").get()?.revision);
+    const before = revision();
+    expect(await engage(first.releaseId, "view")).toMatchObject({ data: {
+      counted: true, viewCount: 8, projectTotalViewCount: 22,
+    } });
+    expect(revision()).toBeGreaterThan(before);
+    expect(await engage(first.releaseId, "view")).toMatchObject({ data: {
+      counted: false, viewCount: 8, projectTotalViewCount: 22,
+    } });
+    expect(await read("/cdn/feed/snapshot.json")).toMatchObject({ items: [{ projectTotalViewCount: 22 }] });
+    expect(await engage(latest.releaseId, "like")).toMatchObject({ data: {
+      changed: false, viewerHasLiked: true, likeCount: 0, projectTotalLikeCount: 1,
+    } });
+    expect(await engage(latest.releaseId, "like", "DELETE")).toMatchObject({ data: {
+      changed: true, liked: false, viewerHasLiked: false, likeCount: 0, projectTotalLikeCount: 0,
+    } });
+    expect(db.prepare("SELECT * FROM release_likes").all()).toEqual([]);
+    expect(db.prepare("SELECT SUM(like_count) AS likes FROM releases").get()).toEqual({ likes: 0 });
+    expect(ranks()).toEqual([{ release_id: latest.releaseId, project_view_count: 22, project_like_count: 0 }]);
+    expect(await engage(first.releaseId, "like")).toMatchObject({ data: {
+      changed: true, likeCount: 1, projectTotalLikeCount: 1,
+    } });
+    expect(await read("/api/v1/feed")).toMatchObject({ data: {
+      items: [{ viewerHasLiked: true, projectTotalViewCount: 22, projectTotalLikeCount: 1 }],
+    } });
+    db.exec(sql);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM project_likes").get()).toEqual({ n: 1 });
+  });
+
+  it("ranks fresh updates by cumulative views and unique likes with indexed keyset pagination", async () => {
+    const h = makeHarness();
+    expect(h.db.appliedMigrations).toContain("0006_project_engagement.sql");
+    const { accessToken } = await signInDesktopViaEmailOtp(h, "ranked@example.com");
+    const fan = await signInDesktopViaEmailOtp(h, "ranked-fan@example.com");
+    const game = { accessToken, projectKey: "top-game" };
+    const first = await publishSimpleGame(h, game);
+    const engage = async (releaseId: string, token: string) => {
+      for (const action of ["view", "like"]) {
+        const response = await h.fetch(`${PORTAL}/api/v1/releases/${releaseId}/${action}`, {
+          method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}",
+        });
+        expect(response.status).toBe(200);
+      }
+    };
+    await engage(first.releaseId, accessToken);
+    await engage(first.releaseId, fan.accessToken);
+    const latest = await publishSimpleGame(h, { ...game, expectedLatestReleaseId: first.releaseId });
+    const history = await h.fetch(`${PORTAL}/api/v1/feed?mine=1`, { headers: { authorization: `Bearer ${accessToken}` } });
+    const { data: mine } = await history.json() as CloudApiSuccess<CloudFeedResponse>;
+    expect(mine.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ releaseId: first.releaseId, viewerHasLiked: true, viewerLikeAttributedToRelease: true,
+        projectSlug: latest.projectSlug, projectTotalLikeCount: 2, likeCount: 2 }),
+      expect.objectContaining({ releaseId: latest.releaseId, viewerHasLiked: true, viewerLikeAttributedToRelease: false,
+        projectSlug: latest.projectSlug, projectTotalLikeCount: 2, likeCount: 0 }),
+    ]));
+    const second = await publishSimpleGame(h, { accessToken });
+    await engage(second.releaseId, accessToken);
+    const third = await publishSimpleGame(h, { accessToken });
+    expect(latest).toMatchObject({ viewCount: 0, likeCount: 0, projectTotalViewCount: 2, projectTotalLikeCount: 2 });
+    const queries = vi.spyOn(h.db, "prepare");
+    for (const sort of ["views", "likes"]) {
+      for (const engine of ["", "&engineId=phaser-2d"]) {
+        let cursor = "";
+        for (const expected of [latest, second, third]) {
+          queries.mockClear();
+          const url = `${PORTAL}/api/v1/feed?sort=${sort}&limit=1${engine}${cursor}`;
+          const response = await h.fetch(url, { headers: { authorization: `Bearer ${fan.accessToken}` } });
+          const { data } = await response.json() as CloudApiSuccess<CloudFeedResponse>;
+          expect(data.items.map((item) => item.releaseId)).toEqual([expected.releaseId]);
+          if (expected === latest) expect(data.items[0]?.viewerHasLiked).toBe(true);
+          expect(data.items[0]?.viewerLikeAttributedToRelease).toBeUndefined();
+          cursor = data.nextCursor ? `&cursor=${encodeURIComponent(data.nextCursor)}` : "";
+          const sql = queries.mock.calls.find(([query]) => query.includes("FROM latest_release_ranks k"))![0];
+          const plan = h.db.sqlite.prepare("EXPLAIN QUERY PLAN " + sql)
+            .all(...Array(sql.split("?").length - 1).fill(null)).map((row) => row.detail).join("\n");
+          expect(plan).toContain(`SEARCH k USING COVERING INDEX idx_latest_project_${engine ? "engine_" : ""}${sort}`);
+          expect(plan).not.toMatch(/SCAN |TEMP B-TREE/);
+        }
+        expect(cursor).toBe("");
+      }
+    }
+    queries.mockRestore();
+  });
+
   it("cleans partial R2 promotion after an ambiguous write and releases the claim for retry", async () => {
     const h = makeHarness();
     const author = await signInDesktopViaEmailOtp(h, "r2-retry@example.com");
@@ -3196,16 +3358,16 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
       expect(projJson.data.project.totalViewCount).toBe(1);
       expect(projJson.data.project.totalLikeCount).toBe(1);
       expect(projJson.data.release.releaseId).toBe(v2.releaseId);
-      // Release-scoped engagement for v2 starts at 0 and viewerHasLiked is false (Bob liked v1, not v2)
+      // Version counters start at zero but Bob's project heart survives.
       expect(projJson.data.release.viewCount).toBe(0);
       expect(projJson.data.release.likeCount).toBe(0);
-      expect(projJson.data.release.viewerHasLiked).toBe(false);
+      expect(projJson.data.release.viewerHasLiked).toBe(true);
       expect(projJson.data.release.projectTotalViewCount).toBe(1);
       expect(projJson.data.release.projectTotalLikeCount).toBe(1);
       expect(projJson.data.recentRevisions?.map((r) => r.releaseId)).toEqual([v2.releaseId, v1.releaseId]);
     }
 
-    // Bob views & likes v2 -> v2 gets 1/1 and project totals accumulate to 2/2; unlike drops projectTotalLikeCount to 1
+    // Views are deduplicated per release. Replaying Bob's project like is a no-op.
     expect(
       (
         await h.fetch(`${PORTAL}/api/v1/releases/${v2.releaseId}/view`, {
@@ -3231,10 +3393,10 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     ).json()) as CloudApiSuccess<CloudProjectResolveResponse>;
     if (projAfterV2Engage.data.available) {
       expect(projAfterV2Engage.data.release.viewCount).toBe(1);
-      expect(projAfterV2Engage.data.release.likeCount).toBe(1);
+      expect(projAfterV2Engage.data.release.likeCount).toBe(0);
       expect(projAfterV2Engage.data.release.viewerHasLiked).toBe(true);
       expect(projAfterV2Engage.data.project.totalViewCount).toBe(2);
-      expect(projAfterV2Engage.data.project.totalLikeCount).toBe(2);
+      expect(projAfterV2Engage.data.project.totalLikeCount).toBe(1);
     }
     expect(
       (
@@ -3250,7 +3412,7 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     ).json()) as CloudApiSuccess<CloudProjectResolveResponse>;
     if (projAfterUnlike.data.available) {
       expect(projAfterUnlike.data.release.likeCount).toBe(0);
-      expect(projAfterUnlike.data.project.totalLikeCount).toBe(1);
+      expect(projAfterUnlike.data.project.totalLikeCount).toBe(0);
     }
 
     // /p/nebula-runner serves v2, while immutable /g/<v1> and g-<v1>.bigsmart.cc remain playable

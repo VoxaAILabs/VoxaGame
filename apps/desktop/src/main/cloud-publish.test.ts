@@ -14,6 +14,7 @@ import {
   buildDesktopWorkbenchCloudCspSources,
   cloudFail,
   cloudOk,
+  computeNextMonotonicRevisionNumber,
   parsePublishFailure,
   isAllowedDesktopCloudFrameUrl,
   isAllowedDesktopCloudRequest,
@@ -45,7 +46,7 @@ import {
 } from "@pressmake/studio-host/main";
 import { IPC_CHANNELS, WORKBENCH_ORIGIN } from "../shared/ipc-contract.js";
 import { CLOUD_SESSION_STORAGE_FILENAME, CloudAuthManager } from "./cloud-auth-manager.js";
-import { CLOUD_RELEASES_RECEIPTS_FILENAME, buildValidatedCloudQrFields } from "./cloud-publish-ipc.js";
+import { CLOUD_RELEASES_RECEIPTS_FILENAME, buildValidatedCloudQrFields, registerCloudPublishIpc, type RegisterCloudPublishIpcParams } from "./cloud-publish-ipc.js";
 import {
   CLOUD_PUBLISH_LAST_FAILURE_FILENAME, readValidCloudPublishLastFailure, writeCloudPublishLastFailureAtomic,
 } from "./diagnostics.js";
@@ -192,10 +193,12 @@ async function startMockCloudPortal(opts: {
   readonly rejectAt?: () => string;
   readonly onPublishSessionCreate?: () => void;
   readonly onPublishCommit?: () => void;
+  readonly transformReceipt?: (release: CloudPublishedRelease) => CloudPublishedRelease;
   readonly onStagingFilePut?: (relPath: string, signalHold?: boolean) => Promise<void> | void;
 }) {
   const issuedCodes = new Map<string, { codeChallenge: string; used: boolean }>();
   const releases = new Map<string, CloudPublishedRelease>();
+  const byOperation = new Map<string, string>();
   const abortedSessions: string[] = [];
   const uploadedFilesBySession = new Map<string, Map<string, Buffer>>();
   let coverUploaded = false;
@@ -282,6 +285,8 @@ async function startMockCloudPortal(opts: {
             visibility: "unlisted" | "public";
             projectKey?: string;
             revisionNumber?: number;
+            expectedLatestReleaseId?: string;
+            idempotencyKey?: string;
           };
           cover?: { bytes: number; sha256Hex: string; contentType: string };
         };
@@ -291,9 +296,18 @@ async function startMockCloudPortal(opts: {
           }));
           return;
         }
+        const { expectedLatestReleaseId, idempotencyKey } = body.metadata;
+        const previous = expectedLatestReleaseId ? releases.get(expectedLatestReleaseId) : undefined;
+        const prior = idempotencyKey ? byOperation.get(idempotencyKey) : undefined;
+        const replay = prior ? releases.get(prior) : undefined;
+        if (replay) {
+          sendJson(res, 200, cloudOk({ alreadyCommitted: true, releaseId: replay.releaseId, release: replay }));
+          return;
+        }
         const sessionId = `sess_${uploadedFilesBySession.size + 1}`;
         const releaseId = `rel01234567890${uploadedFilesBySession.size + 1}`;
         uploadedFilesBySession.set(sessionId, new Map());
+        if (idempotencyKey) byOperation.set(idempotencyKey, releaseId);
 
         const pendingRelease: CloudPublishedRelease = {
           releaseId,
@@ -313,7 +327,11 @@ async function startMockCloudPortal(opts: {
           sandboxOrigin: `https://g-${releaseId}.bigsmart.cc`,
           ...(body.cover ? { coverUrl: `https://play.bigsmart.cc/cdn/covers/${releaseId}.png` } : {}),
           ...(body.metadata.projectKey ? { projectKey: body.metadata.projectKey } : {}),
-          ...(body.metadata.revisionNumber ? { revisionNumber: body.metadata.revisionNumber } : {}),
+          revisionNumber: computeNextMonotonicRevisionNumber({
+            currentLatestRevisionNumber: previous?.revisionNumber ?? 0,
+            requestedRevisionNumber: body.metadata.revisionNumber ?? 1,
+          }),
+          ...(expectedLatestReleaseId ? { previousReleaseId: expectedLatestReleaseId } : {}),
           author: {
             id: SAMPLE_USER.id,
             handle: SAMPLE_USER.handle,
@@ -409,7 +427,7 @@ async function startMockCloudPortal(opts: {
         const sessionId = commitMatch[1]!;
         const rel = releases.get(sessionId)!;
         releases.set(rel.releaseId, rel);
-        sendJson(res, 200, cloudOk(rel));
+        sendJson(res, 200, cloudOk(opts.transformReceipt?.(rel) ?? rel));
         return;
       }
 
@@ -1533,7 +1551,9 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
             cloudOk({
               releaseId: newReleaseId,
               projectKey: capturedPublishMetadata?.projectKey,
-              revisionNumber: capturedPublishMetadata?.revisionNumber,
+              revisionNumber: computeNextMonotonicRevisionNumber({
+                currentLatestRevisionNumber: 1, requestedRevisionNumber: Number(capturedPublishMetadata?.revisionNumber),
+              }),
               title: "Neon Harbor Remix",
               description: "My remix",
               tags: ["remix"],
@@ -2009,6 +2029,77 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
     expect(collided.playQr?.qrSvg).toBe(sameSvg);
     expect(collided.projectQr).toBeUndefined();
     expect(collided.warnings.some((w) => w.includes("validation failed"))).toBe(true);
+  });
+
+  it("persists local v9 for a cloud v10 update, recovers a lost receipt and rejects tampering", async () => {
+    const root = await makeTempDir("pm-republish-");
+    const filesDir = await makeTempDir("pm-republish-files-");
+    const html = "<p>Republish</p>";
+    await writeFile(path.join(filesDir, "index.html"), html);
+    const project = { projectId: "republish", projectSessionId: "55555555-5555-4555-8555-555555555555" };
+    const binding = { ...project, revision: 9, casVersion: 9, artifactDigestHex: sha256(html), targetKey: "sealed" };
+    const accessToken = "pm_republish_bearer_token_abcdef1234567890";
+    const onPublishCommit = vi.fn();
+    let tamper: Partial<CloudPublishedRelease> = {};
+    const portal = await startMockCloudPortal({
+      accessToken, onPublishCommit, transformReceipt: (release) => ({ ...release, ...tamper }),
+    });
+    const ipc = new Map<string, Parameters<RegisterCloudPublishIpcParams["handle"]>[1]>();
+    const controller = registerCloudPublishIpc({
+      handle: (channel: string, fn: Parameters<RegisterCloudPublishIpcParams["handle"]>[1]) => ipc.set(channel, fn),
+      userDataDir: root, appVersion: "0.2.5", mainWindow: { isDestroyed: () => true },
+      worker: { call: async (method: string) => {
+        if (method === "prepareSealedArtifactForCloudPublish") return {
+          ...binding, engineId: "phaser-2d", servingProfile: "standard-static", entry: "index.html", filesDir,
+          files: [{ path: "index.html", bytes: html.length, sha256Hex: sha256(html) }],
+        };
+        if (method === "getShareSummary") return {
+          ...binding, readiness: { readyForInstantShare: true, status: "gameplay_verified" },
+        };
+        if (method === "markRevisionPublished") return project;
+        throw new Error(method);
+      } },
+      getActiveProject: () => ({ ...project, pointers: { casVersion: 9 }, workspaceDir: root }),
+      setActiveProject: () => {}, currentSessionFor: () => project.projectSessionId,
+      authManager: {
+        getActiveCredentials: async () => ({ user: SAMPLE_USER, accessToken, portalOrigin: portal.origin }),
+        invalidateAuthStatusCache() {}, dispose() {},
+      },
+    } as unknown as RegisterCloudPublishIpcParams);
+    const publish = async (publishOpId: string, expectedLatestReleaseId?: string) =>
+      await ipc.get(CLOUD_IPC_CHANNELS.publishRevision)!({} as never, {
+        ...project, publishOpId, revision: 9, title: "Republish", visibility: "public", expectedLatestReleaseId,
+        ...(expectedLatestReleaseId ? { expectedLatestRevisionNumber: 9 } : {}),
+      }) as CloudDesktopPublishResult;
+    try {
+      const initial = await publish("initial-release-9");
+      expect((await publish("initial-release-9")).release.releaseId).toBe(initial.release.releaseId);
+      const file = path.join(root, ".pressmake", CLOUD_RELEASES_RECEIPTS_FILENAME);
+      const old = await readFile(file, "utf8");
+      const updated = await publish("same-revision-9", initial.release.releaseId);
+      expect(updated).toMatchObject({ release: { revisionNumber: 10 }, receipt: { revision: 9 } });
+      expect(JSON.parse(await readFile(file, "utf8")).receipts[0]).toMatchObject({
+        revision: 9, cloudRevisionNumber: 10, releaseId: updated.release.releaseId,
+      });
+      await writeFile(file, old);
+      const retry = await publish("same-revision-9", initial.release.releaseId);
+      expect(retry.release).toEqual(updated.release);
+      expect(onPublishCommit).toHaveBeenCalledTimes(2);
+      const restored = await readFile(file, "utf8");
+      expect(JSON.parse(restored).receipts.map((r: CloudLocalReleaseReceipt) => r.releaseId))
+        .toEqual([updated.release.releaseId, initial.release.releaseId]);
+      for (const [i, patch] of [
+        { revisionNumber: 8 }, { revisionNumber: 9 }, { revisionNumber: 10.5 }, { artifactDigestHex: "b".repeat(64) },
+        { projectKey: "another" }, { author: { ...initial.release.author, id: "another" } },
+        { previousReleaseId: initial.release.releaseId },
+      ].entries()) {
+        tamper = patch;
+        await expect(publish(`tampered-receipt-${i}`, updated.release.releaseId)).rejects.toThrow(/CONFLICT/);
+      }
+      expect(await readFile(file, "utf8")).toBe(restored);
+    } finally {
+      controller.dispose();
+    }
   });
 
   it("item339 enforces expectedArtifactDigestHex fail-closed before Cloud upload while remaining backward-compatible when omitted", async () => {

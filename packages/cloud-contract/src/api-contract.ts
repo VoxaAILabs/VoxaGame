@@ -354,7 +354,7 @@ export interface CloudPublishedRelease {
   readonly likeCount?: number;
   /** Sum of views across all releases belonging to this stable project. */
   readonly projectTotalViewCount?: number;
-  /** Sum of likes across all releases belonging to this stable project. */
+  /** Unique viewers who like this stable project. */
   readonly projectTotalLikeCount?: number;
   readonly viewerHasLiked?: boolean;
   /** Explicit creator opt-in flag for Remix (defaults to `false` when omitted). */
@@ -388,6 +388,8 @@ export interface CloudUnpublishReleaseResponse {
 export interface CloudReleaseEngagementMetrics {
   readonly viewCount: number;
   readonly likeCount: number;
+  readonly projectTotalViewCount?: number;
+  readonly projectTotalLikeCount?: number;
   readonly viewerHasLiked?: boolean;
 }
 
@@ -414,9 +416,11 @@ export interface CloudCommunityReleaseCard {
   readonly likeCount?: number;
   /** Cumulative view count across all revisions of this stable project. */
   readonly projectTotalViewCount?: number;
-  /** Cumulative like count across all revisions of this stable project. */
+  /** Unique viewer like count across all revisions of this stable project. */
   readonly projectTotalLikeCount?: number;
   readonly viewerHasLiked?: boolean;
+  /** Private creator history only. True when this version received the viewer's project like. */
+  readonly viewerLikeAttributedToRelease?: boolean;
   /** True only when the creator explicitly enabled opt-in Remix on this release. */
   readonly allowRemix?: boolean;
   readonly remixedFromReleaseId?: string;
@@ -448,6 +452,7 @@ export interface CloudToggleLikeResponse {
   readonly liked: boolean;
   readonly viewerHasLiked: boolean;
   readonly likeCount: number;
+  readonly projectTotalLikeCount?: number;
   /** True when this call mutated the viewer's like state; false for idempotent retries. */
   readonly changed: boolean;
 }
@@ -462,6 +467,7 @@ export interface CloudRecordViewResponse {
   /** True when the view incremented `viewCount`; false if deduplicated within the anti-spam window. */
   readonly counted: boolean;
   readonly viewCount: number;
+  readonly projectTotalViewCount?: number;
   readonly dedupeWindowSeconds: number;
 }
 

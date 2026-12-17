@@ -113,6 +113,7 @@ async function handleToggleLike(params: {
     liked,
     viewerHasLiked: liked,
     likeCount: result.likeCount,
+    ...(result.projectTotalLikeCount !== undefined ? { projectTotalLikeCount: result.projectTotalLikeCount } : {}),
     changed: result.changed,
   };
   return jsonOk(payload);
@@ -222,6 +223,7 @@ export async function handleRecordReleaseView(params: {
     releaseId: validReleaseId,
     counted: result.counted,
     viewCount: result.viewCount,
+    ...(result.projectTotalViewCount !== undefined ? { projectTotalViewCount: result.projectTotalViewCount } : {}),
     dedupeWindowSeconds: CLOUD_LIMITS.viewDedupeWindowSeconds,
   };
   return jsonOk(payload);
