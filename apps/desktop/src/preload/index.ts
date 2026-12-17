@@ -190,6 +190,7 @@ const api = {
   cloudRecordView: (req: unknown) => ipcRenderer.invoke(CLOUD_IPC_CHANNELS.recordView, req),
   cloudGetPortalOrigin: () => ipcRenderer.invoke(CLOUD_IPC_CHANNELS.getPortalOrigin),
   cloudResolveProject: (req: unknown) => ipcRenderer.invoke(CLOUD_IPC_CHANNELS.resolveProject, req),
+  cloudResolveCloudCover: (req: unknown) => ipcRenderer.invoke(CLOUD_IPC_CHANNELS.resolveCloudCover, req),
   cloudSaveCloudCover: (req: unknown) => ipcRenderer.invoke(CLOUD_IPC_CHANNELS.saveCloudCover, req),
   cloudFetchRemixBundle: (req: unknown) =>
     ipcRenderer.invoke(CLOUD_IPC_CHANNELS.fetchRemixBundle, req),

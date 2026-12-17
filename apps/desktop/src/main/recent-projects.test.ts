@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { encodePngRgba } from "@pressmake/core";
+import { encodeCoverWebp, encodePngRgba } from "@pressmake/core";
 import { CANONICAL_TEMPLATE_CATALOG, PlaytestEvidenceSchema } from "@pressmake/protocol";
 import {
   KNOWN_TEMPLATE_COVER_FILES,
@@ -297,6 +297,20 @@ describe("recent-projects cover resolution & thumbnail persistence", () => {
       templateMediaDirs: [mediaDir],
     });
     expect(cloudPngUrl).toBe(`data:image/png;base64,${cloudPng.toString("base64")}`);
+  });
+
+  it("thumbnails synchronized WebP covers over the inline size limit ahead of old project artwork", async () => {
+    const dir = path.join(root, ".pressmake");
+    await mkdir(dir);
+    const cover = padWebpToBytes(await readFile(REAL_WEBP_COVER), 200 * 1024);
+    await writeFile(path.join(dir, "cloud-cover.webp"), cover);
+    await writeFile(path.join(dir, "cloud-cover.meta.json"), JSON.stringify({
+      schemaVersion: 1, source: "poster", revision: 1, artifactDigestHex: "f".repeat(64), updatedAt: new Date().toISOString(),
+    }));
+    await writeFile(path.join(dir, "cover.png"), makeSolidPng(64, 36, 1, 2, 3));
+    const thumbnail = await encodeCoverWebp(cover, 384, 216, 192 * 1024);
+    expect(await resolveProjectCoverDataUrl(root, { persistThumbnail: false }))
+      .toBe("data:image/webp;base64," + thumbnail.toString("base64"));
   });
 
   it("falls back safely from symlinked, malformed, animated, or oversized .pressmake/cloud-cover.webp to .pressmake/cover.png", async () => {

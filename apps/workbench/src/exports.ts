@@ -1345,14 +1345,21 @@ export function createExportPopover(
         closeCloudPublishModal();
         dom.btnCaptureCover?.click();
       },
+      onCoverChanged: (target) => {
+        const snap = projectState.snapshot;
+        if (snap?.projectSessionId !== target.projectSessionId) return;
+        context.projects.invalidateHomeCover?.(snap.workspaceDir, target.projectId);
+        void context.projects.refreshManagedProjects?.();
+      },
       ...(typeof desktop.cloudSaveCloudCover === "function"
         ? {
-            onCaptureCleanCover: async (cloudTarget: CloudPublishTargetInfo) => {
+            onCaptureCleanCover: async (cloudTarget: CloudPublishTargetInfo, automatic = false) => {
               const mountedPreview = stage.getCurrentPreview();
               const mountGeneration = stage.getMountGeneration();
               const assertCurrentPreview = () => {
                 const selected = getExportTarget();
-                if (!mountedPreview || mountedPreview.isDraft ||
+                if (!isSameCloudPublishTarget(getCloudPublishTargetInfo(), cloudTarget) ||
+                    !dom.cloudPublishModal.classList.contains("open") || !mountedPreview || mountedPreview.isDraft ||
                     mountedPreview.projectSessionId !== cloudTarget.projectSessionId ||
                     mountedPreview.revision !== cloudTarget.revision ||
                     stage.getMountGeneration() !== mountGeneration || stage.getCurrentPreview() !== mountedPreview ||
@@ -1374,10 +1381,14 @@ export function createExportPopover(
                 },
                 saveCloudCover: (req) => {
                   assertCurrentPreview();
-                  return desktop.cloudSaveCloudCover!(req);
+                  if (!cloudTarget.artifactDigestHex) throw new Error("Missing cover target");
+                  return desktop.cloudSaveCloudCover!({
+                    ...req,
+                    target: { revision: cloudTarget.revision, artifactDigestHex: cloudTarget.artifactDigestHex },
+                    automatic,
+                  });
                 },
               });
-              void context.projects.refreshManagedProjects?.();
               return saved;
             },
           }

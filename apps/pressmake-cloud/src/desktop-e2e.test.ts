@@ -49,6 +49,8 @@ import {
   type CloudRemixImportProgressEvent,
   type CloudUploadProgressEvent,
 } from "@pressmake/cloud-contract";
+import { synchronizeCloudCover } from "../../../packages/studio-host/src/host/cloud-cover.js";
+import type { OpenProjectSession } from "../../../packages/studio-host/src/host/types.js";
 import { registerCloudPublishIpc, type RegisterCloudPublishIpcParams } from "../../desktop/src/main/cloud-publish-ipc.js";
 import { formatPublishErrorReason, sanitizeRenderedPublishError } from "../../workbench/src/cloud-publish/publish-errors.js";
 import { CANONICAL_TEMPLATE_CATALOG } from "../../../packages/protocol/src/catalog.js";
@@ -74,6 +76,8 @@ import {
   readWorkspaceRemixAttribution,
 } from "../../desktop/src/main/cloud-remix-import.js";
 import {
+  encodePngRgba,
+  encodeCoverWebp,
   LocalCasStore,
   buildMinimalValidGlb,
   type PlaytestExecutor,
@@ -530,6 +534,65 @@ async function signInDesktopViaGitHub(
 }
 
 describe("PressMake Cloud Phase 1 real HTTP cross-layer integration (2A <-> 2B)", () => {
+  it("replaces the Open-World Racing v7 screenshot with the sealed v9 poster and serves identical WebP bytes", async () => {
+    const cloud = await mountRealCloudWorkerOverHttp();
+    const session = await signInDesktopViaGitHub(cloud, "gh-oauth-code-creator");
+    const workspace = await makeTempDir("pm-racing-v9-");
+    const meta = path.join(workspace, ".pressmake");
+    const store = new LocalCasStore(path.join(meta, "cas"));
+    await store.init();
+    const posterPath = "assets/title-backdrop.png";
+    const coverPath = path.join(meta, "cloud-cover.webp");
+    const legacy = await encodeCoverWebp(makeValidPngBuffer(320, 180), 1280, 720, CLOUD_LIMITS.maxCoverBytes);
+    await writeFile(coverPath, legacy);
+    await mkdir(path.join(workspace, "src"));
+    await writeFile(path.join(workspace, "src/assets.manifest.json"),
+      JSON.stringify({ slots: [{ slotId: "title-backdrop", kind: "poster", adoptedPath: posterPath }] }));
+    const { sourceRev } = await store.snapshotSource(workspace);
+    const rawOutDir = await makeTempDir("pm-racing-build-");
+    await mkdir(path.join(rawOutDir, "assets"));
+    await writeFile(path.join(rawOutDir, "index.html"), "<title>Open-World Racing</title>");
+    const width = 1152, height = 648;
+    const rgba = randomBytes(width * height * 4);
+    for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
+    const png = encodePngRgba({ rgba, width, height });
+    expect(png.length).toBeGreaterThan(CLOUD_LIMITS.maxCoverBytes);
+    await writeFile(path.join(rawOutDir, posterPath), png);
+    const { artifactDigestHex, outDir } = await store.sealBuiltOutput({
+      rawOutDir, engineId: "three-3d", entry: "index.html", servingProfile: "standard-static", durationMs: 1,
+    });
+    const ctx = { store, canonicalWorkspaceDir: workspace } as OpenProjectSession;
+    const rev = { revision: 9, artifactDigestHex, sourceRev };
+    const signal = new AbortController().signal;
+    const { cover } = await synchronizeCloudCover(ctx, rev, signal);
+    expect(cover?.image).toMatchObject({ width: 1280, height: 720, mimeType: "image/webp" });
+    expect(cover!.bytes.length).toBeLessThanOrEqual(CLOUD_LIMITS.maxCoverBytes);
+    expect(cover!.bytes.equals(legacy)).toBe(false);
+    expect(cover!.bytes.equals(await readFile(coverPath))).toBe(true);
+    expect(JSON.parse(await readFile(path.join(meta, "cloud-cover.meta.json"), "utf8"))).toMatchObject({
+      schemaVersion: 1, source: "poster", revision: 9, artifactDigestHex, posterPath,
+      posterSha256Hex: createHash("sha256").update(png).digest("hex"), coverSha256Hex: cover!.sha,
+    });
+    const publish = () => publishArtifactToPressMakeCloud({
+      portalOrigin: cloud.portalOrigin, accessToken: session.accessToken,
+      publishOpId: "racing-poster-cloud-op-9", projectId: "racing", revision: 9, artifactDigestHex,
+      filesDir: outDir, engineId: "three-3d", servingProfile: "standard-static",
+      coverImagePath: coverPath, expectedCoverSha256Hex: cover!.sha,
+      metadata: { title: "Open-World Racing", description: "", tags: [], visibility: "public", projectKey: "racing", revisionNumber: 9 },
+    });
+    await writeFile(coverPath, legacy);
+    await expect(publish()).rejects.toMatchObject({ code: "COVER_INVALID" });
+    await synchronizeCloudCover(ctx, rev, signal);
+    const result = await publish();
+    expect(result.coverUploaded).toBe(true);
+    const cdn = await rawHttpRequest({
+      port: cloud.port, hostHeader: cloud.portalHost, method: "GET", path: new URL(result.release.coverUrl!).pathname,
+    });
+    expect(cdn.status).toBe(200);
+    expect(cdn.headers["content-type"]).toBe("image/webp");
+    expect(cdn.body.equals(cover!.bytes)).toBe(true);
+  });
+
   it("reports the full synthetic bundle on a legacy 413 and publishes it over HTTP under the current limits", async () => {
     let legacy = true;
     let puts = 0;

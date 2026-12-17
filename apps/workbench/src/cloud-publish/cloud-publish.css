@@ -1407,6 +1407,15 @@
   overflow-y: auto;
 }
 
+/* Keep the inset outside the scrollable content while More options is open. */
+#cloud-publish-modal .cloud-publish-card:has([data-cloud-more-options][open]) {
+  padding-bottom: 18px;
+}
+
+#cloud-publish-modal .cloud-publish-body:has([data-cloud-more-options][open]) {
+  padding-bottom: 0;
+}
+
 #cloud-publish-modal .pm-cloud-publish-root {
   display: flex;
   flex-direction: column;
@@ -1946,6 +1955,33 @@
   color: #8b8d94;
 }
 
+.pm-pub-cover-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+
+.pm-pub-cover-buttons {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pm-pub-cover-buttons .pm-pub-btn-ghost {
+  padding-inline: 3px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.pm-pub-cover-buttons [data-cloud-action="capture-clean-cover"] {
+  padding-inline: 6px;
+  border: 1px solid transparent;
+}
+
 .pm-pub-account-actions {
   display: flex;
   align-items: center;
@@ -2247,6 +2283,7 @@
 [data-theme="light"] .pm-pub-adv-section-label,
 [data-theme="light"] .pm-pub-note,
 [data-theme="light"] .pm-pub-field-label,
+[data-theme="light"] .pm-pub-check-row,
 [data-theme="light"] .pm-pub-disclosure > summary {
   color: #5c5f66;
 }
@@ -2298,7 +2335,12 @@
   color: #ffffff;
 }
 
-[data-theme="light"] .pm-pub-btn-secondary {
+[data-theme="light"] .pm-pub-cover-actions .pm-pub-check-row {
+  color: #383b43;
+}
+
+[data-theme="light"] .pm-pub-btn-secondary,
+[data-theme="light"] .pm-pub-cover-buttons [data-cloud-action="capture-clean-cover"] {
   background: rgba(15, 20, 28, 0.045);
   border-color: rgba(15, 20, 28, 0.13);
   color: #161618;

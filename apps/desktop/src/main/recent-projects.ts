@@ -8,6 +8,7 @@ import {
   decodeImageRgba,
   decodePngRgba,
   encodePngRgba,
+  encodeCoverWebp,
   extractEvidenceRetentionTopDir,
   isOutsideRoot,
   MAX_IMAGE_BYTES,
@@ -18,6 +19,7 @@ import {
   type DecodedRgbaImage,
   type ProbedImageInfo,
 } from "@pressmake/core";
+import { CLOUD_LIMITS } from "@pressmake/cloud-contract";
 import { PlaytestEvidenceSchema, type PlaytestEvidence } from "@pressmake/protocol";
 import type { ManagedProjectSummary } from "../shared/ipc-contract.js";
 import { PROJECT_COVER_EXTENSIONS, writeProjectCoverFile } from "./project-cover-files.js";
@@ -488,22 +490,26 @@ async function readSafeImageCandidate(
 
 async function readInlineCloudWebp(
   filePath: string,
+  maxBytes: number,
   cache: RecentProjectsCache = sharedRecentProjectsCache,
 ): Promise<string | null> {
   try {
-    const fileStat = await statSafeCoverFile(filePath, MAX_INLINE_COVER_BYTES, false);
+    const fileStat = await statSafeCoverFile(filePath, maxBytes, false);
     if (!fileStat) return null;
     const memHit = cache.getMemoryCover(fileStat, false);
     if (memHit && memHit.extension === ".webp") return memHit.dataUrl;
-    const buffer = await readRegularFileBounded(filePath, MAX_INLINE_COVER_BYTES);
-    const current = await statSafeCoverFile(filePath, MAX_INLINE_COVER_BYTES);
+    const buffer = await readRegularFileBounded(filePath, maxBytes);
+    const current = await statSafeCoverFile(filePath, maxBytes);
     if (!current || computeCoverCacheKey(current) !== computeCoverCacheKey(fileStat) || buffer.length !== fileStat.size) {
       return null;
     }
     if (buffer.toString("latin1", 0, 4) !== "RIFF" || buffer.toString("latin1", 8, 12) !== "WEBP") return null;
     const image = probeImageBytes(buffer, COVER_PROBE_OPTIONS);
     if (image.extension !== ".webp") return null;
-    const dataUrl = `data:image/webp;base64,${buffer.toString("base64")}`;
+    const thumbnail = buffer.length > MAX_INLINE_COVER_BYTES
+      ? await encodeCoverWebp(buffer, 384, 216, MAX_INLINE_COVER_BYTES)
+      : buffer;
+    const dataUrl = `data:image/webp;base64,${thumbnail.toString("base64")}`;
     cache.setMemoryCover(fileStat, { extension: ".webp", dataUrl, width: image.width }, false);
     return dataUrl;
   } catch {
@@ -943,7 +949,9 @@ export async function resolveProjectCoverDataUrl(
   if (metaListing) {
     const cloudWebpName = resolveExistingFilename(metaListing, "cloud-cover.webp");
     if (cloudWebpName) {
-      const cloudWebp = await readInlineCloudWebp(path.join(metaDir, cloudWebpName), cache);
+      const maxBytes = resolveExistingFilename(metaListing, "cloud-cover.meta.json")
+        ? CLOUD_LIMITS.maxCoverBytes : MAX_INLINE_COVER_BYTES;
+      const cloudWebp = await readInlineCloudWebp(path.join(metaDir, cloudWebpName), maxBytes, cache);
       if (cloudWebp) return cloudWebp;
     }
     for (const filename of PERSISTED_COVER_FILENAMES) {

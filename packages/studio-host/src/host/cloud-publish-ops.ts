@@ -1,7 +1,6 @@
-import { lstat, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import {
-  CLOUD_LIMITS,
   CLOUD_PHASE1_SUPPORTED_ENGINES,
   CLOUD_PHASE1_SUPPORTED_SERVING_PROFILES,
   inferAllowedCloudContentType,
@@ -12,7 +11,7 @@ import {
   type CloudSupportedServingProfile,
 } from "@pressmake/cloud-contract";
 import { PromotionGateError, assertNoSymlinkPath, withExclusiveWorkspaceLock } from "@pressmake/core";
-import { META_DIR_NAME } from "../project-lifecycle.js";
+import { synchronizeCloudCover } from "./cloud-cover.js";
 import {
   PrepareSealedArtifactForCloudPublishRequestSchema,
   type PrepareSealedArtifactForCloudPublishRequest,
@@ -31,55 +30,10 @@ function isSupportedCloudServingProfile(
   return (CLOUD_PHASE1_SUPPORTED_SERVING_PROFILES as readonly string[]).includes(profile);
 }
 
-export const CLOUD_COVER_CANDIDATE_FILENAMES = [
-  "cloud-cover.webp",
-  "cloud-cover.png",
-  "cloud-cover.jpg",
-  "cover.png",
-] as const;
-
-export async function resolveOptionalProjectCoverPath(
-  canonicalWorkspaceDir: string,
-): Promise<string | undefined> {
-  const metaDir = path.join(canonicalWorkspaceDir, META_DIR_NAME);
-  let canonicalMetaDir: string;
-  try {
-    const realWorkspaceDir = await realpath(canonicalWorkspaceDir);
-    await assertNoSymlinkPath(metaDir, { leaf: "directory" });
-    canonicalMetaDir = await realpath(metaDir);
-    const relMeta = path.relative(realWorkspaceDir, canonicalMetaDir);
-    if (!relMeta || relMeta.startsWith("..") || path.isAbsolute(relMeta)) {
-      return undefined;
-    }
-  } catch {
-    return undefined;
-  }
-
-  for (const filename of CLOUD_COVER_CANDIDATE_FILENAMES) {
-    const coverPath = path.join(canonicalMetaDir, filename);
-    try {
-      await assertNoSymlinkPath(coverPath, { leaf: "file" });
-      const st = await lstat(coverPath);
-      if (!st.isFile() || st.size <= 0 || st.size > CLOUD_LIMITS.maxCoverBytes) {
-        continue;
-      }
-      const canonicalCover = await realpath(coverPath);
-      const rel = path.relative(canonicalMetaDir, canonicalCover);
-      if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
-        continue;
-      }
-      return canonicalCover;
-    } catch {
-      // Try next cover candidate
-    }
-  }
-  return undefined;
-}
-
 /**
  * Verifies publish gates and sealed CAS integrity for PressMake Cloud Phase 1,
  * returning ONLY canonical directory/file metadata and optional cover path —
- * NEVER reading file bytes or base64-encoding payloads across IPC.
+ * cover bytes and artifact contents stay local.
  */
 export async function prepareSealedArtifactForCloudPublishOp(
   host: StudioHostOpsContext,
@@ -187,7 +141,8 @@ export async function prepareSealedArtifactForCloudPublishOp(
           ctx.ledger.assertRevisionPublishable(rev.projectId, rev.revision, { allowPreviewPublish: true });
         }
         const proof = await assertCreatorDistribution(ctx, rev, sync.casVersion);
-        const coverImagePath = await resolveOptionalProjectCoverPath(ctx.canonicalWorkspaceDir);
+        const cover = req.includeCover === false ? null :
+          (await synchronizeCloudCover(ctx, rev, signal, { verified })).cover;
         host.assertNotClosing(ctx);
 
         signal.throwIfAborted();
@@ -208,7 +163,7 @@ export async function prepareSealedArtifactForCloudPublishOp(
           filesDir: canonicalFilesDir,
           totalBytes: manifestCheck.value.totalBytes,
           files: manifestCheck.value.files,
-          ...(coverImagePath ? { coverImagePath } : {}),
+          ...(cover ? { coverImagePath: cover.path, coverSha256Hex: cover.sha } : {}),
         };
       });
     } finally {

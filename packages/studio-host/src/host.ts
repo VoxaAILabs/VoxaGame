@@ -297,6 +297,7 @@ import {
   markRevisionPublishedOp,
   readSealedArtifactEntriesOp,
 } from "./host/export-ops.js";
+import { resolveCloudCoverOp } from "./host/cloud-cover.js";
 import { prepareSealedArtifactForCloudPublishOp } from "./host/cloud-publish-ops.js";
 import {
   adoptInlineGeneratedImageOp,
@@ -2712,6 +2713,10 @@ export class StudioHost {
     rawReq: ReadSealedArtifactEntriesRequest,
   ): Promise<ReadSealedArtifactEntriesResult> {
     return readSealedArtifactEntriesOp(this.opsCtx, rawReq);
+  }
+
+  resolveCloudCover(req: Parameters<typeof resolveCloudCoverOp>[1]) {
+    return resolveCloudCoverOp(this.opsCtx, req);
   }
 
   prepareSealedArtifactForCloudPublish(

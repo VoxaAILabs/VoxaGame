@@ -1090,6 +1090,8 @@ export function attachStudioHost(
         return host.readSealedArtifactEntries(
           req.params as Parameters<StudioHost["readSealedArtifactEntries"]>[0],
         );
+      case "resolveCloudCover":
+        return host.resolveCloudCover(req.params as Parameters<StudioHost["resolveCloudCover"]>[0]);
       case "prepareSealedArtifactForCloudPublish": {
         const { publishOpId, ...target } = req.params as Parameters<StudioHost["prepareSealedArtifactForCloudPublish"]>[0] & { publishOpId: string };
         const controller = new AbortController();

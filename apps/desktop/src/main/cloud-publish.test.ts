@@ -763,6 +763,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
             { path: "index.html", bytes: htmlBuf.byteLength, sha256Hex: sha256(htmlBuf), contentType: "text/html; charset=utf-8" },
           ],
           coverImagePath: coverPath,
+          coverSha256Hex: sha256(await readFile(coverPath)),
         };
         return prepared;
       }
@@ -807,6 +808,15 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
         state: begun.state,
       });
 
+      await expect(invoke(CLOUD_IPC_CHANNELS.publishRevision, {
+        publishOpId: "op-stale-cover", projectId: "proj-cloud", projectSessionId,
+        revision: 4, title: "Cloud Quest", visibility: "unlisted", includeCover: true,
+        expectedCoverSha256Hex: "a".repeat(64),
+      })).rejects.toThrow(/COVER_INVALID/);
+      expect(portal.getCoverUploaded()).toBe(false);
+      expect(markPublishedMock).not.toHaveBeenCalled();
+      expect(pushedProgress.some(e => e.stage === "creating_session")).toBe(false);
+
       // Publish revision 4
       const pubRes = (await invoke(CLOUD_IPC_CHANNELS.publishRevision, {
         publishOpId: "op-pub-1",
@@ -818,6 +828,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
         tags: ["cozy", "2d"],
         visibility: "unlisted",
         includeCover: true,
+        expectedCoverSha256Hex: sha256(await readFile(coverPath)),
       })) as {
         ok: true;
         release: CloudPublishedRelease;
@@ -1630,7 +1641,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
           projectSessionId,
           workspaceDir: openedWorkspaceDir,
           pointers: { casVersion: 4, previewRev: 1, publishedRev: null },
-          revisions: [],
+          revisions: [{ revision: 1, artifactDigestHex: "f".repeat(64) }],
           bootstrapState: "ready",
         };
       }
@@ -1714,6 +1725,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
       for (const ch of [
         CLOUD_IPC_CHANNELS.resolveProject,
         CLOUD_IPC_CHANNELS.saveCloudCover,
+        CLOUD_IPC_CHANNELS.resolveCloudCover,
         CLOUD_IPC_CHANNELS.fetchRemixBundle,
         CLOUD_IPC_CHANNELS.importRemixProject,
         CLOUD_IPC_CHANNELS.cancelRemixImport,
@@ -1762,12 +1774,33 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
       await invoke(IPC_CHANNELS.openProject, { projectDir: activeWsDir });
 
       const webpDataUrl = `data:image/webp;base64,${makeValidCoverWebp(1280, 720).toString("base64")}`;
+      const target = { revision: 1, artifactDigestHex: "f".repeat(64) };
+      const sidecar = path.join(activeWsDir, ".pressmake/cloud-cover.meta.json");
+      const save = (mode: "stage_fallback" | "custom_upload", automatic = false) =>
+        invoke(CLOUD_IPC_CHANNELS.saveCloudCover, {
+          projectId: openedProjectId, projectSessionId, target, imageDataUrl: webpDataUrl, captureMode: mode, automatic,
+        });
+      await save("stage_fallback", true);
+      expect(JSON.parse(await readFile(sidecar, "utf8"))).toMatchObject({ ...target, source: "stage_auto" });
+      await save("custom_upload");
+      expect(JSON.parse(await readFile(sidecar, "utf8"))).toMatchObject({ ...target, source: "upload" });
+      await expect(save("stage_fallback", true)).rejects.toThrow(/COVER_INVALID/);
+      await expect(invoke(CLOUD_IPC_CHANNELS.saveCloudCover, {
+        projectId: openedProjectId, projectSessionId, target: { ...target, artifactDigestHex: "c".repeat(64) },
+        imageDataUrl: webpDataUrl, captureMode: "stage_fallback",
+      })).rejects.toThrow();
+      expect(JSON.parse(await readFile(sidecar, "utf8"))).toMatchObject({ ...target, source: "upload" });
+
       const savedWebp = (await invoke(CLOUD_IPC_CHANNELS.saveCloudCover, {
+        target,
         projectId: openedProjectId,
         projectSessionId,
         imageDataUrl: webpDataUrl,
         captureMode: "clean_hudless",
       })) as CloudDesktopSaveCoverResult;
+      expect(JSON.parse(await readFile(sidecar, "utf8"))).toMatchObject({
+        ...target, source: "stage_manual", coverSha256Hex: savedWebp.coverSha256Hex,
+      });
       expect(savedWebp).toMatchObject({
         ok: true,
         mimeType: "image/webp",

@@ -2321,18 +2321,8 @@ export class LocalCasStore {
     };
   }
 
-  /**
-   * Re-verifies manifest digest, Base32 label, exact file set, symlink absence, byte sizes,
-   * and streaming SHA-256 hashes using bounded parallel I/O.
-   */
-  async verifySealedArtifact(
-    artifactDigestHex: string,
-    signal?: AbortSignal,
-  ): Promise<{
-    ok: true;
-    manifest: ArtifactManifest;
-    filesDir: string;
-  }> {
+  /** Authenticate only the sealed index. Callers must check each file they read against its entry. */
+  async readSealedArtifactManifest(artifactDigestHex: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (!isValidSha256Hex(artifactDigestHex)) throw new Error(`Invalid artifact digest: ${artifactDigestHex}`);
     const sealedDir = path.join(this.artifactsDir, artifactDigestHex);
@@ -2354,6 +2344,22 @@ export class LocalCasStore {
     }
 
     const filesDir = await this.checkStorePath(path.join(sealedDir, "files"), "directory");
+    return { manifest: rehashed.canonicalManifest, filesDir };
+  }
+
+  /**
+   * Re-verifies manifest digest, Base32 label, exact file set, symlink absence, byte sizes,
+   * and streaming SHA-256 hashes using bounded parallel I/O.
+   */
+  async verifySealedArtifact(
+    artifactDigestHex: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    ok: true;
+    manifest: ArtifactManifest;
+    filesDir: string;
+  }> {
+    const { manifest, filesDir } = await this.readSealedArtifactManifest(artifactDigestHex, signal);
     const canonicalOutDir = await realpath(filesDir);
     const diskFiles = new Set<string>();
     const walk = async (dir: string): Promise<void> => {
@@ -2378,19 +2384,19 @@ export class LocalCasStore {
     };
     await walk(canonicalOutDir);
 
-    if (diskFiles.size !== rehashed.canonicalManifest.files.length) {
+    if (diskFiles.size !== manifest.files.length) {
       throw new Error(
-        `Sealed artifact file count mismatch on disk: found ${diskFiles.size}, manifest declares ${rehashed.canonicalManifest.files.length}`,
+        `Sealed artifact file count mismatch on disk: found ${diskFiles.size}, manifest declares ${manifest.files.length}`,
       );
     }
-    for (const entry of rehashed.canonicalManifest.files) {
+    for (const entry of manifest.files) {
       if (!diskFiles.has(entry.path)) {
         throw new Error(`Manifest file missing on disk: ${entry.path}`);
       }
     }
 
     await runBoundedParallel(
-      rehashed.canonicalManifest.files,
+      manifest.files,
       IO_CONCURRENCY,
       async (entry) => {
         signal?.throwIfAborted();
@@ -2420,7 +2426,7 @@ export class LocalCasStore {
     );
 
     signal?.throwIfAborted();
-    return { ok: true, manifest: rehashed.canonicalManifest, filesDir };
+    return { ok: true, manifest, filesDir };
   }
 
   /**
