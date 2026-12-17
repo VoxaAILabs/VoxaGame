@@ -1407,6 +1407,15 @@
   overflow-y: auto;
 }
 
+/* Keep the inset outside the scrollable content while More options is open. */
+#cloud-publish-modal .cloud-publish-card:has([data-cloud-more-options][open]) {
+  padding-bottom: 18px;
+}
+
+#cloud-publish-modal .cloud-publish-body:has([data-cloud-more-options][open]) {
+  padding-bottom: 0;
+}
+
 #cloud-publish-modal .pm-cloud-publish-root {
   display: flex;
   flex-direction: column;
@@ -1947,14 +1956,30 @@
 }
 
 .pm-pub-cover-actions {
-  border-top: none;
-  padding-top: 0;
-  gap: 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px 16px;
   flex-wrap: wrap;
 }
 
-.pm-pub-cover-actions .pm-pub-btn-ghost {
-  padding-inline: 5px;
+.pm-pub-cover-buttons {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pm-pub-cover-buttons .pm-pub-btn-ghost {
+  padding-inline: 3px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.pm-pub-cover-buttons [data-cloud-action="capture-clean-cover"] {
+  padding-inline: 6px;
+  border: 1px solid transparent;
 }
 
 .pm-pub-account-actions {
@@ -2310,7 +2335,12 @@
   color: #ffffff;
 }
 
-[data-theme="light"] .pm-pub-btn-secondary {
+[data-theme="light"] .pm-pub-cover-actions .pm-pub-check-row {
+  color: #383b43;
+}
+
+[data-theme="light"] .pm-pub-btn-secondary,
+[data-theme="light"] .pm-pub-cover-buttons [data-cloud-action="capture-clean-cover"] {
   background: rgba(15, 20, 28, 0.045);
   border-color: rgba(15, 20, 28, 0.13);
   color: #161618;

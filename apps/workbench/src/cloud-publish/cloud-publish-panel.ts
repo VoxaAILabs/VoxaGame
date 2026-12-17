@@ -3958,7 +3958,7 @@ export class CloudPublishPanel {
 
     // Cover toggle + optional clean HD capture
     const coverControls = document.createElement("div");
-    coverControls.className = "pm-pub-account-row pm-pub-cover-actions";
+    coverControls.className = "pm-pub-cover-actions";
 
     const coverLabel = document.createElement("label");
     coverLabel.className = "pm-pub-check-row";
@@ -3976,6 +3976,8 @@ export class CloudPublishPanel {
     coverLabel.append(coverCheck, coverSpan);
     coverControls.appendChild(coverLabel);
 
+    const coverButtons = document.createElement("div");
+    coverButtons.className = "pm-pub-cover-buttons";
     const coverBusy = formDisabled || this.capturingCover || Boolean(this.coverSync);
     if (this.coverPreview?.hasPoster && this.coverPreview.source !== "poster") {
       const poster = document.createElement("button");
@@ -3988,7 +3990,7 @@ export class CloudPublishPanel {
         this.syncCoverWithTarget(true);
         this.render();
       });
-      coverControls.appendChild(poster);
+      coverButtons.appendChild(poster);
     }
     if (this.opts.bridge.cloudSaveCloudCover && this.opts.bridge.cloudResolveCloudCover) {
       const upload = document.createElement("button");
@@ -4008,7 +4010,7 @@ export class CloudPublishPanel {
         });
         input.click();
       });
-      coverControls.appendChild(upload);
+      coverButtons.appendChild(upload);
     }
     if (typeof this.opts.onCaptureCleanCover === "function") {
       const btnCaptureHd = document.createElement("button");
@@ -4022,7 +4024,7 @@ export class CloudPublishPanel {
       btnCaptureHd.addEventListener("click", () => {
         void this.captureCleanCover();
       });
-      coverControls.appendChild(btnCaptureHd);
+      coverButtons.appendChild(btnCaptureHd);
     } else if (!effectiveCoverSrc && this.opts.onCaptureCover) {
       const btnCapture = document.createElement("button");
       btnCapture.type = "button";
@@ -4033,8 +4035,9 @@ export class CloudPublishPanel {
       btnCapture.addEventListener("click", () => {
         this.opts.onCaptureCover?.();
       });
-      coverControls.appendChild(btnCapture);
+      coverButtons.appendChild(btnCapture);
     }
+    if (coverButtons.children.length) coverControls.appendChild(coverButtons);
     body.appendChild(coverControls);
 
     if (this.coverMeta) {
