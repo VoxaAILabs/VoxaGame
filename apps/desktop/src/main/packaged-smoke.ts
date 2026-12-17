@@ -1195,8 +1195,15 @@ async function runItem95Phase1Smoke(params: PackagedSmokeVerificationParams): Pr
         await new Promise((r) => setTimeout(r, 30));
       }
       if (!card) throw new Error("Inactive project card not found in Hub");
-      const renameBtn = Array.from(card.querySelectorAll("button")).find((b) => b.textContent?.trim() === "重命名");
-      if (!renameBtn) throw new Error("Rename button missing on inactive Hub card");
+      const menuBtn = card.querySelector('[data-hub-card-menu="true"]');
+      if (menuBtn instanceof HTMLButtonElement) menuBtn.click();
+      const renameBtn =
+        card.querySelector('button[data-hub-action="rename"]') ||
+        Array.from(card.querySelectorAll("button")).find((b) => {
+          const text = b.textContent?.trim();
+          return text === "重命名" || text === "Rename";
+        });
+      if (!(renameBtn instanceof HTMLButtonElement)) throw new Error("Rename button missing on inactive Hub card");
       renameBtn.click();
       await new Promise((r) => requestAnimationFrame(r));
       const freshCard = Array.from(document.querySelectorAll("#hub-project-grid .proj-card"))
@@ -1378,8 +1385,14 @@ async function runItem95Phase2Smoke(params: PackagedSmokeVerificationParams): Pr
       const hubInactiveNameMatches = inactiveTitleEl?.textContent === inactiveExpectedName;
 
       // Open the renamed active project from Hub
-      const openBtn = Array.from(activeCard.querySelectorAll("button")).find((b) => b.textContent?.trim() === "打开");
-      if (!openBtn) throw new Error("Open button missing on Hub card");
+      const openBtn =
+        activeCard.querySelector('button[data-hub-action="open"]') ||
+        activeCard.querySelector("button.proj-open-btn") ||
+        Array.from(activeCard.querySelectorAll("button")).find((b) => {
+          const text = b.textContent?.trim();
+          return text === "打开" || text === "Open" || text === "继续编辑" || text === "Continue";
+        });
+      if (!(openBtn instanceof HTMLButtonElement)) throw new Error("Open button missing on Hub card");
       openBtn.click();
       const wsDeadline = Date.now() + 5000;
       while (Date.now() < wsDeadline && document.getElementById("appWindow")?.getAttribute("data-surface") !== "workspace") {
@@ -1419,8 +1432,17 @@ async function runItem95Phase2Smoke(params: PackagedSmokeVerificationParams): Pr
         await new Promise((r) => setTimeout(r, 30));
       }
       if (!card) throw new Error("Keyless-with-image project card not found after restart");
-      const openBtn = Array.from(card.querySelectorAll("button")).find((b) => b.textContent?.trim() === "打开");
-      openBtn?.click();
+      const openBtn =
+        card.querySelector('button[data-hub-action="open"]') ||
+        card.querySelector("button.proj-open-btn") ||
+        Array.from(card.querySelectorAll("button")).find((b) => {
+          const text = b.textContent?.trim();
+          return text === "打开" || text === "Open" || text === "继续编辑" || text === "Continue";
+        });
+      if (!(openBtn instanceof HTMLButtonElement)) {
+        throw new Error("Open button missing on keyless-with-image Hub card");
+      }
+      openBtn.click();
       const restoreDeadline = Date.now() + 5000;
       let restoredImgSrc = "";
       let composerVal = "";
@@ -1483,9 +1505,18 @@ async function spawnItem95SmokeChild(opts: {
   reportPath: string;
   expectPath?: string;
 }): Promise<number> {
+  const smokeLocaleRaw = process.env.PRESSMAKE_SMOKE_LOCALE?.trim();
+  const smokeLocale = smokeLocaleRaw && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(smokeLocaleRaw)
+    ? smokeLocaleRaw
+    : null;
+  const localeArgs = smokeLocale
+    ? process.platform === "darwin"
+      ? ["-AppleLanguages", `(${smokeLocale})`]
+      : [`--lang=${smokeLocale}`]
+    : [];
   const args = opts.isPackaged
-    ? (process.platform === "darwin" ? ["--use-mock-keychain"] : [])
-    : [app.getAppPath(), ...(process.platform === "darwin" ? ["--use-mock-keychain"] : [])];
+    ? [...(process.platform === "darwin" ? ["--use-mock-keychain"] : []), ...localeArgs]
+    : [app.getAppPath(), ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []), ...localeArgs];
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PRESSMAKE_SMOKE_TEST: "1",
@@ -2043,6 +2074,7 @@ export async function runPackagedSmokeVerification(
       clearedBefore: boolean;
       ratioOk: boolean;
       hitId: string | null;
+      attempts?: number;
       preset?: string | null;
       ratio?: number;
     }> = [];
@@ -2058,83 +2090,101 @@ export async function runPackagedSmokeVerification(
             api.setPickMode(true);
             return api.getState().selectedObject === null;
           })()`)) as boolean;
-          const targetCoords = (await params.win.webContents.executeJavaScript(`(async () => {
-            const api = window.__PM_WORKBENCH_TEST__;
-            const frame = document.getElementById("stage-frame");
-            const frameBox = frame.parentElement;
-            const shell = frameBox.parentElement;
-            const deadline = Date.now() + 4000;
-            let ratioOk = false;
-            let lastRatio = 0;
-            let lastPreset = null;
-            while (Date.now() < deadline) {
-              const rect = api.getStageBoxRect();
-              const ratio = rect.height > 0 ? rect.width / rect.height : 0;
-              lastRatio = Number(ratio.toFixed(4));
-              lastPreset = frameBox.dataset.stagePreset ?? null;
-              if (${mobile}) {
-                ratioOk = lastPreset === "mobile-9x16" && Math.abs(ratio - 9 / 16) <= 0.03;
-              } else {
-                const shellStyle = shell ? getComputedStyle(shell) : null;
-                const innerW = shell && shellStyle
-                  ? shell.clientWidth - (parseFloat(shellStyle.paddingLeft) || 0) - (parseFloat(shellStyle.paddingRight) || 0)
-                  : 0;
-                const innerH = shell && shellStyle
-                  ? shell.clientHeight - (parseFloat(shellStyle.paddingTop) || 0) - (parseFloat(shellStyle.paddingBottom) || 0)
-                  : 0;
-                const fillsShell =
-                  innerW > 0 &&
-                  innerH > 0 &&
-                  Math.abs(rect.width - innerW) <= 3 &&
-                  Math.abs(rect.height - innerH) <= 3;
-                const isLandscapeOrFullBleed = innerW > innerH + 3 ? rect.width > rect.height : ratio > 9 / 16 + 0.1;
-                ratioOk =
-                  lastPreset === "desktop-16x9" &&
-                  isLandscapeOrFullBleed &&
-                  (fillsShell || Math.abs(ratio - 16 / 9) <= 0.03);
-              }
-              const proj = api.getLastProjection();
-              const viewportMatches = proj?.viewport &&
-                Math.abs(proj.viewport.cssWidth - frame.clientWidth) <= 2 &&
-                Math.abs(proj.viewport.cssHeight - frame.clientHeight) <= 2;
-              // Read the projection after the iframe has resized and its width transition has settled.
-              if (ratioOk && viewportMatches && !frameBox.getAnimations().some((a) => a.playState === "running")) {
-                const hero = proj.objects.find((o) => o.objectId === "hero-fox" && o.screenBounds);
-                if (hero) {
-                  const cssX = rect.left + (hero.screenBounds.x + hero.screenBounds.w / 2) * rect.width;
-                  const cssY = rect.top + (hero.screenBounds.y + hero.screenBounds.h / 2) * rect.height;
-                  return { ok: true, ratioOk, cssX, cssY, preset: lastPreset, ratio: lastRatio };
+          const readTargetCoords = async () =>
+            (await params.win.webContents.executeJavaScript(`(async () => {
+              const api = window.__PM_WORKBENCH_TEST__;
+              const frame = document.getElementById("stage-frame");
+              const frameBox = frame.parentElement;
+              const shell = frameBox.parentElement;
+              const deadline = Date.now() + 4000;
+              let ratioOk = false;
+              let lastRatio = 0;
+              let lastPreset = null;
+              while (Date.now() < deadline) {
+                const rect = api.getStageBoxRect();
+                const ratio = rect.height > 0 ? rect.width / rect.height : 0;
+                lastRatio = Number(ratio.toFixed(4));
+                lastPreset = frameBox.dataset.stagePreset ?? null;
+                if (${mobile}) {
+                  ratioOk = lastPreset === "mobile-9x16" && Math.abs(ratio - 9 / 16) <= 0.03;
+                } else {
+                  const shellStyle = shell ? getComputedStyle(shell) : null;
+                  const innerW = shell && shellStyle
+                    ? shell.clientWidth - (parseFloat(shellStyle.paddingLeft) || 0) - (parseFloat(shellStyle.paddingRight) || 0)
+                    : 0;
+                  const innerH = shell && shellStyle
+                    ? shell.clientHeight - (parseFloat(shellStyle.paddingTop) || 0) - (parseFloat(shellStyle.paddingBottom) || 0)
+                    : 0;
+                  const fillsShell =
+                    innerW > 0 &&
+                    innerH > 0 &&
+                    Math.abs(rect.width - innerW) <= 3 &&
+                    Math.abs(rect.height - innerH) <= 3;
+                  const isLandscapeOrFullBleed = innerW > innerH + 3 ? rect.width > rect.height : ratio > 9 / 16 + 0.1;
+                  ratioOk =
+                    lastPreset === "desktop-16x9" &&
+                    isLandscapeOrFullBleed &&
+                    (fillsShell || Math.abs(ratio - 16 / 9) <= 0.03);
                 }
+                const proj = api.getLastProjection();
+                const viewportMatches = proj?.viewport &&
+                  Math.abs(proj.viewport.cssWidth - frame.clientWidth) <= 2 &&
+                  Math.abs(proj.viewport.cssHeight - frame.clientHeight) <= 2;
+                // Read the projection after the iframe has resized and its width transition has settled.
+                if (ratioOk && viewportMatches && !frameBox.getAnimations().some((a) => a.playState === "running")) {
+                  const hero = proj.objects.find((o) => o.objectId === "hero-fox" && o.screenBounds);
+                  if (hero) {
+                    const cssX = rect.left + (hero.screenBounds.x + hero.screenBounds.w / 2) * rect.width;
+                    const cssY = rect.top + (hero.screenBounds.y + hero.screenBounds.h / 2) * rect.height;
+                    return { ok: true, ratioOk, cssX, cssY, preset: lastPreset, ratio: lastRatio };
+                  }
+                }
+                await new Promise((r) => setTimeout(r, 40));
               }
-              await new Promise((r) => setTimeout(r, 40));
-            }
-            return { ok: false, ratioOk, cssX: 0, cssY: 0, preset: lastPreset, ratio: lastRatio };
-          })()`)) as { ok: boolean; ratioOk: boolean; cssX: number; cssY: number; preset: string | null; ratio: number };
+              return { ok: false, ratioOk, cssX: 0, cssY: 0, preset: lastPreset, ratio: lastRatio };
+            })()`)) as { ok: boolean; ratioOk: boolean; cssX: number; cssY: number; preset: string | null; ratio: number };
 
+          let targetCoords = await readTargetCoords();
           let hitId: string | null = null;
+          let attempts = 0;
           if (clearedBefore && targetCoords.ok) {
-            const dipX = Math.round(targetCoords.cssX * zoom);
-            const dipY = Math.round(targetCoords.cssY * zoom);
-            params.win.webContents.sendInputEvent({
-              type: "mouseDown",
-              x: dipX,
-              y: dipY,
-              button: "left",
-              clickCount: 1,
-            });
-            params.win.webContents.sendInputEvent({
-              type: "mouseUp",
-              x: dipX,
-              y: dipY,
-              button: "left",
-              clickCount: 1,
-            });
-            const pickDeadline = Date.now() + 1200;
-            while (Date.now() < pickDeadline && !hitId) {
-              await new Promise((r) => setTimeout(r, 60));
-              hitId = (await params.win.webContents.executeJavaScript(
-                `window.__PM_WORKBENCH_TEST__.getState().selectedObject?.objectId ?? null`,
-              )) as string | null;
+            for (let clickAttempt = 0; clickAttempt < 2 && !hitId; clickAttempt += 1) {
+              if (clickAttempt > 0) {
+                await params.win.webContents.executeJavaScript(`(() => {
+                  window.__PM_WORKBENCH_TEST__.setPickMode(true);
+                })()`);
+                targetCoords = await readTargetCoords();
+                if (!targetCoords.ok) break;
+              }
+              attempts = clickAttempt + 1;
+              const dipX = Math.round(targetCoords.cssX * zoom);
+              const dipY = Math.round(targetCoords.cssY * zoom);
+              params.win.webContents.sendInputEvent({
+                type: "mouseMove",
+                x: dipX,
+                y: dipY,
+              });
+              params.win.webContents.sendInputEvent({
+                type: "mouseDown",
+                x: dipX,
+                y: dipY,
+                button: "left",
+                clickCount: 1,
+              });
+              params.win.webContents.sendInputEvent({
+                type: "mouseUp",
+                x: dipX,
+                y: dipY,
+                button: "left",
+                clickCount: 1,
+              });
+              const pickDeadline = Date.now() + 1200;
+              while (Date.now() < pickDeadline && !hitId) {
+                await new Promise((r) => setTimeout(r, 60));
+                hitId = (await params.win.webContents.executeJavaScript(
+                  `window.__PM_WORKBENCH_TEST__.getState().selectedObject?.objectId ?? null`,
+                )) as string | null;
+              }
             }
           }
           realClickMatrix.push({
@@ -2143,6 +2193,7 @@ export async function runPackagedSmokeVerification(
             clearedBefore,
             ratioOk: targetCoords.ratioOk,
             hitId,
+            ...(attempts > 1 ? { attempts } : {}),
             ...(targetCoords.ratioOk ? {} : { preset: targetCoords.preset, ratio: targetCoords.ratio }),
           });
         }
