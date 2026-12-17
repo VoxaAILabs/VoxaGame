@@ -180,6 +180,7 @@ export const IPC_CHANNELS = {
   resetChatSession: "pressmake:resetChatSession",
   compactChatSession: "pressmake:compactChatSession",
   getChatHistory: "pressmake:getChatHistory",
+  generateTitlePoster: "pressmake:generateTitlePoster",
   generateAndAdoptAsset: "pressmake:generateAndAdoptAsset",
   produceUiSkin: "pressmake:produceUiSkin",
   generateTtsAsset: "pressmake:generateTtsAsset",
@@ -977,6 +978,7 @@ export interface MainToWorkerRpcRequest {
     | "produceStageAsset"
     | "playtestCandidateWorkspace"
     | "playSessionAction"
+    | "generateTitlePoster"
     | "generateAndAdoptAsset"
     | "produceUiSkin"
     | "generateTtsAsset"

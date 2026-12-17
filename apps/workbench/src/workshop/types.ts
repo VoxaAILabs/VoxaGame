@@ -92,7 +92,15 @@ export type AssetsWorkshopContext = Pick<
   "desktop" | "dom" | "preview" | "projects" | "revisions" | "settings" | "shell" | "stage" | "state" | "stream" | "tuning" | "turns" | "uiMode"
 >;
 
+export interface TitlePosterDraft {
+  key: string;
+  busy: boolean;
+  error?: string;
+  preview?: Awaited<ReturnType<AssetsWorkshopContext["desktop"]["generateTitlePoster"]>>;
+}
+
 export interface AssetsWorkshopLocalState {
+  titlePoster?: TitlePosterDraft;
   ttsPreviewCandidateId: string | null;
   slotImageDrafts: Map<string, SlotImageDraft>;
   openAssetGenSlotId: string | null;

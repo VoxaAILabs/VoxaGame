@@ -899,6 +899,7 @@ export class StudioWorkerBridge {
       "submitAgentTurn",
       "submitManualFileEdit",
       "submitPlanTurn",
+      "generateTitlePoster",
       "generateAndAdoptAsset",
       "produceUiSkin",
       "adoptLocal3d",

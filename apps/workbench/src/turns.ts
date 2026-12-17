@@ -2861,6 +2861,7 @@ export function createTurnController(context: TurnControllerContext) {
   async function runAiAgentTurn(
     prompt: string,
     opts?: {
+      titlePosterCandidateId?: string;
       selectedObject?: StableObjectRef;
       userAttachments?: UserPromptImageAttachment[];
       resumeFromCandidateSourceRev?: string;
@@ -3042,6 +3043,7 @@ export function createTurnController(context: TurnControllerContext) {
       } = {
         projectId: snap.project.projectId,
         projectSessionId: snap.projectSessionId,
+        ...(opts?.titlePosterCandidateId ? { titlePosterCandidateId: opts.titlePosterCandidateId } : {}),
         prompt: pointEditPrompt(prompt, opts?.userAttachments),
         ...(opts?.originalIntent ? { originalPrompt: opts.originalIntent } : {}),
         expectedRevision: snap.pointers.previewRev ?? 0,

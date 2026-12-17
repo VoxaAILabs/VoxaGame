@@ -1,7 +1,21 @@
 import { expect, it } from "vitest";
 import { formatCreatorMediaLimits, mediaBlocked } from "./creator-media.js";
-import { creationMediaPolicy, EXPERIENCE_PROBE_RULE, firstPlayablePolicy, lightingGaps, parseCreationConstraints, renderCreationRules, requiresRealisticLighting } from "./creation-guidance.js";
+import { creationMediaPolicy, projectMediaPolicy, EXPERIENCE_PROBE_RULE, firstPlayablePolicy, lightingGaps, parseCreationConstraints, renderCreationRules, requiresRealisticLighting } from "./creation-guidance.js";
 import type { PlaytestEvidence } from "./playtest.js";
+
+it("orders the sealed brief before persisted decisions and the latest edit", () => {
+  const original = "Build everything from scratch without external assets. No paid assets.";
+  const stored = creationMediaPolicy("Use the image generation tool", { prior: creationMediaPolicy("No images") });
+  const reopened = projectMediaPolicy(original, stored);
+  const next = creationMediaPolicy("Polish the controls", { prior: reopened });
+  expect(mediaBlocked(next, "image")).toBe(false);
+  expect(mediaBlocked(next, "model3d")).toBe(true);
+  expect(mediaBlocked(next, "music")).toBe(true);
+  expect(formatCreatorMediaLimits([], next)).not.toMatch(/prohibited for: [^.]*image/);
+  const revoked = creationMediaPolicy("No paid assets", { prior: next });
+  expect(mediaBlocked(revoked, "image")).toBe(true);
+  expect(mediaBlocked(projectMediaPolicy(original, revoked), "image")).toBe(true);
+});
 
 it("targets lighting contradictions in realistic 3D briefs without changing stylized or 2D projects", () => {
   for (const prompt of ["Build a photorealistic aviary", "展馆使用 PBR 材质和动态光影", "A pond with reflections"]) {

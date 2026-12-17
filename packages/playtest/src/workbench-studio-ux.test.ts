@@ -87,6 +87,7 @@ async function openStudioUxWorkbench(opts: {
   hasProject: boolean;
   projectEngine?: "three-3d" | "godot-4";
   aiReady?: boolean;
+  imageReady?: boolean;
   communityFixture?: boolean;
   managedProjects?: Array<{
     projectId: string;
@@ -225,7 +226,7 @@ async function openStudioUxWorkbench(opts: {
   const recipesPayload = ART_RECIPE_FAMILY_IDS.map((id) => ART_RECIPE_PRESETS[id]);
 
   await page.addInitScript(
-    ({ hasProject, aiReady, gameOrigin, session, recipes, communityPlayUrl, managedProjects, projectEngine }) => {
+    ({ hasProject, aiReady, imageReady, gameOrigin, session, recipes, communityPlayUrl, managedProjects, projectEngine }) => {
       window.localStorage.setItem("pressmake.uiMode", "creator");
       const uxQa: UxQaState = {
         artApplies: [],
@@ -425,7 +426,7 @@ async function openStudioUxWorkbench(opts: {
             byok: { presetId: "openai", providerId: "openai", modelId: "gpt-4.1" },
             codex: { enabled: Boolean(aiReady), modelId: "gpt-6.2-sol", imageGenerationEnabled: false, projectPermissions: {} },
           }),
-          listConfiguredProviders: async () => [],
+          listConfiguredProviders: async () => imageReady ? ["openai"] : [],
           getByokPresets: async () => [],
           listEngineCatalog: async () => [],
           listManagedProjects: async () => {
@@ -746,6 +747,7 @@ async function openStudioUxWorkbench(opts: {
     {
       hasProject: opts.hasProject,
       aiReady: Boolean(opts.aiReady),
+      imageReady: Boolean(opts.imageReady),
       gameOrigin: GAME_ORIGIN,
       session: SESSION,
       recipes: recipesPayload,
@@ -3013,6 +3015,96 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       expect(await tab.getAttribute("aria-selected")).toBe("true");
     }
 
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
+
+  it("opens image provider settings when the Images gallery has no connected model", async () => {
+    const { page } = await openStudioUxWorkbench({ hasProject: true, aiReady: true });
+    await page.evaluate(async () => {
+      const ui = (window as UxFixtureWindow).__PM_WORKBENCH_TEST__;
+      await ui.waitForInit();
+      ui.setActiveTab("assets");
+    });
+    await page.locator('[data-assets-cat="visual"]').click();
+    await page.locator("#btn-visual-gen-poster").click();
+    await page.locator("#ai-settings-modal").waitFor({ state: "visible" });
+    expect(await page.evaluate(() => (window as UxFixtureWindow).uxQa.submittedTurns)).toEqual([]);
+  });
+
+  it.each(["zh-CN", "en-US"] as const)("Images gallery generates, retries and applies the selected poster in %s", async locale => {
+    const { page, pageErrors, consoleErrors } = await openStudioUxWorkbench({
+      hasProject: true, projectEngine: "three-3d", aiReady: true, imageReady: true,
+    });
+    type PosterWindow = UxFixtureWindow & {
+      calls: number;
+      applied?: string;
+      finish: (fail?: boolean) => void;
+    };
+    await page.evaluate(async locale => {
+      const w = window as PosterWindow;
+      const ui = w.__PM_WORKBENCH_TEST__;
+      await ui.waitForInit();
+      ui.setLocale(locale);
+      ui.setActiveTab("assets");
+      w.calls = 0;
+      Object.assign(w.pressmakeDesktop, {
+        generateTitlePoster: () => new Promise((resolve, reject) => {
+          const n = ++w.calls;
+          const canvas = document.createElement("canvas");
+          canvas.width = 160 * n;
+          canvas.height = 90 * n;
+          w.finish = fail => fail ? reject(new Error("429 quota / private details")) : resolve({
+            candidateId: "poster-" + n, relPath: "assets/title-backdrop.png",
+            width: canvas.width, height: canvas.height, dataUrl: canvas.toDataURL(),
+          });
+        }),
+        submitAgentTurn: (req: { titlePosterCandidateId?: string }) => new Promise(resolve => {
+          w.applied = req.titlePosterCandidateId ?? "unexpected";
+          w.finish = () => resolve({ committed: false, errorCode: "TURN_CANCELLED" });
+        }),
+      });
+    }, locale);
+    const zh = locale === "zh-CN";
+    await page.locator('[data-assets-cat="visual"]').click();
+    const start = page.locator("#btn-visual-gen-poster");
+    const status = page.locator("#asset-slot-grid [role=status]");
+    const error = page.locator("#asset-slot-grid [role=alert]");
+    const apply = page.locator("#btn-visual-apply-poster");
+    const again = page.locator("#btn-visual-regenerate-poster");
+    const dim = page.locator(".vg-poster .vg-art-dim");
+    const finish = (fail = false) => page.evaluate(fail => (window as PosterWindow).finish(fail), fail);
+    await start.click();
+    await start.locator(".vg-spinner").waitFor();
+    expect(await start.innerText()).toContain(zh ? "正在生成海报…" : "Generating poster…");
+    expect(await start.isDisabled()).toBe(true);
+    expect(await status.innerText()).toContain(zh ? "几秒" : "few seconds");
+    expect(await page.locator("#btn-visual-upload-local").isDisabled()).toBe(true);
+    await finish(true);
+    expect(await error.innerText()).toContain(zh ? "额度" : "limit");
+    expect(await error.innerText()).not.toContain("private details");
+    expect(await start.isEnabled()).toBe(true);
+    await start.click();
+    await finish();
+    expect(await dim.innerText()).toBe("320 × 180");
+    expect(await page.locator(".vg-poster img").evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(320);
+    expect(await apply.innerText()).toBe(zh ? "接入开始界面" : "Apply to Title Screen");
+    expect(await again.innerText()).toBe(zh ? "重新生成" : "Regenerate");
+    await again.click();
+    await again.locator(".vg-spinner").waitFor();
+    expect(await apply.isDisabled()).toBe(true);
+    await finish();
+    await page.locator(".vg-poster .vg-art-dim", { hasText: "480 × 270" }).waitFor();
+    expect(await page.evaluate(() => (window as PosterWindow).applied)).toBeUndefined();
+    await apply.click();
+    await page.waitForFunction(() => Boolean((window as PosterWindow).applied));
+    expect(await page.evaluate(() => (window as PosterWindow).applied)).toBe("poster-3");
+    expect(await status.innerText()).toContain(zh ? "AI 正在更新项目" : "AI is updating the project");
+    expect(await again.isDisabled()).toBe(true);
+    await finish();
+    await status.waitFor({ state: "hidden" });
+    expect(await again.isEnabled()).toBe(true);
+    expect(await page.evaluate(() => (window as PosterWindow).calls)).toBe(3);
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
   });

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { creatorMediaPolicy, mediaDecision, mediaBlocked, readCreatorMediaLimits } from "./creator-media.js";
+import { blockedMediaKinds, CreatorMediaPolicySchema, creatorMediaPolicy, mediaDecision, mediaBlocked, readCreatorMediaLimits } from "./creator-media.js";
 
 it.each(["不要外部生成模型", "不要用Voxa3D", "纯程序化", "no external models", "no external generated models",
   "Build for kids with no external models", "no external models for my game", "no Tripo", "without downloaded models", "no AI-generated 3D models", "no voxa3d", "不允许使用任何外部生成的3D模型"])(
@@ -96,4 +96,60 @@ it("Item 312: does not emit spurious explicit reference:deny for from-scratch ex
 
   const explicitNoRef = creatorMediaPolicy("Do not use reference images for this scene.");
   expect(explicitNoRef.rules.some((r) => r.source === "reference" && r.effect === "deny")).toBe(true);
+});
+
+// Reproduce the Open-World Racing v1 rule order directly, including the
+// historical reference denial. No new prompt or migration before evaluation.
+const racing = CreatorMediaPolicySchema.parse({
+  version: 1,
+  rules: [
+    { source: "local", effect: "allow", origin: "creator", evidence: "using Blender" },
+    { source: "model3d", effect: "deny", origin: "creator", evidence: "Build everything from scratch without external assets" },
+    { source: "downloads", effect: "deny", origin: "creator", evidence: "Build everything from scratch without external assets" },
+    { source: "image", effect: "deny", origin: "creator", evidence: "Build everything from scratch without external assets" },
+    { source: "reference", effect: "deny", origin: "creator", evidence: "Build everything from scratch without external assets" },
+    { source: "image", effect: "allow", origin: "creator", evidence: "请调用图像生成工具为当前游戏的开始界面生成一张高辨识度主视觉海报" },
+    { source: "reference", effect: "allow", origin: "creator", evidence: "使用参考图" },
+  ],
+});
+
+it("resolves the persisted racing policy and preserves unrelated prohibitions across repeated reversals", () => {
+  for (const source of ["image", "reference"] as const) expect(mediaDecision(racing, source)).toBe("allow");
+  for (const source of ["model3d", "downloads"] as const) expect(mediaDecision(racing, source)).toBe("deny");
+  expect(blockedMediaKinds(racing)).toEqual(["model3d"]);
+  const prior = creatorMediaPolicy("No images", { prior: racing });
+  expect(mediaBlocked(prior, "image")).toBe(true);
+  expect(mediaBlocked(prior, "reference")).toBe(true);
+  for (const prompt of ["请调用图像生成工具生成海报", "Use the image generation tool", "Generate an image"]) {
+    const updated = creatorMediaPolicy(prompt, { prior });
+    expect(mediaDecision(updated, "image")).toBe("allow");
+    expect(mediaBlocked(updated, "downloads")).toBe(true);
+    expect(blockedMediaKinds(updated)).toEqual(["model3d"]);
+  }
+});
+
+it.each(["legacy", "approved", "settings"] as const)("keeps %s rules separate from creator authority", origin => {
+  const prior = creatorMediaPolicy("No images");
+  expect(mediaBlocked(creatorMediaPolicy("Allow images", { prior, origin }), "image")).toBe(true);
+  expect(mediaBlocked(creatorMediaPolicy("Allow images", { prior: creatorMediaPolicy("No images", { origin }) }), "image")).toBe(true);
+});
+
+it("keeps same-turn bans in either order and isolates scoped exceptions", () => {
+  for (const text of ["No images, allow images", "Allow images, no images", "No images, use external assets"]) {
+    expect(mediaBlocked(creatorMediaPolicy(text, { prior: racing }), "image")).toBe(true);
+  }
+  expect(mediaBlocked(creatorMediaPolicy("Use Blender, no external 3D models"), "model3d")).toBe(true);
+  const prior = creatorMediaPolicy("No images, no reference images");
+  const policy = creatorMediaPolicy("Allow images for slot poster", { prior });
+  expect(blockedMediaKinds(policy)).not.toContain("image");
+  expect(mediaDecision(policy, "image", { slot: "assets/poster.png" })).toBe("allow");
+  expect(mediaBlocked(policy, "reference", { slot: "poster" })).toBe(true);
+  expect(mediaBlocked(policy, "image", { slot: "hero" })).toBe(true);
+  expect(mediaBlocked(policy, "image")).toBe(true);
+  expect(mediaBlocked(creatorMediaPolicy("No images", { prior: policy }), "image", { slot: "poster" })).toBe(true);
+  const scoped = creatorMediaPolicy("No images for slot hero");
+  expect(mediaBlocked(creatorMediaPolicy("Allow images", { prior: scoped }), "image", { slot: "hero" })).toBe(true);
+  const vendor = creatorMediaPolicy("Use Meshy", { prior: creatorMediaPolicy("No external models") });
+  expect(mediaDecision(vendor, "model3d", { provider: "meshy" })).toBe("allow");
+  expect(mediaBlocked(vendor, "model3d", { provider: "voxa3d" })).toBe(true);
 });

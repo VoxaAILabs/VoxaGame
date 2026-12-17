@@ -1,4 +1,4 @@
-import { mediaBlocked, blockedMediaKinds } from "@pressmake/protocol";
+import { effectiveMediaRules, mediaBlocked, blockedMediaKinds } from "@pressmake/protocol";
 import { ACTOR_ROLE_BUDGETS, KITBASH_RECIPES } from "@pressmake/core";
 import { Errors } from "typebox/schema";
 import {
@@ -1001,7 +1001,7 @@ function blockedMediaKind(
   const slotId = typeof args?.slotId === "string" ? args.slotId.trim() : undefined;
   if (operation.operationId === "asset.run_blender_asset_job" &&
       (args ? mediaBlocked(policy, "local", { slot: slotId }) :
-        policy?.rules.some(r => r.source === "local" && r.effect === "deny" && !r.slot))) return "model3d";
+        effectiveMediaRules(policy).some(r => r.source === "local" && r.effect === "deny" && !r.slot))) return "model3d";
   if (operation.permission !== "external_media") return;
   const blocked = blockedMediaKinds(policy, ctx.blockedMediaKinds);
   const callback = operation.requiredCallback;

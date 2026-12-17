@@ -915,6 +915,8 @@ export function attachStudioHost(
           candidatePlaytests.delete(req.id);
         }
       }
+      case "generateTitlePoster":
+        return host.generateTitlePoster(req.params as Parameters<StudioHost["generateTitlePoster"]>[0]);
       case "generateAndAdoptAsset":
         return host.generateAndAdoptAsset(
           req.params as Parameters<StudioHost["generateAndAdoptAsset"]>[0],

@@ -67,26 +67,33 @@ const MODEL = /^(?:(?:外部|外接|远程|云端|在线|第三方|AI|下载|现
 const PROVIDER = /^(voxa[\s-]?3d|meshy|tripo)\b|^(voxa[\s-]?3d|meshy|tripo)(?=[\u3400-\u9fff])/iu;
 const normalize = (s: string) => s.toLowerCase().replace(/[\s_-]/g, "");
 
-/** Merge only host-owned inputs. An allow never cancels an overlapping prohibition. */
+/** Keep the last occurrence of each rule, including a renewed ban after a grant.
+ * Stored v1 rules are chronological. A single new prompt is one batch, with
+ * prohibitions last regardless of clause order. */
+function mergeRules(prior: readonly Rule[], next: readonly Rule[]): Rule[] {
+  const ordered = new Map<string, Rule>();
+  for (const rule of [...prior, ...next]) {
+    const key = JSON.stringify([rule.source, rule.effect, rule.origin, rule.slot, rule.provider]);
+    ordered.delete(key);
+    ordered.set(key, rule);
+  }
+  return [...ordered.values()];
+}
+
 export function creatorMediaPolicy(prompt: string, options: {
   prior?: CreatorMediaPolicy | undefined;
   origin?: Rule["origin"];
   strictZeroExternalAssets?: boolean;
   approvedRules?: readonly Rule[];
 } = {}): CreatorMediaPolicy {
-  const rules = [...(options.prior?.rules ?? [])];
+  const rules: Rule[] = [];
   const add = (sources: readonly MediaSource[], evidence: string, effect: Rule["effect"] = "deny",
     scope: Pick<Rule, "slot" | "provider"> = {}, origin = options.origin ?? "creator") => {
     for (const source of sources) {
       const rule = { source, effect, origin, evidence: evidence.slice(0, 200), ...scope };
-      if (!rules.some(r => r.source === source && r.effect === effect && r.origin === origin &&
-          r.slot === rule.slot && r.provider === rule.provider)) rules.push(rule);
+      rules.push(rule);
     }
   };
-  for (const rule of options.approvedRules ?? []) {
-    add([rule.source], rule.evidence, rule.effect,
-      { ...(rule.provider ? { provider: rule.provider } : {}), ...(rule.slot ? { slot: rule.slot } : {}) }, rule.origin);
-  }
   if (options.strictZeroExternalAssets) add(EXTERNAL_VISUAL, "strictZeroExternalAssets", "deny", {}, "legacy");
   // Ignore quoted examples in metalinguistic instructions, not quoted creator requirements.
   const text = prompt.normalize("NFKC")
@@ -111,7 +118,7 @@ export function creatorMediaPolicy(prompt: string, options: {
     if (procedural !== EXTERNAL_VISUAL || scope.slot) add(procedural, clause, "deny", scope);
     const matches = [...clause.matchAll(new RegExp(NEG.source, "giu"))];
     const positive = TENTATIVE.test(clause) || PROCEDURAL.test(clause) || PROCEDURAL_ART_ONLY.test(clause)
-      ? null : clause.match(ALLOW);
+      ? null : clause.match(/(?:请)?(?:调用|生成)(?=\s*(?:图片|图像|参考图))|\bgenerate\s+(?=(?:an? )?(?:images?|reference images?)\b)/iu) ?? clause.match(ALLOW);
     if (!matches.length && positive) matches.push(positive as RegExpExecArray);
     for (const match of matches) {
       const target = clause.slice(match.index + match[0].length).trim();
@@ -123,7 +130,7 @@ export function creatorMediaPolicy(prompt: string, options: {
         add(["model3d"], clause, effect, scope);
         if (/download|stock|external models|下载|外部模型|现成/iu.test(clause)) add(["downloads"], clause, effect, scope);
       }
-      if (/^(?:external (?:generated )?)?(?:reference |concept |AI[- ]generated )?(?:images?|pictures?|image generation)\b|^(?:外部|自动|生成|的)*(?:参考图|图片|图像|生图)/iu.test(target))
+      if (/^(?:(?:the|an?) )?(?:external (?:generated )?)?(?:reference |concept |AI[- ]generated )?(?:images?|pictures?|image generation)\b|^(?:外部|自动|生成|的)*(?:参考图|图片|图像|生图)/iu.test(target))
         add(/reference|参考图/iu.test(target) ? ["reference"] : ["image"], clause, effect, scope);
       if (/^(?:external (?:visual )?assets?|stock environments?|asset packs?|downloads?|外部素材|外部资产|素材包|素材库|现成环境)/iu.test(target)) {
         add(/external (?:visual )?assets?(?! packs?)|外部素材(?!包)|外部资产/iu.test(target) ? EXTERNAL_VISUAL : ["downloads"], clause, effect, scope);
@@ -135,7 +142,9 @@ export function creatorMediaPolicy(prompt: string, options: {
       if (/^user[- ]provided|^自带素材/iu.test(target)) add(["user"], clause, effect, scope);
     }
   }
-  return CreatorMediaPolicySchema.parse({ version: 1, rules });
+  const prior = [...(options.prior?.rules ?? []), ...(options.approvedRules ?? [])];
+  rules.sort((a, b) => Number(a.effect === "deny") - Number(b.effect === "deny"));
+  return CreatorMediaPolicySchema.parse({ version: 1, rules: mergeRules(prior, rules) });
 }
 
 /** Only a successful creator settings transaction may replace settings-origin rules. */
@@ -162,13 +171,28 @@ function matchesSlot(rule: Rule, slot: string | undefined): boolean {
     (rule.effect === "deny" && segments.includes(id));
 }
 
+function matchesScope(rule: Rule, scope: Scope) {
+  const providerMatches = !rule.provider || (scope.provider
+    ? normalize(scope.provider).includes(normalize(rule.provider)) : rule.effect === "deny");
+  return providerMatches && matchesSlot(rule, scope.slot);
+}
+
+/** Evaluate old and new v1 arrays identically. Only the creator can lift a
+ * creator ban. A narrower grant applies only at its concrete destination. */
+export function effectiveMediaRules(policy?: CreatorMediaPolicy, scope?: Scope) {
+  const rules = policy?.rules ?? [];
+  return rules.filter((rule, index) => rule.origin !== "creator" || rule.effect !== "deny" ||
+    !rules.some((grant, i) => i > index && grant.origin === "creator" && grant.effect === "allow" &&
+      grant.source === rule.source &&
+      (!rule.slot || rule.slot.toLowerCase() === grant.slot?.toLowerCase()) &&
+      (!rule.provider || normalize(rule.provider) === normalize(grant.provider ?? "")) &&
+      ((!!rule.slot === !!grant.slot && !!rule.provider === !!grant.provider) || (scope && matchesScope(grant, scope)))));
+}
+
 export function mediaDecision(policy: CreatorMediaPolicy | undefined, source: MediaSource, scope: Scope = {}) {
-  const relevant = policy?.rules.filter(rule => rule.source === source || (source === "reference" && rule.source === "image")) ?? [];
-  const matches = relevant.filter(rule => {
-    const providerMatches = !rule.provider || (scope.provider
-      ? normalize(scope.provider).includes(normalize(rule.provider)) : rule.effect === "deny");
-    return providerMatches && matchesSlot(rule, scope.slot);
-  });
+  const relevant = effectiveMediaRules(policy, scope).filter(rule =>
+    rule.source === source || (source === "reference" && rule.source === "image"));
+  const matches = relevant.filter(rule => matchesScope(rule, scope));
   const allowed = matches.some(rule => rule.effect === "allow");
   if (matches.some(rule => rule.effect === "deny")) return allowed ? "conflict" : "deny";
   if (allowed) return "allow";
@@ -183,19 +207,20 @@ export function mediaBlocked(policy: CreatorMediaPolicy | undefined, source: Med
 }
 
 export function blockedMediaKinds(policy?: CreatorMediaPolicy, legacy: readonly MediaOperationKind[] = []): MediaOperationKind[] {
+  const effective = effectiveMediaRules(policy);
   return GENERATED_MEDIA_KINDS.filter(kind => {
     if (legacy.includes(kind)) return true;
-    if (!policy) return false;
-    const rules = policy.rules.filter(r => r.source === kind);
-    if (rules.some(r => !r.slot && !r.provider && r.effect === "deny")) return true;
-    return rules.some(r => !r.slot && r.provider && r.effect === "deny") &&
-      !rules.some(r => r.provider && r.effect === "allow" && !mediaBlocked(policy, kind, { provider: r.provider }));
+    const rules = effective.filter(r => r.source === kind);
+    // A usable scoped exception keeps the tool discoverable. Dispatch still
+    // checks both the actual output path and the logical slot.
+    return rules.some(r => !r.slot && r.effect === "deny") &&
+      !rules.some(r => r.effect === "allow" && !mediaBlocked(policy, kind, r));
   });
 }
 
 export function readCreatorMediaLimits(prompt: string, prior?: CreatorMediaPolicy) {
   const policy = creatorMediaPolicy(prompt, { prior });
-  const proceduralArtOnly = policy.rules.some(rule => !rule.slot && !rule.provider &&
+  const proceduralArtOnly = mediaBlocked(policy, "image") && effectiveMediaRules(policy).some(rule => !rule.slot && !rule.provider &&
     rule.effect === "deny" && proceduralSources(rule.evidence) === EXTERNAL_VISUAL);
   return { blocked: blockedMediaKinds(policy), proceduralArtOnly };
 }
@@ -203,12 +228,13 @@ export function readCreatorMediaLimits(prompt: string, prior?: CreatorMediaPolic
 export function formatCreatorMediaLimits(prompts: readonly string[], prior?: CreatorMediaPolicy): string {
   const policy = creatorMediaPolicy(prompts.join("\n"), { prior });
   const { blocked, proceduralArtOnly } = readCreatorMediaLimits(prompts.join("\n"), prior);
+  const active = effectiveMediaRules(policy);
   return [
     blocked.length ? "Creator media requirements take precedence over all asset plans, examples and skill guidance. AI generation is prohibited for: " + blocked.join(", ") + "." : "",
     proceduralArtOnly ? "Draw the artwork in code. Use procedural shapes, textures and effects." : "",
-    policy.rules.some(r => r.source === "downloads" && r.effect === "deny" && !r.slot && !r.provider)
+    active.some(r => r.source === "downloads" && r.effect === "deny" && !r.slot && !r.provider)
       ? "No downloads, stock assets or external packs. Use original local assets." : "",
-    ...policy.rules.filter(r => (r.slot || r.provider) && r.effect === "deny").map(r =>
+    ...active.filter(r => (r.slot || r.provider) && r.effect === "deny").map(r =>
       "Blocked " + r.source + " for " + [r.slot, r.provider].filter(Boolean).join("/")),
   ].filter(Boolean).join(" ");
 }

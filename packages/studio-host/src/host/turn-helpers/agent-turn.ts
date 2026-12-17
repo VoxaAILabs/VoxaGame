@@ -1,7 +1,7 @@
 import { createRestrictedWorkspaceOps, mediaPermissionDigest, modelScope, stageModelVisible } from "@pressmake/core";
 import { firstPlayablePolicy, requiresExperienceProbe, requiresRealisticLighting } from "@pressmake/protocol";
 import { resolveHealthyTempDir } from "@pressmake/core";
-import { creationMediaPolicy } from "@pressmake/protocol";
+import { creationMediaPolicy, projectMediaPolicy } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import { cp, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import os from "node:os";
@@ -16,6 +16,7 @@ import {
   VisualCriticVerdictSchema,
   formatDirectorSpecPromptBlock,
   formatQuestionnaireAnswers,
+  effectiveMediaRules,
   formatCreatorMediaLimits,
   readCreatorMediaLimits,
   creatorMediaPolicy,
@@ -62,6 +63,7 @@ import {
 import { sha256Hex } from "@pressmake/protocol/node";
 import { buildRefinementTurnPrompt, buildBootstrapTurnPrompt, type AuthorShot } from "../../director/fast-first-playable-director.js";
 import { inferCreationDepthMode, readyLocalAssetTools, StageModelRouter } from "../../director/stage-model-router.js";
+import { stageTitlePoster } from "../title-poster.js";
 import { startDirectorArtwork } from "../director-artwork.js";
 import {
   CreationJobManager,
@@ -608,8 +610,9 @@ export async function submitAgentTurnOp(
     }
 
     if (revisionMatches && casMatches) {
-      const prior = ctx.ledger.getProject(ctx.project.projectId)?.mediaPolicy ?? ctx.project.mediaPolicy;
-      const mediaPolicy = creationMediaPolicy([sealedConstraints?.creatorRequest, originalCreateRequest,
+      const prior = projectMediaPolicy(sealedConstraints?.creatorRequest,
+        ctx.ledger.getProject(ctx.project.projectId)?.mediaPolicy ?? ctx.project.mediaPolicy);
+      const mediaPolicy = creationMediaPolicy([originalCreateRequest,
         initialApproved?.supplementalPrompt].filter(Boolean).join("\n"), { prior, origin: initialApproved ? "approved" : "creator" });
       ctx.ledger.setCreatorMediaPolicy(ctx.project.projectId, mediaPolicy, req.expectedCasVersion);
       ctx.project.mediaPolicy = mediaPolicy;
@@ -887,6 +890,10 @@ export async function submitAgentTurnOp(
         async run(input, onEvent) {
           activeWatcher?.fence();
           const attemptWorkDir = input.workspaceDir;
+          if (req.titlePosterCandidateId) {
+            const instruction = await stageTitlePoster(ctx, req, attemptWorkDir, abortController.signal);
+            input = { ...input, userPrompt: input.userPrompt + "\n" + instruction };
+          }
           const liveCandidateKey = turnToken ?? input.attemptId;
           activeLiveCandidateKey = liveCandidateKey;
           activeAttemptId = input.attemptId;
@@ -1302,7 +1309,7 @@ const shotPhases = new Map<string, AuthorShot["phase"]>([
 export function refinementAttachments(frames: readonly BlindVisualCriticFrame[], manifest: VisualReviewEvidenceManifest,
   images: ReviewOptions["referenceImages"], policy: CreatorMediaPolicy) {
   // An image generation restriction alone does not revoke creator-supplied images.
-  const denied = policy.rules.filter(r => r.effect === "deny" && !r.provider && !r.slot);
+  const denied = effectiveMediaRules(policy).filter(r => r.effect === "deny" && !r.provider && !r.slot);
   // A single external-asset prohibition covers all three sources. Independent
   // limits on paid generation and downloads still allow local creator files.
   const noExternal = images?.length && denied.some(rule => {
@@ -1371,8 +1378,8 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
   const factory = host.codingSessionFactory;
   try {
     const blenderContext = await blenderStageContext(host.blenderExecutor, signal);
-    const mediaPolicy = creationMediaPolicy(receipt.originalPrompt, { prior: ctx.project.mediaPolicy ?? receipt.mediaPolicy });
-    const { blocked, proceduralArtOnly } = readCreatorMediaLimits(receipt.originalPrompt, mediaPolicy);
+    const mediaPolicy = projectMediaPolicy(receipt.originalPrompt, ctx.project.mediaPolicy ?? receipt.mediaPolicy);
+    const { blocked, proceduralArtOnly } = readCreatorMediaLimits("", mediaPolicy);
     const design = await readDesignConstraintsFromSourceRev(ctx.store, resumeSource);
     const skills = toCodingSkills(await host.listSkillsForProject(ctx));
     const source = await ctx.store.openSourceSnapshot(resumeSource);
@@ -1462,7 +1469,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
           userPrompt,
           systemPrompt: [
             "Refine the whole candidate as needed. Keep gameplay, controls, constraints and performance intact. Do not publish.",
-            formatCreatorMediaLimits([receipt.originalPrompt], mediaPolicy),
+            formatCreatorMediaLimits([], mediaPolicy),
           ].filter(Boolean).join("\n"),
           stageRouting: { ...blenderContext, stage: "targeted-refinement", isolatedRefinement: true, depthMode, jobId: receipt.jobId,
             ...(mediaScope ? { mediaScope } : {}),

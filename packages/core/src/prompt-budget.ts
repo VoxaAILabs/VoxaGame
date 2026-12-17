@@ -139,7 +139,8 @@ function assembleSystemPromptLayers(
       project.skeletonId !== "forward-plus-3d" &&
       project.lookPreset !== "godot-forward-plus");
   const creatorRequests = options?.creatorRequests ?? [];
-  const media = readCreatorMediaLimits(creatorRequests.join("\n"), options?.mediaPolicy ?? project.mediaPolicy);
+  const requests = options?.mediaPolicy ? [] : creatorRequests;
+  const media = readCreatorMediaLimits(requests.join("\n"), options?.mediaPolicy ?? project.mediaPolicy);
 
   const skillBlocks: string[] = [];
   const dynamicExtraBlocks: string[] = [];
@@ -188,7 +189,7 @@ function assembleSystemPromptLayers(
       .replace("\nCore Fantasy: " + original + "\nCore Loop: ", "\nCore Loop: ");
   }
   const layer3Dynamic = [
-    formatCreatorMediaLimits(creatorRequests, options?.mediaPolicy ?? project.mediaPolicy),
+    formatCreatorMediaLimits(requests, options?.mediaPolicy ?? project.mediaPolicy),
     constraints.trim(),
     includeProbe ? renderCreationRules([{ source: "core", ...EXPERIENCE_PROBE_RULE }]).text : "",
     ...dynamicExtraBlocks,

@@ -1,3 +1,4 @@
+import { generateTitlePosterOp } from "./host/title-poster.js";
 import { Local3dOps } from "./host/local-3d-ops.js";
 import type { Local3dApi, Local3dWorkerStart } from "@pressmake/protocol";
 import { existsSync } from "node:fs";
@@ -221,6 +222,7 @@ import {
   type ExportSourceZipRequest,
   type ExportTargetPackageRequest,
   type ExportTargetPackageResult,
+  type GenerateTitlePosterRequest,
   type GenerateAndAdoptAssetRequest,
   type GenerateProcedural3DPropRequest,
   type GenerateTtsAssetRequest,
@@ -3555,6 +3557,10 @@ export class StudioHost {
     turnOpts?: { turnToken?: string },
   ): Promise<StudioInflateImageTo3DResult> {
     return inflateImageTo3DOp(this.opsCtx, rawReq, turnOpts);
+  }
+
+  generateTitlePoster(rawReq: GenerateTitlePosterRequest) {
+    return generateTitlePosterOp(this.opsCtx, rawReq);
   }
 
   generateAndAdoptAsset(

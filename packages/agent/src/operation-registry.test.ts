@@ -93,6 +93,27 @@ describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
     expect(validate({ ...job, params: { variant: "street-lamp" } })).toContain("/recipeParams");
   });
 
+  it("offers and dispatches generate_image after a later creator grant, keeping 3D and downloads disabled", async () => {
+    const prior = creatorMediaPolicy("Build everything from scratch without external assets");
+    const mediaPolicy = creatorMediaPolicy("请调用图像生成工具生成海报", { prior });
+    const unused = async () => { throw new Error("Unexpected provider call"); };
+    const ctx: UnifiedHostToolContext = {
+      workspaceDir: "/unused", ops: {} as UnifiedHostToolContext["ops"], mode: "execute",
+      mediaPolicy, blockedMediaKinds: readCreatorMediaLimits("", mediaPolicy).blocked,
+      callbacks: { generateImage: unused, generateModel3d: unused },
+    };
+    const spec = DEFAULT_OPERATION_REGISTRY.buildUnifiedToolSpecs(ctx).find(s => s.name === "pressmake_asset")!;
+    const actions = (spec.inputSchema.properties as { action: { enum: string[] } }).action.enum;
+    expect(actions).toContain("generate_image");
+    expect(actions).not.toContain("generate_3d_model");
+    expect(actions).not.toContain("fetch_pbr_material");
+    const execute = vi.fn(async () => ({ ok: true, text: "{}" }));
+    expect(await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, "pressmake_asset", {
+      action: "generate_image", prompt: "poster", outputPath: "assets/title-backdrop.png",
+    }, execute)).toMatchObject({ ok: true });
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
   it("enforces original media exclusions before unified and legacy operations can run", async () => {
     const blockedMediaKinds = readCreatorMediaLimits("不生图。不要 AI 对手。可以用合法图库，也可以生成音乐。").blocked;
     const unused = async () => { throw new Error("Expected to use the stub executor."); };

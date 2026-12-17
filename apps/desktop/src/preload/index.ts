@@ -108,6 +108,7 @@ const api = {
   resetChatSession: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.resetChatSession, req),
   compactChatSession: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.compactChatSession, req),
   getChatHistory: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.getChatHistory, req),
+  generateTitlePoster: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.generateTitlePoster, req),
   generateAndAdoptAsset: (req: unknown) =>
     ipcRenderer.invoke(IPC_CHANNELS.generateAndAdoptAsset, req),
   produceUiSkin: (req: unknown) =>
