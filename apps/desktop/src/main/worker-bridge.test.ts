@@ -576,6 +576,7 @@ it("reuses the desktop agent's full candidate playtest when committing the same 
 });
 
 it.each([
+  { method: "generateTitlePoster", payload: {} },
   { method: "submitManualFileEdit", payload: {} },
   { method: "processWorkspaceImage", payload: {} },
   { method: "convertBlendToGlb", payload: {} },
@@ -780,7 +781,7 @@ it("Wave B: forwards fastSmoke across Worker<->Main playtest bridge and handles 
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "pressmake-worker-waveb-"));
   fixture.attach = attachStudioHost;
   const recordedFastSmoke: Array<boolean | undefined> = [];
-  const generateImage = vi.fn(async () => { throw new Error("Image response timed out"); });
+  const generateImage = vi.fn<DesktopAiRuntime["generateImage"]>(async () => { throw new Error("Image response timed out"); });
   const png = makeFoxSlotPng([255, 120, 22, 255]);
   const recoverWorkerImage = vi.fn(async () => ({
     outcome: "completed", mediaType: "image/png", bytesBase64: png.toString("base64"),
@@ -887,6 +888,17 @@ it("Wave B: forwards fastSmoke across Worker<->Main playtest bridge and handles 
     });
     expect(generateImage).toHaveBeenCalledOnce();
     expect(recoverWorkerImage).toHaveBeenCalledWith(ids.projectId, request.idempotencyKey, expect.any(AbortSignal), { caller: "workbench" });
+    generateImage.mockResolvedValueOnce({
+      bytesBase64: png.toString("base64"), mediaType: "image/png", provider: "mock", model: "mock", costUsd: 0,
+    });
+    await expect(bridge.call("generateTitlePoster", {
+      ...ids, expectedRevision: 1, expectedCasVersion: request.expectedCasVersion, turnToken: "poster",
+    })).resolves.toMatchObject({ dataUrl: "data:image/png;base64," + png.toString("base64") });
+    expect(generateImage).toHaveBeenLastCalledWith(expect.objectContaining({
+      projectId: ids.projectId, caller: "workbench", aspectRatio: "16:9", transparentBackground: false,
+    }), expect.any(AbortSignal));
+    expect((await bridge.call<StudioProjectSnapshot>("getProjectState")).pointers).toEqual(afterBootstrap.pointers);
+
     const originalSlot = afterBootstrap.assetsManifest?.slots.find((slot) => slot.slotId === "hero-fox");
     expect(originalSlot).toBeDefined();
     await expect(bridge.call("generateAndAdoptAsset", {

@@ -15,6 +15,7 @@ import {
 import {
   MAX_REFERENCE_IMAGE_ATTACHMENTS,
   MAX_REFERENCE_IMAGE_DATA_URL_CHARS,
+  effectiveMediaRules,
   mediaBlocked,
   ExternalCliSnapshotSchema,
   formatQuestionnaireAnswers,
@@ -1424,15 +1425,16 @@ export class CodexCodingSession implements CodingSession {
         15_000,
       );
 
+      const restrictions = effectiveMediaRules(request.mediaPolicy);
       const webSearchMode =
-        mode === "text" || request.mediaPolicy?.rules.some(rule => rule.effect === "deny" && rule.source === "downloads")
+        mode === "text" || restrictions.some(rule => rule.effect === "deny" && rule.source === "downloads")
           ? "disabled"
           : mode === "plan"
             ? this.options.webSearchMode === "disabled"
               ? "disabled"
               : "cached"
             : (this.options.webSearchMode ?? "cached");
-      const restrictedSources = request.mediaPolicy?.rules.some(rule => rule.effect === "deny" &&
+      const restrictedSources = restrictions.some(rule => rule.effect === "deny" &&
         ["downloads", "model3d", "image", "reference"].includes(rule.source));
       const networkEnabled = !restrictedSources && !isReadOnlyMode && !refinement && this.options.shellNetworkMode === "project-allowed";
       const allowedMcpSet = new Set(isReadOnlyMode || refinement || restrictedSources ? [] : this.options.allowedMcpServers ?? []);

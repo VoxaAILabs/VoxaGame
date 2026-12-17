@@ -25,6 +25,7 @@ import {
   formatLookSpecPromptBlock,
   getLookSpecForPreset,
   parseSkillMentions,
+  projectMediaPolicy,
   readCreatorMediaLimits,
   resolveArchetypeSkills,
   resolveLookSpecForPrompt,
@@ -1041,7 +1042,8 @@ export function resolveInvokedSkills(
     ...(opts?.stagedSkillsRoot ? { stagedSkillsRoot: opts.stagedSkillsRoot } : {}),
   };
   const matchedReferences = selectMatchingReferences(invoked, formatOptions);
-  const media = readCreatorMediaLimits([opts?.projectCreatorRequest, opts?.creatorPrompt ?? prompt].join("\n"), project.mediaPolicy);
+  const media = readCreatorMediaLimits(opts?.creatorPrompt ?? prompt,
+    projectMediaPolicy(opts?.projectCreatorRequest, project.mediaPolicy));
   const formattedSkills = renderInvokedSkillsPrompt(
     invoked.map(skill => scopeBundledMediaExamples(skill, media)), matchedReferences, formatOptions,
   );

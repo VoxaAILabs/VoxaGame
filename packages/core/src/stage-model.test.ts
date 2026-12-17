@@ -83,6 +83,12 @@ it("requires explicit separate slots, preserves the creation cap and rejects sta
   } finally { journal.close(); }
 });
 
+it("invalidates the permission digest when overlapping rules reverse order", () => {
+  const denied = creatorMediaPolicy("No external models");
+  const grant = creatorMediaPolicy("Use Meshy", { prior: denied });
+  expect(mediaPermissionDigest(grant)).not.toBe(mediaPermissionDigest(creatorMediaPolicy("No external models", { prior: grant })));
+});
+
 it("binds local jobs to the requested slots and reference permissions but keeps paid digests complete", () => {
   const policy = creatorMediaPolicy("Allow external models");
   const music = creatorMediaPolicy("No music", { prior: policy });

@@ -9,6 +9,8 @@ import {
   ArtDirectionSchema,
   MAX_SKILL_FILE_BYTES,
   PlaytestEvidenceSchema,
+  creatorMediaPolicy,
+  mediaBlocked,
   enrichImagePrompt,
   formatArtDirectionImagePrompt,
   parseSkillMentions,
@@ -655,6 +657,139 @@ describe("M10 — $skill Studio, Project-Local Custom Skills & Art Style Bible",
       appliedArtDirection: true,
     });
     expect(enrichImagePrompt(base, null)).toEqual({ prompt: base, appliedArtDirection: false });
+  });
+
+  it("previews title posters directly and stages only the selected bytes before a verified edit", async () => {
+    const png = encodePngRgba({ width: 160, height: 90, rgba: Buffer.alloc(160 * 90 * 4, 140) });
+    const hash = (await import("@pressmake/protocol/node")).sha256Hex(png);
+    const originalPath = "assets/title-backdrop.png";
+    let relPath: string;
+    const generate = vi.fn<MediaProvider["generateImage"]>(async () => ({
+      outcome: "completed", mediaType: "image/png", bytes: png, provider: "fixture", model: "poster", costUsd: 0.03,
+    }));
+    const provider: MediaProvider = { id: "fixture", displayName: "Fixture", kind: "byok-http",
+      guaranteesIdempotencyKeyDedup: false, async isAvailable() { return true; }, generateImage: generate };
+    const run = vi.fn<CodingSession["run"]>(async req => {
+      expect(req.workspaceDir).not.toBe(snap.workspaceDir);
+      expect(await readFile(path.join(req.workspaceDir, relPath))).toEqual(png);
+      expect(req.userPrompt).toContain(hash);
+      expect(req.blockedMediaKinds).toEqual(["model3d"]);
+      expect(mediaBlocked(req.mediaPolicy, "downloads")).toBe(true);
+      const manifestPath = path.join(req.workspaceDir, "src/assets.manifest.json");
+      const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+      manifest.slots.push({ kind: "poster", slotId: "poster", label: "Poster", adoptedPath: relPath,
+        adoptedHash: hash, expectedWidth: 160, expectedHeight: 90, maxAspectDelta: 0.15,
+        provenance: { source: "generated", license: "original" } });
+      await writeFile(manifestPath, JSON.stringify(manifest));
+      const index = path.join(req.workspaceDir, "index.html");
+      await writeFile(index, (await readFile(index, "utf8")) + '<img src="./' + relPath + '" alt="">');
+      return { attemptId: req.attemptId, disposition: "settled", settled: true, cancelled: false,
+        finalText: "Applied", inputTokens: 5, outputTokens: 2, costUsd: 0, provider: "mock", modelId: "mock-model",
+        snapshot: makeMockSnapshot() };
+    });
+    const { host, snap } = await createTestProject({
+      mediaProviderFactory: () => ({ provider, providerAccountId: "account", modelName: "poster" }),
+      codingSessionFactory: () => ({ adapterKind: "mock", run, async cancel() {}, async awaitSettled() {},
+        async exportSnapshot() { return makeMockSnapshot(); }, async restore() {} }),
+    });
+    const db = new DatabaseSync(path.join(snap.workspaceDir, ".pressmake", "ledger.sqlite"));
+    try {
+      const policy = creatorMediaPolicy("Build everything from scratch without external assets");
+      db.prepare("UPDATE projects SET media_policy_json = ?").run(JSON.stringify(policy));
+    } finally { db.close(); }
+    const existing = await readFile(path.join(snap.workspaceDir, originalPath));
+    const request = { ...expectedBaseline(snap), turnToken: "poster-first" };
+    await expect(host.generateTitlePoster({ ...request, expectedCasVersion: 99 })).rejects.toThrow(/Stale/);
+    await expect(host.generateTitlePoster({ ...request, ...{ outputPath: "../escape" } })).rejects.toThrow();
+    expect(generate).not.toHaveBeenCalled();
+    const first = await host.generateTitlePoster(request);
+    expect(await host.generateTitlePoster(request)).toEqual(first);
+    expect(generate).toHaveBeenCalledOnce();
+    expect(generate.mock.calls[0]![0]).toMatchObject({ aspectRatio: "16:9", transparentBackground: false, references: [] });
+    const prompt = generate.mock.calls[0]![0].prompt;
+    expect(prompt).toContain(snap.constraints!.gameTitle);
+    expect(prompt).toContain("Start button");
+    expect(prompt).toContain("do NOT render any text");
+    const preview = await host.generateTitlePoster({ ...request, turnToken: "poster-next" });
+    expect(preview.candidateId).not.toBe(first.candidateId);
+    relPath = "assets/title-backdrop-" + preview.candidateId + ".png";
+    expect(preview).toMatchObject({ relPath, width: 160, height: 90, dataUrl: "data:image/png;base64," + png.toString("base64") });
+    const before = await host.getProjectState();
+    expect(before.pointers).toEqual(snap.pointers);
+    expect(before.costSummary).toMatchObject({ imageGenerations: 2, totalUsd: 0.06 });
+    expect(before.assetsManifest).toEqual(snap.assetsManifest);
+    expect(mediaBlocked(before.project.mediaPolicy, "image")).toBe(false);
+    await expect(readFile(path.join(snap.workspaceDir, relPath))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(run).not.toHaveBeenCalled();
+    const applied = await host.submitAgentTurn({ ...expectedBaseline(before), prompt: "Apply the selected title poster",
+      titlePosterCandidateId: preview.candidateId, maxAiRepairRounds: 0 });
+    expect(applied.committed, applied.errorMessage).toBe(true);
+    expect(applied.workspaceSyncPending).toBeFalsy();
+    expect(run).toHaveBeenCalledOnce();
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(await readFile(path.join(snap.workspaceDir, relPath))).toEqual(png);
+    expect(await readFile(path.join(snap.workspaceDir, originalPath))).toEqual(existing);
+    expect((await host.getProjectState()).assetsManifest?.slots.at(-1)?.adoptedHash).toBe(hash);
+    await expect(host.generateTitlePoster(request)).rejects.toThrow(/Stale/);
+  });
+
+  it("rejects dirty workspaces before billing and refuses a tampered poster candidate", async () => {
+    const png = makeFoxSlotPng([12, 34, 56, 255]);
+    const generate = vi.fn<MediaProvider["generateImage"]>(async () => ({
+      outcome: "completed", mediaType: "image/png", bytes: png, provider: "fixture", model: "poster",
+    }));
+    const { host, snap } = await createTestProject({ mediaProviderFactory: () => ({
+      providerAccountId: "account", modelName: "test", provider: {
+        id: "test", displayName: "Test", kind: "byok-http", guaranteesIdempotencyKeyDedup: false,
+        async isAvailable() { return true; }, generateImage: generate,
+      },
+    }) }, "blank");
+    const req = { ...expectedBaseline(snap), turnToken: "poster" };
+    const dirty = path.join(snap.workspaceDir, "unsaved.ts");
+    await writeFile(dirty, "export const keepMe = true;");
+    await expect(host.generateTitlePoster(req)).rejects.toMatchObject({ code: "MANUAL_EDIT_CONFLICT" });
+    expect(generate).not.toHaveBeenCalled();
+    await rm(dirty);
+    const poster = await host.generateTitlePoster(req);
+    expect(poster.relPath).toBe("assets/title-backdrop.png");
+    const db = new DatabaseSync(path.join(snap.workspaceDir, ".pressmake", "ledger.sqlite"));
+    try {
+      const row = db.prepare("SELECT local_path FROM asset_candidates WHERE candidate_id = ?").get(poster.candidateId)!;
+      await writeFile(String(row.local_path), makeFoxSlotPng([255, 20, 40, 255]));
+    } finally { db.close(); }
+    await expect(host.generateTitlePoster(req)).rejects.toThrow("POSTER_UNAVAILABLE");
+    expect(generate).toHaveBeenCalledOnce();
+    await expect(readFile(path.join(snap.workspaceDir, poster.relPath))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("guards busy title poster calls, cancels by token and recovers from provider and invalid image errors", async () => {
+    let notify!: () => void;
+    const started = new Promise<void>(resolve => { notify = resolve; });
+    const generate = vi.fn<MediaProvider["generateImage"]>()
+      .mockImplementationOnce((_request, signal) => new Promise((_resolve, reject) => {
+        signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+        notify();
+      }))
+      .mockRejectedValueOnce(new Error("429 quota"))
+      .mockResolvedValueOnce({ outcome: "completed", bytes: Buffer.from("wrong"), provider: "test", model: "test", mediaType: "image/png" })
+      .mockResolvedValueOnce({ outcome: "completed", bytes: makeFoxSlotPng([255, 0, 0, 255]), provider: "test", model: "test", mediaType: "image/png" });
+    const { host, snap } = await createTestProject({ mediaProviderFactory: () => ({
+      providerAccountId: "account", modelName: "test", provider: {
+        id: "test", displayName: "Test", kind: "byok-http", guaranteesIdempotencyKeyDedup: false,
+        async isAvailable() { return true; }, generateImage: generate,
+      },
+    }) });
+    const preview = (turnToken: string) => host.generateTitlePoster({ ...expectedBaseline(snap), turnToken });
+    const cancelled = expect(preview("pending")).rejects.toMatchObject({ name: "AbortError" });
+    await started;
+    await expect(preview("duplicate")).rejects.toThrow("PROJECT_BUSY");
+    expect(await host.cancelActiveTurn({ ...projectScope(snap), turnToken: "pending" })).toMatchObject({ outcome: "cancelled" });
+    await cancelled;
+    await expect(preview("quota")).rejects.toThrow("429 quota");
+    await expect(preview("invalid")).rejects.toThrow(/persist failed/);
+    await expect(preview("retry")).resolves.toMatchObject({ width: 192, height: 128 });
+    expect(generate).toHaveBeenCalledTimes(4);
+    expect((await host.getProjectState()).pointers).toEqual(snap.pointers);
   });
 
   it("previews a generated slot image and later adopts the verified bytes without a provider", async () => {

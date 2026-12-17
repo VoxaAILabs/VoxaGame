@@ -1374,6 +1374,13 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
       300_000,
     );
 
+    const poster = { projectId: "proj-m5", projectSessionId, expectedRevision: 1, expectedCasVersion: 1, turnToken: "poster" };
+    await expect(invoke(IPC_CHANNELS.generateTitlePoster, { ...poster, outputPath: "../escape.png" })).rejects.toThrow();
+    await expect(invoke(IPC_CHANNELS.generateTitlePoster, { ...poster, projectId: "other" })).rejects.toThrow();
+    expect(call).not.toHaveBeenCalledWith("generateTitlePoster", expect.anything(), expect.anything());
+    await invoke(IPC_CHANNELS.generateTitlePoster, poster);
+    expect(call).toHaveBeenCalledWith("generateTitlePoster", poster, 300_000);
+
     await invoke(IPC_CHANNELS.generateAndAdoptAsset, {
       projectId: "proj-m5",
       projectSessionId,

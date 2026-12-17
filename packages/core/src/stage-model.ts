@@ -1,13 +1,18 @@
 import { computeCanonicalFingerprint } from "@pressmake/protocol/node";
-import { mediaDecision, type CreatorMediaPolicy, type PlaytestEvidence, type StageModelScope } from "@pressmake/protocol";
+import { effectiveMediaRules, mediaDecision, type CreatorMediaPolicy, type PlaytestEvidence, type StageModelScope } from "@pressmake/protocol";
 import type { MediaJobJournal, PaidMediaAuthorization } from "./media-job-journal.js";
 
 /** A re-opened project may replay the same constraints in a different order.
  * Preserve provenance in the Host ledger but compare effective permissions. */
 export function mediaPermissionDigest(policy: CreatorMediaPolicy | undefined) {
   if (!policy) return undefined;
-  const rules = policy.rules.map(rule =>
-    JSON.stringify([rule.source, rule.effect, rule.provider ?? null, rule.slot ?? null]));
+  const rules = effectiveMediaRules(policy).map(rule => {
+    const fields = [rule.source, rule.effect, rule.provider ?? null, rule.slot ?? null];
+    // Reversing a broad ban and a scoped exception changes the permission.
+    if (rule.effect === "allow" && (rule.provider || rule.slot) &&
+        mediaDecision(policy, rule.source, rule) !== "allow") fields.push("blocked");
+    return JSON.stringify(fields);
+  });
   return computeCanonicalFingerprint({ version: policy.version, rules: [...new Set(rules)].sort() });
 }
 

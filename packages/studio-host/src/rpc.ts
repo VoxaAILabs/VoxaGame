@@ -503,6 +503,7 @@ export const SubmitAgentTurnRequestSchema = z
     ...ProjectSessionFields,
     prompt: z.string().refine(value => value.trim().length > 0),
     originalPrompt: z.string().refine(value => value.trim().length > 0).optional(),
+    titlePosterCandidateId: z.string().uuid().optional(),
     expectedRevision: z.number().int().nonnegative(),
     expectedCasVersion: SafeNonNegativeIntSchema,
     selectedObject: StableObjectRefSchema.optional(),
@@ -614,6 +615,15 @@ const AssetGenerationSlotFields = {
   expectedCasVersion: SafeNonNegativeIntSchema,
   turnToken: z.string().min(1).max(128).optional(),
 };
+
+export const GenerateTitlePosterRequestSchema = z.object({
+  ...ProjectSessionFields,
+  projectSessionId: z.string().uuid(),
+  expectedRevision: z.number().int().nonnegative(),
+  expectedCasVersion: SafeNonNegativeIntSchema,
+  turnToken: z.string().regex(/^[A-Za-z0-9_-]{1,120}$/),
+}).strict();
+export type GenerateTitlePosterRequest = z.infer<typeof GenerateTitlePosterRequestSchema>;
 
 export const GenerateAndAdoptAssetRequestSchema = z.union([
   z.object({

@@ -214,7 +214,10 @@ export function parseCreationConstraints(prompt: string) {
 /** Compile creator prohibitions into the same per-operation rules enforced at dispatch and resume.
  * All remote generators may incur charges. Local production and creator files stay independent. */
 export function creationMediaPolicy(prompt: string, options: Parameters<typeof creatorMediaPolicy>[1] = {}) {
-  const policy = creatorMediaPolicy(prompt, options);
+  // Compile this turn independently. A historical deny must not suppress a
+  // new prohibition after the creator has changed their mind twice.
+  const { prior, approvedRules, ...turn } = options;
+  const policy = creatorMediaPolicy(prompt, turn);
   const constraints = parseCreationConstraints(prompt);
   const deny = (key: "paidAssets" | "externalModels" | "downloads", sources: readonly MediaSource[]) => {
     for (const match of constraints[key].evidence) {
@@ -235,7 +238,14 @@ export function creationMediaPolicy(prompt: string, options: Parameters<typeof c
   deny("paidAssets", ["model3d", "image", "music", "sfx", "speech"]);
   deny("downloads", ["downloads"]);
   deny("externalModels", ["model3d"]);
-  return policy;
+  return creatorMediaPolicy("", { prior, approvedRules: [...(approvedRules ?? []), ...policy.rules] });
+}
+
+/** A sealed brief is the oldest input, including for projects whose ledger
+ * only contains a subset of its restrictions. Never replay it as a new turn. */
+export function projectMediaPolicy(brief?: string, stored?: CreatorMediaPolicy): CreatorMediaPolicy {
+  if (!brief) return stored ?? { version: 1, rules: [] };
+  return creatorMediaPolicy("", { prior: creationMediaPolicy(brief), approvedRules: stored?.rules ?? [] });
 }
 
 /** Never turn a tentative creator suggestion into an external media grant. */

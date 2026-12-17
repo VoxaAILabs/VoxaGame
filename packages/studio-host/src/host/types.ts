@@ -573,6 +573,7 @@ export interface ActiveCreationJobEntry {
 }
 
 export type OpenProjectSession = OpenedStudioProject & {
+  titlePoster?: { candidateId: string; relPath: string; expectedRevision: number; expectedCasVersion: number };
   directorMediaBridge?: import("../director/director-async-media-bridge.js").DirectorAsyncMediaBridge;
   assetProductionJobs?: AssetProductionJobManager;
   openingAssetJobs?: Promise<AssetProductionJobManager>;

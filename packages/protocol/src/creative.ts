@@ -2,7 +2,7 @@ import { z } from "zod";
 import { assertSafeRelativePosixPath, isValidSha256Hex } from "./codec.js";
 import { classifyPromptEngineAndDimension, hasPositiveKartGameplay } from "./catalog.js";
 import { CreationStageIdSchema } from "./creative-job.js";
-import { formatCreatorMediaLimits, readCreatorMediaLimits } from "./creator-media.js";
+import { creatorMediaPolicy, formatCreatorMediaLimits, readCreatorMediaLimits, type CreatorMediaPolicy } from "./creator-media.js";
 
 /**
  * Versioned creative intent stored inside `source_rev` (`design-constraints.json`).
@@ -729,6 +729,7 @@ export interface DirectorPromptEnhancerParams {
   artDirection?: ArtDirection | null;
   existingSummary?: string;
   projectCreatorRequest?: string;
+  mediaPolicy?: CreatorMediaPolicy;
 }
 
 /**
@@ -780,8 +781,8 @@ export function buildDirectorPromptEnhancerMessages(params: DirectorPromptEnhanc
   const firstPlayable = params.scope === "first-playable";
   const kartBrief = firstPlayable && hasPositiveKartGameplay(raw);
   const kartIs2D = engineId === "phaser-2d" || (engineId === "godot-4" && intent.dimension === "2d");
-  const creatorRequests = [raw, params.projectCreatorRequest ?? ""];
-  const mediaLimit = readCreatorMediaLimits(creatorRequests.join("\n"));
+  const prior = params.mediaPolicy ?? creatorMediaPolicy(params.projectCreatorRequest ?? "");
+  const mediaLimit = readCreatorMediaLimits(raw, prior);
   const imageAllowed = !mediaLimit.blocked.includes("image");
   const engineHint = params.preparingOriginal
     ? "PressMake supports 2D Phaser, 3D Three.js, and Godot when explicitly requested. Describe production requirements and controls from the primary gameplay before a runtime is selected."
@@ -798,7 +799,7 @@ export function buildDirectorPromptEnhancerMessages(params: DirectorPromptEnhanc
       : "Turn the creator's idea into a concrete, editable production brief for a playable game in PressMake.",
     "",
     "CORE RULES:",
-    formatCreatorMediaLimits(creatorRequests),
+    formatCreatorMediaLimits([raw], prior),
     "1. NO ARTIFICIAL LENGTH LIMIT. Include the detail needed to implement and verify the request. Use concise, scannable instructions and retain the creator's exact measurements where given.",
     "2. MATCH CREATOR LANGUAGE: Write in the same primary language as the creator's prompt (" +
       (hasCjk

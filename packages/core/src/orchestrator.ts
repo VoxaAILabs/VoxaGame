@@ -6,7 +6,7 @@ import { lstat, open, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
-  creationMediaPolicy, blockedMediaKinds as blockedKinds,
+  creationMediaPolicy, projectMediaPolicy, blockedMediaKinds as blockedKinds,
   CreationTimer, hasPlayableCheckpointEvidence, type PlayableCheckpoint, type CodingRunResult,
   DesignConstraintsSchema,
   GameConfigSchema,
@@ -1250,8 +1250,10 @@ export class TurnOrchestrator {
                 : "create";
             const creatorRequests = [baselineConstraints?.creatorRequest, options?.visibleUserPrompt ?? options?.originalRequest ?? command.prompt]
               .filter((request): request is string => Boolean(request));
-            const mediaPolicy = creationMediaPolicy(creatorRequests.join("\n"), {
-              prior: this.deps.ledger.getProject(command.projectId)?.mediaPolicy ?? this.deps.project.mediaPolicy,
+            const prior = projectMediaPolicy(baselineConstraints?.creatorRequest,
+              this.deps.ledger.getProject(command.projectId)?.mediaPolicy ?? this.deps.project.mediaPolicy);
+            const mediaPolicy = creationMediaPolicy(creatorRequests.at(-1) ?? "", {
+              prior, origin: options?.approvedPlanContext ? "approved" : "creator",
             });
             const blockedMediaKinds = blockedKinds(mediaPolicy);
             const systemPrompt = buildSystemPrompt(

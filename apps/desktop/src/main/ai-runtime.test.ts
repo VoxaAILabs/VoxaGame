@@ -16,7 +16,7 @@ import {
   type CodexCodingSessionOptions,
   type PiCodingSessionOptions,
 } from "@pressmake/agent";
-import { ExternalCliSnapshotSchema, type RuntimeEvent } from "@pressmake/protocol";
+import { creationMediaPolicy, ExternalCliSnapshotSchema, type RuntimeEvent } from "@pressmake/protocol";
 import { InMemorySecretStore } from "@pressmake/studio-host/main";
 
 const probeCodexStatusMock = vi.hoisted(() => vi.fn());
@@ -1056,6 +1056,28 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
     expect(piRunSpy).toHaveBeenCalledTimes(1);
     expect(typeof seenPiOpts?.hostToolCallbacks?.generateImage).toBe("function");
     expect(typeof seenPiOpts?.hostToolCallbacks?.generateTts).toBe("function");
+
+    const denied = creationMediaPolicy("Build everything from scratch without external assets");
+    const grant = creationMediaPolicy("请调用图像生成工具生成海报", { prior: denied });
+    runtime.bindCreatorMediaPolicy("proj-cc", denied);
+    for (const [id, mediaPolicy, enabled] of [
+      ["reopened", grant, true],
+      ["revoked", creationMediaPolicy("No images", { prior: grant }), false],
+    ] as const) {
+      const params = makeTurnParams(id);
+      await runtime.runAgentTurn({
+        ...params, project: { ...params.project, mediaPolicy: denied }, request: { ...params.request, mediaPolicy },
+      }, () => {}, new AbortController().signal);
+      const sent = piRunSpy.mock.calls.at(-1)![0];
+      expect(Boolean(seenPiOpts?.hostToolCallbacks?.generateImage)).toBe(enabled);
+      const asset = buildCodexDynamicToolSpecs({
+        mode: "execute", toolSurface: "unified", callbacks: seenPiOpts?.hostToolCallbacks,
+        mediaPolicy: sent.mediaPolicy, blockedMediaKinds: sent.blockedMediaKinds,
+      }).find(s => s.name === "pressmake_asset")!;
+      const actions = (asset.inputSchema.properties as { action: { enum: string[] } }).action.enum;
+      expect(actions.includes("generate_image")).toBe(enabled);
+      expect(actions).not.toContain("generate_3d_model");
+    }
 
     // Finding #1: runAgentTurn rejects disabled built-in AND disabled custom LLM providers
     await runtime.saveSettings({

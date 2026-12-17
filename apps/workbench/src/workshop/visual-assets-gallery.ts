@@ -1,7 +1,7 @@
 import type { MediaCapabilitiesStatus } from "@pressmake/protocol";
 import { encodeMediaModelRef } from "../ai-config.js";
 import { tr } from "../i18n/runtime-locale.js";
-import { formatBytes } from "../state.js";
+import { formatBytes, makeTurnToken } from "../state.js";
 import type {
   StudioProjectSnapshot,
   WorkspaceFileEntry,
@@ -13,6 +13,7 @@ import {
   type AssetsWorkshopContext,
   type AssetsWorkshopLocalState,
   type SlotImageDraft,
+  type TitlePosterDraft,
 } from "./types.js";
 
 const CHEVRON_DOWN_SVG =
@@ -116,25 +117,131 @@ function triggerLocalImageUpload(
   );
 }
 
-function triggerTitlePosterGeneration(context: AssetsWorkshopContext): void {
-  const prompt = tr(
-    "请调用图像生成工具为当前游戏的开始界面生成一张高辨识度主视觉海报（保存为 assets/title-backdrop.png，画面留出标题和开始按钮安全区，不要在图里直接画文字），将其以 poster 槽位登记到 src/assets.manifest.json（含真实宽高与 sha256），并在游戏开始界面中实际渲染展示，保留现有玩法和试玩检查通过。",
-    "Use the image generation tool to create a distinctive key-art poster for this game's title screen (save as assets/title-backdrop.png, leave safe space for the title and start button, do not draw text inside the image), register it as a poster slot in src/assets.manifest.json (with real dimensions and sha256), render it on the title screen, and keep existing gameplay and playtest checks passing.",
-  );
-  if (!context.settings.getEffectiveMediaCapabilities().imageAvailable) {
-    void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "image" });
+function posterError(reason: string): string {
+  if (/401|403|api.?key|unauthorized|IMAGE_PROVIDER_REQUIRED|密钥|未配置/i.test(reason)) {
+    return tr("请检查生图模型的连接和密钥后重试。", "Check the image model connection and API key, then try again.");
+  }
+  if (/429|quota|rate.limit|余额|额度/i.test(reason)) {
+    return tr("生图额度不足或请求过多，请稍后重试或切换模型。", "Image limit reached. Try again later or switch models.");
+  }
+  if (/CREATOR_MEDIA_RESTRICTED/i.test(reason)) {
+    return tr("项目限制了生图，请检查创作要求。", "Check the project’s image restrictions before trying again.");
+  }
+  if (/PROJECT_BUSY|Stale poster|workspace|MANUAL_EDIT_CONFLICT/i.test(reason)) {
+    return tr("项目正在更新或有未同步的更改，请检查后重试。", "Check for pending project changes and try again.");
+  }
+  return tr("海报生成失败，请检查网络和生图模型后重试。", "Couldn’t generate the poster. Check your connection and image model, then try again.");
+}
+
+async function generatePoster(context: AssetsWorkshopContext, hooks: VisualAssetsGalleryHooks,
+  snap: StudioProjectSnapshot, draft: TitlePosterDraft): Promise<void> {
+  const { settings, shell, desktop, state: { turn } } = context;
+  if (draft.busy || shell.isAnyWriteRunning() || !shell.isCurrentWorkspaceRevision(snap)) return;
+  if (!settings.getEffectiveMediaCapabilities().imageAvailable) {
+    void settings.openAiSettingsModal("providers", undefined, { providerFilter: "image" });
     return;
   }
-  if (!context.settings.isAiReady()) {
-    void context.settings.openAiSettingsModal("agent");
-    return;
+  const turnToken = makeTurnToken("poster");
+  const current = () => turn.activeTurnToken === turnToken && !turn.activeTurnCancelledLocally &&
+    shell.isCurrentWorkspaceRevision(snap);
+  draft.busy = true;
+  delete draft.error;
+  turn.activeTurnToken = turnToken;
+  turn.isMutatingTurn = true;
+  turn.activeTurnCancelledLocally = false;
+  turn.activeTurnPhase = tr("正在生成海报…", "Generating poster…");
+  shell.updateStatusChrome();
+  hooks.renderAssetsPanel();
+  try {
+    const preview = await desktop.generateTitlePoster({
+      projectId: snap.project.projectId, projectSessionId: snap.projectSessionId,
+      expectedRevision: snap.pointers.previewRev ?? 0, expectedCasVersion: snap.pointers.casVersion, turnToken,
+    });
+    if (current()) draft.preview = preview;
+  } catch (error) {
+    if (current()) draft.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    draft.busy = false;
+    if (turn.activeTurnToken === turnToken) {
+      turn.isMutatingTurn = false;
+      turn.activeTurnToken = null;
+      turn.activeTurnPhase = null;
+      turn.activeTurnCancelledLocally = false;
+      shell.updateStatusChrome();
+      hooks.renderAssetsPanel();
+      context.turns.drainPromptQueueIfIdle();
+    }
   }
-  context.turns.setComposerMode("execute");
-  context.stream.addNote(
-    "user",
-    tr("为开始界面生成主视觉海报并接入标题画面", "Generate a title screen poster and wire it into the start screen"),
-  );
-  void context.turns.runAiAgentTurn(prompt);
+}
+
+function posterButton(id: string, label: string, busy: boolean, disabled: boolean, generate: () => void) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.id = id;
+  button.className = id === "btn-visual-gen-poster" ? "vg-btn-primary" : "vg-btn-text";
+  button.disabled = busy || disabled;
+  button.setAttribute("aria-busy", String(busy));
+  if (busy) {
+    const spinner = document.createElement("span");
+    spinner.className = "vg-spinner";
+    spinner.setAttribute("aria-hidden", "true");
+    button.appendChild(spinner);
+  } else if (id === "btn-visual-gen-poster") button.innerHTML = SPARKLE_SVG;
+  const text = document.createElement("span");
+  text.textContent = busy ? tr("正在生成海报…", "Generating poster…") : label;
+  button.appendChild(text);
+  button.addEventListener("click", generate);
+  return button;
+}
+
+function posterCard(context: AssetsWorkshopContext, hooks: VisualAssetsGalleryHooks,
+  draft: TitlePosterDraft, disabled: boolean, generate: () => void) {
+  const preview = draft.preview!;
+  const title = tr("开始界面海报预览", "Title Poster Preview");
+  const dimensions = formatDimensions(preview.width, preview.height);
+  const card = document.createElement("article");
+  card.className = "vg-art-card vg-poster";
+  const frame = document.createElement("div");
+  frame.className = "vg-art-frame";
+  const thumb = document.createElement("button");
+  thumb.type = "button";
+  thumb.className = "vg-art-thumb-btn";
+  const img = document.createElement("img");
+  img.alt = title;
+  img.src = preview.dataUrl;
+  thumb.appendChild(img);
+  thumb.addEventListener("click", () => hooks.openAssetLightbox(title, dimensions, preview.dataUrl));
+  frame.appendChild(thumb);
+  const meta = document.createElement("div");
+  meta.className = "vg-art-meta";
+  const name = document.createElement("span");
+  name.className = "vg-art-name";
+  name.textContent = title;
+  const dim = document.createElement("span");
+  dim.className = "vg-art-dim";
+  dim.textContent = dimensions;
+  meta.append(name, dim);
+  const actions = document.createElement("div");
+  actions.className = "vg-empty-cta-row";
+  const apply = document.createElement("button");
+  apply.type = "button";
+  apply.id = "btn-visual-apply-poster";
+  apply.className = "vg-btn-primary vg-btn-compact";
+  apply.textContent = tr("接入开始界面", "Apply to Title Screen");
+  apply.disabled = disabled;
+  apply.addEventListener("click", () => {
+    if (!context.settings.isAiReady()) {
+      void context.settings.openAiSettingsModal("agent");
+      return;
+    }
+    const prompt = tr("将已选海报接入开始界面，保留现有按钮和玩法。", "Apply the selected poster to the title screen. Keep the controls and gameplay unchanged.");
+    context.turns.setComposerMode("execute");
+    context.stream.addNote("user", prompt);
+    void context.turns.runAiAgentTurn(prompt, { titlePosterCandidateId: preview.candidateId });
+  });
+  actions.append(apply, posterButton("btn-visual-regenerate-poster", tr("重新生成", "Regenerate"), draft.busy, disabled, generate));
+  card.append(frame, meta, actions);
+  return card;
 }
 
 function formatDimensions(w?: number, h?: number): string {
@@ -403,7 +510,20 @@ export function renderVisualAssetsStage(
   },
 ): void {
   const { dom, shell, state } = context;
-  const { snap, actionsDisabled, syncPending, inAb } = params;
+  const { snap, syncPending, inAb } = params;
+  const key = snap && mediaCacheKey(snap, "title-poster");
+  if (!key || localState.titlePoster?.key !== key) {
+    delete localState.titlePoster;
+    if (key) localState.titlePoster = { key, busy: false };
+  }
+  const draft = localState.titlePoster;
+  const busy = Boolean(draft?.busy);
+  const writing = shell.isAnyWriteRunning() || Boolean(snap?.activeTurn || snap?.busyByOtherProcess);
+  const disabled = !snap || busy || writing || inAb || syncPending || snap.needsRepair || state.project.projectSwitching;
+  const actionsDisabled = params.actionsDisabled || disabled;
+  const generate = () => {
+    if (snap && draft && !disabled) void generatePoster(context, hooks, snap, draft);
+  };
   const allSlots = snap?.assetsManifest?.slots ?? [];
   const visualSlots = allSlots.filter((s) => isVisualSlotKind(s.kind));
   const manifestPaths = new Set(visualSlots.map((s) => s.adoptedPath.replace(/^\.?\//, "")));
@@ -417,8 +537,19 @@ export function renderVisualAssetsStage(
     state.stage.creatorTarget?.tab === "assets" && state.stage.creatorTarget.slotId === null,
   );
 
+  if (busy || writing || draft?.error) {
+    const status = document.createElement("div");
+    const error = !busy && !writing && draft?.error;
+    status.className = error ? "slot-candidate-error" : "vg-status";
+    status.setAttribute("role", error ? "alert" : "status");
+    status.textContent = error ? posterError(error) : busy
+      ? tr("正在调用图像模型生成开始界面海报，通常需要几秒…", "The image model is creating your title poster. This usually takes a few seconds…")
+      : tr("AI 正在更新项目，完成后将自动恢复", "AI is updating the project — actions will resume shortly");
+    dom.assetSlotGrid.appendChild(status);
+  }
+
   // State 1: Minimalist Apple Craft Empty State (Single pure white primary CTA)
-  if (visualSlots.length === 0 && extraImages.length === 0) {
+  if (!draft?.preview && visualSlots.length === 0 && extraImages.length === 0) {
     const emptyStage = document.createElement("div");
     emptyStage.className = "vg-empty-stage";
     emptyStage.dataset.visualEmptyStage = "true";
@@ -451,22 +582,13 @@ export function renderVisualAssetsStage(
       const ctaRow = document.createElement("div");
       ctaRow.className = "vg-empty-cta-row";
 
-      const genPosterBtn = document.createElement("button");
-      genPosterBtn.type = "button";
-      genPosterBtn.className = "vg-btn-primary";
-      genPosterBtn.id = "btn-visual-gen-poster";
-      genPosterBtn.disabled = shell.isAnyWriteRunning() || inAb || syncPending || snap.needsRepair;
-      genPosterBtn.innerHTML = SPARKLE_SVG;
-      const genPosterLabel = document.createElement("span");
-      genPosterLabel.textContent = tr("生成开始界面海报", "Generate Title Poster");
-      genPosterBtn.appendChild(genPosterLabel);
-      genPosterBtn.addEventListener("click", () => triggerTitlePosterGeneration(context));
+      const genPosterBtn = posterButton("btn-visual-gen-poster", tr("生成开始界面海报", "Generate Title Poster"), busy, disabled, generate);
 
       const uploadBtn = document.createElement("button");
       uploadBtn.type = "button";
       uploadBtn.className = "vg-btn-ghost";
       uploadBtn.id = "btn-visual-upload-local";
-      uploadBtn.disabled = shell.isAnyWriteRunning() || inAb || syncPending || snap.needsRepair;
+      uploadBtn.disabled = disabled;
       uploadBtn.textContent = tr("上传本地图片", "Upload Image");
       uploadBtn.addEventListener("click", () => triggerLocalImageUpload(context, hooks));
 
@@ -492,7 +614,7 @@ export function renderVisualAssetsStage(
   uploadTopBtn.type = "button";
   uploadTopBtn.className = "vg-btn-text";
   uploadTopBtn.id = "btn-visual-upload-local";
-  uploadTopBtn.disabled = !snap || shell.isAnyWriteRunning() || inAb || syncPending || snap.needsRepair;
+  uploadTopBtn.disabled = disabled;
   uploadTopBtn.textContent = tr("上传本地图片", "Upload Image");
   uploadTopBtn.addEventListener("click", () => triggerLocalImageUpload(context, hooks));
 
@@ -500,12 +622,12 @@ export function renderVisualAssetsStage(
   newImageBtn.type = "button";
   newImageBtn.className = "vg-btn-primary vg-btn-compact";
   newImageBtn.id = "btn-visual-new-image";
-  newImageBtn.disabled = !snap || shell.isAnyWriteRunning() || inAb || syncPending || snap.needsRepair;
+  newImageBtn.disabled = disabled;
   newImageBtn.textContent = tr("生成新图片", "New Image");
   newImageBtn.addEventListener("click", () => {
     const hasPoster = visualSlots.some((s) => s.kind === "poster");
-    if (!hasPoster && snap) {
-      triggerTitlePosterGeneration(context);
+    if (!hasPoster && snap && !draft?.preview) {
+      generate();
       return;
     }
     hooks.insertInstructionIntoComposer(
@@ -523,6 +645,8 @@ export function renderVisualAssetsStage(
   const gallery = document.createElement("div");
   gallery.className = "vg-gallery";
   gallery.dataset.visualGallery = "true";
+
+  if (draft?.preview) gallery.appendChild(posterCard(context, hooks, draft, disabled, generate));
 
   // Manifest visual slots
   for (const slot of visualSlots) {

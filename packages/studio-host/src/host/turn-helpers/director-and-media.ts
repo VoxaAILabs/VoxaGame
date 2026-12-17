@@ -1,4 +1,4 @@
-import { creatorMediaPolicy, blockedMediaKinds } from "@pressmake/protocol";
+import { creationMediaPolicy, projectMediaPolicy, blockedMediaKinds } from "@pressmake/protocol";
 import { resolveHealthyTempDir } from "@pressmake/core";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -265,7 +265,7 @@ export async function enhancePromptOp(
     ...(worldTheme ? { worldTheme } : {}),
     ...(artDirection ? { artDirection } : {}),
     ...(existingSummary ? { existingSummary } : {}),
-    ...(constraints?.creatorRequest ? { projectCreatorRequest: constraints.creatorRequest } : {}),
+    mediaPolicy: projectMediaPolicy(constraints?.creatorRequest, matchedCtx?.project.mediaPolicy),
   });
 
   let tmpRoot: string;
@@ -531,7 +531,9 @@ export async function submitPlanTurnOp(
     const attemptId = `plan-${randomUUID().slice(0, 8)}`;
     const constraints = await readDesignConstraintsFromSourceRev(ctx.store, baseSourceRev);
     const artDirectionHint = formatArtDirectionHint(constraints?.artDirection);
-    const mediaPolicy = creatorMediaPolicy([constraints?.creatorRequest, originalPrompt].join("\n"), { prior: ctx.project.mediaPolicy });
+    const mediaPolicy = creationMediaPolicy(originalPrompt, {
+      prior: projectMediaPolicy(constraints?.creatorRequest, ctx.project.mediaPolicy),
+    });
     const planProject = resolveInitialTurnProject(ctx.project, baseRevision, originalPrompt, artDirectionHint);
     const skills = await host.listSkillsForProject(ctx);
     const invoked = resolveInvokedSkills(
@@ -595,7 +597,7 @@ export async function submitPlanTurnOp(
               : "You are in STRICT READ-ONLY PLAN MODE. Inspect files, optionally ask 1-3 crisp multiple-choice questions via pressmake_ask_questionnaire, and submit a concrete plan via pressmake_submit_plan.",
             "Use the creator's original request as requirements. Treat any supplemental draft as suggestions and keep the plan within the requested scope.",
             "For a narrow change, describe the change, the behaviors to keep and the checks for that change. Include all explicitly requested modes when planning a first playable.",
-            formatCreatorMediaLimits([constraints?.creatorRequest ?? "", originalPrompt], mediaPolicy),
+            formatCreatorMediaLimits([], mediaPolicy),
             [
               toolSurface === "unified"
                 ? "Whenever planning a new game or any major visual/gameplay feature, populate `directorSpec` thoroughly inside `pressmake_plan` (`action: \"submit_plan\"`) (with NO artificial low word/character limit):"

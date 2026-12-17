@@ -1033,6 +1033,7 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     }
   >;
   submitAgentTurn(req: {
+    titlePosterCandidateId?: string;
     projectId: string;
     projectSessionId: string;
     prompt: string;
@@ -1094,6 +1095,13 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     revision: number;
     interruptedTurn?: InterruptedTurnSummary;
   }>;
+  generateTitlePoster(req: {
+    projectId: string;
+    projectSessionId: string;
+    expectedRevision: number;
+    expectedCasVersion: number;
+    turnToken: string;
+  }): Promise<{ candidateId: string; relPath: string; width: number; height: number; dataUrl: string }>;
   generateAndAdoptAsset(req: {
     projectId: string;
     projectSessionId: string;

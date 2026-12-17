@@ -4,7 +4,7 @@ import {
   CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema,
   AdoptLocal3dRequestSchema, UndoLocal3dSlotReplaceRequestSchema,
 } from "@pressmake/protocol";
-import { creationMediaPolicy } from "@pressmake/protocol";
+import { projectMediaPolicy } from "@pressmake/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -54,6 +54,7 @@ import {
   ExportRevisionZipRequestSchema,
   ExportSingleFileHtmlRequestSchema,
   ExportSourceZipRequestSchema,
+  GenerateTitlePosterRequestSchema,
   GenerateAndAdoptAssetRequestSchema,
   ProduceUiSkinRequestSchema,
   GenerateProcedural3DPropRequestSchema,
@@ -814,7 +815,7 @@ export function registerDesktopIpc(params: {
       authorizedProjectDirs.add(canonicalWorkspace);
       activeProject = snap;
       params.aiRuntime?.bindCreatorMediaPolicy?.(snap.project.projectId,
-        creationMediaPolicy(snap.constraints?.creatorRequest ?? "", { prior: snap.project.mediaPolicy }));
+        projectMediaPolicy(snap.constraints?.creatorRequest, snap.project.mediaPolicy));
       void recentStore
         .record({
           workspaceDir: snap.workspaceDir,
@@ -1696,6 +1697,11 @@ export function registerDesktopIpc(params: {
     } catch (err) {
       throw new Error(redactSecrets(err instanceof Error ? err.message : String(err), secrets));
     }
+  });
+
+  handle(IPC_CHANNELS.generateTitlePoster, (_ev, rawReq) => {
+    const req = GenerateTitlePosterRequestSchema.parse(rawReq);
+    return trackMutatingTurn(() => withActiveSession(req, () => params.worker.call("generateTitlePoster", req, 300_000)));
   });
 
   handle(IPC_CHANNELS.generateAndAdoptAsset, (_ev, rawReq) => {
