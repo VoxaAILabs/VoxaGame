@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+import { runInNewContext } from "node:vm";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +23,7 @@ import {
 } from "@pressmake/protocol";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
 import {
+  evaluateRestartCleanliness, inPageInstallRecorder, parseDrainedTrajectory,
   IN_PAGE_PAUSE_ACTION_TIMING_FN, IN_PAGE_FINISH_ACTION_TIMING_FN, verifyVisualReviewEvidenceManifestFiles,
 } from "@pressmake/playtest/kernel";
 
@@ -248,6 +251,7 @@ import {
   ELECTRON_PLAYTEST_RUNNER_DEADLINE_MS,
   ElectronPlaytestRunner,
   assessFastSmokeCanvasFrame,
+  recordRestartTrajectory,
 } from "./electron-playtest.js";
 
 function makeRichPng(width = 64, height = 64): Buffer {
@@ -263,6 +267,55 @@ function makeRichPng(width = 64, height = 64): Buffer {
   }
   return encodePngRgba({ width, height, rgba });
 }
+
+describe("Electron generic restart sampling", () => {
+  it.each([15, 18])("stops on the first shared tick after restart at %i and rejects real drift", async startTick => {
+    const snapshot = (tick: number, drift = 0) => ({
+      schemaVersion: 1 as const, phase: "playing" as const, tick, sceneId: "arena", seed: 42,
+      metrics: { distance: tick + drift }, recentEvents: [], objects: [],
+    });
+    const mode = "generic-interactive";
+    const control = parseDrainedTrajectory([snapshot(33), snapshot(36), snapshot(387)], [], mode);
+    const run = async (drift: number, terminate: boolean) => {
+      let tick = startTick;
+      const page = {
+        __PRESSMAKE__: { getSnapshot: () => ({
+          ...snapshot(tick, tick === 33 ? drift : 0),
+          phase: terminate && tick === 32 ? "failed" : "playing",
+        }) },
+        requestAnimationFrame: () => {}, __pmSampleNow: () => {},
+      };
+      const evaluate = (expression: string) => runInNewContext(expression, { window: page, structuredClone });
+      evaluate(inPageInstallRecorder(mode, false));
+      let polls = 0;
+      const cdp = Object.assign(new EventEmitter(), {
+        sendCommand: async (_method: string, { expression }: { expression: string }) => {
+          if (expression.includes("__pmSamples?.at(-1)")) {
+            // The first round trip observes the nominal target. The second
+            // advances over several real samples before returning to Electron.
+            const end = polls++ === 0 ? startTick + 12 : terminate ? 32 : 38;
+            for (; tick < end;) {
+              tick++;
+              page.__pmSampleNow();
+            }
+          }
+          return { result: { value: evaluate(expression) } };
+        },
+      });
+      const handle = { cdp, win: { isDestroyed: () => false, webContents: new EventEmitter() } };
+      const drained = await recordRestartTrajectory(
+        handle as unknown as Parameters<typeof recordRestartTrajectory>[0], startTick, control.points, mode,
+      );
+      expect(polls).toBe(2);
+      expect(drained.points.at(-1)?.tick).toBe(terminate ? 32 : 33);
+      return evaluateRestartCleanliness(snapshot(51), snapshot(387), snapshot(startTick),
+        control.points, drained, 42, "arena", mode);
+    };
+    expect(await run(0, false)).toEqual({ ok: true, detail: "matchedEndTick=33" });
+    expect(await run(1, false)).toMatchObject({ ok: false, reason: expect.stringMatching(/diverged/) });
+    expect(await run(0, true)).toMatchObject({ ok: false, reason: expect.stringMatching(/no exact control sample/) });
+  });
+});
 
 describe("ElectronPlaytestRunner fastSmoke mode", () => {
   it("assesses blank vs rendered canvas frames accurately", () => {

@@ -93,7 +93,13 @@ it("item339 rechecks v5 once without inheriting v1 Blender adoption or rewriting
     expect(() => ledger!.assertRevisionPublishable(projectId, 5)).toThrow(/Blender/);
     const beforeFull = fullCalls;
     const machines = vi.spyOn(LocalLedger.prototype, "creationMachineChecks");
+    const evidenceCounts = () => db!.prepare(`SELECT
+      (SELECT COUNT(*) FROM playtest_evidence) AS playtests,
+      (SELECT COUNT(*) FROM creator_distribution_checks) AS checks`).get();
+    const passedCounts = evidenceCounts();
+    await host.getShareSummary(target);
     await host.prepareSealedArtifactForCloudPublish(target);
+    expect(evidenceCounts()).toEqual(passedCounts);
     expect(bootCalls).toEqual([]);
     const fail = (type: "visual" | "mobile" | "runtime") => {
       const lease = ledger!.acquireMaintenanceLease(projectId);

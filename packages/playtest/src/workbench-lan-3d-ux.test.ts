@@ -73,7 +73,7 @@ interface Lan3dQaState {
   lanMode: "single" | "multi" | "legacy" | "no-nic";
   saveOutcome: "pass" | "fail" | "cancel";
   shipCheckOutcome: "pass" | "fail" | "mismatched-receipt";
-  bootProof: Record<number, "valid" | "missing" | "failed" | "blocked">;
+  bootProof: Record<number, "valid" | "missing" | "failed" | "blocked" | "mismatched">;
   bootOutcome: "pass" | "fail";
   bootChecks: number;
   uploads: number;
@@ -709,12 +709,12 @@ async function openLan3dWorkbench(opts: {
           getShareSummary: async (req: { revision: number }) => {
             const rev = makeRevision(req.revision);
             const proof = qaLan3d.bootProof[rev.revision];
-            const ready = proof === "valid";
+            const ready = proof === "valid" || proof === "mismatched";
             const status = ready ? rev.verificationLevel : proof === "missing" ? "unverified" : "failed";
             return {
               projectSessionId: sessionId,
               casVersion: currentCas,
-              artifactDigestHex: rev.artifactDigestHex,
+              artifactDigestHex: proof === "mismatched" ? "f".repeat(64) : rev.artifactDigestHex,
               revision: rev.revision,
               readiness: {
                 status,
@@ -1624,7 +1624,7 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     expect(consoleErrors).toEqual([]);
   }, SUITE_TIMEOUT_MS);
 
-  it("R5-B E2E: enforces 「保存并生成公网链接」 (fail keeps draft / pass emits v2 only), manual 体检并发布, existing public community guard, and focus login return", async () => {
+  it("R5-B E2E: enforces 「保存并生成公网链接」 (fail keeps draft / pass emits v2 only), creator readiness binding, existing public community guard, and focus login return", async () => {
     // 1) Dirty live draft -> 「保存并生成公网链接」 fails (0 upload, draft kept) -> passes (emits ONLY v2)
     {
       const { page: p, pageErrors, consoleErrors } = await openLan3dWorkbench({
@@ -1686,7 +1686,7 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       await p.close();
     }
 
-    // 2) A blocked build stays local until the creator explicitly completes a full check.
+    // 2) A blocked build stays local until a fresh summary confirms this exact artifact.
     {
       const { page: p, pageErrors, consoleErrors } = await openLan3dWorkbench({
         lanMode: "single",
@@ -1706,47 +1706,26 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       expect(await publishBtn.textContent()).toBe("一键发布");
       expect(await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length)).toBe(0);
 
-      const checkBtn = p.locator('[data-cloud-action="run-full-ship-check"]');
-      // Ship check fails -> 1 check, 0 upload
-      await p.evaluate(() => {
-        (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckOutcome = "fail";
+      expect(await p.locator('[data-cloud-action="run-full-ship-check"]').count()).toBe(0);
+      const counts = () => p.evaluate(() => {
+        const qa = (window as unknown as Lan3dFixtureWindow).qaLan3d;
+        return { full: qa.shipCheckCalls.length, requests: qa.cloudPublishCalls.length, uploads: qa.uploads };
       });
-      await checkBtn.click();
-      await expect.poll(() => p.locator("#toast").textContent()).toContain("发布前全量体检未通过");
       await publishBtn.click();
-      await p.locator('[data-cloud-alert="form-error"]').waitFor({ state: "visible" });
-      expect(await p.evaluate(() => ({
-        checks: (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckCalls.length,
-        publishes: (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length,
-      }))).toEqual({ checks: 1, publishes: 0 });
+      const error = p.locator('[data-cloud-alert="form-error"]');
+      await error.waitFor({ state: "visible" });
+      expect(await counts()).toEqual({ full: 0, requests: 0, uploads: 0 });
 
-      // A success flag for an unrelated artifact cannot authorize an upload.
-      await p.evaluate(() => {
-        (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckOutcome = "mismatched-receipt";
-      });
-      await checkBtn.click();
-      await expect.poll(() => p.locator("#toast").textContent()).toContain("体检回执未确认当前封存产物");
+      // A success for an unrelated artifact cannot authorize an upload.
+      await p.evaluate(() => { (window as unknown as Lan3dFixtureWindow).qaLan3d.bootProof[1] = "mismatched"; });
       await publishBtn.click();
-      await expect.poll(() => p.locator('[data-cloud-alert="form-error"]').textContent())
-        .toContain("体检回执未确认当前封存产物");
-      expect(await p.evaluate(() => ({
-        checks: (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckCalls.length,
-        publishes: (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length,
-      }))).toEqual({ checks: 2, publishes: 0 });
+      await expect.poll(() => error.textContent()).toContain("暂时无法确认");
+      expect(await counts()).toEqual({ full: 0, requests: 0, uploads: 0 });
 
-      // Retry passes -> 1 check + 1 upload
-      await p.evaluate(() => {
-        (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckOutcome = "pass";
-      });
-      await checkBtn.click();
-      await expect.poll(() => p.locator("#toast").textContent()).toContain("已通过双视口发布体检");
-      expect(await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length)).toBe(0);
+      await p.evaluate(() => { (window as unknown as Lan3dFixtureWindow).qaLan3d.bootProof[1] = "valid"; });
       await publishBtn.click();
       await p.locator('[data-cloud-section="result"]').waitFor({ state: "visible" });
-      expect(await p.evaluate(() => ({
-        checks: (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckCalls.length,
-        publishes: (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length,
-      }))).toEqual({ checks: 3, publishes: 1 });
+      expect(await counts()).toEqual({ full: 0, requests: 1, uploads: 1 });
       expect(pageErrors).toEqual([]);
       expect(consoleErrors).toEqual([]);
       await p.close();

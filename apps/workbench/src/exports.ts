@@ -1388,26 +1388,6 @@ export function createExportPopover(
       onPrepareBeforePublish: (expectedTarget) => prepareBeforeCloudPublish(expectedTarget),
       onStageGuardAction: (actionId, guard) => handleCloudStageGuardAction(actionId, guard),
       isModalOpen: () => dom.cloudPublishModal.classList.contains("open"),
-      onRunFullShipCheck: async (cloudTarget) => {
-        const guard = evaluateCloudStageGuard();
-        const snap = projectState.snapshot;
-        if (!snap || guard.kind !== "ready" ||
-            !isSameCloudPublishTarget(guard.target, cloudTarget)) return false;
-        return handleRunFullShipVerification({
-          scope: { projectId: guard.target.projectId, projectSessionId: guard.target.projectSessionId },
-          revision: guard.target.revision,
-          casVersion: guard.target.casVersion ?? snap.pointers.casVersion,
-          label: guard.target.abSide ? tr(`${guard.target.abSide} 侧 · v${guard.target.revision}`, `Side ${guard.target.abSide} · v${guard.target.revision}`) : `v${guard.target.revision}`,
-          projectName: guard.target.projectName,
-          abSide: guard.target.abSide ?? null,
-          engineId: guard.target.engineId,
-          slug:
-            guard.target.projectName
-              .toLowerCase()
-              .replace(/[^a-z0-9]+/g, "-")
-              .replace(/^-+|-+$/g, "") || "pressmake-game",
-        }, cloudTarget.artifactDigestHex);
-      },
       onModeChange: () => {
         refreshExportShipReadiness(getExportTarget());
       },

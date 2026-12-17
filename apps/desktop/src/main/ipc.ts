@@ -222,6 +222,7 @@ import {
   buildRedactedDiagnosticsZip,
   buildRedactionIncompleteDiagnosticsZip,
   processProjectCoverPng,
+  readValidCloudPublishLastFailure,
   readValidLocal3dLastFailure,
   type DiagnosticsRedactionFailure,
   verifyAndDecodeStageClipWebm,
@@ -2867,6 +2868,7 @@ export function registerDesktopIpc(params: {
           }
         : null,
       local3dLastFailure,
+      cloudPublishLastFailure: await readValidCloudPublishLastFailure(userDataDir),
       knownSecrets,
     }));
   });
@@ -4040,6 +4042,8 @@ export function registerDesktopIpc(params: {
   });
 
   const cloudIpc = registerCloudPublishIpc({
+    userDataDir,
+    appVersion: typeof app.getVersion === "function" ? app.getVersion() : "unknown",
     mainWindow: params.mainWindow,
     worker: params.worker,
     cloudSecretStore: params.cloudSecretStore ?? new InMemorySecretStore(),
