@@ -97,6 +97,8 @@ const api = {
   importShareFeedback: (req: unknown) =>
     ipcRenderer.invoke(IPC_CHANNELS.importShareFeedback, req),
   submitRollback: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.submitRollback, req),
+  previewTurnRestore: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.previewTurnRestore, req),
+  submitTurnRestore: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.submitTurnRestore, req),
   importAndAdoptLocalAsset: (req: unknown) =>
     ipcRenderer.invoke(IPC_CHANNELS.importAndAdoptLocalAsset, req),
   adoptVerifiedAssetToSession: (req: unknown) =>

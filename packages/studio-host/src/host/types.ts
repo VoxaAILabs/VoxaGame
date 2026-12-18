@@ -795,6 +795,7 @@ export interface RunOrchestratedTurnParams {
   sessionOverride?: CodingSession;
   manualEdits?: SubmitManualFileEditRequest["edits"];
   expectedLiveSourceRev?: string;
+  restoreTurn?: ExecuteTurnOptions["restoreTurn"];
   verifyCandidateArtifact?: (artifact: BuiltArtifact, sourceRev: string) => void;
   applyReadyDirectorArtwork?: (workspaceDir: string) => Promise<void>;
   metadataOnly?: boolean;

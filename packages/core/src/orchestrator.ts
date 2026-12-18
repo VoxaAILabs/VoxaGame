@@ -541,6 +541,8 @@ export interface ExecuteTurnOptions {
   expectedLiveSourceRev?: string;
   /** Trusted host edit of design-constraints.json only. The sealed source diff is checked before reuse. */
   metadataOnly?: boolean;
+  /** Host-only inverse of a reviewed turn, applied in the private staging directory. */
+  restoreTurn?: (workspaceDir: string, signal: AbortSignal) => Promise<void>;
   /** Optional per-turn effort mode (`auto` | `fast` | `deep`). */
   effortMode?: TurnEffortMode;
   /** Optional verification track override (`auto` | `fast_tweak` | `full_gate`). Overrides `command.verificationTrack`. */
@@ -1192,7 +1194,16 @@ export class TurnOrchestrator {
             reportSource = undefined;
             reportEvidence = undefined;
           }
-          if (approvingLockedRules && round === 0) {
+          if (options?.restoreTurn) {
+            if (command.kind !== "edit" || !baselineSnapshot || !options.signal || !options.verifyActiveWorkspace ||
+                !options.verifyCandidateArtifact || requestedTrack !== "full_gate" || maxAiRepairRounds ||
+                resumeSourceRev || options.recordVisibleChat || options.tryReuseVerifiedEvidence) {
+              throw new Error("Invalid local turn restoration");
+            }
+            await options.restoreTurn(workDir, options.signal);
+            summary = command.prompt;
+            nextSessionSnapshot = baselineSnapshot;
+          } else if (approvingLockedRules && round === 0) {
             summary = "Approved changes to locked rules";
             nextSessionSnapshot = baselineSnapshot ?? (await this.deps.session.exportSnapshot());
           } else if (command.kind === "tune_apply") {

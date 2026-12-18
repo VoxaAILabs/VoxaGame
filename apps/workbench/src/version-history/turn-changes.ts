@@ -1,4 +1,7 @@
-import type { PreviewSessionInfo, PressMakeDesktopBridge, RevisionDiffSummary, StudioProjectSnapshot } from "../types.js";
+import type {
+  PreviewSessionInfo, PreviewTurnRestoreRequest, PressMakeDesktopBridge, RevisionDiffSummary,
+  StudioProjectSnapshot, TurnRestorePlan,
+} from "../types.js";
 
 type Revision = RevisionDiffSummary["revision"];
 type Snapshot = StudioProjectSnapshot;
@@ -46,6 +49,12 @@ export interface TurnRestore {
   direction: "undo" | "redo";
   expected: Snapshot;
   onSynced(after: Snapshot): void;
+}
+
+export interface ReviewedInverse {
+  request: PreviewTurnRestoreRequest;
+  expected: Snapshot;
+  plan: TurnRestorePlan;
 }
 
 function author(origin: Origin | undefined, start: number, cas: number): origin is Origin {

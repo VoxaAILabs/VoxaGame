@@ -171,6 +171,8 @@ export const IPC_CHANNELS = {
   createStatefulShareBundle: "pressmake:createStatefulShareBundle",
   importShareFeedback: "pressmake:importShareFeedback",
   submitRollback: "pressmake:submitRollback",
+  previewTurnRestore: "pressmake:previewTurnRestore",
+  submitTurnRestore: "pressmake:submitTurnRestore",
   importAndAdoptLocalAsset: "pressmake:importAndAdoptLocalAsset",
   adoptVerifiedAssetToSession: "pressmake:adoptVerifiedAssetToSession",
   submitAgentTurn: "pressmake:submitAgentTurn",
@@ -981,6 +983,8 @@ export interface MainToWorkerRpcRequest {
     | "createStatefulShareBundle"
     | "importShareFeedback"
     | "submitRollback"
+    | "previewTurnRestore"
+    | "submitTurnRestore"
     | "importAndAdoptLocalAsset"
     | "adoptVerifiedAssetToSession"
     | "submitAgentTurn"

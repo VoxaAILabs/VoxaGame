@@ -820,6 +820,10 @@ export function attachStudioHost(
           req.params as Parameters<StudioHost["submitTuningSave"]>[0],
           { turnToken: req.id },
         );
+      case "previewTurnRestore":
+        return host.previewTurnRestore(req.params as Parameters<StudioHost["previewTurnRestore"]>[0]);
+      case "submitTurnRestore":
+        return host.submitTurnRestore(req.params as Parameters<StudioHost["submitTurnRestore"]>[0]);
       case "submitRollback":
         return host.submitRollback(
           req.params as Parameters<StudioHost["submitRollback"]>[0],

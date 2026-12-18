@@ -626,6 +626,32 @@ export interface RevisionEvidenceResponse {
   auditFrames?: Array<{ name: string; dataUrl: string; tick: number }>;
 }
 
+export interface PreviewTurnRestoreRequest {
+  projectId: string;
+  projectSessionId: string;
+  revision: number;
+  sourceRev: string;
+  expectedRevision: number;
+  expectedCasVersion: number;
+  expectedSourceRev: string;
+}
+
+export type TurnRestoreConflict = {
+  status: "blocked";
+  reason: "lineage" | "stale" | "busy" | "snapshot" | "overlap" | "dependency" | "workspace" | "unchanged";
+  paths: string[];
+  revisions?: number[];
+};
+
+export interface TurnRestorePlan {
+  status: "ready";
+  direction: "undo" | "redo";
+  turnRevision: number;
+  baseRevision: number;
+  files: Array<{ path: string; action: "add" | "replace" | "remove" }>;
+  reviewDigest: string;
+}
+
 export interface RevisionDiffSummary {
   origin?: {
     attemptId: string;
@@ -1001,6 +1027,9 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     projectSessionId?: string;
     feedback: PlaytestShareFeedback | string;
   }): Promise<ImportShareFeedbackResponse>;
+  previewTurnRestore?(req: PreviewTurnRestoreRequest): Promise<TurnRestoreConflict | TurnRestorePlan>;
+  submitTurnRestore?(req: PreviewTurnRestoreRequest & { reviewDigest: string; turnToken: string }):
+    Promise<TurnRestoreConflict | { status: "executed"; result: TurnExecutionResult }>;
   submitRollback(req: {
     projectId: string;
     projectSessionId: string;

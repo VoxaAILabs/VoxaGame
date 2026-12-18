@@ -455,6 +455,12 @@ function startWorkbench(): void {
     },
     ...(typeof desktop.getRevisionSummary === "function" ? { changes: {
       getRevisionSummary: req => desktop.getRevisionSummary(req),
+      ...(desktop.previewTurnRestore && desktop.submitTurnRestore ? {
+        inverse: {
+          preview: req => desktop.previewTurnRestore!(req),
+          apply: reviewed => tuning.handleRollback(reviewed),
+        },
+      } : {}),
       blockedReason: () => tuning.restoreBlockedReason(),
       restore: (target, turn) => tuning.handleRollback(target, undefined, turn),
     } } : {}),

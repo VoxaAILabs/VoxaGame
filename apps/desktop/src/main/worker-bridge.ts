@@ -895,6 +895,7 @@ export class StudioWorkerBridge {
       "ensureV1Bootstrapped",
       "submitTuningSave",
       "submitRollback",
+      "submitTurnRestore",
       "importAndAdoptLocalAsset",
       "submitAgentTurn",
       "submitManualFileEdit",

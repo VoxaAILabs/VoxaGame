@@ -117,6 +117,8 @@ import {
   type HostCreatorSessionBridge,
 } from "./session/host-session-ops.js";
 import { listCreatorCheckpointsOp, restoreCreatorCheckpointOp } from "./session/named-checkpoints.js";
+import { previewTurnRestoreOp, submitTurnRestoreOp } from "./host/turn-restore.js";
+import type { PreviewTurnRestoreRequest, SubmitTurnRestoreRequest } from "./rpc.js";
 import { buildUnavailableCreatorSessionSnapshot, runPostCommitDraftHandoff } from "./session/post-commit-draft-handoff.js";
 import { createEnginePluginRegistry, type EnginePluginRegistry } from "./engine-plugins.js";
 import {
@@ -2483,6 +2485,14 @@ export class StudioHost {
     }));
   }
 
+  previewTurnRestore(req: PreviewTurnRestoreRequest) {
+    return previewTurnRestoreOp(this.opsCtx, req);
+  }
+
+  submitTurnRestore(req: SubmitTurnRestoreRequest) {
+    return submitTurnRestoreOp(this.opsCtx, req);
+  }
+
   async submitRollback(
     rawReq: SubmitRollbackRequest,
     turnOpts?: { turnToken?: string },
@@ -3942,6 +3952,7 @@ export class StudioHost {
               params.manualEdits,
             ),
           ...(params.metadataOnly ? { metadataOnly: true } : {}),
+          ...(params.restoreTurn ? { restoreTurn: params.restoreTurn } : {}),
           ...(params.verifyCandidateArtifact ? { verifyCandidateArtifact: params.verifyCandidateArtifact } : {}),
           ...(params.applyReadyDirectorArtwork ? { applyReadyDirectorArtwork: params.applyReadyDirectorArtwork } : {}),
           ...(params.approvedPlanContext ? { approvedPlanContext: params.approvedPlanContext } : {}),

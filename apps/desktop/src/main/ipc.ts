@@ -101,6 +101,8 @@ import {
   SubmitManualFileEditRequestSchema,
   SubmitPlanTurnRequestSchema,
   SubmitRollbackRequestSchema,
+  PreviewTurnRestoreRequestSchema,
+  SubmitTurnRestoreRequestSchema,
   SubmitTuningSaveRequestSchema,
   SynthesizeProceduralAudioRequestSchema,
   UndoEditCommandRequestSchema,
@@ -1417,6 +1419,14 @@ export function registerDesktopIpc(params: {
     return params.worker.call("importShareFeedback", { ...req, projectSessionId }, 30_000);
   });
 
+  handle(IPC_CHANNELS.previewTurnRestore, (_ev, rawReq) => {
+    const req = PreviewTurnRestoreRequestSchema.parse(rawReq);
+    return params.worker.call("previewTurnRestore", { ...req, projectSessionId: currentSessionFor(req) });
+  });
+  handle(IPC_CHANNELS.submitTurnRestore, (_ev, rawReq) => {
+    const req = SubmitTurnRestoreRequestSchema.parse(rawReq);
+    return params.worker.call("submitTurnRestore", { ...req, projectSessionId: currentSessionFor(req) });
+  });
   handle(IPC_CHANNELS.submitRollback, (_ev, rawReq) => {
     const req = SubmitRollbackRequestSchema.parse(rawReq);
     const projectSessionId = currentSessionFor(req);

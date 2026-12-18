@@ -299,6 +299,38 @@ export const SubmitRollbackRequestSchema = z
   .strict();
 export type SubmitRollbackRequest = z.infer<typeof SubmitRollbackRequestSchema>;
 
+// The renderer can identify a saved result, never supply a patch or a path.
+export const PreviewTurnRestoreRequestSchema = z.object({
+  projectId: ProjectSessionFields.projectId,
+  projectSessionId: z.string().uuid(),
+  revision: z.number().int().positive().safe(),
+  sourceRev: z.string().refine(isValidSha256Hex),
+  expectedRevision: z.number().int().positive().safe(),
+  expectedCasVersion: SafeNonNegativeIntSchema,
+  expectedSourceRev: z.string().refine(isValidSha256Hex),
+}).strict();
+export const SubmitTurnRestoreRequestSchema = PreviewTurnRestoreRequestSchema.extend({
+  reviewDigest: z.string().refine(isValidSha256Hex),
+  turnToken: z.string().min(1).max(128),
+});
+export type PreviewTurnRestoreRequest = z.infer<typeof PreviewTurnRestoreRequestSchema>;
+export type SubmitTurnRestoreRequest = z.infer<typeof SubmitTurnRestoreRequestSchema>;
+export type TurnRestoreConflict = {
+  status: "blocked";
+  reason: "lineage" | "stale" | "busy" | "snapshot" | "overlap" | "dependency" | "workspace" | "unchanged";
+  paths: string[];
+  revisions?: number[];
+};
+export type TurnRestoreReview = TurnRestoreConflict | {
+  status: "ready";
+  direction: "undo" | "redo";
+  turnRevision: number;
+  baseRevision: number;
+  files: Array<{ path: string; action: "add" | "replace" | "remove" }>;
+  reviewDigest: string;
+};
+export type TurnRestoreOutcome = TurnRestoreConflict | { status: "executed"; result: TurnExecutionResult };
+
 const ImportLocalAssetFields = z
   .object({
     ...ProjectSessionFields,

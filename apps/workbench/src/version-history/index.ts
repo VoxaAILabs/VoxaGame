@@ -1,9 +1,9 @@
 import type { I18nKey, I18nParams, WorkbenchLocale } from "../i18n.js";
-import type { PressMakeDesktopBridge, StudioProjectSnapshot } from "../types.js";
+import type { PressMakeDesktopBridge, StudioProjectSnapshot, TurnRestoreConflict } from "../types.js";
 import { isSafeImageDataUrl } from "../live-growth/types.js";
 import { tr } from "../i18n/runtime-locale.js";
-import { createTurnRedo, readTurnChanges, sameWorkspace, type TurnChanges, type TurnRestore } from "./turn-changes.js";
-import { renderChangeList } from "./turn-review.js";
+import { createTurnRedo, readTurnChanges, sameWorkspace, type ReviewedInverse, type TurnChanges, type TurnRestore } from "./turn-changes.js";
+import { describeRestoreConflict, renderChangeList } from "./turn-review.js";
 
 export interface RectLike {
   left: number;
@@ -178,6 +178,10 @@ export interface VersionHistoryControllerDeps {
   getMountedRevision(): number | null;
   isDraftPreview?(): boolean;
   changes?: Pick<PressMakeDesktopBridge, "getRevisionSummary"> & {
+    inverse?: {
+      preview: NonNullable<PressMakeDesktopBridge["previewTurnRestore"]>;
+      apply(reviewed: ReviewedInverse): Promise<void>;
+    };
     blockedReason(): string | null;
     restore(target: number, turn: TurnRestore): Promise<void>;
   };
@@ -221,7 +225,13 @@ export function createVersionHistoryController(
   let openedSessionId: string | null = null;
   const redo = createTurnRedo();
   const local = (zh: string, en: string) => tr(zh, en, deps.getLocale());
-  type Selection = { snap: StudioProjectSnapshot; revision: number; result?: TurnChanges | null };
+  type Selection = {
+    snap: StudioProjectSnapshot;
+    revision: number;
+    result?: TurnChanges | null;
+    inverse?: ReviewedInverse;
+    conflict?: TurnRestoreConflict;
+  };
   let selection: Selection | null = null;
 
   const getHeaderTitleEl = () => deps.verPopover.querySelector<HTMLElement>("#ver-pop-status-title");
@@ -378,7 +388,31 @@ export function createVersionHistoryController(
     deps.verPopover.focus({ preventScroll: true });
     const current = () => isOpen() && selection === request && !deps.isProjectSwitching() &&
       sameWorkspace(request.snap, deps.getSnapshot());
-    void readTurnChanges(request.snap, revision, host, current).catch(() => null).then(result => {
+    void readTurnChanges(request.snap, revision, host, current).then(async result => {
+      if (!result || !current() || !host.inverse || redo.action(request.snap, result)) return result;
+      const head = request.snap.revisions.find(r => r.revision === request.snap.pointers.previewRev);
+      const reviewingUndo = head?.revision === revision && head.commandId?.startsWith("studio-turn-undo-");
+      // A host with the dedicated review port may prove an older single
+      // commit even when its summary did not include origin. Never override a
+      // partial or contradictory origin, or infer a group from version numbers.
+      if (!head || (!reviewingUndo && (!result.base || head.revision === revision ||
+          (!result.turn && result.summary.origin)))) return result;
+      const query = {
+        projectId: request.snap.project.projectId, projectSessionId: request.snap.projectSessionId,
+        expectedRevision: head.revision, expectedCasVersion: request.snap.pointers.casVersion,
+        expectedSourceRev: head.sourceRev, revision, sourceRev: result.tip.sourceRev,
+      };
+      const plan = await host.inverse.preview(query).catch((): TurnRestoreConflict => ({
+        status: "blocked", reason: "snapshot", paths: [],
+      }));
+      if (plan.status === "blocked") {
+        if (plan.reason !== "lineage" || result.turn || reviewingUndo) request.conflict = plan;
+      } else if (plan.files.length && (reviewingUndo ? plan.direction === "redo" :
+        plan.turnRevision === revision && plan.baseRevision === result.base?.revision)) {
+        request.inverse = { expected: request.snap, request: query, plan };
+      } else request.conflict = { status: "blocked", reason: "stale", paths: [] };
+      return result;
+    }).catch(() => null).then(result => {
       if (selection !== request || !isOpen()) return;
       request.result = current() ? result : null;
       renderPopover();
@@ -418,39 +452,54 @@ export function createVersionHistoryController(
         : local("无法核对修改记录，请返回版本历史重试。", "Could not verify these changes. Reopen them from History.");
       return;
     }
-    renderChangeList(deps.verList, changes, deps.getLocale(), changes.tip.revision === snap.pointers.previewRev);
-    const direction = redo.action(snap, changes);
+    const inverse = review.inverse;
+    renderChangeList(deps.verList, changes, deps.getLocale(), changes.tip.revision === snap.pointers.previewRev, inverse?.plan);
+    if (review.conflict) {
+      sub.textContent = local("本轮没有被改动。按版本回退会切换整个作品。", "Nothing was changed. Restoring a version switches the entire project.");
+      const message = document.createElement("div");
+      message.className = "pm-ver-changes";
+      message.textContent = describeRestoreConflict(review.conflict, deps.getLocale());
+      deps.verList.prepend(message);
+      return;
+    }
+    const direction = inverse?.plan.direction ?? redo.action(snap, changes);
     const host = deps.changes;
     if (!direction || !host || !changes.base) {
       sub.textContent = changes.tip.revision !== snap.pointers.previewRev
-        ? local("此版不是当前编辑版本。回退到此版会切换整个作品，无法单独撤销中间一轮。",
-          "Restoring this version replaces the whole workspace. An earlier turn cannot be undone separately.")
+        ? local("此版只能按版本恢复，回退将切换整个作品。",
+          "Only a full version restore is available here. It switches the entire project.")
         : local("可在版本历史中选择已保存的版本。", "Select a saved version in History.");
       return;
     }
     const undo = direction === "undo";
-    const target = undo ? changes.base.revision : changes.tip.revision;
-    const apply = button(direction + "-turn", undo
+    const target = inverse?.plan.turnRevision ?? (undo ? changes.base.revision : changes.tip.revision);
+    const label = inverse ? (undo
+      ? local(`单独撤销 v${target} 这一轮`, `Undo v${target} only`)
+      : local(`重做 v${target} 这一轮`, `Redo v${target} turn`)) : undo
       ? local(`撤销本轮，回到 v${target}`, `Undo turn to v${target}`)
-      : local(`重做本轮，回到 v${target}`, `Redo turn to v${target}`));
+      : local(`重做本轮，回到 v${target}`, `Redo turn to v${target}`);
+    const apply = button(direction + (inverse ? "-earlier-turn" : "-turn"), label);
     apply.className = "pm-ver-quick-primary";
     apply.dataset.targetRev = String(target);
     const reason = host.blockedReason() ?? (deps.hasUnsavedDraft()
       ? local("请先保存或还原草稿。", "Save or discard your draft first.")
       : mutationsBlocked(snap) ? local("项目忙碌或尚未同步，暂时无法切换。", "The project is busy or waiting to sync.") : null);
-    sub.textContent = reason ?? local(
+    sub.textContent = reason ?? (inverse ? local(
+      "保留后续修改。下列文件验证通过后保存为新版本，不调用模型，不改变发布或费用。",
+      "Later edits stay. Saves a new version after verification. No model calls, publishing or billing changes.") : local(
       "切换到已保存的源码和素材，保留版本历史。不重新生成，不影响已发布内容或已产生的费用。",
-      "Restores saved code and assets. History, published copies and existing charges stay unchanged. Nothing is regenerated.");
+      "Restores saved code and assets. History, published copies and existing charges stay unchanged. Nothing is regenerated."));
     apply.disabled = !!reason;
     apply.addEventListener("click", () => {
       const current = deps.getSnapshot();
       if (selection !== review || !sameWorkspace(review.snap, current) || mutationsBlocked(current) ||
-          deps.hasUnsavedDraft() || host.blockedReason() || redo.action(current, changes) !== direction) {
+          deps.hasUnsavedDraft() || host.blockedReason() || (!inverse && redo.action(current, changes) !== direction)) {
         renderPopover();
         return;
       }
-      void runGuardedAction(apply, review.snap, () =>
-        host.restore(target, { direction, expected: review.snap, onSynced: after => redo.committed(review.snap, after, changes) }));
+      void runGuardedAction(apply, review.snap, () => inverse
+        ? host.inverse!.apply(inverse)
+        : host.restore(target, { direction, expected: review.snap, onSynced: after => redo.committed(review.snap, after, changes) }));
     });
     row.appendChild(apply);
   }

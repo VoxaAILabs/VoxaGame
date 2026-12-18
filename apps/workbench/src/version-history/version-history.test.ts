@@ -93,6 +93,9 @@ class SafeElement {
   append(...nodes: SafeElement[]): void {
     for (const n of nodes) this.children.push(n);
   }
+  prepend(...nodes: SafeElement[]): void {
+    this.children.unshift(...nodes);
+  }
   appendChild(node: SafeElement): SafeElement {
     this.children.push(node);
     return node;
@@ -514,6 +517,74 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
     expect(controller.isOpen()).toBe(false);
     stale.click();
     expect(restore).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("previews the entire inverse, requires a click, and never turns a conflict into a version rollback", async () => {
+    const h = createHarness();
+    const i18n = createWorkbenchI18n({ initialLocale: "zh-CN", storage: null });
+    const snap = makeSnapshot({ revisions: [1, 2, 3].map(revision => ({
+      revision, parentRevision: revision === 1 ? null : revision - 1, summary: "Update",
+    })) });
+    snap.pointers.casVersion = snap.syncState.syncedCasVersion = 3;
+    snap.pointers.projectId = snap.project.projectId;
+    for (const rev of snap.revisions) {
+      rev.projectId = snap.project.projectId;
+      rev.commandId = "command-" + rev.revision;
+    }
+    let conflict = false;
+    const apply = vi.fn(async () => {});
+    const rollback = vi.fn();
+    const controller = createVersionHistoryController({
+      verBtn: h.verBtn as unknown as HTMLButtonElement,
+      verBtnDot: h.verBtnDot as unknown as HTMLElement,
+      verBtnLabel: h.verBtnLabel as unknown as HTMLElement,
+      verPopover: h.verPopover as unknown as HTMLElement,
+      verList: h.verList as unknown as HTMLElement,
+      rollbackLatencyBadge: h.rollbackLatencyBadge as unknown as HTMLElement,
+      getSnapshot: () => snap, getMountedRevision: () => 3, hasUnsavedDraft: () => false,
+      isBlankPreV1: () => false, isSyncPending: () => false, isWriteRunning: () => false,
+      isProjectSwitching: () => false, isInAbCompare: () => false, canSaveTemplateV1: () => false,
+      getLastRollbackBadge: () => "", getLocale: i18n.getLocale, t: i18n.t, showToast: vi.fn(),
+      onDiscardUnsavedDraft: vi.fn(), onRollbackToRevision: rollback, onMountRevision: vi.fn(),
+      onStartAbCompare: vi.fn(), onSaveTemplateAsV1: vi.fn(),
+      changes: {
+        blockedReason: () => null, restore: rollback,
+        getRevisionSummary: async () => ({
+          revision: snap.revisions[1]!, previousRevision: snap.revisions[0]!,
+          origin: { kind: "edit", attemptId: "at-2", baseCasVersion: 1, turnStartRevision: 2 },
+          configValues: { scale: 2 }, previousConfigValues: { scale: 1 }, assetSlots: [], previousAssetSlots: [],
+        }),
+        inverse: {
+          apply,
+          preview: async () => conflict ? { status: "blocked", reason: "overlap", paths: ["music.wav"] } : {
+            status: "ready", direction: "undo", turnRevision: 2, baseRevision: 1, reviewDigest: "e".repeat(64),
+            files: [{ path: "music.wav", action: "add" }, { path: "new.ts", action: "remove" }],
+          },
+        },
+      },
+    });
+    const undo = () => h.verPopover.querySelector('[data-ver-action="undo-earlier-turn"]');
+    controller.openChanges(2, snap);
+    await vi.waitFor(() => expect(undo()).not.toBeNull());
+    expect(h.verList.textContent).toContain("新增 · music.wav");
+    expect(h.verList.textContent).toContain("移除 · new.ts");
+    expect(h.verList.textContent).toContain("scale · 2 → 1");
+    expect(apply).not.toHaveBeenCalled();
+    const btn = undo()!;
+    btn.click();
+    btn.click();
+    await vi.waitFor(() => expect(controller.hasActionInFlight()).toBe(false));
+    expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      request: expect.objectContaining({ revision: 2, expectedRevision: 3, expectedCasVersion: 3 }),
+      plan: expect.objectContaining({ reviewDigest: "e".repeat(64) }),
+    }));
+    conflict = true;
+    controller.openChanges(2, snap);
+    await vi.waitFor(() => expect(h.verList.textContent).toContain("后续版本改动过相同文件"));
+    expect(h.verList.textContent).toContain("music.wav");
+    expect(undo()).toBeNull();
+    expect(rollback).not.toHaveBeenCalled();
     controller.dispose();
   });
 
