@@ -1,6 +1,6 @@
 import { creatorMediaPolicy } from "@pressmake/protocol";
 import { stageCodingSkills } from "./coding-skills.js";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -37,6 +37,88 @@ import {
 } from "./index.js";
 
 describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
+  it("projects sound permissions to discovery, action help, legacy and actual WAV writes", async () => {
+    const workspaceDir = await mkdtemp(path.join(os.tmpdir(), "pm-sound-policy-"));
+    try {
+      const authorize = vi.fn();
+      const unexpected = vi.fn(async () => { throw new Error("Unexpected provider request"); });
+      const ctx: UnifiedHostToolContext = {
+        workspaceDir, ops: createRestrictedWorkspaceOps(workspaceDir), mode: "execute", toolSurface: "unified",
+        callbacks: { generateSfx: unexpected, generateMusic: unexpected, generateTts: unexpected, authorizeProceduralAudio: authorize },
+      };
+      const unified = () => DEFAULT_OPERATION_REGISTRY.buildUnifiedToolSpecs(ctx).find(s => s.name === "pressmake_audio");
+      const legacy = () => DEFAULT_OPERATION_REGISTRY.buildLegacyToolSpecs(ctx).find(s => s.name === "pressmake_generate_audio");
+      const help = () => executeUnifiedHostTool(ctx, "pressmake_context", {
+        action: "describe_action", tool: "pressmake_audio", targetAction: "procedural",
+      });
+      const run = (preset: string, target: string, old = false) => executeUnifiedHostTool(ctx,
+        old ? "pressmake_generate_audio" : "pressmake_audio",
+        { ...(old ? {} : { action: "procedural" }), preset, outputPath: "assets/" + target + ".wav", durationSec: 0.3 });
+      const read = async (target: string) => readFile(path.join(workspaceDir, "assets", target + ".wav"));
+      const presets = (spec: ReturnType<typeof unified>) =>
+        (spec?.inputSchema.properties as { preset?: { enum: string[] } } | undefined)?.preset?.enum;
+
+      ctx.mediaPolicy = creatorMediaPolicy("no audio, no music, no sound effects");
+      expect(unified()).toBeUndefined();
+      expect(legacy()).toBeUndefined();
+      expect(await help()).toMatchObject({ ok: false });
+      expect(formatUnifiedToolGuidance(ctx)).not.toContain("Web Audio");
+      for (const old of [false, true]) {
+        for (const preset of ["bgm_ambient", "coin"]) {
+          expect(await run(preset, "denied", old)).toMatchObject({ ok: false, errorCode: "CREATOR_MEDIA_RESTRICTED" });
+        }
+      }
+      await expect(read("denied")).rejects.toMatchObject({ code: "ENOENT" });
+      expect(authorize).not.toHaveBeenCalled();
+
+      ctx.mediaPolicy = creatorMediaPolicy("不要任何音乐音效");
+      expect(unified()?.inputSchema.properties).toMatchObject({ action: { enum: ["tts"] } });
+      expect(legacy()).toBeUndefined();
+      expect(await help()).toMatchObject({ ok: false });
+      ctx.mediaPolicy = creatorMediaPolicy("允许本地音效", { prior: ctx.mediaPolicy });
+      const effects = AUDIO_PRESETS.filter(p => !p.startsWith("bgm_"));
+      expect(presets(unified())).toEqual(effects);
+      expect(presets(legacy())).toEqual(effects);
+      expect(DEFAULT_OPERATION_REGISTRY.validateTransportToolCall(unified()!, "execute", {
+        action: "procedural", preset: "bgm_ambient", outputPath: "assets/denied.wav",
+      })).toMatch(/Allowed audio presets/);
+      expect(JSON.parse((await help()).text).parameters.properties.preset.enum).toEqual(effects);
+      expect((await run("coin", "allowed", true)).ok).toBe(true);
+      expect((await read("allowed")).toString("ascii", 0, 4)).toBe("RIFF");
+      expect((await run("bgm_ambient", "music")).ok).toBe(false);
+      ctx.mediaPolicy = creatorMediaPolicy("No music");
+      expect(presets(unified())).toEqual(effects);
+      expect((await executeUnifiedHostTool(ctx, "pressmake_audio", {
+        action: "sfx", preset: "bgm_ambient", outputPath: "assets/sfx.wav", prompt: "click",
+      })).ok).toBe(false);
+
+      ctx.mediaPolicy = creatorMediaPolicy("No sound effects");
+      expect(presets(unified())).toEqual(["bgm_chiptune", "bgm_ambient"]);
+      expect((await run("coin", "denied")).ok).toBe(false);
+      expect((await run("bgm_ambient", "music")).ok).toBe(true);
+      expect((await read("music")).toString("ascii", 0, 4)).toBe("RIFF");
+
+      ctx.mediaPolicy = creatorMediaPolicy("No external audio");
+      expect(presets(unified())).toEqual([...AUDIO_PRESETS]);
+      expect((await run("jump", "local")).ok).toBe(true);
+      expect(authorize.mock.calls.map(([kind]) => kind)).toEqual(["sfx", "music", "sfx"]);
+      authorize.mockImplementationOnce(() => { throw new Error("Explicit approval required"); });
+      expect(await run("jump", "blocked")).toMatchObject({ ok: false, text: expect.stringContaining("Explicit approval") });
+      await expect(read("blocked")).rejects.toMatchObject({ code: "ENOENT" });
+      ctx.mediaPolicy = creatorMediaPolicy("allow local music for slot victory", { prior: creatorMediaPolicy("no audio") });
+      expect((await run("bgm_ambient", "defeat")).ok).toBe(false);
+      expect((await run("bgm_ambient", "victory")).ok).toBe(true);
+      ctx.mediaPolicy = creatorMediaPolicy("No local music");
+      ctx.callbacks!.audioProviders = { music: { intentState: "built-in" } };
+      expect(await executeUnifiedHostTool(ctx, "pressmake_audio", {
+        action: "music", prompt: "title", outputPath: "assets/title.wav",
+      })).toMatchObject({ ok: false, errorCode: "CREATOR_MEDIA_RESTRICTED" });
+      expect(unexpected).not.toHaveBeenCalled();
+    } finally {
+      await rm(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
   it("limits optional screenshot suppression to play sessions on both surfaces", () => {
     const session = DEFAULT_OPERATION_REGISTRY.get("verify.play_session")!;
     for (const schema of [session.inputSchema, session.legacyInputSchema]) {

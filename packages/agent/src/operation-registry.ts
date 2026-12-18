@@ -1,4 +1,4 @@
-import { effectiveMediaRules, mediaBlocked, blockedMediaKinds } from "@pressmake/protocol";
+import { effectiveMediaRules, mediaBlocked, blockedMediaKinds, proceduralAudioBlocked } from "@pressmake/protocol";
 import { ACTOR_ROLE_BUDGETS, KITBASH_RECIPES } from "@pressmake/core";
 import { Errors } from "typebox/schema";
 import {
@@ -993,6 +993,10 @@ const GENERATED_MEDIA_BY_CALLBACK: Partial<Record<OperationCallbackRequirement, 
   generateTts: "speech",
 };
 
+export function audioPresetKind(preset: string): "music" | "sfx" {
+  return preset.startsWith("bgm_") ? "music" : "sfx";
+}
+
 function blockedMediaKind(
   ctx: OperationAvailabilityContext,
   operation: CanonicalOperationSpec,
@@ -1004,6 +1008,20 @@ function blockedMediaKind(
   if (operation.operationId === "asset.run_blender_asset_job" &&
       (args ? mediaBlocked(policy, "local", { slot: slotId }) :
         effectiveMediaRules(policy).some(r => r.source === "local" && r.effect === "deny" && !r.slot))) return "model3d";
+  if ((operation.action === "sfx" || operation.action === "music") && operation.unifiedTool === "pressmake_audio" &&
+      audioRoute(ctx, operation.action) === "built-in" && proceduralAudioBlocked(policy, operation.action,
+        typeof args?.outputPath === "string" ? args.outputPath.trim() : undefined)) return operation.action;
+  if (operation.operationId === "audio.procedural" || operation.operationId === "audio.sfx") {
+    // The preset determines which local synthesizer would run. A filename or
+    // a different action label cannot turn a music preset into a sound effect.
+    const outputPath = typeof args?.outputPath === "string" ? args.outputPath.trim() : undefined;
+    if (typeof args?.preset === "string") {
+      const kind = audioPresetKind(args.preset.trim());
+      if (proceduralAudioBlocked(policy, kind, outputPath)) return kind;
+    }
+    if (operation.operationId === "audio.procedural" &&
+        proceduralAudioBlocked(policy, "sfx", outputPath) && proceduralAudioBlocked(policy, "music", outputPath)) return "sfx";
+  }
   if (operation.permission !== "external_media") return;
   const blocked = blockedMediaKinds(policy, ctx.blockedMediaKinds);
   const callback = operation.requiredCallback;
@@ -1750,9 +1768,23 @@ export class OperationRegistry {
         !blockedMediaKind(ctx, op),
     );
     const blocked = blockedMediaKinds(ctx.mediaPolicy, ctx.blockedMediaKinds);
-    if (!blocked.length) return available;
+    const music = !proceduralAudioBlocked(ctx.mediaPolicy, "music");
+    const sfx = !proceduralAudioBlocked(ctx.mediaPolicy, "sfx");
+    if (!blocked.length && music && sfx) return available;
     return available.map(op => {
-      if (op.requiredCallback === "resumeMediaOperation") {
+      if ((!music || !sfx) && (op.operationId === "audio.procedural" || op.operationId === "audio.sfx")) {
+        const permitted = AUDIO_PRESETS.filter(p => audioPresetKind(p) === "music" ? music : sfx);
+        const { preset, ...fields } = op.inputSchema.properties;
+        const properties = permitted.length ? { ...fields, preset: {
+          ...preset, enum: permitted, description: "Permitted audio presets for this session.",
+        } } : fields;
+        const description = op.operationId === "audio.procedural"
+          ? "Synthesize a local WAV using an allowed " + (music ? "music" : "sound effect") + " preset."
+          : op.description;
+        return { ...op, description, unifiedActionDoc: description, legacyDescription: description,
+          inputSchema: { ...op.inputSchema, properties } };
+      }
+      if (op.requiredCallback === "resumeMediaOperation" && blocked.length) {
         const kinds = MediaOperationKindSchema.options.filter(k => !blocked.includes(k));
         const kind = { type: "string", enum: kinds, description: "Permitted media operation kind." };
         return { ...op, inputSchema: { ...op.inputSchema, properties: { ...op.inputSchema.properties, kind } } };
@@ -2327,6 +2359,11 @@ export class OperationRegistry {
             return `Action "${resolved.action}" on ${spec.name} is blocked in Plan Mode (read-only)`;
           }
           return `Tool ${spec.name} is blocked in Plan Mode (read-only)`;
+        }
+        if (resolved.operationId === "audio.procedural" || resolved.operationId === "audio.sfx") {
+          const presets = asRecord(props?.preset)?.enum;
+          if (args.preset !== undefined && Array.isArray(presets) && presets.length < AUDIO_PRESETS.length &&
+              !presets.includes(args.preset)) return "Allowed audio presets for this session: " + presets.join(", ");
         }
         return this.validateInvocationInput(resolved);
       }
