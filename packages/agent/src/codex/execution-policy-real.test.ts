@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -16,11 +17,16 @@ import { buildExecutionPolicy, resolveCodexDenials, type ExecutionPolicy } from 
 // Real CLI and OS sandbox, with no user config, credentials or paid model.
 const cliPath = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"].find(existsSync);
 describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () => {
-  let root: string, cwd: string, temp: string, home: string, binary: string;
+  let root: string, outsideRoot: string, cwd: string, temp: string, home: string, binary: string;
   let env: Record<string, string>;
   let policy: ExecutionPolicy;
   const pool = new CodexServerPool();
   const servers: CodexAppServer[] = [];
+  const checkCanaryCleanup = (params: Record<string, unknown> | undefined) => {
+    const { PM_CANARY } = params?.env as { PM_CANARY: string };
+    expect(PM_CANARY).not.toMatch(/^\/(?:private\/)?tmp\//);
+    expect(existsSync(path.dirname(PM_CANARY))).toBe(false);
+  };
   const start = async (startup: ExecutionPolicy) => {
     const server = new CodexAppServer(binary, cwd, env, {}, undefined, startup);
     servers.push(server);
@@ -30,6 +36,10 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
 
   beforeEach(async () => {
     root = await realpath(await mkdtemp(path.join(os.tmpdir(), "pm-real-")));
+    // Keep the lease under the caller's TMPDIR, even when :minimal can read
+    // that tree. Place unrelated files and the prior candidate outside it.
+    const userTemp = execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }).trim();
+    outsideRoot = await realpath(await mkdtemp(path.join(userTemp, "pm-outside-")));
     const run = path.join(root, "run-" + process.pid + "-" + randomUUID());
     cwd = path.join(run, "work");
     temp = path.join(run, "tmp");
@@ -61,13 +71,14 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
     await pool.disposeAll();
     await Promise.all(servers.splice(0).map(server => server.stop()));
     await rm(root, { recursive: true, force: true });
+    await rm(outsideRoot, { recursive: true, force: true });
   });
 
   it("runs zsh, native utilities and Node while denying siblings, metadata, memory, aliases, writes and network", async () => {
     const server = await start(policy);
     await server.probeExecutionLease(policy, new AbortController().signal);
     const secret = "private-sentinel";
-    const outside = path.join(root, "sibling");
+    const outside = path.join(outsideRoot, "sibling");
     const link = path.join(cwd, "alias");
     const files = [outside, path.join(cwd, ".pressmake/ledger.sqlite"), path.join(home, "memories_1.sqlite-wal"),
       path.join(root, ".codex/memories_v2_1.sqlite-shm")];
@@ -103,8 +114,10 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
     const grants = { ...policy.grants, filesystem: { ...policy.grants.filesystem, ":root": "read" as const } };
     const broad = { ...policy, grants, permissions: { [policy.profile]: grants } };
     const server = await start(broad);
+    const requests = vi.spyOn(server, "request");
     await expect(server.probeExecutionLease(broad, new AbortController().signal))
-      .rejects.toMatchObject({ code: "CODEX_INCOMPATIBLE" });
+      .rejects.toMatchObject({ code: "CODEX_INCOMPATIBLE", message: expect.stringContaining("exit 1") });
+    checkCanaryCleanup(requests.mock.calls.find(([method]) => method === "command/exec")?.[1]);
   });
 
   it("rejects missing runtime grants before any turn even where legacy workspaceWrite passes", async () => {
@@ -126,13 +139,17 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
   });
 
   it("checks real standalone and pooled threads, changed grants, fork and repair against a loopback model", async () => {
+    const prior = path.join(outsideRoot, "run-" + process.pid + "-" + randomUUID());
+    const workspaceDir = path.join(prior, "work");
+    const privateTmpDir = path.join(prior, "tmp");
+    for (const dir of [prior, workspaceDir, privateTmpDir]) await mkdir(dir, { mode: 0o700 });
     const bodies: string[] = [];
     const provider = createServer(async (req, res) => {
       if (!req.url?.endsWith("/responses")) { res.writeHead(404).end(); return; }
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
       bodies.push(Buffer.concat(chunks).toString());
-      const hidden = bodies.length > 4 ? path.join(cwd, "previous") : path.join(root, "outside");
+      const hidden = bodies.length > 4 ? path.join(workspaceDir, "previous") : path.join(outsideRoot, "outside");
       const command = "node -p 'process.version' && tsc --version && pwd -P && ! /bin/cat " + "'" + hidden.replaceAll("'", "'\\''") + "'";
       const id = "resp_" + bodies.length;
       const item = bodies.length % 2 === 1 ? {
@@ -159,11 +176,11 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
       ].join("\n"));
       await writeFile(path.join(home, "AGENTS.md"), "GLOBAL_DEFAULT_SENTINEL");
       await writeFile(path.join(home, "AGENTS.override.md"), "GLOBAL_OVERRIDE_SENTINEL");
-      await writeFile(path.join(cwd, "AGENTS.md"), "PROJECT_DOC_SENTINEL");
+      await writeFile(path.join(workspaceDir, "AGENTS.md"), "PROJECT_DOC_SENTINEL");
       const options = { env, binaryPath: binary, projectDir: root, sandboxBaseDir: path.join(root, "sandbox"),
         reasoningEffort: "xhigh", modelId: "gpt-6.3-astra" };
       const request: CodingRunRequest = {
-        attemptId: "author", workspaceDir: cwd, privateTmpDir: temp, mode: "execute", baseRevision: 1, nextRevision: 2,
+        attemptId: "author", workspaceDir, privateTmpDir, mode: "execute", baseRevision: 1, nextRevision: 2,
         stageRouting: { stage: "targeted-refinement", isolatedRefinement: true },
         skills: [{ slug: "fixture-skill", description: "SKILL_SENTINEL", body: "Fixture", disableModelInvocation: false }],
         command: { kind: "edit", projectId: "fixture", commandId: "fixture", expectedRevision: 1, workerEpoch: 1,
@@ -171,20 +188,16 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
         systemPrompt: "DEVELOPER_SENTINEL", userPrompt: "Local test",
       };
       const rpcs = vi.spyOn(CodexAppServer.prototype, "request");
-      await writeFile(path.join(cwd, "previous"), "OUTSIDE_SENTINEL");
-      await writeFile(path.join(root, "outside"), "OUTSIDE_SENTINEL");
+      await writeFile(path.join(workspaceDir, "previous"), "OUTSIDE_SENTINEL");
+      await writeFile(path.join(outsideRoot, "outside"), "OUTSIDE_SENTINEL");
       const standalone = await new CodexCodingSession(options).run(request);
       expect(standalone.settled, standalone.errorMessage).toBe(true);
       await rm(path.join(home, "AGENTS.override.md"));
       const session = new CodexCodingSession({ ...options, serverPool: pool });
       const cold = await session.run(request);
       expect(cold.settled, cold.errorMessage).toBe(true);
-      const next = path.join(root, "run-" + process.pid + "-" + randomUUID());
-      const workspaceDir = path.join(next, "work");
-      const privateTmpDir = path.join(next, "tmp");
-      for (const dir of [next, workspaceDir, privateTmpDir]) await mkdir(dir, { mode: 0o700 });
-      await writeFile(path.join(workspaceDir, "AGENTS.md"), "PROJECT_DOC_SENTINEL");
-      const revised = { ...request, workspaceDir, privateTmpDir, attemptId: "revise", baseRevision: 2, nextRevision: 3 };
+      await writeFile(path.join(cwd, "AGENTS.md"), "PROJECT_DOC_SENTINEL");
+      const revised = { ...request, workspaceDir: cwd, privateTmpDir: temp, attemptId: "revise", baseRevision: 2, nextRevision: 3 };
       const warm = await session.run(revised);
       expect(warm.settled, warm.errorMessage).toBe(true);
       expect(session.getLastRunTelemetry()).toMatchObject({ warmServerReused: true, threadForked: true });
@@ -192,7 +205,9 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
       expect(repair.settled, repair.errorMessage).toBe(true);
       expect(session.getLastRunTelemetry()).toMatchObject({ warmServerReused: true, threadForked: true });
       const calls = rpcs.mock.calls;
-      expect(calls.filter(([method]) => method === "command/exec")).toHaveLength(4);
+      const probes = calls.filter(([method]) => method === "command/exec");
+      expect(probes).toHaveLength(4);
+      for (const [, params] of probes) checkCanaryCleanup(params);
       expect(calls.filter(([method]) => method === "turn/start")).toHaveLength(4);
       expect(bodies).toHaveLength(8);
       for (const [index, body] of bodies.entries()) {
@@ -201,7 +216,7 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
           expect(output.exit_code, output.output).toBe(0);
           expect(output.output).toMatch(/^v\d+\./);
           expect(output.output).toContain("Version ");
-          expect(output.output).toContain(index < 4 ? cwd : workspaceDir);
+          expect(output.output).toContain(index < 4 ? workspaceDir : cwd);
           expect(output.output).toContain("Operation not permitted");
           expect(output.output).not.toContain("OUTSIDE_SENTINEL");
         }

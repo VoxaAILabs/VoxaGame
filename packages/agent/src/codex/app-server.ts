@@ -51,6 +51,26 @@ function directoryState(dir: string | undefined, privateTemp = false): Directory
   }
 }
 
+// Seatbelt's :minimal can read /private/tmp (including the /tmp alias).
+// Use a private parent outside both that tree and any explicit grant or
+// denial, so only the root read ceiling can account for the failed read.
+function canaryParent({ temp, cwd, grants }: ExecutionPolicy): string {
+  const parent = path.dirname(temp);
+  if (process.platform === "win32") return parent;
+  const roots = Object.keys(grants.filesystem).filter(path.isAbsolute);
+  const eligible = (dir: string) =>
+    !/^\/(?:private\/)?tmp(?:\/|$)/.test(dir) && dir !== os.homedir() &&
+    !roots.some(root => dir === root || dir.startsWith(root + path.sep)) &&
+    directoryState(dir, true) === "ready";
+  // Both lease paths have already passed the canonical directory check.
+  if (eligible(parent)) return parent;
+  const run = path.dirname(cwd);
+  if (eligible(run)) return run;
+  const fallback = realpathSync.native(resolveHealthyTempDir({}, { preferPrivate: true }));
+  if (eligible(fallback)) return fallback;
+  throw new CodexCompatibilityError("No private location available for the Codex isolation probe.");
+}
+
 export interface CodexProcessDiagnostic {
   runId: string;
   role: "codex-app-server" | "codex-probe-shell";
@@ -354,7 +374,7 @@ export class CodexAppServer {
       }
       let canary: string | undefined;
       if (policy.refinement) {
-        canaryDir = await mkdtemp(path.join(path.dirname(temp), ".pm-probe-"));
+        canaryDir = await mkdtemp(path.join(canaryParent(policy), ".pm-probe-"));
         canary = path.join(canaryDir, "outside");
         await writeFile(canary, "private", { mode: 0o600, flag: "wx" });
       }
@@ -379,8 +399,8 @@ export class CodexAppServer {
       throw incompatible();
     } finally {
       signal.removeEventListener("abort", abort);
-      await sibling?.stop();
       if (canaryDir) await rm(canaryDir, { recursive: true, force: true }).catch(() => {});
+      await sibling?.stop();
     }
   }
 
