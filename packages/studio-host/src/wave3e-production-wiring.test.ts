@@ -1062,9 +1062,10 @@ describe("Background refinement promotion", () => {
             if (scenario === "crash") throw new Error("provider crashed");
             if (scenario === "timeout") throw new Error("Provider timed out");
             const stageReceipt = StageExecutionReceiptSchema.parse({
-              stage: "targeted-refinement", status: scenario === "win" ? "failed" : "pending",
-              ...(req.repairFeedback && rejectedRepair ? scenario === "repair failed"
-                ? { status: "failed" } : { continuity: scenario.slice("repair ".length) } : {}),
+              stage: "targeted-refinement",
+              status: scenario === "win" || (req.repairFeedback && scenario === "repair failed") ? "failed" : "pending",
+              ...(req.repairFeedback && rejectedRepair && scenario !== "repair failed"
+                ? { continuity: scenario.slice("repair ".length) } : {}),
               assignedProviderId: "assigned", assignedModelId: "assigned-model",
               attemptFailures: ["read_file", "pressmake_playtest_candidate"], runId: "round-" + authorBases.length,
               wallTimeMs: 32, updatedAtIso: new Date().toISOString(),
