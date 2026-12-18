@@ -103,25 +103,7 @@ function makeRealPng(w = 16, h = 16): Buffer {
   ]);
 }
 
-const FAKE_POLICY = String.raw`
-const profile = "pressmake-workspace";
-const overrides = process.argv.slice(2);
-const fsTable = overrides.find(arg => arg.startsWith("permissions." + profile + ".filesystem="));
-const startup = !fsTable ? {} : {
-  default_permissions: overrides.includes('default_permissions="pressmake-workspace"') ? profile : null,
-  project_doc_max_bytes: overrides.includes("project_doc_max_bytes=0") ? 0 : null,
-  permissions: { [profile]: {
-    filesystem: JSON.parse(fsTable.slice(fsTable.indexOf("=")+1).replace(/"="(none|read|write)"/g, '":"$1"')),
-    network: { enabled: overrides.includes("permissions." + profile + ".network.enabled=true") },
-  } },
-};
-function probe(params) {
-  const files = startup.permissions?.[params.permissionProfile]?.filesystem;
-  return !params.sandboxPolicy && files?.[params.cwd] === "write" && files[process.env.TMPDIR] === "write" &&
-    params.env.TMPDIR === process.env.TMPDIR && params.env.PM_PROBE_CWD === params.cwd &&
-    Boolean(params.env.PM_CANARY) === (files[":root"] === "none");
-}
-`;
+const FAKE_POLICY = `import { startup, probe } from ${JSON.stringify(new URL("../test-fixtures/codex-policy.mjs", import.meta.url).href)};`;
 
 const FAKE_CODEX_SERVER_JS = `
 ${FAKE_POLICY}

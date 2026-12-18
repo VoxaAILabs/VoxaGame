@@ -92,6 +92,7 @@ async function scanDirectoryForSubstring(dir: string, needle: string): Promise<s
 }
 
 const SOAK_FAKE_CODEX_JS = `
+import { startup, probeResult } from ${JSON.stringify(new URL("../../packages/agent/test-fixtures/codex-policy.mjs", import.meta.url).href)};
 import readline from "node:readline";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -116,11 +117,15 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "initialize") {
-    send({ id: msg.id, result: { userAgent: "soak-codex/0.172.0" } });
+    send({ id: msg.id, result: { userAgent: "soak-codex/0.178.0" } });
     return;
   }
   if (msg.method === "config/read") {
-    send({ id: msg.id, result: { config: { mcp_servers: { stray: { enabled: true } } } } });
+    send({ id: msg.id, result: { config: { ...startup, mcp_servers: { stray: { enabled: true } } } } });
+    return;
+  }
+  if (msg.method === "command/exec") {
+    send({ id: msg.id, result: probeResult(msg.params) });
     return;
   }
   if (msg.method === "skills/extraRoots/set") {
@@ -131,17 +136,18 @@ rl.on("line", (line) => {
     send({ id: msg.id, result: { data: [] } });
     return;
   }
-  if (msg.method === "thread/start" || msg.method === "thread/fork") {
+  if (msg.method === "thread/start" || msg.method === "thread/fork" || msg.method === "thread/resume") {
     if (msg.method === "thread/fork" && "dynamicTools" in msg.params) {
       send({ id: msg.id, error: { code: -32602, message: "dynamicTools is not a ThreadForkParams field" } });
       return;
     }
-    activeCwd = msg.params.cwd || "";
-    const tid = "soak_thr_" + (++threadSeq);
+    activeCwd = msg.params.cwd || activeCwd;
+    const tid = msg.method === "thread/resume" ? msg.params.threadId : "soak_thr_" + process.pid + "_" + (++threadSeq);
     send({
       id: msg.id,
       result: {
-        thread: { id: tid },
+        thread: { id: tid, cwd: activeCwd },
+        approvalPolicy: msg.params.approvalPolicy,
         activePermissionProfile: { id: msg.params.permissions },
         sandbox: {
           type: "workspaceWrite",
@@ -152,11 +158,6 @@ rl.on("line", (line) => {
         },
       },
     });
-    return;
-  }
-  if (msg.method === "thread/resume") {
-    activeCwd = msg.params.cwd || activeCwd;
-    send({ id: msg.id, result: { thread: { id: msg.params.threadId }, activePermissionProfile: { id: msg.params.permissions } } });
     return;
   }
   if (msg.method === "turn/start") {
