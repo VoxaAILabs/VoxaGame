@@ -4,6 +4,7 @@ import {
   MAX_REFERENCE_IMAGE_RAW_BYTES,
 } from "@pressmake/protocol";
 import type {
+  AiRepairFeedback,
   AssetsManifest,
   AudioPresetId,
   BlenderAssetExecutor,
@@ -212,6 +213,7 @@ export interface StudioCandidatePlaytestResult {
   candidateSourceDigest?: string;
   /** Tracked bytes actually built after host and engine preparation of the private copy. */
   preparedSourceDigest?: string;
+  replayComparison?: AiRepairFeedback["replayComparison"];
   partial?: boolean;
   evaluatedViewports?: ViewportId[];
   requiredViewports?: ViewportId[];

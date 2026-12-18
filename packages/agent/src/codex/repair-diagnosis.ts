@@ -17,7 +17,7 @@ const symptoms = [
 interface Observation {
   id: number;
   device: "desktop" | "mobile" | "unspecified";
-  symptom: typeof symptoms[number][0];
+  symptom: typeof symptoms[number][0] | "runtime-error";
 }
 
 export interface RepairDiagnosis {
@@ -82,6 +82,22 @@ export function diagnoseRepair(feedback: AiRepairFeedback): RepairDiagnosis {
   if (observed.includes("asset-missing")) hints.add("Verify the asset manifest, local path and load completion before the first affected frame.");
   const conflicting = together("input-delivered", "input-missing") || together("state-changed", "state-stalled");
   if (conflicting) hints.add("Conflicting observations on one device. Repeat the same action at a fixed tick before inferring a cause.");
+  // Current private repairs carry an explicit host result, including null.
+  // Free-form errors may suggest local checks, never an extra model call.
+  if (feedback.replayComparison !== undefined) {
+    observations.length = 0;
+    const pair = feedback.replayComparison;
+    if (feedback.stage === "playtest" && pair && !conflicting) {
+      const add = (device: Observation["device"], symptom: Observation["symptom"]) =>
+        observations.push({ id: observations.length + 1, device, symptom });
+      if (pair.missingAsset) add(pair.stalled, "asset-missing");
+      if (pair.runtimeError) add(pair.stalled, "runtime-error");
+      add(pair.stalled, "state-stalled");
+      add(pair.stalled === "desktop" ? "mobile" : "desktop", "state-changed");
+      hints.add("Repeat the same action on both viewports. Only " + pair.stalled +
+        " showed no divergence from idle at matched post-input ticks.");
+    }
+  }
   return { observations: conflicting ? [] : observations, ...(hints.size ? { local: [...hints].join("\n") } : {}) };
 }
 

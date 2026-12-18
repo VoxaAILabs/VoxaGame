@@ -2585,6 +2585,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   pulse();
                   run = await candidate.repair({
                     candidateSourceDigest: failedSource,
+                    replayComparison: diagnostic.replayComparison ?? null,
                     round: 1, stage: verified.failure === "refinement_build_failed" ? "validation" : "playtest",
                     summary: sanitizeLocalPathsForStorage(verified.reason).slice(0, 4000),
                     details: ["candidateSourceDigest=" + failedSource, ...[...diagnostic.failedAssertions,

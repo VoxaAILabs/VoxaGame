@@ -74,6 +74,35 @@ import {
   extractCandidatePlaytestUiLayoutHints,
 } from "./candidate-build.js";
 
+// Failure text alone omits the successful viewport. Only report a stall for
+// a completed differential against idle at matched ticks. Failed setup, early
+// telemetry loss or a missing control cannot establish a state comparison.
+export function replayComparison(evidence: Pick<PlaytestEvidence,
+  "assertions" | "pageErrors" | "consoleErrors" | "verificationTrack">) {
+  if (evidence.verificationTrack !== "full_gate") return null;
+  function response(device: "desktop" | "mobile") {
+    const rows = evidence.assertions.filter(a => a.viewportId === device);
+    const input = rows.filter(a => a.id === "real_input_moves_player");
+    const action = rows.filter(a => a.id === "representative_action_replayed");
+    if (input.length !== 1 || action.length !== 1 || !input[0]?.mandatory || !action[0]?.mandatory) return;
+    if (input[0].passed && action[0].passed) return "changed";
+    if (!input[0].passed && !action[0].passed &&
+        /^Real (?:interactive|pointer\/touch) input produced zero observable phase, scene, object, metric, or event divergence across [1-9]\d* matched post-input tick\(s\)$/.test(input[0].message ?? "")) {
+      return "stalled";
+    }
+  }
+  const desk = response("desktop"), mobile = response("mobile");
+  if (!desk || !mobile || desk === mobile) return null;
+  const stalled = desk === "stalled" ? "desktop" as const : "mobile" as const;
+  const prefix = "[" + stalled + "] ";
+  return {
+    stalled,
+    missingAsset: evidence.consoleErrors.some(error => error.startsWith(prefix + "[MISSING_ASSET:")),
+    runtimeError: evidence.pageErrors.some(error => error.startsWith(prefix) &&
+      /^(?:Uncaught )?(?:TypeError|ReferenceError):/.test(error.slice(prefix.length))),
+  };
+}
+
 export function candidateFrameTimings(evidence: Pick<PlaytestEvidence, "environments">) {
   return evidence.environments.map(env => ({
     viewport: env.viewportId, width: env.viewportWidth, height: env.viewportHeight,
@@ -1058,6 +1087,10 @@ export async function playtestCandidateWorkspaceOp(
       candidateSourceDigest: candidate.candidateSourceDigest,
       preparedSourceDigest: candidate.preparedSourceDigest,
       artifactDigestHex: built.artifactDigestHex,
+      ...(params.privateCandidate && !promotable && coveredAllBaseViewports &&
+        profile.experienceProbe && evidence.seed === usedSeed && evidence.startSceneId === usedSceneId &&
+        runner.suiteVersion === policy.expectedSuiteVersion && evidence.testSuiteVersion === runner.suiteVersion
+        ? { replayComparison: replayComparison(evidence) } : {}),
       promotable,
       ...(coveredAllBaseViewports ? {} : { partial: true }),
       evaluatedViewports: evaluatedViewportIds,

@@ -3,6 +3,19 @@ import { diagnoseRepair, diagnosticTask, readAdvice } from "./repair-diagnosis.j
 
 const playtest = (...details: string[]) => diagnoseRepair({ stage: "playtest", round: 1, summary: "Failure", details });
 
+it("requires a measured control and two observed causes on the stalled viewport for a current host repair", () => {
+  const feedback = { stage: "playtest" as const, round: 1, summary: "Failure",
+    details: ["desktop state changed", "mobile state unchanged", "mobile missing texture", "mobile frame time over budget"] };
+  expect(diagnosticTask(diagnoseRepair({ ...feedback, replayComparison: null }))).toBeUndefined();
+  const pair = { stalled: "mobile" as const, missingAsset: true, runtimeError: false };
+  expect(diagnosticTask(diagnoseRepair({ ...feedback, replayComparison: pair }))).toBeUndefined();
+  const diagnosis = diagnoseRepair({ ...feedback, replayComparison: { ...pair, runtimeError: true } });
+  const task = JSON.parse(diagnosticTask(diagnosis)!);
+  expect(task.observations.map((o: { symptom: string }) => o.symptom))
+    .toEqual(["asset-missing", "runtime-error", "state-stalled", "state-changed"]);
+  expect(readAdvice('{"cause":1,"effect":3,"control":4}', diagnosis)).toContain("asset-missing may explain state-stalled");
+});
+
 it("uses one viewport for each local inference and avoids paying for a deterministic result", () => {
   const causal = playtest("desktop input delivered", "desktop state unchanged");
   expect(causal.local).toContain("Trace the received input");
