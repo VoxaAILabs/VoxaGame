@@ -1,0 +1,673 @@
+:root {
+  --ink: #24191f;
+  --parchment: #f7eedb;
+  --parchment-deep: #ead9b8;
+  --brass: #d49028;
+  --brass-bright: #f2be5c;
+  --bronze: #7e4b2e;
+  --vermilion: #c93b28;
+  --vermilion-dark: #8e2316;
+  --verdigris: #2a7f7e;
+  --serif: "Palatino Linotype", "Book Antiqua", Georgia, "Songti SC", "Noto Serif SC", serif;
+  --sans: "Avenir Next", "Trebuchet MS", "PingFang SC", "Hiragino Sans GB", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body,
+#game-shell {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #4e8094;
+  color: var(--ink);
+  font-family: var(--sans);
+  touch-action: none;
+}
+
+#game-shell {
+  position: relative;
+}
+
+#world-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+#game-shell[data-clean-cover="true"] .title-crest,
+#game-shell[data-clean-cover="true"] .flight-hud,
+#game-shell[data-clean-cover="true"] .modal-parchment {
+  display: none !important;
+}
+
+/* ============================================================================
+   ILLUSTRATED PARCHMENT & BRASS TITLE CREST (LOWER-LEFT, WORLD UNOBSTRUCTED)
+   ============================================================================ */
+.title-crest {
+  position: absolute;
+  left: clamp(18px, 3vw, 38px);
+  bottom: clamp(18px, 3.4vh, 38px);
+  width: min(372px, calc(100vw - 36px));
+  padding: 18px 20px 18px;
+  background: linear-gradient(165deg, rgba(248, 239, 220, 0.96) 0%, rgba(235, 218, 184, 0.96) 100%);
+  border: 2.5px solid var(--ink);
+  border-radius: 10px;
+  box-shadow:
+    0 10px 26px rgba(32, 20, 26, 0.34),
+    inset 0 0 0 3px rgba(212, 144, 40, 0.36);
+  z-index: 20;
+}
+
+.crest-rivets {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 5px;
+}
+
+.crest-rivets span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #fff5d4 0%, var(--brass) 65%, var(--bronze) 100%);
+  border: 1.5px solid var(--ink);
+}
+
+.crest-kicker {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--verdigris);
+  margin-bottom: 3px;
+}
+
+.title-crest h1 {
+  font-family: var(--serif);
+  font-size: clamp(25px, 3vw, 33px);
+  line-height: 1.08;
+  color: var(--ink);
+  margin-bottom: 7px;
+}
+
+.crest-desc {
+  font-size: 13px;
+  line-height: 1.44;
+  color: #46323a;
+  margin-bottom: 13px;
+}
+
+.mode-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 11px;
+}
+
+.mode-pill {
+  padding: 7px 10px;
+  font-family: var(--sans);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  background: #efe1c4;
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.15s ease;
+}
+
+.mode-pill.active {
+  background: linear-gradient(180deg, #f6cc6d 0%, var(--brass) 100%);
+  box-shadow: inset 0 1px 0 #fff7db;
+}
+
+.mode-pill:active {
+  transform: translateY(1px);
+}
+
+.wax-cta {
+  width: 100%;
+  padding: 10px 18px;
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #fff8e7;
+  background: linear-gradient(180deg, #dd4a33 0%, var(--vermilion) 65%, var(--vermilion-dark) 100%);
+  border: 2.5px solid var(--ink);
+  border-radius: 8px;
+  box-shadow:
+    0 4px 0 var(--ink),
+    inset 0 1px 0 rgba(255, 240, 210, 0.45);
+  cursor: pointer;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.wax-cta:hover {
+  filter: brightness(1.06);
+}
+
+.wax-cta:active {
+  transform: translateY(2px);
+  box-shadow: 0 2px 0 var(--ink);
+}
+
+.brass-cta {
+  padding: 10px 16px;
+  font-family: var(--sans);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  background: linear-gradient(180deg, #f8d47e 0%, var(--brass) 100%);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  box-shadow: 0 3px 0 var(--ink);
+  cursor: pointer;
+}
+
+/* ============================================================================
+   MINIMAL DIEGETIC FLIGHT HUD (>92% OPEN SKYPORT ART)
+   ============================================================================ */
+.flight-hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 15;
+}
+
+.hud-top {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.telemetry-plate {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 13px;
+  background: linear-gradient(180deg, rgba(248, 238, 214, 0.95) 0%, rgba(235, 218, 185, 0.95) 100%);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  box-shadow: 0 3px 0 rgba(36, 25, 31, 0.82);
+  pointer-events: auto;
+}
+
+.stat-cell {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.05;
+}
+
+.stat-label {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--bronze);
+}
+
+.stat-val {
+  font-family: var(--serif);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-val.chrono.low {
+  color: var(--vermilion);
+}
+
+.stat-divider {
+  width: 1.5px;
+  height: 24px;
+  background: rgba(36, 25, 31, 0.24);
+}
+
+.combo-seal {
+  padding: 2px 8px;
+  font-family: var(--serif);
+  font-size: 14px;
+  font-weight: 800;
+  color: #fff8e8;
+  background: var(--vermilion);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: 0 2px 0 var(--ink);
+}
+
+/* Vintage Brass Bearing Compass Micro-Dial integrated inside Waypoint Pill */
+.waypoint-plate {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px 5px 9px;
+  background: linear-gradient(180deg, rgba(248, 238, 214, 0.95) 0%, rgba(235, 218, 185, 0.95) 100%);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  box-shadow: 0 3px 0 rgba(36, 25, 31, 0.8);
+  white-space: nowrap;
+}
+
+.compass-dial {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff8e2 48%, #e4c17a 100%);
+  border: 1.8px solid var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.compass-needle {
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-bottom: 11px solid var(--vermilion);
+  transform-origin: 50% 68%;
+  transition: transform 0.08s linear;
+}
+
+.tool-ribbon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.brass-tool {
+  height: 34px;
+  padding: 0 11px;
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  background: linear-gradient(180deg, #faf0d8 0%, #e7d1a3 100%);
+  border: 2px solid var(--ink);
+  border-radius: 7px;
+  box-shadow: 0 2px 0 var(--ink);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.brass-tool.icon-only {
+  width: 34px;
+  padding: 0;
+  font-size: 14px;
+}
+
+.brass-tool:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 var(--ink);
+}
+
+.steam-gauge.mobile-inline-steam {
+  display: none;
+}
+
+.drop-prompt {
+  position: absolute;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 18px;
+  font-family: var(--serif);
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #fff9e8;
+  background: linear-gradient(180deg, #e14d33 0%, var(--vermilion) 100%);
+  border: 2.5px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: 0 4px 0 var(--ink);
+  animation: pulsePrompt 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes pulsePrompt {
+  from { transform: translateX(-50%) scale(1); }
+  to { transform: translateX(-50%) scale(1.05); }
+}
+
+.event-banner {
+  position: absolute;
+  top: 108px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-6px);
+  padding: 6px 16px;
+  font-family: var(--serif);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+  background: linear-gradient(180deg, #fff6df 0%, #f5d896 100%);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(36, 25, 31, 0.28);
+  opacity: 0;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+  white-space: nowrap;
+}
+
+.event-banner.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.hud-bottom {
+  position: absolute;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  left: max(14px, env(safe-area-inset-left));
+  right: max(14px, env(safe-area-inset-right));
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.steam-gauge {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 12px;
+  background: linear-gradient(180deg, rgba(248, 238, 214, 0.95) 0%, rgba(234, 217, 184, 0.95) 100%);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  box-shadow: 0 3px 0 rgba(36, 25, 31, 0.8);
+}
+
+.steam-label {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--bronze);
+}
+
+.steam-track {
+  width: 112px;
+  height: 10px;
+  background: #42333b;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.steam-fill {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #e07c24 0%, #ffc64c 100%);
+  transition: width 0.08s linear;
+}
+
+/* Warm parchment controls ribbon matching top bar (zero muddy gray!) */
+.controls-strip {
+  padding: 6px 13px;
+  background: rgba(248, 238, 214, 0.92);
+  border: 1.5px solid #3c2620;
+  border-radius: 8px;
+  box-shadow: 0 2px 0 rgba(36, 25, 31, 0.72);
+  font-size: 12px;
+  font-weight: 700;
+  color: #2c1d22;
+  transition: opacity 0.5s ease;
+}
+
+.controls-strip.faded {
+  opacity: 0.76;
+}
+
+/* ============================================================================
+   MODAL PARCHMENT (PAUSE / RESULTS)
+   ============================================================================ */
+.modal-parchment {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(30, 22, 28, 0.34);
+  z-index: 30;
+}
+
+.modal-parchment[hidden] {
+  display: none;
+}
+
+.parchment-card {
+  width: min(380px, calc(100vw - 32px));
+  padding: 24px 24px 22px;
+  background: linear-gradient(165deg, var(--parchment) 0%, var(--parchment-deep) 100%);
+  border: 2.5px solid var(--ink);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(24, 15, 20, 0.42);
+  text-align: center;
+}
+
+.parchment-card h2 {
+  font-family: var(--serif);
+  font-size: 26px;
+  margin-bottom: 8px;
+}
+
+.parchment-card p {
+  font-size: 14px;
+  line-height: 1.5;
+  color: #4b363e;
+  margin-bottom: 16px;
+}
+
+.modal-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ============================================================================
+   SLIM MOBILE VIRTUAL STICK & 2-ROW TOP BAR (35%+ LESS OCCLUSION ON 390x844)
+   ============================================================================ */
+.touch-controls {
+  display: none;
+  position: absolute;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  left: 16px;
+  right: 16px;
+  justify-content: space-between;
+  align-items: flex-end;
+  pointer-events: none;
+}
+
+.virtual-stick {
+  position: relative;
+  width: 104px;
+  height: 104px;
+  border-radius: 50%;
+  background: rgba(247, 238, 219, 0.36);
+  border: 2px solid rgba(36, 25, 31, 0.72);
+  box-shadow: inset 0 0 0 2px rgba(212, 144, 40, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.stick-ring {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(36, 25, 31, 0.45);
+}
+
+.stick-knob {
+  position: absolute;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 32%, #fff3cf 0%, var(--brass) 75%, var(--bronze) 100%);
+  border: 2px solid var(--ink);
+  box-shadow: 0 3px 6px rgba(36, 25, 31, 0.38);
+  transition: transform 0.05s linear;
+}
+
+.touch-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+.touch-pill {
+  min-width: 78px;
+  height: 44px;
+  padding: 0 14px;
+  font-family: var(--serif);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: 0 3px 0 var(--ink);
+  touch-action: none;
+}
+
+.touch-pill.touch-brass {
+  color: var(--ink);
+  background: linear-gradient(180deg, rgba(250, 216, 126, 0.94) 0%, rgba(212, 144, 40, 0.94) 100%);
+}
+
+.touch-pill.touch-wax {
+  color: #fff8ea;
+  background: linear-gradient(180deg, rgba(226, 78, 52, 0.95) 0%, rgba(190, 48, 32, 0.95) 100%);
+}
+
+.touch-pill.active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--ink);
+}
+
+@media (max-width: 900px), (pointer: coarse) {
+  .controls-strip,
+  .desktop-steam,
+  .hide-mobile {
+    display: none !important;
+  }
+
+  .touch-controls {
+    display: flex;
+  }
+
+  /* Compact 2-Row Mobile Top Bar (zero wasted row 1 space!) */
+  .hud-top {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    row-gap: 6px;
+    column-gap: 6px;
+    left: 10px;
+    right: 10px;
+    top: max(8px, env(safe-area-inset-top));
+  }
+
+  .telemetry-plate {
+    padding: 4px 9px;
+    gap: 7px;
+    justify-self: start;
+  }
+
+  .stat-label {
+    font-size: 8.5px;
+  }
+
+  .stat-val {
+    font-size: 14.5px;
+  }
+
+  .stat-divider {
+    height: 18px;
+  }
+
+  .tool-ribbon {
+    gap: 4px;
+    justify-self: end;
+  }
+
+  .brass-tool {
+    height: 30px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .brass-tool.icon-only {
+    width: 30px;
+  }
+
+  .waypoint-plate {
+    grid-column: 1;
+    grid-row: 2;
+    justify-self: start;
+    padding: 4px 10px 4px 6px;
+    font-size: 11.5px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .compass-dial {
+    width: 18px;
+    height: 18px;
+  }
+
+  .steam-gauge.mobile-inline-steam {
+    display: flex;
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+    padding: 4px 8px;
+    gap: 6px;
+  }
+
+  .mobile-inline-steam .steam-label {
+    font-size: 9px;
+  }
+
+  .mobile-inline-steam .steam-track {
+    width: 54px;
+    height: 8px;
+  }
+
+  .drop-prompt {
+    top: 86px;
+    font-size: 13px;
+    padding: 5px 14px;
+  }
+
+  .event-banner {
+    top: 120px;
+    font-size: 13.5px;
+  }
+
+  .title-crest {
+    left: 14px;
+    right: 14px;
+    width: auto;
+    bottom: 16px;
+    padding: 15px 16px;
+  }
+}
