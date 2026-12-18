@@ -463,9 +463,11 @@ export async function probeCodexWithCache(
   opts?: { binaryPath?: string; forceRefresh?: boolean },
 ): Promise<CodexDiscoveryStatus> {
   const loaded = await deps.getSettings();
-  const savedPath = (deps.getCachedSettings() ?? loaded).codex.binaryPath;
+  const { binaryPath: savedPath, modelId } = (deps.getCachedSettings() ?? loaded).codex;
   const binaryPath = opts?.binaryPath ?? savedPath;
-  const probe = () => probeCodexStatus(binaryPath ? { binaryPath } : undefined);
+  const probe = () => probeCodexStatus(binaryPath || modelId ? {
+    ...(binaryPath ? { binaryPath } : {}), ...(modelId ? { diagnosticModelId: modelId } : {}),
+  } : undefined);
   if (binaryPath !== savedPath) return probe();
   return probeCli(deps.getProbeState(), opts?.forceRefresh || Boolean(opts?.binaryPath), probe);
 }
