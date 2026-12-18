@@ -595,6 +595,7 @@ async function bootstrapDesktopApp(): Promise<void> {
   const savedGodotPath = await godotService.getSavedGodotPath();
   const effectiveEnginesOptions = {
     ...paths.enginesOptions,
+    extensionStoreDir: path.join(app.getPath("userData"), "approved-extensions"),
     godot: {
       ...paths.enginesOptions.godot,
       ...(savedGodotPath ? { godotPath: savedGodotPath } : {}),

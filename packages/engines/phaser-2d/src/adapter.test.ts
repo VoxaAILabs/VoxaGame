@@ -52,3 +52,23 @@ it("builds custom module and worker entries from a locked graph and rejects esca
     expect((await adapter.validate(root, limits)).ok).toBe(false);
   } finally { await rm(base, { recursive: true, force: true }); }
 }, 60_000);
+
+it("propagates cancellation through validation, including during structure checks", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "voxa-abort-"));
+  try {
+    const engine = new Phaser2DEngineAdapter();
+    await engine.scaffold(root, "blank", "Cancel");
+    const controller = new AbortController();
+    const limits = { timeoutMs: 30_000, signal: controller.signal };
+    const pending = engine.validate(root, limits);
+    controller.abort();
+    await expect(pending).rejects.toBe(controller.signal.reason);
+    await writeFile(path.join(root, "voxa.project.json"), "{");
+    await expect(engine.validate(root, limits)).rejects.toBe(controller.signal.reason);
+    await expect(engine.validateAndBuild(root, path.join(root, "unused"), limits)).rejects.toBe(controller.signal.reason);
+    await expect(engine.build(root, path.join(root, "unused"), limits)).rejects.toBe(controller.signal.reason);
+    await expect(readFile(path.join(root, "unused"))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

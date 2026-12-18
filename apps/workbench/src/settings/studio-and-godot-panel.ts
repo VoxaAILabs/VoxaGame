@@ -321,6 +321,37 @@ export function createStudioAndGodotPanelController(
       studioText(dom.pluginsStatusHint, res.issues.length ? "studio.pluginsIssues" : "studio.pluginsFound",
         { count: res.plugins.length, issues: res.issues.length });
       const nodes: HTMLElement[] = [];
+      const manage = (desktop as typeof desktop & {
+        manageProjectExtension?: (req: { projectId: string; projectSessionId: string }) =>
+          Promise<{ action: string; revision?: number; count?: number; targetPath?: string }>;
+      }).manageProjectExtension;
+      if (manage && snap && ["phaser-2d", "three-3d"].includes(snap.project.engineId)) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = dom.btnRefreshPlugins.className;
+        button.textContent = tr("管理离线模块与工具输出", "Manage offline modules and tool outputs");
+        button.addEventListener("click", async () => {
+          if (button.disabled || !current()) return;
+          button.disabled = true;
+          try {
+            const result = await manage({ projectId: snap.project.projectId, projectSessionId: snap.projectSessionId });
+            if (projectState.snapshot?.projectSessionId !== snap.projectSessionId || result.action === "cancelled") return;
+            if (result.action === "imported") {
+              await context.projects.refreshSnapshot(snap.projectSessionId);
+              if (projectState.snapshot?.projectSessionId !== snap.projectSessionId) return;
+              shell.showToast(tr(`已导入 v${result.revision} · ${result.targetPath}`, `Imported in v${result.revision} · ${result.targetPath}`));
+            } else {
+              shell.showToast(result.action === "revoked" ? tr("已撤回离线模块授权", "Offline module approvals revoked")
+                : tr(`本工程已批准 ${result.count} 个离线模块`, `${result.count} offline modules approved for this project`));
+            }
+          } catch (error) {
+            if (current()) shell.showToast(error instanceof Error ? error.message : String(error), 5000);
+          } finally {
+            button.disabled = false;
+          }
+        });
+        nodes.push(button);
+      }
       for (const plugin of res.plugins) {
         const card = document.createElement("div");
         card.className = "plugin-card-item";

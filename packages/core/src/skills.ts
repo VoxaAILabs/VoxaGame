@@ -546,6 +546,7 @@ export interface InvokedSkillInclusionMeta {
   truncated: boolean;
   dropped: boolean;
   indexed?: boolean;
+  summarized?: boolean;
   attachedReferences: string[];
 }
 
@@ -619,7 +620,7 @@ function formatStagedPath(relativePath: string, stagedSkillsRoot?: string): stri
 
 function renderIndexedSkillBody(skill: LoadedSkillEntry, stagedPath: string): string {
   const summary = skill.description || skill.bodyPreview || skill.name;
-  return `Read full skill (staged path): \`${stagedPath}\` (${skill.body.length} chars full).\n${summary}`;
+  return `\`${stagedPath}\` — ${summary}`;
 }
 
 function renderReferenceIndexBody(ref: SkillReferenceEntry, stagedPath: string): string {
@@ -636,6 +637,43 @@ function renderReferenceIndexBody(ref: SkillReferenceEntry, stagedPath: string):
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+// Automatic guidance is self-contained on every turn, including a cold resume.
+// Keep the complete current files in the staged directory. Never infer that a
+// provider retained developer instructions, paths or permissions from a fork.
+const bundledEssentials = new Map([
+  ["studio/game-studio", "Read the brief, design-constraints.json and existing play first. Respect sources and permissions. Show consequences, recovery and restart. Report unverified work."],
+  ["engine/three-3d-creator", "Use one Three core. For native WebGPU, registerSceneProbe with the real renderer, scene and camera, await renderSceneFrame around each draw and unregister on teardown. Verify the active backend. See three-3d-creator/references/three-runtime-api.md for APIs and offline loaders."],
+  ["engine/phaser-2d", "Separate seeded simulation from rendering. Keep window.__PRESSMAKE__ observable, align sprites with collisions and reset transient state. Optional createAudioDirector and createJuice2D handle cues."],
+  ["engine/godot-4-creator", "Keep .uid files, Web gl_compatibility, thread_support=false and the snapshot bridge. Never edit .godot/ or use JavaScriptBridge.eval. Run headless checks and Web export through host tools only. Check native frames and touch controls."],
+  ["studio/game-ui-frontend", "Match the creator’s style, including monochrome. Check contrast, safe areas and reachable 44×44 CSS px targets at 390×844 and 1280×720. Release on cancellation, blur and restart. Respect reduced motion and flash."],
+  ["studio/game-playtest-qa", "Where available use play_session to open, act, capture and close. Check failedStep, firstError and real frames. Recheck the same seed and inputs after edits. Screenshots alone cannot prove playability."],
+  ["studio/sprite-2d-pipeline", "Check alpha, pivots and hitboxes at play scale. Preserve assetSlotId, licensed originals and reversible swaps."],
+  ["studio/3d-asset-pipeline", "For strict-original use only original offline work. Check permissions, license and provenance before sourcing. Keep masters in art-source/. Check blender_capabilities first. Only run_blender_asset_job through the host, sandboxed-script only after os-sandbox-verified. Never launch Python or Blender directly. Inspect GLBs, scale, joints and pivots with inspect_glb and process_3d_actor (legacy pressmake_process_3d_actor)."],
+  ["studio/visual-juice-vfx", "Drive cues once per event. Keep feedback legible with reduced motion and flash. Dispose resources on reset."],
+  ["studio/game-juice-tuning", "Compare timing at matched inputs and frames. Preserve cancellation, reduced motion and mute. Unlock audio on input."],
+]);
+
+function automaticBriefs(
+  invoked: readonly LoadedSkillEntry[],
+  explicit: readonly string[],
+  turn: SkillTurnKind,
+  indexed: ReadonlySet<string>,
+): Map<string, string> {
+  const briefs = new Map<string, string>();
+  for (const skill of invoked) {
+    if (skill.scope === "project" || explicit.includes(skill.slug)) continue;
+    if (indexed.has(skill.slug)) continue;
+    const key = skill.scope + "/" + skill.slug;
+    const brief = turn !== "create" && key === "studio/game-studio"
+      ? "Check the current game, design-constraints.json, permissions and restart."
+      : turn !== "create" && key === "engine/three-3d-creator"
+        ? "Keep one Three core. Bind the real scene via registerSceneProbe and await renderSceneFrame for native WebGPU draws."
+        : bundledEssentials.get(key);
+    if (brief && brief.length < skill.body.length) briefs.set(skill.slug, brief);
+  }
+  return briefs;
 }
 
 function resolveIndexedSkillSlugsForTurn(
@@ -764,6 +802,7 @@ function renderInvokedSkillsPrompt(
   skills: readonly LoadedSkillEntry[],
   matchedReferences: ReturnType<typeof selectMatchingReferences>,
   options?: FormatInvokedSkillsOptions,
+  briefs?: ReadonlyMap<string, string>,
 ): FormattedInvokedSkillsPrompt {
   const requestedMax = options?.maxChars ?? MAX_INVOKED_SKILLS_PROMPT_CHARS;
   const maxChars = Number.isFinite(requestedMax) ? Math.max(0, Math.floor(requestedMax)) : MAX_INVOKED_SKILLS_PROMPT_CHARS;
@@ -783,16 +822,17 @@ function renderInvokedSkillsPrompt(
 
   const sections: string[] = [
     "## Project Craft Skills",
-    "Use relevant guidance as needed. Creator constraints and approved plans take priority.",
+    "Creator constraints and approved plans take priority. Read details from this turn’s staged paths as needed.",
   ];
   const preambleLen = sections.join("\n").length;
   const isIndexedSkill = skills.map((skill) => Boolean(options?.indexedSkillSlugs?.has(skill.slug)));
   const skillPaths = skills.map((skill) => formatStagedPath(`${skill.slug}/SKILL.md`, options?.stagedSkillsRoot));
   const skillBodies = skills.map((skill, idx) =>
-    isIndexedSkill[idx] ? renderIndexedSkillBody(skill, skillPaths[idx]!) : skill.body,
+    isIndexedSkill[idx] ? renderIndexedSkillBody(skill, skillPaths[idx]!) :
+      briefs?.has(skill.slug) ? `\`${skillPaths[idx]}\` (rev ${skill.sha256Hex.slice(0, 12)})\n${briefs.get(skill.slug)}` : skill.body,
   );
   const headers = skills.map(
-    (skill, idx) => `\n### $${skill.slug} (${skill.name} · ${skill.scope}${isIndexedSkill[idx] ? " · indexed" : ""})\n`,
+    (skill, idx) => `\n### $${skill.slug} (${skill.name === skill.slug ? "" : skill.name + " · "}${skill.scope}${isIndexedSkill[idx] ? " · indexed" : ""})\n`,
   );
   const fixedOverhead = preambleLen + headers.reduce((sum, header) => sum + 1 + header.length, 0);
 
@@ -804,6 +844,7 @@ function renderInvokedSkillsPrompt(
     truncated: false,
     dropped: false,
     ...(isIndexedSkill[idx] ? { indexed: true } : {}),
+    ...(briefs?.has(skill.slug) ? { summarized: true } : {}),
     attachedReferences: [],
   }));
   const droppedSlugs: string[] = [];
@@ -1046,6 +1087,7 @@ export function resolveInvokedSkills(
     projectMediaPolicy(opts?.projectCreatorRequest, project.mediaPolicy));
   const formattedSkills = renderInvokedSkillsPrompt(
     invoked.map(skill => scopeBundledMediaExamples(skill, media)), matchedReferences, formatOptions,
+    automaticBriefs(invoked, explicitSkills, turnKind, indexedSkillSlugs),
   );
   const fingerprints = invoked.map(({ slug, scope, sha256Hex }) => [slug, scope, sha256Hex]);
   // A plan binds the selected content even when a particular prompt cannot fit its index.
