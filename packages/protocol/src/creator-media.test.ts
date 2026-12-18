@@ -160,6 +160,10 @@ it.each([
   ["Make a silent game", true, true, true],
   ["no audio, no music, no sound effects", true, true, true],
   ["不要任何音乐音效", true, true, false],
+  ["不要音乐、音效和配音", true, true, true],
+  ["No music, sound effects or voice", true, true, true],
+  ["No music, sound effects are fine", true, false, false],
+  ["不要任何背景音乐或游戏音效", true, true, false],
   ["No music or sound effects", true, true, false],
   ["不需要音乐", true, false, false],
   ["不要任何音效", false, true, false],
@@ -202,4 +206,20 @@ it("honors the scope, origin and order of later audio choices", () => {
   expect(proceduralAudioBlocked(scoped, "music")).toBe(false);
   expect(proceduralAudioBlocked(scoped, "music", "assets/victory.wav")).toBe(false);
   expect(proceduralAudioBlocked(scoped, "music", "assets/defeat.wav")).toBe(true);
+  for (const name of ['"victory"', "game", "assets/victory.wav"]) {
+    const rule = next("allow local music for slot " + name);
+    expect(proceduralAudioBlocked(rule, "music", name === "game" ? "assets/game.wav" : "assets/victory.wav")).toBe(false);
+    expect(proceduralAudioBlocked(rule, "music", "assets/defeat.wav")).toBe(true);
+    expect(proceduralAudioBlocked(rule, "music", "assets/assets.wav")).toBe(true);
+    if (name.includes("/")) expect(proceduralAudioBlocked(rule, "music", "other/victory.wav")).toBe(true);
+  }
+  expect(proceduralAudioBlocked(next("allow local music for slot ???"), "music")).toBe(true);
+  expect(proceduralAudioBlocked(next("allow local music for slot *"), "music")).toBe(true);
+  const dotted = next("allow local music for slot assets/victory.loop.wav");
+  expect(proceduralAudioBlocked(dotted, "music", "assets/victory.loop.wav")).toBe(false);
+  expect(proceduralAudioBlocked(dotted, "music", "assets/victory.wav")).toBe(true);
+  const restricted = creatorMediaPolicy("No AI-generated music for slot assets/victory.wav");
+  expect(mediaBlocked(restricted, "music", { slot: "assets/victory.wav" })).toBe(true);
+  expect(mediaBlocked(restricted, "music", { slot: "assets/defeat.wav" })).toBe(false);
+  expect(proceduralAudioBlocked(restricted, "music", "assets/victory.wav")).toBe(false);
 });

@@ -72,7 +72,8 @@ const normalize = (s: string) => s.toLowerCase().replace(/[\s_-]/g, "");
 // Keep the two permissions distinct when a later turn grants just one route.
 const AUDIO_TARGETS: readonly [RegExp, readonly ("music" | "sfx" | "speech")[]][] = [
   [/^(?:背景音乐|音乐|配乐|(?:background )?music\b|bgm\b)/iu, ["music"]],
-  [/^(?:音效|sfx\b|sound effects?\b)/iu, ["sfx"]],
+  [/^(?:(?:游戏)?音效|sfx\b|sound effects?\b)/iu, ["sfx"]],
+  [/^(?:语音|配音|speech\b|voice(?:[- ]?overs?)?\b)/iu, ["speech"]],
   [/^(?:音频|声音|audio\b|sound\b)/iu, ["music", "sfx", "speech"]],
 ];
 const FULL_SILENCE = /(?:全(?:程|局|部)?静音|纯静音)(?:的?游戏)?$|^(?:请|保持|游戏|要求|设为|必须|\s)*静音$|^(?:(?:keep|make) )?(?:a |it |the game )?(?:fully )?silent(?: game)?$/iu;
@@ -135,8 +136,9 @@ export function creatorMediaPolicy(prompt: string, options: {
   // Ignore quoted examples in metalinguistic instructions, not quoted creator requirements.
   const text = prompt.normalize("NFKC")
     .replace(/(?:example|phrase|quote|label|title|示例|字样|标题|引用)\s*[:=]?\s*["“「][^"”」\n]*["”」]/giu, "")
-    .replace(/\b(?:not (?:forbidden|prohibited) to use|do not (?:ban|forbid|prohibit))\b|(?:并非|不是|并不|不)(?:不要|禁止|禁用)/giu, "");
-  for (const part of text.split(/[.!;\n。！；,，]|(?<=\?)|(?:\bbut\b|然而|但是)|\band\s+(?=(?:use|allow|avoid|no|do not|never|without)\b)/iu)) {
+    .replace(/\b(?:not (?:forbidden|prohibited) to use|do not (?:ban|forbid|prohibit))\b|(?:并非|不是|并不|不)(?:不要|禁止|禁用)/giu, "")
+    .replace(/\b(music|sound effects?|sfx|speech|voice),\s*(?=(?:music|sound effects?|sfx|speech|voice)\b[ \t]*(?:[.,;!\n]|(?:or|and)\b|$))/giu, "$1 and ");
+  for (const part of text.split(/\.(?!(?:[\w/-]+\.)*(?:wav|mp3|ogg|flac|m4a)\b)|[!;\n。！；,，]|(?<=\?)|(?:\bbut\b|然而|但是)|\band\s+(?=(?:use|allow|avoid|no|do not|never|without)\b)/iu)) {
     const clause = part.trim();
     if (!clause) continue;
     if (NO_AI_ASSETS.test(clause)) add(GENERATED_MEDIA_KINDS, clause);
@@ -149,8 +151,23 @@ export function creatorMediaPolicy(prompt: string, options: {
     // are global denials. Only attach an actual media target or explicit slot.
     const slot = clause.match(/(?:\b(?:models?|images?|voxa[ -]?3d|meshy|tripo)\s+for\s+(?:slot\s+)?|\bfor slot\s+|槽位\s*[:=]?\s*)([\p{L}\d_-]+)/iu)?.[1];
     const scope = slot && !/^(?:all|any|every|the|this|my|our|a|an|your|game|anything|everything|整个|所有)$/iu.test(slot) ? { slot } : {};
+    // A quoted slot or a full output path must never become an unscoped
+    // exception, nor grant the first directory name as a different slot.
+    const audioSlot = clause.match(/(?:\bfor slot\b|槽位)\s*[:=]?\s*(.*)$/iu);
+    const audioScope = (effect: Rule["effect"]) => {
+      if (!audioSlot) return scope;
+      const value = audioSlot[1]!.replace(/^(?:"([^"]+)"|“([^”]+)”|'([^']+)')$/u, "$1$2$3");
+      try {
+        assertTrackedSourcePath(value);
+        return { slot: value };
+      } catch { return effect === "allow" ? undefined : scope; }
+    };
+    const addAudio = (target: string, effect: Rule["effect"]) => {
+      const destination = audioScope(effect);
+      if (destination) add(audioTargets(target, effect), clause, effect, destination);
+    };
     for (const [kind, pattern] of KIND_EXCLUSION_PATTERNS) {
-      if (pattern.test(clause)) add([kind], clause, "deny", scope);
+      if (pattern.test(clause)) add([kind], clause, "deny", ALL_AUDIO.includes(kind) ? audioScope("deny") : scope);
     }
     if (procedural !== EXTERNAL_VISUAL || scope.slot) add(procedural, clause, "deny", scope);
     if (FULL_SILENCE.test(clause) && !NEG.test(clause) && !TENTATIVE.test(clause) && !/(?:并非|不是|不必)/u.test(clause)) {
@@ -162,9 +179,9 @@ export function creatorMediaPolicy(prompt: string, options: {
     if (!matches.length && positive) matches.push(positive as RegExpExecArray);
     if (!matches.length && !TENTATIVE.test(clause)) {
       const omit = clause.match(/不需要\s*(?:任何)?\s*/u);
-      if (omit) add(audioTargets(clause.slice(omit.index! + omit[0].length), "deny"), clause, "deny", scope);
+      if (omit) addAudio(clause.slice(omit.index! + omit[0].length), "deny");
       const restore = clause.match(/^(?:请|现在|改为|重新|\s)*(?:恢复|打开|重新启用|restore |turn on )/iu);
-      if (restore) add(audioTargets(clause.slice(restore[0].length).trim(), "allow"), clause, "allow", scope);
+      if (restore) addAudio(clause.slice(restore[0].length).trim(), "allow");
     }
     for (const match of matches) {
       const target = clause.slice(match.index + match[0].length).trim();
@@ -181,7 +198,7 @@ export function creatorMediaPolicy(prompt: string, options: {
       if (/^(?:external (?:visual )?assets?|stock environments?|asset packs?|downloads?|外部素材|外部资产|素材包|素材库|现成环境)/iu.test(target)) {
         add(/external (?:visual )?assets?(?! packs?)|外部素材(?!包)|外部资产/iu.test(target) ? EXTERNAL_VISUAL : ["downloads"], clause, effect, scope);
       }
-      if (!TENTATIVE.test(clause)) add(audioTargets(target, effect), clause, effect, scope);
+      if (!TENTATIVE.test(clause)) addAudio(target, effect);
       if (/^(?:local )?Blender\b|^本地建模/iu.test(target)) add(["local"], clause, effect, scope);
       if (/^user[- ]provided|^自带素材/iu.test(target)) add(["user"], clause, effect, scope);
     }
