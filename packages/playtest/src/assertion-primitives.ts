@@ -58,6 +58,7 @@ export interface GameplayCanvasProbe {
   backend: NonNullable<RuntimeEnvironmentInfo["gameplayCanvasBackend"]>;
   size?: RuntimeEnvironmentInfo["gameplayCanvasSize"];
   frameTiming?: RuntimeEnvironmentInfo["frameTiming"];
+  canvasActionIntervals?: number[];
   exposure?: number;
   vendor?: string;
   renderer?: string;

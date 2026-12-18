@@ -88,7 +88,7 @@ import {
   inPageQualityInputTarget,
   missingRequiredMetrics,
   parseDrainedTrajectory,
-  withGameplayCanvasEnvironment,
+  withGameplayCanvasEnvironment, applyCanvasActionCadence,
   withQualityGameplayInput,
   type DrainedTrajectory,
   type GameplayCanvasProbe,
@@ -1028,9 +1028,8 @@ export class PlaywrightPlaytestRunner {
     const page = await params.context.newPage();
     await page.addInitScript(IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN);
     await page.addInitScript(IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN);
-    if (params.profile.engineId === "three-3d" || params.profile.requiresWebGL || params.profile.requireHardware3D) {
-      await page.addInitScript(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN);
-    }
+    // An optional WebGL requirement does not identify the renderer chosen at boot.
+    await page.addInitScript(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN);
     const pushMissingAsset = (formatted: string) => {
       const tagged = `[${vp.id}] ${formatted}`;
       const target = params.missingAssets ?? params.consoleErrors;
@@ -1866,7 +1865,7 @@ export class PlaywrightPlaytestRunner {
         ...((inputCheck.reason ?? inputCheck.detail) ? { message: inputCheck.reason ?? inputCheck.detail } : {}),
       });
 
-      if (inputCheck.ok && params.profile.engineId === "three-3d" && params.profile.visualGateMode === "visual-review-v2") {
+      if (inputCheck.ok && params.profile.visualGateMode === "visual-review-v2") {
         await page.evaluate(IN_PAGE_FINISH_ACTION_TIMING_FN);
       }
 
@@ -2231,6 +2230,8 @@ export class PlaywrightPlaytestRunner {
           }
         }
       }
+      applyCanvasActionCadence(env, latestCanvasProbe, recoveredInput.ok &&
+        (!params.profile.experienceProbe || assertions[experienceAssertionIndex]?.passed === true));
       if (recoveredInput.recoveredControl && !finalRestartError && !assertions[restartAssertionIndex]!.passed) {
         const reRestartCheck = evaluateRestartCleanliness(
           snapInputStart,
