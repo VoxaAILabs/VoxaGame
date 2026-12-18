@@ -3132,6 +3132,7 @@ export class StudioHost {
     const latest = this.getLatestInteractiveCandidate(ctx);
     const same = [...this.interactiveCandidates.values()].find((entry) =>
       entry.artifact.artifactDigestHex === candidate.artifact.artifactDigestHex &&
+      entry.artifact.builtFromSourceRev === candidate.artifact.builtFromSourceRev &&
       entry.sourceRevocationSignal === candidate.sourceRevocationSignal &&
       entry.seed === seed && entry.sceneId === sceneId);
     if (same) {

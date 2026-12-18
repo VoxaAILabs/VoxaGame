@@ -417,6 +417,16 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
       expect(await retain(99, "large", 192 * 1024 * 1024)).toBeNull();
       expect(retention.interactiveCandidates.has(first.id)).toBe(true);
       expect(retention.interactiveCandidates.has(reissued!)).toBe(true);
+      // Even if a tracked file is absent from the bundle, a different source
+      // snapshot cannot inherit the first candidate's verification badge.
+      const other = retention.retainInteractiveCandidate(first.ctx, {
+        tmpDir: await makeTempDir("pm-source-binding-"), order: ++order, seed: first.seed, sceneId: first.sceneId,
+        turnToken: first.turnToken, casVersion: first.casVersion, workerEpoch: first.workerEpoch, verified: false,
+        artifact: { ...first.artifact, builtFromSourceRev: "f".repeat(64) },
+      });
+      expect(other).toBeTruthy();
+      expect(other).not.toBe(first.id);
+      expect(retention.interactiveCandidates.get(other!)?.verified).toBe(false);
     }
 
     await host.cancelActiveTurn({ projectId: created.project.projectId, projectSessionId: created.projectSessionId });
