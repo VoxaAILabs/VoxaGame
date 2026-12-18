@@ -5,6 +5,7 @@ import type {
   BackgroundMediaJobManager,
   ByokModelDiscoveryResult,
   CodexCodingSession,
+  CodexCodingSessionOptions,
   CodexServerPool,
   estimateAudioBudgetSummary,
   GodotControlledToolsCallbacks,
@@ -214,7 +215,27 @@ export interface MediaExecutionHost {
   fetchImpl?: typeof fetch | undefined;
 }
 
+export interface SessionBinding {
+  revision: number;
+  identity: string;
+  isolation: string;
+  workspace: string;
+  tools: string;
+}
+
+/** Owned by the pinned creation job in Main. No history goes through IPC. */
+export interface PrivateRepairSlot {
+  pending?: {
+    binding: SessionBinding;
+    snapshotHash: string;
+    sourceDigest: string;
+    expires: number;
+    context: NonNullable<CodexCodingSessionOptions["privateRepair"]>;
+  };
+}
+
 export interface ProviderSessionHost {
+  repairSlot?: PrivateRepairSlot;
   settingsPath: string;
   libraryRoots: readonly string[];
   godotToolsProvider?: DesktopGodotToolsProvider | undefined;

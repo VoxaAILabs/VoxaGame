@@ -87,6 +87,7 @@ import type {
   MainTtsGenResult,
   ManagedCloudGatewayInfo,
   PinnedTurnState,
+  PrivateRepairSlot,
 } from "./ai-runtime/types.js";
 
 export {
@@ -129,6 +130,7 @@ export class DesktopAiRuntime {
     settings: AiSettings; assignments?: CodingStageRoutingContext["stageAssignments"];
     account?: string | null;
     keyFingerprint?: string;
+    repairSlot: PrivateRepairSlot;
   }>();
   private readonly local3dPins = new Map<string, string>();
   private readonly pinnedTurnSettings = new Map<string, PinnedTurnState>();
@@ -177,6 +179,10 @@ export class DesktopAiRuntime {
   }
 
   cancelStageModels(projectId: string, creationJobId: string) {
+    for (const [key, pin] of this.reviewPins) {
+      const [project, , job] = JSON.parse(key);
+      if (project === projectId && job === creationJobId) pin.repairSlot = {};
+    }
     this.backgroundMediaJobs.revoke(projectId, (kind, _provider, _slot, operationId) => {
       if (kind !== "model3d" || !operationId) return false;
       const job = this.getOrOpenMediaJobJournal().getJobByOperationId(projectId, kind, operationId);
@@ -189,6 +195,9 @@ export class DesktopAiRuntime {
   }
 
   async invalidateCodexProject(projectId: string, workspaceDir: string): Promise<void> {
+    for (const [key, pin] of this.reviewPins) {
+      if (JSON.parse(key)[0] === projectId) pin.repairSlot = {};
+    }
     const canonical = await realpath(workspaceDir).catch(() => path.resolve(workspaceDir));
     await this.codexPool.invalidateProject(codexProjectPoolKey(projectId, canonical));
   }
@@ -346,6 +355,14 @@ export class DesktopAiRuntime {
       const next = mergeAiSettingsForSave(saved, prepared, activeProjectId);
       await writeAiSettingsFileAtomic(this.settingsPath, next);
       this.cachedSettings = next;
+      // Preserve the job's original model/effort, but never restore an author
+      // thread across a change in live Codex permissions or routing.
+      for (const [key, pin] of this.reviewPins) {
+        const [projectId] = JSON.parse(key);
+        const route = ({ projectPermissions, ...config }: AiSettings["codex"]) =>
+          JSON.stringify([config, projectPermissions[projectId]]);
+        if (route(saved.codex) !== route(next.codex)) pin.repairSlot = {};
+      }
       this.codexProbe = {};
       this.claudeProbe = {};
       this.acpProbes.clear();
@@ -423,8 +440,10 @@ export class DesktopAiRuntime {
       assignments?: CodingStageRoutingContext["stageAssignments"];
       account?: string | null;
       keyFingerprint?: string;
+      repairSlot: PrivateRepairSlot;
     } = {
       settings: structuredClone(settings),
+      repairSlot: {},
       assignments: structuredClone(assignments),
     };
     if (this.reviewPins.size >= 32) {
@@ -623,6 +642,7 @@ export class DesktopAiRuntime {
         pinnedTurnSettings: this.pinnedTurnSettings,
         codexAttempts: this.codexAttempts,
         codexPool: this.codexPool,
+        ...(pin && rawStage?.isolatedRefinement ? { repairSlot: pin.repairSlot } : {}),
         backgroundMediaJobs: this.backgroundMediaJobs,
         byokModelsCache: this.byokModelsCache,
         getSettings: () => pin ? Promise.resolve(pin.settings) : this.getSettings(),

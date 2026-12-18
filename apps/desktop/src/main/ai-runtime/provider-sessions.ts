@@ -1,4 +1,4 @@
-import { createRestrictedWorkspaceOps, mediaPermissionDigest, permittedStageModel, stageModelPlan,
+import { LocalCasStore, createRestrictedWorkspaceOps, mediaPermissionDigest, permittedStageModel, stageModelPlan,
   type MediaJobJournal, type PaidMediaAuthorization } from "@pressmake/core";
 import { executeUnifiedHostTool, generateModel3dWithJournal, resumeModel3dWithJournal,
   type GenerateModel3dWithJournalParams, type MediaJobJournalLike, type UnifiedHostGenerateModel3dArgs } from "@pressmake/agent";
@@ -91,6 +91,7 @@ import type {
   ByokModelCacheEntry,
   MainAgentTurnRequest,
   ProviderSessionHost,
+  SessionBinding,
   ResolvedDesktopLlmEndpoint,
 } from "./types.js";
 
@@ -751,15 +752,7 @@ export function buildStageExecutionReceipt(params: {
 }
 
 type Continuity = NonNullable<StageExecutionReceipt["continuity"]>;
-type SessionBinding = {
-  revision: number;
-  identity: string;
-  isolation: string;
-  workspace: string;
-  tools: string;
-};
 const sessionBindings = new WeakMap<CodexCodingSession, SessionBinding>();
-const forkBindings = new WeakMap<ProviderSessionHost, Map<string, SessionBinding>>();
 const hashBinding = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export function checkSessionBinding(previous: SessionBinding | undefined, requested: SessionBinding): Continuity {
@@ -1424,7 +1417,7 @@ export async function runDesktopAgentTurn(
         const id = result.sessionId ?? args.sessionId;
         if (result.ok && args.action === "open" && (snapshots.size || routing?.continuation)) timer.mark("reopen");
         if (result.screenshotDataUrls?.length) timer.mark("firstBrowserFrame");
-        const realInput = result.actionResults?.some(step => step.ok && ["key", "click", "drag"].includes(step.type));
+        const realInput = result.actionResults?.some(step => step.ok && ["key", "click", "drag", "chord"].includes(step.type));
         if (realInput) timer.mark("inputDelivered");
         if (id && result.snapshot) {
           const digest = hashBinding(result.snapshot);
@@ -1682,20 +1675,33 @@ export async function runDesktopAgentTurn(
 
     providerStarted = Date.now();
     timer.summary.queueMs = Math.max(0, providerStarted - stageStartedAt);
-    const bindings = forkBindings.get(host) ?? new Map<string, SessionBinding>();
+    const slot = refinement ? host.repairSlot : undefined;
+    // Claim before any await. At most the immediately preceding draft can be
+    // resumed, and a rejected, cancelled or mismatched request consumes it.
+    const pending = slot?.pending;
+    if (slot) delete slot.pending;
+    const snapshotHash = (snapshot: CodingRunResult["snapshot"]) => {
+      const { creationStage: _stage, ...saved } = snapshot;
+      return hashBinding(saved);
+    };
+    const draftDigest = () => new LocalCasStore(params.request.workspaceDir)
+      .computeSourceDigest(params.request.workspaceDir, signal).catch(() => undefined);
     const bindSession = (provider: string, model: string): SessionBinding => ({
       revision: params.request.baseRevision ?? 0,
       identity: hashBinding([projectId, routing?.projectSessionId, routing?.jobId, token, lease,
-        params.request.baseSourceRev, provider, model]),
+        params.request.baseSourceRev, provider, model, ...(refinement ? [params.project.engineId,
+          params.request.nextRevision, command.expectedRevision, command.expectedCasVersion, command.workerEpoch,
+          params.request.resumeFromCandidateSourceRev, settings.codex.reasoningEffort, settings.codex.serviceTier] : [])]),
       workspace: hashBinding([params.request.workspaceDir, params.request.privateTmpDir]),
       isolation: hashBinding([CODEX_MEMORY_ISOLATION_VERSION, settings.codex.projectPermissions[projectId],
         settings.codex.binaryPath, settings.codex.webSearchMode, settings.codex.imageGenerationEnabled,
-        settings.acp, refinement, mediaPermissionDigest(mediaPolicy)]),
+        settings.acp, refinement, mediaPermissionDigest(mediaPolicy), ...(refinement ? [blocked, routing?.mediaScope,
+          routing?.mediaBudgetAvailable, settings.customInstructions, toolSurface] : [])]),
       tools: hashBinding(buildCodexDynamicToolSpecs({ mode: turnMode, toolSurface,
         engineId: params.project.engineId, callbacks: effectiveHostToolCallbacks, mediaPolicy, blockedMediaKinds: blocked })),
     });
-    // Only the Host's checkpoint or the failed private attempt can seed a fork.
-    // Pi's full session tree contains old tool results and cwd, so it uses the structured handoff.
+    // Ordinary edits may use their own snapshots. No staged history is
+    // portable across providers, critics, jobs or unverified CLI accounts.
     const continuation = (provider: string, model?: string) => {
       const snapshot = params.initialSnapshot;
       if (!snapshot) return {};
@@ -1703,37 +1709,31 @@ export async function runDesktopAgentTurn(
         continuity = "provider_changed";
         return {};
       }
-      if (!stageRouting) return snapshot.creationStage ? {} : { initialSnapshot: snapshot };
-      if (!refinement || !model || model === "default" ||
-          (snapshot.creationStage !== "bootstrap-playable" && snapshot.creationStage !== "targeted-refinement") ||
-          (snapshot.adapterKind !== "codex-cli" && snapshot.adapterKind !== "acp-cli") ||
-          snapshot.adapterKind !== resolvedStageTarget?.engine ||
-          snapshot.restoreCapability !== "full" || !snapshot.cliSessionId) return {};
-      const binding = bindings.get(snapshot.cliSessionId);
-      continuity = checkSessionBinding(binding, bindSession(provider, model));
+      if (stageRouting || snapshot.creationStage) return {};
+      return { initialSnapshot: snapshot };
+    };
+    const restoreRepair = async (binding: SessionBinding) => {
+      const snapshot = params.initialSnapshot;
+      const feedback = params.request.repairFeedback;
+      if (!pending?.context || !feedback || pending.expires <= Date.now() ||
+          snapshot?.creationStage !== "targeted-refinement" || snapshot.adapterKind !== "codex-cli" ||
+          !snapshot.cliSessionId || snapshot.restoreCapability !== "full" ||
+          snapshotHash(snapshot) !== pending.snapshotHash) return {};
+      continuity = checkSessionBinding(pending.binding, binding);
       if (continuity !== "continued") return {};
-      try {
-        const payload = JSON.parse(snapshot.payloadJson);
-        const revision = params.request.repairFeedback ? params.request.nextRevision : params.request.baseRevision;
-        if (payload.revision !== revision) {
-          continuity = "revision_changed";
-          return {};
-        }
-        if (snapshot.adapterKind === "codex-cli" && payload.memoryIsolationVersion !== CODEX_MEMORY_ISOLATION_VERSION) {
-          continuity = "isolation_changed";
-          return {};
-        }
-        if (snapshot.adapterKind === "codex-cli" && !/^[a-f0-9]{64}$/.test(payload.toolSignature)) {
-          continuity = "tools_changed";
-          return {};
-        }
-        const { revision: saved, memoryIsolationVersion, toolSignature, lastTurnId, agentId } = payload;
-        const payloadJson = JSON.stringify({ revision: saved, memoryIsolationVersion, toolSignature, lastTurnId, agentId, transcript: [] });
-        return { initialSnapshot: { ...snapshot, payloadJson } };
-      } catch {
+      const digest = pending.sourceDigest;
+      if (feedback.details[0] !== "candidateSourceDigest=" + digest || await draftDigest() !== digest) {
+        continuity = "revision_changed";
+        return {};
+      }
+      const { revision, memoryIsolationVersion, toolSignature, lastTurnId } = JSON.parse(snapshot.payloadJson);
+      if (revision !== params.request.nextRevision || !lastTurnId ||
+          memoryIsolationVersion !== CODEX_MEMORY_ISOLATION_VERSION || !/^[a-f0-9]{64}$/.test(toolSignature)) {
         continuity = "missing_identity";
         return {};
       }
+      const payloadJson = JSON.stringify({ revision, memoryIsolationVersion, toolSignature, lastTurnId, transcript: [] });
+      return { initialSnapshot: { ...snapshot, payloadJson }, privateRepair: pending.context };
     };
     let result: CodingRunResult;
     const effectiveEngine: AiEngineMode = resolvedStageTarget?.engine ?? settings.activeEngine;
@@ -1778,7 +1778,7 @@ export async function runDesktopAgentTurn(
         toolSurface,
         sandboxBaseDir,
         ...(params.workspaceDir ? { projectDir: params.workspaceDir } : {}),
-        ...continuation("codex-cli", effectiveCodexModel),
+        ...(refinement ? await restoreRepair(binding) : continuation("codex-cli", effectiveCodexModel)),
       });
       if (isExecuteMode && !refinement) {
         host.codexAttempts.delete(attemptKey);
@@ -1795,6 +1795,18 @@ export async function runDesktopAgentTurn(
         safeOnEvent, effectiveHostToolCallbacks, { toolSurface, runId });
       const telemetry = activeSession.getLastRunTelemetry();
       if ((privateContinuation || (refinement && continuity === "continued")) && !telemetry.threadForked) continuity = "fork_declined";
+      if (slot && !params.request.repairFeedback && !signal.aborted && result.settled && !result.cancelled &&
+          !result.errorMessage && result.snapshot.adapterKind === "codex-cli" && result.snapshot.restoreCapability === "full" &&
+          telemetry.repairIdentity && telemetry.repairProvider && result.modelId !== "unknown") {
+        const sourceDigest = await draftDigest();
+        if (sourceDigest && !signal.aborted) {
+          const handoff = redactSecrets(JSON.stringify({ ...telemetry.repairProgress, sourceDigest,
+            progress: result.finalText.slice(-3000), successfulHostActions: telemetry.successfulHostActions }), allSecrets);
+          slot.pending = { binding, snapshotHash: snapshotHash(redactSessionSnapshot(result.snapshot, allSecrets)),
+            sourceDigest, expires: Date.now() + 30 * 60_000,
+            context: { identity: telemetry.repairIdentity, provider: telemetry.repairProvider, handoff } };
+        }
+      }
       if (isExecuteMode && !refinement && result.settled && !result.cancelled && !result.errorMessage &&
           telemetry.materializationStrategy === "in-place") sessionBindings.set(activeSession, binding);
       else sessionBindings.delete(activeSession);
@@ -1879,13 +1891,6 @@ export async function runDesktopAgentTurn(
       result = await session.run(effectiveRequest, safeOnEvent);
     }
 
-    if (refinement && result.settled && !result.cancelled && !result.errorMessage &&
-        (result.snapshot.adapterKind === "codex-cli" || result.snapshot.adapterKind === "acp-cli") &&
-        result.snapshot.cliSessionId && result.snapshot.restoreCapability === "full") {
-      bindings.set(result.snapshot.cliSessionId, bindSession(result.snapshot.provider, result.snapshot.modelId));
-      if (bindings.size > 32) bindings.delete(bindings.keys().next().value!);
-      forkBindings.set(host, bindings);
-    }
     if (awaitingImage && !result.cancelled && result.settled) timer.mark("providerReceipt");
     timer.summary.modelWaitMs = Math.max(0, Date.now() - providerStarted - timer.summary.toolRoundTripMs);
     flushStreamRedactor();

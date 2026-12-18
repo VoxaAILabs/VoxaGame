@@ -1,3 +1,4 @@
+import { codexAccountIdentity, matchesCodexDefault, RepairProgress, repairHandoff, type CodexRepairContext } from "./repair.js";
 import { buildExecutionPolicy, resolveCodexDenials, type ExecutionPolicy } from "./execution-policy.js";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, realpath, rm, rmdir } from "node:fs/promises";
@@ -141,6 +142,7 @@ export interface CodexCodingSessionOptions {
   projectKey?: string;
   engineId?: string;
   initialSnapshot?: SessionSnapshot;
+  privateRepair?: CodexRepairContext;
   /** Controlled non-/tmp base directory for fallback isolated Codex candidate sandboxes. */
   sandboxBaseDir?: string;
   /** Optional real project directory whose `.pressmake` metadata dir is explicitly denied in Codex permissions. */
@@ -614,6 +616,9 @@ function buildHandoffPrefix(
 export class CodexCodingSession implements CodingSession {
   readonly adapterKind = "codex-cli" as const;
 
+  private repairProgress = new RepairProgress();
+  private repairIdentity: string | undefined;
+  private repairProvider: string | undefined;
   private snapshotModel = "unknown";
   private threadId: string | null = null;
   private lastTurnId: string | null = null;
@@ -662,6 +667,9 @@ export class CodexCodingSession implements CodingSession {
     materializationStrategy: "in-place" | "isolated-copy" | null;
     warmServerReused: boolean;
     threadForked: boolean;
+    repairIdentity?: string;
+    repairProvider?: string;
+    repairProgress: ReturnType<RepairProgress["summary"]>;
     successfulHostActions: number;
     processExits: readonly CodexProcessDiagnostic[];
     probeFailures: readonly string[];
@@ -671,6 +679,9 @@ export class CodexCodingSession implements CodingSession {
       materializationStrategy: this.lastMaterializationStrategy,
       warmServerReused: this.lastWarmServerReused,
       threadForked: this.lastThreadForked,
+      ...(this.repairIdentity ? { repairIdentity: this.repairIdentity } : {}),
+      ...(this.repairProvider ? { repairProvider: this.repairProvider } : {}),
+      repairProgress: this.repairProgress.summary(),
       successfulHostActions: this.successfulHostActions,
       processExits: [...this.processExits],
       probeFailures: [...this.probeFailures],
@@ -717,6 +728,10 @@ export class CodexCodingSession implements CodingSession {
     };
     this.activeAttempt = attempt;
     this.successfulHostActions = 0;
+    this.lastThreadForked = false;
+    this.repairProgress = new RepairProgress();
+    this.repairIdentity = undefined;
+    this.repairProvider = undefined;
     this.processExits = [];
     this.probeFailures = [];
     this.firstCommandFailure = null;
@@ -1084,7 +1099,9 @@ export class CodexCodingSession implements CodingSession {
           if (eventTurnId !== attempt.turnId) return;
           touchActivity();
           const ts = new Date().toISOString();
+          if (refinement) this.repairProgress.observe(method, params, realIsolatedWs);
           if (method === "model/rerouted") {
+            this.repairIdentity = undefined;
             modelId = reportedModel(params.toModel);
             return;
           }
@@ -1558,8 +1575,22 @@ export class CodexCodingSession implements CodingSession {
           "[Execution Efficiency] Await long jobs or use a generous yield_time_ms to avoid repeated polling." : "" },
       ], request.systemPrompt).text;
 
-      // M3.3-2: Revision-bound thread/fork continuity & in-turn repair branch reuse!
-      this.lastThreadForked = false;
+      const repair = refinement && request.repairFeedback ? this.options.privateRepair : undefined;
+      if (refinement) {
+        const account = await codexAccountIdentity(server, readCfg);
+        // Skills are re-staged under a fresh random root each turn. Bind their
+        // actual scoped contents and all other effective filesystem grants.
+        const skills = stagedSkills && [...stagedSkills.files, ...stagedSkills.referenceFiles]
+          .map(([file, content]) => [path.relative(stagedSkills!.root, file), content]);
+        const grants = Object.entries(policy.grants.filesystem).filter(([file]) => file !== stagedSkills?.root);
+        if (account) this.repairIdentity = createHash("sha256").update(JSON.stringify([
+          account, executable, homeId, grants, policy.tools, policy.grants.network, skills, toolSignature,
+        ])).digest("hex");
+      }
+      const matchRepair = repair && repair.identity === this.repairIdentity &&
+        this.snapshotModel !== "unknown" && (this.options.modelId ? this.snapshotModel === this.options.modelId :
+          await matchesCodexDefault(server, readCfg?.model, this.snapshotModel));
+      attemptAbort.signal.throwIfAborted();
       let usedThreadContinuation = false;
       const repairBranch = !refinement && mode === "execute" && request.repairFeedback &&
         this.inTurnBranch?.attemptId === request.attemptId
@@ -1578,7 +1609,7 @@ export class CodexCodingSession implements CodingSession {
           : this.committedRevision === null || request.baseRevision === undefined || this.committedRevision === request.baseRevision;
         const isolationAligned = this.memoryIsolationVersion === CODEX_MEMORY_ISOLATION_VERSION;
         const forkThreadId = repairBranch?.threadId ?? (revisionAligned && isolationAligned ? this.threadId : null);
-        const tryFork = mode === "execute" && forkThreadId &&
+        const tryFork = mode === "execute" && forkThreadId && (!refinement || matchRepair) &&
           ((!refinement && this.toolSignature === undefined) || this.toolSignature === toolSignature);
         let started: {
           model?: string;
@@ -1616,6 +1647,7 @@ export class CodexCodingSession implements CodingSession {
               20_000,
             );
             if (started?.thread?.id && started.thread.id !== forkThreadId &&
+                (!refinement || (reportedModel(started.model) === this.snapshotModel && started.modelProvider === repair?.provider)) &&
                 (started.cwd ?? started.thread.cwd) === realIsolatedWs && started.approvalPolicy === "never") {
               requireCodexIsolatedWorkspaceSandbox(started, profile, {
                 allowedWritableRoots: [realIsolatedWs, realPrivateTmpDir],
@@ -1670,6 +1702,7 @@ export class CodexCodingSession implements CodingSession {
         if (refinement && started.thread?.id === this.threadId) {
           throw new Error("Codex returned a stale refinement thread");
         }
+        if (refinement && typeof started.modelProvider === "string") this.repairProvider = started.modelProvider;
         modelId = reportedModel(started.model);
         activeThreadId = started.thread?.id ?? null;
         if (!activeThreadId) {
@@ -1700,6 +1733,7 @@ export class CodexCodingSession implements CodingSession {
       const stripLegacyAssistantReplies = this.memoryIsolationVersion !== CODEX_MEMORY_ISOLATION_VERSION;
       const fullPrompt = [
         `${usedThreadContinuation || refinement ? "" : buildHandoffPrefix(this.transcript, { userOnly: stripLegacyAssistantReplies })}${request.userPrompt}`,
+        refinement && !usedThreadContinuation ? repairHandoff(request, matchRepair ? repair?.handoff : undefined) : "",
         attachmentCaption,
         answersBlock,
         // Repair rounds can reuse the thread while staging a fresh directory for each run.
@@ -1734,6 +1768,7 @@ export class CodexCodingSession implements CodingSession {
         ...(request.effortMode ? { effortMode: request.effortMode } : {}),
         stage: request.stageRouting?.stage,
       });
+      attemptAbort.signal.throwIfAborted();
       turnStarting = true;
       const turnStart = await server.request<{ turn?: { id?: string } }>(
         "turn/start",
