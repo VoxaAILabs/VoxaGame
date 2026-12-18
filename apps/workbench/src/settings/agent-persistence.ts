@@ -217,6 +217,7 @@ export function mergeCapturedAgentSettings(
     existingProjectPerms[snap.projectId] = {
       shellNetworkMode: snap.codexNetwork,
       allowedMcpServers: snap.codexAllowedMcp,
+      ...(snap.codexRepairAssistance ? { repairAssistance: "allow-billable-read-only" } : {}),
     };
   }
   const prevAcp = base.acp ?? DEFAULT_ACP_SETTINGS;
@@ -385,6 +386,8 @@ export function createAgentAutosaveController(
       byokProfileDrafts: draftsCopy,
       projectId: localState.aiModalProjectId,
       codexNetwork: dom.selCodexNetwork?.value === "project-allowed" ? "project-allowed" : "disabled",
+      codexRepairAssistance: typeof document !== "undefined" &&
+        document.querySelector<HTMLInputElement>("#chk-codex-repair-assist")?.checked === true,
       codexAllowedMcp: dom.codexMcpList
         ? [...dom.codexMcpList.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked')].map((item) => item.value)
         : [],

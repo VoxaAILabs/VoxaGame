@@ -676,6 +676,16 @@ export function createSettingsModal(context: SettingsModalContext) {
       : undefined;
     dom.selCodexNetwork.value = projectPermissions?.shellNetworkMode ?? "disabled";
     dom.selCodexNetwork.disabled = projectId === null;
+    const assist = document.querySelector<HTMLInputElement>("#chk-codex-repair-assist");
+    if (assist) {
+      assist.disabled = !projectId;
+      assist.checked = projectPermissions?.repairAssistance === "allow-billable-read-only";
+    }
+    const label = document.getElementById("codex-repair-assist-label");
+    if (label) label.textContent = tr(
+      "允许本项目在私稿修复时额外调用一次当前模型做只读诊断，可能收费。仅发送错误类别和错误码。限支持隔离的 Codex 0.178.0，授权可随时撤回。",
+      "Allow one extra, potentially billable call to the current model per private repair. Read-only diagnostics use only error categories and codes. Requires isolated Codex 0.178.0. Revoke anytime.",
+    );
 
     const cc: NonNullable<AiSettings["claudeCode"]> =
       settingsState.aiSettings.claudeCode ?? { ...DEFAULT_CLAUDE_CODE_SETTINGS };
@@ -1045,6 +1055,8 @@ export function createSettingsModal(context: SettingsModalContext) {
     dom.selCodexEffort.addEventListener("change", () => autosave.triggerImmediateAgentAutosave());
     dom.selCodexSpeed.addEventListener("change", () => autosave.triggerImmediateAgentAutosave());
     dom.selCodexWebSearch.addEventListener("change", () => autosave.triggerImmediateAgentAutosave());
+    document.getElementById("chk-codex-repair-assist")?.addEventListener("change",
+      () => autosave.triggerImmediateAgentAutosave());
     dom.selCodexNetwork.addEventListener("change", () => autosave.triggerImmediateAgentAutosave());
     dom.codexMcpList.addEventListener("change", (ev) => {
       if ((ev.target as HTMLElement | null)?.tagName === "INPUT") {

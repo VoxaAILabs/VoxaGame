@@ -29,6 +29,15 @@ export const CODEX_NO_DELEGATION = {
   "agents.enabled": false,
 } as const;
 
+// Only for the disposable diagnosis process. Apply this before it can load
+// a thread or receive data, then verify the resolved profile and thread flags.
+const consultationStartupArgs = [
+  ...["shell_tool", "unified_exec", "shell_snapshot", "js_repl", "code_mode", "code_mode_host",
+    "image_generation", "view_image", "apps", "plugins", "hooks", "memories", "skill_mcp_dependency_install"]
+    .map(name => "features." + name + "=false"),
+  'web_search="disabled"', "notify=[]", "project_root_markers=[]",
+].flatMap(setting => ["-c", setting]);
+
 export function isCodexDelegation(method: string, params: Record<string, unknown>): boolean {
   if (method === "thread/started") {
     const thread = asRecord(params.thread);
@@ -257,6 +266,7 @@ export class CodexAppServer {
     const cmd = spawnSpec?.command ?? binaryPath;
     const args = [...(spawnSpec?.args ?? ["app-server"]),
       ...Object.keys(CODEX_NO_DELEGATION).flatMap(key => ["-c", key + "=false"]),
+      ...(startupPolicy?.profile === "pressmake-plan-read-only" ? consultationStartupArgs : []),
       ...(startupPolicy ? executionPolicyArgs(startupPolicy) : [])];
     const spawnEnv =
       !spawnSpec && process.platform !== "win32" && binaryPath

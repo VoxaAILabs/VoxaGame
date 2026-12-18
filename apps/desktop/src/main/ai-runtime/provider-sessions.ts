@@ -1733,7 +1733,12 @@ export async function runDesktopAgentTurn(
         return {};
       }
       const payloadJson = JSON.stringify({ revision, memoryIsolationVersion, toolSignature, lastTurnId, transcript: [] });
-      return { initialSnapshot: { ...snapshot, payloadJson }, privateRepair: pending.context };
+      const consent = settings.codex.projectPermissions[projectId]?.repairAssistance;
+      const permitted = Object.hasOwn(settings.codex.projectPermissions, projectId) &&
+        consent === "allow-billable-read-only" && !slot?.authority.signal.aborted &&
+        routing?.mediaBudgetAvailable !== false && routing?.deepCreationBudget?.maxCostUsd === undefined;
+      return { initialSnapshot: { ...snapshot, payloadJson }, privateRepair: pending.context,
+        ...(slot && permitted ? { assistanceGrant: slot.authority.signal } : {}) };
     };
     let result: CodingRunResult;
     const effectiveEngine: AiEngineMode = resolvedStageTarget?.engine ?? settings.activeEngine;

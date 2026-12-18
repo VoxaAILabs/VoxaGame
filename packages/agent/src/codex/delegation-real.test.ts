@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { CODEX_NO_DELEGATION } from "./app-server.js";
+import { CODEX_NO_DELEGATION, CodexAppServer } from "./app-server.js";
+import { buildExecutionPolicy, matchesExecutionPolicy } from "./execution-policy.js";
+import { supportsRepairAssistance, verifyAssistanceThread } from "./repair-assistance.js";
 
 // Renders the local tool manifest only. No thread, credentials, network or model.
 const binary = "/opt/homebrew/bin/codex";
@@ -29,4 +31,39 @@ it.skipIf(process.platform !== "darwin" || !existsSync(binary))("checks the 0.17
     expect(closed).not.toContain("spawn_agent");
     expect(closed).not.toContain("collaboration");
   } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+it.skipIf(process.platform !== "darwin" || !existsSync(binary))("checks the disposable process and ephemeral profile without a model turn", async ctx => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "codex-policy-")));
+  const cwd = path.join(root, "empty");
+  const temp = path.join(root, "tmp");
+  const home = path.join(root, "home");
+  let server: CodexAppServer | undefined;
+  try {
+    for (const dir of [cwd, temp, home]) await mkdir(dir, { mode: 0o700 });
+    const policy = buildExecutionPolicy({ platform: process.platform, mode: "text", blind: true, refinement: false,
+      cwd, temp, denies: [home], networkAllowed: false });
+    const env = { HOME: root, CODEX_HOME: home, TMPDIR: temp, PATH: "/opt/homebrew/bin:/usr/bin:/bin" };
+    const wrapper = { command: "/usr/bin/sandbox-exec", args: ["-p", "(version 1)(allow default)(deny network*)", binary] };
+    if (!/\b0\.178\.0\b/.test(execFileSync(wrapper.command, [...wrapper.args, "--version"], { cwd, env, encoding: "utf8" }))) {
+      return ctx.skip();
+    }
+    server = new CodexAppServer(binary, cwd, env, {}, { ...wrapper, args: [...wrapper.args, "app-server"] }, policy);
+    expect((await server.initialize()).userAgent).toMatch(/^pressmake\/0\.178\.0 /);
+    const { config } = await server.request<{ config: Record<string, unknown> }>("config/read", { cwd });
+    expect(matchesExecutionPolicy(config, policy)).toBe(true);
+    expect(supportsRepairAssistance(config)).toBe(true);
+    const started = await server.request<{ thread: { id: string } }>("thread/start", {
+      cwd, ephemeral: true, approvalPolicy: "never", permissions: policy.profile, dynamicTools: [],
+      allowProviderModelFallback: false, modelProvider: "openai", useSearchMcp: false,
+      config: { ...CODEX_NO_DELEGATION, permissions: policy.permissions, default_permissions: policy.profile,
+        "features.browser_use": false, "features.computer_use": false, "features.in_app_browser": false },
+    });
+    expect(started).toMatchObject({ approvalPolicy: "never", instructionSources: [], cwd, thread: { cwd },
+      sandbox: { type: "readOnly", networkAccess: false }, activePermissionProfile: { id: policy.profile } });
+    await verifyAssistanceThread(server, started.thread.id);
+  } finally {
+    await server?.stop();
+    await rm(root, { recursive: true, force: true });
+  }
 });

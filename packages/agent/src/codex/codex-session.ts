@@ -1,5 +1,6 @@
+import { diagnosticTask, readAdvice, supportsRepairAssistance, verifyAssistanceThread } from "./repair-assistance.js";
 import { codexAccountIdentity, matchesCodexDefault, RepairProgress, repairHandoff, type CodexRepairContext } from "./repair.js";
-import { buildExecutionPolicy, resolveCodexDenials, type ExecutionPolicy } from "./execution-policy.js";
+import { buildExecutionPolicy, matchesExecutionPolicy, resolveCodexDenials, type ExecutionPolicy } from "./execution-policy.js";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, realpath, rm, rmdir } from "node:fs/promises";
 import os from "node:os";
@@ -145,6 +146,10 @@ export interface CodexCodingSessionOptions {
   engineId?: string;
   initialSnapshot?: SessionSnapshot;
   privateRepair?: CodexRepairContext;
+  /** Main-only cancellation capability. Never sourced from a prompt or tool argument. */
+  assistanceGrant?: AbortSignal;
+  /** Internal pin for a disposable read-only consultation. */
+  assistanceAccount?: string;
   /** Controlled non-/tmp base directory for fallback isolated Codex candidate sandboxes. */
   sandboxBaseDir?: string;
   /** Optional real project directory whose `.pressmake` metadata dir is explicitly denied in Codex permissions. */
@@ -744,9 +749,13 @@ export class CodexCodingSession implements CodingSession {
     const sandboxBase =
       this.options.sandboxBaseDir ?? path.join(os.homedir(), ".pressmake-runtime", "codex-work");
     let modelId = "unknown";
+    let inputTokens = 0;
+    let cachedInputTokens = 0;
+    let outputTokens = 0;
     const mode = request.mode ?? "execute";
     const allowInlineImages = mode === "execute" && this.options.imageGenerationEnabled !== false &&
       !request.blockedMediaKinds?.includes("image") && !mediaBlocked(request.mediaPolicy, "image");
+    const assistanceAccount = this.options.assistanceAccount;
     const blind = this.options.blindReview === true || this.options.isolatedText === true;
     const refinement = request.stageRouting?.isolatedRefinement === true;
     const isReadOnlyMode = mode === "plan" || mode === "text";
@@ -798,6 +807,10 @@ export class CodexCodingSession implements CodingSession {
         throw new Error("本机未找到可用的 Codex CLI，请在设置中检查 Codex 路径或改用 API Key 模式。");
       }
 
+      if (assistanceAccount && (!this.options.isolatedText || this.options.blindReview ||
+          this.options.assistanceGrant || this.options.privateRepair || hostToolCallbacks || request.stageRouting ||
+          request.userAttachments || request.repairFeedback || !this.options.modelId ||
+          !("version" in resolved) || resolved.version !== "0.178.0")) throw new Error("Unsupported assistance route");
       if (blind && (mode !== "text" || request.skills || this.options.initialSnapshot ||
           (!this.options.isolatedText && !request.userAttachments?.length))) throw new Error("Invalid text isolation");
       // The worker has already materialized a private CAS run. A second copy here
@@ -920,14 +933,11 @@ export class CodexCodingSession implements CodingSession {
       let thinkingChars = 0;
       let thinkingBuffer = "";
       let lastThinkingEmitAt = 0;
-      let inputTokens = 0;
-      let cachedInputTokens = 0;
       let contextInputTokens = 0;
       let lastUsageTotal: string | undefined;
       let turnStarting = false;
       let previousTurnId: string | null = null;
       const earlyNotifications: Array<[string, Record<string, unknown>]> = [];
-      let outputTokens = 0;
       let activeThreadId: string | null = null;
       const toolStarts = new Map<string, number>();
       const imageImports = new Map<string, Promise<GeneratedTurnImage>>();
@@ -1090,6 +1100,10 @@ export class CodexCodingSession implements CodingSession {
           return { decision: "decline" };
         },
         onNotification: (method: string, params: Record<string, unknown>) => {
+          if (assistanceAccount && (method === "account/updated" || method === "model/rerouted")) {
+            rejectTool();
+            return;
+          }
           if (!turnFinished && isCodexDelegation(method, params)) {
             rejectTool();
             return;
@@ -1477,11 +1491,14 @@ export class CodexCodingSession implements CodingSession {
           TMP: realPrivateTmpDir,
           TMPPREFIX: path.join(realPrivateTmpDir, "zsh"),
         });
-        const startup = mode === "execute" ? policyForTemp(realPrivateTmpDir) : undefined;
+        const startup = mode === "execute" || assistanceAccount ? policyForTemp(realPrivateTmpDir) : undefined;
         server = new CodexAppServer(executable, realIsolatedWs, env, handlers, this.options.spawnSpec, startup);
         attempt.server = server;
-        await server.initialize(20_000);
-        if (startup) probedConfig = await server.probeExecutionLease(startup, attemptAbort.signal);
+        const initialized = await server.initialize(20_000);
+        if (assistanceAccount && !/^pressmake\/0\.178\.0(?: |$)/.test(String(initialized.userAgent))) {
+          throw new Error("Unverified read-only assistance version");
+        }
+        if (startup && mode === "execute") probedConfig = await server.probeExecutionLease(startup, attemptAbort.signal);
       }
       Object.assign(env, {
         TMPDIR: realPrivateTmpDir,
@@ -1503,6 +1520,9 @@ export class CodexCodingSession implements CodingSession {
       const readCfg = probedConfig ?? (await server.request<{ config?: Record<string, unknown> }>(
         "config/read", { cwd: realIsolatedWs }, 15_000,
       ))?.config;
+      if (assistanceAccount && (!matchesExecutionPolicy(readCfg, policyForTemp(realPrivateTmpDir)) ||
+          !supportsRepairAssistance(readCfg) ||
+          await codexAccountIdentity(server, readCfg) !== assistanceAccount)) throw new Error("Assistance account unavailable");
       const policy = policyForTemp(realPrivateTmpDir);
       const { profile, permissions } = policy;
       const config: Record<string, unknown> = {
@@ -1523,6 +1543,12 @@ export class CodexCodingSession implements CodingSession {
         ...(blind ? { "features.shell_tool": false, "features.unified_exec": false,
           "features.skills": false, "features.apply_patch_freeform": false,
           "tools.view_image": false, "features.js_repl": false } : {}),
+        ...(assistanceAccount ? {
+          "features.view_image": false, "features.code_mode_host": false, "features.shell_snapshot": false,
+          "features.browser_use": false, "features.computer_use": false, "features.in_app_browser": false,
+          "features.remote_plugin": false, "features.sleep_tool": false,
+          include_environment_context: false, include_apps_instructions: false,
+        } : {}),
         "features.image_generation": allowInlineImages,
         "features.apps": false,
         "features.plugins": false,
@@ -1582,8 +1608,8 @@ export class CodexCodingSession implements CodingSession {
       ], request.systemPrompt).text;
 
       const repair = refinement && request.repairFeedback ? this.options.privateRepair : undefined;
+      const account = refinement ? await codexAccountIdentity(server, readCfg) : undefined;
       if (refinement) {
-        const account = await codexAccountIdentity(server, readCfg);
         // Skills are re-staged under a fresh random root each turn. Bind their
         // actual scoped contents and all other effective filesystem grants.
         const skills = stagedSkills && [...stagedSkills.files, ...stagedSkills.referenceFiles]
@@ -1620,6 +1646,7 @@ export class CodexCodingSession implements CodingSession {
         let started: {
           model?: string;
           modelProvider?: string;
+          instructionSources?: string[];
           thread?: { id?: string; cwd?: string };
           cwd?: string;
           approvalPolicy?: string;
@@ -1677,6 +1704,8 @@ export class CodexCodingSession implements CodingSession {
             {
               cwd: realIsolatedWs,
               ephemeral: isReadOnlyMode,
+              ...(assistanceAccount ? { allowProviderModelFallback: false, modelProvider: "openai",
+                useSearchMcp: false, baseInstructions: request.systemPrompt } : {}),
               approvalPolicy: "never",
               permissions: profile,
               ...(this.options.modelId ? { model: this.options.modelId } : {}),
@@ -1694,6 +1723,11 @@ export class CodexCodingSession implements CodingSession {
         }
         if (isReadOnlyMode) {
           requireCodexReadOnlySandbox(started, profile);
+          if (assistanceAccount && (started.model !== this.options.modelId || started.modelProvider !== "openai" ||
+              started.approvalPolicy !== "never" || started.cwd !== realIsolatedWs || started.thread?.cwd !== realIsolatedWs ||
+              !Array.isArray(started.instructionSources) || started.instructionSources.length !== 0)) {
+            throw new Error("Assistance thread is not isolated");
+          }
         } else {
           if (started.approvalPolicy !== "never" || (started.cwd ?? started.thread?.cwd) !== realIsolatedWs ||
               [started.cwd, started.thread?.cwd].some(cwd => cwd !== undefined && cwd !== realIsolatedWs)) {
@@ -1716,6 +1750,40 @@ export class CodexCodingSession implements CodingSession {
         }
       }
       attempt.threadId = activeThreadId;
+      if (assistanceAccount) {
+        await verifyAssistanceThread(server, activeThreadId);
+        if (await codexAccountIdentity(server, readCfg) !== assistanceAccount) throw new Error("Assistance account changed");
+      }
+      let advice: string | undefined;
+      const grant = this.options.assistanceGrant;
+      if (grant && !grant.aborted && matchRepair && usedThreadContinuation && account && request.repairFeedback) {
+        const startedAt = Date.now();
+        const event = { callId: randomUUID(), attemptId: request.attemptId, toolName: "codex_read_only_diagnosis" };
+        emit({ type: "tool_started", ...event, timestamp: new Date().toISOString() });
+        try {
+          if (this.repairProvider === "openai" && "version" in resolved && resolved.version === "0.178.0" &&
+              supportsRepairAssistance(readCfg) && account === await codexAccountIdentity(server, readCfg)) {
+            const signal = AbortSignal.any([grant, attemptAbort.signal]);
+            signal.throwIfAborted();
+            const result = await this.consult(executable, modelId, account, request.repairFeedback, request.command.expiresAt, signal);
+            inputTokens += result.inputTokens;
+            outputTokens += result.outputTokens;
+            cachedInputTokens += result.cachedInputTokens ?? 0;
+            if (!signal.aborted && result.settled && !result.cancelled && !result.errorMessage && result.modelId === modelId) {
+              advice = readAdvice(result.finalText);
+            }
+          }
+        } catch {
+          // Optional and single-shot. Never retry a consultation whose charge is unknown.
+        } finally {
+          emit({ type: "tool_finished", ...event, ok: Boolean(advice), durationMs: Math.max(0, Date.now() - startedAt),
+            summary: advice ? "只读诊断完成" : "只读诊断不可用或已撤销，由主作者继续修复", timestamp: new Date().toISOString() });
+        }
+        attemptAbort.signal.throwIfAborted();
+      }
+      if (matchRepair && await codexAccountIdentity(server, readCfg) !== account) {
+        throw new Error("Author account changed");
+      }
 
       const userAttachments = (request.userAttachments ?? []).slice(
         0,
@@ -1739,7 +1807,9 @@ export class CodexCodingSession implements CodingSession {
       const stripLegacyAssistantReplies = this.memoryIsolationVersion !== CODEX_MEMORY_ISOLATION_VERSION;
       const fullPrompt = [
         `${usedThreadContinuation || refinement ? "" : buildHandoffPrefix(this.transcript, { userOnly: stripLegacyAssistantReplies })}${request.userPrompt}`,
-        refinement && !usedThreadContinuation ? repairHandoff(request, matchRepair ? repair?.handoff : undefined) : "",
+        refinement && !usedThreadContinuation ? repairHandoff(request,
+          matchRepair && this.repairProvider === repair?.provider && modelId === this.snapshotModel ? repair?.handoff : undefined) : "",
+        advice,
         attachmentCaption,
         answersBlock,
         // Repair rounds can reuse the thread while staging a fresh directory for each run.
@@ -1830,6 +1900,9 @@ export class CodexCodingSession implements CodingSession {
         };
       }
 
+      if (assistanceAccount && outcome.ok && await codexAccountIdentity(server, readCfg) !== assistanceAccount) {
+        throw new Error("Assistance account changed");
+      }
       if (!outcome.ok) {
         return {
           attemptId: request.attemptId,
@@ -1923,8 +1996,9 @@ export class CodexCodingSession implements CodingSession {
         settled: false,
         cancelled,
         finalText: "",
-        inputTokens: 0,
-        outputTokens: 0,
+        inputTokens,
+        outputTokens,
+        ...(cachedInputTokens > 0 ? { cachedInputTokens } : {}),
         costUsd: 0,
         provider: "codex-cli",
         modelId,
@@ -1981,6 +2055,33 @@ export class CodexCodingSession implements CodingSession {
   async awaitSettled(attemptId: string): Promise<void> {
     const p = this.settledPromises.get(attemptId);
     if (p) await p;
+  }
+
+  private async consult(binaryPath: string, modelId: string, assistanceAccount: string,
+    feedback: NonNullable<CodingRunRequest["repairFeedback"]>, expiresAt: string, signal: AbortSignal) {
+    const root = await mkdtemp(path.join(this.options.sandboxBaseDir ?? os.tmpdir(), "diagnosis-"));
+    try {
+      const workspaceDir = path.join(root, "empty");
+      await mkdir(workspaceDir, { mode: 0o700 });
+      signal.throwIfAborted();
+      // A new unpooled process owns its own empty workspace and temporary
+      // directory. No callbacks, grants, history, attachments or inherited tools.
+      const helper = new CodexCodingSession({
+        binaryPath, modelId, assistanceAccount, isolatedText: true, sandboxBaseDir: root,
+        ...(this.options.env ? { env: this.options.env } : {}),
+        ...(this.options.reasoningEffort ? { reasoningEffort: this.options.reasoningEffort } : {}),
+        ...(this.options.serviceTier ? { serviceTier: this.options.serviceTier } : {}),
+        webSearchMode: "disabled", shellNetworkMode: "disabled", imageGenerationEnabled: false, allowedMcpServers: [],
+      });
+      const now = new Date().toISOString();
+      const userPrompt = diagnosticTask(feedback);
+      return await helper.run({
+        workspaceDir, signal, mode: "text", attemptId: randomUUID(), userPrompt,
+        systemPrompt: "Rank the most useful checks for this failure. Return only a JSON array of one to three keys from choices. No tools.",
+        command: { commandId: randomUUID(), projectId: "diagnosis", kind: "create", prompt: userPrompt,
+          workerEpoch: 1, expectedRevision: 0, expectedCasVersion: 0, createdAt: now, expiresAt },
+      });
+    } finally { await rm(root, { recursive: true, force: true }); }
   }
 
   async exportSnapshot(): Promise<SessionSnapshot> {

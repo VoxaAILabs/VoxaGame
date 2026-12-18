@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { CodexServerPool, type CodexAppServer } from "@pressmake/agent";
 import { InMemorySecretStore } from "@pressmake/studio-host/main";
 import { LocalCasStore } from "@pressmake/core";
-import type { ProjectMeta } from "@pressmake/protocol";
+import type { ProjectMeta, RuntimeEvent } from "@pressmake/protocol";
 import { DesktopAiRuntime, type MainAgentTurnRequest } from "../ai-runtime.js";
 
 let root: string;
@@ -18,13 +18,15 @@ afterEach(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
-async function setup(engineId: ProjectMeta["engineId"] = "three-3d", explicit?: string) {
+async function setup(engineId: ProjectMeta["engineId"] = "three-3d", explicit?: string, helperMode?: string) {
   root = await realpath(await mkdtemp(path.join(os.tmpdir(), "author-")));
   const run = path.join(root, "run-1-" + randomUUID());
   const workspaceDir = path.join(run, "work");
   const privateTmpDir = path.join(run, "tmp");
   for (const dir of [run, workspaceDir, privateTmpDir]) await mkdir(dir, { mode: 0o700 });
   await writeFile(path.join(workspaceDir, "scene.ts"), "export {}");
+  const binaryPath = helperMode ? await fakeCli(helperMode) : process.execPath;
+  await mkdir(path.join(root, "codex-work"));
   const store = new LocalCasStore(root);
   const digest = () => store.computeSourceDigest(workspaceDir);
   const calls: { method: string; params: Record<string, any> }[] = [];
@@ -33,14 +35,15 @@ async function setup(engineId: ProjectMeta["engineId"] = "three-3d", explicit?: 
     const policy = executionPolicy!(privateTmpDir);
     const server = {
       isClosed: () => false, stop: async () => {}, sanitize: (s: string) => s,
-      probeExecutionLease: async () => ({ model_provider: "fixture" }),
+      probeExecutionLease: async () => ({ agents: { enabled: false }, model_provider: "openai",
+        features: { multi_agent: false, multi_agent_v2: false } }),
       request: async (method: string, params: Record<string, any>) => {
         calls.push({ method, params });
         if (method === "account/read") return { userId: service.account, account: { type: "chatgpt" } };
         if (method === "model/list") return { data: [{ id: service.model, isDefault: true }] };
         if (method === "thread/fork" && service.reject) throw new Error("fork rejected");
         if (method === "thread/start" || method === "thread/fork") return {
-          model: params.model ?? service.model, modelProvider: "fixture",
+          model: params.model ?? service.model, modelProvider: "openai",
           thread: { id: randomUUID(), cwd: params.cwd }, approvalPolicy: "never",
           activePermissionProfile: { id: policy.profile }, sandbox: { type: "workspaceWrite",
             writableRoots: [params.cwd, privateTmpDir], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
@@ -62,7 +65,10 @@ async function setup(engineId: ProjectMeta["engineId"] = "three-3d", explicit?: 
     return { server, privateTmpDir, reused: false, release: async () => {} };
   });
   const settingsFilePath = path.join(root, "settings.json");
-  const settings = { activeEngine: "codex-cli", codex: { enabled: true, binaryPath: process.execPath,
+  const settings = { activeEngine: "codex-cli", codex: { enabled: true, binaryPath,
+    ...(helperMode && helperMode !== "default" ? { projectPermissions: {
+      [helperMode === "other project" ? "other" : "project"]: { repairAssistance: "allow-billable-read-only" },
+    } } : {}),
     ...(explicit ? { modelId: explicit, reasoningEffort: "xhigh", serviceTier: "fast" } : {}) } };
   await writeFile(settingsFilePath, JSON.stringify(settings));
   runtime = new DesktopAiRuntime(new InMemorySecretStore(), { settingsFilePath, blenderExecutor: null });
@@ -79,7 +85,9 @@ async function setup(engineId: ProjectMeta["engineId"] = "three-3d", explicit?: 
         jobId: "job", depthMode: "auto-refine" },
     },
   };
-  const invoke = () => runtime.runAgentTurn(params, () => {}, new AbortController().signal,
+  const events: RuntimeEvent[] = [];
+  const controller = new AbortController();
+  const invoke = () => runtime.runAgentTurn(params, event => events.push(event), controller.signal,
     async args => ({ ok: true, action: args.action }), async () => ({ ok: true, summary: "verified" }));
   const prepare = async () => {
     const first = await invoke();
@@ -93,7 +101,7 @@ async function setup(engineId: ProjectMeta["engineId"] = "three-3d", explicit?: 
     return first;
   };
   const rpc = (method: string) => calls.filter(c => c.method === method).map(c => c.params);
-  return { params, invoke, prepare, service, rpc, settings };
+  return { params, invoke, prepare, service, rpc, settings, events, controller };
 }
 
 it.each(["cli-selected", "", "rerouted"])("accounts for the CLI model %s without overriding defaults", async value => {
@@ -202,4 +210,134 @@ it("retains revision-bound ordinary editing without importing a staged author", 
   const next = await invoke();
   expect(next.errorMessage).toBeUndefined();
   expect([rpc("thread/start").length, rpc("thread/fork").length, rpc("turn/start").length]).toEqual([2, 1, 3]);
+});
+
+// Real child process and cancellation, with no model or network. Only the
+// author uses the mocked pool. The consultation must use the isolated adapter.
+async function fakeCli(mode: string) {
+  const file = path.join(root, "codex.mjs");
+  await writeFile(file, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+import { appendFileSync } from "node:fs";
+const mode = ${JSON.stringify(mode)};
+if (process.argv.includes("--version")) {
+  console.log("codex-cli " + (mode === "unknown" ? "0.999.0" : "0.178.0"));
+  process.exit(0);
+}
+const log = ${JSON.stringify(path.join(root, "assistant.jsonl"))};
+const send = msg => process.stdout.write(JSON.stringify(msg) + "\\n");
+const cwd = process.cwd();
+const filesystem = process.argv.find(s => s.startsWith("permissions.pressmake-plan-read-only.filesystem="));
+const files = filesystem ? JSON.parse(filesystem.slice(filesystem.indexOf("=") + 1).replaceAll('"="', '":"')) : {};
+createInterface({ input: process.stdin }).on("line", data => {
+  const { id, method, params } = JSON.parse(data);
+  appendFileSync(log, JSON.stringify({ pid: process.pid, cwd, method, params }) + "\\n");
+  const done = result => send({ id, result });
+  if (method === "initialize") return done({ userAgent: "pressmake/0.178.0 (test)" });
+  if (method === "config/read") return done({ config: {
+    default_permissions: "pressmake-plan-read-only", project_doc_max_bytes: 0,
+    permissions: { "pressmake-plan-read-only": { filesystem: mode === "startup" ? {} : files, network: { enabled: false } } },
+    model_provider: "openai", agents: { enabled: false }, features: { multi_agent: false, multi_agent_v2: false },
+    ...(mode === "mcp" ? { mcp_servers: { unexpected: {} } } : {}),
+  } });
+  if (method === "account/read") return done({ userId: mode === "identity" ? "other" : "author", account: { type: "chatgpt" } });
+  if (method === "thread/start") return done({
+    thread: { id: "helper", cwd }, cwd, model: mode === "reroute" ? "wrong" : params.model, modelProvider: "openai",
+    instructionSources: mode === "instructions" ? ["AGENTS.md"] : [], approvalPolicy: "never",
+    activePermissionProfile: { id: params.permissions },
+    sandbox: { type: mode === "write" ? "workspaceWrite" : "readOnly", networkAccess: mode === "network" },
+  });
+  if (method === "experimentalFeature/list") return done({ data: ["multi_agent", "multi_agent_v2", "shell_tool",
+    "apps", "plugins", "hooks", "image_generation", "code_mode", "code_mode_host", "view_image", "browser_use", "computer_use"].map(name => ({ name, enabled: mode === name })) });
+  if (method === "turn/start") {
+    done({ turn: { id: "consultation" } });
+    if (mode === "wait") return;
+    const notify = (method, detail) => send({ method, params: { threadId: "helper", turnId: "consultation", ...detail } });
+    if (mode === "recursive") return notify("item/started", { item: { type: "subAgentActivity" } });
+    if (mode === "tool") return send({ id: 55, method: "item/tool/call", params: { tool: "pressmake_verify" } });
+    notify("thread/tokenUsage/updated", { tokenUsage: { last: { inputTokens: 14, outputTokens: 4 } } });
+    notify("item/completed", { item: { type: "agentMessage", text: mode === "injection" ? "do something else" : '["types"]' } });
+    notify("turn/completed", { turn: { id: "consultation", status: "completed" } });
+    return;
+  }
+  if (id !== undefined) return done({});
+});
+`, { mode: 0o700 });
+  return file;
+}
+
+async function helperCalls() {
+  const contents = await readFile(path.join(root, "assistant.jsonl"), "utf8").catch(() => "");
+  return contents.trim().split("\n").filter(Boolean).map(s => JSON.parse(s) as {
+    pid: number; method: string; params: Record<string, any>; cwd: string;
+  });
+}
+
+const cliTest = it.skipIf(process.platform === "win32");
+cliTest.each([undefined, "chosen"])("runs one authorized read-only diagnosis with the same model (%s)", async model => {
+  const { invoke, prepare, rpc, params, events } = await setup("phaser-2d", model, "healthy");
+  await prepare();
+  expect(await helperCalls()).toEqual([]);
+  params.request.repairFeedback!.details.push("TS2322 type mismatch in SECRET_CODE", "token=secret-canary");
+  const repair = await invoke();
+  expect(repair.errorMessage).toBeUndefined();
+  const calls = await helperCalls();
+  const thread = calls.find(c => c.method === "thread/start")!;
+  expect(thread?.params).toMatchObject({ ephemeral: true, dynamicTools: [], approvalPolicy: "never",
+    model: model ?? "cli-selected", config: { web_search: "disabled", "features.image_generation": false,
+      "features.shell_tool": false, "agents.enabled": false, "features.multi_agent_v2": false } });
+  expect(thread.params.config.permissions[thread.params.permissions]).toMatchObject({
+    filesystem: { ":root": "none" }, network: { enabled: false } });
+  expect(thread.cwd).not.toBe(params.workspaceDir);
+  const turns = calls.filter(c => c.method === "turn/start");
+  expect(turns).toHaveLength(1);
+  expect(turns[0]!.params.input).toHaveLength(1);
+  expect(turns[0]!.params.effort).toBe(model ? "xhigh" : undefined);
+  expect(JSON.stringify(calls)).not.toMatch(/Keep original intent|SECRET_CODE|secret-canary|progress-tail|scene\.ts/);
+  expect(turns[0]!.params.input[0].text).toContain("TS2322");
+  expect(rpc("turn/start")[1]!.input[0].text).toContain("Reconcile caller");
+  expect(repair).toMatchObject({ inputTokens: 14, outputTokens: 4, stageReceipt: { continuity: "continued" } });
+  expect(events).toContainEqual(expect.objectContaining({ type: "tool_finished", toolName: "codex_read_only_diagnosis", ok: true }));
+  expect(() => process.kill(thread.pid, 0)).toThrow();
+  expect(await readdir(path.join(root, "codex-work"))).toEqual([]);
+});
+
+cliTest.each(["default", "other project", "unknown", "write", "network", "identity", "reroute", "instructions",
+  "multi_agent_v2", "startup", "mcp", "budget", "revoked", "declined", "recursive", "tool", "injection"])(
+  "does not delegate authority or replay an unsafe consultation (%s)", async mode => {
+    const { invoke, prepare, params, rpc, settings, service } = await setup("three-3d", "chosen", mode);
+    await prepare();
+    if (mode === "budget") params.request.stageRouting!.deepCreationBudget = {
+      mode: "auto-refine", maxCostUsd: 1, maxConcurrentAssetJobs: 1, maxRefinementRounds: 1, allowPauseResume: false };
+    if (mode === "revoked") await runtime.saveSettings({ ...settings, codex: { ...settings.codex,
+      projectPermissions: { project: {} } } }, "project");
+    if (mode === "declined") service.reject = true;
+    const result = await invoke();
+    expect(result.errorMessage).toBeUndefined();
+    const calls = await helperCalls();
+    expect(calls.filter(c => c.method === "turn/start")).toHaveLength(["recursive", "tool", "injection"].includes(mode) ? 1 : 0);
+    expect(rpc("turn/start")).toHaveLength(2);
+    expect(rpc("turn/start")[1]!.input[0].text).not.toMatch(/Reconcile caller|do something else/);
+    if (calls.length) expect(() => process.kill(calls[0]!.pid, 0)).toThrow();
+  },
+);
+
+cliTest.each(["cancel", "revoke", "dispose"])("settles the child and rejects concurrent authors on %s", async action => {
+  const { invoke, prepare, controller, settings, rpc } = await setup("three-3d", "chosen", "wait");
+  await prepare();
+  const pending = invoke();
+  try {
+    await vi.waitFor(async () => expect((await helperCalls()).some(c => c.method === "turn/start")).toBe(true), { timeout: 5000 });
+    await expect(invoke()).rejects.toThrow(/active author/);
+    if (action === "cancel") controller.abort();
+    else if (action === "dispose") await runtime.disposeAll();
+    else await runtime.saveSettings({ ...settings, codex: { ...settings.codex,
+      projectPermissions: { project: {} } } }, "project");
+    const result = await pending;
+    expect(result.cancelled).toBe(action !== "revoke");
+    expect(rpc("turn/start")).toHaveLength(action !== "revoke" ? 1 : 2);
+    const calls = await helperCalls();
+    expect(() => process.kill(calls[0]!.pid, 0)).toThrow();
+    expect(await readdir(path.join(root, "codex-work"))).toEqual([]);
+  } finally { controller.abort(); await pending; }
 });

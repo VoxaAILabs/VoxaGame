@@ -132,6 +132,13 @@ export class DesktopAiRuntime {
     keyFingerprint?: string;
     repairSlot: PrivateRepairSlot;
   }>();
+  private readonly privateWriters = new Map<string, { controller: AbortController; done: Promise<void> }>();
+
+  private retireRepair(pin: { repairSlot: PrivateRepairSlot }) {
+    pin.repairSlot.authority.abort();
+    pin.repairSlot = { authority: pin.repairSlot.authority };
+  }
+
   private readonly local3dPins = new Map<string, string>();
   private readonly pinnedTurnSettings = new Map<string, PinnedTurnState>();
   private readonly codexAttempts = new Map<string, CodexAttemptEntry>();
@@ -181,7 +188,7 @@ export class DesktopAiRuntime {
   cancelStageModels(projectId: string, creationJobId: string) {
     for (const [key, pin] of this.reviewPins) {
       const [project, , job] = JSON.parse(key);
-      if (project === projectId && job === creationJobId) pin.repairSlot = {};
+      if (project === projectId && job === creationJobId) this.retireRepair(pin);
     }
     this.backgroundMediaJobs.revoke(projectId, (kind, _provider, _slot, operationId) => {
       if (kind !== "model3d" || !operationId) return false;
@@ -196,7 +203,7 @@ export class DesktopAiRuntime {
 
   async invalidateCodexProject(projectId: string, workspaceDir: string): Promise<void> {
     for (const [key, pin] of this.reviewPins) {
-      if (JSON.parse(key)[0] === projectId) pin.repairSlot = {};
+      if (JSON.parse(key)[0] === projectId) this.retireRepair(pin);
     }
     const canonical = await realpath(workspaceDir).catch(() => path.resolve(workspaceDir));
     await this.codexPool.invalidateProject(codexProjectPoolKey(projectId, canonical));
@@ -258,7 +265,11 @@ export class DesktopAiRuntime {
   }
 
   disposeAll(): Promise<void> {
+    for (const pin of this.reviewPins.values()) pin.repairSlot.authority.abort();
+    const writers = [...this.privateWriters.values()];
+    for (const writer of writers) writer.controller.abort();
     return this.disposal ??= Promise.allSettled([
+      ...writers.map(writer => writer.done),
       this.backgroundMediaJobs.disposeAll(),
       this.codexPool.disposeAll(),
       this.ownedBlenderExecutor?.drainProbes(),
@@ -361,7 +372,9 @@ export class DesktopAiRuntime {
         const [projectId] = JSON.parse(key);
         const route = ({ projectPermissions, ...config }: AiSettings["codex"]) =>
           JSON.stringify([config, projectPermissions[projectId]]);
-        if (route(saved.codex) !== route(next.codex)) pin.repairSlot = {};
+        if (saved.activeEngine !== next.activeEngine || saved.customInstructions !== next.customInstructions ||
+            saved.providers?.["codex-cli"]?.enabled !== next.providers?.["codex-cli"]?.enabled ||
+            route(saved.codex) !== route(next.codex)) this.retireRepair(pin);
       }
       this.codexProbe = {};
       this.claudeProbe = {};
@@ -443,12 +456,15 @@ export class DesktopAiRuntime {
       repairSlot: PrivateRepairSlot;
     } = {
       settings: structuredClone(settings),
-      repairSlot: {},
+      repairSlot: { authority: new AbortController() },
       assignments: structuredClone(assignments),
     };
     if (this.reviewPins.size >= 32) {
       const oldestKey = this.reviewPins.keys().next().value;
-      if (oldestKey !== undefined) this.reviewPins.delete(oldestKey);
+      if (oldestKey !== undefined) {
+        this.reviewPins.get(oldestKey)?.repairSlot.authority.abort();
+        this.reviewPins.delete(oldestKey);
+      }
     }
     this.reviewPins.set(key, pin);
     return pin;
@@ -606,6 +622,10 @@ export class DesktopAiRuntime {
     }
     const rawStage: CodingStageRoutingContext | undefined =
       params.stageRouting ?? params.request.stageRouting;
+    if (params.request.stageRouting?.isolatedRefinement &&
+        (params.request.command.projectId !== params.project.projectId || !rawStage?.isolatedRefinement ||
+          rawStage.projectSessionId !== params.request.stageRouting.projectSessionId ||
+          rawStage.jobId !== params.request.stageRouting.jobId)) throw new Error("Mismatched private repair owner");
     const pin = rawStage?.jobId && rawStage.projectSessionId
       ? await this.pinReview({ projectId: params.project.projectId, jobId: rawStage.jobId,
         projectSessionId: rawStage.projectSessionId }, rawStage.stageAssignments) : undefined;
@@ -633,33 +653,48 @@ export class DesktopAiRuntime {
           }
         : undefined);
     const blenderExecutor = effectiveStageRouting ? undefined : this.getBlenderExecutor();
-    return runDesktopAgentTurn(
-      {
-        settingsPath: this.settingsPath,
-        libraryRoots: this.libraryRoots,
-        godotToolsProvider: this.godotToolsProvider,
-        ...(blenderExecutor ? { blenderExecutor } : {}),
-        pinnedTurnSettings: this.pinnedTurnSettings,
-        codexAttempts: this.codexAttempts,
-        codexPool: this.codexPool,
-        ...(pin && rawStage?.isolatedRefinement ? { repairSlot: pin.repairSlot } : {}),
-        backgroundMediaJobs: this.backgroundMediaJobs,
-        byokModelsCache: this.byokModelsCache,
-        getSettings: () => pin ? Promise.resolve(pin.settings) : this.getSettings(),
-        getAiSecret: (providerId) => this.getAiSecret(providerId),
-        listAiCredentialIds: () => this.listAiCredentialIds(),
-        listUnreadableAiCredentialIds: () => this.listUnreadableAiCredentialIds(),
-        collectAllStoredSecrets: (extra) => this.collectAllStoredSecrets(extra),
-        getOrOpenMediaJobJournal: () => this.getOrOpenMediaJobJournal(),
-      },
-      this.mediaExecutor,
-      params,
-      onEvent,
-      signal,
-      playSession,
-      playtestCandidate,
-      effectiveStageRouting,
-    );
+    const writer = rawStage?.isolatedRefinement ? path.resolve(params.request.workspaceDir) : undefined;
+    if (writer && this.privateWriters.has(writer)) throw new Error("Private draft already has an active author");
+    let release: (() => void) | undefined;
+    if (writer) {
+      if (this.disposal) throw new Error("Runtime is closing");
+      const controller = new AbortController();
+      const done = new Promise<void>(resolve => { release = resolve; });
+      this.privateWriters.set(writer, { controller, done });
+      signal = AbortSignal.any([signal, controller.signal]);
+    }
+    try {
+      return await runDesktopAgentTurn(
+        {
+          settingsPath: this.settingsPath,
+          libraryRoots: this.libraryRoots,
+          godotToolsProvider: this.godotToolsProvider,
+          ...(blenderExecutor ? { blenderExecutor } : {}),
+          pinnedTurnSettings: this.pinnedTurnSettings,
+          codexAttempts: this.codexAttempts,
+          codexPool: this.codexPool,
+          ...(pin && rawStage?.isolatedRefinement ? { repairSlot: pin.repairSlot } : {}),
+          backgroundMediaJobs: this.backgroundMediaJobs,
+          byokModelsCache: this.byokModelsCache,
+          getSettings: () => pin ? Promise.resolve(pin.settings) : this.getSettings(),
+          getAiSecret: (providerId) => this.getAiSecret(providerId),
+          listAiCredentialIds: () => this.listAiCredentialIds(),
+          listUnreadableAiCredentialIds: () => this.listUnreadableAiCredentialIds(),
+          collectAllStoredSecrets: (extra) => this.collectAllStoredSecrets(extra),
+          getOrOpenMediaJobJournal: () => this.getOrOpenMediaJobJournal(),
+        },
+        this.mediaExecutor,
+        params,
+        onEvent,
+        signal,
+        playSession,
+        playtestCandidate,
+        effectiveStageRouting,
+      );
+    } finally {
+      if (writer) this.privateWriters.delete(writer);
+      release?.();
+    }
   }
 
   async probeClaudeCode(opts?: {

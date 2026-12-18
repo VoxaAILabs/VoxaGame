@@ -615,6 +615,8 @@ export const MediaCapabilitiesStatusSchema = z.object({
 export type MediaCapabilitiesStatus = z.infer<typeof MediaCapabilitiesStatusSchema>;
 
 export const CodexProjectPermissionsSchema = z.object({
+  /** Authorize at most one additional billed text consultation per verified private repair. */
+  repairAssistance: z.literal("allow-billable-read-only").optional(),
   shellNetworkMode: z.enum(["disabled", "project-allowed"]).default("disabled"),
   allowedMcpServers: z.array(z.string().min(1).max(128)).default([]),
 });
