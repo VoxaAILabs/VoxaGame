@@ -84,8 +84,9 @@ import {
   formatStoredEvidencePath,
   executeGameSelfTests,
   IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN,
+  IN_PAGE_READ_HOST_AUDIO_PROBE_FN,
   assessExperienceResult, findDeclaredMobileGesture, replayControlDuration, replayExperience, runMobileGestureProbe,
-  observeRepresentativeAudio, type RepresentativeAudio,
+  mergeHostAudioObservations, observeRepresentativeAudio, parseHostAudioObservation, type HostAudioObservation, type RepresentativeAudio,
   applyRepresentativeAudioFallback, collectViewportQuality, evaluateWheelRotationSamples, IN_PAGE_SAMPLE_WHEEL_RIG_FN, persistViewportQualityFrames, type SampledWheelRigSnapshot, type ViewportQuality,
   collectVisualReviewFramesFromViewportRun,
   computeInputTraceDigest,
@@ -1426,6 +1427,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     let snapCtrlStart: GameSnapshot | null = null;
     let ctrlDrained: DrainedTrajectory = { points: [], violations: [] };
     let fallbackScreenshot: string | undefined;
+    let ctrlHostAudio: HostAudioObservation | undefined;
     let latestRuntimeProbe: RuntimeProbeResult | null = null;
     let latestCanvasProbe: GameplayCanvasProbe | null = null;
     const gameplayMode = params.profile.gameplayMode ?? "action";
@@ -1642,6 +1644,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           points: drained.points,
           violations: [...ctrlDrained.violations, ...drained.violations],
         };
+        ctrlHostAudio = await readHostAudioObservationSafe(ctrlHandle, params.signal);
       }
 
       const framePlaying = path.join(params.framesDir, `02-${vp.id}-playing.png`);
@@ -1747,6 +1750,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       let inputInteractionError: string | undefined;
       let probeResult: string | undefined;
       let probeError: string | undefined;
+      let preInputHostAudio: HostAudioObservation | undefined;
+      let actionHostAudio: HostAudioObservation | undefined;
       let beforeInputFrame: string | undefined;
       let snapInputStart: GameSnapshot | null = null;
       let inputDelivery: InputDeliveryBoundary | null = null;
@@ -1807,6 +1812,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               beforeInputFrame = before;
               frames.push(before);
             }
+            preInputHostAudio = await readHostAudioObservationSafe(inputHandle, params.signal);
 
             try {
               probeResult = await replayExperience(probe, vp, {
@@ -2105,14 +2111,24 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
 
       let representativeAudio: RepresentativeAudio | undefined;
       if (params.profile.experienceProbe) {
+        if (startOk && hookDetected && !inputInteractionError && !probeError && params.profile.experienceProbe.metric) {
+          actionHostAudio = await readHostAudioObservationSafe(inputHandle, params.signal);
+        }
         const outcome = await assessExperienceResult({
           probe: params.profile.experienceProbe, result: probeResult, error: probeError ?? inputInteractionError,
           control: ctrlDrained, active: inputDrained, deliveryTick: inputDelivery?.tick,
           before: beforeInputFrame, after: capturedAction ? frameAction : undefined,
         });
-        if (outcome.passed && params.profile.engineId === "three-3d" && params.profile.experienceProbe.metric) {
+        if (outcome.passed && params.profile.experienceProbe.metric) {
           representativeAudio = observeRepresentativeAudio({
-            metric: params.profile.experienceProbe.metric, delivery: inputDelivery, active: inputDrained, idle: ctrlDrained,
+            metric: params.profile.experienceProbe.metric,
+            delivery: inputDelivery,
+            active: inputDrained,
+            idle: ctrlDrained,
+            hostAudio: actionHostAudio,
+            preInputHostAudio,
+            idleHostAudio: ctrlHostAudio,
+            preResetEnd: snapInputEnd,
           });
         }
         experienceAssertionIndex = assertions.length;
@@ -2140,10 +2156,14 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       });
 
       let restartTick = snapInputEnd?.tick ?? 26;
+      let snapBeforeRestart = snapInputEnd;
       if (inputCheck.ok && params.profile.engineId === "three-3d" && params.profile.visualGateMode === "visual-review-v2") {
         await evalVoid(inputHandle, IN_PAGE_FINISH_ACTION_TIMING_FN, params.signal);
         const beforeRestart = await readSnapshotSafe(inputHandle, params.signal);
-        if (beforeRestart.ok) restartTick = beforeRestart.snapshot.tick;
+        if (beforeRestart.ok) {
+          snapBeforeRestart = beforeRestart.snapshot;
+          restartTick = beforeRestart.snapshot.tick;
+        }
       }
       inputHandle.resetPaintCache();
       if (startOk && hookDetected && !inputInteractionError) {
@@ -2221,14 +2241,16 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         ? { ok: false, reason: `Restart interaction failed: ${finalRestartError}` }
         : evaluateRestartCleanliness(
             snapInputStart,
-            snapInputEnd,
+            snapBeforeRestart,
             snapAfterRestart,
             ctrlDrained.points,
             postRestartDrained,
             params.seed,
             params.startSceneId,
             gameplayMode,
+            representativeAudio?.gestureUnlockProof,
           );
+      const restartAssertionIndex = assertions.length;
       assertions.push({
         id: "restart_resets_state_cleanly",
         viewportId: vp.id,
@@ -2306,7 +2328,9 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               const started = await readSnapshotSafe(handle, retrySignal);
               if (!started.ok) return null;
               await waitForRecordedTick(handle, targetTick, 2800, retrySignal);
-              return { start: started.snapshot, control: await drainRecordedTrajectory(handle, retrySignal, gameplayMode) };
+              const control = await drainRecordedTrajectory(handle, retrySignal, gameplayMode);
+              const hostAudio = await readHostAudioObservationSafe(handle, retrySignal);
+              return { start: started.snapshot, control, hostAudio };
             } finally {
               await handle.close();
             }
@@ -2327,6 +2351,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       }
       if (recoveredInput.recoveredControl && params.profile.experienceProbe && experienceAssertionIndex >= 0) {
         const expAssertion = assertions[experienceAssertionIndex]!;
+        let expPassedAfterRecovery = expAssertion.passed;
         if (!expAssertion.passed) {
           const reOutcome = await assessExperienceResult({
             probe: params.profile.experienceProbe, result: probeResult, error: probeError ?? inputInteractionError,
@@ -2335,13 +2360,45 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           });
           expAssertion.passed = reOutcome.passed;
           expAssertion.message = reOutcome.message;
-          if (reOutcome.passed && params.profile.engineId === "three-3d" && params.profile.experienceProbe.metric) {
-            const recoveredAudio = observeRepresentativeAudio({
-              metric: params.profile.experienceProbe.metric, delivery: inputDelivery, active: inputDrained,
-              idle: recoveredInput.recoveredControl,
-            });
+          expPassedAfterRecovery = reOutcome.passed;
+        }
+        if (expPassedAfterRecovery && params.profile.experienceProbe.metric && !representativeAudio) {
+          const recoveredIdleHostAudio = recoveredInput.recoveredIdleHostAudioComplete
+            ? mergeHostAudioObservations(ctrlHostAudio, recoveredInput.recoveredIdleHostAudio)
+            : undefined;
+          const recoveredAudio = observeRepresentativeAudio({
+            metric: params.profile.experienceProbe.metric,
+            delivery: inputDelivery,
+            active: inputDrained,
+            idle: recoveredInput.recoveredControl,
+            hostAudio: actionHostAudio,
+            preInputHostAudio,
+            idleHostAudio: recoveredIdleHostAudio,
+            preResetEnd: snapBeforeRestart,
+          });
+          if (recoveredAudio) {
+            representativeAudio = recoveredAudio;
             applyRepresentativeAudioFallback(quality.runtime, recoveredAudio);
           }
+        }
+      }
+      if (recoveredInput.recoveredControl && !finalRestartError && !assertions[restartAssertionIndex]!.passed) {
+        const reRestartCheck = evaluateRestartCleanliness(
+          snapInputStart,
+          snapBeforeRestart,
+          snapAfterRestart,
+          recoveredInput.recoveredControl.points,
+          postRestartDrained,
+          params.seed,
+          params.startSceneId,
+          gameplayMode,
+          representativeAudio?.gestureUnlockProof,
+        );
+        if (reRestartCheck.ok) {
+          const restartAssertion = assertions[restartAssertionIndex]!;
+          restartAssertion.passed = true;
+          if (reRestartCheck.detail) restartAssertion.message = reRestartCheck.detail;
+          else delete restartAssertion.message;
         }
       }
     } finally {
@@ -3207,6 +3264,19 @@ async function evalVoid(
   signal?: AbortSignal,
 ): Promise<void> {
   await evalJson(handle, expression, signal);
+}
+
+async function readHostAudioObservationSafe(
+  handle: ElectronPlaytestPageHandle,
+  signal?: AbortSignal,
+): Promise<HostAudioObservation | undefined> {
+  try {
+    const raw = await evalJson<unknown>(handle, IN_PAGE_READ_HOST_AUDIO_PROBE_FN, signal);
+    return parseHostAudioObservation(raw);
+  } catch (err) {
+    if ((err as Error).name === "AbortError" || signal?.aborted) throw err;
+    return undefined;
+  }
 }
 
 async function waitForBootReady(

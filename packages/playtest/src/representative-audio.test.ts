@@ -6,8 +6,10 @@ import {
   HOST_AUDIO_SILENCE_PEAK,
   IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN,
   IN_PAGE_READ_HOST_AUDIO_PROBE_FN,
+  mergeHostAudioObservations,
   observeRepresentativeAudio,
   parseHostAudioObservation,
+  proveGestureAudioUnlock,
   type HostAudioObservation,
 } from "./representative-audio.js";
 
@@ -199,4 +201,340 @@ test("host audio probe retains wide-window peak across long main-thread stalls w
   const silent = runProbeCase({ 2048: 0, 32768: 0 });
   expect(silent.reading.peak).toBe(0);
   expect(silent.reading.activeTriggers).toBe(0);
+});
+
+test("proves pre-restart gesture unlock from locked/suspended baselines and rejects muted, silent, missing, or idle-only audio", () => {
+  const mkSnap = (
+    tick: number,
+    overrides: Partial<GameSnapshot["metrics"]>,
+    phase: GameSnapshot["phase"] = "playing",
+    extra?: Partial<Pick<GameSnapshot, "seed" | "sceneId">>,
+  ): GameSnapshot => ({
+    schemaVersion: 1,
+    sceneId: extra?.sceneId ?? "storm",
+    seed: extra?.seed ?? 42,
+    tick,
+    phase,
+    recentEvents: [],
+    objects: [],
+    metrics: {
+      soundStarted: false,
+      audioMuted: true,
+      audioUnlocked: false,
+      audioContextState: "locked",
+      audioCueCount: 0,
+      audioOutputPeak: 0,
+      ...overrides,
+    },
+  });
+  const soundMetric = { name: "soundStarted", equals: true };
+  const neverUnlockedHost: HostAudioObservation = {
+    contextsCreated: 0,
+    contextStates: [],
+    destinationConnections: 0,
+    runningSamples: 0,
+    renderedSeconds: 0,
+    peak: 0,
+    meanRms: 0,
+    maxRms: 0,
+    activeTriggers: 0,
+  };
+  const suspendedNeverRanHost: HostAudioObservation = {
+    ...neverUnlockedHost,
+    contextsCreated: 1,
+    contextStates: ["suspended"],
+    destinationConnections: 1,
+  };
+  const audibleUnlockedHost: HostAudioObservation = {
+    contextsCreated: 1,
+    contextStates: ["running"],
+    destinationConnections: 2,
+    runningSamples: 12,
+    renderedSeconds: 0.4,
+    peak: 0.36,
+    meanRms: 0.09,
+    maxRms: 0.21,
+    activeTriggers: 2,
+  };
+
+  // 1. Locked with initial pre-lock mute -> gesture unlocks -> verified proof with provenance
+  const lockedDelivery = { tick: 20, snapshot: mkSnap(20, {}), recentEvents: [] };
+  const lockedIdle = timeline(mkSnap(20, {}), mkSnap(21, {}), mkSnap(22, {}), mkSnap(23, {}));
+  const unlockedActive = timeline(
+    mkSnap(21, { soundStarted: true, audioMuted: false, audioUnlocked: true, audioContextState: "running", audioCueCount: 1, audioOutputPeak: 0.28 }),
+    mkSnap(22, { soundStarted: true, audioMuted: false, audioUnlocked: true, audioContextState: "running", audioCueCount: 2, audioOutputPeak: 0.36 }),
+  );
+  const lockedProof = proveGestureAudioUnlock({
+    metric: soundMetric,
+    delivery: lockedDelivery,
+    active: unlockedActive,
+    idle: lockedIdle,
+    preInputHostAudio: neverUnlockedHost,
+    idleHostAudio: neverUnlockedHost,
+    hostAudio: audibleUnlockedHost,
+    preResetEnd: unlockedActive.points[1]!.snapshot,
+  });
+  expect(lockedProof).toMatchObject({
+    verified: true,
+    seed: 42,
+    sceneId: "storm",
+    deliveryTick: 20,
+    matchedTicks: 2,
+    initialContextState: "locked",
+    initialMuted: true,
+    unlockedContextState: "running",
+    audioCueCount: 2,
+    audioPeakDelta: 0.36,
+    hostAudioPeak: 0.36,
+    hostAudioActiveTriggers: 2,
+    provenance: "pre_restart_gesture_unlock",
+  });
+  const obs = observeRepresentativeAudio({
+    metric: soundMetric,
+    delivery: lockedDelivery,
+    active: unlockedActive,
+    idle: lockedIdle,
+    preInputHostAudio: neverUnlockedHost,
+    idleHostAudio: neverUnlockedHost,
+    hostAudio: audibleUnlockedHost,
+    preResetEnd: unlockedActive.points[1]!.snapshot,
+  });
+  expect(obs).toMatchObject({
+    provenance: "pre_restart_gesture_unlock",
+    hostAudioVerified: true,
+    audioCueCount: 2,
+    audioPeakDelta: 0.36,
+    gestureUnlockProof: lockedProof,
+  });
+
+  // 2. Suspended WITH corroborating never-unlocked evidence (audioUnlocked=false + zero runningSamples) -> succeeds
+  const suspendedDelivery = {
+    tick: 20,
+    snapshot: mkSnap(20, { audioContextState: "suspended", audioMuted: false }),
+    recentEvents: [],
+  };
+  const suspendedIdle = timeline(
+    mkSnap(20, { audioContextState: "suspended", audioMuted: false }),
+    mkSnap(21, { audioContextState: "suspended", audioMuted: false }),
+    mkSnap(22, { audioContextState: "suspended", audioMuted: false }),
+  );
+  const suspendedProof = proveGestureAudioUnlock({
+    metric: soundMetric,
+    delivery: suspendedDelivery,
+    active: unlockedActive,
+    idle: suspendedIdle,
+    preInputHostAudio: suspendedNeverRanHost,
+    idleHostAudio: suspendedNeverRanHost,
+    hostAudio: audibleUnlockedHost,
+  });
+  expect(suspendedProof).toMatchObject({
+    verified: true,
+    initialContextState: "suspended",
+    initialMuted: false,
+  });
+
+  // 3. Suspended WITHOUT corroborating never-unlocked evidence -> rejected
+  // 3a. audioUnlocked=true on suspended context
+  expect(proveGestureAudioUnlock({
+    metric: soundMetric,
+    delivery: { tick: 20, snapshot: mkSnap(20, { audioContextState: "suspended", audioUnlocked: true, audioMuted: false }), recentEvents: [] },
+    active: unlockedActive,
+    idle: timeline(
+      mkSnap(20, { audioContextState: "suspended", audioUnlocked: true, audioMuted: false }),
+      mkSnap(21, { audioContextState: "suspended", audioUnlocked: true, audioMuted: false }),
+      mkSnap(22, { audioContextState: "suspended", audioUnlocked: true, audioMuted: false }),
+    ),
+    preInputHostAudio: suspendedNeverRanHost,
+    idleHostAudio: suspendedNeverRanHost,
+    hostAudio: audibleUnlockedHost,
+  })).toBeUndefined();
+  // 3b. Previously ran before suspension (runningSamples > 0 in preInputHostAudio)
+  expect(proveGestureAudioUnlock({
+    metric: soundMetric,
+    delivery: suspendedDelivery,
+    active: unlockedActive,
+    idle: suspendedIdle,
+    preInputHostAudio: { ...suspendedNeverRanHost, runningSamples: 2, renderedSeconds: 0.05 },
+    idleHostAudio: suspendedNeverRanHost,
+    hostAudio: audibleUnlockedHost,
+  })).toBeUndefined();
+
+  // 4. Running-but-user-muted context -> strictly rejected (NOT an initially locked context)
+  const runningMutedDelivery = {
+    tick: 20,
+    snapshot: mkSnap(20, { audioContextState: "running", audioUnlocked: true, audioMuted: true }),
+    recentEvents: [],
+  };
+  const runningMutedIdle = timeline(
+    mkSnap(20, { audioContextState: "running", audioUnlocked: true, audioMuted: true }),
+    mkSnap(21, { audioContextState: "running", audioUnlocked: true, audioMuted: true }),
+    mkSnap(22, { audioContextState: "running", audioUnlocked: true, audioMuted: true }),
+  );
+  expect(proveGestureAudioUnlock({
+    metric: soundMetric,
+    delivery: runningMutedDelivery,
+    active: unlockedActive,
+    idle: runningMutedIdle,
+    preInputHostAudio: neverUnlockedHost,
+    idleHostAudio: neverUnlockedHost,
+    hostAudio: audibleUnlockedHost,
+  })).toBeUndefined();
+  expect(observeRepresentativeAudio({
+    metric: soundMetric,
+    delivery: runningMutedDelivery,
+    active: unlockedActive,
+    idle: runningMutedIdle,
+    preInputHostAudio: neverUnlockedHost,
+    idleHostAudio: neverUnlockedHost,
+    hostAudio: audibleUnlockedHost,
+  })).toBeUndefined();
+
+  // 5. Explicit mute AFTER unlock (either in active trajectory or in preResetEnd) -> rejected
+  const mutedAfterUnlock = timeline(
+    mkSnap(21, { soundStarted: true, audioMuted: false, audioUnlocked: true, audioContextState: "running", audioCueCount: 1, audioOutputPeak: 0.25 }),
+    mkSnap(22, { soundStarted: true, audioMuted: false, audioUnlocked: true, audioContextState: "running", audioCueCount: 2, audioOutputPeak: 0.3 }),
+    mkSnap(23, { soundStarted: true, audioMuted: true, audioUnlocked: true, audioContextState: "running", audioCueCount: 2, audioOutputPeak: 0 }),
+  );
+  expect(proveGestureAudioUnlock({
+    metric: soundMetric,
+    delivery: lockedDelivery,
+    active: mutedAfterUnlock,
+    idle: lockedIdle,
+    preInputHostAudio: neverUnlockedHost,
+    idleHostAudio: neverUnlockedHost,
+    hostAudio: audibleUnlockedHost,
+  })).toBeUndefined();
+  expect(proveGestureAudioUnlock({
+    metric: soundMetric,
+    delivery: lockedDelivery,
+    active: unlockedActive,
+    idle: lockedIdle,
+    preInputHostAudio: neverUnlockedHost,
+    idleHostAudio: neverUnlockedHost,
+    hostAudio: audibleUnlockedHost,
+    preResetEnd: mkSnap(24, { soundStarted: true, audioMuted: true, audioUnlocked: true, audioContextState: "running", audioCueCount: 2, audioOutputPeak: 0 }),
+  })).toBeUndefined();
+
+  // 6. Silent host graph -> no gesture proof AND preserves host-proven silence discrepancy!
+  const silentRunningHost: HostAudioObservation = {
+    contextsCreated: 1,
+    contextStates: ["running"],
+    destinationConnections: 1,
+    runningSamples: 12,
+    renderedSeconds: 0.4,
+    peak: 0,
+    meanRms: 0,
+    maxRms: 0,
+    activeTriggers: 0,
+  };
+  expect(proveGestureAudioUnlock({
+    metric: soundMetric,
+    delivery: lockedDelivery,
+    active: unlockedActive,
+    idle: lockedIdle,
+    preInputHostAudio: neverUnlockedHost,
+    idleHostAudio: neverUnlockedHost,
+    hostAudio: silentRunningHost,
+  })).toBeUndefined();
+  const silentDiscrepancy = observeRepresentativeAudio({
+    metric: soundMetric,
+    delivery: lockedDelivery,
+    active: unlockedActive,
+    idle: lockedIdle,
+    preInputHostAudio: neverUnlockedHost,
+    idleHostAudio: neverUnlockedHost,
+    hostAudio: silentRunningHost,
+  });
+  expect(silentDiscrepancy).toMatchObject({
+    hostAudioVerified: false,
+    hostAudioDiscrepancy: expect.stringMatching(/silent output/i),
+  });
+  expect(silentDiscrepancy?.gestureUnlockProof).toBeUndefined();
+
+  // 7. Disconnected host graph (destinationConnections === 0) and missing host data -> rejected
+  expect(proveGestureAudioUnlock({
+    metric: soundMetric,
+    delivery: lockedDelivery,
+    active: unlockedActive,
+    idle: lockedIdle,
+    preInputHostAudio: neverUnlockedHost,
+    idleHostAudio: neverUnlockedHost,
+    hostAudio: { ...audibleUnlockedHost, destinationConnections: 0 },
+  })).toBeUndefined();
+  expect(proveGestureAudioUnlock({
+    metric: soundMetric,
+    delivery: lockedDelivery,
+    active: unlockedActive,
+    idle: lockedIdle,
+    preInputHostAudio: undefined,
+    idleHostAudio: neverUnlockedHost,
+    hostAudio: audibleUnlockedHost,
+  })).toBeUndefined();
+  expect(proveGestureAudioUnlock({
+    metric: soundMetric,
+    delivery: lockedDelivery,
+    active: unlockedActive,
+    idle: lockedIdle,
+    preInputHostAudio: neverUnlockedHost,
+    idleHostAudio: undefined,
+    hostAudio: audibleUnlockedHost,
+  })).toBeUndefined();
+
+  // 8. Idle-only music -> rejected in BOTH gesture-unlock and already-running paths!
+  const bgmHost: HostAudioObservation = {
+    contextsCreated: 1,
+    contextStates: ["running"],
+    destinationConnections: 1,
+    runningSamples: 20,
+    renderedSeconds: 0.6,
+    peak: 0.3,
+    meanRms: 0.1,
+    maxRms: 0.15,
+    activeTriggers: 1,
+  };
+  expect(proveGestureAudioUnlock({
+    metric: soundMetric,
+    delivery: lockedDelivery,
+    active: unlockedActive,
+    idle: lockedIdle,
+    preInputHostAudio: neverUnlockedHost,
+    idleHostAudio: bgmHost,
+    hostAudio: bgmHost,
+  })).toBeUndefined();
+  expect(observeRepresentativeAudio({
+    metric,
+    delivery: { tick: 20, snapshot: snapshot(20, 1, 0.2), recentEvents: [] },
+    active: timeline(snapshot(21, 1, 0.2, true), snapshot(22, 1, 0.2, true)),
+    idle: timeline(snapshot(20, 1, 0.2), snapshot(21, 1, 0.2), snapshot(22, 1, 0.2)),
+    preInputHostAudio: bgmHost,
+    idleHostAudio: bgmHost,
+    hostAudio: bgmHost,
+  })).toBeUndefined();
+
+  // 9. Terminal action tick on gesture unlock (1 matched tick at delivery.tick) -> succeeds
+  const terminalCleared = mkSnap(
+    20,
+    { soundStarted: true, audioMuted: false, audioUnlocked: true, audioContextState: "running", audioCueCount: 1, audioOutputPeak: 0.35 },
+    "cleared",
+  );
+  const terminalProof = proveGestureAudioUnlock({
+    metric: soundMetric,
+    delivery: lockedDelivery,
+    active: timeline(terminalCleared),
+    idle: lockedIdle,
+    preInputHostAudio: neverUnlockedHost,
+    idleHostAudio: neverUnlockedHost,
+    hostAudio: audibleUnlockedHost,
+    preResetEnd: terminalCleared,
+  });
+  expect(terminalProof).toMatchObject({ verified: true, matchedTicks: 1 });
+
+  // 10. mergeHostAudioObservations takes conservative max and refuses missing observations
+  expect(mergeHostAudioObservations(neverUnlockedHost, bgmHost)).toMatchObject({
+    peak: 0.3,
+    activeTriggers: 1,
+    runningSamples: 20,
+    contextStates: ["running"],
+  });
+  expect(mergeHostAudioObservations(neverUnlockedHost, undefined)).toBeUndefined();
 });

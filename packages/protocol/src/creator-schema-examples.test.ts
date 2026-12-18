@@ -10,6 +10,7 @@ import {
   INFLATE_3D_PRESETS,
   InflateImageTo3DConfigSchema,
   MediaOperationKindSchema,
+  TerminalPlaytestSchema,
   assertInflate3DModelsOutputPath,
 } from "./index.js";
 import {
@@ -108,6 +109,100 @@ describe("creator-schema-examples (Lane E minimal schema-locked examples)", () =
         ],
       }).success,
     ).toBe(false);
+
+    // Allows passive wait step up to 12_000ms aggregate ceiling while keeping held inputs at 5_000ms
+    const delayedWaitProbe = ExperienceProbeSchema.parse({
+      action: "Enable storm audio and observe overboard fall",
+      expected: "Audio starts and paddler falls overboard at 8.5s",
+      metric: { name: "soundStarted", equals: true },
+      desktop: [
+        { type: "key", code: "KeyM", holdMs: 120 },
+        { type: "wait", until: { condition: { operator: "gte", metric: "elapsedSeconds", value: 8.5 }, timeoutMs: 10_000 } },
+      ],
+      mobile: [
+        { type: "tap", at: { target: "sound" }, holdMs: 120 },
+        { type: "wait", until: { condition: { operator: "gte", metric: "elapsedSeconds", value: 8.5 }, timeoutMs: 12_000 } },
+      ],
+    });
+    expect(delayedWaitProbe.desktop[1]).toMatchObject({ type: "wait", until: { timeoutMs: 10_000 } });
+    expect(delayedWaitProbe.mobile[1]).toMatchObject({ type: "wait", until: { timeoutMs: 12_000 } });
+
+    // Shared consumers: regressionProbes & TerminalPlaytestSchema accept extended passive wait and keep bounds
+    const withRegression = DesignConstraintsSchema.parse({
+      schemaVersion: 1,
+      gameTitle: "Storm Canoe",
+      engineId: "three-3d",
+      coreFantasy: "Survive a squall.",
+      coreLoop: "Observe the storm climax.",
+      keyChoices: ["Audio toggle"],
+      lockedRules: [],
+      visualDirection: {
+        palette: ["#0f172a", "#94a3b8"],
+        camera: "Low ocean horizon",
+        readabilityHierarchy: ["Canoe", "Paddler", "Waves"],
+        uiSafeZones: "Top corners only.",
+        referenceAssetHashes: [],
+      },
+      audioDirection: { mood: "Thunderstorm", eventCues: ["thunder"] },
+      experienceProbe: delayedWaitProbe,
+      regressionProbes: [delayedWaitProbe],
+    });
+    expect(withRegression.regressionProbes).toHaveLength(1);
+    expect(
+      TerminalPlaytestSchema.parse({
+        kind: "finite",
+        outcomes: [
+          {
+            outcome: "cleared",
+            action: "Trigger and wait for finale",
+            expected: "Cleared phase reached",
+            desktop: delayedWaitProbe.desktop,
+            mobile: delayedWaitProbe.mobile,
+          },
+        ],
+      }).kind,
+    ).toBe("finite");
+
+    // Rejects passive wait > 12_000ms, aggregate > 12_000ms, wait-only sequence, and active held inputs > 5_000ms
+    expect(
+      ExperienceProbeSchema.safeParse({
+        ...delayedWaitProbe,
+        desktop: [
+          { type: "key", code: "KeyM", holdMs: 120 },
+          { type: "wait", until: { condition: { operator: "gte", metric: "elapsedSeconds", value: 12.5 }, timeoutMs: 12_001 } },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      ExperienceProbeSchema.safeParse({
+        ...delayedWaitProbe,
+        desktop: [
+          { type: "key", code: "KeyM", until: { condition: { operator: "eq", metric: "soundStarted", value: true }, timeoutMs: 3000 } },
+          { type: "wait", until: { condition: { operator: "gte", metric: "elapsedSeconds", value: 8.5 }, timeoutMs: 9500 } },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      ExperienceProbeSchema.safeParse({
+        ...delayedWaitProbe,
+        desktop: [
+          { type: "wait", until: { condition: { operator: "gte", metric: "elapsedSeconds", value: 8.5 }, timeoutMs: 10_000 } },
+        ],
+      }).success,
+    ).toBe(false);
+    for (const activeInput of [
+      { type: "key", code: "Space", until: { condition: { operator: "eq", metric: "boostActive", value: true }, timeoutMs: 5001 } },
+      { type: "chord", codes: ["ShiftLeft", "KeyW"], until: { condition: { operator: "eq", metric: "boostActive", value: true }, timeoutMs: 5001 } },
+      { type: "drag", from: { x: 0.2, y: 0.5 }, to: { x: 0.8, y: 0.5 }, until: { condition: { operator: "eq", metric: "boostActive", value: true }, timeoutMs: 5001 } },
+      { type: "multiTap", points: [{ x: 0.3, y: 0.5 }], until: { condition: { operator: "eq", metric: "boostActive", value: true }, timeoutMs: 5001 } },
+    ]) {
+      expect(
+        ExperienceProbeSchema.safeParse({
+          ...CREATOR_EXPERIENCE_PROBE_EXAMPLE,
+          desktop: [activeInput],
+        }).success,
+      ).toBe(false);
+    }
   });
 
   it("preserves unified and legacy generate_3d_model call topology", () => {
@@ -190,6 +285,11 @@ describe("creator-schema-examples (Lane E minimal schema-locked examples)", () =
     expect(expHint).toContain("metric.equals");
     expect(expHint).toContain("until.condition.value");
     expect(expHint).toContain("holdMs");
+    expect(expHint).toContain("final wait step");
+    expect(expHint).toContain("12000ms");
+    expect(expHint).toContain(JSON.stringify(CREATOR_EXPERIENCE_PROBE_EXAMPLE));
+    expect(formatExperienceProbeSchemaHint(["experienceProbe", "desktop", 0, "until", "condition", "value"]).length)
+      .toBeLessThanOrEqual(MAX_CREATOR_SCHEMA_HINT_CHARS);
 
     const genUnifiedHint = formatGenerate3dModelSchemaHint({
       surface: "unified",

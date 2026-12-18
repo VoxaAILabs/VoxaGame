@@ -1,6 +1,36 @@
 import type { ExperienceProbe, GameSnapshot } from "@pressmake/protocol";
 import type { DrainedTrajectory, InputDeliveryBoundary } from "./assertion-primitives.js";
 
+export type RepresentativeAudioProvenance = "pre_restart_gesture_unlock" | "representative_action";
+
+export interface GestureAudioUnlockProof {
+  readonly verified: true;
+  readonly seed: number;
+  readonly sceneId: string;
+  readonly deliveryTick: number;
+  readonly matchedTicks: number;
+  readonly initialContextState: "locked" | "suspended";
+  readonly initialMuted: boolean;
+  readonly unlockedContextState: "running";
+  readonly audioCueCount: number;
+  readonly audioPeakDelta: number;
+  readonly hostAudioPeak: number;
+  readonly hostAudioMaxRms: number;
+  readonly hostAudioActiveTriggers: number;
+  readonly provenance: "pre_restart_gesture_unlock";
+}
+
+export interface GestureAudioUnlockInput {
+  metric: NonNullable<ExperienceProbe["metric"]>;
+  delivery: InputDeliveryBoundary | null;
+  active: DrainedTrajectory;
+  idle: DrainedTrajectory;
+  preInputHostAudio?: HostAudioObservation | undefined;
+  hostAudio?: HostAudioObservation | undefined;
+  idleHostAudio?: HostAudioObservation | undefined;
+  preResetEnd?: GameSnapshot | null | undefined;
+}
+
 export interface RepresentativeAudio {
   audioCueCount: number;
   audioPeakDelta: number;
@@ -10,6 +40,298 @@ export interface RepresentativeAudio {
   hostAudioPeak?: number | undefined;
   hostAudioMaxRms?: number | undefined;
   hostAudioActiveTriggers?: number | undefined;
+  provenance?: RepresentativeAudioProvenance | undefined;
+  gestureUnlockProof?: GestureAudioUnlockProof | undefined;
+}
+
+function isValidOptionalAudioNumbers(metrics: GameSnapshot["metrics"]): boolean {
+  if (Object.hasOwn(metrics, "audioCueCount") && metrics.audioCueCount !== undefined) {
+    const cues = metrics.audioCueCount;
+    if (typeof cues !== "number" || !Number.isSafeInteger(cues) || cues < 0) return false;
+  }
+  if (Object.hasOwn(metrics, "audioOutputPeak") && metrics.audioOutputPeak !== undefined) {
+    const peak = metrics.audioOutputPeak;
+    if (typeof peak !== "number" || !Number.isFinite(peak) || peak < 0 || peak > 2) return false;
+  }
+  return true;
+}
+
+function readLockedAudioBaseline(
+  s: GameSnapshot,
+): { contextState: "locked" | "suspended"; muted: boolean; cues?: number | undefined; peak?: number | undefined } | undefined {
+  if (s.phase !== "playing") return undefined;
+  const { audioUnlocked, audioContextState, audioMuted, audioCueCount, audioOutputPeak } = s.metrics;
+  if (audioUnlocked !== false) return undefined;
+  if (audioContextState !== "locked" && audioContextState !== "suspended") return undefined;
+  if (typeof audioMuted !== "boolean") return undefined;
+  if (!isValidOptionalAudioNumbers(s.metrics)) return undefined;
+  return {
+    contextState: audioContextState,
+    muted: audioMuted,
+    ...(typeof audioCueCount === "number" ? { cues: audioCueCount } : {}),
+    ...(typeof audioOutputPeak === "number" ? { peak: audioOutputPeak } : {}),
+  };
+}
+
+function readCoherentUnlockedAudio(
+  s: GameSnapshot,
+): { cues?: number | undefined; peak?: number | undefined } | undefined {
+  if (s.phase !== "playing" && s.phase !== "cleared" && s.phase !== "failed") return undefined;
+  const { audioUnlocked, audioContextState, audioMuted, audioCueCount, audioOutputPeak } = s.metrics;
+  if (audioUnlocked !== true || audioContextState !== "running" || audioMuted !== false) return undefined;
+  if (!isValidOptionalAudioNumbers(s.metrics)) return undefined;
+  return {
+    ...(typeof audioCueCount === "number" ? { cues: audioCueCount } : {}),
+    ...(typeof audioOutputPeak === "number" ? { peak: audioOutputPeak } : {}),
+  };
+}
+
+function isNeverUnlockedHostObservation(host: HostAudioObservation | undefined): host is HostAudioObservation {
+  if (!host) return false;
+  if (host.peak >= HOST_AUDIO_SILENCE_PEAK || host.activeTriggers > 0) return false;
+  // No connected audio graph has ever existed (lazy AudioContext or unused shell context with
+  // zero destination connections): no audio graph has rendered output yet.
+  if (host.destinationConnections === 0) return true;
+  // A destination-connected graph already exists: corroborate it has never run before the gesture.
+  return (
+    host.runningSamples === 0 &&
+    host.renderedSeconds === 0 &&
+    !host.contextStates.includes("running")
+  );
+}
+
+/**
+ * Conservatively combines host audio observations across merged independent idle runs
+ * (taking the maximum observed idle activity). Returns undefined if any observation is missing
+ * so a read-only observation failure can never invent positive proof.
+ */
+export function mergeHostAudioObservations(
+  ...observations: readonly (HostAudioObservation | undefined)[]
+): HostAudioObservation | undefined {
+  if (observations.length === 0) return undefined;
+  const valid: HostAudioObservation[] = [];
+  for (const obs of observations) {
+    if (!obs) return undefined;
+    valid.push(obs);
+  }
+  const first = valid[0]!;
+  if (valid.length === 1) return first;
+  const states = new Set<string>();
+  let contextsCreated = first.contextsCreated;
+  let destinationConnections = first.destinationConnections;
+  let runningSamples = first.runningSamples;
+  let renderedSeconds = first.renderedSeconds;
+  let peak = first.peak;
+  let meanRms = first.meanRms;
+  let maxRms = first.maxRms;
+  let activeTriggers = first.activeTriggers;
+  for (const obs of valid) {
+    for (const s of obs.contextStates) states.add(s);
+    contextsCreated = Math.max(contextsCreated, obs.contextsCreated);
+    destinationConnections = Math.max(destinationConnections, obs.destinationConnections);
+    runningSamples = Math.max(runningSamples, obs.runningSamples);
+    renderedSeconds = Math.max(renderedSeconds, obs.renderedSeconds);
+    peak = Math.max(peak, obs.peak);
+    meanRms = Math.max(meanRms, obs.meanRms);
+    maxRms = Math.max(maxRms, obs.maxRms);
+    activeTriggers = Math.max(activeTriggers, obs.activeTriggers);
+  }
+  return {
+    contextsCreated,
+    contextStates: [...states].slice(0, 16),
+    destinationConnections,
+    runningSamples,
+    renderedSeconds,
+    peak,
+    meanRms,
+    maxRms,
+    activeTriggers,
+  };
+}
+
+/**
+ * Shared proof that a trusted user gesture unlocked an initially locked/never-unlocked audio context,
+ * transitioned the declared representative metric away from independent idle control, maintained
+ * coherent unlocked/running/unmuted state through the pre-reset window, and produced new audible
+ * waveform activity on a connected host audio graph above both pre-input and idle baselines.
+ */
+export function proveGestureAudioUnlock(input: GestureAudioUnlockInput): GestureAudioUnlockProof | undefined {
+  const start = input.delivery?.snapshot;
+  const { name, equals } = input.metric;
+  if (
+    !input.delivery ||
+    !start ||
+    start.phase !== "playing" ||
+    !Number.isSafeInteger(start.tick) ||
+    start.tick !== input.delivery.tick ||
+    !Object.hasOwn(start.metrics, name) ||
+    typeof start.metrics[name] !== typeof equals ||
+    start.metrics[name] === equals ||
+    input.active.violations.length > 0 ||
+    input.idle.violations.length > 0 ||
+    input.active.points.length === 0 ||
+    input.idle.points.length === 0
+  ) {
+    return undefined;
+  }
+
+  const startBaseline = readLockedAudioBaseline(start);
+  if (!startBaseline) return undefined;
+
+  const idleByTick = new Map<number, GameSnapshot>();
+  for (const point of input.idle.points) {
+    if (point.snapshot.seed !== start.seed || point.snapshot.sceneId !== start.sceneId) return undefined;
+    if (point.tick >= start.tick) {
+      if (point.snapshot.metrics.audioUnlocked === true || point.snapshot.metrics.audioContextState === "running") {
+        return undefined;
+      }
+    }
+    idleByTick.set(point.tick, point.snapshot);
+  }
+
+  const idleStart = idleByTick.get(start.tick);
+  if (
+    !idleStart ||
+    idleStart.phase !== "playing" ||
+    idleStart.seed !== start.seed ||
+    idleStart.sceneId !== start.sceneId ||
+    !Object.hasOwn(idleStart.metrics, name) ||
+    typeof idleStart.metrics[name] !== typeof equals ||
+    idleStart.metrics[name] === equals
+  ) {
+    return undefined;
+  }
+  const idleBaseline = readLockedAudioBaseline(idleStart);
+  if (
+    !idleBaseline ||
+    idleBaseline.contextState !== startBaseline.contextState ||
+    idleBaseline.muted !== startBaseline.muted
+  ) {
+    return undefined;
+  }
+
+  const host = input.hostAudio;
+  const preInput = input.preInputHostAudio;
+  const idleHost = input.idleHostAudio;
+  if (!host || !isNeverUnlockedHostObservation(preInput) || !isNeverUnlockedHostObservation(idleHost)) {
+    return undefined;
+  }
+  if (
+    host.contextsCreated <= 0 ||
+    host.destinationConnections <= 0 ||
+    (preInput.destinationConnections === 0 && host.destinationConnections <= preInput.destinationConnections) ||
+    host.runningSamples < HOST_AUDIO_MIN_RUNNING_SAMPLES ||
+    host.renderedSeconds < HOST_AUDIO_MIN_RENDERED_SECONDS ||
+    host.runningSamples <= preInput.runningSamples ||
+    host.renderedSeconds <= preInput.renderedSeconds ||
+    !host.contextStates.includes("running") ||
+    host.peak < HOST_AUDIO_SILENCE_PEAK
+  ) {
+    return undefined;
+  }
+  const baselinePeak = Math.max(preInput.peak, idleHost.peak);
+  const baselineTriggers = Math.max(preInput.activeTriggers, idleHost.activeTriggers);
+  const hostPeakDelta = Math.max(0, host.peak - baselinePeak);
+  const newTriggers = Math.max(0, host.activeTriggers - baselineTriggers);
+  if (hostPeakDelta < HOST_AUDIO_SILENCE_PEAK || newTriggers <= 0) {
+    return undefined;
+  }
+
+  let sawUnlocked = false;
+  let matchedTicks = 0;
+  let actionObserved = false;
+  let terminalActionObserved = false;
+  let lastPostDeliverySnapshot: GameSnapshot | undefined;
+
+  for (const point of input.active.points) {
+    if (point.snapshot.seed !== start.seed || point.snapshot.sceneId !== start.sceneId) return undefined;
+    const isTerminalTransition = point.snapshot.phase === "cleared" || point.snapshot.phase === "failed";
+    if (point.tick < start.tick || (point.tick === start.tick && !isTerminalTransition)) continue;
+    lastPostDeliverySnapshot = point.snapshot;
+
+    const unlocked = readCoherentUnlockedAudio(point.snapshot);
+    if (!sawUnlocked) {
+      if (unlocked) {
+        if (startBaseline.cues !== undefined && unlocked.cues !== undefined && unlocked.cues < startBaseline.cues) {
+          return undefined;
+        }
+        sawUnlocked = true;
+      } else {
+        const stillLocked = readLockedAudioBaseline(point.snapshot);
+        if (
+          !stillLocked ||
+          stillLocked.contextState !== startBaseline.contextState ||
+          stillLocked.muted !== startBaseline.muted
+        ) {
+          return undefined;
+        }
+      }
+    } else {
+      if (!unlocked) return undefined;
+      if (startBaseline.cues !== undefined && unlocked.cues !== undefined && unlocked.cues < startBaseline.cues) {
+        return undefined;
+      }
+    }
+
+    if (!sawUnlocked) continue;
+    const control = idleByTick.get(point.tick);
+    if (
+      !control ||
+      control.phase !== "playing" ||
+      !Object.hasOwn(control.metrics, name) ||
+      typeof control.metrics[name] !== typeof equals ||
+      control.metrics[name] === equals
+    ) {
+      continue;
+    }
+    const controlLocked = readLockedAudioBaseline(control);
+    if (
+      !controlLocked ||
+      controlLocked.contextState !== idleBaseline.contextState ||
+      controlLocked.muted !== idleBaseline.muted
+    ) {
+      continue;
+    }
+    matchedTicks++;
+    if (point.snapshot.metrics[name] === equals) {
+      actionObserved = true;
+      if (isTerminalTransition) terminalActionObserved = true;
+    }
+  }
+
+  if (input.preResetEnd) {
+    if (input.preResetEnd.seed !== start.seed || input.preResetEnd.sceneId !== start.sceneId) {
+      return undefined;
+    }
+    const preResetUnlocked = readCoherentUnlockedAudio(input.preResetEnd);
+    if (!preResetUnlocked) return undefined;
+    if (startBaseline.cues !== undefined && preResetUnlocked.cues !== undefined && preResetUnlocked.cues < startBaseline.cues) {
+      return undefined;
+    }
+  }
+
+  const minMatchedTicks = terminalActionObserved ? 1 : 2;
+  if (!sawUnlocked || !actionObserved || matchedTicks < minMatchedTicks || !lastPostDeliverySnapshot) {
+    return undefined;
+  }
+  if (!readCoherentUnlockedAudio(lastPostDeliverySnapshot)) return undefined;
+
+  return {
+    verified: true,
+    seed: start.seed,
+    sceneId: start.sceneId,
+    deliveryTick: start.tick,
+    matchedTicks,
+    initialContextState: startBaseline.contextState,
+    initialMuted: startBaseline.muted,
+    unlockedContextState: "running",
+    audioCueCount: newTriggers,
+    audioPeakDelta: Number(hostPeakDelta.toFixed(6)),
+    hostAudioPeak: host.peak,
+    hostAudioMaxRms: host.maxRms,
+    hostAudioActiveTriggers: host.activeTriggers,
+    provenance: "pre_restart_gesture_unlock",
+  };
 }
 
 /** Attribute feedback to a verified gameplay action, not start music or background timers.
@@ -20,9 +342,26 @@ export function observeRepresentativeAudio(input: {
   delivery: InputDeliveryBoundary | null;
   active: DrainedTrajectory;
   idle: DrainedTrajectory;
+  preInputHostAudio?: HostAudioObservation | undefined;
   hostAudio?: HostAudioObservation | undefined;
   idleHostAudio?: HostAudioObservation | undefined;
+  preResetEnd?: GameSnapshot | null | undefined;
 }): RepresentativeAudio | undefined {
+  const gestureUnlockProof = proveGestureAudioUnlock(input);
+  if (gestureUnlockProof) {
+    return {
+      audioCueCount: gestureUnlockProof.audioCueCount,
+      audioPeakDelta: gestureUnlockProof.audioPeakDelta,
+      matchedTicks: gestureUnlockProof.matchedTicks,
+      hostAudioVerified: true,
+      hostAudioPeak: gestureUnlockProof.hostAudioPeak,
+      hostAudioMaxRms: gestureUnlockProof.hostAudioMaxRms,
+      hostAudioActiveTriggers: gestureUnlockProof.hostAudioActiveTriggers,
+      provenance: gestureUnlockProof.provenance,
+      gestureUnlockProof,
+    };
+  }
+
   const start = input.delivery?.snapshot;
   const { name, equals } = input.metric;
   if (!start || start.phase !== "playing" || start.tick !== input.delivery?.tick ||
@@ -43,15 +382,67 @@ export function observeRepresentativeAudio(input: {
     host && host.contextsCreated > 0 && host.runningSamples >= HOST_AUDIO_MIN_RUNNING_SAMPLES &&
     host.renderedSeconds >= HOST_AUDIO_MIN_RENDERED_SECONDS,
   );
-  const hostAudible = Boolean(hostMeasured && host && host.peak >= HOST_AUDIO_SILENCE_PEAK);
+  const hostAudible = Boolean(hostMeasured && host && host.destinationConnections > 0 && host.peak >= HOST_AUDIO_SILENCE_PEAK);
   const idle = new Map(input.idle.points.map(p => [p.tick, p.snapshot]));
   const idleStart = idle.get(start.tick);
   if (!idleStart || idleStart.phase !== "playing" ||
       typeof idleStart.metrics[name] !== typeof equals || idleStart.metrics[name] === equals) return;
+
+  // Preserve host-proven silence discrepancy even when an initially locked game falsely claims
+  // post-gesture cues while its rendered audio graph stays silent.
+  const lockedStart = readLockedAudioBaseline(start);
+  const lockedIdleStart = readLockedAudioBaseline(idleStart);
+  if (lockedStart && lockedIdleStart && hostMeasured && host && host.peak < HOST_AUDIO_SILENCE_PEAK) {
+    let lockedMatched = 0;
+    let lockedCueExcess = 0;
+    let lockedPeakExcess = 0;
+    let lockedActionObserved = false;
+    let lockedTerminal = false;
+    const baseCues = lockedStart.cues ?? 0;
+    const basePeak = lockedStart.peak ?? 0;
+    for (const point of input.active.points) {
+      const isTerminal = point.snapshot.phase === "cleared" || point.snapshot.phase === "failed";
+      if (point.tick < start.tick || (point.tick === start.tick && !isTerminal)) continue;
+      const control = idle.get(point.tick);
+      if (!control || control.phase !== "playing" || typeof control.metrics[name] !== typeof equals ||
+          control.metrics[name] === equals) continue;
+      if (point.snapshot.seed !== start.seed || point.snapshot.sceneId !== start.sceneId ||
+          control.seed !== start.seed || control.sceneId !== start.sceneId) continue;
+      const a = read(point.snapshot);
+      if (!a || a.cues < baseCues) continue;
+      lockedMatched++;
+      const cues = a.cues - baseCues;
+      if (point.snapshot.metrics[name] === equals) {
+        lockedActionObserved = true;
+        if (isTerminal) lockedTerminal = true;
+        lockedCueExcess = Math.max(lockedCueExcess, cues);
+      }
+      if (cues > 0) {
+        lockedPeakExcess = Math.max(lockedPeakExcess, Math.max(0, a.peak - basePeak));
+      }
+    }
+    if (lockedActionObserved && lockedMatched >= (lockedTerminal ? 1 : 2) && lockedCueExcess > 0 && lockedPeakExcess > 0) {
+      const verdict = assessHostAudio({ audioCueCount: lockedCueExcess, audioPeakDelta: lockedPeakExcess }, host);
+      if (verdict.hostAudioVerified === false && verdict.discrepancy) {
+        return {
+          audioCueCount: lockedCueExcess,
+          audioPeakDelta: lockedPeakExcess,
+          matchedTicks: lockedMatched,
+          hostAudioVerified: false,
+          hostAudioDiscrepancy: verdict.discrepancy,
+          hostAudioPeak: host.peak,
+          hostAudioMaxRms: host.maxRms,
+          hostAudioActiveTriggers: host.activeTriggers,
+        };
+      }
+    }
+  }
+
   const baseline = read(start), idleBaseline = read(idleStart);
   if (!hostAudible && (!baseline || !idleBaseline)) return;
   let matchedTicks = 0, cueExcess = 0, peakExcess = 0, actionObserved = false, terminalActionObserved = false;
-  let hostMatchedTicks = 0, hostActionObserved = false, hostTerminalActionObserved = false, explicitlyMuted = start.metrics.audioMuted === true;
+  let hostMatchedTicks = 0, hostActionObserved = false, hostTerminalActionObserved = false;
+  let explicitlyMuted = start.metrics.audioMuted === true || input.preResetEnd?.metrics.audioMuted === true;
   for (const point of input.active.points) {
     const isTerminalTransition = point.snapshot.phase === "cleared" || point.snapshot.phase === "failed";
     if (point.tick < start.tick || (point.tick === start.tick && !isTerminalTransition)) continue;
@@ -84,12 +475,12 @@ export function observeRepresentativeAudio(input: {
   }
   const minHostMatchedTicks = hostTerminalActionObserved ? 1 : 2;
   if (hostAudible && host && !explicitlyMuted && hostActionObserved && hostMatchedTicks >= minHostMatchedTicks) {
-    const hasIdleHost = Boolean(input.idleHostAudio);
-    const idlePeak = input.idleHostAudio?.peak ?? 0;
-    const idleTriggers = input.idleHostAudio?.activeTriggers ?? 0;
-    const hostPeakDelta = hasIdleHost ? Math.max(0, host.peak - idlePeak) : host.peak;
-    const hostCues = hasIdleHost
-      ? Math.max(0, host.activeTriggers - idleTriggers)
+    const hasBaselineHost = Boolean(input.idleHostAudio || input.preInputHostAudio);
+    const baselinePeak = Math.max(input.idleHostAudio?.peak ?? 0, input.preInputHostAudio?.peak ?? 0);
+    const baselineTriggers = Math.max(input.idleHostAudio?.activeTriggers ?? 0, input.preInputHostAudio?.activeTriggers ?? 0);
+    const hostPeakDelta = hasBaselineHost ? Math.max(0, host.peak - baselinePeak) : host.peak;
+    const hostCues = hasBaselineHost
+      ? Math.max(0, host.activeTriggers - baselineTriggers)
       : Math.max(host.activeTriggers, cueExcess, 1);
     if (hostPeakDelta >= HOST_AUDIO_SILENCE_PEAK && hostCues > 0) {
       return {
@@ -100,6 +491,7 @@ export function observeRepresentativeAudio(input: {
         hostAudioPeak: host.peak,
         hostAudioMaxRms: host.maxRms,
         hostAudioActiveTriggers: host.activeTriggers,
+        provenance: "representative_action",
       };
     }
   }
@@ -110,6 +502,7 @@ export function observeRepresentativeAudio(input: {
     audioCueCount: cueExcess,
     audioPeakDelta: peakExcess,
     matchedTicks,
+    provenance: "representative_action",
     ...(verdict.hostAudioVerified !== undefined ? { hostAudioVerified: verdict.hostAudioVerified } : {}),
     ...(verdict.discrepancy ? { hostAudioDiscrepancy: verdict.discrepancy } : {}),
     ...(hostMeasured && host ? {
