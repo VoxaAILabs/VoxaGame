@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import {
   CODEX_ISOLATION_CONFIG,
+  CODEX_NO_DELEGATION,
+  isCodexDelegation,
   CodexAppServer,
   asRecord,
   requireCodexPermissionProfile,
@@ -108,6 +110,12 @@ export async function generateImageWithCodex(
       {
         onExit: (msg) => rejectDone(new Error(msg)),
         onNotification: (method, params) => {
+          if (!finished && isCodexDelegation(method, params)) {
+            finished = true;
+            rejectDone(new Error("forbidden_tool_item"));
+            void server?.stop();
+            return;
+          }
           if (finished || !threadId || params.threadId !== threadId) return;
           const item = asRecord(params.item);
           if (
@@ -179,10 +187,12 @@ export async function generateImageWithCodex(
       "features.shell_tool": false,
       "features.unified_exec": false,
       "features.shell_snapshot": false,
-      "features.multi_agent": false,
-      "features.multi_agent_v2": false,
+      ...CODEX_NO_DELEGATION,
       "features.code_mode": false,
       "features.plugins": false,
+      "features.apps": false,
+      "features.hooks": false,
+      "features.skill_mcp_dependency_install": false,
       web_search: "disabled",
       notify: [],
       project_root_markers: [],

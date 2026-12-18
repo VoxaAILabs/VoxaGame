@@ -48,6 +48,8 @@ import { redactSecrets } from "../redact.js";
 import { extractPortableTranscript, formatTranscriptHandoffPrefix, type PortableTranscriptEntry } from "../snapshot-transcript.js";
 import {
   CODEX_ISOLATION_CONFIG,
+  CODEX_NO_DELEGATION,
+  isCodexDelegation,
   CODEX_MEMORY_ISOLATION_VERSION,
   CodexAppServer,
   asRecord,
@@ -1088,6 +1090,10 @@ export class CodexCodingSession implements CodingSession {
           return { decision: "decline" };
         },
         onNotification: (method: string, params: Record<string, unknown>) => {
+          if (!turnFinished && isCodexDelegation(method, params)) {
+            rejectTool();
+            return;
+          }
           if (!turnStarting || turnFinished || attemptAbort.signal.aborted ||
               !activeThreadId || params.threadId !== activeThreadId) return;
           const eventTurnId = method === "turn/completed" ? asRecord(params.turn)?.id : params.turnId;
@@ -1520,7 +1526,7 @@ export class CodexCodingSession implements CodingSession {
         "features.image_generation": allowInlineImages,
         "features.apps": false,
         "features.plugins": false,
-        "features.multi_agent": false,
+        ...CODEX_NO_DELEGATION,
         "features.code_mode": false,
         ...(isReadOnlyMode ? {
           "features.hooks": false,

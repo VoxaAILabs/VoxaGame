@@ -81,6 +81,9 @@ createInterface({ input: process.stdin }).on("line", line => {
         codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } } });
       return notify("turn/completed", { turn: { id: "turn", status: "failed" } });
     }
+    if (mode === "child") return notify("thread/started", {
+      threadId: "other", thread: { id: "other", parentThreadId: "thread" },
+    });
     if (mode === "turn-only-tool") return notify("turn/completed", {
       turn: { id: "turn", status: "completed", items: [{ type: "dynamicToolCall" }] },
     });
@@ -205,6 +208,14 @@ it.each(["tool:commandExecution", "tool:fileChange", "tool:webSearch", "tool:ima
   "tool:dynamicToolCall", "tool:mcpToolCall", "turn-only-tool", "approval"])("fails isolated %s explicitly without reporting user cancellation", async mode => {
   const { run } = await fixture();
   expect(await run(mode, true)).toMatchObject({ disposition: "failed", cancelled: false, errorMessage: "forbidden_tool_item" });
+});
+
+it.each(["tool:collabAgentToolCall", "tool:subAgentActivity", "child"])("quarantines unexpected delegation %s", async mode => {
+  const { run } = await fixture();
+  for (const isolated of [false, true]) {
+    expect(await run(mode, isolated)).toMatchObject({ disposition: "failed", cancelled: false, errorMessage: "forbidden_tool_item" });
+    expect(pool.getStats()).toMatchObject({ warmCount: 0, activeCount: 0 });
+  }
 });
 
 it("keeps terminal stream and process evidence for isolated callers", async () => {

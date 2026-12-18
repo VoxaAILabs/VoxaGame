@@ -21,6 +21,26 @@ const DEFAULT_RPC_TIMEOUT_MS = 45_000;
 const processExitChannel = channel("voxagame.codex.process-exit");
 
 export const CODEX_MEMORY_ISOLATION_VERSION = 2;
+// Older and newer tool registries have independent switches. Neither the
+// multiAgentMode prompt hint nor the feature list alone establishes isolation.
+export const CODEX_NO_DELEGATION = {
+  "features.multi_agent": false,
+  "features.multi_agent_v2": false,
+  "agents.enabled": false,
+} as const;
+
+export function isCodexDelegation(method: string, params: Record<string, unknown>): boolean {
+  if (method === "thread/started") {
+    const thread = asRecord(params.thread);
+    return Boolean(thread?.parentThreadId || asRecord(thread?.source)?.subAgent);
+  }
+  const childItem = (value: unknown) =>
+    /^(collabagenttoolcall|subagentactivity)$/.test(String(asRecord(value)?.type).toLowerCase().replaceAll("_", ""));
+  if (childItem(params.item)) return true;
+  const items = asRecord(params.turn)?.items;
+  return Array.isArray(items) && items.some(childItem);
+}
+
 export const CODEX_ISOLATION_CONFIG = {
   project_doc_max_bytes: 0,
   "features.memories": false,
@@ -235,7 +255,9 @@ export class CodexAppServer {
       .filter(([name]) => /token|secret|password|credential|api[_-]?key/i.test(name))
       .map(([, value]) => value);
     const cmd = spawnSpec?.command ?? binaryPath;
-    const args = [...(spawnSpec?.args ?? ["app-server"]), ...(startupPolicy ? executionPolicyArgs(startupPolicy) : [])];
+    const args = [...(spawnSpec?.args ?? ["app-server"]),
+      ...Object.keys(CODEX_NO_DELEGATION).flatMap(key => ["-c", key + "=false"]),
+      ...(startupPolicy ? executionPolicyArgs(startupPolicy) : [])];
     const spawnEnv =
       !spawnSpec && process.platform !== "win32" && binaryPath
         ? {
@@ -676,6 +698,7 @@ export async function checkCodexCompatibility(
   const config: Record<string, unknown> = {
     notify: [],
     ...CODEX_ISOLATION_CONFIG,
+    ...CODEX_NO_DELEGATION,
   };
   const allMcpServers = Object.keys(asRecord(read?.config?.mcp_servers) ?? {}).sort();
   for (const name of allMcpServers) {
@@ -686,7 +709,7 @@ export async function checkCodexCompatibility(
   const capabilities = {
     apps: Boolean(features.apps),
     hooks: Boolean(features.hooks),
-    multiAgent: Boolean(features.multi_agent),
+    multiAgent: false, // The studio never delegates to native child threads.
   };
   const response = await server.request<{
     thread?: { id?: string };
