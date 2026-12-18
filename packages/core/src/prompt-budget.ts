@@ -247,7 +247,7 @@ export function buildRepairPrompt(
 ): string {
   const detailsBlock = feedback.details.slice(0, 12).map((d) => `- ${d}`).join("\n");
   return [
-    `Automatic self-repair attempt #${feedback.round} for your previous change ("${command.prompt}").`,
+    `Automatic self-repair attempt #${feedback.round} for your previous change ("${buildUserPrompt(command)}").`,
     `Stage failed: ${feedback.stage}`,
     `Summary: ${feedback.summary}`,
     detailsBlock ? `Diagnostics:\n${detailsBlock}` : "",

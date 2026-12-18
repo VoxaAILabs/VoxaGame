@@ -7,6 +7,7 @@ import {
   auditSystemPromptBudget,
   buildCreatorReportingPromptBlock,
   buildSystemPrompt,
+  buildRepairPrompt,
   comparePromptBudgetBreakdowns,
   computePromptBudgetBreakdown,
   estimatePromptTokensFromBytes,
@@ -497,4 +498,16 @@ describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool s
     expect(threeCreatorMd).not.toMatch(/createStageDirectEditBridge|generate_ui_skin|BoxGeometry/i);
     expect(gameStudioMd).not.toMatch(/generate_ui_skin|RuntimeReplayBookmark/i);
   });
+});
+
+it("retains the selected object and canvas annotations in self-repair requests", () => {
+  const prompt = buildRepairPrompt({
+    commandId: "act", projectId: "game", kind: "edit", workerEpoch: 1, expectedCasVersion: 1, expectedRevision: 1,
+    createdAt: "2026-12-01T00:00:00Z", expiresAt: "2026-12-01T00:30:00Z",
+    prompt: "只改这里的颜色", selectedObject: { sceneId: "main", objectId: "ring", kind: "shape", label: "内环" },
+    annotations: [{ id: "a", note: "不要动外圈", bounds: { x: 0, y: 0, w: 0.25, h: 0.25 } }],
+  }, { round: 1, stage: "build", summary: "Syntax", details: ["Missing comma"] });
+  for (const part of ["只改这里的颜色", "objectId=ring", "内环", "不要动外圈", "Missing comma"]) {
+    expect(prompt).toContain(part);
+  }
 });
