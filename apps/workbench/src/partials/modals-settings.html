@@ -137,6 +137,10 @@
                   <input type="checkbox" id="chk-codex-image" checked />
                   <span data-i18n="settings.codexImageEnable">启用 Codex 图片生成能力（可在「服务商 → 默认模型」中选用）</span>
                 </label>
+                <label class="toggle-row">
+                  <input id="chk-codex-repair-assist" type="checkbox" disabled />
+                  <span id="codex-repair-assist-label"></span>
+                </label>
               </div>
             </section>
 
@@ -195,10 +199,6 @@
                   </label>
                 </div>
 
-                <label class="field-label">
-                  <input id="chk-codex-repair-assist" type="checkbox" disabled />
-                  <span id="codex-repair-assist-label"></span>
-                </label>
                 <div class="field-label">
                   <span data-i18n="settings.codexMcpAllowlist">外部 MCP 白名单（默认全关，递归挂载 VoxaGame 已被禁止）</span>
                   <div class="codex-mcp-list" id="codex-mcp-list">

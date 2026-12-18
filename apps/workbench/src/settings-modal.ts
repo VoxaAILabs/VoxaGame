@@ -131,7 +131,16 @@ export function createSettingsModal(context: SettingsModalContext) {
     return i18n.refreshSystemLocale(document);
   }
 
+  function renderRepairPermissionLabel(): void {
+    const label = document.getElementById("codex-repair-assist-label");
+    if (label) label.textContent = tr(
+      "允许本项目在私稿修复时额外调用一次当前模型做只读诊断，可能收费。只发送错误类别和错误码。需 Codex 0.178.0 支持隔离，可随时撤回。",
+      "Allow one extra, potentially billable call to the current model per private repair. Read-only diagnostics use only error categories and codes. Requires isolated Codex 0.178.0. Revoke anytime.",
+    );
+  }
+
   function rerenderSettingsDynamicLocale(): void {
+    renderRepairPermissionLabel();
     updateAiFooterChrome();
     updateSettingsNavBadges();
     autosave.updateAutosaveStatusFooter();
@@ -665,7 +674,15 @@ export function createSettingsModal(context: SettingsModalContext) {
     dom.chkCodexEnabled.checked = settingsState.aiSettings.codex.enabled;
     dom.chkCodexImage.checked = settingsState.aiSettings.codex.imageGenerationEnabled;
     dom.selCodexEffort.value = settingsState.aiSettings.codex.reasoningEffort ?? "";
-    dom.selCodexSpeed.value = settingsState.aiSettings.codex.serviceTier ?? "";
+    const speed = settingsState.aiSettings.codex.serviceTier;
+    dom.selCodexSpeed.querySelector("option[data-retained]")?.remove();
+    if (speed && ![...dom.selCodexSpeed.options].some(option => option.value === speed)) {
+      const option = document.createElement("option");
+      option.value = option.textContent = speed;
+      option.dataset.retained = "true";
+      dom.selCodexSpeed.appendChild(option);
+    }
+    dom.selCodexSpeed.value = speed ?? "";
     dom.inpCodexBinary.value = settingsState.aiSettings.codex.binaryPath ?? "";
     dom.selCodexWebSearch.value = settingsState.aiSettings.codex.webSearchMode ?? "cached";
     const projectId = projectState.snapshot?.project.projectId ?? null;
@@ -681,11 +698,7 @@ export function createSettingsModal(context: SettingsModalContext) {
       assist.disabled = !projectId;
       assist.checked = projectPermissions?.repairAssistance === "allow-billable-read-only";
     }
-    const label = document.getElementById("codex-repair-assist-label");
-    if (label) label.textContent = tr(
-      "允许本项目在私稿修复时额外调用一次当前模型做只读诊断，可能收费。仅发送错误类别和错误码。限支持隔离的 Codex 0.178.0，授权可随时撤回。",
-      "Allow one extra, potentially billable call to the current model per private repair. Read-only diagnostics use only error categories and codes. Requires isolated Codex 0.178.0. Revoke anytime.",
-    );
+    renderRepairPermissionLabel();
 
     const cc: NonNullable<AiSettings["claudeCode"]> =
       settingsState.aiSettings.claudeCode ?? { ...DEFAULT_CLAUDE_CODE_SETTINGS };

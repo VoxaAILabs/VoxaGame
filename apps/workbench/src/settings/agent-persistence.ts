@@ -23,7 +23,6 @@ import {
   resolveAntigravityModelEfforts,
   resolveByokEffortsForSettings,
   resolveClaudeCodeModelEfforts,
-  resolveCodexModelEfforts,
   sanitizeEffortForModel,
 } from "../model-switcher/effort-catalog.js";
 import { AI_SETTINGS_UPDATED_EVENT, enqueueAiSettingsWrite } from "./ai-settings-sync.js";
@@ -357,10 +356,10 @@ export function createAgentAutosaveController(
     const claudeModelId = localState.claudeModelEdited
       ? (dom.selClaudeModel?.value || undefined)
       : (settingsState.aiSettings.claudeCode?.modelId || undefined);
-    const codexEffort = sanitizeEffortForModel(dom.selCodexEffort?.value,
-      resolveCodexModelEfforts(codexModelId, localState.codexStatus));
+    // A project permission save must not rewrite a selected effort when
+    // the live catalog is incomplete, stale or still loading.
+    const codexEffort = dom.selCodexEffort?.value.trim() || undefined;
     const claudeEffort = sanitizeEffortForModel(localState.claudeEffortDraft, resolveClaudeCodeModelEfforts(claudeModelId));
-    if (dom.selCodexEffort) dom.selCodexEffort.value = codexEffort ?? "";
     localState.claudeEffortDraft = claudeEffort ?? "";
     localState.antigravityEffortDraft = agEffort ?? "";
 
@@ -448,8 +447,6 @@ export function createAgentAutosaveController(
           promoteSelectedByok: shouldPromoteByok,
         });
         // The catalog can finish refreshing while this form snapshot waits behind an earlier write.
-        nextSettings.codex.reasoningEffort = sanitizeEffortForModel(captured.codexEffort,
-          resolveCodexModelEfforts(captured.codexModelId, localState.codexStatus));
         const antigravity = nextSettings.acp?.agents.antigravity;
         if (antigravity) antigravity.effort = sanitizeEffortForModel(captured.agEffort,
           resolveAntigravityModelEfforts(captured.agModelId, localState.antigravityStatus));

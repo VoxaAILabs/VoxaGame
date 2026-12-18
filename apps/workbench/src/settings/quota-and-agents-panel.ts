@@ -635,15 +635,20 @@ export function createAgentsPanelController(
   }
 
   function renderCodexEffortOptions(modelId: string, preference: string | undefined): void {
-    const levels = resolveCodexModelEfforts(modelId, localState.codexStatus);
+    const status = localState.codexStatus;
+    const target = modelId || status?.models.find(model => model.isDefault)?.id;
+    const levels = resolveCodexModelEfforts(target, status);
+    const retained = preference && !levels.includes(preference) ? preference : undefined;
+    if (retained) levels.push(retained);
     const options = ["", ...levels].map((level) => {
       const option = document.createElement("option");
       option.value = level;
-      option.textContent = level ? `${getThinkingShortLabel(level)} (${level})` : tr("自动", "Auto");
+      option.textContent = level === retained ? tr(`${level}（当前设置，未核实）`, `${level} (current, unverified)`) :
+        level ? `${getThinkingShortLabel(level)} (${level})` : tr("自动", "Auto");
       return option;
     });
     dom.selCodexEffort.replaceChildren(...options);
-    dom.selCodexEffort.value = sanitizeEffortForModel(preference, levels) ?? "";
+    dom.selCodexEffort.value = preference ?? "";
   }
 
   function renderCodexStatusBox(initial?: { modelId: string; allowedMcpServers: readonly string[] }): void {
@@ -677,15 +682,18 @@ export function createAgentsPanelController(
     if (modelId && !models.some((model) => model.id === modelId)) {
       models.unshift({ id: modelId, displayName: modelId, reasoningEfforts: [], serviceTiers: [] });
     }
-    if (!models.length) models.push({ id: "gpt-6.2-sol", displayName: tr("默认模型", "Default Model"), reasoningEfforts: [], serviceTiers: [] });
+    const automatic = document.createElement("option");
+    automatic.value = "";
+    automatic.textContent = tr("跟随 Codex 默认模型", "Use Codex default");
+    dom.selCodexModel.appendChild(automatic);
     for (const m of models) {
       const opt = document.createElement("option");
       opt.value = m.id;
       opt.textContent = `${m.displayName} (${m.id})`;
       dom.selCodexModel.appendChild(opt);
     }
-    if (modelId) dom.selCodexModel.value = modelId;
-    renderCodexEffortOptions(modelId, initial || !localState.codexModelEdited
+    dom.selCodexModel.value = modelId;
+    renderCodexEffortOptions(modelId, initial
       ? settingsState.aiSettings.codex.reasoningEffort : dom.selCodexEffort.value);
 
     const caps = st?.capabilities;
