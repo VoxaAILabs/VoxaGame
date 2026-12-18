@@ -1,8 +1,9 @@
-import { createRestrictedWorkspaceOps, mediaPermissionDigest, permittedStageModel, stageModelPlan,
+import { LocalCasStore, createRestrictedWorkspaceOps, mediaPermissionDigest, permittedStageModel, stageModelPlan,
   type MediaJobJournal, type PaidMediaAuthorization } from "@pressmake/core";
 import { executeUnifiedHostTool, generateModel3dWithJournal, resumeModel3dWithJournal,
   type GenerateModel3dWithJournalParams, type MediaJobJournalLike, type UnifiedHostGenerateModel3dArgs } from "@pressmake/agent";
 import { createHash, randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { app } from "electron";
 import { modelFailure, providerFailure } from "./local-3d-failure.js";
@@ -61,6 +62,7 @@ import {
   truncateCreationDiagnostic,
   type AcpAgentSettings,
   type AiEngineMode,
+  type AiRepairFeedback,
   type AiSettings,
   type BlenderAssetExecutor,
   type BlenderCapabilityReport,
@@ -91,6 +93,7 @@ import type {
   ByokModelCacheEntry,
   MainAgentTurnRequest,
   ProviderSessionHost,
+  SessionBinding,
   ResolvedDesktopLlmEndpoint,
 } from "./types.js";
 
@@ -751,15 +754,7 @@ export function buildStageExecutionReceipt(params: {
 }
 
 type Continuity = NonNullable<StageExecutionReceipt["continuity"]>;
-type SessionBinding = {
-  revision: number;
-  identity: string;
-  isolation: string;
-  workspace: string;
-  tools: string;
-};
 const sessionBindings = new WeakMap<CodexCodingSession, SessionBinding>();
-const forkBindings = new WeakMap<ProviderSessionHost, Map<string, SessionBinding>>();
 const hashBinding = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export function checkSessionBinding(previous: SessionBinding | undefined, requested: SessionBinding): Continuity {
@@ -770,6 +765,17 @@ export function checkSessionBinding(previous: SessionBinding | undefined, reques
   if (previous.isolation !== requested.isolation) return "isolation_changed";
   if (previous.tools !== requested.tools) return "tools_changed";
   return "continued";
+}
+
+// Called only for a private worker repair with a matching one-use Main
+// snapshot. Older hosts put the seal in its own diagnostic entry. No part of
+// the prompt, summary, console text or model transcript is searched for it.
+function matchesRepairSeal(feedback: AiRepairFeedback, digest: string): boolean {
+  const typed = feedback.candidateSourceDigest;
+  if (typed !== undefined && typed !== digest) return false;
+  const seals = feedback.details.filter(line => /^\s*candidateSourceDigest\s*=/i.test(line));
+  if (!seals.length) return typed === digest;
+  return seals.length === 1 && seals[0] === "candidateSourceDigest=" + digest;
 }
 
 type ChatDeps = Pick<ProviderSessionHost, "getAiSecret" | "byokModelsCache"> & {
@@ -1268,6 +1274,7 @@ export async function runDesktopAgentTurn(
     }
     const sfxIntent = resolveAudioIntentPolicy({
       capability: "sfx",
+      ...(audioIntents.sfx ? { earlierExternalIntent: audioIntents.sfx } : {}),
       settings,
       capabilities: mediaCaps,
       credentialsUnreadable,
@@ -1276,6 +1283,7 @@ export async function runDesktopAgentTurn(
     });
     const musicIntent = resolveAudioIntentPolicy({
       capability: "music",
+      ...(audioIntents.music ? { earlierExternalIntent: audioIntents.music } : {}),
       settings,
       capabilities: mediaCaps,
       credentialsUnreadable,
@@ -1297,13 +1305,21 @@ export async function runDesktopAgentTurn(
             reasonCode: decision.reasonCode,
             userNotice: decision.userNotice,
           };
-    // Keep SFX/Music callbacks wired whenever usable OR an external intent is retained/unavailable
-    // so capability filtering never drops audio status or forces silent procedural fallback.
-    const wireSfxCallback = mediaCaps.sfxAvailable || !sfxIntent.allowed;
-    const wireMusicCallback = mediaCaps.musicAvailable || !musicIntent.allowed;
+    // Keep retained provider intent visible even if credentials are missing.
+    // An unavailable provider is diagnostic information, never a generation grant.
+    const audioProviders = {
+      ...(!blocked.includes("sfx") ? { sfx: toUnifiedAudioInfo(sfxIntent) } : {}),
+      ...(!blocked.includes("music") ? { music: toUnifiedAudioInfo(musicIntent) } : {}),
+    };
+    const wireSfxCallback = audioProviders.sfx && mediaCaps.sfxAvailable && sfxIntent.allowed;
+    const wireMusicCallback = audioProviders.music && mediaCaps.musicAvailable && musicIntent.allowed;
 
     const noticeScope = params.request.attemptId;
-    const hostToolCallbacks: UnifiedHostToolCallbacks & { authorizeProceduralAudio: (kind: AudioCapability) => void } = {
+    const hostToolCallbacks: UnifiedHostToolCallbacks & {
+      authorizeProceduralAudio: (kind: AudioCapability) => void;
+      audioProviders: typeof audioProviders;
+    } = {
+      audioProviders,
       ...(stageRouting ? {
         produceStageAsset: stageRouting.produceStageAsset ?? (async () => {
           throw new Error("No active stage asset workspace lease");
@@ -1424,7 +1440,8 @@ export async function runDesktopAgentTurn(
         const id = result.sessionId ?? args.sessionId;
         if (result.ok && args.action === "open" && (snapshots.size || routing?.continuation)) timer.mark("reopen");
         if (result.screenshotDataUrls?.length) timer.mark("firstBrowserFrame");
-        const realInput = result.actionResults?.some(step => step.ok && ["key", "click", "drag"].includes(step.type));
+        const realInput = args.action === "act" &&
+          result.actionResults?.some(step => step.ok && ["key", "click", "drag", "chord"].includes(step.type));
         if (realInput) timer.mark("inputDelivered");
         if (id && result.snapshot) {
           const digest = hashBinding(result.snapshot);
@@ -1612,10 +1629,7 @@ export async function runDesktopAgentTurn(
             blockedMediaKinds: params.request.blockedMediaKinds,
             engineId: params.project.engineId,
             toolSurface,
-            audioProviders: {
-              sfx: toUnifiedAudioInfo(sfxIntent),
-              music: toUnifiedAudioInfo(musicIntent),
-            },
+            audioProviders,
             callbacks: effectiveHostToolCallbacks,
           })
         : "";
@@ -1682,20 +1696,48 @@ export async function runDesktopAgentTurn(
 
     providerStarted = Date.now();
     timer.summary.queueMs = Math.max(0, providerStarted - stageStartedAt);
-    const bindings = forkBindings.get(host) ?? new Map<string, SessionBinding>();
+    const slot = refinement ? host.repairSlot : undefined;
+    // Claim before any await. At most the immediately preceding draft can be
+    // resumed, and a rejected, cancelled or mismatched request consumes it.
+    const pending = slot?.pending;
+    // CLI subscriptions do not provide an enforceable per-call USD quote.
+    // A later copy of routing must not be able to erase an earlier limit.
+    const assistanceBudgetAvailable = !slot?.budgetLimited && routing?.mediaBudgetAvailable === true &&
+      [routing, params.stageRouting, stageRouting].every(r => r?.deepCreationBudget?.maxCostUsd === undefined &&
+        r?.deepCreationBudget?.maxRefinementRounds !== 0) && params.stageRouting?.mediaBudgetAvailable !== false;
+    if (slot) delete slot.pending;
+    const snapshotHash = (snapshot: CodingRunResult["snapshot"]) => {
+      const { creationStage: _stage, ...saved } = snapshot;
+      return hashBinding(saved);
+    };
+    // Paths can be reused after cleanup. Check both private directories
+    // without tying the draft to the lifetime of a pooled CLI process.
+    const draftOwner = async () => {
+      const tmp = params.request.privateTmpDir;
+      if (!tmp) return;
+      const stats = await Promise.all([params.request.workspaceDir, tmp].map(dir => lstat(dir, { bigint: true })))
+        .catch(() => undefined);
+      if (!stats?.every(st => st.isDirectory())) return;
+      return hashBinding(stats.map(st => [String(st.dev), String(st.ino), String(st.birthtimeNs)]));
+    };
+    const draftDigest = () => new LocalCasStore(params.request.workspaceDir)
+      .computeSourceDigest(params.request.workspaceDir, signal).catch(() => undefined);
     const bindSession = (provider: string, model: string): SessionBinding => ({
       revision: params.request.baseRevision ?? 0,
       identity: hashBinding([projectId, routing?.projectSessionId, routing?.jobId, token, lease,
-        params.request.baseSourceRev, provider, model]),
+        params.request.baseSourceRev, provider, model, ...(refinement ? [params.project.engineId,
+          params.request.nextRevision, command.expectedRevision, command.expectedCasVersion, command.workerEpoch,
+          params.request.resumeFromCandidateSourceRev, settings.codex.reasoningEffort, settings.codex.serviceTier] : [])]),
       workspace: hashBinding([params.request.workspaceDir, params.request.privateTmpDir]),
       isolation: hashBinding([CODEX_MEMORY_ISOLATION_VERSION, settings.codex.projectPermissions[projectId],
         settings.codex.binaryPath, settings.codex.webSearchMode, settings.codex.imageGenerationEnabled,
-        settings.acp, refinement, mediaPermissionDigest(mediaPolicy)]),
+        settings.acp, refinement, mediaPermissionDigest(mediaPolicy), ...(refinement ? [blocked, routing?.mediaScope,
+          routing?.mediaBudgetAvailable, settings.customInstructions, toolSurface, audioProviders] : [])]),
       tools: hashBinding(buildCodexDynamicToolSpecs({ mode: turnMode, toolSurface,
         engineId: params.project.engineId, callbacks: effectiveHostToolCallbacks, mediaPolicy, blockedMediaKinds: blocked })),
     });
-    // Only the Host's checkpoint or the failed private attempt can seed a fork.
-    // Pi's full session tree contains old tool results and cwd, so it uses the structured handoff.
+    // Ordinary edits may use their own snapshots. No staged history is
+    // portable across providers, critics, jobs or unverified CLI accounts.
     const continuation = (provider: string, model?: string) => {
       const snapshot = params.initialSnapshot;
       if (!snapshot) return {};
@@ -1703,37 +1745,45 @@ export async function runDesktopAgentTurn(
         continuity = "provider_changed";
         return {};
       }
-      if (!stageRouting) return snapshot.creationStage ? {} : { initialSnapshot: snapshot };
-      if (!refinement || !model || model === "default" ||
-          (snapshot.creationStage !== "bootstrap-playable" && snapshot.creationStage !== "targeted-refinement") ||
-          (snapshot.adapterKind !== "codex-cli" && snapshot.adapterKind !== "acp-cli") ||
-          snapshot.adapterKind !== resolvedStageTarget?.engine ||
-          snapshot.restoreCapability !== "full" || !snapshot.cliSessionId) return {};
-      const binding = bindings.get(snapshot.cliSessionId);
-      continuity = checkSessionBinding(binding, bindSession(provider, model));
+      if (stageRouting || snapshot.creationStage) return {};
+      return { initialSnapshot: snapshot };
+    };
+    const restoreRepair = async (binding: SessionBinding) => {
+      const snapshot = params.initialSnapshot;
+      const feedback = params.request.repairFeedback;
+      if (!slot || slot.authority.signal.aborted || !pending?.context || !feedback || signal.aborted ||
+          command.kind !== "edit" || !routing?.projectSessionId || !routing.jobId ||
+          snapshot?.creationStage !== "targeted-refinement" || snapshot.adapterKind !== "codex-cli" ||
+          !snapshot.cliSessionId || snapshot.restoreCapability !== "full" ||
+          snapshotHash(snapshot) !== pending.snapshotHash) return {};
+      continuity = checkSessionBinding(pending.binding, binding);
       if (continuity !== "continued") return {};
-      try {
-        const payload = JSON.parse(snapshot.payloadJson);
-        const revision = params.request.repairFeedback ? params.request.nextRevision : params.request.baseRevision;
-        if (payload.revision !== revision) {
-          continuity = "revision_changed";
-          return {};
-        }
-        if (snapshot.adapterKind === "codex-cli" && payload.memoryIsolationVersion !== CODEX_MEMORY_ISOLATION_VERSION) {
-          continuity = "isolation_changed";
-          return {};
-        }
-        if (snapshot.adapterKind === "codex-cli" && !/^[a-f0-9]{64}$/.test(payload.toolSignature)) {
-          continuity = "tools_changed";
-          return {};
-        }
-        const { revision: saved, memoryIsolationVersion, toolSignature, lastTurnId, agentId } = payload;
-        const payloadJson = JSON.stringify({ revision: saved, memoryIsolationVersion, toolSignature, lastTurnId, agentId, transcript: [] });
-        return { initialSnapshot: { ...snapshot, payloadJson } };
-      } catch {
+      if (await draftOwner() !== pending.owner) {
+        continuity = "workspace_changed";
+        return {};
+      }
+      const digest = pending.sourceDigest;
+      if (!matchesRepairSeal(feedback, digest) || await draftDigest() !== digest) {
+        continuity = "revision_changed";
+        return {};
+      }
+      if (slot.authority.signal.aborted || signal.aborted) {
         continuity = "missing_identity";
         return {};
       }
+      const { revision, memoryIsolationVersion, toolSignature, lastTurnId } = JSON.parse(snapshot.payloadJson);
+      if (revision !== params.request.nextRevision || !lastTurnId ||
+          memoryIsolationVersion !== CODEX_MEMORY_ISOLATION_VERSION || !/^[a-f0-9]{64}$/.test(toolSignature)) {
+        continuity = "missing_identity";
+        return {};
+      }
+      const payloadJson = JSON.stringify({ revision, memoryIsolationVersion, toolSignature, lastTurnId, transcript: [] });
+      const consent = settings.codex.projectPermissions[projectId]?.repairAssistance;
+      const permitted = Object.hasOwn(settings.codex.projectPermissions, projectId) &&
+        consent === "allow-billable-read-only" && !slot?.authority.signal.aborted &&
+        pending.assistanceBudgetAvailable && assistanceBudgetAvailable;
+      return { initialSnapshot: { ...snapshot, payloadJson }, privateRepair: { ...pending.context, lifetime: slot.authority.signal },
+        ...(slot && permitted ? { assistanceGrant: slot.authority.signal } : {}) };
     };
     let result: CodingRunResult;
     const effectiveEngine: AiEngineMode = resolvedStageTarget?.engine ?? settings.activeEngine;
@@ -1778,7 +1828,7 @@ export async function runDesktopAgentTurn(
         toolSurface,
         sandboxBaseDir,
         ...(params.workspaceDir ? { projectDir: params.workspaceDir } : {}),
-        ...continuation("codex-cli", effectiveCodexModel),
+        ...(refinement ? await restoreRepair(binding) : continuation("codex-cli", effectiveCodexModel)),
       });
       if (isExecuteMode && !refinement) {
         host.codexAttempts.delete(attemptKey);
@@ -1794,7 +1844,21 @@ export async function runDesktopAgentTurn(
         ? { ...effectiveRequest, baseRevision: params.request.nextRevision! } : effectiveRequest,
         safeOnEvent, effectiveHostToolCallbacks, { toolSurface, runId });
       const telemetry = activeSession.getLastRunTelemetry();
-      if ((privateContinuation || (refinement && continuity === "continued")) && !telemetry.threadForked) continuity = "fork_declined";
+      if ((privateContinuation || (refinement && continuity === "continued")) && !telemetry.threadForked) {
+        continuity = telemetry.forkRequested ? "fork_declined" : "missing_identity";
+      }
+      if (slot && !slot.authority.signal.aborted && !params.request.repairFeedback && !signal.aborted && result.settled && !result.cancelled &&
+          !result.errorMessage && result.snapshot.adapterKind === "codex-cli" && result.snapshot.restoreCapability === "full" &&
+          telemetry.repairIdentity && telemetry.repairProvider && result.modelId !== "unknown") {
+        const [owner, sourceDigest] = await Promise.all([draftOwner(), draftDigest()]);
+        if (owner && sourceDigest && !signal.aborted && !slot.authority.signal.aborted) {
+          const handoff = redactSecrets(JSON.stringify({ ...telemetry.repairProgress, sourceDigest,
+            progress: result.finalText.slice(-3000), successfulHostActions: telemetry.successfulHostActions }), allSecrets);
+          slot.pending = { binding, snapshotHash: snapshotHash(redactSessionSnapshot(result.snapshot, allSecrets)),
+            owner, sourceDigest, assistanceBudgetAvailable,
+            context: { identity: telemetry.repairIdentity, provider: telemetry.repairProvider, handoff } };
+        }
+      }
       if (isExecuteMode && !refinement && result.settled && !result.cancelled && !result.errorMessage &&
           telemetry.materializationStrategy === "in-place") sessionBindings.set(activeSession, binding);
       else sessionBindings.delete(activeSession);
@@ -1879,13 +1943,6 @@ export async function runDesktopAgentTurn(
       result = await session.run(effectiveRequest, safeOnEvent);
     }
 
-    if (refinement && result.settled && !result.cancelled && !result.errorMessage &&
-        (result.snapshot.adapterKind === "codex-cli" || result.snapshot.adapterKind === "acp-cli") &&
-        result.snapshot.cliSessionId && result.snapshot.restoreCapability === "full") {
-      bindings.set(result.snapshot.cliSessionId, bindSession(result.snapshot.provider, result.snapshot.modelId));
-      if (bindings.size > 32) bindings.delete(bindings.keys().next().value!);
-      forkBindings.set(host, bindings);
-    }
     if (awaitingImage && !result.cancelled && result.settled) timer.mark("providerReceipt");
     timer.summary.modelWaitMs = Math.max(0, Date.now() - providerStarted - timer.summary.toolRoundTripMs);
     flushStreamRedactor();

@@ -205,6 +205,8 @@ export const GeneratedTurnImageSchema = z.object({
 export type GeneratedTurnImage = z.infer<typeof GeneratedTurnImageSchema>;
 
 export const AiRepairFeedbackSchema = z.object({
+  /** Source sealed by the host before this private repair. Never extract from the prompt. */
+  candidateSourceDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   round: z.number().int().positive(),
   stage: z.enum(["validation", "build", "playtest"]),
   summary: z.string().min(1),
@@ -615,6 +617,8 @@ export const MediaCapabilitiesStatusSchema = z.object({
 export type MediaCapabilitiesStatus = z.infer<typeof MediaCapabilitiesStatusSchema>;
 
 export const CodexProjectPermissionsSchema = z.object({
+  /** Authorize at most one additional billed text consultation per verified private repair. */
+  repairAssistance: z.literal("allow-billable-read-only").optional(),
   shellNetworkMode: z.enum(["disabled", "project-allowed"]).default("disabled"),
   allowedMcpServers: z.array(z.string().min(1).max(128)).default([]),
 });
@@ -778,6 +782,8 @@ export const CodexModelInfoSchema = z.object({
 export type CodexModelInfo = z.infer<typeof CodexModelInfoSchema>;
 
 export const CodexDiscoveryStatusSchema = z.object({
+  /** Offline model tool catalog only. Effective thread isolation is rechecked at dispatch. */
+  toolFreeRepairModel: z.string().min(1).optional(),
   found: z.boolean(),
   binaryPath: z.string().nullable(),
   realPath: z.string().nullable(),

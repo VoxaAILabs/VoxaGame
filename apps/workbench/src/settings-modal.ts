@@ -665,7 +665,15 @@ export function createSettingsModal(context: SettingsModalContext) {
     dom.chkCodexEnabled.checked = settingsState.aiSettings.codex.enabled;
     dom.chkCodexImage.checked = settingsState.aiSettings.codex.imageGenerationEnabled;
     dom.selCodexEffort.value = settingsState.aiSettings.codex.reasoningEffort ?? "";
-    dom.selCodexSpeed.value = settingsState.aiSettings.codex.serviceTier ?? "";
+    const speed = settingsState.aiSettings.codex.serviceTier;
+    dom.selCodexSpeed.querySelector("option[data-retained]")?.remove();
+    if (speed && ![...dom.selCodexSpeed.options].some(option => option.value === speed)) {
+      const option = document.createElement("option");
+      option.value = option.textContent = speed;
+      option.dataset.retained = "true";
+      dom.selCodexSpeed.appendChild(option);
+    }
+    dom.selCodexSpeed.value = speed ?? "";
     dom.inpCodexBinary.value = settingsState.aiSettings.codex.binaryPath ?? "";
     dom.selCodexWebSearch.value = settingsState.aiSettings.codex.webSearchMode ?? "cached";
     const projectId = projectState.snapshot?.project.projectId ?? null;
@@ -676,6 +684,11 @@ export function createSettingsModal(context: SettingsModalContext) {
       : undefined;
     dom.selCodexNetwork.value = projectPermissions?.shellNetworkMode ?? "disabled";
     dom.selCodexNetwork.disabled = projectId === null;
+    const assist = document.querySelector<HTMLInputElement>("#chk-codex-repair-assist");
+    if (assist) {
+      assist.disabled = true;
+      assist.checked = projectPermissions?.repairAssistance === "allow-billable-read-only";
+    }
 
     const cc: NonNullable<AiSettings["claudeCode"]> =
       settingsState.aiSettings.claudeCode ?? { ...DEFAULT_CLAUDE_CODE_SETTINGS };
@@ -1045,6 +1058,10 @@ export function createSettingsModal(context: SettingsModalContext) {
     dom.selCodexEffort.addEventListener("change", () => autosave.triggerImmediateAgentAutosave());
     dom.selCodexSpeed.addEventListener("change", () => autosave.triggerImmediateAgentAutosave());
     dom.selCodexWebSearch.addEventListener("change", () => autosave.triggerImmediateAgentAutosave());
+    document.getElementById("chk-codex-repair-assist")?.addEventListener("change", () => {
+      agentsPanel.renderRepairPermission();
+      autosave.triggerImmediateAgentAutosave();
+    });
     dom.selCodexNetwork.addEventListener("change", () => autosave.triggerImmediateAgentAutosave());
     dom.codexMcpList.addEventListener("change", (ev) => {
       if ((ev.target as HTMLElement | null)?.tagName === "INPUT") {

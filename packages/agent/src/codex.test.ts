@@ -1549,6 +1549,7 @@ rl.on("line", (line) => {
     send({
       id: msg.id,
       result: {
+        model: msg.params.model, modelProvider: "fixture",
         thread: { id: lastThreadId, cwd: process.env.FAKE_STALE_CWD && msg.method === "thread/fork" ? "/previous" : lastCandidate },
         approvalPolicy: msg.params.approvalPolicy,
         activePermissionProfile: { id: lastPermissions },
@@ -1707,7 +1708,7 @@ rl.on("line", (line) => {
     });
     expect(disc.compatible).toBe(true);
     expect(disc.discoveredMcpServers).toEqual(["blender_mcp"]);
-    expect(disc.capabilities).toEqual({ apps: true, hooks: true, multiAgent: true });
+    expect(disc.capabilities).toEqual({ apps: true, hooks: true, multiAgent: false });
     expect(disc.models[0]?.serviceTiers).toEqual([
       { id: "priority", name: "Fast", description: "2x speed" },
       { id: "ultrafast", name: "Ultrafast", description: "Fastest responses" },
@@ -1744,7 +1745,9 @@ rl.on("line", (line) => {
         dir = projectDir,
         env: Record<string, string> = baseEnv,
         serviceTier?: string,
+        privateRepair?: { identity: string; provider: string; handoff: string },
       ) => new CodexCodingSession({
+        ...(privateRepair ? { privateRepair } : {}),
         modelId: "gpt-6.2-sol",
         ...(serviceTier ? { serviceTier } : {}),
         serverPool: pool,
@@ -1906,10 +1909,22 @@ rl.on("line", (line) => {
         const stage = await candidate(`run-${process.pid}-${randomUUID()}`);
         await chmod(stage.base, 0o700);
         const author = makeSession(repair.snapshot, stage.workspaceDir, { ...baseEnv, FAKE_STALE_CWD: stale ? "1" : "" });
-        const result = await author.run({ ...run2, ...stage, baseRevision: 5, nextRevision: 6,
-          userAttachments: Array.from({ length: 8 }, (_, i) => ({ id: String(i), mediaType: "image/png",
+        const draft = { ...run2, ...stage, baseRevision: 5, nextRevision: 6,
+          userAttachments: Array.from({ length: 8 }, (_, i) => ({ id: String(i), mediaType: "image/png" as const,
             dataUrl: "data:image/png;base64," + pngB64 })),
-          stageRouting: { stage: "targeted-refinement", isolatedRefinement: true } });
+          stageRouting: { stage: "targeted-refinement", isolatedRefinement: true } } as const;
+        const fresh = await author.run(draft);
+        expect(fresh.settled, fresh.errorMessage).toBe(true);
+        // A snapshot from an ordinary edit cannot seed a private fork.
+        expect(meta(fresh).method).toBe("thread/start");
+        const context = author.getLastRunTelemetry();
+        expect(context.repairIdentity).toBeTruthy();
+        const next = makeSession(fresh.snapshot, stage.workspaceDir, baseEnv, undefined, {
+          identity: context.repairIdentity!, provider: context.repairProvider!, handoff: "draft",
+        });
+        const result = await next.run({ ...draft, repairFeedback: {
+          stage: "validation", round: 1, summary: "fix", details: [],
+        } });
         expect(result.settled, result.errorMessage).toBe(true);
         expect(meta(result)).toMatchObject({
           method: stale ? "thread/start" : "thread/fork", candidate: stage.workspaceDir, inputImages: 8,
@@ -2271,6 +2286,9 @@ rl.on("line", (line) => {
     expect(workspaceRequests[0]?.config["features.image_generation"]).toBe(true);
     expect(workspaceRequests[1]?.config["features.image_generation"]).toBe(false);
     for (const entry of entries) {
+      expect(entry.config).toMatchObject({
+        "features.multi_agent": false, "features.multi_agent_v2": false, "agents.enabled": false,
+      });
       expect(entry.config.project_doc_max_bytes).toBe(0);
       expect(entry.config["features.memories"], `${entry.method} (${entry.permissions})`).toBe(false);
       expect(entry.config["memories.use_memories"], `${entry.method} (${entry.permissions})`).toBe(false);

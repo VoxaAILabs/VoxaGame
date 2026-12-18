@@ -7,7 +7,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { scrubMediaProviderText, type CodexDiscoveryStatus, type CodexModelInfo } from "@pressmake/protocol";
-import { executionPolicyArgs, matchesExecutionPolicy, shellProbe, type ExecutionPolicy } from "./execution-policy.js";
+import { buildExecutionPolicy, executionPolicyArgs, matchesExecutionPolicy, shellProbe, type ExecutionPolicy } from "./execution-policy.js";
 import { redactSecrets } from "../redact.js";
 import {
   augmentPosixCodexPath,
@@ -21,6 +21,36 @@ const DEFAULT_RPC_TIMEOUT_MS = 45_000;
 const processExitChannel = channel("voxagame.codex.process-exit");
 
 export const CODEX_MEMORY_ISOLATION_VERSION = 2;
+// Older and newer tool registries have independent switches. Neither the
+// multiAgentMode prompt hint nor the feature list alone establishes isolation.
+export const CODEX_NO_DELEGATION = {
+  "features.multi_agent": false,
+  "features.multi_agent_v2": false,
+  "agents.enabled": false,
+} as const;
+
+// Only for the disposable diagnosis process. Apply this before it can load
+// a thread or receive data, then verify the resolved profile and thread flags.
+export const consultationStartupArgs = [
+  ...["shell_tool", "unified_exec", "shell_snapshot", "js_repl", "code_mode", "code_mode_host",
+    "image_generation", "view_image", "apps", "plugins", "hooks", "memories", "skill_mcp_dependency_install",
+    "browser_use", "computer_use", "in_app_browser", "remote_plugin", "sleep_tool", "apply_patch_freeform"]
+    .map(name => "features." + name + "=false"),
+  'web_search="disabled"', "notify=[]", "project_root_markers=[]",
+].flatMap(setting => ["-c", setting]);
+
+export function isCodexDelegation(method: string, params: Record<string, unknown>): boolean {
+  if (method === "thread/started") {
+    const thread = asRecord(params.thread);
+    return Boolean(thread?.parentThreadId || asRecord(thread?.source)?.subAgent);
+  }
+  const childItem = (value: unknown) =>
+    /^(collabagenttoolcall|subagentactivity)$/.test(String(asRecord(value)?.type).toLowerCase().replaceAll("_", ""));
+  if (childItem(params.item)) return true;
+  const items = asRecord(params.turn)?.items;
+  return Array.isArray(items) && items.some(childItem);
+}
+
 export const CODEX_ISOLATION_CONFIG = {
   project_doc_max_bytes: 0,
   "features.memories": false,
@@ -223,11 +253,12 @@ export class CodexAppServer {
 
   constructor(
     private readonly binaryPath: string,
-    cwd: string,
+    private readonly cwd: string,
     env: Record<string, string>,
     private handlers: CodexAppServerHandlers = {},
     private readonly spawnSpec?: CodexSpawnSpec,
     private readonly startupPolicy?: ExecutionPolicy,
+    readonly delegationConfig: Readonly<Partial<typeof CODEX_NO_DELEGATION>> = CODEX_NO_DELEGATION,
   ) {
     this.privateTmp = env.TMPDIR ?? env.TEMP;
     this.context = handlers.context ?? { runId: randomUUID(), stage: "standalone", cwd, pooled: false };
@@ -235,7 +266,10 @@ export class CodexAppServer {
       .filter(([name]) => /token|secret|password|credential|api[_-]?key/i.test(name))
       .map(([, value]) => value);
     const cmd = spawnSpec?.command ?? binaryPath;
-    const args = [...(spawnSpec?.args ?? ["app-server"]), ...(startupPolicy ? executionPolicyArgs(startupPolicy) : [])];
+    const args = [...(spawnSpec?.args ?? ["app-server"]),
+      ...Object.keys(delegationConfig).flatMap(key => ["-c", key + "=false"]),
+      ...(startupPolicy?.profile === "pressmake-plan-read-only" ? consultationStartupArgs : []),
+      ...(startupPolicy ? executionPolicyArgs(startupPolicy) : [])];
     const spawnEnv =
       !spawnSpec && process.platform !== "win32" && binaryPath
         ? {
@@ -367,7 +401,7 @@ export class CodexAppServer {
       if (this.startupPolicy.fingerprint !== policy.fingerprint) {
         sibling = new CodexAppServer(this.binaryPath, cwd, this.env, {
           context: { ...this.context, pooled: false },
-        }, this.spawnSpec, policy);
+        }, this.spawnSpec, policy, this.delegationConfig);
         signal.addEventListener("abort", abort, { once: true });
         await sibling.initialize(20_000);
         if (!matchesExecutionPolicy(await read(sibling), policy)) throw incompatible();
@@ -550,6 +584,41 @@ export class CodexAppServer {
     return this.closed || this.exiting || this.child.exitCode !== null || this.child.signalCode !== null;
   }
 
+  /** Only negotiate during process startup, never replay a thread, turn or
+   * tool. A legacy parser must explicitly reject a newer key. A diagnostic
+   * process must accept every restriction and never uses this fallback. */
+  async initializeForCreation(timeoutMs: number, replace: (server: CodexAppServer) => void) {
+    let current: CodexAppServer = this;
+    for (;;) {
+      try {
+        await current.initialize(timeoutMs);
+        return;
+      } catch (err) {
+        const message = current.stderrTail + "\n" + (err instanceof Error ? err.message : "");
+        const key = /unknown configuration field [`'"](agents\.enabled|features\.multi_agent_v2)[`'"] for -c/i
+          .exec(message)?.[1] as "agents.enabled" | "features.multi_agent_v2" | undefined;
+        if (!key || !Object.hasOwn(current.delegationConfig, key) || current.stopPromise ||
+            current.startupPolicy?.profile === "pressmake-plan-read-only") throw err;
+        const next = { ...current.delegationConfig };
+        delete next[key];
+        await current.stop();
+        current = new CodexAppServer(this.binaryPath, this.cwd, this.env, this.handlers, this.spawnSpec, this.startupPolicy, next);
+        replace(current);
+      }
+    }
+  }
+
+  /** Do not treat unsupported overrides as proof that the feature is off. */
+  delegationFor(config: Record<string, unknown> | undefined) {
+    const agents = asRecord(config?.agents);
+    const features = asRecord(config?.features);
+    if ((!Object.hasOwn(this.delegationConfig, "agents.enabled") && agents?.enabled === true) ||
+        (!Object.hasOwn(this.delegationConfig, "features.multi_agent_v2") && features?.multi_agent_v2 === true)) {
+      throw new CodexCompatibilityError("Cannot disable configured native delegation");
+    }
+    return this.delegationConfig;
+  }
+
   async initialize(timeoutMs = DEFAULT_RPC_TIMEOUT_MS): Promise<Record<string, unknown>> {
     const res = await this.request<Record<string, unknown>>(
       "initialize",
@@ -676,6 +745,7 @@ export async function checkCodexCompatibility(
   const config: Record<string, unknown> = {
     notify: [],
     ...CODEX_ISOLATION_CONFIG,
+    ...server.delegationFor(read?.config),
   };
   const allMcpServers = Object.keys(asRecord(read?.config?.mcp_servers) ?? {}).sort();
   for (const name of allMcpServers) {
@@ -686,7 +756,7 @@ export async function checkCodexCompatibility(
   const capabilities = {
     apps: Boolean(features.apps),
     hooks: Boolean(features.hooks),
-    multiAgent: Boolean(features.multi_agent),
+    multiAgent: false, // The studio never delegates to native child threads.
   };
   const response = await server.request<{
     thread?: { id?: string };
@@ -765,6 +835,7 @@ export async function listCodexModels(
 }
 
 export async function probeCodexStatus(opts?: {
+  diagnosticModelId?: string;
   binaryPath?: string;
   env?: Record<string, string>;
   spawnSpec?: CodexSpawnSpec;
@@ -812,7 +883,7 @@ export async function probeCodexStatus(opts?: {
   let server: CodexAppServer | null = null;
   try {
     server = new CodexAppServer(executable, probeDir, env, {}, opts?.spawnSpec);
-    await server.initialize(15_000);
+    await server.initializeForCreation(15_000, replacement => { server = replacement; });
     const compat = await checkCodexCompatibility(server, probeDir, 15_000);
 
     const [models, accountRes] = await Promise.all([
@@ -845,6 +916,20 @@ export async function probeCodexStatus(opts?: {
       login.status === "signed-out"
         ? false
         : login.status === "signed-in" || hasVerifiedAccount;
+    const candidate = opts?.diagnosticModelId || models.find(m => m.isDefault)?.id;
+    let toolFreeRepairModel: string | undefined;
+    if (signedIn && candidate && !opts?.spawnSpec && process.platform === "darwin") {
+      // Discovery failure disables this optional control only. No model or
+      // credentials are involved in rendering the offline tool catalog.
+      try {
+        const { checkDiagnosticManifest } = await import("./repair-assistance.js");
+        const policy = buildExecutionPolicy({ mode: "text", blind: true, refinement: false,
+          cwd: probeDir, temp: probeDir, denies: [], networkAllowed: false, platform: process.platform });
+        if (await checkDiagnosticManifest(executable, candidate, policy, env, new AbortController().signal)) {
+          toolFreeRepairModel = candidate;
+        }
+      } catch { /* ordinary discovery is independent of optional diagnosis */ }
+    }
     const diagnostic = !signedIn
       ? "检测到 Codex CLI，但尚未登录；请在终端运行 `codex login` 登录后点击重新检测。"
       : null;
@@ -861,6 +946,7 @@ export async function probeCodexStatus(opts?: {
       models,
       discoveredMcpServers: compat.discoveredMcpServers,
       capabilities: compat.capabilities,
+      ...(toolFreeRepairModel ? { toolFreeRepairModel } : {}),
       imageGenerationAvailable: signedIn && login.billing !== "api-key",
       diagnostic,
       checkedAt,
