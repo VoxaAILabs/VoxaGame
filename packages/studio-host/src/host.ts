@@ -2729,6 +2729,11 @@ export class StudioHost {
     return markRevisionPublishedOp(this.opsCtx, rawReq, expectedTargetKey);
   }
 
+  async manageProjectExtension(req: import("./host/project-extensions.js").ProjectExtensionRequest) {
+    const { manageProjectExtensionOp } = await import("./host/project-extensions.js");
+    return manageProjectExtensionOp(this.opsCtx, req);
+  }
+
   listInstalledPlugins(rawReq?: ListInstalledPluginsRequest): Promise<DiscoverPluginManifestsResult> {
     return listInstalledPluginsOp(this.opsCtx, rawReq);
   }

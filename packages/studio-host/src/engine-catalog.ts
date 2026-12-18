@@ -13,6 +13,8 @@ import type { Three3DEngineOptions } from "@pressmake/engine-three-3d";
 export { routePromptToArchetype, type ArchetypeId, type PromptRouteDecision };
 
 export interface StudioEnginesOptions {
+  /** Private desktop profile, supplied only by trusted startup code. */
+  extensionStoreDir?: string;
   phaser?: Phaser2DEngineOptions;
   three?: Three3DEngineOptions;
   godot?: Godot4EngineOptions;
