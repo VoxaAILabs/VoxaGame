@@ -2311,6 +2311,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               if (firstCapture) headCapture = undefined;
               let frozenRound: typeof headStage;
               let frozenSource: string | undefined;
+              let changedAfterHandoff = false;
               const reviewWorkspace = () => frozenRound?.stagingWorkspace ?? candidate.candidateWorkspaceDir;
               let roundDisposition: "failed" | "sealed_draft" | "promoted" = "failed";
               try {
@@ -2321,6 +2322,13 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     const provisional = run.stageReceipt ?? authorReceipt;
                     const rejected = repairIndex > 0 && (invalidRepair(run.stageReceipt) || invalidRepair(authorReceipt));
                     spent += run.costUsd;
+                    // The writer can still have outstanding filesystem activity after IPC.
+                    // Compare the exact snapshot we will stage, never a preliminary read.
+                    if (settledAuthor(run) && !rejected && run.privateDraftSourceRev !== undefined) {
+                      const sealed = await ctx.store.snapshotSource(candidate.candidateWorkspaceDir, abortController.signal);
+                      changedAfterHandoff = sealed.sourceRev !== run.privateDraftSourceRev;
+                      if (!changedAfterHandoff) frozenSource = sealed.sourceRev;
+                    }
                     authorReceipt = {
                       status: settledAuthor(run) ? "pending" : "failed", wallTimeMs: Date.now() - stageStarted,
                       updatedAtIso: new Date().toISOString(), ...provisional, stage, attemptId: run.attemptId, repairIndex,
@@ -2329,9 +2337,10 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       actualProviderId: run.provider, actualModelId: run.modelId, inputTokens: run.inputTokens,
                       outputTokens: run.outputTokens, estimatedCostUsd: run.costUsd,
                     };
-                    if (rejected || !settledAuthor(run)) {
+                    if (changedAfterHandoff || rejected || !settledAuthor(run)) {
                       authorReceipt.status = "failed";
-                      unmetNote = run.errorMessage || (rejected ? "Refinement repair failed or its source changed." :
+                      unmetNote = changedAfterHandoff ? "Private source changed after author handoff." :
+                        run.errorMessage || (rejected ? "Refinement repair failed or its source changed." :
                         run.cancelled ? "Refinement author cancelled." :
                         `Refinement author did not settle (${run.disposition}).`);
                       return false;
@@ -2365,7 +2374,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   // The author's path remains writable. Pin the accepted handoff
                   // once for validation, asset checks, any recapture and adoption.
                   if (!reviewSource && !frozenRound) {
-                    frozenSource = (await ctx.store.snapshotSource(candidate.candidateWorkspaceDir, abortController.signal)).sourceRev;
+                    frozenSource ??= (await ctx.store.snapshotSource(candidate.candidateWorkspaceDir, abortController.signal)).sourceRev;
                     frozenRound = await ctx.store.createIsolatedStagingFromSourceRev(frozenSource, {
                       signal: abortController.signal,
                       externalBaseDir: host.externalStagingBaseDir ?? await realpath(resolveHealthyTempDir()),
@@ -2594,12 +2603,12 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       .filter(message => !/^\s*candidateSourceDigest\s*=/.test(message)).slice(0, 31)],
                     screenshotDataUrls: diagnostic.screenshotDataUrls.slice(0, 4),
                   }, failedSource);
+                  frozenSource = undefined;
                   if (!await recordRun(run, 1)) break;
                   // On a rejected repair the failure archive must still point to
                   // the frozen original, never to an untrusted replacement.
                   await frozenRound?.cleanup();
                   frozenRound = undefined;
-                  frozenSource = undefined;
                   verified = await verify();
                 }
                 if (!verified.ok) {
@@ -3010,7 +3019,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 throw error;
               } finally {
                 try {
-                  if (roundDisposition === "failed") await archiveFailure(reviewWorkspace());
+                  if (roundDisposition === "failed") await archiveFailure(changedAfterHandoff && !frozenRound ? "" : reviewWorkspace());
                 } finally {
                   await frozenRound?.cleanup().catch(() => {});
                   if (roundCacheRoot) await rm(roundCacheRoot, { recursive: true, force: true }).catch(() => {});

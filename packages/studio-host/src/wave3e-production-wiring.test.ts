@@ -700,7 +700,7 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
 // evidence relocation, comparison, publication and project storage run on the real Host.
 describe("Background refinement promotion", () => {
   it.each(["win", "second round", "repair", "CAS changed", "crash", "fatal", "cancelled", "unsettled", "no change", "bad build",
-    "repair revision_changed", "repair workspace_changed", "repair failed",
+    "repair revision_changed", "repair workspace_changed", "repair failed", "repair late write",
     "prepared build failure", "head edit", "head pause", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
     "head paced", "head missing timing", "head slow", "head required fps", "head fixed fps", "head split fps",
     "head cycle", "head recapture", "head slow tie",
@@ -1064,7 +1064,7 @@ describe("Background refinement promotion", () => {
             const stageReceipt = StageExecutionReceiptSchema.parse({
               stage: "targeted-refinement",
               status: scenario === "win" || (req.repairFeedback && scenario === "repair failed") ? "failed" : "pending",
-              ...(req.repairFeedback && rejectedRepair && scenario !== "repair failed"
+              ...(req.repairFeedback && rejectedRepair && scenario !== "repair failed" && scenario !== "repair late write"
                 ? { continuity: scenario.slice("repair ".length) } : {}),
               assignedProviderId: "assigned", assignedModelId: "assigned-model",
               attemptFailures: ["read_file", "pressmake_playtest_candidate"], runId: "round-" + authorBases.length,
@@ -1089,9 +1089,6 @@ describe("Background refinement promotion", () => {
               const job = await produceStageAsset!(envSpec);
               await writeFile(path.join(req.workspaceDir, job.entries.at(-1)!.glbRelPath), "tampered");
             }
-            if (req.repairFeedback && rejectedRepair) {
-              await writeFile(path.join(req.workspaceDir, "src/other.json"), "{}");
-            }
             if (scenario === "head cycle") {
               await writeFile(path.join(req.workspaceDir, "src/main.ts"), await readFile(path.join(dir, "src/main.ts")));
             } else if (scenario !== "no change" && scenario !== "head unchanged") {
@@ -1099,7 +1096,13 @@ describe("Background refinement promotion", () => {
               await writeFile(main, badBuild ? "const broken =" :
                 await readFile(main, "utf8") + "\nconsole.info('refinement " + (withAssets || scenario === "head slow tie" ? authorBases.length : req.baseRevision) + "');\n");
             }
+            const privateDraftSourceRev = req.repairFeedback && scenario === "repair late write"
+              ? await new LocalCasStore(dir).computeSourceDigest(req.workspaceDir) : undefined;
+            if (req.repairFeedback && rejectedRepair) {
+              await writeFile(path.join(req.workspaceDir, "src/other.json"), "{}");
+            }
             return { attemptId: req.attemptId, disposition: "settled",
+              ...(privateDraftSourceRev ? { privateDraftSourceRev } : {}),
               settled: scenario !== "unsettled", cancelled: scenario === "cancelled",
               ...(scenario === "fatal" ? { errorMessage: "Fatal author error" } : {}),
               finalText: "Refined", provider: "antigravity-cli", modelId: "gemini-4-neon", stageReceipt,

@@ -1694,6 +1694,8 @@ export interface CodingRunResult {
   questionnaire?: TurnQuestionnaire;
   stageReceipt?: StageExecutionReceipt;
   stageAssignment?: StageModelAssignment;
+  /** Main's digest of a completed private author workspace. Never supplied by a provider. */
+  privateDraftSourceRev?: string;
   errorMessage?: string;
   /** Unexpected CLI exit, separate from any free-form provider message. */
   processExit?: { code: number | null; signal: string | null };

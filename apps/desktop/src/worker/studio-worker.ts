@@ -577,6 +577,11 @@ export function attachStudioHost(
                 reqSignal?.removeEventListener("abort", onAbort);
                 activeRunIds.delete(req.attemptId);
                 currentSnapshot = result.snapshot;
+                if (req.stageRouting?.isolatedRefinement && result.settled && !result.cancelled &&
+                    !result.errorMessage && !result.privateDraftSourceRev) {
+                  resolve({ ...result, disposition: "failed", settled: false, errorMessage: "Missing private author source digest" });
+                  return;
+                }
                 resolve(result);
               },
               reject: (err) => {

@@ -140,10 +140,18 @@ it.each(["cli-selected", "", "rerouted"])("accounts for the CLI model %s without
 });
 
 it.each(["phaser-2d", "three-3d"] as const)("forks the same private %s repair through the desktop wrapper", async engine => {
-  const { invoke, prepare, rpc } = await setup(engine, engine === "three-3d" ? "chosen" : undefined);
-  await prepare();
+  const { invoke, prepare, rpc, params, service } = await setup(engine, engine === "three-3d" ? "chosen" : undefined);
+  const first = await prepare();
+  const dir = params.request.workspaceDir;
+  const store = new LocalCasStore(root);
+  expect(first.privateDraftSourceRev).toBe(await store.computeSourceDigest(dir));
+  service.inject = async method => {
+    if (method === "turn/start") await writeFile(path.join(dir, "scene.ts"), "export const repaired = true;");
+  };
   const repair = await invoke();
   expect(repair.errorMessage).toBeUndefined();
+  expect(repair.privateDraftSourceRev).toBe(await store.computeSourceDigest(dir));
+  expect(repair.privateDraftSourceRev).not.toBe(first.privateDraftSourceRev);
   expect([rpc("thread/start").length, rpc("thread/fork").length, rpc("turn/start").length,
     repair.stageReceipt?.continuity]).toEqual([1, 1, 2, "continued"]);
   expect(rpc("turn/start")[1]!.input[0].text).not.toContain("progress-tail");

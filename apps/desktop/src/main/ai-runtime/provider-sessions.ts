@@ -1946,18 +1946,19 @@ export async function runDesktopAgentTurn(
       result = await session.run(effectiveRequest, safeOnEvent);
     }
 
-    if (slot && !repairing && !slot.authority.signal.aborted && !signal.aborted &&
-        result.settled && !result.cancelled && !result.errorMessage) {
+    if (refinement && result.settled && !result.cancelled && !result.errorMessage) {
       const owner = await draftOwner();
       const sourceDigest = owner && await draftDigest();
-      if (owner && sourceDigest && owner === await draftOwner() && !signal.aborted && !slot.authority.signal.aborted) {
-        slot.pending = { binding, snapshotHash: snapshotHash(redactSessionSnapshot(result.snapshot, allSecrets)),
-          owner, sourceDigest, assistanceBudgetAvailable, ...(repairContext ? { context: repairContext } : {}) };
+      if (!owner || !sourceDigest || (repairing && owner !== pending?.owner) ||
+          owner !== await draftOwner() || signal.aborted) {
+        result = { ...result, settled: false, disposition: "failed", errorMessage: "Private author lost draft ownership" };
+      } else {
+        result = { ...result, privateDraftSourceRev: sourceDigest };
+        if (slot && !repairing && !slot.authority.signal.aborted) {
+          slot.pending = { binding, snapshotHash: snapshotHash(redactSessionSnapshot(result.snapshot, allSecrets)),
+            owner, sourceDigest, assistanceBudgetAvailable, ...(repairContext ? { context: repairContext } : {}) };
+        }
       }
-    }
-    if (repairing && result.settled && !result.cancelled && !result.errorMessage &&
-        (await draftOwner() !== pending?.owner || signal.aborted)) {
-      throw new Error("Private repair lost ownership before completion");
     }
     if (awaitingImage && !result.cancelled && result.settled) timer.mark("providerReceipt");
     timer.summary.modelWaitMs = Math.max(0, Date.now() - providerStarted - timer.summary.toolRoundTripMs);
