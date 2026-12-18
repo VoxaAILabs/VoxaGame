@@ -307,6 +307,10 @@ function frameViewportBucket(frameId: string): "desktop" | "mobile" | "mobile-la
 
 type ReviewFrame = VisualReviewEvidenceManifest["frames"][number];
 
+// A full default post-delivery response window (actionRecordingEndTick)
+// is no longer capture jitter, even if the camera name stayed the same.
+const RESPONSE_WINDOW_TICKS = 18;
+
 // The host prefixes each merged frame with viewport geometry, backend and an
 // ordinal. The ordinal is local to the capture, never part of its identity.
 function pairedSlots(frames: ReviewFrame[], sameTrace: boolean, matchNamedPhases: boolean) {
@@ -315,7 +319,7 @@ function pairedSlots(frames: ReviewFrame[], sameTrace: boolean, matchNamedPhases
   for (const [index, frame] of frames.entries()) {
     const bucket = frameViewportBucket(frame.id);
     const viewport = frame.id.match(/^(desktop|mobile(?:-landscape)?)-\d+-\d+-/)?.[0] ?? bucket;
-    const phase = frame.id.match(/(?:^|-)(clean-action|clean-playing|clean-canvas|hud-action|hud-playing|burst-before-input)$/)?.[1];
+    const phase = frame.id.match(/(?:^|-)(clean-action|clean-playing|clean-canvas|hud-action|hud-playing|burst-before-input|burst-01-launch|burst-02-move|burst-03-turn)$/)?.[1];
     // Only named phases may tolerate observed tick jitter under a verified
     // common plan. Ambiguous duplicates cannot be paired by list position.
     if (!sameTrace && !frame.cameraLabel) return;
@@ -337,6 +341,7 @@ function selectPairedManifestFrameIndices(a: ReviewFrame[], b: ReviewFrame[], sa
     const { index, ...role } = left.get(key)!;
     return { ...role, a: index, b: right.get(key)!.index };
   });
+  if (pairs.some(pair => Math.abs(a[pair.a]!.tick - b[pair.b]!.tick) >= RESPONSE_WINDOW_TICKS)) return;
   const selected = new Set<typeof pairs[number]>();
   function pick(predicate: (pair: typeof pairs[number]) => boolean) {
     if (selected.size >= limit) return;

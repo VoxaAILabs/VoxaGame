@@ -761,6 +761,36 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     expect(result).toMatchObject({ ok: true, pairwise: { winner: "tie" } });
   });
 
+  it.each([true, false])("bounds action jitter and matches numbered Chromium bursts (same trace %s)", async same => {
+    const a = await createDual16FrameFixture("1".repeat(64), 10);
+    const b = await createDual16FrameFixture("2".repeat(64), 11);
+    if (!same) b.manifest.inputTraceDigest = "c".repeat(64);
+    const plan = { startSceneId: "main", experienceProbe: {
+      action: "Move", expected: "Player moves", desktop: [{ type: "key" as const, code: "Space", holdMs: 45 }],
+      mobile: [{ type: "tap" as const, at: { x: 0.3, y: 0.5 } }],
+    } };
+    let calls = 0;
+    const compare = () => compareCandidatesBlindAB({
+      candidateAId: "a", candidateBId: "b", playback: [plan, structuredClone(plan)],
+      manifestA: a.manifest, manifestB: b.manifest, evidenceBaseDirA: a.baseDir, evidenceBaseDirB: b.baseDir,
+      originalPrompt: "An interactive scene", adapter: { modelId: "judge", async evaluateBlindFrames() { return {}; },
+        async compareBlindPairwise() { calls++; return { winner: "tie", scoreDelta: 0, rationale: "Similar" }; } },
+    });
+    for (const item of [a, b]) {
+      const burst = item.manifest.frames[8]!;
+      burst.id = burst.id.replace("burst-launch", "burst-01-launch");
+    }
+    b.manifest.frames[8]!.tick++;
+    b.manifest.frames[5]!.tick++;
+    expect((await compare()).ok).toBe(true);
+    b.manifest.frames[5]!.tick += 600;
+    expect((await compare()).ok).toBe(false);
+    b.manifest.frames[5]!.tick -= 600;
+    b.manifest.frames[8]!.id = b.manifest.frames[8]!.id.replace("01-launch", "02-move");
+    expect((await compare()).ok).toBe(false);
+    expect(calls).toBe(1);
+  });
+
   it.each(["tick", "phase", "camera", "seed", "viewport", "missing", "ambiguous"])(
     "refuses invalid %s before sending images", async scenario => {
       const a = await createDual16FrameFixture("1".repeat(64), 10);

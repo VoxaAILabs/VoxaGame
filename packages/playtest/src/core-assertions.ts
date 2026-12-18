@@ -1642,15 +1642,34 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   // timer, a menu-only paint or drawing a separate texture cannot supply samples.
   for (const method of ["fillRect", "strokeRect", "drawImage", "fill", "stroke", "fillText", "strokeText", "putImageData"]) {
     wrap(window.CanvasRenderingContext2D?.prototype, method, (ctx, args) => {
-      if (method.endsWith("Rect") && (!args[2] || !args[3])) return;
-      drawn.add(ctx);
       const pending = pendingCaptures.get(ctx);
+      const timing = actionTiming;
+      const needTiming = timing?.running && timing.context === ctx && timing.frame === undefined && !timing.invalid;
+      if (drawn.has(ctx) && !needTiming && (!pending || pending.observed)) return;
+      if ((method === "fillRect" && (!args[2] || !args[3])) ||
+          (method === "strokeRect" && !args[2] && !args[3])) return;
+      if (ctx.globalCompositeOperation === "source-over" && method !== "putImageData") {
+        if (ctx.globalAlpha === 0) return;
+        // Ignore culled sprites without penalizing transformed draws, filters
+        // or shadows that can reach the surface outside their source bounds.
+        if ((method === "fillRect" || method === "drawImage") && !ctx.shadowBlur &&
+            !ctx.shadowOffsetX && !ctx.shadowOffsetY && (!ctx.filter || ctx.filter === "none")) {
+          const t = ctx.getTransform?.();
+          if (t && !t.b && !t.c && (method === "fillRect" || args.length >= 5)) {
+            const i = args.length - 4;
+            const x = t.a * args[i] + t.e, y = t.d * args[i + 1] + t.f;
+            const right = x + t.a * args[i + 2], bottom = y + t.d * args[i + 3];
+            if (Math.max(x, right) <= 0 || Math.max(y, bottom) <= 0 ||
+                Math.min(x, right) >= ctx.canvas.width || Math.min(y, bottom) >= ctx.canvas.height) return;
+          }
+        }
+      }
+      drawn.add(ctx);
       if (pending && !pending.observed) {
         pending.observed = true;
         try { pending.identity = captureIdentity(); } catch {}
       }
-      const timing = actionTiming;
-      if (!timing?.running || timing.context !== ctx || timing.frame !== undefined || timing.invalid) return;
+      if (!needTiming) return;
       timing.frame = nativeRequestFrame(stamp => {
         timing.frame = undefined;
         if (!timing.running) return;
@@ -1924,17 +1943,22 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
         resolve(result);
       };
       const deadline = nativeSetTimeout(() => { nativeCancelFrame(frame); finish(null); }, 250);
-      const frame = nativeRequestFrame(() => {
+      const observe = () => {
         try {
-          const identity = captureIdentity();
-          if (!pending.observed || !sameIdentity(identity, pending.identity) || identity.phase !== "playing" ||
-              identity.tick <= actionTiming.tick || identity.seed !== actionTiming.seed ||
-              identity.sceneId !== actionTiming.sceneId || canvas !== selectGameplayCanvas() ||
+          if (actionTiming.running || actionTiming.invalid || canvas !== selectGameplayCanvas() ||
               active.context.isContextLost?.()) return finish(null);
+          // Display refresh can outpace the game. Wait within the original
+          // deadline for the first actual paint, never reuse a previous tick.
+          if (!pending.observed) { frame = nativeRequestFrame(observe); return; }
+          const identity = captureIdentity();
+          if (!sameIdentity(identity, pending.identity) || identity.phase !== "playing" ||
+              identity.tick <= actionTiming.tick || identity.seed !== actionTiming.seed ||
+              identity.sceneId !== actionTiming.sceneId) return finish(null);
           const png = nativeApply(nativeToDataURL, canvas, ["image/png"]);
           finish(sameIdentity(identity, captureIdentity()) ? { ...identity, png, timestampMs: performance.now() } : null);
         } catch { finish(null); }
-      });
+      };
+      let frame = nativeRequestFrame(observe);
     }),
   });
   Object.defineProperty(window, "__pmCaptureGameplayAuditFrame", {

@@ -85,6 +85,9 @@ it("binds Canvas2D cadence to real paints on the input canvas and excludes captu
   let id = 0;
   class Context {
     constructor(readonly canvas: Canvas) {}
+    globalAlpha = 1;
+    globalCompositeOperation = "source-over";
+    getTransform() { return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }; }
     fillRect(_x: number, _y: number, _width: number, _height: number) {}
   }
   class Canvas {
@@ -120,6 +123,10 @@ it("binds Canvas2D cadence to real paints on the input canvas and excludes captu
   };
   const read = () => runInContext(IN_PAGE_READ_GAMEPLAY_CANVAS_FN, page);
   ctx.fillRect(0, 0, 0, 0);
+  ctx.fillRect(canvas.width + 10, 10, 20, 20);
+  ctx.globalAlpha = 0;
+  ctx.fillRect(10, 10, 20, 20);
+  ctx.globalAlpha = 1;
   draw(16, texture);
   expect(read()).toBeNull();
   draw(16);
@@ -149,6 +156,13 @@ it("binds Canvas2D cadence to real paints on the input canvas and excludes captu
   draw(16);
   expect(await changedTick).toBeNull();
   const current = capture();
+  // A 30 Hz renderer can skip the first browser refresh. Neither drawing
+  // outside the surface nor a fully transparent paint can reuse old pixels.
+  ctx.fillRect(-50, -50, 10, 10);
+  ctx.globalAlpha = 0;
+  ctx.fillRect(10, 10, 20, 20);
+  ctx.globalAlpha = 1;
+  for (const [key, frame] of [...queue]) { queue.delete(key); frame(now); }
   draw(16);
   expect(await current).toMatchObject({ tick: now, seed: 42, sceneId: "main", png: "fresh canvas pixels" });
   expect(read().canvasActionIntervals).toEqual([86]);
