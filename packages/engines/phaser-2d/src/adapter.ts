@@ -693,7 +693,9 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
 
   async validate(workspaceDir: string, limits: RunLimits): Promise<ValidationReport> {
     const start = Date.now();
+    limits.signal?.throwIfAborted();
     const issues = await this.validateStructure(workspaceDir);
+    limits.signal?.throwIfAborted();
 
     if (issues.some((i) => i.severity === "error")) {
       return { ok: false, issues, durationMs: Date.now() - start };
@@ -736,6 +738,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
         limits,
       );
     } catch (err) {
+      if (limits.signal?.aborted || (err instanceof Error && err.name === "AbortError")) throw err;
       const esbErr = err as {
         errors?: Array<{ text: string; location?: { file?: string; line?: number } }>;
       };
@@ -767,6 +770,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
 
   async build(stagingDir: string, outDir: string, limits: RunLimits): Promise<BuiltArtifact> {
     const start = Date.now();
+    limits.signal?.throwIfAborted();
     await assertNoSymlinkAncestors(stagingDir);
     await assertNoSymlinkAncestors(path.join(outDir, "assets"));
     await mkdir(outDir, { recursive: true });
@@ -930,7 +934,9 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
     limits: RunLimits,
   ): Promise<EngineCompileResult> {
     const start = Date.now();
+    limits.signal?.throwIfAborted();
     const issues = await this.validateStructure(stagingDir);
+    limits.signal?.throwIfAborted();
     if (issues.some((i) => i.severity === "error")) {
       return {
         validation: { ok: false, issues, durationMs: Date.now() - start },
@@ -948,7 +954,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
         runtimePackVersion: this.runtimePackVersion,
       };
     } catch (err) {
-      if (limits.signal?.aborted) throw err;
+      if (limits.signal?.aborted || (err instanceof Error && err.name === "AbortError")) throw err;
       const esbErr = err as {
         errors?: Array<{ text: string; location?: { file?: string; line?: number } }>;
       };
