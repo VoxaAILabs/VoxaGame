@@ -2401,8 +2401,10 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
       onMountLiveCandidate: vi.fn(async () => ({ ok: false, reason: "prepare", restored: false } as const)),
     });
 
-    // Seed stale 47:09 deepStageProgress (simulating state before follow-up edit / reopen).
+    // Receive genuine v2 progress, then advance the project to the edit.
+    snap.pointers.previewRev = 2;
     turns.applyExternalStageProgress(staleTerminal);
+    snap.pointers.previewRev = 3;
     expect(liveGrowth.getDeepStageProgress()?.jobId).toBe("job-v1-v2-stale");
     const rootTimelineEl = timelineContainer as unknown as SafeElement;
     expect(rootTimelineEl.textContent).toContain("47:09");
@@ -2432,6 +2434,34 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     expect(liveGrowth.handleStudioEvent(forgedEvent)).toBe(false);
     expect(liveGrowth.getDeepStageProgress()).toBeNull();
 
+    // Both the desktop push and studio stream enter through the turn controller.
+    const forged = { ...staleTerminal, bestRevision: 3, artifactDigestHex: v3Digest };
+    turns.applyExternalStageProgress(forged);
+    expect.soft(turns.getLiveStageProgress()).toBeNull();
+    expect.soft(liveGrowth.getDeepStageProgress()).toBeNull();
+    turns.applyExternalStageProgress({ ...staleTerminal, casVersion: 2 });
+    expect.soft(liveGrowth.getDeepStageProgress()).toBeNull();
+    expect.soft(rootTimelineEl.textContent).not.toContain("47:09");
+    const edit = snap.revisions[2]!;
+    snap.revisions[2] = { ...edit, artifactDigestHex: v2Digest, artifactSourceRev: "a".repeat(64) };
+    turns.applyExternalStageProgress({ ...forged, artifactDigestHex: v2Digest });
+    expect(liveGrowth.getDeepStageProgress()).toBeNull();
+    snap.revisions[2] = edit;
+
+    // An old null must not clear a new turn or escape its original session.
+    const running = makeDeepProgressFixture({ bestRevision: 3 });
+    turns.applyExternalStageProgress(running);
+    const staleRestore = turns.restoreCreationJobProgress(snap);
+    turn.isMutatingTurn = true;
+    turn.activeTurnToken = "new-turn";
+    liveGrowth.beginTurn(turn.activeTurnToken, snap.projectSessionId);
+    liveGrowth.setDeepStageProgress(running);
+    await staleRestore;
+    expect.soft(liveGrowth.getDeepStageProgress()?.jobId).toBe(running.jobId);
+    const switchedRestore = turns.restoreCreationJobProgress(snap);
+    project.snapshot = makeSnapshot([1, 2, 3], 3, "session-2");
+    await switchedRestore;
+    expect(clearSettledProgress).toHaveBeenCalledTimes(1);
     liveGrowth.dispose();
   });
 });

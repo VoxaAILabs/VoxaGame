@@ -4747,6 +4747,8 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
   it.each([
     ["resume", "tracks agent_wait_state without mutating lastActivityAtMs and offers resume for cancelled drafts"],
     ["refine", "offers v2 after background settlement and keeps the current game until the creator switches"],
+    ["edit", "keeps a follow-up edit separate from an untagged background review heartbeat"],
+    ["fast", "keeps a fast edit separate from an untagged background review heartbeat"],
   ])("%s — %s", async scenario => {
     const byId = new Map<string, MockDomNode>();
     const makeEl = (tag: string, id: string, initialClass = "") => {
@@ -4911,6 +4913,34 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
         return;
       }
 
+      if (scenario === "edit" || scenario === "fast") {
+        const pending = turns.runAiAgentTurn("Edit the lighting",
+          scenario === "fast" ? { depthMode: "fast-prototype" } : {});
+        await Promise.resolve();
+        const started = state.turn.activeTurnStartedAtMs;
+        const progress = {
+          jobId: "background-review", depthMode: "auto-refine" as const, hasOwner: true,
+          bestRevision: 1, casVersion: 2, elapsedMs: 2_829_786, stepCount: 391, totalTokens: 20_216_977,
+          estimatedCostUsd: 0, paused: false, resumable: true, stageReceipts: [], activeAssetJobs: [], unmetRequirements: [],
+        };
+        for (const cb of studioListeners) cb({ projectId: "proj-wait-resume", projectSessionId: sessionId,
+          event: { type: "live_stage_progress", snapshot: progress } });
+        turns.applyExternalStageProgress(progress);
+        expect.soft(state.turn.activeTurnStartedAtMs).toBe(started);
+        expect.soft(state.turn.liveTokens).toBe(0);
+        expect.soft(state.turn.reportedSteps).toBe(0);
+        state.shell.activeTab = "code";
+        const current = state.project.snapshot!;
+        refreshSnapshot.mockResolvedValueOnce({ ...current,
+          pointers: { ...current.pointers, previewRev: 2, casVersion: 3 } });
+        resolveTurn({ committed: true, revision: { revision: 2, summary: "Updated lighting" },
+          usage: { inputTokens: 8_720_656, outputTokens: 21_504, costUsd: 0 } });
+        await pending;
+        expect(addNote).toHaveBeenCalledWith("agent", "Updated lighting", expect.objectContaining({
+          aiRevision: 2, timelineTokens: 8_742_160, preserveOwnTurnMetrics: true,
+        }));
+        return;
+      }
       const runPromise = turns.runAiAgentTurn("增加战术掩体与换弹动画");
       await Promise.resolve();
       const activeTurnToken = state.turn.activeTurnToken!;

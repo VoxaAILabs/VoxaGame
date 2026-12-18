@@ -1766,6 +1766,7 @@ export function createStreamView(context: StreamViewContext) {
     if (
       !progress ||
       note.preserveOwnTurnMetrics ||
+      rev.artifactSourceRev ||
       rev.revision !== progress.bestRevision ||
       rev.revision !== savedJobRevision(projectState.snapshot, progress) ||
       (progress.artifactDigestHex && rev.artifactDigestHex !== progress.artifactDigestHex) ||
@@ -1816,7 +1817,8 @@ export function createStreamView(context: StreamViewContext) {
     const before = initial.revisions.find(item => item.revision === progress.bestRevision);
     if (
       before &&
-      ((progress.artifactDigestHex && before.artifactDigestHex !== progress.artifactDigestHex) ||
+      (before.artifactSourceRev ||
+        (progress.artifactDigestHex && before.artifactDigestHex !== progress.artifactDigestHex) ||
         !progressMatchesRevisionArtifact(progress, before.artifactDigestHex))
     ) {
       return;
@@ -1832,6 +1834,7 @@ export function createStreamView(context: StreamViewContext) {
     const rev = snap.revisions.find(item => item.revision === revision);
     if (
       !rev ||
+      rev.artifactSourceRev ||
       (progress.artifactDigestHex && progress.artifactDigestHex !== rev.artifactDigestHex) ||
       (progress.evidenceId && progress.evidenceId !== rev.evidenceId) ||
       !progressMatchesRevisionArtifact(progress, rev.artifactDigestHex)

@@ -8,7 +8,7 @@ import {
   type LiveGrowthMediaRef,
   type LiveStageProgressSnapshot,
 } from "@pressmake/protocol";
-import { progressMatchesRevisionArtifact } from "../creator-craft/turn-history.js";
+import { progressMatchesProject } from "../creator-craft/turn-history.js";
 import {
   LiveGrowthOverlay,
   type AuditionAudioHandle,
@@ -497,12 +497,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
           "snapshot" in seqEv.event && seqEv.event.snapshot ? seqEv.event.snapshot : seqEv.event;
         const parsedStage = LiveStageProgressSnapshotSchema.safeParse(candidatePayload);
         if (parsedStage.success) {
-          const matchedRev = parsedStage.data.bestRevision !== undefined
-            ? project.revisions.find(item => item.revision === parsedStage.data.bestRevision)
-            : undefined;
-          if (matchedRev && !progressMatchesRevisionArtifact(parsedStage.data, matchedRev.artifactDigestHex)) {
-            return false;
-          }
+          if (!progressMatchesProject(parsedStage.data, project)) return false;
           if (store.setDeepStageProgress(parsedStage.data)) {
             timeline.render();
             deps.onChromeUpdated?.();
@@ -642,6 +637,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
     setDeepStageProgress(snapshot: LiveStageProgressSnapshot | null): boolean {
       if (disposed) return false;
       const project = deps.getSnapshot();
+      if (snapshot && project && !progressMatchesProject(snapshot, project)) return false;
       if (snapshot && project && !store.getSnapshot().projectSessionId) {
         store.syncCommittedRevisions(project, deps.getMountedPreview());
       }

@@ -785,6 +785,13 @@ it("keeps CreationJobReceipt scoped to creation revisions on post-creation edits
       totalTokens: 20_216_977,
       terminal: true,
     });
+    host["requireProject"]().ledger.recordCreationProgress(ids.projectId, progressAtV2!);
+    // Older receipts can carry all usage and artifact provenance in runs.
+    await saveCreationJobReceipt(projectDir, { ...creationJob, stageReceipts: [] });
+    expect.soft(await host.getCreationJobProgress(ids)).toMatchObject({
+      bestRevision: 2, stepCount: 391, totalTokens: 20_216_977,
+    });
+    await saveCreationJobReceipt(projectDir, creationJob);
 
     // 1. Follow-up user edit (v2 -> v3): MUST preserve activeDraftRevision=2, update machineChecks,
     //    strip deliverableRevision, emit ZERO live_stage_progress, leave creation_progress(v3).snapshot NULL,
@@ -894,6 +901,54 @@ it("keeps CreationJobReceipt scoped to creation revisions on post-creation edits
       expect(rev3?.turnMetrics).toEqual({ durationSec: 825, totalTokens: 8_742_160 });
       expect(rev3?.turnMetrics?.stepCount).toBeUndefined();
       expect(rev1?.turnMetrics).toBeUndefined();
+
+      // The original v2 snapshot has its publication CAS. Rollback advances CAS without
+      // changing the artifact, while the legacy receipt still points to the later edit.
+      await saveCreationJobReceipt(projectDir, { ...receiptAfterV3, activeDraftRevision: 3 });
+      const rollback = await host2.submitRollback({
+        ...ids2, targetRevision: 2, expectedRevision: 3, expectedCasVersion: reopened.pointers.casVersion,
+      });
+      expect(rollback.committed, rollback.errorMessage).toBe(true);
+      const rolled = await host2.getProjectState();
+      const restored = {
+        bestRevision: 2, casVersion: rolled.pointers.casVersion, artifactDigestHex: v2Digest,
+        evidenceId: v2.revision!.evidenceId, terminal: true, elapsedMs: 2_829_786,
+        stepCount: 391, totalTokens: 20_216_977,
+      };
+      expect.soft(await host2.getCreationJobProgress(ids2)).toMatchObject(restored);
+      await rm(path.join(projectDir, ".pressmake", "creation-job.json"));
+      expect.soft(await host2.getCreationJobProgress(ids2)).toMatchObject(restored);
+      const rolledDb = new DatabaseSync(ledgerPath);
+      try {
+        const update = rolledDb.prepare("UPDATE creation_progress SET snapshot=? WHERE project_id=? AND revision=2");
+        for (const patch of [{ casVersion: reopened.pointers.casVersion }, { evidenceId: "other" }, { terminal: false }]) {
+          update.run(JSON.stringify({ ...progressAtV2, ...patch }), ids2.projectId);
+          expect(await host2.getCreationJobProgress(ids2)).toBeNull();
+        }
+        update.run(JSON.stringify(progressAtV2), ids2.projectId);
+      } finally {
+        rolledDb.close();
+      }
+
+      // An Art Bible save deliberately reuses both the artifact and evidence of v2.
+      // Even a digest match cannot make this metadata revision a creation deliverable.
+      await saveCreationJobReceipt(projectDir, creationJob);
+      const metadata = await host2.updateArtDirection({
+        ...ids2, expectedRevision: 2, expectedCasVersion: rolled.pointers.casVersion,
+        artDirection: { presetId: "neon-cyber", stylePrompt: "Cyan ocean", paletteHex: ["#22D3EE"],
+          lighting: "rim lighting", cameraStyle: "wide", avoidList: [] },
+      });
+      expect(metadata.committed, metadata.errorMessage).toBe(true);
+      expect(metadata.revision).toMatchObject({ artifactSourceRev: v2.revision!.sourceRev, artifactDigestHex: v2Digest });
+      const editRev = metadata.revision!.revision;
+      await saveCreationJobReceipt(projectDir, { ...receiptAfterV3, activeDraftRevision: editRev });
+      host2["requireProject"]().ledger.recordCreationProgress(ids2.projectId, {
+        ...forgedSnapshot, bestRevision: editRev, casVersion: metadata.publication!.casVersion,
+        evidenceId: metadata.revision!.evidenceId, artifactDigestHex: v2Digest,
+      });
+      expect.soft(await host2.getCreationJobProgress(ids2)).toBeNull();
+      await rm(path.join(projectDir, ".pressmake", "creation-job.json"));
+      expect(await host2.getCreationJobProgress(ids2)).toBeNull();
     } finally {
       await host2.close();
     }

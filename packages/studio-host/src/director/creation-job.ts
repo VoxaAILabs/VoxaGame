@@ -762,10 +762,8 @@ export function buildLiveStageProgressSnapshot(
   const elapsedMs = opts.elapsedMs ?? creationElapsedMs(parsed,
     hasOwner ? Date.now() : Date.parse(parsed.updatedAt));
   // Stage entries are replaced on every round. Count each recorded run once, including repairs.
-  const usage = stageReceipts.flatMap(stage => {
-    const runs = parsed.runs?.filter(run => run.stage === stage.stage);
-    return runs?.length ? runs : [stage];
-  });
+  const runs = parsed.runs ?? [];
+  const usage = [...runs, ...stageReceipts.filter(stage => !runs.some(run => run.stage === stage.stage))];
   const inputTokens = usage.reduce((sum, run) => sum + (run.inputTokens ?? 0), 0);
   const outputTokens = usage.reduce((sum, run) => sum + (run.outputTokens ?? 0), 0);
   const stepCount = usage.reduce((sum, run) => sum + (run.stepCount ??

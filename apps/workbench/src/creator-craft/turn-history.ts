@@ -1,6 +1,7 @@
 import type { ChatHistoryItem, LiveStageProgressSnapshot, RevisionRecord } from "@pressmake/protocol";
 import { tr } from "../i18n/runtime-locale.js";
 import { formatCompactTokens, type StreamNote, type TurnTimelineStep } from "../state.js";
+import type { StudioProjectSnapshot } from "../types.js";
 import { formatStreamDuration } from "./stream-chrome.js";
 
 export function traceMetrics(seconds: number, live: boolean, steps: number, tokens?: number): string {
@@ -41,6 +42,19 @@ export function progressMatchesRevisionArtifact(
   if (digests.size === 0) return true;
   const target = artifactDigestHex?.trim().toLowerCase();
   return Boolean(target && digests.has(target));
+}
+
+export function progressMatchesProject(progress: ProgressReading, project: StudioProjectSnapshot): boolean {
+  if (progress.casVersion !== undefined && progress.casVersion < project.pointers.casVersion) return false;
+  if (!progress.bestRevision || (progress.hasOwner && !progress.terminal)) return true;
+  const revision = project.revisions.find(item => item.revision === progress.bestRevision);
+  // A publication push can precede the snapshot refresh that introduces its revision.
+  if (revision && (revision.artifactSourceRev || (progress.terminal && revision.revision !== project.pointers.previewRev))) {
+    return false;
+  }
+  if (revision && progress.artifactDigestHex && revision.artifactDigestHex !== progress.artifactDigestHex) return false;
+  const digest = revision?.artifactDigestHex ?? progress.artifactDigestHex;
+  return !digest || progressMatchesRevisionArtifact(progress, digest);
 }
 
 // Visible chat entries have their own IDs. Prefer exact session leaves, then

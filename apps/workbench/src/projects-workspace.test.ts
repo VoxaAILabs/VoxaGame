@@ -311,6 +311,7 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
     const renderStreamCalls: Array<string | undefined> = [];
     const clearHistoryCalls: Array<unknown> = [];
     const state = createWorkbenchState();
+    const restoreDuringSwitch: boolean[] = [];
     const dom = makeDom();
 
     const workspace = createProjectsWorkspace({
@@ -415,6 +416,7 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
         renderGuardrailsSection: vi.fn(),
       } as never,
       turns: {
+        restoreCreationJobProgress: async () => { restoreDuringSwitch.push(state.project.projectSwitching); },
         clearPromptQueueAndRetry: vi.fn(),
         setComposerPromptText: vi.fn(),
         resetComposerAttachments: vi.fn(),
@@ -425,6 +427,7 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
     // 1. Open Project A: MUST mount preview and resolve openProjectByPath WITHOUT waiting on slow chatA1Deferred!
     await workspace.openProjectByPath("/tmp/proj-a");
     expect(state.project.snapshot?.projectSessionId).toBe("sess-a-1");
+    expect(restoreDuringSwitch).toEqual([false]);
     expect(eventsOrder[0]).toBe("mount:sess-a-1");
     expect(eventsOrder).not.toContain("chat-done:sess-a-1");
     // clearHistory MUST NOT pass invalidateLoad: false
@@ -3249,6 +3252,7 @@ describe("Lane R6-A: Shared Offline Playable Pilots & Harbor Post Welcome Channe
       const getProjectState = vi.fn<() => Promise<StudioProjectSnapshot>>();
       const updateStatusChrome = vi.fn();
       const drainPromptQueueIfIdle = vi.fn();
+      const restoreCreationJobProgress = vi.fn(async () => {});
       const workspace = createProjectsWorkspace({
         dom: dom as never,
         state,
@@ -3336,15 +3340,29 @@ describe("Lane R6-A: Shared Offline Playable Pilots & Harbor Post Welcome Channe
           setComposerPromptText: vi.fn(),
           resetComposerAttachments: vi.fn(),
           drainPromptQueueIfIdle,
-          restoreCreationJobProgress: vi.fn(async () => {}),
+          restoreCreationJobProgress,
         } as never,
         tuning: {
           renderTuningPanel: vi.fn(),
           syncDraftFromSnapshot: vi.fn(),
         } as never,
       });
-      return { workspace, state, getProjectState, updateStatusChrome, drainPromptQueueIfIdle };
+      return { workspace, state, getProjectState, updateStatusChrome, drainPromptQueueIfIdle, restoreCreationJobProgress };
     }
+
+    it("refreshes progress on same-session rollback and metadata edits, once per pointer change", async () => {
+      const base = makeSnapshot({ projectId: "p", projectSessionId: "s", name: "Game", workspaceDir: "/tmp/game" });
+      const at = (previewRev: number, casVersion: number) => ({
+        ...base, pointers: { ...base.pointers, previewRev, casVersion },
+        syncState: { ...base.syncState, syncedCasVersion: casVersion },
+      });
+      const h = createRefreshHarness(at(9, 9));
+      const rollback = at(2, 10);
+      const edit = at(10, 11);
+      h.getProjectState.mockResolvedValueOnce(rollback).mockResolvedValueOnce(rollback).mockResolvedValueOnce(edit);
+      for (let i = 0; i < 3; i++) await h.workspace.refreshSnapshot("s");
+      expect(h.restoreCreationJobProgress.mock.calls).toEqual([[rollback], [edit]]);
+    });
 
     it("drops older equal-CAS replies in both busy->idle and idle->busy orders while preserving strictly higher CAS", async () => {
       const base = makeSnapshot({

@@ -5632,6 +5632,17 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
           [2, { durationSec: 825, totalTokens: 8_742_160 }],
           [1, undefined],
         ]);
+        const damaged = new DatabaseSync(dbPath);
+        try {
+          for (const start of ["0", "2026-02-31T00:00:00.000Z", "2027-01-01T00:00:00.000Z"]) {
+            damaged.prepare("UPDATE attempts SET started_at=? WHERE attempt_id='att-ocean-fix'").run(start);
+            expect.soft(ledger.getRevision(project.projectId, 2)?.turnMetrics).toEqual({ totalTokens: 8_742_160 });
+          }
+          damaged.prepare("UPDATE attempts SET finished_at=NULL WHERE attempt_id='att-ocean-fix'").run();
+          expect(ledger.listRevisions(project.projectId)[1]?.turnMetrics).toEqual({ totalTokens: 8_742_160 });
+        } finally {
+          damaged.close();
+        }
       } finally {
         ledger.close();
       }

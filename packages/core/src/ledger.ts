@@ -8,6 +8,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   AssetCandidateSchema,
+  AttemptRecordSchema,
   CreationTimingSchema,
   LiveStageProgressSnapshotSchema,
   type LiveStageProgressSnapshot,
@@ -3476,20 +3477,29 @@ export class LocalLedger {
     return head.sourceRev;
   }
 
-  creationProgress(projectId: string) {
+  creationProgress(projectId: string, options?: { allowRollback?: boolean }) {
     const row = this.db.prepare(`SELECT p.cas_version, r.revision, r.artifact_digest_hex, r.evidence_id,
+        r.artifact_source_rev, origin.base_cas_version + 1 AS publication_cas,
         c.game_title, CASE WHEN json_valid(c.snapshot) THEN c.snapshot END AS snapshot, a.revision AS approved_revision,
         r.verification_track, r.needs_full_ship_check, e.verification_level,
         json_extract(e.evidence_json, '$.playabilityStatus') AS playability_status,
         json_extract(e.evidence_json, '$.visualDeliveryStatus') AS delivery_status
       FROM projects p JOIN revisions r ON r.project_id=p.project_id AND r.revision=p.preview_rev
       JOIN playtest_evidence e ON e.project_id=r.project_id AND e.evidence_id=r.evidence_id
+      LEFT JOIN attempts origin ON origin.project_id=r.project_id AND origin.command_id=r.command_id
+        AND origin.status='committed' AND origin.committed_revision=r.revision
       LEFT JOIN creation_progress c ON c.project_id=r.project_id AND c.revision=r.revision
       LEFT JOIN creation_approvals a ON a.project_id=p.project_id WHERE p.project_id=?`).get(projectId);
     if (!row) return null;
     const snapshot = row.snapshot ? LiveStageProgressSnapshotSchema.safeParse(JSON.parse(String(row.snapshot))).data : undefined;
+    // Rollback changes the preview CAS, not the original publication. Only restore a
+    // terminal snapshot from that exact publication, never a live lease or a later CAS.
+    const original = options?.allowRollback && snapshot?.terminal && snapshot.casVersion === row.publication_cas &&
+      Number(row.publication_cas) < Number(row.cas_version) &&
+      snapshot.stageReceipts.some(stage => stage.artifactDigestHex === row.artifact_digest_hex);
     return {
       revision: Number(row.revision), casVersion: Number(row.cas_version), artifactDigestHex: String(row.artifact_digest_hex),
+      reusesParentArtifact: row.artifact_source_rev != null,
       evidenceId: String(row.evidence_id), gameTitle: row.game_title ? String(row.game_title) : undefined,
       approvedRevision: row.approved_revision == null ? null : Number(row.approved_revision),
       playabilityStatus: LiveStageProgressSnapshotSchema.shape.playabilityStatus.safeParse(row.playability_status).data,
@@ -3497,7 +3507,8 @@ export class LocalLedger {
       verificationTrack: LiveStageProgressSnapshotSchema.shape.verificationTrack.safeParse(row.verification_track).data,
       needsFullShipCheck: row.needs_full_ship_check == null ? undefined : Boolean(row.needs_full_ship_check),
       visualDeliveryStatus: LiveStageProgressSnapshotSchema.shape.visualDeliveryStatus.safeParse(row.delivery_status).data,
-      snapshot: snapshot && snapshot.casVersion === row.cas_version && snapshot.evidenceId === row.evidence_id ? snapshot : undefined,
+      snapshot: snapshot && (snapshot.casVersion === row.cas_version || original) && snapshot.evidenceId === row.evidence_id &&
+        snapshot.bestRevision === row.revision && snapshot.artifactDigestHex === row.artifact_digest_hex ? snapshot : undefined,
     };
   }
 
@@ -5445,17 +5456,15 @@ function mapAttemptRow(row: Record<string, unknown>): AttemptRecord {
   };
 }
 
+const attemptTimestamp = AttemptRecordSchema.innerType().shape.startedAt;
+
 function buildRevisionTurnMetrics(row: Record<string, unknown>): RevisionTurnMetrics | undefined {
   let durationSec: number | undefined;
-  if (typeof row.attempt_started_at === "string" && typeof row.attempt_finished_at === "string") {
-    const startMs = Date.parse(row.attempt_started_at);
-    const endMs = Date.parse(row.attempt_finished_at);
-    if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
-      const elapsedSec = Math.floor((endMs - startMs) / 1000);
-      if (elapsedSec >= 1 && Number.isSafeInteger(elapsedSec)) {
-        durationSec = elapsedSec;
-      }
-    }
+  const start = attemptTimestamp.safeParse(row.attempt_started_at);
+  const end = attemptTimestamp.safeParse(row.attempt_finished_at);
+  if (start.success && end.success) {
+    const elapsedSec = Math.floor((Date.parse(end.data) - Date.parse(start.data)) / 1000);
+    if (elapsedSec >= 1 && Number.isSafeInteger(elapsedSec)) durationSec = elapsedSec;
   }
   const rawTokens = row.attempt_total_tokens;
   const totalTokens =

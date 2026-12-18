@@ -917,6 +917,29 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     if (!zh) expect(chatScroll.textContent).not.toMatch(/[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/);
   });
 
+  it("keeps live and ledger metrics available when the renderer denies storage access", async () => {
+    setActiveWorkbenchLocale("en-US");
+    vi.stubGlobal("window", { get localStorage() { throw new Error("Access denied"); } });
+    try {
+      const { stream, snap, chatScroll, getRevisionEvidence, getChatHistory } = createResultFixture();
+      getRevisionEvidence.mockRejectedValue(new Error("offline"));
+      snap.revisions[0]!.turnMetrics = { durationSec: 825, totalTokens: 8_742_160 };
+      getChatHistory.mockResolvedValue({
+        revision: snap.pointers.previewRev,
+        items: [{ id: "first", role: "assistant", text: "First drive", adapterKind: "mock" }],
+      });
+      await stream.refreshChatHistory(snap);
+      stream.addNote("agent", "Quicker corners", {
+        aiRevision: 2, timelineDurationSec: 90, timelineStepCount: 5, timelineTokens: 100,
+      });
+      expect(chatScroll.textContent).toContain("13m 45s · 8.7M tokens");
+      expect(chatScroll.textContent).toContain("1m 30s · 5 steps · 100 tokens");
+    } finally {
+      vi.unstubAllGlobals();
+      setActiveWorkbenchLocale("zh-CN");
+    }
+  });
+
   it("restores a folded turn once across sessions with a full reply and no cached tool output", async () => {
     setActiveWorkbenchLocale("en-US");
     const storage = createMemoryStorage();
