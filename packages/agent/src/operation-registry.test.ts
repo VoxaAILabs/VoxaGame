@@ -37,6 +37,17 @@ import {
 } from "./index.js";
 
 describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
+  it("limits optional screenshot suppression to play sessions on both surfaces", () => {
+    const session = DEFAULT_OPERATION_REGISTRY.get("verify.play_session")!;
+    for (const schema of [session.inputSchema, session.legacyInputSchema]) {
+      expect(schema?.properties.includeScreenshot).toMatchObject({ type: "boolean", default: true });
+    }
+    expect(DEFAULT_OPERATION_REGISTRY.get("verify.playtest_candidate")!.inputSchema.properties)
+      .not.toHaveProperty("includeScreenshot");
+    expect(session.legacyDescription).toContain("includeScreenshot=false");
+    expect(session.unifiedActionDoc).toContain("includeScreenshot=false");
+  });
+
   it("enforces sound-only and exact slot denials before dispatch without blocking other slots", async () => {
     const unused = async () => { throw new Error("Unexpected media call"); };
     const ctx: UnifiedHostToolContext = {

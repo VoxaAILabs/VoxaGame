@@ -40,6 +40,54 @@ describe("pressmake_play_session unified host tool registration & execution", ()
     await rm(workspaceDir, { recursive: true, force: true });
   });
 
+  it.each(["pressmake_verify", "pressmake_play_session"])("keeps %s text-only replies image-free without changing preview capture", async tool => {
+    const shot = makeWidePngDataUrl(24, 16);
+    const metadata = { sourceWidth: 24, sourceHeight: 16, cssWidth: 24, cssHeight: 16, dpr: 1, timestampMs: 42 };
+    const playSession = vi.fn(async (args: UnifiedHostPlaySessionArgs) => ({
+      ok: true, action: args.action, sessionId: "refreshed", candidateSourceDigest: "source",
+      artifactDigestHex: "artifact", snapshot: { tick: 42, nested: [shot] }, screenshotDataUrls: [shot],
+      frameMetadata: [metadata], firstError: { kind: "error", message: "fault " + shot },
+      actionResults: [{ index: 1, type: "click", ok: false, error: "missed" }],
+    }));
+    const ctx = { workspaceDir, ops: createRestrictedWorkspaceOps(workspaceDir), mode: "execute" as const, callbacks: { playSession } };
+    const call = (action: string, args: Record<string, unknown>) => executeUnifiedHostTool(ctx, tool, {
+      ...(tool === "pressmake_verify" ? { action: "play_session", sessionAction: action } : { action }),
+      ...(action === "act" ? { actions: [{ type: "click", label: "Start" }] } : {}),
+      sessionId: "old", ...args,
+    });
+    const crop = { x: 2, y: 3, width: 9, height: 7 };
+    for (const [action, extra] of [["inspect", { crop }], ["act", { screenshotMode: "original" }],
+      ["open", { screenshotMode: "compact" }], ["capture", {}]] as const) {
+      expect(await call(action, { ...extra, includeScreenshot: false })).toMatchObject({ ok: false,
+        text: expect.stringContaining("includeScreenshot") });
+    }
+    expect(playSession).not.toHaveBeenCalled();
+    for (const action of ["open", "act", "inspect", "close"]) {
+      const result = await call(action, action === "close" ? {} : { includeScreenshot: false });
+      expect(result.images).toBeUndefined();
+      expect(JSON.stringify(result)).not.toContain("data:");
+      expect(JSON.stringify(result)).not.toContain(shot.split(",")[1]!);
+      expect(result.details).not.toHaveProperty("frameMetadata");
+      expect(JSON.parse(result.text)).toEqual(result.details);
+      expect(result.details).toMatchObject({
+        ok: false, attachedScreenshots: 0, capturedFrameMetadata: [metadata], sessionId: "refreshed",
+        snapshot: { tick: 42 }, candidateSourceDigest: "source", artifactDigestHex: "artifact",
+        failedStep: { error: "missed" }, firstError: { kind: "error" }, actionResults: [{ index: 1 }],
+      });
+    }
+    expect(playSession).toHaveBeenCalledTimes(4);
+    expect(playSession.mock.calls[0]![0]).not.toHaveProperty("includeScreenshot");
+    for (const args of [{}, { includeScreenshot: true }, { screenshotMode: "original" }]) {
+      expect((await call("inspect", args)).images?.[0]?.dataUrl).toBe(shot);
+    }
+    const cropped = (await call("inspect", { crop })).images?.[0]?.dataUrl;
+    const otherSurface = tool === "pressmake_verify"
+      ? await executeUnifiedHostTool(ctx, "pressmake_play_session", { action: "inspect", sessionId: "old", crop })
+      : await executeUnifiedHostTool(ctx, "pressmake_verify", { action: "play_session", sessionAction: "inspect", sessionId: "old", crop });
+    expect(cropped).toBeTruthy();
+    expect(cropped).toEqual(otherSurface.images?.[0]?.dataUrl);
+  });
+
   it("registers pressmake_play_session only in execute mode when playSession callback is present, and includes it in registry", () => {
     expect(listRegisteredHostToolNames()).toContain("pressmake_play_session");
     expect(READ_ONLY_TOOLS.has("pressmake_play_session")).toBe(false);

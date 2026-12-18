@@ -18,23 +18,24 @@ const script = String.raw`
 import { appendFileSync, readFileSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline";
 const reply = data => process.stdout.write(JSON.stringify(data) + "\n");
+import { startup, probe } from ${JSON.stringify(new URL("../../test-fixtures/codex-policy.mjs", import.meta.url).href)};
 let cwd, developerInstructions;
 createInterface({ input: process.stdin }).on("line", line => {
   const { id, method, params } = JSON.parse(line);
   const mode = readFileSync(process.env.MODE, "utf8");
   appendFileSync(process.env.LOG, JSON.stringify({ method, pid: process.pid, tmp: process.env.TMPDIR }) + "\n");
   const respond = result => reply({ id, result });
+  if (method === "config/read") {
+    if (mode === "ignored") return respond({ config: { ...startup, permissions: {} } });
+    return respond({ config: startup });
+  }
   if (method === "command/exec") {
-    const { sandboxPolicy: policy, env, command } = params;
     cwd = params.cwd;
-    if (policy.networkAccess || !policy.excludeSlashTmp || !policy.excludeTmpdirEnvVar ||
-        env.TMPDIR !== process.env.TMPDIR || !policy.writableRoots.includes(cwd) ||
-        !policy.writableRoots.includes(env.TMPDIR) || env.PM_PROBE_CWD !== cwd ||
-        !/pwd -P.*command -v ls.*command -v cat|if not exist/.test(command.join(" "))) return respond({ exitCode: 5 });
+    if (!probe(params) || !/pwd -P|if not exist/.test(params.command.join(" "))) return respond({ exitCode: 5 });
     if (mode === "shell-exit" && developerInstructions) return respond({ exitCode: 134, stderr: "aborted token=probe-key" });
     if (mode === "bad-probe") return reply({ id, error: { message: "probe failed token=hidden-fixture" } });
     if (mode === "crash-probe" && developerInstructions) process.exit(134);
-    return respond({ exitCode: 0 });
+    return respond({ exitCode: 0, stdout: "pm-ok" });
   }
   if (method === "thread/start") {
     developerInstructions = params.developerInstructions;
@@ -46,12 +47,18 @@ createInterface({ input: process.stdin }).on("line", line => {
     }
     if (cwd !== params.cwd || grant.network.enabled ||
         grant.filesystem[cwd] !== "write" || grant.filesystem[process.env.TMPDIR] !== "write") process.exit(5);
-    return respond({ thread: { id: "thread", cwd }, activePermissionProfile: { id: params.permissions },
+    return respond({ thread: { id: "thread", cwd: mode === "wrong-cwd" ? "/wrong" : cwd },
+      approvalPolicy: mode === "wrong-approval" ? "on-request" : params.approvalPolicy,
+      activePermissionProfile: { id: params.permissions },
       sandbox: { type: "workspaceWrite", writableRoots: [cwd, process.env.TMPDIR],
         networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } });
   }
   if (method === "turn/start") {
     respond({ turn: { id: "turn" } });
+    if (mode === "command-failure") {
+      reply({ method: "item/completed", params: { threadId: "thread", turnId: "turn",
+        item: { type: "commandExecution", id: "cmd", exitCode: 134, command: "ignored", status: "failed" } } });
+    }
     if (mode === "crash-turn") {
       writeSync(2, "app aborted Authorization: Bearer secret-value " + cwd);
       process.exit(134);
@@ -92,13 +99,15 @@ createInterface({ input: process.stdin }).on("line", line => {
 `;
 
 async function fixture() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "pm-lease-"));
+  const root = await mkdtemp(path.join(os.homedir(), "pm-lease-"));
   roots.push(root);
   const workspaceDir = path.join(root, "work");
   const file = path.join(root, "server.mjs");
   const MODE = path.join(root, "mode");
   const LOG = path.join(root, "log");
   await mkdir(workspaceDir);
+  const projectDir = path.join(root, "project");
+  await mkdir(projectDir);
   await writeFile(file, script);
   const prompt = "  " + "选择与反馈\n".repeat(2000) + " End  ";
   const request: CodingRunRequest = {
@@ -115,7 +124,7 @@ async function fixture() {
     run: async (mode: string, isolatedText = false) => {
       await writeFile(MODE, mode);
       const session = new CodexCodingSession({
-        isolatedText, serverPool: pool, projectDir: workspaceDir, sandboxBaseDir: path.join(root, "isolated"),
+        isolatedText, serverPool: pool, projectDir, sandboxBaseDir: path.join(root, "isolated"),
         spawnSpec: { command: process.execPath, args: [file] }, reasoningEffort: "xhigh", toolSurface: "unified",
         env: { HOME: root, CODEX_HOME: root, LOG, MODE },
       });
@@ -204,4 +213,32 @@ it("keeps terminal stream and process evidence for isolated callers", async () =
     errorMessage: expect.stringMatching(/stream disconnected.*HTTP 502/) });
   expect(await run("crash-turn", true)).toMatchObject({ disposition: "failed",
     telemetry: { processExits: [{ role: "codex-app-server", exitCode: 134, signal: null }] } });
+});
+
+it("fails closed before any command or turn on a missing named profile", async () => {
+  const { run, log } = await fixture();
+  const result = await run("ignored");
+  expect(result.disposition).toBe("failed");
+  expect(result.errorMessage).toContain("permission profile");
+  expect((await log()).some(e => ["command/exec", "thread/start", "turn/start"].includes(e.method))).toBe(false);
+  expect(pool.getStats().warmCount).toBe(0);
+});
+
+it("records the first model command failure separately from server health", async () => {
+  const { run } = await fixture();
+  const result = await run("command-failure");
+  expect(result.settled, result.errorMessage).toBe(true);
+  expect(result.telemetry).toMatchObject({ firstCommandFailure: 134, processExits: [], probeFailures: [] });
+  expect((await run("healthy")).telemetry.warmServerReused).toBe(true);
+});
+
+it.each(["wrong-cwd", "wrong-approval"])("refuses a %s thread even after successful preflight", async mode => {
+  const { run, log } = await fixture();
+  const result = await run(mode);
+  expect(result.disposition).toBe("failed");
+  expect(result.errorMessage).toContain("workspace or approval policy");
+  const methods = (await log()).map(event => event.method);
+  expect(methods).toContain("command/exec");
+  expect(methods).not.toContain("turn/start");
+  expect(pool.getStats().warmCount).toBe(0);
 });

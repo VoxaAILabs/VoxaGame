@@ -517,6 +517,7 @@ describe("M5 unified media host tools, userAttachments forwarding & enriched tim
     await writeFile(
       fakeCodex,
       `
+import { startup, probeResult } from ${JSON.stringify(new URL("../test-fixtures/codex-policy.mjs", import.meta.url).href)};
 import readline from "node:readline";
 import fs from "node:fs";
 const rl = readline.createInterface({ input: process.stdin });
@@ -524,8 +525,9 @@ const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
-  if (msg.method === "initialize") return send({ id: msg.id, result: { userAgent: "fake-codex/0.172.0" } });
-  if (msg.method === "config/read") return send({ id: msg.id, result: { config: {} } });
+  if (msg.method === "initialize") return send({ id: msg.id, result: { userAgent: "fake-codex/0.178.0" } });
+  if (msg.method === "config/read") return send({ id: msg.id, result: { config: startup } });
+  if (msg.method === "command/exec") return send({ id: msg.id, result: probeResult(msg.params) });
   if (msg.method === "thread/start") {
     const profile = msg.params.permissions;
     const fsPerm = msg.params.config.permissions[profile].filesystem;
@@ -533,7 +535,8 @@ rl.on("line", (line) => {
     return send({
       id: msg.id,
       result: {
-        thread: { id: "thr-m5" },
+        thread: { id: "thr-m5", cwd: msg.params.cwd },
+        approvalPolicy: msg.params.approvalPolicy,
         activePermissionProfile: { id: profile },
         sandbox: { type: "workspaceWrite", writableRoots, networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
       },
@@ -597,7 +600,7 @@ rl.on("line", (line) => {
       },
     );
 
-    expect(res.settled).toBe(true);
+    expect(res.settled, res.errorMessage).toBe(true);
     const inputItems = JSON.parse(await readFile(capturePath, "utf8")) as Array<Record<string, unknown>>;
     // 1 text item + 1 stageScreenshot + 1 userAttachment = 3 items
     expect(inputItems).toHaveLength(3);
@@ -943,6 +946,7 @@ rl.on("line", (line) => {
     await writeFile(
       fakeCodex,
       `
+import { startup, probeResult } from ${JSON.stringify(new URL("../test-fixtures/codex-policy.mjs", import.meta.url).href)};
 import readline from "node:readline";
 const rl = readline.createInterface({ input: process.stdin });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
@@ -952,8 +956,9 @@ let waitingDyn = false;
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
-  if (msg.method === "initialize") return send({ id: msg.id, result: { userAgent: "fake-codex/0.172.0" } });
-  if (msg.method === "config/read") return send({ id: msg.id, result: { config: {} } });
+  if (msg.method === "initialize") return send({ id: msg.id, result: { userAgent: "fake-codex/0.178.0" } });
+  if (msg.method === "config/read") return send({ id: msg.id, result: { config: startup } });
+  if (msg.method === "command/exec") return send({ id: msg.id, result: probeResult(msg.params) });
   if (msg.method === "thread/start") {
     const profile = msg.params.permissions;
     const fsPerm = msg.params.config.permissions[profile].filesystem;
@@ -961,7 +966,8 @@ rl.on("line", (line) => {
     return send({
       id: msg.id,
       result: {
-        thread: { id: threadId },
+        thread: { id: threadId, cwd: msg.params.cwd },
+        approvalPolicy: msg.params.approvalPolicy,
         activePermissionProfile: { id: profile },
         sandbox: { type: "workspaceWrite", writableRoots, networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
       },
@@ -1020,7 +1026,7 @@ rl.on("line", (line) => {
       },
     );
 
-    expect(res.settled).toBe(true);
+    expect(res.settled, res.errorMessage).toBe(true);
     const starts = events.filter((e): e is Extract<RuntimeEvent, { type: "tool_started" }> => e.type === "tool_started");
     const ends = events.filter((e): e is Extract<RuntimeEvent, { type: "tool_finished" }> => e.type === "tool_finished");
     expect(starts.map((e) => e.toolName)).toEqual(["pressmake_get_stage_context", "commandExecution"]);

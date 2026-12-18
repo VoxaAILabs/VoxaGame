@@ -2701,8 +2701,11 @@ async function executeHostOperation(
         }
       }
       const out = await ctx.callbacks.playSession(playArgs);
-      const { images, frames } = verificationImages(out.screenshotDataUrls, rawArgs, out.frameMetadata);
-      const { screenshotDataUrls: _omitUrls, ...restOut } = out;
+      // Keep capture, replay and preview unchanged. Only trim the reply sent to the author.
+      const textOnly = rawArgs.includeScreenshot === false || actionRaw === "close";
+      const { screenshotDataUrls, frameMetadata, ...restOut } = out;
+      const { images, frames } = textOnly ? { images: [], frames: [] }
+        : verificationImages(screenshotDataUrls, rawArgs, frameMetadata);
       const failedStep = out.failedStep ?? out.actionResults?.find(step => !step.ok);
       const problem = failedStep?.error ?? out.firstError?.message ?? out.pageErrors?.[0] ?? out.consoleErrors?.[0];
       const summaryObj = {
@@ -2711,13 +2714,16 @@ async function executeHostOperation(
         ...(failedStep ? { failedStep } : {}),
         ...(problem ? { errorMessage: out.errorMessage ?? problem } : {}),
         attachedScreenshots: images.length,
-        frameMetadata: frames,
+        ...(textOnly ? (frameMetadata ? { capturedFrameMetadata: frameMetadata } : {}) : { frameMetadata: frames }),
       };
+      // A game can echo data URLs in arbitrary diagnostics and snapshot fields.
+      const text = JSON.stringify(summaryObj, textOnly ? (_key, value) => typeof value === "string"
+        ? value.replace(/data:[^\s"'<>]*,[^\s"'<>]*/gi, "[data URL omitted]") : value : undefined, 2);
       return {
         ok: summaryObj.ok,
-        text: JSON.stringify(summaryObj, null, 2),
+        text,
         ...(images.length ? { images } : {}),
-        details: summaryObj,
+        details: textOnly ? JSON.parse(text) : summaryObj,
       };
     }
 

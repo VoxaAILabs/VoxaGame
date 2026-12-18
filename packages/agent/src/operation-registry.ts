@@ -1398,6 +1398,10 @@ const screenshotProperties = {
 };
 
 const playSessionSharedProps: Record<string, Record<string, unknown>> = {
+  includeScreenshot: {
+    type: "boolean", default: true,
+    description: "Set false for a text-only open, act or inspect reply. Omit crop and screenshotMode. Capture requires images.",
+  },
   sessionId: { type: "string", description: "play_session: session ID returned by open." },
   viewport: { type: "string", enum: ["desktop", "mobile", "mobile-landscape"], description: "play_session (open): desktop 1280×720, mobile 390×844 or mobile-landscape 844×390." },
   seed: { type: "number", description: "Optional deterministic seed for open." },
@@ -1900,6 +1904,11 @@ export class OperationRegistry {
       if (!semanticPath) semanticPath = path;
     };
 
+    if (isPlaySession && normalizedArgs.includeScreenshot === false &&
+        (normalizedArgs.action === "capture" || normalizedArgs.crop !== undefined || normalizedArgs.screenshotMode !== undefined)) {
+      pushSemanticIssue("includeScreenshot=false conflicts with capture, crop or screenshotMode",
+        "includeScreenshot", "/includeScreenshot");
+    }
     if (
       operation.operationId === "asset.process_3d_actor" &&
       normalizedArgs.maxTriangles !== undefined &&
@@ -3853,9 +3862,9 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     requiredCallback: "playSession",
     description: "Stateful multi-turn browser playtest session.",
     unifiedActionDoc:
-      "`play_session` (pass sessionAction='open'|'act'|'inspect'|'capture'|'close'. Native key frames, failedStep and firstError included)",
+      "`play_session` (pass sessionAction='open'|'act'|'inspect'|'capture'|'close'. Native key frames, failedStep and firstError included). Set includeScreenshot=false for text-only open, act or inspect replies.",
     legacyDescription:
-      "Run a stateful multi-turn Chromium playtest session on the candidate workspace (`open` -> `act` -> `inspect` -> `capture` -> `close`).",
+      "Run a stateful multi-turn Chromium playtest session on the candidate workspace (`open` -> `act` -> `inspect` -> `capture` -> `close`). Set includeScreenshot=false for text-only open, act or inspect replies.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
