@@ -26,7 +26,6 @@ import {
   compareBehavior,
   type BehaviorSummary,
   type PlayDiagnostic,
-  type PlayFrameMetadata,
   type PlaySessionActionStepResult,
   type UiLayoutAuditReport,
 } from "@pressmake/playtest/kernel";
@@ -51,7 +50,7 @@ import {
 
 type SessionRequest = Omit<StudioPlaySessionActionRequest, "viewport"> & { viewport?: PlaySessionViewportId };
 type SessionDetails = {
-  frameMetadata?: PlayFrameMetadata[];
+  frameMetadata?: StudioPlaySessionActionResult["frameMetadata"];
   diagnostics?: PlayDiagnostic[];
   firstError?: PlayDiagnostic;
   failedStep?: PlaySessionActionStepResult;
@@ -61,18 +60,20 @@ type SessionResult = Omit<StudioPlaySessionActionResult, "viewport"> & SessionDe
 
 function observation(res: SessionDetails & {
   viewport: PlaySessionViewportId;
+  frames?: readonly { dataUrl: string }[];
   screenshotDataUrls?: string[];
   pageErrors: string[];
   consoleErrors: string[];
 }) {
   const errorMessage = res.firstError?.message ?? res.pageErrors[0] ?? res.consoleErrors[0];
+  const screenshots = res.frames?.length ? res.frames.map(f => f.dataUrl) : res.screenshotDataUrls;
   return {
     viewport: res.viewport,
     ok: !errorMessage,
     ...(errorMessage ? { errorMessage } : {}),
     ...(res.firstError ? { firstError: res.firstError } : {}),
     ...(res.diagnostics ? { diagnostics: res.diagnostics } : {}),
-    ...(res.screenshotDataUrls ? { screenshotDataUrls: res.screenshotDataUrls } : {}),
+    ...(screenshots ? { screenshotDataUrls: screenshots } : {}),
     ...(res.frameMetadata ? { frameMetadata: res.frameMetadata } : {}),
   };
 }
@@ -302,10 +303,15 @@ export async function buildCandidateInspectionOp(
   signal?: AbortSignal,
   prepareSnapshot?: (workspaceDir: string) => Promise<void>,
   compilationCache?: CompilationReceiptCache,
-): Promise<{ artifact: BuiltArtifact; design: DesignConstraints; candidateSourceDigest: string } | { errors: string[] }> {
+  snapshot?: { expectedCandidateSourceRev?: string; sealPreparedSource?: boolean },
+): Promise<{ artifact: BuiltArtifact; design: DesignConstraints; candidateSourceDigest: string;
+  preparedSourceDigest: string } | { errors: string[] }> {
   const workCopy = path.join(tmpBase, "work");
   try {
     const before = await ctx.store.computeSourceDigest(candidateWorkspaceDir, signal);
+    if (snapshot?.expectedCandidateSourceRev && before !== snapshot.expectedCandidateSourceRev) {
+      throw new Error("Candidate source changed before snapshot");
+    }
     await copyTrackedWorkspace(candidateWorkspaceDir, workCopy, signal);
     const [copied, after] = await Promise.all([
       ctx.store.computeSourceDigest(workCopy, signal),
@@ -315,6 +321,11 @@ export async function buildCandidateInspectionOp(
     await prepareSnapshot?.(workCopy);
     await ctx.engine.prepareCandidateWorkspace?.(workCopy);
     signal?.throwIfAborted();
+    // Author grants refer to the original copy. Evidence and checkpoints must
+    // refer to the actual build inputs, which may include host-provided assets.
+    const preparedSourceDigest = snapshot?.sealPreparedSource
+      ? (await ctx.store.snapshotSource(workCopy, signal)).sourceRev
+      : await ctx.store.computeSourceDigest(workCopy, signal);
     const limits = signal ? { signal } : {};
     const designDoc: unknown = JSON.parse(await readFile(path.join(workCopy, "design-constraints.json"), "utf8"));
     const parsedDesign = DesignConstraintsSchema.safeParse(designDoc);
@@ -328,6 +339,15 @@ export async function buildCandidateInspectionOp(
       issues.some(issue => issue.code === "SCHEMA_INVALID" && issue.message.includes("experienceProbe"))
         ? issues : [...issues, ...probeIssues]);
     const outDir = path.join(tmpBase, "out");
+    const checkedBuild = async (artifact: BuiltArtifact) => {
+      signal?.throwIfAborted();
+      if ((artifact.builtFromSourceRev !== undefined && artifact.builtFromSourceRev !== preparedSourceDigest) ||
+          await ctx.store.computeSourceDigest(workCopy, signal) !== preparedSourceDigest) {
+        throw new Error("Candidate build does not match the prepared source snapshot");
+      }
+      return { design: parsedDesign.success ? parsedDesign.data : DesignConstraintsSchema.parse(designDoc),
+        candidateSourceDigest: copied, preparedSourceDigest, artifact };
+    };
     if (compilationCache) {
       const compiled = await compilationCache.validateAndBuildWithReceipt(
         ctx.engine,
@@ -340,11 +360,7 @@ export async function buildCandidateInspectionOp(
           errors: validationErrors(compiled.validation.issues),
         };
       }
-      return {
-        design: parsedDesign.success ? parsedDesign.data : DesignConstraintsSchema.parse(designDoc),
-        candidateSourceDigest: copied,
-        artifact: compiled.artifact,
-      };
+      return await checkedBuild(compiled.artifact);
     }
     const validation = await ctx.engine.validate(workCopy, { timeoutMs: 30_000, ...limits });
     if (!validation.ok || probeIssues.length) {
@@ -352,11 +368,7 @@ export async function buildCandidateInspectionOp(
         errors: validationErrors(validation.issues),
       };
     }
-    return {
-      design: parsedDesign.success ? parsedDesign.data : DesignConstraintsSchema.parse(designDoc),
-      candidateSourceDigest: copied,
-      artifact: await ctx.engine.build(workCopy, outDir, { timeoutMs: 120_000, ...limits }),
-    };
+    return await checkedBuild(await ctx.engine.build(workCopy, outDir, { timeoutMs: 120_000, ...limits }));
   } finally {
     await rm(workCopy, { recursive: true, force: true }).catch(() => {});
   }
@@ -448,7 +460,7 @@ export async function handlePlaySessionActionOp(
       let tmpBase: string | undefined;
       try {
         tmpBase = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-host-playsess-"));
-        const candidate = await buildCandidateInspectionOp(ctx, candidateWorkspaceDir, tmpBase, signal, turnContext?.beforeBuild, host.compilationCache);
+        const candidate = await buildCandidateInspectionOp(ctx, candidateWorkspaceDir, tmpBase, signal, turnContext?.beforeBuild, host.compilationCache, params);
         if ("errors" in candidate) {
           await rm(tmpBase, { recursive: true, force: true }).catch(() => {});
           const failureText = formatCandidateValidationFailure(candidate.errors);
@@ -504,6 +516,7 @@ export async function handlePlaySessionActionOp(
         return {
           action: "open",
           candidateSourceDigest: candidate.candidateSourceDigest,
+          preparedSourceDigest: candidate.preparedSourceDigest,
           artifactDigestHex: candidate.artifact.artifactDigestHex,
           sessionId: opened.sessionId,
           ...observation(opened),
@@ -649,7 +662,6 @@ export async function handlePlaySessionActionOp(
       ...observation(cap),
       visualMetrics: cap.visualMetrics as unknown as Record<string, unknown>,
       motionDeltas: cap.motionDeltas,
-      screenshotDataUrls: cap.frames.map((f) => f.dataUrl),
       snapshot: cap.snapshot as Record<string, unknown> | null,
       ...(cap.hostAudio ? { hostAudio: cap.hostAudio as unknown as Record<string, unknown> } : {}),
       consoleErrors: cap.consoleErrors,

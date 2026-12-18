@@ -28,12 +28,17 @@ afterEach(async () => {
 });
 
 it("keeps the landscape identity and reports partial input failure with the observed final state", async () => {
+  const screenshotDataUrls = ["data:image/png;base64,YQ==", "data:image/png;base64,Yg=="];
+  const frameMetadata = [40, 90].map(timestampMs => ({
+    sourceWidth: 844, sourceHeight: 390, cssWidth: 844, cssHeight: 390, dpr: 1, timestampMs,
+  }));
   const host = {
     requireProject: () => ({}), assertNotClosing() {},
     getOrCreatePlaySessionManager: async () => ({
       act: async () => ({
         sessionId: "local", viewport: "mobile-landscape", snapshot: { phase: "playing", tick: 8 },
         interactiveElements: [], pageErrors: [], consoleErrors: [],
+        frames: screenshotDataUrls.map(dataUrl => ({ dataUrl })), frameMetadata,
         actionResults: [{ index: 0, type: "click", ok: false, error: "disabled label" }, { index: 1, type: "wait", ok: true }],
       }),
     }),
@@ -42,8 +47,32 @@ it("keeps the landscape identity and reports partial input failure with the obse
     { type: "click", label: "undo" }, { type: "wait", ms: 50 },
   ] })).toMatchObject({
     ok: false, viewport: "mobile-landscape", failedStep: { index: 0, error: "disabled label" },
+    screenshotDataUrls, frameMetadata,
     affectedState: { phase: "playing", tick: 8, subsequentSteps: 1 }, errorMessage: expect.stringContaining("disabled label"),
   });
+});
+
+it("separates the author revision from the prepared build and rejects a mismatched build receipt", async () => {
+  const dir = await makeTempDir("pm-prepared-source-");
+  const workspace = path.join(dir, "source");
+  const store = new LocalCasStore(path.join(dir, "cas"));
+  const engine = new Phaser2DEngineAdapter();
+  await engine.scaffold(workspace, "blank", "Snapshot");
+  const original = await store.computeSourceDigest(workspace);
+  let prepared = "";
+  const inspect = (name: string) => buildCandidateInspectionOp({ store, engine }, workspace,
+    path.join(dir, name), undefined, async copy => {
+      await writeFile(path.join(copy, "src", "note.txt"), Buffer.from([0, 255, 1]));
+      prepared = await store.computeSourceDigest(copy);
+    });
+  const result = await inspect("valid");
+  expect(prepared).not.toBe(original);
+  expect(result).toMatchObject({ candidateSourceDigest: original, preparedSourceDigest: prepared,
+    artifact: { builtFromSourceRev: prepared } });
+  expect(await store.computeSourceDigest(workspace)).toBe(original);
+  const build = engine.build.bind(engine);
+  engine.build = async (...args) => ({ ...await build(...args), builtFromSourceRev: original });
+  await expect(inspect("invalid")).rejects.toThrow(/source/i);
 });
 
 describe("candidate-build SCHEMA_INVALID minimal JSON schema hints", () => {

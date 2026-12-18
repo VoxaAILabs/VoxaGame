@@ -2872,6 +2872,7 @@ export class StudioHost {
 
   playtestCandidateWorkspace(params: {
     candidateWorkspaceDir: string;
+    expectedCandidateSourceRev?: string;
     seed?: number;
     sceneId?: string;
     viewports?: readonly ViewportId[];

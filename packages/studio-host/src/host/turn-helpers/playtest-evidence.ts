@@ -756,6 +756,8 @@ export async function playtestCandidateWorkspaceOp(
   host: StudioHostOpsContext,
   params: {
     candidateWorkspaceDir: string;
+    expectedCandidateSourceRev?: string;
+    sealPreparedSource?: boolean;
     seed?: number;
     sceneId?: string;
     viewports?: readonly ViewportId[];
@@ -770,6 +772,7 @@ export async function playtestCandidateWorkspaceOp(
     prepareSnapshot?: (workspaceDir: string) => Promise<void>;
     retainBootedCandidate?: (candidate: BuiltInteractiveCandidate) => boolean;
     onVerifiedEvidence?: (verified: {
+      preparedSourceDigest: string;
       artifactDigestHex: string;
       profile: PlaytestProfile;
       seed: number;
@@ -817,7 +820,9 @@ export async function playtestCandidateWorkspaceOp(
   const evDir = path.join(tmpBase, "evidence");
   let retained = false;
   try {
-    const candidate = await buildCandidateInspectionOp(ctx, params.candidateWorkspaceDir, tmpBase, params.signal, params.prepareSnapshot, host.compilationCache);
+    const candidate = await buildCandidateInspectionOp(ctx, params.candidateWorkspaceDir, tmpBase, params.signal,
+      params.prepareSnapshot, host.compilationCache, params);
+    params.signal?.throwIfAborted();
     if ("errors" in candidate) {
       const errs = candidate.errors;
       return {
@@ -855,8 +860,9 @@ export async function playtestCandidateWorkspaceOp(
       ...(params.turnToken ? { turnToken: params.turnToken } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });
-    if (params.privateCandidate && evidence.artifactDigestHex !== built.artifactDigestHex) {
-      throw new Error("Playtest evidence does not match the refinement artifact");
+    params.signal?.throwIfAborted();
+    if (evidence.artifactDigestHex !== built.artifactDigestHex) {
+      throw new Error("Playtest evidence does not match the candidate artifact");
     }
     const gate = evaluatePromotionGate(evidence, profile, {
       artifactDigestHex: built.artifactDigestHex,
@@ -948,6 +954,7 @@ export async function playtestCandidateWorkspaceOp(
     ) {
       await Promise.resolve(
         params.onVerifiedEvidence({
+          preparedSourceDigest: candidate.preparedSourceDigest,
           artifactDigestHex: built.artifactDigestHex,
           profile,
           seed: usedSeed,
@@ -1006,7 +1013,8 @@ export async function playtestCandidateWorkspaceOp(
         ]
       : briefFidelityChecklist;
 
-    if (params.retainBootedCandidate && !params.signal?.aborted && evidence.hookDetected &&
+    params.signal?.throwIfAborted();
+    if (params.retainBootedCandidate && evidence.hookDetected &&
         !consoleErrors.length && !pageErrors.length &&
         profile.viewports.every(viewport => evidence.assertions.some(
           item => item.id === "boot_no_errors" && item.viewportId === viewport.id && item.passed,
@@ -1042,6 +1050,7 @@ export async function playtestCandidateWorkspaceOp(
     return {
       ok: true,
       candidateSourceDigest: candidate.candidateSourceDigest,
+      preparedSourceDigest: candidate.preparedSourceDigest,
       artifactDigestHex: built.artifactDigestHex,
       promotable,
       ...(coveredAllBaseViewports ? {} : { partial: true }),
