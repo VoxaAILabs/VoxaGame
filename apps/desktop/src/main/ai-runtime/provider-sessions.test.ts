@@ -196,19 +196,24 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
     const screenshots: string[] = [];
     const prompts: string[] = [];
     let authorWorkspace: string | undefined;
-    let continued = false;
+    let privateHandoff = false;
     const prompt = "Build a detailed 3D night rally game with street lamps.";
     // Simulate only the provider. No item/started, item/completed or MCP stream
     // events. The real HTTP bridge executes operations against the active grant.
     vi.spyOn(CodexCodingSession.prototype, "run").mockImplementation(async function (this: CodexCodingSession, req, _emit, callbacks, turn) {
       const refining = req.stageRouting!.stage === "targeted-refinement";
-      if (req.stageRouting?.continuation) {
-        expect(req.workspaceDir).toBe(authorWorkspace);
+      // The first playable is sealed before review. Refinement receives a
+      // private copy of that baseline, never a second bootstrap writer.
+      expect(req.stageRouting?.continuation).toBeUndefined();
+      if (refining) {
+        expect(req.stageRouting?.isolatedRefinement).toBe(true);
+        expect(req.workspaceDir).not.toBe(authorWorkspace);
+        expect(req.baseRevision).toBe(1);
         expect(req.userPrompt).toContain(prompt);
         expect(req.userPrompt).toContain(screenshots[0]);
-        expect(req.stageRouting.authorLease?.attemptId).toBe(req.attemptId);
-        continued = true;
-        return { ...makeSettledRunResult("codex-cli", modelId), attemptId: req.attemptId };
+        privateHandoff = true;
+      } else {
+        expect(req.stageRouting?.authorLease?.attemptId).toBe(req.attemptId);
       }
       authorWorkspace = req.workspaceDir;
       if (!refining) {
@@ -358,7 +363,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
       expect(receipt.stageReceipts?.map(r => [r.stage, r.status]), JSON.stringify(receipt.stageReceipts)).toEqual([
         ["bootstrap-playable", "completed"], ["visual-critic", "completed"], ["targeted-refinement", "completed"],
       ]);
-      expect(continued).toBe(true);
+      expect(privateHandoff).toBe(true);
       expect(prompts).toEqual(["bootstrap-playable", "targeted-refinement"]);
       // Snapshot the merged request at provider dispatch, including the live host's
       // bootstrap, skills, stage-routing and unified tool layers.
