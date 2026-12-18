@@ -46,6 +46,7 @@ import {
 } from "@pressmake/protocol";
 import {
   copyTrackedWorkspace,
+  computeProjectPolicyHash,
   hasAuthorChanges,
   buildPlaytestProfileWithDesignProbes,
   withAuthorSession,
@@ -622,6 +623,27 @@ export async function submitAgentTurnOp(
       ? consumePrepareOriginalClock(ctx.project.projectId)
       : undefined;
     const evidenceCache = createInTurnEvidenceCache();
+    interface PinnedFrozenPlayableProof {
+      readonly projectId: string;
+      readonly sessionId: string;
+      readonly attemptId: string;
+      readonly generation: number;
+      readonly workerEpoch: number;
+      readonly baseRevision: number;
+      readonly casVersion: number;
+      readonly sourceRev: string;
+      readonly policyDigest: string;
+      readonly artifactDigestHex: string;
+      readonly seed: number;
+      readonly startSceneId: string;
+      readonly testSuiteVersion: string;
+      readonly profileFingerprint: string;
+      readonly evidenceId: string;
+      readonly evidenceDigest: string;
+      readonly evidenceDir: string;
+      readonly evidence: PlaytestEvidence;
+    }
+    let pinnedFrozenProof: PinnedFrozenPlayableProof | null = null;
     const turnPlaySessionIds = new Set<string>();
     const playSessionLifetime = new AbortController();
     const pendingCandidatePlaytests = new Set<ReturnType<typeof playtestCandidateWorkspaceOp>>();
@@ -632,13 +654,8 @@ export async function submitAgentTurnOp(
     let stageWorkspace: string | undefined;
     let lease: AuthorLease | undefined;
     let authorWrite: AuthorWrite | undefined;
-    let continuing = false;
     let lastRequest: Parameters<CodingSession["run"]>[0] | undefined;
-    let lastListener: Parameters<CodingSession["run"]>[1];
-    let authorCost = 0;
-    let lastVerifiedDigest: string | undefined;
     let freezing = false;
-    let hasStageReceipt = false;
     const stageAssets = new Set<Promise<unknown>>();
     const canWriteCreationJobForAttempt = (
       attemptId: string | undefined,
@@ -739,7 +756,7 @@ export async function submitAgentTurnOp(
                 }
               },
               onStageReceipt: (receipt: StageExecutionReceipt) => {
-                if (!continuing) stageState.current?.recordStageReceipt(receipt);
+                stageState.current?.recordStageReceipt(receipt);
               },
             }
           : {}),
@@ -753,7 +770,7 @@ export async function submitAgentTurnOp(
           const watcher = activeWatcher;
           const release = watcher?.prioritizeVerification();
           const retainBootedCandidate = retainCandidate(opts?.candidateWorkspaceDir);
-          const checkpointLease = !continuing && isBlankOriginalCreate && lease && lastRequest &&
+          const checkpointLease = isBlankOriginalCreate && lease && lastRequest &&
             !ctx.ledger.getCreationPointers(ctx.project.projectId, lease.attemptId).playableCheckpoint ? lease : undefined;
           let captured: BuiltInteractiveCandidate | undefined;
           let preparedSource: string | undefined;
@@ -788,7 +805,6 @@ export async function submitAgentTurnOp(
             }),
             onVerifiedEvidence: async verified => {
               await evidenceCache.recordVerifiedEvidence(verified);
-              lastVerifiedDigest = verified.artifactDigestHex;
             },
           }).finally(release);
           pendingCandidatePlaytests.add(pending);
@@ -810,9 +826,13 @@ export async function submitAgentTurnOp(
                 });
                 const evidenceOutDir = path.join(ctx.store.evidenceDir, checkpointLease.attemptId + "-r0");
                 const design = await readDesignConstraintsFromSourceRev(ctx.store, preparedSource);
+                const freezeProfile = buildPlaytestProfileWithDesignProbes(
+                  { ...profile.profile, gameplayMode: profile.profile.gameplayMode ?? "action" },
+                  design,
+                );
                 const proof = await evidenceCache.tryReuseVerifiedEvidence({
                   artifactDigestHex: sealed.artifactDigestHex, seed, startSceneId: sceneId,
-                  profile: buildPlaytestProfileWithDesignProbes({ ...profile.profile, gameplayMode: profile.profile.gameplayMode ?? "action" }, design),
+                  profile: freezeProfile,
                   testSuiteVersion: profile.expectedSuiteVersion, evidenceOutDir, evidenceBaseDir: ctx.store.storeRoot,
                 });
                 if (proof && hasPlayableCheckpointEvidence(proof)) {
@@ -827,6 +847,26 @@ export async function submitAgentTurnOp(
                   const frozen = ctx.ledger.freezePlayable({ ...build, writer, commandId: lastRequest.command.commandId,
                     expectedRevision: checkpointLease.baseRevision, expectedCasVersion: checkpointLease.casVersion,
                     artifactDigestLabel: sealed.artifactDigestLabel, evidence: proof });
+                  pinnedFrozenProof = Object.freeze({
+                    projectId: frozen.projectId,
+                    sessionId: frozen.sessionId,
+                    attemptId: frozen.attemptId,
+                    generation: frozen.generation,
+                    workerEpoch: frozen.workerEpoch,
+                    baseRevision: frozen.baseRevision,
+                    casVersion: frozen.casVersion,
+                    sourceRev: frozen.sourceRev,
+                    policyDigest: frozen.policyDigest,
+                    artifactDigestHex: frozen.artifactDigestHex,
+                    seed: proof.seed,
+                    startSceneId: proof.startSceneId,
+                    testSuiteVersion: proof.testSuiteVersion,
+                    profileFingerprint: canonicalProfileFingerprint(freezeProfile),
+                    evidenceId: frozen.evidenceId,
+                    evidenceDigest: frozen.evidenceDigest,
+                    evidenceDir: evidenceOutDir,
+                    evidence: structuredClone(proof),
+                  });
                   result.summary += "\nFrozen playable checkpoint " + JSON.stringify(authorObservation(frozen, proof,
                     stageState.current?.manager.getReceipt().unmetRequirements ?? []));
                 }
@@ -953,9 +993,8 @@ export async function submitAgentTurnOp(
             const stageInput: Parameters<CodingSession["run"]>[0] = stageState.current
               ? {
                   ...input,
-                  stageRouting: { ...stageState.current.stageRouting, ...(lease ? { authorLease: lease } : {}),
-                    ...(continuing ? { continuation: true } : {}) },
-                  ...(!continuing && isInitialCreate && stageState.current.stage === "bootstrap-playable" ? {
+                  stageRouting: { ...stageState.current.stageRouting, ...(lease ? { authorLease: lease } : {}) },
+                  ...(isInitialCreate && stageState.current.stage === "bootstrap-playable" ? {
                     userPrompt: buildBootstrapTurnPrompt({
                       originalPrompt: originalCreateRequest,
                       // A bare command loses surrounding whitespace in TurnCommandSchema.
@@ -972,23 +1011,20 @@ export async function submitAgentTurnOp(
                   } : {}),
                 }
               : input;
-            if (!continuing) {
-              lastRequest = input;
-              lastListener = onEvent;
-              stageState.current?.beginRun();
-              if (req.resumeCandidateBaseline && req.resumeFromCandidateSourceRev && stageState.current) {
-                const previous = ctx.ledger.getCreationPointers(ctx.project.projectId, req.resumeCandidateBaseline.attemptId).playableCheckpoint;
-                const proof = previous && ctx.ledger.getEvidence(previous.evidenceId);
-                const files = (await ctx.store.openSourceSnapshot(req.resumeFromCandidateSourceRev)).files.map(f => f.path);
-                const receipt = stageState.current.manager.getReceipt();
-                stageInput.userPrompt += "\nResume in this workspace using the following host record.\n" + JSON.stringify({
-                  ...(stageInput.userPrompt.includes(receipt.originalPrompt) ? {} : { original: receipt.originalPrompt }),
-                  decisions: sealedConstraints?.lockedRules, approvedPlan: recovery?.approvedPlan ??
-                    (sealedConstraints?.directorSpecApproved ? sealedConstraints.directorSpec : undefined),
-                  files: files.slice(0, 96), failure: input.repairFeedback?.stage ?? recovery?.failure,
-                  checkpoint: previous && proof ? authorObservation(previous, proof, receipt.unmetRequirements) : null,
-                });
-              }
+            lastRequest = input;
+            stageState.current?.beginRun();
+            if (req.resumeCandidateBaseline && req.resumeFromCandidateSourceRev && stageState.current) {
+              const previous = ctx.ledger.getCreationPointers(ctx.project.projectId, req.resumeCandidateBaseline.attemptId).playableCheckpoint;
+              const proof = previous && ctx.ledger.getEvidence(previous.evidenceId);
+              const files = (await ctx.store.openSourceSnapshot(req.resumeFromCandidateSourceRev)).files.map(f => f.path);
+              const receipt = stageState.current.manager.getReceipt();
+              stageInput.userPrompt += "\nResume in this workspace using the following host record.\n" + JSON.stringify({
+                ...(stageInput.userPrompt.includes(receipt.originalPrompt) ? {} : { original: receipt.originalPrompt }),
+                decisions: sealedConstraints?.lockedRules, approvedPlan: recovery?.approvedPlan ??
+                  (sealedConstraints?.directorSpecApproved ? sealedConstraints.directorSpec : undefined),
+                files: files.slice(0, 96), failure: input.repairFeedback?.stage ?? recovery?.failure,
+                checkpoint: previous && proof ? authorObservation(previous, proof, receipt.unmetRequirements) : null,
+              });
             }
             stageWorkspace = attemptWorkDir;
             const running = session.run(stageInput, (event) => {
@@ -999,14 +1035,12 @@ export async function submitAgentTurnOp(
                 // Isolate live-growth observer failures from provider stream forwarding
               }
             });
-            if (!continuing && stageState.current && !input.repairFeedback) turnOpts?.onStageStarted?.(stageState.current);
+            if (stageState.current && !input.repairFeedback) turnOpts?.onStageStarted?.(stageState.current);
             const result = await running;
-            authorCost += result.costUsd;
-            hasStageReceipt ||= Boolean(result.stageReceipt);
-            if (!continuing && stageState.current && result.stageReceipt) {
+            if (stageState.current && result.stageReceipt) {
               stageState.current.recordStageReceipt(result.stageReceipt);
             }
-            if (!continuing) stageState.current?.finishRun(result, settledAuthor(result) && !result.plan && !result.questionnaire);
+            stageState.current?.finishRun(result, settledAuthor(result) && !result.plan && !result.questionnaire);
             settled = !result.cancelled && !input.signal?.aborted && !abortController.signal.aborted;
             return stageState.current
               ? { ...result, snapshot: { ...result.snapshot, creationStage: stageState.current.stage } }
@@ -1069,50 +1103,34 @@ export async function submitAgentTurnOp(
         const stage = stageState.current;
         if (!stage || !lastRequest || !lease || !current()) return;
         const writer = authorWrite!;
-        const preview = await ctx.store.copyCheckpointPreview(artifact, abortController.signal);
+        abortController.signal.throwIfAborted();
+        ctx.ledger.assertAuthor(writer);
+        let preview: Awaited<ReturnType<typeof ctx.store.copyCheckpointPreview>> | undefined;
         let retained = false;
         try {
+          preview = await ctx.store.copyCheckpointPreview(artifact, abortController.signal);
+          abortController.signal.throwIfAborted();
           ctx.ledger.assertAuthor(writer);
           retained = host.offerInteractiveCandidate(ctx, {
             ...preview, seed: evidence.seed, sceneId: evidence.startSceneId, verified: true,
             turnToken: turnToken ?? checkpoint.attemptId, order: ++interactiveOrder,
             casVersion: checkpoint.casVersion, workerEpoch: checkpoint.workerEpoch,
           });
+        } catch (err) {
+          if (
+            abortController.signal.aborted ||
+            err instanceof LedgerConflictError ||
+            (err instanceof Error && err.name === "AbortError")
+          ) {
+            throw err;
+          }
+          // Offering a checkpoint preview is cosmetic; never fail a verified v1 commit over a preview copy error.
         } finally {
-          if (!retained) await rm(preview.tmpDir, { recursive: true, force: true });
+          if (preview && !retained) {
+            await rm(preview.tmpDir, { recursive: true, force: true }).catch(() => {});
+          }
         }
-        const receipt = stage.manager.getReceipt();
-        // A legacy author that already inspected this exact build has no outstanding feedback to replay.
-        if (!hasStageReceipt && lastVerifiedDigest === checkpoint.artifactDigestHex && !receipt.unmetRequirements.length) return;
-        const config = visualCriticConfigByProject.get(ctx.project.projectId);
-        const rounds = Math.min(receipt.maxRefinementRounds, Math.floor(turnOpts?.maxRefinementRounds ??
-          config?.maxRefinementRounds ?? host.maxVisualRefinementRounds ?? stage.router.budget.maxRefinementRounds));
-        if (stage.depthMode === "fast-prototype" || stage.isPausedAtStageBoundary() || rounds <= 0 ||
-            !stage.router.budget.maxRefinementRounds || !stage.router.remainingBudgetMs(creationElapsedMs(receipt),
-              (receipt.totalEstimatedCostUsd ?? 0) + authorCost)) return;
-
-        const files = (await ctx.store.openSourceSnapshot(checkpoint.sourceRev)).files.map(f => f.path).slice(0, 96);
-        const observation = authorObservation(checkpoint, evidence, receipt.unmetRequirements);
-        const { repairFeedback: _repair, ...request } = lastRequest;
-        const userPrompt = [
-          originalCreateRequest, approvedPlanContext,
-          "Your verified playable checkpoint is frozen. Continue in the same private workspace toward the full request.",
-          "Improve outstanding gaps and verify changes. Stop if complete or blocked without new evidence. Do not publish or repeat paid work.",
-          JSON.stringify({ observation, files }),
-        ].filter(Boolean).join("\n");
-        await ctx.store.verifyWorkspaceMatchesSourceRev(ctx.canonicalWorkspaceDir, currentBase.sourceRev);
-        ctx.ledger.assertAuthor(writer);
-        continuing = true;
-        try {
-          const run = await wrappedSession.run({ ...request, userPrompt }, lastListener);
-          await wrappedSession.awaitSettled(checkpoint.attemptId);
-          if (run.attemptId !== checkpoint.attemptId) throw new LedgerConflictError("Mismatched continuation");
-          stage.recordContinuation(run);
-          if (run.cancelled) abortController.abort();
-          return run;
-        } finally {
-          continuing = false;
-        }
+        return undefined;
       };
       const res = await withAuthorSession({
         projectId: ctx.project.projectId, sessionId, signal: abortController.signal, current,
@@ -1128,7 +1146,115 @@ export async function submitAgentTurnOp(
         ...(req.effortMode ? { effortMode: req.effortMode } : {}),
         ...(req.verificationTrack ? { verificationTrack: req.verificationTrack } : {}),
         toolSurface,
-        tryReuseVerifiedEvidence: (reuseReq) => evidenceCache.tryReuseVerifiedEvidence(reuseReq),
+        tryReuseVerifiedEvidence: async (reuseReq) => {
+          if (reuseReq.signal?.aborted || abortController.signal.aborted) return null;
+          const pinned = pinnedFrozenProof;
+          if (pinned) {
+            const writer = authorWrite;
+            let authorValid = false;
+            if (
+              writer &&
+              writer.lease.projectId === pinned.projectId &&
+              writer.lease.sessionId === pinned.sessionId &&
+              writer.lease.attemptId === pinned.attemptId &&
+              writer.lease.generation === pinned.generation &&
+              writer.lease.workerEpoch === pinned.workerEpoch &&
+              writer.lease.baseRevision === pinned.baseRevision &&
+              writer.lease.casVersion === pinned.casVersion
+            ) {
+              try {
+                ctx.ledger.assertAuthor(writer);
+                authorValid = true;
+              } catch {
+                authorValid = false;
+              }
+            }
+            const liveCheckpoint = ctx.ledger.getCreationPointers(
+              ctx.project.projectId,
+              pinned.attemptId,
+            ).playableCheckpoint;
+            const livePolicy = ctx.ledger.getProjectPolicy(ctx.project.projectId);
+            const livePolicyDigest = livePolicy ? computeProjectPolicyHash(livePolicy) : null;
+            const liveEvidence = liveCheckpoint ? ctx.ledger.getEvidence(liveCheckpoint.evidenceId) : null;
+            const requestedProfileFingerprint = canonicalProfileFingerprint(reuseReq.profile);
+            const liveCheckpointMatches = Boolean(
+              authorValid &&
+              liveCheckpoint &&
+              liveCheckpoint.projectId === pinned.projectId &&
+              liveCheckpoint.sessionId === pinned.sessionId &&
+              liveCheckpoint.attemptId === pinned.attemptId &&
+              liveCheckpoint.generation === pinned.generation &&
+              liveCheckpoint.workerEpoch === pinned.workerEpoch &&
+              liveCheckpoint.baseRevision === pinned.baseRevision &&
+              liveCheckpoint.casVersion === pinned.casVersion &&
+              liveCheckpoint.sourceRev === pinned.sourceRev &&
+              liveCheckpoint.artifactDigestHex === pinned.artifactDigestHex &&
+              liveCheckpoint.evidenceId === pinned.evidenceId &&
+              liveCheckpoint.evidenceDigest === pinned.evidenceDigest &&
+              liveCheckpoint.policyDigest === pinned.policyDigest &&
+              livePolicyDigest === pinned.policyDigest &&
+              liveEvidence &&
+              liveEvidence.evidenceId === pinned.evidenceId &&
+              hasPlayableCheckpointEvidence(liveEvidence),
+            );
+            const reuseKeyMatches = Boolean(
+              !reuseReq.fastSmoke &&
+              pinned.artifactDigestHex === reuseReq.artifactDigestHex &&
+              pinned.seed === reuseReq.seed &&
+              pinned.startSceneId === reuseReq.startSceneId &&
+              pinned.testSuiteVersion === reuseReq.testSuiteVersion &&
+              pinned.profileFingerprint === requestedProfileFingerprint &&
+              hasPlayableCheckpointEvidence(pinned.evidence) &&
+              path.resolve(reuseReq.evidenceOutDir) !== path.resolve(pinned.evidenceDir),
+            );
+            if (liveCheckpointMatches && reuseKeyMatches) {
+              const cachedFrozen: CachedVerifiedCandidatePlaytest = {
+                artifactDigestHex: pinned.artifactDigestHex,
+                seed: pinned.seed,
+                startSceneId: pinned.startSceneId,
+                testSuiteVersion: pinned.testSuiteVersion,
+                profileFingerprint: pinned.profileFingerprint,
+                evidenceDir: pinned.evidenceDir,
+                evidenceBaseDir: ctx.store.storeRoot,
+                origEvidenceDir: pinned.evidenceDir,
+                evidence: structuredClone(pinned.evidence),
+              };
+              const relocated = await relocateVerifiedPlaytestEvidence(
+                cachedFrozen,
+                reuseReq.evidenceOutDir,
+                reuseReq.evidenceBaseDir,
+                { profile: reuseReq.profile },
+              );
+              if (reuseReq.signal?.aborted || abortController.signal.aborted) return null;
+              if (relocated && hasPlayableCheckpointEvidence(relocated)) {
+                return relocated;
+              }
+              console.warn("[studio-host] pinned frozen proof relocation failed; running fresh formal verification", {
+                reason: "relocation_failed",
+                projectId: pinned.projectId,
+                attemptId: pinned.attemptId,
+                artifactDigestHex: pinned.artifactDigestHex.slice(0, 12),
+                evidenceId: pinned.evidenceId,
+              });
+              return null;
+            }
+            console.warn("[studio-host] pinned frozen proof key mismatch; skipping pinned reuse", {
+              reason: "key_mismatch",
+              projectId: pinned.projectId,
+              attemptId: pinned.attemptId,
+              liveCheckpointMatches,
+              authorValid,
+              digestMatch: pinned.artifactDigestHex === reuseReq.artifactDigestHex,
+              seedMatch: pinned.seed === reuseReq.seed,
+              sceneMatch: pinned.startSceneId === reuseReq.startSceneId,
+              suiteMatch: pinned.testSuiteVersion === reuseReq.testSuiteVersion,
+              profileMatch: pinned.profileFingerprint === requestedProfileFingerprint,
+              fastSmoke: Boolean(reuseReq.fastSmoke),
+            });
+            if (!liveCheckpointMatches) return null;
+          }
+          return evidenceCache.tryReuseVerifiedEvidence(reuseReq);
+        },
         ...(isBlankOriginalCreate ? { originalRequest: originalCreateRequest } : {}),
         skills: toCodingSkills(skills),
         ...(invoked.block || artwork || preparedPrompt || isBlankOriginalCreate ? { extraSystemPromptBlocks: [
@@ -2350,8 +2476,25 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
 
                 if (!makeGuard() || !remaining()) break;
                 if (reviewSource) {
-                  ctx.ledger.recordVisualObservation(projectId, checkpoint.attemptId, reviewSource,
-                    { ...capturedCandidate.evidence, visualCriticVerdict: candEval.verdict });
+                  const observedEvidence = { ...capturedCandidate.evidence, visualCriticVerdict: candEval.verdict };
+                  try {
+                    const existingReports = ctx.ledger.creationReports(projectId, checkpoint.attemptId);
+                    if (existingReports.some((item) => item.sourceRev === reviewSource)) {
+                      ctx.ledger.recordVisualObservation(projectId, checkpoint.attemptId, reviewSource, observedEvidence);
+                    } else {
+                      const nextRound = existingReports.reduce((max, item) => Math.max(max, item.round), -1) + 1;
+                      ctx.ledger.recordCreationReport(
+                        projectId,
+                        checkpoint.attemptId,
+                        nextRound,
+                        refinementTimer.summary,
+                        reviewSource,
+                        observedEvidence,
+                      );
+                    }
+                  } catch {
+                    // Optional diagnostics must never block verification or approval.
+                  }
                 }
                 if (candEval.unavailableReason || candEval.verdict.decision === "pending_visual_review") {
                   await rejectCandidate(candEval.unavailableReason ?? "Candidate review pending.",

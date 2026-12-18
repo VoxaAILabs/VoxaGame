@@ -1748,18 +1748,29 @@ export function createStreamView(context: StreamViewContext) {
     if (!initial || !progress.bestRevision || (!progress.terminal && progress.visualDeliveryStatus !== "visual_passed")) return;
     syncBoundProjectSession(initial);
     const previous = settledProgress;
-    if (previous?.jobId === progress.jobId && previous.bestRevision === progress.bestRevision &&
-        previous.evidenceId === progress.evidenceId && previous.terminal === progress.terminal &&
-        previous.artifactDigestHex === progress.artifactDigestHex && previous.gameTitle === progress.gameTitle &&
-        previous.visualDeliveryStatus === progress.visualDeliveryStatus &&
-        previous.deliverableRevision === progress.deliverableRevision && previous.elapsedMs === progress.elapsedMs &&
-        previous.stepCount === progress.stepCount && receiptTokens(previous) === receiptTokens(progress)) return;
+    const isDuplicateReceipt = Boolean(
+      previous?.jobId === progress.jobId &&
+      previous.bestRevision === progress.bestRevision &&
+      previous.evidenceId === progress.evidenceId &&
+      previous.terminal === progress.terminal &&
+      previous.artifactDigestHex === progress.artifactDigestHex &&
+      previous.gameTitle === progress.gameTitle &&
+      previous.visualDeliveryStatus === progress.visualDeliveryStatus &&
+      previous.deliverableRevision === progress.deliverableRevision &&
+      previous.elapsedMs === progress.elapsedMs &&
+      previous.stepCount === progress.stepCount &&
+      receiptTokens(previous) === receiptTokens(progress),
+    );
+    const staleBusyOnTerminal = Boolean(
+      progress.terminal && (initial.activeTurn || initial.busyByOtherProcess),
+    );
+    if (isDuplicateReceipt && !staleBusyOnTerminal) return;
     const request = ++reviewRequest;
     // The ledger may replace the evidence ID without moving the preview pointer.
     // Read the authoritative revision first and keep the running iframe intact.
     const before = initial.revisions.find(item => item.revision === progress.bestRevision);
     if (before && progress.artifactDigestHex && before.artifactDigestHex !== progress.artifactDigestHex) return;
-    if (!before || !progress.evidenceId || before.evidenceId !== progress.evidenceId) {
+    if (!before || !progress.evidenceId || before.evidenceId !== progress.evidenceId || staleBusyOnTerminal) {
       await context.projects.refreshSnapshot?.(initial.projectSessionId, { skipWhileSwitching: true });
     }
     const snap = projectState.snapshot;
@@ -1770,6 +1781,7 @@ export function createStreamView(context: StreamViewContext) {
     const rev = snap.revisions.find(item => item.revision === revision);
     if (!rev || (progress.artifactDigestHex && progress.artifactDigestHex !== rev.artifactDigestHex) ||
         (progress.evidenceId && progress.evidenceId !== rev.evidenceId)) return;
+    if (isDuplicateReceipt) return;
     settledProgress = progress;
     if (progress.terminal) {
       const note = localState.streamNotes.findLast(item => item.aiRevision === revision) ??

@@ -976,6 +976,73 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     expect(mountPreviewRevision).not.toHaveBeenCalled();
   });
 
+  it("refreshes stale busy snapshot on terminal receipt with identical evidenceId, and skips duplicate work when refreshing for an identical receipt", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const { stream, state, snap, refreshSnapshot, getRevisionEvidence, mountPreviewRevision } = createResultFixture();
+    const rev2 = snap.revisions[1]!;
+    getRevisionEvidence.mockRejectedValue(new Error("offline"));
+    const progress = {
+      jobId: "review-v2",
+      depthMode: "auto-refine" as const,
+      terminal: true,
+      paused: false,
+      resumable: false,
+      bestRevision: 2,
+      deliverableRevision: 2,
+      elapsedMs: 120_000,
+      estimatedCostUsd: 0,
+      activeAssetJobs: [],
+      stageReceipts: [],
+      unmetRequirements: [],
+      stepCount: 42,
+      totalTokens: 500_000,
+      evidenceId: rev2.evidenceId,
+      artifactDigestHex: rev2.artifactDigestHex,
+      casVersion: snap.pointers.casVersion,
+    };
+
+    // Case 1: Same evidenceId already in snap.revisions, but stale activeTurn is stuck non-null (exact RCA condition).
+    state.project.snapshot = {
+      ...snap,
+      activeTurn: {
+        attemptId: "att-review-v2",
+        commandId: "cmd-v2",
+        kind: "edit",
+        phase: "committing",
+        startedAt: "2026-12-18T00:00:00.000Z",
+        sqlCommitted: true,
+        cancellable: false,
+      },
+    };
+    refreshSnapshot.mockImplementationOnce(async () => {
+      state.project.snapshot = { ...snap, activeTurn: null };
+      return state.project.snapshot;
+    });
+    await stream.settleRevision(progress);
+    expect(refreshSnapshot).toHaveBeenCalledTimes(1);
+    expect(refreshSnapshot).toHaveBeenCalledWith(snap.projectSessionId, { skipWhileSwitching: true });
+    expect(state.project.snapshot?.activeTurn).toBeNull();
+    expect(mountPreviewRevision).not.toHaveBeenCalled();
+    const evidenceCallsAfterFirst = getRevisionEvidence.mock.calls.length;
+
+    // Case 2: Identical terminal receipt arrives again while idle -> skipped (zero extra refresh or work).
+    await stream.settleRevision(progress);
+    expect(refreshSnapshot).toHaveBeenCalledTimes(1);
+    expect(getRevisionEvidence).toHaveBeenCalledTimes(evidenceCallsAfterFirst);
+
+    // Case 3: Identical terminal receipt arrives again while busyByOtherProcess is truthy -> refreshes once, skips duplicate evidence work!
+    state.project.snapshot = { ...snap, activeTurn: null, busyByOtherProcess: true };
+    refreshSnapshot.mockImplementationOnce(async () => {
+      state.project.snapshot = { ...snap, activeTurn: null, busyByOtherProcess: false };
+      return state.project.snapshot;
+    });
+    await stream.settleRevision(progress);
+    expect(refreshSnapshot).toHaveBeenCalledTimes(2);
+    expect(state.project.snapshot?.busyByOtherProcess).toBe(false);
+    expect(getRevisionEvidence).toHaveBeenCalledTimes(evidenceCallsAfterFirst);
+    expect(mountPreviewRevision).not.toHaveBeenCalled();
+  });
+
   it("refreshes pending proof on the same artifact and still requires independent share approval", async () => {
     setActiveWorkbenchLocale("en-US");
     const { stream, chatScroll, getRevisionEvidence, getShareSummary, snap } = createResultFixture();

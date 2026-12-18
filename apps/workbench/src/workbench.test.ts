@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { StudioProjectSnapshot } from "./types.js";
 import {
   AiSettingsSchema,
   GEMINI_TTS_VOICES,
@@ -5881,5 +5882,548 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
         vi.stubGlobal("document", prevDoc);
       }
     }
+  });
+
+  describe("Item 354 Lane A: review race recovery, guarded submit busy recovery & stalled queue drain", () => {
+    function makeDeferred<T = void>() {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    function createTurnRecoveryHarness(initialOverrides?: Partial<StudioProjectSnapshot>) {
+      const byId = new Map<string, MockDomNode>();
+      const makeEl = (tag: string, id: string, initialClass = "") => {
+        const node = new MockDomNode(tag, id);
+        if (initialClass) node.className = initialClass;
+        byId.set(id, node);
+        return node;
+      };
+      vi.stubGlobal("document", {
+        createElement: (tag: string) => new MockDomNode(tag),
+        getElementById: (id: string) => byId.get(id) ?? null,
+        documentElement: { dataset: {} as Record<string, string> },
+        body: { dataset: {} as Record<string, string> },
+      });
+      vi.stubGlobal("window", { setInterval, clearInterval, setTimeout, clearTimeout });
+
+      const dom = {
+        composerInput: makeEl("textarea", "composer-input"),
+        btnComposerEnhance: makeEl("button", "btn-composer-enhance"),
+        composerEnhanceLabel: makeEl("span", "composer-enhance-label"),
+        btnComposerAutoEnhance: makeEl("button", "btn-composer-auto-enhance"),
+        btnComposerEffort: makeEl("button", "btn-composer-effort"),
+        btnComposerEnhanceUndo: makeEl("button", "btn-composer-enhance-undo", "hidden"),
+        chkNewProjAutoEnhance: makeEl("input", "chk-new-proj-auto-enhance"),
+        btnModeExecute: makeEl("button", "btn-mode-execute", "active"),
+        btnModePlan: makeEl("button", "btn-mode-plan"),
+        composerPlanBanner: makeEl("div", "composer-plan-banner", "hidden"),
+        composerAttachmentsRow: makeEl("div", "composer-attachments-row", "hidden"),
+        composerBox: makeEl("div", "composer-box"),
+        turnProgressBanner: makeEl("div", "turn-progress-banner"),
+        turnProgressLabel: makeEl("span", "turn-progress-label"),
+        btnCancelTurn: makeEl("button", "btn-cancel-turn"),
+        btnComposerSend: makeEl("button", "btn-composer-send"),
+        btnComposerAttach: makeEl("button", "btn-composer-attach"),
+        inpComposerFile: makeEl("input", "inp-composer-file"),
+        composerQueueBar: makeEl("div", "composer-queue-bar", "hidden"),
+        composerQueueTitle: makeEl("span", "composer-queue-title"),
+        composerQueueList: makeEl("div", "composer-queue-list"),
+        btnClearPromptQueue: makeEl("button", "btn-clear-prompt-queue"),
+        composerRetryBanner: makeEl("div", "composer-retry-banner", "hidden"),
+        composerRetryText: makeEl("span", "composer-retry-text"),
+        btnCancelAutoRetry: makeEl("button", "btn-cancel-auto-retry"),
+        btnChatCompact: makeEl("button", "btn-chat-compact"),
+        btnChatNew: makeEl("button", "btn-chat-new"),
+      };
+
+      const state = createWorkbenchState();
+      const sessionId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+      const baseSnap: StudioProjectSnapshot = {
+        projectSessionId: sessionId,
+        project: {
+          projectId: "proj-item354",
+          name: "Storm Boat",
+          engineId: "three-3d",
+          skeletonId: "blank",
+          servingProfile: "standard-static",
+          createdAt: "2026-12-18T00:00:00.000Z",
+        },
+        workspaceDir: "/tmp/storm-boat",
+        pointers: {
+          projectId: "proj-item354",
+          previewRev: 1,
+          casVersion: 1,
+          workerEpoch: 1,
+          publishedRev: null,
+          publishedDigestLabel: null,
+          updatedAt: "2026-12-18T00:00:00.000Z",
+        },
+        syncState: {
+          projectId: "proj-item354",
+          syncedCasVersion: 1,
+          activeAttemptId: null,
+          updatedAt: "2026-12-18T00:00:00.000Z",
+        },
+        bootstrapState: "ready",
+        busyByOtherProcess: false,
+        needsRepair: false,
+        activeTurn: null,
+        revisions: [
+          {
+            projectId: "proj-item354",
+            revision: 1,
+            parentRevision: null,
+            commandId: "cmd-1",
+            sourceRev: "a".repeat(64),
+            artifactDigestHex: "1".repeat(64),
+            artifactDigestLabel: "11111111",
+            evidenceId: "ev-v1",
+            piActiveLeafId: null,
+            summary: "v1",
+            createdAt: "2026-12-18T00:00:00.000Z",
+          },
+        ],
+        config: null,
+        assetsManifest: null,
+        preview: null,
+        ...initialOverrides,
+      };
+      state.project.snapshot = baseSnap;
+
+      const studioListeners: Array<(ev: Record<string, unknown>) => void> = [];
+      let mountedPreview: { projectSessionId: string; revision: number; artifactDigestHex?: string; isDraft?: boolean } | null = {
+        projectSessionId: sessionId,
+        revision: 1,
+        artifactDigestHex: "1".repeat(64),
+        isDraft: false,
+      };
+      const mountPreviewRevision = vi.fn(async (req: { projectSessionId: string; revision?: number }) => {
+        if (typeof req.revision === "number") {
+          mountedPreview = {
+            projectSessionId: req.projectSessionId,
+            revision: req.revision,
+            isDraft: false,
+          };
+        }
+        return {};
+      });
+      const refreshSnapshot = vi.fn(async () => state.project.snapshot);
+      const submitAgentTurn = vi.fn(async (_req?: { prompt: string }) => ({
+        attemptId: "att-submit",
+        committed: true,
+        keptRevision: 2,
+        revision: { revision: 2 },
+      }));
+      const addNote = vi.fn();
+      const showToast = vi.fn();
+      const i18n = createWorkbenchI18n({ initialLocale: "en-US", storage: null });
+      const uiMode = createUiModeController({ initialMode: "creator", storage: null });
+      let localWriteOverride = false;
+
+      const turns = createTurnController({
+        dom: dom as never,
+        uiMode,
+        desktop: {
+          submitAgentTurn,
+          onStudioEvent: (cb: (ev: Record<string, unknown>) => void) => {
+            studioListeners.push(cb);
+            return () => {};
+          },
+        } as never,
+        stage: {
+          getAbState: () => null,
+          getCurrentPreview: () => mountedPreview,
+          getMountGeneration: () => 1,
+          getBridgeMode: () => "disconnected",
+          getLastProjection: () => null,
+        } as never,
+        shell: {
+          isAnyWriteRunning: () => localWriteOverride || state.turn.isMutatingTurn || state.turn.isBootstrapping,
+          showToast,
+          updateStatusChrome: vi.fn(),
+          isCurrentWorkspaceRevision: (snap: StudioProjectSnapshot) =>
+            state.project.snapshot?.projectSessionId === snap.projectSessionId &&
+            state.project.snapshot?.pointers.casVersion === snap.pointers.casVersion,
+          setActiveTab: vi.fn(),
+          isSyncPendingSnapshot: (snap: StudioProjectSnapshot | null) =>
+            Boolean(snap && (snap.syncState.pendingSyncSourceRev || snap.syncState.syncedCasVersion < snap.pointers.casVersion)),
+          copyTextWithToast: vi.fn(),
+          writeClipboardText: vi.fn(),
+        },
+        state,
+        settings: { t: i18n.t, isAiReady: () => true, openAiSettingsModal: vi.fn() } as never,
+        skills: { closeSkillMentionPopover: vi.fn() } as never,
+        assets: { renderAssetsPanel: vi.fn() } as never,
+        preview: {
+          hasUsableStageBox: () => false,
+          mountPreviewRevision,
+          stopDraftPreview: vi.fn(async () => {}),
+          clearSelectionUi: vi.fn(),
+        } as never,
+        projects: {
+          refreshSnapshot,
+          refreshManagedProjects: vi.fn(async () => {}),
+          refreshStorageUsage: vi.fn(async () => {}),
+          renderBlankStageBanner: vi.fn(),
+        } as never,
+        revisions: { renderVersionPopover: vi.fn(), loadRevisionDiff: vi.fn(async () => {}), resetDiffComparison: vi.fn() } as never,
+        stream: {
+          addNote,
+          renderStream: vi.fn(),
+          renderLiveStream: vi.fn(),
+          expandLiveTimeline: vi.fn(),
+          refreshChatHistory: vi.fn(async () => {}),
+          getCurrentAiErrorContext: () => ({}),
+          settleRevision: vi.fn(async () => {}),
+        } as never,
+        tuning: { renderTuningPanel: vi.fn(), syncDraftFromSnapshot: vi.fn(() => ({})), getDirtyPatch: () => ({}) } as never,
+      });
+      turns.bindEvents();
+
+      const emitEvent = (payload: Record<string, unknown>) => {
+        for (const cb of studioListeners) cb(payload);
+      };
+      const cleanup = () => {
+        turns.disposePromptQueueAndRetry();
+        vi.unstubAllGlobals();
+      };
+      return {
+        dom,
+        state,
+        sessionId,
+        turns,
+        refreshSnapshot,
+        submitAgentTurn,
+        mountPreviewRevision,
+        addNote,
+        showToast,
+        emitEvent,
+        getMountedPreview: () => mountedPreview,
+        setLocalWrite: (v: boolean) => { localWriteOverride = v; },
+        cleanup,
+      };
+    }
+
+    it("offers Play update without remounting even when terminal progress already updated snapshot to v2, deduplicates notes, and heals review failure/cancel only when busy", async () => {
+      const h = createTurnRecoveryHarness();
+      try {
+        // Simulate terminal live_stage_progress already having advanced snapshot to v2 while mounted iframe is still on v1!
+        const v2Snap: StudioProjectSnapshot = {
+          ...h.state.project.snapshot!,
+          pointers: { ...h.state.project.snapshot!.pointers, previewRev: 2, casVersion: 2 },
+          syncState: { ...h.state.project.snapshot!.syncState, syncedCasVersion: 2 },
+          activeTurn: null,
+        };
+        h.state.project.snapshot = v2Snap;
+        h.refreshSnapshot.mockResolvedValue(v2Snap);
+
+        // Emit review turn_settled: must STILL offer Play update without remounting iframe!
+        h.emitEvent({
+          projectId: v2Snap.project.projectId,
+          projectSessionId: h.sessionId,
+          turnToken: "review-job-1",
+          event: { type: "turn_settled", attemptId: "att-rev2", committedRevision: 2 },
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(h.refreshSnapshot).toHaveBeenCalledExactlyOnceWith(h.sessionId);
+        expect(h.addNote).toHaveBeenCalledTimes(1);
+        expect(h.mountPreviewRevision).not.toHaveBeenCalled();
+        expect(h.getMountedPreview()?.revision).toBe(1);
+
+        // Duplicate review turn_settled for the same (session, committedRevision) must NOT add a second note
+        h.emitEvent({
+          projectId: v2Snap.project.projectId,
+          projectSessionId: h.sessionId,
+          turnToken: "review-job-1",
+          event: { type: "turn_settled", attemptId: "att-rev2", committedRevision: 2 },
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(h.addNote).toHaveBeenCalledTimes(1);
+
+        // Explicit Play update switches the mounted iframe from v1 -> v2
+        await h.addNote.mock.calls[0]![2].onAction();
+        expect(h.mountPreviewRevision).toHaveBeenCalledExactlyOnceWith({
+          projectSessionId: h.sessionId,
+          revision: 2,
+          captureFreeze: true,
+        });
+        expect(h.getMountedPreview()?.revision).toBe(2);
+
+        // Review failure/cancel while ALREADY idle does NOT refresh
+        h.refreshSnapshot.mockClear();
+        h.emitEvent({
+          projectId: v2Snap.project.projectId,
+          projectSessionId: h.sessionId,
+          turnToken: "review-job-2",
+          event: { type: "turn_failed", attemptId: "att-fail", code: "ERR", message: "boom" },
+        });
+        expect(h.refreshSnapshot).not.toHaveBeenCalled();
+
+        // Review failure/cancel while cached busy AND no local write refreshes ONCE
+        h.state.project.snapshot = {
+          ...v2Snap,
+          activeTurn: {
+            attemptId: "att-stale-review",
+            commandId: "cmd-r",
+            kind: "edit",
+            phase: "committing",
+            startedAt: "2026-12-18T00:00:00.000Z",
+            sqlCommitted: false,
+            cancellable: true,
+          },
+        };
+        h.emitEvent({
+          projectId: v2Snap.project.projectId,
+          projectSessionId: h.sessionId,
+          turnToken: "review-job-2",
+          event: { type: "turn_cancelled", attemptId: "att-stale-review" },
+        });
+        expect(h.refreshSnapshot).toHaveBeenCalledExactlyOnceWith(h.sessionId, { skipWhileSwitching: true });
+      } finally {
+        h.cleanup();
+      }
+    });
+
+    it("heals stale busy snapshot once on submit, guards double-click, preserves real locks and IPC errors, and revalidates draft/attachments", async () => {
+      const staleTurn = {
+        attemptId: "att-stale-1",
+        commandId: "cmd-stale",
+        kind: "edit" as const,
+        phase: "committing" as const,
+        startedAt: "2026-12-18T00:00:00.000Z",
+        sqlCommitted: true,
+        cancellable: false,
+      };
+      const h = createTurnRecoveryHarness({ activeTurn: staleTurn });
+      try {
+        const idleSnap: StudioProjectSnapshot = { ...h.state.project.snapshot!, activeTurn: null, busyByOtherProcess: false };
+
+        // 1) Stale busy clears + double-click while refresh is in flight -> submits ONCE!
+        const gate1 = makeDeferred<StudioProjectSnapshot | null>();
+        h.refreshSnapshot.mockReturnValueOnce(gate1.promise);
+        h.dom.composerInput.value = "Make the boat controllable with 1st/3rd person camera";
+        const click1 = h.turns.handleComposerSubmit();
+        const click2 = h.turns.handleComposerSubmit();
+        expect(h.refreshSnapshot).toHaveBeenCalledTimes(1);
+        h.state.project.snapshot = idleSnap;
+        gate1.resolve(idleSnap);
+        await Promise.all([click1, click2]);
+        expect(h.submitAgentTurn).toHaveBeenCalledTimes(1);
+        expect(h.submitAgentTurn).toHaveBeenCalledWith(
+          expect.objectContaining({ prompt: "Make the boat controllable with 1st/3rd person camera" }),
+        );
+
+        // 2) Live external lock still busy after refresh -> retains input, shows truthful toast, zero submit RPC
+        h.submitAgentTurn.mockClear();
+        h.showToast.mockClear();
+        const lockedSnap: StudioProjectSnapshot = { ...idleSnap, busyByOtherProcess: true, activeTurn: null };
+        h.state.project.snapshot = lockedSnap;
+        h.refreshSnapshot.mockResolvedValueOnce(lockedSnap);
+        h.dom.composerInput.value = "Locked follow-up";
+        await h.turns.handleComposerSubmit();
+        expect(h.submitAgentTurn).not.toHaveBeenCalled();
+        expect(h.dom.composerInput.value).toBe("Locked follow-up");
+        expect(h.showToast).toHaveBeenCalledWith(expect.stringMatching(/busy|项目正在处理其他任务/));
+
+        // 3) Failed IPC during busy recovery -> retains input, does NOT clear busy flags, zero submit RPC
+        h.showToast.mockClear();
+        h.refreshSnapshot.mockRejectedValueOnce(new Error("IPC disconnected"));
+        h.dom.composerInput.value = "Retry after ipc fail";
+        await h.turns.handleComposerSubmit();
+        expect(h.submitAgentTurn).not.toHaveBeenCalled();
+        expect(h.dom.composerInput.value).toBe("Retry after ipc fail");
+        expect(h.state.project.snapshot?.busyByOtherProcess).toBe(true);
+        expect(h.showToast).toHaveBeenCalledTimes(1);
+
+        // 4) Changed draft / attachments while refresh is in flight -> aborts cleanly, zero submit RPC
+        const gate4 = makeDeferred<StudioProjectSnapshot | null>();
+        h.state.project.snapshot = { ...idleSnap, activeTurn: staleTurn };
+        h.refreshSnapshot.mockReturnValueOnce(gate4.promise);
+        h.dom.composerInput.value = "Original draft";
+        const submitChanged = h.turns.handleComposerSubmit();
+        h.dom.composerInput.value = "Edited while refreshing";
+        h.state.project.snapshot = idleSnap;
+        gate4.resolve(idleSnap);
+        await submitChanged;
+        expect(h.submitAgentTurn).not.toHaveBeenCalled();
+        expect(h.dom.composerInput.value).toBe("Edited while refreshing");
+
+        // 5) Version-bound point-edit attachment becomes stale when refresh advances revision -> rejected cleanly!
+        h.showToast.mockClear();
+        h.state.project.snapshot = { ...idleSnap, activeTurn: staleTurn };
+        const attached = h.turns.attachPointEditSample({
+          captureStartedAtMs: 100,
+          croppedPngDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          sample: {
+            projectSessionId: h.sessionId,
+            mountGeneration: 1,
+            revision: 1,
+            artifactDigestHex: "1".repeat(64),
+            sceneId: "main",
+            seed: 42,
+            snapshotTick: 10,
+            phase: "playing",
+            coordSpace: "game-content",
+            interactionKind: "point",
+            viewportCss: { width: 800, height: 600, dpr: 1, pageZoom: 1 },
+            imagePx: { width: 800, height: 600 },
+            normalizedRect: { x: 0.45, y: 0.45, w: 0.1, h: 0.1 },
+            normalizedPoint: { x: 0.5, y: 0.5 },
+          },
+        } as never);
+        expect(attached.ok).toBe(true);
+        const v2Snap: StudioProjectSnapshot = {
+          ...idleSnap,
+          pointers: { ...idleSnap.pointers, previewRev: 2, casVersion: 2 },
+          syncState: { ...idleSnap.syncState, syncedCasVersion: 2 },
+          revisions: [
+            ...idleSnap.revisions,
+            {
+              projectId: "proj-item354",
+              revision: 2,
+              parentRevision: 1,
+              commandId: "cmd-2",
+              sourceRev: "b".repeat(64),
+              artifactDigestHex: "2".repeat(64),
+              artifactDigestLabel: "22222222",
+              evidenceId: "ev-v2",
+              piActiveLeafId: null,
+              summary: "v2",
+              createdAt: "2026-12-18T00:01:00.000Z",
+            },
+          ],
+        };
+        h.refreshSnapshot.mockImplementationOnce(async () => {
+          h.state.project.snapshot = v2Snap;
+          return v2Snap;
+        });
+        h.dom.composerInput.value = "Paint this hull red";
+        await h.turns.handleComposerSubmit();
+        expect(h.submitAgentTurn).not.toHaveBeenCalled();
+        expect(h.showToast).toHaveBeenCalledWith(expect.stringContaining("重新选取"), expect.any(Number));
+        h.turns.resetComposerAttachments();
+
+        // 6) Local writer starts while busy recovery refresh is in flight -> routes to normal queue branch!
+        const gate6 = makeDeferred<StudioProjectSnapshot | null>();
+        h.state.project.snapshot = { ...v2Snap, activeTurn: staleTurn };
+        h.refreshSnapshot.mockReturnValueOnce(gate6.promise);
+        h.dom.composerInput.value = "Queued while writer started";
+        const submitQueued = h.turns.handleComposerSubmit();
+        h.setLocalWrite(true);
+        h.state.project.snapshot = v2Snap;
+        gate6.resolve(v2Snap);
+        await submitQueued;
+        expect(h.submitAgentTurn).not.toHaveBeenCalled();
+        expect(h.dom.composerInput.value).toBe("");
+        h.setLocalWrite(false);
+        h.turns.clearPromptQueueAndRetry("test_reset");
+      } finally {
+        h.cleanup();
+      }
+    });
+
+    it("recovers a stalled prompt queue once per busy attempt without looping or double-sending, and prioritizes earlier queued work", async () => {
+      const staleTurn = {
+        attemptId: "att-queue-stale",
+        commandId: "cmd-q",
+        kind: "edit" as const,
+        phase: "committing" as const,
+        startedAt: "2026-12-18T00:00:00.000Z",
+        sqlCommitted: true,
+        cancellable: false,
+      };
+      const h = createTurnRecoveryHarness();
+      try {
+        const idleSnap = h.state.project.snapshot!;
+        const busySnap: StudioProjectSnapshot = { ...idleSnap, activeTurn: staleTurn };
+
+        // Enqueue Q1 while a local write is running
+        h.setLocalWrite(true);
+        h.dom.composerInput.value = "Queued prompt Q1";
+        await h.turns.handleComposerSubmit();
+        expect(h.dom.composerInput.value).toBe("");
+
+        // Local write finishes, but cached snapshot is stuck with stale activeTurn
+        h.setLocalWrite(false);
+        h.state.project.snapshot = busySnap;
+
+        // 1) Still busy after refresh -> refreshes ONCE for this (session, head, attempt), never loops, never dequeues!
+        h.refreshSnapshot.mockImplementationOnce(async () => {
+          h.state.project.snapshot = busySnap;
+          h.turns.drainPromptQueueIfIdle(); // simulate setProjectSnapshot scheduling drain
+          return busySnap;
+        });
+        h.turns.drainPromptQueueIfIdle();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        // Second external trigger for the SAME busy attempt must NOT refresh again
+        h.turns.drainPromptQueueIfIdle();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(h.refreshSnapshot).toHaveBeenCalledTimes(1);
+        expect(h.submitAgentTurn).not.toHaveBeenCalled();
+
+        // 2) New observed busy attempt allows one fresh recovery; clearing busy while refresh schedules a microtask dispatches Q1 ONCE!
+        h.refreshSnapshot.mockImplementation(async () => h.state.project.snapshot);
+        const nextBusySnap: StudioProjectSnapshot = {
+          ...idleSnap,
+          activeTurn: { ...staleTurn, attemptId: "att-queue-stale-2" },
+        };
+        h.state.project.snapshot = nextBusySnap;
+        const sentPrompts: string[] = [];
+        const q1Gate = makeDeferred<void>();
+        h.submitAgentTurn.mockImplementation(async (req?: { prompt: string }) => {
+          sentPrompts.push(req?.prompt ?? "");
+          await q1Gate.promise;
+          return { attemptId: "att-q1", committed: true, keptRevision: 2, revision: { revision: 2 } };
+        });
+        h.refreshSnapshot.mockImplementationOnce(async () => {
+          h.state.project.snapshot = idleSnap;
+          // Simulate setProjectSnapshot calling drainPromptQueueIfIdle() while recovery await is still pending!
+          h.turns.drainPromptQueueIfIdle();
+          return idleSnap;
+        });
+        h.turns.drainPromptQueueIfIdle();
+        await vi.waitFor(() => expect(sentPrompts).toEqual(["Queued prompt Q1"]));
+        expect(h.submitAgentTurn).toHaveBeenCalledTimes(1);
+        q1Gate.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // 3) Earlier queued work gets priority when handleComposerSubmit recovers stale busy!
+        h.submitAgentTurn.mockClear();
+        sentPrompts.length = 0;
+        h.setLocalWrite(true);
+        h.dom.composerInput.value = "Earlier queued Q2";
+        await h.turns.handleComposerSubmit();
+        h.setLocalWrite(false);
+        h.state.project.snapshot = {
+          ...idleSnap,
+          activeTurn: { ...staleTurn, attemptId: "att-queue-stale-3" },
+        };
+        h.refreshSnapshot.mockImplementationOnce(async () => {
+          h.state.project.snapshot = idleSnap;
+          return idleSnap;
+        });
+        h.submitAgentTurn.mockImplementation(async (req?: { prompt: string }) => {
+          sentPrompts.push(req?.prompt ?? "");
+          return { attemptId: `att-${sentPrompts.length}`, committed: true, keptRevision: 2, revision: { revision: 2 } };
+        });
+        h.dom.composerInput.value = "Later manual P2";
+        await h.turns.handleComposerSubmit();
+        await vi.waitFor(() => expect(sentPrompts).toEqual(["Earlier queued Q2", "Later manual P2"]));
+      } finally {
+        h.cleanup();
+      }
+    });
   });
 });

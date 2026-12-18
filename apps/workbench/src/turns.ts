@@ -783,6 +783,25 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   let drainScheduled = false;
+  let queueBusyRecoveryKey: string | null = null;
+  let queueBusyRecoveryInFlight = false;
+  let offeredReviewSessionId: string | null = null;
+  const offeredReviewRevisions = new Set<number>();
+  const hasOfferedReviewRevision = (sessionId: string, revision: number): boolean =>
+    offeredReviewSessionId === sessionId && offeredReviewRevisions.has(revision);
+  const markOfferedReviewRevision = (sessionId: string, revision: number): void => {
+    if (offeredReviewSessionId !== sessionId) {
+      offeredReviewSessionId = sessionId;
+      offeredReviewRevisions.clear();
+    }
+    offeredReviewRevisions.add(revision);
+  };
+  function observedBusyAttemptKey(snap: StudioProjectSnapshot): string | null {
+    if (snap.activeTurn) return `turn:${snap.activeTurn.attemptId}`;
+    if (snap.busyByOtherProcess) return `other:${snap.syncState.activeAttemptId ?? "unknown"}`;
+    return null;
+  }
+
   function scheduleDrainNextQueuedPrompt(): void {
     if (drainScheduled) return;
     drainScheduled = true;
@@ -795,13 +814,11 @@ export function createTurnController(context: TurnControllerContext) {
   async function drainNextQueuedPrompt(): Promise<void> {
     const snap = projectState.snapshot;
     retryAfter.cancelIfSessionMismatch(snap?.projectSessionId);
-    if (!snap || dispatchingQueuedPrompt || projectState.projectSwitching || shell.isAnyWriteRunning() ||
-        retryAfter.isWaiting() || retryAfter.getState().status === "firing") {
+    if (!snap || dispatchingQueuedPrompt || queueBusyRecoveryInFlight || projectState.projectSwitching ||
+        shell.isAnyWriteRunning() || retryAfter.isWaiting() || retryAfter.getState().status === "firing") {
       return;
     }
     if (
-      snap.busyByOtherProcess ||
-      snap.activeTurn ||
       stage.getAbState()?.active ||
       shell.isSyncPendingSnapshot(snap) ||
       snap.needsRepair ||
@@ -811,15 +828,80 @@ export function createTurnController(context: TurnControllerContext) {
     }
     const next = promptQueue.peek(snap.projectSessionId);
     if (!next || !context.settings.isAiReady()) return;
-    dispatchingQueuedPrompt = next;
+
+    let readySnap = snap;
+    let headToDispatch = next;
+    const busyKey = observedBusyAttemptKey(snap);
+    if (busyKey) {
+      const recoveryKey = `${snap.projectSessionId}:${next.id}:${busyKey}`;
+      if (queueBusyRecoveryKey === recoveryKey) return;
+      queueBusyRecoveryKey = recoveryKey;
+      queueBusyRecoveryInFlight = true;
+      let refreshed: StudioProjectSnapshot | null = null;
+      try {
+        refreshed = await context.projects.refreshSnapshot?.(snap.projectSessionId, { skipWhileSwitching: true }) ?? null;
+      } catch {
+        refreshed = null;
+      } finally {
+        queueBusyRecoveryInFlight = false;
+      }
+      const live = projectState.snapshot;
+      if (
+        !live ||
+        live.projectSessionId !== snap.projectSessionId ||
+        live.project.projectId !== snap.project.projectId
+      ) {
+        if (queueBusyRecoveryKey === recoveryKey) queueBusyRecoveryKey = null;
+        return;
+      }
+      if (
+        !refreshed ||
+        refreshed.projectSessionId !== snap.projectSessionId ||
+        refreshed.project.projectId !== snap.project.projectId ||
+        refreshed.busyByOtherProcess ||
+        refreshed.activeTurn ||
+        live.busyByOtherProcess ||
+        live.activeTurn
+      ) {
+        // Retain key while the observed busy attempt remains active so we never loop.
+        return;
+      }
+      queueBusyRecoveryKey = null;
+      if (
+        dispatchingQueuedPrompt ||
+        projectState.projectSwitching ||
+        shell.isAnyWriteRunning() ||
+        retryAfter.isWaiting() ||
+        retryAfter.getState().status === "firing" ||
+        stage.getAbState()?.active ||
+        shell.isSyncPendingSnapshot(live) ||
+        live.needsRepair ||
+        (live.pointers.previewRev === null && live.project.skeletonId !== "blank") ||
+        !context.settings.isAiReady()
+      ) {
+        return;
+      }
+      const currentHead = promptQueue.peek(live.projectSessionId);
+      if (!currentHead) return;
+      if (currentHead.id !== next.id) {
+        scheduleDrainNextQueuedPrompt();
+        return;
+      }
+      readySnap = live;
+      headToDispatch = currentHead;
+    } else {
+      queueBusyRecoveryKey = null;
+    }
+
+    dispatchingQueuedPrompt = headToDispatch;
     renderPromptQueueBar();
     try {
-      await dispatchQueuedPrompt(next);
+      await dispatchQueuedPrompt(headToDispatch);
     } finally {
-      if (dispatchingQueuedPrompt === next) {
+      if (dispatchingQueuedPrompt === headToDispatch) {
         dispatchingQueuedPrompt = null;
         renderPromptQueueBar();
-        if (promptQueue.peek(snap.projectSessionId)?.id !== next.id) scheduleDrainNextQueuedPrompt();
+        if (promptQueue.peek(readySnap.projectSessionId)?.id !== headToDispatch.id) scheduleDrainNextQueuedPrompt();
       }
     }
   }
@@ -977,7 +1059,12 @@ export function createTurnController(context: TurnControllerContext) {
     // The studio stream and the dedicated push deliver the same canonical snapshot.
     // heartbeatAtIso is part of the signature, so a renewed lease still reschedules expiry.
     const signature = JSON.stringify([projectState.snapshot?.projectSessionId, turnState.activeTurnToken, next]);
-    if (progressSignature === signature) return;
+    if (progressSignature === signature) {
+      if (next?.terminal && (projectState.snapshot?.activeTurn || projectState.snapshot?.busyByOtherProcess)) {
+        void context.stream.settleRevision?.(next);
+      }
+      return;
+    }
     progressSignature = signature;
     ++progressGeneration;
     clearTimeout(progressExpiry);
@@ -3518,7 +3605,86 @@ export function createTurnController(context: TurnControllerContext) {
       } finally {
         waitingToSubmit = false;
       }
-      if (localState.enhancingPrompt || enhancedHandoff?.() || !draftIsCurrent()) return;
+      if (pendingHandoffCancel || localEditPending || localState.enhancingPrompt || enhancedHandoff?.() || !draftIsCurrent()) return;
+    }
+    const cachedSnap = projectState.snapshot;
+    let recoveredFromBusy = false;
+    if (
+      cachedSnap &&
+      !projectState.projectSwitching &&
+      !shell.isAnyWriteRunning() &&
+      (cachedSnap.activeTurn || cachedSnap.busyByOtherProcess)
+    ) {
+      const recoverySessionId = cachedSnap.projectSessionId;
+      const recoveryProjectId = cachedSnap.project.projectId;
+      let recoveredSnapshot: StudioProjectSnapshot | null = null;
+      let recoveryFailed = false;
+      waitingToSubmit = true;
+      try {
+        recoveredSnapshot = await context.projects.refreshSnapshot(recoverySessionId, { skipWhileSwitching: true });
+      } catch {
+        recoveryFailed = true;
+        recoveredSnapshot = null;
+      } finally {
+        waitingToSubmit = false;
+      }
+      if (
+        pendingHandoffCancel ||
+        localEditPending ||
+        localState.enhancingPrompt ||
+        enhancedHandoff?.() ||
+        projectState.projectSwitching ||
+        !draftIsCurrent()
+      ) {
+        return;
+      }
+      if (getPendingAiSettingsWrite(state.settings)) {
+        waitingToSubmit = true;
+        try {
+          await waitForAiSettingsWrites(state.settings);
+        } finally {
+          waitingToSubmit = false;
+        }
+        if (
+          pendingHandoffCancel ||
+          localEditPending ||
+          localState.enhancingPrompt ||
+          enhancedHandoff?.() ||
+          projectState.projectSwitching ||
+          !draftIsCurrent()
+        ) {
+          return;
+        }
+      }
+      const liveSnap = projectState.snapshot;
+      if (
+        !liveSnap ||
+        liveSnap.projectSessionId !== recoverySessionId ||
+        liveSnap.project.projectId !== recoveryProjectId
+      ) {
+        return;
+      }
+      if (!shell.isAnyWriteRunning()) {
+        if (
+          recoveryFailed ||
+          !recoveredSnapshot ||
+          recoveredSnapshot.projectSessionId !== recoverySessionId ||
+          recoveredSnapshot.project.projectId !== recoveryProjectId
+        ) {
+          shell.showToast(
+            tr(
+              "无法确认项目状态，已保留输入，请稍后重试。",
+              "Could not verify project status — your input was kept. Please try again.",
+            ),
+          );
+          return;
+        }
+        if (recoveredSnapshot.activeTurn || recoveredSnapshot.busyByOtherProcess) {
+          shell.showToast(tr("项目正在处理其他任务，请稍候再发送。", "Project is busy — please wait before sending."));
+          return;
+        }
+        recoveredFromBusy = true;
+      }
     }
     const hasPointEdit = hasPointEditAttachments(attachments);
     if (hasPointEdit && !rawInput) {
@@ -3531,8 +3697,8 @@ export function createTurnController(context: TurnControllerContext) {
     const raw = manualOriginal || basePrompt;
     retryAfter.cancel("user_submit");
 
-    // If a write/turn is currently running for the active project, enqueue into PromptQueueController
-    // instead of dropping or blocking the creator's follow-up instruction.
+    // If a write/turn is currently running for the active project (or earlier queued prompts are waiting),
+    // enqueue into PromptQueueController instead of dropping, blocking, or jumping ahead of queued work.
     const activeSnap = projectState.snapshot;
     if (hasPointEdit && (!activeSnap || !validatePointEditAttachments(attachments, activeSnap, shell.isAnyWriteRunning()))) return;
     const pointEditAttachments = attachments.filter(({ id }) => pointEditSamples.has(id));
@@ -3540,11 +3706,18 @@ export function createTurnController(context: TurnControllerContext) {
       ? pointEditSamples.get(pointEditAttachments[0]!.id)?.stableObjectRef : undefined;
     const singlePointEditEntry = attachments.length === 1 ? pointEditSamples.get(attachments[0]!.id) : undefined;
     const singlePointEditBinding = singlePointEditEntry?.verifiedEntityBinding;
+    const hasEarlierQueuedWork = Boolean(
+      activeSnap &&
+      !activeSnap.activeTurn &&
+      !activeSnap.busyByOtherProcess &&
+      !(activeSnap.pointers.previewRev === null && activeSnap.project.skeletonId !== "blank") &&
+      (dispatchingQueuedPrompt || (recoveredFromBusy && promptQueue.size(activeSnap.projectSessionId) > 0)),
+    );
 
     if (
       activeSnap &&
       !projectState.projectSwitching &&
-      shell.isAnyWriteRunning() &&
+      (shell.isAnyWriteRunning() || hasEarlierQueuedWork) &&
       !stage.getAbState()?.active &&
       !shell.isSyncPendingSnapshot(activeSnap) &&
       !activeSnap.needsRepair
@@ -4386,32 +4559,68 @@ export function createTurnController(context: TurnControllerContext) {
       const snap = projectState.snapshot;
       if (!snap || projectState.projectSwitching || seqEv.projectSessionId !== snap.projectSessionId) return;
       if (seqEv.turnToken?.startsWith("review-")) {
+        const sessionId = snap.projectSessionId;
+        const projectId = snap.project.projectId;
         if ((type === "creation_job_progress" || type === "live_stage_progress") &&
-            seqEv.projectId === snap.project.projectId && !turnState.isMutatingTurn) {
+            seqEv.projectId === projectId && !shell.isAnyWriteRunning()) {
           const review = LiveStageProgressSnapshotSchema.safeParse(ev.snapshot ?? ev);
           if (review.success && review.data.terminal) void restoreCreationJobProgress(snap);
         }
         // SQL commit can precede workspace sync. Offer the exact settled revision
         // without replacing the player's running iframe.
-        if (ev.type === "turn_settled" && !turnState.isMutatingTurn) {
+        if (ev.type === "turn_settled" && seqEv.projectId === projectId && !shell.isAnyWriteRunning()) {
           const previous = snap.pointers.previewRev ?? 0;
-          void context.projects.refreshSnapshot(snap.projectSessionId).then(latest => {
+          void context.projects.refreshSnapshot(sessionId).then(latest => {
             const revision = latest?.pointers.previewRev;
-            if (!latest || !revision || revision !== ev.committedRevision || revision <= previous ||
-                shell.isSyncPendingSnapshot(latest) ||
-                projectState.snapshot?.projectSessionId !== snap.projectSessionId || turnState.isMutatingTurn) return;
+            const currentSnap = projectState.snapshot;
+            if (
+              !latest ||
+              !revision ||
+              revision !== ev.committedRevision ||
+              projectState.projectSwitching ||
+              shell.isAnyWriteRunning() ||
+              latest.projectSessionId !== sessionId ||
+              latest.project.projectId !== projectId ||
+              currentSnap?.projectSessionId !== sessionId ||
+              currentSnap.project.projectId !== projectId ||
+              (currentSnap.pointers.previewRev ?? 0) > revision ||
+              shell.isSyncPendingSnapshot(latest) ||
+              hasOfferedReviewRevision(sessionId, revision)
+            ) {
+              return;
+            }
+            const mounted = stage.getCurrentPreview();
+            const sameSessionMounted = Boolean(
+              mounted &&
+              (!mounted.projectSessionId || mounted.projectSessionId === sessionId) &&
+              !mounted.isDraft &&
+              typeof mounted.revision === "number",
+            );
+            const alreadyMountedAtOrBeyond = sameSessionMounted && mounted!.revision! >= revision;
+            const newerThanMounted = sameSessionMounted && revision > mounted!.revision!;
+            if (alreadyMountedAtOrBeyond || !(revision > previous || (revision === previous && newerThanMounted))) {
+              return;
+            }
+            markOfferedReviewRevision(sessionId, revision);
             stageState.aiPreviewPending = true;
             context.stream.addNote("agent", tr(`v${revision} 已完成后台精修。`, `Background refinement finished for v${revision}.`), {
               aiRevision: revision, actionLabel: tr("切换新版", "Play update"),
               onAction: () => {
                 if (shell.isCurrentWorkspaceRevision(latest)) void context.preview.mountPreviewRevision({
-                  projectSessionId: snap.projectSessionId, revision, captureFreeze: true,
+                  projectSessionId: sessionId, revision, captureFreeze: true,
                 }).catch(() => {
                   if (shell.isCurrentWorkspaceRevision(latest)) shell.showToast(tr(`无法打开 v${revision}`, `Could not open v${revision}`));
                 });
               },
             });
           }).catch(() => {});
+        } else if (
+          (type === "turn_failed" || type === "turn_cancelled") &&
+          seqEv.projectId === projectId &&
+          !shell.isAnyWriteRunning() &&
+          (snap.activeTurn || snap.busyByOtherProcess)
+        ) {
+          void context.projects.refreshSnapshot(sessionId, { skipWhileSwitching: true }).catch(() => {});
         }
         return;
       }
@@ -5146,6 +5355,10 @@ export function createTurnController(context: TurnControllerContext) {
 
   function clearPromptQueueAndRetry(reason = "workspace_reset"): void {
     dispatchingQueuedPrompt = null;
+    queueBusyRecoveryKey = null;
+    queueBusyRecoveryInFlight = false;
+    offeredReviewSessionId = null;
+    offeredReviewRevisions.clear();
     pendingComposerTurn = null;
     pendingHandoffCancel = null;
     pendingInstantFirstDraft = null;

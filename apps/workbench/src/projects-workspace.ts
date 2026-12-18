@@ -223,7 +223,19 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   let hubBackfillSeq = 0;
   let projectSwitchGen = 0;
   let activeProjectNameGen = 0;
+  let snapshotRefreshSessionId: string | null = null;
+  let snapshotRefreshRequestSeq = 0;
+  let snapshotRefreshAppliedSeq = 0;
+  let snapshotRefreshAppliedCas = -1;
   let creationTitle: { original: string; title: string } | null = null;
+
+  function syncSnapshotRefreshScope(sessionId: string | null): void {
+    if (snapshotRefreshSessionId === sessionId) return;
+    snapshotRefreshSessionId = sessionId;
+    snapshotRefreshRequestSeq = 0;
+    snapshotRefreshAppliedSeq = 0;
+    snapshotRefreshAppliedCas = -1;
+  }
 
   function syncCreationTitle(snap: StudioProjectSnapshot, prompt: string, reply?: string, gameTitle?: string): void {
     const current = projectState.snapshot;
@@ -2625,6 +2637,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   function setProjectSnapshot(snap: StudioProjectSnapshot | null): void {
     const previous = projectState.snapshot;
     const wasSyncPending = shell.isSyncPendingSnapshot(previous);
+    const busyChanged =
+      Boolean(previous?.activeTurn) !== Boolean(snap?.activeTurn) ||
+      previous?.activeTurn?.attemptId !== snap?.activeTurn?.attemptId ||
+      Boolean(previous?.busyByOtherProcess) !== Boolean(snap?.busyByOtherProcess);
     projectState.snapshot = snap;
     projectState.workspaceSyncPending = Boolean(snap && (snap.syncState.pendingSyncSourceRev ||
       snap.syncState.syncedCasVersion < snap.pointers.casVersion));
@@ -2632,6 +2648,14 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const revisionChanged = previous?.pointers.casVersion !== snap?.pointers.casVersion ||
       previous?.pointers.previewRev !== snap?.pointers.previewRev;
     const syncChanged = wasSyncPending !== projectState.workspaceSyncPending;
+    if (sessionChanged) {
+      syncSnapshotRefreshScope(snap?.projectSessionId ?? null);
+      if (snap) snapshotRefreshAppliedCas = snap.pointers.casVersion;
+    } else if (snap && snap.pointers.casVersion > snapshotRefreshAppliedCas) {
+      snapshotRefreshSessionId = snap.projectSessionId;
+      snapshotRefreshAppliedCas = snap.pointers.casVersion;
+      snapshotRefreshAppliedSeq = 0;
+    }
     context.assets.syncArtBibleSnapshot(snap, syncChanged);
     if (sessionChanged) {
       creationTitle = null;
@@ -2660,6 +2684,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       context.revisions.renderCodeFileTree();
     }
     context.revisions.updateCodeEditorChrome();
+    if (!sessionChanged && busyChanged) shell.updateStatusChrome();
     context.turns.drainPromptQueueIfIdle();
     context.liveGrowth?.syncProjectSnapshot(snap, stage.getCurrentPreview());
     if (sessionChanged && snap) void context.turns.restoreCreationJobProgress?.(snap);
@@ -2688,40 +2713,66 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const atStart = projectState.snapshot;
     const nameGenAtStart = activeProjectNameGen;
     const canApply = () => projectState.snapshot?.projectSessionId === atStart?.projectSessionId &&
+      (!atStart || projectState.snapshot?.project.projectId === atStart.project.projectId) &&
       !(options?.skipWhileSwitching && projectState.projectSwitching);
     if (!canApply() || (expectedSessionId && atStart?.projectSessionId !== expectedSessionId)) return null;
+    syncSnapshotRefreshScope(atStart?.projectSessionId ?? null);
+    const reqSeq = ++snapshotRefreshRequestSeq;
     try {
       const snap = await desktop.getProjectState();
       if (!canApply() || (expectedSessionId && snap.projectSessionId !== expectedSessionId)) return null;
       const current = projectState.snapshot;
       if (current && snap.projectSessionId === current.projectSessionId) {
+        if (snap.project.projectId !== current.project.projectId) return null;
         if (snap.pointers.casVersion < current.pointers.casVersion) {
           return current;
         }
-        // A revision can commit between taking the snapshot and renaming the project.
         if (
-          activeProjectNameGen > nameGenAtStart &&
-          snap.project.name !== current.project.name
+          snap.pointers.casVersion === current.pointers.casVersion &&
+          snapshotRefreshSessionId === snap.projectSessionId &&
+          snapshotRefreshAppliedCas === snap.pointers.casVersion &&
+          reqSeq < snapshotRefreshAppliedSeq
         ) {
-          const merged: StudioProjectSnapshot = {
-            ...snap,
-            project: {
-              ...snap.project,
-              name: current.project.name,
-            },
-            pointers: {
-              ...snap.pointers,
-              updatedAt:
-                current.pointers.updatedAt > snap.pointers.updatedAt
-                  ? current.pointers.updatedAt
-                  : snap.pointers.updatedAt,
-            },
-          };
-          setProjectSnapshot(merged);
-          return merged;
+          return current;
         }
+        // A revision can commit between taking the snapshot and renaming the project.
+        const applied: StudioProjectSnapshot =
+          activeProjectNameGen > nameGenAtStart && snap.project.name !== current.project.name
+            ? {
+                ...snap,
+                project: {
+                  ...snap.project,
+                  name: current.project.name,
+                },
+                pointers: {
+                  ...snap.pointers,
+                  updatedAt:
+                    current.pointers.updatedAt > snap.pointers.updatedAt
+                      ? current.pointers.updatedAt
+                      : snap.pointers.updatedAt,
+                },
+              }
+            : snap;
+        const casAdvanced =
+          applied.pointers.casVersion > snapshotRefreshAppliedCas ||
+          snapshotRefreshSessionId !== applied.projectSessionId;
+        setProjectSnapshot(applied);
+        if (projectState.snapshot?.projectSessionId === applied.projectSessionId) {
+          snapshotRefreshSessionId = applied.projectSessionId;
+          snapshotRefreshAppliedCas = applied.pointers.casVersion;
+          snapshotRefreshAppliedSeq = casAdvanced
+            ? reqSeq
+            : Math.max(snapshotRefreshAppliedSeq, reqSeq);
+        }
+        return applied;
       }
+      if (expectedSessionId) return null;
       setProjectSnapshot(snap);
+      if (projectState.snapshot?.projectSessionId === snap.projectSessionId) {
+        snapshotRefreshSessionId = snap.projectSessionId;
+        snapshotRefreshAppliedCas = snap.pointers.casVersion;
+        snapshotRefreshAppliedSeq = 0;
+      }
       return snap;
     } catch {
       if (!expectedSessionId && canApply()) setProjectSnapshot(null);
