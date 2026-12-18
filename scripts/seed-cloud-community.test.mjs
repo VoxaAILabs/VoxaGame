@@ -257,12 +257,12 @@ test("selects exactly 6 cloud-publishable flagship templates (2 Phaser + 4 Three
     false,
   );
 
-  // `CANONICAL_TEMPLATE_CATALOG` must still keep all 7 in-app static 2D/3D flagship templates,
+  // `CANONICAL_TEMPLATE_CATALOG` must still keep all 10 in-app static 2D/3D flagship templates,
   // including the desktop large 3D flagship `alpine-drift`.
   const inAppStaticFlagships = CANONICAL_TEMPLATE_CATALOG.filter(
     (t) => t.engineId === "phaser-2d" || t.engineId === "three-3d",
   );
-  assert.equal(inAppStaticFlagships.length, 7);
+  assert.equal(inAppStaticFlagships.length, 10);
   assert.deepEqual(
     inAppStaticFlagships.map((t) => t.skeletonId),
     [
@@ -273,6 +273,9 @@ test("selects exactly 6 cloud-publishable flagship templates (2 Phaser + 4 Three
       "toy-warehouse-night-race",
       "unbound-nightline",
       "runespire-vale",
+      "brasswind-skyport",
+      "atelier-chronometer",
+      "apex-suspension",
     ],
   );
 

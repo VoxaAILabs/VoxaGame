@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="pressmake-orientation" content="landscape" />
+  <title>Brasswind Skyport</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+  <main id="game-shell" data-phase="menu">
+    <canvas id="world-canvas" aria-label="Brasswind Skyport interactive skyport scene"></canvas>
+
+    <!-- Title Parchment Crest (leaves >76% of live skyport vista unobstructed) -->
+    <section class="title-crest" id="title-overlay" aria-labelledby="title-heading">
+      <div class="crest-rivets" aria-hidden="true"><span></span><span></span></div>
+      <p class="crest-kicker" id="subtitle-text">Express Brass-Skiff Courier</p>
+      <h1 id="title-heading">Brasswind Skyport</h1>
+      <p class="crest-desc" id="welcome-note">Thread giant brass gear-rings, ride golden thermals, and air-drop express parcels onto floating market piers.</p>
+      <div class="mode-toggle" role="group" aria-label="Flight mode">
+        <button id="mode-express" class="mode-pill active" type="button" aria-pressed="true">Express 90s</button>
+        <button id="mode-scenic" class="mode-pill" type="button" aria-pressed="false">Scenic Flight</button>
+      </div>
+      <button id="btn-start" data-pressmake-start="true" class="wax-cta" type="button">
+        <span id="btn-start-label">Launch Skiff</span>
+      </button>
+    </section>
+
+    <!-- Minimal Illustrated Diegetic Flight HUD (>92% unobstructed canvas) -->
+    <div class="flight-hud" id="flight-hud" hidden>
+      <header class="hud-top">
+        <div class="telemetry-plate">
+          <div class="stat-cell">
+            <span class="stat-label" id="lbl-score">SCORE</span>
+            <strong class="stat-val" id="val-score">0</strong>
+          </div>
+          <div class="stat-divider" aria-hidden="true"></div>
+          <div class="stat-cell">
+            <span class="stat-label" id="lbl-crates">CRATES</span>
+            <strong class="stat-val" id="val-crates">0</strong>
+          </div>
+          <div class="stat-divider" aria-hidden="true"></div>
+          <div class="stat-cell">
+            <span class="stat-label" id="lbl-timer">TIME</span>
+            <strong class="stat-val chrono" id="val-timer">1:30</strong>
+          </div>
+          <span class="combo-seal" id="val-combo" hidden>×2</span>
+        </div>
+
+        <div class="waypoint-plate" id="waypoint-plate">
+          <span class="compass-dial" aria-hidden="true"><i class="compass-needle" id="compass-needle"></i></span>
+          <span id="waypoint-label">Astrolabe Terrace · 84m</span>
+        </div>
+
+        <nav class="tool-ribbon" aria-label="Flight tools">
+          <button id="btn-camera" class="brass-tool" type="button">Chase</button>
+          <button id="btn-mode-hud" class="brass-tool hide-mobile" type="button">Express 90s</button>
+          <button id="btn-mute" class="brass-tool icon-only" type="button" aria-pressed="false">♪</button>
+          <button id="btn-pause" class="brass-tool icon-only" type="button">Ⅱ</button>
+          <button id="btn-restart" data-pm-action="restart" class="brass-tool icon-only" type="button">↻</button>
+        </nav>
+
+        <div class="steam-gauge mobile-inline-steam" aria-label="Steam Boost Gauge">
+          <span class="steam-label" id="lbl-steam-mobile">STEAM</span>
+          <div class="steam-track"><div class="steam-fill" id="steam-fill-mobile"></div></div>
+        </div>
+      </header>
+
+      <div class="drop-prompt" id="drop-prompt" hidden>SPACE · DROP PARCEL</div>
+      <div class="event-banner" id="event-banner" role="status" aria-live="polite"></div>
+
+      <footer class="hud-bottom">
+        <div class="steam-gauge desktop-steam" aria-label="Steam Boost Gauge">
+          <span class="steam-label" id="lbl-steam">STEAM</span>
+          <div class="steam-track"><div class="steam-fill" id="steam-fill"></div></div>
+        </div>
+        <p class="controls-strip" id="controls-hint">WASD / Arrows Fly · Q/E Altitude · Shift Steam-Boost · Space Air-Drop · C Camera</p>
+      </footer>
+
+      <!-- Slim Translucent Mobile Touch Stick + Dual Sculpted Action Pills -->
+      <div class="touch-controls" id="touch-controls">
+        <div class="virtual-stick" id="virtual-stick" data-pm-action="move-forward" role="slider" aria-label="Flight stick">
+          <span class="stick-ring" aria-hidden="true"></span>
+          <span class="stick-knob" id="stick-knob" aria-hidden="true"></span>
+        </div>
+        <div class="touch-actions">
+          <button id="touch-boost" class="touch-pill touch-brass" data-touch="boost" type="button">BOOST</button>
+          <button id="touch-drop" class="touch-pill touch-wax" data-touch="drop" type="button">DROP</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pause / End Parchment Ledger -->
+    <section class="modal-parchment" id="modal-overlay" hidden>
+      <div class="parchment-card">
+        <h2 id="modal-title">Skiff Moored</h2>
+        <p id="modal-desc">Propellers idling above the harbor.</p>
+        <div class="modal-actions">
+          <button id="btn-modal-primary" class="wax-cta" type="button">Resume Flight</button>
+          <button id="btn-modal-secondary" class="brass-cta" type="button" hidden>Scenic Free-Flight</button>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="./assets/main.js"></script>
+</body>
+</html>

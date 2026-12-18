@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "specs": [
+    {
+      "key": "windingTorque",
+      "label": "发条扭矩",
+      "labelEn": "Winding Torque",
+      "type": "number",
+      "min": 0.5,
+      "max": 2.0,
+      "step": 0.1,
+      "defaultValue": 1.0,
+      "category": "feel"
+    },
+    {
+      "key": "chimeResonance",
+      "label": "音律共鸣",
+      "labelEn": "Chime Resonance",
+      "type": "number",
+      "min": 0.0,
+      "max": 1.6,
+      "step": 0.1,
+      "defaultValue": 1.0,
+      "category": "presentation"
+    },
+    {
+      "key": "studioBackdrop",
+      "label": "影棚明暗",
+      "labelEn": "Atelier Mood",
+      "type": "number",
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.1,
+      "defaultValue": 0.0,
+      "category": "presentation"
+    },
+    {
+      "key": "mechanismPace",
+      "label": "运转倍率",
+      "labelEn": "Mechanism Pace",
+      "type": "number",
+      "min": 0.25,
+      "max": 2.0,
+      "step": 0.25,
+      "defaultValue": 1.0,
+      "category": "feel"
+    },
+    {
+      "key": "ambientOcclusion",
+      "label": "缝隙影深",
+      "labelEn": "Crevice Depth",
+      "type": "number",
+      "min": 0.0,
+      "max": 1.6,
+      "step": 0.1,
+      "defaultValue": 1.0,
+      "category": "presentation"
+    }
+  ],
+  "values": {
+    "windingTorque": 1.0,
+    "chimeResonance": 1.0,
+    "studioBackdrop": 0.0,
+    "mechanismPace": 1.0,
+    "ambientOcclusion": 1.0
+  },
+  "playtestMode": "generic-interactive"
+}

@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "gameTitle": "Brasswind Skyport · 铜风浮港",
+  "engineId": "three-3d",
+  "coreFantasy": "Pilot a handcrafted brass-and-canvas courier sky-skiff through a sunlit graphic-novel archipelago of clockwork arches, astrolabe spires, hanging aqueducts, and sky-market piers.",
+  "coreLoop": "Thread spinning brass gear-rings and golden thermal updrafts to build slipstream combos and steam boost, then fly over glowing sky-market piers to air-drop parachuting express parcels for firework celebrations and bonus time.",
+  "keyChoices": [
+    "Chain nearby gear-rings and thermal updrafts for higher combo multipliers versus diving straight to the active delivery pier",
+    "Spend steam boost for aggressive slipstream sprints or save pressure for high-altitude climbs toward the observatory and windmill beacons",
+    "Play Express Courier Run against the chronometer or switch freely to Endless Scenic Flight"
+  ],
+  "lockedRules": [],
+  "visualDirection": {
+    "palette": [
+      "#EFE6D2",
+      "#C93B28",
+      "#2F8B8A",
+      "#E89D24",
+      "#FFB63E",
+      "#4B4A62"
+    ],
+    "camera": "Spring-damped third-person chase camera framing the articulated brass sky-skiff with toggleable scenic orbit view.",
+    "readabilityHierarchy": [
+      "Playable brass sky-skiff, ribbon contrails, and diegetic bow compass arrow",
+      "Active glowing delivery beacon column, rotating brass gear-rings, and golden thermal updraft ribbons",
+      "Four distinct skyport landmarks, sculpted cumulus cloud sea, and cruising airships"
+    ],
+    "uiSafeZones": "Keep over 92% of the viewport pure skyport canvas; compact parchment-and-brass telemetry at top edges, steam gauge bottom-left, responsive touch controls on mobile.",
+    "referenceAssetHashes": []
+  },
+  "audioDirection": {
+    "mood": "Sunlit clockwork harbor warmth with lively brass propeller chug, wind rush, cozy music-box arpeggios, steam-whistle combos, and celebratory harbor bells",
+    "eventCues": [
+      "gear_ring",
+      "boost",
+      "thermal",
+      "parcel_drop",
+      "delivery_fireworks",
+      "bump"
+    ]
+  },
+  "accessibility": {
+    "reducedMotionDefault": false,
+    "reducedFlashDefault": true
+  }
+}

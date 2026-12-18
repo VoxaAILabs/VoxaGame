@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "gameTitle": "Atelier Chronometer · 星晷工坊",
+  "engineId": "three-3d",
+  "coreFantasy": "Inspect and assemble a Swiss Haute-Horlogerie musical chronometer seated on a walnut-and-slate watchmaker plinth, snapping precision brass gears, flipping mechanical reverser clutches, setting harmonic comb pins, and winding the mainspring until the crown iris vault unfolds open.",
+  "coreLoop": "Select chamfered 12T, 18T, or 24T brass gears and snap them onto illuminated axle sockets to bridge torque from the mainspring drive to every jeweled vault core, flip brass reverser clutches to match required spin direction, activate target chime pins on the 96-tine steel comb, and wind the roller to ignite harmonic resonance across six chambers plus an endless Zen musical automaton mode.",
+  "keyChoices": [
+    "Choose the exact 12T, 18T, or 24T gear tooth count to match axle center distance and achieve target torque ratios",
+    "Toggle physical brass reverser clutches to invert downstream shaft spin direction",
+    "Raise harmonic brass chime pins along the curved musical comb and wind forward or backward to play rhythmic celesta phrases"
+  ],
+  "lockedRules": [],
+  "visualDirection": {
+    "palette": [
+      "#D9B66F",
+      "#B9734D",
+      "#262C35",
+      "#1A3D2C",
+      "#D61F4B",
+      "#1D4E94",
+      "#E5DDD0"
+    ],
+    "camera": "Orthographic macro watchmaker camera with smooth drag orbit, scroll zoom, double-click focus, and four curated studio presets.",
+    "readabilityHierarchy": [
+      "Highlighted brass axle sockets, luminous kinetic torque arcs, and jeweled vault core indicators",
+      "High-subdivision satin champagne brass bezel, ruby bearings, flame-blued steel hands, and 96-tine curved musical comb",
+      "Machined dark walnut and honed slate plinth grounded by real studio contact shadow against warm ivory-stone or obsidian noir backdrop"
+    ],
+    "uiSafeZones": "Keep over ninety percent of the viewport unobstructed studio sculpture, anchoring chamber status at top-left, instrument toggles at top-right, and the tactile gear tray and knurled brass wind roller along the bottom edge.",
+    "referenceAssetHashes": []
+  },
+  "audioDirection": {
+    "mood": "Intimate Swiss horology ASMR combining crisp escapement ticks, weighted brass ratchet clicks, magnetic gear-snap clunks, and warm pentatonic celesta comb harmonics.",
+    "eventCues": [
+      "escapement_tick",
+      "gear_snap",
+      "clutch_flip",
+      "wind_ratchet",
+      "comb_chime",
+      "vault_bloom"
+    ]
+  },
+  "accessibility": {
+    "reducedMotionDefault": false,
+    "reducedFlashDefault": false
+  }
+}

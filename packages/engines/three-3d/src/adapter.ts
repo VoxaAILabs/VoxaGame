@@ -331,6 +331,9 @@ const ALLOWED_SKELETONS = new Set<string>([
   "toy-warehouse-night-race",
   "unbound-nightline",
   "runespire-vale",
+  "brasswind-skyport",
+  "atelier-chronometer",
+  "apex-suspension",
   ...LOCAL_PLAYABLE_PILOT_SKELETON_IDS,
 ]);
 
@@ -384,6 +387,9 @@ const DEFAULT_SCENE_BY_SKELETON: Record<string, string> = {
   "toy-warehouse-night-race": "main",
   "unbound-nightline": "nightline",
   "runespire-vale": "runespire-vale",
+  "brasswind-skyport": "main",
+  "atelier-chronometer": "main",
+  "apex-suspension": "main",
   ...Object.fromEntries(
     LOCAL_PLAYABLE_PILOT_SKELETON_IDS.map((skeletonId) => [
       skeletonId,
@@ -1455,6 +1461,10 @@ export class Three3DEngineAdapter implements EngineAdapter {
   playtestProfile(project: ProjectMeta): PlaytestProfile {
     const isDrivingDemo = project.skeletonId === "unbound-nightline";
     const isRunespire = project.skeletonId === "runespire-vale";
+    const isFlagshipInteractive3D =
+      project.skeletonId === "brasswind-skyport" ||
+      project.skeletonId === "atelier-chronometer" ||
+      project.skeletonId === "apex-suspension";
     return {
       engineId: this.id,
       skeletonId: project.skeletonId,
@@ -1472,6 +1482,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
         project.skeletonId === "toy-warehouse-night-race" ||
         isDrivingDemo ||
         isRunespire ||
+        isFlagshipInteractive3D ||
         isLocalPlayablePilotSkeleton(project.skeletonId),
       requiresPressMakeHook: true,
       allowSmokePromotion: false,
@@ -1487,6 +1498,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
       project.skeletonId === "toy-warehouse-night-race" ||
       isDrivingDemo ||
       isRunespire ||
+      isFlagshipInteractive3D ||
       isLocalPlayablePilotSkeleton(project.skeletonId)
         ? { gameplayMode: "generic-interactive" as const }
         : {}),

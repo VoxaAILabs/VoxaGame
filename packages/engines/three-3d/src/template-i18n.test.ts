@@ -22,6 +22,18 @@ import {
   getUiStrings as getRunespireCopy,
   normalizeLocale as normalizeRunespireLocale,
 } from "../templates/runespire-vale/src/i18n.js";
+import {
+  getStrings as getBrasswindCopy,
+  normalizeLocale as normalizeBrasswindLocale,
+} from "../templates/brasswind-skyport/src/locale.js";
+import {
+  getStrings as getAtelierCopy,
+  normalizeLocale as normalizeAtelierLocale,
+} from "../templates/atelier-chronometer/src/locale.js";
+import {
+  getStrings as getApexCopy,
+  normalizeLocale as normalizeApexLocale,
+} from "../templates/apex-suspension/src/locale.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const templatesRoot = path.resolve(__dirname, "../templates");
@@ -39,13 +51,16 @@ function collectStrings(value: unknown, out: string[] = []): string[] {
 }
 
 describe("3D flagship templates — unified bilingual runtime locale contract", () => {
-  it("normalizes locale values consistently across all 5 flagship templates", () => {
+  it("normalizes locale values consistently across all 8 flagship templates", () => {
     const normalizers = [
       normalizeReedlightLocale,
       normalizeAlpineLocale,
       normalizeWarehouseLocale,
       normalizeNightlineLocale,
       normalizeRunespireLocale,
+      normalizeBrasswindLocale,
+      normalizeAtelierLocale,
+      normalizeApexLocale,
     ];
     for (const normalize of normalizers) {
       expect(normalize("zh")).toBe("zh-CN");
@@ -69,6 +84,9 @@ describe("3D flagship templates — unified bilingual runtime locale contract", 
       { id: "toy-warehouse-night-race", copy: getWarehouseCopy("en"), expectedTitle: "Toy Warehouse Night Race" },
       { id: "unbound-nightline", copy: getNightlineCopy("en"), expectedTitle: "Unbound Nightline" },
       { id: "runespire-vale", copy: { ...getRunespireCopy("en"), docTitle: getRunespireCopy("en").meta.docTitle }, expectedTitle: "Runespire Vale" },
+      { id: "brasswind-skyport", copy: getBrasswindCopy("en"), expectedTitle: "Brasswind Skyport" },
+      { id: "atelier-chronometer", copy: getAtelierCopy("en"), expectedTitle: "Atelier Chronometer" },
+      { id: "apex-suspension", copy: getApexCopy("en"), expectedTitle: "Apex Suspension" },
     ];
     for (const { id, copy, expectedTitle } of enCopies) {
       expect(copy.docTitle, id).toBe(expectedTitle);
@@ -82,6 +100,11 @@ describe("3D flagship templates — unified bilingual runtime locale contract", 
     expect(getWarehouseCopy("zh-CN").docTitle).toBe("玩具仓库夜赛");
     expect(getNightlineCopy("zh-CN").docTitle).toBe("午夜赛线");
     expect(getRunespireCopy("zh-CN").meta.docTitle).toBe("圣符峡谷");
+    expect(getBrasswindCopy("zh-CN").docTitle).toBe("铜风浮港");
+    expect(getBrasswindCopy("zh-CN").camChase).toBe("追随");
+    expect(getAtelierCopy("zh-CN").docTitle).toBe("星晷工坊");
+    expect(getAtelierCopy("en").solvedBannerSub).toContain("crown iris vault");
+    expect(getApexCopy("zh-CN").docTitle).toBe("极限悬架");
 
     const rsEn = getRunespireCopy("en");
     for (const str of [
@@ -138,9 +161,52 @@ describe("3D flagship templates — unified bilingual runtime locale contract", 
     expect(nlZh.localizeBanner("SECTOR 01 // APEX BAY")).toBe("第 1 赛段 // 弯心海湾");
     expect(nlZh.gantryTitle).toBe("午夜赛线");
     expect(nlZh.gantrySubtitle(2)).toBe("起点  •  终点  •  2 圈");
+
+    const bwEn = getBrasswindCopy("en");
+    for (const str of [
+      bwEn.bannerGearRing(3, 450),
+      bwEn.bannerDelivery("Sun-Arch Quay", 800, 12),
+      bwEn.bannerScenicDelivery("Astrolabe Terrace"),
+      bwEn.waypointText("Drydock Wharf", 84),
+      bwEn.comboText(4),
+      bwEn.resultsSummary(2400, 5, 9, 4),
+    ]) {
+      expect(str).not.toMatch(CJK_RE);
+    }
+
+    const acEn = getAtelierCopy("en");
+    for (const str of [
+      acEn.toastGearPlaced(24),
+      acEn.toastPinActive(3),
+      acEn.toastPinMuted(3),
+      acEn.toastVaultUnlocked("III"),
+      acEn.solvedBannerTitle("III"),
+      acEn.grandClearedDesc(6400),
+      acEn.gearLabel(18),
+      acEn.chamberProgress(3, 6),
+    ]) {
+      expect(str).not.toMatch(CJK_RE);
+    }
+
+    const axEn = getApexCopy("en");
+    for (const str of [
+      axEn.airBadge("1.4"),
+      axEn.cpBanner(4, 8, "00:38.2"),
+      axEn.lapBanner(2, 2),
+      axEn.airStuntBanner(3, 900, "1.6"),
+      axEn.flexBonusBanner(24, 360),
+      axEn.serviceBanner(),
+      axEn.uprightBanner(),
+      axEn.diffLockBanner(true),
+      axEn.diffLockBanner(false),
+      axEn.tuningBounceBanner("Ride Height", "1.20"),
+      axEn.gantryLabel(5),
+    ]) {
+      expect(str).not.toMatch(CJK_RE);
+    }
   });
 
-  it("wires pressmake:set-locale live postMessage listener in all 5 templates (including alpine-drift play.js)", async () => {
+  it("wires pressmake:set-locale live postMessage listener in all 8 templates (including alpine-drift play.js)", async () => {
     const files = [
       "reedlight-post/src/game/locale.ts",
       "alpine-drift/src/game/locale.ts",
@@ -148,6 +214,9 @@ describe("3D flagship templates — unified bilingual runtime locale contract", 
       "toy-warehouse-night-race/src/locale.ts",
       "unbound-nightline/src/locale.ts",
       "runespire-vale/src/i18n.ts",
+      "brasswind-skyport/src/locale.ts",
+      "atelier-chronometer/src/locale.ts",
+      "apex-suspension/src/locale.ts",
     ];
     for (const rel of files) {
       const content = await readFile(path.join(templatesRoot, rel), "utf8");

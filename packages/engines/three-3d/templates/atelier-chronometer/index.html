@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="pressmake-orientation" content="landscape" />
+  <title>Atelier Chronometer</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./assets/style.css" />
+</head>
+<body data-mood="ivory" data-phase="menu">
+  <main id="game-shell" data-phase="menu" aria-label="Atelier Chronometer 3D horological stage">
+    <canvas id="stage-canvas" tabindex="0" aria-label="Interactive 3D chronometer mechanism"></canvas>
+
+    <!-- Museum Title Plaque Overlay (Menu Phase: left-aligned, leaving 75%+ studio sculpture unobstructed) -->
+    <section id="welcome-overlay" class="welcome-plaque" aria-labelledby="title-heading">
+      <div class="plaque-rule" aria-hidden="true"></div>
+      <p class="plaque-kicker" id="title-subtitle">Haute-Horlogerie Puzzle &amp; Musical Automaton</p>
+      <h1 id="title-heading">Atelier Chronometer</h1>
+      <p class="plaque-note" id="welcome-note"></p>
+      <div class="plaque-actions">
+        <button id="btn-start" data-pressmake-start="true" class="brass-cta" type="button">
+          <span id="btn-start-label">Enter Atelier</span>
+          <span class="cta-chevron" aria-hidden="true">&#8599;</span>
+        </button>
+        <button id="btn-start-zen" class="engraved-secondary" type="button">
+          <span id="btn-start-zen-label">Zen Automaton</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Playing Watchmaker HUD (Minimal, heirloom engraved brass, 90%+ pure studio frame) -->
+    <div id="hud-layer" class="hud-layer" hidden>
+      <!-- Top-Left Engraved Chamber Plaque -->
+      <header class="chamber-plaque">
+        <div class="chamber-head">
+          <span class="chamber-roman" id="chamber-roman">I</span>
+          <div class="chamber-titles">
+            <strong id="chamber-title">First Escapement</strong>
+            <span class="chamber-count" id="chamber-count">Chamber 1 / 6</span>
+          </div>
+          <button id="btn-mode-toggle" class="mode-pill" type="button">Zen Automaton</button>
+        </div>
+        <p class="chamber-hint" id="chamber-hint"></p>
+        <div class="chamber-pips" id="chamber-pips" aria-hidden="true"></div>
+      </header>
+
+      <!-- Top-Right Instrument Utility Bar -->
+      <div class="instrument-bar" role="toolbar">
+        <button id="btn-sound" class="inst-btn" type="button" aria-pressed="true" title="Mute horology audio">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3.5 9.2h4.2L12.5 5v14l-4.8-4.2H3.5z" />
+            <path class="icon-loud" d="M16 8.5c2.2 2 2.2 5 0 7m2.8-9.6c3.8 3.4 3.8 8.8 0 12.2" />
+            <path class="icon-muted" d="M16 9.5l5 5m0-5l-5 5" />
+          </svg>
+        </button>
+        <button id="btn-mood" class="inst-btn" type="button" aria-pressed="false" title="Switch to Obsidian Noir showcase">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path class="icon-noir" d="M19.5 14.5A7.5 7.5 0 0 1 9.5 4.5a7.5 7.5 0 1 0 10 10z" />
+            <g class="icon-ivory">
+              <circle cx="12" cy="12" r="4.2" />
+              <path d="M12 2.8v2.2m0 14v2.2M2.8 12H5m14 0h2.2M5.5 5.5l1.6 1.6m9.8 9.8 1.6 1.6m0-13-1.6 1.6m-9.8 9.8-1.6 1.6" />
+            </g>
+          </svg>
+        </button>
+        <button id="btn-home" class="inst-btn" type="button" title="Restore opening view (R)">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 10a8.5 8.5 0 1 1 1.1 7.2M4 4.8v5.4h5.4" />
+          </svg>
+        </button>
+        <button id="btn-restart" data-pm-action="restart" class="inst-btn" type="button" title="Reset chamber">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20 12a8 8 0 1 1-2.3-5.7M20 4.5v5h-5" />
+          </svg>
+        </button>
+        <button id="btn-help" class="inst-btn" type="button" aria-expanded="false" title="Controls &amp; Macro Views (H)">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="8.8" />
+            <path d="M9.6 9.3a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.3 1-1.3 2m0 2.9h.01" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Subtle Transient Horology Toast -->
+      <div id="hud-toast" class="hud-toast" role="status" aria-live="polite"></div>
+
+      <!-- Chamber Solved Vault Bloom Banner -->
+      <section id="solved-banner" class="solved-banner" hidden aria-live="polite">
+        <div class="solved-inner">
+          <strong id="solved-title">Chamber I · Synchronized</strong>
+          <p id="solved-sub">The crown iris vault has bloomed around the tourbillon star.</p>
+        </div>
+        <div class="solved-actions">
+          <button id="btn-next-chamber" class="brass-cta compact" type="button">Next Chamber</button>
+          <button id="btn-enter-zen" class="engraved-secondary compact" type="button" hidden>Open Zen Automaton</button>
+          <button id="btn-replay-all" class="engraved-secondary compact" type="button" hidden>Replay Chambers</button>
+        </div>
+      </section>
+
+      <!-- Guide & Macro Camera Presets Popover -->
+      <section id="help-popover" class="help-popover" hidden>
+        <header id="help-title">Watchmaker Controls</header>
+        <p id="help-line-1"></p>
+        <p id="help-line-2"></p>
+        <p id="help-line-3"></p>
+        <div class="help-views-head" id="help-views-label">Macro Presets</div>
+        <div class="help-views">
+          <button type="button" data-preset="home" id="preset-home">Home</button>
+          <button type="button" data-preset="comb" id="preset-comb">Comb</button>
+          <button type="button" data-preset="escapement" id="preset-escapement">Escapement</button>
+          <button type="button" data-preset="vault" id="preset-vault">Vault</button>
+          <button type="button" data-preset="whole" id="preset-whole">Plinth</button>
+        </div>
+      </section>
+
+      <!-- Bottom Watchmaker Tactile Brass Dock: Gear Tray + Knurled WIND Roller + Drive -->
+      <nav class="watchmaker-dock" aria-label="Watchmaker mechanism dock">
+        <div class="gear-tray" id="gear-tray" role="group" aria-label="Brass gear tray">
+          <button type="button" class="gear-token" data-teeth="12" aria-pressed="false">
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+              <circle cx="16" cy="16" r="7.5" />
+              <circle cx="16" cy="16" r="2.6" />
+              <path d="M16 4.5v3m0 17v3M4.5 16h3m17 0h3M7.8 7.8l2.2 2.2m12 12 2.2 2.2m0-16.4-2.2 2.2m-12 12-2.2 2.2" />
+            </svg>
+            <span data-gear-label="12">12T</span>
+          </button>
+          <button type="button" class="gear-token" data-teeth="18" aria-pressed="false">
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+              <circle cx="16" cy="16" r="9.2" />
+              <circle cx="16" cy="16" r="3.1" />
+              <path d="M16 3v3m0 20v3M3 16h3m20 0h3M6.8 6.8l2.2 2.2m14 14 2.2 2.2m0-18.4-2.2 2.2m-14 14-2.2 2.2M16 6.8v6.1m0 6.2v6.1M6.8 16h6.1m6.2 0h6.1" />
+            </svg>
+            <span data-gear-label="18">18T</span>
+          </button>
+          <button type="button" class="gear-token" data-teeth="24" aria-pressed="true">
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+              <circle cx="16" cy="16" r="10.8" />
+              <circle cx="16" cy="16" r="3.6" />
+              <path d="M16 2v2.8m0 22.4V30M2 16h2.8m22.4 0H30M6.1 6.1l2 2m15.8 15.8 2 2m0-19.8-2 2M8.1 23.9l-2 2M16 5.4v7m0 7.2v7M5.4 16h7m7.2 0h7" />
+            </svg>
+            <span data-gear-label="24">24T</span>
+          </button>
+        </div>
+
+        <span class="dock-divider" aria-hidden="true"></span>
+
+        <button id="btn-play" class="dock-play" type="button" data-playing="true" aria-label="Pause mechanism">
+          <svg viewBox="0 0 18 18" aria-hidden="true">
+            <path class="icon-play" d="M4.2 2.2 15.6 9 4.2 15.8z" />
+            <path class="icon-pause" d="M3.6 2.6h3.8v12.8H3.6zm7 0h3.8v12.8h-3.8z" />
+          </svg>
+        </button>
+
+        <button id="btn-pace" class="dock-pace" type="button" aria-label="Cycle mechanism pace">1&times;</button>
+
+        <button id="btn-wind" data-pm-action="move-forward" class="wind-roller" type="button" aria-label="Drag brass roller left or right to wind">
+          <i class="knurl-barrel" aria-hidden="true"></i>
+          <span id="wind-label">WIND</span>
+        </button>
+      </nav>
+    </div>
+  </main>
+  <script type="module" src="./assets/main.js"></script>
+</body>
+</html>

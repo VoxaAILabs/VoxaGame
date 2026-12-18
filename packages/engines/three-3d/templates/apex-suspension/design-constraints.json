@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "gameTitle": "Apex Suspension · 极限悬架",
+  "engineId": "three-3d",
+  "coreFantasy": "Command a heavy 6x6 Dakar-industrial expedition crawler with exposed electric-yellow coilover shocks, live-bending hydraulic hoses, and true multi-point tire physics across a golden-hour canyon proving ground.",
+  "coreLoop": "Drive through 8 steel-truss canyon checkpoints across rock-step staircases, corduroy log ravines, a dynamic tilting seesaw bridge, a splashable turquoise river ford, and a red-rock mega jump, chaining articulation flex and clean-landing airtime multipliers to recharge turbo.",
+  "keyChoices": [
+    "Engage low-range Diff-Lock torque to crawl steep boulder ledges cleanly or hit Shift Turbo for mega-jump airtime multipliers",
+    "Switch between Dynamic Chase and low axle-height Suspension Wheel-Cam while live-tuning ride height, spring stiffness, and damping"
+  ],
+  "lockedRules": [],
+  "visualDirection": {
+    "palette": [
+      "#d97841",
+      "#f2b866",
+      "#ffd000",
+      "#e8e4da",
+      "#27969e"
+    ],
+    "camera": "Dynamic motorsport chase camera plus signature low wheel-side Suspension Cam showcasing live helical coil compression, chrome dampers, A-arms, and bending brake hoses.",
+    "readabilityHierarchy": [
+      "Exposed electric-yellow coilovers, knobby 6x6 wheels, and weathered AX-08 armor rig",
+      "Stratified terracotta canyon rock steps, timber logs, tilting seesaw bridge, and turquoise river ford",
+      "Compact motorsport speed, 6-wheel suspension travel telemetry bars, and checkpoint split timer"
+    ],
+    "uiSafeZones": "90%+ uncluttered 3D viewport; race split top-left, utility buttons top-right, speedometer and 6-wheel travel bars bottom-left, touch controls along bottom edges.",
+    "referenceAssetHashes": []
+  },
+  "audioDirection": {
+    "mood": "Deep throaty trophy-truck V8 rumble, turbo spool whoosh, visceral hydraulic suspension thumps, gravel crunch, and river ford splash",
+    "eventCues": [
+      "v8-engine-loop",
+      "turbo-blowoff",
+      "suspension-bottom-out",
+      "river-splash",
+      "diff-lock-clunk",
+      "checkpoint-chime",
+      "stunt-combo"
+    ]
+  },
+  "accessibility": {
+    "reducedMotionDefault": false,
+    "reducedFlashDefault": true
+  }
+}

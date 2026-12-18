@@ -100,19 +100,22 @@ describe("Welcome Remix-First Playable Gallery", () => {
     vi.unstubAllGlobals();
   });
 
-  it("orders Plan A curated 4-card gallery with Reedlight Post first, keeps Home filters to 推荐/3D/2D, excludes Harbor Post, and counts selectable templates accurately", () => {
+  it("orders Plan A curated 4-card gallery with the 3 new 3D flagships first, keeps Home filters to 推荐/3D/2D, excludes Harbor Post, and counts selectable templates accurately", () => {
     const featured4 = buildWelcomeRemixCards({ godotEnabled: false, filter: "all" });
     expect(featured4.map((c) => c.skeletonId)).toEqual([
+      "brasswind-skyport",
+      "atelier-chronometer",
+      "apex-suspension",
       "reedlight-post",
-      "runespire-vale",
-      "unbound-nightline",
-      "toy-warehouse-night-race",
     ]);
-    expect(featured4[0]!.coverImage).toBe("./media/tpl-reedlight-post.webp");
+    expect(featured4[0]!.coverImage).toBe("./media/tpl-brasswind-skyport.webp");
 
     const defaultAll = buildWelcomeRemixCards({ godotEnabled: false, filter: "all", maxFeaturedAll: 20 });
-    expect(defaultAll.length).toBe(7);
+    expect(defaultAll.length).toBe(10);
     expect(defaultAll.map((c) => c.skeletonId)).toEqual([
+      "brasswind-skyport",
+      "atelier-chronometer",
+      "apex-suspension",
       "reedlight-post",
       "runespire-vale",
       "unbound-nightline",
@@ -123,8 +126,8 @@ describe("Welcome Remix-First Playable Gallery", () => {
     ]);
     expect(defaultAll.some((c) => c.skeletonId === "harbor-post-pilot")).toBe(false);
     expect(defaultAll.every((c) => c.engineId !== "godot-4")).toBe(true);
-    expect(countSelectableTemplates(undefined, false)).toBe(7);
-    expect(countSelectableTemplates(undefined, true)).toBe(10);
+    expect(countSelectableTemplates(undefined, false)).toBe(10);
+    expect(countSelectableTemplates(undefined, true)).toBe(13);
     expect(
       buildWelcomeRemixCards({
         catalog: [
@@ -181,7 +184,7 @@ describe("Welcome Remix-First Playable Gallery", () => {
 
   it("pairs ALL built-in Web 2D/3D and Godot templates with real 16:9 cover thumbnails and curated remix prompts", () => {
     const allCards = buildWelcomeRemixCards({ godotEnabled: true, filter: "all", maxFeaturedAll: 20 });
-    expect(allCards.length).toBe(10);
+    expect(allCards.length).toBe(13);
     expect(allCards.some((c) => c.engineId === "three-3d")).toBe(true);
     expect(allCards.some((c) => c.engineId === "phaser-2d")).toBe(true);
     for (const card of allCards) {
@@ -249,13 +252,13 @@ describe("Welcome Remix-First Playable Gallery", () => {
     expect(remixed[0]!.remixPrompt).toBe(cards[1]!.remixPrompt);
   });
 
-  it("renders 100% pure English titles and subtitles for all 7 flagship templates in en-US and keeps Chinese in zh-CN", () => {
+  it("renders 100% pure English titles and subtitles for all 10 flagship templates in en-US and keeps Chinese in zh-CN", () => {
     vi.stubGlobal("document", {
       createElement: (tag: string) => new FakeNode(tag),
     });
 
-    const cards = buildWelcomeRemixCards({ godotEnabled: false, filter: "all", maxFeaturedAll: 10 });
-    expect(cards).toHaveLength(7);
+    const cards = buildWelcomeRemixCards({ godotEnabled: false, filter: "all", maxFeaturedAll: 12 });
+    expect(cards).toHaveLength(10);
 
     const enContainer = new FakeNode("div");
     renderWelcomeRemixGallery(enContainer as unknown as HTMLElement, cards, {
@@ -264,7 +267,7 @@ describe("Welcome Remix-First Playable Gallery", () => {
       onRemix: () => {},
     });
     const enArticles = enContainer.findAll((n) => n.tagName === "ARTICLE");
-    expect(enArticles).toHaveLength(7);
+    expect(enArticles).toHaveLength(10);
     const enSubtitles = enArticles.map((article) => article.querySelector(".welcome-remix-tag")?.textContent ?? "");
     const enTitles = enArticles.map((article) => article.querySelector(".welcome-remix-title")?.textContent ?? "");
     for (const text of [...enTitles, ...enSubtitles]) {
@@ -272,6 +275,9 @@ describe("Welcome Remix-First Playable Gallery", () => {
       expect(text).not.toMatch(/[\u4e00-\u9fff]/);
     }
     expect(enSubtitles).toEqual([
+      "3D · Skyship Courier",
+      "3D · Horology Puzzle",
+      "3D · Off-Road Crawler",
       "3D · Cozy River Ferry",
       "3D · 5v5 High-Fantasy MOBA",
       "3D · Street Racing · Closed Circuit",
@@ -291,6 +297,9 @@ describe("Welcome Remix-First Playable Gallery", () => {
       .findAll((n) => n.tagName === "ARTICLE")
       .map((article) => article.querySelector(".welcome-remix-tag")?.textContent ?? "");
     expect(zhSubtitles).toEqual([
+      "3D · 云港飞艇冒险",
+      "3D · 精密钟表解谜",
+      "3D · 越野悬架试炼",
       "3D · 休闲摆渡",
       "3D · 5v5 峡谷竞技",
       "3D · 街头竞速 · 闭合赛道",
@@ -304,6 +313,9 @@ describe("Welcome Remix-First Playable Gallery", () => {
       .findAll((n) => n.tagName === "ARTICLE")
       .map((article) => article.querySelector(".welcome-remix-title")?.textContent ?? "");
     expect(zhTitles).toEqual([
+      "铜风浮港",
+      "星晷工坊",
+      "极限悬架",
       "苇灯邮航",
       "圣符峡谷",
       "午夜赛线",
@@ -317,7 +329,7 @@ describe("Welcome Remix-First Playable Gallery", () => {
       .map((btn) => btn.dataset.quickName);
     expect(zhQuickNames).toEqual(zhTitles);
 
-    const enCards = buildWelcomeRemixCards({ godotEnabled: false, filter: "all", maxFeaturedAll: 10, locale: "en-US" });
+    const enCards = buildWelcomeRemixCards({ godotEnabled: false, filter: "all", maxFeaturedAll: 12, locale: "en-US" });
     for (const card of enCards) {
       expect(card.remixPrompt).not.toMatch(/[\u4e00-\u9fff]/);
     }
@@ -325,6 +337,9 @@ describe("Welcome Remix-First Playable Gallery", () => {
       .findAll((n) => n.dataset.remixAction === "play")
       .map((btn) => btn.dataset.quickName);
     expect(enQuickNames).toEqual([
+      "Brasswind Skyport",
+      "Atelier Chronometer",
+      "Apex Suspension",
       "Reedlight Post",
       "Runespire Vale",
       "Unbound Nightline",
@@ -335,7 +350,13 @@ describe("Welcome Remix-First Playable Gallery", () => {
     ]);
   });
 
-  it("localizes default template project names in topbar/cards while strictly preserving custom names and translating all 7 templates' tuning labels", () => {
+  it("localizes default template project names in topbar/cards while strictly preserving custom names and translating all 10 templates' tuning labels", () => {
+    expect(resolveDisplayedProjectName({ name: "Brasswind Skyport", skeletonId: "brasswind-skyport" }, "zh-CN")).toBe("铜风浮港");
+    expect(resolveDisplayedProjectName({ name: "铜风浮港", skeletonId: "brasswind-skyport" }, "en-US")).toBe("Brasswind Skyport");
+    expect(resolveDisplayedProjectName({ name: "Atelier Chronometer", skeletonId: "atelier-chronometer" }, "zh-CN")).toBe("星晷工坊");
+    expect(resolveDisplayedProjectName({ name: "星晷工坊", skeletonId: "atelier-chronometer" }, "en-US")).toBe("Atelier Chronometer");
+    expect(resolveDisplayedProjectName({ name: "Apex Suspension", skeletonId: "apex-suspension" }, "zh-CN")).toBe("极限悬架");
+    expect(resolveDisplayedProjectName({ name: "极限悬架", skeletonId: "apex-suspension" }, "en-US")).toBe("Apex Suspension");
     expect(resolveDisplayedProjectName({ name: "Runespire Vale", skeletonId: "runespire-vale" }, "zh-CN")).toBe("圣符峡谷");
     expect(resolveDisplayedProjectName({ name: "圣符峡谷", skeletonId: "runespire-vale" }, "en-US")).toBe("Runespire Vale");
     expect(resolveDisplayedProjectName({ name: "Alpine Drift", skeletonId: "alpine-drift" }, "zh-CN")).toBe("极雪御行");
