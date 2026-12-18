@@ -234,7 +234,7 @@ export interface PrivateRepairSlot {
     owner: string;
     sourceDigest: string;
     assistanceBudgetAvailable: boolean;
-    context: NonNullable<CodexCodingSessionOptions["privateRepair"]>;
+    context?: Pick<NonNullable<CodexCodingSessionOptions["privateRepair"]>, "identity" | "provider" | "handoff">;
   };
 }
 

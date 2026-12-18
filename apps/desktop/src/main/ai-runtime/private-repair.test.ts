@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } fr
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { CodexServerPool, type CodexAppServer } from "@pressmake/agent";
+import { CodexRpcError, CodexServerPool, type CodexAppServer } from "@pressmake/agent";
 import { InMemorySecretStore } from "@pressmake/studio-host/main";
 import { LocalCasStore } from "@pressmake/core";
 import type { ProjectMeta, RuntimeEvent } from "@pressmake/protocol";
@@ -30,21 +30,26 @@ async function setup(engineId: ProjectMeta["engineId"] = "three-3d", explicit?: 
   const store = new LocalCasStore(root);
   const digest = () => store.computeSourceDigest(workspaceDir);
   const calls: { method: string; params: Record<string, any> }[] = [];
-  const service = { leaseTemp: privateTmpDir, account: "author", model: "cli-selected", reroute: "", reject: false, turnFailure: false };
+  const service = { inject: async (_method: string) => {}, forkProvider: "openai", lostFork: false, leaseTemp: privateTmpDir, account: "author", model: "cli-selected", reroute: "", reject: false, turnFailure: false };
   vi.spyOn(CodexServerPool.prototype, "acquire").mockImplementation(async ({ handlers, executionPolicy }) => {
     const privateTmpDir = service.leaseTemp;
     const policy = executionPolicy!(privateTmpDir);
     const server = {
       isClosed: () => false, stop: async () => {}, sanitize: (s: string) => s,
-      probeExecutionLease: async () => ({ agents: { enabled: false }, model_provider: "openai",
-        features: { multi_agent: false, multi_agent_v2: false } }),
+      probeExecutionLease: async () => {
+        await service.inject("probe");
+        return { agents: { enabled: false }, model_provider: "openai",
+          features: { multi_agent: false, multi_agent_v2: false } };
+      },
       request: async (method: string, params: Record<string, any>) => {
         calls.push({ method, params });
+        await service.inject(method);
         if (method === "account/read") return { userId: service.account, account: { type: "chatgpt" } };
         if (method === "model/list") return { data: [{ id: service.model, isDefault: true }] };
-        if (method === "thread/fork" && service.reject) throw new Error("fork rejected");
+        if (method === "thread/fork" && service.lostFork) throw new Error("lost fork reply");
+        if (method === "thread/fork" && service.reject) throw new CodexRpcError("fork rejected");
         if (method === "thread/start" || method === "thread/fork") return {
-          model: params.model ?? service.model, modelProvider: "openai",
+          model: params.model ?? service.model, modelProvider: service.forkProvider,
           thread: { id: randomUUID(), cwd: params.cwd }, approvalPolicy: "never",
           activePermissionProfile: { id: policy.profile }, sandbox: { type: "workspaceWrite",
             writableRoots: [params.cwd, privateTmpDir], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
@@ -149,9 +154,9 @@ it("falls back once with structured progress, edits, failure and evidence when a
   for (const word of ["Keep original intent", "unresolved symbol", "compile failed", "progress-tail",
     "check input", "scene.ts", "Do not resubmit"]) expect(input[0].text).toContain(word);
   expect(input[1]).toEqual({ type: "image", url: "data:image/png;base64,AA==" });
-  await invoke();
+  await expect(invoke()).rejects.toThrow(/private repair/i);
   expect(rpc("thread/fork")).toHaveLength(1);
-  expect(rpc("turn/start")[2]!.input[0].text).not.toContain("progress-tail");
+  expect(rpc("turn/start")).toHaveLength(2);
 });
 
 it.each(["account", "unknown account", "default model", "job", "session", "base", "cas", "directory",
@@ -188,9 +193,10 @@ it.each(["account", "unknown account", "default model", "job", "session", "base"
       case "job cancellation": runtime.cancelStageModels("project", "job"); break;
       case "invalidation": await runtime.invalidateCodexProject("project", req.workspaceDir); break;
     }
-    expect((await invoke()).errorMessage).toBeUndefined();
-    expect([rpc("thread/start").length, rpc("thread/fork").length, rpc("turn/start").length]).toEqual([2, 0, 2]);
-    expect(rpc("turn/start")[1]!.input[0].text).not.toContain("progress-tail");
+    if (["account", "unknown account", "default model"].includes(change)) {
+      expect((await invoke()).errorMessage).toMatch(/private repair/i);
+    } else await expect(invoke()).rejects.toThrow(/private repair/i);
+    expect([rpc("thread/start").length, rpc("thread/fork").length, rpc("turn/start").length]).toEqual([1, 0, 1]);
   },
 );
 
@@ -225,11 +231,11 @@ it.each(["long job", "recycled pool", "reordered", "structured", "mirrored", "du
       feedback.summary = params.request.userPrompt = marker;
       break;
   }
-  const result = await invoke();
-  expect(result.errorMessage).toBeUndefined();
   const valid = ["long job", "recycled pool", "reordered", "structured", "mirrored"].includes(change);
+  if (valid) expect((await invoke()).errorMessage).toBeUndefined();
+  else await expect(invoke()).rejects.toThrow(/private repair/i);
   expect(rpc("thread/fork")).toHaveLength(valid ? 1 : 0);
-  expect(rpc("turn/start")).toHaveLength(2);
+  expect(rpc("turn/start")).toHaveLength(valid ? 2 : 1);
   if (change === "recycled pool") {
     const fork = rpc("thread/fork")[0]!;
     const roots = fork.config.permissions[fork.permissions].filesystem;
@@ -239,7 +245,7 @@ it.each(["long job", "recycled pool", "reordered", "structured", "mirrored", "du
   // Recovery is one-shot, including when verification refused a malformed marker.
   feedback.candidateSourceDigest = digest;
   feedback.details = [marker];
-  await invoke();
+  await expect(invoke()).rejects.toThrow(/private repair/i);
   expect(rpc("thread/fork")).toHaveLength(valid ? 1 : 0);
 });
 
@@ -256,7 +262,7 @@ it("retires a token-bound private draft when the worker releases that token", as
   params.turnToken = "retiring";
   await prepare();
   runtime.releaseTurnPin(params.turnToken);
-  expect((await invoke()).errorMessage).toBeUndefined();
+  await expect(invoke()).rejects.toThrow(/private repair/i);
   expect(rpc("thread/fork")).toHaveLength(0);
 });
 
@@ -264,9 +270,10 @@ it("keeps pinned job settings while retiring restore authority after a settings 
   const { prepare, settings, invoke, rpc } = await setup("three-3d", "original");
   await prepare();
   await runtime.saveSettings({ ...settings, codex: { ...settings.codex, modelId: "next", reasoningEffort: "low" } }, "project");
-  expect((await invoke()).modelId).toBe("original");
+  await expect(invoke()).rejects.toThrow(/private repair/i);
   expect(rpc("thread/fork")).toHaveLength(0);
-  expect(rpc("turn/start")[1]).toMatchObject({ effort: "xhigh" });
+  expect(rpc("turn/start")).toHaveLength(1);
+  expect(rpc("turn/start")[0]).toMatchObject({ effort: "xhigh" });
 });
 
 it("retains revision-bound ordinary editing without importing a staged author", async () => {
@@ -405,6 +412,12 @@ cliTest.each(["default", "other project", "unknown", "write", "network", "identi
     if (mode === "revoked") await runtime.saveSettings({ ...settings, codex: { ...settings.codex,
       projectPermissions: { project: {} } } }, "project");
     if (mode === "declined") service.reject = true;
+    if (mode === "revoked") {
+      await expect(invoke()).rejects.toThrow(/private repair/i);
+      expect(await helperCalls()).toEqual([]);
+      expect(rpc("turn/start")).toHaveLength(1);
+      return;
+    }
     const result = await invoke();
     expect(result.errorMessage).toBeUndefined();
     const calls = await helperCalls();
@@ -431,8 +444,8 @@ cliTest.each(["cancel", "revoke", "dispose"])("settles the child and rejects con
     else await runtime.saveSettings({ ...settings, codex: { ...settings.codex,
       projectPermissions: { project: {} } } }, "project");
     const result = await pending;
-    expect(result.cancelled).toBe(action !== "revoke");
-    expect(rpc("turn/start")).toHaveLength(action !== "revoke" ? 1 : 2);
+    expect(result.cancelled).toBe(true);
+    expect(rpc("turn/start")).toHaveLength(1);
     const calls = await helperCalls();
     expect(() => process.kill(calls[0]!.pid, 0)).toThrow();
     expect(await readdir(path.join(root, "codex-work"))).toEqual([]);
@@ -455,3 +468,41 @@ cliTest.each([
   expect(events.some(event => event.type === "tool_started" && event.toolName === "codex_read_only_diagnosis")).toBe(false);
   expect(await helperCalls()).toEqual([]);
 });
+
+it.each(["3swapquick", "2swapdeny", "2earlyquick"])("rejects a replaced private draft before dispatch (%s)", async scenario => {
+  const { invoke, prepare, params, rpc } = await setup(scenario === "3swapquick" ? "three-3d" : "phaser-2d");
+  await prepare();
+  const feedback = params.request.repairFeedback!;
+  feedback.summary = "old-private-diagnostic";
+  feedback.screenshotDataUrls = Array(4).fill("data:image/png;base64,AA==");
+  await writeFile(path.join(params.request.workspaceDir, "scene.ts"), "export {} // swapped");
+  if (scenario === "3swapquick") await writeFile(path.join(params.request.workspaceDir, "other.json"), "{}");
+  if (scenario === "2earlyquick") feedback.candidateSourceDigest =
+    await new LocalCasStore(root).computeSourceDigest(params.request.workspaceDir);
+  await expect(invoke()).rejects.toThrow(/private repair/i);
+  expect(CodexServerPool.prototype.acquire).toHaveBeenCalledTimes(1);
+  expect([rpc("thread/start").length, rpc("thread/fork").length, rpc("turn/start").length]).toEqual([1, 0, 1]);
+  expect(JSON.stringify(rpc("turn/start"))).not.toContain("old-private-diagnostic");
+});
+
+it.each(["probe", "thread/fork", "declined", "thread/start", "provider", "lost fork"])(
+  "invalidates the repair before sending diagnostics on a late change at %s", async boundary => {
+    const { invoke, prepare, params, rpc, service } = await setup();
+    await prepare();
+    params.request.repairFeedback!.screenshotDataUrls = Array(4).fill("data:image/png;base64,AA==");
+    service.reject = boundary === "declined" || boundary === "thread/start";
+    service.lostFork = boundary === "lost fork";
+    if (boundary === "provider") service.forkProvider = "changed";
+    service.inject = async method => {
+      if (method === (boundary === "declined" ? "thread/fork" : boundary)) {
+        await writeFile(path.join(params.request.workspaceDir, "late.json"), "{}");
+      }
+    };
+    const result = await invoke();
+    expect(result.settled).toBe(false);
+    expect(result.errorMessage).toMatch(/private repair|lost fork reply/i);
+    expect(rpc("thread/start")).toHaveLength(boundary === "thread/start" ? 2 : 1);
+    expect(rpc("thread/fork")).toHaveLength(boundary === "probe" ? 0 : 1);
+    expect(rpc("turn/start")).toHaveLength(1);
+    await expect(invoke()).rejects.toThrow(/private repair/i);
+  });

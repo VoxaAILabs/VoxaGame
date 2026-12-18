@@ -1747,7 +1747,7 @@ rl.on("line", (line) => {
         serviceTier?: string,
         privateRepair?: { identity: string; provider: string; handoff: string },
       ) => new CodexCodingSession({
-        ...(privateRepair ? { privateRepair } : {}),
+        ...(privateRepair ? { privateRepair: { ...privateRepair, lifetime: new AbortController().signal, verifyDraft: async () => {} } } : {}),
         modelId: "gpt-6.2-sol",
         ...(serviceTier ? { serviceTier } : {}),
         serverPool: pool,
@@ -1925,9 +1925,14 @@ rl.on("line", (line) => {
         const result = await next.run({ ...draft, repairFeedback: {
           stage: "validation", round: 1, summary: "fix", details: [],
         } });
+        if (stale) {
+          expect(result.settled).toBe(false);
+          expect(result.errorMessage).toMatch(/private repair/i);
+          continue;
+        }
         expect(result.settled, result.errorMessage).toBe(true);
         expect(meta(result)).toMatchObject({
-          method: stale ? "thread/start" : "thread/fork", candidate: stage.workspaceDir, inputImages: 8,
+          method: "thread/fork", candidate: stage.workspaceDir, inputImages: 8,
           filesystem: { ":root": "none", ":minimal": "read", [stage.workspaceDir]: "write" }, hasPlaytestImage: true,
         });
         expect(meta(result).filesystem[cand2.workspaceDir]).toBeUndefined();

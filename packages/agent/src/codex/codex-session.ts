@@ -54,6 +54,7 @@ import {
   isCodexDelegation,
   CODEX_MEMORY_ISOLATION_VERSION,
   CodexAppServer,
+  CodexRpcError,
   asRecord,
   requireCodexIsolatedWorkspaceSandbox,
   requireCodexReadOnlySandbox,
@@ -765,6 +766,7 @@ export class CodexCodingSession implements CodingSession {
     const assistanceAccount = this.options.assistanceAccount;
     const blind = this.options.blindReview === true || this.options.isolatedText === true;
     const refinement = request.stageRouting?.isolatedRefinement === true;
+    const repair = refinement && request.repairFeedback ? this.options.privateRepair : undefined;
     const isReadOnlyMode = mode === "plan" || mode === "text";
     const useServerPool = Boolean(this.options.serverPool) && mode !== "text";
     const onAbort = () => {
@@ -1465,6 +1467,7 @@ export class CodexCodingSession implements CodingSession {
           ...(mode === "execute" ? { executionPolicy: policyForTemp } : {}),
           ...(this.options.spawnSpec ? { spawnSpec: this.options.spawnSpec } : {}),
         });
+        if (repair) await repair.verifyDraft();
         poolLease = await acquire();
         // Probe every execution lease, including a cold replacement after an
         // earlier crash. Only fixed read-only shell commands are permitted.
@@ -1482,6 +1485,7 @@ export class CodexCodingSession implements CodingSession {
               await poolLease.release(false);
               attemptAbort.signal.throwIfAborted();
               if (retry) throw new Error("Codex preflight failed: " + this.probeFailures.join(" -> "));
+              if (repair) await repair.verifyDraft();
               poolLease = await acquire();
             }
           }
@@ -1626,7 +1630,6 @@ export class CodexCodingSession implements CodingSession {
           "[Execution Efficiency] Await long jobs or use a generous yield_time_ms to avoid repeated polling." : "" },
       ], request.systemPrompt).text;
 
-      const repair = refinement && request.repairFeedback ? this.options.privateRepair : undefined;
       const account = refinement ? await codexAccountIdentity(server, readCfg) : undefined;
       if (refinement) {
         // Skills are re-staged under a fresh random root each turn. Bind their
@@ -1646,7 +1649,7 @@ export class CodexCodingSession implements CodingSession {
       }
       const matchRepair = repair && repair.identity === this.repairIdentity &&
         this.snapshotModel !== "unknown" && (this.options.modelId ? this.snapshotModel === this.options.modelId :
-          await matchesCodexDefault(server, readCfg?.model, this.snapshotModel)) && !repair.lifetime?.aborted;
+          await matchesCodexDefault(server, readCfg?.model, this.snapshotModel)) && !repair.lifetime.aborted;
       attemptAbort.signal.throwIfAborted();
       let usedThreadContinuation = false;
       const repairBranch = !refinement && mode === "execute" && request.repairFeedback &&
@@ -1686,7 +1689,9 @@ export class CodexCodingSession implements CodingSession {
           } | null;
         } | null = null;
 
+        if (repair && !tryFork) throw new Error("Private repair author identity changed");
         if (tryFork) {
+          if (repair) await repair.verifyDraft();
           this.lastForkRequested = true;
           try {
             started = await server.request(
@@ -1717,15 +1722,20 @@ export class CodexCodingSession implements CodingSession {
               this.lastThreadForked = true;
               usedThreadContinuation = true;
             } else {
+              if (repair) throw new Error("Invalid private repair fork");
               started = null;
             }
           } catch (error) {
-            if (server.isClosed()) throw error;
+            if (server.isClosed() || (repair && !(error instanceof CodexRpcError))) throw error;
             started = null;
           }
         }
 
         if (!started) {
+          if (repair) {
+            if (await codexAccountIdentity(server, readCfg) !== account) throw new Error("Private repair account changed");
+            await repair.verifyDraft();
+          }
           started = await server.request(
             "thread/start",
             {
@@ -1769,6 +1779,9 @@ export class CodexCodingSession implements CodingSession {
             expectedNetworkAccess: networkEnabled,
           });
         }
+        if (repair && (reportedModel(started.model) !== this.snapshotModel || started.modelProvider !== repair.provider)) {
+          throw new Error("Private repair route changed");
+        }
         if (refinement && started.thread?.id === this.threadId) {
           throw new Error("Codex returned a stale refinement thread");
         }
@@ -1792,6 +1805,7 @@ export class CodexCodingSession implements CodingSession {
         let status = "当前 CLI 无法核验账号、工具或只读权限，已跳过额外模型，主作者继续修复";
         const startedAt = Date.now();
         const event = { callId: randomUUID(), attemptId: request.attemptId, toolName: "codex_read_only_diagnosis" };
+        await repair.verifyDraft();
         emit({ type: "tool_started", ...event, timestamp: new Date().toISOString() });
         try {
           if (this.repairProvider === "openai" && "version" in resolved && resolved.version &&
@@ -1881,6 +1895,7 @@ export class CodexCodingSession implements CodingSession {
         ...(request.effortMode ? { effortMode: request.effortMode } : {}),
         stage: request.stageRouting?.stage,
       });
+      if (repair) await repair.verifyDraft();
       attemptAbort.signal.throwIfAborted();
       turnStarting = true;
       this.turnSubmitted = true;
