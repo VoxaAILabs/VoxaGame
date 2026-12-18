@@ -58,6 +58,9 @@ export const CODEX_ISOLATION_CONFIG = {
   "memories.generate_memories": false,
 } as const;
 
+/** Explicit app-server rejection, distinct from a lost or malformed reply. */
+export class CodexRpcError extends Error {}
+
 export class CodexCompatibilityError extends Error {
   readonly code = "CODEX_INCOMPATIBLE" as const;
   constructor(message: string) {
@@ -500,7 +503,7 @@ export class CodexAppServer {
           typeof errObj?.message === "string"
             ? errObj.message
             : JSON.stringify(msg.error);
-        waiter.reject(new Error(errMsg));
+        waiter.reject(new CodexRpcError(errMsg));
       } else {
         waiter.resolve(msg.result);
       }
