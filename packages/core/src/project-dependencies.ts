@@ -6,7 +6,7 @@ import {
   type ReviewedModule,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { readRegularFileBounded, resolveWorkspacePath } from "./sandbox.js";
+import { assertLocalNonNetworkRootAsync, readRegularFileBounded, resolveWorkspacePath } from "./sandbox.js";
 
 /**
  * Host-only. Use a private local store outside the authoring workspace.
@@ -26,10 +26,11 @@ export async function loadProjectDependencyOptions(input: {
   const signal = input.signal ? AbortSignal.any([input.signal, revoked]) : revoked;
   signal.throwIfAborted();
   const approvedDependencies: ReviewedModule[] = [];
+  const root = await assertLocalNonNetworkRootAsync(cacheDir);
   for (const digest of new Set(approval.digests)) {
     signal.throwIfAborted();
     if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error("Invalid approved dependency digest");
-    const file = await resolveWorkspacePath(cacheDir, digest + ".json");
+    const file = await resolveWorkspacePath(root, digest + ".json");
     const bytes = await readRegularFileBounded(file, 32 * 1024 * 1024, signal);
     const item = ReviewedModuleSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
     if (digestReviewedModule(item, sha256Hex) !== digest) throw new Error("Offline dependency digest mismatch for " + item.name);
