@@ -154,6 +154,51 @@ afterEach(async () => {
 });
 
 describe("StudioHost in-turn verified playtest reuse & effortMode forwarding", () => {
+  it.each(["cancel evidence", "revoke source", "different source"] as const)(
+    "discards a completed self-check on %s and blocks stale grants", async scenario => {
+      const dir = await makeTempDir("pm-reuse-grant-");
+      const pt = makeCountingPlaytest();
+      const source = new AbortController();
+      const evidence = new AbortController();
+      let requestAfterTurn!: () => Promise<unknown>;
+      let artifact = "";
+      const host = new StudioHost({ playtest: pt.executor, codingSessionFactory: ({ initialSnapshot, playtestCandidate }) => {
+        const session = createDeterministicStudioSession(initialSnapshot);
+        return { ...session, async run(req) {
+          const result = await session.run(req);
+          await tweakConfig(req.workspaceDir, 1);
+          const request = { candidateWorkspaceDir: req.workspaceDir, sourceRevocationSignal: source.signal,
+            evidenceCancelSignal: evidence.signal };
+          requestAfterTurn = () => playtestCandidate!(request);
+          await expect(playtestCandidate!({ ...request, expectedCandidateSourceRev: "f".repeat(64) }))
+            .resolves.toMatchObject({ ok: false, promotable: false, screenshotDataUrls: [], summary: expect.stringMatching(/source/i) });
+          const checked = await playtestCandidate!(request);
+          artifact = checked.artifactDigestHex!;
+          if (scenario === "cancel evidence") evidence.abort();
+          if (scenario === "revoke source") source.abort();
+          if (scenario === "different source") {
+            // Tracked but not imported by the entry point. The artifact stays identical.
+            await writeFile(path.join(req.workspaceDir, "src", "private-note.txt"), Buffer.from([0, 128, 255]));
+          }
+          return result;
+        } };
+      } });
+      hosts.push(host);
+      const created = await host.createProject({ targetDir: dir, name: "Grants", engineId: "phaser-2d",
+        skeletonId: "pixel-dash", autoBootstrapV1: false });
+      const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+      await host.ensureV1Bootstrapped(ids);
+      const { pointers } = await host.getProjectState();
+      const before = pt.calls.length;
+      const result = await host.submitAgentTurn({ ...ids, prompt: "Change movement", expectedRevision: pointers.previewRev!,
+        expectedCasVersion: pointers.casVersion, maxAiRepairRounds: 0 });
+      expect(result.committed, result.errorMessage).toBe(true);
+      expect(result.artifact?.artifactDigestHex).toBe(artifact);
+      expect(result.reusedCandidatePlaytest).toBeFalsy();
+      expect(pt.calls.length - before).toBe(2);
+      await expect(requestAfterTurn()).rejects.toThrow();
+    });
+
   it("reuses hash-matched full-viewport candidate playtest evidence, relocates files into CAS, and skips duplicate playtest", async () => {
     const projectDir = await makeTempDir("pm-reuse-hit-");
     const pt = makeCountingPlaytest();
@@ -1016,10 +1061,12 @@ describe("relocateVerifiedPlaytestEvidence uiCraft & layout full relocation + fa
       const cache = createInTurnEvidenceCache();
       let relocated: PlaytestEvidence | null;
       try {
-        await cache.recordVerifiedEvidence({ ...fixture.cached, profile: fixture.profile });
+        const preparedSourceDigest = "a".repeat(64);
+        await cache.recordVerifiedEvidence({ ...fixture.cached, preparedSourceDigest, order: 1, profile: fixture.profile });
         await rm(fixture.tempBaseDir, { recursive: true, force: true });
         relocated = await cache.tryReuseVerifiedEvidence({
           ...fixture.cached,
+          preparedSourceDigest,
           profile: fixture.profile,
           evidenceOutDir: finalOutDir,
           evidenceBaseDir: finalBaseDir,

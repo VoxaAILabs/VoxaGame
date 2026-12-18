@@ -117,6 +117,7 @@ import {
   type OpenProjectSession,
   type ActiveCreationJobEntry,
   type StudioPlaySessionActionResult,
+  type StudioCodingSessionFactoryParams,
 } from "../types.js";
 import {
   blenderStageContext,
@@ -625,6 +626,7 @@ export async function submitAgentTurnOp(
       : undefined;
     const evidenceCache = createInTurnEvidenceCache();
     interface PinnedFrozenPlayableProof {
+      readonly grant: AbortSignal;
       readonly projectId: string;
       readonly sessionId: string;
       readonly attemptId: string;
@@ -656,7 +658,9 @@ export async function submitAgentTurnOp(
     let lease: AuthorLease | undefined;
     let authorWrite: AuthorWrite | undefined;
     let lastRequest: Parameters<CodingSession["run"]>[0] | undefined;
-    let freezing = false;
+    let freezeQueue = Promise.resolve();
+    let checkOrder = 0;
+    let formalSourceRev: string | undefined;
     const stageAssets = new Set<Promise<unknown>>();
     const canWriteCreationJobForAttempt = (
       attemptId: string | undefined,
@@ -687,13 +691,14 @@ export async function submitAgentTurnOp(
       }
       return currentSync.activeAttemptId === null || currentSync.activeAttemptId === attemptId;
     };
-    const retainCandidate = (workspaceDir: string | undefined) => {
+    const retainCandidate = (workspaceDir: string | undefined, sourceRevocationSignal?: AbortSignal) => {
       const watcher = activeWatcher;
       if (!watcher || !turnToken || !sync || !workspaceDir || workspaceDir === ctx.canonicalWorkspaceDir) {
         return undefined;
       }
       const order = ++interactiveOrder;
       return (candidate: BuiltInteractiveCandidate) => watcher === activeWatcher && host.offerInteractiveCandidate(ctx, {
+        ...(sourceRevocationSignal ? { sourceRevocationSignal } : {}),
         ...candidate, order, turnToken, casVersion: currentBase.casVersion, workerEpoch: sync.workerEpoch,
       });
     };
@@ -767,132 +772,17 @@ export async function submitAgentTurnOp(
             signal: opts.signal ? AbortSignal.any([opts.signal, abortController.signal]) : abortController.signal,
           }),
         } : {}),
-        playtestCandidate: async (opts) => {
-          const watcher = activeWatcher;
-          const release = watcher?.prioritizeVerification();
-          const retainBootedCandidate = retainCandidate(opts?.candidateWorkspaceDir);
-          const checkpointLease = isBlankOriginalCreate && lease && lastRequest &&
-            !ctx.ledger.getCreationPointers(ctx.project.projectId, lease.attemptId).playableCheckpoint ? lease : undefined;
-          let captured: BuiltInteractiveCandidate | undefined;
-          let preparedSource: string | undefined;
-          const pending = playtestCandidateWorkspaceOp(host, {
-            candidateWorkspaceDir: opts?.candidateWorkspaceDir ?? ctx.canonicalWorkspaceDir,
-            ...(opts?.seed !== undefined ? { seed: opts.seed } : {}),
-            ...(opts?.sceneId ? { sceneId: opts.sceneId } : {}),
-            ...(opts?.viewports ? { viewports: opts.viewports } : {}),
-            ...(turnToken ? { turnToken } : {}),
-            trustedCreatorRequest: sealedConstraints?.creatorRequest ?? originalCreateRequest,
-            probeRequired: requiresExperienceProbe({ originalCreate: isBlankOriginalCreate, visibleTurn: true,
-              baselineHasProbe: Boolean(sealedConstraints?.experienceProbe) }),
-            ...(initialApproved?.plan.directorSpec?.verificationChecklist?.length
-              ? { approvedDirectorChecklist: initialApproved.plan.directorSpec.verificationChecklist }
-              : {}),
-            signal: AbortSignal.any([playSessionLifetime.signal, abortController.signal, ...(opts?.signal ? [opts.signal] : [])]),
-            ...(checkpointLease ? {
-              prepareSnapshot: async (copy: string) => {
-                await preparePreviewSnapshot?.(copy);
-                preparedSource = (await ctx.store.snapshotSource(copy, abortController.signal)).sourceRev;
-              },
-              retainBootedCandidate: (candidate: BuiltInteractiveCandidate) => {
-                if (!candidate.verified || !preparedSource || candidate.artifact.builtFromSourceRev !== preparedSource) {
-                  return retainBootedCandidate?.(candidate) ?? false;
-                }
-                captured = candidate;
-                return true;
-              },
-            } : {
-              ...(preparePreviewSnapshot ? { prepareSnapshot: preparePreviewSnapshot } : {}),
-              ...(retainBootedCandidate ? { retainBootedCandidate } : {}),
-            }),
-            onVerifiedEvidence: async verified => {
-              await evidenceCache.recordVerifiedEvidence(verified);
-            },
-          }).finally(release);
+        playtestCandidate: (opts) => {
+          const pending = verifyCandidate(opts);
           pendingCandidatePlaytests.add(pending);
-          const result = await pending.finally(() => { pendingCandidatePlaytests.delete(pending); });
-          if (captured && checkpointLease && preparedSource && lastRequest) {
-            let retained = false;
-            const mayFreeze = !freezing;
-            if (mayFreeze) freezing = true;
-            try {
-              const { artifact, seed, sceneId } = captured;
-              const profile = ctx.ledger.getProjectPolicy(ctx.project.projectId);
-              if (mayFreeze && profile && result.promotable && seed !== undefined && sceneId &&
-                  artifact.artifactDigestHex === result.artifactDigestHex &&
-                  !ctx.ledger.getCreationPointers(ctx.project.projectId, checkpointLease.attemptId).playableCheckpoint) {
-                const sealed = await ctx.store.sealBuiltOutput({
-                  rawOutDir: artifact.outDir, engineId: artifact.manifest.engineId,
-                  entry: artifact.manifest.entry, servingProfile: artifact.manifest.servingProfile,
-                  durationMs: artifact.durationMs, expectedArtifactDigestHex: artifact.artifactDigestHex,
-                });
-                const evidenceOutDir = path.join(ctx.store.evidenceDir, checkpointLease.attemptId + "-r0");
-                const design = await readDesignConstraintsFromSourceRev(ctx.store, preparedSource);
-                const freezeProfile = buildPlaytestProfileWithDesignProbes(
-                  { ...profile.profile, gameplayMode: profile.profile.gameplayMode ?? "action" },
-                  design,
-                );
-                const proof = await evidenceCache.tryReuseVerifiedEvidence({
-                  artifactDigestHex: sealed.artifactDigestHex, seed, startSceneId: sceneId,
-                  profile: freezeProfile,
-                  testSuiteVersion: profile.expectedSuiteVersion, evidenceOutDir, evidenceBaseDir: ctx.store.storeRoot,
-                });
-                if (proof && hasPlayableCheckpointEvidence(proof)) {
-                  await ctx.store.saveEvidenceBundleImmutable(proof);
-                  await ctx.store.verifyWorkspaceMatchesSourceRev(ctx.canonicalWorkspaceDir, currentBase.sourceRev);
-                  const writer = authorWrite!;
-                  if (writer.lease !== checkpointLease) throw new LedgerConflictError("Superseded checkpoint");
-                  ctx.ledger.assertAuthor(writer);
-                  const build = { projectId: checkpointLease.projectId, attemptId: checkpointLease.attemptId,
-                    expectedWorkerEpoch: checkpointLease.workerEpoch, sourceRev: preparedSource, artifactDigestHex: sealed.artifactDigestHex };
-                  ctx.ledger.recordAttemptBuildCandidate({ ...build, baseSourceRev: currentBase.sourceRev, seed, startSceneId: sceneId });
-                  const frozen = ctx.ledger.freezePlayable({ ...build, writer, commandId: lastRequest.command.commandId,
-                    expectedRevision: checkpointLease.baseRevision, expectedCasVersion: checkpointLease.casVersion,
-                    artifactDigestLabel: sealed.artifactDigestLabel, evidence: proof });
-                  pinnedFrozenProof = Object.freeze({
-                    projectId: frozen.projectId,
-                    sessionId: frozen.sessionId,
-                    attemptId: frozen.attemptId,
-                    generation: frozen.generation,
-                    workerEpoch: frozen.workerEpoch,
-                    baseRevision: frozen.baseRevision,
-                    casVersion: frozen.casVersion,
-                    sourceRev: frozen.sourceRev,
-                    policyDigest: frozen.policyDigest,
-                    artifactDigestHex: frozen.artifactDigestHex,
-                    seed: proof.seed,
-                    startSceneId: proof.startSceneId,
-                    testSuiteVersion: proof.testSuiteVersion,
-                    profileFingerprint: canonicalProfileFingerprint(freezeProfile),
-                    evidenceId: frozen.evidenceId,
-                    evidenceDigest: frozen.evidenceDigest,
-                    evidenceDir: evidenceOutDir,
-                    evidence: structuredClone(proof),
-                  });
-                  result.summary += "\nFrozen playable checkpoint " + JSON.stringify(authorObservation(frozen, proof,
-                    stageState.current?.manager.getReceipt().unmetRequirements ?? []));
-                }
-              }
-              retained = retainBootedCandidate?.(captured) ?? false;
-            } finally {
-              if (mayFreeze) freezing = false;
-              if (!retained) await rm(captured.tmpDir, { recursive: true, force: true });
-            }
-          }
-          if (result.screenshotDataUrls.length > 0) {
-            watcher?.recordPlaytestScreenshots({
-              source: "playtest_candidate",
-              screenshotDataUrls: result.screenshotDataUrls,
-              passed: result.ok && result.promotable,
-              passedCount: result.passedCount,
-              totalCount: result.totalCount,
-            });
-          }
-          return result;
+          return pending.finally(() => { pendingCandidatePlaytests.delete(pending); });
         },
         playSession: (args) => {
           const watcher = activeWatcher;
           const release = args.action === "open" ? watcher?.prioritizeVerification() : undefined;
-          const onCandidate = args.action === "open" ? retainCandidate(args.candidateWorkspaceDir) : undefined;
+          const onCandidate = args.action === "open" ? retainCandidate(args.candidateWorkspaceDir, args.sourceRevocationSignal) : undefined;
+          const signal = args.sourceRevocationSignal
+            ? AbortSignal.any([playSessionLifetime.signal, args.sourceRevocationSignal]) : playSessionLifetime.signal;
           const pending = host.handlePlaySessionAction(
             {
               ...args,
@@ -902,14 +792,14 @@ export async function submitAgentTurnOp(
             },
             {
               sessionIds: turnPlaySessionIds,
-              signal: playSessionLifetime.signal,
+              signal,
               ...(preparePreviewSnapshot ? { beforeBuild: preparePreviewSnapshot } : {}),
               ...(onCandidate ? { onCandidate } : {}),
             },
           ).then((result) => {
             if (
-              result.ok &&
-              (args.action === "open" || args.action === "capture") &&
+              !signal.aborted && result.ok &&
+              (args.action === "open" || args.action === "capture" || args.action === "act") &&
               result.screenshotDataUrls &&
               result.screenshotDataUrls.length > 0
             ) {
@@ -926,6 +816,155 @@ export async function submitAgentTurnOp(
           return pending.finally(() => { pendingPlaySessionActions.delete(pending); });
         },
       });
+
+      async function verifyCandidate(opts: Parameters<NonNullable<StudioCodingSessionFactoryParams["playtestCandidate"]>>[0]) {
+        const workspace = stageWorkspace;
+        const request = lastRequest;
+        if (!workspace || !request || (opts?.candidateWorkspaceDir && path.resolve(opts.candidateWorkspaceDir) !== path.resolve(workspace))) {
+          throw new LedgerConflictError("Invalid or expired author workspace grant");
+        }
+        const order = ++checkOrder;
+        const grant = AbortSignal.any([abortController.signal, playSessionLifetime.signal, opts?.sourceRevocationSignal,
+          opts?.evidenceCancelSignal].filter((s): s is AbortSignal => !!s));
+        const signal = opts?.signal ? AbortSignal.any([grant, opts.signal]) : grant;
+        signal.throwIfAborted();
+        const watcher = activeWatcher;
+        const release = watcher?.prioritizeVerification();
+        const retainBootedCandidate = retainCandidate(workspace, grant);
+        const checkpointLease = isBlankOriginalCreate && lease && lastRequest &&
+          !ctx.ledger.getCreationPointers(ctx.project.projectId, lease.attemptId).playableCheckpoint ? lease : undefined;
+        let captured: BuiltInteractiveCandidate | undefined;
+        let proofSource: CachedVerifiedCandidatePlaytest | undefined;
+        const result = await playtestCandidateWorkspaceOp(host, {
+          candidateWorkspaceDir: workspace,
+          ...(opts?.expectedCandidateSourceRev ? { expectedCandidateSourceRev: opts.expectedCandidateSourceRev } : {}),
+          ...(opts?.seed !== undefined ? { seed: opts.seed } : {}),
+          ...(opts?.sceneId ? { sceneId: opts.sceneId } : {}),
+          ...(opts?.viewports ? { viewports: opts.viewports } : {}),
+          ...(turnToken ? { turnToken } : {}),
+          trustedCreatorRequest: sealedConstraints?.creatorRequest ?? originalCreateRequest,
+          probeRequired: requiresExperienceProbe({ originalCreate: isBlankOriginalCreate, visibleTurn: true,
+            baselineHasProbe: Boolean(sealedConstraints?.experienceProbe) }),
+          ...(initialApproved?.plan.directorSpec?.verificationChecklist?.length
+            ? { approvedDirectorChecklist: initialApproved.plan.directorSpec.verificationChecklist }
+            : {}),
+          signal,
+          ...(preparePreviewSnapshot ? { prepareSnapshot: preparePreviewSnapshot } : {}),
+          ...(checkpointLease ? {
+            sealPreparedSource: true,
+            retainBootedCandidate: (candidate: BuiltInteractiveCandidate) => {
+              if (!candidate.verified || !proofSource) {
+                return retainBootedCandidate?.(candidate) ?? false;
+              }
+              captured = candidate;
+              return true;
+            },
+          } : {
+            ...(retainBootedCandidate ? { retainBootedCandidate } : {}),
+          }),
+          onVerifiedEvidence: async verified => {
+            if (checkpointLease) {
+              // The retained build owns this check's temporary evidence directory.
+              // Never fetch a different check's frames from the latest-result cache.
+              proofSource = { ...verified, origEvidenceDir: verified.evidenceDir,
+                profileFingerprint: canonicalProfileFingerprint(verified.profile), evidence: structuredClone(verified.evidence) };
+            } else {
+              await evidenceCache.recordVerifiedEvidence({ ...verified, order, grant });
+            }
+          },
+        }).finally(release);
+        const preparedSource = result.preparedSourceDigest;
+        if (captured && checkpointLease && preparedSource && proofSource) {
+          let retained = false;
+          // Only the checkpoint write is exclusive. Authors, copies, builds
+          // and playtests run independently of this turn-local queue.
+          const previous = freezeQueue;
+          let done!: () => void;
+          freezeQueue = new Promise<void>(resolve => { done = resolve; });
+          try {
+            await previous;
+            signal.throwIfAborted();
+            const { artifact, seed, sceneId } = captured;
+            const profile = ctx.ledger.getProjectPolicy(ctx.project.projectId);
+            if (profile && result.promotable && seed !== undefined && sceneId &&
+                artifact.builtFromSourceRev === preparedSource &&
+                artifact.artifactDigestHex === result.artifactDigestHex &&
+                !ctx.ledger.getCreationPointers(ctx.project.projectId, checkpointLease.attemptId).playableCheckpoint) {
+              const sealed = await ctx.store.sealBuiltOutput({
+                rawOutDir: artifact.outDir, engineId: artifact.manifest.engineId,
+                entry: artifact.manifest.entry, servingProfile: artifact.manifest.servingProfile,
+                durationMs: artifact.durationMs, expectedArtifactDigestHex: artifact.artifactDigestHex,
+              });
+              const evidenceOutDir = path.join(ctx.store.evidenceDir, checkpointLease.attemptId + "-r0");
+              const design = await readDesignConstraintsFromSourceRev(ctx.store, preparedSource);
+              const freezeProfile = buildPlaytestProfileWithDesignProbes(
+                { ...profile.profile, gameplayMode: profile.profile.gameplayMode ?? "action" },
+                design,
+              );
+              const proof = proofSource.artifactDigestHex === sealed.artifactDigestHex &&
+                proofSource.seed === seed && proofSource.startSceneId === sceneId &&
+                proofSource.testSuiteVersion === profile.expectedSuiteVersion &&
+                proofSource.profileFingerprint === canonicalProfileFingerprint(freezeProfile) &&
+                await relocateVerifiedPlaytestEvidence(proofSource, evidenceOutDir, ctx.store.storeRoot,
+                  { profile: freezeProfile, signal });
+              if (proof && hasPlayableCheckpointEvidence(proof)) {
+                await ctx.store.saveEvidenceBundleImmutable(proof);
+                await ctx.store.verifyWorkspaceMatchesSourceRev(ctx.canonicalWorkspaceDir, currentBase.sourceRev);
+                const writer = authorWrite!;
+                signal.throwIfAborted();
+                if (writer.lease !== checkpointLease || request !== lastRequest) throw new LedgerConflictError("Superseded checkpoint");
+                ctx.ledger.assertAuthor(writer);
+                const build = { projectId: checkpointLease.projectId, attemptId: checkpointLease.attemptId,
+                  expectedWorkerEpoch: checkpointLease.workerEpoch, sourceRev: preparedSource, artifactDigestHex: sealed.artifactDigestHex };
+                ctx.ledger.recordAttemptBuildCandidate({ ...build, baseSourceRev: currentBase.sourceRev, seed, startSceneId: sceneId });
+                const frozen = ctx.ledger.freezePlayable({ ...build, writer, commandId: request.command.commandId,
+                  expectedRevision: checkpointLease.baseRevision, expectedCasVersion: checkpointLease.casVersion,
+                  artifactDigestLabel: sealed.artifactDigestLabel, evidence: proof });
+                pinnedFrozenProof = Object.freeze({
+                  grant,
+                  projectId: frozen.projectId,
+                  sessionId: frozen.sessionId,
+                  attemptId: frozen.attemptId,
+                  generation: frozen.generation,
+                  workerEpoch: frozen.workerEpoch,
+                  baseRevision: frozen.baseRevision,
+                  casVersion: frozen.casVersion,
+                  sourceRev: frozen.sourceRev,
+                  policyDigest: frozen.policyDigest,
+                  artifactDigestHex: frozen.artifactDigestHex,
+                  seed: proof.seed,
+                  startSceneId: proof.startSceneId,
+                  testSuiteVersion: proof.testSuiteVersion,
+                  profileFingerprint: canonicalProfileFingerprint(freezeProfile),
+                  evidenceId: frozen.evidenceId,
+                  evidenceDigest: frozen.evidenceDigest,
+                  evidenceDir: evidenceOutDir,
+                  evidence: structuredClone(proof),
+                });
+                result.summary += "\nFrozen playable checkpoint " + JSON.stringify(authorObservation(frozen, proof,
+                  stageState.current?.manager.getReceipt().unmetRequirements ?? []));
+              }
+            }
+            signal.throwIfAborted();
+            retained = retainBootedCandidate?.(captured) ?? false;
+          } finally {
+            done();
+            if (!retained) await rm(captured.tmpDir, { recursive: true, force: true });
+          }
+        }
+        signal.throwIfAborted();
+        if (result.screenshotDataUrls.length > 0) {
+          watcher?.recordPlaytestScreenshots({
+            source: "playtest_candidate",
+            screenshotDataUrls: result.screenshotDataUrls,
+            passed: result.ok && result.promotable,
+            passedCount: result.passedCount,
+            totalCount: result.totalCount,
+          });
+        }
+        return result;
+      }
+
       const wrappedSession: CodingSession = {
         adapterKind: session.adapterKind,
         async run(input, onEvent) {
@@ -1048,6 +1087,9 @@ export async function submitAgentTurnOp(
               : result;
           } finally {
             stageWorkspace = undefined;
+            // Stop accepting checks, then let any snapshot already in flight
+            // finish freezing before the orchestrator selects the working head.
+            await Promise.allSettled([...pendingCandidatePlaytests]);
             await Promise.allSettled([...stageAssets]);
             watcher?.fence(settled ? "settled" : "cancel");
             unregisterFence?.();
@@ -1147,8 +1189,9 @@ export async function submitAgentTurnOp(
         ...(req.effortMode ? { effortMode: req.effortMode } : {}),
         ...(req.verificationTrack ? { verificationTrack: req.verificationTrack } : {}),
         toolSurface,
+        verifyCandidateArtifact: (_artifact, sourceRev) => { formalSourceRev = sourceRev; },
         tryReuseVerifiedEvidence: async (reuseReq) => {
-          if (reuseReq.signal?.aborted || abortController.signal.aborted) return null;
+          if (!formalSourceRev || reuseReq.signal?.aborted || abortController.signal.aborted) return null;
           const pinned = pinnedFrozenProof;
           if (pinned) {
             const writer = authorWrite;
@@ -1201,7 +1244,7 @@ export async function submitAgentTurnOp(
               computeCanonicalFingerprint(JSON.parse(JSON.stringify(liveEvidence))) === pinned.evidenceDigest,
             );
             const reuseKeyMatches = Boolean(
-              !reuseReq.fastSmoke &&
+              !reuseReq.fastSmoke && !pinned.grant.aborted && pinned.sourceRev === formalSourceRev &&
               pinned.artifactDigestHex === reuseReq.artifactDigestHex &&
               pinned.seed === reuseReq.seed &&
               pinned.startSceneId === reuseReq.startSceneId &&
@@ -1226,9 +1269,9 @@ export async function submitAgentTurnOp(
                 cachedFrozen,
                 reuseReq.evidenceOutDir,
                 reuseReq.evidenceBaseDir,
-                { profile: reuseReq.profile },
+                { profile: reuseReq.profile, signal: pinned.grant },
               );
-              if (reuseReq.signal?.aborted || abortController.signal.aborted) return null;
+              if (reuseReq.signal?.aborted || pinned.grant.aborted || abortController.signal.aborted) return null;
               if (relocated && hasPlayableCheckpointEvidence(relocated)) {
                 return relocated;
               }
@@ -1254,9 +1297,9 @@ export async function submitAgentTurnOp(
               profileMatch: pinned.profileFingerprint === requestedProfileFingerprint,
               fastSmoke: Boolean(reuseReq.fastSmoke),
             });
-            if (!liveCheckpointMatches) return null;
+            return null;
           }
-          return evidenceCache.tryReuseVerifiedEvidence(reuseReq);
+          return evidenceCache.tryReuseVerifiedEvidence({ ...reuseReq, preparedSourceDigest: formalSourceRev });
         },
         ...(isBlankOriginalCreate ? { originalRequest: originalCreateRequest } : {}),
         skills: toCodingSkills(skills),

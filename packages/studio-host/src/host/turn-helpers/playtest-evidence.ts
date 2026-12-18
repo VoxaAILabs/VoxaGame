@@ -257,7 +257,7 @@ export async function relocateVerifiedPlaytestEvidence(
   cached: CachedVerifiedCandidatePlaytest,
   targetEvidenceOutDir: string,
   targetEvidenceBaseDir: string,
-  options?: { profile?: PlaytestProfile },
+  options?: { profile?: PlaytestProfile; signal?: AbortSignal },
 ): Promise<PlaytestEvidence | null> {
   try {
     const ev = structuredClone(cached.evidence);
@@ -710,6 +710,7 @@ export async function relocateVerifiedPlaytestEvidence(
       }
       await assertNoSymlinkPath(resolvedTargetOutDir, { leaf: "directory", allowMissing: true });
       if (await realpath(targetParent) !== realTargetParent) return null;
+      options?.signal?.throwIfAborted();
       await rename(stagedOutDir, path.join(realTargetParent, path.basename(resolvedTargetOutDir)));
       published = true;
     } finally {
