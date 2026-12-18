@@ -80,6 +80,7 @@ import {
   type SubmitManualFileEditRequest,
 } from "../rpc.js";
 import { diffSourceSnapshots } from "../revision-diff.js";
+import { revisionOrigin } from "./revision-origin.js";
 import { isPureGodotEditorSideEffect } from "../godot-editor-noise.js";
 import { classifyWorkspaceFileKind } from "./asset-ops.js";
 import {
@@ -992,8 +993,10 @@ export async function getRevisionSummaryOp(
     req.includeFileDiff !== false ? diffSourceSnapshots(base, target) : null,
   ]);
   host.assertNotClosing(ctx);
+  const origin = revisionOrigin(ctx.ledger, rev);
   return {
     revision: rev,
+    ...(origin ? { origin } : {}),
     previousRevision: prevRev ?? null,
     configValues: current.configValues,
     previousConfigValues: previous ? previous.configValues : null,

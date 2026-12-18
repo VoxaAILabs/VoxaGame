@@ -699,7 +699,7 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
 // evidence relocation, comparison, publication and project storage run on the real Host.
 describe("Background refinement promotion", () => {
   it.each(["win", "second round", "repair", "CAS changed", "crash", "fatal", "cancelled", "unsettled", "no change", "bad build",
-    "head edit", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
+    "head edit", "head pause", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
     "head paced", "head missing timing", "head slow", "head required fps", "head fixed fps", "head split fps",
     "head cycle", "head recapture", "head slow tie",
     "head unchanged", "head win", "head loss", "head invalid", "head drift", "head before return",
@@ -717,6 +717,7 @@ describe("Background refinement promotion", () => {
         floor ||
         scenario === "head split fps" ||
         scenario === "head edit" ||
+        scenario === "head pause" ||
         scenario === "head cycle" ||
         scenario === "head unchanged" ||
         scenario === "head late drift";
@@ -749,6 +750,8 @@ describe("Background refinement promotion", () => {
       const builds: string[] = [];
       const checkedGlbs: string[] = [];
       let headCaptures = 0;
+      let pausedSource: string | undefined;
+      let originalAuthor: CodingRunRequest | undefined;
       let stagingDir = "";
       playtest.run = async params => {
         const base = await pass(params);
@@ -941,6 +944,14 @@ describe("Background refinement promotion", () => {
                 }) };
             }
             if (req.stageRouting?.stage !== "targeted-refinement") return session.run(req);
+            if (scenario === "head pause" && !pausedSource) {
+              pausedSource = req.baseSourceRev;
+              const ack = await host.pauseCreationJob({ projectId: req.command.projectId, jobId: req.stageRouting.jobId });
+              expect(ack.ok).toBe(true);
+              expect(req.signal?.aborted).toBe(true);
+              throw new Error("Paused before sending the author request");
+            }
+            if (scenario === "head pause") expect(req.baseSourceRev).toBe(pausedSource);
             authorBases.push(req.baseRevision!);
             if (scenario === "head slow tie") {
               const source = await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8");
@@ -987,7 +998,20 @@ describe("Background refinement promotion", () => {
               expect(req.workspaceDir).toBe(stagingDir);
               expect(req.repairFeedback.round).toBe(1);
               expect(initialSnapshot?.creationStage).toBe("targeted-refinement");
-              expect(req.repairFeedback.details[0]).toMatch(/^candidateSourceDigest=[a-f0-9]{64}$/);
+              const store = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
+              const digest = await store.computeSourceDigest(req.workspaceDir);
+              expect(req.repairFeedback.details.filter(d => d.startsWith("candidateSourceDigest=")))
+                .toEqual(["candidateSourceDigest=" + digest]);
+              const archive = await loadCreationJobReceipt(dir);
+              expect(archive?.refinementFailures?.at(-1)?.candidateSourceRev).toBe(digest);
+              expect(req.stageRouting.jobId).toBe(archive?.jobId);
+              expect(req.stageRouting.projectSessionId).toBeTruthy();
+              expect(req.stageRouting.projectSessionId).toBe(originalAuthor?.stageRouting?.projectSessionId);
+              expect(req.stageRouting.jobId).toBe(originalAuthor?.stageRouting?.jobId);
+              expect(req.baseSourceRev).toBe(originalAuthor?.baseSourceRev);
+              expect(req.baseRevision).toBe(originalAuthor?.baseRevision);
+              expect(req.command.expectedCasVersion).toBe(originalAuthor?.command.expectedCasVersion);
+              expect(req.command.projectId).toBe(originalAuthor?.command.projectId);
               if (scenario === "repair") {
                 expect(req.repairFeedback.summary).toContain("Control blocked");
                 expect(req.repairFeedback.screenshotDataUrls?.length).toBeGreaterThan(0);
@@ -995,7 +1019,7 @@ describe("Background refinement promotion", () => {
                 expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("refinement 1");
                 await expect(grants[0]!()).rejects.toThrow(/ended/);
               }
-            }
+            } else originalAuthor = req;
             grants.push(() => playtestCandidate!());
             expect(playSession).toBeTypeOf("function");
             expect(req.userAttachments?.length).toBeGreaterThan(2);
@@ -1070,6 +1094,16 @@ describe("Background refinement promotion", () => {
             : "Build an AAA WebGPU rally game with Blender street lamps." });
         expect(first.committed, first.errorMessage).toBe(true);
         await host.awaitCreationReview();
+        if (scenario === "head pause") {
+          const paused = (await loadCreationJobReceipt(dir))!;
+          expect(paused.paused).toBe(true);
+          expect(paused.refinementDraft?.sourceRev).toBe(pausedSource);
+          expect(pausedSource).toBeTruthy();
+          expect(pausedSource).not.toBe(first.revision?.sourceRev);
+          expect((await host.resumeCreationJob({ ...ids, jobId: paused.jobId })).ok).toBe(true);
+          await host.awaitCreationReview();
+          expect(headCaptures).toBe(1);
+        }
         const receipt = (await loadCreationJobReceipt(dir))!;
         const stage = receipt.stageReceipts!.find(r => r.stage === "targeted-refinement");
         if (scenario === "head required fps" || scenario === "head fixed fps") {
@@ -1182,7 +1216,7 @@ describe("Background refinement promotion", () => {
           expect(authorBases, stage?.unmetNote).toEqual([1]);
           expect(reviewSizes, stage?.unmetNote).toEqual(changed ? [8, 8, 8] : [8, 8]);
           expect(pairs).toHaveLength(changed && scenario !== "head slow" ? 2 : 1);
-          if (changed && !floor) {
+          if (changed && !floor && scenario !== "head pause") {
             // Sealed intermediate visual improvements must never pollute refinementFailures.
             expect(receipt.refinementFailures ?? []).toEqual([]);
           }
@@ -1202,10 +1236,20 @@ describe("Background refinement promotion", () => {
             expect(receipt.deliverableRevision).toBeUndefined();
             expect(receipt.targetedRefinementPlan?.stopReason).toBe("max_rounds_reached");
             expect(receipt.refinementFailures ?? []).toEqual([]);
+            expect(receipt.refinementDraft).toMatchObject({ kind: "visual_improvement", baselineRevision: 1, casVersion: 1,
+              baselineSourceRev: first.revision?.sourceRev, artifactDigestHex: builds.at(-1) });
             // Reopening after an unpromoted private draft must never promote or forge sign-off.
             await host.closeProject();
             const reopened = await host.openProject({ projectDir: dir, autoBootstrapV1: false });
             expect(reopened.pointers).toMatchObject({ previewRev: 1, casVersion: 1 });
+            await host.pruneProjectCache({ projectId: ids.projectId, projectSessionId: reopened.projectSessionId,
+              keepRecentArtifacts: 1, minAgeMs: 0 });
+            const store = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
+            const draft = await store.createIsolatedStagingFromSourceRev(receipt.refinementDraft!.sourceRev);
+            try {
+              expect(await readFile(path.join(draft.stagingWorkspace, "src/main.ts"), "utf8")).toContain("refinement 1");
+              expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("refinement 1");
+            } finally { await draft.cleanup(); }
             expect((await loadCreationJobReceipt(dir))?.deliverableRevision).toBeUndefined();
           } else if (promoted) {
             expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: 2, refinementRoundsCompleted: 1 });
@@ -1355,7 +1399,12 @@ describe("Background refinement promotion", () => {
           }
           if (scenario === "no change") expect(stage?.unmetNote).toMatch(/unchanged/i);
           if (scenario === "missing trace") expect(stage?.unmetNote).toMatch(/reviewed playtest evidence/i);
-          if (scenario === "source drift") expect(stage?.unmetNote).toMatch(/staging directory mutated/i);
+          if (scenario === "source drift") {
+            expect(stage?.unmetNote).toMatch(/staging directory mutated/i);
+            const archive = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
+            // The comparison belongs only to the verified copy, never the later mutation.
+            expect(await archive.readSourceFile(failure!.candidateSourceRev!, "src/unused.ts")).toBeNull();
+          }
           if (scenario === "slow mobile") expect(stage?.unmetNote).toMatch(/performance/i);
           if (scenario === "tampered GLB") expect(stage?.unmetNote).toMatch(/digest changed/i);
           expect((await host.getProjectState()).pointers.previewRev).toBe(1);
@@ -1363,6 +1412,7 @@ describe("Background refinement promotion", () => {
           return;
         }
         expect(stage, stage?.unmetNote).toMatchObject({ status: "completed", outcome: "visual_passed" });
+        expect(receipt.refinementDraft).toBeUndefined();
         expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: 2,
           activeDraftRevision: 2, refinementRoundsCompleted: lastRound });
         expect(commits).toHaveLength(1);
@@ -1409,6 +1459,23 @@ describe("Background refinement promotion", () => {
               .all(revision, evidence.artifactDigestHex).map(row => row.receipt_key).sort()).toEqual(keys);
           }
         } finally { db.close(); journal?.close(); }
+        if (scenario === "second round") {
+          const summary = await host.getRevisionSummary({ ...ids, revision: 2 });
+          expect(summary.origin).toMatchObject({ turnStartRevision: 1, refinementRound: 2, baseCasVersion: 1 });
+          const models = produced.flatMap(job => job.entries);
+          expect(models.length).toBeGreaterThan(0);
+          expect(await host.submitRollback({ ...ids, expectedRevision: 2, expectedCasVersion: 2, targetRevision: 1 }))
+            .toMatchObject({ committed: true, revision: { artifactDigestHex: builds[0] } });
+          for (const model of models) {
+            await expect(readFile(path.join(dir, model.glbRelPath))).rejects.toMatchObject({ code: "ENOENT" });
+          }
+          expect(await host.submitRollback({ ...ids, expectedRevision: 1, expectedCasVersion: 3, targetRevision: 2 }))
+            .toMatchObject({ committed: true, revision: { sourceRev: summary.revision.sourceRev, artifactDigestHex: builds.at(-1) } });
+          for (const model of models) {
+            expect(sha256Hex(await readFile(path.join(dir, model.glbRelPath)))).toBe(model.glbSha256Hex);
+          }
+          expect(authorBases).toHaveLength(2);
+        }
       } finally {
         await host.close();
         await rm(dir, { recursive: true, force: true });

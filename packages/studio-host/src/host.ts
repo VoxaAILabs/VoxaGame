@@ -927,8 +927,10 @@ export class StudioHost {
     protectedSourceRevs: Set<string>,
   ): Promise<void> {
     const job = await CreationJobManager.load(ctx.canonicalWorkspaceDir);
+    const receipt = job?.getReceipt();
     const list = new Set([
-      ...(job?.getReceipt().refinementFailures ?? []).flatMap(f => f.candidateSourceRev ? [f.candidateSourceRev] : []),
+      ...(receipt?.projectId === ctx.project.projectId && receipt.refinementDraft ? [receipt.refinementDraft.sourceRev] : []),
+      ...(receipt?.refinementFailures ?? []).flatMap(f => f.candidateSourceRev ? [f.candidateSourceRev] : []),
       ...(ctx.recentFailedCandidateSourceRevs ?? []),
       ...ctx.ledger.listRecentLockedCandidateSourceRevs(ctx.project.projectId),
       ...ctx.ledger.listRecentResumableCandidateSourceRevs(ctx.project.projectId),
@@ -2507,6 +2509,11 @@ export class StudioHost {
     const proj = ctx.ledger.getProject(ctx.project.projectId);
     if (!proj) throw new Error("Project missing from ledger");
 
+    // A stale undo/redo must not even cancel an unrelated background review.
+    // The writer rechecks both fields and the live workspace at apply time.
+    if (proj.pointers.previewRev !== req.expectedRevision || proj.pointers.casVersion !== req.expectedCasVersion) {
+      throw new LedgerConflictError("Revision or CAS changed before rollback");
+    }
     const turnToken = req.turnToken ?? turnOpts?.turnToken;
     const t0 = performance.now();
     let verifyAndSqlMs = 0;
@@ -2882,6 +2889,7 @@ export class StudioHost {
 
   playtestCandidateWorkspace(params: {
     candidateWorkspaceDir: string;
+    expectedCandidateSourceRev?: string;
     seed?: number;
     sceneId?: string;
     viewports?: readonly ViewportId[];
@@ -3134,6 +3142,7 @@ export class StudioHost {
     const latest = this.getLatestInteractiveCandidate(ctx);
     const same = [...this.interactiveCandidates.values()].find((entry) =>
       entry.artifact.artifactDigestHex === candidate.artifact.artifactDigestHex &&
+      entry.artifact.builtFromSourceRev === candidate.artifact.builtFromSourceRev &&
       entry.sourceRevocationSignal === candidate.sourceRevocationSignal &&
       entry.seed === seed && entry.sceneId === sceneId);
     if (same) {

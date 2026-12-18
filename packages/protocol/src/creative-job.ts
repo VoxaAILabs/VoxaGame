@@ -201,6 +201,16 @@ export const CreationJobReceiptSchema = z
       artifactDigestHex: z.string().refine(isValidSha256Hex),
       attemptId: z.string().min(1),
     }).strict().optional(),
+    /** Retention only. Neither a playable revision nor authority to sign or publish a build. */
+    refinementDraft: z.object({
+      kind: z.enum(["visual_improvement", "perf_repair"]),
+      baselineRevision: SafeNonNegativeIntSchema, casVersion: SafeNonNegativeIntSchema,
+      baselineSourceRev: z.string().refine(isValidSha256Hex),
+      baselineArtifactDigestHex: z.string().refine(isValidSha256Hex),
+      sourceRev: z.string().refine(isValidSha256Hex),
+      artifactDigestHex: z.string().refine(isValidSha256Hex),
+      authorRound: SafeNonNegativeIntSchema,
+    }).strict().optional(),
     /** Immutable tracked-source snapshots, never published by recovery. */
     refinementFailures: z.array(z.object({
       baselineRevision: SafeNonNegativeIntSchema, casVersion: SafeNonNegativeIntSchema,
@@ -324,7 +334,11 @@ export function reviewManifestForEvidence(
   const captures = ev.visualReviewManifests;
   if (!captures?.length) return requireDual ? undefined : primary;
   const desktop = captures.find(m => m.viewport.id === "desktop");
-  const mobile = captures.find(m => m.viewport.id === "mobile");
+  // A landscape-only phone profile still provides dual-viewport evidence.
+  // Never substitute landscape for a missing portrait capture on a profile that ran both.
+  const mobile = captures.find(m => m.viewport.id === "mobile") ??
+    (!ev.environments.some(env => env.viewportId === "mobile") &&
+      captures.find(m => m.viewport.id === "mobile-landscape"));
   if (!desktop || !mobile || new Set(captures.map(m => m.viewport.id)).size !== captures.length ||
       captures.some(m => m.artifactDigestHex !== ev.artifactDigestHex || m.seed !== ev.seed ||
         m.inputTraceDigest !== desktop.inputTraceDigest ||

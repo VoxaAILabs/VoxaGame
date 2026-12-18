@@ -613,63 +613,159 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     expect(openAiFromEnv?.modelId).toBe("gpt-4.1");
   });
 
-  it("caps dual-viewport blind A/B to <=4 paired frames per candidate (<=8 total) with desktop+mobile coverage while preserving full-manifest integrity", async () => {
-    const createDual16FrameFixture = async (artifactDigestHex: string, colorSeed: number) => {
-      const baseDir = await mkdtemp(path.join(os.tmpdir(), "pm-ab-dual16-"));
-      tempDirs.push(baseDir);
-      const framesDir = path.join(baseDir, "evidence", "frames");
-      await mkdir(framesDir, { recursive: true });
-      const specs: Array<{ id: string; kind: "clean_frame" | "hud_frame" | "burst_frame"; cameraLabel: string; tick: number }> = [
-        { id: "desktop-1280-720-webgpu-0-desktop-clean-action", kind: "clean_frame", cameraLabel: "gameplay-action", tick: 78 },
-        { id: "mobile-390-844-webgpu-0-mobile-clean-action", kind: "clean_frame", cameraLabel: "gameplay-action", tick: 78 },
-        { id: "desktop-1280-720-webgpu-1-desktop-hud-playing", kind: "hud_frame", cameraLabel: "hud-playing", tick: 90 },
-        { id: "mobile-390-844-webgpu-1-mobile-hud-playing", kind: "hud_frame", cameraLabel: "hud-playing", tick: 90 },
-        { id: "desktop-1280-720-webgpu-2-desktop-hud-action", kind: "hud_frame", cameraLabel: "hud-action", tick: 120 },
-        { id: "mobile-390-844-webgpu-2-mobile-hud-action", kind: "hud_frame", cameraLabel: "hud-action", tick: 120 },
-        { id: "desktop-1280-720-webgpu-3-desktop-burst-before-input", kind: "burst_frame", cameraLabel: "gameplay-before-input", tick: 2 },
-        { id: "mobile-390-844-webgpu-3-mobile-burst-before-input", kind: "burst_frame", cameraLabel: "gameplay-before-input", tick: 2 },
-        { id: "desktop-1280-720-webgpu-4-desktop-burst-launch", kind: "burst_frame", cameraLabel: "burst-launch", tick: 130 },
-        { id: "mobile-390-844-webgpu-4-mobile-burst-launch", kind: "burst_frame", cameraLabel: "burst-launch", tick: 130 },
-        { id: "desktop-1280-720-webgpu-5-desktop-burst-move", kind: "burst_frame", cameraLabel: "burst-move", tick: 140 },
-        { id: "mobile-390-844-webgpu-5-mobile-burst-move", kind: "burst_frame", cameraLabel: "burst-move", tick: 140 },
-        { id: "desktop-1280-720-webgpu-6-desktop-burst-turn", kind: "burst_frame", cameraLabel: "burst-turn", tick: 150 },
-        { id: "mobile-390-844-webgpu-6-mobile-burst-turn", kind: "burst_frame", cameraLabel: "burst-turn", tick: 150 },
-        { id: "desktop-1280-720-webgpu-7-desktop-closeup", kind: "clean_frame", cameraLabel: "hero-closeup", tick: 160 },
-        { id: "mobile-390-844-webgpu-7-mobile-closeup", kind: "clean_frame", cameraLabel: "hero-closeup", tick: 160 },
-      ];
-      const frames: VisualReviewEvidenceManifest["frames"] = [];
-      const base64ByIndex: string[] = [];
-      for (let i = 0; i < specs.length; i += 1) {
-        const spec = specs[i]!;
-        const png = makePng((colorSeed + i * 11) % 250, (40 + i * 9) % 250, (90 + i * 7) % 250);
-        const relPath = `evidence/frames/f-${i}.png`;
-        await writeFile(path.join(baseDir, relPath), png);
-        base64ByIndex.push(png.toString("base64"));
-        frames.push({
-          id: spec.id,
-          kind: spec.kind,
-          cameraLabel: spec.cameraLabel,
-          tick: spec.tick,
-          timestampMs: spec.tick * 16,
-          relPath,
-          sha256Hex: sha256Hex(png),
-        });
-      }
-      const manifest: VisualReviewEvidenceManifest = {
-        schemaVersion: 2,
-        artifactDigestHex,
-        seed: 42,
-        backend: "webgpu",
-        viewport: { id: "desktop", width: 1280, height: 720, dpr: 1 },
-        exposure: 1,
-        qualityTier: "high-desktop",
-        inputTraceDigest: "9".repeat(64),
-        frames,
-        createdAt: "2026-12-14T00:00:00.000Z",
-      };
-      return { baseDir, manifest, base64ByIndex, specs };
+  async function createDual16FrameFixture(artifactDigestHex: string, colorSeed: number) {
+    const baseDir = await mkdtemp(path.join(os.tmpdir(), "pm-ab-dual16-"));
+    tempDirs.push(baseDir);
+    const framesDir = path.join(baseDir, "evidence", "frames");
+    await mkdir(framesDir, { recursive: true });
+    const specs: Array<{ id: string; kind: "clean_frame" | "hud_frame" | "burst_frame"; cameraLabel: string; tick: number }> = [
+      { id: "desktop-1280-720-webgpu-0-desktop-clean-action", kind: "clean_frame", cameraLabel: "gameplay-action", tick: 78 },
+      { id: "mobile-390-844-webgpu-0-mobile-clean-action", kind: "clean_frame", cameraLabel: "gameplay-action", tick: 78 },
+      { id: "desktop-1280-720-webgpu-1-desktop-hud-playing", kind: "hud_frame", cameraLabel: "hud-playing", tick: 90 },
+      { id: "mobile-390-844-webgpu-1-mobile-hud-playing", kind: "hud_frame", cameraLabel: "hud-playing", tick: 90 },
+      { id: "desktop-1280-720-webgpu-2-desktop-hud-action", kind: "hud_frame", cameraLabel: "hud-action", tick: 120 },
+      { id: "mobile-390-844-webgpu-2-mobile-hud-action", kind: "hud_frame", cameraLabel: "hud-action", tick: 120 },
+      { id: "desktop-1280-720-webgpu-3-desktop-burst-before-input", kind: "burst_frame", cameraLabel: "gameplay-before-input", tick: 2 },
+      { id: "mobile-390-844-webgpu-3-mobile-burst-before-input", kind: "burst_frame", cameraLabel: "gameplay-before-input", tick: 2 },
+      { id: "desktop-1280-720-webgpu-4-desktop-burst-launch", kind: "burst_frame", cameraLabel: "burst-launch", tick: 130 },
+      { id: "mobile-390-844-webgpu-4-mobile-burst-launch", kind: "burst_frame", cameraLabel: "burst-launch", tick: 130 },
+      { id: "desktop-1280-720-webgpu-5-desktop-burst-move", kind: "burst_frame", cameraLabel: "burst-move", tick: 140 },
+      { id: "mobile-390-844-webgpu-5-mobile-burst-move", kind: "burst_frame", cameraLabel: "burst-move", tick: 140 },
+      { id: "desktop-1280-720-webgpu-6-desktop-burst-turn", kind: "burst_frame", cameraLabel: "burst-turn", tick: 150 },
+      { id: "mobile-390-844-webgpu-6-mobile-burst-turn", kind: "burst_frame", cameraLabel: "burst-turn", tick: 150 },
+      { id: "desktop-1280-720-webgpu-7-desktop-closeup", kind: "clean_frame", cameraLabel: "hero-closeup", tick: 160 },
+      { id: "mobile-390-844-webgpu-7-mobile-closeup", kind: "clean_frame", cameraLabel: "hero-closeup", tick: 160 },
+    ];
+    const frames: VisualReviewEvidenceManifest["frames"] = [];
+    const base64ByIndex: string[] = [];
+    for (let i = 0; i < specs.length; i += 1) {
+      const spec = specs[i]!;
+      const png = makePng((colorSeed + i * 11) % 250, (40 + i * 9) % 250, (90 + i * 7) % 250);
+      const relPath = `evidence/frames/f-${i}.png`;
+      await writeFile(path.join(baseDir, relPath), png);
+      base64ByIndex.push(png.toString("base64"));
+      frames.push({
+        id: spec.id,
+        kind: spec.kind,
+        cameraLabel: spec.cameraLabel,
+        tick: spec.tick,
+        timestampMs: spec.tick * 16,
+        relPath,
+        sha256Hex: sha256Hex(png),
+      });
+    }
+    const manifest: VisualReviewEvidenceManifest = {
+      schemaVersion: 2,
+      artifactDigestHex,
+      seed: 42,
+      backend: "webgpu",
+      viewport: { id: "desktop", width: 1280, height: 720, dpr: 1 },
+      exposure: 1,
+      qualityTier: "high-desktop",
+      inputTraceDigest: "9".repeat(64),
+      frames,
+      createdAt: "2026-12-14T00:00:00.000Z",
     };
+    return { baseDir, manifest, base64ByIndex, specs };
+  }
 
+  it.each([
+    ["mobile HUD", 5], ["mobile clean", 1], ["desktop HUD", 4], ["desktop clean", 0],
+    ["landscape", 5], ["same images", -1],
+  ] as const)("sends matched action bytes for %s in either order", async (scenario, changed) => {
+    const a = await createDual16FrameFixture("1".repeat(64), 10);
+    const b = await createDual16FrameFixture("2".repeat(64), 10);
+    const better = makePng(251, 12, 175);
+    if (changed >= 0) {
+      const frame = b.manifest.frames[changed]!;
+      await writeFile(path.join(b.baseDir, frame.relPath), better);
+      frame.sha256Hex = sha256Hex(better);
+      b.base64ByIndex[changed] = better.toString("base64");
+    }
+    if (scenario === "landscape") {
+      for (const f of [...a.manifest.frames, ...b.manifest.frames]) {
+        f.id = f.id.replace(/^mobile-390-844/, "mobile-landscape-844-390");
+      }
+    }
+    const requests: string[][] = [];
+    const adapter = createOpenAiCompatibleVisualCriticAdapter({
+      baseUrl: "https://example.invalid", apiKey: "unused", modelId: "judge",
+      async fetchImpl(_, init) {
+        const body = JSON.parse(String(init?.body));
+        const images: string[] = body.messages[1].content.flatMap((part: { image_url?: { url: string } }) =>
+          part.image_url ? [part.image_url.url.split(",")[1]] : []);
+        requests.push(images);
+        const index = images.indexOf(better.toString("base64"));
+        const scoreDelta = index < 0 ? 0 : index < 4 ? -5 : 5;
+        return Response.json({ choices: [{ message: { content: JSON.stringify({
+          winner: !scoreDelta ? "tie" : scoreDelta < 0 ? "left" : "right", scoreDelta, rationale: "Pixel comparison",
+        }) } }] });
+      },
+    });
+    const compare = (left: typeof a, right: typeof a, orderSeed: number) => compareCandidatesBlindAB({
+      candidateAId: "a", candidateBId: "b", adapter, orderSeed, originalPrompt: "An interactive scene",
+      ...(scenario === "same images" ? { maxFramesPerCandidate: Number.NaN } : {}),
+      manifestA: left.manifest, manifestB: right.manifest, evidenceBaseDirA: left.baseDir, evidenceBaseDirB: right.baseDir,
+    });
+    const winner = changed < 0 ? "tie" : "B";
+    expect(await compare(a, b, 2)).toMatchObject({ ok: true, pairwise: { winner } });
+    b.manifest.frames.reverse();
+    expect(await compare(a, b, 0)).toMatchObject({ ok: true, pairwise: { winner } });
+    expect(await compare(b, a, 2)).toMatchObject({ ok: true, pairwise: { winner: changed < 0 ? "tie" : "A" } });
+    const indices = requests[0]!.slice(0, 4).map(bytes => a.base64ByIndex.indexOf(bytes));
+    expect(indices.slice().sort()).toEqual([0, 1, 4, 5]);
+    const before = indices.map(i => a.base64ByIndex[i]);
+    const after = indices.map(i => b.base64ByIndex[i]);
+    expect(requests).toEqual([[...before, ...after], [...after, ...before], [...after, ...before]]);
+  });
+
+  it("matches repeated roles at distinct ticks even when their order changes", async () => {
+    const a = await createVerifiedManifestFixture({ artifactDigestHex: "1".repeat(64) });
+    const b = await createVerifiedManifestFixture({ artifactDigestHex: "2".repeat(64) });
+    for (const item of [a, b]) {
+      item.manifest.inputTraceDigest = "3".repeat(64);
+      item.manifest.frames[0]!.kind = "hud_frame";
+    }
+    b.manifest.frames.reverse();
+    const result = await compareCandidatesBlindAB({ candidateAId: "a", candidateBId: "b",
+      manifestA: a.manifest, manifestB: b.manifest, evidenceBaseDirA: a.baseDir, evidenceBaseDirB: b.baseDir,
+      originalPrompt: "An interactive scene", adapter: { modelId: "judge", async evaluateBlindFrames() { return {}; },
+        async compareBlindPairwise(packet) {
+          expect(packet.leftFrames.map(f => f.base64)).toEqual(packet.rightFrames.map(f => f.base64));
+          return { winner: "tie", scoreDelta: 0, rationale: "Same frames" };
+        } } });
+    expect(result).toMatchObject({ ok: true, pairwise: { winner: "tie" } });
+  });
+
+  it.each(["tick", "phase", "camera", "seed", "viewport", "missing", "ambiguous"])(
+    "refuses invalid %s before sending images", async scenario => {
+      const a = await createDual16FrameFixture("1".repeat(64), 10);
+      const b = await createDual16FrameFixture("2".repeat(64), 11);
+      const frame = b.manifest.frames[5]!;
+      if (scenario === "tick") frame.tick++;
+      if (scenario === "phase") frame.id = frame.id.replace("hud-action", "hud-playing");
+      if (scenario === "camera") frame.cameraLabel = "other";
+      if (scenario === "seed") b.manifest.seed++;
+      if (scenario === "viewport") frame.id = frame.id.replace("390", "391");
+      if (scenario === "missing") b.manifest.frames.splice(5, 1);
+      if (scenario === "ambiguous") {
+        for (const { manifest } of [a, b]) {
+          const copy = manifest.frames[3]!;
+          copy.id = copy.id.replace("hud-playing", "hud-action");
+          copy.cameraLabel = frame.cameraLabel!;
+          copy.tick = frame.tick;
+        }
+      }
+      let calls = 0;
+      const result = await compareCandidatesBlindAB({ candidateAId: "a", candidateBId: "b",
+        manifestA: a.manifest, manifestB: b.manifest, evidenceBaseDirA: a.baseDir, evidenceBaseDirB: b.baseDir,
+        originalPrompt: "An interactive scene", adapter: { modelId: "judge", async evaluateBlindFrames() { return {}; },
+          async compareBlindPairwise() { calls++; return {}; } } });
+      expect(result).toMatchObject({ ok: false, failure: "evidence_invalid" });
+      expect(calls).toBe(0);
+    });
+
+  it("caps dual-viewport blind A/B to <=4 paired frames per candidate (<=8 total) with desktop+mobile coverage while preserving full-manifest integrity", async () => {
     const fixA = await createDual16FrameFixture("a".repeat(64), 10);
     const fixB = await createDual16FrameFixture("b".repeat(64), 120);
 
@@ -717,8 +813,7 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     const selectedSpecs = indicesA.map((idx) => fixA.specs[idx]!);
     expect(selectedSpecs.some((s) => s.id.startsWith("desktop-"))).toBe(true);
     expect(selectedSpecs.some((s) => s.id.startsWith("mobile-"))).toBe(true);
-    expect(selectedSpecs.some((s) => s.cameraLabel === "gameplay-action")).toBe(true);
-    expect(selectedSpecs.some((s) => s.cameraLabel === "hero-closeup")).toBe(true);
+    expect(selectedSpecs.map(s => s.cameraLabel).sort()).toEqual(["gameplay-action", "gameplay-action", "hud-action", "hud-action"]);
 
     // Single-candidate evaluateBlindVisualCritic remains unaffected (keeps full single-candidate budget & full manifest hash)
     const singlePacket = await buildBlindVisualCriticPacket({

@@ -26,7 +26,6 @@ import {
   compareBehavior,
   type BehaviorSummary,
   type PlayDiagnostic,
-  type PlayFrameMetadata,
   type PlaySessionActionStepResult,
   type UiLayoutAuditReport,
 } from "@pressmake/playtest/kernel";
@@ -51,7 +50,7 @@ import {
 
 type SessionRequest = Omit<StudioPlaySessionActionRequest, "viewport"> & { viewport?: PlaySessionViewportId };
 type SessionDetails = {
-  frameMetadata?: PlayFrameMetadata[];
+  frameMetadata?: StudioPlaySessionActionResult["frameMetadata"];
   diagnostics?: PlayDiagnostic[];
   firstError?: PlayDiagnostic;
   failedStep?: PlaySessionActionStepResult;
@@ -61,18 +60,20 @@ type SessionResult = Omit<StudioPlaySessionActionResult, "viewport"> & SessionDe
 
 function observation(res: SessionDetails & {
   viewport: PlaySessionViewportId;
+  frames?: readonly { dataUrl: string }[];
   screenshotDataUrls?: string[];
   pageErrors: string[];
   consoleErrors: string[];
 }) {
   const errorMessage = res.firstError?.message ?? res.pageErrors[0] ?? res.consoleErrors[0];
+  const screenshots = res.frames?.length ? res.frames.map(f => f.dataUrl) : res.screenshotDataUrls;
   return {
     viewport: res.viewport,
     ok: !errorMessage,
     ...(errorMessage ? { errorMessage } : {}),
     ...(res.firstError ? { firstError: res.firstError } : {}),
     ...(res.diagnostics ? { diagnostics: res.diagnostics } : {}),
-    ...(res.screenshotDataUrls ? { screenshotDataUrls: res.screenshotDataUrls } : {}),
+    ...(screenshots ? { screenshotDataUrls: screenshots } : {}),
     ...(res.frameMetadata ? { frameMetadata: res.frameMetadata } : {}),
   };
 }
@@ -168,28 +169,28 @@ const MINIMAL_GAME_CONFIG_EXAMPLE = Object.freeze(
   }),
 );
 
-const MINIMAL_DESIGN_CONSTRAINTS_EXAMPLE = Object.freeze(
-  DesignConstraintsSchema.parse({
-    schemaVersion: 1,
-    gameTitle: "My Game",
-    engineId: "phaser-2d",
-    coreFantasy: "Core player fantasy",
-    coreLoop: "Core gameplay loop",
-    keyChoices: ["Primary tactical choice"],
-    lockedRules: [],
-    visualDirection: {
-      palette: ["#0D1117", "#E6EDF3"],
-      camera: "2D fixed or follow camera",
-      readabilityHierarchy: ["Hero and interactive targets"],
-      uiSafeZones: "Keep playfield unobstructed with safe-area HUD.",
-      referenceAssetHashes: [],
-    },
-    audioDirection: {
-      mood: "Upbeat arcade",
-      eventCues: [],
-    },
-  }),
-);
+// Hosts can also run against a protocol that still requires two colours.
+// In that case omit the example instead of proposing an arbitrary palette.
+const MINIMAL_DESIGN_CONSTRAINTS_EXAMPLE = DesignConstraintsSchema.safeParse({
+  schemaVersion: 1,
+  gameTitle: "My Game",
+  engineId: "phaser-2d",
+  coreFantasy: "Core player fantasy",
+  coreLoop: "Core gameplay loop",
+  keyChoices: ["Primary tactical choice"],
+  lockedRules: [],
+  visualDirection: {
+    palette: [],
+    camera: "2D fixed or follow camera",
+    readabilityHierarchy: ["Hero and interactive targets"],
+    uiSafeZones: "Keep playfield unobstructed with safe-area HUD.",
+    referenceAssetHashes: [],
+  },
+  audioDirection: {
+    mood: "Upbeat arcade",
+    eventCues: [],
+  },
+});
 
 const KNOWN_JSON_SCHEMA_FILE_RE = /(?:^|[\s("'`])((?:src\/)?(?:config\.json|assets\.manifest\.json)|design-constraints\.json)(?=$|[\s)"'`:,])/i;
 
@@ -225,8 +226,11 @@ function resolveCandidateJsonSchemaHint(relPath: string, issuePath: readonly (st
   if (relPath === "design-constraints.json") {
     return (
       `design-constraints.json: keep existing valid fields; required keys include schemaVersion:1, gameTitle, engineId, ` +
-      `coreFantasy, coreLoop, keyChoices[>=1], lockedRules[], visualDirection{palette[>=2],camera,readabilityHierarchy[>=1],uiSafeZones}, ` +
-      `audioDirection{mood,eventCues[]}. Minimal valid JSON: ${JSON.stringify(MINIMAL_DESIGN_CONSTRAINTS_EXAMPLE)}`
+      `coreFantasy, coreLoop, keyChoices[>=1], lockedRules[], visualDirection{palette[],camera,readabilityHierarchy[>=1],uiSafeZones}, ` +
+      `audioDirection{mood,eventCues[]}. Preserve the existing palette and any creator-specified colours.` +
+      (MINIMAL_DESIGN_CONSTRAINTS_EXAMPLE.success
+        ? ` Leave an unspecified palette empty. Minimal valid JSON: ${JSON.stringify(MINIMAL_DESIGN_CONSTRAINTS_EXAMPLE.data)}`
+        : "")
     );
   }
   return null;
@@ -241,7 +245,7 @@ function messageAlreadyHasSchemaHint(text: string, relPath: string, hint: string
     if (hint.includes("Minimal experienceProbe:")) {
       return text.includes("Minimal experienceProbe:");
     }
-    return text.includes('"visualDirection":{"palette":["#0D1117","#E6EDF3"]');
+    return /"visualDirection"\s*:\s*\{[^{}]*"palette"\s*:\s*\[/.test(text);
   }
   if (relPath === "src/config.json" || relPath === "config.json") {
     return text.includes('{"schemaVersion":1,"specs":[],"values":{}}');
@@ -251,6 +255,7 @@ function messageAlreadyHasSchemaHint(text: string, relPath: string, hint: string
 
 export function formatCandidateValidationErrors(issues: readonly ValidationIssue[]): string[] {
   const errorIssues = issues.filter((i) => i.severity === "error");
+  const existingText = errorIssues.map(issue => issue.message).join("\n");
   const lines: string[] = [];
   const seenHints = new Set<string>();
   const hintsToAppend: string[] = [];
@@ -264,7 +269,7 @@ export function formatCandidateValidationErrors(issues: readonly ValidationIssue
       const relPath = normalizeSchemaFilePath(issue.file, issue.message);
       const issuePath = parseSchemaIssuePath(issue.message);
       const hint = resolveCandidateJsonSchemaHint(relPath, issuePath);
-      if (hint && !seenHints.has(hint) && !messageAlreadyHasSchemaHint(issue.message, relPath, hint)) {
+      if (hint && !seenHints.has(hint) && !messageAlreadyHasSchemaHint(existingText, relPath, hint)) {
         seenHints.add(hint);
         hintsToAppend.push(`Schema hint (${relPath}): ${hint}`);
       }
@@ -302,10 +307,15 @@ export async function buildCandidateInspectionOp(
   signal?: AbortSignal,
   prepareSnapshot?: (workspaceDir: string) => Promise<void>,
   compilationCache?: CompilationReceiptCache,
-): Promise<{ artifact: BuiltArtifact; design: DesignConstraints; candidateSourceDigest: string } | { errors: string[] }> {
+  snapshot?: { expectedCandidateSourceRev?: string; sealPreparedSource?: boolean },
+): Promise<{ artifact: BuiltArtifact; design: DesignConstraints; candidateSourceDigest: string;
+  preparedSourceDigest: string } | { errors: string[]; candidateSourceDigest?: string; preparedSourceDigest?: string }> {
   const workCopy = path.join(tmpBase, "work");
   try {
     const before = await ctx.store.computeSourceDigest(candidateWorkspaceDir, signal);
+    if (snapshot?.expectedCandidateSourceRev && before !== snapshot.expectedCandidateSourceRev) {
+      throw new Error("Candidate source changed before snapshot");
+    }
     await copyTrackedWorkspace(candidateWorkspaceDir, workCopy, signal);
     const [copied, after] = await Promise.all([
       ctx.store.computeSourceDigest(workCopy, signal),
@@ -315,6 +325,11 @@ export async function buildCandidateInspectionOp(
     await prepareSnapshot?.(workCopy);
     await ctx.engine.prepareCandidateWorkspace?.(workCopy);
     signal?.throwIfAborted();
+    // Author grants refer to the original copy. Evidence and checkpoints must
+    // refer to the actual build inputs, which may include host-provided assets.
+    const preparedSourceDigest = snapshot?.sealPreparedSource
+      ? (await ctx.store.snapshotSource(workCopy, signal)).sourceRev
+      : await ctx.store.computeSourceDigest(workCopy, signal);
     const limits = signal ? { signal } : {};
     const designDoc: unknown = JSON.parse(await readFile(path.join(workCopy, "design-constraints.json"), "utf8"));
     const parsedDesign = DesignConstraintsSchema.safeParse(designDoc);
@@ -328,6 +343,20 @@ export async function buildCandidateInspectionOp(
       issues.some(issue => issue.code === "SCHEMA_INVALID" && issue.message.includes("experienceProbe"))
         ? issues : [...issues, ...probeIssues]);
     const outDir = path.join(tmpBase, "out");
+    const checkedFailure = async (issues: readonly ValidationIssue[]) => {
+      signal?.throwIfAborted();
+      await ctx.store.verifyWorkspaceMatchesSourceRev(workCopy, preparedSourceDigest);
+      return { errors: validationErrors(issues), candidateSourceDigest: copied, preparedSourceDigest };
+    };
+    const checkedBuild = async (artifact: BuiltArtifact) => {
+      signal?.throwIfAborted();
+      if ((artifact.builtFromSourceRev !== undefined && artifact.builtFromSourceRev !== preparedSourceDigest) ||
+          await ctx.store.computeSourceDigest(workCopy, signal) !== preparedSourceDigest) {
+        throw new Error("Candidate build does not match the prepared source snapshot");
+      }
+      return { design: parsedDesign.success ? parsedDesign.data : DesignConstraintsSchema.parse(designDoc),
+        candidateSourceDigest: copied, preparedSourceDigest, artifact };
+    };
     if (compilationCache) {
       const compiled = await compilationCache.validateAndBuildWithReceipt(
         ctx.engine,
@@ -336,27 +365,15 @@ export async function buildCandidateInspectionOp(
         { timeoutMs: 120_000, ...limits },
       );
       if (!compiled.validation.ok || !compiled.artifact || probeIssues.length) {
-        return {
-          errors: validationErrors(compiled.validation.issues),
-        };
+        return await checkedFailure(compiled.validation.issues);
       }
-      return {
-        design: parsedDesign.success ? parsedDesign.data : DesignConstraintsSchema.parse(designDoc),
-        candidateSourceDigest: copied,
-        artifact: compiled.artifact,
-      };
+      return await checkedBuild(compiled.artifact);
     }
     const validation = await ctx.engine.validate(workCopy, { timeoutMs: 30_000, ...limits });
     if (!validation.ok || probeIssues.length) {
-      return {
-        errors: validationErrors(validation.issues),
-      };
+      return await checkedFailure(validation.issues);
     }
-    return {
-      design: parsedDesign.success ? parsedDesign.data : DesignConstraintsSchema.parse(designDoc),
-      candidateSourceDigest: copied,
-      artifact: await ctx.engine.build(workCopy, outDir, { timeoutMs: 120_000, ...limits }),
-    };
+    return await checkedBuild(await ctx.engine.build(workCopy, outDir, { timeoutMs: 120_000, ...limits }));
   } finally {
     await rm(workCopy, { recursive: true, force: true }).catch(() => {});
   }
@@ -448,7 +465,7 @@ export async function handlePlaySessionActionOp(
       let tmpBase: string | undefined;
       try {
         tmpBase = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-host-playsess-"));
-        const candidate = await buildCandidateInspectionOp(ctx, candidateWorkspaceDir, tmpBase, signal, turnContext?.beforeBuild, host.compilationCache);
+        const candidate = await buildCandidateInspectionOp(ctx, candidateWorkspaceDir, tmpBase, signal, turnContext?.beforeBuild, host.compilationCache, params);
         if ("errors" in candidate) {
           await rm(tmpBase, { recursive: true, force: true }).catch(() => {});
           const failureText = formatCandidateValidationFailure(candidate.errors);
@@ -504,6 +521,7 @@ export async function handlePlaySessionActionOp(
         return {
           action: "open",
           candidateSourceDigest: candidate.candidateSourceDigest,
+          preparedSourceDigest: candidate.preparedSourceDigest,
           artifactDigestHex: candidate.artifact.artifactDigestHex,
           sessionId: opened.sessionId,
           ...observation(opened),
@@ -649,7 +667,6 @@ export async function handlePlaySessionActionOp(
       ...observation(cap),
       visualMetrics: cap.visualMetrics as unknown as Record<string, unknown>,
       motionDeltas: cap.motionDeltas,
-      screenshotDataUrls: cap.frames.map((f) => f.dataUrl),
       snapshot: cap.snapshot as Record<string, unknown> | null,
       ...(cap.hostAudio ? { hostAudio: cap.hostAudio as unknown as Record<string, unknown> } : {}),
       consoleErrors: cap.consoleErrors,

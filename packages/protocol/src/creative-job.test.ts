@@ -11,6 +11,7 @@ import {
   defaultDeepCreationBudget,
   deriveVisualDeliveryState,
   isCreationJobDeliverable,
+  reviewManifestForEvidence,
 } from "./index.js";
 
 const DIGEST = "a".repeat(64);
@@ -89,6 +90,18 @@ describe("creative-job protocol contracts", () => {
     });
     expect(manifest.frames).toHaveLength(2);
     expect(manifest.backend).toBe("webgpu");
+
+    const landscape = { ...manifest, viewport: { id: "mobile-landscape" as const, width: 844, height: 390 },
+      frames: manifest.frames.map(f => ({ ...f, relPath: f.relPath.replace("desktop", "phone") })) };
+    const captures = [manifest, landscape];
+    const environments = captures.map(({ viewport }) => ({
+      browserName: "browser", browserVersion: "1", gpuBackend: "webgpu", renderMode: "hardware" as const,
+      webgl2Available: true, viewportId: viewport.id, viewportWidth: viewport.width, viewportHeight: viewport.height,
+    }));
+    const proof = { artifactDigestHex: DIGEST, seed: 42, visualReviewManifests: captures, environments };
+    expect(reviewManifestForEvidence(proof, true)?.frames[1]?.id).toMatch(/^mobile-landscape-844-390-/);
+    environments.push({ ...environments[1]!, viewportId: "mobile", viewportWidth: 390, viewportHeight: 844 });
+    expect(reviewManifestForEvidence(proof, true)).toBeUndefined();
 
     // Reject duplicate frame IDs and unsafe relative paths
     expect(

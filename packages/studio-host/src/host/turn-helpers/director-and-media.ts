@@ -68,6 +68,9 @@ import type { PrepareOriginalStageObserver } from "../prepare-original-telemetry
 
 export interface InTurnEvidenceCacheController {
   recordVerifiedEvidence: (verified: {
+    preparedSourceDigest: string;
+    order: number;
+    grant?: AbortSignal;
     artifactDigestHex: string;
     profile: PlaytestProfile;
     seed: number;
@@ -78,6 +81,7 @@ export interface InTurnEvidenceCacheController {
     evidenceBaseDir: string;
   }) => Promise<void>;
   tryReuseVerifiedEvidence: (reuseReq: {
+    preparedSourceDigest: string;
     artifactDigestHex: string;
     seed: number;
     startSceneId: string;
@@ -90,18 +94,29 @@ export interface InTurnEvidenceCacheController {
 }
 
 export function createInTurnEvidenceCache(): InTurnEvidenceCacheController {
-  let cachedPlaytest: CachedVerifiedCandidatePlaytest | null = null;
+  let cachedPlaytest: (CachedVerifiedCandidatePlaytest & {
+    preparedSourceDigest: string; order: number; grant?: AbortSignal;
+  }) | null = null;
   let cacheRoot: string | null = null;
+  let closed = false;
 
   return {
     async recordVerifiedEvidence(verified) {
+      if (closed || verified.grant?.aborted) return;
       const nextCacheRoot = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-inturn-pt-cache-"));
       const nextEvDir = path.join(nextCacheRoot, "evidence");
       try {
         await cp(verified.evidenceDir, nextEvDir, { recursive: true });
+        // A delayed response may finish copying after a newer check or cleanup.
+        if (closed || verified.grant?.aborted || (cachedPlaytest && cachedPlaytest.order > verified.order)) {
+          await rm(nextCacheRoot, { recursive: true, force: true });
+          return;
+        }
         const prevRoot = cacheRoot;
-        cacheRoot = nextCacheRoot;
         cachedPlaytest = {
+          preparedSourceDigest: verified.preparedSourceDigest,
+          order: verified.order,
+          ...(verified.grant ? { grant: verified.grant } : {}),
           artifactDigestHex: verified.artifactDigestHex,
           seed: verified.seed,
           startSceneId: verified.startSceneId,
@@ -112,6 +127,7 @@ export function createInTurnEvidenceCache(): InTurnEvidenceCacheController {
           origEvidenceDir: verified.evidenceDir,
           evidence: structuredClone(verified.evidence),
         };
+        cacheRoot = nextCacheRoot;
         if (prevRoot) {
           await rm(prevRoot, { recursive: true, force: true }).catch(() => {});
         }
@@ -123,6 +139,7 @@ export function createInTurnEvidenceCache(): InTurnEvidenceCacheController {
       const cached = cachedPlaytest;
       if (!cached) return null;
       if (
+        closed || cached.grant?.aborted || cached.preparedSourceDigest !== reuseReq.preparedSourceDigest ||
         cached.artifactDigestHex !== reuseReq.artifactDigestHex ||
         cached.seed !== reuseReq.seed ||
         cached.startSceneId !== reuseReq.startSceneId ||
@@ -131,13 +148,17 @@ export function createInTurnEvidenceCache(): InTurnEvidenceCacheController {
       ) {
         return null;
       }
-      return relocateVerifiedPlaytestEvidence(
+      const relocated = await relocateVerifiedPlaytestEvidence(
         cached,
         reuseReq.evidenceOutDir,
         reuseReq.evidenceBaseDir,
+        { profile: reuseReq.profile, ...(cached.grant ? { signal: cached.grant } : {}) },
       );
+      return cached.grant?.aborted || closed ? null : relocated;
     },
     async cleanup() {
+      closed = true;
+      cachedPlaytest = null;
       if (cacheRoot) {
         await rm(cacheRoot, { recursive: true, force: true }).catch(() => {});
         cacheRoot = null;

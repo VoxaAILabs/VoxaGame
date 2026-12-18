@@ -67,6 +67,7 @@ import {
   type HostSharedVerificationResult,
 } from "../../verification/host-verification-bridge.js";
 import { computeVisualReviewEvidenceManifestHash } from "../../verification/visual-critic.js";
+import { independentRead } from "../../verification/independent-read.js";
 import {
   buildCandidateInspectionOp,
   candidateBehavior,
@@ -257,7 +258,7 @@ export async function relocateVerifiedPlaytestEvidence(
   cached: CachedVerifiedCandidatePlaytest,
   targetEvidenceOutDir: string,
   targetEvidenceBaseDir: string,
-  options?: { profile?: PlaytestProfile },
+  options?: { profile?: PlaytestProfile; signal?: AbortSignal },
 ): Promise<PlaytestEvidence | null> {
   try {
     const ev = structuredClone(cached.evidence);
@@ -710,6 +711,7 @@ export async function relocateVerifiedPlaytestEvidence(
       }
       await assertNoSymlinkPath(resolvedTargetOutDir, { leaf: "directory", allowMissing: true });
       if (await realpath(targetParent) !== realTargetParent) return null;
+      options?.signal?.throwIfAborted();
       await rename(stagedOutDir, path.join(realTargetParent, path.basename(resolvedTargetOutDir)));
       published = true;
     } finally {
@@ -756,6 +758,8 @@ export async function playtestCandidateWorkspaceOp(
   host: StudioHostOpsContext,
   params: {
     candidateWorkspaceDir: string;
+    expectedCandidateSourceRev?: string;
+    sealPreparedSource?: boolean;
     seed?: number;
     sceneId?: string;
     viewports?: readonly ViewportId[];
@@ -770,6 +774,7 @@ export async function playtestCandidateWorkspaceOp(
     prepareSnapshot?: (workspaceDir: string) => Promise<void>;
     retainBootedCandidate?: (candidate: BuiltInteractiveCandidate) => boolean;
     onVerifiedEvidence?: (verified: {
+      preparedSourceDigest: string;
       artifactDigestHex: string;
       profile: PlaytestProfile;
       seed: number;
@@ -816,11 +821,16 @@ export async function playtestCandidateWorkspaceOp(
   const tmpBase = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-inturn-pt-"));
   const evDir = path.join(tmpBase, "evidence");
   let retained = false;
+  let playback: Promise<PlaytestEvidence> | undefined;
   try {
-    const candidate = await buildCandidateInspectionOp(ctx, params.candidateWorkspaceDir, tmpBase, params.signal, params.prepareSnapshot, host.compilationCache);
+    const candidate = await buildCandidateInspectionOp(ctx, params.candidateWorkspaceDir, tmpBase, params.signal,
+      params.prepareSnapshot, host.compilationCache, params);
+    params.signal?.throwIfAborted();
     if ("errors" in candidate) {
       const errs = candidate.errors;
       return {
+        ...(candidate.candidateSourceDigest ? { candidateSourceDigest: candidate.candidateSourceDigest } : {}),
+        ...(candidate.preparedSourceDigest ? { preparedSourceDigest: candidate.preparedSourceDigest } : {}),
         ok: false,
         promotable: false,
         ...(coveredAllBaseViewports ? {} : { partial: true }),
@@ -845,7 +855,7 @@ export async function playtestCandidateWorkspaceOp(
     const usedSeed = params.seed ?? profile.defaultSeed;
     const usedSceneId = params.sceneId ?? profile.defaultSceneId;
     const runner = params.playtestOverride ?? host.playtest;
-    const evidence = await runner.run({
+    const evidence = await independentRead(() => playback = runner.run({
       artifact: built,
       profile,
       seed: usedSeed,
@@ -854,9 +864,11 @@ export async function playtestCandidateWorkspaceOp(
       evidenceBaseDir: tmpBase,
       ...(params.turnToken ? { turnToken: params.turnToken } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
-    });
-    if (params.privateCandidate && evidence.artifactDigestHex !== built.artifactDigestHex) {
-      throw new Error("Playtest evidence does not match the refinement artifact");
+    }), params.signal);
+    playback = undefined;
+    params.signal?.throwIfAborted();
+    if (evidence.artifactDigestHex !== built.artifactDigestHex) {
+      throw new Error("Playtest evidence does not match the candidate artifact");
     }
     const gate = evaluatePromotionGate(evidence, profile, {
       artifactDigestHex: built.artifactDigestHex,
@@ -948,6 +960,7 @@ export async function playtestCandidateWorkspaceOp(
     ) {
       await Promise.resolve(
         params.onVerifiedEvidence({
+          preparedSourceDigest: candidate.preparedSourceDigest,
           artifactDigestHex: built.artifactDigestHex,
           profile,
           seed: usedSeed,
@@ -1006,7 +1019,8 @@ export async function playtestCandidateWorkspaceOp(
         ]
       : briefFidelityChecklist;
 
-    if (params.retainBootedCandidate && !params.signal?.aborted && evidence.hookDetected &&
+    params.signal?.throwIfAborted();
+    if (params.retainBootedCandidate && evidence.hookDetected &&
         !consoleErrors.length && !pageErrors.length &&
         profile.viewports.every(viewport => evidence.assertions.some(
           item => item.id === "boot_no_errors" && item.viewportId === viewport.id && item.passed,
@@ -1042,6 +1056,7 @@ export async function playtestCandidateWorkspaceOp(
     return {
       ok: true,
       candidateSourceDigest: candidate.candidateSourceDigest,
+      preparedSourceDigest: candidate.preparedSourceDigest,
       artifactDigestHex: built.artifactDigestHex,
       promotable,
       ...(coveredAllBaseViewports ? {} : { partial: true }),
@@ -1088,7 +1103,11 @@ export async function playtestCandidateWorkspaceOp(
       screenshotDataUrls: [],
     };
   } finally {
-    if (!retained) await rm(tmpBase, { recursive: true, force: true }).catch(() => {});
+    if (!retained) {
+      const cleanup = () => rm(tmpBase, { recursive: true, force: true }).catch(() => {});
+      if (playback && params.signal?.aborted) void playback.then(cleanup, cleanup);
+      else await cleanup();
+    }
   }
 }
 

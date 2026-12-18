@@ -154,6 +154,51 @@ afterEach(async () => {
 });
 
 describe("StudioHost in-turn verified playtest reuse & effortMode forwarding", () => {
+  it.each(["cancel evidence", "revoke source", "different source"] as const)(
+    "discards a completed self-check on %s and blocks stale grants", async scenario => {
+      const dir = await makeTempDir("pm-reuse-grant-");
+      const pt = makeCountingPlaytest();
+      const source = new AbortController();
+      const evidence = new AbortController();
+      let requestAfterTurn!: () => Promise<unknown>;
+      let artifact = "";
+      const host = new StudioHost({ playtest: pt.executor, codingSessionFactory: ({ initialSnapshot, playtestCandidate }) => {
+        const session = createDeterministicStudioSession(initialSnapshot);
+        return { ...session, async run(req) {
+          const result = await session.run(req);
+          await tweakConfig(req.workspaceDir, 1);
+          const request = { candidateWorkspaceDir: req.workspaceDir, sourceRevocationSignal: source.signal,
+            evidenceCancelSignal: evidence.signal };
+          requestAfterTurn = () => playtestCandidate!(request);
+          await expect(playtestCandidate!({ ...request, expectedCandidateSourceRev: "f".repeat(64) }))
+            .resolves.toMatchObject({ ok: false, promotable: false, screenshotDataUrls: [], summary: expect.stringMatching(/source/i) });
+          const checked = await playtestCandidate!(request);
+          artifact = checked.artifactDigestHex!;
+          if (scenario === "cancel evidence") evidence.abort();
+          if (scenario === "revoke source") source.abort();
+          if (scenario === "different source") {
+            // Tracked but not imported by the entry point. The artifact stays identical.
+            await writeFile(path.join(req.workspaceDir, "src", "private-note.txt"), Buffer.from([0, 128, 255]));
+          }
+          return result;
+        } };
+      } });
+      hosts.push(host);
+      const created = await host.createProject({ targetDir: dir, name: "Grants", engineId: "phaser-2d",
+        skeletonId: "pixel-dash", autoBootstrapV1: false });
+      const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+      await host.ensureV1Bootstrapped(ids);
+      const { pointers } = await host.getProjectState();
+      const before = pt.calls.length;
+      const result = await host.submitAgentTurn({ ...ids, prompt: "Change movement", expectedRevision: pointers.previewRev!,
+        expectedCasVersion: pointers.casVersion, maxAiRepairRounds: 0 });
+      expect(result.committed, result.errorMessage).toBe(true);
+      expect(result.artifact?.artifactDigestHex).toBe(artifact);
+      expect(result.reusedCandidatePlaytest).toBeFalsy();
+      expect(pt.calls.length - before).toBe(2);
+      await expect(requestAfterTurn()).rejects.toThrow();
+    });
+
   it("reuses hash-matched full-viewport candidate playtest evidence, relocates files into CAS, and skips duplicate playtest", async () => {
     const projectDir = await makeTempDir("pm-reuse-hit-");
     const pt = makeCountingPlaytest();
@@ -1016,10 +1061,12 @@ describe("relocateVerifiedPlaytestEvidence uiCraft & layout full relocation + fa
       const cache = createInTurnEvidenceCache();
       let relocated: PlaytestEvidence | null;
       try {
-        await cache.recordVerifiedEvidence({ ...fixture.cached, profile: fixture.profile });
+        const preparedSourceDigest = "a".repeat(64);
+        await cache.recordVerifiedEvidence({ ...fixture.cached, preparedSourceDigest, order: 1, profile: fixture.profile });
         await rm(fixture.tempBaseDir, { recursive: true, force: true });
         relocated = await cache.tryReuseVerifiedEvidence({
           ...fixture.cached,
+          preparedSourceDigest,
           profile: fixture.profile,
           evidenceOutDir: finalOutDir,
           evidenceBaseDir: finalBaseDir,
@@ -2287,6 +2334,113 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
     };
   }
 
+  it.for(["comparison", "verification"])("lets the author continue during a check and fences a late %s", async (held, { signal }) => {
+    const dir = await makeTempDir("pm-independent-head-");
+    const pt = makeBlankFullProfilePlaytest();
+    const checking = makeDeferred();
+    const releaseCheck = makeDeferred();
+    const baselineEntered = makeDeferred();
+    const headChecked = makeDeferred();
+    const releaseBaseline = makeDeferred();
+    const comparing = makeDeferred();
+    const late = makeDeferred();
+    signal.addEventListener("abort", () => { releaseCheck.resolve(); releaseBaseline.resolve(); late.resolve(); }, { once: true });
+    const trace: string[] = [];
+    const run = pt.executor.run.bind(pt.executor);
+    pt.executor.run = async args => {
+      const evidence = await run(args);
+      if (pt.calls.length === 1) {
+        trace.push("checking first copy");
+        checking.resolve();
+        await releaseCheck.promise;
+      } else if (pt.calls.length === 2) {
+        trace.push("checked head");
+        headChecked.resolve();
+        if (held === "verification") await late.promise;
+      }
+      return evidence;
+    };
+    let calls = 0;
+    let check: Promise<unknown> | undefined;
+    const reviews: string[] = [];
+    const host = new StudioHost({ playtest: pt.executor, blenderExecutor: null, maxVisualRefinementRounds: 0,
+      visualCriticAdapter: {
+        modelId: "judge", requiresDualViewport: true,
+        async evaluateBlindFrames(packet) {
+          reviews.push(packet.artifactDigestHex);
+          if (reviews.length === 1) {
+            baselineEntered.resolve();
+            await releaseBaseline.promise;
+            trace.push("baseline verdict");
+          }
+          return makePassingCriticVerdict(reviews.length === 1 ? 87 : 94);
+        },
+        async compareBlindPairwise(packet) {
+          comparing.resolve();
+          await late.promise; // Simulate a transport ignoring cancellation.
+          const left = packet.presentedOrder[0] === "B";
+          return { winner: left ? "left" : "right", scoreDelta: left ? -7 : 7, rationale: "Improved" };
+        },
+      },
+      codingSessionFactory: ({ initialSnapshot, playtestCandidate }) => {
+        const base = createDeterministicStudioSession(initialSnapshot);
+        return { ...base, async run(req) {
+          calls++;
+          const result = await base.run(req);
+          if (calls > 1) {
+            await writePlayableBlankMain(req.workspaceDir, "creator edit");
+            return result;
+          }
+          await writePlayableBlankMain(req.workspaceDir, "first copy");
+          check = playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
+          await checking.promise;
+          await writePlayableBlankMain(req.workspaceDir, "private head");
+          trace.push("continued writing");
+          releaseCheck.resolve();
+          return { ...result, stageReceipt: StageExecutionReceiptSchema.parse({ stage: "bootstrap-playable",
+            runId: "overlap", status: "pending", assignedProviderId: "mock", assignedModelId: "mock",
+            wallTimeMs: 10, updatedAtIso: new Date().toISOString() }) };
+        } };
+      },
+    });
+    hosts.push(host);
+    const prompt = "Create an interactive coastal scene";
+    const created = await host.createProject({ targetDir: dir, name: "Overlap", engineId: "three-3d",
+      skeletonId: "blank", initialPrompt: prompt, autoBootstrapV1: false });
+    const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+    try {
+      const result = await host.submitAgentTurn({ ...ids, expectedRevision: 0, expectedCasVersion: 0, prompt });
+      expect(result.committed, result.errorMessage).toBe(true);
+      await expect(check).resolves.toMatchObject({ preparedSourceDigest: result.revision!.sourceRev,
+        artifactDigestHex: result.revision!.artifactDigestHex, summary: expect.stringContaining("Frozen playable") });
+      await Promise.all([baselineEntered.promise, headChecked.promise]);
+      expect(trace).toEqual(["checking first copy", "continued writing", "checked head"]);
+      expect(pt.calls[0]?.artifactDigestHex).not.toBe(pt.calls[1]?.artifactDigestHex);
+      expect(result.revision!.artifactDigestHex).toBe(pt.calls[0]?.artifactDigestHex);
+      const main = () => readFile(path.join(dir, "src/main.ts"), "utf8");
+      expect(await main()).not.toContain("private head");
+      releaseBaseline.resolve();
+      if (held === "comparison") {
+        await comparing.promise;
+        expect(reviews).toEqual(pt.calls.map(item => item.artifactDigestHex));
+      }
+      const edit = await host.submitAgentTurn({ ...ids, expectedRevision: 1, expectedCasVersion: 1, prompt: "Add a wave" });
+      expect(edit.committed, edit.errorMessage).toBe(true);
+      late.resolve();
+      await host.awaitCreationReview();
+      expect(reviews).toHaveLength(held === "comparison" ? 2 : 1);
+      expect(await main()).toContain("creator edit");
+      expect(await main()).not.toContain("private head");
+      expect(calls).toBe(2);
+      expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 2, casVersion: 2 });
+      expect((await host.getRevisionSummary({ ...ids, revision: 2 })).origin?.turnStartRevision).toBe(2);
+    } finally {
+      late.resolve();
+      releaseCheck.resolve();
+      releaseBaseline.resolve();
+    }
+  });
+
   it("identical last digest: resolves playable v1 before held critic releases, with 1 author call and 1 browser pass", async () => {
     const dir = await makeTempDir("pm-item354-identical-");
     const pt = makeBlankFullProfilePlaytest();
@@ -2379,6 +2533,8 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
 
     await criticEntered.promise;
     expect(criticDigests).toEqual([s0Digest]);
+    await expect(host.submitRollback({ ...ids, targetRevision: 2, expectedRevision: 1, expectedCasVersion: 0 }))
+      .rejects.toMatchObject({ code: "CAS_CONFLICT" });
     criticGate.resolve();
     await host.awaitCreationReview();
 
@@ -2399,6 +2555,8 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
     let privateAuthorCalls = 0;
     let s0Digest = "";
     let s1Digest = "";
+    // Short PCM waveform with non-text samples.
+    const sound = Buffer.from("524946462800000057415645666d74201000000001000100401f0000803e00000200100064617461040000000180ff7f", "hex");
 
     const host = new StudioHost({
       playtest: pt.executor,
@@ -2438,6 +2596,8 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
             s0Digest = check0.artifactDigestHex!;
             // Second self-check overwrites the single-slot evidenceCache with S1!
             await writePlayableBlankMain(req.workspaceDir, "v1-working-head-S1");
+            await writeFile(path.join(req.workspaceDir, "src", "scene.png"), makeDistinctPng(71));
+            await writeFile(path.join(req.workspaceDir, "src", "scene.wav"), sound);
             const check1 = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
             expect(check1.promotable, check1.summary).toBe(true);
             s1Digest = check1.artifactDigestHex!;
@@ -2485,9 +2645,9 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
     expect(first.reusedCandidatePlaytest).toBe(true);
     expect(bootstrapAuthorCalls).toBe(1);
     expect(privateAuthorCalls).toBe(0);
-    // S0 was tested ONCE (pinned frozen proof reused at formal verify despite S1 overwriting evidenceCache)!
+    // S0 ran once. S1's independent replay can already be in flight.
     expect(pt.calls.filter((c) => c.artifactDigestHex === s0Digest)).toHaveLength(1);
-    expect(pt.calls.filter((c) => c.artifactDigestHex === s1Digest)).toHaveLength(1);
+    expect(pt.calls.some((c) => c.artifactDigestHex === s1Digest)).toBe(true);
 
     await criticEntered.promise;
     expect(criticDigests).toEqual([s0Digest]);
@@ -2502,6 +2662,38 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
     // Counts by distinct verified candidate: S0 (1 browser pass, 1 verdict), S1 (2 browser passes: self-check + independent review, 1 verdict)
     expect(pt.calls.filter((c) => c.artifactDigestHex === s0Digest)).toHaveLength(1);
     expect(pt.calls.filter((c) => c.artifactDigestHex === s1Digest)).toHaveLength(2);
+    expect(criticDigests).toEqual([s0Digest, s1Digest]);
+
+    expect((await host.getProjectState()).pointers).toMatchObject({
+      previewRev: 2, casVersion: 2, publishedRev: null, publishedDigestLabel: null,
+    });
+    const summary = (revision: number) => host.getRevisionSummary({ ...ids, revision, includeFileDiff: false });
+    const origin = (await summary(1)).origin;
+    expect(origin).toMatchObject({ attemptId: first.attemptId, turnStartRevision: 1, baseCasVersion: 0, kind: "create" });
+    expect(origin?.chatHeadId).toEqual((await host.getChatHistory({ ...ids, revision: 1 })).items.at(-1)?.id);
+    const refined = await summary(2);
+    expect(refined.origin).toMatchObject({ turnStartRevision: 1, baseCasVersion: 1, kind: "edit", refinementRound: 0 });
+    expect(refined.origin!.attemptId).not.toEqual(first.attemptId);
+    const file = path.join(dir, "src", "scene.png");
+    const audio = path.join(dir, "src", "scene.wav");
+    expect(await readFile(audio)).toEqual(sound);
+    expect(await readFile(file)).toEqual(makeDistinctPng(71));
+    const undo = { ...ids, expectedRevision: 2, expectedCasVersion: 2, targetRevision: 1 };
+    const external = makeDistinctPng(42);
+    await writeFile(file, external);
+    expect(await host.submitRollback(undo)).toMatchObject({ committed: false, errorCode: "MANUAL_EDIT_CONFLICT" });
+    expect(await readFile(file)).toEqual(external);
+    await writeFile(file, makeDistinctPng(71));
+    expect(await host.submitRollback(undo)).toMatchObject({ committed: true, revision: { artifactDigestHex: s0Digest } });
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(audio)).toBe(false);
+    const redo = await host.submitRollback({ ...ids, expectedRevision: 1, expectedCasVersion: 3, targetRevision: 2 });
+    expect(redo).toMatchObject({ committed: true, revision: { sourceRev: refined.revision.sourceRev, artifactDigestHex: s1Digest } });
+    expect(await readFile(audio)).toEqual(sound);
+    expect(await readFile(file)).toEqual(makeDistinctPng(71));
+    await expect(host.submitRollback(undo)).rejects.toMatchObject({ code: "CAS_CONFLICT" });
+    expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 2, casVersion: 4, publishedRev: null });
+    expect(bootstrapAuthorCalls).toBe(1);
     expect(criticDigests).toEqual([s0Digest, s1Digest]);
   }, 60_000);
 
