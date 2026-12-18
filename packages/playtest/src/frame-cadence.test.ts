@@ -92,6 +92,7 @@ it("binds Canvas2D cadence to real paints on the input canvas and excludes captu
     height = 360;
     isConnected = true;
     ctx = new Context(this);
+    toDataURL() { return "fresh canvas pixels"; }
     getContext(_kind: string) { return this.ctx; }
     getBoundingClientRect() { return { left: 0, top: 0, right: this.width, bottom: this.height, width: this.width, height: this.height }; }
   }
@@ -135,6 +136,21 @@ it("binds Canvas2D cadence to real paints on the input canvas and excludes captu
   draw(16);
   runInContext(IN_PAGE_PAUSE_ACTION_TIMING_FN, page);
   draw(600);
+  expect(read().canvasActionIntervals).toEqual([86]);
+  const capture = () => runInContext("window.__pmCaptureActionCanvas()", page);
+  const idle = capture();
+  for (const [key, frame] of [...queue]) { queue.delete(key); frame(now); }
+  expect(await idle).toBeNull();
+  const wrongCanvas = capture();
+  draw(16, texture);
+  expect(await wrongCanvas).toBeNull();
+  const changedTick = capture();
+  ctx.fillRect(0, 0, 100, 100);
+  draw(16);
+  expect(await changedTick).toBeNull();
+  const current = capture();
+  draw(16);
+  expect(await current).toMatchObject({ tick: now, seed: 42, sceneId: "main", png: "fresh canvas pixels" });
   expect(read().canvasActionIntervals).toEqual([86]);
   const finish = runInContext(IN_PAGE_FINISH_ACTION_TIMING_FN, page);
   draw(300);
