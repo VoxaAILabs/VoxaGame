@@ -169,28 +169,28 @@ const MINIMAL_GAME_CONFIG_EXAMPLE = Object.freeze(
   }),
 );
 
-const MINIMAL_DESIGN_CONSTRAINTS_EXAMPLE = Object.freeze(
-  DesignConstraintsSchema.parse({
-    schemaVersion: 1,
-    gameTitle: "My Game",
-    engineId: "phaser-2d",
-    coreFantasy: "Core player fantasy",
-    coreLoop: "Core gameplay loop",
-    keyChoices: ["Primary tactical choice"],
-    lockedRules: [],
-    visualDirection: {
-      palette: ["#0D1117", "#E6EDF3"],
-      camera: "2D fixed or follow camera",
-      readabilityHierarchy: ["Hero and interactive targets"],
-      uiSafeZones: "Keep playfield unobstructed with safe-area HUD.",
-      referenceAssetHashes: [],
-    },
-    audioDirection: {
-      mood: "Upbeat arcade",
-      eventCues: [],
-    },
-  }),
-);
+// Hosts can also run against a protocol that still requires two colours.
+// In that case omit the example instead of proposing an arbitrary palette.
+const MINIMAL_DESIGN_CONSTRAINTS_EXAMPLE = DesignConstraintsSchema.safeParse({
+  schemaVersion: 1,
+  gameTitle: "My Game",
+  engineId: "phaser-2d",
+  coreFantasy: "Core player fantasy",
+  coreLoop: "Core gameplay loop",
+  keyChoices: ["Primary tactical choice"],
+  lockedRules: [],
+  visualDirection: {
+    palette: [],
+    camera: "2D fixed or follow camera",
+    readabilityHierarchy: ["Hero and interactive targets"],
+    uiSafeZones: "Keep playfield unobstructed with safe-area HUD.",
+    referenceAssetHashes: [],
+  },
+  audioDirection: {
+    mood: "Upbeat arcade",
+    eventCues: [],
+  },
+});
 
 const KNOWN_JSON_SCHEMA_FILE_RE = /(?:^|[\s("'`])((?:src\/)?(?:config\.json|assets\.manifest\.json)|design-constraints\.json)(?=$|[\s)"'`:,])/i;
 
@@ -226,8 +226,11 @@ function resolveCandidateJsonSchemaHint(relPath: string, issuePath: readonly (st
   if (relPath === "design-constraints.json") {
     return (
       `design-constraints.json: keep existing valid fields; required keys include schemaVersion:1, gameTitle, engineId, ` +
-      `coreFantasy, coreLoop, keyChoices[>=1], lockedRules[], visualDirection{palette[>=2],camera,readabilityHierarchy[>=1],uiSafeZones}, ` +
-      `audioDirection{mood,eventCues[]}. Minimal valid JSON: ${JSON.stringify(MINIMAL_DESIGN_CONSTRAINTS_EXAMPLE)}`
+      `coreFantasy, coreLoop, keyChoices[>=1], lockedRules[], visualDirection{palette[],camera,readabilityHierarchy[>=1],uiSafeZones}, ` +
+      `audioDirection{mood,eventCues[]}. Preserve the existing palette and any creator-specified colours.` +
+      (MINIMAL_DESIGN_CONSTRAINTS_EXAMPLE.success
+        ? ` Leave an unspecified palette empty. Minimal valid JSON: ${JSON.stringify(MINIMAL_DESIGN_CONSTRAINTS_EXAMPLE.data)}`
+        : "")
     );
   }
   return null;
@@ -242,7 +245,7 @@ function messageAlreadyHasSchemaHint(text: string, relPath: string, hint: string
     if (hint.includes("Minimal experienceProbe:")) {
       return text.includes("Minimal experienceProbe:");
     }
-    return text.includes('"visualDirection":{"palette":["#0D1117","#E6EDF3"]');
+    return /"visualDirection"\s*:\s*\{[^{}]*"palette"\s*:\s*\[/.test(text);
   }
   if (relPath === "src/config.json" || relPath === "config.json") {
     return text.includes('{"schemaVersion":1,"specs":[],"values":{}}');
@@ -252,6 +255,7 @@ function messageAlreadyHasSchemaHint(text: string, relPath: string, hint: string
 
 export function formatCandidateValidationErrors(issues: readonly ValidationIssue[]): string[] {
   const errorIssues = issues.filter((i) => i.severity === "error");
+  const existingText = errorIssues.map(issue => issue.message).join("\n");
   const lines: string[] = [];
   const seenHints = new Set<string>();
   const hintsToAppend: string[] = [];
@@ -265,7 +269,7 @@ export function formatCandidateValidationErrors(issues: readonly ValidationIssue
       const relPath = normalizeSchemaFilePath(issue.file, issue.message);
       const issuePath = parseSchemaIssuePath(issue.message);
       const hint = resolveCandidateJsonSchemaHint(relPath, issuePath);
-      if (hint && !seenHints.has(hint) && !messageAlreadyHasSchemaHint(issue.message, relPath, hint)) {
+      if (hint && !seenHints.has(hint) && !messageAlreadyHasSchemaHint(existingText, relPath, hint)) {
         seenHints.add(hint);
         hintsToAppend.push(`Schema hint (${relPath}): ${hint}`);
       }

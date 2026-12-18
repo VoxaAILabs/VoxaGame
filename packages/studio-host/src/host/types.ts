@@ -62,7 +62,7 @@ import type {
   UiSkinBundleDescriptor,
 } from "@pressmake/core";
 import type { Phaser2DEngineOptions } from "@pressmake/engine-phaser-2d";
-import type { PlayFrameMetadata, PlaySessionAction, PlaySessionBackend } from "@pressmake/playtest/kernel";
+import type { PlayFrameMetadata, PlaySessionAction, PlaySessionActionStepResult, PlaySessionBackend } from "@pressmake/playtest/kernel";
 import type { MultiSeedSimulationParams } from "@pressmake/playtest/kernel";
 import type { SecretStore } from "../credentials.js";
 import type { EnginePluginRegistry } from "../engine-plugins.js";
@@ -336,15 +336,8 @@ export interface StudioPlaySessionActionResult {
     disabled?: boolean;
     rect: { x: number; y: number; width: number; height: number };
   }>;
-  actionResults?: Array<{
-    index: number;
-    type: string;
-    ok: boolean;
-    detail?: string;
-    error?: string;
-    debugSupported?: boolean;
-    result?: unknown;
-  }>;
+  /** Diagnostic samples index screenshotDataUrls and frameMetadata in the same response. */
+  actionResults?: Array<Omit<PlaySessionActionStepResult, "type"> & { type: string }>;
   uiLayoutAudit?: Record<string, unknown>;
   sceneAudit?: Record<string, unknown>;
   hostAudio?: Record<string, unknown>;

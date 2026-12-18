@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { LocalCasStore } from "@pressmake/core";
 import { Phaser2DEngineAdapter } from "@pressmake/engine-phaser-2d";
-import { formatCreatorJsonFileSchemaHint } from "@pressmake/protocol";
+import { DesignConstraintsSchema, formatCreatorJsonFileSchemaHint } from "@pressmake/protocol";
 import {
   buildCandidateInspectionOp,
   formatCandidateValidationErrors,
@@ -27,29 +27,35 @@ afterEach(async () => {
   }
 });
 
-it("keeps the landscape identity and reports partial input failure with the observed final state", async () => {
+it.each(["frames", "screenshotDataUrls"])("keeps landscape action samples and partial failures via %s", async transport => {
   const screenshotDataUrls = ["data:image/png;base64,YQ==", "data:image/png;base64,Yg=="];
   const frameMetadata = [40, 90].map(timestampMs => ({
     sourceWidth: 844, sourceHeight: 390, cssWidth: 844, cssHeight: 390, dpr: 1, timestampMs,
   }));
+  const samples = [{ frameIndex: 0, captureCrossedRelease: false }, { frameIndex: 1, captureCrossedRelease: true }];
   const host = {
     requireProject: () => ({}), assertNotClosing() {},
     getOrCreatePlaySessionManager: async () => ({
       act: async () => ({
         sessionId: "local", viewport: "mobile-landscape", snapshot: { phase: "playing", tick: 8 },
         interactiveElements: [], pageErrors: [], consoleErrors: [],
-        frames: screenshotDataUrls.map(dataUrl => ({ dataUrl })), frameMetadata,
-        actionResults: [{ index: 0, type: "click", ok: false, error: "disabled label" }, { index: 1, type: "wait", ok: true }],
+        ...(transport === "frames" ? { frames: screenshotDataUrls.map(dataUrl => ({ dataUrl })) } : { screenshotDataUrls }),
+        frameMetadata,
+        actionResults: [{ index: 0, type: "click", ok: false, error: "disabled label" }, { index: 1, type: "wait", ok: true, samples }],
       }),
     }),
   } as unknown as StudioHostOpsContext;
-  expect(await handlePlaySessionActionOp(host, { action: "act", sessionId: "local", actions: [
+  const result = await handlePlaySessionActionOp(host, { action: "act", sessionId: "local", actions: [
     { type: "click", label: "undo" }, { type: "wait", ms: 50 },
-  ] })).toMatchObject({
+  ] });
+  expect(result).toMatchObject({
     ok: false, viewport: "mobile-landscape", failedStep: { index: 0, error: "disabled label" },
     screenshotDataUrls, frameMetadata,
+    actionResults: [{ ok: false }, { ok: true, samples }],
     affectedState: { phase: "playing", tick: 8, subsequentSteps: 1 }, errorMessage: expect.stringContaining("disabled label"),
   });
+  expect(result).not.toHaveProperty("promotable");
+  expect(result).not.toHaveProperty("evidence");
 });
 
 it("separates the author revision from the prepared build and rejects a mismatched build receipt", async () => {
@@ -113,7 +119,20 @@ describe("candidate-build SCHEMA_INVALID minimal JSON schema hints", () => {
 
     const expectedProbeHint = formatCreatorJsonFileSchemaHint("design-constraints.json", ["experienceProbe", "metric", "equals"])!;
     expect(joined).toContain(`Schema hint (design-constraints.json): ${expectedProbeHint}`);
-    expect(joined).toContain('"visualDirection":{"palette":["#0D1117","#E6EDF3"]');
+    expect(joined).toContain("Preserve the existing palette");
+    expect(joined).not.toMatch(/#[\da-f]{6}|palette\[>=2\]/i);
+    const designHint = errors.find(line => line.includes("Preserve the existing palette"))!;
+    if (DesignConstraintsSchema.safeParse({
+      schemaVersion: 1, gameTitle: "Game", engineId: "phaser-2d", coreFantasy: "Find", coreLoop: "Search",
+      keyChoices: ["Direction"], lockedRules: [],
+      visualDirection: { palette: [], camera: "Fixed", readabilityHierarchy: ["Player"], uiSafeZones: "Edges" },
+      audioDirection: { mood: "Calm", eventCues: [] },
+    }).success) {
+      const example = DesignConstraintsSchema.parse(JSON.parse(designHint.split("Minimal valid JSON: ")[1]!));
+      expect(example.visualDirection.palette).toEqual([]);
+    } else {
+      expect(designHint).not.toContain("Minimal valid JSON:");
+    }
 
     const expectedManifestHint = formatCreatorJsonFileSchemaHint("src/assets.manifest.json", ["slots", 0, "kind"])!;
     expect(joined).toContain(`Schema hint (src/assets.manifest.json): ${expectedManifestHint}`);
@@ -121,6 +140,15 @@ describe("candidate-build SCHEMA_INVALID minimal JSON schema hints", () => {
   });
 
   it("does not duplicate schema hints already embedded by engine adapters", () => {
+    for (const palette of [[], ["#123456", "#facade"]]) {
+      const visual = JSON.stringify({ visualDirection: { palette } });
+      const errors = formatCandidateValidationErrors(["coreLoop: missing", "gameTitle: missing " + visual].map(message => ({
+        severity: "error", code: "SCHEMA_INVALID", file: "design-constraints.json", message,
+      })));
+      const message = formatCandidateValidationFailure(errors);
+      expect(message).toContain(visual);
+      expect(message).not.toContain("Schema hint (design-constraints.json)");
+    }
     const manifestHint = formatCreatorJsonFileSchemaHint("src/assets.manifest.json", ["slots", 0, "kind"])!;
     const errors = formatCandidateValidationErrors([
       {
