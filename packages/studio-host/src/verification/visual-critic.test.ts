@@ -719,6 +719,30 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     expect(requests).toEqual([[...before, ...after], [...after, ...before], [...after, ...before]]);
   });
 
+  it("pairs named frames with equal input traces and a common plan despite a later capture tick", async () => {
+    const a = await createDual16FrameFixture("1".repeat(64), 10);
+    const b = await createDual16FrameFixture("2".repeat(64), 11);
+    const plan = { startSceneId: "main", experienceProbe: {
+      action: "Move", expected: "Player moves", desktop: [{ type: "key" as const, code: "Space", holdMs: 45 }],
+      mobile: [{ type: "tap" as const, at: { x: 0.3, y: 0.5 } }],
+    } };
+    let calls = 0;
+    const compare = () => compareCandidatesBlindAB({
+      candidateAId: "a", candidateBId: "b", playback: [plan, structuredClone(plan)],
+      manifestA: a.manifest, manifestB: b.manifest, evidenceBaseDirA: a.baseDir, evidenceBaseDirB: b.baseDir,
+      originalPrompt: "An interactive scene", adapter: { modelId: "judge", async evaluateBlindFrames() { return {}; },
+        async compareBlindPairwise() { calls++; return { winner: "tie", scoreDelta: 0, rationale: "Similar" }; } },
+    });
+    b.manifest.frames[5]!.tick++;
+    expect((await compare()).ok).toBe(true);
+    b.manifest.frames[8]!.tick++;
+    expect((await compare()).ok).toBe(false);
+    b.manifest.frames[8]!.tick--;
+    b.manifest.frames.splice(5, 1);
+    expect((await compare()).ok).toBe(false);
+    expect(calls).toBe(1);
+  });
+
   it("matches repeated roles at distinct ticks even when their order changes", async () => {
     const a = await createVerifiedManifestFixture({ artifactDigestHex: "1".repeat(64) });
     const b = await createVerifiedManifestFixture({ artifactDigestHex: "2".repeat(64) });

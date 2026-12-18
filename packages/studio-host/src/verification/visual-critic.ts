@@ -309,7 +309,7 @@ type ReviewFrame = VisualReviewEvidenceManifest["frames"][number];
 
 // The host prefixes each merged frame with viewport geometry, backend and an
 // ordinal. The ordinal is local to the capture, never part of its identity.
-function pairedSlots(frames: ReviewFrame[], sameTrace: boolean) {
+function pairedSlots(frames: ReviewFrame[], sameTrace: boolean, matchNamedPhases: boolean) {
   const slots = new Map<string, { index: number; bucket: ReturnType<typeof frameViewportBucket>;
     kind: ReviewFrame["kind"]; action: boolean }>();
   for (const [index, frame] of frames.entries()) {
@@ -320,16 +320,16 @@ function pairedSlots(frames: ReviewFrame[], sameTrace: boolean) {
     // common plan. Ambiguous duplicates cannot be paired by list position.
     if (!sameTrace && !frame.cameraLabel) return;
     const key = canonicalJson([viewport, frame.kind, phase ?? null, frame.cameraLabel ?? null,
-      frame.weatherLabel ?? null, sameTrace ? frame.tick : null]);
+      frame.weatherLabel ?? null, sameTrace && !(matchNamedPhases && phase && frame.cameraLabel) ? frame.tick : null]);
     if (slots.has(key)) return;
     slots.set(key, { index, bucket, kind: frame.kind, action: /(?:^|-)action$/i.test(phase ?? frame.cameraLabel ?? "") });
   }
   return slots;
 }
 
-function selectPairedManifestFrameIndices(a: ReviewFrame[], b: ReviewFrame[], sameTrace: boolean, limit: number) {
-  const left = pairedSlots(a, sameTrace);
-  const right = pairedSlots(b, sameTrace);
+function selectPairedManifestFrameIndices(a: ReviewFrame[], b: ReviewFrame[], sameTrace: boolean, limit: number, matchNamedPhases = false) {
+  const left = pairedSlots(a, sameTrace, matchNamedPhases);
+  const right = pairedSlots(b, sameTrace, matchNamedPhases);
   if (!left || !right || left.size !== right.size) return;
   const keys = [...left.keys()].sort();
   if (!keys.length || keys.some(key => !right.has(key))) return;
@@ -1020,7 +1020,12 @@ export async function compareCandidatesBlindAB(
   const maxFrames = Number.isFinite(requested)
     ? Math.max(1, Math.min(MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE, Math.floor(requested)))
     : MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE;
-  const indices = selectPairedManifestFrameIndices(a.frames, b.frames, sameTrace, maxFrames);
+  // Identical input delivery ticks do not guarantee identical screenshot
+  // ticks. Apply the same verified-plan rule to uniquely named camera phases
+  // after exact matching. Unnamed/repeated slots still require exact timing.
+  const indices = selectPairedManifestFrameIndices(a.frames, b.frames, sameTrace, maxFrames) ??
+    (sameTrace && samePlan && a.inputTraceDigest
+      ? selectPairedManifestFrameIndices(a.frames, b.frames, true, maxFrames, true) : undefined);
   if (!indices) {
     return { ok: false, failure: "evidence_invalid", reason: "Insufficient matched A/B evidence: missing, ambiguous or mismatched viewport, phase, camera or tick." };
   }
