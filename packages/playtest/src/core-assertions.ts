@@ -5,6 +5,11 @@ export { compareBehavior, type BehaviorSummary } from "./frame-cadence.js";
 export { decodeStandardPngRgba } from "./png.js";
 export { IN_PAGE_RUN_SCENE_AUDIT_FN, createEmptySceneAuditReport, parseSceneAuditViewportReport } from "./scene-audit.js";
 import { assessUiCraftEvidence, assessViewportQuality, assessVisualCraft, isSilentAudioDeclared, type ViewportQuality } from "./quality-gate.js";
+import {
+  mergeHostAudioObservations,
+  type GestureAudioUnlockProof,
+  type HostAudioObservation,
+} from "./representative-audio.js";
 import { rankAndCapUiLayoutFixHints } from "./ui-layout-audit.js";
 import {
   GameSnapshotSchema,
@@ -363,9 +368,19 @@ export async function recoverGenericControlCoverage(
   controlStart: GameSnapshot | null,
   activeStart: GameSnapshot | null,
   delivery: InputDeliveryBoundary | null,
-  collect: (targetTick: number) => Promise<{ control: DrainedTrajectory; start: GameSnapshot | null } | null>,
+  collect: (targetTick: number) => Promise<{
+    control: DrainedTrajectory;
+    start: GameSnapshot | null;
+    hostAudio?: HostAudioObservation | undefined;
+  } | null>,
   maxTick = 120,
-): Promise<{ ok: boolean; reason?: string; recoveredControl?: DrainedTrajectory }> {
+): Promise<{
+  ok: boolean;
+  reason?: string;
+  recoveredControl?: DrainedTrajectory;
+  recoveredIdleHostAudio?: HostAudioObservation;
+  recoveredIdleHostAudioComplete?: boolean;
+}> {
   if (mode !== "generic-interactive" || result.ok || !delivery || !controlStart || !activeStart ||
       (result.reason !== MISSING_BOUNDARY_CONTROL && result.reason !== MISSING_POST_INPUT_CONTROL)) return result;
 
@@ -377,6 +392,14 @@ export async function recoverGenericControlCoverage(
   const controlsByTick = new Map(control.points.map(point => [point.tick, point]));
   const observed = new Map([[controlStart.tick, controlStart]]);
   for (const point of control.points) observed.set(point.tick, point.snapshot);
+  const acceptedRetryHostAudios: (HostAudioObservation | undefined)[] = [];
+  const summarizeRetryHostAudio = () => {
+    if (acceptedRetryHostAudios.length === 0) return {};
+    const merged = mergeHostAudioObservations(...acceptedRetryHostAudios);
+    return merged
+      ? { recoveredIdleHostAudio: merged, recoveredIdleHostAudioComplete: true }
+      : { recoveredIdleHostAudioComplete: false };
+  };
   let latest = result;
   for (let attempt = 0; attempt < 2; attempt++) {
     const retry = await collect(targetTick);
@@ -397,6 +420,7 @@ export async function recoverGenericControlCoverage(
       if (sample.tick <= delivery.tick && sample.phase === "playing") confirmsEarlyBaseline = true;
     }
     if (!confirmsEarlyBaseline) continue;
+    acceptedRetryHostAudios.push(retry.hostAudio);
     for (const point of retry.control.points) {
       if (!observed.has(point.tick)) observed.set(point.tick, point.snapshot);
       if (!controlsByTick.has(point.tick)) controlsByTick.set(point.tick, point);
@@ -413,11 +437,16 @@ export async function recoverGenericControlCoverage(
     };
     const recovered = evaluateSameTickDifferential(combined, active, controlStart, activeStart, delivery, mode);
     if (recovered.ok) {
-      return { ok: true, reason: "Exact same-tick input evidence confirmed by independent idle replay", recoveredControl: combined };
+      return {
+        ok: true,
+        reason: "Exact same-tick input evidence confirmed by independent idle replay",
+        recoveredControl: combined,
+        ...summarizeRetryHostAudio(),
+      };
     }
     // A demonstrated mismatch or zero movement is not a sampling gap; never retry it into a pass.
     if (recovered.reason !== MISSING_BOUNDARY_CONTROL && recovered.reason !== MISSING_POST_INPUT_CONTROL) {
-      return { ...recovered, recoveredControl: combined };
+      return { ...recovered, recoveredControl: combined, ...summarizeRetryHostAudio() };
     }
     latest = recovered;
   }
@@ -791,6 +820,68 @@ export function evaluateSameTickDifferential(
   };
 }
 
+function isApplicableRetainedAudioUnlockProof(
+  proof: GestureAudioUnlockProof | undefined,
+  inEnd: GameSnapshot,
+  expectedSeed: number,
+  expectedSceneId: string,
+): proof is GestureAudioUnlockProof {
+  if (!proof || proof.verified !== true || proof.provenance !== "pre_restart_gesture_unlock") return false;
+  if (proof.seed !== expectedSeed || proof.sceneId !== expectedSceneId) return false;
+  if (proof.initialContextState !== "locked" && proof.initialContextState !== "suspended") return false;
+  if (proof.unlockedContextState !== "running") return false;
+  if (proof.matchedTicks < 1 || proof.audioCueCount <= 0 || proof.audioPeakDelta <= 0) return false;
+  return (
+    inEnd.seed === expectedSeed &&
+    inEnd.sceneId === expectedSceneId &&
+    inEnd.metrics.audioUnlocked === true &&
+    inEnd.metrics.audioContextState === "running" &&
+    inEnd.metrics.audioMuted === false
+  );
+}
+
+/**
+ * Projects ONLY the proven platform audio unlock transition on a shallow copy for restart
+ * comparison against cold-start control. Never touches generic comparators, custom metrics,
+ * cue counts, player mute preferences, missing keys, or running->locked regressions.
+ */
+function projectRetainedAudioUnlockForRestart(
+  cold: GameSnapshot,
+  postRestart: GameSnapshot,
+  proof: GestureAudioUnlockProof | undefined,
+): GameSnapshot {
+  if (!proof) return postRestart;
+  if (
+    !Object.hasOwn(cold.metrics, "audioUnlocked") ||
+    !Object.hasOwn(cold.metrics, "audioContextState") ||
+    !Object.hasOwn(cold.metrics, "audioMuted") ||
+    !Object.hasOwn(postRestart.metrics, "audioUnlocked") ||
+    !Object.hasOwn(postRestart.metrics, "audioContextState") ||
+    !Object.hasOwn(postRestart.metrics, "audioMuted")
+  ) {
+    return postRestart;
+  }
+  if (
+    cold.metrics.audioUnlocked !== false ||
+    cold.metrics.audioContextState !== proof.initialContextState ||
+    cold.metrics.audioMuted !== proof.initialMuted ||
+    postRestart.metrics.audioUnlocked !== true ||
+    postRestart.metrics.audioContextState !== "running" ||
+    postRestart.metrics.audioMuted !== false
+  ) {
+    return postRestart;
+  }
+  return {
+    ...postRestart,
+    metrics: {
+      ...postRestart.metrics,
+      audioUnlocked: cold.metrics.audioUnlocked,
+      audioContextState: cold.metrics.audioContextState,
+      ...(proof.initialMuted ? { audioMuted: cold.metrics.audioMuted } : {}),
+    },
+  };
+}
+
 export function evaluateRestartCleanliness(
   inStart: GameSnapshot | null,
   inEnd: GameSnapshot | null,
@@ -800,6 +891,7 @@ export function evaluateRestartCleanliness(
   expectedSeed: number,
   expectedSceneId: string,
   gameplayMode: GameplayVerificationMode = "action",
+  gestureAudioUnlock?: GestureAudioUnlockProof,
 ): { ok: boolean; reason?: string; detail?: string } {
   if (postRestartDrained.violations.length > 0) {
     return {
@@ -816,6 +908,14 @@ export function evaluateRestartCleanliness(
       reason: `Restart mutated seed/scene: got (seed=${afterRestart.seed}, scene=${afterRestart.sceneId}), expected (seed=${expectedSeed}, scene=${expectedSceneId})`,
     };
   }
+  const verifiedRetainedUnlock = isApplicableRetainedAudioUnlockProof(
+    gestureAudioUnlock,
+    inEnd,
+    expectedSeed,
+    expectedSceneId,
+  )
+    ? gestureAudioUnlock
+    : undefined;
   if (gameplayMode === "sandbox-pointer") {
     if (afterRestart.phase !== "playing" && afterRestart.phase !== "menu") {
       return { ok: false, reason: `Unexpected phase after restart: ${afterRestart.phase}` };
@@ -847,7 +947,13 @@ export function evaluateRestartCleanliness(
       const clean = controlByTick.get(point.tick);
       if (!clean) continue;
       compared++;
-      const restartDiffs = describeInteractiveSnapshotDiff(clean, point.snapshot, "ctrl", "postRestart", false);
+      const restartDiffs = describeInteractiveSnapshotDiff(
+        clean,
+        projectRetainedAudioUnlockForRestart(clean, point.snapshot, verifiedRetainedUnlock),
+        "ctrl",
+        "postRestart",
+        false,
+      );
       if (restartDiffs.length > 0) {
         return {
           ok: false,
@@ -899,7 +1005,14 @@ export function evaluateRestartCleanliness(
     for (const { snapshot, tick } of postRestartDrained.points) {
       const baseline = ctrlByTick.get(tick)?.snapshot;
       if (!baseline || baseline.phase !== "playing" || snapshot.phase !== "playing") continue;
-      const diffs = describeInteractiveSnapshotDiff(baseline, snapshot, "ctrl", "postRestart", false, RESTART_PROJECTION_TOLERANCE);
+      const diffs = describeInteractiveSnapshotDiff(
+        baseline,
+        projectRetainedAudioUnlockForRestart(baseline, snapshot, verifiedRetainedUnlock),
+        "ctrl",
+        "postRestart",
+        false,
+        RESTART_PROJECTION_TOLERANCE,
+      );
       if (diffs.length > 0) {
         return {
           ok: false,
@@ -922,7 +1035,13 @@ export function evaluateRestartCleanliness(
         reason: `Post-restart object identities or state diverged from clean baseline at tick ${postEnd.tick} (baselineTick=${baselineRef.tick}): ${formatSnapshotDiffSummary(postRestartObjDiffs)}`,
       };
     }
-    const metricDiffs = describeMetricsDiff(baselineRef, postEnd, undefined, "ctrl", "postRestart");
+    const metricDiffs = describeMetricsDiff(
+      baselineRef,
+      projectRetainedAudioUnlockForRestart(baselineRef, postEnd, verifiedRetainedUnlock),
+      undefined,
+      "ctrl",
+      "postRestart",
+    );
     if (metricDiffs.length > 0) {
       return {
         ok: false,

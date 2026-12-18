@@ -281,7 +281,9 @@ export function formatExperienceProbeSchemaHint(
   const pathStr = normalizeIssuePath(issuePath);
   const example = JSON.stringify(CREATOR_EXPERIENCE_PROBE_EXAMPLE);
   const hint = "Keep the other design-constraints.json fields. Use metric.equals and until.condition.value. " +
-    "Choose either holdMs or until for each step. Minimal experienceProbe: " + example;
+    "Choose either holdMs or until for each step. " +
+    "Optional: append a final wait step (<=12000ms total) for a delayed visible metric. " +
+    "Minimal experienceProbe: " + example;
   return capSchemaHint(pathStr ? `${hint} (path: ${pathStr})` : hint);
 }
 

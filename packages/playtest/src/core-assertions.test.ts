@@ -10,7 +10,9 @@ import {
   evaluateRestartCleanliness,
   isNonDeterministicAudioAmplitudeKey,
   parseDrainedTrajectory,
+  recoverGenericControlCoverage,
 } from "./core-assertions.js";
+import type { GestureAudioUnlockProof, HostAudioObservation } from "./representative-audio.js";
 import { formatHorizontalOverflowFailureMessage } from "./runner.js";
 
 it("matches one landing per prior takeoff across actors, buses and restarts", () => {
@@ -202,5 +204,292 @@ describe("core-assertions determinism diffing & overflow diagnostics", () => {
     // A racing game with a ~2.2s launch countdown (input delivered around tick 140) stays inside the 180-tick window.
     expect(actionRecordingEndTick(130, 140)).toBe(158);
     expect(ACTION_CONTROL_END_TICK).toBeGreaterThanOrEqual(actionRecordingEndTick(130, 140));
+  });
+
+  it("projects verified retained audio unlock ONLY during restart cleanliness comparisons while rejecting cue, score, custom metric, mute, missing-key, and running->locked regressions", () => {
+    const point = (s: GameSnapshot) => ({ tick: s.tick, x: 0, y: 0, boostCharge: 0, score: 0, recentEvents: [], snapshot: s });
+    const coldLockedMetrics: GameSnapshot["metrics"] = {
+      score: 0,
+      soundStarted: false,
+      audioMuted: true,
+      audioUnlocked: false,
+      audioContextState: "locked",
+      audioCueCount: 0,
+      audioOutputPeak: 0,
+    };
+    const unlockedPreResetEnd = makeSnapshot(
+      {
+        score: 0,
+        soundStarted: true,
+        audioMuted: false,
+        audioUnlocked: true,
+        audioContextState: "running",
+        audioCueCount: 2,
+        audioOutputPeak: 0.42,
+      },
+      120,
+    );
+    const validProof: GestureAudioUnlockProof = {
+      verified: true,
+      seed: 42,
+      sceneId: "arena",
+      deliveryTick: 20,
+      matchedTicks: 3,
+      initialContextState: "locked",
+      initialMuted: true,
+      unlockedContextState: "running",
+      audioCueCount: 2,
+      audioPeakDelta: 0.42,
+      hostAudioPeak: 0.42,
+      hostAudioMaxRms: 0.2,
+      hostAudioActiveTriggers: 2,
+      provenance: "pre_restart_gesture_unlock",
+    };
+
+    const ctrl = [point(makeSnapshot(coldLockedMetrics, 8)), point(makeSnapshot(coldLockedMetrics, 22))];
+    const retainedPost = (overrides: Partial<GameSnapshot["metrics"]> = {}, tick = 22) =>
+      makeSnapshot(
+        {
+          score: 0,
+          soundStarted: false,
+          audioMuted: false,
+          audioUnlocked: true,
+          audioContextState: "running",
+          audioCueCount: 0,
+          audioOutputPeak: 0.05,
+          ...overrides,
+        },
+        tick,
+      );
+
+    for (const mode of ["generic-interactive", "sandbox-pointer"] as const) {
+      const postPts = [point(retainedPost({}, 8)), point(retainedPost({}, 22))];
+      // Without proof -> strictly fails!
+      expect(
+        evaluateRestartCleanliness(
+          ctrl[0]!.snapshot,
+          unlockedPreResetEnd,
+          postPts[0]!.snapshot,
+          ctrl,
+          { points: postPts, violations: [] },
+          42,
+          "arena",
+          mode,
+        ).ok,
+      ).toBe(false);
+
+      // With verified proof -> passes for retained unlock!
+      expect(
+        evaluateRestartCleanliness(
+          ctrl[0]!.snapshot,
+          unlockedPreResetEnd,
+          postPts[0]!.snapshot,
+          ctrl,
+          { points: postPts, violations: [] },
+          42,
+          "arena",
+          mode,
+          validProof,
+        ).ok,
+      ).toBe(true);
+
+      // Clean relock matches cold verbatim and passes with or without proof
+      const relockedPts = [point(makeSnapshot(coldLockedMetrics, 8)), point(makeSnapshot(coldLockedMetrics, 22))];
+      expect(
+        evaluateRestartCleanliness(
+          ctrl[0]!.snapshot,
+          unlockedPreResetEnd,
+          relockedPts[0]!.snapshot,
+          ctrl,
+          { points: relockedPts, violations: [] },
+          42,
+          "arena",
+          mode,
+        ).ok,
+      ).toBe(true);
+
+      // Negative cases that MUST STILL FAIL even with validProof:
+      for (const drift of [
+        retainedPost({ inputHeld: true }),
+        retainedPost({ playerMuted: true }),
+        { ...retainedPost(), sceneId: "other" },
+        { ...retainedPost(), objects: [{ objectId: "leaked", sceneId: "arena", kind: "actor", label: "Actor" }] },
+      ]) {
+        const result = evaluateRestartCleanliness(
+          ctrl[0]!.snapshot, unlockedPreResetEnd, postPts[0]!.snapshot, ctrl,
+          { points: [postPts[0]!, point(drift)], violations: [] }, 42, "arena", mode, validProof,
+        );
+        expect(result.ok, JSON.stringify(drift)).toBe(false);
+      }
+      expect(evaluateRestartCleanliness(
+        ctrl[0]!.snapshot, unlockedPreResetEnd, retainedPost({}, unlockedPreResetEnd.tick), ctrl,
+        { points: postPts, violations: [] }, 42, "arena", mode, validProof,
+      ).ok).toBe(false);
+
+      // 1. Non-reset audioCueCount
+      expect(
+        evaluateRestartCleanliness(
+          ctrl[0]!.snapshot,
+          unlockedPreResetEnd,
+          postPts[0]!.snapshot,
+          ctrl,
+          { points: [point(retainedPost({ audioCueCount: 2 }, 8)), point(retainedPost({ audioCueCount: 2 }, 22))], violations: [] },
+          42,
+          "arena",
+          mode,
+          validProof,
+        ).ok,
+      ).toBe(false);
+
+      // 2. Non-reset custom probe metric (soundStarted stayed true)
+      expect(
+        evaluateRestartCleanliness(
+          ctrl[0]!.snapshot,
+          unlockedPreResetEnd,
+          postPts[0]!.snapshot,
+          ctrl,
+          { points: [point(retainedPost({ soundStarted: true }, 8)), point(retainedPost({ soundStarted: true }, 22))], violations: [] },
+          42,
+          "arena",
+          mode,
+          validProof,
+        ).ok,
+      ).toBe(false);
+
+      // 3. Score leak
+      expect(
+        evaluateRestartCleanliness(
+          ctrl[0]!.snapshot,
+          unlockedPreResetEnd,
+          retainedPost({ score: 10 }, 8),
+          ctrl,
+          { points: [point(retainedPost({ score: 10 }, 8)), point(retainedPost({ score: 10 }, 22))], violations: [] },
+          42,
+          "arena",
+          mode,
+          validProof,
+        ).ok,
+      ).toBe(false);
+
+      // 4. Explicit mute after restart (audioMuted=true while running)
+      expect(
+        evaluateRestartCleanliness(
+          ctrl[0]!.snapshot,
+          unlockedPreResetEnd,
+          postPts[0]!.snapshot,
+          ctrl,
+          { points: [point(retainedPost({ audioMuted: true }, 8)), point(retainedPost({ audioMuted: true }, 22))], violations: [] },
+          42,
+          "arena",
+          mode,
+          validProof,
+        ).ok,
+      ).toBe(false);
+
+      // 5. Missing audio keys on postRestart
+      const missingKeySnap = makeSnapshot({ score: 0, soundStarted: false, audioCueCount: 0 }, 22);
+      expect(
+        evaluateRestartCleanliness(
+          ctrl[0]!.snapshot,
+          unlockedPreResetEnd,
+          postPts[0]!.snapshot,
+          ctrl,
+          { points: [point(retainedPost({}, 8)), point(missingKeySnap)], violations: [] },
+          42,
+          "arena",
+          mode,
+          validProof,
+        ).ok,
+      ).toBe(false);
+
+      // 6. Muted pre-reset end invalidates retained-unlock proof
+      const mutedPreResetEnd = makeSnapshot({ ...unlockedPreResetEnd.metrics, audioMuted: true }, 120);
+      expect(
+        evaluateRestartCleanliness(
+          ctrl[0]!.snapshot,
+          mutedPreResetEnd,
+          postPts[0]!.snapshot,
+          ctrl,
+          { points: postPts, violations: [] },
+          42,
+          "arena",
+          mode,
+          validProof,
+        ).ok,
+      ).toBe(false);
+    }
+
+    // 7. running -> locked regression MUST FAIL even if validProof is passed
+    const coldRunning = makeSnapshot(
+      { score: 0, soundStarted: false, audioMuted: false, audioUnlocked: true, audioContextState: "running", audioCueCount: 0 },
+      22,
+    );
+    const regressedLocked = makeSnapshot(
+      { score: 0, soundStarted: false, audioMuted: false, audioUnlocked: false, audioContextState: "locked", audioCueCount: 0 },
+      22,
+    );
+    expect(
+      evaluateRestartCleanliness(
+        coldRunning,
+        unlockedPreResetEnd,
+        regressedLocked,
+        [point(coldRunning)],
+        { points: [point(regressedLocked)], violations: [] },
+        42,
+        "arena",
+        "generic-interactive",
+        validProof,
+      ).ok,
+    ).toBe(false);
+
+    // 8. Generic comparator itself remains completely strict (no global audio ignore list!)
+    expect(describeMetricsDiff(ctrl[1]!.snapshot, retainedPost({}, 22), undefined, "ctrl", "postRestart")).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("metric.audioContextState"),
+        expect.stringContaining("metric.audioMuted"),
+        expect.stringContaining("metric.audioUnlocked"),
+      ]),
+    );
+  });
+
+  it("propagates recovered idle host audio completeness in recoverGenericControlCoverage without inventing data on read failure", async () => {
+    const mode = "generic-interactive";
+    const start = makeSnapshot({ soundStarted: false, playerX: 0 }, 10);
+    const active = parseDrainedTrajectory(
+      [start, makeSnapshot({ soundStarted: true, playerX: 5 }, 11), makeSnapshot({ soundStarted: true, playerX: 10 }, 12)],
+      [],
+      mode,
+    );
+    const sparseControl = parseDrainedTrajectory([start], [], mode);
+    const initialFail = evaluateSameTickDifferential(sparseControl, active, start, start, { tick: 10, recentEvents: [], snapshot: start }, mode);
+    expect(initialFail.ok).toBe(false);
+
+    const idleHost: HostAudioObservation = {
+      contextsCreated: 0, contextStates: [], destinationConnections: 0,
+      runningSamples: 0, renderedSeconds: 0, peak: 0, meanRms: 0, maxRms: 0, activeTriggers: 0,
+    };
+    const recoveredWithHost = await recoverGenericControlCoverage(
+      initialFail, mode, sparseControl, active, start, start, { tick: 10, recentEvents: [], snapshot: start },
+      async () => ({
+        start,
+        control: parseDrainedTrajectory([start, makeSnapshot({ soundStarted: false, playerX: 0 }, 11), makeSnapshot({ soundStarted: false, playerX: 0 }, 12)], [], mode),
+        hostAudio: idleHost,
+      }),
+    );
+    expect(recoveredWithHost.ok).toBe(true);
+    expect(recoveredWithHost.recoveredIdleHostAudioComplete).toBe(true);
+    expect(recoveredWithHost.recoveredIdleHostAudio).toEqual(idleHost);
+
+    const recoveredMissingHost = await recoverGenericControlCoverage(
+      initialFail, mode, sparseControl, active, start, start, { tick: 10, recentEvents: [], snapshot: start },
+      async () => ({
+        start,
+        control: parseDrainedTrajectory([start, makeSnapshot({ soundStarted: false, playerX: 0 }, 11), makeSnapshot({ soundStarted: false, playerX: 0 }, 12)], [], mode),
+        hostAudio: undefined,
+      }),
+    );
+    expect(recoveredMissingHost.ok).toBe(true);
+    expect(recoveredMissingHost.recoveredIdleHostAudioComplete).toBe(false);
+    expect(recoveredMissingHost.recoveredIdleHostAudio).toBeUndefined();
   });
 });

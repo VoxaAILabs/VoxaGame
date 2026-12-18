@@ -756,4 +756,147 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
       expect(tamperedRes.reason).toContain("SHA-256 mismatch");
     }
   });
+
+  it("prioritizes existing HUD-action frames per represented viewport in oversubscribed single-review packets and refuses one-sided A/B plan or role mismatches", async () => {
+    const createOversubscribedFixture = async (
+      artifactDigestHex: string,
+      colorSeed: number,
+      extraLateBurst = false,
+    ) => {
+      const baseDir = await mkdtemp(path.join(os.tmpdir(), "pm-single-oversub-"));
+      tempDirs.push(baseDir);
+      const framesDir = path.join(baseDir, "evidence", "frames");
+      await mkdir(framesDir, { recursive: true });
+      // Put HUD-action frames LATE (indices 12 and 13, after clean/hud-playing/many bursts) so oversubscribed
+      // single-review sampling (maxFrames=6) would previously drop them before reaching index 12!
+      const specs: Array<{ id: string; kind: "clean_frame" | "hud_frame" | "burst_frame"; cameraLabel: string; tick: number }> = [
+        { id: "desktop-1280-720-webgpu-0-desktop-clean-action", kind: "clean_frame", cameraLabel: "gameplay-action", tick: 78 },
+        { id: "mobile-390-844-webgpu-0-mobile-clean-action", kind: "clean_frame", cameraLabel: "gameplay-action", tick: 78 },
+        { id: "desktop-1280-720-webgpu-1-desktop-hud-playing", kind: "hud_frame", cameraLabel: "hud-playing", tick: 90 },
+        { id: "mobile-390-844-webgpu-1-mobile-hud-playing", kind: "hud_frame", cameraLabel: "hud-playing", tick: 90 },
+        { id: "desktop-1280-720-webgpu-2-desktop-burst-01", kind: "burst_frame", cameraLabel: "burst-launch", tick: 100 },
+        { id: "mobile-390-844-webgpu-2-mobile-burst-01", kind: "burst_frame", cameraLabel: "burst-launch", tick: 100 },
+        { id: "desktop-1280-720-webgpu-3-desktop-burst-02", kind: "burst_frame", cameraLabel: "burst-move", tick: 110 },
+        { id: "mobile-390-844-webgpu-3-mobile-burst-02", kind: "burst_frame", cameraLabel: "burst-move", tick: 110 },
+        { id: "desktop-1280-720-webgpu-4-desktop-burst-03", kind: "burst_frame", cameraLabel: "burst-turn", tick: 120 },
+        { id: "mobile-390-844-webgpu-4-mobile-burst-03", kind: "burst_frame", cameraLabel: "burst-turn", tick: 120 },
+        { id: "desktop-1280-720-webgpu-5-desktop-burst-04", kind: "burst_frame", cameraLabel: "burst-extra", tick: 130 },
+        { id: "mobile-390-844-webgpu-5-mobile-burst-04", kind: "burst_frame", cameraLabel: "burst-extra", tick: 130 },
+        { id: "desktop-1280-720-webgpu-6-desktop-hud-action", kind: "hud_frame", cameraLabel: "hud-action", tick: 510 },
+        { id: "mobile-390-844-webgpu-6-mobile-hud-action", kind: "hud_frame", cameraLabel: "hud-action", tick: 510 },
+        ...(extraLateBurst
+          ? [{ id: "desktop-1280-720-webgpu-7-desktop-burst-late", kind: "burst_frame" as const, cameraLabel: "burst-late", tick: 540 }]
+          : []),
+      ];
+      const frames: VisualReviewEvidenceManifest["frames"] = [];
+      const base64ById = new Map<string, string>();
+      for (let i = 0; i < specs.length; i += 1) {
+        const spec = specs[i]!;
+        const png = makePng((colorSeed + i * 13) % 250, (30 + i * 11) % 250, (70 + i * 7) % 250);
+        const relPath = `evidence/frames/o-${i}.png`;
+        await writeFile(path.join(baseDir, relPath), png);
+        base64ById.set(spec.id, png.toString("base64"));
+        frames.push({
+          id: spec.id,
+          kind: spec.kind,
+          cameraLabel: spec.cameraLabel,
+          tick: spec.tick,
+          timestampMs: spec.tick * 16,
+          relPath,
+          sha256Hex: sha256Hex(png),
+        });
+      }
+      const manifest: VisualReviewEvidenceManifest = {
+        schemaVersion: 2,
+        artifactDigestHex,
+        seed: 42,
+        backend: "webgpu",
+        viewport: { id: "desktop", width: 1280, height: 720, dpr: 1 },
+        exposure: 1,
+        qualityTier: "high-desktop",
+        inputTraceDigest: "8".repeat(64),
+        frames,
+        createdAt: "2026-12-18T00:00:00.000Z",
+      };
+      return { baseDir, manifest, base64ById };
+    };
+
+    const fixA = await createOversubscribedFixture("c".repeat(64), 20);
+    const singlePacket = await buildBlindVisualCriticPacket({
+      manifest: fixA.manifest,
+      evidenceBaseDir: fixA.baseDir,
+      originalPrompt: "Thunderstorm canoe scene where paddler falls overboard at 8.5s",
+      maxFrames: 6,
+    });
+    expect(singlePacket.ok).toBe(true);
+    if (singlePacket.ok) {
+      expect(singlePacket.packet.frames).toHaveLength(6);
+      expect(singlePacket.packet.evidenceManifestHash).toBe(computeVisualReviewEvidenceManifestHash(fixA.manifest));
+      const selectedBase64 = new Set(singlePacket.packet.frames.map((f) => f.base64));
+      // Required role coverage (clean + hud + burst) preserved AND both desktop & mobile HUD-action frames prioritized!
+      expect(new Set(singlePacket.packet.frames.map((f) => f.role))).toEqual(
+        new Set(["clean_gameplay", "hud_overlay", "action_burst"]),
+      );
+      expect(selectedBase64.has(fixA.base64ById.get("desktop-1280-720-webgpu-6-desktop-hud-action")!)).toBe(true);
+      expect(selectedBase64.has(fixA.base64ById.get("mobile-390-844-webgpu-6-mobile-hud-action")!)).toBe(true);
+    }
+
+    // Strict A/B mismatch refusal when Candidate B adds a one-sided delayed wait to experienceProbe
+    const fixB = await createOversubscribedFixture("d".repeat(64), 140);
+    const shortProbe = {
+      action: "Enable storm audio",
+      expected: "Audio starts",
+      metric: { name: "soundStarted", equals: true },
+      desktop: [{ type: "key" as const, code: "KeyM", holdMs: 100 }],
+      mobile: [{ type: "tap" as const, at: { target: "sound" }, holdMs: 100 }],
+    };
+    const delayedProbe = {
+      ...shortProbe,
+      desktop: [
+        ...shortProbe.desktop,
+        { type: "wait" as const, until: { condition: { operator: "gte" as const, metric: "elapsedSeconds", value: 8.5 }, timeoutMs: 10_000 } },
+      ],
+      mobile: [
+        ...shortProbe.mobile,
+        { type: "wait" as const, until: { condition: { operator: "gte" as const, metric: "elapsedSeconds", value: 8.5 }, timeoutMs: 10_000 } },
+      ],
+    };
+    const oneSidedWaitRefusal = await compareCandidatesBlindAB({
+      candidateAId: "rev-1",
+      manifestA: fixA.manifest,
+      evidenceBaseDirA: fixA.baseDir,
+      candidateBId: "rev-2",
+      manifestB: fixB.manifest,
+      evidenceBaseDirB: fixB.baseDir,
+      originalPrompt: "Thunderstorm canoe scene",
+      playback: [
+        { startSceneId: "main", experienceProbe: shortProbe },
+        { startSceneId: "main", experienceProbe: delayedProbe },
+      ],
+      adapter: {
+        modelId: "codex-ab-test",
+        async evaluateBlindFrames() { return {}; },
+        async compareBlindPairwise() { throw new Error("must not call adapter on mismatched playback plans"); },
+      },
+    });
+    expect(oneSidedWaitRefusal).toMatchObject({ ok: false, failure: "evidence_invalid" });
+
+    // Strict A/B mismatch refusal when frame counts/roles differ
+    const fixBMismatchedCount = await createOversubscribedFixture("e".repeat(64), 160, true);
+    const countRefusal = await compareCandidatesBlindAB({
+      candidateAId: "rev-1",
+      manifestA: fixA.manifest,
+      evidenceBaseDirA: fixA.baseDir,
+      candidateBId: "rev-2",
+      manifestB: fixBMismatchedCount.manifest,
+      evidenceBaseDirB: fixBMismatchedCount.baseDir,
+      originalPrompt: "Thunderstorm canoe scene",
+      adapter: {
+        modelId: "codex-ab-test",
+        async evaluateBlindFrames() { return {}; },
+        async compareBlindPairwise() { throw new Error("must not call adapter on mismatched frame counts"); },
+      },
+    });
+    expect(countRefusal).toMatchObject({ ok: false, failure: "evidence_invalid" });
+  });
 });

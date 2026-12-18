@@ -336,13 +336,18 @@ const replayCondition = z.discriminatedUnion("operator", [
   z.object({ operator: z.literal("lte"), metric: z.string().trim().min(1).max(80), value: z.number().finite() }).strict(),
   z.object({ operator: z.literal("phase"), value: z.enum(["menu", "playing", "upgrade", "cleared", "failed", "paused"]) }).strict(),
 ]);
+const REPLAY_MAX_AGGREGATE_WAIT_MS = 12_000;
 const replayUntil = z.object({
   condition: replayCondition,
   timeoutMs: z.number().int().min(100).max(5000),
 }).strict();
+const passiveWaitUntil = z.object({
+  condition: replayCondition,
+  timeoutMs: z.number().int().min(100).max(REPLAY_MAX_AGGREGATE_WAIT_MS),
+}).strict();
 const replayInput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("tap"), at: replayPoint, holdMs: z.number().int().min(0).max(1500).optional() }).strict(),
-  z.object({ type: z.literal("wait"), until: replayUntil }).strict(),
+  z.object({ type: z.literal("wait"), until: passiveWaitUntil }).strict(),
   z.object({
     type: z.literal("drag"), from: replayPoint, to: replayPoint,
     holdMs: z.number().int().min(0).max(1500).optional(),
@@ -376,7 +381,7 @@ const replayInput = z.discriminatedUnion("type", [
 });
 const replaySequence = z.array(replayInput).min(1).max(6).refine(
   inputs => inputs.some(input => input.type !== "wait") &&
-    inputs.reduce((ms, input) => ms + ("until" in input ? input.until?.timeoutMs ?? 0 : 0), 0) <= 12_000,
+    inputs.reduce((ms, input) => ms + ("until" in input ? input.until?.timeoutMs ?? 0 : 0), 0) <= REPLAY_MAX_AGGREGATE_WAIT_MS,
   "Replay requires a real input and allows at most 12000 ms of conditional waits",
 );
 const mobileReplaySequence = replaySequence.refine(

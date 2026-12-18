@@ -1600,4 +1600,484 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it("item354 proves pre-restart gesture-unlock audio across non-3D and 3D engines in Electron (retained unlock, clean relock, recovered control, silent/missing/mute/cue-leak failures, and exemptions)", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-electron-item354-"));
+    const outDir = path.join(root, "artifact");
+    await mkdir(outDir, { recursive: true });
+    const htmlBytes = Buffer.from("<!doctype html><html><body><canvas></canvas></body></html>", "utf8");
+    await writeFile(path.join(outDir, "index.html"), htmlBytes);
+
+    const makeArtifact = (engineId: "phaser-2d" | "three-3d"): BuiltArtifact => {
+      const { canonicalManifest, artifactDigestHex, artifactDigestLabel } = normalizeAndHashManifest({
+        schemaVersion: 1,
+        engineId,
+        entry: "index.html",
+        servingProfile: "standard-static",
+        files: [{ path: "index.html", bytes: htmlBytes.byteLength, sha256Hex: sha256Hex(htmlBytes), contentType: "text/html; charset=utf-8" }],
+        totalBytes: htmlBytes.byteLength,
+      });
+      return { manifest: canonicalManifest, artifactDigestHex, artifactDigestLabel, outDir, durationMs: 1, warnings: [] };
+    };
+
+    const frameA = makeRichPng(1280, 720);
+    const frameB = (() => {
+      const rgba = new Uint8Array(1280 * 720 * 4);
+      for (let y = 0; y < 720; y++) {
+        for (let x = 0; x < 1280; x++) {
+          const idx = (y * 1280 + x) * 4;
+          rgba[idx] = ((x + 110) * 5) & 255;
+          rgba[idx + 1] = ((y + 70) * 3) & 255;
+          rgba[idx + 2] = 40;
+          rgba[idx + 3] = 255;
+        }
+      }
+      return encodePngRgba({ width: 1280, height: 720, rgba });
+    })();
+    const portraitA = makeRichPng(390, 844);
+    const portraitB = (() => {
+      const rgba = new Uint8Array(390 * 844 * 4);
+      for (let y = 0; y < 844; y++) {
+        for (let x = 0; x < 390; x++) {
+          const idx = (y * 390 + x) * 4;
+          rgba[idx] = ((x + 70) * 7) & 255;
+          rgba[idx + 1] = ((y + 40) * 5) & 255;
+          rgba[idx + 2] = 30;
+          rgba[idx + 3] = 255;
+        }
+      }
+      return encodePngRgba({ width: 390, height: 844, rgba });
+    })();
+
+    const runScenario = async (opts: {
+      tag: string;
+      engineId: "phaser-2d" | "three-3d";
+      viewports?: PlaytestProfile["viewports"];
+      relockOnRestart?: boolean;
+      missingHostAudio?: boolean;
+      silentGraph?: boolean;
+      muteAfterUnlock?: boolean;
+      muteBeforeRestart?: boolean;
+      leakCueOnRestart?: boolean;
+      sparseInitialControl?: boolean;
+      failRetryHostAudio?: boolean;
+      postResetInflatedPeak?: number;
+      requireAudioResponse?: boolean;
+    }) => {
+      let winSeq = 0;
+      let paintToggle = 0;
+      const neverUnlockedHost = {
+        contextsCreated: 0, contextStates: [], destinationConnections: 0,
+        runningSamples: 0, renderedSeconds: 0, peak: 0, meanRms: 0, maxRms: 0, activeTriggers: 0,
+      };
+      const unlockedAudibleHost = {
+        contextsCreated: 1, contextStates: ["running"], destinationConnections: 2,
+        runningSamples: 12, renderedSeconds: 0.42, peak: 0.38, meanRms: 0.11, maxRms: 0.22, activeTriggers: 2,
+      };
+      const silentHost = {
+        contextsCreated: 1, contextStates: ["running"], destinationConnections: 1,
+        runningSamples: 12, renderedSeconds: 0.42, peak: 0, meanRms: 0, maxRms: 0, activeTriggers: 0,
+      };
+
+      const getState = (win: { state: Record<string, unknown> }) => {
+        if (!win.state.init) {
+          winSeq += 1;
+          win.state.init = true;
+          win.state.seq = winSeq;
+          win.state.tick = 1;
+          win.state.soundStarted = false;
+          win.state.audioUnlocked = false;
+          win.state.audioContextState = "locked";
+          win.state.audioMuted = true;
+          win.state.audioCueCount = 0;
+          win.state.audioOutputPeak = 0;
+          win.state.deliveryTick = null as number | null;
+          win.state.restarted = false;
+          win.state.isControl = winSeq % 2 === 1 && !opts.sparseInitialControl ? true : winSeq === 1;
+          win.state.isRetryControl = opts.sparseInitialControl && winSeq === 3;
+        }
+        return win.state as {
+          seq: number;
+          tick: number;
+          soundStarted: boolean;
+          audioUnlocked: boolean;
+          audioContextState: string;
+          audioMuted: boolean;
+          audioCueCount: number;
+          audioOutputPeak: number;
+          deliveryTick: number | null;
+          restarted: boolean;
+          isRetryControl: boolean;
+        };
+      };
+
+      const makeSnap = (st: ReturnType<typeof getState>, tickOverride?: number, overrides?: Partial<Record<string, unknown>>) => {
+        const effectiveSoundStarted =
+          overrides && "soundStarted" in overrides ? Boolean(overrides.soundStarted) : st.soundStarted;
+        return {
+          schemaVersion: 1,
+          phase: "playing",
+          tick: tickOverride ?? st.tick,
+          seed: 42,
+          sceneId: "storm",
+          recentEvents: [],
+          objects: [
+            { objectId: "canoe", sceneId: "storm", kind: "actor", label: "Canoe", screenBounds: { x: effectiveSoundStarted ? 0.55 : 0.4, y: 0.5, w: 0.14, h: 0.1 } },
+          ],
+          metrics: {
+            score: 0,
+            soundStarted: st.soundStarted,
+            audioUnlocked: st.audioUnlocked,
+            audioContextState: st.audioContextState,
+            audioMuted: st.audioMuted,
+            audioCueCount: st.audioCueCount,
+            audioOutputPeak: st.audioOutputPeak,
+            ...overrides,
+          },
+        };
+      };
+
+      mockBehavior.phase = "playing";
+      mockBehavior.startVisible = false;
+      mockBehavior.bootReady = true;
+      mockBehavior.webglContextLost = false;
+      mockBehavior.completedRequests = [];
+      mockBehavior.cdpException = null;
+      mockPngBytes.bytes = frameA;
+      mockPngBytes.clamped = undefined;
+      browserWindowInstances.count = 0;
+
+      mockBehavior.customHarness = {
+        paintOverride: (win) => {
+          paintToggle += 1;
+          if (win.width === 390) return paintToggle % 2 === 0 ? portraitB : portraitA;
+          return paintToggle % 2 === 0 ? frameB : frameA;
+        },
+        cdp: (method, params, win) => {
+          const st = getState(win);
+          const triggerUnlock = () => {
+            st.deliveryTick = 20;
+            st.tick = 22;
+            st.soundStarted = true;
+            st.audioUnlocked = true;
+            st.audioContextState = "running";
+            st.audioMuted = Boolean(opts.muteAfterUnlock);
+            st.audioCueCount = 2;
+            st.audioOutputPeak = 0.38;
+          };
+          const triggerRestart = () => {
+            st.restarted = true;
+            st.tick = 1;
+            st.soundStarted = false;
+            st.audioCueCount = opts.leakCueOnRestart ? 2 : 0;
+            if (opts.relockOnRestart) {
+              st.audioUnlocked = false;
+              st.audioContextState = "locked";
+              st.audioMuted = true;
+              st.audioOutputPeak = 0;
+            } else {
+              st.audioOutputPeak = 0;
+            }
+          };
+          if (method === "Input.dispatchKeyEvent" && params?.type === "rawKeyDown") {
+            const code = String(params.code ?? "");
+            if (code === "KeyM") triggerUnlock();
+            else if (code === "KeyR") triggerRestart();
+          }
+          if (method === "Input.dispatchMouseEvent" && params?.type === "mousePressed") {
+            const x = Number(params.x ?? 0);
+            const y = Number(params.y ?? 0);
+            if (Math.abs(x - 320) <= 20 && Math.abs(y - 38) <= 20) triggerRestart();
+          }
+          if (method === "Input.dispatchTouchEvent" && params?.type === "touchStart") {
+            const pt = (params.touchPoints as Array<{ x: number; y: number }> | undefined)?.[0];
+            const x = Number(pt?.x ?? -1);
+            const y = Number(pt?.y ?? -1);
+            if (Math.abs(x - 52) <= 15 && Math.abs(y - 38) <= 15) triggerUnlock();
+            else if (Math.abs(x - 320) <= 20 && Math.abs(y - 38) <= 20) triggerRestart();
+          }
+        },
+        evaluate: (expr, win) => {
+          const st = getState(win);
+          if (expr.includes("webgl2Available") || expr.includes("__pmReadDeliveryHealth") || expr.includes("await h.isReady()")) {
+            return { handled: false };
+          }
+          if (expr.includes("__PRESSMAKE_HOST_AUDIO_PROBE__")) {
+            if (opts.missingHostAudio) return { handled: true, value: null };
+            if (st.isRetryControl && opts.failRetryHostAudio) return { handled: true, value: null };
+            if (st.restarted && opts.postResetInflatedPeak !== undefined) {
+              return {
+                handled: true,
+                value: {
+                  ...unlockedAudibleHost,
+                  contextStates: opts.relockOnRestart ? ["suspended"] : ["running"],
+                  peak: opts.postResetInflatedPeak,
+                  activeTriggers: 9,
+                },
+              };
+            }
+            if (st.deliveryTick !== null) {
+              if (!st.restarted && opts.muteBeforeRestart) st.audioMuted = true;
+              return { handled: true, value: opts.silentGraph ? silentHost : unlockedAudibleHost };
+            }
+            return { handled: true, value: neverUnlockedHost };
+          }
+          if (expr.includes("data-pm-action") && expr.includes("sound")) {
+            return { handled: true, value: { x: 52, y: 38 } };
+          }
+          if (expr.includes("elementFromPoint") && expr.includes("restart")) {
+            return { handled: true, value: { found: true, visible: true, enabled: true, x: 320, y: 38 } };
+          }
+          if (expr.includes("elementFromPoint")) {
+            return { handled: true, value: { found: false, visible: false, enabled: false, canvas: true, x: 32, y: 32 } };
+          }
+          if (expr.includes("__pmSampleNow")) {
+            if (st.restarted) {
+              const pts = [20, 21, 22, 23, 36].map((t) => makeSnap(st, t));
+              return { handled: true, value: { samples: pts, errors: [] } };
+            }
+            if (st.deliveryTick !== null) {
+              const pre = makeSnap(st, 20, {
+                soundStarted: false, audioUnlocked: false, audioContextState: "locked", audioMuted: true, audioCueCount: 0, audioOutputPeak: 0,
+              });
+              const postTicks = [21, 22, 23].map((t) => makeSnap(st, t));
+              return { handled: true, value: { samples: [pre, ...postTicks], errors: [] } };
+            }
+            // Control run: if sparseInitialControl and first window, omit post-input ticks 21..23 to trigger recoverGenericControlCoverage!
+            const ctrlTicks = opts.sparseInitialControl && st.seq === 1
+              ? [1, 10, 20, 36]
+              : [1, 10, 20, 21, 22, 23, 36];
+            return { handled: true, value: { samples: ctrlTicks.map((t) => makeSnap(st, t)), errors: [] } };
+          }
+          if (expr === "window.__pmInputDelivery ?? null") {
+            return {
+              handled: true,
+              value: st.deliveryTick !== null
+                ? {
+                    tick: 20,
+                    recentEvents: [],
+                    snapshot: makeSnap(st, 20, {
+                      soundStarted: false,
+                      audioUnlocked: false,
+                      audioContextState: "locked",
+                      audioMuted: true,
+                      audioCueCount: 0,
+                      audioOutputPeak: 0,
+                    }),
+                  }
+                : null,
+            };
+          }
+          if (expr.includes("__pmSamples?.at(-1)")) {
+            st.tick = st.restarted ? 36 : Math.max(st.tick, 36);
+            return { handled: true, value: { tick: st.tick, phase: "playing" } };
+          }
+          if (expr.includes("window.__pmInputDelivery = null") || expr.includes("window.__pmRecActive") || expr.includes("__pmStopQualityWindow") || expr.includes("window.__pmSamples = []") || expr.includes("__pmPauseActionTiming") || expr.includes("__pmFinishActionTiming")) {
+            return { handled: true, value: expr.includes("__pmStopQualityWindow") ? [] : undefined };
+          }
+          if (expr.includes("typeof window.__PRESSMAKE__.step") || expr.includes("typeof window.__pmCaptureGameplayAuditFrame") || expr.includes("typeof window.__PRESSMAKE__.setReviewCamera")) {
+            return { handled: true, value: false };
+          }
+          if (expr.includes("window.__PRESSMAKE__?.restart")) {
+            st.tick = 1;
+            return { handled: true, value: makeSnap(st, 1) };
+          }
+          if (expr.includes("window.__PRESSMAKE__ && window.__PRESSMAKE__.getSnapshot") || expr.includes("window.__PRESSMAKE__?.getSnapshot?.()")) {
+            st.tick += 1;
+            return { handled: true, value: makeSnap(st) };
+          }
+          return { handled: false };
+        },
+      };
+
+      const profile: PlaytestProfile = {
+        engineId: opts.engineId,
+        skeletonId: "blank",
+        archetypeId: opts.engineId === "three-3d" ? "custom-3d-runtime" : "custom-2d-runtime",
+        gameplayMode: "generic-interactive",
+        visualGateMode: "visual-review-v2",
+        defaultSeed: 42,
+        defaultSceneId: "storm",
+        requiresWebGL: opts.engineId === "three-3d",
+        requireHardware3D: false,
+        requiresPressMakeHook: true,
+        ...(opts.requireAudioResponse !== undefined ? { requireAudioResponse: opts.requireAudioResponse } : {}),
+        bootTimeoutMs: 5_000,
+        mandatoryAssertions: [
+          "boot_no_errors",
+          "no_horizontal_overflow",
+          "seed_and_scene_bound",
+          "start_transitions_to_playing",
+          "real_input_moves_player",
+          "restart_resets_state_cleanly",
+        ],
+        viewports: opts.viewports ?? [
+          { id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false },
+          { id: "mobile", width: 390, height: 844, isMobile: true, hasTouch: true },
+        ],
+        experienceProbe: {
+          action: "Unlock storm audio",
+          expected: "Sound starts and unlocks audio",
+          metric: { name: "soundStarted", equals: true },
+          settleMs: 100,
+          desktop: [{ type: "key", code: "KeyM", holdMs: 50 }],
+          mobile: [{ type: "tap", at: { target: "sound" }, holdMs: 50 }],
+        },
+      };
+
+      return new ElectronPlaytestRunner().run({
+        artifact: makeArtifact(opts.engineId),
+        profile,
+        seed: 42,
+        startSceneId: "storm",
+        evidenceOutputDir: path.join(root, `ev-${opts.tag}`),
+        evidenceBaseDir: root,
+      });
+    };
+
+    try {
+      // 1. Non-3D (phaser-2d) dual-viewport retained unlock -> PASSES (proves three-3d-only restriction removed!)
+      const retained2d = await runScenario({ tag: "2d-retained", engineId: "phaser-2d", relockOnRestart: false });
+      expect(retained2d.assertions.filter((a) => !a.passed && a.mandatory)).toEqual([]);
+      expect(retained2d.promotable, JSON.stringify(retained2d.qualityAssessment?.rejectionReasons)).toBe(true);
+      expect(retained2d.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(true);
+
+      // 2. Non-3D (phaser-2d) AND 3D (three-3d) clean relock -> PASSES with pre-restart gesture unlock provenance!
+      const relock2d = await runScenario({
+        tag: "2d-relock",
+        engineId: "phaser-2d",
+        relockOnRestart: true,
+        postResetInflatedPeak: 0.91,
+      });
+      expect(relock2d.assertions.filter((a) => !a.passed && a.mandatory)).toEqual([]);
+      expect(relock2d.promotable, JSON.stringify(relock2d.qualityAssessment?.rejectionReasons)).toBe(true);
+      const relock2dAudio = relock2d.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness");
+      expect(relock2dAudio?.passed).toBe(true);
+      expect(relock2dAudio?.detail).toContain("verified pre-restart gesture unlock vs independent idle");
+      // Pre-reset action peak (0.38), NOT post-reset inflated peak (0.91)!
+      expect(relock2dAudio?.detail).toContain("peak=0.38");
+      expect(relock2dAudio?.detail).not.toContain("peak=0.91");
+
+      const relock3d = await runScenario({
+        tag: "3d-relock",
+        engineId: "three-3d",
+        viewports: [{ id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false }],
+        relockOnRestart: true,
+      });
+      expect(relock3d.promotable, JSON.stringify(relock3d.qualityAssessment?.rejectionReasons)).toBe(true);
+      expect(relock3d.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.detail)
+        .toContain("verified pre-restart gesture unlock vs independent idle");
+
+      // 3. Recovered control path uses saved pre-restart B observation + recovered A observation (NEVER post-restart peak!)
+      const recoveredPass = await runScenario({
+        tag: "2d-recovered-pass",
+        engineId: "phaser-2d",
+        viewports: [{ id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false }],
+        relockOnRestart: true,
+        sparseInitialControl: true,
+        postResetInflatedPeak: 0.97,
+      });
+      expect(recoveredPass.assertions.filter((a) => !a.passed && a.mandatory)).toEqual([]);
+      expect(recoveredPass.promotable, JSON.stringify(recoveredPass.qualityAssessment?.rejectionReasons)).toBe(true);
+      const recoveredAudioDetail = recoveredPass.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.detail ?? "";
+      expect(recoveredAudioDetail).toContain("verified pre-restart gesture unlock");
+      expect(recoveredAudioDetail).toContain("peak=0.38");
+      expect(recoveredAudioDetail).not.toContain("peak=0.97");
+
+      // 4. Recovered control with retry host-audio read failure cannot invent positive proof -> FAILS audio_responsiveness!
+      const recoveredMissingHost = await runScenario({
+        tag: "2d-recovered-missing-host",
+        engineId: "phaser-2d",
+        viewports: [{ id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false }],
+        relockOnRestart: true,
+        sparseInitialControl: true,
+        failRetryHostAudio: true,
+      });
+      expect(recoveredMissingHost.promotable).toBe(false);
+      expect(recoveredMissingHost.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
+
+      // 5. Missing host data -> FAILS audio_responsiveness!
+      const missingHost = await runScenario({
+        tag: "2d-missing-host",
+        engineId: "phaser-2d",
+        viewports: [{ id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false }],
+        relockOnRestart: true,
+        missingHostAudio: true,
+      });
+      expect(missingHost.promotable).toBe(false);
+      expect(missingHost.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
+
+      // 6. Silent graph -> FAILS audio_responsiveness and flags host_audio_matches_report!
+      const silentEv = await runScenario({
+        tag: "2d-silent-graph",
+        engineId: "phaser-2d",
+        viewports: [{ id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false }],
+        relockOnRestart: true,
+        silentGraph: true,
+      });
+      expect(silentEv.promotable).toBe(false);
+      expect(silentEv.assertions.some((a) => a.id === "host_audio_matches_report" && !a.passed)).toBe(true);
+      expect(silentEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
+
+      // 7. Explicit mute after unlock -> FAILS audio_responsiveness!
+      const mutedAfter = await runScenario({
+        tag: "2d-muted-after",
+        engineId: "phaser-2d",
+        viewports: [{ id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false }],
+        relockOnRestart: false,
+        muteAfterUnlock: true,
+      });
+      expect(mutedAfter.promotable).toBe(false);
+      expect(mutedAfter.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
+
+      // A mute between the trajectory drain and restart invalidates an otherwise clean relock.
+      const lateMute = await runScenario({
+        tag: "2d-mute-before-restart", engineId: "phaser-2d",
+        viewports: [{ id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false }],
+        relockOnRestart: true, muteBeforeRestart: true,
+      });
+      expect(lateMute.assertions.filter(a => a.mandatory && !a.passed)).toEqual([]);
+      expect(lateMute.qualityAssessment?.checks.find(c => c.id === "audio_responsiveness")?.passed).toBe(false);
+      expect(lateMute.promotable).toBe(false);
+
+      // 8. Non-reset audioCueCount on restart -> FAILS restart_resets_state_cleanly!
+      const leakCue = await runScenario({
+        tag: "2d-leak-cue",
+        engineId: "phaser-2d",
+        viewports: [{ id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false }],
+        relockOnRestart: false,
+        leakCueOnRestart: true,
+      });
+      expect(leakCue.promotable).toBe(false);
+      expect(leakCue.assertions.find((a) => a.id === "restart_resets_state_cleanly")?.passed).toBe(false);
+
+      // 9. Disabled audio (requireAudioResponse=false) exempts silent/locked cleanly, whereas requireAudioResponse=true strictly enforces!
+      const exemptEv = await runScenario({
+        tag: "2d-audio-exempt",
+        engineId: "phaser-2d",
+        viewports: [{ id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false }],
+        relockOnRestart: true,
+        missingHostAudio: true,
+        requireAudioResponse: false,
+      });
+      expect(exemptEv.promotable).toBe(true);
+      expect(exemptEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")).toMatchObject({
+        required: false,
+        passed: true,
+      });
+      const forcedEv = await runScenario({
+        tag: "2d-audio-forced",
+        engineId: "phaser-2d",
+        viewports: [{ id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false }],
+        relockOnRestart: true,
+        missingHostAudio: true,
+        requireAudioResponse: true,
+      });
+      expect(forcedEv.promotable).toBe(false);
+      expect(forcedEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
+    } finally {
+      mockBehavior.customHarness = null;
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

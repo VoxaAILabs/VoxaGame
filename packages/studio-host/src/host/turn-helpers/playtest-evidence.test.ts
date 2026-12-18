@@ -1,7 +1,17 @@
-import { expect, it } from "vitest";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  PLAYTEST_SUITE_VERSION,
+  type PlaytestEvidence,
+  type QualityAssessment,
+} from "@pressmake/protocol";
+import type { PlaytestExecutor } from "@pressmake/core";
 import type { BehaviorSummary } from "@pressmake/playtest/kernel";
-import type { OpenProjectSession } from "../types.js";
-import { candidateFrameTimings } from "./playtest-evidence.js";
+import { StudioHost } from "../../host.js";
+import type { OpenProjectSession, StudioHostOpsContext } from "../types.js";
+import { candidateFrameTimings, playtestCandidateWorkspaceOp } from "./playtest-evidence.js";
 import { candidateBehavior } from "./candidate-build.js";
 
 it("retains observed submission percentiles and distinguishes missing browser samples", () => {
@@ -33,4 +43,366 @@ it("compares only aligned samples in one project workspace and rejects mismatche
   expect(observe("p", candidate)).toMatchObject({
     behaviorDeltas: [{ baselineArtifact: "a", candidateArtifact: "b", firstFeedbackMs: -17, rafP99Ms: 3 }],
   });
+});
+
+describe("playtestCandidateWorkspace full-gate failure diagnostics", () => {
+  const tempDirs: string[] = [];
+  afterEach(async () => {
+    for (const dir of tempDirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  function makeBaseEvidence(params: {
+    artifactDigestHex: string;
+    seed: number;
+    startSceneId: string;
+    suiteVersion?: string;
+    viewports: readonly { id: "desktop" | "mobile" | "mobile-landscape"; width: number; height: number }[];
+    mandatoryAssertions: readonly string[];
+    overrides?: Partial<PlaytestEvidence>;
+  }): PlaytestEvidence {
+    const suiteVersion = params.suiteVersion ?? PLAYTEST_SUITE_VERSION;
+    const contactSheetPaths = params.viewports.map((vp) => `evidence/frames/03-${vp.id}-action.png`);
+    const assertions = params.viewports.flatMap((vp) =>
+      params.mandatoryAssertions.map((id) => ({
+        id,
+        viewportId: vp.id,
+        name: id,
+        mandatory: true,
+        passed: true,
+        screenshotPath: `evidence/frames/03-${vp.id}-action.png`,
+      })),
+    );
+    return {
+      evidenceId: "ev-diag-test",
+      artifactDigestHex: params.artifactDigestHex,
+      testSuiteVersion: suiteVersion,
+      seed: params.seed,
+      startSceneId: params.startSceneId,
+      gameplayMode: "action",
+      hookDetected: true,
+      smokePromotionAuthorized: false,
+      verificationLevel: "failed",
+      verificationTrack: "full_gate",
+      needsFullShipCheck: true,
+      promotable: false,
+      environments: params.viewports.map((vp) => ({
+        viewportId: vp.id,
+        viewportWidth: vp.width,
+        viewportHeight: vp.height,
+        browserName: "chromium",
+        browserVersion: "test",
+        webgl2Available: true,
+        gpuBackend: "webgl2",
+        renderMode: "hardware",
+      })),
+      assertions,
+      contactSheetPaths,
+      tracePath: "evidence/trace.json",
+      consoleErrors: [],
+      waivedConsoleErrors: [],
+      pageErrors: [],
+      durationMs: 420,
+      createdAt: "2026-12-18T00:00:00.000Z",
+      ...params.overrides,
+    };
+  }
+
+  function makeQualityAssessment(
+    digest: string,
+    suiteVersion: string,
+    opts: {
+      checks: QualityAssessment["checks"];
+      rejectionReasons: string[];
+      tier?: QualityAssessment["tier"];
+    },
+  ): QualityAssessment {
+    return {
+      schemaVersion: 1,
+      artifactDigestHex: digest,
+      suiteVersion,
+      archetypeId: "custom-2d-runtime",
+      renderBackend: "canvas2d",
+      tier: opts.tier ?? "playable_needs_polish",
+      score0to10: 5,
+      checks: opts.checks,
+      rejectionReasons: opts.rejectionReasons,
+      createdAt: "2026-12-18T00:00:00.000Z",
+    };
+  }
+
+  it("reports real audio_responsiveness and framing checks on failed full_gate runs without false fast_tweak text, while preserving fast_tweak, smoke, incomplete, partial, and digest-mismatch boundaries", async () => {
+    const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-diag-proj-"));
+    tempDirs.push(projectDir);
+    let nextEvidenceFactory: (p: Parameters<PlaytestExecutor["run"]>[0]) => PlaytestEvidence = () => {
+      throw new Error("evidence factory not set");
+    };
+    const stubRunner: PlaytestExecutor = {
+      suiteVersion: PLAYTEST_SUITE_VERSION,
+      async run(p) {
+        await mkdir(path.join(p.evidenceOutputDir, "frames"), { recursive: true });
+        return nextEvidenceFactory(p);
+      },
+    };
+    const host = new StudioHost({ playtest: stubRunner });
+    try {
+      await host.createProject({
+        targetDir: projectDir,
+        name: "Full Gate Diagnostics Fixture",
+        engineId: "phaser-2d",
+        skeletonId: "blank",
+        autoBootstrapV1: false,
+      });
+
+      // 1. Failed full_gate due to audio_responsiveness (16/16 assertions passed!) -> surfaces viewport + check ID + detail, ZERO fast_tweak!
+      let verifiedCalls = 0;
+      nextEvidenceFactory = (p) =>
+        makeBaseEvidence({
+          artifactDigestHex: p.artifact.artifactDigestHex,
+          seed: p.seed,
+          startSceneId: p.startSceneId,
+          viewports: p.profile.viewports,
+          mandatoryAssertions: p.profile.mandatoryAssertions,
+          overrides: {
+            gameplayMode: p.profile.gameplayMode ?? "action",
+            qualityAssessment: makeQualityAssessment(p.artifact.artifactDigestHex, PLAYTEST_SUITE_VERSION, {
+              checks: [
+                {
+                  id: "audio_responsiveness",
+                  name: "Running audio responds to gameplay input",
+                  required: true,
+                  passed: false,
+                  score: 0,
+                  detail: "context=locked, muted=true, new cues=0, peak change=0 | context=locked, muted=true, new cues=0, peak change=0",
+                },
+                {
+                  id: "runtime_backend_verified",
+                  name: "Non-blocking diagnostic",
+                  required: false,
+                  passed: false,
+                  score: 0,
+                  detail: "non-blocking diagnostic should not enter gateReasons",
+                },
+              ],
+              rejectionReasons: [
+                "desktop: audio_responsiveness: context=locked, muted=true, new cues=0, peak change=0",
+                "mobile: audio_responsiveness: context=locked, muted=true, new cues=0, peak change=0",
+                "desktop: audio_responsiveness: context=locked, muted=true, new cues=0, peak change=0", // duplicate must be deduped
+              ],
+            }),
+          },
+        });
+      const audioFail = await host.playtestCandidateWorkspace({
+        candidateWorkspaceDir: projectDir,
+        playtestOverride: stubRunner,
+        onVerifiedEvidence: () => { verifiedCalls += 1; },
+      });
+      expect(audioFail.promotable).toBe(false);
+      expect(verifiedCalls).toBe(0);
+      expect(audioFail.failedAssertions).toEqual([]);
+      expect(audioFail.gateReasons?.join(" | ")).not.toMatch(/fast_tweak/i);
+      expect(audioFail.summary).not.toMatch(/fast_tweak/i);
+      expect(audioFail.gateReasons).toContain("desktop: audio_responsiveness: context=locked, muted=true, new cues=0, peak change=0");
+      expect(audioFail.gateReasons).toContain("mobile: audio_responsiveness: context=locked, muted=true, new cues=0, peak change=0");
+      expect(
+        audioFail.gateReasons?.filter((r) => r.includes("desktop: audio_responsiveness:")).length,
+      ).toBe(1);
+      expect(audioFail.gateReasons?.join(" | ")).not.toContain("non-blocking diagnostic");
+      expect(audioFail.summary).toContain("desktop: audio_responsiveness:");
+      expect(audioFail.summary).toContain("mobile: audio_responsiveness:");
+
+      // 2. Failed full_gate due to framing (visual_scene_craft_audit / HERO_FRAMING_OFF) -> real framing detail, ZERO fast_tweak!
+      nextEvidenceFactory = (p) =>
+        makeBaseEvidence({
+          artifactDigestHex: p.artifact.artifactDigestHex,
+          seed: p.seed,
+          startSceneId: p.startSceneId,
+          viewports: p.profile.viewports,
+          mandatoryAssertions: p.profile.mandatoryAssertions,
+          overrides: {
+            gameplayMode: p.profile.gameplayMode ?? "action",
+            qualityAssessment: makeQualityAssessment(p.artifact.artifactDigestHex, PLAYTEST_SUITE_VERSION, {
+              checks: [
+                {
+                  id: "visual_scene_craft_audit",
+                  name: "3D scene craft audit",
+                  required: true,
+                  passed: false,
+                  score: 0.4,
+                  detail: "HERO_FRAMING_OFF widthRatio=0.6221",
+                },
+              ],
+              rejectionReasons: [
+                "desktop: visual_scene_craft_audit: HERO_FRAMING_OFF widthRatio=0.6221",
+              ],
+            }),
+          },
+        });
+      const framingFail = await host.playtestCandidateWorkspace({
+        candidateWorkspaceDir: projectDir,
+        playtestOverride: stubRunner,
+        onVerifiedEvidence: () => { verifiedCalls += 1; },
+      });
+      expect(framingFail.promotable).toBe(false);
+      expect(verifiedCalls).toBe(0);
+      expect(framingFail.failedAssertions).toEqual([]);
+      expect(framingFail.gateReasons?.join(" | ")).not.toMatch(/fast_tweak/i);
+      expect(framingFail.summary).not.toMatch(/fast_tweak/i);
+      expect(framingFail.gateReasons).toContain("desktop: visual_scene_craft_audit: HERO_FRAMING_OFF widthRatio=0.6221");
+      expect(framingFail.summary).toContain("HERO_FRAMING_OFF");
+
+      const framingEvidence = nextEvidenceFactory;
+      nextEvidenceFactory = p => {
+        const evidence = framingEvidence(p);
+        return {
+          ...evidence,
+          assertions: evidence.assertions.map((a, index) =>
+            index === 0 ? { ...a, name: "Boot", passed: false, message: "Canvas missing" } : a),
+          qualityAssessment: { ...evidence.qualityAssessment!, tier: "graybox_rejected" },
+        };
+      };
+      const mixed = await host.playtestCandidateWorkspace({
+        candidateWorkspaceDir: projectDir, playtestOverride: stubRunner,
+      });
+      expect(mixed.failedAssertions).toEqual(["Boot: Canvas missing"]);
+      expect(mixed.summary).toContain("Boot: Canvas missing");
+      expect(mixed.summary.match(/HERO_FRAMING_OFF/g)).toHaveLength(1);
+
+      // Even a current assessment cannot be attributed to a run from another suite.
+      nextEvidenceFactory = p => ({ ...framingEvidence(p), testSuiteVersion: "stale-suite" });
+      const mismatchedRun = await host.playtestCandidateWorkspace({
+        candidateWorkspaceDir: projectDir, playtestOverride: stubRunner,
+      });
+      expect(mismatchedRun.promotable).toBe(false);
+      expect(mismatchedRun.summary).toContain("Quality assessment does not match");
+      expect(mismatchedRun.summary).not.toContain("HERO_FRAMING_OFF");
+      expect(mismatchedRun.qualityAssessment).toBeUndefined();
+
+      // 3. Actual fast_tweak track -> mentions fast_tweak and blocks promotion/caching
+      nextEvidenceFactory = (p) =>
+        makeBaseEvidence({
+          artifactDigestHex: p.artifact.artifactDigestHex,
+          seed: p.seed,
+          startSceneId: p.startSceneId,
+          viewports: p.profile.viewports,
+          mandatoryAssertions: p.profile.mandatoryAssertions,
+          overrides: {
+            gameplayMode: p.profile.gameplayMode ?? "action",
+            verificationTrack: "fast_tweak",
+            verificationLevel: "boot_smoke_only",
+            needsFullShipCheck: true,
+            promotable: false,
+          },
+        });
+      const fastTweakFail = await host.playtestCandidateWorkspace({
+        candidateWorkspaceDir: projectDir,
+        playtestOverride: stubRunner,
+        onVerifiedEvidence: () => { verifiedCalls += 1; },
+      });
+      expect(fastTweakFail.promotable).toBe(false);
+      expect(verifiedCalls).toBe(0);
+      expect(fastTweakFail.gateReasons?.some((r) => /\bfast_tweak\b/.test(r))).toBe(true);
+
+      // 4. Real boot_smoke_only on non-fast_tweak track -> mentions boot_smoke_only, NEVER fast_tweak!
+      nextEvidenceFactory = (p) =>
+        makeBaseEvidence({
+          artifactDigestHex: p.artifact.artifactDigestHex,
+          seed: p.seed,
+          startSceneId: p.startSceneId,
+          viewports: p.profile.viewports,
+          mandatoryAssertions: p.profile.mandatoryAssertions,
+          overrides: {
+            gameplayMode: p.profile.gameplayMode ?? "action",
+            verificationTrack: "full_gate",
+            verificationLevel: "boot_smoke_only",
+            needsFullShipCheck: true,
+            promotable: false,
+          },
+        });
+      const smokeFail = await host.playtestCandidateWorkspace({
+        candidateWorkspaceDir: projectDir,
+        playtestOverride: stubRunner,
+      });
+      expect(smokeFail.promotable).toBe(false);
+      expect(smokeFail.gateReasons?.join(" | ")).toMatch(/boot_smoke_only/i);
+      expect(smokeFail.gateReasons?.join(" | ")).not.toMatch(/fast_tweak/i);
+
+      // 5. Incomplete full_gate without any specific cause -> says verification remains incomplete, NEVER fast_tweak!
+      nextEvidenceFactory = (p) =>
+        makeBaseEvidence({
+          artifactDigestHex: p.artifact.artifactDigestHex,
+          seed: p.seed,
+          startSceneId: p.startSceneId,
+          viewports: p.profile.viewports,
+          mandatoryAssertions: p.profile.mandatoryAssertions,
+          overrides: {
+            gameplayMode: p.profile.gameplayMode ?? "action",
+            verificationTrack: "full_gate",
+            verificationLevel: "failed",
+            needsFullShipCheck: true,
+            promotable: false,
+          },
+        });
+      const incompleteFail = await host.playtestCandidateWorkspace({
+        candidateWorkspaceDir: projectDir,
+        playtestOverride: stubRunner,
+      });
+      expect(incompleteFail.promotable).toBe(false);
+      expect(incompleteFail.gateReasons?.join(" | ")).toMatch(/remains incomplete/i);
+      expect(incompleteFail.gateReasons?.join(" | ")).not.toMatch(/fast_tweak/i);
+
+      // 6. Foreign digest / mismatched suite qualityAssessment MUST NOT be surfaced into gateReasons or qualityAssessment
+      nextEvidenceFactory = (p) =>
+        makeBaseEvidence({
+          artifactDigestHex: p.artifact.artifactDigestHex,
+          seed: p.seed,
+          startSceneId: p.startSceneId,
+          viewports: p.profile.viewports,
+          mandatoryAssertions: p.profile.mandatoryAssertions,
+          overrides: {
+            gameplayMode: p.profile.gameplayMode ?? "action",
+            qualityAssessment: makeQualityAssessment("f".repeat(64), PLAYTEST_SUITE_VERSION, {
+              checks: [
+                {
+                  id: "audio_responsiveness",
+                  name: "Foreign audio check",
+                  required: true,
+                  passed: false,
+                  score: 0,
+                  detail: "FOREIGN_DIGEST_LEAK",
+                },
+              ],
+              rejectionReasons: ["desktop: audio_responsiveness: FOREIGN_DIGEST_LEAK"],
+            }),
+          },
+        });
+      const foreignDigestFail = await host.playtestCandidateWorkspace({
+        candidateWorkspaceDir: projectDir,
+        playtestOverride: stubRunner,
+      });
+      expect(foreignDigestFail.promotable).toBe(false);
+      expect(foreignDigestFail.qualityAssessment).toBeUndefined();
+      expect(foreignDigestFail.gateReasons?.join(" | ")).not.toContain("FOREIGN_DIGEST_LEAK");
+      expect(foreignDigestFail.gateReasons?.join(" | ")).not.toMatch(/fast_tweak/i);
+      expect(foreignDigestFail.gateReasons?.join(" | ")).toMatch(/Quality assessment does not match/i);
+
+      // 7. Partial viewport + missing experienceProbe preserve partial & schema hint reasons
+      const partialMissingProbe = await playtestCandidateWorkspaceOp(
+        (host as unknown as { opsCtx: StudioHostOpsContext }).opsCtx,
+        {
+          candidateWorkspaceDir: projectDir,
+          viewports: ["desktop"],
+          probeRequired: true,
+          playtestOverride: stubRunner,
+        },
+      );
+      expect(partialMissingProbe.partial).toBe(true);
+      expect(partialMissingProbe.promotable).toBe(false);
+      expect(partialMissingProbe.gateReasons?.some((r) => r.includes("Partial diagnostic playtest"))).toBe(true);
+      expect(partialMissingProbe.gateReasons?.some((r) => r.includes("experienceProbe"))).toBe(true);
+    } finally {
+      await host.closeProject().catch(() => {});
+    }
+  }, 60_000);
 });

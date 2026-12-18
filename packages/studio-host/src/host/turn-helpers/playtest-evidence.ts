@@ -26,6 +26,7 @@ import {
   type PlaytestEvidence,
   type PlaytestProfile,
   type ProjectMeta,
+  type QualityAssessment,
   type UiCraftFinding,
   type UiCraftFrame,
   type UiCraftMeasurement,
@@ -721,6 +722,36 @@ export async function relocateVerifiedPlaytestEvidence(
   }
 }
 
+function collectFailedQualityGateReasons(quality: QualityAssessment): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  const failedRequiredChecks = quality.checks.filter((check) => check.required && !check.passed);
+  const failedRequiredIds = new Set(failedRequiredChecks.map((check) => check.id));
+  const coveredCheckIds = new Set<string>();
+  for (const reason of quality.rejectionReasons) {
+    const trimmed = reason.trim();
+    if (!trimmed) continue;
+    for (const id of failedRequiredIds) {
+      if (trimmed.includes(`${id}:`) || trimmed.includes(id)) {
+        coveredCheckIds.add(id);
+      }
+    }
+    add(trimmed);
+  }
+  for (const check of failedRequiredChecks) {
+    if (!coveredCheckIds.has(check.id)) {
+      add(`${check.id}: ${check.detail}`);
+    }
+  }
+  return out;
+}
+
 export async function playtestCandidateWorkspaceOp(
   host: StudioHostOpsContext,
   params: {
@@ -839,8 +870,9 @@ export async function playtestCandidateWorkspaceOp(
     const passedCount = evidence.assertions.filter((a) => a.passed).length;
     const pageErrors = evidence.pageErrors.slice(0, 10);
     const consoleErrors = evidence.consoleErrors.slice(0, 10);
+    const isFastTweakTrack = evidence.verificationTrack === "fast_tweak";
     const fastTrackNotFullGate =
-      evidence.verificationTrack === "fast_tweak" ||
+      isFastTweakTrack ||
       (evidence.needsFullShipCheck === true && !profile.allowSmokePromotion);
     const missingProbe = params.probeRequired && !candidate.design.experienceProbe;
     const subsetPromotable = evidence.promotable && gate.promotable && !fastTrackNotFullGate && !missingProbe;
@@ -848,15 +880,51 @@ export async function playtestCandidateWorkspaceOp(
     const partialReason = !coveredAllBaseViewports
       ? `Partial diagnostic playtest (局部诊断，非可晋升): evaluated [${evaluatedViewportIds.join(", ")}], missing required viewports [${missingViewportIds.join(", ")}]. Omit viewports for full promotable verification.`
       : undefined;
-    const fastTrackReason = fastTrackNotFullGate
-      ? "Candidate playtest produced fast_tweak / incomplete ship-check evidence instead of full_gate verification."
-      : undefined;
-    const effectiveGateReasons = [
-      ...(missingProbe ? [formatExperienceProbeSchemaHint()] : []),
-      ...gate.reasons,
-      ...(partialReason ? [partialReason] : []),
-      ...(fastTrackReason ? [fastTrackReason] : []),
-    ];
+    const matchedQualityAssessment =
+      evidence.qualityAssessment &&
+      evidence.artifactDigestHex === built.artifactDigestHex &&
+      evidence.testSuiteVersion === runner.suiteVersion &&
+      evidence.qualityAssessment.artifactDigestHex === built.artifactDigestHex &&
+      evidence.qualityAssessment.suiteVersion === runner.suiteVersion &&
+      evidence.qualityAssessment.suiteVersion === policy.expectedSuiteVersion
+        ? evidence.qualityAssessment
+        : undefined;
+    const fullGateQualityReasons =
+      !isFastTweakTrack &&
+      evidence.verificationLevel !== "boot_smoke_only" &&
+      !subsetPromotable &&
+      matchedQualityAssessment
+        ? collectFailedQualityGateReasons(matchedQualityAssessment)
+        : [];
+    const hasSpecificFailureCause =
+      Boolean(missingProbe) ||
+      failedAssertions.length > 0 ||
+      pageErrors.length > 0 ||
+      consoleErrors.length > 0 ||
+      fullGateQualityReasons.length > 0 ||
+      gate.reasons.some((reason) => reason !== "Verification level is failed");
+    const shipCheckReason = !fastTrackNotFullGate
+      ? undefined
+      : isFastTweakTrack
+        ? "Candidate playtest produced fast_tweak evidence instead of full_gate verification."
+        : evidence.verificationLevel === "boot_smoke_only"
+          ? "Candidate playtest produced boot_smoke_only evidence instead of full_gate verification."
+          : !hasSpecificFailureCause
+            ? "Candidate playtest verification remains incomplete (full_gate ship check did not complete)."
+            : undefined;
+    const effectiveGateReasons: string[] = [];
+    const seenGateReasons = new Set<string>();
+    const pushGateReason = (reason: string | undefined) => {
+      const trimmed = reason?.trim();
+      if (!trimmed || seenGateReasons.has(trimmed)) return;
+      seenGateReasons.add(trimmed);
+      effectiveGateReasons.push(trimmed);
+    };
+    if (missingProbe) pushGateReason(formatExperienceProbeSchemaHint());
+    for (const reason of gate.reasons) pushGateReason(reason);
+    for (const reason of fullGateQualityReasons) pushGateReason(reason);
+    pushGateReason(partialReason);
+    pushGateReason(shipCheckReason);
     const verifiedEvidence: PlaytestEvidence =
       promotable &&
       coveredAllBaseViewports &&
@@ -981,8 +1049,7 @@ export async function playtestCandidateWorkspaceOp(
       requiredViewports: requiredViewportIds,
       passedCount,
       totalCount: evidence.assertions.length,
-      ...(evidence.qualityAssessment?.artifactDigestHex === built.artifactDigestHex &&
-        evidence.qualityAssessment.suiteVersion === runner.suiteVersion ? { qualityAssessment: evidence.qualityAssessment } : {}),
+      ...(matchedQualityAssessment ? { qualityAssessment: matchedQualityAssessment } : {}),
       failedAssertions,
       consoleErrors,
       pageErrors,

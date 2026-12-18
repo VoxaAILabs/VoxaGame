@@ -21,9 +21,10 @@ import {
 } from "./core-assertions.js";
 import {
   IN_PAGE_RUN_UI_LAYOUT_AUDIT_FN,
-  analyzePngVisualMetrics, applyHostAudioObservation, assessViewportQuality, collectViewportQuality, computePngMotionDelta, computeViewportFrameMotionStats, evaluateDeliverableQuality, persistViewportQualityFrames,
+  analyzePngVisualMetrics, applyHostAudioObservation, applyRepresentativeAudioFallback, assessViewportQuality, collectViewportQuality, computePngMotionDelta, computeViewportFrameMotionStats, evaluateDeliverableQuality, persistViewportQualityFrames,
   type ViewportQuality,
 } from "./quality-gate.js";
+import type { HostAudioObservation, RepresentativeAudio } from "./representative-audio.js";
 
 it("exercises a visible author-defined touch movement control instead of an inert canvas", async () => {
   class Canvas {}
@@ -2933,5 +2934,205 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
     });
     expect(forcedAudio.tier).not.toBe("deliverable");
     expect(forcedAudio.rejectionReasons.some((r) => r.startsWith("audio_responsiveness:"))).toBe(true);
+  });
+
+  it("credits verified pre-restart gesture unlock on clean relock with provenance while keeping post-reset host sample separate and preserving explicit mute and silent-graph failures", async () => {
+    const rich1 = makeRichScenePng(0);
+    const rich2 = makeRichScenePng(14);
+    const verifiedGestureAudio: RepresentativeAudio = {
+      audioCueCount: 2,
+      audioPeakDelta: 0.34,
+      matchedTicks: 3,
+      hostAudioVerified: true,
+      hostAudioPeak: 0.34,
+      hostAudioMaxRms: 0.14,
+      hostAudioActiveTriggers: 2,
+      provenance: "pre_restart_gesture_unlock",
+      gestureUnlockProof: {
+        verified: true,
+        seed: 42,
+        sceneId: "storm",
+        deliveryTick: 20,
+        matchedTicks: 3,
+        initialContextState: "locked",
+        initialMuted: true,
+        unlockedContextState: "running",
+        audioCueCount: 2,
+        audioPeakDelta: 0.34,
+        hostAudioPeak: 0.34,
+        hostAudioMaxRms: 0.14,
+        hostAudioActiveTriggers: 2,
+        provenance: "pre_restart_gesture_unlock",
+      },
+    };
+    const postResetCumulativeHost: HostAudioObservation = {
+      contextsCreated: 1,
+      contextStates: ["suspended"],
+      destinationConnections: 1,
+      runningSamples: 18,
+      renderedSeconds: 0.62,
+      peak: 0.91,
+      meanRms: 0.25,
+      maxRms: 0.55,
+      activeTriggers: 7,
+    };
+
+    const buildRelockedPage = (metrics: GameSnapshot["metrics"], hostObs: HostAudioObservation) => {
+      let tick = 4;
+      const raf = new Map<number, () => void>();
+      let rafId = 0;
+      const context = createContext({
+        __PRESSMAKE_HOST_AUDIO_PROBE__: { read: () => hostObs },
+        __PRESSMAKE__: {
+          getSnapshot: (): GameSnapshot => ({
+            schemaVersion: 1,
+            phase: "playing",
+            tick,
+            seed: 42,
+            sceneId: "storm",
+            recentEvents: [],
+            objects: [],
+            metrics,
+          }),
+        },
+        requestAnimationFrame(cb: () => void) { raf.set(++rafId, cb); return rafId; },
+        cancelAnimationFrame(id: number) { raf.delete(id); },
+        setTimeout(finish: () => void) {
+          tick += 2;
+          for (const cb of [...raf.values()]) cb();
+          raf.clear();
+          finish();
+        },
+      });
+      context.window = context;
+      return context;
+    };
+
+    const custom2dProfile: PlaytestProfile = {
+      ...BLANK_PROFILE,
+      engineId: "phaser-2d",
+      skeletonId: "blank",
+      archetypeId: "custom-2d-runtime",
+      defaultSceneId: "storm",
+      viewports: BLANK_PROFILE.viewports.slice(0, 1),
+    };
+
+    // 1. Legitimate relock on replay WITH verified pre-restart gesture unlock -> passes with provenance & keeps post-reset sample separate!
+    const relockCtx = buildRelockedPage(
+      { audioUnlocked: false, audioContextState: "locked", audioMuted: true, audioCueCount: 0, audioOutputPeak: 0 },
+      postResetCumulativeHost,
+    );
+    const relockRun = await collectViewportQuality({
+      viewport: "desktop",
+      profile: custom2dProfile,
+      seed: 42,
+      representativeAudio: verifiedGestureAudio,
+      evaluate: async (script) => runInContext(script, relockCtx) as unknown,
+      capture: async (label) => (label === "playing" ? rich1 : rich2),
+      withGameplayInput: async (observe) => { await observe(); },
+    });
+    expect(relockRun.runtime.audioRepresentativeProvenance).toBe("pre_restart_gesture_unlock");
+    expect(relockRun.runtime.audioCueCount).toBe(2);
+    expect(relockRun.runtime.audioPeakDelta).toBe(0.34);
+    // Pre-reset action host observation is preserved, while post-reset cumulative sample stays separate!
+    expect(relockRun.runtime.hostAudioPeak).toBe(0.34);
+    expect(relockRun.runtime.hostAudioActiveTriggers).toBe(2);
+    expect(relockRun.runtime.postResetHostAudio).toEqual(postResetCumulativeHost);
+    const assessedRelock = assessViewportQuality(
+      DIGEST, "2.0.0", custom2dProfile,
+      [{ ...environments[0]!, gameplayCanvasBackend: "canvas2d", renderMode: "software" }],
+      [relockRun], true,
+    );
+    expect(assessedRelock.tier).toBe("deliverable");
+    const relockAudioCheck = assessedRelock.checks.find((c) => c.id === "audio_responsiveness");
+    expect(relockAudioCheck?.passed).toBe(true);
+    expect(relockAudioCheck?.detail).toContain("verified pre-restart gesture unlock vs independent idle, 3 matched ticks");
+
+    // 2. Relock WITHOUT verified gesture unlock (even with audioMuted=false and cumulative non-running hostAudio) -> fails honestly!
+    const unprovedRelockCtx = buildRelockedPage(
+      { audioUnlocked: false, audioContextState: "locked", audioMuted: false, audioCueCount: 0, audioOutputPeak: 0 },
+      postResetCumulativeHost,
+    );
+    const unprovedRelockRun = await collectViewportQuality({
+      viewport: "desktop",
+      profile: custom2dProfile,
+      seed: 42,
+      evaluate: async (script) => runInContext(script, unprovedRelockCtx) as unknown,
+      capture: async (label) => (label === "playing" ? rich1 : rich2),
+      withGameplayInput: async (observe) => { await observe(); },
+    });
+    expect(unprovedRelockRun.runtime.audioUnlocked).toBe(false);
+    expect(unprovedRelockRun.runtime.audioContextState).toBe("locked");
+    const assessedUnproved = assessViewportQuality(
+      DIGEST, "2.0.0", custom2dProfile,
+      [{ ...environments[0]!, gameplayCanvasBackend: "canvas2d", renderMode: "software" }],
+      [unprovedRelockRun], true,
+    );
+    expect(assessedUnproved.tier).not.toBe("deliverable");
+    expect(assessedUnproved.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
+
+    // 3. Running-but-explicitly-muted runtime is NEVER unmuted by representative fallback or host peak
+    const runningMutedRt: Parameters<typeof applyRepresentativeAudioFallback>[0] = {
+      rendererBackend: "canvas2d",
+      degraded: false,
+      audioUnlocked: true,
+      audioContextState: "running",
+      audioMuted: true,
+      audioCueCount: 0,
+      audioPeakDelta: 0,
+    };
+    applyRepresentativeAudioFallback(runningMutedRt, verifiedGestureAudio);
+    expect(runningMutedRt.audioMuted).toBe(true);
+    expect(runningMutedRt.audioCueCount).toBe(0);
+
+    // 4. Host-proven silence discrepancy on representativeAudio is preserved even when runtime relocked (never credited!)
+    const silentRepAudio: RepresentativeAudio = {
+      audioCueCount: 2,
+      audioPeakDelta: 0.4,
+      matchedTicks: 2,
+      hostAudioVerified: false,
+      hostAudioDiscrepancy: "game reported 2 cue(s) with peak change 0.4, but the host AnalyserNode measured a silent output",
+      hostAudioPeak: 0,
+      hostAudioMaxRms: 0,
+      hostAudioActiveTriggers: 0,
+    };
+    const relockedSilentRt: Parameters<typeof applyRepresentativeAudioFallback>[0] = {
+      rendererBackend: "canvas2d",
+      degraded: false,
+      audioUnlocked: false,
+      audioContextState: "locked",
+      audioMuted: true,
+      audioCueCount: 0,
+      audioPeakDelta: 0,
+    };
+    applyRepresentativeAudioFallback(relockedSilentRt, silentRepAudio);
+    expect(relockedSilentRt.hostAudioVerified).toBe(false);
+    expect(relockedSilentRt.hostAudioDiscrepancy).toMatch(/silent output/i);
+    expect(relockedSilentRt.audioUnlocked).toBe(false);
+    expect(relockedSilentRt.audioMuted).toBe(true);
+
+    // A later sound, including a restart jingle, cannot reverse measured silence in the action.
+    const laterAudio = { ...postResetCumulativeHost, contextStates: ["running"] };
+    for (const recovered of [false, true]) {
+      const context = buildRelockedPage(
+        { audioUnlocked: true, audioContextState: "running", audioMuted: false, audioCueCount: 0, audioOutputPeak: 0 },
+        laterAudio,
+      );
+      const run = await collectViewportQuality({
+        viewport: "desktop", profile: custom2dProfile, seed: 42,
+        representativeAudio: recovered ? undefined : silentRepAudio,
+        evaluate: async script => runInContext(script, context) as unknown,
+        capture: async label => label === "playing" ? rich1 : rich2,
+      });
+      if (recovered) applyRepresentativeAudioFallback(run.runtime, silentRepAudio);
+      expect(run.runtime.hostAudioVerified).toBe(false);
+      expect(run.runtime.hostAudioDiscrepancy).toMatch(/silent output/i);
+      expect(run.runtime.hostAudioPeak).toBe(0);
+      expect(run.runtime.postResetHostAudio).toEqual(laterAudio);
+    }
+    const lockedRuntime = { ...unprovedRelockRun.runtime };
+    applyHostAudioObservation(lockedRuntime, laterAudio);
+    expect(lockedRuntime.audioUnlocked).toBe(false);
+    expect(lockedRuntime.audioCueCount).toBe(0);
   });
 });

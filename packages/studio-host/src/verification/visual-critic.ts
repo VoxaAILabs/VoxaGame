@@ -392,6 +392,12 @@ function selectManifestFramesForReview(
     selected.push(frame);
   };
 
+  const representedBuckets: Array<ReturnType<typeof frameViewportBucket>> = [];
+  for (const frame of frames) {
+    const bucket = frameViewportBucket(frame.id);
+    if (!representedBuckets.includes(bucket)) representedBuckets.push(bucket);
+  }
+
   // Prioritize both viewports even when bursts exceed the packet limit.
   if (frames.some(f => f.id.startsWith("desktop-")) && frames.some(f => f.id.startsWith("mobile-"))) {
     addFrame(frames.find(f => f.id.startsWith("desktop-")));
@@ -401,6 +407,18 @@ function selectManifestFramesForReview(
   addFrame(frames.find((f) => f.kind === "clean_frame"));
   addFrame(frames.find((f) => f.kind === "hud_frame"));
   addFrame(frames.find((f) => f.kind === "burst_frame"));
+  // Prioritize existing HUD-action frames per represented viewport after required role coverage
+  // and before filling extra slots so delayed observable milestones remain represented.
+  for (const bucket of representedBuckets) {
+    addFrame(
+      frames.find(
+        (f) =>
+          frameViewportBucket(f.id) === bucket &&
+          f.kind === "hud_frame" &&
+          /action/i.test(f.cameraLabel ?? f.id),
+      ),
+    );
+  }
   for (const frame of frames) {
     if (selected.length >= limit) break;
     addFrame(frame);

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { PlaytestEvidenceSchema } from "@pressmake/protocol";
+import { PlaytestEvidenceSchema, type PlaytestProfile } from "@pressmake/protocol";
 import { chromium } from "playwright-core";
 import { resolveChromiumBinary } from "./browser.js";
 import { decodeStandardPngRgba } from "./png.js";
@@ -222,3 +222,571 @@ it("item339 probes a custom menu without scripted input or strict category repla
     await rm(root, { recursive: true, force: true });
   }
 }, 60000);
+
+it("item354 verifies gesture-unlock audio, rejects silent and idle-only output, and binds delayed HUD pixels in Chromium", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pm-item354-audio-"));
+  const runner = new PlaywrightPlaytestRunner();
+
+  async function build2dFixture(
+    dirName: string,
+    opts: {
+      mode: "retained-unlock" | "clean-relock" | "silent-graph" | "idle-only-music" | "leak-cue-on-restart" | "delayed-visual";
+      delayedEventTick?: number;
+      keepIdleMusic?: boolean;
+    },
+  ) {
+    const outDir = path.join(root, dirName);
+    await mkdir(outDir, { recursive: true });
+    const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0b132b; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #sound { position: fixed; left: 16px; top: 16px; min-width: 72px; min-height: 44px; z-index: 10; }
+    #btn-hud-restart { position: fixed; right: 16px; top: 16px; min-width: 72px; min-height: 44px; z-index: 10; }
+    #btn-start { position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%); min-width: 96px; min-height: 48px; z-index: 20; }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  ${opts.mode === "idle-only-music" ? '<button id="btn-start" data-pressmake-start>Start</button>' : ""}
+  <button id="sound" data-pm-action="sound">Sound</button>
+  <button id="btn-hud-restart" data-pressmake-restart>Restart</button>
+  <script src="./game.js"></script>
+</body>
+</html>`;
+    const js = `
+(() => {
+  const MODE = ${JSON.stringify(opts.mode)};
+  const DELAYED_TICK = ${JSON.stringify(opts.delayedEventTick ?? 45)};
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const soundBtn = document.getElementById("sound");
+  const restartBtn = document.getElementById("btn-hud-restart");
+  const startBtn = document.getElementById("btn-start");
+
+  let phase = MODE === "idle-only-music" ? "menu" : "playing";
+  let seed = 42;
+  let tick = 1;
+  let soundStarted = false;
+  let actionTick = 0;
+  const eventVisible = () => MODE === "delayed-visual" && soundStarted && tick - actionTick >= DELAYED_TICK;
+  let audioUnlocked = false;
+  let audioContextState = "locked";
+  let audioMuted = true;
+  let audioCueCount = 0;
+  let audioOutputPeak = 0;
+  let ac = null;
+  let gainNode = null;
+  let osc = null;
+  let rightOffset = 0;
+
+  function resize() {
+    canvas.width = Math.max(320, window.innerWidth);
+    canvas.height = Math.max(240, window.innerHeight);
+  }
+  resize();
+  window.addEventListener("resize", resize);
+
+  function startRealAudio(volume) {
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!ac) {
+      ac = new Ctor();
+      gainNode = ac.createGain();
+      gainNode.gain.value = volume;
+      osc = ac.createOscillator();
+      osc.frequency.value = 320;
+      osc.connect(gainNode);
+      gainNode.connect(ac.destination);
+      osc.start();
+    } else if (gainNode) {
+      gainNode.gain.value = volume;
+    }
+    if (ac.state === "suspended") void ac.resume();
+    audioUnlocked = true;
+    audioContextState = "running";
+    audioMuted = false;
+  }
+
+  function unlockWithAction() {
+    if (phase !== "playing" || soundStarted) return;
+    soundStarted = true;
+    actionTick = tick;
+    if (MODE === "idle-only-music") {
+      // Action does NOT emit any new sound cue on top of start BGM.
+      return;
+    }
+    if (MODE === "silent-graph") {
+      startRealAudio(0);
+      audioCueCount += 2;
+      audioOutputPeak = 0.4;
+      return;
+    }
+    startRealAudio(0.32);
+    audioCueCount += 1;
+    audioOutputPeak = 0.32;
+  }
+
+  function resetRun(nextSeed) {
+    if (typeof nextSeed === "number" && Number.isFinite(nextSeed)) seed = nextSeed;
+    phase = "playing";
+    tick = 1;
+    soundStarted = false;
+    rightOffset = 0;
+    if (MODE === "idle-only-music" && ${Boolean(opts.keepIdleMusic)}) return;
+    if (MODE === "leak-cue-on-restart") {
+      // Intentionally leak audioCueCount across restart!
+      return;
+    }
+    audioCueCount = 0;
+    if (MODE === "clean-relock" || MODE === "idle-only-music") {
+      if (gainNode) gainNode.gain.value = 0;
+      if (ac && ac.state === "running") void ac.suspend();
+      audioUnlocked = false;
+      audioContextState = "locked";
+      audioMuted = true;
+      audioOutputPeak = 0;
+    } else if (audioUnlocked) {
+      audioOutputPeak = MODE === "silent-graph" ? 0 : 0.12;
+    }
+  }
+
+  if (startBtn) {
+    startBtn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
+      phase = "playing";
+      startBtn.style.display = "none";
+      startRealAudio(0.28);
+      audioCueCount = 1;
+      audioOutputPeak = 0.28;
+    });
+  }
+
+  soundBtn.addEventListener("click", (e) => { if (e.isTrusted) unlockWithAction(); });
+  soundBtn.addEventListener("touchstart", (e) => { if (e.isTrusted) { e.preventDefault(); unlockWithAction(); } }, { passive: false });
+  restartBtn.addEventListener("click", (e) => { if (e.isTrusted) resetRun(seed); });
+  restartBtn.addEventListener("touchstart", (e) => { if (e.isTrusted) { e.preventDefault(); resetRun(seed); } }, { passive: false });
+  window.addEventListener("keydown", (e) => {
+    if (!e.isTrusted) return;
+    if (e.code === "KeyM") unlockWithAction();
+    if (e.code === "KeyR") resetRun(seed);
+    if (e.code === "ArrowRight" || e.code === "Space") rightOffset = Math.min(80, rightOffset + 12);
+  });
+
+  function draw() {
+    const w = canvas.width, h = canvas.height;
+    const sky = ctx.createLinearGradient(0, 0, 0, h * 0.55);
+    sky.addColorStop(0, "#10203b");
+    sky.addColorStop(1, "#2a4a75");
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, w, h * 0.55);
+    const sea = ctx.createLinearGradient(0, h * 0.55, 0, h);
+    sea.addColorStop(0, "#0b3a53");
+    sea.addColorStop(1, "#061b29");
+    ctx.fillStyle = sea;
+    ctx.fillRect(0, h * 0.55, w, h * 0.45);
+    // Rich horizon bands and storm accents for visual variance (non-repeating wave motion across ticks)
+    ctx.fillStyle = "#5aa9e6";
+    for (let i = 0; i < 6; i++) {
+      const waveX = Math.round((w * (i + 0.5)) / 6 + Math.sin(tick * 0.19 + i * 1.1) * 28);
+      ctx.fillRect(waveX, Math.round(h * 0.62 + i * 16), 36, 6);
+    }
+    const cx = Math.round(w * 0.42 + rightOffset + (soundStarted ? w * 0.14 : 0));
+    const cy = Math.round(h * 0.62);
+    ctx.fillStyle = soundStarted ? "#38bdf8" : "#94a3b8";
+    ctx.fillRect(cx - 48, cy - 22, 96, 44);
+    if (eventVisible()) {
+      // Distinctive orange/gold marker visible ONLY once delayed event threshold is reached!
+      ctx.fillStyle = "#ff7a00";
+      ctx.fillRect(Math.round(w * 0.2), Math.round(h * 0.14), Math.round(w * 0.6), Math.round(h * 0.3));
+    }
+  }
+
+  function loop() {
+    if (phase === "playing") tick += 1;
+    draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  window.__PRESSMAKE__ = {
+    isReady: () => true,
+    restart: (nextSeed) => { resetRun(nextSeed); return window.__PRESSMAKE__.getSnapshot(); },
+    getSnapshot: () => ({
+      schemaVersion: 1,
+      phase,
+      tick,
+      seed,
+      sceneId: "storm",
+      recentEvents: [],
+      objects: [
+        { objectId: "canoe", sceneId: "storm", kind: "actor", label: "Canoe", screenBounds: { x: soundStarted ? 0.5 : 0.36, y: 0.52, w: 0.15, h: 0.1 } },
+      ],
+      metrics: {
+        score: 0,
+        soundStarted,
+        elapsedSeconds: Number((tick / 60).toFixed(3)),
+        eventVisible: eventVisible(),
+        audioMuted,
+        audioUnlocked,
+        audioContextState,
+        audioCueCount,
+        audioOutputPeak,
+      },
+    }),
+  };
+})();`;
+    await writeFile(path.join(outDir, "index.html"), html, "utf8");
+    await writeFile(path.join(outDir, "game.js"), js, "utf8");
+    const files = [
+      ["index.html", html, "text/html; charset=utf-8"],
+      ["game.js", js, "text/javascript; charset=utf-8"],
+    ] as const;
+    const manifest = normalizeAndHashManifest({
+      schemaVersion: 1,
+      engineId: "phaser-2d",
+      entry: "index.html",
+      servingProfile: "standard-static",
+      files: files.map(([name, content, contentType]) => ({
+        path: name,
+        bytes: Buffer.byteLength(content),
+        sha256Hex: sha256Hex(Buffer.from(content)),
+        contentType,
+      })),
+      totalBytes: files.reduce((n, [, c]) => n + Buffer.byteLength(c), 0),
+    });
+    return { ...manifest, manifest: manifest.canonicalManifest, outDir, durationMs: 0, warnings: [] };
+  }
+
+  const base2dProfile: PlaytestProfile = {
+    engineId: "phaser-2d",
+    skeletonId: "blank",
+    archetypeId: "custom-2d-runtime",
+    gameplayMode: "generic-interactive",
+    visualGateMode: "visual-review-v2",
+    defaultSeed: 42,
+    defaultSceneId: "storm",
+    requiresWebGL: false,
+    requireHardware3D: false,
+    requiresPressMakeHook: true,
+    bootTimeoutMs: 10_000,
+    mandatoryAssertions: [
+      "boot_no_errors",
+      "no_horizontal_overflow",
+      "seed_and_scene_bound",
+      "start_transitions_to_playing",
+      "real_input_moves_player",
+      "restart_resets_state_cleanly",
+    ],
+    viewports: [
+      { id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false },
+      { id: "mobile", width: 390, height: 844, isMobile: true, hasTouch: true },
+    ],
+    experienceProbe: {
+      action: "Enable storm sound",
+      expected: "Sound unlocks and plays audibly",
+      metric: { name: "soundStarted", equals: true },
+      settleMs: 220,
+      desktop: [{ type: "key", code: "KeyM", holdMs: 120 }],
+      mobile: [{ type: "tap", at: { target: "sound" }, holdMs: 120 }],
+    },
+  };
+
+  try {
+    // 1. 2D fixture: Retained audio unlock on restart (keyboard on desktop + touch on mobile) -> PASSES both restart and audio_responsiveness!
+    const retainedArtifact = await build2dFixture("2d-retained", { mode: "retained-unlock" });
+    const retainedEv = await runner.run({
+      artifact: retainedArtifact,
+      profile: base2dProfile,
+      seed: 42,
+      startSceneId: "storm",
+      evidenceOutputDir: path.join(root, "ev-2d-retained"),
+      evidenceBaseDir: root,
+    });
+    expect(retainedEv.assertions.filter((a) => !a.passed && a.mandatory)).toEqual([]);
+    expect(retainedEv.promotable, JSON.stringify(retainedEv.qualityAssessment?.rejectionReasons)).toBe(true);
+    expect(retainedEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(true);
+
+    // 2. 2D fixture: Clean relock on restart -> PASSES restart AND audio_responsiveness via pre-restart gesture unlock provenance!
+    const relockArtifact = await build2dFixture("2d-relock", { mode: "clean-relock" });
+    const relockEv = await runner.run({
+      artifact: relockArtifact,
+      profile: base2dProfile,
+      seed: 42,
+      startSceneId: "storm",
+      evidenceOutputDir: path.join(root, "ev-2d-relock"),
+      evidenceBaseDir: root,
+    });
+    expect(relockEv.assertions.filter((a) => !a.passed && a.mandatory)).toEqual([]);
+    expect(relockEv.promotable, JSON.stringify(relockEv.qualityAssessment?.rejectionReasons)).toBe(true);
+    const relockAudio = relockEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness");
+    expect(relockAudio?.passed).toBe(true);
+    expect(relockAudio?.detail).toContain("verified pre-restart gesture unlock vs independent idle");
+
+    // 3. 2D negative: Silent graph claiming fake cues -> FAILS audio_responsiveness and host_audio_matches_report!
+    const silentArtifact = await build2dFixture("2d-silent", { mode: "silent-graph" });
+    const silentEv = await runner.run({
+      artifact: silentArtifact,
+      profile: { ...base2dProfile, viewports: base2dProfile.viewports.slice(0, 1) },
+      seed: 42,
+      startSceneId: "storm",
+      evidenceOutputDir: path.join(root, "ev-2d-silent"),
+      evidenceBaseDir: root,
+    });
+    expect(silentEv.promotable).toBe(false);
+    expect(silentEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
+    expect(silentEv.assertions.some((a) => a.id === "host_audio_matches_report" && !a.passed)).toBe(true);
+
+    // 4. 2D negative: Idle-only music (BGM started before action, zero new cues on action, relocked on reset) -> FAILS audio_responsiveness!
+    const idleMusicArtifact = await build2dFixture("2d-idle-music", { mode: "idle-only-music" });
+    const idleMusicEv = await runner.run({
+      artifact: idleMusicArtifact,
+      profile: { ...base2dProfile, viewports: base2dProfile.viewports.slice(0, 1) },
+      seed: 42,
+      startSceneId: "storm",
+      evidenceOutputDir: path.join(root, "ev-2d-idle-music"),
+      evidenceBaseDir: root,
+    });
+    expect(idleMusicEv.promotable).toBe(false);
+    expect(idleMusicEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
+
+    // Music can also continue across a clean restart. Its cumulative peak still belongs to start.
+    const continuousMusic = await build2dFixture("2d-continuous-music", { mode: "idle-only-music", keepIdleMusic: true });
+    const musicEv = await runner.run({
+      artifact: continuousMusic,
+      profile: { ...base2dProfile, viewports: base2dProfile.viewports.slice(0, 1) },
+      seed: 42, startSceneId: "storm",
+      evidenceOutputDir: path.join(root, "ev-2d-continuous-music"), evidenceBaseDir: root,
+    });
+    expect(musicEv.assertions.filter(a => a.mandatory && !a.passed)).toEqual([]);
+    expect(musicEv.qualityAssessment?.checks.find(c => c.id === "audio_responsiveness")?.passed).toBe(false);
+    expect(musicEv.promotable).toBe(false);
+
+    // 5. 2D negative: Non-reset audioCueCount on restart -> FAILS restart_resets_state_cleanly!
+    const leakCueArtifact = await build2dFixture("2d-leak-cue", { mode: "leak-cue-on-restart" });
+    const leakCueEv = await runner.run({
+      artifact: leakCueArtifact,
+      profile: { ...base2dProfile, viewports: base2dProfile.viewports.slice(0, 1) },
+      seed: 42,
+      startSceneId: "storm",
+      evidenceOutputDir: path.join(root, "ev-2d-leak-cue"),
+      evidenceBaseDir: root,
+    });
+    expect(leakCueEv.promotable).toBe(false);
+    const restartAssert = leakCueEv.assertions.find((a) => a.id === "restart_resets_state_cleanly");
+    expect(restartAssert?.passed).toBe(false);
+    expect(restartAssert?.message).toContain("audioCueCount");
+
+    // 6. Delayed visible state on BOTH native desktop and mobile action PNGs + baseline without wait keeps unchanged capture count
+    const delayedArtifact = await build2dFixture("2d-delayed", { mode: "delayed-visual", delayedEventTick: 45 });
+    const delayedEvDir = path.join(root, "ev-2d-delayed");
+    const delayedEv = await runner.run({
+      artifact: delayedArtifact,
+      profile: {
+        ...base2dProfile,
+        experienceProbe: {
+          action: "Enable sound and wait for delayed event",
+          expected: "Sound starts and bright orange milestone appears",
+          metric: { name: "soundStarted", equals: true },
+          settleMs: 200,
+          desktop: [
+            { type: "key", code: "KeyM", holdMs: 120 },
+            { type: "wait", until: { condition: { operator: "eq", metric: "eventVisible", value: true }, timeoutMs: 8_000 } },
+          ],
+          mobile: [
+            { type: "tap", at: { target: "sound" }, holdMs: 120 },
+            { type: "wait", until: { condition: { operator: "eq", metric: "eventVisible", value: true }, timeoutMs: 8_000 } },
+          ],
+        },
+      },
+      seed: 42,
+      startSceneId: "storm",
+      evidenceOutputDir: delayedEvDir,
+      evidenceBaseDir: root,
+    });
+    expect(delayedEv.promotable, JSON.stringify(delayedEv.qualityAssessment?.rejectionReasons)).toBe(true);
+    const orangeFraction = (bytes: Buffer) => {
+      const { pixels, channels } = decodeStandardPngRgba(bytes);
+      let orange = 0;
+      const total = pixels.length / channels;
+      for (let i = 0; i < pixels.length; i += channels) {
+        if (pixels[i]! > 220 && pixels[i + 1]! > 90 && pixels[i + 1]! < 160 && pixels[i + 2]! < 40) orange += 1;
+      }
+      return orange / total;
+    };
+    expect(delayedEv.visualReviewManifests?.map(m => m.viewport.id)).toEqual(["desktop", "mobile"]);
+    for (const { id, width, height } of base2dProfile.viewports) {
+      const manifest = delayedEv.visualReviewManifests!.find(m => m.viewport.id === id)!;
+      const action = manifest.frames.find(f => f.kind === "hud_frame" && f.cameraLabel === "hud-action")!;
+      const bytes = await readFile(path.join(delayedEvDir, "frames", `03-${id}-action.png`));
+      expect(action.sha256Hex).toBe(sha256Hex(bytes));
+      expect((await verifyVisualReviewEvidenceManifestFiles(manifest, root)).ok).toBe(true);
+      const png = decodeStandardPngRgba(bytes);
+      expect([png.width, png.height]).toEqual([width, height]);
+      expect(orangeFraction(bytes)).toBeGreaterThan(0.1);
+      expect(orangeFraction(await readFile(path.join(delayedEvDir, "frames", `02-${id}-before-input.png`)))).toBe(0);
+    }
+    // Baseline capture count without wait matches delayed run capture count (no extra frame roles invented)
+    expect(delayedEv.visualReviewManifests?.map((m) => m.frames.length)).toEqual(
+      retainedEv.visualReviewManifests?.map((m) => m.frames.length),
+    );
+
+    // The long wait also extends control A. Cancellation must interrupt that idle run.
+    const abortController = new AbortController();
+    const cancelTimer = setTimeout(() => abortController.abort(new Error("user_cancelled")), 1200);
+    try {
+      await expect(
+        runner.run({
+          artifact: delayedArtifact,
+          profile: {
+            ...base2dProfile,
+            viewports: base2dProfile.viewports.slice(0, 1),
+            experienceProbe: {
+              action: "Wait for unreachable milestone",
+              expected: "Cancelled before timeout",
+              metric: { name: "soundStarted", equals: true },
+              desktop: [
+                { type: "key", code: "KeyM", holdMs: 80 },
+                { type: "wait", until: { condition: { operator: "gte", metric: "elapsedSeconds", value: 999 }, timeoutMs: 12_000 } },
+              ],
+              mobile: [
+                { type: "tap", at: { target: "sound" }, holdMs: 80 },
+                { type: "wait", until: { condition: { operator: "gte", metric: "elapsedSeconds", value: 999 }, timeoutMs: 12_000 } },
+              ],
+            },
+          },
+          seed: 42,
+          startSceneId: "storm",
+          evidenceOutputDir: path.join(root, "ev-2d-cancelled"),
+          evidenceBaseDir: root,
+          signal: abortController.signal,
+        }),
+      ).rejects.toThrow();
+    } finally {
+      clearTimeout(cancelTimer);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120_000);
+
+it("item354 verifies pre-restart gesture audio after clean relock in a real 3D Chromium fixture", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pm-item354-three-audio-"));
+  const runner = new PlaywrightPlaytestRunner();
+  try {
+    const moduleUrl = new URL("../../engines/three-3d/dist/index.js", import.meta.url).href;
+    const { Three3DEngineAdapter } = await import(moduleUrl);
+    const threeEngine = new Three3DEngineAdapter();
+    const threeWorkspace = path.join(root, "three-locked");
+    await threeEngine.scaffold(threeWorkspace, "blank", "Storm3D");
+    const threeMainPath = path.join(threeWorkspace, "src/main.ts");
+    const origThreeMain = await readFile(threeMainPath, "utf8");
+    const patchedThreeMain = 'import * as THREE from "three";\n' + origThreeMain
+      .replace(
+        "  let actionCount = 0;",
+        `  let actionCount = 0;
+  let soundStarted = false;
+  let audioUnlocked = false;
+  let audioContextState = "locked";
+  let audioMuted = true;
+  let audioCueCount = 0;
+  let audioOutputPeak = 0;
+  let ac: AudioContext | null = null;
+  let gainNode: GainNode | null = null;
+  function unlockCustomAudio() {
+    if (soundStarted) return;
+    soundStarted = true;
+    const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!ac) {
+      ac = new Ctor();
+      gainNode = ac.createGain();
+      gainNode.gain.value = 0.3;
+      const osc = ac.createOscillator();
+      osc.frequency.value = 280;
+      osc.connect(gainNode);
+      gainNode.connect(ac.destination);
+      osc.start();
+    } else if (gainNode) {
+      gainNode.gain.value = 0.3;
+    }
+    if (ac.state === "suspended") void ac.resume();
+    audioUnlocked = true;
+    audioContextState = "running";
+    audioMuted = false;
+    audioCueCount += 1;
+    audioOutputPeak = 0.3;
+  }`,
+      )
+      .replace(
+        "onInit(_ctx) {",
+        `onInit(ctx) {
+        ctx.scene.background = new THREE.Color(0x1f3552);
+        const mark = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 1.4),
+          new THREE.MeshBasicMaterial({ color: 0xff8833 }));
+        mark.position.x = -0.55;
+        ctx.scene.add(mark);
+        ctx.setFocalObject(mark);
+      },
+      onFrame(ctx) {
+        const mark = ctx.scene.children[0]!;
+        mark.position.x = soundStarted ? 0.55 : -0.55;`,
+      )
+      .replace(
+        "onReset() { actionCount = 0; },",
+        `onReset() {
+        actionCount = 0;
+        soundStarted = false;
+        audioCueCount = 0;
+        audioUnlocked = false;
+        audioContextState = "locked";
+        audioMuted = true;
+        audioOutputPeak = 0;
+        if (gainNode) gainNode.gain.value = 0;
+        if (ac && ac.state === "running") void ac.suspend();
+      },`,
+      )
+      .replace(
+        "getState() { return { metrics: { actionCount } }; },",
+        "getState() { return { metrics: { actionCount, soundStarted, audioUnlocked, audioContextState, audioMuted, audioCueCount, audioOutputPeak } }; },",
+      )
+      .replace(
+        'if (event.code !== "Space" || event.repeat || event.defaultPrevented || game.phase !== "playing") return;',
+        'if (event.code !== "KeyM" || event.repeat || event.defaultPrevented || game.phase !== "playing") return;',
+      )
+      .replace(
+        'if (game.phase === "playing") game.context.setStatusText(String(++actionCount));',
+        'if (game.phase === "playing") { unlockCustomAudio(); game.context.setStatusText(String(++actionCount)); }',
+      );
+    await writeFile(threeMainPath, patchedThreeMain, "utf8");
+    const threeArtifact = await threeEngine.build(threeWorkspace, path.join(root, "three-out"), { timeoutMs: 30_000 });
+    const threeProfile: PlaytestProfile = {
+      ...threeEngine.playtestProfile({ skeletonId: "blank", archetypeId: "generic-interactive" }),
+      visualGateMode: "visual-review-v2",
+      lookPreset: "stylized-cel",
+      experienceProbe: {
+        action: "Unlock 3D storm audio",
+        expected: "3D sound unlocks and boat shifts",
+        metric: { name: "soundStarted", equals: true },
+        settleMs: 220,
+        desktop: [{ type: "key", code: "KeyM", holdMs: 120 }],
+        mobile: [{ type: "tap", at: { target: "action" }, holdMs: 120 }],
+      },
+    };
+    const threeEv = await runner.run({
+      artifact: threeArtifact,
+      profile: threeProfile,
+      seed: 42,
+      startSceneId: "main",
+      evidenceOutputDir: path.join(root, "ev-3d-relock"),
+      evidenceBaseDir: root,
+    });
+    expect(threeEv.assertions.filter((a) => !a.passed && a.mandatory)).toEqual([]);
+    expect(threeEv.promotable, JSON.stringify(threeEv.qualityAssessment?.rejectionReasons)).toBe(true);
+    expect(threeEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.detail)
+      .toContain("verified pre-restart gesture unlock vs independent idle");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 90_000);

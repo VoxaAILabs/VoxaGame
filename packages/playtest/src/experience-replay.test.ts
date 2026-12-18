@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ExperienceProbeSchema, type GameSnapshot, type InputTraceStep, type ViewportPreset } from "@pressmake/protocol";
 import { compareBehavior } from "./frame-cadence.js";
-import { replayExperience, summarizeBehavior } from "./experience-replay.js";
+import { replayControlDuration, replayExperience, summarizeBehavior } from "./experience-replay.js";
 
 const view: ViewportPreset = { id: "desktop", width: 1280, height: 720, hasTouch: false, isMobile: false };
 const until = { condition: { operator: "gte", metric: "gates", value: 1 }, timeoutMs: 250 };
@@ -71,5 +71,93 @@ describe("bounded native-input replay", () => {
     await expect(replayExperience(probe, { ...view, id: "mobile", hasTouch: true, isMobile: true }, mobile, []))
       .rejects.toThrow(/timed out/);
     expect(mobile.calls).toEqual(["touchStart", "touchEnd"]);
+  });
+
+  it("supports a delayed passive wait up to 12000ms, exits immediately on match, times out honestly, and honors cancellation while keeping ordinary probe timing unchanged", async () => {
+    const shortProbe = ExperienceProbeSchema.parse({
+      action: "toggle sound",
+      expected: "sound starts",
+      desktop: [{ type: "key", code: "KeyM", holdMs: 100 }],
+      mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 }, holdMs: 100 }],
+      metric: { name: "soundStarted", equals: true },
+      settleMs: 100,
+    });
+    const delayedProbe = ExperienceProbeSchema.parse({
+      action: "toggle sound and observe overboard fall",
+      expected: "sound starts and paddler falls overboard at 8.5s",
+      desktop: [
+        { type: "key", code: "KeyM", holdMs: 100 },
+        { type: "wait", until: { condition: { operator: "gte", metric: "elapsedSeconds", value: 8.5 }, timeoutMs: 10_000 } },
+      ],
+      mobile: [
+        { type: "tap", at: { x: 0.5, y: 0.5 }, holdMs: 100 },
+        { type: "wait", until: { condition: { operator: "gte", metric: "elapsedSeconds", value: 8.5 }, timeoutMs: 10_000 } },
+      ],
+      metric: { name: "soundStarted", equals: true },
+      settleMs: 100,
+    });
+    expect(replayControlDuration(shortProbe, view)).toBe(1700);
+    expect(replayControlDuration(delayedProbe, view)).toBe(1700 + 150 + 10_000);
+
+    // 1. Exits as soon as delayed metric matches without consuming full 10_000ms budget
+    let elapsedSeconds = 0;
+    let soundStarted = false;
+    let tick = 0;
+    let totalPausedMs = 0;
+    const fastMatchDriver = {
+      send: async (_name: string, command: { type: string }) => {
+        if (command.type === "rawKeyDown") soundStarted = true;
+      },
+      evaluate: async () => null,
+      pause: async (ms: number) => {
+        totalPausedMs += ms;
+        tick += 1;
+        if (tick >= 4) elapsedSeconds = 8.6;
+      },
+      readSnapshot: async (): Promise<GameSnapshot> => ({
+        schemaVersion: 1, phase: "playing", sceneId: "storm", seed: 42, tick,
+        metrics: { soundStarted, elapsedSeconds }, recentEvents: [], objects: [],
+      }),
+    };
+    const msg = await replayExperience(delayedProbe, view, fastMatchDriver, []);
+    expect(msg).toContain("Observed soundStarted");
+    expect(totalPausedMs).toBeLessThan(1500);
+
+    // 2. Real timeout does NOT label condition as observed
+    let timeoutTick = 0;
+    const timeoutProbe = ExperienceProbeSchema.parse({
+      ...delayedProbe,
+      desktop: [
+        { type: "key", code: "KeyM", holdMs: 20 },
+        { type: "wait", until: { condition: { operator: "gte", metric: "elapsedSeconds", value: 8.5 }, timeoutMs: 150 } },
+      ],
+    });
+    await expect(replayExperience(timeoutProbe, view, {
+      send: async () => {},
+      evaluate: async () => null,
+      pause: async (ms) => { await new Promise((r) => setTimeout(r, ms)); timeoutTick += 1; },
+      readSnapshot: async (): Promise<GameSnapshot> => ({
+        schemaVersion: 1, phase: "playing", sceneId: "storm", seed: 42, tick: timeoutTick,
+        metrics: { soundStarted: true, elapsedSeconds: 3.0 }, recentEvents: [], objects: [],
+      }),
+    }, [])).rejects.toThrow(/timed out after 150 ms/i);
+
+    // 3. Cancellation via AbortSignal aborts wait cleanly without waiting for timeout
+    const ac = new AbortController();
+    let cancelPolls = 0;
+    await expect(replayExperience(delayedProbe, view, {
+      send: async () => {},
+      evaluate: async () => null,
+      pause: async () => {
+        cancelPolls += 1;
+        if (cancelPolls >= 2) ac.abort(new Error("cancelled"));
+        if (ac.signal.aborted) throw ac.signal.reason;
+      },
+      readSnapshot: async (): Promise<GameSnapshot> => ({
+        schemaVersion: 1, phase: "playing", sceneId: "storm", seed: 42, tick: cancelPolls,
+        metrics: { soundStarted: true, elapsedSeconds: 1.0 }, recentEvents: [], objects: [],
+      }),
+    }, [])).rejects.toThrow(/cancelled/);
+    expect(cancelPolls).toBe(2);
   });
 });
