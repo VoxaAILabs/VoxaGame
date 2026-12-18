@@ -4,6 +4,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { LocalCasStore } from "@pressmake/core";
 import { Phaser2DEngineAdapter } from "@pressmake/engine-phaser-2d";
+import { Three3DEngineAdapter } from "@pressmake/engine-three-3d";
+import { CompilationReceiptCache } from "../../session/compilation-receipt-cache.js";
 import { DesignConstraintsSchema, formatCreatorJsonFileSchemaHint } from "@pressmake/protocol";
 import {
   buildCandidateInspectionOp,
@@ -79,6 +81,43 @@ it("separates the author revision from the prepared build and rejects a mismatch
   const build = engine.build.bind(engine);
   engine.build = async (...args) => ({ ...await build(...args), builtFromSourceRev: original });
   await expect(inspect("invalid")).rejects.toThrow(/source/i);
+});
+
+it.each(["phaser", "three"])("retains compiler locations from %s without exposing staging roots", async name => {
+  const dir = await makeTempDir("pm-compile-location-");
+  const workspace = path.join(dir, "source");
+  const store = new LocalCasStore(path.join(dir, "cas"));
+  const engine = name === "three" ? new Three3DEngineAdapter() : new Phaser2DEngineAdapter();
+  await engine.scaffold(workspace, "blank", "Broken");
+  const code = "const PULSE_COMPILE_MARK = ;";
+  await writeFile(path.join(workspace, "src/main.ts"), "\n\n" + code);
+  const cache = new CompilationReceiptCache();
+  try {
+    for (const cached of [true, false]) {
+      const result = await buildCandidateInspectionOp({ store, engine }, workspace, path.join(dir, String(cached)),
+        undefined, undefined, cached ? cache : undefined);
+      if (!("errors" in result)) throw new Error("Invalid source built");
+      expect(result.errors).toContain('BUNDLE_ERROR (src/main.ts:3:' + code.length + '): Unexpected ";"');
+      expect(result.errors.join(" ")).not.toMatch(/pressmake-immutable-src|pm-compile|source-|\bprivate\//);
+    }
+  } finally {
+    await cache.dispose();
+  }
+});
+
+it("does not infer paths from unknown snapshots or remove source syntax", () => {
+  const source = path.resolve("known");
+  const message = 'Unexpected ";" in x?.a ?? (y / z)';
+  const format = (file: string, root?: string) => formatCandidateValidationErrors([{
+    severity: "error", code: "BUNDLE_ERROR", file, line: 3, column: 2, message,
+  }], root);
+  const trusted = "pressmake-immutable-src:" + path.join(source, "src/main.ts");
+  expect(format(trusted, source)).toEqual(["BUNDLE_ERROR (src/main.ts:3:2): " + message]);
+  expect(format(trusted)).toEqual(["BUNDLE_ERROR: " + message]);
+  for (const unsafe of [source + "-other/src/main.ts", source + "/../src/main.ts", "C:\\private\\src\\main.ts",
+    "pressmake-immutable-src:/tmp/unowned/src/main.ts", "file:///tmp/unowned/src/main.ts", "../src/main.ts"]) {
+    expect(format(unsafe, source)).toEqual(["BUNDLE_ERROR: " + message]);
+  }
 });
 
 describe("candidate-build SCHEMA_INVALID minimal JSON schema hints", () => {

@@ -1,5 +1,5 @@
-import { createTempWorkspace, healthyTempRoot } from "@pressmake/core";
-import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createTempWorkspace, healthyTempRoot, projectDiagnostic } from "@pressmake/core";
+import { cp, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { copyTrackedWorkspace, type OrchestratorCompilationProvider } from "@pressmake/core";
 import path from "node:path";
 import {
@@ -530,13 +530,17 @@ export class CompilationReceiptCache {
             : undefined;
           controller.signal.throwIfAborted();
           requireWaiter(waiters);
+          // Only this copy was given to the compiler. Resolve its locations
+          // before the snapshot is removed or a receipt crosses workspaces.
+          const sourceRoot = validation.issues.length ? await realpath(snapshotDir) : undefined;
+          const diagnostics = validation.issues.map(issue => projectDiagnostic(issue, sourceRoot));
           const receipt = CompilationReceiptSchema.parse({
             schemaVersion: 1, receiptId: key, inputIdentity: identity.inputIdentity,
-            sourceRev: identity.sourceRev, validation,
+            sourceRev: identity.sourceRev, validation: { ...validation, issues: diagnostics },
             ...(artifact ? { artifactDigestHex: artifact.artifactDigestHex,
               artifactDigestLabel: artifact.artifactDigestLabel, artifactManifest: artifact.manifest,
               buildDurationMs: artifact.durationMs } : {}),
-            warnings: artifact?.warnings ?? [], diagnostics: validation.issues,
+            warnings: artifact?.warnings ?? [], diagnostics,
             createdAt: new Date().toISOString(),
           });
           const compiled: CachedCompilationEntry = { receipt,

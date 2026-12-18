@@ -2244,7 +2244,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   baselineRevision: bestRevision, baselineSourceRev: baseSourceRev,
                   baselineArtifactDigestHex: bestArtifactDigestHex, casVersion: bestCasVersion,
                   outcome, recordedAt: new Date().toISOString(), ...(comparison ? { comparison } : {}),
-                  error: (unmetNote || signalReason || outcome).slice(0, 1000),
+                  error: (sanitizeLocalPathsForStorage(unmetNote || signalReason) || outcome).slice(0, 1000),
                   assetJobKeys: Array.from(assets.staged.values(), a => a.jobKey).slice(0, 64),
                 };
                 if (workspace && path.resolve(workspace) !== path.resolve(ctx.canonicalWorkspaceDir)) {

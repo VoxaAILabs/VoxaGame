@@ -23,6 +23,7 @@ export * from "./voxa-humanoid-skeleton.js";
 export * from "./humanoid-rig/index.js";
 export * from "./track-classifier.js";
 export * from "./compilation-provider.js";
+export * from "./validation-diagnostics.js";
 export * from "./orchestrator.js";
 export * from "./chat-history.js";
 export * from "./media-workshop.js";

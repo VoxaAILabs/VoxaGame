@@ -1097,7 +1097,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
         issues.push(...err.issues);
       } else {
         const esbErr = err as {
-          errors?: Array<{ text: string; location?: { file?: string; line?: number } }>;
+          errors?: Array<{ text: string; location?: { file?: string; line?: number; column?: number } }>;
         };
         if (Array.isArray(esbErr.errors) && esbErr.errors.length > 0) {
           for (const e of esbErr.errors) {
@@ -1107,6 +1107,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
               message: e.text,
               ...(e.location?.file ? { file: e.location.file } : {}),
               ...(e.location?.line ? { line: e.location.line } : {}),
+              ...(e.location?.column !== undefined ? { column: e.location.column + 1 } : {}),
             });
           }
         } else {
@@ -1401,7 +1402,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
         issues.push(...err.issues);
       } else {
         const esbErr = err as {
-          errors?: Array<{ text: string; location?: { file?: string; line?: number } }>;
+          errors?: Array<{ text: string; location?: { file?: string; line?: number; column?: number } }>;
         };
         if (Array.isArray(esbErr.errors) && esbErr.errors.length > 0) {
           for (const e of esbErr.errors) {
@@ -1411,6 +1412,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
               message: e.text,
               ...(e.location?.file ? { file: e.location.file } : {}),
               ...(e.location?.line ? { line: e.location.line } : {}),
+              ...(e.location?.column !== undefined ? { column: e.location.column + 1 } : {}),
             });
           }
         } else {

@@ -1,6 +1,6 @@
-import { resolveHealthyTempDir } from "@pressmake/core";
+import { formatProjectDiagnostic, resolveHealthyTempDir } from "@pressmake/core";
 import { renameSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -253,7 +253,7 @@ function messageAlreadyHasSchemaHint(text: string, relPath: string, hint: string
   return false;
 }
 
-export function formatCandidateValidationErrors(issues: readonly ValidationIssue[]): string[] {
+export function formatCandidateValidationErrors(issues: readonly ValidationIssue[], sourceRoot?: string): string[] {
   const errorIssues = issues.filter((i) => i.severity === "error");
   const existingText = errorIssues.map(issue => issue.message).join("\n");
   const lines: string[] = [];
@@ -261,9 +261,7 @@ export function formatCandidateValidationErrors(issues: readonly ValidationIssue
   const hintsToAppend: string[] = [];
 
   for (const issue of errorIssues) {
-    const fileLabel = issue.file?.trim().replace(/\\/g, "/").replace(/^\.\//, "");
-    const prefix = fileLabel ? `${issue.code} (${fileLabel})` : issue.code;
-    lines.push(`${prefix}: ${issue.message}`);
+    lines.push(formatProjectDiagnostic(issue, sourceRoot));
 
     if (issue.code === "SCHEMA_INVALID") {
       const relPath = normalizeSchemaFilePath(issue.file, issue.message);
@@ -339,14 +337,14 @@ export async function buildCandidateInspectionOp(
       .filter(issue => issue.path[0] === "experienceProbe")
       .map(issue => ({ severity: "error", code: "SCHEMA_INVALID", file: "design-constraints.json",
         message: issue.path.join(".") + ": " + issue.message }));
-    const validationErrors = (issues: readonly ValidationIssue[]) => formatCandidateValidationErrors(
+    const validationErrors = async (issues: readonly ValidationIssue[]) => formatCandidateValidationErrors(
       issues.some(issue => issue.code === "SCHEMA_INVALID" && issue.message.includes("experienceProbe"))
-        ? issues : [...issues, ...probeIssues]);
+        ? issues : [...issues, ...probeIssues], await realpath(workCopy));
     const outDir = path.join(tmpBase, "out");
     const checkedFailure = async (issues: readonly ValidationIssue[]) => {
       signal?.throwIfAborted();
       await ctx.store.verifyWorkspaceMatchesSourceRev(workCopy, preparedSourceDigest);
-      return { errors: validationErrors(issues), candidateSourceDigest: copied, preparedSourceDigest };
+      return { errors: await validationErrors(issues), candidateSourceDigest: copied, preparedSourceDigest };
     };
     const checkedBuild = async (artifact: BuiltArtifact) => {
       signal?.throwIfAborted();

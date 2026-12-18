@@ -1025,6 +1025,13 @@ describe("Background refinement promotion", () => {
                 .toEqual(["candidateSourceDigest=" + digest]);
               const archive = await loadCreationJobReceipt(dir);
               expect(archive?.refinementFailures?.at(-1)?.candidateSourceRev).toBe(digest);
+              if (badBuild) {
+                const archived = archive?.refinementFailures?.at(-1)?.error;
+                for (const message of [archived, req.repairFeedback.summary]) {
+                  expect(message).toMatch(/BUNDLE_ERROR \(src\/main\.ts:1:\d+\)/);
+                  expect(message).not.toMatch(/pressmake-immutable-src|pm-compile-receipts/);
+                }
+              }
               expect(req.stageRouting.jobId).toBe(archive?.jobId);
               expect(req.stageRouting.projectSessionId).toBeTruthy();
               expect(req.stageRouting.projectSessionId).toBe(originalAuthor?.stageRouting?.projectSessionId);

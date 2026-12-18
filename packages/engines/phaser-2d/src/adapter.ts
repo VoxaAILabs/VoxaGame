@@ -710,7 +710,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
     } catch (err) {
       if (limits.signal?.aborted || (err instanceof Error && err.name === "AbortError")) throw err;
       const esbErr = err as {
-        errors?: Array<{ text: string; location?: { file?: string; line?: number } }>;
+        errors?: Array<{ text: string; location?: { file?: string; line?: number; column?: number } }>;
       };
       if (Array.isArray(esbErr.errors) && esbErr.errors.length > 0) {
         for (const e of esbErr.errors) {
@@ -720,6 +720,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
             message: e.text,
             ...(e.location?.file ? { file: e.location.file } : {}),
             ...(e.location?.line ? { line: e.location.line } : {}),
+            ...(e.location?.column !== undefined ? { column: e.location.column + 1 } : {}),
           });
         }
       } else {
@@ -928,7 +929,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
     } catch (err) {
       if (limits.signal?.aborted || (err instanceof Error && err.name === "AbortError")) throw err;
       const esbErr = err as {
-        errors?: Array<{ text: string; location?: { file?: string; line?: number } }>;
+        errors?: Array<{ text: string; location?: { file?: string; line?: number; column?: number } }>;
       };
       if (Array.isArray(esbErr.errors) && esbErr.errors.length > 0) {
         for (const e of esbErr.errors) {
@@ -938,6 +939,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
             message: e.text,
             ...(e.location?.file ? { file: e.location.file } : {}),
             ...(e.location?.line ? { line: e.location.line } : {}),
+            ...(e.location?.column !== undefined ? { column: e.location.column + 1 } : {}),
           });
         }
       } else {

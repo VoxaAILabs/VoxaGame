@@ -1,4 +1,5 @@
 import { requiresExperienceProbe, formatExperienceProbeSchemaHint } from "@pressmake/protocol";
+import { formatProjectDiagnostic } from "./validation-diagnostics.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
@@ -1656,9 +1657,10 @@ export class TurnOrchestrator {
               }
             }
             if (!buildStageFailure && !validation.ok) {
+              const sourceRoot = await realpath(buildStaging.stagingWorkspace);
               const details = validation.issues
                 .filter((i) => i.severity === "error")
-                .map((i) => `${i.code}: ${i.message}`);
+                .map((i) => formatProjectDiagnostic(i, sourceRoot));
               const msg = details.join("; ");
               safeEmit({
                 type: "build_finished",
