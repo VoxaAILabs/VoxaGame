@@ -644,6 +644,7 @@ export class CodexCodingSession implements CodingSession {
   private lastMaterializationStrategy: "in-place" | "isolated-copy" | null = null;
   private lastWarmServerReused = false;
   private lastThreadForked = false;
+  private lastForkRequested = false;
   private successfulHostActions = 0;
   private processExits: CodexProcessDiagnostic[] = [];
   private probeFailures: string[] = [];
@@ -674,6 +675,7 @@ export class CodexCodingSession implements CodingSession {
     materializationStrategy: "in-place" | "isolated-copy" | null;
     warmServerReused: boolean;
     threadForked: boolean;
+    forkRequested: boolean;
     repairIdentity?: string;
     repairProvider?: string;
     repairProgress: ReturnType<RepairProgress["summary"]>;
@@ -686,6 +688,7 @@ export class CodexCodingSession implements CodingSession {
       materializationStrategy: this.lastMaterializationStrategy,
       warmServerReused: this.lastWarmServerReused,
       threadForked: this.lastThreadForked,
+      forkRequested: this.lastForkRequested,
       ...(this.repairIdentity ? { repairIdentity: this.repairIdentity } : {}),
       ...(this.repairProvider ? { repairProvider: this.repairProvider } : {}),
       repairProgress: this.repairProgress.summary(),
@@ -736,6 +739,7 @@ export class CodexCodingSession implements CodingSession {
     this.activeAttempt = attempt;
     this.successfulHostActions = 0;
     this.lastThreadForked = false;
+    this.lastForkRequested = false;
     this.repairProgress = new RepairProgress();
     this.repairIdentity = undefined;
     this.repairProvider = undefined;
@@ -1661,6 +1665,7 @@ export class CodexCodingSession implements CodingSession {
         } | null = null;
 
         if (tryFork) {
+          this.lastForkRequested = true;
           try {
             started = await server.request(
               "thread/fork",

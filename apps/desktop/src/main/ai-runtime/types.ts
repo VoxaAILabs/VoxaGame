@@ -226,6 +226,7 @@ export interface SessionBinding {
 /** Owned by the pinned creation job in Main. No history goes through IPC. */
 export interface PrivateRepairSlot {
   authority: AbortController;
+  turnToken?: string;
   pending?: {
     binding: SessionBinding;
     snapshotHash: string;

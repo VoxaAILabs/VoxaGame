@@ -30,7 +30,7 @@ async function setup(engineId: ProjectMeta["engineId"] = "three-3d", explicit?: 
   const store = new LocalCasStore(root);
   const digest = () => store.computeSourceDigest(workspaceDir);
   const calls: { method: string; params: Record<string, any> }[] = [];
-  const service = { account: "author", model: "cli-selected", reroute: "", reject: false };
+  const service = { account: "author", model: "cli-selected", reroute: "", reject: false, turnFailure: false };
   vi.spyOn(CodexServerPool.prototype, "acquire").mockImplementation(async ({ handlers, executionPolicy }) => {
     const policy = executionPolicy!(privateTmpDir);
     const server = {
@@ -49,6 +49,7 @@ async function setup(engineId: ProjectMeta["engineId"] = "three-3d", explicit?: 
             writableRoots: [params.cwd, privateTmpDir], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true },
         };
         if (method === "turn/start") {
+          if (service.turnFailure) throw new Error("lost response after sending");
           const turn = { id: randomUUID(), status: "completed" };
           const notify = (name: string, data: object) => handlers.onNotification!(name,
             { threadId: params.threadId, turnId: turn.id, ...data });
@@ -186,6 +187,23 @@ it.each(["account", "unknown account", "default model", "job", "session", "base"
     expect(rpc("turn/start")[1]!.input[0].text).not.toContain("progress-tail");
   },
 );
+
+it("does not retry an ambiguous turn after a successful private fork", async () => {
+  const { invoke, prepare, rpc, service } = await setup();
+  await prepare();
+  service.turnFailure = true;
+  expect((await invoke()).errorMessage).toContain("lost response after sending");
+  expect([rpc("thread/start").length, rpc("thread/fork").length, rpc("turn/start").length]).toEqual([1, 1, 2]);
+});
+
+it("retires a token-bound private draft when the worker releases that token", async () => {
+  const { invoke, prepare, rpc, params } = await setup();
+  params.turnToken = "retiring";
+  await prepare();
+  runtime.releaseTurnPin(params.turnToken);
+  expect((await invoke()).errorMessage).toBeUndefined();
+  expect(rpc("thread/fork")).toHaveLength(0);
+});
 
 it("keeps pinned job settings while retiring restore authority after a settings switch", async () => {
   const { prepare, settings, invoke, rpc } = await setup("three-3d", "original");

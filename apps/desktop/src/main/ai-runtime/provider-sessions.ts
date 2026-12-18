@@ -1704,7 +1704,7 @@ export async function runDesktopAgentTurn(
       isolation: hashBinding([CODEX_MEMORY_ISOLATION_VERSION, settings.codex.projectPermissions[projectId],
         settings.codex.binaryPath, settings.codex.webSearchMode, settings.codex.imageGenerationEnabled,
         settings.acp, refinement, mediaPermissionDigest(mediaPolicy), ...(refinement ? [blocked, routing?.mediaScope,
-          routing?.mediaBudgetAvailable, settings.customInstructions, toolSurface] : [])]),
+          routing?.mediaBudgetAvailable, settings.customInstructions, toolSurface, audioProviders] : [])]),
       tools: hashBinding(buildCodexDynamicToolSpecs({ mode: turnMode, toolSurface,
         engineId: params.project.engineId, callbacks: effectiveHostToolCallbacks, mediaPolicy, blockedMediaKinds: blocked })),
     });
@@ -1807,7 +1807,9 @@ export async function runDesktopAgentTurn(
         ? { ...effectiveRequest, baseRevision: params.request.nextRevision! } : effectiveRequest,
         safeOnEvent, effectiveHostToolCallbacks, { toolSurface, runId });
       const telemetry = activeSession.getLastRunTelemetry();
-      if ((privateContinuation || (refinement && continuity === "continued")) && !telemetry.threadForked) continuity = "fork_declined";
+      if ((privateContinuation || (refinement && continuity === "continued")) && !telemetry.threadForked) {
+        continuity = telemetry.forkRequested ? "fork_declined" : "missing_identity";
+      }
       if (slot && !params.request.repairFeedback && !signal.aborted && result.settled && !result.cancelled &&
           !result.errorMessage && result.snapshot.adapterKind === "codex-cli" && result.snapshot.restoreCapability === "full" &&
           telemetry.repairIdentity && telemetry.repairProvider && result.modelId !== "unknown") {

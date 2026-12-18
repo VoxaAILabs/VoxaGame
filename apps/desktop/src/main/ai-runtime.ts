@@ -373,7 +373,8 @@ export class DesktopAiRuntime {
         const route = ({ projectPermissions, ...config }: AiSettings["codex"]) =>
           JSON.stringify([config, projectPermissions[projectId]]);
         if (saved.activeEngine !== next.activeEngine || saved.customInstructions !== next.customInstructions ||
-            saved.providers?.["codex-cli"]?.enabled !== next.providers?.["codex-cli"]?.enabled ||
+            JSON.stringify(saved.mediaDefaults) !== JSON.stringify(next.mediaDefaults) ||
+            JSON.stringify(saved.providers) !== JSON.stringify(next.providers) ||
             route(saved.codex) !== route(next.codex)) this.retireRepair(pin);
       }
       this.codexProbe = {};
@@ -421,6 +422,9 @@ export class DesktopAiRuntime {
   releaseTurnPin(turnToken?: string): void {
     if (!turnToken) return;
     this.local3dPins.delete(turnToken);
+    for (const pin of this.reviewPins.values()) {
+      if (pin.repairSlot.turnToken === turnToken) this.retireRepair(pin);
+    }
     this.pinnedTurnSettings.delete(turnToken);
     for (const [key, attempt] of this.codexAttempts) {
       if (attempt.turnToken === turnToken) this.codexAttempts.delete(key);
@@ -658,6 +662,7 @@ export class DesktopAiRuntime {
     let release: (() => void) | undefined;
     if (writer) {
       if (this.disposal) throw new Error("Runtime is closing");
+      if (pin && params.turnToken) pin.repairSlot.turnToken = params.turnToken;
       const controller = new AbortController();
       const done = new Promise<void>(resolve => { release = resolve; });
       this.privateWriters.set(writer, { controller, done });
