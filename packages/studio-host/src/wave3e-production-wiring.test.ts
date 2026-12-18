@@ -1409,6 +1409,23 @@ describe("Background refinement promotion", () => {
               .all(revision, evidence.artifactDigestHex).map(row => row.receipt_key).sort()).toEqual(keys);
           }
         } finally { db.close(); journal?.close(); }
+        if (scenario === "second round") {
+          const summary = await host.getRevisionSummary({ ...ids, revision: 2 });
+          expect(summary.origin).toMatchObject({ turnStartRevision: 1, refinementRound: 2, baseCasVersion: 1 });
+          const models = produced.flatMap(job => job.entries);
+          expect(models.length).toBeGreaterThan(0);
+          expect(await host.submitRollback({ ...ids, expectedRevision: 2, expectedCasVersion: 2, targetRevision: 1 }))
+            .toMatchObject({ committed: true, revision: { artifactDigestHex: builds[0] } });
+          for (const model of models) {
+            await expect(readFile(path.join(dir, model.glbRelPath))).rejects.toMatchObject({ code: "ENOENT" });
+          }
+          expect(await host.submitRollback({ ...ids, expectedRevision: 1, expectedCasVersion: 3, targetRevision: 2 }))
+            .toMatchObject({ committed: true, revision: { sourceRev: summary.revision.sourceRev, artifactDigestHex: builds.at(-1) } });
+          for (const model of models) {
+            expect(sha256Hex(await readFile(path.join(dir, model.glbRelPath)))).toBe(model.glbSha256Hex);
+          }
+          expect(authorBases).toHaveLength(2);
+        }
       } finally {
         await host.close();
         await rm(dir, { recursive: true, force: true });

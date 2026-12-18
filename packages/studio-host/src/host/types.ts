@@ -597,6 +597,16 @@ export interface StudioRollbackResult extends TurnExecutionResult {
 }
 
 export interface RevisionDiffSummary {
+  /** Omitted for unbound legacy records. Only turnStartRevision proves grouping within a project. */
+  origin?: {
+    attemptId: string;
+    kind: TurnCommandKind;
+    baseCasVersion: number;
+    turnStartRevision?: number;
+    refinementRound?: number;
+    /** May be inherited when a refinement adds no visible chat entry. */
+    chatHeadId?: string;
+  };
   revision: RevisionRecord;
   previousRevision: RevisionRecord | null;
   configValues: Record<string, number | boolean>;

@@ -65,6 +65,7 @@ import { computeCanonicalFingerprint, sha256Hex } from "@pressmake/protocol/node
 import { buildRefinementTurnPrompt, buildBootstrapTurnPrompt, type AuthorShot } from "../../director/fast-first-playable-director.js";
 import { inferCreationDepthMode, readyLocalAssetTools, StageModelRouter } from "../../director/stage-model-router.js";
 import { stageTitlePoster } from "../title-poster.js";
+import { revisionTurnStart } from "../revision-origin.js";
 import { startDirectorArtwork } from "../director-artwork.js";
 import {
   CreationJobManager,
@@ -2667,6 +2668,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   candidate.summary?.trim() ||
                   `Targeted visual refinement round ${authorRound}`;
                 const expectedCandidateDigest = capturedCandidate.artifactDigestHex;
+                const turnStart = revisionTurnStart(ctx.ledger, ctx.ledger.getRevision(projectId, bestRevision)!);
 
                 let commitRes: TurnExecutionResult | null = null;
                 try {
@@ -2716,7 +2718,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       );
                     },
                     command: {
-                      commandId: `studio-refine-r${authorRound}-${randomUUID().slice(0, 8)}`,
+                      commandId: `studio-refine-r${authorRound}${turnStart ? "-from-v" + turnStart : ""}-${randomUUID().slice(0, 8)}`,
                       projectId: ctx.project.projectId,
                       expectedRevision: bestRevision,
                       expectedCasVersion: bestCasVersion,

@@ -2379,6 +2379,8 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
 
     await criticEntered.promise;
     expect(criticDigests).toEqual([s0Digest]);
+    await expect(host.submitRollback({ ...ids, targetRevision: 2, expectedRevision: 1, expectedCasVersion: 0 }))
+      .rejects.toMatchObject({ code: "CAS_CONFLICT" });
     criticGate.resolve();
     await host.awaitCreationReview();
 
@@ -2399,6 +2401,8 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
     let privateAuthorCalls = 0;
     let s0Digest = "";
     let s1Digest = "";
+    // Short PCM waveform with non-text samples.
+    const sound = Buffer.from("524946462800000057415645666d74201000000001000100401f0000803e00000200100064617461040000000180ff7f", "hex");
 
     const host = new StudioHost({
       playtest: pt.executor,
@@ -2438,6 +2442,8 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
             s0Digest = check0.artifactDigestHex!;
             // Second self-check overwrites the single-slot evidenceCache with S1!
             await writePlayableBlankMain(req.workspaceDir, "v1-working-head-S1");
+            await writeFile(path.join(req.workspaceDir, "src", "scene.png"), makeDistinctPng(71));
+            await writeFile(path.join(req.workspaceDir, "src", "scene.wav"), sound);
             const check1 = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
             expect(check1.promotable, check1.summary).toBe(true);
             s1Digest = check1.artifactDigestHex!;
@@ -2502,6 +2508,35 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
     // Counts by distinct verified candidate: S0 (1 browser pass, 1 verdict), S1 (2 browser passes: self-check + independent review, 1 verdict)
     expect(pt.calls.filter((c) => c.artifactDigestHex === s0Digest)).toHaveLength(1);
     expect(pt.calls.filter((c) => c.artifactDigestHex === s1Digest)).toHaveLength(2);
+    expect(criticDigests).toEqual([s0Digest, s1Digest]);
+
+    const summary = (revision: number) => host.getRevisionSummary({ ...ids, revision, includeFileDiff: false });
+    const origin = (await summary(1)).origin;
+    expect(origin).toMatchObject({ attemptId: first.attemptId, turnStartRevision: 1, baseCasVersion: 0, kind: "create" });
+    expect(origin?.chatHeadId).toEqual((await host.getChatHistory({ ...ids, revision: 1 })).items.at(-1)?.id);
+    const refined = await summary(2);
+    expect(refined.origin).toMatchObject({ turnStartRevision: 1, baseCasVersion: 1, kind: "edit", refinementRound: 0 });
+    expect(refined.origin!.attemptId).not.toEqual(first.attemptId);
+    const file = path.join(dir, "src", "scene.png");
+    const audio = path.join(dir, "src", "scene.wav");
+    expect(await readFile(audio)).toEqual(sound);
+    expect(await readFile(file)).toEqual(makeDistinctPng(71));
+    const undo = { ...ids, expectedRevision: 2, expectedCasVersion: 2, targetRevision: 1 };
+    const external = makeDistinctPng(42);
+    await writeFile(file, external);
+    expect(await host.submitRollback(undo)).toMatchObject({ committed: false, errorCode: "MANUAL_EDIT_CONFLICT" });
+    expect(await readFile(file)).toEqual(external);
+    await writeFile(file, makeDistinctPng(71));
+    expect(await host.submitRollback(undo)).toMatchObject({ committed: true, revision: { artifactDigestHex: s0Digest } });
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(audio)).toBe(false);
+    const redo = await host.submitRollback({ ...ids, expectedRevision: 1, expectedCasVersion: 3, targetRevision: 2 });
+    expect(redo).toMatchObject({ committed: true, revision: { sourceRev: refined.revision.sourceRev, artifactDigestHex: s1Digest } });
+    expect(await readFile(audio)).toEqual(sound);
+    expect(await readFile(file)).toEqual(makeDistinctPng(71));
+    await expect(host.submitRollback(undo)).rejects.toMatchObject({ code: "CAS_CONFLICT" });
+    expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 2, casVersion: 4 });
+    expect(bootstrapAuthorCalls).toBe(1);
     expect(criticDigests).toEqual([s0Digest, s1Digest]);
   }, 60_000);
 

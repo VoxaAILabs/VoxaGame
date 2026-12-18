@@ -2497,6 +2497,11 @@ export class StudioHost {
     const proj = ctx.ledger.getProject(ctx.project.projectId);
     if (!proj) throw new Error("Project missing from ledger");
 
+    // A stale undo/redo must not even cancel an unrelated background review.
+    // The writer rechecks both fields and the live workspace at apply time.
+    if (proj.pointers.previewRev !== req.expectedRevision || proj.pointers.casVersion !== req.expectedCasVersion) {
+      throw new LedgerConflictError("Revision or CAS changed before rollback");
+    }
     const turnToken = req.turnToken ?? turnOpts?.turnToken;
     const t0 = performance.now();
     let verifyAndSqlMs = 0;
