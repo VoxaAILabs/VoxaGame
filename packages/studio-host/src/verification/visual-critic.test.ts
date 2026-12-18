@@ -704,6 +704,7 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     });
     const compare = (left: typeof a, right: typeof a, orderSeed: number) => compareCandidatesBlindAB({
       candidateAId: "a", candidateBId: "b", adapter, orderSeed, originalPrompt: "An interactive scene",
+      ...(scenario === "same images" ? { maxFramesPerCandidate: Number.NaN } : {}),
       manifestA: left.manifest, manifestB: right.manifest, evidenceBaseDirA: left.baseDir, evidenceBaseDirB: right.baseDir,
     });
     const winner = changed < 0 ? "tie" : "B";

@@ -1016,13 +1016,10 @@ export async function compareCandidatesBlindAB(
       canonicalJson(a.viewport) !== canonicalJson(b.viewport)) {
     return { ok: false, failure: "evidence_invalid", reason: "A/B requires distinct artifacts with matched seed, input, viewports and frame roles." };
   }
-  const maxFrames = Math.max(
-    1,
-    Math.min(
-      MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE,
-      Math.floor(input.maxFramesPerCandidate ?? MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE),
-    ),
-  );
+  const requested = input.maxFramesPerCandidate ?? MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE;
+  const maxFrames = Number.isFinite(requested)
+    ? Math.max(1, Math.min(MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE, Math.floor(requested)))
+    : MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE;
   const indices = selectPairedManifestFrameIndices(a.frames, b.frames, sameTrace, maxFrames);
   if (!indices) {
     return { ok: false, failure: "evidence_invalid", reason: "Insufficient matched A/B evidence: missing, ambiguous or mismatched viewport, phase, camera or tick." };
