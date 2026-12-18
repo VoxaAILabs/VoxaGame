@@ -3,13 +3,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  DesignConstraintsSchema,
+  buildSlotImagePrompt,
   formatLookSpecPromptBlock,
   getLookSpecForPreset,
   getRecommendedArtKitMaterializeIds,
   resolveLookSpecForPrompt,
   type ProjectMeta,
 } from "@pressmake/protocol";
-import { buildSystemPrompt } from "./orchestrator.js";
+import { buildSystemPrompt, formatDesignConstraintsPromptBlock } from "./orchestrator.js";
 import { listAvailableSkills, resolveInvokedSkills } from "./skills.js";
 
 function makeProject(overrides: Partial<ProjectMeta>): ProjectMeta {
@@ -201,5 +203,42 @@ describe("Fresh Three.js blank turn prompt guidance & LookSpec wiring", () => {
         expect(validIds.has(id), `Expected manifest.json to contain art-kit ID ${id}`).toBe(true);
       }
     }
+  });
+});
+
+describe("Scene palette provenance", () => {
+  const template = async (engine: string, name: string) => DesignConstraintsSchema.parse(JSON.parse(
+    await readFile(new URL(`../../engines/${engine}/templates/${name}/design-constraints.json`, import.meta.url), "utf8"),
+  ));
+
+  it.each(["three-3d", "phaser-2d"])("keeps a fresh %s unstyled through creation, images and recovery", async engine => {
+    const initial = await template(engine, "blank");
+    expect(initial.visualDirection.palette).toEqual([]);
+    for (const brief of ["暖白底和橙红色", "深色主题，使用 #0D1117、#E6EDF3", "松开后旋转"]) {
+      const doc = DesignConstraintsSchema.parse({ ...initial, coreFantasy: brief, creatorRequest: brief });
+      expect(formatDesignConstraintsPromptBlock(doc)).toContain(brief);
+      expect(formatDesignConstraintsPromptBlock(doc)).not.toContain("Scene palette:");
+      const image = buildSlotImagePrompt({ basePrompt: brief, constraints: doc });
+      expect(image).toContain(brief);
+      expect(image).not.toMatch(/Game color palette:|undefined/);
+      expect(JSON.parse(JSON.stringify(doc.visualDirection)).palette).toEqual([]);
+    }
+    for (const palette of [["red"], ["", "blue"], null, undefined]) {
+      expect(DesignConstraintsSchema.safeParse({
+        ...initial, visualDirection: { ...initial.visualDirection, palette },
+      }).success).toBe(false);
+    }
+    const chosen = ["#0D1117", "#E6EDF3"];
+    const approved = DesignConstraintsSchema.parse({
+      ...initial, directorSpecApproved: true, visualDirection: { ...initial.visualDirection, palette: chosen },
+    });
+    expect(formatDesignConstraintsPromptBlock(approved)).toContain("Scene palette: " + chosen.join(", "));
+    expect(buildSlotImagePrompt({ basePrompt: "Title", constraints: approved })).toContain(chosen.join(", "));
+  });
+
+  it.each([["phaser-2d", "gate-rush"], ["three-3d", "alpine-drift"]])("keeps the selected %s template colors", async (engine, name) => {
+    const doc = await template(engine, name);
+    expect(doc.visualDirection.palette.length).toBeGreaterThanOrEqual(2);
+    expect(formatDesignConstraintsPromptBlock(doc)).toContain("Scene palette: " + doc.visualDirection.palette.join(", "));
   });
 });

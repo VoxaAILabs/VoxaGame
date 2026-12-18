@@ -905,7 +905,8 @@ export const DesignConstraintsSchema = z
     keyChoices: z.array(z.string().min(1)).min(1),
     lockedRules: z.array(LockedRuleSchema),
     visualDirection: z.object({
-      palette: z.array(z.string().min(1)).min(2),
+      // Blank projects leave color direction open. Authored palettes still need at least two entries.
+      palette: z.array(z.string().min(1)).refine(colors => colors.length !== 1, "Leave unset as [] or specify at least two colors"),
       camera: z.string().min(1),
       readabilityHierarchy: z.array(z.string().min(1)).min(1),
       uiSafeZones: z.string().min(1),

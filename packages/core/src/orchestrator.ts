@@ -2861,7 +2861,7 @@ export function formatDesignConstraintsPromptBlock(parsed: DesignConstraints): s
     `Core Loop: ${parsed.coreLoop}`,
     `Key Player Choices: ${parsed.keyChoices.join(" | ")}`,
     `Player camera: ${parsed.visualDirection.camera}`,
-    `Scene palette: ${parsed.visualDirection.palette.join(", ")}`,
+    parsed.visualDirection.palette.length ? `Scene palette: ${parsed.visualDirection.palette.join(", ")}` : "",
     parsed.signatureMoment ? `Signature player action and visible result: ${parsed.signatureMoment}` : "",
     `Visual Hierarchy: ${parsed.visualDirection.readabilityHierarchy.join(" > ")}`,
     `UI Safe Zones: ${parsed.visualDirection.uiSafeZones}`,

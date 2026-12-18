@@ -9,7 +9,7 @@
   ],
   "lockedRules": [],
   "visualDirection": {
-    "palette": ["#0D1117", "#E6EDF3"],
+    "palette": [],
     "camera": "2D camera defined per game genre",
     "readabilityHierarchy": [
       "Primary player & interactive elements"
