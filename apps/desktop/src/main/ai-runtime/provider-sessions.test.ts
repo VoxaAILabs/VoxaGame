@@ -1056,3 +1056,51 @@ it.each([true, false])("defers tentative paid work, including stale grants (lega
     expect(result.settled, result.errorMessage).toBe(true);
   } finally { host.getOrOpenMediaJobJournal().close(); }
 });
+
+it.each([
+  ["chord", true, 1], ["chord", false, undefined], ["capture", true, undefined], ["wait", true, undefined],
+] as const)("counts delivered play input for %s (success=%s) independently of frames", async (type, ok, count) => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-input-"));
+  tempDirs.push(rootDir);
+  await using host = makeMockHost({ rootDir, secrets: {}, settings: AiSettingsSchema.parse({
+    activeEngine: "codex-cli", codex: { enabled: true, modelId: "chosen" },
+  }) });
+  vi.spyOn(CodexCodingSession.prototype, "run").mockImplementation(async (_request, _emit, callbacks) => {
+    await callbacks!.playSession!({ action: "open" });
+    await callbacks!.playSession!({ action: type === "capture" ? "capture" : "act", sessionId: "view" });
+    return makeSettledRunResult("codex-cli", "chosen");
+  });
+  const result = await runDesktopStagedAgentTurn(host, makeMockMediaExecutor(), makeTurnRequest(rootDir),
+    { stage: "bootstrap-playable" }, () => {}, new AbortController().signal, async ({ action }) => ({
+      ok: true, action, sessionId: "view", screenshotDataUrls: ["frame"], snapshot: { tick: action === "open" ? 0 : 1 },
+      actionResults: action === "open" ? [] : [{ type, ok, index: 0 }],
+    }));
+  const counts = result.stageReceipt?.timing?.counts;
+  expect(counts?.firstBrowserFrame).toBe(2);
+  expect(counts?.inputDelivered).toBe(count);
+  expect(counts?.stateChanged).toBe(count);
+});
+
+it.each(["available", "missing key", "creator denial", "built-in"])("binds audio intent to callable author tools (%s)", async state => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-audio-tools-"));
+  tempDirs.push(rootDir);
+  await using host = makeMockHost({ rootDir, settings: AiSettingsSchema.parse({
+    activeEngine: "codex-cli", codex: { enabled: true, modelId: "chosen" },
+    ...(state === "built-in" ? {} : { providers: { elevenlabs: { enabled: true } }, mediaDefaults: {
+      sfx: { providerId: "elevenlabs", modelId: "eleven_text_to_sound_v3" },
+      music: { providerId: "elevenlabs", modelId: "music_v2_5" },
+    } }),
+  }), secrets: state === "missing key" || state === "built-in" ? {} : { elevenlabs: "mock-secret-value" } });
+  const params = makeTurnRequest(rootDir);
+  if (state === "creator denial") params.request.blockedMediaKinds = ["music"];
+  const run = vi.spyOn(CodexCodingSession.prototype, "run").mockResolvedValue(makeSettledRunResult("codex-cli", "chosen"));
+  await runDesktopAgentTurn(host, makeMockMediaExecutor(), params, () => {}, new AbortController().signal);
+  const callbacks = run.mock.calls[0]![2] as { audioProviders: Record<string, unknown>; generateSfx?: unknown; generateMusic?: unknown };
+  const intentState = state === "missing key" ? "unavailable" : state === "built-in" ? "built-in" : "usable";
+  expect(callbacks.audioProviders.sfx).toMatchObject({ intentState });
+  if (state === "creator denial") expect(callbacks.audioProviders.music).toBeUndefined();
+  else expect(callbacks.audioProviders.music).toMatchObject({ intentState });
+  expect(Boolean(callbacks.generateSfx)).toBe(state !== "missing key");
+  expect(Boolean(callbacks.generateMusic)).toBe(state !== "missing key" && state !== "creator denial");
+  expect(JSON.stringify(callbacks.audioProviders)).not.toContain("mock-secret-value");
+});

@@ -1261,6 +1261,7 @@ export async function runDesktopAgentTurn(
     }
     const sfxIntent = resolveAudioIntentPolicy({
       capability: "sfx",
+      ...(audioIntents.sfx ? { earlierExternalIntent: audioIntents.sfx } : {}),
       settings,
       capabilities: mediaCaps,
       credentialsUnreadable,
@@ -1269,6 +1270,7 @@ export async function runDesktopAgentTurn(
     });
     const musicIntent = resolveAudioIntentPolicy({
       capability: "music",
+      ...(audioIntents.music ? { earlierExternalIntent: audioIntents.music } : {}),
       settings,
       capabilities: mediaCaps,
       credentialsUnreadable,
@@ -1290,13 +1292,21 @@ export async function runDesktopAgentTurn(
             reasonCode: decision.reasonCode,
             userNotice: decision.userNotice,
           };
-    // Keep SFX/Music callbacks wired whenever usable OR an external intent is retained/unavailable
-    // so capability filtering never drops audio status or forces silent procedural fallback.
-    const wireSfxCallback = mediaCaps.sfxAvailable || !sfxIntent.allowed;
-    const wireMusicCallback = mediaCaps.musicAvailable || !musicIntent.allowed;
+    // Keep retained provider intent visible even if credentials are missing.
+    // An unavailable provider is diagnostic information, never a generation grant.
+    const audioProviders = {
+      ...(!blocked.includes("sfx") ? { sfx: toUnifiedAudioInfo(sfxIntent) } : {}),
+      ...(!blocked.includes("music") ? { music: toUnifiedAudioInfo(musicIntent) } : {}),
+    };
+    const wireSfxCallback = audioProviders.sfx && mediaCaps.sfxAvailable && sfxIntent.allowed;
+    const wireMusicCallback = audioProviders.music && mediaCaps.musicAvailable && musicIntent.allowed;
 
     const noticeScope = params.request.attemptId;
-    const hostToolCallbacks: UnifiedHostToolCallbacks & { authorizeProceduralAudio: (kind: AudioCapability) => void } = {
+    const hostToolCallbacks: UnifiedHostToolCallbacks & {
+      authorizeProceduralAudio: (kind: AudioCapability) => void;
+      audioProviders: typeof audioProviders;
+    } = {
+      audioProviders,
       ...(stageRouting ? {
         produceStageAsset: stageRouting.produceStageAsset ?? (async () => {
           throw new Error("No active stage asset workspace lease");
@@ -1605,10 +1615,7 @@ export async function runDesktopAgentTurn(
             blockedMediaKinds: params.request.blockedMediaKinds,
             engineId: params.project.engineId,
             toolSurface,
-            audioProviders: {
-              sfx: toUnifiedAudioInfo(sfxIntent),
-              music: toUnifiedAudioInfo(musicIntent),
-            },
+            audioProviders,
             callbacks: effectiveHostToolCallbacks,
           })
         : "";
