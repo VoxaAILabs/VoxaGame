@@ -329,6 +329,76 @@ const replayPoint = z.union([
 const replayKeyCode = z.string().regex(
   /^(Key[A-Z]|Digit[0-9]|Arrow(Left|Right|Up|Down)|Shift(Left|Right)|Control(Left|Right)|Alt(Left|Right)|Space|Enter)$/,
 );
+// Interactive diagnostics use the same physical codes as replay for chords.
+// A single key still accepts the wider set supported by the browser adapter.
+const inputMs = z.number().finite().min(0).max(4000);
+const inputSamples = z.array(z.object({
+  phase: z.enum(["held", "release", "after"]),
+  offsetMs: z.number().int().min(0).max(5000).optional(),
+  screenshot: z.boolean().optional(),
+}).strict()).optional();
+
+export const InteractiveInputSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("key"), code: z.string().trim().min(1),
+    holdMs: inputMs.optional(), samples: inputSamples,
+  }).strict(),
+  z.object({
+    type: z.literal("chord"), codes: z.array(replayKeyCode).min(1).max(4),
+    holdMs: inputMs.optional(),
+    downMs: z.array(inputMs.int()).optional(), upMs: z.array(inputMs.int()).optional(),
+    samples: inputSamples,
+  }).strict(),
+  z.object({
+    type: z.literal("drag"), fromX: replayRatio, fromY: replayRatio, toX: replayRatio, toY: replayRatio,
+    steps: z.number().int().min(1).max(60).optional(),
+    durationMs: inputMs.int().optional(), holdMs: inputMs.optional(), samples: inputSamples,
+  }).strict(),
+]).superRefine((step, ctx) => {
+  const invalid = (message: string) => ctx.addIssue({ code: "custom", message });
+  const duration = interactiveInputDuration(step);
+  if (step.type === "chord") {
+    const { codes, downMs, upMs } = step;
+    if (new Set(codes).size !== codes.length) invalid("Use distinct chord codes");
+    if ((downMs && (downMs.length !== codes.length || Math.min(...downMs) !== 0)) ||
+        (upMs && (upMs.length !== codes.length || Math.max(...upMs) !== duration))) {
+      invalid("Use one offset per code, first press at 0 and last release at holdMs");
+    }
+    if (codes.some((_, i) => (downMs?.[i] ?? 0) > (upMs?.[i] ?? duration))) {
+      invalid("Chord downMs cannot exceed upMs");
+    }
+  }
+  for (const sample of step.samples ?? []) {
+    const at = sample.offsetMs ?? 0;
+    if (sample.phase === "held" && (at >= duration || (step.type === "chord" &&
+        !step.codes.some((_, i) => (step.downMs?.[i] ?? 0) <= at && at < (step.upMs?.[i] ?? duration))))) {
+      invalid("held sample must fall inside a held interval");
+    }
+    if (sample.phase === "release" && at) invalid("For a delay after release use phase after");
+  }
+});
+
+export type InteractiveInput = z.infer<typeof InteractiveInputSchema>;
+
+export function interactiveInputDuration(step: InteractiveInput): number {
+  if (step.type === "drag") return (step.durationMs ?? 16 * (step.steps ?? 8)) + Math.round(step.holdMs ?? 0);
+  return Math.round(step.holdMs ?? (step.type === "key" ? 180 : 120));
+}
+
+// Keep the existing burst budget for additional images. The final frame is independent.
+export function checkInputSamples(steps: readonly { type: string; samples?: unknown }[]): void {
+  let frames = 0;
+  let samples = 0;
+  for (const step of steps) {
+    if (step.samples === undefined) continue;
+    const timed = InteractiveInputSchema.parse(step);
+    for (const sample of timed.samples ?? []) {
+      if (++samples > 25) throw new Error("Use at most 25 input samples per act");
+      if (sample.screenshot !== false && ++frames > 4) throw new Error("Use at most 4 sample images per act plus the final frame");
+    }
+  }
+}
+
 const replayMetricValue = z.union([z.string().max(120), z.boolean(), z.number().finite()]);
 const replayCondition = z.discriminatedUnion("operator", [
   z.object({ operator: z.literal("eq"), metric: z.string().trim().min(1).max(80), value: replayMetricValue }).strict(),

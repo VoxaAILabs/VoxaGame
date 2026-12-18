@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   GameSnapshotSchema,
+  InteractiveInputSchema, checkInputSamples, interactiveInputDuration, type InteractiveInput,
   canonicalJson,
   isConsoleErrorWaived,
   type BuiltArtifact,
@@ -38,6 +39,10 @@ import {
   type HostAudioObservation,
 } from "./representative-audio.js";
 import { startSealedArtifactServer, type SealedArtifactServer } from "./server.js";
+
+import { createInputScope, runTimedInput, type InputSample, type pointerCommand } from "./timed-input.js";
+export { browserKeyEvent } from "./browser-keys.js";
+export type { InputSample } from "./timed-input.js";
 
 export type PlaySessionViewportId = "desktop" | "mobile" | "mobile-landscape";
 
@@ -78,20 +83,7 @@ export type PlaySessionAction =
       button?: "left" | "right" | "middle";
       doubleClick?: boolean;
     }
-  | {
-      type: "key";
-      code: string;
-      holdMs?: number;
-    }
-  | {
-      type: "drag";
-      fromX: number;
-      fromY: number;
-      toX: number;
-      toY: number;
-      steps?: number;
-      holdMs?: number;
-    }
+  | InteractiveInput
   | {
       type: "wait";
       ms: number;
@@ -119,6 +111,8 @@ export interface PlaySessionActionStepResult {
   detail?: string;
   error?: string;
   debugSupported?: boolean;
+  samples?: InputSample[];
+  releaseElapsedMs?: number;
   result?: unknown;
 }
 
@@ -161,6 +155,8 @@ export interface PlayFrameMetadata {
   cssHeight: number;
   dpr: number;
   timestampMs: number;
+  actionIndex?: number;
+  sampleIndex?: number;
 }
 
 interface PlayObservation {
@@ -305,8 +301,11 @@ export interface PlaySessionPage {
   readback?(kind: PlaySessionReadbackKind): Promise<RawPlaySessionReadback>;
   clickTarget(target: { selector: string } | { label: string }, options: PlaySessionClickOptions): Promise<void>;
   click(point: PlaySessionPoint, options: PlaySessionClickOptions): Promise<void>;
-  drag(from: PlaySessionPoint, to: PlaySessionPoint, options: { steps: number; holdMs: number; touch: boolean; signal?: AbortSignal | undefined }): Promise<void>;
-  key(code: string, down: boolean): Promise<void>;
+  drag?(from: PlaySessionPoint, to: PlaySessionPoint, options: { steps: number; holdMs: number; touch: boolean; signal?: AbortSignal | undefined }): Promise<void>;
+  key(code: string, down: boolean, modifiers?: number): Promise<void>;
+  pointer?(command: ReturnType<typeof pointerCommand>): Promise<unknown>;
+  captureInputFrame?(): Promise<Buffer>;
+  onInputBlur?(cancel: () => void): () => void;
   setViewport(viewport: ViewportPreset): Promise<void>;
   capture(): Promise<Buffer>;
   close(): Promise<void>;
@@ -327,6 +326,7 @@ interface ActivePlaySession {
   lastActivityAt: number;
   inFlight: number;
   closed: boolean;
+  input?: ReturnType<typeof createInputScope>;
   closing?: Promise<void>;
   removeOpenAbortListener?: () => void;
   queue: Promise<void>;
@@ -443,6 +443,19 @@ function recordDiagnostic(diagnostics: PlayDiagnostic[], viewport: PlaySessionVi
 
 // Capture under the same session lock as the input and snapshot. No second
 // getSnapshot() call and no chance for a queued viewport change to interleave.
+function describePng(buffer: Buffer, timestampMs: number, vp: ViewportPreset,
+  info?: { cssWidth: number; cssHeight: number; dpr: number } | null): PlayFrameMetadata {
+  if (buffer.length < 24 || buffer.readUInt32BE(0) !== 0x89504e47) throw new Error("Expected a PNG key frame");
+  return {
+    sourceWidth: buffer.readUInt32BE(16), sourceHeight: buffer.readUInt32BE(20),
+    cssWidth: info && Number.isFinite(info.cssWidth) && info.cssWidth > 0 ? info.cssWidth : vp.width,
+    cssHeight: info && Number.isFinite(info.cssHeight) && info.cssHeight > 0 ? info.cssHeight : vp.height,
+    dpr: info && Number.isFinite(info.dpr) && info.dpr > 0 ? info.dpr : 1, timestampMs,
+  };
+}
+
+type InputFrames = { urls: string[]; metadata: PlayFrameMetadata[] };
+
 async function observeSession(session: ActivePlaySession, now: () => number, burst?: CapturePlaytestSessionFrame[]): Promise<PlayObservation> {
   const result: PlayObservation = {};
   const vp = PLAY_SESSION_VIEWPORTS[session.viewport];
@@ -452,15 +465,7 @@ async function observeSession(session: ActivePlaySession, now: () => number, bur
     const info = await session.page.evaluate<{ cssWidth: number; cssHeight: number; dpr: number; health: unknown }>(
       `({cssWidth: innerWidth, cssHeight: innerHeight, dpr: devicePixelRatio, health: ${IN_PAGE_READ_DELIVERY_HEALTH_PROBE_FN}})`,
     ).catch(() => null);
-    result.frameMetadata = frames.map(({ buffer, timestampMs }) => {
-      if (buffer?.length < 24 || buffer?.readUInt32BE(0) !== 0x89504e47) throw new Error("Expected a PNG key frame");
-      return {
-        sourceWidth: buffer.readUInt32BE(16), sourceHeight: buffer.readUInt32BE(20),
-        cssWidth: info && Number.isFinite(info.cssWidth) && info.cssWidth > 0 ? info.cssWidth : vp.width,
-        cssHeight: info && Number.isFinite(info.cssHeight) && info.cssHeight > 0 ? info.cssHeight : vp.height,
-        dpr: info && Number.isFinite(info.dpr) && info.dpr > 0 ? info.dpr : 1, timestampMs,
-      };
-    });
+    result.frameMetadata = frames.map(({ buffer, timestampMs }) => describePng(buffer, timestampMs, vp, info));
     if (!burst) result.screenshotDataUrls = frames.map(f => "data:image/png;base64," + f.buffer.toString("base64"));
     const health = parseInPageDeliveryHealthSnapshot(info?.health);
     if (health) {
@@ -1099,11 +1104,13 @@ export class PlaytestSessionLifecycle {
     }
 
     return this.runExclusiveOnSession(args.sessionId, combinedSignal, async (session, operationSignal) => {
+      checkInputSamples(args.actions);
+      const frames: InputFrames = { urls: [], metadata: [] };
       const actionResults: PlaySessionActionStepResult[] = [];
       for (let i = 0; i < args.actions.length; i += 1) {
-        if (operationSignal.aborted) throw makeAbortError();
+        if (operationSignal.aborted || session.closed) throw makeAbortError();
         const step = args.actions[i]!;
-        const stepRes = await this.executeActionStep(session, i, step, operationSignal);
+        const stepRes = await this.executeActionStep(session, i, step, operationSignal, frames);
         actionResults.push(stepRes);
         if (session.cameraTrace) {
           try {
@@ -1115,8 +1122,14 @@ export class PlaytestSessionLifecycle {
         }
       }
 
+      if (session.closed) throw makeAbortError();
       const { snapshot, interactiveElements, hostAudio } = await readSessionPage(session.page, "act", operationSignal);
       const failedStep = actionResults.find(step => !step.ok);
+      const observation = await observeSession(session, this.now);
+      if (frames.urls.length) {
+        observation.screenshotDataUrls = frames.urls.concat(observation.screenshotDataUrls ?? []);
+        observation.frameMetadata = frames.metadata.concat(observation.frameMetadata ?? []);
+      }
 
       return {
         sessionId: session.sessionId,
@@ -1124,7 +1137,7 @@ export class PlaytestSessionLifecycle {
         snapshot,
         interactiveElements,
         ...(failedStep ? { failedStep } : {}),
-        ...await observeSession(session, this.now),
+        ...observation,
         consoleErrors: [...session.consoleErrors],
         pageErrors: [...session.pageErrors],
         ...(hostAudio ? { hostAudio } : {}),
@@ -1137,7 +1150,8 @@ export class PlaytestSessionLifecycle {
     session: ActivePlaySession,
     index: number,
     step: PlaySessionAction,
-    signal?: AbortSignal,
+    signal: AbortSignal,
+    frames: InputFrames,
   ): Promise<PlaySessionActionStepResult> {
     const { page } = session;
     try {
@@ -1173,46 +1187,76 @@ export class PlaytestSessionLifecycle {
         };
       }
 
-      if (step.type === "key") {
-        const code = typeof step.code === "string" ? step.code.trim() : "";
-        if (!code) {
-          return { index, type: "key", ok: false, error: "key action requires non-empty code" };
-        }
-        const holdMs = clampInt(step.holdMs, 0, PLAY_SESSION_MAX_KEY_HOLD_MS, PLAY_SESSION_DEFAULT_KEY_HOLD_MS, "key.holdMs");
-        await page.key(code, true);
-        try {
-          await sleepWithAbort(holdMs, signal);
-        } finally {
-          await page.key(code, false).catch(() => {});
-        }
-        return { index, type: "key", ok: true, detail: `held ${code} for ${holdMs}ms` };
-      }
-
-      if (step.type === "drag") {
-        const fromX = assertNormalizedCoord(step.fromX, "drag.fromX");
-        const fromY = assertNormalizedCoord(step.fromY, "drag.fromY");
-        const toX = assertNormalizedCoord(step.toX, "drag.toX");
-        const toY = assertNormalizedCoord(step.toY, "drag.toY");
-        const steps = clampInt(step.steps, 1, 60, 8, "drag.steps");
-        const holdMs = clampInt(step.holdMs, 0, PLAY_SESSION_MAX_KEY_HOLD_MS, 0, "drag.holdMs");
-        const vpSize = PLAY_SESSION_VIEWPORTS[session.viewport];
-        const sx = Math.max(0, Math.min(vpSize.width - 1, Math.round(fromX * vpSize.width)));
-        const sy = Math.max(0, Math.min(vpSize.height - 1, Math.round(fromY * vpSize.height)));
-        const ex = Math.max(0, Math.min(vpSize.width - 1, Math.round(toX * vpSize.width)));
-        const ey = Math.max(0, Math.min(vpSize.height - 1, Math.round(toY * vpSize.height)));
-
-        await page.drag({ x: sx, y: sy }, { x: ex, y: ey }, {
-          steps,
-          holdMs,
-          touch: PLAY_SESSION_VIEWPORTS[session.viewport].hasTouch,
-          signal,
+      if (step.type === "key" || step.type === "chord" || step.type === "drag") {
+        const input = InteractiveInputSchema.parse(step);
+        const vp = PLAY_SESSION_VIEWPORTS[session.viewport];
+        const pointAt = (x: number, y: number) => ({
+          x: Math.min(vp.width - 1, Math.round(x * vp.width)),
+          y: Math.min(vp.height - 1, Math.round(y * vp.height)),
         });
-        return {
-          index,
-          type: "drag",
-          ok: true,
-          detail: `dragged (${sx},${sy}) -> (${ex},${ey}) in ${steps} steps`,
-        };
+        if (input.type === "drag" && !page.pointer) {
+          if (!page.drag || input.samples?.length || input.durationMs !== undefined) {
+            throw new Error("This page adapter cannot drive a timed drag");
+          }
+          await page.drag(pointAt(input.fromX, input.fromY), pointAt(input.toX, input.toY), {
+            steps: input.steps ?? 8, holdMs: Math.round(input.holdMs ?? 0), touch: vp.hasTouch, signal,
+          });
+          return { index, type: input.type, ok: true };
+        }
+        const scope = session.input = createInputScope(page, vp.hasTouch, signal);
+        const unsubscribe = page.onInputBlur?.(() => { void scope.cancel().catch(() => {}); });
+        const pending: Promise<{ sample: InputSample; png?: Buffer }>[] = [];
+        try {
+          const releaseElapsedMs = await runTimedInput(scope, input, pointAt, sleepWithAbort, (request, elapsed) => {
+            const sample: InputSample = {
+              phase: request.phase, offsetMs: request.offsetMs ?? 0, elapsedMs: elapsed(), timestampMs: this.now(),
+              heldCodes: scope.keys.codes, ...(scope.point ? { pointer: scope.point } : {}), snapshot: null,
+            };
+            const state = readSnapshotNullable(page);
+            pending.push((async () => {
+              let png: Buffer | undefined;
+              if (request.screenshot !== false) {
+                try {
+                  png = await (page.captureInputFrame?.() ?? page.capture());
+                  sample.captureEndMs = elapsed();
+                } catch (error) {
+                  sample.captureError = String(error);
+                }
+              }
+              sample.snapshot = await state;
+              return { sample, ...(png ? { png } : {}) };
+            })());
+          });
+          scope.signal.throwIfAborted();
+          const samples = (await Promise.all(pending)).map(({ sample, png }, sampleIndex) => {
+            if (sample.phase === "held" && sample.captureEndMs !== undefined && sample.captureEndMs >= releaseElapsedMs) {
+              sample.captureCrossedRelease = true;
+            }
+            if (png) {
+              try {
+                const meta = describePng(png, sample.timestampMs, vp);
+                sample.frameIndex = frames.urls.length;
+                frames.urls.push("data:image/png;base64," + png.toString("base64"));
+                frames.metadata.push({ ...meta, actionIndex: index, sampleIndex });
+              } catch (error) { sample.captureError = String(error); }
+            }
+            if (sample.captureError) recordDiagnostic(session.diagnostics, session.viewport, "capture", sample.captureError);
+            return sample;
+          });
+          return {
+            index, type: step.type, ok: true,
+            detail: input.type === "drag" ? `dragged in ${input.steps ?? 8} steps`
+              : `held ${input.type === "key" ? input.code : input.codes.join("+")} for ${interactiveInputDuration(input)}ms`,
+            ...(samples.length ? { samples, releaseElapsedMs } : {}),
+          };
+        } finally {
+          unsubscribe?.();
+          delete session.input;
+          if (scope.releaseFailed) {
+            await this.closeSessionInternal(session.sessionId);
+            throw new Error("Input release failed, playtest session retired");
+          }
+        }
       }
 
       if (step.type === "wait") {
@@ -1511,7 +1555,10 @@ export class PlaytestSessionLifecycle {
       session.removeOpenAbortListener?.();
       // Publish the shared close before either backend can synchronously reenter.
       session.closing = Promise.allSettled([
-        Promise.resolve().then(() => session.page.close()),
+        Promise.resolve().then(async () => {
+          try { await session.input?.cancel(); }
+          finally { await session.page.close(); }
+        }),
         Promise.resolve().then(() => session.server.close()),
       ]).then(() => {
         this.sessions.delete(sessionId);

@@ -128,7 +128,15 @@ export function refinementTools(
         return { ...opened, action: args.action, ...(refresh ? { refreshedFrom: id } : {}) };
       }
       if (replay.length) {
-        const replayed = await invoke({ action: "act", sessionId: sid, actions: replay });
+        // Reproduce the input clock, including any post-release interval. Old observations
+        // do not describe the fresh build and must not consume its image budget.
+        const actions = replay.map(step => {
+          if (!("samples" in step) || !step.samples?.length) return step;
+          const { samples, ...input } = step;
+          const offsetMs = Math.max(...samples.map(s => s.phase === "after" ? s.offsetMs ?? 0 : 0));
+          return offsetMs ? { ...input, samples: [{ phase: "after" as const, offsetMs, screenshot: false }] } : input;
+        });
+        const replayed = await invoke({ action: "act", sessionId: sid, actions });
         const source = await ensureBound(replayed);
         if (!replayed.ok || replayed.actionResults?.length !== replay.length || replayed.actionResults.some(step => !step.ok)) {
           source.trace = null;

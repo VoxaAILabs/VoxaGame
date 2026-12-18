@@ -59,7 +59,7 @@ import {
   sanitizeDiagnosticUrl,
   type CanvasFrameRect,
   type NonBlankCanvasAssessment,
-  PlaytestSessionLifecycle,
+  PlaytestSessionLifecycle, browserKeyEvent,
   IN_PAGE_SCAN_INTERACTIVE_ELEMENTS_FN,
   parseInteractiveElements,
   type PlaySessionPage,
@@ -237,8 +237,11 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           }
           await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
           for (let clickCount = 1; clickCount <= (doubleClick ? 2 : 1); clickCount++) {
-            await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount });
-            await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, clickCount });
+            try {
+              await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount });
+            } finally {
+              await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, clickCount });
+            }
           }
         };
         try {
@@ -264,30 +267,22 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               await click(element, options);
             },
             click,
-            async drag(from, to, { steps, holdMs, touch, signal }) {
-              const mouse = (type: string, x: number, y: number) => send("Input.dispatchMouseEvent", {
-                type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1,
+            pointer: command => send(command.method, command.params),
+            async key(code, down, modifiers) {
+              const key = browserKeyEvent(code, modifiers);
+              await send("Input.dispatchKeyEvent", {
+                ...key, type: down ? "rawKeyDown" : "keyUp", nativeVirtualKeyCode: key.windowsVirtualKeyCode,
               });
-              const touchAt = (type: string, x: number, y: number) => send("Input.dispatchTouchEvent", {
-                type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1, radiusX: 12, radiusY: 12, force: 1 }],
-              });
-              if (touch) await touchAt("touchStart", from.x, from.y);
-              else await mouse("mousePressed", from.x, from.y);
-              try {
-                for (let i = 1; i <= steps; i++) {
-                  signal?.throwIfAborted();
-                  const x = Math.round(from.x + (to.x - from.x) * i / steps);
-                  const y = Math.round(from.y + (to.y - from.y) * i / steps);
-                  if (touch) await touchAt("touchMove", x, y);
-                  else await mouse("mouseMoved", x, y);
-                  await sleep(16, signal);
-                }
-                await sleep(holdMs, signal);
-              } finally {
-                await (touch ? touchAt("touchEnd", to.x, to.y) : mouse("mouseReleased", to.x, to.y)).catch(() => {});
-              }
             },
-            key: (code, down) => cdpKeyEvent(handle, down ? "rawKeyDown" : "keyUp", code),
+            onInputBlur(cancel) {
+              handle.win.on("blur", cancel);
+              return () => handle.win.off("blur", cancel);
+            },
+            async captureInputFrame() {
+              const shot = await cdpSendWithTimeout<{ data: string }>(handle, "Page.captureScreenshot",
+                { format: "png", fromSurface: true }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS);
+              return Buffer.from(shot.data, "base64");
+            },
             async setViewport(viewport) {
               handle.resetPaintCache();
               handle.win.setContentSize(viewport.width, viewport.height);
@@ -3480,21 +3475,23 @@ async function cdpTouchHold(
   holdMs: number,
   signal?: AbortSignal,
 ): Promise<void> {
-  await cdpSendWithTimeout(
-    handle,
-    "Input.dispatchTouchEvent",
-    { type: "touchStart", touchPoints: [{ x, y, id: 1, radiusX: 8, radiusY: 8, force: 1 }] },
-    ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
-    signal,
-  );
-  await sleep(holdMs, signal);
-  await cdpSendWithTimeout(
-    handle,
-    "Input.dispatchTouchEvent",
-    { type: "touchEnd", touchPoints: [] },
-    ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
-    signal,
-  );
+  try {
+    await cdpSendWithTimeout(
+      handle,
+      "Input.dispatchTouchEvent",
+      { type: "touchStart", touchPoints: [{ x, y, id: 1, radiusX: 8, radiusY: 8, force: 1 }] },
+      ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
+      signal,
+    );
+    await sleep(holdMs, signal);
+  } finally {
+    await cdpSendWithTimeout(
+      handle,
+      "Input.dispatchTouchEvent",
+      { type: "touchEnd", touchPoints: [] },
+      ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
+    );
+  }
 }
 
 async function cdpTouchHoldForTicks(

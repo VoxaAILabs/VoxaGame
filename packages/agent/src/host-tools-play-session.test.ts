@@ -88,6 +88,36 @@ describe("pressmake_play_session unified host tool registration & execution", ()
     expect(cropped).toEqual(otherSurface.images?.[0]?.dataUrl);
   });
 
+  it("validates timed inputs before dispatch and preserves four sample images plus the final PNG", async () => {
+    const shots = [1, 2, 3, 4, 5].map(i => makeWidePngDataUrl(16 + i, 12));
+    const playSession = vi.fn(async ({ action }: UnifiedHostPlaySessionArgs) => ({ ok: true, action, screenshotDataUrls: shots }));
+    const ctx = { workspaceDir, ops: createRestrictedWorkspaceOps(workspaceDir), mode: "execute" as const,
+      toolSurface: "unified" as const, callbacks: { playSession } };
+    const chord = { type: "chord", codes: ["KeyW", "Space"], downMs: [0, 40], upMs: [180, 120],
+      holdMs: 180, samples: [{ phase: "held" }, { phase: "held", offsetMs: 60 }, { phase: "release" }, { phase: "after", offsetMs: 55 }] };
+    const call = (step: unknown, extra = {}) => executeUnifiedHostTool(ctx, "pressmake_verify", {
+      action: "play_session", sessionAction: "act", sessionId: "s", actions: [step], ...extra,
+    });
+    for (const invalid of [{ codes: ["KeyW", "KeyW"] }, { codes: ["KeyW", "Bogus"] }, { downMs: [0] },
+      { downMs: [0, 150] }, { samples: [{ phase: "held", offsetMs: 180 }] }, { samples: [{ phase: "release", offsetMs: 2 }] },
+      { samples: Array(5).fill({ phase: "held" }) }, { samples: [{ phase: "held", extra: 1 }] }]) {
+      expect((await call({ ...chord, ...invalid })).ok).toBe(false);
+    }
+    expect(playSession).not.toHaveBeenCalled();
+    const original = await call(chord);
+    expect(original.images?.map(i => i.dataUrl)).toEqual(shots);
+    expect(playSession.mock.calls[0]?.[0].actions).toEqual([chord]);
+    const noImages = await call(chord, { includeScreenshot: false });
+    expect(noImages.images).toBeUndefined();
+    expect(playSession.mock.calls[1]?.[0].actions).toMatchObject([{ samples: chord.samples.map(() => ({ screenshot: false })) }]);
+    const cropped = await call(chord, { crop: { x: 1, y: 2, width: 3, height: 4 } });
+    expect(cropped.images).toHaveLength(5);
+    for (const image of cropped.images!) {
+      const decoded = decodePngRgba(Buffer.from(image.dataUrl.split(",")[1]!, "base64"));
+      expect([decoded.width, decoded.height, ...decoded.rgba.slice(0, 4)]).toEqual([3, 4, 2, 4, 180, 255]);
+    }
+  });
+
   it("registers pressmake_play_session only in execute mode when playSession callback is present, and includes it in registry", () => {
     expect(listRegisteredHostToolNames()).toContain("pressmake_play_session");
     expect(READ_ONLY_TOOLS.has("pressmake_play_session")).toBe(false);

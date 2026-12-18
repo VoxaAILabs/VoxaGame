@@ -2,7 +2,7 @@ import { effectiveMediaRules, mediaBlocked, blockedMediaKinds } from "@pressmake
 import { ACTOR_ROLE_BUDGETS, KITBASH_RECIPES } from "@pressmake/core";
 import { Errors } from "typebox/schema";
 import {
-  AssetOriginModeSchema,
+  AssetOriginModeSchema, InteractiveInputSchema,
   BlenderJobModeSchema,
   BlenderLibraryRecipeIdSchema,
   DEFAULT_BLENDER_LOD1_MAX_TRIS,
@@ -1355,9 +1355,9 @@ const mediaOutcomeProperty = {
 };
 
 const playSessionActionItemsSchema: Record<string, unknown> = {
-  type: "object",
+  type: "object", additionalProperties: false,
   properties: {
-    type: { type: "string", enum: ["click", "key", "drag", "wait", "viewport", "debug"] },
+    type: { type: "string", enum: ["click", "key", "chord", "drag", "wait", "viewport", "debug"] },
     selector: { type: "string" },
     label: { type: "string" },
     x: { type: "number", minimum: 0, maximum: 1 },
@@ -1365,7 +1365,25 @@ const playSessionActionItemsSchema: Record<string, unknown> = {
     button: { type: "string", enum: ["left", "right", "middle"] },
     doubleClick: { type: "boolean" },
     code: { type: "string", description: "KeyboardEvent.code e.g. ArrowRight, Space, KeyW" },
+    codes: {
+      type: "array", minItems: 1, maxItems: 4, items: { type: "string" },
+      description: "chord: unique physical keys, e.g. [KeyW,Space]. Modifiers first on ties. Default holdMs 120.",
+    },
+    downMs: { type: "array", items: { type: "integer", minimum: 0, maximum: 4000 },
+      description: "Press times per chord code from start, e.g. [0,80]. Default all 0." },
+    upMs: { type: "array", items: { type: "integer", minimum: 0, maximum: 4000 },
+      description: "Release times per chord code from start. Latest (default all) at holdMs." },
     holdMs: { type: "number", minimum: 0, maximum: 4000 },
+    durationMs: { type: "integer", minimum: 0, maximum: 4000, description: "Drag travel time before holdMs." },
+    samples: {
+      type: "array",
+      description: "Diagnostic key/chord/drag snapshots in actionResults. Per act up to 25 samples, 4 images plus final. Offset from start for held, from release for after, zero for release.",
+      items: { type: "object", required: ["phase"], additionalProperties: false, properties: {
+        phase: { type: "string", enum: ["held", "release", "after"] },
+        offsetMs: { type: "integer", minimum: 0, maximum: 5000 },
+        screenshot: { type: "boolean", default: true },
+      } },
+    },
     fromX: { type: "number", minimum: 0, maximum: 1 },
     fromY: { type: "number", minimum: 0, maximum: 1 },
     toX: { type: "number", minimum: 0, maximum: 1 },
@@ -1904,6 +1922,17 @@ export class OperationRegistry {
       if (!semanticPath) semanticPath = path;
     };
 
+    if (isPlaySession && Array.isArray(normalizedArgs.actions)) {
+      normalizedArgs.actions.forEach((value, i) => {
+        const step = asRecord(value);
+        if (!step || (step.samples === undefined && step.type !== "chord" && step.downMs === undefined &&
+            step.upMs === undefined && step.codes === undefined && step.durationMs === undefined)) return;
+        const parsed = InteractiveInputSchema.safeParse(step);
+        if (!parsed.success) {
+          pushSemanticIssue(`actions[${i}]: ${parsed.error.issues[0]?.message}`, "actions", `/actions/${i}`);
+        }
+      });
+    }
     if (isPlaySession && normalizedArgs.includeScreenshot === false &&
         (normalizedArgs.action === "capture" || normalizedArgs.crop !== undefined || normalizedArgs.screenshotMode !== undefined)) {
       pushSemanticIssue("includeScreenshot=false conflicts with capture, crop or screenshotMode",
