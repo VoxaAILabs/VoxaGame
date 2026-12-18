@@ -829,6 +829,8 @@ export async function playtestCandidateWorkspaceOp(
     if ("errors" in candidate) {
       const errs = candidate.errors;
       return {
+        ...(candidate.candidateSourceDigest ? { candidateSourceDigest: candidate.candidateSourceDigest } : {}),
+        ...(candidate.preparedSourceDigest ? { preparedSourceDigest: candidate.preparedSourceDigest } : {}),
         ok: false,
         promotable: false,
         ...(coveredAllBaseViewports ? {} : { partial: true }),

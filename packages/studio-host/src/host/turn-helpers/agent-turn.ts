@@ -200,7 +200,7 @@ export interface AgentTurnTargetedRefinementCandidate {
   readonly hardGates?: CandidateAdoptionHardGates;
   readonly cleanup?: () => Promise<void>;
   readonly telemetry?: CodingRunResult;
-  readonly repair?: (feedback: AiRepairFeedback) => Promise<CodingRunResult>;
+  readonly repair?: (feedback: AiRepairFeedback, failedSourceRev: string) => Promise<CodingRunResult>;
   /** Optional summary recorded on the newly committed refinement revision. */
   readonly summary?: string;
   readonly onRejected?: (reason: string) => Promise<void> | void;
@@ -1620,7 +1620,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
       selected.some(d => d.dimension === "geometry_proportion")
         ? surfaceFeedback(baselineEvidence)
         : [];
-    const runAuthor = async (prior?: CodingRunResult, repairFeedback?: AiRepairFeedback) => {
+    const runAuthor = async (prior?: CodingRunResult, repairFeedback?: AiRepairFeedback, failedSourceRev?: string) => {
       if (!current() || !remaining()) throw new LedgerConflictError("Refinement grant expired");
       const tools = refinementTools(host, ctx, workspaceDir, assets, receipt.originalPrompt, signal, current);
       const callbacks = geometryRefViews.length
@@ -1648,6 +1648,9 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
           JSON.stringify({ priorWork: sanitizeLocalPathsForStorage(prior?.finalText ?? "").slice(0, 2000),
             failure: repairFeedback.summary, details: repairFeedback.details }),
         ].join("\n") : prompt;
+        // Session initialization is asynchronous. Recheck the actual failed
+        // workspace immediately before dispatch, independently of model text.
+        if (failedSourceRev) await ctx.store.verifyWorkspaceMatchesSourceRev(workspaceDir, failedSourceRev);
         if (!current() || !remaining()) throw new LedgerConflictError("Refinement grant expired");
         const run = await session.run({
           attemptId: randomUUID(), workspaceDir, privateTmpDir: staging.privateTmpDir,
@@ -1692,7 +1695,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
     const telemetry = await runAuthor();
     return {
       candidateWorkspaceDir: workspaceDir, cleanup: staging.cleanup, telemetry,
-      repair: (feedback: AiRepairFeedback) => runAuthor(telemetry, feedback),
+      repair: (feedback: AiRepairFeedback, failedSourceRev: string) => runAuthor(telemetry, feedback, failedSourceRev),
     };
   } catch (error) {
     try { await onFailure(workspaceDir, error); } finally { await staging.cleanup(); }
@@ -1707,17 +1710,13 @@ async function captureRefinement(
   checkAssets?: (dir: string) => Promise<void>, expectedSource?: string,
 ) {
   let capturedCandidate: CachedVerifiedCandidatePlaytest | undefined;
-  let reviewedSourceRev: string | undefined;
   const cache: { root: string | null } = { root: null };
   const candPlaytestRes = await playtestCandidateWorkspaceOp(host, {
     candidateWorkspaceDir: workspace, privateCandidate: true, signal, turnToken, probeRequired: true,
     ...(expectedSource ? { expectedCandidateSourceRev: expectedSource } : {}),
     ...(ctx.project.engineId === "three-3d" && reference ? { geometryReference: reference } : {}),
     trustedCreatorRequest: originalPrompt,
-    prepareSnapshot: async copy => {
-      await checkAssets?.(copy);
-      reviewedSourceRev = await ctx.store.computeSourceDigest(copy, signal);
-    },
+    ...(checkAssets ? { prepareSnapshot: checkAssets } : {}),
     onVerifiedEvidence: async verified => {
       const cacheDir = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-refine-pt-cache-"));
       const copiedEvDir = path.join(cacheDir, "evidence");
@@ -1736,7 +1735,7 @@ async function captureRefinement(
       };
     },
   });
-  return { capturedCandidate, reviewedSourceRev, cacheRoot: cache.root, candPlaytestRes };
+  return { capturedCandidate, cacheRoot: cache.root, candPlaytestRes };
 }
 
 // In-memory author feedback may cross a pause within this session. Never
@@ -2367,10 +2366,12 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     reviewSource ?? frozenSource);
                   firstCapture = undefined;
                   roundCacheRoot = capture.cacheRoot;
-                  const { capturedCandidate, reviewedSourceRev, candPlaytestRes } = capture;
+                  const { capturedCandidate, candPlaytestRes } = capture;
                   const candManifest = capturedCandidate &&
                     reviewManifestForEvidence(capturedCandidate.evidence, requiresDualViewport);
-                  const expectedSourceRev = reviewedSourceRev;
+                  const expectedSourceRev = candPlaytestRes.preparedSourceDigest;
+                  const sourceMatches = expectedSourceRev && expectedSourceRev === (reviewSource ?? frozenSource) &&
+                    candPlaytestRes.candidateSourceDigest === expectedSourceRev;
 
                   if (
                     !candPlaytestRes.ok ||
@@ -2378,8 +2379,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     capturedCandidate?.evidence.verificationLevel !== "gameplay_verified" ||
                     capturedCandidate.evidence.verificationTrack !== "full_gate" ||
                     capturedCandidate.evidence.needsFullShipCheck ||
-                    !expectedSourceRev || candPlaytestRes.preparedSourceDigest !== expectedSourceRev ||
-                    (reviewSource && expectedSourceRev !== reviewSource) ||
+                    !sourceMatches ||
                     ((requiresDualViewport || reviewSource) && !hasPlayableCheckpointEvidence(capturedCandidate.evidence)) ||
                     !candManifest ||
                     !roundCacheRoot ||
@@ -2397,7 +2397,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       : capturedCandidate && (!candManifest || candManifest.artifactDigestHex !== capturedCandidate.artifactDigestHex)
                         ? "evidence_invalid" : "refinement_verification_failed";
                     // Do not retry invalid evidence, tampering, cancellations, or infrastructure errors.
-                    const repairable = !trackViolation && (buildFailed || (candPlaytestRes.ok && !candPlaytestRes.promotable));
+                    const repairable = (!!sourceMatches || !!reviewSource) && !trackViolation &&
+                      (buildFailed || (candPlaytestRes.ok && !candPlaytestRes.promotable));
                     return { ok: false as const, reason, failure, repairable, requiresRecapture: false, candPlaytestRes, expectedSourceRev };
                   }
                   // A repeated build is final for this edit, even if timing noise
@@ -2574,11 +2575,12 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   run = await candidate.repair({
                     round: 1, stage: verified.failure === "refinement_build_failed" ? "validation" : "playtest",
                     summary: sanitizeLocalPathsForStorage(verified.reason).slice(0, 4000),
-                    details: ["candidateSourceDigest=" + failedSource, ...diagnostic.failedAssertions,
+                    details: ["candidateSourceDigest=" + failedSource, ...[...diagnostic.failedAssertions,
                       ...(diagnostic.gateReasons ?? []), ...diagnostic.consoleErrors, ...(diagnostic.pageErrors ?? [])]
-                      .slice(0, 32).map(message => sanitizeLocalPathsForStorage(message).slice(0, 800)),
+                      .map(message => sanitizeLocalPathsForStorage(message).slice(0, 800))
+                      .filter(message => !/^\s*candidateSourceDigest\s*=/.test(message)).slice(0, 31)],
                     screenshotDataUrls: diagnostic.screenshotDataUrls.slice(0, 4),
-                  });
+                  }, failedSource);
                   if (!await recordRun(run, 1)) break;
                   verified = await verify();
                 }

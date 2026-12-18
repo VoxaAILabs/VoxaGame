@@ -206,11 +206,20 @@ describe("candidate-build SCHEMA_INVALID minimal JSON schema hints", () => {
     );
 
     // Direct buildCandidateInspectionOp check
+    const authorSource = await store.computeSourceDigest(workspaceDir);
+    let failedSource = "";
     const inspectResult = await buildCandidateInspectionOp(
       { engine, store },
       workspaceDir,
       path.join(tmpRoot, "inspect-tmp"),
+      undefined,
+      async copy => {
+        await writeFile(path.join(copy, "src", "prepared.txt"), "host preparation");
+        failedSource = await store.computeSourceDigest(copy);
+      },
     );
+    expect(failedSource).not.toBe(authorSource);
+    expect(inspectResult).toMatchObject({ candidateSourceDigest: authorSource, preparedSourceDigest: failedSource });
     expect("errors" in inspectResult).toBe(true);
     if ("errors" in inspectResult) {
       const joined = inspectResult.errors.join("\n");

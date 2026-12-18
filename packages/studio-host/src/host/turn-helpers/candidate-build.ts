@@ -309,7 +309,7 @@ export async function buildCandidateInspectionOp(
   compilationCache?: CompilationReceiptCache,
   snapshot?: { expectedCandidateSourceRev?: string; sealPreparedSource?: boolean },
 ): Promise<{ artifact: BuiltArtifact; design: DesignConstraints; candidateSourceDigest: string;
-  preparedSourceDigest: string } | { errors: string[] }> {
+  preparedSourceDigest: string } | { errors: string[]; candidateSourceDigest?: string; preparedSourceDigest?: string }> {
   const workCopy = path.join(tmpBase, "work");
   try {
     const before = await ctx.store.computeSourceDigest(candidateWorkspaceDir, signal);
@@ -343,6 +343,11 @@ export async function buildCandidateInspectionOp(
       issues.some(issue => issue.code === "SCHEMA_INVALID" && issue.message.includes("experienceProbe"))
         ? issues : [...issues, ...probeIssues]);
     const outDir = path.join(tmpBase, "out");
+    const checkedFailure = async (issues: readonly ValidationIssue[]) => {
+      signal?.throwIfAborted();
+      await ctx.store.verifyWorkspaceMatchesSourceRev(workCopy, preparedSourceDigest);
+      return { errors: validationErrors(issues), candidateSourceDigest: copied, preparedSourceDigest };
+    };
     const checkedBuild = async (artifact: BuiltArtifact) => {
       signal?.throwIfAborted();
       if ((artifact.builtFromSourceRev !== undefined && artifact.builtFromSourceRev !== preparedSourceDigest) ||
@@ -360,17 +365,13 @@ export async function buildCandidateInspectionOp(
         { timeoutMs: 120_000, ...limits },
       );
       if (!compiled.validation.ok || !compiled.artifact || probeIssues.length) {
-        return {
-          errors: validationErrors(compiled.validation.issues),
-        };
+        return await checkedFailure(compiled.validation.issues);
       }
       return await checkedBuild(compiled.artifact);
     }
     const validation = await ctx.engine.validate(workCopy, { timeoutMs: 30_000, ...limits });
     if (!validation.ok || probeIssues.length) {
-      return {
-        errors: validationErrors(validation.issues),
-      };
+      return await checkedFailure(validation.issues);
     }
     return await checkedBuild(await ctx.engine.build(workCopy, outDir, { timeoutMs: 120_000, ...limits }));
   } finally {

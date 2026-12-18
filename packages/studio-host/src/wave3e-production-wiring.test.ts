@@ -751,6 +751,7 @@ describe("Background refinement promotion", () => {
       const checkedGlbs: string[] = [];
       let headCaptures = 0;
       let pausedSource: string | undefined;
+      let originalAuthor: CodingRunRequest | undefined;
       let stagingDir = "";
       playtest.run = async params => {
         const base = await pass(params);
@@ -997,7 +998,20 @@ describe("Background refinement promotion", () => {
               expect(req.workspaceDir).toBe(stagingDir);
               expect(req.repairFeedback.round).toBe(1);
               expect(initialSnapshot?.creationStage).toBe("targeted-refinement");
-              expect(req.repairFeedback.details[0]).toMatch(/^candidateSourceDigest=[a-f0-9]{64}$/);
+              const store = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
+              const digest = await store.computeSourceDigest(req.workspaceDir);
+              expect(req.repairFeedback.details.filter(d => d.startsWith("candidateSourceDigest=")))
+                .toEqual(["candidateSourceDigest=" + digest]);
+              const archive = await loadCreationJobReceipt(dir);
+              expect(archive?.refinementFailures?.at(-1)?.candidateSourceRev).toBe(digest);
+              expect(req.stageRouting.jobId).toBe(archive?.jobId);
+              expect(req.stageRouting.projectSessionId).toBeTruthy();
+              expect(req.stageRouting.projectSessionId).toBe(originalAuthor?.stageRouting?.projectSessionId);
+              expect(req.stageRouting.jobId).toBe(originalAuthor?.stageRouting?.jobId);
+              expect(req.baseSourceRev).toBe(originalAuthor?.baseSourceRev);
+              expect(req.baseRevision).toBe(originalAuthor?.baseRevision);
+              expect(req.command.expectedCasVersion).toBe(originalAuthor?.command.expectedCasVersion);
+              expect(req.command.projectId).toBe(originalAuthor?.command.projectId);
               if (scenario === "repair") {
                 expect(req.repairFeedback.summary).toContain("Control blocked");
                 expect(req.repairFeedback.screenshotDataUrls?.length).toBeGreaterThan(0);
@@ -1005,7 +1019,7 @@ describe("Background refinement promotion", () => {
                 expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("refinement 1");
                 await expect(grants[0]!()).rejects.toThrow(/ended/);
               }
-            }
+            } else originalAuthor = req;
             grants.push(() => playtestCandidate!());
             expect(playSession).toBeTypeOf("function");
             expect(req.userAttachments?.length).toBeGreaterThan(2);
