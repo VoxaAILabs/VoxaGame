@@ -699,7 +699,7 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
 // evidence relocation, comparison, publication and project storage run on the real Host.
 describe("Background refinement promotion", () => {
   it.each(["win", "second round", "repair", "CAS changed", "crash", "fatal", "cancelled", "unsettled", "no change", "bad build",
-    "head edit", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
+    "head edit", "head pause", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
     "head paced", "head missing timing", "head slow", "head required fps", "head fixed fps", "head split fps",
     "head cycle", "head recapture", "head slow tie",
     "head unchanged", "head win", "head loss", "head invalid", "head drift", "head before return",
@@ -717,6 +717,7 @@ describe("Background refinement promotion", () => {
         floor ||
         scenario === "head split fps" ||
         scenario === "head edit" ||
+        scenario === "head pause" ||
         scenario === "head cycle" ||
         scenario === "head unchanged" ||
         scenario === "head late drift";
@@ -749,6 +750,7 @@ describe("Background refinement promotion", () => {
       const builds: string[] = [];
       const checkedGlbs: string[] = [];
       let headCaptures = 0;
+      let pausedSource: string | undefined;
       let stagingDir = "";
       playtest.run = async params => {
         const base = await pass(params);
@@ -941,6 +943,14 @@ describe("Background refinement promotion", () => {
                 }) };
             }
             if (req.stageRouting?.stage !== "targeted-refinement") return session.run(req);
+            if (scenario === "head pause" && !pausedSource) {
+              pausedSource = req.baseSourceRev;
+              const ack = await host.pauseCreationJob({ projectId: req.command.projectId, jobId: req.stageRouting.jobId });
+              expect(ack.ok).toBe(true);
+              expect(req.signal?.aborted).toBe(true);
+              throw new Error("Paused before sending the author request");
+            }
+            if (scenario === "head pause") expect(req.baseSourceRev).toBe(pausedSource);
             authorBases.push(req.baseRevision!);
             if (scenario === "head slow tie") {
               const source = await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8");
@@ -1070,6 +1080,16 @@ describe("Background refinement promotion", () => {
             : "Build an AAA WebGPU rally game with Blender street lamps." });
         expect(first.committed, first.errorMessage).toBe(true);
         await host.awaitCreationReview();
+        if (scenario === "head pause") {
+          const paused = (await loadCreationJobReceipt(dir))!;
+          expect(paused.paused).toBe(true);
+          expect(paused.refinementDraft?.sourceRev).toBe(pausedSource);
+          expect(pausedSource).toBeTruthy();
+          expect(pausedSource).not.toBe(first.revision?.sourceRev);
+          expect((await host.resumeCreationJob({ ...ids, jobId: paused.jobId })).ok).toBe(true);
+          await host.awaitCreationReview();
+          expect(headCaptures).toBe(1);
+        }
         const receipt = (await loadCreationJobReceipt(dir))!;
         const stage = receipt.stageReceipts!.find(r => r.stage === "targeted-refinement");
         if (scenario === "head required fps" || scenario === "head fixed fps") {
@@ -1182,7 +1202,7 @@ describe("Background refinement promotion", () => {
           expect(authorBases, stage?.unmetNote).toEqual([1]);
           expect(reviewSizes, stage?.unmetNote).toEqual(changed ? [8, 8, 8] : [8, 8]);
           expect(pairs).toHaveLength(changed && scenario !== "head slow" ? 2 : 1);
-          if (changed && !floor) {
+          if (changed && !floor && scenario !== "head pause") {
             // Sealed intermediate visual improvements must never pollute refinementFailures.
             expect(receipt.refinementFailures ?? []).toEqual([]);
           }
@@ -1202,10 +1222,20 @@ describe("Background refinement promotion", () => {
             expect(receipt.deliverableRevision).toBeUndefined();
             expect(receipt.targetedRefinementPlan?.stopReason).toBe("max_rounds_reached");
             expect(receipt.refinementFailures ?? []).toEqual([]);
+            expect(receipt.refinementDraft).toMatchObject({ kind: "visual_improvement", baselineRevision: 1, casVersion: 1,
+              baselineSourceRev: first.revision?.sourceRev, artifactDigestHex: builds.at(-1) });
             // Reopening after an unpromoted private draft must never promote or forge sign-off.
             await host.closeProject();
             const reopened = await host.openProject({ projectDir: dir, autoBootstrapV1: false });
             expect(reopened.pointers).toMatchObject({ previewRev: 1, casVersion: 1 });
+            await host.pruneProjectCache({ projectId: ids.projectId, projectSessionId: reopened.projectSessionId,
+              keepRecentArtifacts: 1, minAgeMs: 0 });
+            const store = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
+            const draft = await store.createIsolatedStagingFromSourceRev(receipt.refinementDraft!.sourceRev);
+            try {
+              expect(await readFile(path.join(draft.stagingWorkspace, "src/main.ts"), "utf8")).toContain("refinement 1");
+              expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("refinement 1");
+            } finally { await draft.cleanup(); }
             expect((await loadCreationJobReceipt(dir))?.deliverableRevision).toBeUndefined();
           } else if (promoted) {
             expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: 2, refinementRoundsCompleted: 1 });
@@ -1368,6 +1398,7 @@ describe("Background refinement promotion", () => {
           return;
         }
         expect(stage, stage?.unmetNote).toMatchObject({ status: "completed", outcome: "visual_passed" });
+        expect(receipt.refinementDraft).toBeUndefined();
         expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: 2,
           activeDraftRevision: 2, refinementRoundsCompleted: lastRound });
         expect(commits).toHaveLength(1);

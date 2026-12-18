@@ -925,8 +925,10 @@ export class StudioHost {
     protectedSourceRevs: Set<string>,
   ): Promise<void> {
     const job = await CreationJobManager.load(ctx.canonicalWorkspaceDir);
+    const receipt = job?.getReceipt();
     const list = new Set([
-      ...(job?.getReceipt().refinementFailures ?? []).flatMap(f => f.candidateSourceRev ? [f.candidateSourceRev] : []),
+      ...(receipt?.projectId === ctx.project.projectId && receipt.refinementDraft ? [receipt.refinementDraft.sourceRev] : []),
+      ...(receipt?.refinementFailures ?? []).flatMap(f => f.candidateSourceRev ? [f.candidateSourceRev] : []),
       ...(ctx.recentFailedCandidateSourceRevs ?? []),
       ...ctx.ledger.listRecentLockedCandidateSourceRevs(ctx.project.projectId),
       ...ctx.ledger.listRecentResumableCandidateSourceRevs(ctx.project.projectId),

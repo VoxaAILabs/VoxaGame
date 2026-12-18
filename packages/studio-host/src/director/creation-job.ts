@@ -1455,9 +1455,13 @@ export class CreationJobManager {
     });
   }
 
-  async checkpoint(patch: Pick<Partial<CreationJobReceipt>, "checkpoint" | "refinementFailures" | "targetedRefinementPlan" | "refinementRoundsCompleted" | "machineChecks" | "unmetRequirements" | "runs" | "blenderJobReceipts">) {
+  async checkpoint(patch: Pick<Partial<CreationJobReceipt>, "checkpoint" | "refinementDraft" | "refinementFailures" | "targetedRefinementPlan" | "refinementRoundsCompleted" | "machineChecks" | "unmetRequirements" | "runs" | "blenderJobReceipts">) {
+    const draft = patch.refinementDraft ?? this.receipt.refinementDraft;
+    const anchor = patch.checkpoint ?? this.receipt.checkpoint;
     this.receipt = await saveCreationJobReceipt(this.projectDir, {
       ...this.receipt, ...patch,
+      ...(draft && (!anchor || anchor.revision !== draft.baselineRevision || anchor.casVersion !== draft.casVersion ||
+        anchor.artifactDigestHex !== draft.baselineArtifactDigestHex) ? { refinementDraft: undefined } : {}),
       ...(patch.refinementRoundsCompleted !== undefined ? {
         refinementRound: Math.min(this.receipt.maxRefinementRounds, Math.max(this.receipt.refinementRound, patch.refinementRoundsCompleted)),
       } : {}),

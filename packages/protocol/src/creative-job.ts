@@ -201,6 +201,16 @@ export const CreationJobReceiptSchema = z
       artifactDigestHex: z.string().refine(isValidSha256Hex),
       attemptId: z.string().min(1),
     }).strict().optional(),
+    /** Retention only. Neither a playable revision nor authority to sign or publish a build. */
+    refinementDraft: z.object({
+      kind: z.enum(["visual_improvement", "perf_repair"]),
+      baselineRevision: SafeNonNegativeIntSchema, casVersion: SafeNonNegativeIntSchema,
+      baselineSourceRev: z.string().refine(isValidSha256Hex),
+      baselineArtifactDigestHex: z.string().refine(isValidSha256Hex),
+      sourceRev: z.string().refine(isValidSha256Hex),
+      artifactDigestHex: z.string().refine(isValidSha256Hex),
+      authorRound: SafeNonNegativeIntSchema,
+    }).strict().optional(),
     /** Immutable tracked-source snapshots, never published by recovery. */
     refinementFailures: z.array(z.object({
       baselineRevision: SafeNonNegativeIntSchema, casVersion: SafeNonNegativeIntSchema,
