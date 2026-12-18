@@ -657,6 +657,11 @@ export async function submitAgentTurnOp(
     let lease: AuthorLease | undefined;
     let authorWrite: AuthorWrite | undefined;
     let lastRequest: Parameters<CodingSession["run"]>[0] | undefined;
+    const sessionSources = new Map<string, {
+      request: NonNullable<typeof lastRequest>;
+      source: string;
+      signal: AbortSignal;
+    }>();
     let freezeQueue = Promise.resolve();
     let checkOrder = 0;
     let formalSourceRev: string | undefined;
@@ -777,17 +782,24 @@ export async function submitAgentTurnOp(
           return pending.finally(() => { pendingCandidatePlaytests.delete(pending); });
         },
         playSession: (args) => {
+          const request = lastRequest;
+          const workspace = stageWorkspace;
+          const id = args.sessionId?.trim();
+          const prior = id && args.action !== "open" && args.action !== "close" ? sessionSources.get(id) : undefined;
+          if (!request || !workspace || (args.candidateWorkspaceDir && path.resolve(args.candidateWorkspaceDir) !== path.resolve(workspace)) ||
+              (prior && (prior.request !== request || prior.signal.aborted ||
+                (args.expectedCandidateSourceRev && args.expectedCandidateSourceRev !== prior.source)))) {
+            return Promise.resolve({ action: args.action, ok: false, errorMessage: "Invalid or expired play session source" });
+          }
           const watcher = activeWatcher;
           const release = args.action === "open" ? watcher?.prioritizeVerification() : undefined;
-          const onCandidate = args.action === "open" ? retainCandidate(args.candidateWorkspaceDir, args.sourceRevocationSignal) : undefined;
-          const signal = args.sourceRevocationSignal
-            ? AbortSignal.any([playSessionLifetime.signal, args.sourceRevocationSignal]) : playSessionLifetime.signal;
+          const onCandidate = args.action === "open" ? retainCandidate(workspace, args.sourceRevocationSignal) : undefined;
+          const signal = AbortSignal.any([playSessionLifetime.signal, args.sourceRevocationSignal,
+            prior?.signal].filter((s): s is AbortSignal => !!s));
           const pending = host.handlePlaySessionAction(
             {
               ...args,
-              ...(args.action === "open"
-                ? { candidateWorkspaceDir: args.candidateWorkspaceDir ?? ctx.canonicalWorkspaceDir }
-                : {}),
+              ...(args.action === "open" ? { candidateWorkspaceDir: workspace } : {}),
             },
             {
               sessionIds: turnPlaySessionIds,
@@ -796,8 +808,18 @@ export async function submitAgentTurnOp(
               ...(onCandidate ? { onCandidate } : {}),
             },
           ).then((result) => {
+            if (result.ok && args.action === "close") {
+              if (id) sessionSources.delete(id);
+              else sessionSources.clear();
+            }
+            if (signal.aborted || args.signal?.aborted || lastRequest !== request) {
+              return { action: args.action, ok: false, errorMessage: "Play session aborted or superseded" };
+            }
+            if (args.action === "open" && result.sessionId && result.candidateSourceDigest) {
+              sessionSources.set(result.sessionId, { request, source: result.candidateSourceDigest, signal });
+            }
             if (
-              !signal.aborted && result.ok &&
+              result.ok &&
               (args.action === "open" || args.action === "capture" || args.action === "act") &&
               result.screenshotDataUrls &&
               result.screenshotDataUrls.length > 0
@@ -829,7 +851,9 @@ export async function submitAgentTurnOp(
         signal.throwIfAborted();
         const watcher = activeWatcher;
         const release = watcher?.prioritizeVerification();
-        const retainBootedCandidate = retainCandidate(workspace, grant);
+        // Preview identity uses the source grant, shared by opens of that same
+        // build. The per-request cancellation signal is only for evidence.
+        const retainBootedCandidate = retainCandidate(workspace, opts?.sourceRevocationSignal);
         const checkpointLease = isBlankOriginalCreate && lease && lastRequest &&
           !ctx.ledger.getCreationPointers(ctx.project.projectId, lease.attemptId).playableCheckpoint ? lease : undefined;
         let captured: BuiltInteractiveCandidate | undefined;
