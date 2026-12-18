@@ -3784,6 +3784,40 @@ export class StudioHost {
         throw error;
       }
     } : undefined;
+    let bufferedTerminal: {
+      readonly event: SequencedStudioEvent["event"];
+      readonly attemptId: string;
+      readonly turnToken?: string;
+      readonly source: OpenProjectSession;
+    } | null = null;
+    let pendingSyncNotice: {
+      readonly attemptId: string;
+      readonly committedRevision: number;
+    } | null = null;
+    let earlyDiscardPromise: Promise<void> | null = null;
+    let startedAttemptId: string | null = null;
+    let orchestratorThrew = false;
+    let orchestratorError: unknown = undefined;
+
+    const runIsolatedDiscard = (candidateKey: string, label: string): Promise<void> => {
+      try {
+        return Promise.resolve(this.discardInteractiveCandidateAsync(candidateKey)).catch((err) => {
+          console.warn(`[studio-host] ${label} failed`, {
+            projectId: ctx.project.projectId,
+            attemptId: turnState.attemptId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      } catch (err) {
+        console.warn(`[studio-host] ${label} failed`, {
+          projectId: ctx.project.projectId,
+          attemptId: turnState.attemptId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return Promise.resolve();
+      }
+    };
+
     const orch = new TurnOrchestrator({
       project: ctx.project,
       workspaceDir: ctx.canonicalWorkspaceDir,
@@ -3814,10 +3848,21 @@ export class StudioHost {
           turnState.sqlCommitted = true;
           turnState.cancellable = false;
           turnState.phase = "syncing";
-          this.fenceActiveTurnCallbacks();
-          void this.discardInteractiveCandidateAsync(params.turnToken ?? turnState.attemptId);
+          bufferedTerminal = null;
+          if (!this.activeTurnCtx || this.activeTurnCtx.state === turnState) {
+            this.fenceActiveTurnCallbacks();
+          }
+          earlyDiscardPromise = runIsolatedDiscard(
+            params.turnToken ?? turnState.attemptId,
+            "post-commit interactive candidate discard",
+          );
           if (params.turnToken && this.activeProject === ctx && !this.closingProjects.has(ctx)) {
-            this.emit({ type: "turn_committed", attemptId: turnState.attemptId }, turnState.attemptId, params.turnToken);
+            this.emit(
+              { type: "turn_committed", attemptId: turnState.attemptId },
+              turnState.attemptId,
+              params.turnToken,
+              ctx,
+            );
           }
           params.onSqlCommitted?.();
         }
@@ -3831,6 +3876,7 @@ export class StudioHost {
         (ev) => {
           if (ev.type === "turn_started") {
             turnState.attemptId = ev.attemptId;
+            startedAttemptId = ev.attemptId;
             turnState.phase = "running";
             if (params.kind === "create" && ctx.project.preparedOriginal) {
               try {
@@ -3843,24 +3889,48 @@ export class StudioHost {
             }
           } else if (ev.type === "ai_repair_started") {
             turnState.phase = "repairing";
-            this.fenceActiveTurnCallbacks();
+            if (!this.activeTurnCtx || this.activeTurnCtx.state === turnState) {
+              this.fenceActiveTurnCallbacks();
+            }
           } else if (ev.type === "build_started") {
             turnState.phase = "building";
-            this.fenceActiveTurnCallbacks();
+            if (!this.activeTurnCtx || this.activeTurnCtx.state === turnState) {
+              this.fenceActiveTurnCallbacks();
+            }
           } else if (ev.type === "playtest_started") {
             turnState.phase = "playtesting";
-            this.fenceActiveTurnCallbacks();
+            if (!this.activeTurnCtx || this.activeTurnCtx.state === turnState) {
+              this.fenceActiveTurnCallbacks();
+            }
           } else if (ev.type === "playtest_finished") {
             turnState.phase = "committing";
           } else if (ev.type === "turn_cancelled" || ev.type === "turn_failed" || ev.type === "turn_settled") {
-            this.fenceActiveTurnCallbacks();
+            if (!this.activeTurnCtx || this.activeTurnCtx.state === turnState) {
+              this.fenceActiveTurnCallbacks();
+            }
+            const matchesAttempt = !startedAttemptId || !ev.attemptId || ev.attemptId === startedAttemptId;
+            if (matchesAttempt) {
+              const outboundEvent = isCreatorVisibleExecute
+                ? sanitizeRuntimeEventForDisplay(ev, "creator")
+                : ev;
+              bufferedTerminal = {
+                event: outboundEvent,
+                attemptId: ev.attemptId,
+                ...(params.turnToken ? { turnToken: params.turnToken } : {}),
+                source: ctx,
+              };
+            }
+            return;
           }
-          const turnBoundary = ev.type === "turn_started" || ev.type === "turn_cancelled" ||
-            ev.type === "turn_failed" || ev.type === "turn_settled";
           const outboundEvent = isCreatorVisibleExecute
             ? sanitizeRuntimeEventForDisplay(ev, "creator")
             : ev;
-          this.emit(outboundEvent, ev.attemptId, turnBoundary ? params.turnToken : undefined);
+          this.emit(
+            outboundEvent,
+            ev.attemptId,
+            ev.type === "turn_started" ? params.turnToken : undefined,
+            ctx,
+          );
         },
         {
           signal: abortController.signal,
@@ -3921,6 +3991,11 @@ export class StudioHost {
           toolSurface: resolveHostToolSurface(params.toolSurface),
         },
       )
+      .catch((err: unknown) => {
+        orchestratorThrew = true;
+        orchestratorError = err;
+        throw err;
+      })
       .then(async (res) => {
         if (res.workspaceBackupDir && this.activeProject === ctx) ctx.workspaceBackupDir = res.workspaceBackupDir;
         if (res.committed && !res.replayed && !res.workspaceSyncPending && !res.workspaceSyncSuperseded &&
@@ -3929,82 +4004,134 @@ export class StudioHost {
             this.activeCreatorSession === previousSession;
           const { publication, revision } = res;
           let handoffLease: string | undefined;
+          let handoffEpoch: number | undefined;
+          const releaseHandoffLeaseOnce = () => {
+            const leaseId = handoffLease;
+            if (!leaseId) return;
+            handoffLease = undefined;
+            this.safeReleaseMaintenanceLease(ctx, leaseId);
+          };
           const assertPublication = () => {
             if (!publication || !revision || !handoffLease) throw new Error("Missing creator handoff identity");
             const projectId = ctx.project.projectId;
             ctx.ledger.assertActiveLease(projectId, handoffLease, publication.workerEpoch);
-            const sync = ctx.ledger.getProjectSyncState(projectId)!;
+            const currentSync = ctx.ledger.getProjectSyncState(projectId)!;
             if (!stillOwnsSession() ||
-                sync.pendingSyncSourceRev || sync.syncedCasVersion !== publication.casVersion ||
-                sync.casVersion !== publication.casVersion || sync.previewRev !== revision.revision ||
+                currentSync.pendingSyncSourceRev || currentSync.syncedCasVersion !== publication.casVersion ||
+                currentSync.casVersion !== publication.casVersion || currentSync.previewRev !== revision.revision ||
                 ctx.ledger.getRevision(projectId, revision.revision)?.sourceRev !== revision.sourceRev) {
               throw new Error("The committed project revision changed before creator draft handoff");
             }
           };
-          const handoffResult = await runPostCommitDraftHandoff({
-            workspaceDir: ctx.canonicalWorkspaceDir,
-            projectId: ctx.project.projectId,
-            projectSessionId: ctx.projectSessionId,
-            engineId: ctx.project.engineId,
-            ...(ctx.project.skeletonId ? { skeletonId: ctx.project.skeletonId } : {}),
-            committedRevision: res.revision?.revision ?? null,
-            ...(res.revision?.sourceRev ? { newBaseRev: res.revision.sourceRev } : {}),
-            commandKind: params.kind,
-            previousSession,
-            ...(params.creatorPromotion ? { creatorPromotion: params.creatorPromotion } : {}),
-            allocateNextEpoch: () => ++this.sessionEpochCounter,
-            ...(publication ? { publicationBase: publication } : {}),
-            assertPublication,
-            acquireWorkspaceLease: () => {
-              const projectId = ctx.project.projectId;
-              if (!publication) throw new Error("Missing creator handoff publication");
-              const lease = ctx.ledger.acquireMaintenanceLease(projectId, { expectedWorkerEpoch: publication.workerEpoch });
-              handoffLease = lease.leaseId;
-              const release = () => {
-                handoffLease = undefined;
-                this.safeReleaseMaintenanceLease(ctx, lease.leaseId);
-              };
-              try {
-                assertPublication();
-                return release;
-              } catch (error) {
-                release();
-                throw error;
+          try {
+            const handoffResult = await runPostCommitDraftHandoff({
+              workspaceDir: ctx.canonicalWorkspaceDir,
+              projectId: ctx.project.projectId,
+              projectSessionId: ctx.projectSessionId,
+              engineId: ctx.project.engineId,
+              ...(ctx.project.skeletonId ? { skeletonId: ctx.project.skeletonId } : {}),
+              committedRevision: res.revision?.revision ?? null,
+              ...(res.revision?.sourceRev ? { newBaseRev: res.revision.sourceRev } : {}),
+              commandKind: params.kind,
+              previousSession,
+              ...(params.creatorPromotion ? { creatorPromotion: params.creatorPromotion } : {}),
+              allocateNextEpoch: () => {
+                handoffEpoch = ++this.sessionEpochCounter;
+                return handoffEpoch;
+              },
+              ...(publication ? { publicationBase: publication } : {}),
+              assertPublication,
+              acquireWorkspaceLease: () => {
+                const projectId = ctx.project.projectId;
+                if (!publication) throw new Error("Missing creator handoff publication");
+                const lease = ctx.ledger.acquireMaintenanceLease(projectId, { expectedWorkerEpoch: publication.workerEpoch });
+                handoffLease = lease.leaseId;
+                try {
+                  assertPublication();
+                  return releaseHandoffLeaseOnce;
+                } catch (error) {
+                  releaseHandoffLeaseOnce();
+                  throw error;
+                }
+              },
+              openNextSession: (epoch, startFromCommittedSource, expectedJournalVersion) =>
+                openHostCreatorSession({
+                  workspaceDir: ctx.canonicalWorkspaceDir,
+                  history: ctx,
+                  projectId: ctx.project.projectId,
+                  projectSessionId: ctx.projectSessionId,
+                  projectSessionEpoch: epoch,
+                  engineId: ctx.project.engineId,
+                  skeletonId: ctx.project.skeletonId,
+                  syncWorkspaceConfig: false,
+                  readCommittedBase: () => {
+                    if (handoffLease) assertPublication();
+                    return this.resolveCurrentSourceRev(ctx);
+                  },
+                  isOriginalRevisionGeneration: (rev, sourceRev, casVersion) =>
+                    this.isOriginalRevisionGeneration(ctx, rev, sourceRev, casVersion),
+                  startFromCommittedSource,
+                  ...(expectedJournalVersion !== undefined ? { expectedJournalVersion } : {}),
+                  ...(res.revision?.sourceRev ? { expectedSourceRev: res.revision.sourceRev } : {}),
+                  mediaContext: this.activeMediaContext,
+                }),
+              isStillActive: stillOwnsSession,
+            });
+            if (!handoffResult.abortedByClose && stillOwnsSession()) {
+              if (handoffResult.nextSession) {
+                this.activeCreatorSession = handoffResult.nextSession;
+                this.degradedCreatorSessionSnapshot = null;
+              } else {
+                if (this.activeCreatorSession === previousSession) this.activeCreatorSession = null;
+                this.degradedCreatorSessionSnapshot = handoffResult.degradedSnapshot;
               }
-            },
-            openNextSession: (epoch, startFromCommittedSource, expectedJournalVersion) =>
-              openHostCreatorSession({
-                workspaceDir: ctx.canonicalWorkspaceDir,
-                history: ctx,
-                projectId: ctx.project.projectId,
-                projectSessionId: ctx.projectSessionId,
-                projectSessionEpoch: epoch,
-                engineId: ctx.project.engineId,
-                skeletonId: ctx.project.skeletonId,
-                syncWorkspaceConfig: false,
-                readCommittedBase: () => {
-                  if (handoffLease) assertPublication();
-                  return this.resolveCurrentSourceRev(ctx);
-                },
-                isOriginalRevisionGeneration: (revision, sourceRev, casVersion) =>
-                  this.isOriginalRevisionGeneration(ctx, revision, sourceRev, casVersion),
-                startFromCommittedSource,
-                ...(expectedJournalVersion !== undefined ? { expectedJournalVersion } : {}),
-                ...(res.revision?.sourceRev ? { expectedSourceRev: res.revision.sourceRev } : {}),
-                mediaContext: this.activeMediaContext,
-              }),
-            isStillActive: stillOwnsSession,
-          });
-          if (!handoffResult.abortedByClose && stillOwnsSession()) {
-            if (handoffResult.nextSession) {
-              this.activeCreatorSession = handoffResult.nextSession;
-              this.degradedCreatorSessionSnapshot = null;
             } else {
-              if (this.activeCreatorSession === previousSession) this.activeCreatorSession = null;
-              this.degradedCreatorSessionSnapshot = handoffResult.degradedSnapshot;
+              handoffResult.nextSession?.close();
             }
-          } else {
-            handoffResult.nextSession?.close();
+          } catch (handoffErr) {
+            const rawMessage = handoffErr instanceof Error ? handoffErr.message : String(handoffErr);
+            console.warn("[studio-host] unexpected post-commit CreatorSession handoff failure; committed revision remains playable", {
+              projectId: ctx.project.projectId,
+              committedRevision: revision?.revision ?? null,
+              error: rawMessage,
+            });
+            if (stillOwnsSession()) {
+              try {
+                previousSession?.close();
+              } catch {
+                // Ignore close errors while degrading session
+              }
+              if (this.activeCreatorSession === previousSession) {
+                this.activeCreatorSession = null;
+              }
+              const epoch = handoffEpoch ?? ++this.sessionEpochCounter;
+              const safeReason =
+                sanitizeVisibleErrorMessage(
+                  `Creator session recovery failed during post-commit handoff. ${rawMessage}`,
+                  "creator",
+                ).slice(0, 500) || "Creator session recovery failed during post-commit handoff.";
+              this.degradedCreatorSessionSnapshot = buildUnavailableCreatorSessionSnapshot(
+                {
+                  projectId: ctx.project.projectId,
+                  projectSessionId: ctx.projectSessionId,
+                  engineId: ctx.project.engineId,
+                  ...(ctx.project.skeletonId ? { skeletonId: ctx.project.skeletonId } : {}),
+                },
+                epoch,
+                {
+                  status: "reopen_failed",
+                  committedRevision: revision?.revision ?? null,
+                  ...(revision?.sourceRev ? { newBaseRev: revision.sourceRev } : {}),
+                  conflicts: [],
+                  replayedParamKeys: [],
+                  replayedStepCount: 0,
+                  reason: safeReason,
+                  recordedAt: new Date().toISOString(),
+                },
+              );
+            }
+          } finally {
+            releaseHandoffLeaseOnce();
           }
         }
         if (res.committed && !res.replayed && !res.workspaceSyncPending && !res.workspaceSyncSuperseded &&
@@ -4041,23 +4168,10 @@ export class StudioHost {
           }
         }
         if (res.committed && res.workspaceSyncPending && res.revision) {
-          this.emit(
-            {
-              type: "turn_sync_pending",
-              attemptId: res.attemptId,
-              committedRevision: res.revision.revision,
-            },
-            res.attemptId,
-          );
-        }
-        const latest = ctx.ledger.getProject(ctx.project.projectId);
-        if (latest) {
-          this.emit({
-            type: "project_state_changed",
-            bootstrapState: this.computeBootstrapState(ctx),
-            previewRev: latest.pointers.previewRev,
-            casVersion: latest.pointers.casVersion,
-          });
+          pendingSyncNotice = {
+            attemptId: res.attemptId,
+            committedRevision: res.revision.revision,
+          };
         }
         if (!isCreatorVisibleExecute) {
           return res;
@@ -4095,11 +4209,122 @@ export class StudioHost {
         };
       })
       .finally(async () => {
-        this.fenceActiveTurnCallbacks();
-        const candidateKey = params.turnToken ?? turnState.attemptId;
-        await this.discardInteractiveCandidateAsync(candidateKey);
-        if (this.activeTurnCtx?.settledPromise === settledPromise) {
-          this.activeTurnCtx = null;
+        try {
+          if (this.activeTurnCtx?.settledPromise === settledPromise) {
+            this.fenceActiveTurnCallbacks();
+          }
+          const savedDiscard = earlyDiscardPromise;
+          if (savedDiscard) {
+            await savedDiscard;
+          }
+          const candidateKey = params.turnToken ?? turnState.attemptId;
+          await Promise.resolve()
+            .then(() => this.discardInteractiveCandidateAsync(candidateKey))
+            .catch((err) => {
+              console.warn("[studio-host] final interactive candidate discard failed", {
+                projectId: ctx.project.projectId,
+                attemptId: turnState.attemptId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            });
+        } finally {
+          if (this.activeTurnCtx?.settledPromise === settledPromise) {
+            this.activeTurnCtx = null;
+          }
+        }
+
+        if (!bufferedTerminal && orchestratorThrew && startedAttemptId && !turnState.sqlCommitted) {
+          const rawMsg = orchestratorError instanceof Error ? orchestratorError.message : String(orchestratorError);
+          const rawCode =
+            orchestratorError &&
+            typeof orchestratorError === "object" &&
+            "code" in orchestratorError &&
+            typeof (orchestratorError as { code?: unknown }).code === "string"
+              ? (orchestratorError as { code: string }).code
+              : "TURN_ERROR";
+          const syntheticFailure: Parameters<typeof sanitizeRuntimeEventForDisplay>[0] = {
+            type: "turn_failed",
+            attemptId: startedAttemptId,
+            code: rawCode,
+            message: rawMsg,
+            keptRevision: sync?.previewRev ?? null,
+            timestamp: new Date().toISOString(),
+          };
+          bufferedTerminal = {
+            event: sanitizeRuntimeEventForDisplay(syntheticFailure, "creator"),
+            attemptId: startedAttemptId,
+            ...(params.turnToken ? { turnToken: params.turnToken } : {}),
+            source: ctx,
+          };
+        }
+
+        const terminalToEmit = bufferedTerminal;
+        bufferedTerminal = null;
+        if (terminalToEmit) {
+          this.emit(
+            terminalToEmit.event,
+            terminalToEmit.attemptId,
+            terminalToEmit.turnToken,
+            terminalToEmit.source,
+          );
+        }
+
+        const syncPendingToEmit = pendingSyncNotice;
+        pendingSyncNotice = null;
+        if (syncPendingToEmit) {
+          this.emit(
+            {
+              type: "turn_sync_pending",
+              attemptId: syncPendingToEmit.attemptId,
+              committedRevision: syncPendingToEmit.committedRevision,
+            },
+            syncPendingToEmit.attemptId,
+            undefined,
+            ctx,
+          );
+        }
+
+        const hasReenteredOwner = (): boolean =>
+          this.activeTurnCtx !== null ||
+          [...this.pendingWrites].some(
+            (write) =>
+              write.ctx === ctx &&
+              write.writesProject === true &&
+              write.abortController !== abortController,
+          );
+
+        if (
+          this.activeProject === ctx &&
+          !this.closingProjects.has(ctx) &&
+          !hasReenteredOwner()
+        ) {
+          try {
+            const latest = ctx.ledger.getProject(ctx.project.projectId);
+            if (
+              latest &&
+              this.activeProject === ctx &&
+              !this.closingProjects.has(ctx) &&
+              !hasReenteredOwner()
+            ) {
+              this.emit(
+                {
+                  type: "project_state_changed",
+                  bootstrapState: this.computeBootstrapState(ctx),
+                  previewRev: latest.pointers.previewRev,
+                  casVersion: latest.pointers.casVersion,
+                },
+                undefined,
+                undefined,
+                ctx,
+              );
+            }
+          } catch (err) {
+            console.warn("[studio-host] post-turn project_state_changed read failed", {
+              projectId: ctx.project.projectId,
+              attemptId: turnState.attemptId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
         }
       });
 

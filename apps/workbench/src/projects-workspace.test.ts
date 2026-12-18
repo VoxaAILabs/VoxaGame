@@ -3240,4 +3240,231 @@ describe("Lane R6-A: Shared Offline Playable Pilots & Harbor Post Welcome Channe
       setActiveWorkbenchLocale("zh-CN");
     }
   });
+
+  describe("Item 354 Lane A: equal-CAS snapshot refresh ordering & session watermark", () => {
+    function createRefreshHarness(initialSnap: StudioProjectSnapshot) {
+      const state = createWorkbenchState();
+      state.project.snapshot = initialSnap;
+      const dom = makeDom();
+      const getProjectState = vi.fn<() => Promise<StudioProjectSnapshot>>();
+      const updateStatusChrome = vi.fn();
+      const drainPromptQueueIfIdle = vi.fn();
+      const workspace = createProjectsWorkspace({
+        dom: dom as never,
+        state,
+        desktop: {
+          getProjectState,
+          listManagedProjects: vi.fn(async () => []),
+          getProjectStorageStats: vi.fn(async () => ({
+            totalBytes: 0,
+            sourceSnapshotCount: 0,
+            artifactCount: 0,
+            reclaimableBytes: 0,
+          })),
+        } as never,
+        stage: {
+          setAbState: vi.fn(),
+          unmount: vi.fn(async () => {}),
+          getCurrentPreview: () => null,
+          getAbState: () => null,
+        } as never,
+        shell: {
+          isAnyWriteRunning: () => false,
+          showToast: vi.fn(),
+          updateStatusChrome,
+          isCurrentWorkspaceRevision: () => true,
+          setActiveTab: vi.fn(),
+          isSyncPendingSnapshot: () => false,
+        } as never,
+        settings: {
+          t: (key: string) => key,
+          isGodotSurfaceVisible: () => false,
+          syncGodotPluginVisibility: vi.fn(),
+          refreshStudioForProject: vi.fn(),
+          renderGodotUi: vi.fn(),
+          refreshGodotStatus: vi.fn(async () => null),
+        } as never,
+        assets: {
+          syncArtBibleSnapshot: vi.fn(),
+          invalidateImageCandidates: vi.fn(),
+          resetWorkspaceMedia: vi.fn(),
+          resetWorkspaceAssets: vi.fn(),
+          renderAssetsPanel: vi.fn(),
+          renderArtBibleCard: vi.fn(),
+          refreshWorkspaceMediaSection: vi.fn(async () => {}),
+        } as never,
+        revisions: {
+          resetWorkspaceCode: vi.fn(),
+          renderCodeFileTree: vi.fn(),
+          updateCodeEditorChrome: vi.fn(),
+          resetRevisionEvidence: vi.fn(),
+          resetDiffFilmstrip: vi.fn(),
+          clearRevisionDiffs: vi.fn(),
+          renderVersionPopover: vi.fn(),
+          refreshCodeExplorer: vi.fn(async () => {}),
+        } as never,
+        exporter: {
+          closeExportFactoryModal: vi.fn(),
+          closeCloudPublishModal: vi.fn(),
+          invalidateProjectOperations: vi.fn(),
+        } as never,
+        skills: {
+          resetProjectSkillContext: vi.fn(),
+          clearProjectSkillDrafts: vi.fn(),
+          refreshProjectSkills: vi.fn(async () => {}),
+        } as never,
+        preview: {
+          cancelStageRecording: vi.fn(),
+          resetWave3Tools: vi.fn(),
+          setStageMoreOpen: vi.fn(),
+          resetLanPreview: vi.fn(),
+          discardDeferredMount: vi.fn(),
+          clearSelectionUi: vi.fn(),
+          applyStageAspectForSkeleton: vi.fn(),
+          mountPreviewRevision: vi.fn(async () => ({})),
+        } as never,
+        stream: {
+          clearStaleFailureAttempts: vi.fn(),
+          clearHistory: vi.fn(),
+          clearNotes: vi.fn(),
+          renderStream: vi.fn(),
+          refreshChatHistory: vi.fn(async () => {}),
+          showWorkspaceRecoveryBackup: vi.fn(),
+        } as never,
+        turns: {
+          clearPromptQueueAndRetry: vi.fn(),
+          setComposerPromptText: vi.fn(),
+          resetComposerAttachments: vi.fn(),
+          drainPromptQueueIfIdle,
+          restoreCreationJobProgress: vi.fn(async () => {}),
+        } as never,
+        tuning: {
+          renderTuningPanel: vi.fn(),
+          syncDraftFromSnapshot: vi.fn(),
+        } as never,
+      });
+      return { workspace, state, getProjectState, updateStatusChrome, drainPromptQueueIfIdle };
+    }
+
+    it("drops older equal-CAS replies in both busy->idle and idle->busy orders while preserving strictly higher CAS", async () => {
+      const base = makeSnapshot({
+        projectId: "proj-order",
+        projectSessionId: "sess-order-1",
+        name: "Order Game",
+        workspaceDir: "/tmp/order-game",
+      });
+      const busyTurn = {
+        attemptId: "att-1",
+        commandId: "cmd-1",
+        kind: "edit" as const,
+        phase: "committing" as const,
+        startedAt: "2026-12-18T00:00:00.000Z",
+        sqlCommitted: true,
+        cancellable: false,
+      };
+      const busyCas2: StudioProjectSnapshot = {
+        ...base,
+        pointers: { ...base.pointers, previewRev: 2, casVersion: 2 },
+        syncState: { ...base.syncState, syncedCasVersion: 2 },
+        activeTurn: busyTurn,
+      };
+      const idleCas2: StudioProjectSnapshot = {
+        ...busyCas2,
+        activeTurn: null,
+      };
+      const busyNewTurnCas2: StudioProjectSnapshot = {
+        ...idleCas2,
+        activeTurn: { ...busyTurn, attemptId: "att-2", phase: "running", sqlCommitted: false, cancellable: true },
+      };
+      const idleCas3: StudioProjectSnapshot = {
+        ...idleCas2,
+        pointers: { ...idleCas2.pointers, previewRev: 3, casVersion: 3 },
+        syncState: { ...idleCas2.syncState, syncedCasVersion: 3 },
+      };
+
+      const { workspace, state, getProjectState, updateStatusChrome } = createRefreshHarness(busyCas2);
+
+      // 1) busy -> idle out-of-order at equal CAS: newer idle wins; older busy is dropped and returns current idle
+      const r1 = deferred<StudioProjectSnapshot>();
+      const r2 = deferred<StudioProjectSnapshot>();
+      getProjectState.mockReturnValueOnce(r1.promise).mockReturnValueOnce(r2.promise);
+      const p1 = workspace.refreshSnapshot(base.projectSessionId);
+      const p2 = workspace.refreshSnapshot(base.projectSessionId);
+      r2.resolve(idleCas2);
+      expect(await p2).toEqual(idleCas2);
+      expect(state.project.snapshot?.activeTurn).toBeNull();
+      expect(updateStatusChrome).toHaveBeenCalledTimes(1);
+
+      r1.resolve(busyCas2);
+      const res1 = await p1;
+      expect(res1?.activeTurn).toBeNull();
+      expect(state.project.snapshot?.activeTurn).toBeNull();
+
+      // 2) idle -> busy out-of-order at equal CAS: newer real writer stays locked; older idle is dropped!
+      const r3 = deferred<StudioProjectSnapshot>();
+      const r4 = deferred<StudioProjectSnapshot>();
+      getProjectState.mockReturnValueOnce(r3.promise).mockReturnValueOnce(r4.promise);
+      const p3 = workspace.refreshSnapshot(base.projectSessionId);
+      const p4 = workspace.refreshSnapshot(base.projectSessionId);
+      r4.resolve(busyNewTurnCas2);
+      expect((await p4)?.activeTurn?.attemptId).toBe("att-2");
+      expect(state.project.snapshot?.activeTurn?.attemptId).toBe("att-2");
+
+      r3.resolve(idleCas2);
+      const res3 = await p3;
+      expect(res3?.activeTurn?.attemptId).toBe("att-2");
+      expect(state.project.snapshot?.activeTurn?.attemptId).toBe("att-2");
+
+      // 3) Strictly higher CAS from an older request IS preserved even after a newer lower-CAS apply!
+      const r5 = deferred<StudioProjectSnapshot>();
+      const r6 = deferred<StudioProjectSnapshot>();
+      getProjectState.mockReturnValueOnce(r5.promise).mockReturnValueOnce(r6.promise);
+      const p5 = workspace.refreshSnapshot(base.projectSessionId);
+      const p6 = workspace.refreshSnapshot(base.projectSessionId);
+      r6.resolve(busyNewTurnCas2);
+      await p6;
+      r5.resolve(idleCas3);
+      const res5 = await p5;
+      expect(res5?.pointers.casVersion).toBe(3);
+      expect(state.project.snapshot?.pointers.casVersion).toBe(3);
+      expect(state.project.snapshot?.activeTurn).toBeNull();
+
+      // 4) Failed newer request does NOT advance watermark or drop snapshot when expectedSessionId is supplied
+      const r7 = deferred<StudioProjectSnapshot>();
+      const r8 = deferred<StudioProjectSnapshot>();
+      getProjectState.mockReturnValueOnce(r7.promise).mockReturnValueOnce(r8.promise);
+      const p7 = workspace.refreshSnapshot(base.projectSessionId);
+      const p8 = workspace.refreshSnapshot(base.projectSessionId);
+      r8.reject(new Error("transient ipc error"));
+      expect(await p8).toBeNull();
+      expect(state.project.snapshot?.pointers.casVersion).toBe(3);
+      const busyCas3: StudioProjectSnapshot = { ...idleCas3, activeTurn: busyTurn };
+      r7.resolve(busyCas3);
+      expect((await p7)?.activeTurn?.attemptId).toBe("att-1");
+      expect(state.project.snapshot?.activeTurn?.attemptId).toBe("att-1");
+
+      // 5) Session change resets scope and discards stale old-session replies
+      const rOld = deferred<StudioProjectSnapshot>();
+      getProjectState.mockReturnValueOnce(rOld.promise);
+      const pOld = workspace.refreshSnapshot(base.projectSessionId);
+      const nextSessionSnap = makeSnapshot({
+        projectId: "proj-order-2",
+        projectSessionId: "sess-order-2",
+        name: "Next Session",
+        workspaceDir: "/tmp/order-game-2",
+      });
+      state.project.snapshot = nextSessionSnap;
+      rOld.resolve(idleCas3);
+      expect(await pOld).toBeNull();
+      expect(state.project.snapshot?.projectSessionId).toBe("sess-order-2");
+
+      // 6) Project identity mismatch returns null without applying
+      getProjectState.mockResolvedValueOnce({
+        ...nextSessionSnap,
+        project: { ...nextSessionSnap.project, projectId: "proj-wrong-id" },
+      });
+      expect(await workspace.refreshSnapshot("sess-order-2")).toBeNull();
+      expect(state.project.snapshot?.project.projectId).toBe("proj-order-2");
+    });
+  });
 });

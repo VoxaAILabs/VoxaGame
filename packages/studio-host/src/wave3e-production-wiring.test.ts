@@ -733,6 +733,7 @@ describe("Background refinement promotion", () => {
         "Keep motion readable and controls responsive. ".repeat(16).trim();
       const pushes: LiveStageProgressSnapshot[] = [];
       const selfChecks: string[] = [];
+      let bootstrapCalls = 0;
       const shouldRetry = ["bad build", "slow mobile", "repair"].includes(scenario);
       const grants: Array<() => Promise<unknown>> = [];
       const lastRound = scenario === "second round" || scenario === "head slow tie" ? 2 : 1;
@@ -908,28 +909,35 @@ describe("Background refinement promotion", () => {
           return { ...session, async run(req) {
             if (continuous && req.stageRouting?.stage !== "targeted-refinement") {
               expect(req.stageRouting?.stage).toBe("bootstrap-playable");
-              const resumed = !!req.stageRouting?.continuation;
+              expect(req.stageRouting?.continuation).toBeUndefined();
+              bootstrapCalls += 1;
               expect([req.systemPrompt, req.userPrompt, req.stageRouting?.boundedContextPrompt].join("\n").split(brief)).toHaveLength(2);
               expect(req.blockedMediaKinds).toContain("model3d");
               const result = await session.run(req);
               const main = path.join(req.workspaceDir, "src/main.ts");
+              const design = path.join(req.workspaceDir, "design-constraints.json");
               const check = async () => {
                 const checked = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
                 expect(checked.promotable, checked.summary).toBe(true);
                 selfChecks.push(checked.artifactDigestHex!);
               };
-              if (!resumed) await check();
-              const design = path.join(req.workspaceDir, "design-constraints.json");
-              await writeFile(design, JSON.stringify({ ...JSON.parse(await readFile(design, "utf8")),
-                gameTitle: resumed ? "Final Title" : "Intermediate" }));
-              await writeFile(main, await readFile(main, "utf8") + (resumed ? "\nconsole.info('latest head');" : "\nconsole.info('intermediate');"));
+              const early = scenario === "head before return";
               await check();
-              if (resumed && (scenario === "head invalid" || fallback)) await writeFile(main, "const broken =");
-              return { ...result, inputTokens: resumed ? 51 : 27, outputTokens: resumed ? 14 : 8,
+              await writeFile(design, JSON.stringify({ ...JSON.parse(await readFile(design, "utf8")), gameTitle: "Intermediate" }));
+              await writeFile(main, await readFile(main, "utf8") + "\nconsole.info('intermediate');");
+              await check();
+              if (!early) {
+                await writeFile(design, JSON.stringify({ ...JSON.parse(await readFile(design, "utf8")), gameTitle: "Final Title" }));
+                await writeFile(main, await readFile(main, "utf8") + "\nconsole.info('latest head');");
+                await check();
+                if (scenario === "head invalid" || fallback) await writeFile(main, "const broken =");
+              }
+              return { ...result, inputTokens: early ? 27 : 41, outputTokens: early ? 8 : 13,
                 stageReceipt: StageExecutionReceiptSchema.parse({
-                  stage: "bootstrap-playable", runId: resumed ? "continued" : "initial", status: "pending",
+                  stage: "bootstrap-playable", runId: "initial", status: "pending",
                   assignedProviderId: "mock", assignedModelId: "mock-model", wallTimeMs: 20,
-                  attemptActions: resumed ? ["write", "check"] : ["check", "write", "check"], updatedAtIso: new Date().toISOString(),
+                  attemptActions: early ? ["check", "write", "check"] : ["check", "write", "polish", "check"],
+                  updatedAtIso: new Date().toISOString(),
                 }) };
             }
             if (req.stageRouting?.stage !== "targeted-refinement") return session.run(req);
@@ -1209,13 +1217,15 @@ describe("Background refinement promotion", () => {
         }
         if (continuous) {
           const early = scenario === "head before return";
+          expect(bootstrapCalls).toBe(1);
           expect(receipt.refinementRoundsCompleted).toBe(0);
           const won = scenario === "head win" || early;
           const latest = early ? 1 : 2;
           const revision = won ? 2 : 1;
           expect(new Set(selfChecks).size).toBe(latest + 1);
           expect(first.revision?.artifactDigestHex).toBe(selfChecks[0]);
-          expect(first.usage).toMatchObject({ inputTokens: early ? 27 : 78, outputTokens: early ? 8 : 22 });
+          expect(builds.filter(d => d === selfChecks[0])).toHaveLength(1);
+          expect(first.usage).toMatchObject({ inputTokens: early ? 27 : 41, outputTokens: early ? 8 : 13 });
           expect(receipt.mediaPolicy?.rules).toEqual(expect.arrayContaining(["model3d", "downloads", "music"]
             .map(source => expect.objectContaining({ source, effect: "deny" }))));
           expect(receipt.hardConstraints).toContain("Paid assets forbidden");
@@ -1230,8 +1240,8 @@ describe("Background refinement promotion", () => {
             gameTitle: early ? "Intermediate" : won ? "Final Title" : "Committed Original", artifactDigestHex: selfChecks[won ? latest : 0],
             evidenceId: evidence.evidenceId, casVersion: revision, visualDeliveryStatus: "visual_passed",
             verificationLevel: "gameplay_verified", playabilityStatus: "verified", verificationTrack: "full_gate",
-            stepCount: early ? 3 : 5, inputTokens: early ? 27 : 78, outputTokens: early ? 8 : 22,
-            totalTokens: early ? 35 : 100, terminal: true };
+            stepCount: early ? 3 : 4, inputTokens: early ? 27 : 41, outputTokens: early ? 8 : 13,
+            totalTokens: early ? 35 : 54, terminal: true };
           expect(pushes.at(-1)).toMatchObject(expected);
           expect(pushes.at(-1)!.elapsedMs).toBeGreaterThan(0);
           expect(pushes.some(p => p.bestRevision === 1 && p.visualDeliveryStatus === "visual_passed" && !p.terminal)).toBe(true);
@@ -1248,7 +1258,7 @@ describe("Background refinement promotion", () => {
             // Diagnostics include measured but rejected candidates, independently of approval.
             expect(JSON.parse(String(shadows[0]!.shadow)).overallScore).toBe(84);
             const headReports = shadows.filter(row => row.digest === selfChecks[latest]);
-            expect(headReports.length).toBe(scenario === "head invalid" ? 0 : scenario === "head win" ? 2 : 1);
+            expect(headReports.length).toBe(scenario === "head invalid" ? 0 : won ? 2 : 1);
             for (const row of headReports) expect(JSON.parse(String(row.shadow)).overallScore).toBe(90);
             expect(db.prepare("SELECT count(*) AS n FROM revisions").get()?.n).toBe(revision);
             const saved = db.prepare("SELECT snapshot FROM creation_progress WHERE revision=?").get(revision);
@@ -1554,20 +1564,21 @@ describe("Background refinement promotion", () => {
                 }),
               };
             }
-            const resumed = !!req.stageRouting?.continuation;
+            expect(req.stageRouting?.continuation).toBeUndefined();
             const result = await session.run(req);
             const main = path.join(req.workspaceDir, "src/main.ts");
-            if (!resumed) {
-              const firstCheck = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
-              expect(firstCheck.promotable, firstCheck.summary).toBe(true);
-            }
-            await writeFile(main, await readFile(main, "utf8") + (resumed ? "\nconsole.info('private working head');" : "\nconsole.info('v1 draft');"));
+            const firstCheck = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
+            expect(firstCheck.promotable, firstCheck.summary).toBe(true);
+            await writeFile(main, await readFile(main, "utf8") + "\nconsole.info('v1 draft');");
+            const secondCheck = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
+            expect(secondCheck.promotable, secondCheck.summary).toBe(true);
+            await writeFile(main, await readFile(main, "utf8") + "\nconsole.info('private working head');");
             const checked = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
             expect(checked.promotable, checked.summary).toBe(true);
             return {
               ...result,
               stageReceipt: StageExecutionReceiptSchema.parse({
-                stage: "bootstrap-playable", runId: resumed ? "cont" : "init", status: "pending",
+                stage: "bootstrap-playable", runId: "init", status: "pending",
                 assignedProviderId: "mock", assignedModelId: "mock-model", wallTimeMs: 10,
                 updatedAtIso: new Date().toISOString(),
               }),

@@ -21,6 +21,7 @@ import * as core from "@pressmake/core";
 import { Godot4EngineAdapter } from "@pressmake/engine-godot-4";
 import { PlaywrightPlaytestRunner } from "@pressmake/playtest";
 import { createDeterministicStudioSession } from "./project-lifecycle.js";
+import * as draftHandoff from "./session/post-commit-draft-handoff.js";
 import {
   EncryptedFileSecretStore,
   StudioHost,
@@ -4114,22 +4115,14 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
       expect(retry.committed, retry.errorMessage).toBe(true);
       expect(retry.revision?.revision).toBe(1);
       expect((await host.getProjectState()).constraints?.creatorRequest).toBe("Plan again");
-      const approvals = attempts.filter(a => !a.stageRouting?.continuation && !a.repairFeedback);
-      expect(approvals).toHaveLength(2);
-      const [failed, approved] = approvals;
+      expect(attempts).toHaveLength(2);
+      const [failed, approved] = attempts;
       expect(failed!.attemptId).not.toBe(approved!.attemptId);
-      expect(attempts.slice(0, 2)).toEqual(approvals);
       for (const call of attempts) {
         expect(call.stageRouting?.stage).toBe("bootstrap-playable");
+        expect(call.stageRouting?.continuation).toBeUndefined();
         expect(call.systemPrompt).toContain(instructions);
         expect(call.repairFeedback).toBeUndefined();
-        if (call !== failed && call !== approved) {
-          expect(call.stageRouting?.continuation).toBe(true);
-          expect(call.attemptId).toBe(approved!.attemptId);
-          expect(call.workspaceDir).toBe(approved!.workspaceDir);
-          expect(call.userPrompt).toContain("Plan again");
-          expect(call.userPrompt).toContain("Creator plan");
-        }
       }
       expect((await host.getProjectState()).revisions.map(r => r.revision)).toEqual([1]);
       const callsBeforeStaleApproval = attempts.length;
@@ -4785,4 +4778,675 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
       await seedHost.closeProject().catch(() => {});
     }
   }, 60_000);
+
+  describe("Item 354 Lane A: host terminal settlement after activeTurnCtx release", () => {
+    function makeDeferred<T = void>() {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    it("holds turn_settled until handoff and discard release activeTurnCtx, then accepts an immediate follow-up turn", async () => {
+      const targetDir = path.join(tmpRoot, "item354-settled-order");
+      const host = new StudioHost({
+        playtest: makePassingPlaytestExecutor(),
+        codingSessionFactory: ({ initialSnapshot }) => createDeterministicStudioSession(initialSnapshot),
+      });
+      try {
+        const created = await host.createProject({
+          targetDir,
+          name: "Settlement Order",
+          engineId: "phaser-2d",
+          autoBootstrapV1: false,
+        });
+        const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+        await host.ensureV1Bootstrapped(ids);
+        const snap1 = await host.getProjectState();
+
+        const handoffGate = makeDeferred<void>();
+        const handoffEntered = makeDeferred<void>();
+        const earlyDiscardGate = makeDeferred<void>();
+        const earlyDiscardEntered = makeDeferred<void>();
+        const finalDiscardGate = makeDeferred<void>();
+        const finalDiscardEntered = makeDeferred<void>();
+
+        const hostInternal = host as unknown as {
+          activeCreatorSession: { capturePendingDraftAndClose: () => Promise<unknown> } | null;
+          discardInteractiveCandidateAsync: (turnToken?: string) => Promise<void>;
+        };
+        const origCapture = hostInternal.activeCreatorSession!.capturePendingDraftAndClose.bind(
+          hostInternal.activeCreatorSession!,
+        );
+        vi.spyOn(hostInternal.activeCreatorSession!, "capturePendingDraftAndClose").mockImplementation(async () => {
+          handoffEntered.resolve();
+          await handoffGate.promise;
+          return origCapture();
+        });
+        const origDiscard = hostInternal.discardInteractiveCandidateAsync.bind(host);
+        let discardCount = 0;
+        const discardSpy = vi.spyOn(hostInternal, "discardInteractiveCandidateAsync").mockImplementation(async (tok) => {
+          const callIndex = ++discardCount;
+          if (callIndex === 1) {
+            earlyDiscardEntered.resolve();
+            await earlyDiscardGate.promise;
+          } else if (callIndex === 2) {
+            finalDiscardEntered.resolve();
+            await finalDiscardGate.promise;
+          }
+          return origDiscard(tok);
+        });
+
+        const order: string[] = [];
+        let submitResolved = false;
+        let stateInSettledPromise: Promise<Awaited<ReturnType<StudioHost["getProjectState"]>>> | null = null;
+        let stateInStateChangedPromise: Promise<Awaited<ReturnType<StudioHost["getProjectState"]>>> | null = null;
+        let settledBeforeSubmitResolve = false;
+        let committedSawActiveTurn: boolean | null = null;
+
+        const unsub = host.subscribe((seqEv) => {
+          const t = seqEv.event.type;
+          if (t === "turn_committed" || t === "turn_settled" || t === "project_state_changed") {
+            order.push(t);
+          }
+          if (t === "turn_committed") {
+            committedSawActiveTurn = Boolean((host as unknown as { activeTurnCtx: unknown }).activeTurnCtx);
+          }
+          if (t === "turn_settled") {
+            settledBeforeSubmitResolve = !submitResolved;
+            stateInSettledPromise = host.getProjectState();
+          }
+          if (t === "project_state_changed" && order.includes("turn_settled") && !stateInStateChangedPromise) {
+            stateInStateChangedPromise = host.getProjectState();
+          }
+        });
+
+        const submitPromise = host.submitAgentTurn(
+          {
+            ...ids,
+            expectedRevision: snap1.pointers.previewRev!,
+            expectedCasVersion: snap1.pointers.casVersion,
+            prompt: "Tune player speed slightly",
+          },
+          { turnToken: "review-test-settlement" },
+        ).then((res) => {
+          submitResolved = true;
+          return res;
+        });
+
+        await Promise.all([handoffEntered.promise, earlyDiscardEntered.promise]);
+        expect(order).toEqual(["turn_committed"]);
+        expect(committedSawActiveTurn).toBe(true);
+        expect((await host.getProjectState()).activeTurn).not.toBeNull();
+
+        // Release handoff while early discard is still held: turn_settled must STILL wait!
+        handoffGate.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(order).toEqual(["turn_committed"]);
+
+        // Release early discard; final discard gate now holds release.
+        earlyDiscardGate.resolve();
+        await finalDiscardEntered.promise;
+        expect(order).toEqual(["turn_committed"]);
+        expect((await host.getProjectState()).activeTurn).not.toBeNull();
+
+        // Release final discard: activeTurnCtx clears BEFORE turn_settled & project_state_changed.
+        finalDiscardGate.resolve();
+        const res = await submitPromise;
+        unsub();
+        discardSpy.mockRestore();
+
+        expect(res.committed).toBe(true);
+        expect(settledBeforeSubmitResolve).toBe(true);
+        expect(order).toEqual(["turn_committed", "turn_settled", "project_state_changed"]);
+        expect(stateInSettledPromise).not.toBeNull();
+        expect((await stateInSettledPromise!).activeTurn).toBeNull();
+        expect((await stateInSettledPromise!).pointers.previewRev).toBe(2);
+        expect((await stateInStateChangedPromise!).activeTurn).toBeNull();
+
+        // Follow-up turn succeeds immediately without toggling any metadata.
+        const snap2 = await host.getProjectState();
+        const followUp = await host.submitAgentTurn({
+          ...ids,
+          expectedRevision: snap2.pointers.previewRev!,
+          expectedCasVersion: snap2.pointers.casVersion,
+          prompt: "Add subtle camera shake",
+        });
+        expect(followUp.committed).toBe(true);
+        expect(followUp.revision?.revision).toBe(3);
+      } finally {
+        await host.closeProject();
+      }
+    }, 60_000);
+
+    it("buffers sanitized turn_failed and turn_cancelled until cleanup releases activeTurnCtx", async () => {
+      const targetDir = path.join(tmpRoot, "item354-fail-cancel");
+      let mode: "fail" | "cancel" = "fail";
+      const cancelRunning = makeDeferred<void>();
+      const host = new StudioHost({
+        playtest: makePassingPlaytestExecutor(),
+        codingSessionFactory: ({ initialSnapshot }) => {
+          const base = createDeterministicStudioSession(initialSnapshot);
+          return {
+            ...base,
+            async run(req) {
+              if (mode === "fail") {
+                throw new Error("Compile crashed at /Users/secret/private/src/main.ts:42");
+              }
+              cancelRunning.resolve();
+              return await new Promise<CodingRunResult>((resolve) => {
+                const finishCancelled = async () => {
+                  resolve({
+                    attemptId: req.attemptId,
+                    disposition: "cancelled",
+                    settled: false,
+                    cancelled: true,
+                    finalText: "",
+                    provider: "mock",
+                    modelId: "mock",
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    costUsd: 0,
+                    snapshot: await base.exportSnapshot(),
+                  });
+                };
+                if (req.signal?.aborted) void finishCancelled();
+                else req.signal?.addEventListener("abort", () => void finishCancelled(), { once: true });
+              });
+            },
+          };
+        },
+      });
+      try {
+        const created = await host.createProject({
+          targetDir,
+          name: "Fail Cancel Settlement",
+          engineId: "phaser-2d",
+          autoBootstrapV1: false,
+        });
+        const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+        await host.ensureV1Bootstrapped(ids);
+        const snap1 = await host.getProjectState();
+
+        const hostInternal = host as unknown as {
+          discardInteractiveCandidateAsync: (turnToken?: string) => Promise<void>;
+        };
+        const origDiscard = hostInternal.discardInteractiveCandidateAsync.bind(host);
+
+        // 1) Sanitized failure buffered behind held discard
+        const failDiscardGate = makeDeferred<void>();
+        const failDiscardEntered = makeDeferred<void>();
+        let failSpy = vi.spyOn(hostInternal, "discardInteractiveCandidateAsync").mockImplementation(async (tok) => {
+          failDiscardEntered.resolve();
+          await failDiscardGate.promise;
+          return origDiscard(tok);
+        });
+        const failedEvents: Array<{ type: string; message?: string }> = [];
+        let stateInFailed: Promise<Awaited<ReturnType<StudioHost["getProjectState"]>>> | null = null;
+        let unsub = host.subscribe((seqEv) => {
+          if (seqEv.event.type === "turn_failed") {
+            failedEvents.push(seqEv.event);
+            stateInFailed = host.getProjectState();
+          }
+        });
+        const failPromise = host.submitAgentTurn(
+          {
+            ...ids,
+            expectedRevision: snap1.pointers.previewRev!,
+            expectedCasVersion: snap1.pointers.casVersion,
+            prompt: "Trigger sanitized error",
+          },
+          { turnToken: "turn-fail-1" },
+        );
+        await failDiscardEntered.promise;
+        expect(failedEvents).toHaveLength(0);
+        expect((await host.getProjectState()).activeTurn).not.toBeNull();
+        failDiscardGate.resolve();
+        const failRes = await failPromise;
+        unsub();
+        failSpy.mockRestore();
+
+        expect(failRes.committed).toBe(false);
+        expect(failedEvents).toHaveLength(1);
+        expect(failedEvents[0]!.message).not.toContain("/Users/secret/private");
+        expect((await stateInFailed!).activeTurn).toBeNull();
+
+        // 2) Cancellation buffered behind held discard
+        mode = "cancel";
+        const cancelDiscardGate = makeDeferred<void>();
+        const cancelDiscardEntered = makeDeferred<void>();
+        failSpy = vi.spyOn(hostInternal, "discardInteractiveCandidateAsync").mockImplementation(async (tok) => {
+          cancelDiscardEntered.resolve();
+          await cancelDiscardGate.promise;
+          return origDiscard(tok);
+        });
+        let cancelEventType: string | null = null;
+        let stateInCancel: Promise<Awaited<ReturnType<StudioHost["getProjectState"]>>> | null = null;
+        let cancelPromiseResolved = false;
+        unsub = host.subscribe((seqEv) => {
+          if (seqEv.event.type === "turn_cancelled" || seqEv.event.type === "turn_failed") {
+            cancelEventType = seqEv.event.type;
+            expect(cancelPromiseResolved).toBe(false);
+            stateInCancel = host.getProjectState();
+          }
+        });
+        const cancelTurnPromise = host.submitAgentTurn(
+          {
+            ...ids,
+            expectedRevision: snap1.pointers.previewRev!,
+            expectedCasVersion: snap1.pointers.casVersion,
+            prompt: "Wait for cancel",
+          },
+          { turnToken: "turn-cancel-1" },
+        );
+        await cancelRunning.promise;
+        const cancelCall = host.cancelActiveTurn({ ...ids, turnToken: "turn-cancel-1" }).then((r) => {
+          cancelPromiseResolved = true;
+          return r;
+        });
+        await cancelDiscardEntered.promise;
+        expect(cancelEventType).toBeNull();
+        cancelDiscardGate.resolve();
+        const [turnRes, cancelOutcome] = await Promise.all([cancelTurnPromise, cancelCall]);
+        unsub();
+        failSpy.mockRestore();
+
+        expect(turnRes.committed).toBe(false);
+        expect(cancelOutcome.outcome).toBe("cancelled");
+        expect(cancelEventType).toBe("turn_cancelled");
+        expect((await stateInCancel!).activeTurn).toBeNull();
+      } finally {
+        await host.closeProject();
+      }
+    }, 60_000);
+
+    it("delivers turn_sync_pending after release without fabricating turn_settled, and never fabricates turn_settled on replay", async () => {
+      const targetDir = path.join(tmpRoot, "item354-sync-replay");
+      const host = new StudioHost({
+        playtest: makePassingPlaytestExecutor(),
+        codingSessionFactory: ({ initialSnapshot }) => createDeterministicStudioSession(initialSnapshot),
+      });
+      try {
+        const created = await host.createProject({
+          targetDir,
+          name: "Sync Pending And Replay",
+          engineId: "phaser-2d",
+          autoBootstrapV1: false,
+        });
+        const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+        await host.ensureV1Bootstrapped(ids);
+        const snap1 = await host.getProjectState();
+
+        const hostInternal = host as unknown as {
+          activeProject: {
+            canonicalWorkspaceDir: string;
+            store: { restoreSource: (...args: unknown[]) => Promise<unknown> };
+          } | null;
+          runOrchestratedTurn: (params: Record<string, unknown>) => Promise<Awaited<ReturnType<StudioHost["submitAgentTurn"]>>>;
+        };
+
+        // 1) Replay path: same commandId twice; second run replays with ZERO fabricated turn_settled
+        const replayCommand = {
+          commandId: "cmd-replay-item354",
+          projectId: ids.projectId,
+          expectedRevision: snap1.pointers.previewRev!,
+          expectedCasVersion: snap1.pointers.casVersion,
+          workerEpoch: snap1.pointers.workerEpoch,
+          kind: "edit" as const,
+          prompt: "Idempotent edit",
+          createdAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        };
+        const firstRun = await hostInternal.runOrchestratedTurn({
+          ctx: hostInternal.activeProject,
+          kind: "edit",
+          turnToken: "tok-first",
+          abortController: new AbortController(),
+          command: replayCommand,
+        });
+        expect(firstRun.committed).toBe(true);
+        const replayEvents: string[] = [];
+        const unsubReplay = host.subscribe((seqEv) => {
+          replayEvents.push(seqEv.event.type);
+        });
+        const replayRun = await hostInternal.runOrchestratedTurn({
+          ctx: hostInternal.activeProject,
+          kind: "edit",
+          turnToken: "tok-replay",
+          abortController: new AbortController(),
+          command: replayCommand,
+        });
+        unsubReplay();
+        expect(replayRun.committed).toBe(true);
+        expect(replayRun.replayed).toBe(true);
+        expect(replayEvents).not.toContain("turn_settled");
+        expect((await host.getProjectState()).activeTurn).toBeNull();
+
+        // A mismatched replay fails before an attempt starts. Only an exceptional
+        // exit after turn_started needs the host's fallback terminal.
+        const boundaries: Array<{ type: string; token: string | undefined; message?: string }> = [];
+        const off = host.subscribe(({ event, turnToken }) => {
+          if (event.type === "turn_started" || event.type === "turn_failed" ||
+              event.type === "turn_settled" || event.type === "turn_cancelled") {
+            boundaries.push({ type: event.type, token: turnToken, ...(event.type === "turn_failed" ? { message: event.message } : {}) });
+          }
+        });
+        const runAgain = () => hostInternal.runOrchestratedTurn({
+          ctx: hostInternal.activeProject,
+          kind: "edit",
+          turnToken: "review-interrupted",
+          abortController: new AbortController(),
+          command: { ...replayCommand, prompt: "Different payload" },
+        });
+        await expect(runAgain()).rejects.toThrow(/different payload/i);
+        expect(boundaries).toEqual([]);
+        expect((await host.getProjectState()).activeTurn).toBeNull();
+        const crash = new Error("Unexpected failure at /Users/secret/private/source.ts");
+        const execute = vi.spyOn(TurnOrchestrator.prototype, "execute").mockImplementationOnce(async (command, emit) => {
+          emit?.({ type: "turn_started", commandId: command.commandId, attemptId: "started",
+            baseRevision: command.expectedRevision, timestamp: new Date().toISOString() });
+          throw crash;
+        });
+        try {
+          await expect(runAgain()).rejects.toBe(crash);
+          expect(boundaries.map(event => event.type)).toEqual(["turn_started", "turn_failed"]);
+          expect(boundaries[1]?.token).toBe("review-interrupted");
+          expect(boundaries[1]?.message).not.toContain("/Users/secret/private");
+          expect((await host.getProjectState()).activeTurn).toBeNull();
+        } finally {
+          off();
+          execute.mockRestore();
+        }
+
+        // 2) Post-SQL-commit workspace sync failure -> turn_sync_pending (no turnToken, no turn_settled) after activeTurnCtx release
+        const snap2 = await host.getProjectState();
+        const liveWorkspaceDir = hostInternal.activeProject!.canonicalWorkspaceDir;
+        const origRestoreSource = hostInternal.activeProject!.store.restoreSource.bind(
+          hostInternal.activeProject!.store,
+        );
+        let failedLiveSync = false;
+        const materializeSpy = vi
+          .spyOn(hostInternal.activeProject!.store, "restoreSource")
+          .mockImplementation(async (...args: unknown[]) => {
+            if (!failedLiveSync && args[1] === liveWorkspaceDir) {
+              failedLiveSync = true;
+              const opts = args[2] as { beforeApply?: () => Promise<void> } | undefined;
+              await opts?.beforeApply?.();
+              throw new Error("Simulated post-commit sync I/O failure");
+            }
+            return origRestoreSource(...args);
+          });
+        const syncEvents: Array<{ type: string; turnToken?: string }> = [];
+        let stateInSyncPending: Promise<Awaited<ReturnType<StudioHost["getProjectState"]>>> | null = null;
+        const unsubSync = host.subscribe((seqEv) => {
+          if (["turn_committed", "turn_settled", "turn_sync_pending", "project_state_changed"].includes(seqEv.event.type)) {
+            syncEvents.push({ type: seqEv.event.type, ...(seqEv.turnToken ? { turnToken: seqEv.turnToken } : {}) });
+          }
+          if (seqEv.event.type === "turn_sync_pending") {
+            stateInSyncPending = host.getProjectState();
+          }
+        });
+        const syncRes = await host.submitAgentTurn(
+          {
+            ...ids,
+            expectedRevision: snap2.pointers.previewRev!,
+            expectedCasVersion: snap2.pointers.casVersion,
+            prompt: "Edit with interrupted sync",
+          },
+          { turnToken: "tok-sync-pending" },
+        );
+        unsubSync();
+        materializeSpy.mockRestore();
+
+        expect(syncRes.committed).toBe(true);
+        expect(syncRes.workspaceSyncPending).toBe(true);
+        expect(syncEvents.map((e) => e.type)).toEqual(["turn_committed", "turn_sync_pending", "project_state_changed"]);
+        expect(syncEvents.find((e) => e.type === "turn_sync_pending")?.turnToken).toBeUndefined();
+        expect((await stateInSyncPending!).activeTurn).toBeNull();
+      } finally {
+        await host.closeProject();
+      }
+    }, 60_000);
+
+    it.each(["throw", "reject"])("releases the acquired lease exactly once on handoff %s without its normal finally", async (failure) => {
+      const host = new StudioHost({ playtest: makePassingPlaytestExecutor(),
+        codingSessionFactory: ({ initialSnapshot }) => createDeterministicStudioSession(initialSnapshot) });
+      try {
+        const created = await host.createProject({ targetDir: path.join(tmpRoot, "handoff-" + failure),
+          name: "Lease recovery", engineId: "phaser-2d", autoBootstrapV1: false });
+        const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+        await host.ensureV1Bootstrapped(ids);
+        const before = await host.getProjectState();
+        const { ledger } = (host as unknown as { activeProject: { ledger: LocalLedger } }).activeProject;
+        const release = vi.spyOn(ledger, "releaseMaintenanceLease");
+        let acquired: string | null = null;
+        const handoff = vi.spyOn(draftHandoff, "runPostCommitDraftHandoff").mockImplementationOnce(input => {
+          input.acquireWorkspaceLease!();
+          acquired = ledger.getProjectSyncState(ids.projectId)!.activeAttemptId;
+          const error = new Error("Recovery failed while holding maintenance lease");
+          if (failure === "throw") throw error;
+          return Promise.reject(error);
+        });
+        const observed: Array<[string, string | null]> = [];
+        const off = host.subscribe(({ event }) => {
+          if (event.type === "turn_settled" || event.type === "turn_failed") {
+            observed.push([event.type, ledger.getProjectSyncState(ids.projectId)!.activeAttemptId]);
+          }
+        });
+        try {
+          const result = await host.submitAgentTurn({ ...ids, expectedRevision: before.pointers.previewRev!,
+            expectedCasVersion: before.pointers.casVersion, prompt: "Change the background" });
+          expect(result.committed).toBe(true);
+          expect(acquired).toBeTruthy();
+          expect(release).toHaveBeenCalledExactlyOnceWith(ids.projectId, acquired);
+          expect(observed).toEqual([["turn_settled", null]]);
+        } finally {
+          off();
+          handoff.mockRestore();
+          release.mockRestore();
+        }
+      } finally {
+        await host.closeProject();
+      }
+    }, 60_000);
+
+    it("preserves durable SQL commit when handoff recovery and discard unexpectedly throw/reject", async () => {
+      const targetDir = path.join(tmpRoot, "item354-handoff-discard-throw");
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const host = new StudioHost({
+        playtest: makePassingPlaytestExecutor(),
+        codingSessionFactory: ({ initialSnapshot }) => createDeterministicStudioSession(initialSnapshot),
+      });
+      try {
+        const created = await host.createProject({
+          targetDir,
+          name: "Resilient Cleanup",
+          engineId: "phaser-2d",
+          autoBootstrapV1: false,
+        });
+        const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+        await host.ensureV1Bootstrapped(ids);
+        const snap1 = await host.getProjectState();
+
+        const hostInternal = host as unknown as {
+          activeCreatorSession: {
+            capturePendingDraftAndClose: () => Promise<unknown>;
+            close: () => void;
+          } | null;
+          degradedCreatorSessionSnapshot: { postCommitHandoff?: { status: string; reason?: string } } | null;
+          discardInteractiveCandidateAsync: (turnToken?: string) => Promise<void>;
+        };
+        vi.spyOn(hostInternal.activeCreatorSession!, "capturePendingDraftAndClose").mockRejectedValue(
+          new Error("Unexpected handoff crash at /Users/secret/private/journal.json"),
+        );
+        vi.spyOn(hostInternal.activeCreatorSession!, "close").mockImplementation(() => {
+          throw new Error("Sync close explosion at /Users/secret/private/session.ts");
+        });
+        let discardCalls = 0;
+        const discardSpy = vi.spyOn(hostInternal, "discardInteractiveCandidateAsync").mockImplementation(() => {
+          discardCalls += 1;
+          if (discardCalls === 1) {
+            throw new Error("Sync early discard failure");
+          }
+          return Promise.reject(new Error("Async final discard failure"));
+        });
+
+        let stateInSettled: Promise<Awaited<ReturnType<StudioHost["getProjectState"]>>> | null = null;
+        const unsub = host.subscribe((seqEv) => {
+          if (seqEv.event.type === "turn_settled") {
+            stateInSettled = host.getProjectState();
+          }
+        });
+        const res = await host.submitAgentTurn({
+          ...ids,
+          expectedRevision: snap1.pointers.previewRev!,
+          expectedCasVersion: snap1.pointers.casVersion,
+          prompt: "Commit survives handoff and discard errors",
+        });
+        unsub();
+        discardSpy.mockRestore();
+
+        expect(res.committed).toBe(true);
+        expect(res.revision?.revision).toBe(2);
+        expect((await stateInSettled!).activeTurn).toBeNull();
+        expect(hostInternal.activeCreatorSession).toBeNull();
+        expect(hostInternal.degradedCreatorSessionSnapshot?.postCommitHandoff?.status).toBe("reopen_failed");
+        expect(hostInternal.degradedCreatorSessionSnapshot?.postCommitHandoff?.reason).not.toContain("/Users/secret/private");
+
+        // Maintenance lease was cleanly released so the next write succeeds.
+        const snap2 = await host.getProjectState();
+        const nextRes = await host.submitAgentTurn({
+          ...ids,
+          expectedRevision: snap2.pointers.previewRev!,
+          expectedCasVersion: snap2.pointers.casVersion,
+          prompt: "Next turn after degraded handoff",
+        });
+        expect(nextRes.committed).toBe(true);
+        expect(nextRes.revision?.revision).toBe(3);
+      } finally {
+        warnSpy.mockRestore();
+        await host.closeProject();
+      }
+    }, 60_000);
+
+    it("delivers sourced terminal during closeProject without project_state_changed, and allows a re-entrant next turn inside turn_settled", async () => {
+      const targetDir = path.join(tmpRoot, "item354-close-reentrant");
+      const host = new StudioHost({
+        playtest: makePassingPlaytestExecutor(),
+        codingSessionFactory: ({ initialSnapshot }) => createDeterministicStudioSession(initialSnapshot),
+      });
+      try {
+        const created = await host.createProject({
+          targetDir,
+          name: "Close And Reentrant",
+          engineId: "phaser-2d",
+          autoBootstrapV1: false,
+        });
+        const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+        await host.ensureV1Bootstrapped(ids);
+        const snap1 = await host.getProjectState();
+
+        // 1) Re-entrant next turn started inside turn_settled callback
+        let reentrantPromise: Promise<Awaited<ReturnType<StudioHost["submitAgentTurn"]>>> | null = null;
+        let stateChangedAfterFirstSettled = 0;
+        let sawFirstSettled = false;
+        const unsubReentrant = host.subscribe((seqEv) => {
+          if (seqEv.event.type === "turn_settled" && seqEv.turnToken === "tok-reentrant-1") {
+            sawFirstSettled = true;
+            reentrantPromise = host.submitAgentTurn(
+              {
+                ...ids,
+                expectedRevision: 2,
+                expectedCasVersion: snap1.pointers.casVersion + 1,
+                prompt: "Reentrant follow-up turn",
+              },
+              { turnToken: "tok-reentrant-2" },
+            );
+          } else if (sawFirstSettled && seqEv.event.type === "project_state_changed" && !reentrantDone) {
+            stateChangedAfterFirstSettled += 1;
+          }
+        });
+        let reentrantDone = false;
+        const firstTurn = await host.submitAgentTurn(
+          {
+            ...ids,
+            expectedRevision: snap1.pointers.previewRev!,
+            expectedCasVersion: snap1.pointers.casVersion,
+            prompt: "Trigger reentrant turn on settlement",
+          },
+          { turnToken: "tok-reentrant-1" },
+        );
+        expect(firstTurn.committed).toBe(true);
+        expect(reentrantPromise).not.toBeNull();
+        // First turn must not emit a stale project_state_changed while the re-entered turn owns activeTurnCtx.
+        expect(stateChangedAfterFirstSettled).toBe(0);
+        const secondTurn = await reentrantPromise!.finally(() => {
+          reentrantDone = true;
+        });
+        unsubReentrant();
+        expect(secondTurn.committed).toBe(true);
+        expect(secondTurn.revision?.revision).toBe(3);
+
+        // 2) Close during held discard still emits sourced terminal for resume pin release, without project_state_changed
+        const snap3 = await host.getProjectState();
+        const closeDiscardGate = makeDeferred<void>();
+        const closeDiscardEntered = makeDeferred<void>();
+        const hostInternal = host as unknown as {
+          discardInteractiveCandidateAsync: (turnToken?: string) => Promise<void>;
+        };
+        const origDiscard = hostInternal.discardInteractiveCandidateAsync.bind(host);
+        let heldOnce = false;
+        const closeDiscardSpy = vi.spyOn(hostInternal, "discardInteractiveCandidateAsync").mockImplementation(async (tok) => {
+          if (!heldOnce && tok === "resume-close-pin") {
+            heldOnce = true;
+            closeDiscardEntered.resolve();
+            await closeDiscardGate.promise;
+          }
+          return origDiscard(tok);
+        });
+        const closeEvents: Array<{ type: string; projectId: string | null; projectSessionId: string | null; turnToken?: string }> = [];
+        const unsubClose = host.subscribe((seqEv) => {
+          if (seqEv.event.type === "turn_settled" || seqEv.event.type === "project_state_changed") {
+            closeEvents.push({
+              type: seqEv.event.type,
+              projectId: seqEv.projectId,
+              projectSessionId: seqEv.projectSessionId,
+              ...(seqEv.turnToken ? { turnToken: seqEv.turnToken } : {}),
+            });
+          }
+        });
+        const closingTurn = host.submitAgentTurn(
+          {
+            ...ids,
+            expectedRevision: snap3.pointers.previewRev!,
+            expectedCasVersion: snap3.pointers.casVersion,
+            prompt: "Commit before closeProject",
+          },
+          { turnToken: "resume-close-pin" },
+        );
+        await closeDiscardEntered.promise;
+        const closePromise = host.closeProject();
+        closeDiscardGate.resolve();
+        const [closingTurnRes] = await Promise.all([closingTurn, closePromise]);
+        unsubClose();
+        closeDiscardSpy.mockRestore();
+
+        expect(closingTurnRes.committed).toBe(true);
+        expect(closeEvents).toEqual([
+          {
+            type: "turn_settled",
+            projectId: ids.projectId,
+            projectSessionId: ids.projectSessionId,
+            turnToken: "resume-close-pin",
+          },
+        ]);
+      } finally {
+        await host.closeProject().catch(() => {});
+      }
+    }, 60_000);
+  });
 });

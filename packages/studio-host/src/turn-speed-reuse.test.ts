@@ -2,9 +2,12 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  PLAYTEST_SUITE_VERSION,
   PlaytestEvidenceSchema,
+  StageExecutionReceiptSchema,
   evaluatePromotionGate,
   type CodingRunRequest,
   type CodingSession,
@@ -20,6 +23,7 @@ import {
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { LocalLedger, encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
+import { loadCreationJobReceipt } from "./director/creation-job.js";
 import { StudioHost } from "./host.js";
 import { createInTurnEvidenceCache } from "./host/turn-helpers/director-and-media.js";
 import {
@@ -27,6 +31,7 @@ import {
   extractCandidatePlaytestUiCraftHints,
   relocateVerifiedPlaytestEvidence,
 } from "./host/turn-helpers/playtest-evidence.js";
+import { createDeterministicStudioSession } from "./project-lifecycle.js";
 import { computeVisualReviewEvidenceManifestHash } from "./verification/visual-critic.js";
 import type { CachedVerifiedCandidatePlaytest } from "./host/types.js";
 
@@ -2063,4 +2068,722 @@ describe("relocateVerifiedPlaytestEvidence uiCraft & layout full relocation + fa
       ),
     ).toBeNull();
   });
+});
+
+describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned frozen proof reuse", () => {
+  function makeDeferred<T = void>() {
+    let resolve!: (value: T | PromiseLike<T>) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function makeBlankFullProfilePlaytest() {
+    const calls: Array<{
+      artifactDigestHex: string;
+      viewports: string[];
+      evidenceOutputDir: string;
+    }> = [];
+    const executor: PlaytestExecutor = {
+      suiteVersion: PLAYTEST_SUITE_VERSION,
+      async run(params) {
+        calls.push({
+          artifactDigestHex: params.artifact.artifactDigestHex,
+          viewports: params.profile.viewports.map((vp) => vp.id),
+          evidenceOutputDir: params.evidenceOutputDir,
+        });
+        const framesDir = path.join(params.evidenceOutputDir, "frames");
+        await mkdir(framesDir, { recursive: true });
+        const tracePath = path.join(params.evidenceOutputDir, "trace.json");
+        await writeFile(tracePath, "{}", "utf8");
+        const formatRel = (absPath: string) =>
+          params.evidenceBaseDir
+            ? path.relative(path.resolve(params.evidenceBaseDir), path.resolve(absPath)).split(path.sep).join("/")
+            : absPath;
+        const contactSheetPaths: string[] = [];
+        const frameByVp = new Map<string, string>();
+        const captures = await Promise.all(
+          params.profile.viewports.map(async (vp, vpIdx) => {
+            const shotAbs = path.join(framesDir, `${vp.id}.png`);
+            const basePng = encodePngRgba({
+              width: 2,
+              height: 2,
+              rgba: new Uint8Array(16).fill(40 + calls.length * 15 + vpIdx * 7),
+            });
+            await writeFile(shotAbs, basePng);
+            const relShot = formatRel(shotAbs);
+            contactSheetPaths.push(relShot);
+            frameByVp.set(vp.id, relShot);
+            const frames = await Promise.all(
+              (["clean_frame", "hud_frame", "hud_frame", "burst_frame"] as const).map(async (kind, i) => {
+                const id = `${vp.id}-${i}`;
+                const image = encodePngRgba({
+                  width: 2,
+                  height: 2,
+                  rgba: new Uint8Array(16).fill(30 + calls.length * 12 + vpIdx * 10 + i),
+                });
+                const file = path.join(framesDir, `${id}.png`);
+                await writeFile(file, image);
+                return {
+                  id,
+                  kind,
+                  cameraLabel: "gameplay-action",
+                  tick: i,
+                  timestampMs: i * 16,
+                  relPath: formatRel(file),
+                  sha256Hex: sha256Hex(image),
+                };
+              }),
+            );
+            return {
+              schemaVersion: 2 as const,
+              artifactDigestHex: params.artifact.artifactDigestHex,
+              seed: params.seed,
+              backend: "webgpu" as const,
+              viewport: { id: vp.id, width: vp.width, height: vp.height, dpr: 1 },
+              exposure: 1,
+              qualityTier: "high" as const,
+              frames,
+            };
+          }),
+        );
+        return PlaytestEvidenceSchema.parse({
+          evidenceId: `ev-blank-${calls.length}-${Math.random().toString(36).slice(2, 8)}`,
+          artifactDigestHex: params.artifact.artifactDigestHex,
+          testSuiteVersion: PLAYTEST_SUITE_VERSION,
+          seed: params.seed,
+          startSceneId: params.startSceneId,
+          gameplayMode: params.profile.gameplayMode ?? "action",
+          hookDetected: true,
+          ...(params.profile.experienceProbe ? { experienceProbe: params.profile.experienceProbe } : {}),
+          verificationTrack: "full_gate",
+          playabilityStatus: "verified",
+          visualGateMode: params.profile.visualGateMode ?? "visual-review-v2",
+          visualDeliveryStatus: "pending_visual_review",
+          verificationLevel: "gameplay_verified",
+          promotable: true,
+          visualReviewEvidence: captures.find((c) => c.viewport.id === "desktop") ?? captures[0],
+          visualReviewManifests: captures,
+          sceneAudit: {
+            schemaVersion: 2,
+            passed: true,
+            probeDetected: true,
+            defects: [],
+            blockingDefectCodes: [],
+            warningDefectCodes: [],
+            viewports: captures.map((c) => ({
+              schemaVersion: 2,
+              viewportId: c.viewport.id,
+              probeDetected: true,
+              webgpuSubmittedFrames: 120,
+              actionFrame: { tick: 0, sha256Hex: c.frames[0]!.sha256Hex },
+              worldLuminanceSpreadP95P10: 0.45,
+              shadowMapEnabled: true,
+              activeShadowLightCount: 1,
+              visibleShadowCasterCount: 3,
+              visibleShadowReceiverCount: 2,
+              unlitOpaqueWorldMeshRatio: 0,
+              unlitOpaqueWorldTriangleRatio: 0,
+              repeatedPrimitiveDressingInstances: 0,
+              texturedWorldSurfaceCount: 24,
+            })),
+          },
+          gpuCapabilityProbe: {
+            isSecureContext: true,
+            hasNavigatorGpu: true,
+            adapterInfoRedacted: false,
+            isSoftwareFallback: false,
+            confidence: "verified",
+            requestedBackend: "webgpu",
+            activeBackend: "webgpu",
+            deviceLostCount: 0,
+          },
+          environments: params.profile.viewports.map((vp) => ({
+            browserName: "chromium",
+            browserVersion: "136.0.0.0",
+            gpuBackend: "angle-metal",
+            renderMode: "hardware",
+            webgl2Available: true,
+            viewportId: vp.id,
+            viewportWidth: vp.width,
+            viewportHeight: vp.height,
+            gameplayCanvasBackend: "webgpu" as const,
+            frameTiming: {
+              source: "webgpu-submit" as const,
+              firstSceneFrameMs: 320,
+              frameCount: 180,
+              steadyIntervals: 170,
+              over50ms: 0,
+              steadyP50Ms: 16.7,
+              steadyP95Ms: 17.5,
+              steadyP99Ms: 19.0,
+            },
+          })),
+          assertions: params.profile.viewports.flatMap((vp) =>
+            [
+              ...new Set([
+                ...params.profile.mandatoryAssertions,
+                ...(params.profile.experienceProbe ? ["representative_action_replayed"] : []),
+              ]),
+            ].map((id) => ({
+              id,
+              viewportId: vp.id,
+              name: id,
+              mandatory: true,
+              passed: true,
+              screenshotPath: frameByVp.get(vp.id)!,
+            })),
+          ),
+          contactSheetPaths,
+          tracePath: formatRel(tracePath),
+          consoleErrors: [],
+          waivedConsoleErrors: [],
+          pageErrors: [],
+          durationMs: 20,
+          createdAt: new Date().toISOString(),
+        });
+      },
+    };
+    return { executor, calls };
+  }
+
+  async function writePlayableBlankMain(workspaceDir: string, tag: string): Promise<void> {
+    const mainPath = path.join(workspaceDir, "src", "main.ts");
+    const existing = await readFile(mainPath, "utf8");
+    await writeFile(mainPath, `${existing}\nconsole.info(${JSON.stringify(tag)});\n`, "utf8");
+    const designPath = path.join(workspaceDir, "design-constraints.json");
+    const design = JSON.parse(await readFile(designPath, "utf8")) as Record<string, unknown>;
+    if (!design.experienceProbe) {
+      design.experienceProbe = {
+        action: "Press Space to trigger pulse",
+        expected: "Pulse state activates cleanly",
+        metric: { name: "pulseActive", equals: true },
+        desktop: [{ type: "key", code: "Space", holdMs: 250 }],
+        mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 }, holdMs: 200 }],
+      };
+      await writeFile(designPath, JSON.stringify(design, null, 2), "utf8");
+    }
+  }
+
+  function makePassingCriticVerdict(score: number) {
+    return {
+      dimensionScores: [
+        "composition_spatial_depth",
+        "geometry_proportion",
+        "lighting_pbr_reflections",
+        "atmosphere_color_cohesion",
+        "motion_camera_craft",
+        "gameplay_readability",
+      ].map((dimension) => ({ dimension, score, rationale: "Clean visual fidelity" })),
+      overallScore: score,
+      minCriticalScore: score,
+      confidence: 0.95,
+      defects: [],
+      unmetUserRequirements: [],
+      decision: "visual_passed" as const,
+    };
+  }
+
+  it("identical last digest: resolves playable v1 before held critic releases, with 1 author call and 1 browser pass", async () => {
+    const dir = await makeTempDir("pm-item354-identical-");
+    const pt = makeBlankFullProfilePlaytest();
+    const criticEntered = makeDeferred<void>();
+    const criticGate = makeDeferred<void>();
+    const criticDigests: string[] = [];
+    let bootstrapAuthorCalls = 0;
+    let privateAuthorCalls = 0;
+    let s0Digest = "";
+
+    const host = new StudioHost({
+      playtest: pt.executor,
+      blenderExecutor: null,
+      visualCriticAdapter: {
+        modelId: "blind-test",
+        requiresDualViewport: true,
+        async evaluateBlindFrames(packet) {
+          criticDigests.push(packet.artifactDigestHex);
+          criticEntered.resolve();
+          await criticGate.promise;
+          return makePassingCriticVerdict(91);
+        },
+        async compareBlindPairwise() {
+          return { winner: "tie" as const, scoreDelta: 0, rationale: "Equal" };
+        },
+      },
+      codingSessionFactory: ({ initialSnapshot, playtestCandidate }) => {
+        const base = createDeterministicStudioSession(initialSnapshot);
+        return {
+          ...base,
+          async run(req) {
+            if (req.stageRouting?.stage === "targeted-refinement") {
+              privateAuthorCalls += 1;
+              return base.run(req);
+            }
+            bootstrapAuthorCalls += 1;
+            expect(req.stageRouting?.continuation).toBeUndefined();
+            const res = await base.run(req);
+            await writePlayableBlankMain(req.workspaceDir, "v1-identical-build");
+            const check = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
+            expect(check.promotable, check.summary).toBe(true);
+            s0Digest = check.artifactDigestHex!;
+            return {
+              ...res,
+              stageReceipt: StageExecutionReceiptSchema.parse({
+                stage: "bootstrap-playable",
+                runId: "single-bootstrap",
+                status: "pending",
+                assignedProviderId: "mock",
+                assignedModelId: "mock-model",
+                wallTimeMs: 12,
+                attemptActions: ["write", "check"],
+                updatedAtIso: new Date().toISOString(),
+              }),
+            };
+          },
+        };
+      },
+    });
+    hosts.push(host);
+
+    const brief = "Build a stylized 3D lighthouse diorama in a midnight rainstorm.";
+    const created = await host.createProject({
+      targetDir: dir,
+      name: "Identical Freeze",
+      engineId: "three-3d",
+      skeletonId: "blank",
+      initialPrompt: brief,
+      autoBootstrapV1: false,
+    });
+    const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+    const first = await host.submitAgentTurn({
+      ...ids,
+      expectedRevision: 0,
+      expectedCasVersion: 0,
+      prompt: brief,
+    });
+
+    // Submit resolves with playable v1 BEFORE the held critic releases or any private edit runs!
+    expect(first.committed, first.errorMessage).toBe(true);
+    expect(first.revision?.revision).toBe(1);
+    expect(first.revision?.artifactDigestHex).toBe(s0Digest);
+    expect(first.reusedCandidatePlaytest).toBe(true);
+    expect((await host.getProjectState()).pointers.previewRev).toBe(1);
+    expect((await host.getProjectState()).activeTurn).toBeNull();
+    expect(bootstrapAuthorCalls).toBe(1);
+    expect(privateAuthorCalls).toBe(0);
+    expect(pt.calls.filter((c) => c.artifactDigestHex === s0Digest)).toHaveLength(1);
+    expect(await loadCreationJobReceipt(dir)).not.toBeNull();
+
+    await criticEntered.promise;
+    expect(criticDigests).toEqual([s0Digest]);
+    criticGate.resolve();
+    await host.awaitCreationReview();
+
+    expect(bootstrapAuthorCalls).toBe(1);
+    expect(privateAuthorCalls).toBe(0);
+    expect(pt.calls).toHaveLength(1);
+    expect(criticDigests).toEqual([s0Digest]);
+    expect((await loadCreationJobReceipt(dir))?.deliverableRevision).toBe(1);
+  }, 60_000);
+
+  it("overwritten latest cache: prefers pinned frozen S0 proof for v1 while preserving S1 working head for background review", async () => {
+    const dir = await makeTempDir("pm-item354-overwritten-cache-");
+    const pt = makeBlankFullProfilePlaytest();
+    const criticEntered = makeDeferred<void>();
+    const criticGate = makeDeferred<void>();
+    const criticDigests: string[] = [];
+    let bootstrapAuthorCalls = 0;
+    let privateAuthorCalls = 0;
+    let s0Digest = "";
+    let s1Digest = "";
+
+    const host = new StudioHost({
+      playtest: pt.executor,
+      blenderExecutor: null,
+      visualCriticAdapter: {
+        modelId: "blind-test",
+        requiresDualViewport: true,
+        async evaluateBlindFrames(packet) {
+          criticDigests.push(packet.artifactDigestHex);
+          if (criticDigests.length === 1) {
+            criticEntered.resolve();
+            await criticGate.promise;
+            return makePassingCriticVerdict(86);
+          }
+          return makePassingCriticVerdict(93);
+        },
+        async compareBlindPairwise(packet) {
+          const rightIsB = packet.presentedOrder[1] === "B";
+          return { winner: rightIsB ? "right" : "left", scoreDelta: rightIsB ? 7 : -7, rationale: "S1 improved" };
+        },
+      },
+      codingSessionFactory: ({ initialSnapshot, playtestCandidate }) => {
+        const base = createDeterministicStudioSession(initialSnapshot);
+        return {
+          ...base,
+          async run(req) {
+            if (req.stageRouting?.stage === "targeted-refinement") {
+              privateAuthorCalls += 1;
+              return base.run(req);
+            }
+            bootstrapAuthorCalls += 1;
+            expect(req.stageRouting?.continuation).toBeUndefined();
+            const res = await base.run(req);
+            await writePlayableBlankMain(req.workspaceDir, "v1-frozen-S0");
+            const check0 = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
+            expect(check0.promotable, check0.summary).toBe(true);
+            s0Digest = check0.artifactDigestHex!;
+            // Second self-check overwrites the single-slot evidenceCache with S1!
+            await writePlayableBlankMain(req.workspaceDir, "v1-working-head-S1");
+            const check1 = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
+            expect(check1.promotable, check1.summary).toBe(true);
+            s1Digest = check1.artifactDigestHex!;
+            expect(s1Digest).not.toBe(s0Digest);
+            return {
+              ...res,
+              stageReceipt: StageExecutionReceiptSchema.parse({
+                stage: "bootstrap-playable",
+                runId: "single-bootstrap-head",
+                status: "pending",
+                assignedProviderId: "mock",
+                assignedModelId: "mock-model",
+                wallTimeMs: 15,
+                attemptActions: ["write", "check", "write", "check"],
+                updatedAtIso: new Date().toISOString(),
+              }),
+            };
+          },
+        };
+      },
+    });
+    hosts.push(host);
+
+    const brief = "Build a stylized 3D harbor storm diorama with dynamic foam.";
+    const created = await host.createProject({
+      targetDir: dir,
+      name: "Overwritten Cache Pinned Freeze",
+      engineId: "three-3d",
+      skeletonId: "blank",
+      initialPrompt: brief,
+      autoBootstrapV1: false,
+    });
+    const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+    const first = await host.submitAgentTurn({
+      ...ids,
+      expectedRevision: 0,
+      expectedCasVersion: 0,
+      prompt: brief,
+    });
+
+    // Submit resolves immediately with playable v1 (S0) while critic is held!
+    expect(first.committed, first.errorMessage).toBe(true);
+    expect(first.revision?.revision).toBe(1);
+    expect(first.revision?.artifactDigestHex).toBe(s0Digest);
+    expect(first.reusedCandidatePlaytest).toBe(true);
+    expect(bootstrapAuthorCalls).toBe(1);
+    expect(privateAuthorCalls).toBe(0);
+    // S0 was tested ONCE (pinned frozen proof reused at formal verify despite S1 overwriting evidenceCache)!
+    expect(pt.calls.filter((c) => c.artifactDigestHex === s0Digest)).toHaveLength(1);
+    expect(pt.calls.filter((c) => c.artifactDigestHex === s1Digest)).toHaveLength(1);
+
+    await criticEntered.promise;
+    expect(criticDigests).toEqual([s0Digest]);
+    criticGate.resolve();
+    await host.awaitCreationReview();
+
+    const receipt = await loadCreationJobReceipt(dir);
+    expect(receipt?.deliverableRevision).toBe(2);
+    expect(receipt?.refinementRoundsCompleted).toBe(0);
+    expect(bootstrapAuthorCalls).toBe(1);
+    expect(privateAuthorCalls).toBe(0);
+    // Counts by distinct verified candidate: S0 (1 browser pass, 1 verdict), S1 (2 browser passes: self-check + independent review, 1 verdict)
+    expect(pt.calls.filter((c) => c.artifactDigestHex === s0Digest)).toHaveLength(1);
+    expect(pt.calls.filter((c) => c.artifactDigestHex === s1Digest)).toHaveLength(2);
+    expect(criticDigests).toEqual([s0Digest, s1Digest]);
+  }, 60_000);
+
+  it("tampered frozen proof bypasses suspect reuse, logs sanitized relocation_failed, and runs fresh formal verification", async () => {
+    const dir = await makeTempDir("pm-item354-tampered-frozen-");
+    const pt = makeBlankFullProfilePlaytest();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const secretPrompt = "SecretPromptToken7741 build a stylized 3D cove";
+    let s0Digest = "";
+
+    const host = new StudioHost({
+      playtest: pt.executor,
+      blenderExecutor: null,
+      codingSessionFactory: ({ initialSnapshot, playtestCandidate }) => {
+        const base = createDeterministicStudioSession(initialSnapshot);
+        return {
+          ...base,
+          async run(req) {
+            const res = await base.run(req);
+            await writePlayableBlankMain(req.workspaceDir, "v1-tamper-target");
+            const check = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
+            expect(check.promotable, check.summary).toBe(true);
+            s0Digest = check.artifactDigestHex!;
+            // Tamper with a verified frame inside store.evidenceDir/<attempt>-r0!
+            const evidenceDir = (host as unknown as { activeProject: { store: { evidenceDir: string } } }).activeProject.store.evidenceDir;
+            const frozenFrame = path.join(evidenceDir, `${req.attemptId}-r0`, "frames", "desktop-0.png");
+            expect(existsSync(frozenFrame)).toBe(true);
+            await writeFile(frozenFrame, Buffer.from("tampered-bytes"));
+            return {
+              ...res,
+              stageReceipt: StageExecutionReceiptSchema.parse({
+                stage: "bootstrap-playable",
+                runId: "single-bootstrap-tampered",
+                status: "pending",
+                assignedProviderId: "mock",
+                assignedModelId: "mock-model",
+                wallTimeMs: 10,
+                updatedAtIso: new Date().toISOString(),
+              }),
+            };
+          },
+        };
+      },
+    });
+    hosts.push(host);
+
+    try {
+      const created = await host.createProject({
+        targetDir: dir,
+        name: "Tampered Frozen Proof",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        initialPrompt: secretPrompt,
+        autoBootstrapV1: false,
+      });
+      const first = await host.submitAgentTurn({
+        projectId: created.project.projectId,
+        projectSessionId: created.projectSessionId,
+        expectedRevision: 0,
+        expectedCasVersion: 0,
+        prompt: secretPrompt,
+      });
+
+      expect(first.committed, first.errorMessage).toBe(true);
+      expect(first.reusedCandidatePlaytest).toBeFalsy();
+      // Fresh formal verification ran even though evidenceCache still had an earlier untampered copy!
+      expect(pt.calls.filter((c) => c.artifactDigestHex === s0Digest)).toHaveLength(2);
+      const relocationWarn = warnSpy.mock.calls.find(
+        ([msg, meta]) =>
+          typeof msg === "string" &&
+          msg.includes("pinned frozen proof") &&
+          (meta as { reason?: string } | undefined)?.reason === "relocation_failed",
+      );
+      expect(relocationWarn).toBeDefined();
+      const serialized = JSON.stringify(relocationWarn);
+      expect(serialized).not.toContain(dir);
+      expect(serialized).not.toContain("SecretPromptToken7741");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  }, 60_000);
+
+  it.each(["checkpoint digest", "evidence payload"])("rejects changed %s with a sanitized key_mismatch and runs fresh verification", async (mutation) => {
+    const staleDir = await makeTempDir("pm-item354-stale-");
+    const ptStale = makeBlankFullProfilePlaytest();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const secretPrompt = "SecretPromptToken8852 build a 3D archipelago";
+    let staleDigest = "";
+
+    const staleHost = new StudioHost({
+      playtest: ptStale.executor,
+      blenderExecutor: null,
+      codingSessionFactory: ({ initialSnapshot, playtestCandidate }) => {
+        const base = createDeterministicStudioSession(initialSnapshot);
+        return {
+          ...base,
+          async run(req) {
+            const res = await base.run(req);
+            await writePlayableBlankMain(req.workspaceDir, "v1-stale-checkpoint");
+            const check = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
+            expect(check.promotable, check.summary).toBe(true);
+            staleDigest = check.artifactDigestHex!;
+            const db = new DatabaseSync(path.join(staleDir, ".pressmake", "ledger.sqlite"));
+            try {
+              const update = mutation === "checkpoint digest"
+                ? db.prepare("UPDATE playable_checkpoints SET evidence_digest = ? WHERE attempt_id = ?")
+                    .run("0".repeat(64), req.attemptId)
+                : db.prepare(`UPDATE playtest_evidence SET evidence_json = json_set(evidence_json, '$.environments[0].frameTiming.steadyP95Ms', 18)
+                    WHERE evidence_id IN (SELECT evidence_id FROM playable_checkpoints WHERE attempt_id = ?)`)
+                    .run(req.attemptId);
+              expect(update.changes).toBe(1);
+            } finally {
+              db.close();
+            }
+            return {
+              ...res,
+              stageReceipt: StageExecutionReceiptSchema.parse({
+                stage: "bootstrap-playable",
+                runId: "single-bootstrap-stale",
+                status: "pending",
+                assignedProviderId: "mock",
+                assignedModelId: "mock-model",
+                wallTimeMs: 10,
+                updatedAtIso: new Date().toISOString(),
+              }),
+            };
+          },
+        };
+      },
+    });
+    hosts.push(staleHost);
+
+    try {
+      const createdStale = await staleHost.createProject({
+        targetDir: staleDir,
+        name: "Stale Checkpoint",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        initialPrompt: secretPrompt,
+        autoBootstrapV1: false,
+      });
+      const resStale = await staleHost.submitAgentTurn({
+        projectId: createdStale.project.projectId,
+        projectSessionId: createdStale.projectSessionId,
+        expectedRevision: 0,
+        expectedCasVersion: 0,
+        prompt: secretPrompt,
+      });
+      expect(resStale.committed, resStale.errorMessage).toBe(true);
+      expect(resStale.reusedCandidatePlaytest).toBeFalsy();
+      expect(ptStale.calls.filter((c) => c.artifactDigestHex === staleDigest)).toHaveLength(2);
+      const keyWarn = warnSpy.mock.calls.find(
+        ([msg, meta]) =>
+          typeof msg === "string" &&
+          msg.includes("pinned frozen proof") &&
+          (meta as { reason?: string } | undefined)?.reason === "key_mismatch",
+      );
+      expect(keyWarn).toBeDefined();
+      const serialized = JSON.stringify(keyWarn);
+      expect(serialized).not.toContain(staleDir);
+      expect(serialized).not.toContain("SecretPromptToken8852");
+    } finally {
+      warnSpy.mockRestore();
+      await staleHost.closeProject();
+    }
+  }, 60_000);
+
+  it("requires full verification for a partial check and honours cancellation after freeze", async () => {
+    const partialDir = await makeTempDir("pm-item354-partial-");
+    const ptPartial = makeBlankFullProfilePlaytest();
+    const partialHost = new StudioHost({
+      playtest: ptPartial.executor,
+      blenderExecutor: null,
+      codingSessionFactory: ({ initialSnapshot, playtestCandidate }) => {
+        const base = createDeterministicStudioSession(initialSnapshot);
+        return {
+          ...base,
+          async run(req) {
+            const res = await base.run(req);
+            await writePlayableBlankMain(req.workspaceDir, "v1-partial-check");
+            await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir, viewports: ["desktop"] });
+            return {
+              ...res,
+              stageReceipt: StageExecutionReceiptSchema.parse({
+                stage: "bootstrap-playable",
+                runId: "single-bootstrap-partial",
+                status: "pending",
+                assignedProviderId: "mock",
+                assignedModelId: "mock-model",
+                wallTimeMs: 10,
+                updatedAtIso: new Date().toISOString(),
+              }),
+            };
+          },
+        };
+      },
+    });
+    hosts.push(partialHost);
+
+    const createdPartial = await partialHost.createProject({
+      targetDir: partialDir,
+      name: "Partial Verification",
+      engineId: "three-3d",
+      skeletonId: "blank",
+      initialPrompt: "Build a stylized 3D harbor scene",
+      autoBootstrapV1: false,
+    });
+    const resPartial = await partialHost.submitAgentTurn({
+      projectId: createdPartial.project.projectId,
+      projectSessionId: createdPartial.projectSessionId,
+      expectedRevision: 0,
+      expectedCasVersion: 0,
+      prompt: "Build a stylized 3D harbor scene",
+    });
+    expect(resPartial.committed, resPartial.errorMessage).toBe(true);
+    expect(resPartial.reusedCandidatePlaytest).toBeFalsy();
+    expect(ptPartial.calls).toHaveLength(2);
+    expect(ptPartial.calls[0]?.viewports).toEqual(["desktop"]);
+    expect(ptPartial.calls[1]?.viewports).toEqual(["desktop", "mobile"]);
+    await partialHost.closeProject();
+
+    // 3) Cancellation after freeze aborts before formal verification or commit
+    const cancelDir = await makeTempDir("pm-item354-cancel-");
+    const ptCancel = makeBlankFullProfilePlaytest();
+    const frozenReady = makeDeferred<void>();
+    const resumeAfterCancel = makeDeferred<void>();
+    const cancelHost = new StudioHost({
+      playtest: ptCancel.executor,
+      blenderExecutor: null,
+      codingSessionFactory: ({ initialSnapshot, playtestCandidate }) => {
+        const base = createDeterministicStudioSession(initialSnapshot);
+        return {
+          ...base,
+          async run(req) {
+            const res = await base.run(req);
+            await writePlayableBlankMain(req.workspaceDir, "v1-cancel-after-freeze");
+            const check = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
+            expect(check.promotable, check.summary).toBe(true);
+            frozenReady.resolve();
+            await resumeAfterCancel.promise;
+            return {
+              ...res,
+              cancelled: Boolean(req.signal?.aborted),
+              settled: !req.signal?.aborted,
+              disposition: req.signal?.aborted ? ("cancelled" as const) : ("settled" as const),
+            };
+          },
+        };
+      },
+    });
+    hosts.push(cancelHost);
+
+    const createdCancel = await cancelHost.createProject({
+      targetDir: cancelDir,
+      name: "Cancel After Freeze",
+      engineId: "three-3d",
+      skeletonId: "blank",
+      initialPrompt: "Build a stylized 3D rainstorm scene",
+      autoBootstrapV1: false,
+    });
+    const cancelTurn = cancelHost.submitAgentTurn(
+      {
+        projectId: createdCancel.project.projectId,
+        projectSessionId: createdCancel.projectSessionId,
+        expectedRevision: 0,
+        expectedCasVersion: 0,
+        prompt: "Build a stylized 3D rainstorm scene",
+      },
+      { turnToken: "cancel-after-freeze-tok" },
+    );
+    await frozenReady.promise;
+    const cancelCall = cancelHost.cancelActiveTurn({
+      projectId: createdCancel.project.projectId,
+      projectSessionId: createdCancel.projectSessionId,
+      turnToken: "cancel-after-freeze-tok",
+    });
+    resumeAfterCancel.resolve();
+    const [cancelTurnRes, cancelOutcome] = await Promise.all([cancelTurn, cancelCall]);
+    expect(cancelTurnRes.committed).toBe(false);
+    expect(cancelOutcome.outcome).toBe("cancelled");
+    expect(ptCancel.calls).toHaveLength(1);
+    expect((await cancelHost.getProjectState()).pointers.previewRev).toBeNull();
+    expect((await cancelHost.getProjectState()).activeTurn).toBeNull();
+  }, 60_000);
 });
