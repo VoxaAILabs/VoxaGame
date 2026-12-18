@@ -1644,6 +1644,11 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     wrap(window.CanvasRenderingContext2D?.prototype, method, (ctx, args) => {
       if (method.endsWith("Rect") && (!args[2] || !args[3])) return;
       drawn.add(ctx);
+      const pending = pendingCaptures.get(ctx);
+      if (pending && !pending.observed) {
+        pending.observed = true;
+        try { pending.identity = captureIdentity(); } catch {}
+      }
       const timing = actionTiming;
       if (!timing?.running || timing.context !== ctx || timing.frame !== undefined || timing.invalid) return;
       timing.frame = nativeRequestFrame(stamp => {
@@ -1902,6 +1907,36 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   };
   Object.defineProperty(window, "__pmMarkGameplayCanvas", { value: markGameplayCanvas });
   Object.defineProperty(window, "__pmGetGameplayAuditContext", { value: getGameplayAuditContext });
+  // The Phaser frame has no Three scene probe. Sample only a fresh draw on
+  // the canvas bound to the actual input, while its simulation tick is stable.
+  Object.defineProperty(window, "__pmCaptureActionCanvas", {
+    value: () => new Promise(resolve => {
+      const canvas = selectGameplayCanvas();
+      const active = contexts.get(canvas);
+      if (!active || !["webgl", "webgl2", "canvas2d"].includes(active.backend) ||
+          actionTiming?.context !== active.context || actionTiming.running || actionTiming.invalid ||
+          pendingCaptures.has(active.context)) return resolve(null);
+      const pending = { observed: false, identity: null };
+      pendingCaptures.set(active.context, pending);
+      const finish = result => {
+        pendingCaptures.delete(active.context);
+        nativeClearTimeout(deadline);
+        resolve(result);
+      };
+      const deadline = nativeSetTimeout(() => { nativeCancelFrame(frame); finish(null); }, 250);
+      const frame = nativeRequestFrame(() => {
+        try {
+          const identity = captureIdentity();
+          if (!pending.observed || !sameIdentity(identity, pending.identity) || identity.phase !== "playing" ||
+              identity.tick <= actionTiming.tick || identity.seed !== actionTiming.seed ||
+              identity.sceneId !== actionTiming.sceneId || canvas !== selectGameplayCanvas() ||
+              active.context.isContextLost?.()) return finish(null);
+          const png = nativeApply(nativeToDataURL, canvas, ["image/png"]);
+          finish(sameIdentity(identity, captureIdentity()) ? { ...identity, png, timestampMs: performance.now() } : null);
+        } catch { finish(null); }
+      });
+    }),
+  });
   Object.defineProperty(window, "__pmCaptureGameplayAuditFrame", {
     value: (runAudit) => new Promise(resolve => {
       const active = contexts.get(selectGameplayCanvas());

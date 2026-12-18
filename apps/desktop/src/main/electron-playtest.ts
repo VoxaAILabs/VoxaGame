@@ -89,6 +89,7 @@ import {
   mergeHostAudioObservations, observeRepresentativeAudio, parseHostAudioObservation, type HostAudioObservation, type RepresentativeAudio,
   applyRepresentativeAudioFallback, collectViewportQuality, evaluateWheelRotationSamples, IN_PAGE_SAMPLE_WHEEL_RIG_FN, persistViewportQualityFrames, type SampledWheelRigSnapshot, type ViewportQuality,
   collectVisualReviewFramesFromViewportRun,
+  captureActionCanvas,
   computeInputTraceDigest,
   persistVisualReviewEvidenceManifest,
   resolveVisualReviewBackend,
@@ -1401,6 +1402,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     const trace: InputTraceStep[] = [];
     let playingHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
     let actionHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
+    let cleanActionPng: Awaited<ReturnType<typeof captureActionCanvas>>;
     const mandatorySet = new Set(params.profile.mandatoryAssertions);
     const isMandatory = (id: string) => mandatorySet.has(id);
 
@@ -2141,6 +2143,9 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       let preResetEnd: GameSnapshot | null = null;
       const finishActionTiming = inputCheck.ok && params.profile.visualGateMode === "visual-review-v2";
       if (finishActionTiming) {
+        if (params.profile.engineId === "phaser-2d" && snapInputEnd && assertions[experienceAssertionIndex]?.passed) {
+          cleanActionPng = await captureActionCanvas(script => evalJson(inputHandle, script, params.signal), snapInputEnd, params.signal);
+        }
         await evalVoid(inputHandle, IN_PAGE_FINISH_ACTION_TIMING_FN, params.signal);
       }
       inputHandle.resetPaintCache();
@@ -2761,6 +2766,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
             ...(quality ? { quality } : {}),
             ...(playingHudCapture ? { playingHudPng: playingHudCapture } : {}),
             ...(actionHudCapture ? { actionHudPng: actionHudCapture } : {}),
+            ...(cleanActionPng ? { cleanActionPng } : {}),
           })
         : undefined;
 

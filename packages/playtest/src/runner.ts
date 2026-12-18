@@ -10,6 +10,7 @@ import { resolveExperienceProbeSequence, summarizeBehavior, assessExperienceResu
 import {
   applyRepresentativeAudioFallback,
   collectViewportQuality,
+  captureActionCanvas,
   evaluateWheelRotationSamples,
   IN_PAGE_SAMPLE_WHEEL_RIG_FN,
   persistViewportQualityFrames,
@@ -1100,6 +1101,7 @@ export class PlaywrightPlaytestRunner {
     let inputTrace: Omit<InputTraceStep, "tick">[] = [];
     let playingHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
     let actionHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
+    let cleanActionPng: Awaited<ReturnType<typeof captureActionCanvas>>;
     let cleanCanvasCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
     const burstCaptures: HostBurstFrameCapture[] = [];
     const effectiveBootTimeoutMs = params.softwareWebgl
@@ -1866,6 +1868,9 @@ export class PlaywrightPlaytestRunner {
       });
 
       if (inputCheck.ok && params.profile.visualGateMode === "visual-review-v2") {
+        if (params.profile.engineId === "phaser-2d" && snapInputEnd && assertions[experienceAssertionIndex]?.passed) {
+          cleanActionPng = await captureActionCanvas(script => page.evaluate(script), snapInputEnd, params.signal);
+        }
         await page.evaluate(IN_PAGE_FINISH_ACTION_TIMING_FN);
       }
 
@@ -2069,7 +2074,7 @@ export class PlaywrightPlaytestRunner {
       await persistViewportQualityFrames(quality, params.framesDir, params.evidenceBaseDir, params.signal);
       if (params.profile.visualGateMode === "visual-review-v2" && startOk) {
         const hasPureCanvasClean = Boolean(
-          (quality.frames.actionPng && quality.frames.actionFrameIncludesDom === false) ||
+          cleanActionPng || (quality.frames.actionPng && quality.frames.actionFrameIncludesDom === false) ||
             (quality.frames.playingPng && quality.frames.playingFrameIncludesDom === false),
         );
         if (!hasPureCanvasClean) {
@@ -2522,6 +2527,7 @@ export class PlaywrightPlaytestRunner {
             ...(cleanCanvasCapture ? { cleanCanvasPng: cleanCanvasCapture } : {}),
             ...(playingHudCapture ? { playingHudPng: playingHudCapture } : {}),
             ...(actionHudCapture ? { actionHudPng: actionHudCapture } : {}),
+            ...(cleanActionPng ? { cleanActionPng } : {}),
             ...(burstCaptures.length ? { burstCaptures } : {}),
           })
         : undefined;

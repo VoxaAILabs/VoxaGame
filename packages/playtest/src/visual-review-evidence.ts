@@ -419,6 +419,7 @@ export function collectVisualReviewFramesFromViewportRun(params: {
   readonly viewportId: ViewportId;
   readonly quality?: ViewportQuality;
   readonly cleanCanvasPng?: { readonly png: Buffer; readonly tick: number; readonly timestampMs: number };
+  readonly cleanActionPng?: { readonly png: Buffer; readonly tick: number; readonly timestampMs: number };
   readonly playingHudPng?: { readonly png: Buffer; readonly tick: number; readonly timestampMs: number };
   readonly actionHudPng?: { readonly png: Buffer; readonly tick: number; readonly timestampMs: number };
   readonly burstCaptures?: readonly HostBurstFrameCapture[];
@@ -429,13 +430,13 @@ export function collectVisualReviewFramesFromViewportRun(params: {
   const qFrames = params.quality?.frames;
 
   // 1. Clean (no-HUD) frame from pure canvas capture when available
-  if (qFrames?.actionPng && qFrames.actionFrameIncludesDom === false) {
+  if (params.cleanActionPng || (qFrames?.actionPng && qFrames.actionFrameIncludesDom === false)) {
     out.push({
       id: `${vp}-clean-action`,
       kind: "clean_frame",
-      tick: qFrames.actionTick ?? 0,
-      timestampMs: qFrames.actionTimestampMs ?? 0,
-      png: qFrames.actionPng,
+      tick: params.cleanActionPng?.tick ?? qFrames?.actionTick ?? 0,
+      timestampMs: params.cleanActionPng?.timestampMs ?? qFrames?.actionTimestampMs ?? 0,
+      png: params.cleanActionPng?.png ?? qFrames!.actionPng!,
       source: "host-canvas-readback",
       cameraLabel: "gameplay-action",
       ...(params.weatherLabel ? { weatherLabel: params.weatherLabel } : {}),

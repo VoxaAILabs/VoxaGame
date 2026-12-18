@@ -703,6 +703,29 @@ function isHardTechnicalFrameNonBlank(metrics: VisualFrameMetrics): boolean {
   return metrics.nonBlackRatio > 0.005 && (metrics.distinctColorBins >= 2 || metrics.lumaDynamicRange >= 0.02);
 }
 
+/** A canvas-only review image, independent of the HUD screenshot and the gameplay gate. */
+export async function captureActionCanvas(
+  evaluate: (expression: string) => Promise<unknown>,
+  action: Pick<GameSnapshot, "seed" | "sceneId" | "tick">,
+  signal?: AbortSignal,
+) {
+  try {
+    const frame = await evaluate("window.__pmCaptureActionCanvas?.() ?? null") as {
+      phase: string; seed: number; sceneId: string; tick: number; timestampMs: number; png: string;
+    } | null;
+    signal?.throwIfAborted();
+    if (!frame || frame.phase !== "playing" || frame.seed !== action.seed || frame.sceneId !== action.sceneId ||
+        !Number.isSafeInteger(frame.tick) || frame.tick < action.tick || !Number.isFinite(frame.timestampMs) ||
+        frame.timestampMs < 0 || !frame.png.startsWith("data:image/png;base64,")) return;
+    const png = Buffer.from(frame.png.slice("data:image/png;base64,".length), "base64");
+    if (!isHardTechnicalFrameNonBlank(analyzePngVisualMetrics(png))) return;
+    return { png, tick: frame.tick, timestampMs: Math.round(frame.timestampMs) };
+  } catch (error) {
+    if (signal?.aborted || (error as Error)?.name === "AbortError") throw error;
+    return;
+  }
+}
+
 function hasGameplayMotion(stats: ViewportFrameMotionStats): boolean {
   return stats.meanDelta >= 0.012 || (stats.meanDelta >= 0.0012 && stats.changedPixelRatio >= 0.006);
 }
