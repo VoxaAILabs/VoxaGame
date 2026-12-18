@@ -54,6 +54,7 @@ import {
   type ProjectMeta,
   type ProjectPointers,
   type RevisionRecord,
+  type RevisionTurnMetrics,
   type SceneAuditPolicy,
   type ServingProfile,
   type SessionSnapshot,
@@ -1056,6 +1057,7 @@ export class LocalLedger {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_proj_attempt ON attempts(project_id, attempt_id);
       CREATE INDEX IF NOT EXISTS idx_revisions_project ON revisions(project_id, revision DESC);
       CREATE INDEX IF NOT EXISTS idx_cost_project ON cost_ledger(project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_cost_project_attempt ON cost_ledger(project_id, attempt_id);
       CREATE INDEX IF NOT EXISTS idx_prepare_telemetry_project ON prepare_original_telemetry(project_id, linked_at_utc DESC);
     `;
 
@@ -1158,6 +1160,7 @@ export class LocalLedger {
             DROP TABLE cost_ledger;
             ALTER TABLE cost_ledger_v2 RENAME TO cost_ledger;
             CREATE INDEX IF NOT EXISTS idx_cost_project ON cost_ledger(project_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_cost_project_attempt ON cost_ledger(project_id, attempt_id);
           `);
         });
       } finally {
@@ -4233,15 +4236,53 @@ export class LocalLedger {
 
   getRevision(projectId: string, revision: number): RevisionRecord | null {
     const row = this.db
-      .prepare(`SELECT * FROM revisions WHERE project_id = ? AND revision = ?`)
+      .prepare(
+        `SELECT r.*,
+                a.started_at AS attempt_started_at,
+                a.finished_at AS attempt_finished_at,
+                (
+                  SELECT COALESCE(SUM(COALESCE(c.input_tokens, 0) + COALESCE(c.output_tokens, 0)), 0)
+                  FROM cost_ledger c
+                  WHERE c.project_id = a.project_id AND c.attempt_id = a.attempt_id
+                ) AS attempt_total_tokens
+         FROM revisions r
+         LEFT JOIN attempts a
+           ON a.project_id = r.project_id
+          AND a.command_id = r.command_id
+          AND a.status = 'committed'
+          AND a.committed_revision = r.revision
+         WHERE r.project_id = ? AND r.revision = ?`,
+      )
       .get(projectId, revision) as Record<string, unknown> | undefined;
     return row ? mapRevisionRow(row) : null;
   }
 
   listRevisions(projectId: string): RevisionRecord[] {
     const rows = this.db
-      .prepare(`SELECT * FROM revisions WHERE project_id = ? ORDER BY revision DESC`)
-      .all(projectId) as Record<string, unknown>[];
+      .prepare(
+        `SELECT r.*,
+                a.started_at AS attempt_started_at,
+                a.finished_at AS attempt_finished_at,
+                COALESCE(ct.total_tokens, 0) AS attempt_total_tokens
+         FROM revisions r
+         LEFT JOIN attempts a
+           ON a.project_id = r.project_id
+          AND a.command_id = r.command_id
+          AND a.status = 'committed'
+          AND a.committed_revision = r.revision
+         LEFT JOIN (
+           SELECT project_id, attempt_id,
+                  SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) AS total_tokens
+           FROM cost_ledger
+           WHERE project_id = ?
+           GROUP BY project_id, attempt_id
+         ) ct
+           ON ct.project_id = a.project_id
+          AND ct.attempt_id = a.attempt_id
+         WHERE r.project_id = ?
+         ORDER BY r.revision DESC`,
+      )
+      .all(projectId, projectId) as Record<string, unknown>[];
     return rows.map(mapRevisionRow);
   }
 
@@ -5404,7 +5445,34 @@ function mapAttemptRow(row: Record<string, unknown>): AttemptRecord {
   };
 }
 
+function buildRevisionTurnMetrics(row: Record<string, unknown>): RevisionTurnMetrics | undefined {
+  let durationSec: number | undefined;
+  if (typeof row.attempt_started_at === "string" && typeof row.attempt_finished_at === "string") {
+    const startMs = Date.parse(row.attempt_started_at);
+    const endMs = Date.parse(row.attempt_finished_at);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
+      const elapsedSec = Math.floor((endMs - startMs) / 1000);
+      if (elapsedSec >= 1 && Number.isSafeInteger(elapsedSec)) {
+        durationSec = elapsedSec;
+      }
+    }
+  }
+  const rawTokens = row.attempt_total_tokens;
+  const totalTokens =
+    typeof rawTokens === "number" && Number.isSafeInteger(rawTokens) && rawTokens > 0
+      ? rawTokens
+      : typeof rawTokens === "bigint" && rawTokens > 0n && rawTokens <= BigInt(Number.MAX_SAFE_INTEGER)
+        ? Number(rawTokens)
+        : undefined;
+  if (durationSec === undefined && totalTokens === undefined) return undefined;
+  return {
+    ...(durationSec !== undefined ? { durationSec } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+  };
+}
+
 function mapRevisionRow(row: Record<string, unknown>): RevisionRecord {
+  const turnMetrics = buildRevisionTurnMetrics(row);
   return {
     revision: Number(row.revision),
     projectId: String(row.project_id),
@@ -5423,6 +5491,7 @@ function mapRevisionRow(row: Record<string, unknown>): RevisionRecord {
     ...(typeof row.needs_full_ship_check === "number"
       ? { needsFullShipCheck: row.needs_full_ship_check !== 0 }
       : {}),
+    ...(turnMetrics ? { turnMetrics } : {}),
     createdAt: String(row.created_at),
   };
 }

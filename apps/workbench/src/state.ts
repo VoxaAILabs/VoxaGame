@@ -62,6 +62,7 @@ export interface StreamNote {
   timelineTokens?: number;
   timelineStepCount?: number;
   timelineStatus?: "done" | "error" | "cancelled" | "limit_reached";
+  preserveOwnTurnMetrics?: boolean;
   actionLabel?: string;
   onAction?: () => void;
   secondaryActionLabel?: string;

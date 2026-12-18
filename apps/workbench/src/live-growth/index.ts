@@ -8,6 +8,7 @@ import {
   type LiveGrowthMediaRef,
   type LiveStageProgressSnapshot,
 } from "@pressmake/protocol";
+import { progressMatchesRevisionArtifact } from "../creator-craft/turn-history.js";
 import {
   LiveGrowthOverlay,
   type AuditionAudioHandle,
@@ -496,6 +497,12 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
           "snapshot" in seqEv.event && seqEv.event.snapshot ? seqEv.event.snapshot : seqEv.event;
         const parsedStage = LiveStageProgressSnapshotSchema.safeParse(candidatePayload);
         if (parsedStage.success) {
+          const matchedRev = parsedStage.data.bestRevision !== undefined
+            ? project.revisions.find(item => item.revision === parsedStage.data.bestRevision)
+            : undefined;
+          if (matchedRev && !progressMatchesRevisionArtifact(parsedStage.data, matchedRev.artifactDigestHex)) {
+            return false;
+          }
           if (store.setDeepStageProgress(parsedStage.data)) {
             timeline.render();
             deps.onChromeUpdated?.();

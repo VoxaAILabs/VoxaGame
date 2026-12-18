@@ -5465,4 +5465,178 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it("projects per-revision durationSec and cost_ledger totalTokens onto getRevision and listRevisions while omitting sub-second zero-token edits", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "pm-ledger-turn-metrics-"));
+    try {
+      const dbPath = path.join(root, "ledger.sqlite");
+      const ledger = new LocalLedger(dbPath);
+      try {
+        const project: ProjectMeta = {
+          projectId: "proj-turn-metrics",
+          name: "Turn Metrics",
+          engineId: "phaser-2d",
+          skeletonId: "sunlit-cove",
+          servingProfile: "standard-static",
+          createdAt: "2026-12-18T13:00:00.000Z",
+        };
+        const profile = makeFakeEngine().playtestProfile(project);
+        ledger.createProject(project, { profile, expectedSuiteVersion: "1.0.0" });
+        const epoch = ledger.bumpWorkerEpoch(project.projectId);
+
+        const commitOne = (opts: {
+          rev: number;
+          commandId: string;
+          attemptId: string;
+          expectedRevision: number;
+          expectedCas: number;
+          tag: string;
+          costs?: ReadonlyArray<{ inputTokens: number; outputTokens: number }>;
+        }) => {
+          const baseCommand = {
+            commandId: opts.commandId,
+            projectId: project.projectId,
+            prompt: `Prompt ${opts.tag}`,
+            expectedCasVersion: opts.expectedCas,
+            workerEpoch: epoch,
+            expiresAt: "2099-01-01T00:00:00.000Z",
+            createdAt: "2026-12-18T13:00:00.000Z",
+          };
+          ledger.beginOrReplayAttempt(
+            opts.rev === 1
+              ? { ...baseCommand, kind: "create", expectedRevision: 0 }
+              : { ...baseCommand, kind: "edit", expectedRevision: opts.expectedRevision },
+            opts.attemptId,
+          );
+          for (const [idx, cost] of (opts.costs ?? []).entries()) {
+            ledger.recordCost({
+              entryId: `cost-${opts.attemptId}-${idx}`,
+              projectId: project.projectId,
+              attemptId: opts.attemptId,
+              category: "llm",
+              provider: "mock",
+              model: "mock-model",
+              inputTokens: cost.inputTokens,
+              outputTokens: cost.outputTokens,
+              costUsd: 0.1,
+              succeeded: true,
+              createdAt: "2026-12-18T13:20:00.000Z",
+            });
+          }
+          const sourceRev = sha256Hex(`src-${opts.tag}`);
+          const digest = sha256Hex(`art-${opts.tag}`);
+          const evidence = makeEvidence(digest, true, "1.0.0");
+          ledger.recordAttemptBuildCandidate({
+            projectId: project.projectId,
+            attemptId: opts.attemptId,
+            expectedWorkerEpoch: epoch,
+            sourceRev,
+            artifactDigestHex: digest,
+            seed: evidence.seed,
+            startSceneId: evidence.startSceneId,
+          });
+          const committed = ledger.commitVerifiedRevision({
+            projectId: project.projectId,
+            attemptId: opts.attemptId,
+            commandId: opts.commandId,
+            expectedRevision: opts.expectedRevision,
+            expectedCasVersion: opts.expectedCas,
+            expectedWorkerEpoch: epoch,
+            sourceRev,
+            artifactDigestHex: digest,
+            artifactDigestLabel: sha256Base32(`art-${opts.tag}`),
+            evidence,
+            sessionSnapshot: {
+              formatVersion: 1,
+              adapterKind: "mock",
+              provider: "mock",
+              modelId: "mock-model",
+              headerJson: "{}",
+              entriesJson: "[]",
+              activeLeafId: `leaf-${opts.rev}`,
+              savedAt: "2026-12-18T13:00:00.000Z",
+            },
+            summary: `Revision ${opts.rev}`,
+            expectedTestSuiteVersion: "1.0.0",
+          });
+          ledger.completeWorkspaceSync({
+            projectId: project.projectId,
+            attemptId: opts.attemptId,
+            expectedCasVersion: committed.nextCasVersion,
+            expectedWorkerEpoch: epoch,
+          });
+          return committed.nextCasVersion;
+        };
+
+        const cas1 = commitOne({
+          rev: 1,
+          commandId: "cmd-instant-artbible",
+          attemptId: "att-instant",
+          expectedRevision: 0,
+          expectedCas: 0,
+          tag: "instant",
+        });
+        const cas2 = commitOne({
+          rev: 2,
+          commandId: "cmd-ocean-fix",
+          attemptId: "att-ocean-fix",
+          expectedRevision: 1,
+          expectedCas: cas1,
+          tag: "ocean",
+          costs: [
+            { inputTokens: 5_000_000, outputTokens: 10_000 },
+            { inputTokens: 3_720_656, outputTokens: 11_504 },
+          ],
+        });
+        commitOne({
+          rev: 3,
+          commandId: "cmd-fast-tokens",
+          attemptId: "att-fast-tokens",
+          expectedRevision: 2,
+          expectedCas: cas2,
+          tag: "fast-tokens",
+          costs: [{ inputTokens: 4_800, outputTokens: 200 }],
+        });
+
+        // Pin exact attempt timestamps directly in SQLite to verify sub-second omission and floor(825.9s) = 825.
+        const rawDb = new DatabaseSync(dbPath);
+        try {
+          rawDb
+            .prepare(`UPDATE attempts SET started_at = ?, finished_at = ? WHERE attempt_id = ?`)
+            .run("2026-12-18T13:01:00.000Z", "2026-12-18T13:01:00.150Z", "att-instant");
+          rawDb
+            .prepare(`UPDATE attempts SET started_at = ?, finished_at = ? WHERE attempt_id = ?`)
+            .run("2026-12-18T13:18:11.091Z", "2026-12-18T13:31:56.991Z", "att-ocean-fix");
+          rawDb
+            .prepare(`UPDATE attempts SET started_at = ?, finished_at = ? WHERE attempt_id = ?`)
+            .run("2026-12-18T13:35:00.000Z", "2026-12-18T13:35:00.200Z", "att-fast-tokens");
+
+          const costIndexes = rawDb.prepare(`PRAGMA index_list(cost_ledger)`).all() as Array<{ name: string }>;
+          expect(costIndexes.map((idx) => idx.name)).toContain("idx_cost_project_attempt");
+        } finally {
+          rawDb.close();
+        }
+
+        const v1 = ledger.getRevision(project.projectId, 1)!;
+        const v2 = ledger.getRevision(project.projectId, 2)!;
+        const v3 = ledger.getRevision(project.projectId, 3)!;
+        expect(v1.turnMetrics).toBeUndefined();
+        expect(v2.turnMetrics).toEqual({ durationSec: 825, totalTokens: 8_742_160 });
+        expect(v2.turnMetrics?.stepCount).toBeUndefined();
+        expect(v3.turnMetrics).toEqual({ totalTokens: 5_000 });
+        expect(v3.turnMetrics?.durationSec).toBeUndefined();
+
+        const listed = ledger.listRevisions(project.projectId);
+        expect(listed.map((r) => [r.revision, r.turnMetrics])).toEqual([
+          [3, { totalTokens: 5_000 }],
+          [2, { durationSec: 825, totalTokens: 8_742_160 }],
+          [1, undefined],
+        ]);
+      } finally {
+        ledger.close();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

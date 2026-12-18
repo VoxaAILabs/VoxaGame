@@ -347,7 +347,6 @@ import {
   cancelCreationJobOp,
   prewarmBlender,
   refreshCreationChecks,
-  emitLiveStageProgressForProjectOp,
   getCreationJobProgressOp,
   openOrGetAssetProductionJobManagerOp,
   pauseCreationJobOp,
@@ -4153,7 +4152,8 @@ export class StudioHost {
               await openOrGetAssetProductionJobManagerOp(this.opsCtx, ctx).catch(() => undefined);
             }
             await refreshCreationChecks(ctx, job, revision, evidence, publication.casVersion, res.attemptId, true);
-            emitLiveStageProgressForProjectOp(this.opsCtx, ctx, job);
+            // Post-creation user edits update machine checks only; do not re-emit the historical
+            // creation job's live_stage_progress snapshot or overwrite creation_progress for this edit.
           }).catch(() => {
             // A stale projection must never invalidate a published edit. SQLite checks remain authoritative.
           });

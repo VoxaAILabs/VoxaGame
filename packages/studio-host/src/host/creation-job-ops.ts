@@ -712,10 +712,37 @@ function createHostSlotAdoptionHandler(host: StudioHostOpsContext, ctx: OpenProj
   };
 }
 
+export function progressMatchesRevisionArtifact(
+  source: {
+    readonly stageReceipts?: readonly { readonly artifactDigestHex?: string | undefined }[] | undefined;
+    readonly runs?: readonly { readonly artifactDigestHex?: string | undefined }[] | undefined;
+  },
+  artifactDigestHex: string | undefined,
+): boolean {
+  const digests = new Set<string>();
+  for (const entry of source.stageReceipts ?? []) {
+    const normalized = entry.artifactDigestHex?.trim().toLowerCase();
+    if (normalized) digests.add(normalized);
+  }
+  for (const entry of source.runs ?? []) {
+    const normalized = entry.artifactDigestHex?.trim().toLowerCase();
+    if (normalized) digests.add(normalized);
+  }
+  if (digests.size === 0) return true;
+  const target = artifactDigestHex?.trim().toLowerCase();
+  return Boolean(target && digests.has(target));
+}
+
 function withRevisionStatus(ctx: OpenProjectSession, snapshot: LiveStageProgressSnapshot, persist = false) {
   if (!snapshot.bestRevision) return snapshot;
   const saved = ctx.ledger.creationProgress(ctx.project.projectId);
-  if (!saved || saved.revision !== snapshot.bestRevision) return snapshot;
+  if (
+    !saved ||
+    saved.revision !== snapshot.bestRevision ||
+    !progressMatchesRevisionArtifact(snapshot, saved.artifactDigestHex)
+  ) {
+    return snapshot;
+  }
   const { snapshot: previous, revision: _revision, visualDeliveryStatus, ...metadata } = saved;
   const current = { ...snapshot, ...metadata, visualDeliveryStatus: visualDeliveryStatus ?? snapshot.visualDeliveryStatus };
   if (persist && (current.terminal || previous?.evidenceId !== current.evidenceId || previous?.jobId !== current.jobId)) {
@@ -848,10 +875,32 @@ export async function getCreationJobProgressOp(
   const manager = ctx.activeCreationJob?.manager ?? await CreationJobManager.load(ctx.canonicalWorkspaceDir);
   assertCurrentProject(host, ctx, req, signal);
   if (!manager) {
-    const saved = ctx.ledger.creationProgress(req.projectId)?.snapshot;
-    return saved?.terminal ? saved : null;
+    const saved = ctx.ledger.creationProgress(req.projectId);
+    const snapshot = saved?.snapshot;
+    if (
+      !saved ||
+      !snapshot?.terminal ||
+      snapshot.bestRevision !== saved.revision ||
+      !progressMatchesRevisionArtifact(snapshot, saved.artifactDigestHex)
+    ) {
+      return null;
+    }
+    return snapshot;
   }
-  if (manager.getReceipt().projectId !== req.projectId) return null;
+  const receipt = manager.getReceipt();
+  if (receipt.projectId !== req.projectId) return null;
+  if (!ctx.activeCreationJob) {
+    const saved = ctx.ledger.creationProgress(req.projectId);
+    if (saved) {
+      const revisionMismatch =
+        receipt.activeDraftRevision !== undefined
+          ? receipt.activeDraftRevision !== saved.revision
+          : isTerminalCreationJob(receipt);
+      if (revisionMismatch || !progressMatchesRevisionArtifact(receipt, saved.artifactDigestHex)) {
+        return null;
+      }
+    }
+  }
   return withRevisionStatus(ctx, manager.buildLiveStageProgressSnapshot(ctx.assetProductionJobs?.getActiveAssetJobSnapshots() ?? [],
     { hasOwner: ctx.activeCreationJob?.manager === manager && !!ctx.activeCreationJob.owner &&
         !ctx.activeCreationJob.owner.abortController.signal.aborted,

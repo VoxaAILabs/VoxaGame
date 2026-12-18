@@ -29,6 +29,20 @@ export function receiptTokens(progress: ProgressReading): number {
     progress.stageReceipts.reduce((sum, stage) => sum + (stage.inputTokens ?? 0) + (stage.outputTokens ?? 0), 0);
 }
 
+export function progressMatchesRevisionArtifact(
+  progress: Pick<ProgressReading, "stageReceipts">,
+  artifactDigestHex: string | undefined,
+): boolean {
+  const digests = new Set<string>();
+  for (const stage of progress.stageReceipts) {
+    const normalized = stage.artifactDigestHex?.trim().toLowerCase();
+    if (normalized) digests.add(normalized);
+  }
+  if (digests.size === 0) return true;
+  const target = artifactDigestHex?.trim().toLowerCase();
+  return Boolean(target && digests.has(target));
+}
+
 // Visible chat entries have their own IDs. Prefer exact session leaves, then
 // match the ledger's first-line summary in reverse chronological order.
 export function pairReplies(revisions: readonly RevisionRecord[], history: readonly ChatHistoryItem[]) {
@@ -51,7 +65,8 @@ export function pairReplies(revisions: readonly RevisionRecord[], history: reado
 
 type Trace = Pick<StreamNote, "timeline" | "timelineDurationSec" | "timelineStepCount" | "timelineTokens">;
 type Entry = { key: string; duration: number; count: number; tokens: number; steps: TurnTimelineStep[] };
-const STORAGE = "pressmake.turnMetrics.v1";
+const LEGACY_STORAGE = "pressmake.turnMetrics.v1";
+const STORAGE = "pressmake.turnMetrics.v2";
 const keyOf = (rev: RevisionRecord) => JSON.stringify([rev.projectId, rev.revision, rev.commandId, rev.artifactDigestHex]);
 
 // The host owns chat text. Keep only bounded, scrubbed step labels and timings
@@ -59,6 +74,8 @@ const keyOf = (rev: RevisionRecord) => JSON.stringify([rev.projectId, rev.revisi
 export function createTurnHistory() {
   let entries: Entry[] = [];
   try {
+    // Drop legacy v1 cache that could contain creation-job telemetry copied onto later edits.
+    window.localStorage.removeItem(LEGACY_STORAGE);
     const stored = JSON.parse(window.localStorage.getItem(STORAGE) ?? "[]");
     if (Array.isArray(stored)) entries = stored.filter(row => row && typeof row.key === "string" &&
       [row.duration, row.count, row.tokens].every(n => Number.isSafeInteger(n) && n >= 0) &&
@@ -80,13 +97,18 @@ export function createTurnHistory() {
       entries = [entry, ...entries.filter(item => item.key !== key)].slice(0, 80);
       let chars = 0;
       entries = entries.filter(item => (chars += JSON.stringify(item).length) <= 750_000);
-      try { window.localStorage.setItem(STORAGE, JSON.stringify(entries)); } catch { /* Keep this session usable. */ }
+      try {
+        window.localStorage.removeItem(LEGACY_STORAGE);
+        window.localStorage.setItem(STORAGE, JSON.stringify(entries));
+      } catch { /* Keep this session usable. */ }
     },
     read(rev: RevisionRecord): Trace {
       const entry = entries.find(item => item.key === keyOf(rev));
       return entry ? {
-        timeline: entry.steps, timelineStepCount: entry.count, timelineDurationSec: entry.duration,
-        timelineTokens: entry.tokens,
+        timeline: entry.steps,
+        ...(entry.count > 0 ? { timelineStepCount: entry.count } : {}),
+        ...(entry.duration > 0 ? { timelineDurationSec: entry.duration } : {}),
+        ...(entry.tokens > 0 ? { timelineTokens: entry.tokens } : {}),
       } : {};
     },
   };

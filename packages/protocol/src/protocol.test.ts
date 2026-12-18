@@ -1303,6 +1303,7 @@ describe("@pressmake/protocol — strict command payloads, Pi snapshot, config &
     });
     expect(legacyRev.verificationTrack).toBeUndefined();
     expect(legacyRev.needsFullShipCheck).toBeUndefined();
+    expect(legacyRev.turnMetrics).toBeUndefined();
 
     const fastRev = RevisionRecordSchema.parse({
       ...legacyRev,
@@ -1310,9 +1311,31 @@ describe("@pressmake/protocol — strict command payloads, Pi snapshot, config &
       parentRevision: 1,
       verificationTrack: "fast_tweak",
       needsFullShipCheck: true,
+      turnMetrics: { durationSec: 825, totalTokens: 8_742_160 },
     });
     expect(fastRev.verificationTrack).toBe("fast_tweak");
     expect(fastRev.needsFullShipCheck).toBe(true);
+    expect(fastRev.turnMetrics).toEqual({ durationSec: 825, totalTokens: 8_742_160 });
+
+    const withStepsRev = RevisionRecordSchema.parse({
+      ...legacyRev,
+      revision: 3,
+      parentRevision: 2,
+      turnMetrics: { durationSec: 120, totalTokens: 1_500, stepCount: 14 },
+    });
+    expect(withStepsRev.turnMetrics).toEqual({ durationSec: 120, totalTokens: 1_500, stepCount: 14 });
+    expect(
+      RevisionRecordSchema.safeParse({
+        ...legacyRev,
+        turnMetrics: { durationSec: -1 },
+      }).success,
+    ).toBe(false);
+    expect(
+      RevisionRecordSchema.safeParse({
+        ...legacyRev,
+        turnMetrics: { durationSec: 10, unknownField: 1 },
+      }).success,
+    ).toBe(false);
 
     // Strict profile with dual viewports, WebGL, hook, lookPreset, experienceProbe & regressionProbes
     const strictProfile: PlaytestProfile = {

@@ -2279,4 +2279,159 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     liveGrowth.dispose();
     setActiveWorkbenchLocale("zh-CN");
   });
+
+  it("clears deepStageProgress and settledProgress when restoreCreationJobProgress returns null and drops mismatched stage events", async () => {
+    setActiveWorkbenchLocale("zh-CN");
+    const hudContainer = new SafeElement("div") as unknown as HTMLElement;
+    const bubblesContainer = new SafeElement("div") as unknown as HTMLElement;
+    const timelineContainer = new SafeElement("div") as unknown as HTMLElement;
+
+    const snap = makeSnapshot([1, 2, 3], 3);
+    const v1Digest = "1".repeat(64);
+    const v2Digest = "2".repeat(64);
+    const v3Digest = "3".repeat(64);
+    snap.revisions[0]!.artifactDigestHex = v1Digest;
+    snap.revisions[1]!.artifactDigestHex = v2Digest;
+    snap.revisions[2]!.artifactDigestHex = v3Digest;
+
+    const project = { snapshot: snap, projectSwitching: false };
+    const turn = {
+      isMutatingTurn: false,
+      activeTurnToken: null as string | null,
+      activeTurnCancelledLocally: false,
+      activeTurnPhase: "",
+      liveTimeline: [],
+      liveStreamText: "",
+      liveStreamSteps: [],
+      liveProgressTimerId: null,
+    };
+
+    const staleTerminal = makeDeepProgressFixture({
+      jobId: "job-v1-v2-stale",
+      terminal: true,
+      hasOwner: false,
+      paused: false,
+      resumable: false,
+      bestRevision: 2,
+      elapsedMs: 2_829_786,
+      stageReceipts: [
+        {
+          stage: "targeted-refinement",
+          status: "completed",
+          outcome: "visual_passed",
+          assignedProviderId: "openai",
+          assignedModelId: "gpt-5.4",
+          actualProviderId: "openai",
+          actualModelId: "gpt-5.4",
+          wallTimeMs: 929_000,
+          artifactDigestHex: v2Digest,
+          updatedAtIso: "2026-12-18T06:22:42.212Z",
+        },
+      ],
+    });
+    const getCreationJobProgress = vi.fn(async (): Promise<LiveStageProgressSnapshot | null> => null);
+    const clearSettledProgress = vi.fn();
+    const settleRevision = vi.fn(async () => {});
+    const onLiveStageProgress = vi.fn();
+
+    let liveGrowth!: ReturnType<typeof createLiveGrowthController>;
+    const turns = createTurnController({
+      dom: {
+        composerInput: { value: "", style: {} },
+        btnComposerEffort: { dataset: {}, textContent: "", title: "" },
+        turnProgressLabel: { textContent: "" },
+        composerQueueBar: { classList: new FakeClassList() },
+        composerQueueTitle: { textContent: "" },
+        composerQueueList: { replaceChildren: vi.fn() },
+        composerRetryBanner: { classList: new FakeClassList() },
+        composerRetryText: { textContent: "" },
+      } as never,
+      desktop: { getCreationJobProgress } as never,
+      stage: {
+        getCurrentPreview: () => makePreview(),
+        getAbState: () => null,
+      } as never,
+      state: {
+        project,
+        turn,
+        stage: { selectedObject: null },
+        shell: { activeTab: "game" },
+        tuning: {},
+        settings: {},
+      } as never,
+      shell: {
+        isAnyWriteRunning: () => false,
+        isSyncPendingSnapshot: () => false,
+        isCurrentWorkspaceRevision: () => true,
+        showToast: vi.fn(),
+        updateStatusChrome: vi.fn(),
+      } as never,
+      settings: { t: (k: string) => k, isAiReady: () => true, openAiSettingsModal: vi.fn() } as never,
+      skills: { closeSkillMentionPopover: vi.fn() } as never,
+      assets: { renderAssetsPanel: vi.fn() } as never,
+      tuning: { renderTuningPanel: vi.fn() } as never,
+      preview: { hasUsableStageBox: () => false, captureStageFreezeUrl: vi.fn(), clearSelectionUi: vi.fn() } as never,
+      projects: { refreshSnapshot: vi.fn(async () => snap) } as never,
+      revisions: { renderVersionPopover: vi.fn(), resetDiffComparison: vi.fn() } as never,
+      stream: {
+        expandLiveTimeline: vi.fn(),
+        renderStream: vi.fn(),
+        renderLiveStream: vi.fn(),
+        addNote: vi.fn(),
+        settleRevision,
+        clearSettledProgress,
+        getCurrentAiErrorContext: () => ({}),
+      } as never,
+      get liveGrowth() {
+        return liveGrowth;
+      },
+      onLiveStageProgress,
+    });
+
+    liveGrowth = createLiveGrowthController({
+      hudContainer,
+      bubblesContainer,
+      timelineContainer,
+      getSnapshot: () => project.snapshot,
+      getMountedPreview: () => makePreview(),
+      getActiveTurnToken: () => turn.activeTurnToken,
+      getActiveJobId: () => turns.getLiveStageProgress()?.jobId,
+      isProjectSwitching: () => false,
+      setPreviewMuted: vi.fn(),
+      onMountLiveCandidate: vi.fn(async () => ({ ok: false, reason: "prepare", restored: false } as const)),
+    });
+
+    // Seed stale 47:09 deepStageProgress (simulating state before follow-up edit / reopen).
+    turns.applyExternalStageProgress(staleTerminal);
+    expect(liveGrowth.getDeepStageProgress()?.jobId).toBe("job-v1-v2-stale");
+    const rootTimelineEl = timelineContainer as unknown as SafeElement;
+    expect(rootTimelineEl.textContent).toContain("47:09");
+
+    // Reopen / post-edit restore gets null -> MUST clear latestStageProgress, deepStageProgress, and settledProgress!
+    await turns.restoreCreationJobProgress(snap);
+    expect(turns.getLiveStageProgress()).toBeNull();
+    expect(liveGrowth.getDeepStageProgress()).toBeNull();
+    expect(clearSettledProgress).toHaveBeenCalledTimes(1);
+    expect(onLiveStageProgress).toHaveBeenLastCalledWith(null);
+    expect(rootTimelineEl.textContent).not.toContain("47:09");
+
+    // Defense-in-depth: forged live_stage_progress claiming bestRevision=3 with v1/v2 stageReceipts is dropped.
+    const forgedEvent = {
+      seq: 1,
+      projectId: snap.project.projectId,
+      projectSessionId: snap.projectSessionId,
+      event: {
+        type: "live_stage_progress",
+        snapshot: {
+          ...staleTerminal,
+          bestRevision: 3,
+          artifactDigestHex: v3Digest,
+        },
+      },
+    } as never;
+    expect(liveGrowth.handleStudioEvent(forgedEvent)).toBe(false);
+    expect(liveGrowth.getDeepStageProgress()).toBeNull();
+
+    liveGrowth.dispose();
+  });
 });
