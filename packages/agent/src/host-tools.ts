@@ -276,6 +276,8 @@ export interface UnifiedHostPlaySessionOutput {
     detail?: string;
     error?: string;
     debugSupported?: boolean;
+    samples?: import("@pressmake/protocol").InteractiveInputSample[];
+    releaseElapsedMs?: number;
     result?: unknown;
   }>;
   uiLayoutAudit?: Record<string, unknown>;
@@ -284,7 +286,8 @@ export interface UnifiedHostPlaySessionOutput {
   visualMetrics?: Record<string, unknown>;
   motionDeltas?: number[];
   screenshotDataUrls?: string[];
-  frameMetadata?: Array<{ sourceWidth: number; sourceHeight: number; cssWidth: number; cssHeight: number; dpr: number; timestampMs: number }>;
+  frameMetadata?: Array<{ sourceWidth: number; sourceHeight: number; cssWidth: number; cssHeight: number; dpr: number; timestampMs: number;
+    actionIndex?: number; sampleIndex?: number }>;
   firstError?: { message: string; kind: string };
   failedStep?: { index: number; type: string; error?: string };
   consoleErrors?: string[];

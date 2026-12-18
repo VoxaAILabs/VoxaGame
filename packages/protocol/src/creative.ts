@@ -380,6 +380,23 @@ export const InteractiveInputSchema = z.discriminatedUnion("type", [
 
 export type InteractiveInput = z.infer<typeof InteractiveInputSchema>;
 
+/** Diagnostic samples are not formal replay or gate evidence. */
+export interface InteractiveInputSample {
+  phase: NonNullable<InteractiveInput["samples"]>[number]["phase"];
+  offsetMs: number;
+  /** Relative to the first dispatch on the monotonic input clock. */
+  elapsedMs: number;
+  timestampMs: number;
+  heldCodes: string[];
+  pointer?: { x: number; y: number };
+  snapshot: import("./playtest.js").GameSnapshot | null;
+  frameIndex?: number;
+  captureEndMs?: number;
+  /** A held capture can include a later state if composition crossed release. */
+  captureCrossedRelease?: boolean;
+  captureError?: string;
+}
+
 export function interactiveInputDuration(step: InteractiveInput): number {
   if (step.type === "drag") return (step.durationMs ?? 16 * (step.steps ?? 8)) + Math.round(step.holdMs ?? 0);
   return Math.round(step.holdMs ?? (step.type === "key" ? 180 : 120));

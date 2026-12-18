@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   GameSnapshotSchema,
-  InteractiveInputSchema, checkInputSamples, interactiveInputDuration, type InteractiveInput,
+  InteractiveInputSchema, checkInputSamples, interactiveInputDuration, type InteractiveInput, type InteractiveInputSample as InputSample,
   canonicalJson,
   isConsoleErrorWaived,
   type BuiltArtifact,
@@ -40,9 +40,9 @@ import {
 } from "./representative-audio.js";
 import { startSealedArtifactServer, type SealedArtifactServer } from "./server.js";
 
-import { createInputScope, runTimedInput, type InputSample, type pointerCommand } from "./timed-input.js";
+import { createInputScope, runTimedInput, type pointerCommand } from "./timed-input.js";
 export { browserKeyEvent } from "./browser-keys.js";
-export type { InputSample } from "./timed-input.js";
+export type { InputSample };
 
 export type PlaySessionViewportId = "desktop" | "mobile" | "mobile-landscape";
 
@@ -441,8 +441,6 @@ function recordDiagnostic(diagnostics: PlayDiagnostic[], viewport: PlaySessionVi
   else if (diagnostics.length < MAX_CAPTURED_ERRORS) diagnostics.push({ kind, viewport, message: text, count: 1 });
 }
 
-// Capture under the same session lock as the input and snapshot. No second
-// getSnapshot() call and no chance for a queued viewport change to interleave.
 function describePng(buffer: Buffer, timestampMs: number, vp: ViewportPreset,
   info?: { cssWidth: number; cssHeight: number; dpr: number } | null): PlayFrameMetadata {
   if (buffer.length < 24 || buffer.readUInt32BE(0) !== 0x89504e47) throw new Error("Expected a PNG key frame");
@@ -454,8 +452,33 @@ function describePng(buffer: Buffer, timestampMs: number, vp: ViewportPreset,
   };
 }
 
-type InputFrames = { urls: string[]; metadata: PlayFrameMetadata[] };
+type InputReading = { sample: InputSample; png?: Buffer };
+type InputBatch = {
+  viewport: ViewportPreset;
+  actionIndex: number;
+  readings: Promise<InputReading>[];
+};
 
+async function collectInputFrames(session: ActivePlaySession, batches: InputBatch[]) {
+  const urls: string[] = [];
+  const metadata: PlayFrameMetadata[] = [];
+  for (const { viewport, actionIndex, readings } of batches) {
+    (await Promise.all(readings)).forEach(({ sample, png }, sampleIndex) => {
+      if (png) {
+        try {
+          const meta = describePng(png, sample.timestampMs, viewport);
+          sample.frameIndex = urls.length;
+          urls.push("data:image/png;base64," + png.toString("base64"));
+          metadata.push({ ...meta, actionIndex, sampleIndex });
+        } catch (error) { sample.captureError = String(error); }
+      }
+      if (sample.captureError) recordDiagnostic(session.diagnostics, viewport.id, "capture", sample.captureError);
+    });
+  }
+  return { urls, metadata };
+}
+
+// Observe under the same session lock as the input and snapshot.
 async function observeSession(session: ActivePlaySession, now: () => number, burst?: CapturePlaytestSessionFrame[]): Promise<PlayObservation> {
   const result: PlayObservation = {};
   const vp = PLAY_SESSION_VIEWPORTS[session.viewport];
@@ -1105,12 +1128,12 @@ export class PlaytestSessionLifecycle {
 
     return this.runExclusiveOnSession(args.sessionId, combinedSignal, async (session, operationSignal) => {
       checkInputSamples(args.actions);
-      const frames: InputFrames = { urls: [], metadata: [] };
+      const batches: InputBatch[] = [];
       const actionResults: PlaySessionActionStepResult[] = [];
       for (let i = 0; i < args.actions.length; i += 1) {
         if (operationSignal.aborted || session.closed) throw makeAbortError();
         const step = args.actions[i]!;
-        const stepRes = await this.executeActionStep(session, i, step, operationSignal, frames);
+        const stepRes = await this.executeActionStep(session, i, step, operationSignal, batches);
         actionResults.push(stepRes);
         if (session.cameraTrace) {
           try {
@@ -1125,6 +1148,7 @@ export class PlaytestSessionLifecycle {
       if (session.closed) throw makeAbortError();
       const { snapshot, interactiveElements, hostAudio } = await readSessionPage(session.page, "act", operationSignal);
       const failedStep = actionResults.find(step => !step.ok);
+      const frames = await collectInputFrames(session, batches);
       const observation = await observeSession(session, this.now);
       if (frames.urls.length) {
         observation.screenshotDataUrls = frames.urls.concat(observation.screenshotDataUrls ?? []);
@@ -1151,7 +1175,7 @@ export class PlaytestSessionLifecycle {
     index: number,
     step: PlaySessionAction,
     signal: AbortSignal,
-    frames: InputFrames,
+    batches: InputBatch[],
   ): Promise<PlaySessionActionStepResult> {
     const { page } = session;
     try {
@@ -1205,7 +1229,8 @@ export class PlaytestSessionLifecycle {
         }
         const scope = session.input = createInputScope(page, vp.hasTouch, signal);
         const unsubscribe = page.onInputBlur?.(() => { void scope.cancel().catch(() => {}); });
-        const pending: Promise<{ sample: InputSample; png?: Buffer }>[] = [];
+        const readings: Promise<InputReading>[] = [];
+        const samples: InputSample[] = [];
         try {
           const releaseElapsedMs = await runTimedInput(scope, input, pointAt, sleepWithAbort, (request, elapsed) => {
             const sample: InputSample = {
@@ -1213,12 +1238,17 @@ export class PlaytestSessionLifecycle {
               heldCodes: scope.keys.codes, ...(scope.point ? { pointer: scope.point } : {}), snapshot: null,
             };
             const state = readSnapshotNullable(page);
-            pending.push((async () => {
+            samples.push(sample);
+            readings.push((async () => {
               let png: Buffer | undefined;
               if (request.screenshot !== false) {
                 try {
                   png = await (page.captureInputFrame?.() ?? page.capture());
                   sample.captureEndMs = elapsed();
+                  // Individual keys may be released before the chord ends.
+                  if ((sample.pointer && !scope.point) || sample.heldCodes.some(code => !scope.keys.codes.includes(code))) {
+                    sample.captureCrossedRelease = true;
+                  }
                 } catch (error) {
                   sample.captureError = String(error);
                 }
@@ -1228,21 +1258,8 @@ export class PlaytestSessionLifecycle {
             })());
           });
           scope.signal.throwIfAborted();
-          const samples = (await Promise.all(pending)).map(({ sample, png }, sampleIndex) => {
-            if (sample.phase === "held" && sample.captureEndMs !== undefined && sample.captureEndMs >= releaseElapsedMs) {
-              sample.captureCrossedRelease = true;
-            }
-            if (png) {
-              try {
-                const meta = describePng(png, sample.timestampMs, vp);
-                sample.frameIndex = frames.urls.length;
-                frames.urls.push("data:image/png;base64," + png.toString("base64"));
-                frames.metadata.push({ ...meta, actionIndex: index, sampleIndex });
-              } catch (error) { sample.captureError = String(error); }
-            }
-            if (sample.captureError) recordDiagnostic(session.diagnostics, session.viewport, "capture", sample.captureError);
-            return sample;
-          });
+          // Preserve the deadlines of subsequent inputs in this same act, too.
+          if (readings.length) batches.push({ viewport: vp, actionIndex: index, readings });
           return {
             index, type: step.type, ok: true,
             detail: input.type === "drag" ? `dragged in ${input.steps ?? 8} steps`
@@ -1275,6 +1292,8 @@ export class PlaytestSessionLifecycle {
             error: `Unsupported viewport: ${String(step.viewport)}`,
           };
         }
+        // An outstanding surface capture must never span a viewport resize.
+        await Promise.all(batches.flatMap(batch => batch.readings));
         await page.setViewport(nextPreset);
         session.viewport = nextPreset.id;
         await page
@@ -1396,7 +1415,7 @@ export class PlaytestSessionLifecycle {
         error: `Unsupported action type: ${String((step as { type?: unknown }).type)}`,
       };
     } catch (err) {
-      if ((err as Error)?.name === "AbortError") throw err;
+      if (session.closed || (err as Error)?.name === "AbortError") throw err;
       return {
         index,
         type: step.type,

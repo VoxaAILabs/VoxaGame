@@ -1,24 +1,8 @@
-import { interactiveInputDuration, type GameSnapshot, type InteractiveInput } from "@pressmake/protocol";
+import { interactiveInputDuration, type InteractiveInput } from "@pressmake/protocol";
 import { HeldKeys } from "./browser-keys.js";
 import type { PlaySessionPage, PlaySessionPoint } from "./play-session.js";
 
 type SampleRequest = NonNullable<InteractiveInput["samples"]>[number];
-
-export interface InputSample {
-  phase: SampleRequest["phase"];
-  offsetMs: number;
-  /** Relative to the first dispatch on the monotonic input clock. */
-  elapsedMs: number;
-  timestampMs: number;
-  heldCodes: string[];
-  pointer?: PlaySessionPoint;
-  snapshot: GameSnapshot | null;
-  frameIndex?: number;
-  captureEndMs?: number;
-  /** A held capture may include a later state if the compositor crossed key/pointer up. */
-  captureCrossedRelease?: boolean;
-  captureError?: string;
-}
 
 export function pointerCommand(point: PlaySessionPoint, event: "down" | "move" | "up", touch: boolean) {
   return touch ? {
