@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRestrictedWorkspaceOps, createLocalBlenderExecutor, compileEnvironmentAssetOrder } from "@pressmake/core";
 import {
@@ -124,9 +125,115 @@ function makeAllCallbacks(): UnifiedHostToolCallbacks {
 }
 
 describe("Canonical OperationRegistry Authoritative Schemas & Multi-Transport Conformance", () => {
+  it.each([["phaser-2d", 38197], ["three-3d", 39198]] as const)(
+    "sends a smaller %s catalog with a complete action index and native screenshot defaults", (engineId, previousBytes) => {
+      const callbacks = makeAllCallbacks();
+      const specs = buildCodexDynamicToolSpecs({ mode: "execute", toolSurface: "unified", engineId, callbacks });
+      expect(Buffer.byteLength(JSON.stringify(specs))).toBeLessThan(previousBytes);
+      const asset = specs.find(s => s.name === "pressmake_asset")!;
+      expect(asset.description).toContain("describe_action");
+      expect(asset.description).toContain("generate_3d_prop(preset,outputPath)");
+      expect(asset.inputSchema.properties).not.toHaveProperty("scriptSource");
+      const verify = specs.find(s => s.name === "pressmake_verify")!;
+      expect(verify.description).toContain("original screenshots");
+      expect(verify.description).not.toContain("compact screenshots");
+      expect(JSON.stringify(verify.inputSchema)).toContain("chord");
+    },
+  );
+
+  it("discovers and runs an offline 3D action from a 2D client over HTTP and Pi with strict validation", async () => {
+    const workspaceDir = await mkdtemp(path.join(os.tmpdir(), "pm-action-help-"));
+    tempDirs.push(workspaceDir);
+    const ctx = {
+      workspaceDir, ops: createRestrictedWorkspaceOps(workspaceDir), mode: "execute" as const,
+      toolSurface: "unified" as const, engineId: "phaser-2d",
+    };
+    const bridge = await HostMcpBridge.start(ctx);
+    try {
+      const request = async (method: string, params: Record<string, unknown> = {}) => {
+        const response = await fetch(bridge.url, {
+          method: "POST", headers: { authorization: "Bearer " + bridge.authToken, "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+        });
+        expect(response.status).toBe(200);
+        return (await response.json() as { result: {
+          tools: ReturnType<typeof buildCodexDynamicToolSpecs>;
+          isError?: boolean; content: { text: string }[];
+        } }).result;
+      };
+      const { tools } = await request("tools/list");
+      const asset = tools.find(t => t.name === "pressmake_asset")!;
+      expect(asset.description).toContain("describe_action");
+      expect(asset.inputSchema.properties).not.toHaveProperty("preset");
+      const context = tools.find(t => t.name === "pressmake_context")!;
+      const actions = (context.inputSchema.properties as { action: { enum: string[] } }).action.enum;
+      expect(actions).toContain("describe_action");
+      const help = { action: "describe_action", tool: asset.name, targetAction: "generate_3d_prop" };
+      const query = await request("tools/call", { name: context.name, arguments: help });
+      const detail = JSON.parse(query.content[0]!.text);
+      expect(detail.parameters.required).toEqual(["preset", "outputPath"]);
+      const args = { action: detail.action as string, preset: detail.parameters.properties.preset.enum[0] as string,
+        outputPath: "assets/offline.glb" };
+      const run = await request("tools/call", { name: detail.tool, arguments: args });
+      expect(run.isError, run.content[0]!.text).not.toBe(true);
+      expect((await readFile(path.join(workspaceDir, args.outputPath))).toString("ascii", 0, 4)).toBe("glTF");
+      const bad = await request("tools/call", { name: asset.name, arguments: { ...args, preset: "invalid" } });
+      expect(bad.isError).toBe(true);
+      expect(bad.content[0]!.text).toContain("preset");
+
+      const pi = createUnifiedPiHostTools(ctx);
+      const piContext = pi.find(t => t.name === context.name)!;
+      const piHelp = await piContext.execute("help", help, undefined, undefined, {} as never);
+      expect(piHelp.content[0]).toEqual({ type: "text", text: query.content[0]!.text });
+      const piAsset = pi.find(t => t.name === asset.name)!;
+      const flat = { ...args, outputPath: "assets/second.glb" };
+      const validated = validateToolArguments(piAsset, { type: "toolCall", id: "use", name: asset.name, arguments: flat });
+      expect(validated).toEqual(flat);
+      const outcome = await piAsset.execute("use", validated, undefined, undefined, {} as never);
+      expect(outcome.details).toMatchObject({ ok: true });
+      expect((await readFile(path.join(workspaceDir, flat.outputPath))).toString("ascii", 0, 4)).toBe("glTF");
+    } finally { await bridge.close(); }
+  });
+
+  it("keeps help read-only, scoped to current media grants, engine, mode and callback availability", async () => {
+    const callbacks = { ...makeAllCallbacks(), onStageAction: vi.fn(), audioProviders: {
+      music: { intentState: "unavailable" as const }, sfx: { intentState: "built-in" as const },
+    } };
+    const ctx: UnifiedHostToolContext = {
+      workspaceDir: "/unused", ops: {} as UnifiedHostToolContext["ops"], mode: "execute",
+      toolSurface: "unified", engineId: "phaser-2d", callbacks, blockedMediaKinds: ["image"],
+    };
+    const describe = (targetAction: string, context = ctx, tool = "pressmake_asset") =>
+      executeUnifiedHostTool(context, "pressmake_context", { action: "describe_action", tool, targetAction });
+    for (const action of ["generate_image", "generate_ui_skin", "create_vfx_recipe", "pressmake_generate_image"]) {
+      expect(await describe(action)).toMatchObject({ ok: false });
+    }
+    expect(await describe("generate_3d_prop", { ...ctx, mode: "plan" })).toMatchObject({ ok: false });
+    expect(await describe("generate_3d_model", { ...ctx, callbacks: {} })).toMatchObject({ ok: false });
+    expect(await describe("generate_3d_model")).toMatchObject({ ok: true, details: {
+      parameters: { properties: { skipReferenceImage: { description: expect.stringContaining("Always true") } } },
+    } });
+    const resume = await describe("resume_media");
+    expect(JSON.parse(resume.text).parameters.properties.kind.enum).not.toContain("image");
+    expect(await executeUnifiedHostTool(ctx, "pressmake_context", {
+      action: "describe_action", targetAction: "generate_image", tool: "pressmake_asset", blockedMediaKinds: [],
+    })).toMatchObject({ ok: false });
+    expect(await describe("sfx", ctx, "pressmake_audio")).toMatchObject({ details: { route: "built-in" } });
+    expect(await describe("music", ctx, "pressmake_audio")).toMatchObject({ details: { route: "unavailable" } });
+    expect(callbacks.onStageAction).not.toHaveBeenCalled();
+    const blocked = await executeUnifiedHostTool(ctx, "pressmake_asset", {
+      action: "resume_media", kind: "image", operationId: "old", outputPath: "assets/existing.png",
+    });
+    expect(blocked).toMatchObject({ ok: false, errorCode: "CREATOR_MEDIA_RESTRICTED" });
+    expect(callbacks.resumeMediaOperation).not.toHaveBeenCalled();
+    expect(callbacks.generateImage).not.toHaveBeenCalled();
+    expect(callbacks.generateModel3d).not.toHaveBeenCalled();
+    expect(callbacks.generateMusic).not.toHaveBeenCalled();
+  });
+
   it("declares authoritative frozen inputSchema and resultSchema for ALL canonical operations", () => {
     const allOps = DEFAULT_OPERATION_REGISTRY.listAll();
-    expect(allOps).toHaveLength(38);
+    expect(allOps).toHaveLength(39);
 
     for (const op of allOps) {
       expect(op.inputSchema.type).toBe("object");
@@ -220,13 +327,19 @@ describe("Canonical OperationRegistry Authoritative Schemas & Multi-Transport Co
       expect(acpOpIds).toEqual(availableOpIds);
       expect(legacyOpIds).toEqual(legacyExpectedOpIds);
 
-      // Every property from each enabled operation's inputSchema is present in the projected unified tool!
+      // Every parameter must be discoverable with its per-action constraints,
+      // including fields absent from the initial compact schema.
       for (const op of DEFAULT_OPERATION_REGISTRY.listAvailable(ctx)) {
-        const uSpec = unifiedSpecs.find((s) => s.name === op.unifiedTool)!;
-        expect(uSpec).toBeDefined();
-        const uProps = uSpec.inputSchema.properties as Record<string, unknown>;
-        for (const propName of Object.keys(op.inputSchema.properties)) {
-          expect(Object.hasOwn(uProps, propName), `${op.operationId} prop "${propName}" missing from ${uSpec.name}`).toBe(true);
+        const spec = unifiedSpecs.find(s => s.name === op.unifiedTool)!;
+        const help = await executeUnifiedHostTool({ ...ctx, ops, workspaceDir: ws }, "pressmake_context", {
+          action: "describe_action", tool: op.unifiedTool, targetAction: op.action ?? "update",
+        });
+        expect(help.ok, help.text).toBe(true);
+        expect(JSON.parse(help.text).parameters).toEqual(JSON.parse(JSON.stringify(op.inputSchema)));
+        for (const key of Object.keys(op.inputSchema.properties)) {
+          if (Object.hasOwn(spec.inputSchema.properties as object, key)) continue;
+          expect(spec.description).toContain("describe_action");
+          expect(spec.inputSchema.additionalProperties).toBe(true);
         }
       }
     }

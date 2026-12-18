@@ -450,6 +450,8 @@ export interface UnifiedHostToolCallbacks {
   ) => Promise<TtsGenerationResult | SpeechAssetGenerationOutcome>;
   generateSfx?: (args: UnifiedHostGenerateSfxArgs) => Promise<AudioAssetGenerationOutcome>;
   generateMusic?: (args: UnifiedHostGenerateMusicArgs) => Promise<AudioAssetGenerationOutcome>;
+  /** Host intent at registration. A wired callback can report an unavailable retained provider. */
+  audioProviders?: Partial<Record<"sfx" | "music", import("./unified-tools.js").UnifiedAudioProviderInfo | null | undefined>>;
   authorizeProceduralAudio?: (capability: "sfx" | "music") => void;
   generateModel3d?: (args: UnifiedHostGenerateModel3dArgs) => Promise<Model3dGenerationOutcome>;
   mediaOperationScope?: string;
@@ -559,6 +561,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "pressmake_inspect_glb",
   "pressmake_blender_status",
   "blender_capabilities",
+  "describe_action",
   "pressmake_list_art_kit",
   "godot_status",
   "pressmake_ask_questionnaire",
@@ -1638,17 +1641,7 @@ async function finishMediaTool(
  * Returns the exact Codex `dynamicTools` specification list for the current project & execution mode.
  * In `plan` mode, ONLY strictly read-only inspection + questionnaire + plan submission tools are exposed!
  */
-type ToolAvailability = {
-  mode: UnifiedHostToolContext["mode"];
-  engineId?: string | undefined;
-  toolSurface?: HostToolSurface | undefined;
-  callbacks?:
-    | (Partial<Record<keyof UnifiedHostToolCallbacks, unknown>> & {
-        godot?: { probeStatus?: unknown; runHeadless?: unknown; exportWeb?: unknown } | undefined;
-        toolSurface?: HostToolSurface | undefined;
-      })
-    | undefined;
-};
+type ToolAvailability = import("./operation-registry.js").OperationAvailabilityContext;
 
 export function buildCodexDynamicToolSpecs<T extends ToolAvailability>(ctx: T): CodexDynamicToolSpec[] {
   return DEFAULT_OPERATION_REGISTRY.buildToolSpecsForSurface(ctx, { defaultSurface: "legacy" });
@@ -2513,6 +2506,12 @@ async function executeHostOperation(
     if (canonicalOperationId === "context.blender_capabilities") return executeBlenderCapabilitiesOperation(ctx, rawArgs);
     if (canonicalOperationId === "asset.compile_environment_asset") return executeCompileEnvironmentAssetOperation(ctx, rawArgs);
     if (canonicalOperationId === "asset.run_blender_asset_job") return executeRunBlenderAssetJobOperation(ctx, rawArgs);
+    if (canonicalOperationId === "context.describe_action") {
+      const details = DEFAULT_OPERATION_REGISTRY.describeAction(ctx, String(rawArgs.tool), String(rawArgs.targetAction));
+      if (!details) throw new Error("Action is not available in this session. Use the tool's listed actions.");
+      return { ok: true, text: JSON.stringify(details), details };
+    }
+
     if (canonicalOperationId === "context.stage_context") {
       const readOpt = async (rel: string) => {
         try {

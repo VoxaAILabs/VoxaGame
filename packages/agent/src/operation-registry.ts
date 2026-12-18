@@ -93,6 +93,7 @@ export type OperationCallbackRequirement =
 
 export type OperationAvailabilityContext = {
   readonly mode: UnifiedHostToolContext["mode"];
+  readonly audioProviders?: UnifiedHostToolCallbacks["audioProviders"];
   readonly engineId?: string | undefined;
   readonly toolSurface?: HostToolSurface | undefined;
   mediaPolicy?: import("@pressmake/protocol").CreatorMediaPolicy | undefined;
@@ -101,6 +102,7 @@ export type OperationAvailabilityContext = {
     | (Partial<Record<keyof UnifiedHostToolCallbacks, unknown>> & {
         readonly godot?: { probeStatus?: unknown; runHeadless?: unknown; exportWeb?: unknown } | undefined;
         readonly toolSurface?: HostToolSurface | undefined;
+        readonly audioProviders?: UnifiedHostToolCallbacks["audioProviders"];
       })
     | undefined;
 };
@@ -1598,6 +1600,43 @@ function mergeUnifiedPropertySchemas(
   return merged;
 }
 
+// Keep common flat arguments visible. All other action fields remain legal at the
+// same level, including on clients replaying calls from a previous session.
+const QUICK_FIELDS: Partial<Record<QuarantinedUnifiedToolTarget, ReadonlySet<string>>> = {
+  pressmake_asset: new Set(["query", "kind", "limit", "assetId", "targetPath", "path", "inputPath", "outputPath",
+    "prompt", "operationId", "mode", "slotId", "maxTriangles"]),
+  pressmake_audio: new Set(["preset", "text", "prompt", "outputPath", "durationSec", "operationId"]),
+};
+
+function audioRoute(ctx: OperationAvailabilityContext, action: string) {
+  if (action !== "music" && action !== "sfx") return;
+  const providers = ctx.audioProviders ?? ctx.callbacks?.audioProviders;
+  if (!providers) return "host callback, provider unconfirmed";
+  const provider = providers[action];
+  if (!provider || provider.intentState === "unavailable") return "unavailable";
+  if (provider.intentState === "built-in" || provider.protocol === "procedural-wav" ||
+      provider.providerId === "pressmake-procedural") return "built-in";
+  return provider.intentState === "usable" ? "external" : "host callback, provider unconfirmed";
+}
+
+function actionIndex(tool: QuarantinedUnifiedToolTarget, ops: CanonicalOperationSpec[], ctx: OperationAvailabilityContext) {
+  const signatures = ops.map(op => {
+    const route = tool === "pressmake_audio" ? audioRoute(ctx, op.action!) : undefined;
+    const access = route ?? (op.permission === "external_media" ? "media" : op.readOnly ? "read" : undefined);
+    const fields = (op.inputSchema.required ?? []).filter(k => k !== "outputPath" || tool !== "pressmake_audio");
+    return op.action + "(" + fields.join(",") + ")" + (access ? " [" + access + "]" : "");
+  });
+  const example = JSON.stringify({ action: "describe_action", tool, targetAction: "<action>" });
+  return [
+    tool === "pressmake_audio" ? "Audio. Always pass outputPath. Respect the selected provider."
+      : ctx.mode === "plan" ? "Read-only asset inspection."
+      : ops.some(op => op.action === "run_blender_asset_job") ? "Probe blender_capabilities before Blender jobs." : "Asset actions.",
+    `Base requirements shown. For all options and conditional fields call pressmake_context with ${example}.`,
+    "Pass fields beside action. Media may require authorization.",
+    signatures.join(" "),
+  ].join(" ");
+}
+
 const UNIFIED_TOOL_ORDER: readonly QuarantinedUnifiedToolTarget[] = [
   "pressmake_context",
   "pressmake_asset",
@@ -1729,6 +1768,20 @@ export class OperationRegistry {
     });
   }
 
+  /** Resolve against the live, policy-filtered projection. Never consult hidden aliases or dispatch the target. */
+  describeAction(ctx: OperationAvailabilityContext, tool: string, action: string) {
+    const op = this.listAvailable(ctx).find(o => o.unifiedTool === tool && (o.action ?? "update") === action);
+    if (!op) return;
+    const route = tool === "pressmake_audio" ? audioRoute(ctx, action) : undefined;
+    return {
+      tool, action, readOnly: op.readOnly, permission: op.permission,
+      ...(route ? { route } : {}),
+      description: op.unifiedActionDoc ?? op.description,
+      usage: op.action ? "Pass these fields alongside action at the top level." : "Pass these fields directly without action.",
+      parameters: structuredClone(op.inputSchema),
+    };
+  }
+
   /**
    * Projects unified tool specs (`pressmake_context`, `pressmake_asset`, `pressmake_audio`,
    * `pressmake_tuning`, `pressmake_verify`, `pressmake_plan`, `pressmake_godot`) directly
@@ -1781,18 +1834,22 @@ export class OperationRegistry {
         },
       };
 
+      const quick = QUICK_FIELDS[toolName];
       const propEntriesByKey = new Map<string, Array<{ action: string; schema: Record<string, unknown> }>>();
       for (const op of ops) {
         const actionLabel = op.action ?? op.operationId;
         for (const [propKey, propSchema] of Object.entries(op.inputSchema.properties)) {
-          if (propKey === "action") continue;
+          if (propKey === "action" || (quick && !quick.has(propKey))) continue;
           const list = propEntriesByKey.get(propKey) ?? [];
           list.push({ action: actionLabel, schema: propSchema });
           propEntriesByKey.set(propKey, list);
         }
       }
       for (const [propKey, entries] of propEntriesByKey.entries()) {
-        mergedProps[propKey] = mergeUnifiedPropertySchemas(entries);
+        const schema = mergeUnifiedPropertySchemas(entries);
+        if (quick && !["limit", "kind", "maxTriangles", "durationSec"].includes(propKey) &&
+            !(toolName === "pressmake_audio" && propKey === "outputPath")) delete schema.description;
+        mergedProps[propKey] = schema;
       }
 
       const required: string[] = [];
@@ -1802,18 +1859,14 @@ export class OperationRegistry {
         required.push("action");
       }
 
-      const description =
+      const description = quick ? actionIndex(toolName, ops, ctx) :
         toolName === "pressmake_context"
           ? `Inspect project state and local offline creative tooling. Actions: ${actionDocs.join(", ")}.`
-          : toolName === "pressmake_asset"
-            ? `${ctx.mode === "plan" ? "Read-only 2D/3D asset & library inspection." : "Unified 2D/3D/library asset pipeline."} Enabled actions: ${actionDocs.join("; ")}.`
-            : toolName === "pressmake_audio"
-              ? `Unified game audio synthesis tool. Enabled actions: ${actionDocs.join("; ")}.`
-              : toolName === "pressmake_verify"
-                ? `Unified candidate verification and playtest tool. Enabled actions: ${actionDocs.join("; ")}.`
-                : toolName === "pressmake_plan"
-                  ? `Planning-mode workflow tool (read-only). Actions: ${actionDocs.join(" and ")}.`
-                  : `Optional Godot 4 engine plugin tool. Enabled actions: ${actionDocs.join("; ")}.`;
+          : toolName === "pressmake_verify"
+            ? `Unified candidate verification and playtest tool. Enabled actions: ${actionDocs.join("; ")}.`
+            : toolName === "pressmake_plan"
+              ? `Planning-mode workflow tool (read-only). Actions: ${actionDocs.join(" and ")}.`
+              : `Optional Godot 4 engine plugin tool. Enabled actions: ${actionDocs.join("; ")}.`;
 
       specs.push({
         type: "function",
@@ -1822,6 +1875,7 @@ export class OperationRegistry {
         inputSchema: {
           type: "object",
           properties: mergedProps,
+          ...(quick ? { additionalProperties: true } : {}),
           ...(required.length > 0 ? { required } : {}),
         },
       });
@@ -2521,7 +2575,7 @@ export class OperationRegistry {
 // ============================================================================
 
 const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
-  // --- pressmake_context (3 read-only operations) ---
+  // --- pressmake_context ---
   {
     operationId: "context.stage_context",
     unifiedTool: "pressmake_context",
@@ -2538,6 +2592,30 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     legacyDescription: "Read src/config.json, src/assets.manifest.json, and design-constraints.json from the Press Make project.",
     inputSchema: { type: "object", properties: {} },
     resultSchema: makeResultSchema("JSON payload containing config, assets, constraints, mode, and engineId."),
+  },
+  {
+    operationId: "context.describe_action",
+    unifiedTool: "pressmake_context",
+    action: "describe_action",
+    directInvocationName: "describe_action",
+    permission: "read_only",
+    readOnly: true,
+    allowedInModes: ["execute", "plan"],
+    engineConstraint: "all",
+    impactScope: "read_only",
+    idempotent: true,
+    longRunning: false,
+    description: "Return one registered action's full parameter schema without running it.",
+    unifiedActionDoc: "`describe_action` (read full fields for tool and targetAction, e.g. pressmake_asset and library_search)",
+    inputSchema: {
+      type: "object", additionalProperties: false,
+      properties: {
+        tool: { type: "string", minLength: 1, description: "Unified tool name." },
+        targetAction: { type: "string", minLength: 1, description: "Action listed on that tool." },
+      },
+      required: ["tool", "targetAction"],
+    },
+    resultSchema: makeResultSchema("Registered action, access and full parameters for this session."),
   },
   {
     operationId: "context.blender_status",
@@ -3857,9 +3935,9 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     requiredCallback: "playtestCandidate",
     description: "Build and run authoritative Chromium playtest gate.",
     unifiedActionDoc:
-      "`playtest_candidate` (authoritative build + Chromium playtest gate returning assertions, console/page errors, and compact screenshots; optionally pass a partial viewport subset like viewports=['desktop'] for iteration diagnosis, and omit `viewports` for final verification to run the full trusted project profile)",
+      "`playtest_candidate` (authoritative build + Chromium playtest gate returning assertions, console/page errors, and original screenshots by default. For the full project profile omit `viewports`. Subsets diagnose only.)",
     legacyDescription:
-      "Build and run Press Make's authoritative Playtest gate on the current candidate game, returning exact promotion gate reasons, page/console errors, assertion results, and compact rendered screenshots.",
+      "Build and run Press Make's authoritative Playtest gate on the current candidate game, returning exact promotion gate reasons, page/console errors, assertion results, and original rendered screenshots by default.",
     inputSchema: {
       type: "object",
       properties: {
@@ -3891,7 +3969,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     requiredCallback: "playSession",
     description: "Stateful multi-turn browser playtest session.",
     unifiedActionDoc:
-      "`play_session` (pass sessionAction='open'|'act'|'inspect'|'capture'|'close'. Native key frames, failedStep and firstError included). Set includeScreenshot=false for text-only open, act or inspect replies.",
+      "`play_session` (diagnosis only. Pass sessionAction='open'|'act'|'inspect'|'capture'|'close'. Native key frames, failedStep and firstError included). Set includeScreenshot=false for text-only open, act or inspect replies.",
     legacyDescription:
       "Run a stateful multi-turn Chromium playtest session on the candidate workspace (`open` -> `act` -> `inspect` -> `capture` -> `close`). Set includeScreenshot=false for text-only open, act or inspect replies.",
     inputSchema: {

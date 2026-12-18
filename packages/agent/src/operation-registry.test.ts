@@ -184,7 +184,7 @@ describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
 
   it("registers all canonical operations once with permission, impactScope, idempotency, and longRunning metadata", () => {
     const all = DEFAULT_OPERATION_REGISTRY.listAll();
-    expect(all).toHaveLength(38);
+    expect(all).toHaveLength(39);
     expect(QUARANTINED_LEGACY_TOOL_NAMES).toHaveLength(30);
     expect(DEFAULT_OPERATION_REGISTRY.get("asset.search_pbr_materials")).toMatchObject({
       unifiedTool: "pressmake_asset",
