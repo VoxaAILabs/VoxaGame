@@ -96,6 +96,11 @@ function isToolItem(item: unknown) {
   return ISOLATED_TOOL_ITEMS.has(type) || type.endsWith("toolcall");
 }
 
+function reportedModel(value: unknown): string {
+  const id = typeof value === "string" ? value.trim() : "";
+  return id && !/^(default|unassigned|unknown)$/i.test(id) ? id : "unknown";
+}
+
 function codexTurnError(error: unknown): string | undefined {
   if (typeof error === "string") return error;
   const detail = asRecord(error);
@@ -609,6 +614,7 @@ function buildHandoffPrefix(
 export class CodexCodingSession implements CodingSession {
   readonly adapterKind = "codex-cli" as const;
 
+  private snapshotModel = "unknown";
   private threadId: string | null = null;
   private lastTurnId: string | null = null;
   private committedRevision: number | null = null;
@@ -643,6 +649,7 @@ export class CodexCodingSession implements CodingSession {
 
   constructor(private readonly options: CodexCodingSessionOptions = {}) {
     const restored = parseStoredPayload(options.initialSnapshot);
+    this.snapshotModel = options.initialSnapshot?.modelId ?? "unknown";
     this.threadId = restored.threadId;
     this.lastTurnId = restored.lastTurnId;
     this.committedRevision = restored.revision;
@@ -719,7 +726,7 @@ export class CodexCodingSession implements CodingSession {
     const baseEnv = this.options.env ?? buildCodexChildEnv();
     const sandboxBase =
       this.options.sandboxBaseDir ?? path.join(os.homedir(), ".pressmake-runtime", "codex-work");
-    const modelId = this.options.modelId?.trim() || "gpt-6.2-sol";
+    let modelId = "unknown";
     const mode = request.mode ?? "execute";
     const allowInlineImages = mode === "execute" && this.options.imageGenerationEnabled !== false &&
       !request.blockedMediaKinds?.includes("image") && !mediaBlocked(request.mediaPolicy, "image");
@@ -1077,6 +1084,10 @@ export class CodexCodingSession implements CodingSession {
           if (eventTurnId !== attempt.turnId) return;
           touchActivity();
           const ts = new Date().toISOString();
+          if (method === "model/rerouted") {
+            modelId = reportedModel(params.toModel);
+            return;
+          }
           if (method === "error") {
             // The CLI owns reconnects. A transient error must never end a healthy turn.
             if (params.willRetry !== true) providerError = codexTurnError(params.error);
@@ -1461,7 +1472,7 @@ export class CodexCodingSession implements CodingSession {
       if (blind && request.userAttachments?.length) {
         const list = await server.request<{ data?: Array<{ id: string; model?: string; inputModalities?: string[]; isDefault?: boolean }> }>(
           "model/list", { limit: 100 }, 15_000);
-        if (!list.data?.some(m => (this.options.modelId ? m.id === modelId || m.model === modelId : m.isDefault) &&
+        if (!list.data?.some(m => (this.options.modelId ? m.id === this.options.modelId || m.model === this.options.modelId : m.isDefault) &&
           m.inputModalities?.includes("image"))) {
           throw new Error("Model has no verified image input");
         }
@@ -1557,6 +1568,7 @@ export class CodexCodingSession implements CodingSession {
       if (repairBranch?.server === server && repairBranch.workspaceDir === realIsolatedWs &&
           repairBranch.policyFingerprint === policy.fingerprint && this.toolSignature === toolSignature &&
           this.memoryIsolationVersion === CODEX_MEMORY_ISOLATION_VERSION) {
+        modelId = this.snapshotModel;
         activeThreadId = repairBranch.threadId;
         previousTurnId = this.lastTurnId;
         usedThreadContinuation = true;
@@ -1569,6 +1581,8 @@ export class CodexCodingSession implements CodingSession {
         const tryFork = mode === "execute" && forkThreadId &&
           ((!refinement && this.toolSignature === undefined) || this.toolSignature === toolSignature);
         let started: {
+          model?: string;
+          modelProvider?: string;
           thread?: { id?: string; cwd?: string };
           cwd?: string;
           approvalPolicy?: string;
@@ -1656,6 +1670,7 @@ export class CodexCodingSession implements CodingSession {
         if (refinement && started.thread?.id === this.threadId) {
           throw new Error("Codex returned a stale refinement thread");
         }
+        modelId = reportedModel(started.model);
         activeThreadId = started.thread?.id ?? null;
         if (!activeThreadId) {
           throw new Error("Codex app-server did not return a thread ID");
@@ -1821,6 +1836,7 @@ export class CodexCodingSession implements CodingSession {
 
       // Advance accepted `(threadId, lastTurnId, transcript)` ONLY in execute mode; Plan Mode never mutates history!
       if (mode === "execute") {
+        this.snapshotModel = modelId;
         this.threadId = activeThreadId;
         this.lastTurnId = attempt.turnId;
         this.committedRevision = request.nextRevision ?? null;
@@ -1938,7 +1954,7 @@ export class CodexCodingSession implements CodingSession {
       formatVersion: 1,
       adapterKind: "codex-cli",
       provider: "codex-cli",
-      modelId: this.options.modelId?.trim() || "gpt-6.2-sol",
+      modelId: this.snapshotModel,
       restoreCapability:
         this.threadId && this.lastTurnId && this.memoryIsolationVersion === CODEX_MEMORY_ISOLATION_VERSION
           ? "full"
@@ -1955,6 +1971,7 @@ export class CodexCodingSession implements CodingSession {
       throw new Error(`Cannot restore CodexCodingSession while attempt "${this.activeAttempt.attemptId}" is active`);
     }
     const parsed = parseStoredPayload(snapshot);
+    this.snapshotModel = snapshot.modelId;
     this.threadId = parsed.threadId;
     this.lastTurnId = parsed.lastTurnId;
     this.committedRevision = parsed.revision;
