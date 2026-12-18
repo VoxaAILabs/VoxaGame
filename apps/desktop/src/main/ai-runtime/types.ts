@@ -231,7 +231,6 @@ export interface PrivateRepairSlot {
     binding: SessionBinding;
     snapshotHash: string;
     sourceDigest: string;
-    expires: number;
     context: NonNullable<CodexCodingSessionOptions["privateRepair"]>;
   };
 }

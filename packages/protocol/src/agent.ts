@@ -205,6 +205,8 @@ export const GeneratedTurnImageSchema = z.object({
 export type GeneratedTurnImage = z.infer<typeof GeneratedTurnImageSchema>;
 
 export const AiRepairFeedbackSchema = z.object({
+  /** Source sealed by the host before this private repair. Never extract from the prompt. */
+  candidateSourceDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   round: z.number().int().positive(),
   stage: z.enum(["validation", "build", "playtest"]),
   summary: z.string().min(1),

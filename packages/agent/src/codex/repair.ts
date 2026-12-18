@@ -27,6 +27,7 @@ export async function matchesCodexDefault(server: CodexAppServer, configured: un
 }
 
 export interface CodexRepairContext {
+  lifetime?: AbortSignal;
   identity: string;
   provider: string;
   handoff: string;

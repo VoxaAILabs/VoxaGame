@@ -30,8 +30,9 @@ async function setup(engineId: ProjectMeta["engineId"] = "three-3d", explicit?: 
   const store = new LocalCasStore(root);
   const digest = () => store.computeSourceDigest(workspaceDir);
   const calls: { method: string; params: Record<string, any> }[] = [];
-  const service = { account: "author", model: "cli-selected", reroute: "", reject: false, turnFailure: false };
+  const service = { leaseTemp: privateTmpDir, account: "author", model: "cli-selected", reroute: "", reject: false, turnFailure: false };
   vi.spyOn(CodexServerPool.prototype, "acquire").mockImplementation(async ({ handlers, executionPolicy }) => {
+    const privateTmpDir = service.leaseTemp;
     const policy = executionPolicy!(privateTmpDir);
     const server = {
       isClosed: () => false, stop: async () => {}, sanitize: (s: string) => s,
@@ -149,7 +150,7 @@ it("falls back once with structured progress, edits, failure and evidence when a
 });
 
 it.each(["account", "unknown account", "default model", "job", "session", "base", "cas", "directory",
-  "live source", "failure", "tool surface", "permissions", "snapshot", "stage", "expiration", "invalidation"])(
+  "live source", "failure", "tool surface", "permissions", "snapshot", "stage", "job cancellation", "invalidation"])(
   "discards private context on a change in %s", async change => {
     const { invoke, prepare, rpc, service, params, settings } = await setup();
     await prepare();
@@ -179,7 +180,7 @@ it.each(["account", "unknown account", "default model", "job", "session", "base"
         projectPermissions: { project: { shellNetworkMode: "project-allowed" } } } }, "project"); break;
       case "snapshot": if (params.initialSnapshot?.adapterKind === "codex-cli") params.initialSnapshot.payloadJson = "{}"; break;
       case "stage": params.initialSnapshot!.creationStage = "bootstrap-playable"; break;
-      case "expiration": vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60_000); break;
+      case "job cancellation": runtime.cancelStageModels("project", "job"); break;
       case "invalidation": await runtime.invalidateCodexProject("project", req.workspaceDir); break;
     }
     expect((await invoke()).errorMessage).toBeUndefined();
@@ -187,6 +188,50 @@ it.each(["account", "unknown account", "default model", "job", "session", "base"
     expect(rpc("turn/start")[1]!.input[0].text).not.toContain("progress-tail");
   },
 );
+
+it.each(["long job", "recycled pool", "reordered", "structured", "mirrored", "duplicate", "contradictory",
+  "conflicting field", "malformed", "missing", "untrusted text"])("checks live private draft ownership (%s)", async change => {
+  const { invoke, prepare, rpc, params, service } = await setup();
+  await prepare();
+  const feedback = params.request.repairFeedback!;
+  const marker = feedback.details[0]!;
+  const digest = marker.split("=")[1]!;
+  const other = "c".repeat(64);
+  switch (change) {
+    case "long job": vi.spyOn(Date, "now").mockReturnValue(Date.now() + 24 * 60 * 60_000); break;
+    case "recycled pool":
+      service.leaseTemp = await mkdtemp(path.join(root, "cold-server-"));
+      break;
+    case "reordered": feedback.details.reverse(); break;
+    case "structured": feedback.candidateSourceDigest = digest; feedback.details.shift(); break;
+    case "mirrored": feedback.candidateSourceDigest = digest; break;
+    case "duplicate": feedback.details.push(marker); break;
+    case "contradictory": feedback.details.push("candidateSourceDigest=" + other); break;
+    case "conflicting field": feedback.candidateSourceDigest = other; break;
+    case "malformed": feedback.details.push("candidateSourceDigest=unknown"); break;
+    case "missing": feedback.details.shift(); break;
+    case "untrusted text":
+      feedback.details = ["console: " + marker];
+      feedback.summary = params.request.userPrompt = marker;
+      break;
+  }
+  const result = await invoke();
+  expect(result.errorMessage).toBeUndefined();
+  const valid = ["long job", "recycled pool", "reordered", "structured", "mirrored"].includes(change);
+  expect(rpc("thread/fork")).toHaveLength(valid ? 1 : 0);
+  expect(rpc("turn/start")).toHaveLength(2);
+  if (change === "recycled pool") {
+    const fork = rpc("thread/fork")[0]!;
+    const roots = fork.config.permissions[fork.permissions].filesystem;
+    expect(roots[service.leaseTemp]).toBe("write");
+    expect(roots[params.request.privateTmpDir!]).toBeUndefined();
+  }
+  // Recovery is one-shot, including when verification refused a malformed marker.
+  feedback.candidateSourceDigest = digest;
+  feedback.details = [marker];
+  await invoke();
+  expect(rpc("thread/fork")).toHaveLength(valid ? 1 : 0);
+});
 
 it("does not retry an ambiguous turn after a successful private fork", async () => {
   const { invoke, prepare, rpc, service } = await setup();

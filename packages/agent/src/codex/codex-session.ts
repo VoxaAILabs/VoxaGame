@@ -1618,14 +1618,20 @@ export class CodexCodingSession implements CodingSession {
         // actual scoped contents and all other effective filesystem grants.
         const skills = stagedSkills && [...stagedSkills.files, ...stagedSkills.referenceFiles]
           .map(([file, content]) => [path.relative(stagedSkills!.root, file), content]);
-        const grants = Object.entries(policy.grants.filesystem).filter(([file]) => file !== stagedSkills?.root);
+        // The pool reaps idle processes. Bind the role and permission of its
+        // newly probed scratch root, never its random name. The actual private
+        // draft and worker temp remain bound by Main, and the returned sandbox
+        // must grant only this lease's current roots.
+        const grants = Object.entries(policy.grants.filesystem)
+          .filter(([file]) => file !== stagedSkills?.root)
+          .map(([file, access]) => [poolLease && file === policy.temp ? ":lease-temp" : file, access]);
         if (account) this.repairIdentity = createHash("sha256").update(JSON.stringify([
           account, executable, homeId, grants, policy.tools, policy.grants.network, skills, toolSignature,
         ])).digest("hex");
       }
       const matchRepair = repair && repair.identity === this.repairIdentity &&
         this.snapshotModel !== "unknown" && (this.options.modelId ? this.snapshotModel === this.options.modelId :
-          await matchesCodexDefault(server, readCfg?.model, this.snapshotModel));
+          await matchesCodexDefault(server, readCfg?.model, this.snapshotModel)) && !repair.lifetime?.aborted;
       attemptAbort.signal.throwIfAborted();
       let usedThreadContinuation = false;
       const repairBranch = !refinement && mode === "execute" && request.repairFeedback &&

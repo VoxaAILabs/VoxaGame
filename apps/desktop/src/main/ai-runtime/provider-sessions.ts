@@ -61,6 +61,7 @@ import {
   truncateCreationDiagnostic,
   type AcpAgentSettings,
   type AiEngineMode,
+  type AiRepairFeedback,
   type AiSettings,
   type BlenderAssetExecutor,
   type BlenderCapabilityReport,
@@ -763,6 +764,17 @@ export function checkSessionBinding(previous: SessionBinding | undefined, reques
   if (previous.isolation !== requested.isolation) return "isolation_changed";
   if (previous.tools !== requested.tools) return "tools_changed";
   return "continued";
+}
+
+// Called only for a private worker repair with a matching one-use Main
+// snapshot. Older hosts put the seal in its own diagnostic entry. No part of
+// the prompt, summary, console text or model transcript is searched for it.
+function matchesRepairSeal(feedback: AiRepairFeedback, digest: string): boolean {
+  const typed = feedback.candidateSourceDigest;
+  if (typed !== undefined && typed !== digest) return false;
+  const seals = feedback.details.filter(line => /^\s*candidateSourceDigest\s*=/i.test(line));
+  if (!seals.length) return typed === digest;
+  return seals.length === 1 && seals[0] === "candidateSourceDigest=" + digest;
 }
 
 type ChatDeps = Pick<ProviderSessionHost, "getAiSecret" | "byokModelsCache"> & {
@@ -1723,15 +1735,20 @@ export async function runDesktopAgentTurn(
     const restoreRepair = async (binding: SessionBinding) => {
       const snapshot = params.initialSnapshot;
       const feedback = params.request.repairFeedback;
-      if (!pending?.context || !feedback || pending.expires <= Date.now() ||
+      if (!slot || slot.authority.signal.aborted || !pending?.context || !feedback || signal.aborted ||
+          command.kind !== "edit" || !routing?.projectSessionId || !routing.jobId ||
           snapshot?.creationStage !== "targeted-refinement" || snapshot.adapterKind !== "codex-cli" ||
           !snapshot.cliSessionId || snapshot.restoreCapability !== "full" ||
           snapshotHash(snapshot) !== pending.snapshotHash) return {};
       continuity = checkSessionBinding(pending.binding, binding);
       if (continuity !== "continued") return {};
       const digest = pending.sourceDigest;
-      if (feedback.details[0] !== "candidateSourceDigest=" + digest || await draftDigest() !== digest) {
+      if (!matchesRepairSeal(feedback, digest) || await draftDigest() !== digest) {
         continuity = "revision_changed";
+        return {};
+      }
+      if (slot.authority.signal.aborted || signal.aborted) {
+        continuity = "missing_identity";
         return {};
       }
       const { revision, memoryIsolationVersion, toolSignature, lastTurnId } = JSON.parse(snapshot.payloadJson);
@@ -1745,7 +1762,7 @@ export async function runDesktopAgentTurn(
       const permitted = Object.hasOwn(settings.codex.projectPermissions, projectId) &&
         consent === "allow-billable-read-only" && !slot?.authority.signal.aborted &&
         routing?.mediaBudgetAvailable !== false && routing?.deepCreationBudget?.maxCostUsd === undefined;
-      return { initialSnapshot: { ...snapshot, payloadJson }, privateRepair: pending.context,
+      return { initialSnapshot: { ...snapshot, payloadJson }, privateRepair: { ...pending.context, lifetime: slot.authority.signal },
         ...(slot && permitted ? { assistanceGrant: slot.authority.signal } : {}) };
     };
     let result: CodingRunResult;
@@ -1810,15 +1827,15 @@ export async function runDesktopAgentTurn(
       if ((privateContinuation || (refinement && continuity === "continued")) && !telemetry.threadForked) {
         continuity = telemetry.forkRequested ? "fork_declined" : "missing_identity";
       }
-      if (slot && !params.request.repairFeedback && !signal.aborted && result.settled && !result.cancelled &&
+      if (slot && !slot.authority.signal.aborted && !params.request.repairFeedback && !signal.aborted && result.settled && !result.cancelled &&
           !result.errorMessage && result.snapshot.adapterKind === "codex-cli" && result.snapshot.restoreCapability === "full" &&
           telemetry.repairIdentity && telemetry.repairProvider && result.modelId !== "unknown") {
         const sourceDigest = await draftDigest();
-        if (sourceDigest && !signal.aborted) {
+        if (sourceDigest && !signal.aborted && !slot.authority.signal.aborted) {
           const handoff = redactSecrets(JSON.stringify({ ...telemetry.repairProgress, sourceDigest,
             progress: result.finalText.slice(-3000), successfulHostActions: telemetry.successfulHostActions }), allSecrets);
           slot.pending = { binding, snapshotHash: snapshotHash(redactSessionSnapshot(result.snapshot, allSecrets)),
-            sourceDigest, expires: Date.now() + 30 * 60_000,
+            sourceDigest,
             context: { identity: telemetry.repairIdentity, provider: telemetry.repairProvider, handoff } };
         }
       }
