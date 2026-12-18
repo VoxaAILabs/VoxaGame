@@ -99,7 +99,7 @@ import {
   missingRequiredMetrics,
   parseDrainedTrajectory,
   startSealedArtifactServer,
-  withGameplayCanvasEnvironment,
+  withGameplayCanvasEnvironment, applyCanvasActionCadence,
   withQualityGameplayInput,
   type DrainedTrajectory,
   type GameplayCanvasProbe,
@@ -1263,10 +1263,9 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
         params.signal,
       );
-      if (params.profile.engineId === "three-3d" || params.profile.requiresWebGL || params.profile.requireHardware3D) {
-        await cdpSendWithTimeout(handle, "Page.addScriptToEvaluateOnNewDocument",
-          { source: IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
-      }
+      // An optional WebGL requirement does not identify the renderer chosen at boot.
+      await cdpSendWithTimeout(handle, "Page.addScriptToEvaluateOnNewDocument",
+        { source: IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
       await cdpSendWithTimeout(handle, "Page.addScriptToEvaluateOnNewDocument",
         { source: IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
       // Defense-in-depth alongside CSP `worker-src 'none'`: explicitly block WebRTC peer
@@ -2140,8 +2139,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
 
       let snapBeforeRestart = snapInputEnd;
       let preResetEnd: GameSnapshot | null = null;
-      const finishActionTiming = inputCheck.ok && params.profile.engineId === "three-3d" &&
-        params.profile.visualGateMode === "visual-review-v2";
+      const finishActionTiming = inputCheck.ok && params.profile.visualGateMode === "visual-review-v2";
       if (finishActionTiming) {
         await evalVoid(inputHandle, IN_PAGE_FINISH_ACTION_TIMING_FN, params.signal);
       }
@@ -2381,6 +2379,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           }
         }
       }
+      applyCanvasActionCadence(env, latestCanvasProbe, recoveredInput.ok &&
+        (!params.profile.experienceProbe || assertions[experienceAssertionIndex]?.passed === true));
       if (recoveredInput.recoveredControl && !finalRestartError && !assertions[restartAssertionIndex]!.passed) {
         const reRestartCheck = evaluateRestartCleanliness(
           snapInputStart,

@@ -213,7 +213,11 @@ it("item339 probes a custom menu without scripted input or strict category repla
     }
     const menu = await sample("paint()");
     expect(menu.passed, JSON.stringify(menu.observation)).toBe(true);
-    expect((await sample("")).passed).toBe(false);
+    expect(menu.observation.environment.gameplayCanvasBackend).toBe("canvas2d");
+    expect(menu.observation.environment.actionFrameCadence).toBeUndefined();
+    const empty = await sample("");
+    expect(empty.passed).toBe(false);
+    expect(empty.observation.environment.gameplayCanvasBackend).toBeUndefined();
     expect((await sample("paint(); Promise.reject(new Error('runtime failure'))")).passed).toBe(false);
     expect((await sample("paint(); new Image().src='/missing.png'")).passed).toBe(false);
     expect((await sample("paint(); fetch('https://invalid.example/game.js').catch(()=>{})")).passed).toBe(false);
@@ -505,6 +509,13 @@ it("item354 verifies gesture-unlock audio, rejects silent and idle-only output, 
       evidenceOutputDir: path.join(root, "ev-2d-retained"),
       evidenceBaseDir: root,
     });
+    expect(retainedEv.environments.map(env => env.viewportId)).toEqual(["desktop", "mobile"]);
+    for (const env of retainedEv.environments) {
+      expect(env.gameplayCanvasBackend).toBe("canvas2d");
+      expect(env.frameTiming).toBeUndefined();
+      expect(env.actionFrameCadence?.mode).toBe("representative-action-raf");
+      expect(env.actionFrameCadence?.intervals).toBeGreaterThanOrEqual(10);
+    }
     expect(retainedEv.assertions.filter((a) => !a.passed && a.mandatory)).toEqual([]);
     expect(retainedEv.promotable, JSON.stringify(retainedEv.qualityAssessment?.rejectionReasons)).toBe(true);
     expect(retainedEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(true);

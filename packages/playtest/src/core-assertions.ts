@@ -1,6 +1,6 @@
 import path from "node:path";
 import { sha256Hex } from "@pressmake/protocol/node";
-import type { BehaviorSummary } from "./frame-cadence.js";
+import { summarizeActionIntervals, type BehaviorSummary } from "./frame-cadence.js";
 export { compareBehavior, type BehaviorSummary } from "./frame-cadence.js";
 export { decodeStandardPngRgba } from "./png.js";
 export { IN_PAGE_RUN_SCENE_AUDIT_FN, createEmptySceneAuditReport, parseSceneAuditViewportReport } from "./scene-audit.js";
@@ -1527,6 +1527,18 @@ export const IN_PAGE_INSTALL_CONTACT_OBSERVER = `(() => {
   Object.defineProperty(window, "__pmContactEvidence", {value: () => ({accepted, unmatched, observed})});
 })()`;
 
+/** Only accepted input on the observed 2D canvas can supply its action cadence.
+ * Never use the optional page-wide rAF diagnostic as a substitute for rendering. */
+export function applyCanvasActionCadence(
+  env: RuntimeEnvironmentInfo, probe: GameplayCanvasProbe | null, verified: boolean,
+) {
+  if (env.gameplayCanvasBackend !== "canvas2d") return;
+  delete env.actionFrameCadence;
+  if (!verified || probe?.backend !== "canvas2d") return;
+  const cadence = summarizeActionIntervals(probe.canvasActionIntervals);
+  if (cadence) env.actionFrameCadence = cadence;
+}
+
 export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   const report = console.error.bind(console);
   window.addEventListener?.("webglcontextlost", event =>
@@ -1559,8 +1571,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   // Count every submitted scene frame for the audit. Only time consecutive
   // frames in a Host-delimited, capture-free stretch of real gameplay.
   let actionTiming;
-  const recordFrame = (context, source) => {
-    const now = performance.now();
+  const recordFrame = (context, source, now = performance.now()) => {
     const stamp = document.timeline?.currentTime ?? now;
     let stats = frameStats.get(context);
     if (!stats) {
@@ -1568,7 +1579,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
       frameStats.set(context, stats);
     }
     if (stats.stamp === stamp) return false;
-    if (actionTiming?.context === context && actionTiming.running && stats.frameCount >= 5) {
+    if (actionTiming?.context === context && actionTiming.running && (source === "canvas2d" || stats.frameCount >= 5)) {
       if (actionTiming.last !== undefined) {
         stats.intervals.push(now - actionTiming.last);
         if (stats.intervals.length > 600) stats.intervals.shift();
@@ -1581,7 +1592,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   };
   const readTiming = context => {
     const stats = frameStats.get(context);
-    if (!stats) return undefined;
+    if (!stats || stats.source === "canvas2d") return undefined;
     const { source, firstSceneFrameMs, frameCount } = stats;
     const ms = stats.intervals.slice().sort((a,b) => a-b);
     const percentile = p => Number(ms[Math.ceil(p*ms.length)-1].toFixed(2));
@@ -1627,6 +1638,30 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
       }
     }
   });
+  // Arm at most one native rAF per painted frame on the input canvas. An idle
+  // timer, a menu-only paint or drawing a separate texture cannot supply samples.
+  for (const method of ["fillRect", "strokeRect", "drawImage", "fill", "stroke", "fillText", "strokeText", "putImageData"]) {
+    wrap(window.CanvasRenderingContext2D?.prototype, method, (ctx, args) => {
+      if (method.endsWith("Rect") && (!args[2] || !args[3])) return;
+      drawn.add(ctx);
+      const timing = actionTiming;
+      if (!timing?.running || timing.context !== ctx || timing.frame !== undefined || timing.invalid) return;
+      timing.frame = nativeRequestFrame(stamp => {
+        timing.frame = undefined;
+        if (!timing.running) return;
+        const current = window.__pmSamples?.at(-1);
+        if (document.visibilityState === "hidden" || !ctx.canvas.isConnected || ctx.isContextLost?.() ||
+            (current && (current.seed !== timing.seed || current.sceneId !== timing.sceneId))) {
+          timing.invalid = true;
+          return;
+        }
+        recordFrame(ctx, "canvas2d", stamp);
+      });
+    });
+  }
+  document.addEventListener?.("visibilitychange", () => {
+    if (actionTiming?.running && document.visibilityState === "hidden") actionTiming.invalid = true;
+  });
   for (const proto of [window.WebGLRenderingContext?.prototype, window.WebGL2RenderingContext?.prototype]) {
     wrap(proto, "getShaderParameter", (gl, [shader, status], value) => {
       if (status === gl.COMPILE_STATUS && value === false) {
@@ -1637,7 +1672,9 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
       if (target !== gl.READ_FRAMEBUFFER) framebuffers.set(gl, framebuffer);
     });
     for (const method of ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced", "drawRangeElements"]) {
-      wrap(proto, method, gl => {
+      wrap(proto, method, (gl, args) => {
+        const count = args[method === "drawRangeElements" ? 3 : method.startsWith("drawArrays") ? 2 : 1];
+        if (count <= 0 || (method.endsWith("Instanced") && args.at(-1) <= 0)) return;
         drawn.add(gl);
         if (!firstDrawMs.has(gl)) {
           const started = contextCreatedAt.get(gl) ?? performance.now();
@@ -1770,14 +1807,22 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     if (context && !actionTiming) actionTiming = { context, running: true, seed, sceneId, tick };
   } });
   Object.defineProperty(window, "__pmPauseActionTiming", { value: () => {
-    if (actionTiming) actionTiming.running = false;
+    if (!actionTiming) return;
+    actionTiming.running = false;
+    if (actionTiming.frame !== undefined) {
+      nativeCancelFrame(actionTiming.frame);
+      actionTiming.frame = undefined;
+    }
   } });
   Object.defineProperty(window, "__pmFinishActionTiming", { value: () => {
     // A short input can otherwise leave fewer than 100 intervals, making
     // nearest-rank P99 identical to the maximum. Continue on the same canvas
     // after the action screenshot, with a fresh timestamp and a bounded wait.
     const windowStats = actionTiming && frameStats.get(actionTiming.context);
-    if (!windowStats?.intervals.length || windowStats.intervals.length >= 100 || actionTiming.running) return;
+    // Canvas2D uses action cadence, which has a ten-interval minimum. GPU
+    // draw timing keeps the longer P99 sampling window.
+    const target = windowStats?.source === "canvas2d" ? 10 : 100;
+    if (!windowStats?.intervals.length || windowStats.intervals.length >= target || actionTiming.running || actionTiming.invalid) return;
     const start = captureIdentity();
     if (start?.phase !== "playing" || start.seed !== actionTiming.seed || start.sceneId !== actionTiming.sceneId ||
         start.tick <= actionTiming.tick || contexts.get(selectGameplayCanvas())?.context !== actionTiming.context) return;
@@ -1786,7 +1831,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     return new Promise(resolve => {
       let frame;
       const finish = () => {
-        actionTiming.running = false;
+        window.__pmPauseActionTiming();
         nativeCancelFrame(frame);
         nativeClearTimeout(deadline);
         resolve();
@@ -1794,7 +1839,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
       const deadline = nativeSetTimeout(finish, 1800);
       const check = () => {
         const current = window.__pmSamples?.at(-1);
-        if (!actionTiming.running || windowStats.intervals.length >= 100 || frameStats.get(actionTiming.context) !== windowStats ||
+        if (!actionTiming.running || actionTiming.invalid || windowStats.intervals.length >= target || frameStats.get(actionTiming.context) !== windowStats ||
             (current && (current.phase !== "playing" || current.seed !== start.seed || current.sceneId !== start.sceneId))) {
           return finish();
         }
@@ -1923,8 +1968,13 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
         frameTiming: readTiming(context),
         exposure: capturedProbe?.renderer?.domElement === canvas ? capturedProbe.renderer.toneMappingExposure : undefined,
       };
-      if (backend === "canvas2d") return { backend, size, software: true, ...meta };
       if (!drawn.has(context)) return null;
+      if (backend === "canvas2d") {
+        if (context.isContextLost?.()) return null;
+        const matched = actionTiming?.context === context && !actionTiming.running && !actionTiming.invalid;
+        return { backend, size, software: true, ...meta,
+          ...(matched ? { canvasActionIntervals: frameStats.get(context)?.intervals.slice() } : {}) };
+      }
       if (backend === "webgpu") {
         const device = configured.get(context);
         const info = adapters.get(device);

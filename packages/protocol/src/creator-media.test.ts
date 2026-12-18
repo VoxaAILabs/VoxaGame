@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { blockedMediaKinds, CreatorMediaPolicySchema, creatorMediaPolicy, mediaDecision, mediaBlocked, readCreatorMediaLimits } from "./creator-media.js";
+import { blockedMediaKinds, CreatorMediaPolicySchema, creatorMediaPolicy, mediaDecision, mediaBlocked, proceduralAudioBlocked, readCreatorMediaLimits } from "./creator-media.js";
 
 it.each(["不要外部生成模型", "不要用Voxa3D", "纯程序化", "no external models", "no external generated models",
   "Build for kids with no external models", "no external models for my game", "no Tripo", "without downloaded models", "no AI-generated 3D models", "no voxa3d", "不允许使用任何外部生成的3D模型"])(
@@ -152,4 +152,54 @@ it("keeps same-turn bans in either order and isolates scoped exceptions", () => 
   const vendor = creatorMediaPolicy("Use Meshy", { prior: creatorMediaPolicy("No external models") });
   expect(mediaDecision(vendor, "model3d", { provider: "meshy" })).toBe("allow");
   expect(mediaBlocked(vendor, "model3d", { provider: "voxa3d" })).toBe(true);
+});
+
+it.each([
+  ["全静音", true, true, true],
+  ["做一个全静音的游戏", true, true, true],
+  ["Make a silent game", true, true, true],
+  ["no audio, no music, no sound effects", true, true, true],
+  ["不要任何音乐音效", true, true, false],
+  ["No music or sound effects", true, true, false],
+  ["不需要音乐", true, false, false],
+  ["不要任何音效", false, true, false],
+  ["no sound effects", false, true, false],
+  ["no external audio", false, false, true],
+  ["不要外部音乐和音效", false, false, false],
+  ["禁止 AI 生成音乐", false, false, false],
+  ["Purely procedural audio", false, false, true],
+  ["No AI-generated assets", false, false, true],
+  ["Add a mute toggle", false, false, false],
+  ["添加全静音按钮", false, false, false],
+  ["不要静音", false, false, false],
+  ["不是全静音的游戏", false, false, false],
+  ["Not a silent game", false, false, false],
+  ["全静音？", false, false, false],
+  ['Use the label "no music"', false, false, false],
+] as const)("keeps local audio categories independent of generator restrictions for %s", (prompt, music, sfx, speech) => {
+  const policy = creatorMediaPolicy(prompt);
+  expect(proceduralAudioBlocked(policy, "music")).toBe(music);
+  expect(proceduralAudioBlocked(policy, "sfx")).toBe(sfx);
+  expect(blockedMediaKinds(policy).includes("speech")).toBe(speech);
+  expect(mediaBlocked(policy, "local")).toBe(false);
+});
+
+it("honors the scope, origin and order of later audio choices", () => {
+  const muted = creatorMediaPolicy("全静音");
+  const next = (prompt: string, prior = muted) => creatorMediaPolicy(prompt, { prior });
+  const local = next("允许本地音效");
+  expect(proceduralAudioBlocked(local, "sfx")).toBe(false);
+  expect(proceduralAudioBlocked(local, "music")).toBe(true);
+  expect(blockedMediaKinds(local)).toEqual(["music", "sfx", "speech"]);
+  expect(proceduralAudioBlocked(next("恢复音乐", local), "music")).toBe(false);
+  expect(proceduralAudioBlocked(next("不要音效", local), "sfx")).toBe(true);
+  expect(proceduralAudioBlocked(next("Use the label “allow music”"), "music")).toBe(true);
+  expect(proceduralAudioBlocked(next("允许音乐？"), "music")).toBe(true);
+  expect(proceduralAudioBlocked(next("No music, allow music"), "music")).toBe(true);
+  expect(proceduralAudioBlocked(next("allow music", creatorMediaPolicy("no audio", { origin: "settings" })), "music")).toBe(true);
+  expect(proceduralAudioBlocked(creatorMediaPolicy("allow music", { prior: muted, origin: "approved" }), "music")).toBe(true);
+  const scoped = next("allow local music for slot victory");
+  expect(proceduralAudioBlocked(scoped, "music")).toBe(false);
+  expect(proceduralAudioBlocked(scoped, "music", "assets/victory.wav")).toBe(false);
+  expect(proceduralAudioBlocked(scoped, "music", "assets/defeat.wav")).toBe(true);
 });

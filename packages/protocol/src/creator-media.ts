@@ -17,7 +17,7 @@ const KIND_EXCLUSION_PATTERNS = GENERATED_MEDIA_KINDS.map(kind => [kind, new Reg
 )] as const);
 
 
-const MediaSourceSchema = z.enum(["image", "model3d", "music", "sfx", "speech", "downloads", "reference", "user", "local"]);
+const MediaSourceSchema = z.enum(["image", "model3d", "music", "sfx", "speech", "downloads", "reference", "user", "local", "procedural-music", "procedural-sfx"]);
 export type MediaSource = z.infer<typeof MediaSourceSchema>;
 const RuleSchema = z.object({
   source: MediaSourceSchema,
@@ -66,6 +66,43 @@ const ALLOW = /(?:允许|同意|可以用|请用|请使用|使用|启用|用)(?:
 const MODEL = /^(?:(?:外部|外接|远程|云端|在线|第三方|AI|下载|现成|生成|的|3D|\s)*模型|(?:external|downloaded|pre[- ]?made|generated|cloud|third[- ]party|AI[- ]generated|remote|stock|3d)(?:[- ](?:generated|3d|AI|external|downloaded|stock))* models?\b)/iu;
 const PROVIDER = /^(voxa[\s-]?3d|meshy|tripo)\b|^(voxa[\s-]?3d|meshy|tripo)(?=[\u3400-\u9fff])/iu;
 const normalize = (s: string) => s.toLowerCase().replace(/[\s_-]/g, "");
+
+// A prohibition on outside generation leaves local synthesis available. A
+// prohibition on the sound itself also applies to that category of WAV presets.
+// Keep the two permissions distinct when a later turn grants just one route.
+const AUDIO_TARGETS: readonly [RegExp, readonly ("music" | "sfx" | "speech")[]][] = [
+  [/^(?:背景音乐|音乐|配乐|(?:background )?music\b|bgm\b)/iu, ["music"]],
+  [/^(?:音效|sfx\b|sound effects?\b)/iu, ["sfx"]],
+  [/^(?:音频|声音|audio\b|sound\b)/iu, ["music", "sfx", "speech"]],
+];
+const FULL_SILENCE = /(?:全(?:程|局|部)?静音|纯静音)(?:的?游戏)?$|^(?:请|保持|游戏|要求|设为|必须|\s)*静音$|^(?:(?:keep|make) )?(?:a |it |the game )?(?:fully )?silent(?: game)?$/iu;
+const ALL_AUDIO: readonly MediaSource[] = ["music", "sfx", "speech", "procedural-music", "procedural-sfx"];
+
+function audioTargets(target: string, effect: Rule["effect"]): MediaSource[] {
+  const sources = new Set<MediaSource>();
+  let route: "external" | "local" | "both" = "both";
+  while (target) {
+    const qualifier = target.match(/^(?:((?:external|AI[- ]generated|generated)\s+|外部|外接|AI(?:生成)?|生成)|(内置|本地|程序化|(?:local|built-in|procedural)\s+))(?:的)?\s*/iu);
+    if (qualifier) {
+      route = qualifier[1] ? "external" : "local";
+      target = target.slice(qualifier[0].length);
+    }
+    const entry = AUDIO_TARGETS.find(([pattern]) => pattern.test(target));
+    if (!entry) break;
+    for (const kind of entry[1]) {
+      if (route !== "local") sources.add(kind);
+      if (route !== "external" && kind !== "speech") sources.add(`procedural-${kind}`);
+    }
+    target = target.replace(entry[0], "").replace(/^\s*(?:和|或|与|以及|、|\/|and\b|or\b)?\s*/iu, "");
+  }
+  // A longer noun ("audio settings", "音乐按钮") is not a blanket ban
+  // or permission. Explicit slot syntax is evaluated by the normal scope rules.
+  if (target && !/^(?:for slot\s|槽位|(?:for|in) (?:this|the|my) game\b|at all$|please$|但|也不要)/iu.test(target)) {
+    // Preserve pre-existing generator restrictions without inferring local ones.
+    return effect === "deny" ? [...sources].filter(source => !source.startsWith("procedural-")) : [];
+  }
+  return [...sources];
+}
 
 /** Keep the last occurrence of each rule, including a renewed ban after a grant.
  * Stored v1 rules are chronological. A single new prompt is one batch, with
@@ -116,10 +153,19 @@ export function creatorMediaPolicy(prompt: string, options: {
       if (pattern.test(clause)) add([kind], clause, "deny", scope);
     }
     if (procedural !== EXTERNAL_VISUAL || scope.slot) add(procedural, clause, "deny", scope);
+    if (FULL_SILENCE.test(clause) && !NEG.test(clause) && !TENTATIVE.test(clause) && !/(?:并非|不是|不必)/u.test(clause)) {
+      add(ALL_AUDIO, clause, "deny", scope);
+    }
     const matches = [...clause.matchAll(new RegExp(NEG.source, "giu"))];
     const positive = TENTATIVE.test(clause) || PROCEDURAL.test(clause) || PROCEDURAL_ART_ONLY.test(clause)
       ? null : clause.match(/(?:请)?(?:调用|生成)(?=\s*(?:图片|图像|参考图))|\bgenerate\s+(?=(?:an? )?(?:images?|reference images?)\b)/iu) ?? clause.match(ALLOW);
     if (!matches.length && positive) matches.push(positive as RegExpExecArray);
+    if (!matches.length && !TENTATIVE.test(clause)) {
+      const omit = clause.match(/不需要\s*(?:任何)?\s*/u);
+      if (omit) add(audioTargets(clause.slice(omit.index! + omit[0].length), "deny"), clause, "deny", scope);
+      const restore = clause.match(/^(?:请|现在|改为|重新|\s)*(?:恢复|打开|重新启用|restore |turn on )/iu);
+      if (restore) add(audioTargets(clause.slice(restore[0].length).trim(), "allow"), clause, "allow", scope);
+    }
     for (const match of matches) {
       const target = clause.slice(match.index + match[0].length).trim();
       const effect = positive === match ? "allow" : "deny";
@@ -135,9 +181,7 @@ export function creatorMediaPolicy(prompt: string, options: {
       if (/^(?:external (?:visual )?assets?|stock environments?|asset packs?|downloads?|外部素材|外部资产|素材包|素材库|现成环境)/iu.test(target)) {
         add(/external (?:visual )?assets?(?! packs?)|外部素材(?!包)|外部资产/iu.test(target) ? EXTERNAL_VISUAL : ["downloads"], clause, effect, scope);
       }
-      if (/^(?:external )?audio\b|^(?:外部)?音频/iu.test(target)) add(["music", "speech", "sfx"], clause, effect, scope);
-      if (/^(?:(?:generated|external) )?music\b|^(?:生成)?(?:音乐|配乐)/iu.test(target)) add(["music"], clause, effect, scope);
-      if (/^(?:(?:generated|external) )?(?:sfx|sound effects?)\b|^(?:生成)?音效/iu.test(target)) add(["sfx"], clause, effect, scope);
+      if (!TENTATIVE.test(clause)) add(audioTargets(target, effect), clause, effect, scope);
       if (/^(?:local )?Blender\b|^本地建模/iu.test(target)) add(["local"], clause, effect, scope);
       if (/^user[- ]provided|^自带素材/iu.test(target)) add(["user"], clause, effect, scope);
     }
@@ -206,16 +250,22 @@ export function mediaBlocked(policy: CreatorMediaPolicy | undefined, source: Med
   return decision === "deny" || decision === "conflict";
 }
 
+function unavailable(policy: CreatorMediaPolicy | undefined, effective: Rule[], source: MediaSource) {
+  const rules = effective.filter(rule => rule.source === source);
+  // A scoped exception keeps the tool discoverable. Dispatch still checks the destination.
+  return rules.some(r => !r.slot && r.effect === "deny") &&
+    !rules.some(r => r.effect === "allow" && !mediaBlocked(policy, source, r));
+}
+
 export function blockedMediaKinds(policy?: CreatorMediaPolicy, legacy: readonly MediaOperationKind[] = []): MediaOperationKind[] {
   const effective = effectiveMediaRules(policy);
-  return GENERATED_MEDIA_KINDS.filter(kind => {
-    if (legacy.includes(kind)) return true;
-    const rules = effective.filter(r => r.source === kind);
-    // A usable scoped exception keeps the tool discoverable. Dispatch still
-    // checks both the actual output path and the logical slot.
-    return rules.some(r => !r.slot && r.effect === "deny") &&
-      !rules.some(r => r.effect === "allow" && !mediaBlocked(policy, kind, r));
-  });
+  return GENERATED_MEDIA_KINDS.filter(kind => legacy.includes(kind) || unavailable(policy, effective, kind));
+}
+
+export function proceduralAudioBlocked(policy: CreatorMediaPolicy | undefined, kind: "music" | "sfx", outputPath?: string) {
+  const source = `procedural-${kind}` as const;
+  return outputPath === undefined ? unavailable(policy, effectiveMediaRules(policy), source)
+    : mediaBlocked(policy, source, { slot: outputPath });
 }
 
 export function readCreatorMediaLimits(prompt: string, prior?: CreatorMediaPolicy) {
@@ -231,6 +281,8 @@ export function formatCreatorMediaLimits(prompts: readonly string[], prior?: Cre
   const active = effectiveMediaRules(policy);
   return [
     blocked.length ? "Creator media requirements take precedence over all asset plans, examples and skill guidance. AI generation is prohibited for: " + blocked.join(", ") + "." : "",
+    ...(["music", "sfx"] as const).filter(kind => proceduralAudioBlocked(policy, kind))
+      .map(kind => "Local synthesis is prohibited for " + kind + "."),
     proceduralArtOnly ? "Draw the artwork in code. Use procedural shapes, textures and effects." : "",
     active.some(r => r.source === "downloads" && r.effect === "deny" && !r.slot && !r.provider)
       ? "No downloads, stock assets or external packs. Use original local assets." : "",
@@ -241,7 +293,9 @@ export function formatCreatorMediaLimits(prompts: readonly string[], prior?: Cre
 
 export function scopeMediaGuidance(text: string, blocked: readonly MediaOperationKind[], policy?: CreatorMediaPolicy) {
   blocked = blockedMediaKinds(policy, blocked);
+  const mutePresets = proceduralAudioBlocked(policy, "music") && proceduralAudioBlocked(policy, "sfx");
   return text.split("\n").filter(line =>
+    !(mutePresets && /pressmake_generate_audio|action: ["\x27]procedural["\x27]/iu.test(line)) &&
     !(blocked.includes("model3d") && /generate_3d_model|voxa[\s-]?3d|meshy|tripo/iu.test(line)) &&
     !(blocked.includes("image") && /generate_(?:ui_skin|image)|auto(?:matically)? generat\w* .*reference image/iu.test(line)) &&
     !(mediaBlocked(policy, "downloads") && /ambientcg|(?:search|fetch)_pbr_material/iu.test(line)) &&

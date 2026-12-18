@@ -2,7 +2,7 @@ import { createContext, runInContext } from "node:vm";
 import { RuntimeEnvironmentInfoSchema } from "@pressmake/protocol";
 import { describe, expect, it, vi } from "vitest";
 import {
-  IN_PAGE_ARM_INPUT_DELIVERY_FN,
+  applyCanvasActionCadence, IN_PAGE_ARM_INPUT_DELIVERY_FN,
   IN_PAGE_FINISH_ACTION_TIMING_FN,
   IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN,
   IN_PAGE_PAUSE_ACTION_TIMING_FN,
@@ -77,6 +77,87 @@ it("counts all scene draws but excludes capture and restart gaps without filteri
     source: "webgl-default-draw", firstSceneFrameMs: 120, frameCount: 113,
     steadyIntervals: 100, steadyP50Ms: 16, steadyP95Ms: 16, steadyP99Ms: 65, over50ms: 2,
   });
+});
+
+it("binds Canvas2D cadence to real paints on the input canvas and excludes capture and restart", async () => {
+  let now = 0;
+  const queue = new Map<number, (stamp: number) => void>();
+  let id = 0;
+  class Context {
+    constructor(readonly canvas: Canvas) {}
+    fillRect(_x: number, _y: number, _width: number, _height: number) {}
+  }
+  class Canvas {
+    width = 640;
+    height = 360;
+    isConnected = true;
+    ctx = new Context(this);
+    getContext(_kind: string) { return this.ctx; }
+    getBoundingClientRect() { return { left: 0, top: 0, right: this.width, bottom: this.height, width: this.width, height: this.height }; }
+  }
+  let canvas = new Canvas();
+  const host = Object.assign(new EventTarget(), {
+    CanvasRenderingContext2D: Context,
+    requestAnimationFrame(callback: (stamp: number) => void) { queue.set(++id, callback); return id; },
+    cancelAnimationFrame(handle: number) { queue.delete(handle); },
+    setTimeout, clearTimeout,
+    __PRESSMAKE__: { getSnapshot: () => ({ phase: "playing", seed: 42, sceneId: "main", tick: now, recentEvents: [] }) },
+  });
+  const document = Object.assign(new EventTarget(), {
+    querySelectorAll: () => [canvas], visibilityState: "visible", timeline: { get currentTime() { return now; } },
+  });
+  const page = createContext({ window: host, HTMLCanvasElement: Canvas, innerWidth: 640, innerHeight: 360,
+    structuredClone, performance: { now: () => now }, document });
+  runInContext(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN, page);
+  const ctx = canvas.getContext("2d");
+  const texture = new Canvas().getContext("2d");
+  const draw = (ms: number, target = ctx) => {
+    now += ms;
+    target.fillRect(0, 0, 100, 100);
+    target.fillRect(0, 0, 200, 200);
+    for (const [key, frame] of [...queue]) { queue.delete(key); frame(now); }
+  };
+  const read = () => runInContext(IN_PAGE_READ_GAMEPLAY_CANVAS_FN, page);
+  ctx.fillRect(0, 0, 0, 0);
+  draw(16, texture);
+  expect(read()).toBeNull();
+  draw(16);
+  expect(read().backend).toBe("canvas2d");
+  runInContext(IN_PAGE_ARM_INPUT_DELIVERY_FN, page);
+  host.dispatchEvent(new Event("keydown"));
+  draw(16);
+  expect(read().canvasActionIntervals).toBeUndefined();
+  const event = new Event("keydown");
+  Object.defineProperty(event, "isTrusted", { value: true });
+  host.dispatchEvent(event);
+  draw(16);
+  draw(70, texture);
+  draw(16);
+  runInContext(IN_PAGE_PAUSE_ACTION_TIMING_FN, page);
+  draw(600);
+  expect(read().canvasActionIntervals).toEqual([86]);
+  const finish = runInContext(IN_PAGE_FINISH_ACTION_TIMING_FN, page);
+  draw(300);
+  for (let i = 0; i < 11; i++) draw(16);
+  await finish;
+  draw(500);
+  const probe = read();
+  expect(probe.frameTiming).toBeUndefined();
+  expect(probe.canvasActionIntervals).toEqual([86, ...Array(9).fill(16)]);
+  const env = RuntimeEnvironmentInfoSchema.parse({ browserName: "chromium", browserVersion: "1", gpuBackend: "canvas2d",
+    gameplayCanvasBackend: "canvas2d", renderMode: "software", webgl2Available: true,
+    viewportId: "desktop", viewportWidth: 640, viewportHeight: 360 });
+  applyCanvasActionCadence(env, probe, true);
+  expect(env.actionFrameCadence).toMatchObject({ intervals: 10, measuredMs: 230, over50ms: 1 });
+  applyCanvasActionCadence(env, probe, false);
+  expect(env.actionFrameCadence).toBeUndefined();
+  for (const gaps of [[1], Array(12).fill(0), Array(12).fill(NaN)]) {
+    applyCanvasActionCadence(env, { ...probe, canvasActionIntervals: gaps }, true);
+    expect(env.actionFrameCadence).toBeUndefined();
+  }
+  canvas = new Canvas();
+  draw(16, canvas.getContext("2d"));
+  expect(read().canvasActionIntervals).toBeUndefined();
 });
 
 describe("opt-in frame cadence diagnostic", () => {

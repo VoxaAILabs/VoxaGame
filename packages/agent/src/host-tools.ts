@@ -145,7 +145,7 @@ import {
 } from "./media-tools.js";
 import type { GodotControlledToolsCallbacks } from "./tools.js";
 import {
-  DEFAULT_OPERATION_REGISTRY,
+  DEFAULT_OPERATION_REGISTRY, audioPresetKind,
   type ResolvedOperationInvocation,
 } from "./operation-registry.js";
 import {
@@ -2878,7 +2878,7 @@ async function executeHostOperation(
       const preset = String(rawArgs.preset ?? "") as AudioPresetId;
       const outputPath = String(rawArgs.outputPath ?? "").trim();
       if (!preset || !outputPath) throw new Error("preset and outputPath are required");
-      const audioCapability = preset.startsWith("bgm_") ? "music" : "sfx";
+      const audioCapability = audioPresetKind(preset);
       const authorize = ctx.callbacks?.authorizeProceduralAudio;
       if (authorize) {
         authorize(audioCapability);
