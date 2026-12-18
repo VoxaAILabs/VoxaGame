@@ -917,6 +917,29 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     if (!zh) expect(chatScroll.textContent).not.toMatch(/[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/);
   });
 
+  it("keeps live and ledger metrics available when the renderer denies storage access", async () => {
+    setActiveWorkbenchLocale("en-US");
+    vi.stubGlobal("window", { get localStorage() { throw new Error("Access denied"); } });
+    try {
+      const { stream, snap, chatScroll, getRevisionEvidence, getChatHistory } = createResultFixture();
+      getRevisionEvidence.mockRejectedValue(new Error("offline"));
+      snap.revisions[0]!.turnMetrics = { durationSec: 825, totalTokens: 8_742_160 };
+      getChatHistory.mockResolvedValue({
+        revision: snap.pointers.previewRev,
+        items: [{ id: "first", role: "assistant", text: "First drive", adapterKind: "mock" }],
+      });
+      await stream.refreshChatHistory(snap);
+      stream.addNote("agent", "Quicker corners", {
+        aiRevision: 2, timelineDurationSec: 90, timelineStepCount: 5, timelineTokens: 100,
+      });
+      expect(chatScroll.textContent).toContain("13m 45s · 8.7M tokens");
+      expect(chatScroll.textContent).toContain("1m 30s · 5 steps · 100 tokens");
+    } finally {
+      vi.unstubAllGlobals();
+      setActiveWorkbenchLocale("zh-CN");
+    }
+  });
+
   it("restores a folded turn once across sessions with a full reply and no cached tool output", async () => {
     setActiveWorkbenchLocale("en-US");
     const storage = createMemoryStorage();
@@ -931,7 +954,8 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
         snippet: "private runtime data", target: "private argument",
       })),
     });
-    expect(storage.getItem("pressmake.turnMetrics.v1")).not.toContain("private");
+    expect(storage.getItem("pressmake.turnMetrics.v2")).toBeTruthy();
+    expect(storage.getItem("pressmake.turnMetrics.v2")).not.toContain("private");
     const restored = createResultFixture();
     restored.snap.projectSessionId = "another-session";
     restored.snap.revisions[0]!.summary = full.slice(0, 140);
@@ -1379,4 +1403,271 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     expect(limitTimeline?.textContent).not.toContain("已取消");
     expect(cancelTimeline?.textContent).toContain("执行过程（已取消）");
   });
+
+  it("keeps follow-up edit live metrics intact against stale creation-job snapshots and supports clearSettledProgress", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const storage = createMemoryStorage();
+    vi.stubGlobal("window", { localStorage: storage });
+    try {
+      const { stream, chatScroll, snap, getRevisionEvidence } = createResultFixture();
+      getRevisionEvidence.mockRejectedValue(new Error("offline"));
+      const rev1 = snap.revisions[0]!;
+      const rev2 = snap.revisions[1]!;
+      const rev3 = {
+        ...rev2,
+        revision: 3,
+        parentRevision: 2,
+        commandId: "cmd-3",
+        sourceRev: "3".repeat(64),
+        artifactDigestHex: "3".repeat(64),
+        evidenceId: "proof-3",
+        summary: "Fix distant ocean shimmer",
+      };
+      snap.revisions = [rev1, rev2, rev3];
+      snap.pointers.previewRev = 3;
+      snap.pointers.casVersion = 3;
+
+      // Forged v1->v2 creation-job snapshot stamped with v3's bestRevision/casVersion/digest/evidenceId
+      // MUST be rejected because stageReceipts only contain v1 and v2 artifact digests.
+      await stream.settleRevision({
+        jobId: "job-v1-v2",
+        depthMode: "auto-refine",
+        terminal: true,
+        paused: false,
+        resumable: false,
+        bestRevision: 3,
+        elapsedMs: 2_829_786,
+        estimatedCostUsd: 0,
+        activeAssetJobs: [],
+        stageReceipts: [
+          {
+            stage: "bootstrap-playable",
+            status: "completed",
+            assignedProviderId: "openai",
+            assignedModelId: "gpt-5.4",
+            actualProviderId: "openai",
+            actualModelId: "gpt-5.4",
+            wallTimeMs: 1_756_200,
+            artifactDigestHex: rev1.artifactDigestHex,
+            updatedAtIso: "2026-12-18T06:05:32.000Z",
+          },
+          {
+            stage: "targeted-refinement",
+            status: "completed",
+            outcome: "visual_passed",
+            assignedProviderId: "openai",
+            assignedModelId: "gpt-5.4",
+            actualProviderId: "openai",
+            actualModelId: "gpt-5.4",
+            wallTimeMs: 929_000,
+            artifactDigestHex: rev2.artifactDigestHex,
+            updatedAtIso: "2026-12-18T06:22:42.212Z",
+          },
+        ],
+        unmetRequirements: [],
+        stepCount: 391,
+        totalTokens: 20_216_977,
+        evidenceId: rev3.evidenceId,
+        artifactDigestHex: rev3.artifactDigestHex,
+        casVersion: snap.pointers.casVersion,
+      });
+
+      // Live follow-up edit note keeps its own duration/steps/tokens even if an unrelated settledProgress exists.
+      stream.addNote("agent", "Fixed ocean shimmer", {
+        aiRevision: 3,
+        preserveOwnTurnMetrics: true,
+        timelineDurationSec: 825,
+        timelineStepCount: 42,
+        timelineTokens: 8_742_160,
+        timeline: [{ id: "s1", kind: "tool", label: "Edit shader", status: "done", startedAtMs: 0 }],
+      });
+      expect(chatScroll.textContent).toContain("13m 45s · 42 steps · 8.7M tokens");
+      expect(chatScroll.textContent).not.toContain("47m 9s");
+      expect(chatScroll.textContent).not.toContain("391 steps");
+      expect(chatScroll.textContent).not.toContain("20.2M tokens");
+      expect(storage.getItem("pressmake.turnMetrics.v2")).toContain("8742160");
+      expect(storage.getItem("pressmake.turnMetrics.v2")).not.toContain("20216977");
+
+      // Also verify clearSettledProgress removes an accepted settledProgress and re-renders.
+      snap.pointers.previewRev = 2;
+      snap.pointers.casVersion = 2;
+      await stream.settleRevision({
+        jobId: "job-v1-v2",
+        depthMode: "auto-refine",
+        terminal: true,
+        paused: false,
+        resumable: false,
+        bestRevision: 2,
+        elapsedMs: 2_829_786,
+        estimatedCostUsd: 0,
+        activeAssetJobs: [],
+        stageReceipts: [
+          {
+            stage: "targeted-refinement",
+            status: "completed",
+            outcome: "visual_passed",
+            assignedProviderId: "openai",
+            assignedModelId: "gpt-5.4",
+            actualProviderId: "openai",
+            actualModelId: "gpt-5.4",
+            wallTimeMs: 929_000,
+            artifactDigestHex: rev2.artifactDigestHex,
+            updatedAtIso: "2026-12-18T06:22:42.212Z",
+          },
+        ],
+        unmetRequirements: [],
+        stepCount: 391,
+        totalTokens: 20_216_977,
+        evidenceId: rev2.evidenceId,
+        artifactDigestHex: rev2.artifactDigestHex,
+        casVersion: 2,
+      });
+      expect(chatScroll.textContent).toContain("47m 9s · 391 steps · 20.2M tokens");
+      storage.clear();
+      const reopened = createResultFixture();
+      reopened.snap.pointers.previewRev = 2;
+      reopened.getRevisionEvidence.mockRejectedValue(new Error("offline"));
+      await reopened.stream.settleRevision({
+        jobId: "job-clear-test",
+        depthMode: "auto-refine",
+        terminal: false,
+        visualDeliveryStatus: "visual_passed",
+        paused: false,
+        resumable: false,
+        bestRevision: 2,
+        elapsedMs: 2_829_786,
+        estimatedCostUsd: 0,
+        activeAssetJobs: [],
+        stageReceipts: [
+          {
+            stage: "targeted-refinement",
+            status: "completed",
+            outcome: "visual_passed",
+            assignedProviderId: "openai",
+            assignedModelId: "gpt-5.4",
+            actualProviderId: "openai",
+            actualModelId: "gpt-5.4",
+            wallTimeMs: 929_000,
+            artifactDigestHex: reopened.snap.revisions[1]!.artifactDigestHex,
+            updatedAtIso: "2026-12-18T06:22:42.212Z",
+          },
+        ],
+        unmetRequirements: [],
+        stepCount: 391,
+        totalTokens: 20_216_977,
+        evidenceId: reopened.snap.revisions[1]!.evidenceId,
+        artifactDigestHex: reopened.snap.revisions[1]!.artifactDigestHex,
+        casVersion: reopened.snap.pointers.casVersion,
+      });
+      expect(reopened.chatScroll.textContent).toContain("47m 9s · 391 steps · 20.2M tokens");
+      // clearSettledProgress clears settledProgress and re-renders without the stale creation-job metrics.
+      reopened.stream.clearSettledProgress();
+      expect(reopened.chatScroll.textContent).not.toContain("47m 9s");
+      expect(reopened.chatScroll.textContent).not.toContain("391 steps");
+      expect(reopened.chatScroll.textContent).not.toContain("20.2M tokens");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["zh-CN", "en-US"] as const)(
+    "ignores poisoned pressmake.turnMetrics.v1 on reopen and falls back to revision.turnMetrics cleanly in %s",
+    async (locale) => {
+      setActiveWorkbenchLocale(locale);
+      const storage = createMemoryStorage();
+      vi.stubGlobal("window", { localStorage: storage });
+      try {
+        const rev2Digest = "2".repeat(64);
+        const rev3Digest = "3".repeat(64);
+        const rev4Digest = "4".repeat(64);
+        // Seed poisoned legacy v1 localStorage cache mimicking VoxaGame v0.2.7.
+        storage.setItem(
+          "pressmake.turnMetrics.v1",
+          JSON.stringify([
+            {
+              key: JSON.stringify(["road", 4, "cmd-4", rev4Digest]),
+              duration: 2829,
+              count: 391,
+              tokens: 20_216_977,
+              steps: [{ id: "0", kind: "phase", label: "Auto refine", status: "done", startedAtMs: 0 }],
+            },
+            {
+              key: JSON.stringify(["road", 3, "cmd-3", rev3Digest]),
+              duration: 2829,
+              count: 391,
+              tokens: 20_216_977,
+              steps: [{ id: "0", kind: "phase", label: "Auto refine", status: "done", startedAtMs: 0 }],
+            },
+          ]),
+        );
+
+        const fixture = createResultFixture();
+        fixture.getRevisionEvidence.mockRejectedValue(new Error("offline"));
+        const baseRev = fixture.snap.revisions[0]!;
+        fixture.snap.revisions = [
+          baseRev,
+          {
+            ...baseRev,
+            revision: 2,
+            parentRevision: 1,
+            commandId: "cmd-2",
+            sourceRev: rev2Digest,
+            artifactDigestHex: rev2Digest,
+            evidenceId: "proof-2",
+            summary: "Genuine creation deliverable",
+          },
+          {
+            ...baseRev,
+            revision: 3,
+            parentRevision: 2,
+            commandId: "cmd-3",
+            sourceRev: rev3Digest,
+            artifactDigestHex: rev3Digest,
+            evidenceId: "proof-3",
+            summary: "Applied Art Bible metadata",
+            // Instant metadata edit: ledger omits turnMetrics
+          },
+          {
+            ...baseRev,
+            revision: 4,
+            parentRevision: 3,
+            commandId: "cmd-4",
+            sourceRev: rev4Digest,
+            artifactDigestHex: rev4Digest,
+            evidenceId: "proof-4",
+            summary: "Fixed distant ocean shimmer",
+            turnMetrics: { durationSec: 825, totalTokens: 8_742_160 },
+          },
+        ];
+        fixture.snap.pointers.previewRev = 4;
+        fixture.snap.pointers.casVersion = 4;
+        fixture.getChatHistory.mockResolvedValue({
+          revision: 4,
+          items: [
+            { id: "h-3", role: "assistant", text: "Applied Art Bible metadata", adapterKind: "mock" },
+            { id: "h-4", role: "assistant", text: "Fixed distant ocean shimmer", adapterKind: "mock" },
+          ],
+        });
+
+        await fixture.stream.refreshChatHistory(fixture.snap);
+        // Legacy poisoned v1 key is scrubbed on startup.
+        expect(storage.getItem("pressmake.turnMetrics.v1")).toBeNull();
+        const text = fixture.chatScroll.textContent;
+        const zh = locale === "zh-CN";
+        expect(text).toContain(zh ? "用时 13 分 45 秒 · 8.7M tokens" : "13m 45s · 8.7M tokens");
+        expect(text).not.toContain("47 分 9 秒");
+        expect(text).not.toContain("47m 9s");
+        expect(text).not.toContain("391");
+        expect(text).not.toContain("20.2M");
+        expect(text).not.toContain("0 步");
+        expect(text).not.toContain("0 steps");
+        expect(text).not.toContain("0 秒");
+        // Only the v4 entry (with real ledger turnMetrics) should render a timeline card; v3 Art Bible has none.
+        expect(fixture.chatScroll.querySelectorAll(".timeline-head")).toHaveLength(1);
+      } finally {
+        vi.unstubAllGlobals();
+        setActiveWorkbenchLocale("zh-CN");
+      }
+    },
+  );
 });

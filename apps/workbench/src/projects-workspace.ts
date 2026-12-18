@@ -2687,7 +2687,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     if (!sessionChanged && busyChanged) shell.updateStatusChrome();
     context.turns.drainPromptQueueIfIdle();
     context.liveGrowth?.syncProjectSnapshot(snap, stage.getCurrentPreview());
-    if (sessionChanged && snap) void context.turns.restoreCreationJobProgress?.(snap);
+    if (snap && !projectState.projectSwitching && (sessionChanged || revisionChanged)) {
+      void context.turns.restoreCreationJobProgress?.(snap);
+    }
     welcomeOriginal.reconcileWithSnapshot(snap);
     if (sessionChanged || revisionChanged || !snap) {
       void context.creatorSession?.syncFromProject(snap).then((editor) => {
@@ -4003,6 +4005,8 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       if (switchGen === projectSwitchGen) {
         projectState.projectSwitching = false;
         const activeSnap = projectState.snapshot;
+        // Settlement rejects responses during a switch. Restore once the session is bound.
+        if (activeSnap) void context.turns.restoreCreationJobProgress?.(activeSnap);
         void context.skills.refreshProjectSkills(activeSnap);
         context.assets.renderArtBibleCard();
         if (shellState.activeTab === "code") void context.revisions.refreshCodeExplorer();

@@ -17,7 +17,7 @@ import {
   type TurnEffortMode,
   type UserPromptImageAttachment,
 } from "@pressmake/protocol";
-import { receiptTokens, type ProgressReading } from "./creator-craft/turn-history.js";
+import { progressMatchesProject, receiptTokens, type ProgressReading } from "./creator-craft/turn-history.js";
 import { projectDeepStageTimelinePresentation, savedJobRevision } from "./live-growth/live-growth-state.js";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { hasCompleteStageObjectList } from "./bridge-client.js";
@@ -1054,7 +1054,15 @@ export function createTurnController(context: TurnControllerContext) {
   let progressGeneration = 0;
   let progressSignature = "";
   let progressExpiry: ReturnType<typeof setTimeout> | undefined;
-  function applyLiveStageProgressSnapshot(next: ProgressReading | null): void {
+  let activeAgentTurn: { token: string; creation: boolean } | null = null;
+  function applyLiveStageProgressSnapshot(next: ProgressReading | null, sourceToken?: string): void {
+    if (next && projectState.snapshot && !progressMatchesProject(next, projectState.snapshot)) return;
+    // A detached review still has an owner while a new edit is starting. Only a
+    // matching turn token can identify an unexpected foreground creation job.
+    if (next?.hasOwner && activeAgentTurn && activeAgentTurn.token === turnState.activeTurnToken) {
+      if (sourceToken === activeAgentTurn.token) activeAgentTurn.creation = true;
+      if (!activeAgentTurn.creation) return;
+    }
     // The studio stream and the dedicated push deliver the same canonical snapshot.
     // heartbeatAtIso is part of the signature, so a renewed lease still reschedules expiry.
     const signature = JSON.stringify([projectState.snapshot?.projectSessionId, turnState.activeTurnToken, next]);
@@ -1088,7 +1096,9 @@ export function createTurnController(context: TurnControllerContext) {
       context.stream.renderLiveStream("tick");
     }
     context.liveGrowth?.setDeepStageProgress?.(next);
-    if (next?.terminal || next?.visualDeliveryStatus === "visual_passed") {
+    if (!next) {
+      context.stream.clearSettledProgress?.();
+    } else if (next.terminal || next.visualDeliveryStatus === "visual_passed") {
       void context.stream.settleRevision?.(next);
     }
     context.onLiveStageProgress?.(next);
@@ -1097,11 +1107,23 @@ export function createTurnController(context: TurnControllerContext) {
   async function restoreCreationJobProgress(snap: StudioProjectSnapshot): Promise<void> {
     if (!desktop.getCreationJobProgress) return;
     const generation = ++progressGeneration;
+    const requestedTurn = turnState.activeTurnToken;
     const projectId = snap.project.projectId;
     const projectSessionId = snap.projectSessionId;
-    const result = await desktop.getCreationJobProgress({ projectId, projectSessionId }).catch(() => null);
-    if (generation !== progressGeneration || projectState.snapshot?.project.projectId !== projectId ||
-        projectState.snapshot.projectSessionId !== projectSessionId || !result) return;
+    const result = await desktop.getCreationJobProgress({ projectId, projectSessionId }).catch(() => undefined);
+    if (generation !== progressGeneration || projectState.projectSwitching ||
+        (turnState.activeTurnToken && turnState.activeTurnToken !== requestedTurn) ||
+        projectState.snapshot?.project.projectId !== projectId ||
+        projectState.snapshot.projectSessionId !== projectSessionId ||
+        projectState.snapshot.pointers.casVersion !== snap.pointers.casVersion ||
+        projectState.snapshot.pointers.previewRev !== snap.pointers.previewRev ||
+        result === undefined) return;
+    if (result === null) {
+      if (activeAgentTurn?.creation && activeAgentTurn.token === turnState.activeTurnToken &&
+          localState.latestStageProgress?.hasOwner) return;
+      applyLiveStageProgressSnapshot(null);
+      return;
+    }
     const parsed = LiveStageProgressSnapshotSchema.safeParse(result);
     if (parsed.success) applyLiveStageProgressSnapshot(parsed.data);
   }
@@ -2998,6 +3020,8 @@ export function createTurnController(context: TurnControllerContext) {
     let turnCancelled = false;
     let turnOutcome: "committed" | "cancelled" | "failed" = "failed";
     let pendingRetry: ScheduledRetry | null = null;
+    const agentTurn = { token: turnToken, creation: isBlankPreV1Turn };
+    activeAgentTurn = agentTurn;
     turnState.isMutatingTurn = true;
     turnState.activeTurnToken = turnToken;
     agentTurnBeforeSubmitToken = turnToken;
@@ -3122,6 +3146,7 @@ export function createTurnController(context: TurnControllerContext) {
       // The display default is not a creator override. The Host owns initial classification.
       const effectiveDepthMode = opts?.depthMode ?? localState.explicitDepthMode ??
         (effectiveEffortMode === "auto" ? undefined : resolveCreationDepthMode(effectiveEffortMode));
+      if (effectiveDepthMode === "auto-refine" || effectiveDepthMode === "deep-aaa") agentTurn.creation = true;
       opts?.onTurnTokenAssigned?.(turnToken);
       agentTurnBeforeSubmitToken = null;
       const submitReq: Parameters<typeof desktop.submitAgentTurn>[0] & {
@@ -3184,6 +3209,7 @@ export function createTurnController(context: TurnControllerContext) {
         turnOutcome = "committed";
         const revision = res.revision.revision;
         if (!latest || latest.pointers.previewRev !== revision) return;
+        const isCreationJobTurn = agentTurn.creation;
         if (res.usage) turnState.liveTokens = Math.max(res.usage.inputTokens + res.usage.outputTokens, turnState.liveTokens);
         const settledTimeline = captureTimelineSnapshot("done");
         if (res.workspaceSyncPending || shell.isSyncPendingSnapshot(latest)) {
@@ -3193,6 +3219,7 @@ export function createTurnController(context: TurnControllerContext) {
           ), {
             ...settledTimeline,
             aiRevision: revision,
+            ...(!isCreationJobTurn ? { preserveOwnTurnMetrics: true } : {}),
             actionLabel: tr("重新打开并恢复同步", "Reopen and sync"),
             onAction: () => { if (shell.isCurrentWorkspaceRevision(latest)) void context.projects.openProjectByPath(latest.workspaceDir); },
           });
@@ -3272,6 +3299,7 @@ export function createTurnController(context: TurnControllerContext) {
           {
             ...settledTimeline,
             aiRevision: revision,
+            ...(!isCreationJobTurn ? { preserveOwnTurnMetrics: true } : {}),
             ...(usageNote ? { traceText: usageNote } : {}),
             ...(details ? { subtext: details } : {}),
             ...(res.generatedImages?.length ? { images: res.generatedImages } : {}),
@@ -3497,6 +3525,7 @@ export function createTurnController(context: TurnControllerContext) {
         });
       }
     } finally {
+      if (activeAgentTurn === agentTurn) activeAgentTurn = null;
       if (agentTurnBeforeSubmitToken === turnToken) agentTurnBeforeSubmitToken = null;
       fenceTurnToken(turnToken);
       pendingCancelTokens.delete(turnToken);
@@ -4659,7 +4688,7 @@ export function createTurnController(context: TurnControllerContext) {
         const candidatePayload = "snapshot" in ev && ev.snapshot ? ev.snapshot : ev;
         const parsedProgress = LiveStageProgressSnapshotSchema.safeParse(candidatePayload);
         if (parsedProgress.success) {
-          applyLiveStageProgressSnapshot(parsedProgress.data);
+          applyLiveStageProgressSnapshot(parsedProgress.data, seqEv.turnToken);
         }
         return;
       }
@@ -5446,7 +5475,7 @@ export function createTurnController(context: TurnControllerContext) {
         }
         return;
       }
-      applyLiveStageProgressSnapshot(snapshot);
+      applyLiveStageProgressSnapshot(snapshot, token);
     },
     pauseDeepCreation,
     resumeDeepCreation,

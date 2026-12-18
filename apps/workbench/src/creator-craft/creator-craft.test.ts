@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import { setActiveWorkbenchLocale } from "../i18n/runtime-locale.js";
 import { readWorkbenchTheme, rememberManualTheme } from "../state.js";
-import { traceMetrics } from "./turn-history.js";
+import { progressMatchesRevisionArtifact, traceMetrics } from "./turn-history.js";
 import {
   computeStageMorePopoverLayout,
   createCraftEmptyStreamIntro,
@@ -78,9 +78,29 @@ describe("Wave 1B creator-craft pure-DOM helpers & stylesheet contract", () => {
       setActiveWorkbenchLocale("en-US");
       expect(traceMetrics(408, true, 42, 1_200_000)).toBe("06:48 · 42 steps · 1.2M tokens");
       expect(traceMetrics(408, true, 1, 0)).toBe("06:48 · 1 step");
+      expect(traceMetrics(825, false, 0, 8_742_160)).toBe("13m 45s · 8.7M tokens");
       setActiveWorkbenchLocale("zh-CN");
       expect(traceMetrics(408, true, 12)).toBe("06:48 · 12 步");
       expect(traceMetrics(1928, false, 126, 13_600_000)).toBe("用时 32 分 8 秒 · 126 步 · 13.6M tokens");
+      expect(traceMetrics(825, false, 0, 8_742_160)).toBe("用时 13 分 45 秒 · 8.7M tokens");
+      expect(traceMetrics(0, false, 0, undefined)).toBe("");
+
+      const d1 = "1".repeat(64);
+      const d2 = "2".repeat(64);
+      const d9 = "9".repeat(64);
+      expect(progressMatchesRevisionArtifact({ stageReceipts: [] }, d9)).toBe(true);
+      expect(
+        progressMatchesRevisionArtifact(
+          { stageReceipts: [{ artifactDigestHex: d1 } as never, { artifactDigestHex: d2.toUpperCase() } as never] },
+          d2,
+        ),
+      ).toBe(true);
+      expect(
+        progressMatchesRevisionArtifact(
+          { stageReceipts: [{ artifactDigestHex: d1 } as never, { artifactDigestHex: d2 } as never] },
+          d9,
+        ),
+      ).toBe(false);
     } finally {
       setActiveWorkbenchLocale(null);
     }

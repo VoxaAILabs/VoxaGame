@@ -762,10 +762,8 @@ export function buildLiveStageProgressSnapshot(
   const elapsedMs = opts.elapsedMs ?? creationElapsedMs(parsed,
     hasOwner ? Date.now() : Date.parse(parsed.updatedAt));
   // Stage entries are replaced on every round. Count each recorded run once, including repairs.
-  const usage = stageReceipts.flatMap(stage => {
-    const runs = parsed.runs?.filter(run => run.stage === stage.stage);
-    return runs?.length ? runs : [stage];
-  });
+  const runs = parsed.runs ?? [];
+  const usage = [...runs, ...stageReceipts.filter(stage => !runs.some(run => run.stage === stage.stage))];
   const inputTokens = usage.reduce((sum, run) => sum + (run.inputTokens ?? 0), 0);
   const outputTokens = usage.reduce((sum, run) => sum + (run.outputTokens ?? 0), 0);
   const stepCount = usage.reduce((sum, run) => sum + (run.stepCount ??
@@ -1447,11 +1445,11 @@ export class CreationJobManager {
     return params.withLock ? params.withLock(run) : run();
   }
 
-  async recordVerifiedEdit(revision: number, passed: boolean) {
+  async recordVerifiedEdit(_revision: number, passed: boolean) {
     const { checkpoint: _old, deliverableRevision: _prior, targetedRefinementPlan: _plan,
       latestCriticVerdictHash: _verdict, ...job } = this.receipt;
     this.receipt = await saveCreationJobReceipt(this.projectDir, {
-      ...job, stage: "stopped_with_gaps", activeDraftRevision: revision, paused: false,
+      ...job, stage: "stopped_with_gaps", paused: false,
       endedAtIso: job.endedAtIso ?? timestamp(), visualReviewStatus: passed ? "visual_passed" : "pending_visual_review",
       playabilityVerified: true, unmetRequirements: [], openDefects: [],
     });

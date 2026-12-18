@@ -31,7 +31,14 @@ import {
   type SummarizeRevisionEvidenceOptions,
   type VisualCriticDefectItem,
 } from "./evidence.js";
-import { createTurnHistory, pairReplies, receiptTokens, traceMetrics, type ProgressReading } from "./creator-craft/turn-history.js";
+import {
+  createTurnHistory,
+  pairReplies,
+  progressMatchesRevisionArtifact,
+  receiptTokens,
+  traceMetrics,
+  type ProgressReading,
+} from "./creator-craft/turn-history.js";
 import { savedJobRevision, projectDeepStageTimelinePresentation } from "./live-growth/live-growth-state.js";
 import { createStreamNavigation, splitStreamText } from "./creator-craft/stream-chrome.js";
 import { isSafeImageDataUrl } from "./live-growth/types.js";
@@ -376,6 +383,7 @@ export function createStreamView(context: StreamViewContext) {
         | "timelineTokens"
         | "timelineStepCount"
         | "timelineStatus"
+        | "preserveOwnTurnMetrics"
         | "actionLabel"
         | "onAction"
         | "secondaryActionLabel"
@@ -439,6 +447,7 @@ export function createStreamView(context: StreamViewContext) {
       ...(opts?.timelineStepCount ? { timelineStepCount: opts.timelineStepCount } : {}),
       ...(opts?.timelineTokens ? { timelineTokens: opts.timelineTokens } : {}),
       ...(opts?.timelineStatus ? { timelineStatus: opts.timelineStatus } : {}),
+      ...(opts?.preserveOwnTurnMetrics ? { preserveOwnTurnMetrics: true } : {}),
       ...(opts?.actionLabel && opts?.onAction
         ? { actionLabel: opts.actionLabel, onAction: opts.onAction }
         : {}),
@@ -447,7 +456,7 @@ export function createStreamView(context: StreamViewContext) {
         : {}),
       ...(opts?.extraActions?.length ? { extraActions: opts.extraActions } : {}),
     });
-    if (opts?.aiRevision && opts.timeline?.length) {
+    if (opts?.aiRevision && (opts.timeline?.length || opts.timelineStepCount)) {
       const rev = projectState.snapshot?.revisions.find(item => item.revision === opts.aiRevision);
       if (rev) turnHistory.save(rev, revisionReply(rev, localState.streamNotes.at(-1)!), safeDetail);
     }
@@ -1724,11 +1733,48 @@ export function createStreamView(context: StreamViewContext) {
     drawer.appendChild(meta);
   }
 
+  function clearSettledProgress(): void {
+    ++reviewRequest;
+    if (!settledProgress) return;
+    settledProgress = null;
+    renderStream();
+  }
+
   function revisionReply(rev: Revision, note: StreamEntry): StreamEntry {
-    const restored = note.timeline?.length ? note : { ...turnHistory.read(rev), ...note };
+    const fromLedger: Partial<StreamEntry> = rev.turnMetrics
+      ? {
+          ...(rev.turnMetrics.durationSec !== undefined && rev.turnMetrics.durationSec > 0
+            ? { timelineDurationSec: rev.turnMetrics.durationSec }
+            : {}),
+          ...(rev.turnMetrics.totalTokens !== undefined && rev.turnMetrics.totalTokens > 0
+            ? { timelineTokens: rev.turnMetrics.totalTokens }
+            : {}),
+          ...(rev.turnMetrics.stepCount !== undefined && rev.turnMetrics.stepCount > 0
+            ? { timelineStepCount: rev.turnMetrics.stepCount }
+            : {}),
+        }
+      : {};
+    const fromStorage = note.timeline?.length ? {} : turnHistory.read(rev);
+    const restored: StreamEntry = { ...fromLedger, ...fromStorage, ...note };
     const progress = settledProgress;
-    if (!progress || rev.revision !== progress.bestRevision || rev.revision !== savedJobRevision(projectState.snapshot, progress) ||
-        (progress.artifactDigestHex && rev.artifactDigestHex !== progress.artifactDigestHex)) return restored;
+    const hasOwnLiveMetrics =
+      note.timelineDurationSec !== undefined ||
+      note.timelineTokens !== undefined ||
+      note.timelineStepCount !== undefined ||
+      Boolean(note.timeline?.length);
+    const hasReceiptDigests = Boolean(progress?.stageReceipts.some(stage => Boolean(stage.artifactDigestHex?.trim())));
+    if (
+      !progress ||
+      note.preserveOwnTurnMetrics ||
+      rev.artifactSourceRev ||
+      rev.revision !== progress.bestRevision ||
+      rev.revision !== savedJobRevision(projectState.snapshot, progress) ||
+      (progress.artifactDigestHex && rev.artifactDigestHex !== progress.artifactDigestHex) ||
+      !progressMatchesRevisionArtifact(progress, rev.artifactDigestHex) ||
+      (hasOwnLiveMetrics && rev.revision > 1 && !hasReceiptDigests)
+    ) {
+      return restored;
+    }
     const timeline = restored.timeline ?? projectDeepStageTimelinePresentation(progress).stages
       .filter(step => step.completed)
       .map((step): TurnTimelineStep => ({
@@ -1769,7 +1815,14 @@ export function createStreamView(context: StreamViewContext) {
     // The ledger may replace the evidence ID without moving the preview pointer.
     // Read the authoritative revision first and keep the running iframe intact.
     const before = initial.revisions.find(item => item.revision === progress.bestRevision);
-    if (before && progress.artifactDigestHex && before.artifactDigestHex !== progress.artifactDigestHex) return;
+    if (
+      before &&
+      (before.artifactSourceRev ||
+        (progress.artifactDigestHex && before.artifactDigestHex !== progress.artifactDigestHex) ||
+        !progressMatchesRevisionArtifact(progress, before.artifactDigestHex))
+    ) {
+      return;
+    }
     if (!before || !progress.evidenceId || before.evidenceId !== progress.evidenceId || staleBusyOnTerminal) {
       await context.projects.refreshSnapshot?.(initial.projectSessionId, { skipWhileSwitching: true });
     }
@@ -1779,8 +1832,15 @@ export function createStreamView(context: StreamViewContext) {
         (progress.casVersion !== undefined && progress.casVersion !== snap.pointers.casVersion)) return;
     const revision = savedJobRevision(snap, progress);
     const rev = snap.revisions.find(item => item.revision === revision);
-    if (!rev || (progress.artifactDigestHex && progress.artifactDigestHex !== rev.artifactDigestHex) ||
-        (progress.evidenceId && progress.evidenceId !== rev.evidenceId)) return;
+    if (
+      !rev ||
+      rev.artifactSourceRev ||
+      (progress.artifactDigestHex && progress.artifactDigestHex !== rev.artifactDigestHex) ||
+      (progress.evidenceId && progress.evidenceId !== rev.evidenceId) ||
+      !progressMatchesRevisionArtifact(progress, rev.artifactDigestHex)
+    ) {
+      return;
+    }
     if (isDuplicateReceipt) return;
     settledProgress = progress;
     if (progress.terminal) {
@@ -2935,6 +2995,7 @@ export function createStreamView(context: StreamViewContext) {
     retainFailureNotesAfterRollback,
     markResumed,
     settleRevision,
+    clearSettledProgress,
     expandLiveTimeline,
     collapseSavedTimelines,
     clearNotes,

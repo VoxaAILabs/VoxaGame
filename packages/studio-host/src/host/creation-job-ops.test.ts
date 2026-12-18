@@ -1,22 +1,30 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { it, expect, vi } from "vitest";
 import {
   BlenderAssetJobOrderSchema,
   BlenderSourceProvenanceSchema,
+  CreationJobReceiptSchema,
+  LiveStageProgressSnapshotSchema,
   isOfflineArtSourcePath,
   type BlenderAssetExecutor,
   type BlenderAssetJobReceipt,
   type BlenderCapabilityReport,
+  type CodingSession,
+  type LiveStageProgressSnapshot,
+  type SessionSnapshot,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { generateProceduralGlbBuffer } from "@pressmake/core";
 import { StudioHost } from "../index.js";
+import { loadCreationJobReceipt, saveCreationJobReceipt } from "../director/creation-job.js";
 import { makePassingPlaytest } from "../session/handoff-playtest.fixture.js";
 import {
   createStagedAssetProducer,
   hasPublishedRefinement,
+  progressMatchesRevisionArtifact,
   verifyAssetStageReceipt,
   verifyBlenderSlotProvenance,
   verifyManifestSlotBinding,
@@ -495,3 +503,457 @@ it("verifyReplacedSlotUsage checks only target replaced slots and distinguishes 
     missingReason: "occluded",
   }]);
 });
+
+it("progressMatchesRevisionArtifact validates artifact digest provenance across stageReceipts and runs", () => {
+  const v1Digest = "1".repeat(64);
+  const v2Digest = "2".repeat(64);
+  const v9Digest = "9".repeat(64);
+
+  // Active in-progress job before any artifact digest is sealed remains unaffected.
+  expect(progressMatchesRevisionArtifact({ stageReceipts: [], runs: [] }, v1Digest)).toBe(true);
+  expect(progressMatchesRevisionArtifact({ stageReceipts: [{}] }, undefined)).toBe(true);
+
+  // Case-insensitive match against stageReceipts or runs.
+  expect(
+    progressMatchesRevisionArtifact(
+      { stageReceipts: [{ artifactDigestHex: v1Digest }, { artifactDigestHex: v2Digest.toUpperCase() }] },
+      ` ${v2Digest} `,
+    ),
+  ).toBe(true);
+  expect(
+    progressMatchesRevisionArtifact(
+      { stageReceipts: [{}], runs: [{ artifactDigestHex: v2Digest }] },
+      v2Digest,
+    ),
+  ).toBe(true);
+
+  // Mismatched or missing target digest is rejected once any digest exists.
+  expect(
+    progressMatchesRevisionArtifact(
+      { stageReceipts: [{ artifactDigestHex: v1Digest }, { artifactDigestHex: v2Digest }] },
+      v9Digest,
+    ),
+  ).toBe(false);
+  expect(
+    progressMatchesRevisionArtifact(
+      { stageReceipts: [{ artifactDigestHex: v1Digest }] },
+      undefined,
+    ),
+  ).toBe(false);
+});
+
+it("keeps CreationJobReceipt scoped to creation revisions on post-creation edits and heals pre-corrupted legacy projects", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pm-stale-47m-host-"));
+  const projectDir = path.join(root, "ocean-voyage");
+  let turnCounter = 0;
+
+  const makeBlankSession = (): CodingSession => {
+    const snap: SessionSnapshot = {
+      formatVersion: 1,
+      adapterKind: "mock",
+      provider: "mock",
+      modelId: "mock-model",
+      headerJson: "{}",
+      entriesJson: "[]",
+      activeLeafId: "leaf-1",
+      savedAt: new Date().toISOString(),
+    };
+    return {
+      adapterKind: "mock",
+      async run(runReq) {
+        const version = ++turnCounter;
+        await mkdir(path.join(runReq.workspaceDir, "src"), { recursive: true });
+        await writeFile(
+          path.join(runReq.workspaceDir, "src", "main.ts"),
+          `export const OCEAN_BUILD = "v${version}";\n`,
+          "utf8",
+        );
+        await writeFile(
+          path.join(runReq.workspaceDir, "design-constraints.json"),
+          JSON.stringify(
+            {
+              schemaVersion: 1,
+              gameTitle: `Ocean Voyage ${version}`,
+              engineId: "three-3d",
+              creatorRequest: "Build a 3D Three.js open ocean canoe game",
+              coreFantasy: "Open ocean canoe exploration",
+              coreLoop: "Paddle across waves and steer toward islands",
+              keyChoices: ["Ride wave crests", "First-person camera toggle"],
+              lockedRules: [],
+              visualDirection: {
+                palette: ["#0B1E38", "#38BDF8"],
+                camera: "Dynamic third-person ocean chase camera",
+                readabilityHierarchy: ["Canoe", "Ocean horizon"],
+                uiSafeZones: "Top bar HUD",
+                referenceAssetHashes: [],
+              },
+              audioDirection: {
+                mood: "Ocean breeze",
+                eventCues: ["paddle_splash"],
+              },
+              experienceProbe: {
+                action: "Hold W to paddle forward",
+                expected: "Canoe advances across the ocean",
+                desktop: [{ type: "key", code: "KeyW", holdMs: 250 }],
+                mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 } }],
+              },
+              updatedAt: new Date().toISOString(),
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+        return {
+          attemptId: runReq.attemptId,
+          disposition: "settled",
+          settled: true,
+          cancelled: false,
+          finalText: `Committed ocean revision ${version}.`,
+          provider: "mock",
+          modelId: "mock-model",
+          inputTokens: version === 3 ? 8_720_656 : 0,
+          outputTokens: version === 3 ? 21_504 : 0,
+          costUsd: version === 3 ? 0.42 : 0,
+          snapshot: snap,
+        };
+      },
+      async cancel() {},
+      async awaitSettled() {},
+      async exportSnapshot() {
+        return snap;
+      },
+      async restore() {},
+    };
+  };
+
+  const makeBlankPlaytest = (): import("@pressmake/core").PlaytestExecutor => {
+    const base = makePassingPlaytest();
+    return {
+      suiteVersion: base.suiteVersion,
+      async run(params) {
+        const evidence = await base.run(params);
+        return {
+          ...evidence,
+          ...(params.profile.experienceProbe ? { experienceProbe: params.profile.experienceProbe } : {}),
+        };
+      },
+    };
+  };
+
+  const host = new StudioHost({
+    playtest: makeBlankPlaytest(),
+    codingSessionFactory: () => makeBlankSession(),
+  });
+  const emittedProgress: LiveStageProgressSnapshot[] = [];
+  host.subscribe((ev) => {
+    if (ev.event.type === "live_stage_progress") {
+      emittedProgress.push(ev.event.snapshot);
+    }
+  });
+
+  try {
+    const opened = await host.createProject({
+      targetDir: projectDir,
+      name: "Ocean Voyage",
+      engineId: "three-3d",
+      skeletonId: "blank",
+      autoBootstrapV1: false,
+    });
+    const ids = {
+      projectId: opened.project.projectId,
+      projectSessionId: opened.projectSessionId,
+    };
+
+    // Commit v1 (initial creation) and v2 (refinement deliverable).
+    const v1 = await host.submitAgentTurn({
+      ...ids,
+      prompt: "Build a 3D Three.js open ocean canoe game",
+      expectedRevision: 0,
+      expectedCasVersion: opened.pointers.casVersion,
+    });
+    expect(v1.committed, v1.errorMessage).toBe(true);
+    await host.awaitCreationReview();
+
+    const afterV1 = await host.getProjectState();
+    const v2 = await host.submitAgentTurn({
+      ...ids,
+      prompt: "Refine ocean reflections and horizon lighting",
+      expectedRevision: afterV1.pointers.previewRev!,
+      expectedCasVersion: afterV1.pointers.casVersion,
+    });
+    expect(v2.committed, v2.errorMessage).toBe(true);
+
+    // Seed a completed v1->v2 CreationJobReceipt matching the real 47m 9s / 391 steps / 20.2M tokens job.
+    const startedAtIso = "2026-12-18T05:35:32.426Z";
+    const endedAtIso = "2026-12-18T06:22:42.212Z"; // 2,829,786 ms = 47m 9s
+    const v1Digest = v1.revision!.artifactDigestHex;
+    const v2Digest = v2.revision!.artifactDigestHex;
+    const creationJob = CreationJobReceiptSchema.parse({
+      schemaVersion: 1,
+      jobId: "job-v1-v2-ocean",
+      projectId: ids.projectId,
+      promptSha256: sha256Hex("Build a 3D Three.js open ocean canoe game"),
+      originalPrompt: "Build a 3D Three.js open ocean canoe game",
+      hardConstraints: [],
+      stage: "deliverable",
+      playabilityVerified: true,
+      visualReviewStatus: "visual_passed",
+      activeDraftRevision: 2,
+      deliverableRevision: 2,
+      refinementRound: 1,
+      maxRefinementRounds: 3,
+      refinementRoundsCompleted: 1,
+      unmetRequirements: [],
+      openDefects: [],
+      depthMode: "auto-refine",
+      startedAtIso,
+      endedAtIso,
+      stageReceipts: [
+        {
+          stage: "bootstrap-playable",
+          status: "completed",
+          assignedProviderId: "openai",
+          assignedModelId: "gpt-5.4",
+          actualProviderId: "openai",
+          actualModelId: "gpt-5.4",
+          stepCount: 177,
+          inputTokens: 13_538_206,
+          outputTokens: 43_733,
+          wallTimeMs: 1_756_200,
+          artifactDigestHex: v1Digest,
+          updatedAtIso: "2026-12-18T06:05:32.000Z",
+        },
+        {
+          stage: "targeted-refinement",
+          status: "completed",
+          outcome: "visual_passed",
+          assignedProviderId: "openai",
+          assignedModelId: "gpt-5.4",
+          actualProviderId: "openai",
+          actualModelId: "gpt-5.4",
+          stepCount: 214,
+          inputTokens: 6_615_252,
+          outputTokens: 19_786,
+          wallTimeMs: 929_000,
+          artifactDigestHex: v2Digest,
+          updatedAtIso: endedAtIso,
+        },
+      ],
+      runs: [
+        {
+          stage: "bootstrap-playable",
+          status: "completed",
+          assignedProviderId: "openai",
+          assignedModelId: "gpt-5.4",
+          actualProviderId: "openai",
+          actualModelId: "gpt-5.4",
+          stepCount: 177,
+          inputTokens: 13_538_206,
+          outputTokens: 43_733,
+          wallTimeMs: 1_756_200,
+          artifactDigestHex: v1Digest,
+          updatedAtIso: "2026-12-18T06:05:32.000Z",
+        },
+        {
+          stage: "targeted-refinement",
+          status: "completed",
+          outcome: "visual_passed",
+          assignedProviderId: "openai",
+          assignedModelId: "gpt-5.4",
+          actualProviderId: "openai",
+          actualModelId: "gpt-5.4",
+          stepCount: 214,
+          inputTokens: 6_615_252,
+          outputTokens: 19_786,
+          wallTimeMs: 929_000,
+          artifactDigestHex: v2Digest,
+          updatedAtIso: endedAtIso,
+        },
+      ],
+      updatedAt: endedAtIso,
+    });
+    await saveCreationJobReceipt(projectDir, creationJob);
+
+    // Genuine v2 deliverable STILL returns the real 47m 9s / 391 steps / 20.2M tokens creation-job snapshot.
+    const progressAtV2 = await host.getCreationJobProgress(ids);
+    expect(progressAtV2).toMatchObject({
+      jobId: "job-v1-v2-ocean",
+      bestRevision: 2,
+      elapsedMs: 2_829_786,
+      stepCount: 391,
+      totalTokens: 20_216_977,
+      terminal: true,
+    });
+    host["requireProject"]().ledger.recordCreationProgress(ids.projectId, progressAtV2!);
+    // Older receipts can carry all usage and artifact provenance in runs.
+    await saveCreationJobReceipt(projectDir, { ...creationJob, stageReceipts: [] });
+    expect.soft(await host.getCreationJobProgress(ids)).toMatchObject({
+      bestRevision: 2, stepCount: 391, totalTokens: 20_216_977,
+    });
+    await saveCreationJobReceipt(projectDir, creationJob);
+
+    // 1. Follow-up user edit (v2 -> v3): MUST preserve activeDraftRevision=2, update machineChecks,
+    //    strip deliverableRevision, emit ZERO live_stage_progress, leave creation_progress(v3).snapshot NULL,
+    //    and return null from getCreationJobProgress at v3.
+    emittedProgress.length = 0;
+    const afterV2 = await host.getProjectState();
+    const v3 = await host.submitAgentTurn({
+      ...ids,
+      prompt: "Fix distant ocean high-frequency shimmer",
+      expectedRevision: afterV2.pointers.previewRev!,
+      expectedCasVersion: afterV2.pointers.casVersion,
+    });
+    expect(v3.committed, v3.errorMessage).toBe(true);
+    expect(v3.revision?.revision).toBe(3);
+
+    const receiptAfterV3 = (await loadCreationJobReceipt(projectDir))!;
+    expect(receiptAfterV3.activeDraftRevision).toBe(2);
+    expect(receiptAfterV3.deliverableRevision).toBeUndefined();
+    expect(receiptAfterV3.stage).toBe("stopped_with_gaps");
+    expect(receiptAfterV3.machineChecks?.at(-1)).toMatchObject({
+      revision: 3,
+      artifactDigestHex: v3.revision!.artifactDigestHex,
+    });
+    expect(emittedProgress).toEqual([]);
+    expect(await host.getCreationJobProgress(ids)).toBeNull();
+
+    const ledgerPath = path.join(projectDir, ".pressmake", "ledger.sqlite");
+    const dbInspect = new DatabaseSync(ledgerPath, { readOnly: true });
+    try {
+      const row = dbInspect
+        .prepare(`SELECT snapshot FROM creation_progress WHERE project_id = ? AND revision = 3`)
+        .get(ids.projectId) as { snapshot: string | null } | undefined;
+      expect(row?.snapshot).toBeNull();
+    } finally {
+      dbInspect.close();
+    }
+
+    // 2. Simulate pre-corrupted legacy disk state (creation-job.json has activeDraftRevision=3 + v1/v2 digests,
+    //    SQLite creation_progress row for v3 holds the forged v1->v2 snapshot, attempts has 825.9s for v3 & 0.1s for v1).
+    await host.closeProject();
+    await saveCreationJobReceipt(projectDir, {
+      ...receiptAfterV3,
+      activeDraftRevision: 3,
+      updatedAt: "2026-12-18T13:31:57.060Z",
+    });
+
+    const v3Digest = v3.revision!.artifactDigestHex;
+    const v3EvidenceId = v3.revision!.evidenceId;
+    const forgedSnapshot = LiveStageProgressSnapshotSchema.parse({
+      jobId: "job-v1-v2-ocean",
+      depthMode: "auto-refine",
+      terminal: true,
+      bestRevision: 3,
+      casVersion: v3.publication!.casVersion,
+      artifactDigestHex: v3Digest,
+      evidenceId: v3EvidenceId,
+      visualDeliveryStatus: "pending_visual_review",
+      stepCount: 391,
+      inputTokens: 20_153_458,
+      outputTokens: 63_519,
+      totalTokens: 20_216_977,
+      elapsedMs: 2_829_786,
+      estimatedCostUsd: 0,
+      paused: false,
+      resumable: false,
+      activeAssetJobs: [],
+      stageReceipts: creationJob.stageReceipts!,
+      unmetRequirements: [],
+    });
+
+    const dbCorrupt = new DatabaseSync(ledgerPath);
+    try {
+      dbCorrupt
+        .prepare(`UPDATE creation_progress SET snapshot = ? WHERE project_id = ? AND revision = 3`)
+        .run(JSON.stringify(forgedSnapshot), ids.projectId);
+      dbCorrupt
+        .prepare(`UPDATE attempts SET started_at = ?, finished_at = ? WHERE project_id = ? AND committed_revision = 3`)
+        .run("2026-12-18T13:18:11.091Z", "2026-12-18T13:31:56.991Z", ids.projectId);
+      dbCorrupt
+        .prepare(`UPDATE attempts SET started_at = ?, finished_at = ? WHERE project_id = ? AND committed_revision = 1`)
+        .run("2026-12-18T13:00:00.000Z", "2026-12-18T13:00:00.100Z", ids.projectId);
+    } finally {
+      dbCorrupt.close();
+    }
+
+    const host2 = new StudioHost({
+      playtest: makeBlankPlaytest(),
+      codingSessionFactory: () => makeBlankSession(),
+    });
+    try {
+      const reopened = await host2.openProject({ projectDir, autoBootstrapV1: false });
+      const ids2 = {
+        projectId: reopened.project.projectId,
+        projectSessionId: reopened.projectSessionId,
+      };
+
+      // Even with corrupted creation-job.json (activeDraftRevision=3), artifact provenance rejects it -> null!
+      expect(await host2.getCreationJobProgress(ids2)).toBeNull();
+
+      // Remove creation-job.json to exercise SQLite creation_progress fallback -> ALSO rejected -> null!
+      await rm(path.join(projectDir, ".pressmake", "creation-job.json"));
+      expect(await host2.getCreationJobProgress(ids2)).toBeNull();
+
+      // listRevisions / getRevision project real per-revision turnMetrics from attempts + cost_ledger!
+      const rev3 = reopened.revisions.find((r) => r.revision === 3);
+      const rev1 = reopened.revisions.find((r) => r.revision === 1);
+      expect(rev3?.turnMetrics).toEqual({ durationSec: 825, totalTokens: 8_742_160 });
+      expect(rev3?.turnMetrics?.stepCount).toBeUndefined();
+      expect(rev1?.turnMetrics).toBeUndefined();
+
+      // The original v2 snapshot has its publication CAS. Rollback advances CAS without
+      // changing the artifact, while the legacy receipt still points to the later edit.
+      await saveCreationJobReceipt(projectDir, { ...receiptAfterV3, activeDraftRevision: 3 });
+      const rollback = await host2.submitRollback({
+        ...ids2, targetRevision: 2, expectedRevision: 3, expectedCasVersion: reopened.pointers.casVersion,
+      });
+      expect(rollback.committed, rollback.errorMessage).toBe(true);
+      const rolled = await host2.getProjectState();
+      const restored = {
+        bestRevision: 2, casVersion: rolled.pointers.casVersion, artifactDigestHex: v2Digest,
+        evidenceId: v2.revision!.evidenceId, terminal: true, elapsedMs: 2_829_786,
+        stepCount: 391, totalTokens: 20_216_977,
+      };
+      expect.soft(await host2.getCreationJobProgress(ids2)).toMatchObject(restored);
+      await rm(path.join(projectDir, ".pressmake", "creation-job.json"));
+      expect.soft(await host2.getCreationJobProgress(ids2)).toMatchObject(restored);
+      const rolledDb = new DatabaseSync(ledgerPath);
+      try {
+        const update = rolledDb.prepare("UPDATE creation_progress SET snapshot=? WHERE project_id=? AND revision=2");
+        for (const patch of [{ casVersion: reopened.pointers.casVersion }, { evidenceId: "other" }, { terminal: false }]) {
+          update.run(JSON.stringify({ ...progressAtV2, ...patch }), ids2.projectId);
+          expect(await host2.getCreationJobProgress(ids2)).toBeNull();
+        }
+        update.run(JSON.stringify(progressAtV2), ids2.projectId);
+      } finally {
+        rolledDb.close();
+      }
+
+      // An Art Bible save deliberately reuses both the artifact and evidence of v2.
+      // Even a digest match cannot make this metadata revision a creation deliverable.
+      await saveCreationJobReceipt(projectDir, creationJob);
+      const metadata = await host2.updateArtDirection({
+        ...ids2, expectedRevision: 2, expectedCasVersion: rolled.pointers.casVersion,
+        artDirection: { presetId: "neon-cyber", stylePrompt: "Cyan ocean", paletteHex: ["#22D3EE"],
+          lighting: "rim lighting", cameraStyle: "wide", avoidList: [] },
+      });
+      expect(metadata.committed, metadata.errorMessage).toBe(true);
+      expect(metadata.revision).toMatchObject({ artifactSourceRev: v2.revision!.sourceRev, artifactDigestHex: v2Digest });
+      const editRev = metadata.revision!.revision;
+      await saveCreationJobReceipt(projectDir, { ...receiptAfterV3, activeDraftRevision: editRev });
+      host2["requireProject"]().ledger.recordCreationProgress(ids2.projectId, {
+        ...forgedSnapshot, bestRevision: editRev, casVersion: metadata.publication!.casVersion,
+        evidenceId: metadata.revision!.evidenceId, artifactDigestHex: v2Digest,
+      });
+      expect.soft(await host2.getCreationJobProgress(ids2)).toBeNull();
+      await rm(path.join(projectDir, ".pressmake", "creation-job.json"));
+      expect(await host2.getCreationJobProgress(ids2)).toBeNull();
+    } finally {
+      await host2.close();
+    }
+  } finally {
+    await host.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);

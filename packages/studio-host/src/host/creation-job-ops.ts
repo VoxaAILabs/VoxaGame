@@ -712,11 +712,40 @@ function createHostSlotAdoptionHandler(host: StudioHostOpsContext, ctx: OpenProj
   };
 }
 
-function withRevisionStatus(ctx: OpenProjectSession, snapshot: LiveStageProgressSnapshot, persist = false) {
-  if (!snapshot.bestRevision) return snapshot;
-  const saved = ctx.ledger.creationProgress(ctx.project.projectId);
-  if (!saved || saved.revision !== snapshot.bestRevision) return snapshot;
-  const { snapshot: previous, revision: _revision, visualDeliveryStatus, ...metadata } = saved;
+export function progressMatchesRevisionArtifact(
+  source: {
+    readonly stageReceipts?: readonly { readonly artifactDigestHex?: string | undefined }[] | undefined;
+    readonly runs?: readonly { readonly artifactDigestHex?: string | undefined }[] | undefined;
+  },
+  artifactDigestHex: string | undefined,
+): boolean {
+  const digests = new Set<string>();
+  for (const entry of source.stageReceipts ?? []) {
+    const normalized = entry.artifactDigestHex?.trim().toLowerCase();
+    if (normalized) digests.add(normalized);
+  }
+  for (const entry of source.runs ?? []) {
+    const normalized = entry.artifactDigestHex?.trim().toLowerCase();
+    if (normalized) digests.add(normalized);
+  }
+  if (digests.size === 0) return true;
+  const target = artifactDigestHex?.trim().toLowerCase();
+  return Boolean(target && digests.has(target));
+}
+
+function withRevisionStatus(
+  ctx: OpenProjectSession, snapshot: LiveStageProgressSnapshot,
+  saved: ReturnType<OpenProjectSession["ledger"]["creationProgress"]>, persist = false,
+) {
+  if (
+    !saved ||
+    saved.reusesParentArtifact ||
+    saved.revision !== snapshot.bestRevision ||
+    !progressMatchesRevisionArtifact(snapshot, saved.artifactDigestHex)
+  ) {
+    return snapshot;
+  }
+  const { snapshot: previous, revision: _revision, reusesParentArtifact: _reuse, visualDeliveryStatus, ...metadata } = saved;
   const current = { ...snapshot, ...metadata, visualDeliveryStatus: visualDeliveryStatus ?? snapshot.visualDeliveryStatus };
   if (persist && (current.terminal || previous?.evidenceId !== current.evidenceId || previous?.jobId !== current.jobId)) {
     ctx.ledger.recordCreationProgress(ctx.project.projectId, current);
@@ -744,7 +773,10 @@ export function emitLiveStageProgressForProjectOp(
   if (host.getActiveProject() !== ctx || host.closingProjects.has(ctx) ||
       manager.getReceipt().projectId !== ctx.project.projectId ||
       (ctx.activeCreationJob && ctx.activeCreationJob.manager !== manager)) return progress;
-  const snapshot = withRevisionStatus(ctx, progress, true);
+  // Runs are omitted from the wire snapshot, so check their provenance before persisting.
+  const saved = progress.bestRevision ? ctx.ledger.creationProgress(ctx.project.projectId) : null;
+  const snapshot = saved && progressMatchesRevisionArtifact(manager.getReceipt(), saved.artifactDigestHex)
+    ? withRevisionStatus(ctx, progress, saved, true) : progress;
   host.emit(
     {
       type: "live_stage_progress",
@@ -845,17 +877,31 @@ export async function getCreationJobProgressOp(
     projectId: ctx.project.projectId, projectSessionId: ctx.projectSessionId,
   });
   assertCurrentProject(host, ctx, req, signal);
-  const manager = ctx.activeCreationJob?.manager ?? await CreationJobManager.load(ctx.canonicalWorkspaceDir);
+  const loaded = ctx.activeCreationJob?.manager ?? await CreationJobManager.load(ctx.canonicalWorkspaceDir);
   assertCurrentProject(host, ctx, req, signal);
-  if (!manager) {
-    const saved = ctx.ledger.creationProgress(req.projectId)?.snapshot;
-    return saved?.terminal ? saved : null;
+  const active = ctx.activeCreationJob;
+  const manager = active?.manager ?? loaded;
+  const receipt = manager?.getReceipt();
+  if (receipt && receipt.projectId !== req.projectId) return null;
+  // An unfinished job can be paused before its first publication. Its current
+  // preview is the input to that job and need not appear in any stage receipt.
+  const unpublished = receipt && !receipt.activeDraftRevision && !isTerminalCreationJob(receipt);
+  const saved = unpublished ? null : ctx.ledger.creationProgress(req.projectId, { allowRollback: !active });
+  if (!active && !unpublished) {
+    // Metadata edits share their parent's exact digest and evidence, but never its job.
+    if (saved?.reusesParentArtifact) return null;
+    const snapshot = saved?.snapshot;
+    if (!manager || receipt?.activeDraftRevision !== saved?.revision ||
+        (snapshot && snapshot.casVersion !== saved?.casVersion)) {
+      return snapshot?.terminal && progressMatchesRevisionArtifact(snapshot, saved?.artifactDigestHex)
+        ? withRevisionStatus(ctx, snapshot, saved) : null;
+    }
+    if (saved && receipt && !progressMatchesRevisionArtifact(receipt, saved.artifactDigestHex)) return null;
   }
-  if (manager.getReceipt().projectId !== req.projectId) return null;
+  if (!manager) return null;
   return withRevisionStatus(ctx, manager.buildLiveStageProgressSnapshot(ctx.assetProductionJobs?.getActiveAssetJobSnapshots() ?? [],
-    { hasOwner: ctx.activeCreationJob?.manager === manager && !!ctx.activeCreationJob.owner &&
-        !ctx.activeCreationJob.owner.abortController.signal.aborted,
-      ...(ctx.activeCreationJob?.waitingFor ? { waitingFor: ctx.activeCreationJob.waitingFor } : {}) }));
+    { hasOwner: !!active?.owner && !active.owner.abortController.signal.aborted,
+      ...(active?.waitingFor ? { waitingFor: active.waitingFor } : {}) }), saved);
 }
 
 type ScheduleResume = (

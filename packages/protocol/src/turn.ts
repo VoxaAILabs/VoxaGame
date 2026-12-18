@@ -247,6 +247,15 @@ export const CostLedgerEntrySchema = z.object({
 });
 export type CostLedgerEntry = z.infer<typeof CostLedgerEntrySchema>;
 
+export const RevisionTurnMetricsSchema = z
+  .object({
+    durationSec: SafeNonNegativeIntSchema.optional(),
+    totalTokens: SafeNonNegativeIntSchema.optional(),
+    stepCount: SafeNonNegativeIntSchema.optional(),
+  })
+  .strict();
+export type RevisionTurnMetrics = z.infer<typeof RevisionTurnMetricsSchema>;
+
 /**
  * Immutable committed revision stored atomically alongside Pi activeLeafId and evidence ref.
  * Cross-validates artifactDigestLabel === hexToBase32Digest(artifactDigestHex).
@@ -266,6 +275,7 @@ export const RevisionRecordSchema = z
     summary: z.string().min(1),
     verificationTrack: ResolvedVerificationTrackSchema.optional(),
     needsFullShipCheck: z.boolean().optional(),
+    turnMetrics: RevisionTurnMetricsSchema.optional(),
     createdAt: z.string().datetime(),
   })
   .superRefine((rev, ctx) => {

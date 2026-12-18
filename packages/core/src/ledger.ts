@@ -8,6 +8,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   AssetCandidateSchema,
+  AttemptRecordSchema,
   CreationTimingSchema,
   LiveStageProgressSnapshotSchema,
   type LiveStageProgressSnapshot,
@@ -54,6 +55,7 @@ import {
   type ProjectMeta,
   type ProjectPointers,
   type RevisionRecord,
+  type RevisionTurnMetrics,
   type SceneAuditPolicy,
   type ServingProfile,
   type SessionSnapshot,
@@ -1056,6 +1058,7 @@ export class LocalLedger {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_proj_attempt ON attempts(project_id, attempt_id);
       CREATE INDEX IF NOT EXISTS idx_revisions_project ON revisions(project_id, revision DESC);
       CREATE INDEX IF NOT EXISTS idx_cost_project ON cost_ledger(project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_cost_project_attempt ON cost_ledger(project_id, attempt_id);
       CREATE INDEX IF NOT EXISTS idx_prepare_telemetry_project ON prepare_original_telemetry(project_id, linked_at_utc DESC);
     `;
 
@@ -1158,6 +1161,7 @@ export class LocalLedger {
             DROP TABLE cost_ledger;
             ALTER TABLE cost_ledger_v2 RENAME TO cost_ledger;
             CREATE INDEX IF NOT EXISTS idx_cost_project ON cost_ledger(project_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_cost_project_attempt ON cost_ledger(project_id, attempt_id);
           `);
         });
       } finally {
@@ -3473,20 +3477,29 @@ export class LocalLedger {
     return head.sourceRev;
   }
 
-  creationProgress(projectId: string) {
+  creationProgress(projectId: string, options?: { allowRollback?: boolean }) {
     const row = this.db.prepare(`SELECT p.cas_version, r.revision, r.artifact_digest_hex, r.evidence_id,
+        r.artifact_source_rev, origin.base_cas_version + 1 AS publication_cas,
         c.game_title, CASE WHEN json_valid(c.snapshot) THEN c.snapshot END AS snapshot, a.revision AS approved_revision,
         r.verification_track, r.needs_full_ship_check, e.verification_level,
         json_extract(e.evidence_json, '$.playabilityStatus') AS playability_status,
         json_extract(e.evidence_json, '$.visualDeliveryStatus') AS delivery_status
       FROM projects p JOIN revisions r ON r.project_id=p.project_id AND r.revision=p.preview_rev
       JOIN playtest_evidence e ON e.project_id=r.project_id AND e.evidence_id=r.evidence_id
+      LEFT JOIN attempts origin ON origin.project_id=r.project_id AND origin.command_id=r.command_id
+        AND origin.status='committed' AND origin.committed_revision=r.revision
       LEFT JOIN creation_progress c ON c.project_id=r.project_id AND c.revision=r.revision
       LEFT JOIN creation_approvals a ON a.project_id=p.project_id WHERE p.project_id=?`).get(projectId);
     if (!row) return null;
     const snapshot = row.snapshot ? LiveStageProgressSnapshotSchema.safeParse(JSON.parse(String(row.snapshot))).data : undefined;
+    // Rollback changes the preview CAS, not the original publication. Only restore a
+    // terminal snapshot from that exact publication, never a live lease or a later CAS.
+    const original = options?.allowRollback && snapshot?.terminal && snapshot.casVersion === row.publication_cas &&
+      Number(row.publication_cas) < Number(row.cas_version) &&
+      snapshot.stageReceipts.some(stage => stage.artifactDigestHex === row.artifact_digest_hex);
     return {
       revision: Number(row.revision), casVersion: Number(row.cas_version), artifactDigestHex: String(row.artifact_digest_hex),
+      reusesParentArtifact: row.artifact_source_rev != null,
       evidenceId: String(row.evidence_id), gameTitle: row.game_title ? String(row.game_title) : undefined,
       approvedRevision: row.approved_revision == null ? null : Number(row.approved_revision),
       playabilityStatus: LiveStageProgressSnapshotSchema.shape.playabilityStatus.safeParse(row.playability_status).data,
@@ -3494,7 +3507,8 @@ export class LocalLedger {
       verificationTrack: LiveStageProgressSnapshotSchema.shape.verificationTrack.safeParse(row.verification_track).data,
       needsFullShipCheck: row.needs_full_ship_check == null ? undefined : Boolean(row.needs_full_ship_check),
       visualDeliveryStatus: LiveStageProgressSnapshotSchema.shape.visualDeliveryStatus.safeParse(row.delivery_status).data,
-      snapshot: snapshot && snapshot.casVersion === row.cas_version && snapshot.evidenceId === row.evidence_id ? snapshot : undefined,
+      snapshot: snapshot && (snapshot.casVersion === row.cas_version || original) && snapshot.evidenceId === row.evidence_id &&
+        snapshot.bestRevision === row.revision && snapshot.artifactDigestHex === row.artifact_digest_hex ? snapshot : undefined,
     };
   }
 
@@ -4233,15 +4247,53 @@ export class LocalLedger {
 
   getRevision(projectId: string, revision: number): RevisionRecord | null {
     const row = this.db
-      .prepare(`SELECT * FROM revisions WHERE project_id = ? AND revision = ?`)
+      .prepare(
+        `SELECT r.*,
+                a.started_at AS attempt_started_at,
+                a.finished_at AS attempt_finished_at,
+                (
+                  SELECT COALESCE(SUM(COALESCE(c.input_tokens, 0) + COALESCE(c.output_tokens, 0)), 0)
+                  FROM cost_ledger c
+                  WHERE c.project_id = a.project_id AND c.attempt_id = a.attempt_id
+                ) AS attempt_total_tokens
+         FROM revisions r
+         LEFT JOIN attempts a
+           ON a.project_id = r.project_id
+          AND a.command_id = r.command_id
+          AND a.status = 'committed'
+          AND a.committed_revision = r.revision
+         WHERE r.project_id = ? AND r.revision = ?`,
+      )
       .get(projectId, revision) as Record<string, unknown> | undefined;
     return row ? mapRevisionRow(row) : null;
   }
 
   listRevisions(projectId: string): RevisionRecord[] {
     const rows = this.db
-      .prepare(`SELECT * FROM revisions WHERE project_id = ? ORDER BY revision DESC`)
-      .all(projectId) as Record<string, unknown>[];
+      .prepare(
+        `SELECT r.*,
+                a.started_at AS attempt_started_at,
+                a.finished_at AS attempt_finished_at,
+                COALESCE(ct.total_tokens, 0) AS attempt_total_tokens
+         FROM revisions r
+         LEFT JOIN attempts a
+           ON a.project_id = r.project_id
+          AND a.command_id = r.command_id
+          AND a.status = 'committed'
+          AND a.committed_revision = r.revision
+         LEFT JOIN (
+           SELECT project_id, attempt_id,
+                  SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) AS total_tokens
+           FROM cost_ledger
+           WHERE project_id = ?
+           GROUP BY project_id, attempt_id
+         ) ct
+           ON ct.project_id = a.project_id
+          AND ct.attempt_id = a.attempt_id
+         WHERE r.project_id = ?
+         ORDER BY r.revision DESC`,
+      )
+      .all(projectId, projectId) as Record<string, unknown>[];
     return rows.map(mapRevisionRow);
   }
 
@@ -5404,7 +5456,32 @@ function mapAttemptRow(row: Record<string, unknown>): AttemptRecord {
   };
 }
 
+const attemptTimestamp = AttemptRecordSchema.innerType().shape.startedAt;
+
+function buildRevisionTurnMetrics(row: Record<string, unknown>): RevisionTurnMetrics | undefined {
+  let durationSec: number | undefined;
+  const start = attemptTimestamp.safeParse(row.attempt_started_at);
+  const end = attemptTimestamp.safeParse(row.attempt_finished_at);
+  if (start.success && end.success) {
+    const elapsedSec = Math.floor((Date.parse(end.data) - Date.parse(start.data)) / 1000);
+    if (elapsedSec >= 1 && Number.isSafeInteger(elapsedSec)) durationSec = elapsedSec;
+  }
+  const rawTokens = row.attempt_total_tokens;
+  const totalTokens =
+    typeof rawTokens === "number" && Number.isSafeInteger(rawTokens) && rawTokens > 0
+      ? rawTokens
+      : typeof rawTokens === "bigint" && rawTokens > 0n && rawTokens <= BigInt(Number.MAX_SAFE_INTEGER)
+        ? Number(rawTokens)
+        : undefined;
+  if (durationSec === undefined && totalTokens === undefined) return undefined;
+  return {
+    ...(durationSec !== undefined ? { durationSec } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+  };
+}
+
 function mapRevisionRow(row: Record<string, unknown>): RevisionRecord {
+  const turnMetrics = buildRevisionTurnMetrics(row);
   return {
     revision: Number(row.revision),
     projectId: String(row.project_id),
@@ -5423,6 +5500,7 @@ function mapRevisionRow(row: Record<string, unknown>): RevisionRecord {
     ...(typeof row.needs_full_ship_check === "number"
       ? { needsFullShipCheck: row.needs_full_ship_check !== 0 }
       : {}),
+    ...(turnMetrics ? { turnMetrics } : {}),
     createdAt: String(row.created_at),
   };
 }
