@@ -1107,6 +1107,8 @@ export function attachStudioHost(
           { expectedTargetKey?: string };
         return host.markRevisionPublished(target, expectedTargetKey);
       }
+      case "manageProjectExtension":
+        return host.manageProjectExtension(req.params as Parameters<StudioHost["manageProjectExtension"]>[0]);
       case "listInstalledPlugins":
         return host.listInstalledPlugins(
           req.params as Parameters<StudioHost["listInstalledPlugins"]>[0],

@@ -214,6 +214,7 @@ const api = {
     ipcRenderer.invoke(IPC_CHANNELS.getGameServicesConfig, req),
   setGameServicesOptIn: (req: unknown) =>
     ipcRenderer.invoke(IPC_CHANNELS.setGameServicesOptIn, req),
+  manageProjectExtension: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.manageProjectExtension, req),
   listInstalledPlugins: (req?: unknown) =>
     ipcRenderer.invoke(IPC_CHANNELS.listInstalledPlugins, req),
   getAppUpdateState: () => ipcRenderer.invoke(IPC_CHANNELS.getAppUpdateState),

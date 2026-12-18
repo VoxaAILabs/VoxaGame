@@ -233,6 +233,7 @@ export const IPC_CHANNELS = {
   exportGodotDesktop: "pressmake:exportGodotDesktop",
   getGameServicesConfig: "pressmake:getGameServicesConfig",
   setGameServicesOptIn: "pressmake:setGameServicesOptIn",
+  manageProjectExtension: "pressmake:manageProjectExtension",
   listInstalledPlugins: "pressmake:listInstalledPlugins",
   getAppUpdateState: "pressmake:updater:getState",
   checkForAppUpdates: "pressmake:checkForAppUpdates",
@@ -1042,6 +1043,7 @@ export interface MainToWorkerRpcRequest {
     | "resolveCloudCover"
     | "prepareSealedArtifactForCloudPublish"
     | "markRevisionPublished"
+    | "manageProjectExtension"
     | "listInstalledPlugins"
     | "duplicateProject"
     | "listWorkspaceFiles"

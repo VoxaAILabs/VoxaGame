@@ -2624,6 +2624,14 @@ export function registerDesktopIpc(params: {
     return gameServicesStatus(projectSessionId);
   });
 
+  handle(IPC_CHANNELS.manageProjectExtension, async (event, rawReq) => {
+    const { manageNativeProjectExtension } = await import("./project-extensions.js");
+    return trackMutatingTurn(() => manageNativeProjectExtension(rawReq, params.mainWindow, dialog, params.worker, scope => {
+      assertTrustedTopLevelSender(event);
+      currentSessionFor(scope);
+    }));
+  });
+
   handle(IPC_CHANNELS.listInstalledPlugins, async (_ev, rawReq) => {
     const req = ListInstalledPluginsIpcRequestSchema.parse(rawReq);
     const userDataDir =
