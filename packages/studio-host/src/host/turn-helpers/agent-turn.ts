@@ -1495,6 +1495,13 @@ function settledAuthor(run: CodingRunResult): boolean {
   return !run.cancelled && run.settled && !run.errorMessage && run.disposition === "settled";
 }
 
+// A fresh provider thread may still repair the very same files (for example
+// after a declined fork). A changed source or workspace invalidates the handoff.
+function invalidRepair(receipt?: StageExecutionReceipt): boolean {
+  return receipt?.status === "failed" || receipt?.continuity === "revision_changed" ||
+    receipt?.continuity === "workspace_changed";
+}
+
 const shotPhases = new Map<string, AuthorShot["phase"]>([
   ["gameplay-action", "action"], ["hud-action", "action"], ["gameplay-start", "start"],
   ["gameplay-before-input", "before input"], ["rear-quarter", "alternate view"],
@@ -1684,7 +1691,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
         ctx.ledger.recordCost({
           entryId: randomUUID(), attemptId: checkpoint.attemptId, projectId, category: "llm",
           provider: run.provider, model: run.modelId, costUsd: run.costUsd, inputTokens: run.inputTokens,
-          outputTokens: run.outputTokens, succeeded: settledAuthor(run),
+          outputTokens: run.outputTokens, succeeded: settledAuthor(run) && !(repairFeedback && invalidRepair(run.stageReceipt)),
           createdAt: new Date().toISOString(),
         });
         return run;
@@ -2309,9 +2316,10 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               try {
                 const recordRun = async (run: CodingRunResult | undefined, repairIndex: number) => {
                   if (run) {
-                    // Desktop reports provisional status and tool retries. Preserve them
-                    // for audit, but never use them to veto a settled author's output.
+                    // Routine tool retries are provisional. A failed repair handoff
+                    // must never become the next author snapshot, even if settled.
                     const provisional = run.stageReceipt ?? authorReceipt;
+                    const rejected = repairIndex > 0 && (invalidRepair(run.stageReceipt) || invalidRepair(authorReceipt));
                     spent += run.costUsd;
                     authorReceipt = {
                       status: settledAuthor(run) ? "pending" : "failed", wallTimeMs: Date.now() - stageStarted,
@@ -2321,8 +2329,10 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       actualProviderId: run.provider, actualModelId: run.modelId, inputTokens: run.inputTokens,
                       outputTokens: run.outputTokens, estimatedCostUsd: run.costUsd,
                     };
-                    if (!settledAuthor(run)) {
-                      unmetNote = run.errorMessage || (run.cancelled ? "Refinement author cancelled." :
+                    if (rejected || !settledAuthor(run)) {
+                      authorReceipt.status = "failed";
+                      unmetNote = run.errorMessage || (rejected ? "Refinement repair failed or its source changed." :
+                        run.cancelled ? "Refinement author cancelled." :
                         `Refinement author did not settle (${run.disposition}).`);
                       return false;
                     }
@@ -2370,8 +2380,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   const candManifest = capturedCandidate &&
                     reviewManifestForEvidence(capturedCandidate.evidence, requiresDualViewport);
                   const expectedSourceRev = candPlaytestRes.preparedSourceDigest;
-                  const sourceMatches = expectedSourceRev && expectedSourceRev === (reviewSource ?? frozenSource) &&
-                    candPlaytestRes.candidateSourceDigest === expectedSourceRev;
+                  const authoredSource = candPlaytestRes.candidateSourceDigest;
+                  const authorMatches = !!authoredSource && authoredSource === (reviewSource ?? frozenSource);
+                  const sourceMatches = authorMatches && expectedSourceRev === authoredSource;
 
                   if (
                     !candPlaytestRes.ok ||
@@ -2397,9 +2408,12 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       : capturedCandidate && (!candManifest || candManifest.artifactDigestHex !== capturedCandidate.artifactDigestHex)
                         ? "evidence_invalid" : "refinement_verification_failed";
                     // Do not retry invalid evidence, tampering, cancellations, or infrastructure errors.
-                    const repairable = (!!sourceMatches || !!reviewSource) && !trackViolation &&
+                    // Engine preparation can change the private build copy. A repair grant
+                    // binds the failed author's files. Promotion still requires both seals.
+                    const repairable = authorMatches && !!expectedSourceRev && !trackViolation &&
                       (buildFailed || (candPlaytestRes.ok && !candPlaytestRes.promotable));
-                    return { ok: false as const, reason, failure, repairable, requiresRecapture: false, candPlaytestRes, expectedSourceRev };
+                    return { ok: false as const, reason, failure, repairable, requiresRecapture: false,
+                      candPlaytestRes, expectedSourceRev: authoredSource };
                   }
                   // A repeated build is final for this edit, even if timing noise
                   // would otherwise offer the author another paid repair.
@@ -2559,9 +2573,6 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     throw new LedgerConflictError("Refinement source changed before repair");
                   }
                   await ctx.store.verifyWorkspaceMatchesSourceRev(candidate.candidateWorkspaceDir, failedSource);
-                  await frozenRound?.cleanup();
-                  frozenRound = undefined;
-                  frozenSource = undefined;
                   if (roundCacheRoot) await rm(roundCacheRoot, { recursive: true, force: true });
                   roundCacheRoot = null;
                   const diagnostic = verified.candPlaytestRes;
@@ -2573,6 +2584,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   entry.waitingFor = "refinement";
                   pulse();
                   run = await candidate.repair({
+                    candidateSourceDigest: failedSource,
                     round: 1, stage: verified.failure === "refinement_build_failed" ? "validation" : "playtest",
                     summary: sanitizeLocalPathsForStorage(verified.reason).slice(0, 4000),
                     details: ["candidateSourceDigest=" + failedSource, ...[...diagnostic.failedAssertions,
@@ -2582,6 +2594,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     screenshotDataUrls: diagnostic.screenshotDataUrls.slice(0, 4),
                   }, failedSource);
                   if (!await recordRun(run, 1)) break;
+                  // On a rejected repair the failure archive must still point to
+                  // the frozen original, never to an untrusted replacement.
+                  await frozenRound?.cleanup();
+                  frozenRound = undefined;
+                  frozenSource = undefined;
                   verified = await verify();
                 }
                 if (!verified.ok) {

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
+import { Three3DEngineAdapter } from "@pressmake/engine-three-3d";
 import { runBlenderInSandbox, verifyBlenderOsSandbox, LocalCasStore, encodePngRgba, generateProceduralGlbBuffer, type PlaytestExecutor } from "@pressmake/core";
 import {
   reviewFailure,
@@ -699,7 +700,8 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
 // evidence relocation, comparison, publication and project storage run on the real Host.
 describe("Background refinement promotion", () => {
   it.each(["win", "second round", "repair", "CAS changed", "crash", "fatal", "cancelled", "unsettled", "no change", "bad build",
-    "head edit", "head pause", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
+    "repair revision_changed", "repair workspace_changed", "repair failed",
+    "prepared build failure", "head edit", "head pause", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
     "head paced", "head missing timing", "head slow", "head required fps", "head fixed fps", "head split fps",
     "head cycle", "head recapture", "head slow tie",
     "head unchanged", "head win", "head loss", "head invalid", "head drift", "head before return",
@@ -735,7 +737,20 @@ describe("Background refinement promotion", () => {
       const pushes: LiveStageProgressSnapshot[] = [];
       const selfChecks: string[] = [];
       let bootstrapCalls = 0;
-      const shouldRetry = ["bad build", "slow mobile", "repair"].includes(scenario);
+      const badBuild = scenario === "bad build" || scenario === "prepared build failure";
+      const rejectedRepair = scenario.startsWith("repair ");
+      const shouldRetry = badBuild || rejectedRepair || ["slow mobile", "repair"].includes(scenario);
+      let preparedDigest: string | undefined;
+      const prepare = Three3DEngineAdapter.prototype.prepareCandidateWorkspace;
+      const preparation = scenario === "prepared build failure" &&
+        vi.spyOn(Three3DEngineAdapter.prototype, "prepareCandidateWorkspace").mockImplementation(async function (
+          this: Three3DEngineAdapter, workspace: string,
+        ) {
+          await prepare.call(this, workspace);
+          if (await readFile(path.join(workspace, "src/main.ts"), "utf8") !== "const broken =") return;
+          await writeFile(path.join(workspace, "src/engine-only.ts"), "export const prepared = true;");
+          preparedDigest = await new LocalCasStore(path.join(dir, ".pressmake", "cas")).computeSourceDigest(workspace);
+        });
       const grants: Array<() => Promise<unknown>> = [];
       const lastRound = scenario === "second round" || scenario === "head slow tie" ? 2 : 1;
       const produced: PersistedAssetJobRecord[] = [];
@@ -779,7 +794,7 @@ describe("Background refinement promotion", () => {
         })));
         return PlaytestEvidenceSchema.parse({
           ...base, visualReviewEvidence: captures.find(c => c.viewport.id === "desktop"), visualReviewManifests: captures,
-          ...(scenario === "repair" && builds.length === 2 ? {
+          ...((scenario === "repair" || rejectedRepair) && builds.length === 2 ? {
             promotable: false, playabilityStatus: "failed",
             assertions: base.assertions.map((item, i) => i ? item : { ...item, passed: false, message: "Control blocked" }),
           } : {}),
@@ -1000,6 +1015,12 @@ describe("Background refinement promotion", () => {
               expect(initialSnapshot?.creationStage).toBe("targeted-refinement");
               const store = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
               const digest = await store.computeSourceDigest(req.workspaceDir);
+              expect(req.repairFeedback.candidateSourceDigest).toBe(digest);
+              if (preparation) {
+                expect(preparedDigest).toMatch(/^[0-9a-f]{64}$/);
+                expect(preparedDigest).not.toBe(digest);
+                expect(await store.readSourceFile(digest, "src/engine-only.ts")).toBeNull();
+              }
               expect(req.repairFeedback.details.filter(d => d.startsWith("candidateSourceDigest=")))
                 .toEqual(["candidateSourceDigest=" + digest]);
               const archive = await loadCreationJobReceipt(dir);
@@ -1035,6 +1056,8 @@ describe("Background refinement promotion", () => {
             if (scenario === "timeout") throw new Error("Provider timed out");
             const stageReceipt = StageExecutionReceiptSchema.parse({
               stage: "targeted-refinement", status: scenario === "win" ? "failed" : "pending",
+              ...(req.repairFeedback && rejectedRepair ? scenario === "repair failed"
+                ? { status: "failed" } : { continuity: scenario.slice("repair ".length) } : {}),
               assignedProviderId: "assigned", assignedModelId: "assigned-model",
               attemptFailures: ["read_file", "pressmake_playtest_candidate"], runId: "round-" + authorBases.length,
               wallTimeMs: 32, updatedAtIso: new Date().toISOString(),
@@ -1058,11 +1081,14 @@ describe("Background refinement promotion", () => {
               const job = await produceStageAsset!(envSpec);
               await writeFile(path.join(req.workspaceDir, job.entries.at(-1)!.glbRelPath), "tampered");
             }
+            if (req.repairFeedback && rejectedRepair) {
+              await writeFile(path.join(req.workspaceDir, "src/other.json"), "{}");
+            }
             if (scenario === "head cycle") {
               await writeFile(path.join(req.workspaceDir, "src/main.ts"), await readFile(path.join(dir, "src/main.ts")));
             } else if (scenario !== "no change" && scenario !== "head unchanged") {
               const main = path.join(req.workspaceDir, "src/main.ts");
-              await writeFile(main, scenario === "bad build" ? "const broken =" :
+              await writeFile(main, badBuild ? "const broken =" :
                 await readFile(main, "utf8") + "\nconsole.info('refinement " + (withAssets || scenario === "head slow tie" ? authorBases.length : req.baseRevision) + "');\n");
             }
             return { attemptId: req.attemptId, disposition: "settled",
@@ -1342,6 +1368,18 @@ describe("Background refinement promotion", () => {
           actualProviderId: "antigravity-cli", actualModelId: "gemini-4-neon", inputTokens: 385626, outputTokens: 107029,
           attemptFailures: ["read_file", "pressmake_playtest_candidate"], estimatedCostUsd: 0.25 * authorBases.length,
         });
+        if (rejectedRepair) {
+          expect(stage).toMatchObject({ status: "failed", outcome: "refinement_author_failed" });
+          expect(receipt.runs?.at(-1)).toMatchObject({ status: "failed", repairIndex: 1 });
+          expect(receipt.refinementFailures).toHaveLength(2);
+          expect(receipt.refinementFailures![1]!.candidateSourceRev).toBe(receipt.refinementFailures![0]!.candidateSourceRev);
+          expect(builds).toHaveLength(2);
+          expect(pairs).toEqual([]);
+          expect(commits).toEqual([]);
+          expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 1, casVersion: 1 });
+          await expect(readFile(path.join(dir, "src/other.json"))).rejects.toMatchObject({ code: "ENOENT" });
+          return;
+        }
         if (scenario === "repair") {
           expect(receipt.activeDraftRevision, stage?.unmetNote).toBe(2);
           expect(commits).toHaveLength(1);
@@ -1372,7 +1410,7 @@ describe("Background refinement promotion", () => {
           const expectedOutcome = ["critic offline", "invalid candidate review"].includes(scenario) ? "critic_unavailable"
             : scenario === "tie" ? "comparison_tied"
             : scenario === "regression" ? "refinement_regressed" : scenario === "slow mobile" ? "performance_regressed"
-            : scenario === "timeout" ? "refinement_timeout" : scenario === "bad build" ? "refinement_build_failed"
+            : scenario === "timeout" ? "refinement_timeout" : badBuild ? "refinement_build_failed"
             : scenario === "invalid frames" ? "evidence_invalid"
             : authorFailed ? "refinement_author_failed" : "refinement_verification_failed";
           expect(stage?.outcome, stage?.unmetNote).toBe(expectedOutcome);
@@ -1382,7 +1420,7 @@ describe("Background refinement promotion", () => {
             candidateSourceRev: expect.stringMatching(/^[0-9a-f]{64}$/) });
           if (scenario === "tampered GLB") expect(failure?.assetJobKeys.length).toBe(1);
           if (scenario === "regression") expect(failure?.comparison?.winner).toBe("A");
-          if (scenario === "bad build") {
+          if (badBuild) {
             expect(failure!.candidateSourceRev).not.toBe(failure!.baselineSourceRev);
             const cas = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
             const restored = await cas.createIsolatedStagingFromSourceRev(failure!.candidateSourceRev!);
@@ -1477,6 +1515,7 @@ describe("Background refinement promotion", () => {
           expect(authorBases).toHaveLength(2);
         }
       } finally {
+        if (preparation) preparation.mockRestore();
         await host.close();
         await rm(dir, { recursive: true, force: true });
       }
