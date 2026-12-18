@@ -70,6 +70,7 @@ vi.mock("electron", async () => {
     isAttached() { return this.attached; }
     async sendCommand(method: string, params?: Record<string, unknown>) {
       mockBehavior.customHarness?.cdp?.(method, params, this.owner);
+      if (method === "Page.captureScreenshot") return { data: mockPngBytes.bytes.toString("base64") };
       if (method === "Runtime.evaluate") {
         const expr = String(params?.expression ?? "");
         const custom = mockBehavior.customHarness?.evaluate?.(expr, this.owner);
@@ -198,11 +199,12 @@ vi.mock("electron", async () => {
     }
   }
 
-  class MockBrowserWindow {
+  class MockBrowserWindow extends EventEmitter {
     webContents: MockWebContents;
     private destroyed = false;
     private readonly owner: { id: number; url: string; width: number; height: number; state: Record<string, unknown> };
     constructor(private readonly opts: { width: number; height: number; enableLargerThanScreen?: boolean }) {
+      super();
       browserWindowInstances.count += 1;
       this.owner = { id: browserWindowInstances.count, url: "", width: opts.width, height: opts.height, state: {} };
       this.webContents = new MockWebContents(this.owner);
@@ -267,6 +269,46 @@ function makeRichPng(width = 64, height = 64): Buffer {
   }
   return encodePngRgba({ width, height, rgba });
 }
+
+it("drives interactive chords with mapped CDP key values, modifier bits, native samples and reverse release", async () => {
+  const outDir = await mkdtemp(path.join(os.tmpdir(), "pm-input-cdp-"));
+  const manager = new ElectronPlaytestRunner().createPlaySessionManager();
+  const events: Record<string, unknown>[] = [];
+  const previous = mockPngBytes.bytes;
+  try {
+    const html = "<body>Input";
+    await writeFile(path.join(outDir, "index.html"), html);
+    const hashed = normalizeAndHashManifest({
+      schemaVersion: 1, engineId: "phaser-2d", entry: "index.html", servingProfile: "standard-static",
+      files: [{ path: "index.html", bytes: html.length, sha256Hex: sha256Hex(html), contentType: "text/html; charset=utf-8" }],
+      totalBytes: html.length,
+    });
+    mockPngBytes.bytes = makeRichPng();
+    mockBehavior.customHarness = { cdp(method, args) {
+      if (method === "Input.dispatchKeyEvent") events.push(args!);
+    } };
+    const { sessionId } = await manager.open({ artifact: {
+      manifest: hashed.canonicalManifest, artifactDigestHex: hashed.artifactDigestHex,
+      artifactDigestLabel: hashed.artifactDigestLabel, outDir, durationMs: 1, warnings: [],
+    } });
+    const result = await manager.act({ sessionId, actions: [
+      { type: "chord", codes: ["KeyZ", "ShiftRight"], holdMs: 20, samples: [{ phase: "held" }] },
+    ] });
+    expect(result.failedStep).toBeUndefined();
+    expect(result.screenshotDataUrls?.[0]).toBe("data:image/png;base64," + mockPngBytes.bytes.toString("base64"));
+    expect(result.actionResults[0]?.samples?.[0]?.frameIndex).toBe(0);
+    expect(events).toMatchObject([
+      { type: "rawKeyDown", code: "ShiftRight", key: "Shift", location: 2, modifiers: 8 },
+      { type: "rawKeyDown", code: "KeyZ", key: "Z", windowsVirtualKeyCode: 90, modifiers: 8 },
+      { type: "keyUp", code: "KeyZ", modifiers: 8 }, { type: "keyUp", code: "ShiftRight", modifiers: 0 },
+    ]);
+  } finally {
+    await manager.closeAll();
+    mockBehavior.customHarness = null;
+    mockPngBytes.bytes = previous;
+    await rm(outDir, { recursive: true, force: true });
+  }
+});
 
 describe("Electron generic restart sampling", () => {
   it.each([15, 18])("stops on the first shared tick after restart at %i and rejects real drift", async startTick => {

@@ -1,6 +1,6 @@
 import { prepareBlenderSource, stageModelPlan, type BlenderSourceOptions } from "@pressmake/core";
 import { createTempWorkspace } from "@pressmake/core";
-import { mediaBlocked } from "@pressmake/protocol";
+import { InteractiveInputSchema, checkInputSamples, mediaBlocked, type InteractiveInput } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import { lstat, readFile, rm } from "node:fs/promises";
 import path from "node:path";
@@ -216,20 +216,7 @@ export type PlaySessionInputStep =
       button?: "left" | "right" | "middle";
       doubleClick?: boolean;
     }
-  | {
-      type: "key";
-      code: string;
-      holdMs?: number;
-    }
-  | {
-      type: "drag";
-      fromX: number;
-      fromY: number;
-      toX: number;
-      toY: number;
-      steps?: number;
-      holdMs?: number;
-    }
+  | InteractiveInput
   | {
       type: "wait";
       ms: number;
@@ -289,6 +276,8 @@ export interface UnifiedHostPlaySessionOutput {
     detail?: string;
     error?: string;
     debugSupported?: boolean;
+    samples?: import("@pressmake/protocol").InteractiveInputSample[];
+    releaseElapsedMs?: number;
     result?: unknown;
   }>;
   uiLayoutAudit?: Record<string, unknown>;
@@ -297,7 +286,8 @@ export interface UnifiedHostPlaySessionOutput {
   visualMetrics?: Record<string, unknown>;
   motionDeltas?: number[];
   screenshotDataUrls?: string[];
-  frameMetadata?: Array<{ sourceWidth: number; sourceHeight: number; cssWidth: number; cssHeight: number; dpr: number; timestampMs: number }>;
+  frameMetadata?: Array<{ sourceWidth: number; sourceHeight: number; cssWidth: number; cssHeight: number; dpr: number; timestampMs: number;
+    actionIndex?: number; sampleIndex?: number }>;
   firstError?: { message: string; kind: string };
   failedStep?: { index: number; type: string; error?: string };
   consoleErrors?: string[];
@@ -463,6 +453,8 @@ export interface UnifiedHostToolCallbacks {
   ) => Promise<TtsGenerationResult | SpeechAssetGenerationOutcome>;
   generateSfx?: (args: UnifiedHostGenerateSfxArgs) => Promise<AudioAssetGenerationOutcome>;
   generateMusic?: (args: UnifiedHostGenerateMusicArgs) => Promise<AudioAssetGenerationOutcome>;
+  /** Host intent at registration. A wired callback can report an unavailable retained provider. */
+  audioProviders?: Partial<Record<"sfx" | "music", import("./unified-tools.js").UnifiedAudioProviderInfo | null | undefined>>;
   authorizeProceduralAudio?: (capability: "sfx" | "music") => void;
   generateModel3d?: (args: UnifiedHostGenerateModel3dArgs) => Promise<Model3dGenerationOutcome>;
   mediaOperationScope?: string;
@@ -572,6 +564,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "pressmake_inspect_glb",
   "pressmake_blender_status",
   "blender_capabilities",
+  "describe_action",
   "pressmake_list_art_kit",
   "godot_status",
   "pressmake_ask_questionnaire",
@@ -637,7 +630,7 @@ export function normalizeDirectorSpecInput(raw: unknown): {
   };
 }
 
-function parsePlaySessionInputSteps(rawActions: unknown): PlaySessionInputStep[] {
+function parsePlaySessionInputSteps(rawActions: unknown, textOnly: boolean): PlaySessionInputStep[] {
   if (!Array.isArray(rawActions) || rawActions.length === 0 || rawActions.length > 25) {
     throw new Error("actions must be a non-empty array with at most 25 steps");
   }
@@ -648,6 +641,9 @@ function parsePlaySessionInputSteps(rawActions: unknown): PlaySessionInputStep[]
       throw new Error(`actions[${i}] must be an object with a string type`);
     }
     const t = rec.type;
+    if (rec.samples !== undefined && t !== "chord" && t !== "key" && t !== "drag") {
+      throw new Error(`actions[${i}] samples require key, chord or drag`);
+    }
     if (t === "click") {
       const selector = typeof rec.selector === "string" && rec.selector.trim() ? rec.selector.trim() : undefined;
       const label = typeof rec.label === "string" && rec.label.trim() ? rec.label.trim() : undefined;
@@ -675,39 +671,13 @@ function parsePlaySessionInputSteps(rawActions: unknown): PlaySessionInputStep[]
         ...(button ? { button } : {}),
         ...(typeof rec.doubleClick === "boolean" ? { doubleClick: rec.doubleClick } : {}),
       });
-    } else if (t === "key") {
-      const code = typeof rec.code === "string" ? rec.code.trim() : "";
-      if (!code) throw new Error(`actions[${i}].code must be a non-empty key code`);
-      if (rec.holdMs !== undefined && (typeof rec.holdMs !== "number" || !Number.isFinite(rec.holdMs) || rec.holdMs < 0 || rec.holdMs > 4000)) {
-        throw new Error(`actions[${i}].holdMs must be between 0 and 4000`);
-      }
-      steps.push({
-        type: "key",
-        code,
-        ...(rec.holdMs !== undefined ? { holdMs: Math.round(rec.holdMs) } : {}),
-      });
-    } else if (t === "drag") {
-      for (const k of ["fromX", "fromY", "toX", "toY"] as const) {
-        const v = rec[k];
-        if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 1) {
-          throw new Error(`actions[${i}].${k} must be a finite number in [0, 1]`);
-        }
-      }
-      if (rec.steps !== undefined && (typeof rec.steps !== "number" || !Number.isInteger(rec.steps) || rec.steps < 1 || rec.steps > 60)) {
-        throw new Error(`actions[${i}].steps must be an integer between 1 and 60`);
-      }
-      if (rec.holdMs !== undefined && (typeof rec.holdMs !== "number" || !Number.isFinite(rec.holdMs) || rec.holdMs < 0 || rec.holdMs > 4000)) {
-        throw new Error(`actions[${i}].holdMs must be between 0 and 4000`);
-      }
-      steps.push({
-        type: "drag",
-        fromX: rec.fromX as number,
-        fromY: rec.fromY as number,
-        toX: rec.toX as number,
-        toY: rec.toY as number,
-        ...(rec.steps !== undefined ? { steps: rec.steps as number } : {}),
-        ...(rec.holdMs !== undefined ? { holdMs: Math.round(rec.holdMs as number) } : {}),
-      });
+    } else if (t === "key" || t === "chord" || t === "drag") {
+      const parsed = InteractiveInputSchema.safeParse(rec);
+      if (!parsed.success) throw new Error(`actions[${i}] ${parsed.error.message}`);
+      const input = parsed.data;
+      if (input.holdMs !== undefined) input.holdMs = Math.round(input.holdMs);
+      if (textOnly) for (const sample of input.samples ?? []) sample.screenshot = false;
+      steps.push(input);
     } else if (t === "wait") {
       if (typeof rec.ms !== "number" || !Number.isFinite(rec.ms) || rec.ms < 0 || rec.ms > 5000) {
         throw new Error(`actions[${i}].ms must be between 0 and 5000`);
@@ -747,6 +717,7 @@ function parsePlaySessionInputSteps(rawActions: unknown): PlaySessionInputStep[]
       throw new Error(`Unsupported actions[${i}].type: ${t}`);
     }
   }
+  checkInputSamples(steps);
   return steps;
 }
 
@@ -764,9 +735,9 @@ function imageDimensions(url: string) {
 }
 
 function verificationImages(urls: readonly string[] | undefined, args: Record<string, unknown>,
-  metadata?: UnifiedHostPlaySessionOutput["frameMetadata"]) {
+  metadata?: UnifiedHostPlaySessionOutput["frameMetadata"], maxImages = 4) {
   const frames: Record<string, unknown>[] = [];
-  const images = (urls ?? []).slice(0, 4).flatMap((url, index) => {
+  const images = (urls ?? []).slice(0, maxImages).flatMap((url, index) => {
     const image = parseImageDataUrl(url);
     if (!image) return [];
     const source = imageDimensions(url);
@@ -1673,17 +1644,7 @@ async function finishMediaTool(
  * Returns the exact Codex `dynamicTools` specification list for the current project & execution mode.
  * In `plan` mode, ONLY strictly read-only inspection + questionnaire + plan submission tools are exposed!
  */
-type ToolAvailability = {
-  mode: UnifiedHostToolContext["mode"];
-  engineId?: string | undefined;
-  toolSurface?: HostToolSurface | undefined;
-  callbacks?:
-    | (Partial<Record<keyof UnifiedHostToolCallbacks, unknown>> & {
-        godot?: { probeStatus?: unknown; runHeadless?: unknown; exportWeb?: unknown } | undefined;
-        toolSurface?: HostToolSurface | undefined;
-      })
-    | undefined;
-};
+type ToolAvailability = import("./operation-registry.js").OperationAvailabilityContext;
 
 export function buildCodexDynamicToolSpecs<T extends ToolAvailability>(ctx: T): CodexDynamicToolSpec[] {
   return DEFAULT_OPERATION_REGISTRY.buildToolSpecsForSurface(ctx, { defaultSurface: "legacy" });
@@ -2548,6 +2509,12 @@ async function executeHostOperation(
     if (canonicalOperationId === "context.blender_capabilities") return executeBlenderCapabilitiesOperation(ctx, rawArgs);
     if (canonicalOperationId === "asset.compile_environment_asset") return executeCompileEnvironmentAssetOperation(ctx, rawArgs);
     if (canonicalOperationId === "asset.run_blender_asset_job") return executeRunBlenderAssetJobOperation(ctx, rawArgs);
+    if (canonicalOperationId === "context.describe_action") {
+      const details = DEFAULT_OPERATION_REGISTRY.describeAction(ctx, String(rawArgs.tool), String(rawArgs.targetAction));
+      if (!details) throw new Error("Action is not available in this session. Use the tool's listed actions.");
+      return { ok: true, text: JSON.stringify(details), details };
+    }
+
     if (canonicalOperationId === "context.stage_context") {
       const readOpt = async (rel: string) => {
         try {
@@ -2685,7 +2652,7 @@ async function executeHostOperation(
           playArgs.sceneId = rawArgs.sceneId.trim();
         }
       } else if (actionRaw === "act") {
-        playArgs.actions = parsePlaySessionInputSteps(rawArgs.actions);
+        playArgs.actions = parsePlaySessionInputSteps(rawArgs.actions, rawArgs.includeScreenshot === false);
       } else if (actionRaw === "capture") {
         if (rawArgs.burstCount !== undefined) {
           if (typeof rawArgs.burstCount !== "number" || !Number.isInteger(rawArgs.burstCount) || rawArgs.burstCount < 1 || rawArgs.burstCount > 4) {
@@ -2705,7 +2672,7 @@ async function executeHostOperation(
       const textOnly = rawArgs.includeScreenshot === false || actionRaw === "close";
       const { screenshotDataUrls, frameMetadata, ...restOut } = out;
       const { images, frames } = textOnly ? { images: [], frames: [] }
-        : verificationImages(screenshotDataUrls, rawArgs, frameMetadata);
+        : verificationImages(screenshotDataUrls, rawArgs, frameMetadata, actionRaw === "act" ? 5 : 4);
       const failedStep = out.failedStep ?? out.actionResults?.find(step => !step.ok);
       const problem = failedStep?.error ?? out.firstError?.message ?? out.pageErrors?.[0] ?? out.consoleErrors?.[0];
       const summaryObj = {

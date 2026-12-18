@@ -21,7 +21,7 @@ export const UNIFIED_TOOL_NAMES = QUARANTINED_UNIFIED_TOOL_NAMES;
 
 export type UnifiedToolName = (typeof UNIFIED_TOOL_NAMES)[number];
 
-export type ContextToolAction = "stage_context" | "blender_status" | "blender_capabilities" | "art_kit_list";
+export type ContextToolAction = "describe_action" | "stage_context" | "blender_status" | "blender_capabilities" | "art_kit_list";
 
 export type AssetReadOnlyAction =
   | "library_search"
@@ -55,6 +55,7 @@ export type GodotToolAction = "status" | "run_headless" | "export_web";
 
 export const CONTEXT_TOOL_ACTIONS: readonly ContextToolAction[] = [
   "stage_context",
+  "describe_action",
   "blender_status",
   "blender_capabilities",
   "art_kit_list",
@@ -141,6 +142,7 @@ export type UnifiedToolAvailability = {
     | (Partial<Record<keyof UnifiedHostToolCallbacks, unknown>> & {
         godot?: { probeStatus?: unknown; runHeadless?: unknown; exportWeb?: unknown } | undefined;
         toolSurface?: HostToolSurface | undefined;
+        audioProviders?: UnifiedHostToolCallbacks["audioProviders"];
       })
     | undefined;
 };
@@ -181,7 +183,7 @@ export function buildUnifiedHostTools<T extends UnifiedToolAvailability>(ctx: T)
 }
 
 function isProceduralAudioProvider(info: UnifiedAudioProviderInfo | null | undefined): boolean {
-  return info?.protocol === "procedural-wav" || info?.providerId === "pressmake-procedural";
+  return info?.intentState === "built-in" || info?.protocol === "procedural-wav" || info?.providerId === "pressmake-procedural";
 }
 
 function extractRegisteredActionEnum(spec: CodexDynamicToolSpec): string[] {
@@ -209,20 +211,21 @@ export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx
       const actions = extractRegisteredActionEnum(spec);
       const hasSfx = actions.includes("sfx");
       const hasMusic = actions.includes("music");
-      const sfxInfo = ctx.audioProviders?.sfx;
-      const musicInfo = ctx.audioProviders?.music;
+      const providers = ctx.audioProviders ?? ctx.callbacks?.audioProviders;
+      const sfxInfo = providers?.sfx;
+      const musicInfo = providers?.music;
       const sfxUnavailable = !ctx.blockedMediaKinds?.includes("sfx") && sfxInfo?.intentState === "unavailable";
       const musicUnavailable = !ctx.blockedMediaKinds?.includes("music") && musicInfo?.intentState === "unavailable";
       const hasExternalSfx =
         hasSfx &&
         !sfxUnavailable &&
-        (ctx.audioProviders === undefined
+        (providers === undefined
           ? true
           : Boolean(sfxInfo) && !isProceduralAudioProvider(sfxInfo));
       const hasExternalMusic =
         hasMusic &&
         !musicUnavailable &&
-        (ctx.audioProviders === undefined
+        (providers === undefined
           ? true
           : Boolean(musicInfo) && !isProceduralAudioProvider(musicInfo));
       if (hasExternalSfx || hasExternalMusic) {

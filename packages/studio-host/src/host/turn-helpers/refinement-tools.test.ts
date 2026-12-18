@@ -28,15 +28,20 @@ it("rebuilds private sessions from fresh digests, replays successful input only 
   const play = grant.callbacks.playSession;
   try {
     await play({ action: "open", seed: 0, viewport: "mobile", sceneId: "start" });
-    const actions = [{ type: "click" as const, x: 0.2, y: 0.4 }];
+    const actions = [{ type: "click" as const, x: 0.2, y: 0.4 },
+      { type: "chord" as const, codes: ["KeyW", "Space"], downMs: [0, 40], holdMs: 100,
+        samples: [{ phase: "held" as const, offsetMs: 60 }, { phase: "after" as const, offsetMs: 50 }] },
+    ];
     await play({ action: "act", sessionId: "s1", actions });
     digest = "two";
     await expect(play({ action: "capture", sessionId: "s1", expectedCandidateSourceRev: "one" })).rejects.toThrow(/Stale/);
     const image = await play({ action: "capture", sessionId: "s1", replayOnRefresh: true });
-    expect(image).toMatchObject({ sessionId: "s2", refreshedFrom: "s1", replayedSteps: 1,
+    expect(image).toMatchObject({ sessionId: "s2", refreshedFrom: "s1", replayedSteps: 2,
       candidateSourceDigest: "two", artifactDigestHex: "build-two", screenshotDataUrls: ["s2-frame"] });
     expect(handle.mock.calls[2]?.[0]).toMatchObject({ action: "open", seed: 0, viewport: "mobile", sceneId: "start" });
-    expect(handle.mock.calls[4]?.[0]).toMatchObject({ action: "act", sessionId: "s2", actions });
+    expect(handle.mock.calls[4]?.[0]).toMatchObject({ action: "act", sessionId: "s2", actions: [
+      actions[0], { ...actions[1], samples: [{ phase: "after", offsetMs: 50, screenshot: false }] },
+    ] });
     await expect(play({ action: "inspect", sessionId: "s1" })).resolves.toMatchObject({ ok: false });
     digest = "three";
     await expect(play({ action: "inspect", sessionId: "s2" })).resolves.toMatchObject({ sessionId: "s3", replayedSteps: 0 });

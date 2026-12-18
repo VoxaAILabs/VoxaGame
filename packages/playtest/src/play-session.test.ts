@@ -2,6 +2,7 @@ import { runInNewContext } from "node:vm";
 import { resolveRunnerWebglPolicy } from "./browser.js";
 import { effectiveWebGLRequirement, IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN } from "./core-assertions.js";
 import * as png from "./png.js";
+import { createInputScope, runTimedInput } from "./timed-input.js";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -358,6 +359,214 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
       await managers.pop()!.closeAll().catch(() => {});
     }
     await rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it("sees trusted overlapping input, short-lived pixels and touch travel in the same Chromium session", async () => {
+    const artifact = await buildHtmlArtifact(tmpRoot, `<!doctype html>
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      <style>html {touch-action:none;background:#010203}</style><body><script>
+      const keys = new Set(), log = [];
+      let tick = 0, travel = 0, touching = false;
+      const overlap = () => keys.has("KeyW") && keys.has("Space");
+      function draw() {
+        tick++;
+        document.documentElement.style.background = overlap() ? "#f31c02" : touching ? "#03e504" : "#010203";
+      }
+      onkeydown = e => { if (e.isTrusted) { keys.add(e.code); log.push("+" + e.code); draw(); } };
+      addEventListener("keydown", e => { if (e.code === "KeyB") dispatchEvent(new Event("blur")); });
+      onkeyup = e => { keys.delete(e.code); log.push("-" + e.code); draw(); };
+      addEventListener("touchstart", e => { touching = e.isTrusted; draw(); });
+      addEventListener("touchmove", e => { travel = e.touches[0].clientX; draw(); });
+      addEventListener("touchend", () => { touching = false; draw(); });
+      addEventListener("touchcancel", () => { touching = false; draw(); });
+      window.__PRESSMAKE__ = { getSnapshot: () => ({ schemaVersion:1, phase:"playing", sceneId:"main",
+        tick, seed:7, metrics:{ overlap:overlap(), w:keys.has("KeyW"), touching, travel }, objects:[], recentEvents:log }) };
+      </script>`);
+    const manager = new PlaytestSessionManager({ headless: true });
+    managers.push(manager);
+    const { sessionId } = await manager.open({ artifact });
+    const result = await manager.act({ sessionId, actions: [{
+      type: "chord", codes: ["KeyW", "Space"], downMs: [0, 120], upMs: [520, 350], holdMs: 520,
+      samples: [
+        { phase: "held", offsetMs: 0, screenshot: false }, { phase: "held", offsetMs: 125 },
+        { phase: "held", offsetMs: 390, screenshot: false }, { phase: "release" },
+        { phase: "after", offsetMs: 40, screenshot: false },
+      ],
+    }] });
+    expect(result.failedStep).toBeUndefined();
+    const samples = result.actionResults[0]!.samples!;
+    expect(result.snapshot?.recentEvents).toEqual(["+KeyW", "+Space", "-Space", "-KeyW"]);
+    expect(samples.map(s => [s.snapshot?.metrics.w, s.snapshot?.metrics.overlap])).toEqual([
+      [true, false], [true, true], [true, false], [false, false], [false, false],
+    ]);
+    expect(samples.map(s => s.frameIndex)).toEqual([undefined, 0, undefined, 1, undefined]);
+    expect(samples.map(s => s.snapshot?.tick)).toEqual([1, 2, 3, 4, 4]);
+    expect(result.frameMetadata).toMatchObject([
+      { sourceWidth: 1280, actionIndex: 0, sampleIndex: 1 }, { sampleIndex: 3 }, { sourceWidth: 1280 },
+    ]);
+    const color = (url: string) => [...png.decodeStandardPngRgba(Buffer.from(url.split(",")[1]!, "base64"))!.pixels.slice(0, 3)];
+    expect(result.screenshotDataUrls!.map(color)).toEqual([[243, 28, 2], [1, 2, 3], [1, 2, 3]]);
+
+    // A page-side blur cancels the current chord. Reuse the actual renderer and
+    // inspect its event history to verify the browser received both releases.
+    await expect(manager.act({ sessionId, actions: [
+      { type: "chord", codes: ["KeyW", "KeyB"], holdMs: 4000 },
+    ] })).rejects.toMatchObject({ name: "AbortError" });
+    const next = await manager.act({ sessionId, actions: [] });
+    expect(next.snapshot?.recentEvents.slice(-4)).toEqual(["+KeyW", "+KeyB", "-KeyB", "-KeyW"]);
+    expect(next.snapshot?.metrics.w).toBe(false);
+
+    const touch = await manager.act({ sessionId, actions: [
+      { type: "viewport", viewport: "mobile" },
+      { type: "drag", fromX: 0.1, fromY: 0.5, toX: 0.9, toY: 0.5, durationMs: 500, steps: 4,
+        samples: [{ phase: "held", offsetMs: 250 }, { phase: "release", screenshot: false }] },
+    ] });
+    expect(touch.failedStep).toBeUndefined();
+    const [moving, lifted] = touch.actionResults[1]!.samples!;
+    expect(moving?.snapshot?.metrics.touching).toBe(true);
+    expect(moving?.snapshot?.metrics.travel).toBeGreaterThan(39);
+    expect(moving?.snapshot?.metrics.travel).toBeLessThan(351);
+    expect(lifted?.snapshot?.metrics.touching).toBe(false);
+    expect(touch.screenshotDataUrls!.map(color)).toEqual([[3, 229, 4], [1, 2, 3]]);
+    expect(touch.frameMetadata?.[0]).toMatchObject({ actionIndex: 1, sourceWidth: 390 });
+  });
+
+  it.each(["abort", "close", "blur", "error", "timeout"])("releases outstanding input before disposal on %s", async reason => {
+    const artifact = await buildHtmlArtifact(tmpRoot, "<body>test");
+    const controller = new AbortController();
+    const started = gate();
+    const log: string[] = [];
+    const page = stubPage(async () => { log.push("close"); });
+    let blur: (() => void) | undefined;
+    page.onInputBlur = cancel => { blur = cancel; return () => { blur = undefined; }; };
+    page.key = async (code, down, bits) => {
+      log.push([code, down ? "+" : "-", bits].join(""));
+      if (down && code === "KeyZ") {
+        started.release();
+        if (reason === "error") throw new Error("dispatch failed after delivery");
+      }
+    };
+    const manager = new PlaytestSessionLifecycle({ openPage: async () => page });
+    managers.push(manager);
+    const { sessionId } = await manager.open({ artifact });
+    const deadline = new AbortController();
+    const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    try {
+      const act = manager.act({ sessionId, signal: controller.signal, actions: [
+        { type: "chord", codes: ["KeyZ", "ShiftRight"], holdMs: 4000 },
+      ] });
+      await started.ready;
+      if (reason === "error") {
+        expect((await act).failedStep?.error).toContain("dispatch failed");
+      } else {
+        const rejected = expect(act).rejects.toThrow(reason === "timeout" ? /timed out/ : /abort/i);
+        if (reason === "close") await manager.close(sessionId);
+        if (reason === "abort") controller.abort();
+        if (reason === "timeout") deadline.abort();
+        if (reason === "blur") blur!();
+        await rejected;
+      }
+      expect(log.slice(0, 4)).toEqual(["ShiftRight+8", "KeyZ+8", "KeyZ-8", "ShiftRight-0"]);
+    } finally { timer.mockRestore(); }
+  });
+
+  it("attempts every key up and retires a page that rejects a release", async () => {
+    const events: string[] = [];
+    const page = stubPage(async () => { events.push("closed"); });
+    page.key = async (code, down) => {
+      if (down) return;
+      events.push(code);
+      if (code === "Space") throw new Error("lost release acknowledgement");
+    };
+    const manager = new PlaytestSessionLifecycle({ openPage: async () => page });
+    managers.push(manager);
+    const { sessionId } = await manager.open({ artifact: await buildHtmlArtifact(tmpRoot, "<body>test") });
+    await expect(manager.act({ sessionId, actions: [
+      { type: "chord", codes: ["KeyW", "Space"], holdMs: 0 },
+    ] })).rejects.toThrow(/release failed/);
+    expect(events).toEqual(["Space", "KeyW", "closed"]);
+    expect(manager.listSessionIds()).toEqual([]);
+  });
+
+  it("dispatches touchEnd even when touchStart rejects after reaching the page", async () => {
+    const page = stubPage(async () => {});
+    const events: string[] = [];
+    page.pointer = async ({ params }) => {
+      events.push(params.type);
+      if (params.type === "touchStart") throw new Error("touch rejected");
+    };
+    const manager = new PlaytestSessionLifecycle({ openPage: async () => page });
+    managers.push(manager);
+    const { sessionId } = await manager.open({ artifact: await buildHtmlArtifact(tmpRoot, "<body>test"), viewport: "mobile" });
+    const result = await manager.act({ sessionId, actions: [{ type: "drag", fromX: 0, fromY: 0, toX: 1, toY: 1 }] });
+    expect(result.failedStep?.error).toContain("touch rejected");
+    expect(events).toEqual(["touchStart", "touchEnd"]);
+  });
+
+  it("schedules staggered edges on one input clock even with nonzero dispatch cost", async () => {
+    const page = stubPage(async () => {});
+    const edges: [string, number][] = [];
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      page.key = async (code, down) => {
+        edges.push([(down ? "+" : "-") + code, now]);
+        now += 3;
+      };
+      const scope = createInputScope(page, false, new AbortController().signal);
+      await runTimedInput(scope, {
+        type: "chord", codes: ["KeyW", "Space"], downMs: [0, 20], upMs: [60, 40], holdMs: 60,
+        samples: [{ phase: "held", offsetMs: 25 }, { phase: "release" }, { phase: "after", offsetMs: 20 }],
+      }, (x, y) => ({ x, y }), async ms => { now += ms; }, (sample, elapsed) => edges.push([sample.phase, elapsed()]));
+      expect(edges).toEqual([
+        ["+KeyW", 0], ["+Space", 20], ["held", 25], ["-Space", 40], ["-KeyW", 60],
+        ["release", 63], ["after", 83],
+      ]);
+    } finally { clock.mockRestore(); }
+  });
+
+  it.each(["desktop", "mobile"] as const)("cancels an active %s drag before closing its page", async viewport => {
+    const events: string[] = [];
+    const moved = gate();
+    const page = stubPage(async () => { events.push("close"); });
+    page.pointer = async ({ params }) => {
+      events.push(params.type);
+      if (params.type === "touchMove" || params.type === "mouseMoved") moved.release();
+    };
+    const manager = new PlaytestSessionLifecycle({ openPage: async () => page });
+    managers.push(manager);
+    const { sessionId } = await manager.open({ artifact: await buildHtmlArtifact(tmpRoot, "<body>test"), viewport });
+    const cancel = new AbortController();
+    const act = manager.act({ sessionId, signal: cancel.signal, actions: [
+      { type: "drag", fromX: 0.2, fromY: 0.5, toX: 0.8, toY: 0.5, holdMs: 4000 },
+    ] });
+    await moved.ready;
+    cancel.abort();
+    await expect(act).rejects.toMatchObject({ name: "AbortError" });
+    expect(events).toEqual(viewport === "mobile" ? ["touchStart", "touchMove", "touchEnd", "close"]
+      : ["mousePressed", "mouseMoved", "mouseReleased", "close"]);
+  });
+
+  it("does not serialize input deadlines behind a pending held PNG", async () => {
+    const page = stubPage(async () => {});
+    const pending = gate();
+    const released = gate();
+    const image = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(255) });
+    page.captureInputFrame = async () => { await pending.ready; return image; };
+    page.capture = async () => image;
+    page.key = async (code, down) => { if (code === "Space" && !down) released.release(); };
+    const manager = new PlaytestSessionLifecycle({ openPage: async () => page });
+    managers.push(manager);
+    const { sessionId } = await manager.open({ artifact: await buildHtmlArtifact(tmpRoot, "<body>test") });
+    const act = manager.act({ sessionId, actions: [
+      { type: "key", code: "KeyW", holdMs: 25, samples: [{ phase: "held" }] },
+      { type: "key", code: "Space", holdMs: 10 },
+    ] });
+    await released.ready;
+    pending.release();
+    const result = await act;
+    expect(result.screenshotDataUrls).toHaveLength(2);
+    expect(result.actionResults[0]?.samples?.[0]).toMatchObject({ phase: "held", heldCodes: ["KeyW"], frameIndex: 0, captureCrossedRelease: true });
   });
 
   it("keeps optional camera samples separate from main frames and compares only aligned replays", async () => {
