@@ -304,77 +304,66 @@ function frameViewportBucket(frameId: string): "desktop" | "mobile" | "mobile-la
   return "other";
 }
 
-function selectPairedManifestFrameIndices(
-  frames: VisualReviewEvidenceManifest["frames"],
-  maxFrames: number,
-): number[] {
-  const limit = Math.max(1, Math.min(MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE, Math.floor(maxFrames)));
-  if (frames.length <= limit) {
-    return frames.map((_, index) => index);
+type ReviewFrame = VisualReviewEvidenceManifest["frames"][number];
+
+// The host prefixes each merged frame with viewport geometry, backend and an
+// ordinal. The ordinal is local to the capture, never part of its identity.
+function pairedSlots(frames: ReviewFrame[], sameTrace: boolean) {
+  const slots = new Map<string, { index: number; bucket: ReturnType<typeof frameViewportBucket>;
+    kind: ReviewFrame["kind"]; action: boolean }>();
+  for (const [index, frame] of frames.entries()) {
+    const bucket = frameViewportBucket(frame.id);
+    const viewport = frame.id.match(/^(desktop|mobile(?:-landscape)?)-\d+-\d+-/)?.[0] ?? bucket;
+    const phase = frame.id.match(/(?:^|-)(clean-action|clean-playing|clean-canvas|hud-action|hud-playing|burst-before-input)$/)?.[1];
+    // Only named phases may tolerate observed tick jitter under a verified
+    // common plan. Ambiguous duplicates cannot be paired by list position.
+    if (!sameTrace && !frame.cameraLabel) return;
+    const key = canonicalJson([viewport, frame.kind, phase ?? null, frame.cameraLabel ?? null,
+      frame.weatherLabel ?? null, sameTrace ? frame.tick : null]);
+    if (slots.has(key)) return;
+    slots.set(key, { index, bucket, kind: frame.kind, action: /(?:^|-)action$/i.test(phase ?? frame.cameraLabel ?? "") });
   }
+  return slots;
+}
 
-  const selected: number[] = [];
-  const seen = new Set<number>();
-  const pickOneOf = (
-    ...predicates: ReadonlyArray<(frame: VisualReviewEvidenceManifest["frames"][number]) => boolean>
-  ) => {
-    if (selected.length >= limit) return;
-    for (const predicate of predicates) {
-      const idx = frames.findIndex((frame, i) => !seen.has(i) && predicate(frame));
-      if (idx !== -1) {
-        seen.add(idx);
-        selected.push(idx);
-        return;
-      }
-    }
-  };
-
-  const isDesktop = (f: VisualReviewEvidenceManifest["frames"][number]) => frameViewportBucket(f.id) === "desktop";
-  const isMobile = (f: VisualReviewEvidenceManifest["frames"][number]) => frameViewportBucket(f.id) === "mobile";
-  const hasDesktop = frames.some(isDesktop);
-  const hasMobile = frames.some(isMobile);
-
-  if (hasDesktop && hasMobile) {
-    // 1. Desktop core gameplay action (unobstructed clean frame first)
-    pickOneOf(
-      (f) => isDesktop(f) && f.kind === "clean_frame" && /action/i.test(f.cameraLabel ?? f.id),
-      (f) => isDesktop(f) && f.kind === "clean_frame",
-      isDesktop,
-    );
-    // 2. Mobile portrait coverage (guaranteed even for limit=2)
-    pickOneOf(
-      (f) => isMobile(f) && f.kind === "hud_frame" && /action|playing/i.test(f.cameraLabel ?? f.id),
-      (f) => isMobile(f) && f.kind === "clean_frame",
-      (f) => isMobile(f) && f.kind === "hud_frame",
-      isMobile,
-    );
-    // 3. Desktop closeup / startup / motion burst diversity
-    pickOneOf(
-      (f) => isDesktop(f) && /closeup|hero|detail/i.test(f.cameraLabel ?? f.id),
-      (f) => isDesktop(f) && f.kind === "burst_frame" && /before-input|start|launch/i.test(f.cameraLabel ?? f.id),
-      (f) => isDesktop(f) && f.kind === "burst_frame",
-      (f) => isDesktop(f) && f.kind === "hud_frame",
-    );
-    // 4. Desktop HUD action / driving view
-    pickOneOf(
-      (f) => isDesktop(f) && f.kind === "hud_frame" && /action/i.test(f.cameraLabel ?? f.id),
-      (f) => isDesktop(f) && f.kind === "hud_frame",
-      (f) => isDesktop(f) && f.kind === "burst_frame",
-      (f) => isMobile(f) && f.kind === "clean_frame",
-    );
+function selectPairedManifestFrameIndices(a: ReviewFrame[], b: ReviewFrame[], sameTrace: boolean, limit: number) {
+  const left = pairedSlots(a, sameTrace);
+  const right = pairedSlots(b, sameTrace);
+  if (!left || !right || left.size !== right.size) return;
+  const keys = [...left.keys()].sort();
+  if (!keys.length || keys.some(key => !right.has(key))) return;
+  const pairs = keys.map(key => {
+    const { index, ...role } = left.get(key)!;
+    return { ...role, a: index, b: right.get(key)!.index };
+  });
+  const selected = new Set<typeof pairs[number]>();
+  function pick(predicate: (pair: typeof pairs[number]) => boolean) {
+    if (selected.size >= limit) return;
+    const pair = pairs.find(p => !selected.has(p) && predicate(p));
+    if (pair) selected.add(pair);
   }
-
-  // Fallback role coverage for single-viewport or non-standard manifests
-  pickOneOf((f) => f.kind === "clean_frame");
-  pickOneOf((f) => f.kind === "hud_frame");
-  pickOneOf((f) => f.kind === "burst_frame");
-  for (let i = 0; i < frames.length && selected.length < limit; i += 1) {
-    if (!seen.has(i)) {
-      seen.add(i);
-      selected.push(i);
-    }
+  // Select shared roles before filling spare slots. A portrait or landscape
+  // action outranks a playing frame, close-up or pre-input frame.
+  const devices = ["desktop", "mobile", "mobile-landscape", "other"] as const;
+  for (const kind of ["clean_frame", "hud_frame"] as const) {
+    pick(p => p.bucket === "desktop" && p.kind === kind && p.action);
+    pick(p => p.bucket.startsWith("mobile") && p.kind === kind && p.action);
   }
-  return selected.sort((x, y) => x - y);
+  for (const device of devices) {
+    pick(p => p.bucket === device && p.action && p.kind !== "burst_frame" &&
+      ![...selected].some(s => s.bucket === p.bucket && s.kind === p.kind));
+  }
+  for (const device of devices) {
+    if (![...selected].some(p => p.bucket === device)) pick(p => p.bucket === device);
+  }
+  for (const kind of ["clean_frame", "hud_frame", "burst_frame"] as const) {
+    if (![...selected].some(p => p.kind === kind)) pick(p => p.kind === kind);
+  }
+  for (const pair of pairs) {
+    if (selected.size >= limit) break;
+    selected.add(pair);
+  }
+  return { a: [...selected].map(p => p.a), b: [...selected].map(p => p.b) };
 }
 
 function selectManifestFramesForReview(
@@ -1017,17 +1006,12 @@ export async function compareCandidatesBlindAB(
     canonicalJson([playback[0].experienceProbe, playback[0].regressionProbes ?? []]) ===
     canonicalJson([playback[1].experienceProbe, playback[1].regressionProbes ?? []]);
   const sameTrace = a.inputTraceDigest === b.inputTraceDigest;
-  const viewport = (id: string) => id.match(/^(desktop|mobile(?:-landscape)?)-\d+-\d+-/)?.[0];
   if (input.candidateAId === input.candidateBId || a.artifactDigestHex === b.artifactDigestHex ||
       a.seed !== b.seed || (playback && playback[0].startSceneId !== playback[1].startSceneId) ||
       (playback && (playback[0].experienceProbe || playback[1].experienceProbe) && !samePlan) ||
+      (playback && canonicalJson(playback[0].regressionProbes ?? []) !== canonicalJson(playback[1].regressionProbes ?? [])) ||
       (!sameTrace && !(samePlan && a.inputTraceDigest && b.inputTraceDigest)) ||
-      canonicalJson(a.viewport) !== canonicalJson(b.viewport) || a.frames.length !== b.frames.length ||
-      a.frames.some((frame, i) => {
-        const other = b.frames[i]!;
-        return frame.kind !== other.kind || frame.cameraLabel !== other.cameraLabel ||
-          (!frame.cameraLabel && (!sameTrace || frame.tick !== other.tick)) || viewport(frame.id) !== viewport(other.id);
-      })) {
+      canonicalJson(a.viewport) !== canonicalJson(b.viewport)) {
     return { ok: false, failure: "evidence_invalid", reason: "A/B requires distinct artifacts with matched seed, input, viewports and frame roles." };
   }
   const maxFrames = Math.max(
@@ -1037,7 +1021,10 @@ export async function compareCandidatesBlindAB(
       Math.floor(input.maxFramesPerCandidate ?? MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE),
     ),
   );
-  const selectedFrameIndices = selectPairedManifestFrameIndices(input.manifestA.frames, maxFrames);
+  const indices = selectPairedManifestFrameIndices(a.frames, b.frames, sameTrace, maxFrames);
+  if (!indices) {
+    return { ok: false, failure: "evidence_invalid", reason: "Insufficient matched A/B evidence: missing, ambiguous or mismatched viewport, phase, camera or tick." };
+  }
   const [packetA, packetB] = await Promise.all([
     buildBlindVisualCriticPacket({
       manifest: input.manifestA,
@@ -1046,7 +1033,7 @@ export async function compareCandidatesBlindAB(
       originalPrompt: input.originalPrompt,
       ...(input.hardConstraints ? { hardConstraints: input.hardConstraints } : {}),
       maxFrames,
-      selectedFrameIndices,
+      selectedFrameIndices: indices.a,
     }),
     buildBlindVisualCriticPacket({
       manifest: input.manifestB,
@@ -1055,7 +1042,7 @@ export async function compareCandidatesBlindAB(
       originalPrompt: input.originalPrompt,
       ...(input.hardConstraints ? { hardConstraints: input.hardConstraints } : {}),
       maxFrames,
-      selectedFrameIndices,
+      selectedFrameIndices: indices.b,
     }),
   ]);
 
