@@ -85,8 +85,11 @@ export async function withApprovedToolOutput<T>(input: {
   const attribution = AssetAttributionSchema.parse(approval.attribution);
   const policy = CreatorMediaPolicySchema.parse(input.mediaPolicy);
   assertTrackedSourcePath(outputPath);
-  const pluginDir = await assertLocalNonNetworkRootAsync(input.pluginDir);
-  const outputDir = await assertLocalNonNetworkRootAsync(input.outputDir);
+  const [pluginDir, outputDir] = await Promise.all([
+    assertLocalNonNetworkRootAsync(input.pluginDir),
+    assertLocalNonNetworkRootAsync(input.outputDir),
+  ]);
+  signal.throwIfAborted();
   const { manifest, manifestSha256: digest, resolvedEntries } = await loadPluginManifestFromDir(pluginDir);
   const generator = manifest.contributes.assetGenerators?.find(g => g.id === generatorId);
   const entry = resolvedEntries["assetGenerator:" + generatorId];

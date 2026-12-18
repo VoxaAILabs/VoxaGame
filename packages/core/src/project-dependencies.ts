@@ -25,9 +25,10 @@ export async function loadProjectDependencyOptions(input: {
   const revoked = approval.revoked;
   const signal = input.signal ? AbortSignal.any([input.signal, revoked]) : revoked;
   signal.throwIfAborted();
+  const digests = new Set(approval.digests);
   const approvedDependencies: ReviewedModule[] = [];
   const root = await assertLocalNonNetworkRootAsync(cacheDir);
-  for (const digest of new Set(approval.digests)) {
+  for (const digest of digests) {
     signal.throwIfAborted();
     if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error("Invalid approved dependency digest");
     const file = await resolveWorkspacePath(root, digest + ".json");

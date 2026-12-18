@@ -847,7 +847,6 @@ export class Three3DEngineAdapter implements EngineAdapter {
     const canonicalSdkRoot = await realpath(gameSdkRoot).catch(() => null);
     const canonicalRuntimeRoot = await realpath(threeRuntimeRoot).catch(() => null);
     const entries = await Promise.all([
-      this.dependencies.fingerprint(),
       cachedFileSha256(fileURLToPath(import.meta.url)),
       installedSlotConsumerContracts(this.templatesRoot),
       cachedFileSha256(threePkg),
@@ -867,7 +866,8 @@ export class Three3DEngineAdapter implements EngineAdapter {
         allowedSdkImports: GAME_SDK_IMPORTS,
       }).then((tc) => `${tc.tsVersion}:${tc.fingerprint}`),
     ]);
-    return sha256Hex(JSON.stringify(entries));
+    // Recheck the live grant after asynchronous runtime hashing.
+    return sha256Hex(JSON.stringify([this.dependencies.fingerprint(), ...entries]));
   }
 
   async detectEnvironment(): Promise<EngineEnvironmentStatus> {

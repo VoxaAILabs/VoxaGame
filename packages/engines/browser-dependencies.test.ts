@@ -64,6 +64,10 @@ it.each(engines)("uses only explicit project approvals and complete immutable lo
     await writeFile(file(mathKey), JSON.stringify({ ...math, origin: "drift" }));
     await expect(load()).rejects.toThrow(/digest mismatch/);
     await writeFile(file(mathKey), JSON.stringify(math));
+    const mutableApproval = { ...grant, digests: [solverKey] };
+    const authorized = loadProjectDependencyOptions({ cacheDir, projectId: grant.projectId, approval: mutableApproval });
+    mutableApproval.digests.push(mathKey);
+    expect((await authorized).approvedDependencies.map(m => m.name)).toEqual([solver.name]);
     const incomplete = new Engine({ approvedDependencies: [solver] });
     const missing = await incomplete.inspectProjectDependencies(root);
     expect(missing.requests[0]).toMatchObject({ status: "conflict", reason: expect.stringContaining("math-kit") });

@@ -485,7 +485,6 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
       }),
     );
     const entries = await Promise.all([
-      this.dependencies.fingerprint(),
       cachedFileSha256(fileURLToPath(import.meta.url)),
       installedSlotConsumerContracts(this.templatesRoot),
       ...runtimeDigests,
@@ -494,7 +493,8 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
       cachedFileSha256(path.join(gameSdkRoot, "package.json")),
       cachedWorkspaceTreeSha256(path.join(gameSdkRoot, "dist")),
     ]);
-    return sha256Hex(JSON.stringify(entries));
+    // Recheck the live grant after asynchronous runtime hashing.
+    return sha256Hex(JSON.stringify([this.dependencies.fingerprint(), ...entries]));
   }
 
   private async resolveCanonicalEngineRuntimeFiles(): Promise<Map<string, string>> {
