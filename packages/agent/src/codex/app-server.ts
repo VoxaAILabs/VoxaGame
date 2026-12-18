@@ -7,7 +7,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { scrubMediaProviderText, type CodexDiscoveryStatus, type CodexModelInfo } from "@pressmake/protocol";
-import { buildExecutionPolicy, executionPolicyArgs, matchesExecutionPolicy, shellProbe, type ExecutionPolicy } from "./execution-policy.js";
+import { executionPolicyArgs, matchesExecutionPolicy, shellProbe, type ExecutionPolicy } from "./execution-policy.js";
 import { redactSecrets } from "../redact.js";
 import {
   augmentPosixCodexPath,
@@ -28,16 +28,6 @@ export const CODEX_NO_DELEGATION = {
   "features.multi_agent_v2": false,
   "agents.enabled": false,
 } as const;
-
-// Only for the disposable diagnosis process. Apply this before it can load
-// a thread or receive data, then verify the resolved profile and thread flags.
-export const consultationStartupArgs = [
-  ...["shell_tool", "unified_exec", "shell_snapshot", "js_repl", "code_mode", "code_mode_host",
-    "image_generation", "view_image", "apps", "plugins", "hooks", "memories", "skill_mcp_dependency_install",
-    "browser_use", "computer_use", "in_app_browser", "remote_plugin", "sleep_tool", "apply_patch_freeform"]
-    .map(name => "features." + name + "=false"),
-  'web_search="disabled"', "notify=[]", "project_root_markers=[]",
-].flatMap(setting => ["-c", setting]);
 
 export function isCodexDelegation(method: string, params: Record<string, unknown>): boolean {
   if (method === "thread/started") {
@@ -271,7 +261,6 @@ export class CodexAppServer {
     const cmd = spawnSpec?.command ?? binaryPath;
     const args = [...(spawnSpec?.args ?? ["app-server"]),
       ...Object.keys(delegationConfig).flatMap(key => ["-c", key + "=false"]),
-      ...(startupPolicy?.profile === "pressmake-plan-read-only" ? consultationStartupArgs : []),
       ...(startupPolicy ? executionPolicyArgs(startupPolicy) : [])];
     const spawnEnv =
       !spawnSpec && process.platform !== "win32" && binaryPath
@@ -588,8 +577,8 @@ export class CodexAppServer {
   }
 
   /** Only negotiate during process startup, never replay a thread, turn or
-   * tool. A legacy parser must explicitly reject a newer key. A diagnostic
-   * process must accept every restriction and never uses this fallback. */
+   * tool. A legacy parser must explicitly reject a newer key. Diagnosis
+   * additionally checks all three resolved switches on its own thread. */
   async initializeForCreation(timeoutMs: number, replace: (server: CodexAppServer) => void) {
     let current: CodexAppServer = this;
     for (;;) {
@@ -600,8 +589,7 @@ export class CodexAppServer {
         const message = current.stderrTail + "\n" + (err instanceof Error ? err.message : "");
         const key = /unknown configuration field [`'"](agents\.enabled|features\.multi_agent_v2)[`'"] for -c/i
           .exec(message)?.[1] as "agents.enabled" | "features.multi_agent_v2" | undefined;
-        if (!key || !Object.hasOwn(current.delegationConfig, key) || current.stopPromise ||
-            current.startupPolicy?.profile === "pressmake-plan-read-only") throw err;
+        if (!key || !Object.hasOwn(current.delegationConfig, key) || current.stopPromise) throw err;
         const next = { ...current.delegationConfig };
         delete next[key];
         await current.stop();
@@ -839,6 +827,8 @@ export async function listCodexModels(
 
 export async function probeCodexStatus(opts?: {
   diagnosticModelId?: string;
+  diagnosticEffort?: string;
+  diagnosticTier?: string;
   binaryPath?: string;
   env?: Record<string, string>;
   spawnSpec?: CodexSpawnSpec;
@@ -893,6 +883,7 @@ export async function probeCodexStatus(opts?: {
       listCodexModels(server, 15_000).catch(() => [] as CodexModelInfo[]),
       server
         .request<{
+          userId?: unknown;
           account?: {
             email?: unknown;
             id?: unknown;
@@ -920,17 +911,16 @@ export async function probeCodexStatus(opts?: {
         ? false
         : login.status === "signed-in" || hasVerifiedAccount;
     const candidate = opts?.diagnosticModelId || models.find(m => m.isDefault)?.id;
-    let toolFreeRepairModel: string | undefined;
-    if (signedIn && candidate && !opts?.spawnSpec && process.platform === "darwin") {
-      // Discovery failure disables this optional control only. No model or
-      // credentials are involved in rendering the offline tool catalog.
+    let isolatedRepairModel: string | undefined;
+    const identifiable = acct && [accountRes?.userId, acct.id, email].some(v => typeof v === "string" && v.trim());
+    if (signedIn && identifiable && candidate && !opts?.spawnSpec && process.platform === "darwin") {
       try {
-        const { checkDiagnosticManifest } = await import("./repair-assistance.js");
-        const policy = buildExecutionPolicy({ mode: "text", blind: true, refinement: false,
-          cwd: probeDir, temp: probeDir, denies: [], networkAllowed: false, platform: process.platform });
-        if (await checkDiagnosticManifest(executable, candidate, policy, env, new AbortController().signal)) {
-          toolFreeRepairModel = candidate;
-        }
+        // Pinned account and disposable thread, no model turn or tool execution.
+        const { probeDiagnosticThread } = await import("./repair-assistance.js");
+        if (await probeDiagnosticThread(server, probeDir, candidate, {
+          ...(opts?.diagnosticEffort ? { effort: opts.diagnosticEffort } : {}),
+          ...(opts?.diagnosticTier ? { tier: opts.diagnosticTier } : {}),
+        })) isolatedRepairModel = candidate;
       } catch { /* ordinary discovery is independent of optional diagnosis */ }
     }
     const diagnostic = !signedIn
@@ -949,7 +939,7 @@ export async function probeCodexStatus(opts?: {
       models,
       discoveredMcpServers: compat.discoveredMcpServers,
       capabilities: compat.capabilities,
-      ...(toolFreeRepairModel ? { toolFreeRepairModel } : {}),
+      ...(isolatedRepairModel ? { isolatedRepairModel } : {}),
       imageGenerationAvailable: signedIn && login.billing !== "api-key",
       diagnostic,
       checkedAt,

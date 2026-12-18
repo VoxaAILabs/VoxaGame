@@ -782,8 +782,8 @@ export const CodexModelInfoSchema = z.object({
 export type CodexModelInfo = z.infer<typeof CodexModelInfoSchema>;
 
 export const CodexDiscoveryStatusSchema = z.object({
-  /** Offline model tool catalog only. Effective thread isolation is rechecked at dispatch. */
-  toolFreeRepairModel: z.string().min(1).optional(),
+  /** Verified ephemeral thread without environments. Isolation is rechecked at dispatch. */
+  isolatedRepairModel: z.string().min(1).optional(),
   found: z.boolean(),
   binaryPath: z.string().nullable(),
   realPath: z.string().nullable(),
