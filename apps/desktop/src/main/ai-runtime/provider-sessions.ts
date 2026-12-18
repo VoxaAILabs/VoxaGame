@@ -1427,7 +1427,8 @@ export async function runDesktopAgentTurn(
         const id = result.sessionId ?? args.sessionId;
         if (result.ok && args.action === "open" && (snapshots.size || routing?.continuation)) timer.mark("reopen");
         if (result.screenshotDataUrls?.length) timer.mark("firstBrowserFrame");
-        const realInput = result.actionResults?.some(step => step.ok && ["key", "click", "drag", "chord"].includes(step.type));
+        const realInput = args.action === "act" &&
+          result.actionResults?.some(step => step.ok && ["key", "click", "drag", "chord"].includes(step.type));
         if (realInput) timer.mark("inputDelivered");
         if (id && result.snapshot) {
           const digest = hashBinding(result.snapshot);

@@ -1073,7 +1073,8 @@ it.each([
   const result = await runDesktopStagedAgentTurn(host, makeMockMediaExecutor(), makeTurnRequest(rootDir),
     { stage: "bootstrap-playable" }, () => {}, new AbortController().signal, async ({ action }) => ({
       ok: true, action, sessionId: "view", screenshotDataUrls: ["frame"], snapshot: { tick: action === "open" ? 0 : 1 },
-      actionResults: action === "open" ? [] : [{ type, ok, index: 0 }],
+      // A capture may carry a replayed step from the preceding interaction.
+      actionResults: action === "open" ? [] : [{ type: action === "capture" ? "chord" : type, ok, index: 0 }],
     }));
   const counts = result.stageReceipt?.timing?.counts;
   expect(counts?.firstBrowserFrame).toBe(2);
