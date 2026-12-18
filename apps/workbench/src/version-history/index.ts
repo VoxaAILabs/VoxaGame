@@ -1,6 +1,9 @@
 import type { I18nKey, I18nParams, WorkbenchLocale } from "../i18n.js";
-import type { StudioProjectSnapshot } from "../types.js";
+import type { PressMakeDesktopBridge, StudioProjectSnapshot } from "../types.js";
 import { isSafeImageDataUrl } from "../live-growth/types.js";
+import { tr } from "../i18n/runtime-locale.js";
+import { createTurnRedo, readTurnChanges, sameWorkspace, type TurnChanges, type TurnRestore } from "./turn-changes.js";
+import { renderChangeList } from "./turn-review.js";
 
 export interface RectLike {
   left: number;
@@ -147,25 +150,21 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
 
 export function resolveQuickRollbackTarget(
   snap: StudioProjectSnapshot | null,
-  mountedRev: number | null,
+  _mountedRev: number | null,
 ): number | null {
   if (!snap || snap.revisions.length < 2) return null;
-  const activeRev = snap.pointers.previewRev ?? mountedRev;
+  const activeRev = snap.pointers.previewRev;
   if (activeRev === null) return null;
-  const validRevs = new Set(snap.revisions.map((r) => r.revision));
+  const validRevs = new Set(snap.revisions.filter(r => !r.projectId || r.projectId === snap.project.projectId).map(r => r.revision));
   const activeRecord = snap.revisions.find((r) => r.revision === activeRev);
   if (
     activeRecord?.parentRevision &&
-    activeRecord.parentRevision !== activeRev &&
+    activeRecord.parentRevision < activeRev && validRevs.has(activeRev) &&
     validRevs.has(activeRecord.parentRevision)
   ) {
     return activeRecord.parentRevision;
   }
-  const older = snap.revisions
-    .map((r) => r.revision)
-    .filter((rev) => rev < activeRev)
-    .sort((a, b) => b - a);
-  return older[0] ?? null;
+  return null;
 }
 
 export interface VersionHistoryControllerDeps {
@@ -177,6 +176,11 @@ export interface VersionHistoryControllerDeps {
   rollbackLatencyBadge: HTMLElement;
   getSnapshot(): StudioProjectSnapshot | null;
   getMountedRevision(): number | null;
+  isDraftPreview?(): boolean;
+  changes?: Pick<PressMakeDesktopBridge, "getRevisionSummary"> & {
+    blockedReason(): string | null;
+    restore(target: number, turn: TurnRestore): Promise<void>;
+  };
   getRevisionThumbnail?(revision: number, artifactDigestHex: string | undefined): string | undefined;
   hasUnsavedDraft(): boolean;
   isBlankPreV1(): boolean;
@@ -202,6 +206,7 @@ export interface VersionHistoryController {
   positionPopover(): void;
   renderPopover(): void;
   openPopover(): void;
+  openChanges(revision: number, snapshot: StudioProjectSnapshot): void;
   closePopover(opts?: { restoreFocus?: boolean }): void;
   togglePopover(): void;
   isOpen(): boolean;
@@ -214,6 +219,10 @@ export function createVersionHistoryController(
 ): VersionHistoryController {
   let actionInFlight = false;
   let openedSessionId: string | null = null;
+  const redo = createTurnRedo();
+  const local = (zh: string, en: string) => tr(zh, en, deps.getLocale());
+  type Selection = { snap: StudioProjectSnapshot; revision: number; result?: TurnChanges | null };
+  let selection: Selection | null = null;
 
   const getHeaderTitleEl = () => deps.verPopover.querySelector<HTMLElement>("#ver-pop-status-title");
   const getHeaderSubEl = () => deps.verPopover.querySelector<HTMLElement>("#ver-pop-status-sub");
@@ -227,10 +236,12 @@ export function createVersionHistoryController(
     const latestRev = snap && snap.revisions.length > 0
       ? snap.revisions.reduce((max, rev) => Math.max(max, rev.revision), 0)
       : null;
+    const mounted = deps.getMountedRevision();
+    const unmounted = mounted === null && snap?.pointers.previewRev && !deps.isDraftPreview?.();
     const display = deriveVersionPillState({
       hasProject,
-      mountedRev: deps.getMountedRevision(),
-      latestRev,
+      mountedRev: unmounted ? snap.pointers.previewRev : mounted,
+      latestRev: unmounted ? null : latestRev,
       hasDirty: deps.hasUnsavedDraft(),
       isBlankPreV1: deps.isBlankPreV1(),
       revisionCount: snap?.revisions.length ?? 0,
@@ -279,7 +290,7 @@ export function createVersionHistoryController(
 
   function mutationsBlocked(snap: StudioProjectSnapshot): boolean {
     return actionInFlight || deps.isWriteRunning() || deps.isProjectSwitching() || deps.isSyncPending() ||
-      deps.isInAbCompare() || Boolean(snap.needsRepair || snap.busyByOtherProcess || snap.activeTurn);
+      deps.isInAbCompare() || Boolean(snap.needsRepair || snap.busyByOtherProcess || snap.activeTurn || snap.syncState.activeAttemptId);
   }
 
   async function runGuardedAction(
@@ -289,10 +300,7 @@ export function createVersionHistoryController(
   ): Promise<void> {
     const current = deps.getSnapshot();
     if (!isOpen() || openedSessionId !== expected.projectSessionId || !deps.verPopover.contains(button) ||
-        !current || mutationsBlocked(current) ||
-        current.projectSessionId !== expected.projectSessionId ||
-        current.pointers.casVersion !== expected.pointers.casVersion ||
-        current.pointers.previewRev !== expected.pointers.previewRev) return;
+        !sameWorkspace(expected, current) || mutationsBlocked(current)) return;
     actionInFlight = true;
     closePopover({ restoreFocus: true });
     try {
@@ -358,6 +366,95 @@ export function createVersionHistoryController(
     }
   }
 
+  function openChanges(revision: number, snap: StudioProjectSnapshot): void {
+    const host = deps.changes;
+    if (!host || deps.verBtn.disabled || deps.isProjectSwitching() || !sameWorkspace(snap, deps.getSnapshot())) return;
+    const request: Selection = {
+      snap: { ...snap, project: { ...snap.project }, pointers: { ...snap.pointers }, revisions: snap.revisions.map(r => ({ ...r })) },
+      revision,
+    };
+    selection = request;
+    openPopover();
+    deps.verPopover.focus({ preventScroll: true });
+    const current = () => isOpen() && selection === request && !deps.isProjectSwitching() &&
+      sameWorkspace(request.snap, deps.getSnapshot());
+    void readTurnChanges(request.snap, revision, host, current).catch(() => null).then(result => {
+      if (selection !== request || !isOpen()) return;
+      request.result = current() ? result : null;
+      renderPopover();
+    });
+  }
+
+  function renderReview(review: Selection, snap: StudioProjectSnapshot, quick: HTMLElement, sub: HTMLElement): void {
+    const button = (action: string, label: string) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pm-ver-quick-secondary";
+      btn.dataset.verAction = action;
+      btn.textContent = label;
+      return btn;
+    };
+    const row = document.createElement("div");
+    row.className = "pm-ver-quick-btn-row";
+    const back = button("history", local("‹ 版本历史", "‹ History"));
+    back.addEventListener("click", () => {
+      selection = null;
+      renderPopover();
+    });
+    row.appendChild(back);
+    quick.classList.remove("hidden");
+    quick.replaceChildren(row);
+    getListLabelEl()?.classList.add("hidden");
+    getDividerEl()?.classList.remove("hidden");
+
+    const changes = review.result;
+    if (!sameWorkspace(review.snap, snap)) {
+      sub.textContent = local("版本已变更，请重新选择。", "The version changed. Select it again.");
+      return;
+    }
+    if (!changes) {
+      sub.textContent = changes === undefined
+        ? local("正在读取已保存的修改…", "Reading saved changes…")
+        : local("无法核对修改记录，请返回版本历史重试。", "Could not verify these changes. Reopen them from History.");
+      return;
+    }
+    renderChangeList(deps.verList, changes, deps.getLocale(), changes.tip.revision === snap.pointers.previewRev);
+    const direction = redo.action(snap, changes);
+    const host = deps.changes;
+    if (!direction || !host || !changes.base) {
+      sub.textContent = changes.tip.revision !== snap.pointers.previewRev
+        ? local("此版不是当前编辑版本。回退到此版会切换整个作品，无法单独撤销中间一轮。",
+          "Restoring this version replaces the whole workspace. An earlier turn cannot be undone separately.")
+        : local("可在版本历史中选择已保存的版本。", "Select a saved version in History.");
+      return;
+    }
+    const undo = direction === "undo";
+    const target = undo ? changes.base.revision : changes.tip.revision;
+    const apply = button(direction + "-turn", undo
+      ? local(`撤销本轮，回到 v${target}`, `Undo turn to v${target}`)
+      : local(`重做本轮，回到 v${target}`, `Redo turn to v${target}`));
+    apply.className = "pm-ver-quick-primary";
+    apply.dataset.targetRev = String(target);
+    const reason = host.blockedReason() ?? (deps.hasUnsavedDraft()
+      ? local("请先保存或还原草稿。", "Save or discard your draft first.")
+      : mutationsBlocked(snap) ? local("项目忙碌或尚未同步，暂时无法切换。", "The project is busy or waiting to sync.") : null);
+    sub.textContent = reason ?? local(
+      "切换到已保存的源码和素材，保留版本历史。不重新生成，不影响已发布内容或已产生的费用。",
+      "Restores saved code and assets. History, published copies and existing charges stay unchanged. Nothing is regenerated.");
+    apply.disabled = !!reason;
+    apply.addEventListener("click", () => {
+      const current = deps.getSnapshot();
+      if (selection !== review || !sameWorkspace(review.snap, current) || mutationsBlocked(current) ||
+          deps.hasUnsavedDraft() || host.blockedReason() || redo.action(current, changes) !== direction) {
+        renderPopover();
+        return;
+      }
+      void runGuardedAction(apply, review.snap, () =>
+        host.restore(target, { direction, expected: review.snap, onSynced: after => redo.committed(review.snap, after, changes) }));
+    });
+    row.appendChild(apply);
+  }
+
   function renderPopoverContent(): void {
     const { t } = deps;
     const snap = deps.getSnapshot();
@@ -393,7 +490,19 @@ export function createVersionHistoryController(
 
     const activeRev = snap.pointers.previewRev ?? mountedRev;
     const prevRollbackRev = resolveQuickRollbackTarget(snap, mountedRev);
+    const editing = snap.pointers.previewRev === null ? "" : local(`编辑 v${activeRev}`, `Editing v${activeRev}`);
+    const playing = mountedRev !== null ? local(`正在试玩 v${mountedRev}`, `Playing v${mountedRev}`)
+      : deps.isDraftPreview?.() ? local("试玩草稿", "Playing a draft") : local("尚未试玩已保存版本", "No saved preview active");
 
+    if (selection && titleEl && subEl && quickEl) {
+      deps.rollbackLatencyBadge.textContent = "";
+      const selected = selection.revision === activeRev ? "" : local(`查看 v${selection.revision}`, `Viewing v${selection.revision}`);
+      titleEl.textContent = [selected, editing, playing].filter(Boolean).join(" · ");
+      renderReview(selection, snap, quickEl, subEl);
+      return;
+    }
+
+    const restoreIssue = deps.changes?.blockedReason();
     // 1. Status header
     if (titleEl && subEl) {
       if (snap.revisions.length === 0) {
@@ -407,7 +516,7 @@ export function createVersionHistoryController(
       } else if (hasDirty && activeRev !== null) {
         titleEl.textContent = t("ver.pop.statusUnsavedTitle", { version: activeRev });
         subEl.textContent = t("ver.pop.statusUnsavedSub", { version: activeRev });
-      } else if (mountedRev === null && snap.pointers.previewRev !== null) {
+      } else if (mountedRev === null && snap.pointers.previewRev !== null && deps.isDraftPreview?.()) {
         titleEl.textContent = t("ver.pop.statusDraftOverRevTitle", { version: snap.pointers.previewRev });
         subEl.textContent = t("ver.pop.statusDraftOverRevSub", { version: snap.pointers.previewRev });
       } else if (activeRev !== null) {
@@ -420,6 +529,8 @@ export function createVersionHistoryController(
         titleEl.textContent = t("ver.pop.title");
         subEl.textContent = "";
       }
+      if (editing && mountedRev !== activeRev) titleEl.textContent = editing + " · " + playing;
+      if (editing && restoreIssue) subEl.textContent = restoreIssue;
     }
 
     if (quickEl) {
@@ -437,7 +548,7 @@ export function createVersionHistoryController(
         button.className = opt?.icon ? "pm-ver-quick-primary" : "pm-ver-quick-secondary";
         button.dataset.verAction = action;
         if (opt?.targetRev !== undefined) button.dataset.targetRev = String(opt.targetRev);
-        button.disabled = blocked;
+        button.disabled = blocked || (action === "quick-rollback" && !!restoreIssue);
         if (opt?.icon) {
           const content = document.createElement("span");
           content.className = "pm-ver-quick-primary-left";
@@ -474,6 +585,17 @@ export function createVersionHistoryController(
           { targetRev: prevRollbackRev, ...(!hasDirty ? { icon: "undo" } : {}) },
         );
       }
+      const redoRevision = deps.changes && redo.target(snap);
+      if (deps.changes && redoRevision && snap.revisions.some(r => r.revision === redoRevision)) {
+        const review = document.createElement("button");
+        review.type = "button";
+        review.dataset.verAction = "review-redo";
+        review.dataset.targetRev = String(redoRevision);
+        review.className = "pm-ver-quick-secondary";
+        review.textContent = local(`重做 v${redoRevision}…`, `Redo v${redoRevision}…`);
+        review.addEventListener("click", () => openChanges(redoRevision, snap));
+        btnRow.appendChild(review);
+      }
       const hasActions = btnRow.childElementCount > 0;
       quickEl.replaceChildren(...(hasActions ? [btnRow] : []));
       quickEl.classList.toggle("hidden", !hasActions);
@@ -500,7 +622,7 @@ export function createVersionHistoryController(
       const row = document.createElement("div");
       row.className = "pop-row";
       row.dataset.revision = String(rev.revision);
-      if (isMounted) row.classList.add("current");
+      if (isMounted || (mountedRev === null && isCurrentPointer)) row.classList.add("current");
 
       const main = document.createElement("div");
       main.className = "pop-main";
@@ -519,10 +641,10 @@ export function createVersionHistoryController(
       strong.textContent = `v${rev.revision} · ${rev.summary}`;
       titleLine.appendChild(strong);
 
-      if (isMounted) {
+      if (isMounted || (mountedRev === null && isCurrentPointer)) {
         const badge = document.createElement("span");
         badge.className = "pm-ver-current-badge";
-        badge.textContent = t("ver.pop.currentBadge");
+        badge.textContent = isMounted && deps.changes ? local("正在试玩", "Playing") : t("ver.pop.currentBadge");
         titleLine.appendChild(badge);
       }
 
@@ -530,11 +652,22 @@ export function createVersionHistoryController(
       sub.className = "pm-ver-row-sub";
       const digest = rev.artifactDigestLabel ? ` · ${rev.artifactDigestLabel}` : "";
       sub.textContent = isCurrentPointer
-        ? mountedRev === null
+        ? mountedRev === null && deps.isDraftPreview?.()
           ? `${t("ver.pop.readyWhileDraft")}${digest}`
           : `${t("ver.pop.liveRevision")}${digest}`
         : `${t("ver.pop.verifiedRevision")}${digest}`;
       main.append(titleLine, sub);
+      if (deps.changes) {
+        const inspect = document.createElement("button");
+        inspect.type = "button";
+        inspect.className = "pm-ver-inspect";
+        inspect.dataset.verAction = "changes";
+        inspect.dataset.targetRev = String(rev.revision);
+        inspect.textContent = local("查看修改", "Changes");
+        inspect.setAttribute("aria-label", inspect.textContent + " · v" + rev.revision);
+        inspect.addEventListener("click", () => openChanges(rev.revision, snap));
+        main.appendChild(inspect);
+      }
 
       const actions = document.createElement("div");
       actions.className = "pop-actions";
@@ -557,7 +690,7 @@ export function createVersionHistoryController(
       }
 
       if (isCurrentPointer) {
-        if (mountedRev === null) {
+        if (!isMounted) {
           const mountBtn = document.createElement("button");
           mountBtn.type = "button";
           mountBtn.className = "pm-ver-row-btn";
@@ -578,7 +711,7 @@ export function createVersionHistoryController(
         rbBtn.dataset.verAction = "rollback-row";
         rbBtn.dataset.targetRev = String(rev.revision);
         rbBtn.textContent = t("ver.pop.rollbackHere");
-        rbBtn.disabled = blocked;
+        rbBtn.disabled = blocked || !!restoreIssue;
         rbBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           void runGuardedAction(rbBtn, snap, () => deps.onRollbackToRevision(rev.revision, snap));
@@ -622,6 +755,7 @@ export function createVersionHistoryController(
   }
 
   function closePopover(opts?: { restoreFocus?: boolean }): void {
+    selection = null;
     const wasOpen = isOpen();
     const focusedInside = wasOpen && deps.verPopover.contains(document.activeElement);
     openedSessionId = null;
@@ -685,6 +819,7 @@ export function createVersionHistoryController(
     syncPill,
     positionPopover,
     renderPopover,
+    openChanges,
     openPopover,
     closePopover,
     togglePopover,

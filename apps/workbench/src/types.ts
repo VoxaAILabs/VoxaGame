@@ -627,6 +627,14 @@ export interface RevisionEvidenceResponse {
 }
 
 export interface RevisionDiffSummary {
+  origin?: {
+    attemptId: string;
+    kind: "create" | "edit" | "tune_apply" | "adopt_asset" | "rollback";
+    baseCasVersion: number;
+    turnStartRevision?: number;
+    refinementRound?: number;
+    chatHeadId?: string;
+  };
   revision: RevisionRecord;
   previousRevision: RevisionRecord | null;
   configValues: Record<string, number | boolean>;

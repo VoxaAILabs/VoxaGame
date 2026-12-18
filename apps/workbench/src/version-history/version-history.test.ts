@@ -373,7 +373,7 @@ describe("version-history pure helpers", () => {
     ).toMatchObject({ label: "History", disabled: true, tone: "empty" });
   });
 
-  it("resolves previous rollback target v(N-1) via parentRevision or highest earlier revision", () => {
+  it("resolves quick rollback via the saved parent revision", () => {
     const snap = makeSnapshot({
       revisions: [
         { revision: 1, parentRevision: null, summary: "init" },
@@ -440,6 +440,82 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
     verPopover.append(statusTitle, statusSub, rollbackLatencyBadge, quickActions, divider, listLabel, verList);
     return { verBtn, verBtnDot, verBtnLabel, verPopover, verList, rollbackLatencyBadge, statusTitle, statusSub, quickActions };
   }
+
+  it("separates mounted and editing versions, shows binary changes and blocks stale or busy turn actions", async () => {
+    const h = createHarness();
+    const i18n = createWorkbenchI18n({ initialLocale: "en-US", storage: null });
+    const snap = makeSnapshot({
+      revisions: [
+        { revision: 1, parentRevision: null, summary: "Base" },
+        { revision: 2, parentRevision: 1, summary: "Add a boat" },
+      ],
+    });
+    snap.pointers.projectId = snap.project.projectId;
+    for (const rev of snap.revisions) {
+      rev.projectId = snap.project.projectId;
+      rev.commandId = "cmd-" + rev.revision;
+    }
+    let current = snap;
+    let dirty = false;
+    const restore = vi.fn(async () => {});
+    const controller = createVersionHistoryController({
+      verBtn: h.verBtn as unknown as HTMLButtonElement,
+      verBtnDot: h.verBtnDot as unknown as HTMLElement,
+      verBtnLabel: h.verBtnLabel as unknown as HTMLElement,
+      verPopover: h.verPopover as unknown as HTMLElement,
+      verList: h.verList as unknown as HTMLElement,
+      rollbackLatencyBadge: h.rollbackLatencyBadge as unknown as HTMLElement,
+      getSnapshot: () => current, getMountedRevision: () => 1, hasUnsavedDraft: () => dirty,
+      isBlankPreV1: () => false, isSyncPending: () => false, isWriteRunning: () => false,
+      isProjectSwitching: () => false, isInAbCompare: () => false, canSaveTemplateV1: () => false,
+      getLastRollbackBadge: () => "", getLocale: i18n.getLocale, t: i18n.t, showToast: vi.fn(),
+      onDiscardUnsavedDraft: vi.fn(), onRollbackToRevision: vi.fn(), onMountRevision: vi.fn(),
+      onStartAbCompare: vi.fn(), onSaveTemplateAsV1: vi.fn(),
+      changes: {
+        blockedReason: () => null, restore,
+        getRevisionSummary: async () => ({
+          revision: snap.revisions[1]!, previousRevision: snap.revisions[0]!,
+          origin: { kind: "edit", attemptId: "at-2", baseCasVersion: 1, turnStartRevision: 2 },
+          configValues: { speed: 2 }, previousConfigValues: { speed: 1 },
+          assetSlots: [{ slotId: "hero", label: "Boat", source: "local", adoptedPath: "assets/hero.glb", adoptedHash: "a" }],
+          previousAssetSlots: [],
+          fileDiff: { filesChanged: 3, totalAdded: 0, totalRemoved: 0, truncatedFiles: false,
+            files: ["boat.png", "sail.wav", "hero.glb"].map(path => ({
+              path, status: "added" as const, isBinary: true, addedLines: 0, removedLines: 0, truncated: false,
+              oldBytes: 0, newBytes: 42, lines: [],
+            })) },
+        }),
+      },
+    });
+    const undo = () => h.verPopover.querySelector('[data-ver-action="undo-turn"]');
+    controller.openChanges(2, snap);
+    await vi.waitFor(() => expect(undo()).not.toBeNull());
+    expect(h.statusTitle.textContent).toContain("Editing v2 · Playing v1");
+    expect(h.statusSub.textContent).toContain("existing charges stay unchanged");
+    for (const name of ["hero.glb", "boat.png", "sail.wav", "speed · 1 → 2"]) expect(h.verList.textContent).toContain(name);
+    expect(undo()?.dataset.targetRev).toBe("1");
+    current = { ...snap, syncState: { ...snap.syncState, activeAttemptId: "busy" } };
+    undo()!.click();
+    expect(restore).not.toHaveBeenCalled();
+    expect(undo()?.disabled).toBe(true);
+    current = snap;
+    dirty = true;
+    controller.syncPill();
+    expect(undo()?.disabled).toBe(true);
+    dirty = false;
+    controller.syncPill();
+    const stale = undo()!;
+    current = { ...snap, pointers: { ...snap.pointers, casVersion: 4 } };
+    stale.click();
+    expect(restore).not.toHaveBeenCalled();
+    expect(h.statusSub.textContent).toContain("version changed");
+    current = { ...snap, projectSessionId: "another-project" };
+    controller.syncPill();
+    expect(controller.isOpen()).toBe(false);
+    stale.click();
+    expect(restore).not.toHaveBeenCalled();
+    controller.dispose();
+  });
 
   it("opens anchored below #verBtn, renders 1-click rollback to v(N-1) with re-entry lock, and shows current badge", async () => {
     const h = createHarness();

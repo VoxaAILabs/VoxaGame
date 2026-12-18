@@ -50,6 +50,7 @@ import { buildFailureDiagnosisRepairPayload, buildFriendlyDiagnosisItems, humani
 import { loadWelcomeDraftAttachments } from "./composer-attachments.js";
 import { resolveInterruptedTurnOriginalAttachments } from "./welcome-original.js";
 import type { RevisionEvidenceResponse, StudioProjectSnapshot } from "./types.js";
+import { mountedSavedRevision } from "./version-history/turn-changes.js";
 
 export function formatRunTraceHeadline(
   status: "done" | "error" | "cancelled" | "limit_reached",
@@ -1927,11 +1928,7 @@ export function createStreamView(context: StreamViewContext) {
     : null;
 
   function mountedRevision(snap: StudioProjectSnapshot): number | null {
-    const mounted = stage.getCurrentPreview();
-    if (!mounted || mounted.projectSessionId !== snap.projectSessionId || mounted.isDraft ||
-        mounted.candidateId || mounted.isPrebuiltSample || !mounted.artifactDigestHex) return null;
-    return snap.revisions.some(item => item.revision === mounted.revision &&
-      item.artifactDigestHex === mounted.artifactDigestHex) ? mounted.revision : null;
+    return mountedSavedRevision(snap, stage.getCurrentPreview());
   }
 
   // Mounting from version history also updates the version pill. Read only
@@ -2086,6 +2083,14 @@ export function createStreamView(context: StreamViewContext) {
       if (shell.isCurrentWorkspaceRevision(snap)) void context.revisions.toggleProofDrawer(rev.revision);
     });
     proofRow.appendChild(proofBtn);
+    if (typeof desktop.getRevisionSummary === "function" && context.revisions.openChanges) {
+      const inspect = document.createElement("button");
+      inspect.type = "button";
+      inspect.textContent = tr("查看修改", "Changes");
+      inspect.setAttribute("aria-haspopup", "dialog");
+      inspect.addEventListener("click", () => context.revisions.openChanges(rev.revision, snap));
+      proofRow.appendChild(inspect);
+    }
     function addControl(label: string, run: () => void, row = proofRow) {
       const button = document.createElement("button");
       button.type = "button";
@@ -2165,7 +2170,9 @@ export function createStreamView(context: StreamViewContext) {
       changes.className = "stream-result-controls stream-result-changes";
       actions.appendChild(changes);
       addControl(tr("同起点对比", "A/B Compare"), () => void context.preview.startAbCompare(parent, rev.revision), changes);
-      addControl(tr("撤回", "Undo"), () => void context.tuning.handleRollback(parent, {
+      const label = rev.commandId
+        ? tr(`回到 v${parent}`, `Restore v${parent}`) : tr("撤回", "Undo");
+      addControl(label, () => void context.tuning.handleRollback(parent, {
         ...(stageState.aiRevisionDraft?.revision === rev.revision ? stageState.aiRevisionDraft.unapplied : {}),
         ...context.tuning.getDirtyPatch(),
       }), changes);
@@ -2204,12 +2211,17 @@ export function createStreamView(context: StreamViewContext) {
     const restoredResults = pairReplies(snap.revisions, localState.restoredChatHistory);
     const paired = new Set(restoredResults.values());
     const unpaired = snap.revisions.filter(rev => !completions.has(rev.revision) && !paired.has(rev));
+    const hasRestoredReplies = localState.restoredChatHistory.some(item => item.role === "assistant");
     const appendRevision = (rev: Revision) => {
       const card = document.createElement("div");
       card.className = "msg-agent";
       const id = "revision-" + rev.revision;
       card.dataset.streamKey = id;
-      appendReply(card, revisionReply(rev, { id, role: "agent", text: rev.summary }));
+      // Restored chat already shows the full replies. A standalone version
+      // keeps its own trace and controls, outside any unverified reply.
+      appendReply(card, revisionReply(rev, {
+        id, role: "agent", text: hasRestoredReplies ? "" : rev.summary,
+      }));
       appendResult(card, snap, rev);
       dom.chatScroll.appendChild(card);
     };

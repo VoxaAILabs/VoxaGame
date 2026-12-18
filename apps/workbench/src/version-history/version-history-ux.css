@@ -470,6 +470,38 @@
   color: rgba(255, 255, 255, 0.52);
 }
 
+#verPopover .pm-ver-inspect {
+  align-self: flex-start;
+  border: 0;
+  border-radius: 4px;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--pm-text);
+  background: transparent;
+  cursor: pointer;
+}
+
+#verPopover .pm-ver-inspect:hover {
+  text-decoration: underline;
+}
+
+#verPopover .pm-ver-changes {
+  display: grid;
+  gap: 4px;
+  padding: 0 6px 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--pm-text-2);
+  overflow-wrap: anywhere;
+}
+
+#verPopover .pm-ver-changes strong {
+  margin-top: 5px;
+  color: var(--pm-text);
+  font-weight: 560;
+}
+
 /* Light theme version popover */
 [data-theme="light"] #verPopover.popover {
   border-color: rgba(15, 20, 28, 0.10);

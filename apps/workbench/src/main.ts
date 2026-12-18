@@ -38,6 +38,7 @@ import type {
 } from "./types.js";
 import { createUiModeController, type UiMode } from "./ui-mode.js";
 import { createVersionHistoryController } from "./version-history/index.js";
+import { mountedSavedRevision } from "./version-history/turn-changes.js";
 import { appendPromptToComposerDraft } from "./workshop-helpers.js";
 import { createVfxPreviewStageController } from "./workshop/vfx-preview-stage.js";
 
@@ -446,11 +447,17 @@ function startWorkbench(): void {
     verList: dom.verList,
     rollbackLatencyBadge: dom.rollbackLatencyBadge,
     getSnapshot: () => projectState.snapshot,
-    getMountedRevision: () => {
-      const currentPreview = stage.getCurrentPreview();
-      return currentPreview && currentPreview.projectSessionId === projectState.snapshot?.projectSessionId
-        ? currentPreview.revision : (projectState.snapshot?.pointers.previewRev ?? null);
+    getMountedRevision: () => mountedSavedRevision(projectState.snapshot, stage.getCurrentPreview()),
+    isDraftPreview: () => {
+      const current = stage.getCurrentPreview();
+      return !!current && current.projectSessionId === projectState.snapshot?.projectSessionId &&
+        !!(current.isDraft || current.candidateId);
     },
+    ...(typeof desktop.getRevisionSummary === "function" ? { changes: {
+      getRevisionSummary: req => desktop.getRevisionSummary(req),
+      blockedReason: () => tuning.restoreBlockedReason(),
+      restore: (target, turn) => tuning.handleRollback(target, undefined, turn),
+    } } : {}),
     hasUnsavedDraft: () =>
       !stage.getAbState()?.active && (tuningState.dirtyKeys.size > 0 || creatorSession.hasDirtyDraft()),
     isBlankPreV1: () => isBlankUninitializedProject(projectState.snapshot),
@@ -521,6 +528,11 @@ function startWorkbench(): void {
     },
   });
   revisions.setVersionPopover(versionHistory);
+  // A direct stage swap or failed mount can settle without a workspace
+  // update. Refresh the pill and its stream observers from the actual frame.
+  stage.onPreviewTransition(changing => {
+    if (!changing && controllersReady && !projectState.projectSwitching) versionHistory.syncPill();
+  });
   const liveTools = el("live-growth-tools");
   const secondaryTools = [dom.btnStagePointEdit, dom.btnStageRestart, dom.btnAspectToggle, dom.btnStageFullscreen];
   const liveGrowth = createLiveGrowthController({
@@ -834,6 +846,7 @@ function startWorkbench(): void {
   let redoRevisionStack: number[] = [];
   let trackedRedoSessionId: string | null = null;
   let trackedMaxRevision = 0;
+  let trackedRedoCas: number | undefined;
   let shortcutRollbackInFlight = false;
 
   function showToast(message: string, durationMs = 2800): void {
@@ -895,7 +908,9 @@ function startWorkbench(): void {
     const snap = projectState.snapshot;
     const sessionId = snap?.projectSessionId ?? null;
     const maxRev = snap ? Math.max(0, ...snap.revisions.map((r) => r.revision)) : 0;
-    if (sessionId !== trackedRedoSessionId) {
+    const changedOutsideShortcut = !shortcutRollbackInFlight && trackedRedoCas !== snap?.pointers.casVersion;
+    trackedRedoCas = snap?.pointers.casVersion;
+    if (sessionId !== trackedRedoSessionId || changedOutsideShortcut) {
       redoRevisionStack = [];
       trackedRedoSessionId = sessionId;
       trackedMaxRevision = maxRev;
@@ -941,6 +956,7 @@ function startWorkbench(): void {
         after &&
         after.projectSessionId === origSessionId &&
         after.pointers.previewRev === parentRev &&
+        after.pointers.casVersion === snap.pointers.casVersion + 1 &&
         !isSyncPendingSnapshot(after)
       ) {
         redoRevisionStack.push(prevRev);
@@ -971,7 +987,7 @@ function startWorkbench(): void {
     let redoRev: number | undefined;
     while (redoRevisionStack.length > 0) {
       const candidate = redoRevisionStack.pop()!;
-      if (candidate !== curRev && snap.revisions.some((r) => r.revision === candidate)) {
+      if (candidate !== curRev && snap.revisions.some((r) => r.revision === candidate && r.parentRevision === curRev)) {
         redoRev = candidate;
         break;
       }
@@ -987,15 +1003,19 @@ function startWorkbench(): void {
         after &&
         after.projectSessionId === origSessionId &&
         after.pointers.previewRev === redoRev &&
+        after.pointers.casVersion === snap.pointers.casVersion + 1 &&
         !isSyncPendingSnapshot(after)
       ) {
         showToast(settings.t("shortcut.redoToast", { version: redoRev }), 2800);
       } else if (
         after &&
         after.projectSessionId === origSessionId &&
-        after.pointers.previewRev === curRev
+        after.pointers.previewRev === curRev &&
+        after.pointers.casVersion === snap.pointers.casVersion
       ) {
         redoRevisionStack.push(redoRev);
+      } else {
+        redoRevisionStack = [];
       }
     } finally {
       shortcutRollbackInFlight = false;

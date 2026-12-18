@@ -4,6 +4,7 @@ import { rebaseTuningDraft } from "./creator-flow.js";
 import type { I18nKey, I18nParams, WorkbenchLocale } from "./i18n.js";
 import { tr } from "./i18n/runtime-locale.js";
 import { formatRollbackTiming, measureFirstInteractiveMs } from "./rollback-feedback.js";
+import { mountedSavedRevision, sameRevision, sameWorkspace, type TurnRestore } from "./version-history/turn-changes.js";
 import { formatSpecValue, makeTurnToken } from "./state.js";
 import type { PreviewSessionInfo, StudioProjectSnapshot, TurnExecutionResult } from "./types.js";
 
@@ -971,11 +972,41 @@ export function createTuningPanel(context: TuningPanelContext) {
     }
   }
 
-  async function handleRollback(targetRevision: number, draftToKeep?: Record<string, number | boolean>): Promise<void> {
+  function restoreBlockedReason(keepLegacySliders = false): string | null {
     const snap = projectState.snapshot;
-    if (!snap || projectState.projectSwitching || snap.pointers.previewRev === null || snap.needsRepair ||
+    const editor = context.creatorSession;
+    if (editor?.isSupported() && (editor.getRecoveryState().degraded ||
+        editor.getSnapshot()?.projectSessionId !== snap?.projectSessionId)) {
+      return tr("请先恢复编辑器同步。", "Wait for the editor to sync before restoring.");
+    }
+    if (context.revisions.hasCodeDraft() || editor?.hasDirtyDraft() || stage.getCurrentPreview()?.isDraft ||
+        (!keepLegacySliders && (context.preview.hasUnsavedLiveDraft() ||
+          (stageState.aiRevisionDraft?.revision === snap?.pointers.previewRev &&
+            Object.keys(stageState.aiRevisionDraft?.unapplied ?? {}).length)))) {
+      return tr("有未保存的修改，请先保存或还原草稿。", "Save or discard outstanding edits before restoring.");
+    }
+    if (context.preview.isStageRecording() || context.preview.isAnnotatorOpen() || context.preview.isPickModeActive() ||
+        stage.getAbState()?.active || context.preview.isStageOccupied()) {
+      return tr("请先结束预览操作。", "Finish the current preview operation first.");
+    }
+    return null;
+  }
+
+  async function handleRollback(
+    targetRevision: number, draftToKeep?: Record<string, number | boolean>,
+    turn?: TurnRestore,
+  ): Promise<void> {
+    const snap = projectState.snapshot;
+    if (!snap || (turn && !sameWorkspace(turn.expected, snap)) || projectState.projectSwitching ||
+        snap.pointers.previewRev === null || snap.needsRepair || snap.syncState.activeAttemptId ||
         snap.busyByOtherProcess || snap.activeTurn || shell.isAnyWriteRunning() || shell.isSyncPendingSnapshot(snap) ||
         snap.pointers.previewRev === targetRevision || !snap.revisions.some((rev) => rev.revision === targetRevision)) {
+      return;
+    }
+    const keepLegacySliders = !!draftToKeep && !context.creatorSession?.isSupported();
+    const blocked = restoreBlockedReason(keepLegacySliders);
+    if (blocked) {
+      shell.showToast(blocked);
       return;
     }
 
@@ -990,6 +1021,19 @@ export function createTuningPanel(context: TuningPanelContext) {
       shell.updateStatusChrome();
       context.assets.renderArtBibleCard();
 
+      if (context.creatorSession?.isSupported()) {
+        await context.creatorSession.flushPendingEdits();
+        if (!isCurrent() || !sameWorkspace(snap, projectState.snapshot)) return;
+        await context.creatorSession.syncFromProject(snap);
+      }
+      if (!isCurrent()) return;
+      const current = projectState.snapshot;
+      const issue = restoreBlockedReason(keepLegacySliders);
+      if (issue || !sameWorkspace(turn?.expected ?? snap, current) || current.activeTurn || current.busyByOtherProcess ||
+          current.syncState.activeAttemptId || current.needsRepair || shell.isSyncPendingSnapshot(current)) {
+        shell.showToast(issue ?? tr("项目已变更，请重新选择版本。", "Project changed. Select the version again."));
+        return;
+      }
       const res = await desktop.submitRollback({
         projectId: snap.project.projectId,
         projectSessionId: snap.projectSessionId,
@@ -1007,7 +1051,13 @@ export function createTuningPanel(context: TuningPanelContext) {
       if (res.committed && res.revision) {
         const revision = res.revision.revision;
         if (!latestSnap || revision !== targetRevision || latestSnap.pointers.previewRev !== revision ||
-            latestSnap.pointers.casVersion !== snap.pointers.casVersion + 1) return;
+            latestSnap.pointers.casVersion !== snap.pointers.casVersion + 1 ||
+            (turn && (!sameRevision(res.revision, snap.revisions.find(r => r.revision === revision)) ||
+              !sameRevision(res.revision, latestSnap.revisions.find(r => r.revision === revision))))) {
+          shell.showToast(tr("版本已经变化，无法确认回退结果。请重新查看版本历史。", "The version changed. Check History to confirm the result."));
+          return;
+        }
+        if (!res.workspaceSyncPending && !shell.isSyncPendingSnapshot(latestSnap)) turn?.onSynced(latestSnap);
         context.stream.retainFailureNotesAfterRollback();
         context.revisions.closeRevisionDiffs();
         await context.stream.refreshChatHistory(latestSnap);
@@ -1033,21 +1083,38 @@ export function createTuningPanel(context: TuningPanelContext) {
           );
           shell.showToast(tr(`账本已切回 v${targetRevision}，但工作区同步待恢复`, `Ledger reverted to v${targetRevision}; workspace sync recovery pending`), 4500);
         } else {
+          stageState.aiRevisionDraft = null;
           syncDraftFromSnapshot(draftToKeep);
           stage.setAbState(null);
           tuningState.savedPreAbDraft = null;
           shell.setActiveTab("game");
           const firstInteractiveMs = await measureFirstInteractiveMs(
-            () => context.preview.mountPreviewRevision({ projectSessionId: origSessionId, revision, captureFreeze: true }),
+            () => context.preview.mountPreviewRevision({ projectSessionId: origSessionId, revision, captureFreeze: true })
+              .catch(error => {
+                if (!turn) throw error;
+                return null;
+              }),
             (preview) => context.preview.hasUsableStageBox() && stage.getCurrentPreview() === preview &&
                 stage.getBridgeMode() === "connected"
               ? stage.getLastProjection()
               : undefined,
           );
           if (!isCurrent() || !shell.isCurrentWorkspaceRevision(latestSnap)) return;
+          if (turn && mountedSavedRevision(latestSnap, stage.getCurrentPreview()) !== revision) {
+            context.revisions.setRollbackBadge("");
+            shell.showToast(tr(`已恢复 v${revision}，预览尚未切换。请重新试玩该版本。`,
+              `Restored v${revision}. The preview has not switched. Open that version to play.`), 4500);
+            return;
+          }
           const timing = res.rollbackTimingMs && formatRollbackTiming(res.rollbackTimingMs, firstInteractiveMs);
           context.revisions.setRollbackBadge(timing ?? "");
-          shell.showToast(tr(`已回退至 v${targetRevision}${timing ? `（${timing}）` : ""}`, `Rolled back to v${targetRevision}${timing ? ` (${timing})` : ""}`));
+          if (turn) {
+            shell.showToast(turn.direction === "undo"
+              ? tr(`已撤销本轮，回到 v${revision}。可在版本历史中重做。`, `Turn undone. Back at v${revision}. Redo is available in History.`)
+              : tr(`已重做本轮，恢复到 v${revision}。`, `Turn redone. Restored v${revision}.`));
+          } else {
+            shell.showToast(tr(`已回退至 v${targetRevision}${timing ? `（${timing}）` : ""}`, `Rolled back to v${targetRevision}${timing ? ` (${timing})` : ""}`));
+          }
         }
       } else if (res.errorCode === "TURN_CANCELLED") {
         shell.showToast(tr("回退已取消", "Rollback cancelled"));
@@ -1241,6 +1308,7 @@ export function createTuningPanel(context: TuningPanelContext) {
     getDirtyPatch,
     handleResetDraft,
     handleRollback,
+    restoreBlockedReason,
     handleSaveTuning,
     renderGuardrailsSection,
     renderQuickSliders,
