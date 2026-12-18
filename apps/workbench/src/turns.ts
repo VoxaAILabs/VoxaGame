@@ -783,8 +783,7 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   let drainScheduled = false;
-  let queueBusyRecoveryKey: string | null = null;
-  let queueBusyRecoveryInFlight = false;
+  let queueBusyRecovery: { key: string; pending: boolean } | null = null;
   let offeredReviewSessionId: string | null = null;
   const offeredReviewRevisions = new Set<number>();
   const hasOfferedReviewRevision = (sessionId: string, revision: number): boolean =>
@@ -814,7 +813,7 @@ export function createTurnController(context: TurnControllerContext) {
   async function drainNextQueuedPrompt(): Promise<void> {
     const snap = projectState.snapshot;
     retryAfter.cancelIfSessionMismatch(snap?.projectSessionId);
-    if (!snap || dispatchingQueuedPrompt || queueBusyRecoveryInFlight || projectState.projectSwitching ||
+    if (!snap || dispatchingQueuedPrompt || projectState.projectSwitching ||
         shell.isAnyWriteRunning() || retryAfter.isWaiting() || retryAfter.getState().status === "firing") {
       return;
     }
@@ -834,39 +833,39 @@ export function createTurnController(context: TurnControllerContext) {
     const busyKey = observedBusyAttemptKey(snap);
     if (busyKey) {
       const recoveryKey = `${snap.projectSessionId}:${next.id}:${busyKey}`;
-      if (queueBusyRecoveryKey === recoveryKey) return;
-      queueBusyRecoveryKey = recoveryKey;
-      queueBusyRecoveryInFlight = true;
+      if (queueBusyRecovery?.pending || queueBusyRecovery?.key === recoveryKey) return;
+      const recovery = { key: recoveryKey, pending: true };
+      queueBusyRecovery = recovery;
       let refreshed: StudioProjectSnapshot | null = null;
       try {
         refreshed = await context.projects.refreshSnapshot?.(snap.projectSessionId, { skipWhileSwitching: true }) ?? null;
       } catch {
         refreshed = null;
       } finally {
-        queueBusyRecoveryInFlight = false;
+        recovery.pending = false;
       }
+      // An idle snapshot may already have drained this item, or a switch may have reset the queue.
+      if (queueBusyRecovery !== recovery) return;
       const live = projectState.snapshot;
       if (
         !live ||
         live.projectSessionId !== snap.projectSessionId ||
         live.project.projectId !== snap.project.projectId
       ) {
-        if (queueBusyRecoveryKey === recoveryKey) queueBusyRecoveryKey = null;
+        queueBusyRecovery = null;
         return;
       }
       if (
         !refreshed ||
         refreshed.projectSessionId !== snap.projectSessionId ||
         refreshed.project.projectId !== snap.project.projectId ||
-        refreshed.busyByOtherProcess ||
-        refreshed.activeTurn ||
         live.busyByOtherProcess ||
         live.activeTurn
       ) {
         // Retain key while the observed busy attempt remains active so we never loop.
         return;
       }
-      queueBusyRecoveryKey = null;
+      queueBusyRecovery = null;
       if (
         dispatchingQueuedPrompt ||
         projectState.projectSwitching ||
@@ -890,7 +889,7 @@ export function createTurnController(context: TurnControllerContext) {
       readySnap = live;
       headToDispatch = currentHead;
     } else {
-      queueBusyRecoveryKey = null;
+      queueBusyRecovery = null;
     }
 
     dispatchingQueuedPrompt = headToDispatch;
@@ -3679,7 +3678,7 @@ export function createTurnController(context: TurnControllerContext) {
           );
           return;
         }
-        if (recoveredSnapshot.activeTurn || recoveredSnapshot.busyByOtherProcess) {
+        if (liveSnap.activeTurn || liveSnap.busyByOtherProcess) {
           shell.showToast(tr("项目正在处理其他任务，请稍候再发送。", "Project is busy — please wait before sending."));
           return;
         }
@@ -3711,7 +3710,7 @@ export function createTurnController(context: TurnControllerContext) {
       !activeSnap.activeTurn &&
       !activeSnap.busyByOtherProcess &&
       !(activeSnap.pointers.previewRev === null && activeSnap.project.skeletonId !== "blank") &&
-      (dispatchingQueuedPrompt || (recoveredFromBusy && promptQueue.size(activeSnap.projectSessionId) > 0)),
+      (dispatchingQueuedPrompt || ((recoveredFromBusy || queueBusyRecovery) && promptQueue.size(activeSnap.projectSessionId) > 0)),
     );
 
     if (
@@ -5355,8 +5354,7 @@ export function createTurnController(context: TurnControllerContext) {
 
   function clearPromptQueueAndRetry(reason = "workspace_reset"): void {
     dispatchingQueuedPrompt = null;
-    queueBusyRecoveryKey = null;
-    queueBusyRecoveryInFlight = false;
+    queueBusyRecovery = null;
     offeredReviewSessionId = null;
     offeredReviewRevisions.clear();
     pendingComposerTurn = null;

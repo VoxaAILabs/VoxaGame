@@ -21,6 +21,7 @@ import * as core from "@pressmake/core";
 import { Godot4EngineAdapter } from "@pressmake/engine-godot-4";
 import { PlaywrightPlaytestRunner } from "@pressmake/playtest";
 import { createDeterministicStudioSession } from "./project-lifecycle.js";
+import * as draftHandoff from "./session/post-commit-draft-handoff.js";
 import {
   EncryptedFileSecretStore,
   StudioHost,
@@ -5125,6 +5126,42 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
         expect(replayEvents).not.toContain("turn_settled");
         expect((await host.getProjectState()).activeTurn).toBeNull();
 
+        // A mismatched replay fails before an attempt starts. Only an exceptional
+        // exit after turn_started needs the host's fallback terminal.
+        const boundaries: Array<{ type: string; token: string | undefined; message?: string }> = [];
+        const off = host.subscribe(({ event, turnToken }) => {
+          if (event.type === "turn_started" || event.type === "turn_failed" ||
+              event.type === "turn_settled" || event.type === "turn_cancelled") {
+            boundaries.push({ type: event.type, token: turnToken, ...(event.type === "turn_failed" ? { message: event.message } : {}) });
+          }
+        });
+        const runAgain = () => hostInternal.runOrchestratedTurn({
+          ctx: hostInternal.activeProject,
+          kind: "edit",
+          turnToken: "review-interrupted",
+          abortController: new AbortController(),
+          command: { ...replayCommand, prompt: "Different payload" },
+        });
+        await expect(runAgain()).rejects.toThrow(/different payload/i);
+        expect(boundaries).toEqual([]);
+        expect((await host.getProjectState()).activeTurn).toBeNull();
+        const crash = new Error("Unexpected failure at /Users/secret/private/source.ts");
+        const execute = vi.spyOn(TurnOrchestrator.prototype, "execute").mockImplementationOnce(async (command, emit) => {
+          emit?.({ type: "turn_started", commandId: command.commandId, attemptId: "started",
+            baseRevision: command.expectedRevision, timestamp: new Date().toISOString() });
+          throw crash;
+        });
+        try {
+          await expect(runAgain()).rejects.toBe(crash);
+          expect(boundaries.map(event => event.type)).toEqual(["turn_started", "turn_failed"]);
+          expect(boundaries[1]?.token).toBe("review-interrupted");
+          expect(boundaries[1]?.message).not.toContain("/Users/secret/private");
+          expect((await host.getProjectState()).activeTurn).toBeNull();
+        } finally {
+          off();
+          execute.mockRestore();
+        }
+
         // 2) Post-SQL-commit workspace sync failure -> turn_sync_pending (no turnToken, no turn_settled) after activeTurnCtx release
         const snap2 = await host.getProjectState();
         const liveWorkspaceDir = hostInternal.activeProject!.canonicalWorkspaceDir;
@@ -5175,7 +5212,49 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
       }
     }, 60_000);
 
-    it("preserves durable SQL commit and releases lease when handoff and discard unexpectedly throw/reject", async () => {
+    it.each(["throw", "reject"])("releases the acquired lease exactly once on handoff %s without its normal finally", async (failure) => {
+      const host = new StudioHost({ playtest: makePassingPlaytestExecutor(),
+        codingSessionFactory: ({ initialSnapshot }) => createDeterministicStudioSession(initialSnapshot) });
+      try {
+        const created = await host.createProject({ targetDir: path.join(tmpRoot, "handoff-" + failure),
+          name: "Lease recovery", engineId: "phaser-2d", autoBootstrapV1: false });
+        const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+        await host.ensureV1Bootstrapped(ids);
+        const before = await host.getProjectState();
+        const { ledger } = (host as unknown as { activeProject: { ledger: LocalLedger } }).activeProject;
+        const release = vi.spyOn(ledger, "releaseMaintenanceLease");
+        let acquired: string | null = null;
+        const handoff = vi.spyOn(draftHandoff, "runPostCommitDraftHandoff").mockImplementationOnce(input => {
+          input.acquireWorkspaceLease!();
+          acquired = ledger.getProjectSyncState(ids.projectId)!.activeAttemptId;
+          const error = new Error("Recovery failed while holding maintenance lease");
+          if (failure === "throw") throw error;
+          return Promise.reject(error);
+        });
+        const observed: Array<[string, string | null]> = [];
+        const off = host.subscribe(({ event }) => {
+          if (event.type === "turn_settled" || event.type === "turn_failed") {
+            observed.push([event.type, ledger.getProjectSyncState(ids.projectId)!.activeAttemptId]);
+          }
+        });
+        try {
+          const result = await host.submitAgentTurn({ ...ids, expectedRevision: before.pointers.previewRev!,
+            expectedCasVersion: before.pointers.casVersion, prompt: "Change the background" });
+          expect(result.committed).toBe(true);
+          expect(acquired).toBeTruthy();
+          expect(release).toHaveBeenCalledExactlyOnceWith(ids.projectId, acquired);
+          expect(observed).toEqual([["turn_settled", null]]);
+        } finally {
+          off();
+          handoff.mockRestore();
+          release.mockRestore();
+        }
+      } finally {
+        await host.closeProject();
+      }
+    }, 60_000);
+
+    it("preserves durable SQL commit when handoff recovery and discard unexpectedly throw/reject", async () => {
       const targetDir = path.join(tmpRoot, "item354-handoff-discard-throw");
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
       const host = new StudioHost({

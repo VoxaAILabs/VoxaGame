@@ -61,7 +61,7 @@ import {
   type TurnExecutionResult,
   type AuthorWrite,
 } from "@pressmake/core";
-import { sha256Hex } from "@pressmake/protocol/node";
+import { computeCanonicalFingerprint, sha256Hex } from "@pressmake/protocol/node";
 import { buildRefinementTurnPrompt, buildBootstrapTurnPrompt, type AuthorShot } from "../../director/fast-first-playable-director.js";
 import { inferCreationDepthMode, readyLocalAssetTools, StageModelRouter } from "../../director/stage-model-router.js";
 import { stageTitlePoster } from "../title-poster.js";
@@ -1195,7 +1195,9 @@ export async function submitAgentTurnOp(
               livePolicyDigest === pinned.policyDigest &&
               liveEvidence &&
               liveEvidence.evidenceId === pinned.evidenceId &&
-              hasPlayableCheckpointEvidence(liveEvidence),
+              hasPlayableCheckpointEvidence(liveEvidence) &&
+              // Match freezePlayable's canonical JSON, including its omission of undefined fields.
+              computeCanonicalFingerprint(JSON.parse(JSON.stringify(liveEvidence))) === pinned.evidenceDigest,
             );
             const reuseKeyMatches = Boolean(
               !reuseReq.fastSmoke &&

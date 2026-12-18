@@ -2584,8 +2584,7 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
     }
   }, 60_000);
 
-  it("rejects stale checkpoint/policy mismatch with sanitized key_mismatch diagnostic, cancels cleanly, and refuses partial verification freeze", async () => {
-    // 1) Stale checkpoint (evidence_digest drift in SQLite) -> key_mismatch diagnostic, no silent pinned reuse
+  it.each(["checkpoint digest", "evidence payload"])("rejects changed %s with a sanitized key_mismatch and runs fresh verification", async (mutation) => {
     const staleDir = await makeTempDir("pm-item354-stale-");
     const ptStale = makeBlankFullProfilePlaytest();
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -2607,10 +2606,13 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
             staleDigest = check.artifactDigestHex!;
             const db = new DatabaseSync(path.join(staleDir, ".pressmake", "ledger.sqlite"));
             try {
-              db.prepare("UPDATE playable_checkpoints SET evidence_digest = ? WHERE attempt_id = ?").run(
-                "0".repeat(64),
-                req.attemptId,
-              );
+              const update = mutation === "checkpoint digest"
+                ? db.prepare("UPDATE playable_checkpoints SET evidence_digest = ? WHERE attempt_id = ?")
+                    .run("0".repeat(64), req.attemptId)
+                : db.prepare(`UPDATE playtest_evidence SET evidence_json = json_set(evidence_json, '$.environments[0].frameTiming.steadyP95Ms', 18)
+                    WHERE evidence_id IN (SELECT evidence_id FROM playable_checkpoints WHERE attempt_id = ?)`)
+                    .run(req.attemptId);
+              expect(update.changes).toBe(1);
             } finally {
               db.close();
             }
@@ -2665,8 +2667,9 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
       warnSpy.mockRestore();
       await staleHost.closeProject();
     }
+  }, 60_000);
 
-    // 2) Partial verification (desktop-only) cannot freeze or satisfy full formal verification
+  it("requires full verification for a partial check and honours cancellation after freeze", async () => {
     const partialDir = await makeTempDir("pm-item354-partial-");
     const ptPartial = makeBlankFullProfilePlaytest();
     const partialHost = new StudioHost({

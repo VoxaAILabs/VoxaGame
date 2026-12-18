@@ -4251,9 +4251,7 @@ export class StudioHost {
             timestamp: new Date().toISOString(),
           };
           bufferedTerminal = {
-            event: isCreatorVisibleExecute
-              ? sanitizeRuntimeEventForDisplay(syntheticFailure, "creator")
-              : syntheticFailure,
+            event: sanitizeRuntimeEventForDisplay(syntheticFailure, "creator"),
             attemptId: startedAttemptId,
             ...(params.turnToken ? { turnToken: params.turnToken } : {}),
             source: ctx,

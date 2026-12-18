@@ -6330,6 +6330,63 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       }
     });
 
+    it("uses the live lock state when another snapshot lands before submit resumes", async () => {
+      const h = createTurnRecoveryHarness({ busyByOtherProcess: true });
+      try {
+        const busy = h.state.project.snapshot!;
+        const idle = { ...busy, busyByOtherProcess: false };
+        const older = makeDeferred<StudioProjectSnapshot>();
+        h.refreshSnapshot.mockReturnValueOnce(older.promise);
+        h.dom.composerInput.value = "Use the latest state";
+        const submit = h.turns.handleComposerSubmit();
+        older.resolve(busy);
+        // A concurrent terminal refresh has already applied an idle snapshot at the same CAS.
+        h.state.project.snapshot = idle;
+        await submit;
+        expect(h.submitAgentTurn).toHaveBeenCalledTimes(1);
+        expect(h.submitAgentTurn).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Use the latest state" }));
+      } finally {
+        h.cleanup();
+      }
+    });
+
+    it("drains the queue on an independent idle update while an older busy refresh is pending", async () => {
+      const h = createTurnRecoveryHarness();
+      const older = makeDeferred<StudioProjectSnapshot | null>();
+      const sent = makeDeferred<void>();
+      try {
+        h.setLocalWrite(true);
+        h.dom.composerInput.value = "Earlier prompt";
+        await h.turns.handleComposerSubmit();
+        h.setLocalWrite(false);
+        const idle = h.state.project.snapshot!;
+        h.state.project.snapshot = { ...idle, busyByOtherProcess: true };
+        h.refreshSnapshot.mockReturnValueOnce(older.promise);
+        h.turns.drainPromptQueueIfIdle();
+        await Promise.resolve();
+        expect(h.refreshSnapshot).toHaveBeenCalledTimes(1);
+        h.submitAgentTurn.mockImplementationOnce(async () => {
+          await sent.promise;
+          return { attemptId: "earlier", committed: true, keptRevision: 2, revision: { revision: 2 } };
+        });
+        h.state.project.snapshot = idle;
+        h.turns.drainPromptQueueIfIdle();
+        await Promise.resolve();
+        older.resolve(null);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(h.submitAgentTurn).toHaveBeenCalledTimes(1);
+        expect(h.submitAgentTurn).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Earlier prompt" }));
+        sent.resolve();
+        await vi.waitFor(() => expect(h.state.turn.isMutatingTurn).toBe(false));
+        expect(h.submitAgentTurn).toHaveBeenCalledTimes(1);
+      } finally {
+        older.resolve(null);
+        sent.resolve();
+        h.cleanup();
+      }
+    });
+
     it("recovers a stalled prompt queue once per busy attempt without looping or double-sending, and prioritizes earlier queued work", async () => {
       const staleTurn = {
         attemptId: "att-queue-stale",
