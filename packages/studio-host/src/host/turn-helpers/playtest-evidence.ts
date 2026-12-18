@@ -67,6 +67,7 @@ import {
   type HostSharedVerificationResult,
 } from "../../verification/host-verification-bridge.js";
 import { computeVisualReviewEvidenceManifestHash } from "../../verification/visual-critic.js";
+import { independentRead } from "../../verification/independent-read.js";
 import {
   buildCandidateInspectionOp,
   candidateBehavior,
@@ -820,6 +821,7 @@ export async function playtestCandidateWorkspaceOp(
   const tmpBase = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-inturn-pt-"));
   const evDir = path.join(tmpBase, "evidence");
   let retained = false;
+  let playback: Promise<PlaytestEvidence> | undefined;
   try {
     const candidate = await buildCandidateInspectionOp(ctx, params.candidateWorkspaceDir, tmpBase, params.signal,
       params.prepareSnapshot, host.compilationCache, params);
@@ -851,7 +853,7 @@ export async function playtestCandidateWorkspaceOp(
     const usedSeed = params.seed ?? profile.defaultSeed;
     const usedSceneId = params.sceneId ?? profile.defaultSceneId;
     const runner = params.playtestOverride ?? host.playtest;
-    const evidence = await runner.run({
+    const evidence = await independentRead(() => playback = runner.run({
       artifact: built,
       profile,
       seed: usedSeed,
@@ -860,7 +862,8 @@ export async function playtestCandidateWorkspaceOp(
       evidenceBaseDir: tmpBase,
       ...(params.turnToken ? { turnToken: params.turnToken } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
-    });
+    }), params.signal);
+    playback = undefined;
     params.signal?.throwIfAborted();
     if (evidence.artifactDigestHex !== built.artifactDigestHex) {
       throw new Error("Playtest evidence does not match the candidate artifact");
@@ -1098,7 +1101,11 @@ export async function playtestCandidateWorkspaceOp(
       screenshotDataUrls: [],
     };
   } finally {
-    if (!retained) await rm(tmpBase, { recursive: true, force: true }).catch(() => {});
+    if (!retained) {
+      const cleanup = () => rm(tmpBase, { recursive: true, force: true }).catch(() => {});
+      if (playback && params.signal?.aborted) void playback.then(cleanup, cleanup);
+      else await cleanup();
+    }
   }
 }
 

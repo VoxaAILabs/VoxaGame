@@ -1,3 +1,4 @@
+import { independentRead } from "./independent-read.js";
 import { reviewFailure, type ReviewFailure } from "@pressmake/protocol";
 import { createHash, randomBytes } from "node:crypto";
 import { realpath } from "node:fs/promises";
@@ -927,7 +928,7 @@ export async function evaluateBlindVisualCritic(
       }
     }
     const options = input.signal ? { signal: input.signal } : {};
-    const response = await input.adapter.evaluateBlindFrames(packet, options);
+    const response = await independentRead(() => input.adapter!.evaluateBlindFrames(packet, options), input.signal);
     try {
       return adjudicate(response);
     } catch {
@@ -936,7 +937,8 @@ export async function evaluateBlindVisualCritic(
       const repair = JSON.stringify({ action: "repair_verdict", requiredDimensions: VISUAL_CRITIC_DIMENSIONS,
         validFrameIds: packet.frames.map(f => f.slotLabel), requireActionableDefectsBelow: { overall: 80, dimension: 70 },
         decisions: SingleVisualCriticDecisionSchema.options, instruction: "Reassess these images. Return a complete valid JSON verdict." });
-      return adjudicate(await input.adapter.evaluateBlindFrames({ ...packet, userPrompt: packet.userPrompt + "\n" + repair }, options));
+      return adjudicate(await independentRead(() => input.adapter!.evaluateBlindFrames(
+        { ...packet, userPrompt: packet.userPrompt + "\n" + repair }, options), input.signal));
     }
   } catch (err) {
     const failure = reviewFailure(err, "response", started);
@@ -1095,9 +1097,9 @@ export async function compareCandidatesBlindAB(
   };
 
   try {
-    const raw = await input.adapter.compareBlindPairwise(pairwisePacket, {
+    const raw = await independentRead(() => input.adapter!.compareBlindPairwise!(pairwisePacket, {
       ...(input.signal ? { signal: input.signal } : {}),
-    });
+    }), input.signal);
     const parsed = extractJsonObject(raw);
     const rawWinner = String(parsed.winner ?? "").trim().toLowerCase();
     if (rawWinner !== "left" && rawWinner !== "right" && rawWinner !== "tie") {

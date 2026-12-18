@@ -2334,6 +2334,113 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
     };
   }
 
+  it.for(["comparison", "verification"])("lets the author continue during a check and fences a late %s", async (held, { signal }) => {
+    const dir = await makeTempDir("pm-independent-head-");
+    const pt = makeBlankFullProfilePlaytest();
+    const checking = makeDeferred();
+    const releaseCheck = makeDeferred();
+    const baselineEntered = makeDeferred();
+    const headChecked = makeDeferred();
+    const releaseBaseline = makeDeferred();
+    const comparing = makeDeferred();
+    const late = makeDeferred();
+    signal.addEventListener("abort", () => { releaseCheck.resolve(); releaseBaseline.resolve(); late.resolve(); }, { once: true });
+    const trace: string[] = [];
+    const run = pt.executor.run.bind(pt.executor);
+    pt.executor.run = async args => {
+      const evidence = await run(args);
+      if (pt.calls.length === 1) {
+        trace.push("checking first copy");
+        checking.resolve();
+        await releaseCheck.promise;
+      } else if (pt.calls.length === 2) {
+        trace.push("checked head");
+        headChecked.resolve();
+        if (held === "verification") await late.promise;
+      }
+      return evidence;
+    };
+    let calls = 0;
+    let check: Promise<unknown> | undefined;
+    const reviews: string[] = [];
+    const host = new StudioHost({ playtest: pt.executor, blenderExecutor: null, maxVisualRefinementRounds: 0,
+      visualCriticAdapter: {
+        modelId: "judge", requiresDualViewport: true,
+        async evaluateBlindFrames(packet) {
+          reviews.push(packet.artifactDigestHex);
+          if (reviews.length === 1) {
+            baselineEntered.resolve();
+            await releaseBaseline.promise;
+            trace.push("baseline verdict");
+          }
+          return makePassingCriticVerdict(reviews.length === 1 ? 87 : 94);
+        },
+        async compareBlindPairwise(packet) {
+          comparing.resolve();
+          await late.promise; // Simulate a transport ignoring cancellation.
+          const left = packet.presentedOrder[0] === "B";
+          return { winner: left ? "left" : "right", scoreDelta: left ? -7 : 7, rationale: "Improved" };
+        },
+      },
+      codingSessionFactory: ({ initialSnapshot, playtestCandidate }) => {
+        const base = createDeterministicStudioSession(initialSnapshot);
+        return { ...base, async run(req) {
+          calls++;
+          const result = await base.run(req);
+          if (calls > 1) {
+            await writePlayableBlankMain(req.workspaceDir, "creator edit");
+            return result;
+          }
+          await writePlayableBlankMain(req.workspaceDir, "first copy");
+          check = playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
+          await checking.promise;
+          await writePlayableBlankMain(req.workspaceDir, "private head");
+          trace.push("continued writing");
+          releaseCheck.resolve();
+          return { ...result, stageReceipt: StageExecutionReceiptSchema.parse({ stage: "bootstrap-playable",
+            runId: "overlap", status: "pending", assignedProviderId: "mock", assignedModelId: "mock",
+            wallTimeMs: 10, updatedAtIso: new Date().toISOString() }) };
+        } };
+      },
+    });
+    hosts.push(host);
+    const prompt = "Create an interactive coastal scene";
+    const created = await host.createProject({ targetDir: dir, name: "Overlap", engineId: "three-3d",
+      skeletonId: "blank", initialPrompt: prompt, autoBootstrapV1: false });
+    const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+    try {
+      const result = await host.submitAgentTurn({ ...ids, expectedRevision: 0, expectedCasVersion: 0, prompt });
+      expect(result.committed, result.errorMessage).toBe(true);
+      await expect(check).resolves.toMatchObject({ preparedSourceDigest: result.revision!.sourceRev,
+        artifactDigestHex: result.revision!.artifactDigestHex, summary: expect.stringContaining("Frozen playable") });
+      await Promise.all([baselineEntered.promise, headChecked.promise]);
+      expect(trace).toEqual(["checking first copy", "continued writing", "checked head"]);
+      expect(pt.calls[0]?.artifactDigestHex).not.toBe(pt.calls[1]?.artifactDigestHex);
+      expect(result.revision!.artifactDigestHex).toBe(pt.calls[0]?.artifactDigestHex);
+      const main = () => readFile(path.join(dir, "src/main.ts"), "utf8");
+      expect(await main()).not.toContain("private head");
+      releaseBaseline.resolve();
+      if (held === "comparison") {
+        await comparing.promise;
+        expect(reviews).toEqual(pt.calls.map(item => item.artifactDigestHex));
+      }
+      const edit = await host.submitAgentTurn({ ...ids, expectedRevision: 1, expectedCasVersion: 1, prompt: "Add a wave" });
+      expect(edit.committed, edit.errorMessage).toBe(true);
+      late.resolve();
+      await host.awaitCreationReview();
+      expect(reviews).toHaveLength(held === "comparison" ? 2 : 1);
+      expect(await main()).toContain("creator edit");
+      expect(await main()).not.toContain("private head");
+      expect(calls).toBe(2);
+      expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 2, casVersion: 2 });
+      expect((await host.getRevisionSummary({ ...ids, revision: 2 })).origin?.turnStartRevision).toBe(2);
+    } finally {
+      late.resolve();
+      releaseCheck.resolve();
+      releaseBaseline.resolve();
+    }
+  });
+
   it("identical last digest: resolves playable v1 before held critic releases, with 1 author call and 1 browser pass", async () => {
     const dir = await makeTempDir("pm-item354-identical-");
     const pt = makeBlankFullProfilePlaytest();

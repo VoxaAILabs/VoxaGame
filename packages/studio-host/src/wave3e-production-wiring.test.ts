@@ -1355,7 +1355,12 @@ describe("Background refinement promotion", () => {
           }
           if (scenario === "no change") expect(stage?.unmetNote).toMatch(/unchanged/i);
           if (scenario === "missing trace") expect(stage?.unmetNote).toMatch(/reviewed playtest evidence/i);
-          if (scenario === "source drift") expect(stage?.unmetNote).toMatch(/staging directory mutated/i);
+          if (scenario === "source drift") {
+            expect(stage?.unmetNote).toMatch(/staging directory mutated/i);
+            const archive = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
+            // The comparison belongs only to the verified copy, never the later mutation.
+            expect(await archive.readSourceFile(failure!.candidateSourceRev!, "src/unused.ts")).toBeNull();
+          }
           if (scenario === "slow mobile") expect(stage?.unmetNote).toMatch(/performance/i);
           if (scenario === "tampered GLB") expect(stage?.unmetNote).toMatch(/digest changed/i);
           expect((await host.getProjectState()).pointers.previewRev).toBe(1);
