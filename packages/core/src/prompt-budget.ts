@@ -109,9 +109,12 @@ function buildProjectGuidance(project: ProjectMeta, surface: PromptToolSurface, 
     "Preserve every requested mode, number, unit and exclusion. Follow approved plans. Treat unapproved director suggestions as adjustable defaults. Leave empty locks empty.",
     "You own the scene tree, main loop, camera, lighting, exposure, shaders, UI style and asset production. Make the next action clear and its effect immediate.",
     engine,
+    project.engineId === "phaser-2d" || project.engineId === "three-3d"
+      ? "Prefer built-ins. Request reviewed modules via voxa.project.json dependencyRequests. Only use approved locks. Never install."
+      : "",
     "Check real desktop and touch inputs, visible outcomes, clean repeated restarts, errors and performance. Inspect the action frame, fix gaps and recheck.",
     playableCheckRule(surface).text,
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 }
 
 interface AssembledSystemPromptLayers {

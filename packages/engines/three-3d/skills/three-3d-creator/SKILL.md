@@ -41,10 +41,12 @@ Self-managed worlds can opt into shared tools. Check the installed runtime expor
 - From `@pressmake/three-runtime/capabilities/world-dressing`, use `createInstancedDressing` for repeated moving details or `mergeRigidDressing` for rigid parts with `fixed: true` under one parent in one edit unit. Batch only verified, noninteractive `decorative: true` meshes. Keep editable objects, colliders, deforming meshes and individually replaceable asset slots separate.
 - Give `createMechanicalCueDriver` the existing synth's `playCue` and one detent or contact stream to synchronize clicks, motion pulses and highlights. Respect mute and reduced motion. Call `reset()` on restart.
 
-During authoring, pair references with gameplay captures by shot role and viewpoint. To check motion error, compare expected and sampled poses at matching ticks when timing matters.
+Match captures to references by view, shot role and simulation tick. At the closest playable view, inspect clipping, aliasing and shadows during action, recovery and restart. Replay the same seed and input at 1280×720, 390×844 and 844×390 where applicable.
 
-Inspect original gameplay frames at the closest usable viewpoint and the contact or transition most likely to expose clipping, aliasing or missing shadows. Repeat the same seeded input after a fix. Check action, recovery and restart at 1280×720, 390×844 and 844×390 where applicable.
-
-For reflective styles, try a local cubemap refreshed when nearby objects move, or a planar reflection for a flat surface when supported. Exclude the reflecting mesh during capture. Check roughness, contact shadows and foreground separation in motion. Compare frame-time percentiles with the effect enabled and disabled. Choose baked light, color grouping or flat shading when those suit the work.
+For reflections try a local cubemap or planar capture, omitting the reflector. Check separation and contact in motion. Compare frame-time percentiles with and without the effect. Baked light or flat shading may suit the work.
 
 See `references/three-runtime-api.md` for telemetry, clean covers, device handling, audio and signatures. Other references cover optional workflows and genre examples.
+
+## Offline modules
+
+Prefer engine, SDK and relative imports. In `voxa.project.json` preserve entries, workers and style. New projects can start with `{"version":1,"entry":"src/main.ts","style":"src/style.css"}`. Map names to exact versions in `dependencyRequests` for host review. Only use approved, licensed SHA-256 locks in `dependencies`, including transitive imports. Never install or load parent or network packages.

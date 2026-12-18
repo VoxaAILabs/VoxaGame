@@ -23,6 +23,7 @@ import {
   resolveVisualGateMode,
   reviewManifestForEvidence,
   type AiRepairFeedback,
+  type BrowserDependencyDiscovery,
   type BuiltArtifact,
   type CodingSkill,
   type CodingSession,
@@ -49,6 +50,7 @@ import {
   type WorkspaceEditConflict,
 } from "@pressmake/protocol";
 import { sha256Hex, verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
+import { projectDependencyGuidance } from "./project-dependencies.js";
 import { adoptCandidateIntoSlot } from "./assets.js";
 import { hasCandidateProgress } from "./candidate-recovery.js";
 import { createVisibleChatTurn } from "./chat-history.js";
@@ -488,7 +490,7 @@ export interface TurnOrchestratorDeps {
   workspaceDir: string;
   ledger: LocalLedger;
   store: LocalCasStore;
-  engine: EngineAdapter;
+  engine: EngineAdapter & Partial<BrowserDependencyDiscovery>;
   session: CodingSession;
   playtest: PlaytestExecutor;
   /** Optional shared compilation receipt provider injected by the host (replaces separate validate+build). */
@@ -1256,10 +1258,11 @@ export class TurnOrchestrator {
               prior, origin: options?.approvedPlanContext ? "approved" : "creator",
             });
             const blockedMediaKinds = blockedKinds(mediaPolicy);
+            const dependencyGuidance = await projectDependencyGuidance(this.deps.engine, workDir, options?.signal);
             const systemPrompt = buildSystemPrompt(
               this.deps.project,
               constraintsContext,
-              options?.extraSystemPromptBlocks,
+              [...(options?.extraSystemPromptBlocks ?? []), dependencyGuidance],
               {
                 ...(options?.toolSurface ? { toolSurface: options.toolSurface } : {}),
                 turnKind,
