@@ -441,7 +441,7 @@ export function applyRepresentativeAudioFallback(
   audio: import("./representative-audio.js").RepresentativeAudio | undefined,
 ): void {
   if (!audio) return;
-  if (audio.hostAudioVerified !== undefined && runtime.hostAudioVerified === undefined) {
+  if (audio.hostAudioVerified === false || (audio.hostAudioVerified === true && runtime.hostAudioVerified === undefined)) {
     runtime.hostAudioVerified = audio.hostAudioVerified;
   }
   if (audio.hostAudioDiscrepancy && !runtime.hostAudioDiscrepancy) {
@@ -451,21 +451,17 @@ export function applyRepresentativeAudioFallback(
     audio.provenance === "pre_restart_gesture_unlock" &&
     audio.gestureUnlockProof?.verified === true;
   if (audio.hostAudioVerified === false) {
-    if (audio.hostAudioPeak !== undefined && runtime.hostAudioPeak === undefined) {
-      runtime.hostAudioPeak = audio.hostAudioPeak;
-    }
-    if (audio.hostAudioMaxRms !== undefined && runtime.hostAudioMaxRms === undefined) {
-      runtime.hostAudioMaxRms = audio.hostAudioMaxRms;
-    }
-    if (audio.hostAudioActiveTriggers !== undefined && runtime.hostAudioActiveTriggers === undefined) {
-      runtime.hostAudioActiveTriggers = audio.hostAudioActiveTriggers;
-    }
+    if (audio.hostAudioPeak !== undefined) runtime.hostAudioPeak = audio.hostAudioPeak;
+    if (audio.hostAudioMaxRms !== undefined) runtime.hostAudioMaxRms = audio.hostAudioMaxRms;
+    if (audio.hostAudioActiveTriggers !== undefined) runtime.hostAudioActiveTriggers = audio.hostAudioActiveTriggers;
     return;
   }
+  if (runtime.hostAudioVerified === false) return;
   const runtimeRelocked =
     runtime.audioUnlocked === false &&
     (runtime.audioContextState === "locked" || runtime.audioContextState === "suspended");
-  if (runtime.audioMuted === true && !(runtimeRelocked && isVerifiedPreRestartGestureUnlock)) {
+  if ((runtimeRelocked && !isVerifiedPreRestartGestureUnlock) ||
+      (runtime.audioMuted === true && !(runtimeRelocked && audio.gestureUnlockProof?.initialMuted === true))) {
     return;
   }
   if ((runtime.audioCueCount ?? 0) > 0 && (runtime.audioPeakDelta ?? 0) > 0 &&
@@ -514,20 +510,24 @@ export function applyRepresentativeAudioFallback(
 export function applyHostAudioObservation(
   runtime: { -readonly [K in keyof RuntimeQualitySignal]: RuntimeQualitySignal[K] },
   host: HostAudioObservation | undefined,
+  qualityStart?: HostAudioObservation | null,
 ): void {
   if (!host || host.contextsCreated === 0 || host.destinationConnections === 0) return;
   if (host.runningSamples < 4 || host.renderedSeconds < 0.1) return;
+  // A cumulative peak recorded later cannot erase silence measured during the action.
+  if (runtime.hostAudioVerified === false) return;
   runtime.hostAudioPeak = host.peak;
   runtime.hostAudioMaxRms = host.maxRms;
   runtime.hostAudioActiveTriggers = host.activeTriggers;
   if (host.peak >= HOST_AUDIO_SILENCE_PEAK) {
     runtime.hostAudioVerified = true;
-    delete runtime.hostAudioDiscrepancy;
-    const relockedNonRunning =
-      runtime.audioUnlocked === false &&
-      (runtime.audioContextState === "locked" || runtime.audioContextState === "suspended") &&
-      !host.contextStates.includes("running");
-    if (runtime.audioMuted !== true && !relockedNonRunning) {
+    // For a replayed metric probe the analyser includes the start, action and restart.
+    // Only credit an independent quality response if activity increased during this window.
+    const newTriggers = host.activeTriggers - (qualityStart?.activeTriggers ?? 0);
+    const peakDelta = host.peak - (qualityStart?.peak ?? 0);
+    if (qualityStart === null || (qualityStart && (newTriggers <= 0 || peakDelta < HOST_AUDIO_SILENCE_PEAK))) return;
+    if (runtime.audioMuted !== true && runtime.audioUnlocked !== false &&
+        runtime.audioContextState !== "locked" && runtime.audioContextState !== "suspended") {
       runtime.audioMuted = false;
       runtime.audioUnlocked = true;
       if (host.contextStates.includes("running")) {
@@ -535,13 +535,9 @@ export function applyHostAudioObservation(
       } else if (!runtime.audioContextState && host.contextStates[0]) {
         runtime.audioContextState = host.contextStates[0];
       }
-      if (host.activeTriggers > 0) {
-        runtime.audioCueCount = host.activeTriggers;
-      } else if (!finite(runtime.audioCueCount) || runtime.audioCueCount <= 0) {
-        runtime.audioCueCount = 1;
-      }
+      if (newTriggers > 0) runtime.audioCueCount = newTriggers;
       runtime.audioPeakDelta = Number(
-        Math.max(host.peak, finite(runtime.audioPeakDelta) ? runtime.audioPeakDelta : 0).toFixed(6),
+        Math.max(peakDelta, finite(runtime.audioPeakDelta) ? runtime.audioPeakDelta : 0).toFixed(6),
       );
     }
     return;
@@ -1946,6 +1942,15 @@ export async function collectViewportQuality(options: {
       }
     };
 
+    const readHostAudio = async () => parseHostAudioObservation(
+      await evaluate(IN_PAGE_READ_HOST_AUDIO_PROBE_FN).catch(err => {
+        if (options.signal?.aborted || (err as Error).name === "AbortError") throw err;
+        return null;
+      }),
+    );
+    const qualityAudioStart = profile.experienceProbe?.metric && profile.requireAudioResponse !== false
+      ? (await readHostAudio() ?? null)
+      : undefined;
     await evaluate("(" + recordQualityWindow.toString() + ")()");
     try {
       if (replay || hasStep) {
@@ -2019,8 +2024,7 @@ export async function collectViewportQuality(options: {
         (profile.requireAudioResponse !== true && isSilentAudioDeclared(runtime));
       let postResetHostAudio: HostAudioObservation | undefined;
       if (!audioExemptForRun) {
-        const rawHostAudio = await evaluate(IN_PAGE_READ_HOST_AUDIO_PROBE_FN).catch(() => null);
-        postResetHostAudio = parseHostAudioObservation(rawHostAudio);
+        postResetHostAudio = await readHostAudio();
         if (postResetHostAudio) {
           runtime.hostAudio = postResetHostAudio;
           runtime.postResetHostAudio = postResetHostAudio;
@@ -2035,11 +2039,11 @@ export async function collectViewportQuality(options: {
         postResetHostAudio.peak < HOST_AUDIO_SILENCE_PEAK,
       );
       if (postResetSilentDiscrepancy && postResetHostAudio) {
-        applyHostAudioObservation(runtime, postResetHostAudio);
+        applyHostAudioObservation(runtime, postResetHostAudio, qualityAudioStart);
       }
       applyRepresentativeAudioFallback(runtime, options.representativeAudio);
-      if (postResetHostAudio && !postResetSilentDiscrepancy && runtime.audioRepresentativeProvenance !== "pre_restart_gesture_unlock") {
-        applyHostAudioObservation(runtime, postResetHostAudio);
+      if (postResetHostAudio && !postResetSilentDiscrepancy && !runtime.audioRepresentativeProvenance) {
+        applyHostAudioObservation(runtime, postResetHostAudio, qualityAudioStart);
       }
       rawUiAuditSnapshot = await evaluate(
         buildInPageUiLayoutAuditScript(effectiveInjectedSafeArea),

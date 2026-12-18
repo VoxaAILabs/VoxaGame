@@ -223,7 +223,7 @@ it("item339 probes a custom menu without scripted input or strict category repla
   }
 }, 60000);
 
-it("item354 verifies gesture-unlock audio proof (retained unlock, clean relock, silent/idle-only/leak failures) and delayed visible state across 2D and 3D real Chromium fixtures", async () => {
+it("item354 verifies gesture-unlock audio, rejects silent and idle-only output, and binds delayed HUD pixels in Chromium", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pm-item354-audio-"));
   const runner = new PlaywrightPlaytestRunner();
 
@@ -232,6 +232,7 @@ it("item354 verifies gesture-unlock audio proof (retained unlock, clean relock, 
     opts: {
       mode: "retained-unlock" | "clean-relock" | "silent-graph" | "idle-only-music" | "leak-cue-on-restart" | "delayed-visual";
       delayedEventTick?: number;
+      keepIdleMusic?: boolean;
     },
   ) {
     const outDir = path.join(root, dirName);
@@ -270,6 +271,8 @@ it("item354 verifies gesture-unlock audio proof (retained unlock, clean relock, 
   let seed = 42;
   let tick = 1;
   let soundStarted = false;
+  let actionTick = 0;
+  const eventVisible = () => MODE === "delayed-visual" && soundStarted && tick - actionTick >= DELAYED_TICK;
   let audioUnlocked = false;
   let audioContextState = "locked";
   let audioMuted = true;
@@ -310,6 +313,7 @@ it("item354 verifies gesture-unlock audio proof (retained unlock, clean relock, 
   function unlockWithAction() {
     if (phase !== "playing" || soundStarted) return;
     soundStarted = true;
+    actionTick = tick;
     if (MODE === "idle-only-music") {
       // Action does NOT emit any new sound cue on top of start BGM.
       return;
@@ -331,6 +335,7 @@ it("item354 verifies gesture-unlock audio proof (retained unlock, clean relock, 
     tick = 1;
     soundStarted = false;
     rightOffset = 0;
+    if (MODE === "idle-only-music" && ${Boolean(opts.keepIdleMusic)}) return;
     if (MODE === "leak-cue-on-restart") {
       // Intentionally leak audioCueCount across restart!
       return;
@@ -392,7 +397,7 @@ it("item354 verifies gesture-unlock audio proof (retained unlock, clean relock, 
     const cy = Math.round(h * 0.62);
     ctx.fillStyle = soundStarted ? "#38bdf8" : "#94a3b8";
     ctx.fillRect(cx - 48, cy - 22, 96, 44);
-    if (MODE === "delayed-visual" && tick >= DELAYED_TICK) {
+    if (eventVisible()) {
       // Distinctive orange/gold marker visible ONLY once delayed event threshold is reached!
       ctx.fillStyle = "#ff7a00";
       ctx.fillRect(Math.round(w * 0.2), Math.round(h * 0.14), Math.round(w * 0.6), Math.round(h * 0.3));
@@ -423,7 +428,7 @@ it("item354 verifies gesture-unlock audio proof (retained unlock, clean relock, 
         score: 0,
         soundStarted,
         elapsedSeconds: Number((tick / 60).toFixed(3)),
-        eventVisible: MODE === "delayed-visual" && tick >= DELAYED_TICK,
+        eventVisible: eventVisible(),
         audioMuted,
         audioUnlocked,
         audioContextState,
@@ -547,6 +552,18 @@ it("item354 verifies gesture-unlock audio proof (retained unlock, clean relock, 
     expect(idleMusicEv.promotable).toBe(false);
     expect(idleMusicEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
 
+    // Music can also continue across a clean restart. Its cumulative peak still belongs to start.
+    const continuousMusic = await build2dFixture("2d-continuous-music", { mode: "idle-only-music", keepIdleMusic: true });
+    const musicEv = await runner.run({
+      artifact: continuousMusic,
+      profile: { ...base2dProfile, viewports: base2dProfile.viewports.slice(0, 1) },
+      seed: 42, startSceneId: "storm",
+      evidenceOutputDir: path.join(root, "ev-2d-continuous-music"), evidenceBaseDir: root,
+    });
+    expect(musicEv.assertions.filter(a => a.mandatory && !a.passed)).toEqual([]);
+    expect(musicEv.qualityAssessment?.checks.find(c => c.id === "audio_responsiveness")?.passed).toBe(false);
+    expect(musicEv.promotable).toBe(false);
+
     // 5. 2D negative: Non-reset audioCueCount on restart -> FAILS restart_resets_state_cleanly!
     const leakCueArtifact = await build2dFixture("2d-leak-cue", { mode: "leak-cue-on-restart" });
     const leakCueEv = await runner.run({
@@ -576,11 +593,11 @@ it("item354 verifies gesture-unlock audio proof (retained unlock, clean relock, 
           settleMs: 200,
           desktop: [
             { type: "key", code: "KeyM", holdMs: 120 },
-            { type: "wait", until: { condition: { operator: "gte", metric: "elapsedSeconds", value: 0.75 }, timeoutMs: 8_000 } },
+            { type: "wait", until: { condition: { operator: "eq", metric: "eventVisible", value: true }, timeoutMs: 8_000 } },
           ],
           mobile: [
             { type: "tap", at: { target: "sound" }, holdMs: 120 },
-            { type: "wait", until: { condition: { operator: "gte", metric: "elapsedSeconds", value: 0.75 }, timeoutMs: 8_000 } },
+            { type: "wait", until: { condition: { operator: "eq", metric: "eventVisible", value: true }, timeoutMs: 8_000 } },
           ],
         },
       },
@@ -590,8 +607,8 @@ it("item354 verifies gesture-unlock audio proof (retained unlock, clean relock, 
       evidenceBaseDir: root,
     });
     expect(delayedEv.promotable, JSON.stringify(delayedEv.qualityAssessment?.rejectionReasons)).toBe(true);
-    const orangeFraction = async (file: string) => {
-      const { pixels, channels } = decodeStandardPngRgba(await readFile(path.join(delayedEvDir, "frames", file)));
+    const orangeFraction = (bytes: Buffer) => {
+      const { pixels, channels } = decodeStandardPngRgba(bytes);
       let orange = 0;
       const total = pixels.length / channels;
       for (let i = 0; i < pixels.length; i += channels) {
@@ -599,14 +616,24 @@ it("item354 verifies gesture-unlock audio proof (retained unlock, clean relock, 
       }
       return orange / total;
     };
-    expect(await orangeFraction("03-desktop-action.png")).toBeGreaterThan(0.1);
-    expect(await orangeFraction("03-mobile-action.png")).toBeGreaterThan(0.1);
+    expect(delayedEv.visualReviewManifests?.map(m => m.viewport.id)).toEqual(["desktop", "mobile"]);
+    for (const { id, width, height } of base2dProfile.viewports) {
+      const manifest = delayedEv.visualReviewManifests!.find(m => m.viewport.id === id)!;
+      const action = manifest.frames.find(f => f.kind === "hud_frame" && f.cameraLabel === "hud-action")!;
+      const bytes = await readFile(path.join(delayedEvDir, "frames", `03-${id}-action.png`));
+      expect(action.sha256Hex).toBe(sha256Hex(bytes));
+      expect((await verifyVisualReviewEvidenceManifestFiles(manifest, root)).ok).toBe(true);
+      const png = decodeStandardPngRgba(bytes);
+      expect([png.width, png.height]).toEqual([width, height]);
+      expect(orangeFraction(bytes)).toBeGreaterThan(0.1);
+      expect(orangeFraction(await readFile(path.join(delayedEvDir, "frames", `02-${id}-before-input.png`)))).toBe(0);
+    }
     // Baseline capture count without wait matches delayed run capture count (no extra frame roles invented)
     expect(delayedEv.visualReviewManifests?.map((m) => m.frames.length)).toEqual(
       retainedEv.visualReviewManifests?.map((m) => m.frames.length),
     );
 
-    // 7. Real cancellation during a long delayed wait aborts cleanly
+    // The long wait also extends control A. Cancellation must interrupt that idle run.
     const abortController = new AbortController();
     const cancelTimer = setTimeout(() => abortController.abort(new Error("user_cancelled")), 1200);
     try {
@@ -640,8 +667,15 @@ it("item354 verifies gesture-unlock audio proof (retained unlock, clean relock, 
     } finally {
       clearTimeout(cancelTimer);
     }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120_000);
 
-    // 8. 3D fixture (Three3DEngineAdapter) with initially locked audio -> gesture unlock + clean relock on restart -> PASSES!
+it("item354 verifies pre-restart gesture audio after clean relock in a real 3D Chromium fixture", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pm-item354-three-audio-"));
+  const runner = new PlaywrightPlaytestRunner();
+  try {
     const moduleUrl = new URL("../../engines/three-3d/dist/index.js", import.meta.url).href;
     const { Three3DEngineAdapter } = await import(moduleUrl);
     const threeEngine = new Three3DEngineAdapter();
@@ -755,4 +789,4 @@ it("item354 verifies gesture-unlock audio proof (retained unlock, clean relock, 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-}, 120_000);
+}, 90_000);

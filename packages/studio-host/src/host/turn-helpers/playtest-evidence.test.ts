@@ -252,6 +252,33 @@ describe("playtestCandidateWorkspace full-gate failure diagnostics", () => {
       expect(framingFail.gateReasons).toContain("desktop: visual_scene_craft_audit: HERO_FRAMING_OFF widthRatio=0.6221");
       expect(framingFail.summary).toContain("HERO_FRAMING_OFF");
 
+      const framingEvidence = nextEvidenceFactory;
+      nextEvidenceFactory = p => {
+        const evidence = framingEvidence(p);
+        return {
+          ...evidence,
+          assertions: evidence.assertions.map((a, index) =>
+            index === 0 ? { ...a, name: "Boot", passed: false, message: "Canvas missing" } : a),
+          qualityAssessment: { ...evidence.qualityAssessment!, tier: "graybox_rejected" },
+        };
+      };
+      const mixed = await host.playtestCandidateWorkspace({
+        candidateWorkspaceDir: projectDir, playtestOverride: stubRunner,
+      });
+      expect(mixed.failedAssertions).toEqual(["Boot: Canvas missing"]);
+      expect(mixed.summary).toContain("Boot: Canvas missing");
+      expect(mixed.summary.match(/HERO_FRAMING_OFF/g)).toHaveLength(1);
+
+      // Even a current assessment cannot be attributed to a run from another suite.
+      nextEvidenceFactory = p => ({ ...framingEvidence(p), testSuiteVersion: "stale-suite" });
+      const mismatchedRun = await host.playtestCandidateWorkspace({
+        candidateWorkspaceDir: projectDir, playtestOverride: stubRunner,
+      });
+      expect(mismatchedRun.promotable).toBe(false);
+      expect(mismatchedRun.summary).toContain("Quality assessment does not match");
+      expect(mismatchedRun.summary).not.toContain("HERO_FRAMING_OFF");
+      expect(mismatchedRun.qualityAssessment).toBeUndefined();
+
       // 3. Actual fast_tweak track -> mentions fast_tweak and blocks promotion/caching
       nextEvidenceFactory = (p) =>
         makeBaseEvidence({

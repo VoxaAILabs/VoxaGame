@@ -24,6 +24,44 @@ const delivery = { tick: 20, snapshot: snapshot(20, 1, .03), recentEvents: [] };
 const active = timeline(snapshot(21, 2, .1, true), snapshot(22, 2, .4, true));
 const idle = timeline(snapshot(20, 4, .01), snapshot(21, 4, .02), snapshot(22, 4, .03));
 
+test("does not route a failed unlock proof through the already-running host fallback", () => {
+  const locked = (tick: number): GameSnapshot => ({
+    ...snapshot(tick, 0, 0),
+    metrics: { done: false, audioMuted: false, audioUnlocked: false, audioContextState: "suspended" },
+  });
+  const cold = {
+    contextsCreated: 1, contextStates: ["suspended"], destinationConnections: 1,
+    runningSamples: 0, renderedSeconds: 0, peak: 0, meanRms: 0, maxRms: 0, activeTriggers: 0,
+  };
+  const input = {
+    metric, active, delivery: { ...delivery, snapshot: locked(20) },
+    idle: timeline(locked(20), locked(21), locked(22)),
+    preInputHostAudio: cold, idleHostAudio: cold,
+    hostAudio: { ...cold, contextStates: ["running"], runningSamples: 8, renderedSeconds: 0.2,
+      peak: 0.32, meanRms: 0.05, maxRms: 0.1, activeTriggers: 1 },
+  };
+  expect(observeRepresentativeAudio(input)?.gestureUnlockProof?.verified).toBe(true);
+  expect(observeRepresentativeAudio({ ...input, idleHostAudio: undefined })).toBeUndefined();
+  expect(observeRepresentativeAudio({ ...input, preInputHostAudio: undefined })).toBeUndefined();
+  expect(observeRepresentativeAudio({
+    ...input, preInputHostAudio: { ...cold, runningSamples: 4, renderedSeconds: 0.1 },
+  })).toBeUndefined();
+  expect(observeRepresentativeAudio({
+    ...input, active: timeline(snapshot(21, 2, .1, true), snapshot(21, 2, .4, true)),
+  })).toBeUndefined();
+  expect(observeRepresentativeAudio({ ...input, preResetEnd: null })).toBeUndefined();
+  expect(parseHostAudioObservation({ ...cold, destinationConnections: undefined })).toBeUndefined();
+  expect(parseHostAudioObservation({ ...cold, renderedSeconds: Number.NaN })).toBeUndefined();
+});
+
+test("an explicit mute at the end or beyond idle coverage blocks earlier running cues", () => {
+  const mute = snapshot(23, 2, 0, true, true);
+  expect(observeRepresentativeAudio({ metric, delivery, active, idle, preResetEnd: mute })).toBeUndefined();
+  expect(observeRepresentativeAudio({
+    metric, delivery, active: timeline(...active.points.map(p => p.snapshot), mute), idle,
+  })).toBeUndefined();
+});
+
 test("attributes a puzzle reward sound to its native action, not starting cue counts or background levels", () => {
   const result = observeRepresentativeAudio({ metric, delivery, active, idle });
   expect(result).toMatchObject({ audioCueCount: 1, matchedTicks: 2 });

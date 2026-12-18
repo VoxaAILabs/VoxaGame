@@ -3110,5 +3110,29 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
     expect(relockedSilentRt.hostAudioDiscrepancy).toMatch(/silent output/i);
     expect(relockedSilentRt.audioUnlocked).toBe(false);
     expect(relockedSilentRt.audioMuted).toBe(true);
+
+    // A later sound, including a restart jingle, cannot reverse measured silence in the action.
+    const laterAudio = { ...postResetCumulativeHost, contextStates: ["running"] };
+    for (const recovered of [false, true]) {
+      const context = buildRelockedPage(
+        { audioUnlocked: true, audioContextState: "running", audioMuted: false, audioCueCount: 0, audioOutputPeak: 0 },
+        laterAudio,
+      );
+      const run = await collectViewportQuality({
+        viewport: "desktop", profile: custom2dProfile, seed: 42,
+        representativeAudio: recovered ? undefined : silentRepAudio,
+        evaluate: async script => runInContext(script, context) as unknown,
+        capture: async label => label === "playing" ? rich1 : rich2,
+      });
+      if (recovered) applyRepresentativeAudioFallback(run.runtime, silentRepAudio);
+      expect(run.runtime.hostAudioVerified).toBe(false);
+      expect(run.runtime.hostAudioDiscrepancy).toMatch(/silent output/i);
+      expect(run.runtime.hostAudioPeak).toBe(0);
+      expect(run.runtime.postResetHostAudio).toEqual(laterAudio);
+    }
+    const lockedRuntime = { ...unprovedRelockRun.runtime };
+    applyHostAudioObservation(lockedRuntime, laterAudio);
+    expect(lockedRuntime.audioUnlocked).toBe(false);
+    expect(lockedRuntime.audioCueCount).toBe(0);
   });
 });

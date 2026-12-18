@@ -882,6 +882,8 @@ export async function playtestCandidateWorkspaceOp(
       : undefined;
     const matchedQualityAssessment =
       evidence.qualityAssessment &&
+      evidence.artifactDigestHex === built.artifactDigestHex &&
+      evidence.testSuiteVersion === runner.suiteVersion &&
       evidence.qualityAssessment.artifactDigestHex === built.artifactDigestHex &&
       evidence.qualityAssessment.suiteVersion === runner.suiteVersion &&
       evidence.qualityAssessment.suiteVersion === policy.expectedSuiteVersion
@@ -1047,8 +1049,7 @@ export async function playtestCandidateWorkspaceOp(
       requiredViewports: requiredViewportIds,
       passedCount,
       totalCount: evidence.assertions.length,
-      ...(evidence.qualityAssessment?.artifactDigestHex === built.artifactDigestHex &&
-        evidence.qualityAssessment.suiteVersion === runner.suiteVersion ? { qualityAssessment: evidence.qualityAssessment } : {}),
+      ...(matchedQualityAssessment ? { qualityAssessment: matchedQualityAssessment } : {}),
       failedAssertions,
       consoleErrors,
       pageErrors,

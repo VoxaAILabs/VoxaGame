@@ -1835,18 +1835,6 @@ export class PlaywrightPlaytestRunner {
           before: beforeInputFrame, after: capturedAction ? frameAction : undefined,
         });
         if (outcome.passed && actionCadence) env.actionFrameCadence = actionCadence;
-        if (outcome.passed && params.profile.experienceProbe.metric) {
-          representativeAudio = observeRepresentativeAudio({
-            metric: params.profile.experienceProbe.metric,
-            delivery: inputDelivery,
-            active: inputDrained,
-            idle: ctrlDrained,
-            hostAudio: actionHostAudio,
-            preInputHostAudio,
-            idleHostAudio: ctrlHostAudio,
-            preResetEnd: snapInputEnd,
-          });
-        }
         experienceAssertionIndex = assertions.length;
         assertions.push({
           id: "representative_action_replayed", viewportId: vp.id, name: params.profile.experienceProbe.action,
@@ -1884,10 +1872,26 @@ export class PlaywrightPlaytestRunner {
 
       // Phase C: Trigger REAL restart after non-trivial progress & verify clean reset + post-restart determinism!
       let snapBeforeRestart = snapInputEnd;
+      let preResetEnd: GameSnapshot | null = null;
       if (startOk && hookDetected && !inputInteractionError) {
         try {
           const before = await readSnapshotSafe(page);
-          if (before.ok) snapBeforeRestart = before.snapshot;
+          if (before.ok) {
+            snapBeforeRestart = before.snapshot;
+            preResetEnd = before.snapshot;
+          }
+          if (assertions[experienceAssertionIndex]?.passed && params.profile.experienceProbe?.metric) {
+            representativeAudio = observeRepresentativeAudio({
+              metric: params.profile.experienceProbe.metric,
+              delivery: inputDelivery,
+              active: inputDrained,
+              idle: ctrlDrained,
+              hostAudio: actionHostAudio,
+              preInputHostAudio,
+              idleHostAudio: ctrlHostAudio,
+              preResetEnd,
+            });
+          }
           const preRestartTick = snapBeforeRestart?.tick ?? 26;
           await page.evaluate(IN_PAGE_CLEAR_RECORDER_FN);
           await triggerRealRestart(inputContext, page, vp.hasTouch, trace, preRestartTick);
@@ -2219,7 +2223,7 @@ export class PlaywrightPlaytestRunner {
             hostAudio: actionHostAudio,
             preInputHostAudio,
             idleHostAudio: recoveredIdleHostAudio,
-            preResetEnd: snapBeforeRestart,
+            preResetEnd,
           });
           if (recoveredAudio) {
             representativeAudio = recoveredAudio;

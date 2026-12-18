@@ -1657,6 +1657,7 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
       missingHostAudio?: boolean;
       silentGraph?: boolean;
       muteAfterUnlock?: boolean;
+      muteBeforeRestart?: boolean;
       leakCueOnRestart?: boolean;
       sparseInitialControl?: boolean;
       failRetryHostAudio?: boolean;
@@ -1816,6 +1817,7 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
               };
             }
             if (st.deliveryTick !== null) {
+              if (!st.restarted && opts.muteBeforeRestart) st.audioMuted = true;
               return { handled: true, value: opts.silentGraph ? silentHost : unlockedAudibleHost };
             }
             return { handled: true, value: neverUnlockedHost };
@@ -2027,6 +2029,16 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
       });
       expect(mutedAfter.promotable).toBe(false);
       expect(mutedAfter.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness")?.passed).toBe(false);
+
+      // A mute between the trajectory drain and restart invalidates an otherwise clean relock.
+      const lateMute = await runScenario({
+        tag: "2d-mute-before-restart", engineId: "phaser-2d",
+        viewports: [{ id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false }],
+        relockOnRestart: true, muteBeforeRestart: true,
+      });
+      expect(lateMute.assertions.filter(a => a.mandatory && !a.passed)).toEqual([]);
+      expect(lateMute.qualityAssessment?.checks.find(c => c.id === "audio_responsiveness")?.passed).toBe(false);
+      expect(lateMute.promotable).toBe(false);
 
       // 8. Non-reset audioCueCount on restart -> FAILS restart_resets_state_cleanly!
       const leakCue = await runScenario({

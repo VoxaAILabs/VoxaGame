@@ -309,6 +309,23 @@ describe("core-assertions determinism diffing & overflow diagnostics", () => {
       ).toBe(true);
 
       // Negative cases that MUST STILL FAIL even with validProof:
+      for (const drift of [
+        retainedPost({ inputHeld: true }),
+        retainedPost({ playerMuted: true }),
+        { ...retainedPost(), sceneId: "other" },
+        { ...retainedPost(), objects: [{ objectId: "leaked", sceneId: "arena", kind: "actor", label: "Actor" }] },
+      ]) {
+        const result = evaluateRestartCleanliness(
+          ctrl[0]!.snapshot, unlockedPreResetEnd, postPts[0]!.snapshot, ctrl,
+          { points: [postPts[0]!, point(drift)], violations: [] }, 42, "arena", mode, validProof,
+        );
+        expect(result.ok, JSON.stringify(drift)).toBe(false);
+      }
+      expect(evaluateRestartCleanliness(
+        ctrl[0]!.snapshot, unlockedPreResetEnd, retainedPost({}, unlockedPreResetEnd.tick), ctrl,
+        { points: postPts, violations: [] }, 42, "arena", mode, validProof,
+      ).ok).toBe(false);
+
       // 1. Non-reset audioCueCount
       expect(
         evaluateRestartCleanliness(

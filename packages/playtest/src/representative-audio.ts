@@ -86,18 +86,37 @@ function readCoherentUnlockedAudio(
   };
 }
 
-function isNeverUnlockedHostObservation(host: HostAudioObservation | undefined): host is HostAudioObservation {
+function isNeverUnlockedHostObservation(
+  host: HostAudioObservation | undefined,
+  contextState: "locked" | "suspended",
+): host is HostAudioObservation {
   if (!host) return false;
   if (host.peak >= HOST_AUDIO_SILENCE_PEAK || host.activeTriggers > 0) return false;
-  // No connected audio graph has ever existed (lazy AudioContext or unused shell context with
-  // zero destination connections): no audio graph has rendered output yet.
-  if (host.destinationConnections === 0) return true;
-  // A destination-connected graph already exists: corroborate it has never run before the gesture.
+  // A locked game may have an unused shell context. Suspension additionally requires
+  // corroboration that the context has never run, even if it has no destination yet.
+  if (contextState === "locked" && host.destinationConnections === 0) return true;
   return (
     host.runningSamples === 0 &&
     host.renderedSeconds === 0 &&
     !host.contextStates.includes("running")
   );
+}
+
+function matchesAudioRun(input: GestureAudioUnlockInput, start: GameSnapshot): boolean {
+  if (!Number.isSafeInteger(start.tick) || start.tick < 0 || start.tick !== input.delivery?.tick ||
+      !Array.isArray(input.delivery.recentEvents) || !input.delivery.recentEvents.every(e => typeof e === "string") ||
+      input.active.violations.length || input.idle.violations.length) return false;
+  const sameRun = (s: GameSnapshot) => s.seed === start.seed && s.sceneId === start.sceneId;
+  for (const { points } of [input.active, input.idle]) {
+    let previousTick = -1;
+    for (const { tick, snapshot } of points) {
+      if (!sameRun(snapshot) || tick !== snapshot.tick || tick < previousTick) return false;
+      previousTick = tick;
+    }
+  }
+  // A failed final read in a runner cannot validate a stale action snapshot.
+  const end = input.preResetEnd;
+  return end === undefined || (end !== null && sameRun(end) && end.tick >= (input.active.points.at(-1)?.tick ?? start.tick));
 }
 
 /**
@@ -162,13 +181,10 @@ export function proveGestureAudioUnlock(input: GestureAudioUnlockInput): Gesture
     !input.delivery ||
     !start ||
     start.phase !== "playing" ||
-    !Number.isSafeInteger(start.tick) ||
-    start.tick !== input.delivery.tick ||
+    !matchesAudioRun(input, start) ||
     !Object.hasOwn(start.metrics, name) ||
     typeof start.metrics[name] !== typeof equals ||
     start.metrics[name] === equals ||
-    input.active.violations.length > 0 ||
-    input.idle.violations.length > 0 ||
     input.active.points.length === 0 ||
     input.idle.points.length === 0
   ) {
@@ -180,7 +196,6 @@ export function proveGestureAudioUnlock(input: GestureAudioUnlockInput): Gesture
 
   const idleByTick = new Map<number, GameSnapshot>();
   for (const point of input.idle.points) {
-    if (point.snapshot.seed !== start.seed || point.snapshot.sceneId !== start.sceneId) return undefined;
     if (point.tick >= start.tick) {
       if (point.snapshot.metrics.audioUnlocked === true || point.snapshot.metrics.audioContextState === "running") {
         return undefined;
@@ -213,17 +228,15 @@ export function proveGestureAudioUnlock(input: GestureAudioUnlockInput): Gesture
   const host = input.hostAudio;
   const preInput = input.preInputHostAudio;
   const idleHost = input.idleHostAudio;
-  if (!host || !isNeverUnlockedHostObservation(preInput) || !isNeverUnlockedHostObservation(idleHost)) {
+  if (!host || !isNeverUnlockedHostObservation(preInput, startBaseline.contextState) ||
+      !isNeverUnlockedHostObservation(idleHost, idleBaseline.contextState)) {
     return undefined;
   }
   if (
     host.contextsCreated <= 0 ||
     host.destinationConnections <= 0 ||
-    (preInput.destinationConnections === 0 && host.destinationConnections <= preInput.destinationConnections) ||
-    host.runningSamples < HOST_AUDIO_MIN_RUNNING_SAMPLES ||
-    host.renderedSeconds < HOST_AUDIO_MIN_RENDERED_SECONDS ||
-    host.runningSamples <= preInput.runningSamples ||
-    host.renderedSeconds <= preInput.renderedSeconds ||
+    host.runningSamples - preInput.runningSamples < HOST_AUDIO_MIN_RUNNING_SAMPLES ||
+    host.renderedSeconds - preInput.renderedSeconds < HOST_AUDIO_MIN_RENDERED_SECONDS ||
     !host.contextStates.includes("running") ||
     host.peak < HOST_AUDIO_SILENCE_PEAK
   ) {
@@ -238,13 +251,12 @@ export function proveGestureAudioUnlock(input: GestureAudioUnlockInput): Gesture
   }
 
   let sawUnlocked = false;
-  let matchedTicks = 0;
+  const matched = new Set<number>();
   let actionObserved = false;
   let terminalActionObserved = false;
   let lastPostDeliverySnapshot: GameSnapshot | undefined;
 
   for (const point of input.active.points) {
-    if (point.snapshot.seed !== start.seed || point.snapshot.sceneId !== start.sceneId) return undefined;
     const isTerminalTransition = point.snapshot.phase === "cleared" || point.snapshot.phase === "failed";
     if (point.tick < start.tick || (point.tick === start.tick && !isTerminalTransition)) continue;
     lastPostDeliverySnapshot = point.snapshot;
@@ -292,7 +304,7 @@ export function proveGestureAudioUnlock(input: GestureAudioUnlockInput): Gesture
     ) {
       continue;
     }
-    matchedTicks++;
+    matched.add(point.tick);
     if (point.snapshot.metrics[name] === equals) {
       actionObserved = true;
       if (isTerminalTransition) terminalActionObserved = true;
@@ -311,6 +323,7 @@ export function proveGestureAudioUnlock(input: GestureAudioUnlockInput): Gesture
   }
 
   const minMatchedTicks = terminalActionObserved ? 1 : 2;
+  const matchedTicks = matched.size;
   if (!sawUnlocked || !actionObserved || matchedTicks < minMatchedTicks || !lastPostDeliverySnapshot) {
     return undefined;
   }
@@ -364,9 +377,8 @@ export function observeRepresentativeAudio(input: {
 
   const start = input.delivery?.snapshot;
   const { name, equals } = input.metric;
-  if (!start || start.phase !== "playing" || start.tick !== input.delivery?.tick ||
-      typeof start.metrics[name] !== typeof equals || start.metrics[name] === equals ||
-      input.active.violations.length || input.idle.violations.length) return;
+  if (!start || start.phase !== "playing" || !matchesAudioRun(input, start) ||
+      typeof start.metrics[name] !== typeof equals || start.metrics[name] === equals) return;
   function read(s: GameSnapshot) {
     const { audioMuted, audioUnlocked, audioContextState, audioCueCount, audioOutputPeak } = s.metrics;
     if (s.phase !== "playing" && s.phase !== "cleared" && s.phase !== "failed") return;
@@ -438,20 +450,23 @@ export function observeRepresentativeAudio(input: {
     }
   }
 
+  // A failed unlock proof cannot fall through to the host-only path for already running games.
+  for (const { metrics } of [start, idleStart]) {
+    if (metrics.audioUnlocked === false || metrics.audioContextState === "locked" ||
+        metrics.audioContextState === "suspended" || metrics.audioMuted === true) return;
+  }
   const baseline = read(start), idleBaseline = read(idleStart);
   if (!hostAudible && (!baseline || !idleBaseline)) return;
   let matchedTicks = 0, cueExcess = 0, peakExcess = 0, actionObserved = false, terminalActionObserved = false;
   let hostMatchedTicks = 0, hostActionObserved = false, hostTerminalActionObserved = false;
-  let explicitlyMuted = start.metrics.audioMuted === true || input.preResetEnd?.metrics.audioMuted === true;
+  let explicitlyMuted = input.preResetEnd?.metrics.audioMuted === true;
   for (const point of input.active.points) {
     const isTerminalTransition = point.snapshot.phase === "cleared" || point.snapshot.phase === "failed";
     if (point.tick < start.tick || (point.tick === start.tick && !isTerminalTransition)) continue;
+    if (point.snapshot.metrics.audioMuted === true) explicitlyMuted = true;
     const control = idle.get(point.tick);
     if (!control || control.phase !== "playing" || typeof control.metrics[name] !== typeof equals ||
         control.metrics[name] === equals) continue;
-    if (point.snapshot.seed !== start.seed || point.snapshot.sceneId !== start.sceneId ||
-        control.seed !== start.seed || control.sceneId !== start.sceneId) continue;
-    if (point.snapshot.metrics.audioMuted === true) explicitlyMuted = true;
     hostMatchedTicks++;
     if (point.snapshot.metrics[name] === equals) {
       hostActionObserved = true;
@@ -474,14 +489,13 @@ export function observeRepresentativeAudio(input: {
     }
   }
   const minHostMatchedTicks = hostTerminalActionObserved ? 1 : 2;
-  if (hostAudible && host && !explicitlyMuted && hostActionObserved && hostMatchedTicks >= minHostMatchedTicks) {
-    const hasBaselineHost = Boolean(input.idleHostAudio || input.preInputHostAudio);
+  const requestedBaselines = "idleHostAudio" in input || "preInputHostAudio" in input;
+  const completeBaselines = !requestedBaselines || (input.idleHostAudio && input.preInputHostAudio);
+  if (hostAudible && host && completeBaselines && !explicitlyMuted && hostActionObserved && hostMatchedTicks >= minHostMatchedTicks) {
     const baselinePeak = Math.max(input.idleHostAudio?.peak ?? 0, input.preInputHostAudio?.peak ?? 0);
     const baselineTriggers = Math.max(input.idleHostAudio?.activeTriggers ?? 0, input.preInputHostAudio?.activeTriggers ?? 0);
-    const hostPeakDelta = hasBaselineHost ? Math.max(0, host.peak - baselinePeak) : host.peak;
-    const hostCues = hasBaselineHost
-      ? Math.max(0, host.activeTriggers - baselineTriggers)
-      : Math.max(host.activeTriggers, cueExcess, 1);
+    const hostPeakDelta = Math.max(0, host.peak - baselinePeak);
+    const hostCues = Math.max(0, host.activeTriggers - baselineTriggers);
     if (hostPeakDelta >= HOST_AUDIO_SILENCE_PEAK && hostCues > 0) {
       return {
         audioCueCount: hostCues,
@@ -498,6 +512,7 @@ export function observeRepresentativeAudio(input: {
   const minMatchedTicks = terminalActionObserved ? 1 : 2;
   if (!actionObserved || matchedTicks < minMatchedTicks || cueExcess <= 0 || peakExcess <= 0) return;
   const verdict = assessHostAudio({ audioCueCount: cueExcess, audioPeakDelta: peakExcess }, host);
+  if (explicitlyMuted && verdict.hostAudioVerified !== false) return;
   return {
     audioCueCount: cueExcess,
     audioPeakDelta: peakExcess,
@@ -710,18 +725,18 @@ export function parseHostAudioObservation(raw: unknown): HostAudioObservation | 
   const r = raw as Record<string, unknown>;
   const num = (v: unknown, max = Number.MAX_SAFE_INTEGER) =>
     typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.min(v, max) : undefined;
-  const contextsCreated = num(r.contextsCreated), runningSamples = num(r.runningSamples), peak = num(r.peak, 16);
-  if (contextsCreated === undefined || runningSamples === undefined || peak === undefined) return undefined;
+  const count = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+  const contextsCreated = count(r.contextsCreated), runningSamples = count(r.runningSamples), peak = num(r.peak, 16);
+  const destinationConnections = count(r.destinationConnections), activeTriggers = count(r.activeTriggers);
+  const renderedSeconds = num(r.renderedSeconds), meanRms = num(r.meanRms, 16), maxRms = num(r.maxRms, 16);
+  // Missing fields must not become a pristine, never-running baseline for an unlock.
+  if (contextsCreated === undefined || runningSamples === undefined || peak === undefined ||
+      destinationConnections === undefined || activeTriggers === undefined || renderedSeconds === undefined ||
+      meanRms === undefined || maxRms === undefined || !Array.isArray(r.contextStates)) return undefined;
   return {
-    contextsCreated: Math.floor(contextsCreated),
-    contextStates: Array.isArray(r.contextStates) ? r.contextStates.filter((s): s is string => typeof s === "string").slice(0, 16) : [],
-    destinationConnections: Math.floor(num(r.destinationConnections) ?? 0),
-    runningSamples: Math.floor(runningSamples),
-    renderedSeconds: num(r.renderedSeconds) ?? 0,
-    peak,
-    meanRms: num(r.meanRms, 16) ?? 0,
-    maxRms: num(r.maxRms, 16) ?? 0,
-    activeTriggers: Math.floor(num(r.activeTriggers) ?? 0),
+    contextsCreated,
+    contextStates: r.contextStates.filter((s): s is string => typeof s === "string").slice(0, 16),
+    destinationConnections, runningSamples, renderedSeconds, peak, meanRms, maxRms, activeTriggers,
   };
 }
 
