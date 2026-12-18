@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LocalCasStore } from "@pressmake/core";
 import type { CodingRunRequest } from "@pressmake/protocol";
 import { CodexAppServer } from "./app-server.js";
 import { CodexCodingSession } from "./codex-session.js";
@@ -187,7 +188,15 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
           expectedCasVersion: 1, prompt: "Local test", createdAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00Z" },
         systemPrompt: "DEVELOPER_SENTINEL", userPrompt: "Local test",
       };
-      const rpcs = vi.spyOn(CodexAppServer.prototype, "request");
+      // The loopback model has no login. Supply only an account identity.
+      // Permissions, server reuse, thread/fork and command execution stay real.
+      const requestRpc = CodexAppServer.prototype.request;
+      const rpcs = vi.spyOn(CodexAppServer.prototype, "request").mockImplementation(function (
+        this: CodexAppServer, method, params, timeout,
+      ) {
+        if (method === "account/read") return Promise.resolve({ userId: "local-fixture", account: { type: "chatgpt" } });
+        return requestRpc.call(this, method, params, timeout);
+      });
       await writeFile(path.join(workspaceDir, "previous"), "OUTSIDE_SENTINEL");
       await writeFile(path.join(outsideRoot, "outside"), "OUTSIDE_SENTINEL");
       const standalone = await new CodexCodingSession(options).run(request);
@@ -200,10 +209,24 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
       const revised = { ...request, workspaceDir: cwd, privateTmpDir: temp, attemptId: "revise", baseRevision: 2, nextRevision: 3 };
       const warm = await session.run(revised);
       expect(warm.settled, warm.errorMessage).toBe(true);
-      expect(session.getLastRunTelemetry()).toMatchObject({ warmServerReused: true, threadForked: true });
-      const repair = await session.run({ ...revised, repairFeedback: { stage: "playtest", round: 1, summary: "fix", details: [] } });
+      const author = session.getLastRunTelemetry();
+      expect(author).toMatchObject({ warmServerReused: true, forkRequested: false, threadForked: false });
+      expect(rpcs.mock.calls.some(([method]) => method === "thread/fork")).toBe(false);
+      expect(author.repairIdentity).toBeTruthy();
+      expect(author.repairProvider).toBe("fixture");
+      if (warm.snapshot.adapterKind !== "codex-cli" || !warm.snapshot.cliSessionId) throw new Error("Missing author thread");
+      const store = new LocalCasStore(root);
+      const digest = await store.computeSourceDigest(cwd);
+      const verifyDraft = vi.fn(async () => { await store.verifyWorkspaceMatchesSourceRev(cwd, digest); });
+      const sameDraft = new CodexCodingSession({ ...options, serverPool: pool, initialSnapshot: warm.snapshot,
+        privateRepair: { identity: author.repairIdentity!, provider: author.repairProvider!, lifetime: new AbortController().signal,
+          handoff: "", verifyDraft } });
+      const repair = await sameDraft.run({ ...revised, repairFeedback: { stage: "playtest", round: 1, summary: "fix", details: [] } });
       expect(repair.settled, repair.errorMessage).toBe(true);
-      expect(session.getLastRunTelemetry()).toMatchObject({ warmServerReused: true, threadForked: true });
+      expect(sameDraft.getLastRunTelemetry()).toMatchObject({ warmServerReused: true, forkRequested: true, threadForked: true });
+      expect(verifyDraft).toHaveBeenCalled();
+      expect(rpcs.mock.calls.filter(([method]) => method === "thread/fork").map(([, args]) => args?.threadId))
+        .toEqual([warm.snapshot.cliSessionId]);
       const calls = rpcs.mock.calls;
       const probes = calls.filter(([method]) => method === "command/exec");
       expect(probes).toHaveLength(4);
