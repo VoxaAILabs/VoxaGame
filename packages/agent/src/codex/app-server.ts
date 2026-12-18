@@ -252,11 +252,12 @@ export class CodexAppServer {
 
   constructor(
     private readonly binaryPath: string,
-    cwd: string,
+    private readonly cwd: string,
     env: Record<string, string>,
     private handlers: CodexAppServerHandlers = {},
     private readonly spawnSpec?: CodexSpawnSpec,
     private readonly startupPolicy?: ExecutionPolicy,
+    readonly delegationConfig: Readonly<Partial<typeof CODEX_NO_DELEGATION>> = CODEX_NO_DELEGATION,
   ) {
     this.privateTmp = env.TMPDIR ?? env.TEMP;
     this.context = handlers.context ?? { runId: randomUUID(), stage: "standalone", cwd, pooled: false };
@@ -265,7 +266,7 @@ export class CodexAppServer {
       .map(([, value]) => value);
     const cmd = spawnSpec?.command ?? binaryPath;
     const args = [...(spawnSpec?.args ?? ["app-server"]),
-      ...Object.keys(CODEX_NO_DELEGATION).flatMap(key => ["-c", key + "=false"]),
+      ...Object.keys(delegationConfig).flatMap(key => ["-c", key + "=false"]),
       ...(startupPolicy?.profile === "pressmake-plan-read-only" ? consultationStartupArgs : []),
       ...(startupPolicy ? executionPolicyArgs(startupPolicy) : [])];
     const spawnEnv =
@@ -399,7 +400,7 @@ export class CodexAppServer {
       if (this.startupPolicy.fingerprint !== policy.fingerprint) {
         sibling = new CodexAppServer(this.binaryPath, cwd, this.env, {
           context: { ...this.context, pooled: false },
-        }, this.spawnSpec, policy);
+        }, this.spawnSpec, policy, this.delegationConfig);
         signal.addEventListener("abort", abort, { once: true });
         await sibling.initialize(20_000);
         if (!matchesExecutionPolicy(await read(sibling), policy)) throw incompatible();
@@ -582,6 +583,41 @@ export class CodexAppServer {
     return this.closed || this.exiting || this.child.exitCode !== null || this.child.signalCode !== null;
   }
 
+  /** Only negotiate during process startup, never replay a thread, turn or
+   * tool. A legacy parser must explicitly reject a newer key. A diagnostic
+   * process must accept every restriction and never uses this fallback. */
+  async initializeForCreation(timeoutMs: number, replace: (server: CodexAppServer) => void) {
+    let current: CodexAppServer = this;
+    for (;;) {
+      try {
+        await current.initialize(timeoutMs);
+        return;
+      } catch (err) {
+        const message = current.stderrTail + "\n" + (err instanceof Error ? err.message : "");
+        const key = /unknown configuration field [`'"](agents\.enabled|features\.multi_agent_v2)[`'"] for -c/i
+          .exec(message)?.[1] as "agents.enabled" | "features.multi_agent_v2" | undefined;
+        if (!key || !Object.hasOwn(current.delegationConfig, key) || current.stopPromise ||
+            current.startupPolicy?.profile === "pressmake-plan-read-only") throw err;
+        const next = { ...current.delegationConfig };
+        delete next[key];
+        await current.stop();
+        current = new CodexAppServer(this.binaryPath, this.cwd, this.env, this.handlers, this.spawnSpec, this.startupPolicy, next);
+        replace(current);
+      }
+    }
+  }
+
+  /** Do not treat unsupported overrides as proof that the feature is off. */
+  delegationFor(config: Record<string, unknown> | undefined) {
+    const agents = asRecord(config?.agents);
+    const features = asRecord(config?.features);
+    if ((!Object.hasOwn(this.delegationConfig, "agents.enabled") && agents?.enabled === true) ||
+        (!Object.hasOwn(this.delegationConfig, "features.multi_agent_v2") && features?.multi_agent_v2 === true)) {
+      throw new CodexCompatibilityError("Cannot disable configured native delegation");
+    }
+    return this.delegationConfig;
+  }
+
   async initialize(timeoutMs = DEFAULT_RPC_TIMEOUT_MS): Promise<Record<string, unknown>> {
     const res = await this.request<Record<string, unknown>>(
       "initialize",
@@ -708,7 +744,7 @@ export async function checkCodexCompatibility(
   const config: Record<string, unknown> = {
     notify: [],
     ...CODEX_ISOLATION_CONFIG,
-    ...CODEX_NO_DELEGATION,
+    ...server.delegationFor(read?.config),
   };
   const allMcpServers = Object.keys(asRecord(read?.config?.mcp_servers) ?? {}).sort();
   for (const name of allMcpServers) {
@@ -845,7 +881,7 @@ export async function probeCodexStatus(opts?: {
   let server: CodexAppServer | null = null;
   try {
     server = new CodexAppServer(executable, probeDir, env, {}, opts?.spawnSpec);
-    await server.initialize(15_000);
+    await server.initializeForCreation(15_000, replacement => { server = replacement; });
     const compat = await checkCodexCompatibility(server, probeDir, 15_000);
 
     const [models, accountRes] = await Promise.all([

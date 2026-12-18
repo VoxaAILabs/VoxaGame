@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import {
   CODEX_ISOLATION_CONFIG,
-  CODEX_NO_DELEGATION,
   isCodexDelegation,
   CodexAppServer,
   asRecord,
@@ -108,7 +107,7 @@ export async function generateImageWithCodex(
       workDir,
       env,
       {
-        onExit: (msg) => rejectDone(new Error(msg)),
+        onExit: (msg) => { if (threadId) rejectDone(new Error(msg)); },
         onNotification: (method, params) => {
           if (!finished && isCodexDelegation(method, params)) {
             finished = true;
@@ -161,7 +160,10 @@ export async function generateImageWithCodex(
       req.spawnSpec,
     );
 
-    await server.initialize(20_000);
+    await server.initializeForCreation(20_000, replacement => {
+      server = replacement;
+      if (abort.aborted) void replacement.stop();
+    });
     abort.throwIfAborted();
 
     const readCfg = await server.request<{ config?: Record<string, unknown> }>(
@@ -187,7 +189,7 @@ export async function generateImageWithCodex(
       "features.shell_tool": false,
       "features.unified_exec": false,
       "features.shell_snapshot": false,
-      ...CODEX_NO_DELEGATION,
+      ...server.delegationFor(readCfg?.config),
       "features.code_mode": false,
       "features.plugins": false,
       "features.apps": false,

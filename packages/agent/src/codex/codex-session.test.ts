@@ -25,7 +25,15 @@ createInterface({ input: process.stdin }).on("line", line => {
   const mode = readFileSync(process.env.MODE, "utf8");
   appendFileSync(process.env.LOG, JSON.stringify({ method, pid: process.pid, tmp: process.env.TMPDIR }) + "\n");
   const respond = result => reply({ id, result });
+  if (method === "initialize" && mode.startsWith("legacy")) {
+    for (const name of ["agents.enabled", "features.multi_agent_v2"]) {
+      if (!process.argv.includes(name + "=false")) continue;
+      writeSync(2, "unknown configuration field '" + name + "' for -c/--config");
+      process.exit(2);
+    }
+  }
   if (method === "config/read") {
+    if (mode === "legacy-enabled") return respond({ config: { ...startup, agents: { enabled: true } } });
     if (mode === "ignored") return respond({ config: { ...startup, permissions: {} } });
     return respond({ config: startup });
   }
@@ -38,6 +46,10 @@ createInterface({ input: process.stdin }).on("line", line => {
     return respond({ exitCode: 0, stdout: "pm-ok" });
   }
   if (method === "thread/start") {
+    if (params.config["features.multi_agent"] !== false) process.exit(3);
+    for (const name of ["agents.enabled", "features.multi_agent_v2"]) {
+      if (mode.startsWith("legacy") ? name in params.config : params.config[name] !== false) process.exit(4);
+    }
     developerInstructions = params.developerInstructions;
     const grant = params.config.permissions[params.permissions];
     if (params.ephemeral) {
@@ -252,4 +264,16 @@ it.each(["wrong-cwd", "wrong-approval"])("refuses a %s thread even after success
   expect(methods).toContain("command/exec");
   expect(methods).not.toContain("turn/start");
   expect(pool.getStats().warmCount).toBe(0);
+});
+
+
+it.each(["legacy", "current", "legacy-enabled"])("negotiates %s flags before any ordinary tool or turn", async mode => {
+  const { run, log } = await fixture();
+  const result = await run(mode);
+  const events = await log();
+  const permitted = mode !== "legacy-enabled";
+  expect(result.settled, result.errorMessage).toBe(permitted);
+  expect(events.filter(e => e.method === "initialize")).toHaveLength(mode === "current" ? 1 : 3);
+  expect(events.filter(e => e.method === "command/exec")).toHaveLength(1);
+  expect(events.filter(e => e.method === "turn/start")).toHaveLength(permitted ? 1 : 0);
 });

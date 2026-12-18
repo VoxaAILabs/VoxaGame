@@ -1498,8 +1498,12 @@ export class CodexCodingSession implements CodingSession {
         const startup = mode === "execute" || assistanceAccount ? policyForTemp(realPrivateTmpDir) : undefined;
         server = new CodexAppServer(executable, realIsolatedWs, env, handlers, this.options.spawnSpec, startup);
         attempt.server = server;
-        const initialized = await server.initialize(20_000);
-        if (assistanceAccount && !/^pressmake\/0\.178\.0(?: |$)/.test(String(initialized.userAgent))) {
+        const initialized = assistanceAccount ? await server.initialize(20_000) : undefined;
+        if (!assistanceAccount) await server.initializeForCreation(20_000, replacement => {
+          attempt.server = server = replacement;
+          if (attemptAbort.signal.aborted) void replacement.stop();
+        });
+        if (assistanceAccount && !/^pressmake\/0\.178\.0(?: |$)/.test(String(initialized?.userAgent))) {
           throw new Error("Unverified read-only assistance version");
         }
         if (startup && mode === "execute") probedConfig = await server.probeExecutionLease(startup, attemptAbort.signal);
@@ -1556,7 +1560,7 @@ export class CodexCodingSession implements CodingSession {
         "features.image_generation": allowInlineImages,
         "features.apps": false,
         "features.plugins": false,
-        ...CODEX_NO_DELEGATION,
+        ...(server.delegationFor?.(readCfg) ?? CODEX_NO_DELEGATION),
         "features.code_mode": false,
         ...(isReadOnlyMode ? {
           "features.hooks": false,
