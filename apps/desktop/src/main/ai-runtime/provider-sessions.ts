@@ -3,6 +3,7 @@ import { LocalCasStore, createRestrictedWorkspaceOps, mediaPermissionDigest, per
 import { executeUnifiedHostTool, generateModel3dWithJournal, resumeModel3dWithJournal,
   type GenerateModel3dWithJournalParams, type MediaJobJournalLike, type UnifiedHostGenerateModel3dArgs } from "@pressmake/agent";
 import { createHash, randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { app } from "electron";
 import { modelFailure, providerFailure } from "./local-3d-failure.js";
@@ -1699,10 +1700,25 @@ export async function runDesktopAgentTurn(
     // Claim before any await. At most the immediately preceding draft can be
     // resumed, and a rejected, cancelled or mismatched request consumes it.
     const pending = slot?.pending;
+    // CLI subscriptions do not provide an enforceable per-call USD quote.
+    // A later copy of routing must not be able to erase an earlier limit.
+    const assistanceBudgetAvailable = !slot?.budgetLimited && routing?.mediaBudgetAvailable === true &&
+      [routing, params.stageRouting, stageRouting].every(r => r?.deepCreationBudget?.maxCostUsd === undefined &&
+        r?.deepCreationBudget?.maxRefinementRounds !== 0) && params.stageRouting?.mediaBudgetAvailable !== false;
     if (slot) delete slot.pending;
     const snapshotHash = (snapshot: CodingRunResult["snapshot"]) => {
       const { creationStage: _stage, ...saved } = snapshot;
       return hashBinding(saved);
+    };
+    // Paths can be reused after cleanup. Check both private directories
+    // without tying the draft to the lifetime of a pooled CLI process.
+    const draftOwner = async () => {
+      const tmp = params.request.privateTmpDir;
+      if (!tmp) return;
+      const stats = await Promise.all([params.request.workspaceDir, tmp].map(dir => lstat(dir, { bigint: true })))
+        .catch(() => undefined);
+      if (!stats?.every(st => st.isDirectory())) return;
+      return hashBinding(stats.map(st => [String(st.dev), String(st.ino), String(st.birthtimeNs)]));
     };
     const draftDigest = () => new LocalCasStore(params.request.workspaceDir)
       .computeSourceDigest(params.request.workspaceDir, signal).catch(() => undefined);
@@ -1742,6 +1758,10 @@ export async function runDesktopAgentTurn(
           snapshotHash(snapshot) !== pending.snapshotHash) return {};
       continuity = checkSessionBinding(pending.binding, binding);
       if (continuity !== "continued") return {};
+      if (await draftOwner() !== pending.owner) {
+        continuity = "workspace_changed";
+        return {};
+      }
       const digest = pending.sourceDigest;
       if (!matchesRepairSeal(feedback, digest) || await draftDigest() !== digest) {
         continuity = "revision_changed";
@@ -1761,7 +1781,7 @@ export async function runDesktopAgentTurn(
       const consent = settings.codex.projectPermissions[projectId]?.repairAssistance;
       const permitted = Object.hasOwn(settings.codex.projectPermissions, projectId) &&
         consent === "allow-billable-read-only" && !slot?.authority.signal.aborted &&
-        routing?.mediaBudgetAvailable !== false && routing?.deepCreationBudget?.maxCostUsd === undefined;
+        pending.assistanceBudgetAvailable && assistanceBudgetAvailable;
       return { initialSnapshot: { ...snapshot, payloadJson }, privateRepair: { ...pending.context, lifetime: slot.authority.signal },
         ...(slot && permitted ? { assistanceGrant: slot.authority.signal } : {}) };
     };
@@ -1830,12 +1850,12 @@ export async function runDesktopAgentTurn(
       if (slot && !slot.authority.signal.aborted && !params.request.repairFeedback && !signal.aborted && result.settled && !result.cancelled &&
           !result.errorMessage && result.snapshot.adapterKind === "codex-cli" && result.snapshot.restoreCapability === "full" &&
           telemetry.repairIdentity && telemetry.repairProvider && result.modelId !== "unknown") {
-        const sourceDigest = await draftDigest();
-        if (sourceDigest && !signal.aborted && !slot.authority.signal.aborted) {
+        const [owner, sourceDigest] = await Promise.all([draftOwner(), draftDigest()]);
+        if (owner && sourceDigest && !signal.aborted && !slot.authority.signal.aborted) {
           const handoff = redactSecrets(JSON.stringify({ ...telemetry.repairProgress, sourceDigest,
             progress: result.finalText.slice(-3000), successfulHostActions: telemetry.successfulHostActions }), allSecrets);
           slot.pending = { binding, snapshotHash: snapshotHash(redactSessionSnapshot(result.snapshot, allSecrets)),
-            sourceDigest,
+            owner, sourceDigest, assistanceBudgetAvailable,
             context: { identity: telemetry.repairIdentity, provider: telemetry.repairProvider, handoff } };
         }
       }

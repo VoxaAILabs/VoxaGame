@@ -226,11 +226,14 @@ export interface SessionBinding {
 /** Owned by the pinned creation job in Main. No history goes through IPC. */
 export interface PrivateRepairSlot {
   authority: AbortController;
+  budgetLimited?: boolean;
   turnToken?: string;
   pending?: {
     binding: SessionBinding;
     snapshotHash: string;
+    owner: string;
     sourceDigest: string;
+    assistanceBudgetAvailable: boolean;
     context: NonNullable<CodexCodingSessionOptions["privateRepair"]>;
   };
 }

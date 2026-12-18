@@ -7,7 +7,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { scrubMediaProviderText, type CodexDiscoveryStatus, type CodexModelInfo } from "@pressmake/protocol";
-import { executionPolicyArgs, matchesExecutionPolicy, shellProbe, type ExecutionPolicy } from "./execution-policy.js";
+import { buildExecutionPolicy, executionPolicyArgs, matchesExecutionPolicy, shellProbe, type ExecutionPolicy } from "./execution-policy.js";
 import { redactSecrets } from "../redact.js";
 import {
   augmentPosixCodexPath,
@@ -31,9 +31,10 @@ export const CODEX_NO_DELEGATION = {
 
 // Only for the disposable diagnosis process. Apply this before it can load
 // a thread or receive data, then verify the resolved profile and thread flags.
-const consultationStartupArgs = [
+export const consultationStartupArgs = [
   ...["shell_tool", "unified_exec", "shell_snapshot", "js_repl", "code_mode", "code_mode_host",
-    "image_generation", "view_image", "apps", "plugins", "hooks", "memories", "skill_mcp_dependency_install"]
+    "image_generation", "view_image", "apps", "plugins", "hooks", "memories", "skill_mcp_dependency_install",
+    "browser_use", "computer_use", "in_app_browser", "remote_plugin", "sleep_tool", "apply_patch_freeform"]
     .map(name => "features." + name + "=false"),
   'web_search="disabled"', "notify=[]", "project_root_markers=[]",
 ].flatMap(setting => ["-c", setting]);
@@ -834,6 +835,7 @@ export async function listCodexModels(
 }
 
 export async function probeCodexStatus(opts?: {
+  diagnosticModelId?: string;
   binaryPath?: string;
   env?: Record<string, string>;
   spawnSpec?: CodexSpawnSpec;
@@ -914,6 +916,20 @@ export async function probeCodexStatus(opts?: {
       login.status === "signed-out"
         ? false
         : login.status === "signed-in" || hasVerifiedAccount;
+    const candidate = opts?.diagnosticModelId || models.find(m => m.isDefault)?.id;
+    let toolFreeRepairModel: string | undefined;
+    if (signedIn && candidate && !opts?.spawnSpec && process.platform === "darwin") {
+      // Discovery failure disables this optional control only. No model or
+      // credentials are involved in rendering the offline tool catalog.
+      try {
+        const { checkDiagnosticManifest } = await import("./repair-assistance.js");
+        const policy = buildExecutionPolicy({ mode: "text", blind: true, refinement: false,
+          cwd: probeDir, temp: probeDir, denies: [], networkAllowed: false, platform: process.platform });
+        if (await checkDiagnosticManifest(executable, candidate, policy, env, new AbortController().signal)) {
+          toolFreeRepairModel = candidate;
+        }
+      } catch { /* ordinary discovery is independent of optional diagnosis */ }
+    }
     const diagnostic = !signedIn
       ? "检测到 Codex CLI，但尚未登录；请在终端运行 `codex login` 登录后点击重新检测。"
       : null;
@@ -930,6 +946,7 @@ export async function probeCodexStatus(opts?: {
       models,
       discoveredMcpServers: compat.discoveredMcpServers,
       capabilities: compat.capabilities,
+      ...(toolFreeRepairModel ? { toolFreeRepairModel } : {}),
       imageGenerationAvailable: signedIn && login.billing !== "api-key",
       diagnostic,
       checkedAt,

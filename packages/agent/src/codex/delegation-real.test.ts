@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { CODEX_NO_DELEGATION, CodexAppServer } from "./app-server.js";
-import { buildExecutionPolicy, matchesExecutionPolicy } from "./execution-policy.js";
-import { supportsRepairAssistance, verifyAssistanceThread } from "./repair-assistance.js";
+import { CODEX_NO_DELEGATION, CodexAppServer, consultationStartupArgs } from "./app-server.js";
+import { buildExecutionPolicy, executionPolicyArgs, matchesExecutionPolicy } from "./execution-policy.js";
+import { checkDiagnosticManifest, supportsRepairAssistance, verifyAssistanceThread } from "./repair-assistance.js";
 
 // Renders the local tool manifest only. No thread, credentials, network or model.
 const binary = "/opt/homebrew/bin/codex";
@@ -61,7 +61,25 @@ it.skipIf(process.platform !== "darwin" || !existsSync(binary))("checks the disp
     });
     expect(started).toMatchObject({ approvalPolicy: "never", instructionSources: [], cwd, thread: { cwd },
       sandbox: { type: "readOnly", networkAccess: false }, activePermissionProfile: { id: policy.profile } });
-    await verifyAssistanceThread(server, started.thread.id);
+    // The CLI renders an exec wrapper exposing patch/MCP tools even though
+    // the supplied profile is read-only. It cannot be used for diagnosis.
+    const flags = await server.request<{ data: { name: string; enabled: boolean }[] }>(
+      "experimentalFeature/list", { threadId: started.thread.id, limit: 200 });
+    expect(flags.data.find(f => f.name === "unified_exec")?.enabled).toBe(true);
+    await expect(verifyAssistanceThread(server, started.thread.id, cwd)).rejects.toThrow(/read-only assistance/);
+    const roster = () => execFileSync(wrapper.command, [...wrapper.args, "debug", "prompt-input",
+      ...Object.keys(CODEX_NO_DELEGATION).flatMap(key => ["-c", key + "=false"]),
+      ...consultationStartupArgs, ...executionPolicyArgs(policy), "offline"], { cwd, env, encoding: "utf8" });
+    const manifest = roster();
+    expect(manifest.includes("### `apply_patch`")).toBe(true);
+    expect(manifest.includes("### `read_mcp_resource`")).toBe(true);
+    expect(await checkDiagnosticManifest(binary, "gpt-6.3-astra", policy, env, new AbortController().signal)).toBe(false);
+    const personal = path.join(home, "skills", "personal");
+    await mkdir(personal, { recursive: true });
+    await writeFile(path.join(personal, "SKILL.md"), "---\nname: personal\ndescription: synthetic canary\n---\nprivate");
+    expect(roster().includes("personal/SKILL.md")).toBe(true);
+    await server.request("skills/list", { cwds: [cwd], forceReload: true });
+    await expect(verifyAssistanceThread(server, started.thread.id, cwd)).rejects.toThrow(/skill isolation/);
   } finally {
     await server?.stop();
     await rm(root, { recursive: true, force: true });

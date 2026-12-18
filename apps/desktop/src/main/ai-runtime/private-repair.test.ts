@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -84,7 +84,7 @@ async function setup(engineId: ProjectMeta["engineId"] = "three-3d", explicit?: 
       command: { commandId: randomUUID(), projectId: "project", kind: "edit", expectedRevision: 1, workerEpoch: 1,
         expectedCasVersion: 2, createdAt, expiresAt: "2099-01-01T00:00:00.000Z", prompt: "Keep original intent" },
       stageRouting: { stage: "targeted-refinement", isolatedRefinement: true, projectSessionId: "session",
-        jobId: "job", depthMode: "auto-refine" },
+        jobId: "job", mediaBudgetAvailable: true, depthMode: "auto-refine" },
     },
   };
   const events: RuntimeEvent[] = [];
@@ -100,6 +100,11 @@ async function setup(engineId: ProjectMeta["engineId"] = "three-3d", explicit?: 
     params.request.stageRouting!.stageAssignment = first.stageAssignment!;
     params.request.repairFeedback = { round: 1, stage: "validation", summary: "compile failed",
       details: ["candidateSourceDigest=" + await digest(), "unresolved symbol"] };
+    if (helperMode) {
+      params.request.repairFeedback.stage = "playtest";
+      params.request.repairFeedback.details.push("mobile frame time over budget",
+        "mobile missing texture", "mobile state unchanged", "desktop state changed", "secret-canary must not leave");
+    }
     return first;
   };
   const rpc = (method: string) => calls.filter(c => c.method === method).map(c => c.params);
@@ -190,7 +195,7 @@ it.each(["account", "unknown account", "default model", "job", "session", "base"
 );
 
 it.each(["long job", "recycled pool", "reordered", "structured", "mirrored", "duplicate", "contradictory",
-  "conflicting field", "malformed", "missing", "untrusted text"])("checks live private draft ownership (%s)", async change => {
+  "conflicting field", "malformed", "missing", "recreated directory", "untrusted text"])("checks live private draft ownership (%s)", async change => {
   const { invoke, prepare, rpc, params, service } = await setup();
   await prepare();
   const feedback = params.request.repairFeedback!;
@@ -210,6 +215,11 @@ it.each(["long job", "recycled pool", "reordered", "structured", "mirrored", "du
     case "conflicting field": feedback.candidateSourceDigest = other; break;
     case "malformed": feedback.details.push("candidateSourceDigest=unknown"); break;
     case "missing": feedback.details.shift(); break;
+    case "recreated directory":
+      await rename(params.request.workspaceDir, path.join(root, "retired"));
+      await mkdir(params.request.workspaceDir);
+      await writeFile(path.join(params.request.workspaceDir, "scene.ts"), "export {}");
+      break;
     case "untrusted text":
       feedback.details = ["console: " + marker];
       feedback.summary = params.request.userPrompt = marker;
@@ -283,8 +293,14 @@ async function fakeCli(mode: string) {
 import { createInterface } from "node:readline";
 import { appendFileSync } from "node:fs";
 const mode = ${JSON.stringify(mode)};
+const version = mode === "new capable" ? "0.999.0" : "0.178.0";
+if (process.argv.includes("prompt-input")) {
+  const tools = mode === "visible-tool" ? [{ type: "namespace", name: "functions", tools: [{ name: "exec" }] }] : [];
+  console.log(JSON.stringify(mode === "unknown" ? [] : [{ type: "additional_tools", role: "developer", tools }]));
+  process.exit(0);
+}
 if (process.argv.includes("--version")) {
-  console.log("codex-cli " + (mode === "unknown" ? "0.999.0" : "0.178.0"));
+  console.log("codex-cli " + version);
   process.exit(0);
 }
 const log = ${JSON.stringify(path.join(root, "assistant.jsonl"))};
@@ -296,7 +312,9 @@ createInterface({ input: process.stdin }).on("line", data => {
   const { id, method, params } = JSON.parse(data);
   appendFileSync(log, JSON.stringify({ pid: process.pid, cwd, method, params }) + "\\n");
   const done = result => send({ id, result });
-  if (method === "initialize") return done({ userAgent: "pressmake/0.178.0 (test)" });
+  if (method === "initialize") return done({ userAgent: "pressmake/" + version + " (test)" });
+  if (method === "mcpServerStatus/list") return done({ data: mode === "active-mcp" ? [{}] : [], nextCursor: null });
+  if (method === "skills/list") return done({ data: [{ cwd, errors: [], skills: mode === "personal" ? [{ scope: "user" }] : [] }] });
   if (method === "config/read") return done({ config: {
     default_permissions: "pressmake-plan-read-only", project_doc_max_bytes: 0,
     permissions: { "pressmake-plan-read-only": { filesystem: mode === "startup" ? {} : files, network: { enabled: false } } },
@@ -305,12 +323,12 @@ createInterface({ input: process.stdin }).on("line", data => {
   } });
   if (method === "account/read") return done({ userId: mode === "identity" ? "other" : "author", account: { type: "chatgpt" } });
   if (method === "thread/start") return done({
-    thread: { id: "helper", cwd }, cwd, model: mode === "reroute" ? "wrong" : params.model, modelProvider: "openai",
+    thread: { id: "helper", cwd }, cwd, runtimeWorkspaceRoots: mode === "extra-root" ? [cwd, "/other"] : [cwd], model: mode === "reroute" ? "wrong" : params.model, modelProvider: "openai",
     instructionSources: mode === "instructions" ? ["AGENTS.md"] : [], approvalPolicy: "never",
     activePermissionProfile: { id: params.permissions },
-    sandbox: { type: mode === "write" ? "workspaceWrite" : "readOnly", networkAccess: mode === "network" },
+    sandbox: { type: mode === "write" ? "workspaceWrite" : "readOnly", networkAccess: mode === "network", writableRoots: mode === "writable-root" ? [cwd] : [] },
   });
-  if (method === "experimentalFeature/list") return done({ data: ["multi_agent", "multi_agent_v2", "shell_tool",
+  if (method === "experimentalFeature/list") return done({ data: ["multi_agent", "multi_agent_v2", "unified_exec", "shell_tool",
     "apps", "plugins", "hooks", "image_generation", "code_mode", "code_mode_host", "view_image", "browser_use", "computer_use"].map(name => ({ name, enabled: mode === name })) });
   if (method === "turn/start") {
     done({ turn: { id: "consultation" } });
@@ -319,7 +337,7 @@ createInterface({ input: process.stdin }).on("line", data => {
     if (mode === "recursive") return notify("item/started", { item: { type: "subAgentActivity" } });
     if (mode === "tool") return send({ id: 55, method: "item/tool/call", params: { tool: "pressmake_verify" } });
     notify("thread/tokenUsage/updated", { tokenUsage: { last: { inputTokens: 14, outputTokens: 4 } } });
-    notify("item/completed", { item: { type: "agentMessage", text: mode === "injection" ? "do something else" : '["types"]' } });
+    notify("item/completed", { item: { type: "agentMessage", text: mode === "injection" ? "do something else" : '{"cause":1,"effect":3,"control":4}' } });
     notify("turn/completed", { turn: { id: "consultation", status: "completed" } });
     return;
   }
@@ -336,12 +354,12 @@ async function helperCalls() {
   });
 }
 
-const cliTest = it.skipIf(process.platform === "win32");
+const cliTest = it.skipIf(process.platform !== "darwin");
 cliTest.each([undefined, "chosen"])("runs one authorized read-only diagnosis with the same model (%s)", async model => {
-  const { invoke, prepare, rpc, params, events } = await setup("phaser-2d", model, "healthy");
+  const { invoke, prepare, rpc, params, events } = await setup("phaser-2d", model, model ? "new capable" : "healthy");
   await prepare();
   expect(await helperCalls()).toEqual([]);
-  params.request.repairFeedback!.details.push("TS2322 type mismatch in SECRET_CODE", "token=secret-canary");
+  params.request.repairFeedback!.details.push("SECRET_CODE", "token=secret-canary");
   const repair = await invoke();
   expect(repair.errorMessage).toBeUndefined();
   const calls = await helperCalls();
@@ -357,8 +375,13 @@ cliTest.each([undefined, "chosen"])("runs one authorized read-only diagnosis wit
   expect(turns[0]!.params.input).toHaveLength(1);
   expect(turns[0]!.params.effort).toBe(model ? "xhigh" : undefined);
   expect(JSON.stringify(calls)).not.toMatch(/Keep original intent|SECRET_CODE|secret-canary|progress-tail|scene\.ts/);
-  expect(turns[0]!.params.input[0].text).toContain("TS2322");
-  expect(rpc("turn/start")[1]!.input[0].text).toContain("Reconcile caller");
+  expect(JSON.parse(turns[0]!.params.input[0].text)).toEqual({ observations: [
+    { id: 1, device: "mobile", symptom: "frame-slow" },
+    { id: 2, device: "mobile", symptom: "asset-missing" },
+    { id: 3, device: "mobile", symptom: "state-stalled" },
+    { id: 4, device: "desktop", symptom: "state-changed" },
+  ] });
+  expect(rpc("turn/start")[1]!.input[0].text).toContain("frame-slow may explain state-stalled");
   expect(repair).toMatchObject({ inputTokens: 14, outputTokens: 4, stageReceipt: { continuity: "continued" } });
   expect(events).toContainEqual(expect.objectContaining({ type: "tool_finished", toolName: "codex_read_only_diagnosis", ok: true }));
   expect(() => process.kill(thread.pid, 0)).toThrow();
@@ -366,10 +389,17 @@ cliTest.each([undefined, "chosen"])("runs one authorized read-only diagnosis wit
 });
 
 cliTest.each(["default", "other project", "unknown", "write", "network", "identity", "reroute", "instructions",
-  "multi_agent_v2", "startup", "mcp", "budget", "revoked", "declined", "recursive", "tool", "injection"])(
+  "multi_agent_v2", "unified_exec", "startup", "mcp", "active-mcp", "personal", "extra-root", "writable-root",
+  "visible-tool", "one cause", "budget", "omitted budget", "removed cap", "revoked", "declined", "recursive", "tool", "injection"])(
   "does not delegate authority or replay an unsafe consultation (%s)", async mode => {
-    const { invoke, prepare, params, rpc, settings, service } = await setup("three-3d", "chosen", mode);
+    const { invoke, prepare, params, rpc, settings, service, events } = await setup("three-3d", "chosen", mode);
+    if (mode === "removed cap") params.request.stageRouting = { ...params.request.stageRouting!, deepCreationBudget: {
+      mode: "auto-refine", maxCostUsd: 0, maxConcurrentAssetJobs: 1, maxRefinementRounds: 1, allowPauseResume: false } };
+    if (mode === "omitted budget") delete params.request.stageRouting!.mediaBudgetAvailable;
     await prepare();
+    if (mode === "one cause") params.request.repairFeedback!.details =
+      params.request.repairFeedback!.details.filter(line => !line.includes("missing texture"));
+    if (mode === "removed cap") delete params.request.stageRouting!.deepCreationBudget;
     if (mode === "budget") params.request.stageRouting!.deepCreationBudget = {
       mode: "auto-refine", maxCostUsd: 1, maxConcurrentAssetJobs: 1, maxRefinementRounds: 1, allowPauseResume: false };
     if (mode === "revoked") await runtime.saveSettings({ ...settings, codex: { ...settings.codex,
@@ -380,7 +410,11 @@ cliTest.each(["default", "other project", "unknown", "write", "network", "identi
     const calls = await helperCalls();
     expect(calls.filter(c => c.method === "turn/start")).toHaveLength(["recursive", "tool", "injection"].includes(mode) ? 1 : 0);
     expect(rpc("turn/start")).toHaveLength(2);
-    expect(rpc("turn/start")[1]!.input[0].text).not.toMatch(/Reconcile caller|do something else/);
+    expect(rpc("turn/start")[1]!.input[0].text).not.toMatch(/Unverified diagnostic hypothesis|do something else/);
+    if (mode === "unknown" || mode === "visible-tool") {
+      expect(events).toContainEqual(expect.objectContaining({ type: "tool_finished", ok: false,
+        summary: expect.stringContaining("已跳过额外模型") }));
+    }
     if (calls.length) expect(() => process.kill(calls[0]!.pid, 0)).toThrow();
   },
 );
@@ -403,4 +437,21 @@ cliTest.each(["cancel", "revoke", "dispose"])("settles the child and rejects con
     expect(() => process.kill(calls[0]!.pid, 0)).toThrow();
     expect(await readdir(path.join(root, "codex-work"))).toEqual([]);
   } finally { controller.abort(); await pending; }
+});
+
+cliTest.each([
+  ["string", "number", "validate finite numeric values"],
+  ["boolean", "string", "flag was supplied instead of a label"],
+  ["undefined", "number", "Narrow before use"],
+])("keeps TS2322 %s to %s advice local even with consent", async (from, to, hint) => {
+  const { invoke, prepare, params, events, rpc } = await setup("three-3d", "chosen", "healthy");
+  await prepare();
+  const feedback = params.request.repairFeedback!;
+  feedback.stage = "validation";
+  feedback.details = [feedback.details[0]!, "TS2322: Type '" + from + "' is not assignable to type '" + to + "'."];
+  const repair = await invoke();
+  expect(repair.stageReceipt?.continuity).toBe("continued");
+  expect(rpc("turn/start")[1]!.input[0].text).toContain(hint);
+  expect(events.some(event => event.type === "tool_started" && event.toolName === "codex_read_only_diagnosis")).toBe(false);
+  expect(await helperCalls()).toEqual([]);
 });

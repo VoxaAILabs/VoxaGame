@@ -633,6 +633,12 @@ export class DesktopAiRuntime {
     const pin = rawStage?.jobId && rawStage.projectSessionId
       ? await this.pinReview({ projectId: params.project.projectId, jobId: rawStage.jobId,
         projectSessionId: rawStage.projectSessionId }, rawStage.stageAssignments) : undefined;
+    // The host may supply the budget only at job startup. Loss of that
+    // optional field in later routing must never create spending authority.
+    if (pin && [rawStage, params.request.stageRouting, stageRouting].some(stage =>
+        stage?.deepCreationBudget?.maxCostUsd !== undefined || stage?.deepCreationBudget?.maxRefinementRounds === 0)) {
+      pin.repairSlot.budgetLimited = true;
+    }
     const effectiveAssignments = pin?.assignments ?? rawStage?.stageAssignments;
     const effectiveStageRouting: DesktopStageRoutingRequest | undefined =
       stageRouting ??

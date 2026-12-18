@@ -1,4 +1,5 @@
-import { diagnosticTask, readAdvice, supportsRepairAssistance, verifyAssistanceThread } from "./repair-assistance.js";
+import { diagnoseRepair, diagnosisInstructions, diagnosticTask, readAdvice } from "./repair-diagnosis.js";
+import { checkDiagnosticManifest, supportsRepairAssistance, verifyAssistanceThread } from "./repair-assistance.js";
 import { codexAccountIdentity, matchesCodexDefault, RepairProgress, repairHandoff, type CodexRepairContext } from "./repair.js";
 import { buildExecutionPolicy, matchesExecutionPolicy, resolveCodexDenials, type ExecutionPolicy } from "./execution-policy.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -645,6 +646,7 @@ export class CodexCodingSession implements CodingSession {
   private lastWarmServerReused = false;
   private lastThreadForked = false;
   private lastForkRequested = false;
+  private turnSubmitted = false;
   private successfulHostActions = 0;
   private processExits: CodexProcessDiagnostic[] = [];
   private probeFailures: string[] = [];
@@ -740,6 +742,7 @@ export class CodexCodingSession implements CodingSession {
     this.successfulHostActions = 0;
     this.lastThreadForked = false;
     this.lastForkRequested = false;
+    this.turnSubmitted = false;
     this.repairProgress = new RepairProgress();
     this.repairIdentity = undefined;
     this.repairProvider = undefined;
@@ -814,7 +817,7 @@ export class CodexCodingSession implements CodingSession {
       if (assistanceAccount && (!this.options.isolatedText || this.options.blindReview ||
           this.options.assistanceGrant || this.options.privateRepair || hostToolCallbacks || request.stageRouting ||
           request.userAttachments || request.repairFeedback || !this.options.modelId ||
-          !("version" in resolved) || resolved.version !== "0.178.0")) throw new Error("Unsupported assistance route");
+          !("version" in resolved) || !resolved.version)) throw new Error("Unsupported assistance route");
       if (blind && (mode !== "text" || request.skills || this.options.initialSnapshot ||
           (!this.options.isolatedText && !request.userAttachments?.length))) throw new Error("Invalid text isolation");
       // The worker has already materialized a private CAS run. A second copy here
@@ -1496,6 +1499,11 @@ export class CodexCodingSession implements CodingSession {
           TMPPREFIX: path.join(realPrivateTmpDir, "zsh"),
         });
         const startup = mode === "execute" || assistanceAccount ? policyForTemp(realPrivateTmpDir) : undefined;
+        if (assistanceAccount && (!startup || !await checkDiagnosticManifest(
+          executable, this.options.modelId!, startup, env, attemptAbort.signal))) {
+          throw new Error("Unverified diagnostic tools");
+        }
+        attemptAbort.signal.throwIfAborted();
         server = new CodexAppServer(executable, realIsolatedWs, env, handlers, this.options.spawnSpec, startup);
         attempt.server = server;
         const initialized = assistanceAccount ? await server.initialize(20_000) : undefined;
@@ -1503,7 +1511,10 @@ export class CodexCodingSession implements CodingSession {
           attempt.server = server = replacement;
           if (attemptAbort.signal.aborted) void replacement.stop();
         });
-        if (assistanceAccount && !/^pressmake\/0\.178\.0(?: |$)/.test(String(initialized?.userAgent))) {
+        // A build mismatch indicates a switched binary. Capability checks,
+        // not the version number, determine eligibility.
+        if (assistanceAccount && (!("version" in resolved) ||
+            String(initialized?.userAgent).split(" ")[0] !== "pressmake/" + resolved.version)) {
           throw new Error("Unverified read-only assistance version");
         }
         if (startup && mode === "execute") probedConfig = await server.probeExecutionLease(startup, attemptAbort.signal);
@@ -1661,6 +1672,7 @@ export class CodexCodingSession implements CodingSession {
           model?: string;
           modelProvider?: string;
           instructionSources?: string[];
+          runtimeWorkspaceRoots?: string[];
           thread?: { id?: string; cwd?: string };
           cwd?: string;
           approvalPolicy?: string;
@@ -1740,6 +1752,9 @@ export class CodexCodingSession implements CodingSession {
           requireCodexReadOnlySandbox(started, profile);
           if (assistanceAccount && (started.model !== this.options.modelId || started.modelProvider !== "openai" ||
               started.approvalPolicy !== "never" || started.cwd !== realIsolatedWs || started.thread?.cwd !== realIsolatedWs ||
+              !Array.isArray(started.runtimeWorkspaceRoots) || started.runtimeWorkspaceRoots.length !== 1 ||
+              started.runtimeWorkspaceRoots[0] !== realIsolatedWs ||
+              (started.sandbox?.writableRoots != null && (!Array.isArray(started.sandbox.writableRoots) || started.sandbox.writableRoots.length)) ||
               !Array.isArray(started.instructionSources) || started.instructionSources.length !== 0)) {
             throw new Error("Assistance thread is not isolated");
           }
@@ -1766,33 +1781,39 @@ export class CodexCodingSession implements CodingSession {
       }
       attempt.threadId = activeThreadId;
       if (assistanceAccount) {
-        await verifyAssistanceThread(server, activeThreadId);
+        await verifyAssistanceThread(server, activeThreadId, realIsolatedWs);
         if (await codexAccountIdentity(server, readCfg) !== assistanceAccount) throw new Error("Assistance account changed");
       }
+      const diagnosis = refinement && request.repairFeedback ? diagnoseRepair(request.repairFeedback) : undefined;
+      const task = diagnosis && diagnosticTask(diagnosis);
       let advice: string | undefined;
       const grant = this.options.assistanceGrant;
-      if (grant && !grant.aborted && matchRepair && usedThreadContinuation && account && request.repairFeedback) {
+      if (grant && !grant.aborted && matchRepair && usedThreadContinuation && account && diagnosis && task) {
+        let status = "当前 CLI 无法核验账号、工具或只读权限，已跳过额外模型，主作者继续修复";
         const startedAt = Date.now();
         const event = { callId: randomUUID(), attemptId: request.attemptId, toolName: "codex_read_only_diagnosis" };
         emit({ type: "tool_started", ...event, timestamp: new Date().toISOString() });
         try {
-          if (this.repairProvider === "openai" && "version" in resolved && resolved.version === "0.178.0" &&
+          if (this.repairProvider === "openai" && "version" in resolved && resolved.version &&
               supportsRepairAssistance(readCfg) && account === await codexAccountIdentity(server, readCfg)) {
             const signal = AbortSignal.any([grant, attemptAbort.signal]);
             signal.throwIfAborted();
-            const result = await this.consult(executable, modelId, account, request.repairFeedback, request.command.expiresAt, signal);
+            const { result, submitted } = await this.consult(executable, modelId, account, task, request.command.expiresAt, signal);
+            if (submitted) status = "只读诊断未取得有效结果，可能已消耗额度，不重试";
             inputTokens += result.inputTokens;
             outputTokens += result.outputTokens;
             cachedInputTokens += result.cachedInputTokens ?? 0;
             if (!signal.aborted && result.settled && !result.cancelled && !result.errorMessage && result.modelId === modelId) {
-              advice = readAdvice(result.finalText);
+              advice = readAdvice(result.finalText, diagnosis);
+              status = advice ? "只读诊断已提出对照验证建议" : "诊断缺少可核对的依据，已忽略建议";
             }
           }
         } catch {
+          status = "只读诊断未完成，调用状态不明，不重试";
           // Optional and single-shot. Never retry a consultation whose charge is unknown.
         } finally {
           emit({ type: "tool_finished", ...event, ok: Boolean(advice), durationMs: Math.max(0, Date.now() - startedAt),
-            summary: advice ? "只读诊断完成" : "只读诊断不可用或已撤销，由主作者继续修复", timestamp: new Date().toISOString() });
+            summary: grant.aborted || attemptAbort.signal.aborted ? "只读诊断已取消或撤销，已提交的调用可能消耗额度" : status, timestamp: new Date().toISOString() });
         }
         attemptAbort.signal.throwIfAborted();
       }
@@ -1824,6 +1845,7 @@ export class CodexCodingSession implements CodingSession {
         `${usedThreadContinuation || refinement ? "" : buildHandoffPrefix(this.transcript, { userOnly: stripLegacyAssistantReplies })}${request.userPrompt}`,
         refinement && !usedThreadContinuation ? repairHandoff(request,
           matchRepair && this.repairProvider === repair?.provider && modelId === this.snapshotModel ? repair?.handoff : undefined) : "",
+        diagnosis?.local,
         advice,
         attachmentCaption,
         answersBlock,
@@ -1861,6 +1883,7 @@ export class CodexCodingSession implements CodingSession {
       });
       attemptAbort.signal.throwIfAborted();
       turnStarting = true;
+      this.turnSubmitted = true;
       const turnStart = await server.request<{ turn?: { id?: string } }>(
         "turn/start",
         {
@@ -2073,7 +2096,7 @@ export class CodexCodingSession implements CodingSession {
   }
 
   private async consult(binaryPath: string, modelId: string, assistanceAccount: string,
-    feedback: NonNullable<CodingRunRequest["repairFeedback"]>, expiresAt: string, signal: AbortSignal) {
+    userPrompt: string, expiresAt: string, signal: AbortSignal) {
     const root = await mkdtemp(path.join(this.options.sandboxBaseDir ?? os.tmpdir(), "diagnosis-"));
     try {
       const workspaceDir = path.join(root, "empty");
@@ -2089,13 +2112,13 @@ export class CodexCodingSession implements CodingSession {
         webSearchMode: "disabled", shellNetworkMode: "disabled", imageGenerationEnabled: false, allowedMcpServers: [],
       });
       const now = new Date().toISOString();
-      const userPrompt = diagnosticTask(feedback);
-      return await helper.run({
+      const result = await helper.run({
         workspaceDir, signal, mode: "text", attemptId: randomUUID(), userPrompt,
-        systemPrompt: "Rank the most useful checks for this failure. Return only a JSON array of one to three keys from choices. No tools.",
+        systemPrompt: diagnosisInstructions,
         command: { commandId: randomUUID(), projectId: "diagnosis", kind: "create", prompt: userPrompt,
           workerEpoch: 1, expectedRevision: 0, expectedCasVersion: 0, createdAt: now, expiresAt },
       });
+      return { result, submitted: helper.turnSubmitted };
     } finally { await rm(root, { recursive: true, force: true }); }
   }
 
