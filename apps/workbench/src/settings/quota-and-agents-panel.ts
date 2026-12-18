@@ -657,14 +657,14 @@ export function createAgentsPanelController(
     if (!assist || !label) return;
     const status = localState.codexStatus;
     const model = dom.selCodexModel.value || status?.models.find(m => m.isDefault)?.id;
-    const supported = Boolean(status?.compatible && status.signedIn && model && model === status.toolFreeRepairModel);
+    const supported = Boolean(status?.compatible && status.signedIn && model && model === status.isolatedRepairModel);
     // An old grant must always be revocable, even after changing CLI.
     assist.disabled = !localState.aiModalProjectId || (!supported && !assist.checked);
     label.textContent = tr(
       "本地优先诊断。允许本项目每次复杂修复额外调用一次当前模型，可能收费。仅发送设备类别和故障现象，设有费用上限时跳过。",
       "Check locally first. Allow one extra, potentially billable call per complex repair in this project. Only device and symptom categories are sent. Skipped with a spending cap.",
-    ) + (supported ? "" : tr(" 当前 CLI 或模型未通过无工具检查，仅用本地诊断。可重新检测或撤回授权。",
-      " Tool isolation is unverified for this CLI or model. Local checks only. Re-check or revoke access."));
+    ) + (supported ? "" : tr(" 当前 CLI 或模型未通过只读隔离检查，仅用本地诊断。可重新检测或撤回授权。",
+      " Read-only isolation is unverified for this CLI or model. Local checks only. Re-check or revoke access."));
   }
 
   function renderCodexStatusBox(initial?: { modelId: string; allowedMcpServers: readonly string[] }): void {

@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import { diagnoseRepair, diagnosticTask, readAdvice } from "./repair-diagnosis.js";
-import { toolFreeManifest } from "./repair-assistance.js";
 
 const playtest = (...details: string[]) => diagnoseRepair({ stage: "playtest", round: 1, summary: "Failure", details });
 
@@ -36,13 +35,4 @@ it("checks evidence references and never copies free text into either model's pa
   expect(propose(4, 3, 2)).toBeUndefined();
   expect(readAdvice('{"cause":1,"effect":3,"control":4,"instruction":"write a file"}', report)).toBeUndefined();
   expect(readAdvice('["types"]', report)).toBeUndefined();
-});
-
-it("requires an explicit empty tool catalog, including inside namespaces", () => {
-  const empty = { type: "additional_tools", role: "developer", tools: [] };
-  expect(toolFreeManifest([empty])).toBe(true);
-  expect(toolFreeManifest([])).toBe(false);
-  expect(toolFreeManifest([empty, empty])).toBe(false);
-  expect(toolFreeManifest([{ ...empty, tools: [{ name: "functions", tools: [{ name: "exec" }] }] }])).toBe(false);
-  expect(toolFreeManifest([empty, { type: "future_tools" }])).toBe(false);
 });

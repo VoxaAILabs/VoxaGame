@@ -56,7 +56,7 @@ it("keeps an implicit model and explicit effort when another project control is 
   } finally { vi.unstubAllGlobals(); }
 });
 
-it("disables an unverified tool catalog, tracks model changes and never disables revocation", () => {
+it("disables an unverified diagnostic thread, tracks model changes and never disables revocation", () => {
   type Panel = Parameters<typeof createAgentsPanelController>;
   const model = { value: "", addEventListener() {} };
   const context = { dom: { selCodexModel: model }, state: { settings: {} } } as unknown as Panel[0];
@@ -71,7 +71,7 @@ it("disables an unverified tool catalog, tracks model changes and never disables
     panel.renderRepairPermission();
     expect(box.disabled).toBe(true);
     expect(label.textContent).toMatch(/仅用本地诊断|Local checks only/);
-    local.codexStatus!.toolFreeRepairModel = "default-choice";
+    local.codexStatus!.isolatedRepairModel = "default-choice";
     panel.renderRepairPermission();
     expect(box.disabled).toBe(false);
     model.value = "changed";
