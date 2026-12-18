@@ -6,6 +6,7 @@ import { digestReviewedModule, type ReviewedModule } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { buildMinimalValidGlb, encodePngRgba, synthesizeProceduralWavBuffer } from "@pressmake/core";
 import { StudioHost, type StudioProjectSnapshot } from "./host.js";
+import { createDeterministicStudioSession } from "./project-lifecycle.js";
 import { makePassingPlaytest } from "./session/handoff-playtest.fixture.js";
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -23,8 +24,9 @@ async function fixture(engineId: "phaser-2d" | "three-3d" = "phaser-2d") {
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const store = path.join(root, "approved-extensions");
   const playtest = makePassingPlaytest();
-  const start = () => {
-    const host = new StudioHost({ playtest, enginesOptions: { extensionStoreDir: store }, blenderExecutor: null, visualCriticAdapter: null });
+  const start = (author?: () => ReturnType<typeof createDeterministicStudioSession>) => {
+    const host = new StudioHost({ playtest, enginesOptions: { extensionStoreDir: store }, blenderExecutor: null, visualCriticAdapter: null,
+      ...(author ? { codingSessionFactory: author } : {}) });
     cleanup.push(async () => { await host.closeProject(); });
     return host;
   };
@@ -91,10 +93,52 @@ it.each(["phaser-2d", "three-3d"] as const)("enforces host grants on %s creation
   expect(await (await prepare(reopened, original, "revoke")).finish()).toMatchObject({ action: "revoked" });
   expect(reopened.getCompilationCacheStats().cachedReceiptCount).toBe(0);
   expect((await edit(reopened, "after-reopen")).committed).toBe(false);
+  // A sealed version remains playable. Its lock bytes are not a new build grant.
+  const state = await reopened.getProjectState();
+  const rollback = await reopened.submitRollback({ ...scope(state), targetRevision: first.revision!.revision,
+    expectedRevision: state.pointers.previewRev!, expectedCasVersion: state.pointers.casVersion });
+  expect(rollback.committed, rollback.errorMessage).toBe(true);
+  expect(rollback.revision?.artifactDigestHex).toBe(first.revision?.artifactDigestHex);
+  expect((await edit(reopened, "after-restore")).committed).toBe(false);
+  expect((await reopened.getProjectState()).pointers.previewRev).toBe(first.revision?.revision);
   await reopened.closeProject();
   await reopened.openProject({ autoBootstrapV1: false, projectDir: game });
   expect((await edit(reopened, "after-reopen")).committed).toBe(false);
 }, 60_000);
+
+it("does not carry a revoked module grant into a previously reviewed turn restore", async () => {
+  const { game, snap, host, start, file } = await fixture();
+  await (await prepare(host, snap, "approve", file)).finish();
+  expect((await edit(host, "approved")).committed).toBe(true);
+  await host.closeProject();
+  const reopened = start(() => {
+    const session = createDeterministicStudioSession();
+    const original = session.run.bind(session);
+    session.run = async (request, emit) => {
+      await writeFile(path.join(request.workspaceDir, "src/style.css"), ":root { --size: 2 }");
+      return original(request, emit);
+    };
+    return session;
+  });
+  const opened = await reopened.openProject({ projectDir: game, autoBootstrapV1: false });
+  const turn = await reopened.submitAgentTurn({ ...scope(opened), prompt: "Change menu size", expectedRevision: 1,
+    expectedCasVersion: opened.pointers.casVersion, depthMode: "fast-prototype", maxAiRepairRounds: 0 });
+  expect(turn.committed, turn.errorMessage).toBe(true);
+  const later = await edit(reopened, "newer");
+  expect(later.committed, later.errorMessage).toBe(true);
+  const state = await reopened.getProjectState();
+  const req = { ...scope(state), expectedRevision: 3, expectedCasVersion: state.pointers.casVersion, revision: 2,
+    sourceRev: turn.revision!.sourceRev, expectedSourceRev: later.revision!.sourceRev };
+  const plan = await reopened.previewTurnRestore(req);
+  if (plan.status !== "ready") throw new Error(JSON.stringify(plan));
+  await (await prepare(reopened, state, "revoke")).finish();
+  const restore = await reopened.submitTurnRestore({ ...req, reviewDigest: plan.reviewDigest, turnToken: "restore" });
+  expect(restore).toMatchObject({ status: "executed", result: { committed: false, errorMessage: expect.stringMatching(/offline approval|Unapproved dependency/) } });
+  const after = await reopened.getProjectState();
+  expect(after.revisions).toEqual(state.revisions);
+  expect(after.pointers.casVersion).toBe(req.expectedCasVersion);
+  expect(await readFile(path.join(game, "src/style.css"), "utf8")).toContain("--size: 2");
+});
 
 it("refuses to trust the workspace, stale origins, invalid digests or a cancelled dialog", async () => {
   const { game, snap, host, file } = await fixture();
