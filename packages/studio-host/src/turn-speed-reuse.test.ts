@@ -2645,9 +2645,9 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
     expect(first.reusedCandidatePlaytest).toBe(true);
     expect(bootstrapAuthorCalls).toBe(1);
     expect(privateAuthorCalls).toBe(0);
-    // S0 was tested ONCE (pinned frozen proof reused at formal verify despite S1 overwriting evidenceCache)!
+    // S0 ran once. S1's independent replay can already be in flight.
     expect(pt.calls.filter((c) => c.artifactDigestHex === s0Digest)).toHaveLength(1);
-    expect(pt.calls.filter((c) => c.artifactDigestHex === s1Digest)).toHaveLength(1);
+    expect(pt.calls.some((c) => c.artifactDigestHex === s1Digest)).toBe(true);
 
     await criticEntered.promise;
     expect(criticDigests).toEqual([s0Digest]);
@@ -2664,6 +2664,9 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
     expect(pt.calls.filter((c) => c.artifactDigestHex === s1Digest)).toHaveLength(2);
     expect(criticDigests).toEqual([s0Digest, s1Digest]);
 
+    expect((await host.getProjectState()).pointers).toMatchObject({
+      previewRev: 2, casVersion: 2, publishedRev: null, publishedDigestLabel: null,
+    });
     const summary = (revision: number) => host.getRevisionSummary({ ...ids, revision, includeFileDiff: false });
     const origin = (await summary(1)).origin;
     expect(origin).toMatchObject({ attemptId: first.attemptId, turnStartRevision: 1, baseCasVersion: 0, kind: "create" });
@@ -2689,7 +2692,7 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
     expect(await readFile(audio)).toEqual(sound);
     expect(await readFile(file)).toEqual(makeDistinctPng(71));
     await expect(host.submitRollback(undo)).rejects.toMatchObject({ code: "CAS_CONFLICT" });
-    expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 2, casVersion: 4 });
+    expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 2, casVersion: 4, publishedRev: null });
     expect(bootstrapAuthorCalls).toBe(1);
     expect(criticDigests).toEqual([s0Digest, s1Digest]);
   }, 60_000);
