@@ -3,10 +3,11 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { accessSync, constants, lstatSync, realpathSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { scrubMediaProviderText, type CodexDiscoveryStatus, type CodexModelInfo } from "@pressmake/protocol";
+import { executionPolicyArgs, matchesExecutionPolicy, shellProbe, type ExecutionPolicy } from "./execution-policy.js";
 import { redactSecrets } from "../redact.js";
 import {
   augmentPosixCodexPath,
@@ -19,8 +20,9 @@ import {
 const DEFAULT_RPC_TIMEOUT_MS = 45_000;
 const processExitChannel = channel("voxagame.codex.process-exit");
 
-export const CODEX_MEMORY_ISOLATION_VERSION = 1;
+export const CODEX_MEMORY_ISOLATION_VERSION = 2;
 export const CODEX_ISOLATION_CONFIG = {
+  project_doc_max_bytes: 0,
   "features.memories": false,
   "memories.use_memories": false,
   "memories.generate_memories": false,
@@ -94,7 +96,7 @@ export function requireCodexPermissionProfile(
 ): void {
   if (response.activePermissionProfile?.id !== expectedProfile) {
     throw new CodexCompatibilityError(
-      `Codex did not activate permission profile "${expectedProfile}" (got "${response.activePermissionProfile?.id ?? "none"}"). Please update Codex CLI.`,
+      `Codex did not activate permission profile "${expectedProfile}" correctly. Please update Codex CLI.`,
     );
   }
 }
@@ -124,13 +126,13 @@ export function requireCodexIsolatedWorkspaceSandbox(
   const sb = response.sandbox;
   if (!sb || sb.type !== "workspaceWrite") {
     throw new CodexCompatibilityError(
-      `Codex did not activate workspaceWrite sandbox (got "${sb?.type ?? "none"}").`,
+      "Codex did not activate workspaceWrite sandbox.",
     );
   }
   const expectedNet = opts?.expectedNetworkAccess ?? false;
   if (sb.networkAccess !== expectedNet) {
     throw new CodexCompatibilityError(
-      `Codex workspace sandbox networkAccess mismatch (expected=${expectedNet}, got=${String(sb.networkAccess)}).`,
+      "Codex workspace sandbox networkAccess mismatch.",
     );
   }
   if (sb.excludeTmpdirEnvVar !== true || sb.excludeSlashTmp !== true) {
@@ -146,14 +148,14 @@ export function requireCodexIsolatedWorkspaceSandbox(
   for (const root of sb.writableRoots) {
     if (typeof root !== "string" || !path.isAbsolute(root) || !allowed.has(path.resolve(root))) {
       throw new CodexCompatibilityError(
-        `Codex workspace sandbox exposed unexpected writableRoot (${String(root)}).`,
+        "Codex workspace sandbox exposed unexpected writableRoot.",
       );
     }
     reported.add(path.resolve(root));
   }
   for (const required of opts?.requiredWritableRoots ?? []) {
     if (!reported.has(path.resolve(required))) {
-      throw new CodexCompatibilityError(`Codex workspace sandbox is missing required writableRoot (${required}).`);
+      throw new CodexCompatibilityError("Codex workspace sandbox is missing required writableRoot.");
     }
   }
 }
@@ -185,6 +187,7 @@ export class CodexAppServer {
   private stdoutBytes = 0;
   private readonly instanceId = randomUUID();
   private readonly privateTmp: string | undefined;
+  private readonly env: Record<string, string>;
   private readonly processSecrets: string[];
   private context: NonNullable<CodexAppServerHandlers["context"]>;
   private lastRpc: string | null = null;
@@ -199,11 +202,12 @@ export class CodexAppServer {
   private static readonly MAX_STDOUT_FRAME_BYTES = 16 * 1024 * 1024;
 
   constructor(
-    binaryPath: string,
+    private readonly binaryPath: string,
     cwd: string,
     env: Record<string, string>,
     private handlers: CodexAppServerHandlers = {},
-    spawnSpec?: CodexSpawnSpec,
+    private readonly spawnSpec?: CodexSpawnSpec,
+    private readonly startupPolicy?: ExecutionPolicy,
   ) {
     this.privateTmp = env.TMPDIR ?? env.TEMP;
     this.context = handlers.context ?? { runId: randomUUID(), stage: "standalone", cwd, pooled: false };
@@ -211,7 +215,7 @@ export class CodexAppServer {
       .filter(([name]) => /token|secret|password|credential|api[_-]?key/i.test(name))
       .map(([, value]) => value);
     const cmd = spawnSpec?.command ?? binaryPath;
-    const args = spawnSpec?.args ?? ["app-server"];
+    const args = [...(spawnSpec?.args ?? ["app-server"]), ...(startupPolicy ? executionPolicyArgs(startupPolicy) : [])];
     const spawnEnv =
       !spawnSpec && process.platform !== "win32" && binaryPath
         ? {
@@ -222,6 +226,7 @@ export class CodexAppServer {
             }),
           }
         : env;
+    this.env = { ...spawnEnv };
     this.child = spawn(cmd, args, {
       cwd,
       env: spawnEnv,
@@ -318,29 +323,64 @@ export class CodexAppServer {
     return diagnostic;
   }
 
-  /** Inspect a lease under the same restricted candidate policy, before any model turn.
-   * Only fixed read-only commands run. Never source user scripts or execute project code. */
-  async probeExecutionLease(cwd: string, temp: string): Promise<void> {
+  /** RPCs cannot see thread-local overrides. Check the actual lease first and
+   * use a no-turn sibling only for grants different from this server's argv. */
+  async probeExecutionLease(policy: ExecutionPolicy, signal: AbortSignal): Promise<Record<string, unknown>> {
+    const { cwd, temp } = policy;
     const cwdState = directoryState(cwd);
     const tmpState = directoryState(temp, true);
     if (cwd !== this.context.cwd || temp !== this.privateTmp || cwdState !== "ready" || tmpState !== "ready") {
       throw new Error("Invalid execution lease (cwd=" + cwdState + ", privateTmp=" + tmpState + ")");
     }
-    const command = process.platform === "win32"
-      ? ["cmd.exe", "/d", "/c", 'if not exist . exit /b 1 & if /i not "%CD%"=="%PM_PROBE_CWD%" exit /b 2 & cd']
-      : [process.platform === "darwin" ? "/bin/zsh" : "/bin/sh", "-fc",
-        'test -r . && test -x . && test -d "$TMPDIR" && test -w "$TMPDIR" && test "$(pwd -P)" = "$PM_PROBE_CWD" && command -v ls && command -v cat && /bin/ls -d .'];
-    const probe = await this.request<{ exitCode: number; stderr?: string }>("command/exec", {
-      command, cwd, env: { TMPDIR: temp, TEMP: temp, TMP: temp, PM_PROBE_CWD: cwd },
-      timeoutMs: 3_000, outputBytesCap: 512,
-      sandboxPolicy: { type: "workspaceWrite", writableRoots: [cwd, temp], networkAccess: false,
-        excludeTmpdirEnvVar: true, excludeSlashTmp: true },
-    }, 5_000);
-    if (probe?.exitCode !== 0) {
-      const exitCode = Number.isInteger(probe?.exitCode) ? probe.exitCode : null;
-      const diagnostic = this.recordExit("codex-probe-shell", exitCode, null,
-        typeof probe?.stderr === "string" ? probe.stderr : "");
-      throw new Error("Isolated shell probe failed (exit " + (exitCode ?? "unknown") + ") " + diagnostic.stderrTail);
+    let sibling: CodexAppServer | undefined;
+    let canaryDir: string | undefined;
+    const abort = () => { void sibling?.stop(); };
+    const incompatible = () => new CodexCompatibilityError(
+      "Codex preflight failed to verify the isolated permission profile. Check the installed CLI and toolchain.");
+    try {
+      signal.throwIfAborted();
+      const read = async (server: CodexAppServer) =>
+        (await server.request<{ config?: Record<string, unknown> }>("config/read", { cwd }, 15_000))?.config;
+      const config = await read(this);
+      if (!config || !this.startupPolicy || !matchesExecutionPolicy(config, this.startupPolicy)) throw incompatible();
+      signal.throwIfAborted();
+      if (this.startupPolicy.fingerprint !== policy.fingerprint) {
+        sibling = new CodexAppServer(this.binaryPath, cwd, this.env, {
+          context: { ...this.context, pooled: false },
+        }, this.spawnSpec, policy);
+        signal.addEventListener("abort", abort, { once: true });
+        await sibling.initialize(20_000);
+        if (!matchesExecutionPolicy(await read(sibling), policy)) throw incompatible();
+      }
+      let canary: string | undefined;
+      if (policy.refinement) {
+        canaryDir = await mkdtemp(path.join(path.dirname(temp), ".pm-probe-"));
+        canary = path.join(canaryDir, "outside");
+        await writeFile(canary, "private", { mode: 0o600, flag: "wx" });
+      }
+      signal.throwIfAborted();
+      const target = sibling ?? this;
+      const probe = await target.request<{ exitCode: number; stdout?: string; stderr?: string }>(
+        "command/exec", shellProbe(policy, canary, this.env), 5_000);
+      if (probe?.exitCode !== 0) {
+        const code = Number.isInteger(probe?.exitCode) ? probe.exitCode : null;
+        // Probe stderr can include arbitrary paths and environment values.
+        const diagnostic = target.recordExit("codex-probe-shell", code, null,
+          code === 134 ? "Shell aborted" : "Check sandbox and installed runtime access");
+        if (sibling) this.handlers.onDiagnostic?.(diagnostic);
+        throw new CodexCompatibilityError("Isolated shell probe failed (exit " + (code ?? "unknown") +
+          ") " + diagnostic.stderrTail);
+      }
+      if (probe.stdout?.trim() !== "pm-ok" || this.isClosed()) throw incompatible();
+      return config;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof CodexCompatibilityError) throw error;
+      throw incompatible();
+    } finally {
+      signal.removeEventListener("abort", abort);
+      await sibling?.stop();
+      if (canaryDir) await rm(canaryDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 

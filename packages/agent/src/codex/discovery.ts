@@ -1,3 +1,4 @@
+import type { PrivateRuntime, RuntimeTools } from "./execution-policy.js";
 import { resolveHealthyTempDir } from "@pressmake/core";
 export { resolveHealthyTempDir };
 import { execFile } from "node:child_process";
@@ -351,4 +352,97 @@ export async function resolveCodexBinary(opts?: {
   if (resolved.length === 0) return null;
   resolved.sort((a, b) => compareSemver(b.version, a.version));
   return resolved[0]!;
+}
+
+/** PATH selects among known installations. It does not authorize an arbitrary binary,
+ * a project .bin shim, or a symlink to a file elsewhere in the user's home. */
+function isToolLocation(file: string, home: string): boolean {
+  const relative = path.relative(home, file).split(path.sep).join("/");
+  if (process.platform === "win32") {
+    return /^[a-z]:\\Program Files\\(?:nodejs|ripgrep|OpenAI\\Codex\\bin)\\(?:node\.exe|rg\.exe|tsc\.cmd|node_modules\\typescript\\bin\\tsc)$/i.test(file) ||
+      /^AppData\/Roaming\/npm\/(?:tsc\.cmd|node_modules\/typescript\/bin\/tsc)$/i.test(relative);
+  }
+  // Resolve version managers to real installations. Never run their selection
+  // shims, which may read a project file to decide which binary to use.
+  const managers = [
+    /^\.nvm\/versions\/node\/v[\d.]+\//,
+    /^\.fnm\/node-versions\/v[\d.]+\/installation\//,
+    /^\.volta\/tools\/image\/node\/[\d.]+\//,
+    /^\.asdf\/installs\/nodejs\/[\d.]+\//,
+    /^\.local\/share\/mise\/installs\/node\/[\d.]+\//,
+    /^\.npm-global\//,
+  ];
+  const manager = managers.find(pattern => pattern.test(relative));
+  if (manager) return /^(?:bin\/(?:node|rg|tsc)|lib\/node_modules\/typescript\/bin\/tsc)$/.test(relative.replace(manager, ""));
+  if (/^\/Applications\/(?:Codex|ChatGPT)\.app\/Contents\/Resources\/(?:node|rg)$/.test(file)) return true;
+  const prefix = /^\/(?:usr\/local|usr|opt\/homebrew|home\/linuxbrew\/\.linuxbrew)\//;
+  if (!prefix.test(file)) return false;
+  const installed = file.replace(prefix, "");
+  return /^bin\/(?:node|rg|tsc)$/.test(installed) ||
+    /^(?:lib\/node_modules|share\/nodejs)\/typescript\/bin\/tsc$/.test(installed) ||
+    /^Cellar\/(?:node(?:@[\d.]+)?|ripgrep|typescript)\/[\w.]+\/(?:bin|libexec\/lib\/node_modules\/typescript\/bin)\/(?:node|rg|tsc)$/.test(installed) ||
+    /^lib\/node_modules\/@openai\/codex\/(?:node_modules\/@openai\/codex-[\w-]+\/)?vendor\/[\w-]+\/codex-path\/rg$/.test(installed);
+}
+
+/** Seatbelt canonicalizes individual symlinks. dyld also needs to traverse
+ * Homebrew's opt symlink index. Its targets remain denied except these libs. */
+async function addBrewLibraries(file: string, reads: Set<string>) {
+  const match = /^(.*)\/Cellar\/([^/]+)\/([^/]+)\//.exec(file);
+  if (!match) return;
+  const [, prefix, formula, version] = match;
+  const opt = prefix + "/opt";
+  if (await realpath(opt) !== opt) throw new Error("Unsafe Homebrew library index");
+  const receipt = prefix + "/Cellar/" + formula + "/" + version + "/INSTALL_RECEIPT.json";
+  if (await realpath(receipt) !== receipt) throw new Error("Unsafe Homebrew receipt");
+  const manifest = JSON.parse(await readFile(receipt, "utf8"));
+  const dependencies: string[] = manifest.runtime_dependencies.map((dep: { full_name: string }) => dep.full_name);
+  reads.add(opt);
+  for (const name of [formula!, ...dependencies]) {
+    if (!/^[\w@.+-]+$/.test(name) || name === ".." || name === ".") throw new Error("Invalid tool dependency");
+    const lib = await realpath(path.join(opt, name, "lib")).catch(() => null);
+    if (!lib) continue;
+    const parent = path.dirname(lib);
+    if (path.dirname(parent) !== prefix + "/Cellar/" + name || path.basename(lib) !== "lib") {
+      throw new Error("Unsafe tool dependency");
+    }
+    reads.add(lib);
+    if (/^openssl(@[\d.]+)?$/.test(name)) {
+      // Node loads this on JS startup, even though --version works without it.
+      const conf = path.join(prefix!, "etc", name, "openssl.cnf");
+      if (await realpath(conf).catch(() => null) === conf) reads.add(conf);
+    }
+  }
+}
+
+export async function discoverPrivateRuntime(env: Record<string, string>, work: string): Promise<PrivateRuntime> {
+  const home = env.HOME || env.USERPROFILE || os.homedir();
+  const win = process.platform === "win32";
+  const dirs = (env.PATH ?? env.Path ?? "").split(path.delimiter).filter(dir => path.isAbsolute(dir));
+  const reads = new Set<string>();
+  const tools: RuntimeTools = {};
+  for (const name of ["node", "rg", "tsc"] as const) {
+    for (const dir of dirs) {
+      const candidate = path.join(dir, name + (!win ? "" : name === "tsc" ? ".cmd" : ".exe"));
+      if (!isToolLocation(candidate, home) || !await isExecutableFile(candidate)) continue;
+      const target = await realpath(candidate);
+      const launcher = name === "tsc" && win
+        ? await realpath(path.join(dir, "node_modules/typescript/bin/tsc")).catch(() => "")
+        : target;
+      if (!isToolLocation(target, home) || !isToolLocation(launcher, home) ||
+          [candidate, target, launcher].some(p => p.startsWith(path.dirname(work) + path.sep)) ||
+          (name === "tsc" ? !launcher.endsWith(path.join("typescript", "bin", "tsc")) :
+            path.basename(target).toLowerCase() !== name + (win ? ".exe" : ""))) continue;
+      if (name === "tsc") {
+        if (!tools.node) break;
+        reads.add(path.dirname(path.dirname(launcher)));
+      } else {
+        await addBrewLibraries(target, reads);
+      }
+      reads.add(candidate);
+      reads.add(target);
+      tools[name] = launcher;
+      break;
+    }
+  }
+  return { tools, reads: [...reads] };
 }

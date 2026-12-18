@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { assertNoSymlinkPath, healthyTempRoot } from "@pressmake/core";
+import type { ExecutionPolicy } from "./execution-policy.js";
 import { CodexAppServer, type CodexAppServerHandlers, type CodexSpawnSpec } from "./app-server.js";
 
 const DEFAULT_IDLE_TTL_MS = 10 * 60_000;
@@ -29,23 +30,6 @@ export function codexProjectPoolKey(projectId: string, workspaceDir: string): st
   const absolute = path.resolve(workspaceDir);
   const normalized = process.platform === "win32" ? absolute.toLowerCase() : absolute;
   return JSON.stringify([projectId, normalized]);
-}
-
-/** Use app-server sandboxed exec. Never run thread/shellCommand (unsandboxed), user rc files or project code. */
-export async function probeCandidateShell(server: Pick<CodexAppServer, "request">, cwd: string, privateTmpDir: string) {
-  if (!healthyTempRoot(privateTmpDir, true)) throw new Error("Codex private temporary directory unavailable");
-  const command = process.platform === "win32"
-    ? ["cmd.exe", "/d", "/c", "if not exist . exit /b 1"]
-    : [process.platform === "darwin" ? "/bin/zsh" : "/bin/sh", "-fc",
-      'test -r . && test -x . && test -d "$TMPDIR" && test -w "$TMPDIR" && test "$PWD" = "$PM_PROBE_CWD"'];
-  const result = await server.request<{ exitCode: number }>("command/exec", {
-    command, cwd, env: { TMPDIR: privateTmpDir, TEMP: privateTmpDir, TMP: privateTmpDir, PM_PROBE_CWD: cwd },
-    timeoutMs: 3_000, outputBytesCap: 128,
-    sandboxPolicy: { type: "workspaceWrite", writableRoots: [cwd, privateTmpDir], networkAccess: false,
-      excludeTmpdirEnvVar: true, excludeSlashTmp: true },
-  }, 5_000);
-  if (result?.exitCode !== 0) throw new Error("Codex isolated shell probe failed (exit " +
-    (Number.isInteger(result?.exitCode) ? result.exitCode : "unknown") + ")");
 }
 
 /** A lease owns its handlers until release. Its process and private temp outlive candidate workspaces. */
@@ -79,6 +63,7 @@ export class CodexServerPool {
     handlers: CodexAppServerHandlers;
     spawnSpec?: CodexSpawnSpec;
     initTimeoutMs?: number;
+    executionPolicy?: (temp: string) => ExecutionPolicy;
   }): Promise<CodexPoolLease> {
     const projectGeneration = this.projectGenerations.get(params.projectKey) ?? 0;
     const settingsGeneration = this.settingsGeneration;
@@ -116,7 +101,7 @@ export class CodexServerPool {
           TMP: privateTmpDir,
           TMPPREFIX: path.join(privateTmpDir, "zsh"),
         },
-        params.handlers, params.spawnSpec,
+        params.handlers, params.spawnSpec, params.executionPolicy?.(privateTmpDir),
       );
       entry = { key: params.key, projectKey: params.projectKey, server, root, privateTmpDir, inUse: true };
       this.liveEntries.add(entry);

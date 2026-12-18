@@ -103,7 +103,28 @@ function makeRealPng(w = 16, h = 16): Buffer {
   ]);
 }
 
+const FAKE_POLICY = String.raw`
+const profile = "pressmake-workspace";
+const overrides = process.argv.slice(2);
+const fsTable = overrides.find(arg => arg.startsWith("permissions." + profile + ".filesystem="));
+const startup = !fsTable ? {} : {
+  default_permissions: overrides.includes('default_permissions="pressmake-workspace"') ? profile : null,
+  project_doc_max_bytes: overrides.includes("project_doc_max_bytes=0") ? 0 : null,
+  permissions: { [profile]: {
+    filesystem: JSON.parse(fsTable.slice(fsTable.indexOf("=")+1).replace(/"="(none|read|write)"/g, '":"$1"')),
+    network: { enabled: overrides.includes("permissions." + profile + ".network.enabled=true") },
+  } },
+};
+function probe(params) {
+  const files = startup.permissions?.[params.permissionProfile]?.filesystem;
+  return !params.sandboxPolicy && files?.[params.cwd] === "write" && files[process.env.TMPDIR] === "write" &&
+    params.env.TMPDIR === process.env.TMPDIR && params.env.PM_PROBE_CWD === params.cwd &&
+    Boolean(params.env.PM_CANARY) === (files[":root"] === "none");
+}
+`;
+
 const FAKE_CODEX_SERVER_JS = `
+${FAKE_POLICY}
 import readline from "node:readline";
 import { closeSync, existsSync, openSync, readFileSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
@@ -128,8 +149,12 @@ rl.on("line", (line) => {
     send({ id: msg.id, result: { userAgent: "fake-codex/0.172.0" } });
     return;
   }
+  if (msg.method === "command/exec") {
+    send({ id: msg.id, result: { exitCode: probe(msg.params) ? 0 : 1, stdout: "pm-ok" } });
+    return;
+  }
   if (msg.method === "config/read") {
-    send({ id: msg.id, result: { config: { mcp_servers: { external_tool: { enabled: true } } } } });
+    send({ id: msg.id, result: { config: { ...startup, mcp_servers: { external_tool: { enabled: true } } } } });
     return;
   }
   if (msg.method === "model/list") {
@@ -166,7 +191,7 @@ rl.on("line", (line) => {
       mode === "bad-sandbox"
         ? { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false }
         : { type: "workspaceWrite", writableRoots: [process.env.TMPDIR], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true };
-    send({ id: msg.id, result: { thread: { id: tid }, activePermissionProfile: { id: activeId }, sandbox } });
+    send({ id: msg.id, result: { thread: { id: tid, cwd: msg.params.cwd }, approvalPolicy: msg.params.approvalPolicy, activePermissionProfile: { id: activeId }, sandbox } });
     return;
   }
   if (msg.method === "turn/start") {
@@ -1369,6 +1394,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     await writeFile(
       m33ServerScript,
       `
+${FAKE_POLICY}
 import readline from "node:readline";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -1442,10 +1468,7 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "command/exec") {
-    const policy = msg.params.sandboxPolicy;
-    const ok = policy.type === "workspaceWrite" && policy.writableRoots.includes(msg.params.cwd) &&
-      policy.writableRoots.includes(process.env.TMPDIR) && policy.excludeTmpdirEnvVar && policy.excludeSlashTmp && !policy.networkAccess;
-    send({ id: msg.id, result: { exitCode: ok ? 0 : 134 } });
+    send({ id: msg.id, result: { exitCode: probe(msg.params) ? 0 : 134, stdout: "pm-ok" } });
     return;
   }
   if (msg.method === "config/read") {
@@ -1453,6 +1476,7 @@ rl.on("line", (line) => {
       id: msg.id,
       result: {
         config: {
+          ...startup,
           features: { apps: true, hooks: true, multi_agent: true },
           mcp_servers: {
             blender_mcp: { enabled: true },
@@ -1544,6 +1568,7 @@ rl.on("line", (line) => {
       id: msg.id,
       result: {
         thread: { id: lastThreadId, cwd: process.env.FAKE_STALE_CWD && msg.method === "thread/fork" ? "/previous" : lastCandidate },
+        approvalPolicy: msg.params.approvalPolicy,
         activePermissionProfile: { id: lastPermissions },
         sandbox,
       },
@@ -1906,7 +1931,7 @@ rl.on("line", (line) => {
         expect(result.settled, result.errorMessage).toBe(true);
         expect(meta(result)).toMatchObject({
           method: stale ? "thread/start" : "thread/fork", candidate: stage.workspaceDir, inputImages: 8,
-          filesystem: { ":root": "none", [stage.workspaceDir]: "write" }, hasPlaytestImage: true,
+          filesystem: { ":root": "none", ":minimal": "read", [stage.workspaceDir]: "write" }, hasPlaytestImage: true,
         });
         expect(meta(result).filesystem[cand2.workspaceDir]).toBeUndefined();
       }
@@ -1980,8 +2005,9 @@ rl.on("line", (line) => {
   }, 45_000);
 
   it("enforces cross-project memory isolation on thread/start, thread/fork, probe, image-provider, poolFingerprint, and stale snapshots", async () => {
-    expect(CODEX_MEMORY_ISOLATION_VERSION).toBe(1);
+    expect(CODEX_MEMORY_ISOLATION_VERSION).toBe(2);
     expect(CODEX_ISOLATION_CONFIG).toEqual({
+      project_doc_max_bytes: 0,
       "features.memories": false,
       "memories.use_memories": false,
       "memories.generate_memories": false,
@@ -2010,7 +2036,7 @@ rl.on("line", (line) => {
       `
 import readline from "node:readline";
 import { appendFileSync } from "node:fs";
-
+${FAKE_POLICY}
 const logPath = process.env.CAPTURE_LOG;
 const pngB64 = process.env.FAKE_CODEX_PNG_B64 || "";
 const rl = readline.createInterface({ input: process.stdin });
@@ -2028,8 +2054,12 @@ rl.on("line", (line) => {
     send({ id: msg.id, result: { userAgent: "fake-codex/0.172.0" } });
     return;
   }
+  if (msg.method === "command/exec") {
+    send({ id: msg.id, result: { exitCode: probe(msg.params) ? 0 : 134, stdout: "pm-ok" } });
+    return;
+  }
   if (msg.method === "config/read") {
-    send({ id: msg.id, result: { config: { mcp_servers: {} } } });
+    send({ id: msg.id, result: { config: { ...startup, mcp_servers: {} } } });
     return;
   }
   if (msg.method === "model/list") {
@@ -2043,7 +2073,7 @@ rl.on("line", (line) => {
   if (msg.method === "thread/start" || msg.method === "thread/fork") {
     lastMethod = msg.method;
     lastPermissions = msg.params?.permissions || "";
-    lastThreadId = "thr_iso_" + (++threadSeq);
+    lastThreadId = "thr_iso_" + process.pid + "_" + (++threadSeq);
     appendFileSync(logPath, JSON.stringify({
       method: msg.method,
       permissions: lastPermissions,
@@ -2060,7 +2090,7 @@ rl.on("line", (line) => {
           excludeSlashTmp: true,
         }
       : { type: "readOnly", networkAccess: false };
-    send({ id: msg.id, result: { thread: { id: lastThreadId }, activePermissionProfile: { id: lastPermissions }, sandbox } });
+    send({ id: msg.id, result: { thread: { id: lastThreadId, cwd: msg.params.cwd }, approvalPolicy: msg.params.approvalPolicy, activePermissionProfile: { id: lastPermissions }, sandbox } });
     return;
   }
   if (msg.method === "turn/start") {
@@ -2259,6 +2289,7 @@ rl.on("line", (line) => {
     expect(workspaceRequests[0]?.config["features.image_generation"]).toBe(true);
     expect(workspaceRequests[1]?.config["features.image_generation"]).toBe(false);
     for (const entry of entries) {
+      expect(entry.config.project_doc_max_bytes).toBe(0);
       expect(entry.config["features.memories"], `${entry.method} (${entry.permissions})`).toBe(false);
       expect(entry.config["memories.use_memories"], `${entry.method} (${entry.permissions})`).toBe(false);
       expect(entry.config["memories.generate_memories"], `${entry.method} (${entry.permissions})`).toBe(false);
@@ -2441,6 +2472,7 @@ rl.on("line", (line) => {
 import readline from "node:readline";
 const rl = readline.createInterface({ input: process.stdin });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+${FAKE_POLICY}
 let lastDeveloperInstructions = "";
 let turnCount = 0;
 rl.on("line", (line) => {
@@ -2455,15 +2487,12 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "command/exec") {
-    const { sandboxPolicy, cwd, env } = msg.params;
-    const scoped = !sandboxPolicy.networkAccess && sandboxPolicy.excludeSlashTmp && sandboxPolicy.excludeTmpdirEnvVar &&
-      sandboxPolicy.writableRoots.includes(cwd) && sandboxPolicy.writableRoots.includes(env.TMPDIR);
-    // Simulate the failed warm shell. The replacement process must also pass the probe.
-    send({ id: msg.id, result: { exitCode: !scoped ? 1 : turnCount ? 134 : 0 } });
+    send({ id: msg.id, result: { exitCode: probe(msg.params) ? 0 : 1, stdout: "pm-ok" } });
     return;
   }
   if (msg.method === "config/read") {
-    send({ id: msg.id, result: { config: {} } });
+    // A changed candidate needs a live warm server as well as a fresh profile probe.
+    send({ id: msg.id, result: { config: turnCount ? {} : startup } });
     return;
   }
   if (msg.method === "model/list") {
@@ -2493,7 +2522,8 @@ rl.on("line", (line) => {
     send({
       id: msg.id,
       result: {
-        thread: { id: "thr_eff_1" },
+        thread: { id: "thr_eff_1", cwd: msg.params.cwd },
+        approvalPolicy: msg.params.approvalPolicy,
         activePermissionProfile: { id: perms },
         sandbox: {
           type: "workspaceWrite",
