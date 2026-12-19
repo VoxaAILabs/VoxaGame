@@ -239,6 +239,7 @@ export {
   type MergedStaticPropsResult,
   type ProceduralTextureSet,
   type StaticPropMergeInput,
+  type StaticPartRange,
   type UpgradeStylizedAssetMaterialOptions,
   type VolumetricBeaconHandle,
   type WhirlpoolVortexHandle,
