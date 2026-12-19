@@ -100,6 +100,8 @@ export interface ActorAnimationEvent {
     readonly intensity?: number;
     readonly surface?: SurfaceMaterial;
     readonly position?: Vec3Tuple;
+    /** Current socket world position, sampled after pose constraints. Explicit position wins. */
+    readonly anchor?: THREE.Object3D;
     readonly normal?: Vec3Tuple;
     readonly velocity?: Vec3Tuple;
     readonly speed?: number;
@@ -128,6 +130,8 @@ export interface ActorAnimationGraphOptions {
   readonly bus?: ContactBus;
   /** Called for every fired clip event. */
   readonly onEvent?: (event: ActorAnimationFiredEvent) => void;
+  /** Called after mixer evaluation, including exact event boundaries. Apply procedural contacts here. */
+  readonly onSample?: (mixerTime: number) => void;
   /** Allow `run`<->`walk` and `fall`->`jump` substitution when a slot is missing (default true). */
   readonly slotFallbacks?: boolean;
 }
@@ -138,6 +142,8 @@ export interface ActorTransitionOptions {
   readonly timeScale?: number;
   /** Restart the clip even if already active. */
   readonly restart?: boolean;
+  /** Carry normalized phase into another looping clip (e.g. when stride length changes). */
+  readonly syncPhase?: boolean;
   /** Interrupt an active one-shot instead of queueing this state as its return target. */
   readonly interrupt?: boolean;
 }
@@ -191,12 +197,11 @@ interface OneShotState {
   readonly action: THREE.AnimationAction;
   readonly clip: THREE.AnimationClip;
   readonly events: readonly ActorAnimationEvent[];
-  readonly fired: Set<number>;
+  nextEvent: number;
   readonly fadeOut: number;
   /** undefined = follow the (possibly re-queued) base state; null = hold the final frame. */
   readonly returnTo: string | null | undefined;
   readonly onComplete: ((state: string) => void) | undefined;
-  lastNormalized: number;
   returning: boolean;
 }
 
@@ -289,6 +294,21 @@ export function createActorAnimationGraph(
 
   const actionFor = (clip: THREE.AnimationClip): THREE.AnimationAction => mixer.clipAction(clip);
 
+  // Three's fadeIn/fadeOut always start at 0/1. Redirect every participating
+  // action from its actual weight instead, including an unfinished third clip.
+  const fades = new Map<THREE.AnimationAction, { start: number; duration: number; from: number; to: number }>();
+  function fade(action: THREE.AnimationAction, from: number, to: number, duration: number) {
+    action.stopFading();
+    fades.delete(action);
+    if (duration > 0 && from !== to) {
+      action.setEffectiveWeight(from);
+      fades.set(action, { start: mixer.time, duration, from, to });
+    } else {
+      action.setEffectiveWeight(to);
+      if (!to) action.stop();
+    }
+  }
+
   const startAction = (
     action: THREE.AnimationAction,
     loop: boolean,
@@ -296,35 +316,32 @@ export function createActorAnimationGraph(
     fadeSec: number,
     restart: boolean,
   ): void => {
-    action.stopFading();
+    const from = action.isScheduled() && action.enabled ? action.getEffectiveWeight() : 0;
+    for (const [other, pending] of [...fades]) {
+      if (other !== action && pending.to === 0) fade(other, other.getEffectiveWeight(), 0, fadeSec);
+    }
     if (restart || !action.isRunning()) action.reset();
     action.enabled = true;
     action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
     action.clampWhenFinished = !loop;
     action.setEffectiveTimeScale(timeScale);
-    action.setEffectiveWeight(1);
-    if (fadeSec > 0) action.fadeIn(fadeSec);
+    fade(action, from, 1, fadeSec);
     action.play();
   };
 
   const fadeOutAction = (action: THREE.AnimationAction | null, fadeSec: number): void => {
     if (!action) return;
-    action.stopFading();
-    // A clamped (paused) finished one-shot is still scheduled and can fade its held pose out smoothly.
-    if (fadeSec > 0 && action.enabled && action.isScheduled()) action.fadeOut(fadeSec);
-    else action.stop();
+    fade(action, action.isScheduled() && action.enabled ? action.getEffectiveWeight() : 0, 0, fadeSec);
   };
 
   const emitEvent = (shot: OneShotState, index: number): void => {
     const event = shot.events[index]!;
-    shot.fired.add(index);
     firedEventCount += 1;
     const fired: ActorAnimationFiredEvent = { name: event.name, state: shot.state, clipName: shot.clip.name, at: event.at };
     try { event.callback?.(fired); } catch { /* user callback errors must not break the mixer */ }
     try { options.onEvent?.(fired); } catch { /* ignore */ }
     if (event.contact && options.bus) {
-      root.updateWorldMatrix(true, false);
-      root.getWorldPosition(scratch);
+      (event.contact.anchor ?? root).getWorldPosition(scratch);
       const contact: ContactEvent = {
         kind: event.contact.kind,
         tick: Math.round(mixer.time * 60),
@@ -341,17 +358,17 @@ export function createActorAnimationGraph(
     }
   };
 
-  const fireCrossedEvents = (shot: OneShotState, from: number, to: number): void => {
-    shot.events.forEach((event, index) => {
-      if (shot.fired.has(index)) return;
-      const at = Math.min(1, Math.max(0, event.at));
-      if ((at > from || (from === 0 && at === 0)) && at <= to) emitEvent(shot, index);
-    });
+  const fireCrossedEvents = (shot: OneShotState, to: number): void => {
+    while (oneShot === shot && shot.nextEvent < shot.events.length) {
+      const event = shot.events[shot.nextEvent]!;
+      if (THREE.MathUtils.clamp(event.at, 0, 1) > to + 1e-12) break;
+      emitEvent(shot, shot.nextEvent++);
+    }
   };
 
   const finishOneShot = (shot: OneShotState): void => {
     if (oneShot !== shot) return;
-    fireCrossedEvents(shot, shot.lastNormalized, 1);
+    fireCrossedEvents(shot, 1);
     if (oneShot !== shot) return;
     oneShot = null;
     if (shot.returnTo === null) {
@@ -359,6 +376,8 @@ export function createActorAnimationGraph(
       heldAction = shot.action;
     } else if (!shot.returning) {
       returnToBase(shot, shot.fadeOut);
+    } else if (shot.action.getEffectiveWeight() === 0 && shot.action !== baseAction) {
+      shot.action.stop();
     }
     try { shot.onComplete?.(shot.state); } catch { /* ignore */ }
   };
@@ -398,7 +417,7 @@ export function createActorAnimationGraph(
     const fade = finitePositive(opts.fadeSec, defaultFade);
     const action = actionFor(clip);
 
-    if (oneShot && !opts.interrupt) {
+    if (oneShot && !opts.interrupt && (!oneShot.returning || baseState === state)) {
       // Queue as the post-one-shot return target without interrupting the action.
       baseState = state;
       baseLoop = loop;
@@ -406,7 +425,17 @@ export function createActorAnimationGraph(
       baseAction = action;
       return true;
     }
-    if (oneShot && opts.interrupt) {
+    if (oneShot?.returning && !opts.interrupt && action !== oneShot.action) {
+      // The base has already resumed. Keep the outgoing action alive for its final markers.
+      if (baseAction !== action) fadeOutAction(baseAction, fade);
+      baseAction = action;
+      baseState = state;
+      baseLoop = loop;
+      baseTimeScale = timeScale;
+      startAction(action, loop, timeScale, fade, Boolean(opts.restart));
+      return true;
+    }
+    if (oneShot && (opts.interrupt || oneShot.returning)) {
       const shot = oneShot;
       oneShot = null;
       if (shot.action !== action) fadeOutAction(shot.action, fade);
@@ -417,7 +446,7 @@ export function createActorAnimationGraph(
     heldAction = null;
     heldState = null;
 
-    const sameAction = baseAction === action && action.isRunning() && action.getEffectiveWeight() > 0;
+    const sameAction = baseAction === action && action.isRunning() && fades.get(action)?.to !== 0;
     baseState = state;
     baseLoop = loop;
     baseTimeScale = timeScale;
@@ -428,9 +457,12 @@ export function createActorAnimationGraph(
       return true;
     }
     const previous = baseAction;
+    const phase = opts.syncPhase && loop && previous && previous !== action
+      ? previous.time / previous.getClip().duration : undefined;
     baseAction = action;
     if (previous && previous !== action) fadeOutAction(previous, fade);
     startAction(action, loop, timeScale, previous && previous !== action ? fade : 0, Boolean(opts.restart));
+    if (phase !== undefined) action.time = (phase % 1) * clip.duration;
     return true;
   };
 
@@ -460,12 +492,11 @@ export function createActorAnimationGraph(
       state,
       action,
       clip,
-      events: [...(opts.events ?? [])].sort((a, b) => a.at - b.at),
-      fired: new Set(),
+      events: [...(opts.events ?? [])].filter(e => Number.isFinite(e.at)).sort((a, b) => a.at - b.at),
+      nextEvent: 0,
       fadeOut,
       returnTo,
       onComplete: opts.onComplete,
-      lastNormalized: 0,
       returning: false,
     };
     return true;
@@ -490,10 +521,19 @@ export function createActorAnimationGraph(
     };
   };
 
-  const update = (dt: number): ActorAnimationGraphTelemetry => {
-    if (disposed) return getTelemetry();
-    const step = Math.min(0.5, Math.max(0, Number.isFinite(dt) ? dt : 0));
+  const sample = (step: number): void => {
+    const time = mixer.time + step * mixer.timeScale;
+    for (const [action, f] of fades) {
+      const t = THREE.MathUtils.clamp((time - f.start) / f.duration, 0, 1);
+      action.setEffectiveWeight(f.from + (f.to - f.from) * t);
+      if (t >= 1) {
+        fades.delete(action);
+        // Let a returning one-shot reach its final marker even at zero weight.
+        if (!f.to && action !== oneShot?.action) action.stop();
+      }
+    }
     mixer.update(step);
+    options.onSample?.(mixer.time);
     const completed = finishedShot;
     finishedShot = null;
     if (completed) finishOneShot(completed);
@@ -501,9 +541,8 @@ export function createActorAnimationGraph(
     if (shot) {
       const duration = shot.clip.duration;
       const normalized = Math.min(1, Math.max(0, shot.action.time / duration));
-      fireCrossedEvents(shot, shot.lastNormalized, normalized);
-      if (oneShot !== shot) return getTelemetry();
-      shot.lastNormalized = normalized;
+      fireCrossedEvents(shot, normalized);
+      if (oneShot !== shot) return;
       const scale = Math.abs(shot.action.getEffectiveTimeScale()) || 1;
       const remainingSec = (duration - shot.action.time) / scale;
       const returnState = shot.returnTo ?? baseState;
@@ -513,6 +552,30 @@ export function createActorAnimationGraph(
       }
       if (normalized >= 1 && oneShot === shot) finishOneShot(shot);
     }
+  };
+
+  const update = (dt: number): ActorAnimationGraphTelemetry => {
+    if (disposed) return getTelemetry();
+    let remaining = Math.max(0, Number.isFinite(dt) ? dt : 0);
+    // Split only at markers of this playback. A callback can cancel or replace
+    // the clip. Never replay the outgoing action's remaining events.
+    const shot = oneShot;
+    if (shot) {
+      for (let index = shot.nextEvent; index < shot.events.length; index++) {
+        if (index < shot.nextEvent) continue;
+        const event = shot.events[index]!;
+        if (oneShot !== shot || disposed) break;
+        const speed = shot.action.getEffectiveTimeScale() * mixer.timeScale;
+        if (shot.action.paused || !(speed > 0) || !Number.isFinite(speed)) break;
+        const delay = (THREE.MathUtils.clamp(event.at, 0, 1) * shot.clip.duration - shot.action.time) / speed;
+        if (delay > remaining) break;
+        if (delay >= 0) {
+          sample(delay);
+          remaining -= delay;
+        }
+      }
+    }
+    if (!disposed && (remaining > 0 || !(dt > 0))) sample(remaining);
     return getTelemetry();
   };
 
@@ -541,6 +604,7 @@ export function createActorAnimationGraph(
     update,
     getTelemetry,
     stopAll() {
+      fades.clear();
       mixer.stopAllAction();
       oneShot = null;
       heldAction = null;
@@ -552,6 +616,7 @@ export function createActorAnimationGraph(
       if (disposed) return;
       disposed = true;
       mixer.removeEventListener("finished", onFinished as never);
+      fades.clear();
       mixer.stopAllAction();
       for (const clip of usableClips) mixer.uncacheClip(clip);
       mixer.uncacheRoot(root);

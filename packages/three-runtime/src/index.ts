@@ -37,6 +37,9 @@ export {
   PRESSMAKE_HUMANOID_BONES,
   createHumanoidPoseController,
   createSecondaryBoneDynamics,
+  createTwoBoneContact,
+  createSocketFollower,
+  type TwoBoneContactOptions,
   createStylizedArticulatedRig,
   createWeaponTrailRibbon,
   solveTwoBoneArmAimIk,
@@ -152,6 +155,8 @@ export {
   type LoadedGlbAsset,
   type SeatedPilotTelemetry,
 } from "./actor-loader.js";
+
+export { retargetMotionClip, type MotionBinding } from "./retarget.js";
 
 export {
   ACTOR_ANIMATION_SLOTS,
