@@ -1,0 +1,219 @@
+import {
+  ExperienceReviewRequestSchema, ExperienceReviewSchema, ExperienceReviewViewSchema, canonicalJson,
+  type AssertionResult, type ExperienceProbe, type ExperienceReview, type ExperienceReviewRequest,
+  type ExperienceReviewView, type GameSnapshot, type PlaytestProfile, type TerminalOutcomeRunEvidence, type ViewportPreset,
+} from "@pressmake/protocol";
+import { decodeStandardPngRgba, sha256Hex } from "@pressmake/protocol/node";
+import { isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey } from "./core-assertions.js";
+import { replayExperience, resolveExperienceProbeSequence } from "./experience-replay.js";
+import { compareReviewPixels, createReviewStore, cropOriginal } from "./review-media.js";
+import { storeGameAudio, type StoreMedia } from "./review-audio.js";
+import { reviewFindings } from "./review-findings.js";
+import type { TerminalProbeSession } from "./terminal-probe.js";
+
+export { readReviewMedia } from "./review-media.js";
+export { hostAudioProbeScript } from "./representative-audio.js";
+type AudioMode = ExperienceReviewRequest["audio"];
+type Frame = ExperienceReviewView["frames"][number];
+type Input = ExperienceReviewView["inputs"][number];
+export interface ReviewSource {
+  viewport: ViewportPreset;
+  url: string;
+  bootTimeoutMs: number;
+  open: (mode: AudioMode) => Promise<TerminalProbeSession>;
+}
+interface ReviewContext {
+  seed: number;
+  startSceneId: string;
+  artifact: { artifactDigestHex: string };
+  profile: PlaytestProfile;
+  experienceReviewRequest?: ExperienceReviewRequest;
+  evidenceOutputDir: string;
+  evidenceBaseDir?: string;
+  signal?: AbortSignal;
+}
+
+function stateDelta(a: GameSnapshot | null, b: GameSnapshot | null): Frame["changes"] {
+  if (!a || !b || a.seed !== b.seed || a.sceneId !== b.sceneId || b.tick < a.tick) return [];
+  const keys = new Set([...Object.keys(a.metrics), ...Object.keys(b.metrics)]);
+  return [...keys].filter(k => !isClockMetricKey(k) && !isFrameTimingKey(k) &&
+    !isNonDeterministicAudioAmplitudeKey(k) && a.metrics[k] !== b.metrics[k])
+    .map(name => ({ name, from: a.metrics[name] ?? null, to: b.metrics[name] ?? null }));
+}
+
+function chooseAlternative(ctx: ReviewContext, viewport: ViewportPreset, request: ExperienceReviewRequest,
+  probe: ExperienceProbe) {
+  const sequence = resolveExperienceProbeSequence(probe, viewport);
+  const other = [request.alternative, ...ctx.profile.regressionProbes ?? []].find(candidate =>
+    candidate && canonicalJson(resolveExperienceProbeSequence(candidate, viewport)) !== canonicalJson(sequence));
+  if (other) return { probe: other, omitted: false };
+  const actions = sequence.filter(s => s.type !== "wait");
+  if (actions.length < 2) return;
+  // Remove the first choice, preserving the downstream controls. Do not treat
+  // this shorter path as an authored strategy or a proof of a skip exploit.
+  const rest = sequence.slice(sequence.indexOf(actions[0]!) + 1);
+  const { metric: _, ...base } = probe;
+  return { probe: { ...base, action: "Omit first control and attempt the remaining inputs", [viewport.id]: rest },
+    omitted: true };
+}
+
+type Capture = { png: Buffer; role: Frame["role"]; start: number; end: number; snapshot: GameSnapshot | null };
+async function persistFrames(samples: Capture[], zero: number, run: Frame["run"], store: StoreMedia) {
+  const frames: Frame[] = [];
+  const initial = samples.find(s => s.role === "before");
+  const base = initial && decodeStandardPngRgba(initial.png);
+  let best: ReturnType<typeof compareReviewPixels>;
+  const valid: Capture[] = [];
+  for (const sample of samples) {
+    const { png, start, end, snapshot, role } = sample;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) continue;
+    const image = decodeStandardPngRgba(png);
+    const diff = base && compareReviewPixels(base, image);
+    if (diff && diff.peak > (best?.peak ?? 0)) best = diff;
+    const before = initial?.snapshot ?? null;
+    frames.push({
+      ...await store(png, "png"), run, role, atMs: (start + end) / 2 - zero, uncertaintyMs: (end - start) / 2,
+      tick: snapshot?.tick ?? null, phase: snapshot?.phase ?? null, changedFraction: diff?.fraction ?? null,
+      changes: stateDelta(before, snapshot),
+      events: snapshot?.recentEvents.filter(e => !before?.recentEvents.includes(e)) ?? [],
+    });
+    valid.push(sample);
+  }
+  if (best) {
+    for (const [i, frame] of frames.entries()) {
+      if (frame.changedFraction === null) continue;
+      const bytes = cropOriginal(decodeStandardPngRgba(valid[i]!.png), best.region);
+      frame.crop = { ...best.region, ...await store(bytes, "png") };
+    }
+  }
+  return frames;
+}
+
+async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceProbe,
+  run: Frame["run"], audio: AudioMode, store: StoreMedia) {
+  const session = await source.open(audio);
+  const { viewport } = source;
+  const now = () => session.evaluate<number>("window.__pmReviewClock.now()");
+  const validState = async () => {
+    const state = await session.readSnapshot();
+    return state?.seed === ctx.seed && state.sceneId === ctx.startSceneId ? state : null;
+  };
+  const samples: Capture[] = [];
+  let lost = false;
+  const capture = async (role: Frame["role"]) => {
+    ctx.signal?.throwIfAborted();
+    try {
+      const start = await now();
+      const shot = await session.sendCdp("Page.captureScreenshot", { format: "png", fromSurface: true }) as { data: string };
+      const end = await now();
+      const png = Buffer.from(shot.data, "base64");
+      if (!png.length) throw Error("Missing screenshot");
+      samples.push({ role, start, end, png, snapshot: await validState() });
+    } catch {
+      ctx.signal?.throwIfAborted();
+      lost = true;
+    }
+  };
+  try {
+    await session.navigate(source.url, source.bootTimeoutMs);
+    await session.waitForBootReady(source.bootTimeoutMs);
+    const initial = await validState();
+    if (initial?.phase === "menu") await session.triggerRealStart([]);
+    if ((await validState())?.phase !== "playing") throw Error("Could not start bound review scene");
+    await session.evaluate("window.__pmReviewClock.start()");
+    await capture("before");
+    const sequence = resolveExperienceProbeSequence(probe, viewport);
+    const replay = async (repeat: boolean) => {
+      const { metric: _, ...withoutMetric } = probe;
+      let done = false;
+      // At most one real compositor read in flight. Never delay key release or
+      // touch end for a screenshot, and never substitute a cached paint.
+      const collect = async () => {
+        while (!done && !lost) {
+          await capture(repeat ? "repeat" : "during");
+        }
+      };
+      let flight: Promise<void> | undefined;
+      try {
+        await replayExperience(repeat ? withoutMetric : probe, viewport, {
+          send: async (method, args) => {
+            const receipt = await session.sendCdp(method, args);
+            flight ??= collect().catch(() => { lost = true; });
+            return receipt;
+          },
+          readSnapshot: validState, pause: session.pause, evaluate: session.evaluate,
+          beforeStep: async (index) => {
+            await session.evaluate("window.__pmReviewClock.step(" + (index + (repeat ? sequence.length : 0)) + ")");
+          },
+        }, []);
+        return true;
+      } catch {
+        ctx.signal?.throwIfAborted();
+        return false;
+      } finally {
+        done = true;
+        await flight;
+      }
+    };
+    const completed = await replay(false);
+    await capture(run === "primary" ? "after" : "alternative");
+    if (completed && run === "primary" && (await validState())?.phase === "playing") {
+      await replay(true);
+      await capture("repeat");
+    }
+    const report = await session.evaluate<{ inputs: Input[]; windows: unknown }>(
+      "(() => { window.__PRESSMAKE_HOST_AUDIO_PROBE__?.read(); return window.__pmReviewClock.finish() })()");
+    const zero = report.inputs[0]?.atMs;
+    if (zero === undefined || !Number.isFinite(zero)) throw Error("No trusted input delivered");
+    const inputs = report.inputs.map(({ control, atMs, step }) => ({ run, step, control, atMs: atMs - zero }));
+    await session.drainPendingChecks?.();
+    return {
+      inputs, frames: await persistFrames(samples, zero, run, store),
+      audio: await storeGameAudio(audio, report.windows, zero, store),
+      completed: completed && !lost && !session.pageErrors.length && !session.consoleErrors.length,
+    };
+  } finally {
+    await session.close();
+  }
+}
+
+/** Post-verification diagnostic replay. No new mandatory checks, no gate mutations. */
+export async function collectExperienceReview(ctx: ReviewContext, sources: ReviewSource[],
+  assertions: AssertionResult[], terminals: TerminalOutcomeRunEvidence[]): Promise<ExperienceReview | undefined> {
+  const probe = ctx.profile.experienceProbe;
+  const request = ExperienceReviewRequestSchema.safeParse(ctx.experienceReviewRequest).data;
+  if (!request || !probe || !sources.length) return;
+  const views: ExperienceReviewView[] = [];
+  const unknown = () => { ctx.signal?.throwIfAborted(); return undefined; };
+  for (const source of sources) {
+    ctx.signal?.throwIfAborted();
+    const { id: viewportId, width, height } = source.viewport;
+    const store = await createReviewStore(ctx.evidenceOutputDir, ctx.evidenceBaseDir).catch(unknown);
+    const alternative = chooseAlternative(ctx, source.viewport, request, probe);
+    const primary = store && await play(source, ctx, probe, "primary", request.audio, store).catch(unknown);
+    const other = primary && store && alternative &&
+      await play(source, ctx, alternative.probe, "alternative", "unavailable", store).catch(unknown);
+    const view: ExperienceReviewView = {
+      viewportId, width, height, action: probe.action, expected: probe.expected,
+      ...(alternative ? { alternative: alternative.probe.action } : {}),
+      frames: [...primary?.frames ?? [], ...other?.frames ?? []],
+      inputs: [...primary?.inputs ?? [], ...other?.inputs ?? []],
+      audio: primary?.audio ?? { status: request.audio === "silent-intent" ? "silent-intent" : "unavailable",
+        windows: [], tracks: [] },
+      findings: [],
+    };
+    view.findings = reviewFindings({
+      view, probe, sequence: resolveExperienceProbeSequence(probe, source.viewport), request,
+      primaryCompleted: primary?.completed === true, otherCompleted: other?.completed === true,
+      omitted: alternative?.omitted === true,
+      assertions: assertions.filter(a => a.viewportId === viewportId),
+      terminals: terminals.filter(t => t.viewportId === viewportId && t.sceneId === ctx.startSceneId && t.seed === ctx.seed),
+    });
+    const valid = ExperienceReviewViewSchema.safeParse(view);
+    if (valid.success) views.push(valid.data);
+  }
+  return ExperienceReviewSchema.safeParse({
+    version: 1, artifactDigestHex: ctx.artifact.artifactDigestHex, seed: ctx.seed, sceneId: ctx.startSceneId,
+    ...(request.intent ? { intentDigestHex: sha256Hex(request.intent) } : {}), views,
+  }).data;
+}

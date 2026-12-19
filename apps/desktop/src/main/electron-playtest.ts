@@ -83,7 +83,7 @@ import {
   finalizeGatedEvidence,
   formatStoredEvidencePath,
   executeGameSelfTests,
-  IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN,
+  hostAudioProbeScript, collectExperienceReview, type ReviewSource, type TerminalProbeSession,
   IN_PAGE_READ_HOST_AUDIO_PROBE_FN,
   assessExperienceResult, findDeclaredMobileGesture, replayControlDuration, replayExperience, runMobileGestureProbe,
   mergeHostAudioObservations, observeRepresentativeAudio, parseHostAudioObservation, type HostAudioObservation, type RepresentativeAudio,
@@ -386,6 +386,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       }
       const environments: RuntimeEnvironmentInfo[] = [];
       const qualityRuns: ViewportQuality[] = [];
+      const reviewSources: ReviewSource[] = [];
       const assertions: AssertionResult[] = [];
       const terminalEvidence: TerminalOutcomeRunEvidence[] = [];
       const wheelRotationEvidence: WheelRotationEvidence[] = [];
@@ -421,6 +422,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           signal: effectiveSignal,
         });
         environments.push(vpResult.env);
+        if (params.experienceReviewRequest && vpResult.reviewSource) reviewSources.push(vpResult.reviewSource);
         if (vpResult.gpuCapabilityProbe && (!primaryGpuCapabilityProbe || vp.id === "desktop")) {
           primaryGpuCapabilityProbe = vpResult.gpuCapabilityProbe;
         }
@@ -444,6 +446,12 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         viewportTraceSteps.push({ viewportId: vp.id, steps: vpResult.trace });
         if (!vpResult.hookDetected) allViewportsDetectedHook = false;
       }
+
+      const experienceReview = await collectExperienceReview({ ...params, signal: effectiveSignal },
+        reviewSources, assertions, terminalEvidence).catch(() => {
+          effectiveSignal?.throwIfAborted();
+          return undefined;
+        });
 
       await server.close();
       allConsoleErrors.push(...server.getBlockedEgress());
@@ -552,6 +560,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         });
       }
 
+      if (experienceReview) finalEvidence = { ...finalEvidence, experienceReview };
       await writeFile(
         path.join(params.evidenceOutputDir, "evidence.json"),
         JSON.stringify(finalEvidence, null, 2),
@@ -932,6 +941,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
   }
 
   private async openIsolatedPage(params: {
+    reviewAudio?: import("@pressmake/protocol").ExperienceReviewRequest["audio"];
     startMs: number;
     tag: string;
     viewport: ViewportPreset;
@@ -1268,7 +1278,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       await cdpSendWithTimeout(handle, "Page.addScriptToEvaluateOnNewDocument",
         { source: IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
       await cdpSendWithTimeout(handle, "Page.addScriptToEvaluateOnNewDocument",
-        { source: IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
+        { source: hostAudioProbeScript(params.reviewAudio) }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
       // Defense-in-depth alongside CSP `worker-src 'none'`: explicitly block WebRTC peer
       // connections & ServiceWorker registrations before any game script executes!
       await cdpSendWithTimeout(
@@ -1380,6 +1390,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
   }): Promise<{
     env: RuntimeEnvironmentInfo;
     assertions: AssertionResult[];
+    reviewSource?: ReviewSource;
     terminalEvidence?: TerminalOutcomeRunEvidence[];
     wheelRotationEvidence?: WheelRotationEvidence;
     frames: string[];
@@ -2436,6 +2447,89 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       assertions.push(regressionAssertion);
     }
 
+    const openSession = async (targetVp: ViewportPreset, role: string, outcome: string,
+      reviewAudio?: import("@pressmake/protocol").ExperienceReviewRequest["audio"]): Promise<TerminalProbeSession> => {
+      const localConsoleErrors: string[] = [];
+      const localWaived: string[] = [];
+      const localPageErrors: string[] = [];
+      const localPendingAssetChecks: Promise<void>[] = [];
+      const handle = await this.openIsolatedPage({
+        startMs: params.startMs,
+        tag: `${targetVp.id}:${outcome}-${role}`,
+        viewport: targetVp,
+        allowedOrigin,
+        profile: params.profile,
+        ...(reviewAudio ? { reviewAudio } : {}),
+        ...(params.artifact ? { artifact: params.artifact } : {}),
+        consoleErrors: localConsoleErrors,
+        waivedConsoleErrors: localWaived,
+        pageErrors: localPageErrors,
+        pendingAssetChecks: localPendingAssetChecks,
+        activeHandles: params.activeHandles,
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+      return {
+        consoleErrors: localConsoleErrors,
+        waivedConsoleErrors: localWaived,
+        pageErrors: localPageErrors,
+        navigate: async (targetUrl, timeoutMs) => {
+          handle.resetPaintCache();
+          await navigateWithTimeout(handle, targetUrl, timeoutMs, params.signal);
+        },
+        waitForBootReady: (timeoutMs) => waitForBootReady(handle, timeoutMs, true, params.signal),
+        triggerRealStart: async (targetTrace) => { await triggerRealStart(handle, targetVp, targetTrace, params.signal); },
+        evaluate: <T = unknown>(expression: string) => evalJson<T>(handle, expression, params.signal),
+        readSnapshot: async () => {
+          const res = await readSnapshotSafe(handle, params.signal);
+          return res.ok ? res.snapshot : null;
+        },
+        sendCdp: (method, args) => cdpSendWithTimeout(handle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
+        pause: (ms) => sleep(ms, params.signal),
+        clickPoint: (x, y) => cdpMouseClick(handle, x, y, params.signal),
+        tapPoint: (x, y) => cdpTouchHold(handle, x, y, 45, params.signal),
+        capturePngBytes: async (label) => {
+          handle.resetPaintCache();
+          return capturePngBytes(
+            handle,
+            params.startMs,
+            `06-${targetVp.id}-terminal-${outcome}-${label}`,
+            params.signal,
+          );
+        },
+        drainPendingChecks: async () => {
+          await Promise.allSettled(localPendingAssetChecks);
+          const rawHealth = await evalJson<unknown>(
+            handle,
+            IN_PAGE_READ_DELIVERY_HEALTH_PROBE_FN,
+            params.signal,
+          ).catch((err) => {
+            if ((err as Error).name === "AbortError") throw err;
+            localPageErrors.push(`[${targetVp.id}] Could not read delivery health during terminal outcome probe`);
+            return null;
+          });
+          const runtimeHealth = parseInPageDeliveryHealthSnapshot(rawHealth);
+          const extraHealth = collectInPageHealthFailures({
+            snapshot: runtimeHealth,
+            viewportId: targetVp.id,
+            allowedOrigin,
+            existingPageErrors: localPageErrors,
+            existingConsoleErrors: localConsoleErrors,
+          });
+          for (const pe of extraHealth.extraPageErrors) localPageErrors.push(pe);
+          for (const ma of extraHealth.extraMissingAssets) {
+            if (!localConsoleErrors.includes(ma)) localConsoleErrors.push(ma);
+          }
+          if (runtimeHealth?.webglContextLost) {
+            const lostMsg = `[${targetVp.id}] [BLANK_FRAME:CONTEXT_LOST] WebGL rendering context was lost during terminal outcome probe`;
+            if (!localPageErrors.includes(lostMsg)) localPageErrors.push(lostMsg);
+          }
+        },
+        close: async () => {
+          await Promise.allSettled(localPendingAssetChecks);
+          await handle.close();
+        },
+      };
+    };
     let vpTerminalEvidence: TerminalOutcomeRunEvidence[] = [];
     if (params.profile.terminalPlaytest) {
       const terminalRes = await runTerminalPlaytestForViewport({
@@ -2452,89 +2546,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         parentConsoleErrors: consoleErrors,
         parentWaivedConsoleErrors: waivedConsoleErrors,
         parentPageErrors: pageErrors,
-        hosts: {
-          openIsolatedSession: async (targetVp, role, outcome) => {
-            const localConsoleErrors: string[] = [];
-            const localWaived: string[] = [];
-            const localPageErrors: string[] = [];
-            const localPendingAssetChecks: Promise<void>[] = [];
-            const handle = await this.openIsolatedPage({
-              startMs: params.startMs,
-              tag: `${targetVp.id}:terminal-${outcome}-${role}`,
-              viewport: targetVp,
-              allowedOrigin,
-              profile: params.profile,
-              ...(params.artifact ? { artifact: params.artifact } : {}),
-              consoleErrors: localConsoleErrors,
-              waivedConsoleErrors: localWaived,
-              pageErrors: localPageErrors,
-              pendingAssetChecks: localPendingAssetChecks,
-              activeHandles: params.activeHandles,
-              ...(params.signal ? { signal: params.signal } : {}),
-            });
-            return {
-              consoleErrors: localConsoleErrors,
-              waivedConsoleErrors: localWaived,
-              pageErrors: localPageErrors,
-              navigate: async (targetUrl, timeoutMs) => {
-                handle.resetPaintCache();
-                await navigateWithTimeout(handle, targetUrl, timeoutMs, params.signal);
-              },
-              waitForBootReady: (timeoutMs) => waitForBootReady(handle, timeoutMs, true, params.signal),
-              triggerRealStart: async (targetTrace) => { await triggerRealStart(handle, targetVp, targetTrace, params.signal); },
-              evaluate: <T = unknown>(expression: string) => evalJson<T>(handle, expression, params.signal),
-              readSnapshot: async () => {
-                const res = await readSnapshotSafe(handle, params.signal);
-                return res.ok ? res.snapshot : null;
-              },
-              sendCdp: (method, args) => cdpSendWithTimeout(handle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
-              pause: (ms) => sleep(ms, params.signal),
-              clickPoint: (x, y) => cdpMouseClick(handle, x, y, params.signal),
-              tapPoint: (x, y) => cdpTouchHold(handle, x, y, 45, params.signal),
-              capturePngBytes: async (label) => {
-                handle.resetPaintCache();
-                return capturePngBytes(
-                  handle,
-                  params.startMs,
-                  `06-${targetVp.id}-terminal-${outcome}-${label}`,
-                  params.signal,
-                );
-              },
-              drainPendingChecks: async () => {
-                await Promise.allSettled(localPendingAssetChecks);
-                const rawHealth = await evalJson<unknown>(
-                  handle,
-                  IN_PAGE_READ_DELIVERY_HEALTH_PROBE_FN,
-                  params.signal,
-                ).catch((err) => {
-                  if ((err as Error).name === "AbortError") throw err;
-                  localPageErrors.push(`[${targetVp.id}] Could not read delivery health during terminal outcome probe`);
-                  return null;
-                });
-                const runtimeHealth = parseInPageDeliveryHealthSnapshot(rawHealth);
-                const extraHealth = collectInPageHealthFailures({
-                  snapshot: runtimeHealth,
-                  viewportId: targetVp.id,
-                  allowedOrigin,
-                  existingPageErrors: localPageErrors,
-                  existingConsoleErrors: localConsoleErrors,
-                });
-                for (const pe of extraHealth.extraPageErrors) localPageErrors.push(pe);
-                for (const ma of extraHealth.extraMissingAssets) {
-                  if (!localConsoleErrors.includes(ma)) localConsoleErrors.push(ma);
-                }
-                if (runtimeHealth?.webglContextLost) {
-                  const lostMsg = `[${targetVp.id}] [BLANK_FRAME:CONTEXT_LOST] WebGL rendering context was lost during terminal outcome probe`;
-                  if (!localPageErrors.includes(lostMsg)) localPageErrors.push(lostMsg);
-                }
-              },
-              close: async () => {
-                await Promise.allSettled(localPendingAssetChecks);
-                await handle.close();
-              },
-            };
-          },
-        },
+        hosts: { openIsolatedSession: (target, role, outcome) => openSession(target, role, "terminal-" + outcome) },
         ...(params.signal ? { signal: params.signal } : {}),
       });
       if (terminalRes.assertion) {
@@ -2782,6 +2794,10 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       ...(visualReviewFrames?.length ? { visualReviewFrames } : {}),
       gpuCapabilityProbe,
       assertions,
+      ...(hookDetected && startOk && params.profile.experienceProbe ? { reviewSource: {
+        viewport: vp, url, bootTimeoutMs: params.profile.bootTimeoutMs,
+        open: mode => openSession(vp, "review", "experience", mode),
+      } } : {}),
       ...(vpTerminalEvidence.length ? { terminalEvidence: vpTerminalEvidence } : {}),
       ...(vpWheelRotationEvidence ? { wheelRotationEvidence: vpWheelRotationEvidence } : {}),
       frames,

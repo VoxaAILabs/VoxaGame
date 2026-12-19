@@ -22,6 +22,7 @@ type ReplayUntil = NonNullable<ConditionalInput["until"]>;
 export type ExtendedExperienceProbe = ExperienceProbe;
 
 export interface ReplayDriver {
+  beforeStep?: (index: number) => Promise<void>;
   send: (...args: QualityInputCommand) => Promise<unknown>;
   evaluate: (script: string) => Promise<unknown>;
   readSnapshot: () => Promise<GameSnapshot | null>;
@@ -104,7 +105,8 @@ export async function replayExperience(
   const before = await driver.readSnapshot();
   if (!before || before.phase !== "playing") throw new Error("Representative action requires a playing frame");
   const sequence = resolveExperienceProbeSequence(probe, view);
-  for (const input of sequence) {
+  for (const [index, input] of sequence.entries()) {
+    await driver.beforeStep?.(index);
     const tick = (await driver.readSnapshot())?.tick ?? before.tick;
     if (input.type === "wait") {
       await waitForReplayCondition(input.until, driver, before);

@@ -10,6 +10,7 @@ import { resolveChromiumBinary } from "./browser.js";
 import { decodeStandardPngRgba } from "./png.js";
 import { IN_PAGE_FIND_START_TARGET, runStartProbe, type StartTarget } from "./core-assertions.js";
 import { PlaywrightPlaytestRunner } from "./runner.js";
+import { readReviewMedia } from "./experience-review.js";
 import { verifyVisualReviewEvidenceManifestFiles } from "./visual-review-evidence.js";
 
 it("bounds start polling even when a snapshot never resolves", async () => {
@@ -508,8 +509,24 @@ it("item354 verifies gesture-unlock audio, rejects silent and idle-only output, 
       startSceneId: "storm",
       evidenceOutputDir: path.join(root, "ev-2d-retained"),
       evidenceBaseDir: root,
+      experienceReviewRequest: { audio: "capture", intent: "Choose a safe crossing and prepare for the next storm." },
     });
     expect(retainedEv.environments.map(env => env.viewportId)).toEqual(["desktop", "mobile"]);
+    const review = PlaytestEvidenceSchema.parse(retainedEv).experienceReview!;
+    expect(review.views.map(v => v.viewportId)).toEqual(["desktop", "mobile"]);
+    for (const view of review.views) {
+      expect(view.inputs[0]).toMatchObject({ atMs: 0, control: view.viewportId === "desktop" ? "KeyM" : "touch" });
+      expect(view.frames.map(f => f.role)).toEqual(expect.arrayContaining(["before", "during", "after", "repeat"]));
+      expect(view.frames[0]!.atMs).toBeLessThan(0);
+      expect(view.frames.at(-1)!.atMs).toBeGreaterThan(0);
+      expect(view.findings).toContainEqual(expect.objectContaining({ aspect: "intent", status: "insufficient" }));
+      expect(view.audio.status).toBe("captured");
+      expect(view.audio.windows.some(w => w.atMs >= 0 && w.rms > 0)).toBe(true);
+      expect((await readReviewMedia(root, view.audio.tracks[0]!)).toString("ascii", 8, 12)).toBe("WAVE");
+      const frame = view.frames.find(f => f.role === "after")!;
+      expect(decodeStandardPngRgba(await readReviewMedia(root, frame)).width).toBe(view.width);
+      expect(decodeStandardPngRgba(await readReviewMedia(root, frame.crop!)).width).toBe(frame.crop!.width);
+    }
     for (const env of retainedEv.environments) {
       expect(env.gameplayCanvasBackend).toBe("canvas2d");
       expect(env.frameTiming).toBeUndefined();
@@ -531,6 +548,7 @@ it("item354 verifies gesture-unlock audio, rejects silent and idle-only output, 
       evidenceBaseDir: root,
     });
     expect(relockEv.assertions.filter((a) => !a.passed && a.mandatory)).toEqual([]);
+    expect(relockEv.experienceReview).toBeUndefined();
     expect(relockEv.promotable, JSON.stringify(relockEv.qualityAssessment?.rejectionReasons)).toBe(true);
     const relockAudio = relockEv.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness");
     expect(relockAudio?.passed).toBe(true);

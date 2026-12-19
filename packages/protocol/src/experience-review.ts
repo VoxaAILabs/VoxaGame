@@ -6,6 +6,8 @@ import { ExperienceProbeSchema } from "./creative.js";
 export const ExperienceReviewRequestSchema = z.object({
   audio: z.enum(["unavailable", "silent-intent", "measure", "capture"]),
   intent: z.string().optional(),
+  coreLoop: z.string().optional(),
+  keyChoices: z.array(z.string()).readonly().optional(),
   alternative: ExperienceProbeSchema.optional(),
 }).strict();
 export type ExperienceReviewRequest = z.infer<typeof ExperienceReviewRequestSchema>;

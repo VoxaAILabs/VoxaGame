@@ -1,4 +1,5 @@
 import type { ExperienceProbe, GameSnapshot } from "@pressmake/protocol";
+import { reviewClockScript } from "./review-audio.js";
 import type { DrainedTrajectory, InputDeliveryBoundary } from "./assertion-primitives.js";
 
 export type RepresentativeAudioProvenance = "pre_restart_gesture_unlock" | "representative_action";
@@ -558,9 +559,11 @@ const HOST_AUDIO_MIN_RENDERED_SECONDS = 0.1;
  * node, so the game's audible graph and timing stay untouched). Measures true RMS/peak
  * and audible trigger count, exposed read-only at `window.__PRESSMAKE_HOST_AUDIO_PROBE__`.
  */
-export const IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN = String.raw`(() => {
+export function hostAudioProbeScript(mode?: import("@pressmake/protocol").ExperienceReviewRequest["audio"]) {
+  return String.raw`(() => {
   try {
     const w = window;
+    ${mode ? reviewClockScript(mode) : ""}
     if (w.__PRESSMAKE_HOST_AUDIO_PROBE__) return;
     const NodeCtor = w.AudioNode;
     const AnalyserCtor = w.AnalyserNode;
@@ -621,6 +624,7 @@ export const IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN = String.raw`(() => {
           if (rec && this !== rec.analyser && this !== rec.peakAnalyser) {
             const outIdx = typeof output === "number" ? output : 0;
             origConnect.call(this, rec.analyser, outIdx);
+            rec.connected = true;
             if (rec.peakAnalyser) {
               try { origConnect.call(this, rec.peakAnalyser, outIdx); } catch {}
             }
@@ -683,6 +687,7 @@ export const IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN = String.raw`(() => {
             } catch {}
           }
           if (!Number.isFinite(peak) || !Number.isFinite(sq)) continue;
+          ${mode ? "clock.read(rec);" : ""}
           const rms = Math.sqrt(sq / rec.buf.length);
           stats.runningSamples++;
           if (peak > stats.peak) stats.peak = peak;
@@ -716,6 +721,9 @@ export const IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN = String.raw`(() => {
     });
   } catch {}
 })()`;
+}
+
+export const IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN = hostAudioProbeScript();
 
 /** Reads the host probe; absent probes (Electron, older runners) return `undefined`. */
 export const IN_PAGE_READ_HOST_AUDIO_PROBE_FN = "(() => { try { return window.__PRESSMAKE_HOST_AUDIO_PROBE__?.read?.() ?? null; } catch { return null; } })()";
