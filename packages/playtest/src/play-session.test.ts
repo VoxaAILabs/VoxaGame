@@ -429,6 +429,16 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
     expect(lifted?.snapshot?.metrics.touching).toBe(false);
     expect(touch.screenshotDataUrls!.map(color)).toEqual([[3, 229, 4], [1, 2, 3]]);
     expect(touch.frameMetadata?.[0]).toMatchObject({ actionIndex: 1, sourceWidth: 390 });
+    const timed = await manager.act({ sessionId, actions: [
+      { type: "tap", actionId: "place", x: .5, y: .3, holdMs: 250,
+        samples: [{ phase: "before" }, { phase: "held", offsetMs: 70 }, { phase: "after", offsetMs: 110 }] },
+      { type: "viewport", viewport: "desktop" },
+    ] });
+    expect(timed.actionResults[0]).toMatchObject({ actionId: "place", ok: true });
+    const captured = timed.actionResults[0]!.samples!;
+    expect(captured.map(s => s.snapshot?.metrics.touching)).toEqual([false, true, false]);
+    expect(captured.every(s => s.viewportId === "mobile" && s.sha256Hex?.length === 64)).toBe(true);
+    expect(timed.frameMetadata?.map(f => f.sourceWidth)).toEqual([390, 390, 390, 1280]);
   });
 
   it.each(["abort", "close", "blur", "error", "timeout"])("releases outstanding input before disposal on %s", async reason => {

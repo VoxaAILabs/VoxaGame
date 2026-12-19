@@ -1,10 +1,12 @@
 import type { ExperienceReviewRequest, ExperienceReviewView } from "@pressmake/protocol";
+import { ACTION_CLOCK } from "./action-clock.js";
 
 // The script runs before game code, in a new isolated verification page. The
 // analyser already connected by the host is the ONLY source. No new device,
 // stream, destination or gain. The primary page alone may export PCM.
 export function reviewClockScript(mode: ExperienceReviewRequest["audio"]) {
   return String.raw`
+    ${ACTION_CLOCK}
     const clock = (() => {
       const now = performance.now.bind(performance);
       const encode = window.btoa.bind(window);

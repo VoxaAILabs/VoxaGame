@@ -3,6 +3,7 @@ import { lstat, mkdtemp, open, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { encodePngRgba } from "@pressmake/core";
 import { assertSafeRelativePosixPath } from "@pressmake/protocol";
+import type { ActionEvidence } from "@pressmake/protocol";
 import { decodeStandardPngRgba, sha256Hex } from "@pressmake/protocol/node";
 import type { ReviewFile, StoreMedia } from "./review-audio.js";
 
@@ -39,6 +40,29 @@ async function loadReviewMedia(root: string, ref: ReviewFile) {
 
 export async function readReviewMedia(root: string, ref: ReviewFile) {
   return (await loadReviewMedia(root, ref)).data;
+}
+
+/** Re-open every native frame, including images omitted by attachment budgets.
+ * A separately valid crop digest does not prove it came from this frame. */
+export async function readActionMedia(root: string, action: ActionEvidence, signal: AbortSignal) {
+  const frames = [];
+  let first: Pixels | undefined, previous: Pixels | undefined;
+  for (const { crop, ...frame } of action.frames) {
+    signal.throwIfAborted();
+    const { image, data: bytes } = await loadReviewMedia(root, frame);
+    if (!image || image.width !== action.width || image.height !== action.height) throw Error("Wrong action viewport");
+    first ??= image;
+    if (compareReviewPixels(first, image)?.fraction !== frame.changedFraction ||
+        (action.status === "observed" && previous && !compareReviewPixels(previous, image)?.fraction)) {
+      throw Error("Action pixels disagree with evidence");
+    }
+    previous = image;
+    const detail = crop && await readReviewMedia(root, crop);
+    if (crop && !detail?.equals(cropOriginal(image, crop))) throw Error("Action crop does not match original pixels");
+    frames.push({ ...frame, bytes, ...(detail && crop ? { crop: { ...crop, bytes: detail } } : {}) });
+  }
+  signal.throwIfAborted();
+  return { ...action, frames };
 }
 
 export async function readReviewPixels(root: string, ref: ReviewFile) {

@@ -5,6 +5,7 @@ import { replayControls } from "./experience-replay.js";
 import type { ReviewSource } from "./experience-review.js";
 import type { TerminalProbeSession } from "./terminal-probe.js";
 import { mouseButton } from "./timed-input.js";
+import { readLegends } from "./action-plan.js";
 
 type Plan = NonNullable<ExperienceProbe["concurrent"]> & { alternate?: string };
 type Evidence = NonNullable<ExperienceReviewView["concurrency"]>;
@@ -17,20 +18,7 @@ type Finding = ExperienceReviewView["findings"][number];
 // declared touch equivalent of the keyboard action. This only proposes a trial.
 // Require separate proof that the keyboard equivalent works under the same hold.
 export async function mappedControls(session: Pick<TerminalProbeSession, "evaluate">, probe: ExperienceProbe): Promise<Plan | null | undefined> {
-  const bindings = await session.evaluate<{ code: string; target: string; id: string }[]>(String.raw`(() => {
-    const codes = new Map([["左键","MouseLeft"],["右键","MouseRight"],["中键","MouseMiddle"],
-      ["LMB","MouseLeft"],["RMB","MouseRight"],["MMB","MouseMiddle"],
-      ["LEFT MOUSE","MouseLeft"],["RIGHT MOUSE","MouseRight"],["MIDDLE MOUSE","MouseMiddle"]]);
-    const controls = Array.from(document.querySelectorAll("button[aria-label], [data-pm-action][aria-label]"));
-    return Array.from(document.querySelectorAll("kbd")).slice(0,64).flatMap(el => {
-      const code = codes.get(el.innerText.trim().toUpperCase());
-      if (!code || !el.checkVisibility({opacityProperty:true, visibilityProperty:true}) || !el.getClientRects().length) return [];
-      const label = el.nextSibling?.nodeType === 3 && el.nextSibling.textContent.trim();
-      const matches = controls.filter(b => label && b.getAttribute("aria-label").trim() === label);
-      const control = matches.length === 1 && matches[0];
-      return [{code, target:control?.dataset?.pmAction || "", id:control?.id || ""}];
-    });
-  })()`);
+  const bindings = (await readLegends(session)).filter(binding => mouseButton(binding.code));
   if (!Array.isArray(bindings) || bindings.length < 2) return;
   const key = probe.desktop[0], tap = probe.mobile[0];
   if (bindings.length !== 2 || probe.desktop.length !== 1 || probe.mobile.length !== 1 ||

@@ -358,23 +358,28 @@ function validateChord({ codes, at, downMs, upMs }: z.infer<typeof chordShape>, 
 // A single key still accepts the wider set supported by the browser adapter.
 const inputMs = z.number().finite().min(0).max(4000);
 const inputSamples = z.array(z.object({
-  phase: z.enum(["held", "release", "after"]),
+  phase: z.enum(["before", "held", "release", "after"]),
   offsetMs: z.number().int().min(0).max(5000).optional(),
   screenshot: z.boolean().optional(),
 }).strict()).optional();
+const diagnosticActionId = z.string().trim().min(1).max(96).optional();
 
 export const InteractiveInputSchema = z.discriminatedUnion("type", [
   z.object({
-    type: z.literal("key"), code: z.string().trim().min(1),
+    type: z.literal("key"), code: z.string().trim().min(1), actionId: diagnosticActionId,
     holdMs: inputMs.optional(), samples: inputSamples,
   }).strict(),
   z.object({
-    type: z.literal("chord"), ...chordShape.shape,
+    type: z.literal("chord"), ...chordShape.shape, actionId: diagnosticActionId,
     holdMs: inputMs.optional(),
     samples: inputSamples,
   }).strict(),
   z.object({
-    type: z.literal("drag"), fromX: replayRatio, fromY: replayRatio, toX: replayRatio, toY: replayRatio,
+    type: z.literal("tap"), x: replayRatio, y: replayRatio, actionId: diagnosticActionId,
+    holdMs: inputMs.optional(), samples: inputSamples,
+  }).strict(),
+  z.object({
+    type: z.literal("drag"), fromX: replayRatio, fromY: replayRatio, toX: replayRatio, toY: replayRatio, actionId: diagnosticActionId,
     steps: z.number().int().min(1).max(60).optional(),
     durationMs: inputMs.int().optional(), holdMs: inputMs.optional(), samples: inputSamples,
   }).strict(),
@@ -383,8 +388,10 @@ export const InteractiveInputSchema = z.discriminatedUnion("type", [
   const duration = interactiveInputDuration(step);
   if (step.type === "chord") validateChord(step, duration, invalid);
   if (step.type === "key" && mouseCode.safeParse(step.code).success) invalid("Use chord for mouse buttons");
+  if ((step.samples?.filter(s => s.phase === "before").length ?? 0) > 1) invalid("Use one pre-input baseline");
   for (const sample of step.samples ?? []) {
     const at = sample.offsetMs ?? 0;
+    if (sample.phase === "before" && at) invalid("Before samples precede input and have no offset");
     if (sample.phase === "held" && (at >= duration || (step.type === "chord" &&
         !step.codes.some((_, i) => (step.downMs?.[i] ?? 0) <= at && at < (step.upMs?.[i] ?? duration))))) {
       invalid("held sample must fall inside a held interval");
@@ -406,6 +413,8 @@ export interface InteractiveInputSample {
   pointer?: { x: number; y: number; buttons?: number };
   snapshot: import("./playtest.js").GameSnapshot | null;
   frameIndex?: number;
+  viewportId?: "desktop" | "mobile" | "mobile-landscape";
+  sha256Hex?: string;
   captureEndMs?: number;
   /** A held capture can include a later state if composition crossed release. */
   captureCrossedRelease?: boolean;

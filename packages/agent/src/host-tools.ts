@@ -271,6 +271,7 @@ export interface UnifiedHostPlaySessionOutput {
   }>;
   actionResults?: Array<{
     index: number;
+    actionId?: string;
     type: string;
     ok: boolean;
     detail?: string;
@@ -642,8 +643,8 @@ function parsePlaySessionInputSteps(rawActions: unknown, textOnly: boolean): Pla
       throw new Error(`actions[${i}] must be an object with a string type`);
     }
     const t = rec.type;
-    if (rec.samples !== undefined && t !== "chord" && t !== "key" && t !== "drag") {
-      throw new Error(`actions[${i}] samples require key, chord or drag`);
+    if ((rec.samples !== undefined || rec.actionId !== undefined) && t !== "chord" && t !== "key" && t !== "drag" && t !== "tap") {
+      throw new Error(`actions[${i}] samples and actionId require key, chord, tap or drag`);
     }
     if (t === "click") {
       const selector = typeof rec.selector === "string" && rec.selector.trim() ? rec.selector.trim() : undefined;
@@ -672,7 +673,7 @@ function parsePlaySessionInputSteps(rawActions: unknown, textOnly: boolean): Pla
         ...(button ? { button } : {}),
         ...(typeof rec.doubleClick === "boolean" ? { doubleClick: rec.doubleClick } : {}),
       });
-    } else if (t === "key" || t === "chord" || t === "drag") {
+    } else if (t === "key" || t === "chord" || t === "drag" || t === "tap") {
       const parsed = InteractiveInputSchema.safeParse(rec);
       if (!parsed.success) throw new Error(`actions[${i}] ${parsed.error.message}`);
       const input = parsed.data;
@@ -2682,6 +2683,9 @@ async function executeHostOperation(
         ...(failedStep ? { failedStep } : {}),
         ...(problem ? { errorMessage: out.errorMessage ?? problem } : {}),
         attachedScreenshots: images.length,
+        ...(out.actionResults?.some(step => step.samples?.length) ? {
+          sampleGuidance: "Diagnostic only. Match viewportId and frameIndex to the original capture. Ignore captures crossed by release or errors. Record the tested controls, precondition, contact and outcome as design actionProbes for independent replay.",
+        } : {}),
         ...(textOnly ? (frameMetadata ? { capturedFrameMetadata: frameMetadata } : {}) : { frameMetadata: frames }),
       };
       // A game can echo data URLs in arbitrary diagnostics and snapshot fields.

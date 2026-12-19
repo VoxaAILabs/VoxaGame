@@ -97,7 +97,9 @@ export async function runTimedInput(
   const ends = new Map<number, string[]>();
   const moves = new Map<number, PlaySessionPoint[]>();
   const add = <T>(map: Map<number, T[]>, at: number, value: T) => map.set(at, [...map.get(at) ?? [], value]);
-  if (step.type === "drag") {
+  if (step.type === "tap") {
+    add(moves, 0, pointAt(step.x, step.y));
+  } else if (step.type === "drag") {
     const count = step.steps ?? 8;
     const ms = step.durationMs ?? 16 * count;
     for (let i = 0; i <= count; i++) {
@@ -117,6 +119,7 @@ export async function runTimedInput(
   const held = new Map<number, SampleRequest[]>();
   const released = new Map<number, SampleRequest[]>();
   for (const request of step.samples ?? []) {
+    if (request.phase === "before") continue;
     add(request.phase === "held" ? held : released, request.offsetMs ?? 0, request);
   }
 

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { assertSafeRelativePosixPath, isValidSha256Hex } from "./codec.js";
 import * as scene from "./scene-audit.js";
+import type { ExperienceProbe } from "./creative.js";
 
 const digest = z.string().refine(isValidSha256Hex);
 const finite = z.number().finite();
@@ -18,6 +19,32 @@ const partStudy = (Reflect.get(scene, "PartStudySchema") ?? z.never()) as StudyS
 export const ActionEdgeSchema = z.object({
   step: count.max(5), control: z.string().min(1).max(64), down: z.boolean(), atMs: finite,
 }).strict();
+
+/** Match actual browser edges to each step, including setup and partial chord
+ * releases. Controls with equal requested offsets may arrive in either order. */
+export function actionInputsMatch(path: ExperienceProbe["desktop"], touch: boolean,
+  edges: readonly z.infer<typeof ActionEdgeSchema>[]) {
+  if (edges.some((edge, i) => edge.step >= path.length || (i && (edge.step < edges[i-1]!.step ||
+      edge.atMs < edges[i-1]!.atMs)))) return false;
+  return path.every((step, i) => {
+    const actual = edges.filter(edge => edge.step === i);
+    const names = step.type === "wait" ? [] : step.type === "key" ? [step.code] :
+      step.type === "chord" ? step.codes :
+      step.type === "multiTap" && (touch || step.points.length > 1) ? step.points.map(() => "touch") :
+      [touch ? "touch" : "MouseLeft"];
+    let previous = 0;
+    const pending = names.flatMap((control, index) => [
+      { control, down: true, offset: step.type === "chord" ? step.downMs?.[index] ?? 0 : 0 },
+      { control, down: false, offset: step.type === "chord" ? step.upMs?.[index] ?? step.holdMs ?? 120 : 1 },
+    ]);
+    return pending.length === actual.length && actual.every(e => {
+      const index = pending.findIndex(p => p.down === e.down && p.control === e.control.replace(/^touch-\d+$/, "touch"));
+      if (index < 0 || pending[index]!.offset < previous) return false;
+      previous = pending.splice(index, 1)[0]!.offset;
+      return true;
+    });
+  });
+}
 
 export const ActionFrameSchema = media.extend({
   role: z.enum(["before", "peak", "after"]),

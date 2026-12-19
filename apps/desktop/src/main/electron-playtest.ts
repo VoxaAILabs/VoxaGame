@@ -2809,7 +2809,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       ...(visualReviewFrames?.length ? { visualReviewFrames } : {}),
       gpuCapabilityProbe,
       assertions,
-      ...(hookDetected && startOk && params.profile.experienceProbe ? { reviewSource: {
+      ...(hookDetected && startOk ? { reviewSource: {
         viewport: vp, url, bootTimeoutMs: params.profile.bootTimeoutMs,
         open: mode => openSession(vp, "review", "experience", mode),
       } } : {}),
