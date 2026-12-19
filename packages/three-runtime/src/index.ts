@@ -1041,3 +1041,5 @@ export {
   type WeatherPresetId,
 } from "./environment-lighting.js";
 export * from "./layout-clearance.js";
+
+export { bakeSurfaceField, createAssetReviewCamera, createSurfaceStudy, type SurfaceField } from "./asset-detail.js";
