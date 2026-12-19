@@ -19,6 +19,7 @@ async function treeVersion(root: string, signal: AbortSignal) {
  * Only the Host can seal the resulting private copy under its author lease. */
 export class IsolatedDraft {
   private readonly active = new Set<string>();
+  private batchFailed = false;
   private generation = 0;
   private timer?: NodeJS.Timeout;
   private transfer = Promise.resolve();
@@ -30,14 +31,17 @@ export class IsolatedDraft {
 
   observe(event: RuntimeEvent) {
     if (event.type === "tool_started") {
+      if (!this.active.size) this.batchFailed = false;
       this.active.add(event.callId);
       this.generation++;
       clearTimeout(this.timer);
     } else if (event.type === "tool_finished") {
       if (!this.active.delete(event.callId)) return;
+      // A later successful tool in the same group cannot certify partial writes.
+      if (!event.ok) this.batchFailed = true;
       const generation = ++this.generation;
       clearTimeout(this.timer);
-      if (this.active.size || !event.ok || this.signal.aborted) return;
+      if (this.active.size || this.batchFailed || this.signal.aborted) return;
       this.timer = setTimeout(() => {
         this.transfer = this.transfer.then(() => this.capture(generation)).catch(() => {
           // A racing writer, invalid file or full disk leaves the previous batch intact.

@@ -1395,7 +1395,9 @@ export class CodexCodingSession implements CodingSession {
                 attemptId: request.attemptId,
                 callId: itemId,
                 toolName: itemType,
-                ok: item?.status !== "failed",
+                ok: normType === "filechange" || normType === "commandexecution"
+                  ? item?.status === "completed" && (item.exitCode == null || item.exitCode === 0)
+                  : item?.status !== "failed",
                 durationMs: Math.max(0, Date.now() - startMs),
                 ...(summary ? { summary } : {}),
                 timestamp: ts,

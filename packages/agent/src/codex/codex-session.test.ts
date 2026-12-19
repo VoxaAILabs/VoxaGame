@@ -92,6 +92,15 @@ createInterface({ input: process.stdin }).on("line", line => {
           notify("item/started", { item: second });
           writeFileSync(cwd + "/part0.ts","incomplete");
           if (next === "writing") return;
+          if (next === "declined" || next === "interrupted") {
+            return notify("item/completed", { item: { ...second, status: next } });
+          }
+          if (next === "mixed") {
+            const read = { id: "read", type: "commandExecution" };
+            notify("item/started", { item: read });
+            notify("item/completed", { item: { ...second, status: "failed" } });
+            return notify("item/completed", { item: { ...read, status: "completed", exitCode: 0 } });
+          }
           if (next === "alias") symlinkSync(process.env.LOG,cwd+"/bad.ts");
           if (next === "linked") linkSync(process.env.LOG,cwd+"/bad.ts");
           notify("item/completed", { item: { ...second, status: "completed" } });
@@ -300,7 +309,7 @@ it.each(["legacy", "current", "legacy-enabled"])("negotiates %s flags before any
   expect(events.filter(e => e.method === "turn/start")).toHaveLength(permitted ? 1 : 0);
 });
 
-it.each(process.platform === "win32" ? ["writing"] : ["writing", "alias", "linked"])(
+it.each(["writing", "declined", "interrupted", "mixed", ...(process.platform === "win32" ? [] : ["alias", "linked"])])(
   "seals isolated-copy batches before a host callback and retains them across %s", async next => {
     const { root, file, request, MODE, LOG } = await fixture();
     const project = path.join(root, "project");
