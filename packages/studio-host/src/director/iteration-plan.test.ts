@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createCreationJobReceipt } from "./creation-job.js";
 import { observeIteration, startIterationPlan } from "./iteration-plan.js";
-import type { PlaytestEvidence } from "@pressmake/protocol";
+import type { ActionProbe, PlaytestEvidence, VisualCriticVerdict } from "@pressmake/protocol";
+import { selectActionBatches } from "../host/turn-helpers/experience-review.js";
 
 describe("iteration plans", () => {
   const base = { attemptId: "old", baseRevision: 0, baseCasVersion: 3, baseSourceRev: "a".repeat(64) };
@@ -18,6 +19,32 @@ describe("iteration plans", () => {
       expect(startIterationPlan({ receipt: { ...receipt, depthMode }, base })).toBeUndefined();
     }
     expect(receipt.budget?.maxWallClockMinutes).toBeUndefined();
+  });
+
+  it("prioritizes missing contact beyond the run limit while retaining every earlier goal", () => {
+    const catalog = Array.from({ length: 10 }, (_, i): ActionProbe => ({
+      id: String(i), action: "Select [" + i + "]", expected: "Selection changes", observeMs: 200,
+      desktop: [{ type: "key", code: "Digit" + i }], mobile: [{ type: "tap", at: { target: "key-" + i } }],
+      outcome: { operator: "eq", metric: "selection", value: i },
+    }));
+    const intent = catalog.map(p => p.action).join("; ");
+    const selected = (p: typeof plan) => {
+      const batch = selectActionBatches(catalog, intent, p);
+      return [...batch.actionProbes!, ...batch.actionBatches!.flat()].map(probe => probe.id);
+    };
+    const items = catalog.map(({ id, action }) => ({
+      sourceId: id, kind: "action", quote: action, status: "seen", observation: "Moved",
+    }));
+    const sourceRev = "b".repeat(64), artifactDigestHex = "c".repeat(64);
+    const evidence = { seed: 3, artifactDigestHex, startSceneId: "scene", assertions: [], environments: [] } as unknown as PlaytestEvidence;
+    const coverage = { sourceRev, items: [...items, { sourceId: "9", kind: "subject", quote: "clip",
+      during: catalog[9]!.action, aspect: "contact", status: "unobserved", observation: "Check latch" }] };
+    const verdict = { artifactDigestHex, coverage } as unknown as VisualCriticVerdict;
+    expect(selected(plan)).not.toContain("9");
+    const next = observeIteration(plan, { sourceRev, evidence, verdict, gaps: [] });
+    expect(next.visualTargets).toHaveLength(11);
+    expect(selected(next)).toEqual(["9","0","1","2","3","4","5","6","7"]);
+    expect(selected(observeIteration(plan, { sourceRev: "d".repeat(64), evidence, verdict, gaps: [] }))).not.toContain("9");
   });
 
   it("retains only intent and unresolved work on an exact recovery", () => {

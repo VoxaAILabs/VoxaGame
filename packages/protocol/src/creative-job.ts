@@ -183,6 +183,8 @@ export const IterationPlanSchema = z.object({
   /** Only visible outcomes from a host-approved plan. Never project-authored instructions. */
   approvedVisualSources: z.array(z.string()).optional(),
   visualTargets: z.array(VisualTargetSchema).optional(),
+  /** A projection for scheduling only. A previous observation never proves a new revision. */
+  pendingActionQuotes: z.array(z.string().min(1)).optional(),
   openIssues: z.array(z.string()),
   next: z.enum(["design", "exercise", "revise", "review", "complete"]),
   observation: z.object({

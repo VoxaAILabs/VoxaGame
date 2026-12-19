@@ -221,6 +221,102 @@ describe("Independent visual requirements", () => {
     expect((await review([{ ...single, kind: "action", frames: ["Frame 4","Frame 5"] }], checked([instant]))).gatePassed).toBe(true);
   });
 
+  it("requires detail from the cited control, view and source, even when both views are visible", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const originalPrompt = "Lift the case";
+    const sourceId = briefRequirements(originalPrompt)[0]!.id;
+    const observed = (base: number, viewportId: string): CheckedAction => {
+      const run = action("Lift", base);
+      return { ...run, width: 2, height: 2, viewportId, planDigestHex: sha256Hex(viewportId),
+        frames: run.frames.map(f => f.role !== "peak" ? f : { ...f,
+          crop: { bytes: makePng(base + 4,50,70), x: 0, y: 0, width: 1, height: 1 } }) };
+    };
+    const experience = { ...checked([observed(10, "desktop"), observed(30, "mobile")]), sourceRev };
+    const movement = { sourceId, quote: "Lift", kind: "action", status: "seen",
+      frames: ["Frame 4","Frame 5","Frame 6"], observation: "Raised the case" };
+    let calls = 0;
+    const review = (label: string, region: number[], revision = sourceRev) => evaluateBlindVisualCritic({
+      originalPrompt, intent: { sourceRev: revision }, manifest, evidenceBaseDir: baseDir, experience,
+      adapter: { modelId: "test", async evaluateBlindFrames() {
+        calls++;
+        return { ...response, observations: [movement, { sourceId, quote: "the case", kind: "subject",
+          during: "Lift", aspect: "shape", status: "seen", frames: [label], region, observation: "Rounded handle" }] };
+      } },
+    });
+    const box = [0,0,.42,.46];
+    expect((await review("Frame 5", box)).gatePassed).toBe(true);
+    for (const wrong of ["Frame 1", "Frame 7", "Frame 9"]) {
+      expect((await review(wrong, box)).gatePassed).toBe(false);
+    }
+    expect((await review("Frame 5", [.7,.7,.9,.9])).gatePassed).toBe(false);
+    expect((await review("Frame 5", [0,0,1,1])).gatePassed).toBe(false);
+    const previousCalls = calls;
+    expect((await review("Frame 5", box, "0".repeat(64))).gatePassed).toBe(false);
+    expect(calls).toBe(previousCalls);
+  });
+
+  it("does not let the same peak stand for multiple different actions", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const originalPrompt = "Open; Close", left = action("Open"), right = action("Close", 30);
+    const experience = checked([left, { ...right, frames: [right.frames[0]!, left.frames[1]!, right.frames[2]!] }]);
+    const result = await evaluateBlindVisualCritic({ manifest, evidenceBaseDir: baseDir, originalPrompt,
+      intent: { sourceRev }, experience, adapter: { modelId: "test", async evaluateBlindFrames() {
+        return { ...response, observations: briefRequirements(originalPrompt).map(({id,text}, i) => ({
+          sourceId: id, quote: text, kind: "action", status: "seen", observation: "Hatch moving",
+          frames: (i ? [7,5,8] : [4,5,6]).map(n => "Frame " + n),
+        })) };
+      } },
+    });
+    expect(result.verdict.coverage?.items.map(t => t.status)).toEqual(["unobserved","unobserved"]);
+    expect(result.gatePassed).toBe(false);
+  });
+
+  it("keeps unrecorded actions open beyond the replay allowance and fences expired reviews", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const originalPrompt = "Turn; Latch";
+    const observations = briefRequirements(originalPrompt).map(({ id, text }) => ({
+      sourceId: id, quote: text, kind: "subject", status: "seen", frames: ["Frame 1"],
+      observation: "Button is visible on the panel",
+    }));
+    let live = true, count = 0;
+    const review = (expire: boolean) => evaluateBlindVisualCritic({
+      originalPrompt, intent: { sourceRev, current: () => live,
+        catalog: ["Latch", "untrusted-author-text"].map(quote => ({ quote, views: ["desktop"] })) },
+      manifest, evidenceBaseDir: baseDir, adapter: { modelId: "test", async evaluateBlindFrames(packet) {
+        count++;
+        expect(packet.userPrompt).not.toContain("untrusted-author-text");
+        if (expire) live = false;
+        return { ...response, observations };
+      } },
+    });
+    const first = await review(false);
+    expect(first.gatePassed).toBe(false);
+    expect(first.verdict.coverage?.items.at(-1)).toMatchObject({ kind: "action", quote: "Latch", status: "unobserved" });
+    expect((await review(true)).verdict.decision).toBe("pending_visual_review");
+    expect((await review(false)).verdict.decision).toBe("pending_visual_review");
+    expect(count).toBe(2);
+  });
+
+  it("does not transfer a desktop observation to a missing declared touch replay", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const originalPrompt = "Lift";
+    const sourceId = briefRequirements(originalPrompt)[0]!.id;
+    const observed = action("Lift");
+    const check = (views: string[]) => evaluateBlindVisualCritic({
+      originalPrompt, intent: { sourceRev, catalog: [{ quote: originalPrompt, views }] },
+      manifest, evidenceBaseDir: baseDir, experience: checked([observed,
+        { ...observed, viewportId: "mobile", status: "insufficient" }]),
+      adapter: { modelId: "test", async evaluateBlindFrames() {
+        return { ...response, observations: [{ sourceId, quote: originalPrompt, kind: "action",
+          frames: ["Frame 4","Frame 5","Frame 6"], status: "seen", observation: "The platform rises" }] };
+      } },
+    });
+    expect((await check(["desktop"])).gatePassed).toBe(true);
+    const both = await check(["desktop","mobile"]);
+    expect(both.gatePassed).toBe(false);
+    expect(both.verdict.coverage?.items[0]?.observation).toContain("mobile");
+  });
+
   it("keeps original slots, shares identical bytes, covers distinct actions and rejects phase drift", () => {
     const a = action("open"), b = action("close", 20);
     const shared = { ...b, frames: [a.frames[0]!, ...b.frames.slice(1)] };

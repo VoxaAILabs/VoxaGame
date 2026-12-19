@@ -1754,7 +1754,8 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
     const experience = draft ? draft.experience : authorBaseline.experience;
     const append: (checked: CheckedExperience, images: typeof userAttachments, originals: readonly BlindVisualCriticFrame[],
       priorityActionIds: readonly string[]) => ReturnType<typeof appendExperienceImages> = appendExperienceImages;
-    const replay = experience?.artifactDigestHex === baselineVerdict.artifactDigestHex
+    const replay = experience?.artifactDigestHex === baselineVerdict.artifactDigestHex &&
+      (!experience.sourceRev || experience.sourceRev === resumeSource)
       ? append(experience, userAttachments, frames, review.priorityActionIds) : undefined;
     const prompt = buildRefinementTurnPrompt({
       engineId: ctx.project.engineId, brief: receipt.originalPrompt, constraints: receipt.hardConstraints,
@@ -2190,18 +2191,26 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           entry.waitingFor = "review";
           const readCurrentExperience = async (ev: PlaytestEvidence, root: string, sourceRev: string) => {
             const design = await readDesignConstraintsFromSourceRev(ctx.store, sourceRev);
-            return readSourceExperience(ev, root, experienceReviewOptions(ctx, design).experienceReviewRequest, abortController.signal, sourceRev);
+            const experience = await readSourceExperience(ev, root, experienceReviewOptions(ctx, design).experienceReviewRequest,
+              abortController.signal, sourceRev);
+            return { experience, catalog: design?.actionProbes?.map(p => ({
+              quote: p.action, views: ev.environments.flatMap(env => p[env.viewportId] ? [env.viewportId] : []),
+            })) };
           };
-          const reviewIntent = (sourceRev: string, previous?: VisualCriticVerdict) =>
-            receipt.depthMode === "fast-prototype" ? {} : { intent: {
-              sourceRev, approved: receipt.iterationPlan?.approvedVisualSources,
-              authorized: () => Boolean(remaining()) && !entry.pauseRequested &&
-                permissions === mediaPermissionDigest(ctx.project.mediaPolicy) &&
-                canWriteCreationJobForAttempt(res.attemptId, commitGuard),
+          const reviewIntent = (sourceRev: string, catalog: Awaited<ReturnType<typeof readCurrentExperience>>["catalog"],
+            previous?: VisualCriticVerdict,
+            ownsRevision = () => canWriteCreationJobForAttempt(res.attemptId, commitGuard)) => {
+            const current = () => Boolean(remaining()) && !entry.pauseRequested &&
+              permissions === mediaPermissionDigest(ctx.project.mediaPolicy) && ownsRevision();
+            return receipt.depthMode === "fast-prototype" ? {} : { intent: {
+              sourceRev, catalog, approved: receipt.iterationPlan?.approvedVisualSources,
+              current, authorized: current,
               retained: previous?.coverage?.items ?? receipt.iterationPlan?.visualTargets,
             } };
+          };
           failureOutcome = "evidence_invalid";
-          const baselineExperience = committedEvidence && await readCurrentExperience(committedEvidence, ctx.store.storeRoot, rev.sourceRev);
+          const baselineReview = committedEvidence && await readCurrentExperience(committedEvidence, ctx.store.storeRoot, rev.sourceRev);
+          const baselineExperience = baselineReview?.experience;
           if (!canWriteCreationJobForAttempt(res.attemptId, commitGuard) || !remaining() ||
               permissions !== mediaPermissionDigest(ctx.project.mediaPolicy)) return;
           failureOutcome = "critic_unavailable";
@@ -2209,7 +2218,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           const assess = () => evaluateBlindVisualCritic({
             ...(saved && receipt.latestCriticVerdictHash === sha256Hex(canonicalJson(saved)) ? { savedVerdict: saved } : {}),
             manifest: baselineManifest,
-            ...reviewIntent(rev.sourceRev),
+            ...reviewIntent(rev.sourceRev, baselineReview?.catalog),
             ...(baselineExperience ? { experience: baselineExperience } : {}),
             evidenceBaseDir: ctx.store.storeRoot,
             fallbackEvidenceDir: ctx.store.evidenceDir,
@@ -2401,7 +2410,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             let pendingHead: string | null = compareHead ? head : null;
             // A rejected round may return to this exact artifact. Retain its
             // supplemental advice only for authors, outside the blind packet.
-            const authorBaseline = { experience: baselineExperience };
+            let comparisonExperience = baselineExperience;
+            let authorBaseline = { experience: baselineExperience };
             let completedAuthorRounds = receipt.refinementRoundsCompleted ?? 0;
             while (true) {
               const step = selectNextRefinementStep({
@@ -2898,12 +2908,13 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 pulse();
                 const comparisonStarted = Date.now();
                 failureOutcome = "evidence_invalid";
-                const candidateExperience = await readCurrentExperience(capturedCandidate.evidence, capturedCandidate.evidenceBaseDir, expectedSourceRev);
+                const { experience: candidateExperience, catalog } = await readCurrentExperience(
+                  capturedCandidate.evidence, capturedCandidate.evidenceBaseDir, expectedSourceRev);
                 if (!makeGuard() || !remaining()) break;
                 failureOutcome = "critic_unavailable";
                 const candEval = await evaluateBlindVisualCritic({
                   manifest: candManifest,
-                  ...reviewIntent(expectedSourceRev, feedback),
+                  ...reviewIntent(expectedSourceRev, catalog, feedback, makeGuard),
                   ...(candidateExperience ? { experience: candidateExperience } : {}),
                   evidenceBaseDir: capturedCandidate.evidenceBaseDir,
                   fallbackEvidenceDir: capturedCandidate.evidenceDir,
@@ -2950,9 +2961,10 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   : candEval.verdict;
                 if (effectiveHardGates.performanceHardGatePassed) {
                   const pairwiseRes = await compareCandidatesBlindAB({
+                    current: () => makeGuard() && remaining() > 0,
                     ...(bestEvidence ? { playback: [bestEvidence, capturedCandidate.evidence] as const } : {}),
-                    ...(!candEval.secondReadUsed && baselineExperience && candidateExperience ? { actions: {
-                      baseline: baselineExperience, candidate: candidateExperience,
+                    ...(!candEval.secondReadUsed && comparisonExperience && candidateExperience ? { actions: {
+                      baseline: comparisonExperience, candidate: candidateExperience,
                       quotes: evaluatedVerdict.coverage?.items.filter(t => t.kind === "action").map(t => t.quote) ?? [],
                       authorized: () => makeGuard() && remaining() > 0,
                     } } : {}),
@@ -3274,6 +3286,10 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   bestSourceRev = finalRev.sourceRev;
                   bestCasVersion = committedNewCas;
                   bestEvidence = finalEv ?? undefined;
+                  // A new head owns its own comparison and diagnostic media, even
+                  // when the next edit changes only the design or input plan.
+                  comparisonExperience = candidateExperience;
+                  authorBaseline = { experience: candidateExperience };
                   bestManifest = (finalEv && reviewManifestForEvidence(finalEv, requiresDualViewport)) ?? bestManifest;
                   bestBaseDir = ctx.store.storeRoot;
                   bestFallbackDir = ctx.store.evidenceDir;

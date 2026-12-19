@@ -41,7 +41,7 @@ export function startIterationPlan(input: {
     keyChoices: design?.keyChoices ?? resume?.keyChoices ?? [],
     signatureMoment: spec?.genreAnchor?.peakMoment ?? resume?.signatureMoment ?? design?.signatureMoment,
     beats: arc?.beats ?? resume?.beats ?? [],
-    approvedVisualSources, visualTargets: resume?.visualTargets,
+    approvedVisualSources, visualTargets: resume?.visualTargets, pendingActionQuotes: resume?.pendingActionQuotes,
     checks: spec?.verificationChecklist ?? resume?.checks ?? [],
     openIssues: resume?.openIssues ?? [], next: resume ? "exercise" : "design",
   });
@@ -72,6 +72,8 @@ export function observeIteration(plan: IterationPlan, input: {
     ...plan,
     visualTargets: coverage?.items.filter(i => i.kind !== "context").map(({ sourceId, kind, quote, during, aspect }) =>
       ({ sourceId, kind, quote, during, aspect })) ?? plan.visualTargets,
+    pendingActionQuotes: coverage ? [...new Set(openVisualTargets(coverage).flatMap(item =>
+      item.during ?? (item.kind === "action" ? item.quote : [])))] : plan.pendingActionQuotes,
     coreLoop: design?.coreLoop ?? plan.coreLoop, keyChoices: design?.keyChoices ?? plan.keyChoices,
     signatureMoment: plan.signatureMoment ?? design?.signatureMoment,
     beats: plan.beats.length ? plan.beats : arc?.beats ?? design?.directorSpec?.progressionArc?.beats ?? [],

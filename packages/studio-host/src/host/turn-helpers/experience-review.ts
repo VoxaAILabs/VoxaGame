@@ -10,7 +10,7 @@ import {
   type PlaytestEvidence, type UserPromptImageAttachment,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
-import * as critic from "../../verification/visual-critic.js";
+import { numberedActionFrames } from "../../verification/action-frames.js";
 import { emitLiveStageProgressForProjectOp } from "../creation-job-ops.js";
 import { liveProgress } from "../live-progress.js";
 import type { OpenProjectSession, StudioHostOpsContext } from "../types.js";
@@ -18,6 +18,7 @@ import type { OpenProjectSession, StudioHostOpsContext } from "../types.js";
 type ReviewContext = Pick<OpenProjectSession, "activeCreationJob" | "project">;
 type ReviewTargets = {
   approvedVisualSources?: readonly string[] | undefined;
+  pendingActionQuotes?: readonly string[] | undefined;
   visualTargets?: readonly { kind: string; quote: string; during?: string | undefined }[] | undefined;
 };
 
@@ -29,6 +30,7 @@ export function selectActionBatches(catalog: readonly ActionProbe[], intent: str
   if (catalog.length <= ACTION_BATCH_SIZE && !requestedIds) return { actionProbes: [...catalog] };
   const requested = requestedIds && new Set(requestedIds);
   const sources = [intent, ...context?.approvedVisualSources ?? []];
+  const pending = new Set(context?.pendingActionQuotes);
   const targets = new Set(context?.visualTargets?.flatMap(t =>
     [...(t.kind === "action" ? [t.quote] : []), ...(t.during ? [t.during] : [])]));
   const candidates = catalog.flatMap((p, index) => {
@@ -36,7 +38,7 @@ export function selectActionBatches(catalog: readonly ActionProbe[], intent: str
     if (requested && (!requested.has(p.id) || !literal)) return [];
     // Non-matches can only occupy the original six slots. Single-character
     // substrings alone do not authorize extra actions in a long prompt.
-    const priority = !literal ? 0 : targets.has(p.action) ? 2 : p.action.length > 1 ? 1 : 0;
+    const priority = !literal ? 0 : pending.has(p.action) ? 3 : targets.has(p.action) ? 2 : p.action.length > 1 ? 1 : 0;
     if (!priority && index >= ACTION_BATCH_SIZE && !requested) return [];
     return [{ p, index, priority }];
   }).sort((a, b) => b.priority - a.priority || a.index - b.index);
@@ -138,6 +140,7 @@ export function reviewMatchesRequest(ev: PlaytestEvidence, request?: ExperienceR
 type Sample = { viewport: string; role: string; atMs: number; uncertaintyMs: number; bytes: Buffer };
 export interface CheckedExperience {
   artifactDigestHex: string;
+  sourceRev?: string;
   actions?: Awaited<ReturnType<typeof readActionMedia>>[];
   frames: Sample[];
   views: {
@@ -157,7 +160,8 @@ export async function readExperience(
 ): Promise<CheckedExperience | undefined> {
   const review = ev.experienceReview;
   if (!review || !reviewMatchesRequest(ev, request, sourceRev)) return;
-  const checked: CheckedExperience = { artifactDigestHex: ev.artifactDigestHex, frames: [], views: [], issues: [] };
+  const checked: CheckedExperience = { artifactDigestHex: ev.artifactDigestHex,
+    ...(review.sourceRev ? { sourceRev: review.sourceRev } : {}), frames: [], views: [], issues: [] };
   for (const action of review.actions ?? []) {
     const item = await readActionMedia(root, action, signal);
     (checked.actions ??= []).push(item);
@@ -277,13 +281,14 @@ export function appendExperienceImages(checked: CheckedExperience, images: UserP
   type Attachment = Sample & { actionId?: string; crop?: true };
   const attached: (Omit<Attachment, "bytes"> & { name: string })[] = [];
   const priority = ["before", "after", "during", "repeat"];
-  const numberActions = Reflect.get(critic, "numberedActionFrames") as undefined | ((originals: readonly { byteLength: number }[],
-    result: CheckedExperience) => { sample: Attachment; slotLabel: string }[]);
-  const numbered = numberActions?.(originals, checked) ?? critic.numberedReplayFrames<Attachment>(originals, checked.frames);
+  const numbered = numberedActionFrames(originals, checked);
+  const wanted = new Set(priorityActionIds);
   const actions = checked.actions?.map(({ action, id, viewportId, status, reason, basis, inputs, frames }) => {
     // Author-only diagnostics get independent labels. Never insert them into
     // the blind critic's ordered set or imply a requested action was verified.
-    if (status !== "observed" || !numberActions) {
+    const unrepresented = wanted.has(id) && !numbered.some(({ sample }) =>
+      sample.actionId === id && sample.viewport === viewportId && (sample.role === "peak" || sample.role === "after"));
+    if (status !== "observed" || unrepresented) {
       const peak = frames.find(f => f.role === "peak") ?? frames.find(f => f.role === "after");
       if (peak) {
         const sample = { viewport: viewportId, role: peak.role, atMs: peak.atMs, uncertaintyMs: peak.uncertaintyMs,
@@ -298,7 +303,6 @@ export function appendExperienceImages(checked: CheckedExperience, images: UserP
   const rank = (s: Attachment) => s.actionId ? s.crop ? -2 : s.role === "peak" ? -3 : -1 : priority.indexOf(s.role);
   // Priorities affect admission only. The author and critic must see the same
   // slot names and ordering even when a late action is the remaining gap.
-  const wanted = new Set(priorityActionIds);
   const hit = (s: Attachment) => Number(!!s.actionId && wanted.has(s.actionId));
   const chosen = new Set([...numbered].sort((a, b) => hit(b.sample) - hit(a.sample) || rank(a.sample) - rank(b.sample))
     .slice(0, Math.max(0, REFINEMENT_IMAGE_TARGET - images.length)));

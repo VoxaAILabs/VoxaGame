@@ -38,14 +38,9 @@ interface AssetReviewInput {
   artDirection?: DesignConstraints["artDirection"];
 }
 
-type Part = { key: string; bounds: Rect; share: number; priority: number; cues: string[] };
-type Study = typeof protocol extends { rankPartStudies: (studies: readonly (infer S)[]) => unknown }
-  ? S : { partial: boolean; parts: Part[] };
-type Exposure = Part & { peakIndex: number; seen: number; meanShare: number };
+type Study = protocol.PartStudy;
+type Exposure = ReturnType<typeof protocol.rankPartStudies>[number];
 type StudyFrame = { study: Study; pixels?: number; original: string; sha256Hex: string; view: string; tick?: number; phase?: string };
-const studySchema = Reflect.get(protocol, "PartStudySchema") as
-  { safeParse(value: unknown): { data?: Study } } | undefined;
-const rank = Reflect.get(protocol, "rankPartStudies") as ((studies: Study[]) => Exposure[]) | undefined;
 
 interface Detail {
   original: string;
@@ -138,17 +133,18 @@ export async function buildAssetReview(input: AssetReviewInput) {
     if (!group.some(s => s.sha256Hex === sample.sha256Hex && s.view === sample.view)) group.push(sample);
     groups.set(action, group);
   };
-  const checked = evidence && input.experience?.artifactDigestHex === artifactDigestHex ? input.experience : undefined;
+  const checked = evidence && input.experience?.artifactDigestHex === artifactDigestHex &&
+    (!input.experience.sourceRev || input.experience.sourceRev === sourceRev) ? input.experience : undefined;
   const runs = checked ? actionRuns(checked) : [];
   const priorityActionIds = [...new Set(runs.filter(run => input.actionTargets?.some(quote =>
     quote.includes(run.action) || run.action.includes(quote))).map(run => run.id))];
-  if (checked && runs.length && studySchema) {
+  if (checked && runs.length) {
     const labels = new Map(numberedActionFrames(input.frames, checked)
       .map(({ sample, slotLabel }) => [sha256Hex(sample.bytes), slotLabel]));
     for (const run of runs) {
       for (const frame of run.frames) {
         input.signal?.throwIfAborted();
-        const study = studySchema.safeParse(frame.partStudy).data;
+        const study = protocol.PartStudySchema.safeParse(frame.partStudy).data;
         if (!study?.parts.length) continue;
         const digest = sha256Hex(frame.bytes);
         originals.set(digest, frame.bytes);
@@ -170,7 +166,7 @@ export async function buildAssetReview(input: AssetReviewInput) {
     }
   }
   for (const view of reports) {
-    const study = studySchema?.safeParse(Reflect.get(view, "partStudy")).data;
+    const study = protocol.PartStudySchema.safeParse(view.partStudy).data;
     if (!view.actionFrame || (!study?.parts.length && (!view.probeDetected || !view.modelSurfaces?.length))) continue;
     const { tick, sha256Hex: digest } = view.actionFrame!;
     const viewport = view.viewportId ?? "unknown";
@@ -217,7 +213,7 @@ export async function buildAssetReview(input: AssetReviewInput) {
   for (const [action, group] of groups) {
     const run = runs.find(r => r.id === action);
     const requested = priorityActionIds.includes(action);
-    for (const part of rank?.(group.map(sample => sample.study)).slice(0, 6) ?? []) {
+    for (const part of protocol.rankPartStudies(group.map(sample => sample.study)).slice(0, 6)) {
       const patch = part.cues.includes("patch");
       // The largest fractional projection may be a tiny portrait crop.
       // For a comparable part choose the actual action phase with the most

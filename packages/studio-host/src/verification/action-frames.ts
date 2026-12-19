@@ -19,7 +19,7 @@ export interface CheckedAction {
     atMs: number;
     uncertaintyMs: number;
     bytes: Buffer;
-    crop?: { bytes: Buffer };
+    crop?: { bytes: Buffer; x?: number; y?: number; width?: number; height?: number };
     partStudy?: unknown;
   }[];
 }

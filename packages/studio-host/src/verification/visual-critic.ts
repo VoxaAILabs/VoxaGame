@@ -157,6 +157,7 @@ export interface EvaluateBlindVisualCriticResult {
 type ComparisonPlayback = Pick<PlaytestEvidence, "startSceneId" | "experienceProbe" | "regressionProbes">;
 
 export interface CompareCandidatesBlindABInput {
+  readonly current?: () => boolean;
   /** Host observations only. Execution ticks can vary even with identical input sequences. */
   readonly actions?: {
     baseline: import("../host/turn-helpers/experience-review.js").CheckedExperience;
@@ -924,6 +925,16 @@ export async function evaluateBlindVisualCritic(
   }
 
   let { packet } = built;
+  if (input.experience?.sourceRev && input.intent && input.experience.sourceRev !== input.intent.sourceRev) {
+    // An identical artifact can be accompanied by different declared controls.
+    // Reject before constructing a prompt or considering the supplemental path.
+    const reason = "Replay belongs to a different source revision.";
+    const verdict = buildPendingVisualReviewVerdict({
+      artifactDigestHex: packet.artifactDigestHex, evidenceManifestHash: packet.evidenceManifestHash,
+      reviewerModelId: input.adapter?.modelId ?? "host-blind-guard", blindIsolationVerified: false, reason,
+    });
+    return { verdict, gatePassed: false, gateReasons: [reason], overriddenByHost: true, unavailableReason: reason };
+  }
   let experienceReviewHash: string | undefined;
   if (input.experience?.artifactDigestHex === packet.artifactDigestHex) {
     // Preserve the original manifest and its slot numbers. Additional captures
@@ -973,7 +984,7 @@ export async function evaluateBlindVisualCritic(
     };
   }
 
-  if (input.signal?.aborted) {
+  if (input.signal?.aborted || input.intent?.current?.() === false) {
     const reason = "Visual critic review cancelled before evaluation.";
     const verdict = buildPendingVisualReviewVerdict({
       artifactDigestHex: packet.artifactDigestHex,
@@ -1026,6 +1037,7 @@ export async function evaluateBlindVisualCritic(
     }
     const options = input.signal ? { signal: input.signal } : {};
     const response = await independentRead(() => input.adapter!.evaluateBlindFrames(packet, options), input.signal);
+    if (input.intent?.current?.() === false) throw new Error("Review authorization expired");
     let initial: EvaluateBlindVisualCriticResult;
     try {
       initial = adjudicate(response);
@@ -1039,6 +1051,7 @@ export async function evaluateBlindVisualCritic(
         decisions: SingleVisualCriticDecisionSchema.options, instruction: "Reassess these images. Return a complete valid JSON verdict." });
       const fixed = await independentRead(() => input.adapter!.evaluateBlindFrames(
         { ...packet, userPrompt: packet.userPrompt + "\n" + repair }, options), input.signal);
+      if (input.intent?.current?.() === false) throw new Error("Review authorization expired");
       return { ...adjudicate(fixed), secondReadUsed: true };
     }
     // Share the single structural-repair allowance with a targeted overflow
@@ -1051,7 +1064,7 @@ export async function evaluateBlindVisualCritic(
     initial = { ...initial, secondReadUsed: true };
     try {
       const raw = await independentRead(() => input.adapter!.evaluateBlindFrames(extra.packet, options), input.signal);
-      if (!input.intent?.authorized?.()) return initial;
+      if (!input.intent?.authorized?.() || input.intent.current?.() === false) return initial;
       const updates = extra.merge(extractJsonObject(raw));
       return { ...adjudicate({ ...extractJsonObject(response), observations: updates }, undefined, extra.context),
         secondReadUsed: true };
@@ -1115,6 +1128,7 @@ function overflowReview(packet: BlindVisualCriticPacket, context: CoverageContex
   if (!gaps.length || !verdict.coverage || verdict.decision === "pending_visual_review") return;
   const frames: BlindVisualCriticFrame[] = [];
   const seen = new Set<string>();
+  const details: Buffer[] = [];
   const covered = new Set<string>();
   let remaining = MAX_VISUAL_REVIEW_BYTES;
   for (const run of actionRuns(experience)) {
@@ -1126,6 +1140,8 @@ function overflowReview(packet: BlindVisualCriticPacket, context: CoverageContex
     if (bytes > remaining || frames.length + fresh.length > MAX_VISUAL_REVIEW_FRAMES) continue;
     remaining -= bytes;
     covered.add(run.action);
+    const crop = sequence[1]?.crop;
+    if (crop) details.push(crop.bytes);
     for (const { bytes } of fresh) {
       seen.add(sha256Hex(bytes));
       frames.push({ slotLabel: "Frame " + (packet.frames.length + frames.length + 1), role: "action_burst",
@@ -1133,6 +1149,16 @@ function overflowReview(packet: BlindVisualCriticPacket, context: CoverageContex
     }
   }
   if (!frames.length) return;
+  // Preserve complete sequences first, then include native details when the
+  // same authorized packet still has room. Only full phases can be cited.
+  for (const bytes of details) {
+    const hash = sha256Hex(bytes);
+    if (seen.has(hash) || bytes.byteLength > remaining || frames.length >= MAX_VISUAL_REVIEW_FRAMES) continue;
+    remaining -= bytes.byteLength;
+    seen.add(hash);
+    frames.push({ slotLabel: "Frame " + (packet.frames.length + frames.length + 1), role: "action_burst",
+      mimeType: "image/png", bytes, byteLength: bytes.byteLength, base64: bytes.toString("base64") });
+  }
   const targets = openVisualTargets(verdict.coverage)
     .filter(t => t.status === "unobserved" && (t.kind === "action" || t.during) && covered.has(t.during ?? t.quote))
     .map(({ sourceId, quote, kind, during, aspect }) => ({ sourceId, quote, kind, during, aspect }));
@@ -1306,9 +1332,11 @@ export async function compareCandidatesBlindAB(
 
   const compare = async (packet: BlindPairwiseComparisonPacket): Promise<CompareCandidatesBlindABResult> => {
     try {
+      if (input.current?.() === false) return { ok: false, reason: "Comparison authorization expired" };
       const raw = await independentRead(() => input.adapter!.compareBlindPairwise!(packet, {
         ...(input.signal ? { signal: input.signal } : {}),
       }), input.signal);
+      if (input.current?.() === false) return { ok: false, reason: "Comparison authorization expired" };
       const parsed = extractJsonObject(raw);
       const rawWinner = String(parsed.winner ?? "").trim().toLowerCase();
       if (rawWinner !== "left" && rawWinner !== "right" && rawWinner !== "tie") {
