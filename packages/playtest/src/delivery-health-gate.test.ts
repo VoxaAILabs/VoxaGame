@@ -738,7 +738,8 @@ describe("Playwright real-browser delivery crash guard & dark-scene control", ()
         scratch.hidden = true;
         scratch.style.display = "none";
         document.body.appendChild(scratch);
-        if (scratch.getContext("webgl")) scratch.dispatchEvent(new Event("webglcontextlost"));
+        if (!scratch.getContext("webgl")) throw new Error("WebGL required by the unused surface control");
+        scratch.dispatchEvent(new Event("webglcontextlost"));
       </script></body>`);
       const artifact = await buildMultiFileArtifact(root, [{ path: "index.html", content, contentType: "text/html; charset=utf-8" }]);
       // Cross-platform binary check sanity on sealed artifact with no corrupt models
@@ -746,7 +747,7 @@ describe("Playwright real-browser delivery crash guard & dark-scene control", ()
 
       const ev = await runner.run({
         artifact,
-        profile: SMOKE_PROFILE,
+        profile: { ...SMOKE_PROFILE, requiresWebGL: true },
         seed: 42,
         startSceneId: "arena-main",
         evidenceOutputDir: path.join(root, "evidence"),
@@ -779,7 +780,7 @@ describe("Playwright real-browser delivery crash guard & dark-scene control", ()
       </script></body>`);
       const artifact = await buildMultiFileArtifact(root, [{ path: "index.html", content, contentType: "text/html; charset=utf-8" }]);
       const ev = await new PlaywrightPlaytestRunner().run({
-        artifact, profile: SMOKE_PROFILE, seed: 42, startSceneId: "arena-main",
+        artifact, profile: { ...SMOKE_PROFILE, requiresWebGL: true }, seed: 42, startSceneId: "arena-main",
         evidenceOutputDir: path.join(root, "evidence"), fastSmoke: true,
       });
       expect(ev.promotable).toBe(false);
