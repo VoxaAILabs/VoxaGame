@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { encodePngRgba } from "@pressmake/core";
 import { appendExperienceImages } from "../host/turn-helpers/experience-review.js";
-import type { VisualReviewEvidenceManifest } from "@pressmake/protocol";
+import { ReviewUnavailable, type VisualReviewEvidenceManifest } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
   VISUAL_CRITIC_DIMENSIONS,
@@ -529,6 +529,24 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
       expect(tieRes.pairwise.scoreDelta).toBe(0);
     }
   });
+
+  it.each(["REVIEW_INSTRUCTIONS", "REVIEW_ISOLATION"] as const)(
+    "keeps a valid packet pending without attesting to a blocked reviewer (%s)", async errno => {
+      const { baseDir, manifest } = await createVerifiedManifestFixture();
+      const result = await evaluateBlindVisualCritic({
+        manifest, evidenceBaseDir: baseDir, originalPrompt: "Restore a garden",
+        adapter: {
+          modelId: "isolated-cli",
+          async evaluateBlindFrames() {
+            throw new ReviewUnavailable({ phase: "launch", errno, elapsedMs: 20, retryable: false });
+          },
+        },
+      });
+      expect(result.gatePassed).toBe(false);
+      expect(result.diagnostic).toMatchObject({ errno, retryable: false });
+      expect(result.verdict).toMatchObject({ decision: "pending_visual_review", blindIsolationVerified: false });
+    },
+  );
 
   it("honestly returns pending_visual_review when multimodal adapter is unconfigured or unavailable (never fake passes)", async () => {
     const { baseDir, manifest } = await createVerifiedManifestFixture();

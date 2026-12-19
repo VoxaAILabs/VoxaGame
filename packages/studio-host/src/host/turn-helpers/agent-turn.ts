@@ -2260,7 +2260,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             }
             modelId = criticAdapter?.modelId ?? "unconfigured";
             outcome = baselineEval.unavailableReason
-              ? bestVerdict.blindIsolationVerified ? "critic_unavailable" : "evidence_invalid"
+              ? baselineEval.diagnostic || bestVerdict.blindIsolationVerified ? "critic_unavailable" : "evidence_invalid"
               : bestVerdict.decision;
             completed = !baselineEval.unavailableReason;
             if (baselineEval.unavailableReason) unmetNote = baselineEval.unavailableReason;
@@ -2832,7 +2832,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 }
                 if (candEval.unavailableReason || candEval.verdict.decision === "pending_visual_review") {
                   await rejectCandidate(candEval.unavailableReason ?? "Candidate review pending.",
-                    candEval.verdict.blindIsolationVerified ? "critic_unavailable" : "evidence_invalid");
+                    candEval.diagnostic || candEval.verdict.blindIsolationVerified ? "critic_unavailable" : "evidence_invalid");
                   break;
                 }
                 // Only a measured, repairable slow head can reach review without

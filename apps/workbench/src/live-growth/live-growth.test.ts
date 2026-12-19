@@ -1443,6 +1443,23 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     expect(view.headline + view.unmetHint).not.toMatch(/\p{Script=Han}/u);
   });
 
+  it("explains a blocked personal-context review without exposing the diagnostic", () => {
+    const snapshot = makeDeepProgressFixture({ terminal: true, hasOwner: false, bestRevision: 1,
+      unmetRequirements: ["critic_unavailable"], stageReceipts: [{
+        ...makeDeepProgressFixture().stageReceipts[0]!, stage: "visual-critic",
+        status: "skipped_unmet", outcome: "critic_unavailable",
+        unmetNote: 'critic_unavailable {"phase":"launch","errno":"REVIEW_INSTRUCTIONS","elapsedMs":12,"retryable":false}',
+      }] });
+    const zh = projectDeepStageTimelinePresentation(snapshot);
+    expect(zh.headline).toContain("外部指令");
+    expect(zh.unmetHint).toContain("独立");
+    setActiveWorkbenchLocale("en-US");
+    const en = projectDeepStageTimelinePresentation(snapshot);
+    expect(en.headline).toContain("external instructions");
+    expect(en.unmetHint).toContain("separate");
+    expect(en.headline + en.unmetHint).not.toMatch(/errno|REVIEW_INSTRUCTIONS|critic_unavailable/);
+  });
+
   it("shows a stage-limit headline rather than cancelled when bootstrap stops with budget_exhausted", () => {
     const snapshot = makeDeepProgressFixture({
       terminal: true,

@@ -780,6 +780,7 @@ export class CodexCodingSession implements CodingSession {
     let ownedPrivateTmpDir: string | null = null;
     let poolLease: CodexPoolLease | null = null;
     let serverHealthyForPool = false;
+    let checkingReviewIsolation = false;
     let needsSyncBack = false;
     let isolatedWsForCleanup: string | null = null;
     let syncedBackOnSuccess = false;
@@ -1558,6 +1559,7 @@ export class CodexCodingSession implements CodingSession {
         web_search: webSearchMode,
       };
       if (this.options.blindReview) {
+        checkingReviewIsolation = true;
         // A tool-free thread can still receive the CLI's skill catalog and
         // absolute paths through default instructions. Disable every discovered
         // skill for this thread only, including user and plugin entries.
@@ -1568,7 +1570,7 @@ export class CodexCodingSession implements CodingSession {
         if (!entry || data?.length !== 1 || entry.cwd !== realIsolatedWs || !Array.isArray(entry.errors) ||
             entry.errors.length || !Array.isArray(entry.skills) ||
             entry.skills.some(s => typeof s.path !== "string" || !path.isAbsolute(s.path))) {
-          throw new Error("Cannot confirm review skill isolation");
+          throw new Error("REVIEW_ISOLATION: Cannot confirm review skill isolation");
         }
         Object.assign(config, {
           "skills.config": entry.skills.map(skill => ({ path: skill.path, enabled: false })),
@@ -1765,7 +1767,8 @@ export class CodexCodingSession implements CodingSession {
           if (this.options.blindReview && (started.thread?.ephemeral !== true ||
               ![started.instructionSources, started.runtimeWorkspaceRoots, started.thread.environments]
                 .every(value => Array.isArray(value) && value.length === 0))) {
-            throw new Error("Cannot confirm independent visual review isolation");
+            const reason = started.instructionSources?.length ? "REVIEW_INSTRUCTIONS" : "REVIEW_ISOLATION";
+            throw new Error(reason + ": Cannot confirm independent visual review isolation");
           }
         } else {
           if (started.approvalPolicy !== "never" || (started.cwd ?? started.thread?.cwd) !== realIsolatedWs ||
@@ -1791,6 +1794,7 @@ export class CodexCodingSession implements CodingSession {
           throw new Error("Codex app-server did not return a thread ID");
         }
       }
+      checkingReviewIsolation = false;
       attempt.threadId = activeThreadId;
       const diagnosis = refinement && request.repairFeedback ? diagnoseRepair(request.repairFeedback) : undefined;
       const task = diagnosis && diagnosticTask(diagnosis);
@@ -2042,6 +2046,12 @@ export class CodexCodingSession implements CodingSession {
       };
     } catch (err) {
       const cancelled = attemptAbort.signal.aborted && !forbiddenTool;
+      const message = err instanceof Error ? err.message : String(err);
+      // A rejected skills RPC or missing permission receipt is also a failure
+      // to establish isolation. Never relay vendor details or personal paths.
+      const failure = checkingReviewIsolation && !message.startsWith("REVIEW_INSTRUCTIONS:")
+        ? "REVIEW_ISOLATION: Cannot establish independent visual review"
+        : message;
       return {
         attemptId: request.attemptId,
         disposition: cancelled ? "cancelled" : "failed",
@@ -2055,7 +2065,7 @@ export class CodexCodingSession implements CodingSession {
         provider: "codex-cli",
         modelId,
         snapshot: await this.exportSnapshot(),
-        ...(cancelled ? {} : { errorMessage: forbiddenTool ? "forbidden_tool_item" : err instanceof Error ? err.message : String(err) }),
+        ...(cancelled ? {} : { errorMessage: forbiddenTool ? "forbidden_tool_item" : failure }),
       };
     } finally {
       request.signal?.removeEventListener("abort", onAbort);

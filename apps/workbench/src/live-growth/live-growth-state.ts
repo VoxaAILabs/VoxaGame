@@ -410,6 +410,7 @@ export function projectDeepStageTimelinePresentation(
   const isRefinableMode =
     snapshot.depthMode === "auto-refine" || snapshot.depthMode === "deep-aaa";
 
+  let isolationHint: string | undefined;
   let headline: string;
   if (snapshot.paused) {
     headline = tr("已暂停 · 可继续", "Paused · Resumable");
@@ -440,7 +441,13 @@ export function projectDeepStageTimelinePresentation(
             : tt("deepStage.firstPlayable");
           break;
         case "critic_unavailable":
-          headline = tr("画面评审不可用", "Visual review unavailable");
+          if (last.unmetNote?.includes("REVIEW_INSTRUCTIONS") || last.unmetNote?.includes("REVIEW_ISOLATION")) {
+            headline = last.unmetNote.includes("REVIEW_INSTRUCTIONS")
+              ? tr("无法隔离外部指令 · 画面待评审", "Could not isolate external instructions · Review pending")
+              : tr("无法确认评审环境隔离 · 画面待评审", "Review isolation unverified · Review pending");
+            isolationHint = tr("草稿已保留。请使用独立的 Codex 环境或其他已授权的评审模型重试。",
+              "Draft retained. Retry with a separate Codex environment or another authorized reviewer.");
+          } else headline = tr("画面评审不可用", "Visual review unavailable");
           break;
         case "visual_passed":
           headline = tr("画面评审已通过", "Visual review passed");
@@ -506,7 +513,7 @@ export function projectDeepStageTimelinePresentation(
     showStopRefining: showControlBar && live,
     pauseResumeLabel: snapshot.paused ? tr("继续", "Resume") : tr("暂停", "Pause"),
     stopRefiningLabel: tt("deepStage.stopRefining"),
-    unmetHint: formatDeepStageUnmetHint(snapshot.unmetRequirements, snapshot.bestRevision),
+    unmetHint: isolationHint ?? formatDeepStageUnmetHint(snapshot.unmetRequirements, snapshot.bestRevision),
     stages,
   };
 }

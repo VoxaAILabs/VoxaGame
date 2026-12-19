@@ -1015,11 +1015,13 @@ export async function evaluateBlindVisualCritic(
   } catch (err) {
     const failure = reviewFailure(err, "response", started);
     const reason = failure.message;
+    const { errno } = failure.diagnostic;
     const verdict = buildPendingVisualReviewVerdict({
       artifactDigestHex: packet.artifactDigestHex,
       evidenceManifestHash: packet.evidenceManifestHash,
       reviewerModelId: input.adapter.modelId,
-      blindIsolationVerified: true,
+      // A verified frame packet cannot attest to a rejected reviewer environment.
+      blindIsolationVerified: errno !== "REVIEW_INSTRUCTIONS" && errno !== "REVIEW_ISOLATION",
       reason,
       ...(input.now ? { now: input.now } : {}),
     });

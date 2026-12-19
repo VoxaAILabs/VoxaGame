@@ -12,6 +12,7 @@ import { redactSecrets } from "../redact.js";
 import {
   augmentPosixCodexPath,
   buildCodexChildEnv,
+  getCodexHomeDir,
   probeCodexLoginStatus,
   resolveCodexBinary,
   resolveHealthyTempDir,
@@ -126,6 +127,39 @@ export interface CodexAppServerHandlers {
 export interface CodexSpawnSpec {
   command: string;
   args: string[];
+}
+
+// CLI 0.178 loads both personal instruction filenames independently of the
+// project document limit. Keep the original CLI home, login and policy layers.
+// Only the dedicated review child on macOS gets an additional read denial.
+// Parameter binding keeps all path text out of the Seatbelt program.
+function reviewLaunch(command: string, args: string[], env: Record<string, string>): CodexSpawnSpec {
+  if (process.platform !== "darwin") return { command, args };
+  const home = getCodexHomeDir(env);
+  const blocked = () => new Error("REVIEW_INSTRUCTIONS: Cannot verify personal instruction isolation");
+  if (!path.isAbsolute(home) || (env.CODEX_HOME && env.CODEX_HOME !== home)) throw blocked();
+  try {
+    // Global files are refreshed at turn/start, after the thread receipt. Keep
+    // both denials active for the process lifetime even when no file exists yet.
+    const exists = lstatSync(home, { throwIfNoEntry: false });
+    const root = exists ? realpathSync.native(home) : path.join(realpathSync.native(path.dirname(home)), path.basename(home));
+    if (exists && lstatSync(root).uid !== process.getuid?.()) throw blocked();
+    for (const name of ["AGENTS.md", "AGENTS.override.md"]) {
+      const file = lstatSync(path.join(root, name), { throwIfNoEntry: false });
+      if (file && (!file.isFile() || file.nlink !== 1 || file.uid !== process.getuid?.())) throw blocked();
+    }
+    return {
+      command: "/usr/bin/sandbox-exec",
+      args: [
+        "-D", "PM_USER=" + path.join(root, "AGENTS.md"),
+        "-D", "PM_OVERRIDE=" + path.join(root, "AGENTS.override.md"),
+        "-p", '(version 1)(allow default)(deny file-read* (literal (param "PM_USER")) (literal (param "PM_OVERRIDE")))',
+        command, ...args,
+      ],
+    };
+  } catch {
+    throw blocked();
+  }
 }
 
 export function asRecord(val: unknown): Record<string, unknown> | undefined {
@@ -283,7 +317,8 @@ export class CodexAppServer {
           }
         : env;
     this.env = { ...spawnEnv };
-    this.child = spawn(cmd, args, {
+    const launch = handlers.blindReview ? reviewLaunch(cmd, args, spawnEnv) : { command: cmd, args };
+    this.child = spawn(launch.command, launch.args, {
       cwd,
       env: spawnEnv,
       stdio: ["pipe", "pipe", "pipe"],
@@ -595,6 +630,11 @@ export class CodexAppServer {
 
   private failAll(message: string): void {
     if (this.closed) return;
+    if (this.handlers.blindReview && process.platform === "darwin" &&
+        (!this.lastRpc || this.lastRpc === "initialize") &&
+        (this.spawnFailed || this.stderrTail.includes("sandbox-exec:"))) {
+      message = "REVIEW_ISOLATION: Cannot start the isolated review process";
+    }
     this.closed = true;
     if (this.exitDrainTimer) {
       clearTimeout(this.exitDrainTimer);

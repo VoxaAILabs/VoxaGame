@@ -45,6 +45,10 @@ export async function runCliVisualCritic(options: {
           expiresAt: new Date(Date.now() + timeoutMs).toISOString() },
       });
       signal.throwIfAborted();
+      if (options.providerId === "codex-cli" && result.errorMessage &&
+          /^(REVIEW_INSTRUCTIONS|REVIEW_ISOLATION):/.test(result.errorMessage)) {
+        throw new Error(result.errorMessage.split(":")[0]);
+      }
       phase = "response";
       if (result.cancelled || result.disposition !== "settled" || !result.settled || result.errorMessage ||
           !result.finalText.trim()) throw new Error(result.errorMessage || "Visual critic unavailable");
