@@ -54,6 +54,7 @@ export const ActionFrameSchema = media.extend({
   changes: z.array(z.object({ name: z.string().max(80), from: value, to: value })).max(12),
   crop: media.extend({ x: count, y: count, width: count.positive(), height: count.positive() }).optional(),
   partStudy: partStudy.optional(),
+  studyMs: finite.nonnegative().optional(),
 });
 export type ActionFrame = z.infer<typeof ActionFrameSchema>;
 
@@ -88,7 +89,8 @@ export const ActionEvidenceSchema = z.object({
       before.atMs + before.uncertaintyMs > 0.001 || end.atMs - end.uncertaintyMs < (release ?? 0) - 0.001 ||
       a.frames.some((frame, i) => {
         const prev = a.frames[i - 1], crop = frame.crop;
-        return (crop && (crop.x + crop.width > a.width || crop.y + crop.height > a.height)) ||
+        return (frame.studyMs !== undefined && (!frame.partStudy || frame.studyMs > 2 * frame.uncertaintyMs + 0.001)) ||
+          (crop && (crop.x + crop.width > a.width || crop.y + crop.height > a.height)) ||
           (prev && (frame.atMs <= prev.atMs || frame.tick < prev.tick ||
             frame.atMs - frame.uncertaintyMs < Math.max(0, prev.atMs + prev.uncertaintyMs) - 0.001));
       })) fail("Invalid action phase order or crop");

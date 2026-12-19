@@ -10,7 +10,7 @@ import * as audit from "./scene-audit.js";
 export type Binding = { seed: number; startSceneId: string; signal?: AbortSignal };
 export type Observation = {
   start: number; end: number; snapshot: GameSnapshot; png: Buffer; partStudy?: import("@pressmake/protocol").ActionFrame["partStudy"];
-  canvas?: Region;
+  canvas?: Region; studyMs?: number; endSnapshot: GameSnapshot;
 };
 export type ActionRun = { inputs: ActionEvidence["inputs"]; shots: Observation[] };
 
@@ -43,11 +43,16 @@ async function resolveButton(session: TerminalProbeSession, id: string, label: s
 function inspectParts(session: TerminalProbeSession) {
   const expr: unknown = Reflect.get(audit, "IN_PAGE_PART_STUDY_FN");
   if (typeof expr !== "string") return;
-  return session.evaluate<{ canvas?: Region; study: unknown }>(
-    "(() => { const canvas = window.__pmMarkGameplayCanvas?.(); return { canvas, study: " + expr + " }; })()")
-    .then(({ canvas, study }) => {
+  return session.evaluate<{ canvas?: Region; study: unknown; studyMs: number }>(
+    `(() => {
+      const now = window.__pmReviewClock.now, start = now();
+      const canvas = window.__pmMarkGameplayCanvas?.();
+      const study = ${expr};
+      return { canvas, study, studyMs: now()-start };
+    })()`)
+    .then(({ canvas, study, studyMs }) => {
       const partStudy = ActionFrameSchema.shape.partStudy.safeParse(study).data;
-      if (partStudy) return { partStudy, ...(canvas ? { canvas } : {}) };
+      if (partStudy) return { partStudy, studyMs, ...(canvas ? { canvas } : {}) };
       return;
     }).catch(() => undefined);
 }
@@ -81,9 +86,10 @@ export async function runAction(source: ReviewSource, ctx: Binding, plan: Action
       idleAt ? undefined : inspectParts(session),
       session.sendCdp("Page.captureScreenshot", { format: "png", fromSurface: true }) as Promise<{ data: string }>,
     ]);
+    const endSnapshot = await read();
     const end = await now();
     if (!(end >= start && start >= (shots.at(-1)?.end ?? 0)) || !shot.data) throw Error("Invalid action capture");
-    shots.push({ start, end, snapshot, png: Buffer.from(shot.data, "base64"), ...parts });
+    shots.push({ start, end, snapshot, endSnapshot, png: Buffer.from(shot.data, "base64"), ...parts });
   };
   const until = async (time: number) => {
     const ms = time - await now();

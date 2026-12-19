@@ -60,8 +60,8 @@ export function reviewMatchesRequest(ev: PlaytestEvidence, request?: ExperienceR
   if (!review) return !request?.actionProbes?.length;
   if (!request?.intent || !PlaytestEvidenceSchema.safeParse(ev).success) return false;
   if (review.actions) {
-    if ((!request.discoverActions && !request.actionProbes?.length) ||
-        (sourceRev && sourceRev !== review.sourceRev) || actionReviewDigest(review) !== review.actionsDigestHex) return false;
+    if ((!request.discoverActions && !request.actionProbes?.length) || !sourceRev ||
+        sourceRev !== review.sourceRev || actionReviewDigest(review) !== review.actionsDigestHex) return false;
     for (const action of review.actions) {
       if (action.basis !== "declared") {
         if (!request.discoverActions || request.actionProbes?.length) return false;
@@ -69,7 +69,7 @@ export function reviewMatchesRequest(ev: PlaytestEvidence, request?: ExperienceR
       }
       const plan = request.actionProbes?.find(p => p.id === action.id);
       if (!plan) {
-        if (request.actionProbes || !sourceRev || sourceRev !== review.sourceRev) return false;
+        if (request.actionProbes) return false;
         continue;
       }
       const path = plan[action.viewportId];

@@ -7,7 +7,7 @@ import type { TerminalProbeSession } from "./terminal-probe.js";
 import { resolveExperienceProbeSequence } from "./experience-replay.js";
 
 export type Path = ExperienceProbe["desktop"];
-export type ActionPlan = { probe: ActionProbe; basis: ActionEvidence["basis"]; path: Path };
+export type ActionPlan = { probe: ActionProbe; basis: ActionEvidence["basis"]; path: Path; hintMetric?: string };
 
 // Include the executable plan, not author wording or display labels in the
 // comparison key. Keep the full intent and source in the receipt digest below.
@@ -68,10 +68,10 @@ export function legacyBindings(legends: Legend[], probe: ExperienceProbe, intent
 export function actionPlans(request: ExperienceReviewRequest, vp: ViewportPreset,
   primary: ExperienceProbe | undefined, regressions: readonly ExperienceProbe[], legends: Legend[]) {
   const plans: ActionPlan[] = [];
-  const add = (candidate: unknown, basis: ActionPlan["basis"]) => {
+  const add = (candidate: unknown, basis: ActionPlan["basis"], hintMetric?: string) => {
     const probe = ActionProbeSchema.safeParse(candidate).data;
     const path = probe?.[vp.id];
-    if (probe && path && plans.length < 6) plans.push({ probe, basis, path });
+    if (probe && path && plans.length < 6) plans.push({ probe, basis, path, ...(hintMetric ? { hintMetric } : {}) });
   };
   for (const probe of request.actionProbes ?? []) add(probe, "declared");
   if (!request.discoverActions || request.actionProbes?.length || !request.intent) return plans;
@@ -95,7 +95,7 @@ export function actionPlans(request: ExperienceReviewRequest, vp: ViewportPreset
     const id = "mapped-" + sha256Hex(label).slice(0, 16);
     add({ id, action: label, expected: "Inspect the labelled control. Its intended consequence is undeclared.",
       [vp.id]: [...setup, step], observeMs: 2200,
-      precondition: { operator: "eq", metric: primary.metric.name, value: primary.metric.equals } }, "mapped");
+      precondition: { operator: "eq", metric: primary.metric.name, value: primary.metric.equals } }, "mapped", binding.id);
   }
   return plans;
 }

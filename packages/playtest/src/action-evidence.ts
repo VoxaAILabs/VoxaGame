@@ -63,22 +63,30 @@ function detailRegion(shot: Observation, fallback: Region, width: number, height
 
 // Keep just the original, one intermediate pose and the final result. Rank
 // intermediate frames against BOTH endpoints to avoid a second settled image.
-export function selectActionFrames(run: ActionRun, probe: ActionProbe, source: ReviewSource) {
+export function selectActionFrames(run: ActionRun, probe: ActionProbe, source: ReviewSource, hintMetric?: string) {
   const first = run.shots[0]!, end = run.shots.at(-1)!;
   const base = decode(first, source), final = decode(end, source);
   const release = run.inputs.at(-1)!.atMs;
   const after = compareReviewPixels(base, final)!;
   const candidates = run.shots.slice(1, -1).flatMap(s => {
     if ((probe.anchor === "held" && s.end > release) || (probe.anchor === "released" && s.start < release) ||
-        !satisfies(s.snapshot, probe.contact)) return [];
+        !satisfies(s.snapshot, probe.contact) || !satisfies(s.endSnapshot, probe.contact)) return [];
     const pixels = decode(s, source);
     const from = compareReviewPixels(base, pixels)!, to = compareReviewPixels(final, pixels)!;
     const score = Math.min(from.peak, to.peak);
     if (!score) return [];
     const distance = probe.peakMs === undefined ? 0 : Math.abs(midpoint(s) - probe.peakMs);
-    return [{ s, score, from, distance }];
+    // A corroborated control id can point to a transient metric. Use its
+    // excursion to distinguish a held pose from camera motion alone. It
+    // cannot change a mapped run into a confirmed observation.
+    const hint = (state: GameSnapshot) => hintMetric && gameplayMetric(hintMetric) &&
+      Object.hasOwn(state.metrics, hintMetric) ? state.metrics[hintMetric] : undefined;
+    const begin = hint(first.snapshot), finish = hint(end.snapshot), value = hint(s.snapshot);
+    const excursion = typeof begin === "number" && typeof finish === "number" && typeof value === "number" ?
+      Math.min(Math.abs(value - begin), Math.abs(value - finish)) : 0;
+    return [{ s, score, from, distance, excursion }];
   });
-  const peak = candidates.sort((a,b) => a.distance - b.distance || b.score - a.score)[0];
+  const peak = candidates.sort((a,b) => a.distance - b.distance || b.excursion - a.excursion || b.score - a.score)[0];
   const rows: { role: ActionFrame["role"]; shot: Observation; fraction: number }[] = [
     { role: "before", shot: first, fraction: 0 },
   ];
@@ -102,7 +110,9 @@ function missingEvidence(selected: Selected, probe: ActionProbe) {
     return "Clock or audio telemetry cannot establish an action";
   }
   if (probe.contact && satisfies(start, probe.contact)) return "Contact already present before input";
-  if (!satisfies(end, probe.outcome)) return "Expected state not observed after release";
+  if (!satisfies(end, probe.outcome) || !satisfies(rows.at(-1)!.shot.endSnapshot, probe.outcome)) {
+    return "Expected state not observed after release";
+  }
   if (satisfies(start, probe.outcome) && !(probe.contact && peak && !satisfies(peak.s.snapshot, probe.outcome))) {
     return "Expected state already present before input";
   }
@@ -147,7 +157,7 @@ export async function inspectAction(source: ReviewSource, ctx: Binding & { artif
   try {
     const run = await runAction(source, ctx, plan);
     result.captures = run.shots.length;
-    const selected = selectActionFrames(run, probe, source);
+    const selected = selectActionFrames(run, probe, source, plan.hintMetric);
     const frames: ActionFrame[] = [];
     for (const { shot, role, fraction } of selected.rows) {
       ctx.signal?.throwIfAborted();
@@ -156,7 +166,7 @@ export async function inspectAction(source: ReviewSource, ctx: Binding & { artif
         ...await store(shot.png, "png"), role, atMs: midpoint(shot), uncertaintyMs: (shot.end - shot.start) / 2,
         tick: snapshot.tick, phase: snapshot.phase, changedFraction: fraction,
         changes: changes(run.shots[0]!.snapshot, snapshot, probe),
-        ...(partStudy ? { partStudy } : {}),
+        ...(partStudy ? { partStudy, studyMs: shot.studyMs } : {}),
       };
       if (selected.strongest.peak && (role === "peak" || (role === "after" && !selected.peak))) {
         const region = detailRegion(shot, selected.strongest.region, width, height);
@@ -186,7 +196,11 @@ export async function inspectAction(source: ReviewSource, ctx: Binding & { artif
   } catch (error) {
     ctx.signal?.throwIfAborted();
     // Never propagate arbitrary page errors, paths or project script text.
-    if (error instanceof Error && /^(Missing precondition after setup|Unstable precondition|Unreachable labelled control|Lost action focus|Lost focus, pointer, viewport or trusted input trace|Requested control was not delivered|Action left the bound scene, seed or timeline|Action capture dimensions changed|Cannot reach playing state|Failed to capture while interacting)$/.test(error.message)) {
+    if (error instanceof Error && error.message.startsWith("Cannot reach visible data-pm-action=")) {
+      result.reason = "Unreachable labelled control";
+    } else if (error instanceof Error && error.message.startsWith("Replay condition timed out")) {
+      result.reason = "Action did not reach the requested state in its observation window";
+    } else if (error instanceof Error && /^(Missing precondition after setup|Unstable precondition|Unreachable labelled control|Lost action focus|Missing release or lost focus|Lost focus, pointer, viewport or trusted input trace|Requested control was not delivered|Action left the bound scene, seed or timeline|Action capture dimensions changed|Cannot reach playing state|Failed to capture while interacting)$/.test(error.message)) {
       result.reason = error.message;
     }
   }

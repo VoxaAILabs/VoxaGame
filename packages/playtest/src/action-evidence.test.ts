@@ -2,11 +2,12 @@ import { expect, it } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { ActionEvidenceSchema, ActionProbesSchema, type ActionProbe, type GameSnapshot } from "@pressmake/protocol";
+import { crc32 } from "node:zlib";
+import { ActionEvidenceSchema, ActionProbesSchema, actionInputsMatch, type ActionProbe, type GameSnapshot } from "@pressmake/protocol";
 import { chromium, resolveChromiumBinary } from "./browser.js";
 import { actionPlans, actionReviewDigest, legacyBindings } from "./action-plan.js";
 import { collectExperienceReview, hostAudioProbeScript, type ReviewSource } from "./experience-review.js";
-import { readActionMedia } from "./review-media.js";
+import { createReviewStore, readActionMedia } from "./review-media.js";
 
 const eq = (metric: string, value: number) => ({ operator: "eq" as const, metric, value });
 const delayed: ActionProbe = {
@@ -31,6 +32,11 @@ it("never guesses bindings, another viewport, a trailing wait or an ambiguous le
   expect(legacyBindings(keys, primary, "Place")).toEqual([]);
   expect(actionPlans({ audio: "unavailable", intent: "Rotate" }, desktop, primary, [], keys)).toEqual([]);
   expect(actionPlans({ audio: "unavailable", actionProbes: [tap] }, desktop, primary, [], keys)).toEqual([]);
+  const wrongOrder = [
+    { step: 0, atMs: 0, control: "KeyG", down: true }, { step: 0, atMs: 30, control: "KeyP", down: true },
+    { step: 0, atMs: 60, control: "KeyP", down: false }, { step: 0, atMs: 120, control: "KeyG", down: false },
+  ];
+  expect(actionInputsMatch([{ type: "chord", codes: ["KeyP","KeyG"], downMs: [0,30] }], false, wrongOrder)).toBe(false);
   for (const malformed of [[delayed, delayed], [{ ...tap, mobile: undefined }], [{ ...delayed, mobile: delayed.desktop }],
     [{ ...tap, contact: delayed.contact }], [{ ...delayed, desktop: [...delayed.desktop!,
       { type: "wait", until: { condition: eq("ready", 1), timeoutMs: 500 } }] }]]) {
@@ -100,9 +106,9 @@ it("uses real Chromium events, isolated idle controls and native 2D poses, inclu
     expect(pages).toBe(0);
     const held: ActionProbe = { ...delayed, id: "hold", desktop: [{ type: "key", code: "KeyH", holdMs: 450 }],
       precondition: undefined, anchor: "held", observeMs: 200 };
-    const review = (await inspect([delayed, held, tap]))!;
+    const review = (await inspect([delayed, held, tap, { ...tap, id: "also-paint" }]))!;
     expect(review.actions?.map(a => [a.id, a.status])).toEqual([
-      ["open", "observed"], ["hold", "observed"], ["paint", "observed"],
+      ["open", "observed"], ["hold", "observed"], ["paint", "observed"], ["also-paint", "unavailable"],
     ]);
     expect(pages).toBe(6);
     expect(review.actionsDigestHex).toBe(actionReviewDigest(review));
@@ -112,7 +118,15 @@ it("uses real Chromium events, isolated idle controls and native 2D poses, inclu
     expect(hold!.frames[1]!.atMs).toBeLessThan(hold!.inputs.at(-1)!.atMs);
     expect(board!.frames.map(f => f.tick)).toEqual([0, 0]);
     expect(board!.inputs[0]!.control).toMatch(/^touch-/);
-    expect((await readActionMedia(root, fold!, new AbortController().signal)).frames[1]!.crop?.bytes.length).toBeGreaterThan(0);
+    const reopened = await readActionMedia(root, fold!, new AbortController().signal);
+    const detail = reopened.frames[1]!.crop!.bytes;
+    // Equal pixels in a different valid PNG encoding (e.g. a different host runtime).
+    const chunk = Buffer.from("00000007744558744b65790076616c00000000", "hex");
+    chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+    const other = Buffer.concat([detail.subarray(0,33), chunk, detail.subarray(33)]);
+    const encoded = structuredClone(fold!);
+    Object.assign(encoded.frames[1]!.crop!, await (await createReviewStore(root))(other, "png"));
+    expect((await readActionMedia(root, encoded, new AbortController().signal)).frames[1]!.crop!.bytes.equals(other)).toBe(true);
     const invalid = structuredClone(fold!);
     invalid.frames[1]!.crop = board!.frames[1]!.crop;
     await expect(readActionMedia(root, invalid, new AbortController().signal)).rejects.toThrow(/crop/);

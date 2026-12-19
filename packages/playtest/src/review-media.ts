@@ -57,9 +57,9 @@ export async function readActionMedia(root: string, action: ActionEvidence, sign
       throw Error("Action pixels disagree with evidence");
     }
     previous = image;
-    const detail = crop && await readReviewMedia(root, crop);
-    if (crop && !detail?.equals(cropOriginal(image, crop))) throw Error("Action crop does not match original pixels");
-    frames.push({ ...frame, bytes, ...(detail && crop ? { crop: { ...crop, bytes: detail } } : {}) });
+    const detail = crop && await loadReviewMedia(root, crop);
+    if (crop && (!detail?.image || !matchesCrop(image, detail.image, crop))) throw Error("Action crop does not match original pixels");
+    frames.push({ ...frame, bytes, ...(detail && crop ? { crop: { ...crop, bytes: detail.data } } : {}) });
   }
   signal.throwIfAborted();
   return { ...action, frames };
@@ -89,6 +89,22 @@ export async function createReviewStore(output: string, root = output): Promise<
 
 type Pixels = ReturnType<typeof decodeStandardPngRgba>;
 export type Region = { x: number; y: number; width: number; height: number };
+
+// The host Node process and Electron can use different PNG deflaters. Keep
+// both stored digests authoritative and compare the decoded region losslessly.
+function matchesCrop(original: Pixels, crop: Pixels, region: Region) {
+  const { x, y, width, height } = region;
+  if (crop.width !== width || crop.height !== height || x + width > original.width || y + height > original.height) return false;
+  for (let row = 0, j = 0; row < height; row++) {
+    let i = ((row + y) * original.width + x) * original.channels;
+    for (let col = 0; col < width; col++, i += original.channels, j += crop.channels) {
+      const a = original.pixels, b = crop.pixels;
+      if (a[i] !== b[j] || a[i+1] !== b[j+1] || a[i+2] !== b[j+2] ||
+          (original.channels === 4 ? a[i+3] : 255) !== (crop.channels === 4 ? b[j+3] : 255)) return false;
+    }
+  }
+  return true;
+}
 
 /** Locate the highest energy patch from the actual frame difference. Keep the
  * same coordinates across the sequence. Motion alone has no quality meaning. */
