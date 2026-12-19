@@ -949,8 +949,15 @@ export class ProceduralSculptBuilder {
         throw new RangeError("Expected an invertible affine transform");
       }
       if (blend && (blend.weights.length !== rings.length ||
-          !blend.weights.every(w => w >= 0 && w <= 1))) throw new RangeError("Expected one weight per station");
-      const secondary = blend ? this.resolveBoneIndex(blend.bone) : 0;
+          !Array.from(blend.weights).every(w => Number.isFinite(w) && w >= 0 && w <= 1))) {
+        throw new RangeError("Expected one weight per station");
+      }
+      // Legacy numeric bone selection clamps. A new skin must never silently
+      // attach a station to a different joint or wrap a Uint16 skin index.
+      const secondary = !blend ? 0 : typeof blend.bone === "number" ? blend.bone : this.resolveBoneIndex(blend.bone);
+      if (blend && (!Number.isInteger(secondary) || !this.bones[secondary] || secondary > 65535)) {
+        throw new RangeError("Invalid profile blend bone");
+      }
       const { geometry, stations } = buildProfile(rings, { ...profile, sides, phase, capStart, capEnd });
       if (x !== 0 || z !== 0) geometry.translate(x, 0, z);
       if (matrix) geometry.applyMatrix4(matrix);

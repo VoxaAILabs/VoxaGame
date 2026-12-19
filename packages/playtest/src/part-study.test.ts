@@ -67,6 +67,20 @@ describe("submitted part study", () => {
     return PartStudySchema.parse(await page.evaluate(inPagePartStudy(point)));
   }
 
+  it("does not count a fully faded foreground mesh with default depth writes as visible", async () => {
+    await page.evaluate(`{
+      mesh(new T.BoxGeometry(.2,.2,.2),-.4,0,-1);
+      window.focusPart = mesh(new T.SphereGeometry(.4,32,32),.35,0,-1,0xffffff,camera);
+      focusPart.material.transparent = true;
+      focusPart.material.opacity = 0;
+      draw();
+    }`);
+    const faded = await study();
+    expect(faded.parts.some(p => p.cues.includes("focal"))).toBe(false);
+    await page.evaluate("focusPart.material.opacity = .6; draw()");
+    expect((await study()).parts.some(p => p.cues.includes("focal"))).toBe(true);
+  });
+
   it("separates a moving console behind a registered dial, ignores hidden tessellation and keeps tiny controls", async () => {
     await page.evaluate(`{
       window.panel = mesh(mergeGeometries([

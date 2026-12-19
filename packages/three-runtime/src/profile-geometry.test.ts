@@ -45,6 +45,20 @@ it("bounds refinement by the caller's budget, keeps intentional facets and rejec
   expect(n.getY(0)).toBeCloseTo(-0.5 / Math.hypot(1, 0.5), 2);
 });
 
+it("does not silently bind a profile to another joint or fill a missing station", () => {
+  const builder = createProceduralSculptBuilder({ bakeAO: false });
+  builder.joint("base", -1, 0, 0, 0);
+  builder.joint("tip", "base", 0, 1, 0);
+  const loft = (bone: number, weights: number[]) =>
+    builder.loft(0, 0, rows, 0xffffff, 8, 0, 0, true, { profile: { blend: { bone, weights } } });
+  for (const bad of [-1, 1.5, 2, NaN]) expect(() => loft(bad, [0, .2, .5, 1])).toThrow();
+  expect(() => loft(0, new Array(4))).toThrow();
+  loft(0, [0, .2, .5, 1]);
+  const rig = builder.build();
+  expect(rig.mesh.geometry.getAttribute("position").count).toBe(8 * 6 * rows.length);
+  rig.dispose();
+});
+
 it("skins an unbroken bend across rings in a mixed sculpt without stretching either bone", () => {
   const builder = createProceduralSculptBuilder({ bakeAO: false, smoothNormalBlend: 1 });
   builder.joint("base", -1, 0, 0, 0);

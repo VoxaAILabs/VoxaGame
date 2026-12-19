@@ -256,8 +256,13 @@ export const STUDY_SUBMITTED_PARTS = String.raw`((entry, renderer, list, point) 
           partial = true;
           continue;
         }
-        if (m.visible === false || m.opacity === 0 && m.transparent && !m.depthWrite ||
-            obj.layers && !obj.layers.test(camera.layers)) continue;
+        if (m.visible === false || obj.layers && !obj.layers.test(camera.layers)) continue;
+        // Transparent materials normally still write depth. A faded draw
+        // may affect later layers but cannot supply its own visible detail.
+        if (m.transparent && m.opacity === 0) {
+          if (m.depthWrite) partial = true;
+          continue;
+        }
         let cur = obj, linked = false, focal = false, path = 2166136261;
         for (let i = 0; i < 64 && cur && cur !== scene; i++, cur = cur.parent) {
           if (cur.visible === false) break;
