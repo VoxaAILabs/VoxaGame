@@ -73,15 +73,23 @@ export function rankPartStudies(studies: readonly PartStudy[]) {
       row.maxPriority = Math.max(row.maxPriority, part.priority);
     }
   });
-  return [...rows.values()].map(({ peak, peakIndex, seen, total, maxPriority, displacement }) => {
+  const ranked = [...rows.values()].map(({ peak, peakIndex, seen, total, maxPriority, displacement }) => {
     const meanShare = total / studies.length;
     const residency = seen / studies.length;
     // Keep brief, high impact exposures competitive with continuously visible geometry.
-    const rise = Math.sqrt(Math.max(0, peak.share - meanShare));
+    const rise = peak.cues.includes("patch") ? 0 : Math.sqrt(Math.max(0, peak.share - meanShare));
     // Screen displacement includes camera and occlusion changes. Do not
     // interpret it as animation, deformation or validated input response.
-    const priority = .72 * maxPriority + .08 * Math.sqrt(meanShare) + .05 * residency * maxPriority +
-      .15 * Math.max(rise / (.2 + rise), displacement / (.25 + displacement));
+    const priority = .72 * maxPriority + .06 * Math.sqrt(meanShare) + .05 * residency * maxPriority +
+      .12 * rise / (.1 + rise) + .05 * displacement / (.25 + displacement);
     return { ...peak, peakIndex, seen, residency, meanShare, displacement, priority };
   }).sort((a, b) => b.priority - a.priority || b.share - a.share);
+  // Deduplicate repeated crop suggestions even for fallback patches. Keeping the
+  // best actual view does not justify assigning residence to an unstable patch.
+  const kept = new Set<string>();
+  return ranked.filter(part => {
+    if (kept.has(part.key)) return false;
+    kept.add(part.key);
+    return true;
+  });
 }

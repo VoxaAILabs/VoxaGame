@@ -34,6 +34,15 @@ describe("part study observations", () => {
     const rows = rankPartStudies([{ ...base, parts: [p, patch] }, { ...base, parts: [moved, patch] }]);
     expect(rows.find(r => r.key === p.key)?.displacement).toBeCloseTo(.1);
     expect(rows.find(r => r.key === p.key)?.residency).toBe(1);
-    expect(rows.filter(r => r.key === patch.key).map(r => r.seen)).toEqual([1, 1]);
+    expect(rows.filter(r => r.key === patch.key).map(r => r.seen)).toEqual([1]);
+  });
+  it("never promotes a repeated untracked background as a transient interaction", () => {
+    const background = { ...p, share: .16, priority: .5, cues: ["patch"] as typeof p.cues };
+    const foreground = { ...p, key: "p44556677", share: .02, priority: .49 };
+    const rows = rankPartStudies(Array.from({ length: 8 }, (_, i) =>
+      ({ ...base, parts: i === 3 ? [background, foreground] : [background] })));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ key: foreground.key, seen: 1, peakIndex: 3 });
+    expect(rows[1]).toMatchObject({ key: background.key, seen: 1 });
   });
 });
