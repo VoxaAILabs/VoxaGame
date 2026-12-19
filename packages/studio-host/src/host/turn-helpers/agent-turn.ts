@@ -89,7 +89,7 @@ import { startIterationPlan, observeIteration, iterationBrief, VISUAL_ACTION_GUI
 import { readSourceExperience, supplementActionDiagnostics } from "./action-diagnostics.js";
 import { experienceReviewOptions, supplementControlReview, appendExperienceImages, type CheckedExperience } from "./experience-review.js";
 import { buildAssetReview } from "./asset-review.js";
-import { confirmAuthorRun, criticReceipt } from "./creation-metering.js";
+import { confirmAuthorRun, criticReceipt, type MeteredVisualCriticAdapter } from "./creation-metering.js";
 import { sealRefinementDraft, type RefinementDraft } from "./refinement-draft.js";
 import {
   findNewLightingGap,
@@ -239,6 +239,10 @@ export function registerVisualCriticForProject(
 export function unregisterVisualCriticForProject(projectId: string): void {
   visualCriticConfigByProject.delete(projectId);
   setProjectVisualCriticAdapter(projectId, undefined);
+}
+
+export function hasRegisteredVisualCritic(projectId: string): boolean {
+  return Boolean(visualCriticConfigByProject.get(projectId)?.visualCriticAdapter);
 }
 
 const SKIP_REFINEMENT_SYNC_NAMES = new Set([".pressmake", ".git", "node_modules"]);
@@ -1597,6 +1601,7 @@ export async function submitAgentTurnOp(
 
 type ReviewOptions = Parameters<typeof submitAgentTurnOp>[2] & {
   retryRunId?: string;
+  explicitResume?: boolean;
   authorSummary?: string;
   referenceImages?: SubmitAgentTurnRequest["userAttachments"];
   selectedObject?: SubmitAgentTurnRequest["selectedObject"];
@@ -1935,6 +1940,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
   // establish that an interrupted author never reached the provider.
   if (!turnOpts?.retryRunId && receipt.stageReceipts?.some(stage => stage.stage === "targeted-refinement" &&
       (stage.status === "running" || stage.status === "failed" || stage.status === "cancelled"))) return;
+  // Never auto-resend a visual review that was already in flight or ended unsuccessfully on cold reopen.
+  if (!turnOpts?.explicitResume && !turnOpts?.retryRunId && receipt.stageReceipts?.some(stage => stage.stage === "visual-critic" &&
+      (stage.status === "running" || stage.status === "skipped_unmet" || stage.status === "failed" || stage.status === "cancelled"))) return;
   if (!checkpoint || receipt.paused || ctx.backgroundReview ||
       receipt.projectId !== ctx.project.projectId || host.getActiveProject() !== ctx) return;
   const projectId = receipt.projectId;
@@ -1960,9 +1968,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
       assignments: Object.values(turnOpts?.stageRouting?.stageAssignments ?? {}) });
     router.resumeFromReceipt(receipt);
     const previousCost = receipt.stageReceipts?.find(r => r.stage === "targeted-refinement")?.estimatedCostUsd ?? 0;
+    const previousCriticCost = receipt.stageReceipts?.find(r => r.stage === "visual-critic")?.estimatedCostUsd ?? 0;
     let spent = previousCost;
+    let criticCostUsd = previousCriticCost;
     const remaining = () => router.remainingBudgetMs(creationElapsedMs(ownedJob.getReceipt()),
-      (receipt.totalEstimatedCostUsd ?? 0) - previousCost + spent);
+      (receipt.totalEstimatedCostUsd ?? 0) - previousCost - previousCriticCost + spent + criticCostUsd);
     const entry: ActiveCreationJobEntry = { manager: ownedJob, router, attemptId: checkpoint.attemptId,
       pauseRequested: false, startedAtMs: Date.now(), waitingFor: "frames", ...(owner ? { owner } : {}) };
     const owns = (revision: number, casVersion: number, digest: string) => {
@@ -1982,7 +1992,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
       timeout = setTimeout(() => {
         const costHit =
           router.budget.maxCostUsd !== undefined &&
-          (receipt.totalEstimatedCostUsd ?? 0) - previousCost + spent >= router.budget.maxCostUsd;
+          (receipt.totalEstimatedCostUsd ?? 0) - previousCost - previousCriticCost + spent + criticCostUsd >= router.budget.maxCostUsd;
         const err = new Error(costHit ? "Cost budget reached" : "Creation budget exhausted");
         (err as { code?: string }).code = costHit ? "COST_BUDGET_EXHAUSTED" : "TIME_BUDGET_EXHAUSTED";
         abortController.abort(err);
@@ -2031,6 +2041,27 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
     let reusedReview: VisualCriticVerdict | undefined;
     let modelId = "unavailable";
     let providerId = "visual-critic";
+    let criticInputTokens = priorReview?.inputTokens ?? 0;
+    let criticOutputTokens = priorReview?.outputTokens ?? 0;
+    let criticProviderId: string | undefined = priorReview?.actualProviderId;
+    let criticModelId: string | undefined = priorReview?.actualModelId;
+    let activeCriticAdapter: MeteredVisualCriticAdapter | undefined;
+    const drainCriticUsage = () => {
+      const drained = activeCriticAdapter?.drainReviewUsage?.() ?? [];
+      for (const usage of drained) {
+        criticInputTokens += usage.inputTokens;
+        criticOutputTokens += usage.outputTokens;
+        criticCostUsd = Number((criticCostUsd + usage.costUsd).toFixed(6));
+        if (usage.providerId) criticProviderId = usage.providerId;
+        if (usage.modelId) criticModelId = usage.modelId;
+        ctx.ledger.recordCost({
+          entryId: randomUUID(), attemptId: checkpoint.attemptId, projectId, category: "llm",
+          provider: usage.providerId, model: usage.modelId, costUsd: usage.costUsd,
+          inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+          succeeded: usage.succeeded, createdAt: usage.recordedAtIso,
+        });
+      }
+    };
     let completed = false;
     let fallbackVerdict: VisualCriticVerdict | undefined;
     let loopStopReason: TargetedRefinementStopReason | undefined;
@@ -2040,8 +2071,17 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
         savedRun = true;
       }
       const next: StageExecutionReceipt = {
-        stage, status, assignedModelId: modelId, assignedProviderId: providerId,
-        ...(stage === "visual-critic" && status === "completed" ? { actualModelId: modelId, actualProviderId: providerId } : {}),
+        stage, status, assignedModelId: modelId,
+        assignedProviderId: stage === "visual-critic" && criticProviderId ? criticProviderId : providerId,
+        ...(stage === "visual-critic" && status === "completed" ? {
+          actualModelId: criticModelId ?? modelId,
+          actualProviderId: criticProviderId ?? providerId,
+        } : {}),
+        ...(stage === "visual-critic" && (criticInputTokens > 0 || criticOutputTokens > 0 || criticCostUsd > 0) ? {
+          inputTokens: criticInputTokens,
+          outputTokens: criticOutputTokens,
+          ...(criticCostUsd > 0 ? { estimatedCostUsd: criticCostUsd } : {}),
+        } : {}),
         ...(authorReceipt ? {
           attemptId: authorReceipt.attemptId, runId: authorReceipt.runId,
           ...(authorReceipt.refinementDispatch ? { refinementDispatch: authorReceipt.refinementDispatch } : {}),
@@ -2085,6 +2125,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
         host.visualCriticAdapter;
       const criticAdapter = adapter?.bindReview?.({ projectId, projectSessionId: sessionId, jobId: receipt.jobId,
         revision: checkpoint.revision, artifactDigestHex: checkpoint.artifactDigestHex }) ?? adapter;
+      activeCriticAdapter = criticAdapter as MeteredVisualCriticAdapter | undefined;
       modelId = criticAdapter?.modelId ?? "unavailable";
       const onTargetedRefinementRound: AgentTurnVisualCriticConfig["onTargetedRefinementRound"] =
         turnOpts?.onTargetedRefinementRound ??
@@ -2254,10 +2295,12 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             void headCapture.catch(() => {});
           }
           let baselineEval = await baselineRequest;
+          drainCriticUsage();
           if (baselineEval.diagnostic?.retryable && !abortController.signal.aborted && !entry.pauseRequested &&
               remaining() && permissions === mediaPermissionDigest(ctx.project.mediaPolicy) &&
               canWriteCreationJobForAttempt(res.attemptId, commitGuard)) {
             baselineEval = await assess();
+            drainCriticUsage();
           }
 
           const timing = new CreationTimer();
@@ -2924,6 +2967,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   adapter: criticAdapter,
                   signal: abortController.signal,
                 });
+                drainCriticUsage();
 
                 if (!makeGuard() || !remaining()) break;
                 if (reviewSource) {
@@ -2983,6 +3027,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     adapter: criticAdapter,
                     signal: abortController.signal,
                   });
+                  drainCriticUsage();
 
                   if (!makeGuard() || !remaining()) {
                     outcome = "rebase_required";
@@ -3355,6 +3400,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
     } finally {
       if (timeout) clearTimeout(timeout);
       clearInterval(timer);
+      drainCriticUsage();
       headLifetime.abort();
       const unused = await headCapture?.catch(() => undefined);
       if (unused?.cacheRoot) await rm(unused.cacheRoot, { recursive: true, force: true }).catch(() => {});
@@ -3407,6 +3453,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
       } finally {
         controller.signal.removeEventListener("abort", cancel);
         dispose();
+        if (ctx.backgroundReview?.controller === controller) delete ctx.backgroundReview;
         pulse();
       }
     }

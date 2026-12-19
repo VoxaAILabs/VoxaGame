@@ -714,6 +714,44 @@ export function resumeCreationJob(
 }
 
 /**
+ * Explicitly re-enters `visual_review` after an unavailable or interrupted visual review
+ * without auto-retrying outbound requests or losing prior stage receipts.
+ */
+export function resumeVisualReview(
+  receipt: CreationJobReceipt,
+  params: { readonly now?: string } = {},
+): CreationJobReceipt {
+  const parsed = CreationJobReceiptSchema.parse(receipt);
+  if (!parsed.playabilityVerified || !parsed.checkpoint || parsed.deliverableRevision || parsed.paused) {
+    throw new Error("Visual review cannot be resumed for this creation job");
+  }
+  const updatedAt = timestamp(params.now);
+  const downtimeMs = Math.max(0, Date.parse(updatedAt) - Date.parse(parsed.endedAtIso ?? parsed.updatedAt));
+  const nextStageReceipts = (parsed.stageReceipts ?? []).map((entry) => {
+    if (entry.stage !== "visual-critic") return entry;
+    const { outcome: _outcome, unmetNote: _note, ...rest } = entry;
+    return StageExecutionReceiptSchema.parse({
+      ...rest,
+      status: "pending",
+      updatedAtIso: updatedAt,
+    });
+  });
+  assertHonestStageReceipts(nextStageReceipts);
+  return CreationJobReceiptSchema.parse({
+    ...parsed,
+    stage: "visual_review",
+    paused: false,
+    pausedMs: (parsed.pausedMs ?? 0) + downtimeMs,
+    pausedAtIso: undefined,
+    endedAtIso: undefined,
+    visualReviewStatus: "pending_visual_review",
+    unmetRequirements: parsed.unmetRequirements.filter(reason => reason !== "critic_unavailable"),
+    stageReceipts: nextStageReceipts,
+    updatedAt,
+  });
+}
+
+/**
  * Cancels an in-flight or paused creation job cleanly while preserving the current playable draft,
  * marking active/paused stage receipts as `"cancelled"` (never falsely `"completed"`).
  */
@@ -1580,6 +1618,13 @@ export class CreationJobManager {
   async resumeJob(opts: CreationJobMutationGuard = {}): Promise<CreationJobReceipt | null> {
     return this.runGuardedMutation(
       (current) => resumeCreationJob(current, opts.now ? { now: opts.now } : {}),
+      opts,
+    );
+  }
+
+  async resumeVisualReview(opts: CreationJobMutationGuard = {}): Promise<CreationJobReceipt | null> {
+    return this.runGuardedMutation(
+      (current) => resumeVisualReview(current, opts.now ? { now: opts.now } : {}),
       opts,
     );
   }

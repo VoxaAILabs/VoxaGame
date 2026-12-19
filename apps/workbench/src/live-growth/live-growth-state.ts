@@ -1,4 +1,4 @@
-import { isolationBlocked, refinementFeedback } from "./refinement-feedback.js";
+import { isolationBlocked, refinementFeedback, visualReviewFeedback } from "./refinement-feedback.js";
 import {
   LiveStageProgressSnapshotSchema,
   CREATION_LEASE_MS,
@@ -418,8 +418,12 @@ export function projectDeepStageTimelinePresentation(
       headline = tr("已停止", "Stopped");
     } else {
       const failure = refinementFailureLabel(last?.outcome ?? "");
+      const reviewNote = !receiptByStage.get("targeted-refinement") ? visualReviewFeedback(snapshot) : undefined;
       if (failure) headline = failure;
-      else switch (last?.outcome) {
+      else if (reviewNote) {
+        headline = reviewNote.headline;
+        if (reviewNote.hint) isolationHint = reviewNote.hint;
+      } else switch (last?.outcome) {
         case "budget_exhausted":
           headline = tt("deepStage.limitReached");
           break;

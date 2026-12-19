@@ -1564,7 +1564,7 @@ export class StudioHost {
 
   resumeCreationJob(rawReq: ResumeCreationJobRequest): Promise<CreationJobControlResult> {
     return this.trackMaintenanceOp(this.requireProject(), ({ signal }) =>
-      resumeCreationJobOp(this.opsCtx, rawReq, signal, (manager, stage, ctx, retryRunId) => {
+      resumeCreationJobOp(this.opsCtx, rawReq, signal, (manager, stage, ctx, retryRunId, explicitReviewResume) => {
         const receipt = manager.getReceipt();
         const base = this.resolveCurrentSourceRev(ctx);
         if (receipt.checkpoint) {
@@ -1581,8 +1581,16 @@ export class StudioHost {
             if (!ctx.backgroundReview) throw new LedgerConflictError("Refinement retry did not start");
             return Promise.resolve(manager.buildLiveStageProgressSnapshot());
           }
+          if (explicitReviewResume) {
+            if (ctx.backgroundReview || signal.aborted) {
+              throw new LedgerConflictError("Visual review resume superseded");
+            }
+            scheduleCreationReview(this.opsCtx, ctx, manager, { explicitResume: true });
+            if (!ctx.backgroundReview) throw new LedgerConflictError("Visual review resume did not start");
+            return Promise.resolve(manager.buildLiveStageProgressSnapshot());
+          }
           return manager.resumeJob().then(() => {
-            scheduleCreationReview(this.opsCtx, ctx, manager);
+            scheduleCreationReview(this.opsCtx, ctx, manager, { explicitResume: true });
             return manager.buildLiveStageProgressSnapshot();
           });
         }

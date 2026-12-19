@@ -1,7 +1,7 @@
 import { modelFailure, providerFailure } from "./ai-runtime/local-3d-failure.js";
-import { reviewFailure, type ReviewPhase } from "@pressmake/protocol";
+import { ReviewUnavailable, reviewFailure, type ReviewPhase } from "@pressmake/protocol";
 import { createHash } from "node:crypto";
-import type { VisualReviewRequest } from "../shared/ipc-contract.js";
+import type { VisualReviewRequest, VisualReviewUsage } from "../shared/ipc-contract.js";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { app } from "electron";
@@ -475,9 +475,21 @@ export class DesktopAiRuntime {
     return pin;
   }
 
-  async runVisualReview(request: VisualReviewRequest, signal: AbortSignal) {
+  async runVisualReview(request: VisualReviewRequest, signal: AbortSignal, onActivity?: () => void) {
     const started = Date.now();
     let phase: ReviewPhase = "input";
+    let usage: VisualReviewUsage | undefined;
+    let byokTimedOut = false;
+    const byokWatchdog = new AbortController();
+    let byokTimer: NodeJS.Timeout | undefined;
+    const clearByokTimer = () => {
+      if (byokTimer) {
+        clearTimeout(byokTimer);
+        byokTimer = undefined;
+      }
+    };
+    const isTimeoutReason = (value: unknown) =>
+      Boolean(value && typeof value === "object" && (value as { name?: unknown }).name === "TimeoutError");
     try {
       const { scope, frames, systemPrompt, userPrompt } = request;
       const unavailable = () => new Error("critic_unavailable");
@@ -507,7 +519,6 @@ export class DesktopAiRuntime {
       });
       if (!resolved.ok || !permitted.has(resolved.target.providerId)) throw unavailable();
       const { providerId, modelId, byokEndpoint, byokApiKey } = resolved.target;
-      const timed = AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS)]);
       const input = { systemPrompt, userPrompt, frames };
       let text: string;
       if (providerId === "antigravity-cli" || providerId === "codex-cli") {
@@ -523,10 +534,18 @@ export class DesktopAiRuntime {
           if (!probe.signedIn || !probe.compatible || (pin.account && pin.account !== probe.accountEmail)) throw unavailable();
           pin.account = probe.accountEmail;
         }
-        timed.throwIfAborted();
+        signal.throwIfAborted();
+        onActivity?.();
         const effort = providerId === "codex-cli" ? settings.codex.reasoningEffort : settings.acp?.agents?.antigravity?.effort;
-        text = await runCliVisualCritic({ providerId, modelId, timeoutMs: DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS,
-          ...(binaryPath ? { binaryPath } : {}), ...(effort ? { effort } : {}) }, input, timed);
+        text = await runCliVisualCritic({
+          providerId,
+          modelId,
+          timeoutMs: DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS,
+          ...(binaryPath ? { binaryPath } : {}),
+          ...(effort ? { effort } : {}),
+          ...(onActivity ? { onActivity } : {}),
+          onUsage: u => { usage = u; },
+        }, input, signal);
       } else {
         phase = "identity";
         if (!byokEndpoint || !byokApiKey || byokEndpoint.providerId !== providerId) throw unavailable();
@@ -544,7 +563,8 @@ export class DesktopAiRuntime {
           : responses ? "/responses" : "/chat/completions");
         const url = new URL(endpoint);
         if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) throw unavailable();
-        timed.throwIfAborted();
+        signal.throwIfAborted();
+        onActivity?.();
         phase = "provider";
         const body = visualCriticRequestBody(protocol, modelId, systemPrompt, userPrompt, frames);
         const level = settings.byok.thinkingLevel;
@@ -560,29 +580,108 @@ export class DesktopAiRuntime {
             Object.assign(body, responses ? { reasoning: { effort } } : { reasoning_effort: effort, temperature: undefined });
           }
         }
+        const armByokWatchdog = () => {
+          clearByokTimer();
+          if (signal.aborted || byokTimedOut) return;
+          byokTimer = setTimeout(() => {
+            byokTimedOut = true;
+            byokWatchdog.abort(new DOMException("Visual review HTTP provider stalled", "TimeoutError"));
+          }, DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS);
+          byokTimer.unref?.();
+        };
+        const requestSignal = AbortSignal.any([signal, byokWatchdog.signal]);
+        armByokWatchdog();
         const result = await (this.fetchImpl ?? fetch)(url, {
-          method: "POST", signal: timed, redirect: "error",
+          method: "POST", signal: requestSignal, redirect: "error",
           headers: { "content-type": "application/json", ...(google ? { "x-goog-api-key": byokApiKey }
             : anthropic ? { "x-api-key": byokApiKey, "anthropic-version": "2023-06-01" }
             : { authorization: "Bearer " + byokApiKey }) },
           body: JSON.stringify(body),
         });
+        armByokWatchdog();
+        onActivity?.();
         if (!result.ok) throw Object.assign(unavailable(), { code: "HTTP_" + result.status });
         phase = "response";
-        const data = await result.json() as { choices?: { message?: { content?: string } }[];
-          output?: { content?: { text?: string }[] }[]; content?: { text?: string }[];
-          candidates?: { content?: { parts?: { text?: string }[] } }[] };
+        let data: {
+          choices?: { message?: { content?: string } }[];
+          output?: { content?: { text?: string }[] }[];
+          content?: { text?: string }[];
+          candidates?: { content?: { parts?: { text?: string }[] } }[];
+          usage?: {
+            prompt_tokens?: number; completion_tokens?: number;
+            input_tokens?: number; output_tokens?: number;
+            cache_read_input_tokens?: number;
+            prompt_tokens_details?: { cached_tokens?: number };
+            input_tokens_details?: { cached_tokens?: number };
+          };
+          usageMetadata?: {
+            promptTokenCount?: number; candidatesTokenCount?: number;
+            totalTokenCount?: number; cachedContentTokenCount?: number;
+          };
+        };
+        if (result.body && typeof result.body.getReader === "function") {
+          const reader = result.body.getReader();
+          const decoder = new TextDecoder();
+          let raw = "";
+          for (;;) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            armByokWatchdog();
+            onActivity?.();
+            if (chunk.value) raw += decoder.decode(chunk.value, { stream: true });
+          }
+          raw += decoder.decode();
+          data = JSON.parse(raw) as typeof data;
+        } else {
+          data = await result.json() as typeof data;
+        }
+        clearByokTimer();
         text = (google ? data.candidates?.[0]?.content?.parts?.map(p => p.text).join("") :
           anthropic ? data.content?.map(p => p.text).join("") :
           responses ? data.output?.flatMap(item => item.content?.map(p => p.text) ?? []).join("") :
           data.choices?.[0]?.message?.content) ?? "";
+        const inTokens = Math.max(0, Math.floor(
+          data.usageMetadata?.promptTokenCount ?? data.usage?.input_tokens ?? data.usage?.prompt_tokens ?? 0));
+        const outTokens = Math.max(0, Math.floor(
+          data.usageMetadata?.candidatesTokenCount ?? data.usage?.output_tokens ?? data.usage?.completion_tokens ?? 0));
+        const cachedTokens = Math.max(0, Math.floor(
+          data.usageMetadata?.cachedContentTokenCount ?? data.usage?.cache_read_input_tokens ??
+          data.usage?.input_tokens_details?.cached_tokens ?? data.usage?.prompt_tokens_details?.cached_tokens ?? 0));
+        if (inTokens > 0 || outTokens > 0 || text.trim()) {
+          usage = {
+            providerId,
+            modelId,
+            inputTokens: inTokens,
+            outputTokens: outTokens,
+            ...(cachedTokens > 0 ? { cachedInputTokens: cachedTokens } : {}),
+            costUsd: 0,
+          };
+        }
         if (text.includes(byokApiKey)) throw unavailable();
       }
-      timed.throwIfAborted();
+      signal.throwIfAborted();
       if (!text || text.length > 128_000) throw unavailable();
-      return { modelId, text };
+      return { modelId, text, ...(usage ? { usage } : {}) };
     } catch (error) {
-      throw reviewFailure(error, signal.aborted ? "cancelled" : phase, started);
+      clearByokTimer();
+      let failure: ReviewUnavailable;
+      if (byokTimedOut) {
+        failure = reviewFailure(byokWatchdog.signal.reason, "provider", started);
+      } else if (error instanceof ReviewUnavailable) {
+        failure = error;
+      } else if (signal.aborted) {
+        failure = isTimeoutReason(signal.reason)
+          ? reviewFailure(signal.reason, phase, started)
+          : reviewFailure(signal.reason ?? error, "cancelled", started);
+      } else {
+        failure = reviewFailure(error, phase, started);
+      }
+      if (usage) {
+        (failure as ReviewUnavailable & { reviewUsage?: VisualReviewUsage }).reviewUsage = usage;
+      }
+      throw failure;
+    } finally {
+      clearByokTimer();
     }
   }
 

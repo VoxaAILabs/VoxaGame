@@ -18,7 +18,7 @@ import {
   type UserPromptImageAttachment,
 } from "@pressmake/protocol";
 import { progressMatchesProject, receiptTokens, toolStepCount, type ProgressReading } from "./creator-craft/turn-history.js";
-import { isolationRetryRun } from "./live-growth/refinement-feedback.js";
+import { canRetryVisualReview, isolationRetryRun } from "./live-growth/refinement-feedback.js";
 import { projectDeepStageTimelinePresentation, savedJobRevision } from "./live-growth/live-growth-state.js";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { hasCompleteStageObjectList } from "./bridge-client.js";
@@ -1200,17 +1200,21 @@ export function createTurnController(context: TurnControllerContext) {
     const effectiveJobId = jobId ?? localState.latestStageProgress?.jobId;
     const current = controlFence(snap, effectiveJobId);
     const progress = localState.latestStageProgress;
-    if (retryRunId !== undefined || progress?.terminal) {
+    const isReviewRecovery = retryRunId === undefined && Boolean(progress && canRetryVisualReview(progress));
+    let retryFlightKey: string | undefined;
+    if (retryRunId !== undefined || progress?.terminal || isReviewRecovery) {
       const revision = snap.revisions.find(item => item.revision === progress?.bestRevision);
-      if (!progress || !revision || !jobId || !retryRunId || token || pendingRefinementRetry ||
+      if (!progress || !revision || !jobId || token || pendingRefinementRetry ||
           snap.activeTurn || snap.busyByOtherProcess ||
           (progress.casVersion !== undefined && progress.casVersion !== snap.pointers.casVersion) ||
           (progress.evidenceId && progress.evidenceId !== revision.evidenceId) ||
-          jobId !== progress.jobId || isolationRetryRun(progress) !== retryRunId ||
+          jobId !== progress.jobId ||
+          (retryRunId !== undefined ? isolationRetryRun(progress) !== retryRunId : !isReviewRecovery) ||
           !savedJobRevision(snap, progress) || !progressMatchesProject(progress, snap) ||
           !shell.isCurrentWorkspaceRevision(snap) || shell.isAnyWriteRunning() ||
           shell.isSyncPendingSnapshot(snap) || snap.needsRepair || !current()) return false;
-      pendingRefinementRetry = retryRunId;
+      retryFlightKey = retryRunId ?? jobId;
+      pendingRefinementRetry = retryFlightKey;
     }
     try {
       const res = await desktopDeepExt.resumeCreationJob({
@@ -1220,7 +1224,7 @@ export function createTurnController(context: TurnControllerContext) {
         ...(retryRunId ? { retryRunId } : token ? { turnToken: token } : {}),
       });
       if (!current(res)) return false;
-      if (retryRunId && localState.latestStageProgress !== progress) {
+      if ((retryRunId || isReviewRecovery) && localState.latestStageProgress !== progress) {
         await restoreCreationJobProgress(snap);
         return !!res?.ok;
       }
@@ -1234,7 +1238,7 @@ export function createTurnController(context: TurnControllerContext) {
         : null;
       if (parsedAck?.success) {
         applyLiveStageProgressSnapshot(parsedAck.data);
-      } else if (retryRunId) {
+      } else if (retryRunId || isReviewRecovery) {
         await restoreCreationJobProgress(snap);
       } else if (localState.latestStageProgress) {
         applyLiveStageProgressSnapshot({
@@ -1249,7 +1253,7 @@ export function createTurnController(context: TurnControllerContext) {
       shell.showToast(context.settings.t("deepStage.toastResumeFailed"));
       return false;
     } finally {
-      if (retryRunId && pendingRefinementRetry === retryRunId) pendingRefinementRetry = undefined;
+      if (retryFlightKey && pendingRefinementRetry === retryFlightKey) pendingRefinementRetry = undefined;
     }
   }
 

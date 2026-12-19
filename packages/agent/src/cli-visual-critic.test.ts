@@ -5,7 +5,10 @@ import path from "node:path";
 import {
   DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS,
   runCliVisualCritic,
+  type CliVisualCriticUsage,
 } from "./cli-visual-critic.js";
+import { CodexCodingSession } from "./codex/codex-session.js";
+import { AcpCodingSession } from "./acp/acp-session.js";
 
 describe("cli-visual-critic (Y1)", () => {
   it("sets default blind visual critic timeout to 300_000 ms (5 minutes)", () => {
@@ -34,8 +37,125 @@ describe("cli-visual-critic (Y1)", () => {
         },
         aborted.signal,
       ),
-    ).rejects.toMatchObject({ diagnostic: { phase: "cancelled" } });
+    ).rejects.toMatchObject({ diagnostic: { phase: "cancelled", errno: "UNKNOWN", retryable: false } });
   });
+
+  it.each(["codex-cli", "antigravity-cli"] as const)(
+    "distinguishes progressing >300s reviews, silent stalls, disconnects, and real cancellation for %s",
+    async providerId => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const proto = providerId === "codex-cli" ? CodexCodingSession.prototype : AcpCodingSession.prototype;
+      const frameInput = {
+        systemPrompt: "sys",
+        userPrompt: "user",
+        frames: [{ mimeType: "image/png" as const, base64: "iVBORw0KGgo=" }],
+      };
+      try {
+        let onDispatched: (() => void) | undefined;
+        let onActivity: (() => void) | undefined;
+        let finish!: (res?: Partial<Awaited<ReturnType<CodexCodingSession["run"]>>>) => void;
+        let started!: () => void;
+        let launched = new Promise<void>(ok => { started = ok; });
+        const runImpl = function (
+          this: { options: { onReviewDispatched?: () => void; onReviewActivity?: () => void } },
+          request: Parameters<CodexCodingSession["run"]>[0],
+        ) {
+          onDispatched = this.options.onReviewDispatched;
+          onActivity = this.options.onReviewActivity;
+          return new Promise<Awaited<ReturnType<CodexCodingSession["run"]>>>(resolve => {
+            let done = false;
+            const settle = (patch?: Partial<Awaited<ReturnType<CodexCodingSession["run"]>>>) => {
+              if (done) return;
+              done = true;
+              resolve({
+                attemptId: request.attemptId,
+                disposition: "settled",
+                settled: true,
+                cancelled: false,
+                finalText: '{"ok":true}',
+                modelId: "local-critic",
+                inputTokens: 420,
+                outputTokens: 88,
+                costUsd: 0,
+                provider: providerId,
+                snapshot: { formatVersion: 1, adapterKind: "mock", provider: providerId, modelId: "local-critic",
+                  headerJson: "{}", entriesJson: "[]", activeLeafId: null, savedAt: new Date().toISOString() },
+                ...patch,
+              } as Awaited<ReturnType<CodexCodingSession["run"]>>);
+            };
+            finish = settle;
+            request.signal?.addEventListener("abort", () => settle({
+              disposition: "cancelled", settled: false, cancelled: true, finalText: "",
+            }), { once: true });
+            started();
+          });
+        };
+        const runSpy = vi.spyOn(proto, "run").mockImplementation(runImpl as never);
+
+        // 1. Progressing review outlives 300s (runs 450s total with periodic activity) and reports usage.
+        const heartbeats: number[] = [];
+        const usages: CliVisualCriticUsage[] = [];
+        const slow = runCliVisualCritic({
+          providerId,
+          modelId: "local-critic",
+          onActivity: () => heartbeats.push(Date.now()),
+          onUsage: u => usages.push(u),
+        }, frameInput, new AbortController().signal);
+        await launched;
+        onDispatched?.();
+        await vi.advanceTimersByTimeAsync(200_000);
+        onActivity?.();
+        await vi.advanceTimersByTimeAsync(200_000);
+        onActivity?.();
+        await vi.advanceTimersByTimeAsync(50_000);
+        finish();
+        expect(await slow).toBe('{"ok":true}');
+        expect(heartbeats.length).toBeGreaterThanOrEqual(3);
+        expect(usages).toEqual([{
+          providerId, modelId: "local-critic", inputTokens: 420, outputTokens: 88, costUsd: 0,
+        }]);
+
+        // 2. Silent stall stops at 300s as provider/ETIMEDOUT (NEVER phase=cancelled, NEVER retryable).
+        launched = new Promise<void>(ok => { started = ok; });
+        const stalled = runCliVisualCritic({ providerId, modelId: "local-critic" }, frameInput, new AbortController().signal)
+          .catch(err => err.diagnostic);
+        await launched;
+        onDispatched?.();
+        await vi.advanceTimersByTimeAsync(300_001);
+        expect(await stalled).toMatchObject({ phase: "provider", errno: "ETIMEDOUT", retryable: false });
+
+        // 3. Real user cancellation reports phase=cancelled.
+        launched = new Promise<void>(ok => { started = ok; });
+        const userAbort = new AbortController();
+        const cancelled = runCliVisualCritic({ providerId, modelId: "local-critic" }, frameInput, userAbort.signal)
+          .catch(err => err.diagnostic);
+        await launched;
+        onDispatched?.();
+        await vi.advanceTimersByTimeAsync(10_000);
+        userAbort.abort(new Error("user stopped"));
+        expect(await cancelled).toMatchObject({ phase: "cancelled", errno: "UNKNOWN", retryable: false });
+
+        // 4. Mid-turn CLI disconnect reports phase=provider, errno=ECONNRESET, retryable=false.
+        launched = new Promise<void>(ok => { started = ok; });
+        const dropped = runCliVisualCritic({ providerId, modelId: "local-critic" }, frameInput, new AbortController().signal)
+          .catch(err => err.diagnostic);
+        await launched;
+        onDispatched?.();
+        finish({
+          disposition: "failed",
+          settled: false,
+          cancelled: false,
+          finalText: "",
+          errorMessage: "Codex app-server protocol stdout closed unexpectedly",
+        });
+        expect(await dropped).toMatchObject({ phase: "provider", errno: "ECONNRESET", retryable: false });
+        expect(runSpy).toHaveBeenCalledTimes(4);
+      } finally {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+      }
+    },
+  );
 });
 
 it.runIf(process.platform === "darwin")("keeps personal prompts out of an isolated CLI without switching homes or masking policy", async () => {
@@ -69,16 +189,27 @@ it.runIf(process.platform === "darwin")("keeps personal prompts out of an isolat
       "  if (method==='turn/start') {",
       "    send({id,result:{turn:{id:'t'}}});",
       "    if (read('late')) fs.writeFileSync(base+'/AGENTS.md','LATE');",
+      "    send({method:'turn/started',params:{threadId:'review',turn:{id:'t'}}});",
+      "    send({method:'item/reasoning/summaryTextDelta',params:{threadId:'review',turnId:'t',delta:'thinking'}});",
+      "    send({method:'thread/tokenUsage/updated',params:{threadId:'review',tokenUsage:{last:{inputTokens:321,outputTokens:65}}}});",
       "    const delta=JSON.stringify({files:files(),policy:read('requirements.toml'),effort:p.effort});",
       "    send({method:'item/agentMessage/delta',params:{threadId:'review',turnId:'t',delta}});",
       "    return send({method:'turn/completed',params:{threadId:'review',turn:{id:'t',status:'completed'}}});",
       "  } send({id,result:{}});",
       "});",
     ].join("\n"), { mode: 0o700 });
-    const review = () => runCliVisualCritic({providerId:"codex-cli", modelId:"local", binaryPath, effort:"xhigh"},
+    const activities: number[] = [];
+    const usages: CliVisualCriticUsage[] = [];
+    const review = () => runCliVisualCritic({
+      providerId:"codex-cli", modelId:"local", binaryPath, effort:"xhigh",
+      onActivity: () => activities.push(Date.now()),
+      onUsage: u => usages.push(u),
+    },
       {systemPrompt:"Only this rubric",userPrompt:"Only this task",frames:[{mimeType:"image/png",base64:"iVBORw0KGgo="}]},
       AbortSignal.timeout(10_000));
     expect(JSON.parse(await review())).toEqual({ files: [], policy: "REQUIRED_POLICY", effort: "xhigh" });
+    expect(activities.length).toBeGreaterThanOrEqual(4);
+    expect(usages[0]).toMatchObject({ providerId: "codex-cli", inputTokens: 321, outputTokens: 65, costUsd: 0 });
     expect(await readFile(primary, "utf8")).toBe("PRIVATE_USER");
     expect(await readFile(override, "utf8")).toBe("PRIVATE_OVERRIDE");
     for (const marker of ["managed", "network", "unsupported"]) {
