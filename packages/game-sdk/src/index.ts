@@ -256,6 +256,7 @@ export {
 
 export * from "./ui-surface/index.js";
 export * from "./mobile-controls/index.js";
+export { bindMouseButtons } from "./mouse-buttons.js";
 
 
 export { createAssetStudy, type AssetSample } from "./asset-study.js";

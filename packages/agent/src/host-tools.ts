@@ -277,6 +277,7 @@ export interface UnifiedHostPlaySessionOutput {
     error?: string;
     debugSupported?: boolean;
     samples?: import("@pressmake/protocol").InteractiveInputSample[];
+    events?: import("@pressmake/protocol").ControlEvent[];
     releaseElapsedMs?: number;
     result?: unknown;
   }>;

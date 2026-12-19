@@ -33,6 +33,7 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import { ELECTRON_OFFLINE_SCRIPT } from "./electron-offline-script.js";
 import {
   ACTION_CONTROL_END_TICK,
+  INSTALL_CONTROL_TRACE,
   SANDBOX_CONTROL_END_TICK,
   canvasTouchDragTrace,
   type CanvasTouchDrag,
@@ -242,9 +243,10 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
           for (let clickCount = 1; clickCount <= (doubleClick ? 2 : 1); clickCount++) {
             try {
-              await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount });
+              await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button,
+                buttons: { left: 1, right: 2, middle: 4 }[button], clickCount });
             } finally {
-              await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, clickCount });
+              await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, buttons: 0, clickCount });
             }
           }
         };
@@ -1288,6 +1290,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         { source: IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
       await cdpSendWithTimeout(handle, "Page.addScriptToEvaluateOnNewDocument",
         { source: hostAudioProbeScript(params.reviewAudio) }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
+      await cdpSendWithTimeout(handle, "Page.addScriptToEvaluateOnNewDocument",
+        { source: INSTALL_CONTROL_TRACE }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
       // Defense-in-depth alongside CSP `worker-src 'none'`: explicitly block WebRTC peer
       // connections & ServiceWorker registrations before any game script executes!
       await cdpSendWithTimeout(
@@ -1832,6 +1836,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
 
             try {
               probeResult = await replayExperience(probe, vp, {
+                signal: params.signal,
                 send: (method, args) => cdpSendWithTimeout(inputHandle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
                 evaluate: script => evalJson(inputHandle, script, params.signal),
                 readSnapshot: async () => { const r = await readSnapshotSafe(inputHandle, params.signal); return r.ok ? r.snapshot : null; },
@@ -2306,6 +2311,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         },
         replayRepresentativeAction: async probe => {
           await replayExperience(probe, vp, {
+            signal: params.signal,
             send: (method, args) => cdpSendWithTimeout(inputHandle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
             evaluate: script => evalJson(inputHandle, script, params.signal),
             readSnapshot: async () => {
@@ -3029,6 +3035,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           params.probe,
           vp,
           {
+            signal: params.signal,
             send: (method, args) => cdpSendWithTimeout(probeHandle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
             evaluate: (script) => evalJson(probeHandle, script, params.signal),
             readSnapshot: async () => {
@@ -3488,14 +3495,14 @@ async function cdpMouseClick(
   await cdpSendWithTimeout(
     handle,
     "Input.dispatchMouseEvent",
-    { type: "mousePressed", x, y, button: "left", clickCount: 1 },
+    { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 },
     ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
     signal,
   );
   await cdpSendWithTimeout(
     handle,
     "Input.dispatchMouseEvent",
-    { type: "mouseReleased", x, y, button: "left", clickCount: 1 },
+    { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 },
     ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
     signal,
   );

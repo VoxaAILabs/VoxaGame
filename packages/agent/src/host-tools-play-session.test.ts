@@ -110,6 +110,11 @@ describe("pressmake_play_session unified host tool registration & execution", ()
     const noImages = await call(chord, { includeScreenshot: false });
     expect(noImages.images).toBeUndefined();
     expect(playSession.mock.calls[1]?.[0].actions).toMatchObject([{ samples: chord.samples.map(() => ({ screenshot: false })) }]);
+    const mouse = { ...chord, codes: ["MouseRight", "MouseLeft"], at: { x: 0.5, y: 0.4 } };
+    expect((await call(mouse)).ok).toBe(true);
+    expect(playSession.mock.calls[2]?.[0].actions).toEqual([mouse]);
+    expect((await call({ ...mouse, at: undefined })).ok).toBe(false);
+    expect((await call({ ...mouse, codes: ["MouseLeft", "KeyZ"] })).ok).toBe(true);
     const cropped = await call(chord, { crop: { x: 1, y: 2, width: 3, height: 4 } });
     expect(cropped.images).toHaveLength(5);
     for (const image of cropped.images!) {

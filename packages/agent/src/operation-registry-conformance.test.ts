@@ -138,6 +138,7 @@ describe("Canonical OperationRegistry Authoritative Schemas & Multi-Transport Co
       expect(verify.description).toContain("original screenshots");
       expect(verify.description).not.toContain("compact screenshots");
       expect(JSON.stringify(verify.inputSchema)).toContain("chord");
+      expect(JSON.stringify(verify.inputSchema)).toContain("MouseRight");
     },
   );
 

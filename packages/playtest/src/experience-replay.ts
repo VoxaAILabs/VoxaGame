@@ -1,4 +1,5 @@
-import { browserKeyEvent, HeldKeys } from "./browser-keys.js";
+import { browserKeyEvent } from "./browser-keys.js";
+import { createInputScope, runTimedInput } from "./timed-input.js";
 import type {
   ExperienceProbe,
   GameSnapshot,
@@ -22,6 +23,7 @@ type ReplayUntil = NonNullable<ConditionalInput["until"]>;
 export type ExtendedExperienceProbe = ExperienceProbe;
 
 export interface ReplayDriver {
+  signal?: AbortSignal | undefined;
   beforeStep?: (index: number) => Promise<void>;
   send: (...args: QualityInputCommand) => Promise<unknown>;
   evaluate: (script: string) => Promise<unknown>;
@@ -98,6 +100,32 @@ async function waitForReplayCondition(
   throw new Error("Replay condition timed out after " + timeoutMs + " ms: " + JSON.stringify(condition));
 }
 
+export function replayControls(driver: ReplayDriver, view: ViewportPreset, tick = 0, trace?: InputTraceStep[], singleKey = false) {
+  const scope = createInputScope({
+    async key(code, down, modifiers) {
+      await driver.send("Input.dispatchKeyEvent", {
+        type: down ? "rawKeyDown" : "keyUp", ...browserKeyEvent(code, modifiers),
+      });
+      if (!trace) return;
+      const eventTick = down && singleKey ? tick : (await driver.readSnapshot())?.tick ?? tick;
+      trace.push({ tick: eventTick, action: down ? "key_down" : "key_up", key: code });
+    },
+    async pointer(command) {
+      if (command.method !== "Input.dispatchMouseEvent") throw Error("Expected a desktop mouse event");
+      const { button, buttons, modifiers, type, x, y } = command.params;
+      await driver.send(command.method, command.params);
+      trace?.push({ tick: (await driver.readSnapshot())?.tick ?? tick,
+        action: "mouse_button", down: type === "mousePressed", button, buttons, modifiers,
+        xRatio: x / view.width, yRatio: y / view.height });
+    },
+  }, view.hasTouch, driver.signal ?? new AbortController().signal);
+  const pointAt = (x: number, y: number) => ({
+    x: Math.min(view.width - 1, Math.round(x * view.width)),
+    y: Math.min(view.height - 1, Math.round(y * view.height)),
+  });
+  return { scope, pointAt };
+}
+
 /** Send real, bounded browser inputs. The project supplies data only, never an evaluation script. */
 export async function replayExperience(
   probe: ExperienceProbe | ExtendedExperienceProbe, view: ViewportPreset, driver: ReplayDriver, trace: InputTraceStep[],
@@ -111,19 +139,18 @@ export async function replayExperience(
     if (input.type === "wait") {
       await waitForReplayCondition(input.until, driver, before);
     } else if (input.type === "key" || input.type === "chord") {
-      const keys = new HeldKeys(async (code, down, modifiers) => {
-        await driver.send("Input.dispatchKeyEvent", {
-          type: down ? "rawKeyDown" : "keyUp", ...browserKeyEvent(code, modifiers),
-        });
-        const eventTick = down && input.type === "key" ? tick : (await driver.readSnapshot())?.tick ?? tick;
-        trace.push({ tick: eventTick, action: down ? "key_down" : "key_up", key: code });
-      });
+      const { scope, pointAt } = replayControls(driver, view, tick, trace, input.type === "key");
       try {
-        await keys.press(input.type === "key" ? [input.code] : input.codes);
-        if (input.until) await waitForReplayCondition(input.until, driver, before, tick);
-        else await driver.pause(input.holdMs ?? (input.type === "key" ? 90 : 120));
+        if (input.type === "chord" && (input.downMs || input.upMs)) {
+          await runTimedInput(scope, input, pointAt, ms => driver.pause(ms), () => {});
+        } else {
+          if (input.type === "chord" && input.at) scope.aim(pointAt(input.at.x, input.at.y));
+          await scope.keys.press(input.type === "key" ? [input.code] : input.codes, scope.signal);
+          if (input.until) await waitForReplayCondition(input.until, driver, before, tick);
+          else await driver.pause(input.holdMs ?? (input.type === "key" ? 90 : 120));
+        }
       } finally {
-        await keys.release();
+        await scope.finish();
       }
     } else if (input.type === "multiTap") {
       const coords: Array<{ x: number; y: number }> = [];

@@ -782,6 +782,12 @@ export interface BootObservation {
 
 export const InputTraceStepSchema = z.discriminatedUnion("action", [
   z.object({
+    tick: SafeNonNegativeIntSchema, action: z.literal("mouse_button"),
+    button: z.enum(["left", "right", "middle"]), down: z.boolean(),
+    buttons: z.number().int().min(0).max(7), modifiers: SafeNonNegativeIntSchema,
+    xRatio: z.number().min(0).max(1), yRatio: z.number().min(0).max(1),
+  }),
+  z.object({
     tick: SafeNonNegativeIntSchema, action: z.literal("pointer_drag"),
     xRatio: z.number().min(0).max(1), yRatio: z.number().min(0).max(1),
     toXRatio: z.number().min(0).max(1), toYRatio: z.number().min(0).max(1),

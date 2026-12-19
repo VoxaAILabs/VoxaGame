@@ -13,6 +13,7 @@ import { IN_PAGE_COLLECT_UI_CRAFT_FN } from "./ui-craft-audit.js";
 import { IN_PAGE_COLLECT_PURE_CANVAS_FN, IN_PAGE_COLLECT_UI_LAYOUT_FN } from "./ui-layout-audit.js";
 import {
   IN_PAGE_INSPECT_SCENE,
+  INSTALL_CONTROL_TRACE,
   IN_PAGE_SCAN_INTERACTIVE_ELEMENTS_FN,
   PlaytestSessionLifecycle,
   inPageReadPlaySessionSnapshot,
@@ -336,6 +337,7 @@ async function openPlaywrightSessionPage(
       }
     });
     await context.addInitScript(IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN);
+    await context.addInitScript(INSTALL_CONTROL_TRACE);
     await context.addInitScript(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN);
     await context.addInitScript(IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN);
     const page = await context.newPage();

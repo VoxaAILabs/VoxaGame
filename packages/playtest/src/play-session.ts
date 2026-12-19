@@ -41,6 +41,8 @@ import {
 import { startSealedArtifactServer, type SealedArtifactServer } from "./server.js";
 
 import { createInputScope, runTimedInput, type pointerCommand } from "./timed-input.js";
+import { startControlTrace } from "./control-trace.js";
+export { INSTALL_CONTROL_TRACE } from "./control-trace.js";
 export { browserKeyEvent } from "./browser-keys.js";
 export type { InputSample };
 
@@ -112,6 +114,7 @@ export interface PlaySessionActionStepResult {
   error?: string;
   debugSupported?: boolean;
   samples?: InputSample[];
+  events?: import("@pressmake/protocol").ControlEvent[];
   releaseElapsedMs?: number;
   result?: unknown;
 }
@@ -1231,7 +1234,10 @@ export class PlaytestSessionLifecycle {
         const unsubscribe = page.onInputBlur?.(() => { void scope.cancel().catch(() => {}); });
         const readings: Promise<InputReading>[] = [];
         const samples: InputSample[] = [];
+        let readEvents: Awaited<ReturnType<typeof startControlTrace>> | undefined;
         try {
+          readEvents = input.type === "chord" && input.at
+            ? await startControlTrace(script => page.evaluate(script)) : undefined;
           const releaseElapsedMs = await runTimedInput(scope, input, pointAt, sleepWithAbort, (request, elapsed) => {
             const sample: InputSample = {
               phase: request.phase, offsetMs: request.offsetMs ?? 0, elapsedMs: elapsed(), timestampMs: this.now(),
@@ -1260,13 +1266,17 @@ export class PlaytestSessionLifecycle {
           scope.signal.throwIfAborted();
           // Preserve the deadlines of subsequent inputs in this same act, too.
           if (readings.length) batches.push({ viewport: vp, actionIndex: index, readings });
+          const events = await readEvents?.();
+          readEvents = undefined;
           return {
             index, type: step.type, ok: true,
             detail: input.type === "drag" ? `dragged in ${input.steps ?? 8} steps`
               : `held ${input.type === "key" ? input.code : input.codes.join("+")} for ${interactiveInputDuration(input)}ms`,
             ...(samples.length ? { samples, releaseElapsedMs } : {}),
+            ...(events ? { events } : {}),
           };
         } finally {
+          if (readEvents && !session.closed) await readEvents().catch(() => {});
           unsubscribe?.();
           delete session.input;
           if (scope.releaseFailed) {

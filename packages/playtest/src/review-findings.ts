@@ -90,7 +90,8 @@ export function reviewFindings(data: ReviewInput): Finding[] {
   const name = probe.metric?.name;
   const achieved = (frame?: Frame) => !!probe.metric &&
     frame?.changes.some(c => c.name === name && c.to === probe.metric!.equals);
-  const complete = !!(bound && verified && changed && primaryCompleted && (!probe.metric || achieved(after)));
+  const chord = sequence.some(step => step.type === "chord" && step.codes.length > 1);
+  const complete = !!(bound && verified && changed && primaryCompleted && (probe.metric ? achieved(after) : !chord));
   const exactIntent = !coreLoop && !keyChoices?.length && !!intent && [probe.action, probe.expected].includes(intent.trim());
   add("intent", complete && exactIntent ? "observed" : "insufficient",
     "Tested scope only: " + probe.action + " (" + controls + "). Expected " + probe.expected + ". " +

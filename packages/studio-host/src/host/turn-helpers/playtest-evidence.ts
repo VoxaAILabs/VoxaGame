@@ -1,7 +1,7 @@
 import { experienceReviewOptions, reviewMatchesRequest } from "./experience-review.js";
 import { surfaceFeedback, surfaceNotes } from "./surface-feedback.js";
 import { formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting } from "@pressmake/protocol";
-import { resolveHealthyTempDir } from "@pressmake/core";
+import { resolveHealthyTempDir, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -1097,6 +1097,9 @@ export async function playtestCandidateWorkspaceOp(
         : `Candidate playtest found issues (${passedCount}/${evidence.assertions.length}): ${issueDetails.join("; ") || "Promotion gate rejected candidate"}`;
     const modelViews = ctx.project.engineId === "three-3d" ? surfaceFeedback(evidence) : [];
     const uiSummaryNotes = [
+      ...evidence.experienceReview?.views.flatMap(view =>
+        view.findings.filter(f => f.aspect === "concurrency").map(f =>
+          sanitizeLocalPathsForStorage(`Desktop concurrent controls (${f.status}, diagnostic only). ${f.observation} ${f.suggestion}`))) ?? [],
       ...(modelViews.length ? surfaceNotes(evidence, params.geometryReference) : []),
       ...(ctx.project.engineId === "three-3d" && requiresRealisticLighting(params.trustedCreatorRequest ?? "") ? lightingGaps(evidence) : []),
       candidateUiLayoutHints.summaryNote,

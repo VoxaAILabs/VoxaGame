@@ -1,10 +1,20 @@
 import { interactiveInputDuration, type InteractiveInput } from "@pressmake/protocol";
-import { HeldKeys } from "./browser-keys.js";
+import { HeldControls } from "./browser-keys.js";
 import type { PlaySessionPage, PlaySessionPoint } from "./play-session.js";
 
 type SampleRequest = NonNullable<InteractiveInput["samples"]>[number];
 
-export function pointerCommand(point: PlaySessionPoint, event: "down" | "move" | "up", touch: boolean) {
+// MouseEvent.button indices differ from MouseEvent.buttons bit positions.
+export const mouseButtons = {
+  MouseLeft: { button: "left", index: 0, mask: 1 },
+  MouseRight: { button: "right", index: 2, mask: 2 },
+  MouseMiddle: { button: "middle", index: 1, mask: 4 },
+} as const;
+export function mouseButton(code: string) {
+  return Object.hasOwn(mouseButtons, code) ? mouseButtons[code as keyof typeof mouseButtons] : undefined;
+}
+export function pointerCommand(point: PlaySessionPoint, event: "down" | "move" | "up", touch: boolean,
+  button: "left" | "right" | "middle" = "left", buttons = event === "up" ? 0 : 1, modifiers = 0) {
   return touch ? {
     method: "Input.dispatchTouchEvent" as const,
     params: {
@@ -15,15 +25,23 @@ export function pointerCommand(point: PlaySessionPoint, event: "down" | "move" |
     method: "Input.dispatchMouseEvent" as const,
     params: {
       type: ({ down: "mousePressed", move: "mouseMoved", up: "mouseReleased" } as const)[event],
-      ...point, button: "left" as const, buttons: event === "up" ? 0 : 1, clickCount: 1,
+      ...point, button, buttons, modifiers, clickCount: 1,
     },
   };
 }
 
-export function createInputScope(page: PlaySessionPage, touch: boolean, outerSignal: AbortSignal) {
+export function createInputScope(page: Pick<PlaySessionPage, "key" | "pointer">, touch: boolean, outerSignal: AbortSignal) {
   const cancel = new AbortController();
   const signal = AbortSignal.any([cancel.signal, outerSignal]);
-  const keys = new HeldKeys((code, down, modifiers) => page.key(code, down, modifiers));
+  let mouse: PlaySessionPoint | undefined;
+  let buttons = 0;
+  const keys = new HeldControls(async (code, down, modifiers) => {
+    const button = mouseButton(code);
+    if (!button) return page.key(code, down, modifiers);
+    if (!mouse || !page.pointer) throw Error("Mouse chord requires a desktop point");
+    buttons = down ? buttons | button.mask : buttons & ~button.mask;
+    await page.pointer(pointerCommand(mouse, down ? "down" : "up", false, button.button, buttons, modifiers));
+  });
   let point: PlaySessionPoint | undefined;
   let releasing: Promise<void> | undefined;
   let releaseFailed = false;
@@ -48,7 +66,11 @@ export function createInputScope(page: PlaySessionPage, touch: boolean, outerSig
   return {
     keys, signal, release, finish,
     get releaseFailed() { return releaseFailed; },
-    get point() { return point; },
+    get point() { return mouse ? { ...mouse, buttons } : point; },
+    aim(at: PlaySessionPoint) {
+      if (touch || !page.pointer) throw Error("Mouse chord requires a desktop pointer");
+      mouse = at;
+    },
     async cancel() {
       cancel.abort();
       await finish();
@@ -85,6 +107,7 @@ export async function runTimedInput(
       ));
     }
   } else {
+    if (step.type === "chord" && step.at) scope.aim(pointAt(step.at.x, step.at.y));
     const codes = step.type === "key" ? [step.code] : step.codes;
     codes.forEach((code, i) => {
       add(starts, step.type === "key" ? 0 : step.downMs?.[i] ?? 0, code);
