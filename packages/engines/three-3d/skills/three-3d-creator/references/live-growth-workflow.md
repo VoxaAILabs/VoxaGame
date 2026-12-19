@@ -44,6 +44,7 @@ The following functions are independently reusable. Profile rows are [y, radiusX
 import * as T from "three";
 import {
   createProfileGeometry, createSurfaceStudy, createTwoBoneContact, createSocketFollower,
+  createProceduralSculptBuilder, createHingeChain,
   type SurfaceField, type SocketFit,
 } from "@pressmake/three-runtime";
 
@@ -64,6 +65,40 @@ export function woven(width: number, span: [number, number], threads: number, he
     const seam = Math.exp(-((v-.18)**2) * 3000);
     return { relief: height * (weave + 2*seam), roughness: .77 + .08*weave, metalness: 0 };
   }};
+}
+
+// One continuous branch. Repeat in a shared builder for a branching rig.
+// Supply a signed distance to the actual load in world coordinates.
+export function flex(matrix: T.Matrix4, distance: (world: T.Vector3) => number, signal?: AbortSignal) {
+  const builder = createProceduralSculptBuilder({bakeAO:false, smoothNormalBlend:1});
+  const joints = [0,.4,.7].map((y,i) => {
+    const p = new T.Vector3(0,y,0).applyMatrix4(matrix);
+    return builder.joint(String(i), i-1, p.x,p.y,p.z);
+  });
+  builder.use(0).loft(0,0, [[0,.10],[.32,.09],[.4,.10],[.5,.09],[.7,.085],[.82,.08],[1,.055]],
+    0xabcabc, 12,0,0,true, {profile:{matrix, influences:[
+      [[0,1]], [[0,1]], [[0,.5],[1,.5]], [[1,1]], [[1,.5],[2,.5]], [[2,1]], [[2,1]],
+    ]}});
+  const rig = builder.build();
+  rig.root.updateMatrixWorld(true);
+  const axis = new T.Vector3(1,0,0).transformDirection(matrix);
+  const chain = createHingeChain(joints.map(i => ({joint:rig.boneList[i]!, axis, limits:[0,1.5]})));
+  const a = new T.Vector3(), b = a.clone(), p = a.clone();
+  const count = rig.mesh.geometry.getAttribute("position").count;
+  function clearance() {
+    let gap = Infinity;
+    for (let i=0; i<count; i++) {
+      const j = i%3===2 ? i-2 : i+1;
+      rig.mesh.getVertexPosition(i,a).applyMatrix4(rig.mesh.matrixWorld);
+      rig.mesh.getVertexPosition(j,b).applyMatrix4(rig.mesh.matrixWorld);
+      for (let k=0; k<4; k++) gap = Math.min(gap, distance(p.lerpVectors(a,b,k/4)));
+    }
+    return gap;
+  }
+  try {
+    const angles = chain.fit([.65,1.2,.9], clearance, 10, signal);
+    return {rig, angles, chain, clearance};
+  } catch (error) { rig.dispose(); throw error; }
 }
 
 export function bind(prop: T.Object3D, upper: T.Object3D, lower: T.Object3D, end: T.Object3D) {
@@ -88,6 +123,14 @@ Choose relief in the same units as span and mask it locally. For brushed metal u
 Preserve UV layout, color space and existing maps. For custom shaders use `createSurfaceStudy(mesh, (original, maps) => freshMaterial)` or `bakeSurfaceField(field)` and bind tangent normals, linear roughness G and optional metalness B explicitly. Reuse original textures without modifying them. Dispose only owned resources. Abort stale work and check the returned boolean. For a second angle use `createAssetReviewCamera(camera, subject).show(direction)` then restore on that handle. Use an independent camera for lens-mounted subjects.
 
 For static pieces with one material, `mergeStaticProps([{id, geometry, matrix}], {material})` preserves source ranges in `geometry.userData.pressmakeParts` as id/start/count in index entries. Keep distinct materials, extra shader attributes, editable pieces, skin and independently moving parts separate.
+
+For repeated rigid trim, reuse the same geometry and material objects. Sharing materials alone does not combine draws. For verified decorative leaves use `createInstancedDressing` from the world-dressing capability. Keep instance transforms current with `update(dirtyIds)`, retain `chunk.sources[instanceId]`, and keep actual interactive nodes independent. Compare first draw, steady frames, contacts and silhouette in the same shots before adopting.
+
+### Continuous branches and grip changes
+
+For several moving links, `flex` above uses `profile.influences` instead of a single blend. Each station names up to four joints with positive total weight. Transform joint origins and the profile into the same bind frame. Give separate branches their own axes, flexion stops, spacing, contact surfaces and closure timing. Bridge the branch roots into the parent with overlapping weighted transitions or an authored continuous skin. Turn the base and vary the support pose to expose hidden seams.
+
+Fit once per load in its intended grip frame. Use `chain.apply(angles, weight, fromAngles)` to replay a mix or omit the third argument to start at rest. The sampled sweep restores the previous pose, returns null for an obstructed start and throws on cancellation. A non-null pose may still miss the surface. Check the gap, the full blend and adjacent geometry before transferring. A narrow obstacle can fall between samples. Refine spacing, test posed triangles and inspect the real crop. Bound work to the relevant skin range. Cache compatible poses and invalidate on geometry, scale or bind changes. Restore with `chain.reset()` and dispose the rig on teardown.
 
 ### Contact and motion
 

@@ -71,6 +71,11 @@ export interface SculptLoftOptions {
    * bend continuously between the active bone and another joint. */
   readonly profile?: Pick<ProfileOptions, "power" | "maxChordError" | "maxSides"> & {
     readonly blend?: { bone: string | number; weights: readonly number[] };
+    /** Alternative to blend. Each ring has one to four [joint, weight] pairs.
+     * Weights are normalized, including both UV seam copies and cap centers. */
+    readonly influences?: readonly (readonly (readonly [string | number, number])[])[];
+    /** Transform local profile (after x/z offsets) to model-space bind coordinates. */
+    readonly matrix?: THREE.Matrix4;
   };
   /** Omit both start and end caps (shorthand for `capStart: false, capEnd: false`). */
   readonly openEnds?: boolean;
@@ -285,6 +290,7 @@ export interface SculptedRigHandle {
 }
 
 interface SculptVertex {
+  readonly skin?: { indices: number[]; weights: number[] } | undefined;
   readonly uv?: THREE.Vector2;
   readonly p: THREE.Vector3;
   readonly c: number;
@@ -836,7 +842,10 @@ export class ProceduralSculptBuilder {
       // Normalize skin weights cleanly so sum === 1.0
       const w1 = v.w;
       const w0 = 1 - w1;
-      if (w1 > 1e-5 && v.k !== this.activeBone) {
+      if (v.skin) {
+        this.skinIdx.push(...v.skin.indices);
+        this.skinWgt.push(...v.skin.weights);
+      } else if (w1 > 1e-5 && v.k !== this.activeBone) {
         this.skinIdx.push(this.activeBone, v.k, 0, 0);
         this.skinWgt.push(w0, w1, 0, 0);
       } else {
@@ -914,25 +923,63 @@ export class ProceduralSculptBuilder {
     const capStart = options?.capStart ?? !openEnds;
     const capEnd = options?.capEnd ?? !openEnds;
     if (options?.profile) {
-      const { blend, ...profile } = options.profile;
+      const { blend, influences, matrix, ...profile } = options.profile;
+      if (influences && (blend || influences.length !== rings.length)) {
+        throw new RangeError("Choose one skinning method with one entry per ring");
+      }
+      const skins = influences && Array.from(influences, row => {
+        if (!row?.length || row.length > 4) throw new RangeError("Expected one to four profile influences");
+        const indices: number[] = [], weights: number[] = [];
+        let sum = 0;
+        for (const [joint, weight] of row) {
+          const index = typeof joint === "number" ? joint : this.resolveBoneIndex(joint);
+          if (!Number.isInteger(index) || !this.bones[index] || index > 65535 || indices.includes(index) ||
+              !(weight >= 0 && Number.isFinite(weight))) throw new RangeError("Invalid profile influence");
+          indices.push(index);
+          weights.push(weight);
+          sum += weight;
+        }
+        if (!sum || !Number.isFinite(sum)) throw new RangeError("Invalid total profile weight");
+        while (indices.length < 4) { indices.push(0); weights.push(0); }
+        return { indices, weights: weights.map(value => value / sum) };
+      });
+      const det = matrix?.determinant() ?? 1;
+      if (matrix && (!Number.isFinite(det) || !det || !matrix.elements.every(Number.isFinite) ||
+          matrix.elements[3] || matrix.elements[7] || matrix.elements[11] || matrix.elements[15] !== 1)) {
+        throw new RangeError("Expected an invertible affine transform");
+      }
       if (blend && (blend.weights.length !== rings.length ||
           !blend.weights.every(w => w >= 0 && w <= 1))) throw new RangeError("Expected one weight per station");
       const secondary = blend ? this.resolveBoneIndex(blend.bone) : 0;
       const { geometry, stations } = buildProfile(rings, { ...profile, sides, phase, capStart, capEnd });
+      if (x !== 0 || z !== 0) geometry.translate(x, 0, z);
+      if (matrix) geometry.applyMatrix4(matrix);
       const pos = geometry.getAttribute("position"), uv = geometry.getAttribute("uv");
       const normal = geometry.getAttribute("normal");
       const verts = stations.map((i, j) => {
         const ring = rings[i]!;
         return {
-          ...this.makeVert(x + pos.getX(j), pos.getY(j), z + pos.getZ(j), ring[5] ?? color, ring[6] ?? glimmer,
+          skin: skins?.[i],
+          ...this.makeVert(pos.getX(j), pos.getY(j), pos.getZ(j), ring[5] ?? color, ring[6] ?? glimmer,
             smoothNormals ? new THREE.Vector3().fromBufferAttribute(normal, j) : null,
             secondary, blend?.weights[i] ?? 0),
           uv: new THREE.Vector2(uv.getX(j), uv.getY(j)),
         };
       });
       const indices = geometry.index!;
+      // Translations or extreme scales can collapse an otherwise sound profile
+      // in Float32. Validate the complete transformed mesh before emitting any of it.
+      if (matrix || x !== 0 || z !== 0) {
+        for (let i = 0; i < indices.count; i += 3) {
+          const a = verts[indices.getX(i)]!.p, b = verts[indices.getX(i + 1)]!.p, c = verts[indices.getX(i + 2)]!.p;
+          const area = this.tmpE1.subVectors(b, a).cross(this.tmpE2.subVectors(c, a)).lengthSq();
+          if (!area || !Number.isFinite(area)) throw new RangeError("Collapsed profile transform");
+        }
+      }
       for (let i = 0; i < indices.count; i += 3) {
-        this.emitTri(verts[indices.getX(i)]!, verts[indices.getX(i + 1)]!, verts[indices.getX(i + 2)]!);
+        const a = verts[indices.getX(i)]!, b = verts[indices.getX(i + 1)]!, c = verts[indices.getX(i + 2)]!;
+        if (det < 0) this.emitTri(a, c, b);
+        else this.emitTri(a, b, c);
       }
       geometry.dispose();
       return this;
