@@ -77,7 +77,7 @@ export function bind(prop: T.Object3D, upper: T.Object3D, lower: T.Object3D, end
       const before = carrier.measure(socket, fit);
       return { before, accepted: carrier.hold(socket, fit) };
     },
-    follow: carrier.update, release: carrier.release,
+    follow: carrier.update, release: carrier.release, inspectPad: carrier.inspectPad,
     reset() { carrier.release(); limb.reset(); },
   };
 }
@@ -97,4 +97,4 @@ Call `retargetMotionClip(clip, sourceRoot, targetRoot, [{source, target}])` in r
 
 On exact playOneShot markers, check `transfer(socket, {grip, gripRotation, maxGapWorld, maxAngle})` for the incoming holder. Match the second pad before switching. Rejection leaves the original holder active. Advance simulation ownership only on success. Then release the outgoing support independently. Release preserves the last pose in the prop parent. Use a stable parent and hand velocity to simulation. Reset on interruption, teleport or restart and restore authored poses. Avoid double-firing cues.
 
-Inspect extreme poses for wrist and pad clearance, changing link lengths and sudden orientation flips. For an authored inner volume, transform posed vertices via `mesh.getVertexPosition(i,p)`, `mesh.localToWorld(p)`, then `prop.worldToLocal(p)` before checking `inner.containsPoint(p)`. Sample suspect parts on inspection ticks only. A vertex test can miss crossing edges. Interior overlap can be hidden. Compare the gameplay crop with a second angle and check visible penetration separately.
+Inspect extreme poses for wrist and pad clearance, changing link lengths and sudden orientation flips. After updating matrices and the skeleton, call `inspectPad(mesh, innerBox, range)` on a suspect part. Use a conservative prop-local Box3 inside the solid, excluding rounded edges and gaps. Omit range for the whole mesh or pass a part range from pressmakeParts. Check overlaps and firstTriangle. Null means unavailable. This tests posed triangles, including edge crossings, without GPU-only displacement or occlusion. Sample on inspection ticks only. Split large surfaces into ranges and stop on cancellation. Compare the gameplay crop with a second angle and check visible penetration separately.

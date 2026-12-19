@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import * as T from "three";
-import { createProfileGeometry, createProceduralSculptBuilder, type SculptLoftRingSpec } from "./index.js";
+import { createSocketFollower, createProfileGeometry, createProceduralSculptBuilder, type SculptLoftRingSpec } from "./index.js";
 
 const rows: SculptLoftRingSpec[] = [[0, 0.3, 0.14], [0.05, 0.34, 0.17], [1, 0.22, 0.15, 0.08, -0.05], [1.04, 0.2, 0.14, 0.08, -0.05]];
 it.each([true, false])("has outward windings, nonzero areas, continuous side normals and planar caps descending=%s", reverse => {
@@ -67,5 +67,24 @@ it("skins an unbroken bend across rings in a mixed sculpt without stretching eit
     expect(rig.mesh.getVertexPosition(i, new T.Vector3()).distanceTo(point.lerp(bent, w.getY(i)))).toBeLessThan(1e-6);
   }
   expect(bridge).toBeGreaterThan(0);
+  rig.dispose();
+});
+
+it("preserves independent bone ranges and uses deformed vertices for contact inspection", () => {
+  const b = createProceduralSculptBuilder({ bakeAO: false });
+  b.joint("pivot", -1, 0, 0, 0);
+  b.ball(0, 0, 0, .1, .1, .1, 0xffffff);
+  b.joint("moving", "pivot", 0, 0, 0);
+  b.loft(0, 0, [[.5, .1], [1, .1]], 0xffffff, 8, 0, 0, true, { profile: {} });
+  const rig = b.build();
+  const { pressmakeParts: parts } = rig.mesh.geometry.userData;
+  expect(parts.map((p: { id: string }) => p.id)).toEqual(["pivot", "moving"]);
+  const follower = createSocketFollower(new T.Group());
+  const vol = new T.Box3(new T.Vector3(-.8, -.2, -.2), new T.Vector3(-.7, .2, .2));
+  rig.root.updateMatrixWorld(true);
+  expect(follower.inspectPad(rig.mesh, vol, parts[1])?.overlaps).toBe(0);
+  rig.bones.moving!.rotation.z = Math.PI / 2;
+  rig.root.updateMatrixWorld(true);
+  expect(follower.inspectPad(rig.mesh, vol, parts[1])?.overlaps).toBeGreaterThan(0);
   rig.dispose();
 });

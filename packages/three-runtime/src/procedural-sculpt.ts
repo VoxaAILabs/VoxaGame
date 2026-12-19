@@ -708,6 +708,7 @@ export class ProceduralSculptBuilder {
   private readonly glimmerAttr: number[] = [];
   private readonly polishAttr: number[] = [];
   private readonly bones: SculptBoneDef[] = [];
+  private readonly ranges: { bone: number; start: number; count: number }[] = [];
   private readonly boneIndexByName = new Map<string, number>();
 
   private activeBone = 0;
@@ -793,6 +794,10 @@ export class ProceduralSculptBuilder {
     this.tmpFaceN.crossVectors(this.tmpE1.subVectors(b.p, a.p), this.tmpE2.subVectors(c.p, a.p));
     if (this.tmpFaceN.lengthSq() < 1e-14 && !a.uv) return;
     this.tmpFaceN.normalize();
+
+    const range = this.ranges.at(-1);
+    if (range?.bone === this.activeBone) range.count += 3;
+    else this.ranges.push({ bone: this.activeBone, start: this.pos.length / 3, count: 3 });
 
     const refHeight = this.heightReferenceY ?? Math.max(0.5, (this.bones[0]?.y ?? 1) * 1.91);
     const verts = [a, b, c] as const;
@@ -1358,6 +1363,11 @@ export class ProceduralSculptBuilder {
     geometry.setAttribute("position", new THREE.Float32BufferAttribute(posCopy, 3));
     geometry.setAttribute("normal", new THREE.Float32BufferAttribute(normCopy, 3));
     if (this.uv) geometry.setAttribute("uv", new THREE.Float32BufferAttribute(this.uv, 2));
+    if (this.ranges.length > 1) {
+      geometry.userData.pressmakeParts = this.ranges.map(({ bone, start, count }) => ({
+        id: this.bones[bone]!.name || String(bone), start, count,
+      }));
+    }
     geometry.setAttribute("color", new THREE.Float32BufferAttribute(colCopy, 3));
     geometry.setAttribute("glimmer", new THREE.Float32BufferAttribute(glimmerCopy, 1));
     geometry.setAttribute("polish", new THREE.Float32BufferAttribute(this.polishAttr.slice(), 1));

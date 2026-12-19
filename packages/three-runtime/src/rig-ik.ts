@@ -505,13 +505,13 @@ export interface SocketFit {
 export function createSocketFollower(prop: THREE.Object3D, grip = new THREE.Vector3(), gripRotation = new THREE.Quaternion()) {
   let held: THREE.Object3D | undefined;
   let activeGrip = grip, activeRotation = gripRotation;
-  const position = new THREE.Vector3(), offset = position.clone();
+  const position = new THREE.Vector3(), offset = position.clone(), offsetTarget = position.clone();
   const rotation = new THREE.Quaternion(), q = rotation.clone();
   const relative = new THREE.Matrix4(), basis = relative.clone();
   function fit(socket: THREE.Object3D, point: THREE.Vector3, frame: THREE.Quaternion) {
     if (!prop.matrixAutoUpdate || descendant(socket, prop) || !(frame.lengthSq() > 0) ||
         !Number.isFinite(frame.lengthSq()) || !Number.isFinite(prop.scale.lengthSq()) ||
-        Math.min(prop.scale.x, prop.scale.y, prop.scale.z) <= 0) return false;
+        !prop.scale.x || !prop.scale.y || !prop.scale.z) return false;
     socket.updateWorldMatrix(true, false);
     relative.identity();
     if (prop.parent) {
@@ -537,9 +537,41 @@ export function createSocketFollower(prop: THREE.Object3D, grip = new THREE.Vect
     const angle = rotation.angleTo(prop.quaternion);
     return Number.isFinite(gapWorld + angle) ? { gapWorld, angle } : null;
   }
-  const offsetTarget = position.clone();
   return {
     measure,
+    /** Author inspection only. Check posed triangles against a conservative prop-local
+     * interior. This includes crossings with no vertex inside. A hit is geometric,
+     * visibility must be checked in the shot. Pass draw-entry ranges to inspect
+     * selected parts or amortize large meshes. Null means unsupported or invalid. */
+    inspectPad(mesh: THREE.Mesh, interior: THREE.Box3, range?: { start: number; count: number }) {
+      const geometry = mesh.geometry, index = geometry.index;
+      const pos = geometry.getAttribute("position");
+      if (!pos || "isInstancedMesh" in mesh || "isBatchedMesh" in mesh || interior.isEmpty() ||
+          !Number.isFinite(interior.min.lengthSq() + interior.max.lengthSq())) return null;
+      const total = index?.count ?? pos.count;
+      const { start, count } = range ?? { start: 0, count: total };
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) || start < 0 || count <= 0 ||
+          start % 3 || count % 3 || start + count > total) return null;
+      mesh.updateWorldMatrix(true, false);
+      prop.updateWorldMatrix(true, false);
+      const transform = prop.matrixWorld.clone().invert().multiply(mesh.matrixWorld);
+      const determinant = transform.determinant();
+      if (!determinant || !Number.isFinite(determinant)) return null;
+      const tri = new THREE.Triangle();
+      function read(i: number, v: THREE.Vector3) {
+        mesh.getVertexPosition(index ? index.getX(i) : i, v).applyMatrix4(transform);
+        return Number.isFinite(v.lengthSq());
+      }
+      let overlaps = 0, firstTriangle: number | null = null;
+      for (let i = start; i < start + count; i += 3) {
+        if (!read(i, tri.a) || !read(i + 1, tri.b) || !read(i + 2, tri.c)) return null;
+        if (interior.intersectsTriangle(tri)) {
+          firstTriangle ??= i / 3;
+          overlaps++;
+        }
+      }
+      return { checked: count / 3, overlaps, firstTriangle };
+    },
     hold(socket: THREE.Object3D, options: SocketFit = {}) {
       const error = measure(socket, options);
       if (!error || !(error.gapWorld <= (options.maxGapWorld ?? Infinity)) ||

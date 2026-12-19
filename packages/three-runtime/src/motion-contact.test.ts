@@ -241,3 +241,24 @@ it("samples a replacement clip at its own boundary inside the original update, e
   graph.update(1);
   expect(graph.getTelemetry().isOneShotActive).toBe(false);
 });
+
+it("detects a crossing even with every vertex outside, distinguishes an invalid range and follows pose changes", () => {
+  const prop = new T.Group(), root = new T.Group(), geo = new T.BufferGeometry();
+  root.add(prop);
+  root.scale.set(-1, 3, .2);
+  root.rotation.set(.2, -.3, .45);
+  root.position.set(-5, 4, 32);
+  geo.setAttribute("position", new T.Float32BufferAttribute([-2,-2,0, 2,-2,0, 0,2,0, -2,-2,1, 2,-2,1, 0,2,1], 3));
+  geo.setIndex([3,4,5,0,1,2]);
+  const mesh = new T.Mesh(geo);
+  root.add(mesh);
+  const inner = new T.Box3(v(-.1,-.1,-.1), v(.1,.1,.1));
+  const follower = createSocketFollower(prop);
+  expect(follower.inspectPad(mesh, inner)).toEqual({ checked: 2, overlaps: 1, firstTriangle: 1 });
+  expect(follower.inspectPad(mesh, inner, { start: 0, count: 3 })?.overlaps).toBe(0);
+  expect(follower.inspectPad(mesh, inner, { start: 2, count: 3 })).toBeNull();
+  mesh.position.z = .5;
+  expect(follower.inspectPad(mesh, inner)?.overlaps).toBe(0);
+  prop.scale.z = 0;
+  expect(follower.inspectPad(mesh, inner)).toBeNull();
+});
