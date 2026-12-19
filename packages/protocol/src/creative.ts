@@ -517,6 +517,36 @@ export const ExperienceProbeSchema = z.object({
 }).strict();
 export type ExperienceProbe = z.infer<typeof ExperienceProbeSchema>;
 
+/** Optional close inspection, independent of the mandatory playable probe.
+ * Earlier inputs establish the state. The last control is the action under test.
+ * Only explicitly listed viewports are authorized. */
+export const ActionProbeSchema = z.object({
+  id: z.string().trim().min(1).max(96),
+  action: ExperienceProbeSchema.shape.action,
+  expected: ExperienceProbeSchema.shape.expected,
+  desktop: ExperienceProbeSchema.shape.desktop.optional(),
+  mobile: mobileReplaySequence.optional(),
+  "mobile-landscape": mobileReplaySequence.optional(),
+  mode: z.enum(["motion", "discrete"]).optional(),
+  precondition: replayCondition.optional(),
+  contact: replayCondition.optional(),
+  outcome: replayCondition.optional(),
+  anchor: z.enum(["held", "released"]).optional(),
+  peakMs: z.number().int().min(0).max(10000).optional(),
+  observeMs: z.number().int().min(100).max(5000).optional(),
+}).strict().superRefine((probe, ctx) => {
+  const issue = (message: string) => ctx.addIssue({ code: "custom", message });
+  const paths = [probe.desktop, probe.mobile, probe["mobile-landscape"]].filter(Boolean);
+  if (!paths.length) issue("Declare the actual input sequence for at least one viewport");
+  if (paths.some(path => path?.at(-1)?.type === "wait")) issue("End with an input. Use observeMs after release");
+  if (probe.mode === "discrete" && (probe.anchor || probe.contact || probe.peakMs !== undefined)) {
+    issue("Discrete state changes have no intermediate pose");
+  }
+});
+export type ActionProbe = z.infer<typeof ActionProbeSchema>;
+export const ActionProbesSchema = z.array(ActionProbeSchema).max(6)
+  .refine(items => new Set(items.map(p => p.id)).size === items.length, "Use distinct action ids");
+
 export const TerminalOutcomeKindSchema = z.enum(["cleared", "failed"]);
 export type TerminalOutcomeKind = z.infer<typeof TerminalOutcomeKindSchema>;
 
@@ -1051,6 +1081,7 @@ export const DesignConstraintsSchema = z
     /** Optional full Game Director Specification locked from Plan Mode or first-turn bootstrap. */
     directorSpec: DirectorSpecSchema.optional(),
     experienceProbe: ExperienceProbeSchema.optional(),
+    actionProbes: ActionProbesSchema.optional(),
     /** Optional terminal reachability contract (`finite` requires real outcome + single dialog + clean restart; `endless` skips terminal probe). */
     terminalPlaytest: TerminalPlaytestSchema.optional(),
     /** Optional top-level genre anchor (mirrors directorSpec.genreAnchor for non-plan bootstraps). */

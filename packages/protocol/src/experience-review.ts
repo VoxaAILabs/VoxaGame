@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { assertSafeRelativePosixPath, isValidSha256Hex } from "./codec.js";
-import { ExperienceProbeSchema } from "./creative.js";
+import { ActionProbesSchema, ExperienceProbeSchema } from "./creative.js";
+import { ActionEvidenceSchema } from "./action-evidence.js";
 
 // Host input only. Project files and model replies cannot grant audio permission.
 export const ExperienceReviewRequestSchema = z.object({
@@ -9,6 +10,9 @@ export const ExperienceReviewRequestSchema = z.object({
   coreLoop: z.string().optional(),
   keyChoices: z.array(z.string()).readonly().optional(),
   alternative: ExperienceProbeSchema.optional(),
+  actionProbes: ActionProbesSchema.optional(),
+  /** Host permission to inspect corroborated legacy controls. Never inferred from page data. */
+  discoverActions: z.boolean().optional(),
 }).strict();
 export type ExperienceReviewRequest = z.infer<typeof ExperienceReviewRequestSchema>;
 
@@ -82,7 +86,13 @@ export const ExperienceReviewViewSchema = z.object({
 export const ExperienceReviewSchema = z.object({
   version: z.literal(1), artifactDigestHex: digest, seed: number.int().safe(), sceneId: z.string().min(1),
   intentDigestHex: digest.optional(),
-  views: z.array(ExperienceReviewViewSchema).min(1),
-});
+  views: z.array(ExperienceReviewViewSchema).max(3),
+  actions: z.array(ActionEvidenceSchema).min(1).max(18).optional(),
+  actionsDigestHex: digest.optional(),
+  sourceRev: digest.optional(),
+}).refine(r => !!(r.views.length || r.actions) && !!r.actions === !!r.actionsDigestHex &&
+  (!r.actions || (!!r.intentDigestHex && r.actions.every(a => a.status !== "observed" || r.sourceRev) &&
+    new Set(r.actions.map(a => JSON.stringify([a.id, a.viewportId]))).size === r.actions.length)),
+"Missing or duplicate action evidence binding");
 export type ExperienceReview = z.infer<typeof ExperienceReviewSchema>;
 export type ExperienceReviewView = z.infer<typeof ExperienceReviewViewSchema>;
