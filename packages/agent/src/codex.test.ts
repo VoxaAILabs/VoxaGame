@@ -2335,13 +2335,23 @@ rl.on("line", (line) => {
     send({ id: msg.id, result: { config: { mcp_servers: { blender_mcp: {} } } } });
     return;
   }
-  if (msg.method === "skills/extraRoots/set" || msg.method === "skills/list") {
+  if (msg.method === "skills/list") {
+    send({ id: msg.id, result: { data: [{ cwd: msg.params.cwds[0], errors: [],
+      skills: [{ path: process.argv[1], scope: "user" }] }] } });
+    return;
+  }
+  if (msg.method === "skills/extraRoots/set") {
     send({ id: msg.id, result: {} });
     return;
   }
   if (msg.method === "thread/start") {
     startCapture = {
       ephemeral: msg.params?.ephemeral,
+      detached: msg.params?.environments?.length === 0 && msg.params?.runtimeWorkspaceRoots?.length === 0,
+      skillDisabled: msg.params.config["skills.config"]?.[0]?.enabled === false,
+      noContext: msg.params.config.include_environment_context === false,
+      noCodeHost: msg.params.config["features.code_mode_host"] === false && process.argv.includes("features.code_mode_host=false"),
+      rawEvents: msg.params.experimentalRawEvents,
       shell: msg.params?.config?.["features.shell_tool"],
       root: msg.params.config.permissions[msg.params.permissions].filesystem[":root"],
       permissions: msg.params?.permissions,
@@ -2353,7 +2363,9 @@ rl.on("line", (line) => {
     send({
       id: msg.id,
       result: {
-        thread: { id: "thr_text_1" },
+        instructionSources: process.argv.includes("inherited") ? ["AGENTS.md"] : [],
+        runtimeWorkspaceRoots: [],
+        thread: { id: "thr_text_1", environments: [], ephemeral: true },
         activePermissionProfile: { id: msg.params?.permissions },
         sandbox: { type: "readOnly", networkAccess: false },
       },
@@ -2362,6 +2374,8 @@ rl.on("line", (line) => {
   }
   if (msg.method === "turn/start") {
     send({ id: msg.id, result: { turn: { id: "turn_text_1" } } });
+    if (process.argv.includes("hidden-tool")) send({ method: "rawResponseItem/completed",
+      params: { threadId: "thr_text_1", turnId: "turn_text_1", item: { type: "custom_tool_call", name: "exec" } } });
     send({ method: "item/started", params: { threadId: "thr_text_1", turnId: "turn_text_1", item: { type: "userMessage", id: "input" } } });
     send({ method: "item/agentMessage/delta", params: { threadId: "thr_text_1", turnId: "turn_text_1", delta: JSON.stringify({ ...startCapture, images: msg.params.input.filter(i => i.type === "image").length, turnEffort: msg.params?.effort }) } });
     send({ method: "turn/completed", params: { threadId: "thr_text_1", turn: { id: "turn_text_1", status: "completed" } } });
@@ -2453,16 +2467,30 @@ rl.on("line", (line) => {
         blindReview: true, modelId: "gpt-6.2-sol", sandboxBaseDir: path.join(tempDir, "blind-sandbox"),
         spawnSpec: { command: process.execPath, args: [serverScript] },
       });
-      const result = await critic.run({
+      const reviewRequest: Parameters<typeof critic.run>[0] = {
         mode: "text", attemptId: "anonymous", workspaceDir: ws, userPrompt: "JSON", systemPrompt: "BLIND",
         command: { commandId: "anonymous", kind: "create", projectId: "anonymous", prompt: "JSON",
           expectedRevision: 0, expectedCasVersion: 0, workerEpoch: 1, createdAt: new Date().toISOString(),
           expiresAt: "2099-01-01T00:00:00.000Z" },
         userAttachments: Array.from({ length: 24 }, (_, i) => ({ id: String(i), mediaType: "image/png",
           dataUrl: "data:image/png;base64," + makeRealPng().toString("base64") })),
+      };
+      const inherited = new CodexCodingSession({
+        blindReview: true, modelId: "gpt-6.2-sol", sandboxBaseDir: path.join(tempDir, "inherited"),
+        spawnSpec: { command: process.execPath, args: [serverScript, "inherited"] },
       });
+      const refused = await inherited.run(reviewRequest);
+      expect(refused.settled).toBe(false);
+      expect(refused.errorMessage).toMatch(/isolation/i);
+      const tool = new CodexCodingSession({
+        blindReview: true, modelId: "gpt-6.2-sol", sandboxBaseDir: path.join(tempDir, "hidden-tool"),
+        spawnSpec: { command: process.execPath, args: [serverScript, "hidden-tool"] },
+      });
+      expect((await tool.run(reviewRequest)).settled).toBe(false);
+      const result = await critic.run(reviewRequest);
       expect(result.settled, result.errorMessage).toBe(true);
       expect(JSON.parse(result.finalText)).toMatchObject({ ephemeral: true, shell: false, images: 24,
+        detached: true, skillDisabled: true, noContext: true, noCodeHost: true, rawEvents: true,
         dynamicTools: [], webSearch: "disabled", blenderEnabled: false, developerInstructions: "BLIND" });
     } finally {
       await pool.disposeAll();

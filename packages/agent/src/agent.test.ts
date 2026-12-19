@@ -61,7 +61,7 @@ describe("@pressmake/agent — Pi SDK 1.3.0 isolated resources, tools, cancel, 5
     ].join("\n");
     const server = new CodexAppServer(process.execPath, workspaceDir, {}, {}, {
       command: process.execPath,
-      args: ["-e", program],
+      args: ["-e", program, "--"],
     });
     try {
       const result = server.request("fixture");
@@ -71,6 +71,39 @@ describe("@pressmake/agent — Pi SDK 1.3.0 isolated resources, tools, cancel, 5
       await server.stop();
     }
   });
+
+  it.each(["exact", "changed", "wrong thread", "wrong turn", "other item", "later"])(
+    "bounds large multimodal input echoes to the current Codex turn (%s)", async scenario => {
+      const program = [
+        "require('node:readline').createInterface({input:process.stdin}).once('line', line => {",
+        "  const {id, params:{threadId,input}}=JSON.parse(line);",
+        "  const scenario=" + JSON.stringify(scenario) + ";",
+        "  if (scenario==='changed') input[0].url=input[0].url.slice(0,-1)+'x';",
+        "  const item={type:scenario==='other item'?'agentMessage':'userMessage',content:input};",
+        "  const params={threadId:scenario==='wrong thread'?'other':threadId,turnId:'t',item};",
+        "  const emit=method=>process.stdout.write(JSON.stringify({method,params})+'\\n');",
+        "  process.stdout.write(JSON.stringify({method:'rawResponseItem/completed',params:{...params,item:{",
+        "    type:'message',role:'user',content:input.map(i=>({type:'input_image',image_url:i.url}))}}})+'\\n');",
+        "  if (scenario==='wrong turn') params.turnId='another';",
+        "  emit('item/started');emit('item/completed');",
+        "  if(scenario==='later')emit('item/completed');",
+        "  process.stdout.write(JSON.stringify({id,result:{ok:true}})+'\\n');",
+        "});",
+      ].join("\n");
+      const server = new CodexAppServer(process.execPath, workspaceDir, {}, { blindReview: true }, {
+        command: process.execPath, args: ["-e", program, "--"],
+      });
+      try {
+        const url = "data:image/png;base64," + "A".repeat(9 * 1024 * 1024);
+        const result = server.request("turn/start", { threadId: "review",
+          input: [{ type: "image", url }, { type: "image", url }] });
+        if (scenario === "exact") await expect(result).resolves.toEqual({ ok: true });
+        else await expect(result).rejects.toThrow(/stdout frame exceeded 16 MiB/);
+      } finally {
+        await server.stop();
+      }
+    },
+  );
 
   it("loads all ten built-in YAML skills and exposes only the staged catalog to Pi", async () => {
     const studioSkillsDir = fileURLToPath(new URL("../skills/", import.meta.url));

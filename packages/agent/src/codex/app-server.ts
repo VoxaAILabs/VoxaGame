@@ -1,12 +1,12 @@
 import { settleProcessGroup } from "../settle-process-group.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { accessSync, constants, lstatSync, realpathSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { scrubMediaProviderText, type CodexDiscoveryStatus, type CodexModelInfo } from "@pressmake/protocol";
+import { MAX_VISUAL_REVIEW_BYTES, MAX_VISUAL_REVIEW_FRAMES, scrubMediaProviderText, type CodexDiscoveryStatus, type CodexModelInfo } from "@pressmake/protocol";
 import { executionPolicyArgs, matchesExecutionPolicy, shellProbe, type ExecutionPolicy } from "./execution-policy.js";
 import { redactSecrets } from "../redact.js";
 import {
@@ -111,6 +111,7 @@ export interface CodexProcessDiagnostic {
 }
 
 export interface CodexAppServerHandlers {
+  blindReview?: boolean;
   context?: { runId: string; stage: string; cwd: string; pooled: boolean };
   onDiagnostic?: (diagnostic: CodexProcessDiagnostic) => void;
   onNotification?: (method: string, params: Record<string, unknown>) => void;
@@ -243,6 +244,11 @@ export class CodexAppServer {
   private stdoutEofTimer: NodeJS.Timeout | null = null;
   private stopPromise: Promise<void> | null = null;
   private static readonly MAX_STDOUT_FRAME_BYTES = 16 * 1024 * 1024;
+  // The CLI echoes inline images in user messages and optional raw events.
+  // Exempt only those exact bytes, once per notification on this turn.
+  private imageEcho: {
+    requestId: number; threadId: string; turnId?: string; bytes: number; hashes: string[]; started: boolean; raw: boolean;
+  } | undefined;
 
   constructor(
     private readonly binaryPath: string,
@@ -259,7 +265,11 @@ export class CodexAppServer {
       .filter(([name]) => /token|secret|password|credential|api[_-]?key/i.test(name))
       .map(([, value]) => value);
     const cmd = spawnSpec?.command ?? binaryPath;
+    // The code host is initialized at process start. A thread override alone
+    // cannot prevent native tool execution in a detached visual review.
     const args = [...(spawnSpec?.args ?? ["app-server"]),
+      ...(handlers.blindReview ? ["-c", "features.code_mode_host=false", "-c", "features.plugins=false",
+        "-c", "features.apps=false", "-c", "features.hooks=false", "-c", "features.js_repl=false"] : []),
       ...Object.keys(delegationConfig).flatMap(key => ["-c", key + "=false"]),
       ...(startupPolicy ? executionPolicyArgs(startupPolicy) : [])];
     const spawnEnv =
@@ -440,9 +450,10 @@ export class CodexAppServer {
   private flushTrailingStdout(): void {
     if (this.stdoutParts.length === 0) return;
     const line = this.stdoutParts.join("").trim();
+    const oversized = this.stdoutBytes > CodexAppServer.MAX_STDOUT_FRAME_BYTES;
     this.stdoutParts.length = 0;
     this.stdoutBytes = 0;
-    if (line) this.handleLine(line);
+    if (line || oversized) this.handleLine(line, oversized);
   }
 
   private consumeStdout(chunk: string): void {
@@ -450,32 +461,71 @@ export class CodexAppServer {
     for (const [index, part] of parts.entries()) {
       if (this.closed) return;
       this.stdoutBytes += Buffer.byteLength(part);
-      if (this.stdoutBytes > CodexAppServer.MAX_STDOUT_FRAME_BYTES) {
-        this.stdoutParts.length = 0;
-        this.stdoutBytes = 0;
-        this.failAll("Codex app-server stdout frame exceeded 16 MiB limit");
-        void this.stop();
-        return;
+      if (this.stdoutBytes > CodexAppServer.MAX_STDOUT_FRAME_BYTES + (this.imageEcho?.bytes ?? 0)) {
+        return this.rejectOversizedFrame();
       }
       if (part) this.stdoutParts.push(part);
       if (index === parts.length - 1) break;
-      const line = this.stdoutParts.join("").trim();
-      this.stdoutParts.length = 0;
-      this.stdoutBytes = 0;
-      if (line) this.handleLine(line);
+      this.flushTrailingStdout();
     }
   }
 
-  private handleLine(line: string): void {
-    let msg: Record<string, unknown>;
+  private rejectOversizedFrame(): void {
+    this.stdoutParts.length = 0;
+    this.stdoutBytes = 0;
+    this.failAll("Codex app-server stdout frame exceeded 16 MiB limit");
+    void this.stop();
+  }
+
+  private expectImageEcho(requestId: number, params: Record<string, unknown>): void {
+    this.imageEcho = undefined;
+    if (typeof params.threadId !== "string" || !Array.isArray(params.input)) return;
+    const urls = params.input.filter(i => i?.type === "image").map(i => i.url);
+    if (!urls.length || urls.length > MAX_VISUAL_REVIEW_FRAMES ||
+        !urls.every(url => typeof url === "string" && url.startsWith("data:image/"))) return;
+    const bytes = urls.reduce((sum, url) => sum + Buffer.byteLength(url), 0);
+    // Allow for base64 padding and the data URL headers, without retaining the payload.
+    if (bytes > Math.ceil(MAX_VISUAL_REVIEW_BYTES / 3) * 4 + urls.length * 64) return;
+    this.imageEcho = { requestId, threadId: params.threadId, bytes, started: false, raw: false,
+      hashes: urls.map(url => createHash("sha256").update(url).digest("hex")) };
+  }
+
+  private handleLine(line: string, oversized: boolean): void {
+    let msg: Record<string, unknown> | undefined;
     try {
-      const parsed = JSON.parse(line);
-      const rec = asRecord(parsed);
-      if (!rec) return;
-      msg = rec;
+      msg = asRecord(JSON.parse(line));
     } catch {
-      return;
+      // Ignore malformed ordinary lines, never an oversized one.
     }
+    if (!msg) return oversized ? this.rejectOversizedFrame() : undefined;
+    const echo = this.imageEcho;
+    if (echo) {
+      if (msg.id === echo.requestId) {
+        const turnId = asRecord(asRecord(msg.result)?.turn)?.id;
+        if (typeof turnId === "string") echo.turnId = turnId;
+        else this.imageEcho = undefined;
+      }
+      const params = asRecord(msg.params);
+      const item = asRecord(params?.item);
+      const start = msg.method === "item/started";
+      const raw = this.handlers.blindReview && msg.method === "rawResponseItem/completed" &&
+        item?.type === "message" && item.role === "user";
+      const userEcho = msg.id === undefined && params?.threadId === echo.threadId &&
+        (raw || ((start || msg.method === "item/completed") && item?.type === "userMessage"));
+      if (oversized) {
+        if (!userEcho || (start && echo.started) || (raw && echo.raw) ||
+            !Array.isArray(item?.content) || typeof params?.turnId !== "string" || !params.turnId ||
+            (echo.turnId && echo.turnId !== params.turnId)) return this.rejectOversizedFrame();
+        echo.turnId = params.turnId;
+        const urls = item.content.filter(entry => entry?.type === (raw ? "input_image" : "image"))
+          .map(entry => raw ? entry.image_url : entry.url);
+        if (urls.length !== echo.hashes.length || urls.some((url, i) => typeof url !== "string" ||
+            createHash("sha256").update(url).digest("hex") !== echo.hashes[i])) return this.rejectOversizedFrame();
+      }
+      if (userEcho && raw) echo.raw = true;
+      if (userEcho && start) echo.started = true;
+      if ((userEcho && !start && !raw) || msg.method === "turn/completed") this.imageEcho = undefined;
+    } else if (oversized) return this.rejectOversizedFrame();
 
     const hasId = typeof msg.id === "number" || typeof msg.id === "string";
     const hasMethod = typeof msg.method === "string";
@@ -563,6 +613,7 @@ export class CodexAppServer {
   }
 
   setHandlers(next: CodexAppServerHandlers): void {
+    this.imageEcho = undefined;
     this.handlers = next;
     if (next.context) {
       this.context = next.context;
@@ -647,6 +698,7 @@ export class CodexAppServer {
         reject,
         timer,
       });
+      if (method === "turn/start") this.expectImageEcho(id, params);
       this.sendRaw({ jsonrpc: "2.0", id, method, params });
     });
   }

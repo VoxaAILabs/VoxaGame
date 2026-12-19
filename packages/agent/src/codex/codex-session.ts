@@ -1012,6 +1012,7 @@ export class CodexCodingSession implements CodingSession {
       };
       const executable = process.platform === "darwin" ? resolved.realPath : resolved.path;
       const handlers = {
+        blindReview: this.options.blindReview === true,
         context: { runId: turnOptions?.runId ?? request.attemptId, stage: request.stageRouting?.stage ?? mode,
           cwd: realIsolatedWs, pooled: useServerPool },
         onDiagnostic: (event: CodexProcessDiagnostic) => { this.processExits.push(event); },
@@ -1126,6 +1127,11 @@ export class CodexCodingSession implements CodingSession {
           if (method === "error") {
             // The CLI owns reconnects. A transient error must never end a healthy turn.
             if (params.willRetry !== true) providerError = codexTurnError(params.error);
+            return;
+          }
+          // Native code-mode calls do not necessarily emit timeline items.
+          if (this.options.blindReview && method === "rawResponseItem/completed" && isToolItem(params.item)) {
+            rejectTool();
             return;
           }
           if (blind && (method === "item/started" || method === "item/completed")) {
@@ -1538,8 +1544,8 @@ export class CodexCodingSession implements CodingSession {
         project_root_markers: [],
         ...CODEX_ISOLATION_CONFIG,
         ...(blind ? { "features.shell_tool": false, "features.unified_exec": false,
-          "features.skills": false, "features.apply_patch_freeform": false,
-          "tools.view_image": false, "features.js_repl": false } : {}),
+          ...(!this.options.blindReview ? { "features.skills": false, "tools.view_image": false } : {}),
+          "features.apply_patch_freeform": false, "features.js_repl": false } : {}),
         "features.image_generation": allowInlineImages,
         "features.apps": false,
         "features.plugins": false,
@@ -1551,6 +1557,29 @@ export class CodexCodingSession implements CodingSession {
         } : {}),
         web_search: webSearchMode,
       };
+      if (this.options.blindReview) {
+        // A tool-free thread can still receive the CLI's skill catalog and
+        // absolute paths through default instructions. Disable every discovered
+        // skill for this thread only, including user and plugin entries.
+        const { data } = await server.request<{
+          data?: { cwd: string; errors: unknown[]; skills: { path: string }[] }[];
+        }>("skills/list", { cwds: [realIsolatedWs], forceReload: true }, 10_000);
+        const entry = data?.[0];
+        if (!entry || data?.length !== 1 || entry.cwd !== realIsolatedWs || !Array.isArray(entry.errors) ||
+            entry.errors.length || !Array.isArray(entry.skills) ||
+            entry.skills.some(s => typeof s.path !== "string" || !path.isAbsolute(s.path))) {
+          throw new Error("Cannot confirm review skill isolation");
+        }
+        Object.assign(config, {
+          "skills.config": entry.skills.map(skill => ({ path: skill.path, enabled: false })),
+          "features.code_mode_host": false, "features.browser_use": false, "features.computer_use": false,
+          "features.in_app_browser": false, "features.view_image": false, "features.remote_plugin": false,
+          "features.sleep_tool": false, "features.shell_snapshot": false,
+          include_environment_context: false, include_apps_instructions: false,
+          // Deny the entire filesystem without sending a list of personal denial paths.
+          permissions: { [profile]: { filesystem: { ":root": "none" }, network: { enabled: false } } },
+        });
+      }
       for (const name of Object.keys(asRecord(readCfg?.mcp_servers) ?? {})) {
         if (!/^[A-Za-z0-9_-]+$/.test(name)) {
           throw new Error(`Cannot safely scope Codex MCP server name "${name}"`);
@@ -1642,7 +1671,9 @@ export class CodexCodingSession implements CodingSession {
         let started: {
           model?: string;
           modelProvider?: string;
-          thread?: { id?: string; cwd?: string };
+          thread?: { id?: string; cwd?: string; environments?: unknown[]; ephemeral?: boolean };
+          instructionSources?: unknown[];
+          runtimeWorkspaceRoots?: unknown[];
           cwd?: string;
           approvalPolicy?: string;
           activePermissionProfile?: { id?: string } | null;
@@ -1707,6 +1738,11 @@ export class CodexCodingSession implements CodingSession {
             {
               cwd: realIsolatedWs,
               ephemeral: isReadOnlyMode,
+              ...(this.options.blindReview ? {
+                baseInstructions: "Review only the supplied images according to the rubric. Do not call tools. Return JSON.",
+                environments: [], runtimeWorkspaceRoots: [], selectedCapabilityRoots: [], useSearchMcp: false,
+                experimentalRawEvents: true, allowProviderModelFallback: false,
+              } : {}),
               approvalPolicy: "never",
               permissions: profile,
               ...(this.options.modelId ? { model: this.options.modelId } : {}),
@@ -1724,6 +1760,13 @@ export class CodexCodingSession implements CodingSession {
         }
         if (isReadOnlyMode) {
           requireCodexReadOnlySandbox(started, profile);
+          // Global instructions can survive project_doc_max_bytes=0. Verify the actual
+          // thread before sending the first image or any creator text.
+          if (this.options.blindReview && (started.thread?.ephemeral !== true ||
+              ![started.instructionSources, started.runtimeWorkspaceRoots, started.thread.environments]
+                .every(value => Array.isArray(value) && value.length === 0))) {
+            throw new Error("Cannot confirm independent visual review isolation");
+          }
         } else {
           if (started.approvalPolicy !== "never" || (started.cwd ?? started.thread?.cwd) !== realIsolatedWs ||
               [started.cwd, started.thread?.cwd].some(cwd => cwd !== undefined && cwd !== realIsolatedWs)) {
@@ -1862,6 +1905,7 @@ export class CodexCodingSession implements CodingSession {
         {
           threadId: activeThreadId,
           input: inputItems,
+          ...(this.options.blindReview ? { environments: [], runtimeWorkspaceRoots: [] } : {}),
           ...(effectiveEffort ? { effort: effectiveEffort } : {}),
           ...(effectiveServiceTier ? { serviceTier: effectiveServiceTier } : {}),
         },
