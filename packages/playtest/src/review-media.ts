@@ -55,7 +55,8 @@ export async function readActionMedia(root: string, action: ActionEvidence, sign
     const change = compareReviewPixels(first, image)!;
     if (change.fraction !== frame.changedFraction ||
         (action.status === "observed" && previous && (!change.visible ||
-          (previous !== first && !compareReviewPixels(previous, image)?.visible)))) {
+          (previous !== first && !compareReviewPixels(previous, image)?.visible))) ||
+        (action.diagnostics?.result === "distinct" && frame.role === "after" && !change.visible)) {
       throw Error("Action pixels disagree with evidence");
     }
     previous = image;
@@ -180,6 +181,108 @@ export function compareReviewPixels(first: Pixels, next: Pixels) {
   // counters and quantization noise from proof without requiring a fixed
   // fraction of the viewport (small, intentional pixel art is valid).
   return { fraction: count / (width * height), peak, region, visible: contrasting >= 4 };
+}
+
+export interface DifferentialPixels {
+  signalEnergy: number;
+  noiseEnergy: number;
+  excessEnergy: number;
+  signalRatio: number;
+  contrastingPixels: number;
+  distinct: boolean;
+}
+
+/** Local spatial difference-in-differences across matched active and idle frames.
+ * A dynamic background can move similarly in both runs and shift by a few ticks
+ * between sessions; taking the 3x3 neighborhood noise floor suppresses moving-edge
+ * jitter while preserving genuine local indicators and foreground transitions. */
+export function compareDifferentialPixels(
+  activeRef: Pixels, activeTarget: Pixels, idleRef: Pixels, idleTarget: Pixels,
+  activeBaseline: Pixels = activeRef, idleBaseline: Pixels = idleRef,
+): DifferentialPixels | undefined {
+  const { width, height } = activeRef;
+  if ([activeTarget, idleRef, idleTarget, activeBaseline, idleBaseline].some(
+    p => p.width !== width || p.height !== height)) return;
+  const size = Math.max(1, Math.ceil(Math.min(width, height) / 16));
+  const cols = Math.ceil(width / size), rows = Math.ceil(height / size);
+  const total = cols * rows;
+  const actE = new Float64Array(total), crsE = new Float64Array(total);
+  const pasE = new Float64Array(total), basE = new Float64Array(total);
+  const purePx = new Uint32Array(total);
+  const aRef = activeRef.pixels, aT = activeTarget.pixels, iRef = idleRef.pixels, iT = idleTarget.pixels;
+  const a0 = activeBaseline.pixels, i0 = idleBaseline.pixels;
+  const caRef = activeRef.channels, caT = activeTarget.channels, ciRef = idleRef.channels, ciT = idleTarget.channels;
+  const ca0 = activeBaseline.channels, ci0 = idleBaseline.channels;
+  for (let y = 0, idx = 0; y < height; y++) {
+    const row = Math.floor(y / size) * cols;
+    for (let x = 0; x < width; x++, idx++) {
+      const kr = idx * caRef, kT = idx * caT, mr = idx * ciRef, mT = idx * ciT, k0 = idx * ca0, m0 = idx * ci0;
+      const dAct = Math.abs(aT[kT]! - aRef[kr]!) + Math.abs(aT[kT + 1]! - aRef[kr + 1]!) + Math.abs(aT[kT + 2]! - aRef[kr + 2]!);
+      const dCrs = Math.abs(aT[kT]! - iT[mT]!) + Math.abs(aT[kT + 1]! - iT[mT + 1]!) + Math.abs(aT[kT + 2]! - iT[mT + 2]!);
+      const dPas = Math.abs(iT[mT]! - iRef[mr]!) + Math.abs(iT[mT + 1]! - iRef[mr + 1]!) + Math.abs(iT[mT + 2]! - iRef[mr + 2]!);
+      const dBas = Math.abs(a0[k0]! - i0[m0]!) + Math.abs(a0[k0 + 1]! - i0[m0 + 1]!) + Math.abs(a0[k0 + 2]! - i0[m0 + 2]!);
+      const cell = row + Math.floor(x / size);
+      actE[cell]! += dAct;
+      crsE[cell]! += dCrs;
+      pasE[cell]! += dPas;
+      basE[cell]! += dBas;
+      const sig = Math.min(dAct, dCrs);
+      const bg = Math.max(dPas, dBas);
+      if (sig >= 8 && sig >= bg + 8 && sig >= bg * 1.5) purePx[cell]!++;
+    }
+  }
+  const nbNoise = new Float64Array(total);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      let maxNoise = 0;
+      for (let dr = -1; dr <= 1; dr++) {
+        const rr = r + dr;
+        if (rr < 0 || rr >= rows) continue;
+        for (let dc = -1; dc <= 1; dc++) {
+          const cc = c + dc;
+          if (cc < 0 || cc >= cols) continue;
+          const cell = rr * cols + cc;
+          const v = Math.max(pasE[cell]!, basE[cell]!);
+          if (v > maxNoise) maxNoise = v;
+        }
+      }
+      nbNoise[r * cols + c] = maxNoise;
+    }
+  }
+  let best: DifferentialPixels | undefined;
+  const consider = (sig: number, bg: number, px: number) => {
+    const excess = sig - bg;
+    const ratio = (sig + 1) / (bg + 1);
+    const distinct = px >= 4 && excess > 0 && (bg === 0 ? sig >= 32 : ratio >= 1.5 && excess >= 32);
+    const cand: DifferentialPixels = {
+      signalEnergy: Math.round(sig),
+      noiseEnergy: Math.round(bg),
+      excessEnergy: Math.round(excess),
+      signalRatio: Number(ratio.toFixed(4)),
+      contrastingPixels: px,
+      distinct,
+    };
+    if (!best || (cand.distinct !== best.distinct ? cand.distinct : cand.excessEnergy > best.excessEnergy)) {
+      best = cand;
+    }
+  };
+  for (let i = 0; i < total; i++) {
+    consider(Math.min(actE[i]!, crsE[i]!), nbNoise[i]!, purePx[i]!);
+  }
+  // Allow tiny intentional pixel-art changes straddling a grid border to pool cleanly.
+  if (!best?.distinct && cols >= 2 && rows >= 2) {
+    for (let r = 0; r < rows - 1; r++) {
+      for (let c = 0; c < cols - 1; c++) {
+        const a = r * cols + c, b = a + 1, d = a + cols, e = d + 1;
+        consider(
+          Math.min(actE[a]! + actE[b]! + actE[d]! + actE[e]!, crsE[a]! + crsE[b]! + crsE[d]! + crsE[e]!),
+          nbNoise[a]! + nbNoise[b]! + nbNoise[d]! + nbNoise[e]!,
+          purePx[a]! + purePx[b]! + purePx[d]! + purePx[e]!,
+        );
+      }
+    }
+  }
+  return best ?? { signalEnergy: 0, noiseEnergy: 0, excessEnergy: 0, signalRatio: 1, contrastingPixels: 0, distinct: false };
 }
 
 export function cropOriginal(image: Pixels, region: Region) {

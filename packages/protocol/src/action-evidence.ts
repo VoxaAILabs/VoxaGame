@@ -56,6 +56,67 @@ export const ActionFrameSchema = media.extend({
 });
 export type ActionFrame = z.infer<typeof ActionFrameSchema>;
 
+export const ActionDifferentialMetricsSchema = z.object({
+  signalEnergy: finite.nonnegative(),
+  noiseEnergy: finite.nonnegative(),
+  excessEnergy: finite,
+  signalRatio: finite.nonnegative(),
+  contrastingPixels: count,
+  activePeak: finite.nonnegative(),
+  passivePeak: finite.nonnegative(),
+  distinct: z.boolean(),
+}).strict();
+export type ActionDifferentialMetrics = z.infer<typeof ActionDifferentialMetricsSchema>;
+
+export const ActionSelectionMetricsSchema = z.object({
+  candidateCount: count,
+  anchorMs: finite.nonnegative().optional(),
+  selectedAtMs: finite.optional(),
+  anchorDistanceMs: finite.nonnegative().optional(),
+  selectedExposureScore: finite.nonnegative().optional(),
+  anchorExposureScore: finite.nonnegative().optional(),
+  risingParts: count.optional(),
+  unclippedRisingParts: count.optional(),
+  clippedRisingParts: count.optional(),
+  promotedForExposure: z.boolean().optional(),
+}).strict();
+export type ActionSelectionMetrics = z.infer<typeof ActionSelectionMetricsSchema>;
+
+export const ActionFailureCodeSchema = z.enum([
+  "none",
+  "replay_unavailable",
+  "missing_source_rev",
+  "static_result",
+  "indistinct_result",
+  "missing_transition",
+  "missed_time_anchor",
+  "undeclared_outcome",
+  "invalid_telemetry",
+  "preexisting_contact",
+  "missing_outcome",
+  "preexisting_outcome",
+  "idle_setup_failed",
+  "idle_matched_outcome",
+  "idle_matched_contact",
+  "indistinct_transition_vs_idle",
+  "indistinct_result_vs_idle",
+]);
+export type ActionFailureCode = z.infer<typeof ActionFailureCodeSchema>;
+
+/** Separates causal outcome, intermediate visual transition, settled visual
+ * result and contact visibility (unverified by default in runtime captures). */
+export const ActionDiagnosticsSchema = z.object({
+  outcome: z.enum(["confirmed", "missing", "preexisting", "idle_matched", "undeclared", "invalid", "unverified"]),
+  transition: z.enum(["distinct", "missing", "indistinct", "not_applicable", "unverified"]),
+  result: z.enum(["distinct", "identical", "indistinct", "unverified"]),
+  contactVisibility: z.enum(["unverified", "not_applicable"]),
+  failureCode: ActionFailureCodeSchema.optional(),
+  transitionMetrics: ActionDifferentialMetricsSchema.optional(),
+  resultMetrics: ActionDifferentialMetricsSchema.optional(),
+  selection: ActionSelectionMetricsSchema.optional(),
+}).strict();
+export type ActionDiagnostics = z.infer<typeof ActionDiagnosticsSchema>;
+
 export const ActionEvidenceSchema = z.object({
   id: z.string().min(1).max(96), action: z.string().min(1).max(320), expected: z.string().min(1).max(500),
   viewportId: z.enum(["desktop", "mobile", "mobile-landscape"]), width: count.positive(), height: count.positive(),
@@ -64,9 +125,44 @@ export const ActionEvidenceSchema = z.object({
   planDigestHex: digest, inputs: z.array(ActionEdgeSchema).max(48),
   frames: z.array(ActionFrameSchema).max(3),
   idleCompared: z.boolean(), captures: count, elapsedMs: count,
+  diagnostics: ActionDiagnosticsSchema.optional(),
 }).superRefine((a, ctx) => {
   const fail = (message: string) => ctx.addIssue({ code: "custom", message });
-  if (a.status === "unavailable" && !a.frames.length && !a.inputs.length) return;
+  const diag = a.diagnostics;
+  const checkDiagnostics = () => {
+    if (!diag) return;
+    if (a.mode === "discrete" && (diag.transition !== "not_applicable" || diag.contactVisibility !== "not_applicable")) {
+      fail("Discrete action diagnostics must mark transition and contact visibility not_applicable");
+    }
+    if (a.mode === "motion" && diag.transition === "not_applicable") {
+      fail("Motion action diagnostics cannot mark transition not_applicable");
+    }
+    if (diag.outcome === "confirmed" && !a.idleCompared) {
+      fail("Confirmed outcome requires independent idle comparison");
+    }
+    const [b, p] = a.frames;
+    const e = a.frames.at(-1);
+    if (diag.result === "distinct" && (!a.idleCompared || a.frames.length < 2 || !b || !e ||
+        b.sha256Hex === e.sha256Hex || !e.changedFraction)) {
+      fail("Distinct result requires idle comparison and distinct before/after frames");
+    }
+    if (diag.transition === "distinct" && (!a.idleCompared || a.mode !== "motion" || a.frames.length !== 3 ||
+        !p || new Set(a.frames.map(f => f.sha256Hex)).size !== 3 || !p.changedFraction)) {
+      fail("Distinct transition requires idle comparison and three distinct ordered motion frames");
+    }
+    if (a.status === "observed") {
+      if (diag.outcome !== "confirmed" ||
+          (a.mode === "discrete" ? diag.result !== "distinct" : (diag.transition !== "distinct" ||
+            diag.result === "identical" || diag.result === "unverified")) ||
+          (diag.failureCode !== undefined && diag.failureCode !== "none")) {
+        fail("Observed action diagnostics disagree with observed status");
+      }
+    }
+  };
+  if (a.status === "unavailable" && !a.frames.length && !a.inputs.length) {
+    checkDiagnostics();
+    return;
+  }
   const main = a.inputs.at(-1)?.step;
   const held = new Set<string>();
   for (const [i, e] of a.inputs.entries()) {
@@ -96,5 +192,6 @@ export const ActionEvidenceSchema = z.object({
       a.frames.length !== (a.mode === "motion" ? 3 : 2) ||
       new Set(a.frames.map(f => f.sha256Hex)).size !== a.frames.length ||
       !a.frames[1]?.changedFraction)) fail("Incomplete evidence for the requested action");
+  checkDiagnostics();
 });
 export type ActionEvidence = z.infer<typeof ActionEvidenceSchema>;

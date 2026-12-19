@@ -116,7 +116,9 @@ export async function runAction(source: ReviewSource, ctx: Binding, plan: Action
     // scheduler for release is independent of the compositor and measurements.
     const held = async () => {
       const zero = await now();
-      const offsets = [Math.min(45, hold * 0.25), hold * 0.55, hold * 0.85];
+      const offsets = hold >= 700
+        ? [Math.min(45, hold * 0.25), hold * 0.22, hold * 0.38, hold * 0.55, hold * 0.72, hold * 0.86]
+        : [Math.min(45, hold * 0.25), hold * 0.55, hold * 0.85];
       if (probe.peakMs !== undefined && probe.peakMs < hold) offsets.push(probe.peakMs);
       for (const t of offsets.sort((a,b) => a-b)) {
         if (done || (shots.at(-1)?.end ?? 0) > zero + t) continue;
