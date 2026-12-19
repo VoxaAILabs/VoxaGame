@@ -18,13 +18,42 @@ function clipped(rect: StageNormalizedRect | undefined) {
  * sample per observed simulation tick, including empty frames. Area is the
  * clipped projection, not proof of visible pixels or of gameplay success.
  */
-export function createAssetStudy() {
+export function createAssetStudy(options: {
+  /** Optional stable action id from simulation. Avoid unbounded ids such as frame numbers. */
+  action?: () => string | undefined;
+} = {}) {
+  const all = shot();
+  const actions = new Map<string, ReturnType<typeof shot>>();
+  function current(id: string) {
+    if (!actions.has(id)) actions.set(id, shot());
+    return actions.get(id)!;
+  }
+  return {
+    sample(tick: number, objects: readonly AssetSample[]) {
+      const id = options.action?.();
+      if (all.sample(tick, objects, id) && id) current(id).sample(tick, objects, id);
+    },
+    mark(id: string, kind: "interaction" | "contact") {
+      all.mark(id, kind);
+      const action = options.action?.();
+      if (action) current(action).mark(id, kind);
+    },
+    /** Inspect a short action separately from the full session, including absent frames. */
+    rank(selectedId?: string, action?: string) {
+      return (action ? actions.get(action) ?? shot() : all).rank(selectedId);
+    },
+    reset() { all.reset(); actions.clear(); },
+  };
+}
+
+function shot() {
   interface Entry {
     objectId: string;
     frames: number;
     total: number;
     peak: number;
     peakTick?: number;
+    peakAction?: string;
     bounds?: StageNormalizedRect;
     interactions: number;
     contacts: number;
@@ -40,7 +69,7 @@ export function createAssetStudy() {
     return row;
   }
   function reset() { data.clear(); lastTick = -1; samples = 0; }
-  function sample(tick: number, objects: readonly AssetSample[]) {
+  function sample(tick: number, objects: readonly AssetSample[], action?: string) {
     if (!Number.isSafeInteger(tick) || tick <= lastTick) return;
     lastTick = tick;
     samples++;
@@ -57,9 +86,12 @@ export function createAssetStudy() {
       if (area > row.peak) {
         row.peak = area;
         row.peakTick = tick;
+        if (action) row.peakAction = action;
+        else delete row.peakAction;
         row.bounds = bounds;
       }
     }
+    return true;
   }
   function mark(id: string, kind: "interaction" | "contact") {
     if (kind === "contact") entry(id).contacts++;

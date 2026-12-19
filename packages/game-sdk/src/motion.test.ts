@@ -78,3 +78,41 @@ it("never defers a fixed-step contact by one tick over long runs", () => {
   for (tick = 1; tick <= 60_000; tick++) clock.advance(1 / 60);
   expect(ticks).toEqual(Array.from({ length: 1000 }, (_, cycle) => [cycle * 60 + 6, cycle * 60 + 60]).flat());
 });
+
+it("separates a brief presentation from sustained exposure without counting a duplicate tick", () => {
+  let action = "travel";
+  const study = createAssetStudy({ action: () => action });
+  const visible = (objectId: string) => ({ objectId, screenBounds: { x: 0, y: 0, w: 1, h: 1 } });
+  for (let i = 0; i < 100; i++) study.sample(i, [visible("frame")]);
+  action = "exchange";
+  study.sample(99, [visible("duplicate")]);
+  study.sample(100, [visible("pad")]);
+  study.mark("pad", "contact");
+  study.sample(101, []);
+  expect(study.rank()[0]!.objectId).toBe("frame");
+  expect(study.rank(undefined, action)).toMatchObject([
+    { objectId: "pad", samples: 2, frequency: .5, peakTick: 100, peakAction: action, contacts: 1 },
+  ]);
+  study.reset();
+  expect(study.rank(undefined, action)).toEqual([]);
+});
+
+it("pins sockets across independently animated, reflected layers and rejects a collapsed ancestor", () => {
+  const a = { x: 3, y: 7, rotation: .4, scaleX: -1.7, scaleY: .2 };
+  const b = { x: 10, y: -2, rotation: .6, pivot: { x: 3, y: 9 }, scaleY: -1.2 };
+  const pin = { x: -6, y: 5 }, arm = { x: 8, y: 9, rotation: .1 };
+  const layer = { x: -11, y: 16, rotation: -.8, scaleX: 2, scaleY: -1 };
+  const payload = { x: 1, y: 2, rotation: -.4, scaleX: -1 };
+  for (let i = 0; i < 120; i++) {
+    b.rotation += .12;
+    arm.rotation -= .2;
+    layer.rotation += .04;
+    const target = anchorPoint2D(arm, pin, [a, b]);
+    expect(pinAnchor2D(payload, pin, target, [layer, b])).toBe(true);
+    const p = anchorPoint2D(payload, pin, [layer, b]);
+    expect(Math.hypot(p.x - target.x, p.y - target.y)).toBeLessThan(1e-10);
+  }
+  const before = { ...payload };
+  expect(pinAnchor2D(payload, pin, pin, [{ ...layer, scaleX: 0 }])).toBe(false);
+  expect(payload).toEqual(before);
+});
