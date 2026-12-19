@@ -450,6 +450,7 @@ export interface StudioProjectSnapshot {
   pointers: ProjectPointers;
   syncState: ProjectSyncState;
   bootstrapState: "uninitialized" | "bootstrapping_v1" | "ready" | "needs_repair";
+  interruptedBeforeV1?: boolean;
   busyByOtherProcess: boolean;
   needsRepair: boolean;
   repairReason?: string;

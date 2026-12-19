@@ -2997,7 +2997,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   async function runBackgroundV1Bootstrap(snap: StudioProjectSnapshot): Promise<void> {
     if (projectState.projectSwitching || shell.isAnyWriteRunning() ||
         projectState.snapshot?.projectSessionId !== snap.projectSessionId ||
-        projectState.snapshot.pointers.previewRev !== null || snap.project.skeletonId === "blank" ||
+        projectState.snapshot.pointers.previewRev !== null || projectState.snapshot.interruptedBeforeV1 || snap.project.skeletonId === "blank" ||
         snap.needsRepair || snap.busyByOtherProcess || shell.isSyncPendingSnapshot(snap)) return;
     const isPilot = isLocalPlayablePilotProject(snap);
     const token = makeTurnToken("v1");
@@ -3153,7 +3153,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     if (!current || current.projectSessionId !== snap.projectSessionId ||
         projectState.projectSwitching || !isLocalPlayablePilotProject(current)) return;
 
-    if (current.needsRepair || current.busyByOtherProcess || shell.isAnyWriteRunning() ||
+    if (current.needsRepair || current.busyByOtherProcess || current.interruptedBeforeV1 || shell.isAnyWriteRunning() ||
         shell.isSyncPendingSnapshot(current)) {
       shell.updateStatusChrome();
       context.settings.renderGodotUi();
@@ -3845,7 +3845,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
 
       if (preserveView() && !canShowWorkspaceStage()) {
         launchParallelPostSwitchTasks();
-        if (!isBlankUninitializedProject(snap) &&
+        if (!isBlankUninitializedProject(snap) && !snap.interruptedBeforeV1 &&
             (snap.project.engineId !== "godot-4" || snap.pointers.previewRev !== null)) {
           deferredWorkspaceStage = { sessionId: snap.projectSessionId, announcePilotReady: false };
         }
@@ -3933,10 +3933,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         return;
       }
 
-      if (snap.project.engineId === "godot-4" && snap.pointers.previewRev === null) {
+      if (snap.interruptedBeforeV1 || (snap.project.engineId === "godot-4" && snap.pointers.previewRev === null)) {
         closeWelcome();
         launchParallelPostSwitchTasks();
-        await context.settings.refreshGodotStatus();
+        if (snap.project.engineId === "godot-4") await context.settings.refreshGodotStatus();
         if (!isCurrentSwitch(snap.projectSessionId)) return;
         shell.updateStatusChrome();
         context.settings.renderGodotUi();

@@ -2752,7 +2752,7 @@ export function createTurnController(context: TurnControllerContext) {
       shell.showToast(tr("工作区正在等待同步，请在同步完成后再发送。", "Workspace sync is pending. Wait for recovery before sending."));
     } else if (snap.needsRepair) {
       shell.showToast(tr("项目需要修复，请在恢复后再发送。", "Project needs repair before sending."));
-    } else if (snap.pointers.previewRev === null && snap.project.skeletonId !== "blank") {
+    } else if (snap.pointers.previewRev === null && snap.project.skeletonId !== "blank" && !snap.interruptedBeforeV1) {
       shell.showToast(tr("请等待初始版本 v1 准备完成后再发送。", "Wait for initial version v1 to finish preparing."));
     } else {
       return snap;

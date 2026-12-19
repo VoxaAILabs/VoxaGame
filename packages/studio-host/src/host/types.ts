@@ -153,6 +153,8 @@ export interface StudioProjectSnapshot {
   pointers: ProjectPointers;
   syncState: ProjectSyncState;
   bootstrapState: BootstrapState;
+  /** Automatic template initialization is suspended pending an explicit creator action. */
+  interruptedBeforeV1?: boolean;
   busyByOtherProcess: boolean;
   needsRepair: boolean;
   repairReason?: string;

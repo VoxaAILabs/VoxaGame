@@ -1775,6 +1775,8 @@ export class StudioHost {
       pointers,
       syncState: sync,
       bootstrapState,
+      ...(pointers.previewRev === null && ctx.ledger.hasInterruptedAuthor(projectMeta.projectId)
+        ? { interruptedBeforeV1: true } : {}),
       busyByOtherProcess,
       needsRepair: ctx.needsRepair,
       ...(ctx.repairReason ? { repairReason: ctx.repairReason } : {}),

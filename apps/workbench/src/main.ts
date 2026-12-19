@@ -1266,6 +1266,9 @@ function startWorkbench(): void {
       dom.stageStateText.textContent = turnState.activeTurnPhase
         ? `${turnState.activeTurnPhase}…`
         : tr("正在更新…", "Updating…");
+    } else if (snap.interruptedBeforeV1 && !currentPreview) {
+      dom.stageStateDot.classList.add("amber");
+      dom.stageStateText.textContent = tr("首版创作已中断，可在对话中继续", "Initial creation interrupted. Continue in chat.");
     } else if (isBlankPreV1 && !currentPreview) {
       dom.stageStateDot.classList.add("amber");
       dom.stageStateText.textContent = tr("空白项目 · 待首版构建", "Blank Project · Awaiting v1");
@@ -1659,7 +1662,7 @@ function startWorkbench(): void {
         stream.renderStream();
         updateStatusChrome();
         void projects.refreshStorageUsage();
-        if (isBlankUninitializedProject(existing)) {
+        if (isBlankUninitializedProject(existing) || existing.interruptedBeforeV1) {
           if (existing.project.engineId === "godot-4") {
             await settings.refreshGodotStatus();
             if (!isStartupProjectCurrent()) return;

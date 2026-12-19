@@ -61,6 +61,7 @@ it.for(["empty", "filesystem", "partial", "edit", "media", "damaged", "conflict"
       };
       const first = await open();
       expect(runs).toBe(0);
+      expect(Boolean(first.snap.interruptedBeforeV1)).toBe(phase !== "after-commit" && phase !== "edit");
       if (phase === "after-commit") {
         expect(first.interrupted).toBeUndefined();
         expect(first.snap.pointers).toMatchObject({ casVersion: 1, previewRev: 1, publishedRev: null });
@@ -128,6 +129,7 @@ it.for(["empty", "filesystem", "partial", "edit", "media", "damaged", "conflict"
       expect(runs).toBe(1);
       expect(result.committed, result.errorMessage).toBe(true);
       expect(result.revision?.revision).toBe(cas + 1);
+      expect((await host.getProjectState()).interruptedBeforeV1).toBeUndefined();
     } finally {
       await host.close();
       await rm(root, { recursive: true, force: true });
