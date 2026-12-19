@@ -1386,6 +1386,7 @@ it.each([
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const requests: VisualReviewRequest[] = [];
+  let reviewSignal: AbortSignal | undefined;
   const authors: MainAgentTurnRequest[] = [];
   const assetRoots: string[] = [];
   const privateAuthor = scenario === "codex-cli" || scenario === "acp-cli" || scenario === "pi-byok";
@@ -1546,6 +1547,7 @@ it.each([
     },
     async runVisualReview(msg: VisualReviewRequest, signal: AbortSignal) {
       requests.push(msg);
+      reviewSignal = signal;
       mark(msg.kind);
       const first = requests.length === 1;
       if (first) await Promise.race([gate, untilAborted(signal)]);
@@ -1582,6 +1584,7 @@ it.each([
       }
       const artifactDigestHex = p.artifact.artifactDigestHex;
       const backend = scenario === "preempt" && !first ? "webgpu" : "webgl2";
+      if (scenario === "win" && first) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const captures = p.profile.viewports.map(v => ({
         schemaVersion: 2, artifactDigestHex, seed: p.seed, backend,
         viewport: { id: v.id, width: v.width, height: v.height }, exposure: 1, qualityTier: "high",
@@ -1667,6 +1670,12 @@ it.each([
       return;
     }
     await vi.waitFor(() => expect(requests).toHaveLength(1), { timeout: 3000 });
+    if (scenario === "win") {
+      // The worker transport must not cancel a valid CLI review midway through its allowance.
+      await vi.advanceTimersByTimeAsync(299_000);
+      expect(reviewSignal?.aborted).toBe(false);
+      vi.useRealTimers();
+    }
     expect(authors[0]?.request.stageRouting?.depthMode).toBe("deep-aaa");
     expect(authors[0]?.request.userPrompt).toMatch(/^Phase 1[\s\S]*playtest_candidate[\s\S]*Phase 2[\s\S]*Build an AAA/);
     expect(requests[0]?.scope).toMatchObject({ ...ids, revision: 1 });
@@ -1774,6 +1783,7 @@ it.each([
       expect(requests[1]!.scope.jobId).toBe(requests[0]!.scope.jobId);
     }
   } finally {
+    if (scenario === "win") vi.useRealTimers();
     release();
     unsubscribe();
     await bridge.stop();

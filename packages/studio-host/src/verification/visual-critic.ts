@@ -6,6 +6,8 @@ import path from "node:path";
 import {
   DEFAULT_VISUAL_CRITIC_MIN_CRITICAL_SCORE,
   DEFAULT_VISUAL_CRITIC_MIN_OVERALL_SCORE,
+  MAX_VISUAL_REVIEW_BYTES,
+  MAX_VISUAL_REVIEW_FRAMES,
   MIN_VISUAL_CRITIC_CONFIDENCE,
   SingleVisualCriticDecisionSchema,
   VisualCriticDefectSchema,
@@ -890,9 +892,12 @@ export async function evaluateBlindVisualCritic(
     // Preserve the original manifest and its slot numbers. Additional captures
     // come from a separate replay and cannot substitute for paired A/B evidence.
     const frames = [...packet.frames];
+    let remainingBytes = MAX_VISUAL_REVIEW_BYTES - frames.reduce((total, frame) => total + frame.byteLength, 0);
     const timing = [];
     for (const { bytes, ...sample } of input.experience.frames) {
-      if (frames.length >= 24) break; // Existing blind adapter transport capacity.
+      if (frames.length >= MAX_VISUAL_REVIEW_FRAMES) break;
+      if (bytes.byteLength > remainingBytes) continue;
+      remainingBytes -= bytes.byteLength;
       const slotLabel = "Frame " + (frames.length + 1);
       frames.push({ slotLabel, mimeType: "image/png", role: "action_burst", bytes,
         byteLength: bytes.byteLength, base64: bytes.toString("base64") });

@@ -198,6 +198,28 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     frameIds: ["Frame 1"], observedProblem: "Target is obscured", targetSlotOrModule: "HUD",
     regionHint: "center", reproducibleCheck: "Start and check target visibility" };
 
+  it("retains the complete original packet when optional replay images exceed the IPC byte budget", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const sample = { viewport: "desktop", role: "during", atMs: 20, uncertaintyMs: 2 };
+    const small = makePng(123, 90, 45);
+    let received: BlindVisualCriticPacket | undefined;
+    await evaluateBlindVisualCritic({ manifest, evidenceBaseDir: baseDir, originalPrompt: "Make a puzzle.",
+      experience: { artifactDigestHex: manifest.artifactDigestHex, issues: [], views: [], frames: [
+        { ...sample, bytes: Buffer.alloc(32 * 1024 * 1024) },
+        { ...sample, atMs: 50, bytes: small },
+      ] },
+      adapter: { modelId: "critic", async evaluateBlindFrames(packet) {
+        received = packet;
+        return { decision: "visual_passed", confidence: 0.93, overallScore: 95, minCriticalScore: 95,
+          dimensionScores: makeAllDimensionScores(95), defects: [], unmetUserRequirements: [] };
+      } } });
+    expect(received?.frames.map(f => sha256Hex(f.bytes))).toEqual([
+      ...manifest.frames.map(f => f.sha256Hex), sha256Hex(small),
+    ]);
+    expect(received?.userPrompt).toContain('"atMs":50');
+    expect(received?.userPrompt).not.toContain('"atMs":20');
+  });
+
   it("normalizes a single-version regression with audited evidence and revalidates legacy receipts", async () => {
     const { baseDir, manifest } = await createVerifiedManifestFixture();
     let calls = 0;

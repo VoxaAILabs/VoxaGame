@@ -18,6 +18,7 @@ import {
   PrepareLocal3dSlotPreviewRequestSchema, CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema,
   AdoptLocal3dRequestSchema, UndoLocal3dSlotReplaceRequestSchema, type Local3dModel,
   PLAYTEST_SUITE_VERSION,
+  MAX_VISUAL_REVIEW_BYTES, MAX_VISUAL_REVIEW_FRAMES, VISUAL_REVIEW_TIMEOUT_MS,
   type CodingRunResult,
   type CodingSession,
   type ImageAssetGenerationOutcome,
@@ -452,8 +453,8 @@ export function attachStudioHost(
       const send = (kind: VisualReviewRequest["kind"], systemPrompt: string, userPrompt: string,
         frames: readonly BlindVisualCriticFrame[], signal?: AbortSignal, digest = scope.artifactDigestHex) => new Promise<string>((resolve, reject) => {
         signal?.throwIfAborted();
-        if (!frames.length || frames.length > 24 ||
-            frames.reduce((n, frame) => n + frame.byteLength, 0) > 32 * 1024 * 1024) {
+        if (!frames.length || frames.length > MAX_VISUAL_REVIEW_FRAMES ||
+            frames.reduce((n, frame) => n + frame.byteLength, 0) > MAX_VISUAL_REVIEW_BYTES) {
           throw new Error("Invalid review frame budget");
         }
         const requestId = randomUUID();
@@ -461,7 +462,8 @@ export function attachStudioHost(
           post({ type: "cancel_visual_review", requestId });
           pendingReviews.get(requestId)?.();
         };
-        const timer = setTimeout(cancel, 155_000);
+        // Retain the IPC grace period without cutting the main process review short.
+        const timer = setTimeout(cancel, VISUAL_REVIEW_TIMEOUT_MS + 5_000);
         signal?.addEventListener("abort", cancel, { once: true });
         const started = Date.now();
         pendingReviews.set(requestId, (response, diagnostic) => {

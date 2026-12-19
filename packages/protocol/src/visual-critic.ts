@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { isValidSha256Hex } from "./codec.js";
 
+/** One visual review request. The transport must allow time for the provider to settle. */
+export const VISUAL_REVIEW_TIMEOUT_MS = 300_000;
+export const MAX_VISUAL_REVIEW_BYTES = 32 * 1024 * 1024;
+export const MAX_VISUAL_REVIEW_FRAMES = 24;
+
 export const VisualCriticDimensionIdSchema = z.enum([
   "composition_spatial_depth",
   "geometry_proportion",
