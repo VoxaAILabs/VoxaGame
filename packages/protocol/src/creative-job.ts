@@ -215,6 +215,9 @@ export const CreationJobReceiptSchema = z
     targetedRefinementPlan: TargetedRefinementPlanSchema.optional(),
     iterationPlan: IterationPlanSchema.optional(),
     environmentOrderReceipts: z.array(z.string().trim().min(1).max(200)).max(64).optional(),
+    /** Persisted at creation, before the author can write files or incur costs.
+     * Older receipts only identify attempts through plans and stage receipts. */
+    initialAttemptId: z.string().min(1).optional(),
     depthMode: CreationDepthModeSchema.optional(),
     budget: DeepCreationBudgetSchema.optional(),
     stageReceipts: z.array(StageExecutionReceiptSchema).max(32).optional(),

@@ -775,12 +775,14 @@ export class TurnOrchestrator {
     const attemptId = randomUUID();
     let begin: ReturnType<LocalLedger["beginOrReplayAttempt"]>;
     try {
-      begin = this.deps.ledger.beginOrReplayAttempt(command, attemptId);
+      begin = this.deps.ledger.beginOrReplayAttempt(command, attemptId,
+        options?.resumeFromCandidateSourceRev ? options.resumeCandidateBaseline?.attemptId : undefined);
     } catch (err) {
       if (options?.resumeFromCandidateSourceRev && err instanceof LedgerConflictError) {
         const current = this.deps.ledger.getProjectSyncState(command.projectId);
         if (current && ((current.previewRev ?? 0) !== command.expectedRevision ||
-            current.casVersion !== command.expectedCasVersion)) {
+            current.casVersion !== command.expectedCasVersion ||
+            (options.resumeCandidateBaseline && this.deps.ledger.hasNewerAuthor(command.projectId, options.resumeCandidateBaseline.attemptId)))) {
           const stale = new StaleFailureCandidateError();
           return {
             attemptId, committed: false, keptRevision: current.previewRev,

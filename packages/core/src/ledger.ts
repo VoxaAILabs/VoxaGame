@@ -2307,7 +2307,18 @@ export class LocalLedger {
     });
   }
 
-  beginOrReplayAttempt(rawCommand: TurnCommand, attemptId: string): BeginOrReplayResult {
+  /** A new author can supersede a recovery card without advancing the public CAS.
+   * Retain old source bytes, but never issue a second allowance from that card. */
+  hasNewerAuthor(projectId: string, attemptId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM author_writers prior
+      JOIN author_recovery original ON original.generation=prior.generation
+      JOIN author_writers newer ON newer.project_id=prior.project_id AND newer.generation>prior.generation
+      JOIN author_recovery next ON next.generation=newer.generation
+      WHERE prior.project_id=? AND prior.attempt_id=? AND newer.base_revision=prior.base_revision
+        AND newer.cas_version=prior.cas_version LIMIT 1`).get(projectId, attemptId));
+  }
+
+  beginOrReplayAttempt(rawCommand: TurnCommand, attemptId: string, resumeAttemptId?: string): BeginOrReplayResult {
     const command = TurnCommandSchema.parse(rawCommand);
     const fingerprint = fingerprintTurnCommand(command);
 
@@ -2328,6 +2339,9 @@ export class LocalLedger {
         };
       }
 
+      if (resumeAttemptId && this.hasNewerAuthor(command.projectId, resumeAttemptId)) {
+        throw new LedgerConflictError("Superseded author recovery");
+      }
       if (Date.now() > Date.parse(command.expiresAt)) {
         throw new LedgerConflictError(`Command ${command.commandId} expired at ${command.expiresAt}`);
       }
@@ -3416,7 +3430,12 @@ export class LocalLedger {
     const row = this.db.prepare(`SELECT original_request, approved_plan FROM author_recovery JOIN author_writers USING(generation)
       WHERE project_id=? AND attempt_id=?`).get(projectId, attemptId);
     if (!row) return null;
+    // A settled charge can outlive a crash before the stage receipt is flushed.
+    const charges = this.db.prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS spent, MAX(created_at) AS last_charge
+      FROM cost_ledger WHERE project_id=? AND attempt_id=?`).get(projectId, attemptId)!;
     return {
+      settledCostUsd: Number(charges.spent),
+      lastChargeAt: typeof charges.last_charge === "string" ? charges.last_charge : undefined,
       originalRequest: sanitizeVisibleErrorMessage(String(row.original_request)),
       approvedPlan: row.approved_plan ? sanitizeVisibleErrorMessage(String(row.approved_plan)) : undefined,
       failure: failed.errorCode,

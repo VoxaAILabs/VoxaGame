@@ -66,6 +66,7 @@ export interface CreateCreationJobParams {
   /** Verbatim original creator prompt (never truncated). */
   readonly originalPrompt: string;
   readonly jobId?: string;
+  readonly initialAttemptId?: string;
   readonly hardConstraints?: readonly string[];
   readonly unmetRequirements?: readonly string[];
   readonly maxRefinementRounds?: number;
@@ -494,6 +495,7 @@ export function createCreationJobReceipt(params: CreateCreationJobParams): Creat
     schemaVersion: 1,
     jobId: params.jobId?.trim() || `job-${randomUUID().slice(0, 12)}`,
     projectId: params.projectId,
+    ...(params.initialAttemptId ? { initialAttemptId: params.initialAttemptId } : {}),
     promptSha256: sha256Hex(params.originalPrompt),
     mediaPolicy: restrictCreationMediaPolicy(creationMediaPolicy(params.originalPrompt, { prior: params.mediaPolicy })),
     originalPrompt: params.originalPrompt,

@@ -488,8 +488,18 @@ export async function submitAgentTurnOp(
       manager: null,
       attemptId: undefined,
     };
+    // Resolve the recovered depth before composing verification instructions and deciding on background handoff.
+    const baseline = req.resumeCandidateBaseline;
+    const prior = recovery && baseline && isBlankOriginalCreate
+      ? (await CreationJobManager.load(ctx.canonicalWorkspaceDir))?.getReceipt() : undefined;
+    const previous = prior && baseline && prior.projectId === ctx.project.projectId &&
+      prior.originalPrompt === originalCreateRequest && baseline.baseRevision === currentBase.revision &&
+      baseline.baseCasVersion === currentBase.casVersion && baseline.baseSourceRev === currentBase.sourceRev &&
+      (prior.initialAttemptId ? prior.initialAttemptId === baseline.attemptId :
+        prior.iterationPlan?.attemptId === baseline.attemptId ||
+        prior.stageReceipts?.some(r => r.attemptId === baseline.attemptId)) ? prior : undefined;
     const requestedDeepMode = isBlankOriginalCreate
-      ? inferCreationDepthMode(originalCreateRequest, req.depthMode)
+      ? inferCreationDepthMode(originalCreateRequest, req.depthMode ?? previous?.depthMode)
       : turnOpts?.stageRouting || turnOpts?.resumeJobId || req.depthMode === "deep-aaa" || req.depthMode === "auto-refine"
         ? req.depthMode ?? "auto-refine" : undefined;
     const stageState: { current?: DeepStageTurnContext } = {};
@@ -499,15 +509,10 @@ export async function submitAgentTurnOp(
         currentBase.revision > 0
           ? ctx.ledger.getRevision(ctx.project.projectId, currentBase.revision)
           : undefined;
-      const baseline = req.resumeCandidateBaseline;
-      const prior = recovery && baseline && isBlankOriginalCreate
-        ? (await CreationJobManager.load(ctx.canonicalWorkspaceDir))?.getReceipt() : undefined;
-      const previous = prior && baseline && prior.projectId === ctx.project.projectId &&
-        prior.originalPrompt === originalCreateRequest && baseline.baseRevision === currentBase.revision &&
-        baseline.baseCasVersion === currentBase.casVersion && baseline.baseSourceRev === currentBase.sourceRev &&
-        (prior.iterationPlan?.attemptId === baseline.attemptId ||
-          prior.stageReceipts?.some(r => r.attemptId === baseline.attemptId)) ? prior : undefined;
       const carried = previous?.budget;
+      // These two records overlap. Count the higher known spend once, even if
+      // the worker died between the cost transaction and the receipt write.
+      const recordedSpend = Math.max(previous?.totalEstimatedCostUsd ?? 0, recovery?.settledCostUsd ?? 0);
       // A fresh provider thread continuing a failed attempt gets the remaining allowance.
       // A recorded cost is not a new grant. Preserve a creator's explicit mode override.
       const budgetOverride = carried ? {
@@ -515,11 +520,12 @@ export async function submitAgentTurnOp(
         maxRefinementRounds: Math.max(0, carried.maxRefinementRounds - (previous?.refinementRoundsCompleted ?? 0)),
         ...(carried.maxWallClockMinutes === undefined ? {} : { maxWallClockMinutes: carried.maxWallClockMinutes }),
         ...(carried.maxCostUsd === undefined ? {} :
-          { maxCostUsd: Math.max(0, carried.maxCostUsd - (previous?.totalEstimatedCostUsd ?? 0)) }),
+          { maxCostUsd: Math.max(0, carried.maxCostUsd - recordedSpend) }),
         ...turnOpts?.budgetOverride,
       } : turnOpts?.budgetOverride;
       const priorElapsed = previous && carried?.maxWallClockMinutes !== undefined
-        ? creationElapsedMs(previous, Date.parse(previous.updatedAt)) : 0;
+        ? creationElapsedMs(previous, Math.max(Date.parse(previous.updatedAt),
+            Date.parse(recovery?.lastChargeAt ?? "") || 0)) : 0;
       const deep = await prepareDeepStageTurnRoutingOp({
         host,
         ctx,
@@ -531,7 +537,7 @@ export async function submitAgentTurnOp(
         ...(req.resumeFromCandidateSourceRev && req.resumeCandidateBaseline ? { resumedCandidate: {
           sourceRev: req.resumeFromCandidateSourceRev, attemptId: req.resumeCandidateBaseline.attemptId,
         } } : {}),
-        depthMode: req.depthMode ?? previous?.depthMode ?? requestedDeepMode!,
+        depthMode: requestedDeepMode!,
         startedAtIso: new Date(agentAcceptedWallMs - priorElapsed).toISOString(),
         originalPrompt: originalCreateRequest,
         isInitialCreate,

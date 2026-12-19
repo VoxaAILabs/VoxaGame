@@ -15,6 +15,15 @@ const kill = () => {
   writeFileSync(path.join(root, "phase"), phase);
   process.kill(process.pid, "SIGKILL");
 };
+const settling = phase === "settled-fast" || phase === "settled-deep" || phase === "settled-limit";
+if (settling) {
+  // The accounting transaction committed, but no stage completion has been saved yet.
+  const record = LocalLedger.prototype.recordCost;
+  LocalLedger.prototype.recordCost = function (...args) {
+    record.apply(this, args);
+    kill();
+  };
+}
 if (phase === "after-commit" || phase === "frozen") {
   const key = phase === "frozen" ? "freezePlayable" : "commitVerifiedRevision";
   const original = LocalLedger.prototype[key];
@@ -52,7 +61,7 @@ const host = new StudioHost({
       await writeFile(file, "first");
       await writeFile(path.join(req.workspaceDir, "src", "recovery-marker.ts"), "export const marker = 1;\n");
       if (phase !== "filesystem") emit({ ...event, type: "tool_finished", ok: true, durationMs: 1 });
-      if (phase === "frozen") {
+      if (phase === "frozen" || settling) {
         const file = path.join(req.workspaceDir, "design-constraints.json");
         const design = JSON.parse(await readFile(file, "utf8"));
         design.experienceProbe = {
@@ -64,6 +73,7 @@ const host = new StudioHost({
       }
       if (phase === "after-commit" || phase === "frozen") return session.run(req);
       while (!refs().length) await delay(20);
+      if (settling) return { ...await session.run(req), costUsd: 0.25 };
       if (phase === "partial") {
         emit({ ...event, type: "tool_started" });
         await writeFile(file, "truncated");
@@ -87,7 +97,7 @@ const host = new StudioHost({
 let snap = phase === "again"
   ? await host.openProject({ projectDir, autoBootstrapV1: false })
   : await host.createProject({ targetDir: projectDir, name: "Crash journal",
-      skeletonId: phase === "frozen" ? "blank" : "pixel-dash", autoBootstrapV1: false });
+      skeletonId: phase === "frozen" || settling ? "blank" : "pixel-dash", autoBootstrapV1: false });
 const ids = { projectId: snap.project.projectId, projectSessionId: snap.projectSessionId };
 if (phase === "edit") {
   const first = await host.ensureV1Bootstrapped(ids);
@@ -96,11 +106,12 @@ if (phase === "edit") {
 }
 const previous = phase === "again" ? (await host.getChatHistory(ids)).interruptedTurn : null;
 const res = await host.submitAgentTurn({
+  ...(settling ? { depthMode: phase === "settled-fast" ? "fast-prototype" : "deep-aaa" } : {}),
   ...ids, prompt: "Keep the original brief", expectedRevision: snap.pointers.previewRev ?? 0, expectedCasVersion: snap.pointers.casVersion,
   ...(previous ? {
     resumeFromCandidateSourceRev: previous.candidateSourceRev,
     resumeCandidateBaseline: { attemptId: previous.attemptId, baseRevision: previous.baseRevision,
       baseSourceRev: previous.baseSourceRev, baseCasVersion: previous.baseCasVersion },
   } : {}),
-});
+}, settling ? { budgetOverride: { maxCostUsd: phase === "settled-limit" ? 0.25 : 2 } } : undefined);
 throw new Error("Did not reach " + phase + ": " + JSON.stringify([res.committed, res.errorCode, res.errorMessage]));

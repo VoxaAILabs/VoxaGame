@@ -3492,7 +3492,8 @@ export class StudioHost {
       const ctx = this.activeProject;
       const requested = rawReq.resumeCandidateBaseline;
       const prior = ctx.ledger.getFailedCandidate(ctx.project.projectId, requested.attemptId, rawReq.resumeFromCandidateSourceRev);
-      if (!prior || prior.baseSourceRev !== requested.baseSourceRev || prior.baseRevision !== requested.baseRevision ||
+      if (!prior || ctx.ledger.hasNewerAuthor(ctx.project.projectId, requested.attemptId) ||
+          prior.baseSourceRev !== requested.baseSourceRev || prior.baseRevision !== requested.baseRevision ||
           prior.baseCasVersion !== requested.baseCasVersion) {
         return Promise.resolve({
           attemptId: requested.attemptId, committed: false,

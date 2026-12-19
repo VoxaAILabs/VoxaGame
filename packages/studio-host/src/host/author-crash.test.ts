@@ -22,7 +22,7 @@ async function interrupt(root: string, phase: string, signal: AbortSignal) {
   expect(await readFile(path.join(root, "phase"), "utf8")).toBe(phase);
 }
 
-it.for(["empty", "filesystem", "partial", "edit", "media", "damaged", "conflict", "revoked", "again", "frozen", "after-commit"])(
+it.for(["empty", "filesystem", "partial", "edit", "media", "damaged", "conflict", "revoked", "again", "frozen", "settled-fast", "settled-deep", "settled-limit", "after-commit"])(
   "reopens the real Host after SIGKILL during %s without publishing or placing another order", async (phase, { signal }) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "pm-author-kill-"));
     const projectDir = path.join(root, "project");
@@ -30,6 +30,7 @@ it.for(["empty", "filesystem", "partial", "edit", "media", "damaged", "conflict"
     const store = new LocalCasStore(path.join(meta, "cas"));
     let runs = 0;
     let loaded = "";
+    let budget: unknown;
     const host = new StudioHost({
       prepareTelemetryDir: root, mediaJobsDbPath: path.join(root, "jobs.sqlite"),
       playtest: {
@@ -43,6 +44,7 @@ it.for(["empty", "filesystem", "partial", "edit", "media", "damaged", "conflict"
         const session = createDeterministicStudioSession(initialSnapshot);
         return { ...session, async run(req) {
           runs++;
+          budget = req.stageRouting?.deepCreationBudget;
           loaded = await readFile(path.join(req.workspaceDir, item), "utf8");
           expect(req.stageScreenshotDataUrl).toBeUndefined();
           return session.run(req);
@@ -124,6 +126,26 @@ it.for(["empty", "filesystem", "partial", "edit", "media", "damaged", "conflict"
         expect(result.errorCode).toBe("STALE_FAILURE_CANDIDATE");
         expect(runs).toBe(0);
         return;
+      }
+      if (phase === "settled-limit") {
+        expect(result.committed).toBe(false);
+        expect(runs).toBe(0);
+        expect((await host.getProjectState()).costSummary).toEqual(first.snap.costSummary);
+        expect((await host.getChatHistory(ids)).interruptedTurn?.candidateSourceRev).toBe(rev);
+        // A delayed click on the old card must not create a new allowance.
+        const stale = await host.submitAgentTurn({
+          ...ids, prompt: baseline.prompt, expectedRevision: cas, expectedCasVersion: cas,
+          resumeFromCandidateSourceRev: rev, resumeCandidateBaseline: { baseSourceRev: baseline.baseSourceRev!,
+            attemptId: baseline.attemptId, baseRevision: cas, baseCasVersion: cas },
+        });
+        expect(stale.committed).toBe(false);
+        expect(runs).toBe(0);
+        expect((await host.getChatHistory(ids)).interruptedTurn?.candidateSourceRev).toBe(rev);
+        return;
+      }
+      if (phase.startsWith("settled-")) {
+        expect(first.snap.costSummary).toMatchObject({ llmTurns: 1, totalUsd: 0.25 });
+        expect(budget).toMatchObject({ mode: phase === "settled-fast" ? "fast-prototype" : "deep-aaa", maxCostUsd: 1.75 });
       }
       expect(loaded, result.errorMessage).toBe("first");
       expect(runs).toBe(1);

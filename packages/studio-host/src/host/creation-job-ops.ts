@@ -2062,7 +2062,9 @@ export async function prepareDeepStageTurnRoutingOp(
       gaps.hardConstraints.push("External 3D model");
     }
     const started = await CreationJobManager.start(ctx.canonicalWorkspaceDir, {
+      ...(isInitialCreate ? { initialAttemptId: attemptId } : {}),
       ...(params.resumedCandidate && receipt && receipt.originalPrompt === originalPrompt &&
+          (!receipt.initialAttemptId || receipt.initialAttemptId === params.resumedCandidate.attemptId) &&
           !receipt.checkpoint && receipt.targetedRefinementPlan?.stopReason !== "user_cancelled" ? { jobId: receipt.jobId } : {}),
       projectId, originalPrompt, depthMode, hardConstraints: gaps.hardConstraints, unmetRequirements: gaps.unmetRequirements,
       ...(params.budgetOverride ? { budget: params.budgetOverride } : {}),
