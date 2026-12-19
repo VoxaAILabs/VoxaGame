@@ -275,7 +275,7 @@ export class CodexAppServer {
   private nextId = 1;
   private readonly pending = new Map<
     number,
-    { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
+    { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout | undefined }
   >();
   private readonly stdoutParts: string[] = [];
   private stdoutBytes = 0;
@@ -736,18 +736,18 @@ export class CodexAppServer {
   request<T = unknown>(
     method: string,
     params: Record<string, unknown> = {},
-    timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
+    timeoutMs: number | null = DEFAULT_RPC_TIMEOUT_MS,
   ): Promise<T> {
     if (this.isClosed()) {
       return Promise.reject(new Error(`Codex app-server is closed (cannot call ${method})`));
     }
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = timeoutMs === null ? undefined : setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Codex RPC "${method}" timed out after ${timeoutMs}ms`));
       }, timeoutMs);
-      timer.unref?.();
+      timer?.unref?.();
       this.pending.set(id, {
         resolve: resolve as (v: unknown) => void,
         reject,

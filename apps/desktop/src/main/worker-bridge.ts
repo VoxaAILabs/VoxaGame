@@ -549,7 +549,9 @@ export class StudioWorkerBridge {
         }
 
         if (msg.type === "cancel_visual_review") {
-          this.activeReviews.get(msg.requestId)?.abort();
+          const active = this.activeReviews.get(msg.requestId);
+          this.activeReviews.delete(msg.requestId);
+          active?.abort();
           return;
         }
         if (msg.type === "run_visual_review") {
@@ -565,6 +567,7 @@ export class StudioWorkerBridge {
               heartbeatCooldown = undefined;
             }
           };
+          ac.signal.addEventListener("abort", clearCooldown, { once: true });
           const sendHeartbeat = () => {
             if (this.port !== mainPort || this.activeReviews.get(requestId) !== ac || ac.signal.aborted || heartbeatCooldown) return;
             respondToOwner({ type: "visual_review_heartbeat", requestId });
@@ -576,6 +579,7 @@ export class StudioWorkerBridge {
             error?: unknown,
           ) => {
             clearCooldown();
+            ac.signal.removeEventListener("abort", clearCooldown);
             if (this.port !== mainPort || this.activeReviews.get(requestId) !== ac) return;
             this.activeReviews.delete(requestId);
             const usage = response?.usage ??

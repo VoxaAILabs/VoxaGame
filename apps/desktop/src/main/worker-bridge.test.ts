@@ -1373,7 +1373,7 @@ it("waits for cancellation settlement and the Worker shutdown ACK before disposi
 });
 
 const browserAuthors = ["codex-cli", "acp-cli", "pi-byok"] as const;
-const reviewScenarios = ["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "unsafe"] as const;
+const reviewScenarios = ["win", "preempt", "cancel", "restart", "receipt-before-ledger", "interrupted-resume", "slow", "pause", "mismatch", "unsafe"] as const;
 const reviewLane = process.env.PRESSMAKE_WORKER_TESTS;
 it.each([
   ...(reviewLane === "browser" ? [] : reviewScenarios),
@@ -1709,11 +1709,29 @@ it.each([
       const reopened = await bridge.call<StudioProjectSnapshot>("openProject", { projectDir: dir, autoBootstrapV1: false });
       ids.projectSessionId = reopened.projectSessionId;
       expect(await bridge.call("getCreationJobProgress", ids)).toMatchObject({ paused: true, hasOwner: false });
+      const edit = path.join(dir, "src/changed-during-pause.ts");
+      await writeFile(edit, "// external edit");
+      expect(await bridge.call("resumeCreationJob", { ...ids, jobId: control.jobId })).toMatchObject({ ok: false });
+      expect(requests).toHaveLength(1);
+      await rm(edit);
       expect(await bridge.call("resumeCreationJob", { ...ids, jobId: control.jobId }))
         .toMatchObject({ ok: true, nextResumeStage: "visual-critic" });
-    } else if (scenario === "restart") {
+    } else if (scenario === "restart" || scenario === "receipt-before-ledger" || scenario === "interrupted-resume") {
       const jobId = requests[0]!.scope.jobId;
       await bridge.call("closeProject");
+      if (scenario === "receipt-before-ledger" || scenario === "interrupted-resume") {
+        // Crash between the critic stage receipt and the evidence verdict transaction.
+        const file = path.join(dir, ".pressmake/creation-job.json");
+        const job = JSON.parse(await readFile(file, "utf8"));
+        const critic = job.stageReceipts.find((r: { stage: string }) => r.stage === "visual-critic");
+        if (scenario === "receipt-before-ledger") {
+          Object.assign(critic, { status: "completed", outcome: "visual_passed", actualModelId: "independent", wallTimeMs: 500 });
+        } else {
+          // A manual resume was persisted, then interrupted before its new dispatch.
+          critic.status = "pending";
+        }
+        await writeFile(file, JSON.stringify(job));
+      }
       const reopened = await bridge.call<StudioProjectSnapshot>("openProject", { projectDir: dir, autoBootstrapV1: false });
       ids.projectSessionId = reopened.projectSessionId;
       // Cold reopen must NEVER auto-resend an already-outbound visual review request.
@@ -1791,7 +1809,7 @@ it.each([
       expect(report.refinementRoundsCompleted).toBe(0);
       expect(report.refinementFailures[0]).toMatchObject({ outcome: "performance_regressed" });
       expect(requests.filter(r => r.kind === "compare")).toHaveLength(0);
-    } else if (scenario === "restart" || scenario === "pause") {
+    } else if (scenario === "restart" || scenario === "receipt-before-ledger" || scenario === "interrupted-resume" || scenario === "pause") {
       expect(requests).toHaveLength(2);
       expect(requests[1]!.scope.jobId).toBe(requests[0]!.scope.jobId);
     } else if (scenario === "cancel") {
@@ -2187,10 +2205,12 @@ it.each(["slow-progress", "provider-stall-and-recover", "draft-switch-revokes", 
       await firstReviewArrived;
 
       if (mode === "slow-progress") {
-        // Progressing review emits heartbeats at 150s and 300s and finishes cleanly at 420s (>300s & >305s).
+        // Real activity sustains the transport for 670s across two full watchdog windows.
         await vi.advanceTimersByTimeAsync(150_000);
         activities[0]?.();
         await vi.advanceTimersByTimeAsync(150_000);
+        activities[0]?.();
+        await vi.advanceTimersByTimeAsync(250_000);
         activities[0]?.();
         await vi.advanceTimersByTimeAsync(120_000);
         expect(signals[0]?.aborted).toBe(false);

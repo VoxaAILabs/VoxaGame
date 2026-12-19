@@ -351,6 +351,9 @@ describe("visual-critic protocol contracts", () => {
     });
     const abortErr = new DOMException("aborted", "AbortError");
     expect(reviewFailure(abortErr, "provider", started).diagnostic).toMatchObject({
+      phase: "provider", errno: "UNKNOWN", retryable: false,
+    });
+    expect(reviewFailure(abortErr, "cancelled", started).diagnostic).toMatchObject({
       phase: "cancelled", errno: "UNKNOWN", retryable: false,
     });
   });

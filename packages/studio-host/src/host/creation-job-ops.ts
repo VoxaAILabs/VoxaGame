@@ -841,7 +841,9 @@ function recoverableReviewReceipt(job: CreationJobReceipt) {
       parseReviewFailureNote(vc.unmetNote)?.phase !== "cancelled") {
     return vc;
   }
-  if (job.stage === "visual_review" && vc.status === "running") {
+  if (job.stage === "visual_review" && (vc.status === "pending" || vc.status === "running" || vc.status === "completed" ||
+      (vc.status === "skipped_unmet" && vc.outcome === "critic_unavailable" &&
+        parseReviewFailureNote(vc.unmetNote)?.phase !== "cancelled"))) {
     return vc;
   }
   return undefined;
@@ -1204,6 +1206,22 @@ async function controlCreationJob(
       return emit(manager);
     }
     if (!manager.getReceipt().paused) return fail("Creation job is not paused");
+    const pausedJob = manager.getReceipt();
+    if (pausedJob.checkpoint && pausedJob.stageReceipts?.some(r => r.stage === "visual-critic" && r.status === "paused")) {
+      const revision = ctx.ledger.getRevision(req.projectId, pausedJob.checkpoint.revision);
+      if (!req.jobId || req.projectSessionId !== ctx.projectSessionId || !revision ||
+          mediaPermissionDigest(pausedJob.mediaPolicy) !== mediaPermissionDigest(ctx.project.mediaPolicy) ||
+          mediaPermissionDigest(pausedJob.mediaPolicy) !== mediaPermissionDigest(ctx.ledger.getProject(req.projectId)?.mediaPolicy)) {
+        return fail("Paused review authorization changed");
+      }
+      try {
+        await verifyRetrySource(ctx, revision.sourceRev, signal);
+      } catch {
+        assertCurrent();
+        return fail("Paused review source changed");
+      }
+      assertCurrent();
+    }
     const stage = resolveNextResumeStageForReceipt(manager);
     if (!stage) return fail("No unfinished stage");
     if (!active || !turn || turn.state.sqlCommitted) {

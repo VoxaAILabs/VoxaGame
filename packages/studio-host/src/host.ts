@@ -1473,7 +1473,7 @@ export class StudioHost {
           !opened.ledger.hasInterruptedAuthor(opened.project.projectId)) {
         const saved = await CreationJobManager.load(opened.canonicalWorkspaceDir).catch(() => null);
         if (saved?.getReceipt().checkpoint) {
-          scheduleCreationReview(this.opsCtx, this.activeProject, saved);
+          scheduleCreationReview(this.opsCtx, this.activeProject, saved, { coldReopen: true });
         }
       }
       this.emit({

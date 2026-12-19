@@ -78,10 +78,12 @@ export function measureMeshClearance(
   const b = new THREE.Vector3();
   const c = new THREE.Vector3();
   const p = new THREE.Vector3();
+  // Distance functions often consume their argument in place (sub, applyMatrix4).
+  const sample = new THREE.Vector3();
   let gap = Infinity;
   const probe = (point: THREE.Vector3) => {
     if (!Number.isFinite(point.lengthSq())) throw new RangeError("Non-finite mesh vertex");
-    const value = distance(point);
+    const value = distance(sample.copy(point));
     if (!Number.isFinite(value)) throw new RangeError("Invalid clearance distance");
     if (value < gap) gap = value;
   };

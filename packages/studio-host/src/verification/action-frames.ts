@@ -223,20 +223,29 @@ type Sample = CheckedExperience["frames"][number] & {
 export const actionRoles = (action: CheckedAction) =>
   action.mode === "discrete" ? ["before", "after"] : ["before", "peak", "after"];
 
+function orderedFrames(frames: CheckedAction["frames"]) {
+  return frames.every((frame, i) => {
+    const previous = frames[i - 1];
+    return Number.isFinite(frame.atMs) && Number.isFinite(frame.uncertaintyMs) && frame.uncertaintyMs >= 0 &&
+      (!previous || (frame.atMs > previous.atMs &&
+        frame.atMs - frame.uncertaintyMs >= previous.atMs + previous.uncertaintyMs - 0.001));
+  });
+}
+
 export function observedSequence(action: CheckedAction) {
-  if (action.basis !== "declared" || action.status !== "observed") return;
+  if (action.basis !== "declared" || action.status !== "observed" || action.idleCompared === false) return;
   const diag = action.diagnostics;
   if (diag) {
-    if (action.idleCompared === false) return;
+    if (action.idleCompared !== true || (diag.failureCode && diag.failureCode !== "none")) return;
     if (diag.outcome !== "confirmed") return;
     if (action.mode === "discrete") {
       if (diag.transition !== "not_applicable" || diag.result !== "distinct") return;
     } else if (diag.transition !== "distinct" || (diag.result !== "distinct" && diag.result !== "indistinct")) return;
   }
   const roles = actionRoles(action);
-  const sequence = roles.flatMap(role => action.frames.filter(f => f.role === role));
+  const sequence = [...action.frames];
   if (sequence.length !== roles.length ||
-      sequence.some((f, i) => f.role !== roles[i] || (i && f.atMs <= sequence[i - 1]!.atMs)) ||
+      sequence.some((f, i) => f.role !== roles[i]) || !orderedFrames(sequence) ||
       new Set(sequence.map(f => sha256Hex(f.bytes))).size !== sequence.length) return;
   return sequence;
 }
@@ -245,12 +254,13 @@ export function observedSequence(action: CheckedAction) {
  * confirmed the gameplay outcome and a visually distinct end-state result
  * against idle. Never includes a peak frame or proves transition or contact. */
 export function restrictedResultSequence(action: CheckedAction) {
-  if (action.basis !== "declared" || action.status === "observed" || action.status === "unavailable") return;
+  if (action.basis !== "declared" || action.status !== "insufficient") return;
   const diag = action.diagnostics;
   if (!diag || action.idleCompared !== true || diag.outcome !== "confirmed" || diag.result !== "distinct") return;
-  const before = action.frames.find(f => f.role === "before");
-  const after = action.frames.find(f => f.role === "after");
-  if (!before || !after || after.atMs <= before.atMs) return;
+  const before = action.frames[0], after = action.frames.at(-1);
+  if (!before || !after || before.role !== "before" || after.role !== "after" ||
+      (action.frames.length !== 2 && (action.frames.length !== 3 || action.frames[1]?.role !== "peak")) ||
+      !orderedFrames(action.frames)) return;
   if (after.changedFraction !== undefined && !(after.changedFraction > 0)) return;
   if (sha256Hex(before.bytes) === sha256Hex(after.bytes)) return;
   return [before, after] as const;
@@ -408,6 +418,8 @@ export interface MatchedActionFramePair {
 export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
   quotes: readonly string[], limit: number) {
   const pairs: MatchedActionFramePair[] = [];
+  limit = Math.min(Math.floor(MAX_VISUAL_REVIEW_FRAMES / 2), Math.floor(limit));
+  if (!(limit > 0)) return pairs;
   const seenA = new Set<string>(), seenB = new Set<string>();
   let remaining = MAX_VISUAL_REVIEW_BYTES;
   const runsA = actionRuns(a), runsB = actionRuns(b);
@@ -420,7 +432,6 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
     second: readonly CheckedAction["frames"][number][];
     observed: boolean;
     key: string;
-    index: number;
     maxTier: number;
     minTier: number;
     maxRatio: number;
@@ -435,7 +446,7 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
   const uniqueQuotes = [...new Set(quotes)];
   for (const quote of uniqueQuotes) {
     const list: CandidatePair[] = [];
-    for (const [index, left] of runsA.entries()) {
+    for (const left of runsA) {
       if (left.action !== quote) continue;
       const sameLeft = runsA.filter(r => r.action === quote && r.mode === left.mode &&
         r.viewportId === left.viewportId && r.planDigestHex === left.planDigestHex);
@@ -452,6 +463,9 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
         second = obsB;
         observed = true;
       } else {
+        // A reversible motion can be observed with an indistinct final state.
+        // Neither that nor a legacy run without diagnostics proves a result.
+        if (left.diagnostics?.result !== "distinct" || right.diagnostics?.result !== "distinct") continue;
         const clueA = obsA ? [obsA[0]!, obsA.at(-1)!] : restrictedResultSequence(left);
         const clueB = obsB ? [obsB[0]!, obsB.at(-1)!] : restrictedResultSequence(right);
         if (clueA && clueB) {
@@ -466,7 +480,7 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
       const scoreA = sumA.selectedExposureScore, scoreB = sumB.selectedExposureScore;
       list.push({
         quote, left, right, first, second, observed,
-        key: left.viewportId + ":" + left.planDigestHex, index,
+        key: left.viewportId + ":" + left.planDigestHex + ":" + (left.mode ?? "motion"),
         maxTier: Math.max(tierA, tierB), minTier: Math.min(tierA, tierB),
         maxRatio: Math.max(ratioA, ratioB), minRatio: Math.min(ratioA, ratioB),
         maxScore: Math.max(scoreA, scoreB), minScore: Math.min(scoreA, scoreB),
@@ -484,7 +498,7 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
       (Math.abs(y.minRatio - x.minRatio) > 1e-6 ? y.minRatio - x.minRatio : 0) ||
       (Math.abs(y.maxScore - x.maxScore) > 1e-6 ? y.maxScore - x.maxScore : 0) ||
       (Math.abs(y.minScore - x.minScore) > 1e-6 ? y.minScore - x.minScore : 0) ||
-      x.index - y.index,
+      (x.key < y.key ? -1 : x.key > y.key ? 1 : 0),
     );
     candidatesByQuote.set(quote, list);
   }
@@ -510,7 +524,18 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
   for (const quote of uniqueQuotes) {
     if (pairs.length >= limit) return pairs;
     for (const cand of candidatesByQuote.get(quote) ?? []) {
-      const role = !cand.observed || cand.left.mode === "discrete" ? "after" : "peak";
+      if (!cand.observed) {
+        // Do not send half of a before/after clue when a sibling is outside
+        // the timing, uniqueness, byte or frame budget.
+        if (pairs.length + 2 > limit || !admitRole(cand, "after")) continue;
+        if (admitRole(cand, "before")) break;
+        const after = pairs.pop()!;
+        seenA.delete(sha256Hex(after.a));
+        seenB.delete(sha256Hex(after.b));
+        remaining += after.a.byteLength + after.b.byteLength;
+        continue;
+      }
+      const role = cand.left.mode === "discrete" ? "after" : "peak";
       if (admitRole(cand, role)) {
         primaryByQuote.set(quote, cand);
         break;

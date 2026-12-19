@@ -1602,6 +1602,7 @@ export async function submitAgentTurnOp(
 type ReviewOptions = Parameters<typeof submitAgentTurnOp>[2] & {
   retryRunId?: string;
   explicitResume?: boolean;
+  coldReopen?: boolean;
   authorSummary?: string;
   referenceImages?: SubmitAgentTurnRequest["userAttachments"];
   selectedObject?: SubmitAgentTurnRequest["selectedObject"];
@@ -1942,10 +1943,20 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
       (stage.status === "running" || stage.status === "failed" || stage.status === "cancelled"))) return;
   // Never auto-resend a visual review that was already in flight or ended unsuccessfully on cold reopen.
   if (!turnOpts?.explicitResume && !turnOpts?.retryRunId && receipt.stageReceipts?.some(stage => stage.stage === "visual-critic" &&
-      (stage.status === "running" || stage.status === "skipped_unmet" || stage.status === "failed" || stage.status === "cancelled"))) return;
+      (stage.status === "running" || stage.status === "skipped_unmet" || stage.status === "failed" || stage.status === "cancelled" ||
+       (turnOpts?.coldReopen && receipt.stage === "visual_review" && stage.status === "pending")))) return;
   if (!checkpoint || receipt.paused || ctx.backgroundReview ||
       receipt.projectId !== ctx.project.projectId || host.getActiveProject() !== ctx) return;
   const projectId = receipt.projectId;
+  const completedReview = turnOpts?.coldReopen && receipt.stageReceipts?.some(stage =>
+    stage.stage === "visual-critic" && stage.status === "completed");
+  if (completedReview) {
+    // The stage receipt is written before the evidence transaction. A crash
+    // in between is still an outbound request, never a fresh authorization.
+    const revision = ctx.ledger.getRevision(projectId, checkpoint.revision);
+    const saved = revision && ctx.ledger.getEvidence(revision.evidenceId)?.visualCriticVerdict;
+    if (!saved || saved.decision === "pending_visual_review" || saved.artifactDigestHex !== checkpoint.artifactDigestHex) return;
+  }
   if (isTerminalCreationJob(receipt)) {
     if (!isLegacySingleReviewStop(receipt)) return;
     const revision = ctx.ledger.getRevision(projectId, checkpoint.revision);
@@ -1956,7 +1967,10 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
   const sessionId = ctx.projectSessionId;
   const workerEpoch = ctx.ledger.getProjectSyncState(projectId)?.workerEpoch;
   const permissions = mediaPermissionDigest(ctx.project.mediaPolicy);
-  if (workerEpoch === undefined) return;
+  const hasPermission = () => permissions === mediaPermissionDigest(ctx.project.mediaPolicy) &&
+    permissions === mediaPermissionDigest(ctx.ledger.getProject(projectId)?.mediaPolicy);
+  if (workerEpoch === undefined || !hasPermission() ||
+      ((turnOpts?.explicitResume || turnOpts?.coldReopen) && permissions !== mediaPermissionDigest(receipt.mediaPolicy))) return;
   const controller = new AbortController();
   const settled = host.trackProjectWrite(ctx, undefined, async abortController => {
     const cancel = () => abortController.abort(controller.signal.reason);
@@ -2011,7 +2025,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
     const canWriteCreationJobForAttempt = (_id: string, guard: { committedRevision: number; expectedPublishedCasVersion: number }) => {
       const best = ownedJob.getReceipt().checkpoint!;
       return !abortController.signal.aborted && !entry.pauseRequested &&
-        owns(guard.committedRevision, guard.expectedPublishedCasVersion, best.artifactDigestHex);
+        hasPermission() && owns(guard.committedRevision, guard.expectedPublishedCasVersion, best.artifactDigestHex);
     };
     const commitGuard = { committedRevision: checkpoint.revision, expectedPublishedCasVersion: checkpoint.casVersion };
     const originalCreateRequest = receipt.originalPrompt;
@@ -2256,7 +2270,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               permissions !== mediaPermissionDigest(ctx.project.mediaPolicy)) return;
           failureOutcome = "critic_unavailable";
           const saved = committedEvidence?.visualCriticVerdict;
+          if (turnOpts?.explicitResume) await verifyRetrySource(ctx, rev.sourceRev, abortController.signal);
           const assess = () => evaluateBlindVisualCritic({
+            ...(completedReview ? { reuseOnly: true } : {}),
             ...(saved && receipt.latestCriticVerdictHash === sha256Hex(canonicalJson(saved)) ? { savedVerdict: saved } : {}),
             manifest: baselineManifest,
             ...reviewIntent(rev.sourceRev, baselineReview?.catalog),
@@ -2296,7 +2312,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           }
           let baselineEval = await baselineRequest;
           drainCriticUsage();
-          if (baselineEval.diagnostic?.retryable && !abortController.signal.aborted && !entry.pauseRequested &&
+          if (!completedReview && baselineEval.diagnostic?.retryable && !abortController.signal.aborted && !entry.pauseRequested &&
               remaining() && permissions === mediaPermissionDigest(ctx.project.mediaPolicy) &&
               canWriteCreationJobForAttempt(res.attemptId, commitGuard)) {
             baselineEval = await assess();
@@ -2344,8 +2360,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           // Final publication runs in its own writer; keep its lease bound to the
           // original working head and media policy permissions throughout the review.
           const reviewCurrent = () =>
-            permissions === mediaPermissionDigest(ctx.project.mediaPolicy) &&
-            (!turnOpts?.retryRunId || permissions === mediaPermissionDigest(ctx.ledger.getProject(projectId)?.mediaPolicy)) &&
+            hasPermission() &&
             (!head ||
               bestRevision !== checkpoint.revision ||
               ctx.ledger.workingHeadForReview(projectId, checkpoint.attemptId, rev, bestCasVersion) === head);

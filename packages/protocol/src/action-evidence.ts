@@ -137,7 +137,24 @@ export const ActionEvidenceSchema = z.object({
     if (a.mode === "motion" && diag.transition === "not_applicable") {
       fail("Motion action diagnostics cannot mark transition not_applicable");
     }
-    if (diag.outcome === "confirmed" && !a.idleCompared) {
+    if (diag.resultMetrics && diag.resultMetrics.distinct !== (diag.result === "distinct")) {
+      fail("Result diagnostic disagrees with the measured idle differential");
+    }
+    // A missed time anchor can still have high differential energy.
+    if (diag.transitionMetrics && (diag.transition === "distinct" || diag.transition === "indistinct") &&
+        diag.transitionMetrics.distinct !== (diag.transition === "distinct")) {
+      fail("Transition diagnostic disagrees with the measured idle differential");
+    }
+    const selection = diag.selection;
+    if (selection) {
+      const { risingParts, clippedRisingParts, unclippedRisingParts, selectedAtMs } = selection;
+      if (risingParts !== undefined && ((clippedRisingParts ?? 0) + (unclippedRisingParts ?? 0) > risingParts ||
+          (clippedRisingParts !== undefined && unclippedRisingParts !== undefined &&
+           clippedRisingParts + unclippedRisingParts !== risingParts))) fail("Inconsistent exposure counts");
+      if (selectedAtMs !== undefined && (!selection.candidateCount || a.frames[1]?.role !== "peak" ||
+          Math.abs(selectedAtMs - a.frames[1].atMs) > 0.005001)) fail("Selection does not identify the retained peak");
+    }
+    if (diag.outcome === "confirmed" && (!a.idleCompared || a.frames.length < 2 || !a.inputs.length || a.status === "unavailable")) {
       fail("Confirmed outcome requires independent idle comparison");
     }
     const [b, p] = a.frames;

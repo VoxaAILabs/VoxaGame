@@ -25,10 +25,10 @@ export function canRetryVisualReview(progress: Progress): boolean {
   }
   const review = progress.stageReceipts.find(stage => stage.stage === "visual-critic");
   if (!review) return false;
-  if (progress.terminal === true && review.status === "skipped_unmet" && review.outcome === "critic_unavailable") {
+  if (review.status === "skipped_unmet" && review.outcome === "critic_unavailable") {
     return parseReviewFailureNote(review.unmetNote)?.phase !== "cancelled";
   }
-  return progress.terminal !== true && review.status === "running";
+  return progress.terminal !== true && (review.status === "running" || review.status === "completed" || review.status === "pending");
 }
 
 export function visualReviewFeedback(progress: Progress): { readonly headline: string; readonly hint?: string } | undefined {
@@ -69,6 +69,13 @@ export function visualReviewFeedback(progress: Progress): { readonly headline: s
           ),
         };
       }
+      if (diagnostic.errno === "QUOTA_EXCEEDED") {
+        return {
+          headline: tr("评审模型额度已用尽 · 待继续", "Review quota exhausted · Review pending"),
+          hint: tr("草稿已保留。额度恢复后可手动继续评审，或直接发布当前草稿。",
+            "Draft retained. Continue manually when quota is available, or publish this draft."),
+        };
+      }
       if (diagnostic.errno === "HTTP_429" || diagnostic.errno === "HTTP_503") {
         return {
           headline: tr("评审模型暂时不可用 · 待继续", "Review provider temporarily unavailable · Review pending"),
@@ -89,7 +96,8 @@ export function visualReviewFeedback(progress: Progress): { readonly headline: s
       } : {}),
     };
   }
-  if (progress.terminal !== true && progress.hasOwner === false && review.status === "running") {
+  if (progress.terminal !== true && progress.hasOwner === false &&
+      (review.status === "running" || canRetryVisualReview(progress))) {
     return {
       headline: tr("上次画面评审已中断 · 待继续", "Previous visual review interrupted · Review pending"),
       hint: tr(

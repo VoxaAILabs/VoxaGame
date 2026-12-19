@@ -54,7 +54,7 @@ export async function readActionMedia(root: string, action: ActionEvidence, sign
     first ??= image;
     const change = compareReviewPixels(first, image)!;
     if (change.fraction !== frame.changedFraction ||
-        (action.status === "observed" && previous && (!change.visible ||
+        ((action.status === "observed" || action.diagnostics?.transition === "distinct") && previous && (!change.visible ||
           (previous !== first && !compareReviewPixels(previous, image)?.visible))) ||
         (action.diagnostics?.result === "distinct" && frame.role === "after" && !change.visible)) {
       throw Error("Action pixels disagree with evidence");
@@ -207,7 +207,11 @@ export function compareDifferentialPixels(
   const cols = Math.ceil(width / size), rows = Math.ceil(height / size);
   const total = cols * rows;
   const actE = new Float64Array(total), crsE = new Float64Array(total);
-  const pasE = new Float64Array(total), basE = new Float64Array(total);
+  // Bin idle energy at half-cell boundaries. Reconstruct full-size windows
+  // with independent horizontal and vertical offsets below. Otherwise one
+  // drifting 2x2 sprite can split across four idle cells but one active cell.
+  const stride = 2 * cols, offset = Math.floor(size / 2);
+  const pasE = new Float64Array(stride * 2 * rows), basE = new Float64Array(pasE.length);
   const purePx = new Uint32Array(total);
   const aRef = activeRef.pixels, aT = activeTarget.pixels, iRef = idleRef.pixels, iT = idleTarget.pixels;
   const a0 = activeBaseline.pixels, i0 = idleBaseline.pixels;
@@ -215,35 +219,35 @@ export function compareDifferentialPixels(
   const ca0 = activeBaseline.channels, ci0 = idleBaseline.channels;
   for (let y = 0, idx = 0; y < height; y++) {
     const row = Math.floor(y / size) * cols;
+    const noiseRow = (Math.floor(y / size) + Math.floor((y + offset) / size)) * stride;
     for (let x = 0; x < width; x++, idx++) {
       const kr = idx * caRef, kT = idx * caT, mr = idx * ciRef, mT = idx * ciT, k0 = idx * ca0, m0 = idx * ci0;
       const dAct = Math.abs(aT[kT]! - aRef[kr]!) + Math.abs(aT[kT + 1]! - aRef[kr + 1]!) + Math.abs(aT[kT + 2]! - aRef[kr + 2]!);
       const dCrs = Math.abs(aT[kT]! - iT[mT]!) + Math.abs(aT[kT + 1]! - iT[mT + 1]!) + Math.abs(aT[kT + 2]! - iT[mT + 2]!);
       const dPas = Math.abs(iT[mT]! - iRef[mr]!) + Math.abs(iT[mT + 1]! - iRef[mr + 1]!) + Math.abs(iT[mT + 2]! - iRef[mr + 2]!);
       const dBas = Math.abs(a0[k0]! - i0[m0]!) + Math.abs(a0[k0 + 1]! - i0[m0 + 1]!) + Math.abs(a0[k0 + 2]! - i0[m0 + 2]!);
-      const cell = row + Math.floor(x / size);
-      actE[cell]! += dAct;
-      crsE[cell]! += dCrs;
-      pasE[cell]! += dPas;
-      basE[cell]! += dBas;
+      const col = Math.floor(x / size);
+      actE[row + col]! += dAct;
+      crsE[row + col]! += dCrs;
+      const noiseCell = noiseRow + col + Math.floor((x + offset) / size);
+      pasE[noiseCell]! += dPas;
+      basE[noiseCell]! += dBas;
       const sig = Math.min(dAct, dCrs);
       const bg = Math.max(dPas, dBas);
-      if (sig >= 8 && sig >= bg + 8 && sig >= bg * 1.5) purePx[cell]!++;
+      if (sig >= 8 && sig >= bg + 8 && sig >= bg * 1.5) purePx[row + col]!++;
     }
   }
+  const windowEnergy = (bins: Float64Array, k: number) =>
+    bins[k]! + bins[k + 1]! + bins[k + stride]! + bins[k + stride + 1]!;
   const nbNoise = new Float64Array(total);
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       let maxNoise = 0;
-      for (let dr = -1; dr <= 1; dr++) {
-        const rr = r + dr;
-        if (rr < 0 || rr >= rows) continue;
-        for (let dc = -1; dc <= 1; dc++) {
-          const cc = c + dc;
-          if (cc < 0 || cc >= cols) continue;
-          const cell = rr * cols + cc;
-          const v = Math.max(pasE[cell]!, basE[cell]!);
-          if (v > maxNoise) maxNoise = v;
+      // A 3x3 neighbourhood with overlapping, equally sized windows.
+      for (let y = Math.max(0, 2 * r - 2); y <= Math.min(2 * rows - 2, 2 * r + 2); y++) {
+        for (let x = Math.max(0, 2 * c - 2); x <= Math.min(stride - 2, 2 * c + 2); x++) {
+          const k = y * stride + x;
+          maxNoise = Math.max(maxNoise, windowEnergy(pasE, k), windowEnergy(basE, k));
         }
       }
       nbNoise[r * cols + c] = maxNoise;

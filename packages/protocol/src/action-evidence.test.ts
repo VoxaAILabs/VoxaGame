@@ -183,3 +183,13 @@ it("rejects inconsistent or unverified diagnostics claims", () => {
     expect(ActionEvidenceSchema.safeParse(candidate).success).toBe(false);
   }
 });
+
+it("rejects empty claims, incompatible metrics and false exposure counts", () => {
+  const diag = { outcome: "confirmed", transition: "distinct", result: "distinct", contactVisibility: "unverified" };
+  for (const patch of [
+    { status: "unavailable", inputs: [], frames: [], diagnostics: { ...diag, transition: "missing", result: "unverified" } },
+    { diagnostics: { ...diag, resultMetrics: { ...diffMetrics, distinct: false } } },
+    { diagnostics: { ...diag, transitionMetrics: { ...diffMetrics, distinct: false } } },
+    { diagnostics: { ...diag, selection: { candidateCount: 1, risingParts: 2, clippedRisingParts: 3 } } },
+  ]) expect(ActionEvidenceSchema.safeParse({ ...baseMotion, ...patch }).success, JSON.stringify(patch)).toBe(false);
+});

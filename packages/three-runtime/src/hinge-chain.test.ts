@@ -225,3 +225,72 @@ it("syncs SkinnedMesh world and bindMatrixInverse in measureMeshClearance after 
   rig.dispose();
   indexed.dispose();
 });
+
+it("rejects empty chains and non-finite attributes before publishing a part, even with reserved names", () => {
+  const b = createProceduralSculptBuilder({ bakeAO: false });
+  const spec = { id: "constructor", joints: [0, .5], rings: [[0, .1], [1, .1]], color: 0xffffff } as const;
+  for (const invalid of [{ sides: 2 }, { polish: NaN }, { glimmer: Infinity }, { color: NaN }]) {
+    expect(() => b.addChain({ ...spec, ...invalid })).toThrow(RangeError);
+  }
+  b.addChain(spec);
+  const rig = b.build({ materialMode: "standard" });
+  expect(rig.parts["constructor"]).toMatchObject({ start: 0, count: rig.stats.vertices });
+  expect(rig.boneList).toHaveLength(2);
+  rig.dispose();
+});
+
+it("isolates mutating world-distance callbacks from triangle sampling", () => {
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute("position", new T.Float32BufferAttribute([0,0,0, 3,0,0, 0,3,0], 3));
+  const mesh = new T.Mesh(geometry);
+  expect(measureMeshClearance(mesh, point => point.sub(v(1,1,0)).length())).toBeCloseTo(0);
+  geometry.dispose();
+  mesh.material.dispose();
+});
+
+it("preserves signed volume, orientation, skin sums and posed bind inverses through nested reflections", () => {
+  const builder = createProceduralSculptBuilder({ bakeAO: false, verticalShading: false });
+  const matrix = new T.Matrix4().makeRotationZ(.43).scale(v(-2, 3, .5));
+  const chain = builder.addChain({ id: "branch", joints: [1, .45], rings: [[1, .1], [.45, .1], [0, .1]],
+    matrix, hingeAxis: [1, 1, 0], color: 0x123456, sides: 12 });
+  const tangent = v(1, -1, 0).transformDirection(matrix);
+  expect(chain.axis.dot(tangent)).toBeCloseTo(0, 7);
+  const rig = builder.build({ materialMode: "standard" });
+  const { geometry } = rig.mesh;
+  const pos = geometry.getAttribute("position"), wt = geometry.getAttribute("skinWeight"), norm = geometry.getAttribute("normal");
+  let volume = 0;
+  for (let i = 0; i < pos.count; i += 3) {
+    const a = v().fromBufferAttribute(pos, i), b = v().fromBufferAttribute(pos, i + 1), c = v().fromBufferAttribute(pos, i + 2);
+    volume += a.dot(b.clone().cross(c)) / 6;
+    const face = b.sub(a).cross(c.sub(a));
+    for (let k = i; k < i + 3; k++) {
+      expect(face.dot(v().fromBufferAttribute(norm, k))).toBeGreaterThan(0);
+      expect(wt.getX(k) + wt.getY(k) + wt.getZ(k) + wt.getW(k)).toBeCloseTo(1, 6);
+    }
+  }
+  expect(volume).toBeCloseTo(12 * .5 * .1 ** 2 * Math.sin(Math.PI / 6) * 3, 6);
+  const parent = new T.Group();
+  parent.add(rig.root);
+  parent.scale.set(2, -1.3, .8);
+  parent.position.set(-4, 3, 2);
+  rig.root.rotation.y = .41;
+  rig.boneList[1]!.rotation.x = .25;
+  for (const mode of [T.AttachedBindMode, T.DetachedBindMode] as const) {
+    rig.mesh.bindMode = mode;
+    parent.rotation.x += .28;
+    const gap = measureMeshClearance(rig.mesh, p => p.y);
+    const source = mode === T.AttachedBindMode ? rig.mesh.matrixWorld : rig.mesh.bindMatrix;
+    expect(rig.mesh.bindMatrixInverse.clone().multiply(source).elements.every((n, i) =>
+      Math.abs(n - Number(i % 5 === 0)) < 1e-8)).toBe(true);
+    parent.updateMatrixWorld(true);
+    let reference = Infinity;
+    for (let k = 0; k < pos.count; k++) {
+      reference = Math.min(reference, rig.mesh.getVertexPosition(k, v()).applyMatrix4(rig.mesh.matrixWorld).y);
+    }
+    expect(gap).toBeCloseTo(reference, 7);
+  }
+  const disposed = vi.spyOn(geometry, "dispose");
+  rig.dispose();
+  rig.dispose();
+  expect(disposed).toHaveBeenCalledOnce();
+});

@@ -600,7 +600,10 @@ export class DesktopAiRuntime {
         });
         armByokWatchdog();
         onActivity?.();
-        if (!result.ok) throw Object.assign(unavailable(), { code: "HTTP_" + result.status });
+        if (!result.ok) {
+          void result.body?.cancel().catch(() => {});
+          throw Object.assign(unavailable(), { code: "HTTP_" + result.status });
+        }
         phase = "response";
         let data: {
           choices?: { message?: { content?: string } }[];
@@ -623,12 +626,24 @@ export class DesktopAiRuntime {
           const reader = result.body.getReader();
           const decoder = new TextDecoder();
           let raw = "";
-          for (;;) {
-            const chunk = await reader.read();
-            if (chunk.done) break;
-            armByokWatchdog();
-            onActivity?.();
-            if (chunk.value) raw += decoder.decode(chunk.value, { stream: true });
+          const stop = () => { void reader.cancel().catch(() => {}); };
+          requestSignal.addEventListener("abort", stop, { once: true });
+          try {
+            requestSignal.throwIfAborted();
+            for (;;) {
+              const chunk = await reader.read();
+              requestSignal.throwIfAborted();
+              if (chunk.done) break;
+              if (!chunk.value?.byteLength) continue;
+              const text = decoder.decode(chunk.value, { stream: true });
+              raw += text;
+              if (!text.trim()) continue;
+              armByokWatchdog();
+              onActivity?.();
+            }
+          } finally {
+            requestSignal.removeEventListener("abort", stop);
+            reader.releaseLock();
           }
           raw += decoder.decode();
           data = JSON.parse(raw) as typeof data;

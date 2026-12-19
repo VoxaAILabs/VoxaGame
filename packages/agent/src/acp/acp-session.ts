@@ -1069,7 +1069,6 @@ export class AcpCodingSession implements CodingSession {
 
             if (update.sessionUpdate === "config_option_update") {
               currentChoices = { ...currentChoices, ...parseAcpChoices(update) };
-              this.options.onReviewActivity?.();
               return;
             }
             if (
@@ -1078,14 +1077,10 @@ export class AcpCodingSession implements CodingSession {
               currentChoices.mode
             ) {
               currentChoices.mode.current = update.currentModeId;
-              this.options.onReviewActivity?.();
               return;
             }
 
             if (attempt.aborted || attemptAbort.signal.aborted) return;
-            if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
-              this.options.onReviewActivity?.();
-            }
             const ts = new Date().toISOString();
 
             switch (update.sessionUpdate) {
@@ -1095,6 +1090,7 @@ export class AcpCodingSession implements CodingSession {
                   return;
                 }
                 waitTracker.noteProgress(currentWaitPhase());
+                this.options.onReviewActivity?.();
                 const safe = textRedactor?.push(content.text) ?? content.text;
                 if (safe) {
                   streamedText += safe;
@@ -1113,6 +1109,7 @@ export class AcpCodingSession implements CodingSession {
                   return;
                 }
                 waitTracker.noteProgress(currentWaitPhase());
+                this.options.onReviewActivity?.();
                 const safe = thinkingRedactor.push(content.text);
                 if (safe) {
                   thinkingChars += safe.length;
@@ -1166,6 +1163,7 @@ export class AcpCodingSession implements CodingSession {
                 // `usage_update.used` is context window occupancy, NOT cumulative turn spend!
                 const used = nonNegativeInt(update.used);
                 if (used > 0) {
+                  if (used !== contextInputTokens) this.options.onReviewActivity?.();
                   contextInputTokens = used;
                 }
                 return;

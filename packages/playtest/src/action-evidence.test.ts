@@ -1,3 +1,5 @@
+import { encodePngRgba } from "@pressmake/core";
+import { selectActionFrames } from "./action-evidence.js";
 import { expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -488,3 +490,18 @@ it("recovers multi-part 3D exposure away from an off-screen trough while rejecti
     await rm(root, { recursive: true, force: true });
   }
 }, 45_000);
+
+it("keeps a held chord peak inside the simultaneous trusted edges, including partial releases", () => {
+  const shot = (start: number, c: number) => {
+    const snapshot = { metrics: {} } as GameSnapshot;
+    const png = encodePngRgba({ width: 16, height: 16, rgba: Buffer.alloc(16 * 16 * 4, c) });
+    return { start, end: start + 6, snapshot, endSnapshot: snapshot, png };
+  };
+  const source = { viewport: { width: 16, height: 16 } } as ReviewSource;
+  const inputs = [0, 300, 450, 900].map((atMs, i) =>
+    ({ step: 0, down: i < 2, control: i % 2 ? "KeyB" : "KeyA", atMs }));
+  const probe = { id: "pair", action: "Lift", expected: "Raised", anchor: "held" as const };
+  const shots = [shot(-10, 0), shot(80, 250), shot(330, 60), shot(520, 200), shot(1100, 30)];
+  expect(selectActionFrames({ inputs, shots }, probe, source).peak?.s.start).toBe(330);
+  expect(selectActionFrames({ inputs, shots: shots.filter(s => s.start !== 330) }, probe, source).peak).toBeUndefined();
+});

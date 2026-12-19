@@ -1569,6 +1569,29 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
         zhHeadline: "暂时不可用", enHeadline: "temporarily unavailable",
       },
       {
+        label: "exhausted quota",
+        snapshot: makeDeepProgressFixture({
+          terminal: true, hasOwner: false, bestRevision: 1, visualDeliveryStatus: "pending_visual_review",
+          unmetRequirements: ["critic_unavailable"],
+          stageReceipts: [{
+            ...makeDeepProgressFixture().stageReceipts[0]!, stage: "visual-critic",
+            status: "skipped_unmet", outcome: "critic_unavailable",
+            unmetNote: 'critic_unavailable {"phase":"provider","errno":"QUOTA_EXCEEDED","elapsedMs":4200,"retryable":false}',
+          }],
+        }),
+        zhHeadline: "额度已用尽", enHeadline: "quota exhausted",
+      },
+      {
+        label: "interrupted before ledger commit",
+        snapshot: makeDeepProgressFixture({
+          terminal: false, hasOwner: false, paused: false, resumable: true, bestRevision: 1,
+          visualDeliveryStatus: "pending_visual_review", unmetRequirements: [],
+          stageReceipts: [{ ...makeDeepProgressFixture().stageReceipts[0]!, stage: "visual-critic",
+            status: "completed", outcome: "visual_passed" }],
+        }),
+        zhHeadline: "已中断", enHeadline: "interrupted",
+      },
+      {
         label: "interrupted on reopen",
         snapshot: makeDeepProgressFixture({
           terminal: false, hasOwner: false, paused: false, bestRevision: 1, visualDeliveryStatus: "pending_visual_review",

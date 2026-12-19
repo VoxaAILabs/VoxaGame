@@ -126,9 +126,11 @@ export function selectActionFrames(run: ActionRun, probe: ActionProbe, source: R
   const main = run.inputs.at(-1)!.step;
   const chordStart = Math.max(0, ...run.inputs.filter(e => e.step === main && e.down).map(e => e.atMs));
   const release = run.inputs.at(-1)!.atMs;
+  const chordEnd = Math.min(...run.inputs.filter(e => e.step === main && !e.down).map(e => e.atMs));
+  const fullyHeld = (s: Observation) => s.start >= chordStart && s.end <= chordEnd;
   const after = compareReviewPixels(base, final)!;
   const candidates = run.shots.slice(1, -1).flatMap(s => {
-    if ((probe.anchor === "held" && s.end > release) || (probe.anchor === "released" && s.start < release) ||
+    if ((probe.anchor === "held" && !fullyHeld(s)) || (probe.anchor === "released" && s.start < release) ||
         !satisfies(s.snapshot, probe.contact) || !satisfies(s.endSnapshot, probe.contact)) return [];
     const pixels = decode(s, source);
     const from = compareReviewPixels(base, pixels)!, to = compareReviewPixels(final, pixels)!;
@@ -167,11 +169,11 @@ export function selectActionFrames(run: ActionRun, probe: ActionProbe, source: R
     if (anchor && !anchorMissed) {
       const anchorSettled = satisfies(anchor.s.snapshot, probe.outcome);
       const afterChord = anchor.s.start >= chordStart;
-      const withinHold = anchor.s.end <= release;
+      const holdEnd = fullyHeld(anchor.s) ? chordEnd : anchor.s.end <= release ? release : Infinity;
+      const matchesPhase = (s: Observation) => (!afterChord || s.start >= chordStart) && s.end <= holdEnd;
       const bestExp = candidates
         .filter(c => c.score >= anchor!.score * 0.5 &&
-          (!afterChord || c.s.start >= chordStart) &&
-          (!withinHold || c.s.end <= release) &&
+          matchesPhase(c.s) &&
           (!satisfies(c.s.snapshot, probe.outcome) || anchorSettled) &&
           c.exposure.riseParts >= 2 && c.exposure.totalRise >= 0.02)
         .sort((a, b) => b.exposure.score - a.exposure.score ||
@@ -184,7 +186,7 @@ export function selectActionFrames(run: ActionRun, probe: ActionProbe, source: R
         promotedForExposure = true;
       } else if (anchor.balance < 0.15) {
         const bestMid = candidates
-          .filter(c => (!afterChord || c.s.start >= chordStart) && c.balance >= 0.35 && c.score >= anchor!.score * 3)
+          .filter(c => matchesPhase(c.s) && c.balance >= 0.35 && c.score >= anchor!.score * 3)
           .sort((a, b) => b.excursion - a.excursion || b.score - a.score || a.distance - b.distance)[0];
         if (bestMid) peak = bestMid;
       }

@@ -984,6 +984,16 @@ export class ProceduralSculptBuilder {
   public addChain(spec: SculptChainSpec): SculptChainHandle {
     const id = typeof spec.id === "string" ? spec.id.trim() : "";
     if (!id) throw new RangeError("Invalid chain id");
+    if (spec.sides !== undefined && (!Number.isSafeInteger(spec.sides) || spec.sides < 3)) {
+      throw new RangeError("Invalid chain side count");
+    }
+    if (![spec.color, spec.polish ?? 0, spec.glimmer ?? 0].every(n => Number.isFinite(Math.fround(n))) ||
+        spec.rings.some(r => !Number.isFinite(Math.fround(r[5] ?? 0)) || !Number.isFinite(Math.fround(r[6] ?? 0)))) {
+      throw new RangeError("Invalid chain surface attribute");
+    }
+    if (this.ranges.some(range => (range.part ?? this.bones[range.bone]?.name) === id)) {
+      throw new RangeError("Duplicate chain part");
+    }
     if (!spec.joints.length) throw new RangeError("Expected at least one chain joint");
     if (spec.rings.length < 2) throw new RangeError("Expected at least two chain rings");
 
@@ -1121,6 +1131,9 @@ export class ProceduralSculptBuilder {
         const j = parsedJoints[k]!;
         posTmp.set(j.x, j.y, j.z);
         if (matrix) posTmp.applyMatrix4(matrix);
+        if (![posTmp.x, posTmp.y, posTmp.z].every(n => Number.isFinite(Math.fround(n)))) {
+          throw new RangeError("Non-finite chain bind position");
+        }
         const boneName = `${id}_${k}`;
         if (!overwrittenNames.has(boneName)) overwrittenNames.set(boneName, this.boneIndexByName.get(boneName));
         this.joint(boneName, k === 0 ? parentBone : jointIndices[k - 1]!, posTmp.x, posTmp.y, posTmp.z);
@@ -1231,36 +1244,39 @@ export class ProceduralSculptBuilder {
         throw new RangeError("Invalid profile blend bone");
       }
       const { geometry, stations } = buildProfile(rings, { ...profile, sides, phase, capStart, capEnd });
-      if (x !== 0 || z !== 0) geometry.translate(x, 0, z);
-      if (matrix) geometry.applyMatrix4(matrix);
-      const pos = geometry.getAttribute("position"), uv = geometry.getAttribute("uv");
-      const normal = geometry.getAttribute("normal");
-      const verts = stations.map((i, j) => {
-        const ring = rings[i]!;
-        return {
-          skin: skins?.[i],
-          ...this.makeVert(pos.getX(j), pos.getY(j), pos.getZ(j), ring[5] ?? color, ring[6] ?? glimmer,
-            smoothNormals ? new THREE.Vector3().fromBufferAttribute(normal, j) : null,
-            secondary, blend?.weights[i] ?? 0),
-          uv: new THREE.Vector2(uv.getX(j), uv.getY(j)),
-        };
-      });
-      const indices = geometry.index!;
-      // Translations or extreme scales can collapse an otherwise sound profile
-      // in Float32. Validate the complete transformed mesh before emitting any of it.
-      if (matrix || x !== 0 || z !== 0) {
-        for (let i = 0; i < indices.count; i += 3) {
-          const a = verts[indices.getX(i)]!.p, b = verts[indices.getX(i + 1)]!.p, c = verts[indices.getX(i + 2)]!.p;
-          const area = this.tmpE1.subVectors(b, a).cross(this.tmpE2.subVectors(c, a)).lengthSq();
-          if (!area || !Number.isFinite(area)) throw new RangeError("Collapsed profile transform");
+      try {
+        if (x !== 0 || z !== 0) geometry.translate(x, 0, z);
+        if (matrix) geometry.applyMatrix4(matrix);
+        const pos = geometry.getAttribute("position"), uv = geometry.getAttribute("uv");
+        const normal = geometry.getAttribute("normal");
+        const verts = stations.map((i, j) => {
+          const ring = rings[i]!;
+          return {
+            skin: skins?.[i],
+            ...this.makeVert(pos.getX(j), pos.getY(j), pos.getZ(j), ring[5] ?? color, ring[6] ?? glimmer,
+              smoothNormals ? new THREE.Vector3().fromBufferAttribute(normal, j) : null,
+              secondary, blend?.weights[i] ?? 0),
+            uv: new THREE.Vector2(uv.getX(j), uv.getY(j)),
+          };
+        });
+        const indices = geometry.index!;
+        // Translations or extreme scales can collapse an otherwise sound profile
+        // in Float32. Validate the complete transformed mesh before emitting any of it.
+        if (matrix || x !== 0 || z !== 0) {
+          for (let i = 0; i < indices.count; i += 3) {
+            const a = verts[indices.getX(i)]!.p, b = verts[indices.getX(i + 1)]!.p, c = verts[indices.getX(i + 2)]!.p;
+            const area = this.tmpE1.subVectors(b, a).cross(this.tmpE2.subVectors(c, a)).lengthSq();
+            if (!area || !Number.isFinite(area)) throw new RangeError("Collapsed profile transform");
+          }
         }
+        for (let i = 0; i < indices.count; i += 3) {
+          const a = verts[indices.getX(i)]!, b = verts[indices.getX(i + 1)]!, c = verts[indices.getX(i + 2)]!;
+          if (det < 0) this.emitTri(a, c, b);
+          else this.emitTri(a, b, c);
+        }
+      } finally {
+        geometry.dispose();
       }
-      for (let i = 0; i < indices.count; i += 3) {
-        const a = verts[indices.getX(i)]!, b = verts[indices.getX(i + 1)]!, c = verts[indices.getX(i + 2)]!;
-        if (det < 0) this.emitTri(a, c, b);
-        else this.emitTri(a, b, c);
-      }
-      geometry.dispose();
       return this;
     }
     const descending = rings[rings.length - 1]![0] < rings[0]![0];
@@ -1802,7 +1818,7 @@ export function instantiateSculptedRig<
   const mesh = new THREE.SkinnedMesh<THREE.BufferGeometry, M>(template.geometry, material);
   mesh.name = name;
 
-  const boneMap: Record<string, THREE.Bone> = {};
+  const boneMap: Record<string, THREE.Bone> = Object.create(null);
   const boneList: THREE.Bone[] = [];
 
   for (const def of template.bones) {
@@ -1851,7 +1867,7 @@ export function instantiateSculptedRig<
   const rawParts = template.geometry.userData.pressmakeParts as
     | readonly { readonly id: string; readonly start: number; readonly count: number }[]
     | undefined;
-  const parts: Record<string, SculptedPartRange> = {};
+  const parts: Record<string, SculptedPartRange> = Object.create(null);
   if (rawParts) {
     for (const entry of rawParts) {
       if (!(entry.id in parts)) {

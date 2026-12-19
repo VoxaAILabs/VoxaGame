@@ -1040,6 +1040,28 @@ describe("Host action frame selection, diagnostics explanations and contact cove
       .toBeLessThanOrEqual(MAX_VISUAL_REVIEW_BYTES);
   });
 
+  it("breaks blind pair ties independently of input order and refuses ambiguous result-only evidence", () => {
+    const action = "Lift";
+    const run = (seed: number, viewportId: "desktop" | "mobile") =>
+      makeActionRun({ action, seed, viewportId, idleCompared: true, diagnostics: makeObservedDiagnostics() });
+    const a = makeChecked([run(1, "desktop"), run(5, "mobile")]);
+    const b = makeChecked([run(9, "mobile"), run(13, "desktop")]);
+    expect(matchedActionFrames(a, b, [action], 1)[0]!.a).toEqual(matchedActionFrames(b, a, [action], 1)[0]!.b);
+    const clue = { ...run(17, "mobile"), status: "insufficient",
+      diagnostics: makeObservedDiagnostics({ transition: "missing" }) };
+    const reversible = { ...run(21, "mobile"), diagnostics: makeObservedDiagnostics({ result: "indistinct" }) };
+    expect(matchedActionFrames(makeChecked([clue]), makeChecked([reversible]), [action], 4)).toEqual([]);
+    expect(matchedActionFrames(makeChecked([clue]), b, [action], 1)).toEqual([]);
+    expect(restrictedResultSequence({ ...clue, frames: [...clue.frames].reverse() })).toBeUndefined();
+    const ordered = run(25, "mobile");
+    expect(observedSequence({ ...ordered, frames: [...ordered.frames].reverse() })).toBeUndefined();
+    for (const atMs of [Number.NaN, 890]) {
+      const frames = ordered.frames.map(f => f.role === "peak" ? { ...f, atMs } : f);
+      expect(observedSequence({ ...ordered, frames })).toBeUndefined();
+      expect(restrictedResultSequence({ ...clue, frames })).toBeUndefined();
+    }
+  });
+
   it("stays backward compatible with legacy protocol runs that omit diagnostics and idleCompared", () => {
     // Legacy desktop run has majority edge-clipped novel meeting parts; legacy mobile has unclipped novel meeting parts.
     const beforeStudy = makeStudy([{ key: "p00000001", bounds: [0.1, 0.2, 0.3, 0.5] }]);

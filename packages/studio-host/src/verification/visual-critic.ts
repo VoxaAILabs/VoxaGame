@@ -138,6 +138,8 @@ export interface EvaluateBlindVisualCriticInput extends BuildBlindVisualCriticPa
   readonly adapter?: VisualCriticModelAdapter | null | undefined;
   /** Only a host-loaded verdict from the current revision may be resumed. */
   readonly savedVerdict?: VisualCriticVerdict;
+  /** During cold recovery only revalidate the receipt. Never start another paid review. */
+  readonly reuseOnly?: boolean;
   readonly minOverallScore?: number;
   readonly minCriticalScore?: number;
   readonly signal?: AbortSignal;
@@ -1038,6 +1040,7 @@ export async function evaluateBlindVisualCritic(
         // An unusable legacy verdict must be reviewed afresh.
       }
     }
+    if (input.reuseOnly) throw new Error("Interrupted review needs explicit authorization");
     const options = input.signal ? { signal: input.signal } : {};
     const response = await independentRead(() => input.adapter!.evaluateBlindFrames(packet, options), input.signal);
     if (input.intent?.current?.() === false) throw new Error("Review authorization expired");
@@ -1077,7 +1080,8 @@ export async function evaluateBlindVisualCritic(
       return initial;
     }
   } catch (err) {
-    const failure = reviewFailure(err, "response", started);
+    const failure = reviewFailure(err, input.signal?.aborted && input.signal.reason?.name !== "TimeoutError"
+      ? "cancelled" : "response", started);
     const reason = failure.message;
     const { errno } = failure.diagnostic;
     const verdict = buildPendingVisualReviewVerdict({
@@ -1453,7 +1457,8 @@ export async function compareCandidatesBlindAB(
     } catch (err) {
       return {
         ok: false,
-        reason: reviewFailure(err, "response", started).message,
+        reason: reviewFailure(err, input.signal?.aborted && input.signal.reason?.name !== "TimeoutError"
+          ? "cancelled" : "response", started).message,
       };
     }
   };

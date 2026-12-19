@@ -751,12 +751,12 @@ function renderAllocatedBody(fullBody: string, quota: number, slug: string, stag
   };
 }
 
-const NEGATED_CJK_PREFIX_RE = /(?:无|没有|没|无需|不需|不要用|不要|不用|不含|非|勿用)\s*$/;
-const NEGATED_ASCII_PREFIX_RE = /(?:^|[\s,.;:()[\]/-])(?:no|without|non|not|never)(?:\s+|-)$/i;
+const NEGATED_CJK_PREFIX_RE = /(?:无|没有|没|无需|不需要?|不要用|不要|不用|不含|非|勿用)\s*$/;
+const NEGATED_ASCII_PREFIX_RE = /(?:^|[\s,.;:()[\]/-])(?:no|without|non|not|never)(?:\s+(?:any|a|an))?(?:\s+|-)$/i;
 
-function isNegatedTriggerMatch(matchText: string, index: number, ascii: boolean): boolean {
+function isNegatedTriggerMatch(matchText: string, index: number): boolean {
   const before = matchText.slice(Math.max(0, index - 24), index);
-  return ascii ? NEGATED_ASCII_PREFIX_RE.test(before) : NEGATED_CJK_PREFIX_RE.test(before);
+  return NEGATED_ASCII_PREFIX_RE.test(before) || NEGATED_CJK_PREFIX_RE.test(before);
 }
 
 function matchesReferenceTrigger(matchText: string, trigger: string): boolean {
@@ -766,13 +766,13 @@ function matchesReferenceTrigger(matchText: string, trigger: string): boolean {
     const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const re = new RegExp(`\\b${escaped}\\b`, "gi");
     for (const match of matchText.matchAll(re)) {
-      if (match.index !== undefined && !isNegatedTriggerMatch(matchText, match.index, true)) return true;
+      if (match.index !== undefined && !isNegatedTriggerMatch(matchText, match.index)) return true;
     }
     return false;
   }
   let pos = matchText.indexOf(normalized);
   while (pos !== -1) {
-    if (!isNegatedTriggerMatch(matchText, pos, false)) return true;
+    if (!isNegatedTriggerMatch(matchText, pos)) return true;
     pos = matchText.indexOf(normalized, pos + normalized.length);
   }
   return false;

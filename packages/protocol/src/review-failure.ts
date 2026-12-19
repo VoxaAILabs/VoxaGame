@@ -4,7 +4,7 @@ import { z } from "zod";
 const phases = ["input", "routing", "identity", "probe", "scratch", "launch", "provider", "response", "bridge", "cancelled"] as const;
 export type ReviewPhase = typeof phases[number];
 const codes = ["ENOENT", "ENOTDIR", "EACCES", "ENOSPC", "EIO", "EAGAIN", "ETIMEDOUT", "ECONNRESET",
-  "REVIEW_INSTRUCTIONS", "REVIEW_ISOLATION", "ECONNREFUSED", "ENETUNREACH", "EPIPE", "HTTP_429", "HTTP_503", "UNKNOWN"] as const;
+  "REVIEW_INSTRUCTIONS", "REVIEW_ISOLATION", "ECONNREFUSED", "ENETUNREACH", "EPIPE", "HTTP_429", "HTTP_503", "QUOTA_EXCEEDED", "UNKNOWN"] as const;
 export const ReviewFailureSchema = z.object({
   phase: z.enum(phases), errno: z.enum(codes), elapsedMs: z.number().int().nonnegative(), retryable: z.boolean(),
 }).strict();
@@ -20,7 +20,8 @@ export function reviewFailure(error: unknown, phase: ReviewPhase, started: numbe
   const cause = e?.cause && typeof e.cause === "object"
     ? (e.cause as { code?: unknown; name?: unknown; message?: unknown })
     : undefined;
-  if (e?.name === "AbortError") phase = "cancelled";
+  // Only the owner of the cancellation signal can attest to a user abort.
+  // Upstreams also throw AbortError on transport failure.
   const parts = [e?.code, e?.message, cause?.code, cause?.message];
   const matched = parts.reduce<typeof codes[number] | undefined>((found, value) => {
     if (found || typeof value !== "string") return found;

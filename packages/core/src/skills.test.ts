@@ -601,6 +601,7 @@ describe("Project skill mutation and discovery", () => {
       "Pick up and release an object with a flexible gripper.",
       "雕塑展台，转动视角，突出材质。",
       "无动画但需要近景关节贴合。",
+      "非接触式开关，特写。",
     ];
     for (const prompt of shouldAttach) {
       const res = resolveInvokedSkills(prompt, skills, project, { turnKind: "create", toolSurface: "unified" });
@@ -616,6 +617,9 @@ describe("Project skill mutation and discovery", () => {
 
     const shouldNotAttach = [
       "简洁低多边形抽象迷宫，无角色无动画。",
+      "静态迷宫，不需要动画。",
+      "A static puzzle without any contact.",
+      "静态迷宫，不要 close-up。",
       "A static tiled mosaic, silent and flat.",
       "A clean non-articulated board with no contact and no animation.",
     ];

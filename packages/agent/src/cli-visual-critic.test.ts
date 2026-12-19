@@ -92,7 +92,7 @@ describe("cli-visual-critic (Y1)", () => {
         };
         const runSpy = vi.spyOn(proto, "run").mockImplementation(runImpl as never);
 
-        // 1. Progressing review outlives 300s (runs 450s total with periodic activity) and reports usage.
+        // 1. Progressing review outlives 600s (runs 650s total with periodic activity) and reports usage.
         const heartbeats: number[] = [];
         const usages: CliVisualCriticUsage[] = [];
         const slow = runCliVisualCritic({
@@ -107,7 +107,7 @@ describe("cli-visual-critic (Y1)", () => {
         onActivity?.();
         await vi.advanceTimersByTimeAsync(200_000);
         onActivity?.();
-        await vi.advanceTimersByTimeAsync(50_000);
+        await vi.advanceTimersByTimeAsync(250_000);
         finish();
         expect(await slow).toBe('{"ok":true}');
         expect(heartbeats.length).toBeGreaterThanOrEqual(3);
@@ -149,7 +149,19 @@ describe("cli-visual-critic (Y1)", () => {
           errorMessage: "Codex app-server protocol stdout closed unexpectedly",
         });
         expect(await dropped).toMatchObject({ phase: "provider", errno: "ECONNRESET", retryable: false });
-        expect(runSpy).toHaveBeenCalledTimes(4);
+        launched = new Promise<void>(ok => { started = ok; });
+        const quota = runCliVisualCritic({ providerId, modelId: "local-critic",
+          onActivity: () => heartbeats.push(Date.now()) }, frameInput, new AbortController().signal)
+          .catch(err => err.diagnostic);
+        await launched;
+        onDispatched?.();
+        finish({ disposition: "failed", settled: false, cancelled: false, finalText: "", errorMessage: "Usage limit reached" });
+        expect(await quota).toMatchObject({ phase: "provider", errno: "QUOTA_EXCEEDED", retryable: false });
+        const beats = heartbeats.length;
+        onActivity?.();
+        expect(heartbeats).toHaveLength(beats);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(runSpy).toHaveBeenCalledTimes(5);
       } finally {
         vi.useRealTimers();
         vi.restoreAllMocks();
@@ -192,6 +204,9 @@ it.runIf(process.platform === "darwin")("keeps personal prompts out of an isolat
       "    send({method:'turn/started',params:{threadId:'review',turn:{id:'t'}}});",
       "    send({method:'item/reasoning/summaryTextDelta',params:{threadId:'review',turnId:'t',delta:'thinking'}});",
       "    send({method:'thread/tokenUsage/updated',params:{threadId:'review',tokenUsage:{last:{inputTokens:321,outputTokens:65}}}});",
+      "    send({method:'thread/status/changed',params:{threadId:'review',status:{type:'active'}}});",
+      "    send({method:'item/reasoning/textDelta',params:{threadId:'review',turnId:'t',delta:''}});",
+      "    send({method:'thread/tokenUsage/updated',params:{threadId:'review',tokenUsage:{last:{inputTokens:321,outputTokens:65}}}});",
       "    const delta=JSON.stringify({files:files(),policy:read('requirements.toml'),effort:p.effort});",
       "    send({method:'item/agentMessage/delta',params:{threadId:'review',turnId:'t',delta}});",
       "    return send({method:'turn/completed',params:{threadId:'review',turn:{id:'t',status:'completed'}}});",
@@ -208,7 +223,9 @@ it.runIf(process.platform === "darwin")("keeps personal prompts out of an isolat
       {systemPrompt:"Only this rubric",userPrompt:"Only this task",frames:[{mimeType:"image/png",base64:"iVBORw0KGgo="}]},
       AbortSignal.timeout(10_000));
     expect(JSON.parse(await review())).toEqual({ files: [], policy: "REQUIRED_POLICY", effort: "xhigh" });
+    // Dispatch, turn ID, turn start, reasoning, usage, answer, completion at most once each.
     expect(activities.length).toBeGreaterThanOrEqual(4);
+    expect(activities.length).toBeLessThanOrEqual(7);
     expect(usages[0]).toMatchObject({ providerId: "codex-cli", inputTokens: 321, outputTokens: 65, costUsd: 0 });
     expect(await readFile(primary, "utf8")).toBe("PRIVATE_USER");
     expect(await readFile(override, "utf8")).toBe("PRIVATE_OVERRIDE");

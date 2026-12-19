@@ -86,6 +86,19 @@ it("separates localized causal pixel changes from dynamic background drift and n
   expect(compareDifferentialPixels(blank, frame(-1, { x: 9, y: 9, size: 2, delta: 120 }), blank, blank)?.distinct).toBe(true);
   // Fast moving background bar with 8px session-to-session timing jitter and no action must stay indistinct
   expect(compareDifferentialPixels(frame(40), frame(200), frame(40), frame(192))?.distinct).toBe(false);
+  // The same 2x2 particle drifts three pixels. Idle straddles a four-cell corner.
+  const particle = (x: number) => frame(-1, { x, y: x, size: 2, delta: 175 });
+  expect(compareDifferentialPixels(blank, particle(17), blank, particle(14))?.distinct).toBe(false);
+  expect(compareDifferentialPixels(blank, particle(14), blank, blank)?.distinct).toBe(true);
+  // Sweep a full cell in both axes. One edge can straddle the original
+  // grid while the other straddles a half-cell-shifted grid.
+  for (let x = 30; x < 45; x++) for (let y = 30; y < 45; y++) {
+    const active = frame(-1, { x, y, size: 2, delta: 100 });
+    const idle = frame(-1, { x: x - 3, y: y - 3, size: 2, delta: 100 });
+    expect(compareDifferentialPixels(blank, active, blank, idle)?.distinct, "drift " + x + "," + y).toBe(false);
+    expect(compareDifferentialPixels(blank, frame(-1, { x, y, size: 2, delta: 3 }), blank, blank)?.distinct,
+      "clean " + x + "," + y).toBe(true);
+  }
   // Same dynamic background bar plus an 8x8 settled indicator change is clearly distinct
   const withIndicator = compareDifferentialPixels(
     frame(40), frame(200, { x: 2, y: 210, size: 8, delta: 180 }), frame(40), frame(192),

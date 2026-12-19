@@ -37,6 +37,9 @@ function classifyCliError(message: string): Error {
   if (/\bECONNREFUSED\b/i.test(message)) return Object.assign(err, { code: "ECONNREFUSED" });
   if (/\bENETUNREACH\b/i.test(message)) return Object.assign(err, { code: "ENETUNREACH" });
   if (/\bETIMEDOUT\b|timed? ?out|unresponsive|超时/i.test(message)) return Object.assign(err, { code: "ETIMEDOUT" });
+  if (/quota (?:exceeded|exhausted)|usage limit|resource_exhausted/i.test(message)) {
+    return Object.assign(err, { code: "QUOTA_EXCEEDED" });
+  }
   if (/\bHTTP_429\b|\b429\b|too many requests|rate.?limit/i.test(message)) return Object.assign(err, { code: "HTTP_429" });
   if (/\bHTTP_503\b|\b503\b|service.?unavailable/i.test(message)) return Object.assign(err, { code: "HTTP_503" });
   return err;
@@ -55,6 +58,7 @@ export async function runCliVisualCritic(options: {
 }, input: AnonymousReviewInput, signal: AbortSignal): Promise<string> {
   const started = Date.now();
   let phase: ReviewPhase = "input";
+  let closed = false;
   let dispatched = false;
   let timedOut = false;
   const watchdog = new AbortController();
@@ -79,6 +83,7 @@ export async function runCliVisualCritic(options: {
       idleTimer.unref?.();
     };
     const onReviewDispatched = () => {
+      if (closed || timedOut || signal.aborted || dispatched) return;
       dispatched = true;
       phase = "provider";
       armWatchdog();
@@ -86,6 +91,7 @@ export async function runCliVisualCritic(options: {
       options.onActivity?.();
     };
     const onReviewActivity = () => {
+      if (closed || timedOut || signal.aborted || !dispatched) return;
       armWatchdog();
       options.onActivity?.();
     };
@@ -152,6 +158,7 @@ export async function runCliVisualCritic(options: {
       if (!result.finalText.trim()) throw new Error("Visual critic returned empty response");
       return result.finalText;
     } finally {
+      closed = true;
       clearWatchdog();
       await rm(dir, { recursive: true, force: true });
     }

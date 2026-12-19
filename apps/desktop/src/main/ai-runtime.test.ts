@@ -209,8 +209,11 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
     const key = "opaque-test-credential";
     await secretStore.setSecret("google", key);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    let mode: "ok" | "reset" | "stall" = "ok";
+    let mode: "ok" | "reset" | "stall" | "upstream-abort" = "ok";
     const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      if (mode === "upstream-abort") {
+        throw Object.assign(new Error("upstream aborted"), { name: "AbortError", cause: { code: "UND_ERR_BODY_TIMEOUT" } });
+      }
       if (mode === "reset") {
         throw new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
       }
@@ -232,6 +235,9 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
         modelId: "gemini-4-neon",
         usage: { providerId: "google", modelId: "gemini-4-neon", inputTokens: 900, outputTokens: 110, cachedInputTokens: 200, costUsd: 0 },
       });
+      mode = "upstream-abort";
+      await expect(runtime.runVisualReview(blindRequest("review"), new AbortController().signal))
+        .rejects.toMatchObject({ diagnostic: { phase: "provider", errno: "ETIMEDOUT", retryable: false } });
       mode = "reset";
       await expect(runtime.runVisualReview(blindRequest("review"), new AbortController().signal))
         .rejects.toMatchObject({ diagnostic: { phase: "provider", errno: "ECONNRESET", retryable: false } });
@@ -239,6 +245,42 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
       const stalled = runtime.runVisualReview(blindRequest("review"), new AbortController().signal).catch(e => e.diagnostic);
       await vi.advanceTimersByTimeAsync(300_001);
       expect(await stalled).toMatchObject({ phase: "provider", errno: "ETIMEDOUT", retryable: false });
+    } finally { vi.useRealTimers(); await runtime.disposeAll(); }
+  });
+
+  it("stops a body with only empty keepalives, releases the reader and preserves real slow JSON progress", async () => {
+    await secretStore.setSecret("google", "opaque-stream-credential");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = vi.fn();
+    const bodies: ReadableStream<Uint8Array>[] = [];
+    const fetchImpl = vi.fn(async () => {
+      const body = new ReadableStream<Uint8Array>({ start(c) { controller = c; }, cancel });
+      bodies.push(body);
+      return new Response(body);
+    });
+    const runtime = new DesktopAiRuntime(secretStore, { settingsFilePath, fetchImpl });
+    const send = (text: string) => controller.enqueue(new TextEncoder().encode(text));
+    try {
+      await runtime.saveSettings({ activeEngine: "pi-byok", byok: { presetId: "google", modelId: "gemini-4-neon" } });
+      const slow = runtime.runVisualReview(blindRequest("review"), new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(200_000);
+      send('{"candidates":[');
+      await vi.advanceTimersByTimeAsync(240_000);
+      send('{"content":{"parts":[');
+      await vi.advanceTimersByTimeAsync(220_000);
+      send('{"text":"{}"}]}}]}');
+      controller.close();
+      expect(await slow).toMatchObject({ text: "{}" });
+      expect(bodies[0]!.locked).toBe(false);
+      const stopped = runtime.runVisualReview(blindRequest("review"), new AbortController().signal).catch(e => e.diagnostic);
+      await vi.advanceTimersByTimeAsync(210_000);
+      send("");
+      send("  ");
+      await vi.advanceTimersByTimeAsync(90_001);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(await stopped).toMatchObject({ phase: "provider", errno: "ETIMEDOUT" });
+      expect(bodies[1]!.locked).toBe(false);
     } finally { vi.useRealTimers(); await runtime.disposeAll(); }
   });
 
