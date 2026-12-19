@@ -194,8 +194,12 @@ export function coverageContext(prompt: string, intent: ReviewIntent,
       entry.result = action.diagnostics.result;
       entry.contactVisibility = action.diagnostics.contactVisibility;
       if (action.diagnostics.selection) {
-        entry.clippedRisingParts = action.diagnostics.selection.clippedRisingParts;
-        entry.unclippedRisingParts = action.diagnostics.selection.unclippedRisingParts;
+        if (action.diagnostics.selection.clippedRisingParts !== undefined) {
+          entry.clippedRisingParts = action.diagnostics.selection.clippedRisingParts;
+        }
+        if (action.diagnostics.selection.unclippedRisingParts !== undefined) {
+          entry.unclippedRisingParts = action.diagnostics.selection.unclippedRisingParts;
+        }
         if (action.diagnostics.selection.promotedForExposure) entry.promotedForExposure = true;
       }
     }

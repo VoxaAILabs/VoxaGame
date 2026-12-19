@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { encodePngRgba } from "@pressmake/core";
 import {
+  ActionEvidenceSchema,
   MAX_VISUAL_REVIEW_BYTES,
   MAX_VISUAL_REVIEW_FRAMES,
   type PartStudy,
@@ -18,6 +19,7 @@ import {
   matchedActionFrames,
   numberedActionFrames,
   observedSequence,
+  rankObservedRunsForAction,
   restrictedResultSequence,
   type ActionDiagnostics,
   type CheckedAction,
@@ -1070,5 +1072,98 @@ describe("Host action frame selection, diagnostics explanations and contact cove
     expect(numbered.slice(0, 3).map(s => s.sample.actionId)).toEqual(["legacy-m", "legacy-m", "legacy-m"]);
     expect(numbered.slice(3, 6).map(s => s.sample.actionId)).toEqual(["legacy-d", "legacy-d", "legacy-d"]);
     expect(numbered.some(s => s.sample.actionId === "legacy-ins")).toBe(false);
+  });
+
+  it("handles sparse protocol selection metrics for 2D and zero-rise 3D runs without NaN or misclassified depth telemetry", () => {
+    const beforePng = makePng(11, 40, 30);
+    const peakPng = makePng(22, 40, 30);
+    const afterPng = makePng(33, 40, 30);
+    const beforeSha = sha256Hex(beforePng);
+    const peakSha = sha256Hex(peakPng);
+    const afterSha = sha256Hex(afterPng);
+    const parsed2d = ActionEvidenceSchema.parse({
+      id: "crane-2d",
+      action: "展开翅膀",
+      expected: "Wings open cleanly",
+      viewportId: "desktop",
+      width: 40,
+      height: 30,
+      mode: "motion",
+      basis: "declared",
+      status: "observed",
+      reason: "Trusted controls, distinct ordered frames and state consequence differ from idle",
+      planDigestHex: sha256Hex("crane-2d"),
+      inputs: [
+        { step: 0, control: "KeyE", down: true, atMs: 0 },
+        { step: 0, control: "KeyE", down: false, atMs: 180 },
+      ],
+      frames: [
+        { role: "before", path: `experience-1/${beforeSha}.png`, sha256Hex: beforeSha, atMs: -10, uncertaintyMs: 5, tick: 1, phase: "playing", changedFraction: 0, changes: [] },
+        { role: "peak", path: `experience-1/${peakSha}.png`, sha256Hex: peakSha, atMs: 120, uncertaintyMs: 10, tick: 8, phase: "playing", changedFraction: 0.25, changes: [] },
+        { role: "after", path: `experience-1/${afterSha}.png`, sha256Hex: afterSha, atMs: 240, uncertaintyMs: 10, tick: 15, phase: "playing", changedFraction: 0.2, changes: [] },
+      ],
+      idleCompared: true,
+      captures: 6,
+      elapsedMs: 1200,
+      diagnostics: {
+        outcome: "confirmed",
+        transition: "distinct",
+        result: "distinct",
+        contactVisibility: "unverified",
+        failureCode: "none",
+        selection: { candidateCount: 4, selectedAtMs: 120 },
+      },
+    });
+    const run2d: CheckedAction = {
+      ...parsed2d,
+      frames: parsed2d.frames.map(({ crop: _crop, ...frame }, index) => ({
+        ...frame,
+        bytes: [beforePng, peakPng, afterPng][index]!,
+      })),
+    };
+    const summary2d = actionExposureSummary(run2d);
+    expect(summary2d.hasDepthTelemetry).toBe(false);
+    expect(summary2d.framing).toBe("unknown");
+    expect(summary2d.risingParts).toBe(0);
+    expect(summary2d.unclippedRisingParts).toBe(0);
+    expect(summary2d.clippedRisingParts).toBe(0);
+    expect(summary2d.selectedExposureScore).toBe(0);
+    expect(Number.isFinite(summary2d.selectedExposureScore)).toBe(true);
+
+    // A 3D off-screen run with zero rising parts must rank below a neutral 2D run.
+    const offscreen3d = makeActionRun({
+      id: "offscreen-3d", action: "展开翅膀", viewportId: "mobile", seed: 44,
+      idleCompared: true,
+      peakStudy: makeStudy([]),
+      diagnostics: makeObservedDiagnostics({
+        selection: { candidateCount: 4, selectedAtMs: 120, risingParts: 0, unclippedRisingParts: 0, clippedRisingParts: 0, selectedExposureScore: 0, promotedForExposure: false },
+      }),
+    });
+    expect(actionExposureSummary(offscreen3d).hasDepthTelemetry).toBe(true);
+    expect(rankObservedRunsForAction([offscreen3d, run2d]).map(r => r.id)).toEqual(["crane-2d", "offscreen-3d"]);
+
+    // When selection omits risingParts on a 3D capture that has partStudy novel meeting parts, fall back to partStudy counts.
+    const fallback3d = makeActionRun({
+      id: "fallback-3d", action: "展开翅膀", viewportId: "desktop", seed: 55,
+      idleCompared: true,
+      beforeStudy: makeStudy([{ key: "p00000001", bounds: [0.1, 0.2, 0.3, 0.5] }]),
+      peakStudy: makeStudy([
+        { key: "p00000001", bounds: [0.1, 0.2, 0.3, 0.5] },
+        { key: "p00000002", bounds: [0.25, 0.3, 0.55, 0.65] },
+        { key: "p00000003", bounds: [0.45, 0.35, 0.75, 0.7] },
+      ]),
+      diagnostics: {
+        outcome: "confirmed",
+        transition: "distinct",
+        result: "distinct",
+        contactVisibility: "unverified",
+        selection: { candidateCount: 4, selectedAtMs: 120 },
+      },
+    });
+    const fallbackSummary = actionExposureSummary(fallback3d);
+    expect(fallbackSummary.hasDepthTelemetry).toBe(true);
+    expect(fallbackSummary.risingParts).toBe(2);
+    expect(fallbackSummary.unclippedRisingParts).toBe(2);
+    expect(fallbackSummary.framing).toBe("in_frame");
   });
 });

@@ -14,14 +14,14 @@ export type ActionContactVisibilityDiagnostic = "unverified" | "not_applicable";
 export interface ActionSelectionDiagnostic {
   readonly candidateCount: number;
   readonly anchorMs?: number | undefined;
-  readonly selectedAtMs: number;
-  readonly anchorDistanceMs: number;
-  readonly selectedExposureScore: number;
-  readonly anchorExposureScore: number;
-  readonly risingParts: number;
-  readonly unclippedRisingParts: number;
-  readonly clippedRisingParts: number;
-  readonly promotedForExposure: boolean;
+  readonly selectedAtMs?: number | undefined;
+  readonly anchorDistanceMs?: number | undefined;
+  readonly selectedExposureScore?: number | undefined;
+  readonly anchorExposureScore?: number | undefined;
+  readonly risingParts?: number | undefined;
+  readonly unclippedRisingParts?: number | undefined;
+  readonly clippedRisingParts?: number | undefined;
+  readonly promotedForExposure?: boolean | undefined;
 }
 
 export interface ActionDiagnostics {
@@ -41,26 +41,27 @@ export interface CheckedAction {
   id: string;
   action: string;
   viewportId: string;
-  width?: number;
-  height?: number;
-  mode?: string;
+  width?: number | undefined;
+  height?: number | undefined;
+  mode?: string | undefined;
   basis: string;
   status: string;
-  idleCompared?: boolean;
+  idleCompared?: boolean | undefined;
   planDigestHex: string;
-  diagnostics?: ActionDiagnostics;
+  diagnostics?: ActionDiagnostics | undefined;
   frames: readonly {
     role: string;
     atMs: number;
     uncertaintyMs: number;
     bytes: Buffer;
-    changedFraction?: number;
-    crop?: { bytes: Buffer; x?: number; y?: number; width?: number; height?: number };
+    changedFraction?: number | undefined;
+    crop?: { bytes: Buffer; x?: number | undefined; y?: number | undefined; width?: number | undefined; height?: number | undefined } | undefined;
     partStudy?: unknown;
   }[];
 }
 export function actionRuns(checked: CheckedExperience): readonly CheckedAction[] {
-  return (checked as { actions?: readonly CheckedAction[] }).actions ?? [];
+  const actions: readonly CheckedAction[] | undefined = checked.actions;
+  return actions ?? [];
 }
 
 export interface ActionExposureSummary {
@@ -117,11 +118,18 @@ export function actionExposureSummary(action: CheckedAction): ActionExposureSumm
   const novelUnclipped = novelMeeting.filter(p => !isPartClipped(p)).length;
   const novelClipped = novelMeeting.length - novelUnclipped;
   const sel = action.diagnostics?.selection;
-  const hasDepthTelemetry = Boolean(peakStudy || sel);
-  const risingParts = sel ? sel.risingParts : novelMeeting.length;
-  const unclippedRisingParts = sel ? sel.unclippedRisingParts : novelUnclipped;
-  const clippedRisingParts = sel ? sel.clippedRisingParts : novelClipped;
-  const selectedExposureScore = sel ? sel.selectedExposureScore : 0;
+  const hasSelectionExposure = sel !== undefined && (
+    sel.risingParts !== undefined ||
+    sel.unclippedRisingParts !== undefined ||
+    sel.clippedRisingParts !== undefined ||
+    sel.selectedExposureScore !== undefined
+  );
+  const hasDepthTelemetry = Boolean(peakStudy || hasSelectionExposure);
+  const hasSelRising = sel?.risingParts !== undefined;
+  const risingParts = hasSelRising ? sel.risingParts! : novelMeeting.length;
+  const unclippedRisingParts = hasSelRising ? (sel.unclippedRisingParts ?? 0) : novelUnclipped;
+  const clippedRisingParts = hasSelRising ? (sel.clippedRisingParts ?? 0) : novelClipped;
+  const selectedExposureScore = sel?.selectedExposureScore ?? 0;
   const promotedForExposure = Boolean(sel?.promotedForExposure);
   const inspectMeetingParts = meetingParts >= 2;
 
@@ -179,7 +187,8 @@ export function rankObservedRunsForAction(runs: readonly CheckedAction[]): Check
           if (bClean && bUnclipped >= aUnclipped) return 1;
           if (aClean && aUnclipped >= bUnclipped) return -1;
         }
-        if (a.run.diagnostics?.selection && b.run.diagnostics?.selection) {
+        if (a.run.diagnostics?.selection?.selectedExposureScore !== undefined &&
+            b.run.diagnostics?.selection?.selectedExposureScore !== undefined) {
           const scoreDiff = b.summary.selectedExposureScore - a.summary.selectedExposureScore;
           if (Math.abs(scoreDiff) > 1e-6 && ((scoreDiff > 0 && bUnclipped >= aUnclipped) || (scoreDiff < 0 && aUnclipped >= bUnclipped))) {
             return scoreDiff;
