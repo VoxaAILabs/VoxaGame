@@ -1,11 +1,14 @@
 import { expect, it } from "vitest";
+import { createRequire } from "node:module";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import { ActionEvidenceSchema, ActionProbesSchema, actionInputsMatch, type ActionProbe, type GameSnapshot } from "@pressmake/protocol";
-import { chromium, resolveChromiumBinary } from "./browser.js";
+import { chromium, chromiumRenderingArgs, resolveChromiumBinary } from "./browser.js";
 import { actionPlans, actionReviewDigest, legacyBindings, uncoveredBindings } from "./action-plan.js";
+import { IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN } from "./core-assertions.js";
 import { collectExperienceReview, hostAudioProbeScript, type ReviewSource } from "./experience-review.js";
 import { createReviewStore, readActionMedia } from "./review-media.js";
 
@@ -197,3 +200,291 @@ it("uses real Chromium events, isolated idle controls and native 2D poses, inclu
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("distinguishes cyclic, reversible, self-reported and discrete-snap 2D actions on an animated background", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "action-2d-dyn-"));
+  const { executablePath } = await resolveChromiumBinary();
+  const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+  // Non-shooter 2D warehouse crane with a bright sweeping overhead scanner bar
+  const html = `<meta name="viewport" content="width=device-width,initial-scale=1">
+    <style>*{margin:0;touch-action:none}</style><canvas width="320" height="240"></canvas><script>
+    const ctx = document.querySelector("canvas").getContext("2d");
+    const t0 = performance.now();
+    let cycles = 0, visorPeak = 0, fake = 0, snapped = 0, tick = 0;
+    let mode = "idle", actionStart = 0;
+    function render() {
+      const now = performance.now();
+      tick++;
+      // Strong continuous sweeping background scanner across the entire canvas
+      ctx.fillStyle = "#141d28";
+      ctx.fillRect(0, 0, 320, 240);
+      const beamX = ((now - t0) * 0.22) % 360 - 40;
+      const g = ctx.createLinearGradient(beamX, 0, beamX + 70, 0);
+      g.addColorStop(0, "rgba(255,210,120,0)");
+      g.addColorStop(0.5, "rgba(255,220,140,0.85)");
+      g.addColorStop(1, "rgba(255,210,120,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(beamX, 0, 70, 240);
+      // Static corner status panel (small localized settled indicator)
+      ctx.fillStyle = "#0b1118";
+      ctx.fillRect(268, 204, 44, 28);
+      ctx.fillStyle = (cycles > 0 || snapped > 0) ? "#2ef28a" : "#778899";
+      ctx.fillRect(276, 212, 28, 12);
+      // Articulated crane arm pose during active motion
+      if (mode === "cyclic") {
+        const p = Math.min(1, (now - actionStart) / 620);
+        const lift = Math.sin(p * Math.PI);
+        ctx.fillStyle = "#f29c38";
+        ctx.fillRect(90, 140 - Math.round(lift * 95), 72, 46);
+        if (p >= 1) { mode = "idle"; cycles = 1; }
+      } else if (mode === "reversible") {
+        const p = Math.min(1, (now - actionStart) / 480);
+        const raise = Math.sin(p * Math.PI);
+        visorPeak = Math.max(visorPeak, raise);
+        ctx.fillStyle = "#53b8ff";
+        ctx.fillRect(70, 160 - Math.round(raise * 110), 110, 44);
+        if (p >= 1) mode = "idle";
+      } else {
+        ctx.fillStyle = "#41546b";
+        ctx.fillRect(90, 140, 72, 46);
+      }
+      requestAnimationFrame(render);
+    }
+    requestAnimationFrame(render);
+    onkeydown = e => {
+      if (!e.isTrusted) return;
+      if (e.code === "KeyC") { mode = "cyclic"; actionStart = performance.now(); }
+      if (e.code === "KeyV") { mode = "reversible"; actionStart = performance.now(); }
+      if (e.code === "KeyF") { fake = 1; }
+      if (e.code === "KeyQ") { snapped = 1; }
+    };
+    window.snapshot = () => ({ schemaVersion: 1, seed: 7, sceneId: "crane", phase: "playing", tick,
+      metrics: { cycles, visorPeak, fake, snapped }, recentEvents: [], objects: [] });
+  </script>`;
+  const source: ReviewSource = {
+    viewport: desktop,
+    url: "data:text/html," + encodeURIComponent(html),
+    bootTimeoutMs: 5000,
+    open: async mode => {
+      const page = await browser.newPage({ viewport: desktop, offline: true });
+      await page.addInitScript(hostAudioProbeScript(mode));
+      const cdp = await page.context().newCDPSession(page);
+      return {
+        navigate: async url => { await page.goto(url); },
+        waitForBootReady: async () => { await page.waitForTimeout(80); },
+        triggerRealStart: async () => {},
+        evaluate: <T>(expr: string) => page.evaluate<T>(expr),
+        readSnapshot: () => page.evaluate<GameSnapshot>("window.snapshot()"),
+        sendCdp: (method, args) => cdp.send(method as "Page.captureScreenshot", args),
+        pause: ms => page.waitForTimeout(ms),
+        close: async () => { await page.close(); },
+        clickPoint: async () => {}, tapPoint: async () => {},
+        capturePngBytes: async () => undefined, pageErrors: [], consoleErrors: [], waivedConsoleErrors: [],
+      };
+    },
+  };
+  try {
+    const probes: ActionProbe[] = [
+      { id: "cyclic", action: "Lift crate", expected: "Crane lifts crate and lights bay lamp",
+        desktop: [{ type: "key", code: "KeyC", holdMs: 520 }], outcome: eq("cycles", 1), peakMs: 310, observeMs: 350 },
+      { id: "reversible", action: "Raise shield", expected: "Visor raises then returns to rest",
+        desktop: [{ type: "key", code: "KeyV", holdMs: 420 }], outcome: { operator: "gte", metric: "visorPeak", value: 0.7 }, peakMs: 240, observeMs: 300 },
+      { id: "self-reported", action: "Fake claim", expected: "Metric flips without drawing action",
+        desktop: [{ type: "key", code: "KeyF", holdMs: 240 }], outcome: eq("fake", 1), peakMs: 120, observeMs: 250 },
+      { id: "instant-snap", action: "Snap lamp", expected: "Instant indicator change declared as motion",
+        desktop: [{ type: "key", code: "KeyQ", holdMs: 320 }], outcome: eq("snapped", 1), peakMs: 180, observeMs: 250 },
+    ];
+    const review = (await collectExperienceReview({
+      artifact: { artifactDigestHex: "c".repeat(64), builtFromSourceRev: "d".repeat(64) },
+      seed: 7, startSceneId: "crane", evidenceOutputDir: root,
+      profile: { viewports: [desktop], mandatoryAssertions: [] } as unknown as import("@pressmake/protocol").PlaytestProfile,
+      experienceReviewRequest: { audio: "unavailable", intent: "Lift crate, raise shield, check fake claim and snap lamp", actionProbes: probes },
+    }, [source], [], []))!;
+    const byId = new Map(review.actions!.map(a => [a.id, a]));
+    // 1. Cyclic action on dynamic sweeping background: observed with confirmed outcome, distinct transition & distinct settled indicator
+    expect(byId.get("cyclic")).toMatchObject({
+      status: "observed",
+      diagnostics: { outcome: "confirmed", transition: "distinct", result: "distinct", contactVisibility: "unverified", failureCode: "none" },
+    });
+    // 2. Pure reversible motion returning to rest on dynamic background: observed via distinct transition + confirmed outcome
+    expect(byId.get("reversible")).toMatchObject({
+      status: "observed",
+      diagnostics: { outcome: "confirmed", transition: "distinct", contactVisibility: "unverified", failureCode: "none" },
+    });
+    // 3. Self-reported fake metric on dynamic background: rejected, both transition and result indistinct
+    expect(byId.get("self-reported")).toMatchObject({
+      status: "insufficient",
+      diagnostics: { outcome: "confirmed", transition: "indistinct", result: "indistinct", contactVisibility: "unverified" },
+    });
+    // 4. Instantaneous snap declared as motion on dynamic background: transition rejected, confirmed outcome + distinct result retained
+    expect(byId.get("instant-snap")).toMatchObject({
+      status: "insufficient",
+      diagnostics: { outcome: "confirmed", transition: "indistinct", result: "distinct", contactVisibility: "unverified" },
+    });
+    for (const action of review.actions!) {
+      await readActionMedia(root, action, new AbortController().signal);
+    }
+  } finally {
+    await browser.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 45_000);
+
+it("recovers multi-part 3D exposure away from an off-screen trough while rejecting dynamic-light fakes", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "action-3d-crane-"));
+  const runtimeDir = fileURLToPath(new URL("../../three-runtime/dist/", import.meta.url));
+  const threeDir = path.dirname(path.dirname(createRequire(new URL("../../three-runtime/package.json", import.meta.url)).resolve("three")));
+  const origin = "https://crane3d.invalid";
+  const vp3d = { id: "desktop" as const, width: 480, height: 300, hasTouch: false, isMobile: false };
+  const fixture = `<style>body{margin:0;overflow:hidden}</style>
+    <script type="importmap">{"imports":{"three":"/three/build/three.module.js"}}</script>
+    <script type="module">
+      import * as T from "three";
+      import { registerSceneProbe } from "/runtime/scene-probe.js";
+      const scene = new T.Scene();
+      const camera = new T.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 100);
+      camera.position.set(0, 0, 5);
+      scene.add(camera);
+      const renderer = new T.WebGLRenderer({ preserveDrawingBuffer: true });
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.setClearColor(0x111a26);
+      document.body.append(renderer.domElement);
+      const floor = new T.Mesh(new T.BoxGeometry(10, 0.2, 6), new T.MeshBasicMaterial({ color: 0x223347 }));
+      floor.position.set(0, -2.1, -1.5);
+      scene.add(floor);
+      // Continuous sweeping background beacon across the warehouse wall
+      const beacon = new T.Mesh(new T.BoxGeometry(0.9, 3.6, 0.2), new T.MeshBasicMaterial({ color: 0xe6b85c }));
+      beacon.position.set(-3, 0.2, -3.5);
+      scene.add(beacon);
+      // Small settled bay indicator block in upper-right corner
+      const indicatorMat = new T.MeshBasicMaterial({ color: 0x4b5d73 });
+      const indicator = new T.Mesh(new T.BoxGeometry(0.45, 0.45, 0.2), indicatorMat);
+      indicator.position.set(2.4, 1.35, -0.5);
+      scene.add(indicator);
+      // Articulated 3-part mechanical hoist attached near camera: boom, clamp, cargo crate
+      const rig = new T.Group();
+      camera.add(rig);
+      const boom = new T.Mesh(new T.BoxGeometry(0.45, 0.9, 0.35), new T.MeshBasicMaterial({ color: 0xd97724 }));
+      const clamp = new T.Mesh(new T.BoxGeometry(0.65, 0.35, 0.35), new T.MeshBasicMaterial({ color: 0x58a6ff }));
+      const crate = new T.Mesh(new T.BoxGeometry(0.75, 0.65, 0.45), new T.MeshBasicMaterial({ color: 0x3fb950 }));
+      rig.add(boom, clamp, crate);
+      const setStowed = () => {
+        boom.position.set(-1.3, -2.6, -2.2);
+        clamp.position.set(0, -2.8, -2.2);
+        crate.position.set(0.6, -2.9, -2.2);
+      };
+      setStowed();
+      registerSceneProbe({ renderer, scene, camera, auditOriginalGeometry: true, getHeroObject: () => rig });
+      const t0 = performance.now();
+      let tick = 0, delivered = 0, fake = 0, action = "idle", start = 0;
+      function frame() {
+        const now = performance.now();
+        tick++;
+        beacon.position.x = Math.sin((now - t0) * 0.004) * 3.4;
+        if (action === "hoist") {
+          const p = Math.min(1, (now - start) / 1100);
+          // Two high-exposure in-frame peaks (~0.25 and ~0.78) with a deep off-screen trough around p=0.50 (peakMs=550)!
+          if (p >= 0.42 && p <= 0.60) {
+            boom.position.set(-0.5, -1.65, -2.2);
+            clamp.position.set(0, -2.55, -2.2);
+            crate.position.set(0.5, -2.75, -2.2);
+          } else if (p < 0.92) {
+            const wave = Math.sin(p * Math.PI);
+            boom.position.set(-0.55, -0.35 + wave * 0.35, -2.2);
+            clamp.position.set(0.0, -0.25 + wave * 0.35, -2.2);
+            crate.position.set(0.58, -0.30 + wave * 0.35, -2.2);
+          } else {
+            setStowed();
+          }
+          if (p >= 1) {
+            action = "idle";
+            delivered = 1;
+            indicatorMat.color.setHex(0x2ef28a);
+            setStowed();
+          }
+        }
+        renderer.render(scene, camera);
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+      onkeydown = e => {
+        if (!e.isTrusted) return;
+        if (e.code === "KeyL") { action = "hoist"; start = performance.now(); }
+        if (e.code === "KeyN") { fake = 1; }
+      };
+      window.snapshot = () => ({ schemaVersion: 1, seed: 11, sceneId: "hoist", phase: "playing", tick,
+        metrics: { delivered, fake }, recentEvents: [], objects: [] });
+    </script>`;
+  const { executablePath } = await resolveChromiumBinary();
+  const browser = await chromium.launch({
+    headless: true, chromiumSandbox: true,
+    ...(executablePath ? { executablePath } : {}),
+    args: chromiumRenderingArgs(true, process.env.PRESSMAKE_REQUIRE_HARDWARE_3D === "1"),
+  });
+  const source: ReviewSource = {
+    viewport: vp3d,
+    url: origin + "/",
+    bootTimeoutMs: 10000,
+    open: async mode => {
+      const page = await browser.newPage({ viewport: vp3d });
+      await page.addInitScript(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN);
+      await page.addInitScript(hostAudioProbeScript(mode));
+      await page.route("**/*", async route => {
+        const u = new URL(route.request().url());
+        if (u.origin !== origin) return route.abort();
+        if (u.pathname === "/") return route.fulfill({ contentType: "text/html", body: fixture });
+        const base = u.pathname.startsWith("/runtime/") ? runtimeDir : threeDir;
+        return route.fulfill({ path: path.join(base, u.pathname.replace(/^\/(runtime|three)\//, "")), contentType: "text/javascript" });
+      });
+      const cdp = await page.context().newCDPSession(page);
+      return {
+        navigate: async url => { await page.goto(url); },
+        waitForBootReady: async () => { await page.waitForFunction("!!window.snapshot"); await page.waitForTimeout(100); },
+        triggerRealStart: async () => {},
+        evaluate: <T>(expr: string) => page.evaluate<T>(expr),
+        readSnapshot: () => page.evaluate<GameSnapshot>("window.snapshot()"),
+        sendCdp: (method, args) => cdp.send(method as "Page.captureScreenshot", args),
+        pause: ms => page.waitForTimeout(ms),
+        close: async () => { await page.close(); },
+        clickPoint: async () => {}, tapPoint: async () => {},
+        capturePngBytes: async () => undefined, pageErrors: [], consoleErrors: [], waivedConsoleErrors: [],
+      };
+    },
+  };
+  try {
+    const probes: ActionProbe[] = [
+      { id: "hoist", action: "Hoist cargo", expected: "Boom, clamp and crate appear in frame then light bay indicator",
+        desktop: [{ type: "key", code: "KeyL", holdMs: 1050 }], outcome: eq("delivered", 1), peakMs: 550, observeMs: 450 },
+      { id: "beacon-fake", action: "Fake hoist", expected: "Metric claims delivery without moving 3D parts",
+        desktop: [{ type: "key", code: "KeyN", holdMs: 300 }], outcome: eq("fake", 1), peakMs: 150, observeMs: 300 },
+    ];
+    const review = (await collectExperienceReview({
+      artifact: { artifactDigestHex: "e".repeat(64), builtFromSourceRev: "f".repeat(64) },
+      seed: 11, startSceneId: "hoist", evidenceOutputDir: root,
+      profile: { viewports: [vp3d], mandatoryAssertions: [] } as unknown as import("@pressmake/protocol").PlaytestProfile,
+      experienceReviewRequest: { audio: "unavailable", intent: "Hoist cargo and reject fake hoist", actionProbes: probes },
+    }, [source], [], []))!;
+    const hoist = review.actions!.find(a => a.id === "hoist")!;
+    const fake3d = review.actions!.find(a => a.id === "beacon-fake")!;
+    expect(hoist.status).toBe("observed");
+    expect(hoist.diagnostics).toMatchObject({
+      outcome: "confirmed", transition: "distinct", result: "distinct", contactVisibility: "unverified", failureCode: "none",
+    });
+    expect(hoist.diagnostics?.selection?.promotedForExposure).toBe(true);
+    expect(hoist.diagnostics?.selection?.selectedExposureScore).toBeGreaterThan(hoist.diagnostics?.selection?.anchorExposureScore ?? 0);
+    // Selected peak must have moved away from the off-screen trough (462..660ms) into an exposed multi-part phase
+    const peakAt = hoist.frames[1]!.atMs;
+    expect(peakAt < 460 || peakAt > 660).toBe(true);
+    expect(hoist.diagnostics?.selection?.unclippedRisingParts).toBeGreaterThanOrEqual(2);
+    // Dynamic-beacon 3D fake must be rejected cleanly
+    expect(fake3d).toMatchObject({
+      status: "insufficient",
+      diagnostics: { outcome: "confirmed", transition: "indistinct", result: "indistinct", contactVisibility: "unverified" },
+    });
+    await readActionMedia(root, hoist, new AbortController().signal);
+    await readActionMedia(root, fake3d, new AbortController().signal);
+  } finally {
+    await browser.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 45_000);

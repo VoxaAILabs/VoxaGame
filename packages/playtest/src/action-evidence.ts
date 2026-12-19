@@ -1,5 +1,6 @@
 import {
-  ActionEvidenceSchema, type ActionEvidence, type ActionFrame, type ActionProbe, type GameSnapshot,
+  ActionEvidenceSchema, type ActionDiagnostics, type ActionDifferentialMetrics, type ActionEvidence,
+  type ActionFailureCode, type ActionFrame, type ActionProbe, type GameSnapshot, type PartStudy,
 } from "@pressmake/protocol";
 import { decodeStandardPngRgba } from "@pressmake/protocol/node";
 import { actionPlanDigest, type ActionPlan } from "./action-plan.js";
@@ -7,7 +8,9 @@ import { runAction, satisfies, type ActionRun, type Binding, type Observation } 
 import { isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey } from "./core-assertions.js";
 import type { ReviewSource } from "./experience-review.js";
 import type { StoreMedia } from "./review-audio.js";
-import { compareReviewPixels, cropOriginal, transientRegion, type Region } from "./review-media.js";
+import {
+  compareDifferentialPixels, compareReviewPixels, cropOriginal, transientRegion, type DifferentialPixels, type Region,
+} from "./review-media.js";
 
 function gameplayMetric(key: string) {
   return !isClockMetricKey(key) && !isFrameTimingKey(key) && !isNonDeterministicAudioAmplitudeKey(key);
@@ -61,11 +64,67 @@ function detailRegion(shot: Observation, fallback: Region, width: number, height
   };
 }
 
+type PartExposure = {
+  score: number;
+  riseParts: number;
+  unclippedRiseParts: number;
+  clippedRiseParts: number;
+  totalRise: number;
+  unclippedRise: number;
+};
+
+const emptyExposure: PartExposure = {
+  score: 0, riseParts: 0, unclippedRiseParts: 0, clippedRiseParts: 0, totalRise: 0, unclippedRise: 0,
+};
+
+/** Measure multi-part projected share rise and edge clipping in one frame relative
+ * to both settled endpoints. This is a frame-selection cue only, never part identity
+ * or contact proof. */
+function computePartExposure(study?: PartStudy, beforeStudy?: PartStudy, afterStudy?: PartStudy): PartExposure {
+  if (!study?.parts.length) return emptyExposure;
+  const bMap = new Map((beforeStudy?.parts ?? []).filter(p => !p.cues.includes("patch")).map(p => [p.key, p]));
+  const aMap = new Map((afterStudy?.parts ?? []).filter(p => !p.cues.includes("patch")).map(p => [p.key, p]));
+  const fg = study.parts.filter(p => p.cues.some(c => c === "camera-linked" || c === "focal" || c === "input"));
+  const refPool = fg.length ? fg : study.parts;
+  const dists = refPool.map(p => p.distance).sort((a, b) => a - b);
+  const medDist = dists[Math.floor(dists.length / 2)] ?? 1;
+  let score = 0, riseParts = 0, unclippedRiseParts = 0, clippedRiseParts = 0, totalRise = 0, unclippedRise = 0;
+  for (const p of study.parts) {
+    if (p.cues.includes("patch")) continue;
+    const b = bMap.get(p.key), a = aMap.get(p.key);
+    const baseShare = Math.max(b?.share ?? 0, a?.share ?? 0);
+    const rise = Math.max(0, p.share - baseShare);
+    let disp = 0;
+    if (b && a) {
+      const cx = (p.bounds[0] + p.bounds[2]) / 2, cy = (p.bounds[1] + p.bounds[3]) / 2;
+      const bx = (b.bounds[0] + b.bounds[2]) / 2, by = (b.bounds[1] + b.bounds[3]) / 2;
+      const ax = (a.bounds[0] + a.bounds[2]) / 2, ay = (a.bounds[1] + a.bounds[3]) / 2;
+      disp = Math.min(Math.hypot(cx - bx, cy - by), Math.hypot(cx - ax, cy - ay));
+    }
+    const effective = Math.max(rise, disp >= 0.08 ? p.share * Math.min(1, disp / 0.25) : 0);
+    if (effective <= 0.0005) continue;
+    const clipped = p.cues.includes("edge-clipped") || p.cues.includes("near-clipped");
+    const clipFactor = clipped ? 0.6 : 1;
+    const proxFactor = medDist / (medDist + Math.max(0, p.distance - medDist) * 2);
+    score += clipFactor * proxFactor * Math.sqrt(effective);
+    riseParts++;
+    totalRise += effective;
+    if (clipped) clippedRiseParts++;
+    else {
+      unclippedRiseParts++;
+      unclippedRise += effective;
+    }
+  }
+  return { score, riseParts, unclippedRiseParts, clippedRiseParts, totalRise, unclippedRise };
+}
+
 // Keep just the original, one intermediate pose and the final result. Rank
 // intermediate frames against BOTH endpoints to avoid a second settled image.
 export function selectActionFrames(run: ActionRun, probe: ActionProbe, source: ReviewSource, hintMetric?: string) {
   const first = run.shots[0]!, end = run.shots.at(-1)!;
   const base = decode(first, source), final = decode(end, source);
+  const main = run.inputs.at(-1)!.step;
+  const chordStart = Math.max(0, ...run.inputs.filter(e => e.step === main && e.down).map(e => e.atMs));
   const release = run.inputs.at(-1)!.atMs;
   const after = compareReviewPixels(base, final)!;
   const candidates = run.shots.slice(1, -1).flatMap(s => {
@@ -75,6 +134,7 @@ export function selectActionFrames(run: ActionRun, probe: ActionProbe, source: R
     const from = compareReviewPixels(base, pixels)!, to = compareReviewPixels(final, pixels)!;
     const score = Math.min(from.peak, to.peak);
     if (!from.visible || !to.visible) return [];
+    const balance = score / Math.max(1, Math.max(from.peak, to.peak));
     const distance = probe.peakMs === undefined ? 0 : Math.abs(midpoint(s) - probe.peakMs);
     // A corroborated control id can point to a transient metric. Use its
     // excursion to distinguish a held pose from camera motion alone. It
@@ -84,40 +144,76 @@ export function selectActionFrames(run: ActionRun, probe: ActionProbe, source: R
     const begin = hint(first.snapshot), finish = hint(end.snapshot), value = hint(s.snapshot);
     const excursion = typeof begin === "number" && typeof finish === "number" && typeof value === "number" ?
       Math.min(Math.abs(value - begin), Math.abs(value - finish)) : 0;
-    return [{ s, score, from, distance, excursion }];
+    const exposure = computePartExposure(s.partStudy, first.partStudy, end.partStudy);
+    return [{ s, score, balance, from, distance, excursion, exposure }];
   });
-  const peak = candidates.sort((a,b) => a.distance - b.distance || b.excursion - a.excursion || b.score - a.score)[0];
+  let peak: (typeof candidates)[number] | undefined;
+  let anchor: (typeof candidates)[number] | undefined;
+  let promotedForExposure = false;
+  if (probe.peakMs === undefined) {
+    const maxScore = candidates.reduce((m, c) => Math.max(m, c.score), 0);
+    const multiPart = candidates.filter(c => c.score >= maxScore * 0.5 && c.exposure.riseParts >= 2 && c.exposure.totalRise >= 0.02);
+    if (multiPart.length) {
+      peak = multiPart.sort((a, b) => b.excursion - a.excursion || b.exposure.score - a.exposure.score ||
+        b.exposure.unclippedRise - a.exposure.unclippedRise || b.score - a.score)[0];
+    } else {
+      peak = candidates.sort((a, b) => b.excursion - a.excursion || b.score - a.score)[0];
+    }
+  } else {
+    anchor = [...candidates].sort((a, b) => a.distance - b.distance || b.excursion - a.excursion ||
+      b.exposure.score - a.exposure.score || b.score - a.score)[0];
+    peak = anchor;
+    const anchorMissed = Boolean(anchor && anchor.distance > Math.max(80, anchor.s.end - anchor.s.start));
+    if (anchor && !anchorMissed) {
+      const anchorSettled = satisfies(anchor.s.snapshot, probe.outcome);
+      const afterChord = anchor.s.start >= chordStart;
+      const withinHold = anchor.s.end <= release;
+      const bestExp = candidates
+        .filter(c => c.score >= anchor!.score * 0.5 &&
+          (!afterChord || c.s.start >= chordStart) &&
+          (!withinHold || c.s.end <= release) &&
+          (!satisfies(c.s.snapshot, probe.outcome) || anchorSettled) &&
+          c.exposure.riseParts >= 2 && c.exposure.totalRise >= 0.02)
+        .sort((a, b) => b.exposure.score - a.exposure.score ||
+          b.exposure.unclippedRise - a.exposure.unclippedRise || b.score - a.score || a.distance - b.distance)[0];
+      if (bestExp && bestExp !== anchor && bestExp.exposure.score >= anchor.exposure.score * 1.08 &&
+          (bestExp.exposure.unclippedRise > anchor.exposure.unclippedRise * 1.12 ||
+            bestExp.exposure.clippedRiseParts < anchor.exposure.clippedRiseParts ||
+            bestExp.exposure.riseParts > anchor.exposure.riseParts)) {
+        peak = bestExp;
+        promotedForExposure = true;
+      } else if (anchor.balance < 0.15) {
+        const bestMid = candidates
+          .filter(c => (!afterChord || c.s.start >= chordStart) && c.balance >= 0.35 && c.score >= anchor!.score * 3)
+          .sort((a, b) => b.excursion - a.excursion || b.score - a.score || a.distance - b.distance)[0];
+        if (bestMid) peak = bestMid;
+      }
+    }
+  }
+  const anchorMissed = Boolean(anchor && probe.peakMs !== undefined &&
+    anchor.distance > Math.max(80, anchor.s.end - anchor.s.start));
   const rows: { role: ActionFrame["role"]; shot: Observation; fraction: number }[] = [
     { role: "before", shot: first, fraction: 0 },
   ];
   if (peak) rows.push({ role: "peak", shot: peak.s, fraction: peak.from.fraction });
   rows.push({ role: "after", shot: end, fraction: after.fraction });
   const strongest = peak?.from ?? after;
-  return { rows, strongest, peak, after };
+  return { rows, strongest, peak, anchor, anchorMissed, promotedForExposure, candidateCount: candidates.length, after };
 }
 
 type Selected = ReturnType<typeof selectActionFrames>;
-function missingEvidence(selected: Selected, probe: ActionProbe) {
-  const { rows, after, peak } = selected;
-  const start = rows[0]!.shot.snapshot, end = rows.at(-1)!.shot.snapshot;
-  if (!after.fraction) return "Identical start and end pixels";
-  if (!after.visible) return "No distinct visible change between start and end";
-  if (probe.mode !== "discrete" && !peak) return "No distinct intermediate frame at the requested phase";
-  if (peak && probe.peakMs !== undefined && peak.distance > Math.max(80, peak.s.end - peak.s.start)) {
-    return "Missed the requested time anchor";
-  }
-  if (!probe.outcome) return "Declare the intended state consequence to distinguish this response from idle";
-  if ([probe.contact, probe.outcome].some(c => c && "metric" in c && !gameplayMetric(c.metric))) {
-    return "Clock or audio telemetry cannot establish an action";
-  }
-  if (probe.contact && satisfies(start, probe.contact)) return "Contact already present before input";
-  if (!satisfies(end, probe.outcome) || !satisfies(rows.at(-1)!.shot.endSnapshot, probe.outcome)) {
-    return "Expected state not observed after release";
-  }
-  if (satisfies(start, probe.outcome) && !(probe.contact && peak && !satisfies(peak.s.snapshot, probe.outcome))) {
-    return "Expected state already present before input";
-  }
-  return;
+
+function buildDiffMetrics(diff: DifferentialPixels, activePeak: number, passivePeak: number, distinct = diff.distinct): ActionDifferentialMetrics {
+  return {
+    signalEnergy: diff.signalEnergy,
+    noiseEnergy: diff.noiseEnergy,
+    excessEnergy: diff.excessEnergy,
+    signalRatio: diff.signalRatio,
+    contrastingPixels: diff.contrastingPixels,
+    activePeak: Math.round(activePeak),
+    passivePeak: Math.round(passivePeak),
+    distinct,
+  };
 }
 
 /** Replay only the setup in a fresh document. Time, background animation,
@@ -127,32 +223,74 @@ async function compareIdle(source: ReviewSource, ctx: Binding, plan: ActionPlan,
   // Schedule the same capture starts. Waiting until the active midpoint
   // would add another half screenshot of latency to every idle bracket.
   const idle = await runAction(source, ctx, plan, selected.rows.slice(1).map(r => r.shot.start));
-  const base = decode(idle.shots[0]!, source);
   const initial = selected.rows[0]!.shot.snapshot;
-  const differential = selected.rows.every(({ shot }, i) => {
-    const other = idle.shots[i]!;
-    if (probe.contact && (satisfies(other.snapshot, probe.contact) || satisfies(other.endSnapshot, probe.contact))) return false;
-    if ([other.snapshot, other.endSnapshot].some(state =>
-      satisfies(state, probe.outcome) !== satisfies(initial, probe.outcome))) return false;
-    if (!i) return true;
-    const pixels = decode(other, source);
-    const passive = compareReviewPixels(base, pixels)!;
-    const active = i === 1 ? selected.strongest : selected.after;
-    return active.peak > passive.peak && compareReviewPixels(decode(shot, source), pixels)!.visible;
-  });
-  return { differential, count: idle.shots.length };
+  const idleMatchedContact = Boolean(probe.contact && idle.shots.some(s =>
+    satisfies(s.snapshot, probe.contact) || satisfies(s.endSnapshot, probe.contact)));
+  const idleMatchedOutcome = idle.shots.some(s =>
+    satisfies(s.snapshot, probe.outcome) !== satisfies(initial, probe.outcome) ||
+    satisfies(s.endSnapshot, probe.outcome) !== satisfies(initial, probe.outcome));
+  const a0 = decode(selected.rows[0]!.shot, source);
+  const aEnd = decode(selected.rows.at(-1)!.shot, source);
+  const i0 = decode(idle.shots[0]!, source);
+  const iEnd = decode(idle.shots.at(-1)!, source);
+  const passiveEnd = compareReviewPixels(i0, iEnd)!;
+  const resultDiff = compareDifferentialPixels(a0, aEnd, i0, iEnd)!;
+  const resultMetrics = buildDiffMetrics(resultDiff, selected.after.peak, passiveEnd.peak);
+  let transitionMetrics: ActionDifferentialMetrics | undefined;
+  if (selected.rows.length === 3) {
+    const aPeak = decode(selected.rows[1]!.shot, source);
+    const iPeak = decode(idle.shots[1]!, source);
+    const passivePeak = compareReviewPixels(i0, iPeak)!;
+    const fromStart = compareDifferentialPixels(a0, aPeak, i0, iPeak)!;
+    const fromEnd = compareDifferentialPixels(aEnd, aPeak, iEnd, iPeak, a0, i0)!;
+    const distinct = fromStart.distinct && fromEnd.distinct;
+    const limiting = !fromStart.distinct ? fromStart : !fromEnd.distinct ? fromEnd :
+      fromStart.excessEnergy <= fromEnd.excessEnergy ? fromStart : fromEnd;
+    transitionMetrics = buildDiffMetrics(limiting, selected.strongest.peak, passivePeak.peak, distinct);
+  }
+  return { count: idle.shots.length, idleMatchedContact, idleMatchedOutcome, resultMetrics, transitionMetrics };
+}
+
+function buildSelectionMetrics(selected: Selected, probe: ActionProbe): ActionDiagnostics["selection"] {
+  const selection: NonNullable<ActionDiagnostics["selection"]> = {
+    candidateCount: selected.candidateCount,
+  };
+  if (probe.peakMs !== undefined) selection.anchorMs = probe.peakMs;
+  if (selected.peak) selection.selectedAtMs = Number(midpoint(selected.peak.s).toFixed(2));
+  if (selected.anchor && probe.peakMs !== undefined) {
+    selection.anchorDistanceMs = Number(selected.anchor.distance.toFixed(2));
+  }
+  if (selected.peak && selected.peak.exposure.riseParts > 0) {
+    selection.selectedExposureScore = Number(selected.peak.exposure.score.toFixed(4));
+    selection.risingParts = selected.peak.exposure.riseParts;
+    selection.unclippedRisingParts = selected.peak.exposure.unclippedRiseParts;
+    selection.clippedRisingParts = selected.peak.exposure.clippedRiseParts;
+    if (selected.anchor && selected.anchor.exposure.riseParts > 0) {
+      selection.anchorExposureScore = Number(selected.anchor.exposure.score.toFixed(4));
+    }
+    selection.promotedForExposure = selected.promotedForExposure;
+  }
+  return selection;
 }
 
 export async function inspectAction(source: ReviewSource, ctx: Binding & { artifact: { builtFromSourceRev?: string | undefined } },
   plan: ActionPlan, store: StoreMedia, seenPlans: Set<string>, mediaExhausted = false): Promise<ActionEvidence> {
   const started = performance.now();
   const { probe, basis } = plan;
+  const mode = probe.mode ?? "motion";
   const { id: viewportId, width, height } = source.viewport;
+  const unavailableDiag: ActionDiagnostics = {
+    outcome: "unverified",
+    transition: mode === "discrete" ? "not_applicable" : "unverified",
+    result: "unverified",
+    contactVisibility: mode === "discrete" ? "not_applicable" : "unverified",
+    failureCode: "replay_unavailable",
+  };
   const result: ActionEvidence = {
     viewportId, width, height, id: probe.id, action: probe.action, expected: probe.expected,
-    basis, mode: probe.mode ?? "motion", planDigestHex: actionPlanDigest(probe, viewportId),
+    basis, mode, planDigestHex: actionPlanDigest(probe, viewportId),
     inputs: [], frames: [], status: "unavailable", reason: "Action could not be replayed",
-    idleCompared: false, captures: 0, elapsedMs: 0,
+    idleCompared: false, captures: 0, elapsedMs: 0, diagnostics: unavailableDiag,
   };
   if (mediaExhausted) return { ...result, reason: "Supplemental action media limit reached" };
   if (seenPlans.has(result.planDigestHex)) {
@@ -184,20 +322,95 @@ export async function inspectAction(source: ReviewSource, ctx: Binding & { artif
       }
       frames.push(frame);
     }
-    let reason = missingEvidence(selected, probe);
-    if (!ctx.artifact.builtFromSourceRev) reason ??= "Missing source revision";
-    if (!reason) {
+    const startSnap = selected.rows[0]!.shot.snapshot;
+    const endShot = selected.rows.at(-1)!.shot;
+    const invalidTelemetry = [probe.contact, probe.outcome].some(c => c && "metric" in c && !gameplayMetric(c.metric));
+    const preexistingContact = Boolean(probe.contact && satisfies(startSnap, probe.contact));
+    let outcome: ActionDiagnostics["outcome"];
+    if (!probe.outcome) outcome = "undeclared";
+    else if (invalidTelemetry) outcome = "invalid";
+    else if (!satisfies(endShot.snapshot, probe.outcome) || !satisfies(endShot.endSnapshot, probe.outcome)) outcome = "missing";
+    else if (satisfies(startSnap, probe.outcome) &&
+        !(probe.contact && selected.peak && !satisfies(selected.peak.s.snapshot, probe.outcome))) outcome = "preexisting";
+    else outcome = "unverified";
+
+    let transition: ActionDiagnostics["transition"];
+    if (mode === "discrete") transition = "not_applicable";
+    else if (!selected.peak || preexistingContact || selected.anchorMissed) transition = "missing";
+    else transition = "unverified";
+
+    let resultStatus: ActionDiagnostics["result"] = !selected.after.fraction
+      ? "identical" : selected.after.visible ? "unverified" : "indistinct";
+
+    let idleSetupFailed = false;
+    let idleMatchedContact = false;
+    let idleMatchedOutcome = false;
+    let resultMetrics: ActionDifferentialMetrics | undefined;
+    let transitionMetrics: ActionDifferentialMetrics | undefined;
+
+    // Run independent idle comparison whenever the active run achieved a valid
+    // declared outcome with visible before/after pixel change, even if the motion
+    // transition frame was missing, so confirmed outcome/result clues remain verified.
+    if (ctx.artifact.builtFromSourceRev && outcome === "unverified" && selected.after.visible && !preexistingContact) {
       try {
         const idle = await compareIdle(source, ctx, plan, selected);
         result.idleCompared = true;
         result.captures += idle.count;
-        if (!idle.differential) reason = "No independent visual and state difference from idle";
+        idleMatchedContact = idle.idleMatchedContact;
+        idleMatchedOutcome = idle.idleMatchedOutcome;
+        outcome = (idleMatchedOutcome || idleMatchedContact) ? "idle_matched" : "confirmed";
+        resultMetrics = idle.resultMetrics;
+        resultStatus = resultMetrics.distinct ? "distinct" : "indistinct";
+        if (idle.transitionMetrics) {
+          transitionMetrics = idle.transitionMetrics;
+          if (transition === "unverified") {
+            transition = transitionMetrics.distinct ? "distinct" : "indistinct";
+          }
+        }
       } catch {
         ctx.signal?.throwIfAborted();
-        reason = "Unable to reproduce setup for independent idle comparison";
+        idleSetupFailed = true;
       }
     }
-    const parsed = ActionEvidenceSchema.safeParse({ ...result, frames, inputs: run.inputs,
+
+    let failureCode: ActionFailureCode = "none";
+    let reason: string | undefined;
+    const setFail = (code: ActionFailureCode, msg: string) => {
+      if (!reason) { failureCode = code; reason = msg; }
+    };
+    if (!selected.after.fraction) setFail("static_result", "Identical start and end pixels");
+    else if (!selected.after.visible) setFail("indistinct_result", "No distinct visible change between start and end");
+    if (outcome === "undeclared") {
+      setFail("undeclared_outcome", "Declare the intended state consequence to distinguish this response from idle");
+    } else if (outcome === "invalid") {
+      setFail("invalid_telemetry", "Clock or audio telemetry cannot establish an action");
+    }
+    if (preexistingContact) setFail("preexisting_contact", "Contact already present before input");
+    if (outcome === "missing") setFail("missing_outcome", "Expected state not observed after release");
+    else if (outcome === "preexisting") setFail("preexisting_outcome", "Expected state already present before input");
+    if (mode === "motion" && !selected.peak) setFail("missing_transition", "No distinct intermediate frame at the requested phase");
+    else if (mode === "motion" && selected.anchorMissed) setFail("missed_time_anchor", "Missed the requested time anchor");
+    if (!ctx.artifact.builtFromSourceRev) setFail("missing_source_rev", "Missing source revision");
+    if (idleSetupFailed) setFail("idle_setup_failed", "Unable to reproduce setup for independent idle comparison");
+    if (idleMatchedContact) setFail("idle_matched_contact", "Contact state also occurred during idle comparison");
+    if (idleMatchedOutcome) setFail("idle_matched_outcome", "Expected state also occurred during idle comparison");
+    if (mode === "motion" && transition !== "distinct") {
+      setFail("indistinct_transition_vs_idle", "Intermediate transition did not differ visually from endpoints and idle");
+    } else if (mode === "discrete" && resultStatus !== "distinct") {
+      setFail("indistinct_result_vs_idle", "Result frame did not differ visually from idle");
+    }
+
+    const diagnostics: ActionDiagnostics = {
+      outcome,
+      transition,
+      result: resultStatus,
+      contactVisibility: mode === "discrete" ? "not_applicable" : "unverified",
+      failureCode,
+      ...(transitionMetrics ? { transitionMetrics } : {}),
+      ...(resultMetrics ? { resultMetrics } : {}),
+      ...(mode === "motion" ? { selection: buildSelectionMetrics(selected, probe) } : {}),
+    };
+    const parsed = ActionEvidenceSchema.safeParse({ ...result, frames, inputs: run.inputs, diagnostics,
       status: reason ? "insufficient" : "observed", elapsedMs: Math.round(performance.now() - started),
       reason: reason ?? "Trusted controls, distinct ordered frames and state consequence differ from idle",
     });
