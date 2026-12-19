@@ -811,6 +811,8 @@ describe("Background refinement promotion", () => {
                 activeLightCount: !shader && authorBases.length && !unresolved ? 2 : 0, environmentActive: !shader,
                 roughnessLayers: !shader && authorBases.length && !unresolved ? 3 : 1,
                 ...(shader ? { shadingSample: { custom: true, bakedOrTextured: false, interiorGradientRatio: 0.2 } } : {}),
+                modelSurfaces: [{ mesh: "rim", material: "alloy", triangles: 80, positionSample: "af12",
+                  bounds: [0, 0, 0.5, 0.5], sourceMaps: [], missingMaps: [], intent: "custom" }],
                 shadowReceiverDeltaRatio: 0.03,
               } : {}),
               shadowMapEnabled: true, activeShadowLightCount: 1, visibleShadowCasterCount: 4, visibleShadowReceiverCount: 2,
@@ -1013,6 +1015,11 @@ describe("Background refinement promotion", () => {
               expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).toContain("latest head");
               expect(req.userPrompt).toContain("Visible split at the rim");
               if (lighting) {
+                expect(req.userPrompt).toContain('"assetReview"');
+                const detail = req.userAttachments?.find(a => a.name === "Detail 1");
+                expect(detail?.dataUrl).toBe("data:image/png;base64," + encodePngRgba({
+                  width: 1, height: 1, rgba: new Uint8Array(4).fill(builds.length * 20),
+                }).toString("base64"));
                 expect(req.userPrompt).toMatch(/Lighting (gap|pending).*desktop/);
                 expect(req.userPrompt).toMatch(/Lighting (gap|pending).*mobile/);
               }

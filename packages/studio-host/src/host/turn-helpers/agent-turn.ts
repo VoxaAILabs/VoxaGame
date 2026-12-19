@@ -86,6 +86,7 @@ import {
   type VisualCriticModelAdapter,
 } from "../../verification/visual-critic.js";
 import { startIterationPlan, observeIteration, iterationBrief } from "../../director/iteration-plan.js";
+import { buildAssetReview } from "./asset-review.js";
 import { sealRefinementDraft, type RefinementDraft } from "./refinement-draft.js";
 import {
   findNewLightingGap,
@@ -421,6 +422,7 @@ export async function submitAgentTurnOp(
     throw new PlanStaleError();
   }
   let handoff: CreationJobManager | undefined;
+  let reviewSelection: SubmitAgentTurnRequest["selectedObject"];
   const foreground = await host.trackProjectWrite(ctx, turnToken, async (abortController) => {
     const initialApproved = req.approvedPlanId ? requireApprovedPlanOp(host, ctx, req) : undefined;
     if (
@@ -1180,6 +1182,7 @@ export async function submitAgentTurnOp(
       host.assertNotClosing(ctx);
       const approved = req.approvedPlanId ? requireApprovedPlanOp(host, ctx, req) : undefined;
       const selectedObject = approved ? approved.selectedObject : req.selectedObject;
+      reviewSelection = selectedObject;
       const approvedPlanContext = approved
         ? [
             "Implement this creator-approved plan within the creator's original requirements.",
@@ -1514,6 +1517,7 @@ export async function submitAgentTurnOp(
       ...turnOpts,
       ...(foreground.assistantMessage ? { authorSummary: foreground.assistantMessage } : {}),
       ...(req.userAttachments ? { referenceImages: req.userAttachments } : {}),
+      ...(reviewSelection ? { selectedObject: reviewSelection } : {}),
       ...(req.stageScreenshotDataUrl ? { stageScreenshotDataUrl: req.stageScreenshotDataUrl } : {}),
     });
   }
@@ -1523,6 +1527,7 @@ export async function submitAgentTurnOp(
 type ReviewOptions = Parameters<typeof submitAgentTurnOp>[2] & {
   authorSummary?: string;
   referenceImages?: SubmitAgentTurnRequest["userAttachments"];
+  selectedObject?: SubmitAgentTurnRequest["selectedObject"];
   stageScreenshotDataUrl?: string;
 };
 
@@ -1633,6 +1638,18 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
       : undefined;
     const snapshot = resumeSource === rev.sourceRev ? ctx.ledger.getSessionSnapshot(projectId, baselineRevision) : undefined;
     const { shots, references, userAttachments } = refinementAttachments(frames, manifest, assignments?.referenceImages, mediaPolicy);
+    // A stage selection belongs to the original source. Never crop an earlier stage
+    // screenshot against a replacement draft or a newly restricted media policy.
+    const stageScreenshotDataUrl = !draft && !mediaBlocked(mediaPolicy, "reference") && !mediaBlocked(mediaPolicy, "user")
+      ? assignments?.stageScreenshotDataUrl : undefined;
+    const review = await buildAssetReview({
+      sourceRev: resumeSource, artifactDigestHex: baselineVerdict.artifactDigestHex,
+      evidence: baselineEvidence, evidenceDir: ctx.store.evidenceDir, signal, manifest,
+      frames, userAttachments, models: models?.models, targets: selected.map(d => d.targetSlotOrModule),
+      visualDirection: design?.visualDirection, artDirection: design?.artDirection,
+      selectedObject: draft ? undefined : assignments?.selectedObject, stageScreenshotDataUrl,
+    });
+    userAttachments.push(...review.crops);
     const prompt = buildRefinementTurnPrompt({
       engineId: ctx.project.engineId, brief: receipt.originalPrompt, constraints: receipt.hardConstraints,
       defects: selected, shots, references,
@@ -1651,6 +1668,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
           receipt.iterationPlan.observation.artifactDigestHex === baselineVerdict.artifactDigestHex
           ? { iterationPlan: receipt.iterationPlan } : {}),
         ...(models ?? {}),
+        assetReview: review.handoff,
         keyFiles: files.slice(0, 96), availableSkills: skills.map(skill => skill.slug),
         unmetRequirements: baselineVerdict.unmetUserRequirements,
         referenceCount: references.length,
@@ -1725,7 +1743,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
             ...(assignments?.stageRouting?.preferredProviderId ? { preferredProviderId: assignments.stageRouting.preferredProviderId } : {}),
             ...(assignments?.stageRouting?.preferredModelId ? { preferredModelId: assignments.stageRouting.preferredModelId } : {}),
             ...(assignments?.stageRouting?.stageAssignments ? { stageAssignments: assignments.stageRouting.stageAssignments } : {}) },
-          ...(assignments?.stageScreenshotDataUrl ? { stageScreenshotDataUrl: assignments.stageScreenshotDataUrl } : {}),
+          ...(stageScreenshotDataUrl ? { stageScreenshotDataUrl } : {}),
           userAttachments,
         });
         ctx.ledger.recordCost({
