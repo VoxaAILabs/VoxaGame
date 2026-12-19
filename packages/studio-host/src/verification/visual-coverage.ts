@@ -1,9 +1,9 @@
 import {
-  PartStudySchema, VisualCoverageSchema, VisualObservationSchema, canonicalJson,
+  VisualCoverageSchema, VisualObservationSchema, canonicalJson,
   type VisualCoverage, type VisualObservation, type VisualTarget,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { actionRuns, observedSequence } from "./action-frames.js";
+import { actionExposureSummary, actionRuns, observedSequence, restrictedResultSequence } from "./action-frames.js";
 import type { CheckedExperience } from "../host/turn-helpers/experience-review.js";
 
 export interface ReviewIntent {
@@ -46,7 +46,8 @@ export const COVERAGE_RULES = [
   'Also return "observations":[{"sourceId":"req-...","quote":"exact phrase","kind":"subject|state|action|visual|context","status":"seen|defect|unobserved|irrelevant|unverifiable","frames":["Frame 1"],"observation":"region and concrete evidence or missing view and how to inspect it"}].',
   "First decompose EVERY listed source independently of what was captured. Copy short exact quotes in the ORIGINAL language. Separate each main subject, required state, interaction or transition and visual constraint, even inside one clause. Cover every word of each source with literal quotes, overlapping if needed. Use context for connective text. Retain supplied targets exactly. Use the original brief over conflicting design.",
   'A successful result proves no subject detail. For each required visible subject or interaction quality during an action add a SEPARATE subject/state/visual observation with "during":"exact action quote","aspect":"shape|surface|contact|state","region":[left,top,right,bottom] normalized 0..1. Cite only the full peak Frame N (after for discrete), describe that subject at that location and the visible construction or contact. If absent use unobserved, no region. Inspect each main subject separately, including subjects in adjacent clauses. Contact requires its own observation independent of form. Use narrow literal subject quotes and repeat the same quote for different aspects.',
-  'If multiple sequences match, prefer the one marked inspectMeetingParts. On that sequence inspect both sides of the moving boundary. Give two separate shape observations with distinct regions and a contact observation describing how they meet or stay apart. Use the named subjects in the brief. For an unnamed part you may quote the action itself, with kind subject or visual. An intentional gap or a stylized joint can be correct. If unclear mark the action unverifiable.',
+  'If multiple sequences match, prefer one marked framingHint "in_frame" and inspectMeetingParts. On that sequence inspect both sides of the moving boundary. Give two separate shape observations with distinct regions and a contact observation describing how they meet or stay apart. When a clearer in-frame contact sequence is paired alongside an edge-clipped transition sequence, cite the clearer in-frame peak and its region for shape and contact. Use the named subjects in the brief. For an unnamed part you may quote the action itself, with kind subject or visual. An intentional gap or a stylized joint can be correct. If the contact zone is off-screen, edge-clipped, occluded or out of phase so you cannot verify how the parts meet, mark aspect "contact" unobserved or unverifiable (or defect for a visible flaw) and state what was off-screen, clipped or out of phase.',
+  'Separate action outcome/result, transition motion and subject contact visibility. Entries in resultOnlyClues show confirmed before/after end-state results only (outcome confirmed, result distinct) and NEVER establish transition motion or contact visibility: do not mark a motion action or any during target seen from resultOnlyClues; keep transition or contact unobserved and state that before/after result was confirmed while transition or contact remains unverified. When contactVisibility is "unverified" or omitted, judge contact directly from the actual rendered pixels in the full peak frame without failing solely for unknown telemetry. Do not invent contact checks when no contact requirement applies.',
   'For each classifyExactPhrases entry use id as sourceId, text as quote and kind "action". Inspect the specific transition independently. A mapped button or a discrete switch cannot show continuous movement. If the action is ambiguous or conflicts with the brief, explain with status "unverifiable".',
   'Return each target once. Always include frames, use [] for missing evidence. Pair kind "context" only with status "irrelevant" and vice versa. Omit unused fields and never add IDs, digests, sequence data or nulls. Retain literal quotes even when the requested prose language differs.',
   'Example for an unseen action: {"sourceId":"req-example","quote":"lift","kind":"action","status":"unobserved","frames":[],"observation":"Need the lift and return sequence."} For a subject in its own source: {"sourceId":"req-other","quote":"clamp","kind":"subject","during":"lift","aspect":"shape","status":"seen","frames":["Frame 5"],"region":[0.32,0.3,0.5,0.45],"observation":"Curved jaws taper toward the pad."} Use actual labels, quotes and IDs. For contact use a separate entry.',
@@ -67,6 +68,26 @@ interface Sequence {
   detailLabel?: string;
   size?: [number, number];
   inspectMeetingParts?: true;
+  outcome?: string;
+  transition?: string;
+  result?: string;
+  contactVisibility?: string;
+  framingHint?: "in_frame" | "edge_clipped";
+  clippedRisingParts?: number;
+  unclippedRisingParts?: number;
+  promotedForExposure?: true;
+}
+interface ResultClue {
+  quote: string;
+  viewport: string;
+  mode: "discrete" | "motion";
+  labels: [string, string];
+  planDigestHex: string;
+  timing: { role: string; atMs: number; uncertaintyMs: number }[];
+  outcome: "confirmed";
+  result: "distinct";
+  transition: string;
+  contactVisibility: string;
 }
 export interface CoverageContext {
   sourceRev: string;
@@ -74,9 +95,11 @@ export interface CoverageContext {
   retained: VisualTarget[];
   hints: Source[];
   declared: Map<string, Set<string>>;
+  resultOnlyViews: Map<string, Set<string>>;
   intentDigestHex: string;
   frames: Map<string, string>;
   sequences: Sequence[];
+  resultClues: ResultClue[];
 }
 
 /** Match only exact spans of trusted text. A submitted action name, ID, hint,
@@ -89,14 +112,23 @@ export function coverageContext(prompt: string, intent: ReviewIntent,
   const byLabel = new Map(frames.map(f => [f.slotLabel, sha256Hex(f.bytes)]));
   const byDigest = new Map([...byLabel].map(([label, digest]) => [digest, label]));
   const sequences: Sequence[] = [];
+  const resultClues: ResultClue[] = [];
   const hints: Source[] = [];
   const declared = new Map<string, Set<string>>();
+  const resultOnlyViews = new Map<string, Set<string>>();
   // Never expose arbitrary design text, ids or expected outcomes. A missing
   // probe only carries its exact span of the brief or approved visual plan.
   const runs = experience ? actionRuns(experience) : [];
   const sequencesByRun = new Map(runs.map(run => [run, observedSequence(run)]));
+  const cluesByRun = new Map(runs.map(run => [run, sequencesByRun.get(run) ? undefined : restrictedResultSequence(run)]));
   const measured = new Set(runs.filter(run => sequencesByRun.get(run)).map(run =>
     canonicalJson([run.action, run.viewportId, run.mode ?? "motion"])));
+  for (const run of runs) {
+    if (!cluesByRun.get(run)) continue;
+    const views = resultOnlyViews.get(run.action) ?? new Set<string>();
+    views.add(run.viewportId);
+    resultOnlyViews.set(run.action, views);
+  }
   for (const { quote, views, mode } of intent.catalog ?? []) {
     if (!quote.trim()) continue;
     const anchor = sources.find(s => s.text.includes(quote));
@@ -123,7 +155,22 @@ export function coverageContext(prompt: string, intent: ReviewIntent,
     if (!anchor) continue;
     if (!hints.some(h => h.text === action.action)) hints.push({ id: anchor.id, text: action.action });
     const sequence = sequencesByRun.get(action);
-    if (!sequence) continue;
+    if (!sequence) {
+      const clue = cluesByRun.get(action);
+      if (!clue) continue;
+      const labels = clue.flatMap(f => byDigest.get(sha256Hex(f.bytes)) ?? []);
+      if (labels.length !== 2) continue;
+      const diag = action.diagnostics!;
+      resultClues.push({
+        quote: action.action, viewport: action.viewportId,
+        mode: action.mode === "discrete" ? "discrete" : "motion",
+        labels: [labels[0]!, labels[1]!], planDigestHex: action.planDigestHex,
+        timing: clue.map(({ role, atMs, uncertaintyMs }) => ({ role, atMs, uncertaintyMs })),
+        outcome: "confirmed", result: "distinct",
+        transition: diag.transition, contactVisibility: diag.contactVisibility,
+      });
+      continue;
+    }
     // Measurement coverage and attachment coverage are independent. A
     // complete control run can exist outside this packet's image budget.
     const labels = sequence.flatMap(f => byDigest.get(sha256Hex(f.bytes)) ?? []);
@@ -136,11 +183,22 @@ export function coverageContext(prompt: string, intent: ReviewIntent,
     if (width && height) entry.size = [width, height];
     // Ask for inspection only. A depth switch estimates where two visible
     // surfaces meet, never whether there is a collision or a style defect.
-    const study = sequence[1]?.partStudy;
-    const parts = entry.mode === "motion" && study ? PartStudySchema.safeParse(study).data?.parts : undefined;
-    if (parts && parts
-      .filter(p => p.cues.includes("camera-linked") && p.cues.includes("depth-switch") &&
-        !p.cues.includes("layered")).length >= 2) entry.inspectMeetingParts = true;
+    const exposure = actionExposureSummary(action);
+    if (exposure.inspectMeetingParts) entry.inspectMeetingParts = true;
+    if (exposure.framing === "in_frame" || exposure.framing === "edge_clipped") {
+      entry.framingHint = exposure.framing;
+    }
+    if (action.diagnostics) {
+      entry.outcome = action.diagnostics.outcome;
+      entry.transition = action.diagnostics.transition;
+      entry.result = action.diagnostics.result;
+      entry.contactVisibility = action.diagnostics.contactVisibility;
+      if (action.diagnostics.selection) {
+        entry.clippedRisingParts = action.diagnostics.selection.clippedRisingParts;
+        entry.unclippedRisingParts = action.diagnostics.selection.unclippedRisingParts;
+        if (action.diagnostics.selection.promotedForExposure) entry.promotedForExposure = true;
+      }
+    }
     if (width && height && crop?.width && crop.height && crop.x !== undefined && crop.y !== undefined) {
       entry.detail = [crop.x / width, crop.y / height, (crop.x + crop.width) / width, (crop.y + crop.height) / height];
       const detailLabel = byDigest.get(sha256Hex(crop.bytes));
@@ -148,7 +206,7 @@ export function coverageContext(prompt: string, intent: ReviewIntent,
     }
     sequences.push(entry);
   }
-  return { sourceRev: intent.sourceRev, sources, retained, hints, declared, sequences, frames: byLabel,
+  return { sourceRev: intent.sourceRev, sources, retained, hints, declared, resultOnlyViews, sequences, resultClues, frames: byLabel,
     intentDigestHex: sha256Hex(canonicalJson({ prompt, sources })) };
 }
 
@@ -157,10 +215,31 @@ export function coveragePrompt(context: CoverageContext) {
     approvedVisualSources: context.sources.filter(s => s.id.startsWith("design-")),
     requiredTargets: context.retained,
     classifyExactPhrases: context.hints,
-    missingReplayViews: [...context.declared].flatMap(([quote, views]) => views.size ? [{ quote, views: [...views] }] : []),
-    replaySequences: context.sequences.map(({ quote, viewport, mode, labels, timing, detail, detailLabel, inspectMeetingParts }) => ({
+    missingReplayViews: [...context.declared].flatMap(([quote, views]) => {
+      if (!views.size) return [];
+      const confirmed = [...views].filter(v => context.resultOnlyViews.get(quote)?.has(v));
+      return [{ quote, views: [...views], ...(confirmed.length ? { resultConfirmedOnlyViews: confirmed } : {}) }];
+    }),
+    replaySequences: context.sequences.map(({
+      quote, viewport, mode, labels, timing, detail, detailLabel, inspectMeetingParts,
+      outcome, transition, result, contactVisibility, framingHint, promotedForExposure,
+    }) => ({
       quote, viewport, mode, labels, timing, detailLabel, inspectMeetingParts,
-      ...(detail ? { nativeDetailBounds: detail } : {}) })),
+      ...(outcome ? { outcome } : {}),
+      ...(transition ? { transition } : {}),
+      ...(result ? { result } : {}),
+      ...(contactVisibility ? { contactVisibility } : {}),
+      ...(framingHint ? { framingHint } : {}),
+      ...(promotedForExposure ? { promotedForExposure } : {}),
+      ...(detail ? { nativeDetailBounds: detail } : {}),
+    })),
+    ...(context.resultClues.length ? {
+      resultOnlyClues: context.resultClues.map(({
+        quote, viewport, mode, labels, timing, outcome, result, transition, contactVisibility,
+      }) => ({
+        quote, viewport, mode, labels, timing, outcome, result, transition, contactVisibility,
+      })),
+    } : {}),
   });
 }
 
@@ -206,14 +285,34 @@ export function bindCoverage(context: CoverageContext, raw: unknown): VisualCove
       throw new Error("Unbound visible requirement");
     }
     if (item.during && (!sequence || !item.region) && ["seen", "defect"].includes(item.status)) {
-      item = missing(item, "Inspect this specific subject and region at the matching peak. The result alone cannot establish visual quality.");
+      const hasResultClue = context.resultClues.some(c => c.quote === item.during) ||
+        Boolean(context.resultOnlyViews.get(item.during)?.size);
+      item = missing(item, hasResultClue
+        ? "Before/after result clues cannot establish transition form or contact visibility. Inspect this specific subject, region and contact at a verified peak phase."
+        : "Inspect this specific subject and region at the matching peak. The result alone cannot establish visual quality.");
     }
     if (item.kind === "action" && !sequence && ["seen", "defect"].includes(item.status)) {
-      item = missing(item, "No matching verified sequence. Replay this exact action through its outcome.");
+      const clueViews = [...(context.resultOnlyViews.get(item.quote) ?? [])];
+      item = missing(item, clueViews.length
+        ? "Before/after result was confirmed and visually distinct on " + clueViews.join(", ") +
+          ", but a distinct transition phase was not verified independently from idle. Keep working controls and capture a distinct transition and any required contact phase."
+        : "No matching verified sequence. Replay this exact action through its outcome.");
     }
     const gaps = item.kind === "action" && context.declared.get(item.quote);
     if (gaps && gaps.size && item.status === "seen") {
-      item = missing(item, "Missing a verified replay on " + [...gaps].join(", ") + ". Check the declared controls in those views.");
+      const confirmed = [...gaps].filter(v => context.resultOnlyViews.get(item.quote)?.has(v));
+      const unconfirmed = [...gaps].filter(v => !context.resultOnlyViews.get(item.quote)?.has(v));
+      if (confirmed.length && !unconfirmed.length) {
+        item = missing(item, "Before/after result was confirmed on " + confirmed.join(", ") +
+          ", but a verified transition replay is still missing on " + confirmed.join(", ") +
+          ". Keep working controls and capture a distinct transition phase.");
+      } else if (confirmed.length) {
+        item = missing(item, "Missing a verified replay on " + unconfirmed.join(", ") +
+          " (check declared controls) and missing a verified transition phase on " + confirmed.join(", ") +
+          " (before/after result was confirmed).");
+      } else {
+        item = missing(item, "Missing a verified replay on " + [...gaps].join(", ") + ". Check the declared controls in those views.");
+      }
     }
     items.set(id, {
       ...item, id, digests: item.frames.map(label => context.frames.get(label)!),
@@ -224,7 +323,11 @@ export function bindCoverage(context: CoverageContext, raw: unknown): VisualCove
   for (const hint of context.hints) {
     if (![...items.values()].some(t => t.sourceId === hint.id && t.quote === hint.text &&
         t.kind === "action")) {
-      add(missing({ sourceId: hint.id, kind: "action", quote: hint.text }, "This possible interaction needs an independent check."));
+      const clueViews = [...(context.resultOnlyViews.get(hint.text) ?? [])];
+      add(missing({ sourceId: hint.id, kind: "action", quote: hint.text }, clueViews.length
+        ? "Before/after result was confirmed on " + clueViews.join(", ") +
+          ", but the transition and any required contact still need an independent verified check."
+        : "This possible interaction needs an independent check."));
     }
   }
   for (const goal of context.retained) {
@@ -236,14 +339,26 @@ export function bindCoverage(context: CoverageContext, raw: unknown): VisualCove
   const invalidate = (item: VisualCoverage["items"][number], reason: string) => {
     items.set(item.id, { ...missing(item, reason), id: item.id, digests: [] });
   };
+  const seqFor = (quote: string, ref?: { planDigestHex: string; viewport: string }) =>
+    ref ? context.sequences.find(s => s.quote === quote && s.planDigestHex === ref.planDigestHex && s.viewport === ref.viewport) : undefined;
   for (const movement of movements) {
     if (movement.status !== "seen") continue;
+    const movedSeq = seqFor(movement.quote, movement.sequence);
     const close = context.sequences.filter(s => s.inspectMeetingParts && s.quote === movement.quote);
+    const inFrameClose = close.filter(s => s.framingHint === "in_frame");
+    const preferredClose = inFrameClose.length ? inFrameClose : close;
     if (close.length) {
-      const inspected = close.find(s => s.planDigestHex === movement.sequence?.planDigestHex &&
-        s.viewport === movement.sequence.viewport);
       const details = [...items.values()].filter(t => t.during === movement.quote);
-      const regions = new Set(details.filter(t => t.aspect === "shape" && t.region).map(t => {
+      const primaryInspected = preferredClose.find(s => s.planDigestHex === movement.sequence?.planDigestHex &&
+        s.viewport === movement.sequence.viewport);
+      const pairedInspected = !primaryInspected && movedSeq?.framingHint !== "in_frame"
+        ? preferredClose.find(s => details.some(t => t.aspect === "contact" && t.status === "seen" &&
+            t.sequence?.planDigestHex === s.planDigestHex && t.sequence?.viewport === s.viewport))
+        : undefined;
+      const inspected = primaryInspected ?? pairedInspected;
+      const onInspected = inspected ? details.filter(t => t.sequence?.planDigestHex === inspected.planDigestHex &&
+        t.sequence?.viewport === inspected.viewport) : details;
+      const regions = new Set(onInspected.filter(t => t.aspect === "shape" && t.region).map(t => {
         const [w, h] = inspected?.size ?? [1, 1];
         const [l, top, r, b] = t.region!;
         return inspected?.size ? [Math.floor(l*w), Math.floor(top*h), Math.ceil(r*w), Math.ceil(b*h)].join(",")
@@ -251,9 +366,31 @@ export function bindCoverage(context: CoverageContext, raw: unknown): VisualCove
       }));
       // Keep any reported defect or explicit evidence gap as the explanation.
       // With no such gap, an outcome-only review cannot certify the close-up.
-      if (details.every(t => t.status === "seen") && (!inspected || regions.size < 2 || !details.some(t => t.aspect === "contact"))) {
-        invalidate(movement, "Inspect each side of the close transition in its own shape region and check contact or clearance at the same peak.");
+      if (details.every(t => t.status === "seen") && (!inspected || regions.size < 2 || !onInspected.some(t => t.aspect === "contact"))) {
+        const clearer = inFrameClose.length && !inspected
+          ? "A clearer in-frame contact sequence is available on " + [...new Set(inFrameClose.map(s => s.viewport))].join(", ") +
+            ". Inspect each side of the close transition in its own shape region and check contact or clearance at that in-frame peak."
+          : movedSeq?.framingHint === "edge_clipped"
+            ? "Meeting boundary is edge-clipped on " + movedSeq.viewport +
+              ". Inspect each side of the close transition in its own shape region and check contact visibility or clearance at the same peak."
+            : "Inspect each side of the close transition in its own shape region and check contact or clearance at the same peak.";
+        invalidate(movement, clearer);
         continue;
+      }
+    } else if (movedSeq?.framingHint === "edge_clipped" &&
+        (movedSeq.clippedRisingParts ?? 0) > (movedSeq.unclippedRisingParts ?? 0)) {
+      // Moving parts were edge-clipped while depth-switch missed an off-screen mate.
+      // Only add a contact check when the brief already ties a visible subject to this action.
+      const details = [...items.values()].filter(t => t.during === movement.quote);
+      if (details.length > 0 && !details.some(t => t.aspect === "contact")) {
+        const contactGoal: VisualTarget = {
+          sourceId: movement.sourceId, quote: movement.quote, kind: "visual",
+          during: movement.quote, aspect: "contact",
+        };
+        if (!items.has(targetId(contactGoal))) {
+          add(missing(contactGoal, "Action outcome and transition were observed on " + movedSeq.viewport +
+            ", but moving parts were edge-clipped and contact visibility was not inspected. Keep working controls, bring the meeting zone into frame or capture a visible contact phase, and inspect contact independently."));
+        }
       }
     }
     if (movements.some(other => other.quote !== movement.quote &&
@@ -266,16 +403,31 @@ export function bindCoverage(context: CoverageContext, raw: unknown): VisualCove
     const actions = movements.filter(t => t.quote === item.during);
     if (!actions.length) throw new Error("Missing action for visible requirement");
     if (item.status !== "seen") continue;
-    const action = actions.find(t => items.get(t.id)?.sequence &&
+    const citedSeq = context.sequences.find(s => s.quote === item.during &&
+      s.planDigestHex === item.sequence?.planDigestHex && s.viewport === item.sequence?.viewport &&
+      s.labels[1] === item.frames[0]);
+    if (citedSeq && item.aspect === "contact" && citedSeq.framingHint === "edge_clipped" &&
+        context.sequences.some(s => s.quote === item.during && s.framingHint === "in_frame")) {
+      const better = [...new Set(context.sequences.filter(s => s.quote === item.during && s.framingHint === "in_frame").map(s => s.viewport))];
+      invalidate(item, "A clearer in-frame contact sequence is available on " + better.join(", ") +
+        ". Inspect contact visibility on that in-frame peak instead of the edge-clipped view.");
+      continue;
+    }
+    const sameRunAction = actions.find(t => items.get(t.id)?.sequence &&
       t.frames[1] === item.frames[0] && t.sequence?.planDigestHex === item.sequence?.planDigestHex &&
       t.sequence?.viewport === item.sequence?.viewport);
-    if (!action) {
+    const pairedAction = !sameRunAction && citedSeq?.framingHint === "in_frame"
+      ? actions.find(t => {
+          const moved = items.get(t.id);
+          const movedSeq = moved?.status === "seen" ? seqFor(t.quote, moved.sequence) : undefined;
+          return Boolean(movedSeq && movedSeq.framingHint !== "in_frame");
+        })
+      : undefined;
+    if (!sameRunAction && !pairedAction) {
       invalidate(item, "Reinspect the subject in the same run, viewport and peak as the cited action.");
       continue;
     }
-    const sequence = context.sequences.find(s => s.planDigestHex === action.sequence?.planDigestHex &&
-      s.viewport === action.sequence.viewport && s.labels[1] === item.frames[0]);
-    if (!sequence || !matchesDetail(item.region!, sequence)) {
+    if (!citedSeq || !matchesDetail(item.region!, citedSeq)) {
       invalidate(item, "The stated region needs its own matching native detail at the cited action peak.");
     }
   }
