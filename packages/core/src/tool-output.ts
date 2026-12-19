@@ -71,6 +71,7 @@ export async function withApprovedToolOutput<T>(input: {
   slotId: string;
   pluginDir: string;
   outputDir: string;
+  driveHelperPath?: string;
   outputPath: string;
   approval: ToolOutputApproval;
   mediaPolicy: CreatorMediaPolicy;
@@ -85,9 +86,10 @@ export async function withApprovedToolOutput<T>(input: {
   const attribution = AssetAttributionSchema.parse(approval.attribution);
   const policy = CreatorMediaPolicySchema.parse(input.mediaPolicy);
   assertTrackedSourcePath(outputPath);
+  const driveOptions = input.driveHelperPath ? { driveHelperPath: input.driveHelperPath } : undefined;
   const [pluginDir, outputDir] = await Promise.all([
-    assertLocalNonNetworkRootAsync(input.pluginDir),
-    assertLocalNonNetworkRootAsync(input.outputDir),
+    assertLocalNonNetworkRootAsync(input.pluginDir, driveOptions),
+    assertLocalNonNetworkRootAsync(input.outputDir, driveOptions),
   ]);
   signal.throwIfAborted();
   const { manifest, manifestSha256: digest, resolvedEntries } = await loadPluginManifestFromDir(pluginDir);

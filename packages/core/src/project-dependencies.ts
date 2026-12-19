@@ -16,6 +16,7 @@ import { assertLocalNonNetworkRootAsync, readRegularFileBounded, resolveWorkspac
  */
 export async function loadProjectDependencyOptions(input: {
   cacheDir: string;
+  driveHelperPath?: string;
   projectId: string;
   approval: { projectId: string; digests: readonly string[]; revoked: AbortSignal };
   signal?: AbortSignal;
@@ -27,7 +28,7 @@ export async function loadProjectDependencyOptions(input: {
   signal.throwIfAborted();
   const digests = new Set(approval.digests);
   const approvedDependencies: ReviewedModule[] = [];
-  const root = await assertLocalNonNetworkRootAsync(cacheDir);
+  const root = await assertLocalNonNetworkRootAsync(cacheDir, input.driveHelperPath ? { driveHelperPath: input.driveHelperPath } : undefined);
   for (const digest of digests) {
     signal.throwIfAborted();
     if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error("Invalid approved dependency digest");

@@ -994,7 +994,7 @@ export async function openStudioProject(params: {
       ? await openProjectExtensions(opts.extensionStoreDir, canonicalWorkspaceDir, project, grants =>
           project.engineId === "three-3d"
             ? new Three3DEngineAdapter({ ...opts.three, ...grants })
-            : new Phaser2DEngineAdapter({ ...(opts.phaser ?? params.engineOptions), ...grants }))
+            : new Phaser2DEngineAdapter({ ...(opts.phaser ?? params.engineOptions), ...grants }), params.driveHelperPath)
       : undefined;
     const engine = extensions?.engine ?? createStudioEngineAdapter(project.engineId, {
       ...(params.engineOptions ? { engineOptions: params.engineOptions } : {}),

@@ -58,9 +58,11 @@ export interface ProjectExtensionAccess {
 /** The grant index and blobs live in the host profile. An authored project can
  * request imports but cannot supply a cache path, permissions or grant index. */
 export async function openProjectExtensions(
-  storeDir: string, workspace: string, project: ProjectMeta, create: Factory,
+  storeDir: string, workspace: string, project: ProjectMeta, create: Factory, driveHelperPath?: string,
 ): Promise<ProjectExtensionAccess> {
-  const requested = await assertLocalNonNetworkRootAsync(storeDir);
+  // A bundled worker has no core/dist/bin. Only the host knows the installed helper path.
+  const driveOptions = driveHelperPath ? { driveHelperPath } : undefined;
+  const requested = await assertLocalNonNetworkRootAsync(storeDir, driveOptions);
   await assertNoSymlinkPath(path.dirname(requested), { leaf: "directory" });
   const storeRoot = path.join(await realpath(path.dirname(requested)), path.basename(requested));
   const pluginRoot = path.join(path.dirname(storeRoot), "plugins");
@@ -98,7 +100,7 @@ export async function openProjectExtensions(
     let unavailable = false;
     try {
       const options = await loadProjectDependencyOptions({
-        cacheDir, projectId, approval: { projectId, digests: index.digests, revoked }, ...(signal ? { signal } : {}),
+        cacheDir, projectId, approval: { projectId, digests: index.digests, revoked }, ...driveOptions, ...(signal ? { signal } : {}),
       });
       approved = options.approvedDependencies;
     } catch (error) {

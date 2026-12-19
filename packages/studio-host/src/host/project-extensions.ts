@@ -71,7 +71,8 @@ async function readOutput(ctx: OpenProjectSession, access: ProjectExtensionAcces
   return { stage, targetPath, details, sidecarHash: sha256Hex(sidecar), kind: generator.kind };
 }
 
-async function inspect(ctx: OpenProjectSession, access: ProjectExtensionAccess, req: Inspection, signal: AbortSignal) {
+async function inspect(ctx: OpenProjectSession, access: ProjectExtensionAccess, req: Inspection, signal: AbortSignal,
+  driveOptions?: { driveHelperPath: string }) {
   await access.checkCurrent();
   const pointers = ctx.ledger.getProject(ctx.project.projectId)!.pointers;
   const scope = { revision: pointers.previewRev ?? 0, cas: pointers.casVersion, grants: access.revision,
@@ -85,7 +86,7 @@ async function inspect(ctx: OpenProjectSession, access: ProjectExtensionAccess, 
     ].join("\n\n") };
   }
   access.signal.throwIfAborted();
-  const selected = await assertLocalNonNetworkRootAsync(req.file);
+  const selected = await assertLocalNonNetworkRootAsync(req.file, driveOptions);
   await assertNoSymlinkPath(selected, { leaf: "file" });
   const file = await realpath(selected);
   if ((await lstat(file)).nlink !== 1) throw new Error("请选择独立的普通文件");
@@ -141,6 +142,7 @@ async function changeModules(host: StudioHostOpsContext, ctx: OpenProjectSession
 /** Worker channel only. The renderer never receives a ticket or supplies a path or decision. */
 export async function manageProjectExtensionOp(host: StudioHostOpsContext, raw: ProjectExtensionRequest) {
   const req = request.parse(raw);
+  const driveOptions = host.driveHelperPath ? { driveHelperPath: host.driveHelperPath } : undefined;
   const ctx = host.requireProject();
   host.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
   const access = ctx.extensions;
@@ -149,7 +151,7 @@ export async function manageProjectExtensionOp(host: StudioHostOpsContext, raw: 
     const signal = controller.signal;
     if (req.action !== "confirm" && req.action !== "cancel") {
       pending.delete(ctx);
-      const review = await inspect(ctx, access, req, signal);
+      const review = await inspect(ctx, access, req, signal, driveOptions);
       if (review.action === "import") {
         // Selection permits inspection only. No staging or project edits until
         // the native confirmation is returned and bound to this exact file.
@@ -167,7 +169,7 @@ export async function manageProjectExtensionOp(host: StudioHostOpsContext, raw: 
     if (!old || old.ticket !== req.ticket) throw new Error("授权预览已失效");
     pending.delete(ctx);
     if (req.action === "cancel") return { action: "cancelled" };
-    const reviewed = await inspect(ctx, access, old.inspected, signal);
+    const reviewed = await inspect(ctx, access, old.inspected, signal, driveOptions);
     assertCurrent(host, ctx, access);
     signal.throwIfAborted();
     if (reviewed.hash !== old.hash) throw new Error("确认期间文件、授权或工程版本已变化，请重新选择");
@@ -181,9 +183,9 @@ export async function manageProjectExtensionOp(host: StudioHostOpsContext, raw: 
       expectedCasVersion: scope.cas, turnToken: "tool-import-" + req.ticket,
     }, "导入工具输出 " + targetPath, async (workspace, turnSignal) => {
       const combined = AbortSignal.any([signal, turnSignal, access.signal]);
-      const current = await inspect(ctx, access, old.inspected, combined);
+      const current = await inspect(ctx, access, old.inspected, combined, driveOptions);
       if (current.hash !== old.hash) throw new Error("工具输出或授权已变化");
-      return withApprovedToolOutput({ ...stage, signal: combined }, async ({ libraryDir, asset, receipt }) => {
+      return withApprovedToolOutput({ ...stage, ...driveOptions, signal: combined }, async ({ libraryDir, asset, receipt }) => {
         assertCurrent(host, ctx, access);
         const ops = createRestrictedWorkspaceOps(workspace);
         const used = await useAssetFromLibrary({

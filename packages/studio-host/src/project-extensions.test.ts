@@ -1,7 +1,9 @@
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
+import { afterEach, expect, it, vi } from "vitest";
+import * as core from "@pressmake/core";
 import { digestReviewedModule, type ReviewedModule } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { buildMinimalValidGlb, encodePngRgba, synthesizeProceduralWavBuffer } from "@pressmake/core";
@@ -19,13 +21,14 @@ const moduleA: ReviewedModule = {
 const digest = digestReviewedModule(moduleA, sha256Hex);
 const pack = (module: ReviewedModule) => JSON.stringify({ version: 1, modules: [{ module, digest: digestReviewedModule(module, sha256Hex) }] });
 
-async function fixture(engineId: "phaser-2d" | "three-3d" = "phaser-2d") {
+async function fixture(engineId: "phaser-2d" | "three-3d" = "phaser-2d", driveHelperPath?: string) {
   const root = await mkdtemp(path.join(tmpdir(), "extension-host-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const store = path.join(root, "approved-extensions");
   const playtest = makePassingPlaytest();
   const start = (author?: () => ReturnType<typeof createDeterministicStudioSession>) => {
     const host = new StudioHost({ playtest, enginesOptions: { extensionStoreDir: store }, blenderExecutor: null, visualCriticAdapter: null,
+      ...(driveHelperPath ? { driveHelperPath } : {}),
       ...(author ? { codingSessionFactory: author } : {}) });
     cleanup.push(async () => { await host.closeProject(); });
     return host;
@@ -155,8 +158,8 @@ it("refuses to trust the workspace, stale origins, invalid digests or a cancelle
   await expect(prepare(host, snap, "revoke")).rejects.toThrow(/没有/);
 });
 
-async function toolFixture(kind: "model3d" | "sfx" | "image" = "image", bootstrap = true) {
-  const data = await fixture(kind === "model3d" ? "three-3d" : "phaser-2d");
+async function toolFixture(kind: "model3d" | "sfx" | "image" = "image", bootstrap = true, driveHelperPath?: string) {
+  const data = await fixture(kind === "model3d" ? "three-3d" : "phaser-2d", driveHelperPath);
   const { root, host, snap } = data;
   if (bootstrap) {
     const boot = await host.ensureV1Bootstrapped(scope(snap));
@@ -178,6 +181,29 @@ async function toolFixture(kind: "model3d" | "sfx" | "image" = "image", bootstra
   await writeFile(output + ".voxa.json", JSON.stringify(record));
   return { ...data, output, bytes, record, plugin };
 }
+
+it("uses the host drive helper for the packaged extension store, cache, selections and approved output", async () => {
+  const driveHelperPath = fileURLToPath(new URL("../../core/dist/bin/pressmake-drive-type.exe", import.meta.url));
+  const authorize = vi.spyOn(core, "assertLocalNonNetworkRootAsync");
+  const load = vi.spyOn(core, "loadProjectDependencyOptions");
+  const stage = vi.spyOn(core, "withApprovedToolOutput");
+  try {
+    const { host, store, snap, file, output } = await toolFixture("image", true, driveHelperPath);
+    expect(authorize).toHaveBeenCalledWith(store, { driveHelperPath });
+    const cacheDir = path.join(await realpath(path.dirname(store)), path.basename(store), "modules");
+    expect(load).toHaveBeenCalledWith(expect.objectContaining({ cacheDir, driveHelperPath }));
+    const forged = { ...scope(snap), action: "approve" as const, file, driveHelperPath: file };
+    await expect(host.manageProjectExtension(forged)).rejects.toThrow();
+    await (await prepare(host, snap, "approve", file)).finish();
+    await (await prepare(host, snap, "import", output)).finish();
+    for (const selected of [file, output]) expect(authorize).toHaveBeenCalledWith(selected, { driveHelperPath });
+    expect(stage).toHaveBeenCalledWith(expect.objectContaining({ driveHelperPath }), expect.any(Function));
+  } finally {
+    authorize.mockRestore();
+    load.mockRestore();
+    stage.mockRestore();
+  }
+}, 60_000);
 
 it.each(["model3d", "sfx", "image"] as const)("imports verified %s into a revision and preserves origin through reopen", async kind => {
   const { host, snap, output, record, game, start } = await toolFixture(kind);
