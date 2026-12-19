@@ -2058,13 +2058,15 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           const lightingRequired = receipt.hardConstraints.includes("Realistic 3D lighting") ||
             (ctx.project.engineId === "three-3d" && requiresRealisticLighting(originalCreateRequest));
           const lightingIssues = (proof: PlaytestEvidence) => lightingRequired ? lightingGaps(proof) : [];
+          const assessedBaseline = committedEvidence && { ...committedEvidence, visualCriticVerdict: baselineEval.verdict };
+          const baselineLighting = assessedBaseline ? lightingIssues(assessedBaseline) : [];
           const performanceConstraints = [originalCreateRequest, ...receipt.hardConstraints];
           const baselineFrameRateGaps = committedEvidence
             ? evaluateExplicitFrameRateGaps(committedEvidence, performanceConstraints)
             : [];
           // The ledger signs the attached verdict independently of the job receipt.
           // Keep the critic's raw decision, but withhold approval while a required floor is unmet.
-          let bestVerdict = (baselineFrameRateGaps.length || (committedEvidence && lightingIssues(committedEvidence).length)) &&
+          let bestVerdict = (baselineFrameRateGaps.length || baselineLighting.length) &&
             baselineEval.verdict.decision === "visual_passed"
             ? VisualCriticVerdictSchema.parse({ ...baselineEval.verdict, decision: "needs_targeted_refinement",
                 reportedDecision: "visual_passed", normalizationReason: "gate_failed" })
@@ -2108,7 +2110,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             );
           };
 
-          const initialGaps = [...creationMachineGaps(ownedJob.getReceipt())];
+          const provisionalLighting = committedEvidence ? lightingIssues(committedEvidence) : [];
+          const reconcileLighting = (issues: readonly string[]) => [
+            ...issues.filter(issue => !provisionalLighting.includes(issue)), ...baselineLighting,
+          ];
+          const initialGaps = reconcileLighting(creationMachineGaps(ownedJob.getReceipt()));
           for (const gap of baselineFrameRateGaps) {
             if (!initialGaps.includes(gap.message)) initialGaps.push(gap.message);
           }
@@ -2140,10 +2146,10 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               bestEvidence = attached.evidence;
             }
             if (compareHead || continueDraft) fallbackVerdict = bestVerdict;
-            if (baselineFrameRateGaps.length > 0) {
+            if (baselineFrameRateGaps.length > 0 || lightingRequired) {
               const currentUnmet = ownedJob.getReceipt().unmetRequirements;
-              const mergedUnmet = [...new Set([...currentUnmet, ...baselineFrameRateGaps.map(g => g.message)])];
-              if (mergedUnmet.length !== currentUnmet.length) {
+              const mergedUnmet = [...new Set([...reconcileLighting(currentUnmet), ...baselineFrameRateGaps.map(g => g.message)])];
+              if (canonicalJson(mergedUnmet) !== canonicalJson(currentUnmet)) {
                 await ownedJob.checkpoint({ unmetRequirements: mergedUnmet });
               }
             }
@@ -2495,7 +2501,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     const missingLightingSample =
                       newLightingGap.code === "probe_missing" ||
                       newLightingGap.code === "viewport_missing" ||
-                      newLightingGap.code === "viewport_probe_missing";
+                      newLightingGap.code === "viewport_probe_missing" ||
+                      (newLightingGap.code === "shadow_response_lost" && newLightingGap.status === "insufficient");
                     return {
                       ok: false as const,
                       reason: newLightingGap.message,
@@ -2688,7 +2695,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 }
                 // Only a measured, repairable slow head can reach review without
                 // passing performance. It cannot compete for publication yet.
-                const releaseGaps = lightingIssues(capturedCandidate.evidence);
+                const releaseGaps = lightingIssues({ ...capturedCandidate.evidence, visualCriticVerdict: candEval.verdict });
                 let evaluatedVerdict = releaseGaps.length && candEval.verdict.decision === "visual_passed"
                   ? VisualCriticVerdictSchema.parse({ ...candEval.verdict, decision: "needs_targeted_refinement",
                       reportedDecision: "visual_passed", normalizationReason: "gate_failed" })

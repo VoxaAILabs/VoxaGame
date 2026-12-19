@@ -213,7 +213,9 @@ export const VISUAL_CRITIC_RUBRIC_SYSTEM_PROMPT = [
   "Report only visible evidence. Describe off-camera requirements as unobserved, never as absent everywhere.",
   "Score all six dimensions. Below 80 overall or 70 in any dimension, provide an actionable defect with exact Frame N labels, a target and a reproducible check.",
   "For every unmetUserRequirements entry, copy its original requirement ID at the same index in unmetRequirementIds. Repeat IDs when splitting one issue.",
+  "For a realistic lighting requirement, include lightingObservations for each distinct action view where ALL three cues are visibly convincing. Name the region and concrete evidence for each. Omit unobserved or uncertain views. Accept custom, baked and conventional shading on the same visible criteria. Report missing grounding or material separation as defects.",
   "OUTPUT CONTRACT:",
+  '  Optional lightingObservations array entries: { "frame": "Frame N","shading": "observed light falloff and reflection","contact": "observed grounding","surface": "observed material contrast" }',
   "Respond with a single valid JSON object (no surrounding prose) matching:",
   "{",
   '  "dimensionScores": [{ "dimension": "<one of the 6 ids>", "score": 0..100, "rationale": "..." }],',
@@ -707,6 +709,7 @@ export function buildPendingVisualReviewVerdict(params: {
 export function adjudicateVisualCriticResponse(params: {
   rawResponse: string | Record<string, unknown>;
   frameLabels: readonly string[];
+  frameDigests?: readonly string[];
   requirementIds: readonly string[];
   artifactDigestHex: string;
   evidenceManifestHash: string;
@@ -785,7 +788,17 @@ export function adjudicateVisualCriticResponse(params: {
   if (unmetUserRequirements.length && !ids && !singleRegression) {
     throw new Error("Missing original requirement references.");
   }
+  // The reviewer only knows randomized frame labels. Never accept caller-provided hashes.
+  const lightingObservations = Array.isArray(payload.lightingObservations)
+    ? payload.lightingObservations.flatMap(item => {
+        if (!item || typeof item !== "object") return [];
+        const { frame, shading, contact, surface } = item;
+        const sha256Hex = params.frameDigests?.[params.frameLabels.indexOf(frame)];
+        if (!sha256Hex || ![shading, contact, surface].every(x => typeof x === "string" && !placeholder(x) && x.length <= 500)) return [];
+        return [{ frame, sha256Hex, shading, contact, surface }];
+      }) : [];
   const initialVerdict = VisualCriticVerdictSchema.parse({
+    ...(lightingObservations.length ? { lightingObservations } : {}),
     reviewVersion: 1,
     artifactDigestHex: params.artifactDigestHex,
     evidenceManifestHash: params.evidenceManifestHash,
@@ -910,6 +923,7 @@ export async function evaluateBlindVisualCritic(
   try {
     const adjudicate = (rawResponse: string | Record<string, unknown>) => adjudicateVisualCriticResponse({
       rawResponse, frameLabels: packet.frames.map(f => f.slotLabel),
+      frameDigests: packet.frames.map(f => sha256Hex(f.bytes)),
       requirementIds: briefRequirements(packet.originalPrompt).map(r => r.id),
       artifactDigestHex: packet.artifactDigestHex, evidenceManifestHash: packet.evidenceManifestHash,
       reviewerModelId: input.adapter!.modelId, blindIsolationVerified: true,

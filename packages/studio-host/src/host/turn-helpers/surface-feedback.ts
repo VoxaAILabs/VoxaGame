@@ -1,5 +1,8 @@
 import { sanitizeLocalPathsForStorage, type VerifiedSourceSnapshot } from "@pressmake/core";
 import {
+  assessLighting,
+  type LightingFinding,
+  SCENE_AUDIT_THRESHOLDS,
   AssetsManifestSchema,
   BlenderSourceProvenanceSchema,
   isOfflineArtSourcePath,
@@ -57,18 +60,8 @@ export interface RefinementModelClue {
   readonly surfaceRefs: readonly RefinementModelSurfaceRef[];
 }
 
-export type StructuredLightingGapCode =
-  | "probe_missing"
-  | "viewport_missing"
-  | "viewport_probe_missing"
-  | "unlit_world_without_shadows_or_ibl"
-  | "insufficient_lighting_or_surface_depth";
-
-export interface StructuredLightingGap {
-  readonly viewport: ViewportId | "all" | "unknown";
-  readonly code: StructuredLightingGapCode;
-  readonly message: string;
-}
+export type StructuredLightingGapCode = LightingFinding["code"];
+export type StructuredLightingGap = LightingFinding;
 
 function sanitizeLabel(value: string, maxLen = 80): string {
   const cleaned = sanitizeLocalPathsForStorage(value)
@@ -326,60 +319,7 @@ export function inspectStructuredLightingGaps(
   ev: Pick<PlaytestEvidence, "sceneAudit" | "visualAssessment" | "artifactDigestHex" | "environments">,
   expectedViewports?: readonly ViewportId[],
 ): StructuredLightingGap[] {
-  const assessment = ev.visualAssessment?.artifactDigestHex === ev.artifactDigestHex ? ev.visualAssessment : undefined;
-  const audit = ev.sceneAudit ?? assessment?.sceneAudit;
-  if (!audit?.probeDetected || !audit.viewports.length) {
-    return [{
-      viewport: "all",
-      code: "probe_missing",
-      message: "Lighting pending verification: inspect the primary view in motion on both devices.",
-    }];
-  }
-  const gaps: StructuredLightingGap[] = [];
-  const required = new Set<ViewportId>(expectedViewports ?? []);
-  for (const env of ev.environments ?? []) required.add(env.viewportId);
-  for (const vp of required) {
-    if (!audit.viewports.some((view) => view.viewportId === vp)) {
-      gaps.push({
-        viewport: vp,
-        code: "viewport_missing",
-        message: `Lighting gap (${vp}): missing viewport audit evidence.`,
-      });
-    }
-  }
-  for (const view of audit.viewports) {
-    const viewport = view.viewportId ?? "unknown";
-    const vpEvidence = assessment?.viewportEvidence?.find((v) => v.viewportId === view.viewportId);
-    const ibl = view.environmentActive ?? vpEvidence?.telemetry.iblLoaded;
-    const shadow =
-      view.shadowMapEnabled &&
-      view.activeShadowLightCount > 0 &&
-      view.visibleShadowCasterCount > 0 &&
-      view.visibleShadowReceiverCount > 0;
-    if (!view.probeDetected) {
-      gaps.push({
-        viewport,
-        code: "viewport_probe_missing",
-        message: `Lighting gap (${viewport}): missing scene evidence.`,
-      });
-    } else if (view.unlitOpaqueWorldTriangleRatio >= 0.75 && !shadow && !ibl) {
-      gaps.push({
-        viewport,
-        code: "unlit_world_without_shadows_or_ibl",
-        message: `Lighting gap (${viewport}): ${Math.round(view.unlitOpaqueWorldTriangleRatio * 100)}% of opaque world triangles unlit, no verified shadows or environment.`,
-      });
-    } else if (
-      view.activeLightCount !== undefined &&
-      (view.activeLightCount < 2 || !ibl || (view.roughnessLayers ?? 0) < 2 || (!shadow && !view.contactShadowObserved))
-    ) {
-      gaps.push({
-        viewport,
-        code: "insufficient_lighting_or_surface_depth",
-        message: `Lighting gap (${viewport}): verify local reflections, key/fill, cast or contact shadows and roughness layers in the action view.`,
-      });
-    }
-  }
-  return gaps;
+  return assessLighting(ev, true, expectedViewports).findings;
 }
 
 /** Detects newly introduced realistic-lighting or dual-viewport probe gaps using stable `(viewport, code)` keys. */
@@ -396,10 +336,27 @@ export function findNewLightingGap(
         .filter((vp): vp is ViewportId => vp !== undefined) ?? []),
     ]),
   ];
-  const baselineKeys = new Set(
-    inspectStructuredLightingGaps(baseline, expectedViewports).map((g) => `${g.viewport}:${g.code}`),
-  );
-  return inspectStructuredLightingGaps(candidate, expectedViewports).find(
-    (g) => !baselineKeys.has(`${g.viewport}:${g.code}`),
-  );
+  const before = inspectStructuredLightingGaps(baseline, expectedViewports);
+  const after = inspectStructuredLightingGaps(candidate, expectedViewports);
+  // Missing observations require recapture even if the previous probe also failed.
+  const missing = after.find(g => g.code === "probe_missing" || g.code === "viewport_probe_missing" || g.code === "viewport_missing");
+  if (missing) return missing;
+  const newGap = after.find(g => g.code !== "shading_review_required" &&
+    !before.some(b => b.viewport === g.viewport && b.code === g.code && (g.status !== "confirmed" || b.status === "confirmed")));
+  if (newGap?.status === "confirmed") return newGap;
+  for (const view of artifactSceneAudit(candidate)?.viewports ?? []) {
+    const prior = baselineAudit?.viewports.find(v => v.viewportId === view.viewportId);
+    if (!prior?.probeDetected || !view.probeDetected) continue;
+    const viewport = view.viewportId ?? "unknown";
+    const delta = SCENE_AUDIT_THRESHOLDS.minShadowReceiverDeltaRatio;
+    if ((prior.shadowReceiverDeltaRatio ?? 0) >= delta && (view.shadowReceiverDeltaRatio ?? 0) < delta) {
+      return { viewport, status: view.shadowReceiverDeltaRatio === undefined ? "insufficient" : "confirmed",
+        code: "shadow_response_lost", message: "Lighting gap (" + viewport + "): previously measured receiver shadow response lost. Recheck grounding with the same camera and shadow pass." };
+    }
+    if ((prior.roughnessLayers ?? 0) >= 2 && (view.roughnessLayers ?? 0) < 2 && !view.shadingSample?.custom && !view.shadingSample?.bakedOrTextured) {
+      return { viewport, status: "confirmed", code: "material_layers_lost",
+        message: "Lighting gap (" + viewport + "): previous roughness separation lost. Restore distinct material response on visible surfaces." };
+    }
+  }
+  return newGap;
 }

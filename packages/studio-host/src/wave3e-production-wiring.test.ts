@@ -703,7 +703,7 @@ describe("Background refinement promotion", () => {
     "repair revision_changed", "repair workspace_changed", "repair failed", "repair late write",
     "prepared build failure", "head edit", "head pause", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
     "head paced", "head missing timing", "head slow", "head required fps", "head fixed fps", "head split fps",
-    "head lighting", "head lighting unresolved", "head cycle", "head recapture", "head slow tie",
+    "head lighting", "head lighting unresolved", "head lighting shader", "head lighting stale", "head cycle", "head recapture", "head slow tie",
     "head unchanged", "head win", "head loss", "head invalid", "head drift", "head before return",
     "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline",
     "single regression", "hard gap only", "timeout", "invalid frames", "invalid candidate review",
@@ -715,7 +715,8 @@ describe("Background refinement promotion", () => {
       const floor = scenario === "head floor";
       const timingHead = ["head paced", "head slow"].includes(scenario);
       const lighting = scenario.startsWith("head lighting");
-      const unresolved = scenario === "head lighting unresolved";
+      const shader = scenario === "head lighting shader" || scenario === "head lighting stale";
+      const unresolved = scenario === "head lighting unresolved" || scenario === "head lighting stale";
       const needsEdit =
         lighting || timingHead ||
         floor ||
@@ -807,8 +808,9 @@ describe("Background refinement promotion", () => {
               schemaVersion: 2, viewportId: c.viewport.id, probeDetected: true, webgpuSubmittedFrames: 150,
               actionFrame: { tick: 0, sha256Hex: c.frames[0]!.sha256Hex }, worldLuminanceSpreadP95P10: 0.48,
               ...(lighting ? {
-                activeLightCount: authorBases.length && !unresolved ? 2 : 0, environmentActive: true,
-                roughnessLayers: authorBases.length && !unresolved ? 3 : 1,
+                activeLightCount: !shader && authorBases.length && !unresolved ? 2 : 0, environmentActive: !shader,
+                roughnessLayers: !shader && authorBases.length && !unresolved ? 3 : 1,
+                ...(shader ? { shadingSample: { custom: true, bakedOrTextured: false, interiorGradientRatio: 0.2 } } : {}),
                 shadowReceiverDeltaRatio: 0.03,
               } : {}),
               shadowMapEnabled: true, activeShadowLightCount: 1, visibleShadowCasterCount: 4, visibleShadowReceiverCount: 2,
@@ -899,6 +901,10 @@ describe("Background refinement promotion", () => {
                   rationale: "Shape and surface detail",
                 })),
               overallScore: score, minCriticalScore: Math.min(score, geometry), confidence: 0.95,
+              ...(shader && passed ? { lightingObservations: (unresolved ? packet.frames.slice(0, 1) : packet.frames).map(f => ({
+                frame: f.slotLabel,
+                shading: "Falloff on the curved rim", contact: "Grounding at the base", surface: "Broad and narrow highlights",
+              })) } : {}),
               defects: passed && !floor ? [] : [{
                 defectId: "street", severity: floor || lighting ? "major" : "blocker", dimension: "geometry_proportion",
                 frameIds: ["Frame 1", "Frame 2"],
