@@ -2904,7 +2904,7 @@ export function createStreamView(context: StreamViewContext) {
 
     const hasUserInteraction =
       localState.restoredChatHistory.length > 0 || localState.streamNotes.some((n) => n.role === "user");
-    if (!hasUserInteraction && !completions.size && !turnState.isMutatingTurn) {
+    if (!snap.interruptedBeforeV1 && !hasUserInteraction && !completions.size && !turnState.isMutatingTurn) {
       const guide = document.createElement("div");
       guide.className = "chat-guide-card";
       const guideTitle = document.createElement("div");
