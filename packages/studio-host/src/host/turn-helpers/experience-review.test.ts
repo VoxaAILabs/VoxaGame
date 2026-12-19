@@ -3,7 +3,7 @@ import { createCreationJobReceipt } from "../../director/creation-job.js";
 import { creationMediaPolicy, type ActionProbe, type PlaytestEvidence, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { actionPlanDigest, actionReviewDigest } from "@pressmake/playtest/kernel";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { experienceReviewOptions, missingControlReview, readExperience, reviewMatchesRequest } from "./experience-review.js";
+import { experienceReviewOptions, missingControlReview, readExperience, reviewMatchesRequest, selectActionBatches } from "./experience-review.js";
 import type { OpenProjectSession } from "../types.js";
 import { relocateVerifiedPlaytestEvidence } from "./playtest-evidence.js";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -12,6 +12,25 @@ import path from "node:path";
 import { encodePngRgba } from "@pressmake/core";
 
 const goal = "Create an expressive experience";
+it("prefers confirmed targets, limits extra actions and permits a focused later request from the same design", () => {
+  const catalog = Array.from({ length: 128 }, (_, i): ActionProbe => ({
+    id: "tile-" + i, action: "Set tile [" + i + "]", expected: "Placed",
+    desktop: [{ type: "key", code: "KeyT" }], observeMs: 200,
+    outcome: { metric: "tile", operator: "eq", value: i },
+  }));
+  const intent = catalog.slice(0,-1).map(p => p.action).join(", ");
+  const focus = catalog[127]!;
+  const selected = selectActionBatches(catalog, intent, { approvedVisualSources: [focus.action],
+    visualTargets: [{ kind: "subject", quote: "tile", during: focus.action }] });
+  expect(selected.actionProbes?.[0]?.id).toBe(focus.id);
+  expect(selected.actionBatches?.flat()).toHaveLength(12);
+  expect(selectActionBatches(catalog, "Unrelated").actionProbes).toEqual(catalog.slice(0,6));
+  expect(selectActionBatches(catalog, "Unrelated").actionBatches).toBeUndefined();
+  expect(selectActionBatches(catalog, intent, {}, [focus.id, "missing", "tile-99", "tile-99"]))
+    .toEqual({ actionProbes: [catalog[99]] });
+  const repeated = catalog.slice(0, 7).map(p => ({ ...p, outcome: catalog[0]!.outcome }));
+  expect(selectActionBatches(repeated, intent).actionProbes).toHaveLength(1);
+});
 function options(policy?: CreatorMediaPolicy, light = false) {
   const receipt = createCreationJobReceipt({ originalPrompt: goal, projectId: "one", depthMode: light ? "fast-prototype" : "deep-aaa" });
   return experienceReviewOptions({

@@ -1,5 +1,5 @@
 import {
-  ActionProbeSchema, canonicalJson, type ActionEvidence, type ActionProbe, type ExperienceProbe,
+  ACTION_BATCH_SIZE, ActionProbeSchema, canonicalJson, type ActionEvidence, type ActionProbe, type ExperienceProbe,
   type ExperienceReview, type ExperienceReviewRequest, type ViewportPreset,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
@@ -71,7 +71,7 @@ export function actionPlans(request: ExperienceReviewRequest, vp: ViewportPreset
   const add = (candidate: unknown, basis: ActionPlan["basis"], hintMetric?: string) => {
     const probe = ActionProbeSchema.safeParse(candidate).data;
     const path = probe?.[vp.id];
-    if (probe && path && plans.length < 6) plans.push({ probe, basis, path, ...(hintMetric ? { hintMetric } : {}) });
+    if (probe && path && plans.length < ACTION_BATCH_SIZE) plans.push({ probe, basis, path, ...(hintMetric ? { hintMetric } : {}) });
   };
   for (const probe of request.actionProbes ?? []) add(probe, "declared");
   if (!request.discoverActions || request.actionProbes?.length || !request.intent) return plans;
