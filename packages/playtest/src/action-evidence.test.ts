@@ -5,7 +5,7 @@ import path from "node:path";
 import { crc32 } from "node:zlib";
 import { ActionEvidenceSchema, ActionProbesSchema, actionInputsMatch, type ActionProbe, type GameSnapshot } from "@pressmake/protocol";
 import { chromium, resolveChromiumBinary } from "./browser.js";
-import { actionPlans, actionReviewDigest, legacyBindings } from "./action-plan.js";
+import { actionPlans, actionReviewDigest, legacyBindings, uncoveredBindings } from "./action-plan.js";
 import { collectExperienceReview, hostAudioProbeScript, type ReviewSource } from "./experience-review.js";
 import { createReviewStore, readActionMedia } from "./review-media.js";
 
@@ -28,6 +28,12 @@ it("never guesses bindings, another viewport, a trailing wait or an ambiguous le
   const keys = [{ code: "KeyP", label: "Place", id: "a", target: "place" },
     { code: "KeyT", label: "Rotate", id: "spin", target: "" }];
   expect(legacyBindings(keys, primary, "Rotate")).toEqual([keys[1]]);
+  const request = { audio: "unavailable" as const, discoverActions: true, intent: "Place and Rotate",
+    actionProbes: [tap] };
+  expect(uncoveredBindings(request, primary, keys)).toEqual(["Rotate"]);
+  expect(uncoveredBindings({ ...request, discoverActions: false }, primary, keys)).toEqual([]);
+  expect(uncoveredBindings({ ...request, actionProbes: [{ ...tap, action: "Rotate" }] }, primary, keys)).toEqual([]);
+  expect(actionPlans(request, desktop, primary, [], keys)).toEqual([]);
   expect(legacyBindings([...keys, keys[1]!], primary, "Rotate")).toEqual([]);
   expect(legacyBindings(keys, primary, "Place")).toEqual([]);
   expect(actionPlans({ audio: "unavailable", intent: "Rotate" }, desktop, primary, [], keys)).toEqual([]);
@@ -124,6 +130,7 @@ it("uses real Chromium events, isolated idle controls and native 2D poses, inclu
     ]);
     expect(pages).toBe(6);
     expect(review.actionsDigestHex).toBe(actionReviewDigest(review));
+    expect(actionReviewDigest({ ...review, mappedPhrases: ["Unfold"] })).not.toBe(review.actionsDigestHex);
     expect(actionReviewDigest({ ...review, seed: 9 })).not.toBe(review.actionsDigestHex);
     const [fold, hold, board] = review.actions!;
     expect(fold!.frames[1]!.atMs).toBeGreaterThan(fold!.inputs.at(-1)!.atMs);

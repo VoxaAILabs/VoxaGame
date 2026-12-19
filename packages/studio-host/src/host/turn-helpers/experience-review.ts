@@ -27,10 +27,14 @@ type ReviewTargets = {
  * replay everything that was already inspected. */
 export function selectActionBatches(catalog: readonly ActionProbe[], intent: string,
   context?: ReviewTargets, requestedIds?: readonly string[]): Pick<ExperienceReviewRequest, "actionProbes" | "actionBatches"> {
-  if (catalog.length <= ACTION_BATCH_SIZE && !requestedIds) return { actionProbes: [...catalog] };
   const requested = requestedIds && new Set(requestedIds);
   const sources = [intent, ...context?.approvedVisualSources ?? []];
   const pending = new Set(context?.pendingActionQuotes);
+  if (catalog.length <= ACTION_BATCH_SIZE && !requestedIds) {
+    // Keep the sealed order inside each priority, including duplicate plans.
+    // Even a single batch can exhaust an image packet before the last action.
+    return { actionProbes: [...catalog].sort((a,b) => Number(pending.has(b.action)) - Number(pending.has(a.action))) };
+  }
   const targets = new Set(context?.visualTargets?.flatMap(t =>
     [...(t.kind === "action" ? [t.quote] : []), ...(t.during ? [t.during] : [])]));
   const candidates = catalog.flatMap((p, index) => {
@@ -106,6 +110,8 @@ export function reviewMatchesRequest(ev: PlaytestEvidence, request?: ExperienceR
   if (!review) return !request?.actionProbes?.length;
   if (!request?.intent || !PlaytestEvidenceSchema.safeParse(ev).success) return false;
   const plans = [...request.actionProbes ?? [], ...request.actionBatches?.flat() ?? []];
+  if (review.mappedPhrases && (!request.discoverActions ||
+      review.mappedPhrases.some(phrase => !request.intent!.includes(phrase)))) return false;
   if (review.actions) {
     if ((!request.discoverActions && !request.actionProbes?.length) || !sourceRev ||
         sourceRev !== review.sourceRev || actionReviewDigest(review) !== review.actionsDigestHex) return false;
@@ -141,6 +147,7 @@ export interface CheckedExperience {
   artifactDigestHex: string;
   sourceRev?: string;
   actions?: Awaited<ReturnType<typeof readActionMedia>>[];
+  mappedPhrases?: readonly string[];
   frames: Sample[];
   views: {
     viewport: string;
@@ -161,6 +168,7 @@ export async function readExperience(
   if (!review || !reviewMatchesRequest(ev, request, sourceRev)) return;
   const checked: CheckedExperience = { artifactDigestHex: ev.artifactDigestHex,
     ...(review.sourceRev ? { sourceRev: review.sourceRev } : {}), frames: [], views: [], issues: [] };
+  if (review.mappedPhrases) checked.mappedPhrases = review.mappedPhrases;
   for (const action of review.actions ?? []) {
     const item = await readActionMedia(root, action, signal);
     (checked.actions ??= []).push(item);

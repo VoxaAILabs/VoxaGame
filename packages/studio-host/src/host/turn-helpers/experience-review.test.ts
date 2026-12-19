@@ -28,6 +28,10 @@ it("prefers confirmed targets, limits extra actions and permits a focused later 
   expect(selectActionBatches(catalog, "Unrelated").actionBatches).toBeUndefined();
   expect(selectActionBatches(catalog, intent, {}, [focus.id, "missing", "tile-99", "tile-99"]))
     .toEqual({ actionProbes: [catalog[99]] });
+  const single = catalog.slice(0, 6);
+  expect(selectActionBatches(single, intent, { pendingActionQuotes: [single[5]!.action] }).actionProbes)
+    .toEqual([single[5], ...single.slice(0, 5)]);
+  expect(selectActionBatches(single, intent).actionProbes).toEqual(single);
   const repeated = catalog.slice(0, 7).map(p => ({ ...p, outcome: catalog[0]!.outcome }));
   expect(selectActionBatches(repeated, intent).actionProbes).toHaveLength(1);
 });

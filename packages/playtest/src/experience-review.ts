@@ -11,7 +11,7 @@ import { storeGameAudio, type ReviewFile, type StoreMedia } from "./review-audio
 import { reviewFindings } from "./review-findings.js";
 import { mappedControls, reviewConcurrent } from "./concurrent-review.js";
 import type { TerminalProbeSession } from "./terminal-probe.js";
-import { actionPlans, actionReviewDigest, readLegends, type Legend } from "./action-plan.js";
+import { actionPlans, actionReviewDigest, readLegends, uncoveredBindings, type Legend } from "./action-plan.js";
 import { inspectAction } from "./action-evidence.js";
 
 export { readActionMedia, readReviewMedia } from "./review-media.js";
@@ -130,7 +130,7 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     if ((await validState())?.phase !== "playing") throw Error("Could not start bound review scene");
     const mapped = viewport.id === "desktop" && run === "primary" && !probe.concurrent
       ? await mappedControls(session, probe).catch(() => undefined) : undefined;
-    const legends = ctx.experienceReviewRequest?.discoverActions && !ctx.experienceReviewRequest.actionProbes?.length &&
+    const legends = ctx.experienceReviewRequest?.discoverActions &&
       viewport.id === "desktop" && run === "primary" ? await readLegends(session).catch(() => []) : [];
     const sequence = resolveExperienceProbeSequence(probe, viewport);
     const firstControl = sequence.findIndex(step => step.type !== "wait");
@@ -285,6 +285,11 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
     if (actions.length) {
       review.actions = actions;
       if (ctx.artifact.builtFromSourceRev) review.sourceRev = ctx.artifact.builtFromSourceRev;
+      if (review.sourceRev && probe && assertions.some(a => a.viewportId === "desktop" &&
+          a.id === "representative_action_replayed" && a.passed)) {
+        const phrases = uncoveredBindings(request, probe, legends);
+        if (phrases.length) review.mappedPhrases = phrases;
+      }
       review.actionsDigestHex = actionReviewDigest(review);
     }
   }

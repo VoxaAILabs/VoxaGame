@@ -124,13 +124,16 @@ function missingEvidence(selected: Selected, probe: ActionProbe) {
  * a passive countdown or a project-reported metric alone cannot prove a pose. */
 async function compareIdle(source: ReviewSource, ctx: Binding, plan: ActionPlan, selected: Selected) {
   const { probe } = plan;
-  const idle = await runAction(source, ctx, plan, selected.rows.slice(1).map(r => midpoint(r.shot)));
+  // Schedule the same capture starts. Waiting until the active midpoint
+  // would add another half screenshot of latency to every idle bracket.
+  const idle = await runAction(source, ctx, plan, selected.rows.slice(1).map(r => r.shot.start));
   const base = decode(idle.shots[0]!, source);
   const initial = selected.rows[0]!.shot.snapshot;
   const differential = selected.rows.every(({ shot }, i) => {
     const other = idle.shots[i]!;
-    if (probe.contact && satisfies(other.snapshot, probe.contact)) return false;
-    if (satisfies(other.snapshot, probe.outcome) !== satisfies(initial, probe.outcome)) return false;
+    if (probe.contact && (satisfies(other.snapshot, probe.contact) || satisfies(other.endSnapshot, probe.contact))) return false;
+    if ([other.snapshot, other.endSnapshot].some(state =>
+      satisfies(state, probe.outcome) !== satisfies(initial, probe.outcome))) return false;
     if (!i) return true;
     const pixels = decode(other, source);
     const passive = compareReviewPixels(base, pixels)!;

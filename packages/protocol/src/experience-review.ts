@@ -135,9 +135,13 @@ export const ExperienceReviewSchema = z.object({
   intentDigestHex: digest.optional(),
   views: z.array(ExperienceReviewViewSchema).max(3),
   actions: z.array(ActionEvidenceSchema).min(1).max(ACTION_RUN_LIMIT).optional(),
+  /** Exact brief spans corroborated by visible controls outside the selected
+   * plans. They can only flag omissions, never certify an observation. */
+  mappedPhrases: z.array(z.string().trim().min(1).max(80)).min(1).max(2).optional(),
   actionsDigestHex: digest.optional(),
   sourceRev: digest.optional(),
 }).refine(r => !!(r.views.length || r.actions) && !!r.actions === !!r.actionsDigestHex &&
+  (!r.mappedPhrases || (r.actions && r.sourceRev)) &&
   (!r.actions || (!!r.intentDigestHex && r.actions.every(a => a.status !== "observed" || r.sourceRev) &&
     new Set(r.actions.map(a => JSON.stringify([a.id, a.viewportId]))).size === r.actions.length)),
 "Missing or duplicate action evidence binding");

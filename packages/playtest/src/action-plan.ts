@@ -20,10 +20,11 @@ export function actionPlanDigest(probe: ActionProbe, viewport: ActionEvidence["v
 
 /** Only the host-relative directory is movable on cache adoption. */
 export function actionReviewDigest(r: Pick<ExperienceReview, "artifactDigestHex" | "sourceRev" |
-  "intentDigestHex" | "seed" | "sceneId" | "actions">) {
+  "intentDigestHex" | "seed" | "sceneId" | "actions" | "mappedPhrases">) {
   const { artifactDigestHex, sourceRev, intentDigestHex, seed, sceneId } = r;
   return sha256Hex(canonicalJson({
     artifactDigestHex, sourceRev: sourceRev ?? null, intentDigestHex, seed, sceneId,
+    ...(r.mappedPhrases ? { mappedPhrases: r.mappedPhrases } : {}),
     actions: r.actions?.map(({ frames, ...a }) => ({ ...a, frames: frames.map(({ path, crop, ...f }) => {
       if (!crop) return f;
       const { path: cropPath, ...region } = crop;
@@ -63,6 +64,15 @@ export function legacyBindings(legends: Legend[], probe: ExperienceProbe, intent
   return legends.filter(l => l.target !== primary && /^[\w-]{1,64}$/.test(l.id) &&
     l.label && l.label.length <= 80 && intent.includes(l.label) &&
     legends.filter(b => b.label === l.label || b.code === l.code || b.id === l.id).length === 1).slice(0, 2);
+}
+
+/** Preserve an independently visible binding even when another author plan
+ * consumes the whole budget. Never dispatch additional controls here. */
+export function uncoveredBindings(request: ExperienceReviewRequest, primary: ExperienceProbe, legends: Legend[]) {
+  if (!request.discoverActions || !request.intent || !request.actionProbes?.length) return [];
+  const planned = [...request.actionProbes, ...request.actionBatches?.flat() ?? []];
+  return legacyBindings(legends, primary, request.intent).map(b => b.label)
+    .filter(label => !planned.some(p => p.action.includes(label) && request.intent!.includes(p.action)));
 }
 
 export function actionPlans(request: ExperienceReviewRequest, vp: ViewportPreset,

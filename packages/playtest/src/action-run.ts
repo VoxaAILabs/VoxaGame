@@ -144,7 +144,11 @@ export async function runAction(source: ReviewSource, ctx: Binding, plan: Action
         },
         send: async (method, args) => {
           const result = await session.sendCdp(method, args);
-          if (index === main && hold > 0 && probe.mode !== "discrete") flight ??= held().catch(() => { failed = true; });
+          // A held screenshot can never satisfy a released anchor. Avoid
+          // queueing an expensive draw-list read ahead of the release edge.
+          if (index === main && hold > 0 && probe.mode !== "discrete" && probe.anchor !== "released") {
+            flight ??= held().catch(() => { failed = true; });
+          }
           return result;
         },
       }, []);
