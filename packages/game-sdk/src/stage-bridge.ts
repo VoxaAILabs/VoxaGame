@@ -202,6 +202,8 @@ export interface InitialEditableDocumentLike {
 }
 
 export interface StageDirectEditBridgeOptions {
+  /** Optional createAssetStudy for author inspection. Reset on restart with other diagnostics. */
+  assetStudy?: Pick<ReturnType<typeof import("./asset-study.js").createAssetStudy>, "sample">;
   getObjects: () => readonly StageDirectEditObject[];
   tuningSpecs?: readonly StageTuningParamSpec[];
   getTuning?: () => Record<string, number | boolean>;
@@ -1027,6 +1029,8 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
         cssHeight: typeof win.innerHeight === "number" && win.innerHeight > 0 ? win.innerHeight : 720,
         dpr: typeof win.devicePixelRatio === "number" && win.devicePixelRatio > 0 ? win.devicePixelRatio : 1,
       };
+      const objects = api.getObjects();
+      if (summary.phase === "playing") options.assetStudy?.sample(summary.tick, objects);
       return {
         type: "pm:bridge:projection",
         protocolVersion: 1,
@@ -1043,7 +1047,7 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
         selectedObjectId,
         appliedRevision: lastAppliedRevision,
         viewport,
-        objects: api.getObjects(),
+        objects,
       };
     },
 

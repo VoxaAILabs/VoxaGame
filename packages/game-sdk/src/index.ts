@@ -257,3 +257,9 @@ export {
 export * from "./ui-surface/index.js";
 export * from "./mobile-controls/index.js";
 
+
+export { createAssetStudy, type AssetSample } from "./asset-study.js";
+export {
+  anchorPoint2D, pinAnchor2D, createMotionTimeline,
+  type MotionMarker, type AnchorFrame2D, type AnchorPoint,
+} from "./motion.js";

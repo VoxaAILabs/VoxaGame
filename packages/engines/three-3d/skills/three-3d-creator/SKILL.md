@@ -47,6 +47,8 @@ For reflections try a local cubemap or planar capture, omitting the reflector. C
 
 See `references/three-runtime-api.md` for telemetry, clean covers, device handling, audio and signatures. Other references cover optional workflows and genre examples.
 
+For close interactions, read `references/live-growth-workflow.md` for shot assessment, retargeting, grip and release, reversible materials and inspection angles.
+
 ## Offline modules
 
 Prefer engine, SDK and relative imports. In `voxa.project.json` preserve entries, workers and style. New projects can start with `{"version":1,"entry":"src/main.ts","style":"src/style.css"}`. Map names to exact versions in `dependencyRequests` for host review. Only use approved, licensed SHA-256 locks in `dependencies`, including transitive imports. Never install or load parent or network packages.

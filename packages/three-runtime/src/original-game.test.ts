@@ -468,6 +468,34 @@ describe("createThreeGameShell LookSpec binding & focal/occluder tracking", () =
 });
 
 describe("createOriginalThreeGame", () => {
+  it("exposes measured asset study samples in author snapshots and clears them on restart", () => {
+    const env = createMockBrowserEnv();
+    const { renderer } = createMockWebGL2Renderer();
+    const subject = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+    const samples: Array<{ tick: number; width: number }> = [];
+    const game = createOriginalThreeGame({
+      container: env.container, title: "Study",
+      shellOptions: { renderer, registerProbe: false, cameraPosition: [0, 0, 4], cameraLookAt: [0, 0, 0] },
+      onInit: ctx => { ctx.scene.add(subject); },
+      getState: () => ({ objects: [{ objectId: "plate", kind: "prop", label: "Plate", object3d: subject }] }),
+      assetStudy: {
+        sample(tick, objects) { samples.push({ tick, width: objects[0]?.screenBounds?.w ?? 0 }); },
+        rank: () => samples,
+        reset: () => { samples.length = 0; },
+      },
+    });
+    try {
+      game.start();
+      game.advanceRenderFrame(1 / 60);
+      const snapshot = game.getSnapshot();
+      expect(samples).toHaveLength(1);
+      expect(samples[0]!.width).toBeGreaterThan(0);
+      expect(JSON.parse(String(snapshot.metrics.assetStudy))).toEqual([{ tick: snapshot.tick, width: snapshot.objects[0]!.screenBounds!.w }]);
+      game.restart();
+      expect(samples).toEqual([]);
+    } finally { game.dispose(); }
+  });
+
   it("parses ?seed=0 and ?scene= deterministically, re-seeds RNG identically on start and restart, and steps at 60 Hz only while playing", () => {
     const env = createMockBrowserEnv({ search: "?seed=0&scene=rooftop-night" });
     const { renderer } = createMockWebGL2Renderer({ width: 1280, height: 720, dpr: 1 });

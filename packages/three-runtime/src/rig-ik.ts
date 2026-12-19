@@ -262,7 +262,7 @@ export function solveTwoBoneIk(
 
   const l1 = root.distanceTo(mid);
   const l2 = mid.distanceTo(end);
-  if (l1 <= 1e-6 || l2 <= 1e-6) {
+  if (!(l1 > 0 && l2 > 0) || !Number.isFinite(l1 + l2 + target.length())) {
     return {
       midWorld: mid.clone(),
       endWorld: end.clone(),
@@ -276,11 +276,15 @@ export function solveTwoBoneIk(
   const rawDist = toTarget.length();
   const minReach = Math.abs(l1 - l2);
   const maxReach = l1 + l2;
-  const reachable = rawDist >= minReach - 1e-5 && rawDist <= maxReach + 1e-5;
-  const dist = clamp(rawDist, Math.max(minReach, 1e-6), maxReach);
+  const epsilon = maxReach * 1e-10;
+  const reachable = rawDist >= minReach - epsilon && rawDist <= maxReach + epsilon;
+  const dist = clamp(rawDist, minReach, maxReach);
+  if (dist === 0) {
+    return { midWorld: mid, endWorld: root, upperAngle: Math.PI / 2, lowerAngle: Math.PI, reachable };
+  }
 
   const dir = new THREE.Vector3();
-  if (rawDist > 1e-6) {
+  if (rawDist > epsilon) {
     dir.copy(toTarget).divideScalar(rawDist);
   } else {
     dir.subVectors(end, root);
@@ -327,6 +331,167 @@ export function solveTwoBoneIk(
     upperAngle,
     lowerAngle,
     reachable,
+  };
+}
+
+export interface TwoBoneContactOptions {
+  /** World point, or an independently moving socket. */
+  target: THREE.Vector3 | THREE.Object3D;
+  /** World bend direction. Continuity is preserved across pole singularities until reset(). */
+  pole?: THREE.Vector3;
+  /** End orientation in world space. Defaults to the socket orientation when an offset is supplied. */
+  orientation?: THREE.Quaternion;
+  /** Local point on the end link to hold at target, e.g. sole or contact pad. */
+  offset?: THREE.Vector3;
+  weight?: number;
+}
+
+function descendant(node: THREE.Object3D, parent: THREE.Object3D) {
+  for (let p: THREE.Object3D | null = node; p; p = p.parent) if (p === parent) return true;
+  return false;
+}
+
+function uniformPositive(v: THREE.Vector3) {
+  return v.x > 0 && Math.abs(v.y - v.x) + Math.abs(v.z - v.x) < 1e-7 * v.x;
+}
+
+const noContact = { applied: false, reachable: false, errorWorld: null } as const;
+
+/**
+ * Apply after FK/mixer sampling. Solve in upper-parent coordinates so a scaled
+ * world (even an anisotropic ancestor) does not distort the reach triangle.
+ * Internal links must be rigid with positive uniform scale. No joint translations
+ * or scales are changed. An unreachable target returns the actual residual.
+ */
+export function createTwoBoneContact(upper: THREE.Object3D, lower: THREE.Object3D, end: THREE.Object3D) {
+  const previous = new THREE.Vector3();
+  const a = new THREE.Vector3(), b = a.clone(), c = a.clone(), goal = a.clone(), pole = a.clone();
+  const world = a.clone(), axis = a.clone(), offset = a.clone(), from = a.clone(), to = a.clone();
+  const inv = new THREE.Matrix4(), local = inv.clone();
+  const oldA = new THREE.Quaternion(), oldB = oldA.clone(), oldC = oldA.clone();
+  const delta = oldA.clone(), orientation = oldA.clone();
+  function rotate(joint: THREE.Object3D, tip: THREE.Object3D, desired: THREE.Vector3) {
+    const parent = joint.parent;
+    local.identity();
+    tip.getWorldPosition(from);
+    if (parent) local.copy(parent.matrixWorld).invert();
+    from.applyMatrix4(local).sub(joint.position).normalize();
+    to.copy(desired);
+    if (upper.parent) to.applyMatrix4(upper.parent.matrixWorld);
+    to.applyMatrix4(local).sub(joint.position).normalize();
+    joint.quaternion.premultiply(delta.setFromUnitVectors(from, to)).normalize();
+  }
+  return {
+    reset() { previous.setScalar(0); },
+    solve(input: TwoBoneContactOptions) {
+      const { target, weight = 1 } = input;
+      if (upper === lower || lower === end || !descendant(end, lower) || !descendant(lower, upper) ||
+          !Number.isFinite(weight) || !upper.matrixAutoUpdate || !lower.matrixAutoUpdate) return noContact;
+      const socket = "isObject3D" in target ? target : undefined;
+      if (socket && descendant(socket, upper)) return noContact;
+      if (socket) socket.getWorldPosition(world);
+      else world.copy(target as THREE.Vector3);
+      let factor = 1;
+      for (let p: THREE.Object3D | null = end.parent; p && p !== upper.parent; p = p.parent) {
+        if (!uniformPositive(p.scale)) return noContact;
+        factor *= p.scale.x;
+      }
+      upper.parent?.updateWorldMatrix(true, false);
+      inv.identity();
+      if (upper.parent) inv.copy(upper.parent.matrixWorld);
+      const determinant = inv.determinant();
+      if (!Number.isFinite(determinant) || !determinant) return noContact;
+      // A sheared world cannot generally express a specified rigid orientation.
+      const oriented = Boolean(input.orientation || input.offset);
+      if (oriented) {
+        if (!end.matrixAutoUpdate || determinant < 0 || !uniformPositive(axis.setFromMatrixScale(inv))) return noContact;
+        if (input.orientation) orientation.copy(input.orientation);
+        else if (socket) socket.getWorldQuaternion(orientation);
+        else end.getWorldQuaternion(orientation);
+        if (!(orientation.lengthSq() > 0) || !Number.isFinite(orientation.lengthSq())) return noContact;
+        orientation.normalize();
+      }
+      inv.invert();
+      a.copy(upper.position);
+      lower.getWorldPosition(b).applyMatrix4(inv);
+      end.getWorldPosition(c).applyMatrix4(inv);
+      goal.copy(world).applyMatrix4(inv);
+      if (input.offset) {
+        delta.setFromRotationMatrix(local.extractRotation(inv)).multiply(orientation);
+        goal.sub(offset.copy(input.offset).multiply(end.scale).multiplyScalar(factor).applyQuaternion(delta));
+      }
+      if (!(a.distanceToSquared(b) > 0 && b.distanceToSquared(c) > 0) ||
+          !Number.isFinite(a.lengthSq() + b.lengthSq() + c.lengthSq() + goal.lengthSq())) return noContact;
+      axis.subVectors(goal, a).normalize();
+      if (input.pole) pole.copy(input.pole).transformDirection(inv);
+      else pole.copy(previous);
+      pole.addScaledVector(axis, -pole.dot(axis));
+      if (!Number.isFinite(pole.lengthSq())) return noContact;
+      if (pole.lengthSq() < 1e-10) pole.copy(previous);
+      if (pole.dot(previous) < 0) pole.negate();
+      const solution = solveTwoBoneIk(a, b, c, goal, pole);
+      oldA.copy(upper.quaternion); oldB.copy(lower.quaternion); oldC.copy(end.quaternion);
+      rotate(upper, lower, solution.midWorld);
+      rotate(lower, end, solution.endWorld);
+      if (oriented) {
+        end.parent!.getWorldQuaternion(delta);
+        end.quaternion.copy(delta.invert().multiply(orientation)).normalize();
+      }
+      const blendBack = 1 - clamp(weight, 0, 1);
+      upper.quaternion.slerp(oldA, blendBack);
+      lower.quaternion.slerp(oldB, blendBack);
+      end.quaternion.slerp(oldC, blendBack);
+      if (input.offset) offset.copy(input.offset);
+      else offset.setScalar(0);
+      const residual = end.localToWorld(offset).distanceTo(world);
+      if (!Number.isFinite(residual)) {
+        upper.quaternion.copy(oldA); lower.quaternion.copy(oldB); end.quaternion.copy(oldC);
+        end.updateWorldMatrix(true, false);
+        return noContact;
+      }
+      const bend = from.subVectors(solution.midWorld, a);
+      bend.addScaledVector(axis, -bend.dot(axis));
+      if (weight > 0 && bend.lengthSq() > a.distanceToSquared(b) * 1e-12) previous.copy(bend.normalize());
+      return { applied: true, reachable: solution.reachable, errorWorld: residual } as const;
+    },
+  };
+}
+
+/** Keep a prop under its own parent, fitting its local grip frame to a moving socket.
+ * Release leaves the last pose in the prop parent's coordinates for physics to take over. */
+export function createSocketFollower(prop: THREE.Object3D, grip = new THREE.Vector3(), gripRotation = new THREE.Quaternion()) {
+  let held: THREE.Object3D | undefined;
+  const position = new THREE.Vector3(), offset = position.clone();
+  const rotation = new THREE.Quaternion(), q = rotation.clone();
+  function update() {
+    if (!held || !prop.matrixAutoUpdate || descendant(held, prop) || !gripRotation.lengthSq()) return false;
+    held.getWorldPosition(position);
+    held.getWorldQuaternion(rotation);
+    if (prop.parent) {
+      prop.parent.updateWorldMatrix(true, false);
+      if (!uniformPositive(offset.setFromMatrixScale(prop.parent.matrixWorld)) ||
+          !(prop.parent.matrixWorld.determinant() > 0)) return false;
+      prop.parent.worldToLocal(position);
+      rotation.premultiply(prop.parent.getWorldQuaternion(q).invert());
+    }
+    rotation.multiply(q.copy(gripRotation).normalize().invert()).normalize();
+    position.sub(offset.copy(grip).multiply(prop.scale).applyQuaternion(rotation));
+    if (!Number.isFinite(position.lengthSq() + rotation.lengthSq()) || !rotation.lengthSq()) return false;
+    prop.position.copy(position);
+    prop.quaternion.copy(rotation);
+    prop.updateWorldMatrix(false, false);
+    return true;
+  }
+  return {
+    hold(socket: THREE.Object3D) {
+      const prior = held;
+      held = socket;
+      if (update()) return true;
+      held = prior;
+      return false;
+    },
+    update,
+    release() { held = undefined; },
   };
 }
 
@@ -605,39 +770,21 @@ export function createHumanoidPoseController(
   let lastFootSlip: number | null = null;
   let lastAnimatedDelta = 0;
 
-  const hip = new THREE.Vector3(), knee = new THREE.Vector3(), ankle = new THREE.Vector3();
-  const target = new THREE.Vector3(), axis = new THREE.Vector3(), bend = new THREE.Vector3();
-  const from = new THREE.Vector3(), to = new THREE.Vector3();
-  const rotation = new THREE.Quaternion(), parentRotation = new THREE.Quaternion(), local = new THREE.Quaternion();
-
-  function aim(joint: THREE.Object3D, tip: THREE.Vector3, origin: THREE.Vector3, goal: THREE.Vector3): void {
-    rotation.setFromUnitVectors(from.subVectors(tip, origin).normalize(), to.subVectors(goal, origin).normalize());
-    joint.parent!.getWorldQuaternion(parentRotation);
-    joint.quaternion.premultiply(local.copy(parentRotation).invert().multiply(rotation).multiply(parentRotation));
-    joint.updateWorldMatrix(false, true);
-  }
+  const target = new THREE.Vector3(), bend = new THREE.Vector3();
+  const legs = new Map<string, ReturnType<typeof createTwoBoneContact>>();
 
   function solveLeg(side: "l" | "r", anchor: THREE.Vector3): number | null {
-    const thigh = bones.get("thigh_" + side as HumanoidBoneName);
-    const calf = bones.get("calf_" + side as HumanoidBoneName);
-    const foot = bones.get("foot_" + side as HumanoidBoneName);
-    if (!thigh?.parent || !calf?.parent || !foot) return null;
-    thigh.getWorldPosition(hip); calf.getWorldPosition(knee); foot.getWorldPosition(ankle);
+    let leg = legs.get(side);
+    if (!leg) {
+      const thigh = bones.get(`thigh_${side}`), calf = bones.get(`calf_${side}`), foot = bones.get(`foot_${side}`);
+      if (!thigh || !calf || !foot) return null;
+      leg = createTwoBoneContact(thigh, calf, foot);
+      legs.set(side, leg);
+    }
     boardMount.localToWorld(target.copy(anchor));
-    const upper = hip.distanceTo(knee), lower = knee.distanceTo(ankle);
-    if (upper < 1e-6 || lower < 1e-6) return null;
-    axis.subVectors(target, hip);
-    const distance = clamp(axis.length(), Math.max(1e-6, Math.abs(upper-lower)), upper+lower);
-    axis.normalize();
     bend.set(0, 0, -1).transformDirection(boardMount.matrixWorld);
-    bend.addScaledVector(axis, -bend.dot(axis)).normalize();
-    const along = (upper*upper - lower*lower + distance*distance) / (2*distance);
-    const goal = bend.multiplyScalar(Math.sqrt(Math.max(0, upper*upper - along*along))).addScaledVector(axis, along).add(hip);
-    aim(thigh, knee, hip, goal);
-    calf.getWorldPosition(knee); foot.getWorldPosition(ankle);
-    aim(calf, ankle, knee, target);
-    boardMount.worldToLocal(foot.getWorldPosition(ankle));
-    return ankle.distanceTo(anchor);
+    const result = leg.solve({ target, pole: bend });
+    return result.applied ? result.errorWorld : null;
   }
 
   function measureAndLockFeet(left: THREE.Vector3, right: THREE.Vector3): number | null {
@@ -1017,6 +1164,7 @@ export function createHumanoidPoseController(
   }
 
   function reset(): void {
+    legs.clear();
     smoothCrouch = 0;
     smoothLean = 0;
     smoothMoveBlend = 0;
