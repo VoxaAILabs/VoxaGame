@@ -52,7 +52,7 @@ export function reviewClockScript(mode: ExperienceReviewRequest["audio"]) {
         start() { if (!began) { began = now(); active = true; } },
         step(index) { step = index; },
         now,
-        finish() { active = false; return {inputs, windows}; }
+        finish() { if (!active) return null; active = false; return {inputs, windows}; }
       })});
       return { read };
     })();

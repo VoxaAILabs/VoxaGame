@@ -18,7 +18,7 @@ async function resolveBelow(root: string, name: string) {
 }
 
 /** Restrict even valid digests to host-generated media under the supplied evidence root. */
-export async function readReviewMedia(root: string, ref: ReviewFile) {
+async function loadReviewMedia(root: string, ref: ReviewFile) {
   if (!/(?:^|\/)experience-[a-zA-Z0-9]+\/[a-f0-9]{64}\.(png|wav)$/.test(ref.path) ||
       !ref.path.endsWith("/" + ref.sha256Hex + path.extname(ref.path))) throw Error("Invalid review media reference");
   const file = await resolveBelow(root, ref.path);
@@ -28,13 +28,23 @@ export async function readReviewMedia(root: string, ref: ReviewFile) {
     if (!info.isFile() || info.nlink !== 1) throw Error("Invalid review media file");
     const data = await fd.readFile();
     if (sha256Hex(data) !== ref.sha256Hex) throw Error("Review media digest mismatch");
-    if (file.endsWith(".png")) decodeStandardPngRgba(data);
-    else if (data.length <= 44 || data.toString("ascii", 0, 4) !== "RIFF" ||
+    if (file.endsWith(".png")) return { data, image: decodeStandardPngRgba(data) };
+    if (data.length <= 44 || data.toString("ascii", 0, 4) !== "RIFF" ||
       data.toString("ascii", 8, 12) !== "WAVE" || data.readUInt32LE(40) !== data.length - 44) throw Error("Invalid WAV");
-    return data;
+    return { data };
   } finally {
     await fd.close();
   }
+}
+
+export async function readReviewMedia(root: string, ref: ReviewFile) {
+  return (await loadReviewMedia(root, ref)).data;
+}
+
+export async function readReviewPixels(root: string, ref: ReviewFile) {
+  const { image } = await loadReviewMedia(root, ref);
+  if (!image) throw Error("Expected review PNG");
+  return image;
 }
 
 export async function createReviewStore(output: string, root = output): Promise<StoreMedia> {

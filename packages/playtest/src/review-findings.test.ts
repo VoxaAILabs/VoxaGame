@@ -1,0 +1,51 @@
+import { expect, it } from "vitest";
+import { reviewFindings } from "./review-findings.js";
+import type { ExperienceReviewView } from "@pressmake/protocol";
+
+type Frame = ExperienceReviewView["frames"][number];
+const frame = (role: Frame["role"], atMs: number, run: Frame["run"] = "primary"): Frame => ({
+  role, run, atMs, uncertaintyMs: 24, path: "test.png", sha256Hex: "a".repeat(64), tick: atMs + 100, phase: "playing",
+  changes: role==="before" ? [] : [{name:"committed",from:false,to:true}], events: [],
+  changedFraction: role==="before" ? 0 : 0.1,
+});
+function example(): Parameters<typeof reviewFindings>[0] {
+  const sequence = [{ type: "key" as const, code: "Space", holdMs: 80 }];
+  return {
+    view: {
+      viewportId: "desktop", width: 400, height: 600, action: "commit", expected: "decision changes", findings: [],
+      frames: [frame("before",-40),frame("during",40),frame("after",75),frame("repeat",180),
+        frame("before",-40,"alternative"),frame("during",30,"alternative"),frame("alternative",80,"alternative")],
+      inputs: [{run:"primary",atMs:0,step:0,control:"Space"},{run:"primary",atMs:130,step:1,control:"Space"},
+        {run:"alternative",atMs:0,step:0,control:"Space"}],
+      audio: {status:"silent-intent",tracks:[],windows:[]},
+    },
+    probe: { action: "commit", expected:"decision changes", metric:{name:"committed",equals:true},
+      desktop:sequence, mobile:[{type:"tap",at:{target:"apply"}}] },
+    sequence, request:{audio:"silent-intent",coreLoop:"compare routes",keyChoices:["save fuel or arrive early"]},
+    primaryCompleted:true,otherCompleted:true,omitted:true,
+    assertions:["real_input_moves_player","representative_action_replayed"].map(id=>({
+      id, name:id, viewportId:"desktop", mandatory:true,passed:true,
+    })),terminals:[],
+  };
+}
+
+it("distinguishes scope, repeated frozen feedback, possible bypass and missing real failure",()=>{
+  const findings=reviewFindings(example());
+  expect(Object.fromEntries(findings.map(f=>[f.aspect,f.status]))).toEqual({
+    intent:"insufficient",feedback:"observed",pacing:"concern",choice:"insufficient",skip:"concern",
+    "failure-restart":"insufficient",audio:"not-applicable",
+  });
+  expect(findings.find(f=>f.aspect==="choice")!.suggestion).toContain("save fuel");
+});
+
+it("does not upgrade idle animation, missing captures or self-reported outcomes",()=>{
+  const data=example();
+  data.view.frames=data.view.frames.filter(f=>f.role!=="during");
+  expect(reviewFindings(data).find(f=>f.aspect==="feedback")!.status).toBe("insufficient");
+  const unrelated=example();
+  unrelated.assertions[0]!.passed=false;
+  const gaps=reviewFindings(unrelated);
+  expect(gaps.find(f=>f.aspect==="feedback")!.status).toBe("concern");
+  expect(gaps.find(f=>f.aspect==="pacing")!.status).toBe("insufficient");
+  expect(gaps.find(f=>f.aspect==="skip")!.status).toBe("insufficient");
+});

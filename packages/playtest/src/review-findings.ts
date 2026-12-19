@@ -74,13 +74,16 @@ export function reviewFindings(data: ReviewInput): Finding[] {
   const mid = primary.filter(f => f.role === "during");
   const inputs = view.inputs.filter(i => i.run === "primary" && i.step < sequence.length);
   const repeat = view.inputs.find(i => i.run === "primary" && i.step >= sequence.length);
-  const controls = inputs.map(i => i.control).join(" → ") || "unverified input";
+  const controls = inputs.map(i => {
+    const step = sequence[i.step];
+    return step?.type === "tap" && "target" in step.at ? i.control + " " + step.at.target : i.control;
+  }).join(" → ") || "unverified input";
   const bound = inputs.length && before && mid.length && after && before.atMs < 0 && after.atMs >= 0;
   const verified = ["real_input_moves_player", "representative_action_replayed"]
     .every(id => assertions.some(a => a.id === id && a.passed));
   const first = mid.concat(after ?? []).find(f => f.atMs >= 0 && visible(f));
-  const changed = mid.concat(after ?? []).find(f => visible(f) &&
-    (f.changes.length || f.events.length || f.phase !== before?.phase));
+  const changed = mid.concat(after ?? []).find(f => visible(f) && f.tick !== null && before?.tick != null &&
+    f.tick >= before.tick && (f.changes.length || f.events.length || f.phase !== before.phase));
   const name = probe.metric?.name;
   const achieved = (frame?: Frame) => !!probe.metric &&
     frame?.changes.some(c => c.name === name && c.to === probe.metric!.equals);
@@ -91,19 +94,25 @@ export function reviewFindings(data: ReviewInput): Finding[] {
     describe(after, name) + ". " + (exactIntent ? "" : "Full creator intent remains unverified."),
     coreLoop ? "Check the unverified parts of the declared loop against the original request: " + coreLoop :
       "Compare the original request with this consequence. Replay the next decision through its outcome.");
-  add("feedback", !bound || !primaryCompleted ? "insufficient" : !first || !verified ? "concern" :
+  add("feedback", !bound ? "insufficient" : !first || !verified ? "concern" :
     complete ? "observed" : "insufficient",
     !bound ? "Missing trusted delivery or before/during/after samples." :
       (first ? "First sampled pixel change " + when(first) : "Unchanged sampled image") + ". " +
-      (changed ? "Concurrent state evidence " + when(changed) + " (" + describe(changed, name) + ")." :
-        "No state and image change corroborated.") + (verified ? " Separate same-tick idle check passed." : " Idle difference unverified."),
+      (changed ? "State read after sample " + when(changed) + " (" + describe(changed, name) + ")." :
+        "No state and image change corroborated.") + (verified ? " Separate same-tick idle check passed." :
+        " Check input handling. " + (assertions.find(a => !a.passed && a.id === "real_input_moves_player")?.message ??
+          "Idle difference unverified.")),
     "Inspect the matching crops and original frames for " + probe.action +
       ". Confirm the outcome is legible through recovery. Background animation can change pixels independently.");
   const repeated = primary.filter(f => f.role === "repeat");
   const last = repeated.at(-1);
   const frozen = !!after && !!last && repeated.every(f => f.sha256Hex === after.sha256Hex);
   const next = repeated.find(f => repeat && f.atMs >= repeat.atMs && f.sha256Hex !== after?.sha256Hex);
-  add("pacing", !repeat || !last || !after ? "insufficient" : frozen ? "concern" : "observed",
+  const repeatState = after && last && (last.phase !== after.phase ||
+    last.events.some(event => !after.events.includes(event)) ||
+    last.changes.some(c => !after.changes.some(prior => prior.name === c.name && prior.to === c.to)));
+  add("pacing", !complete || !repeat || !last || !after ? "insufficient" :
+    frozen ? "concern" : repeatState && next ? "observed" : "insufficient",
     repeat && after && last ? "Repeat at " + Math.round(repeat.atMs) + " ms. " +
       (frozen ? "Every repeated frame equals the preceding outcome." :
         next ? "Next sampled change " + when(next) + " from first input." : "Repeat response unresolved.") +
@@ -115,7 +124,10 @@ export function reviewFindings(data: ReviewInput): Finding[] {
     branch.some(f => f.role === "during") && view.inputs.some(i => i.run === "alternative");
   const same = !!contrast && !!after && !!alt && (achieved(alt) ||
     (alt.phase === after.phase && alt.phase === "cleared"));
-  add("choice", contrast && !omitted && alt && (alt.changes.length || alt.events.length) ? "observed" : "insufficient",
+  const tradeoff = alt && after && (alt.phase !== after.phase ||
+    alt.events.some(e => !after.events.includes(e)) ||
+    alt.changes.some(c => !after.changes.some(other => c.name === other.name && c.to === other.to)));
+  add("choice", contrast && !omitted && tradeoff ? "observed" : "insufficient",
     "Primary " + describe(after, name) + ". " +
       (view.alternative ? view.alternative + " → " + describe(alt, name) + "." : "No second route observed.") +
       (omitted ? " Omission alone does not establish strategy depth." : ""),

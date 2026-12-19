@@ -3,11 +3,11 @@ import {
   type AssertionResult, type ExperienceProbe, type ExperienceReview, type ExperienceReviewRequest,
   type ExperienceReviewView, type GameSnapshot, type PlaytestProfile, type TerminalOutcomeRunEvidence, type ViewportPreset,
 } from "@pressmake/protocol";
-import { decodeStandardPngRgba, sha256Hex } from "@pressmake/protocol/node";
+import { sha256Hex } from "@pressmake/protocol/node";
 import { isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey } from "./core-assertions.js";
 import { replayExperience, resolveExperienceProbeSequence } from "./experience-replay.js";
-import { compareReviewPixels, createReviewStore, cropOriginal } from "./review-media.js";
-import { storeGameAudio, type StoreMedia } from "./review-audio.js";
+import { compareReviewPixels, createReviewStore, cropOriginal, readReviewPixels } from "./review-media.js";
+import { storeGameAudio, type ReviewFile, type StoreMedia } from "./review-audio.js";
 import { reviewFindings } from "./review-findings.js";
 import type { TerminalProbeSession } from "./terminal-probe.js";
 
@@ -57,32 +57,33 @@ function chooseAlternative(ctx: ReviewContext, viewport: ViewportPreset, request
     omitted: true };
 }
 
-type Capture = { png: Buffer; role: Frame["role"]; start: number; end: number; snapshot: GameSnapshot | null };
-async function persistFrames(samples: Capture[], zero: number, run: Frame["run"], store: StoreMedia) {
+type Capture = { file: ReviewFile; role: Frame["role"]; start: number; end: number; snapshot: GameSnapshot | null };
+async function persistFrames(samples: Capture[], zero: number, run: Frame["run"], store: StoreMedia, ctx: ReviewContext) {
+  const root = ctx.evidenceBaseDir ?? ctx.evidenceOutputDir;
   const frames: Frame[] = [];
   const initial = samples.find(s => s.role === "before");
-  const base = initial && decodeStandardPngRgba(initial.png);
+  const base = initial && await readReviewPixels(root, initial.file);
   let best: ReturnType<typeof compareReviewPixels>;
-  const valid: Capture[] = [];
   for (const sample of samples) {
-    const { png, start, end, snapshot, role } = sample;
+    ctx.signal?.throwIfAborted();
+    const { file, start, end, snapshot, role } = sample;
     if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) continue;
-    const image = decodeStandardPngRgba(png);
+    const image = await readReviewPixels(root, file);
     const diff = base && compareReviewPixels(base, image);
     if (diff && diff.peak > (best?.peak ?? 0)) best = diff;
     const before = initial?.snapshot ?? null;
     frames.push({
-      ...await store(png, "png"), run, role, atMs: (start + end) / 2 - zero, uncertaintyMs: (end - start) / 2,
+      ...file, run, role, atMs: (start + end) / 2 - zero, uncertaintyMs: (end - start) / 2,
       tick: snapshot?.tick ?? null, phase: snapshot?.phase ?? null, changedFraction: diff?.fraction ?? null,
       changes: stateDelta(before, snapshot),
       events: snapshot?.recentEvents.filter(e => !before?.recentEvents.includes(e)) ?? [],
     });
-    valid.push(sample);
   }
   if (best) {
-    for (const [i, frame] of frames.entries()) {
+    for (const frame of frames) {
+      ctx.signal?.throwIfAborted();
       if (frame.changedFraction === null) continue;
-      const bytes = cropOriginal(decodeStandardPngRgba(valid[i]!.png), best.region);
+      const bytes = cropOriginal(await readReviewPixels(root, frame), best.region);
       frame.crop = { ...best.region, ...await store(bytes, "png") };
     }
   }
@@ -108,7 +109,9 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
       const end = await now();
       const png = Buffer.from(shot.data, "base64");
       if (!png.length) throw Error("Missing screenshot");
-      samples.push({ role, start, end, png, snapshot: await validState() });
+      // Stream original frames. Long conditional waits must not retain a movie in RAM.
+      const snapshot = await validState();
+      samples.push({ role, start, end, snapshot, file: await store(png, "png") });
     } catch {
       ctx.signal?.throwIfAborted();
       lost = true;
@@ -120,9 +123,8 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     const initial = await validState();
     if (initial?.phase === "menu") await session.triggerRealStart([]);
     if ((await validState())?.phase !== "playing") throw Error("Could not start bound review scene");
-    await session.evaluate("window.__pmReviewClock.start()");
-    await capture("before");
     const sequence = resolveExperienceProbeSequence(probe, viewport);
+    const firstControl = sequence.findIndex(step => step.type !== "wait");
     const replay = async (repeat: boolean) => {
       const { metric: _, ...withoutMetric } = probe;
       let done = false;
@@ -143,6 +145,11 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
           },
           readSnapshot: validState, pause: session.pause, evaluate: session.evaluate,
           beforeStep: async (index) => {
+            // A preparatory wait can span a countdown or a prior transition.
+            if (!repeat && index === firstControl) {
+              await session.evaluate("window.__pmReviewClock.start()");
+              await capture("before");
+            }
             await session.evaluate("window.__pmReviewClock.step(" + (index + (repeat ? sequence.length : 0)) + ")");
           },
         }, []);
@@ -168,7 +175,7 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     const inputs = report.inputs.map(({ control, atMs, step }) => ({ run, step, control, atMs: atMs - zero }));
     await session.drainPendingChecks?.();
     return {
-      inputs, frames: await persistFrames(samples, zero, run, store),
+      inputs, frames: await persistFrames(samples, zero, run, store, ctx),
       audio: await storeGameAudio(audio, report.windows, zero, store),
       completed: completed && !lost && !session.pageErrors.length && !session.consoleErrors.length,
     };
