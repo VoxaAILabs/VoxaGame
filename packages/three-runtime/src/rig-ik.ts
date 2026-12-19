@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { resolveIndexedHumanoid52BonesInObject3D } from "./voxa-humanoid-three.js";
+import { syncSkinnedMeshWorld } from "./hinge-chain.js";
 
 /**
  * Canonical 36-bone humanoid skeleton contract shared by PressMake's auto-rigging pipeline,
@@ -527,7 +528,7 @@ export function createSocketFollower(prop: THREE.Object3D, grip = new THREE.Vect
   function apply() {
     prop.position.copy(position);
     prop.quaternion.copy(rotation);
-    prop.updateWorldMatrix(false, false);
+    prop.updateWorldMatrix(false, true);
     return true;
   }
   function measure(socket: THREE.Object3D, options: SocketFit = {}) {
@@ -552,7 +553,7 @@ export function createSocketFollower(prop: THREE.Object3D, grip = new THREE.Vect
       const { start, count } = range ?? { start: 0, count: total };
       if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) || start < 0 || count <= 0 ||
           start % 3 || count % 3 || start + count > total) return null;
-      mesh.updateWorldMatrix(true, false);
+      if (!syncSkinnedMeshWorld(mesh)) return null;
       prop.updateWorldMatrix(true, false);
       const transform = prop.matrixWorld.clone().invert().multiply(mesh.matrixWorld);
       const determinant = transform.determinant();
@@ -1890,4 +1891,4 @@ export function createSecondaryBoneDynamics(
   };
 }
 
-export { createHingeChain, type Hinge } from "./hinge-chain.js";
+export { createHingeChain, measureMeshClearance, type Hinge, type MeshClearanceOptions } from "./hinge-chain.js";
