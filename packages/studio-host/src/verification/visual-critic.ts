@@ -35,21 +35,8 @@ import { sha256Hex } from "@pressmake/protocol/node";
 
 export const DEFAULT_MAX_BLIND_CRITIC_FRAMES = MAX_ORIGINAL_REVIEW_FRAMES;
 
-/** Allocate labels only after admission. Both the critic and the isolated author
- * must refer to the same pixels even when an earlier sample was too large. */
-export function numberedReplayFrames<T extends { bytes: Buffer }>(
-  originals: readonly { byteLength: number }[], samples: readonly T[],
-) {
-  let remaining = MAX_VISUAL_REVIEW_BYTES - originals.reduce((total, f) => total + f.byteLength, 0);
-  const selected: { sample: T; slotLabel: string }[] = [];
-  for (const sample of samples) {
-    if (originals.length + selected.length >= MAX_VISUAL_REVIEW_FRAMES) break;
-    if (sample.bytes.byteLength > remaining) continue;
-    remaining -= sample.bytes.byteLength;
-    selected.push({ sample, slotLabel: "Frame " + (originals.length + selected.length + 1) });
-  }
-  return selected;
-}
+import { numberedActionFrames } from "./action-frames.js";
+export { numberedActionFrames, numberedReplayFrames } from "./action-frames.js";
 
 export type BlindFrameRole = "clean_gameplay" | "hud_overlay" | "action_burst";
 
@@ -918,7 +905,7 @@ export async function evaluateBlindVisualCritic(
     // come from a separate replay and cannot substitute for paired A/B evidence.
     const frames = [...packet.frames];
     const timing = [];
-    for (const { sample: { bytes, ...sample }, slotLabel } of numberedReplayFrames(frames, input.experience.frames)) {
+    for (const { sample: { bytes, actionId: _id, ...sample }, slotLabel } of numberedActionFrames(frames, input.experience)) {
       frames.push({ slotLabel, mimeType: "image/png", role: "action_burst", bytes,
         byteLength: bytes.byteLength, base64: bytes.toString("base64") });
       timing.push({ ...sample, slotLabel });
