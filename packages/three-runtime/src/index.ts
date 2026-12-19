@@ -905,6 +905,8 @@ export {
   ProceduralSculptBuilder,
   bakeVoxelAO,
   createProceduralSculptBuilder,
+  createProfileGeometry,
+  type ProfileOptions,
   createSculptedPbrMaterial,
   createSculptedRimMaterial,
   instantiateSculptedRig,
