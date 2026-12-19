@@ -470,6 +470,72 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
     } finally { timer.mockRestore(); }
   });
 
+  it("observes trusted mouse edges including partial releases and a simultaneous modifier", async () => {
+    const artifact = await buildHtmlArtifact(tmpRoot, `<!doctype html><body><script>
+      let tick = 0, mask = 0, shifted = false;
+      window.oncontextmenu = e => e.preventDefault();
+      for (const name of ["mousedown","mouseup"]) window.addEventListener(name, e => {
+        if (e.isTrusted) { tick++; mask = e.buttons; shifted = e.shiftKey; }
+      });
+      window.__PRESSMAKE__ = { getSnapshot: () => ({ schemaVersion:1, phase:"playing", sceneId:"main",
+        tick, seed:7, metrics:{ mask, shifted }, objects:[], recentEvents:[] }) };
+    </script>`);
+    const manager = new PlaytestSessionManager({ headless: true });
+    managers.push(manager);
+    const { sessionId } = await manager.open({ artifact });
+    const chord = { type: "chord" as const, at: { x: 0.4, y: 0.5 },
+      codes: ["MouseRight", "ShiftLeft", "MouseLeft", "MouseMiddle"],
+      downMs: [0, 0, 100, 200], upMs: [300, 520, 500, 400], holdMs: 520,
+      samples: [0, 100, 200, 300, 400, 500].map(offsetMs => ({ phase: "held" as const, offsetMs, screenshot: false })) };
+    const result = await manager.act({ sessionId, actions: [chord] });
+    const action = result.actionResults[0]!;
+    expect(action.ok).toBe(true);
+    expect(action.events?.filter(e => e.type.startsWith("pointer")).map(e => [e.type, e.button, e.buttons])).toEqual([
+      ["pointerdown", 2, 2], ["pointermove", 0, 3], ["pointermove", 1, 7],
+      ["pointermove", 2, 5], ["pointermove", 1, 1], ["pointerup", 0, 0],
+    ]);
+    expect(action.events?.filter(e => e.type.startsWith("mouse")).map(e => [e.button, e.buttons])).toEqual([
+      [2, 2], [0, 3], [1, 7], [2, 5], [1, 1], [0, 0],
+    ]);
+    expect(action.samples?.map(s => [s.pointer?.buttons, s.snapshot?.metrics.mask, s.snapshot?.metrics.shifted]))
+      .toEqual([2, 3, 7, 5, 1, 0].map(n => [n, n, true]));
+    const mobile = await manager.act({ sessionId, actions: [{ type: "viewport", viewport: "mobile" }, chord] });
+    expect(mobile.failedStep?.error).toContain("desktop");
+  });
+
+  it.each(["cancel", "dispatch", "blur"])("releases a mixed chord on %s", async reason => {
+    const log: string[] = [];
+    const started = gate();
+    const page = stubPage(async () => { log.push("close"); });
+    let blur: () => void;
+    page.onInputBlur = cancel => { blur = cancel; return () => {}; };
+    page.key = async (code, down) => { log.push(code + (down ? "+" : "-")); };
+    page.pointer = async command => {
+      if (command.method !== "Input.dispatchMouseEvent") throw Error("unexpected touch");
+      const { button, buttons } = command.params;
+      log.push(button + buttons);
+      if (buttons === 3) {
+        started.release();
+        if (reason === "dispatch") throw Error("lost acknowledgement");
+      }
+    };
+    const manager = new PlaytestSessionLifecycle({ openPage: async () => page });
+    managers.push(manager);
+    const { sessionId } = await manager.open({ artifact: await buildHtmlArtifact(tmpRoot, "<body>test") });
+    const cancel = new AbortController();
+    const act = manager.act({ sessionId, signal: cancel.signal, actions: [
+      { type: "chord", codes: ["MouseRight", "KeyW", "MouseLeft"], at: { x: 0.5, y: 0.5 }, holdMs: 4000 },
+    ] });
+    await started.ready;
+    if (reason === "dispatch") expect((await act).failedStep?.error).toContain("lost acknowledgement");
+    else {
+      const rejection = expect(act).rejects.toMatchObject({ name: "AbortError" });
+      if (reason === "blur") blur!(); else cancel.abort();
+      await rejection;
+    }
+    expect(log.slice(0, 6)).toEqual(["right2", "KeyW+", "left3", "left2", "KeyW-", "right0"]);
+  });
+
   it("attempts every key up and retires a page that rejects a release", async () => {
     const events: string[] = [];
     const page = stubPage(async () => { events.push("closed"); });

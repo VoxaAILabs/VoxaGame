@@ -447,6 +447,7 @@ async function runSingleTerminalOutcomeProbe(params: TerminalProbeParams): Promi
           },
           viewport,
           {
+            signal,
             send: (method, args) => session.sendCdp(method, args),
             evaluate: (script) => session.evaluate(script),
             readSnapshot: () => readSnapshotSafe(session, signal),
@@ -458,7 +459,8 @@ async function runSingleTerminalOutcomeProbe(params: TerminalProbeParams): Promi
           params.trace,
         );
         if (!params.trace.slice(firstInput).some((step) =>
-          step.action === "key_down" || step.action === "pointer_tap" || step.action === "pointer_drag"
+          step.action === "key_down" || step.action === "pointer_tap" || step.action === "pointer_drag" ||
+          (step.action === "mouse_button" && step.down)
         )) {
           throw new Error("Terminal probe did not deliver any gameplay input");
         }

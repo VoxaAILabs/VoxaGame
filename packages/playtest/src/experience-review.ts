@@ -9,6 +9,7 @@ import { replayExperience, resolveExperienceProbeSequence } from "./experience-r
 import { compareReviewPixels, createReviewStore, cropOriginal, readReviewPixels } from "./review-media.js";
 import { storeGameAudio, type ReviewFile, type StoreMedia } from "./review-audio.js";
 import { reviewFindings } from "./review-findings.js";
+import { mappedControls, reviewConcurrent } from "./concurrent-review.js";
 import type { TerminalProbeSession } from "./terminal-probe.js";
 
 export { readReviewMedia } from "./review-media.js";
@@ -123,6 +124,8 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     const initial = await validState();
     if (initial?.phase === "menu") await session.triggerRealStart([]);
     if ((await validState())?.phase !== "playing") throw Error("Could not start bound review scene");
+    const mapped = viewport.id === "desktop" && run === "primary" && !probe.concurrent
+      ? await mappedControls(session, probe).catch(() => undefined) : undefined;
     const sequence = resolveExperienceProbeSequence(probe, viewport);
     const firstControl = sequence.findIndex(step => step.type !== "wait");
     const replay = async (repeat: boolean) => {
@@ -138,6 +141,7 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
       let flight: Promise<void> | undefined;
       try {
         await replayExperience(repeat ? withoutMetric : probe, viewport, {
+          signal: ctx.signal,
           send: async (method, args) => {
             const receipt = await session.sendCdp(method, args);
             flight ??= collect().catch(() => { lost = true; });
@@ -177,6 +181,7 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     return {
       // Compare the actual delivered controls locally. Do not send coordinates or raw clocks to the reviewer.
       controls: canonicalJson(report.inputs.map(i => [i.control, i.point ?? null])),
+      mapped,
       inputs, frames: await persistFrames(samples, zero, run, store, ctx),
       audio: await storeGameAudio(audio, report.windows, zero, store),
       completed: completed && !lost && !session.pageErrors.length && !session.consoleErrors.length,
@@ -219,6 +224,11 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
       assertions: assertions.filter(a => a.viewportId === viewportId),
       terminals: terminals.filter(t => t.viewportId === viewportId && t.sceneId === ctx.startSceneId && t.seed === ctx.seed),
     });
+    // An inferred keyboard equivalent also needs the normal independent idle
+    // comparison. A failed primary is not evidence of a mouse-specific regression.
+    const mapped = primary?.mapped && (!primary.completed || !assertions.some(a => a.viewportId === viewportId &&
+      a.id === "representative_action_replayed" && a.passed)) ? null : primary?.mapped;
+    await reviewConcurrent(source, ctx, probe, mapped, view);
     const valid = ExperienceReviewViewSchema.safeParse(view);
     if (valid.success) views.push(valid.data);
   }

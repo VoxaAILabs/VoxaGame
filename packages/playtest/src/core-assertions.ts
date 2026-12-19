@@ -2259,6 +2259,7 @@ export const IN_PAGE_ARM_INPUT_DELIVERY_FN = `(() => {
   window.__pmInputDelivery = null;
   const events = ["keydown", "touchstart", "pointerdown", "mousedown"];
   const disarm = () => {
+    window.__pmControlTrace?.onDelivery(undefined);
     for (const type of events) window.removeEventListener(type, record, true);
     delete window.__pmDisarmInputDelivery;
   };
@@ -2284,7 +2285,8 @@ export const IN_PAGE_ARM_INPUT_DELIVERY_FN = `(() => {
     }
   };
   window.__pmDisarmInputDelivery = disarm;
-  for (const type of events) window.addEventListener(type, record, true);
+  if (window.__pmControlTrace) window.__pmControlTrace.onDelivery(record);
+  else for (const type of events) window.addEventListener(type, record, true);
 })()`;
 
 export const IN_PAGE_READ_INPUT_DELIVERY_FN = "window.__pmInputDelivery ?? null";

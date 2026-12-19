@@ -13,12 +13,16 @@ export function reviewClockScript(mode: ExperienceReviewRequest["audio"]) {
       let active = false, serial = 0, began = 0, step = 0;
       const listen = e => {
         if (!active || !e.isTrusted || e.repeat) return;
+        // An additional pressed button on a live mouse pointer emits pointermove.
+        if (e.type === "pointermove" && (e.pointerType !== "mouse" || e.button < 0 ||
+            !(e.buttons & [1, 4, 2][e.button]))) return;
         inputs.push({ step, atMs: now(),
-          ...(e.type === "pointerdown" ? { point: [e.clientX, e.clientY] } : {}), control: e.type === "keydown" ? e.code :
-          e.pointerType === "touch" ? "touch" : "mouse" });
+          ...(e.type !== "keydown" ? { point: [e.clientX, e.clientY] } : {}), control: e.type === "keydown" ? e.code :
+          e.pointerType === "touch" ? "touch" : ["MouseLeft", "MouseMiddle", "MouseRight"][e.button] ?? "mouse" });
       };
       window.addEventListener("keydown", listen, true);
       window.addEventListener("pointerdown", listen, true);
+      window.addEventListener("pointermove", listen, true);
       const read = (rec) => {
         if (!active || !rec.connected || !${mode === "capture" || mode === "measure"}) return;
         const rate = rec.ctx.sampleRate;

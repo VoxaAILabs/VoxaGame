@@ -1387,7 +1387,12 @@ const playSessionActionItemsSchema: Record<string, unknown> = {
     code: { type: "string", description: "KeyboardEvent.code e.g. ArrowRight, Space, KeyW" },
     codes: {
       type: "array", minItems: 1, maxItems: 4, items: { type: "string" },
-      description: "chord: unique physical keys, e.g. [KeyW,Space]. Modifiers first on ties. Default holdMs 120.",
+      description: "chord: distinct physical key codes and/or desktop MouseLeft, MouseMiddle, MouseRight. Supply at for mouse. Modifiers first on ties. Default holdMs 120.",
+    },
+    at: {
+      type: "object", required: ["x", "y"], additionalProperties: false,
+      properties: { x: { type: "number", minimum: 0, maximum: 1 }, y: { type: "number", minimum: 0, maximum: 1 } },
+      description: "Normalized mouse chord position. Example: codes [MouseRight,MouseLeft], at {x:0.5,y:0.5}, downMs [0,200], upMs [750,600], holdMs 750. Compare held samples before/during/after overlap and release, inspect trusted events and gameplay metrics.",
     },
     downMs: { type: "array", items: { type: "integer", minimum: 0, maximum: 4000 },
       description: "Press times per chord code from start, e.g. [0,80]. Default all 0." },
@@ -1448,7 +1453,7 @@ const playSessionSharedProps: Record<string, Record<string, unknown>> = {
     type: "array",
     minItems: 1,
     maxItems: 25,
-    description: "play_session (act): sequential input steps.",
+    description: "play_session (act): sequential steps. For simultaneous desktop controls use chord with codes, downMs/upMs and normalized at for mouse buttons.",
     items: playSessionActionItemsSchema,
   },
   replayOnRefresh: { type: "boolean", description: "During refinement, replay previous successful inputs after rebuilding an edited session. Use the returned new sessionId." },
@@ -4004,11 +4009,11 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     idempotent: false,
     longRunning: true,
     requiredCallback: "playSession",
-    description: "Stateful multi-turn browser playtest session.",
+    description: "Stateful browser playtest. Use chord for timed keyboard and mouse overlap, and samples to check each control's effect and release.",
     unifiedActionDoc:
-      "`play_session` (diagnosis only. Pass sessionAction='open'|'act'|'inspect'|'capture'|'close'. Native key frames, failedStep and firstError included). Set includeScreenshot=false for text-only open, act or inspect replies.",
+      "`play_session` (diagnosis only. Pass sessionAction='open'|'act'|'inspect'|'capture'|'close'. Native key frames, failedStep and firstError included). Test simultaneous controls with chord, MouseLeft/MouseRight/MouseMiddle and key codes, at, downMs/upMs and samples. Set includeScreenshot=false for text-only open, act or inspect replies.",
     legacyDescription:
-      "Run a stateful multi-turn Chromium playtest session on the candidate workspace (`open` -> `act` -> `inspect` -> `capture` -> `close`). Set includeScreenshot=false for text-only open, act or inspect replies.",
+      "Run a stateful multi-turn Chromium playtest session on the candidate workspace (`open` -> `act` -> `inspect` -> `capture` -> `close`). Test simultaneous controls with chord, MouseLeft/MouseRight/MouseMiddle and key codes, at, downMs/upMs and samples. Set includeScreenshot=false for text-only open, act or inspect replies.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

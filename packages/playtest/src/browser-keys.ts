@@ -54,7 +54,7 @@ function modifier(code: string): number {
 }
 
 /** Register before sending. A rejected dispatch may already have reached the renderer. */
-export class HeldKeys {
+export class HeldControls {
   private readonly held = new Set<string>();
   constructor(private readonly send: (code: string, down: boolean, modifiers: number) => Promise<void>) {}
 

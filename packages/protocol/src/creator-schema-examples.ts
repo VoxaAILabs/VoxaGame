@@ -250,6 +250,7 @@ const HINT_FIELDS = new Set([
   "experienceProbe", "regressionProbes", "action", "expected", "metric", "name", "equals", "settleMs",
   "desktop", "mobile", "mobile-landscape", "type", "at", "from", "to", "points", "target", "x", "y",
   "holdMs", "durationMs", "steps", "cancel", "code", "codes", "until", "condition", "operator", "value",
+  "downMs", "upMs", "concurrent", "heldCode", "actionCode", "heldMetric",
   "timeoutMs", "schemaVersion", "slots", "slotId", "kind", "label", "adoptedHash", "adoptedPath",
   "provenance", "source", "license", "prompt", "text", "outputPath", "operationId", "waitSeconds",
   "providerId", "modelId", "mode", "referencePath", "targetPolycount", "assetProfile", "posePreset",
@@ -280,9 +281,9 @@ export function formatExperienceProbeSchemaHint(
 ): string {
   const pathStr = normalizeIssuePath(issuePath);
   const example = JSON.stringify(CREATOR_EXPERIENCE_PROBE_EXAMPLE);
-  const hint = "Keep the other design-constraints.json fields. Use metric.equals and until.condition.value. " +
-    "Choose either holdMs or until for each step. " +
-    "Optional: append a final wait step (<=12000ms total) for a delayed visible metric. " +
+  const hint = "Keep other fields. Use metric.equals and until.condition.value. Use holdMs or until. " +
+    "Desktop chord: MouseLeft/MouseRight/MouseMiddle need at:{x,y}. Use downMs/upMs with holdMs. " +
+    "Optional final wait step (<=12000ms total). " +
     "Minimal experienceProbe: " + example;
   return capSchemaHint(pathStr ? `${hint} (path: ${pathStr})` : hint);
 }

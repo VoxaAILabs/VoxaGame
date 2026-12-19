@@ -1,4 +1,5 @@
 import { collectExperienceReview, hostAudioProbeScript, type ReviewSource } from "./experience-review.js";
+import { INSTALL_CONTROL_TRACE } from "./control-trace.js";
 import type { TerminalProbeSession } from "./terminal-probe.js";
 import type { BootObservation } from "@pressmake/protocol";
 import { ensureLauncherTempDir } from "@pressmake/core";
@@ -1042,6 +1043,7 @@ export class PlaywrightPlaytestRunner {
     const page = await params.context.newPage();
     await page.addInitScript(IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN);
     await page.addInitScript(hostAudioProbeScript(params.reviewAudio));
+    await page.addInitScript(INSTALL_CONTROL_TRACE);
     // An optional WebGL requirement does not identify the renderer chosen at boot.
     await page.addInitScript(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN);
     const pushMissingAsset = (formatted: string) => {
@@ -1604,6 +1606,7 @@ export class PlaywrightPlaytestRunner {
             if (params.measureActionCadence) await page.evaluate(armRepresentativeCadence).catch(() => {});
             try {
               probeResult = await replayExperience(probe, vp, {
+                signal: params.signal,
                 send: (method, args) => cdp.send(method, args),
                 evaluate: script => page.evaluate(script),
                 readSnapshot: async () => { const r = await readSnapshotSafe(page); return r.ok ? r.snapshot : null; },
@@ -2063,6 +2066,7 @@ export class PlaywrightPlaytestRunner {
           const cdp = await inputContext.newCDPSession(page);
           try {
             await replayExperience(probe, vp, {
+              signal: params.signal,
               send: (method, args) => cdp.send(method, args),
               evaluate: script => page.evaluate(script),
               readSnapshot: async () => {
@@ -2802,6 +2806,7 @@ export class PlaywrightPlaytestRunner {
           params.probe,
           vp,
           {
+            signal: params.signal,
             send: (method, args) => cdp.send(method, args),
             evaluate: (script) => page.evaluate(script),
             readSnapshot: async () => {

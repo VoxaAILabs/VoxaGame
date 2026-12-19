@@ -29,6 +29,12 @@ export function observe(renderer: WebGPURenderer, scene: GameScene, camera: Came
 
 Keep the gameplay bridge for real input, seeded restart and observable state. Detach before replacing the renderer or camera and dispose owned resources. Verify the actual backend on each device.
 
+## Simultaneous controls
+
+When controls can overlap, track them independently. A mouse emits pointerdown only on its first press and pointerup on its last release. Track `buttons` on pointermove too (left 1, right 2, middle 4), or use `bindMouseButtons(canvas, (buttons, pressed, released) => …)` from `@pressmake/game-sdk`. Clear on restart, cancel, blur and lock loss. Preserve independent touch IDs and keyboard aliases. Dispose listeners on teardown.
+
+Test both release orders in `play_session`. For example, `{"type":"chord","codes":["MouseRight","MouseLeft"],"at":{"x":0.5,"y":0.5},"downMs":[0,250],"upMs":[900,700],"holdMs":900}` also works in `experienceProbe.desktop`. Mix key codes as needed. In the session add held samples before, during and after overlap, then sample release. Compare actual outcomes against each single control. For a supported pair add e.g. `"concurrent":{"heldCode":"MouseRight","actionCode":"MouseLeft","heldMetric":"bracing","at":{"x":0.5,"y":0.5}}` to `experienceProbe`. Expose a reversible held state and a separate `metric` for the action's result, such as a completed placement. Avoid substituting animation or a keyboard shortcut for that test.
+
 ## Runtime helpers
 
 Blank uses `await mountOriginalThreeGame({ container, title, selfManagedWorld: true })`. It supplies lifecycle, controls, state and observation while leaving the world untouched. Use the inferred handle or `MountedOriginalThreeGameHandle` to read `game.activeBackend`. Add your own objects in `onInit`. Choose `simulationHz` for your mechanics, interpolate moving poses consistently when needed and reset interpolation on restart.
