@@ -40,6 +40,7 @@ export {
   createTwoBoneContact,
   createSocketFollower,
   type TwoBoneContactOptions,
+  type SocketFit,
   createStylizedArticulatedRig,
   createWeaponTrailRibbon,
   solveTwoBoneArmAimIk,

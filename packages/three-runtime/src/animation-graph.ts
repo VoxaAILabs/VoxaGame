@@ -554,29 +554,40 @@ export function createActorAnimationGraph(
     }
   };
 
+  let advancing = false, generation = 0;
   const update = (dt: number): ActorAnimationGraphTelemetry => {
-    if (disposed) return getTelemetry();
+    if (disposed || advancing) return getTelemetry();
     let remaining = Math.max(0, Number.isFinite(dt) ? dt : 0);
-    // Split only at markers of this playback. A callback can cancel or replace
-    // the clip. Never replay the outgoing action's remaining events.
-    const shot = oneShot;
-    if (shot) {
-      for (let index = shot.nextEvent; index < shot.events.length; index++) {
-        if (index < shot.nextEvent) continue;
-        const event = shot.events[index]!;
-        if (oneShot !== shot || disposed) break;
+    const stamp = generation;
+    advancing = true;
+    try {
+      // A callback may start another clip. Re-read its markers and speed before
+      // consuming the rest of the step, including an onComplete transition.
+      let zeroBoundary = false;
+      while (oneShot && !disposed && generation === stamp) {
+        const shot: OneShotState = oneShot;
         const speed = shot.action.getEffectiveTimeScale() * mixer.timeScale;
         if (shot.action.paused || !(speed > 0) || !Number.isFinite(speed)) break;
-        const delay = (THREE.MathUtils.clamp(event.at, 0, 1) * shot.clip.duration - shot.action.time) / speed;
-        if (delay > remaining) break;
-        if (delay >= 0) {
-          sample(delay);
-          remaining -= delay;
-        }
+        const event = shot.events[shot.nextEvent];
+        if (!event && !shot.onComplete) break;
+        const at = event ? THREE.MathUtils.clamp(event.at, 0, 1) : 1;
+        const delay = Math.max(0, (at * shot.clip.duration - shot.action.time) / speed);
+        if (!(delay <= remaining)) break;
+        // A zero marker that restarts itself must not busy-loop in one update.
+        const stationary = remaining - delay === remaining;
+        if (stationary && zeroBoundary) break;
+        zeroBoundary = stationary;
+        const index = shot.nextEvent;
+        sample(delay);
+        remaining -= delay;
+        if (shot === oneShot && index === shot.nextEvent) break;
+        if (!remaining) return getTelemetry();
       }
+      if (!disposed && generation === stamp) sample(remaining);
+      return getTelemetry();
+    } finally {
+      advancing = false;
     }
-    if (!disposed && (remaining > 0 || !(dt > 0))) sample(remaining);
-    return getTelemetry();
   };
 
   const graph: ActorAnimationGraph = {
@@ -604,6 +615,8 @@ export function createActorAnimationGraph(
     update,
     getTelemetry,
     stopAll() {
+      generation++;
+      finishedShot = null;
       fades.clear();
       mixer.stopAllAction();
       oneShot = null;
