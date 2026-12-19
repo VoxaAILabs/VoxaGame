@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { PartStudySchema } from "./part-study.js";
+export * from "./part-study.js";
 import type { PlaytestProfile } from "./engine.js";
 import {
   SceneAuditCameraStyleSchema,
@@ -391,6 +393,7 @@ export const SceneAuditViewportReportSchema = z
     roughnessLayers: z.number().int().min(0).optional(),
     contactShadowObserved: z.boolean().optional(),
     modelSurfaces: ModelSurfaceEvidenceSchema.optional(),
+    partStudy: PartStudySchema.optional(),
     visibleModelSlots: z.array(z.object({
       slotId: z.string().min(1).max(120),
       hash: z.string().regex(/^[a-f0-9]{64}$/),
@@ -803,6 +806,7 @@ export function normalizeSceneAuditViewportReport(
     ...(audit.roughnessLayers === undefined ? {} : { roughnessLayers: audit.roughnessLayers }),
     ...(audit.contactShadowObserved === undefined ? {} : { contactShadowObserved: audit.contactShadowObserved }),
     ...(audit.modelSurfaces ? { modelSurfaces: audit.modelSurfaces } : {}),
+    ...(audit.partStudy ? { partStudy: audit.partStudy } : {}),
     ...(audit.visibleModelSlots ? { visibleModelSlots: audit.visibleModelSlots } : {}),
     ...(audit.visibleModelHashes ? { visibleModelHashes: audit.visibleModelHashes } : {}),
     visibleShadowCasterCount: audit.visibleShadowCasterCount,
