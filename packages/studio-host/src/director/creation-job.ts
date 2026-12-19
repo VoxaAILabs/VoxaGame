@@ -1445,11 +1445,11 @@ export class CreationJobManager {
     return params.withLock ? params.withLock(run) : run();
   }
 
-  async recordVerifiedEdit(_revision: number, passed: boolean) {
+  async recordVerifiedEdit(revision: number, passed: boolean) {
     const { checkpoint: _old, deliverableRevision: _prior, targetedRefinementPlan: _plan,
-      latestCriticVerdictHash: _verdict, ...job } = this.receipt;
+      refinementDraft: _private, pausedAtIso: _pause, latestCriticVerdictHash: _verdict, ...job } = this.receipt;
     this.receipt = await saveCreationJobReceipt(this.projectDir, {
-      ...job, stage: "stopped_with_gaps", paused: false,
+      ...job, stage: "stopped_with_gaps", paused: false, activeDraftRevision: revision, updatedAt: timestamp(),
       endedAtIso: job.endedAtIso ?? timestamp(), visualReviewStatus: passed ? "visual_passed" : "pending_visual_review",
       playabilityVerified: true, unmetRequirements: [], openDefects: [],
     });

@@ -703,7 +703,7 @@ describe("Background refinement promotion", () => {
     "repair revision_changed", "repair workspace_changed", "repair failed", "repair late write",
     "prepared build failure", "head edit", "head pause", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
     "head paced", "head missing timing", "head slow", "head required fps", "head fixed fps", "head split fps",
-    "head cycle", "head recapture", "head slow tie",
+    "head lighting", "head lighting unresolved", "head cycle", "head recapture", "head slow tie",
     "head unchanged", "head win", "head loss", "head invalid", "head drift", "head before return",
     "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline",
     "single regression", "hard gap only", "timeout", "invalid frames", "invalid candidate review",
@@ -714,8 +714,10 @@ describe("Background refinement promotion", () => {
       const fallback = scenario === "head broken fallback";
       const floor = scenario === "head floor";
       const timingHead = ["head paced", "head slow"].includes(scenario);
+      const lighting = scenario.startsWith("head lighting");
+      const unresolved = scenario === "head lighting unresolved";
       const needsEdit =
-        timingHead ||
+        lighting || timingHead ||
         floor ||
         scenario === "head split fps" ||
         scenario === "head edit" ||
@@ -727,6 +729,7 @@ describe("Background refinement promotion", () => {
       const deep = scenario === "head deep" || scenario === "head plateau";
       const reviewedDigests = new Set<string>();
       const brief =
+        (lighting ? "Use realistic lighting. " : "") +
         (scenario === "head required fps" || scenario === "head fixed fps"
           ? "Maintain 60 fps. "
           : scenario === "head split fps"
@@ -803,6 +806,11 @@ describe("Background refinement promotion", () => {
             warningDefectCodes: [], viewports: captures.map(c => ({
               schemaVersion: 2, viewportId: c.viewport.id, probeDetected: true, webgpuSubmittedFrames: 150,
               actionFrame: { tick: 0, sha256Hex: c.frames[0]!.sha256Hex }, worldLuminanceSpreadP95P10: 0.48,
+              ...(lighting ? {
+                activeLightCount: authorBases.length && !unresolved ? 2 : 0, environmentActive: true,
+                roughnessLayers: authorBases.length && !unresolved ? 3 : 1,
+                shadowReceiverDeltaRatio: 0.03,
+              } : {}),
               shadowMapEnabled: true, activeShadowLightCount: 1, visibleShadowCasterCount: 4, visibleShadowReceiverCount: 2,
               unlitOpaqueWorldMeshRatio: 0, unlitOpaqueWorldTriangleRatio: 0,
               repeatedPrimitiveDressingInstances: 0, texturedWorldSurfaceCount: 30,
@@ -892,7 +900,7 @@ describe("Background refinement promotion", () => {
                 })),
               overallScore: score, minCriticalScore: Math.min(score, geometry), confidence: 0.95,
               defects: passed && !floor ? [] : [{
-                defectId: "street", severity: floor ? "major" : "blocker", dimension: "geometry_proportion",
+                defectId: "street", severity: floor || lighting ? "major" : "blocker", dimension: "geometry_proportion",
                 frameIds: ["Frame 1", "Frame 2"],
                 observedProblem: needsEdit && reviewSizes.length === 2 ? "Visible split at the rim" : "Missing street lamps",
                 regionHint: "Road",
@@ -996,6 +1004,10 @@ describe("Background refinement promotion", () => {
               expect(req.workspaceDir).not.toBe(dir);
               expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).toContain("latest head");
               expect(req.userPrompt).toContain("Visible split at the rim");
+              if (lighting) {
+                expect(req.userPrompt).toMatch(/Lighting (gap|pending).*desktop/);
+                expect(req.userPrompt).toMatch(/Lighting (gap|pending).*mobile/);
+              }
               if (timingHead) {
                 expect(req.userPrompt).toContain("presentation FPS unverified");
                 expect(req.userPrompt).toContain(scenario === "head slow" ? "draw cadence regressed" : "Diagnostic only");
@@ -1256,6 +1268,19 @@ describe("Background refinement promotion", () => {
           if (changed && !floor && scenario !== "head pause") {
             // Sealed intermediate visual improvements must never pollute refinementFailures.
             expect(receipt.refinementFailures ?? []).toEqual([]);
+          }
+          if (unresolved) {
+            expect(receipt.stage).toBe("stopped_with_gaps");
+            expect(receipt.refinementDraft?.artifactDigestHex).toBe(builds.at(-1));
+            expect(receipt.unmetRequirements.join(" ")).toMatch(/Lighting (gap|pending)/);
+            expect(receipt.deliverableRevision).toBeUndefined();
+            expect(commits).toHaveLength(0);
+            expect((await host.getProjectState()).pointers.previewRev).toBe(1);
+            return;
+          }
+          if (lighting) {
+            expect(receipt).toMatchObject({ stage: "deliverable", refinementRoundsCompleted: 1, unmetRequirements: [] });
+            expect(stage?.assignedModelId).not.toBe("unassigned");
           }
           const promoted = changed && !floor;
           expect(commits).toHaveLength(promoted ? 1 : 0);
@@ -2880,6 +2905,12 @@ describe("Managed 3D model replacement dual-viewport usage evidence & cold-edit 
             expect(coldCtx.assetProductionJobs).toBeDefined();
             const refreshed = (await loadCreationJobReceipt(dir))!;
             expect(refreshed.machineChecks?.at(-1)).toMatchObject({ revision: 3, blender: "satisfied" });
+            expect(refreshed.activeDraftRevision).toBe(3);
+            expect(refreshed.deliverableRevision).toBeUndefined();
+            expect(refreshed.refinementDraft).toBeUndefined();
+            expect(refreshed.checkpoint).toBeUndefined();
+            expect(refreshed.visualReviewStatus).toBe(edit.evidence?.visualDeliveryStatus === "visual_passed"
+              ? "visual_passed" : "pending_visual_review");
             expect(refreshed.unmetRequirements).not.toEqual(
               expect.arrayContaining([expect.stringMatching(/Blender pipeline gap/i)]),
             );

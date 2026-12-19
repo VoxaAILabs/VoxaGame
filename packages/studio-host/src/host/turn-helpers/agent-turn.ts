@@ -1,5 +1,5 @@
 import { createRestrictedWorkspaceOps, mediaPermissionDigest, modelScope, stageModelVisible } from "@pressmake/core";
-import { firstPlayablePolicy, requiresExperienceProbe, requiresRealisticLighting } from "@pressmake/protocol";
+import { firstPlayablePolicy, lightingGaps, requiresExperienceProbe, requiresRealisticLighting } from "@pressmake/protocol";
 import { resolveHealthyTempDir } from "@pressmake/core";
 import { creationMediaPolicy, projectMediaPolicy } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
@@ -2055,13 +2055,17 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             timing.summary.reviewWaitMs += Math.max(0, Date.now() - criticStarted);
             ctx.ledger.recordCreationReport(projectId, checkpoint.attemptId, report.round, timing.summary);
           }
+          const lightingRequired = receipt.hardConstraints.includes("Realistic 3D lighting") ||
+            (ctx.project.engineId === "three-3d" && requiresRealisticLighting(originalCreateRequest));
+          const lightingIssues = (proof: PlaytestEvidence) => lightingRequired ? lightingGaps(proof) : [];
           const performanceConstraints = [originalCreateRequest, ...receipt.hardConstraints];
           const baselineFrameRateGaps = committedEvidence
             ? evaluateExplicitFrameRateGaps(committedEvidence, performanceConstraints)
             : [];
           // The ledger signs the attached verdict independently of the job receipt.
           // Keep the critic's raw decision, but withhold approval while a required floor is unmet.
-          let bestVerdict = baselineFrameRateGaps.length && baselineEval.verdict.decision === "visual_passed"
+          let bestVerdict = (baselineFrameRateGaps.length || (committedEvidence && lightingIssues(committedEvidence).length)) &&
+            baselineEval.verdict.decision === "visual_passed"
             ? VisualCriticVerdictSchema.parse({ ...baselineEval.verdict, decision: "needs_targeted_refinement",
                 reportedDecision: "visual_passed", normalizationReason: "gate_failed" })
             : baselineEval.verdict;
@@ -2208,9 +2212,15 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               });
               pulse();
 
+              // Repair the retained source. Its measured gaps may differ from the public checkpoint.
+              const publicGaps = creationMachineGaps(ownedJob.getReceipt());
+              const publicLighting = bestEvidence ? lightingIssues(bestEvidence) : [];
+              const feedbackGaps = () => draft
+                ? [...publicGaps.filter(g => !publicLighting.includes(g)), ...lightingIssues(draft.evidence)]
+                : publicGaps;
               const plan = buildTargetedRefinementPlan({
                 verdict: feedback,
-                machineGaps: creationMachineGaps(ownedJob.getReceipt()),
+                machineGaps: feedbackGaps(),
                 roundIndex: Math.max(1, authorRound),
                 maxRounds: Math.max(1, configuredMaxRounds),
               });
@@ -2478,9 +2488,6 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       expectedSourceRev,
                     };
                   }
-                  const lightingRequired =
-                    receipt.hardConstraints.includes("Realistic 3D lighting") ||
-                    (ctx.project.engineId === "three-3d" && requiresRealisticLighting(originalCreateRequest));
                   const newLightingGap = lightingRequired && bestEvidence
                     ? findNewLightingGap(bestEvidence, capturedCandidate.evidence)
                     : undefined;
@@ -2493,7 +2500,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       ok: false as const,
                       reason: newLightingGap.message,
                       failure: missingLightingSample ? "evidence_invalid" as const : "hard_gate_failed" as const,
-                      repairable: false,
+                      repairable: !missingLightingSample && Boolean(reviewSource),
                       requiresRecapture: missingLightingSample,
                       candPlaytestRes,
                       expectedSourceRev,
@@ -2502,7 +2509,12 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   // Adoption proofs are written only after publication. Require their
                   // exact bytes here before allowing a continuation to become final.
                   if (reviewSource) {
+                    // An existing rendering shortfall bars release, not private comparison or editing.
+                    // Only exempt the exact diagnostics recomputed from this capture. All provenance,
+                    // backend, regression and missing-evidence checks remain independent.
+                    const repairTargets = new Set(lightingIssues(capturedCandidate.evidence));
                     const unmet = nextChecks.gaps.filter(gap =>
+                      !repairTargets.has(gap) &&
                       !(gap.startsWith("External model ") && verifiedModel) &&
                       !(gap.startsWith("Blender pipeline ") && currentChecks?.blender === "satisfied"));
                     if (unmet.length) return { ok: false as const, reason: unmet.join(" "),
@@ -2676,7 +2688,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 }
                 // Only a measured, repairable slow head can reach review without
                 // passing performance. It cannot compete for publication yet.
-                let evaluatedVerdict = candEval.verdict;
+                const releaseGaps = lightingIssues(capturedCandidate.evidence);
+                let evaluatedVerdict = releaseGaps.length && candEval.verdict.decision === "visual_passed"
+                  ? VisualCriticVerdictSchema.parse({ ...candEval.verdict, decision: "needs_targeted_refinement",
+                      reportedDecision: "visual_passed", normalizationReason: "gate_failed" })
+                  : candEval.verdict;
                 if (effectiveHardGates.performanceHardGatePassed) {
                   const pairwiseRes = await compareCandidatesBlindAB({
                     ...(bestEvidence ? { playback: [bestEvidence, capturedCandidate.evidence] as const } : {}),
@@ -2710,7 +2726,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   failureOutcome = "refinement_verification_failed";
                   comparison = pairwiseRes.pairwise;
                   evaluatedVerdict = VisualCriticVerdictSchema.parse({
-                    ...candEval.verdict, pairwise: pairwiseRes.pairwise,
+                    ...evaluatedVerdict, pairwise: pairwiseRes.pairwise,
                   });
                 }
 
@@ -2751,7 +2767,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 if (!makeGuard() || !remaining()) break;
                 if (reviewDecision.action === "seal_private_draft") {
                   outcome = reviewDecision.outcome;
-                  unmetNote = reviewDecision.reason;
+                  unmetNote = [reviewDecision.reason, ...releaseGaps].join(" ");
                   if (reviewDecision.replaceDraft) {
                     const sealed = await sealRefinementDraft({
                       ctx,
@@ -2776,7 +2792,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   const nextPlan = configuredMaxRounds > 0
                     ? buildTargetedRefinementPlan({
                         verdict: draft?.verdict ?? evaluatedVerdict,
-                        machineGaps: creationMachineGaps(ownedJob.getReceipt()),
+                        machineGaps: feedbackGaps(),
                         roundIndex: reviewDecision.continueLoop ? completedAuthorRounds + 1 : completedAuthorRounds,
                         maxRounds: configuredMaxRounds,
                         ...(reviewDecision.stopReason ? { stopReason: reviewDecision.stopReason } : {}),
