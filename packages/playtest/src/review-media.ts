@@ -90,6 +90,45 @@ export async function createReviewStore(output: string, root = output): Promise<
 type Pixels = ReturnType<typeof decodeStandardPngRgba>;
 export type Region = { x: number; y: number; width: number; height: number };
 
+/** Without submitted part bounds, the strongest change against the start alone
+ * may be the empty spot a moving subject left behind. Locate pixels that differ
+ * from both settled frames. Keep the previous crop if no transient is visible. */
+export function transientRegion(before: Pixels, peak: Pixels, after: Pixels, fallback: Region): Region {
+  const { width, height } = peak;
+  if ([before, after].some(p => p.width !== width || p.height !== height)) return fallback;
+  const step = Math.max(1, Math.ceil(Math.min(width, height) / 12));
+  const cols = Math.ceil(width / step);
+  const weights = new Float64Array(cols * Math.ceil(height / step));
+  let best = 0;
+  for (let y = 0, i = 0; y < height; y++) {
+    const row = Math.floor(y / step) * cols;
+    for (let x = 0; x < width; x++, i++) {
+      const k = i * peak.channels, a = i * before.channels, b = i * after.channels;
+      let from = 0, to = 0;
+      for (let c = 0; c < 3; c++) {
+        from += Math.abs(peak.pixels[k+c]! - before.pixels[a+c]!);
+        to += Math.abs(peak.pixels[k+c]! - after.pixels[b+c]!);
+      }
+      const cell = row + Math.floor(x / step);
+      weights[cell]! += Math.min(from, to);
+      if (weights[cell]! > weights[best]!) best = cell;
+    }
+  }
+  let total = 0, cx = 0, cy = 0;
+  for (let i = 0; i < weights.length; i++) {
+    const x = i % cols, y = Math.floor(i / cols);
+    if (Math.abs(x - best % cols) > 2 || Math.abs(y - Math.floor(best / cols)) > 2) continue;
+    const weight = weights[i]!;
+    cx += (x + .5) * step * weight;
+    cy += (y + .5) * step * weight;
+    total += weight;
+  }
+  return !total ? fallback : { ...fallback,
+    x: Math.max(0, Math.min(width - fallback.width, Math.round(cx / total - fallback.width / 2))),
+    y: Math.max(0, Math.min(height - fallback.height, Math.round(cy / total - fallback.height / 2))),
+  };
+}
+
 // The host Node process and Electron can use different PNG deflaters. Keep
 // both stored digests authoritative and compare the decoded region losslessly.
 function matchesCrop(original: Pixels, crop: Pixels, region: Region) {

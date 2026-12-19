@@ -7,7 +7,7 @@ import { runAction, satisfies, type ActionRun, type Binding, type Observation } 
 import { isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey } from "./core-assertions.js";
 import type { ReviewSource } from "./experience-review.js";
 import type { StoreMedia } from "./review-audio.js";
-import { compareReviewPixels, cropOriginal, type Region } from "./review-media.js";
+import { compareReviewPixels, cropOriginal, transientRegion, type Region } from "./review-media.js";
 
 function gameplayMetric(key: string) {
   return !isClockMetricKey(key) && !isFrameTimingKey(key) && !isNonDeterministicAudioAmplitudeKey(key);
@@ -44,7 +44,7 @@ const midpoint = (s: Observation) => (s.start + s.end) / 2;
 // neighbouring pieces in the same native crop. Fall back to visual change.
 function detailRegion(shot: Observation, fallback: Region, width: number, height: number) {
   const canvas = shot.canvas;
-  const study = shot.partStudy as { parts: { bounds: [number, number, number, number]; cues: string[] }[] } | undefined;
+  const study = shot.partStudy;
   if (!canvas || !study || ![canvas.x,canvas.y,canvas.width,canvas.height].every(Number.isFinite)) return fallback;
   const parts = study.parts.filter(p => p.cues.some(c => ["focal","input","camera-linked"].includes(c))).slice(0, 6);
   if (!parts.length) return fallback;
@@ -170,8 +170,13 @@ export async function inspectAction(source: ReviewSource, ctx: Binding & { artif
         ...(partStudy ? { partStudy, studyMs: shot.studyMs } : {}),
       };
       if (selected.strongest.peak && (role === "peak" || (role === "after" && !selected.peak))) {
-        const region = detailRegion(shot, selected.strongest.region, width, height);
-        frame.crop = { ...region, ...await store(cropOriginal(decode(shot, source), region), "png") };
+        const pixels = decode(shot, source);
+        const fallback = selected.strongest.region;
+        let region = detailRegion(shot, fallback, width, height);
+        if (role === "peak" && region === fallback) {
+          region = transientRegion(decode(run.shots[0]!, source), pixels, decode(run.shots.at(-1)!, source), fallback);
+        }
+        frame.crop = { ...region, ...await store(cropOriginal(pixels, region), "png") };
       }
       frames.push(frame);
     }

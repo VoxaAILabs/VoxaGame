@@ -3,8 +3,23 @@ import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { encodePngRgba } from "@pressmake/core";
-import { createReviewStore, readReviewMedia } from "./review-media.js";
+import { compareReviewPixels, createReviewStore, readReviewMedia, transientRegion } from "./review-media.js";
 import { storeGameAudio } from "./review-audio.js";
+
+it("centers an intermediate crop on the moving pose even when its vacated position changed more", () => {
+  const pose = (x: number, intensity: number) => {
+    const pixels = new Uint8Array(180 * 60 * 3);
+    for (let y = 25; y < 35; y++) pixels.fill(intensity, (180*y+x)*3, (180*y+x+10)*3);
+    return { width: 180, height: 60, pixels, channels: 3 };
+  };
+  const start = pose(10, 255), middle = pose(85, 120), end = pose(160, 170);
+  const prior = compareReviewPixels(start, middle)!.region;
+  expect(prior.x + prior.width).toBeLessThan(85);
+  const region = transientRegion(start, middle, end, prior);
+  expect(region.x).toBeLessThanOrEqual(85);
+  expect(region.x + region.width).toBeGreaterThanOrEqual(95);
+  expect(transientRegion(start, end, end, prior)).toBe(prior);
+});
 
 it("does not write tracks without capture permission and splits missing audio without inventing samples", async () => {
   const pcm = Buffer.alloc(480).toString("base64");

@@ -5,7 +5,7 @@ import { replaySequence } from "./experience-replay.js";
 import type { ReviewSource } from "./experience-review.js";
 import type { TerminalProbeSession } from "./terminal-probe.js";
 import type { Region } from "./review-media.js";
-import * as audit from "./scene-audit.js";
+import { IN_PAGE_PART_STUDY_FN } from "./scene-audit.js";
 
 export type Binding = { seed: number; startSceneId: string; signal?: AbortSignal };
 export type Observation = {
@@ -41,13 +41,11 @@ async function resolveButton(session: TerminalProbeSession, id: string, label: s
 }
 
 function inspectParts(session: TerminalProbeSession) {
-  const expr: unknown = Reflect.get(audit, "IN_PAGE_PART_STUDY_FN");
-  if (typeof expr !== "string") return;
   return session.evaluate<{ canvas?: Region; study: unknown; studyMs: number }>(
     `(() => {
       const now = window.__pmReviewClock.now, start = now();
       const canvas = window.__pmMarkGameplayCanvas?.();
-      const study = ${expr};
+      const study = ${IN_PAGE_PART_STUDY_FN};
       return { canvas, study, studyMs: now()-start };
     })()`)
     .then(({ canvas, study, studyMs }) => {

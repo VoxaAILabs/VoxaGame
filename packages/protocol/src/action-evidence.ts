@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { assertSafeRelativePosixPath, isValidSha256Hex } from "./codec.js";
-import * as scene from "./scene-audit.js";
+import { PartStudySchema } from "./part-study.js";
 import type { ExperienceProbe } from "./creative.js";
 
 const digest = z.string().refine(isValidSha256Hex);
@@ -13,8 +13,6 @@ const media = z.object({
   }),
   sha256Hex: digest,
 });
-type StudySchema = typeof scene extends { PartStudySchema: infer S extends z.ZodTypeAny } ? S : z.ZodNever;
-const partStudy = (Reflect.get(scene, "PartStudySchema") ?? z.never()) as StudySchema;
 
 export const ActionEdgeSchema = z.object({
   step: count.max(5), control: z.string().min(1).max(64), down: z.boolean(), atMs: finite,
@@ -53,7 +51,7 @@ export const ActionFrameSchema = media.extend({
   changedFraction: finite.min(0).max(1),
   changes: z.array(z.object({ name: z.string().max(80), from: value, to: value })).max(12),
   crop: media.extend({ x: count, y: count, width: count.positive(), height: count.positive() }).optional(),
-  partStudy: partStudy.optional(),
+  partStudy: PartStudySchema.optional(),
   studyMs: finite.nonnegative().optional(),
 });
 export type ActionFrame = z.infer<typeof ActionFrameSchema>;
