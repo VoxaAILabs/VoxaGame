@@ -93,7 +93,7 @@ export interface InTurnEvidenceCacheController {
   cleanup: () => Promise<void>;
 }
 
-export function createInTurnEvidenceCache(): InTurnEvidenceCacheController {
+export function createInTurnEvidenceCache(currentReview?: () => import("@pressmake/protocol").ExperienceReviewRequest | undefined): InTurnEvidenceCacheController {
   let cachedPlaytest: (CachedVerifiedCandidatePlaytest & {
     preparedSourceDigest: string; order: number; grant?: AbortSignal;
   }) | null = null;
@@ -152,7 +152,7 @@ export function createInTurnEvidenceCache(): InTurnEvidenceCacheController {
         cached,
         reuseReq.evidenceOutDir,
         reuseReq.evidenceBaseDir,
-        { profile: reuseReq.profile, ...(cached.grant ? { signal: cached.grant } : {}) },
+        { profile: reuseReq.profile, ...(currentReview ? { currentReview } : {}), ...(cached.grant ? { signal: cached.grant } : {}) },
       );
       return cached.grant?.aborted || closed ? null : relocated;
     },

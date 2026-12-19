@@ -68,6 +68,7 @@ export const VisualCriticVerdictSchema = z
   .object({
     reviewVersion: z.literal(1),
     artifactDigestHex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
+    experienceReviewHash: z.string().refine(isValidSha256Hex).optional(),
     evidenceManifestHash: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
     reviewerModelId: z.string().trim().min(1).max(160),
     blindIsolationVerified: z.boolean(),

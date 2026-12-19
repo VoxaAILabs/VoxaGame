@@ -86,6 +86,7 @@ import {
   type VisualCriticModelAdapter,
 } from "../../verification/visual-critic.js";
 import { startIterationPlan, observeIteration, iterationBrief } from "../../director/iteration-plan.js";
+import { experienceReviewOptions, readExperience, appendExperienceImages, type CheckedExperience } from "./experience-review.js";
 import { buildAssetReview } from "./asset-review.js";
 import { sealRefinementDraft, type RefinementDraft } from "./refinement-draft.js";
 import {
@@ -609,6 +610,7 @@ export async function submitAgentTurnOp(
     if (
       revisionMatches &&
       casMatches &&
+      !req.resumeFromCandidateSourceRev &&
       !ctx.project.preparedOriginal &&
       ctx.project.skeletonId === "blank" &&
       (ctx.project.engineId === "three-3d" || ctx.project.engineId === "godot-4") &&
@@ -632,7 +634,7 @@ export async function submitAgentTurnOp(
       );
     }
 
-    if (revisionMatches && casMatches) {
+    if (revisionMatches && casMatches && !req.resumeFromCandidateSourceRev) {
       const prior = projectMediaPolicy(sealedConstraints?.creatorRequest,
         ctx.ledger.getProject(ctx.project.projectId)?.mediaPolicy ?? ctx.project.mediaPolicy);
       const mediaPolicy = creationMediaPolicy([originalCreateRequest,
@@ -644,7 +646,8 @@ export async function submitAgentTurnOp(
     const prepareOriginalClock = revisionMatches && casMatches && req.expectedRevision === 0
       ? consumePrepareOriginalClock(ctx.project.projectId)
       : undefined;
-    const evidenceCache = createInTurnEvidenceCache();
+    const currentReview = () => experienceReviewOptions(ctx).experienceReviewRequest;
+    const evidenceCache = createInTurnEvidenceCache(currentReview);
     interface PinnedFrozenPlayableProof {
       readonly grant: AbortSignal;
       readonly projectId: string;
@@ -950,7 +953,7 @@ export async function submitAgentTurnOp(
                 proofSource.testSuiteVersion === profile.expectedSuiteVersion &&
                 proofSource.profileFingerprint === canonicalProfileFingerprint(freezeProfile) &&
                 await relocateVerifiedPlaytestEvidence(proofSource, evidenceOutDir, ctx.store.storeRoot,
-                  { profile: freezeProfile, signal });
+                  { profile: freezeProfile, signal, currentReview });
               if (proof && hasPlayableCheckpointEvidence(proof)) {
                 await ctx.store.saveEvidenceBundleImmutable(proof);
                 await ctx.store.verifyWorkspaceMatchesSourceRev(ctx.canonicalWorkspaceDir, currentBase.sourceRev);
@@ -1324,7 +1327,7 @@ export async function submitAgentTurnOp(
                 cachedFrozen,
                 reuseReq.evidenceOutDir,
                 reuseReq.evidenceBaseDir,
-                { profile: reuseReq.profile, signal: pinned.grant },
+                { profile: reuseReq.profile, signal: pinned.grant, currentReview },
               );
               if (reuseReq.signal?.aborted || pinned.grant.aborted || abortController.signal.aborted) return null;
               if (relocated && hasPlayableCheckpointEvidence(relocated)) {
@@ -1592,7 +1595,7 @@ export function refinementAttachments(frames: readonly BlindVisualCriticFrame[],
 
 async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSession, manager: CreationJobManager,
   input: AgentTurnTargetedRefinementContext, draft: RefinementDraft | undefined, assignments: ReviewOptions | undefined,
-  assets: ReturnType<typeof createStagedAssetProducer>, remaining: () => number,
+  experience: CheckedExperience | undefined, assets: ReturnType<typeof createStagedAssetProducer>, remaining: () => number,
   requiresDualViewport: boolean, current: () => boolean, onStageReceipt: (receipt: StageExecutionReceipt) => void,
   onFailure: (workspace: string, error: unknown) => Promise<void>) {
   const { baselineRevision, baselineVerdict, baselineEvidence, plan, signal } = input;
@@ -1650,6 +1653,8 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
       selectedObject: draft ? undefined : assignments?.selectedObject, stageScreenshotDataUrl,
     });
     userAttachments.push(...review.crops);
+    const replay = experience?.artifactDigestHex === baselineVerdict.artifactDigestHex
+      ? appendExperienceImages(experience, userAttachments, frames.length) : undefined;
     const prompt = buildRefinementTurnPrompt({
       engineId: ctx.project.engineId, brief: receipt.originalPrompt, constraints: receipt.hardConstraints,
       defects: selected, shots, references,
@@ -1669,6 +1674,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
           ? { iterationPlan: receipt.iterationPlan } : {}),
         ...(models ?? {}),
         assetReview: review.handoff,
+        ...(replay ? { experience: replay } : {}),
         keyFiles: files.slice(0, 96), availableSkills: skills.map(skill => skill.slug),
         unmetRequirements: baselineVerdict.unmetUserRequirements,
         referenceCount: references.length,
@@ -2061,10 +2067,18 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           });
         } else {
           entry.waitingFor = "review";
+          const readCurrentExperience = (ev: PlaytestEvidence, root: string) =>
+            readExperience(ev, root, experienceReviewOptions(ctx).experienceReviewRequest, abortController.signal);
+          failureOutcome = "evidence_invalid";
+          const baselineExperience = committedEvidence && await readCurrentExperience(committedEvidence, ctx.store.storeRoot);
+          if (!canWriteCreationJobForAttempt(res.attemptId, commitGuard) || !remaining() ||
+              permissions !== mediaPermissionDigest(ctx.project.mediaPolicy)) return;
+          failureOutcome = "critic_unavailable";
           const saved = committedEvidence?.visualCriticVerdict;
           const assess = () => evaluateBlindVisualCritic({
             ...(saved && receipt.latestCriticVerdictHash === sha256Hex(canonicalJson(saved)) ? { savedVerdict: saved } : {}),
             manifest: baselineManifest,
+            ...(baselineExperience ? { experience: baselineExperience } : {}),
             evidenceBaseDir: ctx.store.storeRoot,
             fallbackEvidenceDir: ctx.store.evidenceDir,
             originalPrompt: originalCreateRequest,
@@ -2100,7 +2114,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           }
           let baselineEval = await baselineRequest;
           if (baselineEval.diagnostic?.retryable && !abortController.signal.aborted && !entry.pauseRequested &&
-              remaining() && canWriteCreationJobForAttempt(res.attemptId, commitGuard)) {
+              remaining() && permissions === mediaPermissionDigest(ctx.project.mediaPolicy) &&
+              canWriteCreationJobForAttempt(res.attemptId, commitGuard)) {
             baselineEval = await assess();
           }
 
@@ -2215,6 +2230,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             if (iteration && bestEvidence && !draft) {
               await ownedJob.checkpoint({ iterationPlan: observeIteration(iteration, {
                 sourceRev: bestSourceRev, evidence: bestEvidence, verdict: bestVerdict, gaps: initialGaps,
+                findings: baselineExperience?.issues,
                 complete: !compareHead && bestVerdict.decision === "visual_passed" && !initialGaps.length,
               }) });
             }
@@ -2345,7 +2361,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 });
               };
               const author = onTargetedRefinementRound ?? ((input: AgentTurnTargetedRefinementContext) =>
-                authorRefinement(host, ctx, ownedJob, input, draft, turnOpts, assets, remaining, requiresDualViewport, makeGuard, reported => {
+                authorRefinement(host, ctx, ownedJob, input, draft, turnOpts, draft ? draft.experience : baselineExperience, assets, remaining, requiresDualViewport, makeGuard, reported => {
                   if (reported.stage === stage) authorReceipt = reported;
                 }, archiveFailure));
               // Rebuild the exact stable head privately. Never ask another author to change
@@ -2717,11 +2733,15 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 if (!makeGuard() || !remaining()) break;
                 seen.add(capturedCandidate.artifactDigestHex);
                 entry.waitingFor = "review";
-                failureOutcome = "critic_unavailable";
                 pulse();
                 const comparisonStarted = Date.now();
+                failureOutcome = "evidence_invalid";
+                const candidateExperience = await readCurrentExperience(capturedCandidate.evidence, capturedCandidate.evidenceBaseDir);
+                if (!makeGuard() || !remaining()) break;
+                failureOutcome = "critic_unavailable";
                 const candEval = await evaluateBlindVisualCritic({
                   manifest: candManifest,
+                  ...(candidateExperience ? { experience: candidateExperience } : {}),
                   evidenceBaseDir: capturedCandidate.evidenceBaseDir,
                   fallbackEvidenceDir: capturedCandidate.evidenceDir,
                   originalPrompt: originalCreateRequest,
@@ -2854,7 +2874,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       requiresDualViewport,
                       signal: abortController.signal,
                     });
-                    draft = sealed;
+                    draft = { ...sealed, ...(candidateExperience ? { experience: candidateExperience } : {}) };
                     retainedStagedAssets = new Map(assets.staged);
                   }
                   history.splice(0, history.length, ...reviewDecision.nextHistory);
@@ -2879,6 +2899,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     await ownedJob.checkpoint({
                       ...(iteration && draft && reviewDecision.replaceDraft ? { iterationPlan: observeIteration(iteration, {
                         sourceRev: draft.sourceRev, evidence: draft.evidence, verdict: draft.verdict, design, gaps: feedbackGaps(),
+                        findings: draft.experience?.issues,
                       }) } : {}),
                       ...(nextPlan ? { targetedRefinementPlan: nextPlan } : {}),
                       ...(reviewDecision.replaceDraft && draft ? { refinementDraft: {
@@ -2990,7 +3011,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                         cachedForCommit,
                         reuseReq.evidenceOutDir,
                         reuseReq.evidenceBaseDir,
-                        { profile: reuseReq.profile },
+                        { profile: reuseReq.profile, currentReview: () => experienceReviewOptions(ctx).experienceReviewRequest },
                       );
                     },
                     command: {
@@ -3100,6 +3121,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     if (!makeGuard()) throw new LedgerConflictError("Approved plan owner changed");
                     await ownedJob.checkpoint({ iterationPlan: observeIteration(iteration, {
                       sourceRev: bestSourceRev, evidence: finalEv, design, verdict: bestVerdict, gaps, complete: !gaps.length,
+                      findings: candidateExperience?.issues,
                     }) });
                   }
                   outcome = bestVerdict.decision;

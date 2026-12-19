@@ -1,3 +1,4 @@
+import { experienceReviewOptions } from "./host/turn-helpers/experience-review.js";
 import { generateTitlePosterOp } from "./host/title-poster.js";
 import { Local3dOps } from "./host/local-3d-ops.js";
 import type { Local3dApi, Local3dWorkerStart } from "@pressmake/protocol";
@@ -3857,8 +3858,10 @@ export class StudioHost {
           if (params.requireReviewedEvidence) {
             throw new Error("Reviewed playtest evidence could not be verified and relocated for publication.");
           }
+          // Never accept a cached or caller-supplied audio grant.
+          const { experienceReviewRequest: _previousReview, ...play } = p;
           const result = await this.playtest.run({
-            ...p,
+            ...play, ...experienceReviewOptions(ctx),
             ...(params.turnToken ? { turnToken: params.turnToken } : {}),
           });
           assertCurrent?.();
