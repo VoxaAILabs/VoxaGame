@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>试玩证据盲评</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:2rem 4%;max-width:1520px;background:#101719;color:#e8f3ee;font:16px/1.55 system-ui}
+h1,h2{line-height:1.15;margin:.5em 0}p{max-width:76ch}small,output{color:#a8d5cb}main,fieldset{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem}
+article,fieldset{border:1px solid #355054;padding:1rem;border-radius:12px;min-width:0}fieldset{margin:2rem 0}
+select,button,input,textarea{font:inherit;color:inherit;border:1px solid #456668;border-radius:.5rem;padding:.4rem .75rem;background:#1e3034}
+button{background:#a6e8cd;color:#0f2725;cursor:pointer}input[type=range]{width:100%;accent-color:#a6e8cd}
+figure{margin:1rem 0}img{display:block;width:100%;height:44vh;object-fit:contain;background:#080e0f}
+details img{height:28vh}a{color:#a6e8cd}label{display:grid;gap:.25rem}textarea{width:100%}
+output{display:block;font-variant-numeric:tabular-nums}#save{margin:1rem 0}summary{cursor:pointer}
+@media(max-width:780px){main,fieldset{grid-template-columns:1fr}body{padding:1rem}}
+</style>
+<small>本地回放 · 独立盲评</small>
+<h1>哪一版更符合玩家的目标？</h1>
+<p id="brief"></p><p id="watch"></p>
+<p>两边按各自首次真实操作对齐。时间范围包含截图开销，采样间隔内的画面未知。请分别判断主操作、重复操作和其他路径，缺少依据时选择证据不足。</p>
+<select id="viewport" aria-label="视口与路径"></select>
+<button id="play">同步回放</button> <button id="stop">暂停</button>
+<label style="display:inline"><input type="checkbox" id="sound">回放许可音轨</label>
+<input id="scrub" aria-label="相对输入的毫秒" type="range" step="1">
+<output id="clock"></output><main></main>
+<form>
+<fieldset><legend>逐项判断</legend></fieldset>
+<label>评审代号<input id="rater" required></label>
+<label>指出具体操作、时间点和判断依据<textarea id="reason" rows="3" required></textarea></label>
+<button id="save">保存本地评审记录</button>
+</form>
+<script>
+"use strict";
+const evidence=/*PAYLOAD*/;
+const $=s=>document.querySelector(s);
+$("#brief").textContent=evidence.brief;
+$("#watch").textContent="重点观察 "+evidence.watch;
+const key=v=>v.viewport+"/"+v.run;
+for(const name of new Set(evidence.versions.flat().map(key))){
+  const [viewport,run]=name.split("/");
+  $("#viewport").add(new Option(viewport+" · "+(run==="primary"?"主操作与重复":"其他路径"),name));
+}
+const cards=evidence.versions.map((_,i)=>{
+ const el=document.createElement("article");
+ el.innerHTML="<h2></h2><output></output><figure><a target='_blank' rel='noopener'><img alt='点击查看原图'></a></figure><small></small><details><summary>同位置局部变化</summary><img alt='没有可比较的局部变化'></details><p></p>";
+ el.querySelector("h2").textContent=i?"B":"A";
+ $("main").append(el);
+ return el;
+});
+let clips=[],sounds=[],token=0;
+function stop(){
+ token++;
+ for(const {audio} of sounds) audio.pause();
+}
+const scrub=$("#scrub");
+function draw(){
+ const ms=Number(scrub.value);
+ $("#clock").textContent=ms+" ms";
+ cards.forEach((el,i)=>{
+   const c=clips[i];
+   const frame=c?.frames.findLast(f=>f.ms<=ms);
+   const img=el.querySelector("figure img");
+   if(!frame){
+     img.removeAttribute("src");el.querySelector("a").removeAttribute("href");
+     el.querySelector("output").textContent=c?"尚无采样":"证据不足";
+     el.querySelector("details").hidden=true;
+     return;
+   }
+   if(img.getAttribute("src")!==frame.image){
+     img.src=frame.image;el.querySelector("a").href=frame.image;
+     el.querySelector("details").hidden=!frame.crop;
+     if(frame.crop) el.querySelector("details img").src=frame.crop;
+   }
+   const ended=ms>Math.ceil(c.frames.at(-1).ms);
+   el.querySelector("output").textContent=(ended?"采样已结束 · ":"")+Math.round(frame.ms)+" ± "+Math.ceil(frame.error)+" ms";
+ });
+}
+function select(){
+ stop();
+ clips=evidence.versions.map(list=>list.find(v=>key(v)===$("#viewport").value));
+ const frames=clips.flatMap(c=>c?.frames??[]);
+ sounds=clips.flatMap((c,i)=>(c?.audio??[]).map(a=>({ms:a.ms,index:i,audio:new Audio(a.src)})));
+ scrub.min=Math.floor(Math.min(...frames.map(f=>f.ms),...sounds.map(a=>a.ms)));
+ scrub.max=Math.ceil(Math.max(...frames.map(f=>f.ms)));
+ scrub.value="0";
+ cards.forEach((el,i)=>{
+   const c=clips[i];
+   el.querySelector("small").textContent=c?.inputs.map(a=>a.control+" @ "+Math.round(a.ms)+" ms").join(" → ")??"";
+   el.querySelector("p").textContent=c?.audio.length?"有游戏内部音轨":c?.measured?"仅有数值测量，听感证据不足":"无可回放音轨";
+ });
+ draw();
+}
+scrub.oninput=()=>{stop();draw()};
+$("#viewport").onchange=select;$("#stop").onclick=stop;
+$("#sound").onchange=stop;
+$("#play").onclick=()=>{
+ stop();
+ const id=token, start=performance.now(),from=Number(scrub.min);
+ const tick=()=>{
+   if(token!==id)return;
+   const ms=from+performance.now()-start;
+   scrub.value=ms;draw();
+   if(ms<Number(scrub.max))requestAnimationFrame(tick);else stop();
+ };
+ if($("#sound").checked) for(const s of sounds){
+   if(s.index!==Number($("#track").value)) continue;
+   setTimeout(()=>{if(token===id){s.audio.currentTime=0;s.audio.play().catch(()=>cards[s.index].querySelector("p").textContent="音轨无法回放，听感证据不足")}},s.ms-from);
+ }
+ tick();
+};
+const track=document.createElement("select");
+track.id="track";track.setAttribute("aria-label","选择单边音轨");
+track.add(new Option("听 A","0"));track.add(new Option("听 B","1"));
+track.onchange=stop;$("#sound").parentElement.after(track);
+select();
+evidence.dimensions.forEach((dim,i)=>{
+ const label=document.createElement("label");
+ label.textContent=["画面可读性","操作结果","选择与后果","节奏与重复","声音反馈","重玩意愿"][i];
+ const menu=document.createElement("select");
+ menu.name=dim;menu.required=true;
+ for(const [title,v] of [["请选择",""],["A","A"],["B","B"],["平手","tie"],["证据不足","insufficient"]])
+   menu.add(new Option(title,v));
+ label.append(menu);$("fieldset").append(label);
+});
+$("form").onsubmit=e=>{
+ e.preventDefault();stop();
+ const ballot={source:"human",pair:evidence.pair,rater:$("#rater").value,reason:$("#reason").value,
+   votes:Object.fromEntries(new FormData(e.currentTarget))};
+ const a=document.createElement("a");
+ a.download="rating-"+evidence.pair+".json";a.href=URL.createObjectURL(new Blob([JSON.stringify(ballot,null,2)],{type:"application/json"}));
+ a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+</script></html>

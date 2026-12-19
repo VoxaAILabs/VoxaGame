@@ -9,10 +9,11 @@ import { parseArgs } from "node:util";
 
 const { values } = parseArgs({ options: {
   case: { type: "string" }, out: { type: "string" }, model: { type: "string" },
-  effort: { type: "string" }, direction: { type: "string" }, "timeout-minutes": { type: "string", default: "12" },
+  effort: { type: "string" }, direction: { type: "string" }, "timeout-minutes": { type: "string" },
   "cases-file": { type: "string" }, "expect-source-head": { type: "string" },
   "plan-only": { type: "boolean" },
   "original-flow": { type: "boolean" },
+  "experience": { type: "boolean" },
   "external-media": { type: "string" },
   "repeat-index": { type: "string", default: "1" },
 } });
@@ -22,7 +23,7 @@ const cases = Array.isArray(rawCasesJson)
   : (rawCasesJson && typeof rawCasesJson === "object" && Array.isArray(rawCasesJson.cases) ? rawCasesJson.cases : null);
 const matches = Array.isArray(cases) ? cases.filter(entry => entry?.id === values.case) : [];
 const item = matches.length === 1 ? matches[0] : undefined;
-const minutes = Number(values["timeout-minutes"]);
+const minutes = Number(values["timeout-minutes"] ?? "12");
 const planOnly = values["plan-only"] === true;
 const phase2Case = typeof item?.lane === "string";
 const repeatIndex = Number(values["repeat-index"]);
@@ -41,6 +42,16 @@ const externalMedia = externalMediaArg === "on";
 const externalMediaMode = externalMedia ? "on" : "off";
 const model = values.model ?? "gpt-6.2-sol";
 const effort = values.effort ?? "xhigh";
+// Fixed, opt-in same-model lane. Use the existing live runner and budget.
+// Do not grant recording permission, introduce new tools or weaken any gate.
+const reviewPolicy = values.experience ? {
+  seed: 42, viewports: [["desktop",1280,720],["mobile",390,844]],
+  tools: ["playtestCandidate"], externalMedia: false, audio: "unavailable", concurrency: 1,
+} : null;
+if (reviewPolicy && (originalFlow || externalMedia || !values.model || !values.effort ||
+    !values["expect-source-head"] || !values["timeout-minutes"])) {
+  throw Error("Use --experience with explicit model, effort, timeout budget and source commit, standard creation flow and external media off.");
+}
 if ((!planOnly && !values.out) || !item || ![item.id, item.prompt, item.watchFor].every(value => typeof value === "string" && value.trim()) ||
     !Number.isFinite(minutes) || minutes <= 0 || minutes > 60) {
   throw new Error("Pass --case <unique id from cases.json>, --out <new directory>, or --plan-only; optionally --timeout-minutes 1..60.");
@@ -82,6 +93,7 @@ const identity = {
   directionHash: direction ? sha256(direction) : null,
   caseHash: sha256(canonicalJson(item)),
   promptHash: sha256(prompt),
+  ...(reviewPolicy ? { reviewPolicy } : {}),
   ...(originalFlow ? { creationFlow: "prepare-original" } : phase2Case ? { creationFlow: "fast-first-playable" } : {}),
 };
 const inputHash = sha256(canonicalJson(identity));
@@ -105,6 +117,12 @@ await mkdir(root);
 const staging = path.join(root, "staging");
 await mkdir(staging);
 const runner = new PlaywrightPlaytestRunner();
+if (reviewPolicy) {
+  const run = runner.run.bind(runner);
+  runner.run = params => run({ ...params, experienceReviewRequest: {
+    audio: reviewPolicy.audio, intent: prompt,
+  } });
+}
 const token = "generation-eval";
 const host = new StudioHost({
   playtest: runner,
