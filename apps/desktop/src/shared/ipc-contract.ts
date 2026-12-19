@@ -1190,11 +1190,27 @@ export interface VisualReviewRequest {
     slotLabel: string; role: "clean_gameplay" | "hud_overlay" | "action_burst" }[];
 }
 
+export interface VisualReviewUsage {
+  providerId: string;
+  modelId: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens?: number;
+  costUsd: number;
+}
+
 export type { Local3dApi } from "@pressmake/protocol";
 export type MainToWorkerMessage =
   | { type: "cancel_local_3d_start"; rpcId: string }
   | { type: "local_3d_model"; requestId: string; model?: import("@pressmake/protocol").Local3dModel }
-  | { type: "visual_review_result"; requestId: string; diagnostic?: import("@pressmake/protocol").ReviewFailure; response?: { modelId: string; text: string } }
+  | { type: "visual_review_heartbeat"; requestId: string }
+  | {
+      type: "visual_review_result";
+      requestId: string;
+      diagnostic?: import("@pressmake/protocol").ReviewFailure;
+      response?: { modelId: string; text: string; usage?: VisualReviewUsage };
+      usage?: VisualReviewUsage;
+    }
   | MainToWorkerRpcRequest
   | { type: "play_session_result"; runId: string; result: unknown }
   | { type: "play_session_error"; runId: string; name: string; message: string }

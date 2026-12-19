@@ -16,10 +16,21 @@ export class ReviewUnavailable extends Error {
 }
 export function reviewFailure(error: unknown, phase: ReviewPhase, started: number) {
   if (error instanceof ReviewUnavailable) return error;
-  const e = error as { code?: unknown; name?: unknown; message?: unknown } | undefined;
+  const e = error as { code?: unknown; name?: unknown; message?: unknown; cause?: unknown } | undefined;
+  const cause = e?.cause && typeof e.cause === "object"
+    ? (e.cause as { code?: unknown; name?: unknown; message?: unknown })
+    : undefined;
   if (e?.name === "AbortError") phase = "cancelled";
-  const errno = codes.find(code => code === e?.code || (typeof e?.message === "string" &&
-    new RegExp("\\b" + code + "\\b").test(e.message))) ?? (e?.name === "TimeoutError" ? "ETIMEDOUT" : "UNKNOWN");
+  const parts = [e?.code, e?.message, cause?.code, cause?.message];
+  const matched = parts.reduce<typeof codes[number] | undefined>((found, value) => {
+    if (found || typeof value !== "string") return found;
+    const direct = codes.find(code => code === value || new RegExp("\\b" + code + "\\b").test(value));
+    if (direct) return direct;
+    if (/^UND_ERR_(?:HEADERS|BODY|CONNECT)_TIMEOUT$/.test(value)) return "ETIMEDOUT";
+    if (value === "UND_ERR_SOCKET") return "ECONNRESET";
+    return undefined;
+  }, undefined);
+  const errno = matched ?? (e?.name === "TimeoutError" || cause?.name === "TimeoutError" ? "ETIMEDOUT" : "UNKNOWN");
   // Only retry pre-dispatch transients or an explicit service refusal. A timed-out paid request may have run.
   const retryable = (["scratch", "probe", "launch", "routing"].includes(phase) &&
     ["ENOENT", "ENOTDIR", "EAGAIN", "EIO", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT"].includes(errno)) ||

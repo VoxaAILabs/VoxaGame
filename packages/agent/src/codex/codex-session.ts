@@ -172,6 +172,9 @@ export interface CodexCodingSessionOptions {
   /** Optional silence-notice thresholds (defaults: 20s quiet, 150s extended; exposed for tests). */
   waitQuietMs?: number;
   waitExtendedMs?: number;
+  /** Blind review liveness hooks (dispatched turn start & real protocol activity). */
+  readonly onReviewDispatched?: () => void;
+  readonly onReviewActivity?: () => void;
 }
 
 async function syncTrackedWorkspace(
@@ -998,6 +1001,7 @@ export class CodexCodingSession implements CodingSession {
       const touchActivity = () => {
         syncIdleTimer();
         waitTracker.noteProgress(activeHostToolCalls.size > 0 ? "tool" : "provider");
+        this.options.onReviewActivity?.();
       };
 
       let resolveTurn!: (status: { ok: boolean; errorMessage?: string }) => void;
@@ -1124,14 +1128,26 @@ export class CodexCodingSession implements CodingSession {
           }
           if (!turnStarting || turnFinished || attemptAbort.signal.aborted ||
               !activeThreadId || params.threadId !== activeThreadId) return;
-          const eventTurnId = method === "turn/completed" ? asRecord(params.turn)?.id : params.turnId;
-          if (typeof eventTurnId !== "string" || !eventTurnId || eventTurnId === previousTurnId) return;
-          if (attempt.turnId === null) {
-            earlyNotifications.push([method, params]);
-            return;
+          const eventTurnId = method === "turn/completed" || method === "turn/started"
+            ? (asRecord(params.turn)?.id ?? params.turnId)
+            : params.turnId;
+          if (typeof eventTurnId !== "string" || !eventTurnId) {
+            if (blind && previousTurnId === null && attempt.turnId !== null) {
+              touchActivity();
+              if (method !== "thread/tokenUsage/updated") return;
+            } else {
+              return;
+            }
+          } else {
+            if (eventTurnId === previousTurnId) return;
+            if (attempt.turnId === null) {
+              earlyNotifications.push([method, params]);
+              this.options.onReviewActivity?.();
+              return;
+            }
+            if (eventTurnId !== attempt.turnId) return;
+            touchActivity();
           }
-          if (eventTurnId !== attempt.turnId) return;
-          touchActivity();
           const ts = new Date().toISOString();
           if (refinement) this.repairProgress.observe(method, params, realIsolatedWs);
           if (method === "model/rerouted") {
@@ -1921,6 +1937,7 @@ export class CodexCodingSession implements CodingSession {
       if (repair) await repair.verifyDraft();
       attemptAbort.signal.throwIfAborted();
       turnStarting = true;
+      this.options.onReviewDispatched?.();
       const turnStart = await server.request<{ turn?: { id?: string } }>(
         "turn/start",
         {
@@ -1930,10 +1947,11 @@ export class CodexCodingSession implements CodingSession {
           ...(effectiveEffort ? { effort: effectiveEffort } : {}),
           ...(effectiveServiceTier ? { serviceTier: effectiveServiceTier } : {}),
         },
-        20_000,
+        blind && inputItems.length > 1 ? 60_000 : 20_000,
       );
       attempt.turnId = turnStart?.turn?.id ?? null;
       if (!attempt.turnId) throw new Error("Codex app-server did not return a turn ID");
+      this.options.onReviewActivity?.();
       for (const [method, params] of earlyNotifications) handlers.onNotification(method, params);
       earlyNotifications.length = 0;
 

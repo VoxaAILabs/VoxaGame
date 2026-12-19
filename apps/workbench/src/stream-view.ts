@@ -40,7 +40,13 @@ import {
   traceMetrics,
   type ProgressReading,
 } from "./creator-craft/turn-history.js";
-import { isolationBlocked, isolationRetryRun, refinementFeedback } from "./live-growth/refinement-feedback.js";
+import {
+  canRetryVisualReview,
+  isolationBlocked,
+  isolationRetryRun,
+  refinementFeedback,
+  visualReviewFeedback,
+} from "./live-growth/refinement-feedback.js";
 import { savedJobRevision, projectDeepStageTimelinePresentation } from "./live-growth/live-growth-state.js";
 import { createStreamNavigation, splitStreamText } from "./creator-craft/stream-chrome.js";
 import { isSafeImageDataUrl } from "./live-growth/types.js";
@@ -1800,7 +1806,8 @@ export function createStreamView(context: StreamViewContext) {
 
   async function settleRevision(progress: ProgressReading): Promise<void> {
     const initial = projectState.snapshot;
-    if (!initial || !progress.bestRevision || (!progress.terminal && progress.visualDeliveryStatus !== "visual_passed")) return;
+    if (!initial || !progress.bestRevision ||
+        (!progress.terminal && progress.visualDeliveryStatus !== "visual_passed" && !canRetryVisualReview(progress))) return;
     syncBoundProjectSession(initial);
     const previous = settledProgress;
     const isDuplicateReceipt = Boolean(
@@ -1817,6 +1824,8 @@ export function createStreamView(context: StreamViewContext) {
       isolationBlocked(previous) === isolationBlocked(progress) &&
       isolationRetryRun(previous) === isolationRetryRun(progress) &&
       refinementFeedback(previous) === refinementFeedback(progress) &&
+      canRetryVisualReview(previous) === canRetryVisualReview(progress) &&
+      visualReviewFeedback(previous)?.hint === visualReviewFeedback(progress)?.hint &&
       receiptTokens(previous) === receiptTokens(progress),
     );
     const staleBusyOnTerminal = Boolean(
@@ -1997,11 +2006,12 @@ export function createStreamView(context: StreamViewContext) {
       (settledProgress.casVersion === undefined || settledProgress.casVersion === snap.pointers.casVersion)
       ? settledProgress : null;
     const feedback = progress && refinementFeedback(progress);
+    const reviewFeedback = progress && !feedback ? visualReviewFeedback(progress) : undefined;
     const statuses = [
       latest && tr("正在编辑", "Editing"),
       onStage ? tr("正在试玩", "Playing") : verifyState.status !== "failed" && tr("目前可玩", "Playable"),
-      verified && !feedback && tr("已独立验证", "Verified"),
-      ready && (feedback ? tr("可自行发布", "You can publish") : tr("可发布", "Ready to Publish")),
+      verified && !feedback && !reviewFeedback && tr("已独立验证", "Verified"),
+      ready && (feedback || reviewFeedback ? tr("可自行发布", "You can publish") : tr("可发布", "Ready to Publish")),
     ];
     for (const label of statuses) {
       if (!label) continue;
@@ -2072,7 +2082,7 @@ export function createStreamView(context: StreamViewContext) {
     card.appendChild(actions);
 
     const gap = verifyState.status === "failed" ? tr("自动检查未通过", "Auto-check failed")
-      : feedback || (verifyState.status === "needs_refinement" || summary?.qualityGaps.length
+      : feedback || reviewFeedback?.hint || (verifyState.status === "needs_refinement" || summary?.qualityGaps.length
         ? tr("画面仍待改进", "Visuals need improvement")
         : verifyState.status === "pending_visual" ? tr("画面待评审", "Visual review pending")
         : rev.needsFullShipCheck || ev?.needsFullShipCheck ? tr("可选完整双端体检", "Optional desktop and touch playtest")
@@ -2098,6 +2108,20 @@ export function createStreamView(context: StreamViewContext) {
         if (!started && isCurrent() && progress === settledProgress) retry.disabled = false;
       });
       card.appendChild(retry);
+    } else if (progress && canRetryVisualReview(progress)) {
+      const resumeReview = document.createElement("button");
+      resumeReview.type = "button";
+      resumeReview.className = "outline-btn";
+      resumeReview.dataset.action = "continue-visual-review";
+      resumeReview.textContent = tr("继续画面评审", "Continue visual review");
+      resumeReview.disabled = !isCurrent() || !context.turns.resumeDeepCreation;
+      resumeReview.addEventListener("click", async () => {
+        if (resumeReview.disabled || !isCurrent() || progress !== settledProgress) return;
+        resumeReview.disabled = true;
+        const started = await context.turns.resumeDeepCreation(progress.jobId);
+        if (!started && isCurrent() && progress === settledProgress) resumeReview.disabled = false;
+      });
+      card.appendChild(resumeReview);
     }
 
     const proofRow = document.createElement("div");

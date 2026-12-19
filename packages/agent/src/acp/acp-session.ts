@@ -253,6 +253,9 @@ export interface AcpCodingSessionOptions {
   /** Optional silence-notice thresholds (defaults: 20s quiet, 150s extended; exposed for tests). */
   waitQuietMs?: number;
   waitExtendedMs?: number;
+  /** Blind review liveness hooks (dispatched prompt start & real protocol activity). */
+  readonly onReviewDispatched?: () => void;
+  readonly onReviewActivity?: () => void;
 }
 
 function asRecord(val: unknown): Record<string, unknown> | undefined {
@@ -1055,7 +1058,7 @@ export class AcpCodingSession implements CodingSession {
         handlers: {
           onActivity: () => resetIdleTimer(),
           onExit: (_reason, code, signal) => {
-            if (this.options.isolatedText && (code !== null || signal)) processExit = { code, signal };
+            if (blind && (code !== null || signal)) processExit = { code, signal };
           },
           redactSecretsList: () => (mcpBridge ? [mcpBridge.authToken] : []),
           onNotification: (method, params) => {
@@ -1066,6 +1069,7 @@ export class AcpCodingSession implements CodingSession {
 
             if (update.sessionUpdate === "config_option_update") {
               currentChoices = { ...currentChoices, ...parseAcpChoices(update) };
+              this.options.onReviewActivity?.();
               return;
             }
             if (
@@ -1074,10 +1078,14 @@ export class AcpCodingSession implements CodingSession {
               currentChoices.mode
             ) {
               currentChoices.mode.current = update.currentModeId;
+              this.options.onReviewActivity?.();
               return;
             }
 
             if (attempt.aborted || attemptAbort.signal.aborted) return;
+            if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+              this.options.onReviewActivity?.();
+            }
             const ts = new Date().toISOString();
 
             switch (update.sessionUpdate) {
@@ -1555,6 +1563,7 @@ export class AcpCodingSession implements CodingSession {
       idleWatchdogArmed = true;
       resetIdleTimer();
       waitTracker.start(currentWaitPhase());
+      this.options.onReviewDispatched?.();
       const promptResponse = await client.request<Record<string, unknown>>(
         "session/prompt",
         {
