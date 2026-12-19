@@ -1365,6 +1365,23 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     );
     expect(v1Card!.textContent).toContain("包含 1 张参考图");
 
+    const recovered = makeSnapshot({ projectId: "recovered", projectSessionId: "reopen", workspaceDir: "/tmp/recovered", previewRev: null });
+    for (const recoveryStage of ["playable", "private"] as const) {
+      const view = makeViewFor(recovered, {
+        attemptId: "interrupted-" + recoveryStage, kind: "create", status: "failed",
+        prompt: "Keep my progress", startedAt: "2026-12-09T00:00:00.000Z",
+        baseRevision: 0, baseCasVersion: recovered.pointers.casVersion, baseSourceRev: "a".repeat(64),
+        candidateSourceRev: "b".repeat(64), recoveryStage,
+        ...(recoveryStage === "playable" ? { alternateDraftSourceRev: "c".repeat(64) } : {}),
+      });
+      await view.stream.refreshChatHistory(recovered);
+      const content = view.chatScroll.querySelector(".interrupted-turn-card")!.textContent;
+      expect(content).toContain("继续上次进度");
+      expect(content).toContain(recoveryStage === "playable" ? "已保存通过试玩的检查点" : "已保存未验证的私稿");
+      if (recoveryStage === "playable") expect(content).toContain("继续另一份未验证私稿");
+      expect(content).toContain("忽略");
+    }
+
     // 4. Budget-limit interrupted turn & settled timeline cards distinguish stage limit from user cancellation
     const budgetView = makeViewFor(snapV1, {
       attemptId: "att-budget-1",

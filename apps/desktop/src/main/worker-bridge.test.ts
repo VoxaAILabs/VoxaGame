@@ -1524,6 +1524,10 @@ it.each([
       }
       return { attemptId: req.attemptId, disposition: "settled", settled: true, cancelled: false,
         finalText: "Built draft", inputTokens: 50, outputTokens: 12, costUsd: 0.01,
+        // Mirror the real private author's post-write source binding.
+        ...(req.stageRouting?.isolatedRefinement ? {
+          privateDraftSourceRev: await new LocalCasStore(path.join(dir, ".pressmake/cas")).computeSourceDigest(req.workspaceDir),
+        } : {}),
         provider: "test", modelId: "author",
         snapshot: privateAuthor ? ExternalCliSnapshotSchema.parse({
           formatVersion: 1, adapterKind: scenario === "acp-cli" ? "acp-cli" : "codex-cli",
@@ -1908,6 +1912,95 @@ it("item339 cancels only the exact publish preparation RPC and operation", async
     await expect(second).resolves.toBe("second");
     expect(cancellations).toEqual([{ type: "cancel_publish_prepare", publishOpId: "first", rpcId: pending.get("first") }]);
   } finally {
+    await bridge.stop();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+it("fences late agent, playtest and media completions from the replacement worker", async () => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-worker-fence-"));
+  const received: string[] = [];
+  const pending: (() => void)[] = [];
+  let first = true;
+  fixture.attach = port => {
+    port.on("message", ({ data }) => {
+      const msg = data as { id: string; type: string };
+      if (msg.type === "rpc_request") port.postMessage({ type: "rpc_response", id: msg.id, ok: true });
+      else received.push(msg.type);
+    });
+    port.start();
+    port.postMessage({ type: "worker_ready", pid: process.pid });
+    if (!first) return;
+    first = false;
+    for (const type of ["run_agent_turn", "run_image_gen", "run_tts_gen", "run_playtest"]) {
+      port.postMessage({ type, runId: type, params: { request: {}, prompt: "fixture" } });
+    }
+  };
+  const completeLate = () => new Promise<void>(resolve => pending.push(resolve));
+  const bridge = new StudioWorkerBridge({
+    workerEntryPath: "fixture", engineOptions: {},
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { await completeLate(); throw new Error("late"); } },
+    aiRuntime: {
+      runAgentTurn: async (_req: unknown, emit: (event: unknown) => void) => {
+        await completeLate();
+        emit({});
+        return {};
+      },
+      generateImage: completeLate, generateTts: completeLate, disposeAll: vi.fn(), releaseTurnPin: vi.fn(),
+    } as unknown as DesktopAiRuntime,
+  });
+  try {
+    await bridge.start();
+    await vi.waitFor(() => expect(pending).toHaveLength(4));
+    fixture.exit!();
+    await bridge.start();
+    for (const finish of pending) finish();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(received).toEqual([]);
+  } finally {
+    fixture.attach = attachStudioHost;
+    await bridge.stop();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+it("passes only Host review intent to full playtests and returns review evidence intact", async () => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-review-port-"));
+  fixture.attach = attachStudioHost;
+  const requests: unknown[] = [];
+  const experienceReviewRequest = { audio: "measure", intent: "preserve rhythm" };
+  const experienceReview = { sample: "roundtrip" };
+  const invoke = vi.spyOn(StudioHost.prototype, "ensureV1Bootstrapped").mockImplementation(async function (this: StudioHost) {
+    // Exercise the real serializer, both ports and the main executor. No
+    // project-authored profile field can create a top-level audio grant.
+    const runner = (this as unknown as { playtest: PlaytestExecutor }).playtest;
+    const args = { profile: { experienceReviewRequest: { audio: "capture" } } } as unknown as Parameters<PlaytestExecutor["run"]>[0];
+    await runner.run(args);
+    const response = await runner.run({ ...args, experienceReviewRequest } as Parameters<PlaytestExecutor["run"]>[0]);
+    expect(response).toMatchObject({ experienceReview });
+    await runner.probeBoot!({ ...args, experienceReviewRequest } as Parameters<PlaytestExecutor["run"]>[0]);
+    return null;
+  });
+  const bridge = new StudioWorkerBridge({
+    workerEntryPath: "fixture", engineOptions: {},
+    playtest: {
+      suiteVersion: PLAYTEST_SUITE_VERSION,
+      async run(params) {
+        requests.push(Reflect.get(params, "experienceReviewRequest"));
+        return { experienceReview } as unknown as Awaited<ReturnType<PlaytestExecutor["run"]>>;
+      },
+      async probeBoot(params) {
+        requests.push(Reflect.get(params, "experienceReviewRequest"));
+        return { environment: {} } as Awaited<ReturnType<NonNullable<PlaytestExecutor["probeBoot"]>>>;
+      },
+    },
+  });
+  try {
+    await bridge.start();
+    await bridge.call("ensureV1Bootstrapped", { projectId: "offline" });
+    expect(requests).toEqual([undefined, experienceReviewRequest, undefined]);
+  } finally {
+    invoke.mockRestore();
     await bridge.stop();
     await rm(fixture.root, { recursive: true, force: true });
   }

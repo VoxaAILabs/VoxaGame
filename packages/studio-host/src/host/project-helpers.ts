@@ -748,20 +748,7 @@ export async function getChatHistoryOp(
   items: ChatHistoryItem[];
   adapterKind: string;
   revision: number;
-  interruptedTurn?: {
-    attemptId: string;
-    kind: "create" | "edit";
-    status: "cancelled" | "failed" | "rejected";
-    baseRevision: number;
-    baseCasVersion?: number;
-    baseSourceRev?: string;
-    candidateSourceRev?: string;
-    prompt: string;
-    errorCode?: string;
-    errorMessage?: string;
-    startedAt: string;
-    finishedAt?: string;
-  };
+  interruptedTurn?: import("@pressmake/protocol").InterruptedTurnSummary;
 }> {
   const req = GetChatHistoryRequestSchema.parse(rawReq);
   const ctx = host.requireProject();
@@ -770,7 +757,7 @@ export async function getChatHistoryOp(
 
   const projectId = ctx.project.projectId;
   const targetRev = req.revision ?? (ctx.ledger.getProject(projectId)?.pointers.previewRev ?? 0);
-  let interruptedTurn =
+  let interruptedTurn: import("@pressmake/protocol").InterruptedTurnSummary | undefined =
     req.revision === undefined ? (ctx.ledger.getLatestInterruptedTurn(projectId) ?? undefined) : undefined;
   if (interruptedTurn?.candidateSourceRev) {
     try {
@@ -779,7 +766,42 @@ export async function getChatHistoryOp(
         : ctx.ledger.getRevision(projectId, state.previewRev)?.sourceRev;
       if (!source || interruptedTurn.baseSourceRev !== source || interruptedTurn.baseCasVersion !== state?.casVersion ||
           interruptedTurn.baseRevision !== (state?.previewRev ?? 0)) throw new Error("Stale candidate baseline");
-      await Promise.all([ctx.store.verifySealedSource(source), ctx.store.verifySealedSource(interruptedTurn.candidateSourceRev)]);
+      await ctx.store.verifySealedSource(source);
+      const attempt = interruptedTurn.attemptId;
+      const drafts = interruptedTurn.errorCode === "WORKER_EPOCH_FENCED"
+        ? ctx.ledger.privateDraftSources(projectId, attempt, source) : [];
+      const options = new Set([interruptedTurn.candidateSourceRev, ...drafts]);
+      let primary: string | undefined;
+      let alternateDraftSourceRev: string | undefined;
+      for (const rev of options) {
+        try {
+          await ctx.store.verifySealedSource(rev);
+        } catch {
+          continue;
+        }
+        if (!primary) primary = rev;
+        else if (rev === drafts[0]) alternateDraftSourceRev = rev;
+        if (rev === drafts[0] || !drafts.length || alternateDraftSourceRev) break;
+      }
+      if (!primary) throw new Error("No intact checkpoint");
+      if (interruptedTurn.errorCode === "WORKER_EPOCH_FENCED") {
+        let playable = false;
+        try {
+          const checkpoint = ctx.ledger.interruptedPlayable(projectId, attempt, primary);
+          if (checkpoint) {
+            await ctx.store.verifySealedArtifact(checkpoint.artifactDigestHex);
+            playable = true;
+          }
+        } catch {
+          // Corrupt evidence or an unavailable build cannot invalidate intact source bytes.
+        }
+        interruptedTurn = {
+          ...interruptedTurn,
+          candidateSourceRev: primary,
+          recoveryStage: playable ? "playable" : "private",
+          ...(alternateDraftSourceRev ? { alternateDraftSourceRev } : {}),
+        };
+      }
     } catch {
       // Candidate snapshot was pruned or unavailable; keep the prompt retry without stale resume metadata.
       const { baseCasVersion: _cas, baseSourceRev: _base, candidateSourceRev: _cand, ...rest } = interruptedTurn;

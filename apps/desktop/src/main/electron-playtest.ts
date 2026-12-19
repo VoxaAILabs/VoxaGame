@@ -1,3 +1,4 @@
+import { captureTouchSurface, hiddenSurfaceShot, needsHiddenTouchSurface } from "./playtest-surface.js";
 import type { BootObservation } from "@pressmake/protocol";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -115,6 +116,7 @@ interface ElectronPlaytestPageHandle {
   sess: Session;
   cdp: Electron.Debugger;
   tag: string;
+  touchSurface: ViewportPreset | undefined;
   getPaintSeq(): number;
   getLatestPaintImage(): Electron.NativeImage | null;
   resetPaintCache(): void;
@@ -218,6 +220,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         const handle = await this.openIsolatedPage({
           startMs,
           tag: `interactive:${params.viewport.id}`,
+          canChangeViewport: true,
           viewport: params.viewport,
           allowedOrigin: new URL(params.url).origin,
           profile: { engineId: params.engineId, requiresWebGL: params.requiresWebGL, waivedConsolePatterns: [] },
@@ -286,6 +289,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
             },
             async setViewport(viewport) {
               handle.resetPaintCache();
+              if (handle.touchSurface) handle.touchSurface = viewport;
               handle.win.setContentSize(viewport.width, viewport.height);
               await send("Emulation.setDeviceMetricsOverride", {
                 width: viewport.width, height: viewport.height, deviceScaleFactor: 1,
@@ -945,6 +949,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     startMs: number;
     tag: string;
     viewport: ViewportPreset;
+    canChangeViewport?: boolean;
     allowedOrigin: string;
     profile: Pick<PlaytestProfile, "engineId" | "requireHardware3D" | "requiresWebGL" | "waivedConsolePatterns">;
     artifact?: Pick<BuiltArtifact, "outDir" | "manifest">;
@@ -1111,8 +1116,10 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     const disableWebgl = !params.profile.requiresWebGL && !params.profile.requireHardware3D &&
       (this.options.forceCanvas2d || (process.platform === "win32" && process.env.CI === "true"));
 
+    const touchSurface = needsHiddenTouchSurface(vp, params.canChangeViewport);
     const win = new BrowserWindow({
       show: false,
+      ...(touchSurface ? { focusable: false, skipTaskbar: true } : {}),
       width: vp.width,
       height: vp.height,
       useContentSize: true,
@@ -1124,7 +1131,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         // Offscreen rendering (OSR) with non-shared CPU bitmap (`useSharedTexture: false`) + 60Hz
         // frame pacing keeps compositor frame-sink creation reliable on headless Windows while
         // preserving full OS sandbox isolation (`sandbox: true`) and deterministic 60Hz rAF ticks.
-        offscreen: {
+        offscreen: touchSurface ? false : {
           useSharedTexture: false,
           deviceScaleFactor: 1,
         },
@@ -1139,7 +1146,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         spellcheck: false,
       },
     });
-    win.webContents.setFrameRate(60);
+    if (!touchSurface) win.webContents.setFrameRate(60);
     win.webContents.setAudioMuted(true);
 
     let paintSeq = 0;
@@ -1187,9 +1194,11 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       sess,
       cdp,
       tag: params.tag,
+      touchSurface: touchSurface ? vp : undefined,
       getPaintSeq: () => paintSeq,
       getLatestPaintImage: () => latestPaintImage,
       resetPaintCache: () => {
+        if (touchSurface) paintSeq++;
         latestPaintImage = null;
       },
       waitForNextPaint(sinceSeq, timeoutMs, signal) {
@@ -3242,9 +3251,11 @@ async function cdpSendWithTimeout<T = any>(
     signal?.addEventListener("abort", onAbort, { once: true });
     handle.win.webContents.once("render-process-gone", onGone);
     handle.cdp.once("detach", onDetach);
-    handle.cdp
-      .sendCommand(method, params)
-      .then((res) => finish(null, res as T))
+    const command = handle.touchSurface && method === "Page.captureScreenshot" && params?.format === "png" &&
+      params.fromSurface === true && !params.clip
+      ? hiddenSurfaceShot(handle.win.webContents, handle.touchSurface)
+      : handle.cdp.sendCommand(method, params);
+    command.then((res) => finish(null, res as T))
       .catch((err) => finish(err instanceof Error ? err : new Error(String(err))));
   });
 }
@@ -3780,6 +3791,14 @@ async function capturePngBytes(
   try {
     if (handle.win.isDestroyed()) return undefined;
     const beforeSeq = handle.getPaintSeq();
+    if (handle.touchSurface) {
+      const png = await captureTouchSurface((method, params) =>
+        cdpSendWithTimeout(handle, method, params, 2_500, signal));
+      signal?.throwIfAborted();
+      if (handle.win.isDestroyed() || handle.getPaintSeq() !== beforeSeq || !isValidDecodedPng(png)) return undefined;
+      tracePt(startMs, handle.tag, `capture ${label} via hidden surface (${png.byteLength}B)`);
+      return png;
+    }
     try {
       handle.win.webContents.invalidate();
     } catch {
