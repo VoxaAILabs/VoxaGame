@@ -1,3 +1,7 @@
+import type { CheckedExperience } from "../host/turn-helpers/experience-review.js";
+import { matchedActionFrames, numberedActionFrames, type CheckedAction } from "./action-frames.js";
+import { briefRequirements } from "./visual-coverage.js";
+import { buildTargetedRefinementPlan, shouldAdoptRefinedCandidate } from "../director/creation-job.js";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -104,6 +108,186 @@ function makeAllDimensionScores(baseScore: number, override?: Partial<Record<str
     rationale: `Observed visual quality for ${dimension}.`,
   }));
 }
+
+describe("Independent visual requirements", () => {
+  const sourceRev = "f".repeat(64);
+  const response = {
+    overallScore: 88, minCriticalScore: 86, dimensionScores: makeAllDimensionScores(86),
+    defects: [], unmetUserRequirements: [], confidence: 0.94, decision: "visual_passed",
+  };
+  const prompt = "折纸船。拉开风帆。静止时有明显折痕";
+  const goals = briefRequirements(prompt).map(({ id, text }, i) => ({
+    sourceId: id, quote: text, kind: ["subject", "action", "state"][i]!,
+    status: "seen", frames: i === 1 ? ["Frame 4", "Frame 5", "Frame 6"] : ["Frame 1"],
+    observation: "Visible folds and silhouette at the center",
+  }));
+  const action = (name: string, base = 10): CheckedAction => ({
+    basis: "declared", mode: "motion", id: "author-secret-" + base, action: name, status: "observed",
+    viewportId: "desktop", planDigestHex: sha256Hex(name),
+    frames: ["before", "peak", "after"].map((role, index) => ({
+      role, atMs: index * 120 - 20, uncertaintyMs: 8, bytes: makePng(base + index, 50, 70),
+    })),
+  });
+  const checked = (actions: CheckedAction[], artifactDigestHex = "a".repeat(64)) =>
+    ({ artifactDigestHex, actions, frames: [], views: [], issues: [] } as unknown as CheckedExperience);
+
+  it("routes a false 88-point pass to exact replay, then rechecks all goals on the new source", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const packets: BlindVisualCriticPacket[] = [];
+    const run = (experience: CheckedExperience, observations = goals, retained = goals) => evaluateBlindVisualCritic({
+      manifest, evidenceBaseDir: baseDir, experience, originalPrompt: prompt, intent: {
+        sourceRev, retained: retained as import("@pressmake/protocol").VisualTarget[],
+      }, adapter: { modelId: "independent", async evaluateBlindFrames(packet) {
+        packets.push(packet);
+        return { ...response, observations };
+      } },
+    });
+    const wrong = await run(checked([action("author-secret-suggestion")]));
+    expect(wrong.verdict).toMatchObject({ overallScore: 88, decision: "needs_targeted_refinement" });
+    const plan = buildTargetedRefinementPlan({ verdict: wrong.verdict, roundIndex: 1 });
+    expect(plan.fixPromptDirectives[0]).toContain("拉开风帆");
+    expect(plan.fixPromptDirectives[0]).toContain("actionProbes");
+    const actual = action("拉开风帆");
+    const good = await run(checked([actual]));
+    expect(good.gatePassed).toBe(true);
+    expect(good.verdict.coverage?.items[1]).toMatchObject({ status: "seen", sequence: { viewport: "desktop" },
+      digests: actual.frames.map(f => sha256Hex(f.bytes)) });
+    expect(packets.every(p => !p.userPrompt.includes("author-secret") && !p.systemPrompt.includes("author-secret"))).toBe(true);
+    for (const basis of ["regression", "mapped"]) {
+      expect((await run(checked([{ ...actual, basis }]))).gatePassed).toBe(false);
+    }
+    expect((await run(checked([actual], "0".repeat(64)))).gatePassed).toBe(false);
+    const fake = goals.map((g, i) => i === 1 ? { ...g, frames: ["Frame 4", "Frame 1", "Frame 6"] } : g);
+    expect((await run(checked([actual]), fake)).gatePassed).toBe(false);
+    const omitted = await run(checked([actual]), goals.filter((_, i) => i !== 1));
+    expect(omitted.verdict.coverage?.items.at(-1)?.status).toBe("unobserved");
+    const vague = goals.map(g => ({ ...g, quote: g.quote.slice(0, 1) }));
+    expect((await run(checked([actual]), vague, [])).gatePassed).toBe(false);
+    const stale = await run(checked([actual]), goals.map((g, i) =>
+      i === 1 ? { ...g, status: "unverifiable", frames: [] } : g));
+    expect(shouldAdoptRefinedCandidate({ baseline: good.verdict,
+      candidate: { ...stale.verdict, artifactDigestHex: "b".repeat(64) },
+      hardGates: { gameplayHardGatePassed: true, performanceHardGatePassed: true, hardConstraintsRegressed: false },
+      pairwise: { candidateAId: "a", candidateBId: "b", presentedOrder: ["A","B"], scoreDelta: 18, winner: "B", rationale: "clearer" },
+    }).adopt).toBe(false);
+  });
+
+  it("separates motion, subject form and contact in a compound request even at 88 with no defects", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const originalPrompt = "转动时手套和工具握持自然";
+    const sourceId = briefRequirements(originalPrompt)[0]!.id;
+    const run = action("转动");
+    const movement = { sourceId, quote: "转动", kind: "action", status: "seen",
+      frames: ["Frame 4", "Frame 5", "Frame 6"], observation: "Tool rotates and stops" };
+    const form = { sourceId, quote: "时手套", kind: "subject", during: "转动", aspect: "shape", status: "seen",
+      frames: ["Frame 5"], region: [0.1,0.2,0.6,0.7], observation: "Articulated glove bends around the shaft" };
+    const tool = { ...form, quote: "和工具", region: [0.4,0.3,0.8,0.9], observation: "Continuous shaft and beveled head" };
+    const contact = { ...form, kind: "visual", quote: "握持自然", aspect: "contact",
+      region: [0.4,0.3,0.6,0.6], observation: "Fingers visibly wrap the handle without a gap" };
+    const review = (observations: unknown[], retained?: import("@pressmake/protocol").VisualTarget[]) =>
+      evaluateBlindVisualCritic({ manifest, evidenceBaseDir: baseDir, originalPrompt,
+        intent: { sourceRev, retained }, experience: checked([run]), adapter: { modelId: "review",
+          async evaluateBlindFrames() { return { ...response, observations }; } } });
+    expect((await review([movement])).gatePassed).toBe(false);
+    const good = await review([movement, form, tool, contact]);
+    expect(good.gatePassed).toBe(true);
+    expect(good.verdict.coverage!.items.map(i => i.digests.length)).toEqual([3,1,1,1]);
+    const retained = good.verdict.coverage!.items;
+    const accessory = await review([movement, tool], retained);
+    expect(accessory.gatePassed).toBe(false);
+    const directives = buildTargetedRefinementPlan({ verdict: accessory.verdict, roundIndex: 1 }).fixPromptDirectives;
+    expect(directives.join(" ")).toMatch(/手套/);
+    expect(directives.join(" ")).toMatch(/握持自然/);
+    const wrong = await review([movement, form, tool, { ...contact, frames: ["Frame 4"] }]);
+    expect(wrong.verdict.coverage!.items.at(-1)).toMatchObject({ status: "unobserved", during: "转动" });
+    expect((await review([movement, form, tool, { ...contact, region: undefined }])).gatePassed).toBe(false);
+    expect((await review([movement, form, tool, { ...contact, status: "defect" }])).gatePassed).toBe(false);
+  });
+
+  it("accepts an intentional static pixel scene and a discrete interaction without inventing motion", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const still = "Pixel lantern";
+    const single = { sourceId: briefRequirements(still)[0]!.id, quote: still, kind: "subject", status: "seen",
+      frames: ["Frame 1"], observation: "A block silhouette enclosing a warm glow" };
+    const review = (observations: unknown, experience = checked([])) => evaluateBlindVisualCritic({
+      manifest, evidenceBaseDir: baseDir, originalPrompt: still, intent: { sourceRev }, experience,
+      adapter: { modelId: "review", async evaluateBlindFrames() { return { ...response, observations }; } },
+    });
+    expect((await review([single])).gatePassed).toBe(true);
+    expect((await review([{ ...single, status: "defect" }])).gatePassed).toBe(false);
+    expect((await review([{ ...single, status: "irrelevant" }])).gatePassed).toBe(false);
+    const switchOn = action(still);
+    const instant = { ...switchOn, mode: "discrete", frames: switchOn.frames.filter(f => f.role !== "peak") };
+    expect((await review([{ ...single, kind: "action", frames: ["Frame 4","Frame 5"] }], checked([instant]))).gatePassed).toBe(true);
+  });
+
+  it("keeps original slots, shares identical bytes, covers distinct actions and rejects phase drift", () => {
+    const a = action("open"), b = action("close", 20);
+    const shared = { ...b, frames: [a.frames[0]!, ...b.frames.slice(1)] };
+    const samples = numberedActionFrames(Array(19).fill({ byteLength: 20 }), checked([a,
+      { ...action("open", 30), viewportId: "mobile" }, shared]));
+    expect(samples.map(s => s.slotLabel)).toEqual(["Frame 20","Frame 21","Frame 22","Frame 23","Frame 24"]);
+    expect(samples.at(-1)?.sample.actionId).toBe(b.id);
+    expect(numberedActionFrames([{ byteLength: 32 * 1024 * 1024 - 1 }], checked([a]))).toEqual([]);
+    const compare = (other: CheckedAction) => matchedActionFrames(checked([a,b]), checked([other,b]), ["open","close"], 2);
+    expect(compare(a).map(p => p.quote)).toEqual(["open","close"]);
+    expect(compare({ ...a, planDigestHex: sha256Hex("other") })[0]?.quote).toBe("close");
+    expect(compare({ ...a, frames: a.frames.map(f => ({ ...f, atMs: f.atMs + 60 })) })[0]?.quote).toBe("close");
+  });
+
+  it("keeps the main comparison intact and a losing action check vetoes the overall win", async () => {
+    const a = await createVerifiedManifestFixture();
+    const b = await createVerifiedManifestFixture({ artifactDigestHex: "b".repeat(64), colorOffset: 1 });
+    const packets: BlindPairwiseComparisonPacket[] = [];
+    const result = await compareCandidatesBlindAB({
+      candidateAId: "private-a", candidateBId: "private-b", manifestA: a.manifest, manifestB: b.manifest,
+      evidenceBaseDirA: a.baseDir, evidenceBaseDirB: b.baseDir, originalPrompt: "fold; stretch",
+      actions: { baseline: checked([action("fold"), action("stretch",30)]),
+        candidate: checked([action("fold",60),action("stretch",90)], b.manifest.artifactDigestHex),
+        quotes: ["fold","stretch"], authorized: () => true },
+      adapter: { modelId: "blind", async evaluateBlindFrames() { throw Error(); },
+        async compareBlindPairwise(p) {
+          packets.push(p);
+          const left = p.presentedOrder[0] === (packets.length === 1 ? "B" : "A");
+          return { winner: left ? "left" : "right", scoreDelta: left ? -5 : 5, rationale: "Contact" };
+        } },
+    });
+    expect(result).toMatchObject({ ok: true, pairwise: { winner: "A" } });
+    expect(packets.map(p => p.leftFrames.length)).toEqual([3,4]);
+    expect(packets[1]!.userPrompt).not.toMatch(/private-|author-secret|planDigest|winner/);
+    expect(packets[1]!.userPrompt.match(/peak/g)).toHaveLength(2);
+  });
+
+  it("sends only overflow sequences on the remaining authorized read and never closes a revoked gap", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const names = ["fold", "burn", "scatter", "stretch", "rise", "land"];
+    const plans = names.map((n,i) => action(n, 10 + i*10));
+    const long = names.join("; ");
+    const originals = Array.from({ length: 12 }, (_, i) => ({ ...manifest.frames[i%3]!, id: "slot-" + i,
+      relPath: "evidence/screen-" + i + ".png", sha256Hex: sha256Hex(makePng(90+i,50,70)) }));
+    for (const [i,f] of originals.entries()) await writeFile(path.join(baseDir, f.relPath), makePng(90+i,50,70));
+    const run = async (authorized: boolean) => {
+      const sizes: number[] = [];
+      const result = await evaluateBlindVisualCritic({
+        manifest: { ...manifest, frames: originals }, evidenceBaseDir: baseDir, originalPrompt: long,
+        intent: { sourceRev, authorized: () => authorized }, experience: checked(plans),
+        adapter: { modelId: "review", async evaluateBlindFrames(p) {
+          sizes.push(p.frames.length);
+          const extra = sizes.length === 2;
+          const observations = briefRequirements(long).flatMap(({ text, id }, i) => {
+            if (extra && i<4) return [];
+            return [{ sourceId: id, quote: text, kind: "action", status: i<4 || extra ? "seen" : "unobserved",
+              frames: i<4 || extra ? [13,14,15].map(k => "Frame " + (k+i*3)) : [], observation: "Matching transition visible" }];
+          });
+          return { ...response, observations };
+        } },
+      });
+      return { sizes, passed: result.gatePassed };
+    };
+    expect(await run(true)).toEqual({ sizes: [24,6], passed: true });
+    expect(await run(false)).toEqual({ sizes: [24], passed: false });
+  });
+});
 
 describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
   it("builds a zero-leak blind packet stripping filenames, paths, internal IDs, and embedding anti-injection & rubric anchors", async () => {

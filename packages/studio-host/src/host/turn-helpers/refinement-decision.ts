@@ -762,6 +762,8 @@ function shouldReplacePrivateDraft(
   candidate: VisualCriticVerdict,
 ): boolean {
   if (!currentDraft) return true;
+  if (currentDraft.coverage?.items.some(item => item.status === "seen" &&
+      !candidate.coverage?.items.some(t => t.id === item.id && t.status === "seen"))) return false;
   if (candidate.overallScore > currentDraft.overallScore) return true;
   if (candidate.overallScore === currentDraft.overallScore) {
     return candidate.minCriticalScore >= currentDraft.minCriticalScore;

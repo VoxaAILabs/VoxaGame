@@ -1928,6 +1928,7 @@ export class StudioHost {
         manifest: verified.manifest,
         artifactDigestHex: rev.artifactDigestHex,
         artifactDigestLabel: rev.artifactDigestLabel,
+        builtFromSourceRev: rev.artifactSourceRev ?? rev.sourceRev,
         outDir: verified.filesDir,
         durationMs: 0,
         warnings: [],

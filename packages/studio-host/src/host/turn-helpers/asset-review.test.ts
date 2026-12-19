@@ -43,6 +43,21 @@ it("joins the exact shot and editable version, retains originals, and crops in s
   expect((await buildAssetReview({ ...params, artifactDigestHex: "4".repeat(64) })).handoff.focus).toEqual([]);
 });
 
+it("prioritizes a reported defect over estimated exposure only on the same source", async () => {
+  const { params, sha } = fixture();
+  const coverage = { sourceRev: params.sourceRev, intentDigestHex: "a".repeat(64), items: [{
+    id: "goal", sourceId: "brief", quote: "rim", kind: "subject" as const, status: "defect" as const,
+    observation: "Rim clips", frames: ["Frame 1"], digests: [sha],
+    region: [0.5, 0, 0.75, 0.5] as [number, number, number, number],
+  }] };
+  const result = await buildAssetReview({ ...params, coverage });
+  expect(result.handoff.focus[0]).toMatchObject({ id: "goal", detail: {
+    sha256Hex: sha, attachment: "Detail 1", pixels: { x: 4, y: 0, width: 2, height: 2 },
+  } });
+  expect((await buildAssetReview({ ...params, sourceRev: "other", coverage }))
+    .handoff.focus.some(f => f.id === "goal")).toBe(false);
+});
+
 it("uses the selected stage, even without a 3D probe, without replacing a reference at capacity", async () => {
   const { params, dataUrl } = fixture();
   const input = { ...params, evidence: undefined, targets: ["other"], stageScreenshotDataUrl: dataUrl,

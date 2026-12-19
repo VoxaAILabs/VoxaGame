@@ -82,6 +82,7 @@ export interface InTurnEvidenceCacheController {
   }) => Promise<void>;
   tryReuseVerifiedEvidence: (reuseReq: {
     preparedSourceDigest: string;
+    currentReview?: () => import("@pressmake/protocol").ExperienceReviewRequest | undefined;
     artifactDigestHex: string;
     seed: number;
     startSceneId: string;
@@ -152,7 +153,7 @@ export function createInTurnEvidenceCache(currentReview?: () => import("@pressma
         cached,
         reuseReq.evidenceOutDir,
         reuseReq.evidenceBaseDir,
-        { profile: reuseReq.profile, ...(currentReview ? { currentReview } : {}), ...(cached.grant ? { signal: cached.grant } : {}) },
+        { profile: reuseReq.profile, sourceRev: cached.preparedSourceDigest, ...(reuseReq.currentReview || currentReview ? { currentReview: reuseReq.currentReview ?? currentReview! } : {}), ...(cached.grant ? { signal: cached.grant } : {}) },
       );
       return cached.grant?.aborted || closed ? null : relocated;
     },

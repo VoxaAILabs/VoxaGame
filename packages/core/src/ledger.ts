@@ -364,6 +364,8 @@ export function canReuseParentEvidenceForDesignProbes(
   baseline?: Pick<DesignConstraints, "experienceProbe" | "regressionProbes" | "terminalPlaytest"> | null,
 ): boolean {
   return (
+    canonicalJson(candidate && "actionProbes" in candidate ? candidate.actionProbes ?? [] : []) ===
+      canonicalJson(baseline && "actionProbes" in baseline ? baseline.actionProbes ?? [] : []) &&
     canonicalJson(candidate?.experienceProbe ?? null) === canonicalJson(baseline?.experienceProbe ?? null) &&
     canonicalJson(candidate?.regressionProbes ?? []) === canonicalJson(baseline?.regressionProbes ?? []) &&
     canonicalJson(candidate?.terminalPlaytest ?? null) === canonicalJson(baseline?.terminalPlaytest ?? null)
@@ -2844,7 +2846,7 @@ export class LocalLedger {
     return manifest;
   }
 
-  verifyVisualReviewManifestFiles(evidence: PlaytestEvidence, attemptId?: string): VisualReviewEvidenceManifest | undefined {
+  verifyVisualReviewManifestFiles(evidence: PlaytestEvidence, attemptId?: string, sourceRev?: string): VisualReviewEvidenceManifest | undefined {
     const manifest = this.verifyVisualReviewFrameFiles(evidence, attemptId);
     const verdict = evidence.visualCriticVerdict;
     const explicitVisualPassed =
@@ -2868,6 +2870,28 @@ export class LocalLedger {
 
     if (!manifest) {
       throw new PromotionGateError("Missing visual review evidence manifest for visual critic verdict");
+    }
+    if (verdict.coverage) {
+      const replay = evidence.experienceReview;
+      type Run = { action: string; basis: string; status: string; planDigestHex: string; mode: string; viewportId: string;
+        frames: { sha256Hex: string; crop?: { sha256Hex: string } | undefined }[] };
+      const actions = (replay as { actions?: Run[] } | undefined)?.actions ?? [];
+      const available = new Set([
+        ...manifest.frames.map(f => f.sha256Hex),
+        ...replay?.views.flatMap(v => v.frames.map(f => f.sha256Hex)) ?? [],
+        ...actions.flatMap(a => a.frames.flatMap(f => [f.sha256Hex, f.crop?.sha256Hex])),
+      ]);
+      if (sourceRev && verdict.coverage.sourceRev !== sourceRev) throw new PromotionGateError("Review sourceRev mismatch");
+      for (const item of verdict.coverage.items) {
+        const seq = item.sequence;
+        if (item.digests.some(d => !available.has(d)) || (seq &&
+            (!replay || !("sourceRev" in replay) || replay.sourceRev !== verdict.coverage.sourceRev ||
+              !actions.some(a => a.basis === "declared" && a.status === "observed" && a.action === (item.during ?? item.quote) &&
+                a.planDigestHex === seq.planDigestHex && a.mode === seq.mode && a.viewportId === seq.viewport &&
+                canonicalJson(item.during ? [a.frames[1]?.sha256Hex] : a.frames.map(f => f.sha256Hex)) === canonicalJson(item.digests))))) {
+          throw new PromotionGateError("Visual observation does not match captured evidence");
+        }
+      }
     }
     const { contentHash, rawHash } = computeVisualReviewManifestHashes(manifest);
     if (verdict.evidenceManifestHash !== contentHash && verdict.evidenceManifestHash !== rawHash) {
@@ -3335,7 +3359,8 @@ export class LocalLedger {
       throw new PromotionGateError(`Full ship verification rejected v${params.revision.revision}: ${detail}`);
     }
     this.verifyVisualAssessmentFiles(evidence, params.attemptId);
-    const manifest = this.verifyVisualReviewManifestFiles(evidence, params.attemptId);
+    const manifest = this.verifyVisualReviewManifestFiles(evidence, params.attemptId,
+      params.revision.artifactSourceRev ?? params.revision.sourceRev);
     this.verifyUiCraftFiles(evidence, profile, params.attemptId);
     this.verifyTerminalFrames(evidence, profile, params.attemptId);
     return {
@@ -3842,7 +3867,7 @@ export class LocalLedger {
     }
 
     this.verifyVisualAssessmentFiles(evidence, params.reuseParentEvidence ? undefined : params.attemptId);
-    this.verifyVisualReviewManifestFiles(evidence);
+    this.verifyVisualReviewManifestFiles(evidence, undefined, params.reuseParentEvidence ? undefined : params.sourceRev);
     this.verifyUiCraftFiles(evidence, effectiveProfile, params.reuseParentEvidence ? undefined : params.attemptId);
     this.verifyTerminalFrames(evidence, effectiveProfile, params.reuseParentEvidence ? undefined : params.attemptId);
 
@@ -4575,6 +4600,7 @@ export class LocalLedger {
     newEvidenceId?: string;
     /** An explicit author retry is bound to this already reviewed baseline. */
     retryEvidenceId?: string;
+    expectedEvidenceId?: string;
     attemptId?: string;
     lease?: { leaseId: string; workerEpoch: number };
   }): { revision: RevisionRecord; evidence: PlaytestEvidence } {
@@ -4613,6 +4639,9 @@ export class LocalLedger {
         throw new PromotionGateError(
           `Cannot attach visual critic verdict to v${params.revision}: verdict artifactDigestHex (${verdict.artifactDigestHex}) does not match revision (${rev.artifactDigestHex})`,
         );
+      }
+      if (params.expectedEvidenceId !== undefined && rev.evidenceId !== params.expectedEvidenceId) {
+        throw new LedgerConflictError("Visual evidence changed during review");
       }
       if (params.retryEvidenceId !== undefined && rev.evidenceId !== params.retryEvidenceId) {
         throw new LedgerConflictError("Refinement evidence changed before retry");
@@ -4655,7 +4684,7 @@ export class LocalLedger {
           : {}),
       });
 
-      this.verifyVisualReviewManifestFiles(nextEvidence);
+      this.verifyVisualReviewManifestFiles(nextEvidence, undefined, rev.sourceRev);
       // Preserve the workbench binding only after normal gate, digest, CAS and file checks.
       // A changed verdict, status or payload still requires a new immutable record.
       if (params.retryEvidenceId === rev.evidenceId && verdict.decision === "needs_targeted_refinement" &&
@@ -4690,15 +4719,20 @@ export class LocalLedger {
   getVerifiedVisualCriticEvidenceForDigest(
     projectId: string,
     artifactDigestHex: string,
+    sourceRev?: string,
   ): { evidence: PlaytestEvidence; verdict: VisualCriticVerdict; manifest?: VisualReviewEvidenceManifest } | null {
     const rows = this.db
       .prepare(
-        `SELECT evidence_json
-         FROM playtest_evidence
-         WHERE project_id = ? AND artifact_digest_hex = ?
-         ORDER BY created_at DESC`,
+        `SELECT e.evidence_json
+         FROM playtest_evidence e
+         WHERE e.project_id = ? AND e.artifact_digest_hex = ?
+           AND (? IS NULL OR EXISTS (
+             SELECT 1 FROM revisions r WHERE r.project_id = e.project_id
+               AND r.source_rev = ? AND r.evidence_id = e.evidence_id
+           ))
+         ORDER BY e.created_at DESC, e.rowid DESC`,
       )
-      .all(projectId, artifactDigestHex) as Array<{ evidence_json: string }>;
+      .all(projectId, artifactDigestHex, sourceRev ?? null, sourceRev ?? null) as Array<{ evidence_json: string }>;
     for (const row of rows) {
       try {
         const ev = PlaytestEvidenceSchema.parse(JSON.parse(row.evidence_json));
@@ -4706,7 +4740,7 @@ export class LocalLedger {
         if (!verdict || verdict.artifactDigestHex !== artifactDigestHex) continue;
         if (verdict.decision !== "visual_passed") continue;
         if (!evaluateVisualCriticGate(verdict).passed) continue;
-        this.verifyVisualReviewManifestFiles(ev);
+        this.verifyVisualReviewManifestFiles(ev, undefined, sourceRev);
         // Background reviewers consume singular manifests only. Ship checks use the current revision.
         const manifest = ev.visualReviewManifests ? undefined : reviewManifestForEvidence(ev);
         return {

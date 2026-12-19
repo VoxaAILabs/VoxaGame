@@ -498,7 +498,7 @@ export interface TurnOrchestratorDeps {
   /** Pass the verified loop and choices to the host separately from the executor's IPC payload. */
   playtest: Omit<PlaytestExecutor, "run"> & {
     run(params: Parameters<PlaytestExecutor["run"]>[0],
-      design?: Pick<DesignConstraints, "coreLoop" | "keyChoices">): Promise<PlaytestEvidence>;
+      design?: Pick<DesignConstraints, "coreLoop" | "keyChoices" | Extract<keyof DesignConstraints, "actionProbes">>): Promise<PlaytestEvidence>;
   };
   /** Optional shared compilation receipt provider injected by the host (replaces separate validate+build). */
   compilationProvider?: OrchestratorCompilationProvider;
@@ -1854,7 +1854,7 @@ export class TurnOrchestrator {
           const rawEvidence =
             reusedEvidence ??
             (await this.deps.playtest.run({
-              artifact: sealedArtifact,
+              artifact: { ...sealedArtifact, builtFromSourceRev: sourceRev },
               profile: candidateProfile,
               seed,
               startSceneId,
@@ -1862,7 +1862,10 @@ export class TurnOrchestrator {
               evidenceBaseDir: this.deps.store.storeRoot,
               fastSmoke: isFastTweak,
               ...(options?.signal ? { signal: options.signal } : {}),
-            }, candidateDesign && { coreLoop: candidateDesign.coreLoop, keyChoices: candidateDesign.keyChoices }));
+            }, candidateDesign && {
+              coreLoop: candidateDesign.coreLoop, keyChoices: candidateDesign.keyChoices,
+              ...("actionProbes" in candidateDesign ? { actionProbes: candidateDesign.actionProbes } : {}),
+            }));
           reusedCandidatePlaytest = Boolean(reusedEvidence);
           const reusedFullVerified = Boolean(
             reusedEvidence && reusedEvidence.verificationLevel === "gameplay_verified",
@@ -2446,6 +2449,7 @@ export class TurnOrchestrator {
         priorVerdict &&
         evidence.artifactDigestHex === rev.artifactDigestHex &&
         currentEvidence.artifactDigestHex === rev.artifactDigestHex &&
+        (!priorVerdict.coverage || priorVerdict.coverage.sourceRev === (rev.artifactSourceRev ?? rev.sourceRev)) &&
         priorVerdict.artifactDigestHex === rev.artifactDigestHex
       ) {
         const priorManifest = reviewManifestForEvidence(currentEvidence);
@@ -2474,6 +2478,8 @@ export class TurnOrchestrator {
                   : resolveVisualDeliveryStatus(currentEvidence, candidateProfile);
               evidence = PlaytestEvidenceSchema.parse({
                 ...evidence,
+                ...(priorVerdict.coverage && priorVerdict.experienceReviewHash && !evidence.experienceReview
+                  ? { experienceReview: currentEvidence.experienceReview } : {}),
                 visualCriticVerdict: priorVerdict,
                 visualDeliveryStatus: preservedStatus,
                 ...(evidence.visualAssessment

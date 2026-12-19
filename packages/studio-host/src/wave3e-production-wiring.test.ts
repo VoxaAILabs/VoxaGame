@@ -1,3 +1,4 @@
+import { briefRequirements } from "./verification/visual-critic.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -698,6 +699,13 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
   return { host, dir, ids, submit, cleanup };
 }
 
+function visibleOutcomes(prompt: string) {
+  return briefRequirements(prompt).map(({ id, text }) => ({
+    sourceId: id, quote: text, kind: "visual", frames: ["Frame 1"],
+    status: "seen", observation: "The main silhouette is visible against the horizon.",
+  }));
+}
+
 // Exercise the built-in isolated author, not the onTargetedRefinementRound shortcut.
 // Only the model replies and renderer observations are simulated. Build, asset jobs,
 // evidence relocation, comparison, publication and project storage run on the real Host.
@@ -970,6 +978,7 @@ describe("Background refinement promotion", () => {
                 targetSlotOrModule: "street-lamp-hero", reproducibleCheck: "Look at the street",
               }],
               unmetUserRequirements: passed || needsEdit || fallback || deep ? [] : ["Detailed street lamps"],
+              observations: visibleOutcomes(packet.originalPrompt),
               decision: passed && !floor ? "visual_passed" : scenario === "single regression" ? "rejected_regression" : "needs_targeted_refinement",
             };
           },
@@ -1990,6 +1999,7 @@ describe("Background refinement promotion", () => {
               regionHint: "Center", targetSlotOrModule: "foreground", reproducibleCheck: "Inspect main action frame",
             }],
             unmetUserRequirements: [],
+            observations: visibleOutcomes(packet.originalPrompt),
             decision: passed ? "visual_passed" : "needs_targeted_refinement",
           };
         },
@@ -3078,7 +3088,7 @@ describe("Managed 3D model replacement dual-viewport usage evidence & cold-edit 
         visualCriticAdapter: {
           modelId: "blind-model",
           requiresDualViewport: true,
-          async evaluateBlindFrames() {
+          async evaluateBlindFrames(packet) {
             reviewCalls += 1;
             const passed = reviewCalls >= 2;
             const score = passed ? 91 : 58;
@@ -3105,6 +3115,7 @@ describe("Managed 3D model replacement dual-viewport usage evidence & cold-edit 
                 reproducibleCheck: "Inspect lamp in desktop and mobile views",
               }],
               unmetUserRequirements: passed ? [] : ["Sharper lamp silhouette"],
+              observations: visibleOutcomes(packet.originalPrompt),
               decision: passed ? "visual_passed" : "needs_targeted_refinement",
             };
           },

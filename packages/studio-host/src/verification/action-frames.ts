@@ -8,6 +8,8 @@ export interface CheckedAction {
   id: string;
   action: string;
   viewportId: string;
+  width?: number;
+  height?: number;
   mode?: string;
   basis: string;
   status: string;
@@ -57,7 +59,7 @@ export function observedSequence(action: CheckedAction) {
  * devices or local detail. Never allocate a label for dropped or repeated bytes. */
 export function numberedActionFrames(originals: readonly Original[], checked: CheckedExperience) {
   const runs = actionRuns(checked);
-  if (!runs.length) return numberedReplayFrames<Sample>(originals, checked.frames);
+  if (!runs.some(run => run.status === "observed" && run.basis === "declared")) return numberedReplayFrames<Sample>(originals, checked.frames);
   const samples: Sample[] = [];
   const seen = new Set(originals.flatMap(o => o.bytes ? [sha256Hex(o.bytes)] : []));
   let remaining = MAX_VISUAL_REVIEW_BYTES - originals.reduce((n, o) => n + o.byteLength, 0);
@@ -95,4 +97,37 @@ export function numberedActionFrames(originals: readonly Original[], checked: Ch
     for (const sample of checked.frames) if (sample.role === role) admit([sample]);
   }
   return numberedReplayFrames(originals, samples);
+}
+
+/** One matched sample per action first. Compare only complete observations
+ * of the same input plan and viewport with overlapping phase brackets. */
+export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
+  quotes: readonly string[], limit: number) {
+  const pairs: { quote: string; role: string; viewport: string; a: Buffer; b: Buffer }[] = [];
+  const seenA = new Set<string>(), seenB = new Set<string>();
+  let remaining = MAX_VISUAL_REVIEW_BYTES;
+  for (const pass of [0, 1, 2]) {
+    for (const quote of new Set(quotes)) {
+      if (pairs.length >= limit) return pairs;
+      for (const left of actionRuns(a)) {
+        if (left.action !== quote) continue;
+        const right = actionRuns(b).filter(r => r.action === quote && r.mode === left.mode &&
+          r.viewportId === left.viewportId && r.planDigestHex === left.planDigestHex);
+        if (right.length !== 1) continue;
+        const first = observedSequence(left), second = observedSequence(right[0]!);
+        const role = left.mode === "discrete" ? ["after", "before"][pass] : ["peak", "after", "before"][pass];
+        const x = first?.find(f => f.role === role), y = second?.find(f => f.role === role);
+        if (!x || !y || !role || Math.abs(x.atMs - y.atMs) > x.uncertaintyMs + y.uncertaintyMs ||
+            x.bytes.byteLength + y.bytes.byteLength > remaining) continue;
+        const ha = sha256Hex(x.bytes), hb = sha256Hex(y.bytes);
+        if (seenA.has(ha) || seenB.has(hb)) continue;
+        pairs.push({ quote, role, viewport: left.viewportId, a: x.bytes, b: y.bytes });
+        seenA.add(ha);
+        seenB.add(hb);
+        remaining -= x.bytes.byteLength + y.bytes.byteLength;
+        break;
+      }
+    }
+  }
+  return pairs;
 }

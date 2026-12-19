@@ -21,6 +21,7 @@ import {
   defaultDeepCreationBudget,
   deriveVisualDeliveryState,
   evaluateVisualCriticGate,
+  openVisualTargets,
   isCreationJobDeliverable,
   shouldStopRefinementLoop,
   type ActiveAssetJobSnapshot,
@@ -314,7 +315,16 @@ export function buildTargetedRefinementPlan(params: {
     id: /^WebGPU backend/.test(text) ? "backend.webgpu" : /^Blender pipeline/.test(text)
       ? "pipeline.blender" : /^Frame rate/.test(text) ? "performance.frame_rate" : "constraint-" + sha256Hex(text).slice(0, 16), text,
   }));
-  const fixPromptDirectives = machineTasks.slice(0, 12).map(({ id, text }) => ("[" + id + "] " + text).slice(0, 600));
+  const targets = openVisualTargets(parsed.coverage);
+  const fixPromptDirectives = targets.slice(0, 8).map(t => {
+    const next = t.status === "defect" ? "Repair the visible defect, then repeat the original check" :
+      t.during ? "Inspect " + t.aspect + " at the peak of " + t.during + ". Repair the responsible geometry, materials or motion as appropriate, then repeat the same input" :
+      t.kind === "action" ? "Replay first. Add or correct actionProbes with this exact action quote and a verifiable outcome. Fix implementation if needed" :
+        "Capture a clear native view before deciding whether to change the subject";
+    return ("[" + t.id + "] " + next + ". " + t.quote + " — " + t.observation).slice(0, 600);
+  });
+  fixPromptDirectives.push(...machineTasks.slice(0, Math.min(12, 16 - fixPromptDirectives.length))
+    .map(({ id, text }) => ("[" + id + "] " + text).slice(0, 600)));
   for (const defect of topDefects) {
     if (fixPromptDirectives.length >= 16) break;
     const budgetPart = defect.fixBudgetHint ? ` (budget: ${defect.fixBudgetHint})` : "";
@@ -331,7 +341,7 @@ export function buildTargetedRefinementPlan(params: {
   return TargetedRefinementPlanSchema.parse({
     roundIndex: clampedRoundIndex,
     maxRounds: clampedMaxRounds,
-    unmetRequirementIds: dedupeStrings([...machineTasks.map(r => r.id), ...(parsed.unmetRequirementIds ?? [])]).slice(0, 128),
+    unmetRequirementIds: dedupeStrings([...targets.map(t => t.id), ...machineTasks.map(r => r.id), ...(parsed.unmetRequirementIds ?? [])]).slice(0, 128),
     selectedDefectIds: topDefects.map((d) => d.defectId),
     fixPromptDirectives,
     baselineArtifactDigestHex: parsed.artifactDigestHex,
@@ -395,6 +405,11 @@ export function shouldAdoptRefinedCandidate(
   if (candidate.artifactDigestHex === baseline.artifactDigestHex || !pairwise || pairwise.candidateAId === pairwise.candidateBId || pairwise.winner !== "B" ||
       !(pairwise.scoreDelta > 0) || candidate.overallScore < baseline.overallScore) {
     return reject("no blind A/B win with a non-decreasing score.");
+  }
+  if (baseline.coverage && (baseline.coverage.intentDigestHex !== candidate.coverage?.intentDigestHex ||
+      baseline.coverage.items.some(old => old.kind !== "context" &&
+        !candidate.coverage?.items.some(t => t.id === old.id && (old.status !== "seen" || t.status === "seen"))))) {
+    return reject("previously established visual requirement lost or regressed.");
   }
   // A legacy observation has no stable identity. Never infer equivalence from the number of lines.
   const previous = new Set(baseline.unmetRequirementIds ?? []);
@@ -1029,7 +1044,9 @@ export function recordCreationJobVisualCriticVerdict(
   const selectedDefects = selectTopVisualDefects(verdict);
   const reviewDefects = convertCriticDefectsToReviewDefects(verdict.defects, verdict.confidence);
   const machineGaps = creationMachineGaps(parsedReceipt);
-  const nextUnmet = boundedRequirements([...machineGaps, ...verdict.unmetUserRequirements]);
+  const nextUnmet = boundedRequirements([...machineGaps, ...openVisualTargets(verdict.coverage).map(t =>
+    [t.status === "defect" ? "需修正" : t.status === "unverifiable" ? "无法验证" : "未观察", t.quote, t.observation].join(" ")),
+    ...verdict.unmetUserRequirements]);
   const nextDraftRevision = options.activeDraftRevision ?? parsedReceipt.activeDraftRevision;
 
   // 1. Pending / unavailable critic: preserve active playable draft without faking pass.
