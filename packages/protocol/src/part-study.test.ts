@@ -28,4 +28,12 @@ describe("part study observations", () => {
       expect(PartStudySchema.safeParse({ ...base, parts }).success).toBe(false);
     }
   });
+  it("measures screen change without inferring patch persistence", () => {
+    const moved = { ...p, bounds: [.2, .2, .8, .6] as typeof p.bounds };
+    const patch = { ...p, key: "p22335577", cues: ["patch"] as typeof p.cues };
+    const rows = rankPartStudies([{ ...base, parts: [p, patch] }, { ...base, parts: [moved, patch] }]);
+    expect(rows.find(r => r.key === p.key)?.displacement).toBeCloseTo(.1);
+    expect(rows.find(r => r.key === p.key)?.residency).toBe(1);
+    expect(rows.filter(r => r.key === patch.key).map(r => r.seen)).toEqual([1, 1]);
+  });
 });

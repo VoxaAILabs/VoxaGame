@@ -29,28 +29,46 @@ const SEGMENT_VISIBLE = String.raw`
           return cursor <= (idx || pos).count;
         }) && cursor === (idx || pos).count && first%3 === 0;
       }
-      let range = 0;
-      const welds = new Map();
+      let range = 0, floor = 0;
+      const welds = new Uint32Array(2 ** Math.ceil(Math.log2(length*6)));
       const coords = new Int32Array(3);
       const bits = new Float32Array(coords.buffer);
+      // A translated Float32 seam can straddle zero by a few ulps of the
+      // original dimension. Snap only that near-zero band, relative to the draw.
+      let magnitude = 0;
+      for (let i=first; i<end; i+=Math.ceil((end-first)/24)) {
+        const j = idx ? idx.getX(i) : i;
+        magnitude = Math.max(magnitude,Math.abs(pos.getX(j)),Math.abs(pos.getY(j)),Math.abs(pos.getZ(j)));
+      }
+      const snap = v => Math.abs(v) <= magnitude * 1.2e-7 ? 0 : v;
       for (let tri = 0; tri < length; tri++) {
         roots[tri] = tri;
         const start = first + tri*3;
         if (accepted && start >= ranges[range].start + ranges[range].count) {
           while (start >= ranges[range].start + ranges[range].count) ++range;
-          welds.clear();
+          floor = tri*3;
         }
         for (let j=0;j<3;++j) {
           const vertex = idx ? idx.getX(start+j) : start+j;
-          bits[0] = pos.getX(vertex) || 0; bits[1] = pos.getY(vertex) || 0; bits[2] = pos.getZ(vertex) || 0;
-          const hash = mix(mix(mix(2166136261,coords[0]),coords[1]),coords[2]);
-          const last = welds.get(hash);
-          if (last === undefined) { welds.set(hash,tri*3+j); continue; }
-          const previous = idx ? idx.getX(first+last) : first+last;
-          if (previous !== vertex && (pos.getX(previous) !== pos.getX(vertex) ||
-            pos.getY(previous) !== pos.getY(vertex) || pos.getZ(previous) !== pos.getZ(vertex))) continue;
-          const x = find(tri), y = find(Math.floor(last/3));
-          if (x !== y) roots[Math.max(x,y)] = Math.min(x,y);
+          bits[0] = snap(pos.getX(vertex)); bits[1] = snap(pos.getY(vertex)); bits[2] = snap(pos.getZ(vertex));
+          // Diffuse the sign bit between axes. Mirrored vertices often share
+          // every other bit. Always check the actual coordinates on collision.
+          let hash = 2166136261;
+          for (let axis = 0; axis < 3; ++axis) {
+            hash = mix(hash,coords[axis]); hash ^= hash >>> 16;
+          }
+          for (let probe=0; ; ++probe) {
+            if (probe >= 32) { partial = true; return null; }
+            const slot = (hash+probe) & (welds.length-1);
+            const last = welds[slot]-1;
+            if (last < floor) { welds[slot]=tri*3+j+1; break; }
+            const previous = idx ? idx.getX(first+last) : first+last;
+            if (previous !== vertex && (snap(pos.getX(previous)) !== snap(pos.getX(vertex)) ||
+              snap(pos.getY(previous)) !== snap(pos.getY(vertex)) || snap(pos.getZ(previous)) !== snap(pos.getZ(vertex)))) continue;
+            const x = find(tri), y = find(Math.floor(last/3));
+            if (x !== y) roots[Math.max(x,y)] = Math.min(x,y);
+            break;
+          }
         }
       }
       let split = false;
@@ -67,12 +85,15 @@ const SEGMENT_VISIBLE = String.raw`
     function region(id, start, graph) {
       const ref = draws[id];
       const key = mix(ref.path,start);
-      if (!indices.has(key)) {
-        indices.set(key,regions.length);
-        regions.push({id,key,graph,depths:[],faces:new Map(),edges:0,hits:0,
+      // A hash is only an external correlation hint. Never combine distinct
+      // observed owners solely because their short keys collide.
+      const identity = id + ":" + start;
+      if (!indices.has(identity)) {
+        indices.set(identity,regions.length);
+        regions.push({id,key,graph,start,depths:[],faces:new Map(),edges:0,hits:0,
           l:w,t:h,r:0,b:0,layered:false,adjacent:false});
       }
-      return indices.get(key);
+      return indices.get(identity);
     }
     for (let i=0;i<n;i++) {
       const id = owner[i];
@@ -103,6 +124,12 @@ const SEGMENT_VISIBLE = String.raw`
 
 const SUMMARIZE_VISIBLE = String.raw`
     const depths = [];
+    const behind = (i,other) => {
+      if (!other.graph || layered[i] || back.owner[i] !== other.id ||
+          !(back.z[i] > z[i] && back.z[i] < z[i]*1.05)) return false;
+      const first = draws[other.id].item.first;
+      return other.graph.roots[(back.face[i]-first)/3] === other.start;
+    };
     const focus = point ? Math.min(h-1,Math.floor(point.y*h))*w + Math.min(w-1,Math.floor(point.x*w)) : -1;
     for (let i=0;i<n;i++) {
       const label = labels[i];
@@ -113,6 +140,7 @@ const SUMMARIZE_VISIBLE = String.raw`
       row.l = Math.min(row.l,x); row.t = Math.min(row.t,y);
       row.r = Math.max(row.r,x+1); row.b = Math.max(row.b,y+1);
       if (layered[i]) row.layered = true;
+      if (solid.cut[i]) row.clipped = true;
       if (i === focus) row.hits++;
       let edge = !x || !y || x===w-1 || y===h-1;
       for (const k of [i-w,i+w,i-1,i+1]) {
@@ -120,7 +148,12 @@ const SUMMARIZE_VISIBLE = String.raw`
         edge = true;
         // A neighbouring visible surface at similar depth is an inspection
         // hint only. Internal mesh intersections have no visible samples here.
-        if (labels[k]>=0 && Math.abs(z[k]-z[i]) < Math.min(z[i],z[k])*.05) row.adjacent = true;
+        if (labels[k]>=0 && Math.abs(z[k]-z[i]) < Math.min(z[i],z[k])*.05) {
+          row.adjacent = true;
+          // Both surfaces must win on screen and both must be observed behind
+          // each other on adjacent rays. Buried overlaps alone cannot do this.
+          if (behind(i,regions[labels[k]]) && behind(k,row)) row.switches = true;
+        }
       }
       if (edge) row.edges++;
     }
@@ -129,16 +162,18 @@ const SUMMARIZE_VISIBLE = String.raw`
     const round = v => Number(v.toFixed(6));
     const candidates = [];
     for (const row of regions) {
-      const {item,clipped} = draws[row.id], count = row.depths.length;
+      const {item} = draws[row.id], count = row.depths.length;
       const share = count/n, distance = median(row.depths);
       if (!(distance > 0 && Number.isFinite(distance))) continue;
       const cues = [...item.cues];
       if (row.graph?.accepted) cues.push("range-hint");
       if (row.graph?.split) cues.push("island");
+      if (!row.graph) cues.push("patch");
       if (row.hits) cues.push("input");
       if (row.layered) cues.push("layered");
-      if (clipped) cues.push("near-clipped");
+      if (row.clipped) cues.push("near-clipped");
       if (row.adjacent) cues.push("neighbour");
+      if (row.switches) cues.push("depth-switch");
       if (!row.l || !row.t || row.r===w || row.b===h) cues.push("edge-clipped");
       const bounds = [row.l/w,row.t/h,row.r/w,row.b/h].map(round);
       const dominantFace = Math.max(...row.faces.values()) / count;
@@ -149,8 +184,9 @@ const SUMMARIZE_VISIBLE = String.raw`
       const contour = row.edges/(row.edges+Math.sqrt(n));
       const mass = presence*(.34 + .14*dominantFace) + .17*proximity + .09*contour +
         (item.linked ? .13:0) + (item.focal ? .035:0) + (item.moving ? .04:0);
+      // A depth switch is common at intentional joints. Keep it descriptive.
       const priority = round(Math.min(1, mass + (row.hits ? .55:0)));
-      candidates.push({family:item.path, part:{
+      candidates.push({family:item.g, part:{
         key:"p"+row.key.toString(16).padStart(8,"0"), cues,bounds,share:round(share),
         distance:Number(distance.toPrecision(5)), visibleTriangles:row.faces.size,
         dominantFace:round(dominantFace), edgeShare:round(row.edges/count), priority
@@ -166,8 +202,15 @@ const SUMMARIZE_VISIBLE = String.raw`
       seen.set(family,rank+1);
     }
     candidates.sort((a,b) => b.part.priority-a.part.priority || b.part.share-a.part.share);
-    const parts = candidates.slice(0,16).map(c=>c.part);
-    return parts.length ? { version:1, method:"depth-grid", partial, parts } : null;
+    const keys = new Set();
+    const parts = [];
+    for (const {part} of candidates) {
+      if (keys.has(part.key)) { partial = true; continue; }
+      keys.add(part.key);
+      parts.push(part);
+      if (parts.length === 16) break;
+    }
+    return parts.length ? { version:1, method:"depth-grid", grid:[w,h], partial, parts } : null;
 `;
 
 /**
@@ -267,11 +310,12 @@ export const STUDY_SUBMITTED_PARTS = String.raw`((entry, renderer, list, point) 
     // work (many full-screen triangles can cost more than a large offscreen mesh).
     // Process camera children early, then near and small draws before large batches.
     const cost = item => (item.end - item.first) * item.instanceCount;
-    items.sort((a,b) => Number(b.linked) - Number(a.linked) || Number(a.layer) - Number(b.layer) ||
+    items.sort((a,b) => Number(cost(a)>1200000) - Number(cost(b)>1200000) ||
+      Number(b.linked) - Number(a.linked) || Number(a.layer) - Number(b.layer) ||
       cost(a) - cost(b) || Math.abs(a.matrix.elements[14]) - Math.abs(b.matrix.elements[14]));
-    const buffer = () => ({z:new Float32Array(n).fill(Infinity),
+    const buffer = () => ({z:new Float32Array(n).fill(Infinity), cut:new Uint8Array(n),
       owner:new Int32Array(n).fill(-1), face:new Int32Array(n)});
-    const solid = buffer(), overlay = buffer(), draws = [];
+    const solid = buffer(), overlay = buffer(), back = buffer(), draws = [];
     let verticesLeft = 1200000, fragmentsLeft = 4000000, poseLeft = 60000;
     const point3 = () => ({x:0,y:0,z:0,u:0,v:0,t:0});
     const a = point3(), b = point3(), c = point3(), d = point3(), e = point3();
@@ -286,7 +330,7 @@ export const STUDY_SUBMITTED_PARTS = String.raw`((entry, renderer, list, point) 
       r.x = p.x + t * (q.x - p.x); r.y = p.y + t * (q.y - p.y); r.z = near;
       project(r);
     };
-    let target, side, draw;
+    let target, side, draw, clipped;
     const raster = (p,q,r,face) => {
       const x0 = Math.max(0, Math.ceil(Math.min(p.u,q.u,r.u) - .5));
       const x1 = Math.min(w-1, Math.floor(Math.max(p.u,q.u,r.u) - .5));
@@ -306,10 +350,19 @@ export const STUDY_SUBMITTED_PARTS = String.raw`((entry, renderer, list, point) 
           if (s < 0 || t < 0 || s+t > 1) continue;
           const value = p.t + s*(q.t-p.t) + t*(r.t-p.t);
           const depth = perspective ? 1/value : value, cell = y*w+x;
-          if (depth > 0 && depth <= far && depth < target.z[cell]) {
+          if (!(depth > 0 && depth <= far)) continue;
+          if (depth < target.z[cell]) {
+            if (target === solid) {
+              back.z[cell] = target.z[cell];
+              back.owner[cell] = target.owner[cell];
+              back.face[cell] = target.face[cell];
+            }
             target.z[cell] = depth;
             target.owner[cell] = draw;
             target.face[cell] = face;
+            target.cut[cell] = clipped ? 1 : 0;
+          } else if (target === solid && depth < back.z[cell]) {
+            back.z[cell] = depth; back.owner[cell] = draw; back.face[cell] = face;
           }
         }
       }
@@ -359,14 +412,14 @@ export const STUDY_SUBMITTED_PARTS = String.raw`((entry, renderer, list, point) 
         verticesLeft -= stop-first;
         if (pose) poseLeft -= stop-first;
         draw = draws.length;
-        draws.push({item, path: mix(item.path,instance), stop, clipped:false});
+        draws.push({item, path: mix(item.path,instance)});
         for (let i = first; i+2 < stop && fragmentsLeft >= 0; i+=3) {
           vertex(i,a); vertex(i+1,b); vertex(i+2,c);
           if (a.z < near && b.z < near && c.z < near || a.z > far && b.z > far && c.z > far) continue;
           const mask = (a.z >= near ? 1:0) | (b.z >= near ? 2:0) | (c.z >= near ? 4:0);
+          clipped = mask !== 7;
           if (mask === 7) raster(a,b,c,i);
           else if (mask) {
-            draws[draw].clipped = true;
             if (mask === 1 || mask === 6) clip(a,b,c,i);
             if (mask === 2 || mask === 5) clip(b,c,a,i);
             if (mask === 4 || mask === 3) clip(c,a,b,i);
@@ -384,6 +437,7 @@ export const STUDY_SUBMITTED_PARTS = String.raw`((entry, renderer, list, point) 
         layered[i] = 1;
         if (solid.owner[i] < 0) {
           solid.owner[i] = overlay.owner[i]; solid.face[i] = overlay.face[i]; solid.z[i] = overlay.z[i];
+          solid.cut[i] = overlay.cut[i];
         }
       }
       if (solid.owner[i] >= 0 && draws[solid.owner[i]].item.m.colorWrite !== false) active.add(solid.owner[i]);
