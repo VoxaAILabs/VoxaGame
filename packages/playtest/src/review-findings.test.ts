@@ -49,3 +49,29 @@ it("does not upgrade idle animation, missing captures or self-reported outcomes"
   expect(gaps.find(f=>f.aspect==="pacing")!.status).toBe("insufficient");
   expect(gaps.find(f=>f.aspect==="skip")!.status).toBe("insufficient");
 });
+
+it("keeps missing assertions and unobservable omitted outcomes inconclusive", () => {
+  const data = example();
+  data.assertions.length = 0;
+  expect(reviewFindings(data).find(f => f.aspect === "feedback")!.status).toBe("insufficient");
+  const alt = example();
+  const outcome = alt.view.frames.find(f => f.role === "alternative")!;
+  outcome.phase = outcome.tick = null;
+  outcome.changes = [];
+  expect(reviewFindings(alt).find(f => f.aspect === "skip")!.status).toBe("insufficient");
+});
+
+it("does not attribute state drift to identical controls or a missing alternative state", () => {
+  const data = example();
+  data.omitted = false;
+  const outcome = data.view.frames.find(f => f.role === "alternative")!;
+  outcome.changes.push({ name: "wind", from: 0, to: 1 });
+  expect(reviewFindings(data).find(f => f.aspect === "choice")!.status).toBe("insufficient");
+  data.view.inputs.at(-1)!.control = "Enter";
+  data.distinctInputs = true;
+  expect(reviewFindings(data).find(f => f.aspect === "choice")!.status).toBe("insufficient");
+  outcome.phase = "failed";
+  expect(reviewFindings(data).find(f => f.aspect === "choice")!.status).toBe("observed");
+  outcome.phase = outcome.tick = null;
+  expect(reviewFindings(data).find(f => f.aspect === "choice")!.status).toBe("insufficient");
+});

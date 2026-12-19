@@ -13,7 +13,8 @@ export function reviewClockScript(mode: ExperienceReviewRequest["audio"]) {
       let active = false, serial = 0, began = 0, step = 0;
       const listen = e => {
         if (!active || !e.isTrusted || e.repeat) return;
-        inputs.push({ step, atMs: now(), control: e.type === "keydown" ? e.code :
+        inputs.push({ step, atMs: now(),
+          ...(e.type === "pointerdown" ? { point: [e.clientX, e.clientY] } : {}), control: e.type === "keydown" ? e.code :
           e.pointerType === "touch" ? "touch" : "mouse" });
       };
       window.addEventListener("keydown", listen, true);

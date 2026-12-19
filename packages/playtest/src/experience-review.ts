@@ -168,13 +168,15 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
       await replay(true);
       await capture("repeat");
     }
-    const report = await session.evaluate<{ inputs: Input[]; windows: unknown }>(
+    const report = await session.evaluate<{ inputs: (Input & { point?: [number, number] })[]; windows: unknown }>(
       "(() => { window.__PRESSMAKE_HOST_AUDIO_PROBE__?.read(); return window.__pmReviewClock.finish() })()");
     const zero = report.inputs[0]?.atMs;
     if (zero === undefined || !Number.isFinite(zero)) throw Error("No trusted input delivered");
     const inputs = report.inputs.map(({ control, atMs, step }) => ({ run, step, control, atMs: atMs - zero }));
     await session.drainPendingChecks?.();
     return {
+      // Compare the actual delivered controls locally. Do not send coordinates or raw clocks to the reviewer.
+      controls: canonicalJson(report.inputs.map(i => [i.control, i.point ?? null])),
       inputs, frames: await persistFrames(samples, zero, run, store, ctx),
       audio: await storeGameAudio(audio, report.windows, zero, store),
       completed: completed && !lost && !session.pageErrors.length && !session.consoleErrors.length,
@@ -212,6 +214,7 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
     view.findings = reviewFindings({
       view, probe, sequence: resolveExperienceProbeSequence(probe, source.viewport), request,
       primaryCompleted: primary?.completed === true, otherCompleted: other?.completed === true,
+      distinctInputs: Boolean(primary && other && primary.controls !== other.controls),
       omitted: alternative?.omitted === true,
       assertions: assertions.filter(a => a.viewportId === viewportId),
       terminals: terminals.filter(t => t.viewportId === viewportId && t.sceneId === ctx.startSceneId && t.seed === ctx.seed),

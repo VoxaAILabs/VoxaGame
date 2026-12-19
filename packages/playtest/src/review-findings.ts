@@ -12,6 +12,8 @@ type ReviewInput = {
   request: ExperienceReviewRequest;
   primaryCompleted: boolean;
   otherCompleted: boolean;
+  /** Actual trusted pointer positions or key codes, in delivery order. */
+  distinctInputs?: boolean;
   omitted: boolean;
   assertions: AssertionResult[];
   terminals: TerminalOutcomeRunEvidence[];
@@ -79,8 +81,9 @@ export function reviewFindings(data: ReviewInput): Finding[] {
     return step?.type === "tap" && "target" in step.at ? i.control + " " + step.at.target : i.control;
   }).join(" → ") || "unverified input";
   const bound = inputs.length && before && mid.length && after && before.atMs < 0 && after.atMs >= 0;
-  const verified = ["real_input_moves_player", "representative_action_replayed"]
-    .every(id => assertions.some(a => a.id === id && a.passed));
+  const checks = ["real_input_moves_player", "representative_action_replayed"]
+    .map(id => assertions.find(a => a.id === id));
+  const verified = checks.every(check => check?.passed);
   const first = mid.concat(after ?? []).find(f => f.atMs >= 0 && visible(f));
   const changed = mid.concat(after ?? []).find(f => visible(f) && f.tick !== null && before?.tick != null &&
     f.tick >= before.tick && (f.changes.length || f.events.length || f.phase !== before.phase));
@@ -94,9 +97,11 @@ export function reviewFindings(data: ReviewInput): Finding[] {
     describe(after, name) + ". " + (exactIntent ? "" : "Full creator intent remains unverified."),
     coreLoop ? "Check the unverified parts of the declared loop against the original request: " + coreLoop :
       "Compare the original request with this consequence. Replay the next decision through its outcome.");
-  add("feedback", !bound ? "insufficient" : !first || !verified ? "concern" :
+  const missing = !bound || checks.some(check => !check) || !primaryCompleted ||
+    !mid.concat(after ?? []).some(f => f.changedFraction !== null);
+  add("feedback", missing ? "insufficient" : !first || !verified ? "concern" :
     complete ? "observed" : "insufficient",
-    !bound ? "Missing trusted delivery or before/during/after samples." :
+    missing ? "Missing delivery, comparable action samples or independent checks." :
       (first ? "First sampled pixel change " + when(first) : "Unchanged sampled image") + ". " +
       (changed ? "State read after sample " + when(changed) + " (" + describe(changed, name) + ")." :
         "No state and image change corroborated.") + (verified ? " Separate same-tick idle check passed." :
@@ -120,22 +125,28 @@ export function reviewFindings(data: ReviewInput): Finding[] {
     "Check whether " + controls + " is meaningful again, shows a recovery cue or remains intentionally unavailable.");
   const branch = view.frames.filter(f => f.run === "alternative");
   const alt = branch.find(f => f.role === "alternative");
-  const contrast = otherCompleted && complete && alt && visible(alt) && branch.some(f => f.role === "before") &&
-    branch.some(f => f.role === "during") && view.inputs.some(i => i.run === "alternative");
+  const altStart = branch.find(f => f.role === "before");
+  const contrast = otherCompleted && complete && alt && visible(alt) && altStart?.tick != null &&
+    altStart.phase === before?.phase && altStart.atMs < 0 && alt.atMs >= 0 && alt.phase != null &&
+    alt.tick != null && alt.tick >= altStart.tick && branch.some(f => f.role === "during") &&
+    view.inputs.some(i => i.run === "alternative");
   const same = !!contrast && !!after && !!alt && (achieved(alt) ||
     (alt.phase === after.phase && alt.phase === "cleared"));
-  const tradeoff = alt && after && (alt.phase !== after.phase ||
-    alt.events.some(e => !after.events.includes(e)) ||
-    alt.changes.some(c => !after.changes.some(other => c.name === other.name && c.to === other.to)));
-  add("choice", contrast && !omitted && tradeoff ? "observed" : "insufficient",
+  // A different delay, a new event or a drifting background metric alone cannot
+  // demonstrate a choice. Require distinct delivery and comparable outcomes.
+  const tradeoff = alt && after && after.phase != null && after.tick != null &&
+    (alt.phase !== after.phase || alt.changes.some(c => c.from != null && c.to != null &&
+      after.changes.some(other => c.name === other.name && c.from === other.from && other.to != null && c.to !== other.to)));
+  add("choice", contrast && !omitted && data.distinctInputs && tradeoff ? "observed" : "insufficient",
     "Primary " + describe(after, name) + ". " +
       (view.alternative ? view.alternative + " → " + describe(alt, name) + "." : "No second route observed.") +
       (omitted ? " Omission alone does not establish strategy depth." : ""),
     keyChoices?.length ? "Compare visible trade-offs from the same start for the declared choices: " + keyChoices.join(" / ") :
       "Replay a different available choice from the same start. Compare costs, risks and visible payoffs at a common decision point.");
-  add("skip", omitted && same ? "concern" : omitted && contrast && probe.metric ? "observed" : "insufficient",
+  const missed = omitted && contrast && probe.metric && alt?.changes.some(c => c.name === name && c.to != null);
+  add("skip", omitted && same ? "concern" : missed ? "observed" : "insufficient",
     omitted && same ? "Omitting the first control still reached the declared outcome." :
-      omitted && contrast && probe.metric ? "Omission did not reproduce " + name + " in this sample." :
+      missed ? "Omission did not reproduce " + name + " in this sample." :
       "No conclusive bypass comparison.",
     "Try bypassing the intended decision. Preserve intentional shortcuts and check whether the skipped content changes later play.");
   const failure = terminals.find(t => t.outcome === "failed");
