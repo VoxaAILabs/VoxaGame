@@ -4508,7 +4508,7 @@ export class LocalLedger {
           `Cannot persist visual_passed verdict for v${params.revision}: ${gate.reasons.join("; ")}`,
         );
       }
-      const unmetLighting = this.creationMachineChecks(params.projectId, params.revision, existingEvidence)
+      const unmetLighting = this.creationMachineChecks(params.projectId, params.revision, { ...existingEvidence, visualCriticVerdict: verdict })
         .gaps.some(gap => gap.startsWith("Lighting "));
       const nextDeliveryStatus =
         verdict.decision === "visual_passed" && gate.passed && !unmetLighting
