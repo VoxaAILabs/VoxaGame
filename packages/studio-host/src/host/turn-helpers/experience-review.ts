@@ -13,7 +13,7 @@ type ReviewContext = Pick<OpenProjectSession, "activeCreationJob" | "project">;
 
 /** Only a current project can authorize a diagnostic replay. The author and cached requests cannot.
  * Local measurements of game output are sufficient. Neither input devices nor recorded audio are requested. */
-export function experienceReviewOptions(ctx: ReviewContext, design?: DesignConstraints | null): {
+export function experienceReviewOptions(ctx: ReviewContext, design?: Pick<DesignConstraints, "coreLoop" | "keyChoices"> | null): {
   experienceReviewRequest?: ExperienceReviewRequest;
 } {
   const entry = ctx.activeCreationJob;

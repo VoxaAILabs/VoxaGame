@@ -1990,6 +1990,8 @@ describe("Production receipt and asset regressions", () => {
       expect(first.errorCode, first.errorMessage).toBe("PLAYTEST_REJECTED");
       expect(vi.mocked(playtest.run).mock.calls[0]?.[0].experienceReviewRequest).toMatchObject({
         intent: request.prompt, audio: "measure",
+        coreLoop: "Accelerate, drift corners, and beat the timer",
+        keyChoices: ["Late apex drift", "Boost timing"],
       });
       expect((await loadCreationJobReceipt(dir))?.iterationPlan?.attemptId).toBe(first.attemptId);
       expect(deadline.mock.results[0]?.value).toBeNull();
@@ -1999,6 +2001,8 @@ describe("Production receipt and asset regressions", () => {
         resumeCandidateBaseline: baseline! });
       expect(resumed.committed, resumed.errorMessage).toBe(true);
       expect(resumed.revision?.revision).toBe(1);
+      expect(vi.mocked(playtest.run).mock.calls[1]?.[0].experienceReviewRequest)
+        .toEqual(vi.mocked(playtest.run).mock.calls[0]?.[0].experienceReviewRequest);
       const resumedPlan = (await loadCreationJobReceipt(dir))?.iterationPlan;
       expect(resumedPlan?.attemptId).toBe(resumed.attemptId);
       expect(resumedPlan?.observation?.artifactDigestHex).toBe(resumed.revision?.artifactDigestHex);

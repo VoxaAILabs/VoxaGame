@@ -3862,7 +3862,7 @@ export class StudioHost {
       ...(this.externalStagingBaseDir ? { externalStagingBaseDir: this.externalStagingBaseDir } : {}),
       playtest: {
         suiteVersion: this.playtest.suiteVersion,
-        run: async (p) => {
+        run: async (p, sealedDesign) => {
           assertCurrent?.();
           if (params.requireReviewedEvidence) {
             throw new Error("Reviewed playtest evidence could not be verified and relocated for publication.");
@@ -3870,7 +3870,7 @@ export class StudioHost {
           // Never accept a cached or caller-supplied audio grant.
           const { experienceReviewRequest: _previousReview, ...play } = p;
           const result = await this.playtest.run({
-            ...play, ...experienceReviewOptions(ctx),
+            ...play, ...(!p.fastSmoke && sealedDesign ? experienceReviewOptions(ctx, sealedDesign) : {}),
             ...(params.turnToken ? { turnToken: params.turnToken } : {}),
           });
           assertCurrent?.();

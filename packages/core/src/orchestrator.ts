@@ -495,7 +495,11 @@ export interface TurnOrchestratorDeps {
   store: LocalCasStore;
   engine: EngineAdapter & Partial<BrowserDependencyDiscovery>;
   session: CodingSession;
-  playtest: PlaytestExecutor;
+  /** Pass the verified loop and choices to the host separately from the executor's IPC payload. */
+  playtest: Omit<PlaytestExecutor, "run"> & {
+    run(params: Parameters<PlaytestExecutor["run"]>[0],
+      design?: Pick<DesignConstraints, "coreLoop" | "keyChoices">): Promise<PlaytestEvidence>;
+  };
   /** Optional shared compilation receipt provider injected by the host (replaces separate validate+build). */
   compilationProvider?: OrchestratorCompilationProvider;
   /** Optional external staging root outside `.pressmake/` and `/tmp` for single-materialize zero-double-copy turns. */
@@ -1856,7 +1860,7 @@ export class TurnOrchestrator {
               evidenceBaseDir: this.deps.store.storeRoot,
               fastSmoke: isFastTweak,
               ...(options?.signal ? { signal: options.signal } : {}),
-            }));
+            }, candidateDesign && { coreLoop: candidateDesign.coreLoop, keyChoices: candidateDesign.keyChoices }));
           reusedCandidatePlaytest = Boolean(reusedEvidence);
           const reusedFullVerified = Boolean(
             reusedEvidence && reusedEvidence.verificationLevel === "gameplay_verified",
