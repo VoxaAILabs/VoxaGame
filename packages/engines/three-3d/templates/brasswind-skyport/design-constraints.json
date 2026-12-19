@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "gameTitle": "Brasswind Skyport · 铜风浮港",
+  "engineId": "three-3d",
+  "coreFantasy": "Explore a sunlit three-tier floating clockwork metropolis by pedaling a folding-wing bicycle through flower plazas, steering a 3-car steam train along an inner-city stone-arch skyway, and piloting a brass airship skiff freely across the clouds.",
+  "coreLoop": "Switch seamlessly between lower-quarter wing-bike rides, mid-tier panoramic steam railway tours with trackside express mail launches, and effortless upper-sky brass skiff sightseeing toward skyline vistas.",
+  "keyChoices": [
+    "Switch instantly between 1 Bike, 2 Steam Train, and 3 Brass Skiff at any moment",
+    "Complete the three-tier Land-Rail-Sky Relay Express loop or cruise freely in Scenic Explore mode",
+    "Toggle scenic auto-cruise and first-person observation window views on the inner-city railway"
+  ],
+  "lockedRules": [],
+  "visualDirection": {
+    "palette": [
+      "#EFE6D2",
+      "#C93B28",
+      "#2F8B8A",
+      "#E89D24",
+      "#FFB63E",
+      "#4B4A62"
+    ],
+    "camera": "Smooth spring-damped third-person camera with 360-degree free-look, continuous train tracking, and first-person observation coach view.",
+    "readabilityHierarchy": [
+      "Lower brass wing-bike, mid-level 3-car crimson steam train, and upper brass sky-skiff",
+      "Sunlit Franco-Belgian ink-lined clockwork arches, waterfall viaduct, astrolabe orrery, and windmills",
+      "Sculpted painterly cumulus cloud sea and cruising cargo airships"
+    ],
+    "uiSafeZones": "Keep over 91% of the viewport pure skyport canvas; compact parchment-and-brass telemetry at top edges, tri-mode switcher capsule, responsive zero-overlap touch controls on mobile.",
+    "referenceAssetHashes": []
+  },
+  "audioDirection": {
+    "mood": "Sunlit clockwork harbor warmth with bicycle bell chimes, rhythmic steam locomotive chugs, gentle wind rush, cozy music-box arpeggios, and celebratory harbor bells",
+    "eventCues": [
+      "scenic_vista",
+      "boost",
+      "train_mail",
+      "delivery_fireworks",
+      "bump"
+    ]
+  },
+  "accessibility": {
+    "reducedMotionDefault": false,
+    "reducedFlashDefault": true
+  }
+}

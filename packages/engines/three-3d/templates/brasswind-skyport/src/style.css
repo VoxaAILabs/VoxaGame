@@ -1,0 +1,1084 @@
+:root {
+  --ink: #24191f;
+  --parchment: #f7eedb;
+  --parchment-deep: #ead9b8;
+  --brass: #d49028;
+  --brass-bright: #f2be5c;
+  --bronze: #7e4b2e;
+  --vermilion: #c93b28;
+  --vermilion-dark: #8e2316;
+  --verdigris: #2a7f7e;
+  --serif: "Palatino Linotype", "Book Antiqua", Georgia, "Songti SC", "Noto Serif SC", serif;
+  --sans: "Avenir Next", "Trebuchet MS", "PingFang SC", "Hiragino Sans GB", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body,
+#game-shell {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #4e8094;
+  color: var(--ink);
+  font-family: var(--sans);
+  touch-action: none;
+}
+
+#game-shell {
+  position: relative;
+}
+
+#world-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+#game-shell[data-clean-cover="true"] .title-poster,
+#game-shell[data-clean-cover="true"] .poster-corner-tools,
+#game-shell[data-clean-cover="true"] .flight-hud,
+#game-shell[data-clean-cover="true"] .modal-parchment,
+#game-shell[data-clean-cover="true"] .cabin-window-frame {
+  display: none !important;
+}
+
+/* ============================================================================
+   DIEGETIC FIRST-PERSON OBSERVATION COACH ARCHED BRASS & CRIMSON WINDOW FRAME
+   ============================================================================ */
+.cabin-window-frame {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 12;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+#game-shell[data-cabin="true"] .cabin-window-frame {
+  opacity: 1;
+}
+
+.cabin-top-valance {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 22px;
+  background: linear-gradient(180deg, #6e1d16 0%, #9b2a1e 65%, var(--brass) 100%);
+  border-bottom: 3px solid var(--ink);
+  box-shadow: 0 6px 18px rgba(26, 16, 20, 0.42);
+}
+
+.cabin-top-valance::before,
+.cabin-top-valance::after {
+  content: "";
+  position: absolute;
+  top: 19px;
+  width: 68px;
+  height: 54px;
+  pointer-events: none;
+}
+
+.cabin-top-valance::before {
+  left: 18px;
+  border-top-left-radius: 56px;
+  box-shadow: -22px -22px 0 18px #7b2218;
+  border-top: 3px solid var(--brass);
+  border-left: 3px solid var(--brass);
+}
+
+.cabin-top-valance::after {
+  right: 18px;
+  border-top-right-radius: 56px;
+  box-shadow: 22px -22px 0 18px #7b2218;
+  border-top: 3px solid var(--brass);
+  border-right: 3px solid var(--brass);
+}
+
+.cabin-side-pillar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 22px;
+  background: linear-gradient(90deg, #5d1812 0%, #9f2d20 55%, var(--brass) 100%);
+  border-right: 2.5px solid var(--ink);
+}
+
+.cabin-side-pillar.right {
+  right: 0;
+  background: linear-gradient(270deg, #5d1812 0%, #9f2d20 55%, var(--brass) 100%);
+  border-right: none;
+  border-left: 2.5px solid var(--ink);
+}
+
+.cabin-side-pillar.left {
+  left: 0;
+}
+
+.cabin-sill {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 20px;
+  background: linear-gradient(0deg, #4b281c 0%, #7c442c 68%, var(--brass) 100%);
+  border-top: 2.5px solid var(--ink);
+}
+
+/* ============================================================================
+   CINEMATIC FULL-BLEED POSTER TITLE OVERLAY (ZERO OPAQUE CARD, ZERO HARD BORDER)
+   ============================================================================ */
+.poster-corner-tools {
+  position: absolute;
+  top: max(18px, env(safe-area-inset-top));
+  right: max(18px, env(safe-area-inset-right));
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 24;
+  pointer-events: auto;
+}
+
+.poster-corner-tools[hidden],
+.title-poster[hidden] {
+  display: none !important;
+}
+
+.poster-tool-btn {
+  height: 36px;
+  padding: 0 14px;
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #fff8e9;
+  background: rgba(28, 20, 24, 0.34);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(246, 212, 136, 0.5);
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(18, 12, 16, 0.24);
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+
+.poster-tool-btn.icon-only {
+  width: 36px;
+  padding: 0;
+  font-size: 15px;
+}
+
+.poster-tool-btn:hover {
+  background: rgba(36, 25, 31, 0.52);
+  border-color: rgba(252, 224, 152, 0.82);
+}
+
+.poster-tool-btn:active {
+  transform: translateY(1px);
+}
+
+.title-poster {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.poster-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      ellipse 56% 52% at 15% 91%,
+      rgba(26, 17, 21, 0.56) 0%,
+      rgba(34, 22, 26, 0.26) 46%,
+      rgba(34, 22, 26, 0) 78%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(24, 18, 24, 0) 64%,
+      rgba(24, 16, 20, 0.24) 100%
+    );
+}
+
+.poster-hero {
+  position: absolute;
+  left: clamp(26px, 4.4vw, 62px);
+  bottom: clamp(28px, 5.2vh, 58px);
+  max-width: min(590px, calc(100vw - 52px));
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  pointer-events: none;
+}
+
+.poster-title {
+  font-family: var(--serif);
+  font-size: clamp(42px, 5.2vw, 76px);
+  font-weight: 700;
+  line-height: 1.03;
+  letter-spacing: 0.045em;
+  color: #fff9ec;
+  text-shadow:
+    0 4px 26px rgba(20, 12, 16, 0.62),
+    0 1px 3px rgba(20, 12, 16, 0.78);
+}
+
+html[lang="zh-CN"] .poster-title {
+  letter-spacing: 0.12em;
+}
+
+.poster-rule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 11px;
+}
+
+.poster-diamond {
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  background: linear-gradient(135deg, #fff1c2 0%, #e0a33b 100%);
+  box-shadow: 0 0 10px rgba(246, 204, 108, 0.65);
+  flex-shrink: 0;
+}
+
+.poster-hairline {
+  height: 1.5px;
+  width: clamp(136px, 18vw, 240px);
+  background: linear-gradient(90deg, rgba(246, 208, 122, 0.94) 0%, rgba(246, 208, 122, 0.36) 72%, rgba(246, 208, 122, 0) 100%);
+}
+
+.poster-subtitle {
+  font-family: var(--sans);
+  font-size: clamp(14px, 1.35vw, 17.5px);
+  font-weight: 500;
+  line-height: 1.48;
+  letter-spacing: 0.025em;
+  color: rgba(255, 247, 230, 0.94);
+  text-shadow: 0 2px 14px rgba(18, 11, 16, 0.7);
+  max-width: 490px;
+  margin-bottom: 22px;
+}
+
+.poster-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  pointer-events: auto;
+}
+
+.poster-cta-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 148px;
+  padding: 13px 32px;
+  font-family: var(--serif);
+  font-size: clamp(16px, 1.45vw, 19px);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #fffaf0;
+  background: linear-gradient(180deg, #e15739 0%, #c13722 100%);
+  border: 1.5px solid rgba(252, 219, 140, 0.85);
+  border-radius: 999px;
+  box-shadow:
+    0 10px 26px rgba(24, 10, 12, 0.42),
+    inset 0 1px 0 rgba(255, 244, 218, 0.52);
+  cursor: pointer;
+  transition: transform 0.14s ease, filter 0.16s ease, box-shadow 0.16s ease;
+}
+
+.poster-cta-primary:hover {
+  filter: brightness(1.07);
+  transform: translateY(-1px);
+  box-shadow:
+    0 12px 30px rgba(24, 10, 12, 0.48),
+    inset 0 1px 0 rgba(255, 246, 224, 0.65);
+}
+
+.poster-cta-primary:active {
+  transform: translateY(1px);
+}
+
+.poster-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 20px;
+  font-family: var(--sans);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #fff7e6;
+  background: rgba(30, 21, 25, 0.36);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(246, 210, 132, 0.5);
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgba(18, 12, 16, 0.24);
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+
+.poster-mode-pill:hover {
+  background: rgba(38, 27, 32, 0.54);
+  border-color: rgba(252, 224, 152, 0.82);
+}
+
+.poster-mode-pill:active {
+  transform: translateY(1px);
+}
+
+.mode-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f5c358;
+  box-shadow: 0 0 8px rgba(245, 195, 88, 0.78);
+  flex-shrink: 0;
+}
+
+.poster-mode-pill[data-mode="explore"] .mode-dot {
+  background: #5bd6bf;
+  box-shadow: 0 0 8px rgba(91, 214, 191, 0.78);
+}
+
+.wax-cta {
+  width: 100%;
+  padding: 10px 18px;
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #fff8e7;
+  background: linear-gradient(180deg, #dd4a33 0%, var(--vermilion) 65%, var(--vermilion-dark) 100%);
+  border: 2.5px solid var(--ink);
+  border-radius: 8px;
+  box-shadow:
+    0 4px 0 var(--ink),
+    inset 0 1px 0 rgba(255, 240, 210, 0.45);
+  cursor: pointer;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.wax-cta:hover {
+  filter: brightness(1.06);
+}
+
+.wax-cta:active {
+  transform: translateY(2px);
+  box-shadow: 0 2px 0 var(--ink);
+}
+
+.brass-cta {
+  padding: 10px 16px;
+  font-family: var(--sans);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  background: linear-gradient(180deg, #f8d47e 0%, var(--brass) 100%);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  box-shadow: 0 3px 0 var(--ink);
+  cursor: pointer;
+}
+
+/* ============================================================================
+   MINIMAL DIEGETIC TRI-MODE HUD (>91% OPEN SKYPORT ART)
+   ============================================================================ */
+.flight-hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 15;
+}
+
+.hud-top {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.telemetry-plate {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 13px;
+  background: linear-gradient(180deg, rgba(248, 238, 214, 0.95) 0%, rgba(235, 218, 185, 0.95) 100%);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  box-shadow: 0 3px 0 rgba(36, 25, 31, 0.82);
+  pointer-events: auto;
+}
+
+.stat-cell {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.05;
+}
+
+.stat-label {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--bronze);
+}
+
+.stat-val {
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-val.leg-tag {
+  color: var(--verdigris);
+}
+
+.stat-divider {
+  width: 1.5px;
+  height: 24px;
+  background: rgba(36, 25, 31, 0.24);
+}
+
+.combo-seal {
+  padding: 2px 8px;
+  font-family: var(--serif);
+  font-size: 14px;
+  font-weight: 800;
+  color: #fff8e8;
+  background: var(--vermilion);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: 0 2px 0 var(--ink);
+}
+
+.waypoint-plate {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px 5px 9px;
+  background: linear-gradient(180deg, rgba(248, 238, 214, 0.95) 0%, rgba(235, 218, 185, 0.95) 100%);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  box-shadow: 0 3px 0 rgba(36, 25, 31, 0.8);
+  white-space: nowrap;
+}
+
+.compass-dial {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff8e2 48%, #e4c17a 100%);
+  border: 1.8px solid var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.compass-needle {
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-bottom: 11px solid var(--vermilion);
+  transform-origin: 50% 68%;
+  transition: transform 0.08s linear;
+}
+
+.tool-ribbon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.brass-tool {
+  height: 34px;
+  padding: 0 11px;
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  background: linear-gradient(180deg, #faf0d8 0%, #e7d1a3 100%);
+  border: 2px solid var(--ink);
+  border-radius: 7px;
+  box-shadow: 0 2px 0 var(--ink);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.brass-tool.icon-only {
+  width: 34px;
+  padding: 0;
+  font-size: 14px;
+}
+
+.brass-tool:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 var(--ink);
+}
+
+.steam-gauge.mobile-inline-steam {
+  display: none;
+}
+
+.drop-prompt {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 17px;
+  font-family: var(--serif);
+  font-size: 14.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #fff9e8;
+  background: linear-gradient(180deg, #e14d33 0%, var(--vermilion) 100%);
+  border: 2.5px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: 0 4px 0 var(--ink);
+  white-space: nowrap;
+  animation: pulsePrompt 0.9s ease-in-out infinite alternate;
+}
+
+.drop-prompt.bullseye {
+  background: linear-gradient(180deg, #28a684 0%, #1d7a64 100%);
+}
+
+@keyframes pulsePrompt {
+  from { transform: translateX(-50%) scale(1); }
+  to { transform: translateX(-50%) scale(1.04); }
+}
+
+.event-banner {
+  position: absolute;
+  top: 104px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-6px);
+  padding: 6px 16px;
+  font-family: var(--serif);
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink);
+  background: linear-gradient(180deg, #fff6df 0%, #f5d896 100%);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(36, 25, 31, 0.28);
+  opacity: 0;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+  white-space: nowrap;
+}
+
+.event-banner.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* ============================================================================
+   REFINED PARCHMENT & BRASS TRI-MODE CAPSULE SWITCHER (BOTTOM CENTER)
+   ============================================================================ */
+.vehicle-switcher {
+  position: absolute;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px;
+  background: linear-gradient(180deg, rgba(248, 238, 214, 0.94) 0%, rgba(232, 214, 178, 0.94) 100%);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: 0 4px 0 rgba(36, 25, 31, 0.82);
+  pointer-events: auto;
+  z-index: 18;
+}
+
+.veh-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  font-family: var(--sans);
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #422f35;
+  background: transparent;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease;
+}
+
+.veh-pill:hover {
+  background: rgba(212, 144, 40, 0.2);
+}
+
+.veh-pill.active {
+  color: var(--ink);
+  background: linear-gradient(180deg, #fae08a 0%, var(--brass) 100%);
+  border-color: var(--ink);
+  box-shadow: inset 0 1px 0 #fff7db, 0 2px 0 rgba(36, 25, 31, 0.65);
+}
+
+.veh-ico {
+  width: 18px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+.hud-bottom {
+  position: absolute;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  left: max(14px, env(safe-area-inset-left));
+  right: max(14px, env(safe-area-inset-right));
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.steam-gauge {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 12px;
+  background: linear-gradient(180deg, rgba(248, 238, 214, 0.95) 0%, rgba(234, 217, 184, 0.95) 100%);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  box-shadow: 0 3px 0 rgba(36, 25, 31, 0.8);
+}
+
+.steam-label {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--bronze);
+}
+
+.steam-track {
+  width: 104px;
+  height: 10px;
+  background: #42333b;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.steam-fill {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #e07c24 0%, #ffc64c 100%);
+  transition: width 0.08s linear;
+}
+
+.controls-strip {
+  padding: 6px 12px;
+  background: rgba(248, 238, 214, 0.92);
+  border: 1.5px solid #3c2620;
+  border-radius: 8px;
+  box-shadow: 0 2px 0 rgba(36, 25, 31, 0.72);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #2c1d22;
+  max-width: 440px;
+  transition: opacity 0.5s ease;
+}
+
+.controls-strip.faded {
+  opacity: 0.76;
+}
+
+/* ============================================================================
+   MODAL PARCHMENT (PAUSE / RESULTS)
+   ============================================================================ */
+.modal-parchment {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(30, 22, 28, 0.34);
+  z-index: 30;
+}
+
+.modal-parchment[hidden] {
+  display: none;
+}
+
+.parchment-card {
+  width: min(380px, calc(100vw - 32px));
+  padding: 24px 24px 22px;
+  background: linear-gradient(165deg, var(--parchment) 0%, var(--parchment-deep) 100%);
+  border: 2.5px solid var(--ink);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(24, 15, 20, 0.42);
+  text-align: center;
+}
+
+.parchment-card h2 {
+  font-family: var(--serif);
+  font-size: 26px;
+  margin-bottom: 8px;
+}
+
+.parchment-card p {
+  font-size: 14px;
+  line-height: 1.5;
+  color: #4b363e;
+  margin-bottom: 16px;
+}
+
+.modal-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ============================================================================
+   SLIM MOBILE VIRTUAL STICK & ZERO-OVERLAP 390x844 TRI-MODE LAYOUT
+   ============================================================================ */
+.touch-controls {
+  display: none;
+  position: absolute;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  left: 14px;
+  right: 14px;
+  justify-content: space-between;
+  align-items: flex-end;
+  pointer-events: none;
+}
+
+.touch-left-cluster {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.virtual-stick {
+  position: relative;
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  background: rgba(247, 238, 219, 0.36);
+  border: 2px solid rgba(36, 25, 31, 0.72);
+  box-shadow: inset 0 0 0 2px rgba(212, 144, 40, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.touch-alt-stack {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+#game-shell[data-vehicle="skiff"] .touch-alt-stack {
+  display: flex;
+}
+
+/* Ultra-clean Miyazaki Skiff Mobile Controls: Joystick + ▲ Up / ▼ Down + Boost (hide redundant drop/aux pills!) */
+#game-shell[data-vehicle="skiff"] #touch-drop,
+#game-shell[data-vehicle="skiff"] #touch-aux {
+  display: none;
+}
+
+.touch-alt-btn {
+  width: 40px;
+  height: 38px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+  background: linear-gradient(180deg, rgba(248, 238, 214, 0.92) 0%, rgba(232, 212, 174, 0.92) 100%);
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  box-shadow: 0 3px 0 var(--ink);
+  touch-action: none;
+}
+
+.touch-alt-btn.active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--ink);
+}
+
+.stick-ring {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(36, 25, 31, 0.45);
+}
+
+.stick-knob {
+  position: absolute;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 32%, #fff3cf 0%, var(--brass) 75%, var(--bronze) 100%);
+  border: 2px solid var(--ink);
+  box-shadow: 0 3px 6px rgba(36, 25, 31, 0.38);
+  transition: transform 0.05s linear;
+}
+
+.touch-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.touch-pill {
+  min-width: 72px;
+  height: 35px;
+  padding: 0 12px;
+  font-family: var(--serif);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: 0 3px 0 var(--ink);
+  touch-action: none;
+}
+
+.touch-pill.touch-slate {
+  color: #fff9ec;
+  background: linear-gradient(180deg, rgba(64, 126, 134, 0.94) 0%, rgba(36, 86, 94, 0.94) 100%);
+}
+
+.touch-pill.touch-brass {
+  color: var(--ink);
+  background: linear-gradient(180deg, rgba(250, 216, 126, 0.94) 0%, rgba(212, 144, 40, 0.94) 100%);
+}
+
+.touch-pill.touch-wax {
+  color: #fff8ea;
+  background: linear-gradient(180deg, rgba(226, 78, 52, 0.95) 0%, rgba(190, 48, 32, 0.95) 100%);
+}
+
+.touch-pill.active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--ink);
+}
+
+@media (max-width: 900px), (pointer: coarse) {
+  .controls-strip,
+  .desktop-steam,
+  .hide-mobile {
+    display: none !important;
+  }
+
+  .touch-controls {
+    display: flex;
+  }
+
+  /* Lift compact Tri-Mode Capsule cleanly above mobile touch stick & 3 action pills (0 overlaps!) */
+  .vehicle-switcher {
+    bottom: 146px;
+    padding: 3px;
+    gap: 3px;
+    max-width: calc(100vw - 20px);
+  }
+
+  .veh-pill {
+    height: 29px;
+    padding: 0 9px;
+    gap: 4px;
+    font-size: 11px;
+  }
+
+  .veh-ico {
+    width: 15px;
+    height: 10px;
+  }
+
+  .hud-top {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    row-gap: 6px;
+    column-gap: 6px;
+    left: 10px;
+    right: 10px;
+    top: max(8px, env(safe-area-inset-top));
+  }
+
+  .telemetry-plate {
+    padding: 4px 8px;
+    gap: 6px;
+    justify-self: start;
+  }
+
+  .stat-label {
+    font-size: 8px;
+  }
+
+  .stat-val {
+    font-size: 13.5px;
+  }
+
+  .stat-divider {
+    height: 17px;
+  }
+
+  .tool-ribbon {
+    gap: 4px;
+    justify-self: end;
+  }
+
+  .brass-tool {
+    height: 30px;
+    padding: 0 7px;
+    font-size: 11px;
+  }
+
+  .brass-tool.icon-only {
+    width: 28px;
+  }
+
+  .waypoint-plate {
+    grid-column: 1;
+    grid-row: 2;
+    justify-self: start;
+    padding: 4px 9px 4px 6px;
+    font-size: 11px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .compass-dial {
+    width: 18px;
+    height: 18px;
+  }
+
+  .steam-gauge.mobile-inline-steam {
+    display: flex;
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+    padding: 4px 7px;
+    gap: 5px;
+  }
+
+  .mobile-inline-steam .steam-label {
+    font-size: 8.5px;
+  }
+
+  .mobile-inline-steam .steam-track {
+    width: 48px;
+    height: 8px;
+  }
+
+  .drop-prompt {
+    top: 84px;
+    font-size: 12.5px;
+    padding: 5px 12px;
+  }
+
+  .event-banner {
+    top: 116px;
+    font-size: 12.5px;
+    max-width: calc(100vw - 24px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .poster-corner-tools {
+    top: max(12px, env(safe-area-inset-top));
+    right: max(12px, env(safe-area-inset-right));
+    gap: 6px;
+  }
+
+  .poster-tool-btn {
+    height: 32px;
+    padding: 0 11px;
+    font-size: 12px;
+  }
+
+  .poster-tool-btn.icon-only {
+    width: 32px;
+  }
+
+  .poster-vignette {
+    background:
+      radial-gradient(
+        ellipse 96% 48% at 50% 94%,
+        rgba(24, 16, 20, 0.62) 0%,
+        rgba(32, 21, 25, 0.30) 54%,
+        rgba(32, 21, 25, 0) 85%
+      );
+  }
+
+  .poster-hero {
+    left: 20px;
+    right: 20px;
+    bottom: max(28px, env(safe-area-inset-bottom));
+    max-width: none;
+  }
+
+  .poster-title {
+    font-size: clamp(36px, 10.5vw, 48px);
+  }
+
+  .poster-rule {
+    margin: 9px 0 8px;
+  }
+
+  .poster-subtitle {
+    font-size: 13.5px;
+    margin-bottom: 18px;
+  }
+
+  .poster-actions {
+    gap: 10px;
+  }
+
+  .poster-cta-primary {
+    min-width: 132px;
+    padding: 11px 24px;
+    font-size: 16px;
+  }
+
+  .poster-mode-pill {
+    padding: 10px 16px;
+    font-size: 12.5px;
+  }
+}
