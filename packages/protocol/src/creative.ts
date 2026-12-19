@@ -553,7 +553,9 @@ export const ActionProbeSchema = z.object({
   }
 });
 export type ActionProbe = z.infer<typeof ActionProbeSchema>;
-export const ActionProbesSchema = z.array(ActionProbeSchema).max(6)
+// The sealed design file has its own byte limit. Recording a longer list
+// does not authorize a larger runtime request.
+export const ActionProbesSchema = z.array(ActionProbeSchema)
   .refine(items => new Set(items.map(p => p.id)).size === items.length, "Use distinct action ids");
 
 export const TerminalOutcomeKindSchema = z.enum(["cleared", "failed"]);

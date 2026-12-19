@@ -1,5 +1,5 @@
 import {
-  ExperienceReviewRequestSchema, ExperienceReviewSchema, ExperienceReviewViewSchema, canonicalJson,
+  ACTION_RUN_LIMIT, MAX_VISUAL_REVIEW_BYTES, ExperienceReviewRequestSchema, ExperienceReviewSchema, ExperienceReviewViewSchema, canonicalJson,
   type AssertionResult, type ExperienceProbe, type ExperienceReview, type ExperienceReviewRequest,
   type ExperienceReviewView, type GameSnapshot, type PlaytestProfile, type TerminalOutcomeRunEvidence, type ViewportPreset,
 } from "@pressmake/protocol";
@@ -249,20 +249,37 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
   };
   if (request.intent && (request.actionProbes?.length || request.discoverActions)) {
     const actions: NonNullable<ExperienceReview["actions"]> = [];
-    for (const source of sources) {
-      const verified = assertions.some(a => a.id === "representative_action_replayed" &&
-        a.viewportId === source.viewport.id && a.passed);
-      const plans = actionPlans(request, source.viewport, probe, ctx.profile.regressionProbes ?? [], verified ? legends : []);
-      if (!plans.length) continue;
-      const store = await createReviewStore(ctx.evidenceOutputDir, ctx.evidenceBaseDir).catch(unknown);
-      if (!store) continue;
-      const seen = new Set<string>();
-      const seenPlans = new Set<string>();
-      for (const plan of plans) {
-        ctx.signal?.throwIfAborted();
-        if (seen.has(plan.probe.id)) continue;
-        seen.add(plan.probe.id);
-        actions.push(await inspectAction(source, ctx, plan, store, seenPlans));
+    const seenPlans = new Set<string>(); // The executable digest includes the viewport.
+    const stores = new Map<string, StoreMedia>();
+    const batches = [request.actionProbes, ...request.actionBatches ?? []];
+    let remainingBytes = MAX_VISUAL_REVIEW_BYTES;
+    for (const [batchIndex, actionProbes] of batches.entries()) {
+      ctx.signal?.throwIfAborted();
+      if (batchIndex && !ctx.artifact.builtFromSourceRev) break;
+      for (const source of sources) {
+        const viewport = source.viewport.id;
+        const verified = assertions.some(a => a.id === "representative_action_replayed" &&
+          a.viewportId === viewport && a.passed);
+        const plans = actionPlans({ ...request, actionProbes }, source.viewport,
+          probe, ctx.profile.regressionProbes ?? [], verified ? legends : []);
+        if (!plans.length) continue;
+        const store = stores.get(viewport) ?? await createReviewStore(ctx.evidenceOutputDir, ctx.evidenceBaseDir).catch(unknown);
+        if (!store) continue;
+        stores.set(viewport, store);
+        const bounded: StoreMedia = (bytes, type) => {
+          if (bytes.length > remainingBytes) {
+            remainingBytes = 0;
+            throw Error("Supplemental action media limit reached");
+          }
+          remainingBytes -= bytes.length;
+          return store(bytes, type);
+        };
+        for (const plan of plans) {
+          ctx.signal?.throwIfAborted();
+          if (actions.length >= ACTION_RUN_LIMIT || actions.some(a => a.id === plan.probe.id && a.viewportId === viewport)) continue;
+          actions.push(await inspectAction(source, ctx, plan, batchIndex ? bounded : store, seenPlans,
+            batchIndex > 0 && !remainingBytes));
+        }
       }
     }
     if (actions.length) {

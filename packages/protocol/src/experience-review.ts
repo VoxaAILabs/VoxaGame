@@ -1,7 +1,40 @@
 import { z } from "zod";
 import { assertSafeRelativePosixPath, isValidSha256Hex } from "./codec.js";
-import { ActionProbesSchema, ExperienceProbeSchema } from "./creative.js";
+import { ActionProbeSchema, ExperienceProbeSchema, type ActionProbe } from "./creative.js";
 import { ActionEvidenceSchema } from "./action-evidence.js";
+
+// Keep the old maximum (six actions on three viewports). A short, single
+// viewport path leaves room for other requested actions in the same run.
+export const ACTION_BATCH_SIZE = 6;
+export const ACTION_RUN_LIMIT = ACTION_BATCH_SIZE * 3;
+const batch = z.array(ActionProbeSchema).max(ACTION_BATCH_SIZE);
+const viewports = ["desktop", "mobile", "mobile-landscape"] as const;
+
+/** Estimate scheduled control/wait work only, never a wall-clock deadline.
+ * Count setup twice for the independent idle session. */
+export function actionBudget(plans: readonly ActionProbe[]) {
+  let runs = 0, scheduledMs = 0;
+  for (const p of plans) for (const vp of viewports) {
+    const steps = p[vp];
+    if (!steps) continue;
+    runs++;
+    scheduledMs += 2 * (p.observeMs ?? 900);
+    for (const step of steps) {
+      const held = ("until" in step && step.until ? step.until.timeoutMs :
+        "holdMs" in step ? step.holdMs ?? 120 : 0);
+      const travel = step.type === "drag" ? step.durationMs ?? (step.steps ?? 8) * 16 : 0;
+      scheduledMs += 2 * (65 + held + travel);
+    }
+  }
+  return { runs, scheduledMs };
+}
+
+// Supplemental work cannot turn a large design into unbounded background
+// actions. Preserve every legacy first batch, including slow sequences.
+export function fitsActionBudget(first: readonly ActionProbe[], extra: readonly ActionProbe[]) {
+  return actionBudget([...first, ...extra]).runs <= ACTION_RUN_LIMIT &&
+    actionBudget(extra).scheduledMs <= 24_000;
+}
 
 // Host input only. Project files and model replies cannot grant audio permission.
 export const ExperienceReviewRequestSchema = z.object({
@@ -10,10 +43,16 @@ export const ExperienceReviewRequestSchema = z.object({
   coreLoop: z.string().optional(),
   keyChoices: z.array(z.string()).readonly().optional(),
   alternative: ExperienceProbeSchema.optional(),
-  actionProbes: ActionProbesSchema.optional(),
+  actionProbes: batch.optional(),
+  actionBatches: z.array(batch.min(1)).min(1).max(2).optional(),
   /** Host permission to inspect corroborated legacy controls. Never inferred from page data. */
   discoverActions: z.boolean().optional(),
-}).strict();
+}).strict().refine(r => {
+  const first = r.actionProbes ?? [], extra = r.actionBatches?.flat() ?? [];
+  if (extra.length && (!r.intent || first.length !== ACTION_BATCH_SIZE ||
+      extra.some(p => !p.outcome) || !fitsActionBudget(first, extra))) return false;
+  return new Set([...first, ...extra].map(p => p.id)).size === first.length + extra.length;
+}, "Action batches require distinct ids, bounded work and an intended consequence");
 export type ExperienceReviewRequest = z.infer<typeof ExperienceReviewRequestSchema>;
 
 const digest = z.string().refine(isValidSha256Hex);
@@ -87,7 +126,7 @@ export const ExperienceReviewSchema = z.object({
   version: z.literal(1), artifactDigestHex: digest, seed: number.int().safe(), sceneId: z.string().min(1),
   intentDigestHex: digest.optional(),
   views: z.array(ExperienceReviewViewSchema).max(3),
-  actions: z.array(ActionEvidenceSchema).min(1).max(18).optional(),
+  actions: z.array(ActionEvidenceSchema).min(1).max(ACTION_RUN_LIMIT).optional(),
   actionsDigestHex: digest.optional(),
   sourceRev: digest.optional(),
 }).refine(r => !!(r.views.length || r.actions) && !!r.actions === !!r.actionsDigestHex &&

@@ -4,6 +4,7 @@ import path from "node:path";
 import { actionPlanDigest, actionReviewDigest, readActionMedia, readReviewMedia } from "@pressmake/playtest/kernel";
 import { buildPlaytestProfileWithDesignProbes, createTempWorkspace, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import {
+  ACTION_BATCH_SIZE, fitsActionBudget, type ActionProbe,
   ExperienceReviewViewSchema, actionInputsMatch, canonicalJson, type RevisionRecord, REFINEMENT_IMAGE_TARGET, mediaBlocked, PlaytestEvidenceSchema, UserPromptImageAttachmentSchema,
   type DesignConstraints, type ExperienceReviewRequest, type ExperienceReviewView,
   type PlaytestEvidence, type UserPromptImageAttachment,
@@ -15,10 +16,51 @@ import { liveProgress } from "../live-progress.js";
 import type { OpenProjectSession, StudioHostOpsContext } from "../types.js";
 
 type ReviewContext = Pick<OpenProjectSession, "activeCreationJob" | "project">;
+type ReviewTargets = {
+  approvedVisualSources?: readonly string[] | undefined;
+  visualTargets?: readonly { kind: string; quote: string; during?: string | undefined }[] | undefined;
+};
+
+/** Only the host projects a sealed catalog into executable batches. A later
+ * focused request is a selection, never a way to supply new controls or to
+ * replay everything that was already inspected. */
+export function selectActionBatches(catalog: readonly ActionProbe[], intent: string,
+  context?: ReviewTargets, requestedIds?: readonly string[]): Pick<ExperienceReviewRequest, "actionProbes" | "actionBatches"> {
+  if (catalog.length <= ACTION_BATCH_SIZE && !requestedIds) return { actionProbes: [...catalog] };
+  const requested = requestedIds && new Set(requestedIds);
+  const sources = [intent, ...context?.approvedVisualSources ?? []];
+  const targets = new Set(context?.visualTargets?.flatMap(t =>
+    [...(t.kind === "action" ? [t.quote] : []), ...(t.during ? [t.during] : [])]));
+  const candidates = catalog.flatMap((p, index) => {
+    const literal = sources.some(source => source.includes(p.action));
+    if (requested && (!requested.has(p.id) || !literal)) return [];
+    // Non-matches can only occupy the original six slots. Single-character
+    // substrings alone do not authorize extra actions in a long prompt.
+    const priority = !literal ? 0 : targets.has(p.action) ? 2 : p.action.length > 1 ? 1 : 0;
+    if (!priority && index >= ACTION_BATCH_SIZE && !requested) return [];
+    return [{ p, index, priority }];
+  }).sort((a, b) => b.priority - a.priority || a.index - b.index);
+  const first: ActionProbe[] = [], extra: ActionProbe[] = [];
+  const seen = new Set<string>();
+  for (const { p, priority } of candidates) {
+    if (first.length === ACTION_BATCH_SIZE && (!priority || !p.outcome)) continue;
+    const paths = (["desktop","mobile","mobile-landscape"] as const).filter(v => p[v])
+      .map(v => actionPlanDigest(p, v));
+    if (paths.every(key => seen.has(key))) continue;
+    if (first.length < ACTION_BATCH_SIZE) first.push(p);
+    else if (fitsActionBudget(first, [...extra, p])) extra.push(p);
+    else continue;
+    paths.forEach(key => seen.add(key));
+  }
+  const actionBatches: ActionProbe[][] = [];
+  for (let i = 0; i < extra.length; i += ACTION_BATCH_SIZE) actionBatches.push(extra.slice(i, i + ACTION_BATCH_SIZE));
+  return { actionProbes: first, ...(actionBatches.length ? { actionBatches } : {}) };
+}
 
 /** Only a current project can authorize a diagnostic replay. The author and cached requests cannot.
  * Local measurements of game output are sufficient. Neither input devices nor recorded audio are requested. */
-export function experienceReviewOptions(ctx: ReviewContext, design?: Pick<DesignConstraints, "coreLoop" | "keyChoices" | "actionProbes"> | null): {
+export function experienceReviewOptions(ctx: ReviewContext, design?: Pick<DesignConstraints, "coreLoop" | "keyChoices" | "actionProbes"> | null,
+  requestedIds?: readonly string[]): {
   experienceReviewRequest?: ExperienceReviewRequest;
 } {
   const entry = ctx.activeCreationJob;
@@ -33,11 +75,13 @@ export function experienceReviewOptions(ctx: ReviewContext, design?: Pick<Design
     mediaBlocked(policy, "procedural-sfx") || mediaBlocked(policy, "procedural-music") ? "unavailable" : "measure";
   const loop = design?.coreLoop ?? receipt.iterationPlan?.coreLoop;
   const choices = design?.keyChoices ?? receipt.iterationPlan?.keyChoices;
+  const local = policy && !mediaBlocked(policy, "local");
+  const selected = local && design ? selectActionBatches(design.actionProbes ?? [], receipt.originalPrompt,
+    receipt.iterationPlan as ReviewTargets | undefined, requestedIds) : undefined;
+  if (requestedIds && !selected?.actionProbes?.length) return {};
   return { experienceReviewRequest: {
     audio, intent: receipt.originalPrompt, ...(loop ? { coreLoop: loop } : {}), ...(choices ? { keyChoices: choices } : {}),
-    ...(policy && !mediaBlocked(policy, "local") ? {
-      discoverActions: true, ...(design ? { actionProbes: design.actionProbes ?? [] } : {}),
-    } : {}),
+    ...(local ? { discoverActions: !requestedIds, ...selected } : {}),
   } };
 }
 
@@ -59,6 +103,7 @@ export function reviewMatchesRequest(ev: PlaytestEvidence, request?: ExperienceR
   const review = ev.experienceReview;
   if (!review) return !request?.actionProbes?.length;
   if (!request?.intent || !PlaytestEvidenceSchema.safeParse(ev).success) return false;
+  const plans = [...request.actionProbes ?? [], ...request.actionBatches?.flat() ?? []];
   if (review.actions) {
     if ((!request.discoverActions && !request.actionProbes?.length) || !sourceRev ||
         sourceRev !== review.sourceRev || actionReviewDigest(review) !== review.actionsDigestHex) return false;
@@ -67,7 +112,7 @@ export function reviewMatchesRequest(ev: PlaytestEvidence, request?: ExperienceR
         if (!request.discoverActions || request.actionProbes?.length) return false;
         continue;
       }
-      const plan = request.actionProbes?.find(p => p.id === action.id);
+      const plan = plans.find(p => p.id === action.id);
       if (!plan) {
         if (request.actionProbes) return false;
         continue;
@@ -78,7 +123,7 @@ export function reviewMatchesRequest(ev: PlaytestEvidence, request?: ExperienceR
           (plan.mode ?? "motion") !== action.mode || actionPlanDigest(plan, action.viewportId) !== action.planDigestHex) return false;
     }
   }
-  for (const plan of request.actionProbes ?? []) {
+  for (const plan of plans) {
     if (ev.environments.some(env => plan[env.viewportId] && !review.actions?.some(a =>
       a.basis === "declared" && a.id === plan.id && a.viewportId === env.viewportId))) return false;
   }
@@ -200,7 +245,7 @@ export async function supplementControlReview(host: StudioHostOpsContext, ctx: O
     signal.throwIfAborted();
     const job = ctx.activeCreationJob;
     if (!job || !current()) return previous;
-    const { actionProbes: _, discoverActions: __, ...primaryOnly } = request;
+    const { actionProbes: _, discoverActions: __, actionBatches: ___, ...primaryOnly } = request;
     const local = { ...primaryOnly, audio: "unavailable" as const };
     const result = await liveProgress(job).duringTest(() => host.playtest.run({
       artifact, profile, seed: ev.seed, startSceneId: ev.startSceneId, signal,
@@ -227,7 +272,8 @@ export async function supplementControlReview(host: StudioHostOpsContext, ctx: O
 
 /** Keep original views, references and details
  * intact. Sample each viewport before spending spare slots on repeat and transition frames. */
-export function appendExperienceImages(checked: CheckedExperience, images: UserPromptImageAttachment[], originals: readonly { byteLength: number }[]) {
+export function appendExperienceImages(checked: CheckedExperience, images: UserPromptImageAttachment[],
+  originals: readonly { byteLength: number }[], priorityActionIds: readonly string[] = []) {
   type Attachment = Sample & { actionId?: string; crop?: true };
   const attached: (Omit<Attachment, "bytes"> & { name: string })[] = [];
   const priority = ["before", "after", "during", "repeat"];
@@ -250,7 +296,11 @@ export function appendExperienceImages(checked: CheckedExperience, images: UserP
     return { action: sanitizeLocalPathsForStorage(action), id, viewportId, status, reason, basis, inputs };
   });
   const rank = (s: Attachment) => s.actionId ? s.crop ? -2 : s.role === "peak" ? -3 : -1 : priority.indexOf(s.role);
-  const chosen = new Set([...numbered].sort((a, b) => rank(a.sample) - rank(b.sample))
+  // Priorities affect admission only. The author and critic must see the same
+  // slot names and ordering even when a late action is the remaining gap.
+  const wanted = new Set(priorityActionIds);
+  const hit = (s: Attachment) => Number(!!s.actionId && wanted.has(s.actionId));
+  const chosen = new Set([...numbered].sort((a, b) => hit(b.sample) - hit(a.sample) || rank(a.sample) - rank(b.sample))
     .slice(0, Math.max(0, REFINEMENT_IMAGE_TARGET - images.length)));
   for (const item of numbered) {
     if (!chosen.has(item)) continue;

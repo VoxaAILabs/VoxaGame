@@ -140,7 +140,7 @@ async function compareIdle(source: ReviewSource, ctx: Binding, plan: ActionPlan,
 }
 
 export async function inspectAction(source: ReviewSource, ctx: Binding & { artifact: { builtFromSourceRev?: string | undefined } },
-  plan: ActionPlan, store: StoreMedia, seenPlans: Set<string>): Promise<ActionEvidence> {
+  plan: ActionPlan, store: StoreMedia, seenPlans: Set<string>, mediaExhausted = false): Promise<ActionEvidence> {
   const started = performance.now();
   const { probe, basis } = plan;
   const { id: viewportId, width, height } = source.viewport;
@@ -150,6 +150,7 @@ export async function inspectAction(source: ReviewSource, ctx: Binding & { artif
     inputs: [], frames: [], status: "unavailable", reason: "Action could not be replayed",
     idleCompared: false, captures: 0, elapsedMs: 0,
   };
+  if (mediaExhausted) return { ...result, reason: "Supplemental action media limit reached" };
   if (seenPlans.has(result.planDigestHex)) {
     return { ...result, reason: "Duplicate executable plan. Supply an independent control, contact or consequence" };
   }
@@ -196,7 +197,9 @@ export async function inspectAction(source: ReviewSource, ctx: Binding & { artif
   } catch (error) {
     ctx.signal?.throwIfAborted();
     // Never propagate arbitrary page errors, paths or project script text.
-    if (error instanceof Error && error.message.startsWith("Cannot reach visible data-pm-action=")) {
+    if (error instanceof Error && error.message === "Supplemental action media limit reached") {
+      result.reason = error.message;
+    } else if (error instanceof Error && error.message.startsWith("Cannot reach visible data-pm-action=")) {
       result.reason = "Unreachable labelled control";
     } else if (error instanceof Error && error.message.startsWith("Replay condition timed out")) {
       result.reason = "Action did not reach the requested state in its observation window";
