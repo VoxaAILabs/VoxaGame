@@ -1,9 +1,9 @@
 import { expect, it } from "vitest";
 import { createCreationJobReceipt } from "../../director/creation-job.js";
-import { creationMediaPolicy, type ActionProbe, type PlaytestEvidence, type CreatorMediaPolicy } from "@pressmake/protocol";
+import { creationMediaPolicy, REFINEMENT_IMAGE_TARGET, type ActionProbe, type PlaytestEvidence, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { actionPlanDigest, actionReviewDigest } from "@pressmake/playtest/kernel";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { experienceReviewOptions, missingControlReview, readExperience, reviewMatchesRequest, selectActionBatches } from "./experience-review.js";
+import { appendExperienceImages, experienceReviewOptions, missingControlReview, readExperience, reviewMatchesRequest, selectActionBatches } from "./experience-review.js";
 import type { OpenProjectSession } from "../types.js";
 import { relocateVerifiedPlaytestEvidence } from "./playtest-evidence.js";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -91,7 +91,18 @@ it("requires an active request, immutable source, exact control path, artifact a
     } as unknown as PlaytestEvidence;
     ev.experienceReview!.actionsDigestHex = actionReviewDigest(ev.experienceReview!);
     const open = () => readExperience(ev, root, request, new AbortController().signal, sourceRev);
-    expect((await open())?.actions?.[0]?.frames[1]?.bytes).toEqual(png(1));
+    const checked = (await open())!;
+    const sample = checked.actions![0]!;
+    expect(sample.frames[1]?.bytes).toEqual(png(1));
+    const series = { ...checked, actions: Array.from({ length: 7 }, (_, i) => ({ ...sample,
+      id: "action-" + i, action: "Action " + i, status: "insufficient" as const })) };
+    const all = appendExperienceImages(series, [], []).attached;
+    const late = all.find(a => a.actionId === "action-6");
+    expect(late).toBeDefined();
+    const slots = Array.from({ length: REFINEMENT_IMAGE_TARGET - 2 }, () => ({
+      id: "kept", name: "kept", mediaType: "image/png" as const, dataUrl: "data:image/png;base64,AA==",
+    }));
+    expect(appendExperienceImages(series, slots, [], ["action-6"]).attached).toEqual([all[0], late]);
     expect(reviewMatchesRequest(ev, request)).toBe(false);
     expect(reviewMatchesRequest(ev, request, "b".repeat(64))).toBe(false);
     expect(reviewMatchesRequest({ ...ev, seed: 1 }, request, sourceRev)).toBe(false);

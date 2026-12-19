@@ -272,7 +272,8 @@ export async function supplementControlReview(host: StudioHostOpsContext, ctx: O
 
 /** Keep original views, references and details
  * intact. Sample each viewport before spending spare slots on repeat and transition frames. */
-export function appendExperienceImages(checked: CheckedExperience, images: UserPromptImageAttachment[], originals: readonly { byteLength: number }[]) {
+export function appendExperienceImages(checked: CheckedExperience, images: UserPromptImageAttachment[],
+  originals: readonly { byteLength: number }[], priorityActionIds: readonly string[] = []) {
   type Attachment = Sample & { actionId?: string; crop?: true };
   const attached: (Omit<Attachment, "bytes"> & { name: string })[] = [];
   const priority = ["before", "after", "during", "repeat"];
@@ -295,7 +296,11 @@ export function appendExperienceImages(checked: CheckedExperience, images: UserP
     return { action: sanitizeLocalPathsForStorage(action), id, viewportId, status, reason, basis, inputs };
   });
   const rank = (s: Attachment) => s.actionId ? s.crop ? -2 : s.role === "peak" ? -3 : -1 : priority.indexOf(s.role);
-  const chosen = new Set([...numbered].sort((a, b) => rank(a.sample) - rank(b.sample))
+  // Priorities affect admission only. The author and critic must see the same
+  // slot names and ordering even when a late action is the remaining gap.
+  const wanted = new Set(priorityActionIds);
+  const hit = (s: Attachment) => Number(!!s.actionId && wanted.has(s.actionId));
+  const chosen = new Set([...numbered].sort((a, b) => hit(b.sample) - hit(a.sample) || rank(a.sample) - rank(b.sample))
     .slice(0, Math.max(0, REFINEMENT_IMAGE_TARGET - images.length)));
   for (const item of numbered) {
     if (!chosen.has(item)) continue;

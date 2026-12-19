@@ -49,16 +49,19 @@ it("uses real Chromium events, isolated idle controls and native 2D poses, inclu
   const { executablePath } = await resolveChromiumBinary();
   const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
   let pages = 0;
+  let cancelAfterFirstBatch: AbortController | undefined;
+  let batchCloses = 0;
   const source = (touch: boolean): ReviewSource => ({
     viewport: touch ? { ...desktop, id: "mobile", isMobile: true, hasTouch: true } : desktop,
     url: "data:text/html," + encodeURIComponent(`<meta name="viewport" content="width=device-width,initial-scale=1">
       <style>*{margin:0;touch-action:none}</style><canvas width="320" height="240"></canvas><script>
       const ctx = document.querySelector('canvas').getContext("2d");
       let ready=0, pose=0, tick=0;
-      function draw(next){pose=next;ctx.fillStyle=["#246","#fc1","#b13"][next];ctx.fillRect(10,10,260,165)}
+      function draw(next){pose=next;ctx.fillStyle=["#246","#fc1","#b13","#0bd","#15a","#aba","#456","#d14"][next];ctx.fillRect(10,10,260,165)}
       draw(0);
       onkeydown = e => {
         if (!e.isTrusted) return;
+        if (e.code.startsWith("Digit")) draw(Number(e.code.slice(-1)));
         if (e.code==="KeyU") ready=1;
         if (e.code==="KeyH") draw(1);
         if (e.code==="KeyS") pose=2;
@@ -89,17 +92,21 @@ it("uses real Chromium events, isolated idle controls and native 2D poses, inclu
         readSnapshot: () => page.evaluate<GameSnapshot>("window.snapshot()"),
         sendCdp: (method, args) => cdp.send(method as "Page.captureScreenshot", args),
         pause: ms => page.waitForTimeout(ms),
-        close: () => page.close(), clickPoint: async () => {}, tapPoint: async () => {},
+        close: async () => {
+          await page.close();
+          if (cancelAfterFirstBatch && ++batchCloses === 12) cancelAfterFirstBatch.abort();
+        },
+        clickPoint: async () => {}, tapPoint: async () => {},
         capturePngBytes: async () => undefined, pageErrors: [], consoleErrors: [], waivedConsoleErrors: [],
       };
     },
   });
-  const inspect = (actionProbes: ActionProbe[], signal?: AbortSignal, fastSmoke = false) => collectExperienceReview({
+  const inspect = (actionProbes: ActionProbe[], signal?: AbortSignal, fastSmoke = false, actionBatches?: ActionProbe[][]) => collectExperienceReview({
     artifact: { artifactDigestHex: "a".repeat(64), builtFromSourceRev: "b".repeat(64) },
     seed: 17, startSceneId: "fold", evidenceOutputDir: root, fastSmoke,
     profile: { viewports: [desktop], mandatoryAssertions: [] } as unknown as import("@pressmake/protocol").PlaytestProfile,
     ...(signal ? { signal } : {}),
-    experienceReviewRequest: { audio: "unavailable", intent: "Unfold and place", actionProbes },
+    experienceReviewRequest: { audio: "unavailable", intent: "Unfold and place", actionProbes, actionBatches },
   }, [source(false), source(true)], [], []);
   try {
     expect(await inspect([tap], undefined, true)).toBeUndefined();
@@ -150,6 +157,22 @@ it("uses real Chromium events, isolated idle controls and native 2D poses, inclu
     const pending = inspect([delayed], cancel.signal);
     setTimeout(() => cancel.abort(), 150);
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(browser.contexts()).toHaveLength(0);
+    const cells = Array.from({ length: 7 }, (_, i): ActionProbe => ({
+      id: "cell-" + i, action: "Place " + i, expected: "Cell is painted", mode: "discrete",
+      desktop: [{ type: "key", code: "Digit" + (i + 1), holdMs: 20 }], outcome: eq("pose", i+1), observeMs: 100,
+    }));
+    const first = cells.slice(0,6);
+    const startPages = pages;
+    expect(await inspect(cells)).toBeUndefined(); // oversized direct request
+    expect(pages).toBe(startPages);
+    const batched = await inspect(first, undefined, false, [[cells[6]!, { ...cells[0]!, id: "duplicate" }]]);
+    expect(batched?.actions?.filter(a => a.status === "observed").map(a => a.id)).toEqual(cells.map(c => c.id));
+    expect(batched?.actions?.at(-1)).toMatchObject({ id: "duplicate", status: "unavailable", captures: 0 });
+    expect(pages - startPages).toBe(14);
+    cancelAfterFirstBatch = new AbortController();
+    await expect(inspect(first, cancelAfterFirstBatch.signal, false, [[cells[6]!]])).rejects.toMatchObject({ name: "AbortError" });
+    expect(batchCloses).toBe(12);
     expect(browser.contexts()).toHaveLength(0);
   } finally {
     await browser.close();
