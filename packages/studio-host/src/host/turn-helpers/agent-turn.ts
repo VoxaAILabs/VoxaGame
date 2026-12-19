@@ -130,6 +130,7 @@ import {
   stageModelGrants,
   registerActiveCreationJob,
   emitLiveStageProgressForProjectOp,
+  verifyRetrySource,
   type DeepStageTurnContext,
   type StagedAssetGrant,
 } from "../creation-job-ops.js";
@@ -1653,7 +1654,7 @@ export function refinementAttachments(frames: readonly BlindVisualCriticFrame[],
 
 async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSession, manager: CreationJobManager,
   input: AgentTurnTargetedRefinementContext, draft: RefinementDraft | undefined, assignments: ReviewOptions | undefined,
-  experience: CheckedExperience | undefined, assets: ReturnType<typeof createStagedAssetProducer>, remaining: () => number,
+  authorBaseline: { experience: CheckedExperience | undefined }, assets: ReturnType<typeof createStagedAssetProducer>, remaining: () => number,
   requiresDualViewport: boolean, current: () => boolean, onStageReceipt: (receipt: StageExecutionReceipt) => void,
   onFailure: (workspace: string, error: unknown) => Promise<void>) {
   const { baselineRevision, baselineVerdict, baselineEvidence, plan, signal } = input;
@@ -1715,13 +1716,15 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
         receipt.runs?.at(-1)?.runId === assignments.retryRunId) {
       const authorized = () => current() && remaining() > 0;
       try {
-        experience = await supplementControlReview(host, ctx, rev, baselineEvidence, design, experience, signal, authorized);
+        authorBaseline.experience = await supplementControlReview(
+          host, ctx, rev, baselineEvidence, design, authorBaseline.experience, signal, authorized);
       } catch {
         // Diagnostic replay is optional. Never turn a missing result into evidence of success.
         signal.throwIfAborted();
       }
       if (!authorized()) throw new LedgerConflictError("Refinement grant expired");
     }
+    const experience = draft ? draft.experience : authorBaseline.experience;
     const replay = experience?.artifactDigestHex === baselineVerdict.artifactDigestHex
       ? appendExperienceImages(experience, userAttachments, frames) : undefined;
     const prompt = buildRefinementTurnPrompt({
@@ -1791,6 +1794,9 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
         // Session initialization is asynchronous. Recheck the actual failed
         // workspace immediately before dispatch, independently of model text.
         if (failedSourceRev) await ctx.store.verifyWorkspaceMatchesSourceRev(workspaceDir, failedSourceRev);
+        // The optional local replay and provider initialization can take long
+        // enough for an external editor to change files without advancing CAS.
+        if (assignments?.retryRunId) await verifyRetrySource(ctx, rev.sourceRev, signal);
         if (!current() || !remaining()) throw new LedgerConflictError("Refinement grant expired");
         const run = await session.run({
           attemptId: randomUUID(), workspaceDir, privateTmpDir: staging.privateTmpDir,
@@ -1894,8 +1900,10 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
   const checkpoint = receipt.checkpoint;
   // A claimed retry cannot be started by a project-open callback after a crash.
   if (receipt.refinementRetryRunId && receipt.refinementRetryRunId !== turnOpts?.retryRunId) return;
+  // Older in-flight receipts had no dispatch field. Opening the project cannot
+  // establish that an interrupted author never reached the provider.
   if (!turnOpts?.retryRunId && receipt.stageReceipts?.some(stage => stage.stage === "targeted-refinement" &&
-      (stage.status === "running" || stage.status === "failed") && stage.refinementDispatch)) return;
+      (stage.status === "running" || stage.status === "failed" || stage.status === "cancelled"))) return;
   if (!checkpoint || receipt.paused || ctx.backgroundReview ||
       receipt.projectId !== ctx.project.projectId || host.getActiveProject() !== ctx) return;
   const projectId = receipt.projectId;
@@ -2343,6 +2351,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           ) {
             // Reviewing the existing working head consumes no author edit round.
             let pendingHead: string | null = compareHead ? head : null;
+            // A rejected round may return to this exact artifact. Retain its
+            // supplemental advice only for authors, outside the blind packet.
+            const authorBaseline = { experience: baselineExperience };
             let completedAuthorRounds = receipt.refinementRoundsCompleted ?? 0;
             while (true) {
               const step = selectNextRefinementStep({
@@ -2439,7 +2450,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 });
               };
               const author = onTargetedRefinementRound ?? ((input: AgentTurnTargetedRefinementContext) =>
-                authorRefinement(host, ctx, ownedJob, input, draft, turnOpts, draft ? draft.experience : baselineExperience, assets, remaining, requiresDualViewport, makeGuard, reported => {
+                authorRefinement(host, ctx, ownedJob, input, draft, turnOpts, authorBaseline, assets, remaining, requiresDualViewport, makeGuard, reported => {
                   if (reported.stage === stage) authorReceipt = reported;
                 }, archiveFailure));
               // Rebuild the exact stable head privately. Never ask another author to change
@@ -2556,6 +2567,13 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   // once for validation, asset checks, any recapture and adoption.
                   if (!reviewSource && !frozenRound) {
                     frozenSource ??= (await ctx.store.snapshotSource(candidate.candidateWorkspaceDir, abortController.signal)).sourceRev;
+                    // Rebuilding an old project with a newer toolchain can change
+                    // bundle bytes even when the author made no edit at all.
+                    if (frozenSource === bestSourceRev || frozenSource === draft?.sourceRev) {
+                      return { ok: false as const, reason: "Refinement source unchanged from an already reviewed version.",
+                        failure: "refinement_verification_failed" as const, repairable: false as const,
+                        requiresRecapture: false, duplicate: true };
+                    }
                     frozenRound = await ctx.store.createIsolatedStagingFromSourceRev(frozenSource, {
                       signal: abortController.signal,
                       externalBaseDir: host.externalStagingBaseDir ?? await realpath(resolveHealthyTempDir()),

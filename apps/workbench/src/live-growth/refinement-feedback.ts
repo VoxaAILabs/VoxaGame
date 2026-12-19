@@ -7,9 +7,10 @@ type Progress = LiveStageProgressSnapshot & { refinementBlocker?: string | undef
 
 export function isolationBlocked(progress: Progress): boolean {
   if (progress.terminal !== true || progress.hasOwner !== false || progress.paused) return false;
-  if (progress.refinementBlocker === "codex_isolation_unavailable") return true;
   const receipt = progress.stageReceipts.find(stage => stage.stage === "targeted-refinement");
-  return receipt?.outcome === "refinement_author_failed" &&
+  if (receipt?.status !== "failed" || receipt.outcome !== "refinement_author_failed" ||
+      receipt.refinementDispatch === "unconfirmed") return false;
+  return progress.refinementBlocker === "codex_isolation_unavailable" ||
     !!receipt.unmetNote?.includes("No private location available for the Codex isolation probe");
 }
 

@@ -1502,6 +1502,14 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     expect(view.headline + view.unmetHint).not.toMatch(/\p{Script=Han}/u);
   });
 
+  it("does not describe an unconfirmed dispatch as an unstarted author", () => {
+    const snapshot = makeDeepProgressFixture({ terminal: true, hasOwner: false, bestRevision: 1,
+      stageReceipts: [{ ...makeDeepProgressFixture().stageReceipts[0]!, stage: "targeted-refinement",
+        status: "failed", outcome: "refinement_author_failed", refinementDispatch: "unconfirmed",
+        unmetNote: "No private location available for the Codex isolation probe." }] });
+    expect(projectDeepStageTimelinePresentation(snapshot).headline).toContain("精修生成失败");
+  });
+
   it("explains a blocked personal-context review without exposing the diagnostic", () => {
     const snapshot = makeDeepProgressFixture({ terminal: true, hasOwner: false, bestRevision: 1,
       unmetRequirements: ["critic_unavailable"], stageReceipts: [{

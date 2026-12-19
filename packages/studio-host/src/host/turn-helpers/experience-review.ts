@@ -10,6 +10,8 @@ import {
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { numberedReplayFrames } from "../../verification/visual-critic.js";
+import { emitLiveStageProgressForProjectOp } from "../creation-job-ops.js";
+import { liveProgress } from "../live-progress.js";
 import type { OpenProjectSession, StudioHostOpsContext } from "../types.js";
 
 type ReviewContext = Pick<OpenProjectSession, "activeCreationJob" | "project">;
@@ -161,11 +163,14 @@ export async function supplementControlReview(host: StudioHostOpsContext, ctx: O
     const evidenceOutputDir = path.join(root, "ev");
     await mkdir(evidenceOutputDir, { mode: 0o700 });
     signal.throwIfAborted();
-    if (!current()) return previous;
+    const job = ctx.activeCreationJob;
+    if (!job || !current()) return previous;
     const local = { ...request, audio: "unavailable" as const };
-    const result = await host.playtest.run({
+    const result = await liveProgress(job).duringTest(() => host.playtest.run({
       artifact, profile, seed: ev.seed, startSceneId: ev.startSceneId, signal,
       experienceReviewRequest: local, evidenceBaseDir: root, evidenceOutputDir,
+    }), () => {
+      if (current() && job === ctx.activeCreationJob) emitLiveStageProgressForProjectOp(host, ctx, job.manager);
     });
     if (!current() || result.artifactDigestHex !== ev.artifactDigestHex || result.seed !== ev.seed ||
         result.startSceneId !== ev.startSceneId || result.testSuiteVersion !== host.playtest.suiteVersion ||

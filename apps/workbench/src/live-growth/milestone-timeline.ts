@@ -217,7 +217,7 @@ export class MilestoneTimelineView {
           label = tr("试玩", "Play");
         }
       } else if (saved && view?.showStopRefining && progress?.activeStage !== "bootstrap-playable") {
-        status = tr(`v${saved} 已保存 · 正在改善画面`, `v${saved} saved · Refining visuals`);
+        status = tr(`v${saved} 已保存`, `v${saved} saved`) + " · " + view.headline;
       } else if (view && !snap.turnActive) {
         status = !saved && progress?.deliverableRevision
           ? tr("正在核对保存记录", "Checking saved revision") : view.headline;

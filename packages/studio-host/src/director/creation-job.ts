@@ -760,7 +760,7 @@ export function buildLiveStageProgressSnapshot(
   const hasOwner = !terminal && !paused && opts.hasOwner === true;
   const activeStage = stageReceipts.find(e => (hasOwner && e.status === "running") ||
     (paused && e.status === "paused"))?.stage;
-  const resumable = !terminal && (paused || (hasOwner && budget.allowPauseResume));
+  const resumable = !terminal && !parsed.refinementRetryRunId && (paused || (hasOwner && budget.allowPauseResume));
   const elapsedMs = opts.elapsedMs ?? creationElapsedMs(parsed,
     hasOwner ? Date.now() : Date.parse(parsed.updatedAt));
   // Stage entries are replaced on every round. Count each recorded run once, including repairs.
@@ -1548,7 +1548,7 @@ export class CreationJobManager {
   async claimRefinementRetry(runId: string) {
     const now = timestamp();
     return this.runGuardedMutation(job => {
-      if (job.stage !== "stopped_with_gaps" || job.runs?.at(-1)?.runId !== runId || job.refinementRetryRunId === runId) {
+      if (job.stage !== "stopped_with_gaps" || job.runs?.at(-1)?.runId !== runId || job.refinementRetryRunId) {
         throw new Error("Refinement retry is no longer current");
       }
       return CreationJobReceiptSchema.parse({

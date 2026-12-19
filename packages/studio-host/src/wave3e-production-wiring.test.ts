@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -26,6 +27,7 @@ import {
 } from "@pressmake/protocol";
 import { buildRefinementTurnPrompt } from "./director/fast-first-playable-director.js";
 import { StageModelRouter } from "./director/stage-model-router.js";
+import { saveCreationJobReceipt } from "./director/creation-job.js";
 import { blenderStageContext } from "./host/creation-job-ops.js";
 import { performancePreserved } from "./host/turn-helpers/agent-turn.js";
 import {
@@ -705,7 +707,7 @@ describe("Background refinement promotion", () => {
     "prepared build failure", "head edit", "head pause", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
     "head paced", "head missing timing", "head slow", "head required fps", "head fixed fps", "head split fps",
     "head preempt", "head revoked", "head budget", "head experience", "head lighting", "head lighting unresolved", "head lighting shader", "head lighting stale", "head cycle", "head recapture", "head slow tie",
-    "probe retry", "probe revoked", "probe superseded", "probe unknown", "probe exhausted",
+    "probe retry", "probe revoked", "probe superseded", "probe unknown", "probe exhausted", "probe legacy restart", "probe external edit",
     "head unchanged", "head win", "head loss", "head invalid", "head drift", "head before return",
     "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline",
     "single regression", "hard gap only", "timeout", "invalid frames", "invalid candidate review",
@@ -777,6 +779,7 @@ describe("Background refinement promotion", () => {
       const builds: string[] = [];
       const checkedGlbs: string[] = [];
       let headCaptures = 0;
+      let editDuringInit = false;
       let pausedSource: string | undefined;
       let originalAuthor: CodingRunRequest | undefined;
       let stagingDir = "";
@@ -990,6 +993,7 @@ describe("Background refinement promotion", () => {
           } }),
         },
         codingSessionFactory: ({ produceStageAsset, initialSnapshot, playtestCandidate, playSession }) => {
+          if (editDuringInit) writeFileSync(path.join(dir, "src/changed.ts"), "// external edit");
           const session = makeMockSession();
           return { ...session, async run(req) {
             if ((preempt || scenario === "probe superseded") && req.baseRevision && !req.stageRouting?.isolatedRefinement) {
@@ -1291,11 +1295,51 @@ describe("Background refinement promotion", () => {
           expect(pushes.at(-1)).toMatchObject({ terminal: true, hasOwner: false, resumable: true,
             refinementBlocker: "codex_isolation_unavailable" });
           await host.closeProject();
+          if (scenario === "probe legacy restart") {
+            // A crash between the author call and terminal job save predates dispatch markers.
+            for (const status of ["running", "failed"] as const) {
+              const interrupted = structuredClone(receipt);
+              interrupted.stage = "refining";
+              delete interrupted.endedAtIso;
+              const last = interrupted.stageReceipts!.find(s => s.stage === "targeted-refinement")!;
+              delete last.refinementDispatch;
+              delete interrupted.runs!.at(-1)!.refinementDispatch;
+              last.status = status;
+              if (status === "running") delete last.outcome;
+              await saveCreationJobReceipt(dir, interrupted);
+              await host.openProject({ projectDir: dir, autoBootstrapV1: false });
+              await host.awaitCreationReview();
+              expect(authorBases).toEqual([1]);
+              await host.closeProject();
+            }
+            return;
+          }
           const reopened = await host.openProject({ projectDir: dir, autoBootstrapV1: false });
           retry.projectSessionId = reopened.projectSessionId;
           await host.awaitCreationReview();
           expect(authorBases).toEqual([1]);
           expect((await host.resumeCreationJob({ ...retry, retryRunId: "stale" })).ok).toBe(false);
+          if (scenario === "probe retry") {
+            const changed = path.join(dir, "src/changed.ts");
+            await writeFile(changed, "// external edit");
+            expect((await host.getCreationJobProgress())?.resumable).toBe(false);
+            expect((await host.resumeCreationJob(retry)).ok).toBe(false);
+            await rm(changed);
+            expect((await host.resumeCreationJob({ projectId: retry.projectId, jobId: retry.jobId,
+              retryRunId: retry.retryRunId })).ok).toBe(false);
+            for (const patch of [
+              { outcome: "user_cancelled" }, { assignedModelId: "different" },
+              { timing: { marks: { providerReceipt: 1 }, counts: {}, modelWaitMs: 0, queueMs: 0,
+                buildMs: 0, toolRoundTripMs: 0, reviewWaitMs: 0 } },
+            ]) {
+              const inconsistent = structuredClone(receipt);
+              Object.assign(inconsistent.runs!.at(-1)!, patch);
+              await saveCreationJobReceipt(dir, inconsistent);
+              expect((await host.getCreationJobProgress())?.resumable).toBe(false);
+              expect((await host.resumeCreationJob(retry)).ok).toBe(false);
+            }
+            await saveCreationJobReceipt(dir, receipt);
+          }
           if (scenario === "probe revoked") {
             const ctx = host["requireProject"]();
             ctx.ledger.setCreatorMediaPolicy(ctx.project.projectId, creationMediaPolicy("No reference images"), 1);
@@ -1306,9 +1350,19 @@ describe("Background refinement promotion", () => {
           } else if (scenario === "probe exhausted") {
             Object.assign(host["opsCtx"], { maxVisualRefinementRounds: 0 });
           }
+          editDuringInit = scenario === "probe external edit";
           const responses = await Promise.all([host.resumeCreationJob(retry), host.resumeCreationJob(retry)]);
+          if (editDuringInit) {
+            expect(responses.filter(r => r.ok)).toHaveLength(1);
+            await host.awaitCreationReview();
+            expect(authorBases).toEqual([1]);
+            expect(await readFile(path.join(dir, "src/changed.ts"), "utf8")).toBe("// external edit");
+            expect((await host.resumeCreationJob(retry)).ok).toBe(false);
+            return;
+          }
           const expected = scenario === "probe retry" ? 1 : 0;
           expect(responses.filter(r => r.ok)).toHaveLength(expected);
+          if (expected) expect(responses.find(r => r.ok)?.resumable).toBe(false);
           await host.awaitCreationReview();
           expect(authorBases).toHaveLength(1 + expected);
           if (scenario === "probe retry") {
@@ -1658,7 +1712,11 @@ describe("Background refinement promotion", () => {
             expect(receipt.visualReviewStatus).toBe("visual_needs_refinement");
             expect(builds).toHaveLength(1);
           }
-          if (scenario === "no change") expect(stage?.unmetNote).toMatch(/unchanged/i);
+          if (scenario === "no change") {
+            expect(stage?.unmetNote).toMatch(/unchanged/i);
+            expect(builds).toHaveLength(1);
+            expect(reviewSizes).toHaveLength(1);
+          }
           if (scenario === "missing trace") expect(stage?.unmetNote).toMatch(/reviewed playtest evidence/i);
           if (scenario === "source drift") {
             expect(stage?.unmetNote).toMatch(/staging directory mutated/i);

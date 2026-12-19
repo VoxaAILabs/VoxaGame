@@ -75,7 +75,8 @@ import {
   type PersistedAssetJobRecord,
   type SlotRevertParams,
 } from "../director/asset-production-jobs.js";
-import { CreationJobManager, creationElapsedMs, detectHardRequirementGaps, isTerminalCreationJob } from "../director/creation-job.js";
+import { buildLiveStageProgressSnapshot, CreationJobManager, creationElapsedMs, detectHardRequirementGaps,
+  isTerminalCreationJob } from "../director/creation-job.js";
 import {
   StageModelRouter,
   buildStageBoundedContext,
@@ -744,18 +745,25 @@ function blockedRefinementRun(job: CreationJobReceipt) {
   const stage = job.stageReceipts?.find(item => item.stage === "targeted-refinement");
   const failure = job.refinementFailures?.at(-1);
   if (job.stage !== "stopped_with_gaps" || !run?.runId || !run.attemptId || !stage || !failure ||
-      run.runId === job.refinementRetryRunId || run.runId !== stage.runId || run.attemptId !== stage.attemptId ||
+      job.refinementRetryRunId || run.runId !== stage.runId || run.attemptId !== stage.attemptId ||
+      run.assignedModelId !== stage.assignedModelId || (run.outcome && run.outcome !== stage.outcome) ||
+      Date.parse(failure.recordedAt) < Date.parse(run.updatedAtIso) ||
+      Date.parse(failure.recordedAt) > Date.parse(stage.updatedAtIso) ||
+      Date.parse(stage.updatedAtIso) > Date.parse(job.updatedAt) ||
       run.repairIndex !== 0 || run.stepCount !== 0 || run.estimatedCostUsd !== 0 ||
       stage.outcome !== "refinement_author_failed" || failure.outcome !== stage.outcome ||
       failure.assetJobKeys.length || failure.comparison || failure.candidateSourceRev !== failure.baselineSourceRev ||
       [stage, run].some(s => s.stage !== "targeted-refinement" || s.status !== "failed" ||
         s.actualProviderId !== "codex-cli" || s.assignedProviderId !== "codex-cli" || s.actualModelId !== "unknown" ||
         s.inputTokens !== 0 || s.outputTokens !== 0 || s.modelHandoff || s.attemptActions?.length ||
-        s.attemptFailures?.length || s.timing?.counts.providerReceipt || s.timing?.toolRoundTripMs)) return;
+        s.attemptFailures?.length || s.stepCount || s.timing?.toolRoundTripMs ||
+        (s.timing && (Object.keys(s.timing.marks).length || Object.values(s.timing.counts).some(Boolean))))) return;
   if (run.refinementDispatch !== stage.refinementDispatch) return;
   if (run.refinementDispatch === "codex_isolation_unavailable" ||
-      (run.refinementDispatch === undefined && !job.refinementRetryRunId &&
-        [run.unmetNote, stage.unmetNote, failure.error].every(note => note === legacyProbe || note === missingLocation))) {
+      (run.refinementDispatch === undefined && run.timing && stage.timing &&
+        canonicalJson(run.timing) === canonicalJson(stage.timing) &&
+        (run.unmetNote === legacyProbe || run.unmetNote === missingLocation) &&
+        stage.unmetNote === run.unmetNote && failure.error === run.unmetNote)) {
     return run;
   }
 }
@@ -779,6 +787,7 @@ function retryAvailable(host: StudioHostOpsContext, ctx: OpenProjectSession, job
       mediaPermissionDigest(job.mediaPolicy) !== mediaPermissionDigest(ctx.ledger.getProject(projectId)?.mediaPolicy)) return false;
   const saved = ctx.ledger.creationProgress(projectId);
   const progress = saved?.snapshot;
+  const usage = buildLiveStageProgressSnapshot(job);
   const sync = ctx.ledger.getProjectSyncState(projectId);
   const failure = job.refinementFailures!.at(-1)!;
   if (!saved || !progress?.terminal || progress.jobId !== job.jobId || saved.reusesParentArtifact ||
@@ -787,8 +796,10 @@ function retryAvailable(host: StudioHostOpsContext, ctx: OpenProjectSession, job
       saved.artifactDigestHex !== checkpoint.artifactDigestHex || failure.baselineArtifactDigestHex !== saved.artifactDigestHex ||
       failure.baselineRevision !== saved.revision || failure.casVersion !== saved.casVersion ||
       JSON.stringify(progress.stageReceipts) !== JSON.stringify(job.stageReceipts) ||
+      progress.inputTokens !== usage.inputTokens || progress.outputTokens !== usage.outputTokens ||
+      progress.totalTokens !== usage.totalTokens || progress.stepCount !== usage.stepCount ||
       progress.estimatedCostUsd !== job.totalEstimatedCostUsd || progress.depthMode !== job.depthMode ||
-      !ctx.ledger.matchesUnstartedRefinement(projectId, checkpoint.attemptId, run.updatedAtIso, job.updatedAt)) return false;
+      !ctx.ledger.matchesUnstartedRefinement(projectId, checkpoint.attemptId, run.updatedAtIso, failure.recordedAt)) return false;
   const revision = ctx.ledger.getRevision(projectId, saved.revision);
   const origin = revision && ctx.ledger.getAttemptByCommandId(revision.commandId);
   const verdict = ctx.ledger.getEvidence(saved.evidenceId)?.visualCriticVerdict;
@@ -797,6 +808,13 @@ function retryAvailable(host: StudioHostOpsContext, ctx: OpenProjectSession, job
     origin.prompt === job.originalPrompt && hashText(job.originalPrompt) === job.promptSha256 &&
     verdict?.decision === "needs_targeted_refinement" && verdict.blindIsolationVerified &&
     verdict.artifactDigestHex === saved.artifactDigestHex && hashText(canonicalJson(verdict)) === job.latestCriticVerdictHash;
+}
+
+export async function verifyRetrySource(ctx: OpenProjectSession, source: string, signal: AbortSignal) {
+  await ctx.store.verifySealedSource(source, signal);
+  if (await ctx.store.computeSourceDigest(ctx.canonicalWorkspaceDir, signal) !== source) {
+    throw new LedgerConflictError("The current workspace no longer matches the verified refinement checkpoint");
+  }
 }
 
 // Derive authority on each read. Never persist a retry grant in a rollback snapshot.
@@ -976,9 +994,19 @@ export async function getCreationJobProgressOp(
     if (saved && receipt && !progressMatchesRevisionArtifact(receipt, saved.artifactDigestHex)) return null;
   }
   if (!manager) return null;
-  return withRefinementRetry(host, ctx, manager.getReceipt(), withRevisionStatus(ctx, manager.buildLiveStageProgressSnapshot(ctx.assetProductionJobs?.getActiveAssetJobSnapshots() ?? [],
+  const progress = withRefinementRetry(host, ctx, manager.getReceipt(), withRevisionStatus(ctx, manager.buildLiveStageProgressSnapshot(ctx.assetProductionJobs?.getActiveAssetJobSnapshots() ?? [],
     { hasOwner: !!active?.owner && !active.owner.abortController.signal.aborted,
       ...(active?.waitingFor ? { waitingFor: active.waitingFor } : {}) }), saved));
+  if (receipt && progress.terminal && progress.refinementBlocker && progress.resumable) {
+    try {
+      await verifyRetrySource(ctx, receipt.refinementFailures!.at(-1)!.baselineSourceRev, signal);
+      if (!retryAvailable(host, ctx, receipt)) progress.resumable = false;
+    } catch {
+      progress.resumable = false;
+    }
+    assertCurrentProject(host, ctx, req, signal);
+  }
+  return progress;
 }
 
 type ScheduleResume = (
@@ -1027,12 +1055,11 @@ async function controlCreationJob(
     if (action === "resume" && "retryRunId" in req && typeof req.retryRunId === "string") {
       const runId = req.retryRunId;
       const job = manager?.getReceipt();
-      if (!manager || !job || !req.jobId || entry || turn || ctx.backgroundReview ||
+      if (!manager || !job || !req.jobId || req.projectSessionId !== ctx.projectSessionId || entry || turn || ctx.backgroundReview ||
           job.runs?.at(-1)?.runId !== runId || !retryAvailable(host, ctx, job)) return fail("Refinement retry is unavailable");
       const source = job.refinementFailures!.at(-1)!.baselineSourceRev;
       try {
-        await ctx.store.verifySealedSource(source, signal);
-        await ctx.store.verifyWorkspaceMatchesSourceRev(ctx.canonicalWorkspaceDir, source);
+        await verifyRetrySource(ctx, source, signal);
       } catch {
         assertCurrent();
         return fail("The current workspace no longer matches the verified refinement checkpoint");
@@ -1059,6 +1086,9 @@ async function controlCreationJob(
       return { drain: Promise.all([drain, stopped, owner?.settledPromise.catch(() => {})]) };
     }
     if (!manager) return fail("No persisted creation job");
+    // Cancelling is always allowed. A consumed retry cannot be paused and
+    // resumed through the ordinary job path, which would replay the author.
+    if (manager.getReceipt().refinementRetryRunId) return fail("Refinement retry already consumed");
     const active = ctx.activeCreationJob;
     if (action === "pause") {
       await manager.pauseJob(req.reason);
