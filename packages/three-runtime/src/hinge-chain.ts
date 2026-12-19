@@ -8,6 +8,101 @@ export interface Hinge {
   limits: readonly [number, number];
 }
 
+export interface MeshClearanceOptions {
+  /** Optional triangle-index range (e.g. from `rig.parts` or `geometry.userData.pressmakeParts`). */
+  readonly range?: { readonly start: number; readonly count: number };
+  /** Subdivisions per triangle edge in addition to vertices and centroid (default 3). */
+  readonly edgeSamples?: number;
+}
+
+/**
+ * Sync world transforms and SkinnedMesh bone/bindMatrixInverse state before
+ * reading posed CPU vertex positions via `mesh.getVertexPosition(...)`.
+ */
+export function syncSkinnedMeshWorld(mesh: THREE.Mesh): boolean {
+  mesh.updateWorldMatrix(true, false);
+  if ("isSkinnedMesh" in mesh && (mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+    const skinned = mesh as THREE.SkinnedMesh;
+    const bones = skinned.skeleton?.bones;
+    if (!bones?.length) return false;
+    const boneSet = new Set<THREE.Object3D>(bones);
+    for (const bone of bones) {
+      if (!bone.parent || !boneSet.has(bone.parent)) bone.updateWorldMatrix(true, true);
+    }
+    skinned.updateWorldMatrix(true, false);
+    const bindSource =
+      skinned.bindMode === THREE.DetachedBindMode ? skinned.bindMatrix : skinned.matrixWorld;
+    const bindDet = bindSource.determinant();
+    if (!Number.isFinite(bindDet) || !bindDet) return false;
+    skinned.bindMatrixInverse.copy(bindSource).invert();
+  }
+  const worldDet = mesh.matrixWorld.determinant();
+  return Number.isFinite(worldDet) && worldDet !== 0;
+}
+
+/**
+ * Minimum signed separation of a posed Mesh or SkinnedMesh against a world-space
+ * signed distance callback (negative inside). Handles indexed and non-indexed
+ * geometry, optional part ranges, and syncs SkinnedMesh matrices before sampling.
+ */
+export function measureMeshClearance(
+  mesh: THREE.Mesh,
+  distance: (world: THREE.Vector3) => number,
+  options?: MeshClearanceOptions,
+): number {
+  const geometry = mesh.geometry;
+  const pos = geometry?.getAttribute("position");
+  if (!pos || "isInstancedMesh" in mesh || "isBatchedMesh" in mesh) {
+    throw new RangeError("Unsupported mesh for clearance measurement");
+  }
+  const index = geometry.index;
+  const total = index?.count ?? pos.count;
+  const { start, count } = options?.range ?? { start: 0, count: total };
+  const edgeSamples = options?.edgeSamples ?? 3;
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(count) ||
+    start < 0 ||
+    count <= 0 ||
+    start % 3 !== 0 ||
+    count % 3 !== 0 ||
+    start + count > total ||
+    !Number.isSafeInteger(edgeSamples) ||
+    edgeSamples < 1
+  ) {
+    throw new RangeError("Invalid mesh clearance range");
+  }
+  if (!syncSkinnedMeshWorld(mesh)) throw new RangeError("Singular mesh transform");
+
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const p = new THREE.Vector3();
+  let gap = Infinity;
+  const probe = (point: THREE.Vector3) => {
+    if (!Number.isFinite(point.lengthSq())) throw new RangeError("Non-finite mesh vertex");
+    const value = distance(point);
+    if (!Number.isFinite(value)) throw new RangeError("Invalid clearance distance");
+    if (value < gap) gap = value;
+  };
+  for (let i = start; i < start + count; i += 3) {
+    mesh.getVertexPosition(index ? index.getX(i) : i, a).applyMatrix4(mesh.matrixWorld);
+    mesh.getVertexPosition(index ? index.getX(i + 1) : i + 1, b).applyMatrix4(mesh.matrixWorld);
+    mesh.getVertexPosition(index ? index.getX(i + 2) : i + 2, c).applyMatrix4(mesh.matrixWorld);
+    probe(a);
+    probe(b);
+    probe(c);
+    for (let k = 1; k < edgeSamples; k++) {
+      const t = k / edgeSamples;
+      probe(p.lerpVectors(a, b, t));
+      probe(p.lerpVectors(b, c, t));
+      probe(p.lerpVectors(c, a, t));
+    }
+    probe(p.copy(a).add(b).add(c).multiplyScalar(1 / 3));
+  }
+  return gap;
+}
+
 /**
  * Articulate a serial chain from its captured pose. Fit once for each grip or
  * load, then replay the angles at simulation time. No names, length edits,

@@ -53,7 +53,7 @@ Exclude the reflector from local cubemap or planar captures. Compare separation 
 
 See `references/three-runtime-api.md` for telemetry, clean covers, devices, audio and signatures.
 
-See `references/live-growth-workflow.md` for action exposure, UV profiles, local materials, retargeting, grip transfer and inspection angles.
+See `references/live-growth-workflow.md` for close-view UV profiles (`createProfileGeometry`), continuous multi-joint skinning (`createProceduralSculptBuilder` / `addChain` + `createHingeChain` + `measureMeshClearance`), contact handoffs and penetration checks (`createTwoBoneContact`, `createSocketFollower`), local surface relief (`createSurfaceStudy`), retargeting and shot studies.
 
 ## Offline modules
 

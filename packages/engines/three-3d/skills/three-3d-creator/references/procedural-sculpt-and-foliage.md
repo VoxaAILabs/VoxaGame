@@ -12,8 +12,9 @@ These optional helpers support custom silhouettes, seams, normals and joint moti
 
 - `createProceduralSculptBuilder(options?)` / `ProceduralSculptBuilder`:
   - `joint(name, parent, x, y, z)` and `use(boneIndexOrName)` to author articulated skeletons.
+  - `addChain({ id, parent?, joints, rings, color, matrix?, sides?, power?, maxChordError?, spread?, hingeAxis? })`: single-call continuous skinned multi-joint branch with automatic normalized per-ring weights, isolated `rig.parts[id]` (`geometry.userData.pressmakeParts`) range for `measureMeshClearance` / `inspectPad`, and orientation-preserving hinge `axis` (pairs directly with `createHingeChain`).
   - 6 core primitives + `membraneGrid`:
-    - `loft`: tapered multi-ring along monotonically ascending or descending `y`, with planar end caps (`capStart`/`capEnd` always refer to `rings[0]`/`rings[last]`; explicit end flags take precedence over `openEnds`). Uses hard face normals by default; pass `true` for the 8th positional `smoothNormals` boolean to enable `0.83` blended radial side-wall normals (e.g. `loft(x, z, rings, color, sides, glimmer, phase, true, { capEnd: false })`).
+    - `loft`: tapered multi-ring along monotonically ascending or descending `y`, with planar end caps (`capStart`/`capEnd` always refer to `rings[0]`/`rings[last]`; explicit end flags take precedence over `openEnds`). Uses hard face normals by default; pass `true` for the 8th positional `smoothNormals` boolean to enable `0.83` blended radial side-wall normals (e.g. `loft(x, z, rings, color, sides, glimmer, phase, true, { capEnd: false })`). Pass `{ part, profile: { power, maxChordError, matrix, blend | influences } }` for UV-mapped adaptive profiles and custom multi-joint weights.
     - `sweep`: parallel-transport curved tube with planar end caps (`capStart`/`capEnd`/`openEnds`, explicit end flags override `openEnds`) and smooth side normals by default when `sides >= 6`.
     - `ball`: analytic-normal ellipsoid.
     - `plate`: 2.5D beveled armor/blade/shield extruded from a **convex 2D polygon** (centroid bevel inset + fan triangulation; concave polygons are not supported) with orientation-preserving `axis`/`matrix`.
@@ -23,7 +24,7 @@ These optional helpers support custom silhouettes, seams, normals and joint moti
 - Materials & instantiation:
   - `createSculptedRimMaterial(opts)` (Phong/Rim): WebGL2/SwiftShader-safe custom `polish` + `glimmer` + Fresnel rim + highlight rolloff. `preset: "stylized-classic" | "default"` and `shininess` (`[1, 1024]`, scaling the shader shininess curve live including runtime `mat.shininess` updates) apply **only** to `createSculptedRimMaterial`. Prefer `preset: "stylized-classic"` for restrained linear rim lighting and classic Phong specular zoning.
   - `createSculptedPbrMaterial(opts)` (PBR `MeshStandardMaterial`): drives `roughness`/`metalness` via `minRoughness`/`maxRoughness`/`minMetalness`/`maxMetalness` plus rim/glimmer/rolloff; does **not** use Rim-only `preset`, `specular`, or `shininess`.
-  - `builder.build({ name, materialMode: "rim" | "pbr", materialOptions })` or `instantiateSculptedRig(template, opts)` returning `{ root, mesh, skeleton, bones, material, stats, dispose }` (`SculptedMaterialOptions` applies only the fields belonging to the selected `materialMode`).
+  - `builder.build({ name, materialMode: "rim" | "pbr" | "standard", materialOptions, material })` or `instantiateSculptedRig(template, opts)` returning `{ root, mesh, skeleton, bones, boneList, parts, material, stats, dispose }` (`materialMode: "standard"` creates an unbound `MeshStandardMaterial` directly compatible with `createSurfaceStudy`; passing caller-owned `material` borrows it without disposing on `rig.dispose()`).
 
 ## 2. Organic Foliage & Beveled Flagstones (`@pressmake/three-runtime/procedural-foliage`)
 

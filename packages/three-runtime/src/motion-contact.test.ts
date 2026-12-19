@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import * as T from "three";
 import {
-  ContactBus, createActorAnimationGraph, createHumanoidPoseController, createSocketFollower,
-  createTwoBoneContact, retargetMotionClip, solveTwoBoneIk,
+  ContactBus, createActorAnimationGraph, createHumanoidPoseController, createProceduralSculptBuilder,
+  createSocketFollower, createTwoBoneContact, retargetMotionClip, solveTwoBoneIk,
 } from "./index.js";
 
 const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
@@ -261,4 +261,37 @@ it("detects a crossing even with every vertex outside, distinguishes an invalid 
   expect(follower.inspectPad(mesh, inner)?.overlaps).toBe(0);
   prop.scale.z = 0;
   expect(follower.inspectPad(mesh, inner)).toBeNull();
+});
+
+it("syncs SkinnedMesh bone and bindMatrixInverse transforms inside inspectPad after wrist turns and updates prop child sockets", () => {
+  const b = createProceduralSculptBuilder({ bakeAO: false, verticalShading: false });
+  b.addChain({ id: "limb", joints: [0, .4], rings: [[0, .08], [.4, .08], [.9, .08]], color: 0xffffff, sides: 8 });
+  const rig = b.build({ materialMode: "standard" });
+  rig.root.updateMatrixWorld(true);
+
+  const carrier = new T.Group(), socket = new T.Group(), prop = new T.Group(), childMount = new T.Group();
+  childMount.position.set(0, .3, 0);
+  prop.add(childMount);
+  carrier.add(prop);
+  socket.position.set(1.5, 1, -2);
+  socket.rotation.y = 0.7;
+
+  const follower = createSocketFollower(prop);
+  expect(follower.hold(socket)).toBe(true);
+  // Child socket matrixWorld is immediately up-to-date after hold/update without manual traversal.
+  const expectedChild = childMount.position.clone().applyMatrix4(prop.matrixWorld);
+  expect(v().setFromMatrixPosition(childMount.matrixWorld).distanceTo(expectedChild)).toBeLessThan(1e-7);
+
+  // Move and rotate wrist root AND bend distal bone WITHOUT manually calling rig.root.updateMatrixWorld(true).
+  rig.root.position.set(1.5, 1, -2);
+  rig.root.rotation.z = Math.PI / 2;
+  rig.bones.limb_1!.rotation.x = 0.6;
+  const inner = new T.Box3(v(-.9, -.3, -.3), v(.1, .3, .6));
+  const beforeSync = follower.inspectPad(rig.mesh, inner, rig.parts.limb);
+  rig.root.updateMatrixWorld(true);
+  const afterSync = follower.inspectPad(rig.mesh, inner, rig.parts.limb);
+  expect(beforeSync).not.toBeNull();
+  expect(beforeSync).toEqual(afterSync);
+  expect(beforeSync!.overlaps).toBeGreaterThan(0);
+  rig.dispose();
 });

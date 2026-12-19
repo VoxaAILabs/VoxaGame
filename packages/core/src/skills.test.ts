@@ -581,4 +581,49 @@ describe("Project skill mutation and discovery", () => {
     expect(stale.promptMeta.attachedReferences).toEqual([]);
     expect(stale.fingerprint).not.toBe(create.fingerprint);
   });
+
+  it("exposes articulated joint and contact tools on first create and filters negated reference triggers", async () => {
+    const studioSkillsDir = fileURLToPath(new URL("../../agent/skills/", import.meta.url));
+    const skills = await listAvailableSkills({
+      studioSkillsDir,
+      engineSkillsDir: fileURLToPath(new URL("../../engines/three-3d/skills/", import.meta.url)),
+      engineId: "three-3d",
+    });
+    const project = {
+      projectId: "first-turn-articulation", name: "Demo", engineId: "three-3d", skeletonId: "blank",
+      archetypeId: "custom-3d-runtime", preparedOriginal: true as const,
+      servingProfile: "standard-static" as const, createdAt: "2026-12-20T00:00:00.000Z",
+    };
+
+    const shouldAttach = [
+      "主体与手臂动作要经得起近看。",
+      "近景，卷曲的软体分支握持陶瓷，转腕再放开。勿用 AI 素材。",
+      "Pick up and release an object with a flexible gripper.",
+      "雕塑展台，转动视角，突出材质。",
+      "无动画但需要近景关节贴合。",
+    ];
+    for (const prompt of shouldAttach) {
+      const res = resolveInvokedSkills(prompt, skills, project, { turnKind: "create", toolSurface: "unified" });
+      expect(res.block, prompt).toContain("createHingeChain");
+      expect(res.block, prompt).toContain("createSocketFollower");
+      expect(res.block, prompt).toContain("measureMeshClearance");
+      expect(res.block, prompt).toContain("addChain");
+      expect(res.promptMeta.attachedReferences, prompt).toContainEqual(
+        expect.objectContaining({ skillSlug: "three-3d-creator", refSlug: "live-growth-workflow", truncated: false }),
+      );
+      expect(res.block, prompt).toContain("Articulated forms, joints and contact");
+    }
+
+    const shouldNotAttach = [
+      "简洁低多边形抽象迷宫，无角色无动画。",
+      "A static tiled mosaic, silent and flat.",
+      "A clean non-articulated board with no contact and no animation.",
+    ];
+    for (const prompt of shouldNotAttach) {
+      const res = resolveInvokedSkills(prompt, skills, project, { turnKind: "create", toolSurface: "unified" });
+      expect(res.block, prompt).toContain("createHingeChain");
+      expect(res.block, prompt).toContain("createSocketFollower");
+      expect(res.promptMeta.attachedReferences.some(r => r.refSlug === "live-growth-workflow"), prompt).toBe(false);
+    }
+  });
 });

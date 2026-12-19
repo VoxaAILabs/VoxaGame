@@ -1,6 +1,11 @@
 import * as T from "three";
-import { expect, it } from "vitest";
-import { createHingeChain, createProceduralSculptBuilder } from "./index.js";
+import { expect, it, vi } from "vitest";
+import {
+  createHingeChain,
+  createProceduralSculptBuilder,
+  createSurfaceStudy,
+  measureMeshClearance,
+} from "./index.js";
 
 const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 
@@ -89,4 +94,134 @@ it("keeps outward normals in reflected bind axes and rejects malformed influence
     expect(face.dot(first.sub(center))).toBeGreaterThan(0);
     expect(face.dot(v().fromBufferAttribute(n,i))).toBeGreaterThan(0);
   }
+});
+
+it("authors multi-branch chains with isolated part ranges, mirrored hinge axes, standard surface studies and atomic rollback", () => {
+  const b = createProceduralSculptBuilder({ bakeAO: false, verticalShading: false, smoothNormalBlend: 1 });
+  const base = b.joint("base", -1, 0, 0, 0);
+  b.loft(0, 0, [[-.2, .22, .08], [0, .24, .08]], 0x666666, 10, 0, 0, true, { part: "base", profile: { power: 3 } });
+
+  const rings = [[0, .06], [.08, .055], [.35, .05], [.42, .052], [.72, .045], [1, .03]] as const;
+  const left = b.addChain({
+    id: "left",
+    parent: base,
+    matrix: new T.Matrix4().makeTranslation(-.16, 0, 0),
+    joints: [.08, .42, .72],
+    rings,
+    color: 0xaabbcc,
+    sides: 10,
+  });
+  const mirrored = new T.Matrix4().makeTranslation(.16, 0, 0).multiply(new T.Matrix4().makeScale(-1, 1, 1));
+  const right = b.addChain({
+    id: "right",
+    parent: base,
+    matrix: mirrored,
+    joints: [.08, .42, .72],
+    rings,
+    color: 0xaabbcc,
+    sides: 10,
+  });
+
+  // Invalid addChain calls must roll back bones and geometry atomically.
+  const boneCountBefore = b.compile().boneCount;
+  const vertCountBefore = b.compile().vertexCount;
+  expect(() => b.addChain({ id: "left", parent: base, joints: [.1], rings, color: 0 })).toThrow(/Duplicate/);
+  expect(() => b.addChain({ id: "bad_mono", parent: base, joints: [.5, .2], rings, color: 0 })).toThrow(/monotone/);
+  expect(() => b.addChain({
+    id: "bad_collapse",
+    parent: base,
+    matrix: new T.Matrix4().makeTranslation(1e12, 1e12, 1e12),
+    joints: [.1, .5],
+    rings,
+    color: 0,
+  })).toThrow(/Collapsed/);
+  expect(b.compile().boneCount).toBe(boneCountBefore);
+  expect(b.compile().vertexCount).toBe(vertCountBefore);
+
+  // Standard material mode pairs directly with createSurfaceStudy and preserves isolated per-branch parts.
+  const rig = b.build({ materialMode: "standard" });
+  expect(Object.keys(rig.parts)).toEqual(["base", "left", "right"]);
+  expect(rig.parts.left!.start + rig.parts.left!.count).toBe(rig.parts.right!.start);
+  const study = createSurfaceStudy(rig.mesh);
+  expect(study.preview("weave", {
+    width: 16,
+    span: [1, 1],
+    repeat: "u",
+    sample: (u, v) => ({ relief: 0.002 * Math.sin(u * 12) * Math.cos(v * 12), roughness: 0.7, metalness: 0 }),
+  })).toBe(true);
+  expect(rig.mesh.material.normalMap).toBeTruthy();
+
+  // Mirrored hinge axis curls in the same +Z direction under positive angles,
+  // and per-part range isolates right branch fitting from a left-side obstacle.
+  expect(left.axis.x).toBeCloseTo(1, 6);
+  expect(right.axis.x).toBeCloseTo(1, 6);
+  const leftChain = createHingeChain(left.joints.map(i => ({ joint: rig.boneList[i]!, axis: left.axis, limits: [0, 1.5] })));
+  const rightChain = createHingeChain(right.joints.map(i => ({ joint: rig.boneList[i]!, axis: right.axis, limits: [0, 1.5] })));
+
+  // Obstacle strictly on the right side (plane at z = 0.28 for x > 0; left side is deep inside x < 0 if unfiltered).
+  const obstacle = (w: T.Vector3) => (w.x < 0 ? -0.5 : 0.28 - w.z);
+  expect(rightChain.fit([.8, .9, .8], () => measureMeshClearance(rig.mesh, obstacle), 10)).toBeNull();
+  const fitRight = rightChain.fit([.8, .9, .8], () => measureMeshClearance(rig.mesh, obstacle, { range: rig.parts.right }), 12);
+  expect(fitRight).not.toBeNull();
+  rightChain.apply(fitRight!);
+  const rightGap = measureMeshClearance(rig.mesh, obstacle, { range: rig.parts.right });
+  expect(rightGap).toBeGreaterThanOrEqual(0);
+  expect(rightGap).toBeLessThan(0.002);
+
+  // Positive curl moves both left and right tips toward +Z (consistent reflection pseudovector).
+  leftChain.apply([0.4, 0.4, 0.4]);
+  rightChain.apply([0.4, 0.4, 0.4]);
+  rig.root.updateMatrixWorld(true);
+  expect(rig.boneList[left.joints[2]!]!.getWorldPosition(v()).z).toBeGreaterThan(0.1);
+  expect(rig.boneList[right.joints[2]!]!.getWorldPosition(v()).z).toBeGreaterThan(0.1);
+
+  study.restore();
+  rig.dispose();
+
+  // Caller-owned borrowed material is not disposed by rig.dispose().
+  const borrowed = new T.MeshStandardMaterial({ vertexColors: true });
+  const disposeSpy = vi.spyOn(borrowed, "dispose");
+  const rig2 = b.build({ material: borrowed });
+  expect(rig2.mesh.material).toBe(borrowed);
+  rig2.dispose();
+  expect(disposeSpy).not.toHaveBeenCalled();
+  borrowed.dispose();
+});
+
+it("syncs SkinnedMesh world and bindMatrixInverse in measureMeshClearance after wrist movement and checks indexed edges", () => {
+  const b = createProceduralSculptBuilder({ bakeAO: false, verticalShading: false });
+  const branch = b.addChain({
+    id: "arm",
+    joints: [0, .5],
+    rings: [[0, .08], [.5, .08], [1, .08]],
+    color: 0xffffff,
+    sides: 6,
+  });
+  const rig = b.build({ materialMode: "standard" });
+  rig.root.updateMatrixWorld(true);
+  const chain = createHingeChain(branch.joints.map(i => ({ joint: rig.boneList[i]!, axis: branch.axis, limits: [0, 1.5] })));
+
+  // Move and rotate wrist root + apply hinge pose WITHOUT calling rig.root.updateMatrixWorld(true) beforehand.
+  rig.root.position.set(1, 2, 3);
+  rig.root.rotation.z = Math.PI / 2;
+  chain.apply([0, 0.5]);
+
+  const target = v(0, 2, 3);
+  const gapBeforeManualSync = measureMeshClearance(rig.mesh, w => w.distanceTo(target), { range: rig.parts.arm });
+  rig.root.updateMatrixWorld(true);
+  const gapAfterManualSync = measureMeshClearance(rig.mesh, w => w.distanceTo(target), { range: rig.parts.arm });
+  expect(Math.abs(gapBeforeManualSync - gapAfterManualSync)).toBeLessThan(1e-6);
+
+  // Indexed mesh with triangle crossing a point near its centroid (all vertices far away).
+  const indexed = new T.BufferGeometry();
+  indexed.setAttribute("position", new T.Float32BufferAttribute([-2, -2, 0, 2, -2, 0, 0, 2, 0], 3));
+  indexed.setIndex([0, 1, 2]);
+  const plate = new T.Mesh(indexed);
+  const centerGap = measureMeshClearance(plate, w => w.distanceTo(v(0, -2 / 3, 0)) - 0.1);
+  expect(centerGap).toBeLessThan(0);
+
+  expect(() => measureMeshClearance(plate, () => 1, { range: { start: 1, count: 3 } })).toThrow(RangeError);
+  expect(() => measureMeshClearance(plate, () => NaN)).toThrow(RangeError);
+  rig.dispose();
+  indexed.dispose();
 });
