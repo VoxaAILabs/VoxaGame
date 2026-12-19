@@ -1889,3 +1889,5 @@ export function createSecondaryBoneDynamics(
     },
   };
 }
+
+export { createHingeChain, type Hinge } from "./hinge-chain.js";

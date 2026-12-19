@@ -38,6 +38,8 @@ export {
   createHumanoidPoseController,
   createSecondaryBoneDynamics,
   createTwoBoneContact,
+  createHingeChain,
+  type Hinge,
   createSocketFollower,
   type TwoBoneContactOptions,
   type SocketFit,
