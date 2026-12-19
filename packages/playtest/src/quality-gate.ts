@@ -22,6 +22,7 @@ import {
 } from "@pressmake/protocol";
 import type { InputDeliveryBoundary } from "./assertion-primitives.js";
 import { decodeStandardPngRgba } from "./png.js";
+import { waitForReplayCondition } from "./replay-condition.js";
 import {
   HOST_AUDIO_SILENCE_PEAK,
   IN_PAGE_READ_HOST_AUDIO_PROBE_FN,
@@ -1827,6 +1828,29 @@ export async function collectViewportQuality(options: {
       playing = await read();
     }
     if (playing?.phase !== "playing") return { viewport, frames, runtime };
+    // Restart also restarts any countdown. Align both quality frames with the
+    // template's declared input window, so a transition cannot stand in for play.
+    if (template && !replay && options.withGameplayInput && profile.experienceProbe) {
+      const probe = profile.experienceProbe;
+      const sequence = viewport === "mobile-landscape" ? probe[viewport] ?? probe.mobile : probe[viewport];
+      for (const input of sequence) {
+        if (input.type !== "wait") break;
+        const initial = playing;
+        let lastTick = initial.tick;
+        playing = await waitForReplayCondition(input.until, {
+          signal: options.signal,
+          readSnapshot: async () => {
+            const state = await read();
+            if (!state || state.phase !== "playing" || state.sceneId !== initial.sceneId || state.tick < lastTick) {
+              throw new Error("Gameplay changed while waiting for the quality input window");
+            }
+            lastTick = state.tick;
+            return state;
+          },
+          pause: async ms => { await evaluate("new Promise(resolve => setTimeout(resolve, " + ms + "))"); },
+        }, initial);
+      }
+    }
     canvasRun = playing;
     const hasStep = (isCustom3D || isCustom2DOrGodot) && await evaluate("typeof " + hook + ".step === 'function'") === true;
     const hasAuditCapturer = profile.engineId === "three-3d" &&

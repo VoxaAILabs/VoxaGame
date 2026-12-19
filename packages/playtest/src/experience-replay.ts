@@ -1,3 +1,4 @@
+import { waitForReplayCondition } from "./replay-condition.js";
 import { browserKeyEvent } from "./browser-keys.js";
 import { createInputScope, runTimedInput } from "./timed-input.js";
 import type {
@@ -17,8 +18,6 @@ import type { DrainedTrajectory, QualityInputCommand } from "./assertion-primiti
 
 type BaseInput = ExperienceProbe["desktop"][number];
 type Point = Extract<BaseInput, { type: "tap" }>["at"];
-type ConditionalInput = Extract<BaseInput, { until?: unknown }>;
-type ReplayUntil = NonNullable<ConditionalInput["until"]>;
 
 export type ExtendedExperienceProbe = ExperienceProbe;
 
@@ -69,35 +68,6 @@ async function locate(point: Point, view: ViewportPreset, driver: Pick<ReplayDri
     throw new Error("Cannot reach visible data-pm-action=" + point.target + " on " + view.id);
   }
   return { x: target.x, y: target.y };
-}
-
-async function waitForReplayCondition(
-  until: ReplayUntil,
-  driver: ReplayDriver,
-  initial: GameSnapshot,
-  afterInputTick?: number,
-): Promise<void> {
-  const { condition, timeoutMs } = until;
-  const deadline = performance.now() + timeoutMs;
-  for (let elapsed = 0; ; ) {
-    const state = await driver.readSnapshot();
-    if (state && state.seed !== initial.seed) throw new Error("Replay switched to a different game run");
-    if (state && (afterInputTick === undefined || state.tick > afterInputTick)) {
-      if (condition.operator === "phase") {
-        if (state.phase === condition.value) return;
-      } else if (Object.hasOwn(state.metrics, condition.metric)) {
-        const actual = state.metrics[condition.metric];
-        if (condition.operator === "eq" && actual === condition.value) return;
-        if (typeof actual === "number" && (condition.operator === "gte" ? actual >= condition.value :
-          condition.operator === "lte" && actual <= condition.value)) return;
-      }
-    }
-    const delay = Math.min(50, timeoutMs - elapsed, deadline - performance.now());
-    if (delay <= 0) break;
-    await driver.pause(delay);
-    elapsed += delay;
-  }
-  throw new Error("Replay condition timed out after " + timeoutMs + " ms: " + JSON.stringify(condition));
 }
 
 export function replayControls(driver: ReplayDriver, view: ViewportPreset, tick = 0, trace?: InputTraceStep[], singleKey = false) {

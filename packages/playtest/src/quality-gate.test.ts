@@ -514,6 +514,52 @@ it.each([false, true])("collects mid-action audio and captures a playing frame b
   expect(run.runtime).toMatchObject({ audioCueCount: 2, audioPeakDelta: 0.21 });
 });
 
+it.each(["ready", "timeout", "restarted"] as const)("respects the mobile probe's pre-input wait after restart (%s)", async scenario => {
+  let tick = 46;
+  const inputAt: number[] = [];
+  const captured: number[] = [];
+  const context = createContext({
+    __PRESSMAKE__: {
+      getSnapshot: () => ({
+        schemaVersion: 1, phase: "playing", tick, seed: 42, sceneId: "main", recentEvents: [], objects: [],
+        metrics: { ready: scenario !== "timeout" && (tick >= 112 || tick < 46) },
+      }),
+    },
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    setTimeout(done: () => void) {
+      tick = scenario === "restarted" ? 0 : tick + 11;
+      done();
+    },
+  });
+  context.window = context;
+  const run = await collectViewportQuality({
+    viewport: "mobile", seed: 42, profile: {
+      ...BLANK_PROFILE, skeletonId: "toy-warehouse-night-race", experienceProbe: {
+        action: "Start moving", expected: "Leaves the start", desktop: [{ type: "key", code: "ArrowUp" }],
+        mobile: [
+          { type: "wait", until: { condition: { metric: "ready", operator: "eq", value: true }, timeoutMs: 500 } },
+          { type: "multiTap", points: [{ target: "move-forward" }], holdMs: 500 },
+        ],
+      },
+    },
+    evaluate: async script => runInContext(script, context) as unknown,
+    withGameplayInput: async observe => { inputAt.push(tick); await observe(); },
+    capture: async label => {
+      captured.push(tick);
+      return makeRichScenePng(label === "action" && inputAt[0] === 112 ? 10 : 0);
+    },
+  });
+  if (scenario === "ready") {
+    expect(inputAt).toEqual([112]);
+    expect(captured[0]).toBe(112);
+    expect(run.frames.actionTick).toBeGreaterThan(112);
+    expect(run.frames.inputExercised).toBe(true);
+  } else {
+    expect(inputAt).toEqual([]);
+    expect(run.frames.actionPng).toBeUndefined();
+  }
+});
+
 it("leaves the GPU enabled for a hardware profile even with the fallback flag set", () => {
   vi.stubEnv("PRESSMAKE_DISABLE_WEBGL", "1");
   try {
