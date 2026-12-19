@@ -1445,6 +1445,25 @@ export async function submitAgentTurnOp(
         throw err;
       });
       await stageState.current?.flushStageReceipts(res);
+      // Explicit depth on a foreground edit owns the active job, so the generic
+      // post-commit path cannot update its receipt. Project this exact edit here
+      // without implicitly purchasing a new critique or reusing a former sign-off.
+      const editStage = stageState.current;
+      if (editStage && !isInitialCreate && ctx.project.skeletonId === "blank" && !turnOpts?.resumeJobId &&
+          !turnOpts?.stageRouting?.stage && !res.replayed && res.committed && res.publication && res.revision &&
+          !res.workspaceSyncPending && !res.workspaceSyncSuperseded && res.evidence?.promotable) {
+        const { publication, revision, evidence } = res;
+        await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+          const disk = (await CreationJobManager.load(ctx.canonicalWorkspaceDir))?.getReceipt();
+          const active = ctx.activeCreationJob;
+          if (!current() || active?.manager !== editStage.manager || active.attemptId !== res.attemptId ||
+              disk?.jobId !== editStage.manager.getReceipt().jobId || active.pauseRequested || disk.paused ||
+              ctx.ledger.getProjectSyncState(ctx.project.projectId)?.workerEpoch !== publication.workerEpoch) return;
+          await refreshCreationChecks(ctx, editStage.manager, revision, evidence, publication.casVersion, res.attemptId, true);
+        }).catch(() => {
+          // A stale receipt must not overturn the already committed edit.
+        });
+      }
       recordVerifiedInlineImages(host, res.generatedImages);
       if (isBlankOriginalCreate && !res.replayed && !abortController.signal.aborted) {
         try {

@@ -991,7 +991,7 @@ describe("Background refinement promotion", () => {
         codingSessionFactory: ({ produceStageAsset, initialSnapshot, playtestCandidate, playSession }) => {
           const session = makeMockSession();
           return { ...session, async run(req) {
-            if (preempt && !req.stageRouting) {
+            if (preempt && req.baseRevision && !req.stageRouting?.isolatedRefinement) {
               expect(req.userPrompt).not.toContain("iterationPlan");
               const main = path.join(req.workspaceDir, "src/main.ts");
               await writeFile(main, await readFile(main, "utf8") + "\nconsole.info('creator change');");
@@ -1241,6 +1241,15 @@ describe("Background refinement promotion", () => {
           expect(current.activeDraftRevision).toBe(2);
           expect(current.iterationPlan).toBeUndefined();
           expect(current.visualReviewStatus).toBe("pending_visual_review");
+          const directed = await host.submitAgentTurn({ ...ids, expectedRevision: 2, expectedCasVersion: 2,
+            prompt: "Revise the title again", depthMode: "auto-refine" });
+          expect(directed.committed, directed.errorMessage).toBe(true);
+          await host.awaitCreationReview();
+          const edited = (await loadCreationJobReceipt(dir))!;
+          expect(edited).toMatchObject({ activeDraftRevision: 3, visualReviewStatus: "pending_visual_review" });
+          expect(edited.deliverableRevision).toBeUndefined();
+          expect(authorBases).toHaveLength(1);
+          expect(reviewSizes).toHaveLength(2);
           return;
         }
         await host.awaitCreationReview();
