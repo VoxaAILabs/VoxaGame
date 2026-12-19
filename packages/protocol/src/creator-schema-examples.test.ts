@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   AUDIO_PRESETS,
-  AssetKindSchema,
+  ActionProbesSchema, AssetKindSchema,
   AssetsManifestSchema,
   DesignConstraintsSchema,
   ExperienceProbeSchema,
@@ -377,6 +377,14 @@ describe("creator-schema-examples (Lane E minimal schema-locked examples)", () =
     expect(formatCreatorJsonFileSchemaHint("design-constraints.json", ["gameTitle"])).toBeNull();
     expect(formatCreatorJsonFileSchemaHint("src/assets.manifest.json", ["slots", 0, "kind"])).toBe(manifestHint);
     expect(formatCreatorJsonFileSchemaHint("src/config.json", ["values", "speed"])).toBeNull();
+  });
+
+  it("gives a bounded, executable action probe on design validation errors", () => {
+    const hint = formatCreatorJsonFileSchemaHint("design-constraints.json", ["actionProbes", 0, "outcome"]);
+    expect(hint).toContain("actionProbes");
+    expect(hint!.length).toBeLessThanOrEqual(MAX_CREATOR_SCHEMA_HINT_CHARS);
+    const example = JSON.parse(hint!.slice(hint!.indexOf("{")));
+    expect(ActionProbesSchema.parse([example])[0]?.outcome).toBeDefined();
   });
 
   it("validates inflate_image_to_3d config schema, outputPath sandbox, and budget-capped schema hint", () => {

@@ -126,6 +126,21 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
     } finally { await runtime.disposeAll(); }
   });
 
+  it("rejects one byte over the decoded review budget before choosing a provider", async () => {
+    const runtime = new DesktopAiRuntime(secretStore, { settingsFilePath });
+    const request = blindRequest("review");
+    const frame = request.frames[0]!;
+    const bytes = 8 * 1024 * 1024;
+    const data = Buffer.alloc(bytes).toString("base64");
+    request.frames = [data, data, data, Buffer.alloc(bytes + 1).toString("base64")]
+      .map((base64, i) => ({ ...frame, slotLabel: "Frame " + (i + 1), base64 }));
+    const settings = vi.spyOn(runtime, "getSettings");
+    try {
+      await expect(runtime.runVisualReview(request, new AbortController().signal)).rejects.toThrow();
+      expect(settings).not.toHaveBeenCalled();
+    } finally { await runtime.disposeAll(); }
+  });
+
   it("uses a readable active BYOK key only at the main-process endpoint and refuses credential drift", async () => {
     const key = "opaque-test-credential";
     await secretStore.setSecret("google", key);

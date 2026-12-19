@@ -15,6 +15,7 @@ import {
   PersistedEditableDocumentSchema,
   STUDIO_ENGINE_CATALOG,
   DesignConstraintsSchema,
+  formatCreatorJsonFileSchemaHint,
   GameConfigSchema,
   hardenGameHtmlForMobilePlay,
   isOfflineArtSourcePath,
@@ -1123,11 +1124,15 @@ async function validateJsonSchema(
     const parsed = JSON.parse(raw);
     const res = schema.safeParse(parsed);
     if (!res.success) {
+      const hints = new Set<string>();
       for (const issue of res.error.issues) {
+        const hint = formatCreatorJsonFileSchemaHint(relPath, issue.path);
+        const suffix = hint && !hints.has(hint) ? " — " + hint : "";
+        if (hint) hints.add(hint);
         issues.push({
           severity: "error",
           code: "SCHEMA_INVALID",
-          message: `${issue.path.join(".") || "(root)"}: ${issue.message}`,
+          message: `${issue.path.join(".") || "(root)"}: ${issue.message}${suffix}`,
           file: relPath,
         });
       }

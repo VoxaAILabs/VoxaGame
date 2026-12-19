@@ -14,6 +14,14 @@ describe("iteration plans", () => {
     progressionArc: { beats: ["Learn the rule", "Invert the rule"] },
   } })!;
 
+  it("includes approved visible progression and payoff but never implementation notes", () => {
+    const approved = { landmarksAndLife: [], distinctSilhouettes: [], verificationChecklist: [],
+      genreAnchor: { firstGlance: "A hinged screen", outcome: "Unfold the wings" },
+      progressionArc: { beats: ["Lift the latch"] }, moduleContract: "private source layout" };
+    expect(startIterationPlan({ receipt, base, approved })?.approvedVisualSources?.sort()).toEqual(
+      ["A hinged screen", "Lift the latch", "Unfold the wings"]);
+  });
+
   it("keeps small work light and follows the chosen budget", () => {
     for (const depthMode of ["fast-prototype", "auto-refine"] as const) {
       expect(startIterationPlan({ receipt: { ...receipt, depthMode }, base })).toBeUndefined();

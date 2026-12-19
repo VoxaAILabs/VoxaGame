@@ -28,7 +28,7 @@ import {
 } from "@pressmake/core";
 import {
   isDeployCredentialId,
-  MAX_VISUAL_REVIEW_FRAMES,
+  MAX_VISUAL_REVIEW_FRAMES, MAX_VISUAL_REVIEW_BYTES,
   visualCriticRequestBody,
   type AcpDiscoveryStatus,
   type AiSettings,
@@ -484,7 +484,7 @@ export class DesktopAiRuntime {
       if (!scope.projectId || !scope.projectSessionId || !scope.jobId || !Number.isSafeInteger(scope.revision) ||
           scope.revision <= 0 || !/^[a-f0-9]{64}$/i.test(scope.artifactDigestHex) ||
           !frames.length || frames.length > MAX_VISUAL_REVIEW_FRAMES || systemPrompt.length + userPrompt.length > 128_000 ||
-          frames.reduce((n, f) => n + f.base64.length, 0) > 45_000_000 ||
+          frames.reduce((n, f) => n + Buffer.byteLength(f.base64, "base64"), 0) > MAX_VISUAL_REVIEW_BYTES ||
           frames.some(f => !/^image\/(png|jpeg|webp)$/.test(f.mimeType) || !f.base64 ||
             !/^[a-zA-Z0-9+/]+={0,2}$/.test(f.base64))) throw unavailable();
       signal.throwIfAborted();

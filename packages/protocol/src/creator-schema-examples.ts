@@ -3,7 +3,7 @@ import {
   AssetKindSchema,
   AssetSlotEntrySchema,
   AssetsManifestSchema,
-  ExperienceProbeSchema,
+  ActionProbeSchema, ExperienceProbeSchema,
   type AssetKind,
   type AssetProvenance,
   type AssetSlotEntry,
@@ -247,6 +247,7 @@ function capSchemaHint(hint: string): string {
 
 // Only schema-defined fields and array indices can occur in hint paths.
 const HINT_FIELDS = new Set([
+  "actionProbes", "precondition", "contact", "outcome", "anchor", "peakMs", "observeMs",
   "experienceProbe", "regressionProbes", "action", "expected", "metric", "name", "equals", "settleMs",
   "desktop", "mobile", "mobile-landscape", "type", "at", "from", "to", "points", "target", "x", "y",
   "holdMs", "durationMs", "steps", "cancel", "code", "codes", "until", "condition", "operator", "value",
@@ -470,6 +471,18 @@ export function formatCreatorJsonFileSchemaHint(
   const normalizedFile = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
   if (normalizedFile === "design-constraints.json") {
     const top = String(issuePath[0] ?? "");
+    if (top === "actionProbes") {
+      const example = ActionProbeSchema.parse({
+        id: "lift", action: "lift", expected: "Panel rises and locks",
+        desktop: [{ type: "key", code: "KeyL", holdMs: 300 }],
+        mobile: [{ type: "tap", at: { target: "lift" }, holdMs: 300 }],
+        anchor: "held", contact: { operator: "eq", metric: "moving", value: true },
+        outcome: { operator: "eq", metric: "locked", value: true }, observeMs: 600,
+      });
+      return capSchemaHint("Use unique ids and exact action quotes. End each view with a real input. " +
+        "For discrete states omit contact, peakMs and anchor. Replace controls and metrics with the actual ones. " +
+        "Example actionProbes entry: " + JSON.stringify(example));
+    }
     if (top === "experienceProbe" || top === "regressionProbes") {
       return formatExperienceProbeSchemaHint(issuePath);
     }

@@ -31,8 +31,10 @@ export function startIterationPlan(input: {
   const approvedVisualSources = approved ? unique([
     ...approved.verificationChecklist, ...approved.distinctSilhouettes, ...approved.landmarksAndLife,
     ...approved.assetPlan?.map(item => item.role) ?? [],
+    ...approved.progressionArc?.beats ?? [], ...approved.progressionArc?.contentInventory ?? [],
     ...[approved.openingShot, approved.paletteAndLighting, approved.feelAndSecondaryMotion,
-      approved.genreAnchor?.peakMoment].filter((s): s is string => Boolean(s)),
+      approved.genreAnchor?.firstGlance, approved.genreAnchor?.nativeFun, approved.genreAnchor?.signatureTwist,
+      approved.genreAnchor?.outcome, approved.genreAnchor?.peakMoment, approved.progressionArc?.winLoseLoop].filter((s): s is string => Boolean(s)),
   ]) : resume?.approvedVisualSources;
   // A resumed author receives design intent and unresolved work, never earlier media or review authority.
   return IterationPlanSchema.parse({
@@ -90,6 +92,7 @@ export function observeIteration(plan: IterationPlan, input: {
 export const VISUAL_ACTION_GUIDANCE = [
   "Identify each main visible subject, required state and interaction from the original request and confirmed design, including procedural subjects outside asset slots. Preserve the chosen style.",
   "For each explicitly requested interaction or transition, preserve the representative experienceProbe and add a separate design-constraints.json actionProbes entry. Keep every explicit target and order the most important first. The host can batch verified inputs. Leave unsupported actions open. Copy its short exact original phrase as action. Use a stable id, expected, actual desktop or mobile input steps ending in the main input, an observable outcome metric and where useful precondition, contact and peakMs. Use mode discrete only for an instantaneous state change. Do not invent actions for static work.",
+  'Use 1-6 steps per supported view. Omit unsupported views. Conditions read simulation snapshots, e.g. "outcome":{"operator":"eq","metric":"locked","value":true}. Use eq/gte/lte for metrics. peakMs is relative to the last input press, observeMs to release. For discrete omit anchor, contact and peakMs.',
   "Replay missing evidence first. Inspect the peak and recovery at native resolution and from another relevant angle. Repair the actual source when needed, then verify again at the same input and phase.",
 ].join(" ");
 
