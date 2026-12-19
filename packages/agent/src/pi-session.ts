@@ -21,6 +21,7 @@ import {
 import { createRestrictedWorkspaceOps } from "@pressmake/core";
 import {
   MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFINEMENT_ORIGINALS,
   MAX_REFERENCE_IMAGE_BASE64_CHARS,
   MAX_REFERENCE_IMAGE_RAW_BYTES,
   PiSessionSnapshotSchema,
@@ -630,7 +631,7 @@ export class PiCodingSession implements CodingSession {
       const promptImages: ImageContent[] = [];
       const userAttachments = (request.userAttachments ?? []).slice(
         0,
-        request.stageRouting?.isolatedRefinement ? 16 : MAX_REFERENCE_IMAGE_ATTACHMENTS,
+        request.stageRouting?.isolatedRefinement ? MAX_REFINEMENT_ORIGINALS : MAX_REFERENCE_IMAGE_ATTACHMENTS,
       );
       const attachedNames: string[] = [];
       if (model.input?.includes("image")) {

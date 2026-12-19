@@ -91,7 +91,9 @@ export function bootstrapRules(scope: string): CreationRule[] {
 
 export function requiresRealisticLighting(prompt: string) {
   const text = prompt.normalize("NFKC").replace(/\b(?:no|without|avoid|not|non[- ]?)\s*(?:photo[- ]?)?realism|\b(?:no|without|avoid|not|non[- ]?)\s*(?:photorealistic|realistic|pbr|reflections?|dynamic shadows?)|(?:不要|非|拒绝)(?:写实|真实感|反射|动态阴影)/giu, "");
-  if (/像素|无光(?:照)?风格|卡通|赛璐璐|\b(?:unlit|pixel[- ]art|cartoon|cel[- ]shaded)\b/iu.test(text)) return false;
+  // A prohibition on an unlit or cartoon look does not opt out of requested realism.
+  const style = text.replace(/\b(?:no|without|avoid|not|non[- ]?)\s*(?:an?\s+)?(?:unlit|pixel[- ]art|cartoon|cel[- ]shaded)\b|(?:不要|非|拒绝|禁止)(?:像素|无光(?:照)?风格|卡通|赛璐璐)/giu, "");
+  if (/像素|无光(?:照)?风格|卡通|赛璐璐|\b(?:unlit|pixel[- ]art|cartoon|cel[- ]shaded)\b/iu.test(style)) return false;
   return /写实|逼真|照片级|真实感|动态(?:光影|阴影)|环境反射|镜面反射|\b(?:photo[- ]?realis(?:m|tic)|realistic|PBR|physically[- ]based (?:rendering|materials?)|reflections?|dynamic (?:lighting|shadows?))\b/iu.test(text);
 }
 

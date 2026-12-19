@@ -1260,7 +1260,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     });
     const res2 = await session2.run(
       makeRunRequest(ws2, { attemptId: "att-acp-2", userPrompt: "Add double jump", effortMode: "auto",
-        userAttachments: Array.from({ length: 8 }, (_, i) => ({ id: String(i), mediaType: "image/png", dataUrl: makeTinyPngDataUrl() })),
+        userAttachments: Array.from({ length: 18 }, (_, i) => ({ id: String(i), mediaType: "image/png", dataUrl: makeTinyPngDataUrl() })),
         baseRevision: 1, stageRouting: { stage: "targeted-refinement", isolatedRefinement: true } }),
     );
     expect(res2.settled).toBe(true);
@@ -1273,7 +1273,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     expect(fork.params.mcpServers).not.toEqual((newRpc.params as { mcpServers?: unknown[] }).mcpServers);
     expect(log2.some(e => e.method === "session/new")).toBe(false);
     const prompt = log2.find(e => e.method === "session/prompt") as { params: { prompt: { type: string }[] } };
-    expect(prompt.params.prompt.filter(block => block.type === "image")).toHaveLength(8);
+    expect(prompt.params.prompt.filter(block => block.type === "image")).toHaveLength(18);
     if (res2.snapshot.adapterKind !== "acp-cli") throw new Error("expected acp-cli");
     expect(res2.snapshot.cliSessionId).not.toBe(res1.snapshot.cliSessionId);
 
@@ -1418,7 +1418,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
         ...(workshop ? { FAKE_ACP_TEXT: source } : {}) },
     });
     const result = await session.run(makeRunRequest(dir, { mode: "text", userPrompt: "JSON",
-      userAttachments: Array.from({ length: workshop ? 1 : 6 }, (_, i) => ({ id: String(i),
+      userAttachments: Array.from({ length: workshop ? 1 : 24 }, (_, i) => ({ id: String(i),
         mediaType: "image/png", dataUrl: makeTinyPngDataUrl() })) }));
     expect(result.settled, result.errorMessage).toBe(true);
     if (workshop) expect(result.finalText).toBe(source);
@@ -1426,7 +1426,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     expect(log.find((e: { method: string }) => e.method === "session/new").params.mcpServers).toEqual([]);
     expect(log.some((e: { method: string }) => e.method === "session/fork")).toBe(false);
     const prompt = log.find((e: { method: string }) => e.method === "session/prompt").params.prompt;
-    expect(prompt.filter((p: { type: string }) => p.type === "image")).toHaveLength(workshop ? 1 : 6);
+    expect(prompt.filter((p: { type: string }) => p.type === "image")).toHaveLength(workshop ? 1 : 24);
     expect(JSON.stringify(prompt)).not.toContain(dir);
     expect(log.find((e: { event: string }) => e.event === "text-perm").perm.outcome.optionId).toBe("reject_once");
   });

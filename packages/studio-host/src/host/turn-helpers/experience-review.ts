@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import { readReviewMedia } from "@pressmake/playtest/kernel";
 import { sanitizeLocalPathsForStorage } from "@pressmake/core";
 import {
-  mediaBlocked, PlaytestEvidenceSchema, UserPromptImageAttachmentSchema,
+  REFINEMENT_IMAGE_TARGET, mediaBlocked, PlaytestEvidenceSchema, UserPromptImageAttachmentSchema,
   type DesignConstraints, type ExperienceReviewRequest, type ExperienceReviewView,
   type PlaytestEvidence, type UserPromptImageAttachment,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
+import { numberedReplayFrames } from "../../verification/visual-critic.js";
 import type { OpenProjectSession } from "../types.js";
 
 type ReviewContext = Pick<OpenProjectSession, "activeCreationJob" | "project">;
@@ -124,17 +125,17 @@ export async function readExperience(
   return checked;
 }
 
-/** The author transport has sixteen image slots. Keep original views, references and details
+/** Keep original views, references and details
  * intact. Sample each viewport before spending spare slots on repeat and transition frames. */
-export function appendExperienceImages(checked: CheckedExperience, images: UserPromptImageAttachment[], labelOffset: number) {
+export function appendExperienceImages(checked: CheckedExperience, images: UserPromptImageAttachment[], originals: readonly { byteLength: number }[]) {
   const attached: { name: string; viewport: string; role: string; atMs: number; uncertaintyMs: number }[] = [];
   const priority = ["before", "after", "during", "repeat"];
-  const chosen = new Set([...checked.frames].sort((a, b) => priority.indexOf(a.role) - priority.indexOf(b.role))
-    .slice(0, Math.max(0, 16 - images.length)));
-  for (const [index, sample] of checked.frames.entries()) {
-    if (!chosen.has(sample)) continue;
-    const { bytes, ...timing } = sample;
-    const name = "Frame " + (labelOffset + index + 1);
+  const numbered = numberedReplayFrames(originals, checked.frames);
+  const chosen = new Set([...numbered].sort((a, b) => priority.indexOf(a.sample.role) - priority.indexOf(b.sample.role))
+    .slice(0, Math.max(0, REFINEMENT_IMAGE_TARGET - images.length)));
+  for (const item of numbered) {
+    if (!chosen.has(item)) continue;
+    const { sample: { bytes, ...timing }, slotLabel: name } = item;
     const image = UserPromptImageAttachmentSchema.safeParse({
       id: randomUUID(), name, mediaType: "image/png", dataUrl: "data:image/png;base64," + bytes.toString("base64"),
     });

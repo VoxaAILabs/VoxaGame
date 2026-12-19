@@ -176,6 +176,11 @@ export const MAX_REFERENCE_IMAGE_BASE64_CHARS = Math.ceil(MAX_REFERENCE_IMAGE_RA
 export const MAX_REFERENCE_IMAGE_DATA_URL_CHARS =
   Math.ceil((MAX_REFERENCE_IMAGE_RAW_BYTES * 4) / 3) + 4096;
 export const MAX_REFERENCE_IMAGE_ATTACHMENTS = 6;
+// An isolated author receives every numbered original plus the creator references.
+// Optional crops and replay media still have to fit the existing smaller envelope.
+export const MAX_ORIGINAL_REVIEW_FRAMES = 12;
+export const MAX_REFINEMENT_ORIGINALS = MAX_ORIGINAL_REVIEW_FRAMES + MAX_REFERENCE_IMAGE_ATTACHMENTS;
+export const REFINEMENT_IMAGE_TARGET = 16;
 
 export const UserPromptImageAttachmentSchema = z
   .object({

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { encodePngRgba } from "@pressmake/core";
+import { appendExperienceImages } from "../host/turn-helpers/experience-review.js";
 import type { VisualReviewEvidenceManifest } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
@@ -198,6 +199,25 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     frameIds: ["Frame 1"], observedProblem: "Target is obscured", targetSlotOrModule: "HUD",
     regionHint: "center", reproducibleCheck: "Start and check target visibility" };
 
+  it("identifies the exact clean action slots and rejects non-action or placeholder lighting claims", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    manifest.frames[0]!.cameraLabel = "gameplay-action";
+    manifest.frames[1]!.sha256Hex = manifest.frames[0]!.sha256Hex;
+    await writeFile(path.join(baseDir, manifest.frames[1]!.relPath), makePng(40, 90, 180));
+    let received: BlindVisualCriticPacket | undefined;
+    const result = await evaluateBlindVisualCritic({ manifest, evidenceBaseDir: baseDir, originalPrompt: "Realistic 3D lighting",
+      adapter: { modelId: "critic", async evaluateBlindFrames(packet) {
+        received = packet;
+        const observation = { shading: "Rim falloff", contact: "Floor shadow", surface: "Glazed highlights" };
+        return { decision: "visual_passed", confidence: 0.93, overallScore: 95, minCriticalScore: 95,
+          lightingObservations: [{ ...observation, frame: "Frame 2" }, { ...observation, frame: "Frame 1", contact: " N/A " }],
+          dimensionScores: makeAllDimensionScores(95), defects: [], unmetUserRequirements: [] };
+      } } });
+    expect(result.verdict.lightingObservations ?? []).toEqual([]);
+    expect(received?.userPrompt).toContain("Clean action frames for lightingObservations: Frame 1.");
+    expect(received?.systemPrompt).toContain('"lightingObservations": [');
+  });
+
   it("retains the complete original packet when optional replay images exceed the IPC byte budget", async () => {
     const { baseDir, manifest } = await createVerifiedManifestFixture();
     const sample = { viewport: "desktop", role: "during", atMs: 20, uncertaintyMs: 2 };
@@ -218,6 +238,10 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     ]);
     expect(received?.userPrompt).toContain('"atMs":50');
     expect(received?.userPrompt).not.toContain('"atMs":20');
+    const sent = appendExperienceImages({ artifactDigestHex: manifest.artifactDigestHex, issues: [], views: [], frames: [
+      { ...sample, bytes: Buffer.alloc(32 * 1024 * 1024) }, { ...sample, atMs: 50, bytes: small },
+    ] }, [], received!.frames.slice(0, manifest.frames.length));
+    expect(sent.attached.map(item => item.name)).toEqual([received!.frames.at(-1)!.slotLabel]);
   });
 
   it("normalizes a single-version regression with audited evidence and revalidates legacy receipts", async () => {

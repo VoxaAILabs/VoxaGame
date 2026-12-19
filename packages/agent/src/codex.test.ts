@@ -1910,7 +1910,7 @@ rl.on("line", (line) => {
         await chmod(stage.base, 0o700);
         const author = makeSession(repair.snapshot, stage.workspaceDir, { ...baseEnv, FAKE_STALE_CWD: stale ? "1" : "" });
         const draft = { ...run2, ...stage, baseRevision: 5, nextRevision: 6,
-          userAttachments: Array.from({ length: 8 }, (_, i) => ({ id: String(i), mediaType: "image/png" as const,
+          userAttachments: Array.from({ length: 18 }, (_, i) => ({ id: String(i), mediaType: "image/png" as const,
             dataUrl: "data:image/png;base64," + pngB64 })),
           stageRouting: { stage: "targeted-refinement", isolatedRefinement: true } } as const;
         const fresh = await author.run(draft);
@@ -1932,7 +1932,7 @@ rl.on("line", (line) => {
         }
         expect(result.settled, result.errorMessage).toBe(true);
         expect(meta(result)).toMatchObject({
-          method: "thread/fork", candidate: stage.workspaceDir, inputImages: 8,
+          method: "thread/fork", candidate: stage.workspaceDir, inputImages: 18,
           filesystem: { ":root": "none", ":minimal": "read", [stage.workspaceDir]: "write" }, hasPlaytestImage: true,
         });
         expect(meta(result).filesystem[cand2.workspaceDir]).toBeUndefined();
@@ -2458,11 +2458,11 @@ rl.on("line", (line) => {
         command: { commandId: "anonymous", kind: "create", projectId: "anonymous", prompt: "JSON",
           expectedRevision: 0, expectedCasVersion: 0, workerEpoch: 1, createdAt: new Date().toISOString(),
           expiresAt: "2099-01-01T00:00:00.000Z" },
-        userAttachments: Array.from({ length: 6 }, (_, i) => ({ id: String(i), mediaType: "image/png",
+        userAttachments: Array.from({ length: 24 }, (_, i) => ({ id: String(i), mediaType: "image/png",
           dataUrl: "data:image/png;base64," + makeRealPng().toString("base64") })),
       });
       expect(result.settled, result.errorMessage).toBe(true);
-      expect(JSON.parse(result.finalText)).toMatchObject({ ephemeral: true, shell: false, images: 6,
+      expect(JSON.parse(result.finalText)).toMatchObject({ ephemeral: true, shell: false, images: 24,
         dynamicTools: [], webSearch: "disabled", blenderEnabled: false, developerInstructions: "BLIND" });
     } finally {
       await pool.disposeAll();

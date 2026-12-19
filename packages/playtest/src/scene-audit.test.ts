@@ -1337,6 +1337,9 @@ describe("Three.js r174 scene audit in Chromium WebGL2", () => {
     await page.evaluate("sampleSurface(false, null, 0)");
     const initial = await audit();
     expect(initial.contactShadowObserved).toBe(true);
+    await page.evaluate("sampleSurface(false, null, 10000)");
+    expect((await audit()).contactShadowObserved).toBe(false);
+    await page.evaluate("sampleSurface(false, null, 0)");
     const channels = ["map", "normalMap", "roughnessMap", "metalnessMap"];
     expect(initial.modelSurfaces).toMatchObject([{
       mesh: "Shell",

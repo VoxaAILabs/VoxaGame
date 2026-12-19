@@ -5,7 +5,7 @@ import {
   readRegularFileBounded, sanitizeLocalPathsForStorage,
 } from "@pressmake/core";
 import {
-  UserPromptImageAttachmentSchema, type DesignConstraints, type PlaytestEvidence, type StableObjectRef,
+  REFINEMENT_IMAGE_TARGET, UserPromptImageAttachmentSchema, type DesignConstraints, type PlaytestEvidence, type StableObjectRef,
   type UserPromptImageAttachment, type VisualReviewEvidenceManifest,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
@@ -156,8 +156,8 @@ export async function buildAssetReview(input: AssetReviewInput) {
     }
   }
   const crops: UserPromptImageAttachment[] = [];
-  // Existing isolated-author image transport accepts 16. Never displace an original or report an unsent detail.
-  const detailBudget = Math.max(0, 16 - userAttachments.length);
+  // Never displace an original or report an unsent detail.
+  const detailBudget = Math.max(0, REFINEMENT_IMAGE_TARGET - userAttachments.length);
   const focus = [...rows.values()].map(item => {
     const { id, selected, targeted, detail, model } = item;
     const projectedArea = detail ? area(detail.bounds) : 0;

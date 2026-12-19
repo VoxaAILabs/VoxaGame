@@ -18,7 +18,7 @@ it("orders the sealed brief before persisted decisions and the latest edit", () 
 });
 
 it("targets lighting contradictions in realistic 3D briefs without changing stylized or 2D projects", () => {
-  for (const prompt of ["Build a photorealistic aviary", "展馆使用 PBR 材质和动态光影", "A pond with reflections"]) {
+  for (const prompt of ["Build a photorealistic aviary", "Realistic PBR, no unlit materials", "写实动态光影，拒绝卡通风", "展馆使用 PBR 材质和动态光影", "A pond with reflections"]) {
     expect(requiresRealisticLighting(prompt)).toBe(true);
     expect(firstPlayablePolicy("deep-aaa", true, prompt).presentation).toContain("lookSpec");
     expect(firstPlayablePolicy("deep-aaa", false, prompt).presentation).toBe("");

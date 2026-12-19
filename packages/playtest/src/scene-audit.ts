@@ -937,11 +937,17 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
         const vCount = posAttr && typeof posAttr.count === "number" ? posAttr.count : 0;
         const iCount = geom.index && typeof geom.index.count === "number" ? geom.index.count : 0;
         const baseTris = iCount > 0 ? Math.floor(iCount / 3) : Math.floor(vCount / 3);
-        if (transparent && mats.some(m => m.opacity > 0 && (m.isShadowMaterial ||
-            (m.map && /(?:contact|shadow|occlusion)/i.test(name))))) contactShadowObserved = true;
-        if (baseTris && (geom.drawRange?.count ?? Infinity) >= 3 && !outline && !vfx && !isSkyOrCloud &&
-            (submittedMeshes ? submittedMeshes.has(obj) : webgpuSubmittedFrames >= 2) &&
-            (!obj.layers || !camera?.layers || obj.layers.test(camera.layers))) {
+        const submitted = baseTris && (geom.drawRange?.count ?? Infinity) >= 3 &&
+          (submittedMeshes ? submittedMeshes.has(obj) : webgpuSubmittedFrames >= 2) &&
+          (!obj.layers || !camera?.layers || obj.layers.test(camera.layers));
+        // Grounding decals are effects, not world geometry. Require a real draw in this view.
+        if (submitted && !outline && !isSkyOrCloud && (!vfx || role === "contact-shadow") &&
+            transparent && mats.some(m => m.visible !== false && m.colorWrite !== false && m.opacity > 0 &&
+              (m.isShadowMaterial || (m.map && /(?:contact|shadow|occlusion)/i.test(name)))) &&
+            countVisibleInstancesInCameraFrustum(obj, localBox, isInstanced, instances) > 0) {
+          contactShadowObserved = true;
+        }
+        if (submitted && !outline && !vfx && !isSkyOrCloud) {
           const verified = getVerifiedModel(geom);
           if (verified && mats.some(m => m.visible !== false && m.colorWrite !== false && m.opacity > 0.05)) {
             observeModel(obj, geom, instances, verified);
@@ -959,10 +965,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
           }
 
           if (!isPureBackSide && !isSmallEmissiveLamp && mats.length > 0) {
-            if (baseTris && (geom.drawRange?.count ?? Infinity) >= 3 &&
-                (submittedMeshes ? submittedMeshes.has(obj) : webgpuSubmittedFrames >= 2) &&
-                (!obj.layers || !camera?.layers || obj.layers.test(camera.layers)) &&
-                countVisibleInstancesInCameraFrustum(obj, localBox, isInstanced, instances) > 0) {
+            if (submitted && countVisibleInstancesInCameraFrustum(obj, localBox, isInstanced, instances) > 0) {
               for (const m of mats) {
                 if (!m || m.visible === false || m.colorWrite === false || m.opacity <= 0.05) continue;
                 if (m.isShaderMaterial || m.isNodeMaterial || m.isRawShaderMaterial) custom = true;

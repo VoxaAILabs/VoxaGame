@@ -17,6 +17,8 @@ import {
 } from "@pressmake/core";
 import {
   MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFINEMENT_ORIGINALS,
+  MAX_VISUAL_REVIEW_FRAMES,
   MAX_REFERENCE_IMAGE_DATA_URL_CHARS,
   effectiveMediaRules,
   mediaBlocked,
@@ -1794,7 +1796,7 @@ export class CodexCodingSession implements CodingSession {
 
       const userAttachments = (request.userAttachments ?? []).slice(
         0,
-        blind ? 24 : refinement ? 16 : MAX_REFERENCE_IMAGE_ATTACHMENTS,
+        blind ? MAX_VISUAL_REVIEW_FRAMES : refinement ? MAX_REFINEMENT_ORIGINALS : MAX_REFERENCE_IMAGE_ATTACHMENTS,
       );
       const attachedNames: string[] = [];
       const attachedImageUrls: string[] = [];

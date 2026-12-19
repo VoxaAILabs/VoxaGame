@@ -1705,7 +1705,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
     });
     userAttachments.push(...review.crops);
     const replay = experience?.artifactDigestHex === baselineVerdict.artifactDigestHex
-      ? appendExperienceImages(experience, userAttachments, frames.length) : undefined;
+      ? appendExperienceImages(experience, userAttachments, frames) : undefined;
     const prompt = buildRefinementTurnPrompt({
       engineId: ctx.project.engineId, brief: receipt.originalPrompt, constraints: receipt.hardConstraints,
       defects: selected, shots, references,
