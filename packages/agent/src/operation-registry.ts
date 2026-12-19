@@ -1377,7 +1377,8 @@ const mediaOutcomeProperty = {
 const playSessionActionItemsSchema: Record<string, unknown> = {
   type: "object", additionalProperties: false,
   properties: {
-    type: { type: "string", enum: ["click", "key", "chord", "drag", "wait", "viewport", "debug"] },
+    type: { type: "string", enum: ["click", "tap", "key", "chord", "drag", "wait", "viewport", "debug"] },
+    actionId: { type: "string", maxLength: 96, description: "Optional design actionProbes id on timed controls. Diagnostic label only." },
     selector: { type: "string" },
     label: { type: "string" },
     x: { type: "number", minimum: 0, maximum: 1 },
@@ -1402,9 +1403,9 @@ const playSessionActionItemsSchema: Record<string, unknown> = {
     durationMs: { type: "integer", minimum: 0, maximum: 4000, description: "Drag travel time before holdMs." },
     samples: {
       type: "array",
-      description: "Diagnostic key/chord/drag snapshots in actionResults. Per act up to 25 samples, 4 images plus final. Offset from start for held, from release for after, zero for release.",
+      description: "Diagnostic key/chord/tap/drag snapshots in actionResults. Use tap with x,y for a timed touch or primary pointer. Request before, held, release and after to inspect delayed animation. Per act up to 25 samples, 4 images plus final. Offset from start for held, from release for after, zero for before/release.",
       items: { type: "object", required: ["phase"], additionalProperties: false, properties: {
-        phase: { type: "string", enum: ["held", "release", "after"] },
+        phase: { type: "string", enum: ["before", "held", "release", "after"] },
         offsetMs: { type: "integer", minimum: 0, maximum: 5000 },
         screenshot: { type: "boolean", default: true },
       } },
@@ -2016,7 +2017,7 @@ export class OperationRegistry {
     if (isPlaySession && Array.isArray(normalizedArgs.actions)) {
       normalizedArgs.actions.forEach((value, i) => {
         const step = asRecord(value);
-        if (!step || (step.samples === undefined && step.type !== "chord" && step.downMs === undefined &&
+        if (!step || (step.samples === undefined && step.actionId === undefined && step.type !== "tap" && step.type !== "chord" && step.downMs === undefined &&
             step.upMs === undefined && step.codes === undefined && step.durationMs === undefined)) return;
         const parsed = InteractiveInputSchema.safeParse(step);
         if (!parsed.success) {

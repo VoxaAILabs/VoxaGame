@@ -3,6 +3,7 @@ import { lstat, mkdtemp, open, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { encodePngRgba } from "@pressmake/core";
 import { assertSafeRelativePosixPath } from "@pressmake/protocol";
+import type { ActionEvidence } from "@pressmake/protocol";
 import { decodeStandardPngRgba, sha256Hex } from "@pressmake/protocol/node";
 import type { ReviewFile, StoreMedia } from "./review-audio.js";
 
@@ -41,6 +42,29 @@ export async function readReviewMedia(root: string, ref: ReviewFile) {
   return (await loadReviewMedia(root, ref)).data;
 }
 
+/** Re-open every native frame, including images omitted by attachment budgets.
+ * A separately valid crop digest does not prove it came from this frame. */
+export async function readActionMedia(root: string, action: ActionEvidence, signal: AbortSignal) {
+  const frames = [];
+  let first: Pixels | undefined, previous: Pixels | undefined;
+  for (const { crop, ...frame } of action.frames) {
+    signal.throwIfAborted();
+    const { image, data: bytes } = await loadReviewMedia(root, frame);
+    if (!image || image.width !== action.width || image.height !== action.height) throw Error("Wrong action viewport");
+    first ??= image;
+    if (compareReviewPixels(first, image)?.fraction !== frame.changedFraction ||
+        (action.status === "observed" && previous && !compareReviewPixels(previous, image)?.fraction)) {
+      throw Error("Action pixels disagree with evidence");
+    }
+    previous = image;
+    const detail = crop && await loadReviewMedia(root, crop);
+    if (crop && (!detail?.image || !matchesCrop(image, detail.image, crop))) throw Error("Action crop does not match original pixels");
+    frames.push({ ...frame, bytes, ...(detail && crop ? { crop: { ...crop, bytes: detail.data } } : {}) });
+  }
+  signal.throwIfAborted();
+  return { ...action, frames };
+}
+
 export async function readReviewPixels(root: string, ref: ReviewFile) {
   const { image } = await loadReviewMedia(root, ref);
   if (!image) throw Error("Expected review PNG");
@@ -65,6 +89,22 @@ export async function createReviewStore(output: string, root = output): Promise<
 
 type Pixels = ReturnType<typeof decodeStandardPngRgba>;
 export type Region = { x: number; y: number; width: number; height: number };
+
+// The host Node process and Electron can use different PNG deflaters. Keep
+// both stored digests authoritative and compare the decoded region losslessly.
+function matchesCrop(original: Pixels, crop: Pixels, region: Region) {
+  const { x, y, width, height } = region;
+  if (crop.width !== width || crop.height !== height || x + width > original.width || y + height > original.height) return false;
+  for (let row = 0, j = 0; row < height; row++) {
+    let i = ((row + y) * original.width + x) * original.channels;
+    for (let col = 0; col < width; col++, i += original.channels, j += crop.channels) {
+      const a = original.pixels, b = crop.pixels;
+      if (a[i] !== b[j] || a[i+1] !== b[j+1] || a[i+2] !== b[j+2] ||
+          (original.channels === 4 ? a[i+3] : 255) !== (crop.channels === 4 ? b[j+3] : 255)) return false;
+    }
+  }
+  return true;
+}
 
 /** Locate the highest energy patch from the actual frame difference. Keep the
  * same coordinates across the sequence. Motion alone has no quality meaning. */

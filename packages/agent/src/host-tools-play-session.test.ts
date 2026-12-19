@@ -115,6 +115,11 @@ describe("pressmake_play_session unified host tool registration & execution", ()
     expect(playSession.mock.calls[2]?.[0].actions).toEqual([mouse]);
     expect((await call({ ...mouse, at: undefined })).ok).toBe(false);
     expect((await call({ ...mouse, codes: ["MouseLeft", "KeyZ"] })).ok).toBe(true);
+    const tap = { type: "tap", x: .4, y: .6, holdMs: 180, actionId: "fold",
+      samples: [{ phase: "before" }, { phase: "held", offsetMs: 40 }, { phase: "after", offsetMs: 550 }] };
+    expect((await call(tap)).ok).toBe(true);
+    expect(playSession.mock.calls.at(-1)?.[0].actions).toEqual([tap]);
+    expect((await call({ ...tap, samples: [{ phase: "before", offsetMs: 1 }] })).ok).toBe(false);
     const cropped = await call(chord, { crop: { x: 1, y: 2, width: 3, height: 4 } });
     expect(cropped.images).toHaveLength(5);
     for (const image of cropped.images!) {

@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
 import { createCreationJobReceipt } from "../../director/creation-job.js";
-import { creationMediaPolicy, type PlaytestEvidence, type CreatorMediaPolicy } from "@pressmake/protocol";
+import { creationMediaPolicy, type ActionProbe, type PlaytestEvidence, type CreatorMediaPolicy } from "@pressmake/protocol";
+import { actionPlanDigest, actionReviewDigest } from "@pressmake/playtest/kernel";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { experienceReviewOptions, missingControlReview, reviewMatchesRequest } from "./experience-review.js";
+import { experienceReviewOptions, missingControlReview, readExperience, reviewMatchesRequest } from "./experience-review.js";
 import type { OpenProjectSession } from "../types.js";
 import { relocateVerifiedPlaytestEvidence } from "./playtest-evidence.js";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -24,6 +25,70 @@ it("defaults to no recording and respects silence, missing grants and light work
   expect(options()?.audio).toBe("unavailable");
   expect(options(creationMediaPolicy("Keep the game silent."))?.audio).toBe("silent-intent");
   expect(options(creationMediaPolicy(goal))).toMatchObject({ intent: goal, audio: "measure" });
+  expect(options()).not.toHaveProperty("discoverActions");
+  expect(options({ version: 1, rules: [
+    { source: "local", effect: "deny", origin: "creator", evidence: "No local media" },
+  ] })).not.toHaveProperty("discoverActions");
+});
+
+it("requires an active request, immutable source, exact control path, artifact and media after reopen", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "action-review-read-"));
+  try {
+    const plan: ActionProbe = {
+      id: "open", action: "Unfold", expected: "Two leaves", mode: "discrete",
+      desktop: [{ type: "key", code: "KeyF" }], outcome: { metric: "fold", operator: "eq", value: true },
+    };
+    const receipt = createCreationJobReceipt({ originalPrompt: goal, projectId: "one", depthMode: "auto-refine" });
+    const ctx = { project: { projectId: "one", mediaPolicy: creationMediaPolicy(goal) },
+      activeCreationJob: { manager: { getReceipt: () => receipt } } } as unknown as OpenProjectSession;
+    const design = { coreLoop: "Open", keyChoices: ["unfold"], actionProbes: [plan] };
+    expect(experienceReviewOptions(ctx).experienceReviewRequest).toBeUndefined();
+    const request = experienceReviewOptions(ctx, design).experienceReviewRequest!;
+    const artifactDigestHex = "c".repeat(64), sourceRev = "e".repeat(64);
+    const png = (red: number) => encodePngRgba({ width: 1, height: 1, rgba: new Uint8Array([red, 4, 3, 255]) });
+    await mkdir(path.join(root, "experience-abc"));
+    const frames = await Promise.all(([ "before", "after" ] as const).map(async (role,i) => {
+      const data = png(i);
+      const digest = sha256Hex(data);
+      const name = "experience-abc/" + digest + ".png";
+      await writeFile(path.join(root, name), data);
+      return { role, path: name, sha256Hex: digest, atMs: i ? 400 : -10, uncertaintyMs: 2, phase: "playing",
+        tick: 0, changes: [], changedFraction: i };
+    }));
+    const ev = {
+      evidenceId: "abc", artifactDigestHex, seed: 7, startSceneId: "fold", testSuiteVersion: "test",
+      verificationLevel: "gameplay_verified", verificationTrack: "full_gate", hookDetected: true,
+      promotable: true, contactSheetPaths: [], consoleErrors: [], pageErrors: [], durationMs: 100,
+      assertions: [{ id: "boot_no_errors", viewportId: "desktop", name: "Boot", mandatory: true, passed: true }],
+      createdAt: new Date().toISOString(), environments: [{ browserName: "chromium", browserVersion: "1",
+        viewportId: "desktop", viewportWidth: 1, viewportHeight: 1, webgl2Available: true, gpuBackend: "test", renderMode: "hardware" }],
+      experienceReview: { version: 1, seed: 7, sceneId: "fold", artifactDigestHex, sourceRev,
+        intentDigestHex: sha256Hex(goal), views: [], actions: [{
+          id: plan.id, action: plan.action, expected: plan.expected, viewportId: "desktop", width: 1, height: 1,
+          mode: "discrete", status: "observed", reason: "verified", idleCompared: true, basis: "declared",
+          captures: 4, elapsedMs: 1000, planDigestHex: actionPlanDigest(plan, "desktop"), frames,
+          inputs: [{ step: 0, control: "KeyF", atMs: 0, down: true }, { step: 0, control: "KeyF", atMs: 96, down: false }],
+        }] },
+    } as unknown as PlaytestEvidence;
+    ev.experienceReview!.actionsDigestHex = actionReviewDigest(ev.experienceReview!);
+    const open = () => readExperience(ev, root, request, new AbortController().signal, sourceRev);
+    expect((await open())?.actions?.[0]?.frames[1]?.bytes).toEqual(png(1));
+    expect(reviewMatchesRequest(ev, request)).toBe(false);
+    expect(reviewMatchesRequest(ev, request, "b".repeat(64))).toBe(false);
+    expect(reviewMatchesRequest({ ...ev, seed: 1 }, request, sourceRev)).toBe(false);
+    expect(reviewMatchesRequest({ ...ev, artifactDigestHex: "a".repeat(64) }, request, sourceRev)).toBe(false);
+    expect(reviewMatchesRequest(ev, { ...request, intent: "other" }, sourceRev)).toBe(false);
+    expect(reviewMatchesRequest(ev, { ...request, actionProbes: [] }, sourceRev)).toBe(false);
+    expect(reviewMatchesRequest(ev, { ...request, actionProbes: [{ ...plan, observeMs: 2000 }] }, sourceRev)).toBe(false);
+    expect(reviewMatchesRequest(ev, { audio: "unavailable", intent: goal }, sourceRev)).toBe(false);
+    frames[1]!.atMs += 1;
+    expect(await open()).toBeUndefined();
+    frames[1]!.atMs -= 1;
+    await writeFile(path.join(root, frames[1]!.path), png(42));
+    await expect(open()).rejects.toThrow(/digest/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it("requests a missing control comparison only for a capable executor and an applicable probe", () => {

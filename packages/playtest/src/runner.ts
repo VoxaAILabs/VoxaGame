@@ -2571,7 +2571,7 @@ export class PlaywrightPlaytestRunner {
       ...(visualReviewFrames?.length ? { visualReviewFrames } : {}),
       gpuCapabilityProbe,
       assertions,
-      ...(hookDetected && startOk && params.profile.experienceProbe ? { reviewSource: {
+      ...(hookDetected && startOk ? { reviewSource: {
         viewport: vp, url, bootTimeoutMs: effectiveBootTimeoutMs,
         open: mode => openSession(vp, mode),
       } } : {}),
