@@ -386,8 +386,17 @@ export class BrassSteamSkyTrain {
   }
 
   public resetToShowcase(rail: SkyportRailNetwork, state: RunState): void {
-    // Start right on the sunlit foreground curved viaduct sweeping out of Grand Sun-Arch toward the Waterfall!
+    // Menu / Cover Hero Composition: 3-car crimson steam train framed dead-center inside Grand Sun-Arch opening!
     this.s = rail.showcaseStartS;
+    this.speed = 15.0;
+    this.autoCruise = true;
+    this.syncCarPoses(rail, 0, true);
+    this.syncState(state, rail);
+  }
+
+  public resetToTownCenter(rail: SkyportRailNetwork, state: RunState): void {
+    // Active Gameplay Start: right at the Rear Grand Sun-Arch Canyon entrance heading through town center toward stn-canyon & Waterfall Viaduct!
+    this.s = rail.townCenterStartS;
     this.speed = 15.0;
     this.autoCruise = true;
     this.syncCarPoses(rail, 0, true);

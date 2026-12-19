@@ -117,6 +117,12 @@ export interface WorldStats {
   aerostatMinClearance: number;
   airshipMinStaticClearance: number;
   airshipMinPairClearance: number;
+  trainStartPos: [number, number, number];
+  trainStartDistToTownCenter: number;
+  skiffStartY: number;
+  skiffMinSpawnClearance: number;
+  skiffPatrolMinStaticClearance: number;
+  skiffPatrolMinAirshipClearance: number;
   railAudit: RailAuditStats;
   bikeSurfaceAudit: BikeSurfaceAuditStats;
 }

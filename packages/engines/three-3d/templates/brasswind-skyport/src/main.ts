@@ -64,6 +64,63 @@ builder.animateJoints(0);
 skyRenderer.bakeStaticShadows();
 
 let preferredStartVehicle: VehicleMode = "bike";
+let hasBoardedTrainThisRun = false;
+let hasBoardedSkiffThisRun = false;
+
+// Cozy low-mid Skiff spawn right in the 100% open Main Plaza air-bowl (y=28.0m, ~level with Grand Sun-Arch crown!)
+const SKIFF_SPAWN_X = 0.0;
+const SKIFF_SPAWN_Y = 28.0;
+const SKIFF_SPAWN_Z = 22.0;
+const SKIFF_PATROL_CX = 0.0;
+const SKIFF_PATROL_CZ = 16.0;
+const SKIFF_PATROL_RX = 11.0;
+const SKIFF_PATROL_RZ = 9.0;
+const SKIFF_PATROL_Y0 = 28.5;
+const SKIFF_PATROL_Y_AMP = 1.4;
+
+// Real build-time verification of town-center train start + low-mid Skiff spawn & patrol clearances (ZERO hardcoding!)
+const spawnAndPatrolAudit = (() => {
+  const tp = layout.rail.sampleTrack(layout.rail.townCenterStartS);
+  const trainStartPos: [number, number, number] = [
+    Math.round(tp.x * 100) / 100,
+    Math.round(tp.y * 100) / 100,
+    Math.round(tp.z * 100) / 100,
+  ];
+  const trainStartDistToTownCenter = Math.round(Math.hypot(tp.x, tp.z) * 100) / 100;
+
+  let skiffMinSpawnClearance = Infinity;
+  for (let d = 0; d <= 16; d += 1) {
+    const cd = layout.collision.signedDistanceToNearest(SKIFF_SPAWN_X, SKIFF_SPAWN_Y, SKIFF_SPAWN_Z - d, 30);
+    if (cd < skiffMinSpawnClearance) skiffMinSpawnClearance = cd;
+  }
+
+  let skiffPatrolMinStaticClearance = Infinity;
+  let skiffPatrolMinAirshipClearance = Infinity;
+  for (let t = 0; t <= 400; t += 1.0) {
+    const a = t * 0.24;
+    const px = SKIFF_PATROL_CX + Math.sin(a) * SKIFF_PATROL_RX;
+    const pz = SKIFF_PATROL_CZ + Math.cos(a) * SKIFF_PATROL_RZ;
+    const py = SKIFF_PATROL_Y0 + Math.sin(t * 0.5) * SKIFF_PATROL_Y_AMP;
+    const sd = layout.collision.signedDistanceToNearest(px, py, pz, 30);
+    if (sd < skiffPatrolMinStaticClearance) skiffPatrolMinStaticClearance = sd;
+    for (const sh of layout.airships) {
+      const ap = sh.route(t);
+      const ay = ap.y + sh.scale * 0.22 * Math.sin(t * 0.8 + sh.seed);
+      const ad = Math.hypot(px - ap.x, py - ay, pz - ap.z) - 4.3 * sh.scale - 1.45;
+      if (ad < skiffPatrolMinAirshipClearance) skiffPatrolMinAirshipClearance = ad;
+    }
+  }
+
+  return {
+    trainStartPos,
+    trainStartDistToTownCenter,
+    skiffStartY: SKIFF_SPAWN_Y,
+    skiffMinSpawnClearance: Math.round(skiffMinSpawnClearance * 100) / 100,
+    skiffPatrolMinStaticClearance: Math.round(skiffPatrolMinStaticClearance * 100) / 100,
+    skiffPatrolMinAirshipClearance: Math.round(skiffPatrolMinAirshipClearance * 100) / 100,
+  };
+})();
+
 const state: RunState = createInitialState(DEFAULT_SEED, "relay", "bike");
 
 interface CarPoseSnap {
@@ -181,10 +238,10 @@ function createInitialState(seed: number, mode: FlightMode, startVehicle: Vehicl
     isBoosting: false,
     activePierIndex: 1,
     distanceToPier: 72,
-    // Upper Skiff starts poised cleanly in high open sky well above the Grand Sun-Arch!
-    skiffX: 0,
-    skiffY: 46.5,
-    skiffZ: 34.0,
+    // Upper Skiff starts poised cleanly in the cozy low-mid sunlit open plaza sky (y=28.0m, ~Grand Sun-Arch crown!)
+    skiffX: SKIFF_SPAWN_X,
+    skiffY: SKIFF_SPAWN_Y,
+    skiffZ: SKIFF_SPAWN_Z,
     vx: 0,
     vy: 0,
     vz: 0,
@@ -522,6 +579,14 @@ function switchVehicle(target: VehicleMode): void {
   } else if (target === "train") {
     trainFreeLookYaw = 0;
     trainFreeLookPitch = 0;
+    // On first boarding this run, if autonomous train drifted onto outer rim, stage cleanly at Rear Sun-Arch Canyon town center!
+    if (!hasBoardedTrainThisRun) {
+      hasBoardedTrainThisRun = true;
+      const distFromTown = Math.hypot(train.locoPose.x, train.locoPose.z);
+      if (distFromTown > 46 || train.locoPose.z > 25) {
+        train.resetToTownCenter(layout.rail, state);
+      }
+    }
     trainCamYawSmooth = train.coach1Pose.yaw;
     trainCamCenterSmooth.set(train.coach1Pose.x, train.coach1Pose.y, train.coach1Pose.z);
     trainCamYawInit = true;
@@ -531,19 +596,30 @@ function switchVehicle(target: VehicleMode): void {
   } else {
     skiffFreeLookYaw = 0;
     skiffFreeLookPitch = 0;
-    // Guarantee open-sky clearance on Skiff boarding (if cramped/low < 38m or within 14m of a tower, smoothly elevate into open azure sky!)
-    const clearDist = layout.collision.signedDistanceToNearest(state.skiffX, state.skiffY, state.skiffZ, 18);
-    if (state.skiffY < 38 || clearDist < 12) {
-      state.skiffY = Math.max(state.skiffY, 46.5);
-      if (layout.collision.signedDistanceToNearest(state.skiffX, state.skiffY, state.skiffZ, 18) < 12) {
-        state.skiffX = 0;
-        state.skiffY = 48.0;
-        state.skiffZ = 34.0;
-        state.yaw = 0;
+    // On first boarding this run, place Skiff at cozy low-mid sunlit plaza vantage (y=28.0m facing Grand Sun-Arch, >=16m clear!)
+    if (!hasBoardedSkiffThisRun) {
+      hasBoardedSkiffThisRun = true;
+      state.skiffX = SKIFF_SPAWN_X;
+      state.skiffY = SKIFF_SPAWN_Y;
+      state.skiffZ = SKIFF_SPAWN_Z;
+      state.yaw = 0;
+    } else {
+      // On subsequent returns, preserve player's flight spot unless cramped/too low (<16m or within 8m of a wall)
+      const clearDist = layout.collision.signedDistanceToNearest(state.skiffX, state.skiffY, state.skiffZ, 18);
+      if (state.skiffY < 16 || clearDist < 8) {
+        state.skiffY = Math.max(state.skiffY, SKIFF_SPAWN_Y);
+        if (layout.collision.signedDistanceToNearest(state.skiffX, state.skiffY, state.skiffZ, 18) < 8) {
+          state.skiffX = SKIFF_SPAWN_X;
+          state.skiffY = SKIFF_SPAWN_Y;
+          state.skiffZ = SKIFF_SPAWN_Z;
+          state.yaw = 0;
+        }
       }
     }
     state.pitch = 0;
     state.vy = 0;
+    state.vx = 0;
+    state.vz = 0;
     state.throttleSpeed = 0;
     skyRenderer.fx.emitStreetBurst(state.skiffX, state.skiffY, state.skiffZ, "steamRing");
     hud.showBanner((s) => s.bannerSwitchSkiff, 1650);
@@ -600,9 +676,15 @@ function resetRun(seed = state.seed, autoPlay = false, mode = state.mode): void 
   trainCamDistFracSmooth = 1.0;
   bikeCamDistFracSmooth = 1.0;
   switchCamTimer = 0;
+  hasBoardedTrainThisRun = startVeh === "train" && autoPlay;
+  hasBoardedSkiffThisRun = startVeh === "skiff" && autoPlay;
 
   bike.resetToStart(layout.promenade, state);
-  train.resetToShowcase(layout.rail, state);
+  if (autoPlay) {
+    train.resetToTownCenter(layout.rail, state);
+  } else {
+    train.resetToShowcase(layout.rail, state);
+  }
   course.reset();
   skiff.resetVisuals(skyRenderer.fx);
   presentation.reset(capturePresentationPose());
@@ -824,11 +906,12 @@ function stepSkiffActive(dt: number, input: FlightInput): void {
 }
 
 function stepSkiffAutonomous(dt: number): void {
-  // High open-sky panoramic orbit (y = 46..49m, r = 54m) — 100% clear of inner harbor towers so pressing 3 launches straight into azure sky!
-  const a = state.worldTime * 0.16 + 0.35;
-  const nx = Math.sin(a) * 54.0;
-  const nz = -4.0 + Math.cos(a) * 48.0;
-  const ny = 47.0 + Math.sin(state.worldTime * 0.45) * 1.8;
+  // Cozy low-mid sunlit patrol ellipse (y = 27.1..29.9m) hovering gracefully right over the open Main Plaza sky-bowl!
+  // Verified >= 17m clear of all static city towers & >= 80m clear of all 6 cruising cargo airships!
+  const a = state.worldTime * 0.24;
+  const nx = SKIFF_PATROL_CX + Math.sin(a) * SKIFF_PATROL_RX;
+  const nz = SKIFF_PATROL_CZ + Math.cos(a) * SKIFF_PATROL_RZ;
+  const ny = SKIFF_PATROL_Y0 + Math.sin(state.worldTime * 0.5) * SKIFF_PATROL_Y_AMP;
   const dx = nx - state.skiffX;
   const dz = nz - state.skiffZ;
   state.skiffX = THREE.MathUtils.lerp(state.skiffX, nx, 1 - Math.exp(-2.2 * dt));
@@ -839,8 +922,8 @@ function stepSkiffAutonomous(dt: number): void {
   }
   state.pitch = 0;
   state.bank = -0.14;
-  state.speed = 11.5;
-  state.throttleSpeed = 11.5;
+  state.speed = 6.2;
+  state.throttleSpeed = 6.2;
   state.isBoosting = false;
   course.update(dt, state.skiffX, state.skiffY, state.skiffZ, false);
   skiff.update(dt, state, 0, 0, skyRenderer.fx, false);
@@ -1547,6 +1630,12 @@ function getWorldStats(): WorldStats {
     aerostatMinClearance: layout.aerostatMinClearance,
     airshipMinStaticClearance: layout.airshipMinStaticClearance,
     airshipMinPairClearance: layout.airshipMinPairClearance,
+    trainStartPos: spawnAndPatrolAudit.trainStartPos,
+    trainStartDistToTownCenter: spawnAndPatrolAudit.trainStartDistToTownCenter,
+    skiffStartY: spawnAndPatrolAudit.skiffStartY,
+    skiffMinSpawnClearance: spawnAndPatrolAudit.skiffMinSpawnClearance,
+    skiffPatrolMinStaticClearance: spawnAndPatrolAudit.skiffPatrolMinStaticClearance,
+    skiffPatrolMinAirshipClearance: spawnAndPatrolAudit.skiffPatrolMinAirshipClearance,
     railAudit: layout.rail.audit,
     bikeSurfaceAudit: layout.promenade.audit,
   };

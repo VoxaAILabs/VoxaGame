@@ -13,7 +13,7 @@ import { metal, plates, timber } from "./architecture.ts";
  * - Sleek brass ventral stabilizer keel & navigation lantern (ultra-clean Miyazaki free-flight sightseeing craft!)
  */
 export class SkySkiffRig {
-  public readonly position = new THREE.Vector3(0, 46.5, 34);
+  public readonly position = new THREE.Vector3(0, 28.0, 22.0);
   public readonly forward = new THREE.Vector3(0, 0, -1);
 
   private yaw = 0;

@@ -216,6 +216,7 @@ export class SkyportRailNetwork {
   public readonly stations: RailStationDef[] = [];
   public readonly waterfallPos = new THREE.Vector3(40.2, 17.0, 14.5);
   public readonly showcaseStartS: number;
+  public readonly townCenterStartS: number;
   public readonly audit: RailAuditStats;
 
   private readonly builtPiers: BuiltPierRecord[] = [];
@@ -310,6 +311,9 @@ export class SkyportRailNetwork {
     // Position the 3-car Steam Train so locomotive (+6.5m) + Coach 1 (-1m) + Coach 2 (-8.5m)
     // sit framed DEAD-CENTER inside the Grand Sun-Arch circular opening on the cover & menu!
     this.showcaseStartS = this.findClosestS(this.mainTrack, new THREE.Vector3(6.5, 15.5, -29.8));
+    // Active gameplay start right at the Rear Grand Sun-Arch Canyon town-center entrance (-12.0, 15.5, -29.8),
+    // immediately gliding past the Grand Sun-Arch gears, clock towers, stn-canyon & East Cliff Waterfall Viaduct!
+    this.townCenterStartS = this.findClosestS(this.mainTrack, new THREE.Vector3(-12.0, 15.5, -29.8));
 
     // 6 Panoramic Trackside Express Mail Stations — ALL strictly outside Plaza Sky Box [-28,28]×[-22,38],
     // ALL placed cleanly on the LEFT side (sideSign = -1), bit-exact aligned with logical mailbox & collider!
