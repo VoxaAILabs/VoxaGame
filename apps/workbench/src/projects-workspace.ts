@@ -3605,7 +3605,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                   ? `${displayedName} is live. After the 3-2-1-GO launch, drive with WASD / arrows, hold Space to drift-charge nitro, press Shift to boost, C for camera, and V for free cruise.`
                   : snap.project.skeletonId === "runespire-vale"
                     ? `${displayedName} (5v5 High-Fantasy MOBA) is live! Pick a champion and lane to enter the vale — move with WASD / right-click, cast Q/W/E/R abilities, and open Armory (P) or Talents (T) anytime.`
-                    : snap.project.engineId === "three-3d"
+                    : snap.project.skeletonId === "brasswind-skyport"
+                      ? `${displayedName} (3D Tri-Mode Skyport) is live! Press 1/2/3 anytime to hop between Wing-Bike city roaming, 3-Car Steam Train (Space auto-cruise through the city loop, Tab Cabin Window, E station mail), and Pure Free-Flight Brass Skiff (WASD fly, Space/E up, Q/C down, Shift boost).`
+                      : snap.project.skeletonId === "atelier-chronometer"
+                        ? `${displayedName} (3D Horological Sculpture) is live! Click the 3 brass-and-blued clutch levers to shift ratios, strum the 128-tine steel comb, toggle 16 rotary drum pins, drag the WIND roller to surge torque, and explore macro views.`
+                        : snap.project.engineId === "three-3d"
                     ? `${displayedName} (${tplMeta?.name ?? "Three.js 3D Project"}) is live! Play now or drag sliders below to live-tune 3D feel.`
                     : `${displayedName} playable draft is live! Play now or drag sliders below to live-tune gameplay feel.`)
       : (snap.project.skeletonId === "pixel-dash"
@@ -3622,7 +3626,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                   ? `${displayedName}（午夜赛线）已启动。3-2-1-GO 发车后用 WASD / 方向键驾驶、空格漂移蓄氮气、Shift 爆裂氮气、C 切视角、V 切自由巡航。`
                   : snap.project.skeletonId === "runespire-vale"
                     ? `${displayedName}（西方暗黑高魔 5v5 峡谷竞技）已启动！选定英雄与分路即可开战，WASD / 右键走位、Q/W/E/R 施放技能，随时按 P 开装备库或 T 选天赋。`
-                    : snap.project.engineId === "three-3d"
+                    : snap.project.skeletonId === "brasswind-skyport"
+                      ? `${displayedName}（铜风浮港 · 单车逛城 · 蒸汽小火车观景投邮 · 极简自由飞艇）已启动！随时按 1/2/3 秒切单车、城内蒸汽小火车（空格自动巡航、Tab 观景窗、E 站台投邮）与极简自由飞艇（WASD 飞行、空格/E 上升、Q/C 下降、Shift 加速）。`
+                      : snap.project.skeletonId === "atelier-chronometer"
+                        ? `${displayedName}（星晷工坊 · 开放式五层精密机械雕塑）已启动！点击画布上 3 组黄铜烤蓝离合杆实时变速、划拨 128 齿钢音梳演奏、点按 16 枚滚筒黄铜音钉编曲，拖拽上弦滚轮驱动机芯或步入大师谐振调校。`
+                        : snap.project.engineId === "three-3d"
                     ? `${displayedName}（${tplMeta?.nameZh ?? "Three.js 3D 项目"}）已启动！你可以立刻试玩，或拖动下方滑条实时调 3D 手感。`
                     : `${displayedName} 试玩草稿已启动！你可以立刻试玩，或直接拖动下方滑条实时调手感。`);
     context.stream.addNote("agent", label, {

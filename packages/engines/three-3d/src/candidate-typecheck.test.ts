@@ -18,7 +18,9 @@ const stageAppModulePath = path.join(repoRoot, "apps", "desktop", "scripts", "st
 
 const PHYSICAL_THREE_TEMPLATES = [
   "alpine-drift",
+  "atelier-chronometer",
   "blank",
+  "brasswind-skyport",
   "clockwork-puzzle-pilot",
   "harbor-post-pilot",
   "reedlight-post",
@@ -157,7 +159,7 @@ async function preview() {
     expect((await engine.validate(root, LIMITS)).issues).toEqual([]);
   });
 
-  it("validates all 8 physical Three.js templates with 0 diagnostics in dev layout", async () => {
+  it("validates all 10 physical Three.js templates with 0 diagnostics in dev layout", async () => {
     const diskTemplates = (await readdir(path.join(threePkgDir, "templates"), { withFileTypes: true }))
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name)
@@ -174,7 +176,7 @@ async function preview() {
     }
   }, 120_000);
 
-  it("validates and builds all 8 physical Three.js templates with 0 errors in staged (spaces + Chinese path) layout", async () => {
+  it("validates and builds all 10 physical Three.js templates with 0 errors in staged (spaces + Chinese path) layout", async () => {
     // Isolated staged runtime under a path with spaces & Chinese characters (no repo node_modules fallback)
     const stagedBase = await makeTempDir("pm-tc-staged-");
     const unicodeRoot = path.join(stagedBase, "发布 路径 测试 空间");

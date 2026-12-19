@@ -110,7 +110,7 @@ async function exercisePixelDashControls(artifact: Parameters<typeof startSealed
 }
 
 describe("M9 — Multi-Genre Curated Playable Template Gallery", () => {
-  it("exposes the 7 curated flagship playable templates (plus Godot 4) across Phaser 2D, Three.js 3D, and Godot 4", () => {
+  it("exposes the 9 curated flagship playable templates (plus Godot 4) across Phaser 2D, Three.js 3D, and Godot 4", () => {
     const ids = STUDIO_TEMPLATE_CATALOG.map((t) => t.skeletonId);
     expect(ids).toEqual([
       "pixel-dash",
@@ -120,6 +120,8 @@ describe("M9 — Multi-Genre Curated Playable Template Gallery", () => {
       "toy-warehouse-night-race",
       "unbound-nightline",
       "runespire-vale",
+      "brasswind-skyport",
+      "atelier-chronometer",
       "lantern-hopper",
       "puzzle-room-3d",
       "forward-plus-3d",
@@ -132,6 +134,8 @@ describe("M9 — Multi-Genre Curated Playable Template Gallery", () => {
     expect(inferEngineIdForSkeleton("toy-warehouse-night-race")).toBe("three-3d");
     expect(inferEngineIdForSkeleton("unbound-nightline")).toBe("three-3d");
     expect(inferEngineIdForSkeleton("runespire-vale")).toBe("three-3d");
+    expect(inferEngineIdForSkeleton("brasswind-skyport")).toBe("three-3d");
+    expect(inferEngineIdForSkeleton("atelier-chronometer")).toBe("three-3d");
     expect(inferEngineIdForSkeleton("lantern-hopper")).toBe("godot-4");
     expect(inferEngineIdForSkeleton("puzzle-room-3d")).toBe("godot-4");
     expect(inferEngineIdForSkeleton("forward-plus-3d")).toBe("godot-4");
@@ -152,12 +156,22 @@ describe("M9 — Multi-Genre Curated Playable Template Gallery", () => {
       archetypeId: "moba-arena-3d",
       coverImage: "./media/tpl-runespire-vale.webp",
     });
+    expect(findStudioTemplate("brasswind-skyport")).toMatchObject({
+      defaultSceneId: "main",
+      archetypeId: "sky-flight-3d",
+      coverImage: "./media/tpl-brasswind-skyport.webp",
+    });
+    expect(findStudioTemplate("atelier-chronometer")).toMatchObject({
+      defaultSceneId: "main",
+      archetypeId: "clockwork-puzzle-3d",
+      coverImage: "./media/tpl-atelier-chronometer.webp",
+    });
 
     const phaserCatalog = STUDIO_ENGINE_CATALOG.find((e) => e.engineId === "phaser-2d");
     const threeCatalog = STUDIO_ENGINE_CATALOG.find((e) => e.engineId === "three-3d");
     const godotCatalog = STUDIO_ENGINE_CATALOG.find((e) => e.engineId === "godot-4");
     expect(phaserCatalog?.templates.length).toBe(2);
-    expect(threeCatalog?.templates.length).toBe(5);
+    expect(threeCatalog?.templates.length).toBe(7);
     expect(godotCatalog?.templates.map(template => template.skeletonId)).toEqual(["lantern-hopper", "puzzle-room-3d", "forward-plus-3d"]);
     for (const tpl of STUDIO_TEMPLATE_CATALOG) {
       expect(tpl.starterPromptRecipes.length).toBeGreaterThanOrEqual(3);
