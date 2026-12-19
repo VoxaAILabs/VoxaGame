@@ -1,6 +1,8 @@
 import * as THREE from "three";
 
 export interface MergeStaticPropEntry {
+  /** Stable local identifier for shot inspection. */
+  readonly id?: string;
   readonly geometry: THREE.BufferGeometry;
   /** Optional explicit transform matrix (overrides position/rotation/quaternion/scale when provided). */
   readonly matrix?: THREE.Matrix4;
@@ -32,6 +34,31 @@ export interface MergeStaticPropsOptions {
   readonly disposeMaterial?: boolean;
   /** Optional `userData.pressmakeRole` tag applied to the created mesh. */
   readonly role?: string;
+}
+
+/** Hints in final draw order, measured in index entries (vertices if unindexed). */
+export interface StaticPartRange {
+  readonly id: string;
+  readonly start: number;
+  readonly count: number;
+}
+
+/** Preserve already-batched children only when they still partition the entire source. */
+export function appendPartRanges(
+  parts: StaticPartRange[], geo: THREE.BufferGeometry, id: string, start: number, count: number,
+) {
+  const nested: unknown = geo.userData.pressmakeParts;
+  let cursor = 0;
+  if (Array.isArray(nested) && nested.length <= count / 3 && nested.every(part => {
+    if (!part || typeof part.id !== "string" || !part.id || part.start !== cursor ||
+        !Number.isSafeInteger(part.count) || part.count <= 0 || part.count % 3) return false;
+    cursor += part.count;
+    return cursor <= count;
+  }) && cursor === count) {
+    for (const part of nested) parts.push({ id: id + "/" + part.id, start: start + part.start, count: part.count });
+  } else if (count > 0) {
+    parts.push({ id, start, count });
+  }
 }
 
 export interface MergedStaticPropsResult {
@@ -99,6 +126,7 @@ export function mergeStaticProps(
   const computeNormals = options.computeNormals ?? true;
   const parts: Array<{
     readonly geo: THREE.BufferGeometry;
+    readonly id: string;
     readonly color: THREE.Color | null;
     readonly flipWinding: boolean;
   }> = [];
@@ -146,7 +174,8 @@ export function mergeStaticProps(
       flipWinding = matrix.determinant() < 0;
       cloned.applyMatrix4(matrix);
     }
-    parts.push({ geo: cloned, color: tint, flipWinding });
+    const name = isThreeMesh(item) || isThreeBufferGeometry(item) ? item.name : item.id;
+    parts.push({ geo: cloned, color: tint, flipWinding, id: name?.trim() || srcGeo.name || String(i) });
   }
 
   const merged = new THREE.BufferGeometry();
@@ -173,6 +202,7 @@ export function mergeStaticProps(
     const colors = includeColors ? new Float32Array(totalVertices * 3) : null;
     const indices = totalVertices > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
 
+    const ranges: StaticPartRange[] = [];
     let vertexOffset = 0;
     let indexOffset = 0;
 
@@ -223,6 +253,7 @@ export function mergeStaticProps(
         }
       }
 
+      appendPartRanges(ranges, geo, parts[p]!.id, indexOffset, geo.index?.count ?? vCount);
       if (geo.index) {
         const srcIdx = geo.index;
         const iCount = srcIdx.count;
@@ -267,6 +298,7 @@ export function mergeStaticProps(
     if (normals) merged.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
     if (uvs) merged.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
     if (colors) merged.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    merged.userData.pressmakeParts = ranges;
     merged.setIndex(new THREE.BufferAttribute(indices, 1));
     merged.computeBoundingBox();
     merged.computeBoundingSphere();

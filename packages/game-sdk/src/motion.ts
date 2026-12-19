@@ -6,18 +6,37 @@ export interface AnchorFrame2D extends AnchorPoint {
   pivot?: AnchorPoint;
 }
 
-/** Transform a local socket, accounting for origin, animation, mirroring and anisotropic sprite scale. */
-export function anchorPoint2D(frame: AnchorFrame2D, local: AnchorPoint): AnchorPoint {
+function transform(frame: AnchorFrame2D, local: AnchorPoint): AnchorPoint {
   const x = (local.x - (frame.pivot?.x ?? 0)) * (frame.scaleX ?? 1);
   const y = (local.y - (frame.pivot?.y ?? 0)) * (frame.scaleY ?? 1);
   const c = Math.cos(frame.rotation ?? 0), s = Math.sin(frame.rotation ?? 0);
   return { x: frame.x + c * x - s * y, y: frame.y + s * x + c * y };
 }
 
-/** Move the frame in parent space so the local socket coincides with a target in that space. */
-export function pinAnchor2D(frame: AnchorFrame2D, local: AnchorPoint, target: AnchorPoint) {
-  const world = anchorPoint2D(frame, local);
-  const x = frame.x + (target.x - world.x), y = frame.y + (target.y - world.y);
+/** Map local pixels through pivot, signed scale and rotation. Supply ancestor
+ * layers nearest first. An empty list preserves parent-space coordinates. */
+export function anchorPoint2D(frame: AnchorFrame2D, local: AnchorPoint, parents: readonly AnchorFrame2D[] = []) {
+  let point = transform(frame, local);
+  for (const layer of parents) point = transform(layer, point);
+  return point;
+}
+
+/** Move only this frame to meet a socket in the common outer space, even if
+ * the two sprites live under independently mirrored or animated layers. */
+export function pinAnchor2D(
+  frame: AnchorFrame2D, local: AnchorPoint, target: AnchorPoint, parents: readonly AnchorFrame2D[] = [],
+) {
+  let tx = target.x, ty = target.y;
+  for (let i = parents.length - 1; i >= 0; i--) {
+    const layer = parents[i]!, dx = tx - layer.x, dy = ty - layer.y;
+    const c = Math.cos(layer.rotation ?? 0), s = Math.sin(layer.rotation ?? 0);
+    const sx = layer.scaleX ?? 1, sy = layer.scaleY ?? 1;
+    if (!sx || !sy || !Number.isFinite(sx) || !Number.isFinite(sy)) return false;
+    tx = (c * dx + s * dy) / sx + (layer.pivot?.x ?? 0);
+    ty = (c * dy - s * dx) / sy + (layer.pivot?.y ?? 0);
+  }
+  const origin = transform(frame, local);
+  const x = frame.x + (tx - origin.x), y = frame.y + (ty - origin.y);
   if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
   frame.x = x;
   frame.y = y;

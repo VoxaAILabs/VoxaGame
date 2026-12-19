@@ -77,3 +77,64 @@ it("clips a near-field projection on box edges before measuring camera share", (
   object.position.z = 1;
   expect(computeScreenBounds(object, camera)).toBeUndefined();
 });
+
+it("keeps axial edges independent of a closed seam and packs local metalness without changing the base map", () => {
+  const material = new T.MeshStandardMaterial({ map: new T.Texture(), metalness: 1 });
+  const mesh = new T.Mesh(new T.BoxGeometry(), material);
+  const study = createSurfaceStudy(mesh);
+  study.preview("finish", { ...slope, repeat: "u", sample: (u, v) => ({ ...slope.sample(u, v), metalness: u }) });
+  const { roughnessMap, normalMap, metalnessMap } = mesh.material;
+  expect(roughnessMap).toBe(metalnessMap);
+  expect(normalMap!.wrapS).toBe(T.RepeatWrapping);
+  expect(normalMap!.wrapT).toBe(T.ClampToEdgeWrapping);
+  expect((normalMap!.image as T.DataTexture["image"]).data[1]).toBeLessThan(128);
+  expect((metalnessMap!.image as T.DataTexture["image"]).data[2]).toBe(16);
+  expect(mesh.material.map).toBe(material.map);
+  expect(mesh.material.map!.colorSpace).toBe(material.map!.colorSpace);
+  study.restore();
+});
+
+it("composes on a shader with a shared texture and keeps rejected or superseded bakes off screen", async () => {
+  const base = new T.Texture(), dispose = vi.spyOn(base, "dispose");
+  const original = new T.ShaderMaterial({ uniforms: { inputMap: { value: base } } });
+  const mesh = new T.Mesh(new T.PlaneGeometry(), original);
+  const study = createSurfaceStudy(mesh, (source, maps) => new T.ShaderMaterial({
+    uniforms: { ...source.uniforms, detail: { value: maps.normalMap } },
+  }));
+  expect(await study.previewAsync("one", slope)).toBe(true);
+  const first = mesh.material;
+  expect(first.uniforms.inputMap!.value).toBe(base);
+  const stop = new AbortController();
+  let calls = 0;
+  expect(await study.previewAsync("abort", {
+    ...slope, width: 512, height: 512,
+    sample(u, v) { if (++calls === 20) stop.abort(); return slope.sample(u, v); },
+  }, stop.signal)).toBe(false);
+  expect(calls).toBeLessThan(512 * 512);
+  expect(mesh.material).toBe(first);
+  expect(await study.previewAsync("stale", {
+    ...slope, sample(u, v) { study.restore(); return slope.sample(u, v); },
+  })).toBe(false);
+  expect(mesh.material).toBe(original);
+  expect(dispose).not.toHaveBeenCalled();
+});
+
+it("refuses destructive map replacement or an alias returned by a composer", () => {
+  const m = new T.MeshStandardMaterial({ metalnessMap: new T.Texture() });
+  const mesh = new T.Mesh(new T.BoxGeometry(), m);
+  expect(() => createSurfaceStudy(mesh).preview("metal", {
+    ...slope, sample: () => ({ metalness: 0, relief: 0, roughness: 1 }),
+  })).toThrow(/metalness/);
+  expect(() => createSurfaceStudy(mesh, base => base).preview("alias", slope)).toThrow(/new material/);
+  expect(mesh.material).toBe(m);
+});
+
+it("preserves grayscale legacy data and defaults omitted metalness to a neutral multiplier", () => {
+  const old = bakeSurfaceField(slope);
+  expect(old.roughnessMap.image.data.slice(0, 4)).toEqual(new Uint8Array([32, 32, 32, 255]));
+  const packed = bakeSurfaceField({ ...slope, sample(u, v) {
+    return { ...slope.sample(u, v), ...(u > .5 ? { metalness: .2 } : {}) };
+  } });
+  expect(packed.roughnessMap.image.data.slice(0, 4)).toEqual(new Uint8Array([32, 32, 255, 255]));
+  old.dispose(); packed.dispose();
+});

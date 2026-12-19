@@ -21,6 +21,7 @@ export {
   type MergedStaticPropsResult,
   type ProceduralTextureSet,
   type StaticPropMergeInput,
+  type StaticPartRange,
   type UpgradeStylizedAssetMaterialOptions,
   type WhirlpoolVortexHandle,
 } from "./capabilities/world-dressing/index.js";

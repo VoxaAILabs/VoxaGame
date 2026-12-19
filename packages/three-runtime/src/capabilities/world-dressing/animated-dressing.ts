@@ -293,7 +293,7 @@ export function mergeRigidDressing(sources: readonly RigidDressingSource[]): Rig
         mesh.parent !== first!.mesh.parent || mesh.material !== first!.mesh.material ||
         renderKey(mesh) !== renderKey(first!.mesh))) reason = "rigid-unit";
     if (reason) rejected.push({ source, reason });
-    return { geometry: mesh.geometry, matrix: mesh.matrix };
+    return { id: source.id, geometry: mesh.geometry, matrix: mesh.matrix };
   });
   if (rejected.length || sources.length < 2) {
     const failed = new Set(rejected.map(entry => entry.source));

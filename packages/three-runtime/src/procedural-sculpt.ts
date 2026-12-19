@@ -12,6 +12,8 @@
  */
 
 import * as THREE from "three";
+import { buildProfile, type ProfileOptions } from "./profile-geometry.js";
+export { createProfileGeometry, type ProfileOptions } from "./profile-geometry.js";
 
 const TAU = Math.PI * 2;
 const DEFAULT_SPARSE_MAX_VOXEL_SCALE = 14;
@@ -65,6 +67,11 @@ export type SculptSweepPointSpec = readonly [
 ];
 
 export interface SculptLoftOptions {
+  /** Opt in to UVs and slope-aware normals. A weight per station lets the surface
+   * bend continuously between the active bone and another joint. */
+  readonly profile?: Pick<ProfileOptions, "power" | "maxChordError" | "maxSides"> & {
+    readonly blend?: { bone: string | number; weights: readonly number[] };
+  };
   /** Omit both start and end caps (shorthand for `capStart: false, capEnd: false`). */
   readonly openEnds?: boolean;
   /** Cap the start (first) ring (defaults to true unless `openEnds` is true). */
@@ -278,6 +285,7 @@ export interface SculptedRigHandle {
 }
 
 interface SculptVertex {
+  readonly uv?: THREE.Vector2;
   readonly p: THREE.Vector3;
   readonly c: number;
   readonly g: number;
@@ -691,6 +699,7 @@ varying vec2 vSculptFinish;\n` +
  * blending, vertical bounce shading, and automatic 64×64×96 voxel AO baking.
  */
 export class ProceduralSculptBuilder {
+  private uv?: number[];
   private readonly pos: number[] = [];
   private readonly norm: number[] = [];
   private readonly col: number[] = [];
@@ -699,6 +708,7 @@ export class ProceduralSculptBuilder {
   private readonly glimmerAttr: number[] = [];
   private readonly polishAttr: number[] = [];
   private readonly bones: SculptBoneDef[] = [];
+  private readonly ranges: { bone: number; start: number; count: number }[] = [];
   private readonly boneIndexByName = new Map<string, number>();
 
   private activeBone = 0;
@@ -782,8 +792,12 @@ export class ProceduralSculptBuilder {
 
   private emitTri(a: SculptVertex, b: SculptVertex, c: SculptVertex): void {
     this.tmpFaceN.crossVectors(this.tmpE1.subVectors(b.p, a.p), this.tmpE2.subVectors(c.p, a.p));
-    if (this.tmpFaceN.lengthSq() < 1e-14) return;
+    if (this.tmpFaceN.lengthSq() < 1e-14 && !a.uv) return;
     this.tmpFaceN.normalize();
+
+    const range = this.ranges.at(-1);
+    if (range?.bone === this.activeBone) range.count += 3;
+    else this.ranges.push({ bone: this.activeBone, start: this.pos.length / 3, count: 3 });
 
     const refHeight = this.heightReferenceY ?? Math.max(0.5, (this.bones[0]?.y ?? 1) * 1.91);
     const verts = [a, b, c] as const;
@@ -801,6 +815,8 @@ export class ProceduralSculptBuilder {
       }
 
       const rgb = resolveColorHex(v.c);
+      if (v.uv && !this.uv) this.uv = new Array(this.pos.length / 3 * 2).fill(0);
+      this.uv?.push(v.uv?.x ?? 0, v.uv?.y ?? 0);
       this.pos.push(v.p.x, v.p.y, v.p.z);
       this.norm.push(this.tmpVertN.x, this.tmpVertN.y, this.tmpVertN.z);
 
@@ -897,6 +913,30 @@ export class ProceduralSculptBuilder {
     const openEnds = options?.openEnds ?? false;
     const capStart = options?.capStart ?? !openEnds;
     const capEnd = options?.capEnd ?? !openEnds;
+    if (options?.profile) {
+      const { blend, ...profile } = options.profile;
+      if (blend && (blend.weights.length !== rings.length ||
+          !blend.weights.every(w => w >= 0 && w <= 1))) throw new RangeError("Expected one weight per station");
+      const secondary = blend ? this.resolveBoneIndex(blend.bone) : 0;
+      const { geometry, stations } = buildProfile(rings, { ...profile, sides, phase, capStart, capEnd });
+      const pos = geometry.getAttribute("position"), uv = geometry.getAttribute("uv");
+      const normal = geometry.getAttribute("normal");
+      const verts = stations.map((i, j) => {
+        const ring = rings[i]!;
+        return {
+          ...this.makeVert(x + pos.getX(j), pos.getY(j), z + pos.getZ(j), ring[5] ?? color, ring[6] ?? glimmer,
+            smoothNormals ? new THREE.Vector3().fromBufferAttribute(normal, j) : null,
+            secondary, blend?.weights[i] ?? 0),
+          uv: new THREE.Vector2(uv.getX(j), uv.getY(j)),
+        };
+      });
+      const indices = geometry.index!;
+      for (let i = 0; i < indices.count; i += 3) {
+        this.emitTri(verts[indices.getX(i)]!, verts[indices.getX(i + 1)]!, verts[indices.getX(i + 2)]!);
+      }
+      geometry.dispose();
+      return this;
+    }
     const descending = rings[rings.length - 1]![0] < rings[0]![0];
     let prev: SculptVertex[] | null = null;
     for (let r = 0; r < rings.length; r++) {
@@ -1322,6 +1362,12 @@ export class ProceduralSculptBuilder {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.Float32BufferAttribute(posCopy, 3));
     geometry.setAttribute("normal", new THREE.Float32BufferAttribute(normCopy, 3));
+    if (this.uv) geometry.setAttribute("uv", new THREE.Float32BufferAttribute(this.uv, 2));
+    if (this.ranges.length > 1) {
+      geometry.userData.pressmakeParts = this.ranges.map(({ bone, start, count }) => ({
+        id: this.bones[bone]!.name || String(bone), start, count,
+      }));
+    }
     geometry.setAttribute("color", new THREE.Float32BufferAttribute(colCopy, 3));
     geometry.setAttribute("glimmer", new THREE.Float32BufferAttribute(glimmerCopy, 1));
     geometry.setAttribute("polish", new THREE.Float32BufferAttribute(this.polishAttr.slice(), 1));

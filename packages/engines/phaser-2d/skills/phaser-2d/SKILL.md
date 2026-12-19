@@ -9,7 +9,7 @@ Preserve the creator's constraints and existing game contracts. Choose procedura
 
 ## Presentation and interaction
 
-Choose depth, camera movement and anchors for the action. Check silhouettes, frame alignment, transparent edges and collision fairness at play scale. For sprite swaps keep stable `assetSlotId` bindings and verify the previous version can be restored. See `references/live-growth-workflow.md` for optional async updates, measured exposure, sprite sockets and simulation markers.
+Choose depth, camera movement and anchors for the action. Check silhouettes, frame alignment, transparent edges and collision fairness at play scale. For sprite swaps keep stable `assetSlotId` bindings and verify the previous version can be restored. See `references/live-growth-workflow.md` for optional async updates, exposure by action, layered sprite sockets and simulation markers.
 
 Keep text separate from art. Place controls inside safe areas, with 44×44 CSS pixel touch targets and no overflow at 390×844 or 1280×720. Match keyboard, pointer and touch behavior. Clear held state on release, cancellation, blur and restart. Honor reduced motion and flash settings.
 

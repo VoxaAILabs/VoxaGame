@@ -644,7 +644,7 @@ function renderReferenceIndexBody(ref: SkillReferenceEntry, stagedPath: string):
 // provider retained developer instructions, paths or permissions from a fork.
 const bundledEssentials = new Map([
   ["studio/game-studio", "Read the brief, design-constraints.json and existing play first. Respect sources and permissions. Show consequences, recovery and restart. Report unverified work."],
-  ["engine/three-3d-creator", "Use one Three core. For native WebGPU, registerSceneProbe with the real renderer, scene and camera, await renderSceneFrame around each draw and unregister on teardown. Verify the active backend. See three-3d-creator/references/three-runtime-api.md for APIs and offline loaders. For close interactions see three-3d-creator/references/live-growth-workflow.md for createAssetStudy, retargetMotionClip and createTwoBoneContact."],
+  ["engine/three-3d-creator", "Use one Three core. For native WebGPU, registerSceneProbe with the real renderer, scene and camera, await renderSceneFrame around each draw and unregister on teardown. Verify the active backend. See three-3d-creator/references/three-runtime-api.md for APIs and offline loaders. For close views and contact see three-3d-creator/references/live-growth-workflow.md for createAssetStudy, createProfileGeometry, retargetMotionClip and createTwoBoneContact."],
   ["engine/phaser-2d", "Separate seeded simulation from rendering. Keep window.__PRESSMAKE__ observable, align sprites with collisions and reset transient state. Optional createAudioDirector and createJuice2D handle cues. For sprite contact, createMotionTimeline and pinAnchor2D see phaser-2d/references/live-growth-workflow.md."],
   ["engine/godot-4-creator", "Keep .uid files, Web gl_compatibility, thread_support=false and the snapshot bridge. Never edit .godot/ or use JavaScriptBridge.eval. Run headless checks and Web export through host tools only. Check native frames and touch controls."],
   ["studio/game-ui-frontend", "Match the creator’s style, including monochrome. Check contrast, safe areas and reachable 44×44 CSS px targets at 390×844 and 1280×720. Release on cancellation, blur and restart. Respect reduced motion and flash."],
@@ -669,7 +669,7 @@ function automaticBriefs(
     const brief = turn !== "create" && key === "studio/game-studio"
       ? "Check the current game, design-constraints.json, permissions and restart."
       : turn !== "create" && key === "engine/three-3d-creator"
-        ? "Keep one Three core. Bind the real scene via registerSceneProbe and await renderSceneFrame for native WebGPU draws."
+        ? "Keep one Three core. Bind the real scene via registerSceneProbe and await renderSceneFrame for native WebGPU draws. For close views or grip changes read three-3d-creator/references/live-growth-workflow.md."
         : bundledEssentials.get(key);
     if (brief && brief.length < skill.body.length) briefs.set(skill.slug, brief);
   }

@@ -161,3 +161,104 @@ it("redirects an unfinished blend without a weight jump and preserves loop phase
   graph.update(0.25);
   expect(graph.getAction("faster")!.getEffectiveWeight()).toBe(1);
 });
+
+it("fits shared mirrored carriers, rejects distant transfers and switches prop-local pads without popping", () => {
+  const { root, a, b, c } = chain();
+  const source = new T.Group(), dest = new T.Group(), tool = new T.Group();
+  root.add(source, dest, tool);
+  root.scale.set(-2, 3, 0.4);
+  source.position.set(0.8, 0.5, 0);
+  source.rotation.z = 0.7;
+  const pad = v(-.1, .02, .01);
+  const limb = createTwoBoneContact(a, b, c);
+  const lock = limb.solve({ target: source, offset: pad });
+  expect(lock.applied && lock.errorWorld).toBeLessThan(1e-8);
+  tool.scale.set(.8, 1.2, 1);
+  const grip = v(-.25);
+  const follower = createSocketFollower(tool, grip);
+  expect(follower.hold(source)).toBe(true);
+  const second = { grip: v(.25), maxGapWorld: 1e-7, maxAngle: 1e-6 };
+  expect(follower.hold(dest, second)).toBe(false);
+  source.position.y += .23;
+  expect(follower.update()).toBe(true);
+  expect(tool.localToWorld(grip.clone()).distanceTo(source.getWorldPosition(v()))).toBeLessThan(1e-9);
+  dest.position.copy(second.grip).applyMatrix4(tool.matrix);
+  dest.rotation.z = 0.4;
+  expect(follower.hold(dest, second)).toBe(false);
+  dest.quaternion.copy(tool.quaternion);
+  const before = tool.getWorldPosition(v());
+  expect(follower.hold(dest, second)).toBe(true);
+  expect(tool.getWorldPosition(v()).distanceTo(before)).toBeLessThan(1e-9);
+  dest.rotation.x += .3;
+  source.position.x -= .5;
+  expect(follower.update()).toBe(true);
+  expect(follower.measure(dest, second)?.gapWorld).toBeLessThan(1e-9);
+  dest.scale.y = 0;
+  const last = tool.position.clone();
+  expect(follower.update()).toBe(false);
+  expect(tool.position).toEqual(last);
+  follower.release();
+  expect(follower.update()).toBe(false);
+  expect(follower.hold(source)).toBe(true);
+});
+
+it("respects authored flexion stops without translating or stretching links even at a fold", () => {
+  const { root, a, b, c } = chain(2);
+  const limb = createTwoBoneContact(a, b, c);
+  const pre = [a, b, c].map(node => node.position.clone());
+  for (const x of [0, 0.01, 1.4, 4, 0]) {
+    const result = limb.solve({ target: root.localToWorld(v(x)), bend: [0.4, 1.7], pole: v(0, 1) });
+    expect(result.applied).toBe(true);
+    expect(result.reachable).toBe(x === 1.4);
+    const first = b.getWorldPosition(v()).sub(a.getWorldPosition(v()));
+    const second = c.getWorldPosition(v()).sub(b.getWorldPosition(v()));
+    expect(first.angleTo(second)).toBeGreaterThanOrEqual(.4 - 1e-7);
+    expect(first.angleTo(second)).toBeLessThanOrEqual(1.7 + 1e-7);
+    expect([a.position, b.position, c.position]).toEqual(pre);
+  }
+  expect(limb.solve({ target: v(), bend: [2, 1] }).applied).toBe(false);
+  limb.reset();
+});
+
+it("samples a replacement clip at its own boundary inside the original update, even after re-entry", () => {
+  const { graph, node } = makeGraph();
+  const poses: number[] = [];
+  const sample = () => { poses.push(node.position.x); };
+  graph.playOneShot("move", { fadeIn: 0, returnTo: null, events: [
+    { name: "transfer", at: .25, callback() {
+      graph.update(1);
+      graph.playOneShot("move", { fadeIn: 0, returnTo: null,
+        events: [{ name: "receive", at: .3, callback: sample }] });
+    } },
+    { name: "stale", at: .4, callback: sample },
+  ] });
+  graph.update(.9);
+  expect(poses).toEqual([.6]);
+  expect(node.position.x).toBeCloseTo(1.3);
+  graph.playOneShot("move", { fadeIn: 0, returnTo: null, events: [
+    { name: "interrupt", at: .1, callback() { graph.stopAll(); } },
+  ] });
+  graph.update(1);
+  expect(graph.getTelemetry().isOneShotActive).toBe(false);
+});
+
+it("detects a crossing even with every vertex outside, distinguishes an invalid range and follows pose changes", () => {
+  const prop = new T.Group(), root = new T.Group(), geo = new T.BufferGeometry();
+  root.add(prop);
+  root.scale.set(-1, 3, .2);
+  root.rotation.set(.2, -.3, .45);
+  root.position.set(-5, 4, 32);
+  geo.setAttribute("position", new T.Float32BufferAttribute([-2,-2,0, 2,-2,0, 0,2,0, -2,-2,1, 2,-2,1, 0,2,1], 3));
+  geo.setIndex([3,4,5,0,1,2]);
+  const mesh = new T.Mesh(geo);
+  root.add(mesh);
+  const inner = new T.Box3(v(-.1,-.1,-.1), v(.1,.1,.1));
+  const follower = createSocketFollower(prop);
+  expect(follower.inspectPad(mesh, inner)).toEqual({ checked: 2, overlaps: 1, firstTriangle: 1 });
+  expect(follower.inspectPad(mesh, inner, { start: 0, count: 3 })?.overlaps).toBe(0);
+  expect(follower.inspectPad(mesh, inner, { start: 2, count: 3 })).toBeNull();
+  mesh.position.z = .5;
+  expect(follower.inspectPad(mesh, inner)?.overlaps).toBe(0);
+  prop.scale.z = 0;
+  expect(follower.inspectPad(mesh, inner)).toBeNull();
+});

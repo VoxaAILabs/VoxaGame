@@ -53,7 +53,7 @@ Exclude the reflector from local cubemap or planar captures. Compare separation 
 
 See `references/three-runtime-api.md` for telemetry, clean covers, devices, audio and signatures.
 
-See `references/live-growth-workflow.md` for shots, retargeting, grip, release, reversible materials and inspection angles.
+See `references/live-growth-workflow.md` for action exposure, UV profiles, local materials, retargeting, grip transfer and inspection angles.
 
 ## Offline modules
 
