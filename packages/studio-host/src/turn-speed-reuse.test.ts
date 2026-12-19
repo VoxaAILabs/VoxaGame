@@ -1,3 +1,4 @@
+import { briefRequirements } from "./verification/visual-critic.js";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -2315,8 +2316,10 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
     }
   }
 
-  function makePassingCriticVerdict(score: number) {
+  function makePassingCriticVerdict(prompt: string, score: number) {
     return {
+      observations: briefRequirements(prompt).map(({ id, text }) => ({ sourceId: id, quote: text,
+        kind: "visual", status: "seen", frames: ["Frame 1"], observation: "Readable silhouette on the near plane" })),
       dimensionScores: [
         "composition_spatial_depth",
         "geometry_proportion",
@@ -2373,7 +2376,7 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
             await releaseBaseline.promise;
             trace.push("baseline verdict");
           }
-          return makePassingCriticVerdict(reviews.length === 1 ? 87 : 94);
+          return makePassingCriticVerdict(packet.originalPrompt, reviews.length === 1 ? 87 : 94);
         },
         async compareBlindPairwise(packet) {
           comparing.resolve();
@@ -2461,7 +2464,7 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
           criticDigests.push(packet.artifactDigestHex);
           criticEntered.resolve();
           await criticGate.promise;
-          return makePassingCriticVerdict(91);
+          return makePassingCriticVerdict(packet.originalPrompt, 91);
         },
         async compareBlindPairwise() {
           return { winner: "tie" as const, scoreDelta: 0, rationale: "Equal" };
@@ -2569,9 +2572,9 @@ describe("Item 354 Lane A: blank-original single-pass v1 publication & pinned fr
           if (criticDigests.length === 1) {
             criticEntered.resolve();
             await criticGate.promise;
-            return makePassingCriticVerdict(86);
+            return makePassingCriticVerdict(packet.originalPrompt, 86);
           }
-          return makePassingCriticVerdict(93);
+          return makePassingCriticVerdict(packet.originalPrompt, 93);
         },
         async compareBlindPairwise(packet) {
           const rightIsB = packet.presentedOrder[1] === "B";

@@ -1562,6 +1562,8 @@ it.each([
             defects: first ? [{ defectId: "paint", dimension: "lighting_pbr_reflections", severity: "major",
               frameIds: ["Frame 1"], regionHint: "bottom", observedProblem: "Weak paint contrast",
               targetSlotOrModule: "src/main.ts", reproducibleCheck: "Check paint at spawn" }] : [],
+            observations: [...msg.userPrompt.matchAll(/^\[(req-[a-f0-9]+)\] (.+)$/gm)].map(([, sourceId, quote]) =>
+              ({ sourceId, quote, kind: "visual", status: "seen", frames: ["Frame 1"], observation: "Foreground contrast is visible" })),
             unmetUserRequirements: [], decision: first ? "needs_targeted_refinement" : "visual_passed" };
       return { modelId: "independent", text: JSON.stringify(text) };
     },

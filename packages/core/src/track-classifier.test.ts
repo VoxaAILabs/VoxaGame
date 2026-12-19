@@ -22,12 +22,24 @@ import {
   TurnOrchestrator,
   buildSystemPrompt,
   classifyTurnTrack,
+  canReuseParentEvidenceForDesignProbes,
   computeVisualReviewManifestHashes,
   encodePngRgba,
   type PlaytestExecutor,
 } from "./index.js";
 
 describe("classifyTurnTrack", () => {
+  it("preserves old design-only reuse but invalidates an unchanged build when a secondary input changes", () => {
+    const legacy = { experienceProbe: undefined };
+    const first = { ...legacy, actionProbes: [{ id: "switch", action: "raise", desktop: [{ type: "key", code: "KeyT" }] }] };
+    expect(canReuseParentEvidenceForDesignProbes(legacy, legacy)).toBe(true);
+    expect(canReuseParentEvidenceForDesignProbes(first, structuredClone(first))).toBe(true);
+    expect(canReuseParentEvidenceForDesignProbes(first, legacy)).toBe(false);
+    const other = structuredClone(first);
+    other.actionProbes[0]!.desktop[0]!.code = "KeyX";
+    expect(canReuseParentEvidenceForDesignProbes(first, other)).toBe(false);
+  });
+
   it("requires full verification for editable documents with unknown behavior dependencies", () => {
     expect(classifyTurnTrack({ hasPlayableParent: true, parentPassedFullGate: true,
       prompt: "Change the color", requestedTrack: "fast_tweak",
@@ -1476,6 +1488,26 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
     } finally {
       checks.mockRestore();
     }
+
+    const covered = (sourceRev: string, expectedEvidenceId: string, digest = rev1Ev.visualReviewEvidence!.frames[0]!.sha256Hex) =>
+      h.ledger.attachVisualCriticVerdict({
+        projectId: h.project.projectId, revision: 1, expectedCasVersion: 1, expectedEvidenceId,
+        expectedArtifactDigestHex: rev1.artifactDigestHex,
+        verdict: { ...makeVerdict(rev1.artifactDigestHex, hashA, 88, "visual_passed"),
+          coverage: { sourceRev, intentDigestHex: sha256Hex("goal"), items: [{
+            id: "goal", sourceId: "brief", kind: "subject", quote: "sky", status: "seen",
+            observation: "Dark sky", frames: ["Frame 1"], digests: [digest],
+          }] } },
+      });
+    const head = h.ledger.getRevision(h.project.projectId, 1)!;
+    expect(() => covered(sha256Hex("other source"), head.evidenceId)).toThrow(/sourceRev/);
+    expect(() => covered(head.sourceRev, head.evidenceId, sha256Hex("unknown image"))).toThrow(/observation/);
+    const signed = covered(head.sourceRev, head.evidenceId);
+    expect(() => covered(head.sourceRev, head.evidenceId)).toThrow(/changed during review/);
+    expect(h.ledger.getVerifiedVisualCriticEvidenceForDigest(h.project.projectId,
+      rev1.artifactDigestHex, head.sourceRev)?.verdict.coverage?.sourceRev).toBe(head.sourceRev);
+    expect(h.ledger.getVerifiedVisualCriticEvidenceForDigest(h.project.projectId,
+      rev1.artifactDigestHex, sha256Hex("different source"))?.evidence.evidenceId).not.toBe(signed.evidence.evidenceId);
 
     // 2. Attach an 86-score visual_passed verdict first -> fresh ship check with SAME frames preserves 86!
     const attached86 = h.ledger.attachVisualCriticVerdict({

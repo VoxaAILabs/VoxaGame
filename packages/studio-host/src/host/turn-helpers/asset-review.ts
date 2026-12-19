@@ -1,3 +1,6 @@
+import * as protocol from "@pressmake/protocol";
+import { actionRuns, numberedActionFrames } from "../../verification/action-frames.js";
+import type { CheckedExperience } from "./experience-review.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
@@ -15,6 +18,10 @@ import { artifactSceneAudit, type RefinementModelClue } from "./surface-feedback
 type Rect = readonly [number, number, number, number];
 interface AssetReviewInput {
   sourceRev: string;
+  experience?: CheckedExperience | undefined;
+  coverage?: protocol.VisualCoverage | undefined;
+  actionTargets?: readonly string[] | undefined;
+  problemDigests?: readonly string[] | undefined;
   evidenceDir?: string;
   signal?: AbortSignal;
   artifactDigestHex: string;
@@ -30,6 +37,15 @@ interface AssetReviewInput {
   visualDirection?: DesignConstraints["visualDirection"] | undefined;
   artDirection?: DesignConstraints["artDirection"];
 }
+
+type Part = { key: string; bounds: Rect; share: number; priority: number; cues: string[] };
+type Study = typeof protocol extends { rankPartStudies: (studies: readonly (infer S)[]) => unknown }
+  ? S : { partial: boolean; parts: Part[] };
+type Exposure = Part & { peakIndex: number; seen: number; meanShare: number };
+type StudyFrame = { study: Study; pixels?: number; original: string; sha256Hex: string; view: string; tick?: number; phase?: string };
+const studySchema = Reflect.get(protocol, "PartStudySchema") as
+  { safeParse(value: unknown): { data?: Study } } | undefined;
+const rank = Reflect.get(protocol, "rankPartStudies") as ((studies: Study[]) => Exposure[]) | undefined;
 
 interface Detail {
   original: string;
@@ -86,7 +102,8 @@ export async function buildAssetReview(input: AssetReviewInput) {
     number: index + 1, sha256Hex: sha256Hex(Buffer.from(att.dataUrl.slice(att.dataUrl.indexOf(",") + 1), "base64")),
   }));
   const rows = new Map<string, { id: string; selected: boolean; targeted: boolean; views: Set<string>;
-    detail?: Detail; model?: RefinementModelClue }>();
+    detail?: Detail; model?: RefinementModelClue;
+    exposure?: Exposure & { action?: string; phase?: string; partial: boolean; shareGain?: number } }>();
   function row(id: string) {
     let item = rows.get(id);
     if (!item) {
@@ -115,8 +132,46 @@ export async function buildAssetReview(input: AssetReviewInput) {
   const extras = new Map<string, UserPromptImageAttachment>();
   const samples = assessment?.viewportEvidence ?? [];
   const reports = new Set([...views, ...samples.flatMap(s => s.sceneAudit ? [s.sceneAudit] : [])]);
+  const groups = new Map<string, StudyFrame[]>();
+  const addStudy = (action: string, sample: StudyFrame) => {
+    const group = groups.get(action) ?? [];
+    if (!group.some(s => s.sha256Hex === sample.sha256Hex && s.view === sample.view)) group.push(sample);
+    groups.set(action, group);
+  };
+  const checked = evidence && input.experience?.artifactDigestHex === artifactDigestHex ? input.experience : undefined;
+  const runs = checked ? actionRuns(checked) : [];
+  const priorityActionIds = [...new Set(runs.filter(run => input.actionTargets?.some(quote =>
+    quote.includes(run.action) || run.action.includes(quote))).map(run => run.id))];
+  if (checked && runs.length && studySchema) {
+    const labels = new Map(numberedActionFrames(input.frames, checked)
+      .map(({ sample, slotLabel }) => [sha256Hex(sample.bytes), slotLabel]));
+    for (const run of runs) {
+      for (const frame of run.frames) {
+        input.signal?.throwIfAborted();
+        const study = studySchema.safeParse(frame.partStudy).data;
+        if (!study?.parts.length) continue;
+        const digest = sha256Hex(frame.bytes);
+        originals.set(digest, frame.bytes);
+        addStudy(run.id, { study, view: run.viewportId, phase: frame.role, sha256Hex: digest,
+          ...(run.width && run.height ? { pixels: run.width * run.height } : {}),
+          original: labels.get(digest) ?? "Local replay " + run.viewportId + " " + frame.role });
+      }
+    }
+  }
+  if (current && input.coverage?.sourceRev === sourceRev) {
+    for (const item of input.coverage.items) {
+      const digest = item.digests[0];
+      if (item.status !== "defect" || !item.region || !digest || !originals.has(digest)) continue;
+      const goal = row(item.id);
+      goal.targeted = true;
+      if (item.sequence) goal.views.add(item.sequence.viewport);
+      goal.detail = { original: item.frames[0]!, sha256Hex: digest, bounds: item.region,
+        ...(item.sequence ? { view: item.sequence.viewport } : {}) };
+    }
+  }
   for (const view of reports) {
-    if (!view.probeDetected || !view.actionFrame || !view.modelSurfaces?.length) continue;
+    const study = studySchema?.safeParse(Reflect.get(view, "partStudy")).data;
+    if (!view.actionFrame || (!study?.parts.length && (!view.probeDetected || !view.modelSurfaces?.length))) continue;
     const { tick, sha256Hex: digest } = view.actionFrame!;
     const viewport = view.viewportId ?? "unknown";
     let frame = gameplay.find(f => f.sha256Hex === digest && manifest.frames.some(m => m.sha256Hex === digest && m.tick === tick));
@@ -138,6 +193,8 @@ export async function buildAssetReview(input: AssetReviewInput) {
       frame = { original: name, sha256Hex: digest };
     }
     if (!frame) continue;
+    if (study?.parts.length) addStudy("", { study, ...frame, tick, view: viewport });
+    if (!view.probeDetected) continue;
     for (const surface of view.modelSurfaces ?? []) {
       const candidates = surface.modelHash && input.models?.filter(model => model.observedByViewport.some(obs =>
         obs.viewport === viewport && obs.hash === surface.modelHash));
@@ -155,9 +212,52 @@ export async function buildAssetReview(input: AssetReviewInput) {
       }
     }
   }
+  // Rank across viewpoints within each action. Never transfer a box from
+  // another pose, use a part key as an asset slot or infer a defect from size.
+  for (const [action, group] of groups) {
+    const run = runs.find(r => r.id === action);
+    const requested = priorityActionIds.includes(action);
+    for (const part of rank?.(group.map(sample => sample.study)).slice(0, 6) ?? []) {
+      const patch = part.cues.includes("patch");
+      // The largest fractional projection may be a tiny portrait crop.
+      // For a comparable part choose the actual action phase with the most
+      // visible source pixels. Patches cannot be tracked across views.
+      const phase = run?.mode === "discrete" ? "after" : "peak";
+      const native = run && !patch ? group.flatMap((frame, index) => {
+        const sample = frame.study.parts.find(p => p.key === part.key && !p.cues.includes("patch"));
+        return frame.phase === phase && sample ? [{ index, sample, area: sample.share * (frame.pixels ?? 1) }] : [];
+      }).sort((a, b) => b.area - a.area)[0] : undefined;
+      const peak = group[native?.index ?? part.peakIndex]!;
+      const region = native?.sample ?? part;
+      const item = row("exposure/" + groupsKey(action) + "/" + part.key + (patch ? "/" + part.peakIndex : ""));
+      item.targeted ||= Boolean(requested || input.problemDigests?.includes(peak.sha256Hex));
+      const prior = group.find(f => f.view === peak.view && f.phase === "before");
+      const priorShare = prior?.study.parts.find(p => p.key === region.key)?.share;
+      item.exposure = { ...part, ...region,
+        ...(!patch && prior && peak.phase === phase ? { shareGain: region.share - (priorShare ?? 0) } : {}), peakIndex: native?.index ?? part.peakIndex,
+        priority: part.priority, partial: peak.study.partial,
+        ...(action ? { action: label(action) } : {}), ...(peak.phase ? { phase: peak.phase } : {}) };
+      for (const sample of patch ? [peak] : group) {
+        if (sample.study.parts.some(p => p.key === part.key)) item.views.add(sample.view);
+      }
+      // Leave room around the measured surface for neighboring contact cues.
+      const [l, t, r, b] = region.bounds;
+      const x = (r - l) / 3, y = (b - t) / 3;
+      item.detail = { original: peak.original, sha256Hex: peak.sha256Hex, view: peak.view,
+        bounds: [Math.max(0, l - x), Math.max(0, t - y), Math.min(1, r + x), Math.min(1, b + y)],
+        ...(peak.tick !== undefined ? { tick: peak.tick } : {}) };
+    }
+  }
+  function groupsKey(action: string) { return action ? sha256Hex(action).slice(0, 12) : "main"; }
   const crops: UserPromptImageAttachment[] = [];
   // Never displace an original or report an unsent detail.
-  const detailBudget = Math.max(0, REFINEMENT_IMAGE_TARGET - userAttachments.length);
+  const available = Math.max(0, REFINEMENT_IMAGE_TARGET - userAttachments.length);
+  const detailBudget = runs.length ? Math.floor(available / 2) : available;
+  const peakMoment = (exposure?: { action?: string; phase?: string }) =>
+    Number(Boolean(exposure?.action && (exposure.phase === "peak" ||
+      (exposure.phase === "after" && runs.some(run => run.id === exposure.action && run.mode === "discrete")))));
+  const attention = (e?: Exposure & { shareGain?: number }) =>
+    e ? e.priority * (1 + Math.sqrt(Math.max(0, e.shareGain ?? 0))) : 0;
   const focus = [...rows.values()].map(item => {
     const { id, selected, targeted, detail, model } = item;
     const projectedArea = detail ? area(detail.bounds) : 0;
@@ -165,16 +265,33 @@ export async function buildAssetReview(input: AssetReviewInput) {
     const source = model && { slotId: model.slotId, jobKey: model.jobKey, adoptedHash: model.adoptedHash,
       scriptPath: model.scriptPath, copyFromReadOnly: model.retainedScriptPath,
       scriptSourceSha256: model.scriptSourceSha256, seed: model.seed };
-    return { id, selected, targeted, projectedArea, observedViews, detail, source };
+    const reported = input.coverage?.items.some(t => t.id === id && t.status === "defect") ?? false;
+    return { id, selected, targeted, projectedArea, observedViews, detail, source, exposure: item.exposure, reported };
   }).sort((a, b) => Number(b.selected) - Number(a.selected) || Number(b.targeted) - Number(a.targeted) ||
+    Number(b.reported) - Number(a.reported) ||
+    peakMoment(b.exposure) - peakMoment(a.exposure) ||
+    attention(b.exposure) - attention(a.exposure) ||
     b.projectedArea * b.observedViews - a.projectedArea * a.observedViews);
   // The same visible model often contributes several near-identical submesh
   // boxes. Keep all measurements but attach just the highest priority crop
   // per model unless another part was explicitly requested.
   const illustrated = new Set<string>();
-  for (const { detail, targeted, selected } of focus) {
+  const priority = new Set<string>();
+  const deferred: typeof focus = [];
+  const first = focus.filter(item => {
+    if (!item.exposure || item.targeted) return true;
+    const run = item.exposure.action ?? "";
+    if (priority.has(run)) { deferred.push(item); return false; }
+    priority.add(run);
+    return true;
+  });
+  const uniqueCrops = new Set<string>();
+  for (const { detail, targeted, selected, exposure } of [...first, ...deferred]) {
+    input.signal?.throwIfAborted();
     if (!detail || crops.length >= detailBudget) continue;
-    const subject = detail.modelHash ?? detail.sha256Hex;
+    const subject = exposure ? exposure.key : detail.modelHash ?? detail.sha256Hex;
+    const region = [detail.sha256Hex, ...detail.bounds].join("/");
+    if (uniqueCrops.has(region)) continue;
     if (!selected && !targeted && illustrated.has(subject)) continue;
     const bytes = originals.get(detail.sha256Hex);
     if (!bytes) continue;
@@ -188,13 +305,15 @@ export async function buildAssetReview(input: AssetReviewInput) {
       }
       crops.push(crop);
       illustrated.add(subject);
+      uniqueCrops.add(region);
     }
   }
   return {
+    priorityActionIds,
     handoff: {
       sourceRev, artifactDigestHex, artDirection: input.artDirection, visualDirection: input.visualDirection,
       gameplay, references, focus, appendedImages: crops.map(c => c.name),
-      review: "Detail images follow originals in order. Compare actual pixels and contact in motion, including an alternate angle. Projected area may include occlusion. Keep the source version for rollback. Follow newer creator intent when changing direction.",
+      review: "Exposure rows are estimates of rendered parts, including procedural geometry. Inspect peak and ordinary views, especially partial samples and custom shaders. Never treat keys as slots or estimates as quality. Detail images follow originals in order. Compare actual pixels and contact in motion, including an alternate angle. Projected area may include occlusion. Keep the source version for rollback. Follow newer creator intent when changing direction.",
     },
     crops,
   };

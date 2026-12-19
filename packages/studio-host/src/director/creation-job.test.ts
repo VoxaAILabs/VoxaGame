@@ -1,3 +1,4 @@
+import { briefRequirements } from "../verification/visual-critic.js";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -1059,7 +1060,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
 
     const passingAdapter: VisualCriticModelAdapter = {
       modelId: "blind-critic-prod-v1",
-      async evaluateBlindFrames() {
+      async evaluateBlindFrames(packet) {
         return {
           dimensionScores: [
             { dimension: "composition_spatial_depth", score: 86, rationale: "Strong depth." },
@@ -1074,6 +1075,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
           defects: [],
           unmetUserRequirements: [],
           confidence: 0.95,
+          observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+            status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
           decision: "visual_passed",
         };
       },
@@ -1221,7 +1224,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
     let lowScoreCriticCalls = 0;
     const lowScoreAdapter: VisualCriticModelAdapter = {
       modelId: "blind-critic-strict",
-      async evaluateBlindFrames() {
+      async evaluateBlindFrames(packet) {
         lowScoreCriticCalls += 1;
         return {
           dimensionScores: [
@@ -1248,6 +1251,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
           ],
           unmetUserRequirements: ["Missing real wet reflections"],
           confidence: 0.92,
+          observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+            status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
           decision: "visual_passed", // Model lies; host MUST downgrade!
         };
       },
@@ -1527,7 +1532,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
 
     const score77Adapter: VisualCriticModelAdapter = {
       modelId: "blind-critic-77",
-      async evaluateBlindFrames() {
+      async evaluateBlindFrames(packet) {
         return {
           dimensionScores: [
             { dimension: "composition_spatial_depth", score: 78, rationale: "Clear layout." },
@@ -1551,6 +1556,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
           })),
           unmetUserRequirements: [],
           confidence: 0.91,
+          observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+            status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
           decision: "needs_targeted_refinement",
         };
       },
@@ -1913,7 +1920,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
       maxVisualRefinementRounds: 3,
       visualCriticAdapter: {
         modelId: "blind-critic-p12",
-        async evaluateBlindFrames() {
+        async evaluateBlindFrames(packet) {
           evalCall += 1;
           if (evalCall === 1) {
             // Baseline v1: 72, 1 blocker -> needs targeted refinement
@@ -1942,6 +1949,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
               ],
               unmetUserRequirements: [],
               confidence: 0.9,
+              observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+                status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
               decision: "needs_targeted_refinement",
             };
           }
@@ -1963,6 +1972,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
                 targetSlotOrModule: "lighting", reproducibleCheck: "Inspect target at spawn" }],
               unmetUserRequirements: [],
               confidence: 0.88,
+              observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+                status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
               decision: "needs_targeted_refinement",
             };
           }
@@ -1981,6 +1992,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
             defects: [],
             unmetUserRequirements: [],
             confidence: 0.95,
+            observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+              status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
             decision: "visual_passed",
           };
         },
@@ -2552,7 +2565,7 @@ describe("Wave 3D — CreationJobManager deep mode, pause/resume/cancel, receipt
       let calls = 0;
       return {
         modelId: "blind-critic-reg",
-        async evaluateBlindFrames() {
+        async evaluateBlindFrames(packet) {
           calls += 1;
           if (calls === 1) {
             return {
@@ -2578,6 +2591,8 @@ describe("Wave 3D — CreationJobManager deep mode, pause/resume/cancel, receipt
               }],
               unmetUserRequirements: [],
               confidence: 0.9,
+              observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+                status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
               decision: "needs_targeted_refinement",
             };
           }
@@ -2595,6 +2610,8 @@ describe("Wave 3D — CreationJobManager deep mode, pause/resume/cancel, receipt
             defects: [],
             unmetUserRequirements: [],
             confidence: 0.94,
+            observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+              status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
             decision: "visual_passed",
           };
         },

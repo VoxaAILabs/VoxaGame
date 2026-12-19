@@ -1,3 +1,5 @@
+import { openVisualTargets, VisualCoverageSchema } from "./visual-coverage.js";
+export * from "./visual-coverage.js";
 import { z } from "zod";
 import { isValidSha256Hex } from "./codec.js";
 
@@ -73,6 +75,7 @@ export const VisualCriticVerdictSchema = z
   .object({
     reviewVersion: z.literal(1),
     artifactDigestHex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
+    coverage: VisualCoverageSchema.optional(),
     experienceReviewHash: z.string().refine(isValidSha256Hex).optional(),
     evidenceManifestHash: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
     reviewerModelId: z.string().trim().min(1).max(160),
@@ -197,6 +200,12 @@ export function evaluateVisualCriticGate(
   const minCriticalScore = opts?.minCriticalScore ?? DEFAULT_VISUAL_CRITIC_MIN_CRITICAL_SCORE;
   const reasons: string[] = [];
 
+  if (verdict.coverage) {
+    const open = openVisualTargets(verdict.coverage);
+    if (open.length || !verdict.coverage.items.some(item => item.status === "seen")) {
+      reasons.push("Visual requirements still need evidence or correction: " + open.map(t => t.id).join(", "));
+    }
+  }
   if (!(verdict.confidence >= MIN_VISUAL_CRITIC_CONFIDENCE)) {
     reasons.push("Visual critic confidence is too low for delivery");
   }
@@ -259,6 +268,12 @@ function isNonImprovingTransition(
   minGainPoints: number,
 ): boolean {
   if (current.decision === "rejected_regression") return true;
+  if (previous.coverage && current.coverage) {
+    const gaps = openVisualTargets(previous.coverage);
+    if (gaps.length && gaps.some(g => current.coverage!.items.some(t => t.id === g.id && t.status === "seen")) &&
+        current.overallScore >= previous.overallScore) return false;
+    if (gaps.length && gaps.every(g => current.coverage!.items.some(t => t.id === g.id && t.status === g.status))) return true;
+  }
   const scoreGain = current.overallScore - previous.overallScore;
   if (scoreGain < minGainPoints) return true;
   if (
