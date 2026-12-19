@@ -286,6 +286,16 @@ describe("surface-feedback", () => {
       code: "unlit_world_without_shadows_or_ibl",
     });
 
+    // Different failures must not cancel out under a shared "lighting pending" label.
+    const layered = { ...litView("mobile"), environmentActive: false, shadowReceiverDeltaRatio: 0.03 };
+    const previous = makeEv([litView("desktop"), layered]);
+    expect(findNewLightingGap(previous, makeEv([litView("desktop"), { ...layered, shadowReceiverDeltaRatio: 0 }])))
+      .toMatchObject({ viewport: "mobile", code: "shadow_response_lost", status: "confirmed" });
+    expect(findNewLightingGap(previous, makeEv([litView("desktop"), { ...layered, roughnessLayers: 1 }])))
+      .toMatchObject({ viewport: "mobile", code: "material_layers_lost", status: "confirmed" });
+    expect(inspectStructuredLightingGaps(makeEv([litView("desktop"), { ...litView("mobile"), activeLightCount: 0 }])))
+      .toEqual([]);
+
     // Mobile viewport missing from candidate audit -> detected cleanly as (mobile, viewport_missing).
     const mobileMissing = makeEv([litView("desktop")], ["desktop"]);
     expect(findNewLightingGap(baseLit, mobileMissing)).toMatchObject({

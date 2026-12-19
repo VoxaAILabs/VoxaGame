@@ -382,6 +382,12 @@ export const SceneAuditViewportReportSchema = z
     activeShadowLightCount: z.number().int().min(0),
     activeLightCount: z.number().int().min(0).optional(),
     environmentActive: z.boolean().optional(),
+    // Measured on the action view. Material paths identify blind spots in
+    // standard light telemetry and cannot themselves certify visual quality.
+    shadingSample: z.object({
+      custom: z.boolean(), bakedOrTextured: z.boolean(),
+      interiorGradientRatio: z.number().finite().min(0).max(1).optional(),
+    }).strict().optional(),
     roughnessLayers: z.number().int().min(0).optional(),
     contactShadowObserved: z.boolean().optional(),
     modelSurfaces: ModelSurfaceEvidenceSchema.optional(),
@@ -793,6 +799,7 @@ export function normalizeSceneAuditViewportReport(
     activeShadowLightCount: audit.activeShadowLightCount,
     ...(audit.activeLightCount === undefined ? {} : { activeLightCount: audit.activeLightCount }),
     ...(audit.environmentActive === undefined ? {} : { environmentActive: audit.environmentActive }),
+    ...(audit.shadingSample ? { shadingSample: audit.shadingSample } : {}),
     ...(audit.roughnessLayers === undefined ? {} : { roughnessLayers: audit.roughnessLayers }),
     ...(audit.contactShadowObserved === undefined ? {} : { contactShadowObserved: audit.contactShadowObserved }),
     ...(audit.modelSurfaces ? { modelSurfaces: audit.modelSurfaces } : {}),

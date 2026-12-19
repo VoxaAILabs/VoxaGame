@@ -68,9 +68,18 @@ export const VisualCriticVerdictSchema = z
   .object({
     reviewVersion: z.literal(1),
     artifactDigestHex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
+    experienceReviewHash: z.string().refine(isValidSha256Hex).optional(),
     evidenceManifestHash: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
     reviewerModelId: z.string().trim().min(1).max(160),
     blindIsolationVerified: z.boolean(),
+    /** Only the host binds observations to bytes shown to the independent reviewer. */
+    lightingObservations: z.array(z.object({
+      frame: z.string().regex(/^Frame [1-9]\d*$/),
+      sha256Hex: z.string().refine(isValidSha256Hex),
+      shading: z.string().trim().min(1).max(500),
+      contact: z.string().trim().min(1).max(500),
+      surface: z.string().trim().min(1).max(500),
+    }).strict()).optional(),
     dimensionScores: z.array(VisualCriticDimensionScoreSchema).min(1).max(6),
     overallScore: z.number().finite().min(0).max(100),
     minCriticalScore: z.number().finite().min(0).max(100),

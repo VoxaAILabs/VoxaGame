@@ -1,3 +1,4 @@
+import { experienceReviewOptions, reviewMatchesRequest } from "./experience-review.js";
 import { surfaceFeedback, surfaceNotes } from "./surface-feedback.js";
 import { formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting } from "@pressmake/protocol";
 import { resolveHealthyTempDir } from "@pressmake/core";
@@ -23,6 +24,7 @@ import {
   resolveVisualGateMode,
   type BriefFidelityPolicy,
   type GpuCapabilityProbe,
+  type ExperienceReviewRequest,
   type PlaytestEvidence,
   type PlaytestProfile,
   type ProjectMeta,
@@ -287,7 +289,7 @@ export async function relocateVerifiedPlaytestEvidence(
   cached: CachedVerifiedCandidatePlaytest,
   targetEvidenceOutDir: string,
   targetEvidenceBaseDir: string,
-  options?: { profile?: PlaytestProfile; signal?: AbortSignal },
+  options?: { profile?: PlaytestProfile; signal?: AbortSignal; currentReview?: () => ExperienceReviewRequest | undefined },
 ): Promise<PlaytestEvidence | null> {
   try {
     const ev = structuredClone(cached.evidence);
@@ -395,6 +397,25 @@ export async function relocateVerifiedPlaytestEvidence(
       return storedPosix;
     };
 
+    // Replay media has the same immutable relocation and publication boundary as the action frames.
+    if (ev.experienceReview) {
+      if (!reviewMatchesRequest(ev, options?.currentReview?.())) return null;
+      for (const view of ev.experienceReview.views) {
+        for (const track of view.audio.tracks) {
+          const destination = await relocateFile(track.path, track.sha256Hex);
+          if (!destination) return null;
+          track.path = destination;
+        }
+        for (const frame of view.frames) {
+          for (const ref of [frame, frame.crop]) {
+            if (!ref) continue;
+            const destination = await relocateFile(ref.path, ref.sha256Hex);
+            if (!destination) return null;
+            ref.path = destination;
+          }
+        }
+      }
+    }
     const nextContactSheets: string[] = [];
     for (const p of ev.contactSheetPaths) {
       const relocated = await relocateFile(p);
@@ -741,6 +762,7 @@ export async function relocateVerifiedPlaytestEvidence(
       await assertNoSymlinkPath(resolvedTargetOutDir, { leaf: "directory", allowMissing: true });
       if (await realpath(targetParent) !== realTargetParent) return null;
       options?.signal?.throwIfAborted();
+      if (ev.experienceReview && !reviewMatchesRequest(ev, options?.currentReview?.())) return null;
       await rename(stagedOutDir, path.join(realTargetParent, path.basename(resolvedTargetOutDir)));
       published = true;
     } finally {
@@ -887,6 +909,8 @@ export async function playtestCandidateWorkspaceOp(
     const evidence = await independentRead(() => playback = runner.run({
       artifact: built,
       profile,
+      ...(coveredAllBaseViewports && (params.sealPreparedSource || (params.privateCandidate && params.onVerifiedEvidence))
+        ? experienceReviewOptions(ctx, candidate.design) : {}),
       seed: usedSeed,
       startSceneId: usedSceneId,
       evidenceOutputDir: evDir,

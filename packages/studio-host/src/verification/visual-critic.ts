@@ -114,6 +114,7 @@ export interface VisualCriticModelAdapter {
 }
 
 export interface EvaluateBlindVisualCriticInput extends BuildBlindVisualCriticPacketInput {
+  readonly experience?: import("../host/turn-helpers/experience-review.js").CheckedExperience;
   readonly adapter?: VisualCriticModelAdapter | null | undefined;
   /** Only a host-loaded verdict from the current revision may be resumed. */
   readonly savedVerdict?: VisualCriticVerdict;
@@ -213,7 +214,9 @@ export const VISUAL_CRITIC_RUBRIC_SYSTEM_PROMPT = [
   "Report only visible evidence. Describe off-camera requirements as unobserved, never as absent everywhere.",
   "Score all six dimensions. Below 80 overall or 70 in any dimension, provide an actionable defect with exact Frame N labels, a target and a reproducible check.",
   "For every unmetUserRequirements entry, copy its original requirement ID at the same index in unmetRequirementIds. Repeat IDs when splitting one issue.",
+  "For a realistic lighting requirement, include lightingObservations for each distinct action view where ALL three cues are visibly convincing. Name the region and concrete evidence for each. Omit unobserved or uncertain views. Accept custom, baked and conventional shading on the same visible criteria. Report missing grounding or material separation as defects.",
   "OUTPUT CONTRACT:",
+  '  Optional lightingObservations array entries: { "frame": "Frame N","shading": "observed light falloff and reflection","contact": "observed grounding","surface": "observed material contrast" }',
   "Respond with a single valid JSON object (no surrounding prose) matching:",
   "{",
   '  "dimensionScores": [{ "dimension": "<one of the 6 ids>", "score": 0..100, "rationale": "..." }],',
@@ -707,6 +710,8 @@ export function buildPendingVisualReviewVerdict(params: {
 export function adjudicateVisualCriticResponse(params: {
   rawResponse: string | Record<string, unknown>;
   frameLabels: readonly string[];
+  frameDigests?: readonly string[];
+  experienceReviewHash?: string;
   requirementIds: readonly string[];
   artifactDigestHex: string;
   evidenceManifestHash: string;
@@ -785,7 +790,18 @@ export function adjudicateVisualCriticResponse(params: {
   if (unmetUserRequirements.length && !ids && !singleRegression) {
     throw new Error("Missing original requirement references.");
   }
+  // The reviewer only knows randomized frame labels. Never accept caller-provided hashes.
+  const lightingObservations = Array.isArray(payload.lightingObservations)
+    ? payload.lightingObservations.flatMap(item => {
+        if (!item || typeof item !== "object") return [];
+        const { frame, shading, contact, surface } = item;
+        const sha256Hex = params.frameDigests?.[params.frameLabels.indexOf(frame)];
+        if (!sha256Hex || ![shading, contact, surface].every(x => typeof x === "string" && !placeholder(x) && x.length <= 500)) return [];
+        return [{ frame, sha256Hex, shading, contact, surface }];
+      }) : [];
   const initialVerdict = VisualCriticVerdictSchema.parse({
+    ...(lightingObservations.length ? { lightingObservations } : {}),
+    ...(params.experienceReviewHash ? { experienceReviewHash: params.experienceReviewHash } : {}),
     reviewVersion: 1,
     artifactDigestHex: params.artifactDigestHex,
     evidenceManifestHash: params.evidenceManifestHash,
@@ -868,7 +884,32 @@ export async function evaluateBlindVisualCritic(
     };
   }
 
-  const { packet } = built;
+  let { packet } = built;
+  let experienceReviewHash: string | undefined;
+  if (input.experience?.artifactDigestHex === packet.artifactDigestHex) {
+    // Preserve the original manifest and its slot numbers. Additional captures
+    // come from a separate replay and cannot substitute for paired A/B evidence.
+    const frames = [...packet.frames];
+    const timing = [];
+    for (const { bytes, ...sample } of input.experience.frames) {
+      if (frames.length >= 24) break; // Existing blind adapter transport capacity.
+      const slotLabel = "Frame " + (frames.length + 1);
+      frames.push({ slotLabel, mimeType: "image/png", role: "action_burst", bytes,
+        byteLength: bytes.byteLength, base64: bytes.toString("base64") });
+      timing.push({ ...sample, slotLabel });
+    }
+    // Exclude game strings, filenames, creator metadata, model claims and suggested ratings.
+    const views = input.experience.views.map(({ viewport, inputs, audio, findings }) => ({
+      viewport, inputs: inputs.map(({ run, atMs }) => ({ run, atMs })), audio,
+      inspect: findings.map(f => ({ aspect: f.aspect, observed: f.status === "observed" || f.status === "concern" })),
+    }));
+    const evidence = { timing, views };
+    experienceReviewHash = sha256Hex(canonicalJson({ ...evidence, digests: frames.map(f => sha256Hex(f.bytes)) }));
+    packet = { ...packet, frames, userPrompt: [packet.userPrompt,
+      "Additional host replay. Assess visible action, consequence and recovery. Times are relative to first input in each run. Audio is measured only, never listened to. Do not infer quality or absence from missing samples.",
+      JSON.stringify(evidence),
+    ].join("\n") };
+  }
   if (!input.adapter) {
     const reason = "Multimodal visual critic adapter is not configured; preserving playable draft as pending_visual_review.";
     const verdict = buildPendingVisualReviewVerdict({
@@ -910,6 +951,8 @@ export async function evaluateBlindVisualCritic(
   try {
     const adjudicate = (rawResponse: string | Record<string, unknown>) => adjudicateVisualCriticResponse({
       rawResponse, frameLabels: packet.frames.map(f => f.slotLabel),
+      frameDigests: packet.frames.map(f => sha256Hex(f.bytes)),
+      ...(experienceReviewHash ? { experienceReviewHash } : {}),
       requirementIds: briefRequirements(packet.originalPrompt).map(r => r.id),
       artifactDigestHex: packet.artifactDigestHex, evidenceManifestHash: packet.evidenceManifestHash,
       reviewerModelId: input.adapter!.modelId, blindIsolationVerified: true,
@@ -918,7 +961,8 @@ export async function evaluateBlindVisualCritic(
       ...(input.now ? { now: input.now } : {}),
     });
     const saved = input.savedVerdict;
-    if (saved?.blindIsolationVerified && saved.artifactDigestHex === packet.artifactDigestHex &&
+    if (saved?.blindIsolationVerified && saved.experienceReviewHash === experienceReviewHash &&
+        saved.artifactDigestHex === packet.artifactDigestHex &&
         saved.evidenceManifestHash === packet.evidenceManifestHash &&
         (saved.decision === "needs_targeted_refinement" || (saved.decision === "rejected_regression" && !saved.pairwise))) {
       try {

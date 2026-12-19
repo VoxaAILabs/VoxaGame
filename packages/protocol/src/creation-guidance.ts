@@ -1,6 +1,8 @@
 import { creatorMediaPolicy, type CreatorMediaPolicy, type MediaSource } from "./creator-media.js";
 import type { CreationDepthMode } from "./deep-creation.js";
-import type { PlaytestEvidence } from "./playtest.js";
+import { evaluateVisualCriticGate } from "./visual-critic.js";
+import { SCENE_AUDIT_THRESHOLDS } from "./scene-audit.js";
+import type { PlaytestEvidence, ViewportId } from "./playtest.js";
 
 export function requiresExperienceProbe(input: { originalCreate: boolean; visibleTurn: boolean; baselineHasProbe: boolean }) {
   return input.originalCreate || (input.visibleTurn && input.baselineHasProbe);
@@ -93,28 +95,91 @@ export function requiresRealisticLighting(prompt: string) {
   return /写实|逼真|照片级|真实感|动态(?:光影|阴影)|环境反射|镜面反射|\b(?:photo[- ]?realis(?:m|tic)|realistic|PBR|physically[- ]based (?:rendering|materials?)|reflections?|dynamic (?:lighting|shadows?))\b/iu.test(text);
 }
 
-/** Delivery gaps only. A technically playable draft and a visually complete game are separate outcomes. */
-export function lightingGaps(ev: Pick<PlaytestEvidence, "sceneAudit" | "visualAssessment" | "artifactDigestHex">) {
+type LightingEvidence = Pick<PlaytestEvidence, "sceneAudit" | "visualAssessment" | "artifactDigestHex"> &
+  Partial<Pick<PlaytestEvidence, "environments" | "seed" | "visualReviewManifests" | "visualCriticVerdict">>;
+
+export type LightingFinding = {
+  viewport: ViewportId | "all" | "unknown";
+  status: "confirmed" | "insufficient";
+  code: "probe_missing" | "viewport_missing" | "viewport_probe_missing" | "unlit_world_without_shadows_or_ibl" |
+    "insufficient_lighting_or_surface_depth" | "shading_review_required" | "shadow_response_lost" | "material_layers_lost";
+  message: string;
+};
+
+/** Independent review can resolve an unobservable rendering path only on the exact sampled action image. */
+function reviewedShading(ev: LightingEvidence, view: NonNullable<LightingEvidence["sceneAudit"]>["viewports"][number]) {
+  const verdict = ev.visualCriticVerdict;
+  const action = view.actionFrame;
+  if (!action || !verdict || verdict.artifactDigestHex !== ev.artifactDigestHex ||
+      verdict.decision !== "visual_passed" || !verdict.blindIsolationVerified || !evaluateVisualCriticGate(verdict).passed ||
+      verdict.defects.some(d => d.dimension === "lighting_pbr_reflections") ||
+      !verdict.lightingObservations?.some(o => o.sha256Hex === action.sha256Hex)) return false;
+  return ev.visualReviewManifests?.some(m => m.viewport.id === view.viewportId && m.artifactDigestHex === ev.artifactDigestHex &&
+    m.seed === ev.seed && m.frames.some(f => f.kind === "clean_frame" && f.cameraLabel === "gameplay-action" &&
+      f.tick === action.tick && f.sha256Hex === action.sha256Hex)) === true;
+}
+
+/** Shared by diagnostics, refinement and the ledger. Applicability comes from trusted project intent. */
+export function assessLighting(ev: LightingEvidence, required: boolean, expected: readonly ViewportId[] = []) {
+  if (!required) return { status: "not_applicable" as const, findings: [] as LightingFinding[] };
   const assessment = ev.visualAssessment?.artifactDigestHex === ev.artifactDigestHex ? ev.visualAssessment : undefined;
   const audit = ev.sceneAudit ?? assessment?.sceneAudit;
-  if (!audit?.probeDetected || !audit.viewports.length) return ["Lighting pending verification: inspect the primary view in motion on both devices."];
-  const gaps: string[] = [];
-  for (const view of audit.viewports) {
-    const vp = assessment?.viewportEvidence?.find(v => v.viewportId === view.viewportId);
-    const ibl = view.environmentActive ?? vp?.telemetry.iblLoaded;
-    const shadow = view.shadowMapEnabled && view.activeShadowLightCount > 0 &&
-      view.visibleShadowCasterCount > 0 && view.visibleShadowReceiverCount > 0;
-    const prefix = "Lighting gap (" + (view.viewportId ?? "unknown") + "): ";
-    if (!view.probeDetected) gaps.push(prefix + "missing scene evidence.");
-    else if (view.unlitOpaqueWorldTriangleRatio >= 0.75 && !shadow && !ibl) {
-      gaps.push(prefix + Math.round(view.unlitOpaqueWorldTriangleRatio * 100) +
-        "% of opaque world triangles unlit, no verified shadows or environment. Relight the focal subject and contact surfaces, add local reflections and layered roughness.");
-    } else if (view.activeLightCount !== undefined && (view.activeLightCount < 2 || !ibl || (view.roughnessLayers ?? 0) < 2 ||
-        (!shadow && !view.contactShadowObserved))) {
-      gaps.push(prefix + "verify local reflections, key/fill, cast or contact shadows and roughness layers in the action view.");
+  const findings: LightingFinding[] = [];
+  if (!audit?.probeDetected || !audit.viewports.length) {
+    findings.push({ viewport: "all", status: "insufficient", code: "probe_missing",
+      message: "Lighting pending verification: recapture the primary action view in motion on both devices." });
+  } else {
+    const devices = new Set([...expected, ...(ev.environments ?? []).map(e => e.viewportId)]);
+    for (const viewport of devices) {
+      if (audit.viewports.filter(v => v.viewportId === viewport).length !== 1) {
+        findings.push({ viewport, status: "insufficient", code: "viewport_missing",
+          message: "Lighting pending (" + viewport + "): recapture one unambiguous viewport audit." });
+      }
+    }
+    for (const view of audit.viewports) {
+      const viewport = view.viewportId ?? "unknown";
+      const add = (status: LightingFinding["status"], code: LightingFinding["code"], detail: string) =>
+        findings.push({ viewport, status, code,
+          message: "Lighting " + (status === "confirmed" ? "gap" : "pending") + " (" + viewport + "): " + detail });
+      if (!view.probeDetected) {
+        add("insufficient", "viewport_probe_missing", "missing scene evidence. Recapture the action view.");
+        continue;
+      }
+      const ibl = view.environmentActive ?? assessment?.viewportEvidence?.find(v => v.viewportId === viewport)?.telemetry.iblLoaded;
+      const shadow = view.shadowMapEnabled && view.activeShadowLightCount > 0 &&
+        view.visibleShadowCasterCount > 0 && view.visibleShadowReceiverCount > 0 &&
+        (view.shadowReceiverDeltaRatio === undefined || view.shadowReceiverDeltaRatio >= SCENE_AUDIT_THRESHOLDS.minShadowReceiverDeltaRatio);
+      const sample = view.shadingSample;
+      const alternative = sample?.custom || sample?.bakedOrTextured;
+      const flat = sample?.interiorGradientRatio === 0 && view.worldLuminanceSpreadP95P10 !== undefined &&
+        view.worldLuminanceSpreadP95P10 < SCENE_AUDIT_THRESHOLDS.blockingMinWorldLuminanceSpread;
+      if (flat) {
+        add("confirmed", "insufficient_lighting_or_surface_depth",
+          "flat action sample with no measured tonal gradients. Restore visible form, contact and surface separation in the intended palette.");
+      } else if (shadow && ibl && (view.roughnessLayers ?? 0) >= 2 &&
+          (!sample || (sample.interiorGradientRatio && (view.shadowReceiverDeltaRatio ?? 0) >= SCENE_AUDIT_THRESHOLDS.minShadowReceiverDeltaRatio))) {
+        continue;
+      } else if (alternative) {
+        if (sample.interiorGradientRatio && reviewedShading(ev, view)) continue;
+        add("insufficient", "shading_review_required",
+          "standard light counts cannot verify this shading path. Compare the same action and camera in motion. Show local light falloff, grounded contact and distinct material highlights in a clean action capture.");
+      } else if (view.unlitOpaqueWorldTriangleRatio >= 0.75 && !shadow && !ibl) {
+        add("confirmed", "unlit_world_without_shadows_or_ibl", Math.round(view.unlitOpaqueWorldTriangleRatio * 100) +
+          "% of opaque world triangles unlit, no verified shadows or environment. Relight the focal subject and contact surfaces, add local reflections and layered roughness.");
+      } else if (!ibl || (view.roughnessLayers ?? 0) < 2 || (!shadow && !view.contactShadowObserved) ||
+          (sample && !sample.interiorGradientRatio)) {
+        add("insufficient", "insufficient_lighting_or_surface_depth",
+          "verify local reflections, key/fill, cast or contact shadows and roughness layers in the action view.");
+      }
     }
   }
-  return gaps;
+  const status = findings.some(f => f.status === "confirmed") ? "confirmed" as const
+    : findings.length ? "insufficient" as const : "supported" as const;
+  return { status, findings };
+}
+
+export function lightingGaps(ev: LightingEvidence) {
+  return assessLighting(ev, true).findings.map(f => f.message);
 }
 
 export type CreationConstraintState = "required" | "forbidden" | "preferred" | "mentioned" | "undecided";
