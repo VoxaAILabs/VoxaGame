@@ -88,6 +88,7 @@ import {
 import { startIterationPlan, observeIteration, iterationBrief } from "../../director/iteration-plan.js";
 import { experienceReviewOptions, readExperience, supplementControlReview, appendExperienceImages, type CheckedExperience } from "./experience-review.js";
 import { buildAssetReview } from "./asset-review.js";
+import { confirmAuthorRun, criticReceipt } from "./creation-metering.js";
 import { sealRefinementDraft, type RefinementDraft } from "./refinement-draft.js";
 import {
   findNewLightingGap,
@@ -1996,6 +1997,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
     let unmetNote: string | undefined;
     let authorReceipt: StageExecutionReceipt | undefined;
     let savedRun = false;
+    const priorReview = receipt.stageReceipts?.find(item => item.stage === "visual-critic");
+    let reusedReview: VisualCriticVerdict | undefined;
     let modelId = "unavailable";
     let providerId = "visual-critic";
     let completed = false;
@@ -2006,7 +2009,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
         await ownedJob.checkpoint({ runs: [...(ownedJob.getReceipt().runs ?? []), authorReceipt].slice(-64) });
         savedRun = true;
       }
-      await ownedJob.recordStageReceipt({
+      const next: StageExecutionReceipt = {
         stage, status, assignedModelId: modelId, assignedProviderId: providerId,
         ...(stage === "visual-critic" && status === "completed" ? { actualModelId: modelId, actualProviderId: providerId } : {}),
         ...(authorReceipt ? {
@@ -2027,7 +2030,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
         ...(unmetNote ? { unmetNote: truncateCreationDiagnostic(unmetNote) } : {}),
         ...(outcome ? { outcome } : {}), updatedAtIso: new Date().toISOString(),
         wallTimeMs: Date.now() - stageStarted, artifactDigestHex: ownedJob.getReceipt().checkpoint!.artifactDigestHex,
-      });
+      };
+      await ownedJob.recordStageReceipt(stage === "visual-critic" ? criticReceipt(next, priorReview, reusedReview) : next);
     };
     try {
       if (!remaining()) return;
@@ -2038,7 +2042,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
         if (!canWriteCreationJobForAttempt(checkpoint.attemptId, commitGuard)) throw new LedgerConflictError("Stale review");
         if (!receipt.refinementRoundsCompleted && receipt.stage !== "refining") {
           await ownedJob.enterVisualReview({ activeDraftRevision: checkpoint.revision });
-          await record("running");
+          // Keep the original measurement intact while checking a saved verdict.
+          if (!res.evidence?.visualCriticVerdict || priorReview?.status !== "completed" ||
+              priorReview.artifactDigestHex !== checkpoint.artifactDigestHex) await record("running");
         }
       });
       pulse();
@@ -2177,7 +2183,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           const approved = saved?.decision === "visual_passed" && committedEvidence?.visualDeliveryStatus === "visual_passed"
             ? ctx.ledger.getVerifiedVisualCriticEvidenceForDigest(projectId, checkpoint.artifactDigestHex) : null;
           const baselineRequest: ReturnType<typeof assess> = approved && approved.evidence.evidenceId === committedEvidence?.evidenceId
-            ? Promise.resolve({ verdict: approved.verdict, gatePassed: true, gateReasons: [], overriddenByHost: false })
+            ? Promise.resolve({ verdict: approved.verdict, reusedVerdict: true, gatePassed: true, gateReasons: [], overriddenByHost: false })
             : assess();
           if (head && !resumable && canCompareAB && permissions === mediaPermissionDigest(ctx.project.mediaPolicy)) {
             // Only the sealed head's local build and input replay overlap the
@@ -2207,7 +2213,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           const timing = new CreationTimer();
           const report = ctx.ledger.creationReports(projectId, checkpoint.attemptId)
             .find(item => item.artifactDigestHex === checkpoint.artifactDigestHex);
-          if (report && canWriteCreationJobForAttempt(res.attemptId, commitGuard)) {
+          if (!baselineEval.reusedVerdict && report && canWriteCreationJobForAttempt(res.attemptId, commitGuard)) {
             timing.include(report.timing);
             timing.mark("critic");
             timing.summary.reviewWaitMs += Math.max(0, Date.now() - criticStarted);
@@ -2287,7 +2293,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             if (!makeGuard()) {
               return { persisted: false as const, stopReason: undefined };
             }
-            modelId = criticAdapter?.modelId ?? "unconfigured";
+            reusedReview = baselineEval.reusedVerdict ? baselineEval.verdict : undefined;
+            modelId = baselineEval.verdict.reviewerModelId;
             outcome = baselineEval.unavailableReason
               ? baselineEval.diagnostic || bestVerdict.blindIsolationVerified ? "critic_unavailable" : "evidence_invalid"
               : bestVerdict.decision;
@@ -2501,7 +2508,14 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               const reviewWorkspace = () => frozenRound?.stagingWorkspace ?? candidate.candidateWorkspaceDir;
               let roundDisposition: "failed" | "sealed_draft" | "promoted" = "failed";
               try {
+                let pendingAuthor: StageExecutionReceipt | undefined;
+                const confirmedRun = (digest: string) => {
+                  const runs = ownedJob.getReceipt().runs;
+                  return pendingAuthor && savedRun && runs && makeGuard()
+                    ? { runs: confirmAuthorRun(runs, pendingAuthor, digest) } : {};
+                };
                 const recordRun = async (run: CodingRunResult | undefined, repairIndex: number) => {
+                  pendingAuthor = undefined;
                   if (run) {
                     // Routine tool retries are provisional. A failed repair handoff
                     // must never become the next author snapshot, even if settled.
@@ -2530,12 +2544,17 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       authorReceipt.unmetNote = run.errorMessage;
                     }
                     if (changedAfterHandoff || rejected || !settledAuthor(run)) {
-                      authorReceipt.status = "failed";
+                      authorReceipt.status = run.cancelled || run.disposition === "cancelled" ||
+                        provisional?.status === "cancelled" ? "cancelled" : "failed";
                       unmetNote = changedAfterHandoff ? "Private source changed after author handoff." :
                         run.errorMessage || (rejected ? "Refinement repair failed or its source changed." :
                         run.cancelled ? "Refinement author cancelled." :
                         `Refinement author did not settle (${run.disposition}).`);
                       return false;
+                    }
+                    if (!run.plan && !run.questionnaire && provisional?.stage === stage &&
+                        (!provisional.attemptId || provisional.attemptId === run.attemptId)) {
+                      pendingAuthor = authorReceipt;
                     }
                   }
                   if (!makeGuard() || !remaining()) return false;
@@ -3008,7 +3027,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                         kind: draft.kind, sourceRev: draft.sourceRev, artifactDigestHex: draft.artifactDigestHex, authorRound,
                         baselineRevision: bestRevision, casVersion: bestCasVersion, baselineSourceRev: bestSourceRev,
                         baselineArtifactDigestHex: bestArtifactDigestHex,
-                      } } : {}),
+                      }, ...confirmedRun(draft.artifactDigestHex) } : {}),
                       refinementRoundsCompleted: completedAuthorRounds,
                     });
                     // A staged asset token belongs only to the current writer.
@@ -3228,6 +3247,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   }
                   outcome = bestVerdict.decision;
                   completed = true;
+                  if (!commitRes!.workspaceSyncPending && finalEv?.promotable &&
+                      finalEv.artifactDigestHex === finalRev.artifactDigestHex) {
+                    const confirmed = confirmedRun(finalRev.artifactDigestHex);
+                    if (confirmed.runs && confirmed.runs !== ownedJob.getReceipt().runs) await ownedJob.checkpoint(confirmed);
+                  }
                   await record("completed");
                   return ownedJob.recordVisualCriticVerdict(bestVerdict, undefined, {
                     verdictHistory: history,

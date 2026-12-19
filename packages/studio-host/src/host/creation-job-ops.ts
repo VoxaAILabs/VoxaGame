@@ -100,6 +100,7 @@ import { updateBlankProjectConstraintsOp } from "./turn-helpers/constraints-upda
 import { createDeterministicStudioSession } from "../project-lifecycle.js";
 import type { ActiveCreationJobEntry, OpenProjectSession, StudioHostOpsContext } from "./types.js";
 import { artifactSceneAudit } from "./turn-helpers/surface-feedback.js";
+import { confirmAuthorRun } from "./turn-helpers/creation-metering.js";
 import { evaluateExplicitFrameRateGaps } from "./turn-helpers/refinement-decision.js";
 
 const SLOT_ADOPTIONS_REL_PATH = "assets/slot-adoptions.json";
@@ -2443,9 +2444,6 @@ export async function prepareDeepStageTurnRoutingOp(
       const unsafe = !settled || failures.some(name => !recovered(name)) || history.some(run =>
         (run.artifactDigestHex && run.artifactDigestHex !== result.revision?.artifactDigestHex) ||
         run.status === "cancelled" || run.status === "paused" || run.status === "skipped_unmet");
-      if (history.length) await manager.checkpoint({
-        runs: [...(receipt.runs ?? []), ...history].slice(-64),
-      });
       let status = reported.status;
       const isBudgetLimit =
         result.errorCode === "TIME_BUDGET_EXHAUSTED" ||
@@ -2486,6 +2484,14 @@ export async function prepareDeepStageTurnRoutingOp(
           }
           status = proven ? "completed" : "failed";
         }
+      }
+      if (history.length) {
+        const recorded = [...(receipt.runs ?? []), ...history].slice(-64);
+        const confirmed = status === "completed" && verifiedPublication && !entry.pauseRequested &&
+          !params.signal?.aborted && !manager.getReceipt().paused && reported.repairIndex === repairIndex;
+        await manager.checkpoint({
+          runs: confirmed ? confirmAuthorRun(recorded, reported, revision!.artifactDigestHex) : recorded,
+        });
       }
       await manager.recordStageReceipt({
         ...telemetry, status, attemptId, updatedAtIso: new Date().toISOString(),

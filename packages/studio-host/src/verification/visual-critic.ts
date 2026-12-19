@@ -146,6 +146,8 @@ export interface EvaluateBlindVisualCriticInput extends BuildBlindVisualCriticPa
 
 export interface EvaluateBlindVisualCriticResult {
   readonly verdict: VisualCriticVerdict;
+  /** Set only by the host after revalidating a previously sealed verdict. */
+  readonly reusedVerdict?: true;
   readonly gatePassed: boolean;
   readonly gateReasons: readonly string[];
   readonly overriddenByHost: boolean;
@@ -992,7 +994,7 @@ export async function evaluateBlindVisualCritic(
         // Reverify bytes and slot references even for an already sealed checkpoint.
         const { pairwise: _previousComparison, ...single } = saved;
         const checked = adjudicate(single);
-        return { ...checked, verdict: { ...saved, ...(checked.overriddenByHost ? {
+        return { ...checked, reusedVerdict: true, verdict: { ...saved, ...(checked.overriddenByHost ? {
           decision: checked.verdict.decision, reportedDecision: saved.decision, normalizationReason: "single_artifact" as const,
         } : {}) } };
       } catch {

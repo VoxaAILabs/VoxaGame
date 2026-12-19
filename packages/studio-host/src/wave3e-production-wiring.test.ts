@@ -707,7 +707,7 @@ describe("Background refinement promotion", () => {
     "prepared build failure", "head edit", "head pause", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
     "head paced", "head missing timing", "head slow", "head required fps", "head fixed fps", "head split fps",
     "head preempt", "head revoked", "head budget", "head experience", "head lighting", "head lighting unresolved", "head lighting shader", "head lighting stale", "head cycle", "head recapture", "head slow tie",
-    "probe retry", "probe revoked", "probe superseded", "probe unknown", "probe exhausted", "probe legacy restart", "probe external edit",
+    "probe retry", "probe promotion", "probe revoked", "probe superseded", "probe unknown", "probe exhausted", "probe legacy restart", "probe external edit",
     "head unchanged", "head win", "head loss", "head invalid", "head drift", "head before return",
     "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline",
     "single regression", "hard gap only", "timeout", "invalid frames", "invalid candidate review",
@@ -766,13 +766,16 @@ describe("Background refinement promotion", () => {
           preparedDigest = await new LocalCasStore(path.join(dir, ".pressmake", "cas")).computeSourceDigest(workspace);
         });
       const grants: Array<() => Promise<unknown>> = [];
-      const lastRound = scenario === "second round" || scenario === "head slow tie" ? 2 : 1;
+      const retryToV2 = scenario === "probe promotion";
+      const lastRound = scenario === "second round" || scenario === "head slow tie" || retryToV2 ? 2 : 1;
       const produced: PersistedAssetJobRecord[] = [];
       const authorBases: number[] = [];
       const commits: string[] = [];
       const settled: number[] = [];
       const deadlines: number[] = [];
       const reviewSizes: number[] = [];
+      let reviewer = "blind-model";
+      const beforeSeal: string[] = [];
       const pairs: number[][] = [];
       const playtest = makePassingPlaytest();
       const pass = playtest.run;
@@ -906,8 +909,12 @@ describe("Background refinement promotion", () => {
         ...(!deep ? { maxVisualRefinementRounds: scenario === "head before return" ? 0 : lastRound } : {}),
         ...(!withAssets || !seatbelt ? { blenderExecutor: null } : {}),
         visualCriticAdapter: {
-          modelId: "blind-model", requiresDualViewport: scenario !== "single regression",
+          get modelId() { return reviewer; }, requiresDualViewport: scenario !== "single regression",
           async evaluateBlindFrames(packet) {
+            if (retryToV2 && reviewSizes.length) {
+              reviewer = "candidate-reviewer";
+              beforeSeal.push((await loadCreationJobReceipt(dir))!.runs!.at(-1)!.status);
+            }
             if (experience) {
               expect(packet.userPrompt).toContain("Additional host replay");
               expect(packet.userPrompt).toContain('"peak":0.1');
@@ -1047,7 +1054,7 @@ describe("Background refinement promotion", () => {
             }
             if (scenario === "head pause") expect(req.baseSourceRev).toBe(pausedSource);
             authorBases.push(req.baseRevision!);
-            if (scenario.startsWith("probe ")) {
+            if (scenario.startsWith("probe ") && (!retryToV2 || authorBases.length === 1)) {
               const blocked = authorBases.length === 1 && scenario !== "probe unknown";
               const diagnostic = "No private location available for the Codex isolation probe.";
               return { attemptId: req.attemptId, disposition: "failed", settled: false, cancelled: false,
@@ -1241,7 +1248,7 @@ describe("Background refinement promotion", () => {
         const ids = { projectId: opened.project.projectId, projectSessionId: opened.projectSessionId };
         const first = await host.submitAgentTurn({ ...ids, expectedRevision: 0, expectedCasVersion: 0,
           ...(deep || experience || preempt || revoked || budget ? { depthMode: "deep-aaa" as const } : {}),
-          prompt: continuous ? brief : withAssets && !seatbelt
+          prompt: retryToV2 ? "Build an AAA WebGPU rally game with detailed street lamps." : continuous ? brief : withAssets && !seatbelt
             ? "Build an AAA WebGPU rally game with a wet asphalt road."
             : "Build an AAA WebGPU rally game with Blender street lamps." },
           budget ? { budgetOverride: { maxCostUsd: 0.25 } } : {});
@@ -1294,6 +1301,18 @@ describe("Background refinement promotion", () => {
           }
           expect(pushes.at(-1)).toMatchObject({ terminal: true, hasOwner: false, resumable: true,
             refinementBlocker: "codex_isolation_unavailable" });
+          const originalReview = receipt.stageReceipts!.find(s => s.stage === "visual-critic")!;
+          if (scenario === "probe retry" || retryToV2) {
+            // The desktop adapter starts unbound on reopen. The original review
+            // charge exists only on its stage and must not be counted twice.
+            Object.assign(originalReview, { wallTimeMs: 95_470, inputTokens: 350, outputTokens: 21,
+              estimatedCostUsd: 0.04, assignedProviderId: "assigned", actualProviderId: "review-service" });
+            receipt.totalEstimatedCostUsd = (receipt.totalEstimatedCostUsd ?? 0) + 0.04;
+            await saveCreationJobReceipt(dir, receipt);
+            const progress = (await host.getCreationJobProgress())!;
+            host["requireProject"]().ledger.recordCreationProgress(ids.projectId, progress);
+            reviewer = "pending";
+          }
           await host.closeProject();
           if (scenario === "probe legacy restart") {
             // A crash between the author call and terminal job save predates dispatch markers.
@@ -1317,6 +1336,8 @@ describe("Background refinement promotion", () => {
           const reopened = await host.openProject({ projectDir: dir, autoBootstrapV1: false });
           retry.projectSessionId = reopened.projectSessionId;
           await host.awaitCreationReview();
+          const reports = () => host["requireProject"]().ledger.creationReports(ids.projectId, first.attemptId);
+          const priorTiming = reports().map(r => r.timing);
           expect(authorBases).toEqual([1]);
           expect((await host.resumeCreationJob({ ...retry, retryRunId: "stale" })).ok).toBe(false);
           if (scenario === "probe retry") {
@@ -1352,6 +1373,43 @@ describe("Background refinement promotion", () => {
           }
           editDuringInit = scenario === "probe external edit";
           const responses = await Promise.all([host.resumeCreationJob(retry), host.resumeCreationJob(retry)]);
+          if (retryToV2) {
+            expect(responses.filter(r => r.ok)).toHaveLength(1);
+            await host.awaitCreationReview();
+            const finished = (await loadCreationJobReceipt(dir))!;
+            expect(finished).toMatchObject({ stage: "deliverable", deliverableRevision: 2,
+              refinementRoundsCompleted: 2, refinementRetryRunId: retry.retryRunId });
+            const runs = finished.runs!.filter(r => r.stage === "targeted-refinement");
+            expect(beforeSeal).toEqual(["pending", "pending"]);
+            expect(runs.map(r => r.status)).toEqual(["failed", "completed", "completed"]);
+            expect(runs.map(r => r.runId)).toEqual(["probe-1", "round-2", "round-3"]);
+            expect(finished.totalEstimatedCostUsd).toBeCloseTo(receipt.totalEstimatedCostUsd! + 0.5);
+            const final = (await host.getCreationJobProgress())!;
+            expect(final.stageReceipts.find(s => s.stage === "visual-critic")).toEqual(originalReview);
+            const promoted = await host.getRevisionEvidence({ projectId: ids.projectId, projectSessionId: reopened.projectSessionId, revision: 2 });
+            expect(promoted.evidence.visualCriticVerdict?.reviewerModelId).toBe("candidate-reviewer");
+            expect(final.inputTokens).toBe(receipt.runs![0]!.inputTokens! + 350 + 2 * 385626);
+            expect(final.outputTokens).toBe(receipt.runs![0]!.outputTokens! + 21 + 2 * 107029);
+            const raw = await readFile(path.join(dir, ".pressmake/creation-job.json"));
+            await host.closeProject();
+            const cold = await host.openProject({ projectDir: dir, autoBootstrapV1: false });
+            await host.awaitCreationReview();
+            expect(await host.getCreationJobProgress()).toEqual(final);
+            expect((await host.resumeCreationJob({ ...retry, projectSessionId: cold.projectSessionId })).ok).toBe(false);
+            expect(await readFile(path.join(dir, ".pressmake/creation-job.json"))).toEqual(raw);
+            const reopenedIds = { ...ids, projectSessionId: cold.projectSessionId };
+            expect(await host.submitRollback({ ...reopenedIds, expectedRevision: 2, expectedCasVersion: 2, targetRevision: 1 }))
+              .toMatchObject({ committed: true, revision: { artifactDigestHex: originalReview.artifactDigestHex } });
+            expect((await host.resumeCreationJob({ ...retry, ...reopenedIds })).ok).toBe(false);
+            expect(await host.submitRollback({ ...reopenedIds, expectedRevision: 1, expectedCasVersion: 3, targetRevision: 2 }))
+              .toMatchObject({ committed: true, revision: { artifactDigestHex: final.artifactDigestHex } });
+            expect(await host.getCreationJobProgress()).toMatchObject({ ...final, casVersion: 4 });
+            expect(await readFile(path.join(dir, ".pressmake/creation-job.json"))).toEqual(raw);
+            expect(authorBases).toEqual([1, 1, 1]);
+            expect(reviewSizes).toHaveLength(3);
+            expect(pairs).toHaveLength(2);
+            return;
+          }
           if (editDuringInit) {
             expect(responses.filter(r => r.ok)).toHaveLength(1);
             await host.awaitCreationReview();
@@ -1367,7 +1425,12 @@ describe("Background refinement promotion", () => {
           expect(authorBases).toHaveLength(1 + expected);
           if (scenario === "probe retry") {
             // Rechecking the same baseline must not rebind the UI to a new evidence ID.
-            expect((await host.getCreationJobProgress())?.evidenceId).toBe(reopened.revisions.at(-1)?.evidenceId);
+            const final = (await host.getCreationJobProgress())!;
+            expect(final.evidenceId).toBe(reopened.revisions.at(-1)?.evidenceId);
+            expect(final.stageReceipts.find(s => s.stage === "visual-critic")).toEqual(originalReview);
+            expect(final.estimatedCostUsd).toBe(receipt.totalEstimatedCostUsd);
+            expect(reports().map(r => r.timing)).toEqual(priorTiming);
+            expect(pushes.at(-1)?.stageReceipts).toEqual(final.stageReceipts);
           }
           expect((await host.resumeCreationJob(retry)).ok).toBe(false);
           expect(reviewSizes).toHaveLength(1);
@@ -1425,6 +1488,8 @@ describe("Background refinement promotion", () => {
           return;
         }
         if (scenario === "head slow tie") {
+          expect(receipt.runs?.filter(r => r.stage === "targeted-refinement").map(r => r.status))
+            .toEqual(["pending", "completed"]);
           expect(authorBases, stage?.unmetNote).toEqual([1, 1]);
           expect(reviewSizes).toEqual([8, 8, 8, 8]);
           expect(pairs).toHaveLength(2);
@@ -1457,6 +1522,10 @@ describe("Background refinement promotion", () => {
           // Both the playable baseline and the uncommitted working head precede author round one.
           const plateau = scenario === "head plateau";
           const rounds = plateau ? 2 : 6;
+          if (!plateau) {
+            expect(receipt.runs?.map(r => r.status)).toEqual(Array(rounds + 1).fill("completed"));
+            expect(receipt.runs?.every(r => !r.unmetNote)).toBe(true);
+          }
           expect(receipt.iterationPlan?.next).toBe(plateau ? "revise" : "complete");
           expect(receipt.iterationPlan?.observation?.artifactDigestHex).toBe(plateau
             ? receipt.refinementDraft?.artifactDigestHex : receipt.checkpoint?.artifactDigestHex);
@@ -1663,6 +1732,8 @@ describe("Background refinement promotion", () => {
           expect(builds).toHaveLength(3);
           expect(pairs).toEqual([[4, 4]]);
           expect(receipt.runs?.filter(r => r.stage === "targeted-refinement").map(r => r.repairIndex)).toEqual([0, 1]);
+          expect(receipt.runs?.filter(r => r.stage === "targeted-refinement").map(r => r.status))
+            .toEqual(["pending", "completed"]);
           expect(receipt.refinementFailures).toMatchObject([{ outcome: "refinement_verification_failed",
             candidateSourceRev: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
           const store = new LocalCasStore(path.join(dir, ".pressmake", "cas"));

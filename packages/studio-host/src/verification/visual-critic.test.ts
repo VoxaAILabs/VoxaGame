@@ -259,7 +259,12 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
       normalizationReason: "single_artifact" });
     const replay = await evaluateBlindVisualCritic({ ...input, savedVerdict: { ...result.verdict, decision: "rejected_regression" } });
     expect(replay.verdict.decision).toBe("needs_targeted_refinement");
+    expect(replay).toMatchObject({ reusedVerdict: true });
     expect(calls).toBe(1);
+    const fresh = await evaluateBlindVisualCritic({ ...input,
+      savedVerdict: { ...result.verdict, artifactDigestHex: "1".repeat(64) } });
+    expect(fresh).not.toMatchObject({ reusedVerdict: true });
+    expect(calls).toBe(2);
   });
 
   it.each(["absent frame", "empty defects", "confidence", "placeholder", "unlisted ID"])("repairs %s just once before failing closed", async scenario => {
