@@ -9,7 +9,7 @@ import {
   stageModelVisible,
 } from "@pressmake/core";
 import { requiresRealisticLighting, mediaBlocked, type CodingRunResult } from "@pressmake/protocol";
-import { isOfflineBlendMaster } from "@pressmake/protocol/node";
+import { sha256Hex as hashText, isOfflineBlendMaster } from "@pressmake/protocol/node";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -47,6 +47,7 @@ import {
   type RevisionRecord,
   type PlaytestEvidence,
   BlenderAssetJobReceiptSchema,
+  type CreationJobReceipt,
   type CodingStageRoutingContext,
   type CreationDepthMode,
   type DeepCreationBudget,
@@ -74,7 +75,8 @@ import {
   type PersistedAssetJobRecord,
   type SlotRevertParams,
 } from "../director/asset-production-jobs.js";
-import { CreationJobManager, detectHardRequirementGaps, isTerminalCreationJob } from "../director/creation-job.js";
+import { buildLiveStageProgressSnapshot, CreationJobManager, creationElapsedMs, detectHardRequirementGaps,
+  isTerminalCreationJob } from "../director/creation-job.js";
 import {
   StageModelRouter,
   buildStageBoundedContext,
@@ -98,6 +100,7 @@ import { updateBlankProjectConstraintsOp } from "./turn-helpers/constraints-upda
 import { createDeterministicStudioSession } from "../project-lifecycle.js";
 import type { ActiveCreationJobEntry, OpenProjectSession, StudioHostOpsContext } from "./types.js";
 import { artifactSceneAudit } from "./turn-helpers/surface-feedback.js";
+import { confirmAuthorRun } from "./turn-helpers/creation-metering.js";
 import { evaluateExplicitFrameRateGaps } from "./turn-helpers/refinement-decision.js";
 
 const SLOT_ADOPTIONS_REL_PATH = "assets/slot-adoptions.json";
@@ -733,6 +736,98 @@ export function progressMatchesRevisionArtifact(
   return Boolean(target && digests.has(target));
 }
 
+const missingLocation = "No private location available for the Codex isolation probe.";
+const legacyProbe = "Codex preflight failed: " + missingLocation + " -> " + missingLocation;
+
+// Zero usage is not a dispatch receipt. For old, untyped records require the exact
+// host-generated preflight chain, including the independent stage and failure records.
+function blockedRefinementRun(job: CreationJobReceipt) {
+  const run = job.runs?.at(-1);
+  const stage = job.stageReceipts?.find(item => item.stage === "targeted-refinement");
+  const failure = job.refinementFailures?.at(-1);
+  if (job.stage !== "stopped_with_gaps" || !run?.runId || !run.attemptId || !stage || !failure ||
+      job.refinementRetryRunId || run.runId !== stage.runId || run.attemptId !== stage.attemptId ||
+      run.assignedModelId !== stage.assignedModelId || (run.outcome && run.outcome !== stage.outcome) ||
+      Date.parse(failure.recordedAt) < Date.parse(run.updatedAtIso) ||
+      Date.parse(failure.recordedAt) > Date.parse(stage.updatedAtIso) ||
+      Date.parse(stage.updatedAtIso) > Date.parse(job.updatedAt) ||
+      run.repairIndex !== 0 || run.stepCount !== 0 || run.estimatedCostUsd !== 0 ||
+      stage.outcome !== "refinement_author_failed" || failure.outcome !== stage.outcome ||
+      failure.assetJobKeys.length || failure.comparison || failure.candidateSourceRev !== failure.baselineSourceRev ||
+      [stage, run].some(s => s.stage !== "targeted-refinement" || s.status !== "failed" ||
+        s.actualProviderId !== "codex-cli" || s.assignedProviderId !== "codex-cli" || s.actualModelId !== "unknown" ||
+        s.inputTokens !== 0 || s.outputTokens !== 0 || s.modelHandoff || s.attemptActions?.length ||
+        s.attemptFailures?.length || s.stepCount || s.timing?.toolRoundTripMs ||
+        (s.timing && (Object.keys(s.timing.marks).length || Object.values(s.timing.counts).some(Boolean))))) return;
+  if (run.refinementDispatch !== stage.refinementDispatch) return;
+  if (run.refinementDispatch === "codex_isolation_unavailable" ||
+      (run.refinementDispatch === undefined && run.timing && stage.timing &&
+        canonicalJson(run.timing) === canonicalJson(stage.timing) &&
+        (run.unmetNote === legacyProbe || run.unmetNote === missingLocation) &&
+        stage.unmetNote === run.unmetNote && failure.error === run.unmetNote)) {
+    return run;
+  }
+}
+
+function retryAvailable(host: StudioHostOpsContext, ctx: OpenProjectSession, job: CreationJobReceipt) {
+  const run = blockedRefinementRun(job);
+  const checkpoint = job.checkpoint;
+  const budget = job.budget;
+  const { projectId } = ctx.project;
+  if (!run || !checkpoint || !budget?.allowPauseResume || job.projectId !== projectId ||
+      ctx.activeCreationJob || host.getActiveTurnCtx() || ctx.assetProductionJobs?.hasPendingBatches() ||
+      !host.codingSessionFactory || !host.visualCriticAdapter || job.paused || !job.playabilityVerified ||
+      job.refinementDraft || job.targetedRefinementPlan?.stopReason || job.deliverableRevision ||
+      job.initialAttemptId !== checkpoint.attemptId || job.activeDraftRevision !== checkpoint.revision ||
+      job.stageReceipts?.some(s => s.status === "cancelled" || s.status === "running") ||
+      !job.depthMode || !["deep-aaa", "auto-refine"].includes(job.depthMode) ||
+      Math.max(job.refinementRound, job.refinementRoundsCompleted ?? 0) >= Math.min(job.maxRefinementRounds,
+        budget.maxRefinementRounds, host.maxVisualRefinementRounds ?? Infinity) ||
+      !new StageModelRouter({ depthMode: job.depthMode, budget, assignments: [] }).remainingBudgetMs(creationElapsedMs(job), job.totalEstimatedCostUsd ?? 0) ||
+      mediaPermissionDigest(job.mediaPolicy) !== mediaPermissionDigest(ctx.project.mediaPolicy) ||
+      mediaPermissionDigest(job.mediaPolicy) !== mediaPermissionDigest(ctx.ledger.getProject(projectId)?.mediaPolicy)) return false;
+  const saved = ctx.ledger.creationProgress(projectId);
+  const progress = saved?.snapshot;
+  const usage = buildLiveStageProgressSnapshot(job);
+  const sync = ctx.ledger.getProjectSyncState(projectId);
+  const failure = job.refinementFailures!.at(-1)!;
+  if (!saved || !progress?.terminal || progress.jobId !== job.jobId || saved.reusesParentArtifact ||
+      !sync || sync.activeAttemptId || sync.pendingSyncSourceRev || sync.syncedCasVersion !== checkpoint.casVersion ||
+      saved.revision !== checkpoint.revision || saved.casVersion !== checkpoint.casVersion ||
+      saved.artifactDigestHex !== checkpoint.artifactDigestHex || failure.baselineArtifactDigestHex !== saved.artifactDigestHex ||
+      failure.baselineRevision !== saved.revision || failure.casVersion !== saved.casVersion ||
+      JSON.stringify(progress.stageReceipts) !== JSON.stringify(job.stageReceipts) ||
+      progress.inputTokens !== usage.inputTokens || progress.outputTokens !== usage.outputTokens ||
+      progress.totalTokens !== usage.totalTokens || progress.stepCount !== usage.stepCount ||
+      progress.estimatedCostUsd !== job.totalEstimatedCostUsd || progress.depthMode !== job.depthMode ||
+      !ctx.ledger.matchesUnstartedRefinement(projectId, checkpoint.attemptId, run.updatedAtIso, failure.recordedAt)) return false;
+  const revision = ctx.ledger.getRevision(projectId, saved.revision);
+  const origin = revision && ctx.ledger.getAttemptByCommandId(revision.commandId);
+  const verdict = ctx.ledger.getEvidence(saved.evidenceId)?.visualCriticVerdict;
+  return revision?.sourceRev === failure.baselineSourceRev && origin?.status === "committed" &&
+    origin.attemptId === checkpoint.attemptId && origin.committedRevision === saved.revision &&
+    origin.prompt === job.originalPrompt && hashText(job.originalPrompt) === job.promptSha256 &&
+    verdict?.decision === "needs_targeted_refinement" && verdict.blindIsolationVerified &&
+    verdict.artifactDigestHex === saved.artifactDigestHex && hashText(canonicalJson(verdict)) === job.latestCriticVerdictHash;
+}
+
+export async function verifyRetrySource(ctx: OpenProjectSession, source: string, signal: AbortSignal) {
+  await ctx.store.verifySealedSource(source, signal);
+  if (await ctx.store.computeSourceDigest(ctx.canonicalWorkspaceDir, signal) !== source) {
+    throw new LedgerConflictError("The current workspace no longer matches the verified refinement checkpoint");
+  }
+}
+
+// Derive authority on each read. Never persist a retry grant in a rollback snapshot.
+function withRefinementRetry(host: StudioHostOpsContext, ctx: OpenProjectSession, job: CreationJobReceipt,
+  progress: LiveStageProgressSnapshot): LiveStageProgressSnapshot {
+  if (!blockedRefinementRun(job) && !(progress.terminal && progress.stageReceipts.some(stage =>
+      stage.outcome === "refinement_author_failed" && stage.refinementDispatch === "codex_isolation_unavailable"))) return progress;
+  let resumable = false;
+  try { resumable = retryAvailable(host, ctx, job); } catch { /* An incomplete ledger cannot authorize a retry. */ }
+  return { ...progress, refinementBlocker: "codex_isolation_unavailable", resumable };
+}
+
 function withRevisionStatus(
   ctx: OpenProjectSession, snapshot: LiveStageProgressSnapshot,
   saved: ReturnType<OpenProjectSession["ledger"]["creationProgress"]>, persist = false,
@@ -775,8 +870,9 @@ export function emitLiveStageProgressForProjectOp(
       (ctx.activeCreationJob && ctx.activeCreationJob.manager !== manager)) return progress;
   // Runs are omitted from the wire snapshot, so check their provenance before persisting.
   const saved = progress.bestRevision ? ctx.ledger.creationProgress(ctx.project.projectId) : null;
-  const snapshot = saved && progressMatchesRevisionArtifact(manager.getReceipt(), saved.artifactDigestHex)
-    ? withRevisionStatus(ctx, progress, saved, true) : progress;
+  const snapshot = withRefinementRetry(host, ctx, manager.getReceipt(),
+    saved && progressMatchesRevisionArtifact(manager.getReceipt(), saved.artifactDigestHex)
+      ? withRevisionStatus(ctx, progress, saved, true) : progress);
   host.emit(
     {
       type: "live_stage_progress",
@@ -899,13 +995,23 @@ export async function getCreationJobProgressOp(
     if (saved && receipt && !progressMatchesRevisionArtifact(receipt, saved.artifactDigestHex)) return null;
   }
   if (!manager) return null;
-  return withRevisionStatus(ctx, manager.buildLiveStageProgressSnapshot(ctx.assetProductionJobs?.getActiveAssetJobSnapshots() ?? [],
+  const progress = withRefinementRetry(host, ctx, manager.getReceipt(), withRevisionStatus(ctx, manager.buildLiveStageProgressSnapshot(ctx.assetProductionJobs?.getActiveAssetJobSnapshots() ?? [],
     { hasOwner: !!active?.owner && !active.owner.abortController.signal.aborted,
-      ...(active?.waitingFor ? { waitingFor: active.waitingFor } : {}) }), saved);
+      ...(active?.waitingFor ? { waitingFor: active.waitingFor } : {}) }), saved));
+  if (receipt && progress.terminal && progress.refinementBlocker && progress.resumable) {
+    try {
+      await verifyRetrySource(ctx, receipt.refinementFailures!.at(-1)!.baselineSourceRev, signal);
+      if (!retryAvailable(host, ctx, receipt)) progress.resumable = false;
+    } catch {
+      progress.resumable = false;
+    }
+    assertCurrentProject(host, ctx, req, signal);
+  }
+  return progress;
 }
 
 type ScheduleResume = (
-  manager: CreationJobManager, stage: DeepCreationStageId, ctx: OpenProjectSession,
+  manager: CreationJobManager, stage: DeepCreationStageId, ctx: OpenProjectSession, retryRunId?: string,
 ) => Promise<LiveStageProgressSnapshot>;
 
 async function controlCreationJob(
@@ -947,6 +1053,23 @@ async function controlCreationJob(
       return fail("Creation job turnToken mismatch");
     }
     if (manager && turn && !entry) return fail("Active turn does not own this creation job");
+    if (action === "resume" && "retryRunId" in req && typeof req.retryRunId === "string") {
+      const runId = req.retryRunId;
+      const job = manager?.getReceipt();
+      if (!manager || !job || !req.jobId || req.projectSessionId !== ctx.projectSessionId || entry || turn || ctx.backgroundReview ||
+          job.runs?.at(-1)?.runId !== runId || !retryAvailable(host, ctx, job)) return fail("Refinement retry is unavailable");
+      const source = job.refinementFailures!.at(-1)!.baselineSourceRev;
+      try {
+        await verifyRetrySource(ctx, source, signal);
+      } catch {
+        assertCurrent();
+        return fail("The current workspace no longer matches the verified refinement checkpoint");
+      }
+      assertCurrent();
+      if (!retryAvailable(host, ctx, job)) return fail("Refinement checkpoint changed");
+      await manager.claimRefinementRetry(runId);
+      return { manager, stage: "targeted-refinement" as const, retryRunId: runId };
+    }
     if (manager && isTerminalCreationJob(manager.getReceipt())) return fail("Creation job has ended");
     if (action === "cancel") {
       if (manager) host.getMediaContext?.()?.mediaJobJournal.cancelStageModel(ctx.project.projectId, manager.getReceipt().jobId);
@@ -964,6 +1087,9 @@ async function controlCreationJob(
       return { drain: Promise.all([drain, stopped, owner?.settledPromise.catch(() => {})]) };
     }
     if (!manager) return fail("No persisted creation job");
+    // Cancelling is always allowed. A consumed retry cannot be paused and
+    // resumed through the ordinary job path, which would replay the author.
+    if (manager.getReceipt().refinementRetryRunId) return fail("Refinement retry already consumed");
     const active = ctx.activeCreationJob;
     if (action === "pause") {
       await manager.pauseJob(req.reason);
@@ -1006,7 +1132,7 @@ async function controlCreationJob(
     try {
       await decision.boundary;
       assertCurrent();
-      const snapshot = await schedule!(decision.manager, decision.stage, ctx);
+      const snapshot = await schedule!(decision.manager, decision.stage, ctx, decision.retryRunId);
       assertCurrent();
       if (snapshot.jobId !== expectedId || snapshot.paused) return fail("Resume did not start");
       return { ok: true, jobId: snapshot.jobId, paused: false, resumable: snapshot.resumable,
@@ -2062,7 +2188,9 @@ export async function prepareDeepStageTurnRoutingOp(
       gaps.hardConstraints.push("External 3D model");
     }
     const started = await CreationJobManager.start(ctx.canonicalWorkspaceDir, {
+      ...(isInitialCreate ? { initialAttemptId: attemptId } : {}),
       ...(params.resumedCandidate && receipt && receipt.originalPrompt === originalPrompt &&
+          (!receipt.initialAttemptId || receipt.initialAttemptId === params.resumedCandidate.attemptId) &&
           !receipt.checkpoint && receipt.targetedRefinementPlan?.stopReason !== "user_cancelled" ? { jobId: receipt.jobId } : {}),
       projectId, originalPrompt, depthMode, hardConstraints: gaps.hardConstraints, unmetRequirements: gaps.unmetRequirements,
       ...(params.budgetOverride ? { budget: params.budgetOverride } : {}),
@@ -2228,8 +2356,9 @@ export async function prepareDeepStageTurnRoutingOp(
   // authenticated failed v0 attempt whose exact sealed files also survived this publication.
   async function restoreStagedGrants() {
     const resume = params.resumedCandidate;
-    if (!isInitialCreate || expectedRevision !== 0 || !resume) return;
-    const failed = ctx.ledger.getFailedCandidate(projectId, resume.attemptId);
+    if (!isInitialCreate || expectedRevision !== 0 || !resume ||
+        mediaPermissionDigest(ctx.project.mediaPolicy) !== mediaPermissionDigest(ctx.ledger.getProject(projectId)?.mediaPolicy)) return;
+    const failed = ctx.ledger.getFailedCandidate(projectId, resume.attemptId, resume.sourceRev);
     if (!failed || failed.baseRevision !== 0 || failed.baseCasVersion !== expectedCasVersion ||
         failed.candidateSourceRev !== resume.sourceRev) return;
     const priorBytes = await ctx.store.readSourceFile(resume.sourceRev, SLOT_ADOPTIONS_REL_PATH);
@@ -2242,6 +2371,7 @@ export async function prepareDeepStageTurnRoutingOp(
     const snapshot = await ctx.store.openSourceSnapshot(resume.sourceRev);
     const jobs = await host.getAssetProductionJobManager();
     for (const job of jobs.getPersistedRecords()) {
+      if (mediaBlocked(ctx.project.mediaPolicy, "local", { slot: job.slotId })) continue;
       const slot = prior?.slots?.[job.slotId];
       if (staged.has(job.slotId) || job.adopted || !job.artifactDigestHex || !job.entries.length ||
           !["completed", "reused_cache"].includes(job.status) || !matchesSlot(slot, job) ||
@@ -2314,9 +2444,6 @@ export async function prepareDeepStageTurnRoutingOp(
       const unsafe = !settled || failures.some(name => !recovered(name)) || history.some(run =>
         (run.artifactDigestHex && run.artifactDigestHex !== result.revision?.artifactDigestHex) ||
         run.status === "cancelled" || run.status === "paused" || run.status === "skipped_unmet");
-      if (history.length) await manager.checkpoint({
-        runs: [...(receipt.runs ?? []), ...history].slice(-64),
-      });
       let status = reported.status;
       const isBudgetLimit =
         result.errorCode === "TIME_BUDGET_EXHAUSTED" ||
@@ -2357,6 +2484,14 @@ export async function prepareDeepStageTurnRoutingOp(
           }
           status = proven ? "completed" : "failed";
         }
+      }
+      if (history.length) {
+        const recorded = [...(receipt.runs ?? []), ...history].slice(-64);
+        const confirmed = status === "completed" && verifiedPublication && !entry.pauseRequested &&
+          !params.signal?.aborted && !manager.getReceipt().paused && reported.repairIndex === repairIndex;
+        await manager.checkpoint({
+          runs: confirmed ? confirmAuthorRun(recorded, reported, revision!.artifactDigestHex) : recorded,
+        });
       }
       await manager.recordStageReceipt({
         ...telemetry, status, attemptId, updatedAtIso: new Date().toISOString(),

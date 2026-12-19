@@ -231,6 +231,7 @@ export const ValidationIssueSchema = z.object({
   message: z.string().min(1),
   file: z.string().optional(),
   line: z.number().int().positive().optional(),
+  column: z.number().int().positive().optional(),
 });
 export type ValidationIssue = z.infer<typeof ValidationIssueSchema>;
 

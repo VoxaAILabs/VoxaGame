@@ -1,4 +1,6 @@
+import { AuthorDraft } from "./author-draft.js";
 import { requiresExperienceProbe, formatExperienceProbeSchemaHint } from "@pressmake/protocol";
+import { formatProjectDiagnostic } from "./validation-diagnostics.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
@@ -23,6 +25,7 @@ import {
   resolveVisualGateMode,
   reviewManifestForEvidence,
   type AiRepairFeedback,
+  type BrowserDependencyDiscovery,
   type BuiltArtifact,
   type CodingSkill,
   type CodingSession,
@@ -49,6 +52,7 @@ import {
   type WorkspaceEditConflict,
 } from "@pressmake/protocol";
 import { sha256Hex, verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
+import { projectDependencyGuidance } from "./project-dependencies.js";
 import { adoptCandidateIntoSlot } from "./assets.js";
 import { hasCandidateProgress } from "./candidate-recovery.js";
 import { createVisibleChatTurn } from "./chat-history.js";
@@ -241,6 +245,7 @@ export interface PlaytestExecutor {
     evidenceOutputDir: string;
     /** Optional base dir for storing portable relative POSIX frame paths in PlaytestEvidence. */
     evidenceBaseDir?: string;
+    experienceReviewRequest?: import("@pressmake/protocol").ExperienceReviewRequest;
     /** When true, runs fast single-viewport smoke boot/render verification for authorized fast_tweak turns. */
     fastSmoke?: boolean;
     turnToken?: string;
@@ -488,9 +493,13 @@ export interface TurnOrchestratorDeps {
   workspaceDir: string;
   ledger: LocalLedger;
   store: LocalCasStore;
-  engine: EngineAdapter;
+  engine: EngineAdapter & Partial<BrowserDependencyDiscovery>;
   session: CodingSession;
-  playtest: PlaytestExecutor;
+  /** Pass the verified loop and choices to the host separately from the executor's IPC payload. */
+  playtest: Omit<PlaytestExecutor, "run"> & {
+    run(params: Parameters<PlaytestExecutor["run"]>[0],
+      design?: Pick<DesignConstraints, "coreLoop" | "keyChoices">): Promise<PlaytestEvidence>;
+  };
   /** Optional shared compilation receipt provider injected by the host (replaces separate validate+build). */
   compilationProvider?: OrchestratorCompilationProvider;
   /** Optional external staging root outside `.pressmake/` and `/tmp` for single-materialize zero-double-copy turns. */
@@ -504,6 +513,8 @@ export interface TurnOrchestratorDeps {
 }
 
 export interface ExecuteTurnOptions {
+  /** Host-only notification for a retained interactive candidate. */
+  registerDraftPreview?: (notify: (source?: string) => void) => () => void;
   /** Initial creator submission on a newly initialized original project. */
   originalRequest?: string;
   /** Explicit app-layer authorization allowing specific locked rule IDs to be modified/removed. */
@@ -541,6 +552,8 @@ export interface ExecuteTurnOptions {
   expectedLiveSourceRev?: string;
   /** Trusted host edit of design-constraints.json only. The sealed source diff is checked before reuse. */
   metadataOnly?: boolean;
+  /** Host-only inverse of a reviewed turn, applied in the private staging directory. */
+  restoreTurn?: (workspaceDir: string, signal: AbortSignal) => Promise<void>;
   /** Optional per-turn effort mode (`auto` | `fast` | `deep`). */
   effortMode?: TurnEffortMode;
   /** Optional verification track override (`auto` | `fast_tweak` | `full_gate`). Overrides `command.verificationTrack`. */
@@ -742,6 +755,14 @@ export class TurnOrchestrator {
     const verifyActiveWorkspace = options?.verifyActiveWorkspace;
     if (!verifyActiveWorkspace) await this.reconcileWorkspaceWithLedger();
 
+    // Fail before a new attempt can hide the interrupted one or invoke a model.
+    if (verifyActiveWorkspace && options?.resumeCandidateBaseline && options.resumeFromCandidateSourceRev) {
+      const sync = this.deps.ledger.getProjectSyncState(command.projectId);
+      const base = sync?.previewRev ? this.deps.ledger.getRevision(command.projectId, sync.previewRev)?.sourceRev
+        : sync?.baselineSourceRev;
+      if (base && base === options.resumeCandidateBaseline.baseSourceRev) await verifyActiveWorkspace(base);
+    }
+
     // Event listener errors must NEVER abort execution or leak a DB lease!
     const safeEmit = (ev: RuntimeEvent) => {
       try {
@@ -754,12 +775,14 @@ export class TurnOrchestrator {
     const attemptId = randomUUID();
     let begin: ReturnType<LocalLedger["beginOrReplayAttempt"]>;
     try {
-      begin = this.deps.ledger.beginOrReplayAttempt(command, attemptId);
+      begin = this.deps.ledger.beginOrReplayAttempt(command, attemptId,
+        options?.resumeFromCandidateSourceRev ? options.resumeCandidateBaseline?.attemptId : undefined);
     } catch (err) {
       if (options?.resumeFromCandidateSourceRev && err instanceof LedgerConflictError) {
         const current = this.deps.ledger.getProjectSyncState(command.projectId);
         if (current && ((current.previewRev ?? 0) !== command.expectedRevision ||
-            current.casVersion !== command.expectedCasVersion)) {
+            current.casVersion !== command.expectedCasVersion ||
+            (options.resumeCandidateBaseline && this.deps.ledger.hasNewerAuthor(command.projectId, options.resumeCandidateBaseline.attemptId)))) {
           const stale = new StaleFailureCandidateError();
           return {
             attemptId, committed: false, keptRevision: current.previewRev,
@@ -913,7 +936,7 @@ export class TurnOrchestrator {
       const approvingLockedRules = Boolean(resumeSourceRev && options?.authorizedRuleChangeIds?.length);
       if (resumeSourceRev) {
         const requested = options?.resumeCandidateBaseline;
-        const failed = requested && this.deps.ledger.getFailedCandidate(command.projectId, requested.attemptId);
+        const failed = requested && this.deps.ledger.getFailedCandidate(command.projectId, requested.attemptId, resumeSourceRev);
         if (!requested || !failed || !hasCandidateProgress(baselineSourceRev, resumeSourceRev) || failed.candidateSourceRev !== resumeSourceRev ||
             failed.baseSourceRev !== requested.baseSourceRev || failed.baseSourceRev !== baselineSourceRev ||
             failed.baseRevision !== requested.baseRevision || failed.baseRevision !== attempt.baseRevision ||
@@ -936,6 +959,10 @@ export class TurnOrchestrator {
         baseCasVersion: attempt.baseCasVersion,
         baseSourceRev: baselineSourceRev,
       };
+      if (resumeSourceRev && author && !approvingLockedRules) {
+        // Retain a newly accepted resume even if this attempt dies before its first edit.
+        this.deps.ledger.recordPrivateDraft(writer, baselineSourceRev, resumeSourceRev);
+      }
       failureBaselineRef = failureBaseline;
       resumeSourceRevRef = resumeSourceRev;
       safeEmit({
@@ -1192,7 +1219,16 @@ export class TurnOrchestrator {
             reportSource = undefined;
             reportEvidence = undefined;
           }
-          if (approvingLockedRules && round === 0) {
+          if (options?.restoreTurn) {
+            if (command.kind !== "edit" || !baselineSnapshot || !options.signal || !options.verifyActiveWorkspace ||
+                !options.verifyCandidateArtifact || requestedTrack !== "full_gate" || maxAiRepairRounds ||
+                resumeSourceRev || options.recordVisibleChat || options.tryReuseVerifiedEvidence) {
+              throw new Error("Invalid local turn restoration");
+            }
+            await options.restoreTurn(workDir, options.signal);
+            summary = command.prompt;
+            nextSessionSnapshot = baselineSnapshot;
+          } else if (approvingLockedRules && round === 0) {
             summary = "Approved changes to locked rules";
             nextSessionSnapshot = baselineSnapshot ?? (await this.deps.session.exportSnapshot());
           } else if (command.kind === "tune_apply") {
@@ -1252,14 +1288,15 @@ export class TurnOrchestrator {
               .filter((request): request is string => Boolean(request));
             const prior = projectMediaPolicy(baselineConstraints?.creatorRequest,
               this.deps.ledger.getProject(command.projectId)?.mediaPolicy ?? this.deps.project.mediaPolicy);
-            const mediaPolicy = creationMediaPolicy(creatorRequests.at(-1) ?? "", {
+            const mediaPolicy = resumeSourceRev ? prior : creationMediaPolicy(creatorRequests.at(-1) ?? "", {
               prior, origin: options?.approvedPlanContext ? "approved" : "creator",
             });
             const blockedMediaKinds = blockedKinds(mediaPolicy);
+            const dependencyGuidance = await projectDependencyGuidance(this.deps.engine, workDir, options?.signal);
             const systemPrompt = buildSystemPrompt(
               this.deps.project,
               constraintsContext,
-              options?.extraSystemPromptBlocks,
+              [...(options?.extraSystemPromptBlocks ?? []), dependencyGuidance],
               {
                 ...(options?.toolSurface ? { toolSurface: options.toolSurface } : {}),
                 turnKind,
@@ -1288,8 +1325,13 @@ export class TurnOrchestrator {
             agentStarted = true;
             agentStopped = false;
             const modelStart = Date.now();
-            const runResult = await this.deps.session.run(
-              {
+            const draft = author && options?.registerDraftPreview && !approvingLockedRules
+              ? new AuthorDraft(this.deps.ledger, this.deps.store, writer, workDir, baselineSourceRev, preAgentWorkspaceRev, options.signal)
+              : undefined;
+            const unregister = draft && options?.registerDraftPreview?.(source => draft.candidate(source));
+            let runResult: CodingRunResult;
+            try {
+              runResult = await this.deps.session.run({
                 attemptId,
                 command,
                 workspaceDir: workDir,
@@ -1308,7 +1350,7 @@ export class TurnOrchestrator {
                   : {}),
                 systemPrompt,
                 userPrompt,
-                ...(round === 0 && options?.stageScreenshotDataUrl
+                ...(round === 0 && !resumeSourceRev && options?.stageScreenshotDataUrl
                   ? { stageScreenshotDataUrl: options.stageScreenshotDataUrl }
                   : {}),
                 ...(round === 0 && options?.userAttachments?.length
@@ -1316,10 +1358,15 @@ export class TurnOrchestrator {
                   : {}),
                 ...(activeRepairFeedback ? { repairFeedback: activeRepairFeedback } : {}),
                 ...(options?.signal ? { signal: options.signal } : {}),
-              },
-              safeEmit,
-            );
-            await this.deps.session.awaitSettled(attemptId);
+              }, event => {
+                draft?.observe(event);
+                safeEmit(event);
+              });
+              await this.deps.session.awaitSettled(attemptId);
+            } finally {
+              unregister?.();
+              await draft?.close();
+            }
             agentStopped = true;
             if (runResult.stageReceipt?.timing) timer.include(runResult.stageReceipt.timing);
             else timer.summary.modelWaitMs += Math.max(0, Date.now() - modelStart);
@@ -1336,7 +1383,7 @@ export class TurnOrchestrator {
               costUsd: runResult.costUsd,
               succeeded: runResult.settled && !runResult.cancelled && !runResult.errorMessage,
               createdAt: new Date().toISOString(),
-            });
+            }, command.workerEpoch);
 
             const latestContextInputTokens =
               typeof runResult.contextInputTokens === "number" && runResult.contextInputTokens > 0
@@ -1476,6 +1523,10 @@ export class TurnOrchestrator {
           })).sourceRev;
           timer.mark("stableSnapshot");
           reportSource = sourceRev;
+          if (author && options?.registerDraftPreview && agentStarted && !approvingLockedRules &&
+              sourceRev !== baselineSourceRev && sourceRev !== preAgentWorkspaceRev) {
+            this.deps.ledger.recordPrivateDraft(writer, baselineSourceRev, sourceRev);
+          }
           if (author?.onPlayable) {
             this.deps.ledger.recordWorkingHead(writer, sourceRev);
             const frozen = this.deps.ledger.getCreationPointers(command.projectId, attemptId).playableCheckpoint;
@@ -1642,9 +1693,10 @@ export class TurnOrchestrator {
               }
             }
             if (!buildStageFailure && !validation.ok) {
+              const sourceRoot = await realpath(buildStaging.stagingWorkspace);
               const details = validation.issues
                 .filter((i) => i.severity === "error")
-                .map((i) => `${i.code}: ${i.message}`);
+                .map((i) => formatProjectDiagnostic(i, sourceRoot));
               const msg = details.join("; ");
               safeEmit({
                 type: "build_finished",
@@ -1810,7 +1862,7 @@ export class TurnOrchestrator {
               evidenceBaseDir: this.deps.store.storeRoot,
               fastSmoke: isFastTweak,
               ...(options?.signal ? { signal: options.signal } : {}),
-            }));
+            }, candidateDesign && { coreLoop: candidateDesign.coreLoop, keyChoices: candidateDesign.keyChoices }));
           reusedCandidatePlaytest = Boolean(reusedEvidence);
           const reusedFullVerified = Boolean(
             reusedEvidence && reusedEvidence.verificationLevel === "gameplay_verified",
@@ -1984,7 +2036,7 @@ export class TurnOrchestrator {
             const { provider, modelId: model, inputTokens, outputTokens, costUsd } = continuation;
             this.deps.ledger.recordCost({ entryId: randomUUID(), projectId: command.projectId, attemptId,
               provider, model, inputTokens, outputTokens, costUsd, category: "llm", createdAt: new Date().toISOString(),
-              succeeded: continuation.settled && !continuation.cancelled && !continuation.errorMessage });
+              succeeded: continuation.settled && !continuation.cancelled && !continuation.errorMessage }, command.workerEpoch);
             if (turnUsage) {
               turnUsage.costUsd += costUsd;
               turnUsage.inputTokens += inputTokens;
@@ -2861,7 +2913,7 @@ export function formatDesignConstraintsPromptBlock(parsed: DesignConstraints): s
     `Core Loop: ${parsed.coreLoop}`,
     `Key Player Choices: ${parsed.keyChoices.join(" | ")}`,
     `Player camera: ${parsed.visualDirection.camera}`,
-    `Scene palette: ${parsed.visualDirection.palette.join(", ")}`,
+    parsed.visualDirection.palette.length ? `Scene palette: ${parsed.visualDirection.palette.join(", ")}` : "",
     parsed.signatureMoment ? `Signature player action and visible result: ${parsed.signatureMoment}` : "",
     `Visual Hierarchy: ${parsed.visualDirection.readabilityHierarchy.join(" > ")}`,
     `UI Safe Zones: ${parsed.visualDirection.uiSafeZones}`,

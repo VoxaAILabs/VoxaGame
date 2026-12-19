@@ -15,6 +15,7 @@ export type RefinementDraftKind = "visual_improvement" | "perf_repair";
  * Never a publication pointer, blind A/B anchor, or cross-restart signing proof.
  */
 export interface RefinementDraft {
+  readonly experience?: import("./experience-review.js").CheckedExperience;
   readonly kind: RefinementDraftKind;
   readonly sourceRev: string;
   readonly artifactDigestHex: string;

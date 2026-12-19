@@ -1033,7 +1033,8 @@ export async function publishArtifactToPressMakeCloud(
           authorization: `Bearer ${params.accessToken}`,
           accept: "application/json",
           "content-type": inspectedCover.declaration.contentType,
-          "content-length": String(inspectedCover.declaration.bytes),
+          // Fetch sets Content-Length for a byte buffer. Supplying it again can
+          // produce a duplicate field when Node uses a shared HTTP dispatcher.
           [CLOUD_UPLOAD_HEADERS.sha256]: inspectedCover.declaration.sha256Hex,
           [CLOUD_UPLOAD_HEADERS.contentLength]: String(inspectedCover.declaration.bytes),
         },

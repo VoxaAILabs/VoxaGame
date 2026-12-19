@@ -165,6 +165,32 @@ export const VisualReviewEvidenceManifestSchema = z
   });
 export type VisualReviewEvidenceManifest = z.infer<typeof VisualReviewEvidenceManifestSchema>;
 
+/** An advisory projection of the current design and last retained, verified source.
+ * The verbatim goal lives in the parent receipt. This is never a grant or a release proof. */
+export const IterationPlanSchema = z.object({
+  version: z.literal(1),
+  attemptId: z.string().min(1),
+  promptSha256: z.string().refine(isValidSha256Hex),
+  baseSourceRev: z.string().refine(isValidSha256Hex),
+  baseRevision: SafeNonNegativeIntSchema,
+  baseCasVersion: SafeNonNegativeIntSchema,
+  coreLoop: z.string().optional(),
+  keyChoices: z.array(z.string()),
+  beats: z.array(z.string()),
+  signatureMoment: z.string().optional(),
+  checks: z.array(z.string()),
+  openIssues: z.array(z.string()),
+  next: z.enum(["design", "exercise", "revise", "review", "complete"]),
+  observation: z.object({
+    sourceRev: z.string().refine(isValidSha256Hex),
+    artifactDigestHex: z.string().refine(isValidSha256Hex),
+    scene: z.string(), seed: z.number().int(),
+    action: z.string().optional(), expected: z.string().optional(),
+    views: z.array(z.string()), findings: z.array(z.string()),
+  }).strict().optional(),
+}).strict();
+export type IterationPlan = z.infer<typeof IterationPlanSchema>;
+
 export const CreationJobReceiptSchema = z
   .object({
     mediaPolicy: CreatorMediaPolicySchema.optional(),
@@ -187,7 +213,11 @@ export const CreationJobReceiptSchema = z
     refinementRoundsCompleted: SafeNonNegativeIntSchema.optional(),
     latestCriticVerdictHash: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex").optional(),
     targetedRefinementPlan: TargetedRefinementPlanSchema.optional(),
+    iterationPlan: IterationPlanSchema.optional(),
     environmentOrderReceipts: z.array(z.string().trim().min(1).max(200)).max(64).optional(),
+    /** Persisted at creation, before the author can write files or incur costs.
+     * Older receipts only identify attempts through plans and stage receipts. */
+    initialAttemptId: z.string().min(1).optional(),
     depthMode: CreationDepthModeSchema.optional(),
     budget: DeepCreationBudgetSchema.optional(),
     stageReceipts: z.array(StageExecutionReceiptSchema).max(32).optional(),
@@ -196,10 +226,22 @@ export const CreationJobReceiptSchema = z
     pausedAtIso: z.string().datetime().optional(),
     pausedMs: SafeNonNegativeIntSchema.optional(),
     runs: z.array(StageExecutionReceiptSchema).max(64).optional(),
+    /** Consumed once under the project lock. A restart must not replay an uncertain retry. */
+    refinementRetryRunId: z.string().min(1).optional(),
     checkpoint: z.object({
       revision: SafeNonNegativeIntSchema, casVersion: SafeNonNegativeIntSchema,
       artifactDigestHex: z.string().refine(isValidSha256Hex),
       attemptId: z.string().min(1),
+    }).strict().optional(),
+    /** Retention only. Neither a playable revision nor authority to sign or publish a build. */
+    refinementDraft: z.object({
+      kind: z.enum(["visual_improvement", "perf_repair"]),
+      baselineRevision: SafeNonNegativeIntSchema, casVersion: SafeNonNegativeIntSchema,
+      baselineSourceRev: z.string().refine(isValidSha256Hex),
+      baselineArtifactDigestHex: z.string().refine(isValidSha256Hex),
+      sourceRev: z.string().refine(isValidSha256Hex),
+      artifactDigestHex: z.string().refine(isValidSha256Hex),
+      authorRound: SafeNonNegativeIntSchema,
     }).strict().optional(),
     /** Immutable tracked-source snapshots, never published by recovery. */
     refinementFailures: z.array(z.object({
@@ -324,7 +366,11 @@ export function reviewManifestForEvidence(
   const captures = ev.visualReviewManifests;
   if (!captures?.length) return requireDual ? undefined : primary;
   const desktop = captures.find(m => m.viewport.id === "desktop");
-  const mobile = captures.find(m => m.viewport.id === "mobile");
+  // A landscape-only phone profile still provides dual-viewport evidence.
+  // Never substitute landscape for a missing portrait capture on a profile that ran both.
+  const mobile = captures.find(m => m.viewport.id === "mobile") ??
+    (!ev.environments.some(env => env.viewportId === "mobile") &&
+      captures.find(m => m.viewport.id === "mobile-landscape"));
   if (!desktop || !mobile || new Set(captures.map(m => m.viewport.id)).size !== captures.length ||
       captures.some(m => m.artifactDigestHex !== ev.artifactDigestHex || m.seed !== ev.seed ||
         m.inputTraceDigest !== desktop.inputTraceDigest ||

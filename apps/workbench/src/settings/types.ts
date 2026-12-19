@@ -147,6 +147,7 @@ export interface CapturedAgentFormSnapshot {
   projectId: string | null;
   codexNetwork: "disabled" | "project-allowed";
   codexAllowedMcp: string[];
+  codexRepairAssistance?: boolean;
   codexEnabled: boolean;
   codexImage: boolean;
   codexWebSearch: "cached" | "live" | "disabled";

@@ -142,10 +142,12 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
           adapterKind: "mock",
           async run(req: CodingRunRequest) {
             expect(playSession).toBeDefined();
+            const grant = new AbortController();
             openOut = await playSession!({
               action: "open",
               candidateWorkspaceDir: req.workspaceDir,
               viewport: "desktop",
+              sourceRevocationSignal: grant.signal,
             });
             expect(openOut.ok).toBe(true);
             expect(openOut.sessionId).toBeTruthy();
@@ -181,6 +183,14 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
             });
             expect(captureOut.ok).toBe(true);
             expect(captureOut.screenshotDataUrls).toHaveLength(2);
+            expect(captureOut.frameMetadata).toHaveLength(2);
+            const wrong = await playSession!({ action: "inspect", sessionId: capturedSessionId, expectedCandidateSourceRev: "f".repeat(64) });
+            expect(wrong.ok).toBe(false);
+            expect(wrong.screenshotDataUrls).toBeUndefined();
+            grant.abort();
+            const stale = await playSession!({ action: "capture", sessionId: capturedSessionId });
+            expect(stale.ok).toBe(false);
+            expect(stale.screenshotDataUrls).toBeUndefined();
 
             // Make a tiny valid edit to src/config.json so the turn produces a real revision
             const cfgPath = path.join(req.workspaceDir, "src", "config.json");
@@ -407,6 +417,16 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
       expect(await retain(99, "large", 192 * 1024 * 1024)).toBeNull();
       expect(retention.interactiveCandidates.has(first.id)).toBe(true);
       expect(retention.interactiveCandidates.has(reissued!)).toBe(true);
+      // Even if a tracked file is absent from the bundle, a different source
+      // snapshot cannot inherit the first candidate's verification badge.
+      const other = retention.retainInteractiveCandidate(first.ctx, {
+        tmpDir: await makeTempDir("pm-source-binding-"), order: ++order, seed: first.seed, sceneId: first.sceneId,
+        turnToken: first.turnToken, casVersion: first.casVersion, workerEpoch: first.workerEpoch, verified: false,
+        artifact: { ...first.artifact, builtFromSourceRev: "f".repeat(64) },
+      });
+      expect(other).toBeTruthy();
+      expect(other).not.toBe(first.id);
+      expect(retention.interactiveCandidates.get(other!)?.verified).toBe(false);
     }
 
     await host.cancelActiveTurn({ projectId: created.project.projectId, projectSessionId: created.projectSessionId });

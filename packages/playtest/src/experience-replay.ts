@@ -1,3 +1,6 @@
+import { waitForReplayCondition } from "./replay-condition.js";
+import { browserKeyEvent } from "./browser-keys.js";
+import { createInputScope, runTimedInput } from "./timed-input.js";
 import type {
   ExperienceProbe,
   GameSnapshot,
@@ -15,12 +18,12 @@ import type { DrainedTrajectory, QualityInputCommand } from "./assertion-primiti
 
 type BaseInput = ExperienceProbe["desktop"][number];
 type Point = Extract<BaseInput, { type: "tap" }>["at"];
-type ConditionalInput = Extract<BaseInput, { until?: unknown }>;
-type ReplayUntil = NonNullable<ConditionalInput["until"]>;
 
 export type ExtendedExperienceProbe = ExperienceProbe;
 
 export interface ReplayDriver {
+  signal?: AbortSignal | undefined;
+  beforeStep?: (index: number) => Promise<void>;
   send: (...args: QualityInputCommand) => Promise<unknown>;
   evaluate: (script: string) => Promise<unknown>;
   readSnapshot: () => Promise<GameSnapshot | null>;
@@ -67,84 +70,30 @@ async function locate(point: Point, view: ViewportPreset, driver: Pick<ReplayDri
   return { x: target.x, y: target.y };
 }
 
-const keyNumbers: Record<string, number> = {
-  Space: 32,
-  Enter: 13,
-  ArrowLeft: 37,
-  ArrowUp: 38,
-  ArrowRight: 39,
-  ArrowDown: 40,
-  ShiftLeft: 16,
-  ShiftRight: 16,
-  ControlLeft: 17,
-  ControlRight: 17,
-  AltLeft: 18,
-  AltRight: 18,
-};
-const keyNames: Record<string, string> = {
-  Space: " ",
-  ShiftLeft: "Shift",
-  ShiftRight: "Shift",
-  ControlLeft: "Control",
-  ControlRight: "Control",
-  AltLeft: "Alt",
-  AltRight: "Alt",
-};
-const keyModifierBits: Record<string, number> = {
-  AltLeft: 1,
-  AltRight: 1,
-  ControlLeft: 2,
-  ControlRight: 2,
-  ShiftLeft: 8,
-  ShiftRight: 8,
-};
-const keyLocations: Record<string, number> = {
-  ShiftLeft: 1,
-  ShiftRight: 2,
-  ControlLeft: 1,
-  ControlRight: 2,
-  AltLeft: 1,
-  AltRight: 2,
-};
-function keyEvent(code: string, modifiers?: number) {
-  const char = code.replace(/^(Key|Digit)/, "");
-  const location = keyLocations[code];
-  return {
-    code,
-    key: keyNames[code] ?? (char.length === 1 ? char.toLowerCase() : char),
-    windowsVirtualKeyCode: keyNumbers[code] ?? char.charCodeAt(0),
-    ...(location !== undefined ? { location } : {}),
-    ...(modifiers !== undefined ? { modifiers } : {}),
-  };
-}
-
-async function waitForReplayCondition(
-  until: ReplayUntil,
-  driver: ReplayDriver,
-  initial: GameSnapshot,
-  afterInputTick?: number,
-): Promise<void> {
-  const { condition, timeoutMs } = until;
-  const deadline = performance.now() + timeoutMs;
-  for (let elapsed = 0; ; ) {
-    const state = await driver.readSnapshot();
-    if (state && state.seed !== initial.seed) throw new Error("Replay switched to a different game run");
-    if (state && (afterInputTick === undefined || state.tick > afterInputTick)) {
-      if (condition.operator === "phase") {
-        if (state.phase === condition.value) return;
-      } else if (Object.hasOwn(state.metrics, condition.metric)) {
-        const actual = state.metrics[condition.metric];
-        if (condition.operator === "eq" && actual === condition.value) return;
-        if (typeof actual === "number" && (condition.operator === "gte" ? actual >= condition.value :
-          condition.operator === "lte" && actual <= condition.value)) return;
-      }
-    }
-    const delay = Math.min(50, timeoutMs - elapsed, deadline - performance.now());
-    if (delay <= 0) break;
-    await driver.pause(delay);
-    elapsed += delay;
-  }
-  throw new Error("Replay condition timed out after " + timeoutMs + " ms: " + JSON.stringify(condition));
+export function replayControls(driver: ReplayDriver, view: ViewportPreset, tick = 0, trace?: InputTraceStep[], singleKey = false) {
+  const scope = createInputScope({
+    async key(code, down, modifiers) {
+      await driver.send("Input.dispatchKeyEvent", {
+        type: down ? "rawKeyDown" : "keyUp", ...browserKeyEvent(code, modifiers),
+      });
+      if (!trace) return;
+      const eventTick = down && singleKey ? tick : (await driver.readSnapshot())?.tick ?? tick;
+      trace.push({ tick: eventTick, action: down ? "key_down" : "key_up", key: code });
+    },
+    async pointer(command) {
+      if (command.method !== "Input.dispatchMouseEvent") throw Error("Expected a desktop mouse event");
+      const { button, buttons, modifiers, type, x, y } = command.params;
+      await driver.send(command.method, command.params);
+      trace?.push({ tick: (await driver.readSnapshot())?.tick ?? tick,
+        action: "mouse_button", down: type === "mousePressed", button, buttons, modifiers,
+        xRatio: x / view.width, yRatio: y / view.height });
+    },
+  }, view.hasTouch, driver.signal ?? new AbortController().signal);
+  const pointAt = (x: number, y: number) => ({
+    x: Math.min(view.width - 1, Math.round(x * view.width)),
+    y: Math.min(view.height - 1, Math.round(y * view.height)),
+  });
+  return { scope, pointAt };
 }
 
 /** Send real, bounded browser inputs. The project supplies data only, never an evaluation script. */
@@ -154,57 +103,25 @@ export async function replayExperience(
   const before = await driver.readSnapshot();
   if (!before || before.phase !== "playing") throw new Error("Representative action requires a playing frame");
   const sequence = resolveExperienceProbeSequence(probe, view);
-  for (const input of sequence) {
+  for (const [index, input] of sequence.entries()) {
+    await driver.beforeStep?.(index);
     const tick = (await driver.readSnapshot())?.tick ?? before.tick;
     if (input.type === "wait") {
       await waitForReplayCondition(input.until, driver, before);
-    } else if (input.type === "key") {
-      const key = keyEvent(input.code, keyModifierBits[input.code]);
-      await driver.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
-      trace.push({ tick, action: "key_down", key: key.code });
+    } else if (input.type === "key" || input.type === "chord") {
+      const { scope, pointAt } = replayControls(driver, view, tick, trace, input.type === "key");
       try {
-        if (input.until) await waitForReplayCondition(input.until, driver, before, tick);
-        else await driver.pause(input.holdMs ?? 90);
-      } finally {
-        await driver.send("Input.dispatchKeyEvent", { type: "keyUp", ...keyEvent(input.code) });
-        trace.push({ tick: (await driver.readSnapshot())?.tick ?? tick, action: "key_up", key: key.code });
-      }
-    } else if (input.type === "chord") {
-      // Press modifier keys first so non-modifier keys receive active Shift/Ctrl/Alt bits regardless of input array order.
-      const deduped = [...new Set(input.codes)];
-      const codes = [
-        ...deduped.filter((code) => (keyModifierBits[code] ?? 0) !== 0),
-        ...deduped.filter((code) => (keyModifierBits[code] ?? 0) === 0),
-      ];
-      const pressed: string[] = [];
-      const computeModifiers = (held: readonly string[]): number => {
-        let bits = 0;
-        for (const heldCode of held) bits |= keyModifierBits[heldCode] ?? 0;
-        return bits;
-      };
-      let releaseError: unknown;
-      try {
-        for (const code of codes) {
-          pressed.push(code);
-          const key = keyEvent(code, computeModifiers(pressed));
-          await driver.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
-          trace.push({ tick: (await driver.readSnapshot())?.tick ?? tick, action: "key_down", key: key.code });
+        if (input.type === "chord" && (input.downMs || input.upMs)) {
+          await runTimedInput(scope, input, pointAt, ms => driver.pause(ms), () => {});
+        } else {
+          if (input.type === "chord" && input.at) scope.aim(pointAt(input.at.x, input.at.y));
+          await scope.keys.press(input.type === "key" ? [input.code] : input.codes, scope.signal);
+          if (input.until) await waitForReplayCondition(input.until, driver, before, tick);
+          else await driver.pause(input.holdMs ?? (input.type === "key" ? 90 : 120));
         }
-        if (input.until) await waitForReplayCondition(input.until, driver, before, tick);
-        else await driver.pause(input.holdMs ?? 120);
       } finally {
-        while (pressed.length > 0) {
-          const code = pressed.pop()!;
-          const key = keyEvent(code, computeModifiers(pressed));
-          try {
-            await driver.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
-            trace.push({ tick: (await driver.readSnapshot())?.tick ?? tick, action: "key_up", key: key.code });
-          } catch (err) {
-            releaseError ??= err;
-          }
-        }
+        await scope.finish();
       }
-      if (releaseError !== undefined) throw releaseError;
     } else if (input.type === "multiTap") {
       const coords: Array<{ x: number; y: number }> = [];
       for (const pt of input.points) {

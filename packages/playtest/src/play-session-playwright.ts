@@ -13,11 +13,11 @@ import { IN_PAGE_COLLECT_UI_CRAFT_FN } from "./ui-craft-audit.js";
 import { IN_PAGE_COLLECT_PURE_CANVAS_FN, IN_PAGE_COLLECT_UI_LAYOUT_FN } from "./ui-layout-audit.js";
 import {
   IN_PAGE_INSPECT_SCENE,
+  INSTALL_CONTROL_TRACE,
   IN_PAGE_SCAN_INTERACTIVE_ELEMENTS_FN,
   PlaytestSessionLifecycle,
   inPageReadPlaySessionSnapshot,
   parseInteractiveElements,
-  sleepWithAbort,
   type OpenInteractivePageParams,
   type PlaySessionPage,
   type PlaySessionReadbackKind,
@@ -84,26 +84,10 @@ async function dispatchTouchTapAtPoint(context: BrowserContext, page: Page, x: n
       touchPoints: [{ x, y, radiusX: 12, radiusY: 12, force: 1, id: 1 }],
     });
     await page.waitForTimeout(40);
-    await cdp.send("Input.dispatchTouchEvent", {
-      type: "touchEnd",
-      touchPoints: [],
-    });
   } finally {
-    await cdp.detach().catch(() => {});
-  }
-}
-
-async function setTouchEmulationSafe(context: BrowserContext, page: Page, enabled: boolean): Promise<void> {
-  const cdp = await context.newCDPSession(page);
-  try {
-    await cdp.send("Emulation.setTouchEmulationEnabled", {
-      enabled,
-      ...(enabled ? { maxTouchPoints: 5 } : {}),
-    });
-  } catch {
-    // Best-effort when toggling viewport mid-session
-  } finally {
-    await cdp.detach().catch(() => {});
+    try {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    } finally { await cdp.detach().catch(() => {}); }
   }
 }
 
@@ -353,6 +337,7 @@ async function openPlaywrightSessionPage(
       }
     });
     await context.addInitScript(IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN);
+    await context.addInitScript(INSTALL_CONTROL_TRACE);
     await context.addInitScript(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN);
     await context.addInitScript(IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN);
     const page = await context.newPage();
@@ -377,6 +362,12 @@ async function openPlaywrightSessionPage(
       throw new Error("Playtest session failed to load the sealed artifact");
     }
     signal.throwIfAborted();
+    const inputs = await context.newCDPSession(page);
+    let cancelInput: (() => void) | undefined;
+    await page.exposeFunction("__pmInputBlur", () => cancelInput?.());
+    await page.evaluate(() => {
+      window.addEventListener("blur", () => (window as unknown as { __pmInputBlur(): void }).__pmInputBlur());
+    });
     const evaluate = page.evaluate.bind(page) as PlaySessionPage["evaluate"];
     return {
       evaluate,
@@ -406,58 +397,28 @@ async function openPlaywrightSessionPage(
         if (opts.touch) await dispatchTouchTapAtPoint(context, page, x, y);
         else await page.mouse.click(x, y, { button: opts.button, clickCount: opts.doubleClick ? 2 : 1 });
       },
-      async drag({ x: sx, y: sy }, { x: ex, y: ey }, { steps, holdMs, touch, signal }) {
-        if (touch) {
-          const cdp = await context.newCDPSession(page);
-          let touchStarted = false;
-          try {
-            await cdp.send("Input.dispatchTouchEvent", {
-              type: "touchStart",
-              touchPoints: [{ x: sx, y: sy, radiusX: 12, radiusY: 12, force: 1, id: 1 }],
-            });
-            touchStarted = true;
-            for (let s = 1; s <= steps; s += 1) {
-              signal?.throwIfAborted();
-              const frac = s / steps;
-              await cdp.send("Input.dispatchTouchEvent", {
-                type: "touchMove",
-                touchPoints: [
-                  {
-                    x: Math.round(sx + (ex - sx) * frac),
-                    y: Math.round(sy + (ey - sy) * frac),
-                    radiusX: 12,
-                    radiusY: 12,
-                    force: 1,
-                    id: 1,
-                  },
-                ],
-              });
-              await sleepWithAbort(16, signal);
-            }
-            if (holdMs > 0) await sleepWithAbort(holdMs, signal);
-          } finally {
-            if (touchStarted) {
-              await cdp
-                .send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
-                .catch(() => {});
-            }
-            await cdp.detach().catch(() => {});
-          }
-        } else {
-          await page.mouse.move(sx, sy);
-          await page.mouse.down();
-          try {
-            await page.mouse.move(ex, ey, { steps });
-            if (holdMs > 0) await sleepWithAbort(holdMs, signal);
-          } finally {
-            await page.mouse.up().catch(() => {});
-          }
-        }
+      pointer: command => command.method === "Input.dispatchTouchEvent"
+        ? inputs.send(command.method, command.params)
+        : inputs.send(command.method, command.params),
+      async captureInputFrame() {
+        // The headless window can be wider than the emulated mobile viewport.
+        const size = page.viewportSize();
+        const shot = await inputs.send("Page.captureScreenshot", {
+          format: "png", fromSurface: true,
+          ...(size ? { clip: { x: 0, y: 0, ...size, scale: 1 } } : {}),
+        });
+        return Buffer.from(shot.data, "base64");
+      },
+      onInputBlur(cancel) {
+        cancelInput = cancel;
+        return () => { cancelInput = undefined; };
       },
       key: (code, down) => down ? page.keyboard.down(code) : page.keyboard.up(code),
       async setViewport(viewport) {
         await page.setViewportSize({ width: viewport.width, height: viewport.height });
-        await setTouchEmulationSafe(context, page, viewport.hasTouch);
+        await inputs.send("Emulation.setTouchEmulationEnabled", {
+          enabled: viewport.hasTouch, ...(viewport.hasTouch ? { maxTouchPoints: 5 } : {}),
+        });
       },
       capture: () =>
         page.screenshot(

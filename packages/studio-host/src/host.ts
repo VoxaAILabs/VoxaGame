@@ -1,3 +1,4 @@
+import { experienceReviewOptions } from "./host/turn-helpers/experience-review.js";
 import { generateTitlePosterOp } from "./host/title-poster.js";
 import { Local3dOps } from "./host/local-3d-ops.js";
 import type { Local3dApi, Local3dWorkerStart } from "@pressmake/protocol";
@@ -117,6 +118,8 @@ import {
   type HostCreatorSessionBridge,
 } from "./session/host-session-ops.js";
 import { listCreatorCheckpointsOp, restoreCreatorCheckpointOp } from "./session/named-checkpoints.js";
+import { previewTurnRestoreOp, submitTurnRestoreOp } from "./host/turn-restore.js";
+import type { PreviewTurnRestoreRequest, SubmitTurnRestoreRequest } from "./rpc.js";
 import { buildUnavailableCreatorSessionSnapshot, runPostCommitDraftHandoff } from "./session/post-commit-draft-handoff.js";
 import { createEnginePluginRegistry, type EnginePluginRegistry } from "./engine-plugins.js";
 import {
@@ -341,12 +344,14 @@ import {
   scheduleCreationReview,
   type AgentTurnVisualCriticConfig,
 } from "./host/turn-helpers/agent-turn.js";
+import { liveProgress, projectLiveProgress } from "./host/live-progress.js";
 import { CreationJobManager } from "./director/creation-job.js";
 import type { AssetProductionJobManager } from "./director/asset-production-jobs.js";
 import {
   cancelCreationJobOp,
   prewarmBlender,
   refreshCreationChecks,
+  emitLiveStageProgressForProjectOp,
   getCreationJobProgressOp,
   openOrGetAssetProductionJobManagerOp,
   pauseCreationJobOp,
@@ -493,6 +498,7 @@ export class StudioHost {
   private playSessionManager?: PlaySessionBackend;
   private playSessionManagerPromise: Promise<PlaySessionBackend> | undefined;
   private playSessionBuildsInFlight = 0;
+  private readonly draftPreviews = new WeakMap<ActiveTurnState, (source?: string) => void>();
   private readonly interactiveCandidates = new Map<string, InteractiveCandidate>();
   private readonly candidateTmpLeases = new Map<string, number>();
   private readonly deferredTmpDirCleanups = new Set<string>();
@@ -595,7 +601,18 @@ export class StudioHost {
   private readonly creatorSessionBridge: HostCreatorSessionBridge;
 
   constructor(options: StudioHostInitOptions) {
-    this.playtest = options.playtest;
+    const executor = options.playtest;
+    this.playtest = {
+      suiteVersion: executor.suiteVersion,
+      ...(executor.probeBoot ? { probeBoot: executor.probeBoot.bind(executor) } : {}),
+      run: params => {
+        const ctx = this.activeProject;
+        const job = ctx?.activeCreationJob;
+        if (!ctx || !job || !params.turnToken || job.turnToken !== params.turnToken ||
+            job.attemptId !== this.activeTurnCtx?.state.attemptId) return executor.run(params);
+        return liveProgress(job).duringTest(() => executor.run(params), () => this.pulseProgress(ctx, job));
+      },
+    };
     if (options.browserVerificationTransport) {
       this.browserVerificationTransport = options.browserVerificationTransport;
     }
@@ -925,8 +942,10 @@ export class StudioHost {
     protectedSourceRevs: Set<string>,
   ): Promise<void> {
     const job = await CreationJobManager.load(ctx.canonicalWorkspaceDir);
+    const receipt = job?.getReceipt();
     const list = new Set([
-      ...(job?.getReceipt().refinementFailures ?? []).flatMap(f => f.candidateSourceRev ? [f.candidateSourceRev] : []),
+      ...(receipt?.projectId === ctx.project.projectId && receipt.refinementDraft ? [receipt.refinementDraft.sourceRev] : []),
+      ...(receipt?.refinementFailures ?? []).flatMap(f => f.candidateSourceRev ? [f.candidateSourceRev] : []),
       ...(ctx.recentFailedCandidateSourceRevs ?? []),
       ...ctx.ledger.listRecentLockedCandidateSourceRevs(ctx.project.projectId),
       ...ctx.ledger.listRecentResumableCandidateSourceRevs(ctx.project.projectId),
@@ -975,12 +994,25 @@ export class StudioHost {
     };
   }
 
+  private pulseProgress(ctx: OpenProjectSession, job: NonNullable<OpenProjectSession["activeCreationJob"]>) {
+    if (ctx !== this.activeProject || job !== ctx.activeCreationJob || job.owner?.abortController.signal.aborted ||
+        this.closingProjects.has(ctx) || this.activeTurnCtx?.state.attemptId !== job.attemptId) return;
+    try {
+      emitLiveStageProgressForProjectOp(this.opsCtx, ctx, job.manager, { attemptId: job.attemptId });
+    } catch {
+      // Optional progress must never fail a tool or verification.
+    }
+  }
+
   private emit(
     event: SequencedStudioEvent["event"],
     attemptId?: string,
     turnToken?: string,
     source = this.activeProject,
   ): SequencedStudioEvent {
+    if (event.type === "live_stage_progress") {
+      event = { ...event, snapshot: projectLiveProgress(source, event.snapshot) };
+    }
     const wrapped: SequencedStudioEvent = {
       seq: ++this.eventSeq,
       projectId: source?.project.projectId ?? null,
@@ -995,6 +1027,16 @@ export class StudioHost {
         fn(wrapped);
       } catch {
         // Isolate subscriber errors from host state machine
+      }
+    }
+    const job = source?.activeCreationJob;
+    if (source && job && job.attemptId === attemptId && (!turnToken || job.turnToken === turnToken) &&
+        this.activeTurnCtx?.state.attemptId === attemptId && !this.activeTurnCtx?.state.sqlCommitted &&
+        (event.type === "tool_started" || event.type === "tool_finished" || event.type === "ai_repair_started")) {
+      try {
+        if (liveProgress(job).observe(event, job)) this.pulseProgress(source, job);
+      } catch {
+        // Isolate telemetry from the creator session.
       }
     }
     return wrapped;
@@ -1418,7 +1460,8 @@ export class StudioHost {
         !opened.needsRepair &&
         !opened.busyByOtherProcess &&
         projRow &&
-        projRow.pointers.previewRev === null
+        projRow.pointers.previewRev === null &&
+        !opened.ledger.hasInterruptedAuthor(opened.project.projectId)
       ) {
         void this.ensureV1Bootstrapped({ projectId: opened.project.projectId }).catch(() => {
           // Reflected in authoritative ledger/events
@@ -1426,7 +1469,8 @@ export class StudioHost {
       }
 
       const snap = await this.getProjectState();
-      if (snap.pointers.previewRev && !opened.needsRepair && !opened.busyByOtherProcess) {
+      if (snap.pointers.previewRev && !opened.needsRepair && !opened.busyByOtherProcess &&
+          !opened.ledger.hasInterruptedAuthor(opened.project.projectId)) {
         const saved = await CreationJobManager.load(opened.canonicalWorkspaceDir).catch(() => null);
         if (saved?.getReceipt().checkpoint) {
           scheduleCreationReview(this.opsCtx, this.activeProject, saved);
@@ -1520,7 +1564,7 @@ export class StudioHost {
 
   resumeCreationJob(rawReq: ResumeCreationJobRequest): Promise<CreationJobControlResult> {
     return this.trackMaintenanceOp(this.requireProject(), ({ signal }) =>
-      resumeCreationJobOp(this.opsCtx, rawReq, signal, (manager, stage, ctx) => {
+      resumeCreationJobOp(this.opsCtx, rawReq, signal, (manager, stage, ctx, retryRunId) => {
         const receipt = manager.getReceipt();
         const base = this.resolveCurrentSourceRev(ctx);
         if (receipt.checkpoint) {
@@ -1528,6 +1572,14 @@ export class StudioHost {
           if (base.revision !== saved.revision || base.casVersion !== saved.casVersion ||
               ctx.ledger.getRevision(receipt.projectId, base.revision)?.artifactDigestHex !== saved.artifactDigestHex) {
             throw new LedgerConflictError("Paused creation checkpoint is stale");
+          }
+          if (retryRunId) {
+            if (receipt.refinementRetryRunId !== retryRunId || ctx.backgroundReview || signal.aborted) {
+              throw new LedgerConflictError("Refinement retry superseded");
+            }
+            scheduleCreationReview(this.opsCtx, ctx, manager, { retryRunId });
+            if (!ctx.backgroundReview) throw new LedgerConflictError("Refinement retry did not start");
+            return Promise.resolve(manager.buildLiveStageProgressSnapshot());
           }
           return manager.resumeJob().then(() => {
             scheduleCreationReview(this.opsCtx, ctx, manager);
@@ -1560,8 +1612,11 @@ export class StudioHost {
   }
 
   getCreationJobProgress(rawReq?: GetCreationJobProgressRequest): Promise<LiveStageProgressSnapshot | null> {
-    return this.trackMaintenanceOp(this.requireProject(), ({ signal }) =>
-      getCreationJobProgressOp(this.opsCtx, rawReq, signal));
+    const ctx = this.requireProject();
+    return this.trackMaintenanceOp(ctx, async ({ signal }) => {
+      const snapshot = await getCreationJobProgressOp(this.opsCtx, rawReq, signal);
+      return snapshot && projectLiveProgress(ctx, snapshot);
+    });
   }
 
   private async closeProjectUnlocked(): Promise<void> {
@@ -1703,7 +1758,7 @@ export class StudioHost {
     }
     const proj = ctx.ledger.getProject(ctx.project.projectId);
     if (!proj) throw new Error("Project missing from ledger");
-    if (proj.pointers.previewRev !== null) {
+    if (proj.pointers.previewRev !== null || ctx.ledger.hasInterruptedAuthor(req.projectId)) {
       return null;
     }
     if (this.bootstrapPromise) {
@@ -1767,6 +1822,8 @@ export class StudioHost {
       pointers,
       syncState: sync,
       bootstrapState,
+      ...(pointers.previewRev === null && ctx.ledger.hasInterruptedAuthor(projectMeta.projectId)
+        ? { interruptedBeforeV1: true } : {}),
       busyByOtherProcess,
       needsRepair: ctx.needsRepair,
       ...(ctx.repairReason ? { repairReason: ctx.repairReason } : {}),
@@ -2217,7 +2274,8 @@ export class StudioHost {
         return false;
       }
       const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
-      return sync?.activeAttemptId === candidate.attemptId && sync.activeOwnerPid === process.pid &&
+      return (!candidate.checkpoint || this.matchesCheckpoint(ctx, candidate.attemptId, candidate, candidate.seed, candidate.sceneId) === true) &&
+        sync?.activeAttemptId === candidate.attemptId && sync.activeOwnerPid === process.pid &&
         (sync.previewRev ?? 0) === revision && sync.casVersion === candidate.casVersion &&
         sync.workerEpoch === candidate.workerEpoch;
     };
@@ -2413,20 +2471,7 @@ export class StudioHost {
     items: ChatHistoryItem[];
     adapterKind: string;
     revision: number;
-    interruptedTurn?: {
-      attemptId: string;
-      kind: "create" | "edit";
-      status: "cancelled" | "failed" | "rejected";
-      baseRevision: number;
-      baseCasVersion?: number;
-      baseSourceRev?: string;
-      candidateSourceRev?: string;
-      prompt: string;
-      errorCode?: string;
-      errorMessage?: string;
-      startedAt: string;
-      finishedAt?: string;
-    };
+    interruptedTurn?: import("@pressmake/protocol").InterruptedTurnSummary;
   }> {
     const res = await getChatHistoryOp(this.opsCtx, rawReq);
     const items = res.items.map((item) => item.role === "user" ? item : {
@@ -2483,6 +2528,14 @@ export class StudioHost {
     }));
   }
 
+  previewTurnRestore(req: PreviewTurnRestoreRequest) {
+    return previewTurnRestoreOp(this.opsCtx, req);
+  }
+
+  submitTurnRestore(req: SubmitTurnRestoreRequest) {
+    return submitTurnRestoreOp(this.opsCtx, req);
+  }
+
   async submitRollback(
     rawReq: SubmitRollbackRequest,
     turnOpts?: { turnToken?: string },
@@ -2497,6 +2550,11 @@ export class StudioHost {
     const proj = ctx.ledger.getProject(ctx.project.projectId);
     if (!proj) throw new Error("Project missing from ledger");
 
+    // A stale undo/redo must not even cancel an unrelated background review.
+    // The writer rechecks both fields and the live workspace at apply time.
+    if (proj.pointers.previewRev !== req.expectedRevision || proj.pointers.casVersion !== req.expectedCasVersion) {
+      throw new LedgerConflictError("Revision or CAS changed before rollback");
+    }
     const turnToken = req.turnToken ?? turnOpts?.turnToken;
     const t0 = performance.now();
     let verifyAndSqlMs = 0;
@@ -2729,6 +2787,11 @@ export class StudioHost {
     return markRevisionPublishedOp(this.opsCtx, rawReq, expectedTargetKey);
   }
 
+  async manageProjectExtension(req: import("./host/project-extensions.js").ProjectExtensionRequest) {
+    const { manageProjectExtensionOp } = await import("./host/project-extensions.js");
+    return manageProjectExtensionOp(this.opsCtx, req);
+  }
+
   listInstalledPlugins(rawReq?: ListInstalledPluginsRequest): Promise<DiscoverPluginManifestsResult> {
     return listInstalledPluginsOp(this.opsCtx, rawReq);
   }
@@ -2872,6 +2935,7 @@ export class StudioHost {
 
   playtestCandidateWorkspace(params: {
     candidateWorkspaceDir: string;
+    expectedCandidateSourceRev?: string;
     seed?: number;
     sceneId?: string;
     viewports?: readonly ViewportId[];
@@ -2967,6 +3031,7 @@ export class StudioHost {
   }
 
   private isCandidatePinned(candidate: InteractiveCandidate): boolean {
+    if (candidate.checkpoint) return true;
     if ((this.candidateTmpLeases.get(candidate.tmpDir) ?? 0) > 0) return true;
     for (const psTmpDir of this.playSessionTmpDirs.values()) {
       if (psTmpDir === candidate.tmpDir) return true;
@@ -3105,6 +3170,8 @@ export class StudioHost {
     if (sync?.activeAttemptId !== active.state.attemptId || sync.activeOwnerPid !== process.pid || sync.casVersion !== candidate.casVersion ||
         sync.workerEpoch !== candidate.workerEpoch) return null;
 
+    this.draftPreviews.get(active.state)?.(candidate.artifact.builtFromSourceRev);
+
     // Clear stale candidates belonging to a prior turn or project session
     for (const [existingId, existing] of this.interactiveCandidates) {
       const currentScope = existing.ctx === ctx && existing.projectSessionId === ctx.projectSessionId &&
@@ -3121,12 +3188,34 @@ export class StudioHost {
     const profile = ctx.ledger.getProjectPolicy(ctx.project.projectId)?.profile ?? ctx.engine.playtestProfile(ctx.project);
     const seed = candidate.seed ?? profile.defaultSeed;
     const sceneId = candidate.sceneId ?? profile.defaultSceneId;
+    // A watcher may have built a newer working head while the full test was
+    // running. Keep the frozen build independently addressable until settlement.
+    const job = ctx.activeCreationJob;
+    const checkpoint = candidate.verified && !sync.previewRev && job?.attemptId === active.state.attemptId &&
+      job.turnToken === candidate.turnToken
+      ? this.matchesCheckpoint(ctx, active.state.attemptId, candidate, seed, sceneId) : undefined;
+    const bindCheckpoint = (id: string | null) => {
+      if (checkpoint === undefined || !job) return;
+      const progress = liveProgress(job);
+      if (id === null && progress.checkpointCandidateId && this.interactiveCandidates.has(progress.checkpointCandidateId)) return;
+      progress.checkpointCandidateId = id;
+      this.pulseProgress(ctx, job);
+    };
+    if (checkpoint === false) {
+      bindCheckpoint(null);
+      return null;
+    }
     const latest = this.getLatestInteractiveCandidate(ctx);
     const same = [...this.interactiveCandidates.values()].find((entry) =>
       entry.artifact.artifactDigestHex === candidate.artifact.artifactDigestHex &&
+      entry.artifact.builtFromSourceRev === candidate.artifact.builtFromSourceRev &&
       entry.sourceRevocationSignal === candidate.sourceRevocationSignal &&
       entry.seed === seed && entry.sceneId === sceneId);
     if (same) {
+      if (checkpoint) {
+        same.checkpoint = true;
+        bindCheckpoint(same.id);
+      }
       if (same === latest) same.order = Math.max(same.order, candidate.order);
       if (candidate.emitPreviewReady !== false && (!same.previewReadyEmitted || (candidate.verified && !same.verified))) {
         same.previewReadyEmitted = true;
@@ -3136,7 +3225,10 @@ export class StudioHost {
       }
       return null;
     }
-    if ((latest && latest.order >= candidate.order) || !this.makeRoomForCandidate(candidate.artifact.manifest.totalBytes)) return null;
+    if ((!checkpoint && latest && latest.order >= candidate.order) || !this.makeRoomForCandidate(candidate.artifact.manifest.totalBytes)) {
+      bindCheckpoint(null);
+      return null;
+    }
 
     const id = randomUUID();
     const shouldEmitPreviewReady = candidate.emitPreviewReady !== false;
@@ -3149,7 +3241,9 @@ export class StudioHost {
       ctx,
       id,
       previewReadyEmitted: shouldEmitPreviewReady,
+      ...(checkpoint ? { checkpoint: true } : {}),
     });
+    bindCheckpoint(id);
 
     if (shouldEmitPreviewReady) {
       this.emit(
@@ -3164,6 +3258,30 @@ export class StudioHost {
       );
     }
     return id;
+  }
+
+  private matchesCheckpoint(
+    ctx: OpenProjectSession,
+    attemptId: string,
+    candidate: BuiltInteractiveCandidate & { casVersion: number; workerEpoch: number },
+    seed: number,
+    sceneId: string,
+  ): boolean | undefined {
+    try {
+      const pointer = ctx.ledger.getCreationPointers(ctx.project.projectId, attemptId).playableCheckpoint;
+      // A separate verified working head is still a normal draft.
+      if (!pointer || (pointer.artifactDigestHex !== candidate.artifact.artifactDigestHex &&
+          pointer.sourceRev !== candidate.artifact.builtFromSourceRev)) return undefined;
+      if (!candidate.artifact.builtFromSourceRev) return false;
+      const frozen = ctx.ledger.interruptedPlayable(ctx.project.projectId, attemptId, candidate.artifact.builtFromSourceRev);
+      if (!frozen || frozen.sessionId !== ctx.projectSessionId || frozen.baseRevision !== 0 ||
+          frozen.casVersion !== candidate.casVersion || frozen.workerEpoch !== candidate.workerEpoch ||
+          frozen.artifactDigestHex !== candidate.artifact.artifactDigestHex) return false;
+      const evidence = ctx.ledger.getEvidence(frozen.evidenceId);
+      return evidence?.seed === seed && evidence.startSceneId === sceneId;
+    } catch {
+      return false;
+    }
   }
 
   private offerInteractiveCandidate(
@@ -3465,6 +3583,24 @@ export class StudioHost {
     rawReq: SubmitAgentTurnRequest,
     turnOpts?: Parameters<typeof submitAgentTurnOp>[2],
   ): Promise<TurnExecutionResult> {
+    // A replay must not reauthorize media from an old prompt before the
+    // orchestrator rechecks the sealed source and exact CAS under its lease.
+    if (rawReq?.resumeFromCandidateSourceRev && rawReq.resumeCandidateBaseline && this.activeProject &&
+        this.activeProject.project.projectId === rawReq.projectId &&
+        (!rawReq.projectSessionId || this.activeProject.projectSessionId === rawReq.projectSessionId)) {
+      const ctx = this.activeProject;
+      const requested = rawReq.resumeCandidateBaseline;
+      const prior = ctx.ledger.getFailedCandidate(ctx.project.projectId, requested.attemptId, rawReq.resumeFromCandidateSourceRev);
+      if (!prior || ctx.ledger.hasNewerAuthor(ctx.project.projectId, requested.attemptId) ||
+          prior.baseSourceRev !== requested.baseSourceRev || prior.baseRevision !== requested.baseRevision ||
+          prior.baseCasVersion !== requested.baseCasVersion) {
+        return Promise.resolve({
+          attemptId: requested.attemptId, committed: false,
+          keptRevision: ctx.ledger.getProjectSyncState(ctx.project.projectId)?.previewRev ?? null,
+          errorCode: "STALE_FAILURE_CANDIDATE", errorMessage: "The saved draft or its media permissions changed.",
+        });
+      }
+    }
     return submitAgentTurnOp(this.opsCtx, rawReq, turnOpts).catch(throwVisibleTurnError);
   }
 
@@ -3828,13 +3964,15 @@ export class StudioHost {
       ...(this.externalStagingBaseDir ? { externalStagingBaseDir: this.externalStagingBaseDir } : {}),
       playtest: {
         suiteVersion: this.playtest.suiteVersion,
-        run: async (p) => {
+        run: async (p, sealedDesign) => {
           assertCurrent?.();
           if (params.requireReviewedEvidence) {
             throw new Error("Reviewed playtest evidence could not be verified and relocated for publication.");
           }
+          // Never accept a cached or caller-supplied audio grant.
+          const { experienceReviewRequest: _previousReview, ...play } = p;
           const result = await this.playtest.run({
-            ...p,
+            ...play, ...(!p.fastSmoke && sealedDesign ? experienceReviewOptions(ctx, sealedDesign) : {}),
             ...(params.turnToken ? { turnToken: params.turnToken } : {}),
           });
           assertCurrent?.();
@@ -3933,6 +4071,12 @@ export class StudioHost {
         },
         {
           signal: abortController.signal,
+          ...(isCreatorVisibleExecute ? {
+            registerDraftPreview: (notify: (source?: string) => void) => {
+              this.draftPreviews.set(turnState, notify);
+              return () => { this.draftPreviews.delete(turnState); };
+            },
+          } : {}),
           ...(params.expectedLiveSourceRev ? { expectedLiveSourceRev: params.expectedLiveSourceRev } : {}),
           verifyActiveWorkspace: (baseline) =>
             verifyActiveWorkspaceOp(
@@ -3942,6 +4086,7 @@ export class StudioHost {
               params.manualEdits,
             ),
           ...(params.metadataOnly ? { metadataOnly: true } : {}),
+          ...(params.restoreTurn ? { restoreTurn: params.restoreTurn } : {}),
           ...(params.verifyCandidateArtifact ? { verifyCandidateArtifact: params.verifyCandidateArtifact } : {}),
           ...(params.applyReadyDirectorArtwork ? { applyReadyDirectorArtwork: params.applyReadyDirectorArtwork } : {}),
           ...(params.approvedPlanContext ? { approvedPlanContext: params.approvedPlanContext } : {}),

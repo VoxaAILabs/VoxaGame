@@ -144,6 +144,7 @@ export class CreationTimer {
 
 export const StageExecutionReceiptSchema = z
   .object({
+    refinementDispatch: z.enum(["codex_isolation_unavailable", "unconfirmed"]).optional(),
     timing: CreationTimingSchema.optional(),
     continuity: z.enum(["continued", "fresh", "revision_changed", "isolation_changed", "tools_changed",
       "workspace_changed", "provider_changed", "fork_declined", "missing_identity"]).optional(),
@@ -236,6 +237,7 @@ export type ActiveAssetJobSnapshot = z.infer<typeof ActiveAssetJobSnapshotSchema
 
 export const LiveStageProgressSnapshotSchema = z
   .object({
+    refinementBlocker: z.literal("codex_isolation_unavailable").optional(),
     jobId: z.string().trim().min(1).max(120),
     depthMode: CreationDepthModeSchema,
     activeStage: DeepCreationStageIdSchema.optional(),
@@ -262,6 +264,12 @@ export const LiveStageProgressSnapshotSchema = z
     totalTokens: SafeNonNegativeIntSchema.optional(),
     stageReceipts: z.array(StageExecutionReceiptSchema).max(32),
     activeAssetJobs: z.array(ActiveAssetJobSnapshotSchema).max(64),
+    /** Ephemeral observations. Neither grants preview access nor denotes a saved revision. */
+    previewActivity: z.object({
+      testing: z.boolean(),
+      // Absent before freeze, null if the frozen artifact has no live preview handle.
+      checkpointCandidateId: z.string().uuid().nullable().optional(),
+    }).strict().optional(),
     elapsedMs: SafeNonNegativeIntSchema,
     estimatedCostUsd: z.number().finite().nonnegative(),
     paused: z.boolean(),

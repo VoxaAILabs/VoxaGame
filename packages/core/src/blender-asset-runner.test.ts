@@ -335,6 +335,48 @@ fi
     120_000,
   );
 
+  it("exports authored simple materials through every LOD and preserves explicit shader colors", async ctx => {
+    if (process.platform !== "darwin" || !(await discoverBlenderCli()).compatible) return ctx.skip();
+    const workspaceDir = await makeTempDir("pm-materials-");
+    const executor = createLocalBlenderExecutor({ maxConcurrency: 1 });
+    try {
+      const capability = await executor.probeCapabilities({ verifySandbox: true });
+      expect(capability.sandboxMode).toBe("os-sandbox-verified");
+      const scriptSource = [
+        "import bpy",
+        "for i in range(3):",
+        "    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.3, location=(i,0,0))",
+        "    mat = bpy.data.materials.new('finish' + str(i))",
+        "    mat.diffuse_color = (0.12 + 0.3 * i, 0.46, 0.21, 1)",
+        "    mat.roughness = 0.24",
+        "    mat.metallic = 0.32",
+        "    if i == 2:",
+        "        mat.use_nodes = True",
+        "        mat.node_tree.nodes.get('Principled BSDF').inputs['Base Color'].default_value = (0.63, 0.54, 0.87, 1)",
+        "    bpy.context.object.data.materials.append(mat)",
+      ].join("\n");
+      const receipt = await executor.runAssetJob({
+        jobId: "finish-test", slotId: "finish", mode: "sandboxed-script", seed: 16,
+        originMode: "strict-original", scriptSourceSha256: sha256Hex(scriptSource),
+        wallClockLimitSec: 60, maxOutputBytes: 16 * 1024 * 1024, offlineOnly: true,
+      }, { workspaceDir, scriptSource, outputRelDir: "assets/finish" });
+      expect(receipt.status, receipt.errorMessage).toBe("completed");
+      expect(receipt.lodEntries).toHaveLength(3);
+      const { io } = await createConfiguredNodeIO(false);
+      for (const file of [receipt.rawGlbRelPath!, ...receipt.lodEntries.map(entry => entry.glbRelPath)]) {
+        const doc = await readOptimizationDocument(io, await readFile(path.join(workspaceDir, file)));
+        const colors = doc.getRoot().listMaterials().map(material =>
+          material.getBaseColorFactor().map(channel => Number(channel.toFixed(5))));
+        expect(colors).toEqual(expect.arrayContaining([[0.12, 0.46, 0.21, 1], [0.42, 0.46, 0.21, 1], [0.63, 0.54, 0.87, 1]]));
+        if (file === receipt.rawGlbRelPath) {
+          const finish = doc.getRoot().listMaterials().find(m => m.getName() === "finish0")!;
+          expect(finish.getMetallicFactor()).toBeCloseTo(0.32);
+          expect(finish.getRoughnessFactor()).toBeCloseTo(0.24);
+        }
+      }
+    } finally { executor.close(); }
+  });
+
   it(
     "enforces strict security rejections with zero workspace writes (library-only fail-closed, malicious AST, symlink escape, external glTF URI, timeout/cancel)",
     async () => {

@@ -41,7 +41,6 @@ import {
   type PressMakeCloudDesktopBridgePhase2Complete,
 } from "@pressmake/cloud-contract";
 import type {
-  BuiltArtifact,
   CodingRunRequest,
   CodingRunResult,
   CodingStageRoutingContext,
@@ -50,7 +49,6 @@ import type {
   ImageAssetGenerationOutcome,
   LiveStageProgressSnapshot,
   PlaytestEvidence,
-  PlaytestProfile,
   ProjectMeta,
   RuntimeEvent,
   SessionSnapshot,
@@ -171,6 +169,8 @@ export const IPC_CHANNELS = {
   createStatefulShareBundle: "pressmake:createStatefulShareBundle",
   importShareFeedback: "pressmake:importShareFeedback",
   submitRollback: "pressmake:submitRollback",
+  previewTurnRestore: "pressmake:previewTurnRestore",
+  submitTurnRestore: "pressmake:submitTurnRestore",
   importAndAdoptLocalAsset: "pressmake:importAndAdoptLocalAsset",
   adoptVerifiedAssetToSession: "pressmake:adoptVerifiedAssetToSession",
   submitAgentTurn: "pressmake:submitAgentTurn",
@@ -233,6 +233,7 @@ export const IPC_CHANNELS = {
   exportGodotDesktop: "pressmake:exportGodotDesktop",
   getGameServicesConfig: "pressmake:getGameServicesConfig",
   setGameServicesOptIn: "pressmake:setGameServicesOptIn",
+  manageProjectExtension: "pressmake:manageProjectExtension",
   listInstalledPlugins: "pressmake:listInstalledPlugins",
   getAppUpdateState: "pressmake:updater:getState",
   checkForAppUpdates: "pressmake:checkForAppUpdates",
@@ -981,6 +982,8 @@ export interface MainToWorkerRpcRequest {
     | "createStatefulShareBundle"
     | "importShareFeedback"
     | "submitRollback"
+    | "previewTurnRestore"
+    | "submitTurnRestore"
     | "importAndAdoptLocalAsset"
     | "adoptVerifiedAssetToSession"
     | "submitAgentTurn"
@@ -1042,6 +1045,7 @@ export interface MainToWorkerRpcRequest {
     | "resolveCloudCover"
     | "prepareSealedArtifactForCloudPublish"
     | "markRevisionPublished"
+    | "manageProjectExtension"
     | "listInstalledPlugins"
     | "duplicateProject"
     | "listWorkspaceFiles"
@@ -1231,15 +1235,7 @@ export interface WorkerToMainPlaytestRun {
   type: "run_playtest";
   runId: string;
   turnToken?: string;
-  params: {
-    artifact: BuiltArtifact;
-    profile: PlaytestProfile;
-    seed: number;
-    startSceneId: string;
-    evidenceOutputDir: string;
-    evidenceBaseDir?: string;
-    fastSmoke?: boolean;
-  };
+  params: Omit<Parameters<import("@pressmake/core").PlaytestExecutor["run"]>[0], "signal" | "turnToken">;
 }
 
 export interface WorkerToMainPlaytestCancel {

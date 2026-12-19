@@ -101,6 +101,8 @@ import {
   SubmitManualFileEditRequestSchema,
   SubmitPlanTurnRequestSchema,
   SubmitRollbackRequestSchema,
+  PreviewTurnRestoreRequestSchema,
+  SubmitTurnRestoreRequestSchema,
   SubmitTuningSaveRequestSchema,
   SynthesizeProceduralAudioRequestSchema,
   UndoEditCommandRequestSchema,
@@ -1280,6 +1282,14 @@ export function registerDesktopIpc(params: {
         info.baseUrl !== parsed.origin || info.origin !== parsed.origin) {
       throw new Error("Rejected draft preview origin or project session");
     }
+    // Pending origins may load code before the renderer confirms the frame.
+    // Admit only the exact candidate and base requested by this Workbench.
+    if (req.deferActivation && (!req.candidateId || info.candidateId !== req.candidateId ||
+        info.draftId !== req.candidateId || !info.turnToken || !Number.isSafeInteger(info.draftGeneration) ||
+        info.draftGeneration < 1 || !info.bridgeNonce || !/^[a-f0-9]{64}$/.test(info.artifactDigestHex) ||
+        (req.expectedBaseRevision !== undefined && (info.baseRevision ?? 0) !== req.expectedBaseRevision))) {
+      throw new Error("Rejected mismatched draft preview candidate");
+    }
     latestPreviewPublished = requestSequence;
     if (req.deferActivation) {
       pendingPreview = { origin: info.origin, draftGeneration: info.draftGeneration, expiresAt: Date.now() + 30_000 };
@@ -1417,6 +1427,14 @@ export function registerDesktopIpc(params: {
     return params.worker.call("importShareFeedback", { ...req, projectSessionId }, 30_000);
   });
 
+  handle(IPC_CHANNELS.previewTurnRestore, (_ev, rawReq) => {
+    const req = PreviewTurnRestoreRequestSchema.parse(rawReq);
+    return params.worker.call("previewTurnRestore", { ...req, projectSessionId: currentSessionFor(req) });
+  });
+  handle(IPC_CHANNELS.submitTurnRestore, (_ev, rawReq) => {
+    const req = SubmitTurnRestoreRequestSchema.parse(rawReq);
+    return params.worker.call("submitTurnRestore", { ...req, projectSessionId: currentSessionFor(req) });
+  });
   handle(IPC_CHANNELS.submitRollback, (_ev, rawReq) => {
     const req = SubmitRollbackRequestSchema.parse(rawReq);
     const projectSessionId = currentSessionFor(req);
@@ -2622,6 +2640,14 @@ export function registerDesktopIpc(params: {
       }
     }
     return gameServicesStatus(projectSessionId);
+  });
+
+  handle(IPC_CHANNELS.manageProjectExtension, async (event, rawReq) => {
+    const { manageNativeProjectExtension } = await import("./project-extensions.js");
+    return trackMutatingTurn(() => manageNativeProjectExtension(rawReq, params.mainWindow, dialog, params.worker, scope => {
+      assertTrustedTopLevelSender(event);
+      currentSessionFor(scope);
+    }));
   });
 
   handle(IPC_CHANNELS.listInstalledPlugins, async (_ev, rawReq) => {

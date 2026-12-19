@@ -29,3 +29,4 @@ export {
   type TerminalProbeSession,
 } from "./terminal-probe.js";
 export * from "./visual-review-evidence.js";
+export * from "./experience-review.js";

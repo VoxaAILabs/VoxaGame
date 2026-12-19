@@ -75,6 +75,7 @@ function provenanceOf(report) {
     const keys = ["sourceHead", "sourceDirty", "model", "effort", "externalMedia", "maxRepairRounds",
       "timeoutMinutes", "directionHash", "caseHash", "promptHash"];
     if (owned(report, "creationFlow")) keys.push("creationFlow");
+    if (owned(report, "reviewPolicy")) keys.push("reviewPolicy");
     if (!hex(declared.inputHash, 64) || !keys.every(k => owned(report, k)) ||
         hash(canon(Object.fromEntries(keys.map(k => [k, report[k]])))) !== declared.inputHash)
       inconsistent.push("inputHash");

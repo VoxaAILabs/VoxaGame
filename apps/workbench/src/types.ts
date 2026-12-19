@@ -450,6 +450,7 @@ export interface StudioProjectSnapshot {
   pointers: ProjectPointers;
   syncState: ProjectSyncState;
   bootstrapState: "uninitialized" | "bootstrapping_v1" | "ready" | "needs_repair";
+  interruptedBeforeV1?: boolean;
   busyByOtherProcess: boolean;
   needsRepair: boolean;
   repairReason?: string;
@@ -626,7 +627,41 @@ export interface RevisionEvidenceResponse {
   auditFrames?: Array<{ name: string; dataUrl: string; tick: number }>;
 }
 
+export interface PreviewTurnRestoreRequest {
+  projectId: string;
+  projectSessionId: string;
+  revision: number;
+  sourceRev: string;
+  expectedRevision: number;
+  expectedCasVersion: number;
+  expectedSourceRev: string;
+}
+
+export type TurnRestoreConflict = {
+  status: "blocked";
+  reason: "lineage" | "stale" | "busy" | "snapshot" | "overlap" | "dependency" | "workspace" | "unchanged";
+  paths: string[];
+  revisions?: number[];
+};
+
+export interface TurnRestorePlan {
+  status: "ready";
+  direction: "undo" | "redo";
+  turnRevision: number;
+  baseRevision: number;
+  files: Array<{ path: string; action: "add" | "replace" | "remove" }>;
+  reviewDigest: string;
+}
+
 export interface RevisionDiffSummary {
+  origin?: {
+    attemptId: string;
+    kind: "create" | "edit" | "tune_apply" | "adopt_asset" | "rollback";
+    baseCasVersion: number;
+    turnStartRevision?: number;
+    refinementRound?: number;
+    chatHeadId?: string;
+  };
   revision: RevisionRecord;
   previousRevision: RevisionRecord | null;
   configValues: Record<string, number | boolean>;
@@ -993,6 +1028,9 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     projectSessionId?: string;
     feedback: PlaytestShareFeedback | string;
   }): Promise<ImportShareFeedbackResponse>;
+  previewTurnRestore?(req: PreviewTurnRestoreRequest): Promise<TurnRestoreConflict | TurnRestorePlan>;
+  submitTurnRestore?(req: PreviewTurnRestoreRequest & { reviewDigest: string; turnToken: string }):
+    Promise<TurnRestoreConflict | { status: "executed"; result: TurnExecutionResult }>;
   submitRollback(req: {
     projectId: string;
     projectSessionId: string;

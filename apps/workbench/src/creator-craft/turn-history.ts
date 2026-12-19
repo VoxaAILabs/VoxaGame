@@ -4,6 +4,12 @@ import { formatCompactTokens, type StreamNote, type TurnTimelineStep } from "../
 import type { StudioProjectSnapshot } from "../types.js";
 import { formatStreamDuration } from "./stream-chrome.js";
 
+/** Match tool receipts. Phase, build and test rows belong to the expandable trace. */
+export function toolStepCount(steps: readonly TurnTimelineStep[], reported = 0): number {
+  const tools = steps.filter(step => step.kind === "tool" && !step.id.startsWith("audio-notice:"));
+  return Math.max(reported, tools.length);
+}
+
 export function traceMetrics(seconds: number, live: boolean, steps: number, tokens?: number): string {
   return [
     (live || seconds > 0) && formatStreamDuration(seconds, live),
@@ -57,22 +63,18 @@ export function progressMatchesProject(progress: ProgressReading, project: Studi
   return !digest || progressMatchesRevisionArtifact(progress, digest);
 }
 
-// Visible chat entries have their own IDs. Prefer exact session leaves, then
-// match the ledger's first-line summary in reverse chronological order.
+// A repeated prompt or summary cannot establish ownership of a revision.
+// Inherited leaves are ambiguous too. Keep those results as standalone versions.
 export function pairReplies(revisions: readonly RevisionRecord[], history: readonly ChatHistoryItem[]) {
-  const replies = history.filter(item => item.role === "assistant").reverse();
   const results = new Map<string, RevisionRecord>();
-  const summaries = new Map(replies.map(item => [item.id, item.text.trim().split("\n", 1)[0]!.slice(0, 140).trim()]));
-  const remaining = [...revisions].sort((a, b) => b.revision - a.revision).filter(rev => {
-    const reply = replies.find(item => item.id === rev.piActiveLeafId);
-    if (!reply || results.has(reply.id)) return true;
-    results.set(reply.id, rev);
-    return false;
-  });
-  for (const rev of remaining) {
-    const reply = replies.find(item => !results.has(item.id) &&
-      summaries.get(item.id) === rev.summary.trim());
-    if (reply) results.set(reply.id, rev);
+  const leaves = new Map<string, RevisionRecord | null>();
+  for (const rev of revisions) {
+    const id = rev.piActiveLeafId;
+    if (id) leaves.set(id, leaves.has(id) ? null : rev);
+  }
+  for (const item of history) {
+    const rev = leaves.get(item.id);
+    if (rev && item.role === "assistant") results.set(item.id, rev);
   }
   return results;
 }

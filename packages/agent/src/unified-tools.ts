@@ -1,4 +1,4 @@
-import { renderCreationRules, type CreationDepthMode } from "@pressmake/protocol";
+import { blockedMediaKinds, proceduralAudioBlocked, renderCreationRules, type CreationDepthMode } from "@pressmake/protocol";
 import type {
   CodexDynamicToolSpec,
   UnifiedHostToolCallbacks,
@@ -21,7 +21,7 @@ export const UNIFIED_TOOL_NAMES = QUARANTINED_UNIFIED_TOOL_NAMES;
 
 export type UnifiedToolName = (typeof UNIFIED_TOOL_NAMES)[number];
 
-export type ContextToolAction = "stage_context" | "blender_status" | "blender_capabilities" | "art_kit_list";
+export type ContextToolAction = "describe_action" | "stage_context" | "blender_status" | "blender_capabilities" | "art_kit_list";
 
 export type AssetReadOnlyAction =
   | "library_search"
@@ -55,6 +55,7 @@ export type GodotToolAction = "status" | "run_headless" | "export_web";
 
 export const CONTEXT_TOOL_ACTIONS: readonly ContextToolAction[] = [
   "stage_context",
+  "describe_action",
   "blender_status",
   "blender_capabilities",
   "art_kit_list",
@@ -141,6 +142,7 @@ export type UnifiedToolAvailability = {
     | (Partial<Record<keyof UnifiedHostToolCallbacks, unknown>> & {
         godot?: { probeStatus?: unknown; runHeadless?: unknown; exportWeb?: unknown } | undefined;
         toolSurface?: HostToolSurface | undefined;
+        audioProviders?: UnifiedHostToolCallbacks["audioProviders"];
       })
     | undefined;
 };
@@ -181,7 +183,7 @@ export function buildUnifiedHostTools<T extends UnifiedToolAvailability>(ctx: T)
 }
 
 function isProceduralAudioProvider(info: UnifiedAudioProviderInfo | null | undefined): boolean {
-  return info?.protocol === "procedural-wav" || info?.providerId === "pressmake-procedural";
+  return info?.intentState === "built-in" || info?.protocol === "procedural-wav" || info?.providerId === "pressmake-procedural";
 }
 
 function extractRegisteredActionEnum(spec: CodexDynamicToolSpec): string[] {
@@ -204,25 +206,32 @@ export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx
   const lines = [ctx.mode === "plan"
     ? "[Plan Mode — Read-Only] " + names
     : "[Registered Press Make Unified Tools (Execute Mode)] " + names];
+  const blocked = blockedMediaKinds(ctx.mediaPolicy, ctx.blockedMediaKinds);
+  const localMusic = !proceduralAudioBlocked(ctx.mediaPolicy, "music");
+  const localSfx = !proceduralAudioBlocked(ctx.mediaPolicy, "sfx");
+  if (!localMusic || !localSfx) {
+    lines.push("创作者已禁止本地合成" + (!localMusic && !localSfx ? "音乐和音效" : localMusic ? "音效" : "音乐") + "。");
+  }
   for (const spec of specs) {
     if (spec.name === "pressmake_audio") {
       const actions = extractRegisteredActionEnum(spec);
       const hasSfx = actions.includes("sfx");
       const hasMusic = actions.includes("music");
-      const sfxInfo = ctx.audioProviders?.sfx;
-      const musicInfo = ctx.audioProviders?.music;
-      const sfxUnavailable = !ctx.blockedMediaKinds?.includes("sfx") && sfxInfo?.intentState === "unavailable";
-      const musicUnavailable = !ctx.blockedMediaKinds?.includes("music") && musicInfo?.intentState === "unavailable";
+      const providers = ctx.audioProviders ?? ctx.callbacks?.audioProviders;
+      const sfxInfo = providers?.sfx;
+      const musicInfo = providers?.music;
+      const sfxUnavailable = !blocked.includes("sfx") && sfxInfo?.intentState === "unavailable";
+      const musicUnavailable = !blocked.includes("music") && musicInfo?.intentState === "unavailable";
       const hasExternalSfx =
         hasSfx &&
         !sfxUnavailable &&
-        (ctx.audioProviders === undefined
+        (providers === undefined
           ? true
           : Boolean(sfxInfo) && !isProceduralAudioProvider(sfxInfo));
       const hasExternalMusic =
         hasMusic &&
         !musicUnavailable &&
-        (ctx.audioProviders === undefined
+        (providers === undefined
           ? true
           : Boolean(musicInfo) && !isProceduralAudioProvider(musicInfo));
       if (hasExternalSfx || hasExternalMusic) {
@@ -260,7 +269,9 @@ export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx
         lines.push(
           "外部音频配置当前不可用：" + unavailableParts.join(" "),
         );
-      } else if (ctx.blockedMediaKinds?.includes("sfx") && ctx.blockedMediaKinds.includes("music")) {
+      } else if (!actions.includes("procedural")) {
+        continue;
+      } else if (blocked.includes("sfx") && blocked.includes("music")) {
         lines.push("  - 按创作者的要求使用程序合成或获准的现有音频。");
       } else if (!hasExternalSfx && !hasExternalMusic) {
         lines.push("当前未接入外部音频生成服务。可按需使用 \`procedural\` 或 Web Audio。");

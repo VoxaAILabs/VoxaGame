@@ -68,7 +68,7 @@ import {
   resolveWorkspacePath,
 } from "./sandbox.js";
 
-export const BLENDER_RUNNER_VERSION = "blender-asset-runner-v4";
+export const BLENDER_RUNNER_VERSION = "blender-asset-runner-v5";
 export const BLENDER_RUNNER_OPTIMIZER_VERSION = `${BLENDER_GLB_OPTIMIZER_VERSION}/${BLENDER_RUNNER_VERSION}`;
 export const MAX_BLENDER_CONCURRENCY = 4;
 export const DEFAULT_BLENDER_CAPABILITY_CACHE_TTL_MS = 30 * 60_000;
@@ -391,6 +391,47 @@ def set_bsdf_input(bsdf, names, value):
         if name in bsdf.inputs:
             bsdf.inputs[name].default_value = value
             return
+
+# Some Blender builds create a default shader even for materials authored
+# solely through the material properties. glTF reads that shader, silently
+# dropping the authored values. Compare to this runtime's factory graph,
+# never to a hard-coded color or material name.
+def sync_simple_materials():
+    def plain_shader(mat):
+        nt = mat.node_tree
+        if not nt or nt.animation_data or len(nt.nodes) != 2 or len(nt.links) != 1:
+            return None
+        link = nt.links[0]
+        if (link.from_node.type != "BSDF_PRINCIPLED" or link.to_node.type != "OUTPUT_MATERIAL"
+                or link.to_socket != link.to_node.inputs.get("Surface") or link.from_node.mute):
+            return None
+        return link.from_node
+
+    def defaults(node):
+        for socket in node.inputs:
+            value = getattr(socket, "default_value", None)
+            yield tuple(value) if hasattr(value, "__len__") else value
+
+    factory = bpy.data.materials.new("Material reference")
+    try:
+        shader = plain_shader(factory)
+        if not shader:
+            return
+        inputs = tuple(defaults(shader))
+        for mat in bpy.data.materials:
+            if mat == factory or mat.animation_data or mat.library or mat.get("pressmakeViewportOnly"):
+                continue
+            node = plain_shader(mat)
+            if not node or tuple(defaults(node)) != inputs:
+                continue
+            if tuple(mat.diffuse_color[:3]) != tuple(factory.diffuse_color[:3]):
+                set_bsdf_input(node, ("Base Color",), (*mat.diffuse_color[:3], 1.0))
+            if mat.metallic != factory.metallic:
+                set_bsdf_input(node, ("Metallic",), mat.metallic)
+            if mat.roughness != factory.roughness:
+                set_bsdf_input(node, ("Roughness",), mat.roughness)
+    finally:
+        bpy.data.materials.remove(factory)
 
 def make_pbr_material(name, base_color, metallic=0.0, roughness=0.45, emission=None, emission_strength=0.0, coat=0.0, alpha=1.0):
     mat = bpy.data.materials.new(name=name)
@@ -1090,6 +1131,7 @@ def main():
             safe_globals["PM_PARAMS"] = WorkshopParams()
         code_obj = _pm_compile_guarded(tree, safe_globals, is_preview_scope)
         exec(code_obj, safe_globals, safe_globals)
+        sync_simple_materials()
         if is_preview_scope:
             if not any(isinstance(n, (_pm_ast.FunctionDef, _pm_ast.AsyncFunctionDef)) for n in _pm_ast.walk(tree)):
                 raise RuntimeError("PM_MISSING_EDITABLE_PARTS:function")

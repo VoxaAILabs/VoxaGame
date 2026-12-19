@@ -169,6 +169,7 @@ export class MilestoneTimelineView {
     const pending = snap.pendingCandidate?.candidateId;
     const failure = stage?.failure;
     const playable = active && store.isVerified(active);
+    const checkpoint = progress?.previewActivity?.checkpointCandidateId;
     let status = stage?.mounted ? tr("正在制作新草稿", "Building a new draft") : tr("正在制作第一版", "Building first playable");
     let target = "";
     let action = "";
@@ -190,25 +191,42 @@ export class MilestoneTimelineView {
         label = tr("重试", "Retry");
       }
     } else if (pending) {
-      if (!stage?.opening) status = tr("有新草稿", "New draft ready");
+      if (!stage?.opening) status = checkpoint === pending
+        ? tr("可玩草稿已锁定 · 待切换", "Playable draft locked · Switch when ready")
+        : active && active === checkpoint
+          ? tr("正在试玩锁定稿 · 有新草稿", "Playing locked draft · New draft available")
+          : tr("有新草稿", "New draft ready");
       target = pending;
       action = "apply-pending-candidate";
-      label = tr("试新版", "Try New");
+      label = checkpoint === pending ? tr("试锁定稿", "Try locked draft") : tr("试新版", "Try New");
     } else if (!stage?.opening) {
       if (active) {
-        status = playable ? tr("草稿可玩 · 尚未保存", "Playable draft · Unsaved")
-          : tr("画面预览 · 正在检查玩法", "Visual preview · Checking gameplay");
-        if (playable && !stage?.engaged) {
+        status = playable && active === checkpoint ? tr("可玩草稿已锁定 · 尚未保存", "Playable draft locked · Unsaved")
+          : playable ? tr("草稿可玩 · 尚未保存", "Playable draft · Unsaved")
+          : progress?.previewActivity?.testing ? tr("画面预览 · 正在自动试玩", "Visual preview · Running playtest")
+          : tr("画面预览 · 玩法待验证", "Visual preview · Gameplay unverified");
+        if (checkpoint && checkpoint !== active && store.isVerified(checkpoint)) {
+          status = playable ? tr("正在试玩另一份可玩草稿", "Playing a different playable draft")
+            : tr("正在预览另一份草稿", "Previewing a different draft");
+          target = checkpoint;
+          action = "return-to-checkpoint";
+          label = tr("试锁定稿", "Try locked draft");
+        } else if (playable && !stage?.engaged) {
           target = active;
           action = "play-draft";
           label = tr("试玩", "Play");
         }
       } else if (saved && view?.showStopRefining && progress?.activeStage !== "bootstrap-playable") {
-        status = tr(`v${saved} 已保存 · 正在改善画面`, `v${saved} saved · Refining visuals`);
+        status = tr(`v${saved} 已保存`, `v${saved} saved`) + " · " + view.headline;
       } else if (view && !snap.turnActive) {
         status = !saved && progress?.deliverableRevision
           ? tr("正在核对保存记录", "Checking saved revision") : view.headline;
       }
+    }
+    if (!stage?.opening && checkpoint && failure && !failure.restored) {
+      status = tr("试玩通过 · 未能打开预览", "Playtest passed · Preview failed");
+    } else if (checkpoint === null && !stage?.opening && !failure) {
+      status = tr("试玩通过 · 暂无匹配预览", "Playtest passed · No matching preview");
     }
     if (progress?.paused && !failure && !stage?.opening) status = tr("已暂停", "Paused");
     if (target && stage?.blocked) status = guardHint(stage.blocked);

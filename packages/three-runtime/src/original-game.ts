@@ -438,6 +438,13 @@ export interface OriginalThreeGameOptions<
   readonly awaitAssetsReady?: (ctx: OriginalThreeGameContext<TConfig, SelfManaged>, signal: AbortSignal) => Promise<unknown> | void;
   /** Safety timeout in milliseconds for `awaitAssetsReady` (default 8000ms) to prevent indefinite hangs. */
   readonly assetsReadyTimeoutMs?: number;
+  /** Optional @pressmake/game-sdk createAssetStudy. Samples the presented descriptors
+   * during author inspection. Omit for ordinary play to avoid projection work. */
+  readonly assetStudy?: {
+    sample(tick: number, objects: readonly OriginalGameProjectionObject[]): void;
+    rank(selectedId?: string): readonly unknown[];
+    reset(): void;
+  };
   readonly getState?: (ctx: OriginalThreeGameContext<TConfig, SelfManaged>) => OriginalGameStateContribution | void;
   readonly runSelfTests?: (
     ctx: OriginalThreeGameContext<TConfig, SelfManaged>,
@@ -924,6 +931,9 @@ const projVec = new THREE.Vector3();
 const projViewVec = new THREE.Vector3();
 const projWorldPos = new THREE.Vector3();
 const projCamPos = new THREE.Vector3();
+const clipCorners = Array.from({ length: 8 }, () => new THREE.Vector4());
+const clipTransform = new THREE.Matrix4();
+const clipEdge = new THREE.Vector4();
 
 function projectVisibleBoxToNormalizedRect(
   box: THREE.Box3,
@@ -949,39 +959,34 @@ function projectVisibleBoxToNormalizedRect(
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  let inFrontCount = 0;
-
-  const xs = [box.min.x, box.max.x];
-  const ys = [box.min.y, box.max.y];
-  const zs = [box.min.z, box.max.z];
-  for (const x of xs) {
-    for (const y of ys) {
-      for (const z of zs) {
-        projViewVec.set(x, y, z).applyMatrix4(camera.matrixWorldInverse);
-        if (projViewVec.z >= 0) continue;
-        inFrontCount += 1;
-        projVec.set(x, y, z).project(camera);
-        if (projVec.z < -1 || projVec.z > 1) continue;
-        const nx = (projVec.x + 1) * 0.5;
-        const ny = (1 - projVec.y) * 0.5;
-        if (nx < minX) minX = nx;
-        if (nx > maxX) maxX = nx;
-        if (ny < minY) minY = ny;
-        if (ny > maxY) maxY = ny;
+  // Near-plane cuts are common for held objects. Projecting only surviving
+  // corners can shrink a close subject to its far face or lose it entirely.
+  clipTransform.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  const include = (p: THREE.Vector4) => {
+    if (!(p.w > 0)) return;
+    const x = (1 + p.x / p.w) / 2, y = (1 - p.y / p.w) / 2;
+    minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+  };
+  const gpu = camera.coordinateSystem === THREE.WebGPUCoordinateSystem;
+  const near = (p: THREE.Vector4) => gpu ? p.z : p.z + p.w;
+  const far = (p: THREE.Vector4) => p.w - p.z;
+  let clipped = false;
+  for (let i = 0; i < 8; i++) {
+    const p = clipCorners[i]!.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y,
+      i & 4 ? box.max.z : box.min.z, 1).applyMatrix4(clipTransform);
+    if (near(p) >= 0 && far(p) >= 0) include(p);
+    else clipped = true;
+  }
+  if (clipped) for (let i = 0; i < 8; i++) {
+    for (let bit = 1; bit < 8; bit <<= 1) {
+      if (i & bit) continue;
+      const a = clipCorners[i]!, b = clipCorners[i | bit]!;
+      for (const distance of [near, far]) {
+        const da = distance(a), db = distance(b);
+        if ((da < 0) !== (db < 0)) include(clipEdge.lerpVectors(a, b, da / (da - db)));
       }
     }
-  }
-  if (inFrontCount === 0) {
-    box.getCenter(projViewVec);
-    projViewVec.applyMatrix4(camera.matrixWorldInverse);
-    if (projViewVec.z >= 0) return undefined;
-    box.getCenter(projVec).project(camera);
-    return sanitizeNormalizedRect({
-      x: (projVec.x + 1) * 0.5 - 0.02,
-      y: (1 - projVec.y) * 0.5 - 0.02,
-      w: 0.04,
-      h: 0.04,
-    });
   }
 
   return sanitizeNormalizedRect({
@@ -2457,6 +2462,12 @@ export function createOriginalThreeGame<
   const readGpuCapabilityProbe = (): GpuCapabilityProbe | null =>
     options.getGpuCapabilityProbe?.() ?? getActiveRuntimeGpuCapabilityProbe();
 
+  const samplePresentedAssets = () => {
+    if (!options.assetStudy || phase !== "playing") return;
+    const objects = options.getState?.(ctx)?.objects;
+    options.assetStudy.sample(tick, collectProjectedEntries(objects).map(({ projected }) => projected));
+  };
+
   const getSnapshot = (): OriginalGameSnapshot => {
     const worldTel = shell.getTelemetry();
     const gpuProbe = readGpuCapabilityProbe();
@@ -2520,6 +2531,7 @@ export function createOriginalThreeGame<
       }
     }
 
+    if (options.assetStudy) metrics.assetStudy = JSON.stringify(options.assetStudy.rank());
     const recentEvents: string[] = [...pushedEvents];
     if (state?.recentEvents) {
       for (const ev of state.recentEvents) {
@@ -2710,6 +2722,7 @@ export function createOriginalThreeGame<
     }
     releaseAllTouchActions();
     tick = 0;
+    options.assetStudy?.reset();
     playElapsed = 0;
     frameElapsed = 0;
     accumSec = 0;
@@ -2918,6 +2931,7 @@ export function createOriginalThreeGame<
     options.onFrame?.(ctx, frameDelta, frameElapsed);
     protectFollowShot();
     shell.render(frameDelta);
+    samplePresentedAssets();
     return getSnapshot();
   };
 
@@ -3327,6 +3341,7 @@ export function createOriginalThreeGame<
       }
       options.onFrame?.(ctx, clampedDt, frameElapsed);
       protectFollowShot();
+      samplePresentedAssets();
       return { subSteps, alpha: interpolationAlpha, tick };
     };
     advanceRenderFrameRef = advanceRenderFrame;

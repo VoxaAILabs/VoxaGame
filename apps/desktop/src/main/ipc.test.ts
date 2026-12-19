@@ -169,7 +169,15 @@ it("binds draft preview IPC to the active session and stops late origins from be
     const stagedOrigin = "http://127.0.0.1:39692";
     const stagedRequest = { ...req, candidateId: crypto.randomUUID(), deferActivation: true };
     const settled = { ...req, draftGeneration: 24, accept: false };
-    startDraft = async () => ({ ...reply, draftGeneration: 24, baseUrl: stagedOrigin, origin: stagedOrigin });
+    const prepared = { ...reply, draftId: stagedRequest.candidateId, candidateId: stagedRequest.candidateId,
+      turnToken: "live", artifactDigestHex: "a".repeat(64), bridgeNonce: "b".repeat(48), baseRevision: null,
+      draftGeneration: 24, baseUrl: stagedOrigin, origin: stagedOrigin };
+    startDraft = async () => ({ ...prepared, candidateId: crypto.randomUUID() });
+    await expect(invoke(IPC_CHANNELS.startDraftPreview, stagedRequest)).rejects.toThrow(/mismatched/);
+    startDraft = async () => prepared;
+    await expect(invoke(IPC_CHANNELS.startDraftPreview, { ...stagedRequest, expectedBaseRevision: 2 })).rejects.toThrow(/mismatched/);
+    expect(controller.getPendingPreviewOrigin()).toBeNull();
+    expect(controller.getActivePreviewOrigin()).toBe(loopback);
     await invoke(IPC_CHANNELS.startDraftPreview, stagedRequest);
     expect(controller.getActivePreviewOrigin()).toBe(loopback);
     expect(controller.getPendingPreviewOrigin()).toBe(stagedOrigin);

@@ -1,5 +1,6 @@
 export * from "./stage-model.js";
 export * from "./healthy-temp.js";
+export { AuthorDraft, authorDraftInbox } from "./author-draft.js";
 export * from "./lock.js";
 export * from "./image-probe.js";
 export * from "./cover-image.js";
@@ -23,6 +24,7 @@ export * from "./voxa-humanoid-skeleton.js";
 export * from "./humanoid-rig/index.js";
 export * from "./track-classifier.js";
 export * from "./compilation-provider.js";
+export * from "./validation-diagnostics.js";
 export * from "./orchestrator.js";
 export * from "./chat-history.js";
 export * from "./media-workshop.js";
@@ -52,3 +54,6 @@ export {
   type SystemPromptBudgetAudit,
   type PromptBudgetComparison,
 } from "./prompt-budget.js";
+
+export * from "./project-dependencies.js";
+export * from "./tool-output.js";

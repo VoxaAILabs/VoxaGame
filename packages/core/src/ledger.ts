@@ -1,3 +1,4 @@
+import { mediaPermissionDigest } from "./stage-model.js";
 import { evaluateCreatorBoot, requiredBootViewports, hasKnownRuntimeFailure, type CreatorBinding, type CreatorCheck, type CreatorProof } from "./creator-boot.js";
 export * from "./creator-boot.js";
 import { lightingGaps, isValidSha256Hex } from "@pressmake/protocol";
@@ -817,6 +818,10 @@ export class LocalLedger {
       CREATE TABLE IF NOT EXISTS author_recovery (
         generation INTEGER PRIMARY KEY, original_request TEXT NOT NULL, approved_plan TEXT
       );
+      CREATE TABLE IF NOT EXISTS author_drafts (
+        generation INTEGER PRIMARY KEY, policy_digest TEXT, base_source_rev TEXT, latest TEXT,
+        previous TEXT, preview TEXT
+      );
       CREATE TABLE IF NOT EXISTS playable_checkpoints (
         generation INTEGER PRIMARY KEY, project_id TEXT NOT NULL, attempt_id TEXT UNIQUE NOT NULL,
         source_rev TEXT NOT NULL, digest TEXT NOT NULL, evidence_id TEXT NOT NULL,
@@ -1364,7 +1369,11 @@ export class LocalLedger {
     keepCandidateBasenames: Set<string>;
   } {
     const protectedSourceRevs = new Set(this.listRecentResumableCandidateSourceRevs(projectId));
-    const interruptedSource = this.getLatestInterruptedTurn(projectId)?.candidateSourceRev;
+    const interrupted = this.getLatestInterruptedTurn(projectId);
+    const interruptedSource = interrupted?.candidateSourceRev;
+    if (interrupted) {
+      for (const rev of this.privateDraftSources(projectId, interrupted.attemptId)) protectedSourceRevs.add(rev);
+    }
     if (interruptedSource) protectedSourceRevs.add(interruptedSource);
     const keepArtifactDigests = new Set<string>();
     const keepEvidenceIds = new Set<string>();
@@ -1472,6 +1481,7 @@ export class LocalLedger {
     }>;
     for (const att of activeAttempts) {
       if (att.attempt_id) keepEvidenceIds.add(att.attempt_id);
+      for (const rev of this.privateDraftSources(projectId, att.attempt_id)) protectedSourceRevs.add(rev);
       if (att.candidate_source_rev) protectedSourceRevs.add(att.candidate_source_rev);
       if (att.candidate_digest_hex) keepArtifactDigests.add(att.candidate_digest_hex);
       if (att.evidence_id) keepEvidenceIds.add(att.evidence_id);
@@ -2252,8 +2262,20 @@ export class LocalLedger {
 
         // A private author never installed its working bytes. Replaying the old
         // baseline after a crash would displace edits made outside that lease.
-        const privateDraft = this.db.prepare("SELECT 1 FROM playable_checkpoints WHERE project_id=? AND attempt_id=?")
-          .get(projectId, sync.activeAttemptId);
+        const privateDraft = this.db.prepare(`SELECT d.latest, d.preview, d.base_source_rev FROM author_writers w
+          LEFT JOIN author_drafts d USING(generation)
+          WHERE w.project_id=? AND w.attempt_id=? AND w.worker_epoch=? AND (
+            EXISTS (SELECT 1 FROM author_recovery r WHERE r.generation=w.generation) OR
+            EXISTS (SELECT 1 FROM playable_checkpoints c WHERE c.generation=w.generation))`)
+          .get(projectId, sync.activeAttemptId, sync.workerEpoch);
+        // Only after fencing may a private source become a recovery option.
+        // Never pair it with an artifact, evidence or a publication pointer.
+        if (privateDraft?.latest) {
+          this.db.prepare(`UPDATE attempts SET failure_base_source_rev=?, candidate_source_rev=?
+            WHERE project_id=? AND attempt_id=? AND status='failed' AND error_code='WORKER_EPOCH_FENCED'
+              AND candidate_source_rev IS NULL AND candidate_digest_hex IS NULL`)
+            .run(privateDraft.base_source_rev!, privateDraft.preview ?? privateDraft.latest, projectId, sync.activeAttemptId);
+        }
         if (!privateDraft) {
           if (sync.previewRev !== null) {
             const rev = this.getRevision(projectId, sync.previewRev);
@@ -2285,7 +2307,18 @@ export class LocalLedger {
     });
   }
 
-  beginOrReplayAttempt(rawCommand: TurnCommand, attemptId: string): BeginOrReplayResult {
+  /** A new author can supersede a recovery card without advancing the public CAS.
+   * Retain old source bytes, but never issue a second allowance from that card. */
+  hasNewerAuthor(projectId: string, attemptId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM author_writers prior
+      JOIN author_recovery original ON original.generation=prior.generation
+      JOIN author_writers newer ON newer.project_id=prior.project_id AND newer.generation>prior.generation
+      JOIN author_recovery next ON next.generation=newer.generation
+      WHERE prior.project_id=? AND prior.attempt_id=? AND newer.base_revision=prior.base_revision
+        AND newer.cas_version=prior.cas_version LIMIT 1`).get(projectId, attemptId));
+  }
+
+  beginOrReplayAttempt(rawCommand: TurnCommand, attemptId: string, resumeAttemptId?: string): BeginOrReplayResult {
     const command = TurnCommandSchema.parse(rawCommand);
     const fingerprint = fingerprintTurnCommand(command);
 
@@ -2306,6 +2339,9 @@ export class LocalLedger {
         };
       }
 
+      if (resumeAttemptId && this.hasNewerAuthor(command.projectId, resumeAttemptId)) {
+        throw new LedgerConflictError("Superseded author recovery");
+      }
       if (Date.now() > Date.parse(command.expiresAt)) {
         throw new LedgerConflictError(`Command ${command.commandId} expired at ${command.expiresAt}`);
       }
@@ -2502,6 +2538,13 @@ export class LocalLedger {
     return rows.map(mapAttemptRow);
   }
 
+  hasInterruptedAuthor(projectId: string): boolean {
+    const interrupted = this.getLatestInterruptedTurn(projectId);
+    return Boolean(interrupted && (interrupted.candidateSourceRev || this.db.prepare(`
+      SELECT 1 FROM author_writers JOIN author_recovery USING(generation)
+      WHERE project_id=? AND attempt_id=?`).get(projectId, interrupted.attemptId)));
+  }
+
   getLatestInterruptedTurn(projectId: string): {
     attemptId: string;
     kind: "create" | "edit";
@@ -2528,7 +2571,10 @@ export class LocalLedger {
       .get(projectId) as Record<string, unknown> | undefined;
     if (!row) return null;
     const status = String(row.status);
-    const prompt = typeof row.prompt === "string" ? row.prompt.trim() : "";
+    const intent = this.db.prepare(`SELECT original_request FROM author_writers w JOIN author_recovery USING(generation)
+      WHERE w.project_id=? AND w.attempt_id=?`).get(projectId, String(row.attempt_id));
+    const prompt = typeof intent?.original_request === "string" && intent.original_request.trim()
+      ? intent.original_request : typeof row.prompt === "string" ? row.prompt.trim() : "";
     const errorCode = typeof row.error_code === "string" ? row.error_code : undefined;
     const candidate = this.getFailedCandidate(projectId, String(row.attempt_id));
     const isInterrupted =
@@ -2559,7 +2605,7 @@ export class LocalLedger {
   }
 
   /** Returns the proven stored binding, including builds on an unchanged source. */
-  getFailedCandidate(projectId: string, attemptId: string): (FailedCandidateBaseline & {
+  getFailedCandidate(projectId: string, attemptId: string, requestedSource?: string): (FailedCandidateBaseline & {
     candidateSourceRev: string;
     errorCode: string | null;
   }) | null {
@@ -2567,12 +2613,17 @@ export class LocalLedger {
       SELECT * FROM (${recoverableCandidatesSql})
       WHERE project_id = ? AND attempt_id = ? AND base_source_rev IS NOT NULL
     `).get(projectId, attemptId);
+    if (row && !this.authorPermissionsCurrent(projectId, attemptId)) return null;
+    if (row && requestedSource !== undefined && row.candidate_source_rev !== requestedSource) {
+      if (row.error_code !== "WORKER_EPOCH_FENCED" ||
+          !this.privateDraftSources(projectId, attemptId, String(row.base_source_rev)).includes(requestedSource)) return null;
+    }
     return row ? {
       attemptId,
       baseRevision: Number(row.base_revision),
       baseCasVersion: Number(row.base_cas_version),
       baseSourceRev: String(row.base_source_rev),
-      candidateSourceRev: String(row.candidate_source_rev),
+      candidateSourceRev: requestedSource ?? String(row.candidate_source_rev),
       errorCode: row.error_code === null ? null : String(row.error_code),
     } : null;
   }
@@ -3363,6 +3414,8 @@ export class LocalLedger {
       const writer = Object.freeze({ lease: Object.freeze({ ...input, generation: Number(row.lastInsertRowid) }), current });
       if (intent) this.db.prepare("INSERT INTO author_recovery VALUES(?,?,?)")
         .run(writer.lease.generation, intent.originalRequest, intent.approvedPlan ?? null);
+      if (intent) this.db.prepare("INSERT INTO author_drafts(generation, policy_digest) VALUES(?,?)")
+        .run(writer.lease.generation, mediaPermissionDigest(this.getProject(projectId)?.mediaPolicy) ?? null);
       this.issuedWriters.add(writer);
       this.assertAuthor(writer);
       return writer;
@@ -3370,14 +3423,19 @@ export class LocalLedger {
   }
 
   authorRecovery(projectId: string, attemptId: string, candidateSourceRev: string) {
-    const failed = this.getFailedCandidate(projectId, attemptId);
+    const failed = this.getFailedCandidate(projectId, attemptId, candidateSourceRev);
     const sync = this.getProjectSyncState(projectId);
     if (!failed || failed.candidateSourceRev !== candidateSourceRev || sync?.casVersion !== failed.baseCasVersion ||
         (sync.previewRev ?? 0) !== failed.baseRevision) return null;
     const row = this.db.prepare(`SELECT original_request, approved_plan FROM author_recovery JOIN author_writers USING(generation)
       WHERE project_id=? AND attempt_id=?`).get(projectId, attemptId);
     if (!row) return null;
+    // A settled charge can outlive a crash before the stage receipt is flushed.
+    const charges = this.db.prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS spent, MAX(created_at) AS last_charge
+      FROM cost_ledger WHERE project_id=? AND attempt_id=?`).get(projectId, attemptId)!;
     return {
+      settledCostUsd: Number(charges.spent),
+      lastChargeAt: typeof charges.last_charge === "string" ? charges.last_charge : undefined,
       originalRequest: sanitizeVisibleErrorMessage(String(row.original_request)),
       approvedPlan: row.approved_plan ? sanitizeVisibleErrorMessage(String(row.approved_plan)) : undefined,
       failure: failed.errorCode,
@@ -3389,7 +3447,7 @@ export class LocalLedger {
     const { lease, current } = writer;
     const { projectId, sessionId, attemptId, generation, workerEpoch, baseRevision, casVersion } = lease;
     this.assertActiveLease(projectId, attemptId, workerEpoch);
-    if (!current() || !this.db.prepare(`SELECT 1 FROM author_writers w
+    if (!current() || !this.authorPermissionsCurrent(projectId, attemptId) || !this.db.prepare(`SELECT 1 FROM author_writers w
         JOIN projects p ON p.project_id=w.project_id JOIN attempts a ON a.attempt_id=w.attempt_id
         WHERE w.project_id=? AND w.session_id=? AND w.attempt_id=? AND w.generation=? AND w.worker_epoch=?
         AND w.base_revision=? AND w.cas_version=? AND p.cas_version=w.cas_version AND COALESCE(p.preview_rev,0)=w.base_revision
@@ -3409,6 +3467,52 @@ export class LocalLedger {
     } else if (this.db.prepare("SELECT 1 FROM author_writers WHERE attempt_id=?").get(params.attemptId)) {
       throw new LedgerConflictError("Missing author lease");
     }
+  }
+
+  private authorPermissionsCurrent(projectId: string, attemptId: string): boolean {
+    const saved = this.db.prepare(`SELECT d.policy_digest FROM author_drafts d JOIN author_writers w USING(generation)
+      WHERE w.project_id=? AND w.attempt_id=?`).get(projectId, attemptId);
+    return !saved || saved.policy_digest === (mediaPermissionDigest(this.getProject(projectId)?.mediaPolicy) ?? null);
+  }
+
+  /** Verify the original binding for display only. A resume still rebuilds and tests the source. */
+  interruptedPlayable(projectId: string, attemptId: string, sourceRev: string): PlayableCheckpoint | null {
+    const frozen = this.getCreationPointers(projectId, attemptId).playableCheckpoint;
+    if (!frozen || frozen.sourceRev !== sourceRev) return null;
+    const policy = this.getProjectPolicy(projectId);
+    const evidence = this.getEvidence(frozen.evidenceId);
+    return policy && frozen.policyDigest === computeProjectPolicyHash(policy) && evidence &&
+      evidence.artifactDigestHex === frozen.artifactDigestHex && hasPlayableCheckpointEvidence(evidence) &&
+      frozen.evidenceDigest === computeCanonicalFingerprint(stripUndefinedForJson(evidence)) ? frozen : null;
+  }
+
+  /** Private sources never participate in working-head promotion or evidence reuse. */
+  recordPrivateDraft(writer: AuthorWrite, base: string, source: string, preview = false): void {
+    if (!isValidSha256Hex(source) || !isValidSha256Hex(base) || source === base) throw new Error("Invalid private draft");
+    this.runTransaction(() => {
+      this.assertAuthor(writer);
+      const { projectId, baseRevision, generation } = writer.lease;
+      const expected = baseRevision ? this.getRevision(projectId, baseRevision)?.sourceRev
+        : this.getProjectSyncState(projectId)?.baselineSourceRev;
+      if (base !== expected) {
+        throw new LedgerConflictError("Private draft lost its author baseline");
+      }
+      const changed = this.db.prepare(`UPDATE author_drafts SET base_source_rev=?,
+          previous=CASE WHEN latest <> ? THEN latest ELSE previous END,
+          latest=?, preview=COALESCE(?, preview) WHERE generation=?`)
+        .run(base, source, source, preview ? source : null, generation);
+      if (!changed.changes) throw new LedgerConflictError("Attempt has no private draft grant");
+    });
+  }
+
+  privateDraftSources(projectId: string, attemptId: string, base?: string): string[] {
+    const row = this.db.prepare(`SELECT d.* FROM author_drafts d JOIN author_writers w USING(generation)
+      JOIN attempts a USING(project_id, attempt_id)
+      WHERE w.project_id=? AND w.attempt_id=? AND w.worker_epoch=a.worker_epoch
+        AND w.base_revision=a.base_revision AND w.cas_version=a.base_cas_version`).get(projectId, attemptId);
+    if (!row || (base && row.base_source_rev !== base)) return [];
+    return [...new Set([row.latest, row.preview, row.previous].filter((rev): rev is string =>
+      typeof rev === "string" && isValidSha256Hex(rev) && rev !== row.base_source_rev))];
   }
 
   recordWorkingHead(writer: AuthorWrite, sourceRev: string) {
@@ -3475,6 +3579,18 @@ export class LocalLedger {
         this.getAttemptByCommandId(baseline.commandId)?.attemptId !== attemptId ||
         (approvedRevision !== null && approvedRevision !== baseline.revision)) return null;
     return head.sourceRev;
+  }
+
+  /** Corroborate a blocked refinement against the published author's independent records. */
+  matchesUnstartedRefinement(projectId: string, attemptId: string, runAt: string, stoppedAt: string) {
+    const latest = this.db.prepare(`SELECT attempt_id, category, provider, model, input_tokens, output_tokens,
+      cost_usd, succeeded, created_at FROM cost_ledger WHERE project_id=? ORDER BY rowid DESC LIMIT 1`).get(projectId);
+    const lastAttempt = this.db.prepare("SELECT attempt_id FROM attempts WHERE project_id=? ORDER BY rowid DESC LIMIT 1").get(projectId);
+    return lastAttempt?.attempt_id === attemptId && latest?.attempt_id === attemptId && latest.category === "llm" &&
+      latest.provider === "codex-cli" && latest.model === "unknown" && latest.succeeded === 0 &&
+      latest.cost_usd === 0 && latest.input_tokens === 0 && latest.output_tokens === 0 &&
+      String(latest.created_at) >= runAt && String(latest.created_at) <= stoppedAt &&
+      this.authorPermissionsCurrent(projectId, attemptId) && !this.hasInterruptedAuthor(projectId);
   }
 
   creationProgress(projectId: string, options?: { allowRollback?: boolean }) {
@@ -3551,7 +3667,8 @@ export class LocalLedger {
     const summary = CreationTimingSchema.parse(timing);
     if (!Number.isSafeInteger(round) || round < 0 || (sourceRev && !isValidSha256Hex(sourceRev))) throw new Error("Invalid run");
     this.db.prepare(`INSERT INTO creation_reports SELECT ?,?,?,?,?,?,?
-        WHERE EXISTS (SELECT 1 FROM attempts WHERE project_id=? AND attempt_id=?)
+        WHERE EXISTS (SELECT 1 FROM attempts WHERE project_id=? AND attempt_id=?
+          AND error_code IS NOT 'WORKER_EPOCH_FENCED')
       ON CONFLICT(project_id,attempt_id,round) DO UPDATE SET timing=excluded.timing`)
       .run(projectId, attemptId, round, JSON.stringify(summary), sourceRev ?? null, evidence?.artifactDigestHex ?? null,
         evidence ? JSON.stringify(observeVisualQuality(evidence)) : null, projectId, attemptId);
@@ -4456,6 +4573,8 @@ export class LocalLedger {
     expectedArtifactDigestHex: string;
     verdict: VisualCriticVerdict;
     newEvidenceId?: string;
+    /** An explicit author retry is bound to this already reviewed baseline. */
+    retryEvidenceId?: string;
     attemptId?: string;
     lease?: { leaseId: string; workerEpoch: number };
   }): { revision: RevisionRecord; evidence: PlaytestEvidence } {
@@ -4495,6 +4614,9 @@ export class LocalLedger {
           `Cannot attach visual critic verdict to v${params.revision}: verdict artifactDigestHex (${verdict.artifactDigestHex}) does not match revision (${rev.artifactDigestHex})`,
         );
       }
+      if (params.retryEvidenceId !== undefined && rev.evidenceId !== params.retryEvidenceId) {
+        throw new LedgerConflictError("Refinement evidence changed before retry");
+      }
       const existingEvidence = this.getEvidence(rev.evidenceId);
       if (!existingEvidence || existingEvidence.artifactDigestHex !== rev.artifactDigestHex) {
         throw new PromotionGateError(
@@ -4508,7 +4630,7 @@ export class LocalLedger {
           `Cannot persist visual_passed verdict for v${params.revision}: ${gate.reasons.join("; ")}`,
         );
       }
-      const unmetLighting = this.creationMachineChecks(params.projectId, params.revision, existingEvidence)
+      const unmetLighting = this.creationMachineChecks(params.projectId, params.revision, { ...existingEvidence, visualCriticVerdict: verdict })
         .gaps.some(gap => gap.startsWith("Lighting "));
       const nextDeliveryStatus =
         verdict.decision === "visual_passed" && gate.passed && !unmetLighting
@@ -4534,6 +4656,13 @@ export class LocalLedger {
       });
 
       this.verifyVisualReviewManifestFiles(nextEvidence);
+      // Preserve the workbench binding only after normal gate, digest, CAS and file checks.
+      // A changed verdict, status or payload still requires a new immutable record.
+      if (params.retryEvidenceId === rev.evidenceId && verdict.decision === "needs_targeted_refinement" &&
+          canonicalJson(stripUndefinedForJson({ ...nextEvidence, evidenceId: rev.evidenceId })) ===
+            canonicalJson(stripUndefinedForJson(existingEvidence))) {
+        return { revision: rev, evidence: existingEvidence };
+      }
       this.insertEvidenceImmutable(
         params.projectId,
         params.attemptId ?? `visual-critic-v${rev.revision}-${nextEvidence.evidenceId}`,
@@ -4599,8 +4728,9 @@ export class LocalLedger {
     return row ? PlaytestEvidenceSchema.parse(JSON.parse(row.evidence_json)) : null;
   }
 
-  recordCost(entry: CostLedgerEntry): void {
+  recordCost(entry: CostLedgerEntry, expectedWorkerEpoch?: number): void {
     this.runTransaction(() => {
+      if (expectedWorkerEpoch !== undefined) this.assertActiveLease(entry.projectId, entry.attemptId, expectedWorkerEpoch);
       const attemptRow = this.db
         .prepare(`SELECT project_id FROM attempts WHERE attempt_id = ?`)
         .get(entry.attemptId) as { project_id: string } | undefined;

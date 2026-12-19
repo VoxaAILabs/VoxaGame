@@ -105,7 +105,11 @@ export class CodexServerPool {
       );
       entry = { key: params.key, projectKey: params.projectKey, server, root, privateTmpDir, inUse: true };
       this.liveEntries.add(entry);
-      await server.initialize(params.initTimeoutMs ?? 20_000);
+      const starting = entry;
+      await server.initializeForCreation(params.initTimeoutMs ?? 20_000, replacement => {
+        starting.server = replacement;
+        if (starting.disposal) void replacement.stop();
+      });
       if (this.shutdownGeneration !== shutdownGeneration ||
           (this.projectGenerations.get(params.projectKey) ?? 0) !== projectGeneration) {
         throw new Error("Codex server was invalidated during initialization");

@@ -36,9 +36,11 @@ import {
   pairReplies,
   progressMatchesRevisionArtifact,
   receiptTokens,
+  toolStepCount,
   traceMetrics,
   type ProgressReading,
 } from "./creator-craft/turn-history.js";
+import { isolationBlocked, isolationRetryRun, refinementFeedback } from "./live-growth/refinement-feedback.js";
 import { savedJobRevision, projectDeepStageTimelinePresentation } from "./live-growth/live-growth-state.js";
 import { createStreamNavigation, splitStreamText } from "./creator-craft/stream-chrome.js";
 import { isSafeImageDataUrl } from "./live-growth/types.js";
@@ -50,6 +52,7 @@ import { buildFailureDiagnosisRepairPayload, buildFriendlyDiagnosisItems, humani
 import { loadWelcomeDraftAttachments } from "./composer-attachments.js";
 import { resolveInterruptedTurnOriginalAttachments } from "./welcome-original.js";
 import type { RevisionEvidenceResponse, StudioProjectSnapshot } from "./types.js";
+import { mountedSavedRevision } from "./version-history/turn-changes.js";
 
 export function formatRunTraceHeadline(
   status: "done" | "error" | "cancelled" | "limit_reached",
@@ -749,6 +752,13 @@ export function createStreamView(context: StreamViewContext) {
       }
       localState.restoredChatHistory = Array.isArray(res.items) ? res.items : [];
       localState.restoredInterruptedTurn = res.interruptedTurn ?? null;
+      if (res.interruptedTurn?.recoveryStage) {
+        try {
+          if (localStorage.getItem("dismissed-interruption:" + snap.project.projectId) === res.interruptedTurn.attemptId) {
+            localState.restoredInterruptedTurn = null;
+          }
+        } catch { /* Session-only dismissal is still available. */ }
+      }
       const firstPrompt = snap.constraints?.creatorRequest ?? localState.restoredChatHistory.find(item => item.role === "user")?.text;
       if (firstPrompt) {
         const first = [...pairReplies(snap.revisions, localState.restoredChatHistory)].find(([, rev]) => rev.revision === 1);
@@ -918,9 +928,9 @@ export function createStreamView(context: StreamViewContext) {
     const { prose, trace } = splitStreamText(note.text);
     const sub = splitStreamText(note.subtext ?? "");
     const details = [trace, sub.trace, note.traceText].filter(Boolean).join("\n");
-    const count = note.timelineStepCount ?? note.timeline?.length ?? 0;
+    const count = note.timelineStepCount ?? toolStepCount(note.timeline ?? []);
     const metrics = traceMetrics(note.timelineDurationSec ?? 0, false, note.resumed ? 0 : count, note.timelineTokens);
-    if (metrics || details || note.resumed) {
+    if (metrics || details || note.resumed || note.timeline?.length) {
       const status = note.resumed ? "done" : note.timelineStatus ?? "done";
       const expanded = localState.expandedTimelineNoteIds.has(note.id);
       const headline = note.resumed ? tr("已继续", "Resumed")
@@ -1503,7 +1513,7 @@ export function createStreamView(context: StreamViewContext) {
       : 0;
 
     const metrics = traceMetrics(elapsedSec, true,
-      Math.max(turnState.liveTimeline.length || turnState.liveStreamSteps.length, turnState.reportedSteps), turnState.liveTokens);
+      toolStepCount(turnState.liveTimeline, turnState.reportedSteps), turnState.liveTokens);
     if (update === "tick" && live.timeline && live.timelineTimer) {
       live.timelineTimer.textContent = metrics;
       syncLiveWaitBanner(live);
@@ -1782,8 +1792,7 @@ export function createStreamView(context: StreamViewContext) {
       }));
     return {
       ...restored, timeline,
-      timelineStepCount: Math.max(progress.stepCount ?? 0, restored.timelineStepCount ?? restored.timeline?.length ?? 0) ||
-        timeline.length,
+      timelineStepCount: progress.stepCount ?? restored.timelineStepCount ?? toolStepCount(timeline),
       timelineDurationSec: progress.elapsedMs ? Math.floor(progress.elapsedMs / 1000) : restored.timelineDurationSec ?? 0,
       timelineTokens: Math.max(receiptTokens(progress), restored.timelineTokens ?? 0),
     };
@@ -1805,6 +1814,9 @@ export function createStreamView(context: StreamViewContext) {
       previous.deliverableRevision === progress.deliverableRevision &&
       previous.elapsedMs === progress.elapsedMs &&
       previous.stepCount === progress.stepCount &&
+      isolationBlocked(previous) === isolationBlocked(progress) &&
+      isolationRetryRun(previous) === isolationRetryRun(progress) &&
+      refinementFeedback(previous) === refinementFeedback(progress) &&
       receiptTokens(previous) === receiptTokens(progress),
     );
     const staleBusyOnTerminal = Boolean(
@@ -1927,11 +1939,7 @@ export function createStreamView(context: StreamViewContext) {
     : null;
 
   function mountedRevision(snap: StudioProjectSnapshot): number | null {
-    const mounted = stage.getCurrentPreview();
-    if (!mounted || mounted.projectSessionId !== snap.projectSessionId || mounted.isDraft ||
-        mounted.candidateId || mounted.isPrebuiltSample || !mounted.artifactDigestHex) return null;
-    return snap.revisions.some(item => item.revision === mounted.revision &&
-      item.artifactDigestHex === mounted.artifactDigestHex) ? mounted.revision : null;
+    return mountedSavedRevision(snap, stage.getCurrentPreview());
   }
 
   // Mounting from version history also updates the version pill. Read only
@@ -1983,11 +1991,17 @@ export function createStreamView(context: StreamViewContext) {
     const name = document.createElement("strong");
     name.textContent = version;
     identity.appendChild(name);
+    const progress = latest && settledProgress && savedJobRevision(snap, settledProgress) === rev.revision &&
+      (!settledProgress.artifactDigestHex || settledProgress.artifactDigestHex === rev.artifactDigestHex) &&
+      (!settledProgress.evidenceId || settledProgress.evidenceId === rev.evidenceId) &&
+      (settledProgress.casVersion === undefined || settledProgress.casVersion === snap.pointers.casVersion)
+      ? settledProgress : null;
+    const feedback = progress && refinementFeedback(progress);
     const statuses = [
       latest && tr("正在编辑", "Editing"),
       onStage ? tr("正在试玩", "Playing") : verifyState.status !== "failed" && tr("目前可玩", "Playable"),
-      verified && tr("已独立验证", "Verified"),
-      ready && tr("可发布", "Ready to Publish"),
+      verified && !feedback && tr("已独立验证", "Verified"),
+      ready && (feedback ? tr("可自行发布", "You can publish") : tr("可发布", "Ready to Publish")),
     ];
     for (const label of statuses) {
       if (!label) continue;
@@ -2058,16 +2072,32 @@ export function createStreamView(context: StreamViewContext) {
     card.appendChild(actions);
 
     const gap = verifyState.status === "failed" ? tr("自动检查未通过", "Auto-check failed")
-      : verifyState.status === "needs_refinement" || summary?.qualityGaps.length
-        ? localizedDetail(safeDetail(summary?.qualityGaps[0] || tr("画面待精修", "Visual refinement needed")), "Visual refinement needed")
+      : feedback || (verifyState.status === "needs_refinement" || summary?.qualityGaps.length
+        ? tr("画面仍待改进", "Visuals need improvement")
         : verifyState.status === "pending_visual" ? tr("画面待评审", "Visual review pending")
         : rev.needsFullShipCheck || ev?.needsFullShipCheck ? tr("可选完整双端体检", "Optional desktop and touch playtest")
-        : "";
+        : "");
     if (gap) {
       const hint = document.createElement("div");
       hint.className = "stream-result-gap";
       hint.textContent = gap;
       card.appendChild(hint);
+    }
+    if (feedback && progress && isolationBlocked(progress) && progress.resumable) {
+      const runId = isolationRetryRun(progress);
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "outline-btn";
+      retry.dataset.action = "retry-refinement";
+      retry.textContent = tr("修复隔离环境后重试精修", "Retry refinement after fixing the workspace");
+      retry.disabled = !runId || !isCurrent() || !context.turns.resumeDeepCreation;
+      retry.addEventListener("click", async () => {
+        if (!runId || retry.disabled || !isCurrent() || progress !== settledProgress) return;
+        retry.disabled = true;
+        const started = await context.turns.resumeDeepCreation(progress.jobId, runId);
+        if (!started && isCurrent() && progress === settledProgress) retry.disabled = false;
+      });
+      card.appendChild(retry);
     }
 
     const proofRow = document.createElement("div");
@@ -2086,6 +2116,14 @@ export function createStreamView(context: StreamViewContext) {
       if (shell.isCurrentWorkspaceRevision(snap)) void context.revisions.toggleProofDrawer(rev.revision);
     });
     proofRow.appendChild(proofBtn);
+    if (typeof desktop.getRevisionSummary === "function" && context.revisions.openChanges) {
+      const inspect = document.createElement("button");
+      inspect.type = "button";
+      inspect.textContent = tr("查看修改", "Changes");
+      inspect.setAttribute("aria-haspopup", "dialog");
+      inspect.addEventListener("click", () => context.revisions.openChanges(rev.revision, snap));
+      proofRow.appendChild(inspect);
+    }
     function addControl(label: string, run: () => void, row = proofRow) {
       const button = document.createElement("button");
       button.type = "button";
@@ -2165,7 +2203,9 @@ export function createStreamView(context: StreamViewContext) {
       changes.className = "stream-result-controls stream-result-changes";
       actions.appendChild(changes);
       addControl(tr("同起点对比", "A/B Compare"), () => void context.preview.startAbCompare(parent, rev.revision), changes);
-      addControl(tr("撤回", "Undo"), () => void context.tuning.handleRollback(parent, {
+      const label = rev.commandId
+        ? tr(`回到 v${parent}`, `Restore v${parent}`) : tr("撤回", "Undo");
+      addControl(label, () => void context.tuning.handleRollback(parent, {
         ...(stageState.aiRevisionDraft?.revision === rev.revision ? stageState.aiRevisionDraft.unapplied : {}),
         ...context.tuning.getDirtyPatch(),
       }), changes);
@@ -2204,12 +2244,17 @@ export function createStreamView(context: StreamViewContext) {
     const restoredResults = pairReplies(snap.revisions, localState.restoredChatHistory);
     const paired = new Set(restoredResults.values());
     const unpaired = snap.revisions.filter(rev => !completions.has(rev.revision) && !paired.has(rev));
+    const hasRestoredReplies = localState.restoredChatHistory.some(item => item.role === "assistant");
     const appendRevision = (rev: Revision) => {
       const card = document.createElement("div");
       card.className = "msg-agent";
       const id = "revision-" + rev.revision;
       card.dataset.streamKey = id;
-      appendReply(card, revisionReply(rev, { id, role: "agent", text: rev.summary }));
+      // Restored chat already shows the full replies. A standalone version
+      // keeps its own trace and controls, outside any unverified reply.
+      appendReply(card, revisionReply(rev, {
+        id, role: "agent", text: hasRestoredReplies ? "" : rev.summary,
+      }));
       appendResult(card, snap, rev);
       dom.chatScroll.appendChild(card);
     };
@@ -2385,6 +2430,15 @@ export function createStreamView(context: StreamViewContext) {
         localState.restoredInterruptedTurn = null;
         renderStream();
       };
+      const dismissCard = () => {
+        if (localState.restoredInterruptedTurn?.attemptId !== interrupted.attemptId) return;
+        if (interrupted.recoveryStage) {
+          try {
+            localStorage.setItem("dismissed-interruption:" + snap.project.projectId, interrupted.attemptId);
+          } catch { /* Storage disabled. Do not prevent dismissal. */ }
+        }
+        dismissInterrupted();
+      };
       const withInterruptedAttachments = (
         apply: (result: Awaited<ReturnType<typeof resolveInterruptedAttachments>>) => void,
       ) => {
@@ -2447,17 +2501,25 @@ export function createStreamView(context: StreamViewContext) {
         snap.pointers.casVersion === interrupted.baseCasVersion &&
         !localState.staleFailureAttemptIds.has(interrupted.attemptId),
       );
-      if (canResumeDraft && !attachmentMissingConfirmed) {
+      if (canResumeDraft && interrupted.recoveryStage) {
+        const hint = document.createElement("div");
+        hint.className = "interrupted-turn-meta";
+        hint.textContent = interrupted.recoveryStage === "playable"
+          ? tr("已保存通过试玩的检查点，尚未提交。继续后会重新验证。", "A playable checkpoint was saved before commit. Resuming will verify it again.")
+          : tr("已保存未验证的私稿。继续后会重新构建和试玩。", "Your private draft is unverified. Resuming will rebuild and playtest it.");
+        card.appendChild(hint);
+      }
+      const addResumeAction = (source: string, label: string, primary: boolean) => {
         const resumeBtn = document.createElement("button");
         resumeBtn.type = "button";
-        resumeBtn.className = "primary-btn";
+        resumeBtn.className = primary ? "primary-btn" : "outline-btn";
         resumeBtn.style.height = "24px";
         resumeBtn.style.fontSize = "11px";
-        resumeBtn.textContent = tr("继续上次进度", "Resume Progress");
+        resumeBtn.textContent = label;
         resumeBtn.disabled = shell.isAnyWriteRunning();
         resumeBtn.addEventListener("click", () => {
           sendInterrupted({
-            resumeFromCandidateSourceRev: interrupted.candidateSourceRev!,
+            resumeFromCandidateSourceRev: source,
             resumeCandidateBaseline: {
               attemptId: interrupted.attemptId,
               baseRevision: interrupted.baseRevision,
@@ -2467,6 +2529,12 @@ export function createStreamView(context: StreamViewContext) {
           });
         });
         actions.appendChild(resumeBtn);
+      };
+      if (canResumeDraft && !attachmentMissingConfirmed) {
+        addResumeAction(interrupted.candidateSourceRev!, tr("继续上次进度", "Resume Progress"), true);
+        if (interrupted.alternateDraftSourceRev) {
+          addResumeAction(interrupted.alternateDraftSourceRev, tr("继续另一份未验证私稿", "Resume other unverified draft"), false);
+        }
       }
 
       if (attachmentMissingConfirmed) {
@@ -2508,7 +2576,7 @@ export function createStreamView(context: StreamViewContext) {
         dismissBtn.type = "button";
         dismissBtn.className = "text-link";
         dismissBtn.textContent = tr("忽略", "Dismiss");
-        dismissBtn.addEventListener("click", dismissInterrupted);
+        dismissBtn.addEventListener("click", dismissCard);
         actions.append(refillBtn, textOnlyRetryBtn, dismissBtn);
       } else {
         const retryBtn = document.createElement("button");
@@ -2553,7 +2621,7 @@ export function createStreamView(context: StreamViewContext) {
         dismissBtn.type = "button";
         dismissBtn.className = "text-link";
         dismissBtn.textContent = tr("忽略", "Dismiss");
-        dismissBtn.addEventListener("click", dismissInterrupted);
+        dismissBtn.addEventListener("click", dismissCard);
 
         actions.append(retryBtn, fillBtn, dismissBtn);
       }
@@ -2862,7 +2930,7 @@ export function createStreamView(context: StreamViewContext) {
 
     const hasUserInteraction =
       localState.restoredChatHistory.length > 0 || localState.streamNotes.some((n) => n.role === "user");
-    if (!hasUserInteraction && !completions.size && !turnState.isMutatingTurn) {
+    if (!snap.interruptedBeforeV1 && !hasUserInteraction && !completions.size && !turnState.isMutatingTurn) {
       const guide = document.createElement("div");
       guide.className = "chat-guide-card";
       const guideTitle = document.createElement("div");

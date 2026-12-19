@@ -855,6 +855,7 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
       Object.assign(mounted, { revision: 2, artifactDigestHex: snap.revisions[1]!.artifactDigestHex });
     });
     const mountPreviewRevision = vi.fn();
+    const resumeDeepCreation = vi.fn(async () => true);
     const openPointEdit = vi.fn();
     const toggleProofDrawer = vi.fn();
     const setActiveTab = vi.fn();
@@ -868,9 +869,9 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
       preview: { playLatestAiRevision, mountPreviewRevision, openPointEdit } as never,
       revisions: { readRevisionDrawers: () => ({}), toggleProofDrawer } as never,
       settings: { isAiReady: () => true } as never,
-      assets: {} as never, projects: { refreshSnapshot } as never, tuning: {} as never, turns: {} as never,
+      assets: {} as never, projects: { refreshSnapshot } as never, tuning: {} as never, turns: { resumeDeepCreation } as never,
     });
-    return { stream, chatScroll, state, snap, refreshSnapshot, getRevisionEvidence, getShareSummary, getChatHistory, mounted,
+    return { stream, chatScroll, state, snap, resumeDeepCreation, refreshSnapshot, getRevisionEvidence, getShareSummary, getChatHistory, mounted,
       playLatestAiRevision, mountPreviewRevision, openPointEdit, toggleProofDrawer, setActiveTab };
   }
 
@@ -972,6 +973,49 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     head.click();
     expect(restored.chatScroll.querySelectorAll(".timeline-step")).toHaveLength(126);
     expect(restored.chatScroll.textContent).not.toContain("private");
+  });
+
+  it("separates a blocked author from permission to publish and binds retry to the failed run", async () => {
+    setActiveWorkbenchLocale("zh-CN");
+    const { stream, chatScroll, snap, getRevisionEvidence, getShareSummary, resumeDeepCreation } = createResultFixture();
+    const revision = snap.revisions[1]!;
+    snap.pointers.previewRev = 2;
+    const { evidenceId, artifactDigestHex } = revision;
+    getRevisionEvidence.mockResolvedValue({ revision, frames: [], evidence: {
+      evidenceId, artifactDigestHex, promotable: true, assertions: [], verificationLevel: "gameplay_verified",
+      visualGateMode: "visual-review-v2", visualDeliveryStatus: "visual_needs_refinement",
+    } });
+    getShareSummary.mockResolvedValue({
+      projectSessionId: snap.projectSessionId, revision: 2, casVersion: snap.pointers.casVersion, artifactDigestHex,
+      readiness: { readyForInstantShare: true, status: "gameplay_verified" },
+    });
+    const progress = {
+      jobId: "job", depthMode: "deep-aaa", terminal: true, hasOwner: false, paused: false, resumable: true,
+      bestRevision: 2, elapsedMs: 42000, estimatedCostUsd: 0, evidenceId, artifactDigestHex,
+      activeAssetJobs: [], stageReceipts: [{
+        stage: "targeted-refinement", status: "failed", outcome: "refinement_author_failed",
+        assignedProviderId: "fixture", assignedModelId: "mock", wallTimeMs: 1, updatedAtIso: new Date().toISOString(),
+        unmetNote: "No private location available for the Codex isolation probe /tmp/hidden",
+      }], unmetRequirements: ["raw diagnostic"],
+      refinementBlocker: "codex_isolation_unavailable",
+    } as const;
+    const stage = progress.stageReceipts[0];
+    stream.addNote("agent", "已完成", { aiRevision: 2 });
+    const base = { ...progress, activeAssetJobs: [], stageReceipts: [stage], unmetRequirements: ["raw diagnostic"] };
+    await stream.settleRevision(base);
+    const retry = () => chatScroll.querySelector(".stream-result .outline-btn");
+    await vi.waitFor(() => expect(chatScroll.textContent).toContain("可自行发布"));
+    expect(chatScroll.textContent).toContain("自动精修未启动");
+    expect(chatScroll.textContent).toContain("画面仍待改进");
+    expect(chatScroll.textContent).not.toMatch(/raw diagnostic|hidden|isolation probe/);
+    expect(retry()?.disabled).toBe(true);
+    await stream.settleRevision({ ...base, stageReceipts: [{ ...stage, runId: "run-1" }] });
+    expect(chatScroll.textContent).toContain("重试会消耗模型额度");
+    expect(resumeDeepCreation).not.toHaveBeenCalled();
+    const button = retry()!;
+    button.click();
+    button.click();
+    expect(resumeDeepCreation).toHaveBeenCalledExactlyOnceWith("job", "run-1");
   });
 
   it("rebinds replaced evidence without moving the stage, and rejects stale artifact receipts", async () => {
@@ -1364,6 +1408,23 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
       "参考 C:\\Users\\me\\boat.png 做港湾小艇游戏",
     );
     expect(v1Card!.textContent).toContain("包含 1 张参考图");
+
+    const recovered = makeSnapshot({ projectId: "recovered", projectSessionId: "reopen", workspaceDir: "/tmp/recovered", previewRev: null });
+    for (const recoveryStage of ["playable", "private"] as const) {
+      const view = makeViewFor(recovered, {
+        attemptId: "interrupted-" + recoveryStage, kind: "create", status: "failed",
+        prompt: "Keep my progress", startedAt: "2026-12-09T00:00:00.000Z",
+        baseRevision: 0, baseCasVersion: recovered.pointers.casVersion, baseSourceRev: "a".repeat(64),
+        candidateSourceRev: "b".repeat(64), recoveryStage,
+        ...(recoveryStage === "playable" ? { alternateDraftSourceRev: "c".repeat(64) } : {}),
+      });
+      await view.stream.refreshChatHistory(recovered);
+      const content = view.chatScroll.querySelector(".interrupted-turn-card")!.textContent;
+      expect(content).toContain("继续上次进度");
+      expect(content).toContain(recoveryStage === "playable" ? "已保存通过试玩的检查点" : "已保存未验证的私稿");
+      if (recoveryStage === "playable") expect(content).toContain("继续另一份未验证私稿");
+      expect(content).toContain("忽略");
+    }
 
     // 4. Budget-limit interrupted turn & settled timeline cards distinguish stage limit from user cancellation
     const budgetView = makeViewFor(snapV1, {

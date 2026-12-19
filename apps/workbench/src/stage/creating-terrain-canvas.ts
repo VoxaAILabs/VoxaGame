@@ -35,8 +35,6 @@ export interface CreatingStageResolveInput {
 
 const CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/;
 
-const PLAYTEST_RE =
-  /试玩|验证|自检|检查|复核|验收|保存版本|保存|同步工作区|playtest|verif|review|ship[-_ ]?gate|check|commit|sync/i;
 const ASSET_RE =
   /贴图|图片|素材|3d|模型|音频|音效|音乐|配音|材质|精灵|像素画|blender|asset|image|model|audio|sfx|music|pbr|glb|texture|sprite/i;
 const BUILD_RE =
@@ -80,138 +78,49 @@ function getStepShortState(index: CreatingStageStepIndex, is2d: boolean): string
     case 2:
       return tr("搭建场景玩法", "Building gameplay");
     case 3:
-      return tr("真机试玩校验", "Playtest check");
+      return tr("核对试玩结果", "Checking playtest results");
   }
 }
 
-function getDefaultStepTicker(index: CreatingStageStepIndex, is2d: boolean): string {
+function getDefaultStepTicker(index: CreatingStageStepIndex): string {
   switch (index) {
-    case 0:
-      return tr(
-        "正在规划核心玩法循环、镜头语言与光影氛围参数…",
-        "Planning core gameplay loop, camera framing, and lighting atmosphere…",
-      );
-    case 1:
-      return is2d
-        ? tr(
-            "正在生成角色精灵贴图、场景图层与环境音效资产…",
-            "Crafting character sprites, scene layers, and sound effect assets…",
-          )
-        : tr(
-            "正在生成主体 3D 模型、PBR 材质贴图与环境音频资产…",
-            "Crafting 3D hero models, PBR materials, and ambient audio assets…",
-          );
-    case 2:
-      return tr(
-        "正在装配场景结构、核心交互玩法与键鼠/触控操控系统…",
-        "Assembling scene layout, core gameplay mechanics, and input controls…",
-      );
-    case 3:
-      return tr(
-        "正在自动试玩校验帧率表现、操控响应与零报错启动…",
-        "Running automated playtest for framerate, controls, and clean startup…",
-      );
+    case 0: return tr("正在梳理玩法和操作方式…", "Planning the gameplay and controls…");
+    case 1: return tr("正在准备游戏素材…", "Preparing game assets…");
+    case 2: return tr("正在制作可玩草稿…", "Building the playable draft…");
+    case 3: return tr("正在核对试玩结果…", "Checking playtest results…");
   }
 }
 
 function classifySignalText(raw: string): CreatingStageStepIndex | null {
   const text = raw.trim();
   if (!text) return null;
-  if (PLAYTEST_RE.test(text)) return 3;
   if (ASSET_RE.test(text)) return 1;
   if (BUILD_RE.test(text)) return 2;
   if (PLAN_RE.test(text)) return 0;
   return null;
 }
 
-function pickLatestTimelineStep(timeline: readonly TurnTimelineStep[] | null | undefined): TurnTimelineStep | null {
-  if (!timeline || timeline.length === 0) return null;
-  for (let i = timeline.length - 1; i >= 0; i -= 1) {
-    const step = timeline[i];
-    if (step && step.status === "running") return step;
-  }
-  return timeline[timeline.length - 1] ?? null;
-}
-
-function classifyTimelineStep(step: TurnTimelineStep | null): CreatingStageStepIndex | null {
-  if (!step) return null;
-  if (step.kind === "playtest") return 3;
+function classifyTimelineStep(step: TurnTimelineStep): CreatingStageStepIndex | null {
+  if (step.kind === "playtest") return step.status === "running" ? 3 : null;
   if (step.kind === "asset") return 1;
   if (step.kind === "build" || step.kind === "repair") return 2;
-  const combined = [step.label, step.target, step.summary].filter(Boolean).join(" ");
-  const byText = classifySignalText(combined);
-  if (byText !== null) return byText;
-  if (step.kind === "thinking") return 0;
-  return null;
-}
-
-function sanitizeAsciiDetail(raw: string | undefined): string {
-  if (!raw) return "";
-  const trimmed = raw.replace(/\s+/g, " ").trim();
-  if (!trimmed || CJK_RE.test(trimmed)) return "";
-  return trimmed;
-}
-
-function formatTimelineStepTicker(
-  step: TurnTimelineStep | null,
-  fallbackStep: CreatingStageStepIndex,
-  is2d: boolean,
-): string | null {
-  if (!step) return null;
-  const isEn = getActiveWorkbenchLocale() === "en-US";
-  if (!isEn) {
-    const target = step.target?.trim();
-    const label = step.label.trim();
-    const summary = step.summary?.trim();
-    if (step.status === "running") {
-      if (label && target) return `${label} · ${target}`;
-      if (label) return label.endsWith("…") ? label : `${label}…`;
-    }
-    if (label && target) return `${label} · ${target}`;
-    if (label && summary && !summary.includes(label)) return `${label} · ${summary}`;
-    if (label) return label;
-    return null;
-  }
-
-  const safeTarget = sanitizeAsciiDetail(step.target);
-  const safeLabel = sanitizeAsciiDetail(step.label);
-  if (safeLabel) {
-    return safeTarget ? `${safeLabel} · ${safeTarget}` : safeLabel;
-  }
-
-  const probe = `${step.label} ${step.target ?? ""}`;
-  if (step.kind === "playtest" || PLAYTEST_RE.test(probe)) {
-    return safeTarget ? `Running playtest verification · ${safeTarget}` : getDefaultStepTicker(3, is2d);
-  }
-  if (step.kind === "asset" || ASSET_RE.test(probe)) {
-    return safeTarget ? `Generating game asset · ${safeTarget}` : getDefaultStepTicker(1, is2d);
-  }
-  if (step.kind === "repair") {
-    return "Resolving detected runtime issue automatically…";
-  }
-  if (step.kind === "build" || BUILD_RE.test(probe)) {
-    return safeTarget ? `Updating scene implementation · ${safeTarget}` : getDefaultStepTicker(2, is2d);
-  }
-  if (step.kind === "thinking" || PLAN_RE.test(probe)) {
-    return getDefaultStepTicker(0, is2d);
-  }
-  return getDefaultStepTicker(fallbackStep, is2d);
+  // Never infer a verification from a filename, tool result or assistant prose.
+  return step.kind === "tool" ? classifySignalText(step.label) : null;
 }
 
 export function resolveCreatingStageState(input: CreatingStageResolveInput): CreatingStagePresentation {
   const is2d = is2dEngine(input.engineId);
   const deep = input.deepStageProgress;
   const isDeepLive = Boolean(deep && deep.hasOwner && !deep.terminal && !deep.paused);
-  const latestTimelineStep = pickLatestTimelineStep(input.liveTimeline);
   // Reading a file or thinking between writes is not a new planning phase.
   const lastWork = input.liveTimeline?.findLast(step => (classifyTimelineStep(step) ?? 0) > 0);
-  const observedStep = classifyTimelineStep(lastWork ?? null) ||
-    classifySignalText(input.activeTurnPhase ?? "") || classifySignalText(input.liveStatusMessage ?? "");
+  const observedStep = (lastWork && classifyTimelineStep(lastWork)) || classifySignalText(input.activeTurnPhase ?? "");
 
   let stepIndex: CreatingStageStepIndex | null = null;
 
   if (isDeepLive && deep) {
     if (
+      deep.previewActivity?.testing || deep.previewActivity?.checkpointCandidateId !== undefined ||
       deep.waitingFor === "verification" ||
       deep.waitingFor === "frames" ||
       deep.waitingFor === "review" ||
@@ -262,27 +171,30 @@ export function resolveCreatingStageState(input: CreatingStageResolveInput): Cre
     }
   }
 
-  if (!tickerText && input.liveStatusMessage?.trim()) {
-    const msg = input.liveStatusMessage.trim();
-    if (!isEn || !CJK_RE.test(msg)) {
-      tickerText = msg;
+  let stateShort = getStepShortState(stepIndex, is2d);
+  if (isDeepLive && deep && stepIndex === 3) {
+    if (deep.previewActivity?.testing) {
+      stateShort = tr("正在自动试玩", "Running playtest");
+    } else if (deep.previewActivity?.checkpointCandidateId === null) {
+      stateShort = tr("试玩已通过 · 预览暂不可用", "Playtest passed · Preview unavailable");
+    } else if (deep.previewActivity?.checkpointCandidateId) {
+      stateShort = tr("可玩草稿已锁定 · 尚未保存", "Playable draft locked · Unsaved");
+    } else if (deep.waitingFor === "review" || deep.waitingFor === "frames") {
+      stateShort = tr("正在复核画面", "Reviewing visuals");
+    } else if (deep.waitingFor === "commit") {
+      stateShort = tr("正在保存版本", "Saving version");
     }
+    tickerText = deep.previewActivity?.testing
+      ? tr("正在检查游戏能否正常启动和操作…", "Checking game startup and controls…")
+      : deep.previewActivity?.checkpointCandidateId !== undefined
+        ? tr("保存后，版本记录中才会出现这一版。", "This version will appear in history after it is saved.")
+        : stateShort;
   }
-
-  if (!tickerText) {
-    const activity = classifyTimelineStep(latestTimelineStep) === stepIndex ? latestTimelineStep : lastWork;
-    if (activity && classifyTimelineStep(activity) === stepIndex) {
-      tickerText = formatTimelineStepTicker(activity, stepIndex, is2d);
-    }
-  }
-
-  if (!tickerText) {
-    tickerText = getDefaultStepTicker(stepIndex, is2d);
-  }
+  tickerText ??= getDefaultStepTicker(stepIndex);
 
   // Final zero-CJK guarantee when workbench is in en-US locale.
   if (isEn && CJK_RE.test(tickerText)) {
-    tickerText = getDefaultStepTicker(stepIndex, is2d);
+    tickerText = getDefaultStepTicker(stepIndex);
   }
 
   const stepCode = STEP_CODES[stepIndex];
@@ -298,7 +210,7 @@ export function resolveCreatingStageState(input: CreatingStageResolveInput): Cre
     stepCode,
     hudDomain: is2d ? "STAGE CANVAS" : "WORLD TOPOLOGY",
     hudStepText: `STEP ${stepCode} / 04`,
-    stateShort: getStepShortState(stepIndex, is2d),
+    stateShort,
     tickerTag: STEP_TAGS[stepIndex],
     tickerText,
     steps,

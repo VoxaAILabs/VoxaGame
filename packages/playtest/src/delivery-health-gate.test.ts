@@ -738,7 +738,8 @@ describe("Playwright real-browser delivery crash guard & dark-scene control", ()
         scratch.hidden = true;
         scratch.style.display = "none";
         document.body.appendChild(scratch);
-        if (scratch.getContext("webgl")) scratch.dispatchEvent(new Event("webglcontextlost"));
+        if (!scratch.getContext("webgl")) throw new Error("WebGL required by the unused surface control");
+        scratch.dispatchEvent(new Event("webglcontextlost"));
       </script></body>`);
       const artifact = await buildMultiFileArtifact(root, [{ path: "index.html", content, contentType: "text/html; charset=utf-8" }]);
       // Cross-platform binary check sanity on sealed artifact with no corrupt models
@@ -746,7 +747,7 @@ describe("Playwright real-browser delivery crash guard & dark-scene control", ()
 
       const ev = await runner.run({
         artifact,
-        profile: SMOKE_PROFILE,
+        profile: { ...SMOKE_PROFILE, requiresWebGL: true },
         seed: 42,
         startSceneId: "arena-main",
         evidenceOutputDir: path.join(root, "evidence"),
@@ -763,6 +764,29 @@ describe("Playwright real-browser delivery crash guard & dark-scene control", ()
       }
     }
   }, 45_000);
+
+  it("keeps a lost visible auxiliary surface or hidden render pass fatal beside a healthy canvas", async () => {
+    for (const hidden of [false, true]) {
+      const root = await mkdtemp(path.join(os.tmpdir(), "pm-dhg-secondary-"));
+      tempDirs.push(root);
+      const content = makeFixtureHtml({ mode: "dark-nocturnal" }).replace("</body>", `<script>
+        const layer = document.createElement("canvas");
+        layer.style.cssText = "position:absolute;left:0;top:0;width:64px;height:64px;display:${hidden ? "none" : "block"}";
+        document.body.appendChild(layer);
+        const gl = layer.getContext("webgl");
+        if (!gl) throw new Error("WebGL required by the lost surface control");
+        if (${hidden}) gl.clear(gl.COLOR_BUFFER_BIT);
+        layer.dispatchEvent(new Event("webglcontextlost"));
+      </script></body>`);
+      const artifact = await buildMultiFileArtifact(root, [{ path: "index.html", content, contentType: "text/html; charset=utf-8" }]);
+      const ev = await new PlaywrightPlaytestRunner().run({
+        artifact, profile: { ...SMOKE_PROFILE, requiresWebGL: true }, seed: 42, startSceneId: "arena-main",
+        evidenceOutputDir: path.join(root, "evidence"), fastSmoke: true,
+      });
+      expect(ev.promotable).toBe(false);
+      expect(ev.consoleErrors.join("\n")).toContain("[WebGL context lost]");
+    }
+  });
 
   it("protects the existing playable build across round-1 self-repair promotion and 2-round failure rollback", async () => {
     const runner = new PlaywrightPlaytestRunner();

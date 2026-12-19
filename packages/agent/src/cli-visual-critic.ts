@@ -1,4 +1,4 @@
-import { reviewFailure, type ReviewPhase } from "@pressmake/protocol";
+import { MAX_VISUAL_REVIEW_FRAMES, VISUAL_REVIEW_TIMEOUT_MS, reviewFailure, type ReviewPhase } from "@pressmake/protocol";
 import { createTempWorkspace } from "@pressmake/core";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -12,7 +12,7 @@ export interface AnonymousReviewInput {
   frames: readonly { mimeType: UserPromptImageAttachment["mediaType"]; base64: string }[];
 }
 
-export const DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS = 300_000;
+export const DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS = VISUAL_REVIEW_TIMEOUT_MS;
 
 /** No author session, project files, tool callbacks, global instructions or history. */
 export async function runCliVisualCritic(options: {
@@ -22,7 +22,7 @@ export async function runCliVisualCritic(options: {
   let phase: ReviewPhase = "input";
   try {
     signal.throwIfAborted();
-    if (!input.frames.length || input.frames.length > 24) throw new Error("Invalid review frame count");
+    if (!input.frames.length || input.frames.length > MAX_VISUAL_REVIEW_FRAMES) throw new Error("Invalid review frame count");
     const timeoutMs = Math.max(15_000, Math.floor(options.timeoutMs ?? DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS));
     phase = "scratch";
     const dir = await createTempWorkspace("blind-review-");
@@ -45,6 +45,10 @@ export async function runCliVisualCritic(options: {
           expiresAt: new Date(Date.now() + timeoutMs).toISOString() },
       });
       signal.throwIfAborted();
+      if (options.providerId === "codex-cli" && result.errorMessage &&
+          /^(REVIEW_INSTRUCTIONS|REVIEW_ISOLATION):/.test(result.errorMessage)) {
+        throw new Error(result.errorMessage.split(":")[0]);
+      }
       phase = "response";
       if (result.cancelled || result.disposition !== "settled" || !result.settled || result.errorMessage ||
           !result.finalText.trim()) throw new Error(result.errorMessage || "Visual critic unavailable");

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   CODEX_ISOLATION_CONFIG,
+  isCodexDelegation,
   CodexAppServer,
   asRecord,
   requireCodexPermissionProfile,
@@ -106,8 +107,14 @@ export async function generateImageWithCodex(
       workDir,
       env,
       {
-        onExit: (msg) => rejectDone(new Error(msg)),
+        onExit: (msg) => { if (threadId) rejectDone(new Error(msg)); },
         onNotification: (method, params) => {
+          if (!finished && isCodexDelegation(method, params)) {
+            finished = true;
+            rejectDone(new Error("forbidden_tool_item"));
+            void server?.stop();
+            return;
+          }
           if (finished || !threadId || params.threadId !== threadId) return;
           const item = asRecord(params.item);
           if (
@@ -153,7 +160,10 @@ export async function generateImageWithCodex(
       req.spawnSpec,
     );
 
-    await server.initialize(20_000);
+    await server.initializeForCreation(20_000, replacement => {
+      server = replacement;
+      if (abort.aborted) void replacement.stop();
+    });
     abort.throwIfAborted();
 
     const readCfg = await server.request<{ config?: Record<string, unknown> }>(
@@ -179,10 +189,12 @@ export async function generateImageWithCodex(
       "features.shell_tool": false,
       "features.unified_exec": false,
       "features.shell_snapshot": false,
-      "features.multi_agent": false,
-      "features.multi_agent_v2": false,
+      ...server.delegationFor(readCfg?.config),
       "features.code_mode": false,
       "features.plugins": false,
+      "features.apps": false,
+      "features.hooks": false,
+      "features.skill_mcp_dependency_install": false,
       web_search: "disabled",
       notify: [],
       project_root_markers: [],

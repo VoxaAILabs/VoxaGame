@@ -1,17 +1,19 @@
+import { darwinUserTempDir } from "@pressmake/core";
 import { settleProcessGroup } from "../settle-process-group.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { accessSync, constants, lstatSync, realpathSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { scrubMediaProviderText, type CodexDiscoveryStatus, type CodexModelInfo } from "@pressmake/protocol";
+import { MAX_VISUAL_REVIEW_BYTES, MAX_VISUAL_REVIEW_FRAMES, scrubMediaProviderText, type CodexDiscoveryStatus, type CodexModelInfo } from "@pressmake/protocol";
 import { executionPolicyArgs, matchesExecutionPolicy, shellProbe, type ExecutionPolicy } from "./execution-policy.js";
 import { redactSecrets } from "../redact.js";
 import {
   augmentPosixCodexPath,
   buildCodexChildEnv,
+  getCodexHomeDir,
   probeCodexLoginStatus,
   resolveCodexBinary,
   resolveHealthyTempDir,
@@ -21,12 +23,35 @@ const DEFAULT_RPC_TIMEOUT_MS = 45_000;
 const processExitChannel = channel("voxagame.codex.process-exit");
 
 export const CODEX_MEMORY_ISOLATION_VERSION = 2;
+// Older and newer tool registries have independent switches. Neither the
+// multiAgentMode prompt hint nor the feature list alone establishes isolation.
+export const CODEX_NO_DELEGATION = {
+  "features.multi_agent": false,
+  "features.multi_agent_v2": false,
+  "agents.enabled": false,
+} as const;
+
+export function isCodexDelegation(method: string, params: Record<string, unknown>): boolean {
+  if (method === "thread/started") {
+    const thread = asRecord(params.thread);
+    return Boolean(thread?.parentThreadId || asRecord(thread?.source)?.subAgent);
+  }
+  const childItem = (value: unknown) =>
+    /^(collabagenttoolcall|subagentactivity)$/.test(String(asRecord(value)?.type).toLowerCase().replaceAll("_", ""));
+  if (childItem(params.item)) return true;
+  const items = asRecord(params.turn)?.items;
+  return Array.isArray(items) && items.some(childItem);
+}
+
 export const CODEX_ISOLATION_CONFIG = {
   project_doc_max_bytes: 0,
   "features.memories": false,
   "memories.use_memories": false,
   "memories.generate_memories": false,
 } as const;
+
+/** Explicit app-server rejection, distinct from a lost or malformed reply. */
+export class CodexRpcError extends Error {}
 
 export class CodexCompatibilityError extends Error {
   readonly code = "CODEX_INCOMPATIBLE" as const;
@@ -54,21 +79,36 @@ function directoryState(dir: string | undefined, privateTemp = false): Directory
 // Seatbelt's :minimal can read /private/tmp (including the /tmp alias).
 // Use a private parent outside both that tree and any explicit grant or
 // denial, so only the root read ceiling can account for the failed read.
-function canaryParent({ temp, cwd, grants }: ExecutionPolicy): string {
+export class CodexProbeLocationError extends CodexCompatibilityError {
+  constructor() { super("No private location available for the Codex isolation probe."); }
+}
+
+async function createCanaryDirectory({ temp, cwd, grants }: ExecutionPolicy): Promise<string> {
   const parent = path.dirname(temp);
-  if (process.platform === "win32") return parent;
+  const windows = process.platform === "win32";
   const roots = Object.keys(grants.filesystem).filter(path.isAbsolute);
   const eligible = (dir: string) =>
     !/^\/(?:private\/)?tmp(?:\/|$)/.test(dir) && dir !== os.homedir() &&
     !roots.some(root => dir === root || dir.startsWith(root + path.sep)) &&
     directoryState(dir, true) === "ready";
-  // Both lease paths have already passed the canonical directory check.
-  if (eligible(parent)) return parent;
-  const run = path.dirname(cwd);
-  if (eligible(run)) return run;
-  const fallback = realpathSync.native(resolveHealthyTempDir({}, { preferPrivate: true }));
-  if (eligible(fallback)) return fallback;
-  throw new CodexCompatibilityError("No private location available for the Codex isolation probe.");
+  // A healthy inherited path may still be readable under :minimal. Query
+  // Darwin independently before the generic fallback, and recheck the leaf.
+  const candidates = windows ? [() => parent] : [() => parent, () => path.dirname(cwd),
+    () => darwinUserTempDir(true), () => realpathSync.native(resolveHealthyTempDir({}, { preferPrivate: true }))];
+  for (const candidate of candidates) {
+    let probe: string | undefined;
+    try {
+      const dir = candidate();
+      if (!dir || (!windows && !eligible(dir))) continue;
+      probe = await mkdtemp(path.join(dir, ".pm-probe-"));
+      if (!windows && (!eligible(probe) || directoryState(dir, true) !== "ready")) throw new CodexProbeLocationError();
+      await writeFile(path.join(probe, "outside"), "private", { mode: 0o600, flag: "wx" });
+      return probe;
+    } catch {
+      if (probe) await rm(probe, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+  throw new CodexProbeLocationError();
 }
 
 export interface CodexProcessDiagnostic {
@@ -88,6 +128,7 @@ export interface CodexProcessDiagnostic {
 }
 
 export interface CodexAppServerHandlers {
+  blindReview?: boolean;
   context?: { runId: string; stage: string; cwd: string; pooled: boolean };
   onDiagnostic?: (diagnostic: CodexProcessDiagnostic) => void;
   onNotification?: (method: string, params: Record<string, unknown>) => void;
@@ -102,6 +143,39 @@ export interface CodexAppServerHandlers {
 export interface CodexSpawnSpec {
   command: string;
   args: string[];
+}
+
+// CLI 0.178 loads both personal instruction filenames independently of the
+// project document limit. Keep the original CLI home, login and policy layers.
+// Only the dedicated review child on macOS gets an additional read denial.
+// Parameter binding keeps all path text out of the Seatbelt program.
+function reviewLaunch(command: string, args: string[], env: Record<string, string>): CodexSpawnSpec {
+  if (process.platform !== "darwin") return { command, args };
+  const home = getCodexHomeDir(env);
+  const blocked = () => new Error("REVIEW_INSTRUCTIONS: Cannot verify personal instruction isolation");
+  if (!path.isAbsolute(home) || (env.CODEX_HOME && env.CODEX_HOME !== home)) throw blocked();
+  try {
+    // Global files are refreshed at turn/start, after the thread receipt. Keep
+    // both denials active for the process lifetime even when no file exists yet.
+    const exists = lstatSync(home, { throwIfNoEntry: false });
+    const root = exists ? realpathSync.native(home) : path.join(realpathSync.native(path.dirname(home)), path.basename(home));
+    if (exists && lstatSync(root).uid !== process.getuid?.()) throw blocked();
+    for (const name of ["AGENTS.md", "AGENTS.override.md"]) {
+      const file = lstatSync(path.join(root, name), { throwIfNoEntry: false });
+      if (file && (!file.isFile() || file.nlink !== 1 || file.uid !== process.getuid?.())) throw blocked();
+    }
+    return {
+      command: "/usr/bin/sandbox-exec",
+      args: [
+        "-D", "PM_USER=" + path.join(root, "AGENTS.md"),
+        "-D", "PM_OVERRIDE=" + path.join(root, "AGENTS.override.md"),
+        "-p", '(version 1)(allow default)(deny file-read* (literal (param "PM_USER")) (literal (param "PM_OVERRIDE")))',
+        command, ...args,
+      ],
+    };
+  } catch {
+    throw blocked();
+  }
 }
 
 export function asRecord(val: unknown): Record<string, unknown> | undefined {
@@ -220,14 +294,20 @@ export class CodexAppServer {
   private stdoutEofTimer: NodeJS.Timeout | null = null;
   private stopPromise: Promise<void> | null = null;
   private static readonly MAX_STDOUT_FRAME_BYTES = 16 * 1024 * 1024;
+  // The CLI echoes inline images in user messages and optional raw events.
+  // Exempt only those exact bytes, once per notification on this turn.
+  private imageEcho: {
+    requestId: number; threadId: string; turnId?: string; bytes: number; hashes: string[]; started: boolean; raw: boolean;
+  } | undefined;
 
   constructor(
     private readonly binaryPath: string,
-    cwd: string,
+    private readonly cwd: string,
     env: Record<string, string>,
     private handlers: CodexAppServerHandlers = {},
     private readonly spawnSpec?: CodexSpawnSpec,
     private readonly startupPolicy?: ExecutionPolicy,
+    readonly delegationConfig: Readonly<Partial<typeof CODEX_NO_DELEGATION>> = CODEX_NO_DELEGATION,
   ) {
     this.privateTmp = env.TMPDIR ?? env.TEMP;
     this.context = handlers.context ?? { runId: randomUUID(), stage: "standalone", cwd, pooled: false };
@@ -235,7 +315,13 @@ export class CodexAppServer {
       .filter(([name]) => /token|secret|password|credential|api[_-]?key/i.test(name))
       .map(([, value]) => value);
     const cmd = spawnSpec?.command ?? binaryPath;
-    const args = [...(spawnSpec?.args ?? ["app-server"]), ...(startupPolicy ? executionPolicyArgs(startupPolicy) : [])];
+    // The code host is initialized at process start. A thread override alone
+    // cannot prevent native tool execution in a detached visual review.
+    const args = [...(spawnSpec?.args ?? ["app-server"]),
+      ...(handlers.blindReview ? ["-c", "features.code_mode_host=false", "-c", "features.plugins=false",
+        "-c", "features.apps=false", "-c", "features.hooks=false", "-c", "features.js_repl=false"] : []),
+      ...Object.keys(delegationConfig).flatMap(key => ["-c", key + "=false"]),
+      ...(startupPolicy ? executionPolicyArgs(startupPolicy) : [])];
     const spawnEnv =
       !spawnSpec && process.platform !== "win32" && binaryPath
         ? {
@@ -247,7 +333,8 @@ export class CodexAppServer {
           }
         : env;
     this.env = { ...spawnEnv };
-    this.child = spawn(cmd, args, {
+    const launch = handlers.blindReview ? reviewLaunch(cmd, args, spawnEnv) : { command: cmd, args };
+    this.child = spawn(launch.command, launch.args, {
       cwd,
       env: spawnEnv,
       stdio: ["pipe", "pipe", "pipe"],
@@ -367,16 +454,15 @@ export class CodexAppServer {
       if (this.startupPolicy.fingerprint !== policy.fingerprint) {
         sibling = new CodexAppServer(this.binaryPath, cwd, this.env, {
           context: { ...this.context, pooled: false },
-        }, this.spawnSpec, policy);
+        }, this.spawnSpec, policy, this.delegationConfig);
         signal.addEventListener("abort", abort, { once: true });
         await sibling.initialize(20_000);
         if (!matchesExecutionPolicy(await read(sibling), policy)) throw incompatible();
       }
       let canary: string | undefined;
       if (policy.refinement) {
-        canaryDir = await mkdtemp(path.join(canaryParent(policy), ".pm-probe-"));
+        canaryDir = await createCanaryDirectory(policy);
         canary = path.join(canaryDir, "outside");
-        await writeFile(canary, "private", { mode: 0o600, flag: "wx" });
       }
       signal.throwIfAborted();
       const target = sibling ?? this;
@@ -414,9 +500,10 @@ export class CodexAppServer {
   private flushTrailingStdout(): void {
     if (this.stdoutParts.length === 0) return;
     const line = this.stdoutParts.join("").trim();
+    const oversized = this.stdoutBytes > CodexAppServer.MAX_STDOUT_FRAME_BYTES;
     this.stdoutParts.length = 0;
     this.stdoutBytes = 0;
-    if (line) this.handleLine(line);
+    if (line || oversized) this.handleLine(line, oversized);
   }
 
   private consumeStdout(chunk: string): void {
@@ -424,32 +511,71 @@ export class CodexAppServer {
     for (const [index, part] of parts.entries()) {
       if (this.closed) return;
       this.stdoutBytes += Buffer.byteLength(part);
-      if (this.stdoutBytes > CodexAppServer.MAX_STDOUT_FRAME_BYTES) {
-        this.stdoutParts.length = 0;
-        this.stdoutBytes = 0;
-        this.failAll("Codex app-server stdout frame exceeded 16 MiB limit");
-        void this.stop();
-        return;
+      if (this.stdoutBytes > CodexAppServer.MAX_STDOUT_FRAME_BYTES + (this.imageEcho?.bytes ?? 0)) {
+        return this.rejectOversizedFrame();
       }
       if (part) this.stdoutParts.push(part);
       if (index === parts.length - 1) break;
-      const line = this.stdoutParts.join("").trim();
-      this.stdoutParts.length = 0;
-      this.stdoutBytes = 0;
-      if (line) this.handleLine(line);
+      this.flushTrailingStdout();
     }
   }
 
-  private handleLine(line: string): void {
-    let msg: Record<string, unknown>;
+  private rejectOversizedFrame(): void {
+    this.stdoutParts.length = 0;
+    this.stdoutBytes = 0;
+    this.failAll("Codex app-server stdout frame exceeded 16 MiB limit");
+    void this.stop();
+  }
+
+  private expectImageEcho(requestId: number, params: Record<string, unknown>): void {
+    this.imageEcho = undefined;
+    if (typeof params.threadId !== "string" || !Array.isArray(params.input)) return;
+    const urls = params.input.filter(i => i?.type === "image").map(i => i.url);
+    if (!urls.length || urls.length > MAX_VISUAL_REVIEW_FRAMES ||
+        !urls.every(url => typeof url === "string" && url.startsWith("data:image/"))) return;
+    const bytes = urls.reduce((sum, url) => sum + Buffer.byteLength(url), 0);
+    // Allow for base64 padding and the data URL headers, without retaining the payload.
+    if (bytes > Math.ceil(MAX_VISUAL_REVIEW_BYTES / 3) * 4 + urls.length * 64) return;
+    this.imageEcho = { requestId, threadId: params.threadId, bytes, started: false, raw: false,
+      hashes: urls.map(url => createHash("sha256").update(url).digest("hex")) };
+  }
+
+  private handleLine(line: string, oversized: boolean): void {
+    let msg: Record<string, unknown> | undefined;
     try {
-      const parsed = JSON.parse(line);
-      const rec = asRecord(parsed);
-      if (!rec) return;
-      msg = rec;
+      msg = asRecord(JSON.parse(line));
     } catch {
-      return;
+      // Ignore malformed ordinary lines, never an oversized one.
     }
+    if (!msg) return oversized ? this.rejectOversizedFrame() : undefined;
+    const echo = this.imageEcho;
+    if (echo) {
+      if (msg.id === echo.requestId) {
+        const turnId = asRecord(asRecord(msg.result)?.turn)?.id;
+        if (typeof turnId === "string") echo.turnId = turnId;
+        else this.imageEcho = undefined;
+      }
+      const params = asRecord(msg.params);
+      const item = asRecord(params?.item);
+      const start = msg.method === "item/started";
+      const raw = this.handlers.blindReview && msg.method === "rawResponseItem/completed" &&
+        item?.type === "message" && item.role === "user";
+      const userEcho = msg.id === undefined && params?.threadId === echo.threadId &&
+        (raw || ((start || msg.method === "item/completed") && item?.type === "userMessage"));
+      if (oversized) {
+        if (!userEcho || (start && echo.started) || (raw && echo.raw) ||
+            !Array.isArray(item?.content) || typeof params?.turnId !== "string" || !params.turnId ||
+            (echo.turnId && echo.turnId !== params.turnId)) return this.rejectOversizedFrame();
+        echo.turnId = params.turnId;
+        const urls = item.content.filter(entry => entry?.type === (raw ? "input_image" : "image"))
+          .map(entry => raw ? entry.image_url : entry.url);
+        if (urls.length !== echo.hashes.length || urls.some((url, i) => typeof url !== "string" ||
+            createHash("sha256").update(url).digest("hex") !== echo.hashes[i])) return this.rejectOversizedFrame();
+      }
+      if (userEcho && raw) echo.raw = true;
+      if (userEcho && start) echo.started = true;
+      if ((userEcho && !start && !raw) || msg.method === "turn/completed") this.imageEcho = undefined;
+    } else if (oversized) return this.rejectOversizedFrame();
 
     const hasId = typeof msg.id === "number" || typeof msg.id === "string";
     const hasMethod = typeof msg.method === "string";
@@ -466,7 +592,7 @@ export class CodexAppServer {
           typeof errObj?.message === "string"
             ? errObj.message
             : JSON.stringify(msg.error);
-        waiter.reject(new Error(errMsg));
+        waiter.reject(new CodexRpcError(errMsg));
       } else {
         waiter.resolve(msg.result);
       }
@@ -519,6 +645,11 @@ export class CodexAppServer {
 
   private failAll(message: string): void {
     if (this.closed) return;
+    if (this.handlers.blindReview && process.platform === "darwin" &&
+        (!this.lastRpc || this.lastRpc === "initialize") &&
+        (this.spawnFailed || this.stderrTail.includes("sandbox-exec:"))) {
+      message = "REVIEW_ISOLATION: Cannot start the isolated review process";
+    }
     this.closed = true;
     if (this.exitDrainTimer) {
       clearTimeout(this.exitDrainTimer);
@@ -537,6 +668,7 @@ export class CodexAppServer {
   }
 
   setHandlers(next: CodexAppServerHandlers): void {
+    this.imageEcho = undefined;
     this.handlers = next;
     if (next.context) {
       this.context = next.context;
@@ -548,6 +680,40 @@ export class CodexAppServer {
 
   isClosed(): boolean {
     return this.closed || this.exiting || this.child.exitCode !== null || this.child.signalCode !== null;
+  }
+
+  /** Only negotiate during process startup, never replay a thread, turn or
+   * tool. A legacy parser must explicitly reject a newer key. Diagnosis
+   * additionally checks all three resolved switches on its own thread. */
+  async initializeForCreation(timeoutMs: number, replace: (server: CodexAppServer) => void) {
+    let current: CodexAppServer = this;
+    for (;;) {
+      try {
+        await current.initialize(timeoutMs);
+        return;
+      } catch (err) {
+        const message = current.stderrTail + "\n" + (err instanceof Error ? err.message : "");
+        const key = /unknown configuration field [`'"](agents\.enabled|features\.multi_agent_v2)[`'"] for -c/i
+          .exec(message)?.[1] as "agents.enabled" | "features.multi_agent_v2" | undefined;
+        if (!key || !Object.hasOwn(current.delegationConfig, key) || current.stopPromise) throw err;
+        const next = { ...current.delegationConfig };
+        delete next[key];
+        await current.stop();
+        current = new CodexAppServer(this.binaryPath, this.cwd, this.env, this.handlers, this.spawnSpec, this.startupPolicy, next);
+        replace(current);
+      }
+    }
+  }
+
+  /** Do not treat unsupported overrides as proof that the feature is off. */
+  delegationFor(config: Record<string, unknown> | undefined) {
+    const agents = asRecord(config?.agents);
+    const features = asRecord(config?.features);
+    if ((!Object.hasOwn(this.delegationConfig, "agents.enabled") && agents?.enabled === true) ||
+        (!Object.hasOwn(this.delegationConfig, "features.multi_agent_v2") && features?.multi_agent_v2 === true)) {
+      throw new CodexCompatibilityError("Cannot disable configured native delegation");
+    }
+    return this.delegationConfig;
   }
 
   async initialize(timeoutMs = DEFAULT_RPC_TIMEOUT_MS): Promise<Record<string, unknown>> {
@@ -587,6 +753,7 @@ export class CodexAppServer {
         reject,
         timer,
       });
+      if (method === "turn/start") this.expectImageEcho(id, params);
       this.sendRaw({ jsonrpc: "2.0", id, method, params });
     });
   }
@@ -676,6 +843,7 @@ export async function checkCodexCompatibility(
   const config: Record<string, unknown> = {
     notify: [],
     ...CODEX_ISOLATION_CONFIG,
+    ...server.delegationFor(read?.config),
   };
   const allMcpServers = Object.keys(asRecord(read?.config?.mcp_servers) ?? {}).sort();
   for (const name of allMcpServers) {
@@ -686,7 +854,7 @@ export async function checkCodexCompatibility(
   const capabilities = {
     apps: Boolean(features.apps),
     hooks: Boolean(features.hooks),
-    multiAgent: Boolean(features.multi_agent),
+    multiAgent: false, // The studio never delegates to native child threads.
   };
   const response = await server.request<{
     thread?: { id?: string };
@@ -765,6 +933,9 @@ export async function listCodexModels(
 }
 
 export async function probeCodexStatus(opts?: {
+  diagnosticModelId?: string;
+  diagnosticEffort?: string;
+  diagnosticTier?: string;
   binaryPath?: string;
   env?: Record<string, string>;
   spawnSpec?: CodexSpawnSpec;
@@ -812,13 +983,14 @@ export async function probeCodexStatus(opts?: {
   let server: CodexAppServer | null = null;
   try {
     server = new CodexAppServer(executable, probeDir, env, {}, opts?.spawnSpec);
-    await server.initialize(15_000);
+    await server.initializeForCreation(15_000, replacement => { server = replacement; });
     const compat = await checkCodexCompatibility(server, probeDir, 15_000);
 
     const [models, accountRes] = await Promise.all([
       listCodexModels(server, 15_000).catch(() => [] as CodexModelInfo[]),
       server
         .request<{
+          userId?: unknown;
           account?: {
             email?: unknown;
             id?: unknown;
@@ -845,6 +1017,19 @@ export async function probeCodexStatus(opts?: {
       login.status === "signed-out"
         ? false
         : login.status === "signed-in" || hasVerifiedAccount;
+    const candidate = opts?.diagnosticModelId || models.find(m => m.isDefault)?.id;
+    let isolatedRepairModel: string | undefined;
+    const identifiable = acct && [accountRes?.userId, acct.id, email].some(v => typeof v === "string" && v.trim());
+    if (signedIn && identifiable && candidate && !opts?.spawnSpec && process.platform === "darwin") {
+      try {
+        // Pinned account and disposable thread, no model turn or tool execution.
+        const { probeDiagnosticThread } = await import("./repair-assistance.js");
+        if (await probeDiagnosticThread(server, probeDir, candidate, {
+          ...(opts?.diagnosticEffort ? { effort: opts.diagnosticEffort } : {}),
+          ...(opts?.diagnosticTier ? { tier: opts.diagnosticTier } : {}),
+        })) isolatedRepairModel = candidate;
+      } catch { /* ordinary discovery is independent of optional diagnosis */ }
+    }
     const diagnostic = !signedIn
       ? "检测到 Codex CLI，但尚未登录；请在终端运行 `codex login` 登录后点击重新检测。"
       : null;
@@ -861,6 +1046,7 @@ export async function probeCodexStatus(opts?: {
       models,
       discoveredMcpServers: compat.discoveredMcpServers,
       capabilities: compat.capabilities,
+      ...(isolatedRepairModel ? { isolatedRepairModel } : {}),
       imageGenerationAvailable: signedIn && login.billing !== "api-key",
       diagnostic,
       checkedAt,

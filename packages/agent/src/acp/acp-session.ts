@@ -15,6 +15,7 @@ import {
   ExecutionPlanProposalSchema,
   ExternalCliSnapshotSchema,
   MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFINEMENT_ORIGINALS,
   MAX_REFERENCE_IMAGE_BASE64_CHARS,
   MAX_REFERENCE_IMAGE_RAW_BYTES,
   TurnQuestionnaireSchema,
@@ -1487,7 +1488,7 @@ export class AcpCodingSession implements CodingSession {
         }
         const attachments = (request.userAttachments ?? []).slice(
           0,
-          refinement ? 16 : MAX_REFERENCE_IMAGE_ATTACHMENTS,
+          refinement ? MAX_REFINEMENT_ORIGINALS : MAX_REFERENCE_IMAGE_ATTACHMENTS,
         );
         for (let i = 0; i < attachments.length; i++) {
           const att = attachments[i]!;

@@ -7,6 +7,7 @@ import { deflateSync } from "node:zlib";
 import {
   PlaytestEvidenceSchema,
   VISUAL_CRAFT_POLICY,
+  assessLighting,
   evaluatePromotionGate,
   evaluateSceneAuditFindings,
   resolveProjectSceneAuditPolicy,
@@ -1195,6 +1196,78 @@ describe("Three.js r174 scene audit in Chromium WebGL2", () => {
     return report!;
   }
 
+  it.each(["pbr", "shader", "baked", "flat shader", "unlit", "stylized", "canvas"])(
+    "samples submitted shading without guessing from declarations (%s)", async mode => {
+      await page.evaluate(`(async () => {
+        const mode = ${JSON.stringify(mode)};
+        const { THREE, scene, camera, renderer, sun, ambient, receiver, caster } = window.fixture;
+        scene.background = new THREE.Color(0x333333);
+        caster.geometry = new THREE.SphereGeometry(1.3, 48, 32);
+        if (mode === "canvas") {
+          const canvas = document.createElement("canvas");
+          renderer.domElement.replaceWith(canvas);
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#3480af";
+          ctx.fillRect(0, 0, 300, 150);
+          ctx.beginPath(); ctx.arc(100, 70, 40, 0, 2*Math.PI); ctx.fillStyle = "#fbc000"; ctx.fill();
+          window.__PRESSMAKE_SCENE_PROBE__ = undefined;
+          return;
+        }
+        if (mode === "pbr") {
+          const { RoomEnvironment } = await import("three/addons/environments/RoomEnvironment.js");
+          scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment()).texture;
+          scene.environmentIntensity = 0.15;
+          caster.material = new THREE.MeshStandardMaterial({ roughness: 0.2, metalness: 0.4 });
+          receiver.material = new THREE.MeshStandardMaterial({ roughness: 0.9, color: 0xc1aa83 });
+        } else {
+          scene.remove(sun, ambient);
+          const flat = new THREE.MeshBasicMaterial({color: 0x333333});
+          flat.userData.pressmakeMaterialIntent = "custom";
+          receiver.material = flat;
+          if (mode.includes("shader")) {
+            caster.material = new THREE.ShaderMaterial({
+              vertexShader: "varying vec3 n; void main(){n=normalMatrix*normal; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
+              fragmentShader: mode === "flat shader" ? "void main(){gl_FragColor=vec4(vec3(0.0331),1.);}" :
+                "varying vec3 n; void main(){float v=0.05+0.8*max(0.,dot(normalize(n),normalize(vec3(1.,1.,1.))));gl_FragColor=vec4(v,v,v,1.);}"
+            });
+          } else if (mode === "baked") {
+            const n = caster.geometry.attributes.normal;
+            const data = [];
+            for (let i=0; i<n.count; i++) {
+              const tone=0.06+0.64*Math.max(0,n.getY(i));
+              data.push(tone, tone, tone);
+            }
+            caster.geometry.setAttribute("color",new THREE.Float32BufferAttribute(data,3));
+            caster.material = new THREE.MeshBasicMaterial({vertexColors:true});
+          } else {
+            caster.material = mode === "stylized" ? new THREE.MeshBasicMaterial({ color: 0xfbc000 }) : flat;
+          }
+        }
+        renderer.render(scene, camera);
+      })()`);
+      const report = mode === "canvas" ? undefined : await audit();
+      const result = assessLighting({
+        artifactDigestHex: "a".repeat(64),
+        ...(report ? { sceneAudit: { schemaVersion: 2, probeDetected: true, passed: true, viewports: [report],
+          blockingDefectCodes: [], warningDefectCodes: [], defects: [] } } : {}),
+      }, mode !== "stylized" && mode !== "canvas");
+      if (mode === "pbr") {
+        expect(report!.shadowReceiverDeltaRatio).toBeGreaterThan(0);
+        expect(result.status).toBe("supported");
+      } else if (mode === "shader" || mode === "baked") {
+        expect(report!.activeLightCount).toBe(0);
+        expect(report!.shadingSample?.interiorGradientRatio).toBeGreaterThan(0);
+        expect(result.findings[0]?.code).toBe("shading_review_required");
+        expect(result.status).toBe("insufficient");
+      } else if (mode === "unlit" || mode === "flat shader") {
+        expect(result.status).toBe("confirmed");
+      } else {
+        expect(result.status).toBe("not_applicable");
+        expect(await page.screenshot()).toBeTruthy();
+      }
+    },
+  );
+
   it("observes only byte-verified GLB slot draws in desktop and mobile action views", async () => {
     const glb = generateProceduralGlbBuffer({ preset: "crate", scale: 2 }).glbBuffer;
     const hash = sha256Hex(glb);
@@ -1264,6 +1337,9 @@ describe("Three.js r174 scene audit in Chromium WebGL2", () => {
     await page.evaluate("sampleSurface(false, null, 0)");
     const initial = await audit();
     expect(initial.contactShadowObserved).toBe(true);
+    await page.evaluate("sampleSurface(false, null, 10000)");
+    expect((await audit()).contactShadowObserved).toBe(false);
+    await page.evaluate("sampleSurface(false, null, 0)");
     const channels = ["map", "normalMap", "roughnessMap", "metalnessMap"];
     expect(initial.modelSurfaces).toMatchObject([{
       mesh: "Shell",

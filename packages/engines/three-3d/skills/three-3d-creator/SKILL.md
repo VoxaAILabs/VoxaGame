@@ -5,13 +5,13 @@ description: Author Three.js worlds with native WebGPU and TSL or optional runti
 
 # Three.js creation
 
-The bundled Three.js is r180 (`0.180.0`), with WebGPU/TSL and WebGL2 paths. Establish the playable loop, readable action, composition, light direction and convincing contact first.
+Three.js r180 (`0.180.0`) supports WebGPU/TSL and WebGL2. Prioritize play, legible action, composition, lighting and contact.
 
-Offline imports include project-relative modules, `three`, `three/webgpu`, `three/tsl`, `three/addons/*`, `@pressmake/game-sdk`, `@pressmake/three-runtime` and their supported public subpaths. Keep one Three core. Choose the scene graph, shaders, camera, exposure, assets, interface and time step for this work.
+Use one Three core. Import locally or from `three`, `three/webgpu`, `three/tsl`, `three/addons/*`, `@pressmake/game-sdk`, `@pressmake/three-runtime` and supported public subpaths.
 
 ## Native rendering
 
-Own the renderer and loop. Initialize the real device, attach its canvas and bind the same scene and camera that you draw. For WebGPU wrap each draw in `renderSceneFrame` so the host can associate the actual submitted frame with gameplay. Await the draw before advancing state. No second render is needed.
+Initialize the device and attach its canvas. Bind the actual scene and camera. Wrap each WebGPU draw in `renderSceneFrame` and await it before advancing state. Never redraw for the probe.
 
 ```ts
 import { registerSceneProbe, renderSceneFrame, unregisterSceneProbe } from "@pressmake/three-runtime";
@@ -27,24 +27,34 @@ export function observe(renderer: WebGPURenderer, scene: GameScene, camera: Came
 }
 ```
 
-Keep the gameplay bridge for real input, seeded restart and observable state. Detach before replacing the renderer or camera and dispose owned resources. Verify the actual backend on each device.
+Keep real input, seeded restart and observable state on the gameplay bridge. Detach before replacing camera or renderer, dispose resources and verify each device's backend.
+
+## Simultaneous controls
+
+Mouse pointerdown/up cover only first press and last release. Read `buttons` on pointermove too (left 1, right 2, middle 4), or use SDK `bindMouseButtons(canvas, (buttons, pressed, released) => …)`. Track touch IDs and key aliases independently. Clear on restart, cancel, blur and lock loss. Dispose listeners.
+
+Test both release orders and single controls in `play_session`. Sample before, during and after overlap and on release. Mix keys into `{"type":"chord","codes":["MouseRight","MouseLeft"],"at":{"x":0.5,"y":0.5},"downMs":[0,250],"upMs":[900,700],"holdMs":900}` as needed. Reuse in `experienceProbe.desktop` without samples. For supported pairs add `"concurrent":{"heldCode":"MouseRight","actionCode":"MouseLeft","heldMetric":"bracing","at":{"x":0.5,"y":0.5}}` to `experienceProbe`. Verify reversible held state and an independent action outcome in `metric` using the actual controls.
 
 ## Runtime helpers
 
-Blank uses `await mountOriginalThreeGame({ container, title, selfManagedWorld: true })`. It supplies lifecycle, controls, state and observation while leaving the world untouched. Use the inferred handle or `MountedOriginalThreeGameHandle` to read `game.activeBackend`. Add your own objects in `onInit`. Choose `simulationHz` for your mechanics, interpolate moving poses consistently when needed and reset interpolation on restart.
+Blank uses `await mountOriginalThreeGame({ container, title, selfManagedWorld: true })` for lifecycle, input, state and observation. Read `game.activeBackend` on the inferred handle or `MountedOriginalThreeGameHandle`. Author in `onInit`, set `simulationHz`, interpolate poses and reset on restart.
 
-To use the presentation kit, omit `selfManagedWorld` or set it to false and supply your chosen `lookSpec` or `artRecipe`. Individual helpers are optional. Use `createConfiguredGltfLoader` for offline Draco GLBs.
+For presentation helpers omit `selfManagedWorld` or set false and pass `lookSpec` or `artRecipe`. Load offline Draco GLBs with `createConfiguredGltfLoader`.
 
-Self-managed worlds can opt into shared tools. Check the installed runtime exports for availability.
+Check exports before using optional helpers.
 
-- On high-DPI displays, `resolution-budget` caps drawing-buffer pixel area to limit fill cost. For close-ups of metal or painted finishes, try rectangular softbox studio IBL to shape reflections.
-- From `@pressmake/three-runtime/capabilities/world-dressing`, use `createInstancedDressing` for repeated moving details or `mergeRigidDressing` for rigid parts with `fixed: true` under one parent in one edit unit. Batch only verified, noninteractive `decorative: true` meshes. Keep editable objects, colliders, deforming meshes and individually replaceable asset slots separate.
-- Give `createMechanicalCueDriver` the existing synth's `playCue` and one detent or contact stream to synchronize clicks, motion pulses and highlights. Respect mute and reduced motion. Call `reset()` on restart.
+- Cap high-DPI pixel area with `resolution-budget`. Try rectangular softbox studio IBL for metal or paint.
+- Use `@pressmake/three-runtime/capabilities/world-dressing` for verified, noninteractive `decorative: true` meshes. Use `createInstancedDressing` for repeated moving parts, `mergeRigidDressing` for `fixed: true` parts sharing a parent and edit unit. Exclude editable, colliding, deforming or replaceable parts.
+- Sync motion, highlights and sound via `createMechanicalCueDriver`, synth `playCue` and one detent or contact stream. Honor mute and reduced motion. Call `reset()` on restart.
 
-During authoring, pair references with gameplay captures by shot role and viewpoint. To check motion error, compare expected and sampled poses at matching ticks when timing matters.
+Match references by view, role and tick. Inspect clipping, aliasing, shadows and contact up close during action, recovery and restart. Replay identical seed and inputs at 1280×720, 390×844 and 844×390 as applicable.
 
-Inspect original gameplay frames at the closest usable viewpoint and the contact or transition most likely to expose clipping, aliasing or missing shadows. Repeat the same seeded input after a fix. Check action, recovery and restart at 1280×720, 390×844 and 844×390 where applicable.
+Exclude the reflector from local cubemap or planar captures. Compare separation in motion and frame-time percentiles with effects on/off. Consider baked or flat shading.
 
-For reflective styles, try a local cubemap refreshed when nearby objects move, or a planar reflection for a flat surface when supported. Exclude the reflecting mesh during capture. Check roughness, contact shadows and foreground separation in motion. Compare frame-time percentiles with the effect enabled and disabled. Choose baked light, color grouping or flat shading when those suit the work.
+See `references/three-runtime-api.md` for telemetry, clean covers, devices, audio and signatures.
 
-See `references/three-runtime-api.md` for telemetry, clean covers, device handling, audio and signatures. Other references cover optional workflows and genre examples.
+See `references/live-growth-workflow.md` for shots, retargeting, grip, release, reversible materials and inspection angles.
+
+## Offline modules
+
+Prefer engine, SDK and relative imports. In `voxa.project.json` preserve entries, workers and style. New projects can start with `{"version":1,"entry":"src/main.ts","style":"src/style.css"}`. Map names to exact versions in `dependencyRequests` for host review. Only use approved, licensed SHA-256 locks in `dependencies`, including transitive imports. Never install or load parent or network packages.

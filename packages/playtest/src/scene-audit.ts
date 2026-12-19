@@ -79,7 +79,9 @@ export function parseSceneAuditViewportReport(
   if (!raw || typeof raw !== "object") return undefined;
   const record = raw as Record<string, unknown>;
   const surfaces = ModelSurfaceEvidenceSchema.safeParse(record.modelSurfaces);
+  const shading = SceneAuditViewportReportSchema.shape.shadingSample.safeParse(record.shadingSample);
   const parsed = SceneAuditViewportReportSchema.safeParse({
+    ...(shading.success && shading.data ? { shadingSample: shading.data } : {}),
     ...(surfaces.success && surfaces.data.length ? { modelSurfaces: surfaces.data } : {}),
     schemaVersion: 2,
     ...(viewportId ? { viewportId } : record.viewportId ? { viewportId: record.viewportId } : {}),
@@ -794,6 +796,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   let activeLightCount = 0;
   let contactShadowObserved = false;
   const roughnessLayers = new Set();
+  let custom = false, bakedOrTextured = false, interiorGradientRatio;
   const visibleModelHashes = new Set();
   const visibleModelSlots = [];
   let surfaceRegistry;
@@ -934,11 +937,17 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
         const vCount = posAttr && typeof posAttr.count === "number" ? posAttr.count : 0;
         const iCount = geom.index && typeof geom.index.count === "number" ? geom.index.count : 0;
         const baseTris = iCount > 0 ? Math.floor(iCount / 3) : Math.floor(vCount / 3);
-        if (transparent && mats.some(m => m.opacity > 0 && (m.isShadowMaterial ||
-            (m.map && /(?:contact|shadow|occlusion)/i.test(name))))) contactShadowObserved = true;
-        if (baseTris && (geom.drawRange?.count ?? Infinity) >= 3 && !outline && !vfx && !isSkyOrCloud &&
-            (submittedMeshes ? submittedMeshes.has(obj) : webgpuSubmittedFrames >= 2) &&
-            (!obj.layers || !camera?.layers || obj.layers.test(camera.layers))) {
+        const submitted = baseTris && (geom.drawRange?.count ?? Infinity) >= 3 &&
+          (submittedMeshes ? submittedMeshes.has(obj) : webgpuSubmittedFrames >= 2) &&
+          (!obj.layers || !camera?.layers || obj.layers.test(camera.layers));
+        // Grounding decals are effects, not world geometry. Require a real draw in this view.
+        if (submitted && !outline && !isSkyOrCloud && (!vfx || role === "contact-shadow") &&
+            transparent && mats.some(m => m.visible !== false && m.colorWrite !== false && m.opacity > 0 &&
+              (m.isShadowMaterial || (m.map && /(?:contact|shadow|occlusion)/i.test(name)))) &&
+            countVisibleInstancesInCameraFrustum(obj, localBox, isInstanced, instances) > 0) {
+          contactShadowObserved = true;
+        }
+        if (submitted && !outline && !vfx && !isSkyOrCloud) {
           const verified = getVerifiedModel(geom);
           if (verified && mats.some(m => m.visible !== false && m.colorWrite !== false && m.opacity > 0.05)) {
             observeModel(obj, geom, instances, verified);
@@ -956,9 +965,17 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
           }
 
           if (!isPureBackSide && !isSmallEmissiveLamp && mats.length > 0) {
-            for (const m of mats) {
-              if (Number.isFinite(m.roughness)) roughnessLayers.add(Math.round(m.roughness * 10));
-              if (isTextureLike(m.roughnessMap)) roughnessLayers.add("texture");
+            if (submitted && countVisibleInstancesInCameraFrustum(obj, localBox, isInstanced, instances) > 0) {
+              for (const m of mats) {
+                if (!m || m.visible === false || m.colorWrite === false || m.opacity <= 0.05) continue;
+                if (m.isShaderMaterial || m.isNodeMaterial || m.isRawShaderMaterial) custom = true;
+                if (isTextureLike(m.lightMap) || isTextureLike(m.aoMap) ||
+                    (isBasicMaterial(m) && (isTextureLike(m.map) || (m.vertexColors && geom.attributes?.color)))) {
+                  bakedOrTextured = true;
+                }
+                if (Number.isFinite(m.roughness)) roughnessLayers.add(Math.round(m.roughness * 10));
+                if (isTextureLike(m.roughnessMap)) roughnessLayers.add("texture");
+              }
             }
             const basicCount = mats.filter(isBasicMaterial).length;
             const isUnlit = basicCount > mats.length * 0.5;
@@ -1644,6 +1661,19 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
     };
 
     worldLuminanceSpreadP95P10 = spread(lumaOn);
+    // A silhouette against a bright background has high global spread even
+    // on a completely flat fill. Count tonal changes through adjacent pixels
+    // on the same slope. This is supporting evidence, never a lighting score.
+    let gradients = 0;
+    const slope = (a, b, c) => (b - a) * (c - b) > 0 && Math.abs(c - a) >= 2 / 255;
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        const i = y * width + x;
+        if (slope(lumaOn[i-1], lumaOn[i], lumaOn[i+1]) ||
+            slope(lumaOn[i-width], lumaOn[i], lumaOn[i+width])) gradients++;
+      }
+    }
+    interiorGradientRatio = round4(gradients / ((width - 2) * (height - 2)));
     if (heroRegion && heroRegion[0] < heroRegion[2] && heroRegion[1] < heroRegion[3]) {
       const [left, bottom, right, top] = heroRegion;
       const padX = Math.max(2 / width, (right - left) * 0.2);
@@ -1841,6 +1871,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
     environmentActive: Boolean(scene.environment && scene.environmentIntensity !== 0),
     contactShadowObserved,
     ...(modelSurfaces.length ? { modelSurfaces } : {}),
+    shadingSample: { custom, bakedOrTextured, ...(interiorGradientRatio === undefined ? {} : { interiorGradientRatio }) },
     roughnessLayers: roughnessLayers.size,
     visibleModelHashes: Array.from(visibleModelHashes),
     ...(visibleModelSlots.length ? { visibleModelSlots } : {}),

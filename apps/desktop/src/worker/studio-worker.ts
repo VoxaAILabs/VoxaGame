@@ -18,6 +18,7 @@ import {
   PrepareLocal3dSlotPreviewRequestSchema, CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema,
   AdoptLocal3dRequestSchema, UndoLocal3dSlotReplaceRequestSchema, type Local3dModel,
   PLAYTEST_SUITE_VERSION,
+  MAX_VISUAL_REVIEW_BYTES, MAX_VISUAL_REVIEW_FRAMES, VISUAL_REVIEW_TIMEOUT_MS,
   type CodingRunResult,
   type CodingSession,
   type ImageAssetGenerationOutcome,
@@ -59,6 +60,7 @@ interface ParentPortLike {
 
 interface MessagePortLike {
   on(event: "message", listener: (event: { data: unknown }) => void): void;
+  once?(event: "close", listener: () => void): void;
   postMessage(message: unknown): void;
   start(): void;
 }
@@ -177,7 +179,10 @@ export function attachStudioHost(
   },
   mediaJobsDbPath?: string,
 ): void {
-  const post = (msg: WorkerToMainMessage) => port.postMessage(msg);
+  let disconnected = false;
+  const post = (msg: WorkerToMainMessage) => {
+    if (!disconnected) port.postMessage(msg);
+  };
 
   const publishPrepares = new Map<string, { publishOpId: string; controller: AbortController }>();
   const pendingPlaytests = new Map<
@@ -347,6 +352,11 @@ export function attachStudioHost(
           evidenceOutputDir: params.evidenceOutputDir,
           ...(params.evidenceBaseDir ? { evidenceBaseDir: params.evidenceBaseDir } : {}),
           ...(params.fastSmoke !== undefined ? { fastSmoke: params.fastSmoke } : {}),
+          // Only the Host can supply this request. Neither profile nor
+          // project-authored constraints may opt into audio capture.
+          ...(type === "run_playtest" && Object.hasOwn(params, "experienceReviewRequest") &&
+              "experienceReviewRequest" in params && params.experienceReviewRequest
+            ? { experienceReviewRequest: params.experienceReviewRequest } : {}),
         },
       });
     });
@@ -443,8 +453,8 @@ export function attachStudioHost(
       const send = (kind: VisualReviewRequest["kind"], systemPrompt: string, userPrompt: string,
         frames: readonly BlindVisualCriticFrame[], signal?: AbortSignal, digest = scope.artifactDigestHex) => new Promise<string>((resolve, reject) => {
         signal?.throwIfAborted();
-        if (!frames.length || frames.length > 24 ||
-            frames.reduce((n, frame) => n + frame.byteLength, 0) > 32 * 1024 * 1024) {
+        if (!frames.length || frames.length > MAX_VISUAL_REVIEW_FRAMES ||
+            frames.reduce((n, frame) => n + frame.byteLength, 0) > MAX_VISUAL_REVIEW_BYTES) {
           throw new Error("Invalid review frame budget");
         }
         const requestId = randomUUID();
@@ -452,7 +462,8 @@ export function attachStudioHost(
           post({ type: "cancel_visual_review", requestId });
           pendingReviews.get(requestId)?.();
         };
-        const timer = setTimeout(cancel, 155_000);
+        // Retain the IPC grace period without cutting the main process review short.
+        const timer = setTimeout(cancel, VISUAL_REVIEW_TIMEOUT_MS + 5_000);
         signal?.addEventListener("abort", cancel, { once: true });
         const started = Date.now();
         pendingReviews.set(requestId, (response, diagnostic) => {
@@ -532,9 +543,9 @@ export function attachStudioHost(
           }
           const runId = randomUUID();
           const assertGrant = (requested?: string) => {
-            if (refinement && (requested !== undefined && requested !== workspaceDir ||
-                req.signal?.aborted || !pendingAgents.has(runId))) {
-              throw new Error("Unauthorized or expired refinement workspace");
+            if (disconnected || req.signal?.aborted || !pendingAgents.has(runId) ||
+                (refinement && requested !== undefined && requested !== workspaceDir)) {
+              throw new Error("Unauthorized or expired agent workspace");
             }
           };
           activeRunIds.set(req.attemptId, runId);
@@ -557,7 +568,14 @@ export function attachStudioHost(
                   return capability;
                 },
               } : {}),
-              ...(req.stageRouting && req.mode === "execute" && produceStageAsset ? { produceStageAsset } : {}),
+              ...(req.stageRouting && req.mode === "execute" && produceStageAsset ? {
+                produceStageAsset: async spec => {
+                  assertGrant();
+                  const result = await produceStageAsset(spec);
+                  assertGrant();
+                  return result;
+                },
+              } : {}),
               ...(playSession && req.mode !== "plan" ? {
                 playSession: async (args: StudioPlaySessionActionRequest) => {
                   assertGrant(args.candidateWorkspaceDir);
@@ -576,7 +594,17 @@ export function attachStudioHost(
               resolve: (result) => {
                 reqSignal?.removeEventListener("abort", onAbort);
                 activeRunIds.delete(req.attemptId);
+                if (reqSignal?.aborted || disconnected) {
+                  const { generatedImages: _images, stageReceipt: _receipt, ...usage } = result;
+                  resolve({ ...usage, disposition: "cancelled", cancelled: true, settled: false, finalText: "", snapshot: currentSnapshot });
+                  return;
+                }
                 currentSnapshot = result.snapshot;
+                if (req.stageRouting?.isolatedRefinement && result.settled && !result.cancelled &&
+                    !result.errorMessage && !result.privateDraftSourceRev) {
+                  resolve({ ...result, disposition: "failed", settled: false, errorMessage: "Missing private author source digest" });
+                  return;
+                }
                 resolve(result);
               },
               reject: (err) => {
@@ -820,6 +848,10 @@ export function attachStudioHost(
           req.params as Parameters<StudioHost["submitTuningSave"]>[0],
           { turnToken: req.id },
         );
+      case "previewTurnRestore":
+        return host.previewTurnRestore(req.params as Parameters<StudioHost["previewTurnRestore"]>[0]);
+      case "submitTurnRestore":
+        return host.submitTurnRestore(req.params as Parameters<StudioHost["submitTurnRestore"]>[0]);
       case "submitRollback":
         return host.submitRollback(
           req.params as Parameters<StudioHost["submitRollback"]>[0],
@@ -1107,6 +1139,8 @@ export function attachStudioHost(
           { expectedTargetKey?: string };
         return host.markRevisionPublished(target, expectedTargetKey);
       }
+      case "manageProjectExtension":
+        return host.manageProjectExtension(req.params as Parameters<StudioHost["manageProjectExtension"]>[0]);
       case "listInstalledPlugins":
         return host.listInstalledPlugins(
           req.params as Parameters<StudioHost["listInstalledPlugins"]>[0],
@@ -1233,6 +1267,7 @@ export function attachStudioHost(
   };
 
   port.on("message", (event) => {
+    if (disconnected) return;
     const msg = event.data as MainToWorkerMessage;
     if (!msg || typeof msg !== "object") return;
 
@@ -1455,6 +1490,21 @@ export function attachStudioHost(
     }
   });
 
+  port.once?.("close", () => {
+    disconnected = true;
+    const error = new Error("Desktop session disconnected");
+    for (const controller of candidatePlaytests.values()) controller.abort(error);
+    for (const controller of activeEnhancePrompts.values()) controller.abort(error);
+    for (const settle of modelProbes.values()) settle();
+    for (const prepare of publishPrepares.values()) prepare.controller.abort(error);
+    for (const settle of pendingReviews.values()) settle();
+    for (const pending of [pendingAgents, pendingPlaytests, pendingImages, pendingImageRecovery,
+      pendingTts, pendingSharedVerificationEnv, pendingSharedVerificationRuns, pendingPlaySessions]) {
+      for (const request of pending.values()) request.reject(error);
+      pending.clear();
+    }
+    closeBeforeExit();
+  });
   port.start();
   process.once("beforeExit", closeBeforeExit);
   post({ type: "worker_ready", pid: process.pid });

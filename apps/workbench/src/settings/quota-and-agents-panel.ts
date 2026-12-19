@@ -635,15 +635,36 @@ export function createAgentsPanelController(
   }
 
   function renderCodexEffortOptions(modelId: string, preference: string | undefined): void {
-    const levels = resolveCodexModelEfforts(modelId, localState.codexStatus);
+    const status = localState.codexStatus;
+    const target = modelId || status?.models.find(model => model.isDefault)?.id;
+    const levels = resolveCodexModelEfforts(target, status);
+    const retained = preference && !levels.includes(preference) ? preference : undefined;
+    if (retained) levels.push(retained);
     const options = ["", ...levels].map((level) => {
       const option = document.createElement("option");
       option.value = level;
-      option.textContent = level ? `${getThinkingShortLabel(level)} (${level})` : tr("自动", "Auto");
+      option.textContent = level === retained ? tr(`${level}（当前设置，未核实）`, `${level} (current, unverified)`) :
+        level ? `${getThinkingShortLabel(level)} (${level})` : tr("自动", "Auto");
       return option;
     });
     dom.selCodexEffort.replaceChildren(...options);
-    dom.selCodexEffort.value = sanitizeEffortForModel(preference, levels) ?? "";
+    dom.selCodexEffort.value = preference ?? "";
+  }
+
+  function renderRepairPermission() {
+    const assist = document.getElementById("chk-codex-repair-assist") as HTMLInputElement | null;
+    const label = document.getElementById("codex-repair-assist-label");
+    if (!assist || !label) return;
+    const status = localState.codexStatus;
+    const model = dom.selCodexModel.value || status?.models.find(m => m.isDefault)?.id;
+    const supported = Boolean(status?.compatible && status.signedIn && model && model === status.isolatedRepairModel);
+    // An old grant must always be revocable, even after changing CLI.
+    assist.disabled = !localState.aiModalProjectId || (!supported && !assist.checked);
+    label.textContent = tr(
+      "本地优先诊断。允许本项目每次复杂修复额外调用一次当前模型，可能收费。仅发送设备类别和故障现象，设有费用上限时跳过。",
+      "Check locally first. Allow one extra, potentially billable call per complex repair in this project. Only device and symptom categories are sent. Skipped with a spending cap.",
+    ) + (supported ? "" : tr(" 当前 CLI 或模型未通过只读隔离检查，仅用本地诊断。可重新检测或撤回授权。",
+      " Read-only isolation is unverified for this CLI or model. Local checks only. Re-check or revoke access."));
   }
 
   function renderCodexStatusBox(initial?: { modelId: string; allowedMcpServers: readonly string[] }): void {
@@ -677,15 +698,19 @@ export function createAgentsPanelController(
     if (modelId && !models.some((model) => model.id === modelId)) {
       models.unshift({ id: modelId, displayName: modelId, reasoningEfforts: [], serviceTiers: [] });
     }
-    if (!models.length) models.push({ id: "gpt-6.2-sol", displayName: tr("默认模型", "Default Model"), reasoningEfforts: [], serviceTiers: [] });
+    const automatic = document.createElement("option");
+    automatic.value = "";
+    automatic.textContent = tr("跟随 Codex 默认模型", "Use Codex default");
+    dom.selCodexModel.appendChild(automatic);
     for (const m of models) {
       const opt = document.createElement("option");
       opt.value = m.id;
       opt.textContent = `${m.displayName} (${m.id})`;
       dom.selCodexModel.appendChild(opt);
     }
-    if (modelId) dom.selCodexModel.value = modelId;
-    renderCodexEffortOptions(modelId, initial || !localState.codexModelEdited
+    dom.selCodexModel.value = modelId;
+    renderRepairPermission();
+    renderCodexEffortOptions(modelId, initial
       ? settingsState.aiSettings.codex.reasoningEffort : dom.selCodexEffort.value);
 
     const caps = st?.capabilities;
@@ -980,7 +1005,10 @@ export function createAgentsPanelController(
     }
   }
 
-  dom?.selCodexModel?.addEventListener("change", () => renderCodexEffortOptions(dom.selCodexModel.value, dom.selCodexEffort.value));
+  dom?.selCodexModel?.addEventListener("change", () => {
+    renderCodexEffortOptions(dom.selCodexModel.value, dom.selCodexEffort.value);
+    renderRepairPermission();
+  });
   dom?.selClaudeModel?.addEventListener("change", renderClaudeEffortPills);
 
   return {
@@ -993,6 +1021,7 @@ export function createAgentsPanelController(
     renderClaudeCodeStatusBox,
     renderClaudeEffortPills,
     renderCodexStatusBox,
+    renderRepairPermission,
     setDefaultConversationEngine,
     syncAgentDetailHeader,
     syncAgentViewVisibility,

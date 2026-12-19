@@ -1,7 +1,9 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import { AuthorDraft, LocalCasStore, type LocalLedger, type AuthorWrite } from "@pressmake/core";
+import { afterEach, expect, it, vi } from "vitest";
 import type { CodingRunRequest } from "@pressmake/protocol";
 import { CodexCodingSession } from "./codex-session.js";
 import { CodexServerPool } from "./codex-server-pool.js";
@@ -15,7 +17,7 @@ afterEach(async () => {
 
 // The fixture records RPC order and checks the actual grants. It never invokes a model.
 const script = String.raw`
-import { appendFileSync, readFileSync, writeSync } from "node:fs";
+import { appendFileSync, readFileSync, writeSync, writeFileSync, linkSync, symlinkSync } from "node:fs";
 import { createInterface } from "node:readline";
 const reply = data => process.stdout.write(JSON.stringify(data) + "\n");
 import { startup, probe } from ${JSON.stringify(new URL("../../test-fixtures/codex-policy.mjs", import.meta.url).href)};
@@ -25,7 +27,15 @@ createInterface({ input: process.stdin }).on("line", line => {
   const mode = readFileSync(process.env.MODE, "utf8");
   appendFileSync(process.env.LOG, JSON.stringify({ method, pid: process.pid, tmp: process.env.TMPDIR }) + "\n");
   const respond = result => reply({ id, result });
+  if (method === "initialize" && mode.startsWith("legacy")) {
+    for (const name of ["agents.enabled", "features.multi_agent_v2"]) {
+      if (!process.argv.includes(name + "=false")) continue;
+      writeSync(2, "unknown configuration field '" + name + "' for -c/--config");
+      process.exit(2);
+    }
+  }
   if (method === "config/read") {
+    if (mode === "legacy-enabled") return respond({ config: { ...startup, agents: { enabled: true } } });
     if (mode === "ignored") return respond({ config: { ...startup, permissions: {} } });
     return respond({ config: startup });
   }
@@ -38,6 +48,10 @@ createInterface({ input: process.stdin }).on("line", line => {
     return respond({ exitCode: 0, stdout: "pm-ok" });
   }
   if (method === "thread/start") {
+    if (params.config["features.multi_agent"] !== false) process.exit(3);
+    for (const name of ["agents.enabled", "features.multi_agent_v2"]) {
+      if (mode.startsWith("legacy") ? name in params.config : params.config[name] !== false) process.exit(4);
+    }
     developerInstructions = params.developerInstructions;
     const grant = params.config.permissions[params.permissions];
     if (params.ephemeral) {
@@ -64,6 +78,35 @@ createInterface({ input: process.stdin }).on("line", line => {
       process.exit(134);
     }
     const notify = (method, detail) => reply({ method, params: { threadId: "thread", turnId: "turn", ...detail } });
+    if (mode === "draft") {
+      const item = { id: "first", type: "commandExecution" };
+      notify("item/started", { item });
+      for(let i=0;i<6;i++) writeFileSync(cwd + "/part" + i + ".ts", "part " + i);
+      return setTimeout(() => {
+        notify("item/completed", { item: { ...item, status:"completed", exitCode:0 } });
+        const tick = setInterval(() => {
+          const next = readFileSync(process.env.MODE,"utf8");
+          if (next === "draft") return;
+          clearInterval(tick);
+          const second = { id: "more", type: "fileChange" };
+          notify("item/started", { item: second });
+          writeFileSync(cwd + "/part0.ts","incomplete");
+          if (next === "writing") return;
+          if (next === "declined" || next === "interrupted") {
+            return notify("item/completed", { item: { ...second, status: next } });
+          }
+          if (next === "mixed") {
+            const read = { id: "read", type: "commandExecution" };
+            notify("item/started", { item: read });
+            notify("item/completed", { item: { ...second, status: "failed" } });
+            return notify("item/completed", { item: { ...read, status: "completed", exitCode: 0 } });
+          }
+          if (next === "alias") symlinkSync(process.env.LOG,cwd+"/bad.ts");
+          if (next === "linked") linkSync(process.env.LOG,cwd+"/bad.ts");
+          notify("item/completed", { item: { ...second, status: "completed" } });
+        }, 20);
+      }, 600);
+    }
     if (mode === "lifecycle") {
       notify("error", { willRetry: true, error: { message: "stream disconnected" } });
       for (const type of ["contextCompaction", "enteredReviewMode", "exitedReviewMode", "reasoning", "progress"]) {
@@ -81,6 +124,9 @@ createInterface({ input: process.stdin }).on("line", line => {
         codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } } });
       return notify("turn/completed", { turn: { id: "turn", status: "failed" } });
     }
+    if (mode === "child") return notify("thread/started", {
+      threadId: "other", thread: { id: "other", parentThreadId: "thread" },
+    });
     if (mode === "turn-only-tool") return notify("turn/completed", {
       turn: { id: "turn", status: "completed", items: [{ type: "dynamicToolCall" }] },
     });
@@ -118,7 +164,7 @@ async function fixture() {
       expectedCasVersion: 0, workerEpoch: 1, createdAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00.000Z" },
   };
   return {
-    prompt,
+    prompt, root, file, request, MODE, LOG,
     log: async () => (await readFile(LOG, "utf8")).trim().split("\n")
       .map(line => JSON.parse(line) as { pid: number; method: string; tmp: string }),
     run: async (mode: string, isolatedText = false) => {
@@ -207,6 +253,14 @@ it.each(["tool:commandExecution", "tool:fileChange", "tool:webSearch", "tool:ima
   expect(await run(mode, true)).toMatchObject({ disposition: "failed", cancelled: false, errorMessage: "forbidden_tool_item" });
 });
 
+it.each(["tool:collabAgentToolCall", "tool:subAgentActivity", "child"])("quarantines unexpected delegation %s", async mode => {
+  const { run } = await fixture();
+  for (const isolated of [false, true]) {
+    expect(await run(mode, isolated)).toMatchObject({ disposition: "failed", cancelled: false, errorMessage: "forbidden_tool_item" });
+    expect(pool.getStats()).toMatchObject({ warmCount: 0, activeCount: 0 });
+  }
+});
+
 it("keeps terminal stream and process evidence for isolated callers", async () => {
   const { run } = await fixture();
   expect(await run("stream", true)).toMatchObject({ disposition: "failed",
@@ -242,3 +296,58 @@ it.each(["wrong-cwd", "wrong-approval"])("refuses a %s thread even after success
   expect(methods).not.toContain("turn/start");
   expect(pool.getStats().warmCount).toBe(0);
 });
+
+
+it.each(["legacy", "current", "legacy-enabled"])("negotiates %s flags before any ordinary tool or turn", async mode => {
+  const { run, log } = await fixture();
+  const result = await run(mode);
+  const events = await log();
+  const permitted = mode !== "legacy-enabled";
+  expect(result.settled, result.errorMessage).toBe(permitted);
+  expect(events.filter(e => e.method === "initialize")).toHaveLength(mode === "current" ? 1 : 3);
+  expect(events.filter(e => e.method === "command/exec")).toHaveLength(1);
+  expect(events.filter(e => e.method === "turn/start")).toHaveLength(permitted ? 1 : 0);
+});
+
+it.each(["writing", "declined", "interrupted", "mixed", ...(process.platform === "win32" ? [] : ["alias", "linked"])])(
+  "seals isolated-copy batches before a host callback and retains them across %s", async next => {
+    const { root, file, request, MODE, LOG } = await fixture();
+    const project = path.join(root, "project");
+    const run = path.join(root, "run-" + process.pid + "-" + randomUUID());
+    const workspaceDir = path.join(run, "work");
+    const privateTmpDir = path.join(run, "tmp");
+    await mkdir(run, { mode: 0o700 });
+    await mkdir(workspaceDir);
+    await mkdir(privateTmpDir, { mode: 0o700 });
+    await writeFile(MODE, "draft");
+    const store = new LocalCasStore(project);
+    await store.init();
+    const baseline = await store.computeSourceDigest(workspaceDir);
+    const recordPrivateDraft = vi.fn();
+    const draft = new AuthorDraft({ assertAuthor() {}, recordPrivateDraft } as unknown as LocalLedger,
+      store, { lease: { attemptId: request.attemptId } } as AuthorWrite, workspaceDir, baseline, baseline);
+    const session = new CodexCodingSession({
+      projectDir: workspaceDir, sandboxBaseDir: path.join(root, "private"),
+      spawnSpec: { command: process.execPath, args: [file] },
+      env: { HOME: root, CODEX_HOME: root, LOG, MODE },
+    });
+    const controller = new AbortController();
+    const job = session.run({ ...request, workspaceDir, privateTmpDir, signal: controller.signal },
+      event => draft.observe(event));
+    try {
+      await new Promise(resolve => setTimeout(resolve, 400));
+      expect(recordPrivateDraft).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(recordPrivateDraft).toHaveBeenCalledTimes(1), { timeout: 4000 });
+      const rev = recordPrivateDraft.mock.calls[0]![2];
+      expect((await store.verifySealedSource(rev)).files).toHaveLength(6);
+      await writeFile(MODE, next);
+      await new Promise(resolve => setTimeout(resolve, 950));
+      expect(recordPrivateDraft).toHaveBeenCalledTimes(1);
+    } finally {
+      controller.abort();
+      await job;
+      await draft.close();
+    }
+    expect(await readFile(path.join(workspaceDir, "part0.ts"), "utf8")).toBe("part 0");
+  },
+);

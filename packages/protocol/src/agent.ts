@@ -176,6 +176,11 @@ export const MAX_REFERENCE_IMAGE_BASE64_CHARS = Math.ceil(MAX_REFERENCE_IMAGE_RA
 export const MAX_REFERENCE_IMAGE_DATA_URL_CHARS =
   Math.ceil((MAX_REFERENCE_IMAGE_RAW_BYTES * 4) / 3) + 4096;
 export const MAX_REFERENCE_IMAGE_ATTACHMENTS = 6;
+// An isolated author receives every numbered original plus the creator references.
+// Optional crops and replay media still have to fit the existing smaller envelope.
+export const MAX_ORIGINAL_REVIEW_FRAMES = 12;
+export const MAX_REFINEMENT_ORIGINALS = MAX_ORIGINAL_REVIEW_FRAMES + MAX_REFERENCE_IMAGE_ATTACHMENTS;
+export const REFINEMENT_IMAGE_TARGET = 16;
 
 export const UserPromptImageAttachmentSchema = z
   .object({
@@ -205,6 +210,14 @@ export const GeneratedTurnImageSchema = z.object({
 export type GeneratedTurnImage = z.infer<typeof GeneratedTurnImageSchema>;
 
 export const AiRepairFeedbackSchema = z.object({
+  /** Source sealed by the host before this private repair. Never extract from the prompt. */
+  candidateSourceDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  /** Same-artifact full-gate input comparison. Null means no verified pair. */
+  replayComparison: z.object({
+    stalled: z.enum(["desktop", "mobile"]),
+    missingAsset: z.boolean(),
+    runtimeError: z.boolean(),
+  }).strict().nullable().optional(),
   round: z.number().int().positive(),
   stage: z.enum(["validation", "build", "playtest"]),
   summary: z.string().min(1),
@@ -615,6 +628,8 @@ export const MediaCapabilitiesStatusSchema = z.object({
 export type MediaCapabilitiesStatus = z.infer<typeof MediaCapabilitiesStatusSchema>;
 
 export const CodexProjectPermissionsSchema = z.object({
+  /** Authorize at most one additional billed text consultation per verified private repair. */
+  repairAssistance: z.literal("allow-billable-read-only").optional(),
   shellNetworkMode: z.enum(["disabled", "project-allowed"]).default("disabled"),
   allowedMcpServers: z.array(z.string().min(1).max(128)).default([]),
 });
@@ -778,6 +793,8 @@ export const CodexModelInfoSchema = z.object({
 export type CodexModelInfo = z.infer<typeof CodexModelInfoSchema>;
 
 export const CodexDiscoveryStatusSchema = z.object({
+  /** Verified ephemeral thread without environments. Isolation is rechecked at dispatch. */
+  isolatedRepairModel: z.string().min(1).optional(),
   found: z.boolean(),
   binaryPath: z.string().nullable(),
   realPath: z.string().nullable(),
@@ -830,6 +847,8 @@ export const InterruptedTurnSummarySchema = z.object({
   baseCasVersion: SafeNonNegativeIntSchema.optional(),
   baseSourceRev: z.string().min(1).optional(),
   candidateSourceRev: z.string().min(1).optional(),
+  recoveryStage: z.enum(["private", "playable"]).optional(),
+  alternateDraftSourceRev: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   prompt: z.string().min(1),
   errorCode: z.string().optional(),
   errorMessage: z.string().optional(),
@@ -1663,6 +1682,8 @@ export type CodingRunDisposition =
   | "failed";
 
 export interface CodingRunResult {
+  /** Adapter proof before thread creation. Never inferred from model text or token counts. */
+  refinementBlocker?: "codex_isolation_unavailable";
   attemptId: string;
   disposition: CodingRunDisposition;
   settled: boolean;
@@ -1682,6 +1703,8 @@ export interface CodingRunResult {
   questionnaire?: TurnQuestionnaire;
   stageReceipt?: StageExecutionReceipt;
   stageAssignment?: StageModelAssignment;
+  /** Main's digest of a completed private author workspace. Never supplied by a provider. */
+  privateDraftSourceRev?: string;
   errorMessage?: string;
   /** Unexpected CLI exit, separate from any free-form provider message. */
   processExit?: { code: number | null; signal: string | null };

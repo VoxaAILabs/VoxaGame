@@ -1,3 +1,4 @@
+import { openProjectExtensions, type ProjectExtensionAccess } from "./project-extension-store.js";
 import { creatorMediaPolicy } from "@pressmake/protocol";
 import { constants as fsConstants } from "node:fs";
 import {
@@ -949,6 +950,7 @@ export interface OpenedStudioProject {
   ledger: LocalLedger;
   store: LocalCasStore;
   engine: EngineAdapter;
+  extensions?: ProjectExtensionAccess;
   busyByOtherProcess: boolean;
   needsRepair: boolean;
   repairReason?: string;
@@ -985,9 +987,18 @@ export async function openStudioProject(params: {
     const store = new LocalCasStore(path.join(metaDir, "cas"));
     await store.init();
 
-    const engine = createStudioEngineAdapter(project.engineId, {
+    // Creation and duplication both pass through this opener. Allocate grants
+    // only after the project has its final identity, never from its template.
+    const opts = params.enginesOptions;
+    const extensions = opts?.extensionStoreDir && (project.engineId === "phaser-2d" || project.engineId === "three-3d")
+      ? await openProjectExtensions(opts.extensionStoreDir, canonicalWorkspaceDir, project, grants =>
+          project.engineId === "three-3d"
+            ? new Three3DEngineAdapter({ ...opts.three, ...grants })
+            : new Phaser2DEngineAdapter({ ...(opts.phaser ?? params.engineOptions), ...grants }), params.driveHelperPath)
+      : undefined;
+    const engine = extensions?.engine ?? createStudioEngineAdapter(project.engineId, {
       ...(params.engineOptions ? { engineOptions: params.engineOptions } : {}),
-      ...(params.enginesOptions ? { enginesOptions: params.enginesOptions } : {}),
+      ...(opts ? { enginesOptions: opts } : {}),
     });
 
     let busyByOtherProcess = false;
@@ -1178,6 +1189,7 @@ export async function openStudioProject(params: {
       canonicalWorkspaceDir,
       metaDir,
       project: effectiveProject,
+      ...(extensions ? { extensions } : {}),
       ledger,
       store,
       engine,

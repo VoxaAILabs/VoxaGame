@@ -4746,6 +4746,7 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
 
   it.each([
     ["resume", "tracks agent_wait_state without mutating lastActivityAtMs and offers resume for cancelled drafts"],
+    ["interrupted-template", "allows explicit recovery when the host suspended template bootstrap before v1"],
     ["refine", "offers v2 after background settlement and keeps the current game until the creator switches"],
     ["edit", "keeps a follow-up edit separate from an untagged background review heartbeat"],
     ["fast", "keeps a fast edit separate from an untagged background review heartbeat"],
@@ -4888,6 +4889,27 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
         tuning: { renderTuningPanel: vi.fn(), syncDraftFromSnapshot: vi.fn(() => ({})), getDirtyPatch: () => ({}) } as never,
       });
       turns.bindEvents();
+
+      if (scenario === "interrupted-template") {
+        const current = state.project.snapshot!;
+        state.project.snapshot = {
+          ...current, bootstrapState: "uninitialized", project: { ...current.project, skeletonId: "pixel-dash" },
+          pointers: { ...current.pointers, previewRev: null, casVersion: 0 },
+          syncState: { ...current.syncState, syncedCasVersion: 0 },
+        };
+        const resume = { resumeFromCandidateSourceRev: candidateRev,
+          resumeCandidateBaseline: { attemptId: "interrupted", baseSourceRev: baseRev, baseRevision: 0, baseCasVersion: 0 } };
+        await turns.runAiAgentTurn("Continue", resume);
+        expect(submitAgentTurn).not.toHaveBeenCalled();
+        state.project.snapshot = { ...state.project.snapshot, interruptedBeforeV1: true };
+        const pending = turns.runAiAgentTurn("Continue", resume);
+        await vi.waitFor(() => expect(submitAgentTurn).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ ...resume, expectedRevision: 0, expectedCasVersion: 0 }),
+        ));
+        resolveTurn({ committed: false, errorCode: "TURN_CANCELLED" });
+        await pending;
+        return;
+      }
 
       if (scenario === "refine") {
         const current = state.project.snapshot!;

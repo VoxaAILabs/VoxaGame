@@ -739,7 +739,7 @@ async function openStudioUxWorkbench(opts: {
                 viewCount: 0,
               }],
             }),
-            cloudRecordView: async () => ({ counted: true, viewCount: 1 }),
+            cloudRecordView: async ({ releaseId }: { releaseId: string }) => ({ releaseId, counted: true, viewCount: 1 }),
           } : {}),
         },
       });

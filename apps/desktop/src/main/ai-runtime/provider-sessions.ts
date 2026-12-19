@@ -1,8 +1,9 @@
-import { createRestrictedWorkspaceOps, mediaPermissionDigest, permittedStageModel, stageModelPlan,
+import { LocalCasStore, createRestrictedWorkspaceOps, mediaPermissionDigest, permittedStageModel, stageModelPlan,
   type MediaJobJournal, type PaidMediaAuthorization } from "@pressmake/core";
 import { executeUnifiedHostTool, generateModel3dWithJournal, resumeModel3dWithJournal,
   type GenerateModel3dWithJournalParams, type MediaJobJournalLike, type UnifiedHostGenerateModel3dArgs } from "@pressmake/agent";
 import { createHash, randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { app } from "electron";
 import { modelFailure, providerFailure } from "./local-3d-failure.js";
@@ -61,6 +62,7 @@ import {
   truncateCreationDiagnostic,
   type AcpAgentSettings,
   type AiEngineMode,
+  type AiRepairFeedback,
   type AiSettings,
   type BlenderAssetExecutor,
   type BlenderCapabilityReport,
@@ -91,6 +93,7 @@ import type {
   ByokModelCacheEntry,
   MainAgentTurnRequest,
   ProviderSessionHost,
+  SessionBinding,
   ResolvedDesktopLlmEndpoint,
 } from "./types.js";
 
@@ -751,15 +754,7 @@ export function buildStageExecutionReceipt(params: {
 }
 
 type Continuity = NonNullable<StageExecutionReceipt["continuity"]>;
-type SessionBinding = {
-  revision: number;
-  identity: string;
-  isolation: string;
-  workspace: string;
-  tools: string;
-};
 const sessionBindings = new WeakMap<CodexCodingSession, SessionBinding>();
-const forkBindings = new WeakMap<ProviderSessionHost, Map<string, SessionBinding>>();
 const hashBinding = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export function checkSessionBinding(previous: SessionBinding | undefined, requested: SessionBinding): Continuity {
@@ -770,6 +765,17 @@ export function checkSessionBinding(previous: SessionBinding | undefined, reques
   if (previous.isolation !== requested.isolation) return "isolation_changed";
   if (previous.tools !== requested.tools) return "tools_changed";
   return "continued";
+}
+
+// Called only for a private worker repair with a matching one-use Main
+// snapshot. Older hosts put the seal in its own diagnostic entry. No part of
+// the prompt, summary, console text or model transcript is searched for it.
+function matchesRepairSeal(feedback: AiRepairFeedback, digest: string): boolean {
+  const typed = feedback.candidateSourceDigest;
+  if (typed !== undefined && typed !== digest) return false;
+  const seals = feedback.details.filter(line => /^\s*candidateSourceDigest\s*=/i.test(line));
+  if (!seals.length) return typed === digest;
+  return seals.length === 1 && seals[0] === "candidateSourceDigest=" + digest;
 }
 
 type ChatDeps = Pick<ProviderSessionHost, "getAiSecret" | "byokModelsCache"> & {
@@ -994,11 +1000,51 @@ export async function runDesktopAgentTurn(
       !Number.isSafeInteger(lease.generation) || lease.generation < 1)) throw new Error("Stale creation writer");
   if (routing?.continuation && !lease) throw new Error("Continuation requires a current creation writer");
   const refinement = params.request.stageRouting?.isolatedRefinement === true;
+  if (!refinement && params.stageRouting?.isolatedRefinement && params.request.repairFeedback) {
+    throw new Error("Mismatched private repair routing");
+  }
   if (refinement && (stageRouting?.stage !== "targeted-refinement" || params.request.stageRouting?.stage !== stageRouting.stage ||
       params.request.mode !== "execute" || params.workspaceDir !== params.request.workspaceDir ||
       !params.request.baseSourceRev || !playSession || !playtestCandidate)) {
     throw new Error("Invalid private refinement workspace or missing verification callbacks");
   }
+  const slot = refinement ? host.repairSlot : undefined;
+  // Claim before any await. At most the immediately preceding draft can be
+  // resumed, and a rejected, cancelled or mismatched request consumes it.
+  const pending = slot?.pending;
+  if (slot) delete slot.pending;
+  const snapshotHash = (snapshot: CodingRunResult["snapshot"]) => {
+    const { creationStage: _stage, ...saved } = snapshot;
+    return hashBinding(saved);
+  };
+  // Paths can be reused after cleanup. Check both private directories
+  // without tying the draft to the lifetime of a pooled CLI process.
+  const draftOwner = async () => {
+    const tmp = params.request.privateTmpDir;
+    if (!tmp) return;
+    const stats = await Promise.all([params.request.workspaceDir, tmp].map(dir => lstat(dir, { bigint: true })))
+      .catch(() => undefined);
+    if (!stats?.every(st => st.isDirectory())) return;
+    return hashBinding(stats.map(st => [String(st.dev), String(st.ino), String(st.birthtimeNs)]));
+  };
+  const draftDigest = () => new LocalCasStore(params.request.workspaceDir)
+    .computeSourceDigest(params.request.workspaceDir, signal).catch(() => undefined);
+  const repairing = refinement && Boolean(params.request.repairFeedback);
+  if (repairing && slot) signal = AbortSignal.any([signal, slot.authority.signal]);
+  // A digest mismatch invalidates the whole request, including the old
+  // prompt and images. It can never select a fresh thread or another route.
+  let invalidDraft = false;
+  const verifyDraft = async () => {
+    const feedback = params.request.repairFeedback;
+    if (invalidDraft || !pending || !feedback || signal.aborted || command.kind !== "edit" || !routing?.projectSessionId ||
+        !routing.jobId || !matchesRepairSeal(feedback, pending.sourceDigest) ||
+        await draftOwner() !== pending.owner || await draftDigest() !== pending.sourceDigest ||
+        await draftOwner() !== pending.owner || signal.aborted) {
+      invalidDraft = true;
+      throw new Error("Private repair no longer owns the verified draft");
+    }
+  };
+  if (repairing) await verifyDraft();
   const assertWorkspace = (requested?: string) => {
     if (refinement && (signal.aborted || (requested !== undefined && requested !== params.workspaceDir))) {
       throw new Error("Unauthorized refinement workspace");
@@ -1268,6 +1314,7 @@ export async function runDesktopAgentTurn(
     }
     const sfxIntent = resolveAudioIntentPolicy({
       capability: "sfx",
+      ...(audioIntents.sfx ? { earlierExternalIntent: audioIntents.sfx } : {}),
       settings,
       capabilities: mediaCaps,
       credentialsUnreadable,
@@ -1276,6 +1323,7 @@ export async function runDesktopAgentTurn(
     });
     const musicIntent = resolveAudioIntentPolicy({
       capability: "music",
+      ...(audioIntents.music ? { earlierExternalIntent: audioIntents.music } : {}),
       settings,
       capabilities: mediaCaps,
       credentialsUnreadable,
@@ -1297,13 +1345,21 @@ export async function runDesktopAgentTurn(
             reasonCode: decision.reasonCode,
             userNotice: decision.userNotice,
           };
-    // Keep SFX/Music callbacks wired whenever usable OR an external intent is retained/unavailable
-    // so capability filtering never drops audio status or forces silent procedural fallback.
-    const wireSfxCallback = mediaCaps.sfxAvailable || !sfxIntent.allowed;
-    const wireMusicCallback = mediaCaps.musicAvailable || !musicIntent.allowed;
+    // Keep retained provider intent visible even if credentials are missing.
+    // An unavailable provider is diagnostic information, never a generation grant.
+    const audioProviders = {
+      ...(!blocked.includes("sfx") ? { sfx: toUnifiedAudioInfo(sfxIntent) } : {}),
+      ...(!blocked.includes("music") ? { music: toUnifiedAudioInfo(musicIntent) } : {}),
+    };
+    const wireSfxCallback = audioProviders.sfx && mediaCaps.sfxAvailable && sfxIntent.allowed;
+    const wireMusicCallback = audioProviders.music && mediaCaps.musicAvailable && musicIntent.allowed;
 
     const noticeScope = params.request.attemptId;
-    const hostToolCallbacks: UnifiedHostToolCallbacks & { authorizeProceduralAudio: (kind: AudioCapability) => void } = {
+    const hostToolCallbacks: UnifiedHostToolCallbacks & {
+      authorizeProceduralAudio: (kind: AudioCapability) => void;
+      audioProviders: typeof audioProviders;
+    } = {
+      audioProviders,
       ...(stageRouting ? {
         produceStageAsset: stageRouting.produceStageAsset ?? (async () => {
           throw new Error("No active stage asset workspace lease");
@@ -1424,7 +1480,8 @@ export async function runDesktopAgentTurn(
         const id = result.sessionId ?? args.sessionId;
         if (result.ok && args.action === "open" && (snapshots.size || routing?.continuation)) timer.mark("reopen");
         if (result.screenshotDataUrls?.length) timer.mark("firstBrowserFrame");
-        const realInput = result.actionResults?.some(step => step.ok && ["key", "click", "drag"].includes(step.type));
+        const realInput = args.action === "act" &&
+          result.actionResults?.some(step => step.ok && ["key", "click", "drag", "chord"].includes(step.type));
         if (realInput) timer.mark("inputDelivered");
         if (id && result.snapshot) {
           const digest = hashBinding(result.snapshot);
@@ -1612,10 +1669,7 @@ export async function runDesktopAgentTurn(
             blockedMediaKinds: params.request.blockedMediaKinds,
             engineId: params.project.engineId,
             toolSurface,
-            audioProviders: {
-              sfx: toUnifiedAudioInfo(sfxIntent),
-              music: toUnifiedAudioInfo(musicIntent),
-            },
+            audioProviders,
             callbacks: effectiveHostToolCallbacks,
           })
         : "";
@@ -1628,7 +1682,7 @@ export async function runDesktopAgentTurn(
         const operationId = grant.job.idempotencyKey;
         const outputPath = grant.target;
         let collection = "uncollected";
-        if (refinement && grant.job.status !== "failed" &&
+        if (refinement && !repairing && grant.job.status !== "failed" &&
             (grant.job.status !== "unknown_outcome" || grant.job.providerJobId)) {
           // One non-blocking observation in the current private candidate. No asynchronous workspace writer.
           const checked = await executeUnifiedHostTool({
@@ -1682,20 +1736,27 @@ export async function runDesktopAgentTurn(
 
     providerStarted = Date.now();
     timer.summary.queueMs = Math.max(0, providerStarted - stageStartedAt);
-    const bindings = forkBindings.get(host) ?? new Map<string, SessionBinding>();
+    // CLI subscriptions do not provide an enforceable per-call USD quote.
+    // A later copy of routing must not be able to erase an earlier limit.
+    const assistanceBudgetAvailable = !slot?.budgetLimited && routing?.mediaBudgetAvailable === true &&
+      [routing, params.stageRouting, stageRouting].every(r => r?.deepCreationBudget?.maxCostUsd === undefined &&
+        r?.deepCreationBudget?.maxRefinementRounds !== 0) && params.stageRouting?.mediaBudgetAvailable !== false;
     const bindSession = (provider: string, model: string): SessionBinding => ({
       revision: params.request.baseRevision ?? 0,
       identity: hashBinding([projectId, routing?.projectSessionId, routing?.jobId, token, lease,
-        params.request.baseSourceRev, provider, model]),
+        params.request.baseSourceRev, provider, model, ...(refinement ? [params.project.engineId,
+          params.request.nextRevision, command.expectedRevision, command.expectedCasVersion, command.workerEpoch,
+          params.request.resumeFromCandidateSourceRev, settings.codex.reasoningEffort, settings.codex.serviceTier] : [])]),
       workspace: hashBinding([params.request.workspaceDir, params.request.privateTmpDir]),
       isolation: hashBinding([CODEX_MEMORY_ISOLATION_VERSION, settings.codex.projectPermissions[projectId],
         settings.codex.binaryPath, settings.codex.webSearchMode, settings.codex.imageGenerationEnabled,
-        settings.acp, refinement, mediaPermissionDigest(mediaPolicy)]),
+        settings.acp, refinement, mediaPermissionDigest(mediaPolicy), ...(refinement ? [blocked, routing?.mediaScope,
+          routing?.mediaBudgetAvailable, settings.customInstructions, toolSurface, audioProviders] : [])]),
       tools: hashBinding(buildCodexDynamicToolSpecs({ mode: turnMode, toolSurface,
         engineId: params.project.engineId, callbacks: effectiveHostToolCallbacks, mediaPolicy, blockedMediaKinds: blocked })),
     });
-    // Only the Host's checkpoint or the failed private attempt can seed a fork.
-    // Pi's full session tree contains old tool results and cwd, so it uses the structured handoff.
+    // Ordinary edits may use their own snapshots. No staged history is
+    // portable across providers, critics, jobs or unverified CLI accounts.
     const continuation = (provider: string, model?: string) => {
       const snapshot = params.initialSnapshot;
       if (!snapshot) return {};
@@ -1703,37 +1764,28 @@ export async function runDesktopAgentTurn(
         continuity = "provider_changed";
         return {};
       }
-      if (!stageRouting) return snapshot.creationStage ? {} : { initialSnapshot: snapshot };
-      if (!refinement || !model || model === "default" ||
-          (snapshot.creationStage !== "bootstrap-playable" && snapshot.creationStage !== "targeted-refinement") ||
-          (snapshot.adapterKind !== "codex-cli" && snapshot.adapterKind !== "acp-cli") ||
-          snapshot.adapterKind !== resolvedStageTarget?.engine ||
-          snapshot.restoreCapability !== "full" || !snapshot.cliSessionId) return {};
-      const binding = bindings.get(snapshot.cliSessionId);
-      continuity = checkSessionBinding(binding, bindSession(provider, model));
-      if (continuity !== "continued") return {};
-      try {
-        const payload = JSON.parse(snapshot.payloadJson);
-        const revision = params.request.repairFeedback ? params.request.nextRevision : params.request.baseRevision;
-        if (payload.revision !== revision) {
-          continuity = "revision_changed";
-          return {};
-        }
-        if (snapshot.adapterKind === "codex-cli" && payload.memoryIsolationVersion !== CODEX_MEMORY_ISOLATION_VERSION) {
-          continuity = "isolation_changed";
-          return {};
-        }
-        if (snapshot.adapterKind === "codex-cli" && !/^[a-f0-9]{64}$/.test(payload.toolSignature)) {
-          continuity = "tools_changed";
-          return {};
-        }
-        const { revision: saved, memoryIsolationVersion, toolSignature, lastTurnId, agentId } = payload;
-        const payloadJson = JSON.stringify({ revision: saved, memoryIsolationVersion, toolSignature, lastTurnId, agentId, transcript: [] });
-        return { initialSnapshot: { ...snapshot, payloadJson } };
-      } catch {
-        continuity = "missing_identity";
-        return {};
+      if (stageRouting || snapshot.creationStage) return {};
+      return { initialSnapshot: snapshot };
+    };
+    const restoreRepair = () => {
+      if (!repairing) return {};
+      const snapshot = params.initialSnapshot;
+      if (!slot || slot.authority.signal.aborted || !pending?.context ||
+          snapshot?.creationStage !== "targeted-refinement" || snapshot.adapterKind !== "codex-cli" ||
+          !snapshot.cliSessionId || snapshot.restoreCapability !== "full" ||
+          snapshotHash(snapshot) !== pending.snapshotHash) throw new Error("Invalid private repair snapshot");
+      const { revision, memoryIsolationVersion, toolSignature, lastTurnId } = JSON.parse(snapshot.payloadJson);
+      if (revision !== params.request.nextRevision || !lastTurnId ||
+          memoryIsolationVersion !== CODEX_MEMORY_ISOLATION_VERSION || !/^[a-f0-9]{64}$/.test(toolSignature)) {
+        throw new Error("Invalid private repair snapshot");
       }
+      const payloadJson = JSON.stringify({ revision, memoryIsolationVersion, toolSignature, lastTurnId, transcript: [] });
+      const consent = settings.codex.projectPermissions[projectId]?.repairAssistance;
+      const permitted = Object.hasOwn(settings.codex.projectPermissions, projectId) &&
+        consent === "allow-billable-read-only" && !slot?.authority.signal.aborted &&
+        pending.assistanceBudgetAvailable && assistanceBudgetAvailable;
+      return { initialSnapshot: { ...snapshot, payloadJson }, privateRepair: { ...pending.context, verifyDraft, lifetime: slot.authority.signal },
+        ...(slot && permitted ? { assistanceGrant: slot.authority.signal } : {}) };
     };
     let result: CodingRunResult;
     const effectiveEngine: AiEngineMode = resolvedStageTarget?.engine ?? settings.activeEngine;
@@ -1741,6 +1793,14 @@ export async function runDesktopAgentTurn(
       resolvedStageTarget && resolvedStageTarget.modelId !== "default"
         ? resolvedStageTarget.modelId
         : undefined;
+    const binding = bindSession(resolvedStageTarget?.providerId ?? effectiveEngine,
+      stageModelOverride ?? (effectiveEngine === "codex-cli" ? settings.codex.modelId : undefined) ?? "default");
+    if (repairing) {
+      continuity = checkSessionBinding(pending?.binding, binding);
+      if (continuity !== "continued") throw new Error("Private repair binding changed");
+      if (effectiveEngine !== "codex-cli") await verifyDraft();
+    }
+    let repairContext: NonNullable<typeof pending>["context"];
     if (effectiveEngine === "codex-cli") {
       if (!settings.codex.enabled) {
         throw new Error("本机 Codex CLI 尚未启用，请在「设置 → 对话大脑」中先开启连接。");
@@ -1755,7 +1815,6 @@ export async function runDesktopAgentTurn(
       const attemptKey = JSON.stringify([projectKey, params.request.attemptId,
         stageRouting?.stage, resolvedStageTarget?.providerId, stageModelOverride ?? settings.codex.modelId]);
       const previousAttempt = host.codexAttempts.get(attemptKey);
-      const binding = bindSession("codex-cli", stageModelOverride ?? settings.codex.modelId ?? "default");
       const canContinue = !refinement && Boolean(params.request.repairFeedback || routing?.continuation);
       if (canContinue) {
         continuity = checkSessionBinding(previousAttempt?.session && sessionBindings.get(previousAttempt.session), binding);
@@ -1778,7 +1837,7 @@ export async function runDesktopAgentTurn(
         toolSurface,
         sandboxBaseDir,
         ...(params.workspaceDir ? { projectDir: params.workspaceDir } : {}),
-        ...continuation("codex-cli", effectiveCodexModel),
+        ...(refinement ? restoreRepair() : continuation("codex-cli", effectiveCodexModel)),
       });
       if (isExecuteMode && !refinement) {
         host.codexAttempts.delete(attemptKey);
@@ -1794,7 +1853,15 @@ export async function runDesktopAgentTurn(
         ? { ...effectiveRequest, baseRevision: params.request.nextRevision! } : effectiveRequest,
         safeOnEvent, effectiveHostToolCallbacks, { toolSurface, runId });
       const telemetry = activeSession.getLastRunTelemetry();
-      if ((privateContinuation || (refinement && continuity === "continued")) && !telemetry.threadForked) continuity = "fork_declined";
+      if ((privateContinuation || (refinement && continuity === "continued")) && !telemetry.threadForked) {
+        continuity = telemetry.forkRequested ? "fork_declined" : "missing_identity";
+      }
+      if (slot && !repairing && result.snapshot.adapterKind === "codex-cli" && result.snapshot.restoreCapability === "full" &&
+          telemetry.repairIdentity && telemetry.repairProvider && result.modelId !== "unknown") {
+        repairContext = { identity: telemetry.repairIdentity, provider: telemetry.repairProvider,
+          handoff: redactSecrets(JSON.stringify({ ...telemetry.repairProgress,
+            progress: result.finalText.slice(-3000), successfulHostActions: telemetry.successfulHostActions }), allSecrets) };
+      }
       if (isExecuteMode && !refinement && result.settled && !result.cancelled && !result.errorMessage &&
           telemetry.materializationStrategy === "in-place") sessionBindings.set(activeSession, binding);
       else sessionBindings.delete(activeSession);
@@ -1879,12 +1946,19 @@ export async function runDesktopAgentTurn(
       result = await session.run(effectiveRequest, safeOnEvent);
     }
 
-    if (refinement && result.settled && !result.cancelled && !result.errorMessage &&
-        (result.snapshot.adapterKind === "codex-cli" || result.snapshot.adapterKind === "acp-cli") &&
-        result.snapshot.cliSessionId && result.snapshot.restoreCapability === "full") {
-      bindings.set(result.snapshot.cliSessionId, bindSession(result.snapshot.provider, result.snapshot.modelId));
-      if (bindings.size > 32) bindings.delete(bindings.keys().next().value!);
-      forkBindings.set(host, bindings);
+    if (refinement && result.settled && !result.cancelled && !result.errorMessage) {
+      const owner = await draftOwner();
+      const sourceDigest = owner && await draftDigest();
+      if (!owner || !sourceDigest || (repairing && owner !== pending?.owner) ||
+          owner !== await draftOwner() || signal.aborted) {
+        result = { ...result, settled: false, disposition: "failed", errorMessage: "Private author lost draft ownership" };
+      } else {
+        result = { ...result, privateDraftSourceRev: sourceDigest };
+        if (slot && !repairing && !slot.authority.signal.aborted) {
+          slot.pending = { binding, snapshotHash: snapshotHash(redactSessionSnapshot(result.snapshot, allSecrets)),
+            owner, sourceDigest, assistanceBudgetAvailable, ...(repairContext ? { context: repairContext } : {}) };
+        }
+      }
     }
     if (awaitingImage && !result.cancelled && result.settled) timer.mark("providerReceipt");
     timer.summary.modelWaitMs = Math.max(0, Date.now() - providerStarted - timer.summary.toolRoundTripMs);

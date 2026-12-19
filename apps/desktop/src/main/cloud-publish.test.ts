@@ -373,6 +373,9 @@ async function startMockCloudPortal(opts: {
       const coverMatch = /^\/api\/v1\/publish\/sessions\/([^/]+)\/cover$/.exec(url.pathname);
       if (req.method === "PUT" && coverMatch) {
         const buf = await readBodyBuffer(req);
+        expect(req.headers["content-length"]).toBe(String(buf.byteLength));
+        expect(req.headers[CLOUD_UPLOAD_HEADERS.contentLength]).toBe(String(buf.byteLength));
+        expect(req.headers[CLOUD_UPLOAD_HEADERS.sha256]).toBe(sha256(buf));
         coverUploaded = true;
         sendJson(
           res,

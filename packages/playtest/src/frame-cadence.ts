@@ -78,14 +78,19 @@ export function summarizeFixedStepMotionJitter(
 export function summarizeFrameCadence(stamps: readonly number[]) {
   if (stamps.length > 2400 || stamps.some(stamp => !Number.isFinite(stamp))) return undefined;
   const gaps = stamps.slice(1).map((time, i) => time - stamps[i]!);
-  if (gaps.length < 10 || gaps.some(gap => !Number.isFinite(gap) || gap <= 0)) return undefined;
+  return summarizeIntervals(gaps);
+}
+
+// Separate windows (before and after a screenshot) contain only measured gaps.
+function summarizeIntervals(gaps: readonly number[]) {
+  if (gaps.length < 10 || gaps.length >= 2400 || gaps.some(gap => !Number.isFinite(gap) || gap <= 0)) return undefined;
   const sorted = [...gaps].sort((a, b) => a - b);
   const nth = (fraction: number) => sorted[Math.ceil(sorted.length * fraction) - 1]!;
   const ms = (value: number) => Math.max(0.01, Math.round(value * 100) / 100);
   return {
     mode: "idle-playing-raf" as const,
     intervals: gaps.length,
-    measuredMs: ms(stamps.at(-1)! - stamps[0]!),
+    measuredMs: ms(gaps.reduce((total, gap) => total + gap, 0)),
     medianFrameIntervalMs: ms(nth(0.5)),
     p95FrameIntervalMs: ms(nth(0.95)),
     p99FrameIntervalMs: ms(nth(0.99)),
@@ -93,6 +98,11 @@ export function summarizeFrameCadence(stamps: readonly number[]) {
     over33ms: gaps.filter(gap => gap > 1000 / 30).length,
     over50ms: gaps.filter(gap => gap > 50).length,
   };
+}
+
+export function summarizeActionIntervals(gaps?: readonly number[]) {
+  const cadence = Array.isArray(gaps) ? summarizeIntervals(gaps) : undefined;
+  return cadence ? { ...cadence, mode: "representative-action-raf" as const } : undefined;
 }
 
 export function summarizeRepresentativeCadence(stamps: readonly number[] | null | undefined) {

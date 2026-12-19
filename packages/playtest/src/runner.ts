@@ -1,3 +1,6 @@
+import { collectExperienceReview, hostAudioProbeScript, type ReviewSource } from "./experience-review.js";
+import { INSTALL_CONTROL_TRACE } from "./control-trace.js";
+import type { TerminalProbeSession } from "./terminal-probe.js";
 import type { BootObservation } from "@pressmake/protocol";
 import { ensureLauncherTempDir } from "@pressmake/core";
 import { findDomMobileGesture } from "./ui-layout-audit.js";
@@ -10,6 +13,7 @@ import { resolveExperienceProbeSequence, summarizeBehavior, assessExperienceResu
 import {
   applyRepresentativeAudioFallback,
   collectViewportQuality,
+  captureActionCanvas,
   evaluateWheelRotationSamples,
   IN_PAGE_SAMPLE_WHEEL_RIG_FN,
   persistViewportQualityFrames,
@@ -88,7 +92,7 @@ import {
   inPageQualityInputTarget,
   missingRequiredMetrics,
   parseDrainedTrajectory,
-  withGameplayCanvasEnvironment,
+  withGameplayCanvasEnvironment, applyCanvasActionCadence,
   withQualityGameplayInput,
   type DrainedTrajectory,
   type GameplayCanvasProbe,
@@ -182,6 +186,7 @@ export {
 } from "./smoke-helpers.js";
 
 export interface PlaytestRunParams {
+  experienceReviewRequest?: import("@pressmake/protocol").ExperienceReviewRequest;
   artifact: BuiltArtifact;
   profile: PlaytestProfile;
   seed: number;
@@ -329,6 +334,7 @@ export class PlaywrightPlaytestRunner {
       }
       const environments: RuntimeEnvironmentInfo[] = [];
       const qualityRuns: ViewportQuality[] = [];
+      const reviewSources: ReviewSource[] = [];
       const behaviorSummaries: BehaviorSummary[] = [];
       const assertions: AssertionResult[] = [];
       const terminalEvidence: TerminalOutcomeRunEvidence[] = [];
@@ -377,6 +383,7 @@ export class PlaywrightPlaytestRunner {
           if (frameCadence) vpResult.env.frameCadence = frameCadence;
         }
         environments.push(vpResult.env);
+        if (params.experienceReviewRequest && vpResult.reviewSource) reviewSources.push(vpResult.reviewSource);
         if (vpResult.gpuCapabilityProbe && (!primaryGpuCapabilityProbe || vp.id === "desktop")) {
           primaryGpuCapabilityProbe = vpResult.gpuCapabilityProbe;
         }
@@ -402,6 +409,12 @@ export class PlaywrightPlaytestRunner {
           allViewportsDetectedHook = false;
         }
       }
+
+      const experienceReview = await collectExperienceReview(params,
+        reviewSources, assertions, terminalEvidence).catch(() => {
+          params.signal?.throwIfAborted();
+          return undefined;
+        });
 
       // All outbound proxy/CONNECT/upgrade traffic is hard-dropped with HTTP 403 at `server.ts`.
       // Page/worker external requests to ANY domain are already captured in `consoleErrors` by
@@ -515,6 +528,7 @@ export class PlaywrightPlaytestRunner {
         });
       }
 
+      if (experienceReview) finalEvidence = { ...finalEvidence, experienceReview };
       await writeFile(
         path.join(params.evidenceOutputDir, "evidence.json"),
         JSON.stringify(finalEvidence, null, 2),
@@ -1012,6 +1026,7 @@ export class PlaywrightPlaytestRunner {
   }
 
   private async openObservedPage(params: {
+    reviewAudio?: import("@pressmake/protocol").ExperienceReviewRequest["audio"];
     context: BrowserContext;
     viewport: ViewportPreset;
     allowedOrigin: string;
@@ -1027,10 +1042,10 @@ export class PlaywrightPlaytestRunner {
     const vp = params.viewport;
     const page = await params.context.newPage();
     await page.addInitScript(IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN);
-    await page.addInitScript(IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN);
-    if (params.profile.engineId === "three-3d" || params.profile.requiresWebGL || params.profile.requireHardware3D) {
-      await page.addInitScript(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN);
-    }
+    await page.addInitScript(hostAudioProbeScript(params.reviewAudio));
+    await page.addInitScript(INSTALL_CONTROL_TRACE);
+    // An optional WebGL requirement does not identify the renderer chosen at boot.
+    await page.addInitScript(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN);
     const pushMissingAsset = (formatted: string) => {
       const tagged = `[${vp.id}] ${formatted}`;
       const target = params.missingAssets ?? params.consoleErrors;
@@ -1082,6 +1097,7 @@ export class PlaywrightPlaytestRunner {
   }): Promise<{
     env: RuntimeEnvironmentInfo;
     assertions: AssertionResult[];
+    reviewSource?: ReviewSource;
     terminalEvidence?: TerminalOutcomeRunEvidence[];
     wheelRotationEvidence?: WheelRotationEvidence;
     frames: string[];
@@ -1101,6 +1117,7 @@ export class PlaywrightPlaytestRunner {
     let inputTrace: Omit<InputTraceStep, "tick">[] = [];
     let playingHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
     let actionHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
+    let cleanActionPng: Awaited<ReturnType<typeof captureActionCanvas>>;
     let cleanCanvasCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
     const burstCaptures: HostBurstFrameCapture[] = [];
     const effectiveBootTimeoutMs = params.softwareWebgl
@@ -1589,6 +1606,7 @@ export class PlaywrightPlaytestRunner {
             if (params.measureActionCadence) await page.evaluate(armRepresentativeCadence).catch(() => {});
             try {
               probeResult = await replayExperience(probe, vp, {
+                signal: params.signal,
                 send: (method, args) => cdp.send(method, args),
                 evaluate: script => page.evaluate(script),
                 readSnapshot: async () => { const r = await readSnapshotSafe(page); return r.ok ? r.snapshot : null; },
@@ -1866,7 +1884,10 @@ export class PlaywrightPlaytestRunner {
         ...((inputCheck.reason ?? inputCheck.detail) ? { message: inputCheck.reason ?? inputCheck.detail } : {}),
       });
 
-      if (inputCheck.ok && params.profile.engineId === "three-3d" && params.profile.visualGateMode === "visual-review-v2") {
+      if (inputCheck.ok && params.profile.visualGateMode === "visual-review-v2") {
+        if (params.profile.engineId === "phaser-2d" && snapInputEnd && assertions[experienceAssertionIndex]?.passed) {
+          cleanActionPng = await captureActionCanvas(script => page.evaluate(script), snapInputEnd, params.signal);
+        }
         await page.evaluate(IN_PAGE_FINISH_ACTION_TIMING_FN);
       }
 
@@ -2045,6 +2066,7 @@ export class PlaywrightPlaytestRunner {
           const cdp = await inputContext.newCDPSession(page);
           try {
             await replayExperience(probe, vp, {
+              signal: params.signal,
               send: (method, args) => cdp.send(method, args),
               evaluate: script => page.evaluate(script),
               readSnapshot: async () => {
@@ -2070,7 +2092,7 @@ export class PlaywrightPlaytestRunner {
       await persistViewportQualityFrames(quality, params.framesDir, params.evidenceBaseDir, params.signal);
       if (params.profile.visualGateMode === "visual-review-v2" && startOk) {
         const hasPureCanvasClean = Boolean(
-          (quality.frames.actionPng && quality.frames.actionFrameIncludesDom === false) ||
+          cleanActionPng || (quality.frames.actionPng && quality.frames.actionFrameIncludesDom === false) ||
             (quality.frames.playingPng && quality.frames.playingFrameIncludesDom === false),
         );
         if (!hasPureCanvasClean) {
@@ -2231,6 +2253,8 @@ export class PlaywrightPlaytestRunner {
           }
         }
       }
+      applyCanvasActionCadence(env, latestCanvasProbe, recoveredInput.ok &&
+        (!params.profile.experienceProbe || assertions[experienceAssertionIndex]?.passed === true));
       if (recoveredInput.recoveredControl && !finalRestartError && !assertions[restartAssertionIndex]!.passed) {
         const reRestartCheck = evaluateRestartCleanliness(
           snapInputStart,
@@ -2280,6 +2304,74 @@ export class PlaywrightPlaytestRunner {
       assertions.push(regressionAssertion);
     }
 
+    const openSession = async (targetVp: ViewportPreset,
+      reviewAudio?: import("@pressmake/protocol").ExperienceReviewRequest["audio"]): Promise<TerminalProbeSession> => {
+      const localConsoleErrors: string[] = [];
+      const localWaived: string[] = [];
+      const localPageErrors: string[] = [];
+      const pendingAssetChecks: Promise<void>[] = [];
+      const ctx = await this.createHardenedContext({
+        browser: params.browser,
+        viewport: targetVp,
+        allowedOrigin,
+        consoleErrors: localConsoleErrors,
+        ...(params.softwareWebgl ? { softwareWebgl: true } : {}),
+      });
+      if (reviewAudio) await ctx.grantPermissions([]).catch(async err => {
+        await ctx.close().catch(() => {});
+        throw err;
+      });
+      const page = await this.openObservedPage({
+        context: ctx,
+        viewport: targetVp,
+        allowedOrigin,
+        profile: params.profile,
+        ...(reviewAudio ? { reviewAudio } : {}),
+        ...(params.artifact ? { artifact: params.artifact } : {}),
+        consoleErrors: localConsoleErrors,
+        waivedConsoleErrors: localWaived,
+        pageErrors: localPageErrors,
+        pendingAssetChecks,
+      }).catch(async err => { await ctx.close().catch(() => {}); throw err; });
+      let cdpSession: Awaited<ReturnType<BrowserContext["newCDPSession"]>> | null = null;
+      return {
+        consoleErrors: localConsoleErrors,
+        waivedConsoleErrors: localWaived,
+        pageErrors: localPageErrors,
+        navigate: async (targetUrl, timeoutMs) => {
+          await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+        },
+        waitForBootReady: (timeoutMs) => waitForPlaytestBootReady(page, true, timeoutMs),
+        triggerRealStart: async (targetTrace) => { await triggerRealStart(ctx, page, targetVp, targetTrace); },
+        evaluate: <T = unknown>(expression: string) => page.evaluate(expression) as Promise<T>,
+        readSnapshot: async () => {
+          const res = await readSnapshotSafe(page);
+          return res.ok ? res.snapshot : null;
+        },
+        sendCdp: async (method, args) => {
+          cdpSession ??= await ctx.newCDPSession(page);
+          if (reviewAudio && method === "Page.captureScreenshot") {
+            return cdpSession.send("Page.captureScreenshot", { ...args, optimizeForSpeed: true });
+          }
+          return cdpSession.send(method as Parameters<typeof cdpSession.send>[0], args as never);
+        },
+        pause: (ms) => page.waitForTimeout(ms),
+        clickPoint: (x, y) => page.mouse.click(x, y),
+        tapPoint: (x, y) => nativeTouchTapAt(ctx, page, x, y),
+        capturePngBytes: () => page.screenshot({ scale: "css" }),
+        drainPendingChecks: async () => {
+          await Promise.allSettled(pendingAssetChecks);
+        },
+        close: async () => {
+          if (cdpSession) {
+            await cdpSession.detach().catch(() => {});
+            cdpSession = null;
+          }
+          await ctx.close().catch(() => {});
+          await Promise.allSettled(pendingAssetChecks);
+        },
+      };
+    };
     let vpTerminalEvidence: TerminalOutcomeRunEvidence[] = [];
     if (params.profile.terminalPlaytest) {
       const terminalRes = await runTerminalPlaytestForViewport({
@@ -2296,67 +2388,7 @@ export class PlaywrightPlaytestRunner {
         parentConsoleErrors: consoleErrors,
         parentWaivedConsoleErrors: waivedConsoleErrors,
         parentPageErrors: pageErrors,
-        hosts: {
-          openIsolatedSession: async (targetVp) => {
-            const localConsoleErrors: string[] = [];
-            const localWaived: string[] = [];
-            const localPageErrors: string[] = [];
-            const pendingAssetChecks: Promise<void>[] = [];
-            const ctx = await this.createHardenedContext({
-              browser: params.browser,
-              viewport: targetVp,
-              allowedOrigin,
-              consoleErrors: localConsoleErrors,
-              ...(params.softwareWebgl ? { softwareWebgl: true } : {}),
-            });
-            const page = await this.openObservedPage({
-              context: ctx,
-              viewport: targetVp,
-              allowedOrigin,
-              profile: params.profile,
-              ...(params.artifact ? { artifact: params.artifact } : {}),
-              consoleErrors: localConsoleErrors,
-              waivedConsoleErrors: localWaived,
-              pageErrors: localPageErrors,
-              pendingAssetChecks,
-            });
-            let cdpSession: Awaited<ReturnType<BrowserContext["newCDPSession"]>> | null = null;
-            return {
-              consoleErrors: localConsoleErrors,
-              waivedConsoleErrors: localWaived,
-              pageErrors: localPageErrors,
-              navigate: async (targetUrl, timeoutMs) => {
-                await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
-              },
-              waitForBootReady: (timeoutMs) => waitForPlaytestBootReady(page, true, timeoutMs),
-              triggerRealStart: async (targetTrace) => { await triggerRealStart(ctx, page, targetVp, targetTrace); },
-              evaluate: <T = unknown>(expression: string) => page.evaluate(expression) as Promise<T>,
-              readSnapshot: async () => {
-                const res = await readSnapshotSafe(page);
-                return res.ok ? res.snapshot : null;
-              },
-              sendCdp: async (method, args) => {
-                cdpSession ??= await ctx.newCDPSession(page);
-                return cdpSession.send(method as Parameters<typeof cdpSession.send>[0], args as never);
-              },
-              pause: (ms) => page.waitForTimeout(ms),
-              clickPoint: (x, y) => page.mouse.click(x, y),
-              tapPoint: (x, y) => nativeTouchTapAt(ctx, page, x, y),
-              capturePngBytes: () => page.screenshot({ scale: "css" }),
-              drainPendingChecks: async () => {
-                await Promise.allSettled(pendingAssetChecks);
-              },
-              close: async () => {
-                if (cdpSession) {
-                  await cdpSession.detach().catch(() => {});
-                  cdpSession = null;
-                }
-                await ctx.close().catch(() => {});
-                await Promise.allSettled(pendingAssetChecks);
-              },
-            };
-          },
-        },
+        hosts: { openIsolatedSession: target => openSession(target) },
         ...(params.signal ? { signal: params.signal } : {}),
       });
       if (terminalRes.assertion) {
@@ -2521,6 +2553,7 @@ export class PlaywrightPlaytestRunner {
             ...(cleanCanvasCapture ? { cleanCanvasPng: cleanCanvasCapture } : {}),
             ...(playingHudCapture ? { playingHudPng: playingHudCapture } : {}),
             ...(actionHudCapture ? { actionHudPng: actionHudCapture } : {}),
+            ...(cleanActionPng ? { cleanActionPng } : {}),
             ...(burstCaptures.length ? { burstCaptures } : {}),
           })
         : undefined;
@@ -2538,6 +2571,10 @@ export class PlaywrightPlaytestRunner {
       ...(visualReviewFrames?.length ? { visualReviewFrames } : {}),
       gpuCapabilityProbe,
       assertions,
+      ...(hookDetected && startOk && params.profile.experienceProbe ? { reviewSource: {
+        viewport: vp, url, bootTimeoutMs: effectiveBootTimeoutMs,
+        open: mode => openSession(vp, mode),
+      } } : {}),
       ...(vpTerminalEvidence.length ? { terminalEvidence: vpTerminalEvidence } : {}),
       ...(vpWheelRotationEvidence ? { wheelRotationEvidence: vpWheelRotationEvidence } : {}),
       frames,
@@ -2769,6 +2806,7 @@ export class PlaywrightPlaytestRunner {
           params.probe,
           vp,
           {
+            signal: params.signal,
             send: (method, args) => cdp.send(method, args),
             evaluate: (script) => page.evaluate(script),
             readSnapshot: async () => {

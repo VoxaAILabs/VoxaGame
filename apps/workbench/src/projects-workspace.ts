@@ -2515,7 +2515,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const snap = projectState.snapshot;
     const godotBannerVisible = !dom.godotStageBanner.classList.contains("hidden");
     const show = Boolean(
-      isBlankUninitializedProject(snap) &&
+      (isBlankUninitializedProject(snap) || (snap?.interruptedBeforeV1 && snap.pointers.previewRev === null)) &&
       !stage.getCurrentPreview() &&
       stage.getRollbackPreview?.()?.projectSessionId !== snap?.projectSessionId &&
       !dom.freezeOverlay?.classList.contains("visible") &&
@@ -2590,25 +2590,26 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           snap.project.name.trim() ||
           context.settings.t?.("stage.blankTitle") ||
           tr("从零开始创作你的游戏", "Start creating your game");
-        dom.blankStageDesc.textContent =
-          context.settings.t?.("stage.blankDesc") ??
+        dom.blankStageDesc.textContent = snap.interruptedBeforeV1
+          ? tr("首版尚未完成。请在左侧对话中继续创作，验证通过后即可试玩。",
+            "The first version is unfinished. Continue in chat to build and verify it before playing.")
+          : context.settings.t?.("stage.blankDesc") ??
           tr(
             "在左侧直接描述你的游戏想法，或点选下方灵感快速填入。",
             "Describe your game idea on the left, or pick a starting prompt below.",
           );
       }
 
-      dom.blankIdeaChips?.classList.toggle("hidden", isCreating);
-      if (dom.blankIdeaChips) dom.blankIdeaChips.hidden = isCreating;
-      dom.blankStageActions?.classList.toggle("hidden", isCreating);
-      if (dom.blankStageActions) dom.blankStageActions.hidden = isCreating;
+      const hideStarters = isCreating || Boolean(snap.interruptedBeforeV1);
+      dom.blankIdeaChips?.classList.toggle("hidden", hideStarters);
+      if (dom.blankIdeaChips) dom.blankIdeaChips.hidden = hideStarters;
+      dom.blankStageActions?.classList.toggle("hidden", hideStarters);
+      if (dom.blankStageActions) dom.blankStageActions.hidden = hideStarters;
 
-      dom.btnBlankStartAi.classList.toggle("hidden", isCreating);
-      dom.btnBlankStartPlan.classList.toggle("hidden", isCreating);
-      dom.btnBlankOpenCode.classList.toggle("hidden", isCreating);
-      dom.btnBlankStartAi.disabled = isCreating;
-      dom.btnBlankStartPlan.disabled = isCreating;
-      dom.btnBlankOpenCode.disabled = isCreating;
+      for (const button of [dom.btnBlankStartAi, dom.btnBlankStartPlan, dom.btnBlankOpenCode]) {
+        button.classList.toggle("hidden", hideStarters);
+        button.disabled = hideStarters;
+      }
     } else {
       stopBlankStageCreatingVisual();
       delete dom.blankStageBanner.dataset.creatingStep;
@@ -2997,7 +2998,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   async function runBackgroundV1Bootstrap(snap: StudioProjectSnapshot): Promise<void> {
     if (projectState.projectSwitching || shell.isAnyWriteRunning() ||
         projectState.snapshot?.projectSessionId !== snap.projectSessionId ||
-        projectState.snapshot.pointers.previewRev !== null || snap.project.skeletonId === "blank" ||
+        projectState.snapshot.pointers.previewRev !== null || projectState.snapshot.interruptedBeforeV1 || snap.project.skeletonId === "blank" ||
         snap.needsRepair || snap.busyByOtherProcess || shell.isSyncPendingSnapshot(snap)) return;
     const isPilot = isLocalPlayablePilotProject(snap);
     const token = makeTurnToken("v1");
@@ -3153,7 +3154,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     if (!current || current.projectSessionId !== snap.projectSessionId ||
         projectState.projectSwitching || !isLocalPlayablePilotProject(current)) return;
 
-    if (current.needsRepair || current.busyByOtherProcess || shell.isAnyWriteRunning() ||
+    if (current.needsRepair || current.busyByOtherProcess || current.interruptedBeforeV1 || shell.isAnyWriteRunning() ||
         shell.isSyncPendingSnapshot(current)) {
       shell.updateStatusChrome();
       context.settings.renderGodotUi();
@@ -3845,7 +3846,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
 
       if (preserveView() && !canShowWorkspaceStage()) {
         launchParallelPostSwitchTasks();
-        if (!isBlankUninitializedProject(snap) &&
+        if (!isBlankUninitializedProject(snap) && !snap.interruptedBeforeV1 &&
             (snap.project.engineId !== "godot-4" || snap.pointers.previewRev !== null)) {
           deferredWorkspaceStage = { sessionId: snap.projectSessionId, announcePilotReady: false };
         }
@@ -3933,10 +3934,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         return;
       }
 
-      if (snap.project.engineId === "godot-4" && snap.pointers.previewRev === null) {
+      if (snap.interruptedBeforeV1 || (snap.project.engineId === "godot-4" && snap.pointers.previewRev === null)) {
         closeWelcome();
         launchParallelPostSwitchTasks();
-        await context.settings.refreshGodotStatus();
+        if (snap.project.engineId === "godot-4") await context.settings.refreshGodotStatus();
         if (!isCurrentSwitch(snap.projectSessionId)) return;
         shell.updateStatusChrome();
         context.settings.renderGodotUi();

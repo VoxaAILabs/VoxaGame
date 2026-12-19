@@ -11,8 +11,29 @@ import type { PlaytestExecutor } from "@pressmake/core";
 import type { BehaviorSummary } from "@pressmake/playtest/kernel";
 import { StudioHost } from "../../host.js";
 import type { OpenProjectSession, StudioHostOpsContext } from "../types.js";
-import { candidateFrameTimings, playtestCandidateWorkspaceOp } from "./playtest-evidence.js";
+import { candidateFrameTimings, playtestCandidateWorkspaceOp, replayComparison } from "./playtest-evidence.js";
 import { candidateBehavior } from "./candidate-build.js";
+
+it("identifies only a measured full-gate state contrast, without inferring a stall from missing telemetry", () => {
+  const assertions = (["mobile", "desktop"] as const).flatMap(viewportId =>
+    ["representative_action_replayed", "real_input_moves_player"].map(id => ({
+      id, viewportId, name: id, passed: viewportId === "desktop", mandatory: true,
+      message: "Real interactive input produced zero observable phase, scene, object, metric, or event divergence across 68 matched post-input tick(s)",
+    })));
+  const sample = { assertions, verificationTrack: "full_gate" as const,
+    consoleErrors: ["[mobile] [MISSING_ASSET:texture] HTTP 404 failed to load texture asset /pad.png"],
+    pageErrors: ["[mobile] TypeError: Cannot read properties of undefined"] };
+  expect(replayComparison(sample)).toEqual({ stalled: "mobile", missingAsset: true, runtimeError: true });
+  expect(replayComparison({ ...sample, pageErrors: ["[desktop] TypeError: error"], consoleErrors: [] }))
+    .toEqual({ stalled: "mobile", missingAsset: false, runtimeError: false });
+  expect(replayComparison({ ...sample, verificationTrack: "fast_tweak" })).toBeNull();
+  expect(replayComparison({ ...sample, assertions: assertions.slice(0, 3) })).toBeNull();
+  expect(replayComparison({ ...sample, assertions: [...assertions, assertions[1]!] })).toBeNull();
+  for (const message of ["mobile state unchanged", "No same-tick control observations after trusted interactive input",
+    assertions[1]!.message.replace("68", "0")]) {
+    expect(replayComparison({ ...sample, assertions: assertions.map(a => ({ ...a, message })) })).toBeNull();
+  }
+});
 
 it("retains observed submission percentiles and distinguishes missing browser samples", () => {
   const frameTiming = { source: "webgpu-submit" as const, firstSceneFrameMs: 240, frameCount: 61,

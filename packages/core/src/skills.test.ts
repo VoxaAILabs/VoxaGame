@@ -510,7 +510,7 @@ describe("Project skill mutation and discovery", () => {
     expect(narrowAsEdit.block).toContain("3d-asset-pipeline/SKILL.md");
     expect(narrowAsEdit.block.length).toBeLessThan(narrowAsCreate.block.length * 0.55);
 
-    // 4. Domain-matched edit & explicit $skill edit keep the relevant skill full inline.
+    // 4. Matched edits get guidance inline and explicit invocations get the full skill.
     const uiEdit = resolveInvokedSkills(
       "Fix the mobile portrait HUD button overlap and score bar",
       threeSkills,
@@ -539,6 +539,7 @@ describe("Project skill mutation and discovery", () => {
       { turnKind: "edit" },
     );
     expect(explicitEdit.promptMeta.indexedSlugs).not.toContain("3d-asset-pipeline");
+    expect(explicitEdit.block).toContain(threeSkills.find(s => s.slug === "3d-asset-pipeline")!.body);
   });
 
   it("binds matched reference revisions across budget, turn kind, and tool surface", async () => {
@@ -555,7 +556,7 @@ describe("Project skill mutation and discovery", () => {
     const prompt = "Adjust drift timing using $race-rules";
     // Fill the create budget while leaving room for the reference index with edit-only skills collapsed.
     const withProjectSkill = [...skills, {
-      ...makeSkill("race-rules", "Race constraints.\n".repeat(1_450).trim()),
+      ...makeSkill("race-rules", "Race constraints.\n".repeat(1_790).trim()),
       scope: "project" as const,
       editable: true,
     }];

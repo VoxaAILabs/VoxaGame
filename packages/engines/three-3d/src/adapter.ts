@@ -5,9 +5,14 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
-import { z } from "zod";
+import type { z } from "zod";
 import {
   AssetsManifestSchema,
+  BROWSER_PROJECT_PATH as descriptorPath,
+  BrowserProjectSchema,
+  ReviewedDependencyCatalog,
+  digestReviewedModule,
+  type ReviewedModule,
   LOCAL_PLAYABLE_PILOTS,
   LOCAL_PLAYABLE_PILOT_SKELETON_IDS,
   MOBILE_ANTI_ZOOM_GUARD_JS,
@@ -72,7 +77,9 @@ export interface Three3DEngineOptions {
   templatesDir?: string;
   skillsDir?: string;
   nodeModulesDir?: string;
+  /** Trusted offline grants for this adapter instance. Never read from project files. */
   approvedDependencies?: readonly ReviewedModule[];
+  dependencyRevocation?: AbortSignal;
 }
 
 export interface TypeScriptStringLiteralLocation {
@@ -456,43 +463,17 @@ function isNonRuntimeStaticAssetDoc(relativePath: string): boolean {
 }
 const DRACO_ASSET_RE = /[\\/]draco[\\/]gltf[\\/](?:draco_wasm_wrapper\.js|draco_decoder\.wasm)$/;
 const BUILD_IO_CONCURRENCY = 8;
-/** Supplied by the host's reviewed, read-only cache. No package manager or filesystem lookup. */
-const moduleName = z.string().regex(/^(?:@[a-z0-9-]+\/)?[a-z0-9-]+(?:\/[a-z0-9-]+)*$/)
-  .refine(name => !/^(?:three|phaser|@pressmake)(?:\/|$)/.test(name));
-const lock = z.record(moduleName, z.string().regex(/^[a-f0-9]{64}$/));
-const reviewedModule = z.object({
-  name: moduleName,
-  version: z.string().regex(/^\d+\.\d+\.\d+$/),
-  capability: z.enum(["physics", "pathfinding", "math", "solver", "layout", "typography", "geometry"]),
-  platform: z.literal("browser"),
-  license: z.string().trim().min(1),
-  origin: z.string().trim().min(1),
-  imports: lock,
-  source: z.string().min(1).refine(s => Buffer.byteLength(s) <= 4 * 1024 * 1024),
-}).strict();
-export type ReviewedModule = z.infer<typeof reviewedModule>;
+export type { ReviewedModule } from "@pressmake/protocol";
 
 export function reviewedModuleDigest(input: ReviewedModule): string {
-  const module = reviewedModule.parse(input);
-  return sha256Hex(JSON.stringify({ ...module, imports: Object.entries(module.imports).sort() }));
+  return digestReviewedModule(input, sha256Hex);
 }
 
-const projectPath = z.string().regex(/^(?:[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\/)*[\p{L}\p{N}_.-]+$/u)
-  .refine(p => !/(^|\/)(?:node_modules|\.{1,2})(\/|$)/i.test(p) && !isOfflineArtSourcePath(p));
-const entryPath = projectPath.refine(p => /\.(?:[cm]?js|tsx?)$/.test(p) && !p.endsWith(".d.ts"));
-const description = z.object({
-  version: z.literal(1),
-  entry: entryPath,
-  style: projectPath.refine(p => p.endsWith(".css")).optional(),
-  workers: z.record(z.string().regex(/^[a-z][a-z0-9-]{0,63}$/), entryPath).default({}),
-  dependencies: lock.default({}),
-}).strict();
-const descriptorPath = "voxa.project.json";
 const shader = /\.(?:glsl|wgsl|vert|frag)$/i;
 
 async function readProject(root: string, files?: ReadonlyMap<string, BuildSourceEntry>) {
   const captured = files?.get(descriptorPath);
-  const legacy = { entry: "src/main.ts", style: "src/style.css", workers: {}, dependencies: {}, native: false };
+  const legacy = { entry: "src/main.ts", style: "src/style.css", workers: {}, dependencies: {}, dependencyRequests: {}, native: false };
   if (files && !captured) return legacy;
   let bytes: Buffer;
   if (captured) {
@@ -508,8 +489,7 @@ async function readProject(root: string, files?: ReadonlyMap<string, BuildSource
     if (!st.isFile() || st.size > 65536) throw new Error("Invalid project description");
     bytes = await readFile(file, { flag: fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW });
   }
-  const parsed = description.parse(JSON.parse(bytes.toString("utf8")));
-  if (Object.keys(parsed.workers).length > 32) throw new Error("Too many worker entries");
+  const parsed = BrowserProjectSchema.parse(JSON.parse(bytes.toString("utf8")));
   return { ...parsed, native: true };
 }
 
@@ -519,27 +499,7 @@ function projectEntries(project: WebProject, root: string) {
     ...Object.entries(project.workers).map(([name, file]) => ["worker-" + name, path.join(root, file)])]);
 }
 
-function resolveLockedModules(project: WebProject, cache: ReadonlyMap<string, ReviewedModule>) {
-  const modules = new Map<string, ReviewedModule>();
-  let bytes = 0;
-  for (const [name, digest] of Object.entries(project.dependencies)) {
-    const item = cache.get(digest);
-    if (!item || item.name !== name) throw new Error("Unapproved dependency lock for " + name);
-    bytes += Buffer.byteLength(item.source);
-    if (bytes > 16 * 1024 * 1024) throw new Error("Dependency graph exceeds byte limit");
-    modules.set(name, item);
-  }
-  for (const item of modules.values()) {
-    for (const [name, digest] of Object.entries(item.imports)) {
-      if (!modules.has(name) || Reflect.get(project.dependencies, name) !== digest) {
-        throw new Error("Missing or mismatched transitive lock for " + name);
-      }
-    }
-  }
-  return modules;
-}
-
-function lockedResolver(modules: ReadonlyMap<string, ReviewedModule>): esbuild.Plugin {
+function lockedResolver(modules: ReadonlyMap<string, ReviewedModule>, catalog: ReviewedDependencyCatalog): esbuild.Plugin {
   return {
     name: "reviewed-browser-modules",
     setup(build) {
@@ -549,6 +509,10 @@ function lockedResolver(modules: ReadonlyMap<string, ReviewedModule>): esbuild.P
         }
         if ((args.namespace === "pressmake-immutable-src" || args.namespace === "reviewed") && modules.has(args.path)) {
           return { path: args.path, namespace: "reviewed" };
+        }
+        if (args.namespace === "pressmake-immutable-src") {
+          const hint = catalog.importHint(args.path);
+          if (hint) throw new Error(`Disallowed package import "${args.path}".${hint}`);
         }
       });
       build.onLoad({ filter: /.*/, namespace: "reviewed" }, args => ({
@@ -853,17 +817,22 @@ export class Three3DEngineAdapter implements EngineAdapter {
   private readonly skillsRoot: string;
   private readonly engineNodeModules: string;
   private readonly resolveBaseDir: string;
-  private readonly cache = new Map<string, ReviewedModule>();
+  private readonly dependencies: ReviewedDependencyCatalog;
 
   constructor(options?: Three3DEngineOptions) {
     this.templatesRoot = options?.templatesDir ?? DEFAULT_TEMPLATES_DIR;
     this.skillsRoot = options?.skillsDir ?? DEFAULT_SKILLS_DIR;
     this.engineNodeModules = path.resolve(options?.nodeModulesDir ?? DEFAULT_ENGINE_NODE_MODULES);
-    for (const raw of options?.approvedDependencies ?? []) {
-      const item = reviewedModule.parse(raw);
-      this.cache.set(reviewedModuleDigest(item), item);
-    }
+    this.dependencies = new ReviewedDependencyCatalog(options?.approvedDependencies ?? [], sha256Hex, options?.dependencyRevocation);
     this.resolveBaseDir = path.dirname(this.engineNodeModules);
+  }
+
+  async inspectProjectDependencies(workspaceDir: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    await assertNoSymlinkAncestors(workspaceDir);
+    const project = await readProject(workspaceDir);
+    signal?.throwIfAborted();
+    return this.dependencies.inspect(project, ["three", "three/webgpu", "three/tsl", "three/addons/*", ...GAME_SDK_IMPORTS, ...THREE_RUNTIME_IMPORTS]);
   }
 
   async getCompilationFingerprint(): Promise<string> {
@@ -878,7 +847,6 @@ export class Three3DEngineAdapter implements EngineAdapter {
     const canonicalSdkRoot = await realpath(gameSdkRoot).catch(() => null);
     const canonicalRuntimeRoot = await realpath(threeRuntimeRoot).catch(() => null);
     const entries = await Promise.all([
-      JSON.stringify([...this.cache.keys()].sort()),
       cachedFileSha256(fileURLToPath(import.meta.url)),
       installedSlotConsumerContracts(this.templatesRoot),
       cachedFileSha256(threePkg),
@@ -898,7 +866,8 @@ export class Three3DEngineAdapter implements EngineAdapter {
         allowedSdkImports: GAME_SDK_IMPORTS,
       }).then((tc) => `${tc.tsVersion}:${tc.fingerprint}`),
     ]);
-    return sha256Hex(JSON.stringify(entries));
+    // Recheck the live grant after asynchronous runtime hashing.
+    return sha256Hex(JSON.stringify([this.dependencies.fingerprint(), ...entries]));
   }
 
   async detectEnvironment(): Promise<EngineEnvironmentStatus> {
@@ -983,7 +952,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
     try {
       await assertNoSymlinkAncestors(workspaceDir);
       project = await readProject(workspaceDir);
-      resolveLockedModules(project, this.cache);
+      this.dependencies.resolve(project);
       await assertNoSymlinkAncestors(path.join(workspaceDir, "src"));
     } catch (error) {
       return [{ severity: "error", code: "SCHEMA_INVALID", file: descriptorPath, message: String(error) }];
@@ -1063,7 +1032,9 @@ export class Three3DEngineAdapter implements EngineAdapter {
 
   async validate(workspaceDir: string, limits: RunLimits): Promise<ValidationReport> {
     const start = Date.now();
+    limits.signal?.throwIfAborted();
     const issues = await this.validateStructure(workspaceDir);
+    limits.signal?.throwIfAborted();
 
     if (issues.some((i) => i.severity === "error")) {
       return { ok: false, issues, durationMs: Date.now() - start };
@@ -1076,7 +1047,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
       const canonicalRuntimeRoot = await realpath(path.join(this.engineNodeModules, THREE_RUNTIME_PACKAGE)).catch(() => null);
       const { entries: immutableSourceFiles } = await captureBuildSource(canonicalRoot, () => undefined, limits.signal);
       const project = await readProject(canonicalRoot, immutableSourceFiles);
-      const modules = resolveLockedModules(project, this.cache);
+      const modules = this.dependencies.resolve(project);
       await runEsbuildCancellable(
         {
           absWorkingDir: canonicalRoot,
@@ -1090,7 +1061,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
           tsconfigRaw: {},
           nodePaths: [this.engineNodeModules],
           plugins: [
-            lockedResolver(modules),
+            lockedResolver(modules, this.dependencies),
             createConstrainedResolverPlugin(
               canonicalRoot,
               canonicalThree,
@@ -1116,6 +1087,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
         allowedSdkImports: GAME_SDK_IMPORTS,
         limits: { ...limits, timeoutMs: Math.max(0, limits.timeoutMs - (Date.now() - start)) },
       });
+      this.dependencies.assertActive(modules);
       issues.push(...tc.issues);
     } catch (err) {
       if (limits.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
@@ -1125,7 +1097,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
         issues.push(...err.issues);
       } else {
         const esbErr = err as {
-          errors?: Array<{ text: string; location?: { file?: string; line?: number } }>;
+          errors?: Array<{ text: string; location?: { file?: string; line?: number; column?: number } }>;
         };
         if (Array.isArray(esbErr.errors) && esbErr.errors.length > 0) {
           for (const e of esbErr.errors) {
@@ -1135,6 +1107,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
               message: e.text,
               ...(e.location?.file ? { file: e.location.file } : {}),
               ...(e.location?.line ? { line: e.location.line } : {}),
+              ...(e.location?.column !== undefined ? { column: e.location.column + 1 } : {}),
             });
           }
         } else {
@@ -1156,6 +1129,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
 
   async build(stagingDir: string, outDir: string, limits: RunLimits): Promise<BuiltArtifact> {
     const start = Date.now();
+    limits.signal?.throwIfAborted();
     await assertNoSymlinkAncestors(stagingDir);
     await assertNoSymlinkAncestors(path.join(outDir, "assets"));
     await mkdir(outDir, { recursive: true });
@@ -1193,7 +1167,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
     );
 
     const project = await readProject(canonicalStaging, immutableSourceFiles);
-    const modules = resolveLockedModules(project, this.cache);
+    const modules = this.dependencies.resolve(project);
     const indexHtml = immutableSourceFiles.get("index.html");
     const styleCss = project.style ? immutableSourceFiles.get(project.style) : undefined;
     if (!indexHtml || (project.style && !styleCss)) throw new Error("Missing HTML or declared style");
@@ -1216,7 +1190,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
         tsconfigRaw: {},
         nodePaths: [this.engineNodeModules],
         plugins: [
-          lockedResolver(modules),
+          lockedResolver(modules, this.dependencies),
           createConstrainedResolverPlugin(
             canonicalStaging,
             canonicalThree,
@@ -1251,6 +1225,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
     if (bundleOutcome.status === "rejected") throw bundleOutcome.reason;
     const { result, durationMs: bundleDurationMs } = bundleOutcome.value;
 
+    this.dependencies.assertActive(modules);
     if (result.metafile) {
       const externalInputs = Object.keys(result.metafile.inputs).filter(
         (inputKey) => !inputKey.startsWith("reviewed:") && !inputKey.startsWith("pressmake-immutable-src:"),
@@ -1374,6 +1349,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
       totalBytes += file.bytes;
     }
 
+    this.dependencies.assertActive(modules);
     const hashed = normalizeAndHashManifest({
       schemaVersion: 1,
       engineId: this.id,
@@ -1401,7 +1377,9 @@ export class Three3DEngineAdapter implements EngineAdapter {
     limits: RunLimits,
   ): Promise<EngineCompileResult> {
     const start = Date.now();
+    limits.signal?.throwIfAborted();
     const issues = await this.validateStructure(stagingDir);
+    limits.signal?.throwIfAborted();
     if (issues.some((i) => i.severity === "error")) {
       return {
         validation: { ok: false, issues, durationMs: Date.now() - start },
@@ -1424,7 +1402,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
         issues.push(...err.issues);
       } else {
         const esbErr = err as {
-          errors?: Array<{ text: string; location?: { file?: string; line?: number } }>;
+          errors?: Array<{ text: string; location?: { file?: string; line?: number; column?: number } }>;
         };
         if (Array.isArray(esbErr.errors) && esbErr.errors.length > 0) {
           for (const e of esbErr.errors) {
@@ -1434,6 +1412,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
               message: e.text,
               ...(e.location?.file ? { file: e.location.file } : {}),
               ...(e.location?.line ? { line: e.location.line } : {}),
+              ...(e.location?.column !== undefined ? { column: e.location.column + 1 } : {}),
             });
           }
         } else {

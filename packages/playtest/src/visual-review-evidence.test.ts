@@ -5,6 +5,7 @@ import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { VisualReviewEvidenceManifestSchema } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
+import { captureActionCanvas } from "./quality-gate.js";
 import {
   assertTrustedHostVisualCapture,
   buildVisualReviewEvidenceManifest,
@@ -68,6 +69,25 @@ describe("Wave 1B — Host-side Visual Review Evidence Manifest", () => {
   const burst1Png = makeTestPng(32, 24, (x, y) => [40 + x * 4, 30 + y * 5, 120]);
   const burst2Png = makeTestPng(32, 24, (x, y) => [60 + x * 4, 50 + y * 4, 140]);
   const burst3Png = makeTestPng(32, 24, (x, y) => [80 + x * 3, 70 + y * 4, 160]);
+
+  it("keeps the actual canvas and HUD action separate and rejects blank or stale readbacks", async () => {
+    const action = { seed: 42, sceneId: "main", tick: 28 };
+    const frame = { ...action, phase: "playing", timestampMs: 12, png: "data:image/png;base64," + cleanPng.toString("base64") };
+    const clean = await captureActionCanvas(async () => frame, action);
+    expect(clean).toEqual({ png: cleanPng, tick: 28, timestampMs: 12 });
+    const frames = collectVisualReviewFramesFromViewportRun({ viewportId: "mobile", cleanActionPng: clean!,
+      actionHudPng: { png: hudPng, tick: 28, timestampMs: 12 } });
+    expect(frames).toMatchObject([
+      { id: "mobile-clean-action", source: "host-canvas-readback", png: cleanPng },
+      { id: "mobile-hud-action", source: "host-page-screenshot", png: hudPng },
+    ]);
+    const blank = makeTestPng(32, 24, () => [0, 0, 0]);
+    for (const invalid of [{ tick: 27 }, { sceneId: "other" }, { seed: 0 }, { phase: "menu" }, { png: "not an image" },
+      { png: "data:image/png;base64," + blank.toString("base64") }]) {
+      expect(await captureActionCanvas(async () => ({ ...frame, ...invalid }), action)).toBeUndefined();
+    }
+    await expect(captureActionCanvas(async () => frame, action, AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
+  });
 
   it("builds, persists, and SHA-256-verifies a deterministic manifest with clean, HUD, and burst frames", async () => {
     const traceDigestA = computeInputTraceDigest(42, [

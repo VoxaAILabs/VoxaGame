@@ -4,7 +4,7 @@ import { z } from "zod";
 const phases = ["input", "routing", "identity", "probe", "scratch", "launch", "provider", "response", "bridge", "cancelled"] as const;
 export type ReviewPhase = typeof phases[number];
 const codes = ["ENOENT", "ENOTDIR", "EACCES", "ENOSPC", "EIO", "EAGAIN", "ETIMEDOUT", "ECONNRESET",
-  "ECONNREFUSED", "ENETUNREACH", "EPIPE", "HTTP_429", "HTTP_503", "UNKNOWN"] as const;
+  "REVIEW_INSTRUCTIONS", "REVIEW_ISOLATION", "ECONNREFUSED", "ENETUNREACH", "EPIPE", "HTTP_429", "HTTP_503", "UNKNOWN"] as const;
 export const ReviewFailureSchema = z.object({
   phase: z.enum(phases), errno: z.enum(codes), elapsedMs: z.number().int().nonnegative(), retryable: z.boolean(),
 }).strict();

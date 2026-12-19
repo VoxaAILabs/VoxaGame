@@ -4,6 +4,7 @@ import {
   MAX_REFERENCE_IMAGE_RAW_BYTES,
 } from "@pressmake/protocol";
 import type {
+  AiRepairFeedback,
   AssetsManifest,
   AudioPresetId,
   BlenderAssetExecutor,
@@ -62,7 +63,7 @@ import type {
   UiSkinBundleDescriptor,
 } from "@pressmake/core";
 import type { Phaser2DEngineOptions } from "@pressmake/engine-phaser-2d";
-import type { PlaySessionAction, PlaySessionBackend } from "@pressmake/playtest/kernel";
+import type { PlayFrameMetadata, PlaySessionAction, PlaySessionActionStepResult, PlaySessionBackend } from "@pressmake/playtest/kernel";
 import type { MultiSeedSimulationParams } from "@pressmake/playtest/kernel";
 import type { SecretStore } from "../credentials.js";
 import type { EnginePluginRegistry } from "../engine-plugins.js";
@@ -152,6 +153,8 @@ export interface StudioProjectSnapshot {
   pointers: ProjectPointers;
   syncState: ProjectSyncState;
   bootstrapState: BootstrapState;
+  /** Automatic template initialization is suspended pending an explicit creator action. */
+  interruptedBeforeV1?: boolean;
   busyByOtherProcess: boolean;
   needsRepair: boolean;
   repairReason?: string;
@@ -210,6 +213,9 @@ export interface StudioCandidatePlaytestResult {
   promotable: boolean;
   artifactDigestHex?: string;
   candidateSourceDigest?: string;
+  /** Tracked bytes actually built after host and engine preparation of the private copy. */
+  preparedSourceDigest?: string;
+  replayComparison?: AiRepairFeedback["replayComparison"];
   partial?: boolean;
   evaluatedViewports?: ViewportId[];
   requiredViewports?: ViewportId[];
@@ -283,6 +289,7 @@ export interface InteractiveCandidate extends BuiltInteractiveCandidate {
   readonly workerEpoch: number;
   order: number;
   previewReadyEmitted: boolean;
+  checkpoint?: boolean;
 }
 
 export interface PlaySessionReceipt {
@@ -318,6 +325,7 @@ export interface StudioPlaySessionActionResult {
   action: "open" | "act" | "inspect" | "capture" | "close";
   artifactDigestHex?: string;
   candidateSourceDigest?: string;
+  preparedSourceDigest?: string;
   sessionId?: string;
   viewport?: "desktop" | "mobile";
   url?: string;
@@ -333,21 +341,15 @@ export interface StudioPlaySessionActionResult {
     disabled?: boolean;
     rect: { x: number; y: number; width: number; height: number };
   }>;
-  actionResults?: Array<{
-    index: number;
-    type: string;
-    ok: boolean;
-    detail?: string;
-    error?: string;
-    debugSupported?: boolean;
-    result?: unknown;
-  }>;
+  /** Diagnostic samples index screenshotDataUrls and frameMetadata in the same response. */
+  actionResults?: Array<Omit<PlaySessionActionStepResult, "type"> & { type: string }>;
   uiLayoutAudit?: Record<string, unknown>;
   sceneAudit?: Record<string, unknown>;
   hostAudio?: Record<string, unknown>;
   visualMetrics?: Record<string, unknown>;
   motionDeltas?: number[];
   screenshotDataUrls?: string[];
+  frameMetadata?: PlayFrameMetadata[];
   consoleErrors?: string[];
   pageErrors?: string[];
   summary?: string;
@@ -593,6 +595,16 @@ export interface StudioRollbackResult extends TurnExecutionResult {
 }
 
 export interface RevisionDiffSummary {
+  /** Omitted for unbound legacy records. Only turnStartRevision proves grouping within a project. */
+  origin?: {
+    attemptId: string;
+    kind: TurnCommandKind;
+    baseCasVersion: number;
+    turnStartRevision?: number;
+    refinementRound?: number;
+    /** May be inherited when a refinement adds no visible chat entry. */
+    chatHeadId?: string;
+  };
   revision: RevisionRecord;
   previousRevision: RevisionRecord | null;
   configValues: Record<string, number | boolean>;
@@ -785,6 +797,7 @@ export interface RunOrchestratedTurnParams {
   sessionOverride?: CodingSession;
   manualEdits?: SubmitManualFileEditRequest["edits"];
   expectedLiveSourceRev?: string;
+  restoreTurn?: ExecuteTurnOptions["restoreTurn"];
   verifyCandidateArtifact?: (artifact: BuiltArtifact, sourceRev: string) => void;
   applyReadyDirectorArtwork?: (workspaceDir: string) => Promise<void>;
   metadataOnly?: boolean;

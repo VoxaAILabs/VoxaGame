@@ -1,3 +1,4 @@
+import { captureTouchSurface, hiddenSurfaceShot, needsHiddenTouchSurface } from "./playtest-surface.js";
 import type { BootObservation } from "@pressmake/protocol";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -32,6 +33,7 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import { ELECTRON_OFFLINE_SCRIPT } from "./electron-offline-script.js";
 import {
   ACTION_CONTROL_END_TICK,
+  INSTALL_CONTROL_TRACE,
   SANDBOX_CONTROL_END_TICK,
   canvasTouchDragTrace,
   type CanvasTouchDrag,
@@ -59,7 +61,7 @@ import {
   sanitizeDiagnosticUrl,
   type CanvasFrameRect,
   type NonBlankCanvasAssessment,
-  PlaytestSessionLifecycle,
+  PlaytestSessionLifecycle, browserKeyEvent,
   IN_PAGE_SCAN_INTERACTIVE_ELEMENTS_FN,
   parseInteractiveElements,
   type PlaySessionPage,
@@ -83,12 +85,13 @@ import {
   finalizeGatedEvidence,
   formatStoredEvidencePath,
   executeGameSelfTests,
-  IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN,
+  hostAudioProbeScript, collectExperienceReview, type ReviewSource, type TerminalProbeSession,
   IN_PAGE_READ_HOST_AUDIO_PROBE_FN,
   assessExperienceResult, findDeclaredMobileGesture, replayControlDuration, replayExperience, runMobileGestureProbe,
   mergeHostAudioObservations, observeRepresentativeAudio, parseHostAudioObservation, type HostAudioObservation, type RepresentativeAudio,
   applyRepresentativeAudioFallback, collectViewportQuality, evaluateWheelRotationSamples, IN_PAGE_SAMPLE_WHEEL_RIG_FN, persistViewportQualityFrames, type SampledWheelRigSnapshot, type ViewportQuality,
   collectVisualReviewFramesFromViewportRun,
+  captureActionCanvas,
   computeInputTraceDigest,
   persistVisualReviewEvidenceManifest,
   resolveVisualReviewBackend,
@@ -99,7 +102,7 @@ import {
   missingRequiredMetrics,
   parseDrainedTrajectory,
   startSealedArtifactServer,
-  withGameplayCanvasEnvironment,
+  withGameplayCanvasEnvironment, applyCanvasActionCadence,
   withQualityGameplayInput,
   type DrainedTrajectory,
   type GameplayCanvasProbe,
@@ -114,6 +117,7 @@ interface ElectronPlaytestPageHandle {
   sess: Session;
   cdp: Electron.Debugger;
   tag: string;
+  touchSurface: ViewportPreset | undefined;
   getPaintSeq(): number;
   getLatestPaintImage(): Electron.NativeImage | null;
   resetPaintCache(): void;
@@ -217,6 +221,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         const handle = await this.openIsolatedPage({
           startMs,
           tag: `interactive:${params.viewport.id}`,
+          canChangeViewport: true,
           viewport: params.viewport,
           allowedOrigin: new URL(params.url).origin,
           profile: { engineId: params.engineId, requiresWebGL: params.requiresWebGL, waivedConsolePatterns: [] },
@@ -237,8 +242,12 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           }
           await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
           for (let clickCount = 1; clickCount <= (doubleClick ? 2 : 1); clickCount++) {
-            await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount });
-            await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, clickCount });
+            try {
+              await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button,
+                buttons: { left: 1, right: 2, middle: 4 }[button], clickCount });
+            } finally {
+              await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, buttons: 0, clickCount });
+            }
           }
         };
         try {
@@ -264,32 +273,25 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               await click(element, options);
             },
             click,
-            async drag(from, to, { steps, holdMs, touch, signal }) {
-              const mouse = (type: string, x: number, y: number) => send("Input.dispatchMouseEvent", {
-                type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1,
+            pointer: command => send(command.method, command.params),
+            async key(code, down, modifiers) {
+              const key = browserKeyEvent(code, modifiers);
+              await send("Input.dispatchKeyEvent", {
+                ...key, type: down ? "rawKeyDown" : "keyUp", nativeVirtualKeyCode: key.windowsVirtualKeyCode,
               });
-              const touchAt = (type: string, x: number, y: number) => send("Input.dispatchTouchEvent", {
-                type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1, radiusX: 12, radiusY: 12, force: 1 }],
-              });
-              if (touch) await touchAt("touchStart", from.x, from.y);
-              else await mouse("mousePressed", from.x, from.y);
-              try {
-                for (let i = 1; i <= steps; i++) {
-                  signal?.throwIfAborted();
-                  const x = Math.round(from.x + (to.x - from.x) * i / steps);
-                  const y = Math.round(from.y + (to.y - from.y) * i / steps);
-                  if (touch) await touchAt("touchMove", x, y);
-                  else await mouse("mouseMoved", x, y);
-                  await sleep(16, signal);
-                }
-                await sleep(holdMs, signal);
-              } finally {
-                await (touch ? touchAt("touchEnd", to.x, to.y) : mouse("mouseReleased", to.x, to.y)).catch(() => {});
-              }
             },
-            key: (code, down) => cdpKeyEvent(handle, down ? "rawKeyDown" : "keyUp", code),
+            onInputBlur(cancel) {
+              handle.win.on("blur", cancel);
+              return () => handle.win.off("blur", cancel);
+            },
+            async captureInputFrame() {
+              const shot = await cdpSendWithTimeout<{ data: string }>(handle, "Page.captureScreenshot",
+                { format: "png", fromSurface: true }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS);
+              return Buffer.from(shot.data, "base64");
+            },
             async setViewport(viewport) {
               handle.resetPaintCache();
+              if (handle.touchSurface) handle.touchSurface = viewport;
               handle.win.setContentSize(viewport.width, viewport.height);
               await send("Emulation.setDeviceMetricsOverride", {
                 width: viewport.width, height: viewport.height, deviceScaleFactor: 1,
@@ -390,6 +392,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       }
       const environments: RuntimeEnvironmentInfo[] = [];
       const qualityRuns: ViewportQuality[] = [];
+      const reviewSources: ReviewSource[] = [];
       const assertions: AssertionResult[] = [];
       const terminalEvidence: TerminalOutcomeRunEvidence[] = [];
       const wheelRotationEvidence: WheelRotationEvidence[] = [];
@@ -425,6 +428,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           signal: effectiveSignal,
         });
         environments.push(vpResult.env);
+        if (params.experienceReviewRequest && vpResult.reviewSource) reviewSources.push(vpResult.reviewSource);
         if (vpResult.gpuCapabilityProbe && (!primaryGpuCapabilityProbe || vp.id === "desktop")) {
           primaryGpuCapabilityProbe = vpResult.gpuCapabilityProbe;
         }
@@ -448,6 +452,12 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         viewportTraceSteps.push({ viewportId: vp.id, steps: vpResult.trace });
         if (!vpResult.hookDetected) allViewportsDetectedHook = false;
       }
+
+      const experienceReview = await collectExperienceReview({ ...params, signal: effectiveSignal },
+        reviewSources, assertions, terminalEvidence).catch(() => {
+          effectiveSignal?.throwIfAborted();
+          return undefined;
+        });
 
       await server.close();
       allConsoleErrors.push(...server.getBlockedEgress());
@@ -556,6 +566,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         });
       }
 
+      if (experienceReview) finalEvidence = { ...finalEvidence, experienceReview };
       await writeFile(
         path.join(params.evidenceOutputDir, "evidence.json"),
         JSON.stringify(finalEvidence, null, 2),
@@ -936,9 +947,11 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
   }
 
   private async openIsolatedPage(params: {
+    reviewAudio?: import("@pressmake/protocol").ExperienceReviewRequest["audio"];
     startMs: number;
     tag: string;
     viewport: ViewportPreset;
+    canChangeViewport?: boolean;
     allowedOrigin: string;
     profile: Pick<PlaytestProfile, "engineId" | "requireHardware3D" | "requiresWebGL" | "waivedConsolePatterns">;
     artifact?: Pick<BuiltArtifact, "outDir" | "manifest">;
@@ -1105,8 +1118,10 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     const disableWebgl = !params.profile.requiresWebGL && !params.profile.requireHardware3D &&
       (this.options.forceCanvas2d || (process.platform === "win32" && process.env.CI === "true"));
 
+    const touchSurface = needsHiddenTouchSurface(vp, params.canChangeViewport);
     const win = new BrowserWindow({
       show: false,
+      ...(touchSurface ? { focusable: false, skipTaskbar: true } : {}),
       width: vp.width,
       height: vp.height,
       useContentSize: true,
@@ -1118,7 +1133,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         // Offscreen rendering (OSR) with non-shared CPU bitmap (`useSharedTexture: false`) + 60Hz
         // frame pacing keeps compositor frame-sink creation reliable on headless Windows while
         // preserving full OS sandbox isolation (`sandbox: true`) and deterministic 60Hz rAF ticks.
-        offscreen: {
+        offscreen: touchSurface ? false : {
           useSharedTexture: false,
           deviceScaleFactor: 1,
         },
@@ -1133,7 +1148,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         spellcheck: false,
       },
     });
-    win.webContents.setFrameRate(60);
+    if (!touchSurface) win.webContents.setFrameRate(60);
     win.webContents.setAudioMuted(true);
 
     let paintSeq = 0;
@@ -1181,9 +1196,11 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       sess,
       cdp,
       tag: params.tag,
+      touchSurface: touchSurface ? vp : undefined,
       getPaintSeq: () => paintSeq,
       getLatestPaintImage: () => latestPaintImage,
       resetPaintCache: () => {
+        if (touchSurface) paintSeq++;
         latestPaintImage = null;
       },
       waitForNextPaint(sinceSeq, timeoutMs, signal) {
@@ -1268,12 +1285,13 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
         params.signal,
       );
-      if (params.profile.engineId === "three-3d" || params.profile.requiresWebGL || params.profile.requireHardware3D) {
-        await cdpSendWithTimeout(handle, "Page.addScriptToEvaluateOnNewDocument",
-          { source: IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
-      }
+      // An optional WebGL requirement does not identify the renderer chosen at boot.
       await cdpSendWithTimeout(handle, "Page.addScriptToEvaluateOnNewDocument",
-        { source: IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
+        { source: IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
+      await cdpSendWithTimeout(handle, "Page.addScriptToEvaluateOnNewDocument",
+        { source: hostAudioProbeScript(params.reviewAudio) }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
+      await cdpSendWithTimeout(handle, "Page.addScriptToEvaluateOnNewDocument",
+        { source: INSTALL_CONTROL_TRACE }, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal);
       // Defense-in-depth alongside CSP `worker-src 'none'`: explicitly block WebRTC peer
       // connections & ServiceWorker registrations before any game script executes!
       await cdpSendWithTimeout(
@@ -1385,6 +1403,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
   }): Promise<{
     env: RuntimeEnvironmentInfo;
     assertions: AssertionResult[];
+    reviewSource?: ReviewSource;
     terminalEvidence?: TerminalOutcomeRunEvidence[];
     wheelRotationEvidence?: WheelRotationEvidence;
     frames: string[];
@@ -1407,6 +1426,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     const trace: InputTraceStep[] = [];
     let playingHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
     let actionHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
+    let cleanActionPng: Awaited<ReturnType<typeof captureActionCanvas>>;
     const mandatorySet = new Set(params.profile.mandatoryAssertions);
     const isMandatory = (id: string) => mandatorySet.has(id);
 
@@ -1816,6 +1836,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
 
             try {
               probeResult = await replayExperience(probe, vp, {
+                signal: params.signal,
                 send: (method, args) => cdpSendWithTimeout(inputHandle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
                 evaluate: script => evalJson(inputHandle, script, params.signal),
                 readSnapshot: async () => { const r = await readSnapshotSafe(inputHandle, params.signal); return r.ok ? r.snapshot : null; },
@@ -2145,9 +2166,11 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
 
       let snapBeforeRestart = snapInputEnd;
       let preResetEnd: GameSnapshot | null = null;
-      const finishActionTiming = inputCheck.ok && params.profile.engineId === "three-3d" &&
-        params.profile.visualGateMode === "visual-review-v2";
+      const finishActionTiming = inputCheck.ok && params.profile.visualGateMode === "visual-review-v2";
       if (finishActionTiming) {
+        if (params.profile.engineId === "phaser-2d" && snapInputEnd && assertions[experienceAssertionIndex]?.passed) {
+          cleanActionPng = await captureActionCanvas(script => evalJson(inputHandle, script, params.signal), snapInputEnd, params.signal);
+        }
         await evalVoid(inputHandle, IN_PAGE_FINISH_ACTION_TIMING_FN, params.signal);
       }
       inputHandle.resetPaintCache();
@@ -2288,6 +2311,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         },
         replayRepresentativeAction: async probe => {
           await replayExperience(probe, vp, {
+            signal: params.signal,
             send: (method, args) => cdpSendWithTimeout(inputHandle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
             evaluate: script => evalJson(inputHandle, script, params.signal),
             readSnapshot: async () => {
@@ -2386,6 +2410,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           }
         }
       }
+      applyCanvasActionCadence(env, latestCanvasProbe, recoveredInput.ok &&
+        (!params.profile.experienceProbe || assertions[experienceAssertionIndex]?.passed === true));
       if (recoveredInput.recoveredControl && !finalRestartError && !assertions[restartAssertionIndex]!.passed) {
         const reRestartCheck = evaluateRestartCleanliness(
           snapInputStart,
@@ -2436,6 +2462,89 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       assertions.push(regressionAssertion);
     }
 
+    const openSession = async (targetVp: ViewportPreset, role: string, outcome: string,
+      reviewAudio?: import("@pressmake/protocol").ExperienceReviewRequest["audio"]): Promise<TerminalProbeSession> => {
+      const localConsoleErrors: string[] = [];
+      const localWaived: string[] = [];
+      const localPageErrors: string[] = [];
+      const localPendingAssetChecks: Promise<void>[] = [];
+      const handle = await this.openIsolatedPage({
+        startMs: params.startMs,
+        tag: `${targetVp.id}:${outcome}-${role}`,
+        viewport: targetVp,
+        allowedOrigin,
+        profile: params.profile,
+        ...(reviewAudio ? { reviewAudio } : {}),
+        ...(params.artifact ? { artifact: params.artifact } : {}),
+        consoleErrors: localConsoleErrors,
+        waivedConsoleErrors: localWaived,
+        pageErrors: localPageErrors,
+        pendingAssetChecks: localPendingAssetChecks,
+        activeHandles: params.activeHandles,
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+      return {
+        consoleErrors: localConsoleErrors,
+        waivedConsoleErrors: localWaived,
+        pageErrors: localPageErrors,
+        navigate: async (targetUrl, timeoutMs) => {
+          handle.resetPaintCache();
+          await navigateWithTimeout(handle, targetUrl, timeoutMs, params.signal);
+        },
+        waitForBootReady: (timeoutMs) => waitForBootReady(handle, timeoutMs, true, params.signal),
+        triggerRealStart: async (targetTrace) => { await triggerRealStart(handle, targetVp, targetTrace, params.signal); },
+        evaluate: <T = unknown>(expression: string) => evalJson<T>(handle, expression, params.signal),
+        readSnapshot: async () => {
+          const res = await readSnapshotSafe(handle, params.signal);
+          return res.ok ? res.snapshot : null;
+        },
+        sendCdp: (method, args) => cdpSendWithTimeout(handle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
+        pause: (ms) => sleep(ms, params.signal),
+        clickPoint: (x, y) => cdpMouseClick(handle, x, y, params.signal),
+        tapPoint: (x, y) => cdpTouchHold(handle, x, y, 45, params.signal),
+        capturePngBytes: async (label) => {
+          handle.resetPaintCache();
+          return capturePngBytes(
+            handle,
+            params.startMs,
+            `06-${targetVp.id}-terminal-${outcome}-${label}`,
+            params.signal,
+          );
+        },
+        drainPendingChecks: async () => {
+          await Promise.allSettled(localPendingAssetChecks);
+          const rawHealth = await evalJson<unknown>(
+            handle,
+            IN_PAGE_READ_DELIVERY_HEALTH_PROBE_FN,
+            params.signal,
+          ).catch((err) => {
+            if ((err as Error).name === "AbortError") throw err;
+            localPageErrors.push(`[${targetVp.id}] Could not read delivery health during terminal outcome probe`);
+            return null;
+          });
+          const runtimeHealth = parseInPageDeliveryHealthSnapshot(rawHealth);
+          const extraHealth = collectInPageHealthFailures({
+            snapshot: runtimeHealth,
+            viewportId: targetVp.id,
+            allowedOrigin,
+            existingPageErrors: localPageErrors,
+            existingConsoleErrors: localConsoleErrors,
+          });
+          for (const pe of extraHealth.extraPageErrors) localPageErrors.push(pe);
+          for (const ma of extraHealth.extraMissingAssets) {
+            if (!localConsoleErrors.includes(ma)) localConsoleErrors.push(ma);
+          }
+          if (runtimeHealth?.webglContextLost) {
+            const lostMsg = `[${targetVp.id}] [BLANK_FRAME:CONTEXT_LOST] WebGL rendering context was lost during terminal outcome probe`;
+            if (!localPageErrors.includes(lostMsg)) localPageErrors.push(lostMsg);
+          }
+        },
+        close: async () => {
+          await Promise.allSettled(localPendingAssetChecks);
+          await handle.close();
+        },
+      };
+    };
     let vpTerminalEvidence: TerminalOutcomeRunEvidence[] = [];
     if (params.profile.terminalPlaytest) {
       const terminalRes = await runTerminalPlaytestForViewport({
@@ -2452,89 +2561,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         parentConsoleErrors: consoleErrors,
         parentWaivedConsoleErrors: waivedConsoleErrors,
         parentPageErrors: pageErrors,
-        hosts: {
-          openIsolatedSession: async (targetVp, role, outcome) => {
-            const localConsoleErrors: string[] = [];
-            const localWaived: string[] = [];
-            const localPageErrors: string[] = [];
-            const localPendingAssetChecks: Promise<void>[] = [];
-            const handle = await this.openIsolatedPage({
-              startMs: params.startMs,
-              tag: `${targetVp.id}:terminal-${outcome}-${role}`,
-              viewport: targetVp,
-              allowedOrigin,
-              profile: params.profile,
-              ...(params.artifact ? { artifact: params.artifact } : {}),
-              consoleErrors: localConsoleErrors,
-              waivedConsoleErrors: localWaived,
-              pageErrors: localPageErrors,
-              pendingAssetChecks: localPendingAssetChecks,
-              activeHandles: params.activeHandles,
-              ...(params.signal ? { signal: params.signal } : {}),
-            });
-            return {
-              consoleErrors: localConsoleErrors,
-              waivedConsoleErrors: localWaived,
-              pageErrors: localPageErrors,
-              navigate: async (targetUrl, timeoutMs) => {
-                handle.resetPaintCache();
-                await navigateWithTimeout(handle, targetUrl, timeoutMs, params.signal);
-              },
-              waitForBootReady: (timeoutMs) => waitForBootReady(handle, timeoutMs, true, params.signal),
-              triggerRealStart: async (targetTrace) => { await triggerRealStart(handle, targetVp, targetTrace, params.signal); },
-              evaluate: <T = unknown>(expression: string) => evalJson<T>(handle, expression, params.signal),
-              readSnapshot: async () => {
-                const res = await readSnapshotSafe(handle, params.signal);
-                return res.ok ? res.snapshot : null;
-              },
-              sendCdp: (method, args) => cdpSendWithTimeout(handle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
-              pause: (ms) => sleep(ms, params.signal),
-              clickPoint: (x, y) => cdpMouseClick(handle, x, y, params.signal),
-              tapPoint: (x, y) => cdpTouchHold(handle, x, y, 45, params.signal),
-              capturePngBytes: async (label) => {
-                handle.resetPaintCache();
-                return capturePngBytes(
-                  handle,
-                  params.startMs,
-                  `06-${targetVp.id}-terminal-${outcome}-${label}`,
-                  params.signal,
-                );
-              },
-              drainPendingChecks: async () => {
-                await Promise.allSettled(localPendingAssetChecks);
-                const rawHealth = await evalJson<unknown>(
-                  handle,
-                  IN_PAGE_READ_DELIVERY_HEALTH_PROBE_FN,
-                  params.signal,
-                ).catch((err) => {
-                  if ((err as Error).name === "AbortError") throw err;
-                  localPageErrors.push(`[${targetVp.id}] Could not read delivery health during terminal outcome probe`);
-                  return null;
-                });
-                const runtimeHealth = parseInPageDeliveryHealthSnapshot(rawHealth);
-                const extraHealth = collectInPageHealthFailures({
-                  snapshot: runtimeHealth,
-                  viewportId: targetVp.id,
-                  allowedOrigin,
-                  existingPageErrors: localPageErrors,
-                  existingConsoleErrors: localConsoleErrors,
-                });
-                for (const pe of extraHealth.extraPageErrors) localPageErrors.push(pe);
-                for (const ma of extraHealth.extraMissingAssets) {
-                  if (!localConsoleErrors.includes(ma)) localConsoleErrors.push(ma);
-                }
-                if (runtimeHealth?.webglContextLost) {
-                  const lostMsg = `[${targetVp.id}] [BLANK_FRAME:CONTEXT_LOST] WebGL rendering context was lost during terminal outcome probe`;
-                  if (!localPageErrors.includes(lostMsg)) localPageErrors.push(lostMsg);
-                }
-              },
-              close: async () => {
-                await Promise.allSettled(localPendingAssetChecks);
-                await handle.close();
-              },
-            };
-          },
-        },
+        hosts: { openIsolatedSession: (target, role, outcome) => openSession(target, role, "terminal-" + outcome) },
         ...(params.signal ? { signal: params.signal } : {}),
       });
       if (terminalRes.assertion) {
@@ -2766,6 +2793,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
             ...(quality ? { quality } : {}),
             ...(playingHudCapture ? { playingHudPng: playingHudCapture } : {}),
             ...(actionHudCapture ? { actionHudPng: actionHudCapture } : {}),
+            ...(cleanActionPng ? { cleanActionPng } : {}),
           })
         : undefined;
 
@@ -2781,6 +2809,10 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       ...(visualReviewFrames?.length ? { visualReviewFrames } : {}),
       gpuCapabilityProbe,
       assertions,
+      ...(hookDetected && startOk && params.profile.experienceProbe ? { reviewSource: {
+        viewport: vp, url, bootTimeoutMs: params.profile.bootTimeoutMs,
+        open: mode => openSession(vp, "review", "experience", mode),
+      } } : {}),
       ...(vpTerminalEvidence.length ? { terminalEvidence: vpTerminalEvidence } : {}),
       ...(vpWheelRotationEvidence ? { wheelRotationEvidence: vpWheelRotationEvidence } : {}),
       frames,
@@ -3003,6 +3035,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           params.probe,
           vp,
           {
+            signal: params.signal,
             send: (method, args) => cdpSendWithTimeout(probeHandle, method, args, ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS, params.signal),
             evaluate: (script) => evalJson(probeHandle, script, params.signal),
             readSnapshot: async () => {
@@ -3225,9 +3258,11 @@ async function cdpSendWithTimeout<T = any>(
     signal?.addEventListener("abort", onAbort, { once: true });
     handle.win.webContents.once("render-process-gone", onGone);
     handle.cdp.once("detach", onDetach);
-    handle.cdp
-      .sendCommand(method, params)
-      .then((res) => finish(null, res as T))
+    const command = handle.touchSurface && method === "Page.captureScreenshot" && params?.format === "png" &&
+      params.fromSurface === true && !params.clip
+      ? hiddenSurfaceShot(handle.win.webContents, handle.touchSurface)
+      : handle.cdp.sendCommand(method, params);
+    command.then((res) => finish(null, res as T))
       .catch((err) => finish(err instanceof Error ? err : new Error(String(err))));
   });
 }
@@ -3460,14 +3495,14 @@ async function cdpMouseClick(
   await cdpSendWithTimeout(
     handle,
     "Input.dispatchMouseEvent",
-    { type: "mousePressed", x, y, button: "left", clickCount: 1 },
+    { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 },
     ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
     signal,
   );
   await cdpSendWithTimeout(
     handle,
     "Input.dispatchMouseEvent",
-    { type: "mouseReleased", x, y, button: "left", clickCount: 1 },
+    { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 },
     ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
     signal,
   );
@@ -3480,21 +3515,23 @@ async function cdpTouchHold(
   holdMs: number,
   signal?: AbortSignal,
 ): Promise<void> {
-  await cdpSendWithTimeout(
-    handle,
-    "Input.dispatchTouchEvent",
-    { type: "touchStart", touchPoints: [{ x, y, id: 1, radiusX: 8, radiusY: 8, force: 1 }] },
-    ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
-    signal,
-  );
-  await sleep(holdMs, signal);
-  await cdpSendWithTimeout(
-    handle,
-    "Input.dispatchTouchEvent",
-    { type: "touchEnd", touchPoints: [] },
-    ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
-    signal,
-  );
+  try {
+    await cdpSendWithTimeout(
+      handle,
+      "Input.dispatchTouchEvent",
+      { type: "touchStart", touchPoints: [{ x, y, id: 1, radiusX: 8, radiusY: 8, force: 1 }] },
+      ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
+      signal,
+    );
+    await sleep(holdMs, signal);
+  } finally {
+    await cdpSendWithTimeout(
+      handle,
+      "Input.dispatchTouchEvent",
+      { type: "touchEnd", touchPoints: [] },
+      ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
+    );
+  }
 }
 
 async function cdpTouchHoldForTicks(
@@ -3761,6 +3798,14 @@ async function capturePngBytes(
   try {
     if (handle.win.isDestroyed()) return undefined;
     const beforeSeq = handle.getPaintSeq();
+    if (handle.touchSurface) {
+      const png = await captureTouchSurface((method, params) =>
+        cdpSendWithTimeout(handle, method, params, 2_500, signal));
+      signal?.throwIfAborted();
+      if (handle.win.isDestroyed() || handle.getPaintSeq() !== beforeSeq || !isValidDecodedPng(png)) return undefined;
+      tracePt(startMs, handle.tag, `capture ${label} via hidden surface (${png.byteLength}B)`);
+      return png;
+    }
     try {
       handle.win.webContents.invalidate();
     } catch {

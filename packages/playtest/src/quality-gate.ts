@@ -22,6 +22,7 @@ import {
 } from "@pressmake/protocol";
 import type { InputDeliveryBoundary } from "./assertion-primitives.js";
 import { decodeStandardPngRgba } from "./png.js";
+import { waitForReplayCondition } from "./replay-condition.js";
 import {
   HOST_AUDIO_SILENCE_PEAK,
   IN_PAGE_READ_HOST_AUDIO_PROBE_FN,
@@ -701,6 +702,29 @@ function isFocusedLocalizedInteraction(params: {
  */
 function isHardTechnicalFrameNonBlank(metrics: VisualFrameMetrics): boolean {
   return metrics.nonBlackRatio > 0.005 && (metrics.distinctColorBins >= 2 || metrics.lumaDynamicRange >= 0.02);
+}
+
+/** A canvas-only review image, independent of the HUD screenshot and the gameplay gate. */
+export async function captureActionCanvas(
+  evaluate: (expression: string) => Promise<unknown>,
+  action: Pick<GameSnapshot, "seed" | "sceneId" | "tick">,
+  signal?: AbortSignal,
+) {
+  try {
+    const frame = await evaluate("window.__pmCaptureActionCanvas?.() ?? null") as {
+      phase: string; seed: number; sceneId: string; tick: number; timestampMs: number; png: string;
+    } | null;
+    signal?.throwIfAborted();
+    if (!frame || frame.phase !== "playing" || frame.seed !== action.seed || frame.sceneId !== action.sceneId ||
+        !Number.isSafeInteger(frame.tick) || frame.tick < action.tick || !Number.isFinite(frame.timestampMs) ||
+        frame.timestampMs < 0 || !frame.png.startsWith("data:image/png;base64,")) return;
+    const png = Buffer.from(frame.png.slice("data:image/png;base64,".length), "base64");
+    if (!isHardTechnicalFrameNonBlank(analyzePngVisualMetrics(png))) return;
+    return { png, tick: frame.tick, timestampMs: Math.round(frame.timestampMs) };
+  } catch (error) {
+    if (signal?.aborted || (error as Error)?.name === "AbortError") throw error;
+    return;
+  }
 }
 
 function hasGameplayMotion(stats: ViewportFrameMotionStats): boolean {
@@ -1804,6 +1828,29 @@ export async function collectViewportQuality(options: {
       playing = await read();
     }
     if (playing?.phase !== "playing") return { viewport, frames, runtime };
+    // Restart also restarts any countdown. Align both quality frames with the
+    // template's declared input window, so a transition cannot stand in for play.
+    if (template && !replay && options.withGameplayInput && profile.experienceProbe) {
+      const probe = profile.experienceProbe;
+      const sequence = viewport === "mobile-landscape" ? probe[viewport] ?? probe.mobile : probe[viewport];
+      for (const input of sequence) {
+        if (input.type !== "wait") break;
+        const initial = playing;
+        let lastTick = initial.tick;
+        playing = await waitForReplayCondition(input.until, {
+          signal: options.signal,
+          readSnapshot: async () => {
+            const state = await read();
+            if (!state || state.phase !== "playing" || state.sceneId !== initial.sceneId || state.tick < lastTick) {
+              throw new Error("Gameplay changed while waiting for the quality input window");
+            }
+            lastTick = state.tick;
+            return state;
+          },
+          pause: async ms => { await evaluate("new Promise(resolve => setTimeout(resolve, " + ms + "))"); },
+        }, initial);
+      }
+    }
     canvasRun = playing;
     const hasStep = (isCustom3D || isCustom2DOrGodot) && await evaluate("typeof " + hook + ".step === 'function'") === true;
     const hasAuditCapturer = profile.engineId === "three-3d" &&

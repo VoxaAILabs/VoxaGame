@@ -1549,6 +1549,7 @@ rl.on("line", (line) => {
     send({
       id: msg.id,
       result: {
+        model: msg.params.model, modelProvider: "fixture",
         thread: { id: lastThreadId, cwd: process.env.FAKE_STALE_CWD && msg.method === "thread/fork" ? "/previous" : lastCandidate },
         approvalPolicy: msg.params.approvalPolicy,
         activePermissionProfile: { id: lastPermissions },
@@ -1707,7 +1708,7 @@ rl.on("line", (line) => {
     });
     expect(disc.compatible).toBe(true);
     expect(disc.discoveredMcpServers).toEqual(["blender_mcp"]);
-    expect(disc.capabilities).toEqual({ apps: true, hooks: true, multiAgent: true });
+    expect(disc.capabilities).toEqual({ apps: true, hooks: true, multiAgent: false });
     expect(disc.models[0]?.serviceTiers).toEqual([
       { id: "priority", name: "Fast", description: "2x speed" },
       { id: "ultrafast", name: "Ultrafast", description: "Fastest responses" },
@@ -1744,7 +1745,9 @@ rl.on("line", (line) => {
         dir = projectDir,
         env: Record<string, string> = baseEnv,
         serviceTier?: string,
+        privateRepair?: { identity: string; provider: string; handoff: string },
       ) => new CodexCodingSession({
+        ...(privateRepair ? { privateRepair: { ...privateRepair, lifetime: new AbortController().signal, verifyDraft: async () => {} } } : {}),
         modelId: "gpt-6.2-sol",
         ...(serviceTier ? { serviceTier } : {}),
         serverPool: pool,
@@ -1906,13 +1909,30 @@ rl.on("line", (line) => {
         const stage = await candidate(`run-${process.pid}-${randomUUID()}`);
         await chmod(stage.base, 0o700);
         const author = makeSession(repair.snapshot, stage.workspaceDir, { ...baseEnv, FAKE_STALE_CWD: stale ? "1" : "" });
-        const result = await author.run({ ...run2, ...stage, baseRevision: 5, nextRevision: 6,
-          userAttachments: Array.from({ length: 8 }, (_, i) => ({ id: String(i), mediaType: "image/png",
+        const draft = { ...run2, ...stage, baseRevision: 5, nextRevision: 6,
+          userAttachments: Array.from({ length: 18 }, (_, i) => ({ id: String(i), mediaType: "image/png" as const,
             dataUrl: "data:image/png;base64," + pngB64 })),
-          stageRouting: { stage: "targeted-refinement", isolatedRefinement: true } });
+          stageRouting: { stage: "targeted-refinement", isolatedRefinement: true } } as const;
+        const fresh = await author.run(draft);
+        expect(fresh.settled, fresh.errorMessage).toBe(true);
+        // A snapshot from an ordinary edit cannot seed a private fork.
+        expect(meta(fresh).method).toBe("thread/start");
+        const context = author.getLastRunTelemetry();
+        expect(context.repairIdentity).toBeTruthy();
+        const next = makeSession(fresh.snapshot, stage.workspaceDir, baseEnv, undefined, {
+          identity: context.repairIdentity!, provider: context.repairProvider!, handoff: "draft",
+        });
+        const result = await next.run({ ...draft, repairFeedback: {
+          stage: "validation", round: 1, summary: "fix", details: [],
+        } });
+        if (stale) {
+          expect(result.settled).toBe(false);
+          expect(result.errorMessage).toMatch(/private repair/i);
+          continue;
+        }
         expect(result.settled, result.errorMessage).toBe(true);
         expect(meta(result)).toMatchObject({
-          method: stale ? "thread/start" : "thread/fork", candidate: stage.workspaceDir, inputImages: 8,
+          method: "thread/fork", candidate: stage.workspaceDir, inputImages: 18,
           filesystem: { ":root": "none", ":minimal": "read", [stage.workspaceDir]: "write" }, hasPlaytestImage: true,
         });
         expect(meta(result).filesystem[cand2.workspaceDir]).toBeUndefined();
@@ -2271,6 +2291,9 @@ rl.on("line", (line) => {
     expect(workspaceRequests[0]?.config["features.image_generation"]).toBe(true);
     expect(workspaceRequests[1]?.config["features.image_generation"]).toBe(false);
     for (const entry of entries) {
+      expect(entry.config).toMatchObject({
+        "features.multi_agent": false, "features.multi_agent_v2": false, "agents.enabled": false,
+      });
       expect(entry.config.project_doc_max_bytes).toBe(0);
       expect(entry.config["features.memories"], `${entry.method} (${entry.permissions})`).toBe(false);
       expect(entry.config["memories.use_memories"], `${entry.method} (${entry.permissions})`).toBe(false);
@@ -2312,13 +2335,23 @@ rl.on("line", (line) => {
     send({ id: msg.id, result: { config: { mcp_servers: { blender_mcp: {} } } } });
     return;
   }
-  if (msg.method === "skills/extraRoots/set" || msg.method === "skills/list") {
+  if (msg.method === "skills/list") {
+    send({ id: msg.id, result: { data: [{ cwd: msg.params.cwds[0], errors: [],
+      skills: [{ path: process.argv[1], scope: "user" }] }] } });
+    return;
+  }
+  if (msg.method === "skills/extraRoots/set") {
     send({ id: msg.id, result: {} });
     return;
   }
   if (msg.method === "thread/start") {
     startCapture = {
       ephemeral: msg.params?.ephemeral,
+      detached: msg.params?.environments?.length === 0 && msg.params?.runtimeWorkspaceRoots?.length === 0,
+      skillDisabled: msg.params.config["skills.config"]?.[0]?.enabled === false,
+      noContext: msg.params.config.include_environment_context === false,
+      noCodeHost: msg.params.config["features.code_mode_host"] === false && process.argv.includes("features.code_mode_host=false"),
+      rawEvents: msg.params.experimentalRawEvents,
       shell: msg.params?.config?.["features.shell_tool"],
       root: msg.params.config.permissions[msg.params.permissions].filesystem[":root"],
       permissions: msg.params?.permissions,
@@ -2330,7 +2363,9 @@ rl.on("line", (line) => {
     send({
       id: msg.id,
       result: {
-        thread: { id: "thr_text_1" },
+        instructionSources: process.argv.includes("inherited") ? ["AGENTS.md"] : [],
+        runtimeWorkspaceRoots: [],
+        thread: { id: "thr_text_1", environments: [], ephemeral: true },
         activePermissionProfile: { id: msg.params?.permissions },
         sandbox: { type: "readOnly", networkAccess: false },
       },
@@ -2339,6 +2374,8 @@ rl.on("line", (line) => {
   }
   if (msg.method === "turn/start") {
     send({ id: msg.id, result: { turn: { id: "turn_text_1" } } });
+    if (process.argv.includes("hidden-tool")) send({ method: "rawResponseItem/completed",
+      params: { threadId: "thr_text_1", turnId: "turn_text_1", item: { type: "custom_tool_call", name: "exec" } } });
     send({ method: "item/started", params: { threadId: "thr_text_1", turnId: "turn_text_1", item: { type: "userMessage", id: "input" } } });
     send({ method: "item/agentMessage/delta", params: { threadId: "thr_text_1", turnId: "turn_text_1", delta: JSON.stringify({ ...startCapture, images: msg.params.input.filter(i => i.type === "image").length, turnEffort: msg.params?.effort }) } });
     send({ method: "turn/completed", params: { threadId: "thr_text_1", turn: { id: "turn_text_1", status: "completed" } } });
@@ -2430,16 +2467,30 @@ rl.on("line", (line) => {
         blindReview: true, modelId: "gpt-6.2-sol", sandboxBaseDir: path.join(tempDir, "blind-sandbox"),
         spawnSpec: { command: process.execPath, args: [serverScript] },
       });
-      const result = await critic.run({
+      const reviewRequest: Parameters<typeof critic.run>[0] = {
         mode: "text", attemptId: "anonymous", workspaceDir: ws, userPrompt: "JSON", systemPrompt: "BLIND",
         command: { commandId: "anonymous", kind: "create", projectId: "anonymous", prompt: "JSON",
           expectedRevision: 0, expectedCasVersion: 0, workerEpoch: 1, createdAt: new Date().toISOString(),
           expiresAt: "2099-01-01T00:00:00.000Z" },
-        userAttachments: Array.from({ length: 6 }, (_, i) => ({ id: String(i), mediaType: "image/png",
+        userAttachments: Array.from({ length: 24 }, (_, i) => ({ id: String(i), mediaType: "image/png",
           dataUrl: "data:image/png;base64," + makeRealPng().toString("base64") })),
+      };
+      const inherited = new CodexCodingSession({
+        blindReview: true, modelId: "gpt-6.2-sol", sandboxBaseDir: path.join(tempDir, "inherited"),
+        spawnSpec: { command: process.execPath, args: [serverScript, "inherited"] },
       });
+      const refused = await inherited.run(reviewRequest);
+      expect(refused.settled).toBe(false);
+      expect(refused.errorMessage).toMatch(/isolation/i);
+      const tool = new CodexCodingSession({
+        blindReview: true, modelId: "gpt-6.2-sol", sandboxBaseDir: path.join(tempDir, "hidden-tool"),
+        spawnSpec: { command: process.execPath, args: [serverScript, "hidden-tool"] },
+      });
+      expect((await tool.run(reviewRequest)).settled).toBe(false);
+      const result = await critic.run(reviewRequest);
       expect(result.settled, result.errorMessage).toBe(true);
-      expect(JSON.parse(result.finalText)).toMatchObject({ ephemeral: true, shell: false, images: 6,
+      expect(JSON.parse(result.finalText)).toMatchObject({ ephemeral: true, shell: false, images: 24,
+        detached: true, skillDisabled: true, noContext: true, noCodeHost: true, rawEvents: true,
         dynamicTools: [], webSearch: "disabled", blenderEnabled: false, developerInstructions: "BLIND" });
     } finally {
       await pool.disposeAll();

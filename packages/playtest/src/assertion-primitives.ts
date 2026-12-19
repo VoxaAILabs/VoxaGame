@@ -58,6 +58,7 @@ export interface GameplayCanvasProbe {
   backend: NonNullable<RuntimeEnvironmentInfo["gameplayCanvasBackend"]>;
   size?: RuntimeEnvironmentInfo["gameplayCanvasSize"];
   frameTiming?: RuntimeEnvironmentInfo["frameTiming"];
+  canvasActionIntervals?: number[];
   exposure?: number;
   vendor?: string;
   renderer?: string;
@@ -412,5 +413,5 @@ export interface InputDeliveryBoundary {
 
 export type QualityInputCommand =
   | [method: "Input.dispatchKeyEvent", params: { type: "rawKeyDown" | "keyUp"; key: string; code: string; windowsVirtualKeyCode: number; modifiers?: number; location?: number }]
-  | [method: "Input.dispatchMouseEvent", params: { type: "mousePressed" | "mouseMoved" | "mouseReleased"; x: number; y: number; button: "left"; buttons?: number; clickCount?: number }]
+  | [method: "Input.dispatchMouseEvent", params: { type: "mousePressed" | "mouseMoved" | "mouseReleased"; x: number; y: number; button: "left" | "middle" | "right"; buttons?: number; modifiers?: number; clickCount?: number }]
   | [method: "Input.dispatchTouchEvent", params: { type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel"; touchPoints: { x: number; y: number; id: number }[]; timestamp?: number }];

@@ -3166,6 +3166,20 @@ describe("Lane R6-A: Shared Offline Playable Pilots & Harbor Post Welcome Channe
     expect(hDigest.mountCalls).toHaveLength(2);
   });
 
+  it("offers chat recovery instead of a fresh start on an interrupted template", () => {
+    const h = createWelcomeHarness({ aiReady: true });
+    h.state.project.snapshot = { ...makePilotSnapshot({
+      projectId: "incomplete", projectSessionId: "recover", name: "Interrupted project",
+      workspaceDir: "/tmp/interrupted", skeletonId: "pixel-dash", engineId: "phaser-2d", previewRev: null,
+    }), interruptedBeforeV1: true };
+    h.dom.godotStageBanner.classList.add("hidden");
+    h.workspace.renderBlankStageBanner();
+    expect(h.dom.blankStageBanner.classList.contains("hidden")).toBe(false);
+    expect(h.dom.blankStageDesc.textContent).toMatch(/对话中继续|Continue in chat/);
+    expect(h.dom.blankIdeaChips.classList.contains("hidden")).toBe(true);
+    expect(h.dom.btnBlankStartAi.disabled).toBe(true);
+  });
+
   it("separates blank stage creating vs idle states: hides idea chips, buttons, badge, and technical jargon while AI creates, and stays 0-CJK in en-US", () => {
     const h = createWelcomeHarness({ aiReady: true });
     const blankSnap = makePilotSnapshot({

@@ -237,7 +237,8 @@ async function installFixtureHost(page: Page, activity: Activity[], waitForBoots
     }).recordCreatorActivity;
     const scope = { projectId: "journey-project", projectSessionId: "journey-session" };
     const values: TuningValues = Object.fromEntries(fixture.specs.map((spec) => [spec.key, spec.defaultValue]));
-    type Revision = { revision: number; parentRevision: number | null; summary: string; sourceRev: string; createdAt: string };
+    type Revision = { projectId: string; revision: number; parentRevision: number | null; summary: string;
+      artifactDigestHex: string; evidenceId: string; sourceRev: string; createdAt: string };
     const revisions: Revision[] = [];
     const savedValues = new Map<number, TuningValues>();
     let created: CreateRequest | undefined;
@@ -274,6 +275,7 @@ async function installFixtureHost(page: Page, activity: Activity[], waitForBoots
     function commit(summary: string) {
       const revision = revisions.length + 1;
       const entry = {
+        projectId: scope.projectId, artifactDigestHex: revision.toString(16).padStart(64, "a"), evidenceId: "proof-" + revision,
         revision, parentRevision: revision === 1 ? null : revision - 1,
         sourceRev: String(revision).padStart(64, "0"), summary, createdAt: new Date().toISOString(),
       };
@@ -319,7 +321,9 @@ async function installFixtureHost(page: Page, activity: Activity[], waitForBoots
         return snapshot();
       },
       getRevisionEvidence: async ({ revision }: { revision: number }) => ({
-        revision: revisions[revision - 1], evidence: { assertions: [] },
+        revision: revisions[revision - 1],
+        evidence: { assertions: [], evidenceId: revisions[revision - 1]!.evidenceId,
+          artifactDigestHex: revisions[revision - 1]!.artifactDigestHex },
         frames: ["01-desktop-menu", "02-desktop-before-input", "03-desktop-action", "04-mobile-restart",
           "02-mobile-before-input", "03-mobile-action"].map(name => ({ name: name + ".png", dataUrl: fixture.png })),
       }),
@@ -337,7 +341,8 @@ async function installFixtureHost(page: Page, activity: Activity[], waitForBoots
           values: revision === null ? { ...values } : (savedValues.get(revision) ?? { ...values }),
         });
         return {
-          projectSessionId: scope.projectSessionId, revision, seed, sceneId,
+          ...scope, revision, seed, sceneId,
+          ...(revision === null ? {} : { artifactDigestHex: revisions[revision - 1]!.artifactDigestHex }),
           baseUrl: fixture.stageOrigin + (revision === null ? "/draft" : "/v" + revision),
           origin: fixture.stageOrigin, bridgeNonce: "creator-journey-nonce", isPrebuiltSample: revision === null,
         };
@@ -600,7 +605,7 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     const mountsBeforeTurn = activity.filter((call) => call.kind === "preview").length;
     await retry.click();
     const completed = page.locator(".msg-agent").filter({ has: page.getByText(COMPLETION, { exact: true }) });
-    await completed.getByText("v4 已可试玩，当前这局正在继续。").waitFor();
+    await completed.getByText("正在试玩 v3 · 最新已采用 v4", { exact: true }).waitFor();
     const attempt = activity.findLast((call) => call.kind === "turn");
     expect(attempt).toMatchObject({
       request: {

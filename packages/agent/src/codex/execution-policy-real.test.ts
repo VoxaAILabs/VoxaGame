@@ -7,12 +7,24 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LocalCasStore } from "@pressmake/core";
 import type { CodingRunRequest } from "@pressmake/protocol";
 import { CodexAppServer } from "./app-server.js";
 import { CodexCodingSession } from "./codex-session.js";
 import { CodexServerPool } from "./codex-server-pool.js";
 import { discoverPrivateRuntime, resolveCodexBinary } from "./discovery.js";
 import { buildExecutionPolicy, resolveCodexDenials, type ExecutionPolicy } from "./execution-policy.js";
+
+// A missing native directory must fail safely, even if shared TMPDIR is writable.
+const unavailable = vi.hoisted(() => ({ privateRoots: false }));
+vi.mock("@pressmake/core", async original => {
+  const core = await original<typeof import("@pressmake/core")>();
+  return { ...core,
+    darwinUserTempDir: (only?: boolean) => unavailable.privateRoots ? undefined : core.darwinUserTempDir(only),
+    resolveHealthyTempDir: (...args: Parameters<typeof core.resolveHealthyTempDir>) =>
+      unavailable.privateRoots && args[1]?.preferPrivate ? "/private/tmp" : core.resolveHealthyTempDir(...args),
+  };
+});
 
 // Real CLI and OS sandbox, with no user config, credentials or paid model.
 const cliPath = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"].find(existsSync);
@@ -67,6 +79,7 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
   });
 
   afterEach(async () => {
+    unavailable.privateRoots = false;
     vi.restoreAllMocks();
     await pool.disposeAll();
     await Promise.all(servers.splice(0).map(server => server.stop()));
@@ -108,6 +121,30 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
     } finally {
       listener.close();
     }
+  });
+
+  it("reports no author dispatch when only shared directories remain", async () => {
+    const shared = await mkdtemp("/private/tmp/pm-shared-");
+    const run = path.join(shared, "run-" + process.pid + "-" + randomUUID());
+    const workspaceDir = path.join(run, "work");
+    const privateTmpDir = path.join(run, "tmp");
+    try {
+      for (const dir of [run, workspaceDir, privateTmpDir]) await mkdir(dir, { mode: 0o700 });
+      unavailable.privateRoots = true;
+      const rpc = vi.spyOn(CodexAppServer.prototype, "request");
+      const result = await new CodexCodingSession({ binaryPath: binary, env, sandboxBaseDir: shared,
+        projectDir: root, serverPool: pool }).run({
+        mode: "execute", workspaceDir, privateTmpDir, attemptId: "blocked",
+        stageRouting: { stage: "targeted-refinement", isolatedRefinement: true },
+        systemPrompt: "fixture", userPrompt: "fixture",
+        command: { projectId: "fixture", kind: "edit", commandId: "test", prompt: "fixture",
+          expectedRevision: 1, expectedCasVersion: 1, workerEpoch: 1, createdAt: new Date().toISOString(),
+          expiresAt: "2099-01-01T00:00:00.000Z" },
+      });
+      expect(result, result.errorMessage).toMatchObject({ settled: false, inputTokens: 0, outputTokens: 0,
+        refinementBlocker: "codex_isolation_unavailable" });
+      expect(rpc.mock.calls.map(([method]) => method)).toEqual(["initialize", "config/read"]);
+    } finally { await rm(shared, { recursive: true, force: true }); }
   });
 
   it("detects a broad fallback even when the shell and tooling work", async () => {
@@ -187,7 +224,15 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
           expectedCasVersion: 1, prompt: "Local test", createdAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00Z" },
         systemPrompt: "DEVELOPER_SENTINEL", userPrompt: "Local test",
       };
-      const rpcs = vi.spyOn(CodexAppServer.prototype, "request");
+      // The loopback model has no login. Supply only an account identity.
+      // Permissions, server reuse, thread/fork and command execution stay real.
+      const requestRpc = CodexAppServer.prototype.request;
+      const rpcs = vi.spyOn(CodexAppServer.prototype, "request").mockImplementation(function (
+        this: CodexAppServer, method, params, timeout,
+      ) {
+        if (method === "account/read") return Promise.resolve({ userId: "local-fixture", account: { type: "chatgpt" } });
+        return requestRpc.call(this, method, params, timeout);
+      });
       await writeFile(path.join(workspaceDir, "previous"), "OUTSIDE_SENTINEL");
       await writeFile(path.join(outsideRoot, "outside"), "OUTSIDE_SENTINEL");
       const standalone = await new CodexCodingSession(options).run(request);
@@ -200,10 +245,24 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
       const revised = { ...request, workspaceDir: cwd, privateTmpDir: temp, attemptId: "revise", baseRevision: 2, nextRevision: 3 };
       const warm = await session.run(revised);
       expect(warm.settled, warm.errorMessage).toBe(true);
-      expect(session.getLastRunTelemetry()).toMatchObject({ warmServerReused: true, threadForked: true });
-      const repair = await session.run({ ...revised, repairFeedback: { stage: "playtest", round: 1, summary: "fix", details: [] } });
+      const author = session.getLastRunTelemetry();
+      expect(author).toMatchObject({ warmServerReused: true, forkRequested: false, threadForked: false });
+      expect(rpcs.mock.calls.some(([method]) => method === "thread/fork")).toBe(false);
+      expect(author.repairIdentity).toBeTruthy();
+      expect(author.repairProvider).toBe("fixture");
+      if (warm.snapshot.adapterKind !== "codex-cli" || !warm.snapshot.cliSessionId) throw new Error("Missing author thread");
+      const store = new LocalCasStore(root);
+      const digest = await store.computeSourceDigest(cwd);
+      const verifyDraft = vi.fn(async () => { await store.verifyWorkspaceMatchesSourceRev(cwd, digest); });
+      const sameDraft = new CodexCodingSession({ ...options, serverPool: pool, initialSnapshot: warm.snapshot,
+        privateRepair: { identity: author.repairIdentity!, provider: author.repairProvider!, lifetime: new AbortController().signal,
+          handoff: "", verifyDraft } });
+      const repair = await sameDraft.run({ ...revised, repairFeedback: { stage: "playtest", round: 1, summary: "fix", details: [] } });
       expect(repair.settled, repair.errorMessage).toBe(true);
-      expect(session.getLastRunTelemetry()).toMatchObject({ warmServerReused: true, threadForked: true });
+      expect(sameDraft.getLastRunTelemetry()).toMatchObject({ warmServerReused: true, forkRequested: true, threadForked: true });
+      expect(verifyDraft).toHaveBeenCalled();
+      expect(rpcs.mock.calls.filter(([method]) => method === "thread/fork").map(([, args]) => args?.threadId))
+        .toEqual([warm.snapshot.cliSessionId]);
       const calls = rpcs.mock.calls;
       const probes = calls.filter(([method]) => method === "command/exec");
       expect(probes).toHaveLength(4);

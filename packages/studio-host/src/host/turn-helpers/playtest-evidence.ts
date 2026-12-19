@@ -1,6 +1,7 @@
+import { experienceReviewOptions, reviewMatchesRequest } from "./experience-review.js";
 import { surfaceFeedback, surfaceNotes } from "./surface-feedback.js";
 import { formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting } from "@pressmake/protocol";
-import { resolveHealthyTempDir } from "@pressmake/core";
+import { resolveHealthyTempDir, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -23,6 +24,7 @@ import {
   resolveVisualGateMode,
   type BriefFidelityPolicy,
   type GpuCapabilityProbe,
+  type ExperienceReviewRequest,
   type PlaytestEvidence,
   type PlaytestProfile,
   type ProjectMeta,
@@ -67,11 +69,41 @@ import {
   type HostSharedVerificationResult,
 } from "../../verification/host-verification-bridge.js";
 import { computeVisualReviewEvidenceManifestHash } from "../../verification/visual-critic.js";
+import { independentRead } from "../../verification/independent-read.js";
 import {
   buildCandidateInspectionOp,
   candidateBehavior,
   extractCandidatePlaytestUiLayoutHints,
 } from "./candidate-build.js";
+
+// Failure text alone omits the successful viewport. Only report a stall for
+// a completed differential against idle at matched ticks. Failed setup, early
+// telemetry loss or a missing control cannot establish a state comparison.
+export function replayComparison(evidence: Pick<PlaytestEvidence,
+  "assertions" | "pageErrors" | "consoleErrors" | "verificationTrack">) {
+  if (evidence.verificationTrack !== "full_gate") return null;
+  function response(device: "desktop" | "mobile") {
+    const rows = evidence.assertions.filter(a => a.viewportId === device);
+    const input = rows.filter(a => a.id === "real_input_moves_player");
+    const action = rows.filter(a => a.id === "representative_action_replayed");
+    if (input.length !== 1 || action.length !== 1 || !input[0]?.mandatory || !action[0]?.mandatory) return;
+    if (input[0].passed && action[0].passed) return "changed";
+    if (!input[0].passed && !action[0].passed &&
+        /^Real (?:interactive|pointer\/touch) input produced zero observable phase, scene, object, metric, or event divergence across [1-9]\d* matched post-input tick\(s\)$/.test(input[0].message ?? "")) {
+      return "stalled";
+    }
+  }
+  const desk = response("desktop"), mobile = response("mobile");
+  if (!desk || !mobile || desk === mobile) return null;
+  const stalled = desk === "stalled" ? "desktop" as const : "mobile" as const;
+  const prefix = "[" + stalled + "] ";
+  return {
+    stalled,
+    missingAsset: evidence.consoleErrors.some(error => error.startsWith(prefix + "[MISSING_ASSET:")),
+    runtimeError: evidence.pageErrors.some(error => error.startsWith(prefix) &&
+      /^(?:Uncaught )?(?:TypeError|ReferenceError):/.test(error.slice(prefix.length))),
+  };
+}
 
 export function candidateFrameTimings(evidence: Pick<PlaytestEvidence, "environments">) {
   return evidence.environments.map(env => ({
@@ -257,7 +289,7 @@ export async function relocateVerifiedPlaytestEvidence(
   cached: CachedVerifiedCandidatePlaytest,
   targetEvidenceOutDir: string,
   targetEvidenceBaseDir: string,
-  options?: { profile?: PlaytestProfile },
+  options?: { profile?: PlaytestProfile; signal?: AbortSignal; currentReview?: () => ExperienceReviewRequest | undefined },
 ): Promise<PlaytestEvidence | null> {
   try {
     const ev = structuredClone(cached.evidence);
@@ -365,6 +397,25 @@ export async function relocateVerifiedPlaytestEvidence(
       return storedPosix;
     };
 
+    // Replay media has the same immutable relocation and publication boundary as the action frames.
+    if (ev.experienceReview) {
+      if (!reviewMatchesRequest(ev, options?.currentReview?.())) return null;
+      for (const view of ev.experienceReview.views) {
+        for (const track of view.audio.tracks) {
+          const destination = await relocateFile(track.path, track.sha256Hex);
+          if (!destination) return null;
+          track.path = destination;
+        }
+        for (const frame of view.frames) {
+          for (const ref of [frame, frame.crop]) {
+            if (!ref) continue;
+            const destination = await relocateFile(ref.path, ref.sha256Hex);
+            if (!destination) return null;
+            ref.path = destination;
+          }
+        }
+      }
+    }
     const nextContactSheets: string[] = [];
     for (const p of ev.contactSheetPaths) {
       const relocated = await relocateFile(p);
@@ -710,6 +761,8 @@ export async function relocateVerifiedPlaytestEvidence(
       }
       await assertNoSymlinkPath(resolvedTargetOutDir, { leaf: "directory", allowMissing: true });
       if (await realpath(targetParent) !== realTargetParent) return null;
+      options?.signal?.throwIfAborted();
+      if (ev.experienceReview && !reviewMatchesRequest(ev, options?.currentReview?.())) return null;
       await rename(stagedOutDir, path.join(realTargetParent, path.basename(resolvedTargetOutDir)));
       published = true;
     } finally {
@@ -756,6 +809,8 @@ export async function playtestCandidateWorkspaceOp(
   host: StudioHostOpsContext,
   params: {
     candidateWorkspaceDir: string;
+    expectedCandidateSourceRev?: string;
+    sealPreparedSource?: boolean;
     seed?: number;
     sceneId?: string;
     viewports?: readonly ViewportId[];
@@ -770,6 +825,7 @@ export async function playtestCandidateWorkspaceOp(
     prepareSnapshot?: (workspaceDir: string) => Promise<void>;
     retainBootedCandidate?: (candidate: BuiltInteractiveCandidate) => boolean;
     onVerifiedEvidence?: (verified: {
+      preparedSourceDigest: string;
       artifactDigestHex: string;
       profile: PlaytestProfile;
       seed: number;
@@ -816,11 +872,16 @@ export async function playtestCandidateWorkspaceOp(
   const tmpBase = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-inturn-pt-"));
   const evDir = path.join(tmpBase, "evidence");
   let retained = false;
+  let playback: Promise<PlaytestEvidence> | undefined;
   try {
-    const candidate = await buildCandidateInspectionOp(ctx, params.candidateWorkspaceDir, tmpBase, params.signal, params.prepareSnapshot, host.compilationCache);
+    const candidate = await buildCandidateInspectionOp(ctx, params.candidateWorkspaceDir, tmpBase, params.signal,
+      params.prepareSnapshot, host.compilationCache, params);
+    params.signal?.throwIfAborted();
     if ("errors" in candidate) {
       const errs = candidate.errors;
       return {
+        ...(candidate.candidateSourceDigest ? { candidateSourceDigest: candidate.candidateSourceDigest } : {}),
+        ...(candidate.preparedSourceDigest ? { preparedSourceDigest: candidate.preparedSourceDigest } : {}),
         ok: false,
         promotable: false,
         ...(coveredAllBaseViewports ? {} : { partial: true }),
@@ -845,18 +906,22 @@ export async function playtestCandidateWorkspaceOp(
     const usedSeed = params.seed ?? profile.defaultSeed;
     const usedSceneId = params.sceneId ?? profile.defaultSceneId;
     const runner = params.playtestOverride ?? host.playtest;
-    const evidence = await runner.run({
+    const evidence = await independentRead(() => playback = runner.run({
       artifact: built,
       profile,
+      ...(coveredAllBaseViewports && (params.sealPreparedSource || (params.privateCandidate && params.onVerifiedEvidence))
+        ? experienceReviewOptions(ctx, candidate.design) : {}),
       seed: usedSeed,
       startSceneId: usedSceneId,
       evidenceOutputDir: evDir,
       evidenceBaseDir: tmpBase,
       ...(params.turnToken ? { turnToken: params.turnToken } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
-    });
-    if (params.privateCandidate && evidence.artifactDigestHex !== built.artifactDigestHex) {
-      throw new Error("Playtest evidence does not match the refinement artifact");
+    }), params.signal);
+    playback = undefined;
+    params.signal?.throwIfAborted();
+    if (evidence.artifactDigestHex !== built.artifactDigestHex) {
+      throw new Error("Playtest evidence does not match the candidate artifact");
     }
     const gate = evaluatePromotionGate(evidence, profile, {
       artifactDigestHex: built.artifactDigestHex,
@@ -948,6 +1013,7 @@ export async function playtestCandidateWorkspaceOp(
     ) {
       await Promise.resolve(
         params.onVerifiedEvidence({
+          preparedSourceDigest: candidate.preparedSourceDigest,
           artifactDigestHex: built.artifactDigestHex,
           profile,
           seed: usedSeed,
@@ -1006,7 +1072,8 @@ export async function playtestCandidateWorkspaceOp(
         ]
       : briefFidelityChecklist;
 
-    if (params.retainBootedCandidate && !params.signal?.aborted && evidence.hookDetected &&
+    params.signal?.throwIfAborted();
+    if (params.retainBootedCandidate && evidence.hookDetected &&
         !consoleErrors.length && !pageErrors.length &&
         profile.viewports.every(viewport => evidence.assertions.some(
           item => item.id === "boot_no_errors" && item.viewportId === viewport.id && item.passed,
@@ -1030,6 +1097,9 @@ export async function playtestCandidateWorkspaceOp(
         : `Candidate playtest found issues (${passedCount}/${evidence.assertions.length}): ${issueDetails.join("; ") || "Promotion gate rejected candidate"}`;
     const modelViews = ctx.project.engineId === "three-3d" ? surfaceFeedback(evidence) : [];
     const uiSummaryNotes = [
+      ...evidence.experienceReview?.views.flatMap(view =>
+        view.findings.filter(f => f.aspect === "concurrency").map(f =>
+          sanitizeLocalPathsForStorage(`Desktop concurrent controls (${f.status}, diagnostic only). ${f.observation} ${f.suggestion}`))) ?? [],
       ...(modelViews.length ? surfaceNotes(evidence, params.geometryReference) : []),
       ...(ctx.project.engineId === "three-3d" && requiresRealisticLighting(params.trustedCreatorRequest ?? "") ? lightingGaps(evidence) : []),
       candidateUiLayoutHints.summaryNote,
@@ -1042,7 +1112,12 @@ export async function playtestCandidateWorkspaceOp(
     return {
       ok: true,
       candidateSourceDigest: candidate.candidateSourceDigest,
+      preparedSourceDigest: candidate.preparedSourceDigest,
       artifactDigestHex: built.artifactDigestHex,
+      ...(params.privateCandidate && !promotable && coveredAllBaseViewports &&
+        profile.experienceProbe && evidence.seed === usedSeed && evidence.startSceneId === usedSceneId &&
+        runner.suiteVersion === policy.expectedSuiteVersion && evidence.testSuiteVersion === runner.suiteVersion
+        ? { replayComparison: replayComparison(evidence) } : {}),
       promotable,
       ...(coveredAllBaseViewports ? {} : { partial: true }),
       evaluatedViewports: evaluatedViewportIds,
@@ -1088,7 +1163,11 @@ export async function playtestCandidateWorkspaceOp(
       screenshotDataUrls: [],
     };
   } finally {
-    if (!retained) await rm(tmpBase, { recursive: true, force: true }).catch(() => {});
+    if (!retained) {
+      const cleanup = () => rm(tmpBase, { recursive: true, force: true }).catch(() => {});
+      if (playback && params.signal?.aborted) void playback.then(cleanup, cleanup);
+      else await cleanup();
+    }
   }
 }
 

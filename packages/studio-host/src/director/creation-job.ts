@@ -66,6 +66,7 @@ export interface CreateCreationJobParams {
   /** Verbatim original creator prompt (never truncated). */
   readonly originalPrompt: string;
   readonly jobId?: string;
+  readonly initialAttemptId?: string;
   readonly hardConstraints?: readonly string[];
   readonly unmetRequirements?: readonly string[];
   readonly maxRefinementRounds?: number;
@@ -494,6 +495,7 @@ export function createCreationJobReceipt(params: CreateCreationJobParams): Creat
     schemaVersion: 1,
     jobId: params.jobId?.trim() || `job-${randomUUID().slice(0, 12)}`,
     projectId: params.projectId,
+    ...(params.initialAttemptId ? { initialAttemptId: params.initialAttemptId } : {}),
     promptSha256: sha256Hex(params.originalPrompt),
     mediaPolicy: restrictCreationMediaPolicy(creationMediaPolicy(params.originalPrompt, { prior: params.mediaPolicy })),
     originalPrompt: params.originalPrompt,
@@ -758,7 +760,7 @@ export function buildLiveStageProgressSnapshot(
   const hasOwner = !terminal && !paused && opts.hasOwner === true;
   const activeStage = stageReceipts.find(e => (hasOwner && e.status === "running") ||
     (paused && e.status === "paused"))?.stage;
-  const resumable = !terminal && (paused || (hasOwner && budget.allowPauseResume));
+  const resumable = !terminal && !parsed.refinementRetryRunId && (paused || (hasOwner && budget.allowPauseResume));
   const elapsedMs = opts.elapsedMs ?? creationElapsedMs(parsed,
     hasOwner ? Date.now() : Date.parse(parsed.updatedAt));
   // Stage entries are replaced on every round. Count each recorded run once, including repairs.
@@ -1445,19 +1447,30 @@ export class CreationJobManager {
     return params.withLock ? params.withLock(run) : run();
   }
 
-  async recordVerifiedEdit(_revision: number, passed: boolean) {
+  async recordVerifiedEdit(revision: number, passed: boolean) {
+    // Old completed receipts can name their own publication without identifying
+    // an author lease. A later edit must not inherit that creation timeline.
+    const unbound = !this.receipt.initialAttemptId && !this.receipt.checkpoint &&
+      !this.receipt.iterationPlan && !this.receipt.stageReceipts?.some(stage => stage.attemptId) &&
+      !this.receipt.runs?.some(run => run.attemptId);
     const { checkpoint: _old, deliverableRevision: _prior, targetedRefinementPlan: _plan,
-      latestCriticVerdictHash: _verdict, ...job } = this.receipt;
+      refinementRetryRunId: _retry,
+      refinementDraft: _private, iterationPlan: _iteration, pausedAtIso: _pause, latestCriticVerdictHash: _verdict, ...job } = this.receipt;
     this.receipt = await saveCreationJobReceipt(this.projectDir, {
       ...job, stage: "stopped_with_gaps", paused: false,
+      activeDraftRevision: unbound ? job.activeDraftRevision : revision, updatedAt: timestamp(),
       endedAtIso: job.endedAtIso ?? timestamp(), visualReviewStatus: passed ? "visual_passed" : "pending_visual_review",
       playabilityVerified: true, unmetRequirements: [], openDefects: [],
     });
   }
 
-  async checkpoint(patch: Pick<Partial<CreationJobReceipt>, "checkpoint" | "refinementFailures" | "targetedRefinementPlan" | "refinementRoundsCompleted" | "machineChecks" | "unmetRequirements" | "runs" | "blenderJobReceipts">) {
+  async checkpoint(patch: Pick<Partial<CreationJobReceipt>, "iterationPlan" | "checkpoint" | "refinementDraft" | "refinementFailures" | "targetedRefinementPlan" | "refinementRoundsCompleted" | "machineChecks" | "unmetRequirements" | "runs" | "blenderJobReceipts">) {
+    const draft = patch.refinementDraft ?? this.receipt.refinementDraft;
+    const anchor = patch.checkpoint ?? this.receipt.checkpoint;
     this.receipt = await saveCreationJobReceipt(this.projectDir, {
       ...this.receipt, ...patch,
+      ...(draft && (!anchor || anchor.revision !== draft.baselineRevision || anchor.casVersion !== draft.casVersion ||
+        anchor.artifactDigestHex !== draft.baselineArtifactDigestHex) ? { refinementDraft: undefined } : {}),
       ...(patch.refinementRoundsCompleted !== undefined ? {
         refinementRound: Math.min(this.receipt.maxRefinementRounds, Math.max(this.receipt.refinementRound, patch.refinementRoundsCompleted)),
       } : {}),
@@ -1529,6 +1542,22 @@ export class CreationJobManager {
         }),
       opts,
     );
+  }
+
+  /** The caller has rechecked the ledger, files, permissions and limits under the writer lock. */
+  async claimRefinementRetry(runId: string) {
+    const now = timestamp();
+    return this.runGuardedMutation(job => {
+      if (job.stage !== "stopped_with_gaps" || job.runs?.at(-1)?.runId !== runId || job.refinementRetryRunId) {
+        throw new Error("Refinement retry is no longer current");
+      }
+      return CreationJobReceiptSchema.parse({
+        ...job, stage: "refining", refinementRetryRunId: runId,
+        pausedMs: (job.pausedMs ?? 0) + Math.max(0, Date.parse(now) - Date.parse(job.endedAtIso ?? job.updatedAt)),
+        endedAtIso: undefined, updatedAt: now,
+        unmetRequirements: job.unmetRequirements.filter(reason => reason !== "refinement_author_failed"),
+      });
+    }, {});
   }
 
   async resumeJob(opts: CreationJobMutationGuard = {}): Promise<CreationJobReceipt | null> {

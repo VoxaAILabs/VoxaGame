@@ -1456,6 +1456,27 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
     const rev1Ev = h.ledger.getEvidence(rev1.evidenceId)!;
     const { contentHash: hashA } = computeVisualReviewManifestHashes(rev1Ev.visualReviewEvidence!);
 
+    // The machine checks must observe this exact blind verdict, including
+    // when its frame observations reverse a previous lighting decision.
+    const checks = vi.spyOn(h.ledger, "creationMachineChecks").mockImplementation((_project, _rev, ev) => ({
+      check: { revision: _rev, artifactDigestHex: ev.artifactDigestHex },
+      gaps: ev.visualCriticVerdict?.overallScore === 87 ? ["Lighting pending (mobile)"] : [],
+    }));
+    const attach = (score: number, digest = rev1.artifactDigestHex) => h.ledger.attachVisualCriticVerdict({
+      projectId: h.project.projectId, revision: 1, expectedCasVersion: 1,
+      expectedArtifactDigestHex: rev1.artifactDigestHex, verdict: makeVerdict(digest, hashA, score, "visual_passed"),
+    });
+    try {
+      expect(attach(87).evidence.visualDeliveryStatus).toBe("visual_needs_refinement");
+      expect(attach(88).evidence.visualDeliveryStatus).toBe("visual_passed");
+      const latest = attach(87);
+      expect(latest.evidence.visualDeliveryStatus).toBe("visual_needs_refinement");
+      expect(() => attach(88, sha256Hex("other artifact"))).toThrow(PromotionGateError);
+      expect(h.ledger.getRevision(h.project.projectId, 1)!.evidenceId).toBe(latest.evidence.evidenceId);
+    } finally {
+      checks.mockRestore();
+    }
+
     // 2. Attach an 86-score visual_passed verdict first -> fresh ship check with SAME frames preserves 86!
     const attached86 = h.ledger.attachVisualCriticVerdict({
       projectId: h.project.projectId,

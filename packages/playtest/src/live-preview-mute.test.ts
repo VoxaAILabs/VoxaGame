@@ -347,6 +347,71 @@ describe("SealedArtifactServer — desktop-preview audio mute guard", () => {
     }
   }, 45_000);
 
+  it("samples after a later game draw even when the compositor clears the buffer between frames", async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "pm-frame-"));
+    tempDirs.push(tmp);
+    const artifact = await buildHtmlArtifact(tmp, "<!doctype html><body></body>");
+    const origin = "http://127.0.0.1:43210";
+    const nonce = "d".repeat(32);
+    const server = await startSealedArtifactServer(artifact, {
+      mode: "desktop-preview", frameAncestorsOrigin: origin, bridgeNonce: nonce,
+    });
+    servers.push(server);
+    const script = await (await fetch(server.baseUrl + "/__pm_preview_guard.js")).text();
+    const messages: unknown[] = [];
+    const listeners: Array<(event: unknown) => void> = [];
+    const frames: Array<() => void> = [];
+    const tasks: Array<() => void> = [];
+    let drawn = false;
+    let ready = false;
+    const parent = { postMessage: (message: unknown, to: string) => messages.push({ message, to }) };
+    const canvas = { width: 128, height: 64, getBoundingClientRect: () => canvas };
+    const sample = {
+      clearRect() {}, drawImage() {},
+      getImageData: () => ({ data: new Uint32Array([0, drawn ? 255 : 0]) }),
+    };
+    const document = {
+      readyState: "complete", addEventListener() {},
+      querySelectorAll: (selector: string) => selector === "canvas" ? [canvas] : [],
+      createElement: () => ({ getContext: () => sample }),
+    };
+    const requestAnimationFrame = (callback: () => void) => frames.push(callback);
+    const host = {
+      document, parent, location: { search: "" }, performance, URLSearchParams, requestAnimationFrame,
+      getComputedStyle: () => ({ visibility: "visible" }),
+      setTimeout: (callback: () => void) => tasks.push(callback),
+      addEventListener(type: string, callback: (event: unknown) => void) {
+        if (type === "message") listeners.push(callback);
+      },
+      __PRESSMAKE__: { getSnapshot: () => ({}), isReady: () => ready },
+    };
+    vm.runInNewContext(script, Object.assign(host, { window: host, self: host }));
+    const request = (token: string) => listeners.forEach(listener => listener({
+      origin, source: parent, data: { type: "pm:preview:checkFrame", protocolVersion: 1, nonce: token },
+    }));
+    request("stale");
+    expect(frames).toHaveLength(0);
+    request(nonce);
+    expect(frames).toHaveLength(1);
+    const draw = () => { drawn = true; requestAnimationFrame(draw); };
+    requestAnimationFrame(draw);
+    const tick = async () => {
+      for (const callback of frames.splice(0)) callback();
+      drawn = false;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      for (const task of tasks.splice(0)) task();
+    };
+    await tick();
+    await tick();
+    expect(messages).toEqual([]);
+    ready = true;
+    await tick();
+    await tick();
+    expect(messages).toEqual([{ to: origin, message: {
+      type: "pm:preview:frameReady", protocolVersion: 1, nonce, artifactDigestHex: artifact.artifactDigestHex,
+    } }]);
+  });
+
   it("never wakes never-started/game-paused/closed AudioContexts, restores gameMuted, and reports awaitingGesture in pm:preview:muteAck", async () => {
     const tmpRoot = await mkdtemp(path.join(os.tmpdir(), "pm-mute-guard-vm-"));
     tempDirs.push(tmpRoot);
