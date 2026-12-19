@@ -1,0 +1,192 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import {
+  cropRgba, decodeImageRgba, encodePngRgba, isOutsideRoot, MAX_MEDIA_FILE_BYTES,
+  readRegularFileBounded, sanitizeLocalPathsForStorage,
+} from "@pressmake/core";
+import {
+  UserPromptImageAttachmentSchema, type DesignConstraints, type PlaytestEvidence, type StableObjectRef,
+  type UserPromptImageAttachment, type VisualReviewEvidenceManifest,
+} from "@pressmake/protocol";
+import { sha256Hex } from "@pressmake/protocol/node";
+import type { BlindVisualCriticFrame } from "../../verification/visual-critic.js";
+import { artifactSceneAudit, type RefinementModelClue } from "./surface-feedback.js";
+
+type Rect = readonly [number, number, number, number];
+interface AssetReviewInput {
+  sourceRev: string;
+  evidenceDir?: string;
+  signal?: AbortSignal;
+  artifactDigestHex: string;
+  evidence?: PlaytestEvidence | undefined;
+  manifest: VisualReviewEvidenceManifest;
+  models?: readonly RefinementModelClue[] | undefined;
+  frames: readonly BlindVisualCriticFrame[];
+  /** Already policy-filtered originals, gameplay first. Never load references by path. */
+  userAttachments: readonly UserPromptImageAttachment[];
+  selectedObject?: StableObjectRef | undefined;
+  stageScreenshotDataUrl?: string | undefined;
+  targets: readonly string[];
+  visualDirection?: DesignConstraints["visualDirection"] | undefined;
+  artDirection?: DesignConstraints["artDirection"];
+}
+
+interface Detail {
+  original: string;
+  sha256Hex: string;
+  bounds: Rect;
+  mesh?: string;
+  material?: string;
+  tick?: number;
+  view?: string;
+  attachment?: string;
+  pixels?: { x: number; y: number; width: number; height: number };
+  cropSha256Hex?: string;
+}
+const area = ([l, t, r, b]: Rect) => (r - l) * (b - t);
+const label = (s: string) => sanitizeLocalPathsForStorage(s).replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+
+function detailImage(bytes: Buffer, detail: Detail, name: string) {
+  try {
+    const frame = decodeImageRgba(bytes);
+    const [left, top, right, bottom] = detail.bounds;
+    const x = Math.floor(frame.width * left), y = Math.floor(frame.height * top);
+    const width = Math.min(frame.width, Math.ceil(frame.width * right)) - x;
+    const height = Math.min(frame.height, Math.ceil(frame.height * bottom)) - y;
+    if (x < 0 || y < 0 || width <= 0 || height <= 0 || (width === frame.width && height === frame.height)) return;
+    const crop = encodePngRgba(cropRgba(frame, x, y, width, height));
+    const parsed = UserPromptImageAttachmentSchema.safeParse({ id: randomUUID(), name,
+      mediaType: "image/png", dataUrl: "data:image/png;base64," + crop.toString("base64") });
+    if (parsed.success) {
+      detail.attachment = name;
+      detail.pixels = { x, y, width, height };
+      detail.cropSha256Hex = sha256Hex(crop);
+      return parsed.data;
+    }
+  } catch { /* Keep full images and bounds when a codec cannot make an optional crop. */ }
+  return undefined;
+}
+
+/** Author-only evidence. Never send identities, selection or derived images to blind comparison. */
+export async function buildAssetReview(input: AssetReviewInput) {
+  const { sourceRev, artifactDigestHex, manifest, selectedObject, userAttachments } = input;
+  const current = manifest.artifactDigestHex === artifactDigestHex;
+  const evidence = current && input.evidence?.artifactDigestHex === artifactDigestHex ? input.evidence : undefined;
+  const assessment = evidence?.visualAssessment?.artifactDigestHex === artifactDigestHex ? evidence.visualAssessment : undefined;
+  const views = evidence ? artifactSceneAudit(evidence)?.viewports ?? [] : [];
+  const originals = new Map<string, Buffer>();
+  const gameplay = input.frames.flatMap(({ slotLabel, bytes }) => {
+    const digest = sha256Hex(bytes);
+    if (!current || !manifest.frames.some(f => f.sha256Hex === digest)) return [];
+    originals.set(digest, bytes);
+    return [{ original: slotLabel, sha256Hex: digest }];
+  });
+  const references = userAttachments.slice(input.frames.length).map((att, index) => ({
+    number: index + 1, sha256Hex: sha256Hex(Buffer.from(att.dataUrl.slice(att.dataUrl.indexOf(",") + 1), "base64")),
+  }));
+  const rows = new Map<string, { id: string; selected: boolean; targeted: boolean; views: Set<string>;
+    detail?: Detail; model?: RefinementModelClue }>();
+  function row(id: string) {
+    let item = rows.get(id);
+    if (!item) {
+      item = { id: label(id), selected: selectedObject?.objectId === id, targeted: input.targets.includes(id), views: new Set() };
+      rows.set(id, item);
+    }
+    return item;
+  }
+  input.targets.forEach(row);
+  if (current && input.evidence?.artifactDigestHex === artifactDigestHex) {
+    for (const model of input.models ?? []) row(model.slotId).model = model;
+  }
+  if (selectedObject) {
+    const selected = row(selectedObject.objectId);
+    selected.selected = true;
+    const bounds = selectedObject.screenBounds;
+    const shot = UserPromptImageAttachmentSchema.safeParse({ id: "stage", mediaType: "image/png", dataUrl: input.stageScreenshotDataUrl });
+    if (bounds && shot.success) {
+      const bytes = Buffer.from(shot.data.dataUrl.split(",")[1]!, "base64");
+      const digest = sha256Hex(bytes);
+      originals.set(digest, bytes);
+      selected.detail = { original: "selected stage", sha256Hex: digest,
+        bounds: [bounds.x, bounds.y, bounds.x + bounds.w, bounds.y + bounds.h] };
+    }
+  }
+  const extras = new Map<string, UserPromptImageAttachment>();
+  const samples = assessment?.viewportEvidence ?? [];
+  const reports = new Set([...views, ...samples.flatMap(s => s.sceneAudit ? [s.sceneAudit] : [])]);
+  for (const view of reports) {
+    if (!view.probeDetected || !view.actionFrame || !view.modelSurfaces?.length) continue;
+    const { tick, sha256Hex: digest } = view.actionFrame!;
+    const viewport = view.viewportId ?? "unknown";
+    let frame = gameplay.find(f => f.sha256Hex === digest && manifest.frames.some(m => m.sha256Hex === digest && m.tick === tick));
+    // Quality scoring and blind review can capture different poses. Never borrow a nearby frame.
+    if (!frame && input.evidenceDir) {
+      const shot = samples.find(s => s.viewportId === viewport && s.action?.sha256Hex === digest && s.action.tick === tick)?.action;
+      if (!shot || path.basename(shot.path) !== `quality-${viewport}-action.png`) continue;
+      const fullPath = path.resolve(input.evidenceDir, shot.path.replace(/^evidence\//, ""));
+      if (isOutsideRoot(path.relative(input.evidenceDir, fullPath))) continue;
+      const bytes = await readRegularFileBounded(fullPath, MAX_MEDIA_FILE_BYTES, input.signal).catch(() => null);
+      input.signal?.throwIfAborted();
+      if (!bytes || sha256Hex(bytes) !== digest) continue;
+      const name = "Action " + viewport;
+      const parsed = UserPromptImageAttachmentSchema.safeParse({ id: randomUUID(), name,
+        mediaType: "image/png", dataUrl: "data:image/png;base64," + bytes.toString("base64") });
+      if (!parsed.success) continue;
+      originals.set(digest, bytes);
+      extras.set(digest, parsed.data);
+      frame = { original: name, sha256Hex: digest };
+    }
+    if (!frame) continue;
+    for (const surface of view.modelSurfaces ?? []) {
+      const candidates = surface.modelHash && input.models?.filter(model => model.observedByViewport.some(obs =>
+        obs.viewport === viewport && obs.hash === surface.modelHash));
+      // A shared LOD hash is not a unique editable source.
+      const model = candidates && candidates.length === 1 ? candidates[0] : undefined;
+      const id = model?.slotId ?? surface.mesh;
+      if (!id || area(surface.bounds) <= 0) continue;
+      const item = row(id);
+      if (!model && item.model) continue;
+      item.views.add(viewport);
+      if (!item.detail || (!item.selected && area(surface.bounds) > area(item.detail.bounds))) {
+        item.detail = { ...frame, tick, view: viewport, bounds: surface.bounds,
+          mesh: label(surface.mesh), material: label(surface.material) };
+      }
+    }
+  }
+  const crops: UserPromptImageAttachment[] = [];
+  // Existing isolated-author image transport accepts 16. Never displace an original or report an unsent detail.
+  const detailBudget = Math.max(0, 16 - userAttachments.length);
+  const focus = [...rows.values()].map(item => {
+    const { id, selected, targeted, detail, model } = item;
+    const projectedArea = detail ? area(detail.bounds) : 0;
+    const observedViews = item.views.size;
+    const source = model && { slotId: model.slotId, jobKey: model.jobKey, adoptedHash: model.adoptedHash,
+      scriptPath: model.scriptPath, copyFromReadOnly: model.retainedScriptPath,
+      scriptSourceSha256: model.scriptSourceSha256, seed: model.seed };
+    return { id, selected, targeted, projectedArea, observedViews, detail, source };
+  }).sort((a, b) => Number(b.selected) - Number(a.selected) || Number(b.targeted) - Number(a.targeted) ||
+    b.projectedArea * b.observedViews - a.projectedArea * a.observedViews);
+  for (const { detail } of focus) {
+    if (!detail || crops.length >= detailBudget) continue;
+    const bytes = originals.get(detail.sha256Hex);
+    if (!bytes) continue;
+    const extra = extras.get(detail.sha256Hex);
+    if (extra && crops.length + 2 > detailBudget) continue;
+    const crop = detailImage(bytes, detail, "Detail " + (crops.length + 1));
+    if (crop) {
+      if (extra) {
+        crops.push(extra);
+        extras.delete(detail.sha256Hex);
+      }
+      crops.push(crop);
+    }
+  }
+  return {
+    handoff: {
+      sourceRev, artifactDigestHex, artDirection: input.artDirection, visualDirection: input.visualDirection,
+      gameplay, references, focus, appendedImages: crops.map(c => c.name),
+      review: "Detail images follow originals in order. Compare actual pixels and contact in motion, including an alternate angle. Projected area may include occlusion. Keep the source version for rollback. Follow newer creator intent when changing direction.",
+    },
+    crops,
+  };
+}
