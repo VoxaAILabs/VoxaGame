@@ -41,7 +41,6 @@ import {
   type PressMakeCloudDesktopBridgePhase2Complete,
 } from "@pressmake/cloud-contract";
 import type {
-  BuiltArtifact,
   CodingRunRequest,
   CodingRunResult,
   CodingStageRoutingContext,
@@ -50,7 +49,6 @@ import type {
   ImageAssetGenerationOutcome,
   LiveStageProgressSnapshot,
   PlaytestEvidence,
-  PlaytestProfile,
   ProjectMeta,
   RuntimeEvent,
   SessionSnapshot,
@@ -1237,15 +1235,7 @@ export interface WorkerToMainPlaytestRun {
   type: "run_playtest";
   runId: string;
   turnToken?: string;
-  params: {
-    artifact: BuiltArtifact;
-    profile: PlaytestProfile;
-    seed: number;
-    startSceneId: string;
-    evidenceOutputDir: string;
-    evidenceBaseDir?: string;
-    fastSmoke?: boolean;
-  };
+  params: Omit<Parameters<import("@pressmake/core").PlaytestExecutor["run"]>[0], "signal" | "turnToken">;
 }
 
 export interface WorkerToMainPlaytestCancel {

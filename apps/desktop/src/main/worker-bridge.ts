@@ -357,6 +357,14 @@ export class StudioWorkerBridge {
         reject(exitErr);
       });
 
+      // Replies belong to the port that issued the operation. A replacement
+      // UtilityProcess must never receive the previous worker's output.
+      const respondToOwner = (message: MainToWorkerMessage) => {
+        if (this.port === mainPort) this.safePost(message);
+      };
+      const releaseRun = (runs: Map<string, { ac: AbortController }>, id: string, controller: AbortController) => {
+        if (this.port === mainPort && runs.get(id)?.ac === controller) runs.delete(id);
+      };
       mainPort.on("message", (event) => {
         if (this.port !== mainPort) return;
         const msg = event.data as WorkerToMainMessage;
@@ -370,8 +378,8 @@ export class StudioWorkerBridge {
 
         if (msg.type === "probe_local_3d_model") {
           const finish = (model?: import("@pressmake/protocol").Local3dModel) => {
-            if (msg.jobId && !this.local3dJobs.has(msg.jobId)) this.opts.aiRuntime?.releaseTurnPin(msg.jobId);
-            this.safePost({ type: "local_3d_model", requestId: msg.requestId, ...(model ? { model } : {}) });
+            if (this.port === mainPort && msg.jobId && !this.local3dJobs.has(msg.jobId)) this.opts.aiRuntime?.releaseTurnPin(msg.jobId);
+            respondToOwner({ type: "local_3d_model", requestId: msg.requestId, ...(model ? { model } : {}) });
           };
           if (!this.opts.aiRuntime || (msg.jobId && !this.local3dJobs.has(msg.jobId))) finish();
           else {
@@ -443,17 +451,17 @@ export class StudioWorkerBridge {
             if (msg.type === "probe_boot") {
               if (!this.opts.playtest.probeBoot) throw new Error("Boot runner unavailable");
               const observation = await this.opts.playtest.probeBoot(args);
-              this.safePost({ type: "boot_result", runId: msg.runId, observation });
+              respondToOwner({ type: "boot_result", runId: msg.runId, observation });
             } else {
               const evidence = await this.opts.playtest.run(args);
-              this.safePost({ type: "playtest_result", runId: msg.runId, ok: true, evidence });
+              respondToOwner({ type: "playtest_result", runId: msg.runId, ok: true, evidence });
             }
-            this.activePlaytests.delete(msg.runId);
+            releaseRun(this.activePlaytests, msg.runId, ac);
           })()
             .catch((err) => {
-              this.activePlaytests.delete(msg.runId);
+              releaseRun(this.activePlaytests, msg.runId, ac);
               const e = err instanceof Error ? err : new Error(String(err));
-              this.safePost({
+              respondToOwner({
                 type: "playtest_error",
                 runId: msg.runId,
                 ok: false,
@@ -475,7 +483,7 @@ export class StudioWorkerBridge {
         if (msg.type === "run_shared_verification_env" || msg.type === "run_shared_verification") {
           const transport = this.opts.sharedVerificationTransport;
           if (!transport) {
-            this.safePost({
+            respondToOwner({
               type: "shared_verification_error",
               runId: msg.runId,
               ok: false,
@@ -493,7 +501,7 @@ export class StudioWorkerBridge {
           const respond = (result: MainToWorkerMessage) => {
             if (this.port === mainPort && this.activeSharedVerifications.get(msg.runId) === entry) {
               this.activeSharedVerifications.delete(msg.runId);
-              this.safePost(result);
+              respondToOwner(result);
             }
           };
           void Promise.resolve().then(async () => {
@@ -524,13 +532,15 @@ export class StudioWorkerBridge {
           this.activePlaySessionOperations.set(msg.runId, ac);
           void this.runPlaySessionOperation(playSessions, msg.operation, ac.signal)
             .then((result) => {
-              if (this.port === mainPort) this.safePost({ type: "play_session_result", runId: msg.runId, result });
+              respondToOwner({ type: "play_session_result", runId: msg.runId, result });
             }, (err: unknown) => {
               if (this.port !== mainPort) return;
               const e = err instanceof Error ? err : new Error(String(err));
-              this.safePost({ type: "play_session_error", runId: msg.runId, name: e.name, message: e.message });
+              respondToOwner({ type: "play_session_error", runId: msg.runId, name: e.name, message: e.message });
             })
-            .finally(() => this.activePlaySessionOperations.delete(msg.runId));
+            .finally(() => {
+              if (this.activePlaySessionOperations.get(msg.runId) === ac) this.activePlaySessionOperations.delete(msg.runId);
+            });
           return;
         }
         if (msg.type === "cancel_play_session") {
@@ -551,7 +561,7 @@ export class StudioWorkerBridge {
           const finish = (response?: { modelId: string; text: string }, error?: unknown) => {
             if (this.port !== mainPort || this.activeReviews.get(requestId) !== ac) return;
             this.activeReviews.delete(requestId);
-            this.safePost({ type: "visual_review_result", requestId,
+            respondToOwner({ type: "visual_review_result", requestId,
               ...(response && !ac.signal.aborted ? { response } : {
                 diagnostic: reviewFailure(error, ac.signal.aborted ? "cancelled" : "bridge", started).diagnostic,
               }) });
@@ -562,7 +572,7 @@ export class StudioWorkerBridge {
         }
         if (msg.type === "run_agent_turn") {
           if (!this.opts.aiRuntime) {
-            this.safePost({
+            respondToOwner({
               type: "agent_error",
               runId: msg.runId,
               ok: false,
@@ -583,7 +593,7 @@ export class StudioWorkerBridge {
             .runAgentTurn(
               { ...msg.params, ...(msg.turnToken ? { turnToken: msg.turnToken } : {}) },
               (ev) => {
-                this.safePost({ type: "agent_event", runId: msg.runId, event: ev });
+                if (!ac.signal.aborted) respondToOwner({ type: "agent_event", runId: msg.runId, event: ev });
               },
               ac.signal,
               msg.playSessionAvailable
@@ -640,28 +650,28 @@ export class StudioWorkerBridge {
                       ? { boundedContextPrompt: incomingStageRouting.boundedContextPrompt }
                       : {}),
                     onStageReceipt: (receipt) => {
-                      this.safePost({ type: "agent_stage_receipt", runId: msg.runId, receipt });
+                      if (!ac.signal.aborted) respondToOwner({ type: "agent_stage_receipt", runId: msg.runId, receipt });
                     },
                   }
                 : undefined,
             )
             .then((result) => {
-              this.activeAgentRuns.delete(msg.runId);
-              this.safePost({ type: "agent_result", runId: msg.runId, ok: true, result });
+              releaseRun(this.activeAgentRuns, msg.runId, ac);
+              respondToOwner({ type: "agent_result", runId: msg.runId, ok: true, result });
             })
             .catch((err) => {
-              this.activeAgentRuns.delete(msg.runId);
+              releaseRun(this.activeAgentRuns, msg.runId, ac);
               if (msg.params.purpose === "local-3d") {
                 const parsed = Local3dModelFailureSchema.safeParse(err instanceof Local3dModelError ? err.modelFailure : undefined);
                 const failure = new Local3dModelError(parsed.success ? parsed.data : { modelSubreason: "provider_error" });
-                this.safePost({
+                respondToOwner({
                   type: "agent_error", runId: msg.runId, ok: false,
                   name: failure.name, message: failure.errorCode, modelFailure: failure.modelFailure,
                 });
                 return;
               }
               const e = err instanceof Error ? err : new Error(String(err));
-              this.safePost({
+              respondToOwner({
                 type: "agent_error",
                 runId: msg.runId,
                 ok: false,
@@ -681,7 +691,7 @@ export class StudioWorkerBridge {
 
         if (msg.type === "run_image_gen") {
           if (!this.opts.aiRuntime) {
-            this.safePost({
+            respondToOwner({
               type: "image_gen_error",
               runId: msg.runId,
               ok: false,
@@ -717,8 +727,8 @@ export class StudioWorkerBridge {
               ac.signal,
             )
             .then((res) => {
-              this.activeImageRuns.delete(msg.runId);
-              this.safePost({
+              releaseRun(this.activeImageRuns, msg.runId, ac);
+              respondToOwner({
                 type: "image_gen_result",
                 runId: msg.runId,
                 ok: true,
@@ -726,9 +736,9 @@ export class StudioWorkerBridge {
               });
             })
             .catch((err) => {
-              this.activeImageRuns.delete(msg.runId);
+              releaseRun(this.activeImageRuns, msg.runId, ac);
               const e = err instanceof Error ? err : new Error(String(err));
-              this.safePost({
+              respondToOwner({
                 type: "image_gen_error",
                 runId: msg.runId,
                 ok: false,
@@ -751,11 +761,11 @@ export class StudioWorkerBridge {
               ...(msg.caller === "workbench" ? [{ caller: "workbench" as const }] : []),
             );
           }).then((result) => {
-            if (this.port === mainPort) this.safePost({ type: "image_gen_recovered", runId: msg.runId, result });
+            respondToOwner({ type: "image_gen_recovered", runId: msg.runId, result });
           }, (err: unknown) => {
             const e = err instanceof Error ? err : new Error(String(err));
-            if (this.port === mainPort) this.safePost({ type: "image_gen_error", runId: msg.runId, ok: false, name: e.name, message: e.message });
-          }).finally(() => { this.activeImageRuns.delete(msg.runId); });
+            respondToOwner({ type: "image_gen_error", runId: msg.runId, ok: false, name: e.name, message: e.message });
+          }).finally(() => { releaseRun(this.activeImageRuns, msg.runId, ac); });
           return;
         }
 
@@ -766,7 +776,7 @@ export class StudioWorkerBridge {
 
         if (msg.type === "run_tts_gen") {
           if (!this.opts.aiRuntime) {
-            this.safePost({
+            respondToOwner({
               type: "tts_gen_error",
               runId: msg.runId,
               ok: false,
@@ -789,8 +799,8 @@ export class StudioWorkerBridge {
               ac.signal,
             )
             .then((res) => {
-              this.activeTtsRuns.delete(msg.runId);
-              this.safePost({
+              releaseRun(this.activeTtsRuns, msg.runId, ac);
+              respondToOwner({
                 type: "tts_gen_result",
                 runId: msg.runId,
                 ok: true,
@@ -798,9 +808,9 @@ export class StudioWorkerBridge {
               });
             })
             .catch((err) => {
-              this.activeTtsRuns.delete(msg.runId);
+              releaseRun(this.activeTtsRuns, msg.runId, ac);
               const e = err instanceof Error ? err : new Error(String(err));
-              this.safePost({
+              respondToOwner({
                 type: "tts_gen_error",
                 runId: msg.runId,
                 ok: false,
