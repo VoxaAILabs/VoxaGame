@@ -495,6 +495,7 @@ export class StudioHost {
   private playSessionManager?: PlaySessionBackend;
   private playSessionManagerPromise: Promise<PlaySessionBackend> | undefined;
   private playSessionBuildsInFlight = 0;
+  private readonly draftPreviews = new WeakMap<ActiveTurnState, (source?: string) => void>();
   private readonly interactiveCandidates = new Map<string, InteractiveCandidate>();
   private readonly candidateTmpLeases = new Map<string, number>();
   private readonly deferredTmpDirCleanups = new Set<string>();
@@ -1422,7 +1423,8 @@ export class StudioHost {
         !opened.needsRepair &&
         !opened.busyByOtherProcess &&
         projRow &&
-        projRow.pointers.previewRev === null
+        projRow.pointers.previewRev === null &&
+        !opened.ledger.hasInterruptedAuthor(opened.project.projectId)
       ) {
         void this.ensureV1Bootstrapped({ projectId: opened.project.projectId }).catch(() => {
           // Reflected in authoritative ledger/events
@@ -1430,7 +1432,8 @@ export class StudioHost {
       }
 
       const snap = await this.getProjectState();
-      if (snap.pointers.previewRev && !opened.needsRepair && !opened.busyByOtherProcess) {
+      if (snap.pointers.previewRev && !opened.needsRepair && !opened.busyByOtherProcess &&
+          !opened.ledger.hasInterruptedAuthor(opened.project.projectId)) {
         const saved = await CreationJobManager.load(opened.canonicalWorkspaceDir).catch(() => null);
         if (saved?.getReceipt().checkpoint) {
           scheduleCreationReview(this.opsCtx, this.activeProject, saved);
@@ -1707,7 +1710,7 @@ export class StudioHost {
     }
     const proj = ctx.ledger.getProject(ctx.project.projectId);
     if (!proj) throw new Error("Project missing from ledger");
-    if (proj.pointers.previewRev !== null) {
+    if (proj.pointers.previewRev !== null || ctx.ledger.hasInterruptedAuthor(req.projectId)) {
       return null;
     }
     if (this.bootstrapPromise) {
@@ -2417,20 +2420,7 @@ export class StudioHost {
     items: ChatHistoryItem[];
     adapterKind: string;
     revision: number;
-    interruptedTurn?: {
-      attemptId: string;
-      kind: "create" | "edit";
-      status: "cancelled" | "failed" | "rejected";
-      baseRevision: number;
-      baseCasVersion?: number;
-      baseSourceRev?: string;
-      candidateSourceRev?: string;
-      prompt: string;
-      errorCode?: string;
-      errorMessage?: string;
-      startedAt: string;
-      finishedAt?: string;
-    };
+    interruptedTurn?: import("@pressmake/protocol").InterruptedTurnSummary;
   }> {
     const res = await getChatHistoryOp(this.opsCtx, rawReq);
     const items = res.items.map((item) => item.role === "user" ? item : {
@@ -3128,6 +3118,8 @@ export class StudioHost {
     if (sync?.activeAttemptId !== active.state.attemptId || sync.activeOwnerPid !== process.pid || sync.casVersion !== candidate.casVersion ||
         sync.workerEpoch !== candidate.workerEpoch) return null;
 
+    this.draftPreviews.get(active.state)?.(candidate.artifact.builtFromSourceRev);
+
     // Clear stale candidates belonging to a prior turn or project session
     for (const [existingId, existing] of this.interactiveCandidates) {
       const currentScope = existing.ctx === ctx && existing.projectSessionId === ctx.projectSessionId &&
@@ -3489,6 +3481,23 @@ export class StudioHost {
     rawReq: SubmitAgentTurnRequest,
     turnOpts?: Parameters<typeof submitAgentTurnOp>[2],
   ): Promise<TurnExecutionResult> {
+    // A replay must not reauthorize media from an old prompt before the
+    // orchestrator rechecks the sealed source and exact CAS under its lease.
+    if (rawReq?.resumeFromCandidateSourceRev && rawReq.resumeCandidateBaseline && this.activeProject &&
+        this.activeProject.project.projectId === rawReq.projectId &&
+        (!rawReq.projectSessionId || this.activeProject.projectSessionId === rawReq.projectSessionId)) {
+      const ctx = this.activeProject;
+      const requested = rawReq.resumeCandidateBaseline;
+      const prior = ctx.ledger.getFailedCandidate(ctx.project.projectId, requested.attemptId, rawReq.resumeFromCandidateSourceRev);
+      if (!prior || prior.baseSourceRev !== requested.baseSourceRev || prior.baseRevision !== requested.baseRevision ||
+          prior.baseCasVersion !== requested.baseCasVersion) {
+        return Promise.resolve({
+          attemptId: requested.attemptId, committed: false,
+          keptRevision: ctx.ledger.getProjectSyncState(ctx.project.projectId)?.previewRev ?? null,
+          errorCode: "STALE_FAILURE_CANDIDATE", errorMessage: "The saved draft or its media permissions changed.",
+        });
+      }
+    }
     return submitAgentTurnOp(this.opsCtx, rawReq, turnOpts).catch(throwVisibleTurnError);
   }
 
@@ -3957,6 +3966,12 @@ export class StudioHost {
         },
         {
           signal: abortController.signal,
+          ...(isCreatorVisibleExecute ? {
+            registerDraftPreview: (notify: (source?: string) => void) => {
+              this.draftPreviews.set(turnState, notify);
+              return () => { this.draftPreviews.delete(turnState); };
+            },
+          } : {}),
           ...(params.expectedLiveSourceRev ? { expectedLiveSourceRev: params.expectedLiveSourceRev } : {}),
           verifyActiveWorkspace: (baseline) =>
             verifyActiveWorkspaceOp(

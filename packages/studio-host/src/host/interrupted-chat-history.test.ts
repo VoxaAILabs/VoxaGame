@@ -10,6 +10,7 @@ describe("interrupted chat recovery", () => {
         if (mode === "missing " + source) throw new Error("missing");
       });
       const ctx = { project: { projectId: "project" }, store: { verifySealedSource }, ledger: {
+        privateDraftSources: () => [], interruptedPlayable: () => null,
         getProject: () => ({ pointers: { previewRev: 1 } }), getLatestInterruptedTurn: () => candidate,
         getProjectSyncState: () => ({ previewRev: mode === "stale revision" ? 2 : 1, casVersion: mode === "stale CAS" ? 5 : 4 }),
         getRevision: () => ({ sourceRev: mode === "changed base" ? "another" : "base" }), getVisibleChat: () => [],

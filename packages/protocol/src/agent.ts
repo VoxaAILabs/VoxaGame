@@ -842,6 +842,8 @@ export const InterruptedTurnSummarySchema = z.object({
   baseCasVersion: SafeNonNegativeIntSchema.optional(),
   baseSourceRev: z.string().min(1).optional(),
   candidateSourceRev: z.string().min(1).optional(),
+  recoveryStage: z.enum(["private", "playable"]).optional(),
+  alternateDraftSourceRev: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   prompt: z.string().min(1),
   errorCode: z.string().optional(),
   errorMessage: z.string().optional(),

@@ -1,3 +1,4 @@
+import { AuthorDraft } from "./author-draft.js";
 import { requiresExperienceProbe, formatExperienceProbeSchemaHint } from "@pressmake/protocol";
 import { formatProjectDiagnostic } from "./validation-diagnostics.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -507,6 +508,8 @@ export interface TurnOrchestratorDeps {
 }
 
 export interface ExecuteTurnOptions {
+  /** Host-only notification for a retained interactive candidate. */
+  registerDraftPreview?: (notify: (source?: string) => void) => () => void;
   /** Initial creator submission on a newly initialized original project. */
   originalRequest?: string;
   /** Explicit app-layer authorization allowing specific locked rule IDs to be modified/removed. */
@@ -747,6 +750,14 @@ export class TurnOrchestrator {
     const verifyActiveWorkspace = options?.verifyActiveWorkspace;
     if (!verifyActiveWorkspace) await this.reconcileWorkspaceWithLedger();
 
+    // Fail before a new attempt can hide the interrupted one or invoke a model.
+    if (verifyActiveWorkspace && options?.resumeCandidateBaseline && options.resumeFromCandidateSourceRev) {
+      const sync = this.deps.ledger.getProjectSyncState(command.projectId);
+      const base = sync?.previewRev ? this.deps.ledger.getRevision(command.projectId, sync.previewRev)?.sourceRev
+        : sync?.baselineSourceRev;
+      if (base && base === options.resumeCandidateBaseline.baseSourceRev) await verifyActiveWorkspace(base);
+    }
+
     // Event listener errors must NEVER abort execution or leak a DB lease!
     const safeEmit = (ev: RuntimeEvent) => {
       try {
@@ -918,7 +929,7 @@ export class TurnOrchestrator {
       const approvingLockedRules = Boolean(resumeSourceRev && options?.authorizedRuleChangeIds?.length);
       if (resumeSourceRev) {
         const requested = options?.resumeCandidateBaseline;
-        const failed = requested && this.deps.ledger.getFailedCandidate(command.projectId, requested.attemptId);
+        const failed = requested && this.deps.ledger.getFailedCandidate(command.projectId, requested.attemptId, resumeSourceRev);
         if (!requested || !failed || !hasCandidateProgress(baselineSourceRev, resumeSourceRev) || failed.candidateSourceRev !== resumeSourceRev ||
             failed.baseSourceRev !== requested.baseSourceRev || failed.baseSourceRev !== baselineSourceRev ||
             failed.baseRevision !== requested.baseRevision || failed.baseRevision !== attempt.baseRevision ||
@@ -941,6 +952,10 @@ export class TurnOrchestrator {
         baseCasVersion: attempt.baseCasVersion,
         baseSourceRev: baselineSourceRev,
       };
+      if (resumeSourceRev && author && !approvingLockedRules) {
+        // Retain a newly accepted resume even if this attempt dies before its first edit.
+        this.deps.ledger.recordPrivateDraft(writer, baselineSourceRev, resumeSourceRev);
+      }
       failureBaselineRef = failureBaseline;
       resumeSourceRevRef = resumeSourceRev;
       safeEmit({
@@ -1266,7 +1281,7 @@ export class TurnOrchestrator {
               .filter((request): request is string => Boolean(request));
             const prior = projectMediaPolicy(baselineConstraints?.creatorRequest,
               this.deps.ledger.getProject(command.projectId)?.mediaPolicy ?? this.deps.project.mediaPolicy);
-            const mediaPolicy = creationMediaPolicy(creatorRequests.at(-1) ?? "", {
+            const mediaPolicy = resumeSourceRev ? prior : creationMediaPolicy(creatorRequests.at(-1) ?? "", {
               prior, origin: options?.approvedPlanContext ? "approved" : "creator",
             });
             const blockedMediaKinds = blockedKinds(mediaPolicy);
@@ -1303,8 +1318,13 @@ export class TurnOrchestrator {
             agentStarted = true;
             agentStopped = false;
             const modelStart = Date.now();
-            const runResult = await this.deps.session.run(
-              {
+            const draft = author && options?.registerDraftPreview && !approvingLockedRules
+              ? new AuthorDraft(this.deps.ledger, this.deps.store, writer, workDir, baselineSourceRev, preAgentWorkspaceRev, options.signal)
+              : undefined;
+            const unregister = draft && options?.registerDraftPreview?.(source => draft.candidate(source));
+            let runResult: CodingRunResult;
+            try {
+              runResult = await this.deps.session.run({
                 attemptId,
                 command,
                 workspaceDir: workDir,
@@ -1323,7 +1343,7 @@ export class TurnOrchestrator {
                   : {}),
                 systemPrompt,
                 userPrompt,
-                ...(round === 0 && options?.stageScreenshotDataUrl
+                ...(round === 0 && !resumeSourceRev && options?.stageScreenshotDataUrl
                   ? { stageScreenshotDataUrl: options.stageScreenshotDataUrl }
                   : {}),
                 ...(round === 0 && options?.userAttachments?.length
@@ -1331,10 +1351,15 @@ export class TurnOrchestrator {
                   : {}),
                 ...(activeRepairFeedback ? { repairFeedback: activeRepairFeedback } : {}),
                 ...(options?.signal ? { signal: options.signal } : {}),
-              },
-              safeEmit,
-            );
-            await this.deps.session.awaitSettled(attemptId);
+              }, event => {
+                draft?.observe(event);
+                safeEmit(event);
+              });
+              await this.deps.session.awaitSettled(attemptId);
+            } finally {
+              unregister?.();
+              await draft?.close();
+            }
             agentStopped = true;
             if (runResult.stageReceipt?.timing) timer.include(runResult.stageReceipt.timing);
             else timer.summary.modelWaitMs += Math.max(0, Date.now() - modelStart);
@@ -1351,7 +1376,7 @@ export class TurnOrchestrator {
               costUsd: runResult.costUsd,
               succeeded: runResult.settled && !runResult.cancelled && !runResult.errorMessage,
               createdAt: new Date().toISOString(),
-            });
+            }, command.workerEpoch);
 
             const latestContextInputTokens =
               typeof runResult.contextInputTokens === "number" && runResult.contextInputTokens > 0
@@ -1491,6 +1516,10 @@ export class TurnOrchestrator {
           })).sourceRev;
           timer.mark("stableSnapshot");
           reportSource = sourceRev;
+          if (author && options?.registerDraftPreview && agentStarted && !approvingLockedRules &&
+              sourceRev !== baselineSourceRev && sourceRev !== preAgentWorkspaceRev) {
+            this.deps.ledger.recordPrivateDraft(writer, baselineSourceRev, sourceRev);
+          }
           if (author?.onPlayable) {
             this.deps.ledger.recordWorkingHead(writer, sourceRev);
             const frozen = this.deps.ledger.getCreationPointers(command.projectId, attemptId).playableCheckpoint;
@@ -2000,7 +2029,7 @@ export class TurnOrchestrator {
             const { provider, modelId: model, inputTokens, outputTokens, costUsd } = continuation;
             this.deps.ledger.recordCost({ entryId: randomUUID(), projectId: command.projectId, attemptId,
               provider, model, inputTokens, outputTokens, costUsd, category: "llm", createdAt: new Date().toISOString(),
-              succeeded: continuation.settled && !continuation.cancelled && !continuation.errorMessage });
+              succeeded: continuation.settled && !continuation.cancelled && !continuation.errorMessage }, command.workerEpoch);
             if (turnUsage) {
               turnUsage.costUsd += costUsd;
               turnUsage.inputTokens += inputTokens;

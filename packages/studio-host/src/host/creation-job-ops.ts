@@ -2228,8 +2228,9 @@ export async function prepareDeepStageTurnRoutingOp(
   // authenticated failed v0 attempt whose exact sealed files also survived this publication.
   async function restoreStagedGrants() {
     const resume = params.resumedCandidate;
-    if (!isInitialCreate || expectedRevision !== 0 || !resume) return;
-    const failed = ctx.ledger.getFailedCandidate(projectId, resume.attemptId);
+    if (!isInitialCreate || expectedRevision !== 0 || !resume ||
+        mediaPermissionDigest(ctx.project.mediaPolicy) !== mediaPermissionDigest(ctx.ledger.getProject(projectId)?.mediaPolicy)) return;
+    const failed = ctx.ledger.getFailedCandidate(projectId, resume.attemptId, resume.sourceRev);
     if (!failed || failed.baseRevision !== 0 || failed.baseCasVersion !== expectedCasVersion ||
         failed.candidateSourceRev !== resume.sourceRev) return;
     const priorBytes = await ctx.store.readSourceFile(resume.sourceRev, SLOT_ADOPTIONS_REL_PATH);
@@ -2242,6 +2243,7 @@ export async function prepareDeepStageTurnRoutingOp(
     const snapshot = await ctx.store.openSourceSnapshot(resume.sourceRev);
     const jobs = await host.getAssetProductionJobManager();
     for (const job of jobs.getPersistedRecords()) {
+      if (mediaBlocked(ctx.project.mediaPolicy, "local", { slot: job.slotId })) continue;
       const slot = prior?.slots?.[job.slotId];
       if (staged.has(job.slotId) || job.adopted || !job.artifactDigestHex || !job.entries.length ||
           !["completed", "reused_cache"].includes(job.status) || !matchesSlot(slot, job) ||

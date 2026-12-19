@@ -750,6 +750,13 @@ export function createStreamView(context: StreamViewContext) {
       }
       localState.restoredChatHistory = Array.isArray(res.items) ? res.items : [];
       localState.restoredInterruptedTurn = res.interruptedTurn ?? null;
+      if (res.interruptedTurn?.recoveryStage) {
+        try {
+          if (localStorage.getItem("dismissed-interruption:" + snap.project.projectId) === res.interruptedTurn.attemptId) {
+            localState.restoredInterruptedTurn = null;
+          }
+        } catch { /* Session-only dismissal is still available. */ }
+      }
       const firstPrompt = snap.constraints?.creatorRequest ?? localState.restoredChatHistory.find(item => item.role === "user")?.text;
       if (firstPrompt) {
         const first = [...pairReplies(snap.revisions, localState.restoredChatHistory)].find(([, rev]) => rev.revision === 1);
@@ -2397,6 +2404,15 @@ export function createStreamView(context: StreamViewContext) {
         localState.restoredInterruptedTurn = null;
         renderStream();
       };
+      const dismissCard = () => {
+        if (localState.restoredInterruptedTurn?.attemptId !== interrupted.attemptId) return;
+        if (interrupted.recoveryStage) {
+          try {
+            localStorage.setItem("dismissed-interruption:" + snap.project.projectId, interrupted.attemptId);
+          } catch { /* Storage disabled. Do not prevent dismissal. */ }
+        }
+        dismissInterrupted();
+      };
       const withInterruptedAttachments = (
         apply: (result: Awaited<ReturnType<typeof resolveInterruptedAttachments>>) => void,
       ) => {
@@ -2459,17 +2475,25 @@ export function createStreamView(context: StreamViewContext) {
         snap.pointers.casVersion === interrupted.baseCasVersion &&
         !localState.staleFailureAttemptIds.has(interrupted.attemptId),
       );
-      if (canResumeDraft && !attachmentMissingConfirmed) {
+      if (canResumeDraft && interrupted.recoveryStage) {
+        const hint = document.createElement("div");
+        hint.className = "interrupted-turn-meta";
+        hint.textContent = interrupted.recoveryStage === "playable"
+          ? tr("已保存通过试玩的检查点，尚未提交。继续后会重新验证。", "A playable checkpoint was saved before commit. Resuming will verify it again.")
+          : tr("已保存未验证的私稿。继续后会重新构建和试玩。", "Your private draft is unverified. Resuming will rebuild and playtest it.");
+        card.appendChild(hint);
+      }
+      const addResumeAction = (source: string, label: string, primary: boolean) => {
         const resumeBtn = document.createElement("button");
         resumeBtn.type = "button";
-        resumeBtn.className = "primary-btn";
+        resumeBtn.className = primary ? "primary-btn" : "outline-btn";
         resumeBtn.style.height = "24px";
         resumeBtn.style.fontSize = "11px";
-        resumeBtn.textContent = tr("继续上次进度", "Resume Progress");
+        resumeBtn.textContent = label;
         resumeBtn.disabled = shell.isAnyWriteRunning();
         resumeBtn.addEventListener("click", () => {
           sendInterrupted({
-            resumeFromCandidateSourceRev: interrupted.candidateSourceRev!,
+            resumeFromCandidateSourceRev: source,
             resumeCandidateBaseline: {
               attemptId: interrupted.attemptId,
               baseRevision: interrupted.baseRevision,
@@ -2479,6 +2503,12 @@ export function createStreamView(context: StreamViewContext) {
           });
         });
         actions.appendChild(resumeBtn);
+      };
+      if (canResumeDraft && !attachmentMissingConfirmed) {
+        addResumeAction(interrupted.candidateSourceRev!, tr("继续上次进度", "Resume Progress"), true);
+        if (interrupted.alternateDraftSourceRev) {
+          addResumeAction(interrupted.alternateDraftSourceRev, tr("继续另一份未验证私稿", "Resume other unverified draft"), false);
+        }
       }
 
       if (attachmentMissingConfirmed) {
@@ -2520,7 +2550,7 @@ export function createStreamView(context: StreamViewContext) {
         dismissBtn.type = "button";
         dismissBtn.className = "text-link";
         dismissBtn.textContent = tr("忽略", "Dismiss");
-        dismissBtn.addEventListener("click", dismissInterrupted);
+        dismissBtn.addEventListener("click", dismissCard);
         actions.append(refillBtn, textOnlyRetryBtn, dismissBtn);
       } else {
         const retryBtn = document.createElement("button");
@@ -2565,7 +2595,7 @@ export function createStreamView(context: StreamViewContext) {
         dismissBtn.type = "button";
         dismissBtn.className = "text-link";
         dismissBtn.textContent = tr("忽略", "Dismiss");
-        dismissBtn.addEventListener("click", dismissInterrupted);
+        dismissBtn.addEventListener("click", dismissCard);
 
         actions.append(retryBtn, fillBtn, dismissBtn);
       }
