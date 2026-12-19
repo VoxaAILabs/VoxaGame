@@ -244,6 +244,7 @@ export interface PlaytestExecutor {
     evidenceOutputDir: string;
     /** Optional base dir for storing portable relative POSIX frame paths in PlaytestEvidence. */
     evidenceBaseDir?: string;
+    experienceReviewRequest?: import("@pressmake/protocol").ExperienceReviewRequest;
     /** When true, runs fast single-viewport smoke boot/render verification for authorized fast_tweak turns. */
     fastSmoke?: boolean;
     turnToken?: string;

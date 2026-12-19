@@ -1,0 +1,67 @@
+import { z } from "zod";
+import { assertSafeRelativePosixPath, isValidSha256Hex } from "./codec.js";
+import { ExperienceProbeSchema } from "./creative.js";
+
+// Host input only. Project files and model replies cannot grant audio permission.
+export const ExperienceReviewRequestSchema = z.object({
+  audio: z.enum(["unavailable", "silent-intent", "measure", "capture"]),
+  intent: z.string().optional(),
+  alternative: ExperienceProbeSchema.optional(),
+}).strict();
+export type ExperienceReviewRequest = z.infer<typeof ExperienceReviewRequestSchema>;
+
+const digest = z.string().refine(isValidSha256Hex);
+const number = z.number().finite();
+const count = number.int().nonnegative();
+const file = z.object({
+  path: z.string().refine(value => {
+    try { return assertSafeRelativePosixPath(value) === value; } catch { return false; }
+  }),
+  sha256Hex: digest,
+});
+const finding = z.object({
+  aspect: z.enum(["intent", "feedback", "pacing", "choice", "failure-restart", "skip", "audio"]),
+  status: z.enum(["observed", "concern", "insufficient", "not-applicable"]),
+  observation: z.string().min(1),
+  suggestion: z.string().min(1),
+});
+const run = z.enum(["primary", "alternative"]);
+const stateValue = z.union([number, z.boolean(), z.string(), z.null()]);
+const frame = file.extend({
+  run,
+  role: z.enum(["before", "during", "after", "repeat", "alternative"]),
+  // Relative to the first trusted action in THIS run. The host brackets capture
+  // with two reads of the page clock. It cannot know display scan-out time.
+  atMs: number, uncertaintyMs: number.nonnegative(),
+  tick: count.nullable(), phase: z.string().nullable(),
+  changedFraction: number.min(0).max(1).nullable(),
+  changes: z.array(z.object({ name: z.string(), from: stateValue, to: stateValue })),
+  events: z.array(z.string()),
+  crop: file.extend({ x: count, y: count, width: count.positive(), height: count.positive() }).optional(),
+});
+const audio = z.object({
+  status: z.enum(["captured", "measured", "silent-intent", "unavailable"]),
+  windows: z.array(z.object({
+    channel: count, atMs: number, durationMs: number.nonnegative(), gapMs: number.nonnegative(),
+    peak: number.nonnegative(), rms: number.nonnegative(), crossings: count,
+  })),
+  tracks: z.array(file.extend({
+    channel: count, atMs: number, durationMs: number.positive(), mimeType: z.literal("audio/wav"),
+  })),
+}).refine(a => (a.status === "captured") === (a.tracks.length > 0) &&
+  (a.status === "captured" || a.status === "measured") === (a.windows.length > 0));
+export const ExperienceReviewViewSchema = z.object({
+  viewportId: z.enum(["desktop", "mobile", "mobile-landscape"]),
+  width: count.positive(), height: count.positive(),
+  action: z.string().min(1), expected: z.string().min(1),
+  alternative: z.string().optional(),
+  inputs: z.array(z.object({ run, atMs: number, control: z.string(), step: count })),
+  frames: z.array(frame), audio, findings: z.array(finding).min(1),
+});
+export const ExperienceReviewSchema = z.object({
+  version: z.literal(1), artifactDigestHex: digest, seed: number.int().safe(), sceneId: z.string().min(1),
+  intentDigestHex: digest.optional(),
+  views: z.array(ExperienceReviewViewSchema).min(1),
+});
+export type ExperienceReview = z.infer<typeof ExperienceReviewSchema>;
+export type ExperienceReviewView = z.infer<typeof ExperienceReviewViewSchema>;

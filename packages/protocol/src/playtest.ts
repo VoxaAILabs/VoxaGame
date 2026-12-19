@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ExperienceReviewSchema } from "./experience-review.js";
 import { SafeNonNegativeIntSchema } from "./artifact.js";
 import { assertSafeRelativePosixPath, canonicalJson, isValidSha256Hex } from "./codec.js";
 import {
@@ -910,6 +911,8 @@ export const PlaytestEvidenceSchema = z
     gestureProbeEvidence: z.array(MobileGestureProbeEvidenceSchema).max(24).optional(),
     /** The authored intent and replay instructions. Actual outcomes are recorded per viewport in assertions. */
     experienceProbe: ExperienceProbeSchema.optional(),
+    /** Advisory only. No experience finding participates in promotion or publishing. */
+    experienceReview: ExperienceReviewSchema.optional(),
     /** Locked regression probes replayed per viewport to catch regressions across turns. */
     regressionProbes: z.array(ExperienceProbeSchema).max(MAX_REGRESSION_PROBES).optional(),
     /** Terminal playtest contract executed for this evidence bundle. */
@@ -935,6 +938,15 @@ export const PlaytestEvidenceSchema = z
     createdAt: z.string().datetime(),
   })
   .superRefine((ev, ctx) => {
+    const review = ev.experienceReview;
+    if (review && (review.artifactDigestHex !== ev.artifactDigestHex || review.seed !== ev.seed ||
+        review.sceneId !== ev.startSceneId ||
+        new Set(review.views.map(v => v.viewportId)).size !== review.views.length ||
+        review.views.some(v => v.action !== ev.experienceProbe?.action || v.expected !== ev.experienceProbe.expected ||
+          !ev.environments.some(env => env.viewportId === v.viewportId &&
+            env.viewportWidth === v.width && env.viewportHeight === v.height)))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Experience review does not match this playtest" });
+    }
     if (ev.qualityAssessment && (ev.qualityAssessment.artifactDigestHex !== ev.artifactDigestHex ||
         ev.qualityAssessment.suiteVersion !== ev.testSuiteVersion)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Quality assessment does not match the artifact and suite" });
