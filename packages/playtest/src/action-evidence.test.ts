@@ -65,6 +65,11 @@ it("uses real Chromium events, isolated idle controls and native 2D poses, inclu
         if (e.code==="KeyU") ready=1;
         if (e.code==="KeyH") draw(1);
         if (e.code==="KeyS") pose=2;
+        if (["KeyX","KeyY","KeyV"].includes(e.code)) {
+          pose=2;
+          if(e.code==="KeyY"){ctx.fillStyle="rgb(35 69 103)";ctx.fillRect(10,10,260,165)}
+          else {ctx.fillStyle="#fff";const size=e.code==="KeyV"?4:1;ctx.fillRect(20,20,size,size)}
+        }
         if (e.code==="KeyI") setTimeout(()=>draw(2),170);
       };
       onkeyup = e => {
@@ -153,6 +158,12 @@ it("uses real Chromium events, isolated idle controls and native 2D poses, inclu
     expect(negatives?.actions?.map(a => [a.id,a.status])).toEqual([
       ["idle","insufficient"], ["still","insufficient"], ["unready","unavailable"], ["blocked","unavailable"],
     ]);
+    const small = await inspect(["KeyX", "KeyY", "KeyV"].map(code => ({
+      ...passive, id: code, desktop: [{ type: "key", code }],
+    })));
+    // A changed counter with one dot or a one-level RGB shift is not a
+    // visible outcome. A small high contrast tile can be one.
+    expect(small?.actions?.map(a => a.status)).toEqual(["insufficient", "insufficient", "observed"]);
     const cancel = new AbortController();
     const pending = inspect([delayed], cancel.signal);
     setTimeout(() => cancel.abort(), 150);

@@ -64,10 +64,10 @@ it("requires an active request, immutable source, exact control path, artifact a
     expect(experienceReviewOptions(ctx).experienceReviewRequest).toBeUndefined();
     const request = experienceReviewOptions(ctx, design).experienceReviewRequest!;
     const artifactDigestHex = "c".repeat(64), sourceRev = "e".repeat(64);
-    const png = (red: number) => encodePngRgba({ width: 1, height: 1, rgba: new Uint8Array([red, 4, 3, 255]) });
+    const png = (red: number) => encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(Array(4).fill([red, 4, 3, 255]).flat()) });
     await mkdir(path.join(root, "experience-abc"));
     const frames = await Promise.all(([ "before", "after" ] as const).map(async (role,i) => {
-      const data = png(i);
+      const data = png(i * 128);
       const digest = sha256Hex(data);
       const name = "experience-abc/" + digest + ".png";
       await writeFile(path.join(root, name), data);
@@ -80,10 +80,10 @@ it("requires an active request, immutable source, exact control path, artifact a
       promotable: true, contactSheetPaths: [], consoleErrors: [], pageErrors: [], durationMs: 100,
       assertions: [{ id: "boot_no_errors", viewportId: "desktop", name: "Boot", mandatory: true, passed: true }],
       createdAt: new Date().toISOString(), environments: [{ browserName: "chromium", browserVersion: "1",
-        viewportId: "desktop", viewportWidth: 1, viewportHeight: 1, webgl2Available: true, gpuBackend: "test", renderMode: "hardware" }],
+        viewportId: "desktop", viewportWidth: 2, viewportHeight: 2, webgl2Available: true, gpuBackend: "test", renderMode: "hardware" }],
       experienceReview: { version: 1, seed: 7, sceneId: "fold", artifactDigestHex, sourceRev,
         intentDigestHex: sha256Hex(goal), views: [], actions: [{
-          id: plan.id, action: plan.action, expected: plan.expected, viewportId: "desktop", width: 1, height: 1,
+          id: plan.id, action: plan.action, expected: plan.expected, viewportId: "desktop", width: 2, height: 2,
           mode: "discrete", status: "observed", reason: "verified", idleCompared: true, basis: "declared",
           captures: 4, elapsedMs: 1000, planDigestHex: actionPlanDigest(plan, "desktop"), frames,
           inputs: [{ step: 0, control: "KeyF", atMs: 0, down: true }, { step: 0, control: "KeyF", atMs: 96, down: false }],
@@ -93,7 +93,7 @@ it("requires an active request, immutable source, exact control path, artifact a
     const open = () => readExperience(ev, root, request, new AbortController().signal, sourceRev);
     const checked = (await open())!;
     const sample = checked.actions![0]!;
-    expect(sample.frames[1]?.bytes).toEqual(png(1));
+    expect(sample.frames[1]?.bytes).toEqual(png(128));
     const series = { ...checked, actions: Array.from({ length: 7 }, (_, i) => ({ ...sample,
       id: "action-" + i, action: "Action " + i, status: "insufficient" as const })) };
     const all = appendExperienceImages(series, [], []).attached;
@@ -103,6 +103,7 @@ it("requires an active request, immutable source, exact control path, artifact a
       id: "kept", name: "kept", mediaType: "image/png" as const, dataUrl: "data:image/png;base64,AA==",
     }));
     expect(appendExperienceImages(series, slots, [], ["action-6"]).attached).toEqual([all[0], late]);
+    expect(reviewMatchesRequest(ev, { intent: goal, audio: "measure", discoverActions: true }, sourceRev)).toBe(false);
     expect(reviewMatchesRequest(ev, request)).toBe(false);
     expect(reviewMatchesRequest(ev, request, "b".repeat(64))).toBe(false);
     expect(reviewMatchesRequest({ ...ev, seed: 1 }, request, sourceRev)).toBe(false);

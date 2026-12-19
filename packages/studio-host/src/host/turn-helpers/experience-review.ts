@@ -115,10 +115,9 @@ export function reviewMatchesRequest(ev: PlaytestEvidence, request?: ExperienceR
         continue;
       }
       const plan = plans.find(p => p.id === action.id);
-      if (!plan) {
-        if (request.actionProbes) return false;
-        continue;
-      }
+      // Discovery grants only mapped and regression diagnostics. A declared
+      // replay must still match a currently selected, sealed plan.
+      if (!plan) return false;
       const path = plan[action.viewportId];
       if (!path || plan.action !== action.action || plan.expected !== action.expected ||
           (action.status !== "unavailable" && !actionInputsMatch(path, action.viewportId !== "desktop", action.inputs)) ||

@@ -52,8 +52,10 @@ export async function readActionMedia(root: string, action: ActionEvidence, sign
     const { image, data: bytes } = await loadReviewMedia(root, frame);
     if (!image || image.width !== action.width || image.height !== action.height) throw Error("Wrong action viewport");
     first ??= image;
-    if (compareReviewPixels(first, image)?.fraction !== frame.changedFraction ||
-        (action.status === "observed" && previous && !compareReviewPixels(previous, image)?.fraction)) {
+    const change = compareReviewPixels(first, image)!;
+    if (change.fraction !== frame.changedFraction ||
+        (action.status === "observed" && previous && (!change.visible ||
+          (previous !== first && !compareReviewPixels(previous, image)?.visible)))) {
       throw Error("Action pixels disagree with evidence");
     }
     previous = image;
@@ -153,7 +155,7 @@ export function compareReviewPixels(first: Pixels, next: Pixels) {
   const size = Math.max(1, Math.ceil(Math.min(width, height) / 6));
   const columns = Math.ceil(width / size);
   const cells = new Float64Array(columns * Math.ceil(height / size));
-  let count = 0, peak = 0, index = 0;
+  let count = 0, contrasting = 0, peak = 0, index = 0;
   for (let y = 0, i = 0, j = 0; y < height; y++) {
     const row = Math.floor(y / size) * columns;
     for (let x = 0; x < width; x++, i += first.channels, j += next.channels) {
@@ -161,6 +163,7 @@ export function compareReviewPixels(first: Pixels, next: Pixels) {
         Math.abs(first.pixels[i + 1]! - next.pixels[j + 1]!) + Math.abs(first.pixels[i + 2]! - next.pixels[j + 2]!);
       if (!delta) continue;
       count++;
+      if (delta >= 8) contrasting++;
       const cell = row + Math.floor(x / size);
       const energy = cells[cell]! + delta;
       cells[cell] = energy;
@@ -173,7 +176,10 @@ export function compareReviewPixels(first: Pixels, next: Pixels) {
     y: Math.max(0, Math.min(height - side, (Math.floor(index / columns) - 1) * size)),
     width: side, height: side,
   };
-  return { fraction: count / (width * height), peak, region };
+  // Keep exact change for integrity and diagnosis. Exclude single-pixel
+  // counters and quantization noise from proof without requiring a fixed
+  // fraction of the viewport (small, intentional pixel art is valid).
+  return { fraction: count / (width * height), peak, region, visible: contrasting >= 4 };
 }
 
 export function cropOriginal(image: Pixels, region: Region) {

@@ -16,6 +16,9 @@ it("separates the design catalog from bounded host batches and rejects extra wor
   for (const patch of [
     { actionProbes: catalog }, { actionBatches: [more, last, [catalog[18]]] },
     { actionBatches: [[first[0]]] }, { actionBatches: [more.map(p => ({ ...p, observeMs: 5000 }))] },
+    // The default key holds add 90 ms on each dispatch. Ignoring them
+    // would admit 25,320 ms of supplemental scheduling under a 24 s cap.
+    { actionBatches: [more, last].map(batch => batch.map(p => ({ ...p, observeMs: 900 }))) },
     { actionBatches: [[{ ...more[0], outcome: undefined }]] },
     { actionBatches: [more, last.map(p => ({ ...p, mobile: [{ type: "tap", at: { target: "t" } }] }))] },
     { actionBatches: [more], intent: undefined }, { actionProbes: undefined, actionBatches: [more] },

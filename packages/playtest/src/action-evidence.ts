@@ -74,7 +74,7 @@ export function selectActionFrames(run: ActionRun, probe: ActionProbe, source: R
     const pixels = decode(s, source);
     const from = compareReviewPixels(base, pixels)!, to = compareReviewPixels(final, pixels)!;
     const score = Math.min(from.peak, to.peak);
-    if (!score) return [];
+    if (!from.visible || !to.visible) return [];
     const distance = probe.peakMs === undefined ? 0 : Math.abs(midpoint(s) - probe.peakMs);
     // A corroborated control id can point to a transient metric. Use its
     // excursion to distinguish a held pose from camera motion alone. It
@@ -101,6 +101,7 @@ function missingEvidence(selected: Selected, probe: ActionProbe) {
   const { rows, after, peak } = selected;
   const start = rows[0]!.shot.snapshot, end = rows.at(-1)!.shot.snapshot;
   if (!after.fraction) return "Identical start and end pixels";
+  if (!after.visible) return "No distinct visible change between start and end";
   if (probe.mode !== "discrete" && !peak) return "No distinct intermediate frame at the requested phase";
   if (peak && probe.peakMs !== undefined && peak.distance > Math.max(80, peak.s.end - peak.s.start)) {
     return "Missed the requested time anchor";
@@ -134,7 +135,7 @@ async function compareIdle(source: ReviewSource, ctx: Binding, plan: ActionPlan,
     const pixels = decode(other, source);
     const passive = compareReviewPixels(base, pixels)!;
     const active = i === 1 ? selected.strongest : selected.after;
-    return active.peak > passive.peak && compareReviewPixels(decode(shot, source), pixels)!.fraction > 0;
+    return active.peak > passive.peak && compareReviewPixels(decode(shot, source), pixels)!.visible;
   });
   return { differential, count: idle.shots.length };
 }

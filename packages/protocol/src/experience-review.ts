@@ -10,6 +10,17 @@ export const ACTION_RUN_LIMIT = ACTION_BATCH_SIZE * 3;
 const batch = z.array(ActionProbeSchema).max(ACTION_BATCH_SIZE);
 const viewports = ["desktop", "mobile", "mobile-landscape"] as const;
 
+/** Mirror the actual dispatch defaults, including the minimum per drag step.
+ * A missing optional field and an explicitly undefined field mean the same. */
+export function replayStepDuration(step: NonNullable<ActionProbe["desktop"]>[number]) {
+  if (step.type === "wait") return step.until.timeoutMs;
+  const hold = ("until" in step && step.until ? step.until.timeoutMs : undefined) ?? step.holdMs ??
+    (step.type === "key" ? 90 : step.type === "chord" || step.type === "multiTap" ? 120 : 0);
+  if (step.type !== "drag") return hold;
+  const steps = step.steps ?? 8;
+  return hold + steps * (step.durationMs ? Math.max(4, Math.round(step.durationMs / steps)) : 16);
+}
+
 /** Estimate scheduled control/wait work only, never a wall-clock deadline.
  * Count setup twice for the independent idle session. */
 export function actionBudget(plans: readonly ActionProbe[]) {
@@ -20,10 +31,7 @@ export function actionBudget(plans: readonly ActionProbe[]) {
     runs++;
     scheduledMs += 2 * (p.observeMs ?? 900);
     for (const step of steps) {
-      const held = ("until" in step && step.until ? step.until.timeoutMs :
-        "holdMs" in step ? step.holdMs ?? 120 : 0);
-      const travel = step.type === "drag" ? step.durationMs ?? (step.steps ?? 8) * 16 : 0;
-      scheduledMs += 2 * (65 + held + travel);
+      scheduledMs += 2 * (65 + replayStepDuration(step));
     }
   }
   return { runs, scheduledMs };

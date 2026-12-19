@@ -1,4 +1,4 @@
-import { ActionFrameSchema, type ActionEvidence, type ActionProbe, type GameSnapshot } from "@pressmake/protocol";
+import { ActionFrameSchema, replayStepDuration, type ActionEvidence, type ActionProbe, type GameSnapshot } from "@pressmake/protocol";
 import { beginEdges } from "./action-clock.js";
 import type { ActionPlan } from "./action-plan.js";
 import { replaySequence } from "./experience-replay.js";
@@ -111,9 +111,7 @@ export async function runAction(source: ReviewSource, ctx: Binding, plan: Action
       if (!satisfies(await read(), probe.precondition)) throw Error("Unstable precondition");
     };
     const target = path[main]!;
-    const hold = ("until" in target && target.until ? target.until.timeoutMs :
-      "holdMs" in target ? target.holdMs ?? 100 : 100) +
-      (target.type === "drag" ? target.durationMs ?? (target.steps ?? 8) * 16 : 0);
+    const hold = replayStepDuration(target);
     // One capture in flight, zero PNG decoding on the control path. The
     // scheduler for release is independent of the compositor and measurements.
     const held = async () => {
@@ -146,7 +144,7 @@ export async function runAction(source: ReviewSource, ctx: Binding, plan: Action
         },
         send: async (method, args) => {
           const result = await session.sendCdp(method, args);
-          if (index === main && probe.mode !== "discrete") flight ??= held().catch(() => { failed = true; });
+          if (index === main && hold > 0 && probe.mode !== "discrete") flight ??= held().catch(() => { failed = true; });
           return result;
         },
       }, []);
