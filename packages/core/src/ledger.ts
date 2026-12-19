@@ -4573,6 +4573,8 @@ export class LocalLedger {
     expectedArtifactDigestHex: string;
     verdict: VisualCriticVerdict;
     newEvidenceId?: string;
+    /** An explicit author retry is bound to this already reviewed baseline. */
+    retryEvidenceId?: string;
     attemptId?: string;
     lease?: { leaseId: string; workerEpoch: number };
   }): { revision: RevisionRecord; evidence: PlaytestEvidence } {
@@ -4611,6 +4613,9 @@ export class LocalLedger {
         throw new PromotionGateError(
           `Cannot attach visual critic verdict to v${params.revision}: verdict artifactDigestHex (${verdict.artifactDigestHex}) does not match revision (${rev.artifactDigestHex})`,
         );
+      }
+      if (params.retryEvidenceId !== undefined && rev.evidenceId !== params.retryEvidenceId) {
+        throw new LedgerConflictError("Refinement evidence changed before retry");
       }
       const existingEvidence = this.getEvidence(rev.evidenceId);
       if (!existingEvidence || existingEvidence.artifactDigestHex !== rev.artifactDigestHex) {
@@ -4651,6 +4656,13 @@ export class LocalLedger {
       });
 
       this.verifyVisualReviewManifestFiles(nextEvidence);
+      // Preserve the workbench binding only after normal gate, digest, CAS and file checks.
+      // A changed verdict, status or payload still requires a new immutable record.
+      if (params.retryEvidenceId === rev.evidenceId && verdict.decision === "needs_targeted_refinement" &&
+          canonicalJson(stripUndefinedForJson({ ...nextEvidence, evidenceId: rev.evidenceId })) ===
+            canonicalJson(stripUndefinedForJson(existingEvidence))) {
+        return { revision: rev, evidence: existingEvidence };
+      }
       this.insertEvidenceImmutable(
         params.projectId,
         params.attemptId ?? `visual-critic-v${rev.revision}-${nextEvidence.evidenceId}`,

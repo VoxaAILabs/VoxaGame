@@ -1311,6 +1311,10 @@ describe("Background refinement promotion", () => {
           expect(responses.filter(r => r.ok)).toHaveLength(expected);
           await host.awaitCreationReview();
           expect(authorBases).toHaveLength(1 + expected);
+          if (scenario === "probe retry") {
+            // Rechecking the same baseline must not rebind the UI to a new evidence ID.
+            expect((await host.getCreationJobProgress())?.evidenceId).toBe(reopened.revisions.at(-1)?.evidenceId);
+          }
           expect((await host.resumeCreationJob(retry)).ok).toBe(false);
           expect(reviewSizes).toHaveLength(1);
           expect(commits).toHaveLength(0);

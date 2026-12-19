@@ -2090,6 +2090,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             expectedCasVersion: params.expectedCasVersion,
             expectedPreviewRevision: params.revision,
             expectedArtifactDigestHex: params.expectedArtifactDigestHex,
+            ...(turnOpts?.retryRunId && params.revision === rev.revision ? { retryEvidenceId: rev.evidenceId } : {}),
             verdict: params.verdict,
           });
           await ctx.store.saveEvidenceBundleImmutable(attached.evidence);
