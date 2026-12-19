@@ -195,7 +195,11 @@ vi.mock("electron", async () => {
         return { isEmpty: () => true, toPNG: () => Buffer.alloc(0) };
       }
       const png = overridden ?? mockPngBytes.bytes;
-      return { isEmpty: () => png.byteLength === 0, toPNG: () => png };
+      return {
+        isEmpty: () => png.byteLength === 0,
+        getSize: () => ({ width: this.owner.width, height: this.owner.height }),
+        toPNG: () => png,
+      };
     }
   }
 

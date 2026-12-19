@@ -1,3 +1,4 @@
+import { captureTouchSurface, hiddenSurfaceShot, needsHiddenTouchSurface } from "./playtest-surface.js";
 import { randomUUID } from "node:crypto";
 import { release } from "node:os";
 import { BrowserWindow, session } from "electron";
@@ -427,8 +428,10 @@ async function createElectronOffscreenPage(params: {
     !params.requireHardware3D &&
     (Boolean(params.forceCanvas2d) || (process.platform === "win32" && process.env.CI === "true"));
 
+  const touchSurface = needsHiddenTouchSurface(viewport);
   const win = new BrowserWindow({
     show: false,
+    ...(touchSurface ? { focusable: false, skipTaskbar: true } : {}),
     width: viewport.width,
     height: viewport.height,
     useContentSize: true,
@@ -437,7 +440,7 @@ async function createElectronOffscreenPage(params: {
     backgroundColor: "#0c131d",
     webPreferences: {
       session: sess,
-      offscreen: {
+      offscreen: touchSurface ? false : {
         useSharedTexture: false,
         deviceScaleFactor: viewport.dpr,
       },
@@ -452,7 +455,7 @@ async function createElectronOffscreenPage(params: {
       spellcheck: false,
     },
   });
-  win.webContents.setFrameRate(60);
+  if (!touchSurface) win.webContents.setFrameRate(60);
   win.webContents.setAudioMuted(true);
   win.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -706,6 +709,13 @@ async function createElectronOffscreenPage(params: {
     async captureFramePng(signal) {
       if (signal?.aborted) throw makeAbortError();
       if (closing || win.isDestroyed()) return null;
+      if (touchSurface) {
+        const png = await captureTouchSurface((method, args) => method === "Page.captureScreenshot"
+          ? hiddenSurfaceShot(win.webContents, viewport)
+          : cdpSend(method, args, 2_500, signal));
+        signal?.throwIfAborted();
+        return closing || win.isDestroyed() ? null : png;
+      }
       latestPaintImage = null;
       try {
         win.webContents.invalidate();
