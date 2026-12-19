@@ -450,6 +450,7 @@ export function attachStudioHost(
     async evaluateBlindFrames() { throw new Error("Unbound visual review"); },
     bindReview(scope) {
       let actualModel = "pending";
+      let reviewConfirmed = false;
       const send = (kind: VisualReviewRequest["kind"], systemPrompt: string, userPrompt: string,
         frames: readonly BlindVisualCriticFrame[], signal?: AbortSignal, digest = scope.artifactDigestHex) => new Promise<string>((resolve, reject) => {
         signal?.throwIfAborted();
@@ -474,6 +475,9 @@ export function attachStudioHost(
             { phase: signal?.aborted ? "cancelled" : "bridge", errno: signal?.aborted ? "UNKNOWN" : "ETIMEDOUT",
               elapsedMs: Math.max(0, Date.now() - started), retryable: false }));
           actualModel = response.modelId;
+          // Only a successful, Main-authorized request on this bound session can
+          // use the unused repair slot. Main rechecks routing on every request.
+          reviewConfirmed = true;
           resolve(response.text);
         });
         // No hashes, paths, author history or randomized side mapping in the provider payload.
@@ -483,6 +487,7 @@ export function attachStudioHost(
       });
       return {
         get modelId() { return actualModel; }, requiresDualViewport: true,
+        get approvedReviewGroups() { return reviewConfirmed; },
         evaluateBlindFrames: (p, opts) => send("review", p.systemPrompt, p.userPrompt, p.frames, opts?.signal, p.artifactDigestHex),
         compareBlindPairwise: (p, opts) => send("compare", p.systemPrompt, p.userPrompt,
           [...p.leftFrames, ...p.rightFrames], opts?.signal),

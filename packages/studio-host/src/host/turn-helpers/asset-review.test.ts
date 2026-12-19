@@ -58,6 +58,17 @@ it("prioritizes a reported defect over estimated exposure only on the same sourc
     .handoff.focus.some(f => f.id === "goal")).toBe(false);
 });
 
+it("selects a late action for author review without renumbering or importing foreign captures", async () => {
+  const { params } = fixture();
+  const actions = Array.from({ length: 7 }, (_, i) => ({ id: "id-" + i, action: "move " + i,
+    viewportId: "desktop", status: "insufficient", basis: "mapped", frames: [] }));
+  const experience = { artifactDigestHex: params.artifactDigestHex, actions, frames: [], views: [], issues: [] } as unknown as import("./experience-review.js").CheckedExperience;
+  const priority = { ...params, actionTargets: ["move 6"], experience };
+  expect((await buildAssetReview(priority)).priorityActionIds).toEqual(["id-6"]);
+  expect((await buildAssetReview({ ...priority, experience: { ...experience, artifactDigestHex: "0".repeat(64) } }))
+    .priorityActionIds).toEqual([]);
+});
+
 it("uses the selected stage, even without a 3D probe, without replacing a reference at capacity", async () => {
   const { params, dataUrl } = fixture();
   const input = { ...params, evidence: undefined, targets: ["other"], stageScreenshotDataUrl: dataUrl,

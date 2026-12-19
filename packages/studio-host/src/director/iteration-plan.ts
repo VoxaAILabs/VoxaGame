@@ -87,7 +87,7 @@ export function observeIteration(plan: IterationPlan, input: {
 /** Planning consumes no model call. The existing author edits the native design and verifies the next change. */
 export const VISUAL_ACTION_GUIDANCE = [
   "Identify each main visible subject, required state and interaction from the original request and confirmed design, including procedural subjects outside asset slots. Preserve the chosen style.",
-  "For each explicitly requested interaction or transition, preserve the representative experienceProbe and add a separate design-constraints.json actionProbes entry (up to six). Copy its short exact original phrase as action. Use a stable id, expected, actual desktop or mobile input steps ending in the main input, an observable outcome metric and where useful precondition, contact and peakMs. Use mode discrete only for an instantaneous state change. Do not invent actions for static work.",
+  "For each explicitly requested interaction or transition, preserve the representative experienceProbe and add a separate design-constraints.json actionProbes entry. Keep every explicit target and order the most important first. The host can batch verified inputs. Leave unsupported actions open. Copy its short exact original phrase as action. Use a stable id, expected, actual desktop or mobile input steps ending in the main input, an observable outcome metric and where useful precondition, contact and peakMs. Use mode discrete only for an instantaneous state change. Do not invent actions for static work.",
   "Replay missing evidence first. Inspect the peak and recovery at native resolution and from another relevant angle. Repair the actual source when needed, then verify again at the same input and phase.",
 ].join(" ");
 

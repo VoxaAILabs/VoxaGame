@@ -140,6 +140,8 @@ export async function buildAssetReview(input: AssetReviewInput) {
   };
   const checked = evidence && input.experience?.artifactDigestHex === artifactDigestHex ? input.experience : undefined;
   const runs = checked ? actionRuns(checked) : [];
+  const priorityActionIds = [...new Set(runs.filter(run => input.actionTargets?.some(quote =>
+    quote.includes(run.action) || run.action.includes(quote))).map(run => run.id))];
   if (checked && runs.length && studySchema) {
     const labels = new Map(numberedActionFrames(input.frames, checked)
       .map(({ sample, slotLabel }) => [sha256Hex(sample.bytes), slotLabel]));
@@ -214,7 +216,7 @@ export async function buildAssetReview(input: AssetReviewInput) {
   // another pose, use a part key as an asset slot or infer a defect from size.
   for (const [action, group] of groups) {
     const run = runs.find(r => r.id === action);
-    const requested = run && input.actionTargets?.some(q => q.includes(run.action) || run.action.includes(q));
+    const requested = priorityActionIds.includes(action);
     for (const part of rank?.(group.map(sample => sample.study)).slice(0, 6) ?? []) {
       const patch = part.cues.includes("patch");
       // The largest fractional projection may be a tiny portrait crop.
@@ -307,6 +309,7 @@ export async function buildAssetReview(input: AssetReviewInput) {
     }
   }
   return {
+    priorityActionIds,
     handoff: {
       sourceRev, artifactDigestHex, artDirection: input.artDirection, visualDirection: input.visualDirection,
       gameplay, references, focus, appendedImages: crops.map(c => c.name),

@@ -1752,8 +1752,10 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
       if (!authorized()) throw new LedgerConflictError("Refinement grant expired");
     }
     const experience = draft ? draft.experience : authorBaseline.experience;
+    const append: (checked: CheckedExperience, images: typeof userAttachments, originals: readonly BlindVisualCriticFrame[],
+      priorityActionIds: readonly string[]) => ReturnType<typeof appendExperienceImages> = appendExperienceImages;
     const replay = experience?.artifactDigestHex === baselineVerdict.artifactDigestHex
-      ? appendExperienceImages(experience, userAttachments, frames) : undefined;
+      ? append(experience, userAttachments, frames, review.priorityActionIds) : undefined;
     const prompt = buildRefinementTurnPrompt({
       engineId: ctx.project.engineId, brief: receipt.originalPrompt, constraints: receipt.hardConstraints,
       defects: selected, shots, references,
@@ -2949,7 +2951,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 if (effectiveHardGates.performanceHardGatePassed) {
                   const pairwiseRes = await compareCandidatesBlindAB({
                     ...(bestEvidence ? { playback: [bestEvidence, capturedCandidate.evidence] as const } : {}),
-                    ...(baselineExperience && candidateExperience ? { actions: {
+                    ...(!candEval.secondReadUsed && baselineExperience && candidateExperience ? { actions: {
                       baseline: baselineExperience, candidate: candidateExperience,
                       quotes: evaluatedVerdict.coverage?.items.filter(t => t.kind === "action").map(t => t.quote) ?? [],
                       authorized: () => makeGuard() && remaining() > 0,

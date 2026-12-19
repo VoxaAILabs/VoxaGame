@@ -106,11 +106,12 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
   const pairs: { quote: string; role: string; viewport: string; a: Buffer; b: Buffer }[] = [];
   const seenA = new Set<string>(), seenB = new Set<string>();
   let remaining = MAX_VISUAL_REVIEW_BYTES;
+  const paired = new Map<string, string>();
   for (const pass of [0, 1, 2]) {
     for (const quote of new Set(quotes)) {
       if (pairs.length >= limit) return pairs;
       for (const left of actionRuns(a)) {
-        if (left.action !== quote) continue;
+        if (left.action !== quote || (pass > 0 && paired.get(quote) !== left.planDigestHex)) continue;
         const right = actionRuns(b).filter(r => r.action === quote && r.mode === left.mode &&
           r.viewportId === left.viewportId && r.planDigestHex === left.planDigestHex);
         if (right.length !== 1) continue;
@@ -121,6 +122,7 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
             x.bytes.byteLength + y.bytes.byteLength > remaining) continue;
         const ha = sha256Hex(x.bytes), hb = sha256Hex(y.bytes);
         if (seenA.has(ha) || seenB.has(hb)) continue;
+        paired.set(quote, left.planDigestHex);
         pairs.push({ quote, role, viewport: left.viewportId, a: x.bytes, b: y.bytes });
         seenA.add(ha);
         seenB.add(hb);

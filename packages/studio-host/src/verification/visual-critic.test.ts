@@ -245,7 +245,7 @@ describe("Independent visual requirements", () => {
       actions: { baseline: checked([action("fold"), action("stretch",30)]),
         candidate: checked([action("fold",60),action("stretch",90)], b.manifest.artifactDigestHex),
         quotes: ["fold","stretch"], authorized: () => true },
-      adapter: { modelId: "blind", async evaluateBlindFrames() { throw Error(); },
+      adapter: { modelId: "blind", approvedReviewGroups: true, async evaluateBlindFrames() { throw Error(); },
         async compareBlindPairwise(p) {
           packets.push(p);
           const left = p.presentedOrder[0] === (packets.length === 1 ? "B" : "A");
@@ -260,18 +260,18 @@ describe("Independent visual requirements", () => {
 
   it("sends only overflow sequences on the remaining authorized read and never closes a revoked gap", async () => {
     const { baseDir, manifest } = await createVerifiedManifestFixture();
-    const names = ["fold", "burn", "scatter", "stretch", "rise", "land"];
+    const names = ["fold", "burn", "scatter", "stretch", "rise", "land", "restore"];
     const plans = names.map((n,i) => action(n, 10 + i*10));
     const long = names.join("; ");
     const originals = Array.from({ length: 12 }, (_, i) => ({ ...manifest.frames[i%3]!, id: "slot-" + i,
       relPath: "evidence/screen-" + i + ".png", sha256Hex: sha256Hex(makePng(90+i,50,70)) }));
     for (const [i,f] of originals.entries()) await writeFile(path.join(baseDir, f.relPath), makePng(90+i,50,70));
-    const run = async (authorized: boolean) => {
+    const run = async (authorized: boolean, confirmed = true, drift = false) => {
       const sizes: number[] = [];
       const result = await evaluateBlindVisualCritic({
         manifest: { ...manifest, frames: originals }, evidenceBaseDir: baseDir, originalPrompt: long,
-        intent: { sourceRev, authorized: () => authorized }, experience: checked(plans),
-        adapter: { modelId: "review", async evaluateBlindFrames(p) {
+        intent: { sourceRev, authorized: () => authorized && (!drift || sizes.length < 2) }, experience: checked(plans),
+        adapter: { modelId: "review", approvedReviewGroups: confirmed, async evaluateBlindFrames(p) {
           sizes.push(p.frames.length);
           const extra = sizes.length === 2;
           const observations = briefRequirements(long).flatMap(({ text, id }, i) => {
@@ -282,10 +282,22 @@ describe("Independent visual requirements", () => {
           return { ...response, observations };
         } },
       });
+      expect(result.verdict.coverage?.items).toHaveLength(7);
+      if (result.gatePassed) {
+        const reopened = await evaluateBlindVisualCritic({
+          manifest: { ...manifest, frames: originals }, evidenceBaseDir: baseDir, originalPrompt: long,
+          intent: { sourceRev }, experience: checked(plans), savedVerdict: result.verdict,
+          adapter: { modelId: "review", async evaluateBlindFrames() { throw Error("unexpected read"); } },
+        });
+        expect(reopened.reusedVerdict).toBe(true);
+        expect(reopened.gatePassed).toBe(true);
+      }
       return { sizes, passed: result.gatePassed };
     };
-    expect(await run(true)).toEqual({ sizes: [24,6], passed: true });
+    expect(await run(true)).toEqual({ sizes: [24,9], passed: true });
     expect(await run(false)).toEqual({ sizes: [24], passed: false });
+    expect(await run(true, false)).toEqual({ sizes: [24], passed: false });
+    expect(await run(true, true, true)).toEqual({ sizes: [24,9], passed: false });
   });
 });
 

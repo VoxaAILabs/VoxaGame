@@ -22,7 +22,7 @@ import {
 import { AcpCodingSession, BackgroundMediaJobManager, CodexCodingSession, CodexServerPool, HostMcpBridge, PiCodingSession } from "@pressmake/agent";
 import { MediaJobJournal, createRestrictedWorkspaceOps, encodePngRgba } from "@pressmake/core";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { StudioHost, loadCreationJobReceipt } from "@pressmake/studio-host";
+import { StudioHost, loadCreationJobReceipt, briefRequirements } from "@pressmake/studio-host";
 import {
   buildStageExecutionReceipt,
   checkSessionBinding,
@@ -303,6 +303,10 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
             defects: passed ? [] : [{ defectId: "street", severity: "blocker", dimension: "geometry_proportion",
               frameIds: ["Frame 1"], observedProblem: "Missing street lamps", regionHint: "Road",
               targetSlotOrModule: "street-lamps", reproducibleCheck: "Look at the street" }],
+            observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({
+              sourceId: id, quote: text, kind: "visual", status: "seen",
+              frames: ["Frame 1"], observation: "Road contours and foreground contrast",
+            })),
             unmetUserRequirements: passed ? [] : ["Street lamps"],
             decision: passed ? "visual_passed" : "needs_targeted_refinement",
           };
