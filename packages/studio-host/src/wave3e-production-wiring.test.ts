@@ -996,6 +996,8 @@ describe("Background refinement promotion", () => {
               if (req.repairFeedback) expect(req.repairFeedback.summary).toContain("33.3");
             }
             if (deep) {
+              expect(req.userPrompt).toContain('"iterationPlan"');
+              expect(req.userPrompt).toContain('"openIssues"');
               const source = await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8");
               expect(source).toContain("latest head");
               expect(req.userPrompt).toContain(builds.at(-1)!);
@@ -1231,6 +1233,9 @@ describe("Background refinement promotion", () => {
           // Both the playable baseline and the uncommitted working head precede author round one.
           const plateau = scenario === "head plateau";
           const rounds = plateau ? 2 : 6;
+          expect(receipt.iterationPlan?.next).toBe(plateau ? "revise" : "complete");
+          expect(receipt.iterationPlan?.observation?.artifactDigestHex).toBe(plateau
+            ? receipt.refinementDraft?.artifactDigestHex : receipt.checkpoint?.artifactDigestHex);
           expect(receipt.maxRefinementRounds).toBe(6);
           expect(authorBases, stage?.unmetNote).toEqual(Array(rounds).fill(1));
           expect(receipt.refinementRoundsCompleted).toBe(rounds);
@@ -1862,6 +1867,7 @@ describe("Production receipt and asset regressions", () => {
         effortMode: "auto" as const, maxAiRepairRounds: 0 };
       const first = await host.submitAgentTurn(request);
       expect(first.errorCode, first.errorMessage).toBe("PLAYTEST_REJECTED");
+      expect((await loadCreationJobReceipt(dir))?.iterationPlan?.attemptId).toBe(first.attemptId);
       expect(deadline.mock.results[0]?.value).toBeNull();
       const { candidateSourceRev, baseline } = first.failedDiagnosis!;
       expect(candidateSourceRev).toMatch(/^[0-9a-f]{64}$/);
@@ -1869,6 +1875,9 @@ describe("Production receipt and asset regressions", () => {
         resumeCandidateBaseline: baseline! });
       expect(resumed.committed, resumed.errorMessage).toBe(true);
       expect(resumed.revision?.revision).toBe(1);
+      const resumedPlan = (await loadCreationJobReceipt(dir))?.iterationPlan;
+      expect(resumedPlan?.attemptId).toBe(resumed.attemptId);
+      expect(resumedPlan?.observation?.artifactDigestHex).toBe(resumed.revision?.artifactDigestHex);
       expect(deadline.mock.calls[1]).toEqual(["bootstrap-playable", Number.POSITIVE_INFINITY, candidateSourceRev, undefined]);
       expect(deadline.mock.results[1]?.value).toBeNull();
     } finally {

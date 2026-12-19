@@ -85,6 +85,7 @@ import {
   type BlindVisualCriticFrame,
   type VisualCriticModelAdapter,
 } from "../../verification/visual-critic.js";
+import { startIterationPlan, observeIteration, iterationBrief } from "../../director/iteration-plan.js";
 import { sealRefinementDraft, type RefinementDraft } from "./refinement-draft.js";
 import {
   findNewLightingGap,
@@ -495,6 +496,8 @@ export async function submitAgentTurnOp(
         currentBase.revision > 0
           ? ctx.ledger.getRevision(ctx.project.projectId, currentBase.revision)
           : undefined;
+      const previous = recovery && req.resumeCandidateBaseline
+        ? (await CreationJobManager.load(ctx.canonicalWorkspaceDir))?.getReceipt() : undefined;
       const deep = await prepareDeepStageTurnRoutingOp({
         host,
         ctx,
@@ -535,6 +538,22 @@ export async function submitAgentTurnOp(
       });
       stageState.current = deep;
       const receipt = deep.manager.getReceipt();
+      if (isBlankOriginalCreate && !receipt.iterationPlan) {
+        const iterationPlan = startIterationPlan({
+          receipt, design: sealedConstraints, approved: initialApproved?.plan.directorSpec,
+          base: { attemptId, baseRevision: currentBase.revision, baseCasVersion: currentBase.casVersion,
+            baseSourceRev: currentBase.sourceRev },
+          recovery: previous && req.resumeCandidateBaseline ? { previous, baseline: req.resumeCandidateBaseline } : undefined,
+        });
+        if (iterationPlan) {
+          await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+            abortController.signal.throwIfAborted();
+            ctx.ledger.assertActiveLease(ctx.project.projectId, attemptId, workerEpoch);
+            if (ctx.activeCreationJob?.manager !== deep.manager) throw new LedgerConflictError("Plan owner changed");
+            await deep.manager.checkpoint({ iterationPlan });
+          });
+        }
+      }
       const spentUsd = receipt.totalEstimatedCostUsd ?? 0;
       const costBudgetExhausted =
         deep.router.budget.maxCostUsd !== undefined && spentUsd >= deep.router.budget.maxCostUsd;
@@ -964,6 +983,12 @@ export async function submitAgentTurnOp(
                   evidenceDir: evidenceOutDir,
                   evidence: structuredClone(proof),
                 });
+                const iteration = stageState.current?.manager.getReceipt().iterationPlan;
+                if (iteration) {
+                  const current = observeIteration(iteration, { sourceRev: preparedSource, evidence: proof, design,
+                    gaps: stageState.current?.manager.getReceipt().unmetRequirements ?? [] });
+                  result.summary += "\n" + iterationBrief(current);
+                }
                 result.summary += "\nFrozen playable checkpoint " + JSON.stringify(authorObservation(frozen, proof,
                   stageState.current?.manager.getReceipt().unmetRequirements ?? []));
               }
@@ -1076,6 +1101,10 @@ export async function submitAgentTurnOp(
               : input;
             lastRequest = input;
             stageState.current?.beginRun();
+            const iteration = stageState.current?.manager.getReceipt().iterationPlan;
+            if (iteration && isBlankOriginalCreate && !input.repairFeedback) {
+              stageInput.userPrompt += "\n" + iterationBrief(iteration);
+            }
             if (req.resumeCandidateBaseline && req.resumeFromCandidateSourceRev && stageState.current) {
               const previous = ctx.ledger.getCreationPointers(ctx.project.projectId, req.resumeCandidateBaseline.attemptId).playableCheckpoint;
               const proof = previous && ctx.ledger.getEvidence(previous.evidenceId);
@@ -1404,6 +1433,14 @@ export async function submitAgentTurnOp(
                 const proof = res.evidence ?? ctx.ledger.getEvidence(res.revision!.evidenceId);
                 if (!proof?.promotable || !res.publication || proof.artifactDigestHex !== res.revision!.artifactDigestHex) return;
                 await refreshCreationChecks(ctx, ownedJob, res.revision!, proof, res.publication.casVersion, res.attemptId, false, host.getMediaContext?.()?.mediaJobJournal);
+                const iteration = ownedJob.getReceipt().iterationPlan;
+                if (iteration) {
+                  const sourceRev = res.revision!.sourceRev;
+                  const design = await readDesignConstraintsFromSourceRev(ctx.store, sourceRev);
+                  await ownedJob.checkpoint({ iterationPlan: observeIteration(iteration, {
+                    sourceRev, evidence: proof, design, gaps: ownedJob.getReceipt().unmetRequirements,
+                  }) });
+                }
                 const stage = ownedJob.getReceipt().stageReceipts?.find(item => item.stage === "bootstrap-playable");
                 const completed = stage?.status === "completed" && stage.attemptId === res.attemptId &&
                   stage.artifactDigestHex === res.revision!.artifactDigestHex;
@@ -1610,6 +1647,9 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
           lockedRules: design.lockedRules, userHardConstraints: design.userHardConstraints,
           instructions: design.customInstructions, approvedPlan: design.directorSpecApproved ? design.directorSpec : undefined,
         },
+        ...(receipt.iterationPlan?.observation?.sourceRev === resumeSource &&
+          receipt.iterationPlan.observation.artifactDigestHex === baselineVerdict.artifactDigestHex
+          ? { iterationPlan: receipt.iterationPlan } : {}),
         ...(models ?? {}),
         keyFiles: files.slice(0, 96), availableSkills: skills.map(skill => skill.slug),
         unmetRequirements: baselineVerdict.unmetUserRequirements,
@@ -2152,6 +2192,13 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               if (canonicalJson(mergedUnmet) !== canonicalJson(currentUnmet)) {
                 await ownedJob.checkpoint({ unmetRequirements: mergedUnmet });
               }
+            }
+            const iteration = ownedJob.getReceipt().iterationPlan;
+            if (iteration && bestEvidence && !draft) {
+              await ownedJob.checkpoint({ iterationPlan: observeIteration(iteration, {
+                sourceRev: bestSourceRev, evidence: bestEvidence, verdict: bestVerdict, gaps: initialGaps,
+                complete: !compareHead && bestVerdict.decision === "visual_passed" && !initialGaps.length,
+              }) });
             }
             return ownedJob.recordVisualCriticVerdict(
               bestVerdict,
@@ -2807,7 +2854,14 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     : undefined;
                   await withProjectLock(async () => {
                     if (!makeGuard()) throw new LedgerConflictError("Refinement baseline changed");
+                    const iteration = ownedJob.getReceipt().iterationPlan;
+                    const design = iteration && draft && reviewDecision.replaceDraft
+                      ? await readDesignConstraintsFromSourceRev(ctx.store, draft.sourceRev) : undefined;
+                    if (!makeGuard()) throw new LedgerConflictError("Draft changed while recording plan");
                     await ownedJob.checkpoint({
+                      ...(iteration && draft && reviewDecision.replaceDraft ? { iterationPlan: observeIteration(iteration, {
+                        sourceRev: draft.sourceRev, evidence: draft.evidence, verdict: draft.verdict, design, gaps: feedbackGaps(),
+                      }) } : {}),
                       ...(nextPlan ? { targetedRefinementPlan: nextPlan } : {}),
                       ...(reviewDecision.replaceDraft && draft ? { refinementDraft: {
                         kind: draft.kind, sourceRev: draft.sourceRev, artifactDigestHex: draft.artifactDigestHex, authorRound,
@@ -3021,6 +3075,15 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       owns(bestRevision, bestCasVersion, bestArtifactDigestHex));
                   }
                   await refreshCreationChecks(ctx, ownedJob, finalRev, finalEv!, committedNewCas, commitRes!.attemptId, false, host.getMediaContext?.()?.mediaJobJournal);
+                  const iteration = ownedJob.getReceipt().iterationPlan;
+                  if (iteration && finalEv) {
+                    const design = await readDesignConstraintsFromSourceRev(ctx.store, bestSourceRev);
+                    const gaps = creationMachineGaps(ownedJob.getReceipt());
+                    if (!makeGuard()) throw new LedgerConflictError("Approved plan owner changed");
+                    await ownedJob.checkpoint({ iterationPlan: observeIteration(iteration, {
+                      sourceRev: bestSourceRev, evidence: finalEv, design, verdict: bestVerdict, gaps, complete: !gaps.length,
+                    }) });
+                  }
                   outcome = bestVerdict.decision;
                   completed = true;
                   await record("completed");
