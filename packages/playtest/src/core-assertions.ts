@@ -1541,11 +1541,10 @@ export function applyCanvasActionCadence(
 
 export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   const report = console.error.bind(console);
-  window.addEventListener?.("webglcontextlost", event =>
-    report("[WebGL context lost] " + (event.statusMessage || "webglcontextlost")), true);
   ${IN_PAGE_INSTALL_CONTACT_OBSERVER};
   const contexts = new WeakMap();
   const drawn = new WeakSet();
+  const unusedHidden = new WeakSet();
   const visibleDraws = new WeakSet();
   const drawSequence = new WeakMap();
   const pendingCaptures = new WeakMap();
@@ -1631,6 +1630,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
       if ((backend === "webgl" || backend === "webgl2") && !deviceLostCounts.has(canvas)) {
         deviceLostCounts.set(canvas, 0);
         try {
+          if (canvas.getClientRects?.().length === 0) unusedHidden.add(gl);
           canvas.addEventListener("webglcontextlost", () => {
             deviceLostCounts.set(canvas, (deviceLostCounts.get(canvas) ?? 0) + 1);
           }, false);
@@ -1687,6 +1687,9 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     if (actionTiming?.running && document.visibilityState === "hidden") actionTiming.invalid = true;
   });
   for (const proto of [window.WebGLRenderingContext?.prototype, window.WebGL2RenderingContext?.prototype]) {
+    for (const method of ["clear", "clearBufferfv", "clearBufferiv", "clearBufferuiv", "clearBufferfi", "blitFramebuffer"]) {
+      wrap(proto, method, gl => { unusedHidden.delete(gl); });
+    }
     wrap(proto, "getShaderParameter", (gl, [shader, status], value) => {
       if (status === gl.COMPILE_STATUS && value === false) {
         try { report("[Shader compile error] " + gl.getShaderInfoLog(shader)); } catch {}
@@ -1826,6 +1829,20 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     }
     return largest;
   };
+  window.addEventListener?.("webglcontextlost", event => {
+    // A capability check can create and discard a hidden, unused context.
+    // Keep the per-canvas loss counter even then. Always report visible or
+    // used surfaces, including offscreen passes, and fail closed on unknowns.
+    try {
+      const target = event.target;
+      const gl = contexts.get(target)?.context;
+      if (unusedHidden.has(gl) && !drawn.has(gl) && target.getClientRects().length === 0) {
+        const primary = selectGameplayCanvas();
+        if (primary && primary !== target && drawn.has(contexts.get(primary)?.context)) return;
+      }
+    } catch {}
+    report("[WebGL context lost] " + (event.statusMessage || "webglcontextlost"));
+  }, true);
   Object.defineProperty(window, "__pmBeginActionTiming", { value: ({ seed, sceneId, tick }) => {
     const context = contexts.get(selectGameplayCanvas())?.context;
     if (context && !actionTiming) actionTiming = { context, running: true, seed, sceneId, tick };

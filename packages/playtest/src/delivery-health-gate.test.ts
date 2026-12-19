@@ -764,6 +764,29 @@ describe("Playwright real-browser delivery crash guard & dark-scene control", ()
     }
   }, 45_000);
 
+  it("keeps a lost visible auxiliary surface or hidden render pass fatal beside a healthy canvas", async () => {
+    for (const hidden of [false, true]) {
+      const root = await mkdtemp(path.join(os.tmpdir(), "pm-dhg-secondary-"));
+      tempDirs.push(root);
+      const content = makeFixtureHtml({ mode: "dark-nocturnal" }).replace("</body>", `<script>
+        const layer = document.createElement("canvas");
+        layer.style.cssText = "position:absolute;left:0;top:0;width:64px;height:64px;display:${hidden ? "none" : "block"}";
+        document.body.appendChild(layer);
+        const gl = layer.getContext("webgl");
+        if (!gl) throw new Error("WebGL required by the lost surface control");
+        if (${hidden}) gl.clear(gl.COLOR_BUFFER_BIT);
+        layer.dispatchEvent(new Event("webglcontextlost"));
+      </script></body>`);
+      const artifact = await buildMultiFileArtifact(root, [{ path: "index.html", content, contentType: "text/html; charset=utf-8" }]);
+      const ev = await new PlaywrightPlaytestRunner().run({
+        artifact, profile: SMOKE_PROFILE, seed: 42, startSceneId: "arena-main",
+        evidenceOutputDir: path.join(root, "evidence"), fastSmoke: true,
+      });
+      expect(ev.promotable).toBe(false);
+      expect(ev.consoleErrors.join("\n")).toContain("[WebGL context lost]");
+    }
+  });
+
   it("protects the existing playable build across round-1 self-repair promotion and 2-round failure rollback", async () => {
     const runner = new PlaywrightPlaytestRunner();
     const playableV1 = { revision: 1, label: "playable-v1-dark-arena" };
