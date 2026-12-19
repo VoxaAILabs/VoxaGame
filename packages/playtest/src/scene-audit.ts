@@ -1,5 +1,6 @@
 import {
   ModelSurfaceEvidenceSchema,
+  PartStudySchema,
   SceneAuditViewportReportSchema,
   normalizeSceneAuditArtStyle,
   normalizeSceneAuditViewportReport,
@@ -11,6 +12,7 @@ import {
   type ViewportId,
   type WheelRotationEvidence,
 } from "@pressmake/protocol";
+import { STUDY_SUBMITTED_PARTS } from "./part-study.js";
 
 /** Supplemental trace evidence. Only bounded data from the selected capture crosses the host boundary. */
 export function parseRenderObservation(raw: unknown) {
@@ -79,10 +81,12 @@ export function parseSceneAuditViewportReport(
   if (!raw || typeof raw !== "object") return undefined;
   const record = raw as Record<string, unknown>;
   const surfaces = ModelSurfaceEvidenceSchema.safeParse(record.modelSurfaces);
+  const study = record.probeDetected === true && PartStudySchema.safeParse(record.partStudy);
   const shading = SceneAuditViewportReportSchema.shape.shadingSample.safeParse(record.shadingSample);
   const parsed = SceneAuditViewportReportSchema.safeParse({
     ...(shading.success && shading.data ? { shadingSample: shading.data } : {}),
     ...(surfaces.success && surfaces.data.length ? { modelSurfaces: surfaces.data } : {}),
+    ...(study && study.success ? { partStudy: study.data } : {}),
     schemaVersion: 2,
     ...(viewportId ? { viewportId } : record.viewportId ? { viewportId: record.viewportId } : {}),
     probeDetected: Boolean(record.probeDetected),
@@ -179,6 +183,27 @@ const RESOLVE_SCENE_PROBE = String.raw`const resolveProbe = () => {
     return null;
   };`;
 
+/** Caller marks the gameplay canvas for this capture. No traversal or fresh render
+ * if the marked context or the completed draw list is unavailable. */
+export function inPagePartStudy(point?: { x: number; y: number }): string {
+  const focus = point && [point.x, point.y].every(v => Number.isFinite(v) && v >= 0 && v <= 1)
+    ? JSON.stringify({ x: point.x, y: point.y }) : "null";
+  return String.raw`(() => {
+    try {
+      ${RESOLVE_SCENE_PROBE}
+      const entry = resolveProbe();
+      const gl = entry && window.__pmGetGameplayAuditContext?.(entry);
+      if (!gl) return null;
+      const active = entry.renderer?.activeRenderer;
+      const renderer = active?.isWebGLRenderer && active.getContext?.() === gl &&
+        active.domElement === entry.renderer.domElement ? active : entry.renderer;
+      return ${STUDY_SUBMITTED_PARTS}(entry, renderer, renderer?.renderLists?.get(entry.scene,0), ${focus});
+    } catch { return null; }
+  })()`;
+}
+
+export const IN_PAGE_PART_STUDY_FN = inPagePartStudy();
+
 /** Read only the submitted world pose, inside the canvas probe's identity check.
  * Do not force matrix updates, render a new view or touch the live camera. */
 export const IN_PAGE_READ_CAMERA_FN = String.raw`(() => {
@@ -255,6 +280,8 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   // renderer cannot supply evidence for the marked gameplay frame.
   const renderList = renderer?.renderLists?.get(scene, 0);
   if (renderList && !(renderList.opaque.length || renderList.transmissive.length || renderList.transparent.length)) return empty();
+  // Capture the submitted list before the existing lighting comparison replaces it.
+  const partStudy = ${STUDY_SUBMITTED_PARTS}(entry, renderer, renderList, null);
   const camera = entry.camera || null;
   const roleTags = entry.roleTags || null;
 
@@ -1871,6 +1898,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
     environmentActive: Boolean(scene.environment && scene.environmentIntensity !== 0),
     contactShadowObserved,
     ...(modelSurfaces.length ? { modelSurfaces } : {}),
+    ...(partStudy ? { partStudy } : {}),
     shadingSample: { custom, bakedOrTextured, ...(interiorGradientRatio === undefined ? {} : { interiorGradientRatio }) },
     roughnessLayers: roughnessLayers.size,
     visibleModelHashes: Array.from(visibleModelHashes),
