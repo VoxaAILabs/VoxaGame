@@ -1448,10 +1448,17 @@ export class CreationJobManager {
   }
 
   async recordVerifiedEdit(revision: number, passed: boolean) {
+    // Old completed receipts can name their own publication without identifying
+    // an author lease. A later edit must not inherit that creation timeline.
+    const unbound = !this.receipt.initialAttemptId && !this.receipt.checkpoint &&
+      !this.receipt.iterationPlan && !this.receipt.stageReceipts?.some(stage => stage.attemptId) &&
+      !this.receipt.runs?.some(run => run.attemptId);
     const { checkpoint: _old, deliverableRevision: _prior, targetedRefinementPlan: _plan,
+      refinementRetryRunId: _retry,
       refinementDraft: _private, iterationPlan: _iteration, pausedAtIso: _pause, latestCriticVerdictHash: _verdict, ...job } = this.receipt;
     this.receipt = await saveCreationJobReceipt(this.projectDir, {
-      ...job, stage: "stopped_with_gaps", paused: false, activeDraftRevision: revision, updatedAt: timestamp(),
+      ...job, stage: "stopped_with_gaps", paused: false,
+      activeDraftRevision: unbound ? job.activeDraftRevision : revision, updatedAt: timestamp(),
       endedAtIso: job.endedAtIso ?? timestamp(), visualReviewStatus: passed ? "visual_passed" : "pending_visual_review",
       playabilityVerified: true, unmetRequirements: [], openDefects: [],
     });
@@ -1535,6 +1542,22 @@ export class CreationJobManager {
         }),
       opts,
     );
+  }
+
+  /** The caller has rechecked the ledger, files, permissions and limits under the writer lock. */
+  async claimRefinementRetry(runId: string) {
+    const now = timestamp();
+    return this.runGuardedMutation(job => {
+      if (job.stage !== "stopped_with_gaps" || job.runs?.at(-1)?.runId !== runId || job.refinementRetryRunId === runId) {
+        throw new Error("Refinement retry is no longer current");
+      }
+      return CreationJobReceiptSchema.parse({
+        ...job, stage: "refining", refinementRetryRunId: runId,
+        pausedMs: (job.pausedMs ?? 0) + Math.max(0, Date.parse(now) - Date.parse(job.endedAtIso ?? job.updatedAt)),
+        endedAtIso: undefined, updatedAt: now,
+        unmetRequirements: job.unmetRequirements.filter(reason => reason !== "refinement_author_failed"),
+      });
+    }, {});
   }
 
   async resumeJob(opts: CreationJobMutationGuard = {}): Promise<CreationJobReceipt | null> {

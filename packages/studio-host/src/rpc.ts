@@ -397,6 +397,7 @@ export type PauseCreationJobRequest = z.infer<typeof PauseCreationJobRequestSche
 
 export const ResumeCreationJobRequestSchema = z
   .object({
+    retryRunId: z.string().min(1).max(128).optional(),
     ...ProjectSessionFields,
     jobId: z.string().trim().min(1).max(120).optional(),
     turnToken: z.string().min(1).max(128).optional(),

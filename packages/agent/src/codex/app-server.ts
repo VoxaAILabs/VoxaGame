@@ -1,3 +1,4 @@
+import { darwinUserTempDir } from "@pressmake/core";
 import { settleProcessGroup } from "../settle-process-group.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -78,21 +79,36 @@ function directoryState(dir: string | undefined, privateTemp = false): Directory
 // Seatbelt's :minimal can read /private/tmp (including the /tmp alias).
 // Use a private parent outside both that tree and any explicit grant or
 // denial, so only the root read ceiling can account for the failed read.
-function canaryParent({ temp, cwd, grants }: ExecutionPolicy): string {
+export class CodexProbeLocationError extends CodexCompatibilityError {
+  constructor() { super("No private location available for the Codex isolation probe."); }
+}
+
+async function createCanaryDirectory({ temp, cwd, grants }: ExecutionPolicy): Promise<string> {
   const parent = path.dirname(temp);
-  if (process.platform === "win32") return parent;
+  const windows = process.platform === "win32";
   const roots = Object.keys(grants.filesystem).filter(path.isAbsolute);
   const eligible = (dir: string) =>
     !/^\/(?:private\/)?tmp(?:\/|$)/.test(dir) && dir !== os.homedir() &&
     !roots.some(root => dir === root || dir.startsWith(root + path.sep)) &&
     directoryState(dir, true) === "ready";
-  // Both lease paths have already passed the canonical directory check.
-  if (eligible(parent)) return parent;
-  const run = path.dirname(cwd);
-  if (eligible(run)) return run;
-  const fallback = realpathSync.native(resolveHealthyTempDir({}, { preferPrivate: true }));
-  if (eligible(fallback)) return fallback;
-  throw new CodexCompatibilityError("No private location available for the Codex isolation probe.");
+  // A healthy inherited path may still be readable under :minimal. Query
+  // Darwin independently before the generic fallback, and recheck the leaf.
+  const candidates = windows ? [() => parent] : [() => parent, () => path.dirname(cwd),
+    () => darwinUserTempDir(true), () => realpathSync.native(resolveHealthyTempDir({}, { preferPrivate: true }))];
+  for (const candidate of candidates) {
+    let probe: string | undefined;
+    try {
+      const dir = candidate();
+      if (!dir || (!windows && !eligible(dir))) continue;
+      probe = await mkdtemp(path.join(dir, ".pm-probe-"));
+      if (!windows && (!eligible(probe) || directoryState(dir, true) !== "ready")) throw new CodexProbeLocationError();
+      await writeFile(path.join(probe, "outside"), "private", { mode: 0o600, flag: "wx" });
+      return probe;
+    } catch {
+      if (probe) await rm(probe, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+  throw new CodexProbeLocationError();
 }
 
 export interface CodexProcessDiagnostic {
@@ -445,9 +461,8 @@ export class CodexAppServer {
       }
       let canary: string | undefined;
       if (policy.refinement) {
-        canaryDir = await mkdtemp(path.join(canaryParent(policy), ".pm-probe-"));
+        canaryDir = await createCanaryDirectory(policy);
         canary = path.join(canaryDir, "outside");
-        await writeFile(canary, "private", { mode: 0o600, flag: "wx" });
       }
       signal.throwIfAborted();
       const target = sibling ?? this;

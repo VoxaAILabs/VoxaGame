@@ -1,3 +1,4 @@
+import { IsolatedDraft } from "./isolated-draft.js";
 import { diagnoseRepair, diagnosticTask, readAdvice } from "./repair-diagnosis.js";
 import { consultRepair } from "./repair-assistance.js";
 import { codexAccountIdentity, matchesCodexDefault, RepairProgress, repairHandoff, type CodexRepairContext } from "./repair.js";
@@ -8,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   assertNoSymlinkPath,
+  authorDraftInbox,
   copyFileCowOrStream,
   copyTrackedWorkspace,
   createRestrictedWorkspaceOps,
@@ -57,6 +59,7 @@ import {
   CODEX_MEMORY_ISOLATION_VERSION,
   CodexAppServer,
   CodexRpcError,
+  CodexProbeLocationError,
   asRecord,
   requireCodexIsolatedWorkspaceSandbox,
   requireCodexReadOnlySandbox,
@@ -185,6 +188,11 @@ async function syncTrackedWorkspace(
     listTrackedSourceFiles(sourceWorkspace, signal),
     listTrackedSourceFiles(targetRoot, signal),
   ]);
+  // Validate the entire file set before deleting or replacing a staging file.
+  for (const name of srcFiles) {
+    const stat = await lstat(await resolveWorkspacePath(sourceWorkspace, name));
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error("Unexpected link in isolated workspace");
+  }
   const srcSet = new Set(srcFiles);
   const dstSet = new Set(dstFiles);
   for (const rel of dstFiles) {
@@ -785,7 +793,11 @@ export class CodexCodingSession implements CodingSession {
     let isolatedWsForCleanup: string | null = null;
     let syncedBackOnSuccess = false;
     const inFlightCallbacks = new Set<Promise<unknown>>();
-    const emit = (ev: RuntimeEvent) => onEvent?.(ev);
+    let draft: IsolatedDraft | undefined;
+    const emit = (ev: RuntimeEvent) => {
+      draft?.observe(ev);
+      onEvent?.(ev);
+    };
 
     try {
       if (attemptAbort.signal.aborted) {
@@ -848,6 +860,8 @@ export class CodexCodingSession implements CodingSession {
         realIsolatedWs = await realpath(isolatedWorkspace);
         if (needsSyncBack) {
           isolatedWsForCleanup = realIsolatedWs;
+          const inbox = authorDraftInbox(request.workspaceDir);
+          if (inbox) draft = new IsolatedDraft(realIsolatedWs, request.workspaceDir, inbox, attemptAbort.signal);
         }
       }
 
@@ -1480,6 +1494,7 @@ export class CodexCodingSession implements CodingSession {
               this.probeFailures.push(reason.slice(0, 500));
               await poolLease.release(false);
               attemptAbort.signal.throwIfAborted();
+              if (err instanceof CodexProbeLocationError) throw err;
               if (retry) throw new Error("Codex preflight failed: " + this.probeFailures.join(" -> "));
               if (repair) await repair.verifyDraft();
               poolLease = await acquire();
@@ -2065,6 +2080,8 @@ export class CodexCodingSession implements CodingSession {
         provider: "codex-cli",
         modelId,
         snapshot: await this.exportSnapshot(),
+        ...(refinement && !cancelled && err instanceof CodexProbeLocationError && !attempt.threadId
+          ? { refinementBlocker: "codex_isolation_unavailable" as const } : {}),
         ...(cancelled ? {} : { errorMessage: forbiddenTool ? "forbidden_tool_item" : failure }),
       };
     } finally {
@@ -2079,14 +2096,16 @@ export class CodexCodingSession implements CodingSession {
         if (poolLease) await poolLease.release(serverHealthyForPool);
         else await attempt.server?.stop();
       } catch (error) { processError = error; }
-      // On cancel/failure in `isolated-copy` mode, sync already-written files back AFTER the
-      // Codex process and all dynamic tool callbacks have fully stopped so Orchestrator can seal them.
-      if (needsSyncBack && !syncedBackOnSuccess && isolatedWsForCleanup && !serverHealthyForPool) {
+      await draft?.close();
+      // With a draft lease, cancellation can interrupt a multi-file tool. Recover only a
+      // complete private batch, never the interrupted writer's live tree.
+      const recovery = draft ? draft.latest : isolatedWsForCleanup;
+      if (needsSyncBack && !syncedBackOnSuccess && recovery && !serverHealthyForPool) {
         const cleanupAc = new AbortController();
         const cleanupTimer = setTimeout(() => cleanupAc.abort(), 10_000);
         cleanupTimer.unref?.();
         try {
-          await syncTrackedWorkspace(isolatedWsForCleanup, request.workspaceDir, cleanupAc.signal);
+          await syncTrackedWorkspace(recovery, request.workspaceDir, cleanupAc.signal);
         } catch {
           // Best-effort partial progress preservation; never mask primary outcome.
         } finally {

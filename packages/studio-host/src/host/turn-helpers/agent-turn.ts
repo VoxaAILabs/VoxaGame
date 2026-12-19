@@ -86,7 +86,7 @@ import {
   type VisualCriticModelAdapter,
 } from "../../verification/visual-critic.js";
 import { startIterationPlan, observeIteration, iterationBrief } from "../../director/iteration-plan.js";
-import { experienceReviewOptions, readExperience, appendExperienceImages, type CheckedExperience } from "./experience-review.js";
+import { experienceReviewOptions, readExperience, supplementControlReview, appendExperienceImages, type CheckedExperience } from "./experience-review.js";
 import { buildAssetReview } from "./asset-review.js";
 import { sealRefinementDraft, type RefinementDraft } from "./refinement-draft.js";
 import {
@@ -1585,6 +1585,7 @@ export async function submitAgentTurnOp(
 }
 
 type ReviewOptions = Parameters<typeof submitAgentTurnOp>[2] & {
+  retryRunId?: string;
   authorSummary?: string;
   referenceImages?: SubmitAgentTurnRequest["userAttachments"];
   selectedObject?: SubmitAgentTurnRequest["selectedObject"];
@@ -1710,6 +1711,17 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
       selectedObject: draft ? undefined : assignments?.selectedObject, stageScreenshotDataUrl,
     });
     userAttachments.push(...review.crops);
+    if (assignments?.retryRunId && !draft && baselineEvidence &&
+        receipt.runs?.at(-1)?.runId === assignments.retryRunId) {
+      const authorized = () => current() && remaining() > 0;
+      try {
+        experience = await supplementControlReview(host, ctx, rev, baselineEvidence, design, experience, signal, authorized);
+      } catch {
+        // Diagnostic replay is optional. Never turn a missing result into evidence of success.
+        signal.throwIfAborted();
+      }
+      if (!authorized()) throw new LedgerConflictError("Refinement grant expired");
+    }
     const replay = experience?.artifactDigestHex === baselineVerdict.artifactDigestHex
       ? appendExperienceImages(experience, userAttachments, frames) : undefined;
     const prompt = buildRefinementTurnPrompt({
@@ -1880,6 +1892,10 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
   ownedJob: CreationJobManager, turnOpts?: ReviewOptions) {
   const receipt = ownedJob.getReceipt();
   const checkpoint = receipt.checkpoint;
+  // A claimed retry cannot be started by a project-open callback after a crash.
+  if (receipt.refinementRetryRunId && receipt.refinementRetryRunId !== turnOpts?.retryRunId) return;
+  if (!turnOpts?.retryRunId && receipt.stageReceipts?.some(stage => stage.stage === "targeted-refinement" &&
+      (stage.status === "running" || stage.status === "failed") && stage.refinementDispatch)) return;
   if (!checkpoint || receipt.paused || ctx.backgroundReview ||
       receipt.projectId !== ctx.project.projectId || host.getActiveProject() !== ctx) return;
   const projectId = receipt.projectId;
@@ -1987,6 +2003,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
         ...(stage === "visual-critic" && status === "completed" ? { actualModelId: modelId, actualProviderId: providerId } : {}),
         ...(authorReceipt ? {
           attemptId: authorReceipt.attemptId, runId: authorReceipt.runId,
+          ...(authorReceipt.refinementDispatch ? { refinementDispatch: authorReceipt.refinementDispatch } : {}),
           assignedModelId: authorReceipt.assignedModelId, assignedProviderId: authorReceipt.assignedProviderId,
           actualModelId: authorReceipt.actualModelId, actualProviderId: authorReceipt.actualProviderId,
           inputTokens: authorReceipt.inputTokens, outputTokens: authorReceipt.outputTokens,
@@ -1997,6 +2014,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           ...(authorReceipt.continuity ? { continuity: authorReceipt.continuity } : {}),
         } : {}),
         ...(stage === "targeted-refinement" ? { estimatedCostUsd: spent } : {}),
+        ...(stage === "targeted-refinement" && status === "running" && !authorReceipt &&
+          failureOutcome === "refinement_author_failed" ? { refinementDispatch: "unconfirmed" as const } : {}),
         ...(unmetNote ? { unmetNote: truncateCreationDiagnostic(unmetNote) } : {}),
         ...(outcome ? { outcome } : {}), updatedAtIso: new Date().toISOString(),
         wallTimeMs: Date.now() - stageStarted, artifactDigestHex: ownedJob.getReceipt().checkpoint!.artifactDigestHex,
@@ -2044,7 +2063,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
       const activeGateMode =
         projectPolicy?.profile.visualGateMode ?? res.evidence?.visualGateMode;
       const working = ctx.ledger.workingHeadForReview(projectId, checkpoint.attemptId, rev, checkpoint.casVersion);
-      const head = working && await hasAuthorChanges(ctx.store, rev.sourceRev, working) ? working : null;
+      const head = !turnOpts?.retryRunId && working && await hasAuthorChanges(ctx.store, rev.sourceRev, working) ? working : null;
       if (paused && receipt.refinementDraft?.sourceRev === paused.draft.sourceRev &&
           paused.scope === feedbackScope(receipt) && receipt.refinementDraft.baselineSourceRev === rev.sourceRev) {
         await ctx.store.verifySealedSource(paused.draft.sourceRev, abortController.signal);
@@ -2218,6 +2237,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           // original working head and media policy permissions throughout the review.
           const reviewCurrent = () =>
             permissions === mediaPermissionDigest(ctx.project.mediaPolicy) &&
+            (!turnOpts?.retryRunId || permissions === mediaPermissionDigest(ctx.ledger.getProject(projectId)?.mediaPolicy)) &&
             (!head ||
               bestRevision !== checkpoint.revision ||
               ctx.ledger.workingHeadForReview(projectId, checkpoint.attemptId, rev, bestCasVersion) === head);
@@ -2486,11 +2506,17 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     authorReceipt = {
                       status: settledAuthor(run) ? "pending" : "failed", wallTimeMs: Date.now() - stageStarted,
                       updatedAtIso: new Date().toISOString(), ...provisional, stage, attemptId: run.attemptId, repairIndex,
+                      ...(settledAuthor(run) ? {} : { refinementDispatch: run.refinementBlocker ?? "unconfirmed" }),
                       assignedProviderId: provisional?.assignedProviderId ?? run.stageAssignment?.providerId ?? run.provider,
                       assignedModelId: provisional?.assignedModelId ?? run.stageAssignment?.modelId ?? run.modelId,
                       actualProviderId: run.provider, actualModelId: run.modelId, inputTokens: run.inputTokens,
                       outputTokens: run.outputTokens, estimatedCostUsd: run.costUsd,
                     };
+                    if (run.refinementBlocker && !run.cancelled) {
+                      authorReceipt.runId ??= randomUUID();
+                      authorReceipt.stepCount ??= 0;
+                      authorReceipt.unmetNote = run.errorMessage;
+                    }
                     if (changedAfterHandoff || rejected || !settledAuthor(run)) {
                       authorReceipt.status = "failed";
                       unmetNote = changedAfterHandoff ? "Private source changed after author handoff." :

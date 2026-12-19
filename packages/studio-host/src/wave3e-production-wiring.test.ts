@@ -705,6 +705,7 @@ describe("Background refinement promotion", () => {
     "prepared build failure", "head edit", "head pause", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
     "head paced", "head missing timing", "head slow", "head required fps", "head fixed fps", "head split fps",
     "head preempt", "head revoked", "head budget", "head experience", "head lighting", "head lighting unresolved", "head lighting shader", "head lighting stale", "head cycle", "head recapture", "head slow tie",
+    "probe retry", "probe revoked", "probe superseded", "probe unknown", "probe exhausted",
     "head unchanged", "head win", "head loss", "head invalid", "head drift", "head before return",
     "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline",
     "single regression", "hard gap only", "timeout", "invalid frames", "invalid candidate review",
@@ -991,7 +992,7 @@ describe("Background refinement promotion", () => {
         codingSessionFactory: ({ produceStageAsset, initialSnapshot, playtestCandidate, playSession }) => {
           const session = makeMockSession();
           return { ...session, async run(req) {
-            if (preempt && req.baseRevision && !req.stageRouting?.isolatedRefinement) {
+            if ((preempt || scenario === "probe superseded") && req.baseRevision && !req.stageRouting?.isolatedRefinement) {
               expect(req.userPrompt).not.toContain("iterationPlan");
               const main = path.join(req.workspaceDir, "src/main.ts");
               await writeFile(main, await readFile(main, "utf8") + "\nconsole.info('creator change');");
@@ -1042,6 +1043,19 @@ describe("Background refinement promotion", () => {
             }
             if (scenario === "head pause") expect(req.baseSourceRev).toBe(pausedSource);
             authorBases.push(req.baseRevision!);
+            if (scenario.startsWith("probe ")) {
+              const blocked = authorBases.length === 1 && scenario !== "probe unknown";
+              const diagnostic = "No private location available for the Codex isolation probe.";
+              return { attemptId: req.attemptId, disposition: "failed", settled: false, cancelled: false,
+                ...(blocked ? { refinementBlocker: "codex_isolation_unavailable" as const } : {}),
+                finalText: "", errorMessage: diagnostic, provider: "codex-cli", modelId: "unknown",
+                inputTokens: 0, outputTokens: 0, costUsd: 0, snapshot: await session.exportSnapshot(),
+                stageReceipt: StageExecutionReceiptSchema.parse({
+                  stage: "targeted-refinement", status: "failed", assignedProviderId: "codex-cli",
+                  assignedModelId: "fixture", wallTimeMs: 20, runId: "probe-" + authorBases.length,
+                  stepCount: 0, unmetNote: diagnostic, updatedAtIso: new Date().toISOString(),
+                }) };
+            }
             if (preempt) {
               entered();
               if (!req.signal?.aborted) await new Promise<void>(resolve => req.signal!.addEventListener("abort", () => resolve(), { once: true }));
@@ -1265,6 +1279,43 @@ describe("Background refinement promotion", () => {
         }
         const receipt = (await loadCreationJobReceipt(dir))!;
         const stage = receipt.stageReceipts!.find(r => r.stage === "targeted-refinement");
+        if (scenario.startsWith("probe ")) {
+          expect(stage?.outcome).toBe("refinement_author_failed");
+          expect(authorBases).toEqual([1]);
+          const retry = { ...ids, jobId: receipt.jobId, retryRunId: stage!.runId! };
+          if (scenario === "probe unknown") {
+            expect((await host.getCreationJobProgress(ids))?.resumable).toBe(false);
+            expect((await host.resumeCreationJob(retry)).ok).toBe(false);
+            return;
+          }
+          expect(pushes.at(-1)).toMatchObject({ terminal: true, hasOwner: false, resumable: true,
+            refinementBlocker: "codex_isolation_unavailable" });
+          await host.closeProject();
+          const reopened = await host.openProject({ projectDir: dir, autoBootstrapV1: false });
+          retry.projectSessionId = reopened.projectSessionId;
+          await host.awaitCreationReview();
+          expect(authorBases).toEqual([1]);
+          expect((await host.resumeCreationJob({ ...retry, retryRunId: "stale" })).ok).toBe(false);
+          if (scenario === "probe revoked") {
+            const ctx = host["requireProject"]();
+            ctx.ledger.setCreatorMediaPolicy(ctx.project.projectId, creationMediaPolicy("No reference images"), 1);
+          } else if (scenario === "probe superseded") {
+            const edit = await host.submitAgentTurn({ projectId: ids.projectId, projectSessionId: reopened.projectSessionId,
+              expectedRevision: 1, expectedCasVersion: 1, prompt: "Change the display title" });
+            expect(edit.committed, edit.errorMessage).toBe(true);
+          } else if (scenario === "probe exhausted") {
+            Object.assign(host["opsCtx"], { maxVisualRefinementRounds: 0 });
+          }
+          const responses = await Promise.all([host.resumeCreationJob(retry), host.resumeCreationJob(retry)]);
+          const expected = scenario === "probe retry" ? 1 : 0;
+          expect(responses.filter(r => r.ok)).toHaveLength(expected);
+          await host.awaitCreationReview();
+          expect(authorBases).toHaveLength(1 + expected);
+          expect((await host.resumeCreationJob(retry)).ok).toBe(false);
+          expect(reviewSizes).toHaveLength(1);
+          expect(commits).toHaveLength(0);
+          return;
+        }
         if (revoked || budget) {
           expect(authorBases).toEqual(budget ? [1] : []);
           expect(commits).toHaveLength(0);

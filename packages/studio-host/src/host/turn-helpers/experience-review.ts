@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, rm } from "node:fs/promises";
+import path from "node:path";
 import { readReviewMedia } from "@pressmake/playtest/kernel";
-import { sanitizeLocalPathsForStorage } from "@pressmake/core";
+import { buildPlaytestProfileWithDesignProbes, createTempWorkspace, sanitizeLocalPathsForStorage } from "@pressmake/core";
 import {
-  REFINEMENT_IMAGE_TARGET, mediaBlocked, PlaytestEvidenceSchema, UserPromptImageAttachmentSchema,
+  ExperienceReviewViewSchema, canonicalJson, type RevisionRecord, REFINEMENT_IMAGE_TARGET, mediaBlocked, PlaytestEvidenceSchema, UserPromptImageAttachmentSchema,
   type DesignConstraints, type ExperienceReviewRequest, type ExperienceReviewView,
   type PlaytestEvidence, type UserPromptImageAttachment,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { numberedReplayFrames } from "../../verification/visual-critic.js";
-import type { OpenProjectSession } from "../types.js";
+import type { OpenProjectSession, StudioHostOpsContext } from "../types.js";
 
 type ReviewContext = Pick<OpenProjectSession, "activeCreationJob" | "project">;
 
@@ -123,6 +125,63 @@ export async function readExperience(
   }
   signal.throwIfAborted();
   return checked;
+}
+
+const controlAspect: string = "concurrency";
+
+/** A legacy keyboard action paired with a named touch control may have another
+ * desktop binding. Only the executor can establish that mapping from a live page. */
+export function missingControlReview(ev: PlaytestEvidence, supported = Object.hasOwn(ExperienceReviewViewSchema.shape, controlAspect)) {
+  const probe = ev.experienceProbe;
+  if (!supported || !probe?.metric || !ev.environments.some(env => env.viewportId === "desktop")) return false;
+  const desktop = ev.experienceReview?.views.find(view => view.viewportId === "desktop");
+  if (desktop?.findings.some(f => f.aspect === controlAspect)) return false;
+  const tap = probe.mobile[0];
+  return "concurrent" in probe || probe.desktop.some(step => step.type === "chord" && step.codes.length > 1) ||
+    (probe.desktop.length === 1 && probe.desktop[0]?.type === "key" &&
+      probe.mobile.length === 1 && tap?.type === "tap" && "target" in tap.at);
+}
+
+/** Supplemental author feedback only. Never replace the baseline evidence, the
+ * saved visual verdict, or the images and timing used to adjudicate it. */
+export async function supplementControlReview(host: StudioHostOpsContext, ctx: OpenProjectSession,
+  revision: RevisionRecord, ev: PlaytestEvidence, design: DesignConstraints | null | undefined,
+  previous: CheckedExperience | undefined, signal: AbortSignal, current: () => boolean): Promise<CheckedExperience | undefined> {
+  const request = experienceReviewOptions(ctx, design).experienceReviewRequest;
+  const policy = ctx.ledger.getProjectPolicy(ctx.project.projectId);
+  if (!request || !policy || !current() || signal.aborted || !missingControlReview(ev) ||
+      ev.artifactDigestHex !== revision.artifactDigestHex || !ctx.project.mediaPolicy ||
+      mediaBlocked(ctx.project.mediaPolicy, "local")) return previous;
+  const profile = buildPlaytestProfileWithDesignProbes(policy.profile, design);
+  if (!profile.experienceProbe || canonicalJson(profile.experienceProbe) !== canonicalJson(ev.experienceProbe)) return previous;
+  const root = await createTempWorkspace("pm-controls-");
+  try {
+    const artifact = await host.loadVerifiedBuiltArtifact(ctx, revision, { signal });
+    if (artifact.artifactDigestHex !== ev.artifactDigestHex || !current()) return previous;
+    const evidenceOutputDir = path.join(root, "ev");
+    await mkdir(evidenceOutputDir, { mode: 0o700 });
+    signal.throwIfAborted();
+    if (!current()) return previous;
+    const local = { ...request, audio: "unavailable" as const };
+    const result = await host.playtest.run({
+      artifact, profile, seed: ev.seed, startSceneId: ev.startSceneId, signal,
+      experienceReviewRequest: local, evidenceBaseDir: root, evidenceOutputDir,
+    });
+    if (!current() || result.artifactDigestHex !== ev.artifactDigestHex || result.seed !== ev.seed ||
+        result.startSceneId !== ev.startSceneId || result.testSuiteVersion !== host.playtest.suiteVersion ||
+        !result.experienceProbe || canonicalJson(result.experienceProbe) !== canonicalJson(ev.experienceProbe)) return previous;
+    const fresh = await readExperience(result, root, local, signal);
+    const view = fresh?.views.find(v => v.viewport === "desktop");
+    const findings = view?.findings.filter(f => f.aspect === controlAspect);
+    if (!fresh || !view || !findings?.length || !current()) return previous;
+    if (!previous) return fresh;
+    const views = previous.views.map(v => v.viewport === "desktop"
+      ? { ...v, findings: [...v.findings, ...findings] } : v);
+    if (!views.some(v => v.viewport === "desktop")) views.push({ ...view, findings });
+    return { ...previous, views, issues: [...previous.issues, ...fresh.issues.filter(s => s.startsWith("desktop " + controlAspect + " "))] };
+  } finally {
+    await rm(root, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /** Keep original views, references and details

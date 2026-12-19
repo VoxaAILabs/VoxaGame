@@ -3581,6 +3581,18 @@ export class LocalLedger {
     return head.sourceRev;
   }
 
+  /** Corroborate a blocked refinement against the published author's independent records. */
+  matchesUnstartedRefinement(projectId: string, attemptId: string, runAt: string, stoppedAt: string) {
+    const latest = this.db.prepare(`SELECT attempt_id, category, provider, model, input_tokens, output_tokens,
+      cost_usd, succeeded, created_at FROM cost_ledger WHERE project_id=? ORDER BY rowid DESC LIMIT 1`).get(projectId);
+    const lastAttempt = this.db.prepare("SELECT attempt_id FROM attempts WHERE project_id=? ORDER BY rowid DESC LIMIT 1").get(projectId);
+    return lastAttempt?.attempt_id === attemptId && latest?.attempt_id === attemptId && latest.category === "llm" &&
+      latest.provider === "codex-cli" && latest.model === "unknown" && latest.succeeded === 0 &&
+      latest.cost_usd === 0 && latest.input_tokens === 0 && latest.output_tokens === 0 &&
+      String(latest.created_at) >= runAt && String(latest.created_at) <= stoppedAt &&
+      this.authorPermissionsCurrent(projectId, attemptId) && !this.hasInterruptedAuthor(projectId);
+  }
+
   creationProgress(projectId: string, options?: { allowRollback?: boolean }) {
     const row = this.db.prepare(`SELECT p.cas_version, r.revision, r.artifact_digest_hex, r.evidence_id,
         r.artifact_source_rev, origin.base_cas_version + 1 AS publication_cas,

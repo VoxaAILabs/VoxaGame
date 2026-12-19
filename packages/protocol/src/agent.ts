@@ -1682,6 +1682,8 @@ export type CodingRunDisposition =
   | "failed";
 
 export interface CodingRunResult {
+  /** Adapter proof before thread creation. Never inferred from model text or token counts. */
+  refinementBlocker?: "codex_isolation_unavailable";
   attemptId: string;
   disposition: CodingRunDisposition;
   settled: boolean;

@@ -1528,7 +1528,7 @@ export class StudioHost {
 
   resumeCreationJob(rawReq: ResumeCreationJobRequest): Promise<CreationJobControlResult> {
     return this.trackMaintenanceOp(this.requireProject(), ({ signal }) =>
-      resumeCreationJobOp(this.opsCtx, rawReq, signal, (manager, stage, ctx) => {
+      resumeCreationJobOp(this.opsCtx, rawReq, signal, (manager, stage, ctx, retryRunId) => {
         const receipt = manager.getReceipt();
         const base = this.resolveCurrentSourceRev(ctx);
         if (receipt.checkpoint) {
@@ -1536,6 +1536,14 @@ export class StudioHost {
           if (base.revision !== saved.revision || base.casVersion !== saved.casVersion ||
               ctx.ledger.getRevision(receipt.projectId, base.revision)?.artifactDigestHex !== saved.artifactDigestHex) {
             throw new LedgerConflictError("Paused creation checkpoint is stale");
+          }
+          if (retryRunId) {
+            if (receipt.refinementRetryRunId !== retryRunId || ctx.backgroundReview || signal.aborted) {
+              throw new LedgerConflictError("Refinement retry superseded");
+            }
+            scheduleCreationReview(this.opsCtx, ctx, manager, { retryRunId });
+            if (!ctx.backgroundReview) throw new LedgerConflictError("Refinement retry did not start");
+            return Promise.resolve(manager.buildLiveStageProgressSnapshot());
           }
           return manager.resumeJob().then(() => {
             scheduleCreationReview(this.opsCtx, ctx, manager);

@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { createCreationJobReceipt } from "../../director/creation-job.js";
 import { creationMediaPolicy, type PlaytestEvidence, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { experienceReviewOptions, reviewMatchesRequest } from "./experience-review.js";
+import { experienceReviewOptions, missingControlReview, reviewMatchesRequest } from "./experience-review.js";
 import type { OpenProjectSession } from "../types.js";
 import { relocateVerifiedPlaytestEvidence } from "./playtest-evidence.js";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -24,6 +24,23 @@ it("defaults to no recording and respects silence, missing grants and light work
   expect(options()?.audio).toBe("unavailable");
   expect(options(creationMediaPolicy("Keep the game silent."))?.audio).toBe("silent-intent");
   expect(options(creationMediaPolicy(goal))).toMatchObject({ intent: goal, audio: "measure" });
+});
+
+it("requests a missing control comparison only for a capable executor and an applicable probe", () => {
+  const base = {
+    desktop: [{ type: "key", code: "KeyK" }], mobile: [{ type: "tap", at: { target: "select" } }],
+    metric: { name: "selected", equals: true },
+  };
+  const needs = (probe: unknown, findings: unknown[] = [], supported = true, viewportId = "desktop") =>
+    missingControlReview({ experienceProbe: probe, environments: [{ viewportId }],
+      experienceReview: { views: [{ viewportId, findings }] } } as unknown as PlaytestEvidence, supported);
+  expect(needs(base)).toBe(true);
+  expect(needs(base, [], false)).toBe(false);
+  expect(needs(base, [], true, "mobile")).toBe(false);
+  expect(needs({ ...base, metric: undefined })).toBe(false);
+  expect(needs({ ...base, mobile: [{ type: "tap", at: { x: 0.2, y: 0.3 } }] })).toBe(false);
+  expect(needs({ ...base, desktop: [{ type: "chord", codes: ["ShiftLeft", "KeyK"] }] })).toBe(true);
+  expect(needs(base, [{ aspect: "concurrency", status: "concern" }])).toBe(false);
 });
 
 it("rejects cached review after revocation, timing drift, path escape, changed scene or wrong bytes", async () => {

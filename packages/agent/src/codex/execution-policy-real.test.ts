@@ -15,6 +15,17 @@ import { CodexServerPool } from "./codex-server-pool.js";
 import { discoverPrivateRuntime, resolveCodexBinary } from "./discovery.js";
 import { buildExecutionPolicy, resolveCodexDenials, type ExecutionPolicy } from "./execution-policy.js";
 
+// A missing native directory must fail safely, even if shared TMPDIR is writable.
+const unavailable = vi.hoisted(() => ({ privateRoots: false }));
+vi.mock("@pressmake/core", async original => {
+  const core = await original<typeof import("@pressmake/core")>();
+  return { ...core,
+    darwinUserTempDir: (only?: boolean) => unavailable.privateRoots ? undefined : core.darwinUserTempDir(only),
+    resolveHealthyTempDir: (...args: Parameters<typeof core.resolveHealthyTempDir>) =>
+      unavailable.privateRoots && args[1]?.preferPrivate ? "/private/tmp" : core.resolveHealthyTempDir(...args),
+  };
+});
+
 // Real CLI and OS sandbox, with no user config, credentials or paid model.
 const cliPath = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"].find(existsSync);
 describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () => {
@@ -68,6 +79,7 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
   });
 
   afterEach(async () => {
+    unavailable.privateRoots = false;
     vi.restoreAllMocks();
     await pool.disposeAll();
     await Promise.all(servers.splice(0).map(server => server.stop()));
@@ -109,6 +121,30 @@ describe.skipIf(process.platform !== "darwin" || !cliPath)("Codex Seatbelt", () 
     } finally {
       listener.close();
     }
+  });
+
+  it("reports no author dispatch when only shared directories remain", async () => {
+    const shared = await mkdtemp("/private/tmp/pm-shared-");
+    const run = path.join(shared, "run-" + process.pid + "-" + randomUUID());
+    const workspaceDir = path.join(run, "work");
+    const privateTmpDir = path.join(run, "tmp");
+    try {
+      for (const dir of [run, workspaceDir, privateTmpDir]) await mkdir(dir, { mode: 0o700 });
+      unavailable.privateRoots = true;
+      const rpc = vi.spyOn(CodexAppServer.prototype, "request");
+      const result = await new CodexCodingSession({ binaryPath: binary, env, sandboxBaseDir: shared,
+        projectDir: root, serverPool: pool }).run({
+        mode: "execute", workspaceDir, privateTmpDir, attemptId: "blocked",
+        stageRouting: { stage: "targeted-refinement", isolatedRefinement: true },
+        systemPrompt: "fixture", userPrompt: "fixture",
+        command: { projectId: "fixture", kind: "edit", commandId: "test", prompt: "fixture",
+          expectedRevision: 1, expectedCasVersion: 1, workerEpoch: 1, createdAt: new Date().toISOString(),
+          expiresAt: "2099-01-01T00:00:00.000Z" },
+      });
+      expect(result, result.errorMessage).toMatchObject({ settled: false, inputTokens: 0, outputTokens: 0,
+        refinementBlocker: "codex_isolation_unavailable" });
+      expect(rpc.mock.calls.map(([method]) => method)).toEqual(["initialize", "config/read"]);
+    } finally { await rm(shared, { recursive: true, force: true }); }
   });
 
   it("detects a broad fallback even when the shell and tooling work", async () => {

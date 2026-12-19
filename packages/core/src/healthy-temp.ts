@@ -25,6 +25,17 @@ export function healthyTempRoot(raw: string | undefined, privateOnly = false): s
   } catch { return; }
 }
 
+/** The Darwin user temp is independent of inherited TMPDIR and HOME. */
+export function darwinUserTempDir(privateOnly = false): string | undefined {
+  if (process.platform !== "darwin") return;
+  try {
+    const dir = healthyTempRoot(execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], {
+      encoding: "utf8", timeout: 2_000, env: {}, stdio: ["ignore", "pipe", "ignore"],
+    }), privateOnly);
+    return dir && realpathSync.native(dir);
+  } catch { return; }
+}
+
 export function resolveHealthyTempDir(env: NodeJS.ProcessEnv = process.env,
   opts?: { privateFallbackDir?: string; preferPrivate?: boolean }): string {
   const inherited = new Set([env.TMPDIR, env.TEMP, env.TMP, os.tmpdir()]);
@@ -46,13 +57,8 @@ export function resolveHealthyTempDir(env: NodeJS.ProcessEnv = process.env,
     const healthy = healthyTempRoot(raw);
     if (healthy) return healthy;
   }
-  if (process.platform === "darwin") {
-    try {
-      const healthy = healthyTempRoot(execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"],
-        { encoding: "utf8", timeout: 2_000 }));
-      if (healthy) return healthy;
-    } catch { /* platform fallback */ }
-  }
+  const native = darwinUserTempDir();
+  if (native) return native;
   const fallback = healthyTempRoot(process.platform === "win32" ? path.join(os.homedir(), "AppData", "Local", "Temp") : "/tmp")
     ?? privateRoot();
   if (!fallback) throw new Error("No writable Press Make temporary directory is available");

@@ -226,6 +226,8 @@ export const CreationJobReceiptSchema = z
     pausedAtIso: z.string().datetime().optional(),
     pausedMs: SafeNonNegativeIntSchema.optional(),
     runs: z.array(StageExecutionReceiptSchema).max(64).optional(),
+    /** Consumed once under the project lock. A restart must not replay an uncertain retry. */
+    refinementRetryRunId: z.string().min(1).optional(),
     checkpoint: z.object({
       revision: SafeNonNegativeIntSchema, casVersion: SafeNonNegativeIntSchema,
       artifactDigestHex: z.string().refine(isValidSha256Hex),
