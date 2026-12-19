@@ -53,9 +53,6 @@ export interface RenderWelcomeRemixCallbacks {
 }
 
 const FEATURED_SKELETON_ORDER: readonly string[] = [
-  "brasswind-skyport",
-  "atelier-chronometer",
-  "apex-suspension",
   "reedlight-post",
   "runespire-vale",
   "unbound-nightline",

@@ -3604,13 +3604,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                   ? `${displayedName} is live. After the 3-2-1-GO launch, drive with WASD / arrows, hold Space to drift-charge nitro, press Shift to boost, C for camera, and V for free cruise.`
                   : snap.project.skeletonId === "runespire-vale"
                     ? `${displayedName} (5v5 High-Fantasy MOBA) is live! Pick a champion and lane to enter the vale — move with WASD / right-click, cast Q/W/E/R abilities, and open Armory (P) or Talents (T) anytime.`
-                    : snap.project.skeletonId === "brasswind-skyport"
-                      ? `${displayedName} (3D Skyship Courier) is live! Fly with WASD / arrows, climb or dive with Q/E, fire Steam-Boost with Shift, air-drop express parcels with Space, press C to toggle Chase/Orbit view, and tune flight & ink visuals live with sliders.`
-                      : snap.project.skeletonId === "atelier-chronometer"
-                        ? `${displayedName} (3D Horology Puzzle) is live! Click glowing brass axles to mount 12T/18T/24T gears, flip sapphire reverser clutches, toggle steel comb chime pins, drag the WIND roller (or press A/D) to surge torque, and press 1–4 for macro presets.`
-                        : snap.project.skeletonId === "apex-suspension"
-                          ? `${displayedName} (3D Off-Road Crawler) is live! Drive with WASD / arrows, fire Shift Turbo, hold Space for low-range Diff-Lock torque, press C or 1–4 for cameras (2 = Suspension Wheel-Cam), P to swap liveries, R to upright, and live-tune 6×6 suspension sliders.`
-                          : snap.project.engineId === "three-3d"
+                    : snap.project.engineId === "three-3d"
                     ? `${displayedName} (${tplMeta?.name ?? "Three.js 3D Project"}) is live! Play now or drag sliders below to live-tune 3D feel.`
                     : `${displayedName} playable draft is live! Play now or drag sliders below to live-tune gameplay feel.`)
       : (snap.project.skeletonId === "pixel-dash"
@@ -3627,13 +3621,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                   ? `${displayedName}（午夜赛线）已启动。3-2-1-GO 发车后用 WASD / 方向键驾驶、空格漂移蓄氮气、Shift 爆裂氮气、C 切视角、V 切自由巡航。`
                   : snap.project.skeletonId === "runespire-vale"
                     ? `${displayedName}（西方暗黑高魔 5v5 峡谷竞技）已启动！选定英雄与分路即可开战，WASD / 右键走位、Q/W/E/R 施放技能，随时按 P 开装备库或 T 选天赋。`
-                    : snap.project.skeletonId === "brasswind-skyport"
-                      ? `${displayedName}（铜风浮港 · 3D 云港飞艇冒险）已启动！WASD / 方向键飞行、Q/E 升降、Shift 蒸汽推进、空格向发光码头空投邮包、C 切换追随/环视视角，拖动下方滑条可实时调校手感与墨线光影。`
-                      : snap.project.skeletonId === "atelier-chronometer"
-                        ? `${displayedName}（星晷工坊 · 3D 精密钟表解谜）已启动！点击发光黄铜轴位嵌合 12/18/24 齿黄铜轮、拨动离合杆逆旋、点按钢制音梳针编排和弦，拖拽底部滚花上弦轮（或按 A/D）驱动机芯，按 1–4 切换微距机位。`
-                        : snap.project.skeletonId === "apex-suspension"
-                          ? `${displayedName}（极限悬架 · 3D 越野悬架试炼）已启动！WASD / 方向键驾驶、Shift 涡轮冲刺、空格接合低速差速锁攀岩、C 或 1–4 切换视角（2 键悬架特写）、P 换涂装、R 复位，拖动下方滑条实时调校六轮独立悬架。`
-                          : snap.project.engineId === "three-3d"
+                    : snap.project.engineId === "three-3d"
                     ? `${displayedName}（${tplMeta?.nameZh ?? "Three.js 3D 项目"}）已启动！你可以立刻试玩，或拖动下方滑条实时调 3D 手感。`
                     : `${displayedName} 试玩草稿已启动！你可以立刻试玩，或直接拖动下方滑条实时调手感。`);
     context.stream.addNote("agent", label, {

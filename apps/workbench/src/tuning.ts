@@ -8,7 +8,7 @@ import { formatSpecValue, makeTurnToken } from "./state.js";
 import type { PreviewSessionInfo, StudioProjectSnapshot, TurnExecutionResult } from "./types.js";
 
 /**
- * Authoritative bilingual labels for every tuning parameter across all 10 flagship web templates
+ * Authoritative bilingual labels for every tuning parameter across all 7 flagship templates
  * and fallback sliders, ensuring 100% pure English in en-US and 100% pure Chinese in zh-CN.
  */
 export const TEMPLATE_TUNING_SPEC_LABELS: Readonly<
@@ -50,24 +50,6 @@ export const TEMPLATE_TUNING_SPEC_LABELS: Readonly<
   targetPriorityIndex: { zh: "锁敌策略（0最近/1最低血/2最低血比）", en: "Target Priority (0 Nearest / 1 Lowest HP / 2 Lowest %)" },
   highShadows: { zh: "高清实时阴影", en: "High-Res Realtime Shadows" },
   smartCast: { zh: "快捷施法", en: "Smart Cast" },
-  // Brasswind Skyport
-  cruiseSpeed: { zh: "巡航速度", en: "Cruise Speed" },
-  turnAgility: { zh: "转向灵敏度", en: "Turn Agility" },
-  boostPower: { zh: "蒸汽推进力", en: "Steam Boost Power" },
-  inkWeight: { zh: "墨线浓度", en: "Ink Line Weight" },
-  sunMood: { zh: "黄昏光影", en: "Dusk Atmosphere" },
-  // Atelier Chronometer
-  windingTorque: { zh: "发条扭矩", en: "Winding Torque" },
-  chimeResonance: { zh: "音律共鸣", en: "Chime Resonance" },
-  studioBackdrop: { zh: "影棚明暗", en: "Atelier Mood" },
-  mechanismPace: { zh: "运转倍率", en: "Mechanism Pace" },
-  ambientOcclusion: { zh: "缝隙影深", en: "Crevice Depth" },
-  // Apex Suspension
-  rideHeight: { zh: "悬架举升", en: "Ride Height" },
-  springStiffness: { zh: "弹簧刚度", en: "Spring Stiffness" },
-  damperRebound: { zh: "阻尼回弹", en: "Damper Rebound" },
-  turboBoost: { zh: "涡轮推力", en: "Turbo Thrust" },
-  tireGrip: { zh: "轮胎抓地", en: "Tire Grip" },
   // Shared & fallback sliders
   reducedMotion: { zh: "减弱镜头震动与闪动", en: "Reduced Motion" },
   turnRate: { zh: "舵向灵敏度", en: "Turn Rate" },
@@ -105,21 +87,6 @@ const TEMPLATE_TUNING_LABEL_ZH_TO_EN: Readonly<Record<string, string>> = {
   "锁敌策略（0最近/1最低血/2最低血比）": "Target Priority (0 Nearest / 1 Lowest HP / 2 Lowest %)",
   "高清实时阴影": "High-Res Realtime Shadows",
   "快捷施法": "Smart Cast",
-  "巡航速度": "Cruise Speed",
-  "转向灵敏度": "Turn Agility",
-  "蒸汽推进力": "Steam Boost Power",
-  "墨线浓度": "Ink Line Weight",
-  "黄昏光影": "Dusk Atmosphere",
-  "发条扭矩": "Winding Torque",
-  "音律共鸣": "Chime Resonance",
-  "影棚明暗": "Atelier Mood",
-  "运转倍率": "Mechanism Pace",
-  "缝隙影深": "Crevice Depth",
-  "悬架举升": "Ride Height",
-  "弹簧刚度": "Spring Stiffness",
-  "阻尼回弹": "Damper Rebound",
-  "涡轮推力": "Turbo Thrust",
-  "轮胎抓地": "Tire Grip",
   "减弱镜头震动与闪动": "Reduced Motion",
   "减弱镜头晃动": "Reduced Motion",
   "减少镜头抖动": "Reduced Motion",
