@@ -129,7 +129,7 @@ describe("Wave 1A: rail-templates-craft unit contracts", () => {
   });
 
   it("maps every canonical template to an existing bundled cover image file", () => {
-    expect(CANONICAL_TEMPLATE_CATALOG.length).toBe(13);
+    expect(CANONICAL_TEMPLATE_CATALOG.length).toBe(10);
     for (const tpl of CANONICAL_TEMPLATE_CATALOG) {
       const filename = KNOWN_TEMPLATE_COVER_FILES[tpl.skeletonId];
       expect(filename, `Missing cover mapping for ${tpl.skeletonId}`).toMatch(/^tpl-[a-z0-9-]+\.(png|webp)$/);
