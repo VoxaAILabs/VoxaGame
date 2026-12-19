@@ -55,6 +55,18 @@ it("uses the selected stage, even without a 3D probe, without replacing a refere
   expect(full.handoff.references).toHaveLength(15);
 });
 
+it("keeps measurements for repeated submeshes without flooding author input with the same model", async () => {
+  const { params, report } = fixture();
+  report.modelSurfaces[1]!.modelHash = report.modelSurfaces[0]!.modelHash;
+  const review = await buildAssetReview({ ...params, models: [] });
+  expect(review.handoff.focus).toHaveLength(2);
+  expect(review.crops).toHaveLength(1);
+  expect(review.handoff.focus[0]!.detail?.mesh).toBe("part");
+  const targeted = await buildAssetReview({ ...params, models: [], targets: ["small"] });
+  expect(targeted.handoff.focus[0]!.detail?.mesh).toBe("small");
+  expect(targeted.crops).toHaveLength(1);
+});
+
 it("pairs an alternate quality capture with its detail, rejecting symlinks and changed bytes", async () => {
   const { params, bytes } = fixture();
   const root = await mkdtemp(path.join(await realpath(os.tmpdir()), "review-"));

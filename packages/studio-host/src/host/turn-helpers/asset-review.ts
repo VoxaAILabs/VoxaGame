@@ -36,6 +36,7 @@ interface Detail {
   sha256Hex: string;
   bounds: Rect;
   mesh?: string;
+  modelHash?: string;
   material?: string;
   tick?: number;
   view?: string;
@@ -149,6 +150,7 @@ export async function buildAssetReview(input: AssetReviewInput) {
       item.views.add(viewport);
       if (!item.detail || (!item.selected && area(surface.bounds) > area(item.detail.bounds))) {
         item.detail = { ...frame, tick, view: viewport, bounds: surface.bounds,
+          ...(surface.modelHash ? { modelHash: surface.modelHash } : {}),
           mesh: label(surface.mesh), material: label(surface.material) };
       }
     }
@@ -166,8 +168,14 @@ export async function buildAssetReview(input: AssetReviewInput) {
     return { id, selected, targeted, projectedArea, observedViews, detail, source };
   }).sort((a, b) => Number(b.selected) - Number(a.selected) || Number(b.targeted) - Number(a.targeted) ||
     b.projectedArea * b.observedViews - a.projectedArea * a.observedViews);
-  for (const { detail } of focus) {
+  // The same visible model often contributes several near-identical submesh
+  // boxes. Keep all measurements but attach just the highest priority crop
+  // per model unless another part was explicitly requested.
+  const illustrated = new Set<string>();
+  for (const { detail, targeted, selected } of focus) {
     if (!detail || crops.length >= detailBudget) continue;
+    const subject = detail.modelHash ?? detail.sha256Hex;
+    if (!selected && !targeted && illustrated.has(subject)) continue;
     const bytes = originals.get(detail.sha256Hex);
     if (!bytes) continue;
     const extra = extras.get(detail.sha256Hex);
@@ -179,6 +187,7 @@ export async function buildAssetReview(input: AssetReviewInput) {
         extras.delete(detail.sha256Hex);
       }
       crops.push(crop);
+      illustrated.add(subject);
     }
   }
   return {
