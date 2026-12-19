@@ -20,24 +20,29 @@
       <div class="cabin-sill"></div>
     </div>
 
-    <!-- Title Parchment Crest (lower-left, leaves >78% of Tri-Layer Skyport Vista unobstructed!) -->
-    <section class="title-crest" id="title-overlay" aria-labelledby="title-heading">
-      <div class="crest-rivets" aria-hidden="true"><span></span><span></span></div>
-      <p class="crest-kicker" id="subtitle-text">Land · Rail · Sky Tri-Mode Playground</p>
-      <h1 id="title-heading">Brasswind Skyport</h1>
-      <p class="crest-desc" id="welcome-note">Pedal a folding-wing bicycle through flower plazas, steer a 3-car steam train over waterfall arches, and pilot a brass skiff across the clouds.</p>
-      <div class="mode-toggle" role="group" aria-label="Play mode">
-        <button id="mode-relay" class="mode-pill active" type="button" aria-pressed="true">Relay Express</button>
-        <button id="mode-explore" class="mode-pill" type="button" aria-pressed="false">Free Explore</button>
+    <!-- Minimal Top-Right Title Corner Controls (Language & Mute — outside #title-overlay so poster keeps <=2 buttons!) -->
+    <nav class="poster-corner-tools" id="poster-corner-tools" aria-label="Title controls">
+      <button id="btn-title-lang" class="poster-tool-btn" type="button" aria-label="Switch language">中文</button>
+      <button id="btn-title-mute" class="poster-tool-btn icon-only" type="button" aria-pressed="false" aria-label="Toggle sound">♪</button>
+    </nav>
+
+    <!-- Cinematic Full-Bleed Poster Title Overlay (ZERO opaque card, ZERO hard border, 2 crisp buttons!) -->
+    <section class="title-poster" id="title-overlay" aria-labelledby="title-heading">
+      <div class="poster-vignette" aria-hidden="true"></div>
+      <div class="poster-hero">
+        <h1 class="poster-title" id="title-heading">Brasswind Skyport</h1>
+        <div class="poster-rule" aria-hidden="true"><span class="poster-diamond"></span><span class="poster-hairline"></span></div>
+        <p class="poster-subtitle" id="welcome-note">Pedal sunlit plazas, ride the canyon steam train, and soar above the clouds.</p>
+        <div class="poster-actions">
+          <button id="btn-start" data-pressmake-start="true" class="poster-cta-primary" type="button">
+            <span id="btn-start-label">Play</span>
+          </button>
+          <button id="btn-mode-toggle" class="poster-mode-pill" type="button" aria-pressed="false">
+            <span class="mode-dot" aria-hidden="true"></span>
+            <span id="btn-mode-toggle-label">Relay Express</span>
+          </button>
+        </div>
       </div>
-      <div class="title-vehicle-row" role="group" aria-label="Starting vehicle">
-        <button id="start-veh-bike" class="veh-mini-pill active" data-veh="bike" type="button">1 Bike</button>
-        <button id="start-veh-train" class="veh-mini-pill" data-veh="train" type="button">2 Train</button>
-        <button id="start-veh-skiff" class="veh-mini-pill" data-veh="skiff" type="button">3 Skiff</button>
-      </div>
-      <button id="btn-start" data-pressmake-start="true" class="wax-cta" type="button">
-        <span id="btn-start-label">Begin Journey</span>
-      </button>
     </section>
 
     <!-- Minimal Illustrated Diegetic Tri-Mode HUD (>91% unobstructed canvas!) -->

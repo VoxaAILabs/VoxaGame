@@ -422,18 +422,19 @@ export class BrassClockworkBike {
    */
   public updateIdleOrShowcase(dt: number, state: RunState, promenade: BikePromenadeNetwork, isTitleMenu: boolean): void {
     if (isTitleMenu) {
-      // Concept C Hero Composition: Cyclist poised prominently in clear sunlit foreground leading toward Wooden Ramp (zero lamp overlap!)
-      this.position.set(-1.6, 1.55, 8.2);
+      // V5 Open-Sky Hero Poster Composition: Cyclist poised at golden-ratio lower-right beside the full 360° Compass Medallion,
+      // 100% clear of the bottom-left poster title typography and pointing smoothly toward the Grand Sun-Arch!
+      this.position.set(4.8, 1.55, 16.0);
       const g = promenade.resolveGround(this.position.x, this.position.z);
       this.position.y = g.groundY;
-      this.yaw = -PI * 0.50 + Math.sin(state.worldTime * 0.6) * 0.05;
+      this.yaw = 0.62 + Math.sin(state.worldTime * 0.55) * 0.03;
       this.pitch = 0;
-      this.roll = -0.09;
-      this.wheelSpin += dt * 4.5;
-      this.crankAngle += dt * 3.8;
-      this.dynamoSpin += dt * 11.0;
+      this.roll = -0.07;
+      this.wheelSpin += dt * 4.2;
+      this.crankAngle += dt * 3.5;
+      this.dynamoSpin += dt * 10.5;
       this.wingDeploy = THREE.MathUtils.lerp(this.wingDeploy, 0, 1 - Math.exp(-6 * dt));
-      this.updateScarf(dt, 9.2, 0.15, state.worldTime);
+      this.updateScarf(dt, 8.6, 0.12, state.worldTime);
     } else {
       // Parked peacefully beside Transfer Pavilion / last stop waiting for player to press 1!
       const g = promenade.resolveGround(state.bikeX, state.bikeZ);
@@ -768,18 +769,30 @@ export class BrassClockworkBike {
   }
 
   private updateScarf(dt: number, speed: number, steer: number, worldTime: number): void {
-    // Organic skyport sea-breeze S-curve flutter even at low speed / standstill (zero stiff ruler look!)
-    const breeze = Math.min(1.45, 0.58 + speed / 10.5);
+    // Organic skyport sea-breeze S-curve flutter: drapes naturally downward behind the shoulders at rest,
+    // and streams cleanly backward horizontally in the slipstream during sprinting & ramp wing-glides!
+    // (+rotation.x rotates +Z backward scarf downward, counter-compensating negative torso lean!)
+    const windFactor = THREE.MathUtils.clamp(speed / 5.5, 0, 1);
+    const breeze = Math.min(1.4, 0.28 + speed / 11.0);
     const rate = 1 - Math.exp(-13 * dt);
+    const glidePitchComp =
+      0.36 + this.sprintLean * 0.20 + this.wingDeploy * 0.24 - THREE.MathUtils.clamp(this.pitch, -0.35, 0.42) * 0.65;
+    const basePitch = THREE.MathUtils.lerp(0.84, glidePitchComp, windFactor);
+    const segBias = THREE.MathUtils.lerp(0.11, 0.015, windFactor);
     for (let i = 0; i < 5; i++) {
-      const sCurveBias = (i === 0 ? 0.22 : i === 1 ? 0.18 : i === 2 ? -0.10 : i === 3 ? -0.14 : 0.12) * (1.15 - Math.min(0.55, speed * 0.035));
+      const sCurveBias =
+        (i === 0 ? 0.18 : i === 1 ? 0.14 : i === 2 ? -0.10 : i === 3 ? -0.12 : 0.10) *
+        windFactor *
+        (1.1 - Math.min(0.55, speed * 0.035));
       const waveY =
         sCurveBias +
-        Math.sin(worldTime * (4.2 + speed * 0.78) - i * 1.05) * (0.19 + i * 0.055) * breeze +
-        steer * 0.22;
-      const waveP =
-        (-0.08 - i * 0.025 + Math.max(0, 0.14 - speed * 0.016)) +
-        Math.cos(worldTime * (3.6 + speed * 0.65) - i * 0.92) * (0.11 + i * 0.02) * breeze;
+        Math.sin(worldTime * (4.2 + speed * 0.76) - i * 1.05) * (0.14 + i * 0.042) * breeze +
+        steer * 0.20;
+      const rawWaveP =
+        i === 0
+          ? basePitch + Math.cos(worldTime * (3.6 + speed * 0.62)) * 0.055 * breeze
+          : segBias + Math.cos(worldTime * (3.6 + speed * 0.62) - i * 0.92) * 0.045 * breeze;
+      const waveP = i === 0 ? THREE.MathUtils.clamp(rawWaveP, 0.04, 0.96) : THREE.MathUtils.clamp(rawWaveP, -0.06, 0.18);
       this.scarfYaws[i] = THREE.MathUtils.lerp(this.scarfYaws[i]!, waveY, rate);
       this.scarfPitches[i] = THREE.MathUtils.lerp(this.scarfPitches[i]!, waveP, rate);
     }

@@ -1640,12 +1640,17 @@ export function deliveryPierDeck(b: WorldBuilder, colSys: WorldCollisionSystem, 
 
       b.loop(6, (i, u) => {
         const a = u * TAU + PI / 6;
+        // On the lower Sun-Arch cycling piazza, skip the 3 tall mid-plaza flagpole bollards (i=1,3,5)
+        // so the Grand Compass Medallion, greenhouse, and wooden ramp sightlines remain 100% open & unobstructed!
+        if (isLowerBikeQuay && i % 2 === 1) return;
         b.radial(r * 0.92, 0.1, a, () => {
           b.cyl(0, 0.55, 0, 0.24, 1.1, PALETTE.bronze, 8);
           b.cyl(0, 1.12, 0, 0.3, 0.14, PALETTE.brass, 8);
           if (i % 2 === 0) {
             streetLamp(b, 0, 0, -0.35, 0.86);
           } else {
+            // Full grounded bronze mast connecting solidly from inside the bollard (y=0.55) up to the pennant (y=3.55)!
+            b.cyl(0, 2.05, 0, 0.072, 3.0, PALETTE.bronze, 6);
             flutteringPennant(b, 0, 3.4, 0, 3.4, 1.0, a + 0.5, i === 1 ? PALETTE.gold : PALETTE.white, true);
           }
         });

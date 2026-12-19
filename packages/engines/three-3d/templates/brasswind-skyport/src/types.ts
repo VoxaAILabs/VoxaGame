@@ -81,6 +81,10 @@ export interface RailAuditStats {
   samplesChecked: number;
   minStaticClearance: number;
   minAirshipClearance: number;
+  plazaSkyBoxIntrusionCount: number;
+  viaductDeckThickness: number;
+  brokenArchRibCount: number;
+  floatingPierCount: number;
   clipCount: number;
   discontinuityCount: number;
   switchCount: number;

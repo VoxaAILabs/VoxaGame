@@ -72,10 +72,10 @@ export interface BuiltWorldLayout {
 
 export const SKYPORT_PIERS: readonly PierDef[] = [
   { id: "pier-sun-arch", nameKey: "sunArch", x: 0, y: 1.55, z: 19, radius: 13.5, yaw: PI },
-  { id: "pier-astrolabe", nameKey: "astrolabe", x: -34, y: 20, z: -28, radius: 13.5, yaw: 0.72 },
+  { id: "pier-astrolabe", nameKey: "astrolabe", x: -48, y: 20, z: -38, radius: 13.5, yaw: 0.72 },
   { id: "pier-aqueduct", nameKey: "aqueduct", x: 35, y: 6, z: 22, radius: 13.5, yaw: -1.15 },
   { id: "pier-drydock", nameKey: "drydock", x: -32, y: 6, z: 36, radius: 13.5, yaw: 2.32 },
-  { id: "pier-windmill", nameKey: "windmill", x: 36, y: 21, z: -32, radius: 13.5, yaw: -0.78 },
+  { id: "pier-windmill", nameKey: "windmill", x: 50, y: 21, z: -42, radius: 13.5, yaw: -0.78 },
 ];
 
 /**
@@ -372,6 +372,8 @@ function buildTerracedAqueduct(
       cypressTree(b, tx + tw * 0.36, ty + 0.4, tz + td * 0.3, 4.8);
       botanicalPlanter(b, tx, ty + 0.4, tz + td * 0.38, 1.2);
       streetLamp(b, tx - tw * 0.42, ty + 0.4, tz - td * 0.35, 0.9);
+      // Grounded terrace flagpole anchored solidly down into terrace deck (ty + 0.4 -> ty + 4.8)
+      b.cyl(tx + tw * 0.44, ty + 2.5, tz + td * 0.42, 0.075, 4.2, PALETTE.bronze, 6);
       flutteringPennant(b, tx + tw * 0.44, ty + 4.4, tz + td * 0.42, 4.6, 1.2, -0.8 + idx * 0.3, idx % 2 === 0 ? PALETTE.white : PALETTE.gold, true);
       articulatedWalker(b, tx, ty + 0.42, tz + td * 0.14, tw * 0.42, 0.62, idx * 0.31, 1.12, 1.0, -0.35);
     });
@@ -383,17 +385,18 @@ function buildTerracedAqueduct(
     });
 
     // Double-Deck Roman Stone Aqueduct Arches carrying Shimmering Aquamarine Canal
-    b.at(-2, 18.5, -2, () => {
-      const spanLen = 38;
-      b.box(0, 0, -1.75, spanLen, 1.9, 0.75, ashlar(PALETTE.limestone, 7, 1));
-      b.box(0, 0, 1.75, spanLen, 1.9, 0.75, ashlar(PALETTE.limestone, 7, 1));
+    // Retracted cleanly EAST (west lip at world x≈50.7, z≈8.9 — >=10m east of East Cliff rail & >=6m clear of stn-waterfall!)
+    b.at(5, 18.5, -5, () => {
+      const spanLen = 26;
+      b.box(0, 0, -1.75, spanLen, 1.9, 0.75, ashlar(PALETTE.limestone, 5, 1));
+      b.box(0, 0, 1.75, spanLen, 1.9, 0.75, ashlar(PALETTE.limestone, 5, 1));
       b.box(0, -1.0, 0, spanLen, 0.65, 4.2, PALETTE.sandstone);
-      b.card(0, 0.38, 0, spanLen - 0.6, 2.8, paint(PALETTE.white, 33, 6, 1, -4), -PI * 0.5, 0, 0);
+      b.card(0, 0.38, 0, spanLen - 0.6, 2.8, paint(PALETTE.white, 33, 5, 1, -4), -PI * 0.5, 0, 0);
       for (let i = -2; i <= 2; i++) {
-        const px = i * 7.6;
-        b.box(px, -9.5, 0, 2.3, 17, 3.8, ashlar(PALETTE.sandstone, 1, 4));
+        const px = i * 5.8;
+        b.box(px, -9.5, 0, 2.2, 17, 3.6, ashlar(PALETTE.sandstone, 1, 4));
         if (i < 2) {
-          b.tor(px + 3.8, -2.6, 0, 3.1, 0.65, ashlar(PALETTE.limestone, 3, 1), 0, 0, 16);
+          b.tor(px + 2.9, -2.5, 0, 2.4, 0.58, ashlar(PALETTE.limestone, 3, 1), 0, 0, 16);
         }
       }
     }, -0.32);
@@ -405,13 +408,18 @@ function buildTerracedAqueduct(
   });
 
   waterfalls.push(
-    { x: ax - 20.5, y: 4.5, z: az - 8.2, width: 4.6, height: 29, yaw: -1.88 },
+    { x: ax - 7.8, y: 4.5, z: az - 9.3, width: 4.4, height: 28, yaw: -1.88 },
     { x: ax - 10.2, y: -4.2, z: az + 16.5, width: 3.4, height: 19, yaw: 0.25 },
   );
 
-  colSys.addBox("aqueduct-upper", ax + 8, 15, az - 6, 14, 9, 9, -0.32);
-  colSys.addBox("aqueduct-mid", ax, 7, az + 2, 16, 7, 10, -0.32);
-  colSys.addBox("aqueduct-lower", ax - 7, 0, az + 10, 13, 6, 8.5, -0.32);
+  // Full 100% honest collision registration for Aqueduct tiers (yaw=0 & exact mesh footprints 26.6×16.6, 30.6×18.6, 24.6×15.6),
+  // Roman Canal Bridge span/piers (yaw=-0.32), and spillway (yaw=0.25) — ZERO audit blind spots!
+  colSys.addBox("aqueduct-upper", ax + 8, 15, az - 6, 13.3, 9, 8.3, 0);
+  colSys.addBox("aqueduct-mid", ax, 7, az + 2, 15.3, 7, 9.3, 0);
+  colSys.addBox("aqueduct-lower", ax - 7, 0, az + 10, 12.3, 6, 7.8, 0);
+  colSys.addBox("aqueduct-canal-span", ax + 5, 18.3, az - 5, 13.3, 1.75, 2.35, -0.32);
+  colSys.addBox("aqueduct-canal-piers", ax + 5, 9.0, az - 5, 12.8, 9.0, 2.0, -0.32);
+  colSys.addBox("aqueduct-lower-spillway", ax - 10, 4.2, az + 16.0, 2.5, 1.0, 1.8, 0.25);
   shafts.push({ x: ax - 14, y: 14, z: az + 2, width: 13, length: 42, yaw: -0.6 });
 }
 
@@ -455,7 +463,7 @@ function buildAirshipDrydock(
   });
 
   // Suspended Riveted-Steel Airship Drydock Gantry & Repair Cradle
-  b.at(dx + 6, 5, dz - 2, () => {
+  b.at(dx - 3, 5, dz - 2, () => {
     b.box(0, -0.8, 0, 22, 1.6, 14, timber(PALETTE.wood, 6, 4));
     b.box(0, -1.9, 0, 22.8, 0.7, 14.8, plates(PALETTE.steel, 6, 1));
     keelUndercarriage(b, 0, -2.2, 0, 8.2, PALETTE.steel);
@@ -488,14 +496,14 @@ function buildAirshipDrydock(
   }, 0.42);
 
   // Slewing Lattice Harbor Crane on Drydock Quay
-  harborCrane(b, colSys, "crane-drydock", dx + 15.2, 5, dz - 8.2, -0.75, 0.48, 0.34);
+  harborCrane(b, colSys, "crane-drydock", dx + 6.2, 5, dz - 8.2, -0.75, 0.48, 0.34);
 
-  // Exact rotated world mouth of drydock workshop chimney local(-9.8, 4.2+9.2, 4.2) inside b.at(dx, 5, dz, yaw=0.42):
+  // Exact rotated world mouth of drydock workshop chimney local(-9.8, 4.2+9.2, 4.2) inside b.at(dx - 3, 5, dz - 2, yaw=0.42):
   const ddCos = Math.cos(0.42);
   const ddSin = Math.sin(0.42);
-  const ddChimX = dx + -9.8 * ddCos + 4.2 * ddSin;
+  const ddChimX = dx - 3 + -9.8 * ddCos + 4.2 * ddSin;
   const ddChimY = 5 + 4.2 + 9.2 + 0.2;
-  const ddChimZ = dz - -9.8 * ddSin + 4.2 * ddCos;
+  const ddChimZ = dz - 2 - -9.8 * ddSin + 4.2 * ddCos;
   chimneyEmitters.push({
     x: ddChimX,
     y: ddChimY,
@@ -508,7 +516,7 @@ function buildAirshipDrydock(
     anchorY: ddChimY,
     anchorZ: ddChimZ,
   });
-  colSys.addBox("drydock-gantry", dx + 6, 12, dz - 2, 12, 13, 8.2, 0.42);
+  colSys.addBox("drydock-gantry", dx - 3, 12, dz - 2, 12, 13, 8.2, 0.42);
 }
 
 function buildWindmillBastion(
@@ -568,7 +576,7 @@ function buildMultiArchetypeMetropolis(
   // Second, Third & Fourth Layered Monumental Stone Viaduct Arches (visible right through Grand Sun-Arch!)
   stoneViaduct(b, colSys, "viaduct-north-mid", 6, 6, -42, 19.5, 4.2, 2.9, PALETTE.marine, -0.24, false, true);
   stoneViaduct(b, colSys, "viaduct-north-high", -10, 14, -68, 21.0, 4.0, 3.0, PALETTE.sandstone, 0.22, false, true);
-  stoneViaduct(b, colSys, "viaduct-east-canal", 40, 5, -10, 15.0, 3.6, 2.5, PALETTE.peach, -1.16, false, true);
+  stoneViaduct(b, colSys, "viaduct-east-canal", 50, 5, -24, 14.5, 3.6, 2.5, PALETTE.peach, -0.72, false, true);
 
   // GRAND CENTRAL-NORTH CELESTIAL CATHEDRAL (soaring directly behind the Grand Sun-Arch!)
   ribbedDomeRotunda(b, colSys, {
@@ -686,7 +694,7 @@ function buildMultiArchetypeMetropolis(
 
   ribbedDomeRotunda(b, colSys, {
     id: "east-harbor-rotunda",
-    x: 48,
+    x: 52,
     z: -14,
     r: 8.0,
     baseY: -22,
@@ -701,8 +709,8 @@ function buildMultiArchetypeMetropolis(
 
   steelDrydockTower(b, colSys, {
     id: "mid-east-foundry",
-    x: 34,
-    z: -30,
+    x: 27,
+    z: -41,
     w: 9.8,
     d: 9.2,
     baseY: -18,
@@ -713,11 +721,11 @@ function buildMultiArchetypeMetropolis(
     rich: true,
   });
   // Outward along mid-east-foundry south face normal (-0.42 rad, +1.50m 360° blade clearance from walls & skybridges!)
-  windmillRotor(b, 30.74, 29.5, -22.70, 6.8, -0.42, 0.26);
+  windmillRotor(b, 23.74, 29.5, -33.70, 6.8, -0.42, 0.26);
 
   lighthouseSpire(b, colSys, {
     id: "mid-west-watchspire",
-    x: -46,
+    x: -49,
     z: -7,
     r: 5.4,
     baseY: -18,
@@ -765,32 +773,32 @@ function buildMultiArchetypeMetropolis(
   // Second Elevated Skyport Mail-Tram running across the South Market Sky-Promenade!
   skyportTram(b, 0, 5.05, 56, 13.5, 0, -0.15, 1.1);
 
-  // Outer Panorama Ring (17 Varied Multi-Archetype Towers framing wide skyline vistas — ALL with colliders!)
-  ribbedDomeRotunda(b, colSys, { id: "outer-w1", x: -90, z: -18, r: 8.8, baseY: -22, topY: 52, wallCol: PALETTE.limestone, trimCol: PALETTE.terracotta, domeCol: PALETTE.verdigris, turrets: true, rich: true });
-  lighthouseSpire(b, colSys, { id: "outer-w2", x: -88, z: 24, r: 6.8, baseY: -20, topY: 46, wallCol: PALETTE.marine, roofCol: PALETTE.terracotta, rich: true });
-  ribbedDomeRotunda(b, colSys, { id: "outer-e1", x: 86, z: -20, r: 9.0, baseY: -22, topY: 54, wallCol: PALETTE.peach, trimCol: PALETTE.bronze, domeCol: PALETTE.ruby, turrets: true, rich: true });
-  steppedBelfry(b, colSys, { id: "outer-e2", x: 84, z: 34, width: 11.4, baseY: -20, topY: 44, yaw: -0.4, wallCol: PALETTE.cerulean, trimCol: PALETTE.cream, roofCol: PALETTE.terracotta, clockFaceDir: -1, rich: true });
+  // Outer Panorama Ring (17 Varied Multi-Archetype Towers framing wide skyline vistas — widened for >= 2.8m railway clearance!)
+  ribbedDomeRotunda(b, colSys, { id: "outer-w1", x: -95, z: -18, r: 8.8, baseY: -22, topY: 52, wallCol: PALETTE.limestone, trimCol: PALETTE.terracotta, domeCol: PALETTE.verdigris, turrets: true, rich: true });
+  lighthouseSpire(b, colSys, { id: "outer-w2", x: -94, z: 24, r: 6.8, baseY: -20, topY: 46, wallCol: PALETTE.marine, roofCol: PALETTE.terracotta, rich: true });
+  ribbedDomeRotunda(b, colSys, { id: "outer-e1", x: 92, z: -20, r: 9.0, baseY: -22, topY: 54, wallCol: PALETTE.peach, trimCol: PALETTE.bronze, domeCol: PALETTE.ruby, turrets: true, rich: true });
+  steppedBelfry(b, colSys, { id: "outer-e2", x: 92, z: 34, width: 11.4, baseY: -20, topY: 44, yaw: -0.4, wallCol: PALETTE.cerulean, trimCol: PALETTE.cream, roofCol: PALETTE.terracotta, clockFaceDir: -1, rich: true });
   ribbedDomeRotunda(b, colSys, { id: "outer-nw", x: -56, z: -98, r: 9.4, baseY: -24, topY: 66, wallCol: PALETTE.sandstone, trimCol: PALETTE.verdigris, domeCol: PALETTE.terracotta, turrets: true, rich: true });
-  lighthouseSpire(b, colSys, { id: "outer-ne", x: 52, z: -94, r: 7.4, baseY: -24, topY: 62, wallCol: PALETTE.limestone, roofCol: PALETTE.verdigris, rich: true });
-  steelDrydockTower(b, colSys, { id: "outer-n", x: 16, z: -108, w: 12.2, d: 10.6, baseY: -24, topY: 58, yaw: 0.2, plateCol: PALETTE.steel, withGears: true, rich: true });
-  ribbedDomeRotunda(b, colSys, { id: "outer-s", x: 0, z: 82, r: 9.2, baseY: -22, topY: 48, wallCol: PALETTE.peach, trimCol: PALETTE.limestone, domeCol: PALETTE.verdigris, turrets: true, rich: true });
-  lighthouseSpire(b, colSys, { id: "outer-sw", x: -70, z: 76, r: 7.0, baseY: -20, topY: 48, wallCol: PALETTE.limestone, roofCol: PALETTE.terracotta, rich: false });
-  ribbedDomeRotunda(b, colSys, { id: "outer-se", x: 64, z: 70, r: 8.4, baseY: -20, topY: 46, wallCol: PALETTE.verdigris, trimCol: PALETTE.sandstone, domeCol: PALETTE.brass, rich: false });
-  steppedBelfry(b, colSys, { id: "outer-far-nw", x: -94, z: -58, width: 11.0, baseY: -22, topY: 50, yaw: 0.6, wallCol: PALETTE.sandstone, trimCol: PALETTE.limestone, roofCol: PALETTE.ruby, clockFaceDir: -1, rich: false });
-  steelDrydockTower(b, colSys, { id: "outer-far-ne", x: 94, z: -56, w: 11.4, d: 10.2, baseY: -22, topY: 48, yaw: -0.5, plateCol: PALETTE.marine, withGears: true, rich: false });
+  lighthouseSpire(b, colSys, { id: "outer-ne", x: 52, z: -96, r: 7.4, baseY: -24, topY: 62, wallCol: PALETTE.limestone, roofCol: PALETTE.verdigris, rich: true });
+  steelDrydockTower(b, colSys, { id: "outer-n", x: 16, z: -112, w: 12.2, d: 10.6, baseY: -24, topY: 58, yaw: 0.2, plateCol: PALETTE.steel, withGears: true, rich: true });
+  ribbedDomeRotunda(b, colSys, { id: "outer-s", x: 0, z: 95, r: 9.2, baseY: -22, topY: 48, wallCol: PALETTE.peach, trimCol: PALETTE.limestone, domeCol: PALETTE.verdigris, turrets: true, rich: true });
+  lighthouseSpire(b, colSys, { id: "outer-sw", x: -72, z: 78, r: 7.0, baseY: -20, topY: 48, wallCol: PALETTE.limestone, roofCol: PALETTE.terracotta, rich: false });
+  ribbedDomeRotunda(b, colSys, { id: "outer-se", x: 70, z: 76, r: 8.4, baseY: -20, topY: 46, wallCol: PALETTE.verdigris, trimCol: PALETTE.sandstone, domeCol: PALETTE.brass, rich: false });
+  steppedBelfry(b, colSys, { id: "outer-far-nw", x: -98, z: -58, width: 11.0, baseY: -22, topY: 50, yaw: 0.6, wallCol: PALETTE.sandstone, trimCol: PALETTE.limestone, roofCol: PALETTE.ruby, clockFaceDir: -1, rich: false });
+  steelDrydockTower(b, colSys, { id: "outer-far-ne", x: 96, z: -56, w: 11.4, d: 10.2, baseY: -22, topY: 48, yaw: -0.5, plateCol: PALETTE.marine, withGears: true, rich: false });
   // Additional Inner-Mid Sculpted Landmarks enriching wide panorama density (all outside flight corridors!)
   steppedBelfry(b, colSys, { id: "mid-nw-clockhouse", x: -61, z: -16, width: 10.2, baseY: -20, topY: 40, yaw: 0.38, wallCol: PALETTE.sandstone, trimCol: PALETTE.terracotta, roofCol: PALETTE.verdigris, clockFaceDir: 1, rich: true });
-  ribbedDomeRotunda(b, colSys, { id: "mid-se-pavilion", x: 46, z: 46, r: 7.6, baseY: -20, topY: 36, wallCol: PALETTE.limestone, trimCol: PALETTE.peach, domeCol: PALETTE.terracotta, turrets: true, rich: true });
-  lighthouseSpire(b, colSys, { id: "mid-sw-beacon", x: -42, z: 72, r: 5.8, baseY: -20, topY: 42, wallCol: PALETTE.peach, roofCol: PALETTE.verdigris, rich: true });
+  ribbedDomeRotunda(b, colSys, { id: "mid-se-pavilion", x: 52, z: 48, r: 7.6, baseY: -20, topY: 36, wallCol: PALETTE.limestone, trimCol: PALETTE.peach, domeCol: PALETTE.terracotta, turrets: true, rich: true });
+  lighthouseSpire(b, colSys, { id: "mid-sw-beacon", x: -52, z: 86, r: 5.8, baseY: -20, topY: 42, wallCol: PALETTE.peach, roofCol: PALETTE.verdigris, rich: true });
   steelDrydockTower(b, colSys, { id: "mid-ne-boiler", x: 68, z: -34, w: 10.6, d: 9.4, baseY: -20, topY: 40, yaw: -0.35, plateCol: PALETTE.steel, withGears: true, rich: true });
-  steppedBelfry(b, colSys, { id: "mid-n-guildhall", x: -28, z: -100, width: 11.6, baseY: -24, topY: 60, yaw: 0.18, wallCol: PALETTE.limestone, trimCol: PALETTE.marine, roofCol: PALETTE.terracotta, clockFaceDir: 0, rich: false });
+  steppedBelfry(b, colSys, { id: "mid-n-guildhall", x: -28, z: -106, width: 11.6, baseY: -24, topY: 60, yaw: 0.18, wallCol: PALETTE.limestone, trimCol: PALETTE.marine, roofCol: PALETTE.terracotta, clockFaceDir: 0, rich: false });
 
-  // 8 Lively Vermilion-Tile Terraced Sky-Market Arcades (Central Arch Canyon left 100% OPEN for high-speed slalom!)
+  // 8 Lively Vermilion-Tile Terraced Sky-Market Arcades (Rear Sun-Arch Canyon & East Cliff kept wide open for V5 Plan A!)
   const markets: ReadonlyArray<readonly [string, number, number, number, number, number]> = [
     ["mkt-west-quay", -35, 7, 14, 0.58, 0],
-    ["mkt-east-canal", 36, 9, -6, -0.62, 2],
-    ["mkt-canyon-west", -19, 11, -33, 0.48, 4],
-    ["mkt-canyon-east", 20, 10, -30, -0.46, 7],
+    ["mkt-east-canal", 55, 8, 2, -0.62, 2],
+    ["mkt-canyon-west", -21, 11, -44, 0.48, 4],
+    ["mkt-canyon-east", 22, 10, -43, -0.46, 7],
     ["mkt-south-west", -16, 4, 48, 2.75, 1],
     ["mkt-south-east", 16, 4, 48, -2.75, 5],
     ["mkt-astrolabe-row", -44, 15, -36, 0.82, 3],
@@ -800,42 +808,42 @@ function buildMultiArchetypeMetropolis(
     marketArcade(b, colSys, { id, x: mx, y: my, z: mz, yaw: myaw, shops: 3, walkers: 2, emblemOffset: emb });
   }
 
-  // 3 Additional Animated Slewing Lattice Harbor Cranes across busy wharf edges!
-  harborCrane(b, colSys, "crane-promenade-east", 31, 1.5, -2, -0.52, 0.42, 0.3);
-  harborCrane(b, colSys, "crane-west-wharf", -36, 7.5, 16, 1.45, 0.46, 0.36);
-  harborCrane(b, colSys, "crane-aqueduct-dock", 42, 5.5, 12, -0.82, 0.38, 0.28);
+  // 3 Additional Animated Slewing Lattice Harbor Cranes across busy wharf edges (kept well clear of Waterfall Bridge & camera sightlines!)
+  harborCrane(b, colSys, "crane-promenade-east", 26.5, 1.5, 31.5, -2.35, 0.36, 0.26);
+  harborCrane(b, colSys, "crane-west-wharf", -45, 7.5, 19, 1.45, 0.46, 0.36);
+  harborCrane(b, colSys, "crane-aqueduct-dock", 58, 5.5, 28, -0.82, 0.38, 0.28);
 }
 
 function buildSkyBridgesAndRigging(b: WorldBuilder, colSys: WorldCollisionSystem): void {
   // 22 Crisscrossing Truss Sky-Bridges tying every district & tower together (ALL auto-registered colliders!)
   const bridges: ReadonlyArray<readonly [string, number, number, number, number, number, number, number, boolean, boolean]> = [
-    ["br-sun-astro", -24, -14, -44, -36, 13, 4.4, PALETTE.bronze, true, true],
+    ["br-sun-astro", -24, -14, -44, -36, 9.5, 4.4, PALETTE.bronze, true, true],
     ["br-sun-aqua", 24, -14, 48, 12, 8, 4.4, PALETTE.steel, true, true],
     ["br-sun-drydock", -24, -14, -46, 36, 5, 4.2, PALETTE.copper, true, false],
-    ["br-sun-wind", 24, -14, 48, -46, 19, 3.8, PALETTE.brass, false, false],
+    ["br-sun-wind", 24, -14, 48, -46, 27.0, 3.8, PALETTE.brass, false, false],
     ["br-north-canyon", -18, -54, 16, -56, 23, 4.2, PALETTE.bronze, true, true],
     ["br-north-cathedral-w", -18, -54, -2, -80, 32, 3.8, PALETTE.steel, false, false],
     ["br-north-cathedral-e", 16, -56, -2, -80, 34, 3.8, PALETTE.copper, false, false],
     ["br-astro-north", -58, -50, -36, -74, 28, 3.8, PALETTE.steel, false, false],
     ["br-wind-north", 54, -50, 28, -72, 26, 3.8, PALETTE.copper, false, false],
     ["br-west-flank", -48, 6, -24, -14, 7.5, 3.8, PALETTE.steel, true, false],
-    ["br-east-flank", 48, -14, 58, 18, 13, 3.8, PALETTE.bronze, true, false],
+    ["br-east-flank", 52, -14, 58, 18, 13, 3.8, PALETTE.bronze, true, false],
     ["br-south-tramway", -26, 58, 24, 58, 5.0, 5.2, PALETTE.steel, true, false],
     ["br-south-high", -26, 58, 24, 58, 28, 3.2, PALETTE.copper, false, false],
     ["br-sw-drydock", -26, 58, -54, 46, 14, 3.8, PALETTE.bronze, true, false],
     ["br-se-aqua", 24, 58, 58, 18, 12, 3.8, PALETTE.steel, false, false],
-    ["br-mid-east-high", 34, -30, 54, -50, 27, 3.4, PALETTE.brass, false, false],
-    ["br-outer-w1", -48, 6, -90, -18, 16, 3.6, PALETTE.steel, false, false],
-    ["br-outer-w2", -54, 46, -88, 24, 14, 3.6, PALETTE.bronze, false, false],
-    ["br-outer-e1", 48, -14, 86, -20, 18, 3.6, PALETTE.copper, false, false],
-    ["br-outer-e2", 58, 18, 84, 34, 15, 3.6, PALETTE.steel, false, false],
-    ["br-outer-s1", -26, 58, 0, 82, 16, 3.6, PALETTE.bronze, false, false],
-    ["br-outer-s2", 24, 58, 0, 82, 16, 3.6, PALETTE.steel, false, false],
+    ["br-mid-east-high", 27, -41, 54, -50, 27, 3.4, PALETTE.brass, false, false],
+    ["br-outer-w1", -48, 6, -95, -18, 16, 3.6, PALETTE.steel, false, false],
+    ["br-outer-w2", -54, 46, -94, 24, 14, 3.6, PALETTE.bronze, false, false],
+    ["br-outer-e1", 52, -14, 92, -20, 18, 3.6, PALETTE.copper, false, false],
+    ["br-outer-e2", 58, 18, 92, 34, 15, 3.6, PALETTE.steel, false, false],
+    ["br-outer-s1", -26, 58, 0, 95, 14, 3.6, PALETTE.bronze, false, false],
+    ["br-outer-s2", 24, 58, 0, 95, 14, 3.6, PALETTE.steel, false, false],
     ["br-mid-nw-link", -61, -16, -48, 6, 18, 3.6, PALETTE.copper, true, false],
     ["br-mid-nw-astro", -61, -16, -58, -50, 22, 3.6, PALETTE.steel, false, false],
-    ["br-mid-se-link", 46, 46, 24, 58, 16, 3.8, PALETTE.bronze, true, false],
-    ["br-mid-se-aqua", 46, 46, 58, 18, 13, 3.8, PALETTE.steel, false, false],
-    ["br-mid-ne-link", 68, -34, 48, -14, 20, 3.6, PALETTE.copper, true, false],
+    ["br-mid-se-link", 52, 48, 24, 58, 15, 3.8, PALETTE.bronze, true, false],
+    ["br-mid-se-aqua", 52, 48, 58, 18, 13, 3.8, PALETTE.steel, false, false],
+    ["br-mid-ne-link", 68, -34, 52, -14, 20, 3.6, PALETTE.copper, true, false],
     ["br-lower-front-w", -19, 22, -26, 58, -5.2, 4.0, PALETTE.bronze, true, false],
     ["br-lower-front-e", 19, 22, 24, 58, -5.0, 4.0, PALETTE.steel, true, false],
   ];
@@ -901,12 +909,13 @@ function buildCloudSeaAndAerialLife(
   });
 
   // 2. Richly Varied Distant Horizon Harbor Spires (stepped setbacks, ribbed domes, gable belfries & chimneys!)
+  //    Bases sunk cleanly to y = -56 (height +26, keeping every rooftop/spire elevation bit-exact while eliminating cloud-gap cut bases!)
   b.loop(28, (i, u) => {
     const a = u * TAU + 0.11;
     const r = b.rand(146, 232);
     const rad = b.rand(4.8, 9.2);
-    const h = b.rand(32, 82);
-    b.radial(r, -30, a, () => {
+    const h = b.rand(32, 82) + 26;
+    b.radial(r, -56, a, () => {
       const col = b.pick([PALETTE.limestone, PALETTE.sandstone, PALETTE.peach, PALETTE.verdigris, PALETTE.marine, PALETTE.cerulean]);
       const roofCol = b.pick([PALETTE.terracotta, PALETTE.verdigris, PALETTE.ruby, PALETTE.brass]);
       if (i % 3 === 0) {

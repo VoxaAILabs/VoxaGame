@@ -7,6 +7,7 @@ export interface HudCallbacks {
   onTogglePause: () => void;
   onToggleCamera: () => void;
   onToggleMute: () => boolean;
+  onToggleLocale: () => void;
   onSetMode: (mode: FlightMode) => void;
   onSelectVehicle: (vehicle: VehicleMode) => void;
   onTouchChange: (control: string, pressed: boolean) => void;
@@ -17,16 +18,17 @@ export class SkyportHud {
   private readonly shell: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
   private readonly titleOverlay: HTMLElement;
+  private readonly posterCornerTools: HTMLElement;
   private readonly flightHud: HTMLElement;
   private readonly modalOverlay: HTMLElement;
 
   private readonly titleHeading: HTMLElement;
-  private readonly subtitleText: HTMLElement;
   private readonly welcomeNote: HTMLElement;
   private readonly btnStartLabel: HTMLElement;
-  private readonly btnModeRelay: HTMLButtonElement;
-  private readonly btnModeExplore: HTMLButtonElement;
-  private readonly startVehBtns: Record<VehicleMode, HTMLButtonElement>;
+  private readonly btnModeToggle: HTMLButtonElement;
+  private readonly btnModeToggleLabel: HTMLElement;
+  private readonly btnTitleLang: HTMLButtonElement;
+  private readonly btnTitleMute: HTMLButtonElement;
 
   private readonly lblScore: HTMLElement;
   private readonly lblCrates: HTMLElement;
@@ -80,20 +82,17 @@ export class SkyportHud {
     this.shell = get("game-shell");
     this.canvas = get("world-canvas");
     this.titleOverlay = get("title-overlay");
+    this.posterCornerTools = get("poster-corner-tools");
     this.flightHud = get("flight-hud");
     this.modalOverlay = get("modal-overlay");
 
     this.titleHeading = get("title-heading");
-    this.subtitleText = get("subtitle-text");
     this.welcomeNote = get("welcome-note");
     this.btnStartLabel = get("btn-start-label");
-    this.btnModeRelay = get("mode-relay");
-    this.btnModeExplore = get("mode-explore");
-    this.startVehBtns = {
-      bike: get("start-veh-bike"),
-      train: get("start-veh-train"),
-      skiff: get("start-veh-skiff"),
-    };
+    this.btnModeToggle = get("btn-mode-toggle");
+    this.btnModeToggleLabel = get("btn-mode-toggle-label");
+    this.btnTitleLang = get("btn-title-lang");
+    this.btnTitleMute = get("btn-title-mute");
 
     this.lblScore = get("lbl-score");
     this.lblCrates = get("lbl-crates");
@@ -140,18 +139,24 @@ export class SkyportHud {
     this.touchDive = get("touch-dive");
 
     get<HTMLButtonElement>("btn-start").addEventListener("click", () => cb.onStart());
-    this.btnModeRelay.addEventListener("click", () => cb.onSetMode("relay"));
-    this.btnModeExplore.addEventListener("click", () => cb.onSetMode("explore"));
-    this.btnCamera.addEventListener("click", () => cb.onToggleCamera());
-    this.btnModeHud.addEventListener("click", () => {
-      const next: FlightMode = this.btnModeRelay.classList.contains("active") ? "explore" : "relay";
+    const toggleMode = () => {
+      const next: FlightMode = this.btnModeToggle.dataset.mode === "relay" ? "explore" : "relay";
       cb.onSetMode(next);
-    });
-    this.btnMute.addEventListener("click", () => {
+    };
+    this.btnModeToggle.addEventListener("click", toggleMode);
+    this.btnTitleLang.addEventListener("click", () => cb.onToggleLocale());
+    this.btnCamera.addEventListener("click", () => cb.onToggleCamera());
+    this.btnModeHud.addEventListener("click", toggleMode);
+    const handleMuteToggle = () => {
       const muted = cb.onToggleMute();
+      const label = muted ? "×" : "♪";
       this.btnMute.setAttribute("aria-pressed", String(muted));
-      this.btnMute.textContent = muted ? "×" : "♪";
-    });
+      this.btnMute.textContent = label;
+      this.btnTitleMute.setAttribute("aria-pressed", String(muted));
+      this.btnTitleMute.textContent = label;
+    };
+    this.btnMute.addEventListener("click", handleMuteToggle);
+    this.btnTitleMute.addEventListener("click", handleMuteToggle);
     this.btnPause.addEventListener("click", () => cb.onTogglePause());
     this.btnRestart.addEventListener("click", () => cb.onRestart());
     this.btnModalPrimary.addEventListener("click", () => {
@@ -165,7 +170,6 @@ export class SkyportHud {
 
     for (const v of ["bike", "train", "skiff"] as const) {
       this.vehBtns[v].addEventListener("click", () => cb.onSelectVehicle(v));
-      this.startVehBtns[v].addEventListener("click", () => cb.onSelectVehicle(v));
     }
 
     // Translucent virtual mobile stick
@@ -241,15 +245,15 @@ export class SkyportHud {
     this.canvas.setAttribute("aria-label", s.canvasAria);
 
     this.titleHeading.textContent = s.title;
-    this.subtitleText.textContent = s.subtitle;
     this.welcomeNote.textContent = s.welcomeNote;
     this.btnStartLabel.textContent = s.startBtn;
-    this.btnModeRelay.textContent = s.modeRelay;
-    this.btnModeExplore.textContent = s.modeExplore;
+    this.btnTitleLang.textContent = locale === "zh-CN" ? "EN" : "中文";
+    this.btnTitleLang.setAttribute("aria-label", locale === "zh-CN" ? "Switch to English" : "切换为中文");
+    this.btnTitleMute.setAttribute("aria-label", s.muteAria);
+    this.btnModeToggle.setAttribute("aria-label", s.modeAria);
 
     for (const v of ["bike", "train", "skiff"] as const) {
       this.vehLabels[v].textContent = s.vehicleNames[v];
-      this.startVehBtns[v].textContent = s.vehicleNames[v];
     }
 
     this.lblScore.textContent = s.scoreLabel;
@@ -332,14 +336,14 @@ export class SkyportHud {
     const isEnded = state.phase === "cleared" || state.phase === "failed";
 
     this.titleOverlay.hidden = !isMenu;
+    this.posterCornerTools.hidden = !isMenu;
     this.flightHud.hidden = isMenu;
     this.modalOverlay.hidden = !(isPaused || isEnded);
 
     const relayActive = state.mode === "relay";
-    this.btnModeRelay.classList.toggle("active", relayActive);
-    this.btnModeRelay.setAttribute("aria-pressed", String(relayActive));
-    this.btnModeExplore.classList.toggle("active", !relayActive);
-    this.btnModeExplore.setAttribute("aria-pressed", String(!relayActive));
+    this.btnModeToggle.dataset.mode = state.mode;
+    this.btnModeToggle.setAttribute("aria-pressed", String(!relayActive));
+    this.btnModeToggleLabel.textContent = relayActive ? s.modeRelay : s.modeExplore;
 
     this.btnModeHud.textContent = relayActive ? s.modeRelay : s.modeExplore;
 
@@ -347,7 +351,6 @@ export class SkyportHud {
       const on = state.activeVehicle === v;
       this.vehBtns[v].classList.toggle("active", on);
       this.vehBtns[v].setAttribute("aria-pressed", String(on));
-      this.startVehBtns[v].classList.toggle("active", on);
     }
 
     if (state.activeVehicle === "train") {

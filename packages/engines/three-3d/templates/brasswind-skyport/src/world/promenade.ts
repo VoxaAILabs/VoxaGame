@@ -690,11 +690,18 @@ export class BikePromenadeNetwork {
       }
     }
 
-    // 4. Festive Bunting Flag Lines flanking the sidewalks & outer bridges (never blocking bike lane camera!)
-    flutteringPennant(b, -9.2, 6.2, 2.8, 3.8, 0.95, 0.4, PALETTE.white, true);
-    flutteringPennant(b, 9.2, 6.2, 2.8, 3.8, 0.95, -0.4, PALETTE.gold, true);
-    flutteringPennant(b, 16.5, 7.2, 12.2, 3.6, 0.9, 1.2, PALETTE.terracotta, false);
-    flutteringPennant(b, -16.8, 7.4, 12.2, 3.6, 0.9, -1.2, PALETTE.verdigris, false);
+    // 4. Grounded Harbor Flagpoles anchored solidly into y=1.55 limestone plinths at outer storefront corners
+    //    (ZERO floating poles, ZERO poleless mid-air flags, 100% clear of the z=2.8 cycling center sightline!)
+    const plazaFlags: ReadonlyArray<readonly [number, number, number, number]> = [
+      [-15.8, -0.2, 0.35, PALETTE.white],
+      [15.8, -0.2, -0.35, PALETTE.gold],
+    ];
+    for (const [fx, fz, fyaw, ftint] of plazaFlags) {
+      b.box(fx, 1.55 + 0.32, fz, 0.68, 0.64, 0.68, ashlar(PALETTE.sandstone, 1, 1));
+      b.cyl(fx, 1.55 + 0.68, fz, 0.2, 0.14, PALETTE.brass, 8);
+      b.cyl(fx, 1.55 + 2.68, fz, 0.072, 4.15, PALETTE.bronze, 6);
+      flutteringPennant(b, fx, 5.55, fz, 3.0, 0.85, fyaw, ftint, true);
+    }
   }
 
   private buildGreenhouseAndPavilion(b: WorldBuilder, colSys: WorldCollisionSystem): void {
@@ -809,10 +816,10 @@ export class BikePromenadeNetwork {
             b.box(s * (ramp.width * 0.44), ramp.peakHeight * 0.46, lipZ, 0.22, ramp.peakHeight * 0.94, 0.22, timber(PALETTE.mahogany, 1, 2));
             b.box(s * (ramp.width * 0.44), ramp.peakHeight * 0.26, 0, 0.18, ramp.peakHeight * 0.52, 0.18, timber(PALETTE.mahogany, 1, 1));
             b.beam([s * (ramp.width * 0.44), 0.15, 0], [s * (ramp.width * 0.44), ramp.peakHeight * 0.86, lipZ], 0.11, PALETTE.bronze);
-            // Festive triangular bunting flag poles flanking launch lip!
+            // Festive triangular bunting flag poles anchored solidly onto the wooden ramp lip!
             b.cyl(s * (ramp.width * 0.54), ramp.peakHeight + 0.85, lipZ, 0.06, 1.9, PALETTE.brass, 6);
             b.oval(s * (ramp.width * 0.54), ramp.peakHeight + 1.85, lipZ, 0.14, 0.14, 0.14, glow(PALETTE.gold, 0.9), 8);
-            flutteringPennant(b, s * (ramp.width * 0.54), ramp.peakHeight + 1.55, lipZ, 1.6, 0.48, s * 0.4, s > 0 ? PALETTE.terracotta : PALETTE.verdigris, true);
+            flutteringPennant(b, s * (ramp.width * 0.54), ramp.peakHeight + 1.55, lipZ, 1.6, 0.48, s * 0.4, s > 0 ? PALETTE.terracotta : PALETTE.verdigris, false);
           }
           // Glowing warm-brass launch chevron stripe on top of timber lip!
           b.box(0, ramp.peakHeight + 0.03, lipZ + 0.35, ramp.width * 0.62, 0.05, 0.26, glow(PALETTE.gold, 0.95), 0.35);

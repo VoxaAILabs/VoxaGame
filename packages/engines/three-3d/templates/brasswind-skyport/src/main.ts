@@ -348,6 +348,11 @@ const hud = new SkyportHud(resolveInitialLocale(), {
     sound.unlock();
     return sound.toggleMute();
   },
+  onToggleLocale: () => {
+    sound.unlock();
+    sound.playUiClick();
+    applyLocale(hud.getLocale() === "zh-CN" ? "en" : "zh-CN");
+  },
   onSetMode: (mode) => setFlightMode(mode),
   onSelectVehicle: (v) => {
     if (state.phase === "menu") {
@@ -851,24 +856,26 @@ function stepSimulation(dt: number): void {
   layout.rail.update(dt);
 
   if (state.phase === "menu") {
-    // Concept-C Tri-Layer Hero Composition:
-    //  - Lower foreground: Cyclist poised gliding across sunlit plaza leading line (zero lamp overlap!)
-    //  - Mid-level arch viaduct: 3-Car Crimson Steam Sky-Train puffing crisp cotton clouds toward Waterfall Arch
-    //  - Upper-right open azure sky: Hero Brass Skiff framed prominently clear of gears with golden contrails!
+    // V5 Plan-A Open-Sky Hero Poster Composition:
+    //  - Foreground: Wide sunlit open plaza + edge of full 360° Compass Medallion + golden-ratio Wing-Bike (right of title!)
+    //  - Midground Center: 100% unobstructed Grand Sun-Arch + 5 Giant Meshed Gears; framed DEAD-CENTER through the archway
+    //    opening is the 3-Car Crimson Steam Train puffing soft white steam across the Rear Canyon openwork iron viaduct!
+    //  - Upper-Right Open Azure Sky: Hero Brass Skiff cruising clear of gears with gentle streaming ivory contrails!
     bike.updateIdleOrShowcase(dt, state, layout.promenade, true);
     train.update(dt, state, layout.rail, skyRenderer.fx, false, { throttle: 0, toggleCruise: false, boost: false, whistle: false, deliver: false }, true);
 
-    state.skiffX = 10.6 + Math.sin(state.worldTime * 0.48) * 0.45;
-    state.skiffY = 25.8 + Math.sin(state.worldTime * 1.15) * 0.30;
-    state.skiffZ = 9.8 + Math.cos(state.worldTime * 0.44) * 0.38;
-    state.yaw = -2.22 + Math.sin(state.worldTime * 0.38) * 0.04;
-    state.pitch = 0.06;
-    state.bank = -0.18;
-    state.speed = 16;
+    const breathe = cleanCoverActive ? 0 : 1;
+    state.skiffX = 14.4 + Math.sin(state.worldTime * 0.45) * 0.42 * breathe;
+    state.skiffY = 23.0 + Math.sin(state.worldTime * 1.1) * 0.26 * breathe;
+    state.skiffZ = 8.8 + Math.cos(state.worldTime * 0.42) * 0.35 * breathe;
+    state.yaw = -2.24 + Math.sin(state.worldTime * 0.36) * 0.035 * breathe;
+    state.pitch = 0.05;
+    state.bank = -0.16;
+    state.speed = 15.5;
     state.isBoosting = false;
     course.update(dt, state.skiffX, state.skiffY, state.skiffZ, false);
     skiff.update(dt, state, 0, 0, skyRenderer.fx, true);
-    skyRenderer.fx.seedShowcaseContrails(skiff.position, skiff.getOrientationQuat(), 0.58);
+    skyRenderer.fx.seedShowcaseContrails(skiff.position, skiff.getOrientationQuat(), 0.56);
     skyRenderer.fx.update(dt, state.worldTime);
     return;
   }
@@ -980,8 +987,9 @@ function stepSimulation(dt: number): void {
 // ============================================================================
 // TRI-MODE CINEMATIC CAMERA CONTROLLER (MENU TRI-LAYER / 0.65s BEZIER / CABIN / SPRING-ARM)
 // ============================================================================
-const camPosSmooth = new THREE.Vector3(-8.2, 10.2, 31.8);
-const camTargetSmooth = new THREE.Vector3(5.4, 15.0, -3.5);
+let cleanCoverActive = false;
+const camPosSmooth = new THREE.Vector3(2.2, 8.5, 34.4);
+const camTargetSmooth = new THREE.Vector3(0.0, 15.0, -14.0);
 const desiredCamPos = new THREE.Vector3();
 const desiredCamTarget = new THREE.Vector3();
 const camAnchorTmp = new THREE.Vector3();
@@ -1121,13 +1129,16 @@ function updateCamera(dt: number, snap = false): void {
   const portraitRatio = THREE.MathUtils.clamp((1.0 - skyRenderer.camera.aspect) / 0.55, 0, 1);
 
   if (state.phase === "menu") {
-    // Concept-C Tri-Layer Hero Framing (strictly inside open harbor bowl z=31.8, 5m clear of South Viaduct!):
-    // Gentle upward tilt + 60° FOV opens lush azure sky in upper-right so Hero Brass Skiff pops cleanly off the gears,
-    // 3-Car Steam Train commands the Roman stone-arch viaduct midground, and Brass Bike + Ramp anchor the sunlit plaza!
-    const sway = Math.sin(state.worldTime * 0.2);
-    desiredCamPos.set(-8.2 + sway * 0.8, 10.2 + Math.cos(state.worldTime * 0.17) * 0.26, 31.8);
-    desiredCamTarget.set(5.4, 15.0, -3.5);
-    if (snap) {
+    // V5 Plan-A Cinematic Poster & Clean-Cover Golden Composition:
+    //  - Foreground: Wide sunlit open plaza, full 360° Compass Medallion rim & golden-ratio Wing-Bike (lower-right, clear of title!)
+    //  - Center Midground: 100% unobstructed Grand Sun-Arch + 5 giant meshed gears, framing the 3-Car Crimson Steam Train
+    //    dead-center through the circular archway as it glides across the Rear Canyon Victorian openwork iron viaduct!
+    //  - Upper Sky: Wide azure sky & sunlit clouds with Hero Brass Skiff cruising gracefully upper-right!
+    const sway = cleanCoverActive ? 0 : Math.sin(state.worldTime * 0.18) * 0.42;
+    const bob = cleanCoverActive ? 0 : Math.cos(state.worldTime * 0.15) * 0.16;
+    desiredCamPos.set(2.2 + sway, 8.5 + bob, 34.4);
+    desiredCamTarget.set(0.0, 15.0, -14.0);
+    if (snap || cleanCoverActive) {
       camPosSmooth.copy(desiredCamPos);
       camTargetSmooth.copy(desiredCamTarget);
     } else {
@@ -1137,7 +1148,11 @@ function updateCamera(dt: number, snap = false): void {
     }
     skyRenderer.camera.position.copy(camPosSmooth);
     skyRenderer.camera.lookAt(camTargetSmooth);
-    skyRenderer.camera.fov = THREE.MathUtils.lerp(skyRenderer.camera.fov, 60 + portraitRatio * 12, 1 - Math.exp(-5 * dt));
+    skyRenderer.camera.fov = THREE.MathUtils.lerp(
+      skyRenderer.camera.fov,
+      60 + portraitRatio * 10,
+      snap || cleanCoverActive ? 1 : 1 - Math.exp(-5 * dt),
+    );
     skyRenderer.camera.updateProjectionMatrix();
     return;
   }
@@ -1728,11 +1743,16 @@ const cleanupBridge = initDormantPreviewBridge({
   suspendAudio: () => sound.suspend(),
   restartRun: (seed, autoPlay) => restartGame(seed ?? state.seed, autoPlay ?? true),
   enterCleanCover: () => {
+    cleanCoverActive = true;
     hud.setCleanCover(true);
+    updateCamera(FIXED_DT, true);
+    presentation.reset(capturePresentationPose());
     renderOnce();
   },
   restoreCleanCover: () => {
+    cleanCoverActive = false;
     hud.setCleanCover(false);
+    presentation.reset(capturePresentationPose());
     renderOnce();
   },
 });
