@@ -471,9 +471,11 @@ it("completes a creator journey through the built Workbench using Chromium UI an
 
     const welcome = page.locator("#welcome-overlay");
     const heading = welcome.getByRole("heading", { name: "今天想做什么游戏？" });
-    const firstQuickCard = welcome.locator('article[data-quick-skeleton="reedlight-post"]');
+    const firstQuickCard = welcome.locator("#welcome-quick-templates .welcome-quick-card").first();
     await heading.waitFor();
     await firstQuickCard.waitFor();
+    expect(await firstQuickCard.getAttribute("data-quick-skeleton")).toBe("brasswind-skyport");
+    expect(await welcome.locator('article[data-quick-skeleton="reedlight-post"]').count()).toBe(1);
     expect(await welcome.locator('article[data-quick-skeleton="harbor-post-pilot"]').count()).toBe(0);
     expect(await welcome.locator("#welcome-quick-templates .welcome-quick-card").count()).toBe(4);
     const [welcomeBounds, titleBounds, quickBounds] = await Promise.all(
@@ -487,7 +489,7 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     const templateCount = (id?: string) => STUDIO_ENGINE_CATALOG
       .filter(engine => !id || engine.engineId === id)
       .reduce((n, engine) => n + engine.templates.length, 0);
-    // In Creator Mode (default), Godot 4 is hidden as an optional plugin; Web 2D + 3D templates (with Reedlight Post first) are shown.
+    // In Creator Mode (default), Godot 4 is hidden as an optional plugin; Web 2D + 3D templates (with Brasswind Skyport first) are shown.
     await welcome.getByRole("button", { name: `全部 ${webTemplateCount()} 套 ›` }).waitFor();
     // Enable Godot 4 optional plugin + switch to Developer Mode via real Settings to exercise the full journey (incl. Godot & Code Explorer).
     await page.locator("#btn-rail-ai-settings").click();
