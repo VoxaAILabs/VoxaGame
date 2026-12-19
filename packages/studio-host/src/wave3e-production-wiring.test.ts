@@ -2002,6 +2002,44 @@ describe("Production receipt and asset regressions", () => {
     }
   });
 
+  it("retains the authorized limits and sealed design when resuming an interrupted creation", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "creation-plan-"));
+    const playtest = makePassingPlaytest();
+    const pass = playtest.run.bind(playtest);
+    vi.spyOn(playtest, "run").mockImplementationOnce(async params => ({
+      ...await pass(params), verificationLevel: "failed", promotable: false,
+    }));
+    const requests: CodingRunRequest[] = [];
+    const host = new StudioHost({ playtest, blenderExecutor: null, codingSessionFactory: () => {
+      const session = makeMockSession();
+      return { ...session, async run(request) {
+        requests.push(request);
+        return { ...await session.run(request), costUsd: 0.25 };
+      } };
+    } });
+    try {
+      const project = await host.createProject({ targetDir: dir, name: "Resume", engineId: "three-3d",
+        skeletonId: "blank", autoBootstrapV1: false });
+      const request = { projectId: project.project.projectId, projectSessionId: project.projectSessionId,
+        expectedRevision: 0, expectedCasVersion: project.pointers.casVersion, prompt: "Make an interactive diorama",
+        maxAiRepairRounds: 0 };
+      const first = await host.submitAgentTurn({ ...request, depthMode: "deep-aaa" },
+        { budgetOverride: { maxCostUsd: 2, maxRefinementRounds: 1 } });
+      expect(first.errorCode, first.errorMessage).toBe("PLAYTEST_REJECTED");
+      const { candidateSourceRev, baseline } = first.failedDiagnosis!;
+      const resumed = await host.submitAgentTurn({ ...request, resumeFromCandidateSourceRev: candidateSourceRev!,
+        resumeCandidateBaseline: baseline! });
+      expect(resumed.committed, resumed.errorMessage).toBe(true);
+      expect(requests[1]?.stageRouting?.deepCreationBudget).toMatchObject({
+        mode: "deep-aaa", maxCostUsd: 1.75, maxRefinementRounds: 1,
+      });
+      expect(requests[1]?.userPrompt).toContain("Boost timing");
+    } finally {
+      await host.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("supports immediate manual cancellation while distinguishing explicit custom turnDeadlineMs budget stops", async () => {
     // 1. Default modes (deep-aaa / auto-refine / fast-prototype) do not arm any wall-clock deadline; manual cancel works immediately.
     for (const depthMode of ["deep-aaa", "auto-refine", "fast-prototype"] as const) {

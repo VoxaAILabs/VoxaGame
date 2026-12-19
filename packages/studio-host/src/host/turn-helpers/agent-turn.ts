@@ -499,8 +499,27 @@ export async function submitAgentTurnOp(
         currentBase.revision > 0
           ? ctx.ledger.getRevision(ctx.project.projectId, currentBase.revision)
           : undefined;
-      const previous = recovery && req.resumeCandidateBaseline
+      const baseline = req.resumeCandidateBaseline;
+      const prior = recovery && baseline && isBlankOriginalCreate
         ? (await CreationJobManager.load(ctx.canonicalWorkspaceDir))?.getReceipt() : undefined;
+      const previous = prior && baseline && prior.projectId === ctx.project.projectId &&
+        prior.originalPrompt === originalCreateRequest && baseline.baseRevision === currentBase.revision &&
+        baseline.baseCasVersion === currentBase.casVersion && baseline.baseSourceRev === currentBase.sourceRev &&
+        (prior.iterationPlan?.attemptId === baseline.attemptId ||
+          prior.stageReceipts?.some(r => r.attemptId === baseline.attemptId)) ? prior : undefined;
+      const carried = previous?.budget;
+      // A fresh provider thread continuing a failed attempt gets the remaining allowance.
+      // A recorded cost is not a new grant. Preserve a creator's explicit mode override.
+      const budgetOverride = carried ? {
+        maxConcurrentAssetJobs: carried.maxConcurrentAssetJobs, allowPauseResume: carried.allowPauseResume,
+        maxRefinementRounds: Math.max(0, carried.maxRefinementRounds - (previous?.refinementRoundsCompleted ?? 0)),
+        ...(carried.maxWallClockMinutes === undefined ? {} : { maxWallClockMinutes: carried.maxWallClockMinutes }),
+        ...(carried.maxCostUsd === undefined ? {} :
+          { maxCostUsd: Math.max(0, carried.maxCostUsd - (previous?.totalEstimatedCostUsd ?? 0)) }),
+        ...turnOpts?.budgetOverride,
+      } : turnOpts?.budgetOverride;
+      const priorElapsed = previous && carried?.maxWallClockMinutes !== undefined
+        ? creationElapsedMs(previous, Date.parse(previous.updatedAt)) : 0;
       const deep = await prepareDeepStageTurnRoutingOp({
         host,
         ctx,
@@ -512,8 +531,8 @@ export async function submitAgentTurnOp(
         ...(req.resumeFromCandidateSourceRev && req.resumeCandidateBaseline ? { resumedCandidate: {
           sourceRev: req.resumeFromCandidateSourceRev, attemptId: req.resumeCandidateBaseline.attemptId,
         } } : {}),
-        depthMode: requestedDeepMode!,
-        startedAtIso: new Date(agentAcceptedWallMs).toISOString(),
+        depthMode: req.depthMode ?? previous?.depthMode ?? requestedDeepMode!,
+        startedAtIso: new Date(agentAcceptedWallMs - priorElapsed).toISOString(),
         originalPrompt: originalCreateRequest,
         isInitialCreate,
         ...(turnToken ? { turnToken } : {}),
@@ -536,14 +555,16 @@ export async function submitAgentTurnOp(
         ...(turnOpts?.stageRouting?.preferredModelId
           ? { preferredModelId: turnOpts.stageRouting.preferredModelId }
           : {}),
-        ...(turnOpts?.budgetOverride ? { budgetOverride: turnOpts.budgetOverride } : {}),
+        ...(budgetOverride ? { budgetOverride } : {}),
         signal: abortController.signal,
       });
       stageState.current = deep;
       const receipt = deep.manager.getReceipt();
       if (isBlankOriginalCreate && !receipt.iterationPlan) {
+        const recoveredDesign = previous && req.resumeFromCandidateSourceRev
+          ? await readDesignConstraintsFromSourceRev(ctx.store, req.resumeFromCandidateSourceRev) : undefined;
         const iterationPlan = startIterationPlan({
-          receipt, design: sealedConstraints, approved: initialApproved?.plan.directorSpec,
+          receipt, design: recoveredDesign ?? sealedConstraints, approved: initialApproved?.plan.directorSpec,
           base: { attemptId, baseRevision: currentBase.revision, baseCasVersion: currentBase.casVersion,
             baseSourceRev: currentBase.sourceRev },
           recovery: previous && req.resumeCandidateBaseline ? { previous, baseline: req.resumeCandidateBaseline } : undefined,
@@ -992,6 +1013,14 @@ export async function submitAgentTurnOp(
                 if (iteration) {
                   const current = observeIteration(iteration, { sourceRev: preparedSource, evidence: proof, design,
                     gaps: stageState.current?.manager.getReceipt().unmetRequirements ?? [] });
+                  await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+                    signal.throwIfAborted();
+                    ctx.ledger.assertAuthor(writer);
+                    const manager = stageState.current?.manager;
+                    if (manager && ctx.activeCreationJob?.manager === manager && !manager.getReceipt().paused) {
+                      await manager.checkpoint({ iterationPlan: current });
+                    }
+                  });
                   result.summary += "\n" + iterationBrief(current);
                 }
                 result.summary += "\nFrozen playable checkpoint " + JSON.stringify(authorObservation(frozen, proof,
@@ -1033,6 +1062,7 @@ export async function submitAgentTurnOp(
           if (requestedDeepMode && !stageState.current) {
             input.signal?.throwIfAborted();
             await bindDeepStage(input.attemptId, workerEpoch);
+            abortController.signal.throwIfAborted();
           }
           const canTrackAttemptWork =
             Boolean(attemptWorkDir) && attemptWorkDir !== ctx.canonicalWorkspaceDir;
@@ -1112,7 +1142,8 @@ export async function submitAgentTurnOp(
             }
             if (req.resumeCandidateBaseline && req.resumeFromCandidateSourceRev && stageState.current) {
               const previous = ctx.ledger.getCreationPointers(ctx.project.projectId, req.resumeCandidateBaseline.attemptId).playableCheckpoint;
-              const proof = previous && ctx.ledger.getEvidence(previous.evidenceId);
+              const proof = previous?.sourceRev === req.resumeFromCandidateSourceRev
+                ? ctx.ledger.getEvidence(previous.evidenceId) : undefined;
               const files = (await ctx.store.openSourceSnapshot(req.resumeFromCandidateSourceRev)).files.map(f => f.path);
               const receipt = stageState.current.manager.getReceipt();
               stageInput.userPrompt += "\nResume in this workspace using the following host record.\n" + JSON.stringify({
@@ -1120,7 +1151,8 @@ export async function submitAgentTurnOp(
                 decisions: sealedConstraints?.lockedRules, approvedPlan: recovery?.approvedPlan ??
                   (sealedConstraints?.directorSpecApproved ? sealedConstraints.directorSpec : undefined),
                 files: files.slice(0, 96), failure: input.repairFeedback?.stage ?? recovery?.failure,
-                checkpoint: previous && proof ? authorObservation(previous, proof, receipt.unmetRequirements) : null,
+                checkpoint: previous && proof && previous.artifactDigestHex === proof.artifactDigestHex
+                  ? authorObservation(previous, proof, receipt.unmetRequirements) : null,
               });
             }
             stageWorkspace = attemptWorkDir;
