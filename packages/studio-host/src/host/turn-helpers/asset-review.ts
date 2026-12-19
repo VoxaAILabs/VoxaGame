@@ -144,10 +144,12 @@ export async function buildAssetReview(input: AssetReviewInput) {
     for (const run of runs) {
       for (const frame of run.frames) {
         input.signal?.throwIfAborted();
-        const study = protocol.PartStudySchema.safeParse(frame.partStudy).data;
-        if (!study?.parts.length) continue;
+        // A reviewer can mark a region on any verified native frame,
+        // including a 2D sprite or a renderer without depth samples.
         const digest = sha256Hex(frame.bytes);
         originals.set(digest, frame.bytes);
+        const study = protocol.PartStudySchema.safeParse(frame.partStudy).data;
+        if (!study?.parts.length) continue;
         addStudy(run.id, { study, view: run.viewportId, phase: frame.role, sha256Hex: digest,
           ...(run.width && run.height ? { pixels: run.width * run.height } : {}),
           original: labels.get(digest) ?? "Local replay " + run.viewportId + " " + frame.role });

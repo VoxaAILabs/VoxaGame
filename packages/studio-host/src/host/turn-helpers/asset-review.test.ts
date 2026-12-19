@@ -58,6 +58,26 @@ it("prioritizes a reported defect over estimated exposure only on the same sourc
     .handoff.focus.some(f => f.id === "goal")).toBe(false);
 });
 
+it("keeps a reviewer-marked 2D action detail without requiring a 3D part study", async () => {
+  const { params } = fixture();
+  const bytes = encodePngRgba({ width: 8, height: 4, rgba: new Uint8Array(128).fill(128) });
+  const sha = sha256Hex(bytes);
+  const experience = { artifactDigestHex: params.artifactDigestHex, sourceRev: params.sourceRev,
+    actions: [{ id: "fold", action: "fold", viewportId: "desktop", basis: "declared", mode: "motion",
+      status: "observed", frames: [params.frames[0]!.bytes, bytes, Buffer.from("other")].map((bytes, i) =>
+        ({ bytes, role: ["before","peak","after"][i], atMs: i * 100, uncertaintyMs: 5 })) }],
+    frames: [], views: [], issues: [] } as unknown as import("./experience-review.js").CheckedExperience;
+  const coverage = { sourceRev: params.sourceRev, intentDigestHex: "a".repeat(64), items: [{
+    id: "clip", sourceId: "brief", quote: "tip", kind: "subject" as const, status: "defect" as const,
+    during: "fold", aspect: "shape" as const, observation: "Torn corner", frames: ["Frame 2"], digests: [sha],
+    sequence: { viewport: "desktop", mode: "motion" as const, planDigestHex: "c".repeat(64) },
+    region: [0, 0, 0.5, 0.5] as [number, number, number, number],
+  }] };
+  expect((await buildAssetReview({ ...params, experience, coverage })).handoff.focus[0]).toMatchObject({
+    id: "clip", detail: { sha256Hex: sha, original: "Frame 2", attachment: "Detail 1" },
+  });
+});
+
 it("selects a late action for author review without renumbering or importing foreign captures", async () => {
   const { params } = fixture();
   const actions = Array.from({ length: 7 }, (_, i) => ({ id: "id-" + i, action: "move " + i,

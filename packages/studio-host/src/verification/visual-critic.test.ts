@@ -250,6 +250,8 @@ describe("Independent visual requirements", () => {
     }
     expect((await review("Frame 5", [.7,.7,.9,.9])).gatePassed).toBe(false);
     expect((await review("Frame 5", [0,0,1,1])).gatePassed).toBe(false);
+    expect((await review("Frame 5", [.49999,.49999,.82,.88])).gatePassed).toBe(false);
+    expect((await review("Frame 5", [.01,.01,.99,.99])).gatePassed).toBe(false);
     const previousCalls = calls;
     expect((await review("Frame 5", box, "0".repeat(64))).gatePassed).toBe(false);
     expect(calls).toBe(previousCalls);
@@ -268,6 +270,84 @@ describe("Independent visual requirements", () => {
       } },
     });
     expect(result.verdict.coverage?.items.map(t => t.status)).toEqual(["unobserved","unobserved"]);
+    expect(result.gatePassed).toBe(false);
+  });
+
+  it("checks the two exposed forms and their spacing on the first review without grading geometry", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const originalPrompt = "Panel; clip; slide";
+    const [panel, clip, movement] = briefRequirements(originalPrompt).map(({ id, text }) => ({
+      sourceId: id, quote: text, kind: "subject", status: "seen", frames: ["Frame 5"],
+      observation: "Crisp folded silhouette", during: "slide", aspect: "shape",
+    }));
+    const shapes = [{ ...panel, region: [.2,.3,.6,.6] }, { ...clip, region: [.55,.4,.7,.65] }];
+    const clearance = { ...clip, kind: "visual", aspect: "contact", region: [.5,.4,.65,.55],
+      observation: "A narrow intentional gap separates the two flat pieces" };
+    const run = action("slide");
+    const study = { version: 1, method: "depth-grid", partial: true, parts: shapes.map((s,i) => ({
+      key: "p0000000" + i, bounds: s.region, cues: ["depth-switch","camera-linked"], share: .05,
+      distance: .3, visibleTriangles: 3, dominantFace: .8, edgeShare: .2, priority: .7,
+    })) };
+    run.frames[1]!.partStudy = study;
+    const review = (observations: unknown[]) => evaluateBlindVisualCritic({
+      manifest, evidenceBaseDir: baseDir, originalPrompt, intent: { sourceRev }, experience: checked([run]),
+      adapter: { modelId: "test", async evaluateBlindFrames(packet) {
+        expect(packet.userPrompt).toContain('"inspectMeetingParts":true');
+        expect(packet.userPrompt).not.toMatch(/depth-switch|camera-linked|p0000000/);
+        return { ...response, observations: [...observations, {
+          sourceId: movement!.sourceId, quote: "slide", kind: "action", status: "seen",
+          frames: ["Frame 4","Frame 5","Frame 6"], observation: "The panel slides into place",
+        }] };
+      } },
+    });
+    expect((await review([...shapes, clearance])).gatePassed).toBe(true);
+    expect((await review(shapes)).gatePassed).toBe(false);
+    for (const index of [0,1]) {
+      const hidden = shapes.map((s,i) => i !== index ? s : { sourceId: s.sourceId, quote: s.quote,
+        kind: "context", status: "irrelevant", frames: [], observation: "Connective" });
+      expect((await review([...hidden, clearance])).gatePassed).toBe(false);
+    }
+    expect((await review([shapes[0], { ...shapes[1], region: shapes[0]!.region }, clearance])).gatePassed).toBe(false);
+  });
+
+  it("keeps an exact control from the brief open when the only replay is a mapped diagnostic", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const originalPrompt = "折纸船。拉开风帆";
+    const observations = goals.slice(0, 2).map(t => ({ ...t, kind: "subject", frames: ["Frame 1"] }));
+    const mapped = { ...action("拉开风帆"), basis: "mapped", status: "insufficient" };
+    const review = (kind: "context" | "subject") => evaluateBlindVisualCritic({
+      manifest, evidenceBaseDir: baseDir, originalPrompt, intent: { sourceRev }, experience: checked([mapped]),
+      adapter: { modelId: "test", async evaluateBlindFrames() {
+        return { ...response, observations: [observations[0], {
+          ...observations[1], kind, ...(kind === "context" ? { status: "irrelevant", frames: [] } : {}),
+        }] };
+      } },
+    });
+    for (const kind of ["context", "subject"] as const) {
+      const result = await review(kind);
+      expect(result.gatePassed).toBe(false);
+      expect(result.verdict.coverage?.items.at(-1)).toMatchObject({
+        quote: "拉开风帆", kind: "action", status: "unobserved",
+      });
+    }
+  });
+
+  it("does not interchange discrete and motion probes with the same wording in the same view", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const originalPrompt = "Unfold";
+    const motion = action(originalPrompt);
+    const instant = { ...motion, id: "alternate", mode: "discrete", planDigestHex: sha256Hex("tap"),
+      frames: motion.frames.filter(f => f.role !== "peak") };
+    const result = await evaluateBlindVisualCritic({
+      manifest, evidenceBaseDir: baseDir, originalPrompt, intent: { sourceRev,
+        catalog: [motion, instant].map(p => ({ quote: p.action, views: ["desktop"], mode: p.mode })) },
+      experience: checked([{ ...motion, status: "insufficient" }, instant]),
+      adapter: { modelId: "test", async evaluateBlindFrames() {
+        return { ...response, observations: [{ sourceId: briefRequirements(originalPrompt)[0]!.id,
+          quote: originalPrompt, kind: "action", frames: ["Frame 4", "Frame 5"], status: "seen",
+          observation: "Panel is open" }] };
+      } },
+    });
     expect(result.gatePassed).toBe(false);
   });
 
@@ -354,6 +434,26 @@ describe("Independent visual requirements", () => {
     expect(packets[1]!.userPrompt.match(/peak/g)).toHaveLength(2);
   });
 
+  it("discards a late supplemental win after the separate comparison permission expires", async () => {
+    const a = await createVerifiedManifestFixture();
+    const b = await createVerifiedManifestFixture({ artifactDigestHex: "b".repeat(64), colorOffset: 1 });
+    let reads = 0;
+    const result = await compareCandidatesBlindAB({
+      candidateAId: "a", candidateBId: "b", manifestA: a.manifest, manifestB: b.manifest,
+      evidenceBaseDirA: a.baseDir, evidenceBaseDirB: b.baseDir, originalPrompt: "fold", current: () => true,
+      actions: { baseline: checked([action("fold")]), candidate: checked([action("fold", 40)], b.manifest.artifactDigestHex),
+        quotes: ["fold"], authorized: () => reads < 2 },
+      adapter: { modelId: "blind", approvedReviewGroups: true, async evaluateBlindFrames() { throw Error(); },
+        async compareBlindPairwise(p) {
+          reads++;
+          const left = p.presentedOrder[0] === "B";
+          return { winner: left ? "left" : "right", scoreDelta: left ? -5 : 5, rationale: "Sharper corner" };
+        } },
+    });
+    expect(reads).toBe(2);
+    expect(result.ok).toBe(false);
+  });
+
   it("sends only overflow sequences on the remaining authorized read and never closes a revoked gap", async () => {
     const { baseDir, manifest } = await createVerifiedManifestFixture();
     const names = ["fold", "burn", "scatter", "stretch", "rise", "land", "restore"];
@@ -362,7 +462,7 @@ describe("Independent visual requirements", () => {
     const originals = Array.from({ length: 12 }, (_, i) => ({ ...manifest.frames[i%3]!, id: "slot-" + i,
       relPath: "evidence/screen-" + i + ".png", sha256Hex: sha256Hex(makePng(90+i,50,70)) }));
     for (const [i,f] of originals.entries()) await writeFile(path.join(baseDir, f.relPath), makePng(90+i,50,70));
-    const run = async (authorized: boolean, confirmed = true, drift = false) => {
+    const run = async (authorized: boolean, confirmed = true, drift = false, detail = false) => {
       const sizes: number[] = [];
       const result = await evaluateBlindVisualCritic({
         manifest: { ...manifest, frames: originals }, evidenceBaseDir: baseDir, originalPrompt: long,
@@ -375,10 +475,16 @@ describe("Independent visual requirements", () => {
             return [{ sourceId: id, quote: text, kind: "action", status: i<4 || extra ? "seen" : "unobserved",
               frames: i<4 || extra ? [13,14,15].map(k => "Frame " + (k+i*3)) : [], observation: "Matching transition visible" }];
           });
-          return { ...response, observations };
+          if (!extra || !detail) return { ...response, observations };
+          const target = observations.at(-1)!;
+          expect(p.userPrompt).toContain('"inspectMeetingParts":true');
+          return { ...response, observations: [...observations, ...["shape","shape","contact"].map((aspect,i) => ({
+            ...target, kind: i ? "visual" : "subject", during: target.quote, aspect, frames: ["Frame 32"],
+            region: [.1*i,.1,.4+.1*i,.5], observation: "Edges of the folding case line up.",
+          }))] };
         } },
       });
-      expect(result.verdict.coverage?.items).toHaveLength(7);
+      expect(result.verdict.coverage?.items).toHaveLength(detail ? 10 : 7);
       if (result.gatePassed) {
         const reopened = await evaluateBlindVisualCritic({
           manifest: { ...manifest, frames: originals }, evidenceBaseDir: baseDir, originalPrompt: long,
@@ -394,6 +500,12 @@ describe("Independent visual requirements", () => {
     expect(await run(false)).toEqual({ sizes: [24], passed: false });
     expect(await run(true, false)).toEqual({ sizes: [24], passed: false });
     expect(await run(true, true, true)).toEqual({ sizes: [24,9], passed: false });
+    plans.at(-1)!.frames[1]!.partStudy = { version: 1, method: "depth-grid", partial: false,
+      parts: [0,1].map(i => ({ key: "p8000000" + i, bounds: [.1*i,.1,.4+.1*i,.5], share: .02,
+        cues: ["camera-linked","depth-switch"], distance: 1, visibleTriangles: 5, dominantFace: .6,
+        edgeShare: .2, priority: .6 })) };
+    expect(await run(true)).toEqual({ sizes: [24,9], passed: false });
+    expect(await run(true, true, false, true)).toEqual({ sizes: [24,9], passed: true });
   });
 });
 

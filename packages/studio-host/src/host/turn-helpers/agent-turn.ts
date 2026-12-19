@@ -2194,7 +2194,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             const experience = await readSourceExperience(ev, root, experienceReviewOptions(ctx, design).experienceReviewRequest,
               abortController.signal, sourceRev);
             return { experience, catalog: design?.actionProbes?.map(p => ({
-              quote: p.action, views: ev.environments.flatMap(env => p[env.viewportId] ? [env.viewportId] : []),
+              quote: p.action, mode: p.mode ?? "motion", views: ev.environments.flatMap(env => p[env.viewportId] ? [env.viewportId] : []),
             })) };
           };
           const reviewIntent = (sourceRev: string, catalog: Awaited<ReturnType<typeof readCurrentExperience>>["catalog"],
