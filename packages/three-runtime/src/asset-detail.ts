@@ -29,7 +29,8 @@ function* bake(field: SurfaceField) {
     const value = field.sample((x + 0.5) / w, (y + 0.5) / h);
     heights[i] = value.relief;
     if (!Number.isFinite(heights[i]) || !Number.isFinite(value.roughness)) throw new RangeError("Invalid surface sample");
-    roughness.fill(Math.round(255 * THREE.MathUtils.clamp(value.roughness, 0, 1)), i * 4, i * 4 + 3);
+    const gray = Math.round(255 * THREE.MathUtils.clamp(value.roughness, 0, 1));
+    roughness[i * 4] = roughness[i * 4 + 1] = gray;
     if (value.metalness !== undefined) {
       if (!Number.isFinite(value.metalness)) throw new RangeError("Invalid metalness");
       hasMetal = true;
@@ -46,6 +47,8 @@ function* bake(field: SurfaceField) {
     n.set((read(l, y) - read(r, y)) * w / ((r - l) * sx),
       (read(x, b) - read(x, t)) * h / ((t - b) * sy), 1).normalize();
     const i = (y * w + x) * 4;
+    // Preserve grayscale when the author supplied only roughness.
+    if (!hasMetal) roughness[i + 2] = roughness[i + 1]!;
     normals[i] = Math.round((n.x + 1) * 127.5);
     normals[i + 1] = Math.round((n.y + 1) * 127.5);
     normals[i + 2] = Math.round((n.z + 1) * 127.5);
@@ -85,7 +88,7 @@ export function createSurfaceStudy<M extends THREE.Material>(
   compose?: (original: M, maps: Maps) => M,
 ) {
   const original = mesh.material;
-  const standard = original as THREE.Material as THREE.MeshStandardMaterial;
+  const standard = original as M & THREE.MeshStandardMaterial;
   if (!mesh.geometry.hasAttribute("uv") || (!compose && (!standard.isMeshStandardMaterial ||
       standard.normalMap || standard.bumpMap || standard.roughnessMap ||
       standard.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile))) {
@@ -110,7 +113,7 @@ export function createSurfaceStudy<M extends THREE.Material>(
       } else {
         if (maps.metalnessMap && standard.metalnessMap) throw new Error("Compose existing metalness explicitly");
         material = original.clone();
-        const copy = material as THREE.Material as THREE.MeshStandardMaterial;
+        const copy = material as M & THREE.MeshStandardMaterial;
         copy.normalMap = maps.normalMap;
         copy.roughnessMap = maps.roughnessMap;
         if (maps.metalnessMap) copy.metalnessMap = maps.metalnessMap;

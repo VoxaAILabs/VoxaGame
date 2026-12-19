@@ -128,3 +128,13 @@ it("refuses destructive map replacement or an alias returned by a composer", () 
   expect(() => createSurfaceStudy(mesh, base => base).preview("alias", slope)).toThrow(/new material/);
   expect(mesh.material).toBe(m);
 });
+
+it("preserves grayscale legacy data and defaults omitted metalness to a neutral multiplier", () => {
+  const old = bakeSurfaceField(slope);
+  expect(old.roughnessMap.image.data.slice(0, 4)).toEqual(new Uint8Array([32, 32, 32, 255]));
+  const packed = bakeSurfaceField({ ...slope, sample(u, v) {
+    return { ...slope.sample(u, v), ...(u > .5 ? { metalness: .2 } : {}) };
+  } });
+  expect(packed.roughnessMap.image.data.slice(0, 4)).toEqual(new Uint8Array([32, 32, 255, 255]));
+  old.dispose(); packed.dispose();
+});
