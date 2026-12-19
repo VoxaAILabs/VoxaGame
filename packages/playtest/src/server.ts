@@ -889,7 +889,10 @@ export async function startSealedArtifactServer(
           } catch {}
         }
       }
-      requestAnimationFrame(check);
+      // A guard registered before the game loop would always sample before
+      // its draw. WebGL clears a non-preserved back buffer after composition.
+      // Rejoin the next frame from a task, after renderers queued their ticks.
+      setTimeout(() => requestAnimationFrame(check), 0);
     }
     requestAnimationFrame(check);
   }

@@ -36,9 +36,11 @@ import {
   pairReplies,
   progressMatchesRevisionArtifact,
   receiptTokens,
+  toolStepCount,
   traceMetrics,
   type ProgressReading,
 } from "./creator-craft/turn-history.js";
+import { isolationBlocked, isolationRetryRun, refinementFeedback } from "./live-growth/refinement-feedback.js";
 import { savedJobRevision, projectDeepStageTimelinePresentation } from "./live-growth/live-growth-state.js";
 import { createStreamNavigation, splitStreamText } from "./creator-craft/stream-chrome.js";
 import { isSafeImageDataUrl } from "./live-growth/types.js";
@@ -926,9 +928,9 @@ export function createStreamView(context: StreamViewContext) {
     const { prose, trace } = splitStreamText(note.text);
     const sub = splitStreamText(note.subtext ?? "");
     const details = [trace, sub.trace, note.traceText].filter(Boolean).join("\n");
-    const count = note.timelineStepCount ?? note.timeline?.length ?? 0;
+    const count = note.timelineStepCount ?? toolStepCount(note.timeline ?? []);
     const metrics = traceMetrics(note.timelineDurationSec ?? 0, false, note.resumed ? 0 : count, note.timelineTokens);
-    if (metrics || details || note.resumed) {
+    if (metrics || details || note.resumed || note.timeline?.length) {
       const status = note.resumed ? "done" : note.timelineStatus ?? "done";
       const expanded = localState.expandedTimelineNoteIds.has(note.id);
       const headline = note.resumed ? tr("已继续", "Resumed")
@@ -1511,7 +1513,7 @@ export function createStreamView(context: StreamViewContext) {
       : 0;
 
     const metrics = traceMetrics(elapsedSec, true,
-      Math.max(turnState.liveTimeline.length || turnState.liveStreamSteps.length, turnState.reportedSteps), turnState.liveTokens);
+      toolStepCount(turnState.liveTimeline, turnState.reportedSteps), turnState.liveTokens);
     if (update === "tick" && live.timeline && live.timelineTimer) {
       live.timelineTimer.textContent = metrics;
       syncLiveWaitBanner(live);
@@ -1790,8 +1792,7 @@ export function createStreamView(context: StreamViewContext) {
       }));
     return {
       ...restored, timeline,
-      timelineStepCount: Math.max(progress.stepCount ?? 0, restored.timelineStepCount ?? restored.timeline?.length ?? 0) ||
-        timeline.length,
+      timelineStepCount: progress.stepCount ?? restored.timelineStepCount ?? toolStepCount(timeline),
       timelineDurationSec: progress.elapsedMs ? Math.floor(progress.elapsedMs / 1000) : restored.timelineDurationSec ?? 0,
       timelineTokens: Math.max(receiptTokens(progress), restored.timelineTokens ?? 0),
     };
@@ -1813,6 +1814,9 @@ export function createStreamView(context: StreamViewContext) {
       previous.deliverableRevision === progress.deliverableRevision &&
       previous.elapsedMs === progress.elapsedMs &&
       previous.stepCount === progress.stepCount &&
+      isolationBlocked(previous) === isolationBlocked(progress) &&
+      isolationRetryRun(previous) === isolationRetryRun(progress) &&
+      refinementFeedback(previous) === refinementFeedback(progress) &&
       receiptTokens(previous) === receiptTokens(progress),
     );
     const staleBusyOnTerminal = Boolean(
@@ -1987,11 +1991,17 @@ export function createStreamView(context: StreamViewContext) {
     const name = document.createElement("strong");
     name.textContent = version;
     identity.appendChild(name);
+    const progress = latest && settledProgress && savedJobRevision(snap, settledProgress) === rev.revision &&
+      (!settledProgress.artifactDigestHex || settledProgress.artifactDigestHex === rev.artifactDigestHex) &&
+      (!settledProgress.evidenceId || settledProgress.evidenceId === rev.evidenceId) &&
+      (settledProgress.casVersion === undefined || settledProgress.casVersion === snap.pointers.casVersion)
+      ? settledProgress : null;
+    const feedback = progress && refinementFeedback(progress);
     const statuses = [
       latest && tr("正在编辑", "Editing"),
       onStage ? tr("正在试玩", "Playing") : verifyState.status !== "failed" && tr("目前可玩", "Playable"),
-      verified && tr("已独立验证", "Verified"),
-      ready && tr("可发布", "Ready to Publish"),
+      verified && !feedback && tr("已独立验证", "Verified"),
+      ready && (feedback ? tr("可自行发布", "You can publish") : tr("可发布", "Ready to Publish")),
     ];
     for (const label of statuses) {
       if (!label) continue;
@@ -2062,16 +2072,32 @@ export function createStreamView(context: StreamViewContext) {
     card.appendChild(actions);
 
     const gap = verifyState.status === "failed" ? tr("自动检查未通过", "Auto-check failed")
-      : verifyState.status === "needs_refinement" || summary?.qualityGaps.length
-        ? localizedDetail(safeDetail(summary?.qualityGaps[0] || tr("画面待精修", "Visual refinement needed")), "Visual refinement needed")
+      : feedback || (verifyState.status === "needs_refinement" || summary?.qualityGaps.length
+        ? tr("画面仍待改进", "Visuals need improvement")
         : verifyState.status === "pending_visual" ? tr("画面待评审", "Visual review pending")
         : rev.needsFullShipCheck || ev?.needsFullShipCheck ? tr("可选完整双端体检", "Optional desktop and touch playtest")
-        : "";
+        : "");
     if (gap) {
       const hint = document.createElement("div");
       hint.className = "stream-result-gap";
       hint.textContent = gap;
       card.appendChild(hint);
+    }
+    if (feedback && progress && isolationBlocked(progress) && progress.resumable) {
+      const runId = isolationRetryRun(progress);
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "outline-btn";
+      retry.dataset.action = "retry-refinement";
+      retry.textContent = tr("修复隔离环境后重试精修", "Retry refinement after fixing the workspace");
+      retry.disabled = !runId || !isCurrent() || !context.turns.resumeDeepCreation;
+      retry.addEventListener("click", async () => {
+        if (!runId || retry.disabled || !isCurrent() || progress !== settledProgress) return;
+        retry.disabled = true;
+        const started = await context.turns.resumeDeepCreation(progress.jobId, runId);
+        if (!started && isCurrent() && progress === settledProgress) retry.disabled = false;
+      });
+      card.appendChild(retry);
     }
 
     const proofRow = document.createElement("div");

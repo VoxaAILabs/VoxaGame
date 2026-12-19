@@ -264,6 +264,12 @@ export const LiveStageProgressSnapshotSchema = z
     totalTokens: SafeNonNegativeIntSchema.optional(),
     stageReceipts: z.array(StageExecutionReceiptSchema).max(32),
     activeAssetJobs: z.array(ActiveAssetJobSnapshotSchema).max(64),
+    /** Ephemeral observations. Neither grants preview access nor denotes a saved revision. */
+    previewActivity: z.object({
+      testing: z.boolean(),
+      // Absent before freeze, null if the frozen artifact has no live preview handle.
+      checkpointCandidateId: z.string().uuid().nullable().optional(),
+    }).strict().optional(),
     elapsedMs: SafeNonNegativeIntSchema,
     estimatedCostUsd: z.number().finite().nonnegative(),
     paused: z.boolean(),

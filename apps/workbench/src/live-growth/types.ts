@@ -100,6 +100,7 @@ export interface LiveGrowthController {
   setAutoMuted(muted: boolean): void;
   isSuppressingDraftBar(mountedPreview: PreviewSessionInfo | null): boolean;
   hasLivePreview(): boolean;
+  isPlayingDraft?(): boolean;
   hasMilestoneCandidate(candidateId: string): boolean;
   hasSeenCandidate(candidateId: string, artifactDigestHex?: string): boolean;
   setDeepStageProgress(snapshot: LiveStageProgressSnapshot | null): boolean;

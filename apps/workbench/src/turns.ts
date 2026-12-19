@@ -17,7 +17,8 @@ import {
   type TurnEffortMode,
   type UserPromptImageAttachment,
 } from "@pressmake/protocol";
-import { progressMatchesProject, receiptTokens, type ProgressReading } from "./creator-craft/turn-history.js";
+import { progressMatchesProject, receiptTokens, toolStepCount, type ProgressReading } from "./creator-craft/turn-history.js";
+import { isolationRetryRun } from "./live-growth/refinement-feedback.js";
 import { projectDeepStageTimelinePresentation, savedJobRevision } from "./live-growth/live-growth-state.js";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { hasCompleteStageObjectList } from "./bridge-client.js";
@@ -202,6 +203,7 @@ interface DeepCreationDesktopExtensions {
     reason?: string;
   }): Promise<{ ok: boolean; paused?: boolean; snapshot?: LiveStageProgressSnapshot | null }>;
   resumeCreationJob?(req: {
+    retryRunId?: string;
     projectId: string;
     projectSessionId: string;
     jobId?: string;
@@ -1096,7 +1098,8 @@ export function createTurnController(context: TurnControllerContext) {
       context.stream.renderLiveStream("tick");
     }
     context.liveGrowth?.setDeepStageProgress?.(next);
-    if (!next) {
+    if (!next || (next.hasOwner && !next.terminal && !next.paused &&
+        next.bestRevision && next.activeStage === "targeted-refinement")) {
       context.stream.clearSettledProgress?.();
     } else if (next.terminal || next.visualDeliveryStatus === "visual_passed") {
       void context.stream.settleRevision?.(next);
@@ -1185,7 +1188,8 @@ export function createTurnController(context: TurnControllerContext) {
     }
   }
 
-  async function resumeDeepCreation(jobId?: string): Promise<boolean> {
+  let pendingRefinementRetry: string | undefined;
+  async function resumeDeepCreation(jobId?: string, retryRunId?: string): Promise<boolean> {
     const snap = projectState.snapshot;
     if (!snap) return false;
     if (typeof desktopDeepExt.resumeCreationJob !== "function") {
@@ -1195,14 +1199,31 @@ export function createTurnController(context: TurnControllerContext) {
     const token = turnState.activeTurnToken;
     const effectiveJobId = jobId ?? localState.latestStageProgress?.jobId;
     const current = controlFence(snap, effectiveJobId);
+    const progress = localState.latestStageProgress;
+    if (retryRunId !== undefined || progress?.terminal) {
+      const revision = snap.revisions.find(item => item.revision === progress?.bestRevision);
+      if (!progress || !revision || !jobId || !retryRunId || token || pendingRefinementRetry ||
+          snap.activeTurn || snap.busyByOtherProcess ||
+          (progress.casVersion !== undefined && progress.casVersion !== snap.pointers.casVersion) ||
+          (progress.evidenceId && progress.evidenceId !== revision.evidenceId) ||
+          jobId !== progress.jobId || isolationRetryRun(progress) !== retryRunId ||
+          !savedJobRevision(snap, progress) || !progressMatchesProject(progress, snap) ||
+          !shell.isCurrentWorkspaceRevision(snap) || shell.isAnyWriteRunning() ||
+          shell.isSyncPendingSnapshot(snap) || snap.needsRepair || !current()) return false;
+      pendingRefinementRetry = retryRunId;
+    }
     try {
       const res = await desktopDeepExt.resumeCreationJob({
         projectId: snap.project.projectId,
         projectSessionId: snap.projectSessionId,
         ...(effectiveJobId ? { jobId: effectiveJobId } : {}),
-        ...(token ? { turnToken: token } : {}),
+        ...(retryRunId ? { retryRunId } : token ? { turnToken: token } : {}),
       });
       if (!current(res)) return false;
+      if (retryRunId && localState.latestStageProgress !== progress) {
+        await restoreCreationJobProgress(snap);
+        return !!res?.ok;
+      }
       if (!res?.ok || res.paused === true) {
         shell.showToast(context.settings.t("deepStage.toastResumeFailed"));
         return false;
@@ -1213,6 +1234,8 @@ export function createTurnController(context: TurnControllerContext) {
         : null;
       if (parsedAck?.success) {
         applyLiveStageProgressSnapshot(parsedAck.data);
+      } else if (retryRunId) {
+        await restoreCreationJobProgress(snap);
       } else if (localState.latestStageProgress) {
         applyLiveStageProgressSnapshot({
           ...localState.latestStageProgress,
@@ -1225,6 +1248,8 @@ export function createTurnController(context: TurnControllerContext) {
       if (!current()) return false;
       shell.showToast(context.settings.t("deepStage.toastResumeFailed"));
       return false;
+    } finally {
+      if (retryRunId && pendingRefinementRetry === retryRunId) pendingRefinementRetry = undefined;
     }
   }
 
@@ -2708,7 +2733,7 @@ export function createTurnController(context: TurnControllerContext) {
       timeline: turnState.liveTimeline.map((s) => ({ ...s })),
       timelineDurationSec: elapsedSec,
       timelineTokens: turnState.liveTokens,
-      timelineStepCount: Math.max(turnState.reportedSteps, turnState.liveTimeline.length),
+      timelineStepCount: toolStepCount(turnState.liveTimeline, turnState.reportedSteps),
       timelineStatus: status,
     };
   }
@@ -3267,6 +3292,7 @@ export function createTurnController(context: TurnControllerContext) {
         }
         context.revisions.resetDiffComparison();
         const playing = shellState.activeTab !== "game" || document.activeElement === dom.stageFrame ||
+          context.liveGrowth?.isPlayingDraft?.() ||
           Boolean(document.pointerLockElement || stage.getAbState()?.active || stage.getLastProjection()?.phase === "playing") ||
           context.preview.isAnnotatorOpen() || context.preview.isStageRecording() || context.preview.isPickModeActive();
         stageState.aiPreviewPending = true;
@@ -4658,7 +4684,7 @@ export function createTurnController(context: TurnControllerContext) {
         type !== "turn_started" && type !== "turn_cancelled" && type !== "turn_failed" &&
         type !== "turn_committed" && type !== "turn_settled" && type !== "turn_sync_pending"
       ) return;
-      const evAttemptIdTop = typeof ev.attemptId === "string" ? ev.attemptId : undefined;
+      const evAttemptIdTop = typeof ev.attemptId === "string" ? ev.attemptId : seqEv.attemptId;
       if (
         seqEv.turnToken &&
         turnState.activeTurnToken &&
@@ -4857,14 +4883,14 @@ export function createTurnController(context: TurnControllerContext) {
       }
 
       if (type === "playtest_started") {
-        turnState.activeTurnPhase = tr("自动试玩检查", "Running playtest");
+        turnState.activeTurnPhase = tr("核对试玩结果", "Checking playtest results");
         if (turnState.isMutatingTurn) {
           finalizeRunningTimelineSteps("done");
-          turnState.liveStreamSteps.push(tr("自动试玩检查", "Running playtest"));
+          turnState.liveStreamSteps.push(turnState.activeTurnPhase);
           turnState.liveTimeline.push({
             id: `playtest-${now}-${turnState.liveTimeline.length}`,
             kind: "playtest",
-            label: tr("双视口自动试玩验收", "Desktop and touch playtest"),
+            label: turnState.activeTurnPhase,
             status: "running",
             startedAtMs: now,
           });
@@ -4971,6 +4997,7 @@ export function createTurnController(context: TurnControllerContext) {
         }
         const target = typeof ev.target === "string" && ev.target.trim() ? ev.target.trim() : undefined;
         const callId = typeof ev.callId === "string" && ev.callId.trim() ? ev.callId.trim() : undefined;
+        if (callId && turnState.liveTimeline.some(step => step.callId === callId && step.status === "running")) return;
         const { label, displayTarget } = localizeToolCall(ev.toolName, target);
         const stepText = displayTarget ? `${label} ${displayTarget}` : label;
         if (turnState.liveStreamSteps[turnState.liveStreamSteps.length - 1] !== stepText) {
@@ -5062,10 +5089,8 @@ export function createTurnController(context: TurnControllerContext) {
         const summary = rawSummary && isAudioTool ? sanitizeWorkshopAudioText(rawSummary) : rawSummary;
         const matched =
           (callId ? [...turnState.liveTimeline].reverse().find((s) => s.callId === callId && s.status === "running") : undefined) ??
-          (callId ? [...turnState.liveTimeline].reverse().find((s) => s.callId === callId) : undefined) ??
-          [...turnState.liveTimeline]
-            .reverse()
-            .find((s) => s.kind === "tool" && s.status === "running");
+          (callId ? [...turnState.liveTimeline].reverse().find((s) => s.callId === callId) :
+            [...turnState.liveTimeline].reverse().find((s) => s.kind === "tool" && s.status === "running"));
         if (matched) {
           matched.status = ok ? "done" : "error";
           if (durationMs !== undefined) matched.durationMs = durationMs;

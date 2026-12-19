@@ -1282,6 +1282,14 @@ export function registerDesktopIpc(params: {
         info.baseUrl !== parsed.origin || info.origin !== parsed.origin) {
       throw new Error("Rejected draft preview origin or project session");
     }
+    // Pending origins may load code before the renderer confirms the frame.
+    // Admit only the exact candidate and base requested by this Workbench.
+    if (req.deferActivation && (!req.candidateId || info.candidateId !== req.candidateId ||
+        info.draftId !== req.candidateId || !info.turnToken || !Number.isSafeInteger(info.draftGeneration) ||
+        info.draftGeneration < 1 || !info.bridgeNonce || !/^[a-f0-9]{64}$/.test(info.artifactDigestHex) ||
+        (req.expectedBaseRevision !== undefined && (info.baseRevision ?? 0) !== req.expectedBaseRevision))) {
+      throw new Error("Rejected mismatched draft preview candidate");
+    }
     latestPreviewPublished = requestSequence;
     if (req.deferActivation) {
       pendingPreview = { origin: info.origin, draftGeneration: info.draftGeneration, expiresAt: Date.now() + 30_000 };

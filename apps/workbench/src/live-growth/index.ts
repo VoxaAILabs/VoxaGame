@@ -84,10 +84,11 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
   const store = new LiveGrowthStateStore();
   let mountSeq = 0;
   type Choice = { candidate: PendingLiveCandidate; focus: Element | null; focusEpoch: number };
-  let inFlightMount: { controller: AbortController; id: string; prepared: boolean; confirming: boolean; switching: boolean } | null = null;
+  let inFlightMount: { controller: AbortController; id: string; automatic: boolean; prepared: boolean; confirming: boolean; switching: boolean } | null = null;
   let manual: Choice | null = null;
   let failure: LiveStagePresentation["failure"] = null;
   let engaged = false;
+  let engagedAtFence: PreviewSessionInfo | null = null;
   let autoUpgradeUsed = false;
   let quietProbe = false;
   let focusEpoch = 0;
@@ -233,7 +234,8 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
       opening: !!inFlightMount,
       switching: !!inFlightMount?.switching,
       blocked: guard(),
-      failure: quietProbe && snap.turnActive && !project?.pointers.previewRev ? null : failure,
+      failure: quietProbe && snap.turnActive && !project?.pointers.previewRev &&
+        !snap.deepStageProgress?.previewActivity?.checkpointCandidateId ? null : failure,
       engaged,
       savedRevision: project && project.projectSessionId === snap.projectSessionId &&
         (!deps.getActiveJobId || deps.getActiveJobId() === snap.deepStageProgress?.jobId)
@@ -302,7 +304,9 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
   function drain(): void {
     if (inFlightMount || !currentTurn()) return;
     const choice = manual;
-    const candidate = choice?.candidate ?? store.getSnapshot().pendingCandidate;
+    const snapshot = store.getSnapshot();
+    const frozen = snapshot.deepStageProgress?.previewActivity?.checkpointCandidateId;
+    const candidate = choice?.candidate ?? snapshot.pendingCandidate;
     if (!candidate || !stillValid(candidate)) return;
     const mounted = deps.getMountedPreview();
     const reason = guard();
@@ -324,10 +328,11 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
         return;
       }
     } else {
+      if (frozen && frozen !== candidate.candidateId) return;
       if (frame && doc?.activeElement === frame) engaged = true;
       if (mounted) {
         // The only allowed upgrade replaces an untouched visual preview from this very turn.
-        if (failure || autoUpgradeUsed || engaged || !frame || !doc || doc.hasFocus?.() === false ||
+        if (failure || autoUpgradeUsed || engaged || !frame || !doc || (!frozen && doc.hasFocus?.() === false) ||
             deps.getSnapshot()?.pointers.previewRev || !store.isLiveGrowthDraftActive(mounted) ||
             store.isVerified(mounted.candidateId!) || !store.isVerified(candidate.candidateId)) return;
         autoUpgradeUsed = true;
@@ -347,7 +352,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
     const started = performance.now();
     const trace: LiveMountTrace = { request: ++diagnosticSeq, intent, phases: {}, outcome: "cancelled", elapsedMs: 0 };
     const elapsed = () => Math.round(performance.now() - started);
-    const request = { controller: new AbortController(), id: candidateId, prepared: false, confirming: false, switching: !!previous };
+    const request = { controller: new AbortController(), id: candidateId, automatic: !choice, prepared: false, confirming: false, switching: !!previous };
     const { signal } = request.controller;
     const seq = ++mountSeq;
     inFlightMount = request;
@@ -477,6 +482,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
       cancelMount();
       overlay.stopAudio();
       timeline.closePopover();
+      engagedAtFence = null;
       turnStarted = performance.now();
       metrics.clear();
       store.beginTurn(turnToken, projectSessionId);
@@ -530,7 +536,16 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
 
     handleCandidatePreviewReady(candidateId, artifactDigestHex, turnToken, verified): boolean {
       if (!currentTurn() || !turnToken || !artifactDigestHex) return false;
+      const upgraded = verified && !store.isVerified(candidateId);
       if (!store.recordCandidate(candidateId, artifactDigestHex, turnToken, !!verified).handled) return false;
+      if (upgraded && quietProbe && failure?.retryId === candidateId) failure = null;
+      // A pending visual probe may never draw. The confirmed grant, an
+      // explicit user selection and an occupied stage always take precedence.
+      if (upgraded && store.getDeepStageProgress()?.previewActivity?.checkpointCandidateId === candidateId &&
+          inFlightMount?.automatic && !inFlightMount.confirming && !inFlightMount.switching &&
+          inFlightMount.id !== candidateId && !manual && !engaged && !deps.getMountedPreview()) {
+        inFlightMount.controller.abort();
+      }
       candidateChanged();
       return true;
     },
@@ -564,6 +579,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
 
     fenceTurn(turnToken) {
       if (disposed || turnToken !== store.getSnapshot().activeTurnToken) return;
+      if (engaged && deps.getMountedPreview()?.candidateId) engagedAtFence = deps.getMountedPreview();
       cancelMount();
       overlay.stopAudio();
       timeline.closePopover();
@@ -577,6 +593,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
       cancelMount();
       overlay.stopAudio();
       timeline.closePopover();
+      engagedAtFence = null;
       store.finishTurn(outcome, snapshot, mountedPreview ?? deps.getMountedPreview());
       renderAll();
       deps.onChromeUpdated?.();
@@ -602,6 +619,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
       cancelMount();
       overlay.stopAudio();
       timeline.closePopover();
+      engagedAtFence = null;
       store.resetForProjectSwitch(nextProjectSessionId);
       renderAll();
       deps.onChromeUpdated?.();
@@ -620,6 +638,11 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
     isSuppressingDraftBar(mountedPreview) {
       const snap = store.getSnapshot();
       return snap.turnActive && store.isLiveGrowthDraftActive(mountedPreview);
+    },
+
+    isPlayingDraft() {
+      const preview = deps.getMountedPreview();
+      return !!preview?.candidateId && (engaged || preview === engagedAtFence);
     },
 
     hasLivePreview() {

@@ -289,6 +289,7 @@ export interface InteractiveCandidate extends BuiltInteractiveCandidate {
   readonly workerEpoch: number;
   order: number;
   previewReadyEmitted: boolean;
+  checkpoint?: boolean;
 }
 
 export interface PlaySessionReceipt {
