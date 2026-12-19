@@ -291,6 +291,31 @@ describe("creating-terrain-canvas", () => {
     expect(assets.tickerTag).toBe("ASSET");
   });
 
+  it("does not project file names, diagnostic JSON or casual playtest language as a running check", () => {
+    const input = {
+      liveTimeline: [{
+        id: "tool-1", kind: "tool", status: "done", startedAtMs: 0, label: "读取文件",
+        target: "/tmp/src/checkpoint.ts", summary: JSON.stringify({ candidateSourceDigest: "d".repeat(64), playtest: true }),
+      }] as const,
+      liveStatusMessage: "正在检查 /tmp/test.json",
+      deepStageProgress: makeDeepProgress({ activeStage: "bootstrap-playable", waitingFor: "entry" }),
+    };
+    for (const locale of ["zh-CN", "en-US"] as const) {
+      setActiveWorkbenchLocale(locale);
+      const view = resolveCreatingStageState(input);
+      expect(view.tickerTag).toBe("BUILD");
+      expect(view.tickerText).not.toMatch(/tmp|checkpoint|json|candidateSourceDigest|dddd/);
+      const testing = resolveCreatingStageState({ ...input, deepStageProgress: {
+        ...input.deepStageProgress, previewActivity: { testing: true },
+      } });
+      expect(testing.stateShort).toMatch(/正在自动试玩|Running playtest/);
+      const missing = resolveCreatingStageState({ ...input, deepStageProgress: {
+        ...input.deepStageProgress, previewActivity: { testing: false, checkpointCandidateId: null },
+      } });
+      expect(missing.stateShort).toMatch(/暂不可用|unavailable/);
+    }
+  });
+
   it("maps real creation progress across steps 0..3 for 3D & 2D projects with 0 CJK leaks in en-US", () => {
     // Step 0: Plan / initial phase
     const s0 = resolveCreatingStageState({

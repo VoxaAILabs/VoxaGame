@@ -1,3 +1,4 @@
+import { isolationBlocked, refinementFeedback } from "./refinement-feedback.js";
 import {
   LiveStageProgressSnapshotSchema,
   CREATION_LEASE_MS,
@@ -180,6 +181,9 @@ export function formatActiveAssetJobLabel(
   }
 
   const trimmed = job.label.trim();
+  if (/[{}[\]\\/:]|[a-f0-9]{16,}|(?:digest|hash|\.tsx?|\.json|\.glb)\b/i.test(trimmed + " " + job.slotId)) {
+    return tr("游戏素材", "Game assets");
+  }
   if (getActiveWorkbenchLocale() === "en-US") {
     if (trimmed && !DEEP_STAGE_CJK_RE.test(trimmed)) {
       return trimmed;
@@ -344,17 +348,8 @@ export function formatDeepStageUnmetHint(unmetRequirements: readonly string[], b
     if (/cancel|取消|停止精修/i.test(item)) {
       return tt("deepStage.gap.cancelled");
     }
-    if (isEn && DEEP_STAGE_CJK_RE.test(item)) {
-      const colonIdx = item.indexOf(":");
-      if (colonIdx > 0) {
-        const prefix = humanizeAsciiSlotId(item.slice(0, colonIdx));
-        if (prefix && !DEEP_STAGE_CJK_RE.test(prefix)) {
-          return `${prefix} (pending asset)`;
-        }
-      }
-      return "pending production requirements";
-    }
-    return item;
+    // Raw unmet requirements may contain provider diagnostics, paths or structured tool output.
+    return tr("部分制作要求尚未完成", "Some production requirements remain");
   });
   const suffix = cleaned.length > 2 ? tr(` 等 ${cleaned.length} 项`, ` (+${cleaned.length - 2} more)`) : "";
   return tt("deepStage.remaining", { items: formatted.join(isEn ? ", " : "、") + suffix });
@@ -482,7 +477,7 @@ export function projectDeepStageTimelinePresentation(
   } else if (live && snapshot.waitingFor && !runningAssetLabels.length) {
     const labels = {
       entry: tr("正在制作可玩草稿", "Building the playable draft"),
-      verification: tr("正在验证操作与性能", "Checking controls and performance"),
+      verification: tr("正在核对试玩结果", "Checking playtest results"),
       assets: tr("正在制作素材", "Preparing assets"),
       frames: tr("正在核验实机画面", "Checking captured frames"),
       review: tr("正在复核实机画面", "Reviewing gameplay frames"),
@@ -490,6 +485,17 @@ export function projectDeepStageTimelinePresentation(
       commit: tr("正在保存验证通过的版本", "Saving the verified version"),
     };
     headline = labels[snapshot.waitingFor];
+  }
+  if (isolationBlocked(snapshot)) {
+    headline = tr("未能创建隔离目录 · 精修未启动", "Private workspace unavailable · Refinement not started");
+    isolationHint = refinementFeedback(snapshot);
+  }
+  if (live && snapshot.previewActivity?.testing) {
+    headline = tr("正在自动试玩", "Running playtest");
+  } else if (live && snapshot.previewActivity?.checkpointCandidateId !== undefined) {
+    headline = snapshot.previewActivity.checkpointCandidateId
+      ? tr("已锁定可玩草稿 · 正在收尾", "Playable draft locked · Finishing up")
+      : tr("试玩已通过 · 预览暂不可用", "Playtest passed · Preview unavailable");
   }
   const elapsedText = formatDeepStageElapsed(snapshot.elapsedMs);
   const progressParts = [`${completedCount}/${totalStages}`, elapsedText];
@@ -558,7 +564,7 @@ export function formatLivePreviewBadgeLabel(
     .replace(/\s+/g, " ")
     .trim();
 
-  if (opts?.verified || /实机试玩通过|playtest\s+passed/i.test(cleaned)) {
+  if (opts?.verified) {
     return tr("实机试玩通过 · 可试玩", "Playtest passed · Playable");
   }
   if (/3d\s*模型|3d\s*model/i.test(cleaned) || opts?.stageKind === "model3d") {
@@ -621,6 +627,7 @@ export class LiveGrowthStateStore {
   private readonly revisionThumbnails = new Map<number, { artifactDigestHex: string; dataUrl: string }>();
   private readonly capturedCandidateThumbnails = new Map<string, { artifactDigestHex: string; dataUrl: string }>();
   private readonly verifiedCandidateIds = new Set<string>();
+  private readonly retiredCandidates = new Set<string>();
   private lastSnapshotSignature = "";
 
   getSnapshot(): LiveGrowthStateSnapshot {
@@ -694,6 +701,7 @@ export class LiveGrowthStateStore {
     this.inTurnMilestones = [];
     this.deepStageProgress = null;
     this.capturedCandidateThumbnails.clear();
+    this.retiredCandidates.clear();
     this.verifiedCandidateIds.clear();
   }
 
@@ -758,6 +766,10 @@ export class LiveGrowthStateStore {
   }
 
   evictCandidate(candidateId: string): void {
+    this.retiredCandidates.add(candidateId);
+    if (this.retiredCandidates.size > MAX_IN_TURN_MILESTONES * 2) {
+      this.retiredCandidates.delete(this.retiredCandidates.values().next().value!);
+    }
     this.inTurnMilestones = this.inTurnMilestones.filter(entry => entry.candidateId !== candidateId);
     this.capturedCandidateThumbnails.delete(candidateId);
     this.verifiedCandidateIds.delete(candidateId);
@@ -785,7 +797,9 @@ export class LiveGrowthStateStore {
   ): HandleLiveGrowthEventResult {
     const previous = this.inTurnMilestones.find(item => item.candidateId === candidateId);
     if (!this.turnActive || this.activeTurnToken !== turnToken || !candidateId || !artifactDigestHex ||
+        this.retiredCandidates.has(candidateId) ||
         (previous && previous.artifactDigestHex !== artifactDigestHex)) return { handled: false };
+    const promoted = verified && !this.verifiedCandidateIds.has(candidateId);
     if (verified) this.verifiedCandidateIds.add(candidateId);
     const checked = this.isVerified(candidateId);
     const stageKind = checked ? "polish" : update?.stageKind ?? previous?.stageKind ?? "update";
@@ -808,10 +822,16 @@ export class LiveGrowthStateStore {
       this.inTurnMilestones = this.inTurnMilestones.map(item => item === previous ? entry : item);
     } else {
       if (this.inTurnMilestones.length >= MAX_IN_TURN_MILESTONES) {
-        this.evictCandidate(this.inTurnMilestones[0]!.candidateId!);
+        const frozen = this.deepStageProgress?.previewActivity?.checkpointCandidateId;
+        const oldest = this.inTurnMilestones.find(item =>
+          item.candidateId !== frozen && item.candidateId !== this.activeLiveCandidateId);
+        if (oldest?.candidateId) this.evictCandidate(oldest.candidateId);
       }
       this.inTurnMilestones = [...this.inTurnMilestones, entry];
       this.latestCandidateId = candidateId;
+    }
+    const frozen = this.deepStageProgress?.previewActivity?.checkpointCandidateId;
+    if ((!previous && (!frozen || this.pendingCandidate?.candidateId !== frozen)) || (promoted && candidateId === frozen)) {
       this.pendingCandidate = { candidateId, turnToken, artifactDigestHex };
     }
     if (this.latestCandidateId === candidateId) {
@@ -1009,6 +1029,7 @@ export class LiveGrowthStateStore {
       this.deepStageProgress = null;
     }
     this.capturedCandidateThumbnails.clear();
+    this.retiredCandidates.clear();
     this.verifiedCandidateIds.clear();
     this.lastSnapshotSignature = "";
 
@@ -1052,6 +1073,7 @@ export class LiveGrowthStateStore {
     this.selectedMilestoneId = null;
     this.deepStageProgress = null;
     this.capturedCandidateThumbnails.clear();
+    this.retiredCandidates.clear();
     this.verifiedCandidateIds.clear();
     this.lastSnapshotSignature = "";
   }

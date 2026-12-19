@@ -13,6 +13,7 @@ import { createExportPopover } from "./exports.js";
 import { createHomeSharedToolsController } from "./home-lobby.js";
 import type { I18nKey } from "./i18n.js";
 import { tr } from "./i18n/runtime-locale.js";
+import { projectDeepStageTimelinePresentation } from "./live-growth/live-growth-state.js";
 import { createLiveGrowthController } from "./live-growth/index.js";
 import { MODEL_SWITCHER_DISMISS_EVENT } from "./model-switcher/index.js";
 import { createPreviewStage, formatQrSvgDataUrl } from "./preview-stage.js";
@@ -1301,7 +1302,10 @@ function startWorkbench(): void {
     const showProgress = isAnyWriteRunning();
     dom.turnProgressBanner.classList.toggle("open", showProgress);
     if (showProgress) {
-      if (!currentPreview) {
+      const progress = controllersReady && turnState.isMutatingTurn && liveGrowth.getDeepStageProgress();
+      if (progress && progress.hasOwner && !progress.terminal) {
+        dom.turnProgressLabel.textContent = projectDeepStageTimelinePresentation(progress).headline;
+      } else if (!currentPreview) {
         dom.turnProgressLabel.textContent = turnState.activeTurnPhase
           ? `${turnState.activeTurnPhase}…`
           : isPilot

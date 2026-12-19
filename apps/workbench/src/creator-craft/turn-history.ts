@@ -4,6 +4,12 @@ import { formatCompactTokens, type StreamNote, type TurnTimelineStep } from "../
 import type { StudioProjectSnapshot } from "../types.js";
 import { formatStreamDuration } from "./stream-chrome.js";
 
+/** Match tool receipts. Phase, build and test rows belong to the expandable trace. */
+export function toolStepCount(steps: readonly TurnTimelineStep[], reported = 0): number {
+  const tools = steps.filter(step => step.kind === "tool" && !step.id.startsWith("audio-notice:"));
+  return Math.max(reported, tools.length);
+}
+
 export function traceMetrics(seconds: number, live: boolean, steps: number, tokens?: number): string {
   return [
     (live || seconds > 0) && formatStreamDuration(seconds, live),

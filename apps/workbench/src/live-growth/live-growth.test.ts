@@ -643,7 +643,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     await flushMicrotasks();
 
     expect(hudEl.classList.contains("hidden")).toBe(false);
-    expect(timelineEl.textContent).toContain("画面预览 · 正在检查玩法");
+    expect(timelineEl.textContent).toContain("画面预览 · 玩法待验证");
     expect(timelineEl.textContent).not.toContain("就绪");
     expect(hudEl.textContent).not.toContain("✨");
     expect(onCaptureThumbnail).toHaveBeenCalledTimes(1);
@@ -665,7 +665,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     });
     expect(handledBuildOnLive).toBe(true);
     expect(hudEl.classList.contains("hidden")).toBe(false);
-    expect(timelineEl.textContent).toContain("画面预览 · 正在检查玩法");
+    expect(timelineEl.textContent).toContain("画面预览 · 玩法待验证");
     expect(timelineEl.find(node => node.tagName === "IMG")).toBeUndefined();
 
     // 3. Click Mute/Unmute button toggles live without reloading
@@ -965,6 +965,65 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     return { ctrl, requests, button, frame, guards, ready, finish, diagnostic, metric, snap };
   }
 
+  it("prioritizes an identified checkpoint over a pending visual and preserves it across later drafts", async () => {
+    const h = stageHarness();
+    h.ready(CAND_UUID_1);
+    expect(h.requests).toHaveLength(1);
+    h.ctrl.setDeepStageProgress!({
+      jobId: "test", depthMode: "deep-aaa", hasOwner: true, paused: false, resumable: false,
+      stageReceipts: [], activeAssetJobs: [], elapsedMs: 0, estimatedCostUsd: 0, unmetRequirements: [],
+      previewActivity: { testing: false, checkpointCandidateId: CAND_UUID_2 },
+    });
+    h.ready(CAND_UUID_2, true);
+    expect(h.requests[0]!.options.signal.aborted).toBe(true);
+    h.ready(CAND_UUID_3);
+    await h.finish(0, false);
+    expect(h.requests[1]?.id).toBe(CAND_UUID_2);
+    await h.finish(1);
+    expect(timelineEl.textContent).toContain("已锁定");
+    expect(timelineEl.textContent).toContain("尚未保存");
+    h.ready(CAND_UUID_4, true);
+    expect(h.requests).toHaveLength(2);
+    expect(h.button().dataset.candidateId).toBe(CAND_UUID_4);
+    h.button().click();
+    await h.finish(2);
+    expect(timelineEl.textContent).toContain("另一份可玩草稿");
+    expect(h.button().dataset.candidateId).toBe(CAND_UUID_2);
+    expect(h.requests).toHaveLength(3);
+    h.ctrl.dispose();
+  });
+
+  it("does not resurrect a retired preview on a delayed ready receipt", async () => {
+    const h = stageHarness();
+    h.ready(CAND_UUID_1);
+    h.ctrl.handleCandidateEvicted(CAND_UUID_1, "turn");
+    await h.finish(0, false);
+    expect(h.ready(CAND_UUID_1, true)).toBe(false);
+    expect(h.requests).toHaveLength(1);
+    expect(h.ctrl.hasSeenCandidate(CAND_UUID_1)).toBe(false);
+    h.ctrl.dispose();
+  });
+
+  it("exposes failed checkpoint mounts and allows a retry without claiming a playable frame", async () => {
+    const h = stageHarness();
+    h.ctrl.setDeepStageProgress!({
+      jobId: "test", depthMode: "deep-aaa", hasOwner: true, paused: false, resumable: false,
+      stageReceipts: [], activeAssetJobs: [], elapsedMs: 0, estimatedCostUsd: 0, unmetRequirements: [],
+      previewActivity: { testing: false, checkpointCandidateId: CAND_UUID_1 },
+    });
+    h.ready(CAND_UUID_1, true);
+    await h.finish(0, false);
+    expect(timelineEl.textContent).toContain("未能打开预览");
+    expect(h.button().textContent).toBe("重试");
+    h.button().click();
+    expect(h.requests[1]?.options.intent).toBe("manual");
+    h.ctrl.fenceTurn("turn");
+    expect(h.requests[1]?.options.signal.aborted).toBe(true);
+    await h.finish(1);
+    expect(h.metric.mock.calls.map(call => call[0])).not.toContain("first-playable");
+    h.ctrl.dispose();
+  });
+
   it("keeps automatic first-frame probes quiet but offers retry for an explicit failed open", async () => {
     const h = stageHarness();
     expect(timelineEl.textContent).toContain("正在制作第一版");
@@ -986,7 +1045,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     Object.assign(document, { activeElement: new SafeElement("textarea") });
     await h.finish(2);
     expect(h.frame.focus).not.toHaveBeenCalled();
-    expect(timelineEl.textContent).toContain("画面预览 · 正在检查玩法");
+    expect(timelineEl.textContent).toContain("画面预览 · 玩法待验证");
     h.ready(CAND_UUID_1, true);
     expect(h.requests).toHaveLength(3);
     expect(h.metric.mock.calls.map(call => call[0])).toEqual(["first-build", "first-confirmed-frame", "first-playable"]);
@@ -2295,6 +2354,42 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
 
     liveGrowth.dispose();
     setActiveWorkbenchLocale("zh-CN");
+  });
+
+  it("only sends an explicit retry for the exact stopped job and author run, without a stale turn token", async () => {
+    const snap = makeSnapshot([1], 1);
+    const resumeCreationJob = vi.fn(async () => ({ ok: false }));
+    const turns = createTurnController({
+      dom: {}, stage: {},
+      desktop: { resumeCreationJob },
+      state: { project: { snapshot: snap }, turn: { activeTurnToken: null } },
+      stream: { settleRevision: vi.fn() },
+      settings: { t: (key: string) => key },
+      shell: { isAnyWriteRunning: () => false, isSyncPendingSnapshot: () => false,
+        isCurrentWorkspaceRevision: () => true, showToast: vi.fn() },
+    } as never);
+    const stage = { ...makeDeepProgressFixture().stageReceipts[0]!,
+      stage: "targeted-refinement" as const, status: "failed" as const,
+      outcome: "refinement_author_failed" as const, runId: "failed-run" };
+    const stopped = {
+      ...makeDeepProgressFixture({ jobId: "saved-job", terminal: true, hasOwner: false, paused: false,
+        bestRevision: 1, stageReceipts: [stage], activeAssetJobs: [], resumable: false }),
+      refinementBlocker: "codex_isolation_unavailable" as const,
+    };
+    turns.applyExternalStageProgress(stopped);
+    await turns.resumeDeepCreation(stopped.jobId, stage.runId);
+    turns.applyExternalStageProgress({ ...stopped, resumable: true, evidenceId: "wrong-proof" });
+    await turns.resumeDeepCreation(stopped.jobId, stage.runId);
+    turns.applyExternalStageProgress({ ...stopped, resumable: true });
+    await turns.resumeDeepCreation(stopped.jobId, "old");
+    await turns.resumeDeepCreation("wrong-job", stage.runId);
+    await turns.resumeDeepCreation(stopped.jobId);
+    expect(resumeCreationJob).not.toHaveBeenCalled();
+    await Promise.all([turns.resumeDeepCreation(stopped.jobId, stage.runId), turns.resumeDeepCreation(stopped.jobId, stage.runId)]);
+    expect(resumeCreationJob).toHaveBeenCalledExactlyOnceWith({
+      projectId: snap.project.projectId, projectSessionId: snap.projectSessionId,
+      jobId: "saved-job", retryRunId: "failed-run",
+    });
   });
 
   it("clears deepStageProgress and settledProgress when restoreCreationJobProgress returns null and drops mismatched stage events", async () => {
