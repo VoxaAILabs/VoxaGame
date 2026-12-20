@@ -1,0 +1,132 @@
+import {
+  PlayMountConfigSchema, WEB_STUDIO_ROUTES, buildGameIframeAttributes, buildPlayResponseHeaders,
+  buildPortalCoverUrl, buildSandboxOrigin,
+} from "@pressmake/cloud-contract";
+import { generateOpaqueId, generateRandomToken } from "../auth/pkce.js";
+import { unavailable, type FeatureRequest } from "../feature-routes.js";
+import { eligible, intact } from "./catalog.js";
+import { feed } from "./feed.js";
+
+const RELAY = WEB_STUDIO_ROUTES.playApi + "/mount.js";
+const escape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+  .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+const head = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+  '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">';
+
+function html(ctx: FeatureRequest, body: string, releaseId?: string, headers?: Record<string, string>) {
+  return new Response(ctx.request.method === "HEAD" ? null : body, {
+    headers: {
+      ...buildPlayResponseHeaders(ctx.config.origins, releaseId),
+      "cache-control": "no-store", "content-type": "text/html; charset=utf-8", ...headers,
+    },
+  });
+}
+
+export async function shell(ctx: FeatureRequest) {
+  const result = await feed(ctx, true);
+  if (result instanceof Response) return result;
+  const { page, headers } = result;
+  const first = page.cards[0];
+  if (!first && !page.nextCursor && !await ctx.repository.prepare("SELECT 1 FROM play_profiles LIMIT 1").first()) {
+    return unavailable(ctx.request, 503);
+  }
+  const poster = first ? buildPortalCoverUrl(first.releaseId, first.poster, ctx.config.origins) : "";
+  const preload = poster ? `<link rel="preload" as="image" href="${escape(poster)}" fetchpriority="high">` : "";
+  const card = first
+    ? `<article><img src="${escape(poster)}" fetchpriority="high" alt=""><h1 dir="auto">${escape(first.title)}</h1>
+      <a href="/g/${first.releaseId}">Play</a></article>`
+    : "<p>No more games for this device.</p>";
+  // The initial payload is inert. The web player owns focus and decides when
+  // to mount. A cold page never runs a speculative game or records a view.
+  return html(ctx, `${head}<title>Play</title>${preload}<style>
+    body{margin:0;background:#101116;color:#fff;font:16px system-ui,sans-serif}
+    #app{min-height:100svh;display:grid;place-items:center}
+    article{width:min(100%,50rem);text-align:center;padding-bottom:env(safe-area-inset-bottom)}
+    article img{display:block;width:100%;max-height:70svh;object-fit:contain}
+    article h1{font-size:clamp(1.25rem,5vw,2rem);overflow-wrap:anywhere;padding:0 1rem}
+    article a{display:inline-block;background:#affad7;color:#102118;font-weight:700;padding:.9rem 3rem;
+      border-radius:2rem;text-decoration:none}
+  </style></head><body>
+    <main id="app" data-session-id="${escape(headers["x-play-session-id"]!)}">${card}</main>
+    <template id="play-feed">${escape(JSON.stringify(page))}</template></body></html>`, undefined, headers);
+}
+
+export async function mount(ctx: FeatureRequest, releaseId: string) {
+  const item = (await eligible(ctx, [releaseId])).get(releaseId);
+  if (!item || !await intact(ctx, item)) return unavailable(ctx.request, 503);
+  const { manifest } = item;
+  const params = ctx.url.searchParams;
+  const config = PlayMountConfigSchema.safeParse({
+    identity: {
+      releaseId, artifactDigest: manifest.artifactDigest,
+      mountId: params.get("mountId") ?? generateOpaqueId("mount"), generation: Number(params.get("generation") ?? 1),
+    },
+    contractVersion: manifest.contractVersion, challenge: params.get("challenge") ?? generateRandomToken(),
+    muted: true, inputOwner: false,
+  });
+  if (!config.success || (params.has("artifactDigest") && params.get("artifactDigest") !== manifest.artifactDigest)) {
+    return unavailable(ctx.request, 503);
+  }
+  const iframe = buildGameIframeAttributes({
+    releaseId, title: item.title, entryPath: manifest.entry, config: ctx.config.origins,
+  });
+  const origin = buildSandboxOrigin(releaseId, ctx.config.origins);
+  const encoded = escape(JSON.stringify(config.data));
+  const { releaseId: release, artifactDigest, projectId, schemaVersion, contractVersion, engine, runtimeVersion,
+    entry, files, sharedRuntime, splash, remix, ...declarations } = manifest;
+  return html(ctx, `${head}<title>Play</title></head><body>
+    <iframe id="game" title="${escape(iframe.title)}" sandbox="${iframe.sandbox}" allow="${escape(iframe.allow)}"
+      referrerpolicy="no-referrer" data-origin="${origin}" data-src="${escape(iframe.src)}" data-config="${encoded}"
+      data-declarations="${escape(JSON.stringify(declarations))}"></iframe>
+    <script src="${RELAY}"></script></body></html>`, releaseId);
+}
+
+// Only the two handshake messages cross the mount window. The trusted parent
+// validates HELLO declarations with the protocol schema before returning READY
+// and a single port. Subsequent envelopes travel directly over that port.
+export const MOUNT_RELAY = `(() => {
+  "use strict";
+  const frame = document.getElementById("game");
+  if (!frame || parent === window) return;
+  const config = JSON.parse(frame.dataset.config);
+  const declarations = JSON.parse(frame.dataset.declarations);
+  const id = config.identity;
+  const origin = frame.dataset.origin;
+  let hello = null;
+  // Recurse only to the depth of the trusted, schema-checked declarations.
+  function matches(expected, value) {
+    if (!expected || typeof expected !== "object") return value === expected;
+    if (!value || typeof value !== "object" || Array.isArray(expected) !== Array.isArray(value)) return false;
+    const keys = Object.keys(expected);
+    return keys.length === Object.keys(value).length &&
+      keys.every(key => Object.hasOwn(value, key) && matches(expected[key], value[key]));
+  }
+  function handshake(event) {
+    const game = event.source === frame.contentWindow && event.origin === origin;
+    const host = event.source === parent && event.origin === location.origin;
+    if (!game && !host) return;
+    const m = event.data;
+    if (!m || m.version !== config.contractVersion || m.releaseId !== id.releaseId ||
+        m.mountId !== id.mountId || m.generation !== id.generation || "buildId" in Object(m) ||
+        m.artifactDigest !== id.artifactDigest || m.payload?.challenge !== config.challenge ||
+        !Number.isSafeInteger(m.seq) || m.seq <= 0 || typeof m.requestId !== "string" ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(m.requestId)) return;
+    const envelope = { ...id, version: m.version, requestId: m.requestId, type: m.type, seq: m.seq };
+    if (game && !hello && m.type === "HELLO" && event.ports.length === 0) {
+      const payload = { challenge: config.challenge, declarations };
+      if (!matches(payload, m.payload) || new TextEncoder().encode(JSON.stringify(payload)).length > 8192) return;
+      parent.postMessage({ ...envelope, payload }, location.origin);
+      hello = m.requestId;
+    } else if (host && hello === m.requestId && m.type === "READY" && event.ports.length === 1) {
+      removeEventListener("message", handshake);
+      frame.contentWindow.postMessage({ ...envelope, payload: { challenge: config.challenge } }, origin, [event.ports[0]]);
+    }
+  }
+  addEventListener("message", handshake);
+  frame.style.position = "fixed";
+  frame.style.inset = "0";
+  frame.style.width = "100%";
+  frame.style.height = "100%";
+  frame.style.border = "0";
+  frame.src = frame.dataset.src + "#play=" + encodeURIComponent(JSON.stringify(config));
+})();`;
