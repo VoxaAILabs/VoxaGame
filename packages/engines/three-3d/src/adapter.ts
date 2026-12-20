@@ -4,8 +4,9 @@ import { mkdtemp, copyFile, lstat, mkdir, readdir, readFile, realpath, rename, r
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import * as esbuild from "esbuild";
-import type { z } from "zod";
+import { z } from "zod";
 import {
   AssetsManifestSchema,
   BROWSER_PROJECT_PATH as descriptorPath,
@@ -24,6 +25,8 @@ import {
   hardenGameHtmlForMobilePlay,
   isLocalPlayablePilotSkeleton,
   isOfflineArtSourcePath,
+  assertSafeRelativePosixPath,
+  canonicalJson,
   type BuiltArtifact,
   type EngineAdapter,
   type EngineCompileResult,
@@ -34,6 +37,14 @@ import {
   type ValidationIssue,
   type ValidationReport,
 } from "@pressmake/protocol";
+import {
+  PlayDeclarationsSchema,
+  PlayDigestSchema,
+  PlayIdSchema,
+  PlayReleaseIdSchema,
+  VOXA_PLAY_VERSION,
+  type PlayDeclarations,
+} from "@pressmake/protocol/play";
 import {
   isOfflineBlendMaster,
   normalizeAndHashManifest,
@@ -80,6 +91,147 @@ export interface Three3DEngineOptions {
   /** Trusted offline grants for this adapter instance. Never read from project files. */
   approvedDependencies?: readonly ReviewedModule[];
   dependencyRevocation?: AbortSignal;
+}
+
+export type PlayManifestStage = "first_paint" | "first_interactive" | "next_segment" | "high_detail";
+export type PlayTransferTier = "fast" | "enhanced" | "heavy";
+
+export const PLAY_TRANSFER_BUDGET_BYTES = Object.freeze({
+  entryTargetBytes: 400 * 1024,
+  fastTierMaxBytes: 768 * 1024,
+  enhancedTierMaxBytes: 1536 * 1024,
+  maxSingleFileBytes: 15 * 1024 * 1024,
+  maxTotalBytes: 100 * 1024 * 1024,
+  maxFilesPerRelease: 512,
+} as const);
+
+export interface PlayManifestFileEntry {
+  readonly path: string;
+  readonly digest: string;
+  readonly bytes: number;
+  readonly mime: string;
+  readonly estimatedTransferBytes: number;
+  readonly stage: PlayManifestStage;
+  readonly alternatives?: readonly string[];
+}
+
+export interface PlaySharedRuntimeConfig {
+  readonly version: string;
+  readonly digest: string;
+  readonly dependencyLock: string;
+  readonly singleton: boolean;
+  readonly fallback: string;
+}
+
+export interface PlayManifestSplashConfig {
+  readonly poster: {
+    readonly digest: string;
+    readonly extension: "jpg" | "webp" | "png";
+  };
+  readonly recordingDigest?: string;
+  readonly aspectRatio: number;
+  readonly focalPoint: {
+    readonly x: number;
+    readonly y: number;
+  };
+  readonly scene: string;
+  readonly startCondition: "title" | "verified_instant";
+  readonly firstInteractiveBytes: number;
+}
+
+export interface PlayManifestRemixConfig {
+  readonly allowed: boolean;
+  readonly editableSnapshot: boolean;
+  readonly sourceReleaseId?: string;
+  readonly attribution?: string;
+}
+
+export interface PlayManifestOutput extends PlayDeclarations {
+  readonly schemaVersion: 1;
+  readonly releaseId: string;
+  readonly projectId: string | null;
+  readonly artifactDigest: string;
+  readonly entry: string;
+  readonly engine: "phaser-2d" | "three-3d";
+  readonly runtimeVersion: string;
+  readonly contractVersion: typeof VOXA_PLAY_VERSION;
+  readonly splash: PlayManifestSplashConfig;
+  readonly files: readonly PlayManifestFileEntry[];
+  readonly sharedRuntime?: PlaySharedRuntimeConfig;
+  readonly remix: PlayManifestRemixConfig;
+}
+
+export interface PlayFileCompressionMetric {
+  readonly path: string;
+  readonly rawBytes: number;
+  readonly brotliBytes: number;
+  readonly gzipBytes: number;
+  readonly estimatedTransferBytes: number;
+  readonly compressible: boolean;
+}
+
+export interface PlayTransferBudgetReport {
+  readonly tier: PlayTransferTier;
+  readonly entryTransferBytes: number;
+  readonly firstPaintTransferBytes: number;
+  readonly firstInteractiveTransferBytes: number;
+  readonly nextSegmentTransferBytes: number;
+  readonly highDetailTransferBytes: number;
+  readonly totalRawBytes: number;
+  readonly totalEstimatedTransferBytes: number;
+  readonly exceedsInstantPlayBudget: boolean;
+  readonly exceedsEntryTarget: boolean;
+  readonly warnings: readonly string[];
+  readonly thresholds: {
+    readonly entryTargetBytes: number;
+    readonly fastTierMaxBytes: number;
+    readonly enhancedTierMaxBytes: number;
+  };
+}
+
+export interface PlayManifestBuildOptions {
+  readonly releaseId?: string;
+  readonly buildId?: string;
+  readonly projectId?: string | null;
+  readonly scene?: string;
+  readonly startCondition?: "title" | "verified_instant";
+  readonly poster?: { readonly digest: string; readonly extension: "jpg" | "webp" | "png" };
+  readonly recordingDigest?: string;
+  readonly aspectRatio?: number;
+  readonly focalPoint?: { readonly x: number; readonly y: number };
+  readonly declarations?: Partial<PlayDeclarations>;
+  readonly stageOverrides?: Readonly<Record<string, PlayManifestStage>>;
+  readonly fileAlternatives?: Readonly<Record<string, readonly string[]>>;
+  readonly sharedRuntime?: PlaySharedRuntimeConfig;
+  readonly remix?: Partial<PlayManifestRemixConfig>;
+  readonly brotliQuality?: number;
+  readonly designConstraintsPath?: string;
+}
+
+export interface PlayManifestPackage {
+  readonly manifest: PlayManifestOutput;
+  readonly manifestDigest: string;
+  readonly buildId?: string;
+  readonly budget: PlayTransferBudgetReport;
+  readonly fileMetrics: readonly PlayFileCompressionMetric[];
+}
+
+export interface Three3DPreviewBuildOptions {
+  readonly minify?: boolean;
+}
+
+export interface Three3DPreviewBuildArtifact {
+  readonly kind: "preview";
+  readonly official: false;
+  readonly semanticCheck: "pending";
+  readonly minified: boolean;
+  readonly artifact: BuiltArtifact;
+  readonly compilerVersion: string;
+  readonly runtimePackVersion: string;
+}
+
+export interface Three3DCompileWithPlayManifestResult extends EngineCompileResult {
+  readonly playManifestPackage?: PlayManifestPackage;
 }
 
 export interface TypeScriptStringLiteralLocation {
@@ -406,7 +558,11 @@ const DEFAULT_SCENE_BY_SKELETON: Record<string, string> = {
 };
 const GAME_SDK_PACKAGE = "@pressmake/game-sdk";
 const GAME_SDK_IMPORTS = new Set([
-  GAME_SDK_PACKAGE, `${GAME_SDK_PACKAGE}/multiplayer`, `${GAME_SDK_PACKAGE}/testing`, `${GAME_SDK_PACKAGE}/ui-surface`,
+  GAME_SDK_PACKAGE,
+  `${GAME_SDK_PACKAGE}/multiplayer`,
+  `${GAME_SDK_PACKAGE}/testing`,
+  `${GAME_SDK_PACKAGE}/ui-surface`,
+  `${GAME_SDK_PACKAGE}/voxa-play`,
 ]);
 const THREE_RUNTIME_PACKAGE = "@pressmake/three-runtime";
 const THREE_RUNTIME_IMPORTS = new Set([
@@ -1135,6 +1291,152 @@ export class Three3DEngineAdapter implements EngineAdapter {
 
   async build(stagingDir: string, outDir: string, limits: RunLimits): Promise<BuiltArtifact> {
     const start = Date.now();
+    const ctx = await this.prepareBuildContext(stagingDir, outDir, limits);
+
+    // Both consumers read the same captured source. TypeScript can prepare its
+    // declarations while esbuild is working in its native subprocess.
+    const [bundleOutcome, typecheckOutcome] = await Promise.allSettled([
+      this.runNativeBundleStep(ctx, limits, { minify: true }),
+      this.runSemanticCheckStep(ctx, limits, start),
+    ]);
+    if (bundleOutcome.status === "rejected") throw bundleOutcome.reason;
+    const { result, bundleDurationMs } = bundleOutcome.value;
+
+    if (typecheckOutcome.status === "rejected") throw typecheckOutcome.reason;
+    const typecheckResult = typecheckOutcome.value;
+    if (!typecheckResult.ok) {
+      throw new CandidateTypecheckError(typecheckResult.issues);
+    }
+
+    return this.sealBuildOutputsStep(ctx, result, bundleDurationMs, start, limits);
+  }
+
+  /**
+   * Fast native esbuild preview path sharing the exact constrained resolver and
+   * output-sealing steps without blocking on the TypeScript semantic check.
+   * Always emits an explicit preview receipt marked `semanticCheck: "pending"`
+   * that never impersonates an official build.
+   */
+  async buildPreviewFast(
+    stagingDir: string,
+    outDir: string,
+    limits: RunLimits,
+    options?: Three3DPreviewBuildOptions,
+  ): Promise<Three3DPreviewBuildArtifact> {
+    const start = Date.now();
+    const minify = options?.minify ?? true;
+    const ctx = await this.prepareBuildContext(stagingDir, outDir, limits);
+    const { result, bundleDurationMs } = await this.runNativeBundleStep(ctx, limits, { minify });
+    const artifact = await this.sealBuildOutputsStep(ctx, result, bundleDurationMs, start, limits);
+    return {
+      kind: "preview",
+      official: false,
+      semanticCheck: "pending",
+      minified: minify,
+      artifact,
+      compilerVersion: `esbuild@${esbuild.version}`,
+      runtimePackVersion: this.runtimePackVersion,
+    };
+  }
+
+  /**
+   * Runs structure, dependency-lock, and TypeScript semantic verification
+   * against an immutable source snapshot without emitting build outputs.
+   */
+  async runSemanticVerification(workspaceDir: string, limits: RunLimits): Promise<ValidationReport> {
+    const start = Date.now();
+    limits.signal?.throwIfAborted();
+    const issues = await this.validateStructure(workspaceDir);
+    limits.signal?.throwIfAborted();
+
+    if (issues.some((i) => i.severity === "error")) {
+      return { ok: false, issues, durationMs: Date.now() - start };
+    }
+
+    try {
+      const canonicalRoot = await realpath(workspaceDir);
+      const canonicalThree = await realpath(path.join(this.engineNodeModules, "three"));
+      const canonicalSdkRoot = await realpath(path.join(this.engineNodeModules, GAME_SDK_PACKAGE)).catch(() => null);
+      const canonicalRuntimeRoot = await realpath(path.join(this.engineNodeModules, THREE_RUNTIME_PACKAGE)).catch(() => null);
+      const { entries: immutableSourceFiles } = await captureBuildSource(canonicalRoot, () => undefined, limits.signal);
+      const project = await readProject(canonicalRoot, immutableSourceFiles);
+      const modules = this.dependencies.resolve(project);
+      const tc = await checkProject(project, modules, {
+        immutableSourceFiles,
+        canonicalSourceRoot: canonicalRoot,
+        engineNodeModules: this.engineNodeModules,
+        defaultEngineNodeModules: DEFAULT_ENGINE_NODE_MODULES,
+        canonicalThreeRoot: canonicalThree,
+        canonicalRuntimeRoot,
+        canonicalSdkRoot,
+        allowedRuntimeImports: THREE_RUNTIME_IMPORTS,
+        allowedSdkImports: GAME_SDK_IMPORTS,
+        limits: { ...limits, timeoutMs: Math.max(0, limits.timeoutMs - (Date.now() - start)) },
+      });
+      this.dependencies.assertActive(modules);
+      issues.push(...tc.issues);
+    } catch (err) {
+      if (limits.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        throw err;
+      }
+      if (err instanceof CandidateTypecheckError) {
+        issues.push(...err.issues);
+      } else {
+        issues.push({
+          severity: "error",
+          code: "TYPECHECK_ERROR",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return {
+      ok: !issues.some((i) => i.severity === "error"),
+      issues,
+      durationMs: Date.now() - start,
+    };
+  }
+
+  /**
+   * Emits a validated versioned PlayManifest from a real sealed build output,
+   * verifying exact disk bytes & SHA-256 digests and computing a detached
+   * manifest digest outside any self-referential loop.
+   */
+  async buildPlayManifest(
+    artifact: BuiltArtifact,
+    options?: PlayManifestBuildOptions,
+  ): Promise<PlayManifestPackage> {
+    return buildStagedPlayManifest(artifact, {
+      engine: this.id,
+      runtimeVersion: this.runtimePackVersion,
+      ...options,
+    });
+  }
+
+  /** Runs official validateAndBuild and packages the staged PlayManifest on success. */
+  async buildWithPlayManifest(
+    stagingDir: string,
+    outDir: string,
+    limits: RunLimits,
+    playManifestOptions?: PlayManifestBuildOptions,
+  ): Promise<Three3DCompileWithPlayManifestResult> {
+    const compiled = await this.validateAndBuild(stagingDir, outDir, limits);
+    if (!compiled.validation.ok || !compiled.artifact) {
+      return compiled;
+    }
+    const designConstraintsPath = playManifestOptions?.designConstraintsPath ?? path.join(stagingDir, "design-constraints.json");
+    const playManifestPackage = await this.buildPlayManifest(compiled.artifact, {
+      ...playManifestOptions,
+      designConstraintsPath,
+    });
+    return { ...compiled, playManifestPackage };
+  }
+
+  private async prepareBuildContext(
+    stagingDir: string,
+    outDir: string,
+    limits: RunLimits,
+  ): Promise<Three3DBuildContext> {
     limits.signal?.throwIfAborted();
     await assertNoSymlinkAncestors(stagingDir);
     await assertNoSymlinkAncestors(path.join(outDir, "assets"));
@@ -1178,16 +1480,38 @@ export class Three3DEngineAdapter implements EngineAdapter {
     const styleCss = project.style ? immutableSourceFiles.get(project.style) : undefined;
     if (!indexHtml || (project.style && !styleCss)) throw new Error("Missing HTML or declared style");
 
-    const warnings: string[] = [];
+    return {
+      outDir,
+      canonicalStaging,
+      canonicalOutDir,
+      assetsOut,
+      canonicalThree,
+      canonicalSdkRoot,
+      canonicalRuntimeRoot,
+      immutableSourceFiles,
+      builtFromSourceRev,
+      writtenOutputs,
+      project,
+      modules,
+      indexHtml,
+      styleCss,
+    };
+  }
+
+  private async runNativeBundleStep(
+    ctx: Three3DBuildContext,
+    limits: RunLimits,
+    options?: { readonly minify?: boolean },
+  ): Promise<{ result: esbuild.BuildResult; bundleDurationMs: number }> {
     const bundleStartedAt = performance.now();
-    const bundle = runEsbuildCancellable(
+    const result = await runEsbuildCancellable(
       {
-        absWorkingDir: canonicalStaging,
-        entryPoints: projectEntries(project, canonicalStaging),
-        outdir: assetsOut,
+        absWorkingDir: ctx.canonicalStaging,
+        entryPoints: projectEntries(ctx.project, ctx.canonicalStaging),
+        outdir: ctx.assetsOut,
         bundle: true,
         write: false,
-        minify: true,
+        minify: options?.minify ?? true,
         metafile: true,
         format: "esm",
         platform: "browser",
@@ -1196,42 +1520,23 @@ export class Three3DEngineAdapter implements EngineAdapter {
         tsconfigRaw: {},
         nodePaths: [this.engineNodeModules],
         plugins: [
-          lockedResolver(modules, this.dependencies),
+          lockedResolver(ctx.modules, this.dependencies),
           createConstrainedResolverPlugin(
-            canonicalStaging,
-            canonicalThree,
-            canonicalSdkRoot,
-            canonicalRuntimeRoot,
+            ctx.canonicalStaging,
+            ctx.canonicalThree,
+            ctx.canonicalSdkRoot,
+            ctx.canonicalRuntimeRoot,
             this.resolveBaseDir,
-            immutableSourceFiles,
+            ctx.immutableSourceFiles,
           ),
         ],
         logLevel: "silent",
       },
       limits,
     );
-    // Both consumers read the same captured source. TypeScript can prepare its
-    // declarations while esbuild is working in its native subprocess.
-    const typecheck = checkProject(project, modules, {
-      canonicalSourceRoot: canonicalStaging,
-      engineNodeModules: this.engineNodeModules,
-      defaultEngineNodeModules: DEFAULT_ENGINE_NODE_MODULES,
-      canonicalThreeRoot: canonicalThree,
-      canonicalRuntimeRoot,
-      canonicalSdkRoot,
-      allowedRuntimeImports: THREE_RUNTIME_IMPORTS,
-      allowedSdkImports: GAME_SDK_IMPORTS,
-      immutableSourceFiles,
-      limits: { ...limits, timeoutMs: Math.max(0, limits.timeoutMs - (Date.now() - start)) },
-    });
-    const [bundleOutcome, typecheckOutcome] = await Promise.allSettled([
-      bundle.then((result) => ({ result, durationMs: Math.round(performance.now() - bundleStartedAt) })),
-      typecheck,
-    ]);
-    if (bundleOutcome.status === "rejected") throw bundleOutcome.reason;
-    const { result, durationMs: bundleDurationMs } = bundleOutcome.value;
+    const bundleDurationMs = Math.round(performance.now() - bundleStartedAt);
 
-    this.dependencies.assertActive(modules);
+    this.dependencies.assertActive(ctx.modules);
     if (result.metafile) {
       const externalInputs = Object.keys(result.metafile.inputs).filter(
         (inputKey) => !inputKey.startsWith("reviewed:") && !inputKey.startsWith("pressmake-immutable-src:"),
@@ -1243,17 +1548,17 @@ export class Three3DEngineAdapter implements EngineAdapter {
         BUILD_IO_CONCURRENCY,
         async (inputKey) => {
           limits.signal?.throwIfAborted();
-          const realInput = await realpath(path.resolve(canonicalStaging, inputKey));
+          const realInput = await realpath(path.resolve(ctx.canonicalStaging, inputKey));
           if (
-            !isInsideDir(realInput, canonicalStaging) &&
-            !isInsideDir(realInput, canonicalThree) &&
-            (!canonicalSdkRoot || !isInsideDir(realInput, canonicalSdkRoot)) &&
-            (!canonicalRuntimeRoot || !isInsideDir(realInput, canonicalRuntimeRoot))
+            !isInsideDir(realInput, ctx.canonicalStaging) &&
+            !isInsideDir(realInput, ctx.canonicalThree) &&
+            (!ctx.canonicalSdkRoot || !isInsideDir(realInput, ctx.canonicalSdkRoot)) &&
+            (!ctx.canonicalRuntimeRoot || !isInsideDir(realInput, ctx.canonicalRuntimeRoot))
           ) {
             throw new Error(`esbuild read unauthorized input outside sealed root: ${inputKey}`);
           }
-          if (isInsideDir(realInput, canonicalThree)) {
-            const relInThree = path.relative(canonicalThree, realInput).split(path.sep).join("/");
+          if (isInsideDir(realInput, ctx.canonicalThree)) {
+            const relInThree = path.relative(ctx.canonicalThree, realInput).split(path.sep).join("/");
             if (relInThree === "build/three.core.js" || relInThree.endsWith("/build/three.core.js")) {
               bundledThreeCorePaths.add(realInput);
             } else if (
@@ -1279,22 +1584,46 @@ export class Three3DEngineAdapter implements EngineAdapter {
       }
     }
 
-    if (typecheckOutcome.status === "rejected") throw typecheckOutcome.reason;
-    const typecheckResult = typecheckOutcome.value;
-    if (!typecheckResult.ok) {
-      throw new CandidateTypecheckError(typecheckResult.issues);
-    }
+    return { result, bundleDurationMs };
+  }
 
+  private runSemanticCheckStep(
+    ctx: Three3DBuildContext,
+    limits: RunLimits,
+    start: number,
+  ) {
+    return checkProject(ctx.project, ctx.modules, {
+      canonicalSourceRoot: ctx.canonicalStaging,
+      engineNodeModules: this.engineNodeModules,
+      defaultEngineNodeModules: DEFAULT_ENGINE_NODE_MODULES,
+      canonicalThreeRoot: ctx.canonicalThree,
+      canonicalRuntimeRoot: ctx.canonicalRuntimeRoot,
+      canonicalSdkRoot: ctx.canonicalSdkRoot,
+      allowedRuntimeImports: THREE_RUNTIME_IMPORTS,
+      allowedSdkImports: GAME_SDK_IMPORTS,
+      immutableSourceFiles: ctx.immutableSourceFiles,
+      limits: { ...limits, timeoutMs: Math.max(0, limits.timeoutMs - (Date.now() - start)) },
+    });
+  }
+
+  private async sealBuildOutputsStep(
+    ctx: Three3DBuildContext,
+    result: esbuild.BuildResult,
+    bundleDurationMs: number,
+    start: number,
+    limits: RunLimits,
+  ): Promise<BuiltArtifact> {
+    const warnings: string[] = [];
     for (const w of result.warnings) {
       warnings.push(w.text);
     }
 
     const [rawIndexBytes, styleBytes] = await Promise.all([
-      readVerifiedBuildSource(indexHtml),
-      styleCss ? readVerifiedBuildSource(styleCss) : Buffer.alloc(0),
+      readVerifiedBuildSource(ctx.indexHtml),
+      ctx.styleCss ? readVerifiedBuildSource(ctx.styleCss) : Buffer.alloc(0),
     ]);
     let html = rawIndexBytes.toString("utf8");
-    const manifestEntry = immutableSourceFiles.get("src/assets.manifest.json");
+    const manifestEntry = ctx.immutableSourceFiles.get("src/assets.manifest.json");
     if (manifestEntry) {
       const manifest = AssetsManifestSchema.parse(JSON.parse((await readVerifiedBuildSource(manifestEntry)).toString("utf8")));
       const textures = manifest.slots.filter(slot => slot.runtimeUsage === "manifest-texture");
@@ -1302,16 +1631,16 @@ export class Three3DEngineAdapter implements EngineAdapter {
         html = embedJsonInHtml(html, "pm-asset-paths", Object.fromEntries(textures.map(slot => [slot.slotId, slot.adoptedPath])));
         const slotIds = new Set(textures.map(slot => slot.slotId));
         const editions = await renderedTemplateConsumerEditions(this.templatesRoot, slotIds, async file => {
-          const entry = immutableSourceFiles.get(file);
+          const entry = ctx.immutableSourceFiles.get(file);
           return entry && entry.bytes <= 16 * 1024 * 1024 ? readVerifiedBuildSource(entry) : null;
         });
         // Only the derived artifact changes. The captured CAS source and the
         // inactive original keep their bytes and their original source digest.
         for (const [file, source] of editions) {
           limits.signal?.throwIfAborted();
-          const captured = writtenOutputs.get(file);
+          const captured = ctx.writtenOutputs.get(file);
           if (!captured) throw new Error("Missing captured consumer output: " + file);
-          const output = path.join(canonicalOutDir, file);
+          const output = path.join(ctx.canonicalOutDir, file);
           const temporary = path.join(path.dirname(output), ".edition-" + randomUUID());
           const bytes = Buffer.from(source);
           const receipt = await writeFileExclusiveTracked(temporary, bytes, sha256Hex(bytes));
@@ -1322,12 +1651,12 @@ export class Three3DEngineAdapter implements EngineAdapter {
             }
             await readVerifiedBuildSource({ filePath: output, ...captured });
             await rename(temporary, output);
-            writtenOutputs.set(file, receipt);
+            ctx.writtenOutputs.set(file, receipt);
           } finally { await rm(temporary, { force: true }); }
         }
       }
     }
-    const editableDocEntry = immutableSourceFiles.get("src/editable-document.json");
+    const editableDocEntry = ctx.immutableSourceFiles.get("src/editable-document.json");
     if (editableDocEntry) {
       const parsedEditableDoc = JSON.parse((await readVerifiedBuildSource(editableDocEntry)).toString("utf8")) as unknown;
       html = embedJsonInHtml(html, "pm-editable-document", parsedEditableDoc);
@@ -1335,10 +1664,10 @@ export class Three3DEngineAdapter implements EngineAdapter {
     html = hardenGameHtmlForMobilePlay(html, { includeInlineScript: false });
     const indexBytes = Buffer.from(html, "utf8");
     const indexDigest = sha256Hex(indexBytes);
-    if (!result.outputFiles?.some(file => file.path === path.join(assetsOut, "main.js"))) throw new Error("Missing browser bundle");
+    if (!result.outputFiles?.some(file => file.path === path.join(ctx.assetsOut, "main.js"))) throw new Error("Missing browser bundle");
     const generated = [
       ...(result.outputFiles ?? []).map(output => {
-        const name = path.relative(assetsOut, output.path);
+        const name = path.relative(ctx.assetsOut, output.path);
         if (!/^(?:main|worker-[a-z0-9-]+)\.(?:js|css)$/.test(name)) throw new Error("Unexpected compiler output");
         return { relative: "assets/" + name, data: Buffer.from(output.contents), digest: sha256Hex(output.contents) };
       }),
@@ -1346,16 +1675,16 @@ export class Three3DEngineAdapter implements EngineAdapter {
       { relative: "assets/style.css", data: styleBytes, digest: sha256Hex(styleBytes) },
     ];
     await runBoundedParallel(generated, 3, async ({ relative, data, digest }) => {
-      writtenOutputs.set(relative, await writeFileExclusiveTracked(path.join(canonicalOutDir, relative), data, digest));
+      ctx.writtenOutputs.set(relative, await writeFileExclusiveTracked(path.join(ctx.canonicalOutDir, relative), data, digest));
     }, limits.signal);
 
-    const files = await listCapturedBuildOutputs(canonicalOutDir, writtenOutputs, limits.signal);
+    const files = await listCapturedBuildOutputs(ctx.canonicalOutDir, ctx.writtenOutputs, limits.signal);
     let totalBytes = 0;
     for (const file of files) {
       totalBytes += file.bytes;
     }
 
-    this.dependencies.assertActive(modules);
+    this.dependencies.assertActive(ctx.modules);
     const hashed = normalizeAndHashManifest({
       schemaVersion: 1,
       engineId: this.id,
@@ -1369,11 +1698,11 @@ export class Three3DEngineAdapter implements EngineAdapter {
       manifest: hashed.canonicalManifest,
       artifactDigestHex: hashed.artifactDigestHex,
       artifactDigestLabel: hashed.artifactDigestLabel,
-      outDir,
+      outDir: ctx.outDir,
       durationMs: Date.now() - start,
       bundleDurationMs,
       warnings,
-      builtFromSourceRev,
+      builtFromSourceRev: ctx.builtFromSourceRev,
     };
   }
 
@@ -1782,4 +2111,609 @@ async function runEsbuildCancellable(
       }
     }
   }
+}
+
+interface Three3DBuildContext {
+  readonly outDir: string;
+  readonly canonicalStaging: string;
+  readonly canonicalOutDir: string;
+  readonly assetsOut: string;
+  readonly canonicalThree: string;
+  readonly canonicalSdkRoot: string | null;
+  readonly canonicalRuntimeRoot: string | null;
+  readonly immutableSourceFiles: ReadonlyMap<string, BuildSourceEntry>;
+  readonly builtFromSourceRev: string;
+  readonly writtenOutputs: Awaited<ReturnType<typeof captureBuildSourceSinglePass>>["writtenOutputs"];
+  readonly project: WebProject;
+  readonly modules: ReadonlyMap<string, ReviewedModule>;
+  readonly indexHtml: BuildSourceEntry;
+  readonly styleCss: BuildSourceEntry | undefined;
+}
+
+const PLAY_ALLOWED_EXTENSION_MIME_MAP: Readonly<Record<string, string>> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".ktx2": "image/ktx2",
+  ".svg": "image/svg+xml",
+  ".ogg": "audio/ogg",
+  ".mp3": "audio/mpeg",
+  ".flac": "audio/flac",
+  ".m4a": "audio/mp4",
+  ".webm": "audio/webm",
+  ".wav": "audio/wav",
+  ".woff2": "font/woff2",
+  ".wasm": "application/wasm",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
+  ".bin": "application/octet-stream",
+  ".u8z": "application/octet-stream",
+  ".hdr": "application/octet-stream",
+  ".exr": "application/octet-stream",
+};
+
+const PLAY_COMPRESSIBLE_TEXT_EXTENSIONS = new Set([
+  ".html",
+  ".js",
+  ".mjs",
+  ".css",
+  ".json",
+  ".txt",
+  ".svg",
+  ".gltf",
+]);
+
+const PLAY_AUDIO_EXTENSIONS = new Set([".ogg", ".mp3", ".flac", ".m4a", ".webm", ".wav"]);
+const PLAY_LONG_AUDIO_THRESHOLD_BYTES = 256 * 1024;
+const PLAY_PRIVATE_ROOT_RE = /(?:^|[\s/])(?:tenant\/[^/]+\/(?:cas|manifest)|staging)\//i;
+const PLAY_EXTERNAL_URL_RE = /(?:^|[\s/])(?:https?:|ftp:|file:|data:|javascript:|blob:|\/\/)/i;
+const PLAY_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,159}$/;
+
+const PlaySafePathSchema = z.string().refine((relPath) => {
+  if (PLAY_PRIVATE_ROOT_RE.test(relPath) || PLAY_EXTERNAL_URL_RE.test(relPath)) return false;
+  if (relPath.length > 240 || relPath.split("/").length > 8) return false;
+  try {
+    return assertSafeRelativePosixPath(relPath) === relPath;
+  } catch {
+    return false;
+  }
+}, "Unsafe relative play artifact path");
+
+const PlayVersionSchema = z.string().regex(PLAY_VERSION_RE).refine(
+  (value) => !PLAY_EXTERNAL_URL_RE.test(value),
+  "External URLs are forbidden in version strings",
+);
+
+const PlayStageValueSchema = z.enum(["first_paint", "first_interactive", "next_segment", "high_detail"]);
+const PlayCountSchema = z.number().int().nonnegative().safe();
+const PlayFractionSchema = z.number().min(0).max(1);
+
+const PlaySharedRuntimeSchema = z.object({
+  version: PlayVersionSchema,
+  digest: PlayDigestSchema,
+  dependencyLock: PlayDigestSchema,
+  singleton: z.boolean(),
+  fallback: PlaySafePathSchema,
+}).strict();
+
+const PlayManifestFileSchema = z.object({
+  path: PlaySafePathSchema,
+  digest: PlayDigestSchema,
+  bytes: PlayCountSchema,
+  mime: z.string().min(1).max(96).regex(/^[ -~]+$/),
+  estimatedTransferBytes: PlayCountSchema,
+  stage: PlayStageValueSchema,
+  alternatives: z.array(PlaySafePathSchema).max(8).optional(),
+}).strict();
+
+const PlayManifestOutputSchema = z.object({
+  releaseId: PlayReleaseIdSchema,
+  artifactDigest: PlayDigestSchema,
+  contractVersion: z.literal(VOXA_PLAY_VERSION),
+  ...PlayDeclarationsSchema.shape,
+  schemaVersion: z.literal(1),
+  projectId: PlayIdSchema.nullable(),
+  entry: PlaySafePathSchema,
+  engine: z.enum(["phaser-2d", "three-3d"]),
+  runtimeVersion: PlayVersionSchema,
+  splash: z.object({
+    poster: z.object({
+      digest: PlayDigestSchema,
+      extension: z.enum(["jpg", "webp", "png"]),
+    }).strict(),
+    recordingDigest: PlayDigestSchema.optional(),
+    aspectRatio: z.number().positive().finite(),
+    focalPoint: z.object({
+      x: PlayFractionSchema,
+      y: PlayFractionSchema,
+    }).strict(),
+    scene: z.string().min(1).max(128),
+    startCondition: z.enum(["title", "verified_instant"]),
+    firstInteractiveBytes: PlayCountSchema,
+  }).strict(),
+  files: z.array(PlayManifestFileSchema).min(1).max(PLAY_TRANSFER_BUDGET_BYTES.maxFilesPerRelease),
+  sharedRuntime: PlaySharedRuntimeSchema.optional(),
+  remix: z.object({
+    allowed: z.boolean(),
+    editableSnapshot: z.boolean(),
+    sourceReleaseId: PlayReleaseIdSchema.optional(),
+    attribution: z.string().max(180).refine((value) => !PLAY_PRIVATE_ROOT_RE.test(value)).optional(),
+  }).strict(),
+}).strict().refine((manifest) => {
+  const pathSet = new Set(manifest.files.map((item) => item.path));
+  const lowerSet = new Set(manifest.files.map((item) => item.path.toLowerCase()));
+  const totalBytes = manifest.files.reduce((sum, item) => sum + item.bytes, 0);
+  return (
+    pathSet.size === manifest.files.length &&
+    lowerSet.size === manifest.files.length &&
+    totalBytes > 0 &&
+    totalBytes <= PLAY_TRANSFER_BUDGET_BYTES.maxTotalBytes &&
+    manifest.files.every((item) => item.bytes <= PLAY_TRANSFER_BUDGET_BYTES.maxSingleFileBytes) &&
+    manifest.files.some((item) => item.path === manifest.entry && item.stage === "first_paint" && item.bytes > 0) &&
+    (!manifest.sharedRuntime || pathSet.has(manifest.sharedRuntime.fallback)) &&
+    manifest.files.every(
+      (item) => !item.alternatives || item.alternatives.every((alt) => alt !== item.path && pathSet.has(alt)),
+    )
+  );
+}, "Invalid PlayManifest file graph or limits");
+
+/**
+ * Classifies a sealed build output file into a staged loading group without
+ * hardcoding game IDs. Entry HTML is always forced into `first_paint`.
+ */
+export function classifyPlayFileStage(
+  relPath: string,
+  entryPath: string,
+  rawBytes: number,
+  options?: {
+    readonly entryLinkedPaths?: ReadonlySet<string>;
+    readonly stageOverrides?: Readonly<Record<string, PlayManifestStage>>;
+  },
+): PlayManifestStage {
+  if (relPath === entryPath) return "first_paint";
+  const override = options?.stageOverrides?.[relPath];
+  if (override) return override;
+
+  const lower = relPath.toLowerCase();
+  const ext = path.posix.extname(lower);
+  if (
+    relPath === "assets/main.js" ||
+    relPath === "assets/style.css" ||
+    options?.entryLinkedPaths?.has(relPath)
+  ) {
+    return "first_paint";
+  }
+
+  if (
+    ext === ".hdr" ||
+    ext === ".exr" ||
+    /(?:^|\/)(?:hdri|envmap|envmaps|lightmap|lightmaps|high[-_]?detail|lod0)(?:\/|$)/.test(lower) ||
+    /(?:^|[/_-])(?:4k|2k|uhd|high[-_]?res|high[-_]?detail|lod0)\.[a-z0-9]+$/.test(lower)
+  ) {
+    return "high_detail";
+  }
+
+  if (
+    /(?:^|\/)(?:kart-fleet|opponents?|rivals?|fleet|next[-_]?segment|bgm|music|soundtrack|ambient)(?:\/|$)/.test(lower) ||
+    /(?:^|[/_-])(?:boss|titan-boss|upgrade|relic|card-frame|stage[-_]?(?:[2-9]|\d{2,})|level[-_]?(?:[2-9]|\d{2,})|bgm|music)/.test(lower) ||
+    (PLAY_AUDIO_EXTENSIONS.has(ext) && rawBytes > PLAY_LONG_AUDIO_THRESHOLD_BYTES)
+  ) {
+    return "next_segment";
+  }
+
+  return "first_interactive";
+}
+
+/**
+ * Evaluates instant-play transfer budgets across all stages. Exceeding fast or
+ * enhanced instant-play budgets flags the build as `heavy` without ever blocking
+ * ordinary author publishing.
+ */
+export function evaluatePlayTransferBudget(
+  files: readonly PlayManifestFileEntry[],
+): PlayTransferBudgetReport {
+  let entryTransferBytes = 0;
+  let firstPaintTransferBytes = 0;
+  let firstInteractiveOnlyBytes = 0;
+  let nextSegmentTransferBytes = 0;
+  let highDetailTransferBytes = 0;
+  let totalRawBytes = 0;
+  let totalEstimatedTransferBytes = 0;
+
+  for (const file of files) {
+    totalRawBytes += file.bytes;
+    totalEstimatedTransferBytes += file.estimatedTransferBytes;
+    const ext = path.posix.extname(file.path).toLowerCase();
+    if (file.stage === "first_paint") {
+      firstPaintTransferBytes += file.estimatedTransferBytes;
+      if (ext === ".html" || ext === ".js" || ext === ".mjs" || ext === ".css") {
+        entryTransferBytes += file.estimatedTransferBytes;
+      }
+    } else if (file.stage === "first_interactive") {
+      firstInteractiveOnlyBytes += file.estimatedTransferBytes;
+    } else if (file.stage === "next_segment") {
+      nextSegmentTransferBytes += file.estimatedTransferBytes;
+    } else {
+      highDetailTransferBytes += file.estimatedTransferBytes;
+    }
+  }
+
+  const firstInteractiveTransferBytes = firstPaintTransferBytes + firstInteractiveOnlyBytes;
+  const tier: PlayTransferTier =
+    firstInteractiveTransferBytes <= PLAY_TRANSFER_BUDGET_BYTES.fastTierMaxBytes
+      ? "fast"
+      : firstInteractiveTransferBytes <= PLAY_TRANSFER_BUDGET_BYTES.enhancedTierMaxBytes
+        ? "enhanced"
+        : "heavy";
+  const exceedsInstantPlayBudget = tier === "heavy";
+  const exceedsEntryTarget = entryTransferBytes > PLAY_TRANSFER_BUDGET_BYTES.entryTargetBytes;
+  const warnings: string[] = [];
+
+  if (exceedsEntryTarget) {
+    warnings.push(
+      `Entry transfer estimate (${entryTransferBytes} B) exceeds 400 KiB advisory instant-play target (${PLAY_TRANSFER_BUDGET_BYTES.entryTargetBytes} B); ordinary publishing remains allowed.`,
+    );
+  }
+  if (exceedsInstantPlayBudget) {
+    warnings.push(
+      `First-interactive transfer estimate (${firstInteractiveTransferBytes} B) exceeds 1.5 MiB enhanced instant-play budget (${PLAY_TRANSFER_BUDGET_BYTES.enhancedTierMaxBytes} B); flagged as heavy without blocking ordinary publish.`,
+    );
+  }
+
+  return {
+    tier,
+    entryTransferBytes,
+    firstPaintTransferBytes,
+    firstInteractiveTransferBytes,
+    nextSegmentTransferBytes,
+    highDetailTransferBytes,
+    totalRawBytes,
+    totalEstimatedTransferBytes,
+    exceedsInstantPlayBudget,
+    exceedsEntryTarget,
+    warnings,
+    thresholds: {
+      entryTargetBytes: PLAY_TRANSFER_BUDGET_BYTES.entryTargetBytes,
+      fastTierMaxBytes: PLAY_TRANSFER_BUDGET_BYTES.fastTierMaxBytes,
+      enhancedTierMaxBytes: PLAY_TRANSFER_BUDGET_BYTES.enhancedTierMaxBytes,
+    },
+  };
+}
+
+/**
+ * Computes the detached SHA-256 digest of a validated PlayManifest using canonical JSON,
+ * strictly outside any self-referential hash field inside the manifest itself.
+ */
+export function computePlayManifestDigest(manifest: PlayManifestOutput): string {
+  const validated = PlayManifestOutputSchema.parse(manifest);
+  return sha256Hex(canonicalJson(validated));
+}
+
+function extractEntryLinkedAssetPaths(htmlText: string): Set<string> {
+  const linked = new Set<string>();
+  const attrRe = /<(?:script|link)\b[^>]*(?:src|href)\s*=\s*["']([^"']+)["'][^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = attrRe.exec(htmlText)) !== null) {
+    const raw = match[1]?.trim() ?? "";
+    if (!raw || raw.startsWith("data:") || PLAY_EXTERNAL_URL_RE.test(raw)) continue;
+    const normalized = raw.replace(/^\.\//, "");
+    if (/^assets\/[A-Za-z0-9._/@-]+$/.test(normalized)) {
+      linked.add(normalized);
+    }
+  }
+  return linked;
+}
+
+function detectOrientationFromHtml(htmlText: string): "portrait" | "responsive" | "landscape" {
+  const metaRe = /<meta\b[^>]*\bname\s*=\s*["']pressmake-orientation["'][^>]*\bcontent\s*=\s*["'](landscape|portrait)["'][^>]*>/i;
+  const reverseMetaRe = /<meta\b[^>]*\bcontent\s*=\s*["'](landscape|portrait)["'][^>]*\bname\s*=\s*["']pressmake-orientation["'][^>]*>/i;
+  const attrRe = /\bdata-pressmake-orientation\s*=\s*["'](landscape|portrait)["']/i;
+  const match = metaRe.exec(htmlText) ?? reverseMetaRe.exec(htmlText) ?? attrRe.exec(htmlText);
+  const value = match?.[1]?.toLowerCase();
+  if (value === "landscape" || value === "portrait") return value;
+  return "responsive";
+}
+
+function selectPosterFromSealedFiles(
+  files: readonly PlayManifestFileEntry[],
+  artifactDigest: string,
+): { readonly digest: string; readonly extension: "jpg" | "webp" | "png" } {
+  const imageExt = (p: string): "jpg" | "webp" | "png" | null => {
+    const ext = path.posix.extname(p).toLowerCase();
+    if (ext === ".webp") return "webp";
+    if (ext === ".png") return "png";
+    if (ext === ".jpg" || ext === ".jpeg") return "jpg";
+    return null;
+  };
+  const candidates = files
+    .map((file) => ({ file, extension: imageExt(file.path) }))
+    .filter((item): item is { file: PlayManifestFileEntry; extension: "jpg" | "webp" | "png" } => item.extension !== null);
+
+  const preferred =
+    candidates.find((item) => /(?:^|\/)(?:poster|cover|title-backdrop|splash)\.[a-z0-9]+$/i.test(item.file.path)) ??
+    candidates.find((item) => /(?:bg|backdrop|title)/i.test(item.file.path)) ??
+    candidates[0];
+  if (preferred) {
+    return { digest: preferred.file.digest, extension: preferred.extension };
+  }
+  return {
+    digest: sha256Hex(`play-poster:${artifactDigest}`),
+    extension: "webp",
+  };
+}
+
+function trimExperienceLabel(input: string | undefined, fallback: string): string {
+  const cleaned = (input ?? "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return fallback;
+  return cleaned.length <= 240 ? cleaned : `${cleaned.slice(0, 237)}...`;
+}
+
+function deriveReleaseId(options: { readonly releaseId?: string; readonly buildId?: string; readonly artifactDigest: string }): string {
+  if (options.releaseId !== undefined) {
+    return PlayReleaseIdSchema.parse(options.releaseId);
+  }
+  if (options.buildId) {
+    const normalized = options.buildId.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (normalized.length >= 12 && normalized.length <= 32) {
+      return PlayReleaseIdSchema.parse(normalized);
+    }
+  }
+  return PlayReleaseIdSchema.parse(`b${options.artifactDigest.slice(0, 15)}`);
+}
+
+/**
+ * Builds a validated staged PlayManifest package directly from a real sealed
+ * BuiltArtifact on disk, verifying every file digest and byte length.
+ */
+export async function buildStagedPlayManifest(
+  artifact: BuiltArtifact,
+  options: PlayManifestBuildOptions & {
+    readonly engine: "phaser-2d" | "three-3d";
+    readonly runtimeVersion: string;
+  },
+): Promise<PlayManifestPackage> {
+  const canonicalOutDir = await realpath(artifact.outDir);
+  const brotliQuality = Math.min(11, Math.max(0, Math.round(options.brotliQuality ?? 6)));
+  const sealedFiles = artifact.manifest.files;
+  if (sealedFiles.length === 0) {
+    throw new Error("Cannot build PlayManifest from an empty artifact");
+  }
+  if (sealedFiles.length > PLAY_TRANSFER_BUDGET_BYTES.maxFilesPerRelease) {
+    throw new Error(
+      `Artifact has ${sealedFiles.length} files, exceeding max ${PLAY_TRANSFER_BUDGET_BYTES.maxFilesPerRelease}`,
+    );
+  }
+
+  const entryRecord = sealedFiles.find((file) => file.path === artifact.manifest.entry);
+  if (!entryRecord) {
+    throw new Error(`Sealed artifact missing entry file: ${artifact.manifest.entry}`);
+  }
+  const entryAbsPath = await verifyInsideRootNoSymlink(
+    path.join(canonicalOutDir, entryRecord.path),
+    canonicalOutDir,
+  );
+  const entryBytes = await readFile(entryAbsPath);
+  if (entryBytes.byteLength !== entryRecord.bytes || sha256Hex(entryBytes) !== entryRecord.sha256Hex) {
+    throw new Error(`Sealed entry file failed integrity verification: ${entryRecord.path}`);
+  }
+  const entryHtmlText = entryBytes.toString("utf8");
+  const entryLinkedPaths = extractEntryLinkedAssetPaths(entryHtmlText);
+
+  const manifestFiles: PlayManifestFileEntry[] = [];
+  const fileMetrics: PlayFileCompressionMetric[] = [];
+  const validPathSet = new Set(sealedFiles.map((file) => file.path));
+
+  for (const sealed of sealedFiles) {
+    const safePath = assertSafeRelativePosixPath(sealed.path);
+    if (PLAY_PRIVATE_ROOT_RE.test(safePath)) {
+      throw new Error(`Private storage root forbidden in PlayManifest file path: ${safePath}`);
+    }
+    const ext = path.posix.extname(safePath).toLowerCase();
+    const allowedMime = PLAY_ALLOWED_EXTENSION_MIME_MAP[ext];
+    if (!allowedMime) {
+      throw new Error(`Disallowed file extension for PlayManifest: ${safePath}`);
+    }
+    if (sealed.contentType.trim().toLowerCase() !== allowedMime.toLowerCase()) {
+      throw new Error(
+        `MIME mismatch for ${safePath}: expected "${allowedMime}", got "${sealed.contentType}"`,
+      );
+    }
+
+    const absFile = await verifyInsideRootNoSymlink(path.join(canonicalOutDir, safePath), canonicalOutDir);
+    const rawBytesBuffer = safePath === entryRecord.path ? entryBytes : await readFile(absFile);
+    if (rawBytesBuffer.byteLength !== sealed.bytes) {
+      throw new Error(`Sealed file byte length mismatch for ${safePath}: expected ${sealed.bytes}, got ${rawBytesBuffer.byteLength}`);
+    }
+    const actualDigest = sha256Hex(rawBytesBuffer);
+    if (actualDigest !== sealed.sha256Hex) {
+      throw new Error(`Sealed file SHA-256 mismatch for ${safePath}`);
+    }
+
+    const compressible = PLAY_COMPRESSIBLE_TEXT_EXTENSIONS.has(ext);
+    const brotliBytes = compressible
+      ? Math.min(
+          brotliCompressSync(rawBytesBuffer, {
+            params: { [zlibConstants.BROTLI_PARAM_QUALITY]: brotliQuality },
+          }).byteLength,
+          sealed.bytes,
+        )
+      : sealed.bytes;
+    const gzipBytes = compressible
+      ? Math.min(gzipSync(rawBytesBuffer, { level: 6 }).byteLength, sealed.bytes)
+      : sealed.bytes;
+    const estimatedTransferBytes = brotliBytes;
+    const stage = classifyPlayFileStage(safePath, artifact.manifest.entry, sealed.bytes, {
+      entryLinkedPaths,
+      ...(options.stageOverrides ? { stageOverrides: options.stageOverrides } : {}),
+    });
+
+    const rawAlternatives = options.fileAlternatives?.[safePath];
+    let alternatives: string[] | undefined;
+    if (rawAlternatives && rawAlternatives.length > 0) {
+      alternatives = rawAlternatives.map((alt) => {
+        const cleanAlt = assertSafeRelativePosixPath(alt);
+        if (cleanAlt === safePath || !validPathSet.has(cleanAlt)) {
+          throw new Error(`Invalid file alternative "${alt}" for ${safePath}`);
+        }
+        return cleanAlt;
+      });
+    }
+
+    manifestFiles.push({
+      path: safePath,
+      digest: sealed.sha256Hex,
+      bytes: sealed.bytes,
+      mime: allowedMime,
+      estimatedTransferBytes,
+      stage,
+      ...(alternatives ? { alternatives } : {}),
+    });
+    fileMetrics.push({
+      path: safePath,
+      rawBytes: sealed.bytes,
+      brotliBytes,
+      gzipBytes,
+      estimatedTransferBytes,
+      compressible,
+    });
+  }
+
+  let designConstraints: z.infer<typeof DesignConstraintsSchema> | null = null;
+  if (options.designConstraintsPath) {
+    try {
+      const st = await lstat(options.designConstraintsPath);
+      if (st.isFile() && !st.isSymbolicLink()) {
+        const parsed = DesignConstraintsSchema.safeParse(
+          JSON.parse(await readFile(options.designConstraintsPath, "utf8")),
+        );
+        if (parsed.success) designConstraints = parsed.data;
+      }
+    } catch {
+      // Optional metadata; omit cleanly if unavailable.
+    }
+  }
+
+  const budget = evaluatePlayTransferBudget(manifestFiles);
+  const detectedViewportMode = detectOrientationFromHtml(entryHtmlText);
+  const viewportMode = options.declarations?.viewportMode ?? detectedViewportMode;
+  const defaultMinViewport =
+    viewportMode === "landscape"
+      ? { width: 844, height: 390 }
+      : viewportMode === "portrait"
+        ? { width: 390, height: 640 }
+        : { width: 390, height: 390 };
+  const isPhaser = options.engine === "phaser-2d";
+  const hasMultiTouch = /(?:virtual-stick|touch-pad|touch-actions|touch-controls)/i.test(entryHtmlText);
+  const defaultInputCapabilities: PlayDeclarations["inputCapabilities"] = [
+    {
+      devices: ["touch"],
+      touchPoints: isPhaser ? (hasMultiTouch ? 2 : 1) : 2,
+      gestures: isPhaser ? (hasMultiTouch ? ["tap", "drag"] : ["tap"]) : ["tap", "drag"],
+    },
+    {
+      devices: ["keyboard", "pointer"],
+      touchPoints: 0,
+      gestures: [],
+    },
+  ];
+  const defaultMemoryRisk: "low" | "medium" | "high" =
+    budget.totalRawBytes >= 4 * 1024 * 1024
+      ? "high"
+      : budget.totalRawBytes >= 512 * 1024
+        ? "medium"
+        : "low";
+  const defaultGraphics: PlayDeclarations["graphics"] = {
+    backend: isPhaser ? "webgl" : "webgl2",
+    memoryRisk: defaultMemoryRisk,
+  };
+  const defaultExperience: PlayDeclarations["experience"] = {
+    start: "Press Start on the title screen",
+    coreAction: trimExperienceLabel(designConstraints?.coreLoop, "Control the primary game action"),
+    observableResult: trimExperienceLabel(designConstraints?.coreFantasy, "Game state responds visibly to player input"),
+    restart: "Restart the same sealed release cleanly",
+  };
+
+  const declarations = PlayDeclarationsSchema.parse({
+    viewportMode,
+    minViewport: options.declarations?.minViewport ?? defaultMinViewport,
+    safeArea: options.declarations?.safeArea ?? true,
+    fit: options.declarations?.fit ?? "contain",
+    inputCapabilities: options.declarations?.inputCapabilities ?? defaultInputCapabilities,
+    graphics: options.declarations?.graphics ?? defaultGraphics,
+    audio: options.declarations?.audio ?? { required: false, supportsMute: true },
+    requiredFeatures: options.declarations?.requiredFeatures ?? [],
+    lifecycle: options.declarations?.lifecycle ?? {
+      version: VOXA_PLAY_VERSION,
+      pause: true,
+      resume: true,
+      teardown: true,
+      timeoutMs: 5000,
+    },
+    replay: options.declarations?.replay ?? { mode: "cold_restart" },
+    experience: options.declarations?.experience ?? defaultExperience,
+  });
+
+  if (options.sharedRuntime !== undefined) {
+    const parsedShared = PlaySharedRuntimeSchema.parse(options.sharedRuntime);
+    if (!validPathSet.has(parsedShared.fallback)) {
+      throw new Error(`sharedRuntime.fallback "${parsedShared.fallback}" must exist in sealed files[]`);
+    }
+  }
+
+  const releaseId = deriveReleaseId({
+    ...(options.releaseId !== undefined ? { releaseId: options.releaseId } : {}),
+    ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
+    artifactDigest: artifact.artifactDigestHex,
+  });
+  const poster = options.poster ?? selectPosterFromSealedFiles(manifestFiles, artifact.artifactDigestHex);
+  const aspectRatio = options.aspectRatio ?? (viewportMode === "portrait" ? 9 / 16 : 16 / 9);
+  const remix: PlayManifestRemixConfig = {
+    allowed: options.remix?.allowed ?? false,
+    editableSnapshot: options.remix?.editableSnapshot ?? false,
+    ...(options.remix?.sourceReleaseId !== undefined ? { sourceReleaseId: options.remix.sourceReleaseId } : {}),
+    ...(options.remix?.attribution !== undefined ? { attribution: options.remix.attribution } : {}),
+  };
+
+  const rawManifest: PlayManifestOutput = {
+    schemaVersion: 1,
+    releaseId,
+    projectId: options.projectId ?? null,
+    artifactDigest: artifact.artifactDigestHex,
+    entry: artifact.manifest.entry,
+    engine: options.engine,
+    runtimeVersion: options.runtimeVersion,
+    contractVersion: VOXA_PLAY_VERSION,
+    ...declarations,
+    splash: {
+      poster,
+      ...(options.recordingDigest !== undefined ? { recordingDigest: options.recordingDigest } : {}),
+      aspectRatio,
+      focalPoint: options.focalPoint ?? { x: 0.5, y: 0.5 },
+      scene: options.scene ?? "title",
+      startCondition: options.startCondition ?? "title",
+      firstInteractiveBytes: budget.firstInteractiveTransferBytes,
+    },
+    files: manifestFiles,
+    ...(options.sharedRuntime !== undefined ? { sharedRuntime: options.sharedRuntime } : {}),
+    remix,
+  };
+
+  const manifest = PlayManifestOutputSchema.parse(rawManifest) as PlayManifestOutput;
+  const manifestDigest = computePlayManifestDigest(manifest);
+
+  return {
+    manifest,
+    manifestDigest,
+    ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
+    budget,
+    fileMetrics,
+  };
 }
