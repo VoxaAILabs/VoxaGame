@@ -31,6 +31,7 @@ it("builds production Workbench without sourcemaps, removes prior dev maps, and 
     "tpl-alpine-drift.webp",
     "tpl-atelier-chronometer.webp",
     "tpl-brasswind-skyport.webp",
+    "tpl-breakwater-ops.webp",
     "tpl-harbor-post-pilot.webp",
     "tpl-forward-plus-3d.webp",
     "tpl-gate-rush.webp",

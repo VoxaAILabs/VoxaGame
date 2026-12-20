@@ -15,6 +15,7 @@ export const KNOWN_TEMPLATE_COVER_FILES: Readonly<Record<string, string>> = {
   "runespire-vale": "tpl-runespire-vale.webp",
   "brasswind-skyport": "tpl-brasswind-skyport.webp",
   "atelier-chronometer": "tpl-atelier-chronometer.webp",
+  "breakwater-ops": "tpl-breakwater-ops.webp",
   "lantern-hopper": "tpl-lantern-hopper.webp",
   "puzzle-room-3d": "tpl-puzzle-room-3d.webp",
   "forward-plus-3d": "tpl-forward-plus-3d.webp",

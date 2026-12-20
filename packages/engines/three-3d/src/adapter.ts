@@ -340,6 +340,7 @@ const ALLOWED_SKELETONS = new Set<string>([
   "runespire-vale",
   "brasswind-skyport",
   "atelier-chronometer",
+  "breakwater-ops",
   ...LOCAL_PLAYABLE_PILOT_SKELETON_IDS,
 ]);
 
@@ -395,6 +396,7 @@ const DEFAULT_SCENE_BY_SKELETON: Record<string, string> = {
   "runespire-vale": "runespire-vale",
   "brasswind-skyport": "main",
   "atelier-chronometer": "main",
+  "breakwater-ops": "main",
   ...Object.fromEntries(
     LOCAL_PLAYABLE_PILOT_SKELETON_IDS.map((skeletonId) => [
       skeletonId,
@@ -1440,7 +1442,8 @@ export class Three3DEngineAdapter implements EngineAdapter {
     const isRunespire = project.skeletonId === "runespire-vale";
     const isFlagshipInteractive3D =
       project.skeletonId === "brasswind-skyport" ||
-      project.skeletonId === "atelier-chronometer";
+      project.skeletonId === "atelier-chronometer" ||
+      project.skeletonId === "breakwater-ops";
     return {
       engineId: this.id,
       skeletonId: project.skeletonId,
