@@ -19,11 +19,21 @@ export interface TextDeployment {
   fetchImpl?: typeof fetch;
 }
 
-const tools = AuthorToolSchema.options.map(schema => ({
-  name: schema.shape.name.value,
-  description: "Run " + schema.shape.name.value + " with one JSON-encoded argument object.",
-  parameters: { type: "object", properties: { payload: { type: "string" } }, required: ["payload"] },
-}));
+const tools = AuthorToolSchema.options.map(schema => {
+  const name = schema.shape.name.value;
+  // Double encoding a whole source file makes nested quotes and newlines
+  // fragile. Keep the field set in sync with the strict execution schema.
+  if (name === "write_file" || name === "edit_file") {
+    const required = Object.keys(schema.shape).filter(field => field !== "name");
+    const properties = Object.fromEntries(required.map(field => [field,
+      field === "parentRevision" ? { type: "integer", description: "The supplied project parent revision." } : { type: "string" },
+    ]));
+    return { name, description: name === "write_file" ? "Write a complete source file." :
+      "Replace one exact, unique match in an existing source file.", parameters: { type: "object", properties, required } };
+  }
+  return { name, description: "Run " + name + " with one JSON-encoded argument object.",
+    parameters: { type: "object", properties: { payload: { type: "string" } }, required: ["payload"] } };
+});
 const dataUrl = (image: NonNullable<TextInput["image"]>) => "data:" + image.mime + ";base64," + image.base64;
 
 // Diagnostic redaction treats ordinary game code such as "key === ..." as
@@ -57,7 +67,8 @@ function wire(config: TextDeployment, input: TextInput, effort: string, key: str
       headers.set("authorization", "Bearer " + key);
       return { headers, url: base + "/responses", body: { model, instructions, stream: true, store: false,
         max_output_tokens: maxOutputTokens, reasoning: { effort: wireEffort ?? effort }, parallel_tool_calls: true,
-        tools: tools.map(fn => ({ type: "function", ...fn, strict: false })), tool_choice: "required",
+        tools: tools.map(fn => ({ type: "function", ...fn, strict: true,
+          parameters: { ...fn.parameters, additionalProperties: false } })), tool_choice: "required",
         input: [{ role: "user", content: [{ type: "input_text", text: prompt },
           ...(image ? [{ type: "input_image", image_url: dataUrl(image) }] : [])] }] } };
     case "claude":

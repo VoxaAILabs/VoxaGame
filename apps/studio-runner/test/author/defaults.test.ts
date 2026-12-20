@@ -52,6 +52,16 @@ it("binds every configured Studio effort to the provider wire level and reserves
       vi.stubGlobal("fetch", send);
       await router.text({ request, route }, input, signal);
       const body = JSON.parse(String(send.mock.calls[0]![1]!.body));
+      type Declaration = { name: string; parameters: { required: string[]; properties: Record<string, { type: string }>;
+        additionalProperties?: boolean } };
+      const declarations: Declaration[] = body.tools[0].functionDeclarations ??
+        body.tools.map((item: Declaration & { function?: Declaration }) => item.function ?? item);
+      const params = (name: string) => declarations.find(item => item.name === name)!.parameters;
+      expect(params("write_file").required.sort()).toEqual(["content", "parentRevision", "path"]);
+      expect(params("edit_file").required.sort()).toEqual(["find", "parentRevision", "path", "replace"]);
+      expect(params("write_file").properties.parentRevision!.type).toBe("integer");
+      expect(params("read_file").required).toEqual(["payload"]);
+      if (provider === "codex") expect(params("write_file").additionalProperties).toBe(false);
       expect(body.reasoning_effort ?? body.reasoning?.effort ?? body.generationConfig?.thinkingConfig?.thinkingLevel)
         .toBe(levels[provider][i]);
       expect(body.max_tokens ?? body.max_output_tokens ?? body.generationConfig?.maxOutputTokens).toBe(limit);
