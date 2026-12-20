@@ -44,6 +44,46 @@ branch.chain.reset(); branch.dispose(); contact.reset(); shell.dispose();
     await writeFile(modulePath, await readFile(path.join(out, "assets/main.js")));
     const { proof } = await import(pathToFileURL(modulePath).href);
     expect(proof).toEqual([true, true, true, true, true, true, false, true, true, true]);
+
+    // Verify native caller-authored THREE.SkinnedMesh can import syncSkinnedMeshWorld, createHingeChain and measureMeshClearance directly.
+    const nativeProject = path.join(dir, "native-project"), nativeOut = path.join(dir, "native-out");
+    await engine.scaffold(nativeProject, "blank", "NativeSkinned");
+    await writeFile(path.join(nativeProject, "src/main.ts"), `
+import * as T from "three";
+import { createHingeChain, measureMeshClearance, syncSkinnedMeshWorld } from "@pressmake/three-runtime";
+
+const root = new T.Group();
+const b0 = new T.Bone(), b1 = new T.Bone();
+b1.position.set(0, 1, 0); b0.add(b1);
+const g = new T.BufferGeometry();
+g.setAttribute("position", new T.Float32BufferAttribute([0, 1, 0, .1, 1.5, 0, -.1, 1.5, 0], 3));
+g.setAttribute("skinIndex", new T.Uint16BufferAttribute([1,0,0,0, 1,0,0,0, 1,0,0,0], 4));
+g.setAttribute("skinWeight", new T.Float32BufferAttribute([1,0,0,0, 1,0,0,0, 1,0,0,0], 4));
+const m = new T.MeshStandardMaterial();
+const mesh = new T.SkinnedMesh(g, m);
+mesh.add(b0);
+const skel = new T.Skeleton([b0, b1]);
+mesh.bind(skel);
+root.add(mesh);
+root.updateMatrixWorld(true);
+const chain = createHingeChain([
+  { joint: b0, axis: new T.Vector3(1, 0, 0), limits: [0, Math.PI] },
+  { joint: b1, axis: new T.Vector3(1, 0, 0), limits: [0, Math.PI] },
+]);
+root.position.set(0, 0, 1);
+chain.apply([0, Math.PI / 2]);
+const synced = syncSkinnedMeshWorld(mesh);
+const gap = measureMeshClearance(mesh, w => 1.6 - w.z);
+export const nativeProof = [synced, Math.abs(gap - 0.1) < 1e-4];
+skel.dispose(); g.dispose(); m.dispose();
+`);
+    const nativeCheck = await engine.validate(nativeProject, { timeoutMs: 30_000 });
+    expect(nativeCheck.ok, JSON.stringify(nativeCheck.issues)).toBe(true);
+    await engine.build(nativeProject, nativeOut, { timeoutMs: 30_000 });
+    const nativeModulePath = path.join(dir, "native-example.mjs");
+    await writeFile(nativeModulePath, await readFile(path.join(nativeOut, "assets/main.js")));
+    const { nativeProof } = await import(pathToFileURL(nativeModulePath).href);
+    expect(nativeProof).toEqual([true, true]);
   } finally {
     await rm(dir, { force: true, recursive: true });
   }

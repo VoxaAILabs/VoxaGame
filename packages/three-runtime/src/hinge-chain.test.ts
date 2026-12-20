@@ -5,7 +5,9 @@ import {
   createProceduralSculptBuilder,
   createSurfaceStudy,
   measureMeshClearance,
+  syncSkinnedMeshWorld,
 } from "./index.js";
+import { syncSkinnedMeshWorld as syncSkinnedMeshWorldFromRig } from "./rig-ik.js";
 
 const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 
@@ -237,6 +239,63 @@ it("rejects empty chains and non-finite attributes before publishing a part, eve
   expect(rig.parts["constructor"]).toMatchObject({ start: 0, count: rig.stats.vertices });
   expect(rig.boneList).toHaveLength(2);
   rig.dispose();
+});
+
+it("exports syncSkinnedMeshWorld from root and /rig and syncs caller-authored native SkinnedMesh poses", () => {
+  expect(syncSkinnedMeshWorld).toBe(syncSkinnedMeshWorldFromRig);
+
+  const root = new T.Group();
+  const base = new T.Bone();
+  const tip = new T.Bone();
+  tip.position.set(0, 1, 0);
+  base.add(tip);
+
+  const geo = new T.BufferGeometry();
+  geo.setAttribute("position", new T.Float32BufferAttribute([
+    0, 1, 0,
+    0.1, 1.5, 0,
+    -0.1, 1.5, 0,
+  ], 3));
+  geo.setAttribute("skinIndex", new T.Uint16BufferAttribute([
+    1, 0, 0, 0,
+    1, 0, 0, 0,
+    1, 0, 0, 0,
+  ], 4));
+  geo.setAttribute("skinWeight", new T.Float32BufferAttribute([
+    1, 0, 0, 0,
+    1, 0, 0, 0,
+    1, 0, 0, 0,
+  ], 4));
+
+  const mat = new T.MeshStandardMaterial();
+  const mesh = new T.SkinnedMesh(geo, mat);
+  mesh.add(base);
+  const skeleton = new T.Skeleton([base, tip]);
+  mesh.bind(skeleton);
+  root.add(mesh);
+  root.updateMatrixWorld(true);
+
+  const chain = createHingeChain([
+    { joint: base, axis: v(1, 0, 0), limits: [0, Math.PI] },
+    { joint: tip, axis: v(1, 0, 0), limits: [0, Math.PI] },
+  ]);
+
+  // Move parent + pose native bones without manually syncing root matrices first.
+  root.position.set(2, -1, 3);
+  chain.apply([0, Math.PI / 2]);
+  expect(syncSkinnedMeshWorld(mesh)).toBe(true);
+
+  const posedTip = mesh.getVertexPosition(1, v()).applyMatrix4(mesh.matrixWorld);
+  expect(posedTip.x).toBeCloseTo(2.1, 5);
+  expect(posedTip.y).toBeCloseTo(0, 5);
+  expect(posedTip.z).toBeCloseTo(3.5, 5);
+
+  const clearance = measureMeshClearance(mesh, w => 3.55 - w.z);
+  expect(clearance).toBeCloseTo(0.05, 5);
+
+  skeleton.dispose();
+  geo.dispose();
+  mat.dispose();
 });
 
 it("isolates mutating world-distance callbacks from triangle sampling", () => {

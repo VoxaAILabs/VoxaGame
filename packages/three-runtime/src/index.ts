@@ -40,6 +40,7 @@ export {
   createTwoBoneContact,
   createHingeChain,
   measureMeshClearance,
+  syncSkinnedMeshWorld,
   type Hinge,
   type MeshClearanceOptions,
   createSocketFollower,
