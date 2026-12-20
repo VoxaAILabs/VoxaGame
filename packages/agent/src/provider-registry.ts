@@ -1070,9 +1070,9 @@ export function resolveMediaCapabilitiesStatus(params: {
 }
 
 const KNOWN_TEXT_ONLY_MODEL_RE =
-  /(?:^|\/)(?:deepseek-(?:chat|reasoner|coder|flash|r1|v[2-9])|o1-mini|o3-mini|codestral|qwen-?coder|llama-?3(?:\.[013])?(?!.*vision))/i;
+  /(?:^|\/)(?:deepseek-(?:chat|reasoner|coder|r1|v[235-9])|o1-mini|o3-mini|codestral|qwen-?coder|llama-?3(?:\.[013])?(?!.*vision))/i;
 const KNOWN_MULTIMODAL_VISION_MODEL_RE =
-  /(?:^|\/)(?:gemini|claude-(?:3|4|5|sonnet|opus|haiku|fable)|gpt-(?:4o|4\.1|5|6)|o[134](?!-mini)|deepseek-vl|qwen[0-9.]*-?vl|pixtral|llava)|(?:[-_/])(?:vl|vision)(?:$|[-\d_/.])/i;
+  /(?:^|\/)(?:gemini|claude-(?:3|4|5|sonnet|opus|haiku|fable)|gpt-(?:4o|4\.1|5|6)|o[134](?!-mini)|deepseek-(?:flash(?:$|[-_/.])|v4(?!\d)|vl)|qwen[0-9.]*-?vl|pixtral|llava)|(?:[-_/])(?:vl|vision)(?:$|[-\d_/.])/i;
 
 export interface ResolveProviderStageCapabilitiesOptions {
   readonly customProvider?: Pick<CustomProviderConfig, "id" | "capabilities" | "llmModels">;

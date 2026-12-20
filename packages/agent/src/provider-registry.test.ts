@@ -53,17 +53,16 @@ describe("Wave 3C — Provider Stage Capabilities Matrix & Stage Selector", () =
       blenderScripting: true,
       supportsShadowScoring: true,
     });
-    // DeepSeek default reasoning/chat models are text-only (no multimodalVision)
     expect(resolveProviderStageCapabilities("deepseek", "deepseek-v4-pro")).toEqual({
       coding: true,
       toolCalling: true,
-      multimodalVision: false,
+      multimodalVision: true,
       blenderScripting: true,
       supportsShadowScoring: true,
     });
     // Explicit vision model ID or supportsImages metadata overrides model-level vision accurately
     expect(resolveProviderStageCapabilities("deepseek", "deepseek-vl").multimodalVision).toBe(true);
-    expect(resolveProviderStageCapabilities("openrouter", "deepseek/deepseek-v4-pro").multimodalVision).toBe(false);
+    expect(resolveProviderStageCapabilities("openrouter", "deepseek/deepseek-v4-pro").multimodalVision).toBe(true);
     expect(resolveProviderStageCapabilities("openrouter", "google/gemini-4-hydrogen").multimodalVision).toBe(true);
     expect(
       resolveProviderStageCapabilities("openai", "gpt-6.2-sol", { supportsImages: false }).multimodalVision,
@@ -102,6 +101,16 @@ describe("Wave 3C — Provider Stage Capabilities Matrix & Stage Selector", () =
     ).toBe(false);
   });
 
+  it("distinguishes DeepSeek vision models from legacy text models and honors explicit metadata", () => {
+    for (const model of ["deepseek-flash", "deepseek-v4", "deepseek-v4.1-flash", "deepseek-vl2"]) {
+      expect(resolveProviderStageCapabilities("deepseek", model).multimodalVision).toBe(true);
+      expect(resolveProviderStageCapabilities("deepseek", model, { supportsImages: false }).multimodalVision).toBe(false);
+    }
+    for (const suffix of ["r1", "coder", "v2", "v3.2", "chat", "reasoner", "unknown"]) {
+      expect(resolveProviderStageCapabilities("deepseek", "deepseek-" + suffix).multimodalVision).toBe(false);
+    }
+  });
+
   it("matches all 5 DeepCreationStageId stages strictly against real configured & available providers", () => {
     const configured: ConfiguredStageProviderCandidate[] = [
       { providerId: "deepseek", modelId: "deepseek-v4-pro", isActiveDefault: true },
@@ -126,12 +135,14 @@ describe("Wave 3C — Provider Stage Capabilities Matrix & Stage Selector", () =
     expect(assetProd!.capabilities.blenderScripting).toBe(true);
     expect(["google", "deepseek"]).toContain(assetProd!.providerId);
 
-    // visual-critic MUST select google (multimodalVision: true), NEVER deepseek, openai (disabled), or anthropic (unavailable)
+    // Keep Google first and retain the vision-capable DeepSeek fallback.
     const critic = selectBestProviderForStage("visual-critic", configured);
     expect(critic).toEqual({
       stage: "visual-critic",
       providerId: "google",
       modelId: "gemini-4-hydrogen",
+      fallbackProviderId: "deepseek",
+      fallbackModelId: "deepseek-v4-pro",
       capabilities: {
         coding: true,
         toolCalling: true,
@@ -153,7 +164,7 @@ describe("Wave 3C — Provider Stage Capabilities Matrix & Stage Selector", () =
 
   it("never fabricates unconfigured providers and returns null for visual-critic when only text-only providers are configured", () => {
     const textOnlyConfigured: ConfiguredStageProviderCandidate[] = [
-      { providerId: "deepseek", modelId: "deepseek-v4-pro" },
+      { providerId: "deepseek", modelId: "deepseek-reasoner" },
       { providerId: "elevenlabs" },
       { providerId: "voxa3d" },
     ];
