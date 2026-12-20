@@ -13,15 +13,36 @@ import {
 
 const tempDirs: string[] = [];
 const WINDOWS_X64 = { label: "Windows x64", os: "windows-latest", platform: "windows" };
+const WINDOWS_ARM64 = { label: "Windows arm64", os: "windows-11-arm", platform: "windows" };
 const MACOS_ARM64 = { label: "macOS arm64", os: "macos-latest", platform: "macos" };
 const LINUX_X64 = { label: "Linux x64", os: "ubuntu-latest", platform: "linux" };
 
 function browserShard(platform: typeof WINDOWS_X64, shard: string) {
-  return { ...platform, shard, script: `test:ci:${shard}` };
+  return {
+    ...platform,
+    shard,
+    script: `test:ci:${shard}`,
+    hostPart: null,
+    hostParts: null,
+    displayName: `${platform.label} · ${shard}`,
+    runIsolatedStudioHost: shard === "host-core",
+  };
+}
+
+function windowsHostCoreShards() {
+  return [1, 2, 3, 4].map((hostPart) => ({
+    ...WINDOWS_X64,
+    shard: "host-core",
+    script: "test:ci:host-core",
+    hostPart,
+    hostParts: 4,
+    displayName: `Windows x64 · host-core (${hostPart}/4)`,
+    runIsolatedStudioHost: hostPart === 2,
+  }));
 }
 
 const fullPrBrowserShards = [
-  browserShard(WINDOWS_X64, "host-core"),
+  ...windowsHostCoreShards(),
   browserShard(WINDOWS_X64, "playtest-core"),
   browserShard(WINDOWS_X64, "workbench-cli"),
   browserShard(MACOS_ARM64, "host-templates"),
@@ -269,7 +290,18 @@ describe("plan-ci-matrix", () => {
       changedFiles: ["packages/studio-host/src/host.ts"],
     });
     expect(hostPlan.tier).toBe("targeted");
-    expect(hostPlan.browser_shards).toEqual([browserShard(WINDOWS_X64, "host-core")]);
+    expect(hostPlan.browser_shards).toEqual(windowsHostCoreShards());
+    expect(sharedBuildPlatforms(hostPlan)).toEqual([WINDOWS_X64]);
+
+    const linuxHostPush = planCiMatrix({
+      eventName: "push",
+      ref: "refs/heads/main",
+      changedFiles: ["packages/studio-host/src/host.ts"],
+    });
+    expect(linuxHostPush.tier).toBe("targeted");
+    expect(linuxHostPush.browser_shards).toEqual([browserShard(LINUX_X64, "host-core")]);
+    expect(linuxHostPush.browser_shards[0]?.hostPart).toBeNull();
+    expect(linuxHostPush.browser_shards[0]?.runIsolatedStudioHost).toBe(true);
 
     const cloudPlan = planCiMatrix({
       eventName: "pull_request",
@@ -308,7 +340,7 @@ describe("plan-ci-matrix", () => {
     });
     expect(plan.platforms).toEqual([WINDOWS_X64]);
     expect(plan.browser_shards).toEqual([
-      browserShard(WINDOWS_X64, "host-core"),
+      ...windowsHostCoreShards(),
       browserShard(WINDOWS_X64, "playtest-core"),
       browserShard(MACOS_ARM64, "host-templates"),
       browserShard(MACOS_ARM64, "host-warehouse"),
@@ -381,7 +413,7 @@ describe("plan-ci-matrix", () => {
     });
     expect(manualFull.tier).toBe("full");
     expect(manualFull.browser_shards).toEqual([
-      browserShard(WINDOWS_X64, "host-core"),
+      ...windowsHostCoreShards(),
       browserShard(WINDOWS_X64, "playtest-core"),
       browserShard(WINDOWS_X64, "workbench-cli"),
       browserShard(LINUX_X64, "host-templates"),
@@ -415,11 +447,28 @@ describe("plan-ci-matrix", () => {
     ]);
     expect(allPlatforms.browser_shards).toEqual(
       expect.arrayContaining([
+        browserShard(MACOS_ARM64, "host-core"),
+        ...windowsHostCoreShards(),
+        browserShard(WINDOWS_ARM64, "host-core"),
         browserShard(MACOS_ARM64, "mobile-shell"),
         browserShard(MACOS_ARM64, "playtest-pilots"),
         browserShard(LINUX_X64, "heavy-evals"),
       ]),
     );
+    const allHostCore = allPlatforms.browser_shards.filter((s) => s.shard === "host-core");
+    expect(allHostCore.map((s) => s.displayName)).toEqual([
+      "macOS arm64 · host-core",
+      "Windows x64 · host-core (1/4)",
+      "Windows x64 · host-core (2/4)",
+      "Windows x64 · host-core (3/4)",
+      "Windows x64 · host-core (4/4)",
+      "Windows arm64 · host-core",
+    ]);
+    expect(allHostCore.filter((s) => s.runIsolatedStudioHost).map((s) => s.displayName)).toEqual([
+      "macOS arm64 · host-core",
+      "Windows x64 · host-core (2/4)",
+      "Windows arm64 · host-core",
+    ]);
 
     const releaseTag = planCiMatrix({
       eventName: "push",
@@ -559,5 +608,35 @@ describe("plan-ci-matrix", () => {
     );
     expect(summary).toContain("`docs-only`");
     expect(summary).toContain("skipped");
+
+    const hostSummary = formatStepSummaryMarkdown(
+      planCiMatrix({ eventName: "pull_request", changedFiles: ["packages/studio-host/src/host.ts"] }),
+    );
+    for (const part of [1, 2, 3, 4]) {
+      expect(hostSummary).toContain(`Windows x64 · host-core (${part}/4)`);
+    }
+  });
+
+  it("wires Windows x64 host-core 4-sharding and isolated studio-host guard in ci.yml", () => {
+    const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
+    const browserGates = workflow.slice(
+      workflow.indexOf("  browser-gates:"),
+      workflow.indexOf("  package-and-smoke:"),
+    );
+    expect(browserGates).toContain(
+      "name: Browser Gates (${{ matrix.displayName || format('{0} · {1}', matrix.label, matrix.shard) }})",
+    );
+    expect(browserGates).toContain("PRESSMAKE_HOST_CORE_SHARD_GROUPS: ${{ matrix.hostPart && '1' || '' }}");
+    expect(browserGates).toContain(
+      "format('--shard={0}/{1}', matrix.hostPart, matrix.hostParts)",
+    );
+    expect(browserGates).not.toMatch(/--\s+\$\{\{.*--shard/);
+    const isolatedStep = browserGates.slice(
+      browserGates.indexOf("Isolate the real dual-viewport bootstrap, tuning and export cycle"),
+    );
+    expect(isolatedStep).toContain("matrix.runIsolatedStudioHost == true");
+    expect(isolatedStep).toContain("(steps.shard.outcome == 'success' || steps.shard.outcome == 'failure')");
+    expect(isolatedStep).toContain("!cancelled()");
+    expect(isolatedStep).not.toContain("PRESSMAKE_HOST_CORE_SHARD_GROUPS");
   });
 });

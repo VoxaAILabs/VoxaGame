@@ -1,6 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import {
+  HOST_CORE_ISOLATED_SHARD_INDEX,
+  HOST_CORE_SHARD_COUNT,
+} from "./host-ci-groups.mjs";
 
 export const PLATFORM_LINUX_X64 = Object.freeze({
   label: "Linux x64",
@@ -283,6 +287,32 @@ export function classifyChangedFile(rawPath) {
   };
 }
 
+export function expandPhysicalBrowserShards(browserShards) {
+  return browserShards.flatMap((entry) => {
+    if (entry.label === PLATFORM_WINDOWS_X64.label && entry.shard === "host-core") {
+      return Array.from({ length: HOST_CORE_SHARD_COUNT }, (_, idx) => {
+        const hostPart = idx + 1;
+        return {
+          ...entry,
+          hostPart,
+          hostParts: HOST_CORE_SHARD_COUNT,
+          displayName: `${entry.label} · ${entry.shard} (${hostPart}/${HOST_CORE_SHARD_COUNT})`,
+          runIsolatedStudioHost: hostPart === HOST_CORE_ISOLATED_SHARD_INDEX,
+        };
+      });
+    }
+    return [
+      {
+        ...entry,
+        hostPart: null,
+        hostParts: null,
+        displayName: `${entry.label} · ${entry.shard}`,
+        runIsolatedStudioHost: entry.shard === "host-core",
+      },
+    ];
+  });
+}
+
 function buildFullMatrix({
   incMac,
   incWinArm64,
@@ -298,7 +328,7 @@ function buildFullMatrix({
   platforms.push({ ...PLATFORM_WINDOWS_X64 });
   if (incWinArm64) platforms.push({ ...PLATFORM_WINDOWS_ARM64 });
 
-  const browserShards = [
+  const browserShards = expandPhysicalBrowserShards([
     ...platforms.flatMap((p) => PLATFORM_SHARDS.map((s) => ({ ...p, ...s }))),
     ...CORE_MAC_BROWSER_SHARDS.map((s) => ({
       ...macShardPlatform,
@@ -310,7 +340,7 @@ function buildFullMatrix({
           { ...evalShardPlatform, ...HEAVY_EVAL_SHARDS[1] },
         ]
       : []),
-  ];
+  ]);
 
   return {
     tier: "full",
@@ -476,16 +506,18 @@ export function planCiMatrix({
   }
 
   // Tier 3: targeted
-  const orderedShards = PR_CORE_SHARD_DEFS
+  const orderedLogicalShards = PR_CORE_SHARD_DEFS
     .filter((def) => shardSet.has(def.shard))
     .map((def) => ({
       ...(CORE_MAC_BROWSER_SHARDS.includes(def) ? macShardPlatform : unitPlatform),
       ...def,
     }));
 
-  const shardListLabel = orderedShards.length > 0
-    ? orderedShards.map((s) => s.shard).join(", ")
+  const shardListLabel = orderedLogicalShards.length > 0
+    ? orderedLogicalShards.map((s) => s.shard).join(", ")
     : "none (unit/typecheck only)";
+
+  const orderedShards = expandPhysicalBrowserShards(orderedLogicalShards);
 
   return {
     tier: "targeted",
@@ -603,7 +635,7 @@ export function formatStepSummaryMarkdown(plan) {
     `- **Changed files**: ${plan.changedFilesCount === null ? "unavailable (fallback)" : plan.changedFilesCount}`,
     `- **Build, Typecheck & Unit**: ${plan.run_unit_and_typecheck ? plan.platforms.map((p) => p.label).join(", ") : "skipped"}`,
     `- **Shared builds** — ${sharedBuildPlatforms(plan).map(p => p.label).join(", ") || "none"}`,
-    `- **Browser Gates**: ${plan.run_browser_gates ? plan.browser_shards.map((s) => `${s.label} · ${s.shard}`).join(", ") : "skipped"}`,
+    `- **Browser Gates**: ${plan.run_browser_gates ? plan.browser_shards.map((s) => s.displayName || `${s.label} · ${s.shard}`).join(", ") : "skipped"}`,
     `- **Desktop Package & Smoke**: ${plan.run_package_and_smoke ? plan.platforms.map((p) => p.label).join(", ") : "skipped"}`,
   ];
   if (Array.isArray(plan.changedFiles) && plan.changedFiles.length > 0) {

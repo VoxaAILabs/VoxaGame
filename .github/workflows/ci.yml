@@ -351,7 +351,7 @@ jobs:
           -t '\[Seatbelt\]|seals only verified improvements after a recovered tool failure \((win|second round)\)'
 
   browser-gates:
-    name: Browser Gates (${{ matrix.label }} · ${{ matrix.shard }})
+    name: Browser Gates (${{ matrix.displayName || format('{0} · {1}', matrix.label, matrix.shard) }})
     needs: [plan, shared-build]
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
@@ -411,15 +411,16 @@ jobs:
       - *download-build
       - *restore-build
 
-      - name: Run browser gate shard (${{ matrix.shard }})
+      - name: Run browser gate shard (${{ matrix.displayName || matrix.shard }})
         id: shard
         env:
           PRESSMAKE_WAVE3E: portable
-        run: pnpm run ${{ matrix.script }} ${{ matrix.shard == 'host-core' && '--exclude packages/studio-host/src/studio-host.test.ts' || '' }} ${{ runner.os == 'macOS' && (matrix.shard == 'workbench-cli' || matrix.shard == 'playtest-core') && '--no-file-parallelism' || '' }}
+          PRESSMAKE_HOST_CORE_SHARD_GROUPS: ${{ matrix.hostPart && '1' || '' }}
+        run: pnpm run ${{ matrix.script }} ${{ matrix.shard == 'host-core' && '--exclude packages/studio-host/src/studio-host.test.ts' || '' }} ${{ matrix.hostPart && format('--shard={0}/{1}', matrix.hostPart, matrix.hostParts) || '' }} ${{ runner.os == 'macOS' && (matrix.shard == 'workbench-cli' || matrix.shard == 'playtest-core') && '--no-file-parallelism' || '' }}
 
       - name: Isolate the real dual-viewport bootstrap, tuning and export cycle
         if: >-
-          !cancelled() && matrix.shard == 'host-core' &&
+          !cancelled() && matrix.shard == 'host-core' && matrix.runIsolatedStudioHost == true &&
           (steps.shard.outcome == 'success' || steps.shard.outcome == 'failure')
         run: pnpm exec vitest run --no-file-parallelism packages/studio-host/src/studio-host.test.ts
 
