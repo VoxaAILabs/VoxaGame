@@ -105,6 +105,9 @@ export function createDepthMaterial(uniforms: SurfaceUniforms): THREE.ShaderMate
     vertexShader: SHARED_VERT,
     side: THREE.DoubleSide,
     colorWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: 1.5,
+    polygonOffsetUnits: 2.0,
     fragmentShader:
       ATLAS_HELPER +
       /* glsl */ `
@@ -140,18 +143,39 @@ uniform vec3 beaconPos;
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outContour;
 
-float sampleShadow(vec3 p, vec3 n) {
-  vec3 sc = (sunVP * vec4(p + n * 0.08, 1.0)).xyz * 0.5 + 0.5;
+float sampleShadow(vec3 p, vec3 n, float nl) {
+  float nCos = clamp(nl, 0.0, 1.0);
+  float nOff = mix(0.16, 0.08, nCos);
+  vec3 sc = (sunVP * vec4(p + n * nOff, 1.0)).xyz * 0.5 + 0.5;
   if (any(greaterThan(abs(sc - 0.5), vec3(0.498)))) return 0.94;
-  float vis = 0.0;
-  vec2 texel = 1.0 / vec2(textureSize(sunDepth, 0));
-  for (int i = 0; i < 4; i++) {
-    vec2 o = vec2(float(i % 2), float(i / 2)) - 0.5;
-    float stillVis = step(sc.z - 0.00022, texture(sunDepth, sc.xy + o * texel).x);
-    float movVis = step(sc.z - 0.00038, texture(movingDepth, sc.xy + o * texel * 1.6).x);
-    vis += stillVis * (0.14 + 0.86 * movVis);
-  }
-  return vis * 0.25;
+  float stillBias = mix(0.00075, 0.00024, nCos);
+  float movBias = mix(0.00095, 0.00040, nCos);
+
+  // Manual 2x2 bilinear PCF on static shadow map (4 fetches, smooth penumbra)
+  vec2 sunSize = vec2(textureSize(sunDepth, 0));
+  vec2 sunTexel = 1.0 / sunSize;
+  vec2 sunCoord = sc.xy * sunSize - 0.5;
+  vec2 sf = fract(sunCoord);
+  vec2 sunBase = (floor(sunCoord) + 0.5) * sunTexel;
+  float s00 = step(sc.z - stillBias, texture(sunDepth, sunBase).x);
+  float s10 = step(sc.z - stillBias, texture(sunDepth, sunBase + vec2(sunTexel.x, 0.0)).x);
+  float s01 = step(sc.z - stillBias, texture(sunDepth, sunBase + vec2(0.0, sunTexel.y)).x);
+  float s11 = step(sc.z - stillBias, texture(sunDepth, sunBase + sunTexel).x);
+  float stillVis = mix(mix(s00, s10, sf.x), mix(s01, s11, sf.x), sf.y);
+
+  // Manual 2x2 bilinear PCF on dynamic shadow map (aligned to movingDepth texels)
+  vec2 movSize = vec2(textureSize(movingDepth, 0));
+  vec2 movTexel = 1.0 / movSize;
+  vec2 movCoord = sc.xy * movSize - 0.5;
+  vec2 mf = fract(movCoord);
+  vec2 movBase = (floor(movCoord) + 0.5) * movTexel;
+  float m00 = step(sc.z - movBias, texture(movingDepth, movBase).x);
+  float m10 = step(sc.z - movBias, texture(movingDepth, movBase + vec2(movTexel.x, 0.0)).x);
+  float m01 = step(sc.z - movBias, texture(movingDepth, movBase + vec2(0.0, movTexel.y)).x);
+  float m11 = step(sc.z - movBias, texture(movingDepth, movBase + movTexel).x);
+  float movVis = mix(mix(m00, m10, mf.x), mix(m01, m11, mf.x), mf.y);
+
+  return stillVis * (0.14 + 0.86 * movVis);
 }
 
 void main() {
@@ -174,11 +198,11 @@ void main() {
   float nl = dot(n, sunDir);
   float rim = 1.0 - max(0.0, dot(n, eye));
 
-  // Multi-scale object-space watercolor paper & graphite wash (macro gouache mottling + fine pen tooth)
+  // Multi-scale object-space watercolor paper & graphite wash (macro gouache mottling + distance-faded fine tooth)
   vec2 washField = vec2(anchorPos.x + 0.69 * anchorPos.z, anchorPos.y - 0.41 * anchorPos.z);
   float washFine = texture(wash, washField * 0.23).r;
   float washBroad = texture(wash, washField * 0.058 + vec2(0.31, 0.17)).r;
-  float washTone = mix(washFine, washBroad, 0.42);
+  float washTone = mix(washFine, washBroad, clamp(0.42 + dist * 0.016, 0.42, 0.90));
 
   float emit = max(0.0, detail.w);
   vec3 rgb;
@@ -219,7 +243,7 @@ void main() {
     emit = foam * 0.22;
     contourWeight = 0.58;
   } else {
-    float sunlit = nl > 0.0 ? sampleShadow(worldPos, n) : 0.0;
+    float sunlit = nl > 0.0 ? sampleShadow(worldPos, n, nl) : 0.0;
     float sunBand = sunlit * (0.38 * smoothstep(-0.03, 0.09, nl) + 0.53 * max(nl, 0.0) + 0.09 * smoothstep(0.68, 0.72, nl));
     float skyFactor = n.y * 0.5 + 0.5;
     vec3 dye = baseColor * texel.rgb * (0.24 + 0.88 * washTone);
@@ -384,7 +408,10 @@ vec3 sampleOpticalBloom(vec2 uv, vec2 px) {
 
 void main() {
   vec2 px = 1.0 / size;
-  vec3 dir = normalize(mat3(cameraTransform) * (projectionInv * vec4(st * 2.0 - 1.0, 1.0, 1.0)).xyz);
+  vec3 viewRay = (projectionInv * vec4(st * 2.0 - 1.0, 1.0, 1.0)).xyz;
+  float viewRayLen = length(viewRay);
+  vec3 viewRayWorld = mat3(cameraTransform) * viewRay;
+  vec3 dir = viewRayWorld / max(1e-5, viewRayLen);
   float z = linearDepth(st);
   vec4 mainSample = textureLod(image, st, 0.0);
   vec4 face = texture(faces, st);
@@ -407,11 +434,25 @@ void main() {
   }
 
   // Hand-inked depth silhouette & normal-crease line art (live tunable via inkWeight)
-  float wt = clamp(size.y * 0.001, 0.78, 1.55) * mix(0.68, 1.32, clamp(inkWeight * 0.65, 0.0, 1.0)) * (0.93 + 0.15 * seed);
+  float wt = clamp(size.y * 0.001, 0.78, 1.55) * mix(0.68, 1.32, clamp(inkWeight * 0.65, 0.0, 1.0));
   float edge = 0.0;
   float crease = 0.0;
   float ao = 0.0;
   vec2 stepOff = px * wt;
+
+  // World-space surface normal & exact grazing-angle planar depth-gradient compensation
+  vec3 rawN = face.xyz * 2.0 - 1.0;
+  float rawNLen = length(rawN);
+  vec3 surfN = rawNLen > 0.001 ? rawN / rawNLen : -dir;
+  float ndotvRaw = (isSky || face.a < 0.01) ? 1.0 : abs(dot(surfN, dir));
+  float ndotv = max(0.03, ndotvRaw);
+  float rayPerPx = 2.0 * projectionInv[1][1] / max(1.0, size.y);
+  float planarSlope = (isSky || face.a < 0.01)
+    ? 0.0
+    : (sqrt(max(0.0, 1.0 - ndotv * ndotv)) / max(0.03, ndotvRaw * viewRayLen)) * (ceil(wt) * rayPerPx);
+  float edgeLo = 0.0032 + planarSlope * 1.45;
+  float edgeHi = 0.0145 + planarSlope * 2.15;
+  float creaseSlopeLim = 0.019 + planarSlope * 1.5;
 
   for (int i = 0; i < 4; i++) {
     float a = float(i) * 1.5707963;
@@ -419,19 +460,26 @@ void main() {
     float ds = linearDepth(st + d);
     vec4 f = texture(faces, st + d);
     float slope = (z - ds) / max(0.1, min(z, ds));
-    edge = max(edge, smoothstep(0.0022, 0.0135, slope) * f.a);
-    crease = max(crease, smoothstep(0.20, 0.72, length(f.xyz - face.xyz)) * face.a * step(abs(slope), 0.019));
+    edge = max(edge, smoothstep(edgeLo, edgeHi, slope) * f.a);
+    crease = max(crease, smoothstep(0.28, 0.78, length(f.xyz - face.xyz)) * face.a * step(abs(slope), creaseSlopeLim));
   }
 
-  // 6-tap spiral SSAO
+  // 6-tap spiral SSAO with tangent-plane depth bias subtraction & grazing attenuation
   if (!isSky) {
+    vec3 camRight = cameraTransform[0].xyz;
+    vec3 camUp = cameraTransform[1].xyz;
+    vec3 nFace = dot(surfN, viewRayWorld) > 0.0 ? -surfN : surfN;
+    float D0 = min(dot(nFace, viewRayWorld), -0.03 * viewRayLen);
     for (int i = 0; i < 6; i++) {
       float a = (float(i) + seed) * 2.39996;
       vec2 d = vec2(cos(a), sin(a)) * stepOff * (2.8 + float(i) * 1.55) * clamp(48.0 / z, 0.42, 1.9);
-      float diff = z - linearDepth(st + d);
+      vec3 deltaRayWorld = camRight * (d.x * 2.0 * projectionInv[0][0]) + camUp * (d.y * 2.0 * projectionInv[1][1]);
+      float D1 = D0 + dot(nFace, deltaRayWorld);
+      float planeBias = (D1 < D0) ? z * (1.0 - D0 / min(D1, -0.001)) * 1.15 : 0.0;
+      float diff = (z - linearDepth(st + d)) - planeBias;
       ao += smoothstep(0.04, 0.26, diff) * (1.0 - smoothstep(0.28, 3.0, diff));
     }
-    c *= 1.0 - ao * 0.038 * face.a * (1.0 - min(1.0, mainSample.a));
+    c *= 1.0 - ao * 0.038 * face.a * smoothstep(0.08, 0.30, ndotv) * (1.0 - min(1.0, mainSample.a));
   }
 
   // Soft distant aerial ink fade so far skyline towers dissolve gracefully into peach-lavender mist!
@@ -481,7 +529,8 @@ void main() {
   c = mix(vec3(dot(c, vec3(0.299, 0.587, 0.114))), c, 1.16);
   c = (c - 0.44) * 1.075 + 0.44;
   c *= 1.0 - 0.15 * dot(st - 0.5, st - 0.5);
-  c += (seed - 0.5) * 0.022;
+  float postLuma = dot(c, vec3(0.299, 0.587, 0.114));
+  c += (seed - 0.5) * 0.012 * mix(0.35, 1.0, clamp(postLuma, 0.0, 1.0));
 
   outColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }

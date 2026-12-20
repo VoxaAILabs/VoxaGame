@@ -593,13 +593,10 @@ export class BikePromenadeNetwork {
       }
     });
 
-    // 2. Wide Seamless Cobblestone Grand Piazza Infill (flush at y=1.545m so the grand 360° Compass Medallion
-    //    at (0, 1.55, 19) & its inlaid terracotta/brass rings render 100% unbroken with ZERO arch bridge covering it!)
-    b.box(-10.2, 1.115, 18.8, 9.6, 0.86, 17.8, flagstone(PALETTE.sandstone, 4, 6));
-    b.box(-10.2, 0.56, 18.8, 10.0, 0.36, 18.2, metal(PALETTE.bronze, 6));
-    b.box(10.8, 1.115, 18.8, 11.4, 0.86, 17.8, flagstone(PALETTE.sandstone, 4, 6));
-    b.box(10.8, 0.56, 18.8, 11.8, 0.36, 18.2, metal(PALETTE.bronze, 6));
-    b.box(0, 1.115, 13.0, 11.4, 0.86, 7.6, flagstone(PALETTE.sandstone, 4, 3));
+    // 2. Wide Seamless Cobblestone Grand Piazza Infill (strictly coplanar y=1.550m with Front Promenade at z=10.0,
+    //    zero 5mm step, zero coplanar box overlap; grand 360° Compass Medallion rings sit cleanly inlaid on top!)
+    b.box(0.75, 1.12, 18.85, 31.5, 0.86, 17.7, flagstone(PALETTE.sandstone, 7, 4));
+    b.box(0.75, 0.56, 18.85, 32.1, 0.36, 18.1, metal(PALETTE.bronze, 12));
     for (const px of [-11.5, 11.5]) {
       b.box(px, -3.6, 18.5, 2.8, 8.2, 3.2, ashlar(PALETTE.limestone, 2, 3));
     }
@@ -622,7 +619,8 @@ export class BikePromenadeNetwork {
       const pitch = -Math.atan2(dy, len);
 
       // Skip building overlapping road slabs directly across Front Promenade, Transfer Pavilion Terrace, or Sun-Arch Quay!
-      const onExistingFront = midZ < 9.4 && Math.abs(midX) < 11.4;
+      // Keep descending West slope entry segments (midY > 1.56) so the ramp meets y=1.550 smoothly with zero cliff step.
+      const onExistingFront = midZ < 9.4 && Math.abs(midX) < 11.4 && midY <= 1.56;
       const onPavilionTerrace = midX > 5.8 && midX < 16.8 && midZ > 5.8 && midZ < 16.5;
       const onExistingQuay = Math.hypot(midX, midZ - 19.0) < 8.8;
       const isWet = midX > 12.5 && midZ > 15.5 && midZ < 28.0;
@@ -711,8 +709,8 @@ export class BikePromenadeNetwork {
     // 0 overlap with promenade-shop-4, 0 overlap with cypress tree, 0 overhang off the deck, balancing Transfer Pavilion on the right!)
     const gx = -11.0;
     const gz = 13.8;
-    // Solid stone plinth & masonry foundation pier grounding the conservatory cleanly into the West Piazza!
-    b.box(gx, 1.55 - 0.35, gz, 6.4, 0.72, 5.2, flagstone(PALETTE.sandstone, 3, 2));
+    // Solid masonry foundation pier grounding the conservatory cleanly beneath the y=1.550 West Piazza!
+    b.box(gx, 1.55 - 0.44, gz, 6.4, 0.72, 5.2, flagstone(PALETTE.sandstone, 3, 2));
     b.box(gx, 1.55 - 4.4, gz, 4.2, 7.6, 3.6, ashlar(PALETTE.limestone, 2, 3));
     b.at(
       gx,
@@ -745,8 +743,8 @@ export class BikePromenadeNetwork {
     const px = this.transferPavilionPos.x;
     const py = this.transferPavilionPos.y;
     const pz = this.transferPavilionPos.z;
-    // Widened cobblestone pavilion terrace deck & solid stone piers
-    b.box(px, py - 0.45, pz, 8.6, 0.9, 8.2, flagstone(PALETTE.sandstone, 4, 4));
+    // Non-overlapping East apron extension (x∈[16.5,17.8], z∈[10.0,18.9], strictly coplanar y=1.550) & solid stone piers
+    b.box(17.15, py - 0.45, 14.45, 1.3, 0.9, 8.9, flagstone(PALETTE.sandstone, 1, 2));
     b.box(px, py - 1.0, pz, 9.0, 0.36, 8.6, metal(PALETTE.bronze, 6));
     b.box(px, py - 5.2, pz, 5.2, 8.2, 5.2, ashlar(PALETTE.limestone, 2, 3));
     colSys.addBox("transfer-pavilion-deck", px, py - 1.1, pz, 4.5, 1.0, 4.3, 0);
