@@ -1,7 +1,29 @@
 import { expect, it } from "vitest";
-import { ExperienceReviewRequestSchema, PlaytestEvidenceSchema } from "./index.js";
+import { ActionProbesSchema, ExperienceReviewRequestSchema, PlaytestEvidenceSchema } from "./index.js";
 
 const digest = "d".repeat(64);
+
+it("separates the design catalog from bounded host batches and rejects extra work without an outcome", () => {
+  const catalog = Array.from({ length: 100 }, (_, i) => ({
+    id: "tile-" + i, action: "Set tile " + i, expected: "Placed",
+    desktop: [{ type: "key", code: "KeyT" }], observeMs: 200,
+    outcome: { metric: "tile", operator: "eq", value: i },
+  }));
+  expect(ActionProbesSchema.parse(catalog)).toHaveLength(100);
+  const first = catalog.slice(0, 6), more = catalog.slice(6, 12), last = catalog.slice(12, 18);
+  const request = { audio: "unavailable", intent: "Place tiles", actionProbes: first };
+  expect(ExperienceReviewRequestSchema.safeParse({ ...request, actionBatches: [more, last] }).success).toBe(true);
+  for (const patch of [
+    { actionProbes: catalog }, { actionBatches: [more, last, [catalog[18]]] },
+    { actionBatches: [[first[0]]] }, { actionBatches: [more.map(p => ({ ...p, observeMs: 5000 }))] },
+    // The default key holds add 90 ms on each dispatch. Ignoring them
+    // would admit 25,320 ms of supplemental scheduling under a 24 s cap.
+    { actionBatches: [more, last].map(batch => batch.map(p => ({ ...p, observeMs: 900 }))) },
+    { actionBatches: [[{ ...more[0], outcome: undefined }]] },
+    { actionBatches: [more, last.map(p => ({ ...p, mobile: [{ type: "tap", at: { target: "t" } }] }))] },
+    { actionBatches: [more], intent: undefined }, { actionProbes: undefined, actionBatches: [more] },
+  ]) expect(ExperienceReviewRequestSchema.safeParse({ ...request, ...patch }).success).toBe(false);
+});
 const evidence = {
   evidenceId: "test", artifactDigestHex: digest, testSuiteVersion: "test", seed: 42, startSceneId: "main",
   hookDetected: true, verificationLevel: "failed", promotable: false, assertions: [], contactSheetPaths: [],

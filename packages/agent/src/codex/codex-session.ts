@@ -172,6 +172,9 @@ export interface CodexCodingSessionOptions {
   /** Optional silence-notice thresholds (defaults: 20s quiet, 150s extended; exposed for tests). */
   waitQuietMs?: number;
   waitExtendedMs?: number;
+  /** Blind review liveness hooks (dispatched turn start & real protocol activity). */
+  readonly onReviewDispatched?: () => void;
+  readonly onReviewActivity?: () => void;
 }
 
 async function syncTrackedWorkspace(
@@ -952,6 +955,25 @@ export class CodexCodingSession implements CodingSession {
       let lastThinkingEmitAt = 0;
       let contextInputTokens = 0;
       let lastUsageTotal: string | undefined;
+      const reviewEvents = new Set<string>();
+      const reviewProgress = (method: string, params: Record<string, unknown>) => {
+        if (!this.options.onReviewActivity) return;
+        if (/^(?:item\/)?(?:agentMessage|reasoning)\/(?:delta|textDelta|summaryTextDelta)$/.test(method)) {
+          const delta = params.delta ?? params.text;
+          if (typeof delta === "string" && delta.length) this.options.onReviewActivity();
+          return;
+        }
+        let event: string;
+        if (method === "turn/started" || method === "turn/completed") event = method;
+        else if (method === "item/started" || method === "item/completed") {
+          const id = asRecord(params.item)?.id;
+          if (typeof id !== "string" || !id) return;
+          event = method + ":" + id;
+        } else return;
+        if (reviewEvents.has(event)) return;
+        reviewEvents.add(event);
+        this.options.onReviewActivity();
+      };
       let turnStarting = false;
       let previousTurnId: string | null = null;
       const earlyNotifications: Array<[string, Record<string, unknown>]> = [];
@@ -1124,14 +1146,27 @@ export class CodexCodingSession implements CodingSession {
           }
           if (!turnStarting || turnFinished || attemptAbort.signal.aborted ||
               !activeThreadId || params.threadId !== activeThreadId) return;
-          const eventTurnId = method === "turn/completed" ? asRecord(params.turn)?.id : params.turnId;
-          if (typeof eventTurnId !== "string" || !eventTurnId || eventTurnId === previousTurnId) return;
-          if (attempt.turnId === null) {
-            earlyNotifications.push([method, params]);
-            return;
+          const eventTurnId = method === "turn/completed" || method === "turn/started"
+            ? (asRecord(params.turn)?.id ?? params.turnId)
+            : params.turnId;
+          if (typeof eventTurnId !== "string" || !eventTurnId) {
+            if (blind && previousTurnId === null && attempt.turnId !== null) {
+              reviewProgress(method, params);
+              if (method !== "thread/tokenUsage/updated") return;
+            } else {
+              return;
+            }
+          } else {
+            if (eventTurnId === previousTurnId) return;
+            if (attempt.turnId === null) {
+              earlyNotifications.push([method, params]);
+              reviewProgress(method, params);
+              return;
+            }
+            if (eventTurnId !== attempt.turnId) return;
+            reviewProgress(method, params);
+            touchActivity();
           }
-          if (eventTurnId !== attempt.turnId) return;
-          touchActivity();
           const ts = new Date().toISOString();
           if (refinement) this.repairProgress.observe(method, params, realIsolatedWs);
           if (method === "model/rerouted") {
@@ -1229,10 +1264,15 @@ export class CodexCodingSession implements CodingSession {
             const usage = asRecord(params.tokenUsage);
             const last = asRecord(usage?.last ?? usage);
             const total = asRecord(usage?.total);
-            if (total) {
-              const fingerprint = JSON.stringify([total.inputTokens, total.outputTokens, total.cachedInputTokens]);
+            if (total || this.options.blindReview) {
+              const counters = total ?? last;
+              const values = [counters?.inputTokens, counters?.outputTokens, counters?.cachedInputTokens,
+                counters?.reasoningOutputTokens, counters?.totalTokens];
+              if (this.options.blindReview && !values.some(n => typeof n === "number" && n > 0)) return;
+              const fingerprint = JSON.stringify(values);
               if (fingerprint === lastUsageTotal) return;
               lastUsageTotal = fingerprint;
+              this.options.onReviewActivity?.();
             }
             if (typeof last?.inputTokens === "number") {
               inputTokens += last.inputTokens;
@@ -1921,6 +1961,7 @@ export class CodexCodingSession implements CodingSession {
       if (repair) await repair.verifyDraft();
       attemptAbort.signal.throwIfAborted();
       turnStarting = true;
+      this.options.onReviewDispatched?.();
       const turnStart = await server.request<{ turn?: { id?: string } }>(
         "turn/start",
         {
@@ -1930,10 +1971,14 @@ export class CodexCodingSession implements CodingSession {
           ...(effectiveEffort ? { effort: effectiveEffort } : {}),
           ...(effectiveServiceTier ? { serviceTier: effectiveServiceTier } : {}),
         },
-        20_000,
+        // The review watchdog already covers dispatch and early protocol deltas.
+        // Aborting the session stops the server and rejects outstanding RPCs.
+        this.options.blindReview && this.options.onReviewDispatched && request.signal
+          ? null : blind && inputItems.length > 1 ? 60_000 : 20_000,
       );
       attempt.turnId = turnStart?.turn?.id ?? null;
       if (!attempt.turnId) throw new Error("Codex app-server did not return a turn ID");
+      this.options.onReviewActivity?.();
       for (const [method, params] of earlyNotifications) handlers.onNotification(method, params);
       earlyNotifications.length = 0;
 

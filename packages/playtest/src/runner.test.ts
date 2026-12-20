@@ -94,7 +94,17 @@ it("returns both viewport manifests for the same self-managed scene, matching re
         },
       },
       seed: 42, startSceneId: "main", evidenceOutputDir: path.join(root, "evidence"), evidenceBaseDir: root,
+      experienceReviewRequest: { audio: "unavailable", intent: "Move the marker", actionProbes: [{
+        id: "mark", action: "Move the marker", expected: "The cube moves to the right", mode: "discrete",
+        desktop: [{ type: "key", code: "Space", holdMs: 150 }], mobile: [{ type: "tap", at: { target: "action" } }],
+        outcome: { operator: "eq", metric: "actionCount", value: 1 }, observeMs: 250,
+      }] },
     });
+    const review = PlaytestEvidenceSchema.parse(evidence).experienceReview!;
+    expect(review.sourceRev).toEqual(artifact.builtFromSourceRev);
+    expect(review.actions?.map(a => [a.viewportId, a.status, a.frames.map(f => f.role)])).toEqual([
+      ["desktop", "observed", ["before", "after"]], ["mobile", "observed", ["before", "after"]],
+    ]);
     expect(evidence).toMatchObject({
       behaviorSummaries: expect.arrayContaining([expect.objectContaining({
         artifactDigestHex: artifact.artifactDigestHex, seed: 42,

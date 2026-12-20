@@ -1,5 +1,5 @@
 import {
-  ExperienceReviewRequestSchema, ExperienceReviewSchema, ExperienceReviewViewSchema, canonicalJson,
+  ACTION_RUN_LIMIT, MAX_VISUAL_REVIEW_BYTES, ExperienceReviewRequestSchema, ExperienceReviewSchema, ExperienceReviewViewSchema, canonicalJson,
   type AssertionResult, type ExperienceProbe, type ExperienceReview, type ExperienceReviewRequest,
   type ExperienceReviewView, type GameSnapshot, type PlaytestProfile, type TerminalOutcomeRunEvidence, type ViewportPreset,
 } from "@pressmake/protocol";
@@ -11,8 +11,11 @@ import { storeGameAudio, type ReviewFile, type StoreMedia } from "./review-audio
 import { reviewFindings } from "./review-findings.js";
 import { mappedControls, reviewConcurrent } from "./concurrent-review.js";
 import type { TerminalProbeSession } from "./terminal-probe.js";
+import { actionPlans, actionReviewDigest, readLegends, uncoveredBindings, type Legend } from "./action-plan.js";
+import { inspectAction } from "./action-evidence.js";
 
-export { readReviewMedia } from "./review-media.js";
+export { readActionMedia, readReviewMedia } from "./review-media.js";
+export { actionPlanDigest, actionReviewDigest } from "./action-plan.js";
 export { hostAudioProbeScript } from "./representative-audio.js";
 type AudioMode = ExperienceReviewRequest["audio"];
 type Frame = ExperienceReviewView["frames"][number];
@@ -26,7 +29,8 @@ export interface ReviewSource {
 interface ReviewContext {
   seed: number;
   startSceneId: string;
-  artifact: { artifactDigestHex: string };
+  artifact: { artifactDigestHex: string; builtFromSourceRev?: string | undefined };
+  fastSmoke?: boolean | undefined;
   profile: PlaytestProfile;
   experienceReviewRequest?: ExperienceReviewRequest;
   evidenceOutputDir: string;
@@ -126,6 +130,8 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     if ((await validState())?.phase !== "playing") throw Error("Could not start bound review scene");
     const mapped = viewport.id === "desktop" && run === "primary" && !probe.concurrent
       ? await mappedControls(session, probe).catch(() => undefined) : undefined;
+    const legends = ctx.experienceReviewRequest?.discoverActions &&
+      viewport.id === "desktop" && run === "primary" ? await readLegends(session).catch(() => []) : [];
     const sequence = resolveExperienceProbeSequence(probe, viewport);
     const firstControl = sequence.findIndex(step => step.type !== "wait");
     const replay = async (repeat: boolean) => {
@@ -134,8 +140,10 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
       // At most one real compositor read in flight. Never delay key release or
       // touch end for a screenshot, and never substitute a cached paint.
       const collect = async () => {
-        while (!done && !lost) {
+        // Preserve the primary and repeat. Long waits must never write an unbounded movie.
+        for (let n = 0; !done && !lost && n < 5; n++) {
           await capture(repeat ? "repeat" : "during");
+          if (!done) await session.pause(45);
         }
       };
       let flight: Promise<void> | undefined;
@@ -181,7 +189,7 @@ async function play(source: ReviewSource, ctx: ReviewContext, probe: ExperienceP
     return {
       // Compare the actual delivered controls locally. Do not send coordinates or raw clocks to the reviewer.
       controls: canonicalJson(report.inputs.map(i => [i.control, i.point ?? null])),
-      mapped,
+      mapped, legends,
       inputs, frames: await persistFrames(samples, zero, run, store, ctx),
       audio: await storeGameAudio(audio, report.windows, zero, store),
       completed: completed && !lost && !session.pageErrors.length && !session.consoleErrors.length,
@@ -196,15 +204,18 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
   assertions: AssertionResult[], terminals: TerminalOutcomeRunEvidence[]): Promise<ExperienceReview | undefined> {
   const probe = ctx.profile.experienceProbe;
   const request = ExperienceReviewRequestSchema.safeParse(ctx.experienceReviewRequest).data;
-  if (!request || !probe || !sources.length) return;
+  if (!request || ctx.fastSmoke || !sources.length) return;
   const views: ExperienceReviewView[] = [];
+  let legends: Legend[] = [];
   const unknown = () => { ctx.signal?.throwIfAborted(); return undefined; };
   for (const source of sources) {
+    if (!probe) break;
     ctx.signal?.throwIfAborted();
     const { id: viewportId, width, height } = source.viewport;
     const store = await createReviewStore(ctx.evidenceOutputDir, ctx.evidenceBaseDir).catch(unknown);
     const alternative = chooseAlternative(ctx, source.viewport, request, probe);
     const primary = store && await play(source, ctx, probe, "primary", request.audio, store).catch(unknown);
+    if (primary?.completed && primary.legends.length) legends = primary.legends;
     const other = primary && store && alternative &&
       await play(source, ctx, alternative.probe, "alternative", "unavailable", store).catch(unknown);
     const view: ExperienceReviewView = {
@@ -232,8 +243,55 @@ export async function collectExperienceReview(ctx: ReviewContext, sources: Revie
     const valid = ExperienceReviewViewSchema.safeParse(view);
     if (valid.success) views.push(valid.data);
   }
-  return ExperienceReviewSchema.safeParse({
+  const review: ExperienceReview = {
     version: 1, artifactDigestHex: ctx.artifact.artifactDigestHex, seed: ctx.seed, sceneId: ctx.startSceneId,
     ...(request.intent ? { intentDigestHex: sha256Hex(request.intent) } : {}), views,
-  }).data;
+  };
+  if (request.intent && (request.actionProbes?.length || request.discoverActions)) {
+    const actions: NonNullable<ExperienceReview["actions"]> = [];
+    const seenPlans = new Set<string>(); // The executable digest includes the viewport.
+    const stores = new Map<string, StoreMedia>();
+    const batches = [request.actionProbes, ...request.actionBatches ?? []];
+    let remainingBytes = MAX_VISUAL_REVIEW_BYTES;
+    for (const [batchIndex, actionProbes] of batches.entries()) {
+      ctx.signal?.throwIfAborted();
+      if (batchIndex && !ctx.artifact.builtFromSourceRev) break;
+      for (const source of sources) {
+        const viewport = source.viewport.id;
+        const verified = assertions.some(a => a.id === "representative_action_replayed" &&
+          a.viewportId === viewport && a.passed);
+        const plans = actionPlans({ ...request, actionProbes }, source.viewport,
+          probe, ctx.profile.regressionProbes ?? [], verified ? legends : []);
+        if (!plans.length) continue;
+        const store = stores.get(viewport) ?? await createReviewStore(ctx.evidenceOutputDir, ctx.evidenceBaseDir).catch(unknown);
+        if (!store) continue;
+        stores.set(viewport, store);
+        const bounded: StoreMedia = (bytes, type) => {
+          if (bytes.length > remainingBytes) {
+            remainingBytes = 0;
+            throw Error("Supplemental action media limit reached");
+          }
+          remainingBytes -= bytes.length;
+          return store(bytes, type);
+        };
+        for (const plan of plans) {
+          ctx.signal?.throwIfAborted();
+          if (actions.length >= ACTION_RUN_LIMIT || actions.some(a => a.id === plan.probe.id && a.viewportId === viewport)) continue;
+          actions.push(await inspectAction(source, ctx, plan, batchIndex ? bounded : store, seenPlans,
+            batchIndex > 0 && !remainingBytes));
+        }
+      }
+    }
+    if (actions.length) {
+      review.actions = actions;
+      if (ctx.artifact.builtFromSourceRev) review.sourceRev = ctx.artifact.builtFromSourceRev;
+      if (review.sourceRev && probe && assertions.some(a => a.viewportId === "desktop" &&
+          a.id === "representative_action_replayed" && a.passed)) {
+        const phrases = uncoveredBindings(request, probe, legends);
+        if (phrases.length) review.mappedPhrases = phrases;
+      }
+      review.actionsDigestHex = actionReviewDigest(review);
+    }
+  }
+  return ExperienceReviewSchema.safeParse(review).data;
 }

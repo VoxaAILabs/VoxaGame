@@ -43,6 +43,52 @@ it("joins the exact shot and editable version, retains originals, and crops in s
   expect((await buildAssetReview({ ...params, artifactDigestHex: "4".repeat(64) })).handoff.focus).toEqual([]);
 });
 
+it("prioritizes a reported defect over estimated exposure only on the same source", async () => {
+  const { params, sha } = fixture();
+  const coverage = { sourceRev: params.sourceRev, intentDigestHex: "a".repeat(64), items: [{
+    id: "goal", sourceId: "brief", quote: "rim", kind: "subject" as const, status: "defect" as const,
+    observation: "Rim clips", frames: ["Frame 1"], digests: [sha],
+    region: [0.5, 0, 0.75, 0.5] as [number, number, number, number],
+  }] };
+  const result = await buildAssetReview({ ...params, coverage });
+  expect(result.handoff.focus[0]).toMatchObject({ id: "goal", detail: {
+    sha256Hex: sha, attachment: "Detail 1", pixels: { x: 4, y: 0, width: 2, height: 2 },
+  } });
+  expect((await buildAssetReview({ ...params, sourceRev: "other", coverage }))
+    .handoff.focus.some(f => f.id === "goal")).toBe(false);
+});
+
+it("keeps a reviewer-marked 2D action detail without requiring a 3D part study", async () => {
+  const { params } = fixture();
+  const bytes = encodePngRgba({ width: 8, height: 4, rgba: new Uint8Array(128).fill(128) });
+  const sha = sha256Hex(bytes);
+  const experience = { artifactDigestHex: params.artifactDigestHex, sourceRev: params.sourceRev,
+    actions: [{ id: "fold", action: "fold", viewportId: "desktop", basis: "declared", mode: "motion",
+      status: "observed", frames: [params.frames[0]!.bytes, bytes, Buffer.from("other")].map((bytes, i) =>
+        ({ bytes, role: ["before","peak","after"][i], atMs: i * 100, uncertaintyMs: 5 })) }],
+    frames: [], views: [], issues: [] } as unknown as import("./experience-review.js").CheckedExperience;
+  const coverage = { sourceRev: params.sourceRev, intentDigestHex: "a".repeat(64), items: [{
+    id: "clip", sourceId: "brief", quote: "tip", kind: "subject" as const, status: "defect" as const,
+    during: "fold", aspect: "shape" as const, observation: "Torn corner", frames: ["Frame 2"], digests: [sha],
+    sequence: { viewport: "desktop", mode: "motion" as const, planDigestHex: "c".repeat(64) },
+    region: [0, 0, 0.5, 0.5] as [number, number, number, number],
+  }] };
+  expect((await buildAssetReview({ ...params, experience, coverage })).handoff.focus[0]).toMatchObject({
+    id: "clip", detail: { sha256Hex: sha, original: "Frame 2", attachment: "Detail 1" },
+  });
+});
+
+it("selects a late action for author review without renumbering or importing foreign captures", async () => {
+  const { params } = fixture();
+  const actions = Array.from({ length: 7 }, (_, i) => ({ id: "id-" + i, action: "move " + i,
+    viewportId: "desktop", status: "insufficient", basis: "mapped", frames: [] }));
+  const experience = { artifactDigestHex: params.artifactDigestHex, actions, frames: [], views: [], issues: [] } as unknown as import("./experience-review.js").CheckedExperience;
+  const priority = { ...params, actionTargets: ["move 6"], experience };
+  expect((await buildAssetReview(priority)).priorityActionIds).toEqual(["id-6"]);
+  expect((await buildAssetReview({ ...priority, experience: { ...experience, artifactDigestHex: "0".repeat(64) } }))
+    .priorityActionIds).toEqual([]);
+});
+
 it("uses the selected stage, even without a 3D probe, without replacing a reference at capacity", async () => {
   const { params, dataUrl } = fixture();
   const input = { ...params, evidence: undefined, targets: ["other"], stageScreenshotDataUrl: dataUrl,

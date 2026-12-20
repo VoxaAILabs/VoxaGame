@@ -108,6 +108,7 @@ export type PlaySessionAction =
 
 export interface PlaySessionActionStepResult {
   index: number;
+  actionId?: string;
   type: PlaySessionAction["type"];
   ok: boolean;
   detail?: string;
@@ -470,6 +471,7 @@ async function collectInputFrames(session: ActivePlaySession, batches: InputBatc
       if (png) {
         try {
           const meta = describePng(png, sample.timestampMs, viewport);
+          sample.sha256Hex = sha256Hex(png);
           sample.frameIndex = urls.length;
           urls.push("data:image/png;base64," + png.toString("base64"));
           metadata.push({ ...meta, actionIndex, sampleIndex });
@@ -1214,13 +1216,14 @@ export class PlaytestSessionLifecycle {
         };
       }
 
-      if (step.type === "key" || step.type === "chord" || step.type === "drag") {
+      if (step.type === "key" || step.type === "chord" || step.type === "drag" || step.type === "tap") {
         const input = InteractiveInputSchema.parse(step);
         const vp = PLAY_SESSION_VIEWPORTS[session.viewport];
         const pointAt = (x: number, y: number) => ({
           x: Math.min(vp.width - 1, Math.round(x * vp.width)),
           y: Math.min(vp.height - 1, Math.round(y * vp.height)),
         });
+        if (input.type === "tap" && !page.pointer) throw Error("This page adapter cannot drive a timed tap");
         if (input.type === "drag" && !page.pointer) {
           if (!page.drag || input.samples?.length || input.durationMs !== undefined) {
             throw new Error("This page adapter cannot drive a timed drag");
@@ -1236,11 +1239,24 @@ export class PlaytestSessionLifecycle {
         const samples: InputSample[] = [];
         let readEvents: Awaited<ReturnType<typeof startControlTrace>> | undefined;
         try {
-          readEvents = input.type === "chord" && input.at
+          const before = input.samples?.find(s => s.phase === "before");
+          if (before) {
+            const start = performance.now();
+            const sample: InputSample = {
+              phase: "before", elapsedMs: 0, offsetMs: 0, timestampMs: this.now(), heldCodes: [],
+              viewportId: vp.id, snapshot: await readSnapshotNullable(page),
+            };
+            const png = before.screenshot !== false ? await (page.captureInputFrame?.() ?? page.capture()) : undefined;
+            sample.elapsedMs = start - performance.now();
+            if (png) sample.captureEndMs = 0;
+            samples.push(sample);
+            readings.push(Promise.resolve({ sample, ...(png ? { png } : {}) }));
+          }
+          readEvents = (input.type === "chord" && input.at) || (input.samples?.length && !vp.hasTouch)
             ? await startControlTrace(script => page.evaluate(script)) : undefined;
           const releaseElapsedMs = await runTimedInput(scope, input, pointAt, sleepWithAbort, (request, elapsed) => {
             const sample: InputSample = {
-              phase: request.phase, offsetMs: request.offsetMs ?? 0, elapsedMs: elapsed(), timestampMs: this.now(),
+              phase: request.phase, viewportId: vp.id, offsetMs: request.offsetMs ?? 0, elapsedMs: elapsed(), timestampMs: this.now(),
               heldCodes: scope.keys.codes, ...(scope.point ? { pointer: scope.point } : {}), snapshot: null,
             };
             const state = readSnapshotNullable(page);
@@ -1270,7 +1286,9 @@ export class PlaytestSessionLifecycle {
           readEvents = undefined;
           return {
             index, type: step.type, ok: true,
-            detail: input.type === "drag" ? `dragged in ${input.steps ?? 8} steps`
+            ...(input.actionId ? { actionId: input.actionId } : {}),
+            detail: input.type === "tap" ? `held pointer for ${interactiveInputDuration(input)}ms`
+              : input.type === "drag" ? `dragged in ${input.steps ?? 8} steps`
               : `held ${input.type === "key" ? input.code : input.codes.join("+")} for ${interactiveInputDuration(input)}ms`,
             ...(samples.length ? { samples, releaseElapsedMs } : {}),
             ...(events ? { events } : {}),

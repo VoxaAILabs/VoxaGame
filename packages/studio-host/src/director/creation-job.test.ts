@@ -1,3 +1,5 @@
+import { briefRequirements } from "../verification/visual-critic.js";
+import { mergeAdoptedVisualCoverage, type CandidateActionEvidenceSummary } from "../verification/visual-coverage.js";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +15,7 @@ import {
   type CodingSession,
   type PlaytestEvidence,
   type SessionSnapshot,
+  type VisualCoverage,
   type VisualCriticDefect,
   type VisualCriticVerdict,
 } from "@pressmake/protocol";
@@ -1059,7 +1062,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
 
     const passingAdapter: VisualCriticModelAdapter = {
       modelId: "blind-critic-prod-v1",
-      async evaluateBlindFrames() {
+      async evaluateBlindFrames(packet) {
         return {
           dimensionScores: [
             { dimension: "composition_spatial_depth", score: 86, rationale: "Strong depth." },
@@ -1074,6 +1077,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
           defects: [],
           unmetUserRequirements: [],
           confidence: 0.95,
+          observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+            status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
           decision: "visual_passed",
         };
       },
@@ -1221,7 +1226,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
     let lowScoreCriticCalls = 0;
     const lowScoreAdapter: VisualCriticModelAdapter = {
       modelId: "blind-critic-strict",
-      async evaluateBlindFrames() {
+      async evaluateBlindFrames(packet) {
         lowScoreCriticCalls += 1;
         return {
           dimensionScores: [
@@ -1248,6 +1253,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
           ],
           unmetUserRequirements: ["Missing real wet reflections"],
           confidence: 0.92,
+          observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+            status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
           decision: "visual_passed", // Model lies; host MUST downgrade!
         };
       },
@@ -1527,7 +1534,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
 
     const score77Adapter: VisualCriticModelAdapter = {
       modelId: "blind-critic-77",
-      async evaluateBlindFrames() {
+      async evaluateBlindFrames(packet) {
         return {
           dimensionScores: [
             { dimension: "composition_spatial_depth", score: 78, rationale: "Clear layout." },
@@ -1551,6 +1558,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
           })),
           unmetUserRequirements: [],
           confidence: 0.91,
+          observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+            status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
           decision: "needs_targeted_refinement",
         };
       },
@@ -1913,7 +1922,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
       maxVisualRefinementRounds: 3,
       visualCriticAdapter: {
         modelId: "blind-critic-p12",
-        async evaluateBlindFrames() {
+        async evaluateBlindFrames(packet) {
           evalCall += 1;
           if (evalCall === 1) {
             // Baseline v1: 72, 1 blocker -> needs targeted refinement
@@ -1942,6 +1951,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
               ],
               unmetUserRequirements: [],
               confidence: 0.9,
+              observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+                status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
               decision: "needs_targeted_refinement",
             };
           }
@@ -1963,6 +1974,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
                 targetSlotOrModule: "lighting", reproducibleCheck: "Inspect target at spawn" }],
               unmetUserRequirements: [],
               confidence: 0.88,
+              observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+                status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
               decision: "needs_targeted_refinement",
             };
           }
@@ -1981,6 +1994,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
             defects: [],
             unmetUserRequirements: [],
             confidence: 0.95,
+            observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+              status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
             decision: "visual_passed",
           };
         },
@@ -2552,7 +2567,7 @@ describe("Wave 3D — CreationJobManager deep mode, pause/resume/cancel, receipt
       let calls = 0;
       return {
         modelId: "blind-critic-reg",
-        async evaluateBlindFrames() {
+        async evaluateBlindFrames(packet) {
           calls += 1;
           if (calls === 1) {
             return {
@@ -2578,6 +2593,8 @@ describe("Wave 3D — CreationJobManager deep mode, pause/resume/cancel, receipt
               }],
               unmetUserRequirements: [],
               confidence: 0.9,
+              observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+                status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
               decision: "needs_targeted_refinement",
             };
           }
@@ -2595,6 +2612,8 @@ describe("Wave 3D — CreationJobManager deep mode, pause/resume/cancel, receipt
             defects: [],
             unmetUserRequirements: [],
             confidence: 0.94,
+            observations: briefRequirements(packet.originalPrompt).map(({ id, text }) => ({ sourceId: id, quote: text, kind: "visual",
+              status: "seen", frames: ["Frame 1"], observation: "Visible light and silhouette" })),
             decision: "visual_passed",
           };
         },
@@ -2762,4 +2781,635 @@ it("does not create paid media or download permission from a tentative proposal"
   const originalPrompt = "Use external models. No external models.";
   const receipt = createCreationJobReceipt({ projectId: "p", originalPrompt });
   expect(receipt.mediaPolicy?.rules).toContainEqual(expect.objectContaining({ source: "model3d", effect: "deny" }));
+});
+
+describe("G2 replay: refinement adoption, honest coverage merge, and single-round pairing recovery", () => {
+  const hashOf = (seed: string) => sha256Hex(seed);
+  const makeCoverageItem = (params: {
+    id: string;
+    sourceId: string;
+    quote: string;
+    kind: VisualCoverage["items"][number]["kind"];
+    status: VisualCoverage["items"][number]["status"];
+    frames?: string[];
+    during?: string | undefined;
+    aspect?: "shape" | "surface" | "contact" | "state" | undefined;
+    region?: [number, number, number, number] | undefined;
+    viewport?: string | undefined;
+    observation?: string;
+  }): VisualCoverage["items"][number] => {
+    const frames = params.frames ?? (params.status === "seen" || params.status === "defect"
+      ? (params.kind === "action" ? ["Frame 9", "Frame 10", "Frame 11"] : ["Frame 1"])
+      : []);
+    const digests = frames.map((label, idx) => hashOf(`${params.id}:${label}:${idx}`));
+    return {
+      id: params.id,
+      sourceId: params.sourceId,
+      quote: params.quote,
+      kind: params.kind,
+      ...(params.during ? { during: params.during } : {}),
+      ...(params.aspect ? { aspect: params.aspect } : {}),
+      ...(params.region ? { region: params.region } : {}),
+      status: params.status,
+      frames,
+      digests,
+      ...(params.kind === "action" && params.status === "seen"
+        ? { sequence: { planDigestHex: hashOf(`plan:${params.quote}`), viewport: params.viewport ?? "desktop", mode: "motion" as const } }
+        : params.during && params.status === "seen"
+          ? { sequence: { planDigestHex: hashOf(`plan:${params.during}`), viewport: params.viewport ?? "desktop", mode: "motion" as const } }
+          : {}),
+      observation: params.observation ?? (params.status === "seen" ? "Visible in rendered frame." : "Not sampled in this packet."),
+    };
+  };
+
+  function buildG2CoverageFixture() {
+    const intentDigestHex = hashOf("g2-intent");
+    const srcA = "req-927175f4ae7789b2";
+    const srcB = "req-482defb565be9c7d";
+    const srcOpen = "req-3fd75efd6bb4cce4";
+    const srcSatisfied = "req-satisfied-clause1";
+    const baselineItems: VisualCoverage["items"][number][] = [
+      makeCoverageItem({ id: "goal-ctx-1", sourceId: srcA, quote: "做一款", kind: "context", status: "irrelevant", observation: "Directive text." }),
+      makeCoverageItem({ id: "goal-act-fire", sourceId: srcA, quote: "射击", kind: "action", status: "seen", frames: ["Frame 12", "Frame 13", "Frame 14"], viewport: "mobile" }),
+      makeCoverageItem({ id: "goal-act-reload", sourceId: srcB, quote: "换弹动作", kind: "action", status: "seen", frames: ["Frame 18", "Frame 19", "Frame 20"], viewport: "mobile" }),
+      makeCoverageItem({ id: "goal-act-move", sourceId: srcB, quote: "移动", kind: "action", status: "seen", frames: ["Frame 25", "Frame 26", "Frame 27"], viewport: "mobile" }),
+      makeCoverageItem({ id: "goal-act-hit", sourceId: srcB, quote: "命中反馈", kind: "action", status: "seen", frames: ["Frame 34", "Frame 35", "Frame 36"], viewport: "mobile" }),
+      makeCoverageItem({ id: "goal-dur-move-shape", sourceId: srcB, quote: "移动", kind: "subject", during: "移动", aspect: "shape", status: "seen", frames: ["Frame 26"], region: [0.2, 0.3, 0.7, 0.8], viewport: "mobile" }),
+      makeCoverageItem({ id: "goal-subj-weapon", sourceId: srcB, quote: "第一人称武器", kind: "subject", status: "seen", frames: ["Frame 1"] }),
+      makeCoverageItem({ id: "goal-vis-rain", sourceId: srcSatisfied, quote: "雨夜", kind: "visual", status: "seen", frames: ["Frame 1"] }),
+      makeCoverageItem({ id: "goal-vis-gloves", sourceId: srcB, quote: "手臂", kind: "visual", status: "defect", frames: ["Frame 1"], observation: "Blocky fingers." }),
+      makeCoverageItem({ id: "goal-open-clause", sourceId: srcOpen, quote: "集装箱", kind: "subject", status: "unobserved", frames: [], observation: "Needs closer view." }),
+    ];
+    // Pad to 61 baseline `seen` items matching G2's real fine-grained cardinality.
+    for (let i = 0; i < 54; i += 1) {
+      baselineItems.push(makeCoverageItem({
+        id: `goal-fine-${i}`,
+        sourceId: srcA,
+        quote: `细节${i}`,
+        kind: i % 2 === 0 ? "visual" : "subject",
+        status: "seen",
+        frames: ["Frame 1"],
+      }));
+    }
+    const baselineCoverage: VisualCoverage = {
+      sourceRev: hashOf("g2-v1-source"),
+      intentDigestHex,
+      items: baselineItems,
+    };
+    const candidateItems: VisualCoverage["items"][number][] = baselineItems.map(item => {
+      // Round 1 fixed gloves (`defect -> seen`), kept main actions (`射击`, `换弹动作`) `seen`,
+      // while supplemental actions (`移动`, `命中反馈`) and a few fine-grained items became
+      // `unobserved`/`unverifiable` due to 40-frame vs 28-frame packet differences.
+      if (item.id === "goal-vis-gloves") {
+        return makeCoverageItem({ id: item.id, sourceId: item.sourceId, quote: item.quote, kind: item.kind, status: "seen", frames: ["Frame 1"], observation: "Articulated gloves improved." });
+      }
+      if (item.id === "goal-act-move" || item.id === "goal-act-hit" || item.id === "goal-dur-move-shape") {
+        return makeCoverageItem({ id: item.id, sourceId: item.sourceId, quote: item.quote, kind: item.kind, during: item.during, aspect: item.aspect, status: "unobserved", frames: [], observation: "Retained requirement was not inspected." });
+      }
+      if (item.id === "goal-fine-0" || item.id === "goal-fine-1") {
+        return makeCoverageItem({ id: item.id, sourceId: item.sourceId, quote: item.quote, kind: item.kind, status: item.id === "goal-fine-0" ? "unobserved" : "unverifiable", frames: [], observation: "Not focused in independent summary." });
+      }
+      return item.status === "seen" || item.status === "defect"
+        ? makeCoverageItem({
+            id: item.id, sourceId: item.sourceId, quote: item.quote, kind: item.kind,
+            during: item.during, aspect: item.aspect, region: item.region, status: item.status,
+            frames: item.frames, viewport: item.sequence?.viewport, observation: "Re-verified on candidate.",
+          })
+        : { ...item };
+    });
+    const candidateCoverage: VisualCoverage = {
+      sourceRev: hashOf("g2-r1-source"),
+      intentDigestHex,
+      items: candidateItems,
+    };
+    return { baselineCoverage, candidateCoverage, srcA, srcB, srcOpen, srcSatisfied };
+  }
+
+  it("replays G2 Round 1 (+9 blind win with unsampled coverage variance) as adoptable, reconciles coverage honestly without forging seen, and still strictly rejects real regressions", () => {
+    const { baselineCoverage, candidateCoverage, srcA, srcB, srcOpen, srcSatisfied } = buildG2CoverageFixture();
+    expect(baselineCoverage.items.filter(i => i.status === "seen")).toHaveLength(61);
+
+    const baseline = makeCriticVerdictFixture({
+      artifactDigestHex: hashOf("g2-v1-artifact"),
+      overallScore: 79,
+      minCriticalScore: 66,
+      decision: "needs_targeted_refinement",
+      unmetUserRequirements: ["Gloves and raiders need refinement."],
+      unmetRequirementIds: [srcB],
+      dimensionScores: [
+        { dimension: "composition_spatial_depth", score: 81, rationale: "Strong harbor depth." },
+        { dimension: "geometry_proportion", score: 66, rationale: "Blocky gloves and soldiers." },
+        { dimension: "lighting_pbr_reflections", score: 83, rationale: "Wet harbor reflections." },
+        { dimension: "atmosphere_color_cohesion", score: 88, rationale: "Cohesive rain palette." },
+        { dimension: "motion_camera_craft", score: 71, rationale: "Readable weapon motion." },
+        { dimension: "gameplay_readability", score: 85, rationale: "Clear HUD and targets." },
+      ],
+    });
+    const baselineWithCov: VisualCriticVerdict = { ...baseline, coverage: baselineCoverage };
+
+    const round1: VisualCriticVerdict = {
+      ...makeCriticVerdictFixture({
+        artifactDigestHex: hashOf("g2-r1-artifact"),
+        overallScore: 84,
+        minCriticalScore: 74,
+        decision: "needs_targeted_refinement",
+        unmetUserRequirements: ["Container close-up still open."],
+        // `srcOpen` was already open in baseline coverage (`goal-open-clause`), not a new regression!
+        unmetRequirementIds: [srcOpen],
+        dimensionScores: [
+          { dimension: "composition_spatial_depth", score: 84, rationale: "Improved skyline architecture." },
+          { dimension: "geometry_proportion", score: 77, rationale: "Articulated gloves and cleaner silhouettes." },
+          { dimension: "lighting_pbr_reflections", score: 84, rationale: "Consistent wet lighting." },
+          { dimension: "atmosphere_color_cohesion", score: 88, rationale: "Cohesive rain atmosphere." },
+          { dimension: "motion_camera_craft", score: 74, rationale: "Cleaner fallen poses." },
+          { dimension: "gameplay_readability", score: 86, rationale: "Readable combat layout." },
+        ],
+      }),
+      coverage: candidateCoverage,
+      pairwise: {
+        candidateAId: "rev-1",
+        candidateBId: "round-1",
+        presentedOrder: ["B", "A"],
+        winner: "B",
+        scoreDelta: 9,
+        rationale: "Left edges ahead with more detailed gloves, sleeves, soldier silhouettes and architecture.",
+      },
+    };
+    const passingGates = {
+      gameplayHardGatePassed: true,
+      performanceHardGatePassed: true,
+      hardConstraintsRegressed: false,
+    } as const;
+    const actionEvidence: CandidateActionEvidenceSummary = {
+      declaredQuotes: ["射击", "换弹动作", "移动", "命中反馈"],
+      observedQuotes: ["射击", "换弹动作"],
+      observedViewportsByQuote: { 射击: ["mobile"], 换弹动作: ["desktop", "mobile"] },
+      reviewedQuotes: ["射击", "换弹动作"],
+    };
+
+    // 1. G2 Round 1 (+9 blind win, no real defect or action regression) MUST be adopted!
+    const adopted = shouldAdoptRefinedCandidate({
+      baseline: baselineWithCov,
+      candidate: round1,
+      hardGates: passingGates,
+      candidateActionEvidence: actionEvidence,
+    });
+    expect(adopted.adopt, adopted.reason).toBe(true);
+    expect(adopted.scoreDelta).toBe(5);
+
+    // 2. Merged coverage preserves fresh Round 1 observations (`手臂 -> seen`), NEVER forges `seen`
+    // for unsampled baseline items (`移动`, `goal-fine-0`), and carries omitted obligations honestly as `unobserved`.
+    const partialCandidateCov: VisualCoverage = {
+      ...candidateCoverage,
+      items: candidateCoverage.items.filter(i => i.id !== "goal-fine-53"),
+    };
+    const merged = mergeAdoptedVisualCoverage(baselineCoverage, partialCandidateCov)!;
+    expect(merged.items.find(i => i.id === "goal-vis-gloves")?.status).toBe("seen");
+    expect(merged.items.find(i => i.id === "goal-act-move")).toMatchObject({ status: "unobserved", frames: [], digests: [] });
+    expect(merged.items.find(i => i.id === "goal-fine-53")).toMatchObject({ status: "unobserved", frames: [], digests: [] });
+
+    // 3. Real counterexamples MUST ALL STILL BE STRICTLY REJECTED:
+    // (a) Previously seen visual requirement regresses to confirmed `defect` despite +9 blind A/B win.
+    const withDefectRegression: VisualCriticVerdict = {
+      ...round1,
+      coverage: {
+        ...candidateCoverage,
+        items: candidateCoverage.items.map(i =>
+          i.id === "goal-subj-weapon"
+            ? makeCoverageItem({ id: i.id, sourceId: i.sourceId, quote: i.quote, kind: i.kind, status: "defect", frames: ["Frame 1"], observation: "Weapon sight detached." })
+            : i,
+        ),
+      },
+    };
+    expect(shouldAdoptRefinedCandidate({
+      baseline: baselineWithCov, candidate: withDefectRegression, hardGates: passingGates, candidateActionEvidence: actionEvidence,
+    })).toMatchObject({ adopt: false, reason: expect.stringMatching(/regressed to defect/i) });
+
+    // (b) Previously seen action (`移动`) failed replay in candidate.
+    expect(shouldAdoptRefinedCandidate({
+      baseline: baselineWithCov, candidate: round1, hardGates: passingGates,
+      candidateActionEvidence: { ...actionEvidence, failedQuotes: ["移动"], failedViewportsByQuote: { 移动: ["mobile"] } },
+    })).toMatchObject({ adopt: false, reason: expect.stringMatching(/failed replay/i) });
+
+    // (c) Previously seen action probe (`移动`) deleted from declared probes.
+    expect(shouldAdoptRefinedCandidate({
+      baseline: baselineWithCov, candidate: round1, hardGates: passingGates,
+      candidateActionEvidence: { ...actionEvidence, declaredQuotes: ["射击", "换弹动作", "命中反馈"] },
+    })).toMatchObject({ adopt: false, reason: expect.stringMatching(/probe removed/i) });
+
+    // (d) Previously seen action (`移动`) WAS actually reviewed in-packet yet remained unobserved.
+    expect(shouldAdoptRefinedCandidate({
+      baseline: baselineWithCov, candidate: round1, hardGates: passingGates,
+      candidateActionEvidence: { ...actionEvidence, reviewedQuotes: ["射击", "换弹动作", "移动"] },
+    })).toMatchObject({ adopt: false, reason: expect.stringMatching(/not observed in reviewed frames/i) });
+
+    // (e) Previously seen action (`换弹动作`) becomes `unverifiable`.
+    const withUnverifiableAction: VisualCriticVerdict = {
+      ...round1,
+      coverage: {
+        ...candidateCoverage,
+        items: candidateCoverage.items.map(i =>
+          i.id === "goal-act-reload"
+            ? makeCoverageItem({ id: i.id, sourceId: i.sourceId, quote: i.quote, kind: i.kind, status: "unverifiable", frames: [], observation: "Ambiguous reload." })
+            : i,
+        ),
+      },
+    };
+    expect(shouldAdoptRefinedCandidate({
+      baseline: baselineWithCov, candidate: withUnverifiableAction, hardGates: passingGates, candidateActionEvidence: actionEvidence,
+    })).toMatchObject({ adopt: false, reason: expect.stringMatching(/unverifiable/i) });
+
+    // (f) Blind A/B loss, missing retained target, intentDigestHex mismatch, or brand-new unmetRequirementId on satisfied clause.
+    expect(shouldAdoptRefinedCandidate({
+      baseline: baselineWithCov,
+      candidate: { ...round1, pairwise: { ...round1.pairwise!, winner: "A", scoreDelta: -4 } },
+      hardGates: passingGates,
+      candidateActionEvidence: actionEvidence,
+    }).adopt).toBe(false);
+    expect(shouldAdoptRefinedCandidate({
+      baseline: baselineWithCov,
+      candidate: { ...round1, coverage: partialCandidateCov },
+      hardGates: passingGates,
+      candidateActionEvidence: actionEvidence,
+    }).adopt).toBe(false);
+    expect(shouldAdoptRefinedCandidate({
+      baseline: baselineWithCov,
+      candidate: { ...round1, coverage: { ...candidateCoverage, intentDigestHex: hashOf("other-intent") } },
+      hardGates: passingGates,
+      candidateActionEvidence: actionEvidence,
+    }).adopt).toBe(false);
+    expect(shouldAdoptRefinedCandidate({
+      baseline: baselineWithCov,
+      candidate: { ...round1, unmetUserRequirements: ["Rain broken"], unmetRequirementIds: [srcSatisfied] },
+      hardGates: passingGates,
+      candidateActionEvidence: actionEvidence,
+    })).toMatchObject({ adopt: false, reason: expect.stringMatching(/new or unverified unmet requirement ID/i) });
+    // (g) Total action observability collapse (0 seen actions remaining).
+    const allActionsUnobserved: VisualCriticVerdict = {
+      ...round1,
+      coverage: {
+        ...candidateCoverage,
+        items: candidateCoverage.items.map(i =>
+          i.kind === "action"
+            ? makeCoverageItem({ id: i.id, sourceId: i.sourceId, quote: i.quote, kind: i.kind, status: "unobserved", frames: [] })
+            : i,
+        ),
+      },
+    };
+    expect(shouldAdoptRefinedCandidate({
+      baseline: baselineWithCov, candidate: allActionsUnobserved, hardGates: passingGates,
+    }).adopt).toBe(false);
+    expect(srcA).toBeTruthy();
+  });
+
+  it.each([false, true])("delivers edit skills and promotes only the next author after a pairing mismatch (pause with draft: %s)", async pauseWithDraft => {
+    const mismatchRound = pauseWithDraft ? 2 : 1;
+    const lastRound = mismatchRound + 1;
+    let pausedSource: string | undefined;
+    const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-g2-e2e-pair-skip-"));
+    tempDirs.push(projectDir);
+    const pngBase = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(110) });
+    const pngR1 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(150) });
+    const pngR2 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(210) });
+
+    let playtestCalls = 0;
+    let roundAuthorCalls = 0;
+    const playtest: PlaytestExecutor = {
+      suiteVersion: PLAYTEST_SUITE_VERSION,
+      async run(req) {
+        playtestCalls += 1;
+        const framesDir = path.join(req.evidenceOutputDir, "frames");
+        await mkdir(framesDir, { recursive: true });
+        const img = playtestCalls === 1 ? pngBase : playtestCalls === 2 ? pngR1 : pngR2;
+        const sha = sha256Hex(img);
+        const contactSheetPaths: string[] = [];
+        const framePathByVp = new Map<string, string>();
+        for (const vp of req.profile.viewports) {
+          const abs = path.join(framesDir, `01-${vp.id}-contact.png`);
+          await writeFile(abs, img);
+          const rel = path.relative(req.evidenceBaseDir ?? req.evidenceOutputDir, abs).split(path.sep).join("/");
+          contactSheetPaths.push(rel);
+          framePathByVp.set(vp.id, rel);
+        }
+        const relPath = framePathByVp.get("desktop") ?? contactSheetPaths[0]!;
+        const tick = playtestCalls === 1 ? 53 : playtestCalls === mismatchRound + 1 ? 700 : 75;
+        const manifest = {
+          schemaVersion: 2 as const,
+          artifactDigestHex: req.artifact.artifactDigestHex,
+          seed: req.seed,
+          backend: "webgl2" as const,
+          viewport: { id: "desktop" as const, width: 1280, height: 720, dpr: 1 },
+          exposure: 1,
+          qualityTier: "high-desktop",
+          inputTraceDigest: sha256Hex(`trace-${playtestCalls}`),
+          frames: [{
+            id: "desktop-1280-720-webgl2-0-desktop-clean-action",
+            kind: "clean_frame" as const,
+            tick,
+            timestampMs: tick * 16,
+            relPath,
+            sha256Hex: sha,
+            cameraLabel: "gameplay-action",
+          }],
+          createdAt: "2026-12-20T00:00:00.000Z",
+        };
+        const experienceProbe = req.profile.experienceProbe ?? {
+          action: "Fire",
+          expected: "Weapon fires",
+          metric: { name: "kills", equals: 1 },
+          desktop: [{ type: "key" as const, code: "Space", holdMs: 790 }],
+          mobile: [{ type: "tap" as const, at: { x: 0.5, y: 0.5 }, holdMs: 240 }],
+        };
+        const requiredIds = Array.from(new Set([
+          ...req.profile.mandatoryAssertions,
+          "representative_action_replayed",
+        ]));
+        const evidence: PlaytestEvidence = {
+          evidenceId: `ev-g2-pair-${playtestCalls}`,
+          artifactDigestHex: req.artifact.artifactDigestHex,
+          seed: req.seed,
+          startSceneId: req.startSceneId,
+          gameplayMode: req.profile.gameplayMode ?? "generic-interactive",
+          testSuiteVersion: PLAYTEST_SUITE_VERSION,
+          promotable: true,
+          smokePromotionAuthorized: false,
+          verificationLevel: "gameplay_verified",
+          verificationTrack: "full_gate",
+          playabilityStatus: "verified",
+          visualGateMode: "visual-review-v2",
+          visualDeliveryStatus: "pending_visual_review",
+          hookDetected: true,
+          experienceProbe,
+          visualReviewEvidence: manifest,
+          environments: req.profile.viewports.map(vp => ({
+            viewportId: vp.id,
+            viewportWidth: vp.width,
+            viewportHeight: vp.height,
+            browserName: "chromium",
+            browserVersion: "156",
+            webgl2Available: true,
+            renderMode: "hardware",
+            gpuBackend: "metal",
+            gameplayCanvasBackend: "webgl2",
+            frameTiming: {
+              source: "webgl-default-draw",
+              firstSceneFrameMs: 250,
+              frameCount: 180,
+              steadyIntervals: 170,
+              steadyP50Ms: 16.7,
+              steadyP95Ms: 16.8,
+              steadyP99Ms: 17.0,
+              over50ms: 0,
+            },
+            actionFrameCadence: {
+              mode: "representative-action-raf",
+              intervals: 600,
+              measuredMs: 10000,
+              medianFrameIntervalMs: 16.7,
+              p95FrameIntervalMs: 17,
+              over33ms: 0,
+              over50ms: 0,
+            },
+          })),
+          assertions: req.profile.viewports.flatMap(vp =>
+            requiredIds.map(id => ({
+              id,
+              viewportId: vp.id,
+              name: id,
+              mandatory: true,
+              passed: true,
+              ...(framePathByVp.get(vp.id) ? { screenshotPath: framePathByVp.get(vp.id) } : {}),
+            })),
+          ),
+          contactSheetPaths,
+          consoleErrors: [],
+          waivedConsoleErrors: [],
+          pageErrors: [],
+          durationMs: 120,
+          createdAt: "2026-12-20T00:00:00.000Z",
+        };
+        return evidence;
+      },
+    };
+
+    let reviewCalls = 0;
+    const criticAdapter: VisualCriticModelAdapter = {
+      modelId: "g2-replay-critic",
+      async evaluateBlindFrames(packet) {
+        reviewCalls += 1;
+        expect(packet.systemPrompt + packet.userPrompt).not.toContain("Project Craft Skills");
+        const reqs = briefRequirements(packet.originalPrompt);
+        const observations = reqs.map((req, idx) => ({
+          sourceId: req.id,
+          quote: req.text,
+          kind: "visual" as const,
+          status: reviewCalls === 1 && idx === 0 ? ("defect" as const) : ("seen" as const),
+          frames: ["Frame 1"],
+          observation: reviewCalls === 1 && idx === 0 ? "Needs stronger detail." : "Crisp rendered detail.",
+        }));
+        const isBaseline = reviewCalls === 1;
+        const isDraft = pauseWithDraft && reviewCalls === 2;
+        return {
+          overallScore: isBaseline ? 76 : isDraft ? 82 : 88,
+          minCriticalScore: isBaseline ? 66 : 84,
+          dimensionScores: [
+            { dimension: "composition_spatial_depth", score: isBaseline ? 78 : 88, rationale: "Depth." },
+            { dimension: "geometry_proportion", score: isBaseline ? 66 : 85, rationale: "Geometry." },
+            { dimension: "lighting_pbr_reflections", score: isBaseline ? 80 : 88, rationale: "Lighting." },
+            { dimension: "atmosphere_color_cohesion", score: isBaseline ? 82 : 89, rationale: "Atmosphere." },
+            { dimension: "motion_camera_craft", score: isBaseline ? 74 : 86, rationale: "Motion." },
+            { dimension: "gameplay_readability", score: isBaseline ? 80 : 90, rationale: "Readability." },
+          ],
+          defects: isBaseline || isDraft ? [{
+            defectId: "def-1",
+            severity: "major",
+            dimension: "geometry_proportion",
+            frameIds: ["Frame 1"],
+            regionHint: "Hero silhouette",
+            observedProblem: "Coarse geometry",
+            targetSlotOrModule: "src/main.ts",
+            reproducibleCheck: "Inspect Frame 1",
+          }] : [],
+          unmetUserRequirements: isBaseline ? ["Geometry detail"] : [],
+          unmetRequirementIds: isBaseline ? [reqs[0]!.id] : [],
+          observations,
+          confidence: 0.92,
+          decision: isBaseline || isDraft ? "needs_targeted_refinement" : "visual_passed",
+        };
+      },
+      async compareBlindPairwise(packet) {
+        const leftIsB = packet.presentedOrder[0] === "B";
+        return {
+          winner: leftIsB ? "left" : "right",
+          scoreDelta: leftIsB ? -9 : 9,
+          rationale: "Refined candidate clearly improves geometry and detail.",
+        };
+      },
+    };
+
+    const makeSession = (): CodingSession => ({
+      adapterKind: "mock",
+      async run(input) {
+        const mainPath = path.join(input.workspaceDir, "src/main.ts");
+        const src = await readFile(mainPath, "utf8");
+        if (input.stageRouting?.stage === "targeted-refinement") {
+          if (pauseWithDraft && roundAuthorCalls === 2) {
+            if (!pausedSource) {
+              pausedSource = input.baseSourceRev;
+              await host.pauseCreationJob({ projectId: input.command.projectId, jobId: input.stageRouting.jobId });
+              throw new Error("Paused before dispatch");
+            }
+            expect(input.baseSourceRev).toBe(pausedSource);
+          }
+          roundAuthorCalls += 1;
+          expect(input.stageRouting.isolatedRefinement).toBe(true);
+          expect(input.command.kind).toBe("edit");
+          expect(input.baseRevision).toBe(1);
+          expect(src.includes("__PM_G2_ROUND = 1")).toBe(pauseWithDraft && roundAuthorCalls > 1);
+          expect(src).not.toContain("__PM_G2_ROUND = " + mismatchRound);
+          expect(input.systemPrompt).toContain("Project Craft Skills");
+          expect(input.systemPrompt).toContain("syncSkinnedMeshWorld");
+          expect(input.systemPrompt).toContain("three-3d-creator/references/live-growth-workflow.md");
+          expect(input.systemPrompt).not.toContain("Use one Three core. For native WebGPU");
+          const skill = input.skills?.find(s => s.slug === "three-3d-creator");
+          expect(skill?.description).toContain("articulated skinning");
+          expect(skill?.body).toContain("syncSkinnedMeshWorld");
+          for (const slug of ["live-growth-workflow", "three-runtime-api"]) {
+            expect(skill?.references?.find(r => r.slug === slug)?.body).toContain("syncSkinnedMeshWorld");
+          }
+          await writeFile(mainPath, `${src}\n;(globalThis as Record<string, unknown>).__PM_G2_ROUND = ${roundAuthorCalls};\n`);
+        } else {
+          await writeFile(mainPath, `${src}\n;(globalThis as Record<string, unknown>).__PM_G2_V1 = true;\n`, "utf8");
+          await writeFile(
+            path.join(input.workspaceDir, "design-constraints.json"),
+            JSON.stringify({
+              schemaVersion: 1,
+              gameTitle: "G2 Pair Skip E2E",
+              engineId: "three-3d",
+              creatorRequest: "prompt" in input.command ? input.command.prompt : "Harbor mission",
+              coreFantasy: "Rainy night harbor mission",
+              coreLoop: "Advance, aim, fire, reload, extract",
+              keyChoices: ["Cover and positioning"],
+              lockedRules: [],
+              visualDirection: {
+                palette: ["#0d1624", "#e68a3e"],
+                camera: "First-person",
+                readabilityHierarchy: ["Weapon and gloves", "Enemies", "Harbor landmarks"],
+                uiSafeZones: "Minimal top HUD",
+                referenceAssetHashes: [],
+              },
+              audioDirection: { mood: "Rainy tactical", eventCues: ["fire"] },
+              experienceProbe: {
+                action: "Fire",
+                expected: "Weapon fires",
+                metric: { name: "kills", equals: 1 },
+                desktop: [{ type: "key", code: "Space", holdMs: 790 }],
+                mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 }, holdMs: 240 }],
+              },
+              updatedAt: "2026-12-20T00:00:00.000Z",
+            }, null, 2),
+            "utf8",
+          );
+        }
+        return {
+          attemptId: input.attemptId,
+          provider: "mock",
+          modelId: "mock-author",
+          finalText: "Created initial harbor scene.",
+          summary: "Created initial harbor scene.",
+          touchedFiles: ["src/main.ts"],
+          inputTokens: 100,
+          outputTokens: 50,
+          costUsd: 0,
+          settled: true,
+          cancelled: false,
+          disposition: "settled" as const,
+          snapshot: {
+            formatVersion: 1,
+            adapterKind: "mock",
+            provider: "mock",
+            modelId: "mock-author",
+            headerJson: "{}",
+            entriesJson: "[]",
+            activeLeafId: null,
+            savedAt: "2026-12-20T00:00:00.000Z",
+          },
+        };
+      },
+      async cancel() {},
+      async awaitSettled() {},
+      async exportSnapshot() {
+        return {
+          formatVersion: 1,
+          adapterKind: "mock",
+          provider: "mock",
+          modelId: "mock-author",
+          headerJson: "{}",
+          entriesJson: "[]",
+          activeLeafId: null,
+          savedAt: "2026-12-20T00:00:00.000Z",
+        };
+      },
+      async restore() {},
+    });
+
+    const host = new StudioHost({
+      playtest,
+      maxVisualRefinementRounds: 3,
+      visualCriticAdapter: criticAdapter,
+      codingSessionFactory: () => makeSession(),
+      blenderExecutor: null,
+    });
+    try {
+      const opened = await host.createProject({
+        targetDir: projectDir,
+        name: "G2 Pair Skip E2E",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        autoBootstrapV1: false,
+      });
+      const res = await host.submitAgentTurn({
+        projectId: opened.project.projectId,
+        projectSessionId: opened.projectSessionId,
+        prompt: "Build a detailed rainy night harbor mission with articulated gloves.",
+        expectedRevision: 0,
+        expectedCasVersion: opened.pointers.casVersion,
+      });
+      expect(res.committed, res.errorMessage).toBe(true);
+      await host.awaitCreationReview();
+
+      if (pauseWithDraft) {
+        const paused = (await loadCreationJobReceipt(projectDir))!;
+        expect(paused.paused, JSON.stringify(paused.refinementFailures)).toBe(true);
+        expect(paused.refinementDraft?.sourceRev).toBe(pausedSource);
+        expect(paused.refinementRoundsCompleted).toBe(2);
+        expect((await host.resumeCreationJob({ projectId: opened.project.projectId, jobId: paused.jobId })).ok).toBe(true);
+        await host.awaitCreationReview();
+      }
+      expect(roundAuthorCalls, JSON.stringify((await loadCreationJobReceipt(projectDir))?.refinementFailures)).toBe(lastRound);
+      const state = await host.getProjectState();
+      expect(state.pointers.previewRev).toBe(2);
+      const receipt = (await loadCreationJobReceipt(projectDir))!;
+      expect(receipt.stage).toBe("deliverable");
+      expect(receipt.deliverableRevision).toBe(2);
+      expect(receipt.refinementRoundsCompleted).toBe(lastRound);
+      expect(receipt.refinementFailures?.filter(f => f.outcome === "evidence_invalid"))
+        .toMatchObject([{ outcome: "evidence_invalid", baselineRevision: 1 }]);
+      expect(receipt.refinementFailures?.[0]?.comparison).toBeUndefined();
+      expect(receipt.stageReceipts?.find(s => s.stage === "targeted-refinement")).toMatchObject({
+        status: "completed", outcome: "visual_passed",
+      });
+      const main = await readFile(path.join(projectDir, "src/main.ts"), "utf8");
+      expect(main).toContain("__PM_G2_ROUND = " + lastRound);
+      expect(main).not.toContain("__PM_G2_ROUND = " + mismatchRound);
+      await host.closeProject();
+      await host.openProject({ projectDir, autoBootstrapV1: false });
+      await host.awaitCreationReview();
+      expect(roundAuthorCalls).toBe(lastRound);
+      expect(reviewCalls).toBe(lastRound + 1);
+      expect((await host.getProjectState()).pointers.previewRev).toBe(2);
+    } finally {
+      await host.closeProject().catch(() => {});
+    }
+  }, 60_000);
 });

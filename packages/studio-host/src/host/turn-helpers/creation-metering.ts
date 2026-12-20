@@ -1,4 +1,30 @@
-import type { StageExecutionReceipt, VisualCriticVerdict } from "@pressmake/protocol";
+import { ReviewFailureSchema, type ReviewFailure, type StageExecutionReceipt, type VisualCriticVerdict } from "@pressmake/protocol";
+import type { VisualCriticModelAdapter } from "../../verification/visual-critic.js";
+
+export interface VisualCriticUsageRecord {
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedInputTokens?: number;
+  readonly costUsd: number;
+  readonly succeeded: boolean;
+  readonly recordedAtIso: string;
+}
+
+export interface MeteredVisualCriticAdapter extends VisualCriticModelAdapter {
+  drainReviewUsage?: () => VisualCriticUsageRecord[];
+}
+
+export function parseReviewFailureNote(note: string | undefined): ReviewFailure | undefined {
+  if (!note || !note.startsWith("critic_unavailable ")) return undefined;
+  try {
+    const parsed = ReviewFailureSchema.safeParse(JSON.parse(note.slice("critic_unavailable ".length)));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function measuredModel(id: string | undefined) {
   const model = id?.trim();

@@ -13,6 +13,7 @@ import {
   VisualCriticVerdictSchema,
   VisualDefectSeveritySchema,
   evaluateVisualCriticGate,
+  reviewFailure,
   shouldStopRefinementLoop,
   type VisualCriticVerdict,
 } from "./index.js";
@@ -327,6 +328,33 @@ describe("visual-critic protocol contracts", () => {
     expect(shouldStopRefinementLoop([baseline, r1Tie, r2Tie])).toEqual({
       stop: true,
       reason: "no_improvement_plateau",
+    });
+  });
+
+  it("classifies nested transport causes, undici timeouts and real cancellation honestly", () => {
+    const started = Date.now() - 50;
+    const reset = new TypeError("fetch failed", { cause: Object.assign(new Error("socket closed"), { code: "ECONNRESET" }) });
+    expect(reviewFailure(reset, "provider", started).diagnostic).toMatchObject({
+      phase: "provider", errno: "ECONNRESET", retryable: false,
+    });
+    const undiciTimeout = new TypeError("fetch failed", { cause: Object.assign(new Error("headers timeout"), { code: "UND_ERR_HEADERS_TIMEOUT" }) });
+    expect(reviewFailure(undiciTimeout, "provider", started).diagnostic).toMatchObject({
+      phase: "provider", errno: "ETIMEDOUT", retryable: false,
+    });
+    const undiciSocket = new TypeError("fetch failed", { cause: Object.assign(new Error("closed"), { code: "UND_ERR_SOCKET" }) });
+    expect(reviewFailure(undiciSocket, "provider", started).diagnostic).toMatchObject({
+      phase: "provider", errno: "ECONNRESET", retryable: false,
+    });
+    const timeoutErr = new DOMException("stalled", "TimeoutError");
+    expect(reviewFailure(timeoutErr, "provider", started).diagnostic).toMatchObject({
+      phase: "provider", errno: "ETIMEDOUT", retryable: false,
+    });
+    const abortErr = new DOMException("aborted", "AbortError");
+    expect(reviewFailure(abortErr, "provider", started).diagnostic).toMatchObject({
+      phase: "provider", errno: "UNKNOWN", retryable: false,
+    });
+    expect(reviewFailure(abortErr, "cancelled", started).diagnostic).toMatchObject({
+      phase: "cancelled", errno: "UNKNOWN", retryable: false,
     });
   });
 });

@@ -1,3 +1,4 @@
+import { VISUAL_ACTION_GUIDANCE } from "./iteration-plan.js";
 import { ASSET_PRIORITY, BOOTSTRAP_HEADER, bootstrapRules, firstPlayablePolicy, parseCreationConstraints, playableCheckRule, renderCreationRules } from "@pressmake/protocol";
 import type { LocalAssetTool } from "./stage-model-router.js";
 import { performance } from "node:perf_hooks";
@@ -1398,6 +1399,8 @@ export function buildRefinementTurnPrompt(input: {
   const canRunBlenderJob = effectiveReadyTools.includes("run_blender_asset_job");
   return [
     assetUpgradeGuidance(input.engineId, input.constraints, input.defects, true, effectiveReadyTools),
+    VISUAL_ACTION_GUIDANCE,
+    "For exposed parts or moving contact, consult the current engine skill references/live-growth-workflow.md when available. Compare the full pose and a matching crop. Verify shape, articulation, surface and contact through the change using the tools appropriate to this style.",
     "Continue in the current private workspace. Re-read its files and use only this turn's tools. Earlier paths and permissions are obsolete.",
     "You may rework composition, lighting, materials, layout and motion together. Preserve locked rules and working controls.",
     ...(input.engineId === "three-3d" ? [

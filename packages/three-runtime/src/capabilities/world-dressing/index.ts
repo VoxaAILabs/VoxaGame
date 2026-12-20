@@ -45,6 +45,7 @@ export {
   type MergeStaticPropsOptions,
   type MergedStaticPropsResult,
   type StaticPropMergeInput,
+  type StaticPartRange,
 } from "./static-prop-batching.js";
 
 export {

@@ -100,9 +100,16 @@ export function replayControls(driver: ReplayDriver, view: ViewportPreset, tick 
 export async function replayExperience(
   probe: ExperienceProbe | ExtendedExperienceProbe, view: ViewportPreset, driver: ReplayDriver, trace: InputTraceStep[],
 ): Promise<string> {
+  return replaySequence(probe, resolveExperienceProbeSequence(probe, view), view, driver, trace);
+}
+
+/** Reuse the same real input engine for an explicitly scoped single-viewport inspection. */
+export async function replaySequence(
+  probe: Pick<ExperienceProbe, "action" | "expected" | "settleMs" | "metric">, sequence: readonly BaseInput[],
+  view: ViewportPreset, driver: ReplayDriver, trace: InputTraceStep[],
+): Promise<string> {
   const before = await driver.readSnapshot();
   if (!before || before.phase !== "playing") throw new Error("Representative action requires a playing frame");
-  const sequence = resolveExperienceProbeSequence(probe, view);
   for (const [index, input] of sequence.entries()) {
     await driver.beforeStep?.(index);
     const tick = (await driver.readSnapshot())?.tick ?? before.tick;
@@ -227,7 +234,7 @@ export async function replayExperience(
     (probe.metric ? " • Observed " + probe.metric.name + " → " + JSON.stringify(probe.metric.equals) : " • Inputs delivered; inspect the captured result.");
 }
 
-function outcomeWaitAllowance(probe: ExperienceProbe): number {
+function outcomeWaitAllowance(probe: Pick<ExperienceProbe, "metric" | "settleMs">): number {
   return probe.metric ? Math.min(3000, Math.max(750, 2 * (probe.settleMs ?? 100))) : 0;
 }
 

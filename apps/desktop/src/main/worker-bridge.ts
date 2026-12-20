@@ -549,7 +549,9 @@ export class StudioWorkerBridge {
         }
 
         if (msg.type === "cancel_visual_review") {
-          this.activeReviews.get(msg.requestId)?.abort();
+          const active = this.activeReviews.get(msg.requestId);
+          this.activeReviews.delete(msg.requestId);
+          active?.abort();
           return;
         }
         if (msg.type === "run_visual_review") {
@@ -558,16 +560,40 @@ export class StudioWorkerBridge {
           const ac = new AbortController();
           this.activeReviews.set(requestId, ac);
           const started = Date.now();
-          const finish = (response?: { modelId: string; text: string }, error?: unknown) => {
+          let heartbeatCooldown: NodeJS.Timeout | undefined;
+          const clearCooldown = () => {
+            if (heartbeatCooldown) {
+              clearTimeout(heartbeatCooldown);
+              heartbeatCooldown = undefined;
+            }
+          };
+          ac.signal.addEventListener("abort", clearCooldown, { once: true });
+          const sendHeartbeat = () => {
+            if (this.port !== mainPort || this.activeReviews.get(requestId) !== ac || ac.signal.aborted || heartbeatCooldown) return;
+            respondToOwner({ type: "visual_review_heartbeat", requestId });
+            heartbeatCooldown = setTimeout(() => { heartbeatCooldown = undefined; }, 1_000);
+            heartbeatCooldown.unref?.();
+          };
+          const finish = (
+            response?: { modelId: string; text: string; usage?: import("../shared/ipc-contract.js").VisualReviewUsage },
+            error?: unknown,
+          ) => {
+            clearCooldown();
+            ac.signal.removeEventListener("abort", clearCooldown);
             if (this.port !== mainPort || this.activeReviews.get(requestId) !== ac) return;
             this.activeReviews.delete(requestId);
+            const usage = response?.usage ??
+              (error && typeof error === "object"
+                ? (error as { reviewUsage?: import("../shared/ipc-contract.js").VisualReviewUsage }).reviewUsage
+                : undefined);
             respondToOwner({ type: "visual_review_result", requestId,
               ...(response && !ac.signal.aborted ? { response } : {
                 diagnostic: reviewFailure(error, ac.signal.aborted ? "cancelled" : "bridge", started).diagnostic,
+                ...(usage ? { usage } : {}),
               }) });
           };
           if (!this.opts.aiRuntime) finish();
-          else void this.opts.aiRuntime.runVisualReview(msg, ac.signal).then(finish, error => finish(undefined, error));
+          else void this.opts.aiRuntime.runVisualReview(msg, ac.signal, sendHeartbeat).then(finish, error => finish(undefined, error));
           return;
         }
         if (msg.type === "run_agent_turn") {

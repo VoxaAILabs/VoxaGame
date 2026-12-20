@@ -285,11 +285,21 @@ function isStrictSubpath(parentAbs: string, childAbs: string): string | null {
   return rel && !isOutsideRoot(rel) ? rel : null;
 }
 
+const reviewMatchesSource: (ev: PlaytestEvidence, request?: ExperienceReviewRequest, sourceRev?: string) =>
+  boolean = reviewMatchesRequest;
+
+type ReviewMedia = { path: string; sha256Hex: string };
+function actionEvidence(ev: PlaytestEvidence) {
+  type Replay = { actions?: { action: string; viewportId: string; status: string; reason: string;
+    frames: (ReviewMedia & { crop?: ReviewMedia | undefined })[] }[] };
+  return (ev.experienceReview as Replay | undefined)?.actions ?? [];
+}
+
 export async function relocateVerifiedPlaytestEvidence(
   cached: CachedVerifiedCandidatePlaytest,
   targetEvidenceOutDir: string,
   targetEvidenceBaseDir: string,
-  options?: { profile?: PlaytestProfile; signal?: AbortSignal; currentReview?: () => ExperienceReviewRequest | undefined },
+  options?: { profile?: PlaytestProfile; sourceRev?: string; signal?: AbortSignal; currentReview?: () => ExperienceReviewRequest | undefined },
 ): Promise<PlaytestEvidence | null> {
   try {
     const ev = structuredClone(cached.evidence);
@@ -398,8 +408,18 @@ export async function relocateVerifiedPlaytestEvidence(
     };
 
     // Replay media has the same immutable relocation and publication boundary as the action frames.
+    if (!reviewMatchesSource(ev, options?.currentReview?.(), options?.sourceRev)) return null;
     if (ev.experienceReview) {
-      if (!reviewMatchesRequest(ev, options?.currentReview?.())) return null;
+      for (const run of actionEvidence(ev)) {
+        for (const frame of run.frames) {
+          for (const ref of [frame, frame.crop]) {
+            if (!ref) continue;
+            const destination = await relocateFile(ref.path, ref.sha256Hex);
+            if (!destination) return null;
+            ref.path = destination;
+          }
+        }
+      }
       for (const view of ev.experienceReview.views) {
         for (const track of view.audio.tracks) {
           const destination = await relocateFile(track.path, track.sha256Hex);
@@ -695,6 +715,7 @@ export async function relocateVerifiedPlaytestEvidence(
       if (!verdictParsed.success) return null;
       const verdict = verdictParsed.data;
       if (
+        (verdict.coverage && verdict.coverage.sourceRev !== options?.sourceRev) ||
         verdict.artifactDigestHex !== ev.artifactDigestHex ||
         verdict.artifactDigestHex !== cached.artifactDigestHex
       ) {
@@ -762,7 +783,7 @@ export async function relocateVerifiedPlaytestEvidence(
       await assertNoSymlinkPath(resolvedTargetOutDir, { leaf: "directory", allowMissing: true });
       if (await realpath(targetParent) !== realTargetParent) return null;
       options?.signal?.throwIfAborted();
-      if (ev.experienceReview && !reviewMatchesRequest(ev, options?.currentReview?.())) return null;
+      if (!reviewMatchesSource(ev, options?.currentReview?.(), options?.sourceRev)) return null;
       await rename(stagedOutDir, path.join(realTargetParent, path.basename(resolvedTargetOutDir)));
       published = true;
     } finally {
@@ -907,7 +928,7 @@ export async function playtestCandidateWorkspaceOp(
     const usedSceneId = params.sceneId ?? profile.defaultSceneId;
     const runner = params.playtestOverride ?? host.playtest;
     const evidence = await independentRead(() => playback = runner.run({
-      artifact: built,
+      artifact: { ...built, builtFromSourceRev: candidate.preparedSourceDigest },
       profile,
       ...(coveredAllBaseViewports && (params.sealPreparedSource || (params.privateCandidate && params.onVerifiedEvidence))
         ? experienceReviewOptions(ctx, candidate.design) : {}),
@@ -1097,6 +1118,8 @@ export async function playtestCandidateWorkspaceOp(
         : `Candidate playtest found issues (${passedCount}/${evidence.assertions.length}): ${issueDetails.join("; ") || "Promotion gate rejected candidate"}`;
     const modelViews = ctx.project.engineId === "three-3d" ? surfaceFeedback(evidence) : [];
     const uiSummaryNotes = [
+      ...actionEvidence(evidence).map(run => sanitizeLocalPathsForStorage(
+        [run.viewportId, run.action, run.status, run.reason].join(" "))),
       ...evidence.experienceReview?.views.flatMap(view =>
         view.findings.filter(f => f.aspect === "concurrency").map(f =>
           sanitizeLocalPathsForStorage(`Desktop concurrent controls (${f.status}, diagnostic only). ${f.observation} ${f.suggestion}`))) ?? [],

@@ -1918,6 +1918,8 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     capturedCanvas = selectGameplayCanvas();
     const entry = resolveSceneProbe();
     capturedProbe = entry ? { renderer: entry.renderer, scene: entry.scene, camera: entry.camera } : undefined;
+    const rect = capturedCanvas?.getBoundingClientRect();
+    return rect && { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
   };
   const getGameplayAuditContext = entry => {
     const canvas = selectGameplayCanvas();

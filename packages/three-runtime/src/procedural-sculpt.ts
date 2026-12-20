@@ -12,6 +12,8 @@
  */
 
 import * as THREE from "three";
+import { buildProfile, type ProfileOptions } from "./profile-geometry.js";
+export { createProfileGeometry, type ProfileOptions } from "./profile-geometry.js";
 
 const TAU = Math.PI * 2;
 const DEFAULT_SPARSE_MAX_VOXEL_SCALE = 14;
@@ -65,6 +67,16 @@ export type SculptSweepPointSpec = readonly [
 ];
 
 export interface SculptLoftOptions {
+  /** Opt in to UVs and slope-aware normals. A weight per station lets the surface
+   * bend continuously between the active bone and another joint. */
+  readonly profile?: Pick<ProfileOptions, "power" | "maxChordError" | "maxSides"> & {
+    readonly blend?: { bone: string | number; weights: readonly number[] };
+    /** Alternative to blend. Each ring has one to four [joint, weight] pairs.
+     * Weights are normalized, including both UV seam copies and cap centers. */
+    readonly influences?: readonly (readonly (readonly [string | number, number])[])[];
+    /** Transform local profile (after x/z offsets) to model-space bind coordinates. */
+    readonly matrix?: THREE.Matrix4;
+  };
   /** Omit both start and end caps (shorthand for `capStart: false, capEnd: false`). */
   readonly openEnds?: boolean;
   /** Cap the start (first) ring (defaults to true unless `openEnds` is true). */
@@ -73,6 +85,52 @@ export interface SculptLoftOptions {
   readonly capEnd?: boolean;
   /** Optional polish override in [0, 1]. */
   readonly polish?: number;
+  /** Optional part ID recorded in `geometry.userData.pressmakeParts` and `rig.parts`. */
+  readonly part?: string;
+}
+
+export interface SculptChainSpec {
+  /** Part ID recorded in `pressmakeParts` / `rig.parts` and used as bone name prefix (`${id}_${k}`). */
+  readonly id: string;
+  /** Parent bone index or name (defaults to current active bone, or -1 if no bones exist yet). */
+  readonly parent?: number | string;
+  /** Joint origins in local profile coordinates: `y` (at x=0, z=0) or `[y, x?, z?]`, strictly monotone with `rings`. */
+  readonly joints: readonly (number | readonly [y: number, x?: number, z?: number])[];
+  /** Profile station rings `[y, rx, rz?, zOff?, xOff?, color?, glimmer?]` in local coordinates. */
+  readonly rings: readonly SculptLoftRingSpec[];
+  /** Base hex color when individual rings omit a color override. */
+  readonly color: number;
+  /** Optional invertible affine transform from local profile coordinates into model bind space. */
+  readonly matrix?: THREE.Matrix4;
+  /** Radial segment count (default 12). */
+  readonly sides?: number;
+  /** Superellipse exponent(s) for cross-section contours. */
+  readonly power?: ProfileOptions["power"];
+  /** Optional adaptive angular chord tolerance in local units. */
+  readonly maxChordError?: number;
+  /** Optional adaptive refinement cap. */
+  readonly maxSides?: number;
+  readonly phase?: number;
+  readonly glimmer?: number;
+  /** Smooth side-wall normals (default true). */
+  readonly smoothNormals?: boolean;
+  readonly openEnds?: boolean;
+  readonly capStart?: boolean;
+  readonly capEnd?: boolean;
+  readonly polish?: number;
+  /** Half-width of smooth skin blend zone around each joint in local Y units. */
+  readonly spread?: number;
+  /** Blend rings preceding `joints[0]` smoothly into `parent` when `parent` exists (default true). */
+  readonly rootBlend?: boolean;
+  /** Local hinge axis before `matrix` (default `[1, 0, 0]`). */
+  readonly hingeAxis?: THREE.Vector3 | readonly [number, number, number];
+}
+
+export interface SculptChainHandle {
+  readonly part: string;
+  readonly joints: readonly number[];
+  /** Orientation-preserving model-space hinge axis (handles rotations, reflections, and scale). */
+  readonly axis: THREE.Vector3;
 }
 
 export interface SculptSweepOptions {
@@ -251,24 +309,41 @@ export interface CompiledSculptTemplate {
   readonly boneCount: number;
 }
 
-export interface InstantiateSculptOptions {
+export interface InstantiateSculptOptions<
+  M extends THREE.Material = THREE.MeshStandardMaterial | THREE.MeshPhongMaterial,
+> {
   readonly name?: string;
   readonly castShadow?: boolean;
   readonly receiveShadow?: boolean;
-  /** "pbr" uses MeshStandardMaterial with custom polish/glimmer/rim; "rim" uses MeshPhongMaterial. Default "rim". */
-  readonly materialMode?: "pbr" | "rim";
+  /**
+   * Material mode when `material` is omitted:
+   * - `"rim"` (default): custom MeshPhongMaterial with polish/glimmer/rim.
+   * - `"pbr"`: custom MeshStandardMaterial with polish/glimmer/rim.
+   * - `"standard"`: plain unbound MeshStandardMaterial (vertexColors: true, directly compatible with `createSurfaceStudy`).
+   */
+  readonly materialMode?: "pbr" | "rim" | "standard";
   readonly materialOptions?: SculptedMaterialOptions;
+  /** Optional caller-owned material (borrowed; caller owns disposal). */
+  readonly material?: M;
   /** Bounding sphere radius safety scale for frustum culling during animation (default 1.9). */
   readonly boundsRadiusScale?: number;
 }
 
-export interface SculptedRigHandle {
+export interface SculptedPartRange {
+  readonly start: number;
+  readonly count: number;
+}
+
+export interface SculptedRigHandle<
+  M extends THREE.Material = THREE.MeshStandardMaterial | THREE.MeshPhongMaterial,
+> {
   readonly root: THREE.Group;
-  readonly mesh: THREE.SkinnedMesh;
+  readonly mesh: THREE.SkinnedMesh<THREE.BufferGeometry, M>;
   readonly skeleton: THREE.Skeleton;
   readonly bones: Record<string, THREE.Bone>;
   readonly boneList: readonly THREE.Bone[];
-  readonly material: THREE.MeshStandardMaterial | THREE.MeshPhongMaterial;
+  readonly parts: Readonly<Record<string, SculptedPartRange>>;
+  readonly material: M;
   readonly stats: {
     readonly vertices: number;
     readonly triangles: number;
@@ -278,6 +353,8 @@ export interface SculptedRigHandle {
 }
 
 interface SculptVertex {
+  readonly skin?: { indices: number[]; weights: number[] } | undefined;
+  readonly uv?: THREE.Vector2;
   readonly p: THREE.Vector3;
   readonly c: number;
   readonly g: number;
@@ -691,6 +768,7 @@ varying vec2 vSculptFinish;\n` +
  * blending, vertical bounce shading, and automatic 64×64×96 voxel AO baking.
  */
 export class ProceduralSculptBuilder {
+  private uv?: number[];
   private readonly pos: number[] = [];
   private readonly norm: number[] = [];
   private readonly col: number[] = [];
@@ -699,9 +777,11 @@ export class ProceduralSculptBuilder {
   private readonly glimmerAttr: number[] = [];
   private readonly polishAttr: number[] = [];
   private readonly bones: SculptBoneDef[] = [];
+  private readonly ranges: { bone: number; part: string | null; start: number; count: number }[] = [];
   private readonly boneIndexByName = new Map<string, number>();
 
   private activeBone = 0;
+  private activePart: string | null = null;
   private activePolish = 0.12;
   private polishOverride: number | null = null;
 
@@ -782,8 +862,25 @@ export class ProceduralSculptBuilder {
 
   private emitTri(a: SculptVertex, b: SculptVertex, c: SculptVertex): void {
     this.tmpFaceN.crossVectors(this.tmpE1.subVectors(b.p, a.p), this.tmpE2.subVectors(c.p, a.p));
-    if (this.tmpFaceN.lengthSq() < 1e-14) return;
+    if (this.tmpFaceN.lengthSq() < 1e-14 && !a.uv) return;
     this.tmpFaceN.normalize();
+
+    const range = this.ranges.at(-1);
+    if (
+      range &&
+      (this.activePart !== null
+        ? range.part === this.activePart
+        : range.part === null && range.bone === this.activeBone)
+    ) {
+      range.count += 3;
+    } else {
+      this.ranges.push({
+        bone: this.activeBone,
+        part: this.activePart,
+        start: this.pos.length / 3,
+        count: 3,
+      });
+    }
 
     const refHeight = this.heightReferenceY ?? Math.max(0.5, (this.bones[0]?.y ?? 1) * 1.91);
     const verts = [a, b, c] as const;
@@ -801,6 +898,8 @@ export class ProceduralSculptBuilder {
       }
 
       const rgb = resolveColorHex(v.c);
+      if (v.uv && !this.uv) this.uv = new Array(this.pos.length / 3 * 2).fill(0);
+      this.uv?.push(v.uv?.x ?? 0, v.uv?.y ?? 0);
       this.pos.push(v.p.x, v.p.y, v.p.z);
       this.norm.push(this.tmpVertN.x, this.tmpVertN.y, this.tmpVertN.z);
 
@@ -820,7 +919,10 @@ export class ProceduralSculptBuilder {
       // Normalize skin weights cleanly so sum === 1.0
       const w1 = v.w;
       const w0 = 1 - w1;
-      if (w1 > 1e-5 && v.k !== this.activeBone) {
+      if (v.skin) {
+        this.skinIdx.push(...v.skin.indices);
+        this.skinWgt.push(...v.skin.weights);
+      } else if (w1 > 1e-5 && v.k !== this.activeBone) {
         this.skinIdx.push(this.activeBone, v.k, 0, 0);
         this.skinWgt.push(w0, w1, 0, 0);
       } else {
@@ -873,6 +975,208 @@ export class ProceduralSculptBuilder {
   }
 
   /**
+   * Author a continuous skinned multi-joint branch/chain in one call:
+   * creates serial bones along `joints`, computes smooth normalized per-ring skin weights
+   * (bridging into `parent` when rings extend before `joints[0]`), records an isolated
+   * named part range for per-branch clearance fitting / `inspectPad`, and returns the
+   * orientation-preserving model-space hinge axis.
+   */
+  public addChain(spec: SculptChainSpec): SculptChainHandle {
+    const id = typeof spec.id === "string" ? spec.id.trim() : "";
+    if (!id) throw new RangeError("Invalid chain id");
+    if (spec.sides !== undefined && (!Number.isSafeInteger(spec.sides) || spec.sides < 3)) {
+      throw new RangeError("Invalid chain side count");
+    }
+    if (![spec.color, spec.polish ?? 0, spec.glimmer ?? 0].every(n => Number.isFinite(Math.fround(n))) ||
+        spec.rings.some(r => !Number.isFinite(Math.fround(r[5] ?? 0)) || !Number.isFinite(Math.fround(r[6] ?? 0)))) {
+      throw new RangeError("Invalid chain surface attribute");
+    }
+    if (this.ranges.some(range => (range.part ?? this.bones[range.bone]?.name) === id)) {
+      throw new RangeError("Duplicate chain part");
+    }
+    if (!spec.joints.length) throw new RangeError("Expected at least one chain joint");
+    if (spec.rings.length < 2) throw new RangeError("Expected at least two chain rings");
+
+    const dir = Math.sign(spec.rings[1]![0] - spec.rings[0]![0]);
+    if (!dir || !Number.isFinite(dir)) throw new RangeError("Invalid profile station");
+
+    const parsedJoints = spec.joints.map((entry, idx) => {
+      const y = typeof entry === "number" ? entry : entry[0];
+      const x = typeof entry === "number" ? 0 : (entry[1] ?? 0);
+      const z = typeof entry === "number" ? 0 : (entry[2] ?? 0);
+      if (!Number.isFinite(x + y + z)) throw new RangeError("Invalid chain joint coordinates");
+      if (idx > 0) {
+        const prevY = typeof spec.joints[idx - 1]! === "number"
+          ? (spec.joints[idx - 1] as number)
+          : (spec.joints[idx - 1] as readonly [number, number?, number?])[0];
+        if (!((y - prevY) * dir > 0)) throw new RangeError("Chain joints must be strictly monotone along rings");
+      }
+      return { x, y, z };
+    });
+
+    let parentBone: number;
+    if (spec.parent === undefined) {
+      parentBone = this.bones.length > 0 ? this.activeBone : -1;
+    } else if (spec.parent === -1) {
+      parentBone = -1;
+    } else if (typeof spec.parent === "number") {
+      if (!Number.isInteger(spec.parent) || !this.bones[spec.parent]) {
+        throw new RangeError("Invalid chain parent bone");
+      }
+      parentBone = spec.parent;
+    } else {
+      parentBone = this.resolveBoneIndex(spec.parent);
+    }
+
+    if (this.bones.length + parsedJoints.length > 65536) {
+      throw new RangeError("Chain exceeds Uint16 skin index limit");
+    }
+    if (spec.spread !== undefined && !(Number.isFinite(spec.spread) && spec.spread >= 0)) {
+      throw new RangeError("Invalid chain spread");
+    }
+
+    const matrix = spec.matrix;
+    const det = matrix?.determinant() ?? 1;
+    if (
+      matrix &&
+      (!Number.isFinite(det) ||
+        !det ||
+        !matrix.elements.every(Number.isFinite) ||
+        matrix.elements[3] ||
+        matrix.elements[7] ||
+        matrix.elements[11] ||
+        matrix.elements[15] !== 1)
+    ) {
+      throw new RangeError("Expected an invertible affine transform");
+    }
+
+    const axis =
+      spec.hingeAxis instanceof THREE.Vector3
+        ? spec.hingeAxis.clone()
+        : new THREE.Vector3(...(spec.hingeAxis ?? [1, 0, 0]));
+    if (!(axis.lengthSq() > 0 && Number.isFinite(axis.lengthSq()))) {
+      throw new RangeError("Invalid chain hinge axis");
+    }
+    if (matrix) {
+      const normalMat = new THREE.Matrix3().getNormalMatrix(matrix);
+      axis.applyMatrix3(normalMat).multiplyScalar(Math.sign(det));
+      if (!(axis.lengthSq() > 0 && Number.isFinite(axis.lengthSq()))) {
+        throw new RangeError("Collapsed chain hinge axis");
+      }
+    }
+    axis.normalize();
+
+    for (let k = 0; k < parsedJoints.length; k++) {
+      if (this.boneIndexByName.has(`${id}_${k}`)) {
+        throw new RangeError(`Duplicate chain id "${id}"`);
+      }
+    }
+
+    const baseIdx = this.bones.length;
+    const jointIndices = parsedJoints.map((_, k) => baseIdx + k);
+    const sRings = spec.rings.map((r) => r[0] * dir);
+    const sJoints = parsedJoints.map((j) => j.y * dir);
+    const sLast = sRings[sRings.length - 1]!;
+    const useRootBlend = parentBone >= 0 && spec.rootBlend !== false && sRings[0]! < sJoints[0]!;
+
+    const boundaries: { s: number; from: number; to: number; half: number }[] = [];
+    if (useRootBlend) {
+      const nextSpan = sJoints.length > 1 ? sJoints[1]! - sJoints[0]! : Math.max(1e-6, sLast - sJoints[0]!);
+      const localSpan = Math.min(sJoints[0]! - sRings[0]!, nextSpan);
+      const maxHalf = sJoints.length > 1 ? (sJoints[1]! - sJoints[0]!) * 0.5 : Infinity;
+      const half = Math.min(spec.spread ?? 0.25 * localSpan, maxHalf);
+      boundaries.push({ s: sJoints[0]!, from: parentBone, to: jointIndices[0]!, half });
+    }
+    for (let k = 1; k < sJoints.length; k++) {
+      const prevSpan = sJoints[k]! - sJoints[k - 1]!;
+      const nextSpan = k + 1 < sJoints.length ? sJoints[k + 1]! - sJoints[k]! : Math.max(sLast - sJoints[k]!, prevSpan);
+      const localSpan = Math.min(prevSpan, nextSpan);
+      const maxHalf = Math.min(
+        prevSpan * 0.5,
+        k + 1 < sJoints.length ? (sJoints[k + 1]! - sJoints[k]!) * 0.5 : Infinity,
+      );
+      const half = Math.min(spec.spread ?? 0.25 * localSpan, maxHalf);
+      boundaries.push({ s: sJoints[k]!, from: jointIndices[k - 1]!, to: jointIndices[k]!, half });
+    }
+
+    const influences: (readonly [number, number])[][] = sRings.map((s) => {
+      let current = useRootBlend ? parentBone : jointIndices[0]!;
+      for (const b of boundaries) {
+        if (b.half === 0) {
+          if (s < b.s) return [[current, 1]];
+          if (s === b.s) return [[b.from, 0.5], [b.to, 0.5]];
+          current = b.to;
+          continue;
+        }
+        if (s <= b.s - b.half) return [[current, 1]];
+        if (s >= b.s + b.half) {
+          current = b.to;
+          continue;
+        }
+        const u = clamp((s - (b.s - b.half)) / (2 * b.half), 0, 1);
+        const w = u * u * (3 - 2 * u);
+        if (w <= 1e-6) return [[b.from, 1]];
+        if (w >= 1 - 1e-6) return [[b.to, 1]];
+        return [[b.from, 1 - w], [b.to, w]];
+      }
+      return [[current, 1]];
+    });
+
+    const prevBoneCount = this.bones.length;
+    const prevActiveBone = this.activeBone;
+    const overwrittenNames = new Map<string, number | undefined>();
+    const posTmp = new THREE.Vector3();
+    try {
+      for (let k = 0; k < parsedJoints.length; k++) {
+        const j = parsedJoints[k]!;
+        posTmp.set(j.x, j.y, j.z);
+        if (matrix) posTmp.applyMatrix4(matrix);
+        if (![posTmp.x, posTmp.y, posTmp.z].every(n => Number.isFinite(Math.fround(n)))) {
+          throw new RangeError("Non-finite chain bind position");
+        }
+        const boneName = `${id}_${k}`;
+        if (!overwrittenNames.has(boneName)) overwrittenNames.set(boneName, this.boneIndexByName.get(boneName));
+        this.joint(boneName, k === 0 ? parentBone : jointIndices[k - 1]!, posTmp.x, posTmp.y, posTmp.z);
+      }
+      this.use(jointIndices[0]!);
+      this.loft(
+        0,
+        0,
+        spec.rings,
+        spec.color,
+        spec.sides ?? 12,
+        spec.glimmer ?? 0,
+        spec.phase ?? 0,
+        spec.smoothNormals ?? true,
+        {
+          part: id,
+          ...(spec.openEnds !== undefined ? { openEnds: spec.openEnds } : {}),
+          ...(spec.capStart !== undefined ? { capStart: spec.capStart } : {}),
+          ...(spec.capEnd !== undefined ? { capEnd: spec.capEnd } : {}),
+          ...(spec.polish !== undefined ? { polish: spec.polish } : {}),
+          profile: {
+            ...(spec.power !== undefined ? { power: spec.power } : {}),
+            ...(spec.maxChordError !== undefined ? { maxChordError: spec.maxChordError } : {}),
+            ...(spec.maxSides !== undefined ? { maxSides: spec.maxSides } : {}),
+            ...(matrix ? { matrix } : {}),
+            influences,
+          },
+        },
+      );
+      this.activeBone = prevBoneCount > 0 ? prevActiveBone : jointIndices[0]!;
+      return { part: id, joints: jointIndices, axis };
+    } catch (error) {
+      this.bones.length = prevBoneCount;
+      for (const [name, oldIdx] of overwrittenNames) {
+        if (oldIdx === undefined) this.boneIndexByName.delete(name);
+        else this.boneIndexByName.set(name, oldIdx);
+      }
+      this.activeBone = prevActiveBone;
+      throw error;
+    }
+  }
+
+  /**
    * Multi-ring vertical tapered loft with planar end caps (or optional open ends).
    * Each ring is `[y, rx, rz?, zOff?, xOff?, color?, glimmer?]`.
    * Supports both monotonically ascending and monotonically descending `y` ring orders;
@@ -890,6 +1194,12 @@ export class ProceduralSculptBuilder {
     smoothNormals = false,
     options?: SculptLoftOptions,
   ): this {
+    if (options?.part !== undefined && !(typeof options.part === "string" && options.part.trim())) {
+      throw new RangeError("Invalid part id");
+    }
+    const prevPart = this.activePart;
+    if (options?.part !== undefined) this.activePart = options.part.trim();
+    try {
     if (rings.length < 2 || sides < 3) return this;
     this.activePolish = this.currentPolish(
       options?.polish ?? (smoothNormals ? 0.08 : rings.length === 2 ? 0.85 : 0.34),
@@ -897,6 +1207,78 @@ export class ProceduralSculptBuilder {
     const openEnds = options?.openEnds ?? false;
     const capStart = options?.capStart ?? !openEnds;
     const capEnd = options?.capEnd ?? !openEnds;
+    if (options?.profile) {
+      const { blend, influences, matrix, ...profile } = options.profile;
+      if (influences && (blend || influences.length !== rings.length)) {
+        throw new RangeError("Choose one skinning method with one entry per ring");
+      }
+      const skins = influences && Array.from(influences, row => {
+        if (!row?.length || row.length > 4) throw new RangeError("Expected one to four profile influences");
+        const indices: number[] = [], weights: number[] = [];
+        let sum = 0;
+        for (const [joint, weight] of row) {
+          const index = typeof joint === "number" ? joint : this.resolveBoneIndex(joint);
+          if (!Number.isInteger(index) || !this.bones[index] || index > 65535 || indices.includes(index) ||
+              !(weight >= 0 && Number.isFinite(weight))) throw new RangeError("Invalid profile influence");
+          indices.push(index);
+          weights.push(weight);
+          sum += weight;
+        }
+        if (!sum || !Number.isFinite(sum)) throw new RangeError("Invalid total profile weight");
+        while (indices.length < 4) { indices.push(0); weights.push(0); }
+        return { indices, weights: weights.map(value => value / sum) };
+      });
+      const det = matrix?.determinant() ?? 1;
+      if (matrix && (!Number.isFinite(det) || !det || !matrix.elements.every(Number.isFinite) ||
+          matrix.elements[3] || matrix.elements[7] || matrix.elements[11] || matrix.elements[15] !== 1)) {
+        throw new RangeError("Expected an invertible affine transform");
+      }
+      if (blend && (blend.weights.length !== rings.length ||
+          !Array.from(blend.weights).every(w => Number.isFinite(w) && w >= 0 && w <= 1))) {
+        throw new RangeError("Expected one weight per station");
+      }
+      // Legacy numeric bone selection clamps. A new skin must never silently
+      // attach a station to a different joint or wrap a Uint16 skin index.
+      const secondary = !blend ? 0 : typeof blend.bone === "number" ? blend.bone : this.resolveBoneIndex(blend.bone);
+      if (blend && (!Number.isInteger(secondary) || !this.bones[secondary] || secondary > 65535)) {
+        throw new RangeError("Invalid profile blend bone");
+      }
+      const { geometry, stations } = buildProfile(rings, { ...profile, sides, phase, capStart, capEnd });
+      try {
+        if (x !== 0 || z !== 0) geometry.translate(x, 0, z);
+        if (matrix) geometry.applyMatrix4(matrix);
+        const pos = geometry.getAttribute("position"), uv = geometry.getAttribute("uv");
+        const normal = geometry.getAttribute("normal");
+        const verts = stations.map((i, j) => {
+          const ring = rings[i]!;
+          return {
+            skin: skins?.[i],
+            ...this.makeVert(pos.getX(j), pos.getY(j), pos.getZ(j), ring[5] ?? color, ring[6] ?? glimmer,
+              smoothNormals ? new THREE.Vector3().fromBufferAttribute(normal, j) : null,
+              secondary, blend?.weights[i] ?? 0),
+            uv: new THREE.Vector2(uv.getX(j), uv.getY(j)),
+          };
+        });
+        const indices = geometry.index!;
+        // Translations or extreme scales can collapse an otherwise sound profile
+        // in Float32. Validate the complete transformed mesh before emitting any of it.
+        if (matrix || x !== 0 || z !== 0) {
+          for (let i = 0; i < indices.count; i += 3) {
+            const a = verts[indices.getX(i)]!.p, b = verts[indices.getX(i + 1)]!.p, c = verts[indices.getX(i + 2)]!.p;
+            const area = this.tmpE1.subVectors(b, a).cross(this.tmpE2.subVectors(c, a)).lengthSq();
+            if (!area || !Number.isFinite(area)) throw new RangeError("Collapsed profile transform");
+          }
+        }
+        for (let i = 0; i < indices.count; i += 3) {
+          const a = verts[indices.getX(i)]!, b = verts[indices.getX(i + 1)]!, c = verts[indices.getX(i + 2)]!;
+          if (det < 0) this.emitTri(a, c, b);
+          else this.emitTri(a, b, c);
+        }
+      } finally {
+        geometry.dispose();
+      }
+      return this;
+    }
     const descending = rings[rings.length - 1]![0] < rings[0]![0];
     let prev: SculptVertex[] | null = null;
     for (let r = 0; r < rings.length; r++) {
@@ -930,6 +1312,9 @@ export class ProceduralSculptBuilder {
     }
     if (prev && capEnd) this.emitCap(prev, !descending);
     return this;
+    } finally {
+      this.activePart = prevPart;
+    }
   }
 
   /**
@@ -1322,6 +1707,14 @@ export class ProceduralSculptBuilder {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.Float32BufferAttribute(posCopy, 3));
     geometry.setAttribute("normal", new THREE.Float32BufferAttribute(normCopy, 3));
+    if (this.uv) geometry.setAttribute("uv", new THREE.Float32BufferAttribute(this.uv, 2));
+    if (this.ranges.length > 1 || this.ranges.some((r) => r.part !== null)) {
+      geometry.userData.pressmakeParts = this.ranges.map(({ bone, part, start, count }) => ({
+        id: part ?? (this.bones[bone]!.name || String(bone)),
+        start,
+        count,
+      }));
+    }
     geometry.setAttribute("color", new THREE.Float32BufferAttribute(colCopy, 3));
     geometry.setAttribute("glimmer", new THREE.Float32BufferAttribute(glimmerCopy, 1));
     geometry.setAttribute("polish", new THREE.Float32BufferAttribute(this.polishAttr.slice(), 1));
@@ -1341,7 +1734,25 @@ export class ProceduralSculptBuilder {
   }
 
   /** Compile and immediately instantiate a bound SkinnedMesh + Skeleton + Material handle. */
-  public build(options: InstantiateSculptOptions = {}): SculptedRigHandle {
+  public build(
+    options: Omit<InstantiateSculptOptions<THREE.MeshStandardMaterial>, "material" | "materialMode"> & {
+      readonly materialMode: "standard" | "pbr";
+    },
+  ): SculptedRigHandle<THREE.MeshStandardMaterial>;
+  public build(
+    options: Omit<InstantiateSculptOptions<THREE.MeshPhongMaterial>, "material" | "materialMode"> & {
+      readonly materialMode: "rim";
+    },
+  ): SculptedRigHandle<THREE.MeshPhongMaterial>;
+  public build<M extends THREE.Material>(
+    options: Omit<InstantiateSculptOptions<M>, "material"> & { readonly material: M },
+  ): SculptedRigHandle<M>;
+  public build<M extends THREE.Material = THREE.MeshStandardMaterial | THREE.MeshPhongMaterial>(
+    options?: InstantiateSculptOptions<M>,
+  ): SculptedRigHandle<M>;
+  public build<M extends THREE.Material = THREE.MeshStandardMaterial | THREE.MeshPhongMaterial>(
+    options: InstantiateSculptOptions<M> = {},
+  ): SculptedRigHandle<M> {
     const template = this.compile();
     return instantiateSculptedRig(template, options, true);
   }
@@ -1359,19 +1770,55 @@ export function createProceduralSculptBuilder(
  */
 export function instantiateSculptedRig(
   template: CompiledSculptTemplate,
-  options: InstantiateSculptOptions = {},
+  options: Omit<InstantiateSculptOptions<THREE.MeshStandardMaterial>, "material" | "materialMode"> & {
+    readonly materialMode: "standard" | "pbr";
+  },
+  ownsGeometry?: boolean,
+): SculptedRigHandle<THREE.MeshStandardMaterial>;
+export function instantiateSculptedRig(
+  template: CompiledSculptTemplate,
+  options: Omit<InstantiateSculptOptions<THREE.MeshPhongMaterial>, "material" | "materialMode"> & {
+    readonly materialMode: "rim";
+  },
+  ownsGeometry?: boolean,
+): SculptedRigHandle<THREE.MeshPhongMaterial>;
+export function instantiateSculptedRig<M extends THREE.Material>(
+  template: CompiledSculptTemplate,
+  options: Omit<InstantiateSculptOptions<M>, "material"> & { readonly material: M },
+  ownsGeometry?: boolean,
+): SculptedRigHandle<M>;
+export function instantiateSculptedRig<
+  M extends THREE.Material = THREE.MeshStandardMaterial | THREE.MeshPhongMaterial,
+>(
+  template: CompiledSculptTemplate,
+  options?: InstantiateSculptOptions<M>,
+  ownsGeometry?: boolean,
+): SculptedRigHandle<M>;
+export function instantiateSculptedRig<
+  M extends THREE.Material = THREE.MeshStandardMaterial | THREE.MeshPhongMaterial,
+>(
+  template: CompiledSculptTemplate,
+  options: InstantiateSculptOptions<M> = {},
   ownsGeometry = false,
-): SculptedRigHandle {
+): SculptedRigHandle<M> {
   const name = options.name ?? "ProceduralSculpt";
-  const material =
-    options.materialMode === "pbr"
-      ? createSculptedPbrMaterial(options.materialOptions)
-      : createSculptedRimMaterial(options.materialOptions);
+  const ownsMaterial = !options.material;
+  const material = (options.material ??
+    (options.materialMode === "standard"
+      ? new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 1,
+          metalness: 0,
+          side: options.materialOptions?.side ?? THREE.FrontSide,
+        })
+      : options.materialMode === "pbr"
+        ? createSculptedPbrMaterial(options.materialOptions)
+        : createSculptedRimMaterial(options.materialOptions))) as M;
 
-  const mesh = new THREE.SkinnedMesh(template.geometry, material);
+  const mesh = new THREE.SkinnedMesh<THREE.BufferGeometry, M>(template.geometry, material);
   mesh.name = name;
 
-  const boneMap: Record<string, THREE.Bone> = {};
+  const boneMap: Record<string, THREE.Bone> = Object.create(null);
   const boneList: THREE.Bone[] = [];
 
   for (const def of template.bones) {
@@ -1417,6 +1864,18 @@ export function instantiateSculptedRig(
   root.name = `${name}_Root`;
   root.add(mesh);
 
+  const rawParts = template.geometry.userData.pressmakeParts as
+    | readonly { readonly id: string; readonly start: number; readonly count: number }[]
+    | undefined;
+  const parts: Record<string, SculptedPartRange> = Object.create(null);
+  if (rawParts) {
+    for (const entry of rawParts) {
+      if (!(entry.id in parts)) {
+        parts[entry.id] = { start: entry.start, count: entry.count };
+      }
+    }
+  }
+
   let disposed = false;
   return {
     root,
@@ -1424,6 +1883,7 @@ export function instantiateSculptedRig(
     skeleton,
     bones: boneMap,
     boneList,
+    parts,
     material,
     stats: {
       vertices: template.vertexCount,
@@ -1434,7 +1894,9 @@ export function instantiateSculptedRig(
       if (disposed) return;
       disposed = true;
       skeleton.dispose();
-      material.dispose();
+      if (ownsMaterial) {
+        material.dispose();
+      }
       if (ownsGeometry) {
         template.geometry.dispose();
       }

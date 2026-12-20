@@ -9,7 +9,7 @@ import { InMemorySecretStore } from "@pressmake/studio-host/main";
 import { createRestrictedWorkspaceOps, decodePngRgba } from "@pressmake/core";
 import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import { Phaser2DEngineAdapter } from "@pressmake/engine-phaser-2d";
-import { Local3dModelError, ExternalCliSnapshotSchema, PLAYTEST_SUITE_VERSION, PlaytestEvidenceSchema } from "@pressmake/protocol";
+import { Local3dModelError, ExternalCliSnapshotSchema, PLAYTEST_SUITE_VERSION, PlaytestEvidenceSchema, ReviewUnavailable } from "@pressmake/protocol";
 import {
   CasVerificationEvidenceStore,
   makeInitialEmptySessionSnapshot,
@@ -1373,7 +1373,7 @@ it("waits for cancellation settlement and the Worker shutdown ACK before disposi
 });
 
 const browserAuthors = ["codex-cli", "acp-cli", "pi-byok"] as const;
-const reviewScenarios = ["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "unsafe"] as const;
+const reviewScenarios = ["win", "preempt", "cancel", "restart", "receipt-before-ledger", "interrupted-resume", "slow", "pause", "mismatch", "unsafe"] as const;
 const reviewLane = process.env.PRESSMAKE_WORKER_TESTS;
 it.each([
   ...(reviewLane === "browser" ? [] : reviewScenarios),
@@ -1562,6 +1562,8 @@ it.each([
             defects: first ? [{ defectId: "paint", dimension: "lighting_pbr_reflections", severity: "major",
               frameIds: ["Frame 1"], regionHint: "bottom", observedProblem: "Weak paint contrast",
               targetSlotOrModule: "src/main.ts", reproducibleCheck: "Check paint at spawn" }] : [],
+            observations: [...msg.userPrompt.matchAll(/^\[(req-[a-f0-9]+)\] (.+)$/gm)].map(([, sourceId, quote]) =>
+              ({ sourceId, quote, kind: "visual", status: "seen", frames: ["Frame 1"], observation: "Foreground contrast is visible" })),
             unmetUserRequirements: [], decision: first ? "needs_targeted_refinement" : "visual_passed" };
       return { modelId: "independent", text: JSON.stringify(text) };
     },
@@ -1707,12 +1709,41 @@ it.each([
       const reopened = await bridge.call<StudioProjectSnapshot>("openProject", { projectDir: dir, autoBootstrapV1: false });
       ids.projectSessionId = reopened.projectSessionId;
       expect(await bridge.call("getCreationJobProgress", ids)).toMatchObject({ paused: true, hasOwner: false });
+      const edit = path.join(dir, "src/changed-during-pause.ts");
+      await writeFile(edit, "// external edit");
+      expect(await bridge.call("resumeCreationJob", { ...ids, jobId: control.jobId })).toMatchObject({ ok: false });
+      expect(requests).toHaveLength(1);
+      await rm(edit);
       expect(await bridge.call("resumeCreationJob", { ...ids, jobId: control.jobId }))
         .toMatchObject({ ok: true, nextResumeStage: "visual-critic" });
-    } else if (scenario === "restart") {
+    } else if (scenario === "restart" || scenario === "receipt-before-ledger" || scenario === "interrupted-resume") {
+      const jobId = requests[0]!.scope.jobId;
       await bridge.call("closeProject");
+      if (scenario === "receipt-before-ledger" || scenario === "interrupted-resume") {
+        // Crash between the critic stage receipt and the evidence verdict transaction.
+        const file = path.join(dir, ".pressmake/creation-job.json");
+        const job = JSON.parse(await readFile(file, "utf8"));
+        const critic = job.stageReceipts.find((r: { stage: string }) => r.stage === "visual-critic");
+        if (scenario === "receipt-before-ledger") {
+          Object.assign(critic, { status: "completed", outcome: "visual_passed", actualModelId: "independent", wallTimeMs: 500 });
+        } else {
+          // A manual resume was persisted, then interrupted before its new dispatch.
+          critic.status = "pending";
+        }
+        await writeFile(file, JSON.stringify(job));
+      }
       const reopened = await bridge.call<StudioProjectSnapshot>("openProject", { projectDir: dir, autoBootstrapV1: false });
       ids.projectSessionId = reopened.projectSessionId;
+      // Cold reopen must NEVER auto-resend an already-outbound visual review request.
+      await new Promise(resolve => setTimeout(resolve, 60));
+      expect(requests).toHaveLength(1);
+      expect(await bridge.call("getCreationJobProgress", ids)).toMatchObject({
+        jobId, paused: false, hasOwner: false, terminal: false, resumable: true,
+        visualDeliveryStatus: "pending_visual_review",
+      });
+      // Explicit user authorization resumes the interrupted visual review cleanly.
+      expect(await bridge.call("resumeCreationJob", { ...ids, jobId }))
+        .toMatchObject({ ok: true, nextResumeStage: "visual-critic" });
     }
     release();
     // The private author builds twice and launches two browsers before review can finish.
@@ -1778,9 +1809,17 @@ it.each([
       expect(report.refinementRoundsCompleted).toBe(0);
       expect(report.refinementFailures[0]).toMatchObject({ outcome: "performance_regressed" });
       expect(requests.filter(r => r.kind === "compare")).toHaveLength(0);
-    } else if (scenario === "restart" || scenario === "pause") {
+    } else if (scenario === "restart" || scenario === "receipt-before-ledger" || scenario === "interrupted-resume" || scenario === "pause") {
       expect(requests).toHaveLength(2);
       expect(requests[1]!.scope.jobId).toBe(requests[0]!.scope.jobId);
+    } else if (scenario === "cancel") {
+      expect(await bridge.call("getCreationJobProgress", ids)).toMatchObject({
+        terminal: true, hasOwner: false, resumable: false,
+      });
+      expect(await bridge.call("resumeCreationJob", { ...ids, jobId: requests[0]!.scope.jobId })).toMatchObject({ ok: false });
+      expect(report.stageReceipts).toContainEqual(expect.objectContaining({
+        stage: "visual-critic", status: "cancelled",
+      }));
     }
   } finally {
     if (scenario === "win") vi.useRealTimers();
@@ -2013,5 +2052,316 @@ it("passes only Host review intent to full playtests and returns review evidence
     invoke.mockRestore();
     await bridge.stop();
     await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+it.each(["slow-progress", "provider-stall-and-recover", "draft-switch-revokes", "disconnect-and-late"] as const)(
+  "enforces review liveness, truthful failure diagnostics, late-result discard, cold-reopen non-resend, and safe recovery (%s)",
+  async mode => {
+    fixture.attach = attachStudioHost;
+    fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-review-liveness-"));
+    const dir = path.join(fixture.root, "project");
+    const images = [0, 1].map(i => encodePngRgba({ width: 64, height: 64, rgba: new Uint8Array(64 * 64 * 4).fill(80 + i * 70) }));
+    const requests: VisualReviewRequest[] = [];
+    const signals: AbortSignal[] = [];
+    const activities: Array<(() => void) | undefined> = [];
+    let markFirstReview!: () => void;
+    const firstReviewArrived = new Promise<void>(resolve => { markFirstReview = resolve; });
+    let releaseCurrent!: () => void;
+    const currentGate = new Promise<void>(resolve => { releaseCurrent = resolve; });
+    const passVerdictJson = (prompt: string) => JSON.stringify({
+      overallScore: 91, minCriticalScore: 88, confidence: 0.96,
+      dimensionScores: ["composition_spatial_depth", "geometry_proportion", "lighting_pbr_reflections",
+        "atmosphere_color_cohesion", "motion_camera_craft", "gameplay_readability"]
+        .map(dimension => ({ dimension, score: 91, rationale: "Clear visuals and contrast" })),
+      defects: [],
+      observations: [...prompt.matchAll(/^\[(req-[a-f0-9]+)\] (.+)$/gm)].map(([, sourceId, quote]) =>
+        ({ sourceId, quote, kind: "visual", status: "seen", frames: ["Frame 1"], observation: "Verified in frame" })),
+      unmetUserRequirements: [], decision: "visual_passed",
+    });
+
+    const runtime = {
+      releaseTurnPin: vi.fn(),
+      disposeAll: vi.fn(async () => {}),
+      async runAgentTurn(params: MainAgentTurnRequest) {
+        const req = params.request;
+        if (req.stageRouting?.stage === "bootstrap-playable") {
+          await writeFile(path.join(req.workspaceDir, "design-constraints.json"), JSON.stringify({
+            schemaVersion: 1, gameTitle: "Liveness Test", engineId: "three-3d", creatorRequest: req.command.prompt,
+            coreFantasy: "Rally", coreLoop: "Drive", keyChoices: ["Drift"], lockedRules: [],
+            visualDirection: { palette: ["#111111", "#eeeeee"], camera: "Chase", readabilityHierarchy: ["Car"],
+              uiSafeZones: "Top", referenceAssetHashes: [] },
+            audioDirection: { mood: "Calm", eventCues: ["engine"] },
+            experienceProbe: { action: "Go", expected: "Drive forward",
+              desktop: [{ type: "key", code: "KeyW", holdMs: 200 }],
+              mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 } }] },
+            updatedAt: new Date().toISOString(),
+          }));
+        } else {
+          const main = path.join(req.workspaceDir, "src/main.ts");
+          await writeFile(main, (await readFile(main, "utf8")) + "\n;(globalThis as Record<string, unknown>).__edited = true;\n");
+        }
+        return {
+          attemptId: req.attemptId, disposition: "settled", settled: true, cancelled: false,
+          finalText: "Built draft", inputTokens: 100, outputTokens: 20, costUsd: 0.01,
+          provider: "codex-cli", modelId: "author-model", snapshot: makeInitialEmptySessionSnapshot(),
+        };
+      },
+      async runVisualReview(msg: VisualReviewRequest, signal: AbortSignal, onActivity?: () => void) {
+        const index = requests.push(msg);
+        signals.push(signal);
+        activities.push(onActivity);
+        if (index === 1) markFirstReview();
+        if (mode === "provider-stall-and-recover" || mode === "draft-switch-revokes") {
+          if (index === 1) {
+            throw new ReviewUnavailable({
+              phase: "provider", errno: "ETIMEDOUT", elapsedMs: 300_005, retryable: false,
+            });
+          }
+          return {
+            modelId: "codex-critic",
+            text: passVerdictJson(msg.userPrompt),
+            usage: { providerId: "codex-cli", modelId: "codex-critic", inputTokens: 1500, outputTokens: 210, costUsd: 0.02 },
+          };
+        }
+        if (mode === "slow-progress") {
+          await currentGate;
+          if (signal.aborted) throw new ReviewUnavailable({ phase: "cancelled", errno: "UNKNOWN", elapsedMs: 1, retryable: false });
+          return {
+            modelId: "codex-critic-xhigh",
+            text: passVerdictJson(msg.userPrompt),
+            usage: { providerId: "codex-cli", modelId: "codex-critic-xhigh", inputTokens: 2400, outputTokens: 320, costUsd: 0.03 },
+          };
+        }
+        // disconnect-and-late: hold until bridge timer expires or caller aborts, then resolve late.
+        await currentGate;
+        return {
+          modelId: "late-critic",
+          text: passVerdictJson(msg.userPrompt),
+          usage: { providerId: "codex-cli", modelId: "late-critic", inputTokens: 9999, outputTokens: 999, costUsd: 9.99 },
+        };
+      },
+    };
+
+    let playtestCount = 0;
+    const playtest: PlaytestExecutor = {
+      suiteVersion: PLAYTEST_SUITE_VERSION,
+      async run(p) {
+        playtestCount += 1;
+        const paths = new Map<string, string>();
+        const shots = new Map<string, Buffer>();
+        await mkdir(p.evidenceOutputDir, { recursive: true });
+        for (const vp of p.profile.viewports) {
+          const bytes = images[Number(vp.id === "mobile")]!;
+          const file = path.join(p.evidenceOutputDir, vp.id + ".png");
+          await writeFile(file, bytes);
+          paths.set(vp.id, path.relative(p.evidenceBaseDir!, file).split(path.sep).join("/"));
+          shots.set(vp.id, bytes);
+        }
+        const artifactDigestHex = p.artifact.artifactDigestHex;
+        if (mode === "slow-progress" || mode === "disconnect-and-late") {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        }
+        const captures = p.profile.viewports.map(v => ({
+          schemaVersion: 2, artifactDigestHex, seed: p.seed, backend: "webgl2" as const,
+          viewport: { id: v.id, width: v.width, height: v.height }, exposure: 1, qualityTier: "high" as const,
+          frames: [{ id: "action", kind: "clean_frame" as const, cameraLabel: "gameplay-action", tick: 15, timestampMs: 250,
+            relPath: paths.get(v.id), sha256Hex: sha256Hex(shots.get(v.id)!) }],
+        }));
+        const assertions = [...new Set([...p.profile.mandatoryAssertions, "representative_action_replayed"])];
+        return PlaytestEvidenceSchema.parse({
+          evidenceId: "ev-live-" + playtestCount, artifactDigestHex, testSuiteVersion: PLAYTEST_SUITE_VERSION,
+          seed: p.seed, startSceneId: p.startSceneId, hookDetected: true, verificationLevel: "gameplay_verified",
+          verificationTrack: "full_gate", needsFullShipCheck: false, promotable: true,
+          gameplayMode: p.profile.gameplayMode ?? "action", experienceProbe: p.profile.experienceProbe,
+          visualGateMode: "visual-review-v2", playabilityStatus: "verified", visualDeliveryStatus: "pending_visual_review",
+          visualReviewEvidence: captures.find(v => v.viewport.id === "desktop"),
+          visualReviewManifests: captures,
+          environments: p.profile.viewports.map(v => ({ viewportId: v.id, viewportWidth: v.width,
+            viewportHeight: v.height, browserName: "chromium", browserVersion: "130", gpuBackend: "metal",
+            webgl2Available: true, renderMode: "hardware", gameplayCanvasBackend: "webgl2" })),
+          assertions: p.profile.viewports.flatMap(v => assertions.map(id => ({
+            id, name: id, viewportId: v.id, passed: true, mandatory: true, screenshotPath: paths.get(v.id) }))),
+          contactSheetPaths: [...paths.values()], consoleErrors: [], pageErrors: [], durationMs: 50,
+          createdAt: new Date().toISOString(),
+        });
+      },
+    };
+
+    const bridge = new StudioWorkerBridge({
+      workerEntryPath: "fixture", engineOptions: {}, playtest,
+      aiRuntime: runtime as unknown as DesktopAiRuntime,
+    });
+    try {
+      await bridge.start();
+      const project = await bridge.call<StudioProjectSnapshot>("createProject", {
+        targetDir: dir, name: "Liveness", engineId: "three-3d", skeletonId: "blank", autoBootstrapV1: false,
+      });
+      const ids = { projectId: project.project.projectId, projectSessionId: project.projectSessionId };
+      const v1 = await bridge.call<{ committed: boolean; errorMessage?: string }>("submitAgentTurn", {
+        ...ids, expectedRevision: 0, expectedCasVersion: 0, prompt: "Build an AAA mountain rally game",
+      });
+      expect(v1.committed, v1.errorMessage).toBe(true);
+      await firstReviewArrived;
+
+      if (mode === "slow-progress") {
+        // Real activity sustains the transport for 670s across two full watchdog windows.
+        await vi.advanceTimersByTimeAsync(150_000);
+        activities[0]?.();
+        await vi.advanceTimersByTimeAsync(150_000);
+        activities[0]?.();
+        await vi.advanceTimersByTimeAsync(250_000);
+        activities[0]?.();
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(signals[0]?.aborted).toBe(false);
+        vi.useRealTimers();
+        releaseCurrent();
+        await vi.waitFor(async () => {
+          const progress = await bridge.call<{ terminal: boolean; hasOwner: boolean; visualDeliveryStatus?: string; inputTokens?: number; outputTokens?: number }>("getCreationJobProgress", ids);
+          expect(progress).toMatchObject({ terminal: true, hasOwner: false, visualDeliveryStatus: "visual_passed" });
+          expect(progress.inputTokens).toBeGreaterThanOrEqual(2400);
+          expect(progress.outputTokens).toBeGreaterThanOrEqual(320);
+        }, { timeout: 8_000 });
+        const receipt = JSON.parse(await readFile(path.join(dir, ".pressmake/creation-job.json"), "utf8"));
+        expect(receipt.stageReceipts).toContainEqual(expect.objectContaining({
+          stage: "visual-critic", status: "completed", outcome: "visual_passed",
+          actualProviderId: "codex-cli", actualModelId: "codex-critic-xhigh",
+          inputTokens: 2400, outputTokens: 320, estimatedCostUsd: 0.03,
+        }));
+        const state = await bridge.call<StudioProjectSnapshot>("getProjectState");
+        expect(state.costSummary.totalInputTokens).toBeGreaterThanOrEqual(2500);
+        expect(state.costSummary.totalOutputTokens).toBeGreaterThanOrEqual(340);
+        return;
+      }
+
+      if (mode === "provider-stall-and-recover") {
+        await vi.waitFor(async () => {
+          const progress = await bridge.call<{ terminal: boolean; hasOwner: boolean; resumable: boolean }>("getCreationJobProgress", ids);
+          expect(progress).toMatchObject({ terminal: true, hasOwner: false, resumable: true });
+        }, { timeout: 5_000 });
+        // Never auto-retry a timed-out outbound request.
+        expect(requests).toHaveLength(1);
+        const failedReceipt = JSON.parse(await readFile(path.join(dir, ".pressmake/creation-job.json"), "utf8"));
+        const vc = failedReceipt.stageReceipts.find((s: { stage: string }) => s.stage === "visual-critic");
+        expect(vc).toMatchObject({ status: "skipped_unmet", outcome: "critic_unavailable" });
+        expect(vc.unmetNote).toContain('"phase":"provider"');
+        expect(vc.unmetNote).toContain('"errno":"ETIMEDOUT"');
+        expect(vc.unmetNote).not.toContain('"phase":"cancelled"');
+
+        // Cold reopen must NOT auto-resend.
+        await bridge.call("closeProject");
+        const reopened = await bridge.call<StudioProjectSnapshot>("openProject", { projectDir: dir, autoBootstrapV1: false });
+        ids.projectSessionId = reopened.projectSessionId;
+        await new Promise(resolve => setTimeout(resolve, 60));
+        expect(requests).toHaveLength(1);
+        expect(await bridge.call("getCreationJobProgress", ids)).toMatchObject({
+          terminal: true, hasOwner: false, resumable: true, visualDeliveryStatus: "pending_visual_review",
+        });
+
+        // External file edit revokes recovery authorization until restored.
+        const stray = path.join(dir, "src/untracked-edit.ts");
+        await writeFile(stray, "// external edit");
+        expect(await bridge.call("getCreationJobProgress", ids)).toMatchObject({ resumable: false });
+        expect(await bridge.call("resumeCreationJob", { ...ids, jobId: failedReceipt.jobId })).toMatchObject({ ok: false });
+        expect(requests).toHaveLength(1);
+        await rm(stray);
+
+        // Explicit safe continue resumes and completes review cleanly with real usage.
+        expect(await bridge.call("resumeCreationJob", { ...ids, jobId: failedReceipt.jobId }))
+          .toMatchObject({ ok: true, nextResumeStage: "visual-critic" });
+        await vi.waitFor(async () => {
+          const progress = await bridge.call<{ terminal: boolean; hasOwner: boolean; visualDeliveryStatus?: string }>("getCreationJobProgress", ids);
+          expect(progress).toMatchObject({ terminal: true, hasOwner: false, visualDeliveryStatus: "visual_passed" });
+        }, { timeout: 5_000 });
+        expect(requests).toHaveLength(2);
+        return;
+      }
+
+      if (mode === "draft-switch-revokes") {
+        await vi.waitFor(async () => {
+          const progress = await bridge.call<{ terminal: boolean; hasOwner: boolean; resumable: boolean }>("getCreationJobProgress", ids);
+          expect(progress).toMatchObject({ terminal: true, hasOwner: false, resumable: true });
+        }, { timeout: 5_000 });
+        const failedReceipt = JSON.parse(await readFile(path.join(dir, ".pressmake/creation-job.json"), "utf8"));
+        const edited = await bridge.call<{ committed: boolean; errorMessage?: string }>("submitAgentTurn", {
+          ...ids, expectedRevision: 1, expectedCasVersion: 1, prompt: "Switch draft with an edit",
+        });
+        expect(edited.committed, edited.errorMessage).toBe(true);
+        expect(await bridge.call("resumeCreationJob", { ...ids, jobId: failedReceipt.jobId })).toMatchObject({ ok: false });
+        expect(requests).toHaveLength(1);
+        return;
+      }
+
+      // disconnect-and-late: silent bridge watchdog expires at 305s -> bridge/ETIMEDOUT,
+      // and a late result settling afterward is completely discarded (no visual_passed, no inflated tokens).
+      await vi.advanceTimersByTimeAsync(305_001);
+      expect(signals[0]?.aborted).toBe(true);
+      vi.useRealTimers();
+      releaseCurrent();
+      await vi.waitFor(async () => {
+        const progress = await bridge.call<{ terminal: boolean; hasOwner: boolean; visualDeliveryStatus?: string }>("getCreationJobProgress", ids);
+        expect(progress).toMatchObject({ terminal: true, hasOwner: false, visualDeliveryStatus: "pending_visual_review" });
+      }, { timeout: 5_000 });
+      const receipt = JSON.parse(await readFile(path.join(dir, ".pressmake/creation-job.json"), "utf8"));
+      const vc = receipt.stageReceipts.find((s: { stage: string }) => s.stage === "visual-critic");
+      expect(vc).toMatchObject({ status: "skipped_unmet", outcome: "critic_unavailable" });
+      expect(vc.unmetNote).toContain('"phase":"bridge"');
+      expect(vc.unmetNote).toContain('"errno":"ETIMEDOUT"');
+      expect(vc.inputTokens).toBeUndefined();
+      expect(requests).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      releaseCurrent();
+      await bridge.stop();
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  },
+  25_000,
+);
+
+it("classifies a closed worker port as bridge/ECONNRESET instead of ETIMEDOUT and drops late results", async () => {
+  const { EventEmitter } = await import("node:events");
+  class FakePort extends EventEmitter {
+    posted: unknown[] = [];
+    postMessage(msg: unknown) { this.posted.push(msg); }
+    start() {}
+    close() { this.emit("close"); }
+  }
+  const port = new FakePort();
+  const origStudioHost = StudioHost.prototype.getHostStatus;
+  let capturedHost: StudioHost | undefined;
+  vi.spyOn(StudioHost.prototype, "getHostStatus").mockImplementation(function (this: StudioHost) {
+    capturedHost = this;
+    return origStudioHost.call(this);
+  });
+  attachStudioHost(port as unknown as Parameters<typeof attachStudioHost>[0], {});
+  try {
+    port.emit("message", { data: { type: "rpc_request", id: "probe", method: "getHostStatus", params: undefined } });
+    await vi.waitFor(() => expect(capturedHost).toBeDefined());
+    const adapter = (capturedHost as unknown as { visualCriticAdapter?: { bindReview?: (scope: Record<string, unknown>) => {
+      evaluateBlindFrames: (p: Record<string, unknown>, opts?: { signal?: AbortSignal }) => Promise<string>;
+    } } }).visualCriticAdapter;
+    const bound = adapter!.bindReview!({
+      projectId: "p1", projectSessionId: "s1", jobId: "j1", revision: 1, artifactDigestHex: "a".repeat(64),
+    });
+    const packet = {
+      artifactDigestHex: "a".repeat(64),
+      systemPrompt: "sys", userPrompt: "user",
+      frames: [{ mimeType: "image/png", base64: "iVBORw0KGgo=", byteLength: 8, slotLabel: "Frame 1", role: "clean_gameplay" }],
+    };
+    const pending = bound.evaluateBlindFrames(packet);
+    const req = port.posted.find(m => (m as { type?: string }).type === "run_visual_review") as { requestId: string };
+    expect(req?.requestId).toBeTruthy();
+    // Disconnect the MessagePort while the review is in flight -> must report bridge/ECONNRESET (not ETIMEDOUT).
+    port.emit("close");
+    await expect(pending).rejects.toMatchObject({
+      diagnostic: { phase: "bridge", errno: "ECONNRESET", retryable: false },
+    });
+    // Delivering a late visual_review_result after disconnect must be safely ignored.
+    expect(() => port.emit("message", {
+      data: { type: "visual_review_result", requestId: req.requestId, response: { modelId: "late", text: "{}" } },
+    })).not.toThrow();
+  } finally {
+    vi.restoreAllMocks();
   }
 });

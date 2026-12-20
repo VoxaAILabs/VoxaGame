@@ -1,6 +1,6 @@
 ---
 name: three-3d-creator
-description: Author Three.js worlds with native WebGPU and TSL or optional runtime helpers.
+description: Author Three.js worlds with WebGPU/TSL or optional articulated skinning, clearance, contact and surface helpers.
 ---
 
 # Three.js creation
@@ -47,13 +47,13 @@ Check exports before using optional helpers.
 - Use `@pressmake/three-runtime/capabilities/world-dressing` for verified, noninteractive `decorative: true` meshes. Use `createInstancedDressing` for repeated moving parts, `mergeRigidDressing` for `fixed: true` parts sharing a parent and edit unit. Exclude editable, colliding, deforming or replaceable parts.
 - Sync motion, highlights and sound via `createMechanicalCueDriver`, synth `playCue` and one detent or contact stream. Honor mute and reduced motion. Call `reset()` on restart.
 
-Match references by view, role and tick. Inspect clipping, aliasing, shadows and contact up close during action, recovery and restart. Replay identical seed and inputs at 1280×720, 390×844 and 844×390 as applicable.
+Match view, role, tick, seed and inputs. Check clipping, aliasing, shadows and contact in action, recovery and restart at 1280×720, 390×844 and 844×390 as applicable.
 
 Exclude the reflector from local cubemap or planar captures. Compare separation in motion and frame-time percentiles with effects on/off. Consider baked or flat shading.
 
-See `references/three-runtime-api.md` for telemetry, clean covers, devices, audio and signatures.
+See `references/three-runtime-api.md` for telemetry, covers, devices, audio and signatures.
 
-See `references/live-growth-workflow.md` for shots, retargeting, grip, release, reversible materials and inspection angles.
+See `references/live-growth-workflow.md` for `createProfileGeometry`, continuous multi-joint skinning (`createProceduralSculptBuilder` / `addChain`, `createHingeChain`, `measureMeshClearance`, `syncSkinnedMeshWorld`), contact (`createTwoBoneContact`, `createSocketFollower`), `createSurfaceStudy`, retargeting and shot studies.
 
 ## Offline modules
 

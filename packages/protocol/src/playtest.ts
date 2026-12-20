@@ -948,6 +948,8 @@ export const PlaytestEvidenceSchema = z
     if (review && (review.artifactDigestHex !== ev.artifactDigestHex || review.seed !== ev.seed ||
         review.sceneId !== ev.startSceneId ||
         new Set(review.views.map(v => v.viewportId)).size !== review.views.length ||
+        review.actions?.some(a => !ev.environments.some(env => env.viewportId === a.viewportId &&
+          env.viewportWidth === a.width && env.viewportHeight === a.height)) ||
         review.views.some(v => v.action !== ev.experienceProbe?.action || v.expected !== ev.experienceProbe.expected ||
           !ev.environments.some(env => env.viewportId === v.viewportId &&
             env.viewportWidth === v.width && env.viewportHeight === v.height)))) {

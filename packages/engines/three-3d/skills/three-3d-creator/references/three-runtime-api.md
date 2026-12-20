@@ -232,6 +232,20 @@ solveTwoBoneIk(
   rootPos: RigVec3Like, midPos: RigVec3Like, endPos: RigVec3Like,
   targetPos: RigVec3Like, poleHint?: RigVec3Like,
 ): TwoBoneIkSolution
+
+// Close-view profiles, continuous multi-joint skinning, contact & local surface helpers
+// (root exports; see references/live-growth-workflow.md for runnable examples):
+// - createProfileGeometry(rings, { power?, sides?, maxChordError?, maxSides?, capStart?, capEnd? })
+// - createProceduralSculptBuilder({ bakeAO?, verticalShading?, smoothNormalBlend? })
+//     .addChain({ id, parent?, joints, rings, color, matrix?, sides?, power?, spread?, hingeAxis? })
+//     .build({ materialMode: "standard" | "pbr" | "rim", material? }) -> { root, mesh, boneList, parts, material, dispose }
+// - createHingeChain(hinges) -> { apply(to, weight?, from?), fit(to, clearance, steps?, signal?), reset() }
+// - syncSkinnedMeshWorld(mesh) -> boolean (false if the posed transform is unavailable)
+// - measureMeshClearance(mesh, distance, { range?, edgeSamples? }) -> minimum sampled signed separation (auto-syncs Mesh or SkinnedMesh)
+// - createTwoBoneContact(upper, lower, end) -> { solve({ target, offset?, pole?, bend?, orientation?, weight? }), reset() }
+// - createSocketFollower(prop, grip?, gripRotation?) -> { measure, hold, update, release, inspectPad(mesh, innerBox, range?) }
+// - createSurfaceStudy(mesh, compose?) / bakeSurfaceField(field) / createAssetReviewCamera(camera, subject)
+// - retargetMotionClip(clip, sourceRoot, targetRoot, bindings)
 ```
 
 Pass `glbUrl` and optional `contractUrl`, `fallbackBuilder` or `onReady` to `loadActorWithContract`. Add the returned `container` to your scene.

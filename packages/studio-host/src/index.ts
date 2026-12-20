@@ -86,6 +86,11 @@ export { recoverProjectConfig } from "./session/draft-config-mirror.js";
 export * from "./verification/index.js";
 export * from "./verification/visual-critic.js";
 export {
+  parseReviewFailureNote,
+  type MeteredVisualCriticAdapter,
+  type VisualCriticUsageRecord,
+} from "./host/turn-helpers/creation-metering.js";
+export {
   registerVisualCriticForProject,
   unregisterVisualCriticForProject,
   type AgentTurnTargetedRefinementCandidate,

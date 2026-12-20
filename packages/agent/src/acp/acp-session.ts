@@ -253,6 +253,9 @@ export interface AcpCodingSessionOptions {
   /** Optional silence-notice thresholds (defaults: 20s quiet, 150s extended; exposed for tests). */
   waitQuietMs?: number;
   waitExtendedMs?: number;
+  /** Blind review liveness hooks (dispatched prompt start & real protocol activity). */
+  readonly onReviewDispatched?: () => void;
+  readonly onReviewActivity?: () => void;
 }
 
 function asRecord(val: unknown): Record<string, unknown> | undefined {
@@ -1055,7 +1058,7 @@ export class AcpCodingSession implements CodingSession {
         handlers: {
           onActivity: () => resetIdleTimer(),
           onExit: (_reason, code, signal) => {
-            if (this.options.isolatedText && (code !== null || signal)) processExit = { code, signal };
+            if (blind && (code !== null || signal)) processExit = { code, signal };
           },
           redactSecretsList: () => (mcpBridge ? [mcpBridge.authToken] : []),
           onNotification: (method, params) => {
@@ -1087,6 +1090,7 @@ export class AcpCodingSession implements CodingSession {
                   return;
                 }
                 waitTracker.noteProgress(currentWaitPhase());
+                this.options.onReviewActivity?.();
                 const safe = textRedactor?.push(content.text) ?? content.text;
                 if (safe) {
                   streamedText += safe;
@@ -1105,6 +1109,7 @@ export class AcpCodingSession implements CodingSession {
                   return;
                 }
                 waitTracker.noteProgress(currentWaitPhase());
+                this.options.onReviewActivity?.();
                 const safe = thinkingRedactor.push(content.text);
                 if (safe) {
                   thinkingChars += safe.length;
@@ -1158,6 +1163,7 @@ export class AcpCodingSession implements CodingSession {
                 // `usage_update.used` is context window occupancy, NOT cumulative turn spend!
                 const used = nonNegativeInt(update.used);
                 if (used > 0) {
+                  if (used !== contextInputTokens) this.options.onReviewActivity?.();
                   contextInputTokens = used;
                 }
                 return;
@@ -1555,6 +1561,7 @@ export class AcpCodingSession implements CodingSession {
       idleWatchdogArmed = true;
       resetIdleTimer();
       waitTracker.start(currentWaitPhase());
+      this.options.onReviewDispatched?.();
       const promptResponse = await client.request<Record<string, unknown>>(
         "session/prompt",
         {

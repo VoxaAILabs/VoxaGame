@@ -106,8 +106,7 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
         const response = await runtime.runVisualReview(blindRequest(kind), new AbortController().signal);
         expect(response.text).toContain("winner");
       }
-      expect(timeoutSpy).toHaveBeenCalledWith(300_000);
-      expect(timeoutSpy).not.toHaveBeenCalledWith(150_000);
+      expect(timeoutSpy).not.toHaveBeenCalled();
       expect(run.mock.instances[0]).toMatchObject({ options: codex ? { reasoningEffort: "xhigh" } : { effort: "high" } });
       expect(run.mock.instances[0]).not.toBe(run.mock.instances[1]);
       const input = run.mock.calls[0]![0];
@@ -123,6 +122,180 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
       signed.signedIn = false;
       await expect(runtime.runVisualReview(blindRequest("review"), new AbortController().signal)).rejects.toThrow();
       expect(run).toHaveBeenCalledTimes(2);
+    } finally { await runtime.disposeAll(); }
+  });
+
+  it("allows a progressing blind turn to outlive five minutes, distinguishes stall vs cancel vs disconnect, and returns real usage", async () => {
+    const runtime = new DesktopAiRuntime(secretStore, { settingsFilePath });
+    await runtime.saveSettings({ activeEngine: "codex-cli",
+      codex: { enabled: true, modelId: "local", reasoningEffort: "xhigh" } });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.spyOn(runtime, "probeCodex").mockImplementation(async () => {
+      vi.advanceTimersByTime(1713);
+      return { signedIn: true, compatible: true, supportsImages: true } as Awaited<ReturnType<typeof runtime.probeCodex>>;
+    });
+    let start!: () => void;
+    let launched = new Promise<void>(ok => { start = ok; });
+    let finish!: (patch?: Record<string, unknown>) => void;
+    let activity!: () => void;
+    let dispatch!: () => void;
+    const run = vi.spyOn(CodexCodingSession.prototype, "run").mockImplementation(function(this: CodexCodingSession, request) {
+      const opts = (this as unknown as { options: { onReviewActivity?: () => void; onReviewDispatched?: () => void } }).options;
+      activity = () => opts.onReviewActivity?.();
+      dispatch = () => opts.onReviewDispatched?.();
+      return new Promise(resolve => {
+        let settled = false;
+        const done = (patch?: Record<string, unknown>) => {
+          if (settled) return;
+          settled = true;
+          resolve({ disposition: "settled", settled: true, cancelled: false, finalText: "{}", modelId: "local",
+            inputTokens: 123, outputTokens: 45, costUsd: 0, provider: "codex-cli", ...patch } as unknown as Awaited<ReturnType<CodexCodingSession["run"]>>);
+        };
+        finish = done;
+        request.signal?.addEventListener("abort", () => done({ disposition: "cancelled", settled: false, cancelled: true, finalText: "" }), { once: true });
+        start();
+      });
+    });
+    try {
+      // 1. Probe (1713ms) + progressing turn (400s > 300s) succeeds and emits heartbeats + usage.
+      let beats = 0;
+      const slow = runtime.runVisualReview(blindRequest("review"), new AbortController().signal, () => { beats += 1; });
+      await launched;
+      dispatch();
+      await vi.advanceTimersByTimeAsync(200_000);
+      activity();
+      await vi.advanceTimersByTimeAsync(98_287);
+      expect(run.mock.calls[0]![0].signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(101_713);
+      finish();
+      expect(await slow).toMatchObject({
+        modelId: "local",
+        text: "{}",
+        usage: { providerId: "codex-cli", modelId: "local", inputTokens: 123, outputTokens: 45, costUsd: 0 },
+      });
+      expect(beats).toBeGreaterThanOrEqual(3);
+
+      // 2. Silent turn stalls at 300s -> provider/ETIMEDOUT (not cancelled, not retryable).
+      launched = new Promise<void>(ok => { start = ok; });
+      const stalled = runtime.runVisualReview(blindRequest("review"), new AbortController().signal).catch(e => e.diagnostic);
+      await launched;
+      dispatch();
+      await vi.advanceTimersByTimeAsync(300_001);
+      expect(await stalled).toMatchObject({ phase: "provider", errno: "ETIMEDOUT", retryable: false });
+
+      // 3. Real caller cancellation -> phase=cancelled.
+      launched = new Promise<void>(ok => { start = ok; });
+      const userAc = new AbortController();
+      const cancelled = runtime.runVisualReview(blindRequest("review"), userAc.signal).catch(e => e.diagnostic);
+      await launched;
+      dispatch();
+      await vi.advanceTimersByTimeAsync(15_000);
+      userAc.abort(new Error("user cancelled"));
+      expect(await cancelled).toMatchObject({ phase: "cancelled", errno: "UNKNOWN", retryable: false });
+
+      // 4. Mid-turn CLI disconnect -> provider/ECONNRESET, retryable=false.
+      launched = new Promise<void>(ok => { start = ok; });
+      const dropped = runtime.runVisualReview(blindRequest("review"), new AbortController().signal).catch(e => e.diagnostic);
+      await launched;
+      dispatch();
+      finish({ disposition: "failed", settled: false, cancelled: false, finalText: "", errorMessage: "Codex app-server exited with signal SIGKILL" });
+      expect(await dropped).toMatchObject({ phase: "provider", errno: "ECONNRESET", retryable: false });
+
+      expect(run).toHaveBeenCalledTimes(4);
+    } finally { vi.useRealTimers(); await runtime.disposeAll(); }
+  });
+
+  it("classifies BYOK visual review stalls and socket disconnects honestly and extracts token usage", async () => {
+    const key = "opaque-test-credential";
+    await secretStore.setSecret("google", key);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    let mode: "ok" | "reset" | "stall" | "upstream-abort" = "ok";
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      if (mode === "upstream-abort") {
+        throw Object.assign(new Error("upstream aborted"), { name: "AbortError", cause: { code: "UND_ERR_BODY_TIMEOUT" } });
+      }
+      if (mode === "reset") {
+        throw new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
+      }
+      if (mode === "stall") {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+        });
+      }
+      return Response.json({
+        candidates: [{ content: { parts: [{ text: '{"overallScore":82}' }] } }],
+        usageMetadata: { promptTokenCount: 900, candidatesTokenCount: 110, cachedContentTokenCount: 200 },
+      });
+    });
+    const runtime = new DesktopAiRuntime(secretStore, { settingsFilePath, fetchImpl });
+    try {
+      await runtime.saveSettings({ activeEngine: "pi-byok", byok: { presetId: "google", modelId: "gemini-4-neon", thinkingLevel: "xhigh" } });
+      const okRes = await runtime.runVisualReview(blindRequest("review"), new AbortController().signal);
+      expect(okRes).toMatchObject({
+        modelId: "gemini-4-neon",
+        usage: { providerId: "google", modelId: "gemini-4-neon", inputTokens: 900, outputTokens: 110, cachedInputTokens: 200, costUsd: 0 },
+      });
+      mode = "upstream-abort";
+      await expect(runtime.runVisualReview(blindRequest("review"), new AbortController().signal))
+        .rejects.toMatchObject({ diagnostic: { phase: "provider", errno: "ETIMEDOUT", retryable: false } });
+      mode = "reset";
+      await expect(runtime.runVisualReview(blindRequest("review"), new AbortController().signal))
+        .rejects.toMatchObject({ diagnostic: { phase: "provider", errno: "ECONNRESET", retryable: false } });
+      mode = "stall";
+      const stalled = runtime.runVisualReview(blindRequest("review"), new AbortController().signal).catch(e => e.diagnostic);
+      await vi.advanceTimersByTimeAsync(300_001);
+      expect(await stalled).toMatchObject({ phase: "provider", errno: "ETIMEDOUT", retryable: false });
+    } finally { vi.useRealTimers(); await runtime.disposeAll(); }
+  });
+
+  it("stops a body with only empty keepalives, releases the reader and preserves real slow JSON progress", async () => {
+    await secretStore.setSecret("google", "opaque-stream-credential");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = vi.fn();
+    const bodies: ReadableStream<Uint8Array>[] = [];
+    const fetchImpl = vi.fn(async () => {
+      const body = new ReadableStream<Uint8Array>({ start(c) { controller = c; }, cancel });
+      bodies.push(body);
+      return new Response(body);
+    });
+    const runtime = new DesktopAiRuntime(secretStore, { settingsFilePath, fetchImpl });
+    const send = (text: string) => controller.enqueue(new TextEncoder().encode(text));
+    try {
+      await runtime.saveSettings({ activeEngine: "pi-byok", byok: { presetId: "google", modelId: "gemini-4-neon" } });
+      const slow = runtime.runVisualReview(blindRequest("review"), new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(200_000);
+      send('{"candidates":[');
+      await vi.advanceTimersByTimeAsync(240_000);
+      send('{"content":{"parts":[');
+      await vi.advanceTimersByTimeAsync(220_000);
+      send('{"text":"{}"}]}}]}');
+      controller.close();
+      expect(await slow).toMatchObject({ text: "{}" });
+      expect(bodies[0]!.locked).toBe(false);
+      const stopped = runtime.runVisualReview(blindRequest("review"), new AbortController().signal).catch(e => e.diagnostic);
+      await vi.advanceTimersByTimeAsync(210_000);
+      send("");
+      send("  ");
+      await vi.advanceTimersByTimeAsync(90_001);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(await stopped).toMatchObject({ phase: "provider", errno: "ETIMEDOUT" });
+      expect(bodies[1]!.locked).toBe(false);
+    } finally { vi.useRealTimers(); await runtime.disposeAll(); }
+  });
+
+  it("rejects one byte over the decoded review budget before choosing a provider", async () => {
+    const runtime = new DesktopAiRuntime(secretStore, { settingsFilePath });
+    const request = blindRequest("review");
+    const frame = request.frames[0]!;
+    const bytes = 8 * 1024 * 1024;
+    const data = Buffer.alloc(bytes).toString("base64");
+    request.frames = [data, data, data, Buffer.alloc(bytes + 1).toString("base64")]
+      .map((base64, i) => ({ ...frame, slotLabel: "Frame " + (i + 1), base64 }));
+    const settings = vi.spyOn(runtime, "getSettings");
+    try {
+      await expect(runtime.runVisualReview(request, new AbortController().signal)).rejects.toThrow();
+      expect(settings).not.toHaveBeenCalled();
     } finally { await runtime.disposeAll(); }
   });
 

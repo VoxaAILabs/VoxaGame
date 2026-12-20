@@ -21,6 +21,7 @@ import {
   defaultDeepCreationBudget,
   deriveVisualDeliveryState,
   evaluateVisualCriticGate,
+  openVisualTargets,
   isCreationJobDeliverable,
   shouldStopRefinementLoop,
   type ActiveAssetJobSnapshot,
@@ -46,6 +47,10 @@ import {
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { inferCreationDepthMode } from "./stage-model-router.js";
+import {
+  assessCoverageRegression,
+  type CandidateActionEvidenceSummary,
+} from "../verification/visual-coverage.js";
 
 export const CREATION_JOB_RECEIPT_REL_PATH = ".pressmake/creation-job.json";
 export const DEFAULT_MAX_REFINEMENT_ROUNDS = 3;
@@ -167,6 +172,8 @@ export interface ShouldAdoptRefinedCandidateInput {
   readonly pairwise?: VisualCriticPairwiseResult;
   /** Required real hard-gate proof bound to the candidate artifact. */
   readonly hardGates: CandidateAdoptionHardGates;
+  /** Optional host-verified replay/packet summary for candidate declared actions. */
+  readonly candidateActionEvidence?: CandidateActionEvidenceSummary;
   readonly minOverallScore?: number;
   readonly minCriticalScore?: number;
 }
@@ -314,7 +321,16 @@ export function buildTargetedRefinementPlan(params: {
     id: /^WebGPU backend/.test(text) ? "backend.webgpu" : /^Blender pipeline/.test(text)
       ? "pipeline.blender" : /^Frame rate/.test(text) ? "performance.frame_rate" : "constraint-" + sha256Hex(text).slice(0, 16), text,
   }));
-  const fixPromptDirectives = machineTasks.slice(0, 12).map(({ id, text }) => ("[" + id + "] " + text).slice(0, 600));
+  const targets = openVisualTargets(parsed.coverage);
+  const fixPromptDirectives = targets.slice(0, 8).map(t => {
+    const next = t.status === "defect" ? "Repair the visible defect, then repeat the original check" :
+      t.during ? "Inspect " + t.aspect + " at the peak of " + t.during + ". Repair the responsible geometry, materials or motion as appropriate, then repeat the same input" :
+      t.kind === "action" ? "Replay first. Add or correct actionProbes with this exact action quote and a verifiable outcome. Fix implementation if needed" :
+        "Capture a clear native view before deciding whether to change the subject";
+    return ("[" + t.id + "] " + next + ". " + t.quote + " — " + t.observation).slice(0, 600);
+  });
+  fixPromptDirectives.push(...machineTasks.slice(0, Math.min(12, 16 - fixPromptDirectives.length))
+    .map(({ id, text }) => ("[" + id + "] " + text).slice(0, 600)));
   for (const defect of topDefects) {
     if (fixPromptDirectives.length >= 16) break;
     const budgetPart = defect.fixBudgetHint ? ` (budget: ${defect.fixBudgetHint})` : "";
@@ -331,7 +347,7 @@ export function buildTargetedRefinementPlan(params: {
   return TargetedRefinementPlanSchema.parse({
     roundIndex: clampedRoundIndex,
     maxRounds: clampedMaxRounds,
-    unmetRequirementIds: dedupeStrings([...machineTasks.map(r => r.id), ...(parsed.unmetRequirementIds ?? [])]).slice(0, 128),
+    unmetRequirementIds: dedupeStrings([...targets.map(t => t.id), ...machineTasks.map(r => r.id), ...(parsed.unmetRequirementIds ?? [])]).slice(0, 128),
     selectedDefectIds: topDefects.map((d) => d.defectId),
     fixPromptDirectives,
     baselineArtifactDigestHex: parsed.artifactDigestHex,
@@ -396,27 +412,59 @@ export function shouldAdoptRefinedCandidate(
       !(pairwise.scoreDelta > 0) || candidate.overallScore < baseline.overallScore) {
     return reject("no blind A/B win with a non-decreasing score.");
   }
+  const regression = visualRegressionReason(baseline, candidate, input.candidateActionEvidence, input.minCriticalScore);
+  if (regression) return reject(regression);
+  return { adopt: true, reason: "Blind A/B preferred B with verified hard gates and no critical regression.", scoreDelta };
+}
+
+/** Apply the same evidence and quality floors to the public anchor and the retained
+ * source. A comparison against the public anchor is never a second A/B win over a draft. */
+export function visualRegressionReason(
+  baseline: VisualCriticVerdict,
+  candidate: VisualCriticVerdict,
+  actionEvidence?: CandidateActionEvidenceSummary,
+  floor = 70,
+): string | undefined {
+  const coverageCheck = assessCoverageRegression(baseline.coverage, candidate.coverage, actionEvidence);
+  if (coverageCheck.regressed) {
+    return coverageCheck.reason ?? "previously established visual requirement lost or regressed.";
+  }
   // A legacy observation has no stable identity. Never infer equivalence from the number of lines.
-  const previous = new Set(baseline.unmetRequirementIds ?? []);
+  const previous = new Set([
+    ...(baseline.unmetRequirementIds ?? []),
+    ...openVisualTargets(baseline.coverage).map(t => t.sourceId),
+  ]);
   if (candidate.unmetUserRequirements.length && (!candidate.unmetRequirementIds ||
       candidate.unmetRequirementIds.some(id => !previous.has(id)))) {
-    return reject("new or unverified unmet requirement ID.");
+    return "new or unverified unmet requirement ID.";
   }
   if (candidate.defects.filter(d => d.severity === "blocker").length >
       baseline.defects.filter(d => d.severity === "blocker").length) {
-    return reject("blocker visual defects increased.");
+    return "blocker visual defects increased.";
   }
-  const floor = input.minCriticalScore ?? 70;
+  // Review-local defect IDs can change. Compare the worst severity at the
+  // same named target in the same dimension, independent of ordering.
+  for (const issue of candidate.defects) {
+    const prior = baseline.defects.filter(d => d.dimension === issue.dimension &&
+      d.targetSlotOrModule === issue.targetSlotOrModule);
+    if (!prior.length) continue;
+    const severity = Math.max(...prior.map(d => DEFECT_SEVERITY_RANK[d.severity]));
+    const score = (v: VisualCriticVerdict) => v.dimensionScores.find(d => d.dimension === issue.dimension)?.score ?? 0;
+    const current = DEFECT_SEVERITY_RANK[issue.severity];
+    if (current > severity || (current === severity && score(candidate) < score(baseline))) {
+      return "Persistent visual defect worsened at " + issue.targetSlotOrModule + ".";
+    }
+  }
   const regressed = (before: number, after: number) => before - after > 5 || (before >= floor && after < floor);
   for (const dimension of VisualCriticDimensionIdSchema.options) {
     const before = baseline.dimensionScores.find(d => d.dimension === dimension)?.score;
     const after = candidate.dimensionScores.find(d => d.dimension === dimension)?.score;
     if (before === undefined || after === undefined || regressed(before, after)) {
-      return reject(dimension + " missing or regressed (" + before + " -> " + after + ").");
+      return dimension + " missing or regressed (" + before + " -> " + after + ").";
     }
   }
-  if (regressed(baseline.minCriticalScore, candidate.minCriticalScore)) return reject("critical minimum regressed.");
-  return { adopt: true, reason: "Blind A/B preferred B with verified hard gates and no critical regression.", scoreDelta };
+  if (regressed(baseline.minCriticalScore, candidate.minCriticalScore)) return "critical minimum regressed.";
+  return undefined;
 }
 
 /**
@@ -693,6 +741,44 @@ export function resumeCreationJob(
     paused: false,
     pausedMs: (parsed.pausedMs ?? 0) + Math.max(0, Date.parse(updatedAt) - Date.parse(parsed.pausedAtIso ?? updatedAt)),
     pausedAtIso: undefined,
+    stageReceipts: nextStageReceipts,
+    updatedAt,
+  });
+}
+
+/**
+ * Explicitly re-enters `visual_review` after an unavailable or interrupted visual review
+ * without auto-retrying outbound requests or losing prior stage receipts.
+ */
+export function resumeVisualReview(
+  receipt: CreationJobReceipt,
+  params: { readonly now?: string } = {},
+): CreationJobReceipt {
+  const parsed = CreationJobReceiptSchema.parse(receipt);
+  if (!parsed.playabilityVerified || !parsed.checkpoint || parsed.deliverableRevision || parsed.paused) {
+    throw new Error("Visual review cannot be resumed for this creation job");
+  }
+  const updatedAt = timestamp(params.now);
+  const downtimeMs = Math.max(0, Date.parse(updatedAt) - Date.parse(parsed.endedAtIso ?? parsed.updatedAt));
+  const nextStageReceipts = (parsed.stageReceipts ?? []).map((entry) => {
+    if (entry.stage !== "visual-critic") return entry;
+    const { outcome: _outcome, unmetNote: _note, ...rest } = entry;
+    return StageExecutionReceiptSchema.parse({
+      ...rest,
+      status: "pending",
+      updatedAtIso: updatedAt,
+    });
+  });
+  assertHonestStageReceipts(nextStageReceipts);
+  return CreationJobReceiptSchema.parse({
+    ...parsed,
+    stage: "visual_review",
+    paused: false,
+    pausedMs: (parsed.pausedMs ?? 0) + downtimeMs,
+    pausedAtIso: undefined,
+    endedAtIso: undefined,
+    visualReviewStatus: "pending_visual_review",
+    unmetRequirements: parsed.unmetRequirements.filter(reason => reason !== "critic_unavailable"),
     stageReceipts: nextStageReceipts,
     updatedAt,
   });
@@ -1029,7 +1115,9 @@ export function recordCreationJobVisualCriticVerdict(
   const selectedDefects = selectTopVisualDefects(verdict);
   const reviewDefects = convertCriticDefectsToReviewDefects(verdict.defects, verdict.confidence);
   const machineGaps = creationMachineGaps(parsedReceipt);
-  const nextUnmet = boundedRequirements([...machineGaps, ...verdict.unmetUserRequirements]);
+  const nextUnmet = boundedRequirements([...machineGaps, ...openVisualTargets(verdict.coverage).map(t =>
+    [t.status === "defect" ? "需修正" : t.status === "unverifiable" ? "无法验证" : "未观察", t.quote, t.observation].join(" ")),
+    ...verdict.unmetUserRequirements]);
   const nextDraftRevision = options.activeDraftRevision ?? parsedReceipt.activeDraftRevision;
 
   // 1. Pending / unavailable critic: preserve active playable draft without faking pass.
@@ -1563,6 +1651,13 @@ export class CreationJobManager {
   async resumeJob(opts: CreationJobMutationGuard = {}): Promise<CreationJobReceipt | null> {
     return this.runGuardedMutation(
       (current) => resumeCreationJob(current, opts.now ? { now: opts.now } : {}),
+      opts,
+    );
+  }
+
+  async resumeVisualReview(opts: CreationJobMutationGuard = {}): Promise<CreationJobReceipt | null> {
+    return this.runGuardedMutation(
+      (current) => resumeVisualReview(current, opts.now ? { now: opts.now } : {}),
       opts,
     );
   }

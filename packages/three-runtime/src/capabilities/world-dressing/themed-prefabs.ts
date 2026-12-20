@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { appendPartRanges, type StaticPartRange } from "./static-prop-batching.js";
 import { createSeededRng } from "../../physics.js";
 
 export interface NeonColorway {
@@ -15,7 +16,7 @@ export const URBAN_NEON_THEMES: readonly NeonColorway[] = [
 ];
 
 export function mergePartGeometries(
-  parts: ReadonlyArray<{ readonly geo: THREE.BufferGeometry; readonly matrix?: THREE.Matrix4 }>,
+  parts: ReadonlyArray<{ readonly id?: string; readonly geo: THREE.BufferGeometry; readonly matrix?: THREE.Matrix4 }>,
 ): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
@@ -24,7 +25,8 @@ export function mergePartGeometries(
   const n = new THREE.Vector3();
   const nMat = new THREE.Matrix3();
 
-  for (const part of parts) {
+  const ranges: StaticPartRange[] = [];
+  for (const [index, part] of parts.entries()) {
     const nonIdx = part.geo.index ? part.geo.toNonIndexed() : part.geo;
     if (!nonIdx.getAttribute("normal")) nonIdx.computeVertexNormals();
     const posAttr = nonIdx.getAttribute("position");
@@ -32,7 +34,10 @@ export function mergePartGeometries(
     const uvAttr = nonIdx.getAttribute("uv");
     if (part.matrix) nMat.getNormalMatrix(part.matrix);
 
-    for (let i = 0; i < posAttr.count; i++) {
+    appendPartRanges(ranges, part.geo, part.id?.trim() || part.geo.name || String(index), positions.length / 3, posAttr.count);
+    const mirrored = part.matrix && part.matrix.determinant() < 0;
+    for (let k = 0; k < posAttr.count; k++) {
+      const i = mirrored && k % 3 ? k + (k % 3 === 1 ? 1 : -1) : k;
       v.set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i));
       n.set(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i));
       if (part.matrix) {
@@ -55,6 +60,7 @@ export function mergePartGeometries(
   merged.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   merged.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
   merged.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  merged.userData.pressmakeParts = ranges;
   merged.computeBoundingSphere();
   return merged;
 }

@@ -1527,6 +1527,98 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     expect(en.headline + en.unmetHint).not.toMatch(/errno|REVIEW_INSTRUCTIONS|critic_unavailable/);
   });
 
+  it("distinguishes timed-out, disconnected, busy, and interrupted visual reviews without leaking diagnostics", () => {
+    const cases = [
+      {
+        label: "timeout",
+        snapshot: makeDeepProgressFixture({
+          terminal: true, hasOwner: false, bestRevision: 1, visualDeliveryStatus: "pending_visual_review",
+          unmetRequirements: ["critic_unavailable"],
+          stageReceipts: [{
+            ...makeDeepProgressFixture().stageReceipts[0]!, stage: "visual-critic",
+            status: "skipped_unmet", outcome: "critic_unavailable",
+            unmetNote: 'critic_unavailable {"phase":"provider","errno":"ETIMEDOUT","elapsedMs":301200,"retryable":false}',
+          }],
+        }),
+        zhHeadline: "响应超时", enHeadline: "timed out",
+      },
+      {
+        label: "disconnect",
+        snapshot: makeDeepProgressFixture({
+          terminal: true, hasOwner: false, bestRevision: 1, visualDeliveryStatus: "pending_visual_review",
+          unmetRequirements: ["critic_unavailable"],
+          stageReceipts: [{
+            ...makeDeepProgressFixture().stageReceipts[0]!, stage: "visual-critic",
+            status: "skipped_unmet", outcome: "critic_unavailable",
+            unmetNote: 'critic_unavailable {"phase":"bridge","errno":"ECONNRESET","elapsedMs":12000,"retryable":false}',
+          }],
+        }),
+        zhHeadline: "连接中断", enHeadline: "disconnected",
+      },
+      {
+        label: "provider busy",
+        snapshot: makeDeepProgressFixture({
+          terminal: true, hasOwner: false, bestRevision: 1, visualDeliveryStatus: "pending_visual_review",
+          unmetRequirements: ["critic_unavailable"],
+          stageReceipts: [{
+            ...makeDeepProgressFixture().stageReceipts[0]!, stage: "visual-critic",
+            status: "skipped_unmet", outcome: "critic_unavailable",
+            unmetNote: 'critic_unavailable {"phase":"provider","errno":"HTTP_503","elapsedMs":5400,"retryable":true}',
+          }],
+        }),
+        zhHeadline: "暂时不可用", enHeadline: "temporarily unavailable",
+      },
+      {
+        label: "exhausted quota",
+        snapshot: makeDeepProgressFixture({
+          terminal: true, hasOwner: false, bestRevision: 1, visualDeliveryStatus: "pending_visual_review",
+          unmetRequirements: ["critic_unavailable"],
+          stageReceipts: [{
+            ...makeDeepProgressFixture().stageReceipts[0]!, stage: "visual-critic",
+            status: "skipped_unmet", outcome: "critic_unavailable",
+            unmetNote: 'critic_unavailable {"phase":"provider","errno":"QUOTA_EXCEEDED","elapsedMs":4200,"retryable":false}',
+          }],
+        }),
+        zhHeadline: "额度已用尽", enHeadline: "quota exhausted",
+      },
+      {
+        label: "interrupted before ledger commit",
+        snapshot: makeDeepProgressFixture({
+          terminal: false, hasOwner: false, paused: false, resumable: true, bestRevision: 1,
+          visualDeliveryStatus: "pending_visual_review", unmetRequirements: [],
+          stageReceipts: [{ ...makeDeepProgressFixture().stageReceipts[0]!, stage: "visual-critic",
+            status: "completed", outcome: "visual_passed" }],
+        }),
+        zhHeadline: "已中断", enHeadline: "interrupted",
+      },
+      {
+        label: "interrupted on reopen",
+        snapshot: makeDeepProgressFixture({
+          terminal: false, hasOwner: false, paused: false, bestRevision: 1, visualDeliveryStatus: "pending_visual_review",
+          unmetRequirements: [],
+          stageReceipts: [{
+            ...makeDeepProgressFixture().stageReceipts[0]!, stage: "visual-critic",
+            status: "running",
+          }],
+        }),
+        zhHeadline: "已中断", enHeadline: "interrupted",
+      },
+    ];
+    for (const entry of cases) {
+      setActiveWorkbenchLocale("zh-CN");
+      const zh = projectDeepStageTimelinePresentation(entry.snapshot);
+      expect(zh.headline, entry.label).toContain(entry.zhHeadline);
+      expect(zh.headline, entry.label).not.toContain("已取消");
+      expect(zh.headline + (zh.unmetHint ?? ""), entry.label).not.toMatch(/ETIMEDOUT|ECONNRESET|HTTP_503|critic_unavailable|errno/);
+      setActiveWorkbenchLocale("en-US");
+      const en = projectDeepStageTimelinePresentation(entry.snapshot);
+      expect(en.headline, entry.label).toContain(entry.enHeadline);
+      expect(en.headline, entry.label).not.toMatch(/cancel/i);
+      expect(en.headline + (en.unmetHint ?? ""), entry.label).not.toMatch(/ETIMEDOUT|ECONNRESET|HTTP_503|critic_unavailable|errno/);
+    }
+    setActiveWorkbenchLocale("zh-CN");
+  });
+
   it("shows a stage-limit headline rather than cancelled when bootstrap stops with budget_exhausted", () => {
     const snapshot = makeDeepProgressFixture({
       terminal: true,
@@ -2397,6 +2489,43 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     expect(resumeCreationJob).toHaveBeenCalledExactlyOnceWith({
       projectId: snap.project.projectId, projectSessionId: snap.projectSessionId,
       jobId: "saved-job", retryRunId: "failed-run",
+    });
+  });
+
+  it("allows explicit single-flight visual review recovery only under current project authorization", async () => {
+    const snap = makeSnapshot([1], 1);
+    const resumeCreationJob = vi.fn(async () => ({ ok: true, paused: false }));
+    const turns = createTurnController({
+      dom: {}, stage: {},
+      desktop: { resumeCreationJob },
+      state: { project: { snapshot: snap }, turn: { activeTurnToken: null } },
+      stream: { settleRevision: vi.fn() },
+      settings: { t: (key: string) => key },
+      shell: { isAnyWriteRunning: () => false, isSyncPendingSnapshot: () => false,
+        isCurrentWorkspaceRevision: () => true, showToast: vi.fn() },
+    } as never);
+    const timedOutReview = makeDeepProgressFixture({
+      jobId: "review-job", terminal: true, hasOwner: false, paused: false, resumable: false,
+      bestRevision: 1, visualDeliveryStatus: "pending_visual_review", activeAssetJobs: [],
+      stageReceipts: [{
+        ...makeDeepProgressFixture().stageReceipts[0]!, stage: "visual-critic",
+        status: "skipped_unmet", outcome: "critic_unavailable",
+        unmetNote: 'critic_unavailable {"phase":"provider","errno":"ETIMEDOUT","elapsedMs":300500,"retryable":false}',
+      }],
+    });
+    turns.applyExternalStageProgress(timedOutReview);
+    await turns.resumeDeepCreation("review-job");
+    turns.applyExternalStageProgress({ ...timedOutReview, resumable: true, casVersion: 999 });
+    await turns.resumeDeepCreation("review-job");
+    turns.applyExternalStageProgress({ ...timedOutReview, resumable: true, evidenceId: "wrong-evidence" });
+    await turns.resumeDeepCreation("review-job");
+    expect(resumeCreationJob).not.toHaveBeenCalled();
+
+    turns.applyExternalStageProgress({ ...timedOutReview, resumable: true });
+    await Promise.all([turns.resumeDeepCreation("review-job"), turns.resumeDeepCreation("review-job")]);
+    expect(resumeCreationJob).toHaveBeenCalledExactlyOnceWith({
+      projectId: snap.project.projectId, projectSessionId: snap.projectSessionId,
+      jobId: "review-job",
     });
   });
 

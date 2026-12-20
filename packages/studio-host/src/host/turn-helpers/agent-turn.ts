@@ -20,8 +20,11 @@ import {
   readCreatorMediaLimits,
   creatorMediaPolicy,
   mediaBlocked,
+  scopeMediaGuidance,
   UserPromptImageAttachmentSchema,
   type CreatorMediaPolicy,
+  type MediaOperationKind,
+  type ProjectMeta,
   type VisualReviewEvidenceManifest,
   truncateCreationDiagnostic,
   type AiRepairFeedback,
@@ -40,6 +43,7 @@ import {
   type StageModelAssignment,
   type TargetedRefinementPlan,
   type TargetedRefinementStopReason,
+  type VisualCriticDefect,
   type VisualCriticPairwiseResult,
   type VisualCriticVerdict,
 } from "@pressmake/protocol";
@@ -56,6 +60,7 @@ import {
   sanitizeLocalPathsForStorage,
   sanitizeVisibleErrorMessage,
   withExclusiveWorkspaceLock,
+  type LoadedSkillEntry,
   type ResolveInvokedSkillsOptions,
   type TurnExecutionResult,
   type AuthorWrite,
@@ -85,10 +90,15 @@ import {
   type BlindVisualCriticFrame,
   type VisualCriticModelAdapter,
 } from "../../verification/visual-critic.js";
-import { startIterationPlan, observeIteration, iterationBrief } from "../../director/iteration-plan.js";
-import { experienceReviewOptions, readExperience, supplementControlReview, appendExperienceImages, type CheckedExperience } from "./experience-review.js";
+import {
+  mergeAdoptedVisualCoverage,
+  summarizeCandidateActionEvidence,
+} from "../../verification/visual-coverage.js";
+import { startIterationPlan, observeIteration, iterationBrief, VISUAL_ACTION_GUIDANCE } from "../../director/iteration-plan.js";
+import { readSourceExperience, supplementActionDiagnostics } from "./action-diagnostics.js";
+import { experienceReviewOptions, supplementControlReview, appendExperienceImages, type CheckedExperience } from "./experience-review.js";
 import { buildAssetReview } from "./asset-review.js";
-import { confirmAuthorRun, criticReceipt } from "./creation-metering.js";
+import { confirmAuthorRun, criticReceipt, type MeteredVisualCriticAdapter } from "./creation-metering.js";
 import { sealRefinementDraft, type RefinementDraft } from "./refinement-draft.js";
 import {
   findNewLightingGap,
@@ -99,10 +109,12 @@ import {
 import {
   assessRefinementPerformance,
   decideAfterCandidateReview,
+  decideOnPairwiseComparisonFailure,
   decideOnVerificationFailure,
   evaluateExplicitFrameRateGaps,
   performancePreserved,
   selectNextRefinementStep,
+  type RejectedReview,
   type StageExecutionOutcome,
 } from "./refinement-decision.js";
 import { refinementTools } from "./refinement-tools.js";
@@ -238,6 +250,10 @@ export function registerVisualCriticForProject(
 export function unregisterVisualCriticForProject(projectId: string): void {
   visualCriticConfigByProject.delete(projectId);
   setProjectVisualCriticAdapter(projectId, undefined);
+}
+
+export function hasRegisteredVisualCritic(projectId: string): boolean {
+  return Boolean(visualCriticConfigByProject.get(projectId)?.visualCriticAdapter);
 }
 
 const SKIP_REFINEMENT_SYNC_NAMES = new Set([".pressmake", ".git", "node_modules"]);
@@ -982,7 +998,8 @@ export async function submitAgentTurnOp(
                 proofSource.testSuiteVersion === profile.expectedSuiteVersion &&
                 proofSource.profileFingerprint === canonicalProfileFingerprint(freezeProfile) &&
                 await relocateVerifiedPlaytestEvidence(proofSource, evidenceOutDir, ctx.store.storeRoot,
-                  { profile: freezeProfile, signal, currentReview });
+                  { profile: freezeProfile, signal, sourceRev: preparedSource,
+                    currentReview: () => experienceReviewOptions(ctx, design).experienceReviewRequest });
               if (proof && hasPlayableCheckpointEvidence(proof)) {
                 await ctx.store.saveEvidenceBundleImmutable(proof);
                 await ctx.store.verifyWorkspaceMatchesSourceRev(ctx.canonicalWorkspaceDir, currentBase.sourceRev);
@@ -1147,6 +1164,9 @@ export async function submitAgentTurnOp(
             const iteration = stageState.current?.manager.getReceipt().iterationPlan;
             if (iteration && isBlankOriginalCreate && !input.repairFeedback) {
               stageInput.userPrompt += "\n" + iterationBrief(iteration);
+            } else if (isBlankOriginalCreate && stageState.current && !input.repairFeedback &&
+                stageState.current.depthMode !== "fast-prototype") {
+              stageInput.userPrompt += "\n" + VISUAL_ACTION_GUIDANCE;
             }
             if (req.resumeCandidateBaseline && req.resumeFromCandidateSourceRev && stageState.current) {
               const previous = ctx.ledger.getCreationPointers(ctx.project.projectId, req.resumeCandidateBaseline.attemptId).playableCheckpoint;
@@ -1363,11 +1383,13 @@ export async function submitAgentTurnOp(
                 origEvidenceDir: pinned.evidenceDir,
                 evidence: structuredClone(pinned.evidence),
               };
+              const pinnedDesign = await readDesignConstraintsFromSourceRev(ctx.store, pinned.sourceRev);
               const relocated = await relocateVerifiedPlaytestEvidence(
                 cachedFrozen,
                 reuseReq.evidenceOutDir,
                 reuseReq.evidenceBaseDir,
-                { profile: reuseReq.profile, signal: pinned.grant, currentReview },
+                { profile: reuseReq.profile, signal: pinned.grant, sourceRev: pinned.sourceRev,
+                  currentReview: () => experienceReviewOptions(ctx, pinnedDesign).experienceReviewRequest },
               );
               if (reuseReq.signal?.aborted || pinned.grant.aborted || abortController.signal.aborted) return null;
               if (relocated && hasPlayableCheckpointEvidence(relocated)) {
@@ -1397,7 +1419,9 @@ export async function submitAgentTurnOp(
             });
             return null;
           }
-          return evidenceCache.tryReuseVerifiedEvidence({ ...reuseReq, preparedSourceDigest: formalSourceRev });
+          const design = await readDesignConstraintsFromSourceRev(ctx.store, formalSourceRev);
+          return evidenceCache.tryReuseVerifiedEvidence({ ...reuseReq, preparedSourceDigest: formalSourceRev,
+            currentReview: () => experienceReviewOptions(ctx, design).experienceReviewRequest });
         },
         ...(isBlankOriginalCreate ? { originalRequest: originalCreateRequest } : {}),
         skills: toCodingSkills(skills),
@@ -1588,6 +1612,8 @@ export async function submitAgentTurnOp(
 
 type ReviewOptions = Parameters<typeof submitAgentTurnOp>[2] & {
   retryRunId?: string;
+  explicitResume?: boolean;
+  coldReopen?: boolean;
   authorSummary?: string;
   referenceImages?: SubmitAgentTurnRequest["userAttachments"];
   selectedObject?: SubmitAgentTurnRequest["selectedObject"];
@@ -1653,9 +1679,45 @@ export function refinementAttachments(frames: readonly BlindVisualCriticFrame[],
   };
 }
 
+export function buildRefinementSystemPrompt(params: {
+  readonly originalPrompt: string;
+  readonly selectedDefects: readonly Pick<VisualCriticDefect, "targetSlotOrModule" | "observedProblem">[];
+  readonly loadedSkills: readonly LoadedSkillEntry[];
+  readonly project: ProjectMeta;
+  readonly mediaPolicy: CreatorMediaPolicy;
+  readonly blockedMediaKinds: readonly MediaOperationKind[];
+  readonly artDirectionHint?: string;
+}): string {
+  const invokedSkills = resolveInvokedSkills(
+    [
+      params.originalPrompt,
+      ...params.selectedDefects.map(d => `${d.targetSlotOrModule}: ${d.observedProblem}`),
+    ].filter(Boolean).join("\n"),
+    params.loadedSkills,
+    { ...params.project, mediaPolicy: params.mediaPolicy },
+    {
+      creatorPrompt: params.originalPrompt,
+      projectCreatorRequest: params.originalPrompt,
+      turnKind: "edit",
+      toolSurface: "unified",
+      ...(params.artDirectionHint ? { artDirectionHint: params.artDirectionHint } : {}),
+    },
+  );
+  const scopedSkillsBlock = scopeMediaGuidance(
+    invokedSkills.block,
+    params.blockedMediaKinds,
+    params.mediaPolicy,
+  ).trim();
+  const header = [
+    "Refine the whole candidate as needed. Keep gameplay, controls, constraints and performance intact. Do not publish.",
+    formatCreatorMediaLimits([], params.mediaPolicy),
+  ].filter(Boolean).join("\n");
+  return [header, scopedSkillsBlock].filter(Boolean).join("\n\n");
+}
+
 async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSession, manager: CreationJobManager,
   input: AgentTurnTargetedRefinementContext, draft: RefinementDraft | undefined, assignments: ReviewOptions | undefined,
-  authorBaseline: { experience: CheckedExperience | undefined }, assets: ReturnType<typeof createStagedAssetProducer>, remaining: () => number,
+  authorBaseline: { experience: CheckedExperience | undefined; checkedActions?: boolean }, assets: ReturnType<typeof createStagedAssetProducer>, remaining: () => number,
   requiresDualViewport: boolean, current: () => boolean, onStageReceipt: (receipt: StageExecutionReceipt) => void,
   onFailure: (workspace: string, error: unknown) => Promise<void>) {
   const { baselineRevision, baselineVerdict, baselineEvidence, plan, signal } = input;
@@ -1688,7 +1750,18 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
     const mediaPolicy = projectMediaPolicy(receipt.originalPrompt, ctx.project.mediaPolicy ?? receipt.mediaPolicy);
     const { blocked, proceduralArtOnly } = readCreatorMediaLimits("", mediaPolicy);
     const design = await readDesignConstraintsFromSourceRev(ctx.store, resumeSource);
-    const skills = toCodingSkills(await host.listSkillsForProject(ctx));
+    const loadedSkills = await host.listSkillsForProject(ctx);
+    const skills = toCodingSkills(loadedSkills);
+    const artDirectionHint = formatArtDirectionHint(design?.artDirection);
+    const refinementSystemPrompt = buildRefinementSystemPrompt({
+      originalPrompt: receipt.originalPrompt,
+      selectedDefects: selected,
+      loadedSkills,
+      project: ctx.project,
+      mediaPolicy,
+      blockedMediaKinds: blocked,
+      ...(artDirectionHint ? { artDirectionHint } : {}),
+    });
     const source = await ctx.store.openSourceSnapshot(resumeSource);
     const files = source.files.map(f => f.path)
       .filter(name => /\.(?:[cm]?[jt]sx?|json|css|html|gd|godot|tscn|gdshader|glsl|wgsl|py|blend|svg)$/i.test(name));
@@ -1705,9 +1778,26 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
     // screenshot against a replacement draft or a newly restricted media policy.
     const stageScreenshotDataUrl = !draft && !mediaBlocked(mediaPolicy, "reference") && !mediaBlocked(mediaPolicy, "user")
       ? assignments?.stageScreenshotDataUrl : undefined;
+    if (!draft && baselineEvidence && !authorBaseline.checkedActions &&
+        baselineVerdict.coverage?.items.some(t => t.kind === "action" && t.status === "unobserved")) {
+      authorBaseline.checkedActions = true;
+      const authorized = () => current() && remaining() > 0;
+      try {
+        authorBaseline.experience = await supplementActionDiagnostics(host, ctx, rev, baselineEvidence, design,
+          authorBaseline.experience, signal, authorized);
+      } catch {
+        // This local replay is advisory only. The missing evidence stays open.
+        signal.throwIfAborted();
+      }
+      if (!authorized()) throw new LedgerConflictError("Action diagnostic grant expired");
+    }
     const review = await buildAssetReview({
       sourceRev: resumeSource, artifactDigestHex: baselineVerdict.artifactDigestHex,
       evidence: baselineEvidence, evidenceDir: ctx.store.evidenceDir, signal, manifest,
+      experience: draft ? draft.experience : authorBaseline.experience,
+      coverage: baselineVerdict.coverage,
+      actionTargets: baselineVerdict.coverage?.items.filter(t => (t.kind === "action" || t.during) && t.status !== "seen").map(t => t.during ?? t.quote),
+      problemDigests: baselineVerdict.coverage?.items.filter(t => t.status === "defect").flatMap(t => t.digests),
       frames, userAttachments, models: models?.models, targets: selected.map(d => d.targetSlotOrModule),
       visualDirection: design?.visualDirection, artDirection: design?.artDirection,
       selectedObject: draft ? undefined : assignments?.selectedObject, stageScreenshotDataUrl,
@@ -1726,8 +1816,11 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
       if (!authorized()) throw new LedgerConflictError("Refinement grant expired");
     }
     const experience = draft ? draft.experience : authorBaseline.experience;
-    const replay = experience?.artifactDigestHex === baselineVerdict.artifactDigestHex
-      ? appendExperienceImages(experience, userAttachments, frames) : undefined;
+    const append: (checked: CheckedExperience, images: typeof userAttachments, originals: readonly BlindVisualCriticFrame[],
+      priorityActionIds: readonly string[]) => ReturnType<typeof appendExperienceImages> = appendExperienceImages;
+    const replay = experience?.artifactDigestHex === baselineVerdict.artifactDigestHex &&
+      (!experience.sourceRev || experience.sourceRev === resumeSource)
+      ? append(experience, userAttachments, frames, review.priorityActionIds) : undefined;
     const prompt = buildRefinementTurnPrompt({
       engineId: ctx.project.engineId, brief: receipt.originalPrompt, constraints: receipt.hardConstraints,
       defects: selected, shots, references,
@@ -1747,6 +1840,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
           ? { iterationPlan: receipt.iterationPlan } : {}),
         ...(models ?? {}),
         assetReview: review.handoff,
+        requirements: baselineVerdict.coverage?.items,
         ...(replay ? { experience: replay } : {}),
         keyFiles: files.slice(0, 96), availableSkills: skills.map(skill => skill.slug),
         unmetRequirements: baselineVerdict.unmetUserRequirements,
@@ -1812,10 +1906,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
           ...(blocked.length ? { blockedMediaKinds: blocked } : {}),
           ...(repairFeedback ? { repairFeedback } : {}),
           userPrompt,
-          systemPrompt: [
-            "Refine the whole candidate as needed. Keep gameplay, controls, constraints and performance intact. Do not publish.",
-            formatCreatorMediaLimits([], mediaPolicy),
-          ].filter(Boolean).join("\n"),
+          systemPrompt: refinementSystemPrompt,
           stageRouting: { ...blenderContext, stage: "targeted-refinement", isolatedRefinement: true, depthMode, jobId: receipt.jobId,
             ...(mediaScope ? { mediaScope } : {}),
             mediaBudgetAvailable: receipt.budget?.maxCostUsd === undefined ||
@@ -1905,9 +1996,22 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
   // establish that an interrupted author never reached the provider.
   if (!turnOpts?.retryRunId && receipt.stageReceipts?.some(stage => stage.stage === "targeted-refinement" &&
       (stage.status === "running" || stage.status === "failed" || stage.status === "cancelled"))) return;
+  // Never auto-resend a visual review that was already in flight or ended unsuccessfully on cold reopen.
+  if (!turnOpts?.explicitResume && !turnOpts?.retryRunId && receipt.stageReceipts?.some(stage => stage.stage === "visual-critic" &&
+      (stage.status === "running" || stage.status === "skipped_unmet" || stage.status === "failed" || stage.status === "cancelled" ||
+       (turnOpts?.coldReopen && receipt.stage === "visual_review" && stage.status === "pending")))) return;
   if (!checkpoint || receipt.paused || ctx.backgroundReview ||
       receipt.projectId !== ctx.project.projectId || host.getActiveProject() !== ctx) return;
   const projectId = receipt.projectId;
+  const completedReview = turnOpts?.coldReopen && receipt.stageReceipts?.some(stage =>
+    stage.stage === "visual-critic" && stage.status === "completed");
+  if (completedReview) {
+    // The stage receipt is written before the evidence transaction. A crash
+    // in between is still an outbound request, never a fresh authorization.
+    const revision = ctx.ledger.getRevision(projectId, checkpoint.revision);
+    const saved = revision && ctx.ledger.getEvidence(revision.evidenceId)?.visualCriticVerdict;
+    if (!saved || saved.decision === "pending_visual_review" || saved.artifactDigestHex !== checkpoint.artifactDigestHex) return;
+  }
   if (isTerminalCreationJob(receipt)) {
     if (!isLegacySingleReviewStop(receipt)) return;
     const revision = ctx.ledger.getRevision(projectId, checkpoint.revision);
@@ -1918,7 +2022,10 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
   const sessionId = ctx.projectSessionId;
   const workerEpoch = ctx.ledger.getProjectSyncState(projectId)?.workerEpoch;
   const permissions = mediaPermissionDigest(ctx.project.mediaPolicy);
-  if (workerEpoch === undefined) return;
+  const hasPermission = () => permissions === mediaPermissionDigest(ctx.project.mediaPolicy) &&
+    permissions === mediaPermissionDigest(ctx.ledger.getProject(projectId)?.mediaPolicy);
+  if (workerEpoch === undefined || !hasPermission() ||
+      ((turnOpts?.explicitResume || turnOpts?.coldReopen) && permissions !== mediaPermissionDigest(receipt.mediaPolicy))) return;
   const controller = new AbortController();
   const settled = host.trackProjectWrite(ctx, undefined, async abortController => {
     const cancel = () => abortController.abort(controller.signal.reason);
@@ -1930,9 +2037,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
       assignments: Object.values(turnOpts?.stageRouting?.stageAssignments ?? {}) });
     router.resumeFromReceipt(receipt);
     const previousCost = receipt.stageReceipts?.find(r => r.stage === "targeted-refinement")?.estimatedCostUsd ?? 0;
+    const previousCriticCost = receipt.stageReceipts?.find(r => r.stage === "visual-critic")?.estimatedCostUsd ?? 0;
     let spent = previousCost;
+    let criticCostUsd = previousCriticCost;
     const remaining = () => router.remainingBudgetMs(creationElapsedMs(ownedJob.getReceipt()),
-      (receipt.totalEstimatedCostUsd ?? 0) - previousCost + spent);
+      (receipt.totalEstimatedCostUsd ?? 0) - previousCost - previousCriticCost + spent + criticCostUsd);
     const entry: ActiveCreationJobEntry = { manager: ownedJob, router, attemptId: checkpoint.attemptId,
       pauseRequested: false, startedAtMs: Date.now(), waitingFor: "frames", ...(owner ? { owner } : {}) };
     const owns = (revision: number, casVersion: number, digest: string) => {
@@ -1952,7 +2061,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
       timeout = setTimeout(() => {
         const costHit =
           router.budget.maxCostUsd !== undefined &&
-          (receipt.totalEstimatedCostUsd ?? 0) - previousCost + spent >= router.budget.maxCostUsd;
+          (receipt.totalEstimatedCostUsd ?? 0) - previousCost - previousCriticCost + spent + criticCostUsd >= router.budget.maxCostUsd;
         const err = new Error(costHit ? "Cost budget reached" : "Creation budget exhausted");
         (err as { code?: string }).code = costHit ? "COST_BUDGET_EXHAUSTED" : "TIME_BUDGET_EXHAUSTED";
         abortController.abort(err);
@@ -1971,7 +2080,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
     const canWriteCreationJobForAttempt = (_id: string, guard: { committedRevision: number; expectedPublishedCasVersion: number }) => {
       const best = ownedJob.getReceipt().checkpoint!;
       return !abortController.signal.aborted && !entry.pauseRequested &&
-        owns(guard.committedRevision, guard.expectedPublishedCasVersion, best.artifactDigestHex);
+        hasPermission() && owns(guard.committedRevision, guard.expectedPublishedCasVersion, best.artifactDigestHex);
     };
     const commitGuard = { committedRevision: checkpoint.revision, expectedPublishedCasVersion: checkpoint.casVersion };
     const originalCreateRequest = receipt.originalPrompt;
@@ -2001,6 +2110,27 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
     let reusedReview: VisualCriticVerdict | undefined;
     let modelId = "unavailable";
     let providerId = "visual-critic";
+    let criticInputTokens = priorReview?.inputTokens ?? 0;
+    let criticOutputTokens = priorReview?.outputTokens ?? 0;
+    let criticProviderId: string | undefined = priorReview?.actualProviderId;
+    let criticModelId: string | undefined = priorReview?.actualModelId;
+    let activeCriticAdapter: MeteredVisualCriticAdapter | undefined;
+    const drainCriticUsage = () => {
+      const drained = activeCriticAdapter?.drainReviewUsage?.() ?? [];
+      for (const usage of drained) {
+        criticInputTokens += usage.inputTokens;
+        criticOutputTokens += usage.outputTokens;
+        criticCostUsd = Number((criticCostUsd + usage.costUsd).toFixed(6));
+        if (usage.providerId) criticProviderId = usage.providerId;
+        if (usage.modelId) criticModelId = usage.modelId;
+        ctx.ledger.recordCost({
+          entryId: randomUUID(), attemptId: checkpoint.attemptId, projectId, category: "llm",
+          provider: usage.providerId, model: usage.modelId, costUsd: usage.costUsd,
+          inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+          succeeded: usage.succeeded, createdAt: usage.recordedAtIso,
+        });
+      }
+    };
     let completed = false;
     let fallbackVerdict: VisualCriticVerdict | undefined;
     let loopStopReason: TargetedRefinementStopReason | undefined;
@@ -2010,8 +2140,17 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
         savedRun = true;
       }
       const next: StageExecutionReceipt = {
-        stage, status, assignedModelId: modelId, assignedProviderId: providerId,
-        ...(stage === "visual-critic" && status === "completed" ? { actualModelId: modelId, actualProviderId: providerId } : {}),
+        stage, status, assignedModelId: modelId,
+        assignedProviderId: stage === "visual-critic" && criticProviderId ? criticProviderId : providerId,
+        ...(stage === "visual-critic" && status === "completed" ? {
+          actualModelId: criticModelId ?? modelId,
+          actualProviderId: criticProviderId ?? providerId,
+        } : {}),
+        ...(stage === "visual-critic" && (criticInputTokens > 0 || criticOutputTokens > 0 || criticCostUsd > 0) ? {
+          inputTokens: criticInputTokens,
+          outputTokens: criticOutputTokens,
+          ...(criticCostUsd > 0 ? { estimatedCostUsd: criticCostUsd } : {}),
+        } : {}),
         ...(authorReceipt ? {
           attemptId: authorReceipt.attemptId, runId: authorReceipt.runId,
           ...(authorReceipt.refinementDispatch ? { refinementDispatch: authorReceipt.refinementDispatch } : {}),
@@ -2055,6 +2194,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
         host.visualCriticAdapter;
       const criticAdapter = adapter?.bindReview?.({ projectId, projectSessionId: sessionId, jobId: receipt.jobId,
         revision: checkpoint.revision, artifactDigestHex: checkpoint.artifactDigestHex }) ?? adapter;
+      activeCriticAdapter = criticAdapter as MeteredVisualCriticAdapter | undefined;
       modelId = criticAdapter?.modelId ?? "unavailable";
       const onTargetedRefinementRound: AgentTurnVisualCriticConfig["onTargetedRefinementRound"] =
         turnOpts?.onTargetedRefinementRound ??
@@ -2104,6 +2244,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             expectedCasVersion: params.expectedCasVersion,
             expectedPreviewRevision: params.revision,
             expectedArtifactDigestHex: params.expectedArtifactDigestHex,
+            ...(params.revision === rev.revision ? { expectedEvidenceId: rev.evidenceId } : {}),
             ...(turnOpts?.retryRunId && params.revision === rev.revision ? { retryEvidenceId: rev.evidenceId } : {}),
             verdict: params.verdict,
           });
@@ -2158,17 +2299,38 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           });
         } else {
           entry.waitingFor = "review";
-          const readCurrentExperience = (ev: PlaytestEvidence, root: string) =>
-            readExperience(ev, root, experienceReviewOptions(ctx).experienceReviewRequest, abortController.signal);
+          const readCurrentExperience = async (ev: PlaytestEvidence, root: string, sourceRev: string) => {
+            const design = await readDesignConstraintsFromSourceRev(ctx.store, sourceRev);
+            const experience = await readSourceExperience(ev, root, experienceReviewOptions(ctx, design).experienceReviewRequest,
+              abortController.signal, sourceRev);
+            return { experience, catalog: design?.actionProbes?.map(p => ({
+              quote: p.action, mode: p.mode ?? "motion", views: ev.environments.flatMap(env => p[env.viewportId] ? [env.viewportId] : []),
+            })) };
+          };
+          const reviewIntent = (sourceRev: string, catalog: Awaited<ReturnType<typeof readCurrentExperience>>["catalog"],
+            previous?: VisualCriticVerdict,
+            ownsRevision = () => canWriteCreationJobForAttempt(res.attemptId, commitGuard)) => {
+            const current = () => Boolean(remaining()) && !entry.pauseRequested &&
+              permissions === mediaPermissionDigest(ctx.project.mediaPolicy) && ownsRevision();
+            return receipt.depthMode === "fast-prototype" ? {} : { intent: {
+              sourceRev, catalog, approved: receipt.iterationPlan?.approvedVisualSources,
+              current, authorized: current,
+              retained: previous?.coverage?.items ?? receipt.iterationPlan?.visualTargets,
+            } };
+          };
           failureOutcome = "evidence_invalid";
-          const baselineExperience = committedEvidence && await readCurrentExperience(committedEvidence, ctx.store.storeRoot);
+          const baselineReview = committedEvidence && await readCurrentExperience(committedEvidence, ctx.store.storeRoot, rev.sourceRev);
+          const baselineExperience = baselineReview?.experience;
           if (!canWriteCreationJobForAttempt(res.attemptId, commitGuard) || !remaining() ||
               permissions !== mediaPermissionDigest(ctx.project.mediaPolicy)) return;
           failureOutcome = "critic_unavailable";
           const saved = committedEvidence?.visualCriticVerdict;
+          if (turnOpts?.explicitResume) await verifyRetrySource(ctx, rev.sourceRev, abortController.signal);
           const assess = () => evaluateBlindVisualCritic({
+            ...(completedReview ? { reuseOnly: true } : {}),
             ...(saved && receipt.latestCriticVerdictHash === sha256Hex(canonicalJson(saved)) ? { savedVerdict: saved } : {}),
             manifest: baselineManifest,
+            ...reviewIntent(rev.sourceRev, baselineReview?.catalog),
             ...(baselineExperience ? { experience: baselineExperience } : {}),
             evidenceBaseDir: ctx.store.storeRoot,
             fallbackEvidenceDir: ctx.store.evidenceDir,
@@ -2181,8 +2343,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
 
           const criticStarted = Date.now();
           const approved = saved?.decision === "visual_passed" && committedEvidence?.visualDeliveryStatus === "visual_passed"
-            ? ctx.ledger.getVerifiedVisualCriticEvidenceForDigest(projectId, checkpoint.artifactDigestHex) : null;
-          const baselineRequest: ReturnType<typeof assess> = approved && approved.evidence.evidenceId === committedEvidence?.evidenceId
+            ? ctx.ledger.getVerifiedVisualCriticEvidenceForDigest(projectId, checkpoint.artifactDigestHex, rev.sourceRev) : null;
+          const baselineRequest: ReturnType<typeof assess> = receipt.depthMode === "fast-prototype" && approved && approved.evidence.evidenceId === committedEvidence?.evidenceId
             ? Promise.resolve({ verdict: approved.verdict, reusedVerdict: true, gatePassed: true, gateReasons: [], overriddenByHost: false })
             : assess();
           if (head && !resumable && canCompareAB && permissions === mediaPermissionDigest(ctx.project.mediaPolicy)) {
@@ -2204,10 +2366,12 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             void headCapture.catch(() => {});
           }
           let baselineEval = await baselineRequest;
-          if (baselineEval.diagnostic?.retryable && !abortController.signal.aborted && !entry.pauseRequested &&
+          drainCriticUsage();
+          if (!completedReview && baselineEval.diagnostic?.retryable && !abortController.signal.aborted && !entry.pauseRequested &&
               remaining() && permissions === mediaPermissionDigest(ctx.project.mediaPolicy) &&
               canWriteCreationJobForAttempt(res.attemptId, commitGuard)) {
             baselineEval = await assess();
+            drainCriticUsage();
           }
 
           const timing = new CreationTimer();
@@ -2251,8 +2415,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           // Final publication runs in its own writer; keep its lease bound to the
           // original working head and media policy permissions throughout the review.
           const reviewCurrent = () =>
-            permissions === mediaPermissionDigest(ctx.project.mediaPolicy) &&
-            (!turnOpts?.retryRunId || permissions === mediaPermissionDigest(ctx.ledger.getProject(projectId)?.mediaPolicy)) &&
+            hasPermission() &&
             (!head ||
               bestRevision !== checkpoint.revision ||
               ctx.ledger.workingHeadForReview(projectId, checkpoint.attemptId, rev, bestCasVersion) === head);
@@ -2360,7 +2523,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             let pendingHead: string | null = compareHead ? head : null;
             // A rejected round may return to this exact artifact. Retain its
             // supplemental advice only for authors, outside the blind packet.
-            const authorBaseline = { experience: baselineExperience };
+            let comparisonExperience = baselineExperience;
+            let authorBaseline = { experience: baselineExperience };
             let completedAuthorRounds = receipt.refinementRoundsCompleted ?? 0;
             while (true) {
               const step = selectNextRefinementStep({
@@ -2857,11 +3021,13 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 pulse();
                 const comparisonStarted = Date.now();
                 failureOutcome = "evidence_invalid";
-                const candidateExperience = await readCurrentExperience(capturedCandidate.evidence, capturedCandidate.evidenceBaseDir);
+                const { experience: candidateExperience, catalog } = await readCurrentExperience(
+                  capturedCandidate.evidence, capturedCandidate.evidenceBaseDir, expectedSourceRev);
                 if (!makeGuard() || !remaining()) break;
                 failureOutcome = "critic_unavailable";
                 const candEval = await evaluateBlindVisualCritic({
                   manifest: candManifest,
+                  ...reviewIntent(expectedSourceRev, catalog, feedback, makeGuard),
                   ...(candidateExperience ? { experience: candidateExperience } : {}),
                   evidenceBaseDir: capturedCandidate.evidenceBaseDir,
                   fallbackEvidenceDir: capturedCandidate.evidenceDir,
@@ -2871,6 +3037,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   adapter: criticAdapter,
                   signal: abortController.signal,
                 });
+                drainCriticUsage();
 
                 if (!makeGuard() || !remaining()) break;
                 if (reviewSource) {
@@ -2906,9 +3073,37 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   ? VisualCriticVerdictSchema.parse({ ...candEval.verdict, decision: "needs_targeted_refinement",
                       reportedDecision: "visual_passed", normalizationReason: "gate_failed" })
                   : candEval.verdict;
+                const rejectReview = async (decision: RejectedReview) => {
+                  await rejectCandidate(decision.reason, decision.outcome);
+                  if (!decision.recordInHistory) return;
+                  if (step.consumesAuthorRound) completedAuthorRounds = authorRound;
+                  history.splice(0, history.length, ...decision.nextHistory);
+                  loopStopReason = decision.action === "reject_and_stop" ? decision.stopReason : undefined;
+                  await withProjectLock(async () => {
+                    if (!makeGuard()) throw new LedgerConflictError("Refinement baseline changed");
+                    // Advancing the round changes the pause fingerprint. Carry only
+                    // the already-authorized draft, never the rejected source or its grants.
+                    const prior = ownedJob.getReceipt();
+                    const retain = decision.action === "reject_and_continue" && resumable &&
+                      resumable.draft === draft && resumable.scope === feedbackScope(prior);
+                    await ownedJob.checkpoint({
+                      refinementRoundsCompleted: completedAuthorRounds,
+                      targetedRefinementPlan: loopStopReason ? { ...plan, stopReason: loopStopReason } : plan,
+                    });
+                    if (retain && resumable && makeGuard()) {
+                      resumable.scope = feedbackScope({ ...prior, refinementRoundsCompleted: completedAuthorRounds });
+                    }
+                  });
+                };
                 if (effectiveHardGates.performanceHardGatePassed) {
                   const pairwiseRes = await compareCandidatesBlindAB({
+                    current: () => makeGuard() && remaining() > 0,
                     ...(bestEvidence ? { playback: [bestEvidence, capturedCandidate.evidence] as const } : {}),
+                    ...(!candEval.secondReadUsed && comparisonExperience && candidateExperience ? { actions: {
+                      baseline: comparisonExperience, candidate: candidateExperience,
+                      quotes: evaluatedVerdict.coverage?.items.filter(t => t.kind === "action").map(t => t.quote) ?? [],
+                      authorized: () => makeGuard() && remaining() > 0,
+                    } } : {}),
                     candidateAId: `rev-${bestRevision}`,
                     maxFramesPerCandidate: 4,
                     manifestA: bestManifest,
@@ -2924,6 +3119,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     adapter: criticAdapter,
                     signal: abortController.signal,
                   });
+                  drainCriticUsage();
 
                   if (!makeGuard() || !remaining()) {
                     outcome = "rebase_required";
@@ -2931,8 +3127,26 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     break;
                   }
                   if (!pairwiseRes.ok) {
-                    await rejectCandidate(pairwiseRes.reason, pairwiseRes.failure ?? "critic_unavailable");
-                    break;
+                    const pairDecision = decideOnPairwiseComparisonFailure({
+                      isWorkingHead: Boolean(reviewSource),
+                      authorRound,
+                      configuredMaxRounds,
+                      canInvokeAuthor,
+                      canRepairBaseline,
+                      baselineVerdict: bestVerdict,
+                      ...(draft?.kind === "visual_improvement" ? { currentDraftVerdict: draft.verdict } : {}),
+                      history,
+                      ...(pairwiseRes.failure ? { failure: pairwiseRes.failure } : {}),
+                      ...(pairwiseRes.failureKind ? { failureKind: pairwiseRes.failureKind } : {}),
+                      reason: pairwiseRes.reason,
+                    });
+                    if (pairDecision.action === "reject_and_continue") {
+                      await ctx.store.verifyWorkspaceMatchesSourceRev(candidate.candidateWorkspaceDir, expectedSourceRev);
+                      if (!makeGuard() || !remaining()) break;
+                    }
+                    await rejectReview(pairDecision);
+                    if (pairDecision.action === "reject_and_stop") break;
+                    continue;
                   }
                   refinementTimer.mark("critic");
                   refinementTimer.summary.reviewWaitMs += Math.max(0, Date.now() - comparisonStarted);
@@ -2943,6 +3157,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   });
                 }
 
+                const candidateActionEvidence = summarizeCandidateActionEvidence(
+                  candidateExperience,
+                  catalog,
+                  candEval.reviewedActionQuotes,
+                );
                 const reviewDecision = decideAfterCandidateReview({
                   isWorkingHead: Boolean(reviewSource),
                   authorRound,
@@ -2954,30 +3173,29 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   candidateVerdict: evaluatedVerdict,
                   performance: performanceCheck,
                   hardGates: effectiveHardGates,
+                  ...(candidateActionEvidence ? { candidateActionEvidence } : {}),
                   history,
                 });
 
-                if (step.consumesAuthorRound) completedAuthorRounds = authorRound;
                 if (reviewDecision.action === "reject_and_continue" || reviewDecision.action === "reject_and_stop") {
-                  await rejectCandidate(reviewDecision.reason, reviewDecision.outcome);
-                  if (reviewDecision.recordInHistory) {
-                    history.splice(0, history.length, ...reviewDecision.nextHistory);
-                    // Re-recording a passing public verdict would prematurely end a private repair.
-                    loopStopReason = reviewDecision.action === "reject_and_stop" ? reviewDecision.stopReason : undefined;
-                    await withProjectLock(async () => {
-                      if (!makeGuard()) throw new LedgerConflictError("Refinement baseline changed");
-                      await ownedJob.checkpoint({
-                        refinementRoundsCompleted: completedAuthorRounds,
-                        targetedRefinementPlan: loopStopReason ? { ...plan, stopReason: loopStopReason } : plan,
-                      });
-                    });
-                  }
+                  await rejectReview(reviewDecision);
                   if (reviewDecision.action === "reject_and_stop") break;
                   continue;
                 }
 
+                if (step.consumesAuthorRound) completedAuthorRounds = authorRound;
                 await ctx.store.verifyWorkspaceMatchesSourceRev(candidate.candidateWorkspaceDir, expectedSourceRev);
                 if (!makeGuard() || !remaining()) break;
+                const reconciledCoverage = mergeAdoptedVisualCoverage(
+                  draft?.verdict.coverage ?? bestVerdict.coverage,
+                  evaluatedVerdict.coverage,
+                );
+                if (reconciledCoverage && reconciledCoverage !== evaluatedVerdict.coverage) {
+                  evaluatedVerdict = VisualCriticVerdictSchema.parse({
+                    ...evaluatedVerdict,
+                    coverage: reconciledCoverage,
+                  });
+                }
                 if (reviewDecision.action === "seal_private_draft") {
                   outcome = reviewDecision.outcome;
                   unmetNote = [reviewDecision.reason, ...releaseGaps].join(" ");
@@ -3128,11 +3346,13 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       ) {
                         return null;
                       }
+                      const reviewedDesign = await readDesignConstraintsFromSourceRev(ctx.store, expectedSourceRev);
                       return relocateVerifiedPlaytestEvidence(
                         cachedForCommit,
                         reuseReq.evidenceOutDir,
                         reuseReq.evidenceBaseDir,
-                        { profile: reuseReq.profile, currentReview: () => experienceReviewOptions(ctx).experienceReviewRequest },
+                        { profile: reuseReq.profile, sourceRev: expectedSourceRev,
+                          currentReview: () => experienceReviewOptions(ctx, reviewedDesign).experienceReviewRequest },
                       );
                     },
                     command: {
@@ -3225,6 +3445,10 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   bestSourceRev = finalRev.sourceRev;
                   bestCasVersion = committedNewCas;
                   bestEvidence = finalEv ?? undefined;
+                  // A new head owns its own comparison and diagnostic media, even
+                  // when the next edit changes only the design or input plan.
+                  comparisonExperience = candidateExperience;
+                  authorBaseline = { experience: candidateExperience };
                   bestManifest = (finalEv && reviewManifestForEvidence(finalEv, requiresDualViewport)) ?? bestManifest;
                   bestBaseDir = ctx.store.storeRoot;
                   bestFallbackDir = ctx.store.evidenceDir;
@@ -3290,6 +3514,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
     } finally {
       if (timeout) clearTimeout(timeout);
       clearInterval(timer);
+      drainCriticUsage();
       headLifetime.abort();
       const unused = await headCapture?.catch(() => undefined);
       if (unused?.cacheRoot) await rm(unused.cacheRoot, { recursive: true, force: true }).catch(() => {});
@@ -3342,6 +3567,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
       } finally {
         controller.signal.removeEventListener("abort", cancel);
         dispose();
+        if (ctx.backgroundReview?.controller === controller) delete ctx.backgroundReview;
         pulse();
       }
     }

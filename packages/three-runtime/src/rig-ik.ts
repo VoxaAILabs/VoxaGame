@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { resolveIndexedHumanoid52BonesInObject3D } from "./voxa-humanoid-three.js";
+import { syncSkinnedMeshWorld } from "./hinge-chain.js";
 
 /**
  * Canonical 36-bone humanoid skeleton contract shared by PressMake's auto-rigging pipeline,
@@ -337,6 +338,8 @@ export function solveTwoBoneIk(
 export interface TwoBoneContactOptions {
   /** World point, or an independently moving socket. */
   target: THREE.Vector3 | THREE.Object3D;
+  /** Allowed flexion in radians [min,max]. Zero is straight. Limits leave a real residual. */
+  bend?: readonly [number, number];
   /** World bend direction. Continuity is preserved across pole singularities until reset(). */
   pole?: THREE.Vector3;
   /** End orientation in world space. Defaults to the socket orientation when an offset is supplied. */
@@ -367,7 +370,7 @@ export function createTwoBoneContact(upper: THREE.Object3D, lower: THREE.Object3
   const previous = new THREE.Vector3();
   const a = new THREE.Vector3(), b = a.clone(), c = a.clone(), goal = a.clone(), pole = a.clone();
   const world = a.clone(), axis = a.clone(), offset = a.clone(), from = a.clone(), to = a.clone();
-  const inv = new THREE.Matrix4(), local = inv.clone();
+  const inv = new THREE.Matrix4(), local = inv.clone(), socketFrame = inv.clone();
   const oldA = new THREE.Quaternion(), oldB = oldA.clone(), oldC = oldA.clone();
   const delta = oldA.clone(), orientation = oldA.clone();
   function rotate(joint: THREE.Object3D, tip: THREE.Object3D, desired: THREE.Vector3) {
@@ -401,27 +404,48 @@ export function createTwoBoneContact(upper: THREE.Object3D, lower: THREE.Object3
       if (upper.parent) inv.copy(upper.parent.matrixWorld);
       const determinant = inv.determinant();
       if (!Number.isFinite(determinant) || !determinant) return noContact;
-      // A sheared world cannot generally express a specified rigid orientation.
+      inv.invert();
+      // Express an attached pad in the rigid solve space. Nonuniform or mirrored
+      // scale shared above both the target and the chain cancels out here.
       const oriented = Boolean(input.orientation || input.offset);
       if (oriented) {
-        if (!end.matrixAutoUpdate || determinant < 0 || !uniformPositive(axis.setFromMatrixScale(inv))) return noContact;
-        if (input.orientation) orientation.copy(input.orientation);
-        else if (socket) socket.getWorldQuaternion(orientation);
-        else end.getWorldQuaternion(orientation);
+        if (!end.matrixAutoUpdate) return noContact;
+        if (input.orientation) {
+          if (!uniformPositive(axis.setFromMatrixScale(inv)) || !readRotation(inv, local, orientation)) return noContact;
+          orientation.multiply(input.orientation);
+        } else {
+          const frame = socket ?? end;
+          frame.updateWorldMatrix(true, false);
+          if (!readRotation(socketFrame.multiplyMatrices(inv, frame.matrixWorld), local, orientation)) return noContact;
+        }
         if (!(orientation.lengthSq() > 0) || !Number.isFinite(orientation.lengthSq())) return noContact;
         orientation.normalize();
       }
-      inv.invert();
       a.copy(upper.position);
       lower.getWorldPosition(b).applyMatrix4(inv);
       end.getWorldPosition(c).applyMatrix4(inv);
       goal.copy(world).applyMatrix4(inv);
       if (input.offset) {
-        delta.setFromRotationMatrix(local.extractRotation(inv)).multiply(orientation);
-        goal.sub(offset.copy(input.offset).multiply(end.scale).multiplyScalar(factor).applyQuaternion(delta));
+        goal.sub(offset.copy(input.offset).multiply(end.scale).multiplyScalar(factor).applyQuaternion(orientation));
       }
       if (!(a.distanceToSquared(b) > 0 && b.distanceToSquared(c) > 0) ||
           !Number.isFinite(a.lengthSq() + b.lengthSq() + c.lengthSq() + goal.lengthSq())) return noContact;
+      let limited = false;
+      if (input.bend) {
+        const [min, max] = input.bend;
+        if (!(min >= 0 && min <= max && max <= Math.PI)) return noContact;
+        const first = a.distanceTo(b), second = b.distanceTo(c);
+        const reach = (angle: number) => Math.hypot(first - second, 2 * Math.sqrt(first * second) * Math.cos(angle / 2));
+        const distance = goal.distanceTo(a);
+        const allowed = clamp(distance, max === Math.PI ? Math.abs(first - second) : reach(max), reach(min));
+        if (allowed !== distance) {
+          limited = Math.abs(distance - allowed) > (first + second) * 1e-10;
+          axis.subVectors(goal, a);
+          if (!distance) axis.subVectors(c, a);
+          if (!axis.lengthSq()) axis.subVectors(b, a);
+          goal.copy(a).addScaledVector(axis.normalize(), allowed);
+        }
+      }
       axis.subVectors(goal, a).normalize();
       if (input.pole) pole.copy(input.pole).transformDirection(inv);
       else pole.copy(previous);
@@ -434,8 +458,9 @@ export function createTwoBoneContact(upper: THREE.Object3D, lower: THREE.Object3
       rotate(upper, lower, solution.midWorld);
       rotate(lower, end, solution.endWorld);
       if (oriented) {
-        end.parent!.getWorldQuaternion(delta);
-        end.quaternion.copy(delta.invert().multiply(orientation)).normalize();
+        end.parent!.updateWorldMatrix(true, false);
+        delta.setFromRotationMatrix(local.extractRotation(socketFrame.multiplyMatrices(inv, end.parent!.matrixWorld)));
+        end.quaternion.copy(delta.normalize().invert().multiply(orientation)).normalize();
       }
       const blendBack = 1 - clamp(weight, 0, 1);
       upper.quaternion.slerp(oldA, blendBack);
@@ -452,45 +477,112 @@ export function createTwoBoneContact(upper: THREE.Object3D, lower: THREE.Object3
       const bend = from.subVectors(solution.midWorld, a);
       bend.addScaledVector(axis, -bend.dot(axis));
       if (weight > 0 && bend.lengthSq() > a.distanceToSquared(b) * 1e-12) previous.copy(bend.normalize());
-      return { applied: true, reachable: solution.reachable, errorWorld: residual } as const;
+      return { applied: true, reachable: !limited && solution.reachable, errorWorld: residual } as const;
     },
   };
 }
 
-/** Keep a prop under its own parent, fitting its local grip frame to a moving socket.
- * Release leaves the last pose in the prop parent's coordinates for physics to take over. */
+/** A reflected, singular or sheared frame cannot be matched by a proper rotation. */
+function readRotation(matrix: THREE.Matrix4, basis: THREE.Matrix4, out: THREE.Quaternion) {
+  basis.extractRotation(matrix);
+  if (!(Math.abs(basis.determinant() - 1) < 1e-10)) return false;
+  out.setFromRotationMatrix(basis).normalize();
+  return true;
+}
+
+export interface SocketFit {
+  /** Alternate prop-local grip for this holder. Defaults to the original grip. */
+  readonly grip?: THREE.Vector3;
+  readonly gripRotation?: THREE.Quaternion;
+  /** Refuse a discontinuous handoff. Omit both for the original snap behavior. */
+  readonly maxGapWorld?: number;
+  /** Maximum angular correction in the prop's parent space, in radians. */
+  readonly maxAngle?: number;
+}
+
+/** Keep a prop under its own parent. Measure an incoming grip before transferring
+ * authority. A rejected fit leaves the prior holder and pose intact. Release
+ * leaves the last pose in parent coordinates for simulation to take over. */
 export function createSocketFollower(prop: THREE.Object3D, grip = new THREE.Vector3(), gripRotation = new THREE.Quaternion()) {
   let held: THREE.Object3D | undefined;
-  const position = new THREE.Vector3(), offset = position.clone();
+  let activeGrip = grip, activeRotation = gripRotation;
+  const position = new THREE.Vector3(), offset = position.clone(), offsetTarget = position.clone();
   const rotation = new THREE.Quaternion(), q = rotation.clone();
-  function update() {
-    if (!held || !prop.matrixAutoUpdate || descendant(held, prop) || !gripRotation.lengthSq()) return false;
-    held.getWorldPosition(position);
-    held.getWorldQuaternion(rotation);
+  const relative = new THREE.Matrix4(), basis = relative.clone();
+  function fit(socket: THREE.Object3D, point: THREE.Vector3, frame: THREE.Quaternion) {
+    if (!prop.matrixAutoUpdate || descendant(socket, prop) || !(frame.lengthSq() > 0) ||
+        !Number.isFinite(frame.lengthSq()) || !Number.isFinite(prop.scale.lengthSq()) ||
+        !prop.scale.x || !prop.scale.y || !prop.scale.z) return false;
+    socket.updateWorldMatrix(true, false);
+    relative.identity();
     if (prop.parent) {
       prop.parent.updateWorldMatrix(true, false);
-      if (!uniformPositive(offset.setFromMatrixScale(prop.parent.matrixWorld)) ||
-          !(prop.parent.matrixWorld.determinant() > 0)) return false;
-      prop.parent.worldToLocal(position);
-      rotation.premultiply(prop.parent.getWorldQuaternion(q).invert());
+      relative.copy(prop.parent.matrixWorld).invert();
     }
-    rotation.multiply(q.copy(gripRotation).normalize().invert()).normalize();
-    position.sub(offset.copy(grip).multiply(prop.scale).applyQuaternion(rotation));
-    if (!Number.isFinite(position.lengthSq() + rotation.lengthSq()) || !rotation.lengthSq()) return false;
+    relative.multiply(socket.matrixWorld);
+    if (!readRotation(relative, basis, rotation)) return false;
+    rotation.multiply(q.copy(frame).normalize().invert()).normalize();
+    position.setFromMatrixPosition(relative).sub(offset.copy(point).multiply(prop.scale).applyQuaternion(rotation));
+    return Number.isFinite(position.lengthSq() + rotation.lengthSq());
+  }
+  function apply() {
     prop.position.copy(position);
     prop.quaternion.copy(rotation);
-    prop.updateWorldMatrix(false, false);
+    prop.updateWorldMatrix(false, true);
     return true;
   }
+  function measure(socket: THREE.Object3D, options: SocketFit = {}) {
+    const point = options.grip ?? grip;
+    if (!fit(socket, point, options.gripRotation ?? gripRotation)) return null;
+    const gapWorld = prop.localToWorld(offset.copy(point)).distanceTo(offsetTarget.setFromMatrixPosition(socket.matrixWorld));
+    const angle = rotation.angleTo(prop.quaternion);
+    return Number.isFinite(gapWorld + angle) ? { gapWorld, angle } : null;
+  }
   return {
-    hold(socket: THREE.Object3D) {
-      const prior = held;
-      held = socket;
-      if (update()) return true;
-      held = prior;
-      return false;
+    measure,
+    /** Author inspection only. Check posed triangles against a conservative prop-local
+     * interior. This includes crossings with no vertex inside. A hit is geometric,
+     * visibility must be checked in the shot. Pass draw-entry ranges to inspect
+     * selected parts or amortize large meshes. Null means unsupported or invalid. */
+    inspectPad(mesh: THREE.Mesh, interior: THREE.Box3, range?: { start: number; count: number }) {
+      const geometry = mesh.geometry, index = geometry.index;
+      const pos = geometry.getAttribute("position");
+      if (!pos || "isInstancedMesh" in mesh || "isBatchedMesh" in mesh || interior.isEmpty() ||
+          !Number.isFinite(interior.min.lengthSq() + interior.max.lengthSq())) return null;
+      const total = index?.count ?? pos.count;
+      const { start, count } = range ?? { start: 0, count: total };
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) || start < 0 || count <= 0 ||
+          start % 3 || count % 3 || start + count > total) return null;
+      if (!syncSkinnedMeshWorld(mesh)) return null;
+      prop.updateWorldMatrix(true, false);
+      const transform = prop.matrixWorld.clone().invert().multiply(mesh.matrixWorld);
+      const determinant = transform.determinant();
+      if (!determinant || !Number.isFinite(determinant)) return null;
+      const tri = new THREE.Triangle();
+      function read(i: number, v: THREE.Vector3) {
+        mesh.getVertexPosition(index ? index.getX(i) : i, v).applyMatrix4(transform);
+        return Number.isFinite(v.lengthSq());
+      }
+      let overlaps = 0, firstTriangle: number | null = null;
+      for (let i = start; i < start + count; i += 3) {
+        if (!read(i, tri.a) || !read(i + 1, tri.b) || !read(i + 2, tri.c)) return null;
+        if (interior.intersectsTriangle(tri)) {
+          firstTriangle ??= i / 3;
+          overlaps++;
+        }
+      }
+      return { checked: count / 3, overlaps, firstTriangle };
     },
-    update,
+    hold(socket: THREE.Object3D, options: SocketFit = {}) {
+      const error = measure(socket, options);
+      if (!error || !(error.gapWorld <= (options.maxGapWorld ?? Infinity)) ||
+          !(error.angle <= (options.maxAngle ?? Infinity))) return false;
+      held = socket;
+      activeGrip = options.grip ?? grip;
+      activeRotation = options.gripRotation ?? gripRotation;
+      return apply();
+    },
+    update() { return !!held && fit(held, activeGrip, activeRotation) && apply(); },
     release() { held = undefined; },
   };
 }
@@ -1798,3 +1890,5 @@ export function createSecondaryBoneDynamics(
     },
   };
 }
+
+export { createHingeChain, measureMeshClearance, syncSkinnedMeshWorld, type Hinge, type MeshClearanceOptions } from "./hinge-chain.js";

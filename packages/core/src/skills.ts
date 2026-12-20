@@ -644,7 +644,7 @@ function renderReferenceIndexBody(ref: SkillReferenceEntry, stagedPath: string):
 // provider retained developer instructions, paths or permissions from a fork.
 const bundledEssentials = new Map([
   ["studio/game-studio", "Read the brief, design-constraints.json and existing play first. Respect sources and permissions. Show consequences, recovery and restart. Report unverified work."],
-  ["engine/three-3d-creator", "Use one Three core. For native WebGPU, registerSceneProbe with the real renderer, scene and camera, await renderSceneFrame around each draw and unregister on teardown. Verify the active backend. See three-3d-creator/references/three-runtime-api.md for APIs and offline loaders. For close interactions see three-3d-creator/references/live-growth-workflow.md for createAssetStudy, retargetMotionClip and createTwoBoneContact."],
+  ["engine/three-3d-creator", "Use one Three core. For native WebGPU, registerSceneProbe with the real renderer, scene and camera, await renderSceneFrame around each draw and unregister on teardown. Verify the active backend. See three-3d-creator/references/three-runtime-api.md for APIs and offline loaders. For close-view forms, articulated joints, grips and local surfaces see three-3d-creator/references/live-growth-workflow.md for createProfileGeometry, createProceduralSculptBuilder (addChain), createHingeChain, measureMeshClearance, syncSkinnedMeshWorld, createTwoBoneContact, createSocketFollower, createSurfaceStudy, retargetMotionClip and createAssetStudy."],
   ["engine/phaser-2d", "Separate seeded simulation from rendering. Keep window.__PRESSMAKE__ observable, align sprites with collisions and reset transient state. Optional createAudioDirector and createJuice2D handle cues. For sprite contact, createMotionTimeline and pinAnchor2D see phaser-2d/references/live-growth-workflow.md."],
   ["engine/godot-4-creator", "Keep .uid files, Web gl_compatibility, thread_support=false and the snapshot bridge. Never edit .godot/ or use JavaScriptBridge.eval. Run headless checks and Web export through host tools only. Check native frames and touch controls."],
   ["studio/game-ui-frontend", "Match the creator’s style, including monochrome. Check contrast, safe areas and reachable 44×44 CSS px targets at 390×844 and 1280×720. Release on cancellation, blur and restart. Respect reduced motion and flash."],
@@ -669,7 +669,7 @@ function automaticBriefs(
     const brief = turn !== "create" && key === "studio/game-studio"
       ? "Check the current game, design-constraints.json, permissions and restart."
       : turn !== "create" && key === "engine/three-3d-creator"
-        ? "Keep one Three core. Bind the real scene via registerSceneProbe and await renderSceneFrame for native WebGPU draws."
+        ? "One Three core; bind via registerSceneProbe and await renderSceneFrame for WebGPU. For close views, joints or grips see three-3d-creator/references/live-growth-workflow.md (createProfileGeometry, addChain, createHingeChain, measureMeshClearance, syncSkinnedMeshWorld, createSocketFollower, createSurfaceStudy)."
         : bundledEssentials.get(key);
     if (brief && brief.length < skill.body.length) briefs.set(skill.slug, brief);
   }
@@ -751,13 +751,31 @@ function renderAllocatedBody(fullBody: string, quota: number, slug: string, stag
   };
 }
 
+const NEGATED_CJK_PREFIX_RE = /(?:无|没有|没|无需|不需要?|不要用|不要|不用|不含|非|勿用)\s*$/;
+const NEGATED_ASCII_PREFIX_RE = /(?:^|[\s,.;:()[\]/-])(?:no|without|non|not|never)(?:\s+(?:any|a|an))?(?:\s+|-)$/i;
+
+function isNegatedTriggerMatch(matchText: string, index: number): boolean {
+  const before = matchText.slice(Math.max(0, index - 24), index);
+  return NEGATED_ASCII_PREFIX_RE.test(before) || NEGATED_CJK_PREFIX_RE.test(before);
+}
+
 function matchesReferenceTrigger(matchText: string, trigger: string): boolean {
   const normalized = trigger.trim().toLowerCase();
   if (!normalized) return false;
   if (/^[a-z0-9]+(?:[ -][a-z0-9]+)*$/.test(normalized)) {
-    return new RegExp(`\\b${normalized}\\b`, "i").test(matchText);
+    const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`\\b${escaped}\\b`, "gi");
+    for (const match of matchText.matchAll(re)) {
+      if (match.index !== undefined && !isNegatedTriggerMatch(matchText, match.index)) return true;
+    }
+    return false;
   }
-  return matchText.includes(normalized);
+  let pos = matchText.indexOf(normalized);
+  while (pos !== -1) {
+    if (!isNegatedTriggerMatch(matchText, pos)) return true;
+    pos = matchText.indexOf(normalized, pos + normalized.length);
+  }
+  return false;
 }
 
 function selectMatchingReferences(

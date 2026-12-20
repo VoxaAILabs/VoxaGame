@@ -41,12 +41,15 @@ import {
   type StudioPlaySessionActionResult,
   type VerificationEnvironmentProfile,
   type VisualCriticModelAdapter,
+  type MeteredVisualCriticAdapter,
+  type VisualCriticUsageRecord,
   type BlindVisualCriticFrame,
   type VerificationMilestoneObservation,
 } from "@pressmake/studio-host";
 import type {
   MainToWorkerMessage,
   VisualReviewRequest,
+  VisualReviewUsage,
   MainToWorkerRpcRequest,
   PlaySessionOperation,
   WorkerEnvAudit,
@@ -444,12 +447,22 @@ export function attachStudioHost(
   const runningLocal3d = new Set<string>();
   const starts = new Map<string, import("@pressmake/protocol").CancelLocal3dRequest>();
   const modelProbes = new Map<string, (model?: Local3dModel) => void>();
-  const pendingReviews = new Map<string, (response?: { modelId: string; text: string }, diagnostic?: ReviewFailure) => void>();
+  const pendingReviews = new Map<string, {
+    settle: (
+      response?: { modelId: string; text: string; usage?: VisualReviewUsage },
+      diagnostic?: ReviewFailure,
+      usage?: VisualReviewUsage,
+    ) => void;
+    heartbeat: () => void;
+    disconnect: () => void;
+  }>();
   const proxyCritic: VisualCriticModelAdapter = {
     modelId: "pending", requiresDualViewport: true,
     async evaluateBlindFrames() { throw new Error("Unbound visual review"); },
     bindReview(scope) {
       let actualModel = "pending";
+      let reviewConfirmed = false;
+      const usageRecords: VisualCriticUsageRecord[] = [];
       const send = (kind: VisualReviewRequest["kind"], systemPrompt: string, userPrompt: string,
         frames: readonly BlindVisualCriticFrame[], signal?: AbortSignal, digest = scope.artifactDigestHex) => new Promise<string>((resolve, reject) => {
         signal?.throwIfAborted();
@@ -458,35 +471,109 @@ export function attachStudioHost(
           throw new Error("Invalid review frame budget");
         }
         const requestId = randomUUID();
-        const cancel = () => {
-          post({ type: "cancel_visual_review", requestId });
-          pendingReviews.get(requestId)?.();
-        };
-        // Retain the IPC grace period without cutting the main process review short.
-        const timer = setTimeout(cancel, VISUAL_REVIEW_TIMEOUT_MS + 5_000);
-        signal?.addEventListener("abort", cancel, { once: true });
         const started = Date.now();
-        pendingReviews.set(requestId, (response, diagnostic) => {
-          clearTimeout(timer);
+        let settled = false;
+        let timer: NodeJS.Timeout | undefined;
+        const recordUsage = (u: VisualReviewUsage | undefined, succeeded: boolean) => {
+          if (!u) return;
+          usageRecords.push({
+            providerId: u.providerId,
+            modelId: u.modelId,
+            inputTokens: u.inputTokens,
+            outputTokens: u.outputTokens,
+            ...(u.cachedInputTokens !== undefined ? { cachedInputTokens: u.cachedInputTokens } : {}),
+            costUsd: u.costUsd,
+            succeeded,
+            recordedAtIso: new Date().toISOString(),
+          });
+        };
+        const settleEntry = (
+          response?: { modelId: string; text: string; usage?: VisualReviewUsage },
+          diagnostic?: ReviewFailure,
+          usage?: VisualReviewUsage,
+        ) => {
+          if (settled) return;
+          settled = true;
+          if (timer) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
           pendingReviews.delete(requestId);
-          signal?.removeEventListener("abort", cancel);
-          if (!response || signal?.aborted) return reject(new ReviewUnavailable(ReviewFailureSchema.safeParse(diagnostic).data ??
-            { phase: signal?.aborted ? "cancelled" : "bridge", errno: signal?.aborted ? "UNKNOWN" : "ETIMEDOUT",
-              elapsedMs: Math.max(0, Date.now() - started), retryable: false }));
+          signal?.removeEventListener("abort", onAbort);
+          if (!response || signal?.aborted) {
+            recordUsage(usage, false);
+            const isTimeout = Boolean(
+              signal?.reason && typeof signal.reason === "object" &&
+              (signal.reason as { name?: unknown }).name === "TimeoutError",
+            );
+            return reject(new ReviewUnavailable(ReviewFailureSchema.safeParse(diagnostic).data ?? {
+              phase: signal?.aborted ? (isTimeout ? "bridge" : "cancelled") : "bridge",
+              errno: signal?.aborted ? (isTimeout ? "ETIMEDOUT" : "UNKNOWN") : "ETIMEDOUT",
+              elapsedMs: Math.max(0, Date.now() - started),
+              retryable: false,
+            }));
+          }
           actualModel = response.modelId;
+          recordUsage(response.usage ?? usage, true);
+          // Only a successful, Main-authorized request on this bound session can
+          // use the unused repair slot. Main rechecks routing on every request.
+          reviewConfirmed = true;
           resolve(response.text);
+        };
+        const armTimer = () => {
+          if (timer) clearTimeout(timer);
+          if (settled) return;
+          // Heartbeat-driven bridge watchdog: progressing reviews reset this window via visual_review_heartbeat.
+          timer = setTimeout(() => {
+            post({ type: "cancel_visual_review", requestId });
+            settleEntry(undefined, {
+              phase: "bridge",
+              errno: "ETIMEDOUT",
+              elapsedMs: Math.max(0, Date.now() - started),
+              retryable: false,
+            });
+          }, VISUAL_REVIEW_TIMEOUT_MS + 5_000);
+          timer.unref?.();
+        };
+        const onAbort = () => {
+          post({ type: "cancel_visual_review", requestId });
+          const isTimeout = Boolean(
+            signal?.reason && typeof signal.reason === "object" &&
+            (signal.reason as { name?: unknown }).name === "TimeoutError",
+          );
+          settleEntry(undefined, {
+            phase: isTimeout ? "bridge" : "cancelled",
+            errno: isTimeout ? "ETIMEDOUT" : "UNKNOWN",
+            elapsedMs: Math.max(0, Date.now() - started),
+            retryable: false,
+          });
+        };
+        pendingReviews.set(requestId, {
+          settle: settleEntry,
+          heartbeat: () => armTimer(),
+          disconnect: () => settleEntry(undefined, {
+            phase: "bridge",
+            errno: "ECONNRESET",
+            elapsedMs: Math.max(0, Date.now() - started),
+            retryable: false,
+          }),
         });
+        armTimer();
+        signal?.addEventListener("abort", onAbort, { once: true });
         // No hashes, paths, author history or randomized side mapping in the provider payload.
         post({ type: "run_visual_review", requestId, scope: { ...scope, artifactDigestHex: digest },
           kind, systemPrompt, userPrompt,
           frames: frames.map(({ mimeType, base64, slotLabel, role }) => ({ mimeType, base64, slotLabel, role })) });
       });
-      return {
+      const bound: MeteredVisualCriticAdapter = {
         get modelId() { return actualModel; }, requiresDualViewport: true,
+        get approvedReviewGroups() { return reviewConfirmed; },
+        drainReviewUsage: () => usageRecords.splice(0, usageRecords.length),
         evaluateBlindFrames: (p, opts) => send("review", p.systemPrompt, p.userPrompt, p.frames, opts?.signal, p.artifactDigestHex),
         compareBlindPairwise: (p, opts) => send("compare", p.systemPrompt, p.userPrompt,
           [...p.leftFrames, ...p.rightFrames], opts?.signal),
       };
+      return bound;
     },
   };
 
@@ -1280,8 +1367,12 @@ export function attachStudioHost(
       modelProbes.get(msg.requestId)?.(msg.model);
       return;
     }
+    if (msg.type === "visual_review_heartbeat") {
+      pendingReviews.get(msg.requestId)?.heartbeat();
+      return;
+    }
     if (msg.type === "visual_review_result") {
-      pendingReviews.get(msg.requestId)?.(msg.response, msg.diagnostic);
+      pendingReviews.get(msg.requestId)?.settle(msg.response, msg.diagnostic, msg.usage);
       return;
     }
     if (msg.type === "play_session_result") {
@@ -1497,7 +1588,7 @@ export function attachStudioHost(
     for (const controller of activeEnhancePrompts.values()) controller.abort(error);
     for (const settle of modelProbes.values()) settle();
     for (const prepare of publishPrepares.values()) prepare.controller.abort(error);
-    for (const settle of pendingReviews.values()) settle();
+    for (const entry of [...pendingReviews.values()]) entry.disconnect();
     for (const pending of [pendingAgents, pendingPlaytests, pendingImages, pendingImageRecovery,
       pendingTts, pendingSharedVerificationEnv, pendingSharedVerificationRuns, pendingPlaySessions]) {
       for (const request of pending.values()) request.reject(error);

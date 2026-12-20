@@ -1,3 +1,4 @@
+import { briefRequirements } from "./verification/visual-critic.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -698,13 +699,20 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
   return { host, dir, ids, submit, cleanup };
 }
 
+function visibleOutcomes(prompt: string) {
+  return briefRequirements(prompt).map(({ id, text }) => ({
+    sourceId: id, quote: text, kind: "visual", frames: ["Frame 1"],
+    status: "seen", observation: "The main silhouette is visible against the horizon.",
+  }));
+}
+
 // Exercise the built-in isolated author, not the onTargetedRefinementRound shortcut.
 // Only the model replies and renderer observations are simulated. Build, asset jobs,
 // evidence relocation, comparison, publication and project storage run on the real Host.
 describe("Background refinement promotion", () => {
   it.each(["win", "second round", "repair", "CAS changed", "crash", "fatal", "cancelled", "unsettled", "no change", "bad build",
     "repair revision_changed", "repair workspace_changed", "repair failed", "repair late write",
-    "prepared build failure", "head edit", "head pause", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback",
+    "prepared build failure", "head edit", "head pause", "head deep", "head plateau", "head floor", "head below floor", "head late drift", "head broken fallback",
     "head paced", "head missing timing", "head slow", "head required fps", "head fixed fps", "head split fps",
     "head preempt", "head revoked", "head budget", "head experience", "head lighting", "head lighting unresolved", "head lighting shader", "head lighting stale", "head cycle", "head recapture", "head slow tie",
     "probe retry", "probe promotion", "probe revoked", "probe superseded", "probe unknown", "probe exhausted", "probe legacy restart", "probe external edit",
@@ -716,7 +724,7 @@ describe("Background refinement promotion", () => {
       const dir = await mkdtemp(path.join(os.tmpdir(), "w35-promotion-"));
       const withAssets = scenario === "win" || scenario === "second round";
       const fallback = scenario === "head broken fallback";
-      const floor = scenario === "head floor";
+      const floor = scenario === "head floor" || scenario === "head below floor";
       const timingHead = ["head paced", "head slow"].includes(scenario);
       const preempt = scenario === "head preempt";
       const revoked = scenario === "head revoked";
@@ -948,7 +956,7 @@ describe("Background refinement promotion", () => {
                       : reviewSizes.length === 1
                         ? 27
                         : 65;
-            const geometry = floor && passed ? 69 : score;
+            const geometry = floor && passed ? 69 : scenario === "head below floor" && reviewSizes.length === 2 ? 68 : score;
             return {
               dimensionScores: ["composition_spatial_depth", "geometry_proportion", "lighting_pbr_reflections",
                 "atmosphere_color_cohesion", "motion_camera_craft", "gameplay_readability"]
@@ -970,6 +978,7 @@ describe("Background refinement promotion", () => {
                 targetSlotOrModule: "street-lamp-hero", reproducibleCheck: "Look at the street",
               }],
               unmetUserRequirements: passed || needsEdit || fallback || deep ? [] : ["Detailed street lamps"],
+              observations: visibleOutcomes(packet.originalPrompt),
               decision: passed && !floor ? "visual_passed" : scenario === "single regression" ? "rejected_regression" : "needs_targeted_refinement",
             };
           },
@@ -1602,14 +1611,21 @@ describe("Background refinement promotion", () => {
           expect(main.includes("latest head")).toBe(promoted);
           expect(main.includes("refinement 1")).toBe(promoted);
           if (floor) {
-            expect(stage?.outcome).toBe("needs_targeted_refinement");
+            // 72 -> 69 breaches a private floor even though both beat the public
+            // 61. A real 68 -> 69 gain can be retained but still cannot ship.
+            const regressed = scenario === "head floor";
+            expect(stage?.outcome).toBe(regressed ? "refinement_regressed" : "needs_targeted_refinement");
             expect(receipt.stage).toBe("stopped_with_gaps");
             expect(receipt.refinementRoundsCompleted).toBe(1);
             expect(receipt.deliverableRevision).toBeUndefined();
             expect(receipt.targetedRefinementPlan?.stopReason).toBe("max_rounds_reached");
-            expect(receipt.refinementFailures ?? []).toEqual([]);
+            if (regressed) {
+              expect(receipt.refinementFailures).toMatchObject([{ outcome: "refinement_regressed" }]);
+              expect(receipt.refinementDraft?.artifactDigestHex).not.toBe(builds.at(-1));
+            } else expect(receipt.refinementFailures ?? []).toEqual([]);
             expect(receipt.refinementDraft).toMatchObject({ kind: "visual_improvement", baselineRevision: 1, casVersion: 1,
-              baselineSourceRev: first.revision?.sourceRev, artifactDigestHex: builds.at(-1) });
+              baselineSourceRev: first.revision?.sourceRev, authorRound: regressed ? 0 : 1,
+              ...(!regressed ? { artifactDigestHex: builds.at(-1) } : {}) });
             // Reopening after an unpromoted private draft must never promote or forge sign-off.
             await host.closeProject();
             const reopened = await host.openProject({ projectDir: dir, autoBootstrapV1: false });
@@ -1619,7 +1635,9 @@ describe("Background refinement promotion", () => {
             const store = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
             const draft = await store.createIsolatedStagingFromSourceRev(receipt.refinementDraft!.sourceRev);
             try {
-              expect(await readFile(path.join(draft.stagingWorkspace, "src/main.ts"), "utf8")).toContain("refinement 1");
+              const privateSource = await readFile(path.join(draft.stagingWorkspace, "src/main.ts"), "utf8");
+              expect(privateSource).toContain("latest head");
+              expect(privateSource.includes("refinement 1")).toBe(!regressed);
               expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("refinement 1");
             } finally { await draft.cleanup(); }
             expect((await loadCreationJobReceipt(dir))?.deliverableRevision).toBeUndefined();
@@ -1990,6 +2008,7 @@ describe("Background refinement promotion", () => {
               regionHint: "Center", targetSlotOrModule: "foreground", reproducibleCheck: "Inspect main action frame",
             }],
             unmetUserRequirements: [],
+            observations: visibleOutcomes(packet.originalPrompt),
             decision: passed ? "visual_passed" : "needs_targeted_refinement",
           };
         },
@@ -3078,7 +3097,7 @@ describe("Managed 3D model replacement dual-viewport usage evidence & cold-edit 
         visualCriticAdapter: {
           modelId: "blind-model",
           requiresDualViewport: true,
-          async evaluateBlindFrames() {
+          async evaluateBlindFrames(packet) {
             reviewCalls += 1;
             const passed = reviewCalls >= 2;
             const score = passed ? 91 : 58;
@@ -3105,6 +3124,7 @@ describe("Managed 3D model replacement dual-viewport usage evidence & cold-edit 
                 reproducibleCheck: "Inspect lamp in desktop and mobile views",
               }],
               unmetUserRequirements: passed ? [] : ["Sharper lamp silhouette"],
+              observations: visibleOutcomes(packet.originalPrompt),
               decision: passed ? "visual_passed" : "needs_targeted_refinement",
             };
           },

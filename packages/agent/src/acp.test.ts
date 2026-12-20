@@ -432,6 +432,19 @@ async function handleMessage(msg) {
       process.exit(1);
     }
 
+    if (scenario === "review-progress") {
+      const notify = update => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update } });
+      notify({ sessionUpdate: "config_option_update", configOptions: [] });
+      notify({ sessionUpdate: "unknown" });
+      notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "" } });
+      notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking" } });
+      notify({ sessionUpdate: "usage_update", used: 20 });
+      notify({ sessionUpdate: "usage_update", used: 20 });
+      notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "{}" } });
+      send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      return;
+    }
+
     if (scenario === "text-probe") {
       const perm = await askClient("session/request_permission", {
         sessionId: params.sessionId,
@@ -1457,6 +1470,19 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
       perm: { outcome: { optionId?: string } };
     };
     expect(textPerm.perm.outcome.optionId).toBe("reject_once");
+
+    const beats: number[] = [];
+    const reviewer = new AcpCodingSession({
+      agentId: "antigravity", blindReview: true,
+      onReviewActivity: () => beats.push(Date.now()),
+      spawnSpec: { command: process.execPath, argsPrefix: [scriptPath] },
+      env: { ...buildAcpChildEnv(ANTIGRAVITY_ACP_PROFILE), FAKE_ACP_SCENARIO: "review-progress" },
+    });
+    const reviewed = await reviewer.run(makeRunRequest(ws, { mode: "text", userPrompt: "Review",
+      userAttachments: [{ id: "frame", mediaType: "image/png", dataUrl: makeTinyPngDataUrl() }],
+    }));
+    expect(reviewed.finalText, reviewed.errorMessage).toBe("{}");
+    expect(beats).toHaveLength(3);
 
     // Cancellation mid-turn
     const abort = new AbortController();
