@@ -125,8 +125,20 @@ describe("plan-ci-matrix", () => {
     expect(workflow).toContain("run: pnpm typecheck:after-build");
     expect(workflow).toContain("runner.arch");
     expect(workflow).toContain("hashFiles('pnpm-lock.yaml')");
+    const candidate = workflow.slice(
+      workflow.indexOf("  pr-package-and-smoke-candidate:"),
+      workflow.indexOf("  package-and-smoke:"),
+    );
+    expect(candidate).toMatch(/needs: \[plan, shared-build\]/);
+    expect(candidate).toContain("github.event_name == 'pull_request'");
+    expect(candidate).toMatch(/tar -xzf dist\.tgz[\s\S]*test -s[\s\S]*pack:dist:prebuilt[\s\S]*--gpu-probe[\s\S]*--force-canvas2d/);
+    expect(candidate).toContain("# 2. Run all 35 packaged smoke checks with the Canvas2D fallback enabled.");
+    expect(candidate).not.toContain("pnpm build");
+
     const pack = workflow.slice(workflow.indexOf("  package-and-smoke:"));
-    expect(pack).toMatch(/\*restore-build[\s\S]*test -s[\s\S]*pack:dist:prebuilt/);
+    expect(pack).toMatch(/needs: \[.*blender-seatbelt.*pr-package-and-smoke-candidate/);
+    expect(pack).toContain("verify-pr-package-gate.mjs");
+    expect(pack).toMatch(/\*restore-build-script[\s\S]*\*check-packaging-inputs-script[\s\S]*pack:dist:prebuilt[\s\S]*\*windows-nsis-smoke-script/);
     expect(pack).not.toContain("pnpm build");
   });
 
@@ -366,6 +378,7 @@ describe("plan-ci-matrix", () => {
     "packages/core/scripts/stage-runtime.mjs",
     "packages/engines/godot-4/scripts/fetch-godot.mjs",
     "pnpm-lock.yaml",
+    ".github/workflows/ci.yml",
   ])("Tier 4: triggers full PR core shards + desktop package smoke when %s changes", (packagingFile) => {
     const plan = planCiMatrix({
       eventName: "pull_request",
@@ -387,7 +400,6 @@ describe("plan-ci-matrix", () => {
     "packages/three-runtime/src/index.ts",
     "packages/game-sdk/src/index.ts",
     "package.json",
-    ".github/workflows/ci.yml",
     ".github/scripts/plan-ci-matrix.mjs",
     "unknown-new-dir/file.ts",
   ])("Tier 4: runs full PR core shards without desktop package smoke when non-packaging %s changes", (criticalFile) => {

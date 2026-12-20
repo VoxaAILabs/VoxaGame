@@ -139,6 +139,8 @@ export function isDesktopPackagingTriggerPath(rawPath) {
     return true;
   }
   if (file === "pnpm-lock.yaml") return true;
+  // .github/workflows/ci.yml defines PR parallel packaging, NSIS smoke, and the strict summary gate.
+  if (file === ".github/workflows/ci.yml") return true;
   if (/(?:^|\/)electron-builder[^/]*$/i.test(file)) return true;
   return false;
 }
