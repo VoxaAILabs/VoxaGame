@@ -88,7 +88,7 @@ async function boot(root: HTMLElement) {
     else teardown();
   };
   window.addEventListener("pagehide", onPageHide);
-  if (location.hash.startsWith("#voxaPlay=")) {
+  if (globalThis.location?.hash?.startsWith("#voxaPlay=")) {
     game.setMuted(true);
     play = createVoxaPlayRuntime({
       declarations: declarations as PlayDeclarations,

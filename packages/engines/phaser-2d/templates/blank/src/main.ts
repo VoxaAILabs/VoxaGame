@@ -499,7 +499,7 @@ function teardown() {
   disposePhaserGame(game, { forceLoseContext: true, removeCanvas: true });
 }
 
-const play = location.hash.startsWith("#voxaPlay=") ? createVoxaPlayRuntime({
+const play = globalThis.location?.hash?.startsWith("#voxaPlay=") ? createVoxaPlayRuntime({
   declarations: declarations as PlayDeclarations,
   canvas: () => game.canvas,
   audio: {
