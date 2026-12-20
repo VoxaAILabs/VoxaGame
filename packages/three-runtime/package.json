@@ -234,6 +234,22 @@
     "./environment-lighting": {
       "types": "./dist/environment-lighting.d.ts",
       "import": "./dist/environment-lighting.js"
+    },
+    "./animation-graph": {
+      "types": "./dist/animation-graph.d.ts",
+      "import": "./dist/animation-graph.js"
+    },
+    "./profile-geometry": {
+      "types": "./dist/profile-geometry.d.ts",
+      "import": "./dist/profile-geometry.js"
+    },
+    "./hinge-chain": {
+      "types": "./dist/hinge-chain.d.ts",
+      "import": "./dist/hinge-chain.js"
+    },
+    "./asset-detail": {
+      "types": "./dist/asset-detail.d.ts",
+      "import": "./dist/asset-detail.js"
     }
   },
   "scripts": {

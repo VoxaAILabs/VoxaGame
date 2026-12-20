@@ -3,7 +3,11 @@
  * Never reachable from game sandbox hosts (`g-{releaseId}.*`) or unknown hosts.
  */
 
+import { featureRequest } from "../feature-routes.js";
+import { handlePlayApi } from "../play/index.js";
+import { handleStudioApi } from "../studio/index.js";
 import {
+  WEB_STUDIO_ROUTES,
   CLOUD_API_ROUTES,
   CLOUD_CONTRACT_VERSION,
   CLOUD_COOKIE_NAMES,
@@ -99,6 +103,13 @@ export async function handleApiRequest(params: {
     if ((origin !== null || usesCookie) && origin !== config.origins.portalOrigin) {
       return jsonFail("FORBIDDEN", "Request origin does not match the portal");
     }
+  }
+
+  if (config.studioEnabled && pathname.startsWith(WEB_STUDIO_ROUTES.studioApi + "/")) {
+    return handleStudioApi(featureRequest(params));
+  }
+  if (config.playFeedEnabled && pathname.startsWith(WEB_STUDIO_ROUTES.playApi + "/")) {
+    return handlePlayApi(featureRequest(params));
   }
 
   // 1. Health & contract discovery

@@ -29,6 +29,14 @@
     "./export-profiles": {
       "types": "./dist/export-profiles.d.ts",
       "import": "./dist/export-profiles.js"
+    },
+    "./play": {
+      "types": "./dist/play/index.d.ts",
+      "import": "./dist/play/index.js"
+    },
+    "./studio": {
+      "types": "./dist/studio/index.d.ts",
+      "import": "./dist/studio/index.js"
     }
   },
   "scripts": {

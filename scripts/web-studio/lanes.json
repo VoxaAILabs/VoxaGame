@@ -1,0 +1,59 @@
+{
+  "A": [
+    "apps/pressmake-cloud/src/studio/**",
+    "apps/pressmake-cloud/test/studio/**"
+  ],
+  "B": [
+    "apps/studio-runner/src/author/**",
+    "apps/studio-runner/test/author/**"
+  ],
+  "C": [
+    "apps/studio-runner/src/build/**",
+    "apps/studio-runner/test/build/**",
+    "packages/engines/phaser-2d/src/adapter.ts",
+    "packages/engines/three-3d/src/adapter.ts",
+    "packages/engines/phaser-2d/src/feed-build.test.ts",
+    "packages/engines/three-3d/src/feed-build.test.ts"
+  ],
+  "D": [
+    "packages/game-sdk/src/voxa-play/**",
+    "packages/protocol/src/mobile-play-guard.ts",
+    "packages/protocol/src/mobile-play-guard.test.ts",
+    "packages/engines/phaser-2d/templates/pixel-dash/src/**",
+    "packages/engines/phaser-2d/templates/gate-rush/src/**",
+    "packages/engines/three-3d/templates/brasswind-skyport/src/**",
+    "packages/engines/three-3d/templates/atelier-chronometer/src/**",
+    "packages/engines/three-3d/templates/reedlight-post/src/**",
+    "packages/engines/three-3d/templates/toy-warehouse-night-race/src/**",
+    "packages/three-runtime/src/actor-loader.ts",
+    "packages/three-runtime/src/actor-loader.test.ts",
+    "packages/three-runtime/src/kart-fleet-art.ts",
+    "packages/three-runtime/src/kart-fleet-art.test.ts",
+    "packages/three-runtime/src/play-resources/**"
+  ],
+  "E": [
+    "apps/web/src/play/**",
+    "apps/web/test/play/**"
+  ],
+  "F": [
+    "apps/pressmake-cloud/src/play/**",
+    "apps/pressmake-cloud/test/play/**",
+    "apps/pressmake-cloud/src/routes/sandbox-router.ts",
+    "apps/pressmake-cloud/src/storage/r2-store.ts",
+    "apps/pressmake-cloud/src/cf-types.ts",
+    "apps/pressmake-cloud/src/test-harness/in-memory-bindings.ts"
+  ],
+  "G": [
+    "apps/studio-runner/src/check/**",
+    "apps/studio-runner/test/check/**",
+    "packages/playtest/src/voxa-play/**"
+  ],
+  "H": [
+    "apps/web/src/create/**",
+    "apps/web/test/create/**",
+    "packages/studio-ui/src/runtime/**",
+    "packages/studio-ui/test/**",
+    "apps/workbench/src/bridge-client.ts",
+    "apps/workbench/src/scene-inspector.ts"
+  ]
+}

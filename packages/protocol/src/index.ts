@@ -39,3 +39,5 @@ export * from "./local-3d.js";
 export * from "./deep-creation.js";
 export * from "./visual-critic.js";
 export * from "./renderer-backend.js";
+export * from "./play/index.js";
+export * from "./studio/index.js";

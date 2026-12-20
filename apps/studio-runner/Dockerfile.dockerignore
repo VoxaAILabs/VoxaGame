@@ -1,0 +1,11 @@
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!packages/**
+!apps/studio-runner/**
+**/node_modules
+**/dist
+**/.env*
+**/*.test.ts

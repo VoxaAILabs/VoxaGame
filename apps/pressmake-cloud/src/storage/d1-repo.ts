@@ -643,7 +643,14 @@ const RELEASE_PROJECT_JOIN = "LEFT JOIN projects p ON p.author_id = r.author_id 
 const ACTIVE_PROJECT_ID = `SELECT p.project_id FROM releases r ${RELEASE_PROJECT_JOIN}
   WHERE r.release_id = ? AND r.status = 'active'`;
 
+// Feature modules own their SQL. Keep schema management and unrelated repository methods private.
+export type FeatureRepository = Pick<D1Database, "prepare" | "batch">;
+
 export class CloudD1Repo {
+  public featureRepository(): FeatureRepository {
+    return { prepare: this.db.prepare.bind(this.db), batch: this.db.batch.bind(this.db) };
+  }
+
   public readonly db: D1Database;
 
   public constructor(db: D1Database) {

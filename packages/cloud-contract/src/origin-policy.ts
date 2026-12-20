@@ -9,6 +9,7 @@
 
 import {
   CLOUD_ENV_VARS,
+  WEB_STUDIO_ROUTES,
   CLOUD_LIMITS,
   CLOUD_RESERVED_PROJECT_SLUGS,
   DEFAULT_PORTAL_ORIGIN,
@@ -16,6 +17,7 @@ import {
   type CloudReleaseStatus,
   type CloudVisibility,
 } from "./constants.js";
+import type { StudioPreviewGrant } from "./studio/index.js";
 import type { CloudErrorCode } from "./errors.js";
 
 const RELEASE_ID_RE = /^[a-z0-9]{12,32}$/;
@@ -1377,4 +1379,59 @@ export function buildPortalOpenGraphMetadata(
 
 export function renderPortalOpenGraphHtml(input: PortalOpenGraphInput): string {
   return buildPortalOpenGraphMetadata(input).html;
+}
+
+export function buildPlayPortalCsp(config?: CloudOriginConfigInput | NormalizedCloudOriginConfig): string {
+  const { portalOrigin } = ensureNormalizedConfig(config);
+  return buildPortalCsp({ sandboxOrigin: portalOrigin + WEB_STUDIO_ROUTES.mountPrefix });
+}
+
+export function buildPlayMountCsp(releaseId: string, config?: CloudOriginConfigInput | NormalizedCloudOriginConfig): string {
+  if (!isValidReleaseId(releaseId)) throw new Error("Invalid mount release");
+  const cfg = ensureNormalizedConfig(config);
+  return [
+    "default-src 'none'", "script-src 'self'", "style-src 'self'",
+    "frame-ancestors 'self'", "frame-src " + buildSandboxOrigin(releaseId, cfg),
+    "object-src 'none'", "base-uri 'none'", "form-action 'none'",
+  ].join("; ");
+}
+
+export function buildPlayResponseHeaders(config: NormalizedCloudOriginConfig, mountReleaseId?: string) {
+  return {
+    ...buildPortalResponseHeaders(),
+    "x-frame-options": mountReleaseId === undefined ? "DENY" : "SAMEORIGIN",
+    "content-security-policy": mountReleaseId === undefined
+      ? buildPlayPortalCsp(config) : buildPlayMountCsp(mountReleaseId, config),
+    "referrer-policy": "no-referrer",
+  };
+}
+
+export function buildStudioPreviewOrigin(randomHex: string, domain: string,
+  config?: CloudOriginConfigInput | NormalizedCloudOriginConfig): string {
+  const cfg = ensureNormalizedConfig(config);
+  // Conservative even for multi-label public suffixes. Deployment owns the whole preview domain.
+  const suffix = (host: string) => host.split(".").slice(-2).join(".");
+  const host = "d-" + randomHex + "." + domain;
+  if (!/^[a-f0-9]{32}$/.test(randomHex) || !DNS_DOMAIN_RE.test(domain) || host.length > MAX_DNS_HOSTNAME_LENGTH ||
+      [cfg.portalHostname, cfg.sandboxParentDomain].some(name => suffix(name) === suffix(domain))) {
+    throw new Error("Invalid or shared preview domain");
+  }
+  return "https://" + host;
+}
+
+export function buildStudioPreviewResponseHeaders(config: NormalizedCloudOriginConfig,
+  contentType: string, allowWasmEval = false) {
+  return buildSandboxResponseHeaders({
+    config, contentType, allowWasmEval, allowDesktopEmbed: false, cacheMode: "no-store",
+  });
+}
+
+// Check a freshly read grant on every file, including HEAD and cache hits. The capability
+// hash comes from the presented path secret. No cookies, Authorization or Referer involved.
+export function permitsStudioPreviewRead(grant: StudioPreviewGrant, read: Omit<StudioPreviewGrant, "expiresAt" | "revokedAt">,
+  method: string, now: Date): boolean {
+  return (method === "GET" || method === "HEAD") && grant.revokedAt === null && Date.parse(grant.expiresAt) > now.getTime()
+    && grant.host === read.host && grant.parentOrigin === read.parentOrigin && grant.mountId === read.mountId
+    && grant.generation === read.generation && grant.buildId === read.buildId && grant.projectId === read.projectId
+    && grant.userId === read.userId && grant.capabilityHash === read.capabilityHash;
 }

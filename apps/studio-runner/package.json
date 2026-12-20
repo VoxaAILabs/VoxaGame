@@ -1,0 +1,39 @@
+{
+  "name": "@pressmake/studio-runner",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "files": ["dist"],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@pressmake/cloud-contract": "workspace:*",
+    "@pressmake/protocol": "workspace:*",
+    "@pressmake/agent": "workspace:*",
+    "@pressmake/core": "workspace:*",
+    "@pressmake/engine-phaser-2d": "workspace:*",
+    "@pressmake/engine-three-3d": "workspace:*",
+    "@pressmake/playtest": "workspace:*",
+    "@pressmake/studio-host": "workspace:*",
+    "@pressmake/three-runtime": "workspace:*",
+    "playwright-core": "^1.65.1",
+    "zod": "^3.24.2"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4"
+  }
+}

@@ -19,6 +19,10 @@
     "./main": {
       "types": "./dist/main.d.ts",
       "import": "./dist/main.js"
+    },
+    "./studio": {
+      "types": "./dist/studio.d.ts",
+      "import": "./dist/studio.js"
     }
   },
   "scripts": {
