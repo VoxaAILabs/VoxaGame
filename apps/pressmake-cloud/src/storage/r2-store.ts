@@ -19,7 +19,7 @@ import {
   type CloudCoverExtension,
   type NormalizedCloudOriginConfig,
 } from "@pressmake/cloud-contract";
-import type { CfCache, R2Bucket, R2ObjectBody } from "../cf-types.js";
+import type { CfCache, R2Bucket, R2Object, R2ObjectBody, R2Range } from "../cf-types.js";
 
 export const FEED_SNAPSHOT_R2_KEY = "snapshots/feed-v1.json" as const;
 const CREATE_ONLY = new Headers({ "if-none-match": "*" });
@@ -156,8 +156,12 @@ export class CloudR2Store {
     return { ok: true };
   }
 
-  public async getReleaseFile(releaseId: string, relPath: string): Promise<R2ObjectBody | null> {
-    return this.bucket.get(releaseFileKey(releaseId, relPath));
+  public headReleaseFile(releaseId: string, relPath: string): Promise<R2Object | null> {
+    return this.bucket.head(releaseFileKey(releaseId, relPath));
+  }
+
+  public getReleaseFile(releaseId: string, relPath: string, range?: R2Range): Promise<R2ObjectBody | null> {
+    return this.bucket.get(releaseFileKey(releaseId, relPath), range ? { range } : undefined);
   }
 
   public async getReleaseCover(
@@ -274,7 +278,13 @@ export async function purgeReleaseEdgeCaches(params: {
 }): Promise<boolean> {
   if (!params.cache) return false;
   const urls = new Set<string>();
-  urls.add(buildSandboxAssetUrl(params.releaseId, "", params.origins));
+  const root = buildSandboxAssetUrl(params.releaseId, "", params.origins);
+  urls.add(root);
+  // The legacy root key is now a byte-free pointer for entry purges.
+  const pointer = await params.cache.match(root).catch(() => undefined);
+  const entry = pointer?.headers.get("x-pm-entry-key");
+  if (entry?.startsWith(root)) urls.add(entry);
+  await pointer?.body?.cancel().catch(() => {});
   for (const relPath of params.filePaths) {
     urls.add(buildSandboxAssetUrl(params.releaseId, relPath, params.origins));
   }
