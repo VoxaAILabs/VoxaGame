@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="pressmake-orientation" content="landscape" />
+  <title>Atelier Chronometer</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./assets/style.css" />
+</head>
+<body data-mood="gallery" data-phase="menu">
+  <main id="game-shell" data-phase="menu" aria-label="Atelier Chronometer 3D horological stage">
+    <canvas id="stage-canvas" tabindex="0" aria-label="Interactive 3D chronometer sculpture"></canvas>
+
+    <!-- Editorial Museum Title Overlay (Menu Phase: airy left typography, zero opaque box!) -->
+    <section id="welcome-overlay" class="welcome-editorial" aria-labelledby="title-heading">
+      <div class="editorial-rule" aria-hidden="true"></div>
+      <p class="editorial-kicker" id="title-subtitle">Open-Architecture Horological Sculpture &amp; Carillon</p>
+      <h1 id="title-heading">Atelier Chronometer</h1>
+      <p class="editorial-note" id="welcome-note"></p>
+      <div class="editorial-actions">
+        <button id="btn-start-perform" data-pressmake-start="true" class="pill-cta" type="button">
+          <span id="btn-start-perform-label">Free Performance</span>
+          <span class="cta-arrow" aria-hidden="true">&#8599;</span>
+        </button>
+        <button id="btn-start-calibrate" class="pill-secondary" type="button">
+          <span id="btn-start-calibrate-label">Master Calibration</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Ultra-Minimal Gallery HUD (Playing Phase: >= 92% pure unobstructed sculpture!) -->
+    <div id="hud-layer" class="hud-layer" hidden>
+      <!-- Top-Left Slim Mode & Score/Trial Strip -->
+      <header class="top-plaque">
+        <div class="mode-switch" role="tablist">
+          <button id="btn-mode-perform" class="seg-btn" type="button" aria-pressed="true">Perform</button>
+          <button id="btn-mode-calibrate" class="seg-btn" type="button" aria-pressed="false">Calibrate</button>
+        </div>
+
+        <!-- Perform Mode: Compact 4-Melody Selector -->
+        <div id="melody-bar" class="melody-strip" role="group" aria-label="Carillon melodies">
+          <button type="button" class="melody-chip" data-melody="baroque" aria-pressed="true">Baroque Fugue</button>
+          <button type="button" class="melody-chip" data-melody="pentatonic" aria-pressed="false">Pentatonic</button>
+          <button type="button" class="melody-chip" data-melody="waltz" aria-pressed="false">Celestial Waltz</button>
+          <button type="button" class="melody-chip" data-melody="free" aria-pressed="false">Free Compose</button>
+        </div>
+
+        <!-- Calibrate Mode: Compact Trial Objective Line + Resonance Hairline -->
+        <div id="trial-card" class="trial-strip" hidden>
+          <div class="trial-top">
+            <span class="trial-roman" id="trial-roman">I</span>
+            <strong id="trial-title">Golden Fifth Synchrony</strong>
+            <span class="trial-count" id="trial-count">Trial 1 / 4</span>
+          </div>
+          <p class="trial-goal" id="trial-goal"></p>
+          <div class="trial-bar-track" aria-hidden="true">
+            <div id="trial-bar-fill" class="trial-bar-fill"></div>
+          </div>
+        </div>
+      </header>
+
+      <!-- Top-Right Micro Utility Strip -->
+      <div class="utility-strip" role="toolbar">
+        <button id="btn-lang" class="util-btn util-lang" type="button" title="Switch language">中文</button>
+        <button id="btn-sound" class="util-btn" type="button" aria-pressed="true" title="Mute audio">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3.5 9.2h4.2L12.5 5v14l-4.8-4.2H3.5z" />
+            <path class="icon-loud" d="M16 8.5c2.2 2 2.2 5 0 7m2.8-9.6c3.8 3.4 3.8 8.8 0 12.2" />
+            <path class="icon-muted" d="M16 9.5l5 5m0-5l-5 5" />
+          </svg>
+        </button>
+        <button id="btn-mood" class="util-btn" type="button" aria-pressed="false" title="Toggle gallery lighting">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path class="icon-obsidian" d="M19.5 14.5A7.5 7.5 0 0 1 9.5 4.5a7.5 7.5 0 1 0 10 10z" />
+            <g class="icon-gallery">
+              <circle cx="12" cy="12" r="4.1" />
+              <path d="M12 2.8v2.2m0 14v2.2M2.8 12H5m14 0h2.2M5.5 5.5l1.6 1.6m9.8 9.8 1.6 1.6m0-13-1.6 1.6m-9.8 9.8-1.6 1.6" />
+            </g>
+          </svg>
+        </button>
+        <button id="btn-home" class="util-btn" type="button" title="Restore opening view (R)">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 10a8.5 8.5 0 1 1 1.1 7.2M4 4.8v5.4h5.4" />
+          </svg>
+        </button>
+        <button id="btn-help" class="util-btn" type="button" aria-expanded="false" title="Controls &amp; Macro Views (H)">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="8.8" />
+            <path d="M9.6 9.3a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.3 1-1.3 2m0 2.9h.01" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Transient Whisper Toast -->
+      <div id="hud-toast" class="hud-toast" role="status" aria-live="polite"></div>
+
+      <!-- Calibration Climax Banner -->
+      <section id="climax-banner" class="climax-banner" hidden aria-live="polite">
+        <div class="climax-copy">
+          <strong id="climax-title">Resonance I · Locked</strong>
+          <p id="climax-sub"></p>
+        </div>
+        <div class="climax-actions">
+          <button id="btn-next-trial" class="pill-cta compact" type="button">Next Trial</button>
+          <button id="btn-return-perform" class="pill-secondary compact" type="button">Free Performance</button>
+        </div>
+      </section>
+
+      <!-- Controls & Macro Presets Popover -->
+      <section id="help-popover" class="help-popover" hidden>
+        <header id="help-title">Direct 3D Controls</header>
+        <p id="help-line-1"></p>
+        <p id="help-line-2"></p>
+        <p id="help-line-3"></p>
+        <div class="help-views-head" id="help-views-label">Macro Presets</div>
+        <div class="help-views">
+          <button type="button" data-preset="home" id="preset-home">Hero</button>
+          <button type="button" data-preset="comb" id="preset-comb">Comb</button>
+          <button type="button" data-preset="tourbillon" id="preset-tourbillon">Tourbillon</button>
+          <button type="button" data-preset="geartrain" id="preset-geartrain">Gears</button>
+          <button type="button" data-preset="back" id="preset-back">Rear</button>
+          <button type="button" data-preset="whole" id="preset-whole">Plinth</button>
+        </div>
+      </section>
+
+      <!-- Sleek Bottom Single-Row Horological Pill Dock -->
+      <nav class="horology-dock" aria-label="Horological controls">
+        <button id="btn-play" class="dock-play" type="button" data-playing="true" aria-label="Pause movement">
+          <svg viewBox="0 0 18 18" aria-hidden="true">
+            <path class="icon-play" d="M4.2 2.2 15.6 9 4.2 15.8z" />
+            <path class="icon-pause" d="M3.6 2.6h3.8v12.8H3.6zm7 0h3.8v12.8h-3.8z" />
+          </svg>
+        </button>
+
+        <button id="btn-ratio" class="dock-ratio" type="button" aria-label="Cycle ratio">1:1</button>
+
+        <button id="btn-wind" data-pm-action="move-forward" class="wind-roller" type="button" aria-label="Drag brass roller to wind">
+          <i class="knurl-barrel" aria-hidden="true"></i>
+          <span id="wind-label">WIND</span>
+        </button>
+
+        <div class="tension-meter" aria-hidden="true">
+          <span id="tension-pct" class="tension-pct">56%</span>
+          <div class="tension-track"><i id="tension-fill"></i></div>
+        </div>
+
+        <span class="dock-sep" aria-hidden="true"></span>
+
+        <div class="quick-views" role="group" aria-label="Camera views">
+          <button type="button" class="qv-btn" data-preset="home" id="qv-home">Hero</button>
+          <button type="button" class="qv-btn" data-preset="comb" id="qv-comb">Comb</button>
+          <button type="button" class="qv-btn" data-preset="tourbillon" id="qv-tourbillon">Tourbillon</button>
+          <button type="button" class="qv-btn" data-preset="back" id="qv-back">Rear</button>
+        </div>
+      </nav>
+    </div>
+  </main>
+  <script type="module" src="./assets/main.js"></script>
+</body>
+</html>

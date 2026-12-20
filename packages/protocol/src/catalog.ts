@@ -7,6 +7,7 @@ export type ArchetypeId =
   | "ocean-skiff-3d"
   | "street-racer-3d"
   | "sky-flight-3d"
+  | "clockwork-puzzle-3d"
   | "cozy-ferry-3d"
   | "arena-defense-3d"
   | "moba-arena-3d"
@@ -271,6 +272,68 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     recommendedSkills: ["game-studio", "three-3d-creator", "visual-juice-vfx", "game-playtest-qa"],
     coreVerbs: ["move", "cast", "siege", "craft"],
     cameraStyle: "tactical 3D top-down MOBA follow",
+  },
+  {
+    skeletonId: "brasswind-skyport",
+    engineId: "three-3d",
+    archetypeId: "sky-flight-3d",
+    name: "Brasswind Skyport",
+    nameZh: "铜风浮港",
+    genre: "3D 单车·小火车·飞艇",
+    genreEn: "3D Bike, Train & Skyship",
+    aspect: "16:9",
+    tagline: "单车逛城 · 城内蒸汽小火车观景投邮 · 极简自由飞艇，在手绘水彩三层浮空机械港间 1/2/3 无缝秒切",
+    taglineEn: "Wing-Bike city roaming, scenic city-center steam train mail delivery, and pure free-flight brass skiff across a hand-inked three-tier floating skyport.",
+    defaultSceneId: "main",
+    coverImage: "./media/tpl-brasswind-skyport.webp",
+    palette: ["#EFE6D2", "#C93B28", "#2F8B8A"],
+    highlights: ["陆·轨·空三层手绘水彩浮空机械港", "折叠翼单车逛城 · 城内蒸汽小火车观景投邮 · 极简自由飞艇", "三段接力大满贯、自动巡航观景窗与自由漫游"],
+    highlightsEn: ["Three-Tier Hand-Inked Watercolor Skyport", "Wing-Bike City Roaming, Steam Train Mail Loop & Free-Flight Skiff", "Tri-Mode Relay Express, Auto-Cruise Cabin View & Free Explore"],
+    starterPromptRecipes: [
+      "新增黄昏灯火庆典与 360° 罗盘广场巡游，飞艇抵达云端观景台时点亮金色灯笼烟花",
+      "为城内蒸汽小火车加设新观景站台与金色烟花邮筒，并为单车广场增添可互动喷泉",
+      "把云港气候改为极光暮色灯火，点亮所有市集暖光橱窗与空中灯塔航标",
+    ],
+    starterPromptRecipesEn: [
+      "Add a dusk lantern festival around the 360-degree compass plaza with golden fireworks at sky vistas",
+      "Add a new scenic train station with golden firework mailboxes and an interactive fountain on the bike plaza",
+      "Shift the skyport to twilight aurora lantern lighting with glowing market windows and aerial beacon towers",
+    ],
+    runtimePackages: ["three", "@pressmake/game-sdk", "@pressmake/three-runtime"],
+    recommendedSkills: ["game-studio", "three-3d-creator", "visual-juice-vfx", "game-playtest-qa"],
+    coreVerbs: ["ride", "drive-train", "fly", "relay"],
+    cameraStyle: "3rd-person tri-mode chase, train cabin window & scenic orbit",
+  },
+  {
+    skeletonId: "atelier-chronometer",
+    engineId: "three-3d",
+    archetypeId: "clockwork-puzzle-3d",
+    name: "Atelier Chronometer",
+    nameZh: "星晷工坊",
+    genre: "3D 精密机械雕塑",
+    genreEn: "3D Horological Sculpture",
+    aspect: "16:9",
+    tagline: "开放式五层精密机械雕塑 · 实体离合变速、128 齿独立颤动钢音梳、滚筒编曲与大师谐振调校",
+    taglineEn: "Open-architecture 5-layer horological sculpture with physical ratio clutches, a 128-tine strummed steel comb, rotary drum pins, and Master Calibration.",
+    defaultSceneId: "main",
+    coverImage: "./media/tpl-atelier-chronometer.webp",
+    palette: ["#D9B66F", "#262C35", "#D61F4B"],
+    highlights: ["开放式五层精密机械雕塑与双展厅光影", "实体离合杆实时变速与 128 齿独立颤动八音梳", "16 枚滚筒黄铜音钉编曲与四重大师谐振调校"],
+    highlightsEn: ["Open 5-Layer Macro Sculpture & Dual Gallery Lighting", "Physical Ratio Clutches & 128-Tine Steel Carillon", "16 Rotary Drum Pins & 4 Master Calibration Trials"],
+    starterPromptRecipes: [
+      "新增第 5 项月相双摆轮谐振调校，加入可切换齿比的行星齿轮组与新和弦音阶",
+      "为基座与机板增加玫瑰金与深邃翡翠珐琅双材质主题，并加入蓝宝石透视微距机位",
+      "在自由演奏模式中加入节拍速度滑块与三段预设古典八音盒曲谱，支持一键演奏",
+    ],
+    starterPromptRecipesEn: [
+      "Add a 5th moonphase dual-balance calibration trial with planetary gear ratios and a new chord scale",
+      "Add rose-gold and emerald-enamel chassis finishes along with a sapphire exhibition macro preset",
+      "Add tempo presets and three playable classic carillon scores inside Free Performance mode",
+    ],
+    runtimePackages: ["three", "@pressmake/game-sdk", "@pressmake/three-runtime"],
+    recommendedSkills: ["game-studio", "three-3d-creator", "3d-asset-pipeline", "game-playtest-qa"],
+    coreVerbs: ["shift-clutch", "strum-comb", "compose-pins", "wind"],
+    cameraStyle: "orthographic macro gallery orbit",
   },
   {
     skeletonId: "lantern-hopper",
@@ -922,7 +985,7 @@ export const STUDIO_ENGINE_CATALOG: readonly StudioEngineCatalogItem[] = [
   {
     engineId: "three-3d",
     displayName: "Three.js 3D",
-    tagline: "内置 5 款 3D 旗舰可玩模板（圣符峡谷 / 苇灯邮航 / 午夜赛线 / 玩具仓库夜赛 / 极雪御行），支持 @pressmake/three-runtime 底座与实时调参",
+    tagline: "内置 7 款 3D 旗舰可玩模板（铜风浮港 / 星晷工坊 / 圣符峡谷 / 苇灯邮航 / 午夜赛线 / 玩具仓库夜赛 / 极雪御行），支持 @pressmake/three-runtime 底座与实时调参",
     defaultSkeletonId: "reedlight-post",
     defaultProjectName: "Reedlight Post",
     blankSkeletonId: "blank",

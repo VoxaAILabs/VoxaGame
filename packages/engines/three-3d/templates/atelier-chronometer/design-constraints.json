@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "gameTitle": "Atelier Chronometer · 星晷工坊",
+  "engineId": "three-3d",
+  "coreFantasy": "Command and perform on a museum-grade asymmetrical open-architecture Swiss horological sculpture and tactile 128-tine musical carillon resting on a minimalist dark slate exhibition plinth.",
+  "coreLoop": "Directly manipulate physical 3D mechanisms on the canvas: flip three brass-and-blued-steel ratio/reverser clutch levers to shift gear ratios and invert the flying tourbillon, strum or click the 128 individually deflecting tapered steel musical comb tines, toggle 16 brass pins on the rotary music drum to compose melodies, drag the knurled winding crown wheel for flywheel momentum, or engage Master Calibration to synchronize four horological resonance trials.",
+  "keyChoices": [
+    "Throw three physical 3D mechanical clutch levers to switch gear train ratios (1:1, 3:2, 2:1), harmonic drum modes, and retrograde flying tourbillon direction",
+    "Directly strum and pluck 128 tapered steel comb tines or toggle 16 rotary drum brass pins and switch between four musical presets",
+    "Drag the 3D winding crown or bottom knurled roller and adjust the balance micrometer to achieve full-movement harmonic resonance"
+  ],
+  "lockedRules": [],
+  "visualDirection": {
+    "palette": [
+      "#D2CCB9",
+      "#B7BCC2",
+      "#282D35",
+      "#BA9B68",
+      "#8C5A38",
+      "#1B365D",
+      "#8A0F24"
+    ],
+    "camera": "Orthographic 100mm APO-Macro horological studio camera with smooth drag orbit, Shift/right-drag pan, scroll zoom, double-click surface focus, and curated macro presets.",
+    "readabilityHierarchy": [
+      "Asymmetrical cantilevered 5-layer open skeleton sculpture: brushed German silver bridges, 48 meshed involute gears, 128 tapered steel comb tines, 3 animated closed-loop roller chains, and twin-axis flying tourbillon",
+      "Three distinct interactive antique-brass & flame-blued steel clutch levers, 16 rotary brass drum pins, knurled winding crown, and 34 faceted pigeon-blood ruby jewel bearings",
+      "Minimalist matte Belgian slate & anodized aluminum museum plinth grounding the sculpture with crisp shadow-darkened IBL and 36-tap HBAO against Leica warm-gray or obsidian gallery backdrops"
+    ],
+    "uiSafeZones": "Keep over ninety-two percent of the viewport completely pure sculpture photography, floating a slim bilingual mode/melody pill at top-left, compact icon utilities at top-right, and a sleek single-row knurled winding dock along the bottom edge.",
+    "referenceAssetHashes": []
+  },
+  "audioDirection": {
+    "mood": "Intimate Swiss haute-horlogerie ASMR combining dual-band lever escapement ticks, weighted brass winding ratchets, double-detent clutch clacks, and crystalline three-partial steel comb music-box harmonics.",
+    "eventCues": [
+      "escapement_tick",
+      "wind_ratchet",
+      "clutch_shift",
+      "micrometer_click",
+      "drum_pin_toggle",
+      "comb_pluck",
+      "resonance_climax"
+    ]
+  },
+  "accessibility": {
+    "reducedMotionDefault": false,
+    "reducedFlashDefault": false
+  }
+}
