@@ -4,7 +4,10 @@ FROM ${RUNNER_IMAGE}
 USER root
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
 RUN node node_modules/playwright-core/cli.js install --with-deps chromium --only-shell \
+ && ln -s /opt/browsers /toolchain/browsers \
+ && test -d /toolchain/browsers \
  && rm -rf /var/lib/apt/lists/*
+ENV PLAYWRIGHT_BROWSERS_PATH=/toolchain/browsers
 USER node
 ENTRYPOINT ["node", "/app/dist/check/index.js"]
 CMD []

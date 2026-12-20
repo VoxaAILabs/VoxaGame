@@ -1,4 +1,6 @@
 import { mountOriginalThreeGame } from "@pressmake/three-runtime";
+import { createVoxaPlayRuntime, type PlayDeclarations, type VoxaPlayClientRuntime } from "@pressmake/game-sdk/voxa-play";
+import declarations from "./voxa-play.json";
 import { createStageDirectEditBridge, type StageTuningParamSpec } from "@pressmake/game-sdk";
 import config from "./config.json";
 
@@ -9,6 +11,7 @@ if (root) void boot(root);
 
 async function boot(root: HTMLElement) {
   let actionCount = 0;
+  let play: VoxaPlayClientRuntime | undefined;
   const game = await mountOriginalThreeGame({
     container: root,
     title: document.title,
@@ -16,6 +19,7 @@ async function boot(root: HTMLElement) {
     selfManagedWorld: true,
     onBackendRecovered(backend) { root.setAttribute("data-backend", backend.activeBackend); },
     config,
+    onStart() { play?.notifyStarted(); },
     onInit(_ctx) {
       // Add your own scene and camera here. Nothing is lit or styled for you.
     },
@@ -72,12 +76,42 @@ async function boot(root: HTMLElement) {
     depthOrder: "lower-first",
   });
   const disposeBridge = stageBridge.mountPreviewBridge();
-  const onPageHide = (event: PageTransitionEvent) => {
-    if (event.persisted) return;
+  const teardown = () => {
     window.removeEventListener("pagehide", onPageHide);
     window.removeEventListener("keydown", onKeyDown);
     disposeBridge();
     game.dispose();
   };
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (event.persisted) return;
+    if (play) play.dispose();
+    else teardown();
+  };
   window.addEventListener("pagehide", onPageHide);
+  if (globalThis.location?.hash?.startsWith("#voxaPlay=")) {
+    game.setMuted(true);
+    play = createVoxaPlayRuntime({
+      declarations: declarations as PlayDeclarations,
+      canvas: () => game.renderer.domElement,
+      audio: { hasAudio: true, initialMuted: true, onMuteChange: muted => game.setMuted(muted) },
+      hooks: {
+        onStart: mode => { if (mode === "instant") game.start(); },
+        onPause: () => game.pause(),
+        onResume: () => game.resume(),
+        onReplay: () => { game.restart(); },
+        onTeardown: teardown,
+      },
+    });
+    const ready = () => {
+      if (!play || play.disposed || game.getFrameError()) return;
+      if (!game.isReady()) {
+        requestAnimationFrame(ready);
+        return;
+      }
+      const canvas = game.renderer.domElement;
+      play.notifyFirstFrame(canvas.clientWidth, canvas.clientHeight, canvas);
+      play.notifyInputReady();
+    };
+    requestAnimationFrame(ready);
+  }
 }

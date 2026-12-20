@@ -31,10 +31,10 @@ function required(key: string) {
 }
 const credential = async (provider: keyof typeof keyNames) => required(keyNames[provider]);
 const text = {
-  deepseek: "deepseek-reasoner",
-  gemini: "gemini-2.5-pro",
-  codex: "gpt-5.3-codex",
-  claude: "claude-sonnet-4-6",
+  deepseek: "deepseek-flash",
+  gemini: "gemini-3.8-flash",
+  codex: "gpt-6.2-sol",
+  claude: "claude-sonnet-5.5",
 };
 function mediaConfig(): MediaDeployment[] {
   const deployments: MediaDeployment[] = [];
@@ -58,7 +58,7 @@ function mediaConfig(): MediaDeployment[] {
   return deployments;
 }
 
-export function providers(work: PulledJob, toolchainDigest: string) {
+export function providers(work: Pick<PulledJob, "source">, toolchainDigest: string) {
   const adapters: CloudAdapter[] = [];
   const allowed: Provider[] = [];
   for (const provider of Object.keys(text) as TextDeployment["provider"][]) {

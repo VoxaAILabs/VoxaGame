@@ -491,7 +491,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
     expect(candidates.some((c) => c.providerId === "openai")).toBe(false);
     expect(candidates.some((c) => c.providerId === "anthropic")).toBe(false);
 
-    // visual-critic MUST route to Google Gemini (multimodalVision: true), NEVER text-only DeepSeek
+    // Gemini remains the preferred visual critic when both models support vision.
     const criticRes = await resolveDesktopStageSessionTarget({
       host,
       settings,
@@ -530,7 +530,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
       byok: {
         presetId: "deepseek",
         providerId: "deepseek",
-        modelId: "deepseek-v4-pro",
+        modelId: "deepseek-reasoner",
       },
     });
     await using host = makeMockHost({

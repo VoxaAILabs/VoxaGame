@@ -3,7 +3,7 @@ import type { ModelRouteRequest } from "@pressmake/cloud-contract";
 import { failureFixtures } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import {
   animationPlan, authorCapabilities, CloudRouter, digest, mediaAdapter, performMedia,
-  type MediaInput, type TextInput,
+  textAdapter, type MediaInput, type TextInput,
 } from "../../src/author/index.js";
 import { deployment, pin, secret, signal, stream, write } from "./support.js";
 
@@ -29,7 +29,7 @@ for (const provider of ["deepseek", "gemini", "codex", "claude"] as const) {
     }, provider);
     const { model } = adapter.capabilities;
     const router = new CloudRouter([adapter]);
-    const body: TextInput = provider === "deepseek" ? input : { ...input, image: { mime: "image/png", base64: "YWJj" } };
+    const body: TextInput = { ...input, image: { mime: "image/png", base64: "YWJj" } };
     const req: ModelRouteRequest = { ...request, choice: { ...pin, provider, model }, requestDigest: digest(body),
       required: body.image ? [...authorCapabilities, "vision"] : [...authorCapabilities] };
     const route = await router.resolve(req, signal);
@@ -40,16 +40,44 @@ for (const provider of ["deepseek", "gemini", "codex", "claude"] as const) {
     expect(url + transmitted).toContain(model);
     expect(transmitted.toLowerCase()).toContain("high");
     if (body.image) expect(transmitted).toContain(body.image.base64);
+    if (provider === "deepseek") {
+      expect(model).toBe("deepseek-flash");
+      expect(JSON.parse(transmitted).messages[1]).toEqual({ role: "user", content: [
+        { type: "text", text: input.prompt },
+        { type: "image_url", image_url: { url: "data:image/png;base64,YWJj" } },
+      ] });
+    }
     expect(JSON.stringify([router, adapter, router.capabilities(), route, body, reply, url, transmitted])).not.toContain(secret);
   });
 }
+
+it("keeps legacy DeepSeek text requests compatible and rejects images before submission", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => stream("deepseek", write));
+  const adapter = textAdapter({
+    provider: "deepseek", model: "deepseek-reasoner", efforts: ["high"],
+    contextTokens: 128000, maxOutputTokens: 8192, estimate: () => 80, credential: async () => secret, fetchImpl,
+  });
+  const router = new CloudRouter([adapter, deployment(fetchImpl, "gemini")]);
+  const req = { ...request, choice: { ...pin, model: adapter.capabilities.model } };
+  const route = await router.resolve(req, signal);
+  const image = { ...input, image: { mime: "image/jpeg" as const, base64: "YWJj" } };
+  const vision: ModelRouteRequest = { ...req, requestDigest: digest(image), required: [...authorCapabilities, "vision"] };
+  await expect(router.resolve(vision, signal)).rejects.toThrow("ROUTE_UNAVAILABLE");
+  await expect(adapter.text!(route, image, signal)).rejects.toThrow("ROUTE_UNAVAILABLE");
+  expect((await router.resolve({ ...vision, choice: {
+    mode: "auto", allowedProviders: ["deepseek", "gemini"], effort: "high",
+  } }, signal)).provider).toBe("gemini");
+  expect(fetchImpl).not.toHaveBeenCalled();
+  await router.text({ request: req, route }, input, signal);
+  expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]!.body)).messages[1].content).toBe(input.prompt);
+});
 
 it("rejects incomplete capabilities, forbidden providers, excessive budgets, mismatched retries and pins", async () => {
   const mock = vi.fn<typeof fetch>();
   const router = new CloudRouter([deployment(mock), deployment(mock, "gemini")]);
   const prior = await router.resolve(request, signal);
   for (const patch of [
-    { required: ["vision"] }, { required: ["resume"] }, { contextTokens: 500_000 },
+    { required: ["resume"] }, { contextTokens: 500_000 },
     { budget: 20 }, { choice: { ...pin, effort: "xhigh" } }, { billingUnit: "seconds" },
     { permittedProviders: ["gemini"] }, { choice: { ...pin, model: "other" } },
   ] satisfies Partial<ModelRouteRequest>[]) {
@@ -57,8 +85,8 @@ it("rejects incomplete capabilities, forbidden providers, excessive budgets, mis
   }
   const auto: ModelRouteRequest = { ...request, choice: { mode: "auto", allowedProviders: ["deepseek", "gemini"], effort: "high" },
     required: [...request.required, "vision"] };
-  expect((await router.resolve(auto, signal)).provider).toBe("gemini");
-  await expect(router.resolve(auto, signal, prior)).rejects.toThrow("ROUTE_UNAVAILABLE");
+  expect((await router.resolve(auto, signal)).provider).toBe("deepseek");
+  await expect(router.resolve({ ...auto, permittedProviders: ["gemini"] }, signal, prior)).rejects.toThrow("ROUTE_UNAVAILABLE");
   await expect(router.resolve({ ...request, operationId: "changed" }, signal, prior)).rejects.toThrow("ROUTE_UNAVAILABLE");
   await expect(router.text({ request, route: prior }, { prompt: "changed" }, signal)).rejects.toThrow("OPERATION_CONFLICT");
   expect(mock).not.toHaveBeenCalled();

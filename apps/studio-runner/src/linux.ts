@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import { createPrivateKey, createPublicKey, randomUUID, sign } from "node:crypto";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { digest } from "./author/index.js";
@@ -13,6 +14,7 @@ import type { Runtime } from "./daemon.js";
 
 const exec = promisify(execFile);
 const podman = "/usr/bin/podman";
+const checkSeccomp = fileURLToPath(new URL("../deploy/check-seccomp.json", import.meta.url));
 function managerEnv() {
   // Never pass process.env to the image manager or its children.
   const { HOME, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS } = process.env;
@@ -51,26 +53,17 @@ async function observe(name: string, stop: AbortSignal) {
   return observed;
 }
 
-async function container(
+export function containerArgs(
   task: "check" | "build",
+  name: string,
+  uid: number,
   image: string,
   input: string,
   out: string,
   command: string,
-  signal: AbortSignal,
   artifact?: string,
 ) {
-  const uid = process.getuid?.();
-  if (
-    process.platform !== "linux" ||
-    !uid ||
-    !/^[-a-z0-9./:]+@sha256:[a-f0-9]{64}$/.test(image) ||
-    !(await readFile("/sys/fs/cgroup/cgroup.controllers", "utf8")).includes("memory")
-  )
-    throw Error("ISOLATION_UNAVAILABLE");
-  const name = "voxa-" + randomUUID();
-  const env = managerEnv();
-  const args = [
+  return [
     "run",
     "--pull=never",
     "--name",
@@ -83,6 +76,7 @@ async function container(
     String(uid),
     "--cap-drop=all",
     "--security-opt=no-new-privileges",
+    ...(task === "check" ? ["--security-opt=seccomp=" + checkSeccomp] : []),
     "--http-proxy=false",
     "--pids-limit=160",
     "--memory=600m",
@@ -108,10 +102,34 @@ async function container(
     "/usr/bin/node",
     command,
   ];
+}
+
+async function container(
+  task: "check" | "build",
+  image: string,
+  input: string,
+  out: string,
+  command: string,
+  signal: AbortSignal,
+  artifact?: string,
+) {
+  const uid = process.getuid?.();
+  if (
+    process.platform !== "linux" ||
+    !uid ||
+    !/^[-a-z0-9./:]+@sha256:[a-f0-9]{64}$/.test(image) ||
+    !(await readFile("/sys/fs/cgroup/cgroup.controllers", "utf8")).includes("memory")
+  )
+    throw Error("ISOLATION_UNAVAILABLE");
+  const name = "voxa-" + randomUUID();
+  const env = managerEnv();
+  const args = containerArgs(task, name, uid, image, input, out, command, artifact);
   const stopped = new AbortController();
   const observation = task === "check" ? observe(name, stopped.signal) : Promise.resolve(false);
   try {
-    await exec(podman, args, { env, signal, timeout: 180000, maxBuffer: 65536 });
+    // Podman proxies SIGTERM into the container, where PID 1 may ignore it.
+    // Always regain control on timeout or cancellation for the forced removal below.
+    await exec(podman, args, { env, signal, timeout: 180000, killSignal: "SIGKILL", maxBuffer: 65536 });
   } catch {
     signal.throwIfAborted();
     throw Error("ISOLATION_UNAVAILABLE");

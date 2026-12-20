@@ -40,6 +40,9 @@ export interface CloudAdapter {
 }
 
 export const authorCapabilities: readonly Capability[] = Object.freeze(["text", "tools", "json", "streaming", "metering"]);
+export function textCapabilities(vision: boolean): Capability[] {
+  return vision ? [...authorCapabilities, "vision"] : [...authorCapabilities];
+}
 const mediaCapabilities = new Set<Capability>(["image", "model3d", "rig", "animation", "speech", "music", "sfx"]);
 export class CloudRouter implements StudioModelRouter {
   readonly #adapters: CloudAdapter[] = [];
@@ -98,7 +101,7 @@ export class CloudRouter implements StudioModelRouter {
 
   // Invoke only after the control plane has fenced and persisted submission.
   async text(op: Operation, input: TextInput, signal: AbortSignal): Promise<TextResult> {
-    const adapter = this.#bound(op, input, input.image ? [...authorCapabilities, "vision"] : authorCapabilities);
+    const adapter = this.#bound(op, input, textCapabilities(Boolean(input.image)));
     if (!adapter.text) throw Error("ROUTE_UNAVAILABLE");
     signal.throwIfAborted();
     try {

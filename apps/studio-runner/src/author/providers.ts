@@ -1,8 +1,8 @@
-import { getBuiltinProviderDefinition } from "@pressmake/agent/studio";
+import { getBuiltinProviderDefinition, resolveProviderStageCapabilities } from "@pressmake/agent/studio";
 import { scanTextForSecrets } from "@pressmake/cloud-contract";
 import { z } from "zod";
 import { AuthorToolSchema, instructions } from "./tools.js";
-import { authorCapabilities, type CloudAdapter, type TextInput, type TextResult } from "./router.js";
+import { textCapabilities, type CloudAdapter, type TextInput, type TextResult } from "./router.js";
 
 const providers = { deepseek: "deepseek", gemini: "google", codex: "openai", claude: "anthropic" } as const;
 type TextProvider = keyof typeof providers;
@@ -42,11 +42,12 @@ function wire(config: TextDeployment, input: TextInput, effort: string, key: str
   const headers = new Headers({ "content-type": "application/json", accept: "text/event-stream" });
   switch (provider) {
     case "deepseek":
-      if (image) throw Error("ROUTE_UNAVAILABLE");
       headers.set("authorization", "Bearer " + key);
       return { headers, url: base + "/chat/completions", body: { model, stream: true,
         stream_options: { include_usage: true }, max_tokens: maxOutputTokens, reasoning_effort: effort,
-        messages: [{ role: "system", content: instructions }, { role: "user", content: prompt }],
+        messages: [{ role: "system", content: instructions }, { role: "user", content: image ? [
+          { type: "text", text: prompt }, { type: "image_url", image_url: { url: dataUrl(image) } },
+        ] : prompt }],
         tools: tools.map(fn => ({ type: "function", function: fn })) } };
     case "codex":
       headers.set("authorization", "Bearer " + key);
@@ -206,12 +207,14 @@ export function textAdapter(config: TextDeployment): CloudAdapter {
     throw Error("INVALID_ADAPTER");
   }
   const pinned = Object.freeze({ ...config });
+  const vision = resolveProviderStageCapabilities(providers[provider], model).multimodalVision;
   return {
     capabilities: { provider, model, efforts: [...efforts], contextTokens: contextTokens - pinned.maxOutputTokens, channel: "cloud_api",
       requiresReferenceImage: false, billingUnit: "tokens",
-      capabilities: builtin.stageCapabilities.multimodalVision ? [...authorCapabilities, "vision"] : [...authorCapabilities] },
+      capabilities: textCapabilities(vision) },
     estimate: config.estimate,
     async text(route, input, signal) {
+      if (input.image && !vision) throw Error("ROUTE_UNAVAILABLE");
       try {
         const key = (await pinned.credential()).trim();
         signal.throwIfAborted();

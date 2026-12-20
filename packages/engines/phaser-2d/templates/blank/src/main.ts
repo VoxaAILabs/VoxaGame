@@ -1,4 +1,6 @@
 import Phaser from "phaser";
+import { createVoxaPlayRuntime, disposePhaserGame, type PlayDeclarations } from "@pressmake/game-sdk/voxa-play";
+import declarations from "./voxa-play.json";
 import {
   createAudioDirector,
   createJuice2D,
@@ -180,8 +182,10 @@ class BlankScene extends Phaser.Scene {
       this.effectsSettled = false;
       this.recentEvents.push("confirm");
       if (this.recentEvents.length > 24) this.recentEvents.shift();
-      void audio.unlock();
-      audio.playSynthCue("confirm", 0.4);
+      if (!play?.audio.muted) {
+        void audio.unlock();
+        audio.playSynthCue("confirm", 0.4);
+      }
       juice.triggerImpact("light", {
         x: this.heroBody?.x ?? width / 2,
         y: this.heroBody?.y ?? height / 2,
@@ -476,16 +480,7 @@ const disposeBridge = stageBridge.mountPreviewBridge();
     mainScene.restartRun(nextSeed);
   },
 };
-window.addEventListener(
-  "beforeunload",
-  () => {
-    disposeBridge();
-    void audio.dispose();
-  },
-  { once: true },
-);
-
-new Phaser.Game({
+const game = new Phaser.Game({
   type: Phaser.AUTO,
   parent: "phaser-root",
   width: 1280,
@@ -497,3 +492,40 @@ new Phaser.Game({
   },
   scene: [mainScene],
 });
+
+function teardown() {
+  disposeBridge();
+  void audio.dispose();
+  disposePhaserGame(game, { forceLoseContext: true, removeCanvas: true });
+}
+
+const play = globalThis.location?.hash?.startsWith("#voxaPlay=") ? createVoxaPlayRuntime({
+  declarations: declarations as PlayDeclarations,
+  canvas: () => game.canvas,
+  audio: {
+    hasAudio: true,
+    initialMuted: true,
+    onMuteChange: muted => audio.setMuted(muted),
+    onSuspend: () => audio.stopAll(),
+  },
+  hooks: {
+    onStart: () => ({ started: true }),
+    onClearInputs: () => mainScene.input.keyboard?.resetKeys(),
+    onPause: () => game.pause(),
+    onResume: () => game.resume(),
+    onReplay: () => mainScene.restartRun(),
+    onTeardown: teardown,
+  },
+}) : null;
+if (play) {
+  audio.setMuted(true);
+  game.events.on(Phaser.Core.Events.POST_RENDER, () => {
+    if (!mainScene.isSceneReady() || play.disposed) return;
+    play.notifyFirstFrame(window.innerWidth, window.innerHeight, game.canvas);
+    play.notifyInputReady();
+  });
+}
+window.addEventListener("beforeunload", () => {
+  if (play) play.dispose();
+  else teardown();
+}, { once: true });
