@@ -28,6 +28,48 @@ it("answers HEAD and conditional reads with metadata alone, including after obje
   expect(h.cache.store.size).toBe(0);
 });
 
+it.each([
+  { range: { offset: 0, length: 256 }, status: 200 },
+  { range: { offset: 0, length: 255 }, status: 404 },
+  { range: { offset: 1, length: 256 }, status: 404 },
+  { range: { suffix: 256 }, status: 404 },
+])("validates R2 range $range on full GET and HEAD requests", async ({ range, status }) => {
+  const { origin, id, bytes } = await seed(h, 6);
+  const url = origin + "/assets/mesh.glb";
+  const key = releaseFileKey(id, "assets/mesh.glb");
+  const metadata = (await h.bucket.head(key))!;
+  const object = (await h.bucket.get(key))!;
+  vi.spyOn(h.bucket, "head").mockResolvedValueOnce({ ...metadata, range });
+  vi.spyOn(h.bucket, "get").mockResolvedValueOnce({ ...object, range });
+
+  const head = await h.fetch(url, { method: "HEAD" });
+  expect(head.status).toBe(status);
+  expect(head.body).toBeNull();
+  const get = await h.fetch(url);
+  expect(get.status).toBe(status);
+  expect(get.headers.has("content-range")).toBe(false);
+  if (status === 200) {
+    expect(head.headers.get("content-length")).toBe(String(bytes.length));
+    expect(new Uint8Array(await get.arrayBuffer())).toEqual(bytes);
+  } else {
+    expect(h.cache.store.size).toBe(0);
+  }
+});
+
+it("rejects a full R2 span for a partial read and preserves range status codes", async () => {
+  const { origin, id, bytes } = await seed(h, 7);
+  const url = origin + "/assets/mesh.glb";
+  const object = (await h.bucket.get(releaseFileKey(id, "assets/mesh.glb")))!;
+  vi.spyOn(h.bucket, "get").mockResolvedValueOnce({ ...object, range: { offset: 0, length: bytes.length } });
+  const request = (range: string) => h.fetch(url, { headers: { range } });
+  expect((await request("bytes=0-63")).status).toBe(404);
+  const partial = await request("bytes=0-63");
+  expect(partial.status).toBe(206);
+  expect(new Uint8Array(await partial.arrayBuffer())).toEqual(bytes.slice(0, 64));
+  expect((await request("bytes=256-")).status).toBe(416);
+  expect(h.cache.store.size).toBe(0);
+});
+
 it("streams only the requested R2 slice, checks If-Range, and isolates full responses", async () => {
   const { origin, bytes, id } = await seed(h, 2);
   const url = origin + "/assets/mesh.glb";
