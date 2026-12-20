@@ -29,6 +29,7 @@ import {
   createStudioRuntime,
   deriveInstantStudioTitle,
   evaluatePairedComparison,
+  extractOriginFromPreviewUrl,
   parseStrictPreviewTargetOrigin,
   sanitizeUserFacingText,
   type DesktopStudioIpcBridge,
@@ -693,6 +694,34 @@ describe("Shared Studio Runtime — User-input priority & private-only diagnosti
     expect(runtime.getSnapshot().activePreviewBuildId).toBe("build_2");
     expect(runtime.getSnapshot().pendingPreview).toBeNull();
     expect(mocks.revoke).toHaveBeenCalledWith("mount_1", 1);
+    runtime.dispose();
+  });
+
+  it("pins shared-site previews and diagnostics to the configured prefix and parent", async () => {
+    const policy = { allowSameSite: true, hostPrefix: "px7m4k", previewDomain: "bigsmart.cc" };
+    const origin = "https://px7m4k-" + "a".repeat(32) + ".bigsmart.cc";
+    expect(parseStrictPreviewTargetOrigin(origin).ok).toBe(false);
+    expect(parseStrictPreviewTargetOrigin(origin, policy).ok).toBe(true);
+    expect(extractOriginFromPreviewUrl("blob:" + origin + "/object", policy).ok).toBe(false);
+    expect(extractOriginFromPreviewUrl(origin.replace("https://", "https://user@"), policy).ok).toBe(false);
+    const isolated = origin.replace("bigsmart.cc", "preview.example");
+    expect(parseStrictPreviewTargetOrigin(isolated, { hostPrefix: "px7m4k" }).ok).toBe(true);
+    expect(parseStrictPreviewTargetOrigin(isolated).ok).toBe(false);
+    for (const invalid of [origin.replace("px7m4k", "d"), origin.replace("px7m4k", "g"),
+      origin.replace("px7m4k", "other"), origin.replace("bigsmart.cc", "sub.bigsmart.cc"),
+      origin.replace("bigsmart.cc", "preview.example"), origin + ":8080", origin + "/path"]) {
+      expect(parseStrictPreviewTargetOrigin(invalid, policy).ok).toBe(false);
+    }
+    const { transport, mocks } = createMockTransport();
+    const base = await mocks.preview("build_1");
+    mocks.preview.mockResolvedValue({ ...base, url: origin + "/index.html" });
+    const runtime = createStudioRuntime({ transport, previewPolicy: policy });
+    expect(await runtime.mountOrQueuePreview("build_1", 1)).toBe("mounted");
+    expect(runtime.getSnapshot().activePreview?.origin).toBe(origin);
+    expect(runtime.diagnostics.getAuthorizedOrigin()).toBe(origin);
+    mocks.preview.mockResolvedValue({ ...base, url: PRIVATE_PREVIEW_URL });
+    expect(await runtime.mountOrQueuePreview("build_1", 1)).toBe("rejected");
+    expect(runtime.getSnapshot().activePreview?.origin).toBe(origin);
     runtime.dispose();
   });
 

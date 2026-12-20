@@ -5,7 +5,7 @@ import { sha256Hex } from "../../src/auth/pkce.js";
 import {
   appendTrustedCheck, claim, commit, sealBuild, sealCatalogSource, validateManagedPublish,
 } from "../../src/studio/index.js";
-import { api, artifact, check, context, data, harness, hex, owner, queued, sealed, source, template, tools, viewer } from "./harness.js";
+import { api, artifact, check, context, data, harness, hex, owner, portal, queued, sealed, source, template, tools, viewer } from "./harness.js";
 
 let h: Awaited<ReturnType<typeof harness>>;
 beforeEach(async () => {h = await harness();});
@@ -46,6 +46,71 @@ it("deduplicates the complete toolchain, verifies sealed bytes and keeps fast pr
   await expect(validateManagedPublish(context(h, viewer), inputPublish)).rejects.toMatchObject({status: 404});
   h.clock.set(new Date(receipt.expiresAt));
   await expect(validateManagedPublish(ctx, inputPublish)).rejects.toMatchObject({status: 403});
+});
+
+it("pins each shared-site mount to a live owner's grant and a single first-level preview host", async () => {
+  const {lease, src} = await template(h);
+  const b = await sealed(h, lease, src, "preview");
+  const issue = () => api(h, "/builds/" + b.buildId + "/preview", {});
+  await h.bucket.put("studio/portal/index.html", '<main id="app"></main>');
+  const shared = { PREVIEW_DOMAIN: "bigsmart.cc", PREVIEW_ALLOW_SAME_SITE: "1", PREVIEW_HOST_PREFIX: "px7m4k" };
+  for (const flags of [{ PREVIEW_ALLOW_SAME_SITE: undefined }, { PREVIEW_ALLOW_SAME_SITE: "true" },
+    { PREVIEW_DOMAIN: "sub.bigsmart.cc" }, { PREVIEW_HOST_PREFIX: "g" }]) {
+    Object.assign(h.env, shared, flags);
+    expect((await issue()).status).toBe(503);
+    expect((await h.fetch(portal + "/create")).status).toBe(503);
+  }
+  Object.assign(h.env, shared);
+  const page = await h.fetch(portal + "/create");
+  expect(page.status).toBe(200);
+  const csp = page.headers.get("content-security-policy")!;
+  expect(csp.split("; ")).toContain("frame-src " + portal + "/create/preview/");
+  expect(csp).not.toContain("*");
+  const shell = await page.text();
+  expect(shell).toContain('data-preview-domain="bigsmart.cc"');
+  expect(shell).toContain('data-preview-host-prefix="px7m4k"');
+  expect(shell).toContain('data-preview-same-site="1"');
+
+  const preview = await data(issue());
+  const url = new URL(preview.url);
+  expect(url.host).toMatch(/^px7m4k-[a-f0-9]{32}\.bigsmart\.cc$/);
+  const {mountId, generation} = PlayMountConfigSchema.parse(preview.mount).identity;
+  const grant = mountId + "/" + generation;
+  const frame = (user?: string) => h.fetch(portal + "/create/preview/" + grant,
+    {headers: user ? {authorization: "Bearer " + user} : {}});
+  expect((await frame()).status).toBe(404);
+  expect((await frame(viewer)).status).toBe(404);
+  const mount = await frame(owner);
+  expect(mount.status).toBe(200);
+  const policy = mount.headers.get("content-security-policy")!;
+  expect(policy.split("; ")).toContain("frame-src " + url.origin);
+  expect(policy).toContain("frame-ancestors 'self'");
+  expect(policy).not.toContain("*");
+  const body = await mount.text();
+  expect(body).not.toContain(url.pathname.split("/")[3]!);
+  expect(body).not.toContain("<script");
+  const read = await h.fetch(preview.url);
+  expect(read.status).toBe(200);
+  expect(await read.text()).toContain("Sealed game");
+  expect((await h.fetch(preview.url, {method: "HEAD"})).status).toBe(200);
+  for (const host of [url.host.replace("px7m4k", "d"), url.host.replace("px7m4k", "other"),
+    url.host.replace("px7m4k", "g"), url.host + ".example", "play.bigsmart.cc"]) {
+    expect((await h.fetch(preview.url.replace(url.host, host))).status).toBe(404);
+  }
+  Object.assign(h.env, { PREVIEW_HOST_PREFIX: "changed" });
+  expect((await h.fetch(preview.url)).status).toBe(404);
+  expect((await frame(owner)).status).toBe(404);
+  Object.assign(h.env, { PREVIEW_HOST_PREFIX: "px7m4k" });
+  await data(api(h, "/previews/" + grant, undefined, owner, {method: "DELETE"}));
+  expect((await frame(owner)).status).toBe(404);
+  expect((await h.fetch(preview.url)).status).toBe(404);
+  expect((await h.fetch(preview.url, {method: "HEAD"})).status).toBe(404);
+  const next = await data(issue());
+  expect(new URL(next.url).origin).not.toBe(url.origin);
+  const nextMount = portal + "/create/preview/" + next.mount.identity.mountId + "/" + next.mount.identity.generation;
+  h.clock.advanceSeconds(301);
+  expect((await h.fetch(nextMount, { headers: { authorization: "Bearer " + owner } })).status).toBe(404);
+  expect((await h.fetch(next.url)).status).toBe(404);
 });
 
 it("binds preview reads to a hashed path secret and checks revocation and expiry even for HEAD", async () => {

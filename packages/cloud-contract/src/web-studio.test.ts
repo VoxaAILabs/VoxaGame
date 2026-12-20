@@ -34,6 +34,31 @@ it("pins each ancestor and isolates random private hosts from credential-bearing
   expect(headers["referrer-policy"]).toBe("no-referrer");
   expect(headers["set-cookie"]).toBeUndefined();
 });
+it("requires explicit shared-site opt-in and reserves the portal and sandbox host spaces", () => {
+  const hex = "a".repeat(32);
+  const domain = "bigsmart.cc";
+  const options = { allowSameSite: true, hostPrefix: "px7m4k" };
+  const host = "px7m4k-" + hex + "." + domain;
+  for (const shared of [domain, "preview.bigsmart.cc"]) {
+    expect(() => buildStudioPreviewOrigin(hex, shared)).toThrow();
+    expect(() => buildStudioPreviewOrigin(hex, shared, undefined, { ...options, allowSameSite: false })).toThrow();
+  }
+  expect(buildStudioPreviewOrigin(hex, domain, undefined, options)).toBe("https://" + host);
+  expect(StudioPreviewGrantSchema.parse({ ...failures.expiredPreview.grant, host }).host).toBe(host);
+  expect(buildStudioPreviewOrigin(hex, "preview.example")).toBe("https://d-" + hex + ".preview.example");
+  expect(() => buildStudioPreviewOrigin(hex, "sub.bigsmart.cc", undefined, options)).toThrow();
+  expect(() => buildStudioPreviewOrigin(hex, "sub.bigsmart.cc", {
+    sandboxHostPattern: "g-{releaseId}.sub.bigsmart.cc",
+  }, options)).toThrow();
+  expect(() => buildStudioPreviewOrigin(hex, domain, { portalOrigin: "https://" + host }, options)).toThrow();
+  expect(() => buildStudioPreviewOrigin(hex, domain, {
+    sandboxHostPattern: "px7m4k-{releaseId}.bigsmart.cc",
+  }, options)).toThrow();
+  for (const hostPrefix of ["g", "play", "api", "www", "admin", "", "1abc", "a-b", "abc.", "ABC", "a".repeat(13)]) {
+    expect(() => buildStudioPreviewOrigin(hex, domain, undefined, { ...options, hostPrefix })).toThrow();
+  }
+  expect(() => buildStudioPreviewOrigin(hex, ("a".repeat(60) + ".").repeat(4) + "cc", undefined, options)).toThrow();
+});
 it("requires a live grant for the exact tenant, mount, origin and object", () => {
   const { grant, now } = failures.expiredPreview;
   StudioPreviewGrantSchema.parse(grant);

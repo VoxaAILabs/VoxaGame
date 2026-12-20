@@ -27,6 +27,8 @@ export interface CloudWorkerEnv {
   readonly STUDIO_POLICY_VERSION?: string;
   readonly PLAY_FEED_ENABLED?: string;
   readonly PREVIEW_DOMAIN?: string;
+  readonly PREVIEW_ALLOW_SAME_SITE?: string;
+  readonly PREVIEW_HOST_PREFIX?: string;
   readonly RUNTIME_DOMAIN?: string;
 
   // Secrets (provisioned via `wrangler secret put`; never hardcoded)
@@ -148,6 +150,8 @@ export interface ResolvedCloudConfig {
   readonly studioEnabled: boolean;
   readonly playFeedEnabled: boolean;
   readonly previewDomain: string | null;
+  readonly previewAllowSameSite: boolean;
+  readonly previewHostPrefix: string;
   readonly runtimeDomain: string | null;
   readonly origins: NormalizedCloudOriginConfig;
   readonly quotas: ResolvedCloudQuotas;
@@ -278,6 +282,8 @@ export function resolveCloudConfig(env: CloudWorkerEnv): ResolvedCloudConfig {
     studioEnabled: env.STUDIO_ENABLED === "1",
     playFeedEnabled: env.PLAY_FEED_ENABLED === "1",
     previewDomain: env.PREVIEW_DOMAIN ?? null,
+    previewAllowSameSite: env.PREVIEW_ALLOW_SAME_SITE === "1",
+    previewHostPrefix: env.PREVIEW_HOST_PREFIX ?? "d",
     runtimeDomain: env.RUNTIME_DOMAIN ?? null,
     quotas,
     hashPepper: hashPepper || "pressmake-cloud-dev-pepper-v1",
