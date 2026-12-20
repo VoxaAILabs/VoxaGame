@@ -1,0 +1,22 @@
+# Studio check integration
+
+Call `runCheck(request, { supervisor, trust, input }, signal)` from the trusted runner. Resolve the formal build, PlayManifest, device policy, input path, checker identity and pinned toolchain on the server. The incoming manifest digest is SHA-256 of the parsed PlayManifest in protocol canonical JSON. The runner also recomputes the sealed build digest from the file graph. Abort the signal on cancellation or loss of lease.
+
+## Supervisor boundary
+
+1. `stageCheck` receives the fixed launch plan and canonical job bytes. The plan's manifest digest addresses those bytes, including a fresh job challenge. Mount the plan's request JSON at `/input/request.json`, the exact job bytes at `/input/check.json` and the sealed files alone at `/input/artifact`. Keep all three read-only.
+2. Enforce every field of `launchPlan("check", request)`, including a non-root disposable Linux namespace, no external network, a pinned checker image, resource limits, cancellation and process-tree cleanup. Run the fixed Node entry point. Chromium must be able to create sandboxed renderers. The checker inspects their Linux seccomp filters and no-new-privileges state. An unavailable sandbox cannot yield a passing check.
+3. Collect only the bounded regular file `/out/check.json`. Return its SHA-256 as `outputDigest`. Independently observe the launch identity and sandbox state. Sign `attestationBytes({ task: "check", request, outputDigest, checkerIdentity, browserSandboxActive })` with the supervisor's Ed25519 key and encode the signature as unpadded base64url. Supply that attestation, signature and output bytes through `readAttestedOutput`. Never copy a game or job claim into a supervisor observation.
+4. Keep the supervisor key and the separate receipt key outside the isolated job. Only a passing result has a signed receipt. The control plane persists `receipt.check` using the frozen StudioCheck schema and keeps the signed envelope for `canReuseReceipt`. Include the build ID for managed publication. Recheck publication permissions and current release state independently.
+
+## Browser probes
+
+The local parent mounts the entry with `#voxaPlay=` followed by URI-encoded JSON containing the PlayMountConfig fields and `parentOrigin`. The child sends HELLO to that exact origin. READY transfers the port and echoes the HELLO request ID. Each independent control gets a new mount and challenge. The job challenge remains outside the game.
+
+Feed input targets are normalized CSS coordinates in [0, 1). The default targets are `[data-voxa-start]`, a visible Start button or canvas, then `[data-voxa-action]` or canvas. A trusted action can specify a key, drag endpoint or second touch. Unsupported paths are unverifiable. Feed simulation observations read `__PRESSMAKE__.getSnapshot()` with tick, optional score and optional dtMs. Missing timing evidence cannot qualify for the feed. The checker hides the actual iframe and emulates the document visibility event with clocks running. It checks paused pixels, simulation counters, browser audio contexts and media elements. Headless results provide no physical GPU or device qualification.
+
+Run the opt-in local fixture smoke after building the runner dependencies.
+
+```sh
+VOXA_CHECK_BROWSER_SMOKE=1 pnpm exec vitest run apps/studio-runner/test/check/browser.test.ts
+```

@@ -1,0 +1,136 @@
+import type { PlayDeclarations } from "@pressmake/protocol/play";
+
+export const checkPolicies = {
+  publish_boot: { purpose: "boot", deviceProfile: "desktop_pointer", width: 1280, height: 720 },
+  feed_desktop: { purpose: "play", deviceProfile: "desktop_pointer", width: 1280, height: 720 },
+  feed_portrait: { purpose: "play", deviceProfile: "touch_portrait", width: 390, height: 844 },
+  feed_landscape: { purpose: "play", deviceProfile: "touch_landscape", width: 844, height: 390 },
+} as const;
+export type CheckPolicy = keyof typeof checkPolicies;
+export type ProbeTarget = { x: number; y: number };
+export type ProbeAction = ProbeTarget & {
+  dragTo?: ProbeTarget | undefined;
+  second?: ProbeTarget | undefined;
+  key?: string | undefined;
+};
+
+export interface PlayCheckInput {
+  readonly artifactDigest: string;
+  readonly challenge: string;
+  readonly policyVersion: string;
+  readonly deviceProfile: string;
+  readonly declarations: PlayDeclarations;
+}
+
+export interface ProbeInput extends PlayCheckInput {
+  readonly policy: CheckPolicy;
+  readonly releaseId: string;
+  // Normalized targets are trusted test instructions. Never execute manifest prose.
+  readonly start?: ProbeTarget;
+  readonly action?: ProbeAction;
+}
+
+export class ProbeFailure extends Error {}
+export class Unverifiable extends Error {}
+
+export function requireProbe(condition: unknown, code: string): asserts condition {
+  if (!condition) throw new ProbeFailure(code);
+}
+
+export function checkCapabilities(input: ProbeInput) {
+  const profile = checkPolicies[input.policy];
+  requireProbe(profile.deviceProfile === input.deviceProfile, "PROFILE_MISMATCH");
+  if (profile.purpose === "boot") return;
+  const { declarations: d } = input;
+  requireProbe(d.audio.supportsMute && d.lifecycle.pause && d.lifecycle.resume && d.lifecycle.teardown,
+    "MISSING_LIFECYCLE");
+  requireProbe(d.minViewport.width <= profile.width && d.minViewport.height <= profile.height
+    && (d.viewportMode === "responsive" || d.viewportMode === (profile.width < profile.height ? "portrait" : "landscape")),
+  "INCOMPATIBLE_VIEWPORT");
+  const mobile = profile.deviceProfile !== "desktop_pointer";
+  const groups = d.inputCapabilities.filter(g => g.devices.every(device =>
+    mobile ? device === "touch" : device === "pointer" || device === "keyboard"));
+  requireProbe(groups.length, "INCOMPATIBLE_INPUT");
+  const gesture = input.action?.dragTo ? "drag" : "tap";
+  if (!groups.some(g => mobile
+    ? g.touchPoints === (input.action?.second ? 2 : 1) && !input.action?.key
+      && g.gestures.every(value => value === "tap" || value === gesture)
+    : g.devices.includes("pointer") && g.devices.includes("keyboard") === !!input.action?.key
+      && !input.action?.second && !(input.action?.key && input.action.dragTo))) {
+    throw new Unverifiable("UNSUPPORTED_INPUT_PATH");
+  }
+}
+
+export interface BootEvidence {
+  viewport: { width: number; height: number };
+  reported: { width: number; height: number };
+  frameDigest: string;
+  nonBlank: boolean;
+}
+
+export interface InputEvidence {
+  hitTarget: boolean;
+  inputObserved: boolean;
+  before: string;
+  controlBefore: string;
+  after: string;
+  controlAfter: string;
+  changedPixels: number;
+}
+
+export interface Simulation {
+  tick: number;
+  score: number | null;
+  dtMs: number | null;
+}
+
+export interface FeedEvidence {
+  start: InputEvidence;
+  action: InputEvidence;
+  audioState: "muted" | "none" | "audible" | "blocked";
+  hidden: boolean;
+  audible: boolean;
+  paused: Simulation;
+  held: Simulation;
+  resumed: Simulation;
+  pauseFrame: string;
+  heldFrame: string;
+  disposed: boolean;
+}
+
+export interface ProbeEvidence {
+  boot: BootEvidence;
+  feed?: FeedEvidence | undefined;
+  pageErrors: number;
+  missingAssets: number;
+  blockedRequests: number;
+}
+
+// Re-evaluated in the trusted outer process after parsing the supervisor output.
+export function verifyEvidence(input: ProbeInput, evidence: ProbeEvidence) {
+  checkCapabilities(input);
+  const { boot, feed } = evidence;
+  const profile = checkPolicies[input.policy];
+  requireProbe([boot.viewport, boot.reported].every(v => v.width === profile.width && v.height === profile.height),
+    "VIEWPORT_MISMATCH");
+  requireProbe(boot.nonBlank && boot.frameDigest, "BLANK_FRAME");
+  requireProbe(evidence.pageErrors === 0 && evidence.missingAssets === 0 && evidence.blockedRequests === 0,
+    "PAGE_OR_RESOURCE_ERROR");
+  if (profile.purpose === "boot") return;
+  requireProbe(feed, "MISSING_FEED_PROBES");
+  for (const step of [feed.start, feed.action]) {
+    requireProbe(step.hitTarget && step.inputObserved, "BLOCKED_INPUT");
+    if (step.before !== step.controlBefore) throw new Unverifiable("UNMATCHED_CONTROL");
+    requireProbe(step.after !== step.controlAfter && step.before !== step.after && step.changedPixels >= 16,
+      "NO_INPUT_DELTA");
+  }
+  requireProbe(feed.hidden && !feed.audible && (feed.audioState === "muted"
+    || (feed.audioState === "none" && !input.declarations.audio.required)), "AUDIO_LEAK");
+  requireProbe(feed.paused.tick === feed.held.tick && feed.paused.score === feed.held.score
+    && feed.pauseFrame === feed.heldFrame, "PAUSE_DRIFT");
+  // Run exactly 64 ms after resuming. Allow up to 240 Hz plus one display frame.
+  const ticks = feed.resumed.tick - feed.held.tick;
+  requireProbe(ticks > 0 && ticks <= 17 && (feed.resumed.dtMs === null || feed.resumed.dtMs <= 64),
+    "RESUME_DRIFT");
+  requireProbe(feed.disposed, "TEARDOWN_FAILED");
+}
