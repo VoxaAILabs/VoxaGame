@@ -2431,7 +2431,7 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
       expect(playHtml).toContain('id="pm-report-modal"');
       expect(playHtml).toContain('data-popover-toggle="pm-login-pop"');
       expect(playHtml).toContain(`return_to=${encodeURIComponent(playPath)}`);
-      expect(playHtml).toContain('src="/assets/portal-client.js?v=3"');
+      expect(playHtml).toContain('src="/assets/portal-client.js?v=4"');
       expect(playHtml).not.toContain('src="https://challenges.cloudflare.com/turnstile/');
       expect(playHtml).toContain('data-report-turnstile data-sitekey="test-turnstile-site-key"');
       expect(playHtml.match(/<script\b(?![^>]*\bsrc=)/gi)).toBeNull();
@@ -2448,7 +2448,7 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
     );
 
     // 5. Portal client script parses as valid JS and contains like, view, and #report auto-open wiring
-    const clientJs = await (await h.fetch(`${PORTAL}/assets/portal-client.js?v=3`)).text();
+    const clientJs = await (await h.fetch(`${PORTAL}/assets/portal-client.js?v=4`)).text();
     expect(() => new Function(clientJs)).not.toThrow();
     expect(clientJs).toContain("/like");
     expect(clientJs).toContain("/view");
@@ -3148,7 +3148,7 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     await engage(first.releaseId, accessToken);
     await engage(first.releaseId, fan.accessToken);
     const latest = await publishSimpleGame(h, { ...game, expectedLatestReleaseId: first.releaseId });
-    const history = await h.fetch(`${PORTAL}/api/v1/feed?mine=1`, { headers: { authorization: `Bearer ${accessToken}` } });
+    const history = await h.fetch(`${PORTAL}/api/v1/feed?mine=1&all_versions=1`, { headers: { authorization: `Bearer ${accessToken}` } });
     const { data: mine } = await history.json() as CloudApiSuccess<CloudFeedResponse>;
     expect(mine.items).toEqual(expect.arrayContaining([
       expect.objectContaining({ releaseId: first.releaseId, viewerHasLiked: true, viewerLikeAttributedToRelease: true,
@@ -3162,6 +3162,16 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     expect(latest).toMatchObject({ viewCount: 0, likeCount: 0, projectTotalViewCount: 2, projectTotalLikeCount: 2 });
     const queries = vi.spyOn(h.db, "prepare");
     for (const sort of ["views", "likes"]) {
+      let mineCursor = "";
+      for (const expected of [latest, second, third]) {
+        const response = await h.fetch(`${PORTAL}/api/v1/feed?mine=1&sort=${sort}&limit=1${mineCursor}`, {
+          headers: { authorization: `Bearer ${accessToken}` },
+        });
+        const { data } = await response.json() as CloudApiSuccess<CloudFeedResponse>;
+        expect(data.items.map(item => item.releaseId)).toEqual([expected.releaseId]);
+        mineCursor = data.nextCursor ? `&cursor=${encodeURIComponent(data.nextCursor)}` : "";
+      }
+      expect(mineCursor).toBe("");
       for (const engine of ["", "&engineId=phaser-2d"]) {
         let cursor = "";
         for (const expected of [latest, second, third]) {
@@ -3430,7 +3440,7 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     expect(v1Sandbox.status).toBe(200);
     expect(await v1Sandbox.text()).toContain("Nebula Runner");
 
-    // 4. Public community square deduplicates to ONLY v2; mine=1 shows all history [v2, v1]; mine=1&dedupeProjects=1 shows [v2]
+    // 4. Both grids default to v2. History mode exposes both immutable versions.
     const publicFeed = (await (await h.fetch(`${PORTAL}/api/v1/feed`)).json()) as CloudApiSuccess<CloudFeedResponse>;
     expect(publicFeed.data.items.map((i) => i.releaseId)).toEqual([v2.releaseId]);
     expect(publicFeed.data.items[0]!.projectSlug).toBe("nebula-runner");
@@ -3444,18 +3454,21 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     expect(publicUndeduped.data.items.map((i) => i.releaseId)).toEqual([v2.releaseId, v1.releaseId]);
 
     const mineAll = (await (
-      await h.fetch(`${PORTAL}/api/v1/feed?mine=1`, {
+      await h.fetch(`${PORTAL}/api/v1/feed?mine=1&all_versions=1`, {
         headers: { authorization: `Bearer ${alice.accessToken}` },
       })
     ).json()) as CloudApiSuccess<CloudFeedResponse>;
     expect(mineAll.data.items.map((i) => i.releaseId)).toEqual([v2.releaseId, v1.releaseId]);
 
     const mineDeduped = (await (
-      await h.fetch(`${PORTAL}/api/v1/feed?mine=1&dedupeProjects=1`, {
+      await h.fetch(`${PORTAL}/api/v1/feed?mine=1`, {
         headers: { authorization: `Bearer ${alice.accessToken}` },
       })
     ).json()) as CloudApiSuccess<CloudFeedResponse>;
     expect(mineDeduped.data.items.map((i) => i.releaseId)).toEqual([v2.releaseId]);
+    expect(mineDeduped.data.items[0]).toMatchObject({ activeVersionCount: 2 });
+    expect(mineAll.data.items).toMatchObject([{ activeVersionCount: 2 }, { activeVersionCount: 2 }]);
+    expect(publicFeed.data.items[0]).not.toHaveProperty("activeVersionCount");
 
     // 5. Concurrent expectedLatestReleaseId conflict returns 409 REVISION_CONFLICT (retryable) AND rolls back R2
     const htmlBytes = new TextEncoder().encode("<!doctype html><html><body>v3 race</body></html>");
@@ -3662,7 +3675,89 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     expect((await h.fetch(`${PORTAL}/api/v1/projects/missing-slug-404`)).status).toBe(404);
   });
 
-  it("enforces fail-closed blocking on /p/:slug & /api/v1/projects/:slug for hide (423), takedown (451), author unpublish (404) with zero rollback or metadata leak, and isolates unlisted updates", async () => {
+  it("retries failed object cleanup without serving the withdrawn version from a warm cache", async () => {
+    const h = makeHarness();
+    const owner = await signInDesktopViaEmailOtp(h, "purge@example.com");
+    const game = await publishSimpleGame(h, { accessToken: owner.accessToken, projectKey: "cleanup" });
+    const entry = game.sandboxOrigin + "/index.html";
+    expect((await h.fetch(entry)).status).toBe(200);
+    vi.spyOn(h.bucket, "delete").mockRejectedValueOnce(new Error("Transient storage failure"));
+    const result = await h.fetch(PORTAL + "/api/v1/releases/" + game.releaseId, {
+      method: "DELETE", headers: { cookie: owner.sessionCookie, origin: PORTAL },
+    });
+    expect(result.status).toBe(200);
+    expect((await h.fetch(entry)).status).toBe(404);
+    const pending = () => h.db.sqlite.prepare("SELECT assets_purge_pending_at FROM releases WHERE release_id=?")
+      .get(game.releaseId)?.assets_purge_pending_at;
+    expect(pending()).toBeTruthy();
+    await h.runScheduled();
+    expect(pending()).toBeNull();
+    expect((await h.bucket.list({ prefix: "releases/" + game.releaseId + "/" })).objects).toHaveLength(0);
+  });
+
+  it("limits creator controls to owned cards and protects cookie-authenticated unpublishing", async () => {
+    const h = makeHarness();
+    const alice = await signInDesktopViaEmailOtp(h, "owner@example.com");
+    const bob = await signInDesktopViaEmailOtp(h, "other@example.com");
+    const projectKey = "shared-key";
+    const v1 = await publishSimpleGame(h, { accessToken: alice.accessToken, projectKey, visibility: "unlisted" });
+    const v2 = await publishSimpleGame(h, { accessToken: alice.accessToken, projectKey, title: "Aurora" });
+    const other = await publishSimpleGame(h, { accessToken: bob.accessToken, projectKey });
+    const html = async (path: string, cookie?: string) => (await h.fetch(PORTAL + path, {
+      headers: cookie ? { cookie } : {},
+    })).text();
+    const endpoint = "/api/v1/releases/" + v2.releaseId;
+    const action = `data-open-unpublish="${endpoint}"`;
+    for (const path of ["/", "/g/" + v2.releaseId, "/p/" + v2.projectSlug]) {
+      const publicHtml = await html(path);
+      expect(publicHtml).not.toContain("data-open-unpublish");
+      expect(publicHtml).not.toContain('id="pm-unpublish"');
+      expect(await html(path, bob.sessionCookie)).not.toContain(action);
+      const ownerHtml = await html(path, alice.sessionCookie);
+      expect(ownerHtml).toContain(action);
+      expect(ownerHtml).toContain('data-version-count="2"');
+      expect(ownerHtml).not.toContain(`data-open-unpublish="/api/v1/releases/${other.releaseId}"`);
+      expect(ownerHtml).not.toContain("data-history-toggle");
+    }
+    const mine = await html("/?mine=1&sort=views&range=week&engine=phaser-2d&window=week&q=Aurora", alice.sessionCookie);
+    expect(mine).toContain('data-default-project="true"');
+    expect(mine).toContain(action);
+    expect(mine).not.toContain(v1.releaseId);
+    const link = mine.match(/data-history-toggle[^>]*href="([^"]+)"/)![1]!.replaceAll("&amp;", "&");
+    expect(Object.fromEntries(new URL(link, PORTAL).searchParams)).toMatchObject({
+      mine: "1", all_versions: "1", sort: "views", engine: "phaser-2d", range: "week", window: "week", q: "Aurora",
+    });
+    const history = await html("/?mine=1&all_versions=1", alice.sessionCookie);
+    expect(history).toContain('data-default-project="false"');
+    expect(history).toContain('name="all_versions" value="1"');
+    for (const id of [v1.releaseId, v2.releaseId]) expect(history).toContain(`href="/g/${id}"`);
+
+    const headers = { origin: PORTAL, cookie: alice.sessionCookie };
+    const remove = (headers: Record<string, string>, body: object = {}) =>
+      h.fetch(PORTAL + endpoint, { method: "DELETE", headers, body: JSON.stringify(body) });
+    expect((await remove({})).status).toBe(401);
+    expect((await remove({ ...headers, cookie: bob.sessionCookie }, { scope: "project" })).status).toBe(403);
+    expect((await remove({ cookie: alice.sessionCookie })).status).toBe(403);
+    expect((await remove({ ...headers, origin: v1.sandboxOrigin })).status).toBe(403);
+    expect((await remove(headers, { scope: "everything" })).status).toBe(400);
+    expect((await remove(headers, { scope: "project", expectedActiveVersionCount: 1 })).status).toBe(409);
+    expect((await remove(headers, { scope: "release" })).status).toBe(200);
+    expect(await html("/?mine=1", alice.sessionCookie)).toContain(`data-release-id="${v1.releaseId}"`);
+    expect(await html("/")).not.toContain(v1.releaseId);
+    expect(await html("/")).toContain(other.releaseId);
+    expect((await h.fetch(PORTAL + "/p/" + v2.projectSlug)).headers.get("x-robots-tag")).toContain("noindex");
+    expect(h.db.sqlite.prepare("SELECT is_project_latest FROM releases WHERE release_id=?").get(v1.releaseId))
+      .toEqual({ is_project_latest: 1 });
+
+    const whole = await h.fetch(PORTAL + "/api/v1/releases/" + v1.releaseId, {
+      method: "DELETE", headers, body: JSON.stringify({ scope: "project" }),
+    });
+    expect(whole.status).toBe(200);
+    expect((await h.fetch(PORTAL + "/g/" + other.releaseId)).status).toBe(200);
+    expect((await h.fetch(PORTAL + "/p/" + v2.projectSlug)).status).toBe(404);
+  });
+
+  it("blocks hidden and taken-down projects without rollback, promotes author-selected versions and isolates unlisted updates", async () => {
     const h = makeHarness();
     const author = await signInDesktopViaEmailOtp(h, "failclosed@example.com", "198.51.100.81");
 
@@ -3776,7 +3871,7 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     expect(takenDownHtml).not.toContain("og:image");
     expect(takenDownHtml).not.toContain(aV1.releaseId);
 
-    // Project B: v1 public -> v2 public -> Author unpublish v2 -> 404 (no rollback) -> publish v3 -> recovers to 200 v3!
+    // Project B: a single-version withdrawal promotes v1 without reusing v2 on republish.
     const bV1 = await publishSimpleGame(h, {
       accessToken: author.accessToken,
       visibility: "public",
@@ -3798,15 +3893,16 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     expect(unpubResp.status).toBe(200);
 
     const unpubApi = await h.fetch(`${PORTAL}/api/v1/projects/phoenix-quest`);
-    expect(unpubApi.status).toBe(404);
-    expect(unpubApi.headers.get("x-robots-tag")).toBe("noindex, nofollow");
-    expect(((await unpubApi.json()) as CloudApiFailure).error.code).toBe("RELEASE_NOT_FOUND");
+    expect(unpubApi.status).toBe(200);
+    expect(await unpubApi.json()).toMatchObject({
+      data: { project: { latestReleaseId: bV1.releaseId, latestRevisionNumber: 1 }, release: { releaseId: bV1.releaseId } },
+    });
     const unpubPage = await h.fetch(`${PORTAL}/p/phoenix-quest`);
-    expect(unpubPage.status).toBe(404);
+    expect(unpubPage.status).toBe(200);
     const unpubHtml = await unpubPage.text();
-    expect(unpubHtml).not.toContain("Phoenix V1");
+    expect(unpubHtml).toContain("Phoenix V1");
     expect(unpubHtml).not.toContain("Phoenix V2");
-    expect(unpubHtml).not.toContain("og:title");
+    expect((await h.fetch(`${PORTAL}/g/${bV2.releaseId}`)).status).toBe(404);
 
     // Author publishes v3 -> pointer recovers to active v3
     h.clock.advanceSeconds(5);
@@ -4464,7 +4560,7 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
       expect(html.match(/<script\b(?![^>]*\bsrc=)/gi)).toBeNull();
       expect(html.match(/\son[a-z]+\s*=/gi)).toBeNull();
       const scriptSrcs = Array.from(html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/gi), (m) => m[1]);
-      expect(scriptSrcs).toEqual(["/assets/portal-client.js?v=3"]);
+      expect(scriptSrcs).toEqual(["/assets/portal-client.js?v=4"]);
     }
 
     // Gallery `/` and `/auth/desktop` do NOT receive mobile play shell body class or viewport-fit=cover

@@ -19,7 +19,6 @@ import {
   normalizeCloudFeedSort,
   shouldDedupeFeedProjects,
   renderPortalOpenGraphHtml,
-  type CloudCommunityReleaseCard,
   type CloudFeedQuery,
   type CloudPublishedRelease,
   type CloudReleaseStatus,
@@ -29,7 +28,9 @@ import {
   type NormalizedCloudOriginConfig,
 } from "@pressmake/cloud-contract";
 
-const SHARED_STYLES = `
+import type { PortalCard } from "../services/feed-service.js";
+
+const BASE_STYLES = `
 :root{
   --c-bg:#0B0C0F;
   --c-surface:#13151B;
@@ -262,6 +263,17 @@ button,input,select,textarea{font:inherit;color:inherit}
   color:var(--c-text-3);
 }
 
+.pm-v-div{
+  width:1px;
+  height:14px;
+  background:rgba(255,255,255,0.10);
+  flex-shrink:0;
+}
+@media (max-width:820px){.pm-wrap{padding:0 20px}}
+@media (max-width:540px){.pm-wrap{padding:0 16px}}
+`;
+
+const GALLERY_STYLES = `
 /* Gallery Stage: Generous Breathing Room, ZERO Nested Borders */
 .pm-gallery-stage{
   padding:22px 0 56px;
@@ -318,12 +330,6 @@ button,input,select,textarea{font:inherit;color:inherit}
   border-radius:2px;
   background:#fff;
 }
-.pm-v-div{
-  width:1px;
-  height:14px;
-  background:rgba(255,255,255,0.10);
-  flex-shrink:0;
-}
 .pm-ghost-controls{
   display:inline-flex;
   flex-wrap:wrap;
@@ -368,6 +374,9 @@ button,input,select,textarea{font:inherit;color:inherit}
   transition:background 150ms ease;
 }
 .pm-ghost-chip:hover{background:rgba(255,255,255,0.14)}
+.pm-history{border-radius:999px;box-shadow:inset 0 0 0 1px var(--c-line-strong);padding-inline:12px}
+.pm-history[aria-current="true"]{color:var(--c-text);background:rgba(255,255,255,0.1)}
+.pm-mine-controls{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
 .pm-chev{opacity:0.6;transition:transform 150ms ease}
 .pm-ghost-btn[aria-expanded="true"] .pm-chev{transform:rotate(180deg);opacity:0.9}
 
@@ -428,12 +437,10 @@ button,input,select,textarea{font:inherit;color:inherit}
 .pm-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:24px;row-gap:32px}
 @media (max-width:1160px){.pm-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:820px){
-  .pm-wrap{padding:0 20px}
   .pm-grid{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:18px;row-gap:26px}
   .pm-search-box{width:200px}
 }
 @media (max-width:540px){
-  .pm-wrap{padding:0 16px}
   .pm-grid{grid-template-columns:1fr;row-gap:26px}
   .pm-filter-strip{padding-bottom:10px;gap:10px}
   .pm-search-box{width:100%;margin-bottom:0}
@@ -583,6 +590,7 @@ button,input,select,textarea{font:inherit;color:inherit}
   color:var(--c-text-3);
   flex-shrink:0;
 }
+.pm-g-dim.pm-versions{color:var(--c-text-2)}
 .pm-meta-row-2{
   margin-top:4px;
   display:flex;
@@ -598,6 +606,50 @@ button,input,select,textarea{font:inherit;color:inherit}
   gap:6px;
   min-width:0;
 }
+.pm-author-name{
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.pm-stats-cell{
+  display:inline-flex;
+  align-items:center;
+  gap:10px;
+  font-variant-numeric:tabular-nums;
+  color:var(--c-text-3);
+  flex-shrink:0;
+}
+.pm-trash{
+  display:inline-grid;
+  place-items:center;
+  width:28px;
+  height:28px;
+  margin:-4px -5px -4px -4px;
+  padding:0;
+  border:0;
+  border-radius:8px;
+  background:transparent;
+  color:var(--c-text-2);
+  cursor:pointer;
+  transition:background 150ms ease,color 150ms ease;
+}
+.pm-trash:hover,.pm-trash:focus-visible{
+  background:rgba(255,69,58,0.1);
+  color:#ff9089;
+}
+@media (pointer:coarse){
+  .pm-trash{width:44px;height:44px;margin:-8px -6px -8px 0}
+  .pm-mine-controls a{min-height:44px}
+}
+.pm-view-stat{
+  display:inline-flex;
+  align-items:center;
+  gap:3.5px;
+  font-variant-numeric:tabular-nums;
+}
+`;
+
+const SHARED_STYLES = BASE_STYLES + `
 .pm-mini-av{
   width:16px;
   height:16px;
@@ -618,25 +670,6 @@ button,input,select,textarea{font:inherit;color:inherit}
   display:inline-grid;
   place-items:center;
   letter-spacing:-0.02em;
-}
-.pm-author-name{
-  white-space:nowrap;
-  overflow:hidden;
-  text-overflow:ellipsis;
-}
-.pm-stats-cell{
-  display:inline-flex;
-  align-items:center;
-  gap:10px;
-  font-variant-numeric:tabular-nums;
-  color:var(--c-text-3);
-  flex-shrink:0;
-}
-.pm-view-stat{
-  display:inline-flex;
-  align-items:center;
-  gap:3.5px;
-  font-variant-numeric:tabular-nums;
 }
 .pm-like-btn{
   appearance:none;
@@ -812,6 +845,8 @@ button,input,select,textarea{font:inherit;color:inherit}
 .pm-play-act:hover{background:rgba(255,255,255,0.12);color:#fff}
 .pm-play-act.pm-like-btn{margin:0;padding:0 10px;border-radius:7px}
 .pm-play-act.pm-like-btn.is-liked{background:rgba(255,69,58,0.14);color:var(--c-rose)}
+.pm-play-act.pm-unpublish{background:transparent;color:var(--c-text-2)}
+.pm-play-act.pm-unpublish:hover{background:rgba(255,69,58,0.12);color:#FF7B73}
 .pm-play-act.pm-play-report{background:transparent;color:var(--c-text-3)}
 .pm-play-act.pm-play-report:hover{background:rgba(255,69,58,0.12);color:#FF7B73}
 
@@ -1058,6 +1093,17 @@ button,input,select,textarea{font:inherit;color:inherit}
   flex-direction:column;
   gap:14px;
   box-shadow:0 28px 80px rgba(0,0,0,0.68),inset 0 0 0 1px rgba(255,255,255,0.12);
+}
+dialog.pm-modal{width:min(440px,calc(100% - 32px));color:var(--c-text);border:none}
+dialog.pm-modal:not([open]){display:none}
+dialog.pm-modal::backdrop{background:rgba(5,6,9,0.72);backdrop-filter:blur(12px)}
+.pm-unpublish-name{margin:0;overflow-wrap:anywhere;font-size:15px;font-weight:550}
+.pm-unpublish-scope{display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer}
+.pm-unpublish-scope input{margin:0;width:17px;height:17px;accent-color:#ddd}
+.pm-unpublish-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.pm-unpublish-actions :disabled{opacity:0.55;cursor:wait}
+@media (pointer:coarse){
+  .pm-unpublish-actions .pm-btn,.pm-unpublish-scope{min-height:44px}
 }
 .pm-modal-head{
   display:flex;
@@ -1363,7 +1409,8 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
     .pm-back-link{padding:0}
     .pm-back-label,.pm-play-heading .pm-rev-pill,.pm-play-stat,.pm-play-copy-btn,.pm-play-report,.pm-play-auth,.pm-play-fs-btn [data-fullscreen-label]{display:none}
     .pm-play-actions{flex:0 1 auto;justify-content:flex-end;gap:4px}
-    .pm-play-fs-btn,.pm-play-more-btn{padding:0}
+    .pm-play-fs-btn,.pm-play-more-btn,.pm-play-act.pm-unpublish{padding:0}
+    .pm-play-act.pm-unpublish span{display:none}
     .pm-play-more-btn{display:inline-flex}
   }
 
@@ -1594,7 +1641,8 @@ function renderLayout(params: {
   <meta name="viewport" content="${params.playPage ? "width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" : "width=device-width, initial-scale=1"}" />
   ${robotsTag}${extraHeadMeta}
   <title>${escapeHtmlText(params.title)}</title>
-  <style>${SHARED_STYLES}${params.playPage ? PLAY_SHELL_STYLES : ""}</style>
+  <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(BRAND_PLAY_SVG.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" color="#9098a9" '))}" />
+  <style>${SHARED_STYLES}${params.playPage ? PLAY_SHELL_STYLES : GALLERY_STYLES}</style>
   ${turnstileScript}
 </head>
 <body${params.playPage ? ' class="pm-page-play"' : ""}>
@@ -1603,13 +1651,68 @@ function renderLayout(params: {
     ${params.bodyHtml}
   </main>
   <div id="pm-toast" class="pm-toast" role="status" aria-live="polite" hidden></div>
-  <script src="/assets/portal-client.js?v=${params.playPage ? 3 : 2}" defer></script>
+  <script src="/assets/portal-client.js?v=4" defer></script>
 </body>
 </html>`;
 }
 
+const CREATOR_LABELS = {
+  zh: {
+    mine: "仅看我的发布", all: "显示全部历史版本", latest: "只看最新版", count: (n: number) => `${n} 个版本`,
+    action: "下架作品", cancel: "取消", confirm: "确认下架", confirmAll: "全部下架",
+    scope: "下架全部 {n} 个版本（含私密链接）",
+    single: "此版本的链接将失效，无法撤销。", promote: "若下架最新版，上一可用版本将按原公开设置恢复展示。",
+    project: "所有版本的链接和作品稳定链接都将失效，无法撤销。",
+    failed: "下架失败，请刷新页面后重试。", changed: "发布记录已变化，请刷新后重新确认。",
+    expired: "登录已过期，请重新登录。",
+  },
+  en: {
+    mine: "My releases", all: "All versions", latest: "Latest only", count: (n: number) => `${n} versions`,
+    action: "Unpublish", cancel: "Cancel", confirm: "Unpublish version", confirmAll: "Unpublish all",
+    scope: "Unpublish all {n} versions, including unlisted versions",
+    single: "This version’s link will stop working. This cannot be undone.",
+    promote: "If this is the latest version, the previous one will take its place with its original visibility.",
+    project: "All version links and the stable project link will stop working. This cannot be undone.",
+    failed: "Could not unpublish. Refresh the page and try again.", changed: "Versions have changed. Refresh and confirm again.",
+    expired: "Your session expired. Sign in again.",
+  },
+};
+
+type CreatorLabels = typeof CREATOR_LABELS[keyof typeof CREATOR_LABELS];
+
+function unpublishButton(item: PortalCard | CloudPublishedRelease, count: number, labels: CreatorLabels,
+  placement: "card" | "detail" | "menu") {
+  const version = item.revisionNumber === undefined ? item.releaseId : "v" + item.revisionNumber;
+  const name = escapeHtmlText(item.title + " · " + version);
+  const style = placement === "card" ? "pm-trash" : placement === "menu" ? "pm-pop-item" : "pm-play-act pm-unpublish";
+  return `<button type="button" class="${style}"${placement === "menu" ? ' role="menuitem"' : ""}
+    aria-label="${labels.action} · ${name}" aria-haspopup="dialog" title="${labels.action}"
+    data-open-unpublish="${escapeHtmlText(CLOUD_API_ROUTES.releaseDetail(item.releaseId))}"
+    data-release-name="${name}" data-version-count="${count}">
+    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.5 6.5h17M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13M10 10.5v6M14 10.5v6"/>
+    </svg>${placement === "card" ? "" : `<span>${labels.action}</span>`}
+  </button>`;
+}
+
+function unpublishDialog(labels: CreatorLabels, defaultProject = false) {
+  return `<dialog class="pm-modal" id="pm-unpublish" aria-labelledby="pm-unpublish-heading" aria-describedby="pm-unpublish-name pm-unpublish-note"
+    data-default-project="${defaultProject}" data-failed="${labels.failed}" data-expired="${labels.expired}" data-changed="${labels.changed}">
+    <div class="pm-modal-head"><h2 id="pm-unpublish-heading">${labels.action}</h2></div>
+    <p class="pm-unpublish-name" id="pm-unpublish-name"></p>
+    <label class="pm-unpublish-scope" hidden><input type="checkbox" /><span data-scope-label="${labels.scope}"></span></label>
+    <p class="pm-modal-note" id="pm-unpublish-note" data-single="${labels.single}" data-promote="${labels.promote}" data-project="${labels.project}"></p>
+    <div class="pm-status" role="alert" hidden></div>
+    <div class="pm-unpublish-actions">
+      <button class="pm-btn" type="button" data-cancel autofocus>${labels.cancel}</button>
+      <button class="pm-btn danger" type="button" data-confirm="${labels.confirm}" data-confirm-all="${labels.confirmAll}"></button>
+    </div>
+  </dialog>`;
+}
+
 export function renderCommunitySquareHtml(params: {
-  readonly items: readonly CloudCommunityReleaseCard[];
+  readonly items: readonly PortalCard[];
+  readonly searchParams?: URLSearchParams;
   readonly nextCursor: string | null;
   readonly query: CloudFeedQuery;
   readonly source: "snapshot" | "d1";
@@ -1622,6 +1725,11 @@ export function renderCommunitySquareHtml(params: {
   const activeSort = normalizeCloudFeedSort(query.sort);
   const activeRange = query.range ?? "all";
   const activeEngine = query.engineId ?? "";
+  const english = params.searchParams?.get("lang") === "en";
+  const labels = english ? CREATOR_LABELS.en : CREATOR_LABELS.zh;
+  const windowFilter = params.searchParams?.get("window");
+  const history = query.mine && !shouldDedupeFeedProjects(query);
+  const owns = (item: PortalCard) => viewer?.id === item.author.id;
 
   const buildFilterHref = (overrides: {
     readonly sort?: string | undefined;
@@ -1630,6 +1738,7 @@ export function renderCommunitySquareHtml(params: {
     readonly tag?: string | undefined;
     readonly q?: string | undefined;
     readonly mine?: string | undefined;
+    readonly history?: boolean;
     readonly cursor?: string | undefined;
   }): string => {
     const sp = new URLSearchParams();
@@ -1641,12 +1750,18 @@ export function renderCommunitySquareHtml(params: {
     const mine = overrides.mine !== undefined ? overrides.mine : query.mine ? "1" : "";
     const cursor = overrides.cursor;
 
-    if (sort && sort !== "latest") sp.set("sort", sort);
+    if (sort && (sort !== "latest" || params.searchParams?.has("sort"))) sp.set("sort", sort);
     if (range && range !== "all") sp.set("range", range);
     if (engine) sp.set("engine", engine);
     if (tag) sp.set("tag", tag);
     if (q) sp.set("q", q);
-    if (mine === "1") sp.set("mine", "1");
+    if (mine === "1") {
+      sp.set("mine", "1");
+      if (overrides.history ?? history) sp.set("all_versions", "1");
+    }
+    if (windowFilter) sp.set("window", windowFilter);
+    if (params.searchParams?.has("limit")) sp.set("limit", String(query.limit));
+    if (english) sp.set("lang", "en");
     if (cursor) sp.set("cursor", cursor);
     const qs = sp.toString();
     return qs ? `/?${qs}` : "/";
@@ -1685,13 +1800,16 @@ export function renderCommunitySquareHtml(params: {
     cardsHtml = `<div class="pm-grid">${items
       .map((item) => {
         const projectCard = shouldDedupeFeedProjects(query);
-        const playHref =
+        const playPath =
           item.projectSlug && projectCard
             ? CLOUD_API_ROUTES.portalProject(item.projectSlug)
             : CLOUD_API_ROUTES.portalPlay(item.releaseId);
+        const playHref = english ? playPath + "?lang=en" : playPath;
         const engineLabel = item.engineId === "three-3d" ? "3D" : "2D";
         const dimLabel =
           item.revisionNumber !== undefined ? `v${item.revisionNumber} · ${engineLabel}` : engineLabel;
+        const count = owns(item) ? item.activeVersionCount ?? 1 : 1;
+        const versions = query.mine && !history && count > 1 ? " · " + labels.count(count) : "";
         const coverHtml =
           item.coverUrl && isAllowedDesktopCloudCoverUrl(item.coverUrl, origins)
             ? `<img src="${escapeHtmlText(item.coverUrl)}" alt="${escapeHtmlText(item.title)}" loading="lazy" />`
@@ -1725,7 +1843,7 @@ export function renderCommunitySquareHtml(params: {
   <div class="pm-meta-block">
     <div class="pm-meta-row-1">
       <h2 class="pm-g-title" title="${escapeHtmlText(item.title)}"><a href="${escapeHtmlText(playHref)}">${escapeHtmlText(item.title)}</a></h2>
-      <span class="pm-g-dim pm-tabular">${escapeHtmlText(dimLabel)}</span>
+      <span class="pm-g-dim pm-tabular${versions ? " pm-versions" : ""}">${escapeHtmlText(dimLabel + versions)}</span>
     </div>
     <div class="pm-meta-row-2">
       <span class="pm-author-cell" title="${escapeHtmlText(item.author.displayName)} (@${escapeHtmlText(item.author.handle)})">
@@ -1741,6 +1859,7 @@ export function renderCommunitySquareHtml(params: {
         <span class="pm-view-stat" title="浏览量">${EYE_ICON_SVG}<span class="pm-view-count">${viewCount}</span></span>
         ${renderLikeButtonHtml({ releaseId: item.releaseId, projectSlug: item.projectSlug, history: !projectCard,
           attributed: item.viewerLikeAttributedToRelease, likeCount, liked })}
+        ${owns(item) ? unpublishButton(item, count, labels, "card") : ""}
       </span>
     </div>
     ${cardSubHtml}
@@ -1791,7 +1910,10 @@ export function renderCommunitySquareHtml(params: {
               </div>
             </div>
 
-            ${query.mine ? `<a class="pm-ghost-chip" href="${escapeHtmlText(buildFilterHref({ mine: "", cursor: undefined }))}"><span>仅看我的发布</span><span aria-hidden="true">×</span></a>` : ""}
+            ${query.mine ? `<span class="pm-mine-controls">
+              <a class="pm-ghost-chip" href="${escapeHtmlText(buildFilterHref({ mine: "", cursor: undefined }))}"><span>${labels.mine}</span><span aria-hidden="true">×</span></a>
+              <a class="pm-ghost-btn pm-history" data-history-toggle aria-current="${Boolean(history)}" href="${escapeHtmlText(buildFilterHref({ history: !history }))}">${history ? labels.latest : labels.all}</a>
+            </span>` : ""}
             ${query.tag ? `<a class="pm-ghost-chip" href="${escapeHtmlText(buildFilterHref({ tag: "", cursor: undefined }))}"><span>#${escapeHtmlText(query.tag)}</span><span aria-hidden="true">×</span></a>` : ""}
           </div>
         </div>
@@ -1802,6 +1924,9 @@ export function renderCommunitySquareHtml(params: {
           ${activeEngine ? `<input type="hidden" name="engine" value="${escapeHtmlText(activeEngine)}" />` : ""}
           ${query.tag ? `<input type="hidden" name="tag" value="${escapeHtmlText(query.tag)}" />` : ""}
           ${query.mine ? '<input type="hidden" name="mine" value="1" />' : ""}
+          ${history ? '<input type="hidden" name="all_versions" value="1" />' : ""}
+          ${windowFilter ? `<input type="hidden" name="window" value="${escapeHtmlText(windowFilter)}" />` : ""}
+          ${english ? '<input type="hidden" name="lang" value="en" />' : ""}
           ${SEARCH_ICON_SVG}
           <input class="pm-search-input" type="search" name="q" placeholder="搜索作品或创作者" aria-label="搜索作品或创作者" value="${escapeHtmlText(query.q ?? "")}" />
           ${
@@ -1814,6 +1939,7 @@ export function renderCommunitySquareHtml(params: {
 
       ${cardsHtml}
       ${nextPageHtml}
+      ${items.some(owns) ? unpublishDialog(labels, Boolean(query.mine && !history)) : ""}
       <footer class="pm-gallery-footer" data-voxa-ecosystem-footer="true">
         <span>Made with VoxaGame · 3D powered by </span><a class="pm-gallery-footer-link" href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=cloud_portal" target="_blank" rel="noopener noreferrer">Voxa3D ↗</a>
       </footer>
@@ -1870,6 +1996,8 @@ export function renderPlayEmbedHtml(params: {
 }
 
 export function renderPlayShellHtml(params: {
+  readonly english?: boolean;
+  readonly activeVersionCount?: number | undefined;
   readonly release: CloudPublishedRelease;
   readonly project?: CloudStableProjectPointer;
   readonly canonicalUrl?: string;
@@ -1881,6 +2009,8 @@ export function renderPlayShellHtml(params: {
   readonly githubAvailable?: boolean;
 }): string {
   const { release, project, canonicalUrl, iframe, noindex, turnstileSiteKey, viewer, origins, githubAvailable } = params;
+  const labels = params.english ? CREATOR_LABELS.en : CREATOR_LABELS.zh;
+  const owns = viewer?.id === release.author.id;
   const reportEndpoint = CLOUD_API_ROUTES.releaseReport(release.releaseId);
   const viewCount = release.projectTotalViewCount ?? release.viewCount ?? 0;
   const likeCount = release.projectTotalLikeCount ?? release.likeCount ?? 0;
@@ -1952,6 +2082,7 @@ export function renderPlayShellHtml(params: {
         ${renderLikeButtonHtml({ releaseId: release.releaseId, likeCount, liked, extraClass: "pm-play-act" })}
         <button class="pm-play-act pm-play-copy-btn" type="button" data-copy-text="${escapeHtmlText(primaryCopyUrl)}" data-copy-kind="${primaryCopyKind}"${stableShareUrl ? ' data-copy-project-url="true"' : ""}>${LINK_ICON_SVG}<span data-copy-label="true">${primaryCopyLabel}</span></button>
         <button class="pm-play-act pm-play-fs-btn" type="button" data-fullscreen-target="pm-game-iframe" aria-controls="pm-play-stage" aria-pressed="false" aria-label="全屏">${FULLSCREEN_ICON_SVG}<span data-fullscreen-label="true">全屏</span></button>
+        ${owns ? unpublishButton(release, params.activeVersionCount ?? 1, labels, "detail") : ""}
         <button class="pm-play-act pm-play-report" type="button" data-open-report="true">举报</button>
         <button class="pm-play-act pm-play-more-btn" type="button" data-popover-toggle="pm-play-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-play-menu" aria-label="更多操作">${MORE_DOTS_SVG}</button>
       </div>
@@ -1985,6 +2116,7 @@ export function renderPlayShellHtml(params: {
       <button class="pm-pop-item" role="menuitem" type="button" data-copy-text="${escapeHtmlText(primaryCopyUrl)}" data-copy-kind="${primaryCopyKind}">${LINK_ICON_SVG}<span data-copy-label="true">${primaryCopyLabel}</span></button>
       <button class="pm-pop-item" role="menuitem" type="button" data-menu-action="fullscreen">${FULLSCREEN_ICON_SVG}<span data-fullscreen-label="true">全屏</span></button>
       <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-menu-action="report">${FLAG_ICON_SVG}<span>举报作品</span></button>
+      ${owns ? unpublishButton(release, params.activeVersionCount ?? 1, labels, "menu") : ""}
       ${menuAuthHtml}
     </div>`;
 
@@ -2045,6 +2177,7 @@ export function renderPlayShellHtml(params: {
       </section>
     </div>
     ${mobileMenuHtml}
+    ${owns ? unpublishDialog(labels) : ""}
 
     <div class="pm-modal-backdrop" id="pm-report-modal" hidden>
       <div class="pm-modal" role="dialog" aria-modal="true" aria-labelledby="pm-report-heading">

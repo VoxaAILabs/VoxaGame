@@ -240,6 +240,73 @@ export const PORTAL_CLIENT_JS = `(function () {
       });
   });
 
+  var unpublish = document.getElementById("pm-unpublish");
+  if (unpublish) {
+    var versionName = qs("#pm-unpublish-name", unpublish);
+    var versionScope = qs("input", unpublish);
+    var scopeLabel = qs("[data-scope-label]", unpublish);
+    var scopeNote = qs("#pm-unpublish-note", unpublish);
+    var cancelRemoval = qs("[data-cancel]", unpublish);
+    var confirmRemoval = qs("[data-confirm]", unpublish);
+    var removalStatus = qs("[role=alert]", unpublish);
+    var removalEndpoint;
+    var versionCount;
+
+    function renderScope() {
+      confirmRemoval.textContent = versionScope.checked ? confirmRemoval.dataset.confirmAll : confirmRemoval.dataset.confirm;
+      scopeNote.textContent = versionScope.checked ? scopeNote.dataset.project :
+        scopeNote.dataset.single + (versionCount > 1 ? " " + scopeNote.dataset.promote : "");
+    }
+    versionScope.addEventListener("change", renderScope);
+    qsa("[data-open-unpublish]").forEach(function (button) {
+      button.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeAllPopovers(null, true);
+        removalEndpoint = button.dataset.openUnpublish;
+        versionCount = Number(button.dataset.versionCount);
+        versionName.textContent = button.dataset.releaseName;
+        versionScope.parentElement.hidden = versionCount < 2;
+        versionScope.checked = versionCount > 1 && unpublish.dataset.defaultProject === "true";
+        scopeLabel.textContent = scopeLabel.dataset.scopeLabel.replace("{n}", String(versionCount));
+        removalStatus.hidden = true;
+        renderScope();
+        unpublish.showModal();
+      });
+    });
+    cancelRemoval.addEventListener("click", function () { unpublish.close(); });
+    unpublish.addEventListener("cancel", function (ev) {
+      if (confirmRemoval.disabled) ev.preventDefault();
+    });
+    confirmRemoval.addEventListener("click", async function () {
+      if (confirmRemoval.disabled) return;
+      removalStatus.hidden = true;
+      versionScope.disabled = cancelRemoval.disabled = confirmRemoval.disabled = true;
+      var message = unpublish.dataset.failed;
+      try {
+        var response = await fetch(removalEndpoint, {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(versionScope.checked
+            ? { scope: "project", expectedActiveVersionCount: versionCount }
+            : { scope: "release" })
+        });
+        if (response.ok && (await response.json()).ok) {
+          if (playShell) window.location.replace("/?mine=1");
+          else window.location.reload();
+          return;
+        }
+        if (response.status === 401) message = unpublish.dataset.expired;
+        if (response.status === 409) message = unpublish.dataset.changed;
+      } catch (_err) {
+        // Keep the dialog and scope intact so a network error is recoverable.
+      }
+      showStatus(removalStatus, message, true);
+      versionScope.disabled = cancelRemoval.disabled = confirmRemoval.disabled = false;
+    });
+  }
+
   // 6. Automatic deduplicated view recording on /g/{releaseId}
   var playShell = qs("[data-play-release-id]");
   if (playShell) {

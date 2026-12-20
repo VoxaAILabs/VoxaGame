@@ -231,6 +231,52 @@ it("rolls back both legacy engagement and session updates on a failed D1 batch",
   expect(await (await post(first, [valid])).json()).toMatchObject({ data: { accepted: 1, views: 1 } });
 });
 
+it("withdraws a project atomically from warm play, community, detail and sandbox routes", async () => {
+  const first = await seed(h, 1, { project: "aurora" });
+  const latest = await seed(h, 2, { project: "aurora" });
+  const standalone = await seed(h, 3, { project: null });
+  const secondStandalone = await seed(h, 4, { project: null });
+  const db = h.db.sqlite;
+  db.prepare("INSERT INTO sessions VALUES (?, 'alice', 'web', '2099-01-01', NULL, 'now', 'now')")
+    .run(await sha256Hex("alice-session"));
+  const headers = { cookie: "__Host-pm_session=alice-session", origin: portal };
+  const remove = (id: string) => h.fetch(portal + "/api/v1/releases/" + id, {
+    method: "DELETE", headers, body: JSON.stringify({ scope: "project" }),
+  });
+  const ids = async () => (await page()).cards.map(card => card.releaseId);
+  expect(await ids()).toContain(latest.id);
+  expect(await (await h.fetch(portal + "/")).text()).toContain(latest.id);
+  expect((await h.fetch(latest.origin + "/index.html")).status).toBe(200);
+  const before = revision();
+  db.exec(`CREATE TRIGGER fail_withdraw BEFORE UPDATE OF status ON releases
+    BEGIN SELECT RAISE(ABORT, 'test rollback'); END;`);
+  expect((await remove(first.id)).status).toBe(500);
+  expect(revision()).toBe(before);
+  expect(db.prepare("SELECT * FROM moderation_audit_logs").all()).toEqual([]);
+  expect(await ids()).toContain(latest.id);
+  db.exec("DROP TRIGGER fail_withdraw");
+
+  expect((await remove(first.id)).status).toBe(200);
+  expect(Number(revision())).toBeGreaterThan(Number(before));
+  expect(await ids()).not.toContain(latest.id);
+  expect(db.prepare("SELECT COUNT(*) AS n FROM play_profiles WHERE eligibility='revoked'").get()).toEqual({ n: 2 });
+  expect(db.prepare("SELECT COUNT(*) AS n FROM moderation_audit_logs WHERE action='author_unpublish'").get()).toEqual({ n: 2 });
+  for (const path of ["/", "/?mine=1", "/?mine=1&all_versions=1"]) {
+    const html = await (await h.fetch(portal + path, { headers })).text();
+    expect(html).not.toContain(first.id);
+    expect(html).not.toContain(latest.id);
+    expect(html).toContain(standalone.id);
+  }
+  for (const { id, origin } of [first, latest]) {
+    expect((await h.fetch(portal + "/g/" + id)).status).toBe(404);
+    expect((await h.fetch(portal + "/cdn/covers/" + id + ".webp")).status).toBe(404);
+    expect((await h.fetch(origin + "/index.html")).status).toBe(404);
+    expect(await h.bucket.head(releaseFileKey(id, "index.html"))).toBeNull();
+  }
+  expect((await remove(standalone.id)).status).toBe(200);
+  expect(await ids()).toEqual([secondStandalone.id]);
+});
+
 it("deduplicates a seen project across versions and slates, then expires the session", async () => {
   await seed(h, 1, { project: "durable" });
   const first = await page();

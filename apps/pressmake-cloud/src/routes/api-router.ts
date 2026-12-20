@@ -19,7 +19,6 @@ import {
   isValidReleaseId,
   resolveStableProjectAccess,
   shouldNoIndexPortalRelease,
-  validateFeedQuery,
   validateProjectSlugParam,
   type CloudHealthResponse,
   type CloudProjectResolveResponse,
@@ -42,7 +41,7 @@ import {
   handleRecordReleaseView,
   handleUnlikeRelease,
 } from "../services/engagement-service.js";
-import { queryCommunityFeed } from "../services/feed-service.js";
+import { parseCommunityQuery, queryCommunityFeed } from "../services/feed-service.js";
 import {
   handleAdminListAuditLogs,
   handleAdminListReports,
@@ -199,20 +198,7 @@ export async function handleApiRequest(params: {
 
   // 4. Community Feed & Creator Library
   if (pathname === CLOUD_API_ROUTES.feed && method === "GET") {
-    const sp = url.searchParams;
-    const rawQuery: Record<string, string | undefined> = {
-      cursor: sp.get("cursor") ?? undefined,
-      limit: sp.get("limit") ?? undefined,
-      engine: sp.get("engine") ?? undefined,
-      engineId: sp.get("engineId") ?? undefined,
-      tag: sp.get("tag") ?? undefined,
-      q: sp.get("q") ?? undefined,
-      sort: sp.get("sort") ?? undefined,
-      range: sp.get("range") ?? undefined,
-      mine: sp.get("mine") ?? undefined,
-      dedupeProjects: sp.get("dedupeProjects") ?? undefined,
-    };
-    const validated = validateFeedQuery(rawQuery);
+    const validated = parseCommunityQuery(url.searchParams);
     if (!validated.ok) return jsonFailFromPayload(validated.error);
 
     const auth = await authenticateRequest(request, repo, now.toISOString());
