@@ -4,7 +4,7 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "files": ["dist"],
+  "files": ["dist", "deploy/check-seccomp.json"],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

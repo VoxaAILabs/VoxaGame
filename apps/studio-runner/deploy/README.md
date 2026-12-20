@@ -20,6 +20,14 @@ Configure the independent preview domain, portal and sandbox hosts. Set the Work
 
 Use a dedicated unprivileged account, a delegated cgroup v2 user manager with CPU, memory and pids controllers, and rootless Podman with the systemd cgroup manager. Install the built workspace at `/opt/voxa`. Pre-pull both audited Linux images and use full immutable references ending in `@sha256:<digest>`. Images must contain a clean runtime with /usr/bin/node, /usr/bin/env, the built workspace and dependencies resolving from /app/dist, read-only /toolchain and empty /input and /out mount points. The checker requires its matching Playwright Chromium under /toolchain/browsers, working nested renderer sandboxing and unprivileged user namespaces. Missing sandbox observations withhold certification.
 
+Install `check-seccomp.json` next to the deployed runner's `dist` directory at `/opt/voxa/apps/studio-runner/deploy/check-seccomp.json` (root-owned, mode 0640, readable by the service group). Keep the parent directories read-only for the service account. Only check jobs select this file. Builds inherit the stock Podman profile. A missing or invalid profile must fail the check.
+
+The checker profile targets Linux x86-64. It starts from the unconditional allow list in Ubuntu 24.04's `golang-github-containers-common` version `0.57.4+ds1-2ubuntu0.2` (stock file SHA-256 `cc374cf23846ce1f62f4dc807a8e2b8673c783c6f56cb475467621035d281e6c`). Review the differences when updating Podman or Chromium.
+
+- The zygote needs `chroot` in its nested user namespace. The runtime still drops all capabilities, runs as the non-root service UID and enforces no new privileges.
+- The `clone` mask `0x0e020000` rejects new mount, cgroup, UTS and IPC namespaces. Only the user, PID and network namespace flags remain available. `unshare` accepts only `CLONE_NEWUSER`. The filter cannot inspect the flags behind a `clone3` pointer, so that call returns the default ENOSYS for libc fallback. Mount operations, `pivot_root`, `setns`, `ptrace` and `keyctl` stay denied.
+- Sockets are restricted to Unix, IPv4, IPv6 and route netlink. The sealed artifact server binds only to loopback inside the networkless container. Never publish a port. Verify both the browser and host renderer observations and validate a signed boot receipt before enabling jobs.
+
 Copy the three units to the dedicated account's `~/.config/systemd/user/` and the completed environment file to `~/.config/voxa/runner.env` with mode 0600. Enable lingering for this account. Run as this account after verifying the image digests and permissions.
 
 ```sh
