@@ -175,7 +175,7 @@ jobs:
         name: Verify and restore compiled outputs
         if: contains(fromJSON(needs.plan.outputs.shared_labels), matrix.label)
         shell: bash
-        run: |
+        run: &restore-build-script |
           set -euo pipefail
           node -e "const fs = require('node:fs'); require('node:assert').strictEqual(require('node:crypto').createHash('sha256').update(fs.readFileSync('dist.tgz')).digest('hex'), fs.readFileSync('dist.sha256','utf8'))"
           tar -xzf dist.tgz
@@ -351,7 +351,7 @@ jobs:
           -t '\[Seatbelt\]|seals only verified improvements after a recovered tool failure \((win|second round)\)'
 
   browser-gates:
-    name: Browser Gates (${{ matrix.label }} · ${{ matrix.shard }})
+    name: Browser Gates (${{ matrix.displayName || format('{0} · {1}', matrix.label, matrix.shard) }})
     needs: [plan, shared-build]
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
@@ -359,6 +359,19 @@ jobs:
       needs.plan.outputs.run_browser_gates == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
+    # Matrix outputs merge by key. Empty outputs from the other legs are omitted.
+    # Require a positive result from each physical PR gate, including the isolated step.
+    outputs:
+      host_1: ${{ matrix.hostPart == 1 && steps.shard.outcome || '' }}
+      host_2: ${{ matrix.hostPart == 2 && steps.shard.outcome || '' }}
+      host_3: ${{ matrix.hostPart == 3 && steps.shard.outcome || '' }}
+      host_4: ${{ matrix.hostPart == 4 && steps.shard.outcome || '' }}
+      isolated: ${{ matrix.hostPart == 2 && steps.isolated.outcome || '' }}
+      playtest: ${{ matrix.shard == 'playtest-core' && matrix.label == 'Windows x64' && steps.shard.outcome || '' }}
+      workbench: ${{ matrix.shard == 'workbench-cli' && matrix.label == 'Windows x64' && steps.shard.outcome || '' }}
+      templates: ${{ matrix.shard == 'host-templates' && steps.shard.outcome || '' }}
+      warehouse: ${{ matrix.shard == 'host-warehouse' && steps.shard.outcome || '' }}
+      mobile: ${{ matrix.shard == 'mobile-shell' && steps.shard.outcome || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -411,38 +424,47 @@ jobs:
       - *download-build
       - *restore-build
 
-      - name: Run browser gate shard (${{ matrix.shard }})
+      - name: Run browser gate shard (${{ matrix.displayName || matrix.shard }})
         id: shard
         env:
           PRESSMAKE_WAVE3E: portable
-        run: pnpm run ${{ matrix.script }} ${{ matrix.shard == 'host-core' && '--exclude packages/studio-host/src/studio-host.test.ts' || '' }} ${{ runner.os == 'macOS' && (matrix.shard == 'workbench-cli' || matrix.shard == 'playtest-core') && '--no-file-parallelism' || '' }}
+          PRESSMAKE_HOST_CORE_SHARD_GROUPS: ${{ matrix.hostPart && '1' || '' }}
+        run: pnpm run ${{ matrix.script }} ${{ matrix.shard == 'host-core' && '--exclude packages/studio-host/src/studio-host.test.ts' || '' }} ${{ matrix.hostPart && format('--shard={0}/{1}', matrix.hostPart, matrix.hostParts) || '' }} ${{ runner.os == 'macOS' && (matrix.shard == 'workbench-cli' || matrix.shard == 'playtest-core') && '--no-file-parallelism' || '' }}
 
       - name: Isolate the real dual-viewport bootstrap, tuning and export cycle
+        id: isolated
         if: >-
-          !cancelled() && matrix.shard == 'host-core' &&
+          !cancelled() && matrix.shard == 'host-core' && matrix.runIsolatedStudioHost == true &&
           (steps.shard.outcome == 'success' || steps.shard.outcome == 'failure')
         run: pnpm exec vitest run --no-file-parallelism packages/studio-host/src/studio-host.test.ts
 
-  package-and-smoke:
-    name: Desktop Package & Smoke (${{ matrix.label }})
-    needs: [plan, shared-build, unit-and-typecheck, browser-gates, blender-seatbelt]
+  pr-package-and-smoke-candidate:
+    name: Desktop Package & Smoke Candidate (Windows x64)
+    needs: [plan, shared-build]
+    permissions:
+      contents: read
     if: >-
       !cancelled() &&
+      github.event_name == 'pull_request' &&
       needs.plan.result == 'success' &&
       needs.shared-build.result == 'success' &&
       needs.plan.outputs.run_package_and_smoke == 'true' &&
-      needs.blender-seatbelt.result == 'success' &&
-      (needs.unit-and-typecheck.result == 'success' || needs.unit-and-typecheck.result == 'skipped') &&
-      (needs.browser-gates.result == 'success' || needs.browser-gates.result == 'skipped')
-    runs-on: ${{ matrix.os }}
+      contains(fromJSON(needs.plan.outputs.platforms).*.label, 'Windows x64') &&
+      contains(fromJSON(needs.plan.outputs.shared_labels), 'Windows x64')
+    runs-on: windows-latest
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.platforms) }}
+    outputs:
+      verified_sha: ${{ steps.record-candidate.outputs.verified_sha }}
+      verified_dist_sha256: ${{ steps.record-candidate.outputs.verified_dist_sha256 }}
+      verified_build_artifact: ${{ steps.record-candidate.outputs.verified_build_artifact }}
+      verified_platform: ${{ steps.record-candidate.outputs.verified_platform }}
+      verified_label: ${{ steps.record-candidate.outputs.verified_label }}
+      verified_smoke_passed: ${{ steps.record-candidate.outputs.verified_smoke_passed }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -459,45 +481,38 @@ jobs:
       - name: Install frozen dependencies
         run: pnpm install --frozen-lockfile
 
-      - *download-build
-      - *restore-build
+      - name: Download matching platform outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: *build-name
+
+      - name: Verify and restore compiled outputs
+        id: restore-build
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest=$(node -e "const fs = require('node:fs'); const actual = require('node:crypto').createHash('sha256').update(fs.readFileSync('dist.tgz')).digest('hex'); const expected = fs.readFileSync('dist.sha256', 'utf8').trim(); require('node:assert').strictEqual(actual, expected); process.stdout.write(actual);")
+          tar -xzf dist.tgz
+          rm dist.tgz dist.sha256
+          echo "dist_sha256=${digest}" >> "$GITHUB_OUTPUT"
 
       - name: Check packaging inputs
         shell: bash
-        run: |
+        run: &check-packaging-inputs-script |
           set -euo pipefail
           for file in apps/workbench/dist/{index.html,app.js,glb-webgl.js,vfx-webgl.js} apps/desktop/dist/{main/index.js,preload/index.cjs,worker/studio-worker.js}; do
             test -s "$file" || { echo "Missing build output $file"; exit 1; }
           done
 
-      - name: Build Desktop Installer (${{ matrix.label }})
+      - name: Build Desktop Installer (Windows x64)
         run: pnpm --filter @pressmake/desktop pack:dist:prebuilt
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
-      - name: Verify installed macOS .dmg app (zero Playwright and packaged smoke)
-        if: matrix.platform == 'macos'
-        shell: bash
-        run: |
-          set -euo pipefail
-          dmg=$(ls apps/desktop/release/*.dmg | head -n 1)
-          test -f "$dmg"
-          mount="$RUNNER_TEMP/pressmake-dmg"
-          installed="$RUNNER_TEMP/pressmake-installed/VoxaGame.app"
-          mkdir -p "$mount" "$(dirname "$installed")"
-          hdiutil attach "$dmg" -mountpoint "$mount" -nobrowse -readonly
-          trap 'hdiutil detach "$mount" || true' EXIT
-          ditto "$mount/VoxaGame.app" "$installed"
-          if find "$installed" -iname "*playwright*" | grep -q .; then
-            echo "ERROR: playwright leaked into macOS .app bundle!"
-            exit 1
-          fi
-          node apps/desktop/scripts/run-smoke.mjs --mode packaged --executable "$installed/Contents/MacOS/VoxaGame"
-
       - name: Verify Windows NSIS silent install, packaged smoke, overwrite upgrade & silent uninstall
-        if: matrix.platform == 'windows'
         shell: pwsh
-        run: |
+        id: smoke
+        run: &windows-nsis-smoke-script |
           $ErrorActionPreference = 'Stop'
           $installers = @(Get-ChildItem apps/desktop/release -Filter '*.exe')
           if ($installers.Count -ne 1) { throw "Expected exactly one Windows NSIS installer, found $($installers.Count)" }
@@ -514,7 +529,7 @@ jobs:
             # 1. Verify default GPU/WebGL-enabled preview boot path on installed Windows app
             node apps/desktop/scripts/run-smoke.mjs --mode packaged --executable "$exe" --gpu-probe
             if ($LASTEXITCODE -ne 0) { throw "Installed Windows GPU-path probe failed with exit code $LASTEXITCODE" }
-            # 2. Run all 32 packaged smoke checks with the Canvas2D fallback enabled.
+            # 2. Run all 35 packaged smoke checks with the Canvas2D fallback enabled.
             node apps/desktop/scripts/run-smoke.mjs --mode packaged --executable "$exe" --force-canvas2d
             if ($LASTEXITCODE -ne 0) { throw "Installed Windows smoke verification failed with exit code $LASTEXITCODE" }
             # Verify overwrite upgrade succeeds cleanly without file-lock errors
@@ -538,3 +553,170 @@ jobs:
             }
             Write-Host 'Verified NSIS silent uninstall'
           }
+
+      - name: Record verified candidate receipt
+        id: record-candidate
+        if: steps.smoke.outcome == 'success'
+        shell: bash
+        env:
+          VERIFIED_SHA: ${{ github.sha }}
+          VERIFIED_DIST_SHA256: ${{ steps.restore-build.outputs.dist_sha256 }}
+          VERIFIED_BUILD_ARTIFACT: *build-name
+        run: |
+          set -euo pipefail
+          test -n "$VERIFIED_SHA"
+          test -n "$VERIFIED_DIST_SHA256"
+          test -n "$VERIFIED_BUILD_ARTIFACT"
+          {
+            echo "verified_sha=${VERIFIED_SHA}"
+            echo "verified_dist_sha256=${VERIFIED_DIST_SHA256}"
+            echo "verified_build_artifact=${VERIFIED_BUILD_ARTIFACT}"
+            echo "verified_platform=windows"
+            echo "verified_label=Windows x64"
+            echo "verified_smoke_passed=true"
+          } >> "$GITHUB_OUTPUT"
+
+  package-and-smoke:
+    name: Desktop Package & Smoke (${{ matrix.label }})
+    needs: [plan, shared-build, unit-and-typecheck, browser-gates, blender-seatbelt, pr-package-and-smoke-candidate]
+    permissions:
+      contents: read
+    # A failed plan must produce a failing PR check even if no matrix was emitted.
+    # Only an explicit opt-out from a successful plan may prune this check.
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'pull_request' &&
+          (needs.plan.result != 'success' || needs.plan.outputs.run_package_and_smoke != 'false')) ||
+        (github.event_name != 'pull_request' &&
+          needs.plan.result == 'success' &&
+          needs.plan.outputs.run_package_and_smoke == 'true' &&
+          needs.plan.outputs.run_unit_and_typecheck == 'true' &&
+          needs.plan.outputs.run_browser_gates == 'true' &&
+          needs.shared-build.result == 'success' &&
+          needs.unit-and-typecheck.result == 'success' &&
+          needs.browser-gates.result == 'success' &&
+          needs.blender-seatbelt.result == 'success' &&
+          needs.pr-package-and-smoke-candidate.result == 'skipped')
+      )
+    runs-on: ${{ (github.event_name == 'pull_request' && matrix.label == 'Windows x64') && 'ubuntu-latest' || matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' &&
+              '[{"label":"Windows x64","platform":"windows","os":"windows-latest"}]' ||
+              needs.plan.outputs.platforms) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22 (PR gate summary)
+        if: github.event_name == 'pull_request'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.3"
+
+      - name: Download Windows x64 shared build for digest verification
+        id: download-pr-build
+        if: github.event_name == 'pull_request' && needs.shared-build.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-${{ github.sha }}-Windows-X64-node22.23.3-pnpm10.33.0-${{ hashFiles('pnpm-lock.yaml') }}
+          path: pr-shared-build-check
+
+      - name: Verify PR packaging candidate and upstream CI gates
+        if: "!cancelled() && github.event_name == 'pull_request'"
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EXPECTED_SHA: ${{ github.sha }}
+          MATRIX_LABEL: ${{ matrix.label }}
+          MATRIX_PLATFORM: ${{ matrix.platform }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          SHARED_BUILD_RESULT: ${{ needs.shared-build.result }}
+          UNIT_RESULT: ${{ needs.unit-and-typecheck.result }}
+          BROWSER_GATES_RESULT: ${{ needs.browser-gates.result }}
+          BLENDER_SEATBELT_RESULT: ${{ needs.blender-seatbelt.result }}
+          CANDIDATE_RESULT: ${{ needs.pr-package-and-smoke-candidate.result }}
+          RUN_UNIT: ${{ needs.plan.outputs.run_unit_and_typecheck }}
+          RUN_BROWSER_GATES: ${{ needs.plan.outputs.run_browser_gates }}
+          RUN_PACKAGE_AND_SMOKE: ${{ needs.plan.outputs.run_package_and_smoke }}
+          SHARED_BUILDS_JSON: ${{ needs.plan.outputs.shared_builds }}
+          SHARED_LABELS_JSON: ${{ needs.plan.outputs.shared_labels }}
+          BROWSER_RESULTS_JSON: ${{ toJSON(needs.browser-gates.outputs) }}
+          EXPECTED_BUILD_ARTIFACT: dist-${{ github.sha }}-Windows-X64-node22.23.3-pnpm10.33.0-${{ hashFiles('pnpm-lock.yaml') }}
+          CANDIDATE_VERIFIED_SHA: ${{ needs.pr-package-and-smoke-candidate.outputs.verified_sha }}
+          CANDIDATE_VERIFIED_DIST_SHA256: ${{ needs.pr-package-and-smoke-candidate.outputs.verified_dist_sha256 }}
+          CANDIDATE_VERIFIED_BUILD_ARTIFACT: ${{ needs.pr-package-and-smoke-candidate.outputs.verified_build_artifact }}
+          CANDIDATE_VERIFIED_PLATFORM: ${{ needs.pr-package-and-smoke-candidate.outputs.verified_platform }}
+          CANDIDATE_VERIFIED_LABEL: ${{ needs.pr-package-and-smoke-candidate.outputs.verified_label }}
+          CANDIDATE_VERIFIED_SMOKE_PASSED: ${{ needs.pr-package-and-smoke-candidate.outputs.verified_smoke_passed }}
+          SHARED_BUILD_DIR: pr-shared-build-check
+        run: node .github/scripts/verify-pr-package-gate.mjs
+
+      - name: Setup pnpm
+        if: github.event_name != 'pull_request'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+
+      - name: Setup Node.js 22
+        if: github.event_name != 'pull_request'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.3"
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+          cache: pnpm
+
+      - name: Install frozen dependencies
+        if: github.event_name != 'pull_request'
+        run: pnpm install --frozen-lockfile
+
+      - name: Download matching platform outputs
+        if: github.event_name != 'pull_request' && contains(fromJSON(needs.plan.outputs.shared_labels), matrix.label)
+        uses: actions/download-artifact@v4
+        with:
+          name: *build-name
+
+      - name: Verify and restore compiled outputs
+        if: github.event_name != 'pull_request' && contains(fromJSON(needs.plan.outputs.shared_labels), matrix.label)
+        shell: bash
+        run: *restore-build-script
+
+      - name: Check packaging inputs
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: *check-packaging-inputs-script
+
+      - name: Build Desktop Installer (${{ matrix.label }})
+        if: github.event_name != 'pull_request'
+        run: pnpm --filter @pressmake/desktop pack:dist:prebuilt
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Verify installed macOS .dmg app (zero Playwright and packaged smoke)
+        if: github.event_name != 'pull_request' && matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg=$(ls apps/desktop/release/*.dmg | head -n 1)
+          test -f "$dmg"
+          mount="$RUNNER_TEMP/pressmake-dmg"
+          installed="$RUNNER_TEMP/pressmake-installed/VoxaGame.app"
+          mkdir -p "$mount" "$(dirname "$installed")"
+          hdiutil attach "$dmg" -mountpoint "$mount" -nobrowse -readonly
+          trap 'hdiutil detach "$mount" || true' EXIT
+          ditto "$mount/VoxaGame.app" "$installed"
+          if find "$installed" -iname "*playwright*" | grep -q .; then
+            echo "ERROR: playwright leaked into macOS .app bundle!"
+            exit 1
+          fi
+          node apps/desktop/scripts/run-smoke.mjs --mode packaged --executable "$installed/Contents/MacOS/VoxaGame"
+
+      - name: Verify Windows NSIS silent install, packaged smoke, overwrite upgrade & silent uninstall
+        if: github.event_name != 'pull_request' && matrix.platform == 'windows'
+        shell: pwsh
+        run: *windows-nsis-smoke-script

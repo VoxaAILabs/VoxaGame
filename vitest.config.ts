@@ -1,4 +1,13 @@
 import { defineConfig } from "vitest/config";
+import { BaseSequencer, type TestSpecification, type Vitest } from "vitest/node";
+import {
+  HOST_CORE_SHARD_ENV_VAR,
+  assertValidShardSpec,
+  isHostCoreShardGroupsEnabled,
+  parseShardCliArg,
+  partitionHostCoreSpecs,
+  type HostCoreShardSpec,
+} from "./.github/scripts/host-ci-groups.mjs";
 
 const isCi = Boolean(process.env.CI);
 const isWindowsCi = isCi && process.platform === "win32";
@@ -14,6 +23,50 @@ const maxWorkers =
         ? 2
         : 4;
 
+const useHostCoreShardGroups = isHostCoreShardGroupsEnabled(process.env);
+const expectedHostCoreShard = useHostCoreShardGroups ? parseShardCliArg(process.argv) : null;
+
+function createHostCoreGroupSequencer(expectedShard: HostCoreShardSpec) {
+  return class HostCoreGroupSequencer extends BaseSequencer {
+    constructor(ctx: Vitest) {
+      super(ctx);
+      this.assertConfiguredShard();
+    }
+
+    private assertConfiguredShard(): HostCoreShardSpec {
+      const configured = this.ctx.config.shard;
+      if (!configured) {
+        throw new Error(
+          `${HOST_CORE_SHARD_ENV_VAR}=1 requires Vitest --shard=${expectedShard.index}/${expectedShard.count}, but ctx.config.shard is unset.`,
+        );
+      }
+      const validated = assertValidShardSpec(configured);
+      if (validated.index !== expectedShard.index || validated.count !== expectedShard.count) {
+        throw new Error(
+          `${HOST_CORE_SHARD_ENV_VAR}=1 mismatch: CLI requested --shard=${expectedShard.index}/${expectedShard.count}, but Vitest resolved ${validated.index}/${validated.count}.`,
+        );
+      }
+      return validated;
+    }
+
+    override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
+      const shard = this.assertConfiguredShard();
+      const { selected } = partitionHostCoreSpecs(files, {
+        shardIndex: shard.index,
+        shardCount: shard.count,
+        repoRoot: this.ctx.config.root,
+        getPath: (spec) => spec.moduleId,
+      });
+      return selected;
+    }
+
+    override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
+      this.assertConfiguredShard();
+      return super.sort(files);
+    }
+  };
+}
+
 export default defineConfig({
   test: {
     include: [
@@ -28,5 +81,8 @@ export default defineConfig({
     maxWorkers,
     // Prevent concurrent headless Chromium browsers from starving 2-core software-rendered Windows CI VMs
     ...(isWindowsCi ? { fileParallelism: false, hookTimeout: 30_000 } : {}),
+    ...(useHostCoreShardGroups && expectedHostCoreShard
+      ? { sequence: { sequencer: createHostCoreGroupSequencer(expectedHostCoreShard) } }
+      : {}),
   },
 });
