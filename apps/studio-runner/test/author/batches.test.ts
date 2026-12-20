@@ -239,3 +239,28 @@ it("bills a truncated response and explicitly repairs with modular or incrementa
   }
   expect(h.commits.flatMap(c => c.settle ? [c.settle.usage] : [])).toEqual([570, 73]);
 });
+
+it("allows large SSE envelope overhead but bounds retained arguments and preserves final usage", async () => {
+  const empty = { choices: [{ delta: { reasoning_content: "a" }, index: 0, finish_reason: null }],
+    id: "a".repeat(36), model: "deepseek-flash", object: "chat.completion.chunk", created: 1785412345 };
+  const line = "data: " + JSON.stringify(empty) + "\n\n";
+  const valid = { choices: [{ finish_reason: "tool_calls", delta: {
+    tool_calls: [{ index: 0, function: { name: "list_dir", arguments: "{}" } }],
+  } }] };
+  const usage = { choices: [], usage: { total_tokens: 44_000 } };
+  const chunk = new TextEncoder().encode(line.repeat(100));
+  const response = new Response(new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < 430; i++) controller.enqueue(chunk);
+      controller.enqueue(new TextEncoder().encode("data: " + JSON.stringify(valid) + "\n\ndata: " + JSON.stringify(usage) + "\n\n"));
+      controller.close();
+    },
+  }));
+  expect(chunk.length * 430).toBeGreaterThan(8 * 1024 * 1024);
+  expect(await decode("deepseek", response)).toEqual({ tool: { name: "list_dir" }, usage: 44_000 });
+  const oversized = { choices: [{ delta: {
+    tool_calls: [{ index: 0, function: { name: "write_file", arguments: "x".repeat(1024 * 1024) } }],
+  } }] };
+  expect(await decode("deepseek", sse(...Array(9).fill(oversized), valid, usage)))
+    .toEqual({ repair: "INVALID_STREAM", usage: 44_000 });
+}, 15_000);

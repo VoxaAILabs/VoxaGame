@@ -79,7 +79,12 @@ function wire(config: TextDeployment, input: TextInput, effort: string, key: str
   }
 }
 
-async function* events(response: Response, signal: AbortSignal) {
+const payloadLimit = 8 * 1024 * 1024;
+
+async function* events(response: Response, signal: AbortSignal, maxOutputTokens: number) {
+  // Token-by-token streams repeat the SSE envelope and provider metadata.
+  // Bound transport overhead separately from the actual retained tool data.
+  const wireLimit = payloadLimit + Math.min(maxOutputTokens, 48_000) * 1024;
   if (!response.ok || !response.body || response.redirected) throw Error("PROVIDER_ERROR");
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const reader = response.body.getReader();
@@ -93,11 +98,13 @@ async function* events(response: Response, signal: AbortSignal) {
       const { done, value } = await reader.read();
       signal.throwIfAborted();
       if (done) break;
-      if ((received += value.length) > 8 * 1024 * 1024) throw Error("RESPONSE_LIMIT");
+      if ((received += value.length) > wireLimit) throw Error("RESPONSE_LIMIT");
       pending += decoder.decode(value, { stream: true });
       const blocks = pending.split(/\r?\n\r?\n/);
       pending = blocks.pop()!;
+      if (pending.length > payloadLimit) throw Error("RESPONSE_LIMIT");
       for (const block of blocks) {
+        if (Buffer.byteLength(block) > payloadLimit) throw Error("RESPONSE_LIMIT");
         const data = block.split(/\r?\n/).filter(line => line.startsWith("data:"))
           .map(line => line.slice(5).trimStart()).join("\n");
         if (data === "[DONE]") return;
@@ -149,12 +156,26 @@ function parseCall({ name, args }: Call, key: string) {
 
 // Metering and tool validation are independent. Drain malformed frames so a
 // later usage-only event can still settle the original paid submission.
-async function decode(provider: TextProvider, response: Response, key: string, signal: AbortSignal): Promise<TextResult> {
+async function decode({ provider, maxOutputTokens }: TextDeployment, response: Response, key: string, signal: AbortSignal): Promise<TextResult> {
   const calls = new Map<number, Call>();
   let usage: number | undefined;
   let inputTokens: number | undefined;
   let finished = false;
   let repair: Repair | undefined;
+  let retained = 0;
+  function append(index: number, name: string, args: string) {
+    retained += Buffer.byteLength(name) + Buffer.byteLength(args);
+    if (retained > payloadLimit) {
+      // Continue draining for final usage. Do not execute partial calls.
+      repair = "INVALID_STREAM";
+      return;
+    }
+    const call = calls.get(index) ?? { name: "", args: "" };
+    if (name && call.name && name !== call.name) repair = "INVALID_TOOL";
+    if (name) call.name = name;
+    call.args += args;
+    calls.set(index, call);
+  }
   function consume(raw: unknown) {
     const { type, error } = z.object({ type: z.unknown(), error: z.unknown() }).parse(raw);
     if (error || type === "error") repair = "INVALID_STREAM";
@@ -163,11 +184,7 @@ async function decode(provider: TextProvider, response: Response, key: string, s
         usage = totals.safeParse(raw).data?.usage.total_tokens ?? usage;
         const choice = deepseek.parse(raw).choices[0];
         for (const { index, function: fn } of choice?.delta?.tool_calls ?? []) {
-          const call = calls.get(index) ?? { name: "", args: "" };
-          if (fn.name && call.name && fn.name !== call.name) repair = "INVALID_TOOL";
-          if (fn.name) call.name = fn.name;
-          call.args += fn.arguments ?? "";
-          calls.set(index, call);
+          append(index, fn.name ?? "", fn.arguments ?? "");
         }
         if (choice?.finish_reason === "length") repair = "MAX_TOKENS";
         if (choice?.finish_reason === "tool_calls") finished = true;
@@ -181,7 +198,7 @@ async function decode(provider: TextProvider, response: Response, key: string, s
         const output = z.array(z.object({ type: z.string() }).passthrough()).parse(response.output);
         for (const item of output) {
           if (item.type === "function_call") {
-            calls.set(calls.size, { name: z.string().parse(item.name), args: z.string().parse(item.arguments) });
+            append(calls.size, z.string().parse(item.name), z.string().parse(item.arguments));
           }
         }
         finished = type === "response.completed" && response.status === "completed";
@@ -198,19 +215,20 @@ async function decode(provider: TextProvider, response: Response, key: string, s
           }).parse(raw);
           if (block.type === "tool_use") {
             if (calls.has(index)) repair = "INVALID_TOOL";
-            calls.set(index, { name: z.string().parse(block.name),
-              args: block.input && Object.keys(block.input).length ? JSON.stringify(block.input) : "" });
+            append(index, z.string().parse(block.name),
+              block.input && Object.keys(block.input).length ? JSON.stringify(block.input) : "");
           }
         } else if (type === "content_block_delta") {
           const { index, delta } = blockIndex.extend({ delta: z.object({ partial_json: z.string().optional() }) }).parse(raw);
           if (delta.partial_json !== undefined) {
             const call = calls.get(index);
             if (!call) repair = "INVALID_STREAM";
-            else call.args += delta.partial_json;
+            else append(index, "", delta.partial_json);
           }
         } else if (type === "content_block_stop") {
-          const call = calls.get(blockIndex.parse(raw).index);
-          if (call && !call.args) call.args = "{}";
+          const { index } = blockIndex.parse(raw);
+          const call = calls.get(index);
+          if (call && !call.args) append(index, "", "{}");
         } else if (type === "message_delta" && inputTokens !== undefined) {
           usage = count.parse(inputTokens + z.object({ usage: z.object({ output_tokens: count }) }).parse(raw).usage.output_tokens);
           const reason = z.object({ delta: z.object({ stop_reason: z.string() }) }).parse(raw).delta.stop_reason;
@@ -223,7 +241,7 @@ async function decode(provider: TextProvider, response: Response, key: string, s
         usage = metadata.safeParse(raw).data?.usageMetadata.totalTokenCount ?? usage;
         const candidate = gemini.parse(raw).candidates?.[0];
         for (const { functionCall } of candidate?.content?.parts ?? []) {
-          if (functionCall) calls.set(calls.size, { name: functionCall.name, args: JSON.stringify(functionCall.args) });
+          if (functionCall) append(calls.size, functionCall.name, JSON.stringify(functionCall.args));
         }
         if (candidate?.finishReason === "MAX_TOKENS") repair = "MAX_TOKENS";
         if (candidate?.finishReason === "STOP") finished = true;
@@ -232,17 +250,17 @@ async function decode(provider: TextProvider, response: Response, key: string, s
     }
   }
   try {
-    for await (const data of events(response, signal)) {
+    for await (const data of events(response, signal, maxOutputTokens)) {
       try {
         consume(JSON.parse(data));
       } catch {
         repair = "INVALID_STREAM";
       }
     }
-  } catch {
+  } catch (error) {
     // Gemini can stream interim token counts before the final candidate.
     if (usage === undefined || (provider === "gemini" && !finished && repair !== "MAX_TOKENS")) {
-      throw new AmbiguousSubmission("TRANSPORT");
+      throw new AmbiguousSubmission(error instanceof Error && error.message === "RESPONSE_LIMIT" ? "RESPONSE_LIMIT" : "TRANSPORT");
     }
     repair = "INVALID_STREAM";
   }
@@ -302,7 +320,7 @@ export function textAdapter(config: TextDeployment): CloudAdapter {
         }
         throw new AmbiguousSubmission("HTTP", status);
       }
-      return decode(provider, response, key, signal);
+      return decode(pinned, response, key, signal);
     },
   };
 }

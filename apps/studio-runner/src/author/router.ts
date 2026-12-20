@@ -24,7 +24,7 @@ export const TextResultSchema = z.union([
 export type TextResult = z.infer<typeof TextResultSchema>;
 
 export class AmbiguousSubmission extends Error {
-  constructor(readonly reason: "TRANSPORT" | "MISSING_USAGE" | "HTTP", readonly status?: number) {
+  constructor(readonly reason: "TRANSPORT" | "MISSING_USAGE" | "HTTP" | "RESPONSE_LIMIT", readonly status?: number) {
     super("RECONCILIATION_REQUIRED");
   }
 }
