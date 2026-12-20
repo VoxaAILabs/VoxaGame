@@ -43,6 +43,9 @@ export interface ToolResult {
 export class EditRejected extends Error {}
 
 const tooling = /^(?:package\.json|(?:npm-shrinkwrap|package-lock|deno|jsr|tsconfig[^/]*|jsconfig)\.json|(?:bun|yarn|deno)\.lockb?|pnpm-(?:lock|workspace)\.yaml|(?:vite|webpack|esbuild|rollup|babel|postcss|tailwind|next)\.config\..+)$/i;
+function isTextFile(file: File) {
+  return file.usage === "code" || file.usage === "config" || file.usage === "data";
+}
 function writableUsage(path: string): File["usage"] {
   if (/\.(?:[cm]?[jt]sx?|css|html|glsl|vert|frag|wgsl)$/i.test(path)) return "code";
   if (/\.json$/i.test(path)) return "config";
@@ -129,7 +132,7 @@ export class AuthorVfs {
 
   private async text(path: string, signal: AbortSignal) {
     const file = this.entry(path);
-    if (!file || !["code", "config", "data"].includes(file.usage)) throw Error("INVALID_SOURCE");
+    if (!file || !isTextFile(file)) throw Error("INVALID_SOURCE");
     if (file.bytes > this.#policy.maxTextBytes) throw Error("BUDGET_EXCEEDED");
     const content = decodeUtf8(await this.bytes(path, signal));
     if (content.includes("\0") || scanTextForSecrets(content).length) throw Error("INVALID_SOURCE");
@@ -174,7 +177,12 @@ export class AuthorVfs {
       case "read_file": {
         // A valid path absent from this revision is a model lookup miss.
         // A missing or corrupt blob for a listed file remains a hard failure.
-        if (!this.entry(tool.path)) return { output: { error: "FILE_NOT_FOUND", hint: "Check list_dir or create a new file." } };
+        const file = this.entry(tool.path);
+        if (!file) return { output: { error: "FILE_NOT_FOUND", hint: "Check list_dir or create a new file." } };
+        // A directory listing can include locks or binary assets. Never open
+        // them as text or abort unrelated reads in the same paid batch.
+        if (!isTextFile(file)) return { output: { error: "FILE_NOT_READABLE",
+          hint: "Only read code, configuration and data files. Leave protected files and binary assets unchanged." } };
         const value = await this.text(tool.path, signal);
         const offset = tool.offset ?? 0;
         let end = Math.min(offset + 32_768, value.length);
@@ -185,7 +193,7 @@ export class AuthorVfs {
       case "search_files": {
         const matches = [];
         for (const file of this.#manifest.files) {
-          if (!["code", "config", "data"].includes(file.usage) || file.bytes > this.#policy.maxTextBytes) continue;
+          if (!isTextFile(file) || file.bytes > this.#policy.maxTextBytes) continue;
           const value = await this.text(file.path, signal);
           const offset = value.indexOf(tool.query);
           if (offset !== -1) matches.push({ path: file.path, offset });

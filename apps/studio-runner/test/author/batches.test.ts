@@ -280,3 +280,23 @@ it("canonicalizes listing the project root alongside other calls without normali
   const invalid = { name: "list_dir", path: ".", extra: true } as const;
   expect(await decode("deepseek", batch(invalid))).toEqual({ repair: "INVALID_TOOL", usage: 73 });
 });
+
+it("declines reading a listed lock without accessing its bytes or losing the rest of the batch", async () => {
+  const h = harness();
+  const lock = h.lease.source.files.find(f => f.usage === "lock")!;
+  const access = h.control.access;
+  const reads: string[] = [];
+  h.control.access = fence => ({ read(hash, signal) {
+    reads.push(hash);
+    return access(fence).read(hash, signal);
+  } });
+  const send = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(batch({ name: "search_files", query: "jump" }, { ...read, path: lock.path }, read))
+    .mockResolvedValueOnce(batch(write, play));
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).stage).toBe("waiting_playtest");
+  expect(reads).not.toContain(lock.digest);
+  const next = String(send.mock.calls[1]![1]!.body);
+  expect(next).toContain("FILE_NOT_READABLE");
+  expect(next).toContain("export const jump = 1;");
+  expect(h.commits.filter(c => c.settle)).toHaveLength(2);
+});
