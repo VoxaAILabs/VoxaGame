@@ -82,6 +82,65 @@ importers:
         specifier: workspace:*
         version: link:../../packages/cloud-contract
 
+  apps/studio-runner:
+    dependencies:
+      '@pressmake/agent':
+        specifier: workspace:*
+        version: link:../../packages/agent
+      '@pressmake/cloud-contract':
+        specifier: workspace:*
+        version: link:../../packages/cloud-contract
+      '@pressmake/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@pressmake/engine-phaser-2d':
+        specifier: workspace:*
+        version: link:../../packages/engines/phaser-2d
+      '@pressmake/engine-three-3d':
+        specifier: workspace:*
+        version: link:../../packages/engines/three-3d
+      '@pressmake/playtest':
+        specifier: workspace:*
+        version: link:../../packages/playtest
+      '@pressmake/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      '@pressmake/studio-host':
+        specifier: workspace:*
+        version: link:../../packages/studio-host
+      '@pressmake/three-runtime':
+        specifier: workspace:*
+        version: link:../../packages/three-runtime
+      playwright-core:
+        specifier: ^1.65.1
+        version: 1.65.1
+      zod:
+        specifier: ^3.24.2
+        version: 3.25.76
+    devDependencies:
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.0)
+
+  apps/web:
+    dependencies:
+      '@pressmake/cloud-contract':
+        specifier: workspace:*
+        version: link:../../packages/cloud-contract
+      '@pressmake/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      '@pressmake/studio-ui':
+        specifier: workspace:*
+        version: link:../../packages/studio-ui
+    devDependencies:
+      vite:
+        specifier: 7.3.8
+        version: 7.3.8(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.0)
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.0)
+
   apps/workbench:
     dependencies:
       '@codemirror/autocomplete':
@@ -129,6 +188,9 @@ importers:
       '@pressmake/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      '@pressmake/studio-ui':
+        specifier: workspace:*
+        version: link:../../packages/studio-ui
       '@pressmake/three-runtime':
         specifier: workspace:*
         version: link:../../packages/three-runtime
@@ -211,9 +273,15 @@ importers:
 
   packages/cloud-contract:
     dependencies:
+      '@pressmake/protocol':
+        specifier: workspace:*
+        version: link:../protocol
       uqr:
         specifier: ^0.1.3
         version: 0.1.3
+      zod:
+        specifier: ^3.24.2
+        version: 3.25.76
 
   packages/core:
     dependencies:
@@ -309,7 +377,11 @@ importers:
         specifier: ^3.24.2
         version: 3.25.76
 
-  packages/game-sdk: {}
+  packages/game-sdk:
+    devDependencies:
+      '@pressmake/protocol':
+        specifier: workspace:*
+        version: link:../protocol
 
   packages/playtest:
     dependencies:
@@ -383,6 +455,19 @@ importers:
       playwright-core:
         specifier: ^1.65.1
         version: 1.65.1
+
+  packages/studio-ui:
+    dependencies:
+      '@pressmake/cloud-contract':
+        specifier: workspace:*
+        version: link:../cloud-contract
+      '@pressmake/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.0)
 
   packages/three-runtime:
     dependencies:

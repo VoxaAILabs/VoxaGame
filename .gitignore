@@ -1,6 +1,8 @@
 node_modules/
 dist/
 build/
+!apps/studio-runner/src/build/
+!apps/studio-runner/test/build/
 !apps/desktop/build/
 !apps/desktop/build/icon.icns
 !apps/desktop/build/icon.png

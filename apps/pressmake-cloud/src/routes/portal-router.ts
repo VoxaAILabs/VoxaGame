@@ -4,10 +4,15 @@
  * `/cdn/covers/{releaseId}.{ext}`, and `/assets/portal-client.js`.
  */
 
+import { featureRequest } from "../feature-routes.js";
+import { handlePlayPortal } from "../play/index.js";
+import { handleCreatePortal } from "../studio/index.js";
 import {
+  WEB_STUDIO_ROUTES,
   CLOUD_API_ROUTES,
   CLOUD_LIMITS,
   buildGameIframeAttributes,
+  buildPlayResponseHeaders,
   buildPortalCoverResponseHeaders,
   buildPortalCoverUrl,
   buildPortalPlayUrl,
@@ -71,6 +76,26 @@ export async function handlePortalRequest(params: {
       status: 405,
       headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
     });
+  }
+
+  if (config.studioEnabled && pathname === WEB_STUDIO_ROUTES.create) {
+    return handleCreatePortal(featureRequest(params));
+  }
+  if (config.playFeedEnabled) {
+    const mount = pathname.startsWith(WEB_STUDIO_ROUTES.mountPrefix)
+      ? pathname.slice(WEB_STUDIO_ROUTES.mountPrefix.length) : undefined;
+    if (pathname === WEB_STUDIO_ROUTES.play || (mount !== undefined && isValidReleaseId(mount))) {
+      const response = await handlePlayPortal(featureRequest(params));
+      if (!response.ok) return response;
+      const headers = new Headers(response.headers);
+      for (const [key, value] of Object.entries(buildPlayResponseHeaders(config.origins, mount))) {
+        headers.set(key, value);
+      }
+      return new Response(response.body, { status: response.status, headers });
+    }
+    if (config.runtimeDomain === url.hostname && pathname.startsWith(WEB_STUDIO_ROUTES.runtimePrefix)) {
+      return handlePlayPortal(featureRequest(params));
+    }
   }
 
   // 1. External portal client JS

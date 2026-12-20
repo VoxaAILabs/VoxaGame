@@ -1,0 +1,22 @@
+{
+  "name": "@pressmake/web",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@pressmake/cloud-contract": "workspace:*",
+    "@pressmake/protocol": "workspace:*",
+    "@pressmake/studio-ui": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4",
+    "vite": "7.3.8"
+  }
+}

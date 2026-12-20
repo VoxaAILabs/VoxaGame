@@ -7,7 +7,9 @@
  *   3. Unknown host -> 404 fail-closed (never leaks APIs, cookies, or game assets)
  */
 
-import { classifyCloudRequestHost } from "@pressmake/cloud-contract";
+import { handleStudioPreview } from "./studio/index.js";
+import { refreshPlayCatalog } from "./play/index.js";
+import { buildStudioPreviewOrigin, buildStudioPreviewResponseHeaders, classifyCloudRequestHost } from "@pressmake/cloud-contract";
 import type { ExecutionContext, ExportedHandler, ScheduledEvent } from "./cf-types.js";
 import {
   resolveCloudConfig,
@@ -64,10 +66,39 @@ export function createCloudWorker(
 
       try {
         const config = resolveCloudConfig(env);
-        const deps = resolveDefaultRuntimeDeps(depsOverrides);
+        const deps = resolveDefaultRuntimeDeps({ ...depsOverrides, waitUntil: task => _ctx.waitUntil(task) });
         const routeClass = classifyCloudRequestHost(url.host, config.origins);
         const hostHeader = request.headers.get("host")?.toLowerCase();
         const defaultPort = url.protocol === "https:" ? "443" : "80";
+        // Preview gets only a read request. Never forward credentials or portal secrets.
+        if (routeClass.kind === "unknown" && config.studioEnabled && config.previewDomain &&
+            url.hostname.endsWith("." + config.previewDomain) && /^d-[a-f0-9]{32}\./.test(url.hostname)) {
+          const randomHex = url.hostname.slice(2, 34);
+          if (url.origin !== buildStudioPreviewOrigin(randomHex, config.previewDomain, config.origins)
+            || (hostHeader !== undefined && hostHeader !== url.host) || url.search || isApiPath) {
+            return new Response(null, { status: 404 });
+          }
+          if (!["GET", "HEAD"].includes(request.method)) return new Response(null, { status: 405 });
+          const preview = await handleStudioPreview({
+            request: new Request(url, { method: request.method, credentials: "omit" }), url,
+            parentOrigin: config.origins.portalOrigin, now: deps.now,
+            repository: new CloudD1Repo(env.DB).featureRepository(),
+            objects: { get: env.GAMES_BUCKET.get.bind(env.GAMES_BUCKET), head: env.GAMES_BUCKET.head.bind(env.GAMES_BUCKET) },
+          });
+          const headers = new Headers(preview.headers);
+          if (preview.status >= 300 && preview.status < 400) return new Response(null, { status: 403 });
+          if (preview.ok) {
+            const type = headers.get("content-type") ?? "application/octet-stream";
+            for (const [key, value] of Object.entries(buildStudioPreviewResponseHeaders(config.origins, type))) {
+              headers.set(key, value);
+            }
+          }
+          headers.delete("set-cookie");
+          headers.set("cache-control", "no-store");
+          headers.set("referrer-policy", "no-referrer");
+          return new Response(preview.body, { status: preview.status, headers });
+        }
+
         const expectedProtocol = routeClass.kind === "sandbox"
           ? config.origins.sandboxProtocol
           : config.origins.portalProtocol;
@@ -147,6 +178,12 @@ export function createCloudWorker(
       const repo = new CloudD1Repo(env.DB);
       const r2 = new CloudR2Store(env.GAMES_BUCKET);
       await runScheduledCleanup({ repo, r2, now: deps.now() });
+      if (env.PLAY_FEED_ENABLED === "1") {
+        await refreshPlayCatalog({
+          repository: repo.featureRepository(), objects: env.GAMES_BUCKET, config: resolveCloudConfig(env),
+          now: deps.now, cache: deps.cache, waitUntil: task => _ctx.waitUntil(task),
+        });
+      }
     },
   };
 }

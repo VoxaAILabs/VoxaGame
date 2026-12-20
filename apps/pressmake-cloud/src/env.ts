@@ -18,6 +18,10 @@ export interface CloudWorkerEnv {
   readonly PORTAL_ORIGIN?: string;
   readonly SANDBOX_HOST_PATTERN?: string;
   readonly ALLOW_LOCALHOST_HTTP?: string;
+  readonly STUDIO_ENABLED?: string;
+  readonly PLAY_FEED_ENABLED?: string;
+  readonly PREVIEW_DOMAIN?: string;
+  readonly RUNTIME_DOMAIN?: string;
 
   // Secrets (provisioned via `wrangler secret put`; never hardcoded)
   readonly GITHUB_CLIENT_ID?: string;
@@ -118,6 +122,7 @@ export interface CloudGitHubProfile {
 }
 
 export interface CloudRuntimeDeps {
+  readonly waitUntil: (task: Promise<unknown>) => void;
   readonly cache: CfCache | null;
   readonly fetchImpl: typeof fetch;
   readonly now: () => Date;
@@ -134,6 +139,10 @@ export interface CloudRuntimeDeps {
 }
 
 export interface ResolvedCloudConfig {
+  readonly studioEnabled: boolean;
+  readonly playFeedEnabled: boolean;
+  readonly previewDomain: string | null;
+  readonly runtimeDomain: string | null;
   readonly origins: NormalizedCloudOriginConfig;
   readonly quotas: ResolvedCloudQuotas;
   readonly hashPepper: string;
@@ -260,6 +269,10 @@ export function resolveCloudConfig(env: CloudWorkerEnv): ResolvedCloudConfig {
 
   return {
     origins,
+    studioEnabled: env.STUDIO_ENABLED === "1",
+    playFeedEnabled: env.PLAY_FEED_ENABLED === "1",
+    previewDomain: env.PREVIEW_DOMAIN ?? null,
+    runtimeDomain: env.RUNTIME_DOMAIN ?? null,
     quotas,
     hashPepper: hashPepper || "pressmake-cloud-dev-pepper-v1",
     githubConfigured: Boolean(env.GITHUB_CLIENT_ID?.trim() && env.GITHUB_CLIENT_SECRET?.trim()),
@@ -272,6 +285,7 @@ export function resolveDefaultRuntimeDeps(overrides?: Partial<CloudRuntimeDeps>)
   const globalCaches = (globalThis as unknown as { caches?: CfCacheStorage }).caches;
   const defaultCache = globalCaches?.default ?? null;
   return {
+    waitUntil: overrides?.waitUntil ?? (() => { throw new Error("Missing execution context"); }),
     cache: overrides?.cache !== undefined ? overrides.cache : defaultCache,
     fetchImpl: overrides?.fetchImpl ?? globalThis.fetch.bind(globalThis),
     now: overrides?.now ?? (() => new Date()),

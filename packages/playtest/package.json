@@ -17,6 +17,10 @@
     "./kernel": {
       "types": "./dist/kernel.d.ts",
       "import": "./dist/kernel.js"
+    },
+    "./voxa-play": {
+      "types": "./dist/voxa-play/index.d.ts",
+      "import": "./dist/voxa-play/index.js"
     }
   },
   "scripts": {

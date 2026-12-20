@@ -1,0 +1,10 @@
+# Supply the matching immutable runner image from the same build.
+ARG RUNNER_IMAGE=voxa-studio-runner:local
+FROM ${RUNNER_IMAGE}
+USER root
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
+RUN node node_modules/playwright-core/cli.js install --with-deps chromium --only-shell \
+ && rm -rf /var/lib/apt/lists/*
+USER node
+ENTRYPOINT ["node", "/app/dist/check/index.js"]
+CMD []

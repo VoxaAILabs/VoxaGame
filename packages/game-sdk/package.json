@@ -27,11 +27,18 @@
       "types": "./dist/ui-surface/index.d.ts",
       "import": "./dist/ui-surface/index.js"
     },
-    "./AGENT_GUIDE.md": "./AGENT_GUIDE.md"
+    "./AGENT_GUIDE.md": "./AGENT_GUIDE.md",
+    "./voxa-play": {
+      "types": "./dist/voxa-play/index.d.ts",
+      "import": "./dist/voxa-play/index.js"
+    }
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "clean": "rm -rf dist"
+  },
+  "devDependencies": {
+    "@pressmake/protocol": "workspace:*"
   }
 }

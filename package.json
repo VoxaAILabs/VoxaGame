@@ -20,9 +20,9 @@
     "build": "pnpm -r --if-present build",
     "dev:ui": "pnpm --filter @pressmake/desktop dev:ui",
     "typecheck": "pnpm -r --if-present typecheck",
-    "typecheck:after-build": "pnpm -r --filter @pressmake/studio-host --filter @pressmake/workbench typecheck",
+    "typecheck:after-build": "pnpm -r --filter @pressmake/studio-host --filter @pressmake/workbench --filter @pressmake/studio-ui --filter @pressmake/web --filter @pressmake/studio-runner typecheck",
     "test": "vitest run && node --test scripts/dev-check.test.mjs evals/generation/run-measurement.test.mjs",
-    "test:unit": "vitest run apps/ packages/cloud-contract/ packages/protocol/ packages/game-sdk/ packages/three-runtime/ packages/core/ packages/agent/ packages/engines/ .github/scripts/ --exclude \"packages/engines/wave3-template-projections.test.ts\" --file-parallelism && node --test scripts/dev-check.test.mjs evals/generation/run-measurement.test.mjs",
+    "test:unit": "vitest run apps/ packages/cloud-contract/ packages/protocol/ packages/game-sdk/ packages/studio-ui/ packages/three-runtime/ packages/core/ packages/agent/ packages/engines/ .github/scripts/ --exclude \"packages/engines/wave3-template-projections.test.ts\" --file-parallelism && node --test scripts/dev-check.test.mjs evals/generation/run-measurement.test.mjs && pnpm test:web-studio-owners",
     "test:ci:host-core": "vitest run packages/studio-host/ --exclude \"packages/studio-host/src/m9-templates.test.ts\" --exclude \"packages/studio-host/src/m9-toy-warehouse-night-race.test.ts\" --exclude \"packages/studio-host/src/session/phase1-e2e-real.test.ts\" --exclude \"packages/studio-host/src/curated-3d-art-recipe.test.ts\"",
     "test:ci:host-templates": "vitest run packages/studio-host/src/m9-templates.test.ts",
     "test:ci:host-warehouse": "vitest run --no-file-parallelism packages/studio-host/src/m9-toy-warehouse-night-race.test.ts packages/studio-host/src/session/phase1-e2e-real.test.ts packages/studio-host/src/curated-3d-art-recipe.test.ts",
@@ -32,7 +32,8 @@
     "test:ci:workbench-cli": "vitest run packages/playtest/src/workbench- packages/engines/wave3-template-projections.test.ts cli/ evals/ --exclude \"evals/src/m2-soak.test.ts\" --exclude \"evals/src/stage1-eval.test.ts\"",
     "test:ci:heavy-evals": "vitest run --no-file-parallelism evals/src/m2-soak.test.ts evals/src/stage1-eval.test.ts",
     "test:watch": "vitest",
-    "clean": "pnpm -r --if-present clean"
+    "clean": "pnpm -r --if-present clean",
+    "test:web-studio-owners": "node scripts/web-studio/check-owners.mjs --verify-manifest && node --test scripts/web-studio/check-owners.test.mjs"
   },
   "pnpm": {
     "onlyBuiltDependencies": ["esbuild", "electron"]
