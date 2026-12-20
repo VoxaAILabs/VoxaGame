@@ -1,0 +1,350 @@
+import { describe, expect, it } from "vitest";
+import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
+import {
+  createMemoryStorageAdapter,
+  mountPlayFeedView,
+  openPlay,
+  PlayFeedController,
+  type PlayRemixIntent,
+} from "../../src/play/index.js";
+import {
+  FakePlayClock,
+  FakePlayFeedClient,
+  FakePlayMountFactory,
+  flushMicrotasks,
+  makeFixtureCard,
+} from "./fake-play-harness.js";
+
+class FakeEventTarget {
+  private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+
+  addEventListener(type: string, listener: (event: unknown) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(type: string, listener: (event: unknown) => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  dispatchEvent(type: string, event: Record<string, unknown> = {}): void {
+    const set = this.listeners.get(type);
+    if (!set) return;
+    const payload = {
+      type,
+      preventDefault() {},
+      ...event,
+    };
+    for (const listener of [...set]) {
+      listener(payload);
+    }
+  }
+}
+
+class FakeElement extends FakeEventTarget {
+  readonly tagName: string;
+  readonly ownerDocument: FakeDocument;
+  readonly children: FakeElement[] = [];
+  readonly dataset: Record<string, string> = {};
+  readonly style: Record<string, string> = {};
+  readonly attributes = new Map<string, string>();
+  parentNode: FakeElement | null = null;
+  className = "";
+  hidden = false;
+  disabled = false;
+  type = "";
+  src = "";
+  alt = "";
+  decoding = "";
+  tabIndex = 0;
+  clientHeight = 800;
+  private _textContent = "";
+
+  constructor(tagName: string, ownerDocument: FakeDocument) {
+    super();
+    this.tagName = tagName.toUpperCase();
+    this.ownerDocument = ownerDocument;
+  }
+
+  get textContent(): string {
+    if (this.children.length === 0) return this._textContent;
+    return this.children.map((c) => c.textContent).join("");
+  }
+
+  set textContent(value: string) {
+    this._textContent = value;
+    for (const child of this.children) {
+      child.parentNode = null;
+    }
+    this.children.length = 0;
+  }
+
+  appendChild(child: FakeElement): FakeElement {
+    child.remove();
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  append(...nodes: FakeElement[]): void {
+    for (const node of nodes) {
+      this.appendChild(node);
+    }
+  }
+
+  replaceChildren(...nodes: FakeElement[]): void {
+    for (const child of this.children) {
+      child.parentNode = null;
+    }
+    this.children.length = 0;
+    this.append(...nodes);
+  }
+
+  remove(): void {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) {
+      this.parentNode.children.splice(idx, 1);
+    }
+    this.parentNode = null;
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  closest(selector: string): FakeElement | null {
+    const tags = selector.split(",").map((s) => s.trim().toUpperCase());
+    let cur: FakeElement | null = this;
+    while (cur) {
+      if (tags.includes(cur.tagName)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  click(): void {
+    if (this.disabled) return;
+    this.dispatchEvent("click", { target: this });
+  }
+
+  findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (node: FakeElement) => {
+      if (predicate(node)) out.push(node);
+      for (const child of node.children) visit(child);
+    };
+    visit(this);
+    return out;
+  }
+
+  findOne(predicate: (el: FakeElement) => boolean): FakeElement | undefined {
+    return this.findAll(predicate)[0];
+  }
+
+  contains(other: FakeElement): boolean {
+    let cur: FakeElement | null = other;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+}
+
+class FakeDocument extends FakeEventTarget {
+  visibilityState: "visible" | "hidden" = "visible";
+  readonly defaultView: FakeWindow;
+
+  constructor(win: FakeWindow) {
+    super();
+    this.defaultView = win;
+  }
+
+  createElement(tag: string): FakeElement {
+    return new FakeElement(tag, this);
+  }
+
+  getElementById(): FakeElement | null {
+    return null;
+  }
+}
+
+class FakeWindow extends FakeEventTarget {
+  innerWidth = 390;
+  innerHeight = 844;
+  screen = { width: 390, height: 844 };
+  location = {
+    origin: "https://play.bigsmart.cc",
+    href: "https://play.bigsmart.cc/play",
+    assigned: [] as string[],
+    assign(url: string) {
+      this.assigned.push(url);
+    },
+  };
+  navigator = {
+    maxTouchPoints: 5,
+    connection: { saveData: false, effectiveType: "4g", downlink: 10 },
+  };
+  parent = {
+    postMessage() {},
+  };
+
+  matchMedia(query: string): { readonly matches: boolean } {
+    return { matches: query.includes("coarse") };
+  }
+}
+
+function createFakeDom() {
+  const win = new FakeWindow();
+  const doc = new FakeDocument(win);
+  const root = doc.createElement("main");
+  return {
+    win: win as unknown as Window & FakeWindow,
+    doc: doc as unknown as Document & FakeDocument,
+    root: root as unknown as HTMLElement & FakeElement,
+  };
+}
+
+describe("DOM virtualization, external control rail separation, and openPlay routing", () => {
+  it("caps virtualized poster DOM nodes to <= 4 across 12 swipes and keeps control rail strictly outside game viewport", async () => {
+    const { win, doc, root } = createFakeDom();
+    const clock = new FakePlayClock();
+    const cards = Array.from({ length: 14 }, (_, i) => makeFixtureCard(i));
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "batch_dom", catalogRevision: 1, nextCursor: null, cards }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock, {
+      autoHandshake: true,
+      autoReveal: true,
+    });
+    mountFactory.setReleaseBehavior(cards[1]!.releaseId, {
+      autoHandshake: true,
+      autoReveal: true,
+      audioBlockedOnUnmute: true,
+    });
+
+    const remixIntents: PlayRemixIntent[] = [];
+    const controller = new PlayFeedController({
+      client,
+      mountFactory,
+      clock,
+      storage: createMemoryStorageAdapter(),
+      onNavigateRemix: (intent) => remixIntents.push(intent),
+    });
+
+    const view = mountPlayFeedView({ root, win, doc, controller });
+    await controller.start();
+    await flushMicrotasks();
+
+    const shell = root.findOne((el) => el.className === "voxa-play-shell")!;
+    const viewport = root.findOne((el) => el.className === "voxa-play-viewport")!;
+    const rail = root.findOne((el) => el.className === "voxa-play-rail")!;
+    const track = root.findOne((el) => el.className === "voxa-play-track")!;
+    const browseOverlay = root.findOne((el) => el.className === "voxa-play-browse-overlay")!;
+    const audioPill = root.findOne((el) => el.className === "voxa-audio-pill")!;
+    const playBtn = root.findOne((el) => el.dataset.action === "play")!;
+    const nextBtn = root.findOne((el) => el.dataset.action === "next")!;
+    const exitBtn = root.findOne((el) => el.dataset.action === "exit")!;
+    const railRemixBtn = root.findOne(
+      (el) => el.className.includes("voxa-rail-btn") && el.dataset.action === "remix",
+    )!;
+
+    // External control rail MUST sit strictly outside game viewport bounds!
+    expect(viewport.contains(rail)).toBe(false);
+    expect(shell.contains(rail)).toBe(true);
+    expect(shell.contains(viewport)).toBe(true);
+
+    // Before play: browse overlay and Remix are visible, Exit is hidden
+    expect(browseOverlay.hidden).toBe(false);
+    expect(railRemixBtn.hidden).toBe(false);
+    expect(exitBtn.hidden).toBe(true);
+
+    // Click Play -> locks navigation, hides browse overlay AND hides Remix control during play, shows Exit!
+    playBtn.click();
+    expect(shell.dataset.navigationLocked).toBe("true");
+    expect(browseOverlay.hidden).toBe(true);
+    expect(railRemixBtn.hidden).toBe(true);
+    expect(exitBtn.hidden).toBe(false);
+
+    // Keyboard ArrowDown MUST NOT switch cards while playing
+    win.dispatchEvent("keydown", { key: "ArrowDown" });
+    await flushMicrotasks();
+    expect(controller.getState().currentIndex).toBe(0);
+
+    // Enable audio preference then use external rail Next button to advance to blocked-audio Card 1
+    controller.toggleMute();
+    nextBtn.click();
+    await flushMicrotasks(12);
+    expect(controller.getState().currentIndex).toBe(1);
+    expect(shell.dataset.navigationLocked).toBe("false");
+
+    // Enter Play on Card 1 -> audio blocked -> "Tap for sound" pill appears
+    playBtn.click();
+    expect(audioPill.hidden).toBe(false);
+
+    // Escape exits Play mode cleanly and restores Remix control on Pause sheet
+    win.dispatchEvent("keydown", { key: "Escape" });
+    expect(shell.dataset.navigationLocked).toBe("false");
+    expect(railRemixBtn.hidden).toBe(false);
+
+    // Trigger 1-tap Remix from external rail
+    railRemixBtn.click();
+    await flushMicrotasks();
+    expect(remixIntents).toHaveLength(1);
+    expect(remixIntents[0]!.targetUrl).toBe(`/create?remix=${cards[1]!.releaseId}`);
+
+    // Swipe across 12 cards and assert virtualized DOM never exceeds 4 poster nodes!
+    for (let i = 0; i < 10; i += 1) {
+      await controller.swipeNext("external_rail");
+      await flushMicrotasks();
+      expect(track.children.length).toBeLessThanOrEqual(4);
+      expect(mountFactory.liveMounts.size).toBe(1);
+    }
+
+    view.destroy();
+    controller.destroy();
+  });
+
+  it("wires openPlay cleanly for /play (200), /play/mount/{releaseId} (200), and invalid mount routes (404)", async () => {
+    const { root } = createFakeDom();
+    const clock = new FakePlayClock();
+    const cards = [makeFixtureCard(0)];
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "batch_open", catalogRevision: 1, nextCursor: null, cards }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock, {
+      autoHandshake: true,
+      autoReveal: true,
+    });
+
+    const playStatus = await openPlay(root, new URL("https://play.bigsmart.cc/play"), {
+      client,
+      mountFactory,
+      storage: createMemoryStorageAdapter(),
+    });
+    expect(playStatus).toBe(200);
+    expect(root.findOne((el) => el.className === "voxa-play-shell")).toBeDefined();
+
+    const mountStatus = await openPlay(
+      root,
+      new URL(`https://play.bigsmart.cc/play/mount/${starterManifests[0].releaseId}`),
+    );
+    expect(mountStatus).toBe(200);
+    expect(root.className).toBe("voxa-mount-host");
+
+    const invalidStatus = await openPlay(
+      root,
+      new URL("https://play.bigsmart.cc/play/mount/bad!"),
+    );
+    expect(invalidStatus).toBe(404);
+  });
+});
