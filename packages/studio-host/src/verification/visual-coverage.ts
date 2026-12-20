@@ -476,7 +476,12 @@ export function recheckCoverage(context: CoverageContext, saved?: VisualCoverage
   return coverage;
 }
 
+type ActionDeclaration = { quote: string; views: readonly string[]; mode?: string | undefined };
+
 export interface CandidateActionEvidenceSummary {
+  readonly catalog?: readonly ActionDeclaration[];
+  /** Verified failures after resolving retries on exactly the same device and mode. */
+  readonly failedBindings?: readonly ActionDeclaration[];
   readonly declaredQuotes?: readonly string[];
   readonly observedQuotes?: readonly string[];
   readonly observedViewportsByQuote?: Readonly<Record<string, readonly string[]>>;
@@ -487,11 +492,14 @@ export interface CandidateActionEvidenceSummary {
 
 export function summarizeCandidateActionEvidence(
   experience?: CheckedExperience,
-  catalog?: readonly { quote: string; views: readonly string[]; mode?: string | undefined }[],
+  catalog?: readonly ActionDeclaration[],
   reviewedQuotes?: readonly string[],
 ): CandidateActionEvidenceSummary | undefined {
   const runs = experience ? actionRuns(experience) : [];
-  if (!runs.length && !catalog?.length && !reviewedQuotes?.length) return undefined;
+  if (!runs.length && !catalog && !reviewedQuotes?.length) return undefined;
+  const binding = (run: typeof runs[number]) => canonicalJson([run.action, run.viewportId, run.mode ?? "motion"]);
+  const confirmed = new Set<string>();
+  const failures: (typeof runs[number])[] = [];
   const declared = new Set<string>();
   const observed = new Set<string>();
   const failed = new Set<string>();
@@ -502,13 +510,15 @@ export function summarizeCandidateActionEvidence(
   }
   for (const run of runs) {
     if (run.basis !== "declared") continue;
-    declared.add(run.action);
+    if (!catalog) declared.add(run.action);
     if (observedSequence(run)) {
+      confirmed.add(binding(run));
       observed.add(run.action);
       const views = observedViews.get(run.action) ?? new Set<string>();
       views.add(run.viewportId);
       observedViews.set(run.action, views);
     } else {
+      failures.push(run);
       failed.add(run.action);
       const views = failedViews.get(run.action) ?? new Set<string>();
       views.add(run.viewportId);
@@ -518,6 +528,10 @@ export function summarizeCandidateActionEvidence(
   const toRecord = (map: Map<string, Set<string>>) =>
     Object.fromEntries([...map.entries()].map(([quote, views]) => [quote, [...views]]));
   return {
+    ...(catalog ? { catalog } : {}),
+    failedBindings: failures.filter(run => !confirmed.has(binding(run))).map(run => ({
+      quote: run.action, views: [run.viewportId], mode: run.mode ?? "motion",
+    })),
     ...(declared.size || catalog ? { declaredQuotes: [...declared] } : {}),
     ...(observed.size ? { observedQuotes: [...observed] } : {}),
     ...(observedViews.size ? { observedViewportsByQuote: toRecord(observedViews) } : {}),
@@ -570,13 +584,12 @@ export function assessCoverageRegression(
   for (const old of baseline.items) {
     if (old.kind === "context") continue;
     const next = candidateById.get(old.id);
-    if (!next) {
+    if (!next || canonicalJson(target(old)) !== canonicalJson(target(next))) {
       return { regressed: true, reason: "previously established visual requirement lost or regressed." };
     }
     if (old.status !== "seen") continue;
     baselineSeenCount += 1;
     if (old.kind === "action") baselineSeenActions += 1;
-    if (next.status === "seen") continue;
     if (next.status === "defect" || next.status === "irrelevant") {
       return { regressed: true, reason: `previously established visual requirement regressed to ${next.status} (${old.quote}).` };
     }
@@ -584,22 +597,29 @@ export function assessCoverageRegression(
       if (next.status === "unverifiable") {
         return { regressed: true, reason: `previously verified action became unverifiable (${old.quote}).` };
       }
-      // `next.status === "unobserved"`: reject real replay failures, dropped declarations,
-      // duplicate-keyframe invalidations, or actions that were actually reviewed in-packet.
-      if (next.observation.includes(DUPLICATE_KEY_IMAGE_OBSERVATION) || candidateDuringSequenceQuotes.has(old.quote)) {
-        return { regressed: true, reason: `previously verified action lost valid observation (${old.quote}).` };
-      }
-      if (declaredSet && !declaredSet.has(old.quote)) {
+      // A fresh observation may come from another device. Check the original
+      // declaration and replay independently of which image won packet space.
+      const original = old.sequence;
+      const matches = (entry: ActionDeclaration) => entry.quote === old.quote && (!original ||
+        (entry.views.includes(original.viewport) && (!entry.mode || entry.mode === original.mode)));
+      if ((declaredSet && !declaredSet.has(old.quote)) ||
+          (actionEvidence?.catalog && !actionEvidence.catalog.some(matches))) {
         return { regressed: true, reason: `previously verified action probe removed (${old.quote}).` };
       }
-      if (failedSet.has(old.quote) && !observedSet.has(old.quote)) {
+      if (actionEvidence?.failedBindings?.some(matches) ||
+          (failedSet.has(old.quote) && !observedSet.has(old.quote))) {
         return { regressed: true, reason: `previously verified action failed replay (${old.quote}).` };
       }
       const priorViewport = old.sequence?.viewport;
       const failedViews = priorViewport ? actionEvidence?.failedViewportsByQuote?.[old.quote] : undefined;
       const observedViews = priorViewport ? actionEvidence?.observedViewportsByQuote?.[old.quote] : undefined;
-      if (priorViewport && failedViews?.includes(priorViewport) && !observedViews?.includes(priorViewport)) {
+      if (priorViewport && Array.isArray(failedViews) && failedViews.includes(priorViewport) &&
+          !(Array.isArray(observedViews) && observedViews.includes(priorViewport))) {
         return { regressed: true, reason: `previously verified action failed on ${priorViewport} (${old.quote}).` };
+      }
+      if (next.status === "seen") continue;
+      if (!declaredSet || next.observation.includes(DUPLICATE_KEY_IMAGE_OBSERVATION) || candidateDuringSequenceQuotes.has(old.quote)) {
+        return { regressed: true, reason: `previously verified action lost valid observation (${old.quote}).` };
       }
       if (reviewedSet?.has(old.quote)) {
         return { regressed: true, reason: `previously verified action was not observed in reviewed frames (${old.quote}).` };

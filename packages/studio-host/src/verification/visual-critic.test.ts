@@ -1677,6 +1677,28 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     expect(new Set(capturedOrders[0])).toEqual(new Set([...selectedFromV1, ...selectedFromR2]));
     expect(new Set(capturedOrders[1])).toEqual(new Set([...selectedFromV1, ...selectedFromR2]));
 
+    // A new trace gives no license to shift an unnamed phase, rename its role,
+    // substitute a landscape frame for portrait or reuse a different renderer.
+    const compareChange = (index: number, change: Partial<VisualReviewEvidenceManifest["frames"][number]>) => {
+      const a = structuredClone(v1.manifest);
+      const b = structuredClone(r2.manifest);
+      if (index === 2) {
+        for (const m of [a, b]) m.frames[index]!.id = "desktop-1280-720-webgl2-1-desktop-unused";
+        b.frames[index]!.tick = a.frames[index]!.tick;
+      }
+      Object.assign(b.frames[index]!, change);
+      return compareCandidatesBlindAB({
+        candidateAId: "a", candidateBId: "b", manifestA: a, manifestB: b,
+        evidenceBaseDirA: v1.baseDir, evidenceBaseDirB: r2.baseDir, playback,
+        originalPrompt: "Compare scenes", adapter,
+      });
+    };
+    expect(await compareChange(2, { tick: 144 })).toMatchObject({ ok: false, failureKind: "pairing_mismatch" });
+    expect(await compareChange(2, { id: "desktop-1280-720-webgl2-1-desktop-detail" })).toMatchObject({ ok: false });
+    expect(await compareChange(1, { id: "mobile-390-844-webgl2-0-mobile-landscape-clean-action" })).toMatchObject({ ok: false });
+    expect(await compareChange(1, { id: "mobile-390-844-webgpu-0-mobile-clean-action" })).toMatchObject({ ok: false });
+    expect(capturedOrders).toHaveLength(2);
+
     // Counterexample 1: pathological action drift (+600 ticks) -> pairing_mismatch refusal!
     const hugeDrift = structuredClone(r2.manifest);
     hugeDrift.frames[5]!.tick += 600;
@@ -1714,6 +1736,9 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
       candidateAId: "rev-1", candidateBId: "round-2", manifestA: v1.manifest, manifestB: r2.manifest,
       evidenceBaseDirA: v1.baseDir, evidenceBaseDirB: r2.baseDir, playback, originalPrompt: "写实 3D 任务", adapter,
     })).toMatchObject({ ok: false, failure: "evidence_invalid", failureKind: "evidence_integrity" });
+
+    // A simultaneous mismatch must not turn a corrupt proof into a retryable round.
+    expect(await compareChange(0, { tick: 800 })).toMatchObject({ ok: false, failureKind: "evidence_integrity" });
 
     // Counterexample 5: authorization revocation -> fatal non-pairing refusal!
     const r2Fresh = await buildG2Manifest("3".repeat(64), "c".repeat(64), 140, {

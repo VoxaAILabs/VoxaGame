@@ -412,6 +412,32 @@ describe("refinement-decision pure state machine", () => {
     });
   });
 
+  it("applies the same targeted defect and critical dimension checks to the retained draft and public baseline", () => {
+    const problem = {
+      defectId: "d1", severity: "minor" as const, dimension: "geometry_proportion" as const,
+      frameIds: ["Frame 1"], regionHint: "center", observedProblem: "Offset joint",
+      targetSlotOrModule: "arm", reproducibleCheck: "Bend the joint",
+    };
+    const baseline = makeVerdict({ overallScore: 60, minCriticalScore: 55 });
+    const draft = makeVerdict({ artifactDigestHex: "2".repeat(64), overallScore: 77, minCriticalScore: 74, defects: [problem] });
+    const review = (candidateVerdict: VisualCriticVerdict, anchor = baseline) => decideAfterCandidateReview({
+      isWorkingHead: false, authorRound: 2, configuredMaxRounds: 6, canInvokeAuthor: true, canRepairBaseline: true,
+      baselineVerdict: anchor, ...(anchor === baseline ? { currentDraftVerdict: draft } : {}),
+      candidateVerdict, performance: PASSING_PERF, hardGates: PASSING_GATES, history: [baseline, draft],
+    });
+    const worse = makeVerdict({
+      artifactDigestHex: "3".repeat(64), overallScore: 81, minCriticalScore: 73,
+      decision: "needs_targeted_refinement", defects: [{ ...problem, defectId: "relabeled", severity: "major" }],
+      pairwise: { candidateAId: "a", candidateBId: "b", winner: "B", scoreDelta: 6, presentedOrder: ["A", "B"], rationale: "Cleaner" },
+    });
+    expect(review(worse, draft)).toMatchObject({ action: "reject_and_continue", outcome: "refinement_regressed" });
+    expect(review(worse)).toMatchObject({ action: "reject_and_continue", outcome: "refinement_regressed" });
+    const pass = { ...worse, decision: "visual_passed" as const, defects: [] };
+    expect(review(pass).action).toBe("promote");
+    pass.dimensionScores[0]!.score = 70;
+    expect(review(pass)).toMatchObject({ action: "reject_and_continue", outcome: "refinement_regressed" });
+  });
+
   it("does not downgrade the sealed private draft when a later round beats v1 but scores below the current private draft", () => {
     const baseline = makeVerdict({ artifactDigestHex: "1".repeat(64), overallScore: 60, minCriticalScore: 55 });
     const draft1 = makeVerdict({ artifactDigestHex: "2".repeat(64), overallScore: 76, minCriticalScore: 68 });

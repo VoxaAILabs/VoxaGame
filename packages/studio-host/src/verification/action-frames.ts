@@ -496,7 +496,8 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
         maxRatio: Math.max(ratioA, ratioB), minRatio: Math.min(ratioA, ratioB),
         maxScore: Math.max(scoreA, scoreB), minScore: Math.min(scoreA, scoreB),
         anyPromoted: sumA.promotedForExposure || sumB.promotedForExposure,
-        bothDistinctResult: resultDistinctRank(left) === 2 && resultDistinctRank(right) === 2,
+        bothDistinctResult: sumA.framing === "in_frame" && sumB.framing === "in_frame" &&
+          left.diagnostics?.result === "distinct" && right.diagnostics?.result === "distinct",
         anyMeeting: sumA.inspectMeetingParts || sumB.inspectMeetingParts,
       });
     }

@@ -3062,7 +3062,10 @@ describe("G2 replay: refinement adoption, honest coverage merge, and single-roun
     expect(srcA).toBeTruthy();
   });
 
-  it("E2E: promotes previewRev 1 -> 2 when Round 1 wins blind A/B after a single-round pairwise pairing mismatch skips cleanly to Round 2 without aborting remaining rounds", async () => {
+  it.each([false, true])("delivers edit skills and promotes only the next author after a pairing mismatch (pause with draft: %s)", async pauseWithDraft => {
+    const mismatchRound = pauseWithDraft ? 2 : 1;
+    const lastRound = mismatchRound + 1;
+    let pausedSource: string | undefined;
     const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-g2-e2e-pair-skip-"));
     tempDirs.push(projectDir);
     const pngBase = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(110) });
@@ -3089,9 +3092,7 @@ describe("G2 replay: refinement adoption, honest coverage merge, and single-roun
           framePathByVp.set(vp.id, rel);
         }
         const relPath = framePathByVp.get("desktop") ?? contactSheetPaths[0]!;
-        // Round 1 (call 2) triggers a real single-round pairing mismatch via excessive tick drift (600 ticks)
-        // under an identical experienceProbe; Round 2 (call 3) pairs cleanly within the probe window!
-        const tick = playtestCalls === 1 ? 53 : playtestCalls === 2 ? 700 : 75;
+        const tick = playtestCalls === 1 ? 53 : playtestCalls === mismatchRound + 1 ? 700 : 75;
         const manifest = {
           schemaVersion: 2 as const,
           artifactDigestHex: req.artifact.artifactDigestHex,
@@ -3196,6 +3197,7 @@ describe("G2 replay: refinement adoption, honest coverage merge, and single-roun
       modelId: "g2-replay-critic",
       async evaluateBlindFrames(packet) {
         reviewCalls += 1;
+        expect(packet.systemPrompt + packet.userPrompt).not.toContain("Project Craft Skills");
         const reqs = briefRequirements(packet.originalPrompt);
         const observations = reqs.map((req, idx) => ({
           sourceId: req.id,
@@ -3206,8 +3208,9 @@ describe("G2 replay: refinement adoption, honest coverage merge, and single-roun
           observation: reviewCalls === 1 && idx === 0 ? "Needs stronger detail." : "Crisp rendered detail.",
         }));
         const isBaseline = reviewCalls === 1;
+        const isDraft = pauseWithDraft && reviewCalls === 2;
         return {
-          overallScore: isBaseline ? 76 : 88,
+          overallScore: isBaseline ? 76 : isDraft ? 82 : 88,
           minCriticalScore: isBaseline ? 66 : 84,
           dimensionScores: [
             { dimension: "composition_spatial_depth", score: isBaseline ? 78 : 88, rationale: "Depth." },
@@ -3217,7 +3220,7 @@ describe("G2 replay: refinement adoption, honest coverage merge, and single-roun
             { dimension: "motion_camera_craft", score: isBaseline ? 74 : 86, rationale: "Motion." },
             { dimension: "gameplay_readability", score: isBaseline ? 80 : 90, rationale: "Readability." },
           ],
-          defects: isBaseline ? [{
+          defects: isBaseline || isDraft ? [{
             defectId: "def-1",
             severity: "major",
             dimension: "geometry_proportion",
@@ -3231,7 +3234,7 @@ describe("G2 replay: refinement adoption, honest coverage merge, and single-roun
           unmetRequirementIds: isBaseline ? [reqs[0]!.id] : [],
           observations,
           confidence: 0.92,
-          decision: isBaseline ? "needs_targeted_refinement" : "visual_passed",
+          decision: isBaseline || isDraft ? "needs_targeted_refinement" : "visual_passed",
         };
       },
       async compareBlindPairwise(packet) {
@@ -3249,37 +3252,65 @@ describe("G2 replay: refinement adoption, honest coverage merge, and single-roun
       async run(input) {
         const mainPath = path.join(input.workspaceDir, "src/main.ts");
         const src = await readFile(mainPath, "utf8");
-        await writeFile(mainPath, `${src}\n;(globalThis as Record<string, unknown>).__PM_G2_V1 = true;\n`, "utf8");
-        await writeFile(
-          path.join(input.workspaceDir, "design-constraints.json"),
-          JSON.stringify({
-            schemaVersion: 1,
-            gameTitle: "G2 Pair Skip E2E",
-            engineId: "three-3d",
-            creatorRequest: "prompt" in input.command ? input.command.prompt : "Harbor mission",
-            coreFantasy: "Rainy night harbor mission",
-            coreLoop: "Advance, aim, fire, reload, extract",
-            keyChoices: ["Cover and positioning"],
-            lockedRules: [],
-            visualDirection: {
-              palette: ["#0d1624", "#e68a3e"],
-              camera: "First-person",
-              readabilityHierarchy: ["Weapon and gloves", "Enemies", "Harbor landmarks"],
-              uiSafeZones: "Minimal top HUD",
-              referenceAssetHashes: [],
-            },
-            audioDirection: { mood: "Rainy tactical", eventCues: ["fire"] },
-            experienceProbe: {
-              action: "Fire",
-              expected: "Weapon fires",
-              metric: { name: "kills", equals: 1 },
-              desktop: [{ type: "key", code: "Space", holdMs: 790 }],
-              mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 }, holdMs: 240 }],
-            },
-            updatedAt: "2026-12-20T00:00:00.000Z",
-          }, null, 2),
-          "utf8",
-        );
+        if (input.stageRouting?.stage === "targeted-refinement") {
+          if (pauseWithDraft && roundAuthorCalls === 2) {
+            if (!pausedSource) {
+              pausedSource = input.baseSourceRev;
+              await host.pauseCreationJob({ projectId: input.command.projectId, jobId: input.stageRouting.jobId });
+              throw new Error("Paused before dispatch");
+            }
+            expect(input.baseSourceRev).toBe(pausedSource);
+          }
+          roundAuthorCalls += 1;
+          expect(input.stageRouting.isolatedRefinement).toBe(true);
+          expect(input.command.kind).toBe("edit");
+          expect(input.baseRevision).toBe(1);
+          expect(src.includes("__PM_G2_ROUND = 1")).toBe(pauseWithDraft && roundAuthorCalls > 1);
+          expect(src).not.toContain("__PM_G2_ROUND = " + mismatchRound);
+          expect(input.systemPrompt).toContain("Project Craft Skills");
+          expect(input.systemPrompt).toContain("syncSkinnedMeshWorld");
+          expect(input.systemPrompt).toContain("three-3d-creator/references/live-growth-workflow.md");
+          expect(input.systemPrompt).not.toContain("Use one Three core. For native WebGPU");
+          const skill = input.skills?.find(s => s.slug === "three-3d-creator");
+          expect(skill?.description).toContain("articulated skinning");
+          expect(skill?.body).toContain("syncSkinnedMeshWorld");
+          for (const slug of ["live-growth-workflow", "three-runtime-api"]) {
+            expect(skill?.references?.find(r => r.slug === slug)?.body).toContain("syncSkinnedMeshWorld");
+          }
+          await writeFile(mainPath, `${src}\n;(globalThis as Record<string, unknown>).__PM_G2_ROUND = ${roundAuthorCalls};\n`);
+        } else {
+          await writeFile(mainPath, `${src}\n;(globalThis as Record<string, unknown>).__PM_G2_V1 = true;\n`, "utf8");
+          await writeFile(
+            path.join(input.workspaceDir, "design-constraints.json"),
+            JSON.stringify({
+              schemaVersion: 1,
+              gameTitle: "G2 Pair Skip E2E",
+              engineId: "three-3d",
+              creatorRequest: "prompt" in input.command ? input.command.prompt : "Harbor mission",
+              coreFantasy: "Rainy night harbor mission",
+              coreLoop: "Advance, aim, fire, reload, extract",
+              keyChoices: ["Cover and positioning"],
+              lockedRules: [],
+              visualDirection: {
+                palette: ["#0d1624", "#e68a3e"],
+                camera: "First-person",
+                readabilityHierarchy: ["Weapon and gloves", "Enemies", "Harbor landmarks"],
+                uiSafeZones: "Minimal top HUD",
+                referenceAssetHashes: [],
+              },
+              audioDirection: { mood: "Rainy tactical", eventCues: ["fire"] },
+              experienceProbe: {
+                action: "Fire",
+                expected: "Weapon fires",
+                metric: { name: "kills", equals: 1 },
+                desktop: [{ type: "key", code: "Space", holdMs: 790 }],
+                mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 }, holdMs: 240 }],
+              },
+              updatedAt: "2026-12-20T00:00:00.000Z",
+            }, null, 2),
+            "utf8",
+          );
+        }
         return {
           attemptId: input.attemptId,
           provider: "mock",
@@ -3327,22 +3358,7 @@ describe("G2 replay: refinement adoption, honest coverage merge, and single-roun
       maxVisualRefinementRounds: 3,
       visualCriticAdapter: criticAdapter,
       codingSessionFactory: () => makeSession(),
-      async onTargetedRefinementRound({ roundIndex }) {
-        roundAuthorCalls += 1;
-        const isolatedDir = await mkdtemp(path.join(os.tmpdir(), `pm-g2-iso-r${roundIndex}-`));
-        tempDirs.push(isolatedDir);
-        for (const name of ["src", "index.html", "package.json", "design-constraints.json"]) {
-          await cp(path.join(projectDir, name), path.join(isolatedDir, name), { recursive: true }).catch(() => {});
-        }
-        const mainPath = path.join(isolatedDir, "src", "main.ts");
-        const src = await readFile(mainPath, "utf8");
-        await writeFile(mainPath, `${src}\n;(globalThis as Record<string, unknown>).__PM_G2_ROUND = ${roundIndex};\n`, "utf8");
-        return {
-          candidateWorkspaceDir: isolatedDir,
-          summary: `Refinement round ${roundIndex}`,
-          hardGates: { gameplayHardGatePassed: true, performanceHardGatePassed: true, hardConstraintsRegressed: false },
-        };
-      },
+      blenderExecutor: null,
     });
     try {
       const opened = await host.createProject({
@@ -3362,15 +3378,36 @@ describe("G2 replay: refinement adoption, honest coverage merge, and single-roun
       expect(res.committed, res.errorMessage).toBe(true);
       await host.awaitCreationReview();
 
-      // Round 1 hit pairing_mismatch -> rejected & archived (NOT adopted!), loop CONTINUED to Round 2 -> promoted previewRev to 2!
-      expect(roundAuthorCalls).toBe(2);
+      if (pauseWithDraft) {
+        const paused = (await loadCreationJobReceipt(projectDir))!;
+        expect(paused.paused, JSON.stringify(paused.refinementFailures)).toBe(true);
+        expect(paused.refinementDraft?.sourceRev).toBe(pausedSource);
+        expect(paused.refinementRoundsCompleted).toBe(2);
+        expect((await host.resumeCreationJob({ projectId: opened.project.projectId, jobId: paused.jobId })).ok).toBe(true);
+        await host.awaitCreationReview();
+      }
+      expect(roundAuthorCalls, JSON.stringify((await loadCreationJobReceipt(projectDir))?.refinementFailures)).toBe(lastRound);
       const state = await host.getProjectState();
       expect(state.pointers.previewRev).toBe(2);
       const receipt = (await loadCreationJobReceipt(projectDir))!;
       expect(receipt.stage).toBe("deliverable");
       expect(receipt.deliverableRevision).toBe(2);
-      expect(receipt.refinementRoundsCompleted).toBe(2);
-      expect(receipt.refinementFailures?.some(f => f.outcome === "evidence_invalid")).toBe(true);
+      expect(receipt.refinementRoundsCompleted).toBe(lastRound);
+      expect(receipt.refinementFailures?.filter(f => f.outcome === "evidence_invalid"))
+        .toMatchObject([{ outcome: "evidence_invalid", baselineRevision: 1 }]);
+      expect(receipt.refinementFailures?.[0]?.comparison).toBeUndefined();
+      expect(receipt.stageReceipts?.find(s => s.stage === "targeted-refinement")).toMatchObject({
+        status: "completed", outcome: "visual_passed",
+      });
+      const main = await readFile(path.join(projectDir, "src/main.ts"), "utf8");
+      expect(main).toContain("__PM_G2_ROUND = " + lastRound);
+      expect(main).not.toContain("__PM_G2_ROUND = " + mismatchRound);
+      await host.closeProject();
+      await host.openProject({ projectDir, autoBootstrapV1: false });
+      await host.awaitCreationReview();
+      expect(roundAuthorCalls).toBe(lastRound);
+      expect(reviewCalls).toBe(lastRound + 1);
+      expect((await host.getProjectState()).pointers.previewRev).toBe(2);
     } finally {
       await host.closeProject().catch(() => {});
     }

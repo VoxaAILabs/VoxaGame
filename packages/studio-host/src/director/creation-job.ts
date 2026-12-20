@@ -412,13 +412,22 @@ export function shouldAdoptRefinedCandidate(
       !(pairwise.scoreDelta > 0) || candidate.overallScore < baseline.overallScore) {
     return reject("no blind A/B win with a non-decreasing score.");
   }
-  const coverageCheck = assessCoverageRegression(
-    baseline.coverage,
-    candidate.coverage,
-    input.candidateActionEvidence,
-  );
+  const regression = visualRegressionReason(baseline, candidate, input.candidateActionEvidence, input.minCriticalScore);
+  if (regression) return reject(regression);
+  return { adopt: true, reason: "Blind A/B preferred B with verified hard gates and no critical regression.", scoreDelta };
+}
+
+/** Apply the same evidence and quality floors to the public anchor and the retained
+ * source. A comparison against the public anchor is never a second A/B win over a draft. */
+export function visualRegressionReason(
+  baseline: VisualCriticVerdict,
+  candidate: VisualCriticVerdict,
+  actionEvidence?: CandidateActionEvidenceSummary,
+  floor = 70,
+): string | undefined {
+  const coverageCheck = assessCoverageRegression(baseline.coverage, candidate.coverage, actionEvidence);
   if (coverageCheck.regressed) {
-    return reject(coverageCheck.reason ?? "previously established visual requirement lost or regressed.");
+    return coverageCheck.reason ?? "previously established visual requirement lost or regressed.";
   }
   // A legacy observation has no stable identity. Never infer equivalence from the number of lines.
   const previous = new Set([
@@ -427,23 +436,35 @@ export function shouldAdoptRefinedCandidate(
   ]);
   if (candidate.unmetUserRequirements.length && (!candidate.unmetRequirementIds ||
       candidate.unmetRequirementIds.some(id => !previous.has(id)))) {
-    return reject("new or unverified unmet requirement ID.");
+    return "new or unverified unmet requirement ID.";
   }
   if (candidate.defects.filter(d => d.severity === "blocker").length >
       baseline.defects.filter(d => d.severity === "blocker").length) {
-    return reject("blocker visual defects increased.");
+    return "blocker visual defects increased.";
   }
-  const floor = input.minCriticalScore ?? 70;
+  // Review-local defect IDs can change. Compare the worst severity at the
+  // same named target in the same dimension, independent of ordering.
+  for (const issue of candidate.defects) {
+    const prior = baseline.defects.filter(d => d.dimension === issue.dimension &&
+      d.targetSlotOrModule === issue.targetSlotOrModule);
+    if (!prior.length) continue;
+    const severity = Math.max(...prior.map(d => DEFECT_SEVERITY_RANK[d.severity]));
+    const score = (v: VisualCriticVerdict) => v.dimensionScores.find(d => d.dimension === issue.dimension)?.score ?? 0;
+    const current = DEFECT_SEVERITY_RANK[issue.severity];
+    if (current > severity || (current === severity && score(candidate) < score(baseline))) {
+      return "Persistent visual defect worsened at " + issue.targetSlotOrModule + ".";
+    }
+  }
   const regressed = (before: number, after: number) => before - after > 5 || (before >= floor && after < floor);
   for (const dimension of VisualCriticDimensionIdSchema.options) {
     const before = baseline.dimensionScores.find(d => d.dimension === dimension)?.score;
     const after = candidate.dimensionScores.find(d => d.dimension === dimension)?.score;
     if (before === undefined || after === undefined || regressed(before, after)) {
-      return reject(dimension + " missing or regressed (" + before + " -> " + after + ").");
+      return dimension + " missing or regressed (" + before + " -> " + after + ").";
     }
   }
-  if (regressed(baseline.minCriticalScore, candidate.minCriticalScore)) return reject("critical minimum regressed.");
-  return { adopt: true, reason: "Blind A/B preferred B with verified hard gates and no critical regression.", scoreDelta };
+  if (regressed(baseline.minCriticalScore, candidate.minCriticalScore)) return "critical minimum regressed.";
+  return undefined;
 }
 
 /**

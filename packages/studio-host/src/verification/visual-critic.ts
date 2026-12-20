@@ -419,16 +419,24 @@ function pairedSlots(frames: ReviewFrame[], sameTrace: boolean, matchNamedPhases
     kind: ReviewFrame["kind"]; phase?: string; action: boolean }>();
   for (const [index, frame] of frames.entries()) {
     const bucket = frameViewportBucket(frame.id);
-    const viewport = frame.id.match(/^(desktop|mobile(?:-landscape)?)-\d+-\d+-/)?.[0] ?? bucket;
-    const phase = frame.id.match(/(?:^|-)(clean-action|clean-playing|clean-canvas|hud-action|hud-playing|burst-before-input|burst-01-launch|burst-02-move|burst-03-turn)$/)?.[1];
-    const innerBucket = frame.id.match(/-(desktop|mobile-landscape|mobile)-(?:clean-action|clean-playing|clean-canvas|hud-action|hud-playing|burst-before-input|burst-01-launch|burst-02-move|burst-03-turn)$/)?.[1];
-    const bucketFamily = (b: string) => (b.startsWith("mobile") ? "mobile" : b);
-    if (innerBucket && bucketFamily(innerBucket) !== bucketFamily(bucket)) return;
-    // Only named phases may tolerate observed tick jitter under a verified
-    // common plan. Ambiguous duplicates cannot be paired by list position.
+    const merged = frame.id.match(/^((?:desktop|mobile(?:-landscape)?)-\d+-\d+-[a-z0-9]+)-\d+-(.+)$/);
+    const role = merged?.[2] ?? frame.id;
+    const inner = role.match(/^(desktop|mobile-landscape|mobile)-(.+)$/);
+    // Older landscape captures used a generic mobile inner label. A portrait
+    // capture can never contain an explicitly landscape-only frame.
+    if (inner && inner[1] !== bucket && !(bucket === "mobile-landscape" && inner[1] === "mobile")) return;
+    const name = inner?.[2] ?? role;
+    const phase = /^(clean-action|clean-playing|clean-canvas|hud-action|hud-playing|burst-before-input|burst-01-launch|burst-02-move|burst-03-turn)$/.test(name)
+      ? name : undefined;
     if (!sameTrace && !frame.cameraLabel) return;
-    const key = canonicalJson([viewport, frame.kind, phase ?? null, frame.cameraLabel ?? null,
-      frame.weatherLabel ?? null, sameTrace && !(matchNamedPhases && phase && frame.cameraLabel) ? frame.tick : null]);
+    // Unmerged legacy camera slots retain their original short jitter limit.
+    // For host captures, only explicit phases can use the shared plan window.
+    const legacyCamera = !merged && bucket === "other" && !sameTrace;
+    const allowJitter = frame.cameraLabel && (legacyCamera || (phase && (!sameTrace || matchNamedPhases)));
+    // Old single-view captures can have a per-run numeric ID (e.g. clean-42).
+    const identity = !merged && bucket === "other" ? role.replace(/^(clean|hud|burst)-\d+$/, "$1") : role;
+    const key = canonicalJson([merged?.[1] ?? bucket, frame.kind, phase ?? identity, frame.cameraLabel ?? null,
+      frame.weatherLabel ?? null, allowJitter ? null : frame.tick]);
     if (slots.has(key)) return;
     slots.set(key, {
       index, bucket, kind: frame.kind,
@@ -1391,26 +1399,23 @@ export async function compareCandidatesBlindAB(
     return { ok: false, reason: "Blind pairwise A/B comparison cancelled." };
   }
 
+  if (input.current?.() === false) return { ok: false, reason: "Comparison authorization expired" };
   const { manifestA: a, manifestB: b, playback } = input;
+  if (!VisualReviewEvidenceManifestSchema.safeParse(a).success || !VisualReviewEvidenceManifestSchema.safeParse(b).success) {
+    return { ok: false, failure: "evidence_invalid", failureKind: "evidence_integrity", reason: "Invalid A/B evidence manifest." };
+  }
   // The trace hash includes observed ticks. Compare the verified input plan at named
   // action phases; unlabeled samples still need exact timing and trace agreement.
   const samePlan = playback && playback[0].experienceProbe && playback[1].experienceProbe &&
     canonicalJson([playback[0].experienceProbe, playback[0].regressionProbes ?? []]) ===
     canonicalJson([playback[1].experienceProbe, playback[1].regressionProbes ?? []]);
   const sameTrace = a.inputTraceDigest === b.inputTraceDigest;
-  if (input.candidateAId === input.candidateBId || a.artifactDigestHex === b.artifactDigestHex ||
+  const mismatched = input.candidateAId === input.candidateBId || a.artifactDigestHex === b.artifactDigestHex ||
       a.seed !== b.seed || (playback && playback[0].startSceneId !== playback[1].startSceneId) ||
       (playback && (playback[0].experienceProbe || playback[1].experienceProbe) && !samePlan) ||
       (playback && canonicalJson(playback[0].regressionProbes ?? []) !== canonicalJson(playback[1].regressionProbes ?? [])) ||
       (!sameTrace && !(samePlan && a.inputTraceDigest && b.inputTraceDigest)) ||
-      canonicalJson(a.viewport) !== canonicalJson(b.viewport)) {
-    return {
-      ok: false,
-      failure: "evidence_invalid",
-      failureKind: "pairing_mismatch",
-      reason: "A/B requires distinct artifacts with matched seed, input, viewports and frame roles.",
-    };
-  }
+      a.backend !== b.backend || canonicalJson(a.viewport) !== canonicalJson(b.viewport);
   const requested = input.maxFramesPerCandidate ?? MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE;
   const maxFrames = Number.isFinite(requested)
     ? Math.max(1, Math.min(MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE, Math.floor(requested)))
@@ -1419,17 +1424,12 @@ export async function compareCandidatesBlindAB(
   // Identical input delivery ticks do not guarantee identical screenshot
   // ticks. Apply the same verified-plan rule to uniquely named camera phases
   // after exact matching. Unnamed/repeated slots still require exact timing.
-  const indices = selectPairedManifestFrameIndices(a.frames, b.frames, sameTrace, maxFrames, false, !sameTrace ? sharedPlan : undefined) ??
-    (sameTrace && samePlan && a.inputTraceDigest
-      ? selectPairedManifestFrameIndices(a.frames, b.frames, true, maxFrames, true, sharedPlan) : undefined);
-  if (!indices) {
-    return {
-      ok: false,
-      failure: "evidence_invalid",
-      failureKind: "pairing_mismatch",
-      reason: "Insufficient matched A/B evidence: missing, ambiguous or mismatched viewport, phase, camera or tick.",
-    };
-  }
+  const indices = mismatched ? undefined :
+    selectPairedManifestFrameIndices(a.frames, b.frames, sameTrace, maxFrames, false, !sameTrace ? sharedPlan : undefined) ??
+      (sameTrace && samePlan && a.inputTraceDigest
+        ? selectPairedManifestFrameIndices(a.frames, b.frames, true, maxFrames, true, sharedPlan) : undefined);
+  // Verify both complete manifests even on a role mismatch. No packet is
+  // transmitted until integrity, authorization and pairing all succeed.
   const [packetA, packetB] = await Promise.all([
     buildBlindVisualCriticPacket({
       manifest: input.manifestA,
@@ -1438,7 +1438,7 @@ export async function compareCandidatesBlindAB(
       originalPrompt: input.originalPrompt,
       ...(input.hardConstraints ? { hardConstraints: input.hardConstraints } : {}),
       maxFrames,
-      selectedFrameIndices: indices.a,
+      ...(indices ? { selectedFrameIndices: indices.a } : {}),
     }),
     buildBlindVisualCriticPacket({
       manifest: input.manifestB,
@@ -1447,7 +1447,7 @@ export async function compareCandidatesBlindAB(
       originalPrompt: input.originalPrompt,
       ...(input.hardConstraints ? { hardConstraints: input.hardConstraints } : {}),
       maxFrames,
-      selectedFrameIndices: indices.b,
+      ...(indices ? { selectedFrameIndices: indices.b } : {}),
     }),
   ]);
 
@@ -1456,6 +1456,16 @@ export async function compareCandidatesBlindAB(
   }
   if (!packetB.ok) {
     return { ok: false, failure: "evidence_invalid", failureKind: "evidence_integrity", reason: `Candidate B blind packet failed: ${packetB.reason}` };
+  }
+
+  if (input.signal?.aborted || input.current?.() === false) return { ok: false, reason: "Comparison authorization expired" };
+  if (!indices) {
+    return {
+      ok: false, failure: "evidence_invalid", failureKind: "pairing_mismatch",
+      reason: mismatched
+        ? "A/B requires distinct artifacts with matched seed, input, viewports and frame roles."
+        : "Insufficient matched A/B evidence: missing, ambiguous or mismatched viewport, phase, camera or tick.",
+    };
   }
 
   const presentedOrder = choosePairwisePresentedOrder(input.orderSeed);

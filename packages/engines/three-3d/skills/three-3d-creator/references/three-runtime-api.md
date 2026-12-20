@@ -240,7 +240,8 @@ solveTwoBoneIk(
 //     .addChain({ id, parent?, joints, rings, color, matrix?, sides?, power?, spread?, hingeAxis? })
 //     .build({ materialMode: "standard" | "pbr" | "rim", material? }) -> { root, mesh, boneList, parts, material, dispose }
 // - createHingeChain(hinges) -> { apply(to, weight?, from?), fit(to, clearance, steps?, signal?), reset() }
-// - measureMeshClearance(mesh, distance, { range?, edgeSamples? }) / syncSkinnedMeshWorld(mesh) -> sync & signed min separation on any SkinnedMesh or Mesh
+// - syncSkinnedMeshWorld(mesh) -> boolean (false if the posed transform is unavailable)
+// - measureMeshClearance(mesh, distance, { range?, edgeSamples? }) -> minimum sampled signed separation (auto-syncs Mesh or SkinnedMesh)
 // - createTwoBoneContact(upper, lower, end) -> { solve({ target, offset?, pole?, bend?, orientation?, weight? }), reset() }
 // - createSocketFollower(prop, grip?, gripRotation?) -> { measure, hold, update, release, inspectPad(mesh, innerBox, range?) }
 // - createSurfaceStudy(mesh, compose?) / bakeSurfaceField(field) / createAssetReviewCamera(camera, subject)

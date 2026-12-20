@@ -47,7 +47,7 @@ Check exports before using optional helpers.
 - Use `@pressmake/three-runtime/capabilities/world-dressing` for verified, noninteractive `decorative: true` meshes. Use `createInstancedDressing` for repeated moving parts, `mergeRigidDressing` for `fixed: true` parts sharing a parent and edit unit. Exclude editable, colliding, deforming or replaceable parts.
 - Sync motion, highlights and sound via `createMechanicalCueDriver`, synth `playCue` and one detent or contact stream. Honor mute and reduced motion. Call `reset()` on restart.
 
-Match references by view, role and tick; check clipping, aliasing, shadows and contact through action, recovery and restart at 1280×720, 390×844 and 844×390 as applicable.
+Match view, role, tick, seed and inputs. Check clipping, aliasing, shadows and contact in action, recovery and restart at 1280×720, 390×844 and 844×390 as applicable.
 
 Exclude the reflector from local cubemap or planar captures. Compare separation in motion and frame-time percentiles with effects on/off. Consider baked or flat shading.
 

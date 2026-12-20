@@ -24,7 +24,7 @@ import {
   type ActionDiagnostics,
   type CheckedAction,
 } from "./action-frames.js";
-import { briefRequirements } from "./visual-coverage.js";
+import { assessCoverageRegression, briefRequirements, summarizeCandidateActionEvidence } from "./visual-coverage.js";
 import {
   compareCandidatesBlindAB,
   evaluateBlindVisualCritic,
@@ -1187,6 +1187,47 @@ describe("Host action frame selection, diagnostics explanations and contact cove
     expect(fallbackSummary.risingParts).toBe(2);
     expect(fallbackSummary.unclippedRisingParts).toBe(2);
     expect(fallbackSummary.framing).toBe("in_frame");
+  });
+
+  it("never substitutes a different device or a discrete result for an established motion", () => {
+    const prior = makeActionRun({ action: "Spin", viewportId: "mobile", seed: 10 });
+    const desktop = makeActionRun({ action: "Spin", viewportId: "desktop", seed: 20 });
+    const coverage = (run: CheckedAction) => ({
+      sourceRev: sha256Hex(run.id), intentDigestHex: sha256Hex("intent"), items: [{
+        id: "action", sourceId: "req", quote: "Spin", kind: "action" as const, status: "seen" as const,
+        observation: "Visible turn", frames: run.frames.map((_, i) => "Frame " + (i + 1)),
+        digests: run.frames.map(f => sha256Hex(f.bytes)),
+        sequence: { viewport: run.viewportId, mode: "motion" as const, planDigestHex: run.planDigestHex },
+      }],
+    });
+    const check = (runs: CheckedAction[], views: string[]) => assessCoverageRegression(
+      coverage(prior), coverage(desktop),
+      summarizeCandidateActionEvidence(makeChecked(runs), [{ quote: "Spin", mode: "motion", views }], ["Spin"]),
+    ).regressed;
+    const failed = { ...prior, status: "insufficient" };
+    const discrete = makeActionRun({ action: "Spin", viewportId: "mobile", mode: "discrete", seed: 30 });
+    expect(check([desktop, prior], ["desktop", "mobile"])).toBe(false);
+    expect(check([desktop], ["desktop"])).toBe(true);
+    expect(check([desktop, failed], ["desktop", "mobile"])).toBe(true);
+    expect(check([desktop, failed, discrete], ["desktop", "mobile"])).toBe(true);
+  });
+
+  it("does not trade away the clearer clipped transition for an off-screen distinct result", () => {
+    const runs = (seed: number) => [
+      makeActionRun({ action: "Wave", viewportId: "desktop", seed, idleCompared: true,
+        diagnostics: makeObservedDiagnostics({ result: "distinct", selection: makeSelection({
+          risingParts: 5, unclippedRisingParts: 0, clippedRisingParts: 5,
+        }) }) }),
+      makeActionRun({ action: "Wave", viewportId: "mobile", seed: seed + 5, idleCompared: true,
+        diagnostics: makeObservedDiagnostics({ result: "indistinct", selection: makeSelection({
+          risingParts: 5, unclippedRisingParts: 2, clippedRisingParts: 3,
+        }) }) }),
+    ];
+    const a = runs(1), b = runs(20).reverse();
+    for (const [left, right] of [[a, b], [b, a]] as const) {
+      expect(rankObservedRunsForAction(left)[0]?.viewportId).toBe("mobile");
+      expect(matchedActionFrames(makeChecked(left), makeChecked(right), ["Wave"], 1)[0]?.viewport).toBe("mobile");
+    }
   });
 
   it("prefers in-frame runs with visually distinct end-state result over indistinct-result peers (G2 mag desktop vs mobile) without breaking exposure tier precedence or A/B symmetry", () => {

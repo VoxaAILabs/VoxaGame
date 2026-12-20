@@ -114,6 +114,7 @@ import {
   evaluateExplicitFrameRateGaps,
   performancePreserved,
   selectNextRefinementStep,
+  type RejectedReview,
   type StageExecutionOutcome,
 } from "./refinement-decision.js";
 import { refinementTools } from "./refinement-tools.js";
@@ -3072,6 +3073,28 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   ? VisualCriticVerdictSchema.parse({ ...candEval.verdict, decision: "needs_targeted_refinement",
                       reportedDecision: "visual_passed", normalizationReason: "gate_failed" })
                   : candEval.verdict;
+                const rejectReview = async (decision: RejectedReview) => {
+                  await rejectCandidate(decision.reason, decision.outcome);
+                  if (!decision.recordInHistory) return;
+                  if (step.consumesAuthorRound) completedAuthorRounds = authorRound;
+                  history.splice(0, history.length, ...decision.nextHistory);
+                  loopStopReason = decision.action === "reject_and_stop" ? decision.stopReason : undefined;
+                  await withProjectLock(async () => {
+                    if (!makeGuard()) throw new LedgerConflictError("Refinement baseline changed");
+                    // Advancing the round changes the pause fingerprint. Carry only
+                    // the already-authorized draft, never the rejected source or its grants.
+                    const prior = ownedJob.getReceipt();
+                    const retain = decision.action === "reject_and_continue" && resumable &&
+                      resumable.draft === draft && resumable.scope === feedbackScope(prior);
+                    await ownedJob.checkpoint({
+                      refinementRoundsCompleted: completedAuthorRounds,
+                      targetedRefinementPlan: loopStopReason ? { ...plan, stopReason: loopStopReason } : plan,
+                    });
+                    if (retain && resumable && makeGuard()) {
+                      resumable.scope = feedbackScope({ ...prior, refinementRoundsCompleted: completedAuthorRounds });
+                    }
+                  });
+                };
                 if (effectiveHardGates.performanceHardGatePassed) {
                   const pairwiseRes = await compareCandidatesBlindAB({
                     current: () => makeGuard() && remaining() > 0,
@@ -3117,19 +3140,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       ...(pairwiseRes.failureKind ? { failureKind: pairwiseRes.failureKind } : {}),
                       reason: pairwiseRes.reason,
                     });
-                    if (step.consumesAuthorRound && pairDecision.recordInHistory) completedAuthorRounds = authorRound;
-                    await rejectCandidate(pairDecision.reason, pairDecision.outcome);
-                    if (pairDecision.recordInHistory) {
-                      history.splice(0, history.length, ...pairDecision.nextHistory);
-                      loopStopReason = pairDecision.action === "reject_and_stop" ? pairDecision.stopReason : undefined;
-                      await withProjectLock(async () => {
-                        if (!makeGuard()) throw new LedgerConflictError("Refinement baseline changed");
-                        await ownedJob.checkpoint({
-                          refinementRoundsCompleted: completedAuthorRounds,
-                          targetedRefinementPlan: loopStopReason ? { ...plan, stopReason: loopStopReason } : plan,
-                        });
-                      });
+                    if (pairDecision.action === "reject_and_continue") {
+                      await ctx.store.verifyWorkspaceMatchesSourceRev(candidate.candidateWorkspaceDir, expectedSourceRev);
+                      if (!makeGuard() || !remaining()) break;
                     }
+                    await rejectReview(pairDecision);
                     if (pairDecision.action === "reject_and_stop") break;
                     continue;
                   }
@@ -3162,25 +3177,13 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   history,
                 });
 
-                if (step.consumesAuthorRound) completedAuthorRounds = authorRound;
                 if (reviewDecision.action === "reject_and_continue" || reviewDecision.action === "reject_and_stop") {
-                  await rejectCandidate(reviewDecision.reason, reviewDecision.outcome);
-                  if (reviewDecision.recordInHistory) {
-                    history.splice(0, history.length, ...reviewDecision.nextHistory);
-                    // Re-recording a passing public verdict would prematurely end a private repair.
-                    loopStopReason = reviewDecision.action === "reject_and_stop" ? reviewDecision.stopReason : undefined;
-                    await withProjectLock(async () => {
-                      if (!makeGuard()) throw new LedgerConflictError("Refinement baseline changed");
-                      await ownedJob.checkpoint({
-                        refinementRoundsCompleted: completedAuthorRounds,
-                        targetedRefinementPlan: loopStopReason ? { ...plan, stopReason: loopStopReason } : plan,
-                      });
-                    });
-                  }
+                  await rejectReview(reviewDecision);
                   if (reviewDecision.action === "reject_and_stop") break;
                   continue;
                 }
 
+                if (step.consumesAuthorRound) completedAuthorRounds = authorRound;
                 await ctx.store.verifyWorkspaceMatchesSourceRev(candidate.candidateWorkspaceDir, expectedSourceRev);
                 if (!makeGuard() || !remaining()) break;
                 const reconciledCoverage = mergeAdoptedVisualCoverage(

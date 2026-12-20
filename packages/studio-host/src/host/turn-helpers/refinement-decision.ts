@@ -10,12 +10,10 @@ import {
 } from "@pressmake/protocol";
 import {
   shouldAdoptRefinedCandidate,
+  visualRegressionReason,
   type CandidateAdoptionHardGates,
 } from "../../director/creation-job.js";
-import {
-  assessCoverageRegression,
-  type CandidateActionEvidenceSummary,
-} from "../../verification/visual-coverage.js";
+import type { CandidateActionEvidenceSummary } from "../../verification/visual-coverage.js";
 import type { PairwiseEvidenceFailureKind } from "../../verification/visual-critic.js";
 import type { RefinementDraftKind } from "./refinement-draft.js";
 
@@ -729,7 +727,7 @@ export interface PairwiseComparisonFailureDecisionInput {
   readonly minCriticalScore?: number;
 }
 
-export type PairwiseComparisonFailureDecision =
+export type RejectedReview =
   | {
       readonly action: "reject_and_continue";
       readonly fallbackToBaseline: boolean;
@@ -755,7 +753,7 @@ export type PairwiseComparisonFailureDecision =
  */
 export function decideOnPairwiseComparisonFailure(
   input: PairwiseComparisonFailureDecisionInput,
-): PairwiseComparisonFailureDecision {
+): RejectedReview {
   const outcome: StageExecutionOutcome = input.failure ?? "critic_unavailable";
   if (input.failure !== "evidence_invalid" || input.failureKind !== "pairing_mismatch") {
     return {
@@ -852,32 +850,13 @@ export type CandidateReviewDecision =
       readonly nextHistory: readonly VisualCriticVerdict[];
       readonly stopReason?: TargetedRefinementStopReason;
     }
-  | {
-      readonly action: "reject_and_continue";
-      readonly fallbackToBaseline: boolean;
-      readonly recordInHistory: boolean;
-      readonly nextHistory: readonly VisualCriticVerdict[];
-      readonly outcome: StageExecutionOutcome;
-      readonly reason: string;
-    }
-  | {
-      readonly action: "reject_and_stop";
-      readonly recordInHistory: boolean;
-      readonly nextHistory: readonly VisualCriticVerdict[];
-      readonly outcome: StageExecutionOutcome;
-      readonly reason: string;
-      readonly stopReason?: TargetedRefinementStopReason;
-    };
+  | RejectedReview;
 
 function shouldReplacePrivateDraft(
   currentDraft: VisualCriticVerdict | undefined,
   candidate: VisualCriticVerdict,
-  candidateActionEvidence?: CandidateActionEvidenceSummary,
 ): boolean {
   if (!currentDraft) return true;
-  if (assessCoverageRegression(currentDraft.coverage, candidate.coverage, candidateActionEvidence).regressed) {
-    return false;
-  }
   if (candidate.overallScore > currentDraft.overallScore) return true;
   if (candidate.overallScore === currentDraft.overallScore) {
     return candidate.minCriticalScore >= currentDraft.minCriticalScore;
@@ -983,9 +962,14 @@ export function decideAfterCandidateReview(
     return undefined;
   };
 
-  if (!adoption.adopt) {
+  // Run this before either promotion or sealing. A public win cannot erase
+  // evidence established while working on the retained private source.
+  const draftRegression = adoption.adopt && currentDraftVerdict
+    ? visualRegressionReason(currentDraftVerdict, candidateVerdict, candidateActionEvidence, minCriticalScore)
+    : undefined;
+  if (!adoption.adopt || draftRegression) {
     const outcome = candidateVerdict.pairwise?.winner === "tie" ? "comparison_tied" : "refinement_regressed";
-    const reason = adoption.reason;
+    const reason = draftRegression ? "Rejected against private draft: " + draftRegression : adoption.reason;
 
     if (isWorkingHead) {
       const canFallback = canRepairBaseline && canInvokeAuthor && authorRound < configuredMaxRounds;
@@ -1051,7 +1035,7 @@ export function decideAfterCandidateReview(
   }
 
   // 4. Improved over public baseline, but below independent sign-off threshold -> seal privately.
-  const replaceDraft = isWorkingHead || shouldReplacePrivateDraft(currentDraftVerdict, candidateVerdict, candidateActionEvidence);
+  const replaceDraft = isWorkingHead || shouldReplacePrivateDraft(currentDraftVerdict, candidateVerdict);
   const nextHistory = isWorkingHead ? [candidateVerdict] :
     [...history, replaceDraft ? candidateVerdict : currentDraftVerdict!];
   const stopReason = stopAfter(nextHistory);
