@@ -1,0 +1,514 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  StudioBuildSchema,
+  type PlayMountConfig,
+  type StudioBuild,
+  type StudioForkResponse,
+  type StudioJob,
+  type StudioProject,
+  type StudioRevision,
+} from "@pressmake/cloud-contract";
+import {
+  failureFixtures,
+  starterManifests,
+} from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
+import type {
+  StudioDiagnosticReceipt,
+  StudioFrameCapture,
+  StudioProgress,
+} from "@pressmake/protocol/studio";
+import {
+  buildComparisonSideFromBuild,
+  containsLeakedInternalPath,
+  type StudioTransport,
+} from "@pressmake/studio-ui/runtime";
+import {
+  CREATE_STUDIO_CSS,
+  clearRegisteredCreateLocaleMessages,
+  openCreate,
+  registerCreateLocaleMessages,
+  type CreateWorkbenchHandle,
+} from "../../src/create/index.js";
+import { createMockDomEnvironment } from "./dom-harness.js";
+
+const DIGEST_A = "a".repeat(64);
+const DIGEST_B = "b".repeat(64);
+const DIGEST_C = "c".repeat(64);
+const DIGEST_D = "d".repeat(64);
+const PRIVATE_PREVIEW_URL = `https://${failureFixtures.expiredPreview.grant.host}/index.html`;
+const FUTURE_EXPIRES = "2099-01-01T00:00:00Z";
+
+function makeJob(overrides: Partial<StudioJob> = {}): StudioJob {
+  return {
+    jobId: "job_ui_1",
+    projectId: "proj_ui_1",
+    userId: "user_1",
+    commandId: "cmd_ui_1",
+    payloadDigest: DIGEST_A,
+    baseRevision: 0,
+    kind: "author",
+    stage: "plan",
+    status: "running",
+    leaseOwner: "runner_1",
+    leaseExpiresAt: FUTURE_EXPIRES,
+    generation: 1,
+    checkpointDigest: null,
+    cancelledAt: null,
+    claimableAt: "2026-12-20T12:00:00Z",
+    lastSeq: 0,
+    ...overrides,
+  };
+}
+
+function makeProject(overrides: Partial<StudioProject> = {}): StudioProject {
+  return {
+    projectId: "proj_ui_1",
+    ownerId: "user_1",
+    engine: "phaser-2d",
+    currentRevision: 1,
+    bestRevision: 1,
+    revisionCount: 1,
+    writerJobId: null,
+    generation: 1,
+    source: null,
+    createdAt: "2026-12-20T12:00:00Z",
+    updatedAt: "2026-12-20T12:00:05Z",
+    ...overrides,
+  };
+}
+
+function makeRevision(revision: number): StudioRevision {
+  return {
+    projectId: "proj_ui_1",
+    revision,
+    parentRevision: revision > 1 ? revision - 1 : null,
+    jobId: `job_${revision}`,
+    briefDigest: DIGEST_A,
+    constraintsDigest: DIGEST_A,
+    sourceManifestDigest: DIGEST_A,
+    assetManifestDigest: DIGEST_B,
+    configDigest: DIGEST_C,
+    createdAt: "2026-12-20T12:00:05Z",
+  };
+}
+
+function makeBuild(buildId: string, revision: number, artifactDigest: string): StudioBuild {
+  return StudioBuildSchema.parse({
+    buildId,
+    projectId: "proj_ui_1",
+    revision,
+    sourceManifestDigest: DIGEST_A,
+    compilerDigest: DIGEST_B,
+    dependencyLock: DIGEST_C,
+    runtimeVersion: "1.0.0",
+    overlayDigest: DIGEST_A,
+    publishConfigDigest: DIGEST_B,
+    policyVersion: "1",
+    artifactDigest,
+    kind: "preview",
+    status: "sealed",
+  });
+}
+
+function makeMountConfig(buildId: string, artifactDigest: string, mountId: string, generation: number): PlayMountConfig {
+  return {
+    identity: { buildId, artifactDigest, mountId, generation },
+    contractVersion: 1,
+    challenge: "z".repeat(32),
+    muted: true,
+    inputOwner: false,
+  };
+}
+
+function createMockUiTransport(overrides: Partial<StudioTransport> = {}) {
+  let mountSeq = 0;
+  const start = vi.fn(async (input) => makeJob({ commandId: input.commandId }));
+  const fork = vi.fn(async (input): Promise<StudioForkResponse> => ({
+    projectId: "proj_remix_ui",
+    revision: 1,
+    sourceReleaseId: input.releaseId,
+    sourceManifestDigest: input.expectedManifestDigest,
+  }));
+  const project = vi.fn(async (projectId: string) => makeProject({ projectId }));
+  const revision = vi.fn(async (_p: string, rev: number) => makeRevision(rev));
+  const edit = vi.fn(async (input) =>
+    makeJob({
+      jobId: `job_edit_${input.commandId}`,
+      projectId: input.projectId,
+      commandId: input.commandId,
+      baseRevision: input.baseRevision,
+      status: "succeeded",
+      stage: "done",
+      lastSeq: 1,
+    }),
+  );
+  const progress = vi.fn(async function* (jobId: string, afterSeq: number): AsyncIterable<StudioProgress> {
+    yield {
+      type: "event",
+      data: {
+        jobId,
+        seq: afterSeq + 1,
+        kind: "mount",
+        status: "running",
+        stage: "preview",
+        at: "2026-12-20T12:00:02Z",
+        revision: 1,
+        buildId: "build_1",
+        usage: { unit: "credits", amount: 4 },
+      },
+    };
+    yield {
+      type: "event",
+      data: {
+        jobId,
+        seq: afterSeq + 2,
+        kind: "terminal",
+        status: "succeeded",
+        stage: "done",
+        at: "2026-12-20T12:00:05Z",
+        revision: 1,
+        buildId: "build_1",
+      },
+    };
+  });
+  const cancel = vi.fn(async () => {});
+  const preview = vi.fn(async (buildId: string) => {
+    mountSeq += 1;
+    const rev = buildId === "build_2" ? 2 : 1;
+    const digest = buildId === "build_2" ? DIGEST_B : starterManifests[0].artifactDigest;
+    return {
+      build: makeBuild(buildId, rev, digest),
+      mount: makeMountConfig(buildId, digest, `mount_${mountSeq}`, mountSeq),
+      url: `${PRIVATE_PREVIEW_URL}?build=${buildId}`,
+      expiresAt: FUTURE_EXPIRES,
+    };
+  });
+  const revoke = vi.fn(async () => {});
+  const capture = vi.fn(async () => {});
+  const diagnose = vi.fn(async () => {});
+
+  const transport: StudioTransport = {
+    mode: "cloud",
+    start,
+    fork,
+    project,
+    revision,
+    edit,
+    progress,
+    cancel,
+    preview,
+    revoke,
+    capture,
+    diagnose,
+    ...overrides,
+  };
+
+  return { transport, mocks: { start, fork, project, revision, edit, progress, cancel, preview, revoke, capture, diagnose } };
+}
+
+afterEach(() => {
+  clearRegisteredCreateLocaleMessages();
+});
+
+describe("Web Studio UI — Apple Craft workbench & entrypoints", () => {
+  it("mounts blank 1-sentence creation with immediate editable title, collapsed technical logs, and zero leaked staging paths", async () => {
+    const env = createMockDomEnvironment();
+    const { transport, mocks } = createMockUiTransport();
+    let handle!: CreateWorkbenchHandle;
+
+    const status = await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create"), {
+      document: env.asDocument,
+      transport,
+      onMounted: (h) => {
+        handle = h;
+      },
+    });
+    expect(status).toBe(200);
+
+    // Apple Craft stylesheet injected and technical logs strictly collapsed by default.
+    expect(CREATE_STUDIO_CSS).toContain("#0d0e11");
+    expect(CREATE_STUDIO_CSS).toContain("tabular-nums");
+    const logsToggle = env.root.querySelector('[data-testid="technical-logs-toggle"]')!;
+    const logsPanel = env.root.querySelector('[data-testid="technical-logs-panel"]')!;
+    expect(logsToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(logsPanel.hasAttribute("hidden")).toBe(true);
+
+    // IME composing Enter MUST NOT submit the composer.
+    const composer = env.root.querySelector('[data-testid="composer-input"]')!;
+    composer.value = 'Make a 2D game called "Skyline Fox" with double jump.';
+    composer.dispatchEvent("keydown", { key: "Enter", shiftKey: false, isComposing: true, keyCode: 229 });
+    expect(mocks.start).not.toHaveBeenCalled();
+
+    // Real Enter submits blank 1-sentence start and derives title immediately.
+    composer.dispatchEvent("keydown", { key: "Enter", shiftKey: false, isComposing: false });
+    await vi.waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(handle.runtime.getSnapshot().activePreviewBuildId).toBe("build_1"));
+
+    const titleInput = env.root.querySelector('[data-testid="studio-title-input"]')!;
+    expect(titleInput.value).toBe("Skyline Fox");
+
+    // Technical logs remain collapsed until explicitly toggled.
+    expect(logsToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(logsPanel.hasAttribute("hidden")).toBe(true);
+    logsToggle.click();
+    expect(logsToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(logsPanel.hasAttribute("hidden")).toBe(false);
+    expect(logsPanel.textContent).toContain("seq 1");
+
+    // User-facing completion summary contains zero raw staging/CAS paths.
+    const assistantMessages = env.root.querySelectorAll('[data-testid="msg-assistant"]');
+    expect(assistantMessages.length).toBeGreaterThan(0);
+    for (const msgEl of assistantMessages) {
+      expect(containsLeakedInternalPath(msgEl.textContent)).toBe(false);
+    }
+
+    // Usage readout is visible and tabular.
+    const usage = env.root.querySelector('[data-testid="usage-readout"]')!;
+    expect(usage.textContent).toContain("4 credits");
+
+    // Sandboxed iframe uses exact private preview origin & no-referrer policy.
+    const iframe = env.root.querySelector('[data-testid="stage-iframe"]')!;
+    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-same-origin");
+    expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(iframe.getAttribute("data-preview-origin")).toBe(`https://${failureFixtures.expiredPreview.grant.host}`);
+
+    handle.dispose();
+    handle.runtime.dispose();
+  });
+
+  it("supports official template start directly from borderless template gallery", async () => {
+    const env = createMockDomEnvironment();
+    const { transport, mocks } = createMockUiTransport();
+    let handle!: CreateWorkbenchHandle;
+
+    await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create"), {
+      document: env.asDocument,
+      transport,
+      onMounted: (h) => {
+        handle = h;
+      },
+    });
+
+    const card = env.root.querySelector('[data-testid="template-card-pixel-dash"]')!;
+    card.click();
+
+    await vi.waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(1));
+    expect(mocks.start).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "template", templateId: "pixel-dash" }),
+      expect.any(AbortSignal),
+    );
+    await vi.waitFor(() => expect(handle.runtime.getSnapshot().activePreviewBuildId).toBe("build_1"));
+    handle.dispose();
+    handle.runtime.dispose();
+  });
+
+  it("renders GET /create?remix=<releaseId> attribution with zero side effects and forks once on explicit click", async () => {
+    const env = createMockDomEnvironment();
+    const { transport, mocks } = createMockUiTransport();
+    const releaseId = starterManifests[0].releaseId;
+    let handle!: CreateWorkbenchHandle;
+
+    const status = await openCreate(
+      env.asRoot,
+      new URL(`https://play.bigsmart.cc/create?remix=${releaseId}`),
+      {
+        document: env.asDocument,
+        transport,
+        onMounted: (h) => {
+          handle = h;
+        },
+      },
+    );
+    expect(status).toBe(200);
+
+    // GET MUST have zero side effects and zero charges!
+    expect(mocks.fork).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(mocks.edit).not.toHaveBeenCalled();
+
+    const banner = env.root.querySelector('[data-testid="remix-banner"]')!;
+    expect(banner.textContent).toContain("Pixel Dash");
+    const forkBtn = env.root.querySelector('[data-testid="remix-fork-btn"]')!;
+    forkBtn.click();
+
+    await vi.waitFor(() => expect(mocks.fork).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(env.root.querySelector('[data-testid="remix-starter-btn"]')).not.toBeNull());
+
+    // Clicking contextual 1-click starter prompt submits an edit right away!
+    const starterBtn = env.root.querySelector('[data-testid="remix-starter-btn"]')!;
+    starterBtn.click();
+    await vi.waitFor(() => expect(mocks.edit).toHaveBeenCalledTimes(1));
+    expect(mocks.edit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj_remix_ui",
+        baseRevision: 1,
+        change: expect.objectContaining({ kind: "prompt" }),
+      }),
+      expect.any(AbortSignal),
+    );
+
+    handle.dispose();
+    handle.runtime.dispose();
+  });
+
+  it("protects active play from mid-play preview swaps, handles paired comparison keep/restore, model selector, locale switch & publish flow", async () => {
+    const env = createMockDomEnvironment();
+    const { transport, mocks } = createMockUiTransport();
+    const navigated: string[] = [];
+    let handle!: CreateWorkbenchHandle;
+
+    await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create"), {
+      document: env.asDocument,
+      transport,
+      onNavigate: (href) => navigated.push(href),
+      onPublish: async (input) => ({
+        releaseId: starterManifests[0].releaseId,
+        shareUrl: `https://play.bigsmart.cc/g/${starterManifests[0].releaseId}`,
+        revision: input.revision,
+      }),
+      onMounted: (h) => {
+        handle = h;
+      },
+    });
+
+    // Mount v1 build and simulate real player input on stage.
+    await handle.runtime.startBlank({ prompt: "Make a rooftop dash game" });
+    const stageWrap = env.root.querySelector('[data-testid="stage-frame-wrap"]')!;
+    const iframe = env.root.querySelector('[data-testid="stage-iframe"]')!;
+    expect(iframe.getAttribute("data-build-id")).toBe("build_1");
+
+    stageWrap.dispatchEvent("pointerdown");
+    expect(handle.runtime.getSnapshot().stageInteraction).toBe("playing");
+    expect(handle.runtime.getSnapshot().diagnosticState).toBe("paused_user_input");
+
+    // Candidate build_2 completes while user is playing: iframe MUST NOT swap!
+    await handle.runtime.mountOrQueuePreview("build_2", 2);
+    expect(iframe.getAttribute("data-build-id")).toBe("build_1");
+    const pendingBar = env.root.querySelector('[data-testid="pending-candidate-bar"]');
+    expect(pendingBar).not.toBeNull();
+
+    // Hidden tab pauses diagnostics immediately.
+    env.doc.hidden = true;
+    env.doc.dispatchEvent("visibilitychange");
+    expect(handle.runtime.getSnapshot().diagnosticState).toBe("paused_hidden");
+    env.doc.hidden = false;
+    env.doc.dispatchEvent("visibilitychange");
+
+    // Clicking "Switch to v2" swaps iframe cleanly.
+    env.root.querySelector('[data-testid="pending-switch-btn"]')!.click();
+    await vi.waitFor(() => expect(iframe.getAttribute("data-build-id")).toBe("build_2"));
+
+    // Paired before/after comparison UI with keep best / keep candidate actions.
+    const mkFrames = (buildId: string, rev: number, digest: string, after: string): StudioFrameCapture[] => [
+      {
+        authority: "device_diagnostic",
+        jobId: "job_ui_1",
+        revision: rev,
+        buildId,
+        artifactDigest: digest,
+        mountId: "mount_1",
+        generation: 1,
+        viewport: { width: 844, height: 390 },
+        seed: "seed1",
+        actionId: "jump",
+        phase: "before",
+        tick: 1,
+        atMs: 0,
+        frameDigest: DIGEST_A,
+        source: "same_render_frame",
+      },
+      {
+        authority: "device_diagnostic",
+        jobId: "job_ui_1",
+        revision: rev,
+        buildId,
+        artifactDigest: digest,
+        mountId: "mount_1",
+        generation: 1,
+        viewport: { width: 844, height: 390 },
+        seed: "seed1",
+        actionId: "jump",
+        phase: "after",
+        tick: 5,
+        atMs: 80,
+        frameDigest: after,
+        source: "same_render_frame",
+      },
+    ];
+    const mkReceipt = (buildId: string, rev: number, digest: string, after: string): StudioDiagnosticReceipt => ({
+      authority: "device_diagnostic",
+      jobId: "job_ui_1",
+      revision: rev,
+      buildId,
+      artifactDigest: digest,
+      mountId: "mount_1",
+      generation: 1,
+      viewport: { width: 844, height: 390 },
+      seed: "seed1",
+      actionId: "jump",
+      inputObserved: true,
+      hitTarget: true,
+      audible: false,
+      foreground: true,
+      frameDigests: [DIGEST_A, after],
+      result: "observed",
+    });
+
+    handle.runtime.openComparison({
+      baseline: buildComparisonSideFromBuild({
+        label: "baseline",
+        build: makeBuild("build_1", 1, DIGEST_A),
+        seed: "seed1",
+        actionId: "jump",
+        viewport: { width: 844, height: 390 },
+        frames: mkFrames("build_1", 1, DIGEST_A, DIGEST_C),
+        receipt: mkReceipt("build_1", 1, DIGEST_A, DIGEST_C),
+      }),
+      candidate: buildComparisonSideFromBuild({
+        label: "candidate",
+        build: makeBuild("build_2", 2, DIGEST_B),
+        seed: "seed1",
+        actionId: "jump",
+        viewport: { width: 844, height: 390 },
+        frames: mkFrames("build_2", 2, DIGEST_B, DIGEST_D),
+        receipt: mkReceipt("build_2", 2, DIGEST_B, DIGEST_D),
+      }),
+      force: true,
+    });
+
+    expect(env.root.querySelector('[data-testid="comparison-panel"]')).not.toBeNull();
+    env.root.querySelector('[data-testid="compare-keep-candidate-btn"]')!.click();
+    await vi.waitFor(() => expect(handle.runtime.getSnapshot().bestRevisionId).toBe(2));
+    expect(mocks.edit).toHaveBeenCalledWith(
+      expect.objectContaining({ change: { kind: "keep", revision: 2 } }),
+      expect.any(AbortSignal),
+    );
+
+    // Model selector pins explicit Codex model cleanly.
+    env.root.querySelector('[data-testid="model-selector-btn"]')!.click();
+    env.root.querySelector('[data-testid="model-option-codex"]')!.click();
+    expect(handle.runtime.getSnapshot().modelChoice).toMatchObject({
+      mode: "explicit",
+      provider: "codex",
+    });
+
+    // Bilingual zh-CN / en-US locale readiness with pluggable message catalog.
+    registerCreateLocaleMessages("zh-CN", { "nav.playFeed": "Play Feed (ZH)" });
+    env.root.querySelector('[data-testid="locale-toggle-btn"]')!.click();
+    expect(handle.getLocale()).toBe("zh-CN");
+    expect(env.root.querySelector('[data-testid="play-feed-link"]')!.textContent).toBe("Play Feed (ZH)");
+
+    // Publish / Share / Enter Play Feed flow.
+    env.root.querySelector('[data-testid="publish-btn"]')!.click();
+    env.root.querySelector('[data-testid="publish-confirm-btn"]')!.click();
+    await vi.waitFor(() =>
+      expect(handle.runtime.getSnapshot().publishedReleaseId).toBe(starterManifests[0].releaseId),
+    );
+    expect(env.root.querySelector('[data-testid="published-share-link"]')).not.toBeNull();
+    env.root.querySelector('[data-testid="publish-enter-feed-link"]')!.click();
+    expect(navigated).toEqual(["/play"]);
+
+    handle.dispose();
+    handle.runtime.dispose();
+  });
+});
