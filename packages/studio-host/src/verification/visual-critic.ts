@@ -152,6 +152,8 @@ export interface EvaluateBlindVisualCriticResult {
   readonly reusedVerdict?: true;
   /** Structural repair and additional action groups share one slot per artifact. */
   readonly secondReadUsed?: true;
+  /** Distinct declared action quotes whose verified sequences were actually attached in reviewed packets. */
+  readonly reviewedActionQuotes?: readonly string[];
   readonly gatePassed: boolean;
   readonly gateReasons: readonly string[];
   readonly overriddenByHost: boolean;
@@ -189,6 +191,8 @@ export interface CompareCandidatesBlindABInput {
   readonly signal?: AbortSignal;
 }
 
+export type PairwiseEvidenceFailureKind = "pairing_mismatch" | "evidence_integrity";
+
 export type CompareCandidatesBlindABResult =
   | {
       readonly ok: true;
@@ -197,6 +201,7 @@ export type CompareCandidatesBlindABResult =
   | {
       readonly ok: false;
       readonly failure?: "evidence_invalid";
+      readonly failureKind?: PairwiseEvidenceFailureKind;
       readonly reason: string;
     };
 
@@ -346,30 +351,102 @@ function frameViewportBucket(frameId: string): "desktop" | "mobile" | "mobile-la
 type ReviewFrame = VisualReviewEvidenceManifest["frames"][number];
 
 // A full default post-delivery response window (actionRecordingEndTick)
-// is no longer capture jitter, even if the camera name stayed the same.
+// is no longer capture jitter for short/unplanned captures, even if the camera name stayed the same.
 const RESPONSE_WINDOW_TICKS = 18;
+const HUD_PLAYING_CONTROL_BUFFER_MS = 600;
+
+function probeSequenceDurationMs(
+  probe: NonNullable<ComparisonPlayback["experienceProbe"]>,
+  bucket: ReturnType<typeof frameViewportBucket>,
+): number {
+  const sequence = bucket === "mobile-landscape"
+    ? (probe["mobile-landscape"] ?? probe.mobile)
+    : bucket === "mobile"
+      ? probe.mobile
+      : probe.desktop;
+  const gestures = sequence.reduce((ms, input) =>
+    ms + 150 + (
+      "until" in input && input.until
+        ? input.until.timeoutMs + (input.type === "drag" ? (input.durationMs ?? 280) : 0)
+        : input.type === "key"
+          ? input.holdMs ?? 90
+          : input.type === "chord" || input.type === "multiTap"
+            ? input.holdMs ?? 120
+            : input.type === "drag"
+              ? (input.durationMs ?? 280) + (input.holdMs ?? 0)
+              : input.type === "tap" ? input.holdMs ?? 0 : 0
+    ), 0);
+  const settleMs = probe.settleMs ?? 100;
+  const outcomeWaitMs = probe.metric ? Math.min(3000, Math.max(750, 2 * settleMs)) : 0;
+  return gestures + settleMs + outcomeWaitMs;
+}
+
+/**
+ * Symmetric, plan-aware tick drift ceiling for uniquely named manifest phases under a
+ * verified identical `experienceProbe` plan.
+ * - Pre-input / unnamed frames keep the tight `RESPONSE_WINDOW_TICKS` ceiling.
+ * - Action frames (`clean-action`, `hud-action`, numbered bursts) scale strictly with the
+ *   verified probe duration plus one capture-jitter window so multi-step chords/taps and
+ *   best-motion captures across builds pair reliably without opening the door to huge drift.
+ * - `hud-playing` (idle control drain captured after `waitForTimeout(maxProbeControlMs)`)
+ *   scales strictly with the verified max control-run duration across the shared probes.
+ */
+function maxTickDeltaForPair(
+  pair: { bucket: ReturnType<typeof frameViewportBucket>; phase?: string },
+  sharedPlan?: ComparisonPlayback,
+): number {
+  const probe = sharedPlan?.experienceProbe;
+  if (!probe || !pair.phase) return RESPONSE_WINDOW_TICKS;
+  if (pair.phase === "burst-before-input" || pair.phase === "clean-playing" || pair.phase === "clean-canvas") {
+    return RESPONSE_WINDOW_TICKS;
+  }
+  if (pair.phase === "hud-playing") {
+    const probes = [probe, ...(sharedPlan.regressionProbes ?? [])];
+    const maxControlMs = probes.reduce(
+      (max, entry) => Math.max(max, probeSequenceDurationMs(entry, pair.bucket) + HUD_PLAYING_CONTROL_BUFFER_MS),
+      0,
+    );
+    return Math.max(RESPONSE_WINDOW_TICKS, Math.ceil(maxControlMs / 16) + RESPONSE_WINDOW_TICKS);
+  }
+  const actionWindowMs = probeSequenceDurationMs(probe, pair.bucket);
+  return Math.max(RESPONSE_WINDOW_TICKS, Math.ceil(actionWindowMs / 16) + RESPONSE_WINDOW_TICKS);
+}
 
 // The host prefixes each merged frame with viewport geometry, backend and an
 // ordinal. The ordinal is local to the capture, never part of its identity.
 function pairedSlots(frames: ReviewFrame[], sameTrace: boolean, matchNamedPhases: boolean) {
   const slots = new Map<string, { index: number; bucket: ReturnType<typeof frameViewportBucket>;
-    kind: ReviewFrame["kind"]; action: boolean }>();
+    kind: ReviewFrame["kind"]; phase?: string; action: boolean }>();
   for (const [index, frame] of frames.entries()) {
     const bucket = frameViewportBucket(frame.id);
     const viewport = frame.id.match(/^(desktop|mobile(?:-landscape)?)-\d+-\d+-/)?.[0] ?? bucket;
     const phase = frame.id.match(/(?:^|-)(clean-action|clean-playing|clean-canvas|hud-action|hud-playing|burst-before-input|burst-01-launch|burst-02-move|burst-03-turn)$/)?.[1];
+    const innerBucket = frame.id.match(/-(desktop|mobile-landscape|mobile)-(?:clean-action|clean-playing|clean-canvas|hud-action|hud-playing|burst-before-input|burst-01-launch|burst-02-move|burst-03-turn)$/)?.[1];
+    const bucketFamily = (b: string) => (b.startsWith("mobile") ? "mobile" : b);
+    if (innerBucket && bucketFamily(innerBucket) !== bucketFamily(bucket)) return;
     // Only named phases may tolerate observed tick jitter under a verified
     // common plan. Ambiguous duplicates cannot be paired by list position.
     if (!sameTrace && !frame.cameraLabel) return;
     const key = canonicalJson([viewport, frame.kind, phase ?? null, frame.cameraLabel ?? null,
       frame.weatherLabel ?? null, sameTrace && !(matchNamedPhases && phase && frame.cameraLabel) ? frame.tick : null]);
     if (slots.has(key)) return;
-    slots.set(key, { index, bucket, kind: frame.kind, action: /(?:^|-)action$/i.test(phase ?? frame.cameraLabel ?? "") });
+    slots.set(key, {
+      index, bucket, kind: frame.kind,
+      ...(phase ? { phase } : {}),
+      action: /(?:^|-)action$/i.test(phase ?? frame.cameraLabel ?? ""),
+    });
   }
   return slots;
 }
 
-function selectPairedManifestFrameIndices(a: ReviewFrame[], b: ReviewFrame[], sameTrace: boolean, limit: number, matchNamedPhases = false) {
+function selectPairedManifestFrameIndices(
+  a: ReviewFrame[],
+  b: ReviewFrame[],
+  sameTrace: boolean,
+  limit: number,
+  matchNamedPhases = false,
+  sharedPlan?: ComparisonPlayback,
+) {
   const left = pairedSlots(a, sameTrace, matchNamedPhases);
   const right = pairedSlots(b, sameTrace, matchNamedPhases);
   if (!left || !right || left.size !== right.size) return;
@@ -379,7 +456,7 @@ function selectPairedManifestFrameIndices(a: ReviewFrame[], b: ReviewFrame[], sa
     const { index, ...role } = left.get(key)!;
     return { ...role, a: index, b: right.get(key)!.index };
   });
-  if (pairs.some(pair => Math.abs(a[pair.a]!.tick - b[pair.b]!.tick) >= RESPONSE_WINDOW_TICKS)) return;
+  if (pairs.some(pair => Math.abs(a[pair.a]!.tick - b[pair.b]!.tick) >= maxTickDeltaForPair(pair, sharedPlan))) return;
   const selected = new Set<typeof pairs[number]>();
   function pick(predicate: (pair: typeof pairs[number]) => boolean) {
     if (selected.size >= limit) return;
@@ -1009,19 +1086,27 @@ export async function evaluateBlindVisualCritic(
   }
 
   try {
+    const quotesOf = (evidence?: CoverageContext) =>
+      evidence ? [...new Set(evidence.sequences.map(s => s.quote))] : undefined;
     const adjudicate = (rawResponse: string | Record<string, unknown>, savedCoverage?: VisualCriticVerdict["coverage"],
-      evidence = context) => adjudicateVisualCriticResponse({
-      rawResponse, frameLabels: packet.frames.map(f => f.slotLabel),
-      cleanActionDigests: new Map(packet.frames.filter(f => f.cleanAction).map(f => [f.slotLabel, sha256Hex(f.bytes)])),
-      ...(experienceReviewHash ? { experienceReviewHash } : {}),
-      ...(evidence ? { coverageContext: evidence, savedCoverage } : {}),
-      requirementIds: (context?.sources ?? briefRequirements(packet.originalPrompt)).map(r => r.id),
-      artifactDigestHex: packet.artifactDigestHex, evidenceManifestHash: packet.evidenceManifestHash,
-      reviewerModelId: input.adapter!.modelId, blindIsolationVerified: true,
-      ...(input.minOverallScore !== undefined ? { minOverallScore: input.minOverallScore } : {}),
-      ...(input.minCriticalScore !== undefined ? { minCriticalScore: input.minCriticalScore } : {}),
-      ...(input.now ? { now: input.now } : {}),
-    });
+      evidence = context): EvaluateBlindVisualCriticResult => {
+      const reviewedActionQuotes = quotesOf(evidence);
+      return {
+        ...adjudicateVisualCriticResponse({
+          rawResponse, frameLabels: packet.frames.map(f => f.slotLabel),
+          cleanActionDigests: new Map(packet.frames.filter(f => f.cleanAction).map(f => [f.slotLabel, sha256Hex(f.bytes)])),
+          ...(experienceReviewHash ? { experienceReviewHash } : {}),
+          ...(evidence ? { coverageContext: evidence, savedCoverage } : {}),
+          requirementIds: (context?.sources ?? briefRequirements(packet.originalPrompt)).map(r => r.id),
+          artifactDigestHex: packet.artifactDigestHex, evidenceManifestHash: packet.evidenceManifestHash,
+          reviewerModelId: input.adapter!.modelId, blindIsolationVerified: true,
+          ...(input.minOverallScore !== undefined ? { minOverallScore: input.minOverallScore } : {}),
+          ...(input.minCriticalScore !== undefined ? { minCriticalScore: input.minCriticalScore } : {}),
+          ...(input.now ? { now: input.now } : {}),
+        }),
+        ...(reviewedActionQuotes ? { reviewedActionQuotes } : {}),
+      };
+    };
     const saved = input.savedVerdict;
     if (saved?.blindIsolationVerified && Boolean(saved.coverage) === Boolean(context) && saved.experienceReviewHash === experienceReviewHash &&
         saved.artifactDigestHex === packet.artifactDigestHex &&
@@ -1319,20 +1404,31 @@ export async function compareCandidatesBlindAB(
       (playback && canonicalJson(playback[0].regressionProbes ?? []) !== canonicalJson(playback[1].regressionProbes ?? [])) ||
       (!sameTrace && !(samePlan && a.inputTraceDigest && b.inputTraceDigest)) ||
       canonicalJson(a.viewport) !== canonicalJson(b.viewport)) {
-    return { ok: false, failure: "evidence_invalid", reason: "A/B requires distinct artifacts with matched seed, input, viewports and frame roles." };
+    return {
+      ok: false,
+      failure: "evidence_invalid",
+      failureKind: "pairing_mismatch",
+      reason: "A/B requires distinct artifacts with matched seed, input, viewports and frame roles.",
+    };
   }
   const requested = input.maxFramesPerCandidate ?? MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE;
   const maxFrames = Number.isFinite(requested)
     ? Math.max(1, Math.min(MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE, Math.floor(requested)))
     : MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE;
+  const sharedPlan = samePlan ? playback[0] : undefined;
   // Identical input delivery ticks do not guarantee identical screenshot
   // ticks. Apply the same verified-plan rule to uniquely named camera phases
   // after exact matching. Unnamed/repeated slots still require exact timing.
-  const indices = selectPairedManifestFrameIndices(a.frames, b.frames, sameTrace, maxFrames) ??
+  const indices = selectPairedManifestFrameIndices(a.frames, b.frames, sameTrace, maxFrames, false, !sameTrace ? sharedPlan : undefined) ??
     (sameTrace && samePlan && a.inputTraceDigest
-      ? selectPairedManifestFrameIndices(a.frames, b.frames, true, maxFrames, true) : undefined);
+      ? selectPairedManifestFrameIndices(a.frames, b.frames, true, maxFrames, true, sharedPlan) : undefined);
   if (!indices) {
-    return { ok: false, failure: "evidence_invalid", reason: "Insufficient matched A/B evidence: missing, ambiguous or mismatched viewport, phase, camera or tick." };
+    return {
+      ok: false,
+      failure: "evidence_invalid",
+      failureKind: "pairing_mismatch",
+      reason: "Insufficient matched A/B evidence: missing, ambiguous or mismatched viewport, phase, camera or tick.",
+    };
   }
   const [packetA, packetB] = await Promise.all([
     buildBlindVisualCriticPacket({
@@ -1356,10 +1452,10 @@ export async function compareCandidatesBlindAB(
   ]);
 
   if (!packetA.ok) {
-    return { ok: false, failure: "evidence_invalid", reason: `Candidate A blind packet failed: ${packetA.reason}` };
+    return { ok: false, failure: "evidence_invalid", failureKind: "evidence_integrity", reason: `Candidate A blind packet failed: ${packetA.reason}` };
   }
   if (!packetB.ok) {
-    return { ok: false, failure: "evidence_invalid", reason: `Candidate B blind packet failed: ${packetB.reason}` };
+    return { ok: false, failure: "evidence_invalid", failureKind: "evidence_integrity", reason: `Candidate B blind packet failed: ${packetB.reason}` };
   }
 
   const presentedOrder = choosePairwisePresentedOrder(input.orderSeed);
@@ -1374,7 +1470,7 @@ export async function compareCandidatesBlindAB(
   );
 
   if ([...leftFrames, ...rightFrames].reduce((n, f) => n + f.byteLength, 0) > MAX_VISUAL_REVIEW_BYTES) {
-    return { ok: false, failure: "evidence_invalid", reason: "Paired originals exceed the review budget" };
+    return { ok: false, failure: "evidence_invalid", failureKind: "pairing_mismatch", reason: "Paired originals exceed the review budget" };
   }
   const hardConstraints = sanitizeConstraints(input.hardConstraints);
   const userLines = [

@@ -20,8 +20,11 @@ import {
   readCreatorMediaLimits,
   creatorMediaPolicy,
   mediaBlocked,
+  scopeMediaGuidance,
   UserPromptImageAttachmentSchema,
   type CreatorMediaPolicy,
+  type MediaOperationKind,
+  type ProjectMeta,
   type VisualReviewEvidenceManifest,
   truncateCreationDiagnostic,
   type AiRepairFeedback,
@@ -40,6 +43,7 @@ import {
   type StageModelAssignment,
   type TargetedRefinementPlan,
   type TargetedRefinementStopReason,
+  type VisualCriticDefect,
   type VisualCriticPairwiseResult,
   type VisualCriticVerdict,
 } from "@pressmake/protocol";
@@ -56,6 +60,7 @@ import {
   sanitizeLocalPathsForStorage,
   sanitizeVisibleErrorMessage,
   withExclusiveWorkspaceLock,
+  type LoadedSkillEntry,
   type ResolveInvokedSkillsOptions,
   type TurnExecutionResult,
   type AuthorWrite,
@@ -85,6 +90,10 @@ import {
   type BlindVisualCriticFrame,
   type VisualCriticModelAdapter,
 } from "../../verification/visual-critic.js";
+import {
+  mergeAdoptedVisualCoverage,
+  summarizeCandidateActionEvidence,
+} from "../../verification/visual-coverage.js";
 import { startIterationPlan, observeIteration, iterationBrief, VISUAL_ACTION_GUIDANCE } from "../../director/iteration-plan.js";
 import { readSourceExperience, supplementActionDiagnostics } from "./action-diagnostics.js";
 import { experienceReviewOptions, supplementControlReview, appendExperienceImages, type CheckedExperience } from "./experience-review.js";
@@ -100,6 +109,7 @@ import {
 import {
   assessRefinementPerformance,
   decideAfterCandidateReview,
+  decideOnPairwiseComparisonFailure,
   decideOnVerificationFailure,
   evaluateExplicitFrameRateGaps,
   performancePreserved,
@@ -1668,6 +1678,42 @@ export function refinementAttachments(frames: readonly BlindVisualCriticFrame[],
   };
 }
 
+export function buildRefinementSystemPrompt(params: {
+  readonly originalPrompt: string;
+  readonly selectedDefects: readonly Pick<VisualCriticDefect, "targetSlotOrModule" | "observedProblem">[];
+  readonly loadedSkills: readonly LoadedSkillEntry[];
+  readonly project: ProjectMeta;
+  readonly mediaPolicy: CreatorMediaPolicy;
+  readonly blockedMediaKinds: readonly MediaOperationKind[];
+  readonly artDirectionHint?: string;
+}): string {
+  const invokedSkills = resolveInvokedSkills(
+    [
+      params.originalPrompt,
+      ...params.selectedDefects.map(d => `${d.targetSlotOrModule}: ${d.observedProblem}`),
+    ].filter(Boolean).join("\n"),
+    params.loadedSkills,
+    { ...params.project, mediaPolicy: params.mediaPolicy },
+    {
+      creatorPrompt: params.originalPrompt,
+      projectCreatorRequest: params.originalPrompt,
+      turnKind: "edit",
+      toolSurface: "unified",
+      ...(params.artDirectionHint ? { artDirectionHint: params.artDirectionHint } : {}),
+    },
+  );
+  const scopedSkillsBlock = scopeMediaGuidance(
+    invokedSkills.block,
+    params.blockedMediaKinds,
+    params.mediaPolicy,
+  ).trim();
+  const header = [
+    "Refine the whole candidate as needed. Keep gameplay, controls, constraints and performance intact. Do not publish.",
+    formatCreatorMediaLimits([], params.mediaPolicy),
+  ].filter(Boolean).join("\n");
+  return [header, scopedSkillsBlock].filter(Boolean).join("\n\n");
+}
+
 async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSession, manager: CreationJobManager,
   input: AgentTurnTargetedRefinementContext, draft: RefinementDraft | undefined, assignments: ReviewOptions | undefined,
   authorBaseline: { experience: CheckedExperience | undefined; checkedActions?: boolean }, assets: ReturnType<typeof createStagedAssetProducer>, remaining: () => number,
@@ -1703,7 +1749,18 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
     const mediaPolicy = projectMediaPolicy(receipt.originalPrompt, ctx.project.mediaPolicy ?? receipt.mediaPolicy);
     const { blocked, proceduralArtOnly } = readCreatorMediaLimits("", mediaPolicy);
     const design = await readDesignConstraintsFromSourceRev(ctx.store, resumeSource);
-    const skills = toCodingSkills(await host.listSkillsForProject(ctx));
+    const loadedSkills = await host.listSkillsForProject(ctx);
+    const skills = toCodingSkills(loadedSkills);
+    const artDirectionHint = formatArtDirectionHint(design?.artDirection);
+    const refinementSystemPrompt = buildRefinementSystemPrompt({
+      originalPrompt: receipt.originalPrompt,
+      selectedDefects: selected,
+      loadedSkills,
+      project: ctx.project,
+      mediaPolicy,
+      blockedMediaKinds: blocked,
+      ...(artDirectionHint ? { artDirectionHint } : {}),
+    });
     const source = await ctx.store.openSourceSnapshot(resumeSource);
     const files = source.files.map(f => f.path)
       .filter(name => /\.(?:[cm]?[jt]sx?|json|css|html|gd|godot|tscn|gdshader|glsl|wgsl|py|blend|svg)$/i.test(name));
@@ -1848,10 +1905,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
           ...(blocked.length ? { blockedMediaKinds: blocked } : {}),
           ...(repairFeedback ? { repairFeedback } : {}),
           userPrompt,
-          systemPrompt: [
-            "Refine the whole candidate as needed. Keep gameplay, controls, constraints and performance intact. Do not publish.",
-            formatCreatorMediaLimits([], mediaPolicy),
-          ].filter(Boolean).join("\n"),
+          systemPrompt: refinementSystemPrompt,
           stageRouting: { ...blenderContext, stage: "targeted-refinement", isolatedRefinement: true, depthMode, jobId: receipt.jobId,
             ...(mediaScope ? { mediaScope } : {}),
             mediaBudgetAvailable: receipt.budget?.maxCostUsd === undefined ||
@@ -3050,8 +3104,34 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     break;
                   }
                   if (!pairwiseRes.ok) {
-                    await rejectCandidate(pairwiseRes.reason, pairwiseRes.failure ?? "critic_unavailable");
-                    break;
+                    const pairDecision = decideOnPairwiseComparisonFailure({
+                      isWorkingHead: Boolean(reviewSource),
+                      authorRound,
+                      configuredMaxRounds,
+                      canInvokeAuthor,
+                      canRepairBaseline,
+                      baselineVerdict: bestVerdict,
+                      ...(draft?.kind === "visual_improvement" ? { currentDraftVerdict: draft.verdict } : {}),
+                      history,
+                      ...(pairwiseRes.failure ? { failure: pairwiseRes.failure } : {}),
+                      ...(pairwiseRes.failureKind ? { failureKind: pairwiseRes.failureKind } : {}),
+                      reason: pairwiseRes.reason,
+                    });
+                    if (step.consumesAuthorRound && pairDecision.recordInHistory) completedAuthorRounds = authorRound;
+                    await rejectCandidate(pairDecision.reason, pairDecision.outcome);
+                    if (pairDecision.recordInHistory) {
+                      history.splice(0, history.length, ...pairDecision.nextHistory);
+                      loopStopReason = pairDecision.action === "reject_and_stop" ? pairDecision.stopReason : undefined;
+                      await withProjectLock(async () => {
+                        if (!makeGuard()) throw new LedgerConflictError("Refinement baseline changed");
+                        await ownedJob.checkpoint({
+                          refinementRoundsCompleted: completedAuthorRounds,
+                          targetedRefinementPlan: loopStopReason ? { ...plan, stopReason: loopStopReason } : plan,
+                        });
+                      });
+                    }
+                    if (pairDecision.action === "reject_and_stop") break;
+                    continue;
                   }
                   refinementTimer.mark("critic");
                   refinementTimer.summary.reviewWaitMs += Math.max(0, Date.now() - comparisonStarted);
@@ -3062,6 +3142,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   });
                 }
 
+                const candidateActionEvidence = summarizeCandidateActionEvidence(
+                  candidateExperience,
+                  catalog,
+                  candEval.reviewedActionQuotes,
+                );
                 const reviewDecision = decideAfterCandidateReview({
                   isWorkingHead: Boolean(reviewSource),
                   authorRound,
@@ -3073,6 +3158,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   candidateVerdict: evaluatedVerdict,
                   performance: performanceCheck,
                   hardGates: effectiveHardGates,
+                  ...(candidateActionEvidence ? { candidateActionEvidence } : {}),
                   history,
                 });
 
@@ -3097,6 +3183,16 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
 
                 await ctx.store.verifyWorkspaceMatchesSourceRev(candidate.candidateWorkspaceDir, expectedSourceRev);
                 if (!makeGuard() || !remaining()) break;
+                const reconciledCoverage = mergeAdoptedVisualCoverage(
+                  draft?.verdict.coverage ?? bestVerdict.coverage,
+                  evaluatedVerdict.coverage,
+                );
+                if (reconciledCoverage && reconciledCoverage !== evaluatedVerdict.coverage) {
+                  evaluatedVerdict = VisualCriticVerdictSchema.parse({
+                    ...evaluatedVerdict,
+                    coverage: reconciledCoverage,
+                  });
+                }
                 if (reviewDecision.action === "seal_private_draft") {
                   outcome = reviewDecision.outcome;
                   unmetNote = [reviewDecision.reason, ...releaseGaps].join(" ");

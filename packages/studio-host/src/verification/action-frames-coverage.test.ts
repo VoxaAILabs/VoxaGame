@@ -1188,4 +1188,65 @@ describe("Host action frame selection, diagnostics explanations and contact cove
     expect(fallbackSummary.unclippedRisingParts).toBe(2);
     expect(fallbackSummary.framing).toBe("in_frame");
   });
+
+  it("prefers in-frame runs with visually distinct end-state result over indistinct-result peers (G2 mag desktop vs mobile) without breaking exposure tier precedence or A/B symmetry", () => {
+    // Exact G2 v1 reload exposure/diagnostic profile:
+    // - mag/desktop: in_frame, result=distinct, rising=11, unclipped=7, clipped=4, score=0.5787
+    // - mag/mobile:  in_frame, result=indistinct, rising=16, unclipped=10, clipped=6, score=1.0443
+    const magDesktop = makeActionRun({
+      id: "mag-desktop", action: "换弹动作", viewportId: "desktop", seed: 10, planKey: "mag-d",
+      idleCompared: true,
+      diagnostics: makeObservedDiagnostics({
+        result: "distinct",
+        selection: makeSelection({ risingParts: 11, unclippedRisingParts: 7, clippedRisingParts: 4, selectedExposureScore: 0.5787, promotedForExposure: false }),
+      }),
+    });
+    const magMobile = makeActionRun({
+      id: "mag-mobile", action: "换弹动作", viewportId: "mobile", seed: 20, planKey: "mag-m",
+      idleCompared: true,
+      diagnostics: makeObservedDiagnostics({
+        result: "indistinct",
+        selection: makeSelection({ risingParts: 16, unclippedRisingParts: 10, clippedRisingParts: 6, selectedExposureScore: 1.0443, promotedForExposure: false }),
+      }),
+    });
+
+    // Regardless of input order, the complete result=distinct in-frame run ranks ahead of the indistinct-result peer.
+    expect(rankObservedRunsForAction([magDesktop, magMobile]).map(r => r.id)).toEqual(["mag-desktop", "mag-mobile"]);
+    expect(rankObservedRunsForAction([magMobile, magDesktop]).map(r => r.id)).toEqual(["mag-desktop", "mag-mobile"]);
+
+    // In-frame (even indistinct-result) MUST still outrank an edge-clipped run (even distinct-result).
+    const magDesktopClipped = makeActionRun({
+      id: "mag-desktop-clipped", action: "换弹动作", viewportId: "desktop", seed: 30, planKey: "mag-dc",
+      idleCompared: true,
+      diagnostics: makeObservedDiagnostics({
+        result: "distinct",
+        selection: makeSelection({ risingParts: 6, unclippedRisingParts: 1, clippedRisingParts: 5, selectedExposureScore: 0.25, promotedForExposure: false }),
+      }),
+    });
+    expect(rankObservedRunsForAction([magDesktopClipped, magMobile]).map(r => r.id)).toEqual(["mag-mobile", "mag-desktop-clipped"]);
+
+    // Matched A/B action pairing stays strictly commutative and prefers the both-distinct-result in-frame pair.
+    const magDesktopB = makeActionRun({
+      id: "mag-desktop", action: "换弹动作", viewportId: "desktop", seed: 40, planKey: "mag-d",
+      idleCompared: true,
+      diagnostics: makeObservedDiagnostics({
+        result: "distinct",
+        selection: makeSelection({ risingParts: 11, unclippedRisingParts: 7, clippedRisingParts: 4, selectedExposureScore: 0.59, promotedForExposure: false }),
+      }),
+    });
+    const magMobileB = makeActionRun({
+      id: "mag-mobile", action: "换弹动作", viewportId: "mobile", seed: 50, planKey: "mag-m",
+      idleCompared: true,
+      diagnostics: makeObservedDiagnostics({
+        result: "indistinct",
+        selection: makeSelection({ risingParts: 16, unclippedRisingParts: 10, clippedRisingParts: 6, selectedExposureScore: 1.05, promotedForExposure: false }),
+      }),
+    });
+    const expA = makeChecked([magMobile, magDesktop], { artifactDigestHex: "a".repeat(64) });
+    const expB = makeChecked([magDesktopB, magMobileB], { artifactDigestHex: "b".repeat(64) });
+    const forward = matchedActionFrames(expA, expB, ["换弹动作"], 2);
+    const reversed = matchedActionFrames(expB, expA, ["换弹动作"], 2);
+    expect(forward[0]).toMatchObject({ quote: "换弹动作", viewport: "desktop", role: "peak" });
+    expect(forward.map(p => `${p.quote}:${p.viewport}:${p.role}`)).toEqual(reversed.map(p => `${p.quote}:${p.viewport}:${p.role}`));
+  });
 });

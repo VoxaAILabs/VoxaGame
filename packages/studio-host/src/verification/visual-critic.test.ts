@@ -1523,6 +1523,210 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
         async compareBlindPairwise() { throw new Error("must not call adapter on mismatched frame counts"); },
       },
     });
-    expect(countRefusal).toMatchObject({ ok: false, failure: "evidence_invalid" });
+    expect(countRefusal).toMatchObject({ ok: false, failure: "evidence_invalid", failureKind: "pairing_mismatch" });
+  });
+
+  it("replays G2 Round 2 cross-round A/B manifest pairing under identical multi-step experienceProbe while still rejecting pathological drift, fake pairings, tampering, and revoked auth", async () => {
+    const g2Probe = {
+      action: "射击",
+      expected: "举枪开火后耗弹，近处守卫中弹，松开右键回到腰射",
+      metric: { name: "kills", equals: 1 },
+      desktop: [{
+        type: "chord" as const,
+        codes: ["MouseRight" as const, "MouseLeft" as const],
+        at: { x: 0.5, y: 0.5 },
+        downMs: [0, 250],
+        upMs: [790, 524],
+        holdMs: 790,
+      }],
+      mobile: [
+        { type: "tap" as const, at: { x: 0.875, y: 0.704 }, holdMs: 240 },
+        { type: "tap" as const, at: { x: 0.83, y: 0.796 }, holdMs: 414 },
+        { type: "tap" as const, at: { x: 0.875, y: 0.704 }, holdMs: 160 },
+      ],
+    };
+    const buildG2Manifest = async (
+      artifactDigestHex: string,
+      traceDigest: string,
+      colorSeed: number,
+      ticks: {
+        desktopCleanAction: number;
+        mobileCleanAction: number;
+        desktopHudPlaying: number;
+        mobileHudPlaying: number;
+        desktopHudAction: number;
+        mobileHudAction: number;
+        desktopBeforeInput: number;
+        mobileBeforeInput: number;
+      },
+    ) => {
+      const baseDir = await mkdtemp(path.join(os.tmpdir(), "pm-g2-r2-ab-"));
+      tempDirs.push(baseDir);
+      const framesDir = path.join(baseDir, "evidence", "frames");
+      await mkdir(framesDir, { recursive: true });
+      const specs = [
+        { id: "desktop-1280-720-webgl2-0-desktop-clean-action", kind: "clean_frame" as const, cameraLabel: "gameplay-action", tick: ticks.desktopCleanAction },
+        { id: "mobile-390-844-webgl2-0-mobile-clean-action", kind: "clean_frame" as const, cameraLabel: "gameplay-action", tick: ticks.mobileCleanAction },
+        { id: "desktop-1280-720-webgl2-1-desktop-hud-playing", kind: "hud_frame" as const, cameraLabel: "hud-playing", tick: ticks.desktopHudPlaying },
+        { id: "mobile-390-844-webgl2-1-mobile-hud-playing", kind: "hud_frame" as const, cameraLabel: "hud-playing", tick: ticks.mobileHudPlaying },
+        { id: "desktop-1280-720-webgl2-2-desktop-hud-action", kind: "hud_frame" as const, cameraLabel: "hud-action", tick: ticks.desktopHudAction },
+        { id: "mobile-390-844-webgl2-2-mobile-hud-action", kind: "hud_frame" as const, cameraLabel: "hud-action", tick: ticks.mobileHudAction },
+        { id: "desktop-1280-720-webgl2-3-desktop-burst-before-input", kind: "burst_frame" as const, cameraLabel: "gameplay-before-input", tick: ticks.desktopBeforeInput },
+        { id: "mobile-390-844-webgl2-3-mobile-burst-before-input", kind: "burst_frame" as const, cameraLabel: "gameplay-before-input", tick: ticks.mobileBeforeInput },
+      ];
+      const frames: VisualReviewEvidenceManifest["frames"] = [];
+      const base64ByIndex: string[] = [];
+      for (const [i, spec] of specs.entries()) {
+        const png = makePng((colorSeed + i * 19) % 250, (40 + i * 13) % 250, (80 + i * 11) % 250);
+        const relPath = `evidence/frames/g2-${i}.png`;
+        await writeFile(path.join(baseDir, relPath), png);
+        base64ByIndex.push(png.toString("base64"));
+        frames.push({
+          id: spec.id,
+          kind: spec.kind,
+          cameraLabel: spec.cameraLabel,
+          tick: spec.tick,
+          timestampMs: spec.tick * 16,
+          relPath,
+          sha256Hex: sha256Hex(png),
+        });
+      }
+      const manifest: VisualReviewEvidenceManifest = {
+        schemaVersion: 2,
+        artifactDigestHex,
+        seed: 42,
+        backend: "webgl2",
+        viewport: { id: "desktop", width: 1280, height: 720, dpr: 1 },
+        exposure: 1,
+        qualityTier: "high-desktop",
+        inputTraceDigest: traceDigest,
+        frames,
+        createdAt: "2026-12-20T00:00:00.000Z",
+      };
+      return { baseDir, manifest, base64ByIndex };
+    };
+
+    // Exact G2 v1 manifest ticks vs realistic Round 2 cross-build tick drift (> 18 ticks, within verified probe window).
+    const v1 = await buildG2Manifest("1".repeat(64), "a".repeat(64), 10, {
+      desktopCleanAction: 53,
+      mobileCleanAction: 5,
+      desktopHudPlaying: 143,
+      mobileHudPlaying: 163,
+      desktopHudAction: 67,
+      mobileHudAction: 78,
+      desktopBeforeInput: 1,
+      mobileBeforeInput: 0,
+    });
+    const r2 = await buildG2Manifest("2".repeat(64), "b".repeat(64), 120, {
+      desktopCleanAction: 29,  // delta 24 (would have failed old RESPONSE_WINDOW_TICKS=18)
+      mobileCleanAction: 41,   // delta 36 (bestMotion picked later tap peak inside 3-tap probe)
+      desktopHudPlaying: 168,  // delta 25 (wall-clock idle control drain over 2390ms)
+      mobileHudPlaying: 134,   // delta 29 (wall-clock idle control drain over 2714ms)
+      desktopHudAction: 91,    // delta 24
+      mobileHudAction: 103,    // delta 25
+      desktopBeforeInput: 2,   // delta 1 (pre-input stays tight)
+      mobileBeforeInput: 1,    // delta 1
+    });
+
+    const playback = [
+      { startSceneId: "main", experienceProbe: g2Probe },
+      { startSceneId: "main", experienceProbe: structuredClone(g2Probe) },
+    ] as const;
+
+    const capturedOrders: string[][] = [];
+    const adapter: VisualCriticModelAdapter = {
+      modelId: "g2-r2-ab",
+      async evaluateBlindFrames() { return {}; },
+      async compareBlindPairwise(packet) {
+        capturedOrders.push([...packet.leftFrames.map(f => f.base64), ...packet.rightFrames.map(f => f.base64)]);
+        const leftIsB = packet.presentedOrder[0] === "B";
+        return { winner: leftIsB ? "left" : "right", scoreDelta: leftIsB ? -11 : 11, rationale: "Round 2 wins." };
+      },
+    };
+
+    const forward = await compareCandidatesBlindAB({
+      candidateAId: "rev-1",
+      candidateBId: "round-2",
+      manifestA: v1.manifest,
+      manifestB: r2.manifest,
+      evidenceBaseDirA: v1.baseDir,
+      evidenceBaseDirB: r2.baseDir,
+      playback,
+      originalPrompt: "写实 3D 第一人称雨夜海港任务",
+      orderSeed: "g2-r2-forward",
+      adapter,
+    });
+    expect(forward).toMatchObject({ ok: true, pairwise: { winner: "B", scoreDelta: 11 } });
+
+    // Strict A/B symmetry: swapping A and B selects the exact same 4 paired action slots [0, 1, 4, 5].
+    const reversed = await compareCandidatesBlindAB({
+      candidateAId: "round-2",
+      candidateBId: "rev-1",
+      manifestA: r2.manifest,
+      manifestB: v1.manifest,
+      evidenceBaseDirA: r2.baseDir,
+      evidenceBaseDirB: v1.baseDir,
+      playback,
+      originalPrompt: "写实 3D 第一人称雨夜海港任务",
+      orderSeed: "g2-r2-forward",
+      adapter,
+    });
+    expect(reversed.ok).toBe(true);
+    const selectedFromV1 = [0, 1, 4, 5].map(idx => v1.base64ByIndex[idx]!);
+    const selectedFromR2 = [0, 1, 4, 5].map(idx => r2.base64ByIndex[idx]!);
+    expect(new Set(capturedOrders[0])).toEqual(new Set([...selectedFromV1, ...selectedFromR2]));
+    expect(new Set(capturedOrders[1])).toEqual(new Set([...selectedFromV1, ...selectedFromR2]));
+
+    // Counterexample 1: pathological action drift (+600 ticks) -> pairing_mismatch refusal!
+    const hugeDrift = structuredClone(r2.manifest);
+    hugeDrift.frames[5]!.tick += 600;
+    expect(await compareCandidatesBlindAB({
+      candidateAId: "rev-1", candidateBId: "round-2", manifestA: v1.manifest, manifestB: hugeDrift,
+      evidenceBaseDirA: v1.baseDir, evidenceBaseDirB: r2.baseDir, playback, originalPrompt: "写实 3D 任务", adapter,
+    })).toMatchObject({ ok: false, failure: "evidence_invalid", failureKind: "pairing_mismatch" });
+
+    // Counterexample 2: pre-input frame drifting into action window (+25 ticks >= 18) -> pairing_mismatch refusal!
+    const preInputDrift = structuredClone(r2.manifest);
+    preInputDrift.frames[6]!.tick += 25;
+    expect(await compareCandidatesBlindAB({
+      candidateAId: "rev-1", candidateBId: "round-2", manifestA: v1.manifest, manifestB: preInputDrift,
+      evidenceBaseDirA: v1.baseDir, evidenceBaseDirB: r2.baseDir, playback, originalPrompt: "写实 3D 任务", adapter,
+    })).toMatchObject({ ok: false, failure: "evidence_invalid", failureKind: "pairing_mismatch" });
+
+    // Counterexample 3: cross-viewport / wrong-phase fake pairing -> pairing_mismatch refusal!
+    const wrongInnerViewport = structuredClone(r2.manifest);
+    wrongInnerViewport.frames[4]!.id = wrongInnerViewport.frames[4]!.id.replace("desktop-hud-action", "mobile-hud-action");
+    expect(await compareCandidatesBlindAB({
+      candidateAId: "rev-1", candidateBId: "round-2", manifestA: v1.manifest, manifestB: wrongInnerViewport,
+      evidenceBaseDirA: v1.baseDir, evidenceBaseDirB: r2.baseDir, playback, originalPrompt: "写实 3D 任务", adapter,
+    })).toMatchObject({ ok: false, failure: "evidence_invalid", failureKind: "pairing_mismatch" });
+
+    const wrongPhase = structuredClone(r2.manifest);
+    wrongPhase.frames[4]!.id = wrongPhase.frames[4]!.id.replace("desktop-hud-action", "desktop-hud-playing");
+    expect(await compareCandidatesBlindAB({
+      candidateAId: "rev-1", candidateBId: "round-2", manifestA: v1.manifest, manifestB: wrongPhase,
+      evidenceBaseDirA: v1.baseDir, evidenceBaseDirB: r2.baseDir, playback, originalPrompt: "写实 3D 任务", adapter,
+    })).toMatchObject({ ok: false, failure: "evidence_invalid", failureKind: "pairing_mismatch" });
+
+    // Counterexample 4: tampered unselected frame on disk -> fatal evidence_integrity refusal!
+    await writeFile(path.join(r2.baseDir, r2.manifest.frames[2]!.relPath), makePng(255, 0, 255));
+    expect(await compareCandidatesBlindAB({
+      candidateAId: "rev-1", candidateBId: "round-2", manifestA: v1.manifest, manifestB: r2.manifest,
+      evidenceBaseDirA: v1.baseDir, evidenceBaseDirB: r2.baseDir, playback, originalPrompt: "写实 3D 任务", adapter,
+    })).toMatchObject({ ok: false, failure: "evidence_invalid", failureKind: "evidence_integrity" });
+
+    // Counterexample 5: authorization revocation -> fatal non-pairing refusal!
+    const r2Fresh = await buildG2Manifest("3".repeat(64), "c".repeat(64), 140, {
+      desktopCleanAction: 40, mobileCleanAction: 20, desktopHudPlaying: 150, mobileHudPlaying: 155,
+      desktopHudAction: 70, mobileHudAction: 80, desktopBeforeInput: 1, mobileBeforeInput: 0,
+    });
+    const revoked = await compareCandidatesBlindAB({
+      candidateAId: "rev-1", candidateBId: "round-2", manifestA: v1.manifest, manifestB: r2Fresh.manifest,
+      evidenceBaseDirA: v1.baseDir, evidenceBaseDirB: r2Fresh.baseDir, playback, originalPrompt: "写实 3D 任务",
+      current: () => false,
+      adapter,
+    });
+    expect(revoked).toMatchObject({ ok: false, reason: "Comparison authorization expired" });
+    expect(revoked.ok === false && revoked.failureKind).toBeUndefined();
   });
 });

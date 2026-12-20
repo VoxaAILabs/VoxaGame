@@ -47,6 +47,10 @@ import {
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { inferCreationDepthMode } from "./stage-model-router.js";
+import {
+  assessCoverageRegression,
+  type CandidateActionEvidenceSummary,
+} from "../verification/visual-coverage.js";
 
 export const CREATION_JOB_RECEIPT_REL_PATH = ".pressmake/creation-job.json";
 export const DEFAULT_MAX_REFINEMENT_ROUNDS = 3;
@@ -168,6 +172,8 @@ export interface ShouldAdoptRefinedCandidateInput {
   readonly pairwise?: VisualCriticPairwiseResult;
   /** Required real hard-gate proof bound to the candidate artifact. */
   readonly hardGates: CandidateAdoptionHardGates;
+  /** Optional host-verified replay/packet summary for candidate declared actions. */
+  readonly candidateActionEvidence?: CandidateActionEvidenceSummary;
   readonly minOverallScore?: number;
   readonly minCriticalScore?: number;
 }
@@ -406,13 +412,19 @@ export function shouldAdoptRefinedCandidate(
       !(pairwise.scoreDelta > 0) || candidate.overallScore < baseline.overallScore) {
     return reject("no blind A/B win with a non-decreasing score.");
   }
-  if (baseline.coverage && (baseline.coverage.intentDigestHex !== candidate.coverage?.intentDigestHex ||
-      baseline.coverage.items.some(old => old.kind !== "context" &&
-        !candidate.coverage?.items.some(t => t.id === old.id && (old.status !== "seen" || t.status === "seen"))))) {
-    return reject("previously established visual requirement lost or regressed.");
+  const coverageCheck = assessCoverageRegression(
+    baseline.coverage,
+    candidate.coverage,
+    input.candidateActionEvidence,
+  );
+  if (coverageCheck.regressed) {
+    return reject(coverageCheck.reason ?? "previously established visual requirement lost or regressed.");
   }
   // A legacy observation has no stable identity. Never infer equivalence from the number of lines.
-  const previous = new Set(baseline.unmetRequirementIds ?? []);
+  const previous = new Set([
+    ...(baseline.unmetRequirementIds ?? []),
+    ...openVisualTargets(baseline.coverage).map(t => t.sourceId),
+  ]);
   if (candidate.unmetUserRequirements.length && (!candidate.unmetRequirementIds ||
       candidate.unmetRequirementIds.some(id => !previous.has(id)))) {
     return reject("new or unverified unmet requirement ID.");

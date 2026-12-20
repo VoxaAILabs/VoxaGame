@@ -159,6 +159,12 @@ function unclippedRatio(summary: ActionExposureSummary) {
   return 0;
 }
 
+function resultDistinctRank(run: CheckedAction) {
+  if (run.diagnostics?.result === "distinct") return 2;
+  if (run.diagnostics?.result === "indistinct") return 0;
+  return 1;
+}
+
 /** Rank observed runs of the same action so an in-frame contact view outranks
  * an edge-clipped or off-screen capture while preserving sealed order on ties. */
 export function rankObservedRunsForAction(runs: readonly CheckedAction[]): CheckedAction[] {
@@ -178,6 +184,10 @@ export function rankObservedRunsForAction(runs: readonly CheckedAction[]): Check
         if (a.summary.promotedForExposure !== b.summary.promotedForExposure) {
           return Number(b.summary.promotedForExposure) - Number(a.summary.promotedForExposure);
         }
+        // Within the same in-frame tier, prefer runs whose end-state result was also visually distinct
+        // over reversible/indistinct-result peers so primary packets lead with complete visual evidence.
+        const resultDiff = resultDistinctRank(b.run) - resultDistinctRank(a.run);
+        if (resultDiff !== 0) return resultDiff;
         const aUnclipped = a.summary.risingParts > 0 ? a.summary.unclippedRisingParts : a.summary.unclippedMeetingParts;
         const bUnclipped = b.summary.risingParts > 0 ? b.summary.unclippedRisingParts : b.summary.unclippedMeetingParts;
         const aClean = a.summary.risingParts > 0 ? a.summary.clippedRisingParts === 0 : a.summary.clippedMeetingParts === 0;
@@ -439,6 +449,7 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
     maxScore: number;
     minScore: number;
     anyPromoted: boolean;
+    bothDistinctResult: boolean;
     anyMeeting: boolean;
   };
 
@@ -485,6 +496,7 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
         maxRatio: Math.max(ratioA, ratioB), minRatio: Math.min(ratioA, ratioB),
         maxScore: Math.max(scoreA, scoreB), minScore: Math.min(scoreA, scoreB),
         anyPromoted: sumA.promotedForExposure || sumB.promotedForExposure,
+        bothDistinctResult: resultDistinctRank(left) === 2 && resultDistinctRank(right) === 2,
         anyMeeting: sumA.inspectMeetingParts || sumB.inspectMeetingParts,
       });
     }
@@ -494,6 +506,7 @@ export function matchedActionFrames(a: CheckedExperience, b: CheckedExperience,
       y.maxTier - x.maxTier ||
       y.minTier - x.minTier ||
       Number(y.anyPromoted) - Number(x.anyPromoted) ||
+      Number(y.bothDistinctResult) - Number(x.bothDistinctResult) ||
       (Math.abs(y.maxRatio - x.maxRatio) > 1e-6 ? y.maxRatio - x.maxRatio : 0) ||
       (Math.abs(y.minRatio - x.minRatio) > 1e-6 ? y.minRatio - x.minRatio : 0) ||
       (Math.abs(y.maxScore - x.maxScore) > 1e-6 ? y.maxScore - x.maxScore : 0) ||
