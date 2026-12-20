@@ -310,7 +310,7 @@ it("distinguishes the Three scene controls from the VoxaPlay audio manager in 3D
     lease.sourceManifestDigest = digest(lease.source);
     h.commands.push({ name: "request_decision", question: "Which difficulty?" });
     expect((await runAuthorLease(h.launcher, h.runtime(), h.snapshot())).stage).toBe("waiting_decision");
-    for (const hint of ["ctx.isMuted()", "play.audio.muted", "mountOriginalThreeGame"]) {
+    for (const hint of ["ctx.isMuted()", "play.audio.muted", "mountOriginalThreeGame", "notifyGameOver(roundId?: string)"]) {
       expect(h.requests[0]!.body.includes(hint)).toBe(engine === "three-3d");
     }
   }

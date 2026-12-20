@@ -178,19 +178,23 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       : inspecting
         ? "Use the files already inspected. Connect completed modules to the entry now or request a playtest if ready."
         : checkpoint.history.length
-        ? "Continue from the latest results above. Implement the next change or request a playtest when ready."
-        : "Begin the requested game.";
+          ? "Continue from the latest results above. Implement the next change or request a playtest when ready."
+          : "Begin the requested game.";
     return { prompt: canonicalJson({
       brief, parentRevision: job.baseRevision, engine: checkpoint.manifest.engine, recent: checkpoint.history, task,
       ...(changedFiles.length ? { changedFiles } : {}),
       ...(checkpoint.manifest.engine === "three-3d" ? { runtime: [
         "If the starter uses mountOriginalThreeGame, retain its VoxaPlay hooks, bridge, title and start flow in src/main.ts.",
-        "For the first playtest, implement one complete scene in a few small modules. Patch the sample actions and callbacks in place.",
+        "For the first playtest, aim for one complete scene in one or two compact modules. Patch the sample actions and callbacks in place.",
+        "Read the entry and declarations together once, then build the scene and connect it before adding optional features. Reuse recent file contents.",
+        "Use the existing renderer, HUD and status methods. Keep the first version focused on a polished playable loop with real controls.",
         "Keep the starter declarations and lifecycle wiring unless requirements change. The runtime already handles rendering, resize and replay.",
         "Use import * as THREE from 'three'. In onInit(ctx) add your world to ctx.scene and position ctx.camera before the first frame.",
         "Use onFixedStep(ctx, dt, elapsed) for gameplay in seconds, onFrame(ctx, dt, elapsed) for visuals and onReset(ctx, seed) for replay.",
         "Use ctx.phase, ctx.setStatusText(text), ctx.isTouchActionActive(id) and getState() returning {metrics} for live feedback.",
-        "Finish with ctx.setPhase(won ? 'cleared' : 'failed', {title, subtitle}). Use ctx.isMuted() for scene audio and play.audio.muted for VoxaPlayClientRuntime.",
+        "Finish with ctx.setPhase(won ? 'cleared' : 'failed', {title, subtitle}) and play?.notifyGameOver().",
+        "VoxaPlayClientRuntime.notifyStarted(roundId?: string) and notifyGameOver(roundId?: string) take only an optional string. Omit it for the current round.",
+        "Use ctx.isMuted() for scene audio and play.audio.muted for VoxaPlayClientRuntime.",
       ] } : {}),
       availableMedia: policy.allowExternalAssets ? Object.keys(policy.media) : [],
       tuningFiles: policy.source.tuningFiles,
