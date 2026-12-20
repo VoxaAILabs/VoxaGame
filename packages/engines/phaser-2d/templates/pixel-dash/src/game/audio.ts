@@ -133,6 +133,30 @@ export class DashAudio {
     this.jumpEvent?.cancelPending();
     this.chimeIdx = 0;
     this.director.stopAll();
+    try {
+      if (this.rawCtx && this.rawCtx.state === "running") {
+        void this.rawCtx.suspend().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  getAudioContext(): AudioContext | null {
+    return this.rawCtx;
+  }
+
+  close(): void {
+    this.suspendAll();
+    try {
+      if (this.rawCtx && this.rawCtx.state !== "closed") {
+        void this.rawCtx.close().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+    this.rawCtx = null;
+    this.poolsRegistered = false;
   }
 
   setMuted(muted: boolean): void {

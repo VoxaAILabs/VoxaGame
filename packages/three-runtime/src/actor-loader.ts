@@ -21,6 +21,16 @@ import {
   type VehicleWheelFitContract,
 } from "./capabilities/action-driving/vehicle-materials.js";
 import { collectHeroLocalBounds } from "./hero-presentation-utils.js";
+import {
+  buildPlayAssetCacheKey,
+  canonicalizePlayAssetUrl,
+  createPlayAssetCache,
+  getDefaultPlayAssetCache,
+  resetDefaultPlayAssetCache,
+  type GlbAssetLease,
+  type PlayAssetCache,
+  type PlayAssetCacheStats,
+} from "./play-resources/index.js";
 
 export interface RuntimeActorContract extends ActorContract {
   readonly wheelNodes?: readonly string[];
@@ -45,6 +55,16 @@ export {
   type SurfaceMapChannel,
   type SurfaceMaterialSource,
   type SurfaceSourceRecord,
+};
+export {
+  buildPlayAssetCacheKey,
+  canonicalizePlayAssetUrl,
+  createPlayAssetCache,
+  getDefaultPlayAssetCache,
+  resetDefaultPlayAssetCache,
+  type GlbAssetLease,
+  type PlayAssetCache,
+  type PlayAssetCacheStats,
 };
 
 export type ActorLoadStatus = "loading" | "loaded" | "fallback";
@@ -215,6 +235,9 @@ export interface LoadActorWithContractOptions {
   readonly glbUrl: string;
   readonly contractUrl?: string;
   readonly contract?: ActorContract;
+  readonly expectedSha256?: string;
+  /** Optional ref-counted GLB asset cache; defaults to the shared in-game cache. Pass `false` to bypass caching. */
+  readonly assetCache?: PlayAssetCache | false;
   readonly fallbackBuilder?: () => {
     root: THREE.Group;
     sockets?: Record<string, THREE.Object3D>;
@@ -506,6 +529,7 @@ export function loadActorWithContract(opts: LoadActorWithContractOptions): {
       : 8_000);
 
     let preparedScenes: readonly THREE.Object3D[] = [];
+    let acquiredLease: GlbAssetLease | null = null;
     try {
       let contract = suppliedContract;
       if (!contract && opts.contractUrl) {
@@ -515,25 +539,53 @@ export function loadActorWithContract(opts: LoadActorWithContractOptions): {
       }
 
       if (controller.signal.aborted) return;
-      const loader = createConfiguredGltfLoader({
-        meshopt: opts.meshopt ?? true,
-        draco: opts.draco ?? true,
-      });
-      const gltf = await loadConfiguredGlb(loader, opts.glbUrl, controller.signal);
-      preparedScenes = [...new Set([gltf.scene, ...gltf.scenes])];
-      if (controller.signal.aborted) return;
+      const meshopt = opts.meshopt ?? true;
+      const draco = opts.draco ?? true;
+      const isOpaqueLoaderOverride =
+        GLTFLoader.prototype.loadAsync !== defaultGltf.loadAsync ||
+        GLTFLoader.prototype.load !== defaultGltf.load;
+
+      let inner: THREE.Object3D;
+      let loadedAnimations: THREE.AnimationClip[];
+
+      if (opts.assetCache !== false && !isOpaqueLoaderOverride) {
+        const cache = opts.assetCache ?? getDefaultPlayAssetCache();
+        acquiredLease = await cache.acquireGlb({
+          url: opts.glbUrl,
+          ...(opts.expectedSha256 ? { expectedSha256: opts.expectedSha256 } : {}),
+          meshopt,
+          draco,
+          surfaceEvidence: true,
+          signal: controller.signal,
+          load: (internalSignal) => {
+            const loader = createConfiguredGltfLoader({ meshopt, draco });
+            return loadConfiguredGlb(loader, opts.glbUrl, internalSignal, opts.expectedSha256);
+          },
+        });
+        if (controller.signal.aborted) return;
+        inner = acquiredLease.scene;
+        loadedAnimations = [...acquiredLease.animations];
+      } else {
+        const loader = createConfiguredGltfLoader({ meshopt, draco });
+        const gltf = await loadConfiguredGlb(loader, opts.glbUrl, controller.signal, opts.expectedSha256);
+        preparedScenes = [...new Set([gltf.scene, ...gltf.scenes])];
+        if (controller.signal.aborted) return;
+        inner = gltf.scene;
+        inner.traverse((obj) => {
+          const nodeIndex = gltf.parser?.associations?.get(obj)?.nodes;
+          if (nodeIndex !== undefined) {
+            obj.userData.pressmakeGlbNodeIndex = nodeIndex;
+            const nodeName: unknown = gltf.parser?.json?.nodes?.[nodeIndex]?.name;
+            if (typeof nodeName === "string") obj.userData.pressmakeGlbNodeName = nodeName;
+          }
+        });
+        loadedAnimations = Array.isArray(gltf.animations) ? [...gltf.animations] : [];
+      }
 
       const modelRoot = new THREE.Group();
       modelRoot.name = "pressmake_actor_root";
       modelRoot.rotation.y = THREE.MathUtils.degToRad((contract?.facingYawDeg ?? 0) % 360);
-      const inner = gltf.scene;
       inner.traverse((obj) => {
-        const nodeIndex = gltf.parser.associations?.get(obj)?.nodes;
-        if (nodeIndex !== undefined) {
-          obj.userData.pressmakeGlbNodeIndex = nodeIndex;
-          const nodeName: unknown = gltf.parser.json?.nodes?.[nodeIndex]?.name;
-          if (typeof nodeName === "string") obj.userData.pressmakeGlbNodeName = nodeName;
-        }
         const mesh = obj as THREE.Mesh;
         if (mesh.isMesh) {
           mesh.castShadow = opts.castShadow ?? true;
@@ -554,6 +606,18 @@ export function loadActorWithContract(opts: LoadActorWithContractOptions): {
         modelRoot.position.y = reconciledContract.pivotOffsetY;
       }
       const root = poseController?.root ?? modelRoot;
+      const leaseForAsset = acquiredLease;
+      const disposeLoadedAsset = leaseForAsset
+        ? (() => {
+            let released = false;
+            return () => {
+              if (released) return;
+              released = true;
+              leaseForAsset.release();
+            };
+          })()
+        : disposeOnce([root, ...preparedScenes]);
+
       const nextState: LoadedGlbAsset = {
         root,
         status: "loaded",
@@ -561,19 +625,25 @@ export function loadActorWithContract(opts: LoadActorWithContractOptions): {
         boneCount: poseController ? Math.max(boneCount, poseController.bones.size) : boneCount,
         poseController,
         contract: reconciledContract,
-        animations: Array.isArray(gltf.animations) ? [...gltf.animations] : [],
-        dispose: disposeOnce([root, ...preparedScenes]),
+        animations: loadedAnimations,
+        dispose: disposeLoadedAsset,
       };
       const previous = activeState;
       container.remove(fallbackRoot);
       container.add(root);
       activeState = nextState;
       preparedScenes = [];
+      acquiredLease = null;
       previous.dispose();
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     } finally {
-      try { disposeObjectTrees(preparedScenes); } finally { settle(); }
+      try {
+        acquiredLease?.release();
+        disposeObjectTrees(preparedScenes);
+      } finally {
+        settle();
+      }
     }
   })().catch(settle);
 

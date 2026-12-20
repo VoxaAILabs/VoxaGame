@@ -36,6 +36,7 @@ interface View {
     meta?: { documentRevision?: number; operationId?: string; applyPolicy?: "live" | "next_restart" },
   ): LiveArtRecipePatchResponse | null;
   dispose(): void;
+  readonly canvas: HTMLCanvasElement;
   readonly ready: Promise<void>;
   readonly renderer: string;
 }
@@ -129,6 +130,7 @@ function canvasFallback(stage: HTMLElement, canvas: HTMLCanvasElement): View {
   window.addEventListener("resize",resize);
   resize();
   return {
+    canvas,
     renderer:"canvas2d",
     ready:Promise.resolve(),
     reset(){seconds=0;},
@@ -276,6 +278,7 @@ export function createView(stage: HTMLElement): View {
   }
 
   return {
+    canvas,
     renderer:"webgl2",
     ready:capys.ready,
     reset(){ seconds=0; sinceIdle=0; sinceBow=0; water.reset(); scenery.reset(); skiff.reset(); splashes.reset(); capys.reset(); previousModes.length=0; fresh=true; },
@@ -291,6 +294,13 @@ export function createView(stage: HTMLElement): View {
       splashes.dispose();
       water.dispose();
       reflection?.dispose();
+      scene.traverse((obj) => {
+        const mesh = obj as T.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        if (mesh.material) {
+          for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) m.dispose();
+        }
+      });
       renderer.dispose();
     },
     getArtRecipeDescriptor(sceneId) {

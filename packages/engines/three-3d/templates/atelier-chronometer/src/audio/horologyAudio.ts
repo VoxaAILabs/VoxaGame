@@ -24,6 +24,7 @@ export interface HorologyAudioEngine {
   unlock(): void;
   setEnabled(enabled: boolean): void;
   isEnabled(): boolean;
+  getAudioContext(): AudioContext | null;
   setResonance(resonance: number): void;
   playEscapementTick(isTock: boolean, speed: number): void;
   playWindRatchet(intensity: number, dir: number): void;
@@ -157,16 +158,20 @@ export function createHorologyAudio(): HorologyAudioEngine {
 
   return {
     unlock() {
+      if (!enabled) return;
       ensureContext();
     },
     setEnabled(next: boolean) {
       enabled = next;
-      if (next) ensureContext();
       if (ctx && masterGain) {
         masterGain.gain.setTargetAtTime(enabled ? 0.56 : 0, ctx.currentTime, 0.03);
       }
+      if (!enabled && ctx && ctx.state === "running") {
+        void ctx.suspend().catch(() => {});
+      }
     },
     isEnabled: () => enabled,
+    getAudioContext: () => ctx,
     setResonance(val: number) {
       resonance = Math.max(0, Math.min(1.6, val));
     },

@@ -1,7 +1,18 @@
 import * as THREE from "three";
 import * as SkeletonUtils from "three/addons/utils/SkeletonUtils.js";
-import { loadActorWithContract } from "./actor-loader.js";
+import { loadActorWithContract, type PlayAssetCache } from "./actor-loader.js";
+import {
+  createStagedKartRacerSlot,
+  type StagedKartRacerSlot,
+  type StagedKartRacerSlotOptions,
+} from "./play-resources/index.js";
 import { resolveIndexedHumanoid52BonesInObject3D } from "./voxa-humanoid-three.js";
+
+export {
+  createStagedKartRacerSlot,
+  type StagedKartRacerSlot,
+  type StagedKartRacerSlotOptions,
+};
 import {
   createHeroPresentation,
   type HeroPresentationHandle,
@@ -600,6 +611,8 @@ export interface KartFleetRacerOptions extends Pick<HeroPresentationOptions,
   /** Skinned + animated GLB driver driven by an AnimationClip. */
   readonly animatedDriver?: AnimatedKartDriverFit;
   readonly signal?: AbortSignal;
+  /** Optional ref-counted asset cache for coalescing concurrent kart/driver GLB loads. */
+  readonly assetCache?: PlayAssetCache | false;
   /** Optional visual-only shell. `bodyUrl` supplies the axle/seat donor, not a second visible body. */
   readonly shell?: {
     readonly glbUrl: string;
@@ -655,10 +668,20 @@ export async function loadKartFleetRacer(
     throw new Error("Kart driver cannot specify both posedDriver and animatedDriver");
   }
   if (options.animatedDriver) validateAnimatedKartDriverFit(options.animatedDriver);
-  const body = loadActorWithContract({ glbUrl: options.bodyUrl, bindHumanoidPose: false,
-    ...(options.contract ? { contract: options.contract } : {}) });
-  const driver = loadActorWithContract({ glbUrl: options.driverUrl, bindHumanoidPose: false });
-  const replacement = options.shell ? loadActorWithContract({ glbUrl: options.shell.glbUrl, bindHumanoidPose: false }) : undefined;
+  const sharedOpts = {
+    bindHumanoidPose: false,
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.assetCache !== undefined ? { assetCache: options.assetCache } : {}),
+  };
+  const body = loadActorWithContract({
+    glbUrl: options.bodyUrl,
+    ...sharedOpts,
+    ...(options.contract ? { contract: options.contract } : {}),
+  });
+  const driver = loadActorWithContract({ glbUrl: options.driverUrl, ...sharedOpts });
+  const replacement = options.shell
+    ? loadActorWithContract({ glbUrl: options.shell.glbUrl, ...sharedOpts })
+    : undefined;
   let restoreDonor: (() => void) | undefined;
   let presentation: HeroPresentationHandle | undefined;
   let posedRoot: THREE.Group | undefined;

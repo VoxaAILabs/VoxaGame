@@ -269,6 +269,8 @@ export class GateRushScene extends Phaser.Scene {
 
   private heroLoaded = false;
   private sceneReady = false;
+  private externalPaused = false;
+  private skipNextDelta = false;
   private selectedObjectId: string | null = null;
   private accumMs = 0;
   private renderTime = 0;
@@ -712,7 +714,20 @@ export class GateRushScene extends Phaser.Scene {
     };
   }
 
+  setExternalPaused(paused: boolean): void {
+    this.externalPaused = paused;
+    this.accumMs = 0;
+    if (!paused) {
+      this.skipNextDelta = true;
+    }
+  }
+
   update(_time: number, delta: number): void {
+    if (this.externalPaused) return;
+    if (this.skipNextDelta) {
+      this.skipNextDelta = false;
+      delta = 0;
+    }
     const clampedMs = Math.min(delta, 50);
     const renderDt = clampedMs / 1000;
     this.renderTime += renderDt;

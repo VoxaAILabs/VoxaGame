@@ -494,6 +494,8 @@ export class PixelDashScene extends Phaser.Scene {
   private pixelArtBaked = false;
   private heroLoaded = false;
   private sceneReady = false;
+  private externalPaused = false;
+  private skipNextDelta = false;
   private selectedObjectId: string | null = null;
   private scarfColorHex = 0xd92638;
   private trailGlowEnabled = true;
@@ -1221,7 +1223,20 @@ export class PixelDashScene extends Phaser.Scene {
     });
   }
 
+  setExternalPaused(paused: boolean): void {
+    this.externalPaused = paused;
+    this.accumMs = 0;
+    if (!paused) {
+      this.skipNextDelta = true;
+    }
+  }
+
   update(_time: number, delta: number): void {
+    if (this.externalPaused) return;
+    if (this.skipNextDelta) {
+      this.skipNextDelta = false;
+      delta = 0;
+    }
     const clamped = Math.min(delta, 50);
     const frameDtSec = clamped / 1000;
     this.lastFrameDtSec = frameDtSec;
