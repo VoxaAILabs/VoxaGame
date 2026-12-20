@@ -3,17 +3,20 @@ import { GLTFLoader, type GLTF } from "three/addons/loaders/GLTFLoader.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cloneAnimatedKartDriver,
+  createStagedKartRacerSlot,
   fitAnimatedKartDriver,
   fitPosedKartDriver,
   inspectKartFleetPair,
   loadKartFleetRacer,
   mountKartShell,
 } from "./kart-fleet-art.js";
+import { createPlayAssetCache, resetDefaultPlayAssetCache } from "./actor-loader.js";
 
 import { mountSeatedDriver } from "./hero-presentation.js";
 import { VOXA_HUMANOID_52_EXPECTED_PARENT } from "./voxa-humanoid-skeleton.js";
 
 afterEach(() => {
+  resetDefaultPlayAssetCache();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -655,5 +658,169 @@ describe("skinned animated GLB kart driver support", () => {
     expect(fitted.pelvisBone?.name).toBe("bone_0");
     expect(fitted.clip.name).toBe("drive");
     fitted.dispose();
+  });
+
+  it("coalesces concurrent 4-racer fleet loads to 1 fetch per unique GLB with independent animations and refcounted teardown", async () => {
+    vi.stubGlobal("window", { location: { href: "https://g-racer0000001.bigsmart.cc/index.html" } });
+
+    const mantaBody = buildKartBodyFixture().body;
+    const dartBody = buildKartBodyFixture().body;
+    const novaDriver = buildSkinnedTPoseDriverFixture();
+    const aceDriver = buildSkinnedTPoseDriverFixture();
+
+    const mantaGeos = new Set<THREE.BufferGeometry>();
+    mantaBody.traverse((o) => { if ((o as THREE.Mesh).geometry) mantaGeos.add((o as THREE.Mesh).geometry); });
+    const mantaGeoSpies = [...mantaGeos].map((g) => vi.spyOn(g, "dispose"));
+    const novaGeoDisposeSpy = vi.spyOn(novaDriver.skinnedMesh.geometry, "dispose");
+
+    const urlBytes = (tag: string) => new TextEncoder().encode(tag).buffer;
+    const fetchCounts = new Map<string, number>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        fetchCounts.set(url, (fetchCounts.get(url) ?? 0) + 1);
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => urlBytes(url),
+        } as unknown as Response;
+      }),
+    );
+
+    vi.spyOn(GLTFLoader.prototype, "parseAsync").mockImplementation(async (bytes: ArrayBuffer) => {
+      const tag = new TextDecoder().decode(bytes);
+      const makeGltf = (scene: THREE.Group, animations: THREE.AnimationClip[] = []): GLTF => ({
+        scene,
+        scenes: [scene],
+        animations,
+        cameras: [],
+        asset: { version: "2.0" },
+        parser: {} as GLTF["parser"],
+        userData: {},
+      });
+      if (tag.includes("kart_manta")) return makeGltf(mantaBody);
+      if (tag.includes("kart_dart")) return makeGltf(dartBody);
+      if (tag.includes("driver_nova")) return makeGltf(novaDriver.root, [novaDriver.drivingClip]);
+      return makeGltf(aceDriver.root, [aceDriver.drivingClip]);
+    });
+
+    const scene = new THREE.Scene();
+    const cache = createPlayAssetCache();
+
+    // Mirror toy-warehouse-night-race's 3 rivals sharing kart_manta.glb (rivals 1 & 3) and driver_nova.glb (rivals 1 & 2)!
+    const [rival1, rival2, rival3] = await Promise.all([
+      loadKartFleetRacer(scene, {
+        bodyUrl: "./assets/kart_manta.glb",
+        driverUrl: "./assets/driver_nova.glb",
+        objectId: "rival-1",
+        role: "rival",
+        outline: false,
+        vehicleLights: false,
+        assetCache: cache,
+        animatedDriver: { seatedHeightMeters: 0.95, pelvisBoneHint: "Hips" },
+      }),
+      loadKartFleetRacer(scene, {
+        bodyUrl: "./assets/kart_dart.glb",
+        driverUrl: "./assets/driver_nova.glb",
+        objectId: "rival-2",
+        role: "rival",
+        outline: false,
+        vehicleLights: false,
+        assetCache: cache,
+        animatedDriver: { seatedHeightMeters: 0.95, pelvisBoneHint: "Hips" },
+      }),
+      loadKartFleetRacer(scene, {
+        bodyUrl: "./assets/kart_manta.glb",
+        driverUrl: "./assets/driver_ace.glb",
+        objectId: "rival-3",
+        role: "rival",
+        outline: false,
+        vehicleLights: false,
+        assetCache: cache,
+        animatedDriver: { seatedHeightMeters: 0.95, pelvisBoneHint: "Hips" },
+      }),
+    ]);
+
+    // Exactly ONE HTTP fetch per unique GLB (zero duplicate kart_manta.glb or driver_nova.glb fetches!).
+    expect(fetchCounts.get("./assets/kart_manta.glb")).toBe(1);
+    expect(fetchCounts.get("./assets/driver_nova.glb")).toBe(1);
+    expect(fetchCounts.get("./assets/kart_dart.glb")).toBe(1);
+    expect(fetchCounts.get("./assets/driver_ace.glb")).toBe(1);
+    expect(cache.getStats().totalFetches).toBe(4);
+    expect(cache.getStats().coalescedHits).toBe(2);
+
+    // Rival 1 and Rival 2 share driver_nova.glb geometry, yet animate completely independently!
+    rival1.setMotion({ dt: 0.05, speed: 12, steer: 0.4, slip: 0, brake: 0, boost: 0 });
+    for (let i = 0; i < 6; i++) {
+      rival2.setMotion({ dt: 0.08, speed: 24, steer: -0.6, slip: 0, brake: 0, boost: 0 });
+    }
+    const arm1 = rival1.root.getObjectByName("Arm_R")!;
+    const arm2 = rival2.root.getObjectByName("Arm_R")!;
+    expect(arm1).not.toBe(arm2);
+    expect(arm1.quaternion.angleTo(arm2.quaternion)).toBeGreaterThan(0.3);
+
+    // Disposing rival1 keeps kart_manta & driver_nova shared geometries alive for rival2 and rival3.
+    rival1.dispose();
+    expect(novaGeoDisposeSpy).not.toHaveBeenCalled();
+    for (const spy of mantaGeoSpies) expect(spy).not.toHaveBeenCalled();
+
+    // Disposing rival2 frees driver_nova (refcount -> 0), while kart_manta stays alive for rival3.
+    rival2.dispose();
+    expect(novaGeoDisposeSpy).toHaveBeenCalledTimes(1);
+    for (const spy of mantaGeoSpies) expect(spy).not.toHaveBeenCalled();
+
+    // Disposing rival3 frees kart_manta (refcount -> 0) and empties the cache completely!
+    rival3.dispose();
+    for (const spy of mantaGeoSpies) expect(spy).toHaveBeenCalledTimes(1);
+    expect(cache.getStats().activeLeases).toBe(0);
+    expect(cache.getStats().entryCount).toBe(0);
+    expect(scene.children).toHaveLength(0);
+  });
+
+  it("stages rival karts with instant stand-ins and seamlessly upgrades or disposes on abort", async () => {
+    const scene = new THREE.Scene();
+    const slot = createStagedKartRacerSlot(scene, { objectId: "rival-staged", accentColor: "#ff6b6b" });
+    expect(slot.upgraded).toBe(false);
+    expect(scene.children).toContain(slot.root);
+
+    // Stand-in responds immediately to physics motion before full GLB arrives.
+    slot.setMotion({ dt: 0.05, speed: 20, steer: 0.5, slip: 0, brake: 0, boost: 0 });
+
+    const upgradeRoot = new THREE.Group();
+    const upgradeDispose = vi.fn();
+    const upgradeMotion = vi.fn();
+    const fakeHandle = {
+      root: upgradeRoot,
+      body: upgradeRoot,
+      setMotion: upgradeMotion,
+      dispose: upgradeDispose,
+    } as unknown as Awaited<ReturnType<typeof loadKartFleetRacer>>;
+
+    const upgraded = await slot.upgradeWith(Promise.resolve(fakeHandle));
+    expect(upgraded).toBe(fakeHandle);
+    expect(slot.upgraded).toBe(true);
+    expect(upgradeRoot.parent).toBe(slot.body);
+    expect(upgradeMotion).toHaveBeenCalled();
+
+    slot.dispose();
+    expect(upgradeDispose).toHaveBeenCalledTimes(1);
+    expect(scene.children).not.toContain(slot.root);
+
+    // Late-arriving upgrade after slot.dispose() is immediately disposed with zero leak.
+    const slot2 = createStagedKartRacerSlot(scene, { objectId: "rival-aborted" });
+    let resolveLate!: (h: Awaited<ReturnType<typeof loadKartFleetRacer>>) => void;
+    const lateDispose = vi.fn();
+    const latePromise = slot2.upgradeWith(
+      new Promise((resolve) => { resolveLate = resolve; }),
+    );
+    slot2.dispose();
+    resolveLate({
+      root: new THREE.Group(),
+      body: new THREE.Group(),
+      setMotion: vi.fn(),
+      dispose: lateDispose,
+    } as unknown as Awaited<ReturnType<typeof loadKartFleetRacer>>);
+    expect(await latePromise).toBeNull();
+    expect(lateDispose).toHaveBeenCalledTimes(1);
   });
 });

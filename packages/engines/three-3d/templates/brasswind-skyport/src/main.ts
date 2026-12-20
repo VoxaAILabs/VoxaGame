@@ -1,5 +1,10 @@
 import * as THREE from "three";
 import { createFixedStepPresentation, lerpPresentationAngle, lerpPresentationValue } from "@pressmake/game-sdk";
+import {
+  createVoxaPlayRuntime,
+  loseCanvasWebGLContext,
+  type PlayDeclarations,
+} from "@pressmake/game-sdk/voxa-play";
 import { SkyportSoundEngine } from "./audio/soundEngine.ts";
 import configData from "./config.json";
 import { normalizeLocale, resolveInitialLocale, subscribeLocaleChange, type Locale } from "./locale.ts";
@@ -402,8 +407,9 @@ const hud = new SkyportHud(resolveInitialLocale(), {
     else cycleCameraMode();
   },
   onToggleMute: () => {
-    sound.unlock();
-    return sound.toggleMute();
+    const nextMuted = !sound.isMuted();
+    void voxaPlay.audio.setMuted(nextMuted);
+    return nextMuted;
   },
   onToggleLocale: () => {
     sound.unlock();
@@ -694,11 +700,12 @@ function resetRun(seed = state.seed, autoPlay = false, mode = state.mode): void 
 }
 
 function startGame(): void {
-  sound.unlock();
+  if (!voxaPlay.audio.muted) sound.unlock();
   sound.playUiClick();
   if (state.phase === "menu" || state.phase === "cleared" || state.phase === "failed") {
     resetRun(state.seed, true, state.mode);
     updateCamera(FIXED_DT, true);
+    voxaPlay.notifyStarted();
   } else if (state.phase === "paused") {
     state.phase = "playing";
   }
@@ -1456,6 +1463,7 @@ function updateCamera(dt: number, snap = false): void {
 // KEYBOARD & POINTER LISTENERS (1/2/3 INSTANT TRI-MODE + TAB CABIN + BELL/WHISTLE)
 // ============================================================================
 window.addEventListener("keydown", (ev) => {
+  if (externalPaused || isTornDown) return;
   if (ev.metaKey || ev.ctrlKey) return;
   const code = ev.code;
   if (code === "Space" || code === "Tab" || code.startsWith("Arrow")) ev.preventDefault();
@@ -1746,6 +1754,8 @@ function renderOnce(pose: SkyportPresentationPose = capturePresentationPose()): 
   tmpGoalPos.set(wp.x, wp.y, wp.z);
   const glowPower = 0.44 + (state.isBoosting ? 0.92 : 0);
   skyRenderer.renderFrame(pose.worldTime, tmpGlowPos, glowPower, tmpGoalPos, boostPulse);
+  voxaPlay.afterRenderFrame(canvas);
+  voxaPlay.notifyFirstFrame(canvas?.clientWidth || window.innerWidth, canvas?.clientHeight || window.innerHeight, canvas);
 }
 
 const pressmakeHook = {
@@ -1849,22 +1859,116 @@ const cleanupBridge = initDormantPreviewBridge({
 // ============================================================================
 // MAIN RAF LOOP WITH FIXED-TIMESTEP SIMULATION & ADAPTIVE RESOLUTION HYGIENE
 // ============================================================================
-skyRenderer.resize(window.innerWidth, window.innerHeight);
-resetRun(DEFAULT_SEED, false, "relay");
-updateCamera(FIXED_DT, true);
-renderOnce();
+const launchParams = new URLSearchParams(window.location.search);
+const isEmbeddedPlay =
+  window.parent !== window ||
+  launchParams.has("voxa_mount_id") ||
+  launchParams.has("voxa_challenge") ||
+  launchParams.has("voxa_release_id") ||
+  launchParams.has("voxa_build_id");
 
-let lastMs = 0;
+const VOXA_PLAY_DECLARATIONS: PlayDeclarations = {
+  viewportMode: "responsive",
+  minViewport: { width: 360, height: 640 },
+  safeArea: true,
+  fit: "contain",
+  inputCapabilities: [
+    { devices: ["touch"], touchPoints: 2, gestures: ["tap", "drag", "hold"] },
+    { devices: ["keyboard", "pointer"], touchPoints: 0, gestures: [] },
+  ],
+  graphics: { backend: "webgl2", memoryRisk: "medium" },
+  audio: { required: false, supportsMute: true },
+  requiredFeatures: [],
+  lifecycle: { version: 1, pause: true, resume: true, teardown: true, timeoutMs: 5000 },
+  replay: { mode: "native" },
+  experience: {
+    start: "Tap Launch Skyport on the title screen",
+    coreAction: "Steer the brass bike, steam sky-train, or gliding skiff through skyport routes",
+    observableResult: "Vehicle speed, heading, deliveries, and vistas respond dynamically",
+    restart: "Tap Restart to reset the skyport run",
+  },
+};
+
 let accum = 0;
 let fpsFrames = 0;
 let fpsElapsed = 0;
 let rafId = 0;
+let externalPaused = false;
+let isTornDown = false;
+let notifiedTerminalPhase: "cleared" | "failed" | null = null;
+
+const voxaPlay = createVoxaPlayRuntime({
+  declarations: VOXA_PLAY_DECLARATIONS,
+  canvas,
+  audio: {
+    hasAudio: true,
+    initialMuted: isEmbeddedPlay,
+    getAudioContext: () => sound.getAudioContext(),
+    onMuteChange: (muted) => {
+      sound.setMuted(muted);
+      hud.setMutedState(muted);
+    },
+    onUnlockInGesture: () => {
+      sound.unlock();
+      return sound.getAudioContext()?.state === "running";
+    },
+    onSuspend: () => sound.suspend(),
+    onClose: () => sound.dispose(),
+  },
+  hooks: {
+    onStart: (mode) => {
+      if (mode === "instant" && state.phase === "menu") {
+        startGame();
+        return { started: true };
+      }
+    },
+    onPause: () => {
+      externalPaused = true;
+      accum = 0;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    },
+    onResume: () => {
+      if (isTornDown) return;
+      externalPaused = false;
+      accum = 0;
+      presentation.reset(capturePresentationPose());
+      if (!rafId) rafId = requestAnimationFrame(frame);
+    },
+    onClearInputs: clearAllInputs,
+    onReplay: () => {
+      notifiedTerminalPhase = null;
+      restartGame(state.seed, true);
+    },
+    onTeardown: () => {
+      isTornDown = true;
+      externalPaused = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      cleanupBridge();
+      unsubLocale();
+      sound.dispose();
+      loseCanvasWebGLContext(canvas);
+      skyRenderer.dispose();
+    },
+  },
+});
+
+skyRenderer.resize(window.innerWidth, window.innerHeight);
+resetRun(DEFAULT_SEED, false, "relay");
+updateCamera(FIXED_DT, true);
+renderOnce();
+voxaPlay.notifyInputReady();
 
 function frame(nowMs: number): void {
-  const dt = lastMs > 0 ? Math.min(0.06, (nowMs - lastMs) / 1000) : FIXED_DT;
-  lastMs = nowMs;
+  if (isTornDown || externalPaused) return;
+  const dt = voxaPlay.stepClock(nowMs, 0.06);
 
-  if (automaticStep) {
+  if (automaticStep && dt > 0) {
     accum += dt;
     while (accum >= FIXED_DT) {
       stepSimulation(FIXED_DT);
@@ -1876,23 +1980,31 @@ function frame(nowMs: number): void {
     sound.update(dt, ap.speed, state.isBoosting, state.phase === "playing", state.activeVehicle);
     updateCamera(dt, false);
     syncHudNow();
+    if ((state.phase === "cleared" || state.phase === "failed") && notifiedTerminalPhase !== state.phase) {
+      notifiedTerminalPhase = state.phase;
+      voxaPlay.notifyGameOver();
+    } else if (state.phase === "playing") {
+      notifiedTerminalPhase = null;
+    }
   }
 
   const pose = automaticStep ? presentation.sample(accum, FIXED_DT) : capturePresentationPose();
   renderOnce(pose);
 
-  fpsFrames++;
-  fpsElapsed += dt;
-  if (fpsElapsed >= 2.5) {
-    const fps = fpsFrames / fpsElapsed;
-    const curDensity = skyRenderer.getDensity();
-    if (fps < 36 && curDensity > 0.72) {
-      skyRenderer.setDensity(curDensity - 0.1, window.innerWidth, window.innerHeight);
-    } else if (fps > 54 && curDensity < 1.0) {
-      skyRenderer.setDensity(curDensity + 0.06, window.innerWidth, window.innerHeight);
+  if (dt > 0) {
+    fpsFrames++;
+    fpsElapsed += dt;
+    if (fpsElapsed >= 2.5) {
+      const fps = fpsFrames / fpsElapsed;
+      const curDensity = skyRenderer.getDensity();
+      if (fps < 36 && curDensity > 0.72) {
+        skyRenderer.setDensity(curDensity - 0.1, window.innerWidth, window.innerHeight);
+      } else if (fps > 54 && curDensity < 1.0) {
+        skyRenderer.setDensity(curDensity + 0.06, window.innerWidth, window.innerHeight);
+      }
+      fpsFrames = 0;
+      fpsElapsed = 0;
     }
-    fpsFrames = 0;
-    fpsElapsed = 0;
   }
 
   rafId = requestAnimationFrame(frame);
@@ -1900,10 +2012,7 @@ function frame(nowMs: number): void {
 
 rafId = requestAnimationFrame(frame);
 
-window.addEventListener("pagehide", () => {
-  cancelAnimationFrame(rafId);
-  cleanupBridge();
-  unsubLocale();
-  sound.suspend();
-  skyRenderer.dispose();
+window.addEventListener("pagehide", (event) => {
+  if (event.persisted) return;
+  voxaPlay.dispose();
 });

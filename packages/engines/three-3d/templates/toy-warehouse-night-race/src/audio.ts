@@ -126,11 +126,45 @@ export function createArcadeAudio(bus: ContactBus, playerObjectId: string) {
   }
 
   function unlock() {
+    if (muted) return;
     layered.unlock();
     const c = ensureSynth();
     if (c && c.state !== "closed") {
       void c.resume().catch(() => {});
     }
+  }
+
+  function suspend() {
+    layered.updateContinuous({
+      speed: 0,
+      carveIntensity: 0,
+      boosting: false,
+      grounded: true,
+      surface: "asphalt",
+    });
+    if (ctx && engineGain && driftGain) {
+      engineGain.gain.setValueAtTime(0, ctx.currentTime);
+      driftGain.gain.setValueAtTime(0, ctx.currentTime);
+    }
+    if (ctx && ctx.state === "running") {
+      void ctx.suspend().catch(() => {});
+    }
+  }
+
+  function dispose() {
+    suspend();
+    if (ctx && ctx.state !== "closed") {
+      void ctx.close().catch(() => {});
+    }
+    ctx = null;
+    master = null;
+    engineOscA = null;
+    engineOscB = null;
+    engineFilter = null;
+    engineGain = null;
+    driftGain = null;
+    driftFilter = null;
+    layered.dispose();
   }
 
   function setMuted(next: boolean) {
@@ -286,6 +320,9 @@ export function createArcadeAudio(bus: ContactBus, playerObjectId: string) {
 
   return {
     unlock,
+    suspend,
+    dispose,
+    getAudioContext: () => ctx,
     setMuted,
     updateContinuous,
     playCountdown,

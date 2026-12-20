@@ -93,6 +93,23 @@ export class GateAudio {
     }
   }
 
+  getAudioContext(): AudioContext | null {
+    return this.rawCtx;
+  }
+
+  close(): void {
+    this.suspendAll();
+    try {
+      if (this.rawCtx && this.rawCtx.state !== "closed") {
+        void this.rawCtx.close().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+    this.rawCtx = null;
+    this.poolsRegistered = false;
+  }
+
   setMuted(muted: boolean): void {
     this.director.setMuted(muted);
   }

@@ -319,6 +319,14 @@ export class SkyportHud {
     this.controlsHint.classList.remove("faded");
   }
 
+  public setMutedState(muted: boolean): void {
+    const label = muted ? "×" : "♪";
+    this.btnMute.setAttribute("aria-pressed", String(muted));
+    this.btnMute.textContent = label;
+    this.btnTitleMute.setAttribute("aria-pressed", String(muted));
+    this.btnTitleMute.textContent = label;
+  }
+
   public sync(
     state: RunState,
     _activePier: PierDef,
