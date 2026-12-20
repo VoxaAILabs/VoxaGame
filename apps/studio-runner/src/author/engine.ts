@@ -169,9 +169,12 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       brief, parentRevision: job.baseRevision, engine: checkpoint.manifest.engine, recent: checkpoint.history, task,
       ...(checkpoint.manifest.engine === "three-3d" ? { runtime: [
         "If the starter uses mountOriginalThreeGame, retain its VoxaPlay hooks, bridge, title and start flow in src/main.ts.",
+        "For the first playtest, implement one complete scene in a few small modules. Patch the sample actions and callbacks in place.",
+        "Keep the starter declarations and lifecycle wiring unless requirements change. The runtime already handles rendering, resize and replay.",
         "Use import * as THREE from 'three'. In onInit(ctx) add your world to ctx.scene and position ctx.camera before the first frame.",
         "Use onFixedStep(ctx, dt, elapsed) for gameplay in seconds, onFrame(ctx, dt, elapsed) for visuals and onReset(ctx, seed) for replay.",
         "Use ctx.phase, ctx.setStatusText(text), ctx.isTouchActionActive(id) and getState() returning {metrics} for live feedback.",
+        "Finish with ctx.setPhase(won ? 'cleared' : 'failed', {title, subtitle}). Use ctx.isMuted() for scene audio and play.audio.muted for VoxaPlayClientRuntime.",
       ] } : {}),
       availableMedia: policy.allowExternalAssets ? Object.keys(policy.media) : [],
       tuningFiles: policy.source.tuningFiles,

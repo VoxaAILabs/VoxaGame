@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { mediaAdapter, runAuthorLease, type AuthorTool, type TextDeployment } from "../../src/author/index.js";
+import { digest, mediaAdapter, runAuthorLease, type AuthorTool, type TextDeployment } from "../../src/author/index.js";
 import { deployment, harness, pin, play, secret, signal, stream, write } from "./support.js";
 
 const read = { name: "read_file", path: write.path } as const;
@@ -299,4 +299,19 @@ it("declines reading a listed lock without accessing its bytes or losing the res
   expect(next).toContain("FILE_NOT_READABLE");
   expect(next).toContain("export const jump = 1;");
   expect(h.commits.filter(c => c.settle)).toHaveLength(2);
+});
+
+it("distinguishes the Three scene controls from the VoxaPlay audio manager in 3D jobs only", async () => {
+  for (const engine of ["three-3d", "phaser-2d"] as const) {
+    const h = harness();
+    const { lease } = h;
+    lease.source.engine = lease.project.engine = lease.policy.source.locks[0]!.engine = engine;
+    if (lease.start.kind === "blank") lease.start.engine = engine;
+    lease.sourceManifestDigest = digest(lease.source);
+    h.commands.push({ name: "request_decision", question: "Which difficulty?" });
+    expect((await runAuthorLease(h.launcher, h.runtime(), h.snapshot())).stage).toBe("waiting_decision");
+    for (const hint of ["ctx.isMuted()", "play.audio.muted", "mountOriginalThreeGame"]) {
+      expect(h.requests[0]!.body.includes(hint)).toBe(engine === "three-3d");
+    }
+  }
 });
