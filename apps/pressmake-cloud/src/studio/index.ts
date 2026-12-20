@@ -1,5 +1,5 @@
 import {
-  StudioAccountSchema, StudioForkRequestSchema, WEB_STUDIO_ROUTES, buildPortalResponseHeaders, buildStudioPreviewOrigin,
+  StudioAccountSchema, StudioForkRequestSchema, WEB_STUDIO_ROUTES, buildPortalResponseHeaders,
 } from "@pressmake/cloud-contract";
 import { jsonFail, jsonOk, readJsonBody } from "../http-utils.js";
 import { unavailable, type FeatureHandler, type FeatureRequest } from "../feature-routes.js";
@@ -9,10 +9,10 @@ import { id, job, parse, project, projectRow, record, requireStudio, revision, s
 import { progress } from "./progress.js";
 import { cancel, edit, fork, start } from "./commands.js";
 import { build } from "./builds.js";
-import { issuePreview, previewGrant, revoke, saveDiagnostic } from "./preview.js";
+import { issuePreview, previewGrant, previewOrigin, revoke, saveDiagnostic } from "./preview.js";
 import { account, ledger, operation } from "./ledger.js";
 
-export { handleStudioPreview } from "./preview.js";
+export { handleStudioPreview, handlePreviewMount } from "./preview.js";
 export { appendTrustedCheck, sealBuild, validateManagedPublish } from "./builds.js";
 export { claim, heartbeat, commit, reclaimExpired, restoreInputs, type StudioLease } from "./leases.js";
 export { openAccount, reserve, beginSubmission, pendingReconciliation, reconcile, settle, refund } from "./ledger.js";
@@ -137,13 +137,18 @@ export const handleStudioApi: FeatureHandler = async req => {
 
 // Only deployment writes this shell. No user or release path can select it.
 export const handleCreatePortal: FeatureHandler = async ({request, objects, config}) => {
+  const preview = config.previewDomain;
+  if (preview && !previewOrigin(config, "0".repeat(32))) return unavailable(request, 503);
   const key = "studio/portal/index.html";
   const shell = request.method === "HEAD" ? await objects.head(key) : await objects.get(key);
   if (!shell) return unavailable(request, 503);
-  const preview = config.previewDomain;
-  if (preview) buildStudioPreviewOrigin("0".repeat(32), preview, config.origins);
   const body = "text" in shell && typeof shell.text === "function" ? await shell.text() : null;
-  return new Response(body?.replace('id="app"', 'id="app" data-studio="1"') ?? null, {
-    headers: buildPortalResponseHeaders({noindex: true, ...preview ? {sandboxOrigin: "https://*." + preview} : {}}),
+  const attributes = preview ? ' data-preview-domain="' + preview + '" data-preview-host-prefix="' +
+    config.previewHostPrefix + '" data-preview-same-site="' + (config.previewAllowSameSite ? "1" : "0") +
+    '" data-sandbox="' + config.origins.sandboxHostPattern + '"' : "";
+  const sandboxOrigin = config.previewAllowSameSite
+    ? config.origins.portalOrigin + WEB_STUDIO_ROUTES.previewMountPrefix : "https://*." + preview;
+  return new Response(body?.replace('id="app"', 'id="app" data-studio="1"' + attributes) ?? null, {
+    headers: buildPortalResponseHeaders({noindex: true, ...preview ? {sandboxOrigin} : {}}),
   });
 };

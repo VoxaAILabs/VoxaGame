@@ -331,5 +331,6 @@ export function getCloudReportAutoHideThreshold(
 export const WEB_STUDIO_DEFAULTS = { STUDIO_ENABLED: "0", PLAY_FEED_ENABLED: "0" } as const;
 export const WEB_STUDIO_ROUTES = {
   create: "/create", play: "/play", mountPrefix: "/play/mount/",
+  previewMountPrefix: "/create/preview/",
   studioApi: "/api/v1/studio", playApi: "/api/v1/play", runtimePrefix: "/_runtime/",
 } as const;

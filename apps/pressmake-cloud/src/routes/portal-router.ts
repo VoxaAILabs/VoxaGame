@@ -6,7 +6,7 @@
 
 import { featureRequest } from "../feature-routes.js";
 import { handlePlayPortal } from "../play/index.js";
-import { handleCreatePortal } from "../studio/index.js";
+import { handleCreatePortal, handlePreviewMount } from "../studio/index.js";
 import {
   WEB_STUDIO_ROUTES,
   CLOUD_API_ROUTES,
@@ -88,6 +88,9 @@ export async function handlePortalRequest(params: {
   }
   if (config.studioEnabled && pathname === WEB_STUDIO_ROUTES.create) {
     return handleCreatePortal(featureRequest(params));
+  }
+  if (config.studioEnabled && pathname.startsWith(WEB_STUDIO_ROUTES.previewMountPrefix)) {
+    return handlePreviewMount(featureRequest(params));
   }
   if (config.playFeedEnabled) {
     const mount = pathname.startsWith(WEB_STUDIO_ROUTES.mountPrefix)

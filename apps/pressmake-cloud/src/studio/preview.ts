@@ -1,21 +1,33 @@
 import {
   PlayMountConfigSchema, StudioPreviewGrantSchema, buildStudioPreviewOrigin, inferAllowedCloudContentType,
-  permitsStudioPreviewRead, validateSafeRelativeArtifactPath, type StudioPreviewGrant,
+  isStudioPreviewOrigin, permitsStudioPreviewRead, validateSafeRelativeArtifactPath, WEB_STUDIO_ROUTES,
+  type StudioPreviewGrant,
 } from "@pressmake/cloud-contract";
 import { bytesToHex, generateOpaqueId, generateRandomToken, sha256Hex } from "../auth/pkce.js";
-import type { PreviewHandler, FeatureServices } from "../feature-routes.js";
+import type { PreviewHandler, FeatureHandler, FeatureServices } from "../feature-routes.js";
 import { build, buildFileKey } from "./builds.js";
 import { atomic, encode, event, record, requireStudio, sql, type StudioContext } from "./core.js";
 import { store, tenant } from "./sources.js";
 import type { StudioDiagnosticReceipt, StudioFrameCapture } from "./wire.js";
 
+export function previewOrigin(config: FeatureServices["config"], randomHex: string) {
+  if (!config.previewDomain) return null;
+  try {
+    return buildStudioPreviewOrigin(randomHex, config.previewDomain, config.origins, {
+      allowSameSite: config.previewAllowSameSite, hostPrefix: config.previewHostPrefix,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function issuePreview(ctx: StudioContext, config: FeatureServices["config"], buildId: string) {
-  requireStudio(config.previewDomain, "ROUTE_UNAVAILABLE", 503);
+  const origin = previewOrigin(config, bytesToHex(crypto.getRandomValues(new Uint8Array(16))));
+  requireStudio(origin, "ROUTE_UNAVAILABLE", 503);
   const b = await build(ctx, buildId);
   requireStudio(b.status !== "rejected", "PREVIEW_REVOKED", 410);
   const parentOrigin = config.origins.portalOrigin;
-  const host = new URL(buildStudioPreviewOrigin(bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
-    config.previewDomain, config.origins)).host;
+  const host = new URL(origin).host;
   const capability = generateRandomToken();
   const mountId = generateOpaqueId("mount");
   const generation = 1; // Every issue allocates a fresh identity and a fresh origin.
@@ -52,6 +64,37 @@ export async function revoke(ctx: StudioContext, mountId: string, generation: nu
   await atomic(ctx, "PREVIEW_REVOKED", sql(ctx, `UPDATE studio_preview_grants SET revoked_at=COALESCE(revoked_at,?)
     WHERE user_id=? AND mount_id=? AND generation=?`, ctx.now().toISOString(), ctx.ownerId, mountId, generation));
 }
+
+// A CSP host wildcard cannot match part of a label. Give each shared-site mount a
+// scriptless portal document whose child can load only the authenticated grant's origin.
+export const handlePreviewMount: FeatureHandler = async ({url, request, config, authenticate, repository, now}) => {
+  const denied = () => new Response(null, {status: 404, headers: {"cache-control": "no-store"}});
+  const match = /^(mount_[\w-]+)\/([1-9]\d*)$/.exec(url.pathname.slice(WEB_STUDIO_ROUTES.previewMountPrefix.length));
+  if (!config.previewAllowSameSite || !config.previewDomain || url.search || !match ||
+      !Number.isSafeInteger(Number(match[2]))) return denied();
+  const auth = await authenticate();
+  if (auth.kind !== "authenticated") return denied();
+  const grant = await repository.prepare(
+    "SELECT g.host FROM studio_preview_grants g JOIN studio_builds b ON b.build_id=g.build_id " +
+    "WHERE g.mount_id=? AND g.generation=? AND g.user_id=? AND g.parent_origin=? " +
+    "AND g.revoked_at IS NULL AND g.expires_at>? AND b.status<>'rejected'"
+  ).bind(match[1], Number(match[2]), auth.session.user.id, config.origins.portalOrigin, now().toISOString())
+    .first<{host: string}>();
+  if (!grant) return denied();
+  const origin = "https://" + grant.host;
+  if (!isStudioPreviewOrigin(origin, config.origins, {
+    previewDomain: config.previewDomain, hostPrefix: config.previewHostPrefix, allowSameSite: config.previewAllowSameSite,
+  })) return denied();
+  const html = '<!doctype html><title>Private preview</title><iframe title="Game preview" ' +
+    'sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" ' +
+    'style="position:fixed;inset:0;width:100%;height:100%;border:0" data-preview-origin="' + origin + '"></iframe>';
+  return new Response(request.method === "HEAD" ? null : html, {headers: {
+    "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "SAMEORIGIN",
+    "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "x-robots-tag": "noindex, nofollow",
+    "content-security-policy": "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; " +
+      "style-src 'unsafe-inline'; frame-src " + origin,
+  }});
+};
 
 export const handleStudioPreview: PreviewHandler = async ({url, request, repository, now, parentOrigin, objects}) => {
   const denied = () => new Response(null, {status: 404, headers: {"cache-control": "no-store"}});

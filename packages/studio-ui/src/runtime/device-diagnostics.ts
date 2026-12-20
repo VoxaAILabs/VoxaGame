@@ -1,4 +1,4 @@
-import type { CloudOriginConfigInput, PlayMountConfig } from "@pressmake/cloud-contract";
+import type { CloudOriginConfigInput, PlayMountConfig, StudioPreviewOriginPolicy } from "@pressmake/cloud-contract";
 import {
   StudioDiagnosticReceiptSchema,
   StudioFrameCaptureSchema,
@@ -67,6 +67,7 @@ export interface DiagnosticRunOutcome {
 export interface DeviceDiagnosticControllerOptions {
   readonly transport: Pick<StudioTransport, "mode" | "capture" | "diagnose">;
   readonly originConfig?: CloudOriginConfigInput;
+  readonly previewPolicy?: StudioPreviewOriginPolicy;
   readonly now?: () => number;
   readonly userInputCooldownMs?: number;
   readonly onStateChange?: (state: DiagnosticHookState, reason?: string) => void;
@@ -83,7 +84,7 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
  * Device-side same-render-frame WebGL capture & DOM hit-test diagnostic hook.
  *
  * Security & priority guarantees:
- * 1. Strictly enabled ONLY on authorized private preview mounts (`d-<32 hex>.<preview-domain>`,
+ * 1. Strictly enabled ONLY on authorized private preview mounts (configured prefix and domain,
  *    or local desktop loopback when `transport.mode === "desktop"`).
  * 2. Strictly disabled on public play mounts (`g-<releaseId>.*`) and expired grants.
  * 3. Always yields immediately to real user touch/pointer/keyboard input or hidden tabs,
@@ -141,6 +142,7 @@ export class DeviceDiagnosticController {
     }
 
     const originCheck = extractOriginFromPreviewUrl(mount.previewUrl, {
+      ...this.options.previewPolicy,
       allowDesktopLocal: this.options.transport.mode === "desktop",
       allowCloudPrivatePreview: true,
       ...(this.options.originConfig ? { originConfig: this.options.originConfig } : {}),

@@ -9,7 +9,7 @@
 
 import { handleStudioPreview } from "./studio/index.js";
 import { refreshPlayCatalog } from "./play/index.js";
-import { buildStudioPreviewOrigin, buildStudioPreviewResponseHeaders, classifyCloudRequestHost } from "@pressmake/cloud-contract";
+import { isStudioPreviewOrigin, buildStudioPreviewResponseHeaders, classifyCloudRequestHost } from "@pressmake/cloud-contract";
 import type { ExecutionContext, ExportedHandler, ScheduledEvent } from "./cf-types.js";
 import {
   resolveCloudConfig,
@@ -72,10 +72,11 @@ export function createCloudWorker(
         const defaultPort = url.protocol === "https:" ? "443" : "80";
         // Preview gets only a read request. Never forward credentials or portal secrets.
         if (routeClass.kind === "unknown" && config.studioEnabled && config.previewDomain &&
-            url.hostname.endsWith("." + config.previewDomain) && /^d-[a-f0-9]{32}\./.test(url.hostname)) {
-          const randomHex = url.hostname.slice(2, 34);
-          if (url.origin !== buildStudioPreviewOrigin(randomHex, config.previewDomain, config.origins)
-            || (hostHeader !== undefined && hostHeader !== url.host) || url.search || isApiPath) {
+            isStudioPreviewOrigin(url.origin, config.origins, {
+              previewDomain: config.previewDomain, hostPrefix: config.previewHostPrefix,
+              allowSameSite: config.previewAllowSameSite,
+            })) {
+          if ((hostHeader !== undefined && hostHeader !== url.host) || url.search || isApiPath) {
             return new Response(null, { status: 404 });
           }
           if (!["GET", "HEAD"].includes(request.method)) return new Response(null, { status: 405 });

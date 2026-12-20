@@ -8,7 +8,7 @@ Upload the contents of `apps/web/dist` to the operator-only R2 prefix `studio/po
 
 Run `node apps/studio-runner/dist/catalog.js /var/tmp/voxa-catalog` on a clean build host and review the eight immutable source snapshots. Upload the resulting `studio/templates/` tree under the same prefix in R2, with root pointers last. Never replace an existing version in place. To explicitly permit an editable snapshot, review its license and content separately, place the license identifier in `studio/approved/<sourceManifestDigest>` and opt in when publishing. No runtime bundle implies permission to access private sources.
 
-Configure the independent preview domain, portal and sandbox hosts. Set the Worker secrets and bindings below.
+Configure the portal, sandbox hosts and a dedicated preview domain by default. For the opt-in shared-site setup, follow the [Studio preview configuration](../../pressmake-cloud/src/studio/README.md#worker-integration) and deploy the matching Web bundle and Worker together. Set the Worker secrets and bindings below.
 
 - Provision the same random 32-byte or stronger `STUDIO_RUNNER_TOKEN` on both sides. Keep it out of clients, images and build logs.
 - Give a separate accounting process the Worker secret `STUDIO_RECONCILE_TOKEN`. After a provider lookup, use `ControlHttp.reconcile` with that credential, the original operation ID and request digest, and a usage or refund receipt. An optional recovered text reply must hash to the receipt digest. Leave ambiguous operations pending.

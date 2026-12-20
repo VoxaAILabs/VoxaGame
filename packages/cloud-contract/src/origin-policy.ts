@@ -1406,17 +1406,49 @@ export function buildPlayResponseHeaders(config: NormalizedCloudOriginConfig, mo
   };
 }
 
+export interface StudioPreviewOriginOptions {
+  readonly allowSameSite?: boolean;
+  readonly hostPrefix?: string;
+}
+
+export interface StudioPreviewOriginPolicy extends StudioPreviewOriginOptions {
+  readonly previewDomain?: string;
+}
+
+const RESERVED_PREVIEW_PREFIXES = new Set<string>([...CLOUD_RESERVED_PROJECT_SLUGS, "www", "create", "studio"]);
+
 export function buildStudioPreviewOrigin(randomHex: string, domain: string,
-  config?: CloudOriginConfigInput | NormalizedCloudOriginConfig): string {
+  config?: CloudOriginConfigInput | NormalizedCloudOriginConfig, options?: StudioPreviewOriginOptions): string {
   const cfg = ensureNormalizedConfig(config);
   // Conservative even for multi-label public suffixes. Deployment owns the whole preview domain.
   const suffix = (host: string) => host.split(".").slice(-2).join(".");
-  const host = "d-" + randomHex + "." + domain;
-  if (!/^[a-f0-9]{32}$/.test(randomHex) || !DNS_DOMAIN_RE.test(domain) || host.length > MAX_DNS_HOSTNAME_LENGTH ||
-      [cfg.portalHostname, cfg.sandboxParentDomain].some(name => suffix(name) === suffix(domain))) {
+  const prefix = options?.hostPrefix ?? "d";
+  const label = prefix + "-" + randomHex;
+  const host = label + "." + domain;
+  const sharesPortal = suffix(cfg.portalHostname) === suffix(domain);
+  const shared = sharesPortal || suffix(cfg.sandboxParentDomain) === suffix(domain);
+  const sharedParent = options?.allowSameSite === true && domain === cfg.sandboxParentDomain &&
+    (!sharesPortal || cfg.portalHostname.endsWith("." + domain));
+  if (!/^[a-z][a-z0-9]{0,11}$/.test(prefix) || RESERVED_PREVIEW_PREFIXES.has(prefix) ||
+      !/^[a-f0-9]{32}$/.test(randomHex) || !DNS_DOMAIN_RE.test(domain) ||
+      label.length > MAX_DNS_LABEL_LENGTH || host.length > MAX_DNS_HOSTNAME_LENGTH ||
+      (shared && !sharedParent) ||
+      host === cfg.portalHostname || parseReleaseIdFromSandboxHost(host, cfg) !== null) {
     throw new Error("Invalid or shared preview domain");
   }
   return "https://" + host;
+}
+
+// The deployment supplies the policy. A URL must never opt itself into a shared site or prefix.
+export function isStudioPreviewOrigin(origin: string, config?: CloudOriginConfigInput | NormalizedCloudOriginConfig,
+  options?: StudioPreviewOriginPolicy): boolean {
+  const match = /^https:\/\/[a-z][a-z0-9]{0,11}-([a-f0-9]{32})\.([a-z0-9.-]+)$/.exec(origin);
+  if (!match) return false;
+  try {
+    return buildStudioPreviewOrigin(match[1]!, options?.previewDomain ?? match[2]!, config, options) === origin;
+  } catch {
+    return false;
+  }
 }
 
 export function buildStudioPreviewResponseHeaders(config: NormalizedCloudOriginConfig,

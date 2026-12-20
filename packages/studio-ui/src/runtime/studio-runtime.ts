@@ -1,5 +1,6 @@
 import type {
   CloudOriginConfigInput,
+  StudioPreviewOriginPolicy,
   ModelAdapterCapabilities,
   PlayMountConfig,
   StudioBuild,
@@ -174,6 +175,7 @@ export interface StudioRuntimeOptions {
   readonly adapters?: readonly ModelAdapterCapabilities[];
   readonly permittedProviders?: readonly StudioProvider[];
   readonly originConfig?: CloudOriginConfigInput;
+  readonly previewPolicy?: StudioPreviewOriginPolicy;
   readonly fetchProgressSnapshot?: (jobId: string, signal: AbortSignal) => Promise<StudioProgress>;
   readonly onPublish?: (input: StudioPublishInput, signal: AbortSignal) => Promise<StudioPublishResult>;
   readonly now?: () => number;
@@ -257,6 +259,7 @@ export class StudioRuntimeController {
     this.diagnostics = new DeviceDiagnosticController({
       transport: options.transport,
       ...(options.originConfig ? { originConfig: options.originConfig } : {}),
+      ...(options.previewPolicy ? { previewPolicy: options.previewPolicy } : {}),
       now: this.now,
       userInputCooldownMs: this.userInputGraceMs,
       onStateChange: (diagnosticState) => {
@@ -1249,6 +1252,7 @@ export class StudioRuntimeController {
       return "rejected";
     }
     const originCheck = extractOriginFromPreviewUrl(preview.url, {
+      ...this.options.previewPolicy,
       allowDesktopLocal: this.state.mode === "desktop",
       allowCloudPrivatePreview: true,
       ...(this.options.originConfig ? { originConfig: this.options.originConfig } : {}),

@@ -112,8 +112,18 @@ export async function openCreate(
       baseOrigin: url.origin,
     });
 
+  // Only the Worker-rendered shell can opt in. Never infer the policy from a grant URL.
+  const previewDomain = root.getAttribute("data-preview-domain");
+  const sandboxHostPattern = root.getAttribute("data-sandbox");
+  const previewPolicy = previewDomain ? {
+    previewDomain,
+    hostPrefix: root.getAttribute("data-preview-host-prefix") ?? "d",
+    allowSameSite: root.getAttribute("data-preview-same-site") === "1",
+  } : undefined;
   const runtime: StudioRuntimeController = createStudioRuntime({
     transport,
+    ...(previewPolicy ? { previewPolicy } : {}),
+    ...(sandboxHostPattern ? { originConfig: { portalOrigin: url.origin, sandboxHostPattern } } : {}),
     ...(options.onPublish ? { onPublish: options.onPublish } : {}),
   });
 
@@ -143,6 +153,7 @@ export async function openCreate(
   const handle = mountCreateWorkbench({
     root,
     runtime,
+    usePreviewMount: previewPolicy?.allowSameSite === true,
     document: doc!,
     locale: options.locale ?? route.locale,
     ...(options.localeOverrides ? { localeOverrides: options.localeOverrides } : {}),

@@ -1,3 +1,4 @@
+import { WEB_STUDIO_ROUTES } from "@pressmake/cloud-contract";
 import {
   STUDIO_MODEL_PRESETS,
   describeModelChoice,
@@ -17,6 +18,7 @@ import { OFFICIAL_STUDIO_TEMPLATES, type OfficialStudioTemplate } from "./templa
 export interface MountCreateWorkbenchOptions {
   readonly root: HTMLElement;
   readonly runtime: StudioRuntimeController;
+  readonly usePreviewMount?: boolean;
   readonly document?: Document;
   readonly locale?: StudioLocale;
   readonly localeOverrides?: Readonly<Partial<Record<StudioLocale, CreateMessageBundle>>>;
@@ -751,12 +753,27 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       const nextKey = `${snap.activePreview.build.buildId}:${snap.activePreview.url}`;
       if (mountedIframeKey !== nextKey) {
         mountedIframeKey = nextKey;
-        stageIframe.setAttribute("src", snap.activePreview.url);
+        const preview = snap.activePreview;
+        if (options.usePreviewMount) {
+          const { mountId, generation } = preview.mount.identity;
+          const path = WEB_STUDIO_ROUTES.previewMountPrefix + encodeURIComponent(mountId) + "/" + generation;
+          // The portal mount contains no game code or capability. Set the private URL
+          // only on the nested, cross-origin frame after checking the grant's origin.
+          stageIframe.onload = () => {
+            if (disposed || mountedIframeKey !== nextKey) return;
+            const frame = stageIframe.contentDocument?.querySelector<HTMLIFrameElement>("iframe[data-preview-origin]");
+            if (frame?.getAttribute("data-preview-origin") === preview.origin) frame.src = preview.url;
+          };
+          stageIframe.setAttribute("src", path);
+        } else {
+          stageIframe.setAttribute("src", preview.url);
+        }
         stageIframe.setAttribute("data-preview-origin", snap.activePreview.origin);
         stageIframe.setAttribute("data-build-id", snap.activePreview.build.buildId);
       }
     } else {
       mountedIframeKey = null;
+      stageIframe.onload = null;
       stageIframe.setAttribute("hidden", "");
       stageEmpty.removeAttribute("hidden");
       clearElement(stageEmpty);
@@ -933,6 +950,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     dispose() {
       if (disposed) return;
       disposed = true;
+      stageIframe.onload = null;
       unsubscribe();
       stageFrameWrap.removeEventListener("pointerdown", onStageUserInput);
       stageFrameWrap.removeEventListener("touchstart", onStageUserInput);

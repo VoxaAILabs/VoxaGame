@@ -276,6 +276,37 @@ describe("Web Studio UI — Apple Craft workbench & entrypoints", () => {
     handle.runtime.dispose();
   });
 
+  it("loads shared-site previews through a grant-bound mount without passing capabilities to the portal", async () => {
+    const env = createMockDomEnvironment();
+    const { transport, mocks } = createMockUiTransport();
+    const origin = "https://px7m4k-" + "a".repeat(32) + ".bigsmart.cc";
+    const url = origin + "/mount_1/1/" + "b".repeat(43) + "/index.html";
+    const base = await mocks.preview("build_1");
+    mocks.preview.mockResolvedValue({ ...base, url });
+    env.root.setAttribute("data-preview-domain", "bigsmart.cc");
+    env.root.setAttribute("data-preview-host-prefix", "px7m4k");
+    env.root.setAttribute("data-preview-same-site", "1");
+    env.root.setAttribute("data-sandbox", "g-{releaseId}.bigsmart.cc");
+    let handle!: CreateWorkbenchHandle;
+    await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create"), {
+      document: env.asDocument, transport, onMounted: (h) => { handle = h; },
+    });
+    expect(await handle.runtime.mountOrQueuePreview("build_1", 1)).toBe("mounted");
+    const stage = env.root.querySelector('[data-testid="stage-iframe"]')!;
+    expect(stage.getAttribute("src")).toBe("/create/preview/mount_1/1");
+    const child = env.doc.createElement("iframe");
+    const frame = Object.assign(stage, {contentDocument: { querySelector: () => child }}) as
+      typeof stage & {onload: () => void};
+    child.setAttribute("data-preview-origin", "https://wrong.example");
+    frame.onload();
+    expect(child).not.toHaveProperty("src");
+    child.setAttribute("data-preview-origin", origin);
+    frame.onload();
+    expect(child).toHaveProperty("src", url);
+    handle.dispose();
+    handle.runtime.dispose();
+  });
+
   it("supports official template start directly from borderless template gallery", async () => {
     const env = createMockDomEnvironment();
     const { transport, mocks } = createMockUiTransport();

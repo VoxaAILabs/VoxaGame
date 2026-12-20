@@ -75,7 +75,7 @@ export type StudioBuild = z.infer<typeof StudioBuildSchema>;
 export const StudioPreviewGrantSchema = z.object({
   capabilityHash: digest, userId: id, projectId: id, buildId: id, mountId: id, generation: positive,
   parentOrigin: z.string().refine(s => URL.canParse(s) && s.startsWith("https://") && new URL(s).origin === s),
-  host: z.string().regex(/^d-[a-f0-9]{32}\.[a-z0-9.-]+$/),
+  host: z.string().regex(/^[a-z][a-z0-9]{0,11}-[a-f0-9]{32}\.[a-z0-9.-]+$/),
   expiresAt: timestamp, revokedAt: timestamp.nullable(),
 }).strict();
 export type StudioPreviewGrant = z.infer<typeof StudioPreviewGrantSchema>;
