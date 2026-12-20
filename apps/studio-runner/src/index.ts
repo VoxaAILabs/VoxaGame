@@ -1,9 +1,12 @@
 import { pathToFileURL } from "node:url";
-import { runAuthor } from "./author/index.js";
-import { unavailableLauncher } from "./launcher.js";
-
 export * from "./launcher.js";
-export { runAuthor };
+export * from "./author/index.js";
+export * from "./build/index.js";
+export * from "./check/index.js";
+export * from "./control-http.js";
+export * from "./daemon.js";
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await runAuthor(unavailableLauncher);
+  const { main } = await import("./main.js");
+  await main();
 }

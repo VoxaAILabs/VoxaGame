@@ -1,3 +1,4 @@
+import playDeclarations from "./voxa-play.json";
 import * as THREE from "three";
 import { createFixedStepPresentation, lerpPresentationAngle, lerpPresentationValue } from "@pressmake/game-sdk";
 import {
@@ -500,7 +501,7 @@ function resolveActiveWaypointTarget(): { nameEn: string; nameZh: string; x: num
   if (state.activeVehicle === "bike") {
     return {
       nameEn: "Brass Transfer Pavilion",
-      nameZh: "黄铜换乘亭",
+      nameZh: "\u9ec4\u94dc\u6362\u4e58\u4ead",
       x: layout.promenade.transferPavilionPos.x,
       y: layout.promenade.transferPavilionPos.y,
       z: layout.promenade.transferPavilionPos.z,
@@ -1867,27 +1868,7 @@ const isEmbeddedPlay =
   launchParams.has("voxa_release_id") ||
   launchParams.has("voxa_build_id");
 
-const VOXA_PLAY_DECLARATIONS: PlayDeclarations = {
-  viewportMode: "responsive",
-  minViewport: { width: 360, height: 640 },
-  safeArea: true,
-  fit: "contain",
-  inputCapabilities: [
-    { devices: ["touch"], touchPoints: 2, gestures: ["tap", "drag", "hold"] },
-    { devices: ["keyboard", "pointer"], touchPoints: 0, gestures: [] },
-  ],
-  graphics: { backend: "webgl2", memoryRisk: "medium" },
-  audio: { required: false, supportsMute: true },
-  requiredFeatures: [],
-  lifecycle: { version: 1, pause: true, resume: true, teardown: true, timeoutMs: 5000 },
-  replay: { mode: "native" },
-  experience: {
-    start: "Tap Launch Skyport on the title screen",
-    coreAction: "Steer the brass bike, steam sky-train, or gliding skiff through skyport routes",
-    observableResult: "Vehicle speed, heading, deliveries, and vistas respond dynamically",
-    restart: "Tap Restart to reset the skyport run",
-  },
-};
+const VOXA_PLAY_DECLARATIONS = playDeclarations as PlayDeclarations;
 
 let accum = 0;
 let fpsFrames = 0;

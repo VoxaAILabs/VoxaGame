@@ -21,7 +21,7 @@ export interface AuthorPolicy {
 export type Origin =
   | { kind: "blank" }
   | { kind: "template"; templateId: string; templateVersion: string }
-  | { kind: "remix"; releaseId: string; expectedManifestDigest: string; authorized: boolean };
+  | { kind: "remix"; releaseId: string; expectedManifestDigest: string; editableDigest?: string; authorized: boolean };
 
 export type Submission =
   | { kind: "text"; operation: Operation }

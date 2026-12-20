@@ -1,5 +1,5 @@
 import {
-  CLOUD_LIMITS, PlayManifestSchema, PlayProfileSchema, StudioCheckSchema, isValidReleaseId,
+  CLOUD_LIMITS, scanTextForSecrets, PlayManifestSchema, PlayProfileSchema, StudioCheckSchema, isValidReleaseId,
   type PlayManifest, type PlayProfile,
 } from "@pressmake/cloud-contract";
 import { bytesToHex, generateOpaqueId, sha256Hex } from "../auth/pkce.js";
@@ -131,6 +131,7 @@ async function candidate(row: Row): Promise<Candidate | null> {
   const receipt = StudioCheckSchema.safeParse(JSON.parse(row.receipt));
   if (!parsed.success || !receipt.success) return null;
   const { schemaVersion, projectId, entry, engine, runtimeVersion, splash, files, sharedRuntime, ...declarations } = parsed.data;
+  if (scanTextForSecrets(row.title).length || scanTextForSecrets(row.declarations_json).length) return null;
   if (projectId !== row.project_id || entry !== row.entry || engine !== row.engine_id ||
     runtimeVersion !== row.runtime_version || splash.poster.extension !== row.cover_extension ||
     raw.releaseId !== row.release_id || raw.artifactDigest !== row.artifact_digest ||

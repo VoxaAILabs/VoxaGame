@@ -20,6 +20,8 @@ Use the cloud success and error envelopes for JSON. Paths below are relative to 
 | `POST /diagnostics`, `POST /captures` | Send a device receipt or `{frame, bytes}` with base64 bytes. Evidence stays private. |
 | `GET /accounts`, `GET /accounts/:id`, `GET /accounts/:id/ledger`, `GET /operations/:id` | Read accounts, the newest 100 entries or operation state. |
 
+Use `POST /publish` with a project ID, revision, build ID, title and stable command ID. Setting `allowRemix` also requires an operator-approved snapshot. A verified boot permits sharing. Admission to Play additionally requires a live Play receipt and a valid cover.
+
 ## Worker integration
 
 - Give the trusted supervisor a scoped job and owner binding. Call `claim`, `restoreInputs`, `heartbeat` and `commit` inside the Worker. A lease lasts 60 seconds. Reclaim expired work with `reclaimExpired` or another conditional claim. Only the Worker holds D1 and bucket access.
@@ -27,4 +29,4 @@ Use the cloud success and error envelopes for JSON. Paths below are relative to 
 - Call `sealBuild` for a build lease. Supply normalized protocol artifact bytes and the complete toolchain. Inject the independent verifier into `appendTrustedCheck` to authenticate the checker, challenge, receipt and build. Invoke `validateManagedPublish` at publish initiation, commit, visibility changes and restoration. Use the returned manifest and bindings, and compare the actual uploaded bytes against that manifest.
 - Provision a unit with `openAccount`. Preserve the logical operation ID and request digest. Only the caller that succeeds at `beginSubmission` may contact the provider. On response loss, use `pendingReconciliation` and look up the original request. The frozen D1 status for pending reconciliation is `reconciling`. Supply a verified usage or refund receipt to `reconcile`.
 - Deploy the trusted creation HTML to `studio/portal/index.html` with same-origin scripts. Configure a separate HTTPS `PREVIEW_DOMAIN`. The shell fails closed when missing.
-- Wave 0 gives the cloud package only a transitive protocol dependency. `wire.ts` uses the built protocol modules until the integrator can link `@pressmake/protocol` directly. Build with `pnpm --filter @pressmake/cloud... build` before testing.
+- The supervisor polls `/api/v1/studio/supervisor/claim` with a service-only bearer token. Browser origins and cookies are rejected. See the runner deployment guide for key management, isolation and catalog provisioning.

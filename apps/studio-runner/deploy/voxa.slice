@@ -1,0 +1,10 @@
+[Unit]
+Description=Voxa Studio resource budget
+
+[Slice]
+MemoryAccounting=yes
+MemoryHigh=1450M
+MemoryMax=1550M
+MemorySwapMax=0
+CPUQuota=160%
+TasksMax=320

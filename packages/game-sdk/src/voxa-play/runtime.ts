@@ -40,7 +40,7 @@ export interface VoxaPlayMessagePortLike {
 
 export interface VoxaPlayWindowLike {
   readonly parent?: VoxaPlayWindowLike | null;
-  readonly location?: { readonly search?: string; readonly origin?: string };
+  readonly location?: { readonly hash?: string; readonly search?: string; readonly origin?: string };
   postMessage?(message: unknown, targetOrigin: string, transfer?: unknown[]): void;
   addEventListener(type: string, listener: (event: unknown) => void, options?: boolean | AddEventListenerOptions): void;
   removeEventListener(type: string, listener: (event: unknown) => void, options?: boolean | AddEventListenerOptions): void;
@@ -49,6 +49,7 @@ export interface VoxaPlayWindowLike {
 }
 
 export interface VoxaPlayDocumentLike {
+  getAnimations?(): Animation[];
   readonly referrer?: string;
   readonly hidden?: boolean;
   readonly documentElement?: {
@@ -254,7 +255,20 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
   // before first paint on responsive/portrait templates!
   syncDocumentViewportMode(doc, win, declarations.viewportMode);
 
-  const searchBootstrap = parseBootstrapFromSearch(win?.location?.search);
+  const fragment = win?.location?.hash ?? "";
+  const seeded = fragment?.startsWith("#voxaPlay=");
+  const searchBootstrap = seeded ? (() => {
+    try {
+      const data = JSON.parse(decodeURIComponent(fragment.slice("#voxaPlay=".length)));
+      const origin = normalizeHttpOrigin(data.parentOrigin);
+      if (origin && origin === data.parentOrigin && data.contractVersion === VOXA_PLAY_VERSION &&
+          data.muted === true && data.inputOwner === false && validatePlayMountIdentity(data.identity) &&
+          isValidPlayChallenge(data.challenge)) {
+        return { identity: data.identity as PlayMountIdentity, challenge: data.challenge as string, parentOrigin: origin };
+      }
+    } catch { /* Invalid fragments grant no authority. */ }
+    return {};
+  })() : parseBootstrapFromSearch(win?.location?.search);
 
   let boundIdentity: PlayMountIdentity | null = null;
   if (options.identity !== undefined) {
@@ -283,13 +297,13 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
   };
   addOrigin(options.parentOrigin);
   for (const origin of options.allowedParentOrigins ?? []) addOrigin(origin);
-  addOrigin(searchBootstrap.parentOrigin);
+  if (!allowedOrigins.size) addOrigin(searchBootstrap.parentOrigin);
   if (allowedOrigins.size === 0) {
     addOrigin(doc?.referrer);
   }
   const primaryParentOrigin =
     normalizeHttpOrigin(options.parentOrigin) ??
-    normalizeHttpOrigin(searchBootstrap.parentOrigin) ??
+    (searchBootstrap.parentOrigin && allowedOrigins.has(searchBootstrap.parentOrigin) ? searchBootstrap.parentOrigin : null) ??
     Array.from(allowedOrigins)[0] ??
     null;
 
@@ -303,6 +317,7 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
   let lastInboundSeq = 0;
   let outboundSeq = 0;
   let paused = false;
+  const suspendedAnimations = new Set<Animation>();
   let disposed = false;
   let inputOwner = false;
   let roundCounter = 1;
@@ -484,7 +499,7 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
         void Promise.resolve(hooks.onStart?.(mode))
           .then((result) => {
             if (disposed) return;
-            if (result && result.started === true) {
+            if (result && result.started === true && pendingStartRequestId === envelope.requestId) {
               const roundId = sanitizePlayId(result.roundId ?? currentRoundId, currentRoundId);
               currentRoundId = roundId;
               pendingStartRequestId = null;
@@ -510,6 +525,12 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
           // Ignore input clear errors.
         }
         capture.pause();
+        for (const animation of doc?.getAnimations?.() ?? []) {
+          if (animation.playState === "running") {
+            animation.pause();
+            suspendedAnimations.add(animation);
+          }
+        }
         void (async () => {
           await audio.pause();
           try {
@@ -530,6 +551,10 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
         // CRITICAL: Discard any elapsed wall-clock background time!
         clockLastMs = null;
         capture.resume();
+        for (const animation of suspendedAnimations) {
+          if (animation.playState === "paused") animation.play();
+        }
+        suspendedAnimations.clear();
         void (async () => {
           try {
             await hooks.onResume?.();
@@ -623,7 +648,8 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
       ports?: readonly VoxaPlayMessagePortLike[];
     };
     if (!event || typeof event !== "object") return;
-    if (!parentWin || event.source !== parentWin) return;
+    if (!parentWin || event.source !== parentWin || event.ports?.length !== 1) return;
+    if (seeded && (!searchBootstrap.identity || event.origin !== primaryParentOrigin)) return;
     const origin = normalizeHttpOrigin(typeof event.origin === "string" ? event.origin : null);
     if (!origin || !allowedOrigins.has(origin)) return;
 
@@ -634,7 +660,7 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
 
     const parsed = parseVoxaPlayEnvelope(event.data);
     if (!parsed || parsed.version !== VOXA_PLAY_VERSION || parsed.type !== "READY") return;
-    if (parsed.seq <= lastInboundSeq) return;
+    if (parsed.seq <= lastInboundSeq || (seeded && parsed.requestId !== "hello")) return;
 
     if (boundIdentity) {
       if (!acceptsVoxaPlayMessage(parsed, boundIdentity, lastInboundSeq)) return;

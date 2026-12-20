@@ -142,7 +142,8 @@ export const handleCreatePortal: FeatureHandler = async ({request, objects, conf
   if (!shell) return unavailable(request, 503);
   const preview = config.previewDomain;
   if (preview) buildStudioPreviewOrigin("0".repeat(32), preview, config.origins);
-  return new Response("body" in shell ? shell.body as ReadableStream<Uint8Array> : null, {
+  const body = "text" in shell && typeof shell.text === "function" ? await shell.text() : null;
+  return new Response(body?.replace('id="app"', 'id="app" data-studio="1"') ?? null, {
     headers: buildPortalResponseHeaders({noindex: true, ...preview ? {sandboxOrigin: "https://*." + preview} : {}}),
   });
 };

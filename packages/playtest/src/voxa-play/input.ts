@@ -12,7 +12,8 @@ export async function deliver(page: Page, child: Frame, input: ProbeInput, step:
     return { hitTarget: await child.evaluate(() => document.hasFocus()), inputObserved: after.key === before.key + 1 };
   }
   const point = await child.evaluate(({ step, target }) => {
-    const zone = document.querySelector("[data-voxa-" + step + "]");
+    const zone = document.querySelector("[data-voxa-" + step + "]") ??
+      (step === "start" ? document.querySelector('[data-pressmake-start="true"],[data-pm-control="start"]') : null);
     const button = step === "start" ? Array.from(document.querySelectorAll("button,[role=button]"))
       .find(el => /^(start|play|begin)\b/i.test((el.getAttribute("aria-label") || el.textContent || "").trim())) : null;
     const surface = zone ?? button ?? document.querySelector("canvas");

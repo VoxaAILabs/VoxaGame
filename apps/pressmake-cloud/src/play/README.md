@@ -10,10 +10,10 @@ Use `eligible` for checked feed admission. Editorial `featured` requires the str
 
 ## Portal and web player
 
-- The SSR shell contains the first poster, a share link, the session ID on `#app` and a `PlayFeedPage` in `document.querySelector("#play-feed").content.textContent`. Hydrate with the web player during integration. Loading the shell does not start a game.
+- The SSR shell contains the first poster, a share link, the session ID on `#app` and a `PlayFeedPage` in `document.querySelector("#voxa-play-initial-feed").textContent`. Hydrate with the web player during integration. Loading the shell does not start a game.
 - The feed and manifest use the cloud success envelope. Read `data`. Send `profile` on the feed request. Optional filters are `featured=1`, `width`, `height`, `touchPoints`, `graphics` and `features`. The last two accept comma-separated values. Echo the same filters and session with each opaque `cursor`. A page with zero cards and a non-null cursor can still have more results.
 - The feed issues a host-only session cookie and returns `X-Play-Session-Id`. The player can supply the ID explicitly in the same header or the `sessionId` query parameter. Echo it in `PlayObservationBatch.sessionId`. Submit batches from the exact portal origin. Report cumulative active foreground milliseconds and monotonic per-project sequences. A seen sample suppresses future recommendations. A valid play requires 3,000 active milliseconds within a 15-minute ticket. The legacy counter retains its 1,800-second viewer window.
-- Pass `mountId`, `generation`, `artifactDigest` and `challenge` to the mount route for a parent-selected identity. The game receives a URL-encoded `PlayMountConfig` in the `#play=` fragment. The trusted mount forwards a matching HELLO to the same-origin parent. The parent validates the mount window, origin and protocol envelope, then sends READY with the matching request ID, challenge and one transferred port. The endpoints own per-sender sequence checks after handoff.
+- Pass `mountId`, `generation`, `artifactDigest` and `challenge` to the mount route for a parent-selected identity. The game receives a URL-encoded `PlayMountConfig` in the `#voxaPlay=` fragment. The trusted mount forwards a matching HELLO to the same-origin parent. The parent validates the mount window, origin and protocol envelope, then sends READY with the matching request ID, challenge and one transferred port. The endpoints own per-sender sequence checks after handoff.
 
 ## Runtime and cache
 

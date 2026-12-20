@@ -132,7 +132,7 @@ export async function openCreate(
     } catch {
       provenance = null;
     }
-    if (!provenance) {
+    if (!provenance && !options.fetchRemixProvenance) {
       provenance = resolveFallbackRemixProvenance(route.remixReleaseId);
     }
     if (provenance) {

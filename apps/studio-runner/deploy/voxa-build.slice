@@ -1,0 +1,10 @@
+[Unit]
+Description=Disposable build and verification jobs
+
+[Slice]
+MemoryAccounting=yes
+MemoryHigh=540M
+MemoryMax=600M
+MemorySwapMax=0
+CPUQuota=100%
+TasksMax=180

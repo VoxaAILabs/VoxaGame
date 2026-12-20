@@ -47,8 +47,9 @@ export async function shell(ctx: FeatureRequest) {
     article a{display:inline-block;background:#affad7;color:#102118;font-weight:700;padding:.9rem 3rem;
       border-radius:2rem;text-decoration:none}
   </style></head><body>
-    <main id="app" data-session-id="${escape(headers["x-play-session-id"]!)}">${card}</main>
-    <template id="play-feed">${escape(JSON.stringify(page))}</template></body></html>`, undefined, headers);
+    <main id="app" data-play="1" data-sandbox="${escape(ctx.config.origins.sandboxHostPattern)}" data-session-id="${escape(headers["x-play-session-id"]!)}">${card}</main>
+    <script type="application/json" id="voxa-play-initial-feed">${JSON.stringify(page).replaceAll("<", "\\u003c")}</script>
+    <script type="module" src="/studio-assets/main.js"></script></body></html>`, undefined, headers);
 }
 
 export async function mount(ctx: FeatureRequest, releaseId: string) {
@@ -128,5 +129,5 @@ export const MOUNT_RELAY = `(() => {
   frame.style.width = "100%";
   frame.style.height = "100%";
   frame.style.border = "0";
-  frame.src = frame.dataset.src + "#play=" + encodeURIComponent(JSON.stringify(config));
+  frame.src = frame.dataset.src + "#voxaPlay=" + encodeURIComponent(JSON.stringify({ ...config, parentOrigin: location.origin }));
 })();`;

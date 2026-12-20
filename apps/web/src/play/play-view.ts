@@ -602,7 +602,11 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     controller.handlePageHide();
   };
   const onBlur = () => {
-    controller.handleWindowBlur();
+    // Focus entering the sandbox also blurs the top window. Wait until
+    // browser focus has settled before freezing a live game.
+    setTimeout(() => {
+      if (!doc.hasFocus()) controller.handleWindowBlur();
+    }, 0);
   };
   const onFocus = () => {
     controller.handleWindowFocus();

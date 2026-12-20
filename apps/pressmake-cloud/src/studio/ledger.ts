@@ -62,7 +62,7 @@ function entries(ctx: StudioContext, a: StudioAccount, o: StudioOperation, kind:
       SELECT ?,account_id,?,?,?,?,? FROM studio_accounts WHERE account_id=? AND tenant_id=?`,
       generateOpaqueId("entry"), o.operationId, kind, available, frozen, ctx.now().toISOString(), a.accountId, ctx.ownerId),
     event(ctx, o.jobId, reserve ? "usage" : "settlement", {
-      operationId: o.operationId, usage: {unit: a.unit, amount: reserve ? o.reserved : amount},
+      operationId: o.operationId, ...reserve ? {} : {usage: {unit: a.unit, amount}},
     }),
   ];
 }

@@ -87,7 +87,8 @@ export async function openPlay(
     return 404;
   }
 
-  const client = options.client ?? createHttpPlayFeedClient({ origins });
+  const sessionId = root.dataset?.sessionId || crypto.randomUUID();
+  const client = options.client ?? createHttpPlayFeedClient({ origins, sessionId });
   const storage = options.storage ?? createBrowserStorageAdapter(win);
   const initialPage = readInitialFeedFromDocument(doc);
   const deviceProfile = readBrowserDeviceProfile(win);
@@ -115,6 +116,7 @@ export async function openPlay(
 
   const controller = new PlayFeedController({
     client,
+    sessionId,
     mountFactory,
     origins,
     storage,

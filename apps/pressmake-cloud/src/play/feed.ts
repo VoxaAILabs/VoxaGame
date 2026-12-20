@@ -49,7 +49,11 @@ export interface FeedResult {
 }
 
 export async function feed(ctx: FeatureRequest, shell = false): Promise<FeedResult | Response> {
-  const query = ctx.url.searchParams;
+  const query = new URLSearchParams(ctx.url.searchParams);
+  if (shell) {
+    query.delete("releaseId");
+    query.delete("sessionId");
+  }
   const requested = PlayDeviceProfileSchema.safeParse(query.get("profile") ?? (shell ? "touch_portrait" : null));
   if (!requested.success || !validateQuery(query)) return jsonFail("INVALID_REQUEST", "Invalid play filters");
   const viewer = await audience(ctx);

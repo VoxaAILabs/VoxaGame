@@ -1,3 +1,4 @@
+import playDeclarations from "./voxa-play.json";
 import {
   createFixedStepPresentation,
   createStageDirectEditBridge,
@@ -56,27 +57,7 @@ const isEmbeddedPlay =
   launch.has("voxa_release_id") ||
   launch.has("voxa_build_id");
 
-const VOXA_PLAY_DECLARATIONS: PlayDeclarations = {
-  viewportMode: "responsive",
-  minViewport: { width: 360, height: 640 },
-  safeArea: true,
-  fit: "contain",
-  inputCapabilities: [
-    { devices: ["touch"], touchPoints: 2, gestures: ["tap", "hold"] },
-    { devices: ["keyboard", "pointer"], touchPoints: 0, gestures: [] },
-  ],
-  graphics: { backend: "webgl2", memoryRisk: "high" },
-  audio: { required: false, supportsMute: true },
-  requiredFeatures: [],
-  lifecycle: { version: 1, pause: true, resume: true, teardown: true, timeoutMs: 10_000 },
-  replay: { mode: "native" },
-  experience: {
-    start: "Tap Start Race on the garage grid title screen",
-    coreAction: "Steer, drift, boost, and fire items around the 3-lap night track",
-    observableResult: "The kart accelerates, drifts with sparks, and advances lap standings",
-    restart: "Tap Race Again to restart the 3-lap race",
-  },
-};
+const VOXA_PLAY_DECLARATIONS = playDeclarations as PlayDeclarations;
 
 // Synchronize responsive viewport mode before async GLB loading completes so mobile-play-guard
 // never blocks 390x844 portrait play while hero assets stream in.
@@ -554,14 +535,14 @@ async function mount(renderer: T.WebGLRenderer) {
     const bend = angle(ahead.heading - nowSample.heading);
     displayedTurn =
       race.started && Math.abs(angle(nowSample.heading - player.heading)) > 1.8
-        ? "方向反了 · 掉头"
+        ? "\u65b9\u5411\u53cd\u4e86 · \u6389\u5934"
         : player.checkpointIndex === 3 && player.lapProgress > 0.95
-          ? "直行冲线"
+          ? "\u76f4\u884c\u51b2\u7ebf"
           : Math.abs(bend) > 0.27
             ? bend > 0
-              ? "左弯"
-              : "右弯"
-            : "沿路缘前进";
+              ? "\u5de6\u5f2f"
+              : "\u53f3\u5f2f"
+            : "\u6cbf\u8def\u7f18\u524d\u8fdb";
   }
 
   function reset() {

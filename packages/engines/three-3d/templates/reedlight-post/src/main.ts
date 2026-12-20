@@ -1,3 +1,4 @@
+import playDeclarations from "./voxa-play.json";
 import { samplePlaytestSimulationTick } from "@pressmake/game-sdk";
 import {
   createVoxaPlayRuntime,
@@ -77,27 +78,7 @@ const isEmbeddedPlay =
   prefs.has("voxa_release_id") ||
   prefs.has("voxa_build_id");
 
-const VOXA_PLAY_DECLARATIONS: PlayDeclarations = {
-  viewportMode: "responsive",
-  minViewport: { width: 360, height: 640 },
-  safeArea: true,
-  fit: "contain",
-  inputCapabilities: [
-    { devices: ["touch"], touchPoints: 2, gestures: ["tap", "hold"] },
-    { devices: ["keyboard", "pointer"], touchPoints: 0, gestures: [] },
-  ],
-  graphics: { backend: "webgl2", verifiedFallback: "canvas2d", memoryRisk: "medium" },
-  audio: { required: false, supportsMute: true },
-  requiredFeatures: [],
-  lifecycle: { version: 1, pause: true, resume: true, teardown: true, timeoutMs: 5000 },
-  replay: { mode: "native" },
-  experience: {
-    start: "Tap Start Delivery on the river cove title screen",
-    coreAction: "Steer the wooden skiff to pick up capybaras and dock at the post",
-    observableResult: "The boat glides through reeds while capybaras stack onboard",
-    restart: "Tap Restart to launch a fresh river delivery",
-  },
-};
+const VOXA_PLAY_DECLARATIONS = playDeclarations as PlayDeclarations;
 
 function formatToast(): string {
   if (!activeToast) return "";

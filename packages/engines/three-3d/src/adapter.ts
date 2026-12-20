@@ -1811,8 +1811,8 @@ export class Three3DEngineAdapter implements EngineAdapter {
         ? { gameplayMode: "generic-interactive" as const }
         : {}),
       ...(project.skeletonId === "toy-warehouse-night-race" ? { experienceProbe: {
-        action: "3-2-1-GO 发车后踩油门冲出起跑格",
-        expected: "发车绿灯亮起后玩家卡丁车离开发车格，3 圈比赛开始计时",
+        action: "3-2-1-GO \u53d1\u8f66\u540e\u8e29\u6cb9\u95e8\u51b2\u51fa\u8d77\u8dd1\u683c",
+        expected: "\u53d1\u8f66\u7eff\u706f\u4eae\u8d77\u540e\u73a9\u5bb6\u5361\u4e01\u8f66\u79bb\u5f00\u53d1\u8f66\u683c，3 \u5708\u6bd4\u8d5b\u5f00\u59cb\u8ba1\u65f6",
         desktop: [
           { type: "wait" as const, until: { condition: { metric: "countdownDone", operator: "eq" as const, value: true }, timeoutMs: 3600 } },
           { type: "key" as const, code: "ArrowUp", holdMs: 850 },
@@ -2588,11 +2588,22 @@ export async function buildStagedPlayManifest(
 
   let designConstraints: z.infer<typeof DesignConstraintsSchema> | null = null;
   if (options.designConstraintsPath) {
+    // Bundle and package the same declarations without executing project code.
+    const file = path.join(path.dirname(options.designConstraintsPath), "src", "voxa-play.json");
+    const info = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (info) {
+      if (!info.isFile() || info.size > 8192) throw new Error("Invalid Play declarations");
+      const declared = PlayDeclarationsSchema.parse(JSON.parse(await readFile(file, "utf8")));
+      options = { ...options, declarations: { ...declared, ...options.declarations } };
+    }
     try {
-      const st = await lstat(options.designConstraintsPath);
+      const st = await lstat(options.designConstraintsPath!);
       if (st.isFile() && !st.isSymbolicLink()) {
         const parsed = DesignConstraintsSchema.safeParse(
-          JSON.parse(await readFile(options.designConstraintsPath, "utf8")),
+          JSON.parse(await readFile(options.designConstraintsPath!, "utf8")),
         );
         if (parsed.success) designConstraints = parsed.data;
       }

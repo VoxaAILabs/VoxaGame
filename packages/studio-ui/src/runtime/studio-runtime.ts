@@ -241,6 +241,7 @@ export class StudioRuntimeController {
   private lastUserInputAtMs = -Infinity;
   private streamAbort: AbortController | null = null;
   private streamGeneration = 0;
+  private previewGeneration = 0;
   private remixCommandId: string | null = null;
   private remixForkPromise: Promise<StudioForkResponse> | null = null;
   private seenUsageKeys = new Set<string>();
@@ -668,6 +669,9 @@ export class StudioRuntimeController {
 
         if (opts?.initialBuildId) {
           await this.mountOrQueuePreview(opts.initialBuildId, forked.revision, signal);
+        } else if (revisionMeta && this.options.transport.job) {
+          const job = await this.options.transport.job(revisionMeta.jobId, signal);
+          if (!this.disposed && job.projectId === forked.projectId) await this.attachToJob(job);
         }
 
         return forked;
@@ -800,7 +804,11 @@ export class StudioRuntimeController {
     });
 
     if (TERMINAL_STATUSES.has(job.status)) {
-      await this.reconcileProjectAfterTerminal(job.projectId, job.jobId, job.status, abortController.signal);
+      if (this.options.transport.job) {
+        await this.recoverViaHttpSnapshot(job.jobId,job.projectId,abortController.signal);
+      } else {
+        await this.reconcileProjectAfterTerminal(job.projectId, job.jobId, job.status, abortController.signal);
+      }
       return;
     }
 
@@ -906,8 +914,12 @@ export class StudioRuntimeController {
         });
 
         if (reconnectAttempt > this.maxReconnectAttempts) {
-          await this.recoverViaHttpSnapshot(jobId, projectId, signal);
-          return;
+          const recovered = await this.recoverViaHttpSnapshot(jobId, projectId, signal);
+          if (!recovered || !this.options.transport.job || !this.state.activeJob ||
+              TERMINAL_STATUSES.has(this.state.activeJob.status)) return;
+          reconnectAttempt = 0;
+          await delay(Math.max(1500, this.reconnectDelayMs), signal);
+          continue;
         }
 
         this.update({
@@ -943,8 +955,12 @@ export class StudioRuntimeController {
 
         reconnectAttempt += 1;
         if (reconnectAttempt > this.maxReconnectAttempts) {
-          await this.recoverViaHttpSnapshot(jobId, projectId, signal);
-          return;
+          const recovered = await this.recoverViaHttpSnapshot(jobId, projectId, signal);
+          if (!recovered || !this.options.transport.job || !this.state.activeJob ||
+              TERMINAL_STATUSES.has(this.state.activeJob.status)) return;
+          reconnectAttempt = 0;
+          await delay(Math.max(1500, this.reconnectDelayMs), signal);
+          continue;
         }
         this.update({
           activeJob: { ...latest, streamMode: "reconnecting" },
@@ -1222,7 +1238,16 @@ export class StudioRuntimeController {
     }
 
     const controller = new AbortController();
+    const request = ++this.previewGeneration;
     const preview = await this.options.transport.preview(buildId, signal ?? controller.signal);
+    const identity = preview.mount.identity;
+    if (this.disposed || signal?.aborted || request !== this.previewGeneration ||
+        preview.build.buildId !== buildId || !("buildId" in identity) ||
+        identity.buildId !== buildId || identity.artifactDigest !== preview.build.artifactDigest ||
+        (this.options.transport.job && (preview.build.projectId !== this.state.projectId || preview.build.revision !== revision))) {
+      await this.options.transport.revoke(identity.mountId,identity.generation).catch(()=>{});
+      return "rejected";
+    }
     const originCheck = extractOriginFromPreviewUrl(preview.url, {
       allowDesktopLocal: this.state.mode === "desktop",
       allowCloudPrivatePreview: true,
@@ -1428,6 +1453,11 @@ export class StudioRuntimeController {
 
     if (baselineBuildId && baselineBuildId !== this.state.activePreviewBuildId) {
       await this.mountOrQueuePreview(baselineBuildId, bestRev, opts?.signal, { forceSwap: true });
+    }
+    if (this.options.transport.job) {
+      // Cloud restoration appends an immutable copy. Future edits must use
+      // that new head while the mounted best remains the original build.
+      await this.reconcileProjectAfterTerminal(job.projectId,job.jobId,job.status,opts?.signal ?? controller.signal);
     }
     this.appendMessage("system", `Kept best version v${bestRev}.`, {
       revision: bestRev,

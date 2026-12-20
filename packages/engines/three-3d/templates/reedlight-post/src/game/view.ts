@@ -223,7 +223,7 @@ export function createView(stage: HTMLElement): View {
   renderer.toneMappingExposure=1.035;
   renderer.shadowMap.enabled=!softwareRasterizer;
   renderer.shadowMap.type=T.PCFSoftShadowMap;
-  canvas.setAttribute("aria-label","苇灯邮航三维水面");
+  canvas.setAttribute("aria-label","\u82c7\u706f\u90ae\u822a\u4e09\u7ef4\u6c34\u9762");
   stage.append(canvas);
 
   const scene=new T.Scene(), bed=new T.Scene();

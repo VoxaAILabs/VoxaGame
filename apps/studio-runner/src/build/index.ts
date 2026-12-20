@@ -35,5 +35,6 @@ export async function runBuild(
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  throw new Error("ISOLATION_UNAVAILABLE");
+  const { isolatedBuild } = await import("./isolated.js");
+  await isolatedBuild();
 }

@@ -158,6 +158,7 @@ function readDeclaredOrientation(){
   return "";
 }
 function notifyParentOrientation(pref){
+  if(window.location&&String(window.location.hash||"").indexOf("#voxaPlay=")===0)return;
   if(!pref||pref===orientationNotified)return;
   orientationNotified=pref;
   try{
@@ -262,10 +263,10 @@ function applyOrientationCopy(el,lang){
   var titleEl=el.querySelector(".pm-og-title");
   var subEl=el.querySelector(".pm-og-sub");
   var btnEl=el.querySelector("[data-pm-orientation-dismiss]");
-  if(titleEl)titleEl.textContent=isZh?"请将手机横屏游玩":"Rotate to Landscape";
-  if(subEl)subEl.textContent=isZh?"横屏可获得完整视野与最佳操控体验":"Turn your phone sideways for full view and best controls";
-  if(btnEl)btnEl.textContent=isZh?"仍要竖屏继续":"Continue in portrait";
-  el.setAttribute("aria-label",isZh?"请将手机横屏游玩":"Rotate to Landscape");
+  if(titleEl)titleEl.textContent=isZh?"\u8bf7\u5c06\u624b\u673a\u6a2a\u5c4f\u6e38\u73a9":"Rotate to Landscape";
+  if(subEl)subEl.textContent=isZh?"\u6a2a\u5c4f\u53ef\u83b7\u5f97\u5b8c\u6574\u89c6\u91ce\u4e0e\u6700\u4f73\u64cd\u63a7\u4f53\u9a8c":"Turn your phone sideways for full view and best controls";
+  if(btnEl)btnEl.textContent=isZh?"\u4ecd\u8981\u7ad6\u5c4f\u7ee7\u7eed":"Continue in portrait";
+  el.setAttribute("aria-label",isZh?"\u8bf7\u5c06\u624b\u673a\u6a2a\u5c4f\u6e38\u73a9":"Rotate to Landscape");
 }
 function syncOrientationGuard(){
   try{

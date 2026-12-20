@@ -66,6 +66,7 @@ describe("@pressmake/engine-three-3d — staged PlayManifest packaging and feed 
 
         const artifact = compiled.artifact!;
         const pkg = compiled.playManifestPackage!;
+        expect(pkg.manifest).toMatchObject(JSON.parse(await readFile(path.join(srcDir, "src/voxa-play.json"), "utf8")));
 
         // Zero regression to desktop build() output identity.
         const directArtifact = await adapter.build(srcDir, outDirect, LIMITS);
@@ -90,7 +91,7 @@ describe("@pressmake/engine-three-3d — staged PlayManifest packaging and feed 
         expect(parsed.engine).toBe("three-3d");
         expect(parsed.runtimeVersion).toBe(adapter.runtimePackVersion);
         expect(parsed.contractVersion).toBe(1);
-        expect(parsed.viewportMode).toBe("landscape");
+        expect(parsed.viewportMode).toBe("responsive");
         expect(parsed.sharedRuntime).toBeUndefined();
         expect("manifestDigest" in parsed).toBe(false);
         expect(pkg.manifestDigest).toMatch(/^[0-9a-f]{64}$/);

@@ -1,0 +1,55 @@
+{
+  "viewportMode": "responsive",
+  "minViewport": {
+    "width": 360,
+    "height": 640
+  },
+  "safeArea": true,
+  "fit": "contain",
+  "inputCapabilities": [
+    {
+      "devices": [
+        "touch"
+      ],
+      "touchPoints": 2,
+      "gestures": [
+        "tap",
+        "drag",
+        "pinch"
+      ]
+    },
+    {
+      "devices": [
+        "keyboard",
+        "pointer"
+      ],
+      "touchPoints": 0,
+      "gestures": []
+    }
+  ],
+  "graphics": {
+    "backend": "webgl2",
+    "memoryRisk": "medium"
+  },
+  "audio": {
+    "required": false,
+    "supportsMute": true
+  },
+  "requiredFeatures": [],
+  "lifecycle": {
+    "version": 1,
+    "pause": true,
+    "resume": true,
+    "teardown": true,
+    "timeoutMs": 5000
+  },
+  "replay": {
+    "mode": "native"
+  },
+  "experience": {
+    "start": "Tap Enter Atelier on the museum title screen",
+    "coreAction": "Wind the crown, shift brass clutches, toggle drum pins, and strum steel comb tines",
+    "observableResult": "The horological gear train accelerates and plays carillon harmonics",
+    "restart": "Trigger Replay to reset the chronometer simulation"
+  }
+}

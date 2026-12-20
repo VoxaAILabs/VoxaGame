@@ -35,7 +35,7 @@ async function reuse(ctx: StudioContext, b: StudioBuild) {
 export async function sealBuild(ctx: StudioContext, lease: StudioLease, tools: Toolchain,
   input: CloudPublishManifest, read: (path: string) => Promise<Uint8Array>) {
   const j = await leasedJob(ctx, lease);
-  requireStudio(j.kind === "build", "STALE_LEASE", 409);
+  requireStudio(j.kind === "build" || j.kind === "check", "STALE_LEASE", 409);
   const r = await revision(ctx, j.projectId, j.baseRevision);
   const {manifest} = await loadSource(ctx, tenant(ctx), r.sourceManifestDigest);
   requireStudio(manifest.dependencyLock === tools.dependencyLock && manifest.runtimeVersion === tools.runtimeVersion,
@@ -78,7 +78,7 @@ export async function sealBuild(ctx: StudioContext, lease: StudioLease, tools: T
 // A schema label or a client-supplied checker ID alone is never authority.
 export type VerifyCheck = (receipt: Readonly<StudioCheck>, build: Readonly<StudioBuild>) => Promise<boolean>;
 
-export async function appendTrustedCheck(ctx: StudioContext, receipt: unknown, verify: VerifyCheck) {
+export async function appendTrustedCheck(ctx: StudioContext, receipt: unknown, verify: VerifyCheck, lease?: StudioLease) {
   const c = parse(StudioCheckSchema, receipt);
   const b = await build(ctx, c.buildId);
   requireStudio(b.kind === "formal" && b.status !== "rejected" && b.artifactDigest === c.artifactDigest &&
@@ -88,6 +88,7 @@ export async function appendTrustedCheck(ctx: StudioContext, receipt: unknown, v
   const now = ctx.now().getTime();
   requireStudio(Date.parse(c.checkedAt) <= now && Date.parse(c.expiresAt) > now, "CHECK_REQUIRED", 403);
   await atomic(ctx, "CHECK_REQUIRED",
+    ...lease ? [sql(ctx, "UPDATE studio_jobs SET stage=stage WHERE " + activeLease, ...leaseArgs(ctx, lease))] : [],
     sql(ctx, `INSERT INTO studio_checks(check_id,build_id,artifact_digest,purpose,device_profile,policy_version,
         checker_id,authority,challenge_digest,receipt_digest,checked_at,expires_at,result)
       SELECT ?,b.build_id,b.artifact_digest,?,?,b.policy_version,?,'trusted_checker',?,?,?,?,?

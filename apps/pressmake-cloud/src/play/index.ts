@@ -14,11 +14,6 @@ export const handlePlayApi: FeatureHandler = async ctx => {
   const route = url.pathname.slice(WEB_STUDIO_ROUTES.playApi.length);
   if (request.method === "POST" && route === "/observations") return observations(ctx);
   if (request.method === "GET" && route === "/feed") {
-    // Unconfigured clients can probe an empty installation before a device
-    // profile has been selected. Keep Wave 0's unavailable response there.
-    if (!url.search && !await ctx.repository.prepare("SELECT 1 FROM play_profiles LIMIT 1").first()) {
-      return unavailable(request, 501);
-    }
     const result = await feed(ctx);
     return result instanceof Response ? result : jsonOk(result.page, { headers: result.headers });
   }
@@ -31,7 +26,7 @@ export const handlePlayApi: FeatureHandler = async ctx => {
   const releaseId = /^\/releases\/([^/]+)\/manifest$/.exec(route)?.[1];
   if (request.method === "GET" && releaseId && isValidReleaseId(releaseId)) {
     const candidate = (await eligible(ctx, [releaseId])).get(releaseId);
-    if (candidate && await intact(ctx, candidate)) return jsonOk(candidate.manifest);
+    if (candidate && await intact(ctx, candidate)) return jsonOk(candidate.manifest, {headers: {"x-play-manifest-digest": candidate.profile.manifestDigest}});
   }
   return jsonFail("RELEASE_NOT_FOUND", "Play resource unavailable");
 };

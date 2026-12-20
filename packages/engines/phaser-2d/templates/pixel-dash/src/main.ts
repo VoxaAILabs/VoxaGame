@@ -1,3 +1,4 @@
+import playDeclarations from "./voxa-play.json";
 import Phaser from "phaser";
 import {
   createVoxaPlayRuntime,
@@ -76,27 +77,7 @@ const isEmbeddedPlay =
   params.has("voxa_release_id") ||
   params.has("voxa_build_id");
 
-const VOXA_PLAY_DECLARATIONS: PlayDeclarations = {
-  viewportMode: "responsive",
-  minViewport: { width: 360, height: 640 },
-  safeArea: true,
-  fit: "contain",
-  inputCapabilities: [
-    { devices: ["touch"], touchPoints: 2, gestures: ["tap", "hold"] },
-    { devices: ["keyboard", "pointer"], touchPoints: 0, gestures: [] },
-  ],
-  graphics: { backend: "webgl", verifiedFallback: "canvas2d", memoryRisk: "low" },
-  audio: { required: false, supportsMute: true },
-  requiredFeatures: [],
-  lifecycle: { version: 1, pause: true, resume: true, teardown: true, timeoutMs: 5000 },
-  replay: { mode: "native" },
-  experience: {
-    start: "Tap Start on the rooftop title screen",
-    coreAction: "Run, jump, and dash across neon rooftops",
-    observableResult: "The fox leaps across platforms and collects dash crystals",
-    restart: "Tap Restart to begin a fresh speedrun",
-  },
-};
+const VOXA_PLAY_DECLARATIONS = playDeclarations as PlayDeclarations;
 
 const keyState = {
   left: false,
@@ -366,7 +347,7 @@ function resolveEventToast(ev: SimEvent): string | undefined {
   if (ev.cue === "crystal") return copy.toastCrystal;
   if (ev.cue === "checkpoint") return copy.toastCheckpoint;
   if (ev.event === "hazard_hit") {
-    return ev.message?.includes("深渊") ? copy.toastHazardFall : copy.toastHazardTrap;
+    return ev.message?.includes("\u6df1\u6e0a") ? copy.toastHazardFall : copy.toastHazardTrap;
   }
   if (ev.event === "run_clear") return copy.toastPortalClear(sim.state.grade ?? "B");
   return locale === "zh-CN" ? ev.message : undefined;
@@ -420,6 +401,8 @@ if (backdropSlot) {
 }
 
 const game = new Phaser.Game({
+  // The game owns its Web Audio graph. Avoid a second Phaser context.
+  audio: { noAudio: true },
   type: Phaser.AUTO,
   parent: "phaser-root",
   width: window.innerWidth,
@@ -519,12 +502,11 @@ const voxaPlay = createVoxaPlayRuntime({
 
 game.events.on(Phaser.Core.Events.POST_RENDER, () => {
   if (isTornDown) return;
+  if (!phaserScene.isSceneReady()) return;
   const canvas = game.canvas;
   voxaPlay.afterRenderFrame(canvas);
   voxaPlay.notifyFirstFrame(canvas?.clientWidth || window.innerWidth, canvas?.clientHeight || window.innerHeight, canvas);
-  if (phaserScene.isSceneReady()) {
-    voxaPlay.notifyInputReady();
-  }
+  voxaPlay.notifyInputReady();
 });
 
 hudRafId = window.requestAnimationFrame(hudRaf);

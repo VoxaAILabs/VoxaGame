@@ -1,3 +1,4 @@
+import playDeclarations from "./voxa-play.json";
 import Phaser from "phaser";
 import { createVitalityBarController } from "@pressmake/game-sdk/ui-surface";
 import {
@@ -82,54 +83,54 @@ const RELIC_CARD_CATALOG: Readonly<Record<string, RelicCardVisual>> = {
     rarity: "emerald",
     frameSlot: "card-frame-emerald",
     artSlot: "relic-overclock",
-    titleZh: "战术超频",
+    titleZh: "\u6218\u672f\u8d85\u9891",
     titleEn: "Overclock",
-    linesZh: [["冷却 ", { num: "-28%" }], ["威力 ", { num: "+30%" }]],
+    linesZh: [["\u51b7\u5374 ", { num: "-28%" }], ["\u5a01\u529b ", { num: "+30%" }]],
     linesEn: [[{ num: "-28%" }, " CD"], [{ num: "+30%" }, " Power"]],
   },
   "escort-drones": {
     rarity: "emerald",
     frameSlot: "card-frame-emerald",
     artSlot: "relic-drones",
-    titleZh: "护卫无人机",
+    titleZh: "\u62a4\u536b\u65e0\u4eba\u673a",
     titleEn: "Escort Drones",
-    linesZh: [["召唤 ", { num: "+2" }, " 僚机"], ["自动环绕齐射"]],
+    linesZh: [["\u53ec\u5524 ", { num: "+2" }, " \u50da\u673a"], ["\u81ea\u52a8\u73af\u7ed5\u9f50\u5c04"]],
     linesEn: [[{ num: "+2" }, " Orbiting"], ["Auto-Drones"]],
   },
   "cryo-rounds": {
     rarity: "cyan",
     frameSlot: "card-frame-cyan",
     artSlot: "relic-cryo",
-    titleZh: "霜冻弹头",
+    titleZh: "\u971c\u51bb\u5f39\u5934",
     titleEn: "Cryo Rounds",
-    linesZh: [["敌潮与巨神"], ["减速 ", { num: "30%" }]],
+    linesZh: [["\u654c\u6f6e\u4e0e\u5de8\u795e"], ["\u51cf\u901f ", { num: "30%" }]],
     linesEn: [["Slows Foes"], ["& Boss ", { num: "30%" }]],
   },
   "arc-lightning": {
     rarity: "cyan",
     frameSlot: "card-frame-cyan",
     artSlot: "relic-arc",
-    titleZh: "连锁电弧",
+    titleZh: "\u8fde\u9501\u7535\u5f27",
     titleEn: "Arc Chain",
-    linesZh: [["命中触发跳电"], ["连锁重创敌群"]],
+    linesZh: [["\u547d\u4e2d\u89e6\u53d1\u8df3\u7535"], ["\u8fde\u9501\u91cd\u521b\u654c\u7fa4"]],
     linesEn: [["Hits Arc Bolt"], ["Chain Damage"]],
   },
   "piercing-bolts": {
     rarity: "gold",
     frameSlot: "card-frame-gold",
     artSlot: "relic-piercing",
-    titleZh: "穿透光束",
+    titleZh: "\u7a7f\u900f\u5149\u675f",
     titleEn: "Piercing",
-    linesZh: [["弹道穿透"], [{ num: "+1" }, " 目标"]],
+    linesZh: [["\u5f39\u9053\u7a7f\u900f"], [{ num: "+1" }, " \u76ee\u6807"]],
     linesEn: [["Bolts Pierce"], [{ num: "+1" }, " Target"]],
   },
   "cluster-salvo": {
     rarity: "gold",
     frameSlot: "card-frame-gold",
     artSlot: "relic-cluster",
-    titleZh: "爆裂弹幕",
+    titleZh: "\u7206\u88c2\u5f39\u5e55",
     titleEn: "Cluster Salvo",
-    linesZh: [["每轮齐射追加"], [{ num: "+2" }, " 侧翼散弹"]],
+    linesZh: [["\u6bcf\u8f6e\u9f50\u5c04\u8ffd\u52a0"], [{ num: "+2" }, " \u4fa7\u7ffc\u6563\u5f39"]],
     linesEn: [[{ num: "+2" }, " Angled"], ["Flank Bolts"]],
   },
 };
@@ -176,27 +177,7 @@ const isEmbeddedPlay =
   params.has("voxa_release_id") ||
   params.has("voxa_build_id");
 
-const VOXA_PLAY_DECLARATIONS: PlayDeclarations = {
-  viewportMode: "responsive",
-  minViewport: { width: 360, height: 640 },
-  safeArea: true,
-  fit: "contain",
-  inputCapabilities: [
-    { devices: ["touch"], touchPoints: 1, gestures: ["tap", "drag"] },
-    { devices: ["keyboard", "pointer"], touchPoints: 0, gestures: [] },
-  ],
-  graphics: { backend: "webgl", verifiedFallback: "canvas2d", memoryRisk: "low" },
-  audio: { required: false, supportsMute: true },
-  requiredFeatures: [],
-  lifecycle: { version: 1, pause: true, resume: true, teardown: true, timeoutMs: 5000 },
-  replay: { mode: "native" },
-  experience: {
-    start: "Tap Deploy on the title screen",
-    coreAction: "Drag laterally to steer the squad through multiplier gates and activate skills",
-    observableResult: "Troopers multiply, upgrade weapons, and shatter enemy barricades",
-    restart: "Tap Restart Campaign to launch a new run",
-  },
-};
+const VOXA_PLAY_DECLARATIONS = playDeclarations as PlayDeclarations;
 const input: SimInput = {
   left: false,
   right: false,
@@ -324,8 +305,9 @@ let bossBarCtrl = createVitalityBarController({ maxHp: bossBarMaxHp, initialHp: 
 let lastHudRafMs = performance.now();
 
 let hintDismissed = false;
-let hintAutoTimer: number | undefined;
-let hintHideTimer: number | undefined;
+let hintElapsed = 0;
+let hintFade = 0;
+let toastRemaining = 0;
 let cleanCoverActive = false;
 let lastRenderedUpgradeKey = "";
 let lastRenderedStageSelectorKey = "";
@@ -345,29 +327,38 @@ function isTouchDeviceViewport(): boolean {
 
 function armGestureHint(): void {
   hintDismissed = false;
-  if (hintAutoTimer) window.clearTimeout(hintAutoTimer);
-  if (hintHideTimer) window.clearTimeout(hintHideTimer);
+  hintElapsed = 0;
+  hintFade = 0;
   gestureHintEl.removeAttribute("data-fading");
   const label = gestureHintEl.querySelector<HTMLElement>(".gr-drag-text");
   if (label) {
     label.textContent = isTouchDeviceViewport() ? copy.dragHintMobile : copy.dragHintDesktop;
   }
   gestureHintEl.hidden = cleanCoverActive || sim.state.phase !== "playing";
-  hintAutoTimer = window.setTimeout(() => dismissGestureHint(), 2100);
+  gestureHintEl.style.opacity = "";
 }
 
 function dismissGestureHint(): void {
   if (hintDismissed) return;
   hintDismissed = true;
-  if (hintAutoTimer) {
-    window.clearTimeout(hintAutoTimer);
-    hintAutoTimer = undefined;
+}
+
+// Drive the overlay with the pause-safe game clock, including CSS keyframes.
+function advanceHud(dtMs: number): void {
+  if (toastRemaining > 0 && (toastRemaining -= dtMs) <= 0) toastEl.hidden = true;
+  if (gestureHintEl.hidden) return;
+  hintElapsed += dtMs;
+  const dot = gestureHintEl.querySelector<HTMLElement>(".gr-drag-dot");
+  for (const animation of dot?.getAnimations() ?? []) {
+    animation.pause();
+    animation.currentTime = hintElapsed;
   }
-  gestureHintEl.setAttribute("data-fading", "true");
-  if (hintHideTimer) window.clearTimeout(hintHideTimer);
-  hintHideTimer = window.setTimeout(() => {
-    gestureHintEl.hidden = true;
-  }, 380);
+  if (hintElapsed >= 2100) dismissGestureHint();
+  if (hintDismissed) {
+    hintFade += dtMs;
+    gestureHintEl.style.opacity = String(Math.max(0, 1 - hintFade / 360));
+    if (hintFade >= 380) gestureHintEl.hidden = true;
+  }
 }
 
 function resetBossVitalityBar(): void {
@@ -381,13 +372,12 @@ function resetBossVitalityBar(): void {
   });
 }
 
-let toastTimer: number | undefined;
+
 function showToast(msg: string): void {
   if (cleanCoverActive) return;
   toastEl.textContent = msg;
   toastEl.hidden = false;
-  if (toastTimer) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => { toastEl.hidden = true; }, 1450);
+  toastRemaining = 1450;
 }
 
 function syncMuteButton(): void {
@@ -724,6 +714,8 @@ subscribeLocaleChanges(applyLocale);
 
 const minRenderSize = 2;
 const game = new Phaser.Game({
+  // The game owns its Web Audio graph. Avoid a second Phaser context.
+  audio: { noAudio: true },
   type: Phaser.AUTO,
   parent: "phaser-root",
   width: Math.max(minRenderSize, window.innerWidth),
@@ -747,7 +739,10 @@ function hudRaf(now: number): void {
   const dtSec = voxaPlay.stepClock(now, 0.064);
   const dtMs = dtSec > 0 ? dtSec * 1000 : Math.min(64, Math.max(0, now - lastHudRafMs));
   lastHudRafMs = now;
-  if (!isExternallyPaused && sim.state.phase === "playing") syncUI(dtMs);
+  if (!isExternallyPaused) {
+    advanceHud(dtSec * 1000);
+    if (sim.state.phase === "playing") syncUI(dtMs);
+  }
   if (!isExternallyPaused) {
     hudRafId = window.requestAnimationFrame(hudRaf);
   }
@@ -823,9 +818,6 @@ const voxaPlay = createVoxaPlayRuntime({
         window.cancelAnimationFrame(hudRafId);
         hudRafId = 0;
       }
-      if (hintAutoTimer) window.clearTimeout(hintAutoTimer);
-      if (hintHideTimer) window.clearTimeout(hintHideTimer);
-      if (toastTimer) window.clearTimeout(toastTimer);
       cleanupPreviewBridge?.();
       cleanupPreviewBridge = null;
       disposePhaserGame(game, { forceLoseContext: true, removeCanvas: true });
@@ -835,12 +827,11 @@ const voxaPlay = createVoxaPlayRuntime({
 
 game.events.on(Phaser.Core.Events.POST_RENDER, () => {
   if (isTornDown) return;
+  if (!phaserScene.isSceneReady()) return;
   const canvas = game.canvas;
   voxaPlay.afterRenderFrame(canvas);
   voxaPlay.notifyFirstFrame(canvas?.clientWidth || window.innerWidth, canvas?.clientHeight || window.innerHeight, canvas);
-  if (phaserScene.isSceneReady()) {
-    voxaPlay.notifyInputReady();
-  }
+  voxaPlay.notifyInputReady();
 });
 
 hudRafId = window.requestAnimationFrame(hudRaf);

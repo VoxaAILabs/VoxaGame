@@ -14,13 +14,11 @@ import {
   type VoxaPlayEnvelope,
 } from "@pressmake/protocol/play";
 import {
-  isPlayMountAckMessage,
   isPlayMountDestroyMessage,
   isPlayMountInitMessage,
   PLAY_GAME_HANDSHAKE_EVENT,
   PLAY_MOUNT_ACK_EVENT,
   PLAY_MOUNT_DESTROY_EVENT,
-  PLAY_MOUNT_INIT_EVENT,
   verifyWindowMessageOrigin,
   type PlayGameHandshakeMessage,
   type PlayMountAckMessage,
@@ -470,7 +468,6 @@ export function createBrowserIframeMountFactory(
         closed = true;
         signal.removeEventListener("abort", onAbort);
         options.win.removeEventListener("message", onAckMessage);
-        iframe.removeEventListener("load", onIframeLoad);
         iframe.removeEventListener("error", onIframeError);
 
         try {
@@ -516,63 +513,16 @@ export function createBrowserIframeMountFactory(
         }
       };
 
+      let hello: string | undefined;
       const onAckMessage = (event: MessageEvent) => {
-        if (closed) return;
-        if (!verifyWindowMessageOrigin(event, options.portalOrigin, iframe.contentWindow)) {
-          return;
-        }
-        if (!isPlayMountAckMessage(event.data)) return;
-        if (
-          event.data.mountId !== identity.mountId ||
-          event.data.generation !== identity.generation ||
-          event.data.challenge !== config.challenge
-        ) {
-          return;
-        }
-        if (event.data.status === "error") {
-          for (const listener of [...errorListeners]) {
-            listener({
-              code: event.data.code ?? "MOUNT_HOST_ERROR",
-              recoverable: true,
-              cause: "resource_error",
-            });
-          }
-        }
-      };
-
-      const onIframeLoad = () => {
-        if (closed || initDispatched) return;
-        const targetWindow = iframe.contentWindow;
-        if (!targetWindow) {
-          for (const listener of [...errorListeners]) {
-            listener({
-              code: "MOUNT_WINDOW_MISSING",
-              recoverable: true,
-              cause: "resource_error",
-            });
-          }
-          return;
-        }
-        initDispatched = true;
-        const initMsg: PlayMountInitMessage = {
-          kind: PLAY_MOUNT_INIT_EVENT,
-          config,
-          entryPath: card.entry,
-          title: card.title,
-          sandboxOrigin,
-        };
-        try {
-          targetWindow.postMessage(initMsg, options.portalOrigin, [childPort]);
-        } catch {
-          childPort.close();
-          for (const listener of [...errorListeners]) {
-            listener({
-              code: "MOUNT_HANDSHAKE_FAILED",
-              recoverable: true,
-              cause: "resource_error",
-            });
-          }
-        }
+        if (closed || hello || event.ports.length ||
+            !verifyWindowMessageOrigin(event, options.portalOrigin, iframe.contentWindow)) return;
+        const parsed = VoxaPlayEnvelopeSchema.safeParse(event.data);
+        if (!parsed.success || parsed.data.type !== "HELLO" ||
+            !acceptsPlayMessage(parsed.data, identity, 0) ||
+            parsed.data.payload.challenge !== config.challenge) return;
+        hello = parsed.data.requestId;
+        for (const listener of [...messageListeners]) listener(parsed.data);
       };
 
       const onIframeError = () => {
@@ -587,10 +537,14 @@ export function createBrowserIframeMountFactory(
       };
 
       options.win.addEventListener("message", onAckMessage);
-      iframe.addEventListener("load", onIframeLoad);
       iframe.addEventListener("error", onIframeError);
 
-      iframe.src = mountUrl;
+      const target = new URL(mountUrl, options.portalOrigin);
+      target.search = new URLSearchParams({
+        mountId: identity.mountId, generation: String(identity.generation),
+        artifactDigest: identity.artifactDigest, challenge: config.challenge,
+      }).toString();
+      iframe.src = target.href;
       options.stageElement.replaceChildren(iframe);
 
       return {
@@ -604,7 +558,15 @@ export function createBrowserIframeMountFactory(
         send(message: VoxaPlayEnvelope) {
           if (closed) return false;
           try {
-            parentPort.postMessage(message);
+            if (message.type === "READY") {
+              if (initDispatched || !iframe.contentWindow || message.requestId !== hello ||
+                  message.payload.challenge !== config.challenge) return false;
+              iframe.contentWindow.postMessage(message, options.portalOrigin, [childPort]);
+              initDispatched = true;
+            } else {
+              if (!initDispatched) return false;
+              parentPort.postMessage(message);
+            }
             return true;
           } catch {
             return false;

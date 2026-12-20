@@ -36,7 +36,7 @@ function verifyLease(lease: AuthorLease) {
   if (start.kind === "remix") {
     if (origin.kind !== "remix" || origin.authorized !== true || start.releaseId !== origin.releaseId ||
       start.expectedManifestDigest !== origin.expectedManifestDigest || project.source?.releaseId !== start.releaseId ||
-      project.source.manifestDigest !== start.expectedManifestDigest) throw Error("REMIX_REVOKED");
+      project.source.manifestDigest !== (origin.editableDigest ?? start.expectedManifestDigest)) throw Error("REMIX_REVOKED");
   } else if (project.source !== null) throw Error("PROJECT_FORBIDDEN");
   if (scanTextForSecrets(JSON.stringify([start, edit])).length) throw Error("INVALID_SOURCE");
   PlayDigestSchema.parse(policy.toolchainDigest);

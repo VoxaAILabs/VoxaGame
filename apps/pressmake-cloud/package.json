@@ -18,7 +18,8 @@
   },
   "dependencies": {
     "@noble/hashes": "1.8.0",
-    "@pressmake/cloud-contract": "workspace:*"
+    "@pressmake/cloud-contract": "workspace:*",
+    "@pressmake/protocol": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

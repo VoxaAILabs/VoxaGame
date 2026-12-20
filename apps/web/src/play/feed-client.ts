@@ -16,6 +16,7 @@ export const INITIAL_FEED_SCRIPT_ID = "voxa-play-initial-feed" as const;
 
 export interface HttpPlayFeedClientOptions {
   readonly origins?: CloudOriginConfigInput | NormalizedCloudOriginConfig;
+  readonly sessionId?: string;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -57,9 +58,7 @@ export function createHttpPlayFeedClient(
       if (params.cursor) {
         url.searchParams.set("cursor", params.cursor);
       }
-      if (params.resumeReleaseId) {
-        url.searchParams.set("resume", params.resumeReleaseId);
-      }
+      if (options.sessionId) url.searchParams.set("sessionId", options.sessionId);
 
       const response = await fetchFn(url.toString(), {
         method: "GET",

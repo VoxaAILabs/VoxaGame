@@ -21,6 +21,24 @@ export const OFFICIAL_STUDIO_TEMPLATES: readonly OfficialStudioTemplate[] = Obje
     starterPrompt: "Add golden star routes with a live speedrun timer and bouncy rooftop spring pads.",
   },
   {
+    templateId: "gate-rush", templateVersion: "7a2fc94a", title: "Gate Rush", engine: "phaser-2d",
+    description: "Steer a marching squad through gates and take down the titan.",
+    gradient: "linear-gradient(135deg,#152439,#177284)",
+    starterPrompt: "Add a risky route with shield gates and a faster boss charge.",
+  },
+  {
+    templateId: "atelier-chronometer", templateVersion: "7a2fc94a", title: "Atelier Chronometer", engine: "three-3d",
+    description: "Wind a clockwork instrument and compose a tune with its pins.",
+    gradient: "linear-gradient(135deg,#34211a,#93653d)",
+    starterPrompt: "Add a second drum with a slower bass pattern.",
+  },
+  {
+    templateId: "reedlight-post", templateVersion: "7a2fc94a", title: "Reedlight Post", engine: "three-3d",
+    description: "Pilot a river skiff and deliver passengers through the reeds.",
+    gradient: "linear-gradient(135deg,#112f37,#377460)",
+    starterPrompt: "Add a moonlit delivery route with glowing buoys.",
+  },
+  {
     templateId: "brasswind-skyport",
     templateVersion: "7a2fc94a",
     title: "Brasswind Skyport",

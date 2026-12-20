@@ -152,8 +152,17 @@ export async function* parseSseStream(
 
 export interface CloudStudioTransport extends StudioTransport {
   readonly mode: "cloud";
+  job(jobId:string, signal:AbortSignal):Promise<StudioJob>;
   fetchProgressSnapshot(jobId: string, signal: AbortSignal): Promise<StudioProgress>;
   fetchRemixProvenance(releaseId: string, signal: AbortSignal): Promise<RemixProvenanceInfo | null>;
+}
+
+function unwrap(payload: unknown): unknown {
+  if (payload && typeof payload === "object" && "ok" in payload) {
+    if (payload.ok === true && "data" in payload) return payload.data;
+    if (payload.ok === false && "error" in payload) return payload.error;
+  }
+  return payload;
 }
 
 function buildErrorFromResponse(status: number, body: unknown): StudioTransportError {
@@ -215,9 +224,11 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
       }
     }
     if (!response.ok) {
-      throw buildErrorFromResponse(response.status, parsed);
+      throw buildErrorFromResponse(response.status, unwrap(parsed));
     }
-    return parsed;
+    const result = unwrap(parsed);
+    const manifestDigest = response.headers.get("x-play-manifest-digest");
+    return manifestDigest ? { manifest: result, manifestDigest } : result;
   }
 
   const fetchProgressSnapshot = async (jobId: string, signal: AbortSignal): Promise<StudioProgress> => {
@@ -233,9 +244,13 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
   return {
     mode: "cloud",
 
+    async job(jobId,signal) {
+      return StudioJobSchema.parse(await requestJson(`${apiPrefix}/jobs/${encodeURIComponent(jobId)}`, {method:"GET",signal}));
+    },
+
     async start(input: StudioStart, signal: AbortSignal): Promise<StudioJob> {
       const checked = StudioStartSchema.parse(input);
-      const raw = await requestJson(`${apiPrefix}/starts`, {
+      const raw = await requestJson(`${apiPrefix}/projects`, {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": checked.commandId },
         body: JSON.stringify(checked),
@@ -272,7 +287,7 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
     },
 
     async edit(input: StudioEdit, signal: AbortSignal): Promise<StudioJob> {
-      const raw = await requestJson(`${apiPrefix}/projects/${encodeURIComponent(input.projectId)}/edits`, {
+      const raw = await requestJson(`${apiPrefix}/projects/${encodeURIComponent(input.projectId)}/commands`, {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": input.commandId },
         body: JSON.stringify(input),
@@ -290,7 +305,7 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
         });
       }
       const query = afterSeq > 0 ? `?afterSeq=${encodeURIComponent(String(afterSeq))}` : "";
-      const response = await fetchFn(urlFor(`${apiPrefix}/jobs/${encodeURIComponent(jobId)}/progress${query}`), {
+      const response = await fetchFn(urlFor(`${apiPrefix}/jobs/${encodeURIComponent(jobId)}/events${query}`), {
         method: "GET",
         credentials: "same-origin",
         signal,
@@ -314,12 +329,12 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
         } catch {
           parsed = { message: text.slice(0, 240) };
         }
-        throw buildErrorFromResponse(response.status, parsed);
+        throw buildErrorFromResponse(response.status, unwrap(parsed));
       }
 
       const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
       if (contentType.includes("application/json")) {
-        const payload: unknown = await response.json();
+        const payload = unwrap(await response.json());
         const direct = StudioProgressSchema.safeParse(payload);
         yield direct.success ? direct.data : StudioProgressSchema.parse({ type: "snapshot", data: payload });
         return;
@@ -382,40 +397,24 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
     },
 
     async revoke(mountId: string, generation: number): Promise<void> {
-      await requestJson(`${apiPrefix}/mounts/${encodeURIComponent(mountId)}/revoke`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ generation }),
-      });
+      await requestJson(`${apiPrefix}/previews/${encodeURIComponent(mountId)}/${generation}`, { method: "DELETE" });
     },
 
     async capture(frame: StudioFrameCapture, bytes: Uint8Array, signal: AbortSignal): Promise<void> {
       const checked = StudioFrameCaptureSchema.parse(frame);
-      if (typeof fetchFn !== "function") {
-        throw new StudioTransportError("Fetch API is unavailable in this environment", {
-          code: "STUDIO_DISABLED",
-          status: 503,
-        });
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 8192) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
       }
-      const response = await fetchFn(urlFor(`${apiPrefix}/diagnostics/captures`), {
-        method: "POST",
-        credentials: "same-origin",
-        signal,
-        headers: {
-          "content-type": "application/octet-stream",
-          "x-studio-frame-meta": JSON.stringify(checked),
-          ...(options.headers ? options.headers() : {}),
-        },
-        body: bytes as unknown as BodyInit,
+      await requestJson(`${apiPrefix}/captures`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ frame: checked, bytes: btoa(binary) }), signal,
       });
-      if (!response.ok) {
-        throw buildErrorFromResponse(response.status, null);
-      }
     },
 
     async diagnose(receipt: StudioDiagnosticReceipt, signal: AbortSignal): Promise<void> {
       const checked = StudioDiagnosticReceiptSchema.parse(receipt);
-      await requestJson(`${apiPrefix}/diagnostics/receipts`, {
+      await requestJson(`${apiPrefix}/diagnostics`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(checked),
@@ -439,7 +438,8 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
       const manifestDigest =
         typeof rec?.manifestDigest === "string" && /^[0-9a-f]{64}$/.test(rec.manifestDigest)
           ? rec.manifestDigest
-          : manifest.artifactDigest;
+          : await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(manifestRaw)))
+              .then(value => Array.from(new Uint8Array(value),b=>b.toString(16).padStart(2,"0")).join(""));
       const title =
         typeof rec?.title === "string" && rec.title.trim()
           ? rec.title.trim()

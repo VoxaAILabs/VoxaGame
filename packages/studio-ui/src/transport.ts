@@ -16,6 +16,7 @@ export interface StudioEdit {
 // never cancels the job. Explicit cancellation travels as a separate command.
 export interface StudioTransport {
   readonly mode: "desktop" | "cloud";
+  job?(jobId:string,signal:AbortSignal):Promise<StudioJob>;
   start(input: StudioStart, signal: AbortSignal): Promise<StudioJob>;
   fork(input: StudioForkRequest, signal: AbortSignal): Promise<StudioForkResponse>;
   project(projectId: string, signal: AbortSignal): Promise<StudioProject>;

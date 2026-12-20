@@ -22,6 +22,7 @@ export interface CheckSupervisor extends IsolatedLauncher {
 
 export interface CheckOptions {
   supervisor: CheckSupervisor;
+  challenge?: string;
   trust: CheckerTrust;
   input: Omit<CheckJob, "jobId" | "toolchainDigest" | "checkerIdentity" | "challenge">;
 }
@@ -39,7 +40,7 @@ export async function runCheck(request: LaunchRequest, options?: CheckOptions,
   signal.throwIfAborted();
   const job = CheckJobSchema.parse({
     ...options.input, jobId, toolchainDigest, checkerIdentity: trust.checkerIdentity,
-    challenge: randomBytes(32).toString("base64url"),
+    challenge: options.challenge ?? randomBytes(32).toString("base64url"),
   });
   if (toolchainDigest !== trust.toolchainDigest || sha256Hex(canonicalJson(job.manifest)) !== manifestDigest) {
     throw new Error("CHECK_INPUT_MISMATCH");

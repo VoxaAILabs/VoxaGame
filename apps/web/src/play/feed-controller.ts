@@ -1227,7 +1227,7 @@ export class PlayFeedController {
       case "HELLO": {
         this.declarations = envelope.payload.declarations;
         this.phase = "waiting_ready";
-        this.sendToActiveMount("READY", { challenge: this.activeSession.challenge });
+        this.sendToActiveMount("READY", { challenge: this.activeSession.challenge }, envelope.requestId);
         // Always start every newly mounted card strictly muted.
         this.muteEnforced = true;
         this.sendToActiveMount("SET_MUTED", { muted: true });
@@ -1531,9 +1531,10 @@ export class PlayFeedController {
   private sendToActiveMount<T extends VoxaPlayMessageType>(
     type: T,
     payload: PayloadForMessageType<T>,
+    requestId?: string,
   ): boolean {
     if (!this.activeMountHandle || !this.activeSession) return false;
-    const envelope = this.activeSession.createOutbound(type, payload);
+    const envelope = this.activeSession.createOutbound(type, payload, requestId);
     return this.activeMountHandle.send(envelope);
   }
 

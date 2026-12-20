@@ -44,6 +44,7 @@ describe("@pressmake/engine-phaser-2d — staged PlayManifest packaging and feed
 
         const artifact = compiled.artifact!;
         const pkg = compiled.playManifestPackage!;
+        expect(pkg.manifest).toMatchObject(JSON.parse(await readFile(path.join(srcDir, "src/voxa-play.json"), "utf8")));
 
         // Zero regression to desktop build() output identity.
         const directArtifact = await adapter.build(srcDir, outDirect, LIMITS);

@@ -481,7 +481,7 @@ describe("Shared Studio Runtime — SSE monotonic seq resume & HTTP snapshot fal
     const encoder = new TextEncoder();
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.includes("/progress?afterSeq=2")) {
+      if (url.includes("/events?afterSeq=2")) {
         expect((init?.headers as Record<string, string>)["last-event-id"]).toBe("2");
         return new Response(JSON.stringify({ code: "CURSOR_PRUNED" }), { status: 410 });
       }

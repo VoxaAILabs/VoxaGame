@@ -1,0 +1,55 @@
+{
+  "viewportMode": "responsive",
+  "minViewport": {
+    "width": 360,
+    "height": 640
+  },
+  "safeArea": true,
+  "fit": "contain",
+  "inputCapabilities": [
+    {
+      "devices": [
+        "touch"
+      ],
+      "touchPoints": 2,
+      "gestures": [
+        "tap",
+        "hold"
+      ]
+    },
+    {
+      "devices": [
+        "keyboard",
+        "pointer"
+      ],
+      "touchPoints": 0,
+      "gestures": []
+    }
+  ],
+  "graphics": {
+    "backend": "webgl",
+    "verifiedFallback": "canvas2d",
+    "memoryRisk": "low"
+  },
+  "audio": {
+    "required": false,
+    "supportsMute": true
+  },
+  "requiredFeatures": [],
+  "lifecycle": {
+    "version": 1,
+    "pause": true,
+    "resume": true,
+    "teardown": true,
+    "timeoutMs": 5000
+  },
+  "replay": {
+    "mode": "native"
+  },
+  "experience": {
+    "start": "Tap Start on the rooftop title screen",
+    "coreAction": "Run, jump, and dash across neon rooftops",
+    "observableResult": "The fox leaps across platforms and collects dash crystals",
+    "restart": "Tap Restart to begin a fresh speedrun"
+  }
+}

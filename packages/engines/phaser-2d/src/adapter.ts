@@ -2024,11 +2024,22 @@ export async function buildStagedPlayManifest(
 
   let designConstraints: z.infer<typeof DesignConstraintsSchema> | null = null;
   if (options.designConstraintsPath) {
+    // Bundle and package the same declarations without executing project code.
+    const file = path.join(path.dirname(options.designConstraintsPath), "src", "voxa-play.json");
+    const info = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (info) {
+      if (!info.isFile() || info.size > 8192) throw new Error("Invalid Play declarations");
+      const declared = PlayDeclarationsSchema.parse(JSON.parse(await readFile(file, "utf8")));
+      options = { ...options, declarations: { ...declared, ...options.declarations } };
+    }
     try {
-      const st = await lstat(options.designConstraintsPath);
+      const st = await lstat(options.designConstraintsPath!);
       if (st.isFile() && !st.isSymbolicLink()) {
         const parsed = DesignConstraintsSchema.safeParse(
-          JSON.parse(await readFile(options.designConstraintsPath, "utf8")),
+          JSON.parse(await readFile(options.designConstraintsPath!, "utf8")),
         );
         if (parsed.success) designConstraints = parsed.data;
       }

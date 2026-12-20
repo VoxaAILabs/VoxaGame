@@ -168,7 +168,13 @@ async function blank(engine: SourceManifest["engine"]): Promise<StudioSource> {
 export async function rootSource(ctx: StudioContext, start: StudioStart): Promise<{
   source: StudioSource; origin: Origin | null;
 }> {
-  if (start.kind === "blank") return {source: await blank(start.engine), origin: null};
+  if (start.kind === "blank") {
+    const root = catalogRoot({templateId:"blank-" + start.engine, templateVersion:"7a2fc94a"});
+    const pointer = await ctx.objects.get(root + "/root");
+    const source = pointer ? await loadSource(ctx,root,await pointer.text()) : await blank(start.engine);
+    requireStudio(source.manifest.engine === start.engine);
+    return {source, origin:null};
+  }
   const root = catalogRoot(start);
   if (start.kind === "template") {
     const pointer = await ctx.objects.get(root + "/root");

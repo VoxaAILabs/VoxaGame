@@ -66,6 +66,7 @@ function makeMockWindow(opts: {
   parentOrigin?: string;
   referrer?: string;
   search?: string;
+  hash?: string;
 } = {}) {
   const listeners = new Map<string, Set<(ev: unknown) => void>>();
   const postedToParent: Array<{ message: unknown; targetOrigin: string }> = [];
@@ -82,7 +83,7 @@ function makeMockWindow(opts: {
     dispatchCustom(type: string, ev: unknown): void;
   } = {
     parent: parentWin,
-    location: { search: opts.search ?? "" },
+    location: { search: opts.search ?? "", hash: opts.hash ?? "" },
     __PRESSMAKE_SYNC_ORIENTATION_GUARD__: syncSpy,
     addEventListener(type, fn) {
       let set = listeners.get(type);
@@ -243,6 +244,25 @@ describe("VoxaPlay protocol parity", () => {
 });
 
 describe("VoxaPlay handshake, stale-generation rejection, and idempotent commands", () => {
+  it("binds the mounted fragment, HELLO request and single transferred port", () => {
+    const identity = {releaseId: "pixel0000001", artifactDigest: DIGEST_A, mountId: "mounted", generation: 3};
+    const origin = "https://play.example.com";
+    const config = {identity, contractVersion: 1, challenge: CHALLENGE_1, muted:true, inputOwner:false, parentOrigin:origin};
+    const env = makeMockWindow({hash:"#voxaPlay="+encodeURIComponent(JSON.stringify(config))});
+    const runtime = createVoxaPlayRuntime({declarations:SAMPLE_DECLARATIONS,windowObject:env.win,documentObject:env.doc});
+    const hello = VoxaPlayEnvelopeSchema.parse(env.postedToParent[0]!.message);
+    const {gamePort} = makeMockPortPair();
+    const ready = {...identity, version:1, seq:1, type:"READY", requestId:hello.requestId,payload:{challenge:CHALLENGE_1}};
+    const event = {origin, source:env.parentWin, ports:[gamePort],data:ready};
+    env.win.dispatchMessage({...event,data:{...ready, requestId:"wrong"}});
+    env.win.dispatchMessage({...event,data:{...ready, generation:2}});
+    env.win.dispatchMessage({...event,ports:[gamePort,gamePort]});
+    expect(runtime.connected).toBe(false);
+    env.win.dispatchMessage(event);
+    expect(runtime.connected).toBe(true);
+    runtime.dispose();
+  });
+
   it("completes exact origin + source window + one-time challenge handshake and rejects replay", () => {
     const identity: PlayMountIdentity = {
       releaseId: "pixel0000001",

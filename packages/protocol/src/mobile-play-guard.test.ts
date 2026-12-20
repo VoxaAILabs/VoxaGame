@@ -249,9 +249,9 @@ describe("mobile-play-guard", () => {
     expect(elementsById.get(MOBILE_ORIENTATION_STYLE_ID)).toBeDefined();
     expect(overlay!.getAttribute("data-visible")).toBe("true");
     expect(overlay!.getAttribute("data-lang")).toBe("zh");
-    expect(overlay!.querySelector(".pm-og-title")!.textContent).toBe("请将手机横屏游玩");
-    expect(overlay!.querySelector(".pm-og-sub")!.textContent).toBe("横屏可获得完整视野与最佳操控体验");
-    expect(overlay!.querySelector("[data-pm-orientation-dismiss]")!.textContent).toBe("仍要竖屏继续");
+    expect(overlay!.querySelector(".pm-og-title")!.textContent).toBe("\u8bf7\u5c06\u624b\u673a\u6a2a\u5c4f\u6e38\u73a9");
+    expect(overlay!.querySelector(".pm-og-sub")!.textContent).toBe("\u6a2a\u5c4f\u53ef\u83b7\u5f97\u5b8c\u6574\u89c6\u91ce\u4e0e\u6700\u4f73\u64cd\u63a7\u4f53\u9a8c");
+    expect(overlay!.querySelector("[data-pm-orientation-dismiss]")!.textContent).toBe("\u4ecd\u8981\u7ad6\u5c4f\u7ee7\u7eed");
 
     // Rotating to landscape auto-dismisses the overlay smoothly
     win.innerWidth = 844;
