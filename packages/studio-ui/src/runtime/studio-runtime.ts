@@ -389,12 +389,16 @@ export class StudioRuntimeController {
     return { ok: true, title: checked.title };
   }
 
-  setModelChoice(choice: StudioModelChoice): { readonly ok: true } | { readonly ok: false; readonly code: string; readonly reason: string } {
-    const check = validateModelChoiceSelection(choice, {
+  checkModelChoice(choice: StudioModelChoice) {
+    return validateModelChoiceSelection(choice, {
       ...(this.options.adapters ? { adapters: this.options.adapters } : {}),
       ...(this.options.permittedProviders ? { permittedProviders: this.options.permittedProviders } : {}),
       requireCloudChannel: this.state.mode === "cloud",
     });
+  }
+
+  setModelChoice(choice: StudioModelChoice): { readonly ok: true } | { readonly ok: false; readonly code: string; readonly reason: string } {
+    const check = this.checkModelChoice(choice);
     if (!check.ok) {
       this.setNotice("warning", check.code, check.reason);
       return { ok: false, code: check.code, reason: check.reason };
@@ -442,11 +446,7 @@ export class StudioRuntimeController {
 
   private assertModelChoiceValid(override?: StudioModelChoice): StudioModelChoice {
     const choice = override ?? this.state.modelChoice;
-    const checked = validateModelChoiceSelection(choice, {
-      ...(this.options.adapters ? { adapters: this.options.adapters } : {}),
-      ...(this.options.permittedProviders ? { permittedProviders: this.options.permittedProviders } : {}),
-      requireCloudChannel: this.state.mode === "cloud",
-    });
+    const checked = this.checkModelChoice(choice);
     if (!checked.ok) {
       this.setNotice("error", checked.code, checked.reason);
       throw new Error(checked.reason);

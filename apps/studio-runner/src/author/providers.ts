@@ -1,6 +1,7 @@
 import { getBuiltinProviderDefinition, resolveProviderStageCapabilities } from "@pressmake/agent/studio";
 import { scanTextForSecrets } from "@pressmake/cloud-contract";
 import { z } from "zod";
+import { STUDIO_TEXT_MODELS } from "@pressmake/protocol/studio";
 import { AuthorToolSchema, instructions } from "./tools.js";
 import { AmbiguousSubmission, textCapabilities, type CloudAdapter, type TextInput, type TextResult } from "./router.js";
 
@@ -38,13 +39,16 @@ function wire(config: TextDeployment, input: TextInput, effort: string, key: str
   const { model, provider, maxOutputTokens } = config;
   const base = getBuiltinProviderDefinition(providers[provider])?.baseUrl;
   if (!base?.startsWith("https://")) throw Error("ROUTE_UNAVAILABLE");
+  const preset = STUDIO_TEXT_MODELS.find(item => item.provider === provider && item.model === model);
+  const levels: Readonly<Record<string, string>> | undefined = preset?.efforts;
+  const wireEffort = levels && Object.hasOwn(levels, effort) ? levels[effort] : undefined;
   const { prompt, image } = input;
   const headers = new Headers({ "content-type": "application/json", accept: "text/event-stream" });
   switch (provider) {
     case "deepseek":
       headers.set("authorization", "Bearer " + key);
       return { headers, url: base + "/chat/completions", body: { model, stream: true,
-        stream_options: { include_usage: true }, max_tokens: maxOutputTokens, reasoning_effort: effort, tool_choice: "required",
+        stream_options: { include_usage: true }, max_tokens: maxOutputTokens, reasoning_effort: wireEffort ?? effort, tool_choice: "required",
         messages: [{ role: "system", content: instructions }, { role: "user", content: image ? [
           { type: "text", text: prompt }, { type: "image_url", image_url: { url: dataUrl(image) } },
         ] : prompt }],
@@ -52,7 +56,7 @@ function wire(config: TextDeployment, input: TextInput, effort: string, key: str
     case "codex":
       headers.set("authorization", "Bearer " + key);
       return { headers, url: base + "/responses", body: { model, instructions, stream: true, store: false,
-        max_output_tokens: maxOutputTokens, reasoning: { effort }, parallel_tool_calls: true,
+        max_output_tokens: maxOutputTokens, reasoning: { effort: wireEffort ?? effort }, parallel_tool_calls: true,
         tools: tools.map(fn => ({ type: "function", ...fn, strict: false })), tool_choice: "required",
         input: [{ role: "user", content: [{ type: "input_text", text: prompt },
           ...(image ? [{ type: "input_image", image_url: dataUrl(image) }] : [])] }] } };
@@ -60,7 +64,7 @@ function wire(config: TextDeployment, input: TextInput, effort: string, key: str
       headers.set("x-api-key", key);
       headers.set("anthropic-version", "2023-06-01");
       return { headers, url: base + "/v1/messages", body: { model, system: instructions, stream: true,
-        max_tokens: maxOutputTokens, output_config: { effort },
+        max_tokens: maxOutputTokens, output_config: { effort: wireEffort ?? effort },
         tools: tools.map(({ name, description, parameters }) => ({ name, description, input_schema: parameters })),
         messages: [{ role: "user", content: [{ type: "text", text: prompt },
           ...(image ? [{ type: "image", source: { type: "base64", media_type: image.mime, data: image.base64 } }] : [])] }] } };
@@ -68,7 +72,7 @@ function wire(config: TextDeployment, input: TextInput, effort: string, key: str
       headers.set("x-goog-api-key", key);
       return { headers, url: base + "/models/" + encodeURIComponent(model) + ":streamGenerateContent?alt=sse",
         body: { systemInstruction: { parts: [{ text: instructions }] },
-          generationConfig: { maxOutputTokens, thinkingConfig: { thinkingLevel: effort.toUpperCase() } },
+          generationConfig: { maxOutputTokens, thinkingConfig: { thinkingLevel: wireEffort ?? effort.toUpperCase() } },
           contents: [{ role: "user", parts: [{ text: prompt },
             ...(image ? [{ inlineData: { mimeType: image.mime, data: image.base64 } }] : [])] }],
           tools: [{ functionDeclarations: tools }], toolConfig: { functionCallingConfig: { mode: "ANY" } } } };

@@ -4,7 +4,7 @@ import {
   type ModelRoute,
   type ModelRouteRequest,
 } from "@pressmake/cloud-contract";
-import { StudioModelChoiceSchema, type StudioModelChoice } from "@pressmake/protocol/studio";
+import { STUDIO_TEXT_MODELS, studioTextProviders, StudioModelChoiceSchema, type StudioModelChoice } from "@pressmake/protocol/studio";
 
 export type StudioProvider = Extract<StudioModelChoice, { mode: "explicit" }>["provider"];
 
@@ -19,6 +19,13 @@ export interface StudioModelPreset {
   readonly choice: StudioModelChoice;
 }
 
+const summaries = {
+  deepseek: "Fast reasoning for iterative gameplay edits.",
+  gemini: "Multimodal design and scene iteration.",
+  codex: "Code generation for mechanics and physics.",
+  claude: "Narrative and systems design.",
+};
+
 export const STUDIO_MODEL_PRESETS: readonly StudioModelPreset[] = Object.freeze([
   {
     id: "auto",
@@ -26,74 +33,15 @@ export const STUDIO_MODEL_PRESETS: readonly StudioModelPreset[] = Object.freeze(
     provider: "auto",
     model: "auto",
     defaultEffort: "high",
-    supportedEfforts: ["medium", "high", "xhigh"],
-    summary: "Balances speed and capability across permitted cloud providers.",
-    choice: {
-      mode: "auto",
-      effort: "high",
-      allowedProviders: ["deepseek", "gemini", "codex", "claude"],
-    },
+    supportedEfforts: [...new Set(STUDIO_TEXT_MODELS.flatMap(entry => Object.keys(entry.efforts)))],
+    summary: "Choose from available cloud models.",
+    choice: { mode: "auto", effort: "high", allowedProviders: studioTextProviders() },
   },
-  {
-    id: "deepseek",
-    label: "DeepSeek",
-    provider: "deepseek",
-    model: "deepseek-reasoner",
-    defaultEffort: "high",
-    supportedEfforts: ["medium", "high"],
-    summary: "Pinned DeepSeek reasoning model for fast iterative gameplay edits.",
-    choice: {
-      mode: "explicit",
-      provider: "deepseek",
-      model: "deepseek-reasoner",
-      effort: "high",
-    },
-  },
-  {
-    id: "gemini",
-    label: "Gemini",
-    provider: "gemini",
-    model: "gemini-2.5-pro",
-    defaultEffort: "high",
-    supportedEfforts: ["medium", "high", "xhigh"],
-    summary: "Pinned Gemini multimodal model for visual polish and scene iteration.",
-    choice: {
-      mode: "explicit",
-      provider: "gemini",
-      model: "gemini-2.5-pro",
-      effort: "high",
-    },
-  },
-  {
-    id: "codex",
-    label: "Codex",
-    provider: "codex",
-    model: "gpt-5.3-codex",
-    defaultEffort: "xhigh",
-    supportedEfforts: ["medium", "high", "xhigh"],
-    summary: "Pinned Codex engineering model for complex mechanics and physics.",
-    choice: {
-      mode: "explicit",
-      provider: "codex",
-      model: "gpt-5.3-codex",
-      effort: "xhigh",
-    },
-  },
-  {
-    id: "claude",
-    label: "Claude",
-    provider: "claude",
-    model: "claude-sonnet-4-6",
-    defaultEffort: "high",
-    supportedEfforts: ["medium", "high", "xhigh"],
-    summary: "Pinned Claude model for cohesive narrative and systems design.",
-    choice: {
-      mode: "explicit",
-      provider: "claude",
-      model: "claude-sonnet-4-6",
-      effort: "high",
-    },
-  },
+  ...STUDIO_TEXT_MODELS.map(({ provider, model, label, defaultEffort, efforts }): StudioModelPreset => ({
+    id: provider, label, provider, model, defaultEffort, supportedEfforts: Object.keys(efforts),
+    summary: summaries[provider],
+    choice: { mode: "explicit", provider, model, effort: defaultEffort },
+  })),
 ]);
 
 export const DEFAULT_STUDIO_MODEL_CHOICE: StudioModelChoice = STUDIO_MODEL_PRESETS[0]!.choice;

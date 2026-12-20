@@ -5,6 +5,25 @@ const count = z.number().int().safe().nonnegative();
 export const StudioProviderSchema = z.enum([
   "deepseek", "gemini", "codex", "claude", "voxa3d", "elevenlabs", "image", "audio",
 ]);
+// The selector and runner use the same ordered defaults. The effort names on
+// the wire belong to each provider. The saved Studio choice stays unchanged.
+export const STUDIO_TEXT_MODELS = [
+  { provider: "deepseek", model: "deepseek-flash", label: "DeepSeek V4.1 Flash", defaultEffort: "high",
+    maxOutputTokens: 48_000, efforts: { medium: "low", high: "high", xhigh: "max" } },
+  { provider: "gemini", model: "gemini-3.8-flash", label: "Gemini 3.8 Flash", defaultEffort: "high",
+    maxOutputTokens: 32_768, efforts: { medium: "MEDIUM", high: "HIGH", xhigh: "MAX" } },
+  { provider: "codex", model: "gpt-6.2-sol", label: "GPT-6.2 Sol", defaultEffort: "xhigh",
+    maxOutputTokens: 32_768, efforts: { medium: "medium", high: "high", xhigh: "xhigh" } },
+  { provider: "claude", model: "claude-sonnet-5.5", label: "Claude Sonnet 5.5", defaultEffort: "high",
+    maxOutputTokens: 32_768, efforts: { medium: "medium", high: "high", xhigh: "xhigh" } },
+] as const;
+export type StudioTextProvider = typeof STUDIO_TEXT_MODELS[number]["provider"];
+
+export function studioTextProviders(setting?: string): StudioTextProvider[] {
+  const enabled = setting?.split(",").map(value => value.trim());
+  return STUDIO_TEXT_MODELS.map(entry => entry.provider).filter(provider => !enabled || enabled.includes(provider));
+}
+
 export const StudioModelIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,159}$/);
 export const StudioModelChoiceSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("explicit"), provider: StudioProviderSchema, model: StudioModelIdSchema, effort: PlayIdSchema }).strict(),

@@ -22,6 +22,7 @@ import type {
 import type { StudioTransport } from "../src/index.js";
 import {
   StudioTransportError,
+  STUDIO_MODEL_PRESETS,
   buildComparisonSideFromBuild,
   containsLeakedInternalPath,
   createCloudStudioTransport,
@@ -1010,4 +1011,21 @@ describe("Shared Studio Runtime — Paired comparison, model pinning & log sanit
     expect(deriveInstantStudioTitle("Build me a 3D neon drift racer game")).toBe("Neon Drift Racer");
     runtime.dispose();
   });
+});
+
+
+it("keeps the public picker on the runner defaults with the complete Studio effort range", () => {
+  expect(STUDIO_MODEL_PRESETS.map(p => [p.id, p.model, p.label])).toEqual([
+    ["auto", "auto", "Auto Route"],
+    ["deepseek", "deepseek-flash", "DeepSeek V4.1 Flash"],
+    ["gemini", "gemini-3.8-flash", "Gemini 3.8 Flash"],
+    ["codex", "gpt-6.2-sol", "GPT-6.2 Sol"],
+    ["claude", "claude-sonnet-5.5", "Claude Sonnet 5.5"],
+  ]);
+  for (const preset of STUDIO_MODEL_PRESETS) {
+    expect(preset.supportedEfforts).toEqual(["medium", "high", "xhigh"]);
+    if (preset.provider !== "auto") expect(preset.choice).toMatchObject({
+      mode: "explicit", provider: preset.provider, model: preset.model, effort: preset.defaultEffort,
+    });
+  }
 });

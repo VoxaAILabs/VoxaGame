@@ -8,6 +8,7 @@ import {
   type StudioRuntimeController,
   type StudioTransport,
 } from "@pressmake/studio-ui/runtime";
+import { studioTextProviders } from "@pressmake/protocol/studio";
 import { PlayReleaseIdSchema } from "@pressmake/protocol/play";
 import {
   resolveCreateLocale,
@@ -120,8 +121,16 @@ export async function openCreate(
     hostPrefix: root.getAttribute("data-preview-host-prefix") ?? "d",
     allowSameSite: root.getAttribute("data-preview-same-site") === "1",
   } : undefined;
+  const providerSetting = root.getAttribute("data-studio-providers");
+  const permittedProviders = providerSetting === null ? undefined : studioTextProviders(providerSetting);
+  if (permittedProviders?.length === 0) {
+    root.textContent = "No creation models are currently available.";
+    return 503;
+  }
   const runtime: StudioRuntimeController = createStudioRuntime({
     transport,
+    ...(permittedProviders ? { permittedProviders,
+      initialModelChoice: { mode: "auto", effort: "high", allowedProviders: permittedProviders } } : {}),
     ...(previewPolicy ? { previewPolicy } : {}),
     ...(sandboxHostPattern ? { originConfig: { portalOrigin: url.origin, sandboxHostPattern } } : {}),
     ...(options.onPublish ? { onPublish: options.onPublish } : {}),

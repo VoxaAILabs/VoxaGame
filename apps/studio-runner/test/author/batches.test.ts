@@ -225,3 +225,17 @@ it("parks 5xx and missing usage rather than retrying or fabricating a settlement
     expect(h.commits.some(c => c.settle)).toBe(false);
   }
 });
+
+it("bills a truncated response and explicitly repairs with modular or incremental edits", async () => {
+  const h = harness();
+  const send = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(sse({ choices: [{ finish_reason: "length", delta: {} }] },
+      { choices: [], usage: { total_tokens: 570 } }))
+    .mockResolvedValueOnce(batch(write, play));
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).stage).toBe("waiting_playtest");
+  const next = String(send.mock.calls[1]![1]!.body);
+  for (const text of ["MAX_TOKENS", "oversized write_file", "src/track.ts", "src/kart.ts", "src/main.ts", "edit_file"]) {
+    expect(next).toContain(text);
+  }
+  expect(h.commits.flatMap(c => c.settle ? [c.settle.usage] : [])).toEqual([570, 73]);
+});

@@ -566,3 +566,42 @@ describe("Web Studio UI — Apple Craft workbench & entrypoints", () => {
     handle.runtime.dispose();
   });
 });
+
+it("disables unconfigured models, filters Auto and sends the exact selected model and effort", async () => {
+  const env = createMockDomEnvironment();
+  env.root.setAttribute("data-studio-providers", "deepseek,gemini,codex");
+  const { transport, mocks } = createMockUiTransport();
+  let handle!: CreateWorkbenchHandle;
+  await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create"), {
+    document: env.asDocument, transport, onMounted: h => { handle = h; },
+  });
+  const field = (id: string) => env.root.querySelector('[data-testid="' + id + '"]')!;
+  const menu = () => field("model-selector-btn").click();
+  const providers = ["deepseek", "gemini", "codex"];
+  expect(handle.runtime.getSnapshot().modelChoice).toEqual({ mode: "auto", allowedProviders: providers, effort: "high" });
+  for (const [provider, model, label] of [
+    ["deepseek", "deepseek-flash", "DeepSeek V4.1 Flash"],
+    ["gemini", "gemini-3.8-flash", "Gemini 3.8 Flash"],
+    ["codex", "gpt-6.2-sol", "GPT-6.2 Sol"],
+  ]) {
+    menu();
+    expect(field("model-option-claude").disabled).toBe(true);
+    expect(field("model-option-claude").textContent).toContain("unavailable");
+    field("model-option-" + provider).click();
+    expect(field("model-selector-btn").textContent).toContain(label);
+    for (const effort of ["medium", "high", "xhigh"]) {
+      menu();
+      field("model-effort-" + effort).click();
+      expect(handle.runtime.getSnapshot().modelChoice).toEqual({ mode: "explicit", provider, model, effort });
+    }
+  }
+  menu();
+  field("model-option-auto").click();
+  menu();
+  field("model-effort-xhigh").click();
+  await handle.runtime.startBlank({ prompt: "Make an original 3D game.", engine: "three-3d" });
+  expect(mocks.start).toHaveBeenCalledWith(expect.objectContaining({
+    modelChoice: { mode: "auto", allowedProviders: providers, effort: "xhigh" },
+  }), expect.any(AbortSignal));
+  handle.dispose();
+});

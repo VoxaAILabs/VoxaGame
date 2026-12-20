@@ -474,11 +474,15 @@ export const CREATE_STUDIO_CSS = `
   font-variant-numeric: tabular-nums;
 }
 
+.vs-popover[hidden] { display: none; }
 .vs-popover {
   position: absolute;
   top: 56px;
   right: 20px;
-  width: 300px;
+  width: min(300px, calc(100vw - 40px));
+  max-height: calc(100dvh - 76px);
+  overflow-y: auto;
+  box-sizing: border-box;
   padding: 14px;
   border-radius: 14px;
   background: var(--vs-glass);
@@ -505,7 +509,11 @@ export const CREATE_STUDIO_CSS = `
   cursor: pointer;
 }
 
-.vs-model-option:hover,
+.vs-model-option:disabled { opacity: 0.6; cursor: not-allowed; }
+.vs-model-efforts { display: flex; gap: 6px; }
+.vs-model-efforts .vs-btn { flex: 1; }
+.vs-model-efforts [aria-pressed="true"] { background: var(--vs-surface-active); }
+.vs-model-option:hover:not(:disabled),
 .vs-model-option[aria-selected="true"] {
   background: var(--vs-surface-active);
 }

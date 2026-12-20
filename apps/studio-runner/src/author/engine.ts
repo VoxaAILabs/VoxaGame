@@ -167,6 +167,12 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         : "Begin the requested game.";
     return { prompt: canonicalJson({
       brief, parentRevision: job.baseRevision, engine: checkpoint.manifest.engine, recent: checkpoint.history, task,
+      ...(checkpoint.manifest.engine === "three-3d" ? { runtime: [
+        "If the starter uses mountOriginalThreeGame, retain its VoxaPlay hooks, bridge, title and start flow in src/main.ts.",
+        "Use import * as THREE from 'three'. In onInit(ctx) add your world to ctx.scene and position ctx.camera before the first frame.",
+        "Use onFixedStep(ctx, dt, elapsed) for gameplay in seconds, onFrame(ctx, dt, elapsed) for visuals and onReset(ctx, seed) for replay.",
+        "Use ctx.phase, ctx.setStatusText(text), ctx.isTouchActionActive(id) and getState() returning {metrics} for live feedback.",
+      ] } : {}),
       availableMedia: policy.allowExternalAssets ? Object.keys(policy.media) : [],
       tuningFiles: policy.source.tuningFiles,
     }) };
@@ -264,8 +270,11 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         if ("repair" in reply) {
           checkpoint.malformedTurns = (checkpoint.malformedTurns ?? 0) + 1;
           if (checkpoint.malformedTurns >= 3) throw Error("MODEL_TOOL_PROTOCOL_ERROR");
-          record("tool_protocol", "Tool call rejected (" + reply.repair +
-            "). Call one or more valid tools using exact required fields and complete JSON. Split large edits.");
+          const hint = reply.repair === "MAX_TOKENS"
+            ? "The response was truncated. Do not repeat the oversized write_file. Split the code into small modules " +
+              "(for example src/track.ts, src/kart.ts and src/main.ts). Write one module per turn or use small incremental edit_file changes."
+            : "Call one or more valid tools using exact required fields and complete JSON. Split large edits.";
+          record("tool_protocol", "Tool call rejected (" + reply.repair + "). " + hint);
           await save({ stage: "editing" });
           break;
         }
