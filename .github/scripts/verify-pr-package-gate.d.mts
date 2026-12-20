@@ -2,9 +2,8 @@ export interface PrPackageGatePlanInput {
   runUnitAndTypecheck: boolean;
   runBrowserGates: boolean;
   runPackageAndSmoke: boolean;
-  sharedBuilds: ReadonlyArray<{ label?: string }>;
+  sharedBuilds: ReadonlyArray<{ label?: string; platform?: string; os?: string }>;
   sharedLabels: readonly string[];
-  browserShards: ReadonlyArray<{ shard?: string; label?: string }>;
 }
 
 export interface PrPackageGateNeedsInput {
@@ -37,6 +36,7 @@ export interface PrPackageGateInput {
   matrixPlatform: string;
   plan: PrPackageGatePlanInput;
   needs: PrPackageGateNeedsInput;
+  browserResults: Readonly<Record<string, string>>;
   expectedBuildArtifact: string;
   candidate: PrPackageGateCandidateInput;
   sharedBuildDigest?: SharedBuildDigestInput | null | undefined;
@@ -53,11 +53,6 @@ export interface PrPackageGateResult {
   errors: string[];
   checks: PrPackageGateCheck[];
 }
-
-export declare function isBlenderSeatbeltPlanned(options: {
-  runUnitAndTypecheck: boolean;
-  browserShards: ReadonlyArray<{ shard?: string }>;
-}): boolean;
 
 export declare function sha256File(filePath: string): string;
 

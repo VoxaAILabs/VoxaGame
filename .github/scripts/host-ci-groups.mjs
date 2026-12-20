@@ -157,7 +157,7 @@ function isInHostTestScope(normalizedPath) {
   return (
     normalizedPath.startsWith(HOST_TEST_PREFIX) &&
     normalizedPath.endsWith(HOST_TEST_SUFFIX) &&
-    !normalizedPath.includes("..") &&
+    !normalizedPath.split("/").includes("..") &&
     !normalizedPath.includes("\\")
   );
 }
@@ -253,31 +253,20 @@ export function normalizeHostTestPath(rawPath, repoRoot = "") {
     throw new Error("Host-core test path must not be empty.");
   }
 
-  let normalized = trimmed.replaceAll("\\", "/");
-
-  if (repoRoot) {
-    const normalizedRoot = path.posix
-      .normalize(String(repoRoot).trim().replaceAll("\\", "/"))
-      .replace(/\/+$/, "");
-    if (normalizedRoot && normalizedRoot !== ".") {
-      const prefix = `${normalizedRoot}/`;
-      const isWindowsDriveRoot = /^[A-Za-z]:\//.test(prefix);
-      const matchesPrefix = isWindowsDriveRoot
-        ? normalized.toLowerCase().startsWith(prefix.toLowerCase())
-        : normalized.startsWith(prefix);
-      if (matchesPrefix) {
-        normalized = normalized.slice(prefix.length);
-      }
-    }
+  const file = trimmed.replaceAll("\\", "/");
+  const root = String(repoRoot).trim().replaceAll("\\", "/");
+  const windows = /^(?:[A-Za-z]:|\/\/)/;
+  if (windows.test(file) || file.startsWith("/")) {
+    // Never resolve a drive-relative path against the process working directory.
+    if (!root || windows.test(root) !== windows.test(file)) return file;
+    const paths = windows.test(file) ? path.win32 : path.posix;
+    if (!paths.isAbsolute(root) || !paths.isAbsolute(file)) return file;
+    const relative = paths.relative(root, file).replaceAll("\\", "/");
+    if (relative === ".." || relative.startsWith("../") || paths.isAbsolute(relative)) return file;
+    return relative;
   }
 
-  const isAbsolute = normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized);
-  if (isAbsolute) {
-    return normalized;
-  }
-
-  const collapsed = path.posix.normalize(stripLeadingDotSlash(normalized));
-  return stripLeadingDotSlash(collapsed);
+  return stripLeadingDotSlash(path.posix.normalize(file));
 }
 
 export function validateHostCoreShardGroups(groups = HOST_CORE_SHARD_GROUPS) {
@@ -384,7 +373,7 @@ export function partitionHostCoreSpecs(specs, options) {
     repoRoot = "",
     getPath = (spec) => (typeof spec === "string" ? spec : spec?.moduleId),
     groups = HOST_CORE_SHARD_GROUPS,
-    allowExcludedIsolatedFile = true,
+    excludeIsolatedFile = true,
     warn = (message) => console.warn(message),
   } = options ?? {};
 
@@ -403,6 +392,9 @@ export function partitionHostCoreSpecs(specs, options) {
   for (const spec of specs) {
     const rawPath = getPath(spec);
     const resolved = resolveHostCoreShardForFile(rawPath, { repoRoot, groups });
+    if (excludeIsolatedFile && resolved.path === HOST_CORE_ISOLATED_TEST_FILE) {
+      throw new Error(`The main step must --exclude ${HOST_CORE_ISOLATED_TEST_FILE} to avoid running it twice.`);
+    }
     if (seenPaths.has(resolved.path)) {
       throw new Error(`Duplicate collected host-core test spec "${resolved.path}".`);
     }
@@ -415,7 +407,7 @@ export function partitionHostCoreSpecs(specs, options) {
 
   const missingMapped = [];
   for (const mappedPath of fileToShard.keys()) {
-    if (allowExcludedIsolatedFile && mappedPath === HOST_CORE_ISOLATED_TEST_FILE) {
+    if (excludeIsolatedFile && mappedPath === HOST_CORE_ISOLATED_TEST_FILE) {
       continue;
     }
     if (!seenPaths.has(mappedPath)) {

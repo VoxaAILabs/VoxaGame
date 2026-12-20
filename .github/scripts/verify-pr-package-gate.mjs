@@ -6,12 +6,12 @@ import { pathToFileURL } from "node:url";
 const SHA1_HEX_RE = /^[0-9a-f]{40}$/i;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 
-export function isBlenderSeatbeltPlanned({ runUnitAndTypecheck, browserShards }) {
-  return (
-    Boolean(runUnitAndTypecheck) ||
-    (Array.isArray(browserShards) && browserShards.some((entry) => entry?.shard === "host-core"))
-  );
-}
+// Packaging PRs always run the full core matrix. A matrix result alone cannot
+// demonstrate that every physical shard and the isolated test actually ran.
+const REQUIRED_BROWSER_RESULTS = [
+  "host_1", "host_2", "host_3", "host_4", "isolated",
+  "playtest", "workbench", "templates", "warehouse", "mobile",
+];
 
 export function sha256File(filePath) {
   return createHash("sha256").update(readFileSync(filePath)).digest("hex");
@@ -21,27 +21,14 @@ function normalizeJobResult(value) {
   return String(value ?? "").trim().toLowerCase();
 }
 
-function parseBoolFlag(value) {
-  return String(value ?? "").trim().toLowerCase() === "true";
-}
-
-function parseJsonArrayEnv(raw, fieldName, parseErrors) {
-  if (raw === undefined || raw === "") {
-    parseErrors.push(`Missing required JSON array environment variable ${fieldName}.`);
-    return [];
-  }
+function parseJsonEnv(raw, fieldName, parseErrors) {
   try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      parseErrors.push(`${fieldName} must be a JSON array.`);
-      return [];
-    }
-    return parsed;
+    return JSON.parse(raw);
   } catch (error) {
     parseErrors.push(
       `Failed to parse ${fieldName} as JSON: ${error instanceof Error ? error.message : String(error)}`,
     );
-    return [];
+    return null;
   }
 }
 
@@ -105,83 +92,40 @@ export function evaluatePrPackageGate(input) {
 
   const plan = input?.plan ?? {};
   const needs = input?.needs ?? {};
-  const planResult = normalizeJobResult(needs.plan);
-  record(
-    "needs.plan",
-    planResult === "success",
-    planResult === "success" ? "success" : `expected "success", got "${planResult || "(empty)"}"`,
-  );
-
-  const runPackageAndSmoke = Boolean(plan.runPackageAndSmoke);
-  record(
-    "plan.run_package_and_smoke",
-    runPackageAndSmoke,
-    runPackageAndSmoke ? "true" : 'expected "true", got "false"',
-  );
+  for (const [flag, value] of [
+    ["run_package_and_smoke", plan.runPackageAndSmoke],
+    ["run_unit_and_typecheck", plan.runUnitAndTypecheck],
+    ["run_browser_gates", plan.runBrowserGates],
+  ]) {
+    record(`plan.${flag}`, value === true, value === true ? "true" : "missing or disabled");
+  }
 
   const sharedLabels = Array.isArray(plan.sharedLabels) ? plan.sharedLabels : [];
   const sharedBuilds = Array.isArray(plan.sharedBuilds) ? plan.sharedBuilds : [];
-  const winSharedBuildPlanned =
-    sharedBuilds.length > 0 && sharedLabels.includes("Windows x64");
+  const winSharedBuildPlanned = sharedLabels.includes("Windows x64") &&
+    sharedBuilds.some((entry) => entry?.label === "Windows x64" &&
+      entry.platform === "windows" && entry.os === "windows-latest");
   record(
     "plan.shared_build(Windows x64)",
     winSharedBuildPlanned,
-    winSharedBuildPlanned
-      ? `planned (${sharedLabels.join(", ")})`
-      : `expected Windows x64 in shared_builds/shared_labels, got [${sharedLabels.join(", ")}]`,
+    winSharedBuildPlanned ? "planned" : "Windows x64 missing from shared_builds or shared_labels",
   );
 
-  const sharedBuildResult = normalizeJobResult(needs.sharedBuild);
-  record(
-    "needs.shared-build",
-    sharedBuildResult === "success",
-    sharedBuildResult === "success"
-      ? "success"
-      : `expected "success", got "${sharedBuildResult || "(empty)"}" (unexpected skip/failure/cancel is forbidden)`,
-  );
+  function requireSuccess(name, value) {
+    const result = normalizeJobResult(value);
+    record(name, result === "success",
+      result === "success" ? result : `expected "success", got "${result || "(empty)"}"`);
+  }
 
-  const expectedUnitResult = plan.runUnitAndTypecheck ? "success" : "skipped";
-  const unitResult = normalizeJobResult(needs.unitAndTypecheck);
-  record(
-    "needs.unit-and-typecheck",
-    unitResult === expectedUnitResult,
-    unitResult === expectedUnitResult
-      ? unitResult
-      : `expected "${expectedUnitResult}", got "${unitResult || "(empty)"}"`,
-  );
-
-  const expectedBrowserResult = plan.runBrowserGates ? "success" : "skipped";
-  const browserResult = normalizeJobResult(needs.browserGates);
-  record(
-    "needs.browser-gates",
-    browserResult === expectedBrowserResult,
-    browserResult === expectedBrowserResult
-      ? browserResult
-      : `expected "${expectedBrowserResult}", got "${browserResult || "(empty)"}"`,
-  );
-
-  const blenderPlanned = isBlenderSeatbeltPlanned({
-    runUnitAndTypecheck: plan.runUnitAndTypecheck,
-    browserShards: plan.browserShards,
-  });
-  const expectedBlenderResult = blenderPlanned ? "success" : "skipped";
-  const blenderResult = normalizeJobResult(needs.blenderSeatbelt);
-  record(
-    "needs.blender-seatbelt",
-    blenderResult === expectedBlenderResult,
-    blenderResult === expectedBlenderResult
-      ? blenderResult
-      : `expected "${expectedBlenderResult}", got "${blenderResult || "(empty)"}"`,
-  );
-
-  const candidateResult = normalizeJobResult(needs.prPackageAndSmokeCandidate);
-  record(
-    "needs.pr-package-and-smoke-candidate",
-    candidateResult === "success",
-    candidateResult === "success"
-      ? "success"
-      : `expected "success", got "${candidateResult || "(empty)"}"`,
-  );
+  requireSuccess("needs.plan", needs.plan);
+  requireSuccess("needs.shared-build", needs.sharedBuild);
+  requireSuccess("needs.unit-and-typecheck", needs.unitAndTypecheck);
+  requireSuccess("needs.browser-gates", needs.browserGates);
+  requireSuccess("needs.blender-seatbelt", needs.blenderSeatbelt);
+  requireSuccess("needs.pr-package-and-smoke-candidate", needs.prPackageAndSmokeCandidate);
+  for (const key of REQUIRED_BROWSER_RESULTS) {
+    requireSuccess(`browser-gates.${key}`, input?.browserResults?.[key]);
+  }
 
   const candidate = input?.candidate ?? {};
   const verifiedSmokePassed = String(candidate.verifiedSmokePassed ?? "").trim();
@@ -285,9 +229,9 @@ export function formatPrPackageGateSummaryMarkdown(result) {
 
 export function evaluatePrPackageGateFromEnv(env = process.env) {
   const parseErrors = [];
-  const sharedBuilds = parseJsonArrayEnv(env.SHARED_BUILDS_JSON, "SHARED_BUILDS_JSON", parseErrors);
-  const sharedLabels = parseJsonArrayEnv(env.SHARED_LABELS_JSON, "SHARED_LABELS_JSON", parseErrors);
-  const browserShards = parseJsonArrayEnv(env.BROWSER_SHARDS_JSON, "BROWSER_SHARDS_JSON", parseErrors);
+  const sharedBuilds = parseJsonEnv(env.SHARED_BUILDS_JSON, "SHARED_BUILDS_JSON", parseErrors);
+  const sharedLabels = parseJsonEnv(env.SHARED_LABELS_JSON, "SHARED_LABELS_JSON", parseErrors);
+  const browserResults = parseJsonEnv(env.BROWSER_RESULTS_JSON, "BROWSER_RESULTS_JSON", parseErrors);
 
   const sharedBuildDigest = readSharedBuildDigest(env.SHARED_BUILD_DIR || "");
 
@@ -297,13 +241,13 @@ export function evaluatePrPackageGateFromEnv(env = process.env) {
     matrixLabel: env.MATRIX_LABEL || "",
     matrixPlatform: env.MATRIX_PLATFORM || "",
     plan: {
-      runUnitAndTypecheck: parseBoolFlag(env.RUN_UNIT),
-      runBrowserGates: parseBoolFlag(env.RUN_BROWSER_GATES),
-      runPackageAndSmoke: parseBoolFlag(env.RUN_PACKAGE_AND_SMOKE),
+      runUnitAndTypecheck: env.RUN_UNIT === "true",
+      runBrowserGates: env.RUN_BROWSER_GATES === "true",
+      runPackageAndSmoke: env.RUN_PACKAGE_AND_SMOKE === "true",
       sharedBuilds,
       sharedLabels,
-      browserShards,
     },
+    browserResults,
     needs: {
       plan: env.PLAN_RESULT || "",
       sharedBuild: env.SHARED_BUILD_RESULT || "",

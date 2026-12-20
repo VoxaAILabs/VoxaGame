@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   evaluatePrPackageGate,
   evaluatePrPackageGateFromEnv,
-  isBlenderSeatbeltPlanned,
   type PrPackageGateInput,
 } from "./verify-pr-package-gate.mjs";
 
@@ -31,6 +30,7 @@ interface WorkflowJob {
   if?: string;
   "runs-on"?: string;
   outputs?: Record<string, string>;
+  strategy?: { matrix: { include: string } };
   steps?: WorkflowStep[];
 }
 
@@ -41,6 +41,11 @@ interface ParsedWorkflow {
 const VALID_SHA = "2010094e96a1047e810069a4c550f68db2d2dd46";
 const VALID_DIST_SHA256 = createHash("sha256").update("prebuilt-dist-archive").digest("hex");
 const VALID_ARTIFACT = `dist-${VALID_SHA}-Windows-X64-node22.23.3-pnpm10.33.0-deadbeef`;
+const WINDOWS_BUILD = { label: "Windows x64", platform: "windows", os: "windows-latest" };
+const BROWSER_RESULTS = {
+  host_1: "success", host_2: "success", host_3: "success", host_4: "success", isolated: "success",
+  playtest: "success", workbench: "success", templates: "success", warehouse: "success", mobile: "success",
+};
 const JOB_RESULTS = ["success", "failure", "cancelled", "skipped"] as const;
 type JobResult = (typeof JOB_RESULTS)[number];
 
@@ -60,7 +65,8 @@ function parseCiWorkflow(): ParsedWorkflow {
 interface GhaEvalContext {
   cancelled: boolean;
   github: { event_name: string };
-  matrix: { label: string; platform: string };
+  matrix: { label: string; platform: string; runIsolatedStudioHost?: boolean; shard?: string };
+  steps?: { shard: { outcome: JobResult } };
   needs: {
     plan: {
       result: JobResult;
@@ -136,6 +142,9 @@ function evalGhaIf(
     .replaceAll("needs.plan.result", "ctx.needs.plan.result")
     .replace(/(?<!ctx\.)needs\.plan\.outputs\./g, "ctx.needs.plan.outputs.")
     .replaceAll("github.event_name", "ctx.github.event_name")
+    .replaceAll("steps.shard.outcome", "ctx.steps.shard.outcome")
+    .replaceAll("matrix.runIsolatedStudioHost", "ctx.matrix.runIsolatedStudioHost")
+    .replaceAll("matrix.shard", "ctx.matrix.shard")
     .replaceAll("matrix.label", "ctx.matrix.label")
     .replaceAll("matrix.platform", "ctx.matrix.platform");
 
@@ -161,17 +170,10 @@ function makePassingGateInput(overrides: Partial<PrPackageGateInput> = {}): PrPa
       runUnitAndTypecheck: true,
       runBrowserGates: true,
       runPackageAndSmoke: true,
-      sharedBuilds: [{ label: "Windows x64" }, { label: "macOS arm64" }],
+      sharedBuilds: [WINDOWS_BUILD, { label: "macOS arm64" }],
       sharedLabels: ["Windows x64", "macOS arm64"],
-      browserShards: [
-        { shard: "host-core", label: "Windows x64" },
-        { shard: "playtest-core", label: "Windows x64" },
-        { shard: "workbench-cli", label: "Windows x64" },
-        { shard: "host-templates", label: "macOS arm64" },
-        { shard: "host-warehouse", label: "macOS arm64" },
-        { shard: "mobile-shell", label: "macOS arm64" },
-      ],
     },
+    browserResults: BROWSER_RESULTS,
     needs: {
       plan: "success",
       sharedBuild: "success",
@@ -270,6 +272,8 @@ describe("P1a ci.yml workflow & verify-pr-package-gate", () => {
     expect(candidateSteps.some((s) => s.uses?.startsWith("actions/upload-artifact"))).toBe(false);
     const candidatePackStep = candidateSteps.find((s) => s.run?.includes("pack:dist:prebuilt"));
     expect(candidatePackStep?.env?.CSC_IDENTITY_AUTO_DISCOVERY).toBe("false");
+    expect(candidateSteps.find((s) => s.id === "record-candidate")?.if).toBe("steps.smoke.outcome == 'success'");
+    expect(candidateSteps.find((s) => s.id === "smoke")?.run).toContain("--force-canvas2d");
 
     // Verify resolved YAML anchors produce byte-for-byte identical input checks and Windows NSIS smoke steps.
     const candidateInputCheck = candidateSteps.find((s) => s.name === "Check packaging inputs")?.run;
@@ -295,7 +299,8 @@ describe("P1a ci.yml workflow & verify-pr-package-gate", () => {
     // Verify every non-PR packaging step in package-and-smoke is guarded off on PRs, and PR steps only run on PRs.
     const prVerifyStep = packSteps.find((s) => s.run?.includes("verify-pr-package-gate.mjs"));
     expect(prVerifyStep).toBeDefined();
-    expect(prVerifyStep!.if).toContain("always()");
+    expect(prVerifyStep!.env?.BROWSER_RESULTS_JSON).toBe("${{ toJSON(needs.browser-gates.outputs) }}");
+    expect(prVerifyStep!.if).not.toContain("always()");
     expect(prVerifyStep!.if).toContain("!cancelled()");
     expect(prVerifyStep!.if).toContain("github.event_name == 'pull_request'");
     for (const step of packSteps) {
@@ -346,13 +351,7 @@ describe("P1a ci.yml workflow & verify-pr-package-gate", () => {
         const ctx = makeGhaContext("pull_request", { needs: { [ghaKey]: badState } });
         const jobRuns = evalJobIf(pack.if, ctx, packNeeds);
 
-        if (ghaKey === "plan") {
-          // If plan itself did not succeed, matrix outputs are absent so package-and-smoke does not expand.
-          expect(jobRuns, `plan=${badState}`).toBe(false);
-        } else {
-          // For every post-plan upstream failure/cancel/unexpected skip, PR package-and-smoke MUST run and FAIL explicitly.
-          expect(jobRuns, `PR package-and-smoke must run to fail explicitly when ${ghaKey}=${badState}`).toBe(true);
-        }
+        expect(jobRuns, `PR gate must fail explicitly when ${ghaKey}=${badState}`).toBe(true);
 
         const baseInput = makePassingGateInput();
         const gateRes = evaluatePrPackageGate({
@@ -367,26 +366,64 @@ describe("P1a ci.yml workflow & verify-pr-package-gate", () => {
       }
     }
 
-    // Even if pr-package-and-smoke-candidate succeeded, simultaneous upstream failures must fail.
-    for (const combo of [
-      { unitAndTypecheck: "failure", browserGates: "success", blenderSeatbelt: "success" },
-      { unitAndTypecheck: "success", browserGates: "failure", blenderSeatbelt: "success" },
-      { unitAndTypecheck: "success", browserGates: "success", blenderSeatbelt: "failure" },
-      { unitAndTypecheck: "skipped", browserGates: "success", blenderSeatbelt: "success" },
-      { unitAndTypecheck: "success", browserGates: "skipped", blenderSeatbelt: "success" },
-      { unitAndTypecheck: "success", browserGates: "success", blenderSeatbelt: "skipped" },
-      { unitAndTypecheck: "cancelled", browserGates: "cancelled", blenderSeatbelt: "success" },
-    ] as const) {
-      const baseInput = makePassingGateInput();
-      const res = evaluatePrPackageGate({
-        ...baseInput,
-        needs: {
-          ...baseInput.needs,
-          ...combo,
-          prPackageAndSmokeCandidate: "success",
-        },
+    // Exhaust every combination, including successful packaging with cancelled test jobs.
+    const passing = makePassingGateInput();
+    for (let combination = 0; combination < 4 ** upstreamMapping.length; combination++) {
+      const ctx = makeGhaContext("pull_request");
+      const needs = { ...passing.needs };
+      upstreamMapping.forEach(({ ghaKey, gateKey }, index) => {
+        const result = JOB_RESULTS[(combination >> (2 * index)) & 3]!;
+        ctx.needs[ghaKey].result = needs[gateKey] = result;
       });
-      expect(res.ok, JSON.stringify(combo)).toBe(false);
+      expect(evalJobIf(pack.if, ctx, packNeeds)).toBe(true);
+      expect(evaluatePrPackageGate({ ...passing, needs }).ok).toBe(combination === 0);
+    }
+  });
+
+  it("requires a valid plan, a real Windows build and every physical browser result", () => {
+    const workflow = parseCiWorkflow();
+    const pack = workflow.jobs["package-and-smoke"]!;
+    const candidate = workflow.jobs["pr-package-and-smoke-candidate"]!;
+    const ctx = makeGhaContext("pull_request");
+    expect(evalJobIf(candidate.if, ctx, candidate.needs as string[])).toBe(true);
+    ctx.needs.plan.outputs.run_package_and_smoke = "";
+    ctx.needs.plan.outputs.platforms = "";
+    expect(evalJobIf(pack.if, ctx, pack.needs as string[])).toBe(true);
+    expect(evalJobIf(candidate.if, ctx, candidate.needs as string[])).toBe(false);
+    const include = pack.strategy!.matrix.include;
+    expect(include).toContain("github.event_name == 'pull_request' &&");
+    expect(JSON.parse(include.match(/'(\[.*?\])'/)![1]!)).toEqual([WINDOWS_BUILD]);
+    expect(include).toContain("||");
+    expect(include).toContain("needs.plan.outputs.platforms");
+
+    const base = makePassingGateInput();
+    expect(evaluatePrPackageGate({
+      ...base,
+      plan: { ...base.plan, sharedBuilds: [{ label: "macOS arm64" }] },
+    }).ok).toBe(false);
+    for (const key of Object.keys(BROWSER_RESULTS)) {
+      for (const badState of ["failure", "cancelled", "skipped", ""]) {
+        const result = evaluatePrPackageGate({
+          ...base,
+          browserResults: { ...BROWSER_RESULTS, [key]: badState },
+        });
+        expect(result.ok, `${key}=${badState}`).toBe(false);
+      }
+    }
+    const browser = workflow.jobs["browser-gates"]!;
+    expect(Object.keys(browser.outputs!).sort()).toEqual(Object.keys(BROWSER_RESULTS).sort());
+    const isolated = browser.steps!.find((step) => step.id === "isolated")!;
+    for (const outcome of JOB_RESULTS) {
+      for (const runIsolatedStudioHost of [true, false]) {
+        for (const cancelled of [true, false]) {
+          const stepCtx = makeGhaContext("pull_request", { cancelled });
+          stepCtx.matrix = { ...stepCtx.matrix, shard: "host-core", runIsolatedStudioHost };
+          stepCtx.steps = { shard: { outcome } };
+          expect(evalStepIf(isolated.if, stepCtx, outcome === "success")).toBe(
+            !cancelled && runIsolatedStudioHost && (outcome === "success" || outcome === "failure"),
+          );
+        }
+      }
     }
   });
 
@@ -500,12 +537,6 @@ describe("P1a ci.yml workflow & verify-pr-package-gate", () => {
         matrixPlatform: "macos",
       }).ok,
     ).toBe(false);
-
-    expect(isBlenderSeatbeltPlanned({ runUnitAndTypecheck: false, browserShards: [] })).toBe(false);
-    expect(
-      isBlenderSeatbeltPlanned({ runUnitAndTypecheck: false, browserShards: [{ shard: "host-core" }] }),
-    ).toBe(true);
-    expect(isBlenderSeatbeltPlanned({ runUnitAndTypecheck: true, browserShards: [] })).toBe(true);
   });
 
   it("executes CLI end-to-end against real dist.tgz/dist.sha256 files and exits non-zero on failure", () => {
@@ -535,9 +566,9 @@ describe("P1a ci.yml workflow & verify-pr-package-gate", () => {
       RUN_UNIT: "true",
       RUN_BROWSER_GATES: "true",
       RUN_PACKAGE_AND_SMOKE: "true",
-      SHARED_BUILDS_JSON: JSON.stringify([{ label: "Windows x64" }]),
+      SHARED_BUILDS_JSON: JSON.stringify([WINDOWS_BUILD]),
       SHARED_LABELS_JSON: JSON.stringify(["Windows x64"]),
-      BROWSER_SHARDS_JSON: JSON.stringify([{ label: "Windows x64", shard: "host-core" }]),
+      BROWSER_RESULTS_JSON: JSON.stringify(BROWSER_RESULTS),
       EXPECTED_BUILD_ARTIFACT: VALID_ARTIFACT,
       CANDIDATE_VERIFIED_SHA: VALID_SHA,
       CANDIDATE_VERIFIED_DIST_SHA256: digest,
@@ -565,6 +596,18 @@ describe("P1a ci.yml workflow & verify-pr-package-gate", () => {
     expect(unitFailRun.status).toBe(1);
     expect(unitFailRun.stderr).toContain("needs.unit-and-typecheck");
 
+    for (const flag of ["", "false", "invalid"]) {
+      for (const overrides of [
+        { RUN_UNIT: flag, UNIT_RESULT: "skipped" },
+        { RUN_BROWSER_GATES: flag, BROWSER_GATES_RESULT: "skipped" },
+        { RUN_UNIT: flag, RUN_BROWSER_GATES: flag, UNIT_RESULT: "skipped",
+          BROWSER_GATES_RESULT: "skipped", BLENDER_SEATBELT_RESULT: "skipped" },
+      ]) {
+        expect(evaluatePrPackageGateFromEnv({ ...baseEnv, ...overrides }).ok).toBe(false);
+      }
+    }
+    expect(evaluatePrPackageGateFromEnv({ ...baseEnv, BROWSER_RESULTS_JSON: "{}" }).ok).toBe(false);
+
     // Missing build dir MUST exit 1.
     const missingDirRes = evaluatePrPackageGateFromEnv({
       ...baseEnv,
@@ -575,9 +618,9 @@ describe("P1a ci.yml workflow & verify-pr-package-gate", () => {
     // Invalid JSON env MUST exit 1.
     const badJsonRes = evaluatePrPackageGateFromEnv({
       ...baseEnv,
-      BROWSER_SHARDS_JSON: "{not-json",
+      BROWSER_RESULTS_JSON: "{not-json",
     });
     expect(badJsonRes.ok).toBe(false);
-    expect(badJsonRes.errors.some((e) => e.includes("BROWSER_SHARDS_JSON"))).toBe(true);
+    expect(badJsonRes.errors.some((e) => e.includes("BROWSER_RESULTS_JSON"))).toBe(true);
   });
 });

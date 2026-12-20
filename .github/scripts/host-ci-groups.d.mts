@@ -32,7 +32,7 @@ export interface PartitionHostCoreSpecsOptions<T> {
   repoRoot?: string | undefined;
   getPath?: ((spec: T) => string) | undefined;
   groups?: HostCoreShardGroups | undefined;
-  allowExcludedIsolatedFile?: boolean | undefined;
+  excludeIsolatedFile?: boolean | undefined;
   warn?: ((message: string) => void) | undefined;
 }
 

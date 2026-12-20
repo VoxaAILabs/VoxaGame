@@ -359,6 +359,19 @@ jobs:
       needs.plan.outputs.run_browser_gates == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
+    # Matrix outputs merge by key. Empty outputs from the other legs are omitted.
+    # Require a positive result from each physical PR gate, including the isolated step.
+    outputs:
+      host_1: ${{ matrix.hostPart == 1 && steps.shard.outcome || '' }}
+      host_2: ${{ matrix.hostPart == 2 && steps.shard.outcome || '' }}
+      host_3: ${{ matrix.hostPart == 3 && steps.shard.outcome || '' }}
+      host_4: ${{ matrix.hostPart == 4 && steps.shard.outcome || '' }}
+      isolated: ${{ matrix.hostPart == 2 && steps.isolated.outcome || '' }}
+      playtest: ${{ matrix.shard == 'playtest-core' && matrix.label == 'Windows x64' && steps.shard.outcome || '' }}
+      workbench: ${{ matrix.shard == 'workbench-cli' && matrix.label == 'Windows x64' && steps.shard.outcome || '' }}
+      templates: ${{ matrix.shard == 'host-templates' && steps.shard.outcome || '' }}
+      warehouse: ${{ matrix.shard == 'host-warehouse' && steps.shard.outcome || '' }}
+      mobile: ${{ matrix.shard == 'mobile-shell' && steps.shard.outcome || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -419,6 +432,7 @@ jobs:
         run: pnpm run ${{ matrix.script }} ${{ matrix.shard == 'host-core' && '--exclude packages/studio-host/src/studio-host.test.ts' || '' }} ${{ matrix.hostPart && format('--shard={0}/{1}', matrix.hostPart, matrix.hostParts) || '' }} ${{ runner.os == 'macOS' && (matrix.shard == 'workbench-cli' || matrix.shard == 'playtest-core') && '--no-file-parallelism' || '' }}
 
       - name: Isolate the real dual-viewport bootstrap, tuning and export cycle
+        id: isolated
         if: >-
           !cancelled() && matrix.shard == 'host-core' && matrix.runIsolatedStudioHost == true &&
           (steps.shard.outcome == 'success' || steps.shard.outcome == 'failure')
@@ -427,6 +441,8 @@ jobs:
   pr-package-and-smoke-candidate:
     name: Desktop Package & Smoke Candidate (Windows x64)
     needs: [plan, shared-build]
+    permissions:
+      contents: read
     if: >-
       !cancelled() &&
       github.event_name == 'pull_request' &&
@@ -447,6 +463,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -493,6 +511,7 @@ jobs:
 
       - name: Verify Windows NSIS silent install, packaged smoke, overwrite upgrade & silent uninstall
         shell: pwsh
+        id: smoke
         run: &windows-nsis-smoke-script |
           $ErrorActionPreference = 'Stop'
           $installers = @(Get-ChildItem apps/desktop/release -Filter '*.exe')
@@ -537,6 +556,7 @@ jobs:
 
       - name: Record verified candidate receipt
         id: record-candidate
+        if: steps.smoke.outcome == 'success'
         shell: bash
         env:
           VERIFIED_SHA: ${{ github.sha }}
@@ -559,30 +579,39 @@ jobs:
   package-and-smoke:
     name: Desktop Package & Smoke (${{ matrix.label }})
     needs: [plan, shared-build, unit-and-typecheck, browser-gates, blender-seatbelt, pr-package-and-smoke-candidate]
+    permissions:
+      contents: read
+    # A failed plan must produce a failing PR check even if no matrix was emitted.
+    # Only an explicit opt-out from a successful plan may prune this check.
     if: >-
-      always() &&
-      !cancelled() &&
-      needs.plan.result == 'success' &&
-      needs.plan.outputs.run_package_and_smoke == 'true' &&
-      (
-        github.event_name == 'pull_request' ||
-        (
+      !cancelled() && (
+        (github.event_name == 'pull_request' &&
+          (needs.plan.result != 'success' || needs.plan.outputs.run_package_and_smoke != 'false')) ||
+        (github.event_name != 'pull_request' &&
+          needs.plan.result == 'success' &&
+          needs.plan.outputs.run_package_and_smoke == 'true' &&
+          needs.plan.outputs.run_unit_and_typecheck == 'true' &&
+          needs.plan.outputs.run_browser_gates == 'true' &&
           needs.shared-build.result == 'success' &&
+          needs.unit-and-typecheck.result == 'success' &&
+          needs.browser-gates.result == 'success' &&
           needs.blender-seatbelt.result == 'success' &&
-          (needs.unit-and-typecheck.result == 'success' || (needs.plan.outputs.run_unit_and_typecheck != 'true' && needs.unit-and-typecheck.result == 'skipped')) &&
-          (needs.browser-gates.result == 'success' || (needs.plan.outputs.run_browser_gates != 'true' && needs.browser-gates.result == 'skipped')) &&
-          needs.pr-package-and-smoke-candidate.result == 'skipped'
-        )
+          needs.pr-package-and-smoke-candidate.result == 'skipped')
       )
     runs-on: ${{ (github.event_name == 'pull_request' && matrix.label == 'Windows x64') && 'ubuntu-latest' || matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.platforms) }}
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' &&
+              '[{"label":"Windows x64","platform":"windows","os":"windows-latest"}]' ||
+              needs.plan.outputs.platforms) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js 22 (PR gate summary)
         if: github.event_name == 'pull_request'
@@ -599,7 +628,7 @@ jobs:
           path: pr-shared-build-check
 
       - name: Verify PR packaging candidate and upstream CI gates
-        if: always() && !cancelled() && github.event_name == 'pull_request'
+        if: "!cancelled() && github.event_name == 'pull_request'"
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -617,7 +646,7 @@ jobs:
           RUN_PACKAGE_AND_SMOKE: ${{ needs.plan.outputs.run_package_and_smoke }}
           SHARED_BUILDS_JSON: ${{ needs.plan.outputs.shared_builds }}
           SHARED_LABELS_JSON: ${{ needs.plan.outputs.shared_labels }}
-          BROWSER_SHARDS_JSON: ${{ needs.plan.outputs.browser_shards }}
+          BROWSER_RESULTS_JSON: ${{ toJSON(needs.browser-gates.outputs) }}
           EXPECTED_BUILD_ARTIFACT: dist-${{ github.sha }}-Windows-X64-node22.23.3-pnpm10.33.0-${{ hashFiles('pnpm-lock.yaml') }}
           CANDIDATE_VERIFIED_SHA: ${{ needs.pr-package-and-smoke-candidate.outputs.verified_sha }}
           CANDIDATE_VERIFIED_DIST_SHA256: ${{ needs.pr-package-and-smoke-candidate.outputs.verified_dist_sha256 }}

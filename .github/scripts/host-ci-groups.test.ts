@@ -45,6 +45,7 @@ afterEach(() => {
 function listStudioHostTestsOnDisk(dir: string): string[] {
   const results: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === "dist") continue;
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       results.push(...listStudioHostTestsOnDisk(fullPath));
@@ -84,7 +85,15 @@ describe("host-ci-groups", () => {
     const fileToShard = validateHostCoreShardGroups(HOST_CORE_SHARD_GROUPS);
     const mappedFiles = [...fileToShard.keys()].sort();
 
-    expect(mappedFiles).toEqual(expectedHostCoreFiles);
+    // Frozen paths must still exist. New tests run on shard 4 until calibrated.
+    const uncalibrated = expectedHostCoreFiles.filter((file) => !fileToShard.has(file));
+    const partition = partitionHostCoreSpecs(expectedHostCoreFiles, {
+      shardIndex: 4, shardCount: 4, excludeIsolatedFile: false,
+    });
+    expect(partition.uncalibrated).toEqual(uncalibrated);
+    expect([...partition.buckets.values()].flat().sort()).toEqual(expectedHostCoreFiles);
+    expect(partition.selected.sort()).toEqual([...HOST_CORE_SHARD_GROUPS[4], ...uncalibrated].sort());
+    expect([...mappedFiles, ...uncalibrated].sort()).toEqual(expectedHostCoreFiles);
     expect(mappedFiles.length).toBe(110);
     expect(HOST_CORE_SHARD_GROUPS[1].length).toBe(1);
     expect(HOST_CORE_SHARD_GROUPS[2].length).toBe(38);
@@ -141,6 +150,13 @@ describe("host-ci-groups", () => {
         "/Users/runner/repo",
       ),
     ).toBe("packages/studio-host/src/rpc.test.ts");
+    const root = "D:\\a\\repo";
+    const file = "packages/studio-host/src/rpc.test.ts";
+    for (const outside of ["C:/a/repo/", "D:/a/repo2/", "D:/a/repo/../other/", "D:"]) {
+      expect(() => resolveHostCoreShardForFile(outside + file, { repoRoot: root })).toThrow(/Out-of-scope/);
+    }
+    expect(normalizeHostTestPath("d:/a/repo/./" + file, root)).toBe(file);
+    expect(normalizeHostTestPath("//server/share/repo/" + file, "\\\\server\\share\\repo")).toBe(file);
     // Sibling path with matching prefix must NOT be stripped.
     expect(
       normalizeHostTestPath(
@@ -318,6 +334,10 @@ describe("host-ci-groups", () => {
       ),
     ).toThrow(/missing 1 mapped test file\(s\): packages\/studio-host\/src\/c\.test\.ts/);
 
+    expect(() => partitionHostCoreSpecs(Object.values(SYNTHETIC_GROUPS).flat(), {
+      shardIndex: 2, shardCount: 4, groups: SYNTHETIC_GROUPS,
+    })).toThrow(/must --exclude/);
+
     // Duplicate collected spec
     expect(() =>
       partitionHostCoreSpecs(
@@ -390,12 +410,17 @@ describe("host-ci-groups", () => {
       const fullPaths = fullSpecs
         .map((spec) => normalizeHostTestPath(spec.moduleId, ctx.config.root))
         .sort();
-      expect(fullPaths.length).toBe(110);
+      const mapping = validateHostCoreShardGroups();
+      const extra = fullPaths.filter((file) => !mapping.has(file));
+      const onDisk = listStudioHostTestsOnDisk(path.join(REPO_ROOT, "packages/studio-host"))
+        .filter((file) => !HOST_CORE_EXCLUDED_TEST_FILES.includes(file));
+      expect(fullPaths).toEqual(onDisk);
+      expect(fullPaths.length).toBe(110 + extra.length);
 
       const mainSpecs = fullSpecs.filter(
         (spec) => normalizeHostTestPath(spec.moduleId, ctx.config.root) !== HOST_CORE_ISOLATED_TEST_FILE,
       );
-      expect(mainSpecs.length).toBe(109);
+      expect(mainSpecs.length).toBe(109 + extra.length);
 
       const shardPaths: string[] = [];
       const counts: number[] = [];
@@ -406,14 +431,14 @@ describe("host-ci-groups", () => {
           repoRoot: ctx.config.root,
           getPath: (spec) => spec.moduleId,
         });
-        expect(uncalibrated).toEqual([]);
+        expect(uncalibrated).toEqual(extra);
         counts.push(selected.length);
         shardPaths.push(
           ...selected.map((spec) => normalizeHostTestPath(spec.moduleId, ctx.config.root)),
         );
       }
 
-      expect(counts).toEqual([1, 37, 34, 37]);
+      expect(counts).toEqual([1, 37, 34, 37 + extra.length]);
       const union = [...shardPaths, HOST_CORE_ISOLATED_TEST_FILE].sort();
       expect(union).toEqual(fullPaths);
       expect(new Set(union).size).toBe(fullPaths.length);
@@ -470,15 +495,30 @@ describe("host-ci-groups", () => {
       name: string;
     }>;
     const shard1Files = [...new Set(shard1Tests.map((t) => normalizeHostTestPath(t.file, REPO_ROOT)))];
-    expect(shard1Files).toEqual(["packages/studio-host/src/wave3e-production-wiring.test.ts"]);
-    expect(shard1Tests.length).toBeGreaterThanOrEqual(100);
+    const waveFile = "packages/studio-host/src/wave3e-production-wiring.test.ts";
+    expect(shard1Files).toEqual([waveFile]);
+
+    // Vitest list omits skipped tests. Compare names under identical platform and
+    // Seatbelt settings, including the portable environment inherited from CI.
+    const cleanEnv = { ...process.env };
+    delete cleanEnv[HOST_CORE_SHARD_ENV_VAR];
+    const referencePath = path.join(outDir, "unsharded-wave.json");
+    const reference = runVitestCli(["list", waveFile, "--json", referencePath], cleanEnv);
+    expect(reference.status, `${reference.stdout}\n${reference.stderr}`).toBe(0);
+    const unsharded = JSON.parse(readFileSync(referencePath, "utf8")) as typeof shard1Tests;
+    expect(shard1Tests).toEqual(unsharded);
+    const seatbelt = cleanEnv.PRESSMAKE_WAVE3E === "seatbelt" ||
+      (cleanEnv.PRESSMAKE_WAVE3E === undefined && process.platform === "darwin");
+    const names = shard1Tests.map((test) => test.name);
+    expect(names.filter((name) => name.includes("[Seatbelt]"))).toHaveLength(seatbelt ? 4 : 0);
+    expect(names.some((name) => name.includes("rejects unverified Blender work"))).toBe(process.platform !== "darwin");
+    const platformSkips = (seatbelt ? 0 : 4) + (process.platform === "darwin" ? 1 : 0);
+    expect(names.length + platformSkips).toBeGreaterThanOrEqual(102);
 
     // 5. Isolated studio-host.test.ts succeeds cleanly WITHOUT PRESSMAKE_HOST_CORE_SHARD_GROUPS
     const isoJsonOut = path.join(outDir, "isolated.json");
-    const cleanEnv = { ...process.env };
-    delete cleanEnv[HOST_CORE_SHARD_ENV_VAR];
     const isolated = runVitestCli(
-      ["list", HOST_CORE_ISOLATED_TEST_FILE, "--json", isoJsonOut],
+      ["list", "--no-file-parallelism", HOST_CORE_ISOLATED_TEST_FILE, "--json", isoJsonOut],
       cleanEnv,
     );
     expect(isolated.status, `${isolated.stdout}\n${isolated.stderr}`).toBe(0);

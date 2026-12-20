@@ -498,6 +498,25 @@ describe("plan-ci-matrix", () => {
   });
 
   it.each([
+    { tag: "mac-1", platforms: [MACOS_ARM64, WINDOWS_X64] },
+    { tag: "win-arm64-1", platforms: [WINDOWS_X64, WINDOWS_ARM64] },
+  ])("preserves the $tag release matrix and single isolated step per host platform", ({ tag, platforms }) => {
+    const plan = planCiMatrix({ eventName: "push", ref: `refs/tags/${tag}`, changedFiles: ["README.md"] });
+    expect(plan.platforms).toEqual(platforms);
+    expect(plan.run_package_and_smoke).toBe(true);
+    expect(plan.browser_shards.filter((s) => s.shard === "host-core")).toEqual(
+      platforms.map((platform) => platform === WINDOWS_X64
+        ? windowsHostCoreShards()
+        : [browserShard(platform, "host-core")]).flat(),
+    );
+    expect(plan.browser_shards.filter((s) => s.runIsolatedStudioHost).map((s) => s.label))
+      .toEqual(platforms.map((p) => p.label));
+    expect(plan.browser_shards.map((s) => s.shard)).toEqual(
+      expect.arrayContaining(["playtest-pilots", "heavy-evals"]),
+    );
+  });
+
+  it.each([
     { changedFiles: null, reason: "changed files unavailable" },
     { changedFiles: [], reason: "empty changed file list" },
   ])("Tier 4: falls back to the full PR matrix when $reason", ({ changedFiles, reason }) => {
@@ -633,7 +652,7 @@ describe("plan-ci-matrix", () => {
     const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
     const browserGates = workflow.slice(
       workflow.indexOf("  browser-gates:"),
-      workflow.indexOf("  package-and-smoke:"),
+      workflow.indexOf("  pr-package-and-smoke-candidate:"),
     );
     expect(browserGates).toContain(
       "name: Browser Gates (${{ matrix.displayName || format('{0} · {1}', matrix.label, matrix.shard) }})",

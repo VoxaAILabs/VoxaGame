@@ -289,6 +289,13 @@ export function classifyChangedFile(rawPath) {
   };
 }
 
+/**
+ * @typedef {{ label: string, os: string, platform: string, shard: string, script: string }} BrowserShard
+ * @param {BrowserShard[]} browserShards
+ * @returns {Array<BrowserShard & {
+ *   hostPart: number | null, hostParts: number | null, displayName: string, runIsolatedStudioHost: boolean
+ * }>}
+ */
 export function expandPhysicalBrowserShards(browserShards) {
   return browserShards.flatMap((entry) => {
     if (entry.label === PLATFORM_WINDOWS_X64.label && entry.shard === "host-core") {
@@ -357,6 +364,9 @@ function buildFullMatrix({
   };
 }
 
+/**
+ * @param {{ eventName?: string, ref?: string, inputs?: Record<string, boolean>, changedFiles?: string[] | null }} [options]
+ */
 export function planCiMatrix({
   eventName = "",
   ref = "",
