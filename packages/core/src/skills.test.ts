@@ -604,15 +604,19 @@ describe("Project skill mutation and discovery", () => {
       "非接触式开关，特写。",
     ];
     for (const prompt of shouldAttach) {
-      const res = resolveInvokedSkills(prompt, skills, project, { turnKind: "create", toolSurface: "unified" });
-      expect(res.block, prompt).toContain("createHingeChain");
-      expect(res.block, prompt).toContain("createSocketFollower");
-      expect(res.block, prompt).toContain("measureMeshClearance");
-      expect(res.block, prompt).toContain("addChain");
-      expect(res.promptMeta.attachedReferences, prompt).toContainEqual(
-        expect.objectContaining({ skillSlug: "three-3d-creator", refSlug: "live-growth-workflow", truncated: false }),
-      );
-      expect(res.block, prompt).toContain("Articulated forms, joints and contact");
+      for (const turnKind of ["create", "edit"] as const) {
+        const res = resolveInvokedSkills(prompt, skills, project, { turnKind, toolSurface: "unified" });
+        expect(res.block, `${turnKind}:${prompt}`).toContain("createProfileGeometry");
+        expect(res.block, `${turnKind}:${prompt}`).toContain("createHingeChain");
+        expect(res.block, `${turnKind}:${prompt}`).toContain("createSocketFollower");
+        expect(res.block, `${turnKind}:${prompt}`).toContain("measureMeshClearance");
+        expect(res.block, `${turnKind}:${prompt}`).toContain("syncSkinnedMeshWorld");
+        expect(res.block, `${turnKind}:${prompt}`).toContain("addChain");
+        expect(res.promptMeta.attachedReferences, `${turnKind}:${prompt}`).toContainEqual(
+          expect.objectContaining({ skillSlug: "three-3d-creator", refSlug: "live-growth-workflow", truncated: false }),
+        );
+        expect(res.block, `${turnKind}:${prompt}`).toContain("Articulated forms, joints and contact");
+      }
     }
 
     const shouldNotAttach = [

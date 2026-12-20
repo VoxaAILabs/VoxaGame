@@ -1891,4 +1891,4 @@ export function createSecondaryBoneDynamics(
   };
 }
 
-export { createHingeChain, measureMeshClearance, type Hinge, type MeshClearanceOptions } from "./hinge-chain.js";
+export { createHingeChain, measureMeshClearance, syncSkinnedMeshWorld, type Hinge, type MeshClearanceOptions } from "./hinge-chain.js";
