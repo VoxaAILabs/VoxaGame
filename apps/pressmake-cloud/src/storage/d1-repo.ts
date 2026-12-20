@@ -579,7 +579,7 @@ export function mapReleaseRowToFeedCard(
 
 export function mapProjectRowToPointer(
   row: DbProjectRow,
-  latestRelease: Pick<DbReleaseWithAuthorRow, "previous_release_id">,
+  latestRelease: Pick<DbReleaseWithAuthorRow, "previous_release_id" | "revision_number">,
   origins: NormalizedCloudOriginConfig,
 ): CloudStableProjectPointer {
   return {
@@ -587,7 +587,8 @@ export function mapProjectRowToPointer(
     projectKey: row.project_key,
     projectUrl: buildPortalProjectUrl(row.slug, origins),
     latestReleaseId: row.latest_release_id,
-    latestRevisionNumber: row.latest_revision_number,
+    // The stored counter remains the high-water mark for future publications.
+    latestRevisionNumber: latestRelease.revision_number ?? row.latest_revision_number,
     ...(latestRelease.previous_release_id !== null
       ? { previousReleaseId: latestRelease.previous_release_id }
       : {}),
@@ -1751,6 +1752,8 @@ export class CloudD1Repo {
       );
     }
 
+    // Promotion can return the pointer to the same release after a competing
+    // publish and withdrawal. Also compare the revision counter to reject that race.
     const authorGuardSql =
       s.project_key !== null && existingProject !== null
         ? `(SELECT ps.user_id FROM publish_sessions ps
@@ -1760,6 +1763,7 @@ export class CloudD1Repo {
                 WHERE p.author_id = ps.user_id
                   AND p.project_key = ?
                   AND p.latest_release_id = ?
+                  AND p.latest_revision_number = ?
                   AND p.slug = ?
               ))`
         : s.project_key !== null
@@ -1777,7 +1781,7 @@ export class CloudD1Repo {
 
     const authorGuardBindings: unknown[] =
       s.project_key !== null && existingProject !== null
-        ? [s.session_id, params.commitStartedAt, params.nowIso, s.project_key, existingProject.latest_release_id, existingProject.slug]
+        ? [s.session_id, params.commitStartedAt, params.nowIso, s.project_key, existingProject.latest_release_id, existingProject.latest_revision_number, existingProject.slug]
         : s.project_key !== null
           ? [s.session_id, params.commitStartedAt, params.nowIso, s.project_key]
           : [s.session_id, params.commitStartedAt, params.nowIso];
@@ -2112,6 +2116,75 @@ export class CloudD1Repo {
     return (updated?.meta.changes ?? 0) > 0;
   }
 
+  public async getActiveVersionCounts(authorId: string, releaseIds: readonly string[]): Promise<Map<string, number>> {
+    const rows = await this.db.prepare(`SELECT r.release_id,
+      CASE WHEN r.project_key IS NULL THEN 1 ELSE (
+        SELECT COUNT(*) FROM releases v
+        WHERE v.author_id = r.author_id AND v.project_key = r.project_key AND v.status = 'active'
+      ) END AS total
+      FROM releases r WHERE r.author_id = ? AND r.status = 'active'
+        AND r.release_id IN (SELECT value FROM json_each(?))`)
+      .bind(authorId, JSON.stringify(releaseIds)).all<{ release_id: string; total: number }>();
+    return new Map(rows.results.map(row => [row.release_id, row.total]));
+  }
+
+  public async unpublishByAuthor(
+    release: DbReleaseWithAuthorRow,
+    scope: "release" | "project",
+    nowIso: string,
+    expectedCount?: number,
+  ) {
+    const { release_id: id, author_id: author, project_key: key } = release;
+    const wholeProject = scope === "project" && key !== null;
+    // Every statement sees the same target set until the last write to releases.
+    // Recheck the selected version and the dialog count inside the D1 transaction.
+    const targets = wholeProject
+      ? `SELECT release_id FROM releases WHERE author_id = ? AND project_key = ? AND status = 'active'
+          AND EXISTS (SELECT 1 FROM releases WHERE release_id = ? AND author_id = ? AND project_key = ? AND status = 'active')
+          AND (? IS NULL OR ? = (SELECT COUNT(*) FROM releases WHERE author_id = ? AND project_key = ? AND status = 'active'))`
+      : `SELECT release_id FROM releases WHERE release_id = ? AND author_id = ? AND status = ? AND is_project_latest = ?`;
+    const args = wholeProject
+      ? [author, key, id, author, key, expectedCount ?? null, expectedCount ?? null, author, key]
+      : [id, author, release.status, release.is_project_latest];
+    const promote = !wholeProject && key !== null && release.is_project_latest === 1 && release.status === "active";
+    const statements = [
+      this.db.prepare(`SELECT release_id, cover_extension, visibility FROM releases
+        WHERE release_id IN (${targets})`).bind(...args),
+      this.db.prepare(`INSERT INTO moderation_audit_logs
+        (audit_log_id, action, target_release_id, target_user_id, actor_id, actor_role, reason, metadata_json, created_at)
+        SELECT 'aud_' || lower(hex(randomblob(16))), 'author_unpublish', release_id, ?, ?, 'author',
+          'Author unpublished release', ?, ? FROM (${targets})`)
+        .bind(author, author, JSON.stringify({ scope }), nowIso, ...args),
+      // Migration 0007 bumps play_catalog_revision on profile and eligibility changes.
+      this.db.prepare(`UPDATE play_profiles SET eligibility = 'revoked' WHERE release_id IN (${targets})`).bind(...args),
+      this.db.prepare(`UPDATE projects SET status = 'unpublished_by_author', updated_at = ?
+        WHERE author_id = ? AND latest_release_id IN (${targets})`).bind(nowIso, author, ...args),
+      this.db.prepare(`UPDATE releases SET status = 'unpublished_by_author', assets_purged = 1,
+        assets_purge_pending_at = ?, updated_at = ?
+        ${promote ? ", is_project_latest = 0" : ""}
+        WHERE release_id IN (${targets})`).bind(nowIso, nowIso, ...args),
+    ];
+    if (promote) {
+      // Only an active head withdrawn by its author can promote a predecessor.
+      // Moderation and whole-project removal must never resurrect older releases.
+      statements.push(
+        this.db.prepare(`UPDATE releases SET is_project_latest = 1 WHERE changes() = 1 AND release_id = (
+          SELECT release_id FROM releases WHERE author_id = ? AND project_key = ?
+            AND status = 'active' AND assets_purged = 0
+          ORDER BY COALESCE(revision_number, 0) DESC, published_at DESC, release_id DESC LIMIT 1
+        )`).bind(author, key),
+        this.db.prepare(`UPDATE projects SET (latest_release_id, visibility, status) = (
+          SELECT release_id, visibility, status FROM releases
+          WHERE author_id = ? AND project_key = ? AND is_project_latest = 1
+        ) WHERE changes() = 1 AND author_id = ? AND project_key = ? AND latest_release_id = ?`)
+          .bind(author, key, author, key, id),
+      );
+    }
+    type Removed = Pick<DbReleaseWithAuthorRow, "release_id" | "cover_extension" | "visibility">;
+    const [selected] = await this.db.batch<Removed>(statements);
+    return selected?.results ?? [];
+  }
+
   public async listReleasesNeedingPurge(): Promise<string[]> {
     const result = await this.db.prepare(`SELECT release_id FROM releases WHERE assets_purge_pending_at IS NOT NULL
       ORDER BY assets_purge_pending_at LIMIT 20`).all<{ release_id: string }>();
@@ -2180,8 +2253,8 @@ export class CloudD1Repo {
     const normalizedSort = normalizeCloudFeedSort(query.sort);
     // History lists retain release metrics. Public project rankings start from
     // the covering index, then fetch only the matching release rows by primary key.
-    const ranked = !options?.authorId && shouldDedupeFeedProjects(query) &&
-      (normalizedSort === "views" || normalizedSort === "likes");
+    const projectMetrics = shouldDedupeFeedProjects(query) && (normalizedSort === "views" || normalizedSort === "likes");
+    const ranked = !options?.authorId && projectMetrics;
     if (ranked) {
       conditions.push("k.status = 'active'", "k.visibility = 'public'");
       if (query.engineId) {
@@ -2189,8 +2262,10 @@ export class CloudD1Repo {
         bindings.push(query.engineId);
       }
     }
-    const views = ranked ? "k.project_view_count" : "r.view_count";
-    const likes = ranked ? "k.project_like_count" : "r.like_count";
+    // The creator index also contains unlisted projects. Sort and page by the
+    // same totals displayed on their collapsed cards, without scanning public ranks.
+    const views = ranked ? "k.project_view_count" : projectMetrics ? "COALESCE(p.total_view_count, r.view_count)" : "r.view_count";
+    const likes = ranked ? "k.project_like_count" : projectMetrics ? "COALESCE(p.total_like_count, r.like_count)" : "r.like_count";
     const source = ranked ? "k" : "r";
     const tieBreak = `${source}.published_at, ${source}.release_id`;
     const tieOrder = `${source}.published_at DESC, ${source}.release_id DESC`;
@@ -2246,9 +2321,9 @@ export class CloudD1Repo {
             id: last.release_id,
             ...(query.range && query.range !== "all" ? { r: query.range } : {}),
             ...(normalizedSort === "views"
-              ? { v: ranked ? last.project_total_view_count ?? last.view_count : last.view_count }
+              ? { v: projectMetrics ? last.project_total_view_count ?? last.view_count : last.view_count }
               : normalizedSort === "likes"
-                ? { l: ranked ? last.project_total_like_count ?? last.like_count : last.like_count }
+                ? { l: projectMetrics ? last.project_total_like_count ?? last.like_count : last.like_count }
                 : normalizedSort === "featured"
                   ? { f: last.featured_rank }
                   : {}),

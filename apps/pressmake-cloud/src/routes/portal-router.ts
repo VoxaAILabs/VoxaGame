@@ -25,13 +25,12 @@ import {
   isPortalEmbedQuery,
   resolveStableProjectAccess,
   shouldNoIndexPortalRelease,
-  validateFeedQuery,
   validateProjectSlugParam,
   type CloudCoverExtension,
 } from "@pressmake/cloud-contract";
 import { authenticateRequest } from "../auth/session.js";
 import type { CloudRuntimeDeps, CloudWorkerEnv, ResolvedCloudConfig } from "../env.js";
-import { handleFeedSnapshotEndpoint, queryCommunityFeed } from "../services/feed-service.js";
+import { handleFeedSnapshotEndpoint, parseCommunityQuery, queryCommunityFeed } from "../services/feed-service.js";
 import {
   mapProjectRowToPointer,
   mapReleaseRowToPublished,
@@ -147,18 +146,7 @@ export async function handlePortalRequest(params: {
   // 4. Community Square Home (`/`)
   if (pathname === CLOUD_API_ROUTES.portalHome) {
     const sp = url.searchParams;
-    const validated = validateFeedQuery({
-      cursor: sp.get("cursor") ?? undefined,
-      limit: sp.get("limit") ?? undefined,
-      engine: sp.get("engine") ?? undefined,
-      engineId: sp.get("engineId") ?? undefined,
-      tag: sp.get("tag") ?? undefined,
-      q: sp.get("q") ?? undefined,
-      sort: sp.get("sort") ?? undefined,
-      range: sp.get("range") ?? undefined,
-      mine: sp.get("mine") ?? undefined,
-      dedupeProjects: sp.get("dedupeProjects") ?? undefined,
-    });
+    const validated = parseCommunityQuery(sp);
     const effectiveQuery = validated.ok
       ? validated.value
       : { limit: CLOUD_LIMITS.defaultFeedPageSize, sort: "latest" as const, range: "all" as const };
@@ -172,6 +160,7 @@ export async function handlePortalRequest(params: {
         items: [],
         nextCursor: null,
         query: effectiveQuery,
+        searchParams: sp,
         source: "d1",
         viewer: null,
         origins: config.origins,
@@ -200,6 +189,7 @@ export async function handlePortalRequest(params: {
       items,
       nextCursor,
       query: effectiveQuery,
+      searchParams: sp,
       source,
       viewer,
       origins: config.origins,
@@ -394,8 +384,13 @@ async function handlePlayShellPage(params: {
   const turnstileSiteKey = env.TURNSTILE_SITE_KEY?.trim() || undefined;
   const githubAvailable = config.githubConfigured || Boolean(deps.exchangeGitHubCode);
 
+  const activeVersionCount = viewer?.id === row.author_id
+    ? (await repo.getActiveVersionCounts(viewer.id, [row.release_id])).get(row.release_id)
+    : undefined;
   const html = renderPlayShellHtml({
     release,
+    activeVersionCount,
+    english: new URL(request.url).searchParams.get("lang") === "en",
     canonicalUrl: buildPortalPlayUrl(release.releaseId, config.origins),
     iframe,
     noindex,
@@ -527,8 +522,13 @@ async function handleProjectPlayShellPage(params: {
   const turnstileSiteKey = env.TURNSTILE_SITE_KEY?.trim() || undefined;
   const githubAvailable = config.githubConfigured || Boolean(deps.exchangeGitHubCode);
 
+  const activeVersionCount = viewer?.id === row.author_id
+    ? (await repo.getActiveVersionCounts(viewer.id, [row.release_id])).get(row.release_id)
+    : undefined;
   const html = renderPlayShellHtml({
     release,
+    activeVersionCount,
+    english: new URL(request.url).searchParams.get("lang") === "en",
     project: projectPointer,
     canonicalUrl: buildPortalProjectUrl(project.slug, config.origins),
     iframe,

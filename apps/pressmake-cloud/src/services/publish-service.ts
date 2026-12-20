@@ -1234,45 +1234,59 @@ export async function handleUnpublishAuthorRelease(params: {
     return jsonFail("RELEASE_TAKEN_DOWN", "Release has already been taken down by moderation");
   }
 
-  const files = await repo.listReleaseFiles(releaseId);
-  const transitioned = await repo.setReleaseStatus({
-    releaseId,
-    status: "unpublished_by_author",
-    assetsPurged: true,
-    nowIso,
-    from: ["active", "hidden_under_review", "unpublished_by_author"],
-    audit: {
-      auditLogId: generateOpaqueId("aud"),
-      action: "author_unpublish",
-      targetReleaseId: releaseId,
-      targetUserId: release.author_id,
-      actorId: auth.session.user.id,
-      actorRole: "author",
-      reason: "Author unpublished release",
-      nowIso,
-    },
-  });
-  if (!transitioned) return jsonFail("CONFLICT", "Release changed concurrently; refresh and retry");
+  const body = await readJsonBody(request, { allowEmpty: true, maxBytes: 1024 });
+  if (!body.ok) return body.response;
+  if (!body.value || typeof body.value !== "object" || Array.isArray(body.value)) {
+    return jsonFail("INVALID_REQUEST", "Expected an unpublish request object");
+  }
+  const { scope = "release", expectedActiveVersionCount } = body.value as Record<string, unknown>;
+  if (scope !== "release" && scope !== "project") {
+    return jsonFail("INVALID_REQUEST", "Scope must be release or project");
+  }
+  if (expectedActiveVersionCount !== undefined && (typeof expectedActiveVersionCount !== "number" ||
+      !Number.isSafeInteger(expectedActiveVersionCount) || expectedActiveVersionCount < 1)) {
+    return jsonFail("INVALID_REQUEST", "Invalid active version count");
+  }
+  if (scope === "project" && release.status !== "active") {
+    return jsonFail("CONFLICT", "Release changed concurrently; refresh and retry");
+  }
 
-  await r2.deleteReleaseObjects(releaseId);
-  await repo.markReleasePurgeComplete(releaseId);
-  const cachePurged = await purgeReleaseEdgeCaches({
-    cache: deps.cache,
-    origins: config.origins,
-    releaseId,
-    filePaths: files.map((f) => f.rel_path),
-    coverExtension: release.cover_extension,
-    projectSlug: release.project_slug,
-  });
+  const removed = await repo.unpublishByAuthor(release, scope, nowIso, expectedActiveVersionCount);
+  if (!removed.length) return jsonFail("CONFLICT", "Release changed concurrently; refresh and retry");
 
-  if (release.visibility === "public") {
-    await rebuildCommunityFeedSnapshot({
-      repo,
-      r2,
-      cache: deps.cache,
-      origins: config.origins,
-      now,
-    });
+  // Status checks precede cache lookups on both the sandbox and cover routes.
+  // A large project's object cleanup can finish after the response or via cron.
+  const cleanup = async () => {
+    let purged = true;
+    for (const row of removed) {
+      try {
+        await r2.deleteReleaseObjects(row.release_id);
+        await repo.markReleasePurgeComplete(row.release_id);
+        const files = await repo.listReleaseFiles(row.release_id);
+        const cleared = await purgeReleaseEdgeCaches({
+          cache: deps.cache,
+          origins: config.origins,
+          releaseId: row.release_id,
+          filePaths: files.map(f => f.rel_path),
+          coverExtension: row.cover_extension,
+          projectSlug: release.project_slug,
+        });
+        purged = purged && cleared;
+      } catch {
+        // Failed storage deletes retain their durable purge marker.
+        purged = false;
+      }
+    }
+    return purged;
+  };
+  const cachePurged = removed.length === 1 ? await cleanup() : false;
+  if (removed.length > 1) deps.waitUntil(cleanup());
+
+  // A private head can promote a public release. D1 revision guards also
+  // invalidate stale snapshots if rebuilding fails after the transaction.
+  if (removed.some(row => row.visibility === "public") || release.is_project_latest === 1) {
+    await rebuildCommunityFeedSnapshot({ repo, r2, cache: deps.cache, origins: config.origins, now })
+      .catch(() => undefined);
   }
 
   const payload: CloudUnpublishReleaseResponse = {

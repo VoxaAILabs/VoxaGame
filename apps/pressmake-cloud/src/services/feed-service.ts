@@ -11,6 +11,8 @@ import {
   CLOUD_LIMITS,
   normalizeCloudFeedSort,
   shouldDedupeFeedProjects,
+  validateFeedQuery,
+  type CloudCommunityReleaseCard,
   type CloudCommunityFeedSnapshot,
   type CloudFeedQuery,
   type CloudFeedResponse,
@@ -25,6 +27,36 @@ import {
   type ReleaseFeedCursor,
 } from "../storage/d1-repo.js";
 import { purgeFeedEdgeCaches, type CloudR2Store } from "../storage/r2-store.js";
+
+export function parseCommunityQuery(sp: URLSearchParams) {
+  const validated = validateFeedQuery({
+    cursor: sp.get("cursor") ?? undefined,
+    limit: sp.get("limit") ?? undefined,
+    engine: sp.get("engine") ?? undefined,
+    engineId: sp.get("engineId") ?? undefined,
+    tag: sp.get("tag") ?? undefined,
+    q: sp.get("q") ?? undefined,
+    sort: sp.get("sort") ?? undefined,
+    range: sp.get("range") ?? undefined,
+    mine: sp.get("mine") ?? undefined,
+    dedupeProjects: sp.get("dedupeProjects") ?? undefined,
+  });
+  if (!validated.ok || !validated.value.mine) return validated;
+  return { ok: true as const, value: { ...validated.value, dedupeProjects: sp.get("all_versions") !== "1" } };
+}
+
+export type PortalCard = CloudCommunityReleaseCard & { readonly activeVersionCount?: number };
+
+// Enrich the viewer's own cards only after reading the shared public snapshot.
+async function withOwnerCounts(repo: CloudD1Repo, items: readonly CloudCommunityReleaseCard[], viewerId?: string) {
+  if (!viewerId) return items;
+  const ids = items.filter(item => item.author.id === viewerId).map(item => item.releaseId);
+  if (!ids.length) return items;
+  const counts = await repo.getActiveVersionCounts(viewerId, ids);
+  return items.map(item => counts.has(item.releaseId)
+    ? { ...item, activeVersionCount: counts.get(item.releaseId)! }
+    : item);
+}
 
 function snapshotCacheRequest(origins: NormalizedCloudOriginConfig): Request {
   return new Request(`${origins.portalOrigin}${CLOUD_API_ROUTES.feedSnapshot}`, {
@@ -144,7 +176,7 @@ export async function queryCommunityFeed(params: {
   readonly now: Date;
   readonly viewerUserId?: string;
 }): Promise<
-  | { readonly ok: true; readonly data: CloudFeedResponse }
+  | { readonly ok: true; readonly data: Omit<CloudFeedResponse, "items"> & { items: readonly PortalCard[] } }
   | { readonly ok: false; readonly message: string }
 > {
   const { query, viewerUserId } = params;
@@ -176,7 +208,7 @@ export async function queryCommunityFeed(params: {
     return {
       ok: true,
       data: {
-        items,
+        items: await withOwnerCounts(params.repo, items, viewerUserId),
         nextCursor: loaded.snapshot.nextCursor,
         generatedAt: loaded.snapshot.generatedAt,
         source: loaded.source,
@@ -212,13 +244,13 @@ export async function queryCommunityFeed(params: {
   return {
     ok: true,
     data: {
-      items: rows.map((row) =>
+      items: await withOwnerCounts(params.repo, rows.map((row) =>
         mapReleaseRowToFeedCard(
           row,
           params.origins,
           likedIds ? { viewerHasLiked: likedIds.has(row.release_id) } : undefined,
         ),
-      ),
+      ), viewerUserId),
       nextCursor,
       generatedAt: params.now.toISOString(),
       source: "d1",
