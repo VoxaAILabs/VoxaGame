@@ -8,6 +8,7 @@ export type ArchetypeId =
   | "street-racer-3d"
   | "sky-flight-3d"
   | "clockwork-puzzle-3d"
+  | "tactical-fps-3d"
   | "cozy-ferry-3d"
   | "arena-defense-3d"
   | "moba-arena-3d"
@@ -334,6 +335,37 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     recommendedSkills: ["game-studio", "three-3d-creator", "3d-asset-pipeline", "game-playtest-qa"],
     coreVerbs: ["shift-clutch", "strum-comb", "compose-pins", "wind"],
     cameraStyle: "orthographic macro gallery orbit",
+  },
+  {
+    skeletonId: "breakwater-ops",
+    engineId: "three-3d",
+    archetypeId: "tactical-fps-3d",
+    name: "Operation Breakwater",
+    nameZh: "断潮行动",
+    genre: "3D 战术射击",
+    genreEn: "3D Tactical FPS",
+    aspect: "16:9",
+    tagline: "雨夜海港五阶段突入战役 · 操控 DT-4 战术步枪全息举枪、全程入画换弹与掩体交火，切断泵房干扰器后海堤撤离",
+    taglineEn: "Five-stage rain-night harbor assault with the DT-4 carbine, holographic ADS, full-frame tactical reloads, and seawall extraction.",
+    defaultSceneId: "main",
+    coverImage: "./media/tpl-breakwater-ops.webp",
+    palette: ["#0E2234", "#95D6FF", "#FFB456"],
+    highlights: ["雨夜海港湿地倒影与体积探照光影", "DT-4 战术步枪、全息瞄具与全程入画换弹", "五阶段突入战役 · 掩体 AI 反击与海堤撤离"],
+    highlightsEn: ["Rain-Slicked Harbor Reflections & Volumetric Searchlight", "DT-4 Carbine, Reflex Optic & Full-Frame Reloads", "5-Stage Assault Campaign, Cover-Seeking AI & Seawall Extraction"],
+    starterPromptRecipes: [
+      "新增第二把消音冲锋枪并支持按 1/2 快速切枪，为集装箱区加入可引爆红色油桶与烟雾掩体",
+      "把海港气候改为雷暴夜雾并加入闪电照亮天空，在 07 号泵房二层新增狙击手警戒点与激光瞄准线",
+      "新增限时速通计时器与爆头连击评分系统，撤离成功后展示 S/A/B 战术评级与分段耗时",
+    ],
+    starterPromptRecipesEn: [
+      "Add a suppressed SMG secondary weapon with 1/2 quick-swap plus explosive fuel barrels and smoke cover in the container yard",
+      "Shift the harbor weather into a thunderstorm with lightning flashes and add an elevated laser-sighted sentry on Pump House 07",
+      "Add a tactical speedrun timer, headshot streak scoring, and an S/A/B mission grade breakdown on extraction",
+    ],
+    runtimePackages: ["three", "@pressmake/game-sdk", "@pressmake/three-runtime"],
+    recommendedSkills: ["game-studio", "three-3d-creator", "visual-juice-vfx", "game-playtest-qa"],
+    coreVerbs: ["aim", "shoot", "reload", "extract"],
+    cameraStyle: "1st-person tactical FPS with smooth ADS transition",
   },
   {
     skeletonId: "lantern-hopper",
@@ -985,7 +1017,7 @@ export const STUDIO_ENGINE_CATALOG: readonly StudioEngineCatalogItem[] = [
   {
     engineId: "three-3d",
     displayName: "Three.js 3D",
-    tagline: "内置 7 款 3D 旗舰可玩模板（铜风浮港 / 星晷工坊 / 圣符峡谷 / 苇灯邮航 / 午夜赛线 / 玩具仓库夜赛 / 极雪御行），支持 @pressmake/three-runtime 底座与实时调参",
+    tagline: "内置 8 款 3D 旗舰可玩模板（断潮行动 / 铜风浮港 / 星晷工坊 / 圣符峡谷 / 苇灯邮航 / 午夜赛线 / 玩具仓库夜赛 / 极雪御行），支持 @pressmake/three-runtime 底座与实时调参",
     defaultSkeletonId: "reedlight-post",
     defaultProjectName: "Reedlight Post",
     blankSkeletonId: "blank",

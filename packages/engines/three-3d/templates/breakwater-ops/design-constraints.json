@@ -1,0 +1,845 @@
+{
+  "schemaVersion": 1,
+  "gameTitle": "Operation Breakwater · 断潮行动",
+  "engineId": "three-3d",
+  "coreFantasy": "做一款原创的写实 3D 第一人称现代军事射击游戏《断潮行动》。按商业 3A 战役的画面和枪感，集中打磨一段可以完整通关的雨夜海港突入任务。玩家从灯光扫过的码头出发，在集装箱和吊机间交火，攻进应急灯下的泵房，切断干扰器，顶住反击赶到海堤撤离。要有鲜明地标、雨雾、潮湿材质、可信的明暗光影和近景细节。第一人称武器、手臂和换弹动作要经得起近看，移动、冲刺、举枪瞄准和压枪要顺滑，射击、后坐、枪口火光、弹着、命中反馈与空间音效要同步、有力度。敌人有清晰可辨的人体轮廓和动作，会找掩体、还击、从侧面逼近，不能透墙。提供简洁的任务引导、受击方向、重试、胜负与重新开局，键鼠直接可玩。不要靶场或方块占位，优先把这一关做精做完整。",
+  "coreLoop": "利用掩体调整射界，瞄准并压枪击退敌军，向下一处地标推进，在泵房切断干扰器后抵御反击，穿过闸门撤离。",
+  "keyChoices": [
+    "沿中路快速推进，或借两侧集装箱和补给箱遮挡，从侧翼接敌",
+    "举枪短点射争取精准击倒，或近距离腰射压制",
+    "受击后退回掩体恢复并换弹，或趁敌人转移掩体时突入"
+  ],
+  "lockedRules": [],
+  "visualDirection": {
+    "camera": "第一人称，腰射与举枪视角平滑衔接",
+    "palette": [
+      "#0e2234",
+      "#95d6ff",
+      "#ffb456",
+      "#ad3b2a"
+    ],
+    "readabilityHierarchy": [
+      "敌人轮廓、橙色护目镜与枪口",
+      "前景步枪、瞄具与手套",
+      "07 泵房、干扰器与海堤信号烟",
+      "任务、方位、受击与弹量"
+    ],
+    "uiSafeZones": "Keep essential actions visible and reachable across viewports.",
+    "referenceAssetHashes": []
+  },
+  "audioDirection": {
+    "mood": "夜雨与机械噪声，室内外回声有别",
+    "eventCues": [
+      "空间枪声与弹着",
+      "换弹卡扣",
+      "脚步、受击与击倒",
+      "干扰器断电与通关"
+    ]
+  },
+  "accessibility": {
+    "reducedMotionDefault": false,
+    "reducedFlashDefault": false
+  },
+  "uiSkinRequired": false,
+  "directEditRequired": false,
+  "signatureMoment": "切断泵房干扰器，红色屏幕熄灭，北闸升起，反击小队穿过雨幕逼近，海堤升起绿色信号烟。",
+  "progressionArc": {
+    "beats": [
+      "雨夜码头：探照灯扫过吊机和集装箱，肃清三名守卫",
+      "进入 07 泵房，在应急灯下击退两名守卫",
+      "靠近控制台切断干扰器",
+      "顶住四名敌军反击，守住闸口",
+      "穿越海堤进入绿色接应区，撤离成功"
+    ]
+  },
+  "experienceProbe": {
+    "action": "射击",
+    "expected": "举枪开火后耗弹，近处守卫中弹，松开右键回到腰射",
+    "metric": {
+      "name": "kills",
+      "equals": 1
+    },
+    "desktop": [
+      {
+        "type": "chord",
+        "codes": [
+          "MouseRight",
+          "MouseLeft"
+        ],
+        "at": {
+          "x": 0.5,
+          "y": 0.5
+        },
+        "downMs": [
+          0,
+          250
+        ],
+        "upMs": [
+          790,
+          524
+        ],
+        "holdMs": 790
+      }
+    ],
+    "mobile": [
+      {
+        "type": "tap",
+        "at": {
+          "x": 0.875,
+          "y": 0.704
+        },
+        "holdMs": 240
+      },
+      {
+        "type": "tap",
+        "at": {
+          "x": 0.83,
+          "y": 0.796
+        },
+        "holdMs": 414
+      },
+      {
+        "type": "tap",
+        "at": {
+          "x": 0.875,
+          "y": 0.704
+        },
+        "holdMs": 160
+      }
+    ],
+    "concurrent": {
+      "heldCode": "MouseRight",
+      "actionCode": "MouseLeft",
+      "heldMetric": "aiming",
+      "at": {
+        "x": 0.5,
+        "y": 0.5
+      }
+    }
+  },
+  "actionProbes": [
+    {
+      "id": "port-fire",
+      "action": "在集装箱和吊机间交火",
+      "expected": "举枪命中守卫，枪口闪光、击倒与弹量同步",
+      "desktop": [
+        {
+          "type": "chord",
+          "codes": [
+            "MouseRight",
+            "MouseLeft"
+          ],
+          "at": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "downMs": [
+            0,
+            250
+          ],
+          "upMs": [
+            790,
+            524
+          ],
+          "holdMs": 790
+        }
+      ],
+      "mobile": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.83,
+            "y": 0.796
+          },
+          "holdMs": 112
+        }
+      ],
+      "outcome": {
+        "metric": "hits",
+        "operator": "gte",
+        "value": 1
+      },
+      "peakMs": 287
+    },
+    {
+      "id": "fire",
+      "action": "射击",
+      "expected": "扣动扳机，弹量减少",
+      "desktop": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "holdMs": 112
+        }
+      ],
+      "mobile": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.83,
+            "y": 0.796
+          },
+          "holdMs": 112
+        }
+      ],
+      "outcome": {
+        "metric": "shots",
+        "operator": "gte",
+        "value": 1
+      },
+      "peakMs": 47
+    },
+    {
+      "id": "aim",
+      "action": "举枪瞄准",
+      "expected": "举枪后准星与瞄具对齐，视角收窄，松开鼠标回到腰射",
+      "desktop": [
+        {
+          "type": "chord",
+          "codes": [
+            "MouseRight"
+          ],
+          "at": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "holdMs": 660
+        }
+      ],
+      "mobile": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.875,
+            "y": 0.704
+          },
+          "holdMs": 660
+        }
+      ],
+      "outcome": {
+        "metric": "peakZoom",
+        "operator": "gte",
+        "value": 0.75
+      },
+      "peakMs": 360,
+      "anchor": "held",
+      "contact": {
+        "metric": "zoom",
+        "operator": "gte",
+        "value": 0.75
+      }
+    },
+    {
+      "id": "mag",
+      "action": "换弹动作",
+      "expected": "弹匣脱离，支撑手带新弹匣入位",
+      "desktop": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "holdMs": 112
+        },
+        {
+          "type": "key",
+          "code": "KeyR",
+          "holdMs": 1500
+        }
+      ],
+      "mobile": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.83,
+            "y": 0.796
+          },
+          "holdMs": 112
+        },
+        {
+          "type": "tap",
+          "holdMs": 1500,
+          "at": {
+            "x": 0.63,
+            "y": 0.82
+          }
+        }
+      ],
+      "outcome": {
+        "metric": "magazines",
+        "operator": "gte",
+        "value": 1
+      },
+      "peakMs": 738,
+      "observeMs": 570,
+      "anchor": "held",
+      "contact": {
+        "operator": "eq",
+        "metric": "reloading",
+        "value": true
+      }
+    },
+    {
+      "id": "recoil",
+      "action": "后坐",
+      "expected": "持续射击抬高枪口",
+      "desktop": [
+        {
+          "type": "chord",
+          "codes": [
+            "MouseRight",
+            "MouseLeft"
+          ],
+          "at": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "downMs": [
+            0,
+            270
+          ],
+          "upMs": [
+            870,
+            721
+          ],
+          "holdMs": 870
+        }
+      ],
+      "outcome": {
+        "metric": "maxRecoil",
+        "operator": "gte",
+        "value": 0.01
+      },
+      "peakMs": 395
+    },
+    {
+      "id": "compensate",
+      "action": "压枪",
+      "expected": "连射中下移鼠标压低枪口",
+      "desktop": [
+        {
+          "type": "drag",
+          "durationMs": 500,
+          "from": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "to": {
+            "x": 0.5,
+            "y": 0.53
+          }
+        }
+      ],
+      "outcome": {
+        "metric": "compensated",
+        "operator": "gte",
+        "value": 0.002
+      },
+      "peakMs": 329
+    },
+    {
+      "id": "muzzle",
+      "action": "枪口火光",
+      "expected": "开火瞬间枪口火焰照亮瞄具",
+      "desktop": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "holdMs": 112
+        }
+      ],
+      "mobile": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.83,
+            "y": 0.796
+          },
+          "holdMs": 112
+        }
+      ],
+      "outcome": {
+        "metric": "shots",
+        "operator": "gte",
+        "value": 1
+      },
+      "peakMs": 47
+    },
+    {
+      "id": "impact",
+      "action": "弹着",
+      "expected": "弹丸撞击目标并产生飞溅",
+      "desktop": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "holdMs": 112
+        }
+      ],
+      "mobile": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.83,
+            "y": 0.796
+          },
+          "holdMs": 112
+        }
+      ],
+      "outcome": {
+        "metric": "impactCount",
+        "operator": "gte",
+        "value": 1
+      },
+      "peakMs": 47
+    },
+    {
+      "id": "confirm",
+      "action": "命中反馈",
+      "expected": "准星出现交叉命中标记",
+      "desktop": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "holdMs": 112
+        }
+      ],
+      "mobile": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.83,
+            "y": 0.796
+          },
+          "holdMs": 112
+        }
+      ],
+      "outcome": {
+        "metric": "hits",
+        "operator": "gte",
+        "value": 1
+      },
+      "peakMs": 47
+    },
+    {
+      "id": "gun-sound",
+      "action": "空间音效",
+      "expected": "扣动扳机，同步听到枪声、近处命中声和环境回声",
+      "desktop": [
+        {
+          "type": "chord",
+          "codes": [
+            "MouseRight",
+            "MouseLeft"
+          ],
+          "at": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "downMs": [
+            0,
+            250
+          ],
+          "upMs": [
+            790,
+            524
+          ],
+          "holdMs": 790
+        }
+      ],
+      "mobile": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.83,
+            "y": 0.796
+          },
+          "holdMs": 112
+        }
+      ],
+      "outcome": {
+        "metric": "audioCueCount",
+        "operator": "gte",
+        "value": 1
+      },
+      "peakMs": 287
+    },
+    {
+      "id": "advance",
+      "action": "移动",
+      "expected": "沿码头向前移动",
+      "desktop": [
+        {
+          "type": "key",
+          "code": "KeyW",
+          "holdMs": 620
+        }
+      ],
+      "mobile": [
+        {
+          "type": "drag",
+          "durationMs": 790,
+          "from": {
+            "x": 0.21,
+            "y": 0.787
+          },
+          "to": {
+            "x": 0.21,
+            "y": 0.51
+          }
+        }
+      ],
+      "outcome": {
+        "metric": "travel",
+        "operator": "gte",
+        "value": 1
+      },
+      "peakMs": 410
+    },
+    {
+      "id": "sprint",
+      "action": "冲刺",
+      "expected": "加速并压低枪口",
+      "desktop": [
+        {
+          "type": "chord",
+          "codes": [
+            "ShiftLeft",
+            "KeyW"
+          ],
+          "holdMs": 790
+        }
+      ],
+      "mobile": [
+        {
+          "type": "drag",
+          "durationMs": 790,
+          "from": {
+            "x": 0.21,
+            "y": 0.787
+          },
+          "to": {
+            "x": 0.21,
+            "y": 0.51
+          }
+        }
+      ],
+      "outcome": {
+        "metric": "sprinted",
+        "operator": "gte",
+        "value": 2
+      },
+      "peakMs": 543,
+      "anchor": "held",
+      "contact": {
+        "operator": "gte",
+        "metric": "sprinting",
+        "value": 0.7
+      }
+    },
+    {
+      "id": "return-fire",
+      "action": "还击",
+      "expected": "守卫举枪还击，受击扣除生命值",
+      "desktop": [
+        {
+          "type": "key",
+          "code": "KeyQ",
+          "holdMs": 1250
+        },
+        {
+          "type": "key",
+          "code": "KeyQ",
+          "holdMs": 1500
+        }
+      ],
+      "outcome": {
+        "metric": "health",
+        "operator": "lte",
+        "value": 99
+      },
+      "peakMs": 750,
+      "observeMs": 800
+    },
+    {
+      "id": "bearing",
+      "action": "受击方向",
+      "expected": "弧形警示指出来袭方向",
+      "desktop": [
+        {
+          "type": "key",
+          "code": "KeyQ",
+          "holdMs": 1250
+        },
+        {
+          "type": "key",
+          "code": "KeyQ",
+          "holdMs": 1500
+        }
+      ],
+      "outcome": {
+        "metric": "health",
+        "operator": "lte",
+        "value": 99
+      },
+      "peakMs": 750,
+      "observeMs": 800
+    },
+    {
+      "id": "cover",
+      "action": "找掩体",
+      "expected": "敌军向附近遮挡物移动",
+      "desktop": [
+        {
+          "type": "key",
+          "code": "KeyQ",
+          "holdMs": 1500
+        }
+      ],
+      "outcome": {
+        "metric": "coverMoves",
+        "operator": "gte",
+        "value": 1
+      },
+      "peakMs": 1450,
+      "observeMs": 900
+    },
+    {
+      "id": "flank",
+      "action": "从侧面逼近",
+      "expected": "侧翼敌人从集装箱旁接近",
+      "desktop": [
+        {
+          "type": "key",
+          "code": "KeyQ",
+          "holdMs": 1500
+        }
+      ],
+      "outcome": {
+        "metric": "flankMoves",
+        "operator": "gte",
+        "value": 1
+      },
+      "peakMs": 1450,
+      "observeMs": 900
+    },
+    {
+      "id": "entry",
+      "action": "攻进应急灯下的泵房",
+      "expected": "穿过泵房入口，进入管道大厅",
+      "desktop": [
+        {
+          "type": "chord",
+          "codes": [
+            "ShiftLeft",
+            "KeyW"
+          ],
+          "holdMs": 1500
+        }
+      ],
+      "precondition": {
+        "metric": "depth",
+        "operator": "gte",
+        "value": 21
+      },
+      "outcome": {
+        "metric": "depth",
+        "operator": "gte",
+        "value": 28
+      },
+      "peakMs": 1360,
+      "observeMs": 150
+    },
+    {
+      "id": "switch",
+      "action": "切断干扰器",
+      "expected": "控制屏离线，闸门升起，触发反击",
+      "desktop": [
+        {
+          "type": "key",
+          "code": "KeyE",
+          "holdMs": 90
+        }
+      ],
+      "precondition": {
+        "metric": "canUse",
+        "operator": "eq",
+        "value": true
+      },
+      "outcome": {
+        "metric": "checkpoint",
+        "operator": "eq",
+        "value": true
+      },
+      "mode": "discrete",
+      "observeMs": 1250
+    },
+    {
+      "id": "counter",
+      "action": "顶住反击",
+      "expected": "瞄向最后一名敌人并开火，击退反击后显示撤离目标",
+      "desktop": [
+        {
+          "type": "chord",
+          "codes": [
+            "MouseRight",
+            "MouseLeft"
+          ],
+          "at": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "downMs": [
+            0,
+            270
+          ],
+          "upMs": [
+            870,
+            721
+          ],
+          "holdMs": 870
+        }
+      ],
+      "precondition": {
+        "metric": "kills",
+        "operator": "eq",
+        "value": 8
+      },
+      "outcome": {
+        "metric": "stage",
+        "operator": "gte",
+        "value": 4
+      },
+      "peakMs": 420
+    },
+    {
+      "id": "escape",
+      "action": "赶到海堤撤离",
+      "expected": "进入海堤接应区，任务成功",
+      "desktop": [
+        {
+          "type": "chord",
+          "codes": [
+            "ShiftLeft",
+            "KeyW"
+          ],
+          "holdMs": 1420
+        }
+      ],
+      "precondition": {
+        "metric": "depth",
+        "operator": "gte",
+        "value": 55
+      },
+      "outcome": {
+        "metric": "ending",
+        "operator": "eq",
+        "value": "cleared"
+      },
+      "peakMs": 1330
+    },
+    {
+      "id": "lose",
+      "action": "胜负",
+      "expected": "暴露在火线下，生命值耗尽，进入失败结算",
+      "desktop": [
+        {
+          "type": "key",
+          "code": "KeyQ",
+          "holdMs": 1500
+        },
+        {
+          "type": "wait",
+          "until": {
+            "condition": {
+              "metric": "health",
+              "operator": "lte",
+              "value": 39
+            },
+            "timeoutMs": 5000
+          }
+        },
+        {
+          "type": "key",
+          "code": "KeyQ",
+          "until": {
+            "condition": {
+              "metric": "ending",
+              "operator": "eq",
+              "value": "failed"
+            },
+            "timeoutMs": 5000
+          }
+        }
+      ],
+      "outcome": {
+        "metric": "ending",
+        "operator": "eq",
+        "value": "failed"
+      },
+      "mode": "discrete"
+    },
+    {
+      "id": "retry",
+      "action": "重试",
+      "expected": "任务恢复，生命回满",
+      "desktop": [
+        {
+          "type": "key",
+          "code": "Enter",
+          "holdMs": 90
+        }
+      ],
+      "precondition": {
+        "metric": "ending",
+        "operator": "eq",
+        "value": "failed"
+      },
+      "outcome": {
+        "metric": "health",
+        "operator": "eq",
+        "value": 100
+      },
+      "mode": "discrete"
+    },
+    {
+      "id": "restart",
+      "action": "重新开局",
+      "expected": "回到码头，重置弹量、敌人与视角",
+      "desktop": [
+        {
+          "type": "tap",
+          "at": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "holdMs": 112
+        },
+        {
+          "type": "key",
+          "code": "KeyN",
+          "holdMs": 90
+        }
+      ],
+      "outcome": {
+        "metric": "ammo",
+        "operator": "eq",
+        "value": 30
+      },
+      "mode": "discrete"
+    }
+  ]
+}

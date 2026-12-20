@@ -1989,8 +1989,8 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
     expect(coverHit.body.equals(midBundle.coverPng)).toBe(true);
   });
 
-  it("publishes all six cloud-publishable official flagship seeds within default quotas (while keeping 9 in-app flagships) and skips them on a rerun", async () => {
-    // Verify `CANONICAL_TEMPLATE_CATALOG` retains all 9 in-app static 2D/3D flagship templates,
+  it("publishes all six cloud-publishable official flagship seeds within default quotas (while keeping 10 in-app flagships) and skips them on a rerun", async () => {
+    // Verify `CANONICAL_TEMPLATE_CATALOG` retains all 10 in-app static 2D/3D flagship templates,
     // including desktop large 3D flagship `alpine-drift` (excluded only from lightweight Web cloud seeding).
     const inAppStaticFlagships = CANONICAL_TEMPLATE_CATALOG.filter(
       (t) => t.engineId === "phaser-2d" || t.engineId === "three-3d",
@@ -2005,6 +2005,7 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
       "runespire-vale",
       "brasswind-skyport",
       "atelier-chronometer",
+      "breakwater-ops",
     ]);
 
     const cloud = await mountRealCloudWorkerOverHttp();

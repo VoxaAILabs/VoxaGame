@@ -10,7 +10,7 @@ import { formatSpecValue, makeTurnToken } from "./state.js";
 import type { PreviewSessionInfo, StudioProjectSnapshot, TurnExecutionResult } from "./types.js";
 
 /**
- * Authoritative bilingual labels for every tuning parameter across all 9 flagship web templates
+ * Authoritative bilingual labels for every tuning parameter across all 10 flagship web templates
  * and fallback sliders, ensuring 100% pure English in en-US and 100% pure Chinese in zh-CN.
  */
 export const TEMPLATE_TUNING_SPEC_LABELS: Readonly<
@@ -64,6 +64,10 @@ export const TEMPLATE_TUNING_SPEC_LABELS: Readonly<
   studioBackdrop: { zh: "影棚明暗", en: "Gallery Mood" },
   mechanismPace: { zh: "运转倍率", en: "Mechanism Pace" },
   ambientOcclusion: { zh: "微距影深", en: "Crevice Depth" },
+  // Operation Breakwater
+  lookSensitivity: { zh: "视角灵敏度", en: "Look Sensitivity" },
+  recoilStrength: { zh: "后坐力强度", en: "Recoil Strength" },
+  rainIntensity: { zh: "雨势强度", en: "Rain Intensity" },
   // Shared & fallback sliders
   reducedMotion: { zh: "减弱镜头震动与闪动", en: "Reduced Motion" },
   turnRate: { zh: "舵向灵敏度", en: "Turn Rate" },
@@ -111,6 +115,9 @@ const TEMPLATE_TUNING_LABEL_ZH_TO_EN: Readonly<Record<string, string>> = {
   "影棚明暗": "Gallery Mood",
   "运转倍率": "Mechanism Pace",
   "微距影深": "Crevice Depth",
+  "视角灵敏度": "Look Sensitivity",
+  "后坐力强度": "Recoil Strength",
+  "雨势强度": "Rain Intensity",
   "减弱镜头震动与闪动": "Reduced Motion",
   "减弱镜头晃动": "Reduced Motion",
   "减少镜头抖动": "Reduced Motion",

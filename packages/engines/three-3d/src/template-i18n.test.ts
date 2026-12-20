@@ -30,6 +30,10 @@ import {
   getStrings as getAtelierCopy,
   normalizeLocale as normalizeAtelierLocale,
 } from "../templates/atelier-chronometer/src/locale.js";
+import {
+  getStrings as getBreakwaterCopy,
+  normalizeLocale as normalizeBreakwaterLocale,
+} from "../templates/breakwater-ops/src/locale.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const templatesRoot = path.resolve(__dirname, "../templates");
@@ -47,7 +51,7 @@ function collectStrings(value: unknown, out: string[] = []): string[] {
 }
 
 describe("3D flagship templates — unified bilingual runtime locale contract", () => {
-  it("normalizes locale values consistently across all 7 flagship templates", () => {
+  it("normalizes locale values consistently across all 8 flagship templates", () => {
     const normalizers = [
       normalizeReedlightLocale,
       normalizeAlpineLocale,
@@ -56,6 +60,7 @@ describe("3D flagship templates — unified bilingual runtime locale contract", 
       normalizeRunespireLocale,
       normalizeBrasswindLocale,
       normalizeAtelierLocale,
+      normalizeBreakwaterLocale,
     ];
     for (const normalize of normalizers) {
       expect(normalize("zh")).toBe("zh-CN");
@@ -86,6 +91,7 @@ describe("3D flagship templates — unified bilingual runtime locale contract", 
         copy: { ...getAtelierCopy("en"), langToggleLabel: "ZH" },
         expectedTitle: "Atelier Chronometer",
       },
+      { id: "breakwater-ops", copy: getBreakwaterCopy("en"), expectedTitle: "Operation Breakwater" },
     ];
     for (const { id, copy, expectedTitle } of enCopies) {
       expect(copy.docTitle, id).toBe(expectedTitle);
@@ -104,6 +110,8 @@ describe("3D flagship templates — unified bilingual runtime locale contract", 
     expect(getAtelierCopy("zh-CN").docTitle).toBe("星晷工坊");
     expect(getAtelierCopy("en").langToggleLabel).toBe("中文");
     expect(getAtelierCopy("en").trialLockedSub).toContain("128-tine steel comb");
+    expect(getBreakwaterCopy("zh-CN").docTitle).toBe("断潮行动");
+    expect(getBreakwaterCopy("zh-CN").startBtn).toContain("开始行动");
 
     const rsEn = getRunespireCopy("en");
     for (const str of [
@@ -192,9 +200,23 @@ describe("3D flagship templates — unified bilingual runtime locale contract", 
     ]) {
       expect(str).not.toMatch(CJK_RE);
     }
+
+    const bwOpsEn = getBreakwaterCopy("en");
+    for (const str of [
+      bwOpsEn.hostilesRemaining(3),
+      bwOpsEn.dialogStageTag(4),
+      bwOpsEn.dialogStats(bwOpsEn.clearedLead, 9, 62),
+      bwOpsEn.retryBtn("paused"),
+      bwOpsEn.retryBtn("cleared"),
+      bwOpsEn.retryBtn("checkpoint"),
+      bwOpsEn.retryBtn("failed"),
+      bwOpsEn.outcomeSummary(9),
+    ]) {
+      expect(str).not.toMatch(CJK_RE);
+    }
   });
 
-  it("wires pressmake:set-locale live postMessage listener in all 7 templates (including alpine-drift play.js)", async () => {
+  it("wires pressmake:set-locale live postMessage listener in all 8 templates (including alpine-drift play.js)", async () => {
     const files = [
       "reedlight-post/src/game/locale.ts",
       "alpine-drift/src/game/locale.ts",
@@ -204,6 +226,7 @@ describe("3D flagship templates — unified bilingual runtime locale contract", 
       "runespire-vale/src/i18n.ts",
       "brasswind-skyport/src/locale.ts",
       "atelier-chronometer/src/locale.ts",
+      "breakwater-ops/src/locale.ts",
     ];
     for (const rel of files) {
       const content = await readFile(path.join(templatesRoot, rel), "utf8");

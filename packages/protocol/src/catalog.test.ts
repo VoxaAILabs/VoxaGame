@@ -23,6 +23,7 @@ describe("Layer 3 — Unified Archetype Catalog & One-Sentence Prompt Router", (
       "runespire-vale",
       "brasswind-skyport",
       "atelier-chronometer",
+      "breakwater-ops",
       "lantern-hopper",
       "puzzle-room-3d",
       "forward-plus-3d",
@@ -51,6 +52,7 @@ describe("Layer 3 — Unified Archetype Catalog & One-Sentence Prompt Router", (
     expect(findStudioTemplate("runespire-vale")).toMatchObject({ name: "Runespire Vale", nameZh: "圣符峡谷", defaultSceneId: "runespire-vale" });
     expect(findStudioTemplate("brasswind-skyport")).toMatchObject({ name: "Brasswind Skyport", nameZh: "铜风浮港", defaultSceneId: "main" });
     expect(findStudioTemplate("atelier-chronometer")).toMatchObject({ name: "Atelier Chronometer", nameZh: "星晷工坊", defaultSceneId: "main" });
+    expect(findStudioTemplate("breakwater-ops")).toMatchObject({ name: "Operation Breakwater", nameZh: "断潮行动", defaultSceneId: "main" });
     expect(findStudioTemplate("pixel-dash")).toMatchObject({ name: "Pixel Dash", nameZh: "像素跃迁" });
     expect(findStudioTemplate("gate-rush")).toMatchObject({ name: "Gatefront Legion", nameZh: "星门战团" });
   });
@@ -158,6 +160,8 @@ it("starts originals in their chosen medium and respects intentional named remix
   expect(resolvePromptStart("Remix Runespire Vale with a frost champion").skeletonId).toBe("runespire-vale");
   expect(resolvePromptStart("请使用《铜风浮港》模板改成极光暮色").skeletonId).toBe("brasswind-skyport");
   expect(resolvePromptStart("Remix Atelier Chronometer into a moonphase vault").skeletonId).toBe("atelier-chronometer");
+  expect(resolvePromptStart("请使用《断潮行动》模板改成雪夜油田突袭").skeletonId).toBe("breakwater-ops");
+  expect(resolvePromptStart("Remix Operation Breakwater into a dawn shipyard raid").skeletonId).toBe("breakwater-ops");
   expect(resolvePromptStart("a 3D pottery game", "godot-4").engineId).toBe("godot-4");
 });
 
