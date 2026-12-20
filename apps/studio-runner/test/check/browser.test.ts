@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
@@ -7,6 +7,43 @@ import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
 import { checkPolicies, collectVoxaPlayEvidence, type CheckPolicy } from "@pressmake/playtest/voxa-play";
 import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
+import { digest } from "../../src/author/tools.js";
+import { compile } from "../../src/build/isolated.js";
+import { scaffoldOfficial } from "../../src/catalog.js";
+import { sealedArtifact } from "../../src/check/contract.js";
+
+for (const templateId of ["blank-phaser-2d", "blank-three-3d"] as const) {
+  it.runIf(process.env.VOXA_CHECK_BROWSER_SMOKE === "1")("boots the sealed " + templateId + " through Voxa Play", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "voxa-blank-"));
+    try {
+      const inputDir = join(dir, "input");
+      await mkdir(inputDir);
+      const source = await scaffoldOfficial(templateId, inputDir);
+      const outDir = join(dir, "out");
+      const { play } = await compile({
+        projectId: "blank", revision: 1, source, policyVersion: "v1",
+        request: { jobId: "boot", toolchainDigest: "a".repeat(64), manifestDigest: digest(source) },
+      }, inputDir, outDir, new AbortController().signal);
+      const browser = await chromium.launch({
+        ...(process.platform === "darwin" ? { channel: "chrome" } : {}),
+        headless: true, chromiumSandbox: true, env: {},
+        args: ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
+      });
+      try {
+        const evidence = await collectVoxaPlayEvidence(browser, { ...sealedArtifact(play), outDir }, {
+          artifactDigest: play.artifactDigest, policy: "publish_boot", deviceProfile: "desktop_pointer",
+          challenge: "z".repeat(32), policyVersion: "v1", releaseId: play.releaseId,
+          declarations: PlayDeclarationsSchema.strip().parse(play),
+        });
+        expect(evidence.boot.nonBlank).toBe(true);
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+}
 
 const template = starterManifests[0];
 const declarations = PlayDeclarationsSchema.strip().parse({ ...template, graphics: { backend: "canvas2d", memoryRisk: "low" } });

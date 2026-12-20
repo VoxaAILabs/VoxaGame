@@ -16,6 +16,7 @@ const LIMITS = { timeoutMs: 60_000 };
 
 describe("@pressmake/engine-phaser-2d — staged PlayManifest packaging and feed builds", () => {
   it.each([
+    { skeletonId: "blank", releaseId: "blank2d00101", title: "Blank Phaser Feed" },
     { skeletonId: "pixel-dash", releaseId: "pixel0000101", title: "Pixel Dash Feed" },
     { skeletonId: "gate-rush", releaseId: "gaterush0102", title: "Gate Rush Feed" },
   ] as const)(

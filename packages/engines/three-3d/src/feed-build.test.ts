@@ -17,6 +17,12 @@ const LIMITS = { timeoutMs: 90_000 };
 describe("@pressmake/engine-three-3d — staged PlayManifest packaging and feed builds", () => {
   it.each([
     {
+      skeletonId: "blank",
+      releaseId: "blank3d00101",
+      title: "Blank Three Feed",
+      expectedTier: "fast" as const,
+    },
+    {
       skeletonId: "brasswind-skyport",
       releaseId: "brass0000101",
       title: "Brasswind Skyport Feed",

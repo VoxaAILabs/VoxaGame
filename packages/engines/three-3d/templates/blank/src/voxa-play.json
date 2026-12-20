@@ -1,0 +1,53 @@
+{
+  "viewportMode": "responsive",
+  "minViewport": {
+    "width": 320,
+    "height": 320
+  },
+  "safeArea": true,
+  "fit": "contain",
+  "inputCapabilities": [
+    {
+      "devices": [
+        "touch"
+      ],
+      "touchPoints": 1,
+      "gestures": [
+        "tap"
+      ]
+    },
+    {
+      "devices": [
+        "keyboard",
+        "pointer"
+      ],
+      "touchPoints": 0,
+      "gestures": []
+    }
+  ],
+  "graphics": {
+    "backend": "webgl2",
+    "memoryRisk": "medium"
+  },
+  "audio": {
+    "required": false,
+    "supportsMute": true
+  },
+  "requiredFeatures": [],
+  "lifecycle": {
+    "version": 1,
+    "pause": true,
+    "resume": true,
+    "teardown": true,
+    "timeoutMs": 5000
+  },
+  "replay": {
+    "mode": "native"
+  },
+  "experience": {
+    "start": "Press Start",
+    "coreAction": "Press Action or Space",
+    "observableResult": "The displayed action count increases",
+    "restart": "Restart the scene"
+  }
+}
