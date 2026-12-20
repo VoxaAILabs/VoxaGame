@@ -1,3 +1,4 @@
+import playDeclarations from "./voxa-play.json";
 import {
   createFixedStepPresentation,
   createStageDirectEditBridge,
@@ -5,8 +6,14 @@ import {
   lerpPresentationValue,
   samplePlaytestSimulationTick,
 } from "@pressmake/game-sdk";
+import {
+  createVoxaPlayRuntime,
+  disposeThreeResources,
+  type PlayDeclarations,
+} from "@pressmake/game-sdk/voxa-play";
 import * as T from "three";
-import { loadKartFleetRacer } from "@pressmake/three-runtime/kart-fleet-art";
+import { createPlayAssetCache } from "@pressmake/three-runtime/actor-loader";
+import { createStagedKartRacerSlot, loadKartFleetRacer } from "@pressmake/three-runtime/kart-fleet-art";
 import { ContactBus } from "@pressmake/three-runtime";
 import { bindSceneLiveArtRecipe } from "@pressmake/three-runtime/live-art-recipe";
 import { createWorldPresentation } from "@pressmake/three-runtime/world-presentation";
@@ -43,6 +50,19 @@ const launch = new URLSearchParams(location.search);
 const seed = (Number(launch.get("seed")) || 0) | 0;
 const sceneId = launch.get("scene") || "main";
 const skipCountdownQuery = launch.get("nocountdown") === "1";
+const isEmbeddedPlay =
+  window.parent !== window ||
+  launch.has("voxa_mount_id") ||
+  launch.has("voxa_challenge") ||
+  launch.has("voxa_release_id") ||
+  launch.has("voxa_build_id");
+
+const VOXA_PLAY_DECLARATIONS = playDeclarations as PlayDeclarations;
+
+// Synchronize responsive viewport mode before async GLB loading completes so mobile-play-guard
+// never blocks 390x844 portrait play while hero assets stream in.
+document.documentElement.setAttribute("data-pressmake-viewport-mode", VOXA_PLAY_DECLARATIONS.viewportMode);
+(window as Window & { __PRESSMAKE_SYNC_ORIENTATION_GUARD__?: () => void }).__PRESSMAKE_SYNC_ORIENTATION_GUARD__?.();
 
 let currentLocale: Locale = resolveInitialLocale();
 let onLocaleApplied: ((locale: Locale) => void) | null = null;
@@ -322,27 +342,46 @@ async function mount(renderer: T.WebGLRenderer) {
     ["kart_manta", "driver_ace"],
   ] as const;
 
-  const [, actors] = await Promise.all([
+  const teardownController = new AbortController();
+  const assetCache = createPlayAssetCache();
+
+  // Stage 1 (first_interactive): load hero kart + hero driver and world lighting first so the
+  // player can enter gameplay immediately without blocking on secondary rival GLBs!
+  const [, hero] = await Promise.all([
     world.ready.catch(() => {}),
-    Promise.all(
-      fleet.map((item, i) =>
-        loadKartFleetRacer(scene, {
-          bodyUrl: paths[pairs[i]![0]],
-          driverUrl: paths[pairs[i]![1]],
-          objectId: item.id,
-          role: i === 0 ? "player" : "rival",
-          look: "stylized-cel",
-          lighting: world.lighting,
-          outline: false,
-          vehicleLights: false,
-          contactShadowOpacity: 0.62,
-          ...(i === 0 ? heroAppearance.options : {}),
-        }),
-      ),
-    ),
+    loadKartFleetRacer(scene, {
+      objectId: fleet[0]!.id,
+      role: "player",
+      look: "stylized-cel",
+      lighting: world.lighting,
+      outline: false,
+      vehicleLights: false,
+      contactShadowOpacity: 0.62,
+      signal: teardownController.signal,
+      assetCache,
+      ...heroAppearance.options,
+    }),
   ]);
 
-  const hero = actors[0]!;
+  // Mount instant lightweight rival slots so race physics, starting grid, minimap, and VFX domes
+  // behave identically from frame 0 while full-fidelity rival GLBs stream in via Stage 2.
+  const rivalAccentColors = ["#52f7d8", "#ff6b8b", "#ffd166"] as const;
+  const rivalSlots = fleet.slice(1).map((item, idx) =>
+    createStagedKartRacerSlot(scene, {
+      objectId: item.id,
+      accentColor: rivalAccentColors[idx % rivalAccentColors.length]!,
+      role: "rival",
+      castShadow: !lowCore,
+    }),
+  );
+
+  const actors: Array<{
+    readonly root: T.Group;
+    readonly body: T.Group;
+    setMotion(motion: Parameters<typeof hero.setMotion>[0]): void;
+    dispose(): void;
+  }> = [hero, ...rivalSlots];
+
   const heroSkinnedMeshes: T.SkinnedMesh[] = [];
   hero.root.traverse((obj) => {
     const skinned = obj as T.SkinnedMesh;
@@ -370,14 +409,6 @@ async function mount(renderer: T.WebGLRenderer) {
       poseDelta: Number(poseDelta.toFixed(4)),
       poseChecksum: Number(poseChecksum.toFixed(4)),
     };
-  }
-
-  if (lowCore) {
-    for (let i = 1; i < actors.length; i++) {
-      actors[i]!.root.traverse((obj) => {
-        if ((obj as T.Mesh).isMesh) obj.castShadow = false;
-      });
-    }
   }
 
   world.setHeroObject(hero.root);
@@ -504,14 +535,14 @@ async function mount(renderer: T.WebGLRenderer) {
     const bend = angle(ahead.heading - nowSample.heading);
     displayedTurn =
       race.started && Math.abs(angle(nowSample.heading - player.heading)) > 1.8
-        ? "方向反了 · 掉头"
+        ? "\u65b9\u5411\u53cd\u4e86 · \u6389\u5934"
         : player.checkpointIndex === 3 && player.lapProgress > 0.95
-          ? "直行冲线"
+          ? "\u76f4\u884c\u51b2\u7ebf"
           : Math.abs(bend) > 0.27
             ? bend > 0
-              ? "左弯"
-              : "右弯"
-            : "沿路缘前进";
+              ? "\u5de6\u5f2f"
+              : "\u53f3\u5f2f"
+            : "\u6cbf\u8def\u7f18\u524d\u8fdb";
   }
 
   function reset() {
@@ -532,32 +563,42 @@ async function mount(renderer: T.WebGLRenderer) {
     arcadeVfx?.reset();
     hud.reset();
     audio.reset();
-    audio.unlock();
+    if (!voxaPlay.audio.muted) audio.unlock();
     if (!skipCountdownQuery) {
       audio.playCountdown(3);
     }
     acc = 0;
+    voxaPlay.resetClock();
     resetRenderPoses();
     const poses = sampleRenderPoses(DT);
     updateActors(0, poses);
     follow?.reset(toRenderCameraTarget(poses[0]!));
     layout();
     hud.update({ dt: 0, race, items, touch, displayedTurn, finalRank });
+    voxaPlay.notifyStarted();
     renderer.domElement.focus({ preventScroll: true });
   }
 
-  el("btn-start").addEventListener("click", reset);
-  el("btn-restart").addEventListener("click", reset);
-  el("btn-hud-restart").addEventListener("click", reset);
-  el("btn-mute").addEventListener("click", () => {
-    muted = !muted;
-    audio.setMuted(muted);
-    el("btn-mute").textContent = muted ? "×" : "♪";
-    el("btn-mute").setAttribute("aria-pressed", String(muted));
+  el("btn-start").addEventListener("click", (e) => {
+    void voxaPlay.notifyUserGesture(e);
+    reset();
+  });
+  el("btn-restart").addEventListener("click", (e) => {
+    void voxaPlay.notifyUserGesture(e);
+    reset();
+  });
+  el("btn-hud-restart").addEventListener("click", (e) => {
+    void voxaPlay.notifyUserGesture(e);
+    reset();
+  });
+  el("btn-mute").addEventListener("click", (e) => {
+    const nextMuted = !muted;
+    void voxaPlay.audio.setMuted(nextMuted, e);
   });
 
   window.addEventListener("keydown", (e) => {
-    audio.unlock();
+    if (externalPaused || isTornDown) return;
+    if (!voxaPlay.audio.muted) audio.unlock();
     if (phase === "menu" && (e.code === "Enter" || e.code === "Space")) {
       if (!(e.target instanceof HTMLButtonElement)) {
         e.preventDefault();
@@ -664,6 +705,7 @@ async function mount(renderer: T.WebGLRenderer) {
     clearInput();
     layout();
     hud.renderResult(race, finalRank);
+    voxaPlay.notifyGameOver();
     el("btn-restart").focus({ preventScroll: true });
   }
 
@@ -757,9 +799,11 @@ async function mount(renderer: T.WebGLRenderer) {
   layout();
   follow.reset(cameraTarget());
 
-  let last = performance.now();
   let acc = 0;
   let presentationTime = 0;
+  let rafId = 0;
+  let externalPaused = false;
+  let isTornDown = false;
 
   type RacePose = typeof player & {
     cameraHeading: number;
@@ -839,10 +883,10 @@ async function mount(renderer: T.WebGLRenderer) {
   }
 
   function frame(now: number) {
-    const dt = Math.min(Math.max((now - last) / 1000, 0), 0.22);
-    last = now;
+    if (isTornDown || externalPaused) return;
+    const dt = voxaPlay.stepClock(now, 0.22);
 
-    if (phase === "playing") {
+    if (phase === "playing" && dt > 0) {
       acc += dt;
       while (acc >= DT && phase === "playing") {
         step();
@@ -850,7 +894,7 @@ async function mount(renderer: T.WebGLRenderer) {
         poseTracks.forEach((p, i) => p.capture(readRenderPose(i)));
         acc -= DT;
       }
-    } else if (phase === "cleared" || phase === "failed") {
+    } else if ((phase === "cleared" || phase === "failed") && dt > 0) {
       // Gentle post-race victory coasting while camera orbits!
       acc += dt;
       while (acc >= DT) {
@@ -858,7 +902,7 @@ async function mount(renderer: T.WebGLRenderer) {
         poseTracks.forEach((p, i) => p.capture(readRenderPose(i)));
         acc -= DT;
       }
-    } else {
+    } else if (phase === "menu") {
       acc = 0;
     }
 
@@ -945,7 +989,9 @@ async function mount(renderer: T.WebGLRenderer) {
       speedNorm: poses[0]!.speed / 35,
     });
     world.render(dt);
-    requestAnimationFrame(frame);
+    voxaPlay.afterRenderFrame(renderer.domElement);
+    voxaPlay.notifyFirstFrame(root.clientWidth || innerWidth, root.clientHeight || innerHeight, renderer.domElement);
+    rafId = requestAnimationFrame(frame);
   }
 
   function bounds(object: T.Object3D, index?: number) {
@@ -1062,10 +1108,77 @@ async function mount(renderer: T.WebGLRenderer) {
   });
 
   const cleanupBridge = stageBridge.mountPreviewBridge();
+
+  const voxaPlay = createVoxaPlayRuntime({
+    declarations: VOXA_PLAY_DECLARATIONS,
+    canvas: renderer.domElement,
+    audio: {
+      hasAudio: true,
+      initialMuted: isEmbeddedPlay,
+      getAudioContext: () => audio.getAudioContext(),
+      onMuteChange: (nextMuted) => {
+        muted = nextMuted;
+        audio.setMuted(nextMuted);
+        el("btn-mute").textContent = nextMuted ? "×" : "♪";
+        el("btn-mute").setAttribute("aria-pressed", String(nextMuted));
+      },
+      onUnlockInGesture: () => {
+        audio.unlock();
+        return audio.getAudioContext()?.state === "running";
+      },
+      onSuspend: () => audio.suspend(),
+      onClose: () => audio.dispose(),
+    },
+    hooks: {
+      onStart: (mode) => {
+        if (mode === "instant" && phase === "menu") {
+          reset();
+          return { started: true };
+        }
+      },
+      onPause: () => {
+        externalPaused = true;
+        acc = 0;
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        audio.suspend();
+      },
+      onResume: () => {
+        if (isTornDown) return;
+        externalPaused = false;
+        acc = 0;
+        if (!rafId) rafId = requestAnimationFrame(frame);
+      },
+      onClearInputs: clearInput,
+      onReplay: () => {
+        reset();
+      },
+      onTeardown: () => {
+        isTornDown = true;
+        externalPaused = true;
+        teardownController.abort();
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        window.removeEventListener("resize", resize);
+        cleanupBridge();
+        liveArt.dispose();
+        actors.forEach((actor) => actor.dispose());
+        assetCache.clear();
+        signatureVfx.dispose();
+        world.dispose();
+        audio.dispose();
+        disposeThreeResources({ scene, renderer, forceLoseContext: true });
+      },
+    },
+  });
+
   window.addEventListener("pagehide", (event) => {
     if (event.persisted) return;
-    cleanupBridge();
-    liveArt.dispose();
+    voxaPlay.dispose();
   });
 
   Object.assign(window, {
@@ -1168,5 +1281,33 @@ async function mount(renderer: T.WebGLRenderer) {
   });
 
   (document.getElementById("btn-start") as HTMLButtonElement).disabled = false;
-  requestAnimationFrame(frame);
+  voxaPlay.notifyInputReady();
+  rafId = requestAnimationFrame(frame);
+
+  // Stage 2 (next_segment / high_detail): stream secondary rival karts & drivers asynchronously
+  // through the ref-counted PlayAssetCache so shared GLBs (kart_manta.glb, driver_nova.glb) are
+  // fetched ONCE instead of twice while keeping physics and close-up fidelity identical!
+  rivalSlots.forEach((slot, idx) => {
+    const fleetIdx = idx + 1;
+    const item = fleet[fleetIdx]!;
+    void slot.upgradeWith(
+      loadKartFleetRacer(scene, {
+        bodyUrl: paths[pairs[fleetIdx]![0]],
+        driverUrl: paths[pairs[fleetIdx]![1]],
+        objectId: item.id,
+        role: "rival",
+        look: "stylized-cel",
+        lighting: world.lighting,
+        outline: false,
+        vehicleLights: false,
+        contactShadowOpacity: 0.62,
+        signal: teardownController.signal,
+        assetCache,
+      }),
+      {
+        signal: teardownController.signal,
+        castShadow: !lowCore,
+      },
+    );
+  });
 }

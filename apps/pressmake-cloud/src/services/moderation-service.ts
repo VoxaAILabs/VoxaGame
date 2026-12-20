@@ -1,3 +1,4 @@
+import { mayRestoreManaged } from "../studio/receipts.js";
 /**
  * Content safety, abuse reporting (covers BOTH `public` and `unlisted` releases),
  * automatic hide-before-review thresholds, administrator takedown/restore,
@@ -382,6 +383,7 @@ export async function handleAdminRestoreRelease(params: {
     );
   }
 
+  if (!await mayRestoreManaged(params)) return jsonFail("FORBIDDEN", "Managed check is no longer valid");
   const auditLogId = generateOpaqueId("aud");
   const transitioned = await repo.setReleaseStatus({
     releaseId,

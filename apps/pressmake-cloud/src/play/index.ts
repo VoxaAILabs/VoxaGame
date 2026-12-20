@@ -1,7 +1,41 @@
-import { unavailable, type FeatureHandler, type FeatureServices } from "../feature-routes.js";
+import { WEB_STUDIO_ROUTES, isValidReleaseId } from "@pressmake/cloud-contract";
+import { unavailable, type FeatureHandler } from "../feature-routes.js";
+import { jsonFail, jsonOk } from "../http-utils.js";
+import { eligible, intact } from "./catalog.js";
+import { feed } from "./feed.js";
+import { observations } from "./observations.js";
+import { mount, MOUNT_RELAY, shell } from "./portal.js";
+import { runtime } from "./runtime.js";
 
-export const handlePlayApi: FeatureHandler = async ({ request }) => unavailable(request, 501);
-export const handlePlayPortal: FeatureHandler = async ({ request }) => unavailable(request, 503);
-export async function refreshPlayCatalog(_services: FeatureServices): Promise<void> {
-  // No eligible releases until the distribution lane supplies the catalog.
-}
+export { refreshPlayCatalog } from "./catalog.js";
+
+export const handlePlayApi: FeatureHandler = async ctx => {
+  const { request, url } = ctx;
+  const route = url.pathname.slice(WEB_STUDIO_ROUTES.playApi.length);
+  if (request.method === "POST" && route === "/observations") return observations(ctx);
+  if (request.method === "GET" && route === "/feed") {
+    const result = await feed(ctx);
+    return result instanceof Response ? result : jsonOk(result.page, { headers: result.headers });
+  }
+  if (request.method === "GET" && route === "/mount.js") {
+    return new Response(MOUNT_RELAY, { headers: {
+      "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store",
+      "x-content-type-options": "nosniff", "cross-origin-resource-policy": "same-origin",
+    } });
+  }
+  const releaseId = /^\/releases\/([^/]+)\/manifest$/.exec(route)?.[1];
+  if (request.method === "GET" && releaseId && isValidReleaseId(releaseId)) {
+    const candidate = (await eligible(ctx, [releaseId])).get(releaseId);
+    if (candidate && await intact(ctx, candidate)) return jsonOk(candidate.manifest, {headers: {"x-play-manifest-digest": candidate.profile.manifestDigest}});
+  }
+  return jsonFail("RELEASE_NOT_FOUND", "Play resource unavailable");
+};
+
+export const handlePlayPortal: FeatureHandler = async ctx => {
+  const path = ctx.url.pathname;
+  if (path === WEB_STUDIO_ROUTES.play) return shell(ctx);
+  if (path.startsWith(WEB_STUDIO_ROUTES.runtimePrefix)) return runtime(ctx);
+  const releaseId = path.slice(WEB_STUDIO_ROUTES.mountPrefix.length);
+  if (path.startsWith(WEB_STUDIO_ROUTES.mountPrefix) && isValidReleaseId(releaseId)) return mount(ctx, releaseId);
+  return unavailable(ctx.request, 503);
+};

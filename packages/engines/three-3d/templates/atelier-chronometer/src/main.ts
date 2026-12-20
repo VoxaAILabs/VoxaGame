@@ -1,5 +1,11 @@
+import playDeclarations from "./voxa-play.json";
 import * as THREE from "three";
 import { createFixedStepPresentation, samplePlaytestSimulationTick } from "@pressmake/game-sdk";
+import {
+  createVoxaPlayRuntime,
+  loseCanvasWebGLContext,
+  type PlayDeclarations,
+} from "@pressmake/game-sdk/voxa-play";
 import config from "./config.json";
 import { createHorologyAudio } from "./audio/horologyAudio.ts";
 import { createChronometerSculpture } from "./horology/chronometerSculpture.ts";
@@ -159,6 +165,15 @@ let activePreset: CameraPresetId = "home";
 let currentObsidianMix = clamp(tuning.studioBackdrop, 0, 1);
 
 const audio = createHorologyAudio();
+const isEmbeddedPlay =
+  window.parent !== window ||
+  params.has("voxa_mount_id") ||
+  params.has("voxa_challenge") ||
+  params.has("voxa_release_id") ||
+  params.has("voxa_build_id");
+
+const VOXA_PLAY_DECLARATIONS = playDeclarations as PlayDeclarations;
+
 const state = createInitialSimulation(
   Number.isSafeInteger(initialSeed) ? initialSeed : 42,
   initialSceneId,
@@ -300,11 +315,12 @@ let windRate = 0;
 let manualDeltaPending = 0;
 
 function startSession(mode: PlayMode = "perform"): void {
-  audio.unlock();
+  if (!voxaPlay.audio.muted) audio.unlock();
   state.phase = "playing";
   setPlayMode(state, mode, 0);
   setCameraPreset("home", false);
   hud.sync(state, tuning, audio.isEnabled(), activePreset);
+  voxaPlay.notifyStarted();
 }
 
 function restartSession(seed?: number, autoPlay = true): void {
@@ -372,7 +388,8 @@ hud = createHudController({
     hud.sync(state, tuning, audio.isEnabled(), activePreset);
   },
   onToggleSound() {
-    audio.setEnabled(!audio.isEnabled());
+    const nextMuted = audio.isEnabled();
+    void voxaPlay.audio.setMuted(nextMuted);
     hud.sync(state, tuning, audio.isEnabled(), activePreset);
   },
   onToggleMood() {
@@ -739,6 +756,7 @@ canvas.addEventListener(
 // Keyboard shortcuts (Space, R, H, S, M, Arrows, 1-5 macro presets)
 const pressedKeys = new Set<string>();
 window.addEventListener("keydown", (ev) => {
+  if (externalPaused || isTornDown) return;
   if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
   const k = ev.key.toLowerCase();
   pressedKeys.add(k);
@@ -981,14 +999,91 @@ const cleanupBridge = initAtelierPreviewBridge({
 // 8. MAIN FIXED-STEP INTERPOLATED RENDER LOOP
 // =========================================================================
 let rafId = 0;
-let lastFrameMs = 0;
 let hudSyncTimer = 0;
+let externalPaused = false;
+let isTornDown = false;
 const lookTarget = new THREE.Vector3();
 
+function clearAtelierInputs(): void {
+  pressedKeys.clear();
+  activePointers.clear();
+  holdingWind = false;
+  windDrag = null;
+  manualDeltaPending = 0;
+}
+
+const voxaPlay = createVoxaPlayRuntime({
+  declarations: VOXA_PLAY_DECLARATIONS,
+  canvas,
+  audio: {
+    hasAudio: true,
+    initialMuted: isEmbeddedPlay,
+    getAudioContext: () => audio.getAudioContext(),
+    onMuteChange: (muted) => {
+      audio.setEnabled(!muted);
+      hud.sync(state, tuning, audio.isEnabled(), activePreset);
+    },
+    onUnlockInGesture: () => {
+      audio.unlock();
+      return audio.getAudioContext()?.state === "running";
+    },
+    onSuspend: () => audio.suspend(),
+    onClose: () => audio.dispose(),
+  },
+  hooks: {
+    onStart: (mode) => {
+      if (mode === "instant" && state.phase === "menu") {
+        startSession("perform");
+        return { started: true };
+      }
+    },
+    onPause: () => {
+      externalPaused = true;
+      accumulator = 0;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    },
+    onResume: () => {
+      if (isTornDown) return;
+      externalPaused = false;
+      accumulator = 0;
+      presentation.reset(captureRenderPose());
+      if (!rafId) rafId = requestAnimationFrame(renderFrame);
+    },
+    onClearInputs: clearAtelierInputs,
+    onReplay: () => {
+      restartSession(state.seed, true);
+    },
+    onTeardown: () => {
+      isTornDown = true;
+      externalPaused = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      window.removeEventListener("resize", resizeViewport);
+      unsubLocale();
+      cleanupBridge();
+      hud.dispose();
+      audio.dispose();
+      sculpture.dispose();
+      postPipeline.dispose();
+      materials.dispose();
+      galleryIbl.dispose();
+      obsidianIbl.dispose();
+      loseCanvasWebGLContext(canvas);
+      renderer.dispose();
+    },
+  },
+});
+
 function renderFrame(nowMs: number): void {
-  const dt = lastFrameMs ? clamp((nowMs - lastFrameMs) * 0.001, 0.001, 0.08) : FIXED_DT;
-  lastFrameMs = nowMs;
-  smoothedFps = smoothedFps * 0.9 + (1 / dt) * 0.1;
+  if (isTornDown || externalPaused) return;
+  const rawDt = voxaPlay.stepClock(nowMs, 0.08);
+  const dt = rawDt > 0 ? clamp(rawDt, 0.001, 0.08) : 0;
+  if (dt > 0) smoothedFps = smoothedFps * 0.9 + (1 / dt) * 0.1;
 
   if (automaticStep && !document.hidden) {
     accumulator += dt;
@@ -1102,6 +1197,9 @@ function renderFrame(nowMs: number): void {
     currentObsidianMix,
     0,
   );
+  voxaPlay.afterRenderFrame(canvas);
+  voxaPlay.notifyFirstFrame(canvas?.clientWidth || window.innerWidth, canvas?.clientHeight || window.innerHeight, canvas);
+  if (ready) voxaPlay.notifyInputReady();
 
   hud.setWindKnurlOffset(pose.masterPhase * 22);
   hudSyncTimer += dt;
@@ -1115,16 +1213,10 @@ function renderFrame(nowMs: number): void {
 
 rafId = requestAnimationFrame(renderFrame);
 
+window.addEventListener("pagehide", (event) => {
+  if (event.persisted) return;
+  voxaPlay.dispose();
+});
 window.addEventListener("beforeunload", () => {
-  cancelAnimationFrame(rafId);
-  unsubLocale();
-  cleanupBridge();
-  hud.dispose();
-  audio.dispose();
-  sculpture.dispose();
-  postPipeline.dispose();
-  materials.dispose();
-  galleryIbl.dispose();
-  obsidianIbl.dispose();
-  renderer.dispose();
+  voxaPlay.dispose();
 });

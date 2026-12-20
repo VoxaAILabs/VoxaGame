@@ -29,6 +29,7 @@ import {
   type CloudUploadCoverReceipt,
   type CloudUploadFileReceipt,
 } from "@pressmake/cloud-contract";
+import { mayRestoreManaged } from "../studio/receipts.js";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, generateOpaqueId, hashWithPepper } from "../auth/pkce.js";
 import { requireAuthenticatedUser } from "../auth/session.js";
@@ -44,7 +45,7 @@ import {
   decodeReleaseFeedCursor,
   mapReleaseRowToPublished,
   type CloudD1Repo,
-  type DbPublishSessionRow,
+  type DbPublishSessionRow, type ManagedProfile, type StudioBinding,
 } from "../storage/d1-repo.js";
 import {
   purgeProjectEdgeCaches,
@@ -366,6 +367,7 @@ async function resolveIdempotentPublishSessionResponse(params: {
 }
 
 export async function handleCreatePublishSession(params: {
+  readonly managed?: StudioBinding;
   readonly request: Request;
   readonly config: ResolvedCloudConfig;
   readonly deps: CloudRuntimeDeps;
@@ -397,7 +399,7 @@ export async function handleCreatePublishSession(params: {
   }
   const idempotency = metadata.idempotencyKey === undefined ? null : {
     key: metadata.idempotencyKey,
-    payloadHash: bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(validated.value)))),
+    payloadHash: bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(params.managed ? [validated.value, params.managed] : validated.value)))),
   };
   if (idempotency) {
     const existingByIdem = await repo.getPublishSessionByIdempotencyKey(
@@ -520,6 +522,7 @@ export async function handleCreatePublishSession(params: {
   }
 
   const reservation = await repo.createPublishSession({
+    ...(params.managed ? {managed:params.managed} : {}),
     sessionId,
     releaseId,
     userId: auth.session.user.id,
@@ -836,6 +839,7 @@ export async function handleUploadSessionCover(params: {
 }
 
 export async function handleCommitPublishSession(params: {
+  readonly play?: ManagedProfile;
   readonly request: Request;
   readonly sessionId: string;
   readonly config: ResolvedCloudConfig;
@@ -861,6 +865,7 @@ export async function handleCommitPublishSession(params: {
   if (session.user_id !== auth.session.user.id) {
     return jsonFail("FORBIDDEN", "Publish session belongs to another account");
   }
+  if (!!session.studio_build_id !== !!params.play) return jsonFail("FORBIDDEN", "Invalid publication channel");
   if (session.status === "committed") {
     return jsonFail("RELEASE_IMMUTABLE", "Publish session has already been committed");
   }
@@ -945,7 +950,8 @@ export async function handleCommitPublishSession(params: {
       files,
       commitStartedAt,
       nowIso: deps.now().toISOString(),
-      newProjectId: generateOpaqueId("prj"),
+      newProjectId: params.play?.manifest.projectId ?? generateOpaqueId("prj"),
+      ...(params.play ? {play: params.play} : {}),
     });
   } catch (err) {
     const current = await repo.getPublishSession(sessionId);
@@ -1091,6 +1097,7 @@ export async function handleListMyReleases(params: {
 }
 
 export async function handleUpdateAuthorRelease(params: {
+  readonly env: import("../env.js").CloudWorkerEnv;
   readonly request: Request;
   readonly releaseId: string;
   readonly config: ResolvedCloudConfig;
@@ -1139,6 +1146,10 @@ export async function handleUpdateAuthorRelease(params: {
   const nextVisibility = patch.visibility ?? release.visibility;
   const nextAllowRemix = patch.allowRemix ?? (release.allow_remix === 1);
 
+  if ((nextVisibility === "public" && release.visibility !== "public" ||
+      nextAllowRemix && release.allow_remix !== 1) && !await mayRestoreManaged(params)) {
+    return jsonFail("FORBIDDEN", "Managed check is no longer valid");
+  }
   const updatedMetadata = await repo.updateReleaseMetadata({
     releaseId,
     title: nextTitle,

@@ -78,6 +78,14 @@ export async function handlePortalRequest(params: {
     });
   }
 
+  if ((config.studioEnabled || config.playFeedEnabled) && /^\/studio-assets\/[a-zA-Z0-9_-]+\.(?:js|css)$/.test(pathname)) {
+    const asset = await env.GAMES_BUCKET.get("studio/portal" + pathname);
+    if (!asset) return new Response(null, {status: 404});
+    return new Response(method === "HEAD" ? null : asset.body, {headers: {
+      "content-type": pathname.endsWith(".js") ? "text/javascript" : "text/css",
+      "cache-control": "no-cache", "x-content-type-options": "nosniff",
+    }});
+  }
   if (config.studioEnabled && pathname === WEB_STUDIO_ROUTES.create) {
     return handleCreatePortal(featureRequest(params));
   }

@@ -18,6 +18,7 @@ import type {
   D1Result,
   ExecutionContext,
   R2Bucket,
+  R2GetOptions,
   R2HTTPMetadata,
   R2ListOptions,
   R2Object,
@@ -185,6 +186,7 @@ export class SqliteD1Database implements D1Database {
 }
 
 interface StoredR2Entry {
+  readonly sha256?: ArrayBuffer;
   readonly key: string;
   readonly bytes: Uint8Array;
   readonly etag: string;
@@ -238,6 +240,7 @@ export class InMemoryR2Bucket implements R2Bucket {
       key: entry.key,
       version: entry.version,
       size: entry.bytes.byteLength,
+      ...(entry.sha256 ? { checksums: { sha256: entry.sha256.slice(0) } } : {}),
       etag: entry.etag,
       httpEtag: `"${entry.etag}"`,
       uploaded: entry.uploaded,
@@ -251,11 +254,18 @@ export class InMemoryR2Bucket implements R2Bucket {
     return entry ? this.toR2Object(entry) : null;
   }
 
-  public async get(key: string): Promise<R2ObjectBody | null> {
+  public async get(key: string, options?: R2GetOptions): Promise<R2ObjectBody | null> {
     this.getCalls += 1;
     const entry = this.objects.get(key);
     if (!entry) return null;
-    const copy = new Uint8Array(entry.bytes);
+    const range = options?.range;
+    const size = entry.bytes.byteLength;
+    const offset = range && "suffix" in range ? Math.max(0, size - range.suffix) : range?.offset ?? 0;
+    const length = Math.min(size - offset, (range && "length" in range ? range.length : undefined) ?? size);
+    if (range && (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length <= 0)) {
+      throw new RangeError("Unsatisfiable R2 range");
+    }
+    const copy = new Uint8Array(entry.bytes.subarray(offset, offset + length));
     let used = false;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -265,6 +275,7 @@ export class InMemoryR2Bucket implements R2Bucket {
     });
     return {
       ...this.toR2Object(entry),
+      ...(range ? { range: { offset, length } } : {}),
       body: stream,
       get bodyUsed() {
         return used;
@@ -304,14 +315,20 @@ export class InMemoryR2Bucket implements R2Bucket {
 
     const bytes = await normalizePutValue(value);
     const digestHex = await sha256Hex(bytes);
+    const checksum = Uint8Array.from(digestHex.match(/../g)!, pair => Number.parseInt(pair, 16));
     if (createOnly && this.objects.has(key)) return null;
     if (typeof options?.sha256 === "string" && options.sha256.toLowerCase() !== digestHex) {
+      throw new Error(`R2 SHA-256 mismatch for key ${key}`);
+    }
+    if (options?.sha256 instanceof ArrayBuffer && (options.sha256.byteLength !== checksum.length ||
+      new Uint8Array(options.sha256).some((byte, index) => byte !== checksum[index]))) {
       throw new Error(`R2 SHA-256 mismatch for key ${key}`);
     }
 
     const entry: StoredR2Entry = {
       key,
       bytes,
+      ...(options?.sha256 ? { sha256: checksum.buffer } : {}),
       etag: digestHex.slice(0, 32),
       version: `v_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       uploaded: new Date(),

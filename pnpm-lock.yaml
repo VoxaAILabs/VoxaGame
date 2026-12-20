@@ -81,6 +81,9 @@ importers:
       '@pressmake/cloud-contract':
         specifier: workspace:*
         version: link:../../packages/cloud-contract
+      '@pressmake/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
 
   apps/studio-runner:
     dependencies:

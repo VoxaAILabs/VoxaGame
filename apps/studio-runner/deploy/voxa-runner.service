@@ -1,0 +1,29 @@
+[Unit]
+Description=Studio outbound job consumer
+Requires=voxa-build.slice
+After=voxa-build.slice
+
+[Service]
+Type=simple
+Slice=voxa.slice
+WorkingDirectory=/opt/voxa
+EnvironmentFile=%h/.config/voxa/runner.env
+ExecStart=/usr/bin/node --max-old-space-size=460 /opt/voxa/apps/studio-runner/dist/index.js
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=35
+KillMode=control-group
+MemoryAccounting=yes
+MemoryHigh=680M
+MemoryMax=760M
+MemorySwapMax=0
+CPUQuota=60%
+TasksMax=100
+UMask=0077
+SocketBindDeny=any
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=true
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

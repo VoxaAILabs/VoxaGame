@@ -1,0 +1,137 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
+import { PlayDeclarationsSchema } from "@pressmake/protocol/play";
+import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
+import { checkPolicies, collectVoxaPlayEvidence, type CheckPolicy } from "@pressmake/playtest/voxa-play";
+import { chromium } from "playwright-core";
+import { expect, it } from "vitest";
+
+const template = starterManifests[0];
+const declarations = PlayDeclarationsSchema.strip().parse({ ...template, graphics: { backend: "canvas2d", memoryRisk: "low" } });
+
+function game(mode: string, profile: typeof declarations) {
+  return `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0}canvas{display:block;width:100vw;height:100vh;touch-action:none}button{position:absolute;top:45%;left:40%;padding:24px}</style>
+<canvas width="390" height="844"></canvas><button>Start</button>
+<script>
+const mode = ${JSON.stringify(mode)};
+const {parentOrigin, identity, challenge} = JSON.parse(new URLSearchParams(location.hash.slice(1)).get("voxaPlay"));
+const canvas = document.querySelector("canvas"), button = document.querySelector("button");
+const ctx = canvas.getContext("2d");
+let seq = 0, port, startId, tick = 0, score = 0, running = false, disposed = false;
+window.__PRESSMAKE__ = {getSnapshot: () => ({tick, score})};
+function message(type, payload, requestId = "boot") {
+  return {...identity, version:1, seq:++seq, type, payload, requestId};
+}
+function draw() {
+  ctx.fillStyle = score ? "#fc8" : startId && button.hidden ? "#56d" : "#284";
+  ctx.fillRect(0, 0, 390, 844);
+  ctx.fillStyle = "#eee";
+  ctx.fillRect(30 + tick, 50, 40, 40);
+}
+function step() {
+  if (running) { tick++; draw(); }
+  if (!disposed) requestAnimationFrame(step);
+}
+draw();
+step();
+if (mode === "overlay") document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;inset:0">Rotate</div>');
+if (mode === "missing") fetch("absent.png");
+if (mode === "outbound") fetch("https://example.invalid/").catch(() => {});
+if (mode === "stale") identity.artifactDigest = "a".repeat(64);
+if (mode === "exception") setTimeout(() => { throw Error("failure"); }, 5);
+if (mode === "blank") { canvas.hidden = button.hidden = true; ctx.clearRect(0, 0, 390, 844); }
+button.onclick = () => {
+  button.hidden = true;
+  running = true;
+  draw();
+  port.postMessage(message("STARTED", {roundId: "round"}, startId));
+  if (mode === "audio" || mode === "hidden-audio") {
+    const audio = new AudioContext(), oscillator = audio.createOscillator();
+    oscillator.connect(audio.destination);
+    const leak = () => { oscillator.start(); audio.resume(); };
+    if (mode === "audio") leak();
+    else {
+      audio.suspend();
+      document.addEventListener("visibilitychange", () => { if (document.hidden) leak(); }, {once:true});
+    }
+  }
+};
+canvas.onpointerdown = () => { if (mode !== "fake" && mode !== "multi") score++; };
+canvas.ontouchmove = e => { if (mode === "multi" && e.touches.length === 2) score++; };
+addEventListener("keydown", e => { if (e.code === "Space") score++; });
+addEventListener("message", e => {
+  if (e.source !== parent || e.origin !== parentOrigin || e.data.type !== "READY" || e.data.payload.challenge !== challenge) return;
+  port = e.ports[0];
+  port.onmessage = ({ data: {type, requestId} }) => {
+    if (type === "START") startId = requestId;
+    if (type === "SET_MUTED") port.postMessage(message("AUDIO_STATE", {state:"muted"}, requestId));
+    if (type === "PAUSE") { running = mode === "drift"; port.postMessage(message("PAUSED", {}, requestId)); }
+    if (type === "RESUME") { running = true; port.postMessage(message("RESUMED", {}, requestId)); }
+    if (type === "TEARDOWN" && mode !== "timeout") {
+      disposed = mode !== "retained";
+      running = !disposed;
+      port.postMessage(message("DISPOSED", {}, requestId));
+    }
+  };
+  if (mode !== "no-frame") port.postMessage(message("FIRST_FRAME", {width: mode === "wide" ? 980 : innerWidth, height: innerHeight}));
+  if (mode === "duplicate") seq--;
+  port.postMessage(message("INPUT_READY", {}));
+});
+parent.postMessage(message("HELLO", {challenge:mode === "forged" ? "z".repeat(32) : challenge, declarations: ${JSON.stringify(profile)}}), parentOrigin);
+</script>`;
+}
+
+// Only local fixture bytes run here. This smoke test has no access to a signing key.
+it.runIf(process.env.VOXA_CHECK_BROWSER_SMOKE === "1")("measures real Chromium touch, controls, errors and audio", async () => {
+  const browser = await chromium.launch({
+    ...(process.platform === "darwin" ? { channel: "chrome" } : {}),
+    headless: true, chromiumSandbox: true, env: {},
+    args: ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
+  });
+  const outDir = await mkdtemp(join(tmpdir(), "voxa-smoke-"));
+  try {
+    async function observe(mode: string, policy: CheckPolicy = "feed_portrait") {
+      const profile = mode === "multi" ? { ...declarations, inputCapabilities: starterManifests[1].inputCapabilities } : declarations;
+      const html = game(mode, profile);
+      await writeFile(join(outDir, "index.html"), mode === "tamper" ? html.replace("Start", "Bogus") : html);
+      const bytes = Buffer.byteLength(html);
+      const { canonicalManifest, ...identity } = normalizeAndHashManifest({
+        schemaVersion: 1, engineId: template.engine, entry: "index.html", servingProfile: "standard-static",
+        files: [{ path: "index.html", bytes, sha256Hex: sha256Hex(html), contentType: "text/html; charset=utf-8" }],
+        totalBytes: bytes,
+      });
+      return collectVoxaPlayEvidence(browser, {
+        ...identity, manifest: canonicalManifest, outDir, durationMs: 0, warnings: [],
+      }, {
+        artifactDigest: identity.artifactDigestHex, challenge: "z".repeat(32), policyVersion: "test",
+        deviceProfile: checkPolicies[policy].deviceProfile, declarations: profile, releaseId: template.releaseId, policy,
+        ...(mode === "multi" ? { action: {
+          x: 0.25, y: 0.4, dragTo: { x: 0.45, y: 0.6 }, second: { x: 0.75, y: 0.6 },
+        } } : {}),
+        ...(policy === "feed_desktop" ? { action: { x: 0.5, y: 0.5, key: "Space" } } : {}),
+      });
+    }
+    expect((await observe("good")).feed?.action.changedPixels).toBeGreaterThan(16);
+    expect((await observe("good", "publish_boot")).feed).toBeUndefined();
+    expect((await observe("good", "feed_desktop")).feed?.action.inputObserved).toBe(true);
+    expect((await observe("multi", "feed_landscape")).feed?.action.inputObserved).toBe(true);
+    await expect(observe("tamper")).rejects.toThrow(/SHA-256 mismatch/);
+    for (const [mode, reason] of Object.entries({
+      wide: "VIEWPORT_MISMATCH", overlay: "BLOCKED_INPUT", blank: "BLANK_FRAME",
+      fake: "NO_INPUT_DELTA", drift: "PAUSE_DRIFT", audio: "AUDIO_LEAK",
+      missing: "PAGE_OR_RESOURCE_ERROR", exception: "PAGE_OR_RESOURCE_ERROR",
+      outbound: "PAGE_OR_RESOURCE_ERROR", "hidden-audio": "AUDIO_LEAK", retained: "TEARDOWN_FAILED",
+      forged: "INVALID_HELLO", stale: "INVALID_ENVELOPE", duplicate: "INVALID_ENVELOPE",
+      "no-frame": "UNEXPECTED_MESSAGE", timeout: "TIMEOUT_DISPOSED",
+    })) {
+      const error = await observe(mode).then(() => null, error => error);
+      expect(error?.message, mode).toBe(reason);
+    }
+  } finally {
+    await browser.close();
+    await rm(outDir, { recursive: true, force: true });
+  }
+}, 60_000);

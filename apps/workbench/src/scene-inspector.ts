@@ -1,4 +1,10 @@
+import type { CloudOriginConfigInput } from "@pressmake/cloud-contract";
 import type { EditablePropSpec } from "@pressmake/protocol";
+import {
+  parseStrictPreviewTargetOrigin,
+  type PreviewOriginKind,
+  type StrictPreviewOriginResult,
+} from "@pressmake/studio-ui/runtime";
 import type { ProjectedStageObject, StageProjectionSnapshot } from "./types.js";
 
 export const MAX_INSPECT_PROP_KEYS = 24;
@@ -71,6 +77,8 @@ export interface SceneInspectSnapshot {
   viewport: { width: number; height: number; dpr?: number };
   selectedNodeId: string | null;
   nodes: SceneInspectNode[];
+  targetOrigin?: string;
+  originKind?: PreviewOriginKind;
   error?: string;
 }
 
@@ -79,6 +87,8 @@ export interface BuildSceneInspectSnapshotOptions {
   bridgeMode?: string;
   fallbackFps?: number;
   capturedAtMs?: number;
+  targetOrigin?: string | null;
+  originConfig?: CloudOriginConfigInput;
 }
 
 export interface SceneInspectorOptions {
@@ -86,11 +96,24 @@ export interface SceneInspectorOptions {
   getBridgeMode?: () => string;
   getEngineId?: () => string;
   getFallbackFps?: () => number | undefined;
+  getTargetOrigin?: () => string | null;
+  originConfig?: CloudOriginConfigInput;
   requestProjection?: () => void | Promise<void>;
   onSelectNode?: (nodeId: string | null) => void | Promise<void>;
   onSnapshot?: (snapshot: SceneInspectSnapshot) => void;
   pollIntervalMs?: number;
   now?: () => number;
+}
+
+export function parseSceneInspectorTargetOrigin(
+  targetOrigin: string,
+  originConfig?: CloudOriginConfigInput,
+): StrictPreviewOriginResult {
+  return parseStrictPreviewTargetOrigin(targetOrigin, {
+    allowDesktopLocal: true,
+    allowCloudPrivatePreview: true,
+    ...(originConfig ? { originConfig } : {}),
+  });
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -345,6 +368,36 @@ export function buildSceneInspectSnapshot(
       : Date.now();
   const engineId = opts?.engineId?.trim() || "unknown";
 
+  let validatedOrigin: { readonly origin: string; readonly kind: PreviewOriginKind } | undefined;
+  if (opts?.targetOrigin !== undefined) {
+    if (typeof opts.targetOrigin !== "string") {
+      return {
+        capturedAtMs,
+        engineId,
+        sceneName: "",
+        entityCount: 0,
+        viewport: { width: 0, height: 0 },
+        selectedNodeId: null,
+        nodes: [],
+        error: "origin_forbidden",
+      };
+    }
+    const originCheck = parseSceneInspectorTargetOrigin(opts.targetOrigin, opts.originConfig);
+    if (!originCheck.ok) {
+      return {
+        capturedAtMs,
+        engineId,
+        sceneName: "",
+        entityCount: 0,
+        viewport: { width: 0, height: 0 },
+        selectedNodeId: null,
+        nodes: [],
+        error: "origin_forbidden",
+      };
+    }
+    validatedOrigin = { origin: originCheck.origin, kind: originCheck.kind };
+  }
+
   if (opts?.bridgeMode === "legacy" || !projection) {
     return {
       capturedAtMs,
@@ -354,6 +407,7 @@ export function buildSceneInspectSnapshot(
       viewport: { width: 0, height: 0 },
       selectedNodeId: null,
       nodes: [],
+      ...(validatedOrigin ? { targetOrigin: validatedOrigin.origin, originKind: validatedOrigin.kind } : {}),
       error: "legacy_unavailable",
     };
   }
@@ -394,6 +448,7 @@ export function buildSceneInspectSnapshot(
     },
     selectedNodeId: selectedObjectId && seen.has(selectedObjectId) ? selectedObjectId : null,
     nodes,
+    ...(validatedOrigin ? { targetOrigin: validatedOrigin.origin, originKind: validatedOrigin.kind } : {}),
   };
 }
 
@@ -493,7 +548,7 @@ export class SceneInspectorController {
   }
 
   selectNode(id: string | null): SceneInspectNode | null {
-    if (this.disposed) return null;
+    if (this.disposed || this.snapshot.error === "origin_forbidden") return null;
     const normalized = parseStageObjectId(id) ?? null;
     this.localSelectedNodeId = normalized;
 
@@ -619,10 +674,13 @@ export class SceneInspectorController {
     const engineId = this.opts.getEngineId?.();
     const bridgeMode = this.opts.getBridgeMode?.();
     const fallbackFps = this.opts.getFallbackFps?.();
+    const hasOriginGetter = typeof this.opts.getTargetOrigin === "function";
     const snap = buildSceneInspectSnapshot(projection, {
       ...(engineId !== undefined ? { engineId } : {}),
       ...(bridgeMode !== undefined ? { bridgeMode } : {}),
       ...(fallbackFps !== undefined ? { fallbackFps } : {}),
+      ...(hasOriginGetter ? { targetOrigin: this.opts.getTargetOrigin!() } : {}),
+      ...(this.opts.originConfig !== undefined ? { originConfig: this.opts.originConfig } : {}),
       capturedAtMs: this.nowFn(),
     });
 

@@ -1,0 +1,204 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PlayMountConfigSchema, StudioForkResponseSchema } from "@pressmake/cloud-contract";
+import { failureFixtures, starterManifests, studioStarts } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
+import { sha256Hex } from "../../src/auth/pkce.js";
+import {
+  appendTrustedCheck, claim, commit, sealBuild, sealCatalogSource, validateManagedPublish,
+} from "../../src/studio/index.js";
+import { api, artifact, check, context, data, harness, hex, owner, queued, sealed, source, template, tools, viewer } from "./harness.js";
+
+let h: Awaited<ReturnType<typeof harness>>;
+beforeEach(async () => {h = await harness();});
+afterEach(() => {
+  vi.restoreAllMocks();
+  expect(h.db.sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  h.close();
+});
+
+it("deduplicates the complete toolchain, verifies sealed bytes and keeps fast previews distinct", async () => {
+  const ctx = context(h);
+  const {lease, src} = await template(h);
+  const {publish, bytes} = await artifact();
+  const fast = await sealed(h, lease, src, "preview");
+  expect(await sealed(h, lease, src, "preview")).toEqual(fast);
+  const b = await sealed(h, lease, src);
+  expect(b.buildId).not.toBe(fast.buildId);
+  expect(b.artifactDigest).toBe(fast.artifactDigest);
+  const input = tools(src, "formal");
+  const other = await sealBuild(ctx, lease, {...input, compilerDigest: hex("e")}, publish, async () => bytes);
+  expect(other.buildId).not.toBe(b.buildId);
+  await expect(sealBuild(ctx, lease, {...input, policyVersion: "p2"}, publish, async () => Uint8Array.of(1)))
+    .rejects.toMatchObject({code: "INVALID_SOURCE"});
+  await expect(sealBuild(ctx, lease, {...input, dependencyLock: hex("f")}, publish, async () => bytes))
+    .rejects.toMatchObject({code: "LOCK_MISMATCH"});
+  await expect(appendTrustedCheck(ctx, check(h, fast), async () => true)).rejects.toMatchObject({status: 403});
+  await expect(appendTrustedCheck(ctx, check(h, b), async () => false)).rejects.toMatchObject({status: 403});
+  const receipt = check(h, b);
+  const inputPublish = {projectId: b.projectId, revision: b.revision, sourceManifestDigest: b.sourceManifestDigest,
+    buildId: b.buildId, checkId: receipt.checkId, artifactDigest: b.artifactDigest, policyVersion: b.policyVersion};
+  await expect(validateManagedPublish(ctx, inputPublish)).rejects.toMatchObject({code: "CHECK_REQUIRED"});
+  await appendTrustedCheck(ctx, receipt, async () => true);
+  await expect(validateManagedPublish(ctx, inputPublish)).resolves.toMatchObject({studioBuildId: b.buildId});
+  for (const mismatch of [{sourceManifestDigest: hex("a")}, {checkId: "other"}, {policyVersion: "p2"},
+    {buildId: fast.buildId}, {artifactDigest: hex("c")}]) {
+    await expect(validateManagedPublish(ctx, {...inputPublish, ...mismatch})).rejects.toMatchObject({status: 403});
+  }
+  await expect(validateManagedPublish(context(h, viewer), inputPublish)).rejects.toMatchObject({status: 404});
+  h.clock.set(new Date(receipt.expiresAt));
+  await expect(validateManagedPublish(ctx, inputPublish)).rejects.toMatchObject({status: 403});
+});
+
+it("binds preview reads to a hashed path secret and checks revocation and expiry even for HEAD", async () => {
+  const {lease, src} = await template(h);
+  const b = await sealed(h, lease, src, "preview");
+  await commit(context(h), lease, {buildId: b.buildId});
+  h.db.sqlite.exec("DELETE FROM studio_events");
+  expect(await data(api(h, "/jobs/" + lease.jobId + "/snapshot"))).toMatchObject({
+    type: "snapshot", data: {buildId: b.buildId, revision: b.revision, status: "succeeded"},
+  });
+  const path = "/builds/" + b.buildId;
+  expect((await api(h, path, undefined, viewer)).status).toBe(404);
+  expect((await api(h, path + "/preview", {}, viewer)).status).toBe(404);
+  const preview = await data(api(h, path + "/preview", {}));
+  const {identity} = PlayMountConfigSchema.parse(preview.mount);
+  const url = new URL(preview.url);
+  expect(url.host).toMatch(/^d-[a-f0-9]{32}\.preview\.example$/);
+  const secret = url.pathname.split("/")[3]!;
+  const saved = h.db.sqlite.prepare("SELECT * FROM studio_preview_grants").get()!;
+  expect(saved.capability_hash).toBe(await sha256Hex(secret));
+  expect(JSON.stringify(saved)).not.toContain(secret);
+  const grant = "/previews/" + identity.mountId + "/" + identity.generation;
+  expect(await data(api(h, grant))).not.toHaveProperty("capabilityHash");
+  expect((await api(h, grant, undefined, viewer)).status).toBe(404);
+  expect((await api(h, grant, undefined, viewer, {method: "DELETE"})).status).toBe(404);
+  const response = await h.fetch(preview.url);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(response.headers.get("content-security-policy")).toContain("frame-ancestors https://play.bigsmart.cc");
+  expect(await response.text()).toContain("Sealed game");
+  const calls = h.bucket.getCalls;
+  expect((await h.fetch(preview.url, {method: "HEAD"})).status).toBe(200);
+  expect(h.bucket.getCalls).toBe(calls);
+  const next = await data(api(h, "/previews", {buildId: b.buildId}));
+  for (const wrong of [preview.url.replace(secret, "b".repeat(43)), preview.url.replace("/1/", "/2/"),
+    preview.url.replace(url.host, new URL(next.url).host), url.origin + "/index.html",
+    preview.url.replace("index.html", "other.html"), preview.url + "?test=1"]) {
+    expect((await h.fetch(wrong)).status).toBe(404);
+  }
+  await data(api(h, grant, undefined, owner, {method: "DELETE"}));
+  const reads = h.bucket.getCalls;
+  expect((await h.fetch(preview.url)).status).toBe(404);
+  expect((await h.fetch(preview.url, {method: "HEAD"})).status).toBe(404);
+  h.clock.set(new Date(failureFixtures.expiredPreview.now));
+  expect((await h.fetch(next.url)).status).toBe(404);
+  expect(h.bucket.getCalls).toBe(reads);
+});
+
+it("allows only bound private diagnostics and denies even well-formed client check claims", async () => {
+  const {lease, src} = await template(h);
+  const b = await sealed(h, lease, src);
+  const {mount} = await data(api(h, "/previews", {buildId: b.buildId}));
+  const events = await (await api(h, "/jobs/" + lease.jobId + "/events")).text();
+  expect(events).toContain('"kind":"mount"');
+  const receipt = {...failureFixtures.blockedTouch, hitTarget: true, ...mount.identity, jobId: lease.jobId};
+  expect((await api(h, "/checks", check(h, b))).status).toBe(403);
+  expect((await api(h, "/diagnostics", check(h, b))).status).toBe(400);
+  expect((await api(h, "/diagnostics", receipt, viewer)).status).toBe(404);
+  expect((await api(h, "/diagnostics", {...receipt, authority: "trusted_checker"})).status).toBe(400);
+  expect(await data(api(h, "/diagnostics", receipt))).toHaveProperty("digest");
+  const frame = {...mount.identity, authority: "device_diagnostic", jobId: lease.jobId, revision: 1, seed: "seed1",
+    actionId: "jump", viewport: receipt.viewport, phase: "before", tick: 1, atMs: 0,
+    frameDigest: await sha256Hex("frame"), source: "same_render_frame"};
+  expect(await data(api(h, "/captures", {frame, bytes: btoa("frame")}))).toHaveProperty("digest");
+  expect((await api(h, "/captures", {frame, bytes: btoa("wrong")})).status).toBe(400);
+  expect(h.db.sqlite.prepare("SELECT * FROM studio_checks").all()).toEqual([]);
+});
+
+const {releaseId} = starterManifests[0];
+const forkRequest = {releaseId, commandId: "fork", expectedManifestDigest: studioStarts[2].expectedManifestDigest};
+
+async function release() {
+  const ctx = context(h);
+  const {lease, src} = await template(h);
+  const b = await sealed(h, lease, src);
+  const proof = await appendTrustedCheck(ctx, check(h, b), async () => true);
+  await commit(ctx, lease, {buildId: b.buildId});
+  const editable = await source("export const editable = true;");
+  const sourceHash = await sealCatalogSource(ctx, {releaseId}, editable);
+  h.db.sqlite.prepare(`INSERT INTO releases(release_id,author_id,title,title_lower,description,description_lower,
+    tags_json,engine_id,serving_profile,visibility,status,entry,total_bytes,file_count,artifact_digest_hex,
+    published_at,updated_at,allow_remix,studio_build_id,studio_check_id,remix_source_digest,remix_license_version)
+    VALUES (?,?,'Dash','dash','','','[]','phaser-2d','standard-static','public','active','index.html',1,1,?,
+      'now','now',1,?,?,?,'v1')`).run(releaseId, owner, b.artifactDigest, b.buildId, proof.checkId, sourceHash);
+  h.db.sqlite.prepare(`INSERT INTO play_profiles(release_id,artifact_digest,manifest_digest,contract_version,
+    viewport_mode,device_profile,input_capabilities_json,graphics_json,declarations_json,transfer_tier,
+    remix_source_digest,eligibility,sort_key)
+    VALUES (?,?,?,1,'portrait','touch_portrait','[]','{}','{}','fast',?,'pending',1)`)
+    .run(releaseId, b.artifactDigest, forkRequest.expectedManifestDigest, sourceHash);
+  return {b, sourceHash, editable};
+}
+
+it("forks exactly the authorized editable snapshot, including through the unified start endpoint", async () => {
+  const {b, sourceHash, editable} = await release();
+  const fork = StudioForkResponseSchema.parse(await data(api(h, "/forks", forkRequest, viewer)));
+  expect(fork.projectId).not.toBe(b.projectId);
+  expect(fork.sourceManifestDigest).toBe(sourceHash);
+  expect(fork.sourceManifestDigest).not.toBe(b.sourceManifestDigest);
+  expect(await data(api(h, "/forks", forkRequest, viewer))).toEqual(fork);
+  const j = await queued(h, studioStarts[2], viewer);
+  expect(j.projectId).not.toBe(fork.projectId);
+  expect(await data(api(h, "/projects/" + j.projectId, undefined, viewer))).toMatchObject({
+    source: {licenseVersion: "v1", manifestDigest: sourceHash, releaseId}, currentRevision: 1, bestRevision: null});
+  const keys = [...h.bucket.objects.keys()].filter(k => k.startsWith("tenant/" + viewer + "/"));
+  for (const f of editable.manifest.files) expect(keys).toContain("tenant/" + viewer + "/cas/" + f.digest);
+  expect(keys.some(k => k.includes(b.sourceManifestDigest))).toBe(false);
+  expect((await api(h, "/forks", {...forkRequest, commandId: "wrong", expectedManifestDigest: hex("e")}, viewer)).status)
+    .toBe(410);
+  h.db.sqlite.exec("UPDATE releases SET allow_remix=0");
+  expect((await api(h, "/forks", {...forkRequest, commandId: "revoked"}, viewer)).status).toBe(410);
+  expect(await data(api(h, "/projects/" + j.projectId + "/revisions/1", undefined, viewer)))
+    .toMatchObject({sourceManifestDigest: sourceHash});
+});
+
+it("rechecks permission atomically after copying and rejects corrupt snapshots", async () => {
+  const {editable} = await release();
+  const put = h.bucket.put.bind(h.bucket);
+  vi.spyOn(h.bucket, "put").mockImplementationOnce(async (...args) => {
+    h.db.sqlite.exec("UPDATE releases SET allow_remix=0");
+    return put(...args);
+  });
+  expect((await api(h, "/forks", forkRequest, viewer)).status).toBe(410);
+  h.db.sqlite.exec("UPDATE releases SET allow_remix=1");
+  const key = "studio/remix/" + releaseId + "/cas/" + editable.manifest.files[0]!.digest;
+  await put(key, "wrong");
+  expect((await api(h, "/forks", forkRequest, viewer)).status).toBe(410);
+  expect(await data(api(h, "/projects", undefined, viewer))).toEqual([]);
+});
+
+it("requires an actual trusted check and bound active release for check and publish completion", async () => {
+  const ctx = context(h);
+  const {b} = await release();
+  for (const kind of ["check", "publish"]) {
+    const j = await data(api(h, "/jobs", {projectId: b.projectId, commandId: kind, baseRevision: 1, change: {kind}}));
+    const lease = await claim(ctx, j.jobId, "service");
+    await expect(commit(ctx, lease, {buildId: b.buildId})).rejects.toMatchObject({code: "CHECK_REQUIRED"});
+    const receipt = {buildId: b.buildId, checkId: "trusted1", ...kind === "publish" ? {publishedReleaseId: releaseId} : {}};
+    await expect(commit(ctx, lease, {...receipt, checkId: "wrong"})).rejects.toMatchObject({code: "STALE_LEASE"});
+    if (kind === "publish") {
+      await expect(commit(ctx, lease, {...receipt, publishedReleaseId: "wrong0000001"})).rejects.toMatchObject({code: "STALE_LEASE"});
+    }
+    expect(await commit(ctx, lease, receipt)).toMatchObject({status: "succeeded"});
+  }
+});
+
+it("does not return a preview revoked while the private object is loading", async () => {
+  const {lease, src} = await template(h);
+  const b = await sealed(h, lease, src, "preview");
+  const preview = await data(api(h, "/previews", {buildId: b.buildId}));
+  const get = h.bucket.get.bind(h.bucket);
+  vi.spyOn(h.bucket, "get").mockImplementationOnce(async key => {
+    const result = await get(key);
+    h.db.sqlite.exec("UPDATE studio_preview_grants SET revoked_at='2026-06-01T12:00:00Z'");
+    return result;
+  });
+  expect((await h.fetch(preview.url)).status).toBe(404);
+});

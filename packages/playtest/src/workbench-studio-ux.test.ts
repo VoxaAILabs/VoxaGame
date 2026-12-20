@@ -9,10 +9,13 @@ import {
 } from "@pressmake/protocol";
 import { EXPORT_TARGET_PROFILE_LIST } from "@pressmake/protocol/export-profiles";
 import { resolveChromiumBinary } from "./browser.js";
-import { createBuiltWorkbenchDistLoader, createWorkbenchContextOptions } from "./workbench-dist-fixture.js";
+import {
+  createBuiltWorkbenchDistLoader,
+  createWorkbenchContextOptions,
+  DESKTOP_PREVIEW_ORIGIN as GAME_ORIGIN,
+} from "./workbench-dist-fixture.js";
 
 const WORKBENCH_ORIGIN = "http://workbench.studio-ux.fixture";
-const GAME_ORIGIN = "http://game.studio-ux.fixture";
 const COMMUNITY_PLAY_URL = "https://play.bigsmart.cc/g/community0001";
 const SESSION = "ux-fixture-session";
 const workbenchDist = createBuiltWorkbenchDistLoader();
@@ -26,6 +29,7 @@ interface UxQaState {
   importedFeedbackIds: string[];
   selectedOnStage: Array<string | null>;
   stageArtPatches: Array<Record<string, unknown>>;
+  stageArtAcks: number[];
   createdProjects: Array<{ name?: string; skeletonId?: string; initialPrompt?: string }>;
   submittedTurns: Array<{ prompt?: string }>;
   finishOpen?: () => void;
@@ -126,8 +130,9 @@ async function openStudioUxWorkbench(opts: {
       return route.fulfill({
         contentType: "text/html; charset=utf-8",
         body: `<!doctype html><script>
-          window.addEventListener("message", ({ data, ports }) => {
-            if (data.type !== "pm:bridge:connect") return;
+          window.addEventListener("message", ({ data, origin, ports, source }) => {
+            if (source !== parent || origin !== ${JSON.stringify(WORKBENCH_ORIGIN)}) return;
+            if (data?.type !== "pm:bridge:connect" || ports.length !== 1) return;
             const port = ports[0];
             port.postMessage({ type: "pm:bridge:ready", protocolVersion: 1, nonce: data.nonce });
             port.postMessage({
@@ -147,18 +152,18 @@ async function openStudioUxWorkbench(opts: {
                 {
                   sceneId: "track-1",
                   objectId: "hero-kart",
-                  label: "主角卡丁车",
+                  label: "\u4e3b\u89d2\u5361\u4e01\u8f66",
                   kind: "vehicle",
                   screenBounds: { x: 0.4, y: 0.4, w: 0.2, h: 0.2 },
                   tuningKeys: ["steerResponsiveness"],
                   editableProps: [
-                    { key: "color", label: "车身主色", group: "material", type: "color", defaultValue: "#2563eb", applyPolicy: "live" }
+                    { key: "color", label: "\u8f66\u8eab\u4e3b\u8272", group: "material", type: "color", defaultValue: "#2563eb", applyPolicy: "live" }
                   ],
                   props: { color: "#2563eb" }
                 }, {
                   sceneId: "track-1",
                   objectId: "world-art-recipe",
-                  label: "视觉家族",
+                  label: "\u89c6\u89c9\u5bb6\u65cf",
                   kind: "art_recipe",
                   pickable: false,
                   editableProps: [
@@ -172,11 +177,11 @@ async function openStudioUxWorkbench(opts: {
             port.onmessage = ({ data: req }) => {
               const { type, reqId, objectId, patch } = req;
               if (type === "pm:bridge:select") {
-                parent.postMessage({ type: "qa:stage-selected", objectId }, "*");
+                parent.postMessage({ type: "qa:stage-selected", objectId }, origin);
                 port.postMessage({ type: "pm:bridge:selected", reqId, selectedObjectId: objectId });
               } else if (type === "pm:bridge:patch_object") {
                 if (objectId === "world-art-recipe") {
-                  parent.postMessage({ type: "qa:stage-art-patch", patch }, "*");
+                  parent.postMessage({ type: "qa:stage-art-patch", patch }, origin);
                 }
                 port.postMessage({
                   type: "pm:bridge:object_patched",
@@ -237,10 +242,12 @@ async function openStudioUxWorkbench(opts: {
         importedFeedbackIds: [],
         selectedOnStage: [],
         stageArtPatches: [],
+        stageArtAcks: [],
         createdProjects: [],
         submittedTurns: [],
       };
-      window.addEventListener("message", ({ data }) => {
+      window.addEventListener("message", ({ data, origin }) => {
+        if (origin !== gameOrigin) return;
         if (data?.type === "qa:stage-selected") uxQa.selectedOnStage.push(data.objectId);
         if (data?.type === "qa:stage-art-patch") uxQa.stageArtPatches.push(data.patch);
       });
@@ -274,7 +281,7 @@ async function openStudioUxWorkbench(opts: {
           specs: [
             {
               key: "steerResponsiveness",
-              label: "转向灵敏度",
+              label: "\u8f6c\u5411\u7075\u654f\u5ea6",
               type: "number",
               min: 0.5,
               max: 4.0,
@@ -289,14 +296,14 @@ async function openStudioUxWorkbench(opts: {
             {
               entityId: "hero-kart",
               sceneId: "track-1",
-              label: "主角卡丁车",
+              label: "\u4e3b\u89d2\u5361\u4e01\u8f66",
               kind: "vehicle",
               tuningKeys: ["steerResponsiveness"],
               assetSlotId: null,
               editableProps: [
                 {
                   key: "color",
-                  label: "车身主色",
+                  label: "\u8f66\u8eab\u4e3b\u8272",
                   group: "material",
                   type: "color",
                   defaultValue: "#2563eb",
@@ -308,14 +315,14 @@ async function openStudioUxWorkbench(opts: {
             {
               entityId: "world-art-recipe",
               sceneId: "main",
-              label: "视觉家族 (ArtRecipe)",
+              label: "\u89c6\u89c9\u5bb6\u65cf (ArtRecipe)",
               kind: "art_recipe",
               tuningKeys: [],
               assetSlotId: null,
               editableProps: [
                 {
                   key: "artRecipeId",
-                  label: "视觉家族",
+                  label: "\u89c6\u89c9\u5bb6\u65cf",
                   group: "material",
                   type: "string",
                   options: ["original", ...recipes.map((r) => r.family)],
@@ -380,7 +387,7 @@ async function openStudioUxWorkbench(opts: {
           specs: [
             {
               key: "steerResponsiveness",
-              label: "转向灵敏度",
+              label: "\u8f6c\u5411\u7075\u654f\u5ea6",
               type: "number",
               min: 0.5,
               max: 4.0,
@@ -458,7 +465,7 @@ async function openStudioUxWorkbench(opts: {
           },
           submitAgentTurn: async (req: { prompt?: string }) => {
             uxQa.submittedTurns.push({ ...(req.prompt !== undefined ? { prompt: req.prompt } : {}) });
-            return { committed: true, turnId: "turn-ux-1", revision: { revision: 1, summary: "更新已完成" } };
+            return { committed: true, turnId: "turn-ux-1", revision: { revision: 1, summary: "\u66f4\u65b0\u5df2\u5b8c\u6210" } };
           },
           getProjectStorageStats: async () => null,
           getProjectState: async () => (hasProject ? makeProjectSnap() : null),
@@ -506,11 +513,14 @@ async function openStudioUxWorkbench(opts: {
               snapshot: makeCreatorSnapshot(),
             };
           },
-          ackStageRevision: async (req: { appliedRevision: number }) => ({
-            accepted: true,
-            ack: { ok: true, appliedRevision: req.appliedRevision, appliedProps: {}, applyPolicy: "live" },
-            snapshot: makeCreatorSnapshot(),
-          }),
+          ackStageRevision: async (req: { entityId?: string; appliedRevision: number }) => {
+            if (req.entityId === "world-art-recipe") uxQa.stageArtAcks.push(req.appliedRevision);
+            return {
+              accepted: true,
+              ack: { ok: true, appliedRevision: req.appliedRevision, appliedProps: {}, applyPolicy: "live" },
+              snapshot: makeCreatorSnapshot(),
+            };
+          },
           undoEditCommand: async () => changeRecipeHistory(false),
           redoEditCommand: async () => changeRecipeHistory(true),
           listArtRecipes: async () => ({
@@ -549,7 +559,7 @@ async function openStudioUxWorkbench(opts: {
             return {
               projectId: "ux-proj-1",
               bookmarkId: req.bookmarkId,
-              bookmarkLabel: "核心动作主片段",
+              bookmarkLabel: "\u6838\u5fc3\u52a8\u4f5c\u4e3b\u7247\u6bb5",
               capabilityPack: "action-driving",
               seed: 101,
               totalTicks: 110,
@@ -560,7 +570,7 @@ async function openStudioUxWorkbench(opts: {
               metrics: [
                 {
                   key: "meanTurnRadiusMeters",
-                  labelZh: "平均过弯半径",
+                  labelZh: "\u5e73\u5747\u8fc7\u5f2f\u534a\u5f84",
                   unit: "m",
                   valueA: 12.2,
                   valueB: 9.8,
@@ -569,7 +579,7 @@ async function openStudioUxWorkbench(opts: {
                 },
                 {
                   key: "brakingDistanceMeters",
-                  labelZh: "制动距离",
+                  labelZh: "\u5236\u52a8\u8ddd\u79bb",
                   unit: "m",
                   valueA: 8.4,
                   valueB: 8.1,
@@ -577,7 +587,7 @@ async function openStudioUxWorkbench(opts: {
                   betterDirection: "lower",
                 },
               ],
-              summaryZh: "已从固定书签完成 110 步无墙钟重放，检测到 2 项手感指标变化。",
+              summaryZh: "\u5df2\u4ece\u56fa\u5b9a\u4e66\u7b7e\u5b8c\u6210 110 \u6b65\u65e0\u5899\u949f\u91cd\u653e\uff0c\u68c0\u6d4b\u5230 2 \u9879\u624b\u611f\u6307\u6807\u53d8\u5316\u3002",
             };
           },
           getQualificationReport: async () => ({
@@ -594,7 +604,7 @@ async function openStudioUxWorkbench(opts: {
                 assetIntegrityOk: true,
                 offlineCompliant: true,
                 hardDefects: [],
-                summary: "浏览器集成可运行已通过。",
+                summary: "\u6d4f\u89c8\u5668\u96c6\u6210\u53ef\u8fd0\u884c\u5df2\u901a\u8fc7\u3002",
               },
               explicit_requirements: {
                 layer: "explicit_requirements",
@@ -603,7 +613,7 @@ async function openStudioUxWorkbench(opts: {
                 milestonesCovered: ["first_impression", "core_action", "restart_continue"],
                 milestonesFailed: [],
                 milestonesMissing: [],
-                summary: "核心显式需求已通过。",
+                summary: "\u6838\u5fc3\u663e\u5f0f\u9700\u6c42\u5df2\u901a\u8fc7\u3002",
               },
               target_device_budget: {
                 layer: "target_device_budget",
@@ -615,27 +625,27 @@ async function openStudioUxWorkbench(opts: {
                     status: "unverified_on_target_device",
                     isRealTargetDevice: false,
                     captureEnvironment: "desktop_dual_viewport",
-                    reasons: ["桌面视口模拟不代表真机通过"],
+                    reasons: ["\u684c\u9762\u89c6\u53e3\u6a21\u62df\u4e0d\u4ee3\u8868\u771f\u673a\u901a\u8fc7"],
                   },
                   {
                     profileId: "ios_safari_min",
                     status: "unverified_on_target_device",
                     isRealTargetDevice: false,
                     captureEnvironment: "none",
-                    reasons: ["尚未在 iOS Safari 真机验证"],
+                    reasons: ["\u5c1a\u672a\u5728 iOS Safari \u771f\u673a\u9a8c\u8bc1"],
                   },
                   {
                     profileId: "android_chrome_min",
                     status: "unverified_on_target_device",
                     isRealTargetDevice: false,
                     captureEnvironment: "none",
-                    reasons: ["尚未在 Android Chrome 真机验证"],
+                    reasons: ["\u5c1a\u672a\u5728 Android Chrome \u771f\u673a\u9a8c\u8bc1"],
                   },
                 ],
                 unverifiedProfiles: ["desktop_baseline", "ios_safari_min", "android_chrome_min"],
                 failedProfiles: [],
-                metricSeparationDisclaimers: ["rAF 回调节奏 ≠ GPU 渲染帧率"],
-                summary: "待真机验证",
+                metricSeparationDisclaimers: ["rAF \u56de\u8c03\u8282\u594f ≠ GPU \u6e32\u67d3\u5e27\u7387"],
+                summary: "\u5f85\u771f\u673a\u9a8c\u8bc1",
               },
               human_preference: {
                 layer: "human_preference",
@@ -643,15 +653,15 @@ async function openStudioUxWorkbench(opts: {
                 blindProtocolVerified: false,
                 participantCount: 0,
                 thresholdsMet: false,
-                reasons: ["待真人盲评"],
-                summary: "待真人盲评",
+                reasons: ["\u5f85\u771f\u4eba\u76f2\u8bc4"],
+                summary: "\u5f85\u771f\u4eba\u76f2\u8bc4",
               },
             },
             highQualityBadge: {
               eligible: false,
               label: "not_eligible",
               blockingLayers: ["target_device_budget", "human_preference"],
-              honestSummary: "待真机验证与真人盲评",
+              honestSummary: "\u5f85\u771f\u673a\u9a8c\u8bc1\u4e0e\u771f\u4eba\u76f2\u8bc4",
             },
             generatedAt: now(),
           }),
@@ -698,7 +708,7 @@ async function openStudioUxWorkbench(opts: {
               bookmarkTick: parsed.replayBookmark.tick,
               bookmarkLabel: parsed.replayBookmark.label,
               candidateEditableTargets: [
-                { kind: "material", key: "color", entityId: "hero-kart", label: "主角卡丁车 · 车身主色" },
+                { kind: "material", key: "color", entityId: "hero-kart", label: "\u4e3b\u89d2\u5361\u4e01\u8f66 · \u8f66\u8eab\u4e3b\u8272" },
               ],
               sessionSnapshot: makeCreatorSnapshot(),
               allFeedbacks,
@@ -802,7 +812,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
 
     // Type, simulate IME composition, and delete characters — assert 0px jump & 0 DOM flicker
     await welcomeInput.click();
-    await p.keyboard.type("做一款海边卡丁车漂移竞速", { delay: 15 });
+    await p.keyboard.type("\u505a\u4e00\u6b3e\u6d77\u8fb9\u5361\u4e01\u8f66\u6f02\u79fb\u7ade\u901f", { delay: 15 });
     const cdp = await p.context().newCDPSession(p);
     await cdp.send("Input.imeSetComposition", { text: "saiche", selectionStart: 6, selectionEnd: 6 });
     await welcomeInput.evaluate((el) => (el as HTMLTextAreaElement).form!.requestSubmit());
@@ -817,10 +827,10 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
 
     // Zero internal engineering jargon anywhere on the page
     const welcomeBodyText = await p.locator("#welcome-overlay").textContent();
-    expect(welcomeBodyText).not.toContain("全新自研规则");
-    expect(welcomeBodyText).not.toContain("显式需求");
-    expect(welcomeBodyText).not.toContain("首版范围 vs 后续扩展");
-    expect(welcomeBodyText).not.toContain("创作前规划");
+    expect(welcomeBodyText).not.toContain("\u5168\u65b0\u81ea\u7814\u89c4\u5219");
+    expect(welcomeBodyText).not.toContain("\u663e\u5f0f\u9700\u6c42");
+    expect(welcomeBodyText).not.toContain("\u9996\u7248\u8303\u56f4 vs \u540e\u7eed\u6269\u5c55");
+    expect(welcomeBodyText).not.toContain("\u521b\u4f5c\u524d\u89c4\u5212");
 
     // Submit form -> pure user prompt reaches project creation without any manual style suffix
     await p.locator("#btn-welcome-hero-create").click();
@@ -828,20 +838,20 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       p.evaluate(() => (window as UxFixtureWindow).uxQa.createdProjects.length),
     ).toBe(1);
     const created = await p.evaluate(() => (window as UxFixtureWindow).uxQa.createdProjects[0]);
-    expect(created?.initialPrompt).toBe("做一款海边卡丁车漂移");
+    expect(created?.initialPrompt).toBe("\u505a\u4e00\u6b3e\u6d77\u8fb9\u5361\u4e01\u8f66\u6f02\u79fb");
 
     // Workspace composer also has zero style dropdown DOM and 0px jump while typing + IME
     expect(await p.locator("#ws-composer-tools-slot #composer-fast-brief-bar").count()).toBe(0);
     expect(await p.locator("[data-art-pill-trigger]").count()).toBe(0);
     const composerInput = p.locator("#composer-input");
-    expect(await composerInput.inputValue()).toBe("做一款海边卡丁车漂移");
+    expect(await composerInput.inputValue()).toBe("\u505a\u4e00\u6b3e\u6d77\u8fb9\u5361\u4e01\u8f66\u6f02\u79fb");
     await composerInput.fill("");
 
     const beforeComposerBox = await p.locator("#composer-box").boundingBox();
     const beforeComposerInputBox = await composerInput.boundingBox();
 
     await composerInput.click();
-    await p.keyboard.type("给赛道加上雨夜霓虹路灯", { delay: 15 });
+    await p.keyboard.type("\u7ed9\u8d5b\u9053\u52a0\u4e0a\u96e8\u591c\u9713\u8679\u8def\u706f", { delay: 15 });
     await cdp.send("Input.imeSetComposition", { text: "deng", selectionStart: 4, selectionEnd: 4 });
     await composerInput.dispatchEvent("keydown", { key: "Enter", code: "Enter", isComposing: true });
     expect(await p.evaluate(() => (window as UxFixtureWindow).uxQa.submittedTurns)).toEqual([]);
@@ -858,10 +868,10 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(afterComposerInputBox?.height).toBe(beforeComposerInputBox?.height);
 
     const composerPaneText = await p.locator(".chat-pane").textContent();
-    expect(composerPaneText).not.toContain("全新自研规则");
-    expect(composerPaneText).not.toContain("显式需求");
-    expect(composerPaneText).not.toContain("首版范围 vs 后续扩展");
-    expect(composerPaneText).not.toContain("创作前规划");
+    expect(composerPaneText).not.toContain("\u5168\u65b0\u81ea\u7814\u89c4\u5219");
+    expect(composerPaneText).not.toContain("\u663e\u5f0f\u9700\u6c42");
+    expect(composerPaneText).not.toContain("\u9996\u7248\u8303\u56f4 vs \u540e\u7eed\u6269\u5c55");
+    expect(composerPaneText).not.toContain("\u521b\u4f5c\u524d\u89c4\u5212");
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
@@ -875,11 +885,11 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       .toBe("reedlight-post");
     const composer = p.locator("#composer-input");
     await expect.poll(() => composer.inputValue()).toBe("reedlight-post");
-    await composer.fill("让邮船经过木桥时响起一声铃铛");
+    await composer.fill("\u8ba9\u90ae\u8239\u7ecf\u8fc7\u6728\u6865\u65f6\u54cd\u8d77\u4e00\u58f0\u94c3\u94db");
     const height = (await composer.boundingBox())?.height;
     await composer.press("Enter");
     await expect.poll(() => p.evaluate(() => (window as UxFixtureWindow).uxQa.submittedTurns[0]?.prompt))
-      .toBe("让邮船经过木桥时响起一声铃铛");
+      .toBe("\u8ba9\u90ae\u8239\u7ecf\u8fc7\u6728\u6865\u65f6\u54cd\u8d77\u4e00\u58f0\u94c3\u94db");
     await expect.poll(() => composer.inputValue()).toBe("");
     expect((await composer.boundingBox())?.height).toBe(height);
   });
@@ -941,17 +951,17 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     const artBar = p.locator("#stage-art-recipe-bar");
     await artBar.waitFor({ state: "visible" });
     const artBarText = await artBar.textContent();
-    expect(artBarText).toContain("画风");
-    expect(artBarText).toContain("温暖粘土");
-    expect(artBarText).toContain("暖阳手作陶土");
-    expect(artBarText).toContain("明快卡通");
-    expect(artBarText).toContain("清爽亮色街机");
-    expect(artBarText).toContain("精致微缩");
-    expect(artBarText).toContain("黄铜玩具盒");
-    expect(artBarText).toContain("暮光氛围");
-    expect(artBarText).toContain("霓虹暮色光影");
+    expect(artBarText).toContain("\u753b\u98ce");
+    expect(artBarText).toContain("\u6e29\u6696\u7c98\u571f");
+    expect(artBarText).toContain("\u6696\u9633\u624b\u4f5c\u9676\u571f");
+    expect(artBarText).toContain("\u660e\u5feb\u5361\u901a");
+    expect(artBarText).toContain("\u6e05\u723d\u4eae\u8272\u8857\u673a");
+    expect(artBarText).toContain("\u7cbe\u81f4\u5fae\u7f29");
+    expect(artBarText).toContain("\u9ec4\u94dc\u73a9\u5177\u76d2");
+    expect(artBarText).toContain("\u66ae\u5149\u6c1b\u56f4");
+    expect(artBarText).toContain("\u9713\u8679\u66ae\u8272\u5149\u5f71");
     expect(artBarText).not.toContain("ArtRecipe");
-    expect(artBarText).not.toContain("温润陶艺手作");
+    expect(artBarText).not.toContain("\u6e29\u6da6\u9676\u827a\u624b\u4f5c");
     expect(await artBar.locator(".pm-art-card").count()).toBe(4);
     expect(await artBar.locator(".pm-art-swatch").count()).toBe(0);
 
@@ -1016,7 +1026,10 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
 
     // Undo restores previous visual family
     const undoBtn = artBar.locator('[data-art-action="undo"]');
-    expect(await undoBtn.isEnabled()).toBe(true);
+    // The iframe reports a patch before the MessagePort round trip completes.
+    // Wait for the host to acknowledge this revision and unlock undo.
+    await expect.poll(() => p.evaluate(() => (window as UxFixtureWindow).uxQa.stageArtAcks)).toEqual([2]);
+    await expect.poll(() => undoBtn.isEnabled()).toBe(true);
     await p.keyboard.press("ControlOrMeta+z");
     await expect.poll(() =>
       artBar.locator('[data-art-recipe-id="kinetic-arcade-coastal"]').getAttribute("aria-pressed"),
@@ -1036,12 +1049,12 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await expect.poll(() => p.evaluate(() => (window as UxFixtureWindow).uxQa.stageArtPatches.at(-1)?.artRecipeId))
       .toBe("sunlit-craft-ceramic");
 
-    // 2. Feel A/B zero-wall-clock replay inside 调手感 tab + EditCommand adoption
+    // 2. Replay the feel comparison without waiting for real time, then adopt the edit.
     await p.locator('#stage-tabs [data-tab="tuning"]').click();
     const feelPanel = p.locator("#studio-feel-ab-panel");
     await feelPanel.waitFor({ state: "visible" });
     await feelPanel.locator('[data-feel-action="run"]').click();
-    await expect.poll(() => feelPanel.textContent()).toContain("平均过弯半径");
+    await expect.poll(() => feelPanel.textContent()).toContain("\u5e73\u5747\u8fc7\u5f2f\u534a\u5f84");
     expect(await feelPanel.textContent()).toContain("-2.4 m");
 
     await feelPanel.locator('[data-feel-action="adopt"]').click();
@@ -1061,12 +1074,12 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
 
     // Detailed 4-layer honest qualification badges
     const modalQualText = await p.locator("#export-modal-qualification").textContent();
-    expect(modalQualText).toContain("工程可运行");
-    expect(modalQualText).toContain("显式需求");
-    expect(modalQualText).toContain("目标设备");
-    expect(modalQualText).toContain("审美偏好");
-    expect(modalQualText).toContain("iOS Safari 真机：待真机验证");
-    expect(modalQualText).toContain("桌面视口模拟不代表手机真机通过");
+    expect(modalQualText).toContain("\u5de5\u7a0b\u53ef\u8fd0\u884c");
+    expect(modalQualText).toContain("\u663e\u5f0f\u9700\u6c42");
+    expect(modalQualText).toContain("\u76ee\u6807\u8bbe\u5907");
+    expect(modalQualText).toContain("\u5ba1\u7f8e\u504f\u597d");
+    expect(modalQualText).toContain("iOS Safari \u771f\u673a\uff1a\u5f85\u771f\u673a\u9a8c\u8bc1");
+    expect(modalQualText).toContain("\u684c\u9762\u89c6\u53e3\u6a21\u62df\u4e0d\u4ee3\u8868\u624b\u673a\u771f\u673a\u901a\u8fc7");
 
     // 3 core Web exports default expanded + advanced extensions & scaffolds default collapsed
     const groupedPanel = p.locator("#export-grouped-panel");
@@ -1074,7 +1087,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     const advDetails = groupedPanel.locator("#export-extensions-details");
     expect(await advDetails.evaluate((el: HTMLDetailsElement) => el.open)).toBe(false);
 
-    // Expand advanced extensions -> verify explicit 脚手架 badges
+    // Expand advanced extensions and verify the scaffold badges.
     await advDetails.locator("summary").click();
     expect(await advDetails.evaluate((el: HTMLDetailsElement) => el.open)).toBe(true);
     expect(await advDetails.locator(".pm-scaffold-tag").count()).toBeGreaterThanOrEqual(4);
@@ -1101,7 +1114,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     // 4. Stateful share bundle (LAN zero-config vs honest public_static credential requirement)
     const fbPanel = p.locator("#studio-share-feedback-panel");
     await fbPanel.locator('[data-share-action="generate"]').click();
-    await expect.poll(() => fbPanel.textContent()).toContain("LAN 免配置 · 仅限同 Wi-Fi");
+    await expect.poll(() => fbPanel.textContent()).toContain("LAN \u514d\u914d\u7f6e · \u4ec5\u9650\u540c Wi-Fi");
     expect(await fbPanel.locator(".pm-share-qr-thumb").isVisible()).toBe(true);
 
     // Public static fails closed honestly when credentials are not configured
@@ -1121,7 +1134,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       replayBookmark: {
         schemaVersion: 1,
         bookmarkId: "bm-turn-2",
-        label: "2号弯",
+        label: "2\u53f7\u5f2f",
         milestone: "core_action",
         seed: 101,
         rngState: 9,
@@ -1134,18 +1147,18 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       },
       deviceProfile: "ios_safari_min",
       category: "feel_issue",
-      note: "2号弯转向略重且车身颜色偏暗",
+      note: "2\u53f7\u5f2f\u8f6c\u5411\u7565\u91cd\u4e14\u8f66\u8eab\u989c\u8272\u504f\u6697",
       submittedAt: new Date().toISOString(),
     };
     await fbPanel.locator("#inp-share-feedback-json").fill(JSON.stringify(feedbackPayload));
     await fbPanel.locator('[data-feedback-action="import"]').click();
-    await expect.poll(() => fbPanel.textContent()).toContain("场景 track-1 · 对象 hero-kart · 书签 bm-turn-2 @t42");
+    await expect.poll(() => fbPanel.textContent()).toContain("\u573a\u666f track-1 · \u5bf9\u8c61 hero-kart · \u4e66\u7b7e bm-turn-2 @t42");
 
     // Locate object -> closes publish modal, selects hero-kart on stage, opens object inspector
     await fbPanel.locator('[data-feedback-locate="fb-e2e-1"]').click();
     await modal.waitFor({ state: "hidden" });
     await p.locator("#stage-object-inspector").waitFor({ state: "visible" });
-    expect(await p.locator("#stage-object-inspector").textContent()).toContain("主角卡丁车");
+    expect(await p.locator("#stage-object-inspector").textContent()).toContain("\u4e3b\u89d2\u5361\u4e01\u8f66");
     await expect.poll(() =>
       p.evaluate(() => (window as UxFixtureWindow).uxQa.selectedOnStage),
     ).toContain("hero-kart");
@@ -1201,7 +1214,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
         bootstrapState: revisions.length > 0 ? "ready" : "uninitialized",
         config: {
           schemaVersion: 1,
-          specs: [{ key: "turnRate", label: "舵向灵敏度", type: "number", min: 1.5, max: 5, step: 0.1, defaultValue: 3.1 }],
+          specs: [{ key: "turnRate", label: "\u8235\u5411\u7075\u654f\u5ea6", type: "number", min: 1.5, max: 5, step: 0.1, defaultValue: 3.1 }],
           values: { turnRate: 3.1 },
         },
         assetsManifest: null,
@@ -1218,9 +1231,9 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
           calls,
           seedThreeRevisions: () => {
             revisions = [
-              { revision: 1, parentRevision: null, summary: "初始可玩版", sourceRev: "a".repeat(64), artifactDigestHex: "1".repeat(64), artifactDigestLabel: "111111111111", evidenceId: "e1", piActiveLeafId: null, createdAt: now() },
-              { revision: 2, parentRevision: 1, summary: "强化漂移手感", sourceRev: "b".repeat(64), artifactDigestHex: "2".repeat(64), artifactDigestLabel: "222222222222", evidenceId: "e2", piActiveLeafId: null, createdAt: now() },
-              { revision: 3, parentRevision: 2, summary: "新增海湾灯塔", sourceRev: "c".repeat(64), artifactDigestHex: "3".repeat(64), artifactDigestLabel: "333333333333", evidenceId: "e3", piActiveLeafId: null, createdAt: now() },
+              { revision: 1, parentRevision: null, summary: "\u521d\u59cb\u53ef\u73a9\u7248", sourceRev: "a".repeat(64), artifactDigestHex: "1".repeat(64), artifactDigestLabel: "111111111111", evidenceId: "e1", piActiveLeafId: null, createdAt: now() },
+              { revision: 2, parentRevision: 1, summary: "\u5f3a\u5316\u6f02\u79fb\u624b\u611f", sourceRev: "b".repeat(64), artifactDigestHex: "2".repeat(64), artifactDigestLabel: "222222222222", evidenceId: "e2", piActiveLeafId: null, createdAt: now() },
+              { revision: 3, parentRevision: 2, summary: "\u65b0\u589e\u6d77\u6e7e\u706f\u5854", sourceRev: "c".repeat(64), artifactDigestHex: "3".repeat(64), artifactDigestLabel: "333333333333", evidenceId: "e3", piActiveLeafId: null, createdAt: now() },
             ];
             previewRev = 3;
             casVersion = 5;
@@ -1252,7 +1265,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
           ensureV1Bootstrapped: async () => {
             calls.bootstraps += 1;
             revisions = [
-              { revision: 1, parentRevision: null, summary: "模板首版 v1", sourceRev: "a".repeat(64), artifactDigestHex: "1".repeat(64), artifactDigestLabel: "111111111111", evidenceId: "e1", piActiveLeafId: null, createdAt: now() },
+              { revision: 1, parentRevision: null, summary: "\u6a21\u677f\u9996\u7248 v1", sourceRev: "a".repeat(64), artifactDigestHex: "1".repeat(64), artifactDigestLabel: "111111111111", evidenceId: "e1", piActiveLeafId: null, createdAt: now() },
             ];
             previewRev = 1;
             casVersion += 1;
@@ -1272,10 +1285,10 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await page.goto(WORKBENCH_ORIGIN);
     await page.evaluate(() => (window as unknown as UxFixtureWindow).__PM_WORKBENCH_TEST__.waitForInit());
 
-    // 1. Template draft before v1: #verBtn is clickable, shows "草稿 · 未保存", opens directly below #verBtn on left!
+    // 1. The draft pill opens the unsaved draft menu below the version button.
     const verBtn = page.locator("#verBtn");
     await expect.poll(() => verBtn.isEnabled()).toBe(true);
-    expect(await page.locator("#verBtnLabel").textContent()).toBe("草稿 · 未保存");
+    expect(await page.locator("#verBtnLabel").textContent()).toBe("\u8349\u7a3f · \u672a\u4fdd\u5b58");
     expect(await page.locator("#verBtnDot").evaluate((el) => el.classList.contains("amber"))).toBe(true);
 
     await verBtn.click();
@@ -1291,9 +1304,9 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(popBox!.x).toBeLessThan(400);
     expect(popBox!.y).toBeGreaterThanOrEqual(btnBox!.y + btnBox!.height);
     expect(popBox!.y).toBeLessThanOrEqual(btnBox!.y + btnBox!.height + 24);
-    expect(await verPop.textContent()).toContain("当前为模板试玩草稿");
+    expect(await verPop.textContent()).toContain("\u5f53\u524d\u4e3a\u6a21\u677f\u8bd5\u73a9\u8349\u7a3f");
 
-    // Click "立即保存为 v1" -> triggers bootstrap and updates pill to "v1"
+    // Save the first version and check the updated pill.
     await verPop.locator('[data-ver-action="save-template-v1"]').click();
     await expect.poll(() => page.evaluate(() => (window as unknown as { verUxQa: { calls: { bootstraps: number } } }).verUxQa.calls.bootstraps)).toBe(1);
     await expect.poll(() => page.locator("#verBtnLabel").textContent()).toBe("v1");
@@ -1303,19 +1316,19 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       (window as unknown as { verUxQa: { seedThreeRevisions(): void } }).verUxQa.seedThreeRevisions();
       await (window as unknown as { __PM_WORKBENCH_TEST__: { syncFromHost(): Promise<unknown> } }).__PM_WORKBENCH_TEST__.syncFromHost();
     });
-    await page.evaluate(async () => {
+    await page.evaluate(async (gameOrigin) => {
       await (window as unknown as { __PM_WORKBENCH_TEST__: { mountPreview(p: unknown, b: boolean): Promise<unknown> } }).__PM_WORKBENCH_TEST__.mountPreview(
-        { projectSessionId: "ux-fixture-session", baseUrl: "http://game.studio-ux.fixture/", origin: "http://game.studio-ux.fixture", bridgeNonce: "", revision: 3, isPrebuiltSample: false, seed: 42, sceneId: "main" },
+        { projectSessionId: "ux-fixture-session", baseUrl: gameOrigin + "/", origin: gameOrigin, bridgeNonce: "", revision: 3, isPrebuiltSample: false, seed: 42, sceneId: "main" },
         false,
       );
       await (window as unknown as { __PM_WORKBENCH_TEST__: { syncFromHost(): Promise<unknown> } }).__PM_WORKBENCH_TEST__.syncFromHost();
-    });
+    }, GAME_ORIGIN);
     await expect.poll(() => page.locator("#verBtnLabel").textContent()).toBe("v3");
 
     await verBtn.click();
     await verPop.waitFor({ state: "visible" });
-    expect(await verPop.locator('[data-ver-action="quick-rollback"]').textContent()).toContain("一键回退到 v2");
-    expect(await verPop.locator("#ver-list .pop-row.current").textContent()).toContain("当前");
+    expect(await verPop.locator('[data-ver-action="quick-rollback"]').textContent()).toContain("\u4e00\u952e\u56de\u9000\u5230 v2");
+    expect(await verPop.locator("#ver-list .pop-row.current").textContent()).toContain("\u5f53\u524d");
 
     // CSS clamps the popover even if JavaScript has not caught up with the resize yet.
     await page.evaluate(() => {
@@ -1540,10 +1553,10 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await page.goto(WORKBENCH_ORIGIN);
     await page.evaluate(() => (window as unknown as UxFixtureWindow).__PM_WORKBENCH_TEST__.waitForInit());
 
-    // 1. Trigger pill displays vendor SVG + model display name + compact effort ("极高")
+    // 1. The trigger pill displays the vendor logo, model name and extra-high effort.
     const pill = page.locator("#btn-composer-ai");
     await expect.poll(() => page.locator("#composer-model-name").textContent()).toBe("Gemini 4 Neon");
-    expect(await page.locator("#composer-model-effort").textContent()).toBe("极高");
+    expect(await page.locator("#composer-model-effort").textContent()).toBe("\u6781\u9ad8");
     expect(await page.locator("#composer-model-vendor-icon svg").count()).toBe(1);
 
     // 2. Click pill -> opens upward compact popover directly above trigger pill & auto-focuses search
@@ -1565,33 +1578,33 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(opensAbove || opensBelow).toBe(true);
     expect(popBox!.x).toBeGreaterThanOrEqual(8);
 
-    // Row 2 segmented thinking pills match Antigravity Gemini 4 Neon efforts (低 | 中 | 高 | 极高)
+    // Row 2 lists the four thinking levels for Antigravity Gemini 4 Neon.
     const thinkingPills = page.locator("#model-switcher-thinking-pills button");
-    expect(await thinkingPills.allTextContents()).toEqual(["自动", "低", "中", "高", "极高"]);
+    expect(await thinkingPills.allTextContents()).toEqual(["\u81ea\u52a8", "\u4f4e", "\u4e2d", "\u9ad8", "\u6781\u9ad8"]);
     expect(await page.locator('#model-switcher-thinking-pills button[data-thinking-value="xhigh"]').getAttribute("aria-checked")).toBe("true");
 
-    // 3. Switch thinking depth to 中 -> immediately persists & updates pill
+    // 3. Medium effort persists immediately and updates the pill.
     await page.locator('#model-switcher-thinking-pills button[data-thinking-value="medium"]').click();
-    await expect.poll(() => page.locator("#composer-model-effort").textContent()).toBe("中");
+    await expect.poll(() => page.locator("#composer-model-effort").textContent()).toBe("\u4e2d");
 
-    // 4. Expand "全部模型 >" -> select GPT-6.2-Sol (Codex) -> verify switch & recent memory
+    // 4. Expand all models, select GPT-6.2-Sol (Codex) and check recent models.
     await popover.locator('[data-switcher-action="all-models"]').click();
     await popover.locator('[data-switcher-action="back"]').waitFor({ state: "visible" });
     await popover.locator('[data-switcher-model="gpt-6.2-sol"]').click();
     await popover.waitFor({ state: "hidden" });
     await expect.poll(() => page.locator("#composer-model-name").textContent()).toBe("GPT-6.2-Sol");
-    expect(await page.locator("#composer-model-effort").textContent()).toBe("极高");
+    expect(await page.locator("#composer-model-effort").textContent()).toBe("\u6781\u9ad8");
 
-    // 5. Reopen -> Recent shows BOTH GPT-6.2-Sol (极高) and Gemini 4 Neon (中); 1-click recall restores model + medium effort!
+    // 5. Reopening shows both recent models and restores medium effort for Gemini 4 Neon.
     await pill.click();
     await popover.waitFor({ state: "visible" });
     const recentGemini = popover.locator('[data-switcher-source="recent"][data-switcher-model="gemini-4-neon"]');
     await recentGemini.waitFor({ state: "visible" });
-    expect(await recentGemini.textContent()).toContain("中");
+    expect(await recentGemini.textContent()).toContain("\u4e2d");
     await recentGemini.click();
     await popover.waitFor({ state: "hidden" });
     await expect.poll(() => page.locator("#composer-model-name").textContent()).toBe("Gemini 4 Neon");
-    expect(await page.locator("#composer-model-effort").textContent()).toBe("中");
+    expect(await page.locator("#composer-model-effort").textContent()).toBe("\u4e2d");
 
     // 6. Live search + Enter selects non-thinking model (Orchestrator) -> hides Thinking row & hides pill effort!
     await pill.click();
@@ -1628,7 +1641,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await page.locator("#btn-ai-save-apply").click();
     await settingsModal.waitFor({ state: "hidden" });
     await expect.poll(() => page.locator("#composer-model-name").textContent()).toBe("Gemini 4 Neon");
-    await expect.poll(() => page.locator("#composer-model-effort").textContent()).toBe("高");
+    await expect.poll(() => page.locator("#composer-model-effort").textContent()).toBe("\u9ad8");
 
     // 9. en-US localization check
     await page.evaluate(() => (window as unknown as { __PM_WORKBENCH_TEST__: { setLocale(l: "en-US"): void } }).__PM_WORKBENCH_TEST__.setLocale("en-US"));
@@ -1697,7 +1710,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(await p.locator("#workspace-mode-seg").isVisible()).toBe(false);
     expect(await p.locator("#stage-tabs").isVisible()).toBe(true);
 
-    // Return to Home via ‹ 首页 -> segmented switch (创作 | 社区) appears in Home titlebar
+    // Return home to see the Create and Community switch in the title bar.
     await p.locator("#btn-rail-home").click();
     await expect.poll(() => p.locator("#appWindow").getAttribute("data-surface")).toBe("home");
     const createBtn = p.locator("#nav-mode-create");
@@ -1707,7 +1720,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(await p.locator("#welcome-overlay").isVisible()).toBe(true);
     expect(await p.locator("#creator-workspace").isVisible()).toBe(false);
 
-    // Switch to 社区 -> full-width community overlay below 48px titlebar
+    // Community fills the width below the 48px title bar.
     await communityBtn.click();
     await expect.poll(() => p.locator("#appWindow").getAttribute("data-surface")).toBe("community");
     expect(await communityBtn.getAttribute("aria-selected")).toBe("true");
@@ -1723,7 +1736,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(overlayRect.left).toBe(0);
     expect(overlayRect.top).toBeGreaterThanOrEqual(46);
 
-    // Switch back to 创作 -> Home lobby -> click recent project card to restore Workspace without reloading stage
+    // Return to Create and reopen the recent project without reloading the stage.
     await createBtn.click();
     await expect.poll(() => p.locator("#appWindow").getAttribute("data-surface")).toBe("home");
     expect(await p.locator("#cloud-community-overlay").isVisible()).toBe(false);
@@ -1938,8 +1951,8 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await p.evaluate(() => {
       const nameEl = document.getElementById("top-project-name");
       const labelEl = document.getElementById("verBtnLabel");
-      if (nameEl) nameEl.textContent = "超长测试项目名称用于验证顶栏中间分段绝不抖动偏移的截断行为";
-      if (labelEl) labelEl.textContent = "草稿 · 未保存";
+      if (nameEl) nameEl.textContent = "\u8d85\u957f\u6d4b\u8bd5\u9879\u76ee\u540d\u79f0\u7528\u4e8e\u9a8c\u8bc1\u9876\u680f\u4e2d\u95f4\u5206\u6bb5\u7edd\u4e0d\u6296\u52a8\u504f\u79fb\u7684\u622a\u65ad\u884c\u4e3a";
+      if (labelEl) labelEl.textContent = "\u8349\u7a3f · \u672a\u4fdd\u5b58";
     });
     const tbCenterAfter = await p.locator(".tb-center").boundingBox();
     expect(tbCenterAfter).not.toBeNull();
@@ -2017,7 +2030,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
         },
         {
           projectId: "proj-rail-blank",
-          name: "深夜修表铺",
+          name: "\u6df1\u591c\u4fee\u8868\u94fa",
           engineId: "phaser-2d",
           skeletonId: "blank",
           workspaceDir: "/tmp/pm-watchmaker",
@@ -2058,7 +2071,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(await blankCard.locator(".pm-recent-procedural").count()).toBe(1);
     expect(await blankCard.locator(".rail-proj-initial").count()).toBe(0);
     expect(await blankCard.locator("svg").count()).toBe(0);
-    expect(await blankCard.locator(".welcome-recent-name").textContent()).toBe("深夜修表铺");
+    expect(await blankCard.locator(".welcome-recent-name").textContent()).toBe("\u6df1\u591c\u4fee\u8868\u94fa");
 
     // 2. Plan A Home featured 4-card 16:9 gallery includes real Reedlight Post cover first, excludes Harbor Post, & zero blank card or corner badges
     const welcomeInputInsetLeft = await p.locator("#inp-welcome-hero-idea").evaluate((el) => {
@@ -2121,7 +2134,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(decodedCoverCount).toBe(tplCount);
     expect(await modal.locator("#new-proj-template-grid .pm-arcade-blank-card").count()).toBe(1);
 
-    // Clicking the clean "从空白开始" card switches cleanly into blank starter mode
+    // The blank project card switches to blank starter mode.
     await modal.locator("#new-proj-template-grid .pm-arcade-blank-card").click();
     await expect.poll(() => modal.locator('[data-starter-mode="blank"]').getAttribute("aria-pressed")).toBe("true");
     await p.locator("#btn-close-new-proj-modal").click();
@@ -2155,7 +2168,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(await pixelDash.getAttribute("aria-pressed")).toBe("true");
     const gateRush = modal.locator('[data-skeleton-id="gate-rush"]');
     expect(await gateRush.getAttribute("aria-pressed")).toBe("false");
-    const play = modal.getByRole("button", { name: "立刻开玩《星门战团》", exact: true });
+    const play = modal.getByRole("button", { name: "\u7acb\u523b\u5f00\u73a9\u300a\u661f\u95e8\u6218\u56e2\u300b", exact: true });
     expect(await gateRush.locator("button").count()).toBe(0);
 
     await gateRush.hover();
@@ -2170,7 +2183,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await expect.poll(() => modal.locator("#btn-confirm-new-proj").isDisabled()).toBe(true);
     await play.dispatchEvent("click");
     expect(await p.evaluate(() => (window as UxFixtureWindow).uxQa.createdProjects)).toEqual([
-      { name: "星门战团", skeletonId: "gate-rush" },
+      { name: "\u661f\u95e8\u6218\u56e2", skeletonId: "gate-rush" },
     ]);
     await p.evaluate(() => (window as UxFixtureWindow).waveOneRace.finishCreate?.());
     await modal.waitFor({ state: "hidden" });
@@ -2204,7 +2217,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
               project: {
                 ...((snap as { project: Record<string, unknown> }).project),
                 projectId: `instant-proj-${w.uxQa.createdProjects.length}`,
-                name: req.name ?? "用影子交换时间的原创谜题",
+                name: req.name ?? "\u7528\u5f71\u5b50\u4ea4\u6362\u65f6\u95f4\u7684\u539f\u521b\u8c1c\u9898",
                 skeletonId: "blank",
               },
               workspaceDir: `/fixture/instant-${w.uxQa.createdProjects.length}`,
@@ -2225,16 +2238,16 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     const createBtn = p.locator("#btn-welcome-hero-create");
     const statusBar = p.locator("#welcome-original-status");
     const cancelBtn = p.locator("#btn-welcome-original-cancel");
-    const idea = "做一款用影子交换时间的原创谜题";
+    const idea = "\u505a\u4e00\u6b3e\u7528\u5f71\u5b50\u4ea4\u6362\u65f6\u95f4\u7684\u539f\u521b\u8c1c\u9898";
     await brief.fill(idea);
 
     // Dedicated cancel button cancels an in-flight instant local creation takeover while keeping the primary button label stable and calling 0 prepare-original.
     await brief.press("Enter");
     await expect.poll(() => statusBar.getAttribute("data-stage")).toBe("creating");
-    expect(await createBtn.textContent()).toBe("开始创作");
+    expect(await createBtn.textContent()).toBe("\u5f00\u59cb\u521b\u4f5c");
     expect(await createBtn.isDisabled()).toBe(true);
     expect(await cancelBtn.isVisible()).toBe(true);
-    expect(await cancelBtn.textContent()).toBe("取消");
+    expect(await cancelBtn.textContent()).toBe("\u53d6\u6d88");
     await cancelBtn.click();
     await expect.poll(() => statusBar.getAttribute("data-stage")).toBe("cancelled");
     expect(await cancelBtn.isHidden()).toBe(true);
@@ -2332,7 +2345,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await p.locator("#btn-open-project-top").click();
     const hubCopiedCard = p.locator('#hub-project-grid [data-hub-project-dir="/fixture/copied-game"]');
     await hubCopiedCard.waitFor({ state: "visible" });
-    await hubCopiedCard.getByRole("button", { name: "打开", exact: true }).click();
+    await hubCopiedCard.getByRole("button", { name: "\u6253\u5f00", exact: true }).click();
     await expect.poll(() => p.evaluate(() => Boolean((window as UxFixtureWindow).waveOneRace.finishOpen))).toBe(true);
     await p.evaluate(() => (window as UxFixtureWindow).waveOneRace.finishCapture?.());
     expect(await p.evaluate(() => (window as UxFixtureWindow).waveOneRace.savedCovers)).toBe(0);
@@ -2388,7 +2401,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       () => p.locator("#composer-box").evaluate((el) => getComputedStyle(el).borderTopColor),
     ).not.toBe("rgba(0, 0, 0, 0)");
 
-    await p.locator("#composer-input").fill("让海浪光斑更柔和一点");
+    await p.locator("#composer-input").fill("\u8ba9\u6d77\u6d6a\u5149\u6591\u66f4\u67d4\u548c\u4e00\u70b9");
     await p.locator("#btn-composer-send").click();
     const userBubble = p.locator(".msg-user").last();
     await userBubble.waitFor({ state: "visible" });
@@ -2540,14 +2553,15 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
             const heroObj = {
               sceneId: "neon-arena",
               objectId: "hero-drone",
-              label: "主角霓虹战机",
+              label: "\u4e3b\u89d2\u9713\u8679\u6218\u673a",
               kind: "player",
               assetSlotId: "hero-drone",
               screenBounds: { x: 0.42, y: 0.40, w: 0.16, h: 0.16 },
               props: { speed: 240 }
             };
-            window.addEventListener("message", ({ data, ports }) => {
-              if (data.type !== "pm:bridge:connect") return;
+            window.addEventListener("message", ({ data, origin, ports, source }) => {
+              if (source !== parent || origin !== ${JSON.stringify(WORKBENCH_ORIGIN)}) return;
+              if (data?.type !== "pm:bridge:connect" || ports.length !== 1) return;
               const port = ports[0];
               port.postMessage({ type: "pm:bridge:ready", protocolVersion: 1, nonce: data.nonce });
               port.postMessage({
@@ -2634,7 +2648,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
               {
                 slotId: "hero-drone",
                 kind: "sprite",
-                label: "主角霓虹战机",
+                label: "\u4e3b\u89d2\u9713\u8679\u6218\u673a",
                 adoptedPath: stagedPath ?? slotPath,
                 adoptedHash: stagedHash ?? slotHash,
               },
@@ -2661,7 +2675,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
               {
                 slotId: "hero-drone",
                 kind: "sprite",
-                label: "主角霓虹战机",
+                label: "\u4e3b\u89d2\u9713\u8679\u6218\u673a",
                 adoptedHash: slotHash,
                 adoptedPath: slotPath,
                 expectedWidth: 64,
@@ -2861,7 +2875,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await page.evaluate(() => (window as UxFixtureWindow).__PM_WORKBENCH_TEST__.pickAtNormalized(0.5, 0.5));
     const chipBtn = page.locator("#btn-sel-slot-adopt");
     await chipBtn.waitFor({ state: "visible" });
-    expect(await chipBtn.textContent()).toContain("替换贴图");
+    expect(await chipBtn.textContent()).toContain("\u66ff\u6362\u8d34\u56fe");
 
     // Step 2: Open frosted Apple Craft slot-adoption popover & assert anchoring/craft
     await chipBtn.click();
@@ -2884,13 +2898,13 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await pop.locator('[data-slot-action="pick-local"]').click();
     const alertBox = pop.locator('[role="alert"]');
     await alertBox.waitFor({ state: "visible" });
-    expect(await alertBox.textContent()).toContain("原素材与版本号未变");
+    expect(await alertBox.textContent()).toContain("\u539f\u7d20\u6750\u4e0e\u7248\u672c\u53f7\u672a\u53d8");
     expect(await page.locator("#slot-adoption-preview-bar").isVisible()).toBe(false);
 
-    // Step 3: Pick valid 64x64 PNG -> enters "预览中 · 未保存" with live spatial preview proxy!
+    // Step 3 checks the live unsaved preview after choosing a valid 64x64 PNG.
     await pop.locator('[data-slot-action="pick-local"]').click();
     await expect.poll(() => pop.getAttribute("data-status")).toBe("previewing");
-    expect(await pop.textContent()).toContain("预览中 · 未保存");
+    expect(await pop.textContent()).toContain("\u9884\u89c8\u4e2d · \u672a\u4fdd\u5b58");
     const previewBar = page.locator("#slot-adoption-preview-bar");
     await previewBar.waitFor({ state: "visible" });
     const stageProxy = page.locator("#slot-adoption-stage-proxy");
@@ -2917,7 +2931,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     });
     const quickApplyBtn = page.locator("#btn-composer-apply-slot-ref");
     await quickApplyBtn.waitFor({ state: "visible" });
-    expect(await quickApplyBtn.textContent()).toContain("直接应用到「主角霓虹战机」");
+    expect(await quickApplyBtn.textContent()).toContain("\u76f4\u63a5\u5e94\u7528\u5230\u300c\u4e3b\u89d2\u9713\u8679\u6218\u673a\u300d");
     await quickApplyBtn.click();
     await expect.poll(() => pop.getAttribute("data-status")).toBe("previewing");
     expect(await stageProxy.locator("img").getAttribute("src")).toBe(refDroneDataUrl);
@@ -2925,7 +2939,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     // Save as New Version -> seals v2, clears unsaved preview proxy & bar
     await pop.locator('[data-slot-action="save"]').click();
     await expect.poll(() => pop.getAttribute("data-status")).toBe("saved");
-    expect(await pop.textContent()).toContain("已保存为 v2");
+    expect(await pop.textContent()).toContain("\u5df2\u4fdd\u5b58\u4e3a v2");
     expect(await previewBar.isVisible()).toBe(false);
     expect(await stageProxy.isVisible()).toBe(false);
 
@@ -2935,7 +2949,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(await pop.textContent()).toContain("Saved as v2");
     expect(await pop.textContent()).toContain("Choose Local Image…");
     await page.evaluate(() => (window as UxFixtureWindow).__PM_WORKBENCH_TEST__.setLocale("zh-CN"));
-    await expect.poll(() => chipBtn.textContent()).toContain("替换贴图");
+    await expect.poll(() => chipBtn.textContent()).toContain("\u66ff\u6362\u8d34\u56fe");
 
     const qaSummary = await page.evaluate(() => (window as unknown as { slotQa: { importCalls: unknown[]; inlineCalls: number; undoCalls: number; promoteCalls: number } }).slotQa);
     expect(qaSummary.importCalls).toHaveLength(3);
@@ -2985,7 +2999,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
 
     // Verify zh-CN layout & tab switching
     const zhLayout = await readVisibleTabLayout();
-    expect(zhLayout?.labels).toEqual(["图片", "3D 模型", "音频", "特效"]);
+    expect(zhLayout?.labels).toEqual(["\u56fe\u7247", "3D \u6a21\u578b", "\u97f3\u9891", "\u7279\u6548"]);
     expect(zhLayout?.singleRow).toBe(true);
     expect(zhLayout?.centerOffsetPx).toBeLessThanOrEqual(2);
 
@@ -3076,20 +3090,20 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     const finish = (fail = false) => page.evaluate(fail => (window as PosterWindow).finish(fail), fail);
     await start.click();
     await start.locator(".vg-spinner").waitFor();
-    expect(await start.innerText()).toContain(zh ? "正在生成海报…" : "Generating poster…");
+    expect(await start.innerText()).toContain(zh ? "\u6b63\u5728\u751f\u6210\u6d77\u62a5…" : "Generating poster…");
     expect(await start.isDisabled()).toBe(true);
-    expect(await status.innerText()).toContain(zh ? "几秒" : "few seconds");
+    expect(await status.innerText()).toContain(zh ? "\u51e0\u79d2" : "few seconds");
     expect(await page.locator("#btn-visual-upload-local").isDisabled()).toBe(true);
     await finish(true);
-    expect(await error.innerText()).toContain(zh ? "额度" : "limit");
+    expect(await error.innerText()).toContain(zh ? "\u989d\u5ea6" : "limit");
     expect(await error.innerText()).not.toContain("private details");
     expect(await start.isEnabled()).toBe(true);
     await start.click();
     await finish();
     expect(await dim.innerText()).toBe("320 × 180");
     expect(await page.locator(".vg-poster img").evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(320);
-    expect(await apply.innerText()).toBe(zh ? "接入开始界面" : "Apply to Title Screen");
-    expect(await again.innerText()).toBe(zh ? "重新生成" : "Regenerate");
+    expect(await apply.innerText()).toBe(zh ? "\u63a5\u5165\u5f00\u59cb\u754c\u9762" : "Apply to Title Screen");
+    expect(await again.innerText()).toBe(zh ? "\u91cd\u65b0\u751f\u6210" : "Regenerate");
     await again.click();
     await again.locator(".vg-spinner").waitFor();
     expect(await apply.isDisabled()).toBe(true);
@@ -3099,7 +3113,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await apply.click();
     await page.waitForFunction(() => Boolean((window as PosterWindow).applied));
     expect(await page.evaluate(() => (window as PosterWindow).applied)).toBe("poster-3");
-    expect(await status.innerText()).toContain(zh ? "AI 正在更新项目" : "AI is updating the project");
+    expect(await status.innerText()).toContain(zh ? "AI \u6b63\u5728\u66f4\u65b0\u9879\u76ee" : "AI is updating the project");
     expect(await again.isDisabled()).toBe(true);
     await finish();
     await status.waitFor({ state: "hidden" });
@@ -3122,7 +3136,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     });
     await page.locator('[data-assets-cat="visual"]').click();
 
-    const forbiddenJargon = /2\s*资产|2-asset|9-slice|九宫格|ornament-only|装饰回退|离线底框|≥44px|热区|版本快照持久化|创作护栏|十六进制/i;
+    const forbiddenJargon = /2\s*\u8d44\u4ea7|2-asset|9-slice|\u4e5d\u5bab\u683c|ornament-only|\u88c5\u9970\u56de\u9000|\u79bb\u7ebf\u5e95\u6846|≥44px|\u70ed\u533a|\u7248\u672c\u5feb\u7167\u6301\u4e45\u5316|\u521b\u4f5c\u62a4\u680f|\u5341\u516d\u8fdb\u5236/i;
 
     // 1. Check non-clipping top-right trigger at 1440px and 1024px
     for (const width of [1440, 1024]) {
@@ -3144,7 +3158,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       expect(layout?.width, `width=${width}`).toBeGreaterThan(30);
       expect(layout?.fitsInsideRight, `width=${width}`).toBe(true);
       expect(layout?.notClippedText, `width=${width}`).toBe(true);
-      expect(layout?.text).toContain("生图");
+      expect(layout?.text).toContain("\u751f\u56fe");
     }
 
     // 2. Empty state has single primary button, collapsed drawers, zero jargon

@@ -103,7 +103,7 @@ html[lang="en"] .welcome p { max-width: 345px; }
 }
 @media (max-aspect-ratio: 4/5) {
   .menu-shade { background: linear-gradient(0deg, #193c43ec, #24444970 35%, transparent 68%); }
-  .welcome { transform: none; top: auto; bottom: 10%; left: 7vw; max-width: 86vw; }
+  .welcome { transform: none; top: auto; bottom: max(10%, calc(env(safe-area-inset-bottom, 0px) + 28px)); left: max(7vw, calc(env(safe-area-inset-left, 0px) + 16px)); max-width: min(86vw, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 32px)); }
   .welcome h1 { font-size: clamp(42px,13.5vw,70px); }
   html[lang="en"] .welcome h1 { font-size: clamp(32px,9.6vw,56px); }
   .subtitle { font-size: 21px; }

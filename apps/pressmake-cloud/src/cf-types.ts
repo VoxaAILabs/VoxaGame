@@ -69,7 +69,18 @@ export interface R2ListOptions {
   include?: ("httpMetadata" | "customMetadata")[];
 }
 
+export type R2Range =
+  | { offset: number; length?: number }
+  | { offset?: number; length: number }
+  | { suffix: number };
+
+export interface R2GetOptions {
+  range?: R2Range;
+}
+
 export interface R2Object {
+  readonly checksums?: { readonly sha256?: ArrayBuffer };
+  readonly range?: R2Range;
   readonly key: string;
   readonly version: string;
   readonly size: number;
@@ -97,7 +108,7 @@ export interface R2Objects {
 
 export interface R2Bucket {
   head(key: string): Promise<R2Object | null>;
-  get(key: string): Promise<R2ObjectBody | null>;
+  get(key: string, options?: R2GetOptions): Promise<R2ObjectBody | null>;
   put(
     key: string,
     value: ReadableStream<Uint8Array> | ArrayBuffer | ArrayBufferView | string | null,

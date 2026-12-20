@@ -287,7 +287,24 @@ export interface DbProjectRow {
   readonly updated_at: string;
 }
 
+export interface StudioBinding {
+  buildId: string;
+  checkId: string;
+  sourceDigest: string | null;
+  license: string | null;
+}
+
+export interface ManagedProfile {
+  manifest: import("@pressmake/cloud-contract").PlayManifest;
+  manifestDigest: string;
+  receipt: import("@pressmake/cloud-contract").StudioCheck | null;
+}
+
 export interface DbPublishSessionRow {
+  readonly studio_build_id: string | null;
+  readonly studio_check_id: string | null;
+  readonly remix_source_digest: string | null;
+  readonly remix_license_version: string | null;
   readonly commit_started_at: string | null;
   readonly upload_started: number;
   readonly session_id: string;
@@ -1259,6 +1276,7 @@ export class CloudD1Repo {
   }
 
   public async createPublishSession(params: {
+    readonly managed?: StudioBinding;
     readonly sessionId: string;
     readonly releaseId: string;
     readonly userId: string;
@@ -1321,8 +1339,8 @@ export class CloudD1Repo {
              allow_remix, remixed_from_release_id, remixed_from_title, remixed_from_author_handle,
              cover_required, cover_expected_bytes, cover_expected_sha256, cover_expected_mime,
              cover_uploaded, client_ip_hash, quota_window_day, quota_reserved,
-             expires_at, created_at
-           ) SELECT ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1, ?, ?
+             expires_at, created_at${params.managed ? ", studio_build_id, studio_check_id, remix_source_digest, remix_license_version" : ""}
+           ) SELECT ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1, ?, ?${params.managed ? ", ?, ?, ?, ?" : ""}
            WHERE ${counters.map(() => canReserveCounter).join(" AND ")}
              AND (SELECT COUNT(*) FROM releases WHERE author_id = ? AND status IN ('active', 'hidden_under_review'))
                  + (SELECT COUNT(*) FROM publish_sessions WHERE user_id = ? AND status = 'open' AND expires_at > ?) < ?
@@ -1366,6 +1384,8 @@ export class CloudD1Repo {
           params.quotaWindowDay,
           params.expiresAt,
           params.nowIso,
+          ...params.managed ? [params.managed.buildId, params.managed.checkId,
+            params.managed.sourceDigest, params.managed.license] : [],
           ...counters.flatMap(([scope, metric, delta, limit]) => [scope, metric, params.quotaWindowDay, limit - delta]),
           params.userId, params.userId, params.nowIso, q.activeReleasesPerAccount,
           params.userId, params.userId, params.nowIso, q.totalStorageBytesPerAccount - bytes,
@@ -1573,6 +1593,7 @@ export class CloudD1Repo {
   }
 
   public async commitPublishSessionAtomic(params: {
+    readonly play?: ManagedProfile;
     readonly session: DbPublishSessionRow;
     readonly files: readonly DbPublishSessionFileRow[];
     readonly commitStartedAt: string;
@@ -1772,7 +1793,7 @@ export class CloudD1Repo {
              parent_release_id, previous_release_id, project_key, project_slug,
              revision_number, is_project_latest,
              allow_remix, remixed_from_release_id, remixed_from_title, remixed_from_author_handle, remix_count,
-             published_at, updated_at
+             published_at, updated_at${params.play ? ", studio_build_id, studio_check_id, remix_source_digest, remix_license_version" : ""}
            ) VALUES (?, ${authorGuardSql},
              ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0,
              ?, ?, ?, ?, ?,
@@ -1780,7 +1801,7 @@ export class CloudD1Repo {
              ?, ?, ?, ?,
              ?, 1,
              ?, ?, ?, ?, 0,
-             ?, ?)`,
+             ?, ?${params.play ? ", ?, ?, ?, ?" : ""})`,
         )
         .bind(
           s.release_id,
@@ -1813,6 +1834,7 @@ export class CloudD1Repo {
           s.remixed_from_author_handle,
           params.nowIso,
           params.nowIso,
+          ...params.play ? [s.studio_build_id, s.studio_check_id, s.remix_source_digest, s.remix_license_version] : [],
         ),
     );
 
@@ -1877,6 +1899,20 @@ export class CloudD1Repo {
       }
     }
 
+    if (params.play) {
+      const {manifest:m, manifestDigest, receipt} = params.play;
+      const size = m.splash.firstInteractiveBytes;
+      const tier = size <= 768*1024 ? "fast" : size <= 1536*1024 ? "enhanced" : "heavy";
+      if (!s.studio_build_id || m.artifactDigest !== s.artifact_digest_hex || m.releaseId !== s.release_id ||
+          (receipt && receipt.buildId !== s.studio_build_id)) throw new Error("Invalid managed profile");
+      stmts.push(this.db.prepare(`INSERT INTO play_profiles
+        (release_id,artifact_digest,manifest_digest,contract_version,viewport_mode,device_profile,
+        input_capabilities_json,graphics_json,declarations_json,transfer_tier,remix_source_digest,check_id,eligibility,sort_key)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(m.releaseId, m.artifactDigest, manifestDigest,
+        m.contractVersion, m.viewportMode, receipt?.deviceProfile ?? "desktop_pointer",
+        JSON.stringify(m.inputCapabilities), JSON.stringify(m.graphics), JSON.stringify(m), tier,
+        s.remix_source_digest, receipt?.checkId ?? null, receipt ? "eligible" : "pending", Date.parse(params.nowIso)));
+    }
     stmts.push(
       this.db
         .prepare(

@@ -1,4 +1,10 @@
+import playDeclarations from "./voxa-play.json";
 import { samplePlaytestSimulationTick } from "@pressmake/game-sdk";
+import {
+  createVoxaPlayRuntime,
+  loseCanvasWebGLContext,
+  type PlayDeclarations,
+} from "@pressmake/game-sdk/voxa-play";
 import config from "./config.json";
 import { SCENE, STEP, clamp, createRun, lerp, tickRun, type Drive, type Phase, type Pose, type Tuning } from "./game/state.ts";
 import { BERTH } from "./game/river.ts";
@@ -57,10 +63,22 @@ let audio: AudioContext | null = null;
 let audioOutput: AnalyserNode | null = null;
 const audioSamples = new Float32Array(1024);
 let audioCueCount = 0;
+let audioMuted = false;
 let nextStrokeTick = 0;
 let shownPhase: Phase | null = null;
 let shownCargo = -1;
 let updateAfter = 0;
+let externalPaused = false;
+let isTornDown = false;
+
+const isEmbeddedPlay =
+  window.parent !== window ||
+  prefs.has("voxa_mount_id") ||
+  prefs.has("voxa_challenge") ||
+  prefs.has("voxa_release_id") ||
+  prefs.has("voxa_build_id");
+
+const VOXA_PLAY_DECLARATIONS = playDeclarations as PlayDeclarations;
 
 function formatToast(): string {
   if (!activeToast) return "";
@@ -100,13 +118,17 @@ function applyLocale(locale: Locale): void {
   ui(true);
 }
 
-void view.ready.then(() => { startButton.disabled = false; }).catch(() => {
+void view.ready.then(() => {
+  startButton.disabled = false;
+  voxaPlay.notifyInputReady();
+}).catch(() => {
   loadFailed = true;
   welcomeNote.textContent = getReedlightCopy(currentLocale).loadError;
+  voxaPlay.notifyError("ASSET_LOAD_FAILED", false);
 });
 
 function cue(notes: readonly number[], volume = .105, duration = .24): boolean {
-  if (!audio || !audioOutput || audio.state !== "running") return false;
+  if (audioMuted || !audio || !audioOutput || audio.state !== "running") return false;
   for (let i = 0; i < notes.length; i++) {
     const source = audio.createOscillator();
     const gain = audio.createGain();
@@ -125,15 +147,15 @@ function cue(notes: readonly number[], volume = .105, duration = .24): boolean {
   return true;
 }
 
-function enableAudio(): void {
-  if (!window.AudioContext) return;
+function enableAudio(): Promise<boolean> {
+  if (audioMuted || !window.AudioContext) return Promise.resolve(false);
   if (!audio) {
     audio = new AudioContext();
     audioOutput = audio.createAnalyser();
     audioOutput.fftSize = audioSamples.length;
     audioOutput.connect(audio.destination);
   }
-  void audio.resume().catch(() => {});
+  return audio.resume().then(() => audio?.state === "running").catch(() => false);
 }
 
 function clearControls(): void {
@@ -221,6 +243,7 @@ function restart(start?: Start | number, play = true) {
   view.reset();
   clearControls();
   ui(true);
+  if (play) voxaPlay.notifyStarted();
   return snapshot();
 }
 
@@ -233,7 +256,11 @@ function togglePause(): void {
   ui(true);
 }
 
-startButton.addEventListener("click", () => { enableAudio(); restart(); });
+startButton.addEventListener("click", (event) => {
+  void voxaPlay.notifyUserGesture(event);
+  if (!audioMuted) void enableAudio();
+  restart();
+});
 restartButton.addEventListener("click", () => restart());
 pauseButton.addEventListener("click", togglePause);
 replay.addEventListener("click", () => { if (run.phase === "paused") togglePause(); else restart(); });
@@ -242,6 +269,7 @@ glowButton.addEventListener("click", () => {
   glowButton.setAttribute("aria-pressed", String(causticOn));
 });
 window.addEventListener("keydown", (event) => {
+  if (externalPaused || isTornDown) return;
   if (!actionCodes.has(event.code)) return;
   if (run.phase !== "menu") event.preventDefault();
   if (event.code === "KeyR" && !event.repeat && run.phase !== "menu") { restart(); return; }
@@ -317,7 +345,11 @@ function step(input: Drive): void {
     toast.textContent = formatToast();
     alertUntil = run.tick + 100;
   }
-  if (run.phase === "cleared") { cue([523.25,659.26,783.99,1046.5]); clearControls(); }
+  if (run.phase === "cleared") {
+    cue([523.25,659.26,783.99,1046.5]);
+    clearControls();
+    voxaPlay.notifyGameOver();
+  }
   samplePlaytestSimulationTick();
 }
 
@@ -346,7 +378,7 @@ function snapshot() {
       swimmerX: swimmers[0]?.x ?? 0, swimmerZ: swimmers[0]?.z ?? 0,
       speed: run.speed, yaw: run.yaw, timeSeconds: run.tick*STEP, renderer: view.renderer,
       audioContextState: audio?.state ?? "unavailable", audioUnlocked: audio?.state === "running",
-      audioMuted: false, audioCueCount, audioOutputPeak },
+      audioMuted, audioCueCount, audioOutputPeak },
     recentEvents: [...run.events], objects: view.objects(run),
   };
 }
@@ -410,19 +442,79 @@ const cleanupLocale = subscribeLocaleChange((nextLocale) => {
 });
 
 let animation = 0;
-window.addEventListener("pagehide", event => {
-  if (event.persisted) return;
-  cancelAnimationFrame(animation);
-  cleanupLocale();
-  cleanupBridge();
-  void audio?.close().catch(() => {});
-  view.dispose();
+
+const voxaPlay = createVoxaPlayRuntime({
+  declarations: VOXA_PLAY_DECLARATIONS,
+  canvas: view.canvas,
+  audio: {
+    hasAudio: true,
+    initialMuted: isEmbeddedPlay,
+    getAudioContext: () => audio,
+    onMuteChange: (muted) => {
+      audioMuted = muted;
+      if (muted && audio?.state === "running") {
+        void audio.suspend().catch(() => {});
+      }
+    },
+    onUnlockInGesture: () => enableAudio(),
+    onSuspend: () => {
+      if (audio?.state === "running") void audio.suspend().catch(() => {});
+    },
+    onClose: () => {
+      if (audio && audio.state !== "closed") void audio.close().catch(() => {});
+      audio = null;
+      audioOutput = null;
+    },
+  },
+  hooks: {
+    onStart: (mode) => {
+      if (mode === "instant" && run.phase === "menu" && !startButton.disabled) {
+        restart();
+        return { started: true };
+      }
+    },
+    onPause: () => {
+      externalPaused = true;
+      accumulator = 0;
+      if (animation) {
+        cancelAnimationFrame(animation);
+        animation = 0;
+      }
+    },
+    onResume: () => {
+      if (isTornDown) return;
+      externalPaused = false;
+      accumulator = 0;
+      Object.assign(previous, run);
+      if (!animation) animation = requestAnimationFrame(frame);
+    },
+    onClearInputs: clearControls,
+    onReplay: () => {
+      restart(run.seed, true);
+    },
+    onTeardown: () => {
+      isTornDown = true;
+      externalPaused = true;
+      if (animation) {
+        cancelAnimationFrame(animation);
+        animation = 0;
+      }
+      cleanupLocale();
+      cleanupBridge();
+      view.dispose();
+      loseCanvasWebGLContext(view.canvas);
+    },
+  },
 });
 
-let last = 0;
+window.addEventListener("pagehide", event => {
+  if (event.persisted) return;
+  voxaPlay.dispose();
+});
+
 function frame(now: number): void {
-  const dt = last ? clamp((now - last) / 1000, 0, .09) : STEP;
-  last = now;
+  if (isTornDown || externalPaused) return;
+  const dt = voxaPlay.stepClock(now, .09);
   if (automatic && run.phase === "playing") {
     accumulator += dt;
     const input = drive();
@@ -436,6 +528,8 @@ function frame(now: number): void {
   renderPose.turn = lerp(previous.turn, run.turn, alpha);
   const presentation = { ...base, glow: causticOn ? base.glow : 0 };
   view.render(run,renderPose,dt,presentation);
+  voxaPlay.afterRenderFrame(view.canvas);
+  voxaPlay.notifyFirstFrame(view.canvas.clientWidth || window.innerWidth, view.canvas.clientHeight || window.innerHeight, view.canvas);
   ui();
   animation = requestAnimationFrame(frame);
 }

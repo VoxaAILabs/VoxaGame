@@ -247,8 +247,8 @@ export class SkyportHud {
     this.titleHeading.textContent = s.title;
     this.welcomeNote.textContent = s.welcomeNote;
     this.btnStartLabel.textContent = s.startBtn;
-    this.btnTitleLang.textContent = locale === "zh-CN" ? "EN" : "中文";
-    this.btnTitleLang.setAttribute("aria-label", locale === "zh-CN" ? "Switch to English" : "切换为中文");
+    this.btnTitleLang.textContent = locale === "zh-CN" ? "EN" : "\u4e2d\u6587";
+    this.btnTitleLang.setAttribute("aria-label", locale === "zh-CN" ? "Switch to English" : "\u5207\u6362\u4e3a\u4e2d\u6587");
     this.btnTitleMute.setAttribute("aria-label", s.muteAria);
     this.btnModeToggle.setAttribute("aria-label", s.modeAria);
 
@@ -317,6 +317,14 @@ export class SkyportHud {
   public resetHint(): void {
     this.hintFaded = false;
     this.controlsHint.classList.remove("faded");
+  }
+
+  public setMutedState(muted: boolean): void {
+    const label = muted ? "×" : "♪";
+    this.btnMute.setAttribute("aria-pressed", String(muted));
+    this.btnMute.textContent = label;
+    this.btnTitleMute.setAttribute("aria-pressed", String(muted));
+    this.btnTitleMute.textContent = label;
   }
 
   public sync(

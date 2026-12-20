@@ -537,7 +537,7 @@ body {
   pointer-events: none;
   z-index: 16;
   opacity: 1;
-  transition: opacity 360ms ease;
+  transition: none;
 }
 
 .gr-gesture-hint[data-fading="true"] {

@@ -38,12 +38,13 @@ export class SkyportSoundEngine {
   private boostCooldown = 0;
   private freewheelTimer = 0;
   private chugTimer = 0;
+  private pendingTimers = new Set<number>();
 
   private readonly musicScale = [349.23, 392.0, 440.0, 523.25, 587.33, 659.25, 783.99, 880.0];
   private readonly musicPattern = [0, 2, 4, 3, 5, 4, 2, 1, 0, 3, 5, 7, 6, 4, 3, 2];
 
   public unlock(): void {
-    if (typeof window === "undefined") return;
+    if (this.muted || typeof window === "undefined") return;
     if (!this.ctx) {
       const AudioCtor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtor) return;
@@ -156,10 +157,36 @@ export class SkyportSoundEngine {
     return this.muted;
   }
 
+  public getAudioContext(): AudioContext | null {
+    return this.ctx;
+  }
+
   public suspend(): void {
     if (this.ctx && this.ctx.state === "running") {
       void this.ctx.suspend().catch(() => {});
     }
+  }
+
+  public dispose(): void {
+    for (const id of this.pendingTimers) {
+      window.clearTimeout(id);
+    }
+    this.pendingTimers.clear();
+    if (this.ctx) {
+      if (this.ctx.state !== "closed") {
+        void this.ctx.close().catch(() => {});
+      }
+      this.ctx = null;
+    }
+    this.masterGain = null;
+    this.analyser = null;
+    this.engineOsc = null;
+    this.engineSubOsc = null;
+    this.engineFilter = null;
+    this.engineGain = null;
+    this.windFilter = null;
+    this.windGain = null;
+    this.unlocked = false;
   }
 
   public update(
@@ -385,7 +412,11 @@ export class SkyportSoundEngine {
     // 2. Joyful celebratory major-chord flourish
     const chord = isBullseye ? [523.25, 659.25, 783.99, 1046.5, 1318.5] : [523.25, 659.25, 783.99, 1046.5];
     chord.forEach((f, i) => {
-      window.setTimeout(() => this.playMusicBoxNote(f, 0.115, 0.76), 75 + i * 65);
+      const id = window.setTimeout(() => {
+        this.pendingTimers.delete(id);
+        this.playMusicBoxNote(f, 0.115, 0.76);
+      }, 75 + i * 65);
+      this.pendingTimers.add(id);
     });
 
     // 3. Crisp double firework crackle/pop
@@ -575,7 +606,11 @@ export class SkyportSoundEngine {
     if (!this.ctx || !this.masterGain || this.muted) return;
     this.playSteamChug(0.14);
     this.playMusicBoxNote(523.25, 0.09, 0.25);
-    window.setTimeout(() => this.playMusicBoxNote(783.99, 0.1, 0.35), 75);
+    const id = window.setTimeout(() => {
+      this.pendingTimers.delete(id);
+      this.playMusicBoxNote(783.99, 0.1, 0.35);
+    }, 75);
+    this.pendingTimers.add(id);
   }
 
   public getTelemetry(): AudioTelemetry {

@@ -1,0 +1,55 @@
+{
+  "viewportMode": "responsive",
+  "minViewport": {
+    "width": 360,
+    "height": 640
+  },
+  "safeArea": true,
+  "fit": "contain",
+  "inputCapabilities": [
+    {
+      "devices": [
+        "touch"
+      ],
+      "touchPoints": 1,
+      "gestures": [
+        "tap",
+        "drag"
+      ]
+    },
+    {
+      "devices": [
+        "keyboard",
+        "pointer"
+      ],
+      "touchPoints": 0,
+      "gestures": []
+    }
+  ],
+  "graphics": {
+    "backend": "webgl",
+    "verifiedFallback": "canvas2d",
+    "memoryRisk": "low"
+  },
+  "audio": {
+    "required": false,
+    "supportsMute": true
+  },
+  "requiredFeatures": [],
+  "lifecycle": {
+    "version": 1,
+    "pause": true,
+    "resume": true,
+    "teardown": true,
+    "timeoutMs": 5000
+  },
+  "replay": {
+    "mode": "native"
+  },
+  "experience": {
+    "start": "Tap Deploy on the title screen",
+    "coreAction": "Drag laterally to steer the squad through multiplier gates and activate skills",
+    "observableResult": "Troopers multiply, upgrade weapons, and shatter enemy barricades",
+    "restart": "Tap Restart Campaign to launch a new run"
+  }
+}

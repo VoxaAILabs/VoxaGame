@@ -5,12 +5,12 @@ import { resolveChromiumBinary } from "./browser.js";
 import {
   createBuiltWorkbenchDistLoader,
   createWorkbenchContextOptions,
+  DESKTOP_PREVIEW_ORIGIN as GAME_ORIGIN,
   type WorkbenchFixtureLocale,
 } from "./workbench-dist-fixture.js";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ioAAAAASUVORK5CYII=";
 const WORKBENCH_ORIGIN = "http://workbench.fixture";
-const GAME_ORIGIN = "http://game.fixture";
 const SESSION = "fixture-session";
 const workbenchDist = createBuiltWorkbenchDistLoader();
 
@@ -107,8 +107,9 @@ async function openWorkbench(opts: {
     if (url.origin === GAME_ORIGIN) {
       return route.fulfill({ contentType: "text/html", body: `<!doctype html><script>
         const qaGame = window.qaGame = { tuning: {}, tuneRequests: [], ackTune: true, pendingTune: null };
-        window.addEventListener("message", ({ data, ports }) => {
-          if (data.type !== "pm:bridge:connect") return;
+        window.addEventListener("message", ({ data, origin, ports, source }) => {
+          if (source !== parent || origin !== ${JSON.stringify(WORKBENCH_ORIGIN)}) return;
+          if (data?.type !== "pm:bridge:connect" || ports.length !== 1) return;
           const port = ports[0];
           port.postMessage({ type: "pm:bridge:ready", protocolVersion: 1, nonce: data.nonce });
           qaGame.phase = (phase) => port.postMessage({
@@ -306,7 +307,7 @@ async function openWorkbench(opts: {
         },
         async submitAgentTurn(req: Request) {
           qa.agentRequests.push(req);
-          if (qa.rejectBeforeStart) throw new Error("未配置 AI 引擎");
+          if (qa.rejectBeforeStart) throw new Error("\u672a\u914d\u7f6e AI \u5f15\u64ce");
           return new Promise<Request>((resolve) => {
             qa.complete = (result) => { delete qa.complete; resolve(result); };
           });
@@ -363,13 +364,13 @@ it("saves object-only drafts from the inspector through complete-document promot
   await openWorkbench({ creatorSession: true, uiMode: "developer" });
   await page.evaluate(() => (window as FixtureWindow).__PM_WORKBENCH_TEST__.pickAtNormalized(0.5, 0.5));
   const inspector = page.locator("#stage-object-inspector");
-  await inspector.getByRole("button", { name: "保存为正式版本" }).click();
+  await inspector.getByRole("button", { name: "\u4fdd\u5b58\u4e3a\u6b63\u5f0f\u7248\u672c" }).click();
   await expect.poll(() => page.evaluate(() => (window as FixtureWindow).qa.checkpointRequests.length)).toBe(1);
   const request = await page.evaluate(() => (window as FixtureWindow).qa.checkpointRequests[0]);
   expect(request).toMatchObject({ projectId: "fixture-project", projectSessionId: SESSION, promoteToRevision: true });
   expect(request?.turnToken).toMatch(/^tune-/);
   await expect.poll(() => page.evaluate(() => (window as FixtureWindow).qa.revision)).toBe(2);
-  await expect.poll(() => page.locator("#toast").textContent()).toContain("已保存完整正式版本");
+  await expect.poll(() => page.locator("#toast").textContent()).toContain("\u5df2\u4fdd\u5b58\u5b8c\u6574\u6b63\u5f0f\u7248\u672c");
 });
 
 it("keeps composer text, image and object selection through blocked sends until the host starts the turn", async () => {
@@ -391,13 +392,13 @@ it("keeps composer text, image and object selection through blocked sends until 
   };
   await expectDraft();
   await page.locator("#btn-composer-send").click();
-  await expect.poll(() => page.locator("#chat-scroll").textContent()).toContain("尚未连接 AI 引擎");
+  await expect.poll(() => page.locator("#chat-scroll").textContent()).toContain("\u5c1a\u672a\u8fde\u63a5 AI \u5f15\u64ce");
   await expectDraft();
 
   await page.locator("#composer-options > summary").click();
   await page.locator("#btn-mode-plan").click();
   await page.locator("#btn-composer-send").click();
-  await expect.poll(() => page.locator("#chat-scroll").textContent()).toContain("再使用规划模式");
+  await expect.poll(() => page.locator("#chat-scroll").textContent()).toContain("\u518d\u4f7f\u7528\u89c4\u5212\u6a21\u5f0f");
   await expectDraft();
   expect(await page.evaluate(() => (window as FixtureWindow).qa.planRequests)).toHaveLength(0);
   if (!(await page.locator("#composer-options").evaluate((el: HTMLDetailsElement) => el.open))) {
@@ -414,7 +415,7 @@ it("keeps composer text, image and object selection through blocked sends until 
     await app.syncFromHost();
   });
   await page.locator("#btn-composer-send").click();
-  await expect.poll(() => page.locator("#toast").textContent()).toContain("等待同步");
+  await expect.poll(() => page.locator("#toast").textContent()).toContain("\u7b49\u5f85\u540c\u6b65");
   await expectDraft();
 
   await page.evaluate(() => {
@@ -424,7 +425,7 @@ it("keeps composer text, image and object selection through blocked sends until 
     return app.syncFromHost();
   });
   await page.locator("#btn-composer-send").click();
-  await expect.poll(() => page.locator("#toast").textContent()).toContain("其他任务");
+  await expect.poll(() => page.locator("#toast").textContent()).toContain("\u5176\u4ed6\u4efb\u52a1");
   await expectDraft();
   expect(await page.evaluate(() => (window as FixtureWindow).qa.agentRequests)).toHaveLength(0);
 
@@ -529,8 +530,8 @@ it("patches only the live assistant during streaming, never hijacks 20px+ scroll
 });
 
 const diagnosis = {
-  stage: "playtest", headlineZh: "移动测试未通过", summaryZh: "修复移动输入",
-  itemsZh: ["触屏输入不响应"], rawReasons: ["input failed"],
+  stage: "playtest", headlineZh: "\u79fb\u52a8\u6d4b\u8bd5\u672a\u901a\u8fc7", summaryZh: "\u4fee\u590d\u79fb\u52a8\u8f93\u5165",
+  itemsZh: ["\u89e6\u5c4f\u8f93\u5165\u4e0d\u54cd\u5e94"], rawReasons: ["input failed"],
   failedAssertions: [], consoleErrors: [], pageErrors: [], frames: [],
   candidateSourceRev: "a".repeat(64),
   baseline: { attemptId: "failed-v1", baseRevision: 1, baseCasVersion: 1, baseSourceRev: "1".repeat(64) },
@@ -543,7 +544,7 @@ it.each(["known newer version", "host rejection"])("offers a current-version rep
     (window as FixtureWindow).qa.complete!({ committed: false, failedDiagnosis: failure, errorCode: "PLAYTEST_REJECTED" });
   }, diagnosis);
   const button = page.locator(".failure-repair-btn");
-  await expect.poll(() => button.textContent()).toContain("定向续修");
+  await expect.poll(() => button.textContent()).toContain("\u5b9a\u5411\u7eed\u4fee");
   if (scenario === "host rejection") {
     await button.click();
     await page.waitForFunction(() => Boolean((window as FixtureWindow).qa.complete));
@@ -558,13 +559,13 @@ it.each(["known newer version", "host rejection"])("offers a current-version rep
     if (scenario === "host rejection") qa.complete!({ committed: false, errorCode: "STALE_FAILURE_CANDIDATE" });
     else await app.syncFromHost();
   }, scenario);
-  await expect.poll(() => button.textContent()).toBe("基于当前 v2 重新修改");
-  expect(await page.locator(".failure-diagnosis-card").textContent()).toContain("触屏输入不响应");
+  await expect.poll(() => button.textContent()).toBe("\u57fa\u4e8e\u5f53\u524d v2 \u91cd\u65b0\u4fee\u6539");
+  expect(await page.locator(".failure-diagnosis-card").textContent()).toContain("\u89e6\u5c4f\u8f93\u5165\u4e0d\u54cd\u5e94");
   await button.click();
   await page.waitForFunction(() => Boolean((window as FixtureWindow).qa.complete));
   const retry = await page.evaluate(() => (window as FixtureWindow).qa.agentRequests.at(-1));
   expect(retry).toMatchObject({
-    expectedRevision: 2, expectedCasVersion: 2, prompt: expect.stringContaining("基于当前项目代码"),
+    expectedRevision: 2, expectedCasVersion: 2, prompt: expect.stringContaining("\u57fa\u4e8e\u5f53\u524d\u9879\u76ee\u4ee3\u7801"),
     resumeFailureContext: { stage: "playtest", summary: diagnosis.summaryZh },
   });
   expect(retry?.prompt).toContain("Add a touch control");
@@ -579,7 +580,7 @@ it("opens the externally changed source from the conflict card", async () => {
     workspaceConflict: { reason: "changed", changedFiles: ["src/main.ts"], changedFileCount: 1 },
   }));
   expect(await page.locator("#chat-scroll").textContent()).toContain("src/main.ts");
-  await page.getByRole("button", { name: "在代码中查看" }).click();
+  await page.getByRole("button", { name: "\u5728\u4ee3\u7801\u4e2d\u67e5\u770b" }).click();
   expect(await page.evaluate(() => (window as FixtureWindow).__PM_WORKBENCH_TEST__.getState().activeTab)).toBe("code");
   await expect.poll(() => page.evaluate(() => (window as FixtureWindow).__PM_WORKBENCH_TEST__.getCodeEditorValue()))
     .toBe("// external edit");
@@ -587,7 +588,7 @@ it("opens the externally changed source from the conflict card", async () => {
 
 it("resolves external workspace edits in one click and automatically resumes the paused AI turn", async () => {
   await openWorkbench({ aiReady: true });
-  await page.locator("#composer-input").fill("优化画圈处的视觉细节");
+  await page.locator("#composer-input").fill("\u4f18\u5316\u753b\u5708\u5904\u7684\u89c6\u89c9\u7ec6\u8282");
   await page.locator("#btn-composer-send").click();
   await page.waitForFunction(() => Boolean((window as FixtureWindow).qa.complete));
 
@@ -598,9 +599,9 @@ it("resolves external workspace edits in one click and automatically resumes the
     qa.complete?.({ committed: false, errorCode: "MANUAL_EDIT_CONFLICT", workspaceConflict: c });
   }, conflict);
 
-  const adoptBtn = page.getByRole("button", { name: "保留外部修改并继续" });
+  const adoptBtn = page.getByRole("button", { name: "\u4fdd\u7559\u5916\u90e8\u4fee\u6539\u5e76\u7ee7\u7eed" });
   await expect.poll(() => adoptBtn.isVisible()).toBe(true);
-  await expect.poll(() => page.getByRole("button", { name: "恢复上次版本并继续" }).isVisible()).toBe(true);
+  await expect.poll(() => page.getByRole("button", { name: "\u6062\u590d\u4e0a\u6b21\u7248\u672c\u5e76\u7ee7\u7eed" }).isVisible()).toBe(true);
 
   await adoptBtn.click();
   await page.waitForFunction(() => (window as FixtureWindow).qa.agentRequests.length === 2);
@@ -611,7 +612,7 @@ it("resolves external workspace edits in one click and automatically resumes the
   expect(resolveReqs).toHaveLength(1);
   expect(resolveReqs[0]).toMatchObject({ mode: "adopt", expectedCasVersion: 1 });
   expect(agentReqs[1]).toMatchObject({
-    prompt: "优化画圈处的视觉细节",
+    prompt: "\u4f18\u5316\u753b\u5708\u5904\u7684\u89c6\u89c9\u7ec6\u8282",
     expectedRevision: 2,
     expectedCasVersion: 2,
   });
@@ -707,7 +708,7 @@ it("exports the same revision in all four formats on each A/B side", async () =>
     await publishModal.waitFor({ state: "hidden" });
     await page.locator("#btn-export-zip").evaluate((button: HTMLButtonElement) => button.click());
     await publishModal.waitFor({ state: "visible" });
-    expect(await page.locator("#cloud-publish-target-meta").textContent()).toContain(`${side} 侧 · v${revision}`);
+    expect(await page.locator("#cloud-publish-target-meta").textContent()).toContain(`${side} \u4fa7 · v${revision}`);
     await page.locator('#cloud-publish-mode-bar [data-cloud-mode="self-host"]').click();
     const advDetails = page.locator("#cloud-publish-selfhost-details");
     await advDetails.waitFor({ state: "visible" });
@@ -749,9 +750,9 @@ type FixtureGameWindow = typeof window & {
 
 const tuning: TestTuning = {
   specs: [
-    { key: "gravity", label: "重力加速度", type: "number", category: "difficulty", min: 100, max: 1000, step: 25, defaultValue: 500 },
-    { key: "runSpeed", label: "屋檐奔跑速度", type: "number", category: "feel", min: 100, max: 300, step: 5, defaultValue: 160 },
-    { key: "jumpVelocity", label: "起跳初速度", type: "number", category: "feel", min: 200, max: 500, step: 10, defaultValue: 300 },
+    { key: "gravity", label: "\u91cd\u529b\u52a0\u901f\u5ea6", type: "number", category: "difficulty", min: 100, max: 1000, step: 25, defaultValue: 500 },
+    { key: "runSpeed", label: "\u5c4b\u6a90\u5954\u8dd1\u901f\u5ea6", type: "number", category: "feel", min: 100, max: 300, step: 5, defaultValue: 160 },
+    { key: "jumpVelocity", label: "\u8d77\u8df3\u521d\u901f\u5ea6", type: "number", category: "feel", min: 200, max: 500, step: 10, defaultValue: 300 },
   ],
   values: { runSpeed: 160, jumpVelocity: 300, gravity: 500 },
 };
@@ -801,11 +802,11 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     expect(await page.locator("#btn-pick-mode").isVisible()).toBe(true);
     expect(await page.locator("#btn-lan-preview").isVisible()).toBe(true);
     expect(await popover.isVisible()).toBe(false);
-    await gameFrame().evaluate(() => {
-      parent.postMessage({ type: "pm:preview:console", level: "error", message: "Game fixture error" }, "*");
-      parent.postMessage({ type: "pm:preview:console", level: "warn", message: "Game fixture warning" }, "*");
-    });
-    await expect.poll(() => more.getAttribute("aria-label")).toContain("1 条运行错误，1 条警告");
+    await gameFrame().evaluate((workbenchOrigin) => {
+      parent.postMessage({ type: "pm:preview:console", level: "error", message: "Game fixture error" }, workbenchOrigin);
+      parent.postMessage({ type: "pm:preview:console", level: "warn", message: "Game fixture warning" }, workbenchOrigin);
+    }, WORKBENCH_ORIGIN);
+    await expect.poll(() => more.getAttribute("aria-label")).toContain("1 \u6761\u8fd0\u884c\u9519\u8bef\uff0c1 \u6761\u8b66\u544a");
     expect(await page.locator("#stage-more-err-badge").isVisible()).toBe(true);
     expect(await page.locator("#stage-more-warn-badge").isVisible()).toBe(true);
     await more.click();
@@ -845,15 +846,15 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     const phaserCount = CANONICAL_TEMPLATE_CATALOG.filter((t) => t.engineId === "phaser-2d").length;
     const threeCount = CANONICAL_TEMPLATE_CATALOG.filter((t) => t.engineId === "three-3d").length;
     await expect.poll(() => cards.count()).toBe(totalTemplates);
-    expect(await modal.locator('[data-template-engine="all"]').textContent()).toBe(`全部 (${totalTemplates})`);
+    expect(await modal.locator('[data-template-engine="all"]').textContent()).toBe(`\u5168\u90e8 (${totalTemplates})`);
     expect(await modal.locator('[data-template-engine="all"]').getAttribute("aria-pressed")).toBe("true");
     expect(await cards.locator("text=Phaser 2D").count()).toBe(phaserCount);
     expect(await cards.locator("text=Three.js 3D").count()).toBe(threeCount);
     expect(await modal.locator('[data-skeleton-id="harbor-post-pilot"]').count()).toBe(0);
     expect(await modal.locator('[data-skeleton-id="reedlight-post"]').count()).toBe(1);
-    expect(await modal.locator('[data-skeleton-id="lantern-hopper"]').textContent()).toContain("本机 Godot 4.3+");
-    expect(await modal.locator('[data-skeleton-id="forward-plus-3d"]').textContent()).toContain("本机 Godot 4.7+");
-    expect(await modal.locator('[data-starter-mode="blank"]').textContent()).not.toContain("推荐");
+    expect(await modal.locator('[data-skeleton-id="lantern-hopper"]').textContent()).toContain("\u672c\u673a Godot 4.3+");
+    expect(await modal.locator('[data-skeleton-id="forward-plus-3d"]').textContent()).toContain("\u672c\u673a Godot 4.7+");
+    expect(await modal.locator('[data-starter-mode="blank"]').textContent()).not.toContain("\u63a8\u8350");
 
     await modal.locator('[data-template-engine="three-3d"]').click();
     expect(await cards.count()).toBe(threeCount);
@@ -870,7 +871,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
   ] as const)("selects the useful Agent setup for a %s CLI and keeps the chat draft", async (readyCli, engine) => {
     await openWorkbench(readyCli ? { readyCli } : {});
     const composer = page.locator("#composer-input");
-    await composer.fill("以后继续改这个游戏");
+    await composer.fill("\u4ee5\u540e\u7ee7\u7eed\u6539\u8fd9\u4e2a\u6e38\u620f");
     await page.locator("#btn-composer-ai").click();
     const settings = page.locator("#ai-settings-modal");
     await settings.waitFor();
@@ -878,10 +879,10 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     expect(await settings.locator("#codex-mcp-box").getAttribute("open")).toBeNull();
     expect(await settings.locator("#claude-advanced-details").getAttribute("open")).toBeNull();
     await settings.locator('[data-settings-tab="providers"]').click();
-    expect(await settings.locator("[data-cap-filter]").allTextContents()).toEqual(["全部", "3D", "语言", "图片", "音频"]);
-    expect(await settings.locator("#provider-defaults-rows").textContent()).toContain("3D 模型");
+    expect(await settings.locator("[data-cap-filter]").allTextContents()).toEqual(["\u5168\u90e8", "3D", "\u8bed\u8a00", "\u56fe\u7247", "\u97f3\u9891"]);
+    expect(await settings.locator("#provider-defaults-rows").textContent()).toContain("3D \u6a21\u578b");
     await settings.locator("#btn-close-ai-modal").click();
-    expect(await composer.inputValue()).toBe("以后继续改这个游戏");
+    expect(await composer.inputValue()).toBe("\u4ee5\u540e\u7ee7\u7eed\u6539\u8fd9\u4e2a\u6e38\u620f");
   });
 
   it("applies non-boating natural language only after the preview bridge confirms it", async () => {
@@ -889,23 +890,23 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     const game = gameFrame();
     await game.evaluate(() => { (window as FixtureGameWindow).qaGame.ackTune = false; });
     const composer = page.locator("#composer-input");
-    const prompt = "跑快一点，同时把重力调到 400";
+    const prompt = "\u8dd1\u5feb\u4e00\u70b9\uff0c\u540c\u65f6\u628a\u91cd\u529b\u8c03\u5230 400";
     await composer.fill(prompt);
     await page.locator("#btn-composer-send").click();
     await game.waitForFunction(() => (window as FixtureGameWindow).qaGame.tuneRequests.length === 1);
     expect(await composer.inputValue()).toBe(prompt);
     expect(await page.locator("#quick-runSpeed").inputValue()).toBe("160");
-    expect(await page.locator("#chat-scroll").textContent()).not.toContain("已即时热调");
+    expect(await page.locator("#chat-scroll").textContent()).not.toContain("\u5df2\u5373\u65f6\u70ed\u8c03");
     await game.evaluate(() => (window as FixtureGameWindow).qaGame.pendingTune!());
-    await expect.poll(() => page.locator("#chat-scroll").textContent()).toContain("重力加速度 → 400");
+    await expect.poll(() => page.locator("#chat-scroll").textContent()).toContain("\u91cd\u529b\u52a0\u901f\u5ea6 → 400");
     expect(await page.locator("#quick-runSpeed").inputValue()).toBe("190");
     expect(await composer.inputValue()).toBe("");
     expect(await game.evaluate(() => (window as FixtureGameWindow).qaGame.tuning)).toEqual({ runSpeed: 190, gravity: 400 });
 
-    const missingAck = "跳得更高";
+    const missingAck = "\u8df3\u5f97\u66f4\u9ad8";
     await composer.fill(missingAck);
     await page.locator("#btn-composer-send").click();
-    await expect.poll(() => page.locator("#toast").textContent(), { timeout: 3500 }).toContain("舞台未确认这次调参");
+    await expect.poll(() => page.locator("#toast").textContent(), { timeout: 3500 }).toContain("\u821e\u53f0\u672a\u786e\u8ba4\u8fd9\u6b21\u8c03\u53c2");
     expect(await composer.inputValue()).toBe(missingAck);
     expect(await page.locator("#quick-jumpVelocity").inputValue()).toBe("300");
   });
@@ -944,18 +945,18 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     // Flush the old game iframe's hit-test region after switching to the assets view.
     await page.screenshot();
     await slot.locator("[data-gen-slot-id]").click();
-    await slot.getByRole("textbox", { name: "描述候选图片" }).fill("画一艘水彩帆船");
-    await slot.getByRole("button", { name: "生成候选图片" }).click();
+    await slot.getByRole("textbox", { name: "\u63cf\u8ff0\u5019\u9009\u56fe\u7247" }).fill("\u753b\u4e00\u8258\u6c34\u5f69\u5e06\u8239");
+    await slot.getByRole("button", { name: "\u751f\u6210\u5019\u9009\u56fe\u7247" }).click();
     const candidate = slot.locator(".slot-candidate");
     await candidate.waitFor();
     expect(await candidate.locator("img").getAttribute("src")).toBe("data:image/png;base64," + PNG);
     expect(await page.locator("#view-assets").isVisible()).toBe(true);
     expect(await page.evaluate(() => (window as FixtureWindow).qa.revision)).toBe(1);
-    await candidate.getByRole("button", { name: "采用此图" }).click();
+    await candidate.getByRole("button", { name: "\u91c7\u7528\u6b64\u56fe" }).click();
     await page.waitForFunction(() => (window as FixtureWindow).__PM_WORKBENCH_TEST__.getState().currentPreview?.revision === 2);
     const imageRequests = await page.evaluate(() => (window as FixtureWindow).qa.imageRequests);
     expect(imageRequests).toHaveLength(2);
-    expect(imageRequests[0]).toMatchObject({ previewOnly: true, prompt: "画一艘水彩帆船", slotId: "hero-boat" });
+    expect(imageRequests[0]).toMatchObject({ previewOnly: true, prompt: "\u753b\u4e00\u8258\u6c34\u5f69\u5e06\u8239", slotId: "hero-boat" });
     expect(imageRequests[1]).toMatchObject({ previewCandidateId: "fixture-candidate", expectedRevision: 1, slotId: "hero-boat" });
     expect(imageRequests[1]).not.toHaveProperty("prompt");
     expect(await page.locator("#view-game").isVisible()).toBe(true);
@@ -966,24 +967,24 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     await setGamePhase("playing");
     const slider = page.locator("#quick-runSpeed");
     await slider.fill("200");
-    await send("让游戏更有节奏感");
+    await send("\u8ba9\u6e38\u620f\u66f4\u6709\u8282\u594f\u611f");
     await completeAiEdit();
     const actions = page.locator('.ai-revision-actions[data-revision="2"]');
-    await expect.poll(() => actions.getByRole("button", { name: "试玩 v2" }).isEnabled()).toBe(true);
-    expect(await actions.locator("button").allTextContents()).toEqual(["试玩 v2", "同起点对比", "撤回"]);
+    await expect.poll(() => actions.getByRole("button", { name: "\u8bd5\u73a9 v2" }).isEnabled()).toBe(true);
+    expect(await actions.locator("button").allTextContents()).toEqual(["\u8bd5\u73a9 v2", "\u540c\u8d77\u70b9\u5bf9\u6bd4", "\u64a4\u56de"]);
     expect(await page.evaluate(() => {
       const { qa, __PM_WORKBENCH_TEST__: app } = window as FixtureWindow;
       return { requestCount: qa.previewRequests.length, revision: app.getState().currentPreview?.revision, phase: app.getLastProjection()?.phase };
     })).toEqual({ requestCount: 1, revision: 1, phase: "playing" });
     expect(await slider.inputValue()).toBe("200");
-    expect(await page.locator("#chat-scroll").textContent()).toContain("已保留滑条草稿");
+    expect(await page.locator("#chat-scroll").textContent()).toContain("\u5df2\u4fdd\u7559\u6ed1\u6761\u8349\u7a3f");
 
     if (choice === "play") {
-      await actions.getByRole("button", { name: "试玩 v2" }).click();
+      await actions.getByRole("button", { name: "\u8bd5\u73a9 v2" }).click();
       await page.waitForFunction(() => (window as FixtureWindow).__PM_WORKBENCH_TEST__.getState().currentPreview?.revision === 2);
       await gameFrame().waitForFunction(() => (window as FixtureGameWindow).qaGame.tuning.runSpeed === 200);
     } else if (choice === "compare") {
-      await actions.getByRole("button", { name: "同起点对比" }).click();
+      await actions.getByRole("button", { name: "\u540c\u8d77\u70b9\u5bf9\u6bd4" }).click();
       await page.waitForFunction(() => {
         const { qa, __PM_WORKBENCH_TEST__: app } = window as FixtureWindow;
         return qa.previewRequests.length === 2 && app.getState().abState?.active === true;
@@ -993,7 +994,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
       const requests = await page.evaluate(() => (window as FixtureWindow).qa.previewRequests.slice(1));
       expect(requests).toMatchObject([{ revision: 1, seed: 1, sceneId: "main" }, { revision: 2, seed: 1, sceneId: "main" }]);
     } else {
-      await actions.getByRole("button", { name: "撤回" }).click();
+      await actions.getByRole("button", { name: "\u64a4\u56de" }).click();
       await expect.poll(() => page.evaluate(() => (window as FixtureWindow).qa.rollbackRequests)).toMatchObject([
         { targetRevision: 1, expectedRevision: 2 },
       ]);
@@ -1005,7 +1006,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     await setGamePhase("menu");
     await page.locator("#quick-runSpeed").fill("210");
     await page.locator("#quick-jumpVelocity").fill("350");
-    await send("保留动作，更新画面");
+    await send("\u4fdd\u7559\u52a8\u4f5c\uff0c\u66f4\u65b0\u753b\u9762");
     await page.evaluate(() => {
       const { qa } = window as FixtureWindow;
       qa.tuning = {
@@ -1015,11 +1016,11 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     });
     await completeAiEdit();
     await page.waitForFunction(() => (window as FixtureWindow).__PM_WORKBENCH_TEST__.getState().currentPreview?.revision === 2);
-    await expect.poll(() => page.locator("#chat-scroll").textContent()).toContain("起跳初速度 350");
+    await expect.poll(() => page.locator("#chat-scroll").textContent()).toContain("\u8d77\u8df3\u521d\u901f\u5ea6 350");
     expect(await page.locator("#quick-runSpeed").inputValue()).toBe("210");
     expect(await page.locator("#quick-gravity").inputValue()).toBe("550");
     await gameFrame().waitForFunction(() => (window as FixtureGameWindow).qaGame.tuning.runSpeed === 210);
-    await page.locator(".ai-revision-actions").getByRole("button", { name: "撤回" }).click();
+    await page.locator(".ai-revision-actions").getByRole("button", { name: "\u64a4\u56de" }).click();
     await expect.poll(() => page.evaluate(() => (window as FixtureWindow).qa.rollbackRequests.length)).toBe(1);
   });
 
@@ -1051,9 +1052,9 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     await page.screenshot();
     const slot = page.locator('[data-asset-slot-id="hero-boat"]');
     await slot.locator("[data-gen-slot-id]").click();
-    expect(await slot.locator(".slot-gen-context-hint").textContent()).toContain("自动附带当前游戏");
-    await slot.getByRole("textbox", { name: "描述候选图片" }).fill("测试贴图");
-    await slot.getByRole("button", { name: "生成候选图片" }).click();
+    expect(await slot.locator(".slot-gen-context-hint").textContent()).toContain("\u81ea\u52a8\u9644\u5e26\u5f53\u524d\u6e38\u620f");
+    await slot.getByRole("textbox", { name: "\u63cf\u8ff0\u5019\u9009\u56fe\u7247" }).fill("\u6d4b\u8bd5\u8d34\u56fe");
+    await slot.getByRole("button", { name: "\u751f\u6210\u5019\u9009\u56fe\u7247" }).click();
     const candidate = slot.locator(".slot-candidate");
     await candidate.waitFor();
     await page.evaluate(() => {
@@ -1072,8 +1073,8 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
         return orig(req);
       };
     });
-    await candidate.getByRole("button", { name: "采用此图" }).click();
-    await expect.poll(() => slot.locator(".slot-candidate-error").textContent()).toContain("宽高比例");
+    await candidate.getByRole("button", { name: "\u91c7\u7528\u6b64\u56fe" }).click();
+    await expect.poll(() => slot.locator(".slot-candidate-error").textContent()).toContain("\u5bbd\u9ad8\u6bd4\u4f8b");
   });
 
   it("auto-scrolls the live timeline body to the latest step without snapping back on timer ticks or manual scroll-up", async () => {
@@ -1110,7 +1111,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     expect(state1.overflow).toBe(true);
     expect(state1.scrollTop).toBeGreaterThan(0);
     expect(state1.distanceToBottom).toBeLessThanOrEqual(2);
-    expect(state1.headline).toMatch(/^(?:正在制作|Creating)(?:$|[\s·•|（(])/u);
+    expect(state1.headline).toMatch(/^(?:\u6b63\u5728\u5236\u4f5c|Creating)(?:$|[\s·•|\uff08(])/u);
 
     // Wait past a 1s live progress timer tick: timer updates, DOM node persists, and scroll stays at the bottom (never resets to 0).
     await expect.poll(() => page.locator(".live-stream-card .timeline-head-right span").first().textContent())
@@ -1167,10 +1168,10 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
           id: "m1",
           role: "assistant",
           text: [
-            "### 本次更新",
-            "已完成 **曲线石墙** 与 `src/config.json` 调优：",
-            "- 支持拖拽拉墙",
-            "- 查看 [设计文档](https://example.com/docs) 与 [拦截测试](javascript:alert(1))",
+            "### \u672c\u6b21\u66f4\u65b0",
+            "\u5df2\u5b8c\u6210 **\u66f2\u7ebf\u77f3\u5899** \u4e0e `src/config.json` \u8c03\u4f18\uff1a",
+            "- \u652f\u6301\u62d6\u62fd\u62c9\u5899",
+            "- \u67e5\u770b [\u8bbe\u8ba1\u6587\u6863](https://example.com/docs) \u4e0e [\u62e6\u622a\u6d4b\u8bd5](javascript:alert(1))",
           ].join("\n"),
         },
       ],
@@ -1179,7 +1180,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
         kind: "edit",
         status: "cancelled",
         baseRevision: 2,
-        prompt: "加上昼夜切换滑条和屋顶炊烟",
+        prompt: "\u52a0\u4e0a\u663c\u591c\u5207\u6362\u6ed1\u6761\u548c\u5c4b\u9876\u708a\u70df",
         startedAt: "2026-12-01T00:00:00.000Z",
         finishedAt: "2026-12-01T00:02:15.000Z",
       },
@@ -1187,30 +1188,30 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
 
     // 1. Safe Markdown rendering: strong/code/list/safe external link button, zero javascript: links
     const chat = page.locator("#chat-scroll");
-    expect(await chat.locator(".md-heading").textContent()).toBe("本次更新");
-    expect(await chat.locator("strong", { hasText: "曲线石墙" }).count()).toBe(1);
+    expect(await chat.locator(".md-heading").textContent()).toBe("\u672c\u6b21\u66f4\u65b0");
+    expect(await chat.locator("strong", { hasText: "\u66f2\u7ebf\u77f3\u5899" }).count()).toBe(1);
     expect(await chat.locator("code.md-inline-code", { hasText: "src/config.json" }).count()).toBe(1);
     expect(await chat.locator("ul.md-list li").count()).toBe(2);
     expect(await chat.locator("a").count()).toBe(0);
     expect(await chat.locator("button.md-link").count()).toBe(1);
-    await chat.locator("button.md-link", { hasText: "设计文档" }).click();
+    await chat.locator("button.md-link", { hasText: "\u8bbe\u8ba1\u6587\u6863" }).click();
     await expect.poll(() => page.evaluate(() => (window as FixtureWindow).qa.openedExternalUrls))
       .toEqual(["https://example.com/docs"]);
 
     // 2. Interrupted-turn recovery card renders and fills composer on click
     const card = page.locator(".interrupted-turn-card");
     expect(await card.isVisible()).toBe(true);
-    expect(await card.textContent()).toContain("加上昼夜切换滑条和屋顶炊烟");
-    expect(await card.textContent()).toContain("基于当前 v3 重试");
-    await card.getByRole("button", { name: "填入输入框" }).click();
-    expect(await page.locator("#composer-input").inputValue()).toBe("加上昼夜切换滑条和屋顶炊烟");
+    expect(await card.textContent()).toContain("\u52a0\u4e0a\u663c\u591c\u5207\u6362\u6ed1\u6761\u548c\u5c4b\u9876\u708a\u70df");
+    expect(await card.textContent()).toContain("\u57fa\u4e8e\u5f53\u524d v3 \u91cd\u8bd5");
+    await card.getByRole("button", { name: "\u586b\u5165\u8f93\u5165\u6846" }).click();
+    expect(await page.locator("#composer-input").inputValue()).toBe("\u52a0\u4e0a\u663c\u591c\u5207\u6362\u6ed1\u6761\u548c\u5c4b\u9876\u708a\u70df");
     expect(await card.count()).toBe(0);
 
-    // 3. Codex speed selector (普通 / Fast / Ultra Fast) in quick model switcher
+    // 3. Codex speed selector (Normal / Fast / Ultra Fast) in quick model switcher
     await page.locator("#btn-composer-ai").click();
     const speedPills = page.locator("#model-switcher-speed-pills button");
     await expect.poll(() => speedPills.count()).toBe(3);
-    expect(await speedPills.allTextContents()).toEqual(["普通", "Fast", "Ultra Fast"]);
+    expect(await speedPills.allTextContents()).toEqual(["\u666e\u901a", "Fast", "Ultra Fast"]);
     await page.locator('#model-switcher-speed-pills button[data-speed-value="priority"]').click();
     await expect.poll(() => page.locator("#composer-mode-label").textContent()).toContain("Fast");
     await page.locator('#model-switcher-speed-pills button[data-speed-value="ultrafast"]').click();
@@ -1241,7 +1242,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     }
     expect(await page.locator("#btn-composer-send").isVisible()).toBe(true);
     expect(await page.locator("#btn-composer-attach").isVisible()).toBe(true);
-    expect(await page.locator("#btn-export-zip").textContent()).toContain("发布");
+    expect(await page.locator("#btn-export-zip").textContent()).toContain("\u53d1\u5e03");
 
     await page.locator("#btn-stage-more").click();
     await page.locator("#btn-rail-ai-settings").click();
@@ -1366,7 +1367,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
       navigatorLang: navigator.language,
     }))).toEqual({ stored: null, lang: "en-US", navigatorLang: "en-US" });
     await page.locator("#welcome-overlay").getByRole("heading", { name: "What game would you like to make?" }).waitFor();
-    expect(await page.locator("#welcome-overlay").textContent()).not.toContain("今天想做什么游戏");
+    expect(await page.locator("#welcome-overlay").textContent()).not.toContain("\u4eca\u5929\u60f3\u505a\u4ec0\u4e48\u6e38\u620f");
     await page.close();
 
     await openWorkbench({ hasProject: true, locale: "en-US", revision: 1 });
@@ -1387,8 +1388,8 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
       stored: localStorage.getItem("pressmake.locale"),
       lang: document.documentElement.lang,
     }))).toEqual({ stored: "zh-CN", lang: "zh-CN" });
-    expect(await page.locator('#stage-tabs [data-tab="game"]').textContent()).toBe("试玩");
-    expect(await page.locator("#btn-export-zip").textContent()).toContain("发布");
+    expect(await page.locator('#stage-tabs [data-tab="game"]').textContent()).toBe("\u8bd5\u73a9");
+    expect(await page.locator("#btn-export-zip").textContent()).toContain("\u53d1\u5e03");
 
     await localeSelect.selectOption("system");
     expect(await page.evaluate(() => document.documentElement.lang)).toBe("en-US");

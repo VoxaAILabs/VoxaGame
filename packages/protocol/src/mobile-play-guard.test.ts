@@ -1,13 +1,17 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import {
+  MOBILE_ANTI_ZOOM_GUARD_CSS,
   MOBILE_ANTI_ZOOM_GUARD_JS,
   MOBILE_ANTI_ZOOM_SCRIPT_ID,
   MOBILE_ANTI_ZOOM_STYLE_ID,
   MOBILE_ANTI_ZOOM_VIEWPORT_CONTENT,
+  MOBILE_ORIENTATION_GUARD_CSS,
   MOBILE_ORIENTATION_META_NAME,
   MOBILE_ORIENTATION_OVERLAY_ID,
   MOBILE_ORIENTATION_STYLE_ID,
+  MOBILE_VIEWPORT_MODE_ATTR,
+  MOBILE_VIEWPORT_MODE_META_NAME,
   hardenGameHtmlForMobilePlay,
   hardenMobileViewportMeta,
 } from "./mobile-play-guard.js";
@@ -72,7 +76,9 @@ function makeMockElement(tagName: string): MockEl {
 
 function runGuardInMockDom(opts: {
   readonly metaOrientation?: string;
+  readonly metaViewportMode?: string;
   readonly htmlOrientation?: string;
+  readonly htmlViewportMode?: string;
   readonly width: number;
   readonly height: number;
   readonly coarse?: boolean;
@@ -89,11 +95,20 @@ function runGuardInMockDom(opts: {
   if (opts.htmlOrientation) {
     docEl.setAttribute("data-pressmake-orientation", opts.htmlOrientation);
   }
+  if (opts.htmlViewportMode) {
+    docEl.setAttribute(MOBILE_VIEWPORT_MODE_ATTR, opts.htmlViewportMode);
+  }
   const metas: MockEl[] = [];
   if (opts.metaOrientation !== undefined) {
     const meta = makeMockElement("meta");
     meta.setAttribute("name", MOBILE_ORIENTATION_META_NAME);
     meta.setAttribute("content", opts.metaOrientation);
+    metas.push(meta);
+  }
+  if (opts.metaViewportMode !== undefined) {
+    const meta = makeMockElement("meta");
+    meta.setAttribute("name", MOBILE_VIEWPORT_MODE_META_NAME);
+    meta.setAttribute("content", opts.metaViewportMode);
     metas.push(meta);
   }
   const registerTree = (node: MockEl) => {
@@ -175,6 +190,7 @@ function runGuardInMockDom(opts: {
   runInNewContext(MOBILE_ANTI_ZOOM_GUARD_JS, {
     window: win,
     document: doc,
+    Event,
     navigator: {
       maxTouchPoints: opts.maxTouchPoints ?? (opts.coarse ? 5 : 0),
       language: opts.navLang ?? "zh-CN",
@@ -233,9 +249,9 @@ describe("mobile-play-guard", () => {
     expect(elementsById.get(MOBILE_ORIENTATION_STYLE_ID)).toBeDefined();
     expect(overlay!.getAttribute("data-visible")).toBe("true");
     expect(overlay!.getAttribute("data-lang")).toBe("zh");
-    expect(overlay!.querySelector(".pm-og-title")!.textContent).toBe("请将手机横屏游玩");
-    expect(overlay!.querySelector(".pm-og-sub")!.textContent).toBe("横屏可获得完整视野与最佳操控体验");
-    expect(overlay!.querySelector("[data-pm-orientation-dismiss]")!.textContent).toBe("仍要竖屏继续");
+    expect(overlay!.querySelector(".pm-og-title")!.textContent).toBe("\u8bf7\u5c06\u624b\u673a\u6a2a\u5c4f\u6e38\u73a9");
+    expect(overlay!.querySelector(".pm-og-sub")!.textContent).toBe("\u6a2a\u5c4f\u53ef\u83b7\u5f97\u5b8c\u6574\u89c6\u91ce\u4e0e\u6700\u4f73\u64cd\u63a7\u4f53\u9a8c");
+    expect(overlay!.querySelector("[data-pm-orientation-dismiss]")!.textContent).toBe("\u4ecd\u8981\u7ad6\u5c4f\u7ee7\u7eed");
 
     // Rotating to landscape auto-dismisses the overlay smoothly
     win.innerWidth = 844;
@@ -323,5 +339,78 @@ describe("mobile-play-guard", () => {
         playtestProbe: true,
       }).elementsById.get(MOBILE_ORIENTATION_OVERLAY_ID),
     ).toBeUndefined();
+  });
+
+  it("shows zero rotate blocker in 390x844 portrait when viewportMode is responsive or portrait (even with legacy landscape meta)", () => {
+    // Declarative responsive viewport mode overrides legacy <meta name="pressmake-orientation" content="landscape">.
+    const responsiveFromMeta = runGuardInMockDom({
+      metaOrientation: "landscape",
+      metaViewportMode: "responsive",
+      width: 390,
+      height: 844,
+      coarse: true,
+    });
+    expect(responsiveFromMeta.elementsById.get(MOBILE_ORIENTATION_OVERLAY_ID)).toBeUndefined();
+    expect(responsiveFromMeta.parentMessages).toEqual([{ type: "pressmake:orientation", orientation: "responsive" }]);
+
+    // Portrait mode also adapts with zero rotate blocker.
+    const portraitFromAttr = runGuardInMockDom({
+      metaOrientation: "landscape",
+      htmlViewportMode: "portrait",
+      width: 390,
+      height: 844,
+      coarse: true,
+    });
+    expect(portraitFromAttr.elementsById.get(MOBILE_ORIENTATION_OVERLAY_ID)).toBeUndefined();
+    expect(portraitFromAttr.parentMessages).toEqual([{ type: "pressmake:orientation", orientation: "portrait" }]);
+
+    // Dynamic runtime upgrade (VoxaPlay setting data-pressmake-viewport-mode="responsive" right after banner runs)
+    // immediately hides any pre-created overlay before first paint!
+    const lateResponsive = runGuardInMockDom({
+      metaOrientation: "landscape",
+      width: 390,
+      height: 844,
+      coarse: true,
+    });
+    const overlay = lateResponsive.elementsById.get(MOBILE_ORIENTATION_OVERLAY_ID)!;
+    expect(overlay.getAttribute("data-visible")).toBe("true");
+    lateResponsive.doc.documentElement.setAttribute(MOBILE_VIEWPORT_MODE_ATTR, "responsive");
+    (lateResponsive.win as unknown as { __PRESSMAKE_SYNC_ORIENTATION_GUARD__: () => void }).__PRESSMAKE_SYNC_ORIENTATION_GUARD__();
+    expect(overlay.getAttribute("data-visible")).toBe("false");
+    expect(overlay.getAttribute("aria-hidden")).toBe("true");
+    expect(overlay.hidden).toBe(true);
+    expect(lateResponsive.parentMessages).toEqual([
+      { type: "pressmake:orientation", orientation: "landscape" },
+      { type: "pressmake:orientation", orientation: "responsive" },
+    ]);
+  });
+
+  it("exposes safe-area CSS tokens and deterministic clickable dismiss button geometry for strictly landscape-only games", () => {
+    expect(MOBILE_ANTI_ZOOM_GUARD_CSS).toContain("--pm-safe-top:env(safe-area-inset-top,0px)");
+    expect(MOBILE_ANTI_ZOOM_GUARD_CSS).toContain("--pm-safe-bottom:env(safe-area-inset-bottom,0px)");
+    // No visibility transition delay on the overlay and explicit minimum tap target geometry on dismiss button.
+    expect(MOBILE_ORIENTATION_GUARD_CSS).not.toContain("visibility 200ms");
+    expect(MOBILE_ORIENTATION_GUARD_CSS).toContain("min-width:184px;min-height:48px");
+    expect(MOBILE_ORIENTATION_GUARD_CSS).toContain("pointer-events:auto");
+
+    const dismissedEvents: number[] = [];
+    const { win, elementsById } = runGuardInMockDom({
+      metaOrientation: "landscape",
+      width: 390,
+      height: 844,
+      coarse: true,
+      docLang: "en",
+    });
+    win.addEventListener("pressmake:orientation-dismissed", () => dismissedEvents.push(1));
+    const overlay = elementsById.get(MOBILE_ORIENTATION_OVERLAY_ID)!;
+    expect(overlay.getAttribute("data-visible")).toBe("true");
+    expect(overlay.hidden).toBe(false);
+
+    const dismissBtn = overlay.querySelector("[data-pm-orientation-dismiss]")!;
+    dismissBtn.dispatchEvent(new Event("click"));
+    expect(overlay.getAttribute("data-visible")).toBe("false");
+    expect(overlay.getAttribute("aria-hidden")).toBe("true");
+    expect(overlay.hidden).toBe(true);
+    expect(dismissedEvents).toEqual([1]);
   });
 });

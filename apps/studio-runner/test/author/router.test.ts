@@ -1,0 +1,155 @@
+import { expect, it, vi } from "vitest";
+import type { ModelRouteRequest } from "@pressmake/cloud-contract";
+import { failureFixtures } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
+import {
+  animationPlan, authorCapabilities, CloudRouter, digest, mediaAdapter, performMedia,
+  type MediaInput, type TextInput,
+} from "../../src/author/index.js";
+import { deployment, pin, secret, signal, stream, write } from "./support.js";
+
+const input = { prompt: "Build a running fox game." };
+const request: ModelRouteRequest = {
+  operationId: failureFixtures.doubleCharge.operationId, jobId: "job1", projectId: "project",
+  choice: pin, permittedProviders: ["gemini", "codex", "deepseek", "claude"],
+  requestDigest: digest(input), allowExternalAssets: false, required: [...authorCapabilities],
+  contextTokens: 8096, budget: 100, billingUnit: "tokens",
+};
+
+for (const provider of ["deepseek", "gemini", "codex", "claude"] as const) {
+  it("streams a metered tool call over a pinned " + provider + " adapter", async () => {
+    let url = "", transmitted = "", apiSecret = "";
+    let passedSignal: AbortSignal | null | undefined;
+    const adapter = deployment(async (endpoint, init) => {
+      url = String(endpoint);
+      transmitted = String(init!.body);
+      passedSignal = init?.signal;
+      const headers = new Headers(init!.headers);
+      apiSecret = headers.get("authorization") ?? headers.get("x-api-key") ?? headers.get("x-goog-api-key") ?? "";
+      return stream(provider, write);
+    }, provider);
+    const { model } = adapter.capabilities;
+    const router = new CloudRouter([adapter]);
+    const body: TextInput = provider === "deepseek" ? input : { ...input, image: { mime: "image/png", base64: "YWJj" } };
+    const req: ModelRouteRequest = { ...request, choice: { ...pin, provider, model }, requestDigest: digest(body),
+      required: body.image ? [...authorCapabilities, "vision"] : [...authorCapabilities] };
+    const route = await router.resolve(req, signal);
+    const reply = await router.text({ request: req, route }, body, signal);
+    expect(reply).toEqual({ tool: write, usage: 57 });
+    expect(passedSignal).toBe(signal);
+    expect(apiSecret).toContain(secret);
+    expect(url + transmitted).toContain(model);
+    expect(transmitted.toLowerCase()).toContain("high");
+    if (body.image) expect(transmitted).toContain(body.image.base64);
+    expect(JSON.stringify([router, adapter, router.capabilities(), route, body, reply, url, transmitted])).not.toContain(secret);
+  });
+}
+
+it("rejects incomplete capabilities, forbidden providers, excessive budgets, mismatched retries and pins", async () => {
+  const mock = vi.fn<typeof fetch>();
+  const router = new CloudRouter([deployment(mock), deployment(mock, "gemini")]);
+  const prior = await router.resolve(request, signal);
+  for (const patch of [
+    { required: ["vision"] }, { required: ["resume"] }, { contextTokens: 500_000 },
+    { budget: 20 }, { choice: { ...pin, effort: "xhigh" } }, { billingUnit: "seconds" },
+    { permittedProviders: ["gemini"] }, { choice: { ...pin, model: "other" } },
+  ] satisfies Partial<ModelRouteRequest>[]) {
+    await expect(router.resolve({ ...request, ...patch }, signal)).rejects.toThrow();
+  }
+  const auto: ModelRouteRequest = { ...request, choice: { mode: "auto", allowedProviders: ["deepseek", "gemini"], effort: "high" },
+    required: [...request.required, "vision"] };
+  expect((await router.resolve(auto, signal)).provider).toBe("gemini");
+  await expect(router.resolve(auto, signal, prior)).rejects.toThrow("ROUTE_UNAVAILABLE");
+  await expect(router.resolve({ ...request, operationId: "changed" }, signal, prior)).rejects.toThrow("ROUTE_UNAVAILABLE");
+  await expect(router.text({ request, route: prior }, { prompt: "changed" }, signal)).rejects.toThrow("OPERATION_CONFLICT");
+  expect(mock).not.toHaveBeenCalled();
+});
+
+it("does not advertise desktop CLI or unmetered, non-streaming and JSON-less deployments", async () => {
+  const local = deployment(vi.fn());
+  local.capabilities.channel = "desktop_cli";
+  expect(() => new CloudRouter([local])).toThrow("INVALID_ADAPTER");
+  for (const missing of authorCapabilities) {
+    const adapter = deployment(vi.fn());
+    adapter.capabilities.capabilities = authorCapabilities.filter(c => c !== missing);
+    await expect(new CloudRouter([adapter]).resolve(request, signal)).rejects.toThrow("ROUTE_UNAVAILABLE");
+  }
+});
+
+it("aborts before sending and propagates cancellation to an ongoing provider request", async () => {
+  const stop = new AbortController();
+  const fetchImpl = vi.fn<typeof fetch>(async (_, init) => {
+    stop.abort();
+    init!.signal!.throwIfAborted();
+    return stream("deepseek", write);
+  });
+  const router = new CloudRouter([deployment(fetchImpl)]);
+  const route = await router.resolve(request, stop.signal);
+  await expect(router.text({ request, route }, input, stop.signal)).rejects.toThrow("RECONCILIATION_REQUIRED");
+  await expect(router.resolve(request, stop.signal)).rejects.toThrow();
+  await expect(router.text({ request, route }, input, stop.signal)).rejects.toThrow();
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
+
+it("blocks secrets split across chunks and does not relay sensitive vendor errors", async () => {
+  for (const body of [secret, Buffer.from(secret).toString("base64"), "throw"]) {
+    const router = new CloudRouter([deployment(async () => {
+      if (body === "throw") throw Error("Authorization: Bearer " + secret);
+      return stream("deepseek", { ...write, content: body });
+    })]);
+    const route = await router.resolve(request, signal);
+    await expect(router.text({ request, route }, input, signal)).rejects.toThrow(/^RECONCILIATION_REQUIRED$/);
+  }
+});
+
+it("keeps keyboard input code intact through provider and tool boundaries", async () => {
+  const code = { ...write, content: 'const key = event.key; if (key === "ArrowUp") jump();' };
+  const router = new CloudRouter([deployment(async () => stream("deepseek", code))]);
+  const body = { prompt: code.content };
+  const req = { ...request, requestDigest: digest(body) };
+  const route = await router.resolve(req, signal);
+  expect((await router.text({ request: req, route }, body, signal)).tool).toEqual(code);
+});
+
+it("routes authorized media and prevents hidden reference images or asset requests when disabled", async () => {
+  const enqueue = vi.fn(async () => ({ externalJobId: "media1" }));
+  const router = new CloudRouter([
+    mediaAdapter({ provider: "voxa3d", model: "textured", kinds: ["model3d", "rig", "animation"],
+      requiresReferenceImage: true, estimate: () => 1, billingUnit: "assets", contextTokens: 9000 }, { enqueue }),
+    mediaAdapter({ provider: "elevenlabs", model: "music_v1", kinds: ["music"], estimate: () => 1,
+      billingUnit: "assets", contextTokens: 9000 }, { enqueue }),
+  ]);
+  for (const [provider, model, kind] of [["voxa3d", "textured", "model3d"], ["elevenlabs", "music_v1", "music"]] as const) {
+    const req: ModelRouteRequest = { ...request, permittedProviders: [provider], billingUnit: "assets", required: [kind, "metering"],
+      choice: { mode: "explicit", provider, model, effort: "default" } };
+    await expect(router.resolve(req, signal)).rejects.toThrow("ROUTE_UNAVAILABLE");
+    expect(await router.resolve({ ...req, allowExternalAssets: true }, signal)).toMatchObject({ provider, model });
+  }
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(animationPlan({ kind: "animation", source: "hero.glb", actions: [{ slot: "walk", motion: "walk" }] }))
+    .toEqual({ animationActions: { walk: "walk" } });
+  expect(() => animationPlan({ kind: "animation", source: "hero.glb", actions: [{ slot: "walk", motion: "preset:unknown" }] }))
+    .toThrow("INVALID_ANIMATION");
+});
+
+it("pins Gemini TTS even when the desktop helper tries a fallback model", async () => {
+  const model = "gemini-3.1-flash-tts-preview";
+  const config = { provider: "gemini" as const, model, kinds: ["speech" as const], contextTokens: 9000,
+    billingUnit: "clips", estimate: () => 1 };
+  const adapter = mediaAdapter(config, { enqueue: vi.fn() });
+  const router = new CloudRouter([adapter]);
+  const payload: MediaInput = { tool: { name: "request_media", path: "dialog.wav", parentRevision: 1,
+    media: { kind: "speech", prompt: "Run!", voice: "Kore" } } };
+  const req: ModelRouteRequest = { ...request, requestDigest: digest(payload), billingUnit: "clips", required: ["speech", "metering"],
+    allowExternalAssets: true, choice: { mode: "explicit", provider: "gemini", model, effort: "default" } };
+  const route = await router.resolve(req, signal);
+  const fetchImpl = vi.fn<typeof fetch>(async () =>
+    Response.json({ error: { message: "Model " + model + " not found" } }, { status: 404 }));
+  const op = { request: req, route };
+  const scope = { checkpoint: vi.fn(), download: vi.fn(), claimEffect: vi.fn(async () => true) };
+  await expect(performMedia(op, payload, scope, { deployment: config, credential: async () => secret, fetchImpl }, signal))
+    .rejects.toThrow("RECONCILIATION_REQUIRED");
+  expect(scope.claimEffect).toHaveBeenCalledTimes(1);
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  expect(fetchImpl.mock.calls[0]![0]).toContain(model);
+  expect(String(fetchImpl.mock.calls[0]![1]!.body)).not.toContain(secret);
+});

@@ -19,6 +19,12 @@ export interface CloudWorkerEnv {
   readonly SANDBOX_HOST_PATTERN?: string;
   readonly ALLOW_LOCALHOST_HTTP?: string;
   readonly STUDIO_ENABLED?: string;
+  readonly STUDIO_RUNNER_TOKEN?: string;
+  readonly STUDIO_RECONCILE_TOKEN?: string;
+  readonly STUDIO_CHECK_PUBLIC_KEY?: string;
+  readonly STUDIO_CHECKER_ID?: string;
+  readonly STUDIO_CHECK_TOOLCHAIN?: string;
+  readonly STUDIO_POLICY_VERSION?: string;
   readonly PLAY_FEED_ENABLED?: string;
   readonly PREVIEW_DOMAIN?: string;
   readonly RUNTIME_DOMAIN?: string;

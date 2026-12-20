@@ -1,5 +1,11 @@
+import playDeclarations from "./voxa-play.json";
 import Phaser from "phaser";
 import { createVitalityBarController } from "@pressmake/game-sdk/ui-surface";
+import {
+  createVoxaPlayRuntime,
+  disposePhaserGame,
+  type PlayDeclarations,
+} from "@pressmake/game-sdk/voxa-play";
 import { getSkillChargeRatio, listOwnedUpgrades } from "@pressmake/engine-phaser-2d/campaign-kit";
 import assetsManifest from "./assets.manifest.json";
 import configFile from "./config.json";
@@ -77,54 +83,54 @@ const RELIC_CARD_CATALOG: Readonly<Record<string, RelicCardVisual>> = {
     rarity: "emerald",
     frameSlot: "card-frame-emerald",
     artSlot: "relic-overclock",
-    titleZh: "战术超频",
+    titleZh: "\u6218\u672f\u8d85\u9891",
     titleEn: "Overclock",
-    linesZh: [["冷却 ", { num: "-28%" }], ["威力 ", { num: "+30%" }]],
+    linesZh: [["\u51b7\u5374 ", { num: "-28%" }], ["\u5a01\u529b ", { num: "+30%" }]],
     linesEn: [[{ num: "-28%" }, " CD"], [{ num: "+30%" }, " Power"]],
   },
   "escort-drones": {
     rarity: "emerald",
     frameSlot: "card-frame-emerald",
     artSlot: "relic-drones",
-    titleZh: "护卫无人机",
+    titleZh: "\u62a4\u536b\u65e0\u4eba\u673a",
     titleEn: "Escort Drones",
-    linesZh: [["召唤 ", { num: "+2" }, " 僚机"], ["自动环绕齐射"]],
+    linesZh: [["\u53ec\u5524 ", { num: "+2" }, " \u50da\u673a"], ["\u81ea\u52a8\u73af\u7ed5\u9f50\u5c04"]],
     linesEn: [[{ num: "+2" }, " Orbiting"], ["Auto-Drones"]],
   },
   "cryo-rounds": {
     rarity: "cyan",
     frameSlot: "card-frame-cyan",
     artSlot: "relic-cryo",
-    titleZh: "霜冻弹头",
+    titleZh: "\u971c\u51bb\u5f39\u5934",
     titleEn: "Cryo Rounds",
-    linesZh: [["敌潮与巨神"], ["减速 ", { num: "30%" }]],
+    linesZh: [["\u654c\u6f6e\u4e0e\u5de8\u795e"], ["\u51cf\u901f ", { num: "30%" }]],
     linesEn: [["Slows Foes"], ["& Boss ", { num: "30%" }]],
   },
   "arc-lightning": {
     rarity: "cyan",
     frameSlot: "card-frame-cyan",
     artSlot: "relic-arc",
-    titleZh: "连锁电弧",
+    titleZh: "\u8fde\u9501\u7535\u5f27",
     titleEn: "Arc Chain",
-    linesZh: [["命中触发跳电"], ["连锁重创敌群"]],
+    linesZh: [["\u547d\u4e2d\u89e6\u53d1\u8df3\u7535"], ["\u8fde\u9501\u91cd\u521b\u654c\u7fa4"]],
     linesEn: [["Hits Arc Bolt"], ["Chain Damage"]],
   },
   "piercing-bolts": {
     rarity: "gold",
     frameSlot: "card-frame-gold",
     artSlot: "relic-piercing",
-    titleZh: "穿透光束",
+    titleZh: "\u7a7f\u900f\u5149\u675f",
     titleEn: "Piercing",
-    linesZh: [["弹道穿透"], [{ num: "+1" }, " 目标"]],
+    linesZh: [["\u5f39\u9053\u7a7f\u900f"], [{ num: "+1" }, " \u76ee\u6807"]],
     linesEn: [["Bolts Pierce"], [{ num: "+1" }, " Target"]],
   },
   "cluster-salvo": {
     rarity: "gold",
     frameSlot: "card-frame-gold",
     artSlot: "relic-cluster",
-    titleZh: "爆裂弹幕",
+    titleZh: "\u7206\u88c2\u5f39\u5e55",
     titleEn: "Cluster Salvo",
-    linesZh: [["每轮齐射追加"], [{ num: "+2" }, " 侧翼散弹"]],
+    linesZh: [["\u6bcf\u8f6e\u9f50\u5c04\u8ffd\u52a0"], [{ num: "+2" }, " \u4fa7\u7ffc\u6563\u5f39"]],
     linesEn: [[{ num: "+2" }, " Angled"], ["Flank Bolts"]],
   },
 };
@@ -164,6 +170,14 @@ try {
 }
 
 const audio = new GateAudio();
+const isEmbeddedPlay =
+  window.parent !== window ||
+  params.has("voxa_mount_id") ||
+  params.has("voxa_challenge") ||
+  params.has("voxa_release_id") ||
+  params.has("voxa_build_id");
+
+const VOXA_PLAY_DECLARATIONS = playDeclarations as PlayDeclarations;
 const input: SimInput = {
   left: false,
   right: false,
@@ -291,8 +305,9 @@ let bossBarCtrl = createVitalityBarController({ maxHp: bossBarMaxHp, initialHp: 
 let lastHudRafMs = performance.now();
 
 let hintDismissed = false;
-let hintAutoTimer: number | undefined;
-let hintHideTimer: number | undefined;
+let hintElapsed = 0;
+let hintFade = 0;
+let toastRemaining = 0;
 let cleanCoverActive = false;
 let lastRenderedUpgradeKey = "";
 let lastRenderedStageSelectorKey = "";
@@ -312,29 +327,38 @@ function isTouchDeviceViewport(): boolean {
 
 function armGestureHint(): void {
   hintDismissed = false;
-  if (hintAutoTimer) window.clearTimeout(hintAutoTimer);
-  if (hintHideTimer) window.clearTimeout(hintHideTimer);
+  hintElapsed = 0;
+  hintFade = 0;
   gestureHintEl.removeAttribute("data-fading");
   const label = gestureHintEl.querySelector<HTMLElement>(".gr-drag-text");
   if (label) {
     label.textContent = isTouchDeviceViewport() ? copy.dragHintMobile : copy.dragHintDesktop;
   }
   gestureHintEl.hidden = cleanCoverActive || sim.state.phase !== "playing";
-  hintAutoTimer = window.setTimeout(() => dismissGestureHint(), 2100);
+  gestureHintEl.style.opacity = "";
 }
 
 function dismissGestureHint(): void {
   if (hintDismissed) return;
   hintDismissed = true;
-  if (hintAutoTimer) {
-    window.clearTimeout(hintAutoTimer);
-    hintAutoTimer = undefined;
+}
+
+// Drive the overlay with the pause-safe game clock, including CSS keyframes.
+function advanceHud(dtMs: number): void {
+  if (toastRemaining > 0 && (toastRemaining -= dtMs) <= 0) toastEl.hidden = true;
+  if (gestureHintEl.hidden) return;
+  hintElapsed += dtMs;
+  const dot = gestureHintEl.querySelector<HTMLElement>(".gr-drag-dot");
+  for (const animation of dot?.getAnimations() ?? []) {
+    animation.pause();
+    animation.currentTime = hintElapsed;
   }
-  gestureHintEl.setAttribute("data-fading", "true");
-  if (hintHideTimer) window.clearTimeout(hintHideTimer);
-  hintHideTimer = window.setTimeout(() => {
-    gestureHintEl.hidden = true;
-  }, 380);
+  if (hintElapsed >= 2100) dismissGestureHint();
+  if (hintDismissed) {
+    hintFade += dtMs;
+    gestureHintEl.style.opacity = String(Math.max(0, 1 - hintFade / 360));
+    if (hintFade >= 380) gestureHintEl.hidden = true;
+  }
 }
 
 function resetBossVitalityBar(): void {
@@ -348,13 +372,12 @@ function resetBossVitalityBar(): void {
   });
 }
 
-let toastTimer: number | undefined;
+
 function showToast(msg: string): void {
   if (cleanCoverActive) return;
   toastEl.textContent = msg;
   toastEl.hidden = false;
-  if (toastTimer) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => { toastEl.hidden = true; }, 1450);
+  toastRemaining = 1450;
 }
 
 function syncMuteButton(): void {
@@ -520,7 +543,7 @@ function renderOwnedPerksStrip(): void {
 }
 
 function pickFieldUpgrade(upgradeId: string): void {
-  void audio.unlock();
+  if (!voxaPlay.audio.muted) void audio.unlock();
   const evs = sim.selectUpgrade(upgradeId);
   if (evs.length > 0) {
     resetBossVitalityBar();
@@ -663,9 +686,13 @@ function handleEvents(events: SimEvent[]): void {
     if (ev.event === "game_start" || ev.event === "game_restart") {
       resetBossVitalityBar();
       if (sim.state.phase === "playing") armGestureHint();
+      if (ev.event === "game_start") voxaPlay.notifyStarted();
     } else if (ev.message) {
       const msg = copy.eventToast(ev.detail, ev.event, ev.message);
       if (msg) showToast(msg);
+    }
+    if (ev.event === "run_clear" || ev.event === "run_fail") {
+      voxaPlay.notifyGameOver();
     }
   }
   syncUI(0);
@@ -687,6 +714,8 @@ subscribeLocaleChanges(applyLocale);
 
 const minRenderSize = 2;
 const game = new Phaser.Game({
+  // The game owns its Web Audio graph. Avoid a second Phaser context.
+  audio: { noAudio: true },
   type: Phaser.AUTO,
   parent: "phaser-root",
   width: Math.max(minRenderSize, window.innerWidth),
@@ -700,25 +729,28 @@ const game = new Phaser.Game({
   scene: [phaserScene],
 });
 
-function hudRaf(now: number): void {
-  const dtMs = Math.min(64, Math.max(0, now - lastHudRafMs));
-  lastHudRafMs = now;
-  if (sim.state.phase === "playing") syncUI(dtMs);
-  window.requestAnimationFrame(hudRaf);
-}
-window.requestAnimationFrame(hudRaf);
+let hudRafId = 0;
+let isTornDown = false;
+let isExternallyPaused = false;
+let cleanupPreviewBridge: (() => void) | null = null;
 
-document.getElementById("btn-start")!.addEventListener("click", (e) => {
-  (e.currentTarget as HTMLElement | null)?.blur();
-  void audio.unlock();
-  const evs = sim.start();
-  phaserScene.handleJuiceEvents(evs);
-  handleEvents(evs);
-});
+function hudRaf(now: number): void {
+  if (isTornDown) return;
+  const dtSec = voxaPlay.stepClock(now, 0.064);
+  const dtMs = dtSec > 0 ? dtSec * 1000 : Math.min(64, Math.max(0, now - lastHudRafMs));
+  lastHudRafMs = now;
+  if (!isExternallyPaused) {
+    advanceHud(dtSec * 1000);
+    if (sim.state.phase === "playing") syncUI(dtMs);
+  }
+  if (!isExternallyPaused) {
+    hudRafId = window.requestAnimationFrame(hudRaf);
+  }
+}
 
 const doRestart = () => {
   (document.activeElement as HTMLElement | null)?.blur?.();
-  void audio.unlock();
+  if (!voxaPlay.audio.muted) void audio.unlock();
   clearInputs();
   const evs = sim.restart(sim.state.seed, true);
   phaserScene.handleJuiceEvents(evs);
@@ -727,20 +759,99 @@ const doRestart = () => {
 
 const doRetryStage = () => {
   (document.activeElement as HTMLElement | null)?.blur?.();
-  void audio.unlock();
+  if (!voxaPlay.audio.muted) void audio.unlock();
   clearInputs();
   const evs = sim.retryStage();
   phaserScene.handleJuiceEvents(evs);
   handleEvents(evs);
 };
 
+const voxaPlay = createVoxaPlayRuntime({
+  declarations: VOXA_PLAY_DECLARATIONS,
+  canvas: () => game.canvas,
+  audio: {
+    hasAudio: true,
+    initialMuted: isEmbeddedPlay,
+    getAudioContext: () => audio.getAudioContext(),
+    onMuteChange: (muted) => {
+      audio.setMuted(muted);
+      syncMuteButton();
+    },
+    onUnlockInGesture: () => audio.unlock(),
+    onSuspend: () => audio.suspendAll(),
+    onClose: () => audio.close(),
+  },
+  hooks: {
+    onStart: (mode) => {
+      if (mode === "instant" && sim.state.phase === "menu") {
+        const evs = sim.start();
+        phaserScene.handleJuiceEvents(evs);
+        handleEvents(evs);
+        return { started: true };
+      }
+    },
+    onPause: () => {
+      isExternallyPaused = true;
+      if (hudRafId) {
+        window.cancelAnimationFrame(hudRafId);
+        hudRafId = 0;
+      }
+      phaserScene.setExternalPaused(true);
+    },
+    onResume: () => {
+      if (isTornDown) return;
+      isExternallyPaused = false;
+      lastHudRafMs = performance.now();
+      phaserScene.setExternalPaused(false);
+      if (!hudRafId) {
+        hudRafId = window.requestAnimationFrame(hudRaf);
+      }
+    },
+    onClearInputs: clearInputs,
+    onReplay: () => {
+      doRestart();
+    },
+    onTeardown: () => {
+      isTornDown = true;
+      isExternallyPaused = true;
+      if (hudRafId) {
+        window.cancelAnimationFrame(hudRafId);
+        hudRafId = 0;
+      }
+      cleanupPreviewBridge?.();
+      cleanupPreviewBridge = null;
+      disposePhaserGame(game, { forceLoseContext: true, removeCanvas: true });
+    },
+  },
+});
+
+game.events.on(Phaser.Core.Events.POST_RENDER, () => {
+  if (isTornDown) return;
+  if (!phaserScene.isSceneReady()) return;
+  const canvas = game.canvas;
+  voxaPlay.afterRenderFrame(canvas);
+  voxaPlay.notifyFirstFrame(canvas?.clientWidth || window.innerWidth, canvas?.clientHeight || window.innerHeight, canvas);
+  voxaPlay.notifyInputReady();
+});
+
+hudRafId = window.requestAnimationFrame(hudRaf);
+
+document.getElementById("btn-start")!.addEventListener("click", (e) => {
+  (e.currentTarget as HTMLElement | null)?.blur();
+  void voxaPlay.notifyUserGesture(e);
+  if (!voxaPlay.audio.muted) void audio.unlock();
+  const evs = sim.start();
+  phaserScene.handleJuiceEvents(evs);
+  handleEvents(evs);
+});
+
 restartEndBtnEl.addEventListener("click", doRestart);
 restartHudBtnEl.addEventListener("click", doRestart);
 retryStageBtnEl.addEventListener("click", doRetryStage);
 muteBtnEl.addEventListener("click", (e) => {
   (e.currentTarget as HTMLElement | null)?.blur();
-  void audio.unlock();
-  audio.toggleMute();
+  const nextMuted = !audio.isMuted();
+  void voxaPlay.audio.setMuted(nextMuted, e);
   syncMuteButton();
 });
 
@@ -788,17 +899,20 @@ const updateRelativeDrag = (clientX: number) => {
 };
 
 phaserRoot.addEventListener("pointerdown", (e) => {
+  if (isExternallyPaused || isTornDown) return;
   if (sim.state.phase !== "playing" || activePointerId !== null || e.button !== 0) return;
   activePointerId = e.pointerId;
   dragAnchorClientX = e.clientX;
   dragAnchorPlayerX = sim.state.player.x;
-  void audio.unlock();
+  void voxaPlay.notifyUserGesture(e);
+  if (!voxaPlay.audio.muted) void audio.unlock();
   input.dragTargetX = dragAnchorPlayerX;
 });
 
 const startSteerZone = (clientX: number, pointerId: number | null) => {
+  if (isExternallyPaused || isTornDown) return;
   if (sim.state.phase !== "playing") return;
-  void audio.unlock();
+  if (!voxaPlay.audio.muted) void audio.unlock();
   dismissGestureHint();
   dragAnchorClientX = clientX;
   dragAnchorPlayerX = sim.state.player.x;
@@ -855,7 +969,8 @@ window.addEventListener("pointerup", finishDrag);
 window.addEventListener("pointercancel", finishDrag);
 
 function triggerSkillImmediate(skillId: "volley" | "orbital" | "aegis"): void {
-  void audio.unlock();
+  if (isExternallyPaused || isTornDown) return;
+  if (!voxaPlay.audio.muted) void audio.unlock();
   const evs = sim.activateSkill(skillId);
   if (evs.length > 0) {
     phaserScene.handleJuiceEvents(evs);
@@ -864,7 +979,9 @@ function triggerSkillImmediate(skillId: "volley" | "orbital" | "aegis"): void {
 }
 
 window.addEventListener("keydown", (e) => {
-  void audio.unlock();
+  if (isExternallyPaused || isTornDown) return;
+  void voxaPlay.notifyUserGesture(e);
+  if (!voxaPlay.audio.muted) void audio.unlock();
   if (sim.state.phase === "upgrade") {
     const offered = sim.getOfferedUpgrades();
     if (e.code === "Digit1" && offered[0]) { e.preventDefault(); pickFieldUpgrade(offered[0].id); return; }
@@ -905,7 +1022,7 @@ window.addEventListener("keydown", (e) => {
   }
   if (e.code === "KeyR" && sim.state.phase !== "menu") doRestart();
   if (e.code === "KeyM") {
-    audio.toggleMute();
+    void voxaPlay.audio.setMuted(!audio.isMuted(), e);
     syncMuteButton();
   }
 });
@@ -947,7 +1064,12 @@ window.addEventListener("resize", () => syncUI(0));
 syncMuteButton();
 syncUI(0);
 
-initDormantPreviewBridge({
+window.addEventListener("pagehide", (event) => {
+  if (event.persisted) return;
+  voxaPlay.dispose();
+});
+
+cleanupPreviewBridge = initDormantPreviewBridge({
   sim,
   specs: configFile.specs as readonly TuningSpecLike[],
   isReady: () => phaserScene.isSceneReady(),

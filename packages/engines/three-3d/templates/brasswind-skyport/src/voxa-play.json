@@ -1,0 +1,55 @@
+{
+  "viewportMode": "responsive",
+  "minViewport": {
+    "width": 360,
+    "height": 640
+  },
+  "safeArea": true,
+  "fit": "contain",
+  "inputCapabilities": [
+    {
+      "devices": [
+        "touch"
+      ],
+      "touchPoints": 2,
+      "gestures": [
+        "tap",
+        "drag",
+        "hold"
+      ]
+    },
+    {
+      "devices": [
+        "keyboard",
+        "pointer"
+      ],
+      "touchPoints": 0,
+      "gestures": []
+    }
+  ],
+  "graphics": {
+    "backend": "webgl2",
+    "memoryRisk": "medium"
+  },
+  "audio": {
+    "required": false,
+    "supportsMute": true
+  },
+  "requiredFeatures": [],
+  "lifecycle": {
+    "version": 1,
+    "pause": true,
+    "resume": true,
+    "teardown": true,
+    "timeoutMs": 5000
+  },
+  "replay": {
+    "mode": "native"
+  },
+  "experience": {
+    "start": "Tap Launch Skyport on the title screen",
+    "coreAction": "Steer the brass bike, steam sky-train, or gliding skiff through skyport routes",
+    "observableResult": "Vehicle speed, heading, deliveries, and vistas respond dynamically",
+    "restart": "Tap Restart to reset the skyport run"
+  }
+}

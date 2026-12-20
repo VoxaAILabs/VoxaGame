@@ -1,3 +1,4 @@
+import type { CloudOriginConfigInput } from "@pressmake/cloud-contract";
 import { StagePatchAckSchema } from "@pressmake/protocol";
 import {
   isOnTuningStepGrid,
@@ -6,6 +7,12 @@ import {
   type StagePatchAck,
   type TuningParamSpec,
 } from "@pressmake/protocol";
+import {
+  parseStrictPreviewTargetOrigin,
+  type PreviewOriginKind,
+  type StrictPreviewOriginOptions,
+  type StrictPreviewOriginResult,
+} from "@pressmake/studio-ui/runtime";
 import type {
   ProjectedStageObject,
   StageProfilerHealth,
@@ -387,12 +394,32 @@ interface PendingRpc {
   timer: ReturnType<typeof setTimeout>;
 }
 
+export {
+  parseStrictPreviewTargetOrigin,
+  type PreviewOriginKind,
+  type StrictPreviewOriginOptions,
+  type StrictPreviewOriginResult,
+};
+
+export function isAllowedPreviewBridgeOrigin(
+  targetOrigin: string,
+  originConfig?: CloudOriginConfigInput,
+): boolean {
+  return parseStrictPreviewTargetOrigin(targetOrigin, {
+    allowDesktopLocal: true,
+    allowCloudPrivatePreview: true,
+    ...(originConfig ? { originConfig } : {}),
+  }).ok;
+}
+
 export interface BridgeConnectResult {
   mode: "connected" | "legacy" | "superseded";
   tuning?: Record<string, number | boolean>;
   sceneId?: string;
   seed?: number;
   phase?: string;
+  targetOrigin?: string;
+  originKind?: PreviewOriginKind;
 }
 
 export type PointEditFrameIdentity = Pick<StageProjectionSnapshot, "sceneId" | "seed" | "tick" | "phase" | "appliedRevision">;
@@ -409,6 +436,8 @@ export function matchesPointEditFrame(left: Partial<PointEditFrameIdentity> | nu
 export class PreviewBridgeClient {
   private port: MessagePort | null = null;
   private mode: BridgeMode = "disconnected";
+  private activeTargetOrigin: string | null = null;
+  private activeOriginKind: PreviewOriginKind | null = null;
   private lastProjection: BridgeStageProjectionSnapshot | null = null;
   private objectListIncomplete = false;
   private supportsPointEditFrame = false;
@@ -422,6 +451,14 @@ export class PreviewBridgeClient {
 
   getMode(): BridgeMode {
     return this.mode;
+  }
+
+  getTargetOrigin(): string | null {
+    return this.activeTargetOrigin;
+  }
+
+  getOriginKind(): PreviewOriginKind | null {
+    return this.activeOriginKind;
   }
 
   getLastProjection(): BridgeStageProjectionSnapshot | null {
@@ -455,11 +492,24 @@ export class PreviewBridgeClient {
     targetOrigin: string;
     nonce: string;
     tuningSpecs?: readonly TuningParamSpec[];
+    originConfig?: CloudOriginConfigInput;
     timeoutMs?: number;
     maxAttempts?: number;
   }): Promise<BridgeConnectResult> {
     const mySeq = ++this.connectSeq;
     this.clearActivePort();
+    const originCheck = parseStrictPreviewTargetOrigin(params.targetOrigin, {
+      allowDesktopLocal: true,
+      allowCloudPrivatePreview: true,
+      ...(params.originConfig ? { originConfig: params.originConfig } : {}),
+    });
+    if (!originCheck.ok) {
+      // Fail closed without transferring a MessageChannel port to wildcards, malformed URLs, or public play origins.
+      this.setMode("legacy");
+      return { mode: "legacy" };
+    }
+    const exactOrigin = originCheck.origin;
+    const originKind = originCheck.kind;
     this.tuningSpecs = params.tuningSpecs && new Map(params.tuningSpecs.map((spec) => [spec.key, spec]));
     this.setMode("connecting");
 
@@ -475,12 +525,15 @@ export class PreviewBridgeClient {
       const result = await this.trySingleHandshake(
         mySeq,
         params.targetWindow,
-        params.targetOrigin,
+        exactOrigin,
+        originKind,
         params.nonce,
         Math.min(attemptIntervalMs + 160, timeoutMs),
       );
       if (mySeq !== this.connectSeq) return { mode: "superseded" };
       if (result) {
+        this.activeTargetOrigin = exactOrigin;
+        this.activeOriginKind = originKind;
         this.setMode("connected");
         return result;
       }
@@ -507,6 +560,7 @@ export class PreviewBridgeClient {
     mySeq: number,
     targetWindow: Window,
     targetOrigin: string,
+    originKind: PreviewOriginKind,
     nonce: string,
     waitMs: number,
   ): Promise<BridgeConnectResult | null> {
@@ -556,6 +610,8 @@ export class PreviewBridgeClient {
           const tuning = parseTuningRecord(msg.tuning, this.tuningSpecs, true);
           finish({
             mode: "connected",
+            targetOrigin,
+            originKind,
             ...(tuning ? { tuning } : {}),
             ...(typeof msg.sceneId === "string" ? { sceneId: msg.sceneId } : {}),
             ...(typeof msg.seed === "number" && Number.isSafeInteger(msg.seed)
@@ -858,6 +914,8 @@ export class PreviewBridgeClient {
       }
       this.port = null;
     }
+    this.activeTargetOrigin = null;
+    this.activeOriginKind = null;
     this.lastProjection = null;
     this.objectListIncomplete = false;
     this.tuningSpecs = undefined;

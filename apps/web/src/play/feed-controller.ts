@@ -1,0 +1,1668 @@
+import {
+  buildPortalCoverUrl,
+  buildPortalPlayUrl,
+  buildSandboxOrigin,
+  normalizeCloudOriginConfig,
+  PlayFeedPageSchema,
+  WEB_STUDIO_ROUTES,
+  type NormalizedCloudOriginConfig,
+  type PlayFeedCursor,
+  type PlayFeedPage,
+} from "@pressmake/cloud-contract";
+import type { PlayDeclarations, VoxaPlayMessageType } from "@pressmake/protocol/play";
+import { computeCardFraming } from "./device-profile.js";
+import {
+  createRecoveryPlanFromCheckpoint,
+  loadAudioPreference,
+  loadRecoveryCheckpoint,
+  saveAudioPreference,
+  saveRecoveryCheckpoint,
+  saveRemixReturnAnchor,
+  type PlayRecoveryPlan,
+} from "./persistence.js";
+import { PlayPrefetchManager, type PrefetchManagerStats } from "./prefetch-manager.js";
+import {
+  createPlayChallenge,
+  createPlayId,
+  createPlayMountConfig,
+  matchesMountIdentity,
+  PlayEnvelopeSession,
+  type PayloadForMessageType,
+} from "./protocol-channel.js";
+import { PlayTelemetryTracker, type PlayTelemetrySnapshot } from "./telemetry.js";
+import {
+  createSystemClock,
+  type PlayAudioState,
+  type PlayCardEngagementState,
+  type PlayCardErrorState,
+  type PlayClock,
+  type PlayDeviceProfile,
+  type PlayFeedCard,
+  type PlayFeedControllerOptions,
+  type PlayFeedControllerState,
+  type PlayInteractionMode,
+  type PlayMountHandle,
+  type PlayMountPhase,
+  type PlayNetworkHealth,
+  type PlayRecoveryCheckpoint,
+  type PlayReleaseMountIdentity,
+  type PlayRemixIntent,
+  type PlayRemixReturnAnchor,
+  type PlaySwipeSource,
+  type PlayTerminationCause,
+  type PlayVirtualizedSlot,
+} from "./types.js";
+
+export const DEFAULT_TEARDOWN_TIMEOUT_MS = 400;
+export const DEFAULT_BOOT_TIMEOUT_MS = 8_000;
+export const DEFAULT_MAX_RETRIES_PER_RELEASE = 2;
+
+const SNAP_DISTANCE_RATIO = 0.22;
+const SNAP_VELOCITY_PX_PER_SEC = 480;
+
+type StateListener = (state: PlayFeedControllerState) => void;
+
+export interface PlayControllerDiagnostics {
+  readonly activeMountCount: number;
+  readonly maxObservedLiveMounts: number;
+  readonly rejectedStaleCallbacks: number;
+  readonly forcedTeardowns: number;
+  readonly rogueAudioTeardowns: number;
+  readonly prefetch: PrefetchManagerStats;
+  readonly telemetry: PlayTelemetrySnapshot;
+}
+
+export class PlayFeedController {
+  private readonly options: PlayFeedControllerOptions;
+  private readonly origins: NormalizedCloudOriginConfig;
+  private readonly clock: PlayClock;
+  private readonly sessionId: string;
+  private readonly portalPath: string;
+  private readonly teardownTimeoutMs: number;
+  private readonly bootTimeoutMs: number;
+  private readonly maxRetriesPerRelease: number;
+
+  private readonly prefetch: PlayPrefetchManager;
+  private readonly telemetry: PlayTelemetryTracker;
+  private readonly listeners = new Set<StateListener>();
+
+  private status: PlayFeedControllerState["status"] = "idle";
+  private deviceProfile: PlayDeviceProfile;
+  private cards: PlayFeedCard[] = [];
+  private currentIndex = 0;
+  private batchId: string | null = null;
+  private catalogRevision = 0;
+  private nextCursor: PlayFeedCursor | null = null;
+  private lastRequestCursor: PlayFeedCursor | null = null;
+  private hasMore = true;
+  private loadingNextPage = false;
+  private consecutiveEmptyPages = 0;
+
+  private swipeDirection: 1 | -1 = 1;
+  private dragOffsetPx = 0;
+  private isDragging = false;
+
+  private mode: PlayInteractionMode = "browse";
+  private phase: PlayMountPhase = "idle";
+  private generation = 0;
+  private activeIdentity: PlayReleaseMountIdentity | null = null;
+  private activeSession: PlayEnvelopeSession | null = null;
+  private activeMountHandle: PlayMountHandle | null = null;
+  private activeMountUnbindMessage: (() => void) | null = null;
+  private activeMountUnbindError: (() => void) | null = null;
+  private activeMountAbort: AbortController | null = null;
+  private pendingTeardownPromise: Promise<void> | null = null;
+  private forceFinishPendingTeardown: ((reason: PlayTerminationCause) => void) | null = null;
+  private bootTimer: unknown = null;
+
+  private liveMountCount = 0;
+  private maxObservedLiveMounts = 0;
+  private rejectedStaleCallbacks = 0;
+  private forcedTeardowns = 0;
+  private rogueAudioTeardowns = 0;
+
+  private declarations: PlayDeclarations | null = null;
+  private activeRoundId: string | null = null;
+  private firstFrameReceived = false;
+  private inputReadyReceived = false;
+  private iframeRevealed = false;
+  private pendingReplayConfirmation = false;
+  private pendingColdRestartStart = false;
+
+  private audioPreferredUnmuted: boolean;
+  private audioState: PlayAudioState = "muted";
+  private showAudioUnlockPill = false;
+  private muteEnforced = true;
+
+  private networkHealth: PlayNetworkHealth;
+  private windowFocused = true;
+  private cardVisibleRatio = 1;
+
+  private activeError: PlayCardErrorState | null = null;
+  private feedErrorMessage: string | null = null;
+  private readonly retryCountsByRelease = new Map<string, number>();
+  private readonly contextLostRecoveriesByRelease = new Map<string, number>();
+  private readonly engagementByRelease = new Map<string, PlayCardEngagementState>();
+  private shareFeedback: string | null = null;
+  private shareFeedbackTimer: unknown = null;
+  private lastRemixIntent: PlayRemixIntent | null = null;
+  private feedFetchAbort: AbortController | null = null;
+  private destroyed = false;
+
+  constructor(options: PlayFeedControllerOptions) {
+    this.options = options;
+    this.origins = normalizeCloudOriginConfig(options.origins);
+    this.clock = options.clock ?? createSystemClock();
+    this.sessionId = options.sessionId ?? createPlayId("sess");
+    this.portalPath = options.portalPath ?? WEB_STUDIO_ROUTES.play;
+    this.teardownTimeoutMs = Math.max(
+      10,
+      options.teardownTimeoutMs ?? DEFAULT_TEARDOWN_TIMEOUT_MS,
+    );
+    this.bootTimeoutMs = Math.max(50, options.bootTimeoutMs ?? DEFAULT_BOOT_TIMEOUT_MS);
+    this.maxRetriesPerRelease = Math.max(
+      1,
+      options.maxRetriesPerRelease ?? DEFAULT_MAX_RETRIES_PER_RELEASE,
+    );
+    this.deviceProfile = options.deviceProfile ?? "touch_portrait";
+    this.audioPreferredUnmuted = loadAudioPreference(options.storage);
+    this.networkHealth = {
+      saveData: options.initialNetworkHealth?.saveData ?? false,
+      ...(options.initialNetworkHealth?.effectiveType !== undefined
+        ? { effectiveType: options.initialNetworkHealth.effectiveType }
+        : {}),
+      ...(options.initialNetworkHealth?.downlinkMbps !== undefined
+        ? { downlinkMbps: options.initialNetworkHealth.downlinkMbps }
+        : {}),
+      lowBattery: options.initialNetworkHealth?.lowBattery ?? false,
+      hidden: options.initialNetworkHealth?.hidden ?? false,
+      contextLostCount: options.initialNetworkHealth?.contextLostCount ?? 0,
+      recentlyRecovered: options.initialNetworkHealth?.recentlyRecovered ?? false,
+    };
+
+    this.prefetch = new PlayPrefetchManager({
+      client: options.client,
+      origins: this.origins,
+      ...(options.maxPrewarmBytes !== undefined
+        ? { maxPrewarmBytes: options.maxPrewarmBytes }
+        : {}),
+      ...(options.prefetchThreshold !== undefined
+        ? { prefetchThreshold: options.prefetchThreshold }
+        : {}),
+    });
+
+    this.telemetry = new PlayTelemetryTracker({
+      sessionId: this.sessionId,
+      client: options.client,
+      clock: this.clock,
+      ...(options.seenDwellMs !== undefined ? { seenDwellMs: options.seenDwellMs } : {}),
+      ...(options.periodicFlushMs !== undefined
+        ? { periodicFlushMs: options.periodicFlushMs }
+        : {}),
+      ...(options.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+    });
+  }
+
+  subscribe(listener: StateListener): () => void {
+    this.listeners.add(listener);
+    listener(this.getState());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  getState(): PlayFeedControllerState {
+    const activeCard = this.cards[this.currentIndex] ?? null;
+    const engagementRecord: Record<string, PlayCardEngagementState> = {};
+    for (const [releaseId, state] of this.engagementByRelease.entries()) {
+      engagementRecord[releaseId] = state;
+    }
+
+    return {
+      status: this.status,
+      deviceProfile: this.deviceProfile,
+      cards: this.cards,
+      currentIndex: this.currentIndex,
+      activeCard,
+      virtualWindow: this.computeVirtualWindow(),
+      batchId: this.batchId,
+      catalogRevision: this.catalogRevision,
+      nextCursor: this.nextCursor,
+      hasMore: this.hasMore,
+      loadingNextPage: this.loadingNextPage,
+      swipeDirection: this.swipeDirection,
+      dragOffsetPx: this.dragOffsetPx,
+      isDragging: this.isDragging,
+      mode: this.mode,
+      navigationLocked: this.mode === "play",
+      phase: this.phase,
+      activeMount: this.activeIdentity,
+      activeMountCount: this.liveMountCount,
+      declarations: this.declarations,
+      activeRoundId: this.activeRoundId,
+      firstFrameReceived: this.firstFrameReceived,
+      inputReadyReceived: this.inputReadyReceived,
+      iframeRevealed: this.iframeRevealed,
+      audioPreferredUnmuted: this.audioPreferredUnmuted,
+      audioState: this.audioState,
+      showAudioUnlockPill: this.showAudioUnlockPill,
+      showRemixControl: Boolean(activeCard && activeCard.remix.allowed && this.phase !== "playing"),
+      prefetchDisabledReason: this.prefetch.getStats().disabledReason,
+      networkHealth: this.networkHealth,
+      activeError: this.activeError,
+      feedErrorMessage: this.feedErrorMessage,
+      engagementByRelease: engagementRecord,
+      shareFeedback: this.shareFeedback,
+      lastRemixIntent: this.lastRemixIntent,
+    };
+  }
+
+  getDiagnostics(): PlayControllerDiagnostics {
+    return {
+      activeMountCount: this.liveMountCount,
+      maxObservedLiveMounts: this.maxObservedLiveMounts,
+      rejectedStaleCallbacks: this.rejectedStaleCallbacks,
+      forcedTeardowns: this.forcedTeardowns,
+      rogueAudioTeardowns: this.rogueAudioTeardowns,
+      prefetch: this.prefetch.getStats(),
+      telemetry: this.telemetry.getSnapshot(),
+    };
+  }
+
+  getActivePlayMs(candidateId?: string): number {
+    const target = candidateId ?? this.cards[this.currentIndex]?.candidateId;
+    if (!target) return 0;
+    return this.telemetry.getActiveMs(target);
+  }
+
+  getReplayCount(candidateId?: string): number {
+    const target = candidateId ?? this.cards[this.currentIndex]?.candidateId;
+    if (!target) return 0;
+    return this.telemetry.getReplayCount(target);
+  }
+
+  async start(
+    params: {
+      readonly resumeFromStorage?: boolean;
+      readonly targetReleaseId?: string;
+    } = {},
+  ): Promise<boolean> {
+    if (this.destroyed) return false;
+    this.status = "loading";
+    this.feedErrorMessage = null;
+    this.emit();
+
+    const storedCheckpoint =
+      params.resumeFromStorage !== false ? loadRecoveryCheckpoint(this.options.storage) : null;
+
+    if (storedCheckpoint) {
+      this.telemetry.hydrateSeenProjects(storedCheckpoint.seenProjectIds);
+      this.generation = Math.max(this.generation, storedCheckpoint.generation);
+    }
+
+    const desiredReleaseId = params.targetReleaseId ?? storedCheckpoint?.releaseId;
+    const initialCursor = storedCheckpoint?.cursor ?? null;
+
+    try {
+      let page: PlayFeedPage;
+      if (this.options.initialPage && !storedCheckpoint) {
+        page = PlayFeedPageSchema.parse(this.options.initialPage);
+      } else {
+        this.lastRequestCursor = initialCursor;
+        page = await this.fetchFeedPage(initialCursor, desiredReleaseId);
+      }
+      this.ingestFeedPage(page, true);
+
+      if (this.cards.length === 0) {
+        this.status = "empty";
+        this.emit();
+        return true;
+      }
+
+      let targetIdx = 0;
+      if (desiredReleaseId) {
+        const foundIdx = this.cards.findIndex((c) => c.releaseId === desiredReleaseId);
+        if (foundIdx >= 0) {
+          targetIdx = foundIdx;
+        } else if (storedCheckpoint && storedCheckpoint.index < this.cards.length) {
+          targetIdx = storedCheckpoint.index;
+        }
+      }
+
+      this.currentIndex = targetIdx;
+      this.status = "ready";
+      this.emit();
+      await this.activateCardAt(targetIdx, "boot");
+      return true;
+    } catch (err) {
+      if (this.destroyed) return false;
+      this.status = "error";
+      this.feedErrorMessage =
+        err instanceof Error ? err.message : "Unable to load play feed right now.";
+      this.emit();
+      return false;
+    }
+  }
+
+  async recoverFromContentProcessTermination(
+    cause: PlayTerminationCause = "content_process_terminated",
+  ): Promise<PlayRecoveryPlan | null> {
+    if (this.destroyed) return null;
+
+    // Immediately dispose any dead/orphaned handles outside JS heap trust.
+    this.forceFinishPendingTeardown?.(cause);
+    if (this.activeMountHandle) {
+      this.hardDisposeActiveHandle(cause);
+    }
+    this.clearBootTimer();
+    this.telemetry.stopActivePlay();
+
+    const stored = loadRecoveryCheckpoint(this.options.storage);
+    const activeCard = this.cards[this.currentIndex] ?? null;
+    const fallbackCheckpoint: PlayRecoveryCheckpoint | null = activeCard
+      ? {
+          version: 1,
+          releaseId: activeCard.releaseId,
+          projectIdentity: activeCard.projectIdentity,
+          cursor: this.lastRequestCursor ?? this.nextCursor,
+          batchId: this.batchId,
+          catalogRevision: this.catalogRevision,
+          index: this.currentIndex,
+          generation: Math.max(1, this.generation),
+          audioPreferredUnmuted: this.audioPreferredUnmuted,
+          seenProjectIds: this.telemetry.getSeenProjectIds(),
+          updatedAtMs: this.clock.now(),
+        }
+      : null;
+
+    const checkpoint = stored ?? fallbackCheckpoint;
+    if (!checkpoint) return null;
+
+    const plan = createRecoveryPlanFromCheckpoint(checkpoint, cause);
+    this.generation = Math.max(this.generation, plan.previousGeneration);
+    this.mode = "browse";
+    this.audioState = "muted";
+    this.muteEnforced = true;
+    this.showAudioUnlockPill = false;
+    this.networkHealth = {
+      ...this.networkHealth,
+      recentlyRecovered: true,
+    };
+    this.prefetch.abortAll();
+    this.telemetry.hydrateSeenProjects(plan.seenProjectIds);
+    this.emit();
+
+    try {
+      this.lastRequestCursor = plan.cursor;
+      const page = await this.fetchFeedPage(plan.cursor, plan.releaseId);
+      this.cards = [];
+      this.ingestFeedPage(page, true);
+      if (this.cards.length === 0) {
+        this.status = "empty";
+        this.emit();
+        return plan;
+      }
+      const matchIdx = this.cards.findIndex((c) => c.releaseId === plan.releaseId);
+      this.currentIndex = matchIdx >= 0 ? matchIdx : Math.min(plan.index, this.cards.length - 1);
+      this.status = "ready";
+      this.emit();
+      await this.activateCardAt(this.currentIndex, cause, plan.restoredGeneration);
+      return plan;
+    } catch {
+      this.status = "error";
+      this.feedErrorMessage = "Recovered session could not reload the feed.";
+      this.emit();
+      return plan;
+    }
+  }
+
+  beginDrag(offsetPx = 0): boolean {
+    if (this.destroyed || this.mode === "play" || this.cards.length <= 1) {
+      return false;
+    }
+    this.isDragging = true;
+    this.dragOffsetPx = offsetPx;
+    this.emit();
+    return true;
+  }
+
+  updateDrag(offsetPx: number): boolean {
+    if (this.destroyed || this.mode === "play" || !this.isDragging) {
+      return false;
+    }
+    // Move cards and posters ONLY; never boot adjacent games before snap commits.
+    this.dragOffsetPx = offsetPx;
+    this.emit();
+    return true;
+  }
+
+  cancelDrag(): void {
+    if (!this.isDragging && this.dragOffsetPx === 0) return;
+    this.isDragging = false;
+    this.dragOffsetPx = 0;
+    this.emit();
+  }
+
+  async endDrag(
+    offsetPx: number,
+    velocityPxPerSec: number,
+    viewportHeight: number,
+  ): Promise<boolean> {
+    if (this.destroyed || this.mode === "play" || !this.isDragging) {
+      this.cancelDrag();
+      return false;
+    }
+    const safeHeight = Math.max(1, viewportHeight);
+    const shouldAdvance =
+      offsetPx < -safeHeight * SNAP_DISTANCE_RATIO ||
+      velocityPxPerSec < -SNAP_VELOCITY_PX_PER_SEC;
+    const shouldRetreat =
+      offsetPx > safeHeight * SNAP_DISTANCE_RATIO ||
+      velocityPxPerSec > SNAP_VELOCITY_PX_PER_SEC;
+
+    this.isDragging = false;
+    this.dragOffsetPx = 0;
+
+    if (shouldAdvance && this.currentIndex < this.cards.length - 1) {
+      return this.swipeNext("gesture");
+    }
+    if (shouldRetreat && this.currentIndex > 0) {
+      return this.swipePrev("gesture");
+    }
+    this.emit();
+    return false;
+  }
+
+  async swipeNext(source: PlaySwipeSource = "gesture"): Promise<boolean> {
+    if (this.currentIndex >= this.cards.length - 1) {
+      if (this.hasMore && !this.loadingNextPage) {
+        await this.fetchNextPage();
+      }
+      if (this.currentIndex >= this.cards.length - 1) {
+        return false;
+      }
+    }
+    return this.goToIndex(this.currentIndex + 1, source);
+  }
+
+  async swipePrev(source: PlaySwipeSource = "gesture"): Promise<boolean> {
+    if (this.currentIndex <= 0) return false;
+    return this.goToIndex(this.currentIndex - 1, source);
+  }
+
+  async goToIndex(targetIndex: number, source: PlaySwipeSource = "gesture"): Promise<boolean> {
+    if (this.destroyed) return false;
+    if (targetIndex < 0 || targetIndex >= this.cards.length) return false;
+
+    // Browse-vs-Play zero-conflict ownership guard:
+    // While actively playing, feed gesture/wheel/keyboard scroll is strictly locked!
+    // Only explicit external rail controls (e.g., Next Game button) or programmatic calls switch cards.
+    if (this.mode === "play" && source !== "external_rail" && source !== "programmatic") {
+      return false;
+    }
+    if (targetIndex === this.currentIndex && this.activeMountHandle !== null) {
+      return false;
+    }
+
+    this.swipeDirection = targetIndex >= this.currentIndex ? 1 : -1;
+    this.isDragging = false;
+    this.dragOffsetPx = 0;
+    this.currentIndex = targetIndex;
+
+    // User manually navigated forward/backward after recovery: re-allow conservative prefetch.
+    if (this.networkHealth.recentlyRecovered && source !== "programmatic") {
+      this.networkHealth = { ...this.networkHealth, recentlyRecovered: false };
+    }
+
+    await this.activateCardAt(targetIndex, "swipe_commit");
+    return true;
+  }
+
+  enterPlay(requestedMode?: "title" | "instant"): boolean {
+    if (this.destroyed) return false;
+    const card = this.cards[this.currentIndex];
+    if (!card || !this.activeMountHandle || !this.activeSession) return false;
+    if (
+      this.phase === "error" ||
+      this.phase === "context_lost" ||
+      this.phase === "tearing_down"
+    ) {
+      return false;
+    }
+
+    this.telemetry.markFirstInput(card);
+    this.mode = "play";
+    this.isDragging = false;
+    this.dragOffsetPx = 0;
+
+    // Stop all competing speculative network fetches immediately when entering Play mode.
+    this.refreshPrefetchWindow();
+
+    this.activeMountHandle.setRevealState(this.iframeRevealed, true);
+
+    const manifest = this.prefetch.getManifest(card.releaseId);
+    const verifiedInstant = manifest?.splash.startCondition === "verified_instant";
+    const startMode: "title" | "instant" =
+      requestedMode === "instant" && verifiedInstant ? "instant" : "title";
+
+    this.sendToActiveMount("START", { mode: startMode });
+
+    if (this.audioPreferredUnmuted) {
+      this.muteEnforced = false;
+      this.sendToActiveMount("SET_MUTED", { muted: false });
+    } else {
+      this.muteEnforced = true;
+      this.sendToActiveMount("SET_MUTED", { muted: true });
+    }
+
+    this.emit();
+    return true;
+  }
+
+  pausePlay(): void {
+    if (this.destroyed) return;
+    if (this.phase === "playing" || this.mode === "play") {
+      this.telemetry.pauseActivePlay();
+      this.muteEnforced = true;
+      this.sendToActiveMount("SET_MUTED", { muted: true });
+      this.sendToActiveMount("PAUSE", {});
+      this.phase = "paused";
+      this.mode = "browse";
+      this.activeMountHandle?.setRevealState(this.iframeRevealed, false);
+      this.refreshPrefetchWindow();
+      this.persistCheckpoint();
+      void this.flushTelemetry();
+      this.emit();
+    }
+  }
+
+  exitPlay(): void {
+    if (this.destroyed) return;
+    this.telemetry.stopActivePlay();
+    this.muteEnforced = true;
+    this.sendToActiveMount("SET_MUTED", { muted: true });
+    this.sendToActiveMount("PAUSE", {});
+    this.mode = "browse";
+    if (this.phase === "playing") {
+      this.phase = "paused";
+    }
+    this.activeMountHandle?.setRevealState(this.iframeRevealed, false);
+    this.refreshPrefetchWindow();
+    this.persistCheckpoint();
+    void this.flushTelemetry();
+    this.emit();
+  }
+
+  resumePlay(): boolean {
+    if (this.destroyed || this.networkHealth.hidden || !this.windowFocused) return false;
+    const card = this.cards[this.currentIndex];
+    if (!card || !this.activeMountHandle || !this.activeSession) return false;
+    if (this.phase !== "paused" && this.phase !== "revealed") return false;
+
+    this.telemetry.markFirstInput(card);
+    this.mode = "play";
+    this.refreshPrefetchWindow();
+    this.activeMountHandle.setRevealState(this.iframeRevealed, true);
+
+    if (this.phase === "revealed") {
+      return this.enterPlay();
+    }
+
+    this.sendToActiveMount("RESUME", {});
+    if (this.audioPreferredUnmuted) {
+      this.muteEnforced = false;
+      this.sendToActiveMount("SET_MUTED", { muted: false });
+    } else {
+      this.muteEnforced = true;
+      this.sendToActiveMount("SET_MUTED", { muted: true });
+    }
+    this.emit();
+    return true;
+  }
+
+  async requestReplay(): Promise<boolean> {
+    if (this.destroyed) return false;
+    const card = this.cards[this.currentIndex];
+    if (!card) return false;
+
+    this.telemetry.markFirstInput(card);
+    const replayMode = this.declarations?.replay.mode ?? "cold_restart";
+
+    if (replayMode === "native" && this.activeMountHandle && this.activeSession) {
+      const roundId = createPlayId("round");
+      this.mode = "play";
+      this.refreshPrefetchWindow();
+      this.activeMountHandle.setRevealState(this.iframeRevealed, true);
+      this.pendingReplayConfirmation = true;
+      this.sendToActiveMount("REQUEST_REPLAY", { roundId });
+      if (this.audioPreferredUnmuted) {
+        this.muteEnforced = false;
+        this.sendToActiveMount("SET_MUTED", { muted: false });
+      }
+      this.emit();
+      return true;
+    }
+
+    // Cold restart on the exact same releaseId with fresh generation.
+    this.pendingReplayConfirmation = true;
+    this.pendingColdRestartStart = true;
+    await this.activateCardAt(this.currentIndex, "user_exit");
+    return true;
+  }
+
+  async retryCurrentCard(): Promise<void> {
+    if (this.destroyed) return;
+    const card = this.cards[this.currentIndex];
+    if (!card) return;
+    this.activeError = null;
+    await this.activateCardAt(this.currentIndex, "user_exit");
+  }
+
+  toggleMute(): void {
+    this.setAudioPreferredUnmuted(!this.audioPreferredUnmuted);
+  }
+
+  setAudioPreferredUnmuted(unmuted: boolean): void {
+    if (this.destroyed) return;
+    this.audioPreferredUnmuted = unmuted;
+    saveAudioPreference(this.options.storage, unmuted);
+
+    if (!unmuted) {
+      this.muteEnforced = true;
+      this.showAudioUnlockPill = false;
+      this.sendToActiveMount("SET_MUTED", { muted: true });
+    } else if (!this.networkHealth.hidden && this.windowFocused) {
+      this.muteEnforced = false;
+      this.sendToActiveMount("SET_MUTED", { muted: false });
+    }
+    this.persistCheckpoint();
+    this.emit();
+  }
+
+  requestAudioUnlock(): void {
+    if (this.destroyed || this.networkHealth.hidden) return;
+    this.audioPreferredUnmuted = true;
+    saveAudioPreference(this.options.storage, true);
+    this.muteEnforced = false;
+    this.sendToActiveMount("SET_MUTED", { muted: false });
+    this.emit();
+  }
+
+  async toggleLike(): Promise<void> {
+    if (this.destroyed) return;
+    const card = this.cards[this.currentIndex];
+    if (!card) return;
+
+    const prev = this.engagementByRelease.get(card.releaseId) ?? { liked: false };
+    const nextLiked = !prev.liked;
+    const optimisticCount =
+      prev.likeCount !== undefined
+        ? Math.max(0, prev.likeCount + (nextLiked ? 1 : -1))
+        : undefined;
+    this.engagementByRelease.set(card.releaseId, {
+      liked: nextLiked,
+      ...(optimisticCount !== undefined ? { likeCount: optimisticCount } : {}),
+    });
+    this.emit();
+
+    if (!this.options.client.toggleLike) return;
+    const controller = new AbortController();
+    try {
+      const confirmed = await this.options.client.toggleLike(
+        card.releaseId,
+        nextLiked,
+        controller.signal,
+      );
+      if (this.destroyed) return;
+      this.engagementByRelease.set(card.releaseId, {
+        liked: confirmed.liked,
+        likeCount: confirmed.likeCount,
+      });
+      this.emit();
+    } catch {
+      if (this.destroyed) return;
+      this.engagementByRelease.set(card.releaseId, prev);
+      this.emit();
+    }
+  }
+
+  async shareCurrent(): Promise<string | null> {
+    if (this.destroyed) return null;
+    const card = this.cards[this.currentIndex];
+    if (!card) return null;
+    const shareUrl = buildPortalPlayUrl(card.releaseId, this.origins);
+    try {
+      await this.options.onShare?.({
+        releaseId: card.releaseId,
+        title: card.title,
+        url: shareUrl,
+      });
+      this.setShareFeedback("Link ready");
+    } catch {
+      this.setShareFeedback("Unable to share");
+    }
+    return shareUrl;
+  }
+
+  async triggerRemix(): Promise<PlayRemixIntent | null> {
+    if (this.destroyed) return null;
+    const card = this.cards[this.currentIndex];
+    if (!card || !card.remix.allowed) return null;
+
+    // Pause current run cleanly and revoke input/audio before navigating to /create.
+    this.telemetry.stopActivePlay();
+    this.muteEnforced = true;
+    if (this.activeMountHandle && this.activeSession) {
+      this.sendToActiveMount("SET_MUTED", { muted: true });
+      this.sendToActiveMount("PAUSE", {});
+      this.activeMountHandle.setRevealState(this.iframeRevealed, false);
+    }
+    if (this.phase === "playing") {
+      this.phase = "paused";
+    }
+    this.mode = "browse";
+
+    const returnAnchor: PlayRemixReturnAnchor = {
+      releaseId: card.releaseId,
+      projectIdentity: card.projectIdentity,
+      cursor: this.lastRequestCursor ?? this.nextCursor,
+      batchId: this.batchId,
+      index: this.currentIndex,
+      returnUrl: this.portalPath,
+      savedAtMs: this.clock.now(),
+    };
+    saveRemixReturnAnchor(this.options.storage, returnAnchor);
+    this.persistCheckpoint();
+    await this.flushTelemetry();
+
+    const targetUrl = `${WEB_STUDIO_ROUTES.create}?remix=${encodeURIComponent(card.releaseId)}`;
+    const intent: PlayRemixIntent = {
+      releaseId: card.releaseId,
+      targetUrl,
+      editableSnapshot: card.remix.editableSnapshot,
+      ...(card.remix.sourceReleaseId !== undefined
+        ? { sourceReleaseId: card.remix.sourceReleaseId }
+        : {}),
+      returnAnchor,
+    };
+    this.lastRemixIntent = intent;
+    this.emit();
+    this.options.onNavigateRemix?.(intent);
+    return intent;
+  }
+
+  updateCardVisibility(visibleRatio: number): void {
+    this.cardVisibleRatio = Math.max(0, Math.min(1, visibleRatio));
+    const card = this.cards[this.currentIndex];
+    if (card) {
+      this.telemetry.updateVisibility(card.candidateId, this.cardVisibleRatio);
+    }
+  }
+
+  recordPlayerActivity(): void {
+    this.telemetry.recordActivity();
+  }
+
+  updateDeviceProfile(profile: PlayDeviceProfile): void {
+    if (this.deviceProfile === profile) return;
+    this.deviceProfile = profile;
+    this.emit();
+  }
+
+  updateNetworkHealth(patch: Partial<PlayNetworkHealth>): void {
+    this.networkHealth = {
+      ...this.networkHealth,
+      ...patch,
+    };
+    this.refreshPrefetchWindow();
+    this.emit();
+  }
+
+  handleVisibilityChange(hidden: boolean): void {
+    if (this.destroyed) return;
+    this.networkHealth = {
+      ...this.networkHealth,
+      hidden,
+    };
+    if (hidden) {
+      this.telemetry.setForegroundState(false);
+      this.muteEnforced = true;
+      this.sendToActiveMount("SET_MUTED", { muted: true });
+      this.sendToActiveMount("PAUSE", {});
+      if (this.phase === "playing") {
+        this.phase = "paused";
+      }
+      this.mode = "browse";
+      this.activeMountHandle?.setRevealState(this.iframeRevealed, false);
+      this.prefetch.abortAll();
+      this.persistCheckpoint();
+      void this.flushTelemetry(true);
+    } else {
+      this.telemetry.setForegroundState(this.windowFocused);
+      this.refreshPrefetchWindow();
+    }
+    this.emit();
+  }
+
+  handleWindowBlur(): void {
+    if (this.destroyed) return;
+    this.windowFocused = false;
+    this.telemetry.setForegroundState(false);
+    this.muteEnforced = true;
+    this.sendToActiveMount("SET_MUTED", { muted: true });
+    this.sendToActiveMount("PAUSE", {});
+    if (this.phase === "playing") {
+      this.phase = "paused";
+    }
+    this.emit();
+  }
+
+  handleWindowFocus(): void {
+    if (this.destroyed) return;
+    this.windowFocused = true;
+    this.telemetry.setForegroundState(!this.networkHealth.hidden);
+    this.refreshPrefetchWindow();
+    this.emit();
+  }
+
+  handlePageHide(): void {
+    if (this.destroyed) return;
+    this.networkHealth = { ...this.networkHealth, hidden: true };
+    this.telemetry.setForegroundState(false);
+    this.muteEnforced = true;
+    this.sendToActiveMount("SET_MUTED", { muted: true });
+    this.sendToActiveMount("PAUSE", {});
+    if (this.phase === "playing") {
+      this.phase = "paused";
+    }
+    this.mode = "browse";
+    this.prefetch.abortAll();
+    this.persistCheckpoint();
+    void this.flushTelemetry(true);
+    this.emit();
+  }
+
+  handlePointerCancel(): void {
+    if (this.destroyed) return;
+    if (this.isDragging) {
+      this.cancelDrag();
+    }
+    if (this.phase === "playing") {
+      this.pausePlay();
+    }
+  }
+
+  async flushTelemetry(keepalive = false): Promise<boolean> {
+    return this.telemetry.flush(this.batchId, { keepalive });
+  }
+
+  async fetchNextPage(): Promise<boolean> {
+    if (this.destroyed || this.loadingNextPage || !this.hasMore) return false;
+    this.loadingNextPage = true;
+    this.emit();
+    try {
+      this.lastRequestCursor = this.nextCursor;
+      const page = await this.fetchFeedPage(this.nextCursor);
+      if (this.destroyed) return false;
+      const added = this.ingestFeedPage(page, false);
+      if (added === 0 && page.nextCursor !== null) {
+        this.consecutiveEmptyPages += 1;
+        if (this.consecutiveEmptyPages >= 2) {
+          this.hasMore = false;
+        }
+      } else {
+        this.consecutiveEmptyPages = 0;
+      }
+      this.loadingNextPage = false;
+      this.refreshPrefetchWindow();
+      this.emit();
+      return added > 0;
+    } catch {
+      this.loadingNextPage = false;
+      this.emit();
+      return false;
+    }
+  }
+
+  async refreshFeed(): Promise<boolean> {
+    if (this.destroyed) return false;
+    this.nextCursor = null;
+    this.lastRequestCursor = null;
+    this.hasMore = true;
+    this.consecutiveEmptyPages = 0;
+    this.cards = [];
+    this.currentIndex = 0;
+    return this.start({ resumeFromStorage: false });
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.generation += 1;
+    this.clearBootTimer();
+    if (this.shareFeedbackTimer !== null) {
+      this.clock.clearTimeout(this.shareFeedbackTimer);
+      this.shareFeedbackTimer = null;
+    }
+    this.feedFetchAbort?.abort();
+    this.feedFetchAbort = null;
+    this.activeMountAbort?.abort();
+    this.activeMountAbort = null;
+    this.forceFinishPendingTeardown?.("destroy");
+    if (this.activeMountHandle) {
+      this.hardDisposeActiveHandle("destroy");
+    }
+    this.prefetch.destroy();
+    void this.flushTelemetry(true);
+    this.telemetry.destroy();
+    this.listeners.clear();
+  }
+
+  private async activateCardAt(
+    targetIndex: number,
+    cause: PlayTerminationCause,
+    forcedGeneration?: number,
+  ): Promise<void> {
+    const card = this.cards[targetIndex];
+    if (!card || this.destroyed) return;
+
+    // 1. Immediately bump generation, revoke input & audio, abort in-flight work, flush prior telemetry.
+    this.generation =
+      forcedGeneration !== undefined
+        ? Math.max(this.generation + 1, forcedGeneration)
+        : this.generation + 1;
+    const myGeneration = this.generation;
+    const myMountId = createPlayId("mount");
+
+    this.mode = "browse";
+    this.muteEnforced = true;
+    this.audioState = "muted";
+    this.showAudioUnlockPill = false;
+    this.declarations = null;
+    this.activeRoundId = null;
+    this.firstFrameReceived = false;
+    this.inputReadyReceived = false;
+    this.iframeRevealed = false;
+    this.activeError = null;
+    this.clearBootTimer();
+
+    this.telemetry.stopActivePlay();
+    void this.flushTelemetry();
+
+    if (!this.activeMountHandle && this.activeMountAbort) {
+      this.activeMountAbort.abort();
+      this.activeMountAbort = null;
+    }
+
+    // 2. If a prior teardown is still in its grace window, force-finish it immediately
+    //    so rapid swipes never accumulate pending teardowns or overlap live documents.
+    this.forceFinishPendingTeardown?.("swipe_commit");
+    await this.teardownActiveMount(cause);
+    if (this.activeMountAbort) {
+      this.activeMountAbort.abort();
+      this.activeMountAbort = null;
+    }
+
+    if (this.destroyed || this.generation !== myGeneration) {
+      return;
+    }
+
+    // Double-check strict single-active mount invariant before spawning the new mount.
+    if (this.activeMountHandle || this.liveMountCount > 0) {
+      this.hardDisposeActiveHandle("swipe_commit");
+    }
+
+    const identity: PlayReleaseMountIdentity = {
+      releaseId: card.releaseId,
+      artifactDigest: card.artifactDigest,
+      mountId: myMountId,
+      generation: myGeneration,
+    };
+    const challenge = createPlayChallenge();
+    const config = createPlayMountConfig(identity, challenge);
+    const session = new PlayEnvelopeSession(identity, challenge);
+
+    this.activeIdentity = identity;
+    this.activeSession = session;
+    this.phase = "booting";
+
+    const mountAbort = new AbortController();
+    this.activeMountAbort = mountAbort;
+
+    this.telemetry.focusCard(card, this.cardVisibleRatio);
+    this.persistCheckpoint();
+    this.refreshPrefetchWindow();
+    this.maybeTriggerNextPageFetch();
+    this.startBootTimer(identity, this.bootTimeoutMs);
+    this.emit();
+
+    const framing = computeCardFraming(this.prefetch.getManifest(card.releaseId));
+    const mountUrl = `${WEB_STUDIO_ROUTES.mountPrefix}${card.releaseId}`;
+    const sandboxOrigin = buildSandboxOrigin(card.releaseId, this.origins);
+
+    let handle: PlayMountHandle;
+    try {
+      handle = await this.options.mountFactory.createMount({
+        card,
+        identity,
+        config,
+        mountUrl,
+        sandboxOrigin,
+        signal: mountAbort.signal,
+        framing,
+      });
+    } catch {
+      if (this.destroyed || !matchesMountIdentity(this.activeIdentity, identity)) {
+        return;
+      }
+      this.enterCardError("MOUNT_CREATE_FAILED", "Unable to launch this game.", true, "resource_error");
+      return;
+    }
+
+    // Stale mount rejection: if generation moved while createMount was awaiting, destroy immediately!
+    if (
+      this.destroyed ||
+      this.generation !== myGeneration ||
+      !matchesMountIdentity(this.activeIdentity, identity)
+    ) {
+      this.rejectedStaleCallbacks += 1;
+      handle.hardDestroy("swipe_commit");
+      return;
+    }
+
+    this.activeMountHandle = handle;
+    this.liveMountCount += 1;
+    this.maxObservedLiveMounts = Math.max(this.maxObservedLiveMounts, this.liveMountCount);
+    this.phase = "handshaking";
+
+    this.activeMountUnbindMessage = handle.onMessage((raw) => {
+      this.handleMountMessage(identity, raw);
+    });
+    this.activeMountUnbindError = handle.onTransportError((err) => {
+      if (this.destroyed || !matchesMountIdentity(this.activeIdentity, identity)) {
+        this.rejectedStaleCallbacks += 1;
+        return;
+      }
+      this.handleTransportFault(identity, err.code, err.recoverable, err.cause);
+    });
+
+    this.emit();
+  }
+
+  private async teardownActiveMount(cause: PlayTerminationCause): Promise<void> {
+    if (this.pendingTeardownPromise) {
+      await this.pendingTeardownPromise;
+    }
+    const handle = this.activeMountHandle;
+    const session = this.activeSession;
+    const identity = this.activeIdentity;
+
+    // Immediately detach active identity/session so no late callback can affect UI state.
+    this.activeMountHandle = null;
+    this.activeSession = null;
+    this.activeIdentity = null;
+    if (this.activeMountUnbindMessage) {
+      this.activeMountUnbindMessage();
+      this.activeMountUnbindMessage = null;
+    }
+    if (this.activeMountUnbindError) {
+      this.activeMountUnbindError();
+      this.activeMountUnbindError = null;
+    }
+
+    if (!handle || !session || !identity) {
+      return;
+    }
+
+    this.phase = "tearing_down";
+    handle.setRevealState(false, false);
+
+    const teardownPromise = new Promise<void>((resolve) => {
+      let settled = false;
+      let timer: unknown = null;
+      let unbindTempMessage: (() => void) | null = null;
+
+      const finish = (destroyCause: PlayTerminationCause, forced: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) {
+          this.clock.clearTimeout(timer);
+          timer = null;
+        }
+        if (unbindTempMessage) {
+          unbindTempMessage();
+          unbindTempMessage = null;
+        }
+        if (forced) {
+          this.forcedTeardowns += 1;
+        }
+        if (destroyCause === "rogue_audio") {
+          this.rogueAudioTeardowns += 1;
+        }
+        handle.hardDestroy(destroyCause);
+        this.liveMountCount = Math.max(0, this.liveMountCount - 1);
+        this.forceFinishPendingTeardown = null;
+        this.pendingTeardownPromise = null;
+        resolve();
+      };
+
+      this.forceFinishPendingTeardown = (overrideCause: PlayTerminationCause) => {
+        finish(overrideCause, true);
+      };
+
+      // Attach teardown response listener BEFORE sending mute/pause/teardown so fast or
+      // synchronous DISPOSED / rogue AUDIO_STATE responses are never missed.
+      unbindTempMessage = handle.onMessage((raw) => {
+        const envelope = session.acceptInbound(raw);
+        if (!envelope) return;
+        if (envelope.type === "DISPOSED") {
+          finish(cause, false);
+        } else if (envelope.type === "AUDIO_STATE" && envelope.payload.state === "audible") {
+          // Unruly game refused to mute during teardown: hard-destroy immediately!
+          finish("rogue_audio", true);
+        }
+      });
+
+      timer = this.clock.setTimeout(() => {
+        finish("teardown_timeout", true);
+      }, this.teardownTimeoutMs);
+
+      // Send polite mute -> pause -> teardown sequence to the old port.
+      handle.send(session.createOutbound("SET_MUTED", { muted: true }));
+      if (!settled) {
+        handle.send(session.createOutbound("PAUSE", {}));
+      }
+      if (!settled) {
+        handle.send(session.createOutbound("TEARDOWN", {}));
+      }
+    });
+
+    this.pendingTeardownPromise = teardownPromise;
+    await teardownPromise;
+  }
+
+  private hardDisposeActiveHandle(cause: PlayTerminationCause): void {
+    const handle = this.activeMountHandle;
+    this.activeMountHandle = null;
+    this.activeSession = null;
+    this.activeIdentity = null;
+    if (this.activeMountUnbindMessage) {
+      this.activeMountUnbindMessage();
+      this.activeMountUnbindMessage = null;
+    }
+    if (this.activeMountUnbindError) {
+      this.activeMountUnbindError();
+      this.activeMountUnbindError = null;
+    }
+    if (handle) {
+      handle.hardDestroy(cause);
+      this.liveMountCount = Math.max(0, this.liveMountCount - 1);
+    }
+  }
+
+  private handleMountMessage(expectedIdentity: PlayReleaseMountIdentity, raw: unknown): void {
+    if (
+      this.destroyed ||
+      !matchesMountIdentity(this.activeIdentity, expectedIdentity) ||
+      !this.activeSession ||
+      !this.activeMountHandle
+    ) {
+      this.rejectedStaleCallbacks += 1;
+      return;
+    }
+
+    const envelope = this.activeSession.acceptInbound(raw);
+    if (!envelope) {
+      this.rejectedStaleCallbacks += 1;
+      return;
+    }
+
+    const card = this.cards[this.currentIndex];
+    if (!card || card.releaseId !== expectedIdentity.releaseId) {
+      this.rejectedStaleCallbacks += 1;
+      return;
+    }
+
+    switch (envelope.type) {
+      case "HELLO": {
+        this.declarations = envelope.payload.declarations;
+        this.phase = "waiting_ready";
+        this.sendToActiveMount("READY", { challenge: this.activeSession.challenge }, envelope.requestId);
+        // Always start every newly mounted card strictly muted.
+        this.muteEnforced = true;
+        this.sendToActiveMount("SET_MUTED", { muted: true });
+        const boundedTimeout = Math.min(
+          this.bootTimeoutMs,
+          envelope.payload.declarations.lifecycle.timeoutMs,
+        );
+        this.startBootTimer(expectedIdentity, boundedTimeout);
+        this.emit();
+        return;
+      }
+
+      case "READY": {
+        if (this.phase === "handshaking" || this.phase === "booting") {
+          this.phase = "waiting_ready";
+          this.emit();
+        }
+        return;
+      }
+
+      case "FIRST_FRAME": {
+        this.firstFrameReceived = true;
+        this.maybeRevealLiveIframe();
+        this.emit();
+        return;
+      }
+
+      case "INPUT_READY": {
+        this.inputReadyReceived = true;
+        this.maybeRevealLiveIframe();
+        this.emit();
+        return;
+      }
+
+      case "STARTED": {
+        if (this.networkHealth.hidden || !this.windowFocused) {
+          this.muteEnforced = true;
+          this.sendToActiveMount("SET_MUTED", { muted: true });
+          this.sendToActiveMount("PAUSE", {});
+          return;
+        }
+        this.activeRoundId = envelope.payload.roundId;
+        this.mode = "play";
+        this.phase = "playing";
+        this.refreshPrefetchWindow();
+        this.activeMountHandle.setRevealState(this.iframeRevealed, true);
+
+        if (this.pendingReplayConfirmation) {
+          this.pendingReplayConfirmation = false;
+          this.telemetry.recordReplayConfirmed(card);
+        }
+        this.telemetry.startActivePlay(card);
+
+        if (this.audioPreferredUnmuted) {
+          this.muteEnforced = false;
+          this.sendToActiveMount("SET_MUTED", { muted: false });
+        } else {
+          this.muteEnforced = true;
+          this.sendToActiveMount("SET_MUTED", { muted: true });
+        }
+        this.emit();
+        return;
+      }
+
+      case "PAUSED": {
+        this.telemetry.pauseActivePlay();
+        if (this.phase === "playing" || this.phase === "paused") {
+          this.phase = "paused";
+        }
+        this.emit();
+        return;
+      }
+
+      case "RESUMED": {
+        if (this.networkHealth.hidden || !this.windowFocused) {
+          this.muteEnforced = true;
+          this.sendToActiveMount("SET_MUTED", { muted: true });
+          this.sendToActiveMount("PAUSE", {});
+          return;
+        }
+        this.mode = "play";
+        this.phase = "playing";
+        this.refreshPrefetchWindow();
+        this.activeMountHandle.setRevealState(this.iframeRevealed, true);
+        this.telemetry.startActivePlay(card);
+        if (this.audioPreferredUnmuted) {
+          this.muteEnforced = false;
+          this.sendToActiveMount("SET_MUTED", { muted: false });
+        }
+        this.emit();
+        return;
+      }
+
+      case "AUDIO_STATE": {
+        const reported = envelope.payload.state;
+        const mustBeSilent =
+          this.muteEnforced ||
+          this.networkHealth.hidden ||
+          !this.windowFocused ||
+          this.phase === "paused" ||
+          this.phase === "tearing_down";
+
+        if (reported === "audible" && mustBeSilent) {
+          // Unruly game emitted audible output while muted/hidden/paused: tear down immediately!
+          this.rogueAudioTeardowns += 1;
+          this.forcedTeardowns += 1;
+          this.handleTransportFault(
+            expectedIdentity,
+            "ROGUE_AUDIO",
+            false,
+            "rogue_audio",
+          );
+          return;
+        }
+
+        this.audioState = reported;
+        this.showAudioUnlockPill = reported === "blocked";
+        this.emit();
+        return;
+      }
+
+      case "REPLAYED": {
+        this.pendingReplayConfirmation = false;
+        this.activeRoundId = envelope.payload.roundId;
+        this.telemetry.recordReplayConfirmed(card);
+        if (!this.networkHealth.hidden && this.windowFocused) {
+          this.mode = "play";
+          this.phase = "playing";
+          this.refreshPrefetchWindow();
+          this.activeMountHandle.setRevealState(this.iframeRevealed, true);
+          this.telemetry.startActivePlay(card);
+        }
+        this.emit();
+        return;
+      }
+
+      case "GAME_OVER": {
+        this.activeRoundId = envelope.payload.roundId;
+        this.phase = "game_over";
+        this.mode = "browse";
+        this.telemetry.recordGameSignal(card, "game_over");
+        this.activeMountHandle.setRevealState(this.iframeRevealed, false);
+        this.refreshPrefetchWindow();
+        void this.flushTelemetry();
+        this.emit();
+        return;
+      }
+
+      case "ERROR": {
+        this.telemetry.recordGameSignal(card, "error");
+        void this.flushTelemetry();
+        this.handleTransportFault(
+          expectedIdentity,
+          envelope.payload.code,
+          envelope.payload.recoverable,
+          "resource_error",
+        );
+        return;
+      }
+
+      case "CONTEXT_LOST": {
+        this.telemetry.recordGameSignal(card, "context_lost");
+        this.networkHealth = {
+          ...this.networkHealth,
+          contextLostCount: this.networkHealth.contextLostCount + 1,
+        };
+        this.prefetch.abortAll();
+        void this.flushTelemetry();
+        this.handleContextLost(expectedIdentity, envelope.payload.recoverable);
+        return;
+      }
+
+      case "DISPOSED": {
+        this.hardDisposeActiveHandle("user_exit");
+        this.enterCardError("GAME_DISPOSED", "Game closed unexpectedly.", true, "resource_error");
+        return;
+      }
+
+      default:
+        return;
+    }
+  }
+
+  private maybeRevealLiveIframe(): void {
+    if (this.iframeRevealed) return;
+    if (!this.firstFrameReceived || !this.inputReadyReceived) return;
+    this.clearBootTimer();
+    this.iframeRevealed = true;
+    this.retryCountsByRelease.delete(this.activeIdentity?.releaseId ?? "");
+    if (this.phase !== "playing" && this.phase !== "paused" && this.phase !== "game_over") {
+      this.phase = "revealed";
+    }
+    this.activeMountHandle?.setRevealState(true, this.mode === "play");
+
+    if (this.pendingColdRestartStart) {
+      this.pendingColdRestartStart = false;
+      this.enterPlay();
+    }
+  }
+
+  private handleContextLost(identity: PlayReleaseMountIdentity, recoverable: boolean): void {
+    if (!matchesMountIdentity(this.activeIdentity, identity)) return;
+    this.clearBootTimer();
+    this.mode = "browse";
+    this.muteEnforced = true;
+    this.iframeRevealed = false;
+    this.hardDisposeActiveHandle("context_lost");
+
+    const recoveries = this.contextLostRecoveriesByRelease.get(identity.releaseId) ?? 0;
+    if (recoverable && recoveries < 1) {
+      this.contextLostRecoveriesByRelease.set(identity.releaseId, recoveries + 1);
+      this.phase = "context_lost";
+      this.emit();
+      void this.activateCardAt(this.currentIndex, "context_lost");
+      return;
+    }
+
+    this.phase = "context_lost";
+    this.activeError = {
+      code: "CONTEXT_LOST",
+      message: "Graphics context was lost on this device.",
+      recoverable: false,
+      cause: "context_lost",
+      retryCount: recoveries,
+    };
+    this.refreshPrefetchWindow();
+    this.emit();
+  }
+
+  private handleTransportFault(
+    identity: PlayReleaseMountIdentity,
+    code: string,
+    recoverable: boolean,
+    cause: PlayTerminationCause,
+  ): void {
+    if (!matchesMountIdentity(this.activeIdentity, identity)) return;
+    this.clearBootTimer();
+    this.telemetry.stopActivePlay();
+    this.mode = "browse";
+    this.muteEnforced = true;
+    this.audioState = "muted";
+    this.showAudioUnlockPill = false;
+    this.iframeRevealed = false;
+    this.hardDisposeActiveHandle(cause);
+
+    const message =
+      cause === "rogue_audio"
+        ? "Game stopped because it ignored mute control."
+        : cause === "load_timeout"
+          ? "This game took too long to start."
+          : "This game encountered an error.";
+    this.enterCardError(code, message, recoverable, cause);
+  }
+
+  private enterCardError(
+    code: string,
+    message: string,
+    recoverable: boolean,
+    cause: PlayTerminationCause,
+  ): void {
+    const releaseId = this.cards[this.currentIndex]?.releaseId ?? "";
+    const retryCount = (this.retryCountsByRelease.get(releaseId) ?? 0) + 1;
+    if (releaseId) {
+      this.retryCountsByRelease.set(releaseId, retryCount);
+    }
+    this.phase = cause === "context_lost" ? "context_lost" : "error";
+    this.mode = "browse";
+    this.iframeRevealed = false;
+    this.activeError = {
+      code,
+      message,
+      recoverable: recoverable && retryCount <= this.maxRetriesPerRelease,
+      cause,
+      retryCount,
+    };
+    this.refreshPrefetchWindow();
+    this.emit();
+  }
+
+  private startBootTimer(identity: PlayReleaseMountIdentity, timeoutMs: number): void {
+    this.clearBootTimer();
+    this.bootTimer = this.clock.setTimeout(() => {
+      this.bootTimer = null;
+      if (this.destroyed || !matchesMountIdentity(this.activeIdentity, identity)) {
+        return;
+      }
+      if (!this.iframeRevealed) {
+        this.forcedTeardowns += 1;
+        this.handleTransportFault(identity, "BOOT_TIMEOUT", true, "load_timeout");
+      }
+    }, timeoutMs);
+  }
+
+  private clearBootTimer(): void {
+    if (this.bootTimer !== null) {
+      this.clock.clearTimeout(this.bootTimer);
+      this.bootTimer = null;
+    }
+  }
+
+  private sendToActiveMount<T extends VoxaPlayMessageType>(
+    type: T,
+    payload: PayloadForMessageType<T>,
+    requestId?: string,
+  ): boolean {
+    if (!this.activeMountHandle || !this.activeSession) return false;
+    const envelope = this.activeSession.createOutbound(type, payload, requestId);
+    return this.activeMountHandle.send(envelope);
+  }
+
+  private async fetchFeedPage(
+    cursor: PlayFeedCursor | null,
+    resumeReleaseId?: string,
+  ): Promise<PlayFeedPage> {
+    this.feedFetchAbort?.abort();
+    const controller = new AbortController();
+    this.feedFetchAbort = controller;
+    const rawPage = await this.options.client.fetchFeed({
+      profile: this.deviceProfile,
+      cursor,
+      signal: controller.signal,
+      ...(resumeReleaseId !== undefined ? { resumeReleaseId } : {}),
+    });
+    return PlayFeedPageSchema.parse(rawPage);
+  }
+
+  private ingestFeedPage(page: PlayFeedPage, replace: boolean): number {
+    this.batchId = page.batchId;
+    this.catalogRevision = page.catalogRevision;
+    this.nextCursor = page.nextCursor;
+    this.hasMore = page.nextCursor !== null;
+    this.telemetry.setBatchId(page.batchId);
+
+    if (replace) {
+      this.cards = [];
+    }
+
+    const existingProjects = new Set(this.cards.map((c) => c.projectIdentity));
+    const newlyAccepted: PlayFeedCard[] = [];
+    for (const card of page.cards) {
+      if (existingProjects.has(card.projectIdentity)) continue;
+      if (!replace && this.telemetry.isProjectQueued(card.projectIdentity)) continue;
+      existingProjects.add(card.projectIdentity);
+      newlyAccepted.push(card);
+    }
+
+    if (newlyAccepted.length > 0) {
+      this.cards = [...this.cards, ...newlyAccepted];
+      this.telemetry.registerQueuedCards(newlyAccepted);
+    }
+    return newlyAccepted.length;
+  }
+
+  private computeVirtualWindow(): PlayVirtualizedSlot[] {
+    if (this.cards.length === 0) return [];
+    const offsets = this.swipeDirection === 1 ? [-1, 0, 1, 2] : [-2, -1, 0, 1];
+    const slots: PlayVirtualizedSlot[] = [];
+    for (const offset of offsets) {
+      const idx = this.currentIndex + offset;
+      const card = this.cards[idx];
+      if (!card) continue;
+      slots.push({
+        index: idx,
+        relativeOffset: offset,
+        card,
+        posterUrl: buildPortalCoverUrl(card.releaseId, card.poster, this.origins),
+        framing: computeCardFraming(this.prefetch.getManifest(card.releaseId)),
+        isActive: idx === this.currentIndex,
+      });
+    }
+    return slots;
+  }
+
+  private refreshPrefetchWindow(): void {
+    const isPlaying = this.mode === "play" || this.phase === "playing";
+    this.prefetch.updateWindow({
+      cards: this.cards,
+      currentIndex: this.currentIndex,
+      swipeDirection: this.swipeDirection,
+      isPlaying,
+      health: this.networkHealth,
+    });
+  }
+
+  private maybeTriggerNextPageFetch(): void {
+    const isPlaying = this.mode === "play" || this.phase === "playing";
+    const shouldFetch = this.prefetch.shouldFetchNextPage({
+      cardsLength: this.cards.length,
+      currentIndex: this.currentIndex,
+      hasMore: this.hasMore,
+      loadingNextPage: this.loadingNextPage,
+      isPlaying,
+      hidden: this.networkHealth.hidden,
+    });
+    if (shouldFetch) {
+      void this.fetchNextPage();
+    }
+  }
+
+  private persistCheckpoint(): void {
+    const card = this.cards[this.currentIndex];
+    if (!card) return;
+    saveRecoveryCheckpoint(this.options.storage, {
+      version: 1,
+      releaseId: card.releaseId,
+      projectIdentity: card.projectIdentity,
+      cursor: this.lastRequestCursor ?? this.nextCursor,
+      batchId: this.batchId,
+      catalogRevision: this.catalogRevision,
+      index: this.currentIndex,
+      generation: Math.max(1, this.generation),
+      audioPreferredUnmuted: this.audioPreferredUnmuted,
+      seenProjectIds: this.telemetry.getSeenProjectIds(),
+      updatedAtMs: this.clock.now(),
+    });
+  }
+
+  private setShareFeedback(message: string): void {
+    this.shareFeedback = message;
+    if (this.shareFeedbackTimer !== null) {
+      this.clock.clearTimeout(this.shareFeedbackTimer);
+    }
+    this.shareFeedbackTimer = this.clock.setTimeout(() => {
+      this.shareFeedbackTimer = null;
+      this.shareFeedback = null;
+      this.emit();
+    }, 2200);
+    this.emit();
+  }
+
+  private emit(): void {
+    if (this.destroyed) return;
+    const snapshot = this.getState();
+    for (const listener of [...this.listeners]) {
+      listener(snapshot);
+    }
+  }
+}

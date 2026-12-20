@@ -1,0 +1,164 @@
+import {
+  StudioAccountSchema, StudioLedgerEntrySchema, StudioOperationSchema, isValidSha256Hex,
+  type StudioAccount, type StudioLedgerEntry, type StudioOperation,
+} from "@pressmake/cloud-contract";
+import { generateOpaqueId } from "../auth/pkce.js";
+import { atomic, event, id, parse, record, requireStudio, sql, StudioError, type StudioContext } from "./core.js";
+import { activeLease, leasedJob, leaseArgs, type StudioLease } from "./leases.js";
+
+export async function account(ctx: StudioContext, accountId: string) {
+  const row = await sql(ctx, "SELECT * FROM studio_accounts WHERE tenant_id=? AND account_id=?",
+    ctx.ownerId, accountId).first();
+  requireStudio(row, "PROJECT_FORBIDDEN", 404);
+  return StudioAccountSchema.parse(record(row));
+}
+
+// Provisioning is a server operation. Repeating it cannot top up an account.
+export async function openAccount(ctx: StudioContext, unit: string, available: number) {
+  const a = parse(StudioAccountSchema, {accountId: generateOpaqueId("account"),
+    tenantId: ctx.ownerId, unit, available, reserved: 0, version: 0});
+  await sql(ctx, `INSERT INTO studio_accounts(account_id,tenant_id,unit,available,reserved)
+    SELECT ?,id,?,?,0 FROM users WHERE id=? AND suspended_at IS NULL
+    ON CONFLICT(tenant_id,unit) DO NOTHING`, a.accountId, unit, available, ctx.ownerId).run();
+  const row = await sql(ctx, "SELECT * FROM studio_accounts WHERE tenant_id=? AND unit=?", ctx.ownerId, unit).first();
+  requireStudio(row, "PROJECT_FORBIDDEN", 404);
+  return StudioAccountSchema.parse(record(row));
+}
+
+export async function ledger(ctx: StudioContext, accountId: string) {
+  await account(ctx, accountId);
+  const rows = await sql(ctx, `SELECT l.* FROM studio_ledger l JOIN studio_accounts a USING(account_id)
+    WHERE a.tenant_id=? AND l.account_id=? ORDER BY l.created_at DESC,l.event_key DESC LIMIT 100`,
+    ctx.ownerId, accountId).all();
+  return rows.results.map(r => StudioLedgerEntrySchema.parse(record(r)));
+}
+
+async function lookup(ctx: StudioContext, operationId: string) {
+  const row = await sql(ctx, `SELECT o.* FROM studio_operations o JOIN studio_accounts a USING(account_id)
+    JOIN studio_jobs j ON j.job_id=o.job_id AND j.user_id=a.tenant_id WHERE o.operation_id=? AND a.tenant_id=?`,
+    id(operationId), ctx.ownerId).first();
+  return row ? StudioOperationSchema.parse(record(row)) : null;
+}
+
+export async function operation(ctx: StudioContext, operationId: string) {
+  const row = await lookup(ctx, operationId);
+  requireStudio(row, "PROJECT_FORBIDDEN", 404);
+  return row;
+}
+
+function entries(ctx: StudioContext, a: StudioAccount, o: StudioOperation, kind: StudioLedgerEntry["kind"],
+  amount: number) {
+  const reserve = kind === "reserve";
+  const available = reserve ? -o.reserved : o.reserved - amount;
+  const frozen = reserve ? o.reserved : -o.reserved;
+  // Account mutation is conditional even after a successful operation insert.
+  // A concurrent insufficient balance must roll back the entire batch.
+  return [
+    sql(ctx, `UPDATE studio_accounts SET available=available+?,reserved=reserved+?,version=version+1
+      WHERE account_id=? AND tenant_id=? AND available+? BETWEEN 0 AND 9007199254740991
+      AND reserved+? BETWEEN 0 AND 9007199254740991`,
+      available, frozen, a.accountId, ctx.ownerId, available, frozen),
+    sql(ctx, `INSERT INTO studio_ledger(event_key,account_id,operation_id,kind,available_delta,reserved_delta,created_at)
+      SELECT ?,account_id,?,?,?,?,? FROM studio_accounts WHERE account_id=? AND tenant_id=?`,
+      generateOpaqueId("entry"), o.operationId, kind, available, frozen, ctx.now().toISOString(), a.accountId, ctx.ownerId),
+    event(ctx, o.jobId, reserve ? "usage" : "settlement", {
+      operationId: o.operationId, ...reserve ? {} : {usage: {unit: a.unit, amount}},
+    }),
+  ];
+}
+
+type Reservation = Pick<StudioOperation, "operationId" | "accountId" | "provider" | "model" | "effort"
+  | "requestDigest" | "reserved">;
+
+export async function reserve(ctx: StudioContext, lease: StudioLease, request: Reservation) {
+  const o = parse(StudioOperationSchema, {...request, jobId: lease.jobId, externalJobId: null,
+    status: "reserved", actual: null, receiptDigest: null});
+  function replay(prior: StudioOperation) {
+    requireStudio(prior.jobId === o.jobId && prior.accountId === o.accountId && prior.provider === o.provider
+      && prior.model === o.model && prior.effort === o.effort && prior.requestDigest === o.requestDigest
+      && prior.reserved === o.reserved, "OPERATION_CONFLICT", 409);
+    return prior;
+  }
+  const prior = await lookup(ctx, o.operationId);
+  if (prior) return replay(prior);
+  await leasedJob(ctx, lease);
+  const a = await account(ctx, o.accountId);
+  try {
+    await atomic(ctx, "BUDGET_EXCEEDED",
+      sql(ctx, `INSERT INTO studio_operations(operation_id,account_id,job_id,provider,model,effort,
+        request_digest,reserved,status) SELECT ?,?,job_id,?,?,?,?,?,'reserved' FROM studio_jobs WHERE ` + activeLease,
+        o.operationId, o.accountId, o.provider, o.model, o.effort, o.requestDigest, o.reserved, ...leaseArgs(ctx, lease)),
+      ...entries(ctx, a, o, "reserve", o.reserved));
+    return o;
+  } catch (error) {
+    const existing = await lookup(ctx, o.operationId);
+    if (existing) return replay(existing);
+    await leasedJob(ctx, lease);
+    if (error instanceof StudioError && (await account(ctx, o.accountId)).available >= o.reserved)
+      throw new StudioError("OPERATION_CONFLICT");
+    throw error;
+  }
+}
+
+// Exactly one transition authorizes an upstream send. A timeout after this
+// point can only lead to lookup/reconciliation, never a second send.
+export async function beginSubmission(ctx: StudioContext, lease: StudioLease, operationId: string) {
+  const o = await operation(ctx, operationId);
+  requireStudio(o.jobId === lease.jobId, "OPERATION_CONFLICT", 409);
+  await atomic(ctx, "RECONCILIATION_REQUIRED",
+    sql(ctx, `UPDATE studio_operations SET status='submitted' WHERE operation_id=? AND status='reserved'
+      AND account_id IN (SELECT account_id FROM studio_accounts WHERE tenant_id=?)
+      AND job_id IN (SELECT job_id FROM studio_jobs WHERE ${activeLease})`,
+      operationId, ctx.ownerId, ...leaseArgs(ctx, lease)));
+}
+
+export async function pendingReconciliation(ctx: StudioContext, operationId: string, externalJobId?: string) {
+  const o = await operation(ctx, operationId);
+  const external = externalJobId === undefined ? o.externalJobId : id(externalJobId);
+  if (o.status === "reconciling" && external === o.externalJobId) return o;
+  await atomic(ctx, "OPERATION_CONFLICT",
+    sql(ctx, `UPDATE studio_operations SET status='reconciling',external_job_id=?
+      WHERE operation_id=? AND status IN ('reserved','submitted','reconciling')
+        AND (external_job_id IS NULL OR external_job_id=?)
+        AND account_id IN (SELECT account_id FROM studio_accounts WHERE tenant_id=?)`,
+      external, operationId, external, ctx.ownerId),
+    event(ctx, o.jobId, "usage", {operationId, errorCode: "RECONCILIATION_REQUIRED"}));
+  return operation(ctx, operationId);
+}
+
+type Outcome = {actual: number; receiptDigest: string} | {refund: true; receiptDigest: string};
+
+// A trusted provider lookup may finish after expiry or cancellation. Keep this
+// transaction independent of lease ownership and all revision pointers.
+export async function reconcile(ctx: StudioContext, operationId: string, outcome: Outcome) {
+  const o = await operation(ctx, operationId);
+  const refund = "refund" in outcome;
+  const actual = refund ? 0 : outcome.actual;
+  const status = refund ? "refunded" : "settled";
+  requireStudio(Number.isSafeInteger(actual) && actual >= 0 && isValidSha256Hex(outcome.receiptDigest));
+  const replay = (prior: StudioOperation) => {
+    requireStudio(prior.status === status && prior.actual === actual && prior.receiptDigest === outcome.receiptDigest,
+      "OPERATION_CONFLICT", 409);
+    return prior;
+  };
+  if (o.status === "settled" || o.status === "refunded") return replay(o);
+  const a = await account(ctx, o.accountId);
+  try {
+    await atomic(ctx, "BUDGET_EXCEEDED",
+      sql(ctx, `UPDATE studio_operations SET actual=?,receipt_digest=?,status=?
+        WHERE operation_id=? AND status IN ('reserved','submitted','reconciling')
+        AND account_id IN (SELECT account_id FROM studio_accounts WHERE tenant_id=?)`,
+        actual, outcome.receiptDigest, status, operationId, ctx.ownerId),
+      ...entries(ctx, a, o, refund ? "refund" : "settle", actual));
+  } catch (error) {
+    const previous = await operation(ctx, operationId);
+    if (previous.status === "settled" || previous.status === "refunded") return replay(previous);
+    throw error;
+  }
+  return operation(ctx, operationId);
+}
+
+export const settle = (ctx: StudioContext, operationId: string, actual: number, receiptDigest: string) =>
+  reconcile(ctx, operationId, {actual, receiptDigest});
+export const refund = (ctx: StudioContext, operationId: string, receiptDigest: string) =>
+  reconcile(ctx, operationId, {refund: true, receiptDigest});

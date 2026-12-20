@@ -5,6 +5,8 @@
 
 import { featureRequest } from "../feature-routes.js";
 import { handlePlayApi } from "../play/index.js";
+import { publish } from "../studio/publication.js";
+import { supervisor } from "../studio/supervisor.js";
 import { handleStudioApi } from "../studio/index.js";
 import {
   WEB_STUDIO_ROUTES,
@@ -106,6 +108,9 @@ export async function handleApiRequest(params: {
   }
 
   if (config.studioEnabled && pathname.startsWith(WEB_STUDIO_ROUTES.studioApi + "/")) {
+    if (method === "POST" && pathname === WEB_STUDIO_ROUTES.studioApi + "/publish") return publish(params);
+    const prefix = WEB_STUDIO_ROUTES.studioApi + "/supervisor/";
+    if (pathname.startsWith(prefix)) return supervisor(featureRequest(params), env, pathname.slice(prefix.length));
     return handleStudioApi(featureRequest(params));
   }
   if (config.playFeedEnabled && pathname.startsWith(WEB_STUDIO_ROUTES.playApi + "/")) {
@@ -257,7 +262,7 @@ export async function handleApiRequest(params: {
           return handleGetReleasePlay({ request, releaseId, config, repo, now });
         }
         if (method === "PATCH") {
-          return handleUpdateAuthorRelease({ request, releaseId, config, deps, repo, r2 });
+          return handleUpdateAuthorRelease({ request, releaseId, env, config, deps, repo, r2 });
         }
         if (method === "DELETE") {
           return handleUnpublishAuthorRelease({ request, releaseId, config, deps, repo, r2 });

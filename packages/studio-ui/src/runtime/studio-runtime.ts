@@ -1,0 +1,1523 @@
+import type {
+  CloudOriginConfigInput,
+  ModelAdapterCapabilities,
+  PlayMountConfig,
+  StudioBuild,
+  StudioForkResponse,
+  StudioJob,
+  StudioProject,
+  StudioRevision,
+} from "@pressmake/cloud-contract";
+import { resolvePromptStart } from "@pressmake/protocol";
+import {
+  StudioProgressSchema,
+  type StudioModelChoice,
+  type StudioProgress,
+  type StudioStart,
+} from "@pressmake/protocol/studio";
+type StudioJobStatus = StudioJob["status"];
+import type { StudioTransport } from "../transport.js";
+import type { RemixProvenanceInfo } from "./cloud-transport.js";
+import {
+  evaluatePairedComparison,
+  type PairedActionComparisonState,
+  type ReplayComparisonSide,
+} from "./comparison.js";
+import {
+  DeviceDiagnosticController,
+  type DiagnosticHookState,
+} from "./device-diagnostics.js";
+import {
+  DEFAULT_STUDIO_MODEL_CHOICE,
+  validateModelChoiceSelection,
+  type StudioProvider,
+} from "./model-policy.js";
+import { extractOriginFromPreviewUrl } from "./origin-guard.js";
+import {
+  deriveInstantStudioTitle,
+  sanitizeUserFacingText,
+  validateEditableTitle,
+} from "./title-and-sanitize.js";
+
+export type StudioOriginKind = "blank" | "template" | "remix";
+export type StageInteractionMode = "idle" | "playing" | "paused" | "comparing";
+export type ProgressStreamMode = "idle" | "sse" | "reconnecting" | "snapshot_fallback";
+export type RemixForkStatus = "none" | "ready" | "forking" | "forked" | "unavailable" | "failed";
+
+export interface StudioRevisionRecord {
+  readonly revision: number;
+  readonly parentRevision: number | null;
+  readonly jobId: string;
+  readonly sourceManifestDigest?: string;
+  readonly buildId?: string;
+  readonly artifactDigest?: string;
+  readonly summary: string;
+  readonly createdAt: string;
+}
+
+export interface ActivePreviewState {
+  readonly build: StudioBuild;
+  readonly mount: PlayMountConfig;
+  readonly url: string;
+  readonly origin: string;
+  readonly originKind: "desktop_local" | "cloud_private_preview";
+  readonly expiresAt: string;
+  readonly revision: number;
+}
+
+export interface PendingPreviewCandidate {
+  readonly buildId: string;
+  readonly revision: number;
+  readonly readyAt: string;
+  readonly reason: "user_playing";
+}
+
+export interface StudioChatMessage {
+  readonly id: string;
+  readonly role: "user" | "assistant" | "system";
+  readonly text: string;
+  readonly createdAt: string;
+  readonly revision?: number;
+  readonly jobId?: string;
+}
+
+export interface StudioTechnicalLogEntry {
+  readonly id: string;
+  readonly at: string;
+  readonly jobId: string;
+  readonly seq: number;
+  readonly type: "snapshot" | "event" | "transport";
+  readonly stage: string;
+  readonly status: StudioJobStatus | "info" | "warning";
+  readonly detail: string;
+  readonly operationId?: string;
+}
+
+export interface ActiveJobState {
+  readonly jobId: string;
+  readonly commandId: string;
+  readonly kind: StudioJob["kind"];
+  readonly status: StudioJobStatus;
+  readonly stage: string;
+  readonly lastSeq: number;
+  readonly streamMode: ProgressStreamMode;
+  readonly revision?: number;
+  readonly buildId?: string;
+  readonly operationId?: string;
+  readonly errorCode?: string;
+  readonly startedAt: string;
+  readonly updatedAt: string;
+}
+
+export interface StudioRuntimeNotice {
+  readonly kind: "info" | "warning" | "error";
+  readonly code: string;
+  readonly message: string;
+  readonly at: string;
+}
+
+export interface StudioRuntimeSnapshot {
+  readonly mode: StudioTransport["mode"];
+  readonly projectId: string | null;
+  readonly engine: "phaser-2d" | "three-3d";
+  readonly title: string;
+  readonly titleSource: "default" | "auto" | "manual";
+  readonly originKind: StudioOriginKind | null;
+
+  // Five distinct identity pointers: never collapsed into a single "latest" value.
+  readonly originalRevision: number | null;
+  readonly draftRevision: number | null;
+  readonly bestRevisionId: number | null;
+  readonly activePreviewBuildId: string | null;
+  readonly publishedReleaseId: string | null;
+  readonly publishedRevision: number | null;
+  readonly publishedShareUrl: string | null;
+
+  readonly revisions: Readonly<Record<number, StudioRevisionRecord>>;
+  readonly activePreview: ActivePreviewState | null;
+  readonly pendingPreview: PendingPreviewCandidate | null;
+  readonly stageInteraction: StageInteractionMode;
+  readonly userInputActive: boolean;
+  readonly documentVisible: boolean;
+  readonly diagnosticState: DiagnosticHookState;
+
+  readonly modelChoice: StudioModelChoice;
+  readonly activeJob: ActiveJobState | null;
+  readonly usageByUnit: Readonly<Record<string, number>>;
+  readonly messages: readonly StudioChatMessage[];
+  readonly technicalLogs: readonly StudioTechnicalLogEntry[];
+  readonly logsExpanded: boolean;
+
+  readonly remixProvenance: RemixProvenanceInfo | null;
+  readonly remixForkStatus: RemixForkStatus;
+  readonly comparison: PairedActionComparisonState | null;
+  readonly notice: StudioRuntimeNotice | null;
+}
+
+export interface StudioPublishInput {
+  readonly projectId: string;
+  readonly revision: number;
+  readonly buildId: string | null;
+  readonly title: string;
+}
+
+export interface StudioPublishResult {
+  readonly releaseId: string;
+  readonly shareUrl: string;
+  readonly revision: number;
+}
+
+export interface StudioRuntimeOptions {
+  readonly transport: StudioTransport;
+  readonly initialEngine?: "phaser-2d" | "three-3d";
+  readonly initialModelChoice?: StudioModelChoice;
+  readonly adapters?: readonly ModelAdapterCapabilities[];
+  readonly permittedProviders?: readonly StudioProvider[];
+  readonly originConfig?: CloudOriginConfigInput;
+  readonly fetchProgressSnapshot?: (jobId: string, signal: AbortSignal) => Promise<StudioProgress>;
+  readonly onPublish?: (input: StudioPublishInput, signal: AbortSignal) => Promise<StudioPublishResult>;
+  readonly now?: () => number;
+  readonly generateId?: (prefix: string) => string;
+  readonly reconnectDelayMs?: number;
+  readonly maxReconnectAttempts?: number;
+  readonly userInputGraceMs?: number;
+}
+
+const TERMINAL_STATUSES = new Set<StudioJobStatus>(["succeeded", "failed", "cancelled"]);
+
+function createDefaultIdGenerator(): (prefix: string) => string {
+  let seq = 0;
+  return (prefix: string) => {
+    seq += 1;
+    const rand = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().replace(/-/g, "").slice(0, 12)
+      : Math.random().toString(36).slice(2, 14);
+    return `${prefix}_${seq}_${rand}`;
+  };
+}
+
+function isCursorPrunedError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const rec = error as Record<string, unknown>;
+  if (rec.status === 410 || rec.code === "CURSOR_PRUNED") return true;
+  if (typeof rec.message === "string" && /pruned|expired.*cursor|410/i.test(rec.message)) return true;
+  return false;
+}
+
+function resolveCloudEngineForPrompt(
+  prompt: string,
+  explicitEngine?: "phaser-2d" | "three-3d",
+): "phaser-2d" | "three-3d" {
+  if (explicitEngine) return explicitEngine;
+  const decision = resolvePromptStart(prompt);
+  return decision.engineId === "phaser-2d" ? "phaser-2d" : "three-3d";
+}
+
+function delay(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export class StudioRuntimeController {
+  readonly diagnostics: DeviceDiagnosticController;
+
+  private state: StudioRuntimeSnapshot;
+  private listeners = new Set<(snapshot: StudioRuntimeSnapshot) => void>();
+  private readonly now: () => number;
+  private readonly generateId: (prefix: string) => string;
+  private readonly reconnectDelayMs: number;
+  private readonly maxReconnectAttempts: number;
+  private readonly userInputGraceMs: number;
+  private lastUserInputAtMs = -Infinity;
+  private streamAbort: AbortController | null = null;
+  private streamGeneration = 0;
+  private previewGeneration = 0;
+  private remixCommandId: string | null = null;
+  private remixForkPromise: Promise<StudioForkResponse> | null = null;
+  private seenUsageKeys = new Set<string>();
+  private disposed = false;
+
+  constructor(private readonly options: StudioRuntimeOptions) {
+    this.now = options.now ?? (() => Date.now());
+    this.generateId = options.generateId ?? createDefaultIdGenerator();
+    this.reconnectDelayMs = Math.max(0, options.reconnectDelayMs ?? 120);
+    this.maxReconnectAttempts = Math.max(1, options.maxReconnectAttempts ?? 3);
+    this.userInputGraceMs = Math.max(0, options.userInputGraceMs ?? 1500);
+
+    this.diagnostics = new DeviceDiagnosticController({
+      transport: options.transport,
+      ...(options.originConfig ? { originConfig: options.originConfig } : {}),
+      now: this.now,
+      userInputCooldownMs: this.userInputGraceMs,
+      onStateChange: (diagnosticState) => {
+        if (!this.disposed) {
+          this.update({ diagnosticState });
+        }
+      },
+    });
+
+    this.state = {
+      mode: options.transport.mode,
+      projectId: null,
+      engine: options.initialEngine ?? "phaser-2d",
+      title: "Untitled Game",
+      titleSource: "default",
+      originKind: null,
+      originalRevision: null,
+      draftRevision: null,
+      bestRevisionId: null,
+      activePreviewBuildId: null,
+      publishedReleaseId: null,
+      publishedRevision: null,
+      publishedShareUrl: null,
+      revisions: {},
+      activePreview: null,
+      pendingPreview: null,
+      stageInteraction: "idle",
+      userInputActive: false,
+      documentVisible: true,
+      diagnosticState: this.diagnostics.getState(),
+      modelChoice: options.initialModelChoice ?? DEFAULT_STUDIO_MODEL_CHOICE,
+      activeJob: null,
+      usageByUnit: {},
+      messages: [],
+      technicalLogs: [],
+      logsExpanded: false,
+      remixProvenance: null,
+      remixForkStatus: "none",
+      comparison: null,
+      notice: null,
+    };
+  }
+
+  getSnapshot(): StudioRuntimeSnapshot {
+    return this.state;
+  }
+
+  subscribe(listener: (snapshot: StudioRuntimeSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private isoNow(): string {
+    return new Date(this.now()).toISOString();
+  }
+
+  private update(patch: Partial<StudioRuntimeSnapshot>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) {
+      listener(this.state);
+    }
+  }
+
+  private appendMessage(
+    role: StudioChatMessage["role"],
+    rawText: string,
+    extra?: { revision?: number; jobId?: string },
+  ): void {
+    const text = role === "user" ? rawText.trim() : sanitizeUserFacingText(rawText);
+    if (!text) return;
+    const entry: StudioChatMessage = {
+      id: this.generateId("msg"),
+      role,
+      text,
+      createdAt: this.isoNow(),
+      ...(extra?.revision !== undefined ? { revision: extra.revision } : {}),
+      ...(extra?.jobId !== undefined ? { jobId: extra.jobId } : {}),
+    };
+    this.update({ messages: [...this.state.messages, entry] });
+  }
+
+  private appendTechnicalLog(entry: Omit<StudioTechnicalLogEntry, "id">): void {
+    const next: StudioTechnicalLogEntry = {
+      id: this.generateId("log"),
+      ...entry,
+    };
+    const logs = [...this.state.technicalLogs, next].slice(-250);
+    this.update({ technicalLogs: logs });
+  }
+
+  private setNotice(kind: StudioRuntimeNotice["kind"], code: string, rawMessage: string): void {
+    this.update({
+      notice: {
+        kind,
+        code,
+        message: sanitizeUserFacingText(rawMessage),
+        at: this.isoNow(),
+      },
+    });
+  }
+
+  clearNotice(): void {
+    if (this.state.notice) this.update({ notice: null });
+  }
+
+  setTechnicalLogsExpanded(expanded: boolean): void {
+    if (this.state.logsExpanded === expanded) return;
+    this.update({ logsExpanded: expanded });
+  }
+
+  toggleTechnicalLogs(): void {
+    this.setTechnicalLogsExpanded(!this.state.logsExpanded);
+  }
+
+  renameTitle(rawTitle: string): { readonly ok: true; readonly title: string } | { readonly ok: false; readonly code: string } {
+    const checked = validateEditableTitle(rawTitle);
+    if (!checked.ok) {
+      return { ok: false, code: checked.code };
+    }
+    this.update({ title: checked.title, titleSource: "manual" });
+    return { ok: true, title: checked.title };
+  }
+
+  setModelChoice(choice: StudioModelChoice): { readonly ok: true } | { readonly ok: false; readonly code: string; readonly reason: string } {
+    const check = validateModelChoiceSelection(choice, {
+      ...(this.options.adapters ? { adapters: this.options.adapters } : {}),
+      ...(this.options.permittedProviders ? { permittedProviders: this.options.permittedProviders } : {}),
+      requireCloudChannel: this.state.mode === "cloud",
+    });
+    if (!check.ok) {
+      this.setNotice("warning", check.code, check.reason);
+      return { ok: false, code: check.code, reason: check.reason };
+    }
+    this.update({ modelChoice: check.choice, notice: null });
+    return { ok: true };
+  }
+
+  isUserActivelyPlaying(): boolean {
+    if (this.state.stageInteraction === "playing") return true;
+    return this.now() - this.lastUserInputAtMs < this.userInputGraceMs;
+  }
+
+  setStageInteraction(mode: StageInteractionMode): void {
+    const userInputActive = mode === "playing" || this.now() - this.lastUserInputAtMs < this.userInputGraceMs;
+    if (mode === "playing") {
+      this.diagnostics.notifyUserInput();
+    } else if (mode === "idle" || mode === "paused") {
+      this.diagnostics.resumeIfIdle();
+    }
+    this.update({
+      stageInteraction: mode,
+      userInputActive,
+      diagnosticState: this.diagnostics.getState(),
+    });
+  }
+
+  notifyUserInput(): void {
+    this.lastUserInputAtMs = this.now();
+    this.diagnostics.notifyUserInput();
+    this.update({
+      userInputActive: true,
+      stageInteraction: this.state.activePreview ? "playing" : this.state.stageInteraction,
+      diagnosticState: this.diagnostics.getState(),
+    });
+  }
+
+  setDocumentVisible(visible: boolean): void {
+    this.diagnostics.setForeground(visible);
+    this.update({
+      documentVisible: visible,
+      diagnosticState: this.diagnostics.getState(),
+    });
+  }
+
+  private assertModelChoiceValid(override?: StudioModelChoice): StudioModelChoice {
+    const choice = override ?? this.state.modelChoice;
+    const checked = validateModelChoiceSelection(choice, {
+      ...(this.options.adapters ? { adapters: this.options.adapters } : {}),
+      ...(this.options.permittedProviders ? { permittedProviders: this.options.permittedProviders } : {}),
+      requireCloudChannel: this.state.mode === "cloud",
+    });
+    if (!checked.ok) {
+      this.setNotice("error", checked.code, checked.reason);
+      throw new Error(checked.reason);
+    }
+    return checked.choice;
+  }
+
+  /**
+   * Entrypoint 1: Instant one-sentence creation.
+   * Immediately sets local editable title with zero blocking wait, then dispatches `transport.start`.
+   */
+  async startBlank(params: {
+    readonly prompt: string;
+    readonly engine?: "phaser-2d" | "three-3d";
+    readonly constraints?: readonly string[];
+    readonly modelChoice?: StudioModelChoice;
+    readonly commandId?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<StudioJob> {
+    const trimmedPrompt = params.prompt.trim();
+    if (!trimmedPrompt) {
+      throw new Error("Prompt is required for one-sentence blank creation");
+    }
+    const modelChoice = this.assertModelChoiceValid(params.modelChoice);
+    const engine = resolveCloudEngineForPrompt(trimmedPrompt, params.engine);
+    const commandId = params.commandId ?? this.generateId("cmd");
+
+    // Immediate local title derivation: zero blocking homepage wait.
+    const nextTitle = this.state.titleSource === "manual"
+      ? this.state.title
+      : deriveInstantStudioTitle(trimmedPrompt);
+
+    this.update({
+      engine,
+      originKind: "blank",
+      title: nextTitle,
+      titleSource: this.state.titleSource === "manual" ? "manual" : "auto",
+      modelChoice,
+      remixProvenance: null,
+      remixForkStatus: "none",
+      notice: null,
+    });
+    this.appendMessage("user", trimmedPrompt);
+
+    const payload: StudioStart = {
+      kind: "blank",
+      commandId,
+      engine,
+      prompt: trimmedPrompt,
+      constraints: [...(params.constraints ?? [])],
+      modelChoice,
+    };
+    return this.executeStartCommand(payload, params.signal);
+  }
+
+  /**
+   * Entrypoint 2: Official template start.
+   */
+  async startTemplate(params: {
+    readonly templateId: string;
+    readonly templateVersion: string;
+    readonly title?: string;
+    readonly engine?: "phaser-2d" | "three-3d";
+    readonly prompt?: string;
+    readonly constraints?: readonly string[];
+    readonly modelChoice?: StudioModelChoice;
+    readonly commandId?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<StudioJob> {
+    const modelChoice = this.assertModelChoiceValid(params.modelChoice);
+    const commandId = params.commandId ?? this.generateId("cmd");
+    const prompt = (params.prompt ?? "").trim();
+    const title = this.state.titleSource === "manual"
+      ? this.state.title
+      : (params.title?.trim() || params.templateId);
+
+    this.update({
+      ...(params.engine ? { engine: params.engine } : {}),
+      originKind: "template",
+      title,
+      titleSource: this.state.titleSource === "manual" ? "manual" : "auto",
+      modelChoice,
+      remixProvenance: null,
+      remixForkStatus: "none",
+      notice: null,
+    });
+    if (prompt) {
+      this.appendMessage("user", prompt);
+    }
+
+    const payload: StudioStart = {
+      kind: "template",
+      commandId,
+      templateId: params.templateId,
+      templateVersion: params.templateVersion,
+      prompt,
+      constraints: [...(params.constraints ?? [])],
+      modelChoice,
+    };
+    return this.executeStartCommand(payload, params.signal);
+  }
+
+  /**
+   * Entrypoint 3 (Phase A — GET /create?remix=<releaseId>):
+   * Strictly read-only provenance display with ZERO side effects, ZERO fork POST, ZERO charges.
+   */
+  prepareRemix(provenance: RemixProvenanceInfo): void {
+    const canFork = provenance.allowed && provenance.editableSnapshot;
+    const sameTarget =
+      this.state.remixProvenance?.releaseId === provenance.releaseId &&
+      this.state.remixProvenance?.expectedManifestDigest === provenance.expectedManifestDigest;
+
+    if (!sameTarget) {
+      this.remixCommandId = this.generateId("fork");
+      this.remixForkPromise = null;
+    }
+
+    const derivedTitle = this.state.titleSource === "manual"
+      ? this.state.title
+      : `${provenance.title} (Remix)`;
+
+    this.update({
+      originKind: "remix",
+      engine: provenance.engine,
+      title: derivedTitle,
+      titleSource: this.state.titleSource === "manual" ? "manual" : "auto",
+      remixProvenance: provenance,
+      remixForkStatus: canFork ? "ready" : "unavailable",
+      notice: canFork
+        ? null
+        : {
+            kind: "warning",
+            code: "REMIX_REVOKED",
+            message: "This release does not provide an editable remix snapshot.",
+            at: this.isoNow(),
+          },
+    });
+  }
+
+  /**
+   * Entrypoint 3 (Phase B — Explicit Click POST /api/v1/studio/forks):
+   * Idempotently executes `transport.fork(...)` once per remix intent and loads the original revision.
+   */
+  async confirmRemixFork(opts?: {
+    readonly commandId?: string;
+    readonly signal?: AbortSignal;
+    readonly initialBuildId?: string;
+  }): Promise<StudioForkResponse> {
+    const provenance = this.state.remixProvenance;
+    if (!provenance) {
+      throw new Error("No remix provenance prepared");
+    }
+    if (!provenance.allowed || !provenance.editableSnapshot) {
+      this.update({ remixForkStatus: "unavailable" });
+      throw new Error("Remix is not enabled for this release");
+    }
+    if (this.remixForkPromise) {
+      return this.remixForkPromise;
+    }
+    if (this.state.remixForkStatus === "forked" && this.state.projectId) {
+      return {
+        projectId: this.state.projectId,
+        revision: 1,
+        sourceReleaseId: provenance.releaseId,
+        sourceManifestDigest: provenance.expectedManifestDigest,
+      };
+    }
+
+    const commandId = opts?.commandId ?? this.remixCommandId ?? this.generateId("fork");
+    this.remixCommandId = commandId;
+    this.update({ remixForkStatus: "forking", notice: null });
+
+    const controller = new AbortController();
+    const signal = opts?.signal ?? controller.signal;
+
+    const run = (async (): Promise<StudioForkResponse> => {
+      try {
+        const forked = await this.options.transport.fork(
+          {
+            commandId,
+            releaseId: provenance.releaseId,
+            expectedManifestDigest: provenance.expectedManifestDigest,
+          },
+          signal,
+        );
+
+        const nowIso = this.isoNow();
+        let revisionMeta: StudioRevision | null = null;
+        try {
+          const [project, rev] = await Promise.all([
+            this.options.transport.project(forked.projectId, signal).catch(() => null),
+            this.options.transport.revision(forked.projectId, forked.revision, signal).catch(() => null),
+          ]);
+          revisionMeta = rev;
+          if (project) {
+            this.syncProjectPointers(project);
+          }
+        } catch {
+          // Fork succeeded; optional metadata fetch can recover later.
+        }
+
+        const revRecord: StudioRevisionRecord = {
+          revision: forked.revision,
+          parentRevision: revisionMeta?.parentRevision ?? null,
+          jobId: revisionMeta?.jobId ?? commandId,
+          sourceManifestDigest: forked.sourceManifestDigest,
+          ...(opts?.initialBuildId ? { buildId: opts.initialBuildId } : {}),
+          summary: `Playable copy forked from ${provenance.title}.`,
+          createdAt: revisionMeta?.createdAt ?? nowIso,
+        };
+
+        this.update({
+          projectId: forked.projectId,
+          originKind: "remix",
+          originalRevision: forked.revision,
+          draftRevision: forked.revision,
+          bestRevisionId: forked.revision,
+          remixForkStatus: "forked",
+          revisions: { ...this.state.revisions, [forked.revision]: revRecord },
+        });
+
+        this.appendMessage(
+          "assistant",
+          `Ready to customize your copy of ${provenance.title}. Try the starter prompt or describe any code or gameplay change.`,
+          { revision: forked.revision },
+        );
+
+        if (opts?.initialBuildId) {
+          await this.mountOrQueuePreview(opts.initialBuildId, forked.revision, signal);
+        } else if (revisionMeta && this.options.transport.job) {
+          const job = await this.options.transport.job(revisionMeta.jobId, signal);
+          if (!this.disposed && job.projectId === forked.projectId) await this.attachToJob(job);
+        }
+
+        return forked;
+      } catch (error) {
+        this.remixForkPromise = null;
+        this.update({ remixForkStatus: "failed" });
+        this.setNotice(
+          "error",
+          "REMIX_FORK_FAILED",
+          error instanceof Error ? error.message : "Could not fork release.",
+        );
+        throw error;
+      }
+    })();
+
+    this.remixForkPromise = run;
+    return run;
+  }
+
+  /**
+   * Direct remix start via `StudioStart` (`kind: "remix"`).
+   */
+  async startRemix(params: {
+    readonly releaseId: string;
+    readonly expectedManifestDigest: string;
+    readonly prompt?: string;
+    readonly constraints?: readonly string[];
+    readonly modelChoice?: StudioModelChoice;
+    readonly commandId?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<StudioJob> {
+    const modelChoice = this.assertModelChoiceValid(params.modelChoice);
+    const commandId = params.commandId ?? this.generateId("cmd");
+    const prompt = (params.prompt ?? "").trim();
+    this.update({ originKind: "remix", modelChoice, notice: null });
+    if (prompt) this.appendMessage("user", prompt);
+
+    const payload: StudioStart = {
+      kind: "remix",
+      commandId,
+      releaseId: params.releaseId,
+      expectedManifestDigest: params.expectedManifestDigest,
+      prompt,
+      constraints: [...(params.constraints ?? [])],
+      modelChoice,
+    };
+    return this.executeStartCommand(payload, params.signal);
+  }
+
+  /**
+   * Free-code or gameplay prompt edit from message #1 onward on any created/forked project.
+   */
+  async submitPrompt(
+    prompt: string,
+    opts?: {
+      readonly modelChoice?: StudioModelChoice;
+      readonly commandId?: string;
+      readonly baseRevision?: number;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<StudioJob> {
+    const trimmed = prompt.trim();
+    if (!trimmed) {
+      throw new Error("Prompt cannot be empty");
+    }
+    if (!this.state.projectId) {
+      return this.startBlank({
+        prompt: trimmed,
+        engine: this.state.engine,
+        ...(opts?.modelChoice ? { modelChoice: opts.modelChoice } : {}),
+        ...(opts?.commandId ? { commandId: opts.commandId } : {}),
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      });
+    }
+
+    const modelChoice = this.assertModelChoiceValid(opts?.modelChoice);
+    const commandId = opts?.commandId ?? this.generateId("edit");
+    const baseRevision = opts?.baseRevision ?? this.state.draftRevision ?? this.state.bestRevisionId ?? 1;
+
+    this.update({ modelChoice, notice: null });
+    this.appendMessage("user", trimmed);
+
+    const controller = new AbortController();
+    const job = await this.options.transport.edit(
+      {
+        commandId,
+        projectId: this.state.projectId,
+        baseRevision,
+        change: { kind: "prompt", prompt: trimmed, modelChoice },
+      },
+      opts?.signal ?? controller.signal,
+    );
+
+    await this.attachToJob(job);
+    return job;
+  }
+
+  private async executeStartCommand(input: StudioStart, signal?: AbortSignal): Promise<StudioJob> {
+    const controller = new AbortController();
+    const job = await this.options.transport.start(input, signal ?? controller.signal);
+    this.update({ projectId: job.projectId });
+    await this.attachToJob(job);
+    return job;
+  }
+
+  /**
+   * Attaches to a job's SSE progress stream with monotonic `seq` tracking,
+   * automatic reconnect on drop, and HTTP snapshot fallback on cursor prune or stream failure.
+   */
+  async attachToJob(job: StudioJob): Promise<void> {
+    this.stopProgressStream();
+    const nowIso = this.isoNow();
+    const myGen = ++this.streamGeneration;
+    const abortController = new AbortController();
+    this.streamAbort = abortController;
+
+    this.update({
+      projectId: job.projectId,
+      activeJob: {
+        jobId: job.jobId,
+        commandId: job.commandId,
+        kind: job.kind,
+        status: job.status,
+        stage: job.stage,
+        lastSeq: job.lastSeq,
+        streamMode: TERMINAL_STATUSES.has(job.status) ? "idle" : "sse",
+        startedAt: nowIso,
+        updatedAt: nowIso,
+      },
+    });
+
+    if (TERMINAL_STATUSES.has(job.status)) {
+      if (this.options.transport.job) {
+        await this.recoverViaHttpSnapshot(job.jobId,job.projectId,abortController.signal);
+      } else {
+        await this.reconcileProjectAfterTerminal(job.projectId, job.jobId, job.status, abortController.signal);
+      }
+      return;
+    }
+
+    await this.consumeJobProgressLoop(job.jobId, job.projectId, myGen, abortController.signal);
+  }
+
+  /**
+   * Explicitly disconnects the SSE listener without cancelling the server job.
+   */
+  disconnectProgressStream(): void {
+    this.stopProgressStream();
+    if (this.state.activeJob && !TERMINAL_STATUSES.has(this.state.activeJob.status)) {
+      this.update({
+        activeJob: { ...this.state.activeJob, streamMode: "idle" },
+      });
+    }
+  }
+
+  private stopProgressStream(): void {
+    this.streamGeneration += 1;
+    this.streamAbort?.abort();
+    this.streamAbort = null;
+  }
+
+  /**
+   * Explicit cancellation command (always decoupled from stream close).
+   */
+  async cancelActiveJob(): Promise<void> {
+    const active = this.state.activeJob;
+    if (!active || TERMINAL_STATUSES.has(active.status)) return;
+    const cancelCommandId = this.generateId("cancel");
+    this.stopProgressStream();
+    await this.options.transport.cancel(active.jobId, cancelCommandId);
+    const at = this.isoNow();
+    this.update({
+      activeJob: {
+        ...active,
+        status: "cancelled",
+        stage: "cancelled",
+        streamMode: "idle",
+        updatedAt: at,
+      },
+    });
+    this.appendTechnicalLog({
+      at,
+      jobId: active.jobId,
+      seq: active.lastSeq,
+      type: "transport",
+      stage: "cancelled",
+      status: "cancelled",
+      detail: `Explicit cancel command ${cancelCommandId} acknowledged`,
+    });
+    this.appendMessage("system", "Generation cancelled. Your last playable version remains ready.", {
+      jobId: active.jobId,
+    });
+  }
+
+  private async consumeJobProgressLoop(
+    jobId: string,
+    projectId: string,
+    myGen: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    let reconnectAttempt = 0;
+
+    while (!signal.aborted && myGen === this.streamGeneration && !this.disposed) {
+      const currentJob = this.state.activeJob;
+      if (!currentJob || currentJob.jobId !== jobId || TERMINAL_STATUSES.has(currentJob.status)) {
+        return;
+      }
+
+      const resumeAfter = currentJob.lastSeq;
+      let receivedAnyInAttempt = false;
+
+      try {
+        for await (const rawProgress of this.options.transport.progress(jobId, resumeAfter, signal)) {
+          if (signal.aborted || myGen !== this.streamGeneration || this.disposed) return;
+          const parsed = StudioProgressSchema.safeParse(rawProgress);
+          if (!parsed.success) continue;
+          receivedAnyInAttempt = true;
+          reconnectAttempt = 0;
+          await this.applyProgressMessage(parsed.data, projectId, signal);
+          const updated = this.state.activeJob;
+          if (!updated || TERMINAL_STATUSES.has(updated.status)) {
+            return;
+          }
+        }
+
+        // Stream closed cleanly without a terminal event: resume monotonically or snapshot-fallback.
+        if (signal.aborted || myGen !== this.streamGeneration || this.disposed) return;
+        const latest = this.state.activeJob;
+        if (!latest || TERMINAL_STATUSES.has(latest.status)) return;
+
+        reconnectAttempt += 1;
+        this.appendTechnicalLog({
+          at: this.isoNow(),
+          jobId,
+          seq: latest.lastSeq,
+          type: "transport",
+          stage: latest.stage,
+          status: "warning",
+          detail: `Progress stream closed at seq ${latest.lastSeq}; resuming (attempt ${reconnectAttempt})`,
+        });
+
+        if (reconnectAttempt > this.maxReconnectAttempts) {
+          const recovered = await this.recoverViaHttpSnapshot(jobId, projectId, signal);
+          if (!recovered || !this.options.transport.job || !this.state.activeJob ||
+              TERMINAL_STATUSES.has(this.state.activeJob.status)) return;
+          reconnectAttempt = 0;
+          await delay(Math.max(1500, this.reconnectDelayMs), signal);
+          continue;
+        }
+
+        this.update({
+          activeJob: { ...latest, streamMode: "reconnecting" },
+        });
+        await delay(receivedAnyInAttempt ? 0 : this.reconnectDelayMs, signal);
+      } catch (error) {
+        if (signal.aborted || myGen !== this.streamGeneration || this.disposed) return;
+        const latest = this.state.activeJob;
+        if (!latest || TERMINAL_STATUSES.has(latest.status)) return;
+
+        const pruned = isCursorPrunedError(error);
+        this.appendTechnicalLog({
+          at: this.isoNow(),
+          jobId,
+          seq: latest.lastSeq,
+          type: "transport",
+          stage: latest.stage,
+          status: "warning",
+          detail: pruned
+            ? `SSE cursor pruned after seq ${latest.lastSeq}; switching to HTTP snapshot fallback`
+            : `SSE error at seq ${latest.lastSeq}: ${error instanceof Error ? error.message : String(error)}`,
+        });
+
+        if (pruned) {
+          const recovered = await this.recoverViaHttpSnapshot(jobId, projectId, signal);
+          if (!recovered || !this.state.activeJob || TERMINAL_STATUSES.has(this.state.activeJob.status)) {
+            return;
+          }
+          reconnectAttempt = 0;
+          continue;
+        }
+
+        reconnectAttempt += 1;
+        if (reconnectAttempt > this.maxReconnectAttempts) {
+          const recovered = await this.recoverViaHttpSnapshot(jobId, projectId, signal);
+          if (!recovered || !this.options.transport.job || !this.state.activeJob ||
+              TERMINAL_STATUSES.has(this.state.activeJob.status)) return;
+          reconnectAttempt = 0;
+          await delay(Math.max(1500, this.reconnectDelayMs), signal);
+          continue;
+        }
+        this.update({
+          activeJob: { ...latest, streamMode: "reconnecting" },
+        });
+        await delay(this.reconnectDelayMs, signal);
+      }
+    }
+  }
+
+  private async recoverViaHttpSnapshot(
+    jobId: string,
+    projectId: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const active = this.state.activeJob;
+    if (active && active.jobId === jobId) {
+      this.update({ activeJob: { ...active, streamMode: "snapshot_fallback" } });
+    }
+
+    const transportWithSnapshot = this.options.transport as StudioTransport & {
+      fetchProgressSnapshot?: (id: string, sig: AbortSignal) => Promise<StudioProgress>;
+    };
+    const snapshotFn = this.options.fetchProgressSnapshot ?? transportWithSnapshot.fetchProgressSnapshot;
+
+    try {
+      let snapshot: StudioProgress | null = null;
+      if (snapshotFn) {
+        snapshot = StudioProgressSchema.parse(await snapshotFn(jobId, signal));
+      } else {
+        for await (const msg of this.options.transport.progress(jobId, 0, signal)) {
+          const parsed = StudioProgressSchema.safeParse(msg);
+          if (parsed.success) {
+            snapshot = parsed.data;
+            if (parsed.data.type === "snapshot" || TERMINAL_STATUSES.has(parsed.data.data.status)) {
+              break;
+            }
+          }
+        }
+      }
+
+      if (snapshot) {
+        await this.applyProgressMessage(snapshot, projectId, signal, true);
+        return true;
+      }
+    } catch (error) {
+      this.appendTechnicalLog({
+        at: this.isoNow(),
+        jobId,
+        seq: this.state.activeJob?.lastSeq ?? 0,
+        type: "transport",
+        stage: this.state.activeJob?.stage ?? "snapshot",
+        status: "warning",
+        detail: `HTTP snapshot fallback failed: ${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+
+    try {
+      const project = await this.options.transport.project(projectId, signal);
+      this.syncProjectPointers(project);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async applyProgressMessage(
+    message: StudioProgress,
+    projectId: string,
+    signal: AbortSignal,
+    fromSnapshotFallback = false,
+  ): Promise<void> {
+    const active = this.state.activeJob;
+    if (!active || message.data.jobId !== active.jobId) return;
+
+    const seq = message.data.seq;
+    // Enforce strict monotonic seq on incremental events; snapshots may reset after cursor prune.
+    if (message.type === "event" && seq <= active.lastSeq) {
+      return;
+    }
+    if (message.type === "snapshot" && !fromSnapshotFallback && seq < active.lastSeq) {
+      return;
+    }
+
+    const nextUsage = { ...this.state.usageByUnit };
+    if (message.data.usage) {
+      const usageKey = `${message.data.jobId}:${message.data.operationId ?? "job"}:${seq}:${message.data.usage.unit}`;
+      if (!this.seenUsageKeys.has(usageKey)) {
+        this.seenUsageKeys.add(usageKey);
+        nextUsage[message.data.usage.unit] = (nextUsage[message.data.usage.unit] ?? 0) + message.data.usage.amount;
+      }
+    }
+
+    const nextSeq = Math.max(active.lastSeq, seq);
+    const nextJob: ActiveJobState = {
+      ...active,
+      status: message.data.status,
+      stage: message.data.stage,
+      lastSeq: nextSeq,
+      streamMode: TERMINAL_STATUSES.has(message.data.status)
+        ? "idle"
+        : fromSnapshotFallback
+          ? "snapshot_fallback"
+          : "sse",
+      ...(message.data.revision !== undefined
+        ? { revision: message.data.revision }
+        : active.revision !== undefined
+          ? { revision: active.revision }
+          : {}),
+      ...(message.data.buildId !== undefined
+        ? { buildId: message.data.buildId }
+        : active.buildId !== undefined
+          ? { buildId: active.buildId }
+          : {}),
+      ...(message.data.operationId !== undefined
+        ? { operationId: message.data.operationId }
+        : active.operationId !== undefined
+          ? { operationId: active.operationId }
+          : {}),
+      ...(message.data.errorCode !== undefined
+        ? { errorCode: message.data.errorCode }
+        : {}),
+      updatedAt: message.data.at,
+    };
+
+    const nextRevisions = { ...this.state.revisions };
+    let originalRevision = this.state.originalRevision;
+    let draftRevision = this.state.draftRevision;
+    let bestRevisionId = this.state.bestRevisionId;
+
+    if (message.data.revision !== undefined && message.data.revision > 0) {
+      const revNum = message.data.revision;
+      if (originalRevision === null) originalRevision = revNum;
+      draftRevision = revNum;
+      if (bestRevisionId === null && message.data.status === "succeeded") {
+        bestRevisionId = revNum;
+      }
+      const existing = nextRevisions[revNum];
+      nextRevisions[revNum] = {
+        revision: revNum,
+        parentRevision: existing?.parentRevision ?? (revNum > 1 ? revNum - 1 : null),
+        jobId: message.data.jobId,
+        ...(existing?.sourceManifestDigest ? { sourceManifestDigest: existing.sourceManifestDigest } : {}),
+        ...(message.data.buildId
+          ? { buildId: message.data.buildId }
+          : existing?.buildId
+            ? { buildId: existing.buildId }
+            : {}),
+        ...(existing?.artifactDigest ? { artifactDigest: existing.artifactDigest } : {}),
+        summary: existing?.summary ?? `Version v${revNum} updated.`,
+        createdAt: existing?.createdAt ?? message.data.at,
+      };
+    }
+
+    this.update({
+      activeJob: nextJob,
+      usageByUnit: nextUsage,
+      revisions: nextRevisions,
+      originalRevision,
+      draftRevision,
+      bestRevisionId,
+    });
+
+    this.appendTechnicalLog({
+      at: message.data.at,
+      jobId: message.data.jobId,
+      seq: message.data.seq,
+      type: message.type,
+      stage: message.data.stage,
+      status: message.data.status,
+      ...(message.data.operationId ? { operationId: message.data.operationId } : {}),
+      detail: `${message.type}:${message.data.stage} (${message.data.status})${
+        message.data.buildId ? ` build=${message.data.buildId}` : ""
+      }${message.data.errorCode ? ` err=${message.data.errorCode}` : ""}`,
+    });
+
+    const buildIdToMount = message.data.buildId;
+    const revForMount = message.data.revision ?? nextJob.revision ?? this.state.draftRevision ?? 1;
+
+    if (buildIdToMount && (message.type === "event" && message.data.kind === "mount")) {
+      await this.mountOrQueuePreview(buildIdToMount, revForMount, signal);
+    }
+
+    if (TERMINAL_STATUSES.has(message.data.status)) {
+      if (message.data.status === "succeeded") {
+        if (buildIdToMount && this.state.activePreviewBuildId !== buildIdToMount && this.state.pendingPreview?.buildId !== buildIdToMount) {
+          await this.mountOrQueuePreview(buildIdToMount, revForMount, signal);
+        }
+        await this.reconcileProjectAfterTerminal(projectId, message.data.jobId, message.data.status, signal);
+        const revLabel = nextJob.revision !== undefined ? `v${nextJob.revision}` : "new build";
+        this.appendMessage(
+          "assistant",
+          this.state.pendingPreview
+            ? `Version ${revLabel} is ready. Finish your current run, then switch or compare when ready.`
+            : `Version ${revLabel} is ready to play.`,
+          { ...(nextJob.revision !== undefined ? { revision: nextJob.revision } : {}), jobId: nextJob.jobId },
+        );
+      } else if (message.data.status === "failed") {
+        const code = message.data.errorCode ?? "JOB_FAILED";
+        this.setNotice("error", code, `Build stopped (${code}). Your previous best version is still intact.`);
+        this.appendMessage(
+          "assistant",
+          `Update could not complete (${code}). Your previous playable version remains active.`,
+          { jobId: nextJob.jobId },
+        );
+      }
+    }
+  }
+
+  private async reconcileProjectAfterTerminal(
+    projectId: string,
+    _jobId: string,
+    status: StudioJobStatus,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (status !== "succeeded") return;
+    try {
+      const project = await this.options.transport.project(projectId, signal);
+      this.syncProjectPointers(project);
+      if (project.currentRevision !== null) {
+        const rev = await this.options.transport.revision(projectId, project.currentRevision, signal).catch(() => null);
+        if (rev) {
+          const existing = this.state.revisions[rev.revision];
+          this.update({
+            revisions: {
+              ...this.state.revisions,
+              [rev.revision]: {
+                revision: rev.revision,
+                parentRevision: rev.parentRevision,
+                jobId: rev.jobId,
+                sourceManifestDigest: rev.sourceManifestDigest,
+                ...(existing?.buildId ? { buildId: existing.buildId } : {}),
+                ...(existing?.artifactDigest ? { artifactDigest: existing.artifactDigest } : {}),
+                summary: existing?.summary ?? `Version v${rev.revision} sealed.`,
+                createdAt: rev.createdAt,
+              },
+            },
+          });
+        }
+      }
+    } catch {
+      // Optional reconciliation: existing local pointers remain consistent.
+    }
+  }
+
+  private syncProjectPointers(project: StudioProject): void {
+    this.update({
+      projectId: project.projectId,
+      engine: project.engine,
+      originalRevision: this.state.originalRevision ?? (project.revisionCount > 0 ? 1 : null),
+      draftRevision: project.currentRevision ?? this.state.draftRevision,
+      bestRevisionId: project.bestRevision ?? this.state.bestRevisionId,
+    });
+  }
+
+  /**
+   * Respects user-input priority: NEVER force-swaps the active live preview while the player
+   * is actively controlling the game. Queues candidate builds until the user switches or pauses.
+   */
+  async mountOrQueuePreview(
+    buildId: string,
+    revision: number,
+    signal?: AbortSignal,
+    opts?: { readonly forceSwap?: boolean },
+  ): Promise<"mounted" | "queued" | "rejected"> {
+    if (!opts?.forceSwap && this.state.activePreview && this.isUserActivelyPlaying()) {
+      this.update({
+        pendingPreview: {
+          buildId,
+          revision,
+          readyAt: this.isoNow(),
+          reason: "user_playing",
+        },
+      });
+      return "queued";
+    }
+
+    const controller = new AbortController();
+    const request = ++this.previewGeneration;
+    const preview = await this.options.transport.preview(buildId, signal ?? controller.signal);
+    const identity = preview.mount.identity;
+    if (this.disposed || signal?.aborted || request !== this.previewGeneration ||
+        preview.build.buildId !== buildId || !("buildId" in identity) ||
+        identity.buildId !== buildId || identity.artifactDigest !== preview.build.artifactDigest ||
+        (this.options.transport.job && (preview.build.projectId !== this.state.projectId || preview.build.revision !== revision))) {
+      await this.options.transport.revoke(identity.mountId,identity.generation).catch(()=>{});
+      return "rejected";
+    }
+    const originCheck = extractOriginFromPreviewUrl(preview.url, {
+      allowDesktopLocal: this.state.mode === "desktop",
+      allowCloudPrivatePreview: true,
+      ...(this.options.originConfig ? { originConfig: this.options.originConfig } : {}),
+    });
+
+    if (!originCheck.ok) {
+      this.setNotice("error", "PREVIEW_ORIGIN_REJECTED", originCheck.reason);
+      return "rejected";
+    }
+
+    const previous = this.state.activePreview;
+    const nextPreview: ActivePreviewState = {
+      build: preview.build,
+      mount: preview.mount,
+      url: preview.url,
+      origin: originCheck.origin,
+      originKind: originCheck.kind,
+      expiresAt: preview.expiresAt,
+      revision: preview.build.revision || revision,
+    };
+
+    const existingRev = this.state.revisions[nextPreview.revision];
+    const nextRevisions: Record<number, StudioRevisionRecord> = {
+      ...this.state.revisions,
+      [nextPreview.revision]: {
+        revision: nextPreview.revision,
+        parentRevision: existingRev?.parentRevision ?? (nextPreview.revision > 1 ? nextPreview.revision - 1 : null),
+        jobId: existingRev?.jobId ?? this.state.activeJob?.jobId ?? "mount",
+        sourceManifestDigest: preview.build.sourceManifestDigest,
+        buildId: preview.build.buildId,
+        artifactDigest: preview.build.artifactDigest,
+        summary: existingRev?.summary ?? `Preview build ready for v${nextPreview.revision}.`,
+        createdAt: existingRev?.createdAt ?? this.isoNow(),
+      },
+    };
+
+    const pendingMatches = this.state.pendingPreview?.buildId === buildId;
+    this.update({
+      activePreview: nextPreview,
+      activePreviewBuildId: preview.build.buildId,
+      pendingPreview: pendingMatches ? null : this.state.pendingPreview,
+      revisions: nextRevisions,
+      ...(this.state.originalRevision === null ? { originalRevision: nextPreview.revision } : {}),
+      ...(this.state.bestRevisionId === null ? { bestRevisionId: nextPreview.revision } : {}),
+    });
+
+    this.diagnostics.authorizeMount({
+      jobId: this.state.activeJob?.jobId ?? existingRev?.jobId ?? "preview",
+      revision: nextPreview.revision,
+      buildId: preview.build.buildId,
+      artifactDigest: preview.build.artifactDigest,
+      mountId: preview.mount.identity.mountId,
+      generation: preview.mount.identity.generation,
+      previewUrl: preview.url,
+      expiresAt: preview.expiresAt,
+      mountConfig: preview.mount,
+    });
+    this.update({ diagnosticState: this.diagnostics.getState() });
+
+    if (
+      previous &&
+      (previous.mount.identity.mountId !== preview.mount.identity.mountId ||
+        previous.mount.identity.generation !== preview.mount.identity.generation)
+    ) {
+      void this.options.transport
+        .revoke(previous.mount.identity.mountId, previous.mount.identity.generation)
+        .catch(() => {
+          // Revocation failure should not crash the new preview mount.
+        });
+    }
+
+    return "mounted";
+  }
+
+  /**
+   * Explicitly switches to the queued candidate preview once the user chooses to inspect/play it.
+   */
+  async applyPendingPreview(signal?: AbortSignal): Promise<"mounted" | "none" | "rejected"> {
+    const pending = this.state.pendingPreview;
+    if (!pending) return "none";
+    this.update({ stageInteraction: "paused", userInputActive: false });
+    const result = await this.mountOrQueuePreview(pending.buildId, pending.revision, signal, { forceSwap: true });
+    return result === "mounted" ? "mounted" : "rejected";
+  }
+
+  /**
+   * Opens paired before/after same-action comparison state between `bestRevisionId` and candidate.
+   */
+  openComparison(params: {
+    readonly baseline: ReplayComparisonSide;
+    readonly candidate: ReplayComparisonSide;
+    readonly force?: boolean;
+  }): PairedActionComparisonState | null {
+    if (!params.force && this.isUserActivelyPlaying()) {
+      this.setNotice(
+        "info",
+        "COMPARISON_DEFERRED",
+        `Candidate v${params.candidate.revision} comparison is ready when you pause.`,
+      );
+      return null;
+    }
+    const evaluation = evaluatePairedComparison(params.baseline, params.candidate);
+    const comparison: PairedActionComparisonState = {
+      baseline: params.baseline,
+      candidate: params.candidate,
+      evaluation,
+      openedAt: this.isoNow(),
+      activeSide: "split",
+    };
+    this.update({
+      comparison,
+      stageInteraction: "comparing",
+      userInputActive: false,
+    });
+    return comparison;
+  }
+
+  setComparisonViewSide(side: PairedActionComparisonState["activeSide"]): void {
+    if (!this.state.comparison) return;
+    this.update({
+      comparison: { ...this.state.comparison, activeSide: side },
+    });
+  }
+
+  closeComparison(): void {
+    if (!this.state.comparison) return;
+    this.update({
+      comparison: null,
+      stageInteraction: "paused",
+    });
+  }
+
+  /**
+   * Keeps the compared candidate revision and promotes `bestRevisionId` to it.
+   */
+  async keepCandidate(opts?: { readonly commandId?: string; readonly signal?: AbortSignal }): Promise<StudioJob | null> {
+    const comparison = this.state.comparison;
+    const candidateRev = comparison?.candidate.revision ?? this.state.draftRevision;
+    if (!this.state.projectId || candidateRev === null) return null;
+
+    const commandId = opts?.commandId ?? this.generateId("keep");
+    const controller = new AbortController();
+    const job = await this.options.transport.edit(
+      {
+        commandId,
+        projectId: this.state.projectId,
+        baseRevision: this.state.draftRevision ?? candidateRev,
+        change: { kind: "keep", revision: candidateRev },
+      },
+      opts?.signal ?? controller.signal,
+    );
+
+    this.update({
+      bestRevisionId: candidateRev,
+      draftRevision: candidateRev,
+      comparison: null,
+      stageInteraction: "paused",
+      notice: null,
+    });
+
+    const candidateBuildId = comparison?.candidate.buildId ?? this.state.revisions[candidateRev]?.buildId;
+    if (candidateBuildId && candidateBuildId !== this.state.activePreviewBuildId) {
+      await this.mountOrQueuePreview(candidateBuildId, candidateRev, opts?.signal, { forceSwap: true });
+    }
+    this.appendMessage("system", `Version v${candidateRev} is now your best version.`, {
+      revision: candidateRev,
+      jobId: job.jobId,
+    });
+    return job;
+  }
+
+  /**
+   * Keeps or restores `bestRevisionId` without destroying revision history.
+   */
+  async restoreBest(opts?: { readonly commandId?: string; readonly signal?: AbortSignal }): Promise<StudioJob | null> {
+    const bestRev = this.state.bestRevisionId ?? this.state.comparison?.baseline.revision ?? this.state.originalRevision;
+    if (!this.state.projectId || bestRev === null) return null;
+
+    const commandId = opts?.commandId ?? this.generateId("restore");
+    const controller = new AbortController();
+    const job = await this.options.transport.edit(
+      {
+        commandId,
+        projectId: this.state.projectId,
+        baseRevision: this.state.draftRevision ?? bestRev,
+        change: { kind: "restore", revision: bestRev },
+      },
+      opts?.signal ?? controller.signal,
+    );
+
+    const baselineBuildId =
+      this.state.comparison?.baseline.buildId ?? this.state.revisions[bestRev]?.buildId;
+
+    this.update({
+      bestRevisionId: bestRev,
+      draftRevision: bestRev,
+      pendingPreview: null,
+      comparison: null,
+      stageInteraction: "paused",
+      notice: null,
+    });
+
+    if (baselineBuildId && baselineBuildId !== this.state.activePreviewBuildId) {
+      await this.mountOrQueuePreview(baselineBuildId, bestRev, opts?.signal, { forceSwap: true });
+    }
+    if (this.options.transport.job) {
+      // Cloud restoration appends an immutable copy. Future edits must use
+      // that new head while the mounted best remains the original build.
+      await this.reconcileProjectAfterTerminal(job.projectId,job.jobId,job.status,opts?.signal ?? controller.signal);
+    }
+    this.appendMessage("system", `Kept best version v${bestRev}.`, {
+      revision: bestRev,
+      jobId: job.jobId,
+    });
+    return job;
+  }
+
+  recordPublishedRelease(result: StudioPublishResult): void {
+    this.update({
+      publishedReleaseId: result.releaseId,
+      publishedRevision: result.revision,
+      publishedShareUrl: result.shareUrl,
+    });
+    this.appendMessage("system", `Published version v${result.revision}. Share link ready.`, {
+      revision: result.revision,
+    });
+  }
+
+  async publishBest(signal?: AbortSignal): Promise<StudioPublishResult> {
+    if (!this.options.onPublish) {
+      throw new Error("Publishing handler is not configured for this runtime");
+    }
+    if (!this.state.projectId) {
+      throw new Error("Create or fork a project before publishing");
+    }
+    const revision = this.state.bestRevisionId ?? this.state.draftRevision ?? this.state.originalRevision;
+    if (revision === null) {
+      throw new Error("No playable revision available to publish");
+    }
+    const buildId = this.state.revisions[revision]?.buildId ?? this.state.activePreviewBuildId;
+    const controller = new AbortController();
+    const result = await this.options.onPublish(
+      {
+        projectId: this.state.projectId,
+        revision,
+        buildId,
+        title: this.state.title,
+      },
+      signal ?? controller.signal,
+    );
+    this.recordPublishedRelease(result);
+    return result;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.stopProgressStream();
+    this.diagnostics.disarm("runtime_disposed");
+    if (this.state.activePreview) {
+      const { mountId, generation } = this.state.activePreview.mount.identity;
+      void this.options.transport.revoke(mountId, generation).catch(() => {
+        // ignore revoke failures on dispose
+      });
+    }
+    this.listeners.clear();
+  }
+}
+
+export function createStudioRuntime(options: StudioRuntimeOptions): StudioRuntimeController {
+  return new StudioRuntimeController(options);
+}

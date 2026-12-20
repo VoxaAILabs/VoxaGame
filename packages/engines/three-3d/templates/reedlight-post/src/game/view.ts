@@ -36,6 +36,7 @@ interface View {
     meta?: { documentRevision?: number; operationId?: string; applyPolicy?: "live" | "next_restart" },
   ): LiveArtRecipePatchResponse | null;
   dispose(): void;
+  readonly canvas: HTMLCanvasElement;
   readonly ready: Promise<void>;
   readonly renderer: string;
 }
@@ -129,6 +130,7 @@ function canvasFallback(stage: HTMLElement, canvas: HTMLCanvasElement): View {
   window.addEventListener("resize",resize);
   resize();
   return {
+    canvas,
     renderer:"canvas2d",
     ready:Promise.resolve(),
     reset(){seconds=0;},
@@ -221,7 +223,7 @@ export function createView(stage: HTMLElement): View {
   renderer.toneMappingExposure=1.035;
   renderer.shadowMap.enabled=!softwareRasterizer;
   renderer.shadowMap.type=T.PCFSoftShadowMap;
-  canvas.setAttribute("aria-label","苇灯邮航三维水面");
+  canvas.setAttribute("aria-label","\u82c7\u706f\u90ae\u822a\u4e09\u7ef4\u6c34\u9762");
   stage.append(canvas);
 
   const scene=new T.Scene(), bed=new T.Scene();
@@ -276,6 +278,7 @@ export function createView(stage: HTMLElement): View {
   }
 
   return {
+    canvas,
     renderer:"webgl2",
     ready:capys.ready,
     reset(){ seconds=0; sinceIdle=0; sinceBow=0; water.reset(); scenery.reset(); skiff.reset(); splashes.reset(); capys.reset(); previousModes.length=0; fresh=true; },
@@ -291,6 +294,13 @@ export function createView(stage: HTMLElement): View {
       splashes.dispose();
       water.dispose();
       reflection?.dispose();
+      scene.traverse((obj) => {
+        const mesh = obj as T.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        if (mesh.material) {
+          for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) m.dispose();
+        }
+      });
       renderer.dispose();
     },
     getArtRecipeDescriptor(sceneId) {

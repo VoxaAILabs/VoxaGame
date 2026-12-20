@@ -1,0 +1,393 @@
+import { describe, expect, it } from "vitest";
+import {
+  failureFixtures,
+  lifecycleTrace,
+  starterManifests,
+} from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
+import { PlayFeedController } from "../../src/play/index.js";
+import {
+  FakePlayClock,
+  FakePlayFeedClient,
+  FakePlayMountFactory,
+  flushMicrotasks,
+  makeFixtureCard,
+  makeFixtureDeclarations,
+} from "./fake-play-harness.js";
+
+describe("Single-active mount invariant, generation state machine, and forced teardown", () => {
+  it("enforces strictly <= 1 active mount across rapid 20-card forward and backward swipes with 0 stale frames and 0 orphan ports", async () => {
+    const clock = new FakePlayClock();
+    const cards = Array.from({ length: 22 }, (_, i) => makeFixtureCard(i));
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "batch_rapid", catalogRevision: 1, nextCursor: null, cards }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock, {
+      autoHandshake: true,
+      autoReveal: true,
+    });
+
+    const controller = new PlayFeedController({
+      client,
+      mountFactory,
+      clock,
+      teardownTimeoutMs: 250,
+    });
+
+    await controller.start();
+    await flushMicrotasks();
+
+    expect(controller.getState().activeCard?.releaseId).toBe(cards[0]!.releaseId);
+    expect(controller.getState().iframeRevealed).toBe(true);
+    expect(mountFactory.liveMounts.size).toBe(1);
+
+    // Rapid 20-card forward swipes (mix of immediate back-to-back and settled swipes)
+    for (let step = 1; step <= 20; step += 1) {
+      const p = controller.swipeNext("gesture");
+      if (step % 3 === 0) {
+        await p;
+        await flushMicrotasks();
+      }
+      expect(mountFactory.liveMounts.size).toBeLessThanOrEqual(1);
+    }
+    await flushMicrotasks(20);
+    await clock.advanceAndFlush(300);
+
+    expect(controller.getState().currentIndex).toBe(20);
+    expect(controller.getState().activeCard?.releaseId).toBe(cards[20]!.releaseId);
+    expect(mountFactory.liveMounts.size).toBe(1);
+    expect(mountFactory.maxConcurrentLiveMounts).toBe(1);
+
+    // Rapid backward swipes back to card 0
+    for (let step = 19; step >= 0; step -= 1) {
+      await controller.swipePrev("gesture");
+      expect(mountFactory.liveMounts.size).toBeLessThanOrEqual(1);
+    }
+    await flushMicrotasks(20);
+
+    const state = controller.getState();
+    const diagnostics = controller.getDiagnostics();
+    expect(state.currentIndex).toBe(0);
+    expect(state.activeCard?.releaseId).toBe(cards[0]!.releaseId);
+    expect(state.iframeRevealed).toBe(true);
+    expect(state.virtualWindow.length).toBeLessThanOrEqual(4);
+    expect(mountFactory.liveMounts.size).toBe(1);
+    expect(mountFactory.maxConcurrentLiveMounts).toBe(1);
+    expect(diagnostics.maxObservedLiveMounts).toBe(1);
+
+    // Every single previously created mount except the active one must be closed with 0 orphan listeners.
+    const activeHandle = [...mountFactory.liveMounts][0]!;
+    expect(activeHandle.identity.releaseId).toBe(cards[0]!.releaseId);
+    expect(activeHandle.identity.generation).toBe(state.activeMount?.generation);
+
+    for (const mount of mountFactory.createdMounts) {
+      if (mount !== activeHandle) {
+        expect(mount.closed).toBe(true);
+        expect(mount.listenerCount).toBe(0);
+      }
+    }
+
+    controller.destroy();
+    expect(mountFactory.liveMounts.size).toBe(0);
+    expect(activeHandle.closed).toBe(true);
+    expect(activeHandle.listenerCount).toBe(0);
+  });
+
+  it("moves poster only while dragging and resumes current game seamlessly when drag is cancelled", async () => {
+    const clock = new FakePlayClock();
+    const cards = [makeFixtureCard(0), makeFixtureCard(1), makeFixtureCard(2)];
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "batch_drag", catalogRevision: 1, nextCursor: null, cards }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock, {
+      autoHandshake: true,
+      autoReveal: true,
+    });
+    const controller = new PlayFeedController({ client, mountFactory, clock });
+
+    await controller.start();
+    await flushMicrotasks();
+
+    const mountCountBefore = mountFactory.createdMounts.length;
+    const activeBefore = controller.getState().activeMount;
+    expect(activeBefore?.generation).toBe(1);
+
+    // Begin dragging without crossing snap threshold: must NOT boot card 1 or tear down card 0.
+    expect(controller.beginDrag(0)).toBe(true);
+    expect(controller.updateDrag(-90)).toBe(true);
+    expect(controller.getState().isDragging).toBe(true);
+    expect(controller.getState().dragOffsetPx).toBe(-90);
+    expect(mountFactory.createdMounts.length).toBe(mountCountBefore);
+    expect(controller.getState().activeMount).toEqual(activeBefore);
+
+    // Aborting drag snaps back cleanly and preserves the active mount intact.
+    await controller.endDrag(-90, -100, 800);
+    expect(controller.getState().isDragging).toBe(false);
+    expect(controller.getState().dragOffsetPx).toBe(0);
+    expect(controller.getState().currentIndex).toBe(0);
+    expect(controller.getState().activeMount).toEqual(activeBefore);
+    expect(mountFactory.createdMounts.length).toBe(mountCountBefore);
+    expect(mountFactory.liveMounts.size).toBe(1);
+
+    // Crossing snap threshold commits swipe and boots card 1 with bumped generation.
+    controller.beginDrag(0);
+    await controller.endDrag(-300, -700, 800);
+    await flushMicrotasks();
+    expect(controller.getState().currentIndex).toBe(1);
+    expect(controller.getState().activeMount?.generation).toBe(2);
+    expect(mountFactory.liveMounts.size).toBe(1);
+
+    controller.destroy();
+  });
+
+  it("rejects all A -> B -> A late callbacks, stale generations, and late mount resolutions", async () => {
+    const clock = new FakePlayClock();
+    const cards = [
+      makeFixtureCard(0, {
+        releaseId: starterManifests[0].releaseId,
+        artifactDigest: starterManifests[0].artifactDigest,
+      }),
+      makeFixtureCard(1, {
+        releaseId: starterManifests[1].releaseId,
+        artifactDigest: starterManifests[1].artifactDigest,
+      }),
+    ];
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "batch_aba", catalogRevision: 1, nextCursor: null, cards }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock, { autoHandshake: false });
+    const controller = new PlayFeedController({ client, mountFactory, clock });
+
+    // Visit A (gen 1)
+    await controller.start();
+    const mountA1 = mountFactory.latestMount!;
+    expect(mountA1.identity.releaseId).toBe(failureFixtures.lateCallback.visits[0]);
+    expect(mountA1.identity.generation).toBe(1);
+    mountA1.completeBoot();
+    expect(controller.getState().iframeRevealed).toBe(true);
+
+    // Swipe to B (gen 2)
+    await controller.swipeNext("gesture");
+    const mountB = mountFactory.latestMount!;
+    expect(mountB.identity.releaseId).toBe(failureFixtures.lateCallback.visits[1]);
+    expect(mountB.identity.generation).toBe(2);
+    expect(mountA1.closed).toBe(true);
+
+    // Swipe back to A (gen 3)
+    await controller.swipePrev("gesture");
+    const mountA2 = mountFactory.latestMount!;
+    expect(mountA2.identity.releaseId).toBe(failureFixtures.lateCallback.visits[2]);
+    expect(mountA2.identity.generation).toBe(3);
+    expect(mountA2.identity.mountId).not.toBe(mountA1.identity.mountId);
+    expect(controller.getState().iframeRevealed).toBe(false);
+
+    // Inject late stale callbacks from A (gen 1 / mount1) and fixture lateCallback onto A2's port!
+    mountA2.emitRawToHost(failureFixtures.lateCallback.message);
+    mountA2.emitToHost(
+      "FIRST_FRAME",
+      { width: 390, height: 844 },
+      "stale_ff",
+      { mountId: mountA1.identity.mountId, generation: mountA1.identity.generation },
+    );
+    mountA2.emitToHost(
+      "INPUT_READY",
+      {},
+      "stale_ir",
+      { mountId: mountA1.identity.mountId, generation: mountA1.identity.generation },
+    );
+    mountA2.emitToHost(
+      "AUDIO_STATE",
+      { state: "audible" },
+      "stale_audio",
+      { mountId: mountA1.identity.mountId, generation: mountA1.identity.generation },
+    );
+    mountA2.emitToHost(
+      "ERROR",
+      { code: "LATE_CRASH", recoverable: false },
+      "stale_err",
+      { mountId: mountA1.identity.mountId, generation: mountA1.identity.generation },
+    );
+    for (const staleTraceMsg of lifecycleTrace(starterManifests[0])) {
+      mountA2.emitRawToHost(staleTraceMsg);
+    }
+
+    // Current mount A (gen 3) must remain completely unaffected: still unrevealed, muted, no error!
+    const stateAfterStale = controller.getState();
+    expect(stateAfterStale.iframeRevealed).toBe(false);
+    expect(stateAfterStale.audioState).toBe("muted");
+    expect(stateAfterStale.activeError).toBeNull();
+    expect(stateAfterStale.phase).toBe("handshaking");
+    expect(controller.getDiagnostics().rejectedStaleCallbacks).toBeGreaterThanOrEqual(5);
+
+    // Now test late async createMount resolution: start swipe to B with deferred createMount,
+    // then immediately swipe back to A before B resolves -> B's late mount must be destroyed immediately.
+    const delayedB: { resolve: (() => void) | null } = { resolve: null };
+    mountFactory.setReleaseBehavior(cards[1]!.releaseId, {
+      deferCreateMount: () =>
+        new Promise<void>((resolve) => {
+          delayedB.resolve = resolve;
+        }),
+    });
+
+    const pendingSwipeB = controller.swipeNext("gesture");
+    await flushMicrotasks();
+    // Swipe back to A before B's createMount finishes
+    mountFactory.setReleaseBehavior(cards[0]!.releaseId, { autoHandshake: true, autoReveal: true });
+    await controller.swipePrev("gesture");
+    await flushMicrotasks();
+
+    // Now resolve the stale B mount creation
+    delayedB.resolve?.();
+    await pendingSwipeB;
+    await flushMicrotasks();
+
+    const lateMountB = mountFactory.createdMounts.find(
+      (m) => m.identity.releaseId === cards[1]!.releaseId && m.identity.generation === 4,
+    );
+    expect(lateMountB).toBeDefined();
+    expect(lateMountB!.closed).toBe(true);
+    expect(controller.getState().activeMount?.releaseId).toBe(cards[0]!.releaseId);
+    expect(mountFactory.liveMounts.size).toBe(1);
+
+    controller.destroy();
+  });
+
+  it("forces hard teardown within bounded timeout for unresponsive games and immediately destroys rogue-audio games", async () => {
+    const clock = new FakePlayClock();
+    const cards = [makeFixtureCard(0), makeFixtureCard(1), makeFixtureCard(2)];
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "batch_rogue", catalogRevision: 1, nextCursor: null, cards }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock);
+
+    // Card 0: unresponsive to TEARDOWN (never replies DISPOSED)
+    mountFactory.setReleaseBehavior(cards[0]!.releaseId, {
+      autoHandshake: true,
+      autoReveal: true,
+      ignoreTeardown: true,
+    });
+    // Card 1: unruly rogue-audio game that claims audible while muted
+    mountFactory.setReleaseBehavior(cards[1]!.releaseId, {
+      autoHandshake: true,
+      autoReveal: true,
+      rogueAudioOnMute: true,
+    });
+    // Card 2: refuses mute during teardown
+    mountFactory.setReleaseBehavior(cards[2]!.releaseId, {
+      autoHandshake: true,
+      autoReveal: true,
+      ignoreTeardown: true,
+      rogueAudioOnTeardown: true,
+    });
+
+    const controller = new PlayFeedController({
+      client,
+      mountFactory,
+      clock,
+      teardownTimeoutMs: 300,
+    });
+
+    await controller.start();
+    await flushMicrotasks();
+    const mount0 = mountFactory.latestMount!;
+    expect(mount0.closed).toBe(false);
+
+    // Swipe away from unresponsive Card 0: must send SET_MUTED(true) + PAUSE + TEARDOWN
+    // and force hardDestroy strictly when teardownTimeoutMs (300ms) elapses.
+    const swipeTo1 = controller.swipeNext("gesture");
+    await flushMicrotasks();
+    expect(mount0.receivedFromHost.map((m) => m.type).slice(-3)).toEqual([
+      "SET_MUTED",
+      "PAUSE",
+      "TEARDOWN",
+    ]);
+    expect(mount0.closed).toBe(false);
+
+    await clock.advanceAndFlush(299);
+    expect(mount0.closed).toBe(false);
+
+    await clock.advanceAndFlush(1);
+    await swipeTo1;
+    await flushMicrotasks();
+
+    expect(mount0.closed).toBe(true);
+    expect(mount0.destroyReason).toBe("teardown_timeout");
+
+    // Card 1 responds AUDIO_STATE("audible") right when host sends SET_MUTED(true) on boot:
+    // host must immediately hard-destroy it with rogue_audio fault!
+    const mount1 = mountFactory.createdMounts.find(
+      (m) => m.identity.releaseId === cards[1]!.releaseId,
+    )!;
+    expect(mount1.closed).toBe(true);
+    expect(mount1.destroyReason).toBe("rogue_audio");
+    expect(controller.getState().phase).toBe("error");
+    expect(controller.getState().activeError?.cause).toBe("rogue_audio");
+    expect(controller.getDiagnostics().rogueAudioTeardowns).toBeGreaterThanOrEqual(1);
+
+    // Advance to Card 2, then swipe back: Card 2 emits audible on TEARDOWN -> immediate destroy BEFORE 300ms deadline!
+    await controller.swipeNext("external_rail");
+    await flushMicrotasks();
+    const mount2 = mountFactory.latestMount!;
+    expect(mount2.identity.releaseId).toBe(cards[2]!.releaseId);
+    expect(mount2.closed).toBe(false);
+
+    const teardownStart = clock.now();
+    await controller.swipePrev("external_rail");
+    await flushMicrotasks();
+    expect(mount2.closed).toBe(true);
+    expect(mount2.destroyReason).toBe("rogue_audio");
+    expect(mount2.destroyedAtMs! - teardownStart).toBeLessThan(300);
+
+    controller.destroy();
+  });
+
+  it("reveals live iframe only after BOTH FIRST_FRAME and INPUT_READY, and handles boot timeout cleanly", async () => {
+    const clock = new FakePlayClock();
+    const cards = [makeFixtureCard(0), makeFixtureCard(1)];
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "batch_reveal", catalogRevision: 1, nextCursor: null, cards }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock, { autoHandshake: false });
+    const controller = new PlayFeedController({
+      client,
+      mountFactory,
+      clock,
+      bootTimeoutMs: 2_000,
+    });
+
+    await controller.start();
+    const mount0 = mountFactory.latestMount!;
+
+    // HELLO alone does NOT reveal iframe
+    mount0.emitToHost("HELLO", {
+      challenge: mount0.config.challenge,
+      declarations: makeFixtureDeclarations(),
+    });
+    expect(controller.getState().iframeRevealed).toBe(false);
+
+    // FIRST_FRAME alone does NOT reveal iframe
+    mount0.emitToHost("FIRST_FRAME", { width: 390, height: 844 });
+    expect(controller.getState().firstFrameReceived).toBe(true);
+    expect(controller.getState().iframeRevealed).toBe(false);
+
+    // INPUT_READY completes both conditions -> live iframe reveals over poster!
+    mount0.emitToHost("INPUT_READY", {});
+    expect(controller.getState().inputReadyReceived).toBe(true);
+    expect(controller.getState().iframeRevealed).toBe(true);
+    expect(controller.getState().phase).toBe("revealed");
+    expect(mount0.revealHistory.at(-1)).toEqual({ visible: true, interactive: false });
+
+    // Card 1 never sends FIRST_FRAME / INPUT_READY -> hits bootTimeoutMs and offers Retry / Next Game
+    await controller.swipeNext("gesture");
+    const mount1 = mountFactory.latestMount!;
+    expect(controller.getState().iframeRevealed).toBe(false);
+
+    await clock.advanceAndFlush(2_000);
+    expect(mount1.closed).toBe(true);
+    expect(mount1.destroyReason).toBe("load_timeout");
+    expect(controller.getState().phase).toBe("error");
+    expect(controller.getState().activeError?.code).toBe("BOOT_TIMEOUT");
+    expect(controller.getState().activeError?.recoverable).toBe(true);
+
+    controller.destroy();
+  });
+});

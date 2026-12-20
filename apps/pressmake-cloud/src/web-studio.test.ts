@@ -51,13 +51,13 @@ it("defaults off and separates feature flags, trusted hosts and origin checks", 
   expect((await h.fetch(portal + "/play")).status).toBe(503);
   expect((await h.fetch(portal + mount)).status).toBe(503);
   expect((await h.fetch(portal + mount + "/other")).status).toBe(404);
-  expect((await h.fetch(portal + "/api/v1/play/feed")).status).toBe(501);
+  expect((await h.fetch(portal + "/api/v1/play/feed")).status).toBe(400);
   expect((await h.fetch(portal + "/create")).status).toBe(404);
   Object.assign(h.env, { STUDIO_ENABLED: "1", PLAY_FEED_ENABLED: "0" });
   expect((await h.fetch(portal + "/play")).status).toBe(404);
   expect((await h.fetch(portal + "/create?remix=" + releaseId)).status).toBe(503);
   const fork = portal + "/api/v1/studio/forks";
-  expect((await h.fetch(fork, { method: "POST" })).status).toBe(501);
+  expect((await h.fetch(fork, { method: "POST" })).status).toBe(401);
   expect((await h.fetch(fork, { method: "POST", headers: { origin: "https://other.example" } })).status).toBe(403);
   expect((await h.fetch("https://g-" + releaseId + ".bigsmart.cc/api/v1/studio/forks")).status).toBe(404);
 });
@@ -73,7 +73,7 @@ it("enforces the portal and single-release CSP on delegated HTML", async () => {
 });
 it("never forwards preview credentials, secrets or account responses", async () => {
   Object.assign(h.env, { STUDIO_ENABLED: "1", PREVIEW_DOMAIN: "preview.example" });
-  expect((await h.fetch(preview + "/index.html")).status).toBe(503);
+  expect((await h.fetch(preview + "/index.html")).status).toBe(404);
   const spy = vi.spyOn(studio, "handleStudioPreview").mockResolvedValue(new Response(null, {
     headers: { "set-cookie": "bad=value", "cache-control": "public" },
   }));

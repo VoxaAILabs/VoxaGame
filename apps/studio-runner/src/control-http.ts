@@ -1,0 +1,162 @@
+import { sha256Hex } from "@pressmake/protocol/node";
+import {
+  StudioJobSchema,
+  StudioErrorCodeSchema,
+  type SourceManifest,
+  type StudioJob,
+  type StudioProject,
+} from "@pressmake/cloud-contract";
+import type { StudioStart } from "@pressmake/protocol/studio";
+import type {
+  AuthorControl,
+  AuthorLease,
+  AuthorPolicy,
+  Checkpoint,
+  Commit,
+  Fence,
+  Resume,
+} from "./author/control.js";
+
+export interface PulledJob {
+  job: StudioJob;
+  project: StudioProject;
+  command: { change?: { prompt: string; modelChoice?: StudioStart["modelChoice"] } };
+  start: StudioStart;
+  source: SourceManifest;
+  sourceManifestDigest: string;
+  checkpoint: Checkpoint | null;
+  resume?: Resume;
+}
+
+export class ControlHttp {
+  readonly #url: string;
+  readonly #token: string;
+  constructor(
+    origin: string,
+    token: string,
+    private readonly send: typeof fetch = fetch,
+  ) {
+    const url = new URL(origin);
+    if (url.protocol !== "https:" || url.origin !== origin || token.length < 32) throw Error("INVALID_SUPERVISOR");
+    this.#url = origin + "/api/v1/studio/supervisor/";
+    this.#token = token;
+  }
+  async call<T>(action: string, data: unknown, signal: AbortSignal): Promise<T> {
+    const response = await this.send(this.#url + action, {
+      method: "POST",
+      redirect: "error",
+      credentials: "omit",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+      headers: { "content-type": "application/json", authorization: "Bearer " + this.#token },
+      body: JSON.stringify(data),
+    });
+    if (!response.ok) {
+      // Only schema-defined error codes leave the transport. A permanent
+      // policy or budget refusal must release the writer instead of looping.
+      const payload = (await response.json().catch(() => null)) as { error?: { code?: unknown } } | null;
+      const code = StudioErrorCodeSchema.safeParse(payload?.error?.code);
+      throw Error(code.success ? code.data : "CONTROL_" + response.status);
+    }
+    if (action === "read") return new Uint8Array(await response.arrayBuffer()) as T;
+    const result = (await response.json()) as { ok: boolean; data: T };
+    if (!result.ok) throw Error("CONTROL_UNAVAILABLE");
+    return result.data;
+  }
+  reconcile(
+    operationId: string,
+    requestDigest: string,
+    outcome: { actual: number; receiptDigest: string } | { refund: true; receiptDigest: string },
+    signal: AbortSignal,
+    reply?: unknown,
+  ) {
+    return this.call("reconcile", { operationId, requestDigest, outcome, reply }, signal);
+  }
+  claim(signal: AbortSignal) {
+    return this.call<PulledJob | null>("claim", {}, signal);
+  }
+}
+
+export class HttpAuthorControl implements AuthorControl {
+  #claimed = false;
+  readonly lease;
+  attachment?: { hash: string; bytes: Uint8Array };
+  manifest: SourceManifest;
+  constructor(
+    readonly http: ControlHttp,
+    readonly work: PulledJob,
+    readonly policy: AuthorPolicy,
+  ) {
+    const { jobId, generation, leaseOwner } = StudioJobSchema.parse(work.job);
+    this.lease = { jobId, generation, leaseOwner };
+    this.manifest = work.checkpoint?.manifest ?? work.source;
+  }
+  rpc<T>(action: string, payload: object, signal: AbortSignal) {
+    return this.http.call<T>(action, { ...payload, lease: this.lease }, signal);
+  }
+  async claim(signal: AbortSignal): Promise<AuthorLease | null> {
+    if (this.#claimed || this.work.job.kind !== "author") return null;
+    this.#claimed = true;
+    const { job, project, start, command, source, sourceManifestDigest, checkpoint, resume } = this.work;
+    const origin =
+      start.kind === "remix"
+        ? { ...start, authorized: true, editableDigest: project.source!.manifestDigest }
+        : start;
+    const change = command.change;
+    return {
+      job,
+      project,
+      start,
+      origin,
+      source,
+      sourceManifestDigest,
+      policy: this.policy,
+      signal,
+      ...(change
+        ? {
+            edit: {
+              commandId: job.commandId,
+              prompt: change.prompt,
+              ...(change.modelChoice ? { modelChoice: change.modelChoice } : {}),
+            },
+          }
+        : {}),
+      ...(checkpoint ? { checkpoint } : {}),
+      ...(resume ? { resume } : {}),
+    };
+  }
+  current(_fence: Fence, signal: AbortSignal) {
+    return this.rpc<StudioJob>("heartbeat", {}, signal);
+  }
+  async read(digest: string, signal: AbortSignal) {
+    if (this.attachment?.hash === digest) return this.attachment.bytes;
+    const bytes = await this.rpc<Uint8Array>("read", { digest }, signal);
+    if (sha256Hex(bytes) !== digest) throw Error("INVALID_SOURCE");
+    return bytes;
+  }
+  async put(bytes: Uint8Array, signal: AbortSignal) {
+    const digest = sha256Hex(bytes);
+    return this.rpc<string>("put", { digest, bytes: Buffer.from(bytes).toString("base64") }, signal);
+  }
+  access() {
+    return {
+      read: async (digest: string, signal: AbortSignal) => ({
+        kind: "file" as const,
+        bytes: await this.read(digest, signal),
+      }),
+    };
+  }
+  async preview() {
+    return "unmounted" as const;
+  }
+  async commit(fence: Fence, update: Commit, signal: AbortSignal) {
+    if (update.change?.blob) await this.put(update.change.blob.bytes, signal);
+    const { change: _, ...data } = update;
+    const saved = await this.rpc<boolean>(
+      "author",
+      { expectedCheckpoint: fence.expectedCheckpoint, update: data },
+      signal,
+    );
+    if (saved) this.manifest = update.checkpoint.manifest;
+    return saved;
+  }
+}

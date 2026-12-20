@@ -1,4 +1,10 @@
+import playDeclarations from "./voxa-play.json";
 import Phaser from "phaser";
+import {
+  createVoxaPlayRuntime,
+  disposePhaserGame,
+  type PlayDeclarations,
+} from "@pressmake/game-sdk/voxa-play";
 import assetsManifest from "./assets.manifest.json";
 import configFile from "./config.json";
 import { DashAudio } from "./game/audio.js";
@@ -64,6 +70,14 @@ const sceneAssetUrls: PixelDashAssetUrls = {
 
 const sim = new PixelDashSim(initialValues, initialSeed);
 const audio = new DashAudio();
+const isEmbeddedPlay =
+  window.parent !== window ||
+  params.has("voxa_mount_id") ||
+  params.has("voxa_challenge") ||
+  params.has("voxa_release_id") ||
+  params.has("voxa_build_id");
+
+const VOXA_PLAY_DECLARATIONS = playDeclarations as PlayDeclarations;
 
 const keyState = {
   left: false,
@@ -311,8 +325,9 @@ function renderUpgradeChoices(): void {
     const desc = document.createElement("span");
     desc.textContent = localized?.desc ?? up.desc;
     btn.append(title, desc);
-    btn.addEventListener("click", () => {
-      audio.unlock();
+    btn.addEventListener("click", (e) => {
+      void voxaPlay.notifyUserGesture(e);
+      if (!voxaPlay.audio.muted) void audio.unlock();
       handleEvents(sim.selectUpgrade(up.id));
     });
     upgradeListEl.appendChild(btn);
@@ -332,7 +347,7 @@ function resolveEventToast(ev: SimEvent): string | undefined {
   if (ev.cue === "crystal") return copy.toastCrystal;
   if (ev.cue === "checkpoint") return copy.toastCheckpoint;
   if (ev.event === "hazard_hit") {
-    return ev.message?.includes("深渊") ? copy.toastHazardFall : copy.toastHazardTrap;
+    return ev.message?.includes("\u6df1\u6e0a") ? copy.toastHazardFall : copy.toastHazardTrap;
   }
   if (ev.event === "run_clear") return copy.toastPortalClear(sim.state.grade ?? "B");
   return locale === "zh-CN" ? ev.message : undefined;
@@ -344,6 +359,8 @@ function handleEvents(events: SimEvent[]): void {
     const toastMsg = resolveEventToast(ev);
     if (toastMsg) showToast(toastMsg);
     if (ev.event === "upgrade_offered") renderUpgradeChoices();
+    if (ev.event === "game_start") voxaPlay.notifyStarted();
+    if (ev.event === "run_clear" || ev.event === "run_fail") voxaPlay.notifyGameOver();
   }
   syncUI();
 }
@@ -384,6 +401,8 @@ if (backdropSlot) {
 }
 
 const game = new Phaser.Game({
+  // The game owns its Web Audio graph. Avoid a second Phaser context.
+  audio: { noAudio: true },
   type: Phaser.AUTO,
   parent: "phaser-root",
   width: window.innerWidth,
@@ -394,41 +413,128 @@ const game = new Phaser.Game({
   scene: [phaserScene],
 });
 
-function hudRaf(): void {
-  if (sim.state.phase === "playing") syncUI();
-  window.requestAnimationFrame(hudRaf);
-}
-window.requestAnimationFrame(hudRaf);
+let hudRafId = 0;
+let isTornDown = false;
+let isExternallyPaused = false;
 
-document.getElementById("btn-start")!.addEventListener("click", (e) => {
-  (e.currentTarget as HTMLElement | null)?.blur();
-  audio.unlock();
-  handleEvents(sim.start());
-});
+function hudRaf(): void {
+  if (isTornDown) return;
+  if (!isExternallyPaused && sim.state.phase === "playing") syncUI();
+  if (!isExternallyPaused) {
+    hudRafId = window.requestAnimationFrame(hudRaf);
+  }
+}
 
 const doRestart = () => {
   (document.activeElement as HTMLElement | null)?.blur?.();
-  audio.unlock();
+  if (!voxaPlay.audio.muted) void audio.unlock();
   clearInputs();
   const evs = sim.restart(sim.state.seed, true);
   phaserScene.handleJuiceEvents(evs);
   handleEvents(evs);
 };
+
+let cleanupPreviewBridge: (() => void) | null = null;
+
+const voxaPlay = createVoxaPlayRuntime({
+  declarations: VOXA_PLAY_DECLARATIONS,
+  canvas: () => game.canvas,
+  audio: {
+    hasAudio: true,
+    initialMuted: isEmbeddedPlay,
+    getAudioContext: () => audio.getAudioContext(),
+    onMuteChange: (muted) => {
+      audio.setMuted(muted);
+      syncMuteUI();
+    },
+    onUnlockInGesture: () => audio.unlock(),
+    onSuspend: () => audio.suspendAll(),
+    onClose: () => audio.close(),
+  },
+  hooks: {
+    onStart: (mode) => {
+      if (mode === "instant" && sim.state.phase === "menu") {
+        handleEvents(sim.start());
+        return { started: true };
+      }
+    },
+    onPause: () => {
+      isExternallyPaused = true;
+      if (hudRafId) {
+        window.cancelAnimationFrame(hudRafId);
+        hudRafId = 0;
+      }
+      phaserScene.setExternalPaused(true);
+    },
+    onResume: () => {
+      if (isTornDown) return;
+      isExternallyPaused = false;
+      phaserScene.setExternalPaused(false);
+      if (!hudRafId) {
+        hudRafId = window.requestAnimationFrame(hudRaf);
+      }
+    },
+    onClearInputs: clearInputs,
+    onReplay: () => {
+      doRestart();
+    },
+    onTeardown: () => {
+      isTornDown = true;
+      isExternallyPaused = true;
+      if (hudRafId) {
+        window.cancelAnimationFrame(hudRafId);
+        hudRafId = 0;
+      }
+      if (toastTimer) {
+        window.clearTimeout(toastTimer);
+        toastTimer = undefined;
+      }
+      if (touchHintTimer) {
+        window.clearTimeout(touchHintTimer);
+        touchHintTimer = undefined;
+      }
+      cleanupPreviewBridge?.();
+      cleanupPreviewBridge = null;
+      disposePhaserGame(game, { forceLoseContext: true, removeCanvas: true });
+    },
+  },
+});
+
+game.events.on(Phaser.Core.Events.POST_RENDER, () => {
+  if (isTornDown) return;
+  if (!phaserScene.isSceneReady()) return;
+  const canvas = game.canvas;
+  voxaPlay.afterRenderFrame(canvas);
+  voxaPlay.notifyFirstFrame(canvas?.clientWidth || window.innerWidth, canvas?.clientHeight || window.innerHeight, canvas);
+  voxaPlay.notifyInputReady();
+});
+
+hudRafId = window.requestAnimationFrame(hudRaf);
+
+document.getElementById("btn-start")!.addEventListener("click", (e) => {
+  (e.currentTarget as HTMLElement | null)?.blur();
+  void voxaPlay.notifyUserGesture(e);
+  if (!voxaPlay.audio.muted) void audio.unlock();
+  handleEvents(sim.start());
+});
+
 document.getElementById("btn-restart")!.addEventListener("click", doRestart);
 document.getElementById("btn-hud-restart")!.addEventListener("click", doRestart);
 
-const toggleMute = () => {
-  audio.unlock();
-  audio.setMuted(!audio.isMuted());
+const toggleMute = (ev?: Event) => {
+  const nextMuted = !audio.isMuted();
+  void voxaPlay.audio.setMuted(nextMuted, ev);
   syncMuteUI();
 };
 muteBtnEl.addEventListener("click", (e) => {
   (e.currentTarget as HTMLElement | null)?.blur();
-  toggleMute();
+  toggleMute(e);
 });
 
 window.addEventListener("keydown", (e) => {
-  audio.unlock();
+  if (isExternallyPaused || isTornDown) return;
+  void voxaPlay.notifyUserGesture(e);
+  if (!voxaPlay.audio.muted) void audio.unlock();
   if (e.code === "ArrowLeft" || e.code === "KeyA") { e.preventDefault(); keyState.left = true; }
   if (e.code === "ArrowRight" || e.code === "KeyD") { e.preventDefault(); keyState.right = true; }
   if (e.code === "ArrowDown" || e.code === "KeyS") { e.preventDefault(); keyState.down = true; }
@@ -467,8 +573,10 @@ window.addEventListener("keyup", (e) => {
 function bindTouch(id: string, key: "touchLeft" | "touchRight" | "touchJump"): void {
   const el = document.getElementById(id)!;
   const on = (e: Event) => {
+    if (isExternallyPaused || isTornDown) return;
     if (e.cancelable) e.preventDefault();
-    audio.unlock();
+    void voxaPlay.notifyUserGesture(e);
+    if (!voxaPlay.audio.muted) void audio.unlock();
     dismissTouchHint();
     keyState[key] = true;
   };
@@ -489,8 +597,10 @@ bindTouch("touch-right", "touchRight");
 bindTouch("touch-boost", "touchJump");
 
 document.getElementById("touch-dash")!.addEventListener("pointerdown", (e) => {
+  if (isExternallyPaused || isTornDown) return;
   if (e.cancelable) e.preventDefault();
-  audio.unlock();
+  void voxaPlay.notifyUserGesture(e);
+  if (!voxaPlay.audio.muted) void audio.unlock();
   dismissTouchHint();
   queueDash();
 });
@@ -514,7 +624,12 @@ window.addEventListener("resize", () => syncUI());
 syncMuteUI();
 syncUI();
 
-initDormantPreviewBridge({
+window.addEventListener("pagehide", (event) => {
+  if (event.persisted) return;
+  voxaPlay.dispose();
+});
+
+cleanupPreviewBridge = initDormantPreviewBridge({
   sim,
   specs: configFile.specs as readonly TuningSpecLike[],
   isReady: () => phaserScene.isSceneReady(),
