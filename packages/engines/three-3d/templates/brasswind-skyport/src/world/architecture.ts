@@ -1623,13 +1623,12 @@ export function deliveryPierDeck(b: WorldBuilder, colSys: WorldCollisionSystem, 
     pier.y,
     pier.z,
     () => {
-      b.cyl(0, -0.65, 0, r + 0.6, 1.3, ashlar(PALETTE.limestone, 6, 1), 8);
+      b.cyl(0, isLowerBikeQuay ? -0.71 : -0.65, 0, r + 0.6, 1.3, ashlar(PALETTE.limestone, 6, 1), 8);
       if (isLowerBikeQuay) {
-        // 100% flush inlaid Grand Compass Medallion Plaza — ZERO step, ZERO bridge cover, full 360° unbroken rings!
-        b.cyl(0, -0.028, 0, r - 0.15, 0.06, flagstone(PALETTE.sandstone, 4, 4), 24);
+        // 100% flush inlaid Grand Compass Medallion on unified y=1.550 Piazza — zero extra flagstone step or octagonal wedge!
         b.tor(0, 0.018, 0, r * 0.72, 0.072, PALETTE.brass, PI * 0.5, 0, 40);
         b.tor(0, 0.018, 0, r * 0.485, 0.062, PALETTE.terracotta, PI * 0.5, 0, 36);
-        b.cyl(0, 0.004, 0, r * 0.455, 0.022, paint(PALETTE.white, 18, 1, 1, 0.22), 32);
+        b.cyl(0, 0.008, 0, r * 0.482, 0.014, paint(PALETTE.white, 18, 1, 1, 0.22), 32);
       } else {
         b.cyl(0, 0.04, 0, r - 0.15, 0.14, timber(PALETTE.sandstone, 4, 4), 8);
         b.tor(0, 0.14, 0, r * 0.72, 0.18, PALETTE.brass, PI * 0.5, 0, 32);
