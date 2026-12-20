@@ -4,7 +4,7 @@ import {
 } from "@pressmake/cloud-contract";
 import { z } from "zod";
 import { PlayIdSchema } from "@pressmake/protocol/play";
-import { AuthorToolSchema, digest, type AuthorTool, type MediaTool } from "./tools.js";
+import { AuthorToolSchema, digest, type MediaTool } from "./tools.js";
 
 export type Provider = ModelRoute["provider"];
 export type Capability = ModelAdapterCapabilities["capabilities"][number];
@@ -12,13 +12,22 @@ export interface TextInput {
   prompt: string;
   image?: { mime: "image/png" | "image/jpeg"; base64: string };
 }
-export interface TextResult {
-  tool: AuthorTool;
-  usage: number;
+const usage = z.number().int().safe().nonnegative();
+export const TextResultSchema = z.union([
+  // Keep reading paid single-call checkpoints written by previous versions.
+  z.object({ tool: AuthorToolSchema, usage }).strict(),
+  z.object({ tools: z.array(AuthorToolSchema).min(1), usage }).strict(),
+  z.object({ repair: z.enum(["INVALID_ARGUMENTS", "INVALID_TOOL", "NO_TOOL", "MAX_TOKENS", "INVALID_STREAM", "UNSAFE_PAYLOAD"]), usage }).strict(),
+  z.object({ rejected: z.enum(["INVALID_ADAPTER", "PROVIDER_REQUEST_BLOCKED", "PROVIDER_REQUEST_REJECTED"]),
+    status: z.number().int().min(400).max(499).optional(), usage: z.literal(0) }).strict(),
+]);
+export type TextResult = z.infer<typeof TextResultSchema>;
+
+export class AmbiguousSubmission extends Error {
+  constructor(readonly reason: "TRANSPORT" | "MISSING_USAGE" | "HTTP" | "RESPONSE_LIMIT", readonly status?: number) {
+    super("RECONCILIATION_REQUIRED");
+  }
 }
-export const TextResultSchema = z.object({
-  tool: AuthorToolSchema, usage: z.number().int().safe().nonnegative(),
-}).strict();
 
 export interface Operation {
   request: ModelRouteRequest;
@@ -102,14 +111,19 @@ export class CloudRouter implements StudioModelRouter {
   // Invoke only after the control plane has fenced and persisted submission.
   async text(op: Operation, input: TextInput, signal: AbortSignal): Promise<TextResult> {
     const adapter = this.#bound(op, input, textCapabilities(Boolean(input.image)));
-    if (!adapter.text) throw Error("ROUTE_UNAVAILABLE");
+    if (!adapter.text) return { rejected: "INVALID_ADAPTER", usage: 0 };
     signal.throwIfAborted();
     try {
       const reply = await adapter.text(op.route, input, signal);
-      return TextResultSchema.parse(reply);
-    } catch {
+      const checked = TextResultSchema.safeParse(reply);
+      if (checked.success) return checked.data;
+      const metered = z.object({ usage }).safeParse(reply);
+      if (metered.success) return { repair: "INVALID_TOOL", usage: metered.data.usage };
+      throw new AmbiguousSubmission("MISSING_USAGE");
+    } catch (error) {
       // Never forward vendor messages, partial output, request bodies or headers.
-      throw Error("RECONCILIATION_REQUIRED");
+      if (error instanceof AmbiguousSubmission) throw error;
+      throw new AmbiguousSubmission("TRANSPORT");
     }
   }
 

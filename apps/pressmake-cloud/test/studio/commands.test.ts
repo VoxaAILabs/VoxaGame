@@ -134,3 +134,13 @@ it("resumes a bounded SSE page and resets gaps with an authoritative HTTP snapsh
   h.db.sqlite.exec("DELETE FROM studio_events");
   expect(await data(api(h, path + "/snapshot"))).toMatchObject({data: {seq: 4, revision: 2, status: "succeeded"}});
 });
+
+it("exposes only recognized Studio text providers on the creation shell", async () => {
+  await h.bucket.put("studio/portal/index.html", '<main id="app"></main>');
+  const page = async () => (await h.fetch(portal + "/create")).text();
+  expect(await page()).toContain('data-studio-providers="deepseek,gemini,codex,claude"');
+  Object.assign(h.env, { STUDIO_ENABLED_PROVIDERS: 'codex, deepseek,unknown",deepseek' });
+  const restricted = await page();
+  expect(restricted).toContain('data-studio-providers="deepseek,codex"');
+  expect(restricted).not.toContain("unknown");
+});

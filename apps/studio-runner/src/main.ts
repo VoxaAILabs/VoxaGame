@@ -1,3 +1,4 @@
+import { STUDIO_TEXT_MODELS } from "@pressmake/protocol/studio";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { inspectGlbBufferAsync, probeImageBytes } from "@pressmake/core";
@@ -10,7 +11,6 @@ import {
   type CloudAdapter,
   type MediaDeployment,
   type Provider,
-  type TextDeployment,
 } from "./author/index.js";
 import { ControlHttp, type HttpAuthorControl, type PulledJob } from "./control-http.js";
 import { drain } from "./daemon.js";
@@ -30,12 +30,7 @@ function required(key: string) {
   return value;
 }
 const credential = async (provider: keyof typeof keyNames) => required(keyNames[provider]);
-const text = {
-  deepseek: "deepseek-flash",
-  gemini: "gemini-3.8-flash",
-  codex: "gpt-6.2-sol",
-  claude: "claude-sonnet-5.5",
-};
+const textBudget = 256_000;
 function mediaConfig(): MediaDeployment[] {
   const deployments: MediaDeployment[] = [];
   for (const [provider, envName, kind] of [
@@ -61,17 +56,18 @@ function mediaConfig(): MediaDeployment[] {
 export function providers(work: Pick<PulledJob, "source">, toolchainDigest: string) {
   const adapters: CloudAdapter[] = [];
   const allowed: Provider[] = [];
-  for (const provider of Object.keys(text) as TextDeployment["provider"][]) {
-    if (!process.env[keyNames[provider]]) continue;
+  for (const preset of STUDIO_TEXT_MODELS) {
+    const { provider, maxOutputTokens } = preset;
+    if (!process.env[keyNames[provider]]?.trim()) continue;
     allowed.push(provider);
     adapters.push(
       textAdapter({
         provider,
-        model: process.env[provider.toUpperCase() + "_MODEL"] ?? text[provider],
-        efforts: provider === "deepseek" ? ["medium", "high"] : ["medium", "high", "xhigh"],
-        contextTokens: 128000,
-        maxOutputTokens: 8192,
-        estimate: (req) => req.contextTokens + 8192,
+        model: process.env[provider.toUpperCase() + "_MODEL"] ?? preset.model,
+        efforts: Object.keys(preset.efforts),
+        contextTokens: textBudget,
+        maxOutputTokens,
+        estimate: (req) => req.contextTokens + maxOutputTokens,
         credential: () => credential(provider),
       }),
     );
@@ -95,7 +91,7 @@ export function providers(work: Pick<PulledJob, "source">, toolchainDigest: stri
   const policy: AuthorPolicy = {
     text: {
       choice: { mode: "auto", allowedProviders: allowed, effort: "high" },
-      budget: 128000,
+      budget: textBudget,
       billingUnit: "tokens",
     },
     media,

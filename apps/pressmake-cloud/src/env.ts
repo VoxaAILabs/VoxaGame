@@ -8,6 +8,7 @@ import {
   resolveCloudOriginConfigFromEnv,
   type NormalizedCloudOriginConfig,
 } from "@pressmake/cloud-contract";
+import { studioTextProviders, type StudioTextProvider } from "@pressmake/protocol/studio";
 import type { CfCache, CfCacheStorage, D1Database, R2Bucket } from "./cf-types.js";
 
 export interface CloudWorkerEnv {
@@ -19,6 +20,7 @@ export interface CloudWorkerEnv {
   readonly SANDBOX_HOST_PATTERN?: string;
   readonly ALLOW_LOCALHOST_HTTP?: string;
   readonly STUDIO_ENABLED?: string;
+  readonly STUDIO_ENABLED_PROVIDERS?: string;
   readonly STUDIO_RUNNER_TOKEN?: string;
   readonly STUDIO_RECONCILE_TOKEN?: string;
   readonly STUDIO_CHECK_PUBLIC_KEY?: string;
@@ -148,6 +150,7 @@ export interface CloudRuntimeDeps {
 
 export interface ResolvedCloudConfig {
   readonly studioEnabled: boolean;
+  readonly studioEnabledProviders: readonly StudioTextProvider[];
   readonly playFeedEnabled: boolean;
   readonly previewDomain: string | null;
   readonly previewAllowSameSite: boolean;
@@ -280,6 +283,7 @@ export function resolveCloudConfig(env: CloudWorkerEnv): ResolvedCloudConfig {
   return {
     origins,
     studioEnabled: env.STUDIO_ENABLED === "1",
+    studioEnabledProviders: studioTextProviders(env.STUDIO_ENABLED_PROVIDERS),
     playFeedEnabled: env.PLAY_FEED_ENABLED === "1",
     previewDomain: env.PREVIEW_DOMAIN ?? null,
     previewAllowSameSite: env.PREVIEW_ALLOW_SAME_SITE === "1",

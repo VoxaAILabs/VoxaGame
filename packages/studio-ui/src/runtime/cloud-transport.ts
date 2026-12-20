@@ -78,6 +78,7 @@ export interface SseFrame {
 export async function* parseSseStream(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
+  onRetry?: (ms: number) => void,
 ): AsyncIterable<SseFrame> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -123,7 +124,8 @@ export async function* parseSseStream(
           const field = colon < 0 ? line : line.slice(0, colon);
           let val = colon < 0 ? "" : line.slice(colon + 1);
           if (val.startsWith(" ")) val = val.slice(1);
-          if (field === "data") dataLines.push(val);
+          if (field === "retry" && /^[0-9]+$/.test(val)) onRetry?.(Math.min(60_000, Math.max(100, Number(val))));
+          else if (field === "data") dataLines.push(val);
           else if (field === "event") eventName = val;
           else if (field === "id" && !val.includes("\0")) eventId = val;
         }
@@ -296,7 +298,7 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
       return StudioJobSchema.parse(raw);
     },
 
-    async *progress(jobId: string, afterSeq: number, signal: AbortSignal): AsyncIterable<StudioProgress> {
+    async *progress(jobId: string, afterSeq: number, signal: AbortSignal, onRetry?: (ms: number) => void): AsyncIterable<StudioProgress> {
       if (signal.aborted) return;
       if (typeof fetchFn !== "function") {
         throw new StudioTransportError("Fetch API is unavailable in this environment", {
@@ -345,7 +347,7 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
         return;
       }
 
-      for await (const frame of parseSseStream(response.body, signal)) {
+      for await (const frame of parseSseStream(response.body, signal, onRetry)) {
         if (signal.aborted) return;
         let payload: unknown;
         try {

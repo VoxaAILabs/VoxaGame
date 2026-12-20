@@ -41,7 +41,20 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
   const work = await runtime.http.claim(parent);
   if (!work) return false;
   const { job } = work;
-  const { policy, router } = runtime.providers(work);
+  let deployment: ReturnType<Runtime["providers"]>;
+  try {
+    deployment = runtime.providers(work);
+  } catch {
+    const { jobId, generation, leaseOwner } = job;
+    console.error(JSON.stringify({ jobId, reason: "INVALID_ADAPTER" }));
+    // A fresh claim has no outstanding submissions. Never finalize an
+    // earlier lease's potentially paid operation on a configuration error.
+    if (!work.checkpoint) {
+      await runtime.http.call("complete", { lease: { jobId, generation, leaseOwner }, errorCode: "INVALID_ADAPTER" }, parent);
+    }
+    throw Error("INVALID_ADAPTER");
+  }
+  const { policy, router } = deployment;
   const control = new HttpAuthorControl(runtime.http, work, policy);
   const abort = new AbortController();
   const signal = AbortSignal.any([parent, abort.signal]);
@@ -150,6 +163,11 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
         "CHECK_REQUIRED",
         "BUDGET_EXCEEDED",
         "INVALID_ADAPTER",
+        "PROVIDER_REQUEST_BLOCKED",
+        "PROVIDER_REQUEST_REJECTED",
+        "MODEL_TOOL_PROTOCOL_ERROR",
+        "MODEL_NO_PROGRESS",
+        "REVISION_CONFLICT",
         "ISOLATION_UNAVAILABLE",
       ].includes(err.message)
     ) {

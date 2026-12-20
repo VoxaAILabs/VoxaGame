@@ -9,6 +9,7 @@ import {
   createCreateTranslator,
   shouldSubmitCreateComposerKeydown,
   type CreateMessageBundle,
+  type CreateMessageKey,
   type CreateTranslator,
   type StudioLocale,
 } from "./i18n.js";
@@ -34,6 +35,24 @@ export interface CreateWorkbenchHandle {
   setLocale(locale: StudioLocale): void;
   render(): void;
   dispose(): void;
+}
+
+function progressLabel(job: NonNullable<StudioRuntimeSnapshot["activeJob"]>): CreateMessageKey {
+  switch (job.status) {
+    case "succeeded": return "progress.succeeded";
+    case "failed": return "progress.failed";
+    case "cancelled": return "progress.cancelled";
+  }
+  switch (job.stage) {
+    case "pending_reconciliation": return "progress.reconciliation";
+    case "waiting_decision": return "progress.decision";
+    case "waiting_media": return "progress.media";
+    case "build": case "building": return "progress.building";
+    case "checking": case "waiting_playtest": return "progress.testing";
+  }
+  if (job.status === "waiting") return "progress.waiting";
+  if (job.streamMode === "reconnecting") return "progress.reconnecting";
+  return job.status === "queued" ? "progress.queued" : "progress.running";
 }
 
 function clearElement(el: HTMLElement): void {
@@ -383,9 +402,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
 
   function renderModelPopover(snap: StudioRuntimeSnapshot): void {
     const described = describeModelChoice(snap.modelChoice);
-    modelBtn.textContent = `${described.title} · ${
-      described.pinned ? translator.t("model.pinned") : translator.t("model.auto")
-    }`;
+    modelBtn.textContent = `${described.title} · ${snap.modelChoice.effort}`;
     modelBtn.setAttribute("aria-expanded", String(modelPopoverOpen));
     if (!modelPopoverOpen) {
       modelPopover.setAttribute("hidden", "");
@@ -394,6 +411,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     modelPopover.removeAttribute("hidden");
     clearElement(modelPopover);
 
+    let efforts: readonly string[] = [];
     for (const preset of STUDIO_MODEL_PRESETS) {
       const selected =
         (preset.choice.mode === "auto" && snap.modelChoice.mode === "auto") ||
@@ -401,6 +419,8 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
           snap.modelChoice.mode === "explicit" &&
           preset.choice.provider === snap.modelChoice.provider &&
           preset.choice.model === snap.modelChoice.model);
+      if (selected) efforts = preset.supportedEfforts;
+      const available = runtime.checkModelChoice(preset.choice).ok;
       const optBtn = createEl(doc, "button", {
         class: "vs-model-option",
         type: "button",
@@ -413,17 +433,35 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
           doc,
           "strong",
           {},
-          `${preset.label}${preset.provider === "auto" ? "" : ` (${preset.defaultEffort})`}`,
+          preset.label,
         ),
       );
-      optBtn.appendChild(createEl(doc, "span", { class: "vs-template-desc" }, preset.summary));
+      optBtn.disabled = !available;
+      optBtn.appendChild(createEl(doc, "span", { class: "vs-template-desc" },
+        available ? preset.summary : translator.t("model.unavailableTitle")));
       optBtn.addEventListener("click", () => {
-        runtime.setModelChoice(preset.choice);
+        if (!available) return;
+        if (!selected) runtime.setModelChoice(preset.choice);
         modelPopoverOpen = false;
         render();
       });
       modelPopover.appendChild(optBtn);
     }
+    const row = createEl(doc, "div", { class: "vs-model-efforts", role: "group",
+      "aria-label": translator.t("model.effortLabel") });
+    for (const effort of efforts) {
+      const choice = { ...snap.modelChoice, effort };
+      const button = createEl(doc, "button", { class: "vs-btn", type: "button",
+        "aria-pressed": String(effort === snap.modelChoice.effort), "data-testid": `model-effort-${effort}` }, effort);
+      button.disabled = !runtime.checkModelChoice(choice).ok;
+      button.addEventListener("click", () => {
+        if (button.disabled) return;
+        modelPopoverOpen = false;
+        runtime.setModelChoice(choice);
+      });
+      row.appendChild(button);
+    }
+    modelPopover.appendChild(row);
   }
 
   function renderPublishPopover(snap: StudioRuntimeSnapshot): void {
@@ -643,12 +681,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     const row = createEl(doc, "div", { class: "vs-progress-row", "data-testid": "progress-row" });
     const left = createEl(doc, "div", { class: "vs-meta-strip" });
     if (job) {
-      const stageLabel =
-        job.streamMode === "reconnecting"
-          ? translator.t("progress.reconnecting")
-          : job.streamMode === "snapshot_fallback"
-            ? `${translator.t("progress.running", { stage: job.stage })} · ${translator.t("progress.snapshotFallback")}`
-            : translator.t("progress.running", { stage: job.stage });
+      const stageLabel = translator.t(progressLabel(job));
       left.appendChild(createEl(doc, "span", { "data-testid": "progress-stage" }, stageLabel));
     }
     if (usageEntries.length > 0) {

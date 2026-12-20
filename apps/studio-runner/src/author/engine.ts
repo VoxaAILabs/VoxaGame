@@ -11,9 +11,9 @@ import { PlayDigestSchema, PlayIdSchema } from "@pressmake/protocol/play";
 import { StudioModelChoiceSchema, StudioStartSchema } from "@pressmake/protocol/studio";
 import type { IsolatedLauncher } from "../launcher.js";
 import { AuthorVfs, EditRejected, type Change } from "./vfs.js";
-import { digest, instructions, type MediaTool } from "./tools.js";
+import { digest, instructions, type AuthorTool, type MediaTool } from "./tools.js";
 import { animationPlan } from "./media.js";
-import { authorCapabilities, TextResultSchema, type MediaInput, type TextInput, type TextResult, type Operation } from "./router.js";
+import { AmbiguousSubmission, authorCapabilities, TextResultSchema, type MediaInput, type TextInput, type TextResult, type Operation } from "./router.js";
 import { reviewCandidate, type PlaytestTarget } from "./quality.js";
 import type { AuthorLease, AuthorRuntime, Checkpoint, Commit, Fence, Phase, Resume, Submission } from "./control.js";
 
@@ -102,6 +102,10 @@ async function verifyAsset(change: Change, receipt: Extract<Resume, { kind: "med
   if (!type || !isAllowedContentTypeForPath(path, type)) throw Error("INVALID_SOURCE");
 }
 
+function isRead(name: string) {
+  return ["list_dir", "read_file", "read_scene_context", "search_files"].includes(name);
+}
+
 function changedSource(root: SourceManifest, manifest: SourceManifest) {
   const sources = (m: SourceManifest) => m.files.filter(f => ["code", "config", "data"].includes(f.usage))
     .map(f => [f.path, f.digest]).sort();
@@ -139,17 +143,63 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     fence.expectedCheckpoint = checkpointDigest;
     return phase;
   };
-  const record = (tool: string, result: unknown) => {
-    if (scanTextForSecrets(JSON.stringify(result)).length) throw Error("INVALID_SOURCE");
-    checkpoint.history.push({ tool, result });
-    checkpoint.history = checkpoint.history.slice(-16);
+  const record = (tool: string, result: unknown, call?: AuthorTool) => {
+    const phase = checkpoint.phase;
+    const turn = phase.stage === "reply" ? phase.turn ?? checkpoint.step : checkpoint.step;
+    const entry = { tool, result, turn,
+      ...(call && "path" in call && call.path ? { path: call.path } : {}),
+      ...(call?.name === "read_file" && call.offset ? { offset: call.offset } : {}),
+      ...(call?.name === "search_files" ? { query: call.query } : {}) };
+    if (scanTextForSecrets(JSON.stringify(entry)).length) throw Error("INVALID_SOURCE");
+    checkpoint.history.push(entry);
+    // A small fixed call limit can evict the first file of a project before
+    // the model finishes reading the last. Bound the byte cost as well as
+    // the call count and always keep the full current batch.
+    let bytes = 0;
+    for (let i = checkpoint.history.length - 1; i >= 0; i--) {
+      const item = checkpoint.history[i]!;
+      bytes += Buffer.byteLength(JSON.stringify(item));
+      if (item.turn !== turn && (bytes > 128_000 || checkpoint.history.length - i > 48)) {
+        checkpoint.history.splice(0, i + 1);
+        break;
+      }
+    }
   };
-  const prompt = (): TextInput => ({ prompt: canonicalJson({
-    start, edit: edit ?? null, decisions: checkpoint.decisions, parentRevision: job.baseRevision,
-    engine: checkpoint.manifest.engine, recent: checkpoint.history,
-    availableMedia: policy.allowExternalAssets ? Object.keys(policy.media) : [],
-    tuningFiles: policy.source.tuningFiles,
-  }) });
+  const baseFiles = new Map(lease.source.files.map(file => [file.path, file.digest]));
+  const prompt = (): TextInput => {
+    // Keep the original brief before the observations in canonical key order.
+    // Otherwise a stateless model can mistake the brief for a new instruction
+    // to repeat its first steps on every turn.
+    const brief = { start, edit: edit ?? null, decisions: checkpoint.decisions };
+    const changedFiles = checkpoint.manifest.files.filter(f => baseFiles.get(f.path) !== f.digest).slice(0, 64).map(f => f.path);
+    const inspecting = checkpoint.history.length >= 12 && checkpoint.history.slice(-12).every(item => isRead(item.tool));
+    const task = checkpoint.repeatedReads
+      ? "Those reads repeated completed work. Use the results above. Make the next edit or request a decision if blocked."
+      : inspecting
+        ? "Use the files already inspected. Connect completed modules to the entry now or request a playtest if ready."
+        : checkpoint.history.length
+          ? "Continue from the latest results above. Implement the next change or request a playtest when ready."
+          : "Begin the requested game.";
+    return { prompt: canonicalJson({
+      brief, parentRevision: job.baseRevision, engine: checkpoint.manifest.engine, recent: checkpoint.history, task,
+      ...(changedFiles.length ? { changedFiles } : {}),
+      ...(checkpoint.manifest.engine === "three-3d" ? { runtime: [
+        "If the starter uses mountOriginalThreeGame, retain its VoxaPlay hooks, bridge, title and start flow in src/main.ts.",
+        "For the first playtest, aim for one complete scene in one or two compact modules. Patch the sample actions and callbacks in place.",
+        "Read the entry and declarations together once, then build the scene and connect it before adding optional features. Reuse recent file contents.",
+        "Use the existing renderer, HUD and status methods. Keep the first version focused on a polished playable loop with real controls.",
+        "Keep the starter declarations and lifecycle wiring unless requirements change. The runtime already handles rendering, resize and replay.",
+        "Use import * as THREE from 'three'. In onInit(ctx) add your world to ctx.scene and position ctx.camera before the first frame.",
+        "Use onFixedStep(ctx, dt, elapsed) for gameplay in seconds, onFrame(ctx, dt, elapsed) for visuals and onReset(ctx, seed) for replay.",
+        "Use ctx.phase, ctx.setStatusText(text), ctx.isTouchActionActive(id) and getState() returning {metrics} for live feedback.",
+        "Finish with ctx.setPhase(won ? 'cleared' : 'failed', {title, subtitle}) and play?.notifyGameOver().",
+        "VoxaPlayClientRuntime.notifyStarted(roundId?: string) and notifyGameOver(roundId?: string) take only an optional string. Omit it for the current round.",
+        "Use ctx.isMuted() for scene audio and play.audio.muted for VoxaPlayClientRuntime.",
+      ] } : {}),
+      availableMedia: policy.allowExternalAssets ? Object.keys(policy.media) : [],
+      tuningFiles: policy.source.tuningFiles,
+    }) };
+  };
   const prepare = async (input: TextInput | MediaInput): Promise<Operation> => {
     const media = "tool" in input ? input.tool.media : undefined;
     const routePolicy = media ? policy.media[media.kind] : policy.text;
@@ -172,6 +222,10 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     if (caps.requiresReferenceImage && !("referenceDigest" in input && input.referenceDigest)) throw Error("ROUTE_UNAVAILABLE");
     return { request, route };
   };
+  const diagnostic = ({ route }: Operation, reason: string, status?: number) => {
+    const { provider, model } = route;
+    console.error(JSON.stringify({ jobId: job.jobId, provider, model, reason, status }));
+  };
   const submit = async (submission: Submission) => {
     await save({ stage: "submitted", submission }, { reserve: submission.operation });
     await guard();
@@ -179,7 +233,12 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     try {
       result = submission.kind === "text" ? await router.text(submission.operation, prompt(), signal)
         : await router.submit(submission.operation, submission.input, signal);
-    } catch {
+    } catch (error) {
+      if (submission.kind === "text" && error instanceof Error && error.message === "OPERATION_CONFLICT") {
+        return acknowledge(submission, { rejected: "INVALID_ADAPTER", usage: 0 });
+      }
+      diagnostic(submission.operation, error instanceof AmbiguousSubmission ? error.reason : "RECONCILIATION_REQUIRED",
+        error instanceof AmbiguousSubmission ? error.status : undefined);
       return save({ stage: "pending_reconciliation", submission });
     }
     return acknowledge(submission, result);
@@ -192,6 +251,11 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     }
     if (submission.kind !== "text") throw Error("OPERATION_CONFLICT");
     const reply = TextResultSchema.parse(result);
+    if ("rejected" in reply) diagnostic(operation, reply.rejected, reply.status);
+    else if ("repair" in reply) diagnostic(operation, reply.repair);
+    else if ("tools" in reply) {
+      console.info(JSON.stringify({ jobId: job.jobId, provider: operation.route.provider, calls: reply.tools.length }));
+    }
     return save({ stage: "reply", reply }, { settle: { operation, usage: reply.usage, receiptDigest: digest(reply) } });
   };
   let resume = lease.resume;
@@ -202,6 +266,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     const vfs = new AuthorVfs(checkpoint.manifest, job.baseRevision, policy.source, control.access({ ...fence }));
     switch (phase.stage) {
       case "editing": {
+        if ((checkpoint.repeatedReads ?? 0) >= 3) throw Error("MODEL_NO_PROGRESS");
         const result = await submit({ kind: "text", operation: await prepare(prompt()) });
         if (result.stage !== "reply") return result;
         break;
@@ -209,7 +274,10 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       case "submitted": case "pending_reconciliation": {
         const { submission } = phase;
         const { request, route } = submission.operation;
-        if (!resume) return save({ stage: "pending_reconciliation", submission });
+        if (!resume) {
+          diagnostic(submission.operation, "UNCONFIRMED_SUBMISSION");
+          return save({ stage: "pending_reconciliation", submission });
+        }
         if (resume.kind !== "reconciled" || resume.operationId !== route.operationId ||
           resume.requestDigest !== route.requestDigest) throw Error("OPERATION_CONFLICT");
         const { result } = resume;
@@ -220,36 +288,81 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         break;
       }
       case "reply": {
-        const { tool } = TextResultSchema.parse(phase.reply);
-        if (tool.name === "request_decision") return save({ stage: "waiting_decision", question: tool.question });
+        const reply = TextResultSchema.parse(phase.reply);
+        if ("rejected" in reply) throw Error(reply.rejected);
+        if ("repair" in reply) {
+          checkpoint.malformedTurns = (checkpoint.malformedTurns ?? 0) + 1;
+          if (checkpoint.malformedTurns >= 3) throw Error("MODEL_TOOL_PROTOCOL_ERROR");
+          const hint = reply.repair === "MAX_TOKENS"
+            ? "The response was truncated. Do not repeat the oversized write_file. Split the code into small modules " +
+              "(for example src/track.ts, src/kart.ts and src/main.ts). Write one module per turn or use small incremental edit_file changes."
+            : "Call one or more valid tools using exact required fields and complete JSON. Split large edits.";
+          record("tool_protocol", "Tool call rejected (" + reply.repair + "). " + hint);
+          await save({ stage: "editing" });
+          break;
+        }
+        delete checkpoint.malformedTurns;
+        const batch = "tools" in reply ? reply.tools : [reply.tool];
+        const tool = batch[0]!;
+        if (phase.turn === undefined && batch.some(call => !isRead(call.name))) delete checkpoint.repeatedReads;
+        const remaining = batch.slice(1);
+        const stop = (result: unknown) => {
+          record(tool.name, result, tool);
+          for (const skipped of remaining) record(skipped.name, { skipped: true, after: tool.name }, skipped);
+        };
+        if (tool.name === "request_decision") {
+          stop({ waiting: true, question: tool.question });
+          return save({ stage: "waiting_decision", question: tool.question });
+        }
         if (tool.name === "request_media") {
           const input = mediaInput(tool, vfs);
+          stop({ requested: true });
           return submit({ kind: "media", operation: await prepare(input), input });
         }
         if (tool.name === "request_playtest") {
           if (tool.parentRevision !== job.baseRevision) throw Error("REVISION_CONFLICT");
           if (!changedSource(lease.source, checkpoint.manifest)) {
-            record(tool.name, "Customize gameplay or tuning before requesting a playtest.");
+            stop("Customize gameplay or tuning before requesting a playtest.");
             await save({ stage: "editing" });
             break;
           }
+          stop({ requested: true, actionId: tool.actionId, seed: tool.seed });
           const seal = revision(checkpoint.manifest, lease, now().toISOString());
           const target: PlaytestTarget = { jobId: job.jobId, projectId: job.projectId, revision: seal.revision,
             sourceManifestDigest: seal.sourceManifestDigest, bestRevisionId: project.bestRevision, request: tool };
           await save({ stage: "building", target }, { seal });
           break;
         }
-        const { output, change } = await vfs.execute(tool, lease.scene, signal).catch(error => {
+        let executed;
+        try {
+          executed = await vfs.execute(tool, lease.scene, signal);
+        } catch (error) {
           if (!(error instanceof EditRejected)) throw error;
-          return { output: { error: error.message, hint: "Read the current source and revise the edit." }, change: undefined };
-        });
+          stop({ error: error.message, hint: "Read the current source and revise the edit." });
+          await save({ stage: "editing" });
+          break;
+        }
+        const { output, change } = executed;
         if (change) checkpoint.manifest = vfs.manifest(change);
         if (change?.preview) {
           await guard();
           const preview = await control.preview({ ...fence }, structuredClone(change.preview), signal);
-          record(tool.name, { output, preview });
-        } else record(tool.name, output);
-        await save({ stage: "editing" }, change ? { change } : {});
+          record(tool.name, { output, preview }, tool);
+        } else record(tool.name, output, tool);
+        if (!remaining.length) {
+          const turn = phase.turn ?? checkpoint.step;
+          const entries = checkpoint.history.filter(entry => entry.turn === turn);
+          const previous = checkpoint.history.filter(entry => entry.turn !== turn);
+          const observation = ({ turn: _, ...entry }: Checkpoint["history"][number]) => digest(entry);
+          const seen = new Set(previous.filter(entry => isRead(entry.tool)).map(observation));
+          if (entries.every(entry => isRead(entry.tool) && seen.has(observation(entry)))) {
+            checkpoint.repeatedReads = (checkpoint.repeatedReads ?? 0) + 1;
+          } else delete checkpoint.repeatedReads;
+        }
+        // Commit each CAS mutation together with the unexecuted suffix. A
+        // reclaimed lease reads the new manifest without paying for a replay.
+        await save(remaining.length ? { stage: "reply", turn: phase.turn ?? checkpoint.step,
+          reply: { tools: remaining, usage: reply.usage } } : { stage: "editing" }, change ? { change } : {});
         break;
       }
       case "waiting_decision": {

@@ -146,9 +146,10 @@ export const handleCreatePortal: FeatureHandler = async ({request, objects, conf
   const attributes = preview ? ' data-preview-domain="' + preview + '" data-preview-host-prefix="' +
     config.previewHostPrefix + '" data-preview-same-site="' + (config.previewAllowSameSite ? "1" : "0") +
     '" data-sandbox="' + config.origins.sandboxHostPattern + '"' : "";
+  const providers = ' data-studio-providers="' + config.studioEnabledProviders.join(",") + '"';
   const sandboxOrigin = config.previewAllowSameSite
     ? config.origins.portalOrigin + WEB_STUDIO_ROUTES.previewMountPrefix : "https://*." + preview;
-  return new Response(body?.replace('id="app"', 'id="app" data-studio="1"' + attributes) ?? null, {
+  return new Response(body?.replace('id="app"', 'id="app" data-studio="1"' + providers + attributes) ?? null, {
     headers: buildPortalResponseHeaders({noindex: true, ...preview ? {sandboxOrigin} : {}}),
   });
 };

@@ -22,7 +22,7 @@ export interface StudioTransport {
   project(projectId: string, signal: AbortSignal): Promise<StudioProject>;
   revision(projectId: string, revision: number, signal: AbortSignal): Promise<StudioRevision>;
   edit(input: StudioEdit, signal: AbortSignal): Promise<StudioJob>;
-  progress(jobId: string, afterSeq: number, signal: AbortSignal): AsyncIterable<StudioProgress>;
+  progress(jobId: string, afterSeq: number, signal: AbortSignal, onRetry?: (ms: number) => void): AsyncIterable<StudioProgress>;
   cancel(jobId: string, commandId: string): Promise<void>;
   preview(buildId: string, signal: AbortSignal): Promise<{
     build: StudioBuild; mount: PlayMountConfig; url: string; expiresAt: string;

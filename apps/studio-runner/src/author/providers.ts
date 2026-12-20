@@ -1,8 +1,9 @@
 import { getBuiltinProviderDefinition, resolveProviderStageCapabilities } from "@pressmake/agent/studio";
 import { scanTextForSecrets } from "@pressmake/cloud-contract";
 import { z } from "zod";
+import { STUDIO_TEXT_MODELS } from "@pressmake/protocol/studio";
 import { AuthorToolSchema, instructions } from "./tools.js";
-import { textCapabilities, type CloudAdapter, type TextInput, type TextResult } from "./router.js";
+import { AmbiguousSubmission, textCapabilities, type CloudAdapter, type TextInput, type TextResult } from "./router.js";
 
 const providers = { deepseek: "deepseek", gemini: "google", codex: "openai", claude: "anthropic" } as const;
 type TextProvider = keyof typeof providers;
@@ -18,11 +19,21 @@ export interface TextDeployment {
   fetchImpl?: typeof fetch;
 }
 
-const tools = AuthorToolSchema.options.map(schema => ({
-  name: schema.shape.name.value,
-  description: "Run " + schema.shape.name.value + " with one JSON-encoded argument object.",
-  parameters: { type: "object", properties: { payload: { type: "string" } }, required: ["payload"] },
-}));
+const tools = AuthorToolSchema.options.map(schema => {
+  const name = schema.shape.name.value;
+  // Double encoding a whole source file makes nested quotes and newlines
+  // fragile. Keep the field set in sync with the strict execution schema.
+  if (name === "write_file" || name === "edit_file") {
+    const required = Object.keys(schema.shape).filter(field => field !== "name");
+    const properties = Object.fromEntries(required.map(field => [field,
+      field === "parentRevision" ? { type: "integer", description: "The supplied project parent revision." } : { type: "string" },
+    ]));
+    return { name, description: name === "write_file" ? "Write a complete source file." :
+      "Replace one exact, unique match in an existing source file.", parameters: { type: "object", properties, required } };
+  }
+  return { name, description: "Run " + name + " with one JSON-encoded argument object.",
+    parameters: { type: "object", properties: { payload: { type: "string" } }, required: ["payload"] } };
+});
 const dataUrl = (image: NonNullable<TextInput["image"]>) => "data:" + image.mime + ";base64," + image.base64;
 
 // Diagnostic redaction treats ordinary game code such as "key === ..." as
@@ -38,13 +49,16 @@ function wire(config: TextDeployment, input: TextInput, effort: string, key: str
   const { model, provider, maxOutputTokens } = config;
   const base = getBuiltinProviderDefinition(providers[provider])?.baseUrl;
   if (!base?.startsWith("https://")) throw Error("ROUTE_UNAVAILABLE");
+  const preset = STUDIO_TEXT_MODELS.find(item => item.provider === provider && item.model === model);
+  const levels: Readonly<Record<string, string>> | undefined = preset?.efforts;
+  const wireEffort = levels && Object.hasOwn(levels, effort) ? levels[effort] : undefined;
   const { prompt, image } = input;
   const headers = new Headers({ "content-type": "application/json", accept: "text/event-stream" });
   switch (provider) {
     case "deepseek":
       headers.set("authorization", "Bearer " + key);
       return { headers, url: base + "/chat/completions", body: { model, stream: true,
-        stream_options: { include_usage: true }, max_tokens: maxOutputTokens, reasoning_effort: effort,
+        stream_options: { include_usage: true }, max_tokens: maxOutputTokens, reasoning_effort: wireEffort ?? effort, tool_choice: "required",
         messages: [{ role: "system", content: instructions }, { role: "user", content: image ? [
           { type: "text", text: prompt }, { type: "image_url", image_url: { url: dataUrl(image) } },
         ] : prompt }],
@@ -52,15 +66,16 @@ function wire(config: TextDeployment, input: TextInput, effort: string, key: str
     case "codex":
       headers.set("authorization", "Bearer " + key);
       return { headers, url: base + "/responses", body: { model, instructions, stream: true, store: false,
-        max_output_tokens: maxOutputTokens, reasoning: { effort }, parallel_tool_calls: false,
-        tools: tools.map(fn => ({ type: "function", ...fn, strict: false })), tool_choice: "required",
+        max_output_tokens: maxOutputTokens, reasoning: { effort: wireEffort ?? effort }, parallel_tool_calls: true,
+        tools: tools.map(fn => ({ type: "function", ...fn, strict: true,
+          parameters: { ...fn.parameters, additionalProperties: false } })), tool_choice: "required",
         input: [{ role: "user", content: [{ type: "input_text", text: prompt },
           ...(image ? [{ type: "input_image", image_url: dataUrl(image) }] : [])] }] } };
     case "claude":
       headers.set("x-api-key", key);
       headers.set("anthropic-version", "2023-06-01");
       return { headers, url: base + "/v1/messages", body: { model, system: instructions, stream: true,
-        max_tokens: maxOutputTokens, output_config: { effort },
+        max_tokens: maxOutputTokens, output_config: { effort: wireEffort ?? effort },
         tools: tools.map(({ name, description, parameters }) => ({ name, description, input_schema: parameters })),
         messages: [{ role: "user", content: [{ type: "text", text: prompt },
           ...(image ? [{ type: "image", source: { type: "base64", media_type: image.mime, data: image.base64 } }] : [])] }] } };
@@ -68,14 +83,19 @@ function wire(config: TextDeployment, input: TextInput, effort: string, key: str
       headers.set("x-goog-api-key", key);
       return { headers, url: base + "/models/" + encodeURIComponent(model) + ":streamGenerateContent?alt=sse",
         body: { systemInstruction: { parts: [{ text: instructions }] },
-          generationConfig: { maxOutputTokens, thinkingConfig: { thinkingLevel: effort.toUpperCase() } },
+          generationConfig: { maxOutputTokens, thinkingConfig: { thinkingLevel: wireEffort ?? effort.toUpperCase() } },
           contents: [{ role: "user", parts: [{ text: prompt },
             ...(image ? [{ inlineData: { mimeType: image.mime, data: image.base64 } }] : [])] }],
           tools: [{ functionDeclarations: tools }], toolConfig: { functionCallingConfig: { mode: "ANY" } } } };
   }
 }
 
-async function* events(response: Response, signal: AbortSignal) {
+const payloadLimit = 8 * 1024 * 1024;
+
+async function* events(response: Response, signal: AbortSignal, maxOutputTokens: number) {
+  // Token-by-token streams repeat the SSE envelope and provider metadata.
+  // Bound transport overhead separately from the actual retained tool data.
+  const wireLimit = payloadLimit + Math.min(maxOutputTokens, 48_000) * 1024;
   if (!response.ok || !response.body || response.redirected) throw Error("PROVIDER_ERROR");
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const reader = response.body.getReader();
@@ -89,18 +109,25 @@ async function* events(response: Response, signal: AbortSignal) {
       const { done, value } = await reader.read();
       signal.throwIfAborted();
       if (done) break;
-      if ((received += value.length) > 8 * 1024 * 1024) throw Error("RESPONSE_LIMIT");
+      if ((received += value.length) > wireLimit) throw Error("RESPONSE_LIMIT");
       pending += decoder.decode(value, { stream: true });
       const blocks = pending.split(/\r?\n\r?\n/);
       pending = blocks.pop()!;
+      if (pending.length > payloadLimit) throw Error("RESPONSE_LIMIT");
       for (const block of blocks) {
+        if (Buffer.byteLength(block) > payloadLimit) throw Error("RESPONSE_LIMIT");
         const data = block.split(/\r?\n/).filter(line => line.startsWith("data:"))
           .map(line => line.slice(5).trimStart()).join("\n");
         if (data === "[DONE]") return;
-        if (data) yield JSON.parse(data) as unknown;
+        if (data) yield data;
       }
     }
-    if ((pending + decoder.decode()).trim()) throw Error("INCOMPLETE_STREAM");
+    const trailing = (pending + decoder.decode()).trim();
+    if (trailing && trailing !== "data: [DONE]") {
+      // A missing event delimiter must not discard a complete usage object.
+      if (trailing.startsWith("data:")) yield trailing.slice(5).trimStart();
+      throw Error("INCOMPLETE_STREAM");
+    }
   } finally {
     signal.removeEventListener("abort", cancel);
     await reader.cancel().catch(() => {});
@@ -110,94 +137,165 @@ async function* events(response: Response, signal: AbortSignal) {
 const count = z.number().int().safe().nonnegative();
 const deepseek = z.object({
   choices: z.array(z.object({ finish_reason: z.string().nullish(), delta: z.object({
-    tool_calls: z.array(z.object({ index: z.literal(0), function: z.object({
+    tool_calls: z.array(z.object({ index: count, function: z.object({
       name: z.string().nullish(), arguments: z.string().nullish(),
     }) })).nullish(),
-  }) })).max(1), usage: z.object({ total_tokens: count }).nullish(),
+  }).optional() })).max(1),
 });
 const gemini = z.object({
   candidates: z.array(z.object({ finishReason: z.string().optional(), content: z.object({
     parts: z.array(z.object({ functionCall: z.object({ name: z.string(), args: z.unknown() }).optional() })),
-  }).optional() })).max(1).optional(), usageMetadata: z.object({ totalTokenCount: count }).optional(),
+  }).optional() })).max(1).optional(),
 });
-const responseDone = z.object({ response: z.object({ status: z.literal("completed"),
-  usage: z.object({ total_tokens: count }), output: z.array(z.object({
-    type: z.string(), name: z.string().optional(), arguments: z.string().optional(),
-  })) }) });
+const totals = z.object({ usage: z.object({ total_tokens: count }) });
+const metadata = z.object({ usageMetadata: z.object({ totalTokenCount: count }) });
+const blockIndex = z.object({ index: count });
+type Call = { name: string; args: string };
+type Repair = Extract<TextResult, { repair: string }>["repair"];
 
-async function decode(provider: TextProvider, response: Response, key: string, signal: AbortSignal): Promise<TextResult> {
-  let name: string | undefined;
-  let args = "";
+function parseCall({ name, args }: Call, key: string) {
+  const outer: unknown = JSON.parse(args);
+  const fields: unknown = outer && typeof outer === "object" && Object.hasOwn(outer, "payload")
+    ? JSON.parse(z.object({ payload: z.string() }).strict().parse(outer).payload) : outer;
+  if (!fields || typeof fields !== "object" || Array.isArray(fields) || Object.hasOwn(fields, "name") ||
+    Object.hasOwn(fields, "__proto__")) throw Error("INVALID_TOOL");
+  ensureSafe(JSON.stringify(fields), key);
+  // Providers commonly spell the project root as ".". Only list_dir
+  // accepts an omitted path. Keep all other fields for strict validation.
+  const normalized = { ...fields };
+  if (name === "list_dir" && "path" in normalized && typeof normalized.path === "string") {
+    const path = normalized.path;
+    if (path === "." || path === "./") Reflect.deleteProperty(normalized, "path");
+    else if (path.endsWith("/") && !path.endsWith("//")) normalized.path = path.slice(0, -1);
+  }
+  const tool = AuthorToolSchema.parse({ name, ...normalized });
+  ensureSafe(JSON.stringify(tool), key);
+  return tool;
+}
+
+// Metering and tool validation are independent. Drain malformed frames so a
+// later usage-only event can still settle the original paid submission.
+async function decode({ provider, maxOutputTokens }: TextDeployment, response: Response, key: string, signal: AbortSignal): Promise<TextResult> {
+  const calls = new Map<number, Call>();
   let usage: number | undefined;
   let inputTokens: number | undefined;
   let finished = false;
-  const setName = (value: string) => {
-    if (name) throw Error("MULTIPLE_CALLS");
-    name = value;
-  };
-  for await (const raw of events(response, signal)) {
-    const event = z.object({ type: z.string().optional(), error: z.unknown().optional() }).parse(raw);
-    if (event.error || event.type === "error") throw Error("PROVIDER_ERROR");
+  let repair: Repair | undefined;
+  let retained = 0;
+  function append(index: number, name: string, args: string) {
+    retained += Buffer.byteLength(name) + Buffer.byteLength(args);
+    if (retained > payloadLimit) {
+      // Continue draining for final usage. Do not execute partial calls.
+      repair = "INVALID_STREAM";
+      return;
+    }
+    const call = calls.get(index) ?? { name: "", args: "" };
+    if (name && call.name && name !== call.name) repair = "INVALID_TOOL";
+    if (name) call.name = name;
+    call.args += args;
+    calls.set(index, call);
+  }
+  function consume(raw: unknown) {
+    const { type, error } = z.object({ type: z.unknown(), error: z.unknown() }).parse(raw);
+    if (error || type === "error") repair = "INVALID_STREAM";
     switch (provider) {
       case "deepseek": {
-        const { choices, usage: totals } = deepseek.parse(raw);
-        for (const call of choices[0]?.delta.tool_calls ?? []) {
-          if (call.function.name) setName(call.function.name);
-          args += call.function.arguments ?? "";
+        usage = totals.safeParse(raw).data?.usage.total_tokens ?? usage;
+        const choice = deepseek.parse(raw).choices[0];
+        for (const { index, function: fn } of choice?.delta?.tool_calls ?? []) {
+          append(index, fn.name ?? "", fn.arguments ?? "");
         }
-        if (choices[0]?.finish_reason === "tool_calls") finished = true;
-        if (totals) usage = totals.total_tokens;
+        if (choice?.finish_reason === "length") repair = "MAX_TOKENS";
+        if (choice?.finish_reason === "tool_calls") finished = true;
         break;
       }
       case "codex": {
-        if (event.type !== "response.completed") break;
-        const { response } = responseDone.parse(raw);
-        for (const item of response.output.filter(v => v.type === "function_call")) {
-          setName(z.string().parse(item.name));
-          args = z.string().parse(item.arguments);
-        }
+        if (type !== "response.completed" && type !== "response.incomplete" && type !== "response.failed") break;
+        const { response } = z.object({ response: totals.passthrough() }).parse(raw);
         usage = response.usage.total_tokens;
-        finished = true;
+        if (type === "response.incomplete") repair = "MAX_TOKENS";
+        const output = z.array(z.object({ type: z.string() }).passthrough()).parse(response.output);
+        for (const item of output) {
+          if (item.type === "function_call") {
+            append(calls.size, z.string().parse(item.name), z.string().parse(item.arguments));
+          }
+        }
+        finished = type === "response.completed" && response.status === "completed";
         break;
       }
       case "claude": {
-        if (event.type === "message_start") {
-          const totals = z.object({ message: z.object({ usage: z.object({ input_tokens: count,
+        if (type === "message_start") {
+          const input = z.object({ message: z.object({ usage: z.object({ input_tokens: count,
             cache_creation_input_tokens: count.nullish(), cache_read_input_tokens: count.nullish() }) }) }).parse(raw).message.usage;
-          inputTokens = totals.input_tokens + (totals.cache_creation_input_tokens ?? 0) + (totals.cache_read_input_tokens ?? 0);
-        } else if (event.type === "content_block_start") {
-          const block = z.object({ content_block: z.object({ type: z.string(), name: z.string().optional() }) }).parse(raw);
-          if (block.content_block.type === "tool_use") setName(z.string().parse(block.content_block.name));
-        } else if (event.type === "content_block_delta") {
-          const { delta } = z.object({ delta: z.object({ partial_json: z.string().optional() }) }).parse(raw);
-          args += delta.partial_json ?? "";
-        } else if (event.type === "message_delta" && inputTokens !== undefined) {
-          const totals = z.object({ usage: z.object({ output_tokens: count }),
-            delta: z.object({ stop_reason: z.literal("tool_use") }) }).parse(raw);
-          usage = inputTokens + totals.usage.output_tokens;
-        } else if (event.type === "message_stop") finished = true;
+          inputTokens = input.input_tokens + (input.cache_creation_input_tokens ?? 0) + (input.cache_read_input_tokens ?? 0);
+        } else if (type === "content_block_start") {
+          const { index, content_block: block } = blockIndex.extend({
+            content_block: z.object({ type: z.string(), name: z.string().optional(), input: z.record(z.unknown()).optional() }),
+          }).parse(raw);
+          if (block.type === "tool_use") {
+            if (calls.has(index)) repair = "INVALID_TOOL";
+            append(index, z.string().parse(block.name),
+              block.input && Object.keys(block.input).length ? JSON.stringify(block.input) : "");
+          }
+        } else if (type === "content_block_delta") {
+          const { index, delta } = blockIndex.extend({ delta: z.object({ partial_json: z.string().optional() }) }).parse(raw);
+          if (delta.partial_json !== undefined) {
+            const call = calls.get(index);
+            if (!call) repair = "INVALID_STREAM";
+            else append(index, "", delta.partial_json);
+          }
+        } else if (type === "content_block_stop") {
+          const { index } = blockIndex.parse(raw);
+          const call = calls.get(index);
+          if (call && !call.args) append(index, "", "{}");
+        } else if (type === "message_delta" && inputTokens !== undefined) {
+          usage = count.parse(inputTokens + z.object({ usage: z.object({ output_tokens: count }) }).parse(raw).usage.output_tokens);
+          const reason = z.object({ delta: z.object({ stop_reason: z.string() }) }).parse(raw).delta.stop_reason;
+          if (reason === "max_tokens") repair = "MAX_TOKENS";
+          finished = reason === "tool_use";
+        }
         break;
       }
       case "gemini": {
-        const { candidates, usageMetadata } = gemini.parse(raw);
-        for (const part of candidates?.[0]?.content?.parts ?? []) {
-          if (!part.functionCall) continue;
-          setName(part.functionCall.name);
-          args = JSON.stringify(part.functionCall.args);
+        usage = metadata.safeParse(raw).data?.usageMetadata.totalTokenCount ?? usage;
+        const candidate = gemini.parse(raw).candidates?.[0];
+        for (const { functionCall } of candidate?.content?.parts ?? []) {
+          if (functionCall) append(calls.size, functionCall.name, JSON.stringify(functionCall.args));
         }
-        if (candidates?.[0]?.finishReason === "STOP") finished = true;
-        if (usageMetadata) usage = usageMetadata.totalTokenCount;
+        if (candidate?.finishReason === "MAX_TOKENS") repair = "MAX_TOKENS";
+        if (candidate?.finishReason === "STOP") finished = true;
         break;
       }
     }
   }
-  if (!finished || usage === undefined || !name) throw Error("INCOMPLETE_STREAM");
-  const { payload } = z.object({ payload: z.string() }).strict().parse(JSON.parse(args));
-  const fields = z.record(z.unknown()).parse(JSON.parse(payload));
-  if (Object.hasOwn(fields, "name")) throw Error("INVALID_TOOL");
-  const tool = AuthorToolSchema.parse({ name, ...fields });
-  ensureSafe(JSON.stringify(tool), key);
-  return { tool, usage };
+  try {
+    for await (const data of events(response, signal, maxOutputTokens)) {
+      try {
+        consume(JSON.parse(data));
+      } catch {
+        repair = "INVALID_STREAM";
+      }
+    }
+  } catch (error) {
+    // Gemini can stream interim token counts before the final candidate.
+    if (usage === undefined || (provider === "gemini" && !finished && repair !== "MAX_TOKENS")) {
+      throw new AmbiguousSubmission(error instanceof Error && error.message === "RESPONSE_LIMIT" ? "RESPONSE_LIMIT" : "TRANSPORT");
+    }
+    repair = "INVALID_STREAM";
+  }
+  if (usage === undefined) throw new AmbiguousSubmission("MISSING_USAGE");
+  if (repair || !finished || !calls.size) return { repair: repair ?? "NO_TOOL", usage };
+  try {
+    const ordered = [...calls].sort(([a], [b]) => a - b);
+    if (provider === "deepseek" && ordered.some(([index], position) => index !== position)) {
+      return { repair: "INVALID_STREAM", usage };
+    }
+    const tools = ordered.map(([, call]) => parseCall(call, key));
+    return tools.length === 1 ? { tool: tools[0]!, usage } : { tools, usage };
+  } catch (error) {
+    return { usage, repair: error instanceof SyntaxError ? "INVALID_ARGUMENTS" :
+      error instanceof Error && error.message === "UNSAFE_PAYLOAD" ? "UNSAFE_PAYLOAD" : "INVALID_TOOL" };
+  }
 }
 
 export function textAdapter(config: TextDeployment): CloudAdapter {
@@ -215,22 +313,33 @@ export function textAdapter(config: TextDeployment): CloudAdapter {
     estimate: config.estimate,
     async text(route, input, signal) {
       if (input.image && !vision) throw Error("ROUTE_UNAVAILABLE");
+      let key: string, url: string, headers: Headers, data: string;
       try {
-        const key = (await pinned.credential()).trim();
-        signal.throwIfAborted();
+        key = (await pinned.credential()).trim();
         if (key.length < 4 || route.provider !== provider || route.model !== model ||
-          !efforts.includes(route.effort)) throw Error("INVALID_ADAPTER");
-        const { url, headers, body } = wire(pinned, input, route.effort, key);
+          !efforts.includes(route.effort)) return { rejected: "INVALID_ADAPTER", usage: 0 };
+        const request = wire(pinned, input, route.effort, key);
+        ({ url, headers } = request);
         headers.set("x-client-request-id", route.operationId);
-        const data = JSON.stringify(body);
+        data = JSON.stringify(request.body);
         ensureSafe(data, key);
-        const response = await (pinned.fetchImpl ?? fetch)(url, {
-          method: "POST", headers, body: data, signal, redirect: "error", credentials: "omit",
-        });
-        return await decode(provider, response, key, signal);
-      } catch {
-        throw Error("RECONCILIATION_REQUIRED");
+      } catch (error) {
+        return { rejected: error instanceof Error && error.message === "UNSAFE_PAYLOAD"
+          ? "PROVIDER_REQUEST_BLOCKED" : "INVALID_ADAPTER", usage: 0 };
       }
+      signal.throwIfAborted();
+      const response = await (pinned.fetchImpl ?? fetch)(url, {
+        method: "POST", headers, body: data, signal, redirect: "error", credentials: "omit",
+      });
+      if (!response.ok) {
+        const { status } = response;
+        void response.body?.cancel().catch(() => {});
+        if (status >= 400 && status < 500 && status !== 408 && status !== 499) {
+          return { rejected: "PROVIDER_REQUEST_REJECTED", status, usage: 0 };
+        }
+        throw new AmbiguousSubmission("HTTP", status);
+      }
+      return decode(pinned, response, key, signal);
     },
   };
 }

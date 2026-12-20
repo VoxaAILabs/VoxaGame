@@ -1,0 +1,343 @@
+import { expect, it, vi } from "vitest";
+import { digest, mediaAdapter, runAuthorLease, type AuthorTool, type TextDeployment } from "../../src/author/index.js";
+import { deployment, harness, pin, play, secret, signal, stream, write } from "./support.js";
+
+const read = { name: "read_file", path: write.path } as const;
+function sse(...frames: unknown[]) {
+  return new Response(frames.map(f => "data: " + JSON.stringify(f) + "\r\n\r\n").join("") + "data: [DONE]\r\n\r\n");
+}
+function batch(...tools: AuthorTool[]) {
+  const calls = tools.map(({ name, ...fields }, index) => {
+    const args = JSON.stringify(index % 2 ? fields : { payload: JSON.stringify(fields) });
+    return { index, name, args };
+  });
+  return sse(
+    { choices: [{ delta: { tool_calls: calls.map(({ index, name, args }) =>
+      ({ index, function: { name, arguments: args.slice(0, 3) } })) } }] },
+    { choices: [{ delta: { tool_calls: calls.reverse().map(({ index, args }) =>
+      ({ index, function: { arguments: args.slice(3) } })) }, finish_reason: "tool_calls" }] },
+    { choices: [], usage: { total_tokens: 73 } },
+  );
+}
+async function decode(provider: TextDeployment["provider"], response: Response) {
+  const adapter = deployment(async (_, init) => {
+    if (provider === "deepseek") expect(JSON.parse(String(init!.body))).toMatchObject({
+      tool_choice: "required", reasoning_effort: "high", stream_options: { include_usage: true },
+    });
+    return response;
+  }, provider);
+  return adapter.text!({ ...pin, provider, model: adapter.capabilities.model,
+    operationId: "op", requestDigest: "a".repeat(64), estimate: 80 }, { prompt: "Build" }, signal);
+}
+
+it("joins four interleaved DeepSeek argument streams by index and consumes the empty usage page", async () => {
+  const tools = [read, write, { name: "list_dir" }, play] satisfies AuthorTool[];
+  expect(await decode("deepseek", batch(...tools))).toEqual({ tools, usage: 73 });
+});
+
+it("decodes Gemini parts within and across frames, preserving final metering", async () => {
+  const part = { functionCall: { name: read.name, args: { path: read.path } } };
+  expect(await decode("gemini", sse(
+    { candidates: [{ content: { parts: [part, part] } }], usageMetadata: { totalTokenCount: 12 } },
+    { candidates: [{ content: { parts: [{ functionCall: { name: "list_dir", args: { payload: "{}" } } }] },
+      finishReason: "STOP" }], usageMetadata: { totalTokenCount: 59 } },
+  ))).toEqual({ tools: [read, read, { name: "list_dir" }], usage: 59 });
+  expect(await decode("gemini", sse({ candidates: [{ finishReason: "MAX_TOKENS" }],
+    usageMetadata: { totalTokenCount: 9000 } }))).toEqual({ repair: "MAX_TOKENS", usage: 9000 });
+});
+
+it("reads all Responses API calls once and bills incomplete outputs", async () => {
+  const usage = { total_tokens: 71 };
+  const output = [{ type: "reasoning" }, { type: "function_call", name: read.name,
+    arguments: JSON.stringify({ path: read.path }) }, { type: "function_call", name: "list_dir", arguments: "{}" }];
+  expect(await decode("codex", sse({ type: "response.completed", response: { status: "completed", output, usage } })))
+    .toEqual({ tools: [read, { name: "list_dir" }], usage: 71 });
+  expect(await decode("codex", sse({ type: "response.incomplete", response: { status: "incomplete", output, usage } })))
+    .toEqual({ repair: "MAX_TOKENS", usage: 71 });
+});
+
+it("isolates Claude tool blocks by index and counts cached input exactly once", async () => {
+  expect(await decode("claude", sse(
+    { type: "message_start", message: { usage: { input_tokens: 11, cache_read_input_tokens: 3, cache_creation_input_tokens: 2 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "text" } },
+    { type: "content_block_start", index: 1, content_block: { type: "tool_use", name: read.name, input: {} } },
+    { type: "content_block_delta", index: 1, delta: { partial_json: '{"path":' } },
+    { type: "content_block_start", index: 2, content_block: { type: "tool_use", name: "list_dir" } },
+    { type: "content_block_delta", index: 2, delta: { partial_json: "{}" } },
+    { type: "content_block_delta", index: 1, delta: { partial_json: '"src/main.ts"}' } },
+    { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } },
+    { type: "message_stop" },
+  ))).toEqual({ tools: [read, { name: "list_dir" }], usage: 21 });
+});
+
+it("resumes the paid suffix on the live manifest with the same parent revision", async () => {
+  const h = harness();
+  const send = vi.fn(async () => batch(write, { name: "edit_file", path: write.path,
+    parentRevision: 1, find: "12", replace: "18" }, read, play, write));
+  const commit = h.control.commit;
+  h.control.commit = async (fence, update, signal) => {
+    const saved = await commit(fence, update, signal);
+    if (update.change) throw Error("SIMULATED_CRASH");
+    return saved;
+  };
+  await expect(runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).rejects.toThrow("SIMULATED_CRASH");
+  h.control.commit = commit;
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.reclaim())).stage).toBe("waiting_playtest");
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(h.commits.filter(c => c.settle)).toHaveLength(1);
+  expect(h.commits.filter(c => c.change)).toHaveLength(2);
+  expect(h.lease.checkpoint!.history).toMatchObject([
+    { tool: "write_file" }, { tool: "edit_file" }, { tool: "read_file", result: { content: "export const jump = 18;" } },
+    { tool: "request_playtest" }, { tool: "write_file", result: { skipped: true } },
+  ]);
+});
+
+it("reports a missing optional file alongside successful parallel reads without hiding CAS failures", async () => {
+  const h = harness();
+  const send = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(batch({ ...read, path: "src/voxa-play.json" }, read))
+    .mockResolvedValueOnce(batch(write, play));
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).stage).toBe("waiting_playtest");
+  const next = String(send.mock.calls[1]![1]!.body);
+  expect(next).toContain("FILE_NOT_FOUND");
+  expect(next).toContain("export const jump = 1;");
+  const bad = harness();
+  bad.blobs.clear();
+  await expect(runAuthorLease(bad.launcher, bad.runtime(async () => batch(read, write)), bad.snapshot()))
+    .rejects.toThrow("INVALID_SOURCE");
+  expect(bad.commits.some(c => c.change)).toBe(false);
+});
+
+it("keeps the original brief ahead of results and bounds paid loops of unchanged reads", async () => {
+  const h = harness();
+  const send = vi.fn<typeof fetch>(async () => batch(read, { name: "list_dir" }));
+  await expect(runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).rejects.toThrow("MODEL_NO_PROGRESS");
+  expect(send).toHaveBeenCalledTimes(4);
+  expect(h.commits.filter(c => c.settle)).toHaveLength(4);
+  const body = String(send.mock.calls.at(-1)![1]!.body);
+  expect(body.indexOf("brief")).toBeLessThan(body.indexOf("export const jump"));
+  expect(body).toContain("Those reads repeated completed work");
+});
+
+it("stops on rejected edits and decisions, telling the next turn what was skipped", async () => {
+  const h = harness();
+  const send = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(batch({ name: "edit_file", path: read.path, parentRevision: 1, find: "gone", replace: "" }, write))
+    .mockResolvedValueOnce(batch({ name: "request_decision", question: "Color?" }, play));
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).stage).toBe("waiting_decision");
+  expect(h.commits.some(c => c.change)).toBe(false);
+  expect(h.lease.checkpoint!.history).toMatchObject([
+    { result: { error: "EDIT_CONFLICT" } }, { result: { skipped: true } },
+    { tool: "request_decision" }, { result: { skipped: true } },
+  ]);
+  expect(String(send.mock.calls[1]![1]!.body)).toContain("skipped");
+});
+
+it("hands off media exactly once and records the discarded suffix before parking", async () => {
+  const h = harness();
+  const enqueue = vi.fn(async () => ({ externalJobId: "image1" }));
+  h.adapters.push(mediaAdapter({ provider: "gemini", model: "image-1", kinds: ["image"],
+    contextTokens: 8192, estimate: () => 1, billingUnit: "images" }, { enqueue }));
+  const send = vi.fn(async () => batch(read, { name: "request_media", parentRevision: 1, path: "art.png",
+    media: { kind: "image", prompt: "An owl" } }, write));
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).stage).toBe("waiting_media");
+  expect(h.lease.checkpoint!.history).toMatchObject([
+    { tool: "read_file" }, { tool: "request_media", result: { requested: true } },
+    { tool: "write_file", result: { skipped: true, after: "request_media" } },
+  ]);
+  expect(h.commits.some(c => c.change)).toBe(false);
+  expect(enqueue).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenCalledOnce();
+});
+
+it("distinguishes a mid-stream disconnect from a complete usage frame with a missing delimiter", async () => {
+  const bytes = new TextEncoder().encode('data: {"choices":[{"delta":{}}]}\n\n');
+  let sent = false;
+  const interrupted = new Response(new ReadableStream({
+    pull(controller) {
+      if (sent) controller.error(Error(secret));
+      else controller.enqueue(bytes);
+      sent = true;
+    },
+  }));
+  const h = harness();
+  const state = await runAuthorLease(h.launcher, h.runtime(async () => interrupted), h.snapshot());
+  expect(state.stage).toBe("pending_reconciliation");
+  expect(h.commits.some(c => c.settle)).toBe(false);
+  expect(JSON.stringify(h.commits)).not.toContain(secret);
+  const response = new Response('data: {"choices":[],"usage":{"total_tokens":41}}');
+  expect(await decode("deepseek", response)).toEqual({ repair: "INVALID_STREAM", usage: 41 });
+});
+
+it.each([400, 401, 403, 404, 422])("releases a definite HTTP %i refusal without trusting the body", async status => {
+  const h = harness();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const runtime = h.runtime(async () => new Response(secret, { status }));
+    await expect(runAuthorLease(h.launcher, runtime, h.snapshot())).rejects.toThrow("PROVIDER_REQUEST_REJECTED");
+    expect(h.commits.map(c => c.settle?.usage)).toEqual([undefined, 0]);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify([h.commits, log.mock.calls])).not.toContain(secret);
+    expect(JSON.parse(log.mock.calls[0]![0])).toMatchObject({ status, provider: pin.provider, model: pin.model, jobId: "job1" });
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it("does not send a blocked request or trust fabricated arguments", async () => {
+  const send = vi.fn<typeof fetch>();
+  const adapter = deployment(send);
+  expect(await adapter.text!({ ...pin, operationId: "op", requestDigest: "a".repeat(64), estimate: 80 },
+    { prompt: secret }, signal)).toEqual({ rejected: "PROVIDER_REQUEST_BLOCKED", usage: 0 });
+  expect(send).not.toHaveBeenCalled();
+  for (const args of ["{", '{"name":"list_dir"}', '{"payload":"{}","extra":1}', '{"path":"../bad"}']) {
+    const malformed = sse({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: read.name, arguments: args } }] },
+      finish_reason: "tool_calls" }] }, { choices: [], usage: { total_tokens: 34 } });
+    expect(await decode("deepseek", malformed)).toEqual({ repair: expect.stringMatching(/^INVALID_/), usage: 34 });
+  }
+});
+
+it("settles a malformed turn, feeds back the correction and resets the limit on valid output", async () => {
+  const h = harness();
+  const invalid = () => sse({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: read.name, arguments: "{}" } }] },
+    finish_reason: "tool_calls" }] }, { choices: [], usage: { total_tokens: 45 } });
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(invalid()).mockResolvedValueOnce(invalid())
+    .mockResolvedValueOnce(stream("deepseek", write)).mockResolvedValueOnce(invalid()).mockResolvedValueOnce(batch(play));
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).stage).toBe("waiting_playtest");
+  expect(String(send.mock.calls[1]![1]!.body)).toContain("Tool call rejected (INVALID_TOOL)");
+  expect(h.commits.flatMap(c => c.settle ? [c.settle.usage] : [])).toEqual([45, 45, 57, 45, 73]);
+});
+
+it("settles all three malformed turns before stopping, including a broken frame before a usage-only chunk", async () => {
+  const h = harness();
+  const send = vi.fn(async () => sse({ choices: "broken" }, { choices: [], usage: { total_tokens: 51 } }));
+  await expect(runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).rejects.toThrow("MODEL_TOOL_PROTOCOL_ERROR");
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(h.commits.flatMap(c => c.settle ? [c.settle.usage] : [])).toEqual([51, 51, 51]);
+  expect(h.commits.some(c => c.status === "waiting")).toBe(false);
+});
+
+it("parks 5xx and missing usage rather than retrying or fabricating a settlement", async () => {
+  for (const response of [new Response(null, { status: 503 }), stream("deepseek", write, true)]) {
+    const h = harness();
+    expect((await runAuthorLease(h.launcher, h.runtime(async () => response), h.snapshot())).stage)
+      .toBe("pending_reconciliation");
+    expect(h.commits.some(c => c.settle)).toBe(false);
+  }
+});
+
+it("bills a truncated response and explicitly repairs with modular or incremental edits", async () => {
+  const h = harness();
+  const send = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(sse({ choices: [{ finish_reason: "length", delta: {} }] },
+      { choices: [], usage: { total_tokens: 570 } }))
+    .mockResolvedValueOnce(batch(write, play));
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).stage).toBe("waiting_playtest");
+  const next = String(send.mock.calls[1]![1]!.body);
+  for (const text of ["MAX_TOKENS", "oversized write_file", "src/track.ts", "src/kart.ts", "src/main.ts", "edit_file"]) {
+    expect(next).toContain(text);
+  }
+  expect(h.commits.flatMap(c => c.settle ? [c.settle.usage] : [])).toEqual([570, 73]);
+});
+
+it("allows large SSE envelope overhead but bounds retained arguments and preserves final usage", async () => {
+  const empty = { choices: [{ delta: { reasoning_content: "a" }, index: 0, finish_reason: null }],
+    id: "a".repeat(36), model: "deepseek-flash", object: "chat.completion.chunk", created: 1785412345 };
+  const line = "data: " + JSON.stringify(empty) + "\n\n";
+  const valid = { choices: [{ finish_reason: "tool_calls", delta: {
+    tool_calls: [{ index: 0, function: { name: "list_dir", arguments: "{}" } }],
+  } }] };
+  const usage = { choices: [], usage: { total_tokens: 44_000 } };
+  const chunk = new TextEncoder().encode(line.repeat(100));
+  const response = new Response(new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < 430; i++) controller.enqueue(chunk);
+      controller.enqueue(new TextEncoder().encode("data: " + JSON.stringify(valid) + "\n\ndata: " + JSON.stringify(usage) + "\n\n"));
+      controller.close();
+    },
+  }));
+  expect(chunk.length * 430).toBeGreaterThan(8 * 1024 * 1024);
+  expect(await decode("deepseek", response)).toEqual({ tool: { name: "list_dir" }, usage: 44_000 });
+  const oversized = { choices: [{ delta: {
+    tool_calls: [{ index: 0, function: { name: "write_file", arguments: "x".repeat(1024 * 1024) } }],
+  } }] };
+  expect(await decode("deepseek", sse(...Array(9).fill(oversized), valid, usage)))
+    .toEqual({ repair: "INVALID_STREAM", usage: 44_000 });
+}, 15_000);
+
+it("canonicalizes listing the project root alongside other calls without normalizing file paths", async () => {
+  expect(await decode("deepseek", batch({ name: "list_dir", path: "." }, read,
+    { name: "list_dir", path: "src/" }, { name: "list_dir", path: "./" }))).toEqual({
+    tools: [{ name: "list_dir" }, read, { name: "list_dir", path: "src" }, { name: "list_dir" }], usage: 73,
+  });
+  for (const path of ["..", "../", "src/../", "src//", "src/./", "/", "/tmp/", "node_modules/"]) {
+    expect(await decode("deepseek", batch(read, { name: "list_dir", path })))
+      .toEqual({ repair: "INVALID_TOOL", usage: 73 });
+  }
+  for (const path of [".", "./", "src/main.ts/"]) {
+    expect(await decode("deepseek", batch({ ...read, path }))).toEqual({ repair: "INVALID_TOOL", usage: 73 });
+  }
+  const invalid = { name: "list_dir", path: ".", extra: true } as const;
+  expect(await decode("deepseek", batch(invalid))).toEqual({ repair: "INVALID_TOOL", usage: 73 });
+});
+
+it("declines reading a listed lock without accessing its bytes or losing the rest of the batch", async () => {
+  const h = harness();
+  const lock = h.lease.source.files.find(f => f.usage === "lock")!;
+  const access = h.control.access;
+  const reads: string[] = [];
+  h.control.access = fence => ({ read(hash, signal) {
+    reads.push(hash);
+    return access(fence).read(hash, signal);
+  } });
+  const send = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(batch({ name: "search_files", query: "jump" }, { ...read, path: lock.path }, read))
+    .mockResolvedValueOnce(batch(write, play));
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).stage).toBe("waiting_playtest");
+  expect(reads).not.toContain(lock.digest);
+  const next = String(send.mock.calls[1]![1]!.body);
+  expect(next).toContain("FILE_NOT_READABLE");
+  expect(next).toContain("export const jump = 1;");
+  expect(h.commits.filter(c => c.settle)).toHaveLength(2);
+});
+
+it("distinguishes the Three scene controls from the VoxaPlay audio manager in 3D jobs only", async () => {
+  for (const engine of ["three-3d", "phaser-2d"] as const) {
+    const h = harness();
+    const { lease } = h;
+    lease.source.engine = lease.project.engine = lease.policy.source.locks[0]!.engine = engine;
+    if (lease.start.kind === "blank") lease.start.engine = engine;
+    lease.sourceManifestDigest = digest(lease.source);
+    h.commands.push({ name: "request_decision", question: "Which difficulty?" });
+    expect((await runAuthorLease(h.launcher, h.runtime(), h.snapshot())).stage).toBe("waiting_decision");
+    for (const hint of ["ctx.isMuted()", "play.audio.muted", "mountOriginalThreeGame", "notifyGameOver(roundId?: string)"]) {
+      expect(h.requests[0]!.body.includes(hint)).toBe(engine === "three-3d");
+    }
+  }
+});
+
+it("keeps observations across a project scan longer than sixteen calls and stops a paid scan loop", async () => {
+  const h = harness();
+  const scan = Array.from({ length: 18 }, (_, i) => ({ name: "search_files" as const, query: "needle" + i }));
+  h.commands.push(write, ...scan, ...scan);
+  await expect(runAuthorLease(h.launcher, h.runtime(), h.snapshot())).rejects.toThrow("MODEL_NO_PROGRESS");
+  expect(h.requests).toHaveLength(1 + scan.length + 3);
+  const afterScan = h.requests[1 + scan.length]!.body;
+  for (const hint of ["changedFiles", "src/main.ts", "needle0", "needle17", "Connect completed modules"]) {
+    expect(afterScan).toContain(hint);
+  }
+});
+
+it("drops older observations by bytes while preserving an entire large current batch", async () => {
+  const h = harness();
+  h.lease.policy.source.maxBytes = h.lease.policy.source.maxTextBytes = 100_000;
+  const large = { ...write, content: "export const value = '" + "x".repeat(32_000) + "';" };
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(batch(large))
+    .mockResolvedValueOnce(batch(read, read, read, read)).mockResolvedValueOnce(batch(play));
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).stage).toBe("waiting_playtest");
+  const beforePlay = h.commits.filter(c => c.reserve).at(-1)!.checkpoint.history;
+  expect(beforePlay.map(item => item.tool)).toEqual(Array(4).fill("read_file"));
+  expect(h.commits.at(-1)!.checkpoint.history.map(item => item.tool)).toEqual([
+    "read_file", "read_file", "read_file", "request_playtest",
+  ]);
+});

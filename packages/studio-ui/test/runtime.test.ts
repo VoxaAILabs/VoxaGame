@@ -22,6 +22,7 @@ import type {
 import type { StudioTransport } from "../src/index.js";
 import {
   StudioTransportError,
+  STUDIO_MODEL_PRESETS,
   buildComparisonSideFromBuild,
   containsLeakedInternalPath,
   createCloudStudioTransport,
@@ -380,6 +381,61 @@ describe("Shared Studio Runtime — 3 entrypoints, titles & 5-way version tracki
 });
 
 describe("Shared Studio Runtime — SSE monotonic seq resume & HTTP snapshot fallback", () => {
+  it.each(["waiting_decision", "pending_reconciliation"])("pauses a parked %s snapshot until explicitly resumed", async stage => {
+    const progress = vi.fn(async function* (jobId: string): AsyncIterable<StudioProgress> {
+      yield { type: "snapshot", data: { jobId, seq: 11, status: "waiting", stage, at: "2026-12-20T12:00:01Z" } };
+    });
+    const { transport, mocks } = createMockTransport({ progress });
+    const runtime = createStudioRuntime({ transport, reconnectDelayMs: 0 });
+    await runtime.attachToJob(makeJob());
+    expect(runtime.getSnapshot().activeJob).toMatchObject({ stage, lastSeq: 11, status: "waiting", streamMode: "idle" });
+    expect(runtime.getSnapshot().technicalLogs).toHaveLength(1);
+    expect(progress).toHaveBeenCalledTimes(1);
+    await runtime.attachToJob(makeJob({ status: "waiting", stage, lastSeq: 11 }));
+    expect(progress).toHaveBeenCalledTimes(1);
+    await runtime.cancelActiveJob();
+    expect(mocks.cancel).toHaveBeenCalledOnce();
+    runtime.dispose();
+  });
+
+  it("stops after a pruned cursor returns a waiting snapshot, including on transports with job lookup", async () => {
+    const progress = vi.fn(async function* (): AsyncIterable<StudioProgress> {
+      throw new StudioTransportError("Cursor pruned", { code: "CURSOR_PRUNED", status: 410 });
+    });
+    const { transport } = createMockTransport({ progress, job: async () => makeJob() });
+    const runtime = createStudioRuntime({ transport, fetchProgressSnapshot: async jobId => ({
+      type: "snapshot", data: { jobId, seq: 11, status: "waiting", stage: "pending_reconciliation", at: "2026-12-20T12:00:01Z" },
+    }) });
+    await runtime.attachToJob(makeJob());
+    expect(progress).toHaveBeenCalledOnce();
+    expect(runtime.getSnapshot().activeJob?.streamMode).toBe("idle");
+    runtime.dispose();
+  });
+
+  it("honors retry on finite SSE pages without reporting disconnects and stops on the parked event", async () => {
+    vi.useFakeTimers();
+    const event = { type: "event", data: { jobId: "job_1", seq: 11, kind: "checkpoint", status: "waiting",
+      stage: "pending_reconciliation", at: "2026-12-20T12:00:01Z" } };
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("retry: 5000\n\n"))
+      .mockResolvedValueOnce(new Response("retry: 1500\n\ndata: " + JSON.stringify(event) + "\n\n"));
+    const transport = createCloudStudioTransport({ baseOrigin: "https://play.bigsmart.cc", fetchImpl });
+    const runtime = createStudioRuntime({ transport });
+    try {
+      const attached = runtime.attachToJob(makeJob());
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await attached;
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(runtime.getSnapshot().activeJob?.streamMode).toBe("idle");
+      expect(runtime.getSnapshot().technicalLogs.map(l => l.status)).toEqual(["waiting"]);
+    } finally {
+      runtime.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("resumes monotonically after SSE disconnect, drops duplicates, and falls back to HTTP snapshot on pruned cursor without cancelling", async () => {
     const progressCalls: Array<{ jobId: string; afterSeq: number }> = [];
     let attempt = 0;
@@ -955,4 +1011,21 @@ describe("Shared Studio Runtime — Paired comparison, model pinning & log sanit
     expect(deriveInstantStudioTitle("Build me a 3D neon drift racer game")).toBe("Neon Drift Racer");
     runtime.dispose();
   });
+});
+
+
+it("keeps the public picker on the runner defaults with the complete Studio effort range", () => {
+  expect(STUDIO_MODEL_PRESETS.map(p => [p.id, p.model, p.label])).toEqual([
+    ["auto", "auto", "Auto Route"],
+    ["deepseek", "deepseek-flash", "DeepSeek V4.1 Flash"],
+    ["gemini", "gemini-3.8-flash", "Gemini 3.8 Flash"],
+    ["codex", "gpt-6.2-sol", "GPT-6.2 Sol"],
+    ["claude", "claude-sonnet-5.5", "Claude Sonnet 5.5"],
+  ]);
+  for (const preset of STUDIO_MODEL_PRESETS) {
+    expect(preset.supportedEfforts).toEqual(["medium", "high", "xhigh"]);
+    if (preset.provider !== "auto") expect(preset.choice).toMatchObject({
+      mode: "explicit", provider: preset.provider, model: preset.model, effort: preset.defaultEffort,
+    });
+  }
 });
