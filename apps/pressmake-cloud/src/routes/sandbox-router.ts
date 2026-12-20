@@ -54,7 +54,11 @@ function matchesFile(object: R2Object | null, file: Asset, range?: Slice): boole
   const digest = object.customMetadata?.sha256Hex;
   if (digest !== undefined && digest !== file.sha256_hex) return false;
   if (object.checksums?.sha256 && bytesToHex(new Uint8Array(object.checksums.sha256)) !== file.sha256_hex) return false;
-  if (!range) return !object.range;
+  if (!range) {
+    // R2 can report the full byte span even when no range was requested.
+    return !object.range || ("offset" in object.range &&
+      object.range.offset === 0 && object.range.length === file.bytes);
+  }
   return !!object.range && "offset" in object.range &&
     object.range.offset === range.offset && object.range.length === range.length;
 }
