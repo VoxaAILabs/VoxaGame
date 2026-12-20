@@ -3,6 +3,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserContextOptions, Route } from "playwright-core";
 
+// Match the sealed desktop preview server. Playwright intercepts this URL,
+// so no port is opened and the game stays cross-origin from the workbench.
+export const DESKTOP_PREVIEW_ORIGIN = "http://127.0.0.1:41731";
+
 export type WorkbenchFixtureLocale = "zh-CN" | "en-US";
 
 export interface WorkbenchFixtureContextOptions extends BrowserContextOptions {

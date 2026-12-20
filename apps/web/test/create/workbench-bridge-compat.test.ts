@@ -93,7 +93,14 @@ describe("Workbench bridge & scene inspector strict targetOrigin compatibility",
     // Forbidden targetOrigins MUST fail closed without ever invoking postMessage!
     const postSpy = vi.fn();
     const blockedWindow = { postMessage: postSpy } as unknown as Window;
-    for (const badOrigin of ["*", PUBLIC_PLAY_ORIGIN, SHARED_DOMAIN_PREVIEW, `${CLOUD_PREVIEW_ORIGIN}/index.html`]) {
+    for (const badOrigin of [
+      "*",
+      "http://game.fixture",
+      "http://game.studio-ux.fixture",
+      PUBLIC_PLAY_ORIGIN,
+      SHARED_DOMAIN_PREVIEW,
+      `${CLOUD_PREVIEW_ORIGIN}/index.html`,
+    ]) {
       const res = await bridge.connect({
         targetWindow: blockedWindow,
         targetOrigin: badOrigin,
