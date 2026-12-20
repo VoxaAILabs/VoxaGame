@@ -152,21 +152,37 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       ...(call?.name === "search_files" ? { query: call.query } : {}) };
     if (scanTextForSecrets(JSON.stringify(entry)).length) throw Error("INVALID_SOURCE");
     checkpoint.history.push(entry);
-    // Retain the entire current batch even if it spans more than 16 calls.
-    while (checkpoint.history.length > 16 && checkpoint.history[0]?.turn !== turn) checkpoint.history.shift();
+    // A small fixed call limit can evict the first file of a project before
+    // the model finishes reading the last. Bound the byte cost as well as
+    // the call count and always keep the full current batch.
+    let bytes = 0;
+    for (let i = checkpoint.history.length - 1; i >= 0; i--) {
+      const item = checkpoint.history[i]!;
+      bytes += Buffer.byteLength(JSON.stringify(item));
+      if (item.turn !== turn && (bytes > 128_000 || checkpoint.history.length - i > 48)) {
+        checkpoint.history.splice(0, i + 1);
+        break;
+      }
+    }
   };
+  const baseFiles = new Map(lease.source.files.map(file => [file.path, file.digest]));
   const prompt = (): TextInput => {
     // Keep the original brief before the observations in canonical key order.
     // Otherwise a stateless model can mistake the brief for a new instruction
     // to repeat its first steps on every turn.
     const brief = { start, edit: edit ?? null, decisions: checkpoint.decisions };
+    const changedFiles = checkpoint.manifest.files.filter(f => baseFiles.get(f.path) !== f.digest).slice(0, 64).map(f => f.path);
+    const inspecting = checkpoint.history.length >= 12 && checkpoint.history.slice(-12).every(item => isRead(item.tool));
     const task = checkpoint.repeatedReads
       ? "Those reads repeated completed work. Use the results above. Make the next edit or request a decision if blocked."
-      : checkpoint.history.length
+      : inspecting
+        ? "Use the files already inspected. Connect completed modules to the entry now or request a playtest if ready."
+        : checkpoint.history.length
         ? "Continue from the latest results above. Implement the next change or request a playtest when ready."
         : "Begin the requested game.";
     return { prompt: canonicalJson({
       brief, parentRevision: job.baseRevision, engine: checkpoint.manifest.engine, recent: checkpoint.history, task,
+      ...(changedFiles.length ? { changedFiles } : {}),
       ...(checkpoint.manifest.engine === "three-3d" ? { runtime: [
         "If the starter uses mountOriginalThreeGame, retain its VoxaPlay hooks, bridge, title and start flow in src/main.ts.",
         "For the first playtest, implement one complete scene in a few small modules. Patch the sample actions and callbacks in place.",

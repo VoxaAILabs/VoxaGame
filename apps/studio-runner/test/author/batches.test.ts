@@ -315,3 +315,29 @@ it("distinguishes the Three scene controls from the VoxaPlay audio manager in 3D
     }
   }
 });
+
+it("keeps observations across a project scan longer than sixteen calls and stops a paid scan loop", async () => {
+  const h = harness();
+  const scan = Array.from({ length: 18 }, (_, i) => ({ name: "search_files" as const, query: "needle" + i }));
+  h.commands.push(write, ...scan, ...scan);
+  await expect(runAuthorLease(h.launcher, h.runtime(), h.snapshot())).rejects.toThrow("MODEL_NO_PROGRESS");
+  expect(h.requests).toHaveLength(1 + scan.length + 3);
+  const afterScan = h.requests[1 + scan.length]!.body;
+  for (const hint of ["changedFiles", "src/main.ts", "needle0", "needle17", "Connect completed modules"]) {
+    expect(afterScan).toContain(hint);
+  }
+});
+
+it("drops older observations by bytes while preserving an entire large current batch", async () => {
+  const h = harness();
+  h.lease.policy.source.maxBytes = h.lease.policy.source.maxTextBytes = 100_000;
+  const large = { ...write, content: "export const value = '" + "x".repeat(32_000) + "';" };
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(batch(large))
+    .mockResolvedValueOnce(batch(read, read, read, read)).mockResolvedValueOnce(batch(play));
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).stage).toBe("waiting_playtest");
+  const beforePlay = h.commits.filter(c => c.reserve).at(-1)!.checkpoint.history;
+  expect(beforePlay.map(item => item.tool)).toEqual(Array(4).fill("read_file"));
+  expect(h.commits.at(-1)!.checkpoint.history.map(item => item.tool)).toEqual([
+    "read_file", "read_file", "read_file", "request_playtest",
+  ]);
+});
