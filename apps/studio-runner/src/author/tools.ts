@@ -69,7 +69,7 @@ export const instructions = [
   "Call one or more tools per turn in execution order. Group independent reads. Pass each arguments object as a JSON string in payload.",
   "The brief is persistent. recent lists completed calls and results in order. Never repeat unchanged reads. FILE_NOT_FOUND means the path is absent.",
   "Use relative project paths. Use the supplied numeric parentRevision unchanged for every mutation. Put decisions, media and playtests last.",
-  "list_dir(path?), read_file(path, offset?), search_files(query), read_scene_context().",
+  "list_dir(path?), read_file(path, offset?), search_files(query), read_scene_context(). Use {} for root list_dir and omit trailing slashes.",
   "write_file(path, content, parentRevision), edit_file(path, find, replace, parentRevision) with a unique match,",
   "delete_file(path, parentRevision), apply_tuning_patch(path, key, value, parentRevision) for a declared number or boolean in GameConfig.values. Respect spec ranges and steps.",
   "request_media(path, media, parentRevision) writes a new asset. media has kind and fields as follows.",

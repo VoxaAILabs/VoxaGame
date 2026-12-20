@@ -149,7 +149,15 @@ function parseCall({ name, args }: Call, key: string) {
   if (!fields || typeof fields !== "object" || Array.isArray(fields) || Object.hasOwn(fields, "name") ||
     Object.hasOwn(fields, "__proto__")) throw Error("INVALID_TOOL");
   ensureSafe(JSON.stringify(fields), key);
-  const tool = AuthorToolSchema.parse({ name, ...fields });
+  // Providers commonly spell the project root as ".". Only list_dir
+  // accepts an omitted path. Keep all other fields for strict validation.
+  const normalized = { ...fields };
+  if (name === "list_dir" && "path" in normalized && typeof normalized.path === "string") {
+    const path = normalized.path;
+    if (path === "." || path === "./") Reflect.deleteProperty(normalized, "path");
+    else if (path.endsWith("/") && !path.endsWith("//")) normalized.path = path.slice(0, -1);
+  }
+  const tool = AuthorToolSchema.parse({ name, ...normalized });
   ensureSafe(JSON.stringify(tool), key);
   return tool;
 }

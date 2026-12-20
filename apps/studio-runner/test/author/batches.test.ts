@@ -264,3 +264,19 @@ it("allows large SSE envelope overhead but bounds retained arguments and preserv
   expect(await decode("deepseek", sse(...Array(9).fill(oversized), valid, usage)))
     .toEqual({ repair: "INVALID_STREAM", usage: 44_000 });
 }, 15_000);
+
+it("canonicalizes listing the project root alongside other calls without normalizing file paths", async () => {
+  expect(await decode("deepseek", batch({ name: "list_dir", path: "." }, read,
+    { name: "list_dir", path: "src/" }, { name: "list_dir", path: "./" }))).toEqual({
+    tools: [{ name: "list_dir" }, read, { name: "list_dir", path: "src" }, { name: "list_dir" }], usage: 73,
+  });
+  for (const path of ["..", "../", "src/../", "src//", "src/./", "/", "/tmp/", "node_modules/"]) {
+    expect(await decode("deepseek", batch(read, { name: "list_dir", path })))
+      .toEqual({ repair: "INVALID_TOOL", usage: 73 });
+  }
+  for (const path of [".", "./", "src/main.ts/"]) {
+    expect(await decode("deepseek", batch({ ...read, path }))).toEqual({ repair: "INVALID_TOOL", usage: 73 });
+  }
+  const invalid = { name: "list_dir", path: ".", extra: true } as const;
+  expect(await decode("deepseek", batch(invalid))).toEqual({ repair: "INVALID_TOOL", usage: 73 });
+});
