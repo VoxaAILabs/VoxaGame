@@ -1,0 +1,124 @@
+import {
+  acceptsCloudModelRoute, ModelAdapterCapabilitiesSchema, ModelRouteRequestSchema, ModelRouteSchema,
+  type ModelAdapterCapabilities, type ModelRoute, type ModelRouteRequest, type StudioModelRouter,
+} from "@pressmake/cloud-contract";
+import { z } from "zod";
+import { PlayIdSchema } from "@pressmake/protocol/play";
+import { AuthorToolSchema, digest, type AuthorTool, type MediaTool } from "./tools.js";
+
+export type Provider = ModelRoute["provider"];
+export type Capability = ModelAdapterCapabilities["capabilities"][number];
+export interface TextInput {
+  prompt: string;
+  image?: { mime: "image/png" | "image/jpeg"; base64: string };
+}
+export interface TextResult {
+  tool: AuthorTool;
+  usage: number;
+}
+export const TextResultSchema = z.object({
+  tool: AuthorToolSchema, usage: z.number().int().safe().nonnegative(),
+}).strict();
+
+export interface Operation {
+  request: ModelRouteRequest;
+  route: ModelRoute;
+}
+export interface MediaInput {
+  tool: MediaTool;
+  referenceDigest?: string;
+}
+export interface MediaSubmission {
+  externalJobId: string;
+}
+export interface CloudAdapter {
+  capabilities: ModelAdapterCapabilities;
+  // Quotes run locally. They must never start paid work or expose credentials.
+  estimate(request: ModelRouteRequest): number;
+  text?(route: ModelRoute, input: TextInput, signal: AbortSignal): Promise<TextResult>;
+  submit?(operation: Operation, input: MediaInput, signal: AbortSignal): Promise<MediaSubmission>;
+}
+
+export const authorCapabilities: readonly Capability[] = Object.freeze(["text", "tools", "json", "streaming", "metering"]);
+const mediaCapabilities = new Set<Capability>(["image", "model3d", "rig", "animation", "speech", "music", "sfx"]);
+export class CloudRouter implements StudioModelRouter {
+  readonly #adapters: CloudAdapter[] = [];
+
+  constructor(adapters: readonly CloudAdapter[]) {
+    for (const adapter of adapters) {
+      const caps = ModelAdapterCapabilitiesSchema.parse(adapter.capabilities);
+      if (caps.channel !== "cloud_api" || this.#find(caps)) throw Error("INVALID_ADAPTER");
+      this.#adapters.push({ capabilities: caps, estimate: adapter.estimate.bind(adapter),
+        ...(adapter.text ? { text: adapter.text.bind(adapter) } : {}),
+        ...(adapter.submit ? { submit: adapter.submit.bind(adapter) } : {}) });
+    }
+  }
+  #find(key: Pick<ModelRoute, "provider" | "model">) {
+    return this.#adapters.find(a => a.capabilities.provider === key.provider && a.capabilities.model === key.model);
+  }
+  capabilities() {
+    return this.#adapters.map(a => structuredClone(a.capabilities));
+  }
+
+  async resolve(raw: ModelRouteRequest, signal: AbortSignal, prior?: ModelRoute): Promise<ModelRoute> {
+    signal.throwIfAborted();
+    const request = ModelRouteRequestSchema.parse(raw);
+    const choice = request.choice;
+    const providers = choice.mode === "auto" ? choice.allowedProviders : [choice.provider];
+    let overBudget = false;
+    for (const provider of providers) {
+      for (const adapter of this.#adapters) {
+        const caps = adapter.capabilities;
+        if (caps.provider !== provider || !caps.capabilities.includes("metering") ||
+          (request.required.some(c => mediaCapabilities.has(c)) ? !adapter.submit : !adapter.text)) continue;
+        const route = { operationId: request.operationId, requestDigest: request.requestDigest,
+          provider, model: caps.model, effort: choice.effort, estimate: 0 };
+        if (!acceptsCloudModelRoute(request, caps, route, prior)) continue;
+        signal.throwIfAborted();
+        route.estimate = prior?.estimate ?? adapter.estimate(structuredClone(request));
+        ModelRouteSchema.parse(route);
+        if (route.estimate > request.budget) { overBudget = true; continue; }
+        return route;
+      }
+    }
+    throw Error(overBudget ? "BUDGET_EXCEEDED" : "ROUTE_UNAVAILABLE");
+  }
+
+  #bound(op: Operation, input: TextInput | MediaInput, required: readonly Capability[]) {
+    const request = ModelRouteRequestSchema.parse(op.request);
+    const route = ModelRouteSchema.parse(op.route);
+    const adapter = this.#find(route);
+    if (!adapter || !acceptsCloudModelRoute(request, adapter.capabilities, route) ||
+      digest(input) !== request.requestDigest || required.some(c => !request.required.includes(c)) ||
+      (adapter.capabilities.requiresReferenceImage && !("referenceDigest" in input && input.referenceDigest))) {
+      throw Error("OPERATION_CONFLICT");
+    }
+    return adapter;
+  }
+
+  // Invoke only after the control plane has fenced and persisted submission.
+  async text(op: Operation, input: TextInput, signal: AbortSignal): Promise<TextResult> {
+    const adapter = this.#bound(op, input, input.image ? [...authorCapabilities, "vision"] : authorCapabilities);
+    if (!adapter.text) throw Error("ROUTE_UNAVAILABLE");
+    signal.throwIfAborted();
+    try {
+      const reply = await adapter.text(op.route, input, signal);
+      return TextResultSchema.parse(reply);
+    } catch {
+      // Never forward vendor messages, partial output, request bodies or headers.
+      throw Error("RECONCILIATION_REQUIRED");
+    }
+  }
+
+  async submit(op: Operation, input: MediaInput, signal: AbortSignal): Promise<MediaSubmission> {
+    const adapter = this.#bound(op, input, [input.tool.media.kind, "metering"]);
+    if (!adapter.submit) throw Error("ROUTE_UNAVAILABLE");
+    signal.throwIfAborted();
+    try {
+      const ack = await adapter.submit(op, input, signal);
+      return { externalJobId: PlayIdSchema.parse(ack.externalJobId) };
+    } catch {
+      throw Error("RECONCILIATION_REQUIRED");
+    }
+  }
+}

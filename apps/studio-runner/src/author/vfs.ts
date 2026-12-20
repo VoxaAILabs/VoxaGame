@@ -1,0 +1,233 @@
+import { z } from "zod";
+import { SourceManifestSchema, scanTextForSecrets, type SourceManifest } from "@pressmake/cloud-contract";
+import { GameConfigSchema } from "@pressmake/protocol";
+import { decodeUtf8, sha256Hex } from "@pressmake/protocol/node";
+import { PlayDigestSchema } from "@pressmake/protocol/play";
+import { AuthorToolSchema, digest, SceneSchema, sourcePath, type Media, type TuningPatch } from "./tools.js";
+
+type File = SourceManifest["files"][number];
+export interface Blob {
+  kind: "file";
+  bytes: Uint8Array;
+}
+export interface SourceAccess {
+  // Scoped CAS only. The control plane resolves chunks and checks read authority.
+  read(digest: string, signal: AbortSignal): Promise<Blob>;
+}
+export const SourcePolicySchema = z.object({
+  maxBytes: z.number().int().safe().positive(), maxFiles: z.number().int().positive().max(4096),
+  maxTextBytes: z.number().int().positive().max(4 * 1024 * 1024),
+  // The catalog binds the engine lock to exact immutable tooling inputs.
+  locks: z.array(z.object({
+    digest: PlayDigestSchema, engine: z.enum(["phaser-2d", "three-3d"]),
+    engineVersion: z.string(), runtimeVersion: z.string(),
+    pinned: z.array(z.object({ path: sourcePath, digest: PlayDigestSchema }).strict()),
+  }).strict()).min(1),
+  tuningFiles: z.array(sourcePath),
+}).strict();
+export type SourcePolicy = z.infer<typeof SourcePolicySchema>;
+export interface Change {
+  path: string;
+  previous: string | null;
+  file: File | null;
+  blob?: Blob;
+  preview?: TuningPatch;
+}
+export interface ToolResult {
+  output: unknown;
+  change?: Change;
+}
+
+// Only local, side-effect-free editing mistakes can be repaired by the model.
+// Storage, permission, integrity and budget failures must stop the turn.
+export class EditRejected extends Error {}
+
+const tooling = /^(?:package\.json|(?:npm-shrinkwrap|package-lock|deno|jsr|tsconfig[^/]*|jsconfig)\.json|(?:bun|yarn|deno)\.lockb?|pnpm-(?:lock|workspace)\.yaml|(?:vite|webpack|esbuild|rollup|babel|postcss|tailwind|next)\.config\..+)$/i;
+function writableUsage(path: string): File["usage"] {
+  if (/\.(?:[cm]?[jt]sx?|css|html|glsl|vert|frag|wgsl)$/i.test(path)) return "code";
+  if (/\.json$/i.test(path)) return "config";
+  if (/\.(txt|csv|md|svg)$/i.test(path)) return "data";
+  throw Error("INVALID_SOURCE");
+}
+function mediaUsage(media: Media, path: string): File["usage"] {
+  switch (media.kind) {
+    case "model3d": case "rig": case "animation": if (/\.glb$/i.test(path)) return "model"; break;
+    case "image": if (/\.(png|webp|jpe?g)$/i.test(path)) return "image"; break;
+    default: if (/\.(wav|mp3|ogg|flac|m4a)$/i.test(path)) return "audio";
+  }
+  throw Error("INVALID_SOURCE");
+}
+
+function validate(manifest: SourceManifest, policy: SourcePolicy): Set<string> {
+  const lock = policy.locks.find(l => l.digest === manifest.dependencyLock && l.engine === manifest.engine &&
+    l.engineVersion === manifest.engineVersion && l.runtimeVersion === manifest.runtimeVersion);
+  if (!lock || lock.pinned.some(p => !manifest.files.some(f => f.path === p.path && f.digest === p.digest))) {
+    throw Error("LOCK_MISMATCH");
+  }
+  const pinned = new Set(lock.pinned.map(p => p.path));
+  let remaining = policy.maxBytes;
+  if (manifest.files.length > policy.maxFiles) throw Error("BUDGET_EXCEEDED");
+  const names = new Map<string, string>();
+  for (const file of manifest.files) {
+    sourcePath.parse(file.path);
+    if ((remaining -= file.bytes) < 0) throw Error("BUDGET_EXCEEDED");
+    const parts = file.path.split("/");
+    if (file.usage === "lock" && file.digest !== lock.digest && !pinned.has(file.path)) throw Error("LOCK_MISMATCH");
+    if (parts.some(p => tooling.test(p)) && !pinned.has(file.path) && file.usage !== "lock") throw Error("LOCK_MISMATCH");
+    if (file.usage === "lock") pinned.add(file.path);
+    for (let i = 1; i <= parts.length; i++) {
+      const path = parts.slice(0, i).join("/");
+      const existing = names.get(path.toLowerCase());
+      if (existing && path !== existing) throw Error("INVALID_SOURCE");
+      names.set(path.toLowerCase(), path);
+    }
+  }
+  return pinned;
+}
+
+// One immutable working snapshot per step. Edits return a diff, never a host path.
+export class AuthorVfs {
+  readonly #manifest: SourceManifest;
+  readonly #policy: SourcePolicy;
+  readonly #pinned: Set<string>;
+  constructor(source: SourceManifest, readonly parentRevision: number, policy: SourcePolicy,
+    private readonly access: SourceAccess) {
+    this.#manifest = SourceManifestSchema.parse(source);
+    this.#policy = SourcePolicySchema.parse(policy);
+    this.#pinned = validate(this.#manifest, this.#policy);
+  }
+
+  manifest(change?: Change): SourceManifest {
+    const files = this.#manifest.files.filter(f => f.path !== change?.path);
+    if (change?.file) files.push(change.file);
+    if (change) files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    const next = SourceManifestSchema.parse({ ...this.#manifest, files });
+    validate(next, this.#policy);
+    return next;
+  }
+
+  private entry(path: string) {
+    return this.#manifest.files.find(f => f.path === path);
+  }
+
+  async bytes(path: string, signal: AbortSignal): Promise<Uint8Array> {
+    const file = this.entry(sourcePath.parse(path));
+    if (!file) throw Error("INVALID_SOURCE");
+    signal.throwIfAborted();
+    const blob = await this.access.read(file.digest, signal);
+    signal.throwIfAborted();
+    if (blob.kind !== "file" || !(blob.bytes instanceof Uint8Array) || blob.bytes.length !== file.bytes ||
+      sha256Hex(blob.bytes) !== file.digest) throw Error("INVALID_SOURCE");
+    if (file.chunks) {
+      let offset = 0;
+      for (const chunk of file.chunks) {
+        if (sha256Hex(blob.bytes.subarray(offset, offset += chunk.bytes)) !== chunk.digest) throw Error("INVALID_SOURCE");
+      }
+    }
+    return blob.bytes;
+  }
+
+  private async text(path: string, signal: AbortSignal) {
+    const file = this.entry(path);
+    if (!file || !["code", "config", "data"].includes(file.usage)) throw Error("INVALID_SOURCE");
+    if (file.bytes > this.#policy.maxTextBytes) throw Error("BUDGET_EXCEEDED");
+    const content = decodeUtf8(await this.bytes(path, signal));
+    if (content.includes("\0") || scanTextForSecrets(content).length) throw Error("INVALID_SOURCE");
+    return content;
+  }
+
+  private writable(path: string, parentRevision: number) {
+    if (parentRevision !== this.parentRevision) throw Error("REVISION_CONFLICT");
+    sourcePath.parse(path);
+    if (this.#pinned.has(path) || path.split("/").some(p => tooling.test(p))) throw Error("LOCK_MISMATCH");
+  }
+
+  private changed(change: Change): ToolResult {
+    this.manifest(change);
+    return { change, output: { path: change.path, digest: change.file?.digest ?? null } };
+  }
+
+  mediaTarget(path: string, parentRevision: number, media: Media): File["usage"] {
+    this.writable(path, parentRevision);
+    const usage = mediaUsage(media, path);
+    if (this.entry(path)) throw Error("INVALID_SOURCE");
+    this.manifest({ path, previous: null, file: { path, usage, bytes: 1, digest: digest(null) } });
+    return usage;
+  }
+
+  async execute(input: unknown, scene: unknown, signal: AbortSignal): Promise<ToolResult> {
+    signal.throwIfAborted();
+    const parsed = AuthorToolSchema.safeParse(input);
+    if (!parsed.success) throw Error("INVALID_TOOL");
+    const tool = parsed.data;
+    switch (tool.name) {
+      case "list_dir": {
+        const prefix = tool.path ? tool.path + "/" : "";
+        const children = new Set<string>();
+        for (const { path } of this.#manifest.files) {
+          if (!path.startsWith(prefix)) continue;
+          const [name, rest] = path.slice(prefix.length).split("/");
+          children.add(name + (rest ? "/" : ""));
+        }
+        return { output: [...children].sort() };
+      }
+      case "read_file": {
+        const value = await this.text(tool.path, signal);
+        const offset = tool.offset ?? 0;
+        let end = Math.min(offset + 32_768, value.length);
+        if (/[\uD800-\uDBFF]/.test(value[end - 1] ?? "")) end--;
+        if (offset > end || /[\uDC00-\uDFFF]/.test(value[offset] ?? "")) throw Error("INVALID_SOURCE");
+        return { output: { content: value.slice(offset, end), next: end < value.length ? end : null } };
+      }
+      case "search_files": {
+        const matches = [];
+        for (const file of this.#manifest.files) {
+          if (!["code", "config", "data"].includes(file.usage) || file.bytes > this.#policy.maxTextBytes) continue;
+          const value = await this.text(file.path, signal);
+          const offset = value.indexOf(tool.query);
+          if (offset !== -1) matches.push({ path: file.path, offset });
+          if (matches.length >= 128) break;
+        }
+        return { output: matches };
+      }
+      case "read_scene_context": return { output: scene == null ? null : SceneSchema.parse(scene) };
+      case "request_media": case "request_decision": case "request_playtest": throw Error("INVALID_TOOL");
+    }
+
+    const { path } = tool;
+    this.writable(path, tool.parentRevision);
+    const previous = this.entry(path);
+    if (tool.name === "delete_file") {
+      if (!previous) throw Error("INVALID_SOURCE");
+      return this.changed({ path, previous: previous.digest, file: null });
+    }
+    const usage = writableUsage(path);
+    let content: string;
+    if (tool.name === "write_file") {
+      content = tool.content;
+    } else {
+      const original = await this.text(path, signal);
+      if (tool.name === "edit_file") {
+        const index = original.indexOf(tool.find);
+        if (index < 0 || original.lastIndexOf(tool.find) !== index) throw new EditRejected("EDIT_CONFLICT");
+        content = original.replace(tool.find, () => tool.replace);
+      } else {
+        if (!this.#policy.tuningFiles.includes(path) || usage !== "config") throw Error("INVALID_SOURCE");
+        const tuning = JSON.parse(original);
+        const config = GameConfigSchema.safeParse(tuning);
+        if (!config.success || !config.data.specs.some(spec => spec.key === tool.key) ||
+          config.data.values[tool.key] === tool.value) throw new EditRejected("INVALID_TUNING");
+        tuning.values[tool.key] = tool.value;
+        if (!GameConfigSchema.safeParse(tuning).success) throw new EditRejected("INVALID_TUNING");
+        content = JSON.stringify(tuning, null, 2) + "\n";
+      }
+    }
+    if (content.includes("\0") || scanTextForSecrets(content).length || /[\uD800-\uDFFF]/u.test(content)) throw Error("INVALID_SOURCE");
+    const bytes = Buffer.from(content);
+    if (bytes.length > this.#policy.maxTextBytes) throw Error("BUDGET_EXCEEDED");
+    const file = { path, usage: previous?.usage ?? usage, bytes: bytes.length, digest: sha256Hex(bytes) };
+    if (previous?.digest === file.digest) throw new EditRejected("EDIT_CONFLICT");
+    return this.changed({ path, previous: previous?.digest ?? null, file, blob: { kind: "file", bytes },
+      ...(tool.name === "apply_tuning_patch" ? { preview: tool } : {}) });
+  }
+}
