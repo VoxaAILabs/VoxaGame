@@ -8,6 +8,7 @@ import {
   VisualCriticVerdictSchema,
   type PlaytestEvidence,
   type RuntimeEnvironmentInfo,
+  type VisualCoverage,
   type VisualCriticVerdict,
   type VisualReviewEvidenceManifest,
 } from "@pressmake/protocol";
@@ -17,6 +18,7 @@ import type { OpenProjectSession } from "../types.js";
 import {
   assessRefinementPerformance,
   decideAfterCandidateReview,
+  decideOnPairwiseComparisonFailure,
   decideOnVerificationFailure,
   evaluateExplicitFrameRateGaps,
   parseExplicitFrameRateRequirements,
@@ -611,6 +613,199 @@ describe("refinement-decision pure state machine", () => {
     expect(evaluateExplicitFrameRateGaps(splitPerf, ["desktop 60 fps and mobile 60 fps"])).toMatchObject([
       { viewport: "mobile", requestedFps: 60, status: "below_target", measuredFps: 30 },
     ]);
+  });
+
+  it("distinguishes single-round pairwise pairing_mismatch (continues remaining rounds without adopting) from fatal integrity/critic failures", () => {
+    const baseline = makeVerdict({ artifactDigestHex: "1".repeat(64), overallScore: 79, minCriticalScore: 66 });
+    const round1Draft = makeVerdict({ artifactDigestHex: "2".repeat(64), overallScore: 84, minCriticalScore: 74 });
+
+    // Round 2 hits single-round pairing_mismatch after Round 1 improved (+5pt) in a 6-round deep budget -> skip Round 2 & continue to Round 3!
+    const r2Skip = decideOnPairwiseComparisonFailure({
+      isWorkingHead: false,
+      authorRound: 2,
+      configuredMaxRounds: 6,
+      canInvokeAuthor: true,
+      canRepairBaseline: true,
+      baselineVerdict: baseline,
+      currentDraftVerdict: round1Draft,
+      history: [baseline, round1Draft],
+      failure: "evidence_invalid",
+      failureKind: "pairing_mismatch",
+      reason: "Insufficient matched A/B evidence: missing, ambiguous or mismatched viewport, phase, camera or tick.",
+    });
+    expect(r2Skip).toMatchObject({
+      action: "reject_and_continue",
+      fallbackToBaseline: false,
+      recordInHistory: true,
+      outcome: "evidence_invalid",
+    });
+    expect(r2Skip.nextHistory).toHaveLength(3);
+    expect(r2Skip.nextHistory[2]).toBe(round1Draft);
+
+    // Second consecutive non-improving round after Round 2 skip -> stops cleanly with no_improvement_plateau.
+    const r3Plateau = decideOnPairwiseComparisonFailure({
+      isWorkingHead: false,
+      authorRound: 3,
+      configuredMaxRounds: 6,
+      canInvokeAuthor: true,
+      canRepairBaseline: true,
+      baselineVerdict: baseline,
+      currentDraftVerdict: round1Draft,
+      history: r2Skip.nextHistory,
+      failure: "evidence_invalid",
+      failureKind: "pairing_mismatch",
+      reason: "Insufficient matched A/B evidence.",
+    });
+    expect(r3Plateau).toMatchObject({
+      action: "reject_and_stop",
+      recordInHistory: true,
+      outcome: "evidence_invalid",
+      stopReason: "no_improvement_plateau",
+    });
+
+    // Final round pairing_mismatch -> stops cleanly with max_rounds_reached.
+    expect(decideOnPairwiseComparisonFailure({
+      isWorkingHead: false,
+      authorRound: 6,
+      configuredMaxRounds: 6,
+      canInvokeAuthor: true,
+      canRepairBaseline: true,
+      baselineVerdict: baseline,
+      currentDraftVerdict: round1Draft,
+      history: [baseline, round1Draft],
+      failure: "evidence_invalid",
+      failureKind: "pairing_mismatch",
+      reason: "Insufficient matched A/B evidence.",
+    })).toMatchObject({
+      action: "reject_and_stop",
+      recordInHistory: true,
+      outcome: "evidence_invalid",
+      stopReason: "max_rounds_reached",
+    });
+
+    // Working head pairing_mismatch falls back cleanly to public baseline when repairable.
+    expect(decideOnPairwiseComparisonFailure({
+      isWorkingHead: true,
+      authorRound: 0,
+      configuredMaxRounds: 6,
+      canInvokeAuthor: true,
+      canRepairBaseline: true,
+      baselineVerdict: baseline,
+      history: [baseline],
+      failure: "evidence_invalid",
+      failureKind: "pairing_mismatch",
+      reason: "Insufficient matched A/B evidence.",
+    })).toMatchObject({
+      action: "reject_and_continue",
+      fallbackToBaseline: true,
+      recordInHistory: false,
+      outcome: "evidence_invalid",
+    });
+
+    // Fatal integrity failure (tampered/missing frame) and critic_unavailable MUST stop immediately without consuming history.
+    expect(decideOnPairwiseComparisonFailure({
+      isWorkingHead: false,
+      authorRound: 1,
+      configuredMaxRounds: 6,
+      canInvokeAuthor: true,
+      canRepairBaseline: true,
+      baselineVerdict: baseline,
+      history: [baseline],
+      failure: "evidence_invalid",
+      failureKind: "evidence_integrity",
+      reason: "Candidate B blind packet failed: SHA-256 mismatch",
+    })).toMatchObject({
+      action: "reject_and_stop",
+      recordInHistory: false,
+      outcome: "evidence_invalid",
+    });
+    expect(decideOnPairwiseComparisonFailure({
+      isWorkingHead: false,
+      authorRound: 1,
+      configuredMaxRounds: 6,
+      canInvokeAuthor: true,
+      canRepairBaseline: true,
+      baselineVerdict: baseline,
+      history: [baseline],
+      reason: "Comparison authorization expired",
+    })).toMatchObject({
+      action: "reject_and_stop",
+      recordInHistory: false,
+      outcome: "critic_unavailable",
+    });
+  });
+
+  it("allows replacing a sealed private draft despite unsampled seen->unobserved variance, while blocking real defect regressions", () => {
+    const intentDigestHex = sha256Hex("draft-cov-intent");
+    const makeCov = (sourceSeed: string, weaponStatus: "seen" | "defect", extraStatus: "seen" | "unobserved"): VisualCoverage => ({
+      sourceRev: sha256Hex(sourceSeed),
+      intentDigestHex,
+      items: [
+        {
+          id: "goal-weapon",
+          sourceId: "req-1",
+          quote: "weapon",
+          kind: "subject",
+          status: weaponStatus,
+          frames: ["Frame 1"],
+          digests: [sha256Hex(`${sourceSeed}-w`)],
+          observation: weaponStatus === "seen" ? "Crisp weapon." : "Broken weapon.",
+        },
+        {
+          id: "goal-extra",
+          sourceId: "req-1",
+          quote: "rain",
+          kind: "visual",
+          status: extraStatus,
+          frames: extraStatus === "seen" ? ["Frame 1"] : [],
+          digests: extraStatus === "seen" ? [sha256Hex(`${sourceSeed}-e`)] : [],
+          observation: extraStatus === "seen" ? "Rain visible." : "Not sampled.",
+        },
+      ],
+    });
+    const baseline = { ...makeVerdict({ artifactDigestHex: "1".repeat(64), overallScore: 76, minCriticalScore: 68 }), coverage: makeCov("v1", "seen", "seen") };
+    const draft1 = { ...makeVerdict({ artifactDigestHex: "2".repeat(64), overallScore: 80, minCriticalScore: 72 }), coverage: makeCov("r1", "seen", "seen") };
+    const round2Improved: VisualCriticVerdict = {
+      ...makeVerdict({
+        artifactDigestHex: "3".repeat(64),
+        overallScore: 84,
+        minCriticalScore: 75,
+        decision: "needs_targeted_refinement",
+        pairwise: { candidateAId: "rev-1", candidateBId: "round-2", presentedOrder: ["B", "A"], winner: "B", scoreDelta: 8, rationale: "Cleaner." },
+      }),
+      coverage: makeCov("r2", "seen", "unobserved"),
+    };
+    const replaced = decideAfterCandidateReview({
+      isWorkingHead: false,
+      authorRound: 2,
+      configuredMaxRounds: 6,
+      canInvokeAuthor: true,
+      canRepairBaseline: true,
+      baselineVerdict: baseline,
+      currentDraftVerdict: draft1,
+      candidateVerdict: round2Improved,
+      performance: PASSING_PERF,
+      hardGates: PASSING_GATES,
+      history: [baseline, draft1],
+    });
+    expect(replaced).toMatchObject({ action: "seal_private_draft", replaceDraft: true });
+
+    // Real defect regression on `goal-weapon` MUST block adoption/replacement even with higher score and +8 blind win!
+    const round2Defect: VisualCriticVerdict = { ...round2Improved, coverage: makeCov("r2-bad", "defect", "seen") };
+    const rejected = decideAfterCandidateReview({
+      isWorkingHead: false,
+      authorRound: 2,
+      configuredMaxRounds: 6,
+      canInvokeAuthor: true,
+      canRepairBaseline: true,
+      baselineVerdict: baseline,
+      currentDraftVerdict: draft1,
+      candidateVerdict: round2Defect,
+      performance: PASSING_PERF,
+      hardGates: PASSING_GATES,
+      history: [baseline, draft1],
+    });
+    expect(rejected).toMatchObject({ action: "reject_and_continue", outcome: "refinement_regressed" });
   });
 });
 

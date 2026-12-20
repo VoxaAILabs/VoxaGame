@@ -2,12 +2,12 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { encodePngRgba } from "@pressmake/core";
-import { creationMediaPolicy, type UserPromptImageAttachment, type VisualReviewEvidenceManifest } from "@pressmake/protocol";
+import { encodePngRgba, listAvailableSkills } from "@pressmake/core";
+import { creationMediaPolicy, readCreatorMediaLimits, type ProjectMeta, type UserPromptImageAttachment, type VisualReviewEvidenceManifest } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { buildRefinementTurnPrompt } from "../../director/fast-first-playable-director.js";
 import { buildBlindVisualCriticPacket, type BlindVisualCriticPacket } from "../../verification/visual-critic.js";
-import { refinementAttachments } from "./agent-turn.js";
+import { buildRefinementSystemPrompt, refinementAttachments } from "./agent-turn.js";
 
 let root: string;
 const manifest: VisualReviewEvidenceManifest = {
@@ -95,4 +95,45 @@ it("falls back to brief and real frames without references or when project polic
     expect(prompt).not.toContain("Author-only shot index");
     expect(userAttachments).toHaveLength(4);
   }
+});
+
+it("injects concise Project Craft Skills and three-3d-creator edit guidance into targeted-refinement systemPrompt while enforcing media limits", async () => {
+  const engineSkillsDir = path.resolve(import.meta.dirname, "../../../../engines/three-3d/skills");
+  const loadedSkills = await listAvailableSkills({ engineSkillsDir, engineId: "three-3d" });
+  const originalPrompt = "做一款原创的写实 3D 第一人称现代军事射击游戏。不要生图，禁止外部 3D 模型。近景手臂和换弹动作要经得起近看。";
+  const mediaPolicy = creationMediaPolicy(originalPrompt);
+  const { blocked } = readCreatorMediaLimits(originalPrompt, mediaPolicy);
+  const project: ProjectMeta = {
+    projectId: "pm-g2-refine-skills",
+    name: "Harbor FPS",
+    engineId: "three-3d",
+    skeletonId: "blank",
+    archetypeId: "custom-3d-runtime",
+    lookPreset: "standard-pbr",
+    servingProfile: "standard-static",
+    createdAt: "2026-12-20T00:00:00.000Z",
+    mediaPolicy,
+  };
+  const systemPrompt = buildRefinementSystemPrompt({
+    originalPrompt,
+    selectedDefects: [{
+      targetSlotOrModule: "第一人称手臂、手套模型及握持姿态",
+      observedProblem: "手套轮廓过于圆整，指节分离不足，换弹近景握持存在穿插。",
+    }],
+    loadedSkills,
+    project,
+    mediaPolicy,
+    blockedMediaKinds: blocked,
+  });
+
+  expect(systemPrompt).toContain("Refine the whole candidate as needed.");
+  expect(systemPrompt).toContain("Project Craft Skills");
+  expect(systemPrompt).toContain("addChain");
+  expect(systemPrompt).toContain("createHingeChain");
+  expect(systemPrompt).toContain("measureMeshClearance");
+  expect(systemPrompt).toContain("createSocketFollower");
+  expect(systemPrompt).toContain("createSurfaceStudy");
+  expect(systemPrompt).toContain("three-3d-creator/references/live-growth-workflow.md");
+  // Blocked media limits remain enforced inside the scoped skills block.
+  expect(systemPrompt).not.toMatch(/\bgenerate_(?:image|ui_skin|3d_model)\b/);
 });

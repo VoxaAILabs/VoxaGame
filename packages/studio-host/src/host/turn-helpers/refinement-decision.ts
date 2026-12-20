@@ -12,6 +12,11 @@ import {
   shouldAdoptRefinedCandidate,
   type CandidateAdoptionHardGates,
 } from "../../director/creation-job.js";
+import {
+  assessCoverageRegression,
+  type CandidateActionEvidenceSummary,
+} from "../../verification/visual-coverage.js";
+import type { PairwiseEvidenceFailureKind } from "../../verification/visual-critic.js";
 import type { RefinementDraftKind } from "./refinement-draft.js";
 
 export type StageExecutionOutcome = NonNullable<StageExecutionReceipt["outcome"]>;
@@ -707,6 +712,112 @@ export function decideOnVerificationFailure(
   };
 }
 
+export interface PairwiseComparisonFailureDecisionInput {
+  readonly isWorkingHead: boolean;
+  readonly authorRound: number;
+  readonly configuredMaxRounds: number;
+  readonly canInvokeAuthor: boolean;
+  readonly canRepairBaseline: boolean;
+  readonly baselineVerdict: VisualCriticVerdict;
+  readonly currentDraftVerdict?: VisualCriticVerdict;
+  readonly history: readonly VisualCriticVerdict[];
+  readonly failure?: "evidence_invalid";
+  readonly failureKind?: PairwiseEvidenceFailureKind;
+  readonly reason: string;
+  readonly minGainPoints?: number;
+  readonly minOverallScore?: number;
+  readonly minCriticalScore?: number;
+}
+
+export type PairwiseComparisonFailureDecision =
+  | {
+      readonly action: "reject_and_continue";
+      readonly fallbackToBaseline: boolean;
+      readonly recordInHistory: boolean;
+      readonly nextHistory: readonly VisualCriticVerdict[];
+      readonly outcome: StageExecutionOutcome;
+      readonly reason: string;
+    }
+  | {
+      readonly action: "reject_and_stop";
+      readonly recordInHistory: boolean;
+      readonly nextHistory: readonly VisualCriticVerdict[];
+      readonly outcome: StageExecutionOutcome;
+      readonly reason: string;
+      readonly stopReason?: TargetedRefinementStopReason;
+    };
+
+/**
+ * Separates single-round A/B pairing/plan mismatches (reject the candidate cleanly and
+ * continue remaining refinement rounds under standard plateau/budget bounds without
+ * adopting) from fatal/unrecoverable failures (unavailable critic, baseline/frame
+ * integrity failure, authorization expiry).
+ */
+export function decideOnPairwiseComparisonFailure(
+  input: PairwiseComparisonFailureDecisionInput,
+): PairwiseComparisonFailureDecision {
+  const outcome: StageExecutionOutcome = input.failure ?? "critic_unavailable";
+  if (input.failure !== "evidence_invalid" || input.failureKind !== "pairing_mismatch") {
+    return {
+      action: "reject_and_stop",
+      recordInHistory: false,
+      nextHistory: input.history,
+      outcome,
+      reason: input.reason,
+    };
+  }
+  if (input.isWorkingHead) {
+    if (input.canRepairBaseline && input.canInvokeAuthor && input.authorRound < input.configuredMaxRounds) {
+      return {
+        action: "reject_and_continue",
+        fallbackToBaseline: true,
+        recordInHistory: false,
+        nextHistory: input.history,
+        outcome,
+        reason: input.reason,
+      };
+    }
+    return {
+      action: "reject_and_stop",
+      recordInHistory: false,
+      nextHistory: input.history,
+      outcome,
+      reason: input.reason,
+    };
+  }
+  const retained = input.history.at(-1) ?? input.currentDraftVerdict ?? input.baselineVerdict;
+  const nextHistory = [...input.history, retained];
+  const stop = shouldStopRefinementLoop([...input.history, { ...retained, decision: "rejected_regression" }], {
+    maxRounds: input.configuredMaxRounds,
+    ...(input.minGainPoints !== undefined ? { minGainPoints: input.minGainPoints } : {}),
+    ...(input.minOverallScore !== undefined ? { minOverallScore: input.minOverallScore } : {}),
+    ...(input.minCriticalScore !== undefined ? { minCriticalScore: input.minCriticalScore } : {}),
+  });
+  const stopReason = stop.stop
+    ? stop.reason
+    : input.authorRound >= input.configuredMaxRounds
+      ? ("max_rounds_reached" as const)
+      : undefined;
+  if (stopReason || !input.canInvokeAuthor) {
+    return {
+      action: "reject_and_stop",
+      recordInHistory: true,
+      nextHistory,
+      outcome,
+      reason: input.reason,
+      ...(stopReason ? { stopReason } : {}),
+    };
+  }
+  return {
+    action: "reject_and_continue",
+    fallbackToBaseline: false,
+    recordInHistory: true,
+    nextHistory,
+    outcome,
+    reason: input.reason,
+  };
+}
+
 export interface CandidateReviewDecisionInput {
   readonly isWorkingHead: boolean;
   readonly authorRound: number;
@@ -718,6 +829,7 @@ export interface CandidateReviewDecisionInput {
   readonly candidateVerdict: VisualCriticVerdict;
   readonly performance: RefinementPerformanceAssessment;
   readonly hardGates: CandidateAdoptionHardGates;
+  readonly candidateActionEvidence?: CandidateActionEvidenceSummary;
   readonly history: readonly VisualCriticVerdict[];
   readonly minGainPoints?: number;
   readonly minOverallScore?: number;
@@ -760,10 +872,12 @@ export type CandidateReviewDecision =
 function shouldReplacePrivateDraft(
   currentDraft: VisualCriticVerdict | undefined,
   candidate: VisualCriticVerdict,
+  candidateActionEvidence?: CandidateActionEvidenceSummary,
 ): boolean {
   if (!currentDraft) return true;
-  if (currentDraft.coverage?.items.some(item => item.status === "seen" &&
-      !candidate.coverage?.items.some(t => t.id === item.id && t.status === "seen"))) return false;
+  if (assessCoverageRegression(currentDraft.coverage, candidate.coverage, candidateActionEvidence).regressed) {
+    return false;
+  }
   if (candidate.overallScore > currentDraft.overallScore) return true;
   if (candidate.overallScore === currentDraft.overallScore) {
     return candidate.minCriticalScore >= currentDraft.minCriticalScore;
@@ -797,6 +911,7 @@ export function decideAfterCandidateReview(
     candidateVerdict,
     performance,
     hardGates,
+    candidateActionEvidence,
     history,
     minGainPoints,
     minOverallScore,
@@ -853,6 +968,7 @@ export function decideAfterCandidateReview(
     candidate: candidateVerdict,
     ...(candidateVerdict.pairwise ? { pairwise: candidateVerdict.pairwise } : {}),
     hardGates,
+    ...(candidateActionEvidence ? { candidateActionEvidence } : {}),
     ...(minCriticalScore !== undefined ? { minCriticalScore } : {}),
   });
   const stopAfter = (nextHistory: readonly VisualCriticVerdict[]) => {
@@ -935,7 +1051,7 @@ export function decideAfterCandidateReview(
   }
 
   // 4. Improved over public baseline, but below independent sign-off threshold -> seal privately.
-  const replaceDraft = isWorkingHead || shouldReplacePrivateDraft(currentDraftVerdict, candidateVerdict);
+  const replaceDraft = isWorkingHead || shouldReplacePrivateDraft(currentDraftVerdict, candidateVerdict, candidateActionEvidence);
   const nextHistory = isWorkingHead ? [candidateVerdict] :
     [...history, replaceDraft ? candidateVerdict : currentDraftVerdict!];
   const stopReason = stopAfter(nextHistory);
