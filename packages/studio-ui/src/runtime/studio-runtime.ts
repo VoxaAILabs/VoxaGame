@@ -186,6 +186,10 @@ export interface StudioRuntimeOptions {
 }
 
 const TERMINAL_STATUSES = new Set<StudioJobStatus>(["succeeded", "failed", "cancelled"]);
+function pauseProgress(job: { status: StudioJobStatus; stage: string }): boolean {
+  return TERMINAL_STATUSES.has(job.status) || (job.status === "waiting" &&
+    (job.stage === "pending_reconciliation" || job.stage === "waiting_decision"));
+}
 
 function createDefaultIdGenerator(): (prefix: string) => string {
   let seq = 0;
@@ -800,7 +804,7 @@ export class StudioRuntimeController {
         status: job.status,
         stage: job.stage,
         lastSeq: job.lastSeq,
-        streamMode: TERMINAL_STATUSES.has(job.status) ? "idle" : "sse",
+        streamMode: pauseProgress(job) ? "idle" : "sse",
         startedAt: nowIso,
         updatedAt: nowIso,
       },
@@ -815,6 +819,11 @@ export class StudioRuntimeController {
       return;
     }
 
+    if (pauseProgress(job)) {
+      this.appendTechnicalLog({ at: nowIso, jobId: job.jobId, seq: job.lastSeq, type: "snapshot",
+        stage: job.stage, status: job.status, detail: `snapshot:${job.stage} (${job.status})` });
+      return;
+    }
     await this.consumeJobProgressLoop(job.jobId, job.projectId, myGen, abortController.signal);
   }
 
@@ -879,23 +888,24 @@ export class StudioRuntimeController {
 
     while (!signal.aborted && myGen === this.streamGeneration && !this.disposed) {
       const currentJob = this.state.activeJob;
-      if (!currentJob || currentJob.jobId !== jobId || TERMINAL_STATUSES.has(currentJob.status)) {
+      if (!currentJob || currentJob.jobId !== jobId || pauseProgress(currentJob)) {
         return;
       }
 
       const resumeAfter = currentJob.lastSeq;
-      let receivedAnyInAttempt = false;
+      let retryMs: number | undefined;
 
       try {
-        for await (const rawProgress of this.options.transport.progress(jobId, resumeAfter, signal)) {
+        for await (const rawProgress of this.options.transport.progress(jobId, resumeAfter, signal, ms => { retryMs = ms; })) {
           if (signal.aborted || myGen !== this.streamGeneration || this.disposed) return;
           const parsed = StudioProgressSchema.safeParse(rawProgress);
           if (!parsed.success) continue;
-          receivedAnyInAttempt = true;
-          reconnectAttempt = 0;
+          if (parsed.data.data.seq > resumeAfter) reconnectAttempt = 0;
           await this.applyProgressMessage(parsed.data, projectId, signal);
           const updated = this.state.activeJob;
-          if (!updated || TERMINAL_STATUSES.has(updated.status)) {
+          // A page can replay a historical wait followed by its answer.
+          if (!updated || TERMINAL_STATUSES.has(updated.status) ||
+              (parsed.data.type === "snapshot" && pauseProgress(updated))) {
             return;
           }
         }
@@ -903,8 +913,14 @@ export class StudioRuntimeController {
         // Stream closed cleanly without a terminal event: resume monotonically or snapshot-fallback.
         if (signal.aborted || myGen !== this.streamGeneration || this.disposed) return;
         const latest = this.state.activeJob;
-        if (!latest || TERMINAL_STATUSES.has(latest.status)) return;
+        if (!latest || pauseProgress(latest)) return;
 
+        // The Worker intentionally closes bounded SSE pages and tells us
+        // when to request the next one, including for empty pages.
+        if (retryMs !== undefined) {
+          await delay(retryMs, signal);
+          continue;
+        }
         reconnectAttempt += 1;
         this.appendTechnicalLog({
           at: this.isoNow(),
@@ -919,7 +935,7 @@ export class StudioRuntimeController {
         if (reconnectAttempt > this.maxReconnectAttempts) {
           const recovered = await this.recoverViaHttpSnapshot(jobId, projectId, signal);
           if (!recovered || !this.options.transport.job || !this.state.activeJob ||
-              TERMINAL_STATUSES.has(this.state.activeJob.status)) return;
+              pauseProgress(this.state.activeJob)) return;
           reconnectAttempt = 0;
           await delay(Math.max(1500, this.reconnectDelayMs), signal);
           continue;
@@ -928,11 +944,11 @@ export class StudioRuntimeController {
         this.update({
           activeJob: { ...latest, streamMode: "reconnecting" },
         });
-        await delay(receivedAnyInAttempt ? 0 : this.reconnectDelayMs, signal);
+        await delay(this.reconnectDelayMs, signal);
       } catch (error) {
         if (signal.aborted || myGen !== this.streamGeneration || this.disposed) return;
         const latest = this.state.activeJob;
-        if (!latest || TERMINAL_STATUSES.has(latest.status)) return;
+        if (!latest || pauseProgress(latest)) return;
 
         const pruned = isCursorPrunedError(error);
         this.appendTechnicalLog({
@@ -949,7 +965,7 @@ export class StudioRuntimeController {
 
         if (pruned) {
           const recovered = await this.recoverViaHttpSnapshot(jobId, projectId, signal);
-          if (!recovered || !this.state.activeJob || TERMINAL_STATUSES.has(this.state.activeJob.status)) {
+          if (!recovered || !this.state.activeJob || pauseProgress(this.state.activeJob)) {
             return;
           }
           reconnectAttempt = 0;
@@ -960,7 +976,7 @@ export class StudioRuntimeController {
         if (reconnectAttempt > this.maxReconnectAttempts) {
           const recovered = await this.recoverViaHttpSnapshot(jobId, projectId, signal);
           if (!recovered || !this.options.transport.job || !this.state.activeJob ||
-              TERMINAL_STATUSES.has(this.state.activeJob.status)) return;
+              pauseProgress(this.state.activeJob)) return;
           reconnectAttempt = 0;
           await delay(Math.max(1500, this.reconnectDelayMs), signal);
           continue;
@@ -1062,7 +1078,7 @@ export class StudioRuntimeController {
       status: message.data.status,
       stage: message.data.stage,
       lastSeq: nextSeq,
-      streamMode: TERMINAL_STATUSES.has(message.data.status)
+      streamMode: pauseProgress(message.data)
         ? "idle"
         : fromSnapshotFallback
           ? "snapshot_fallback"

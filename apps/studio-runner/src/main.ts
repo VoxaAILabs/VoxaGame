@@ -64,14 +64,15 @@ export function providers(work: Pick<PulledJob, "source">, toolchainDigest: stri
   for (const provider of Object.keys(text) as TextDeployment["provider"][]) {
     if (!process.env[keyNames[provider]]) continue;
     allowed.push(provider);
+    const maxOutputTokens = provider === "gemini" || provider === "deepseek" ? 16_384 : 8192;
     adapters.push(
       textAdapter({
         provider,
         model: process.env[provider.toUpperCase() + "_MODEL"] ?? text[provider],
         efforts: provider === "deepseek" ? ["medium", "high"] : ["medium", "high", "xhigh"],
         contextTokens: 128000,
-        maxOutputTokens: 8192,
-        estimate: (req) => req.contextTokens + 8192,
+        maxOutputTokens,
+        estimate: (req) => req.contextTokens + maxOutputTokens,
         credential: () => credential(provider),
       }),
     );

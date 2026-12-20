@@ -172,6 +172,9 @@ export class AuthorVfs {
         return { output: [...children].sort() };
       }
       case "read_file": {
+        // A valid path absent from this revision is a model lookup miss.
+        // A missing or corrupt blob for a listed file remains a hard failure.
+        if (!this.entry(tool.path)) return { output: { error: "FILE_NOT_FOUND", hint: "Check list_dir or create a new file." } };
         const value = await this.text(tool.path, signal);
         const offset = tool.offset ?? 0;
         let end = Math.min(offset + 32_768, value.length);

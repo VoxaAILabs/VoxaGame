@@ -211,6 +211,29 @@ afterEach(() => {
 });
 
 describe("Web Studio UI — Apple Craft workbench & entrypoints", () => {
+  it.each([
+    ["waiting_decision", "Waiting for your answer"],
+    ["pending_reconciliation", "Paused while we verify model usage"],
+  ])("keeps %s in technical details and presents a friendly banner", async (stage, label) => {
+    const env = createMockDomEnvironment();
+    const { transport } = createMockUiTransport({
+      async *progress(jobId) {
+        yield { type: "snapshot", data: { jobId, seq: 11, status: "waiting", stage, at: "2026-12-20T12:00:01Z" } };
+      },
+    });
+    let handle!: CreateWorkbenchHandle;
+    await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create"), {
+      document: env.asDocument, transport, onMounted: h => { handle = h; },
+    });
+    await handle.runtime.attachToJob(makeJob());
+    expect(env.root.querySelector('[data-testid="progress-stage"]')!.textContent).toBe(label);
+    env.root.querySelector('[data-testid="technical-logs-toggle"]')!.click();
+    const details = env.root.querySelector('[data-testid="technical-logs-panel"]')!.textContent;
+    expect(details).toContain(stage);
+    expect(details).not.toContain("resuming");
+    handle.dispose();
+  });
+
   it("mounts blank 1-sentence creation with immediate editable title, collapsed technical logs, and zero leaked staging paths", async () => {
     const env = createMockDomEnvironment();
     const { transport, mocks } = createMockUiTransport();

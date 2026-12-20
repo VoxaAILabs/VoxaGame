@@ -125,7 +125,9 @@ it("blocks secrets split across chunks and does not relay sensitive vendor error
       return stream("deepseek", { ...write, content: body });
     })]);
     const route = await router.resolve(request, signal);
-    await expect(router.text({ request, route }, input, signal)).rejects.toThrow(/^RECONCILIATION_REQUIRED$/);
+    const reply = router.text({ request, route }, input, signal);
+    if (body === "throw") await expect(reply).rejects.toThrow(/^RECONCILIATION_REQUIRED$/);
+    else await expect(reply).resolves.toEqual({ repair: "UNSAFE_PAYLOAD", usage: 57 });
   }
 });
 
@@ -135,7 +137,7 @@ it("keeps keyboard input code intact through provider and tool boundaries", asyn
   const body = { prompt: code.content };
   const req = { ...request, requestDigest: digest(body) };
   const route = await router.resolve(req, signal);
-  expect((await router.text({ request: req, route }, body, signal)).tool).toEqual(code);
+  expect(await router.text({ request: req, route }, body, signal)).toEqual({ tool: code, usage: 57 });
 });
 
 it("routes authorized media and prevents hidden reference images or asset requests when disabled", async () => {

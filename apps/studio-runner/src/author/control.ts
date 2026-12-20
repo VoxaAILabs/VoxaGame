@@ -29,7 +29,7 @@ export type Submission =
 export type Phase =
   | { stage: "editing" }
   | { stage: "submitted" | "pending_reconciliation"; submission: Submission }
-  | { stage: "reply"; reply: TextResult }
+  | { stage: "reply"; reply: TextResult; turn?: number }
   | { stage: "waiting_media"; operation: Operation; input: MediaInput; externalJobId: string }
   | { stage: "waiting_decision"; question: string }
   | { stage: "building"; target: PlaytestTarget }
@@ -40,8 +40,10 @@ export interface Checkpoint {
   version: 1;
   identity: string;
   step: number;
+  malformedTurns?: number;
+  repeatedReads?: number;
   manifest: SourceManifest;
-  history: { tool: string; result: unknown }[];
+  history: { tool: string; result: unknown; turn?: number; path?: string; offset?: number; query?: string }[];
   decisions: string[];
   phase: Phase;
 }

@@ -449,6 +449,34 @@ if (process.env.VOXA_WEB_SMOKE)
     }
   }, 35000);
 
+it.each([
+  ["INVALID_ADAPTER", 0, 0],
+  ["PROVIDER_REQUEST_REJECTED", 0, 1],
+  ["MODEL_TOOL_PROTOCOL_ERROR", 45, 3],
+] as const)("settles reservations and releases the writer on %s", async (errorCode, cost, count) => {
+  const { h, runtime, transport } = await setup();
+  try {
+    const create = transport(owner);
+    const account = await openAccount(context(h), "tokens", 1000);
+    const { project_id: projectId } = h.db.sqlite.prepare("SELECT project_id FROM studio_builds").get()!;
+    const job = await create.edit({ projectId: String(projectId), commandId: "badTurn", baseRevision: 1,
+      change: { kind: "prompt", prompt: "Tune speed", modelChoice: pin } }, signal);
+    const router = new CloudRouter([deployment(async () => cost ?
+      new Response('data: {"choices":[{"delta":{"content":"oops"},"finish_reason":"stop"}],"usage":{"total_tokens":15}}\n\n') :
+      new Response(null, { status: 401 }))]);
+    await expect(runNext({ ...runtime, providers(work) {
+      if (!count) throw Error("Private configuration detail");
+      return { ...runtime.providers(work), router };
+    } }, signal)).rejects.toThrow(errorCode);
+    expect((await create.fetchProgressSnapshot(job.jobId, signal)).data).toMatchObject({ status: "failed", errorCode });
+    expect(await data(api(h, "/accounts/" + account.accountId))).toMatchObject({ available: 1000 - cost, reserved: 0 });
+    expect(h.db.sqlite.prepare("SELECT count(*) AS n FROM studio_operations WHERE status='settled'").get()!.n).toBe(count);
+    expect((await create.project(job.projectId, signal)).writerJobId).toBeNull();
+  } finally {
+    h.close();
+  }
+}, 30000);
+
 it("fences expired workers and reconciles a lost provider reply without a second charge", async () => {
   const { h, runtime, transport, releaseId } = await setup();
   try {

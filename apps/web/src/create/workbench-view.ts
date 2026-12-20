@@ -9,6 +9,7 @@ import {
   createCreateTranslator,
   shouldSubmitCreateComposerKeydown,
   type CreateMessageBundle,
+  type CreateMessageKey,
   type CreateTranslator,
   type StudioLocale,
 } from "./i18n.js";
@@ -34,6 +35,24 @@ export interface CreateWorkbenchHandle {
   setLocale(locale: StudioLocale): void;
   render(): void;
   dispose(): void;
+}
+
+function progressLabel(job: NonNullable<StudioRuntimeSnapshot["activeJob"]>): CreateMessageKey {
+  switch (job.status) {
+    case "succeeded": return "progress.succeeded";
+    case "failed": return "progress.failed";
+    case "cancelled": return "progress.cancelled";
+  }
+  switch (job.stage) {
+    case "pending_reconciliation": return "progress.reconciliation";
+    case "waiting_decision": return "progress.decision";
+    case "waiting_media": return "progress.media";
+    case "build": case "building": return "progress.building";
+    case "checking": case "waiting_playtest": return "progress.testing";
+  }
+  if (job.status === "waiting") return "progress.waiting";
+  if (job.streamMode === "reconnecting") return "progress.reconnecting";
+  return job.status === "queued" ? "progress.queued" : "progress.running";
 }
 
 function clearElement(el: HTMLElement): void {
@@ -643,12 +662,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     const row = createEl(doc, "div", { class: "vs-progress-row", "data-testid": "progress-row" });
     const left = createEl(doc, "div", { class: "vs-meta-strip" });
     if (job) {
-      const stageLabel =
-        job.streamMode === "reconnecting"
-          ? translator.t("progress.reconnecting")
-          : job.streamMode === "snapshot_fallback"
-            ? `${translator.t("progress.running", { stage: job.stage })} · ${translator.t("progress.snapshotFallback")}`
-            : translator.t("progress.running", { stage: job.stage });
+      const stageLabel = translator.t(progressLabel(job));
       left.appendChild(createEl(doc, "span", { "data-testid": "progress-stage" }, stageLabel));
     }
     if (usageEntries.length > 0) {
