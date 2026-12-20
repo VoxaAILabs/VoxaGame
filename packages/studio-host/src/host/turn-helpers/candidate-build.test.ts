@@ -263,10 +263,13 @@ describe("candidate-build SCHEMA_INVALID minimal JSON schema hints", () => {
     if ("errors" in inspectResult) {
       const joined = inspectResult.errors.join("\n");
       expect(joined).toContain("Schema hint (src/config.json):");
-      expect(joined).toContain("Schema hint (design-constraints.json):");
+      expect(joined).toContain("SCHEMA_INVALID (design-constraints.json):");
+      expect(joined).toContain("Minimal experienceProbe:");
       expect(joined).toContain("metric.equals");
-      expect(joined).toContain("Schema hint (src/assets.manifest.json):");
+      expect(joined).not.toContain("Schema hint (design-constraints.json):");
+      expect(joined).toContain("SCHEMA_INVALID (src/assets.manifest.json):");
       expect(joined).toContain('kind:"audio"');
+      expect(joined).not.toContain("Schema hint (src/assets.manifest.json):");
     }
 
     // End-to-end handlePlaySessionActionOp({ action: "open" }) check
@@ -297,10 +300,13 @@ describe("candidate-build SCHEMA_INVALID minimal JSON schema hints", () => {
     expect(openResult.errorMessage).toContain("Candidate validation failed:");
     expect(openResult.errorMessage).toContain("SCHEMA_INVALID (src/config.json)");
     expect(openResult.errorMessage).toContain("Schema hint (src/config.json):");
-    expect(openResult.errorMessage).toContain("Schema hint (design-constraints.json):");
+    expect(openResult.errorMessage).toContain("SCHEMA_INVALID (design-constraints.json):");
+    expect(openResult.errorMessage).toContain("Minimal experienceProbe:");
     expect(openResult.errorMessage).toContain("until.condition.value");
-    expect(openResult.errorMessage).toContain("Schema hint (src/assets.manifest.json):");
+    expect(openResult.errorMessage).not.toContain("Schema hint (design-constraints.json):");
+    expect(openResult.errorMessage).toContain("SCHEMA_INVALID (src/assets.manifest.json):");
     expect(openResult.errorMessage).toContain('{"schemaVersion":1,"slots":[]}');
+    expect(openResult.errorMessage).not.toContain("Schema hint (src/assets.manifest.json):");
     expect(openResult.summary).toBe(openResult.errorMessage);
     expect(buildsInFlight).toBe(0);
   });
