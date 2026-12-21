@@ -9,7 +9,7 @@ import { id, parse, requireStudio, sql, StudioError, type StudioContext } from "
 import { privateResponse, studioFailure, type StudioAdapters } from "./index.js";
 import { preparePublish, published, reusableReceipt } from "./publish-intent.js";
 import { latestReceipt } from "./receipts.js";
-import { loadSource, readVerified, sealCatalogSource, store, tenant } from "./sources.js";
+import { loadSource, readVerified, sealCatalogSource, tenant } from "./sources.js";
 
 type ParametersForPublish = Parameters<typeof featureRequest>[0] &
   Pick<Parameters<typeof handleCommitPublishSession>[0], "r2"> & { env: CloudWorkerEnv };
@@ -60,7 +60,6 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
       const image = data && validateCoverImageBytes(data);
       if (!data || !image?.ok || image.value.width * 9 !== image.value.height * 16 || (await sha256Hex(data)) !== hash)
         throw new StudioError("COVER_REQUIRED", 422, {action: "capture"});
-      await store(ctx, tenant(ctx) + "/cas/" + hash, data, hash);
       cover = {data, hash, ...image.value};
     }
     if (!v2) for (const f of [...manifest.files]

@@ -88,7 +88,12 @@ it("pins each shared-site mount to a live owner's grant and a single first-level
   expect(policy).not.toContain("*");
   const body = await mount.text();
   expect(body).not.toContain(url.pathname.split("/")[3]!);
-  expect(body).not.toContain("<script");
+  expect(policy.split("; ").filter(rule => rule.startsWith("script-src"))).toEqual([
+    "script-src " + portal + "/create/preview-relay.js",
+  ]);
+  const relay = '<script src="/create/preview-relay.js"></script>';
+  expect(body).toContain(relay);
+  expect(body.replace(relay, "")).not.toMatch(/<script\b/i);
   const read = await h.fetch(preview.url);
   expect(read.status).toBe(200);
   expect(await read.text()).toContain("Sealed game");

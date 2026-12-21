@@ -15,7 +15,7 @@ export interface StudioContext extends Pick<FeatureServices, "repository" | "obj
 
 export class StudioError extends Error {
   constructor(readonly code: StudioErrorCode, readonly status = 409,
-    readonly details: Partial<Pick<WorkspaceError, "action" | "jobId" | "diagnosticId">> = {}) {
+    readonly details: Partial<Pick<WorkspaceError, "action" | "jobId" | "diagnosticId" | "check">> = {}) {
     super(code);
   }
 }

@@ -1,9 +1,8 @@
 import { sha256Hex } from "@pressmake/protocol/node";
-import { z } from "zod";
-import { PlayIdSchema } from "@pressmake/protocol/play";
 import {
-  PlayManifestSchema,
-  StudioBuildSchema,
+  StudioCheckTargetSchema,
+  type StudioCheckTarget,
+  type CheckTarget,
   StudioJobSchema,
   StudioErrorCodeSchema,
   type SourceManifest,
@@ -23,15 +22,6 @@ import type {
 import type { BuildDiagnosticDetail } from "./build/types.js";
 import type { CheckSummary } from "./check/contract.js";
 
-const TargetRefSchema = z.object({
-  targetRevision: z.number().int().positive().safe(),
-  targetBuildId: PlayIdSchema,
-}).strict();
-const CheckTargetSchema = TargetRefSchema.extend({
-  build: StudioBuildSchema,
-  play: PlayManifestSchema,
-}).strict();
-
 type Completion = (
   | { buildId: string; checkId?: string }
   | { errorCode: string; diagnostic?: BuildDiagnosticDetail }
@@ -42,14 +32,14 @@ export interface PulledJob {
   project: StudioProject;
   command: {
     change?: { prompt: string; modelChoice?: StudioStart["modelChoice"] } | { kind: "check" };
-    checkTarget?: z.infer<typeof TargetRefSchema>;
+    checkTarget?: CheckTarget;
   };
   start: StudioStart;
   source: SourceManifest;
   sourceManifestDigest: string;
   checkpoint: Checkpoint | null;
   resume?: Resume;
-  checkTarget?: z.infer<typeof CheckTargetSchema>;
+  checkTarget?: StudioCheckTarget;
 }
 
 export class ControlHttp {
@@ -121,7 +111,7 @@ export class HttpAuthorControl implements AuthorControl {
     return this.rpc("complete", payload, signal);
   }
   checkTarget() {
-    const parsed = CheckTargetSchema.safeParse(this.work.checkTarget);
+    const parsed = StudioCheckTargetSchema.safeParse(this.work.checkTarget);
     if (this.work.job.kind !== "check" || !parsed.success) throw Error("CHECK_REQUIRED");
     return parsed.data;
   }

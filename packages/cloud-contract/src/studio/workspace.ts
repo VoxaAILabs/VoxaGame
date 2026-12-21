@@ -162,7 +162,7 @@ export type Published = z.infer<typeof PublishedSchema>;
 export const WorkspaceErrorSchema = z.object({
   code, message: z.string(), retryable: z.boolean(),
   action: z.enum(["sign_in", "reload", "repair", "retry_check", "capture", "top_up"]).optional(),
-  diagnosticId: id.optional(), jobId: id.optional(),
+  diagnosticId: id.optional(), jobId: id.optional(), check: CheckResultSchema.optional(),
 }).strict();
 export type WorkspaceError = z.infer<typeof WorkspaceErrorSchema>;
 export const EnvelopeSchema = <T extends z.ZodTypeAny>(data: T) => z.discriminatedUnion("ok", [

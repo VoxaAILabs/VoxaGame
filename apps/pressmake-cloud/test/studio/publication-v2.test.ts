@@ -6,10 +6,7 @@ import {
 } from "@pressmake/cloud-contract";
 import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import { bytesToBase64Url, sha256Hex } from "../../src/auth/pkce.js";
-import { resolveCloudConfig, resolveDefaultRuntimeDeps } from "../../src/env.js";
-import { handleApiRequest } from "../../src/routes/api-router.js";
 import { CloudD1Repo } from "../../src/storage/d1-repo.js";
-import { CloudR2Store } from "../../src/storage/r2-store.js";
 import { commit } from "../../src/studio/index.js";
 import { encode } from "../../src/studio/core.js";
 import { store, storeJson, tenant } from "../../src/studio/sources.js";
@@ -60,7 +57,7 @@ async function project(verified = true, feed = false) {
   const path = "/projects/" + b.projectId;
   const input = {commandId: "publish1", revision: b.revision, buildId: b.buildId, artifactDigest: b.artifactDigest,
     title: "Little Fox", ifMetadataVersion: 0, expectedLatestReleaseId: null};
-  return {path, input, b, play, bytes, send: () => api(h, path + "/publish", input)};
+  return {path, input, b, play, bytes, jobId: lease.jobId, send: () => api(h, path + "/publish", input)};
 }
 
 it("commits once across duplicate requests, lost replies and later metadata changes", async () => {
@@ -151,26 +148,47 @@ it("rolls back a release when the draft is archived after storage promotion", as
   expect(h.db.sqlite.prepare("SELECT * FROM studio_messages WHERE kind='publish'").all()).toEqual([]);
 });
 
-it("reads a bound cover only for the selected build and commits the digest with the profile", async () => {
-  const {path, input, b} = await project(true, true);
+it("routes private faults, repairs and candidate covers through the Worker and publishes only the bound bytes", async () => {
+  const {path, input, b, jobId} = await project(true, true);
+  const grant = await data(api(h, "/builds/" + b.buildId + "/preview", {}));
+  const {mountId, generation} = grant.mount.identity;
+  const fault = {v: 1, type: "runtime_fault", ...grant.mount.identity, jobId, projectId: b.projectId,
+    revision: b.revision, seq: 1, kind: "error", phase: "boot", message: "Missing player",
+    frames: [{file: "index.html", line: 1, col: 4}]};
+  expect((await api(h, path + "/diagnostics", fault, viewer)).status).toBe(404);
+  const {diagnosticId} = await data(api(h, path + "/diagnostics", fault));
+  const repair = {commandId: "fix", baseRevision: 1, change: {kind: "repair", diagnosticId}};
+  const job = await data(api(h, path + "/commands", repair));
+  expect(await data(api(h, path + "/commands", repair))).toEqual(job);
+  const work = await data(rpc("claim", {}));
+  expect(work.job).toMatchObject({kind: "author", jobId: job.jobId});
+  expect(work.command.change.prompt).toContain("Missing player");
+  expect(work.command.change.prompt).toContain("index.html");
+  expect(work.command.change.prompt).not.toContain(mountId);
+  await data(api(h, "/jobs/" + job.jobId + "/cancel", {commandId: "stop"}));
+
   const cover = new Uint8Array(readFileSync(new URL("../../../../website/assets/covers/pixel-dash.webp", import.meta.url)));
   const coverId = await sha256Hex(cover);
-  const url = new URL(portal + "/api/v1/studio" + path + "/publish");
-  const send = () => handleApiRequest({
-    request: new Request(url, {method: "POST", headers: {authorization: "Bearer " + owner, "content-type": "application/json"},
-      body: JSON.stringify({...input, coverId})}),
-    url, env: h.env, config: resolveCloudConfig(h.env), deps: resolveDefaultRuntimeDeps({now: h.clock.now}),
-    repo: new CloudD1Repo(h.db), r2: new CloudR2Store(h.bucket),
-    studioAdapters: {async readBoundCover(ctx, binding) {
-      expect(ctx.ownerId).toBe(owner);
-      expect(binding).toEqual({projectId: b.projectId, revision: 1, buildId: b.buildId, coverId});
-      return cover;
-    }},
+  const send = () => api(h, path + "/publish", {...input, coverId});
+  expect((await send()).status).toBe(422);
+  const query = new URLSearchParams({revision: "1", buildId: b.buildId, mountId, generation: String(generation)});
+  const upload = (user: string) => api(h, path + "/covers?" + query, undefined, user, {
+    method: "POST", body: cover, headers: {"content-type": "image/webp"},
   });
-  expect((await api(h, path + "/publish", {...input, coverId})).status).toBe(422);
+  expect((await upload(viewer)).status).toBe(404);
+  expect(await data(upload(owner))).toEqual({coverId});
+  // A candidate cannot advance the private shelf pointer ahead of the publication transaction.
+  const read = (user: string) => api(h, path + "/cover?digest=" + coverId, undefined, user);
+  expect((await read(owner)).status).toBe(404);
   const release = await data(send());
   expect(release.feed).toEqual([{deviceProfile: "desktop_pointer", status: "eligible"}]);
   expect(await data(send())).toEqual(release);
+  expect((await read(viewer)).status).toBe(404);
+  const response = await read(owner);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+  expect(response.headers.get("content-type")).toBe("image/webp");
+  expect(await sha256Hex(new Uint8Array(await response.arrayBuffer()))).toBe(coverId);
   expect(h.db.sqlite.prepare("SELECT cover_blob_digest,metadata_version FROM studio_projects").get())
     .toEqual({cover_blob_digest: coverId, metadata_version: 1});
 });

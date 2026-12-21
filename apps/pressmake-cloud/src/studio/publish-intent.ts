@@ -53,11 +53,11 @@ async function child(ctx: StudioContext, task: StudioJob, state: "checking" | "b
   const boot = result.checks?.find(c => c.purpose === "boot");
   if (repairableFailure(result)) {
     const code = boot?.reason === "BLANK_FRAME" ? "BLANK_FRAME" : result.diagnostic ? "OFFICIAL_BUILD_FAILED" : "BOOT_FAILED";
-    throw new StudioError(code, 422, {jobId: task.jobId, action: "repair", diagnosticId: task.jobId});
+    throw new StudioError(code, 422, {jobId: task.jobId, action: "repair", diagnosticId: task.jobId, check: boot});
   }
   if (task.status !== "succeeded" || (boot && boot.result !== "passed")) {
     if (result.errorCode === "BUDGET_EXCEEDED") throw new StudioError("BUDGET_EXCEEDED", 422, {action: "top_up"});
-    throw new StudioError("CHECK_UNAVAILABLE", 503, {jobId: task.jobId, action: "retry_check"});
+    throw new StudioError("CHECK_UNAVAILABLE", 503, {jobId: task.jobId, action: "retry_check", check: boot});
   }
   return {buildId: id(result.buildId)};
 }

@@ -646,6 +646,53 @@ it.each(repairCases)("repairs real $templateId compiler errors and uploads only 
   }
 }, 30000);
 
+function expectRepairCard(h: Awaited<ReturnType<typeof harness>>, jobId: string, code: string) {
+  const rows = h.db.sqlite.prepare("SELECT body,meta_json FROM studio_messages WHERE job_id=? AND kind='repair'").all(jobId);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.body).toBe("This version needs a fix.");
+  expect(JSON.parse(String(rows[0]!.meta_json))).toEqual({
+    v: 1, key: "repair.available", error: { code, repairable: true, diagnosticId: jobId },
+  });
+}
+
+it("claims a historical publication check through HTTP and returns the runner's structured boot result", async () => {
+  const { h, runtime, initial, releaseId, transport } = await setup();
+  try {
+    const { projectId, buildId, artifactDigest } = initial.build;
+    const create = transport(owner);
+    await create.edit({ projectId, commandId: "restore", baseRevision: 1,
+      change: { kind: "restore", revision: 1 } }, signal);
+    // Rotating the checker invalidates the old receipt without changing the sealed build.
+    Object.assign(h.env, { STUDIO_CHECKER_ID: "new-checker" });
+    const path = "/projects/" + projectId + "/publish";
+    const report = { purpose: "boot", profile: "desktop_pointer", result: "failed", reason: "BLANK_FRAME" } as const;
+    const publish = () => api(h, path, { commandId: "checkPast", revision: 1, title: "Gate Rush",
+      buildId, artifactDigest, expectedLatestReleaseId: releaseId, ifMetadataVersion: 0 });
+    const queued = await publish();
+    expect(queued.status, await queued.clone().text()).toBe(202);
+    const { data: { jobId } } = await queued.json();
+    const build = vi.fn(async () => { throw Error("Unexpected compilation"); });
+    const check = vi.fn(async (input: Parameters<NonNullable<Runtime["check"]>>[0]) => {
+      expect(input.build).toMatchObject({ projectId, buildId, artifactDigest, revision: 1 });
+      expect(input.play).toEqual(initial.play);
+      return report;
+    });
+    await runNext({ ...runtime, build, check }, signal);
+    expect(build).not.toHaveBeenCalled();
+    expect(check).toHaveBeenCalledOnce();
+    const failed = await publish();
+    expect(failed.status).toBe(422);
+    expect(await failed.json()).toMatchObject({ error: {
+      code: "BLANK_FRAME", action: "repair", diagnosticId: jobId, check: report,
+    } });
+    expect(await create.project(projectId, signal)).toMatchObject({ currentRevision: 2, writerJobId: null });
+    expect(h.db.sqlite.prepare("SELECT revision FROM studio_messages WHERE job_id=? AND kind='repair'").get(jobId))
+      .toEqual({ revision: 1 });
+  } finally {
+    h.close();
+  }
+});
+
 it("completes exhausted repairs once without uploading failed artifacts or moving current or best", async () => {
   const { h, runtime, transport, send } = await setup();
   try {
@@ -679,6 +726,7 @@ it("completes exhausted repairs once without uploading failed artifacts or movin
           diagnostics: [{ file: "src/main.ts", line: 1, col: 2, code: "TS2339", message: "Missing /private/foo" }] } });
       },
     }, signal)).rejects.toThrow("REPAIR_EXHAUSTED");
+    expectRepairCard(h, job.jobId, "REPAIR_EXHAUSTED");
     expect(new Set(dirs).size).toBe(4);
     for (const dir of dirs) await expect(stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
     expect(complete).toMatchObject([{ errorCode: "REPAIR_EXHAUSTED", lease: { jobId: job.jobId },
@@ -821,6 +869,7 @@ it("reports a build-only compiler rejection without starting an author operation
       throw new BuildDiagnosticsError({ ...request, code: "BUILD_DIAGNOSTICS",
         detail: { ...detail, diagnostics: [...detail.diagnostics] } });
     } }, signal)).rejects.toThrow("BUILD_DIAGNOSTICS");
+    expectRepairCard(h, job.jobId, "BUILD_DIAGNOSTICS");
     expect(complete).toEqual([{ lease: expect.objectContaining({ jobId: job.jobId }),
       errorCode: "BUILD_DIAGNOSTICS", diagnostic: detail }]);
     expect(h.db.sqlite.prepare("SELECT count(*) AS n FROM studio_operations").get()!.n).toBe(0);

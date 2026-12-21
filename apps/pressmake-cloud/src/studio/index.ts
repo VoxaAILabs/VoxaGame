@@ -10,7 +10,8 @@ import { progress } from "./progress.js";
 import { anonymous, archive, me, patch, projects, workspace } from "./workspace.js";
 import { answer, cancel, edit, fork, start } from "./commands.js";
 import { build } from "./builds.js";
-import { issuePreview, previewGrant, previewOrigin, revoke, saveDiagnostic } from "./preview.js";
+import { issuePreview, previewGrant, previewOrigin, revoke, saveDiagnostic,
+  saveRuntimeFault, readBoundDiagnostic, putCover, readBoundCover, serveCover } from "./preview.js";
 import { account, ledger, operation } from "./ledger.js";
 
 export { handleStudioPreview, handlePreviewMount } from "./preview.js";
@@ -153,6 +154,29 @@ async function route(ctx: StudioContext, req: FeatureRequest) {
 }
 
 export type StudioAdapters = WorkspaceAdapters<StudioContext>;
+
+// The router uses one set of bindings for private evidence and managed publication.
+export const studioAdapters: Required<StudioAdapters> = {
+  saveRuntimeFault, putCover, serveCover,
+  async readBoundDiagnostic(ctx, {projectId, revision, diagnosticId}) {
+    if (!/^[a-f0-9]{64}$/.test(diagnosticId)) return null;
+    try {
+      const {message, phase, kind, frames} = await readBoundDiagnostic(ctx, projectId, revision, diagnosticId);
+      return {message: JSON.stringify({phase, kind, message, frames})};
+    } catch (error) {
+      if (error instanceof StudioError && [404, 410].includes(error.status)) return null;
+      throw error;
+    }
+  },
+  async readBoundCover(ctx, {projectId, revision, buildId, coverId}) {
+    try {
+      return (await readBoundCover(ctx, projectId, revision, buildId, coverId)).bytes;
+    } catch (error) {
+      if (error instanceof StudioError && error.status === 410) return null;
+      throw error;
+    }
+  },
+};
 
 export function privateResponse(response: Response) {
   response.headers.set("cache-control", "private, no-store");
