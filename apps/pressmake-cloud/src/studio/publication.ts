@@ -1,69 +1,69 @@
-import { PlayManifestSchema, scanTextForSecrets, validateCoverImageBytes } from "@pressmake/cloud-contract";
+import { PlayManifestSchema, PublishSchema, scanTextForSecrets, validateCoverImageBytes, type Publish } from "@pressmake/cloud-contract";
 import { sha256Hex } from "../auth/pkce.js";
 import type { CloudWorkerEnv } from "../env.js";
 import { featureRequest } from "../feature-routes.js";
 import { jsonFail, jsonOk, readJsonBody } from "../http-utils.js";
 import { handleCommitPublishSession, handleCreatePublishSession } from "../services/publish-service.js";
-import { build, buildFileKey, validateManagedPublish } from "./builds.js";
+import { build, buildFileKey, sealedPlay, validateManagedPublish } from "./builds.js";
 import { id, parse, requireStudio, sql, StudioError, type StudioContext } from "./core.js";
+import { privateResponse, studioFailure, type StudioAdapters } from "./index.js";
+import { preparePublish, published, reusableReceipt } from "./publish-intent.js";
 import { latestReceipt } from "./receipts.js";
-import { loadSource, readJson, readVerified, sealCatalogSource, tenant } from "./sources.js";
+import { loadSource, readVerified, sealCatalogSource, store, tenant } from "./sources.js";
 
 type ParametersForPublish = Parameters<typeof featureRequest>[0] &
   Pick<Parameters<typeof handleCommitPublishSession>[0], "r2"> & { env: CloudWorkerEnv };
 
-export async function publish(params: ParametersForPublish) {
+export async function publish(params: ParametersForPublish, projectId?: string, adapters: StudioAdapters = {}) {
+  return privateResponse(await execute(params, projectId, adapters));
+}
+
+async function execute(params: ParametersForPublish, projectKey: string | undefined, adapters: StudioAdapters) {
   const req = featureRequest(params);
   const auth = await req.authenticate();
+  if (auth.kind === "suspended") return jsonFail("ACCOUNT_SUSPENDED", "Account suspended");
   if (auth.kind !== "authenticated") return jsonFail("UNAUTHORIZED", "Sign in to Studio");
-  const ctx: StudioContext = { ...req, ownerId: auth.session.user.id };
+  const ctx: StudioContext = { ...req, adapters, ownerId: auth.session.user.id };
   const body = await readJsonBody(req.request);
   if (!body.ok) return body.response;
+  let replayKey: string | undefined;
+  const portal = req.config.origins.portalOrigin;
   try {
-    const input = body.value as Record<string, unknown>;
+    const v2: Publish | undefined = projectKey ? parse(PublishSchema, body.value) : undefined;
+    const input = (v2 ?? body.value) as Record<string, unknown>;
     requireStudio(input && typeof input.title === "string" && !scanTextForSecrets(input.title).length);
-    const projectId = id(input.projectId);
+    const projectId = id(projectKey ?? input.projectId);
     const revision = Number(input.revision);
-    const buildId =
-      input.buildId ??
-      (await sql(
-        ctx,
-        `SELECT b.build_id FROM studio_builds b JOIN studio_projects p USING(project_id)
-      WHERE p.owner_id=? AND b.project_id=? AND b.revision=? AND b.kind='formal' AND b.status='verified'
-      AND b.policy_version=? ORDER BY b.rowid DESC LIMIT 1`,
-        ctx.ownerId,
-        projectId,
-        revision,
-        params.env.STUDIO_POLICY_VERSION ?? "",
-      ).first<string>("build_id"));
+    const prepared = v2 ? await preparePublish(ctx, params.env, portal, projectId, v2) : undefined;
+    if (prepared?.replay) return jsonOk(prepared.replay);
+    if (prepared?.progress) return jsonOk(prepared.progress, {status: 202});
+    replayKey = prepared?.key;
+    const buildId = prepared?.b.buildId ?? input.buildId ?? await sql(ctx,
+      `SELECT b.build_id FROM studio_builds b JOIN studio_projects p USING(project_id)
+      WHERE p.owner_id=? AND p.archived_at IS NULL AND b.project_id=? AND b.revision=? AND b.kind='formal'
+      AND b.status='verified' AND b.policy_version=? ORDER BY b.rowid DESC LIMIT 1`,
+      ctx.ownerId, projectId, revision, params.env.STUDIO_POLICY_VERSION ?? "").first<string>("build_id");
     requireStudio(buildId, "CHECK_REQUIRED", 403);
-    const b = await build(ctx, id(buildId));
-    const boot = await latestReceipt(ctx, params.env, b, "boot");
+    const b = prepared?.b ?? await build(ctx, id(buildId));
+    const boot = prepared?.boot ?? await latestReceipt(ctx, params.env, b, "boot");
     requireStudio(boot, "CHECK_REQUIRED", 403);
     const binding = { ...b, projectId, revision, checkId: boot.checkId };
     const { manifest, remixedFromReleaseId } = await validateManagedPublish(ctx, binding);
-    const pointer = await ctx.objects.get(tenant(ctx) + "/build/" + b.buildId + "/play");
-    requireStudio(pointer && pointer.size === 64);
-    const hash = await pointer.text();
-    const play = parse(PlayManifestSchema, await readJson(ctx, tenant(ctx) + "/cas/" + hash, hash));
-    requireStudio(
-      play.artifactDigest === b.artifactDigest &&
-        play.engine === manifest.engineId &&
-        play.runtimeVersion === b.runtimeVersion &&
-        !scanTextForSecrets(JSON.stringify(play)).length,
-    );
-    const graph = new Map(play.files.map((f) => [f.path, f]));
-    requireStudio(
-      graph.size === manifest.files.length &&
-        manifest.files.every((f) => {
-          const item = graph.get(f.path);
-          return item?.digest === f.sha256Hex && item.bytes === f.bytes && item.mime === f.contentType;
-        }),
-    );
+    const play = await sealedPlay(ctx, b);
+    requireStudio(!scanTextForSecrets(JSON.stringify(play)).length);
     const bytes = (file: (typeof manifest.files)[number]) =>
       readVerified(ctx, buildFileKey(ctx.ownerId, b.buildId, file.path), file.sha256Hex, file.bytes);
     let cover;
-    for (const f of [...manifest.files]
+    if (v2?.coverId) {
+      const hash = v2.coverId;
+      const data = await adapters.readBoundCover?.(ctx, {projectId, revision, buildId: b.buildId, coverId: hash});
+      const image = data && validateCoverImageBytes(data);
+      if (!data || !image?.ok || image.value.width * 9 !== image.value.height * 16 || (await sha256Hex(data)) !== hash)
+        throw new StudioError("COVER_REQUIRED", 422, {action: "capture"});
+      await store(ctx, tenant(ctx) + "/cas/" + hash, data, hash);
+      cover = {data, hash, ...image.value};
+    }
+    if (!v2) for (const f of [...manifest.files]
       .filter((f) => f.contentType.startsWith("image/"))
       .sort((x, y) => y.bytes - x.bytes)) {
       const data = await bytes(f);
@@ -96,26 +96,38 @@ export async function publish(params: ParametersForPublish) {
       managed,
       request: request({
         manifest,
+        ...(v2?.expectedLatestReleaseId === null ? {expectedProjectAbsent: true} : {}),
         metadata: {
           title: input.title,
           description: "",
           tags: [],
           visibility: "public",
           projectKey: projectId,
-          idempotencyKey: "studio:" + (await sha256Hex(id(input.commandId))),
+          idempotencyKey: replayKey ?? "studio:" + (await sha256Hex(id(input.commandId))),
+          ...(v2?.expectedLatestReleaseId ? {expectedLatestReleaseId: v2.expectedLatestReleaseId} : {}),
           allowRemix: !!license,
           ...(remixedFromReleaseId ? { remixedFromReleaseId } : {}),
         },
         ...(cover ? { cover: { bytes: cover.bytes, sha256Hex: cover.hash, contentType: cover.mimeType } } : {}),
       }),
     });
-    if (!created.ok) return created;
+    const response = async (result: Response, releaseId?: string) => {
+      if (!replayKey) return result.ok ? jsonOk({releaseId}) : result;
+      const release = await published(ctx, portal, projectId, replayKey);
+      if (release) return jsonOk(release);
+      if (result.ok) throw new StudioError("CHECK_UNAVAILABLE", 503);
+      const {error} = await result.json() as {error: {code: string; message: string; retryable: boolean}};
+      return Response.json({ok: false, error: {code: error.code, message: error.message,
+        retryable: error.retryable || error.code === "PUBLISH_COMMIT_IN_PROGRESS",
+        ...(error.code === "REVISION_CONFLICT" ? {action: "reload"} : {})}}, {status: result.status});
+    };
+    if (!created.ok) return response(created);
     const {
       data: { sessionId, releaseId, alreadyCommitted },
     } = (await created.json()) as {
       data: { sessionId: string; releaseId: string; alreadyCommitted?: boolean };
     };
-    if (alreadyCommitted) return jsonOk({ releaseId });
+    if (alreadyCommitted) return response(created, releaseId);
     const session = await params.repo.getPublishSession(sessionId);
     requireStudio(session?.studio_build_id === b.buildId && session.studio_check_id === boot.checkId);
     for (const f of manifest.files) {
@@ -156,7 +168,7 @@ export async function publish(params: ParametersForPublish) {
       const source = await loadSource(ctx, tenant(ctx), b.sourceManifestDigest);
       requireStudio((await sealCatalogSource(ctx, { releaseId }, source)) === b.sourceManifestDigest);
     }
-    const receipt = cover ? await latestReceipt(ctx, params.env, b, "play") : null;
+    const receipt = cover ? await reusableReceipt(ctx, params.env, b, "play") : null;
     const m = parse(PlayManifestSchema, {
       ...play,
       projectId,
@@ -173,11 +185,24 @@ export async function publish(params: ParametersForPublish) {
       ...params,
       request: request({}),
       sessionId,
-      play: { manifest: m, manifestDigest: await sha256Hex(JSON.stringify(m)), receipt },
+      play: { manifest: m, manifestDigest: await sha256Hex(JSON.stringify(m)), receipt,
+        workspace: {revision, ...(v2 && prepared ? {metadataVersion: v2.ifMetadataVersion,
+          currentRevision: prepared.baseRevision, coverDigest: v2.coverId ?? null} : {})} },
+      revalidateStudio: async () => {
+        requireStudio(await latestReceipt(ctx, params.env, b, "boot", boot.checkId), "CHECK_REQUIRED", 403);
+        if (license) requireStudio((await (await ctx.objects.get("studio/approved/" + b.sourceManifestDigest))?.text())
+          === license, "REMIX_REVOKED", 403);
+        await validateManagedPublish(ctx, binding);
+      },
     });
-    return result.ok ? jsonOk({ releaseId }) : result;
+    return response(result, releaseId);
   } catch (error) {
-    if (!(error instanceof StudioError)) throw error;
-    return Response.json({ ok: false, error: { code: error.code } }, { status: error.status });
+    if (projectKey && replayKey) {
+      const release = await published(ctx, portal, projectKey, replayKey);
+      if (release) return jsonOk(release);
+    }
+    if (error instanceof StudioError) return studioFailure(error);
+    if (projectKey) return studioFailure(new StudioError("CHECK_UNAVAILABLE", 503, {action: "retry_check"}));
+    throw error;
   }
 }

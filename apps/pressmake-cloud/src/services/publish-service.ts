@@ -840,6 +840,7 @@ export async function handleUploadSessionCover(params: {
 
 export async function handleCommitPublishSession(params: {
   readonly play?: ManagedProfile;
+  readonly revalidateStudio?: () => Promise<void>;
   readonly request: Request;
   readonly sessionId: string;
   readonly config: ResolvedCloudConfig;
@@ -945,6 +946,9 @@ export async function handleCommitPublishSession(params: {
         ? new PublishCommitConflictError("RELEASE_IMMUTABLE", "Release storage keys already exist and cannot be overwritten")
         : new PublishCommitConflictError("STAGING_INCOMPLETE", "One or more staged objects are missing in R2");
     }
+    // A slow R2 promotion can outlive an approval or receipt. Recheck inside
+    // the rollback scope immediately before the final conditional D1 batch.
+    await params.revalidateStudio?.();
     commitOutcome = await repo.commitPublishSessionAtomic({
       session,
       files,

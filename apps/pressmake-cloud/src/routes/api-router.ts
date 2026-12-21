@@ -7,7 +7,7 @@ import { featureRequest } from "../feature-routes.js";
 import { handlePlayApi } from "../play/index.js";
 import { publish } from "../studio/publication.js";
 import { supervisor } from "../studio/supervisor.js";
-import { handleStudioApi } from "../studio/index.js";
+import { handleStudioApi, privateResponse, type StudioAdapters } from "../studio/index.js";
 import {
   WEB_STUDIO_ROUTES,
   CLOUD_API_ROUTES,
@@ -91,6 +91,7 @@ export async function handleApiRequest(params: {
   readonly deps: CloudRuntimeDeps;
   readonly repo: CloudD1Repo;
   readonly r2: CloudR2Store;
+  readonly studioAdapters?: StudioAdapters;
 }): Promise<Response> {
   const { request, url, env, config, deps, repo, r2 } = params;
   const method = request.method.toUpperCase();
@@ -102,15 +103,18 @@ export async function handleApiRequest(params: {
     const usesCookie = !extractBearerToken(request) &&
       parseCookieHeader(request.headers.get("cookie")).has(CLOUD_COOKIE_NAMES.session);
     if ((origin !== null || usesCookie) && origin !== config.origins.portalOrigin) {
-      return jsonFail("FORBIDDEN", "Request origin does not match the portal");
+      const denied = jsonFail("FORBIDDEN", "Request origin does not match the portal");
+      return pathname.startsWith(WEB_STUDIO_ROUTES.studioApi + "/") ? privateResponse(denied) : denied;
     }
   }
 
   if (config.studioEnabled && pathname.startsWith(WEB_STUDIO_ROUTES.studioApi + "/")) {
     if (method === "POST" && pathname === WEB_STUDIO_ROUTES.studioApi + "/publish") return publish(params);
+    const publishProject = /^\/projects\/([A-Za-z0-9_-]+)\/publish$/.exec(pathname.slice(WEB_STUDIO_ROUTES.studioApi.length));
+    if (method === "POST" && publishProject) return publish(params, publishProject[1], params.studioAdapters);
     const prefix = WEB_STUDIO_ROUTES.studioApi + "/supervisor/";
     if (pathname.startsWith(prefix)) return supervisor(featureRequest(params), env, pathname.slice(prefix.length));
-    return handleStudioApi(featureRequest(params));
+    return handleStudioApi(featureRequest(params), params.studioAdapters);
   }
   if (config.playFeedEnabled && pathname.startsWith(WEB_STUDIO_ROUTES.playApi + "/")) {
     return handlePlayApi(featureRequest(params));
