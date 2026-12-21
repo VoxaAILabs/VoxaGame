@@ -33,6 +33,7 @@ type Completion = (
 ) & { checks?: CheckSummary[] };
 
 export interface PulledJob {
+  checkScope?: import("@pressmake/cloud-contract").StudioCheckScope;
   job: StudioJob;
   project: StudioProject;
   command: {
@@ -96,8 +97,8 @@ export class ControlHttp {
   claim(signal: AbortSignal) {
     return this.call<PulledJob | null>("claim", {}, signal);
   }
-  claimNext(signal: AbortSignal) {
-    return this.call<PulledJob | {renewalDue: true} | null>("claim", {includeRenewal: true}, signal);
+  claimNext(signal: AbortSignal, staticCapable = false) {
+    return this.call<PulledJob | {renewalDue: true} | null>("claim", {includeRenewal: true, ...(staticCapable ? {staticCapable} : {})}, signal);
   }
   renewals(signal: AbortSignal): PlayRenewalSupervisor {
     return {

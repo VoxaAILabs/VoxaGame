@@ -141,6 +141,12 @@ export class PlayTelemetryTracker {
     return this.records.get(candidateId)?.replayCount ?? 0;
   }
 
+  leaveCard(): void {
+    this.stopActivePlay();
+    this.clearDwellTimer();
+    this.focusedCandidateId = null;
+  }
+
   focusCard(card: PlayFeedCard, visibleRatio = 1): void {
     this.stopActivePlay();
     this.clearDwellTimer();

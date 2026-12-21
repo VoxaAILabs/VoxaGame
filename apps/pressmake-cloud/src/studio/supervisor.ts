@@ -58,6 +58,7 @@ import { ChecksSchema, DiagnosticSchema } from "./wire.js";
 import { build, buildFileKey, sealBuild, sealedPlay } from "./builds.js";
 import { reviewAction, reviewInput } from "./review.js";
 import { claimRenewal, heartbeatRenewal, readRenewalArtifact, completeRenewal, renewalDue } from "../play/renewal.js";
+import { recordStatic, staticChallenge, staticProject, staticProof } from "./static.js";
 import { recordReceipt } from "./receipts.js";
 
 type Body = Record<string, unknown>;
@@ -66,21 +67,29 @@ function object(value: unknown): Body {
   return value as Body;
 }
 
-async function pull(req: FeatureRequest) {
+async function pull(req: FeatureRequest, env: CloudWorkerEnv, capable: boolean) {
   const at = req.now().toISOString();
+  const signedOnly = req.config.ugcStaticEnabled && !capable;
   const row = await req.repository
     .prepare(
-      `SELECT j.user_id,j.job_id FROM studio_jobs j
+      `SELECT j.user_id,j.job_id,j.project_id,j.kind,j.stage FROM studio_jobs j
     JOIN users u ON u.id=j.user_id AND u.suspended_at IS NULL
     JOIN studio_projects p ON p.writer_job_id=j.job_id AND p.project_id=j.project_id
-    WHERE p.archived_at IS NULL AND j.cancelled_at IS NULL AND ((j.status='queued' AND j.claimable_at<=?) OR
+    WHERE p.archived_at IS NULL AND j.cancelled_at IS NULL
+    ${signedOnly ? `AND (j.kind IN ('check','publish') OR j.stage='review'
+      OR j.project_id IN (SELECT value FROM json_each(?))
+      OR EXISTS (SELECT 1 FROM releases r WHERE r.author_id=j.user_id AND r.project_key=j.project_id AND r.channel<>'static'))` : ""}
+    AND ((j.status='queued' AND j.claimable_at<=?) OR
     (j.status='running' AND j.lease_expires_at<=?)) ORDER BY j.claimable_at,j.job_id LIMIT 1`,
     )
-    .bind(at, at)
-    .first<{ user_id: string; job_id: string }>();
+    .bind(...(signedOnly ? [JSON.stringify((env.UGC_SIGNED_PROJECT_IDS ?? "").split(",").map(s => s.trim()))] : []), at, at)
+    .first<{ user_id: string; job_id: string; project_id: string; kind: string; stage: string }>();
   if (!row) return null;
   const ctx: StudioContext = { ...req, ownerId: row.user_id };
-  const j = await claim(ctx, row.job_id, generateOpaqueId("runner"));
+  const experimental = row.stage !== "review" && row.kind !== "check" && await staticProject(ctx, env, row.project_id);
+  const checkScope = !experimental ? "full_signed" : row.kind === "publish" ? "boot_only" : "static_only";
+  const j = await claim(ctx, row.job_id, generateOpaqueId(checkScope === "static_only" ? "static" :
+    checkScope === "boot_only" ? "boot" : "runner"));
   const p = await project(ctx, j.projectId);
   try {
     if (p.source) await validateOrigin(ctx, p.source);
@@ -106,7 +115,7 @@ async function pull(req: FeatureRequest) {
       ...(inputs.resume ? {resume: inputs.resume} : {}),
       ...(checkTarget ? {checkTarget} : {}),
       ...(sealedPreview && staged ? {stagedPreview: {revision: staged.revision, sourceManifestDigest: staged.sourceManifestDigest}} : {}),
-      job: j,
+      job: j, checkScope,
       project: p,
       start,
       command: inputs.command,
@@ -305,7 +314,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
     if (action === "completeRenewal") return completeRenewal(req, env, body);
   }
   if (action === "claim") {
-    const work = await pull(req);
+    const work = await pull(req, env, body.staticCapable === true);
     if (!work && body.includeRenewal === true && req.config.playFeedEnabled && await renewalDue(req, env))
       return {renewalDue: true};
     return work;
@@ -320,6 +329,15 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
   requireStudio(ownerId, "STALE_LEASE", 409);
   const ctx: StudioContext = { ...req, ownerId };
   const j = await leasedJob(ctx, lease);
+  // The nonce is generated at claim and fenced by leasedJob, including
+  // author-to-build handoff. Never consume a scope from the request body.
+  const isStatic = lease.leaseOwner.startsWith("static_");
+  if (action === "challenge" || action === "receipt") {
+    const check = action === "receipt" ? object(object(body.signed).check) : body;
+    requireStudio(!isStatic && j.kind !== "author" &&
+      (check.purpose === "boot" || (check.purpose === "play" && !lease.leaseOwner.startsWith("boot_"))),
+      "CHECK_REQUIRED", 403);
+  }
   if (j.stage === "review") {
     if (action === "heartbeat") return heartbeat(ctx, lease);
     return reviewAction(ctx, lease, j, action, body);
@@ -425,6 +443,15 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
       await store(ctx, tenant(ctx) + "/build/" + sealed.buildId + "/play", hash, await sha256Hex(hash));
       return sealed;
     }
+    case "staticChallenge":
+    case "staticAttestation": {
+      requireStudio(isStatic && j.kind === "build" && await staticProject(ctx, env, j.projectId), "CHECK_REQUIRED", 403);
+      if (action === "staticAttestation") return recordStatic(ctx, req.config, lease, body.signed);
+      const b = await build(ctx, id(body.buildId));
+      requireStudio(b.projectId === j.projectId && b.revision === j.baseRevision && b.kind === "formal"
+        && b.compilerDigest === req.config.staticTrust.compiler, "CHECK_REQUIRED", 403);
+      return staticChallenge(lease, b, await digest(await sealedPlay(ctx, b)));
+    }
     case "challenge": {
       const b = await build(ctx, id(body.buildId));
       requireStudio(b.projectId === j.projectId && (target
@@ -449,6 +476,15 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
       );
     }
     case "complete":
+      if (isStatic && !body.errorCode) {
+        requireStudio(j.kind === "build" && !body.checkId && !body.checks, "CHECK_REQUIRED", 403);
+        const b = await build(ctx, id(body.buildId));
+        const challenge = await staticChallenge(lease, b, await digest(await sealedPlay(ctx, b)));
+        const proof = await sql(ctx, "SELECT attestation_id FROM studio_valid_static WHERE challenge_digest=?",
+          await sha256Hex(challenge)).first<string>("attestation_id");
+        requireStudio(proof, "CHECK_REQUIRED", 403);
+        await staticProof(ctx, req.config, b, proof);
+      }
       return commit(
         ctx,
         lease,

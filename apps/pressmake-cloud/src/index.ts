@@ -69,7 +69,9 @@ export function createCloudWorker(
       try {
         const config = resolveCloudConfig(env);
         const deps = resolveDefaultRuntimeDeps({ ...depsOverrides, waitUntil: task => _ctx.waitUntil(task) });
-        const routeClass = classifyCloudRequestHost(url.host, config.origins);
+        const primary = classifyCloudRequestHost(url.host, config.origins);
+        const routeClass = primary.kind === "unknown" && config.ugcOrigins
+          ? classifyCloudRequestHost(url.host, config.ugcOrigins) : primary;
         const hostHeader = request.headers.get("host")?.toLowerCase();
         const defaultPort = url.protocol === "https:" ? "443" : "80";
         // Preview gets only a read request. Never forward credentials or portal secrets.
@@ -181,6 +183,9 @@ export function createCloudWorker(
       const repo = new CloudD1Repo(env.DB);
       const r2 = new CloudR2Store(env.GAMES_BUCKET);
       await runScheduledCleanup({ repo, r2, now: deps.now() });
+      if (env.UGC_STATIC_PUBLISH_ENABLED === "1") {
+        await repo.db.prepare("DELETE FROM ugc_launch_permits WHERE expires_at<=?").bind(deps.now().toISOString()).run();
+      }
       if (env.PLAY_FEED_ENABLED === "1") {
         const services = {
           repository: repo.featureRepository(), objects: env.GAMES_BUCKET, config: resolveCloudConfig(env), trust: checkerTrust(env),

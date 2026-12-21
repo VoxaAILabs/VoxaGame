@@ -155,7 +155,7 @@ export const AnswerSchema = z.object({
 }).strict();
 export const PublishSchema = z.object({
   commandId: id, revision, buildId: id.optional(), artifactDigest: digest.optional(), title,
-  coverId: digest.optional(), allowRemix: z.boolean().optional(), ifMetadataVersion: count,
+  recommend: z.boolean().optional(), coverId: digest.optional(), allowRemix: z.boolean().optional(), ifMetadataVersion: count,
   repairPolicy: z.enum(["ask", "once"]).optional(), expectedLatestReleaseId: release.nullable(),
 }).strict();
 export type Publish = z.infer<typeof PublishSchema>;
@@ -164,7 +164,7 @@ export const CheckingSchema = z.object({
 }).strict();
 export type Checking = z.infer<typeof CheckingSchema>;
 export const PublishedSchema = z.object({
-  ...published, state: z.literal("published"),
+  ...published, state: z.literal("published"), channel: z.literal("static").optional(),
   feed: z.array(z.object({deviceProfile: id, status: z.enum(["eligible", "pending", "blocked"]), reason: code.optional()}).strict()),
 }).strict();
 export type Published = z.infer<typeof PublishedSchema>;

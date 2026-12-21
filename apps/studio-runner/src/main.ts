@@ -252,6 +252,9 @@ export async function main() {
     required("STUDIO_CHECKER_ID"),
     await readFile(required("STUDIO_SUPERVISOR_KEY"), "utf8"),
     await readFile(required("STUDIO_RECEIPT_KEY"), "utf8"),
+    process.env.UGC_STATIC_KEY ? {
+      pem: await readFile(required("UGC_STATIC_KEY"), "utf8"), issuer: required("UGC_STATIC_KID"),
+    } : undefined,
   );
   await drain(
     {

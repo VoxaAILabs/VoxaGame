@@ -7,6 +7,8 @@ import { handleCommitPublishSession, handleCreatePublishSession } from "../servi
 import { build, buildFileKey, sealedPlay, validateManagedPublish } from "./builds.js";
 import { id, parse, requireStudio, sql, StudioError, type StudioContext } from "./core.js";
 import { privateResponse, studioFailure, type StudioAdapters } from "./index.js";
+import { reviewStatic, staticProject, staticProof } from "./static.js";
+import { inspect } from "./covers.js";
 import { preparePublish, published } from "./publish-intent.js";
 import { latestReceipt, trustDigest } from "./receipts.js";
 import { loadSource, readVerified, sealCatalogSource, tenant } from "./sources.js";
@@ -31,6 +33,7 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
   // The old publish-intent result is also used for replay. Always project
   // live device states from the same release, including for a lost reply.
   const deviceResult = async (result: NonNullable<Awaited<ReturnType<typeof published>>>) => {
+    if (result.channel === "static") return jsonOk(result);
     const states = await sql(ctx, `SELECT d.device_profile AS deviceProfile,
       CASE WHEN d.eligibility IN ('rejected','revoked') OR v.release_id IS NULL THEN 'blocked'
         WHEN d.eligibility IN ('eligible','featured') AND julianday(c.expires_at)>julianday(?)
@@ -46,6 +49,7 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
     const input = (v2 ?? body.value) as Record<string, unknown>;
     requireStudio(input && typeof input.title === "string" && !scanTextForSecrets(input.title).length);
     const projectId = id(projectKey ?? input.projectId);
+    if (!v2) requireStudio(!await staticProject(ctx, params.env, projectId), "CHECK_REQUIRED", 403);
     const revision = Number(input.revision);
     const prepared = v2 ? await preparePublish(ctx, params.env, portal, projectId, v2) : undefined;
     if (prepared?.replay) return deviceResult(prepared.replay);
@@ -58,9 +62,11 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
       ctx.ownerId, projectId, revision, params.env.STUDIO_POLICY_VERSION ?? "").first<string>("build_id");
     requireStudio(buildId, "CHECK_REQUIRED", 403);
     const b = prepared?.b ?? await build(ctx, id(buildId));
-    const boot = prepared?.boot ?? await latestReceipt(ctx, params.env, b, "boot");
-    requireStudio(boot, "CHECK_REQUIRED", 403);
-    const binding = { ...b, projectId, revision, checkId: boot.checkId };
+    const staticId = prepared?.staticId;
+    const boot = staticId ? null : prepared?.boot ?? await latestReceipt(ctx, params.env, b, "boot");
+    requireStudio(boot || staticId, "CHECK_REQUIRED", 403);
+    const binding = { ...b, projectId, revision, checkId: boot?.checkId ?? null,
+      ...(staticId ? {staticAttestationId: staticId} : {}) };
     const { manifest, remixedFromReleaseId } = await validateManagedPublish(ctx, binding);
     const play = await sealedPlay(ctx, b);
     requireStudio(!scanTextForSecrets(JSON.stringify(play)).length);
@@ -85,6 +91,10 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
         break;
       }
     }
+    if (staticId && !cover) throw new StudioError("COVER_REQUIRED", 422, {action: "capture"});
+    if (staticId && cover) await inspect(cover.data);
+    const review = staticId && cover ? await reviewStatic(ctx, params.env, b, String(input.title), cover, v2?.recommend) : null;
+    requireStudio(!staticId || !input.allowRemix, "REMIX_REVOKED", 403);
     // Opt-in never grants access to the private tenant tree. A separate
     // catalog reviewer must have approved this exact snapshot and license.
     const license =
@@ -95,7 +105,8 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
       requireStudio(license && /^[a-zA-Z0-9_-]{1,80}$/.test(license), "REMIX_REVOKED", 403);
     const managed = {
       buildId: b.buildId,
-      checkId: boot.checkId,
+      checkId: binding.checkId,
+      ...(staticId ? {staticAttestationId: staticId} : {}),
       sourceDigest: license ? b.sourceManifestDigest : null,
       license: license ?? null,
     };
@@ -113,7 +124,7 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
           title: input.title,
           description: "",
           tags: [],
-          visibility: "public",
+          visibility: staticId ? "unlisted" : "public",
           projectKey: projectId,
           idempotencyKey: replayKey ?? "studio:" + (await sha256Hex(id(input.commandId))),
           ...(v2?.expectedLatestReleaseId ? {expectedLatestReleaseId: v2.expectedLatestReleaseId} : {}),
@@ -125,7 +136,7 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
     });
     const response = async (result: Response, releaseId?: string) => {
       if (!replayKey) return result.ok ? jsonOk({releaseId}) : result;
-      const release = await published(ctx, portal, projectId, replayKey);
+      const release = await published(ctx, portal, projectId, replayKey, params.env);
       if (release) return deviceResult(release);
       if (result.ok) throw new StudioError("CHECK_UNAVAILABLE", 503);
       const {error} = await result.json() as {error: {code: string; message: string; retryable: boolean}};
@@ -141,15 +152,19 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
     };
     if (alreadyCommitted) return response(created, releaseId);
     const session = await params.repo.getPublishSession(sessionId);
-    requireStudio(session?.studio_build_id === b.buildId && session.studio_check_id === boot.checkId);
-    for (const f of manifest.files) {
-      await params.r2.putStagingFile({
-        sessionId,
-        relPath: f.path,
-        body: await bytes(f),
-        sha256Hex: f.sha256Hex,
-        contentType: f.contentType,
-      });
+    requireStudio(session?.studio_build_id === b.buildId && session.studio_check_id === binding.checkId &&
+      session.static_attestation_id === (staticId ?? null));
+    // Bound staging memory as well as concurrency. Signed publishes retain
+    // their original serial path. Wait for the whole chunk before retrying.
+    for (let i = 0; i < manifest.files.length;) {
+      const start = i;
+      let size = manifest.files[i++]!.bytes;
+      while (staticId && i < manifest.files.length && i - start < 3 &&
+          size + manifest.files[i]!.bytes <= 8 * 1024 * 1024) size += manifest.files[i++]!.bytes;
+      const chunk = await Promise.allSettled(manifest.files.slice(start, i).map(async f =>
+        params.r2.putStagingFile({sessionId, relPath: f.path, body: await bytes(f),
+          sha256Hex: f.sha256Hex, contentType: f.contentType})));
+      for (const item of chunk) if (item.status === "rejected") throw item.reason;
     }
     const nowIso = ctx.now().toISOString();
     await sql(
@@ -187,7 +202,7 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
       const supported = profile === "desktop_pointer" || (play.viewportMode !== "landscape" &&
         profile === "touch_portrait" && play.inputCapabilities.some(g => g.devices.every(d => d === "touch")));
       let check = null;
-      if (cover) {
+      if (cover && !staticId) {
         try {
           check = await latestReceipt(ctx, params.env, b, "play", undefined, profile);
         } catch (error) {
@@ -213,11 +228,12 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
       ...params,
       request: request({}),
       sessionId,
-      play: { manifest: m, manifestDigest: await sha256Hex(JSON.stringify(m)), receipt, devices, trustDigest: await trustDigest(params.env),
+      play: { ...(review ? {staticReview: review} : {}), manifest: m, manifestDigest: await sha256Hex(JSON.stringify(m)), receipt, devices, trustDigest: await trustDigest(params.env),
         workspace: {revision, ...(v2 && prepared ? {metadataVersion: v2.ifMetadataVersion,
           currentRevision: prepared.baseRevision, coverDigest: v2.coverId ?? null} : {})} },
       revalidateStudio: async () => {
-        requireStudio(await latestReceipt(ctx, params.env, b, "boot", boot.checkId), "CHECK_REQUIRED", 403);
+        if (staticId) await staticProof(ctx, req.config, b, staticId);
+        else requireStudio(boot && await latestReceipt(ctx, params.env, b, "boot", boot.checkId), "CHECK_REQUIRED", 403);
         if (license) requireStudio((await (await ctx.objects.get("studio/approved/" + b.sourceManifestDigest))?.text())
           === license, "REMIX_REVOKED", 403);
         await validateManagedPublish(ctx, binding);
@@ -226,10 +242,14 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
     return response(result, releaseId);
   } catch (error) {
     if (projectKey && replayKey) {
-      const release = await published(ctx, portal, projectKey, replayKey);
+      const release = await published(ctx, portal, projectKey, replayKey, params.env);
       if (release) return deviceResult(release);
     }
-    if (error instanceof StudioError) return studioFailure(error);
+    if (error instanceof StudioError) {
+      if (error.code === "REVIEW_PENDING") return Response.json({ok:false,
+        error:{code:error.code, message:"Review is pending. Try again later.",retryable:true}}, {status:503});
+      return studioFailure(error);
+    }
     if (projectKey) return studioFailure(new StudioError("CHECK_UNAVAILABLE", 503, {action: "retry_check"}));
     throw error;
   }

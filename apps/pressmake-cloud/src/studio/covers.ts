@@ -159,7 +159,7 @@ function staticJpeg(b: Uint8Array, v: DataView) {
   throw new StudioError("INVALID_SOURCE", 400);
 }
 
-async function inspect(bytes: Uint8Array, expected?: string) {
+export async function inspect(bytes: Uint8Array, expected?: string) {
   const result = validateCoverImageBytes(bytes);
   requireStudio(result.ok);
   const {width, height, mimeType} = result.value;

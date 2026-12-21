@@ -38,6 +38,8 @@ routes = [
 [vars]
 STUDIO_ENABLED = "0"
 PLAY_FEED_ENABLED = "0"
+UGC_STATIC_PUBLISH_ENABLED = "0"
+UGC_TRIAL_FEED_ENABLED = "0"
 PORTAL_ORIGIN = "https://play.bigsmart.cc"
 SANDBOX_HOST_PATTERN = "g-{releaseId}.bigsmart.cc"
 ALLOW_LOCALHOST_HTTP = "false"

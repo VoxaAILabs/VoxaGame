@@ -167,8 +167,10 @@ export class PlayPrefetchManager {
 
     if (tier1Card) {
       allowedKeys.add(`poster:${tier1Card.releaseId}`);
-      allowedKeys.add(`manifest:${tier1Card.releaseId}`);
-      allowedKeys.add(`runtime:${tier1Card.releaseId}`);
+      if (tier1Card.kind !== "ugc_poster_click") {
+        allowedKeys.add(`manifest:${tier1Card.releaseId}`);
+        allowedKeys.add(`runtime:${tier1Card.releaseId}`);
+      }
     }
     if (tier2Card) {
       allowedKeys.add(`poster:${tier2Card.releaseId}`);
@@ -188,7 +190,7 @@ export class PlayPrefetchManager {
     // Tier 1 (N+1 or N-1): poster + optional metadata manifest + bounded approved runtime pre-warm.
     if (tier1Card) {
       this.schedulePosterPrewarm(tier1Card);
-      this.scheduleTier1MetadataAndRuntime(tier1Card, params.batchId);
+      if (tier1Card.kind !== "ugc_poster_click") this.scheduleTier1MetadataAndRuntime(tier1Card, params.batchId);
     }
 
     // Tier 2 (N+2 or N-2): lightweight poster only.

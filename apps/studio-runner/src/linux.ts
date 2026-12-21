@@ -299,7 +299,8 @@ export function linuxWorkers(
   checkerIdentity: string,
   supervisorKey: string,
   receiptKey: string,
-): Pick<Runtime, "build" | "checker"> & {
+  staticKey?: {pem: string; issuer: string},
+): Pick<Runtime, "build" | "checker" | "staticSigner"> & {
   check(request: CheckRequest, signal: AbortSignal): ReturnType<NonNullable<Runtime["check"]>>;
 } {
   const limits = checkLimits(process.env);
@@ -307,8 +308,13 @@ export function linuxWorkers(
   const receiptPrivateKey = createPrivateKey(receiptKey);
   const supervisorPublicKey = createPublicKey(supervisor);
   if (createPublicKey(receiptPrivateKey).equals(supervisorPublicKey)) throw Error("SEPARATE_KEYS_REQUIRED");
+  const key = staticKey && createPrivateKey(staticKey.pem);
+  if (key && (key.asymmetricKeyType !== "ed25519" || createPublicKey(key).equals(supervisorPublicKey)
+    || createPublicKey(key).equals(createPublicKey(receiptPrivateKey)))) throw Error("SEPARATE_KEYS_REQUIRED");
   const toolchainDigest = checkerImage.split("@sha256:")[1]!;
   return {
+    ...(key && staticKey ? {staticSigner: {issuer: staticKey.issuer,
+      sign: (bytes: Uint8Array) => sign(null, bytes, key).toString("base64url")}} : {}),
     checker: { id: checkerIdentity, toolchain: toolchainDigest },
     async build(input, dir, signal) {
       signal.throwIfAborted();

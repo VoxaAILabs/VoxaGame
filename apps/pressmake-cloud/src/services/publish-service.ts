@@ -388,6 +388,11 @@ export async function handleCreatePublishSession(params: {
 
   const { manifest, metadata, cover, expectedProjectAbsent } = validated.value;
 
+  if (!params.managed && metadata.projectKey && config.ugcStaticEnabled &&
+    await repo.db.prepare("SELECT 1 FROM studio_projects WHERE owner_id=? AND project_id=?")
+      .bind(auth.session.user.id, metadata.projectKey).first()) {
+    return jsonFail("FORBIDDEN", "Publish this project through Studio");
+  }
   if (metadata.projectSlug !== undefined && metadata.projectKey === undefined) {
     return jsonFail("INVALID_REQUEST", "projectKey is required when specifying projectSlug");
   }
@@ -866,7 +871,9 @@ export async function handleCommitPublishSession(params: {
   if (session.user_id !== auth.session.user.id) {
     return jsonFail("FORBIDDEN", "Publish session belongs to another account");
   }
-  if (!!session.studio_build_id !== !!params.play) return jsonFail("FORBIDDEN", "Invalid publication channel");
+  if ((session.channel === "static") !== !!params.play?.staticReview ||
+      (session.channel === "static" && (!config.ugcStaticEnabled || !params.revalidateStudio)) ||
+      !!session.studio_build_id !== !!params.play) return jsonFail("FORBIDDEN", "Invalid publication channel");
   if (session.status === "committed") {
     return jsonFail("RELEASE_IMMUTABLE", "Publish session has already been committed");
   }
@@ -1154,6 +1161,8 @@ export async function handleUpdateAuthorRelease(params: {
       nextAllowRemix && release.allow_remix !== 1) && !await mayRestoreManaged(params)) {
     return jsonFail("FORBIDDEN", "Managed check is no longer valid");
   }
+  if (release.channel === "static" && (nextVisibility === "public" || nextAllowRemix))
+    return jsonFail("FORBIDDEN", "Experimental releases are share-only");
   const updatedMetadata = await repo.updateReleaseMetadata({
     releaseId,
     title: nextTitle,

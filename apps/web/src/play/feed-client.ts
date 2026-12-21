@@ -60,6 +60,7 @@ export function createHttpPlayFeedClient(
     async fetchFeed(params: PlayFeedFetchParams): Promise<PlayFeedPage> {
       const url = new URL(`${WEB_STUDIO_ROUTES.playApi}/feed`, origins.portalOrigin);
       url.searchParams.set("profile", params.profile);
+      url.searchParams.set("v", "2");
       if (params.cursor) {
         url.searchParams.set("cursor", params.cursor);
       }

@@ -200,7 +200,9 @@ export async function commit(ctx: StudioContext, lease: StudioLease, outcome: Ou
     ${checkId ? "JOIN studio_checks c USING(build_id,artifact_digest)" : ""}
     ${releaseId ? "JOIN releases r ON r.studio_build_id=b.build_id" : ""}
     WHERE b.build_id=? AND b.project_id=studio_jobs.project_id AND b.revision=?
-    AND b.source_manifest_digest=? AND b.status<>'rejected' ${checked} ${published})` : "";
+    AND b.source_manifest_digest=? AND b.status<>'rejected'
+    ${lease.leaseOwner.startsWith("static_") ? `AND EXISTS (SELECT 1 FROM studio_valid_static a
+      WHERE a.studio_build_id=b.build_id AND a.owner_id=studio_jobs.user_id)` : ""} ${checked} ${published})` : "";
   await atomic(ctx, "STALE_LEASE",
     sql(ctx, `UPDATE studio_jobs SET stage=?,status=?,checkpoint_digest=?,lease_owner=NULL,lease_expires_at=NULL WHERE ` + activeLease + receipt,
       status, status, checkpoint, ...leaseArgs(ctx, lease),

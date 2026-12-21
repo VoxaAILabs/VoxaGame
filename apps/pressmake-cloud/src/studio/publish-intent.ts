@@ -1,7 +1,9 @@
 import {
-  CheckingSchema, PublishedSchema, type Publish, type StudioBuild, type StudioJob,
+  CheckingSchema, PlayManifestSchema, PublishedSchema, type Publish, type StudioBuild, type StudioJob,
 } from "@pressmake/cloud-contract";
-import type { CloudWorkerEnv } from "../env.js";
+import { intact } from "../play/catalog.js";
+import { liveStatic, staticProject, staticProof } from "./static.js";
+import { resolveCloudConfig, type CloudWorkerEnv } from "../env.js";
 import { build } from "./builds.js";
 import { edit } from "./commands.js";
 import { digest, encode, id, project, requireStudio, revision, sql, StudioError, type StudioContext } from "./core.js";
@@ -10,13 +12,25 @@ import { latestReceipt } from "./receipts.js";
 import { readJson, tenant, validateOrigin } from "./sources.js";
 
 interface Intent {
+  staticChannel?: boolean;
   requestDigest: string;
   currentRevision: number;
   buildId: string | null;
   expiresAt: string;
 }
 
-export async function published(ctx: StudioContext, portalOrigin: string, projectId: string, key: string) {
+export async function published(ctx: StudioContext, portalOrigin: string, projectId: string, key: string, env: CloudWorkerEnv) {
+  const share = await sql(ctx, `SELECT s.release_id,a.revision FROM publish_sessions s
+    JOIN studio_static_attestations a ON a.attestation_id=s.static_attestation_id
+    WHERE s.user_id=? AND s.idempotency_key=? AND s.status='committed' AND a.project_id=?`,
+    ctx.ownerId, key, projectId).first();
+  if (share) {
+    const item = await liveStatic(ctx.repository, resolveCloudConfig(env), String(share.release_id), ctx.now());
+    if (!item || !await intact(ctx, {manifest: PlayManifestSchema.parse(JSON.parse(item.manifest_json)),
+      coverBytes:item.cover_bytes})) return null;
+    return PublishedSchema.parse({state: "published", channel: "static", releaseId: share.release_id,
+      revision: share.revision, shareUrl: portalOrigin + "/g/" + share.release_id, feed: []});
+  }
   const row = await sql(ctx, `SELECT r.release_id,r.status,r.assets_purged,r.is_project_latest,r.visibility,b.revision,f.device_profile,f.eligibility,c.expires_at
     FROM publish_sessions s JOIN releases r ON r.release_id=s.release_id AND r.author_id=s.user_id
       AND r.studio_build_id=s.studio_build_id AND r.artifact_digest_hex=s.artifact_digest_hex
@@ -74,6 +88,7 @@ export async function reusableReceipt(ctx: StudioContext, env: CloudWorkerEnv, b
 export async function preparePublish(ctx: StudioContext, env: CloudWorkerEnv, portalOrigin: string,
   projectId: string, input: Publish) {
   const p = await project(ctx, projectId);
+  const staticChannel = await staticProject(ctx, env, projectId);
   const requestDigest = await digest([ctx.ownerId, projectId, input]);
   const key = "studio:v2:" + requestDigest;
   const path = tenant(ctx) + "/publish-intent/" + input.commandId;
@@ -84,7 +99,7 @@ export async function preparePublish(ctx: StudioContext, env: CloudWorkerEnv, po
   };
   let intent = prior ? validate(await prior.json<Intent>()) : null;
   if (intent) {
-    const replay = await published(ctx, portalOrigin, projectId, key);
+    const replay = await published(ctx, portalOrigin, projectId, key, env);
     if (replay) return {replay};
     requireStudio(Date.parse(intent.expiresAt) > +ctx.now(), "INTENT_EXPIRED", 409);
     requireStudio(p.currentRevision === intent.currentRevision, "REVISION_CONFLICT", 409);
@@ -95,6 +110,8 @@ export async function preparePublish(ctx: StudioContext, env: CloudWorkerEnv, po
     FROM studio_projects p WHERE p.owner_id=? AND p.project_id=? AND p.archived_at IS NULL`,
     ctx.ownerId, projectId).first();
   requireStudio(row, "PROJECT_FORBIDDEN", 404);
+  if (!staticChannel && row.latest) requireStudio(!await sql(ctx,
+    "SELECT 1 FROM releases WHERE release_id=? AND channel='static'", row.latest).first(), "CHECK_UNAVAILABLE", 503);
   requireStudio(row.metadata_version === input.ifMetadataVersion, "METADATA_CONFLICT", 409);
   requireStudio(p.currentRevision && row.latest === input.expectedLatestReleaseId, "REVISION_CONFLICT", 409);
   await revision(ctx, projectId, input.revision);
@@ -109,7 +126,7 @@ export async function preparePublish(ctx: StudioContext, env: CloudWorkerEnv, po
       policy, input.artifactDigest ?? null, input.artifactDigest ?? null).first<string>("build_id");
     if (buildId) await targetBuild(ctx, projectId, input, buildId, policy);
     else requireStudio(!input.artifactDigest && !input.coverId, "REVISION_CONFLICT", 409);
-    const initial = {requestDigest, currentRevision: p.currentRevision, buildId,
+    const initial = {requestDigest, staticChannel, currentRevision: p.currentRevision, buildId,
       expiresAt: new Date(+ctx.now() + 3600000).toISOString()};
     const created = await ctx.objects.put(path, encode(initial), {onlyIf: {etagDoesNotMatch: "*"}});
     const value = created ? initial : await (await ctx.objects.get(path))?.json<Intent>();
@@ -117,6 +134,7 @@ export async function preparePublish(ctx: StudioContext, env: CloudWorkerEnv, po
     intent = validate(value);
     requireStudio(intent.currentRevision === p.currentRevision, "REVISION_CONFLICT", 409);
   }
+  requireStudio(!!intent.staticChannel === staticChannel, "REVISION_CONFLICT", 409);
   const baseRevision = intent.currentRevision;
   let buildId = intent.buildId;
   if (!buildId) {
@@ -128,6 +146,19 @@ export async function preparePublish(ctx: StudioContext, env: CloudWorkerEnv, po
     buildId = result.buildId;
   }
   const b = await targetBuild(ctx, projectId, input, buildId, policy);
+  if (staticChannel) {
+    const config = resolveCloudConfig(env);
+    // Existing seals created before the capability rollout need a trusted
+    // static pass. Reuse the formal fingerprint and the idempotent build job.
+    if (!await sql(ctx, "SELECT 1 FROM studio_static_attestations WHERE studio_build_id=?", b.buildId).first()) {
+      requireStudio(b.revision === baseRevision, "BUILD_REQUIRED", 422);
+      const task = await edit(ctx, {projectId, commandId: "build_" + requestDigest, baseRevision, change: {kind: "build"}});
+      const result = await child(ctx, task, "building", input.revision);
+      if (result.progress) return {progress: result.progress};
+      requireStudio(result.buildId === b.buildId, "REVISION_CONFLICT", 409);
+    }
+    return {b, staticId: await staticProof(ctx, config, b), key, baseRevision};
+  }
   const commandId = "check_" + requestDigest;
   const existing = await sql(ctx, "SELECT 1 FROM studio_jobs WHERE user_id=? AND command_id=?", ctx.ownerId, commandId).first();
   // A child owns its terminal outcome even if a different check finishes later.

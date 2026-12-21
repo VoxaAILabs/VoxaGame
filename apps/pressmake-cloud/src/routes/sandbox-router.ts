@@ -12,14 +12,16 @@
  */
 
 import {
-  buildSandboxAssetUrl,
+  buildSandboxAssetUrl, buildSandboxOrigin,
   buildSandboxResponseHeaders,
   isAllowedContentTypeForPath,
   isValidSha256Hex,
   validateSafeRelativeArtifactPath,
 } from "@pressmake/cloud-contract";
 import type { R2Object } from "../cf-types.js";
-import { bytesToHex } from "../auth/pkce.js";
+import { liveStatic } from "../studio/static.js";
+import { restrictedPermissions } from "../play/standalone.js";
+import { bytesToHex, sha256Hex } from "../auth/pkce.js";
 import type { CloudRuntimeDeps, ResolvedCloudConfig } from "../env.js";
 import type { CloudD1Repo } from "../storage/d1-repo.js";
 import type { CloudR2Store } from "../storage/r2-store.js";
@@ -28,6 +30,7 @@ const MAX_CACHE_BYTES = 1024 * 1024;
 const EDGE_TTL = "public, max-age=86400";
 
 interface Asset {
+  channel?: string; entry: string;
   status: string;
   assets_purged: number;
   requires_wasm_eval: number;
@@ -88,7 +91,7 @@ export async function handleSandboxRequest(params: {
   // One authoritative indexed lookup, including on cache hits. An unlisted
   // release is still shareable. Feed eligibility is a separate decision.
   const file = await repo.db.prepare(`
-    SELECT r.status, r.assets_purged, r.requires_wasm_eval, f.rel_path, f.content_type, f.sha256_hex, f.bytes
+    SELECT r.*, f.rel_path, f.content_type, f.sha256_hex, f.bytes
     FROM releases r LEFT JOIN release_files f
       ON f.release_id = r.release_id AND f.rel_path = COALESCE(?, r.entry)
     WHERE r.release_id = ?`).bind(path || null, releaseId).first<Asset>();
@@ -96,8 +99,34 @@ export async function handleSandboxRequest(params: {
   if (file?.status === "hidden_under_review") return error(423, "Release is hidden pending safety review");
   if (file?.status !== "active" || file.assets_purged) return error(404, "Release not found");
 
-  const { cache } = deps;
-  const root = buildSandboxAssetUrl(releaseId, "", config.origins);
+  const experimental = file.channel === "static";
+  const origins = experimental ? config.ugcOrigins : config.origins;
+  if (!origins || url.origin !== buildSandboxOrigin(releaseId, origins)) return error(404, "Unavailable");
+  if (experimental) {
+    const live = await liveStatic(repo.featureRepository(), config, releaseId, deps.now());
+    if (!live) return error(404, "Unavailable");
+    if (file.rel_path !== file.entry &&
+        ["document","iframe","frame","object","embed"].includes(request.headers.get("sec-fetch-dest") ?? "")) {
+      return error(403, "Launch required");
+    }
+    if (file.rel_path === file.entry || file.content_type?.startsWith("text/html")) {
+      const token = url.searchParams.get("launch");
+      if (head || file.rel_path !== file.entry || !token || !/^[A-Za-z0-9_-]{43}$/.test(token) ||
+          request.headers.get("sec-fetch-dest") !== "iframe") return error(403, "Launch required");
+      const consumed = await repo.db.prepare(`DELETE FROM ugc_launch_permits WHERE token_hash=? AND release_id=?
+        AND generation=? AND expires_at>? AND EXISTS (SELECT 1 FROM ugc_live_publications u
+          WHERE u.release_id=ugc_launch_permits.release_id AND u.generation=ugc_launch_permits.generation)
+        AND (attempt_id IS NULL OR (? AND EXISTS (SELECT 1 FROM trial_attempts t
+          JOIN trial_allocations a USING(allocation_id) JOIN ugc_live_distribution d USING(release_id,device_profile)
+          WHERE t.attempt_id=ugc_launch_permits.attempt_id AND a.generation=d.device_generation
+            AND a.release_id=ugc_launch_permits.release_id AND t.state='issued')))`)
+        .bind(await sha256Hex(token), releaseId, live.generation, deps.now().toISOString(),
+          Number(config.ugcTrialEnabled && config.playFeedEnabled)).run();
+      if (!consumed.meta.changes) return error(403, "Launch required");
+    }
+  }
+  const cache = experimental ? undefined : deps.cache;
+  const root = buildSandboxAssetUrl(releaseId, "", origins);
   if (!file.rel_path) {
     // Evict orphaned entries left by the previous root-only cache. Report
     // whether eviction hit, but never return those bytes without metadata.
@@ -114,9 +143,10 @@ export async function handleSandboxRequest(params: {
 
   const etag = `"sha256-${file.sha256_hex}"`;
   const headers = new Headers(buildSandboxResponseHeaders({
-    config: config.origins, allowWasmEval: file.requires_wasm_eval === 1,
+    config: origins, ...(experimental ? {allowDesktopEmbed: false} : {}), allowWasmEval: file.requires_wasm_eval === 1,
     contentType: file.content_type, contentLength: file.bytes, etag, cacheMode: "no-store",
   }));
+  if (experimental) headers.set("permissions-policy", restrictedPermissions);
   headers.set("accept-ranges", "bytes");
   headers.set("x-pm-cache", "MISS");
   const unchanged = request.headers.get("if-none-match")?.split(",").some(

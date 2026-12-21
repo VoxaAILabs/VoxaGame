@@ -52,8 +52,13 @@ import {
   renderReleaseUnavailableHtml,
 } from "../web/templates.js";
 
+import { launchScript, standalone, unavailableShare } from "../play/standalone.js";
+import { liveStatic } from "../studio/static.js";
+import { sha256Hex } from "../auth/pkce.js";
+
 // These versioned assets contain only static, deployment-owned bytes.
 const portalAssets = new Map([
+  ["/assets/ugc-launch.js", launchScript],
   [shellCssPath, shellCss],
   [cinemaCssPath, cinemaCss],
   ["/assets/gallery-en-v1.js", GALLERY_EN_JS],
@@ -83,6 +88,8 @@ export async function handlePortalRequest(params: {
   const pathname = url.pathname;
   const now = deps.now();
 
+  const launch = /^\/ugc\/launch\/([a-z0-9]{12,32})$/.exec(pathname);
+  if (launch && method === "POST") return standalone(featureRequest(params), launch[1]!, env.TURNSTILE_SITE_KEY);
   if (method !== "GET" && method !== "HEAD") {
     return new Response("Method Not Allowed", {
       status: 405,
@@ -152,6 +159,7 @@ export async function handlePortalRequest(params: {
       for (const [key, value] of Object.entries(buildPlayResponseHeaders(config.origins, mount))) {
         headers.set(key, value);
       }
+      if (config.ugcTrialEnabled && pathname === WEB_STUDIO_ROUTES.play) headers.set("referrer-policy", "same-origin");
       return new Response(response.body, { status: response.status, headers });
     }
     if (config.runtimeDomain === url.hostname && pathname.startsWith(WEB_STUDIO_ROUTES.runtimePrefix)) {
@@ -362,6 +370,8 @@ async function handlePlayShellPage(params: {
   }
 
   const row = await repo.getReleaseWithAuthor(releaseId);
+  if (row?.channel === "static") return isEmbed ? unavailableShare() :
+    standalone(featureRequest({...params, url: new URL(request.url)}), releaseId, env.TURNSTILE_SITE_KEY);
   if (!row || row.status === "unpublished_by_author") {
     const html = renderReleaseUnavailableHtml({ status: "not_found", releaseId, embed: isEmbed });
     return new Response(method === "HEAD" ? null : html, {
@@ -511,6 +521,8 @@ async function handleProjectPlayShellPage(params: {
     });
   }
   const { project, release: row } = resolved;
+  if (row.channel === "static") return isEmbed ? unavailableShare() :
+    standalone(featureRequest({...params, url: new URL(request.url)}), row.release_id, env.TURNSTILE_SITE_KEY);
 
   const access = resolveStableProjectAccess({
     projectStatus: project.status,
@@ -633,6 +645,17 @@ async function handleCoverProxy(params: {
     });
   }
 
+  if (release.channel === "static") {
+    const live = await liveStatic(repo.featureRepository(), config, releaseId, deps.now());
+    const obj = live && await r2.getReleaseCover(releaseId, ext);
+    if (!live || !obj || obj.size !== live.cover_bytes || obj.size > CLOUD_LIMITS.maxCoverBytes) return unavailableShare();
+    const bytes = new Uint8Array(await obj.arrayBuffer());
+    if (await sha256Hex(bytes) !== live.cover_digest) return unavailableShare();
+    return new Response(method === "HEAD" ? null : bytes, {headers: {
+      "cache-control": "no-store", "content-type": COVER_EXT_TO_MIME[ext], "x-content-type-options": "nosniff",
+      "cross-origin-resource-policy": "same-origin", "x-robots-tag": "noindex",
+    }});
+  }
   const noindex = shouldNoIndexPortalRelease(release.visibility);
   const cached = await deps.cache?.match(cacheReq);
   if (cached) {

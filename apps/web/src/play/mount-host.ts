@@ -437,6 +437,7 @@ export function createBrowserIframeMountFactory(
   return {
     async createMount(params: PlayMountCreateParams): Promise<PlayMountHandle> {
       const { card, identity, config, mountUrl, sandboxOrigin, signal, framing } = params;
+      if (card.kind === "ugc_poster_click") throw new Error("An explicit standalone launch is required");
       if (signal.aborted) {
         throw new Error("Mount aborted before creation");
       }
@@ -465,6 +466,9 @@ export function createBrowserIframeMountFactory(
 
       const hardDestroy = (reason: PlayTerminationCause) => {
         if (closed) return;
+        iframe.inert = true;
+        iframe.tabIndex = -1;
+        iframe.dataset.interactive = "false";
         closed = true;
         signal.removeEventListener("abort", onAbort);
         options.win.removeEventListener("message", onAckMessage);

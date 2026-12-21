@@ -2,6 +2,7 @@ import {
   CLOUD_LIMITS, PlayDeviceProfileSchema, PlayFeedPageSchema, buildHostOnlyCookieHeader,
   type PlayFeedPage,
 } from "@pressmake/cloud-contract";
+import { allocatedPoster } from "./poster.js";
 import { sha256Hex } from "../auth/pkce.js";
 import { jsonFail } from "../http-utils.js";
 import {
@@ -10,7 +11,7 @@ import {
 import { candidateKey, eligible, intact, loadSlate, revision, type Candidate } from "./catalog.js";
 
 const FILTERS = ["featured", "width", "height", "touchPoints", "graphics", "features"];
-const PARAMS = new Set(["profile", "cursor", "limit", "sessionId", "batchId", ...FILTERS]);
+const PARAMS = new Set(["v", "profile", "cursor", "limit", "sessionId", "batchId", ...FILTERS]);
 const ID_LIST = /^[A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*$/;
 const MAX_SCANNED = 64;
 const CHUNK_SIZE = 8;
@@ -18,6 +19,7 @@ const CHUNK_SIZE = 8;
 function validateQuery(query: URLSearchParams) {
   for (const [key, value] of query) {
     if (!PARAMS.has(key) || query.getAll(key).length !== 1 || !value) return false;
+    if (key === "v" && value !== "2") return false;
     if (key === "touchPoints" && value === "0") continue;
     if (["width", "height", "touchPoints", "limit"].includes(key) && !/^[1-9]\d{0,4}$/.test(value)) return false;
     if (["features", "graphics"].includes(key) && (value.length > 512 || !ID_LIST.test(value))) return false;
@@ -65,10 +67,13 @@ export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult 
   const deviceProfile = requested.data;
   const seenSession = await sha256Hex(JSON.stringify([viewer.sessionHash, deviceProfile]));
   const limit = Number(query.get("limit") ?? (shell ? 3 : 8));
-  const filterHash = await sha256Hex(JSON.stringify(FILTERS.map(key => query.get(key))));
+  const v2 = !shell && query.get("v") === "2" && ctx.config.ugcTrialEnabled && ctx.config.ugcStaticEnabled;
+  const filters = FILTERS.map(key => query.get(key));
+  // Bind the negotiated pool into the signed cursor. Preserve exact v1 bytes.
+  const filterHash = await sha256Hex(JSON.stringify(v2 ? ["poster-v2", ...filters] : filters));
   const binding = { sessionHash: viewer.sessionHash, filterHash, deviceProfile, contractVersion: 1 } as const;
   const cursor = query.get("cursor");
-  const claims = cursor ? await verifyCursor(ctx, cursor, binding) : null;
+  const claims = cursor ? await verifyCursor(ctx, cursor, binding, v2) : null;
   if (cursor && !claims) return jsonFail("INVALID_REQUEST", "Invalid or expired cursor");
 
   const current = await revision(ctx);
@@ -97,9 +102,9 @@ export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult 
         const { manifest, profile, projectIdentity, title } = item;
         const presentation = { candidateId: batchId + "_" + (pos + index), releaseId, projectIdentity };
         const ticket = await issueTicket(ctx.config.hashPepper, viewer.sessionHash, batchId, presentation,
-          deviceProfile, profile.manifestDigest, ctx.now().getTime());
+          deviceProfile, profile.manifestDigest, ctx.now().getTime(), v2);
         return {
-          ...presentation, ticket, title, deviceProfile, manifestDigest: profile.manifestDigest,
+          ...presentation, ...(v2 ? {kind: "signed_autoplay" as const} : {}), ticket, title, deviceProfile, manifestDigest: profile.manifestDigest,
           entry: manifest.entry, artifactDigest: manifest.artifactDigest, remix: manifest.remix,
           poster: manifest.splash.poster.extension,
         };
@@ -114,15 +119,21 @@ export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult 
       pos += window.length;
     }
   }
+  // This reader cannot allocate traffic. Only an independently budgeted
+  // reservation for this exact viewer, immutable batch and device can enter.
+  if (v2 && !cursor && !query.has("featured") && cards.length < limit) {
+    const poster = await allocatedPoster(ctx, viewer, batchId, deviceProfile);
+    if (poster && !projects.has(poster.projectIdentity)) cards.push(poster);
+  }
   if (await revision(ctx) !== current) return jsonFail("CONFLICT", "Play catalog changed, retry this page");
-  const nextCursor = pos === ids.length ? null : await (await cursorSigner(ctx)).sign({
+  const nextCursor = pos === ids.length ? null : await (await cursorSigner(ctx, v2)).sign({
     ...binding, batchId, lastScanned: pos, expiresAt: new Date(slate.expires).toISOString(),
   });
   return {
     deviceProfile,
     filters: new URLSearchParams(FILTERS.flatMap(k => query.has(k) ? [[k, query.get(k)!] as [string, string]] : [])).toString(),
     anonymous:viewer.userId===null,
-    page: PlayFeedPageSchema.parse({ batchId, catalogRevision: current, cards, nextCursor }),
+    page: PlayFeedPageSchema.parse({ ...(v2 ? {version: 2} : {}), batchId, catalogRevision: current, cards, nextCursor }),
     headers: {
       "x-play-session-id": viewer.sessionId,
       "set-cookie": buildHostOnlyCookieHeader({
