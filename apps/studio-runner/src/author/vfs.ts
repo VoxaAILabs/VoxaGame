@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { SourceManifestSchema, scanTextForSecrets, type SourceManifest } from "@pressmake/cloud-contract";
-import { GameConfigSchema } from "@pressmake/protocol";
+import { BROWSER_PROJECT_PATH } from "@pressmake/protocol";
 import { decodeUtf8, sha256Hex } from "@pressmake/protocol/node";
 import { PlayDigestSchema } from "@pressmake/protocol/play";
 import { AuthorToolSchema, digest, SceneSchema, sourcePath, type Media, type TuningPatch } from "./tools.js";
+import { projectJsonIssues, schemaHint, validateTuning, type ProjectIssue } from "./project-json.js";
 
 type File = SourceManifest["files"][number];
 export interface Blob {
@@ -40,7 +41,11 @@ export interface ToolResult {
 
 // Only local, side-effect-free editing mistakes can be repaired by the model.
 // Storage, permission, integrity and budget failures must stop the turn.
-export class EditRejected extends Error {}
+export class EditRejected extends Error {
+  constructor(code: string, readonly detail?: { path: string; issues: ProjectIssue[]; hint: string }) {
+    super(code);
+  }
+}
 
 const tooling = /^(?:package\.json|(?:npm-shrinkwrap|package-lock|deno|jsr|tsconfig[^/]*|jsconfig)\.json|(?:bun|yarn|deno)\.lockb?|pnpm-(?:lock|workspace)\.yaml|(?:vite|webpack|esbuild|rollup|babel|postcss|tailwind|next)\.config\..+)$/i;
 function isTextFile(file: File) {
@@ -210,6 +215,13 @@ export class AuthorVfs {
     const previous = this.entry(path);
     if (tool.name === "delete_file") {
       if (!previous) throw Error("INVALID_SOURCE");
+      // A delete followed by a rejected rewrite would discard the last valid
+      // copy. Both adapters require these files in their default layout.
+      if (!this.entry(BROWSER_PROJECT_PATH) &&
+          ["design-constraints.json", "src/config.json", "src/assets.manifest.json"].includes(path)) {
+        throw new EditRejected("SCHEMA_INVALID", { path, hint: schemaHint,
+          issues: [{ path: "$", code: "required", message: "Required project file. Edit it in place" }] });
+      }
       return this.changed({ path, previous: previous.digest, file: null });
     }
     const usage = writableUsage(path);
@@ -218,24 +230,29 @@ export class AuthorVfs {
       content = tool.content;
     } else {
       const original = await this.text(path, signal);
-      if (tool.name === "edit_file") {
+      if (tool.name === "edit_file" || tool.name === "patch_file") {
         const index = original.indexOf(tool.find);
         if (index < 0 || original.lastIndexOf(tool.find) !== index) throw new EditRejected("EDIT_CONFLICT");
         content = original.replace(tool.find, () => tool.replace);
       } else {
         if (!this.#policy.tuningFiles.includes(path) || usage !== "config") throw Error("INVALID_SOURCE");
-        const tuning = JSON.parse(original);
-        const config = GameConfigSchema.safeParse(tuning);
-        if (!config.success || !config.data.specs.some(spec => spec.key === tool.key) ||
-          config.data.values[tool.key] === tool.value) throw new EditRejected("INVALID_TUNING");
+        const config = validateTuning(original);
+        if (!config.ok) throw new EditRejected("SCHEMA_INVALID", { path, issues: config.issues, hint: schemaHint });
+        const tuning = config.value;
+        if (!tuning.specs.some(spec => spec.key === tool.key) ||
+          tuning.values[tool.key] === tool.value) throw new EditRejected("INVALID_TUNING");
         tuning.values[tool.key] = tool.value;
-        if (!GameConfigSchema.safeParse(tuning).success) throw new EditRejected("INVALID_TUNING");
         content = JSON.stringify(tuning, null, 2) + "\n";
       }
     }
     if (content.includes("\0") || scanTextForSecrets(content).length || /[\uD800-\uDFFF]/u.test(content)) throw Error("INVALID_SOURCE");
     const bytes = Buffer.from(content);
     if (bytes.length > this.#policy.maxTextBytes) throw Error("BUDGET_EXCEEDED");
+    if (usage === "config") {
+      const issues = projectJsonIssues(path, content, this.#policy.tuningFiles.includes(path));
+      if (issues.length) throw new EditRejected(tool.name === "apply_tuning_patch" ? "INVALID_TUNING" : "SCHEMA_INVALID",
+        { path, issues, hint: schemaHint });
+    }
     const file = { path, usage: previous?.usage ?? usage, bytes: bytes.length, digest: sha256Hex(bytes) };
     if (previous?.digest === file.digest) throw new EditRejected("EDIT_CONFLICT");
     return this.changed({ path, previous: previous?.digest ?? null, file, blob: { kind: "file", bytes },

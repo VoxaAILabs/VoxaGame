@@ -341,3 +341,24 @@ it("drops older observations by bytes while preserving an entire large current b
     "read_file", "read_file", "read_file", "request_playtest",
   ]);
 });
+
+it("commits a valid prefix, rejects a malformed config patch and skips the rest of the batch", async () => {
+  const h = harness();
+  const path = "src/config.json";
+  const before = h.lease.source.files.find(f => f.path === path)!;
+  const send = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(batch(write, { name: "patch_file", path, parentRevision: 1,
+      find: '"schemaVersion":1', replace: '"schemaVersion":"/private/hiddenValue"' }, play))
+    .mockResolvedValueOnce(batch({ name: "read_file", path }, play));
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).stage).toBe("waiting_playtest");
+  expect(h.commits.filter(c => c.change).map(c => c.change!.path)).toEqual([write.path]);
+  expect(h.lease.checkpoint!.manifest.files.find(f => f.path === path)).toEqual(before);
+  const next = JSON.parse(String(send.mock.calls[1]![1]!.body)).messages[1].content;
+  expect(next).not.toContain("hiddenValue");
+  expect(JSON.parse(next).recent).toMatchObject([
+    { tool: "write_file" },
+    { tool: "patch_file", result: { error: "SCHEMA_INVALID", path, hint: expect.stringContaining("read_file"),
+      issues: [{ path: "schemaVersion", code: "invalid_literal", message: "Expected 1" }] } },
+    { tool: "request_playtest", result: { skipped: true } },
+  ]);
+});

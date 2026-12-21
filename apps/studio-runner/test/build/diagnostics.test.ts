@@ -2,12 +2,13 @@ import { mkdtemp, readFile, rm, writeFile, mkdir, symlink } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { DiagnosticSchema } from "@pressmake/cloud-contract";
 import { sha256Hex } from "@pressmake/protocol/node";
 import type { ValidationIssue } from "@pressmake/protocol";
 import { digest } from "../../src/author/index.js";
 import { officialFailure, verifyDiagnostics } from "../../src/build/diagnostics.js";
 import { compile, verifyBundle } from "../../src/build/isolated.js";
-import type { OfficialBuildReceipt } from "../../src/build/types.js";
+import { BuildDiagnosticsError, type OfficialBuildReceipt } from "../../src/build/types.js";
 import { scaffoldOfficial } from "../../src/catalog.js";
 import { scaffold, signal } from "../author/support.js";
 
@@ -137,3 +138,87 @@ it("collects real Three TypeScript errors then verifies the exact successful bun
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
+
+it("recovers schema and syntax errors in imported configs and Play declarations without diagnosing locks", async () => {
+  const root = await mkdtemp(join(tmpdir(), "schema-"));
+  try {
+    const input = join(root, "input");
+    const good = await scaffoldOfficial("blank-three-3d", input);
+    let attempt = 0;
+    async function build(path: string, content: string, pinned: string[] = []) {
+      const source = structuredClone(good);
+      const existing = source.files.find(f => f.path === path);
+      const original = existing && await readFile(join(input, path));
+      const bytes = Buffer.from(content);
+      const entry = { path, usage: "config" as const, bytes: bytes.length, digest: sha256Hex(bytes) };
+      if (existing) Object.assign(existing, entry);
+      else source.files.push(entry);
+      const work = { source, request: { ...request, manifestDigest: digest(source) },
+        projectId: "project", revision: 1, policyVersion: "v1", pinned };
+      await writeFile(join(input, path), bytes);
+      try {
+        return await compile(work, input, join(root, "build-" + ++attempt), signal);
+      } catch (error) {
+        if (error instanceof BuildDiagnosticsError) {
+          expect(Buffer.byteLength(JSON.stringify(error.envelope))).toBeLessThanOrEqual(4096);
+          expect(verifyDiagnostics(error.envelope, work).envelope).toEqual(error.envelope);
+          expect(DiagnosticSchema.parse(error.detail)).toMatchObject({ kind: "bundle",
+            diagnostics: expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining("SCHEMA_INVALID") })]) });
+          expect(JSON.stringify(error.envelope)).not.toMatch(/Users|privateFixture|hiddenValue|node_modules/);
+        }
+        throw error;
+      } finally {
+        if (original) await writeFile(join(input, path), original);
+        else await rm(join(input, path));
+      }
+    }
+    for (const [file, content, expected] of [
+      ["src/config.json", '{"schemaVersion": 1,', "Invalid JSON syntax"],
+      ["src/assets.manifest.json", '{"slots":"/Users/privateFixture/hiddenValue"}', "slots: Expected array"],
+      ["src/editable-document.json", '{"schemaVersion":"hiddenValue"}', "schemaVersion: Expected 1"],
+      ["voxa.project.json", '{"version":1}', "entry: Required string"],
+      ["voxa-play.json", '{"viewportMode":"hiddenValue"}', "viewportMode: Expected one of"],
+      ["src/voxa-play.json", "{}", "minViewport: Required object"],
+      ["src/voxa-play.json", "null", "$: Expected object"],
+      ["src/voxa-play.json", '{"viewportMode":', "Invalid JSON syntax"],
+      ["src/voxa-play.json", '{"viewportMode":1,}', "Invalid JSON syntax"],
+    ] as const) {
+      await expect(build(file, content), file + " " + expected).rejects.toMatchObject({
+        envelope: { detail: { kind: "schema", diagnostics: expect.arrayContaining([
+          expect.objectContaining({ file, code: "SCHEMA_INVALID", message: expect.stringContaining(expected) }),
+        ]) } },
+      });
+    }
+    await expect(build("voxa.project.json", JSON.stringify({
+      version: 1, entry: "src/main.ts", dependencies: { example: "a".repeat(64) },
+    }))).rejects.toThrow("LOCK_MISMATCH");
+    await expect(build("src/config.json", "{}", ["src/config.json"])).rejects.toThrow("OFFICIAL_BUILD_FAILED");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+it("requires matching schema evidence and rejects infrastructure failures, pins and forged report fields", () => {
+  const file = "src/config.json";
+  const input = { ...context, pinned: [] };
+  const issues = [{ severity: "error" as const, code: "JSON_INVALID", file, message: "/Users/private/raw" }];
+  const group = { code: "VALIDATION_ERROR" as const, message: "private", issues, retryable: false };
+  const invalid = new Map([[file, [{ path: "$", code: "invalid_json", message: "Invalid JSON syntax" }]]]);
+  const failure = { ...receipt, diagnostics: [group] };
+  const refused = { code: "OFFICIAL_BUILD_FAILED" };
+  expect(officialFailure(failure, input)).toEqual(refused);
+  expect(officialFailure(failure, { ...input, pinned: [file] }, invalid)).toEqual(refused);
+  for (const extra of [{ oomKilled: true }, { signal: "SIGTERM" }, { exitCode: 125 }, { code: "CRASH" as const },
+    { issues: [...issues, { ...issues[0]!, code: "SECURITY_ERROR" }] }])
+    expect(officialFailure({ ...receipt, diagnostics: [{ ...group, ...extra }] }, input, invalid)).toEqual(refused);
+  const report = officialFailure(failure, input, invalid);
+  if (report.code !== "BUILD_DIAGNOSTICS") throw Error("Missing JSON diagnostics");
+  expect(JSON.stringify(report)).not.toContain("private");
+  expect(verifyDiagnostics(report, input).envelope).toEqual(report);
+  expect(() => verifyDiagnostics(report, { ...input, pinned: [file] })).toThrow("INVALID_OUTPUT");
+  for (const patch of [{ file: "src/main.ts" }, { file: "src/missing.json" }, { file: "studio.lock" }, { line: 2 },
+    { code: "BUNDLE_ERROR" }, { message: "a: secret=leak (invalid_type)" }, { message: "name: /private/foo (invalid_type)" }]) {
+    expect(() => verifyDiagnostics({ ...report, detail: { kind: "schema",
+      diagnostics: [{ ...report.detail.diagnostics[0], ...patch }] } }, input)).toThrow("INVALID_OUTPUT");
+  }
+});
