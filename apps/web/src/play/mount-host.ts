@@ -356,6 +356,7 @@ export function mountPlayHostDocument(
         entryPath,
         config: origins,
         loading: "eager",
+        locale: doc.documentElement?.lang || "en-US",
       });
       const iframe = doc.createElement("iframe");
       iframe.className = "voxa-mount-frame";
@@ -540,8 +541,10 @@ export function createBrowserIframeMountFactory(
       iframe.addEventListener("error", onIframeError);
 
       const target = new URL(mountUrl, options.portalOrigin);
+      const activeLang = options.doc.documentElement?.lang?.startsWith("zh") ? "zh-CN" : "en";
       target.search = new URLSearchParams({
         ...Object.fromEntries(target.searchParams),
+        lang: activeLang,
         mountId: identity.mountId, generation: String(identity.generation),
         artifactDigest: identity.artifactDigest, challenge: config.challenge,
       }).toString();

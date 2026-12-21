@@ -1099,7 +1099,7 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
         expect(audit.iframeAttrs.loading).toBe("eager");
         expect(audit.iframeAttrs.sandbox).toBe("allow-scripts allow-same-origin");
         expect(audit.iframeAttrs.referrerpolicy).toBe("no-referrer");
-        expect(audit.iframeAttrs.src).toBe(`${c.sandboxOrigin}/index.html`);
+        expect(audit.iframeAttrs.src).toBe(`${c.sandboxOrigin}/index.html?lang=en`);
         expect(audit.crossOriginBlocked).toBe(true);
         expect(audit.minTouchWidth, JSON.stringify(audit.interactiveControls)).toBeGreaterThanOrEqual(44);
         expect(audit.minTouchHeight, JSON.stringify(audit.interactiveControls)).toBeGreaterThanOrEqual(44);

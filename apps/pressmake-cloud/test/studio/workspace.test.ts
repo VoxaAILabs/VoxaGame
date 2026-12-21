@@ -7,7 +7,7 @@ import { studioStarts } from "@pressmake/cloud-contract/fixtures/web-studio-fixt
 import { createTestCloudHarness } from "../../src/test-harness/in-memory-bindings.js";
 import { sha256Hex } from "../../src/auth/pkce.js";
 import { resolveCloudConfig } from "../../src/env.js";
-import { beginSubmission, claim, commit, handleCreatePortal, heartbeat, openAccount, reconcile, reserve, restoreInputs } from "../../src/studio/index.js";
+import { beginSubmission, claim, commit, handleCreatePortal, heartbeat, openAccount, reconcile, reserve, restoreInputs, sealCatalogSource } from "../../src/studio/index.js";
 import { api, context, data, harness, owner, portal, queued, sealed, source, template, viewer } from "./harness.js";
 
 let h: Awaited<ReturnType<typeof harness>>;
@@ -197,4 +197,18 @@ it("rejects replacement, cross-project references and oversized message bodies i
   expect(() => write(j.jobId, "changed", j.jobId + ":turn")).toThrow(/append-only/);
   expect(() => write(other.jobId, "cross", "cross")).toThrow(/FOREIGN KEY/);
   expect(() => write(j.jobId, "\u{1f680}".repeat(4097), "oversized")).toThrow(/CHECK constraint/);
+});
+
+it("assigns canonical English titles when starting official templates with an empty prompt", async () => {
+  const src = await source();
+  const skyport = {
+    ...studioStarts[1],
+    commandId: "tpl-brasswind",
+    templateId: "brasswind-skyport",
+    prompt: "",
+  };
+  await sealCatalogSource(context(h), skyport, src);
+  const job = await queued(h, skyport);
+  const row = h.db.sqlite.prepare("SELECT title FROM studio_projects WHERE project_id=?").get(job.projectId);
+  expect(row?.title).toBe("Brasswind Skyport");
 });

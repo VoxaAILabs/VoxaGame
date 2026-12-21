@@ -3,11 +3,14 @@ import { createTestCloudHarness } from "../../src/test-harness/in-memory-binding
 import { renderShell, shellLocale, shellScript } from "../../src/web/shell.js";
 import { seed } from "../play/seed.js";
 const base = "https://play.bigsmart.cc";
-it("chooses one language and renders exactly one active destination without a cached balance", () => {
+it("chooses one language with English-first default and renders exactly one active destination without a cached balance", () => {
   const headers = { "accept-language": "en;q=0.4,zh-Hans;q=0.9" };
-  expect(shellLocale(new Request(base, { headers }))).toBe("zh-CN");
+  expect(shellLocale(new Request(base, { headers }))).toBe("en-US");
+  expect(shellLocale(new Request(base + "/play", { headers }))).toBe("en-US");
+  expect(shellLocale(new Request(base, { headers: { ...headers, cookie: "vg_lang=zh-CN" } }))).toBe("zh-CN");
   expect(shellLocale(new Request(base, { headers: { ...headers, cookie: "vg_lang=en-US" } }))).toBe("en-US");
   expect(shellLocale(new Request(base + "?lang=zh", { headers: { cookie: "vg_lang=en-US" } }))).toBe("zh-CN");
+  expect(shellLocale(new Request(base + "?lang=en", { headers: { cookie: "vg_lang=zh-CN" } }))).toBe("en-US");
   for (const page of ["play", "community", "create"] as const) {
     const bar = renderShell(page, "zh-CN");
     expect(bar.match(/aria-current="page"/g)).toHaveLength(1);
@@ -74,6 +77,11 @@ it("loads shared navigation styles before the body and keeps gallery translation
       expect(html.includes("/assets/gallery-en-v1.js")).toBe(path === "/");
     }
     expect(await (await h.fetch(base + "/?lang=zh")).text()).not.toContain("/assets/gallery-en-v1.js");
+    const defaultHomeHtml = await (await h.fetch(base + "/", { headers: { "accept-language": "zh-CN,zh;q=0.9" } })).text();
+    expect(defaultHomeHtml).toContain('<html lang="en-US">');
+    expect(defaultHomeHtml).toContain("<title>VoxaGame — Community</title>");
+    expect(defaultHomeHtml).not.toContain("社区画廊");
+    expect(defaultHomeHtml).not.toContain("搜索作品或创作者");
     expect(await (await h.fetch(base + "/g/" + id + "?embed=1")).text()).not.toContain('rel="stylesheet"');
     const client = await (await h.fetch(base + "/assets/portal-client.js?v=4")).text();
     expect(client).not.toContain("Search games or creators");
@@ -81,6 +89,7 @@ it("loads shared navigation styles before the body and keeps gallery translation
       ["/assets/vg-shell-v2.css", "text/css", ".vg-nav{"],
       ["/assets/portal-play-v1.css", "text/css", ".pm-cinema-stage"],
       ["/assets/gallery-en-v1.js", "text/javascript", "Search games or creators"],
+      ["/assets/embed-locale-v1.js", "text/javascript", "pressmake:set-locale"],
     ] as const) {
       const response = await h.fetch(base + path);
       expect(response.status).toBe(200);

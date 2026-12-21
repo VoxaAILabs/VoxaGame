@@ -1040,9 +1040,15 @@ describe("@pressmake/cloud-contract Phase 1.5 gallery, engagement & desktop embe
     expect(coverHeaders["x-content-type-options"]).toBe("nosniff");
     expect(coverHeaders["x-robots-tag"]).toBe("noindex, nofollow");
 
-    // 6. Embed iframe attributes stay locked to strict sandbox tokens
+    // 6. Embed iframe attributes stay locked to strict sandbox tokens and propagate optional locale
     expect(buildPortalEmbedPlayUrl(SAMPLE_RELEASE_ID)).toBe(
       `https://play.bigsmart.cc/g/${SAMPLE_RELEASE_ID}?embed=1`,
+    );
+    expect(buildPortalEmbedPlayUrl(SAMPLE_RELEASE_ID, undefined, "en-US")).toBe(
+      `https://play.bigsmart.cc/g/${SAMPLE_RELEASE_ID}?embed=1&lang=en`,
+    );
+    expect(buildPortalEmbedPlayUrl(SAMPLE_RELEASE_ID, undefined, "zh-CN")).toBe(
+      `https://play.bigsmart.cc/g/${SAMPLE_RELEASE_ID}?embed=1&lang=zh-CN`,
     );
     const embedIframe = buildPortalEmbedIframeAttributes({
       releaseId: SAMPLE_RELEASE_ID,
@@ -1051,6 +1057,27 @@ describe("@pressmake/cloud-contract Phase 1.5 gallery, engagement & desktop embe
     expect(embedIframe.src).toBe(`https://play.bigsmart.cc/g/${SAMPLE_RELEASE_ID}?embed=1`);
     expect(embedIframe.sandbox).toBe(GAME_IFRAME_SANDBOX_VALUE);
     expect(embedIframe.referrerpolicy).toBe("no-referrer");
+    expect(
+      buildPortalEmbedIframeAttributes({
+        releaseId: SAMPLE_RELEASE_ID,
+        title: "Sunlit Cove",
+        locale: "en-US",
+      }).src,
+    ).toBe(`https://play.bigsmart.cc/g/${SAMPLE_RELEASE_ID}?embed=1&lang=en`);
+    expect(
+      buildGameIframeAttributes({
+        releaseId: SAMPLE_RELEASE_ID,
+        title: "Sunlit Cove",
+        locale: "en-US",
+      }).src,
+    ).toBe(`https://g-${SAMPLE_RELEASE_ID}.bigsmart.cc/index.html?lang=en`);
+    expect(
+      buildGameIframeAttributes({
+        releaseId: SAMPLE_RELEASE_ID,
+        title: "Sunlit Cove",
+        locale: "zh-CN",
+      }).src,
+    ).toBe(`https://g-${SAMPLE_RELEASE_ID}.bigsmart.cc/index.html?lang=zh-CN`);
 
     // 7. Desktop Workbench CSP sources & Electron URL guards
     expect(buildSandboxCspWildcardOrigin()).toBe("https://*.bigsmart.cc");
@@ -1077,13 +1104,22 @@ describe("@pressmake/cloud-contract Phase 1.5 gallery, engagement & desktop embe
 
     // Frame navigation allowlist
     expect(isAllowedDesktopCloudFrameUrl(`https://play.bigsmart.cc/g/${SAMPLE_RELEASE_ID}?embed=1`)).toBe(true);
+    expect(isAllowedDesktopCloudFrameUrl(`https://play.bigsmart.cc/g/${SAMPLE_RELEASE_ID}?embed=1&lang=en`)).toBe(true);
+    expect(isAllowedDesktopCloudFrameUrl(`https://play.bigsmart.cc/g/${SAMPLE_RELEASE_ID}?embed=1&lang=zh-CN`)).toBe(true);
+    expect(isAllowedDesktopCloudFrameUrl(`https://play.bigsmart.cc/g/${SAMPLE_RELEASE_ID}?embed=1&lang=evil`)).toBe(false);
     expect(isAllowedDesktopCloudFrameUrl(`https://g-${SAMPLE_RELEASE_ID}.bigsmart.cc/index.html`)).toBe(true);
+    expect(isAllowedDesktopCloudFrameUrl(`https://g-${SAMPLE_RELEASE_ID}.bigsmart.cc/index.html?lang=en`)).toBe(true);
     expect(isAllowedDesktopCloudFrameUrl(`https://play.bigsmart.cc/g/${SAMPLE_RELEASE_ID}`)).toBe(false);
     expect(isAllowedDesktopCloudFrameUrl("https://play.bigsmart.cc/")).toBe(false);
     expect(isAllowedDesktopCloudFrameUrl("https://play.bigsmart.cc/auth/desktop")).toBe(false);
     expect(isAllowedDesktopCloudFrameUrl(`https://g-${SAMPLE_RELEASE_ID}.bigsmart.cc/api/v1/feed`)).toBe(false);
     expect(isAllowedDesktopCloudFrameUrl("https://evil.bigsmart.cc/index.html")).toBe(false);
     expect(isAllowedDesktopCloudFrameUrl("https://evil.com/phish")).toBe(false);
+
+    // Embed locale relay script is strictly scoped to portal origin script requests
+    expect(isAllowedDesktopCloudSubresourceUrl("https://play.bigsmart.cc/assets/embed-locale-v1.js", "script")).toBe(true);
+    expect(isAllowedDesktopCloudSubresourceUrl("https://play.bigsmart.cc/assets/embed-locale-v1.js?x=1", "script")).toBe(false);
+    expect(isAllowedDesktopCloudSubresourceUrl("https://play.bigsmart.cc/assets/portal-client.js", "script")).toBe(false);
 
     // Cover & subresource allowlist
     expect(

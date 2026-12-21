@@ -1308,6 +1308,10 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
     expect(isAllowedDesktopCloudSubresourceUrl(`https://play.bigsmart.cc/cdn/covers/${id}.png`, "image", prodOrigins)).toBe(true);
     expect(isAllowedDesktopCloudSubresourceUrl(`https://play.bigsmart.cc/cdn/covers/${id}.webp`, "image", prodOrigins)).toBe(true);
     expect(isAllowedDesktopCloudSubresourceUrl(`https://play.bigsmart.cc/g/${id}?embed=1`, "subFrame", prodOrigins)).toBe(true);
+    expect(isAllowedDesktopCloudSubresourceUrl(`https://play.bigsmart.cc/g/${id}?embed=1&lang=en`, "subFrame", prodOrigins)).toBe(true);
+    expect(isAllowedDesktopCloudSubresourceUrl(`https://play.bigsmart.cc/g/${id}?embed=1&lang=zh-CN`, "subFrame", prodOrigins)).toBe(true);
+    expect(isAllowedDesktopCloudSubresourceUrl(`https://play.bigsmart.cc/g/${id}?embed=1&lang=evil`, "subFrame", prodOrigins)).toBe(false);
+    expect(isAllowedDesktopCloudSubresourceUrl("https://play.bigsmart.cc/assets/embed-locale-v1.js", "script", prodOrigins)).toBe(true);
     expect(isAllowedDesktopCloudSubresourceUrl("https://play.bigsmart.cc/assets/portal-client.js", "script", prodOrigins)).toBe(false);
     expect(isAllowedDesktopCloudSubresourceUrl(`https://g-${id}.bigsmart.cc/index.html`, "subFrame", prodOrigins)).toBe(true);
     expect(isAllowedDesktopCloudSubresourceUrl(`https://g-${id}.bigsmart.cc/assets/main.js`, "script", prodOrigins)).toBe(true);
@@ -1336,6 +1340,12 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
     const requestAllowed = (url: string, initiatorOrigin: string, resourceType = "subFrame", method = "GET") =>
       isAllowedDesktopCloudRequest({ url, initiatorOrigin, resourceType, method, workbenchOrigin: WORKBENCH_ORIGIN, config: prodOrigins });
     expect(requestAllowed(embed, WORKBENCH_ORIGIN)).toBe(true);
+    expect(requestAllowed(`${embed}&lang=en`, WORKBENCH_ORIGIN)).toBe(true);
+    expect(requestAllowed(`${embed}&lang=zh-CN`, WORKBENCH_ORIGIN)).toBe(true);
+    expect(requestAllowed(`${embed}&lang=evil`, WORKBENCH_ORIGIN)).toBe(false);
+    expect(requestAllowed(`${portal}/assets/embed-locale-v1.js`, portal, "script")).toBe(true);
+    expect(requestAllowed(`${portal}/assets/embed-locale-v1.js`, sandbox, "script")).toBe(false);
+    expect(requestAllowed(`${sandbox}/index.html?lang=en`, portal)).toBe(true);
     expect(requestAllowed(`${sandbox}/index.html`, portal)).toBe(true);
     expect(requestAllowed(`${sandbox}/data.json`, sandbox, "xhr")).toBe(true);
     expect(requestAllowed(`${sandbox}/data.json`, sandbox, "xhr", "POST")).toBe(false);

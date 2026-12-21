@@ -15,6 +15,7 @@ import {
   WEB_STUDIO_ROUTES,
   CLOUD_API_ROUTES,
   CLOUD_LIMITS,
+  PORTAL_EMBED_LOCALE_SCRIPT_PATH,
   buildGameIframeAttributes,
   buildPlayResponseHeaders,
   buildPortalCoverResponseHeaders,
@@ -41,7 +42,7 @@ import {
   type CloudD1Repo,
 } from "../storage/d1-repo.js";
 import type { CloudR2Store } from "../storage/r2-store.js";
-import { GALLERY_EN_JS, PORTAL_CLIENT_JS } from "../web/portal-client.js";
+import { EMBED_LOCALE_JS, GALLERY_EN_JS, PORTAL_CLIENT_JS } from "../web/portal-client.js";
 import {
   cinemaCss,
   cinemaCssPath,
@@ -57,6 +58,7 @@ const portalAssets = new Map([
   [shellCssPath, shellCss],
   [cinemaCssPath, cinemaCss],
   ["/assets/gallery-en-v1.js", GALLERY_EN_JS],
+  [PORTAL_EMBED_LOCALE_SCRIPT_PATH, EMBED_LOCALE_JS],
 ]);
 
 const COVER_ROUTE_RE = /^\/cdn\/covers\/([a-z0-9]{12,32})\.(png|jpg|webp)$/;
@@ -332,7 +334,10 @@ export async function handlePortalRequest(params: {
   }
 
   // Fallback 404 HTML
-  const notFoundHtml = renderReleaseUnavailableHtml({ status: "not_found" });
+  const notFoundHtml = renderReleaseUnavailableHtml({
+    status: "not_found",
+    english: shellLocale(request) === "en-US",
+  });
   const headers = buildPortalResponseHeaders({ noindex: true, cacheControl: "no-store" });
   return new Response(method === "HEAD" ? null : notFoundHtml, { status: 404, headers });
 }
@@ -349,8 +354,10 @@ async function handlePlayShellPage(params: {
   readonly now: Date;
 }): Promise<Response> {
   const { request, method, releaseId, isEmbed, env, config, deps, repo, now } = params;
+  const locale = shellLocale(request);
+  const english = locale === "en-US";
   if (!isValidReleaseId(releaseId)) {
-    const html = renderReleaseUnavailableHtml({ status: "not_found", embed: isEmbed });
+    const html = renderReleaseUnavailableHtml({ status: "not_found", embed: isEmbed, english });
     return new Response(method === "HEAD" ? null : html, {
       status: 404,
       headers: buildPortalResponseHeaders({
@@ -363,7 +370,7 @@ async function handlePlayShellPage(params: {
 
   const row = await repo.getReleaseWithAuthor(releaseId);
   if (!row || row.status === "unpublished_by_author") {
-    const html = renderReleaseUnavailableHtml({ status: "not_found", releaseId, embed: isEmbed });
+    const html = renderReleaseUnavailableHtml({ status: "not_found", releaseId, embed: isEmbed, english });
     return new Response(method === "HEAD" ? null : html, {
       status: 404,
       headers: buildPortalResponseHeaders({
@@ -378,6 +385,7 @@ async function handlePlayShellPage(params: {
       status: "hidden_under_review",
       releaseId,
       embed: isEmbed,
+      english,
     });
     return new Response(method === "HEAD" ? null : html, {
       status: 423,
@@ -389,7 +397,7 @@ async function handlePlayShellPage(params: {
     });
   }
   if (row.status === "taken_down") {
-    const html = renderReleaseUnavailableHtml({ status: "taken_down", releaseId, embed: isEmbed });
+    const html = renderReleaseUnavailableHtml({ status: "taken_down", releaseId, embed: isEmbed, english });
     return new Response(method === "HEAD" ? null : html, {
       status: 451,
       headers: buildPortalResponseHeaders({
@@ -406,11 +414,12 @@ async function handlePlayShellPage(params: {
     title: row.title,
     entryPath: row.entry,
     config: config.origins,
+    locale,
   });
 
   if (isEmbed) {
     const release = mapReleaseRowToPublished(row, config.origins);
-    const html = renderPlayEmbedHtml({ release, iframe });
+    const html = renderPlayEmbedHtml({ release, iframe, locale });
     const headers = buildPortalResponseHeaders({
       sandboxOrigin,
       allowDesktopEmbed: true,
@@ -443,7 +452,7 @@ async function handlePlayShellPage(params: {
   const html = renderPlayShellHtml({
     release,
     activeVersionCount,
-    english: shellLocale(request) === "en-US",
+    english,
     canonicalUrl: buildPortalPlayUrl(release.releaseId, config.origins),
     iframe,
     noindex,
@@ -473,8 +482,10 @@ async function handleProjectPlayShellPage(params: {
   readonly now: Date;
 }): Promise<Response> {
   const { request, method, rawSlug, isEmbed, env, config, deps, repo, now } = params;
+  const locale = shellLocale(request);
+  const english = locale === "en-US";
   if (!rawSlug || rawSlug.includes("/")) {
-    const html = renderReleaseUnavailableHtml({ status: "not_found", embed: isEmbed });
+    const html = renderReleaseUnavailableHtml({ status: "not_found", embed: isEmbed, english });
     return new Response(method === "HEAD" ? null : html, {
       status: 404,
       headers: buildPortalResponseHeaders({
@@ -487,7 +498,7 @@ async function handleProjectPlayShellPage(params: {
 
   const slugCheck = validateProjectSlugParam(rawSlug);
   if (!slugCheck.ok) {
-    const html = renderReleaseUnavailableHtml({ status: "not_found", embed: isEmbed });
+    const html = renderReleaseUnavailableHtml({ status: "not_found", embed: isEmbed, english });
     return new Response(method === "HEAD" ? null : html, {
       status: 404,
       headers: buildPortalResponseHeaders({
@@ -500,7 +511,7 @@ async function handleProjectPlayShellPage(params: {
 
   const resolved = await repo.resolveProjectBySlug(slugCheck.value);
   if (!resolved) {
-    const html = renderReleaseUnavailableHtml({ status: "not_found", embed: isEmbed });
+    const html = renderReleaseUnavailableHtml({ status: "not_found", embed: isEmbed, english });
     return new Response(method === "HEAD" ? null : html, {
       status: 404,
       headers: buildPortalResponseHeaders({
@@ -527,6 +538,7 @@ async function handleProjectPlayShellPage(params: {
     const html = renderReleaseUnavailableHtml({
       status: unavailableStatus,
       embed: isEmbed,
+      english,
     });
     return new Response(method === "HEAD" ? null : html, {
       status: access.httpStatus,
@@ -544,11 +556,12 @@ async function handleProjectPlayShellPage(params: {
     title: row.title,
     entryPath: row.entry,
     config: config.origins,
+    locale,
   });
 
   if (isEmbed) {
     const release = mapReleaseRowToPublished(row, config.origins);
-    const html = renderPlayEmbedHtml({ release, iframe });
+    const html = renderPlayEmbedHtml({ release, iframe, locale });
     const headers = buildPortalResponseHeaders({
       sandboxOrigin,
       allowDesktopEmbed: true,
@@ -581,7 +594,7 @@ async function handleProjectPlayShellPage(params: {
   const html = renderPlayShellHtml({
     release,
     activeVersionCount,
-    english: shellLocale(request) === "en-US",
+    english,
     project: projectPointer,
     canonicalUrl: buildPortalProjectUrl(project.slug, config.origins),
     iframe,

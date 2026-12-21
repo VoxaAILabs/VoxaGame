@@ -442,7 +442,22 @@ it("returns escaped SSR metadata, a detached manifest and one exact same-origin 
   const markup = await mount.text();
   expect(markup.match(/<iframe/g)).toHaveLength(1);
   expect(markup).toContain('sandbox="allow-scripts allow-same-origin"');
+  expect(markup).toContain('data-src="' + origin + '/index.html?lang=en"');
   expect(markup).toContain('src="/api/v1/play/mount.js"');
+  const { ticket, candidateId, projectIdentity, deviceProfile } = first.cards[0]!;
+  const zhParams = new URLSearchParams({
+    profile: deviceProfile,
+    batchId: first.batchId,
+    ticket,
+    candidateId,
+    projectIdentity,
+    lang: "zh-CN",
+  });
+  const zhMount = await h.fetch(portal + "/play/mount/" + id + "?" + zhParams.toString(), {
+    headers: { cookie: "__Host-pm_play=test" },
+  });
+  expect(zhMount.status).toBe(200);
+  expect(await zhMount.text()).toContain('data-src="' + origin + '/index.html?lang=zh-CN"');
   const script = await (await h.fetch(api + "/mount.js")).text();
   const child = { postMessage: vi.fn() };
   const parent = { postMessage: vi.fn() };

@@ -34,7 +34,7 @@ import {
   createTestCloudHarness,
   type TestCloudHarness,
 } from "./test-harness/in-memory-bindings.js";
-import { PORTAL_CLIENT_JS } from "./web/portal-client.js";
+import { EMBED_LOCALE_JS, PORTAL_CLIENT_JS } from "./web/portal-client.js";
 
 const PORTAL = "https://play.bigsmart.cc";
 
@@ -2099,15 +2099,17 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
       "https://avatars.githubusercontent.com",
     );
     const galleryHtml = await galleryResp.text();
-    expect(galleryHtml).toContain("最新");
-    expect(galleryHtml).toContain("最多浏览");
-    expect(galleryHtml).toContain("最多点赞");
-    expect(galleryHtml).toContain("全部时间");
-    expect(galleryHtml).toContain("本周");
-    expect(galleryHtml).toContain("本月");
-    expect(galleryHtml).toContain("全部类型");
-    expect(galleryHtml).toContain("搜索作品或创作者");
-    expect(galleryHtml).toContain("登录");
+    expect(galleryHtml).toContain('<html lang="en-US">');
+    expect(galleryHtml).toContain("<title>VoxaGame — Community</title>");
+    expect(galleryHtml).toContain("Latest");
+    expect(galleryHtml).toContain("Most viewed");
+    expect(galleryHtml).toContain("Most liked");
+    expect(galleryHtml).toContain("All time");
+    expect(galleryHtml).toContain("This week");
+    expect(galleryHtml).toContain("This month");
+    expect(galleryHtml).toContain("All types");
+    expect(galleryHtml).toContain("Search games or creators");
+    expect(galleryHtml).toContain("Sign in");
     expect(galleryHtml).toContain("grid-template-columns:repeat(4,minmax(0,1fr))");
     expect(galleryHtml).toContain("--c-bg:#0B0C0F");
     expect(galleryHtml).toContain("pm-art-hover");
@@ -2121,6 +2123,14 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
     // Zero inline scripts
     expect(galleryHtml.match(/<script\b(?![^>]*\bsrc=)/gi)).toBeNull();
 
+    // Explicit ?lang=zh preserves localized Chinese gallery chrome
+    const zhGalleryHtml = await (await h.fetch(`${PORTAL}/?lang=zh`)).text();
+    expect(zhGalleryHtml).toContain('<html lang="zh-CN">');
+    expect(zhGalleryHtml).toContain("<title>VoxaGame — 社区画廊</title>");
+    expect(zhGalleryHtml).toContain("最新");
+    expect(zhGalleryHtml).toContain("最多浏览");
+    expect(zhGalleryHtml).toContain("搜索作品或创作者");
+
     const mineWebAnon = await h.fetch(`${PORTAL}/?mine=1`);
     expect(mineWebAnon.status).toBe(200);
     const mineWebAnonHtml = await mineWebAnon.text();
@@ -2132,15 +2142,23 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
     });
     expect(mineWebAuthed.status).toBe(200);
     const mineWebAuthedHtml = await mineWebAuthed.text();
+    expect(mineWebAuthedHtml).toContain("<title>My Releases — VoxaGame</title>");
     expect(mineWebAuthedHtml).toContain("Alice Private Prototype");
     expect(mineWebAuthedHtml).toContain("Neon Sky Dash");
     expect(mineWebAuthedHtml).not.toContain("Orbital Drift 3D");
     expect(mineWebAuthedHtml).toContain('id="pm-acct-pop"');
-    expect(mineWebAuthedHtml).toContain("我的发布");
-    expect(mineWebAuthedHtml).toContain("全部社区作品");
-    expect(mineWebAuthedHtml).toContain("退出登录");
-    expect(mineWebAuthedHtml).toContain("仅看我的发布");
+    expect(mineWebAuthedHtml).toContain("My releases");
+    expect(mineWebAuthedHtml).toContain("All games");
+    expect(mineWebAuthedHtml).toContain("Sign out");
     expect(mineWebAuthedHtml).not.toContain("#7c3aed");
+
+    const mineZhAuthedHtml = await (await h.fetch(`${PORTAL}/?mine=1&lang=zh`, {
+      headers: { cookie: alice.webCookie },
+    })).text();
+    expect(mineZhAuthedHtml).toContain("我的发布");
+    expect(mineZhAuthedHtml).toContain("全部社区作品");
+    expect(mineZhAuthedHtml).toContain("退出登录");
+    expect(mineZhAuthedHtml).toContain("仅看我的发布");
   });
 
   it("enforces atomic idempotent like/unlike, 30-min anti-spam view deduplication, salted hashes, and engagement rate limits", async () => {
@@ -2395,8 +2413,10 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
     expect(unlistedCover.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
     expect(unlistedCover.headers.get("x-robots-tag")).toBe("noindex, nofollow");
 
-    // 2. `/g/:id?embed=1` renders chromeless embed shell with `frame-ancestors pressmake:`, NO X-Frame-Options, and noindex
-    const embedResp = await h.fetch(`${PORTAL}/g/${pubGame.releaseId}?embed=1`);
+    // 2. `/g/:id?embed=1` renders chromeless embed shell with `frame-ancestors pressmake:`, NO X-Frame-Options, noindex, and English-first game ?lang=en
+    const embedResp = await h.fetch(`${PORTAL}/g/${pubGame.releaseId}?embed=1`, {
+      headers: { "accept-language": "zh-CN,zh;q=0.9" },
+    });
     expect(embedResp.status).toBe(200);
     expect(embedResp.headers.get("x-frame-options")).toBeNull();
     expect(embedResp.headers.get("x-robots-tag")).toBe("noindex, nofollow");
@@ -2407,11 +2427,60 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
     expect(embedCsp).toContain(`frame-src ${pubGame.sandboxOrigin}`);
     expect(embedCsp).not.toContain("challenges.cloudflare.com");
     const embedHtml = await embedResp.text();
+    expect(embedHtml).toContain('<html lang="en-US">');
     expect(embedHtml).toContain('id="pm-embed-iframe"');
-    expect(embedHtml).toContain(`src="${pubGame.sandboxOrigin}/index.html"`);
+    expect(embedHtml).toContain(`src="${pubGame.sandboxOrigin}/index.html?lang=en"`);
     expect(embedHtml).toContain('sandbox="allow-scripts allow-same-origin"');
+    expect(embedHtml).toContain('<script src="/assets/embed-locale-v1.js" defer></script>');
     expect(embedHtml).not.toContain("pm-nav");
-    expect(embedHtml.match(/<script\b/gi)).toBeNull();
+    expect(embedHtml.match(/<script\b(?![^>]*\bsrc=)/gi)).toBeNull();
+
+    // Explicit `&lang=zh-CN` on desktop embed propagates `?lang=zh-CN` to inner sandbox iframe
+    const zhEmbedResp = await h.fetch(`${PORTAL}/g/${pubGame.releaseId}?embed=1&lang=zh-CN`);
+    expect(zhEmbedResp.status).toBe(200);
+    expect(zhEmbedResp.headers.get("x-frame-options")).toBeNull();
+    const zhEmbedHtml = await zhEmbedResp.text();
+    expect(zhEmbedHtml).toContain('<html lang="zh-CN">');
+    expect(zhEmbedHtml).toContain(`src="${pubGame.sandboxOrigin}/index.html?lang=zh-CN"`);
+
+    // 2b. Embed locale relay strictly forwards parent pressmake:set-locale messages to sandbox origin
+    const embedChild = { postMessage: vi.fn() };
+    const embedFrame = Object.assign(new EventTarget(), {
+      src: `${pubGame.sandboxOrigin}/index.html?lang=en`,
+      contentWindow: embedChild,
+    });
+    const embedParent = {};
+    const embedDoc = {
+      documentElement: { lang: "en-US" },
+      getElementById: (id: string) => (id === "pm-embed-iframe" ? embedFrame : null),
+    };
+    const embedWin = Object.assign(new EventTarget(), {
+      parent: embedParent,
+      location: { search: "?embed=1&lang=en" },
+    });
+    runInNewContext(EMBED_LOCALE_JS, { document: embedDoc, window: embedWin, URL });
+    embedFrame.dispatchEvent(new Event("load"));
+    expect(embedChild.postMessage).toHaveBeenCalledWith(
+      { type: "pressmake:set-locale", locale: "en" },
+      pubGame.sandboxOrigin,
+    );
+    // Reject non-parent senders and unsupported locales
+    const foreignEv = Object.assign(new Event("message"), {
+      source: {},
+      data: { type: "pressmake:set-locale", locale: "zh-CN" },
+    });
+    embedWin.dispatchEvent(foreignEv);
+    expect(embedChild.postMessage).toHaveBeenCalledTimes(1);
+    const parentSwitchEv = Object.assign(new Event("message"), {
+      source: embedParent,
+      data: { type: "pressmake:set-locale", locale: "zh-CN" },
+    });
+    embedWin.dispatchEvent(parentSwitchEv);
+    expect(embedChild.postMessage).toHaveBeenLastCalledWith(
+      { type: "pressmake:set-locale", locale: "zh-CN" },
+      pubGame.sandboxOrigin,
+    );
+    expect(embedDoc.documentElement.lang).toBe("zh-CN");
 
     const playPath = `/g/${pubGame.releaseId}`;
     const signedInPlay = await h.fetch(`${PORTAL}${playPath}`, {
@@ -2545,7 +2614,7 @@ describe("external portal client", () => {
     click("[data-like-release-id]", likeB);
     expect(fetch).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(likeA.attrs.has("data-pending")).toBe(false));
-    expect(toast.textContent).toContain("请先登录");
+    expect(toast.textContent).toContain("Please sign in");
 
     fetch.mockResolvedValueOnce(Response.json({ ok: true, data: { liked: true, likeCount: 3 } }));
     click("[data-like-release-id]", likeB);
@@ -2562,7 +2631,7 @@ describe("external portal client", () => {
     expect(fetch).toHaveBeenCalledTimes(3);
     await vi.waitFor(() => expect(logout.disabled).toBe(false));
     expect(navigate).not.toHaveBeenCalled();
-    expect(toast.textContent).toContain("退出登录失败");
+    expect(toast.textContent).toContain("Could not sign out");
     fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
     click("[data-logout-btn]", logout);
     await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("/"));
@@ -2689,7 +2758,7 @@ describe("external portal client", () => {
       ["data-fullscreen-state", "idle"],
     ]);
     const stage = Object.assign(new EventTarget(), stageAttrs, { classList: stageClassList });
-    const fsLabel = { textContent: "全屏" };
+    const fsLabel = { textContent: "Fullscreen" };
     const fsBtnAttrs = makeAttrs([
       ["data-fullscreen-target", "pm-game-iframe"],
       ["aria-pressed", "false"],
@@ -2779,7 +2848,7 @@ describe("external portal client", () => {
     expect(stageClassList.contains("is-expanded")).toBe(true);
     expect(stageAttrs.map.get("data-fullscreen-state")).toBe("expanded");
     expect(fsBtnAttrs.map.get("aria-pressed")).toBe("true");
-    expect(fsLabel.textContent).toBe("退出全屏");
+    expect(fsLabel.textContent).toBe("Exit fullscreen");
     expect(exitBar.hidden).toBe(false);
     expect(docRoot.classList.contains("pm-fs-open")).toBe(true);
     expect(docBody.classList.contains("pm-fs-open")).toBe(true);
@@ -2794,7 +2863,7 @@ describe("external portal client", () => {
     expect(stageClassList.contains("is-expanded")).toBe(false);
     expect(stageAttrs.map.get("data-fullscreen-state")).toBe("idle");
     expect(fsBtnAttrs.map.get("aria-pressed")).toBe("false");
-    expect(fsLabel.textContent).toBe("全屏");
+    expect(fsLabel.textContent).toBe("Fullscreen");
     expect(exitBar.hidden).toBe(true);
     expect(docRoot.classList.contains("pm-fs-open")).toBe(false);
     expect(docBody.classList.contains("pm-fs-open")).toBe(false);
@@ -4146,10 +4215,20 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
       );
     }
 
-    // Play page shows Apple Craft Remix opt-in badge
-    const openPlayHtml = await (await h.fetch(`${PORTAL}/p/alice-open-3d`)).text();
+    // Play page shows English-first Remix opt-in badge and English iframe ?lang=en
+    const openPlayHtml = await (await h.fetch(`${PORTAL}/p/alice-open-3d`, {
+      headers: { "accept-language": "zh-CN,zh;q=0.9" },
+    })).text();
+    expect(openPlayHtml).toContain('<html lang="en-US">');
     expect(openPlayHtml).toContain('data-allow-remix="true"');
-    expect(openPlayHtml).toContain("可改编 · Remix");
+    expect(openPlayHtml).toContain("Remixable");
+    expect(openPlayHtml).toContain(`src="${openGame.sandboxOrigin}/index.html?lang=en"`);
+    expect(openPlayHtml).not.toContain("返回社区");
+    expect(openPlayHtml).not.toContain("全屏");
+    const zhOpenPlayHtml = await (await h.fetch(`${PORTAL}/p/alice-open-3d?lang=zh`)).text();
+    expect(zhOpenPlayHtml).toContain('<html lang="zh-CN">');
+    expect(zhOpenPlayHtml).toContain("可改编 · Remix");
+    expect(zhOpenPlayHtml).toContain(`src="${openGame.sandboxOrigin}/index.html?lang=zh-CN"`);
 
     // 3. GET /remix-bundle filters out .wasm/.hdr/.bin into omittedPaths and passes contract validator
     const bundleResp = await h.fetch(`${PORTAL}/api/v1/releases/${openGame.releaseId}/remix-bundle`, {
@@ -4279,14 +4358,18 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
       expect(sourceAfterRemix.data.release.remixCount).toBe(1);
     }
 
-    // Bob's play page displays escaped attribution bar "改编自 @handle · 原作名"
+    // Bob's play page displays escaped attribution bar in English by default and Chinese on ?lang=zh
     const bobPlayHtml = await (await h.fetch(`${PORTAL}/p/bob-turbo-remix`)).text();
     expect(bobPlayHtml).toContain('data-remix-attribution="true"');
     expect(bobPlayHtml).toContain(
-      `改编自 @${openGame.author.handle} · Alice&#39;s &lt;3D&gt; Sandbox`,
+      `Remixed from @${openGame.author.handle} · Alice&#39;s &lt;3D&gt; Sandbox`,
     );
     expect(bobPlayHtml).not.toContain("FORGED FAKE TITLE");
     expect(bobPlayHtml).not.toContain("forged-hacker");
+    const bobPlayZhHtml = await (await h.fetch(`${PORTAL}/p/bob-turbo-remix?lang=zh`)).text();
+    expect(bobPlayZhHtml).toContain(
+      `改编自 @${openGame.author.handle} · Alice&#39;s &lt;3D&gt; Sandbox`,
+    );
 
     // PATCH allowRemix toggle on lockedGame immediately enables and disables Remix
     const enableRemix = await h.fetch(`${PORTAL}/api/v1/releases/${lockedGame.releaseId}`, {

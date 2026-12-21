@@ -11,8 +11,7 @@ if (root) {
     document.documentElement.lang = /^zh(?:-|$)/i.test(
       (lang && /^(zh|en)(-|$)/i.test(lang) ? lang : null) ??
         pref ??
-        (create ? "zh" : navigator.languages.find((l) => /^(zh|en)(-|$)/i.test(l))) ??
-        "en",
+        (create ? "zh" : "en"),
     )
       ? "zh-CN"
       : "en-US";

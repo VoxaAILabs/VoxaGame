@@ -592,6 +592,7 @@ function startWorkbench(): void {
     backdrop: dom.cloudCommunityPlayerModal,
     bridge: desktop,
     t: (key, params) => settings.t(key, params),
+    getLocale: () => settings.getLocale(),
     formatQrSvgDataUrl,
     copyText: (text, label) => copyTextWithToast(text, label),
     openExternalUrl: (url) => {

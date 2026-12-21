@@ -16,11 +16,7 @@ export function shellLocale(request: Request): Locale {
   if (explicit || cookie) return (explicit ?? cookie)!;
   const create = parseCreatePath(url.pathname);
   if (create && create.kind !== "preview") return "zh-CN";
-  const choices = (request.headers.get("accept-language") ?? "").split(",").map((item) => {
-    const [tag, weight] = item.trim().split(/\s*;\s*q=/i);
-    return { locale: language(tag), q: Number(weight ?? 1) };
-  });
-  return choices.filter((x) => x.locale && x.q > 0 && x.q <= 1).sort((a, b) => b.q - a.q)[0]?.locale ?? "en-US";
+  return "en-US";
 }
 
 export const shellCssPath = "/assets/vg-shell-v2.css";

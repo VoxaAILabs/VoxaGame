@@ -6,11 +6,14 @@ import {
   isAllowedCloudProjectUrl,
   isAllowedCloudShareUrl,
   isAllowedDesktopCloudCoverUrl,
+  isAllowedDesktopCloudFrameUrl,
   isValidReleaseId,
+  normalizeCloudGameLocale,
   validateRemixBundleManifest,
   type CloudCommunityReleaseCard,
   type CloudDesktopImportRemixProjectResult,
   type CloudDesktopPortalOriginInfo,
+  type CloudGameRuntimeLocale,
   type CloudOriginConfigInput,
   type CloudRemixBundleManifest,
   type CloudRemixImportProgressEvent,
@@ -65,6 +68,7 @@ export interface CloudCommunityPlayerModalOptions {
   readonly backdrop: HTMLElement | null;
   readonly bridge: Partial<PressMakeCloudDesktopBridge>;
   readonly t: (key: I18nKey, params?: I18nParams) => string;
+  readonly getLocale?: () => string;
   readonly formatQrSvgDataUrl?: (svg: string) => string;
   readonly formatBytes?: (bytes: number) => string;
   readonly copyText?: (text: string, label: string) => Promise<void> | void;
@@ -880,6 +884,8 @@ export class CloudCommunityPlayerModal {
   private currentCard: CloudCommunityReleaseCard | null = null;
   private cachedOriginInfo: CloudDesktopPortalOriginInfo | null = null;
   private activeIframe: HTMLIFrameElement | null = null;
+  private activeEmbedOrigin: string | null = null;
+  private lastSentLocale: CloudGameRuntimeLocale | null = null;
   private loadingEl: HTMLElement | null = null;
   private stageEl: HTMLElement | null = null;
   private viewsValueEl: HTMLElement | null = null;
@@ -1082,12 +1088,36 @@ export class CloudCommunityPlayerModal {
     void this.opts.bridge.cloudCancelRemixImport?.({ remixOpId: this.activeRemixOpId }).catch(() => {});
   }
 
+  private resolveRuntimeLocale(locale?: string): CloudGameRuntimeLocale {
+    return normalizeCloudGameLocale(locale ?? this.opts.getLocale?.()) ?? "en";
+  }
+
+  /** Forwards the active Desktop locale to the embedded game shell without reloading the iframe. */
+  syncLocale(locale?: string): boolean {
+    const nextLocale = this.resolveRuntimeLocale(locale);
+    if (!this.opened || !this.activeIframe || !this.activeEmbedOrigin) return false;
+    if (nextLocale === this.lastSentLocale) return false;
+    const targetWindow = this.activeIframe.contentWindow;
+    if (!targetWindow || typeof targetWindow.postMessage !== "function") return false;
+    try {
+      targetWindow.postMessage(
+        { type: "pressmake:set-locale", locale: nextLocale },
+        this.activeEmbedOrigin,
+      );
+      this.lastSentLocale = nextLocale;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Re-renders static labels (e.g. after locale switch) without disrupting the active iframe. */
   render(): void {
     if (!this.opened || !this.currentCard) return;
     this.updateMetricsDom();
     if (this.qrPopoverEl) this.populateQrPopover(this.qrPopoverEl, this.currentCard);
     if (this.remixOpen) this.renderRemixPopover();
+    this.syncLocale();
   }
 
   dispose(): void {
@@ -1098,6 +1128,8 @@ export class CloudCommunityPlayerModal {
   }
 
   private teardownIframe(): void {
+    this.activeEmbedOrigin = null;
+    this.lastSentLocale = null;
     if (!this.activeIframe) return;
     const iframe = this.activeIframe;
     this.activeIframe = null;
@@ -1372,16 +1404,24 @@ export class CloudCommunityPlayerModal {
     if (!stage || !this.opened) return;
 
     try {
+      const originConfig: CloudOriginConfigInput = {
+        portalOrigin: originInfo.portalOrigin,
+        sandboxHostPattern: originInfo.sandboxHostPattern,
+        allowLocalhostHttp: originInfo.allowLocalhostHttp,
+      };
+      const locale = this.resolveRuntimeLocale();
       const attrs = buildPortalEmbedIframeAttributes({
         releaseId: card.releaseId,
         title: card.title,
-        config: {
-          portalOrigin: originInfo.portalOrigin,
-          sandboxHostPattern: originInfo.sandboxHostPattern,
-          allowLocalhostHttp: originInfo.allowLocalhostHttp,
-        },
+        config: originConfig,
         loading: "eager",
+        locale,
       });
+      if (!isAllowedDesktopCloudFrameUrl(attrs.src, originConfig)) {
+        this.renderStageError(this.opts.t("pmCommunity.player.invalidRelease"));
+        return;
+      }
+      const embedOrigin = new URL(attrs.src).origin;
 
       const iframe = document.createElement("iframe");
       iframe.className = "pm-community-player-iframe";
@@ -1393,10 +1433,26 @@ export class CloudCommunityPlayerModal {
       iframe.setAttribute("loading", attrs.loading);
 
       iframe.addEventListener("load", () => {
-        if (this.activeIframe === iframe) this.loadingEl?.classList.add("is-hidden");
+        if (this.activeIframe !== iframe) return;
+        this.loadingEl?.classList.add("is-hidden");
+        const currentLocale = this.resolveRuntimeLocale();
+        const targetWindow = iframe.contentWindow;
+        if (targetWindow && typeof targetWindow.postMessage === "function") {
+          try {
+            targetWindow.postMessage(
+              { type: "pressmake:set-locale", locale: currentLocale },
+              embedOrigin,
+            );
+            this.lastSentLocale = currentLocale;
+          } catch {
+            // ignore transient frame postMessage failures
+          }
+        }
       });
 
       this.activeIframe = iframe;
+      this.activeEmbedOrigin = embedOrigin;
+      this.lastSentLocale = locale;
       stage.appendChild(iframe);
     } catch {
       this.renderStageError(this.opts.t("pmCommunity.player.invalidRelease"));

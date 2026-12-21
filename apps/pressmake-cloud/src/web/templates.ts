@@ -14,6 +14,7 @@ import { renderShell, shellStylesheet } from "./shell.js";
 import {
   CLOUD_API_ROUTES,
   CLOUD_REPORT_REASONS,
+  PORTAL_EMBED_LOCALE_SCRIPT_PATH,
   escapeHtmlText,
   isAllowedDesktopCloudCoverUrl,
   isSafeCloudAvatarUrl,
@@ -1544,6 +1545,7 @@ function renderMiniAvatarHtml(params: {
 function renderHeaderAvatarButtonHtml(params: {
   readonly viewer: CloudUserProfile;
   readonly origins?: NormalizedCloudOriginConfig;
+  readonly english?: boolean;
 }): string {
   const safeAvatar =
     params.viewer.avatarUrl && isSafeCloudAvatarUrl(params.viewer.avatarUrl, params.origins)
@@ -1552,7 +1554,8 @@ function renderHeaderAvatarButtonHtml(params: {
   const inner = safeAvatar
     ? `<img src="${escapeHtmlText(safeAvatar)}" alt="${escapeHtmlText(params.viewer.displayName)}" referrerpolicy="no-referrer" />`
     : `<span class="pm-avatar-fallback" style="width:100%;height:100%;background:transparent;font-size:11px;color:rgba(255,255,255,0.92)" aria-hidden="true">${escapeHtmlText(computeInitials(params.viewer.displayName, params.viewer.handle))}</span>`;
-  return `<button class="pm-avatar-trigger" type="button" data-popover-toggle="pm-acct-pop" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-acct-pop" title="${escapeHtmlText(params.viewer.displayName)} · 账号与我的发布">${inner}</button>`;
+  const titleSuffix = params.english ? "Account & My Releases" : "账号与我的发布";
+  return `<button class="pm-avatar-trigger" type="button" data-popover-toggle="pm-acct-pop" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-acct-pop" title="${escapeHtmlText(params.viewer.displayName)} · ${titleSuffix}">${inner}</button>`;
 }
 
 function renderLikeButtonHtml(params: {
@@ -1564,6 +1567,7 @@ function renderLikeButtonHtml(params: {
   readonly projectSlug?: string | undefined;
   readonly extraClass?: string;
   readonly label?: string;
+  readonly english?: boolean;
 }): string {
   const cls = ["pm-like-btn", params.liked ? "is-liked" : "", params.extraClass ?? ""]
     .filter(Boolean)
@@ -1572,7 +1576,8 @@ function renderLikeButtonHtml(params: {
   const scope = params.projectSlug ? ` data-like-project="${escapeHtmlText(params.projectSlug)}"` : "";
   const history = params.history ? ` data-release-count="true" data-like-attributed="${Boolean(params.attributed)}"` : "";
   const playCount = params.extraClass === "pm-play-act" ? ' data-play-like-count="true"' : "";
-  return `<button class="${cls}" type="button"${scope}${history} data-like-release-id="${escapeHtmlText(params.releaseId)}" data-liked="${params.liked ? "true" : "false"}" data-like-count="${params.likeCount}" aria-pressed="${params.liked ? "true" : "false"}" aria-label="点赞"><span class="pm-like-icon" aria-hidden="true">${HEART_ICON_SVG}</span>${labelHtml}<span class="pm-like-count"${playCount}>${params.likeCount}</span></button>`;
+  const ariaLabel = params.english ? "Like" : "点赞";
+  return `<button class="${cls}" type="button"${scope}${history} data-like-release-id="${escapeHtmlText(params.releaseId)}" data-liked="${params.liked ? "true" : "false"}" data-like-count="${params.likeCount}" aria-pressed="${params.liked ? "true" : "false"}" aria-label="${ariaLabel}"><span class="pm-like-icon" aria-hidden="true">${HEART_ICON_SVG}</span>${labelHtml}<span class="pm-like-count"${playCount}>${params.likeCount}</span></button>`;
 }
 
 function renderLayout(params: {
@@ -1591,6 +1596,7 @@ function renderLayout(params: {
   readonly playPage?: boolean;
   readonly bodyHtml: string;
 }): string {
+  const english = params.english ?? true;
   const robotsTag = params.noindex ? '<meta name="robots" content="noindex, nofollow" />' : "";
   const extraHeadMeta = params.headMetaHtml?.trim() ? `\n  ${params.headMetaHtml.trim()}` : "";
   const turnstileScript = params.includeTurnstileScript
@@ -1601,6 +1607,7 @@ function renderLayout(params: {
     ? `<div class="pm-popover-wrap">
          ${renderHeaderAvatarButtonHtml({
            viewer: params.viewer,
+           english,
            ...(params.origins !== undefined ? { origins: params.origins } : {}),
          })}
          <div class="pm-popover" id="pm-acct-pop" role="menu" hidden>
@@ -1608,22 +1615,22 @@ function renderLayout(params: {
              <div class="pm-pop-name">${escapeHtmlText(params.viewer.displayName)}</div>
              <div class="pm-pop-sub">@${escapeHtmlText(params.viewer.handle)} · play.bigsmart.cc</div>
            </div>
-           <a class="pm-pop-item${params.activeNav === "mine" ? " is-active" : ""}" role="menuitem" href="/?mine=1"><span>我的发布</span>${params.activeNav === "mine" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
-           <a class="pm-pop-item${params.activeNav === "square" ? " is-active" : ""}" role="menuitem" href="/"><span>全部社区作品</span>${params.activeNav === "square" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
+           <a class="pm-pop-item${params.activeNav === "mine" ? " is-active" : ""}" role="menuitem" href="/?mine=1"><span>${english ? "My releases" : "我的发布"}</span>${params.activeNav === "mine" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
+           <a class="pm-pop-item${params.activeNav === "square" ? " is-active" : ""}" role="menuitem" href="/"><span>${english ? "All games" : "全部社区作品"}</span>${params.activeNav === "square" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
            <div class="pm-pop-sep" role="separator"></div>
-           <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-logout-btn="true"><span>退出登录</span></button>
+           <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-logout-btn="true"><span>${english ? "Sign out" : "退出登录"}</span></button>
          </div>
        </div>`
     : params.githubAvailable
       ? `<div class="pm-popover-wrap">
-           <button class="pm-signin-btn" type="button" data-popover-toggle="pm-login-pop" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-login-pop">登录</button>
+           <button class="pm-signin-btn" type="button" data-popover-toggle="pm-login-pop" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-login-pop">${english ? "Sign in" : "登录"}</button>
            <div class="pm-popover" id="pm-login-pop" role="menu" hidden>
              <div class="pm-pop-head">
-               <div class="pm-pop-name">登录 VoxaGame</div>
-               <div class="pm-pop-sub">同步你的发布作品与点赞收藏</div>
+               <div class="pm-pop-name">${english ? "Sign in to VoxaGame" : "登录 VoxaGame"}</div>
+               <div class="pm-pop-sub">${english ? "Sync your games and likes" : "同步你的发布作品与点赞收藏"}</div>
              </div>
-             <a class="pm-pop-cta" role="menuitem" href="${escapeHtmlText(`${CLOUD_API_ROUTES.authGithubStart}?intent=web&return_to=${encodeURIComponent(params.loginReturnTo ?? "/")}`)}">${GITHUB_ICON_SVG}<span>使用 GitHub 登录</span></a>
-             <div class="pm-pop-foot">支持在 VoxaGame 桌面端一键发布 2D / 3D 作品</div>
+             <a class="pm-pop-cta" role="menuitem" href="${escapeHtmlText(`${CLOUD_API_ROUTES.authGithubStart}?intent=web&return_to=${encodeURIComponent(params.loginReturnTo ?? "/")}`)}">${GITHUB_ICON_SVG}<span>${english ? "Continue with GitHub" : "使用 GitHub 登录"}</span></a>
+             <div class="pm-pop-foot">${english ? "Publish 2D and 3D games from VoxaGame Desktop" : "支持在 VoxaGame 桌面端一键发布 2D / 3D 作品"}</div>
            </div>
          </div>`
       : "";
@@ -1634,10 +1641,10 @@ function renderLayout(params: {
     : `<style>${SHARED_STYLES}${GALLERY_STYLES}</style>${community ? shellStylesheet : ""}`;
   const headerHtml =
     params.renderHeader?.(authControlHtml) ??
-    (params.activeNav === "other" ? "" : renderShell("community", params.english ? "en-US" : "zh-CN", authControlHtml));
+    (params.activeNav === "other" ? "" : renderShell("community", english ? "en-US" : "zh-CN", authControlHtml));
 
   return `<!doctype html>
-<html lang="${params.english ? "en-US" : "zh-CN"}">
+<html lang="${english ? "en-US" : "zh-CN"}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="${params.playPage ? "width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" : "width=device-width, initial-scale=1"}" />
@@ -1645,7 +1652,7 @@ function renderLayout(params: {
   <title>${escapeHtmlText(params.title)}</title>
   <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(BRAND_PLAY_SVG.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" color="#9098a9" '))}" />
   ${styles}
-  ${community && params.english ? '<script defer src="/assets/gallery-en-v1.js"></script>' : ""}
+  ${community && english ? '<script defer src="/assets/gallery-en-v1.js"></script>' : ""}
   ${turnstileScript}
 </head>
 <body${params.playPage ? ' class="pm-page-play"' : ""}>
@@ -1731,9 +1738,14 @@ export function renderCommunitySquareHtml(params: {
   const activeSort = normalizeCloudFeedSort(query.sort);
   const activeRange = query.range ?? "all";
   const activeEngine = query.engineId ?? "";
-  const english = /^en(-US)?$/i.test(params.searchParams?.get("lang") ?? "");
-  const localeEnglish = params.locale ? params.locale === "en-US" : english;
-  const labels = english ? CREATOR_LABELS.en : CREATOR_LABELS.zh;
+  const rawLangParam = params.searchParams?.get("lang") ?? "";
+  const explicitLang = /^zh(?:-[a-z0-9]+)*$/i.test(rawLangParam)
+    ? "zh"
+    : /^en(?:-[a-z0-9]+)*$/i.test(rawLangParam)
+      ? "en"
+      : undefined;
+  const localeEnglish = params.locale ? params.locale === "en-US" : explicitLang !== "zh";
+  const labels = localeEnglish ? CREATOR_LABELS.en : CREATOR_LABELS.zh;
   const windowFilter = params.searchParams?.get("window");
   const history = query.mine && !shouldDedupeFeedProjects(query);
   const owns = (item: PortalCard) => viewer?.id === item.author.id;
@@ -1768,39 +1780,41 @@ export function renderCommunitySquareHtml(params: {
     }
     if (windowFilter) sp.set("window", windowFilter);
     if (params.searchParams?.has("limit")) sp.set("limit", String(query.limit));
-    if (english) sp.set("lang", "en");
+    if (explicitLang) sp.set("lang", explicitLang);
     if (cursor) sp.set("cursor", cursor);
     const qs = sp.toString();
     return qs ? `/?${qs}` : "/";
   };
 
-  const rangeLabel =
-    activeRange === "week" ? "本周" : activeRange === "month" ? "本月" : "全部时间";
-  const engineFilterLabel =
-    activeEngine === "three-3d" ? "仅看 3D" : activeEngine === "phaser-2d" ? "仅看 2D" : "全部类型";
+  const rangeLabel = localeEnglish
+    ? (activeRange === "week" ? "This week" : activeRange === "month" ? "This month" : "All time")
+    : (activeRange === "week" ? "本周" : activeRange === "month" ? "本月" : "全部时间");
+  const engineFilterLabel = localeEnglish
+    ? (activeEngine === "three-3d" ? "3D only" : activeEngine === "phaser-2d" ? "2D only" : "All types")
+    : (activeEngine === "three-3d" ? "仅看 3D" : activeEngine === "phaser-2d" ? "仅看 2D" : "全部类型");
 
   const loginHref = `${CLOUD_API_ROUTES.authGithubStart}?intent=web&return_to=${encodeURIComponent("/?mine=1")}`;
 
   let cardsHtml: string;
   if (mineRequiresAuth) {
     cardsHtml = `<section class="pm-empty" data-mine-auth-prompt="true">
-      <h2>登录查看我的发布</h2>
-      <p>登录 VoxaGame 账号后，可管理并预览你发布的所有公开与私密（Unlisted）作品。</p>
+      <h2>${localeEnglish ? "Sign in to view your releases" : "登录查看我的发布"}</h2>
+      <p>${localeEnglish ? "Manage your public and unlisted games after signing in." : "登录 VoxaGame 账号后，可管理并预览你发布的所有公开与私密（Unlisted）作品。"}</p>
       <div class="pm-empty-actions">
-        ${githubAvailable ? `<a class="pm-btn primary" href="${escapeHtmlText(loginHref)}">${GITHUB_ICON_SVG}<span>使用 GitHub 登录</span></a>` : ""}
-        <a class="pm-btn" href="/">返回全部社区作品</a>
+        ${githubAvailable ? `<a class="pm-btn primary" href="${escapeHtmlText(loginHref)}">${GITHUB_ICON_SVG}<span>${localeEnglish ? "Continue with GitHub" : "使用 GitHub 登录"}</span></a>` : ""}
+        <a class="pm-btn" href="/">${localeEnglish ? "Back to all games" : "返回全部社区作品"}</a>
       </div>
     </section>`;
   } else if (items.length === 0) {
     cardsHtml = `<section class="pm-empty">
-      <h2>${query.mine ? "还没有发布的作品" : "没有找到符合条件的作品"}</h2>
+      <h2>${query.mine ? (localeEnglish ? "No published games yet" : "还没有发布的作品") : (localeEnglish ? "No matching games" : "没有找到符合条件的作品")}</h2>
       <p>${
         query.mine
-          ? "在 VoxaGame 桌面端一键发布你的第一个 2D / 3D 网页游戏，即可在此浏览与分享。"
-          : "试试切换时间范围、作品类型或清空搜索关键词。"
+          ? (localeEnglish ? "Publish your first game from VoxaGame Desktop to browse and share it here." : "在 VoxaGame 桌面端一键发布你的第一个 2D / 3D 网页游戏，即可在此浏览与分享。")
+          : (localeEnglish ? "Try another time range or game type, or clear your search." : "试试切换时间范围、作品类型或清空搜索关键词。")
       }</p>
       <div class="pm-empty-actions">
-        <a class="pm-btn" href="/">查看全部社区作品</a>
+        <a class="pm-btn" href="/">${localeEnglish ? "Browse all games" : "查看全部社区作品"}</a>
       </div>
     </section>`;
   } else {
@@ -1811,7 +1825,7 @@ export function renderCommunitySquareHtml(params: {
           item.projectSlug && projectCard
             ? CLOUD_API_ROUTES.portalProject(item.projectSlug)
             : CLOUD_API_ROUTES.portalPlay(item.releaseId);
-        const playHref = english ? playPath + "?lang=en" : playPath;
+        const playHref = explicitLang ? `${playPath}?lang=${explicitLang}` : playPath;
         const engineLabel = item.engineId === "three-3d" ? "3D" : "2D";
         const dimLabel =
           item.revisionNumber !== undefined ? `v${item.revisionNumber} · ${engineLabel}` : engineLabel;
@@ -1832,8 +1846,8 @@ export function renderCommunitySquareHtml(params: {
         const cardSubHtml =
           item.remixedFromAuthorHandle || item.allowRemix === true
             ? `<div class="pm-card-sub">
-                 ${item.remixedFromAuthorHandle ? `<span class="pm-card-remix-src">改编自 @${escapeHtmlText(item.remixedFromAuthorHandle)}</span>` : "<span></span>"}
-                 ${item.allowRemix === true ? `<span class="pm-card-remixable"><span class="pm-remix-dot" aria-hidden="true"></span><span>可改编</span></span>` : ""}
+                 ${item.remixedFromAuthorHandle ? `<span class="pm-card-remix-src">${localeEnglish ? "Remixed from @" : "改编自 @"}${escapeHtmlText(item.remixedFromAuthorHandle)}</span>` : "<span></span>"}
+                 ${item.allowRemix === true ? `<span class="pm-card-remixable"><span class="pm-remix-dot" aria-hidden="true"></span><span>${localeEnglish ? "Remixable" : "可改编"}</span></span>` : ""}
                </div>`
             : "";
         return `<article class="pm-game-item" data-release-id="${escapeHtmlText(item.releaseId)}">
@@ -1842,7 +1856,7 @@ export function renderCommunitySquareHtml(params: {
     <div class="pm-art-hover">
       ${hoverDescHtml}
       <div class="pm-hover-foot">
-        <span class="pm-play-glass">${PLAY_TRIANGLE_SVG}<span>试玩</span></span>
+        <span class="pm-play-glass">${PLAY_TRIANGLE_SVG}<span>${localeEnglish ? "Play" : "试玩"}</span></span>
 
       </div>
     </div>
@@ -1863,9 +1877,9 @@ export function renderCommunitySquareHtml(params: {
         <span class="pm-author-name">${escapeHtmlText(item.author.displayName)}</span>
       </span>
       <span class="pm-stats-cell">
-        <span class="pm-view-stat" title="浏览量">${EYE_ICON_SVG}<span class="pm-view-count">${viewCount}</span></span>
+        <span class="pm-view-stat" title="${localeEnglish ? "Views" : "浏览量"}">${EYE_ICON_SVG}<span class="pm-view-count">${viewCount}</span></span>
         ${renderLikeButtonHtml({ releaseId: item.releaseId, projectSlug: item.projectSlug, history: !projectCard,
-          attributed: item.viewerLikeAttributedToRelease, likeCount, liked })}
+          attributed: item.viewerLikeAttributedToRelease, likeCount, liked, english: localeEnglish })}
         ${owns(item) ? unpublishButton(item, count, labels, "card") : ""}
       </span>
     </div>
@@ -1878,18 +1892,19 @@ export function renderCommunitySquareHtml(params: {
 
   const nextPageHtml = nextCursor
     ? `<div class="pm-load-more">
-         <a class="pm-btn" href="${escapeHtmlText(buildFilterHref({ cursor: nextCursor }))}">加载更多</a>
+         <a class="pm-btn" href="${escapeHtmlText(buildFilterHref({ cursor: nextCursor }))}">${localeEnglish ? "Load more" : "加载更多"}</a>
        </div>`
     : "";
 
+  const searchPlaceholder = localeEnglish ? "Search games or creators" : "搜索作品或创作者";
   const bodyHtml = `
     <section class="pm-gallery-stage" data-feed-source="${escapeHtmlText(source)}">
       <div class="pm-filter-strip">
         <div class="pm-filter-left">
-          <nav class="pm-sort-nav" role="tablist" aria-label="排序方式">
-            <a class="pm-sort-tab${activeSort === "latest" ? " is-active" : ""}" role="tab" aria-selected="${activeSort === "latest" ? "true" : "false"}" href="${escapeHtmlText(buildFilterHref({ sort: "latest", cursor: undefined }))}">最新</a>
-            <a class="pm-sort-tab${activeSort === "views" ? " is-active" : ""}" role="tab" aria-selected="${activeSort === "views" ? "true" : "false"}" href="${escapeHtmlText(buildFilterHref({ sort: "views", cursor: undefined }))}">最多浏览</a>
-            <a class="pm-sort-tab${activeSort === "likes" ? " is-active" : ""}" role="tab" aria-selected="${activeSort === "likes" ? "true" : "false"}" href="${escapeHtmlText(buildFilterHref({ sort: "likes", cursor: undefined }))}">最多点赞</a>
+          <nav class="pm-sort-nav" role="tablist" aria-label="${localeEnglish ? "Sort by" : "排序方式"}">
+            <a class="pm-sort-tab${activeSort === "latest" ? " is-active" : ""}" role="tab" aria-selected="${activeSort === "latest" ? "true" : "false"}" href="${escapeHtmlText(buildFilterHref({ sort: "latest", cursor: undefined }))}">${localeEnglish ? "Latest" : "最新"}</a>
+            <a class="pm-sort-tab${activeSort === "views" ? " is-active" : ""}" role="tab" aria-selected="${activeSort === "views" ? "true" : "false"}" href="${escapeHtmlText(buildFilterHref({ sort: "views", cursor: undefined }))}">${localeEnglish ? "Most viewed" : "最多浏览"}</a>
+            <a class="pm-sort-tab${activeSort === "likes" ? " is-active" : ""}" role="tab" aria-selected="${activeSort === "likes" ? "true" : "false"}" href="${escapeHtmlText(buildFilterHref({ sort: "likes", cursor: undefined }))}">${localeEnglish ? "Most liked" : "最多点赞"}</a>
           </nav>
 
           <span class="pm-v-div" aria-hidden="true"></span>
@@ -1900,9 +1915,9 @@ export function renderCommunitySquareHtml(params: {
                 <span>${rangeLabel}</span>${CHEVRON_DOWN_SVG}
               </button>
               <div class="pm-popover pm-popover-left" id="pm-range-menu" role="menu" hidden>
-                <a class="pm-pop-item${activeRange === "all" ? " is-active" : ""}" role="menuitem" href="${escapeHtmlText(buildFilterHref({ range: "all", cursor: undefined }))}"><span>全部时间</span>${activeRange === "all" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
-                <a class="pm-pop-item${activeRange === "week" ? " is-active" : ""}" role="menuitem" href="${escapeHtmlText(buildFilterHref({ range: "week", cursor: undefined }))}"><span>本周</span>${activeRange === "week" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
-                <a class="pm-pop-item${activeRange === "month" ? " is-active" : ""}" role="menuitem" href="${escapeHtmlText(buildFilterHref({ range: "month", cursor: undefined }))}"><span>本月</span>${activeRange === "month" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
+                <a class="pm-pop-item${activeRange === "all" ? " is-active" : ""}" role="menuitem" href="${escapeHtmlText(buildFilterHref({ range: "all", cursor: undefined }))}"><span>${localeEnglish ? "All time" : "全部时间"}</span>${activeRange === "all" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
+                <a class="pm-pop-item${activeRange === "week" ? " is-active" : ""}" role="menuitem" href="${escapeHtmlText(buildFilterHref({ range: "week", cursor: undefined }))}"><span>${localeEnglish ? "This week" : "本周"}</span>${activeRange === "week" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
+                <a class="pm-pop-item${activeRange === "month" ? " is-active" : ""}" role="menuitem" href="${escapeHtmlText(buildFilterHref({ range: "month", cursor: undefined }))}"><span>${localeEnglish ? "This month" : "本月"}</span>${activeRange === "month" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
               </div>
             </div>
 
@@ -1911,9 +1926,9 @@ export function renderCommunitySquareHtml(params: {
                 <span>${engineFilterLabel}</span>${CHEVRON_DOWN_SVG}
               </button>
               <div class="pm-popover pm-popover-left" id="pm-engine-menu" role="menu" hidden>
-                <a class="pm-pop-item${!activeEngine ? " is-active" : ""}" role="menuitem" href="${escapeHtmlText(buildFilterHref({ engine: "", cursor: undefined }))}"><span>全部类型</span>${!activeEngine ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
-                <a class="pm-pop-item${activeEngine === "three-3d" ? " is-active" : ""}" role="menuitem" href="${escapeHtmlText(buildFilterHref({ engine: "three-3d", cursor: undefined }))}"><span>仅看 3D</span>${activeEngine === "three-3d" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
-                <a class="pm-pop-item${activeEngine === "phaser-2d" ? " is-active" : ""}" role="menuitem" href="${escapeHtmlText(buildFilterHref({ engine: "phaser-2d", cursor: undefined }))}"><span>仅看 2D</span>${activeEngine === "phaser-2d" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
+                <a class="pm-pop-item${!activeEngine ? " is-active" : ""}" role="menuitem" href="${escapeHtmlText(buildFilterHref({ engine: "", cursor: undefined }))}"><span>${localeEnglish ? "All types" : "全部类型"}</span>${!activeEngine ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
+                <a class="pm-pop-item${activeEngine === "three-3d" ? " is-active" : ""}" role="menuitem" href="${escapeHtmlText(buildFilterHref({ engine: "three-3d", cursor: undefined }))}"><span>${localeEnglish ? "3D only" : "仅看 3D"}</span>${activeEngine === "three-3d" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
+                <a class="pm-pop-item${activeEngine === "phaser-2d" ? " is-active" : ""}" role="menuitem" href="${escapeHtmlText(buildFilterHref({ engine: "phaser-2d", cursor: undefined }))}"><span>${localeEnglish ? "2D only" : "仅看 2D"}</span>${activeEngine === "phaser-2d" ? '<span class="pm-pop-check" aria-hidden="true">✓</span>' : ""}</a>
               </div>
             </div>
 
@@ -1933,12 +1948,12 @@ export function renderCommunitySquareHtml(params: {
           ${query.mine ? '<input type="hidden" name="mine" value="1" />' : ""}
           ${history ? '<input type="hidden" name="all_versions" value="1" />' : ""}
           ${windowFilter ? `<input type="hidden" name="window" value="${escapeHtmlText(windowFilter)}" />` : ""}
-          ${english ? '<input type="hidden" name="lang" value="en" />' : ""}
+          ${explicitLang ? `<input type="hidden" name="lang" value="${explicitLang}" />` : ""}
           ${SEARCH_ICON_SVG}
-          <input class="pm-search-input" type="search" name="q" placeholder="搜索作品或创作者" aria-label="搜索作品或创作者" value="${escapeHtmlText(query.q ?? "")}" />
+          <input class="pm-search-input" type="search" name="q" placeholder="${searchPlaceholder}" aria-label="${searchPlaceholder}" value="${escapeHtmlText(query.q ?? "")}" />
           ${
             query.q
-              ? `<a class="pm-search-clear" href="${escapeHtmlText(buildFilterHref({ q: "", cursor: undefined }))}" aria-label="清除搜索">×</a>`
+              ? `<a class="pm-search-clear" href="${escapeHtmlText(buildFilterHref({ q: "", cursor: undefined }))}" aria-label="${localeEnglish ? "Clear search" : "清除搜索"}">×</a>`
               : '<span class="pm-kbd" aria-hidden="true">⌘K</span>'
           }
         </form>
@@ -1955,7 +1970,9 @@ export function renderCommunitySquareHtml(params: {
 
   return renderLayout({
     english: localeEnglish,
-    title: query.mine ? "我的发布 — VoxaGame" : "VoxaGame — 社区画廊",
+    title: query.mine
+      ? (localeEnglish ? "My Releases — VoxaGame" : "我的发布 — VoxaGame")
+      : (localeEnglish ? "VoxaGame — Community" : "VoxaGame — 社区画廊"),
     viewer: viewer ?? null,
     ...(origins !== undefined ? { origins } : {}),
     ...(githubAvailable !== undefined ? { githubAvailable } : {}),
@@ -1978,10 +1995,11 @@ const REPORT_REASON_LABELS: Readonly<Record<(typeof CLOUD_REPORT_REASONS)[number
 export function renderPlayEmbedHtml(params: {
   readonly release: CloudPublishedRelease;
   readonly iframe: GameIframeAttributes;
+  readonly locale?: "zh-CN" | "en-US";
 }): string {
-  const { release, iframe } = params;
+  const { release, iframe, locale = "en-US" } = params;
   return `<!doctype html>
-<html lang="en">
+<html lang="${locale}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -1999,6 +2017,7 @@ export function renderPlayEmbedHtml(params: {
     title="${escapeHtmlText(iframe.title)}"
     loading="${escapeHtmlText(iframe.loading)}"
   ></iframe>
+  <script src="${PORTAL_EMBED_LOCALE_SCRIPT_PATH}" defer></script>
 </body>
 </html>`;
 }
@@ -2017,7 +2036,8 @@ export function renderPlayShellHtml(params: {
   readonly githubAvailable?: boolean;
 }): string {
   const { release, project, canonicalUrl, iframe, noindex, turnstileSiteKey, viewer, origins, githubAvailable } = params;
-  const labels = params.english ? CREATOR_LABELS.en : CREATOR_LABELS.zh;
+  const english = params.english ?? true;
+  const labels = english ? CREATOR_LABELS.en : CREATOR_LABELS.zh;
   const owns = viewer?.id === release.author.id;
   const reportEndpoint = CLOUD_API_ROUTES.releaseReport(release.releaseId);
   const viewCount = release.projectTotalViewCount ?? release.viewCount ?? 0;
@@ -2025,24 +2045,26 @@ export function renderPlayShellHtml(params: {
   const liked = release.viewerHasLiked === true;
   const avatarUrl = release.authorAvatarUrl ?? release.author.avatarUrl;
   const engineLabel = release.engineId === "three-3d" ? "3D" : "2D";
-  const visibilityNote = release.visibility === "unlisted" ? " · 私密链接" : "";
+  const visibilityNote = release.visibility === "unlisted" ? (english ? " · Unlisted" : " · 私密链接") : "";
   const revisionBadgeHtml =
     release.revisionNumber !== undefined
       ? `<span class="pm-rev-pill" data-release-revision="v${release.revisionNumber}">v${release.revisionNumber}</span>`
       : "";
   const remixBadgeHtml =
     release.allowRemix === true
-      ? `<span class="pm-remix-pill" data-allow-remix="true"><span class="pm-remix-dot" aria-hidden="true"></span><span>可改编 · Remix</span></span>`
+      ? `<span class="pm-remix-pill" data-allow-remix="true"><span class="pm-remix-dot" aria-hidden="true"></span><span>${english ? "Remixable" : "可改编 · Remix"}</span></span>`
       : "";
   const attributionHtml =
     release.remixedFromReleaseId && release.remixedFromAuthorHandle && release.remixedFromTitle
-      ? `<a class="pm-attribution-bar" data-remix-attribution="true" href="${escapeHtmlText(CLOUD_API_ROUTES.portalPlay(release.remixedFromReleaseId))}"><span class="pm-attribution-text">改编自 @${escapeHtmlText(release.remixedFromAuthorHandle)} · ${escapeHtmlText(release.remixedFromTitle)}</span></a>`
+      ? `<a class="pm-attribution-bar" data-remix-attribution="true" href="${escapeHtmlText(CLOUD_API_ROUTES.portalPlay(release.remixedFromReleaseId))}"><span class="pm-attribution-text">${english ? "Remixed from @" : "改编自 @"}${escapeHtmlText(release.remixedFromAuthorHandle)} · ${escapeHtmlText(release.remixedFromTitle)}</span></a>`
       : "";
   const stableShareUrl = project?.projectUrl ?? release.projectUrl;
   const stableSlug = project?.slug ?? release.projectSlug;
   const primaryCopyUrl = stableShareUrl ?? release.playUrl;
   const primaryCopyKind = stableShareUrl ? "project" : "version";
-  const primaryCopyLabel = stableShareUrl ? "复制稳定链接" : "复制链接";
+  const primaryCopyLabel = english
+    ? (stableShareUrl ? "Copy stable link" : "Copy link")
+    : (stableShareUrl ? "复制稳定链接" : "复制链接");
 
   const openGraphHtml = renderPortalOpenGraphHtml({
     status: release.status,
@@ -2077,7 +2099,7 @@ export function renderPlayShellHtml(params: {
   const renderCinemaHeader = (authControlHtml: string) => `<header class="pm-nav pm-play-nav">
     <div class="pm-wrap pm-play-nav-in">
       <div class="pm-play-left">
-        <a class="pm-back-link" href="/" aria-label="返回社区">${BACK_ARROW_SVG}<span class="pm-back-label">社区</span></a>
+        <a class="pm-back-link" href="/" aria-label="${english ? "Back to Community" : "返回社区"}">${BACK_ARROW_SVG}<span class="pm-back-label">${english ? "Community" : "社区"}</span></a>
         <span class="pm-v-div" aria-hidden="true"></span>
         <div class="pm-play-heading">
           <h1 class="pm-play-title" title="${escapeHtmlText(release.title)}">${escapeHtmlText(release.title)}</h1>
@@ -2086,13 +2108,13 @@ export function renderPlayShellHtml(params: {
         </div>
       </div>
       <div class="pm-play-actions">
-        <span class="pm-play-stat" title="浏览量">${EYE_ICON_SVG}<span data-play-view-count="true">${viewCount}</span></span>
-        ${renderLikeButtonHtml({ releaseId: release.releaseId, likeCount, liked, extraClass: "pm-play-act" })}
+        <span class="pm-play-stat" title="${english ? "Views" : "浏览量"}">${EYE_ICON_SVG}<span data-play-view-count="true">${viewCount}</span></span>
+        ${renderLikeButtonHtml({ releaseId: release.releaseId, likeCount, liked, extraClass: "pm-play-act", english })}
         <button class="pm-play-act pm-play-copy-btn" type="button" data-copy-text="${escapeHtmlText(primaryCopyUrl)}" data-copy-kind="${primaryCopyKind}"${stableShareUrl ? ' data-copy-project-url="true"' : ""}>${LINK_ICON_SVG}<span data-copy-label="true">${primaryCopyLabel}</span></button>
-        <button class="pm-play-act pm-play-fs-btn" type="button" data-fullscreen-target="pm-game-iframe" aria-controls="pm-play-stage" aria-pressed="false" aria-label="全屏">${FULLSCREEN_ICON_SVG}<span data-fullscreen-label="true">全屏</span></button>
+        <button class="pm-play-act pm-play-fs-btn" type="button" data-fullscreen-target="pm-game-iframe" aria-controls="pm-play-stage" aria-pressed="false" aria-label="${english ? "Fullscreen" : "全屏"}">${FULLSCREEN_ICON_SVG}<span data-fullscreen-label="true">${english ? "Fullscreen" : "全屏"}</span></button>
         ${owns ? unpublishButton(release, params.activeVersionCount ?? 1, labels, "detail") : ""}
-        <button class="pm-play-act pm-play-report" type="button" data-open-report="true">举报</button>
-        <button class="pm-play-act pm-play-more-btn" type="button" data-popover-toggle="pm-play-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-play-menu" aria-label="更多操作">${MORE_DOTS_SVG}</button>
+        <button class="pm-play-act pm-play-report" type="button" data-open-report="true">${english ? "Report" : "举报"}</button>
+        <button class="pm-play-act pm-play-more-btn" type="button" data-popover-toggle="pm-play-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-play-menu" aria-label="${english ? "More actions" : "更多操作"}">${MORE_DOTS_SVG}</button>
       </div>
       ${authControlHtml ? `<div class="pm-play-auth">${authControlHtml}</div>` : ""}
     </div>
@@ -2103,15 +2125,15 @@ export function renderPlayShellHtml(params: {
     : CLOUD_API_ROUTES.portalPlay(release.releaseId);
   const menuAuthHtml = viewer
     ? `<div class="pm-pop-sep" role="separator"></div>
-       <a class="pm-pop-item" role="menuitem" href="/?mine=1"><span>我的发布 · ${escapeHtmlText(viewer.displayName)}</span></a>
-       <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-logout-btn="true"><span>退出登录</span></button>`
+       <a class="pm-pop-item" role="menuitem" href="/?mine=1"><span>${english ? "My releases" : "我的发布"} · ${escapeHtmlText(viewer.displayName)}</span></a>
+       <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-logout-btn="true"><span>${english ? "Sign out" : "退出登录"}</span></button>`
     : githubAvailable
       ? `<div class="pm-pop-sep" role="separator"></div>
-         <a class="pm-pop-item" role="menuitem" href="${escapeHtmlText(`${CLOUD_API_ROUTES.authGithubStart}?intent=web&return_to=${encodeURIComponent(playReturnTo)}`)}">${GITHUB_ICON_SVG}<span>登录 VoxaGame</span></a>`
+         <a class="pm-pop-item" role="menuitem" href="${escapeHtmlText(`${CLOUD_API_ROUTES.authGithubStart}?intent=web&return_to=${encodeURIComponent(playReturnTo)}`)}">${GITHUB_ICON_SVG}<span>${english ? "Sign in to VoxaGame" : "登录 VoxaGame"}</span></a>`
       : "";
 
   const mobileMenuHtml = `
-    <button class="pm-landscape-fab" type="button" data-popover-toggle="pm-play-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-play-menu" aria-label="游戏菜单">
+    <button class="pm-landscape-fab" type="button" data-popover-toggle="pm-play-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-play-menu" aria-label="${english ? "Game menu" : "游戏菜单"}">
       <span class="pm-landscape-pill" aria-hidden="true">${MORE_DOTS_SVG}</span>
     </button>
     <div class="pm-popover pm-play-menu-pop" id="pm-play-menu" role="menu" hidden>
@@ -2119,11 +2141,11 @@ export function renderPlayShellHtml(params: {
         <div class="pm-pop-name">${escapeHtmlText(release.title)}</div>
         <div class="pm-pop-sub">by ${escapeHtmlText(release.author.displayName)} · ${engineLabel}${visibilityNote}</div>
       </div>
-      <a class="pm-pop-item" role="menuitem" href="/">${BACK_ARROW_SVG}<span>返回社区</span></a>
-      ${renderLikeButtonHtml({ releaseId: release.releaseId, likeCount, liked, extraClass: "pm-pop-item", label: "点赞" })}
+      <a class="pm-pop-item" role="menuitem" href="/">${BACK_ARROW_SVG}<span>${english ? "Back to Community" : "返回社区"}</span></a>
+      ${renderLikeButtonHtml({ releaseId: release.releaseId, likeCount, liked, extraClass: "pm-pop-item", label: english ? "Like" : "点赞", english })}
       <button class="pm-pop-item" role="menuitem" type="button" data-copy-text="${escapeHtmlText(primaryCopyUrl)}" data-copy-kind="${primaryCopyKind}">${LINK_ICON_SVG}<span data-copy-label="true">${primaryCopyLabel}</span></button>
-      <button class="pm-pop-item" role="menuitem" type="button" data-menu-action="fullscreen">${FULLSCREEN_ICON_SVG}<span data-fullscreen-label="true">全屏</span></button>
-      <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-menu-action="report">${FLAG_ICON_SVG}<span>举报作品</span></button>
+      <button class="pm-pop-item" role="menuitem" type="button" data-menu-action="fullscreen">${FULLSCREEN_ICON_SVG}<span data-fullscreen-label="true">${english ? "Fullscreen" : "全屏"}</span></button>
+      <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-menu-action="report">${FLAG_ICON_SVG}<span>${english ? "Report game" : "举报作品"}</span></button>
       ${owns ? unpublishButton(release, params.activeVersionCount ?? 1, labels, "menu") : ""}
       ${menuAuthHtml}
     </div>`;
@@ -2132,13 +2154,17 @@ export function renderPlayShellHtml(params: {
     stableSlug && stableShareUrl
       ? `<div class="pm-cinema-links">
            <a class="pm-stable-slug-link" href="${escapeHtmlText(CLOUD_API_ROUTES.portalProject(stableSlug))}">/p/${escapeHtmlText(stableSlug)}</a>
-           <button class="pm-inline-copy" type="button" data-copy-text="${escapeHtmlText(release.playUrl)}" data-copy-kind="version">${LINK_ICON_SVG}<span data-copy-label="true">复制此版本链接</span></button>
+           <button class="pm-inline-copy" type="button" data-copy-text="${escapeHtmlText(release.playUrl)}" data-copy-kind="version">${LINK_ICON_SVG}<span data-copy-label="true">${english ? "Copy version link" : "复制此版本链接"}</span></button>
          </div>`
       : "";
 
   const projectTotalsHtml =
     release.projectTotalViewCount !== undefined && release.projectTotalLikeCount !== undefined
-      ? `<span class="pm-cinema-release-id" data-project-totals="true">项目累计 <span data-total-views>${release.projectTotalViewCount}</span> 浏览 · <span data-total-likes>${release.projectTotalLikeCount}</span> 赞</span>`
+      ? `<span class="pm-cinema-release-id" data-project-totals="true">${
+          english
+            ? `Project total <span data-total-views>${release.projectTotalViewCount}</span> views · <span data-total-likes>${release.projectTotalLikeCount}</span> likes`
+            : `项目累计 <span data-total-views>${release.projectTotalViewCount}</span> 浏览 · <span data-total-likes>${release.projectTotalLikeCount}</span> 赞`
+        }</span>`
       : "";
 
   const bodyHtml = `
@@ -2146,7 +2172,7 @@ export function renderPlayShellHtml(params: {
       <section class="pm-cinema-stage" id="pm-play-stage" data-play-release-id="${escapeHtmlText(release.releaseId)}" data-fullscreen-state="idle">
         <div class="pm-stage-fs-bar" data-expanded-bar="true" hidden>
           <span class="pm-stage-fs-title">${escapeHtmlText(release.title)}</span>
-          <button class="pm-stage-fs-exit" type="button" data-exit-expanded="true" aria-label="退出全屏">${EXIT_FULLSCREEN_ICON_SVG}<span>退出全屏</span></button>
+          <button class="pm-stage-fs-exit" type="button" data-exit-expanded="true" aria-label="${english ? "Exit fullscreen" : "退出全屏"}">${EXIT_FULLSCREEN_ICON_SVG}<span>${english ? "Exit fullscreen" : "退出全屏"}</span></button>
         </div>
         <iframe
           id="pm-game-iframe"
@@ -2180,7 +2206,7 @@ export function renderPlayShellHtml(params: {
           ${tagsHtml ? `<div class="pm-quiet-tags">${tagsHtml}</div>` : ""}
           ${stableLinksMetaHtml}
           ${projectTotalsHtml}
-          <span class="pm-cinema-release-id">隔离沙箱 · <code>${escapeHtmlText(release.releaseId)}</code></span>
+          <span class="pm-cinema-release-id">${english ? "Isolated sandbox" : "隔离沙箱"} · <code>${escapeHtmlText(release.releaseId)}</code></span>
         </div>
       </section>
     </div>
@@ -2190,8 +2216,8 @@ export function renderPlayShellHtml(params: {
     <div class="pm-modal-backdrop" id="pm-report-modal" hidden>
       <div class="pm-modal" role="dialog" aria-modal="true" aria-labelledby="pm-report-heading">
         <div class="pm-modal-head">
-          <h2 id="pm-report-heading">举报作品</h2>
-          <button class="pm-icon-close" type="button" data-close-report="true" aria-label="关闭">✕</button>
+          <h2 id="pm-report-heading">${english ? "Report game" : "举报作品"}</h2>
+          <button class="pm-icon-close" type="button" data-close-report="true" aria-label="${english ? "Close" : "关闭"}">✕</button>
         </div>
         <p class="pm-modal-note">Reports work on both public and unlisted links. High-severity or repeated reports trigger automatic hiding pending review.</p>
         <form id="pm-report-form" class="pm-form-stack" data-endpoint="${escapeHtmlText(reportEndpoint)}">
@@ -2206,7 +2232,7 @@ export function renderPlayShellHtml(params: {
           </label>
           ${turnstileBlock}
           <div id="pm-report-status" class="pm-status" role="status" hidden></div>
-          <button class="pm-btn danger" type="submit">提交举报</button>
+          <button class="pm-btn danger" type="submit">${english ? "Submit report" : "提交举报"}</button>
         </form>
       </div>
     </div>
@@ -2225,7 +2251,7 @@ export function renderPlayShellHtml(params: {
       : CLOUD_API_ROUTES.portalPlay(release.releaseId),
     renderHeader: renderCinemaHeader,
     mainClass: "pm-wrap pm-play-page-main",
-    english: Boolean(params.english),
+    english,
     playPage: true,
     bodyHtml,
   });
@@ -2235,7 +2261,9 @@ export function renderReleaseUnavailableHtml(params: {
   readonly status: CloudReleaseStatus | "not_found";
   readonly releaseId?: string;
   readonly embed?: boolean;
+  readonly english?: boolean;
 }): string {
+  const english = params.english ?? true;
   const heading =
     params.status === "hidden_under_review"
       ? "Temporarily Hidden Under Review"
@@ -2252,7 +2280,7 @@ export function renderReleaseUnavailableHtml(params: {
 
   if (params.embed) {
     return `<!doctype html>
-<html lang="en">
+<html lang="${english ? "en" : "zh-CN"}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -2274,7 +2302,7 @@ export function renderReleaseUnavailableHtml(params: {
       <h1>${escapeHtmlText(heading)}</h1>
       <p>${escapeHtmlText(copy)}</p>
       ${params.releaseId ? `<p style="font-size:12px;color:var(--c-text-3)">Release: <code>${escapeHtmlText(params.releaseId)}</code></p>` : ""}
-      <div><a class="pm-btn primary" href="/">返回社区画廊</a></div>
+      <div><a class="pm-btn primary" href="/">${english ? "Back to Community" : "返回社区画廊"}</a></div>
     </section>
   `;
 
@@ -2282,6 +2310,7 @@ export function renderReleaseUnavailableHtml(params: {
     title: `${heading} — VoxaGame`,
     noindex: true,
     activeNav: "other",
+    english,
     bodyHtml,
   });
 }
