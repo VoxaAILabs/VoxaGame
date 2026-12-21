@@ -3,9 +3,12 @@ import { PlayDigestSchema as digest, PlayIdSchema as id, PlayReleaseIdSchema } f
 import { StudioForkRequestSchema, StudioJobStatusSchema } from "@pressmake/protocol/studio";
 import { CLOUD_PHASE1_SUPPORTED_ENGINES } from "../constants.js";
 import { validateSafeRelativeArtifactPath } from "../manifest-security.js";
+import { PlayManifestSchema } from "../play/index.js";
+import { CheckTargetSchema } from "./workspace.js";
 import { StudioProviderSchema } from "./router.js";
 
 export * from "./router.js";
+export * from "./workspace.js";
 export { StudioEventSchema, type StudioEvent } from "@pressmake/protocol/studio";
 export { StudioForkRequestSchema };
 export type StudioForkRequest = z.infer<typeof StudioForkRequestSchema>;
@@ -20,6 +23,8 @@ export const StudioErrorCodeSchema = z.enum([
   "COMMAND_CONFLICT", "OPERATION_CONFLICT", "CANCELLED", "INVALID_SOURCE", "LOCK_MISMATCH",
   "PREVIEW_EXPIRED", "PREVIEW_REVOKED", "CHECK_REQUIRED", "REMIX_REVOKED", "ROUTE_UNAVAILABLE",
   "BUDGET_EXCEEDED", "RECONCILIATION_REQUIRED", "ISOLATION_UNAVAILABLE",
+  "BOOT_FAILED", "BLANK_FRAME", "COVER_REQUIRED", "METADATA_CONFLICT", "INTENT_EXPIRED", "BUILD_REQUIRED",
+  "DIAGNOSTIC_EXPIRED", "OFFICIAL_BUILD_FAILED", "REPAIR_EXHAUSTED", "CHECK_UNAVAILABLE",
 ]);
 export type StudioErrorCode = z.infer<typeof StudioErrorCodeSchema>;
 
@@ -70,6 +75,15 @@ export const StudioBuildSchema = z.object({
   kind: z.enum(["preview", "formal"]), status: z.enum(["sealed", "verified", "rejected"]),
 }).strict();
 export type StudioBuild = z.infer<typeof StudioBuildSchema>;
+
+// Only the supervisor can resolve this descriptor to immutable bytes.
+export const StudioCheckTargetSchema = CheckTargetSchema.extend({
+  build: StudioBuildSchema, play: PlayManifestSchema,
+}).strict().refine(({targetBuildId, targetRevision, build, play}) =>
+  targetBuildId === build.buildId && targetRevision === build.revision && build.kind === "formal" &&
+  build.status !== "rejected" && play.projectId === build.projectId && play.artifactDigest === build.artifactDigest &&
+  play.runtimeVersion === build.runtimeVersion);
+export type StudioCheckTarget = z.infer<typeof StudioCheckTargetSchema>;
 
 // Internal record. The bearer capability never enters D1 or a public manifest.
 export const StudioPreviewGrantSchema = z.object({
