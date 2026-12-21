@@ -454,7 +454,7 @@ export function createPrivateCoverCapture(
   let requestId = "";
   let attempts = 0;
   const notify = (suffix: string, hidden: boolean) =>
-    dispatch(new CustomEvent(hudEvent + suffix, {detail: {requestId, hidden, hudHidden: hidden}}));
+    dispatch(new CustomEvent(hudEvent + suffix, {detail: {requestId, active: hidden, hidden, hudHidden: hidden}}));
 
   function cancel() {
     cancelled = true;

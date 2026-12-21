@@ -1318,10 +1318,10 @@ export class StudioRuntimeController {
         );
       } else if (message.data.status === "failed") {
         const code = message.data.errorCode ?? "JOB_FAILED";
-        this.setNotice("error", code, `Build stopped (${code}). Your previous best version is still intact.`);
+        this.setNotice("error", code, "The build stopped. Your previous version is still available.");
         this.appendMessage(
           "assistant",
-          `Update could not complete (${code}). Your previous playable version remains active.`,
+          "The update could not finish. Your previous playable version remains active.",
           { jobId: nextJob.jobId },
         );
       }
@@ -1530,7 +1530,7 @@ export class StudioRuntimeController {
       this.setNotice(
         "info",
         "COMPARISON_DEFERRED",
-        `Candidate v${params.candidate.revision} comparison is ready when you pause.`,
+        `Pause to compare v${params.candidate.revision} with the previous version.`,
       );
       return null;
     }
@@ -1610,7 +1610,7 @@ export class StudioRuntimeController {
     if (candidateBuildId && candidateBuildId !== this.state.activePreviewBuildId) {
       await this.mountOrQueuePreview(candidateBuildId, candidateRev, opts?.signal, { forceSwap: true });
     }
-    this.appendMessage("system", `Version v${candidateRev} is now your best version.`, {
+    this.appendMessage("system", `Version v${candidateRev} is now active.`, {
       revision: candidateRev,
       jobId: job.jobId,
     });
@@ -1664,7 +1664,7 @@ export class StudioRuntimeController {
         opts?.signal ?? this.session?.signal ?? controller.signal,
       );
     }
-    this.appendMessage("system", `Kept best version v${bestRev}.`, {
+    this.appendMessage("system", `Restored v${bestRev}.`, {
       revision: bestRev,
       jobId: job.jobId,
     });

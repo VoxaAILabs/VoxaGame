@@ -110,7 +110,7 @@ export async function reviewAction(ctx: StudioContext, lease: StudioLease, j: St
       AND source_manifest_digest=? AND kind='formal' AND status<>'rejected')`,
       projectId, ctx.ownerId, jobId, baseRevision, lease.generation, task.baseBest, projectId, baseRevision,
       task.buildId, task.artifactDigest, task.target.sourceManifestDigest),
-    ...(summary ? [message(ctx, projectId, jobId, baseRevision, "review", "assistant", summary, {v: 1})] : []),
+    ...(summary ? [message(ctx, projectId, jobId, baseRevision, "review", "assistant", summary, {v: 1, key: "review.suggestion"})] : []),
     event(ctx, jobId, "terminal", {revision: baseRevision, buildId: task.buildId}));
   return true;
 }

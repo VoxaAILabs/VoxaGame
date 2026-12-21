@@ -125,7 +125,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
   const templates = options.templates ?? OFFICIAL_STUDIO_TEMPLATES;
   const playFeedHref = options.playFeedHref ?? "/play";
 
-  let locale: StudioLocale = options.locale ?? "en-US";
+  let locale: StudioLocale = options.locale ?? "zh-CN";
   let translator: CreateTranslator = createCreateTranslator(locale, options.localeOverrides);
   let selectedEngine: "phaser-2d" | "three-3d" = runtime.getSnapshot().engine;
   let modelPopoverOpen = false,
@@ -276,7 +276,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     }
     writing = true;
     notice.textContent = "";
-    sendBtn.disabled = true;
+    syncControls();
     try {
       await fn();
       return true;
@@ -340,30 +340,54 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
         session.signal,
         guard,
       );
-      compareSlot.textContent = "";
+      closeComparison();
       await runtime.refreshWorkspace();
+      const current = runtime.getSnapshot();
+      if (op === "keep" && current.bestRevisionId === rev && current.activePreview?.revision !== rev) await preview(rev);
     });
   }
-  function compare(before?: number, after?: number) {
-    const s = runtime.getSnapshot(),
-      b = after ?? s.draftRevision,
-      a = before ?? (b ? s.revisions[b]?.parentRevision : null);
+  let dock: { snapshot: StudioRuntimeSnapshot; before: number; after: number } | undefined;
+  function closeComparison() {
+    dock = undefined;
     compareSlot.textContent = "";
-    if (!a || !b || !s.revisions[a]?.buildId || !s.revisions[b]?.buildId) {
-      compareSlot.textContent = translator.t("stage.noPair");
+  }
+  function syncComparison() {
+    const active = runtime.getSnapshot().activePreview;
+    for (const item of Array.from(compareSlot.querySelectorAll<HTMLButtonElement>("[data-preview-revision]"))) {
+      item.setAttribute("aria-pressed", String(item.getAttribute("data-preview-revision") === String(active?.revision)));
+    }
+  }
+  function renderDock() {
+    if (!dock) return;
+    const { before, after, snapshot } = dock;
+    const { t } = translator;
+    compareSlot.textContent = "";
+    if (!before || !after || !snapshot.revisions[before]?.buildId || !snapshot.revisions[after]?.buildId) {
+      compareSlot.appendChild(node(doc, "span", "", t("stage.noPair")));
     } else {
-      for (const rev of [a, b]) compareSlot.appendChild(button(doc, "v" + rev, () => preview(rev)));
-      const keep = button(doc, translator.t("compare.keepCandidate", { rev: b }), () => select("keep", b, s));
+      for (const rev of [before, after]) {
+        const item = button(doc, "v" + rev, () => void preview(rev));
+        item.setAttribute("data-preview-revision", String(rev));
+        compareSlot.appendChild(item);
+      }
+      const keep = button(doc, t("compare.keepCandidate", { rev: after }), () => select("keep", after, snapshot));
       keep.setAttribute("data-keep", "");
       compareSlot.appendChild(keep);
-      compareSlot.appendChild(button(doc, translator.t("stage.restore", { rev: a }), () => select("restore", a)));
-      if (s.activePreview?.revision !== b) void preview(b);
+      compareSlot.appendChild(button(doc, t("stage.restore", { rev: before }), () => select("restore", before, snapshot)));
+      syncComparison();
     }
-    compareSlot.appendChild(
-      button(doc, "×", () => {
-        compareSlot.textContent = "";
-      }),
-    );
+    const close = button(doc, "×", closeComparison);
+    close.setAttribute("aria-label", t("compare.close"));
+    compareSlot.appendChild(close);
+  }
+  function compare(before?: number, after?: number) {
+    const snapshot = runtime.getSnapshot();
+    const next = after ?? snapshot.draftRevision ?? 0;
+    const prior = before ?? snapshot.revisions[next]?.parentRevision ?? 0;
+    dock = { snapshot, before: prior, after: next };
+    renderDock();
+    if (snapshot.revisions[prior]?.buildId && snapshot.revisions[next]?.buildId &&
+        snapshot.activePreview?.revision !== next) void preview(next);
   }
   const stage = stageHost(
     stageWrap,
@@ -453,9 +477,21 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       notice.textContent = "";
     }
   });
+  function syncControls() {
+    const s = runtime.getSnapshot();
+    const job = s.activeJob ?? s.workspace?.activeJob;
+    const busy = !!job && ["queued", "running", "waiting"].includes(job.status);
+    const locked = writing || (!!options.projectId && !s.projectId);
+    // A paused question needs an answer through this same composer.
+    const answering = job?.status === "waiting" && job.stage === "waiting_decision";
+    sendBtn.disabled = locked || !composerInput.value.trim() || (busy && !answering);
+    publishBtn.disabled = locked || busy;
+  }
+  composerInput.addEventListener("input", syncControls);
   async function handleSubmitPrompt() {
+    syncControls();
+    if (sendBtn.disabled) return;
     const prompt = composerInput.value.trim();
-    if (!prompt) return;
     const success = await run(async () => {
       const s = runtime.getSnapshot();
       if (s.workspace?.activeJob?.stage === "waiting_decision" && session) {
@@ -467,15 +503,19 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
         );
         return runtime.refreshWorkspace();
       }
-      if (s.activeJob && s.activeJob.stage !== "review" && ["queued", "running", "waiting"].includes(s.activeJob.status)) throw Error("Busy");
       if (!s.projectId && s.remixForkStatus === "ready") await runtime.confirmRemixFork();
-      if (runtime.getSnapshot().projectId) return runtime.submitPrompt(prompt);
+      if (runtime.getSnapshot().projectId) {
+        // Save the mounted frame locally before the next build replaces it.
+        if (s.activePreview && !timeline.hasCapture(s.activePreview.revision)) void stage.captureCover().catch(() => {});
+        return runtime.submitPrompt(prompt);
+      }
       const tpl = templates.find((t) => t.templateId === options.templateId && t.engine === selectedEngine);
       if (tpl) return runtime.startTemplate({ ...tpl, prompt });
       return runtime.startBlank({ prompt, engine: selectedEngine });
     });
     if (success && composerInput.value.trim() === prompt) {
       composerInput.value = "";
+      syncControls();
       try {
         win?.sessionStorage.removeItem("vg-draft:" + loginTo);
       } catch {}
@@ -840,11 +880,12 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     if (changed || prev?.modelChoice !== s.modelChoice) renderModelPopover(s);
     if (changed || prev?.remixForkStatus !== s.remixForkStatus || prev?.remixProvenance !== s.remixProvenance)
       renderRemixBanner(s);
-    if (changed || prev?.messages !== s.messages) timeline.update(s);
+    if (changed || prev?.messages !== s.messages || prev?.workspace !== s.workspace) timeline.update(s);
     const job = s.activeJob;
     const busy = !!job && ["queued", "running", "waiting"].includes(job.status);
-    sendBtn.disabled =
-      writing || (busy && job?.stage !== "waiting_decision" && job?.stage !== "review") || (!!options.projectId && !s.projectId);
+    syncControls();
+    if (dock && changed) renderDock();
+    else if (dock && prev?.activePreview !== s.activePreview) syncComparison();
     if (
       changed ||
       prev?.activeJob?.stage !== job?.stage ||
@@ -881,7 +922,10 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       if (prev?.activePreview !== s.activePreview) problem.textContent = "";
       stage.update(s);
     }
-    if (s.comparison !== prev?.comparison || (changed && s.comparison)) renderComparison(s);
+    if (s.comparison !== prev?.comparison || (changed && s.comparison)) {
+      if (s.comparison) dock = undefined;
+      if (!dock) renderComparison(s);
+    }
   }
   const onVisibility = () => {
     runtime.setDocumentVisible(!doc.hidden);

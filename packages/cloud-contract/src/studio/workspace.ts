@@ -134,7 +134,7 @@ export const WorkspaceSchema = z.object({
   project: SummarySchema.extend({revisionCount: count, lastOpenedAt: timestamp.nullable()}),
   messages: PageSchema(MessageSchema), revisions: PageSchema(RevSchema),
   activeJob: ActiveSchema.nullable(), preview: PreviewRefSchema.nullable(), best: RevSchema.nullable(),
-  published: z.object(published).strict().nullable(),
+  published: z.object({...published, cover: z.object({buildId: id, digest}).strict().optional()}).strict().nullable(),
 }).strict();
 export type Workspace = z.infer<typeof WorkspaceSchema>;
 export const PatchSchema = z.discriminatedUnion("op", [

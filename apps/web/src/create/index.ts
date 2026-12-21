@@ -56,9 +56,6 @@ export function parseCreateRoute(url: URL, documentLang?: string | null): Parsed
   const locale = resolveCreateLocale({
     url,
     ...(documentLang !== undefined ? { documentLang } : {}),
-    ...(typeof navigator !== "undefined"
-      ? { languages: navigator.languages, navigatorLanguage: navigator.language }
-      : {}),
     ...(typeof document !== "undefined" ? { cookie: document.cookie } : {}),
   });
   return {

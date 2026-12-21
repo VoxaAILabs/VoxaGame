@@ -144,7 +144,7 @@ async function check(
   return report.receipt;
 }
 
-async function setup(live = false) {
+async function setup(live = false, captureCover = false) {
   const h = await harness();
   h.clock.set(new Date());
   Object.assign(h.env, {
@@ -268,6 +268,11 @@ async function setup(live = false) {
     allowRemix: true,
   };
   expect((await api(h, "/publish", input, viewer)).status).toBe(404);
+  if (captureCover && await auditWorkspace(h, j.projectId, "cover")) {
+    const {published} = await transport(owner).loadWorkspace(j.projectId, signal);
+    expect(published?.cover?.buildId).toBe(initial.build.buildId);
+    return {h, runtime, releaseId: published!.releaseId, transport, queue, send, initial};
+  }
   const { releaseId } = await data(api(h, "/publish", input));
   expect(await data(api(h, "/publish", input))).toEqual({ releaseId });
   return { h, runtime, releaseId, transport, queue, send, initial };
@@ -939,7 +944,7 @@ it("rechecks an unchanged revision without replacing its immutable PlayManifest"
 }, 30000);
 
 it.each([false, true])("yields review until paired binary evidence and fences edits, preempt=%s", async preempt => {
-  const { h, runtime, transport, initial } = await setup();
+  const { h, runtime, transport, initial } = await setup(false, !preempt);
   try {
     const t = transport(owner);
     const { projectId } = initial.build;
@@ -1038,7 +1043,7 @@ it.each([false, true])("yields review until paired binary evidence and fences ed
 }, 30000);
 
 it("yields the queue between Voxa tasks, resumes rig and animation parts, and settles by unit", async () => {
-  const {h, runtime, transport, initial, queue} = await setup();
+  const {h, runtime, transport, initial, queue} = await setup(false, true);
   try {
     const base = await buildStaticHumanoidGlb({variant: "t-pose", targetTriangles: 1800});
     const baked = await runLocalHumanoidAutoRig(base, {posePreset: "t-pose"});

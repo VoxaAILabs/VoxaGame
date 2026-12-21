@@ -29,6 +29,7 @@ export function messageList(
 ) {
   const doc = root.ownerDocument;
   const captures = new Map<number, { url: string; buildId: string }>();
+  let published: { revision: number; url: string } | undefined;
   const rows = new Map<string, { el: HTMLElement; message: StudioChatMessage; locale: string }>();
   const latest = button(
     doc,
@@ -53,11 +54,19 @@ export function messageList(
     const before = meta?.beforeRevision,
       after = meta?.afterRevision;
     const key = meta?.releaseId ? "stage.published" : meta?.key ? milestones[meta.key] : undefined;
+    const count = Number(meta?.args?.count ?? meta?.files?.length ?? 0);
     const text = key
-      ? t(key, { rev: m.revision ?? after ?? "–", count: Number(meta?.args?.count ?? meta?.files?.length ?? 0) })
+      ? t(key, { rev: m.revision ?? after ?? "–", count })
       : m.text;
     el.textContent = "";
-    el.appendChild(node(doc, "div", "vs-body", text));
+    const suggestion = meta?.key === "review.suggestion" || (m.role === "assistant" && m.jobId?.startsWith("review_"));
+    const body = node(doc, "div", "vs-body");
+    if (suggestion) {
+      body.setAttribute("data-suggestion", "");
+      body.appendChild(node(doc, "span", "vs-suggestion-label", t("stage.suggestion")));
+    }
+    body.appendChild(node(doc, "span", "", text));
+    el.appendChild(body);
     if (meta?.files?.length || meta?.error) {
       const details = node(doc, "details");
       if (expanded) details.open = true;
@@ -91,7 +100,7 @@ export function messageList(
       pair.setAttribute("data-testid", "revision-pair");
       for (const rev of [before, after]) {
         const item = button(doc, "", () => actions.preview(rev), "vs-side");
-        // The workspace DTO has no per-revision screenshots. Never label a shared cover as two captures.
+        // Keep a version label when no image belongs to this exact build.
         const art = node(doc, "span", "vs-version", "v" + rev);
         art.setAttribute("data-version-art", String(rev));
         item.appendChild(art);
@@ -105,16 +114,19 @@ export function messageList(
     rows.set(m.id, { el, message: m, locale });
   }
   function paint(rev: number) {
-    const shot = captures.get(rev);
+    const shot = captures.get(rev) ?? (published?.revision === rev ? published : undefined);
     for (const el of Array.from(root.querySelectorAll('[data-version-art="' + rev + '"]'))) {
       if (!shot) {
         el.textContent = "v" + rev;
         continue;
       }
-      if (el.querySelector("img")?.src === shot.url) continue;
+      if (el.querySelector("img")?.getAttribute("src") === shot.url) continue;
       const img = node(doc, "img");
-      img.src = shot.url;
       img.alt = "v" + rev;
+      img.addEventListener("error", () => {
+        if (img.parentNode === el) el.textContent = "v" + rev;
+      }, { once: true });
+      img.src = shot.url;
       el.textContent = "";
       el.appendChild(img);
     }
@@ -161,6 +173,13 @@ export function messageList(
         else root.appendChild(el);
       }
     }
+    const release = s.workspace?.published;
+    const coverUrl = s.workspace?.project.coverUrl;
+    const previous = published;
+    published = release?.cover && coverUrl && s.revisions[release.revision]?.buildId === release.cover.buildId
+      ? { revision: release.revision, url: coverUrl + "?digest=" + release.cover.digest } : undefined;
+    if (previous && previous.revision !== published?.revision) paint(previous.revision);
+    if (published) paint(published.revision);
     for (const [rev, shot] of captures) {
       if (s.revisions[rev]?.buildId !== shot.buildId) drop(rev);
       else paint(rev);
@@ -177,6 +196,7 @@ export function messageList(
     dispose() {
       stream.removeEventListener("scroll", onScroll);
       rows.clear();
+      published = undefined;
       for (const rev of captures.keys()) drop(rev);
     },
   };

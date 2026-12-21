@@ -22,6 +22,15 @@ it("keeps preview, private project and immutable public cover paths separate", a
   try {
     Object.assign(h.env, { STUDIO_ENABLED: "1", PLAY_FEED_ENABLED: "1" });
     await h.env.GAMES_BUCKET.put("studio/portal/index.html", '<html><body><main id="app"></main></body></html>');
+    for (const path of ["/create", "/create/project_42"]) {
+      const html = async (suffix: string, cookie = "") => (await h.fetch(base + path + suffix, {
+        headers: { "accept-language": "en-US,en;q=0.9", cookie },
+      })).text();
+      expect(await html("")).toContain('<html lang="zh-CN">');
+      expect(await html("")).toContain('lang="zh-CN" data-active="create"');
+      expect(await html("", "vg_lang=en-US")).toContain('<html lang="en-US">');
+      expect(await html("?lang=zh", "vg_lang=en-US")).toContain('<html lang="zh-CN">');
+    }
     for (const path of ["/create", "/create/project_42", "/"]) {
       const html = await (await h.fetch(base + path + "?lang=zh")).text();
       expect(html.match(/<header class="vg-nav"/g)).toHaveLength(1);

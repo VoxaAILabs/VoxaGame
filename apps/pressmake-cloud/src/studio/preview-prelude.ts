@@ -181,13 +181,22 @@ const install = String.raw`function install(binding) {
     inbound = msg.seq;
     used = true;
     const requestId = msg.requestId;
+    // Already sealed games can pair an older SDK hidden flag with a template that expects active.
+    function coverToggle(event) {
+      const detail = event.detail;
+      if (detail?.requestId === requestId && typeof detail.hidden === "boolean" &&
+          detail.active === undefined && Object.isExtensible(detail)) detail.active = detail.hidden;
+    }
+    addEventListener("pressmake:capture-clean-cover", coverToggle, true);
     try {
       const blob = ready && await sdk?.capture(requestId);
       if (blob && blob.size > 0 && blob.size <= ${MAX_PRIVATE_COVER_BYTES} && /^image\/(webp|jpeg|png)$/.test(blob.type)) {
         const bytes = await blob.arrayBuffer();
         return emit({type:"cover", requestId, mimeType:blob.type, bytes}, [bytes]);
       }
-    } catch {}
+    } catch {} finally {
+      removeEventListener("pressmake:capture-clean-cover", coverToggle, true);
+    }
     emit({type:"capture_failed", requestId});
   }
   function connect(event) {

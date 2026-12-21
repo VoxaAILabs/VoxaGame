@@ -124,7 +124,11 @@ export async function workspace(ctx: StudioContext, projectId: string, query: UR
       ORDER BY CASE WHEN b.kind='preview' AND r.job_id=p.writer_job_id AND b.revision>p.current_revision
         AND p.best_revision IS NULL THEN -1 ELSE 0 END, CASE b.revision WHEN p.current_revision THEN 0 WHEN p.best_revision THEN 1 ELSE 2 END,
         b.revision DESC,b.kind='formal' DESC,b.rowid DESC LIMIT 1`),
-    select(`SELECT b.revision,r.release_id FROM studio_projects p JOIN studio_builds b USING(project_id)
+    select(`SELECT b.revision,r.release_id,b.build_id,
+      CASE WHEN EXISTS (SELECT 1 FROM publish_sessions s WHERE s.user_id=p.owner_id AND s.status='committed'
+        AND s.release_id=r.release_id AND s.studio_build_id=b.build_id AND s.cover_expected_sha256=p.cover_blob_digest)
+        THEN p.cover_blob_digest END AS cover_digest
+      FROM studio_projects p JOIN studio_builds b USING(project_id)
       JOIN releases r ON r.studio_build_id=b.build_id AND r.author_id=p.owner_id AND r.project_key=p.project_id
       WHERE p.owner_id=? AND p.project_id=? AND p.archived_at IS NULL AND r.is_project_latest=1
       AND r.status='active' AND r.assets_purged=0 LIMIT 1`),
@@ -160,7 +164,8 @@ export async function workspace(ctx: StudioContext, projectId: string, query: UR
     revisions: {items, nextCursor: history.results.length > 20 ? String(items.at(-1)!.revision) : null},
     activeJob, best: best.results[0] ? rev(best.results[0]) : null,
     preview: b ? {...record(b), issuePath: prefix + "/builds/" + b.build_id + "/preview"} : null,
-    published: r ? {...record(r), shareUrl: portalOrigin + "/g/" + r.release_id} : null,
+    published: r ? {revision: r.revision, releaseId: r.release_id, shareUrl: portalOrigin + "/g/" + r.release_id,
+      ...(r.cover_digest ? {cover: {buildId: r.build_id, digest: r.cover_digest}} : {})} : null,
   });
 }
 

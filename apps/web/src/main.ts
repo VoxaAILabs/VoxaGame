@@ -1,15 +1,17 @@
 import icon from "../../../website/assets/brand/voxagame-favicon.svg?inline";
+import { parseCreatePath } from "@pressmake/cloud-contract";
 import { routeWebShell } from "./router.js";
 
 const root = document.getElementById("app");
 if (root) {
   if (!document.documentElement.lang) {
+    const create = parseCreatePath(location.pathname);
     const pref = document.cookie.match(/(?:^|;\s*)vg_lang=(zh-CN|en-US)(?:;|$)/)?.[1];
     const lang = new URL(location.href).searchParams.get("lang");
     document.documentElement.lang = /^zh(?:-|$)/i.test(
       (lang && /^(zh|en)(-|$)/i.test(lang) ? lang : null) ??
         pref ??
-        navigator.languages.find((l) => /^(zh|en)(-|$)/i.test(l)) ??
+        (create ? "zh" : navigator.languages.find((l) => /^(zh|en)(-|$)/i.test(l))) ??
         "en",
     )
       ? "zh-CN"

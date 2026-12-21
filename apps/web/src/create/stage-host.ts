@@ -112,6 +112,7 @@ export function stageHost(
     return (cover ??= channel.captureCover().then((blob) => {
       if (disposed || key !== current) return null;
       if (blob) onCapture(p.revision, p.build.buildId, blob);
+      else cover = undefined;
       return blob;
     }));
   }
@@ -226,7 +227,10 @@ export function stageHost(
             ready = true;
             clearTimeout(first);
             hint.textContent = "";
-            if (compareBuild === p.build.buildId) {
+            // Hydrating a completed edit can mount its new build without a manual switch.
+            const paired = runtime.getSnapshot().workspace?.messages.items.some(m =>
+              m.meta.afterRevision === p.revision && m.meta.beforeRevision !== undefined);
+            if (compareBuild === p.build.buildId || (paired && p.build.kind === "formal")) {
               compareBuild = undefined;
               void captureCover().catch(report);
             }
