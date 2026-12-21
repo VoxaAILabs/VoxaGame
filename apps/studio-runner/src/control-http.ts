@@ -79,7 +79,7 @@ export class ControlHttp {
       const code = StudioErrorCodeSchema.safeParse(payload?.error?.code);
       throw Error(code.success ? code.data : "CONTROL_" + response.status);
     }
-    if (["read", "mediaPart", "reviewFrame", "readRenewalArtifact"].includes(action))
+    if (["read", "mediaPart", "reviewFrame", "readRenewalArtifact", "readOfficialArtifact"].includes(action))
       return new Uint8Array(await response.arrayBuffer()) as T;
     const result = (await response.json()) as { ok: boolean; data: T };
     if (!result.ok) throw Error("CONTROL_UNAVAILABLE");

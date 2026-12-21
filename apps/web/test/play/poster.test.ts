@@ -51,3 +51,27 @@ it("requires explicit retry after interruption and stops a session after repeate
   expect(controller.getState().activeError?.recoverable).toBe(false);
   controller.destroy();
 });
+
+it("rechecks spacing after cross-page project deduplication",async()=>{
+  const clock = new FakePlayClock();
+  const signed = (i:number) => ({...makeFixtureCard(i),kind:"signed_autoplay"});
+  function poster(i:number) {
+    const {entry,...card} = makeFixtureCard(i);
+    return {...card,kind:"ugc_poster_click",author:"Creator",remix:{allowed:false,editableSnapshot:false}};
+  }
+  const common = {version:2,batchId:"batch",catalogRevision:1};
+  const client = new FakePlayFeedClient({pages:[
+    PlayFeedPageSchema.parse({...common,nextCursor:"next."+"x".repeat(43),cards:[signed(0),poster(1)]}),
+    PlayFeedPageSchema.parse({...common,nextCursor:null,cards:[signed(0),
+      ...Array.from({length:8},(_,i)=>signed(i+2)),poster(10)]}),
+  ]});
+  const mountFactory = new FakePlayMountFactory(clock,{autoHandshake:true,autoReveal:true});
+  const controller = new PlayFeedController({clock,client,mountFactory});
+  await controller.start();
+  await flushMicrotasks();
+  await controller.fetchNextPage();
+  const cards=controller.getState().cards;
+  expect(cards).toHaveLength(10);
+  expect(cards.filter(c=>c.kind==="ugc_poster_click")).toHaveLength(1);
+  controller.destroy();
+});

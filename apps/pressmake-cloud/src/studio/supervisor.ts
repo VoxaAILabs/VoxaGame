@@ -57,6 +57,7 @@ import { draftDiff } from "./messages.js";
 import { ChecksSchema, DiagnosticSchema } from "./wire.js";
 import { build, buildFileKey, sealBuild, sealedPlay } from "./builds.js";
 import { reviewAction, reviewInput } from "./review.js";
+import { officialAction } from "../play/official.js";
 import { claimRenewal, heartbeatRenewal, readRenewalArtifact, completeRenewal, renewalDue } from "../play/renewal.js";
 import { recordStatic, staticChallenge, staticProject, staticProof } from "./static.js";
 import { recordReceipt } from "./receipts.js";
@@ -305,6 +306,7 @@ async function checkerChallenge(ctx: StudioContext, lease: StudioLease, input: B
 
 async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string, body: Body) {
   if (req.config.playFeedEnabled) {
+    if (officialActions.has(action)) return officialAction(req,env,action,body);
     if (action === "claimRenewal") {
       requireStudio(!Object.keys(body).length);
       return claimRenewal(req, env);
@@ -314,6 +316,14 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
     if (action === "completeRenewal") return completeRenewal(req, env, body);
   }
   if (action === "claim") {
+    // Reserve one in four contested pulls for due renewals, even with continuous authoring.
+    if (body.includeRenewal === true && req.config.playFeedEnabled && await renewalDue(req, env)) {
+      const turn = await req.repository.prepare(`INSERT INTO quota_counters(scope_key,metric,window_key,value,updated_at)
+        VALUES ('play','renewal_turn','global',0,?) ON CONFLICT(scope_key,metric,window_key)
+        DO UPDATE SET value=(value+1)%4,updated_at=excluded.updated_at RETURNING value`)
+        .bind(req.now().toISOString()).first<number>("value");
+      if (turn === 0) return {renewalDue: true};
+    }
     const work = await pull(req, env, body.staticCapable === true);
     if (!work && body.includeRenewal === true && req.config.playFeedEnabled && await renewalDue(req, env))
       return {renewalDue: true};
@@ -593,11 +603,17 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
   }
 }
 
+const officialActions = new Set(["officialTarget","readOfficialArtifact","recordOfficial","refreshOfficial"]);
+
 export async function supervisor(req: FeatureRequest, env: CloudWorkerEnv, action: string) {
-  const token = action === "reconcile" ? env.STUDIO_RECONCILE_TOKEN : env.STUDIO_RUNNER_TOKEN;
+  const token = officialActions.has(action)
+    ? action === "refreshOfficial" ? env.PLAY_PERMIT_TOKEN : env.PLAY_CERTIFIER_TOKEN
+    : action === "reconcile" ? env.STUDIO_RECONCILE_TOKEN : env.STUDIO_RUNNER_TOKEN;
   if (
     !token ||
     token.length < 32 ||
+    (officialActions.has(action) && (token === env.STUDIO_RUNNER_TOKEN || token === env.STUDIO_RECONCILE_TOKEN ||
+      env.PLAY_CERTIFIER_TOKEN === env.PLAY_PERMIT_TOKEN)) ||
     req.request.method !== "POST" ||
     req.request.headers.has("origin") ||
     req.request.headers.has("cookie") ||

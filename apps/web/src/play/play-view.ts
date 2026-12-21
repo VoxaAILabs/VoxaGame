@@ -449,6 +449,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   let activate: ((action: "play" | "next") => void) | undefined;
   let poster: PlayVirtualizedSlot | undefined;
   let posterHasMore = false;
+  let observedPoster = "";
   function startCold(action: "play" | "next") {
     if (!activate) return false;
     const start = activate;
@@ -513,6 +514,11 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     author.textContent = experimental ? card.author : "";
     rail.hidden = experimental;
     if (experimental) {
+      if (showBrowseOverlay && !doc.hidden && observedPoster !== card.candidateId && doc.defaultView?.fetch) {
+        observedPoster = card.candidateId;
+        void doc.defaultView.fetch("/api/v1/play/trial-event", {method:"POST",headers:{"content-type":"application/json"},
+          body:JSON.stringify({state:"visible",candidateId:card.candidateId,ticket:card.ticket})}).catch(()=>{});
+      }
       statusPill.textContent = t("Experimental");
       playButton.textContent = zh ? PLAY_ZH["Play now"] : "Play";
       playButton.setAttribute("aria-label", playButton.textContent);

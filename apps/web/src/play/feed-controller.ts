@@ -1679,6 +1679,10 @@ export class PlayFeedController {
     for (const card of page.cards) {
       if (existingProjects.has(card.projectIdentity)) continue;
       if (!replace && this.telemetry.isProjectQueued(card.projectIdentity)) continue;
+      // The server charges prior visible impressions. Recheck local spacing after skips
+      // so credits from another tab cannot leave two posters together on this track.
+      if (card.kind === "ugc_poster_click" && (newlyAccepted.some(c => c.kind === "ugc_poster_click") ||
+        [...this.cards.slice(-9), ...newlyAccepted].slice(-9).some(c => c.kind === "ugc_poster_click"))) continue;
       existingProjects.add(card.projectIdentity);
       newlyAccepted.push(card);
     }

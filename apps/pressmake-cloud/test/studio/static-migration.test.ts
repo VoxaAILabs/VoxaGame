@@ -105,3 +105,18 @@ it("rejects cross-tenant evidence, rejected builds, fake boots, expired sessions
   expect(db.prepare("SELECT * FROM studio_valid_static").all()).toEqual([]);
   db.exec("UPDATE publish_sessions SET status='aborted'");
 });
+
+it("upgrades an active lease even when the original device pass has just expired",async()=>{
+  h=createHarness("0010_ugc_static_publish_and_distribution.sql");
+  const db=h.db.sqlite;
+  const expires=Date.now()+1000;
+  await seed(h,1,{expires:new Date(expires).toISOString()});
+  db.exec(`UPDATE play_profile_checks SET lease_owner='old',generation=1,
+    lease_until=strftime('%Y-%m-%dT%H:%M:%fZ','now','+10 minutes')`);
+  await new Promise(resolve=>setTimeout(resolve,expires-Date.now()+10));
+  db.exec("BEGIN IMMEDIATE");
+  db.exec(readFileSync(new URL("../../migrations/0011_play_trials_official.sql",import.meta.url),"utf8"));
+  db.exec("COMMIT");
+  expect(db.prepare("SELECT eligibility,lease_owner,claimed_at=updated_at AS fenced FROM play_profile_checks").get())
+    .toEqual({eligibility:"pending",lease_owner:"old",fenced:1});
+});

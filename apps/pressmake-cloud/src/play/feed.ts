@@ -86,15 +86,18 @@ export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult 
   const { batchId, ids } = slate;
   const cards: PlayFeedPage["cards"] = [];
   const projects = new Set<string>();
+  // Prior observations alone satisfy spacing. Hold back at most one slot even on full pages.
+  const trial = v2 && !query.has("featured") ? await allocatedPoster(ctx, viewer, batchId, deviceProfile) : null;
+  const capacity = limit - Number(!!trial);
   const end = Math.min(ids.length, pos + MAX_SCANNED);
-  while (pos < end && cards.length < limit) {
+  while (pos < end && cards.length < capacity) {
     const chunk = ids.slice(pos, Math.min(end, pos + CHUNK_SIZE));
     const candidates = await eligible(ctx, deviceProfile, chunk, seenSession);
     // Parallelize at most four metadata listings and never start one for
     // an item beyond the current page's remaining capacity.
     let offset = 0;
-    while (offset < chunk.length && cards.length < limit) {
-      const window = chunk.slice(offset, offset + Math.min(4, limit - cards.length));
+    while (offset < chunk.length && cards.length < capacity) {
+      const window = chunk.slice(offset, offset + Math.min(4, capacity - cards.length));
       const checked = await Promise.all(window.map(async (releaseId, index) => {
         const item = candidates.get(candidateKey(releaseId, deviceProfile));
         if (!item || projects.has(item.projectIdentity) || !supports(item, deviceProfile, query)
@@ -119,12 +122,7 @@ export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult 
       pos += window.length;
     }
   }
-  // This reader cannot allocate traffic. Only an independently budgeted
-  // reservation for this exact viewer, immutable batch and device can enter.
-  if (v2 && !cursor && !query.has("featured") && cards.length < limit) {
-    const poster = await allocatedPoster(ctx, viewer, batchId, deviceProfile);
-    if (poster && !projects.has(poster.projectIdentity)) cards.push(poster);
-  }
+  if (trial && !projects.has(trial.projectIdentity)) cards.push(trial);
   if (await revision(ctx) !== current) return jsonFail("CONFLICT", "Play catalog changed, retry this page");
   const nextCursor = pos === ids.length ? null : await (await cursorSigner(ctx, v2)).sign({
     ...binding, batchId, lastScanned: pos, expiresAt: new Date(slate.expires).toISOString(),

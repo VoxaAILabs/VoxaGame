@@ -53,6 +53,7 @@ import {
 } from "../web/templates.js";
 
 import { launchScript, standalone, unavailableShare } from "../play/standalone.js";
+import { revokeIntegrity } from "../play/trials.js";
 import { liveStatic } from "../studio/static.js";
 import { sha256Hex } from "../auth/pkce.js";
 
@@ -650,7 +651,10 @@ async function handleCoverProxy(params: {
     const obj = live && await r2.getReleaseCover(releaseId, ext);
     if (!live || !obj || obj.size !== live.cover_bytes || obj.size > CLOUD_LIMITS.maxCoverBytes) return unavailableShare();
     const bytes = new Uint8Array(await obj.arrayBuffer());
-    if (await sha256Hex(bytes) !== live.cover_digest) return unavailableShare();
+    if (await sha256Hex(bytes) !== live.cover_digest) {
+      await revokeIntegrity(repo.featureRepository(),releaseId,deps.now());
+      return unavailableShare();
+    }
     return new Response(method === "HEAD" ? null : bytes, {headers: {
       "cache-control": "no-store", "content-type": COVER_EXT_TO_MIME[ext], "x-content-type-options": "nosniff",
       "cross-origin-resource-policy": "same-origin", "x-robots-tag": "noindex",

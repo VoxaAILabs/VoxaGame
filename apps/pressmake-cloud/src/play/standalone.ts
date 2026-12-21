@@ -1,6 +1,7 @@
 import { buildPortalResponseHeaders, buildSandboxOrigin, CLOUD_API_ROUTES, CLOUD_REPORT_REASONS } from "@pressmake/cloud-contract";
 import type { FeatureRequest } from "../feature-routes.js";
 import { shellLocale } from "../web/shell.js";
+import { requestBudget } from "./trials.js";
 import { availableShare, permit, shareToken } from "./poster.js";
 
 export const restrictedPermissions = "autoplay=(), camera=(), microphone=(), geolocation=(), payment=(), usb=(), " +
@@ -33,6 +34,7 @@ export async function standalone(ctx: FeatureRequest, releaseId: string, siteKey
       || !(Number(request.headers.get("content-length")) > 0 && Number(request.headers.get("content-length")) <= 4096)))) {
     return unavailableShare();
   }
+  if (launch && !await requestBudget(ctx,"ugc_launch",120)) return unavailableShare();
   const item = await availableShare(ctx, releaseId);
   if (!item) return unavailableShare();
   const locale = request.headers.has("accept-language") || ctx.url.searchParams.has("lang") ||
@@ -50,7 +52,10 @@ export async function standalone(ctx: FeatureRequest, releaseId: string, siteKey
 <title>${title} · VoxaGame</title><link rel="icon" href="data:,">
 <style>
 *{box-sizing:border-box}body{margin:0;background:#0d0e11;color:#f8f9fc;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
-header{display:flex;align-items:center;padding:0 clamp(10px,2vw,28px);gap:12px;height:56px;border-bottom:1px solid #ffffff18}
+header{display:flex;align-items:center;padding:0 clamp(10px,2vw,28px);gap:12px;height:56px;border-bottom:1px solid rgba(255,255,255,0.08)}
+header button{background:transparent;color:#b6bac5;font-size:14px}
+header button:is(:hover,:focus-visible){background:#ffffff0e;color:white}
+#exit{font-weight:600}
 strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}span{margin-right:auto;color:#ced0d8;font-size:12px;background:#24252a;padding:4px 10px;border-radius:18px;white-space:nowrap}
 a,button,select,textarea{font:inherit;color:inherit;background:#24252a;padding:10px 15px;border:0;border-radius:24px;text-decoration:none;cursor:pointer;white-space:nowrap}
 main{display:grid;place-items:center;height:calc(100dvh - 56px);overflow:hidden}iframe{border:0;width:100%;height:100%}
@@ -61,7 +66,7 @@ textarea,select{width:100%;border-radius:10px;margin:12px auto}aside button{floa
 @media(max-width:540px){strong{display:none}header{font-size:14px}}
 </style><header><a id="exit" href="${launch ? "/g/" + releaseId : "/"}">‹ &nbsp;${t.exit}</a>
 <strong dir="auto">${title}</strong><span>${t.experiment}</span><button data-open-report>${t.report}</button></header>
-${token ? `<main data-src="${origin}/${escape(item.entry)}?launch=${token}" data-title="${title}" data-failure="${t.stopped}"></main>
+${token ? `<main data-attempt="${token.attempt ?? ""}" data-src="${origin}/${escape(item.entry)}?launch=${token.token}" data-title="${title}" data-failure="${t.stopped}"></main>
 <script defer src="/assets/ugc-launch.js"></script>` :
 `<main><article><img src="${poster}" alt=""><h1 dir="auto">${title}</h1><p dir="auto">${escape(item.author_name)}</p>
 <form action="/ugc/launch/${releaseId}?lang=${locale}" method="post" target="_blank" rel="noopener">
@@ -81,8 +86,8 @@ ${token ? `<main data-src="${origin}/${escape(item.entry)}?launch=${token}" data
   }});
 }
 
-// No embedding API, game message listener, telemetry credential or automatic
-// retry. A load event only ends the navigation watchdog, never proves a frame.
+// The host keeps the attempt capability private. A load event ends the navigation
+// watchdog but never proves a frame, gameplay or successful input.
 export const launchScript = `
 (() => {
   const host = document.querySelector("main");
@@ -93,8 +98,16 @@ export const launchScript = `
   const interrupted = "vg:launch:pending";
   const controller = new AbortController();
   let timer, active = true, loaded = false, reserved = false;
-  function stop(failed) {
+  let attemptId = host.dataset.attempt;
+  host.removeAttribute("data-attempt");
+  function report(state) {
+    if (attemptId) fetch("/api/v1/play/trial-event",{method:"POST",keepalive:true,
+      headers:{"content-type":"application/json"},body:JSON.stringify({attemptId,state})}).catch(()=>{});
+    attemptId = "";
+  }
+  function stop(failed, fault = "forced_teardown") {
     if (!active) return;
+    report(failed ? fault : loaded ? "settled" : "abandoned");
     frame.inert = true;
     frame.style.pointerEvents = "none";
     controller.abort();
@@ -124,12 +137,13 @@ export const launchScript = `
   frame.referrerPolicy = "no-referrer";
   frame.allow = "autoplay 'none'; fullscreen 'none'; gamepad 'none'";
   const started = performance.now();
-  timer = setTimeout(() => stop(true), 10000);
-  frame.addEventListener("error", () => stop(true), {signal:controller.signal});
+  timer = setTimeout(() => stop(true,document.hidden ? "abandoned" : "timeout"), 10000);
+  frame.addEventListener("error", () => stop(true,"resource_error"), {signal:controller.signal});
   frame.addEventListener("load", () => {
     if (!active || loaded || performance.now()-started >= 10000) { stop(true); return; }
     loaded = true;
     clearTimeout(timer);
+    if (attemptId) timer = setTimeout(() => report(document.hidden ? "abandoned" : "settled"), 10000);
     sessionStorage.removeItem(interrupted);
     write(0);
   }, {signal:controller.signal});

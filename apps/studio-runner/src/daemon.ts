@@ -81,7 +81,7 @@ async function stageTarget(control: HttpAuthorControl, dir: string, signal: Abor
   return { attemptDir, play, build };
 }
 
-async function stageFiles(attemptDir: string, play: Bundle["play"],
+export async function stageFiles(attemptDir: string, play: Bundle["play"],
   read: (digest: string) => Promise<Uint8Array>, signal: AbortSignal) {
   sealedArtifact(play);
   for (const file of play.files) {
@@ -138,9 +138,14 @@ async function renew(control: PlayRenewalSupervisor, claim: PlayRenewalClaim, ru
   const lost = new AbortController();
   const dir = await mkdtemp(join(tmpdir(), "voxa-renew-" + profile + "-"));
   try {
-    const read = (digest: string) => control.readRenewalArtifact({ lease, digest });
-    await stageFiles(dir, play, read, signal);
-    if (!play.files.some(f => f.digest === play.splash.poster.digest)) await read(play.splash.poster.digest);
+    // Serialize reads with lease rotations. A later file always uses the new fence.
+    let tail = Promise.resolve();
+    function enqueue<T>(fn: () => Promise<T>) {
+      const task = tail.then(() => { lost.signal.throwIfAborted(); return fn(); });
+      tail = task.then(() => {}, () => {});
+      return task;
+    }
+    const read = (digest: string) => enqueue(() => control.readRenewalArtifact({ lease, digest }));
     const input = { dir, jobId: lease.renewalKey, build, play, purpose, profile, challenge } as const;
     signal.throwIfAborted();
     // A full SwiftShader check can span multiple ten-minute leases. Never
@@ -148,18 +153,21 @@ async function renew(control: PlayRenewalSupervisor, claim: PlayRenewalClaim, ru
     let heartbeat: Promise<void> | undefined;
     const timer = setInterval(() => {
       if (heartbeat || lost.signal.aborted) return;
-      heartbeat = control.heartbeatRenewal(lease)
+      heartbeat = enqueue(() => control.heartbeatRenewal(lease)
         .then(next => {
           if (digest({ ...next, leaseUntil: lease.leaseUntil }) !== digest(lease) ||
               Date.parse(next.leaseUntil) <= Date.parse(lease.leaseUntil)) throw Error("STALE_LEASE");
           lease = next;
-        })
+        }))
         .catch(error => lost.abort(error))
         .finally(() => { heartbeat = undefined; });
     }, 4 * 60_000);
     const checking = AbortSignal.any([signal, lost.signal]);
     let result;
     try {
+      await stageFiles(dir, play, read, checking);
+      if (!play.files.some(f => f.digest === play.splash.poster.digest)) await read(play.splash.poster.digest);
+      checking.throwIfAborted();
       result = await run(input, checking);
     } finally {
       clearInterval(timer);
@@ -406,7 +414,7 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
         return checkFailure(purpose, checkRejection("unverifiable", error instanceof Error ? error.message : ""), profile);
       });
       signal.throwIfAborted();
-      if (!result || "result" in result || result.check.result !== "passed" || !matches(input, result, runtime.checker)) {
+      if (!result || "result" in result || !["passed","failed"].includes(result.check.result) || !matches(input, result, runtime.checker)) {
         const failure = CheckFailureSchema.safeParse(result);
         checks.push(checkFailure(purpose, failure.success && failure.data.purpose === purpose && failure.data.profile === profile
           ? failure.data : { result: "unverifiable", reason: result ? "CHECK_BINDING_MISMATCH" : "EXECUTION_UNAVAILABLE" }, profile));
@@ -420,6 +428,11 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
         // leases, cancellations and ambiguous transport failures.
         if (purpose !== "play" || !(error instanceof Error) || error.message !== "CHECK_REQUIRED") throw error;
         checks.push(checkFailure(purpose, { result: "unverifiable", reason: "CHECK_REQUIRED" }, profile));
+        continue;
+      }
+      if (result.check.result === "failed") {
+        checks.push(checkFailure(purpose, checkRejection("failed", result.environment.failureReason ?? ""), profile));
+        if (purpose === "boot") break;
         continue;
       }
       checks.push({ purpose, profile, result: "passed", reason: null });

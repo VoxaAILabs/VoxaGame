@@ -224,6 +224,17 @@ it("refuses missing frames, blocked touch, hidden audio and fabricated activity 
     .toMatchObject({ result: "failed", reason: "INCOMPATIBLE_VIEWPORT" });
 });
 
+it("signs deterministic sandbox failures but never timeout verdicts",async ()=>{
+  for (const reason of ["BLANK_FRAME","TIMEOUT_FIRST_FRAME"]) {
+    const result = await runCheck(request,harness(report=>{
+      Reflect.deleteProperty(report,"evidence");
+      Object.assign(report,{result:"failed",reason});
+    }));
+    if (reason.startsWith("TIMEOUT")) expect(result).not.toHaveProperty("receipt");
+    else expect(result).toMatchObject({result:"failed",receipt:{check:{result:"failed"},environment:{failureReason:reason}}});
+  }
+});
+
 it("preserves bounded supervisor diagnostics without minting a receipt", async () => {
   for (const reason of ["TIMEOUT", "TIMEOUT_CONTAINER", "OOM", "CRASH", "INVALID_OUTPUT", "ISOLATION_UNAVAILABLE"]) {
     const options = harness();

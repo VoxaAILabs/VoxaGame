@@ -22,7 +22,11 @@ const PUBLIC = `
   JOIN play_profiles f ON f.release_id=d.release_id
   JOIN studio_builds b ON b.build_id=v.build_id
   LEFT JOIN studio_checks c ON c.check_id=d.check_id
-  WHERE d.eligibility IN ('pending','eligible','featured') AND r.cover_bytes>0
+  WHERE d.renewal_attempts<4 AND NOT EXISTS (
+    SELECT 1 FROM studio_checks bad WHERE bad.build_id=v.build_id AND bad.device_profile=d.device_profile
+      AND bad.purpose IN ('play','featured') AND bad.result='failed'
+      AND (c.checked_at IS NULL OR julianday(bad.checked_at)>=julianday(c.checked_at)))
+    AND d.eligibility IN ('pending','eligible','featured') AND r.cover_bytes>0
     AND v.checker_id=?1 AND v.policy_version=?2`;
 
 interface Due {
@@ -52,7 +56,7 @@ function configured(env: CheckerTrust) {
 }
 
 export async function scheduleRenewals(ctx: FeatureServices, env: CheckerTrust) {
-  if (!configured(env)) return;
+  if (env.PLAY_LEGACY_RENEWAL_ENABLED === "0" || !configured(env)) return;
   const now = ctx.now();
   const at = now.toISOString();
   const args = [env.STUDIO_CHECKER_ID, env.STUDIO_POLICY_VERSION, at];
@@ -76,7 +80,7 @@ export async function scheduleRenewals(ctx: FeatureServices, env: CheckerTrust) 
     const timeout = row.lease_until !== null;
     const dueSoon = row.expires_at && Date.parse(row.expires_at) - +now < 60 * MINUTE;
     const slot = parseInt((await digest([row.release_id, row.device_profile])).slice(0, 8), 16) % (15 * MINUTE);
-    const next = timeout ? retryTime(now, row.renewal_attempts)
+    const next = timeout ? row.renewal_attempts >= 3 ? null : retryTime(now, row.renewal_attempts)
       : new Date(+now + (dueSoon ? 0 : slot)).toISOString();
     return db.prepare(`UPDATE play_profile_checks SET next_attempt_at=?,
       last_renewal_error=CASE WHEN lease_until IS NOT NULL THEN 'LEASE_EXPIRED' ELSE last_renewal_error END,
@@ -91,17 +95,17 @@ export async function scheduleRenewals(ctx: FeatureServices, env: CheckerTrust) 
 }
 
 // Repeat the writer priority check inside the same UPDATE as lease assignment.
-const NO_WRITER = `NOT EXISTS (SELECT 1 FROM studio_jobs j
+const NO_PROJECT_WRITER = `NOT EXISTS (SELECT 1 FROM studio_jobs j
   JOIN users u ON u.id=j.user_id AND u.suspended_at IS NULL
   JOIN studio_projects s ON s.writer_job_id=j.job_id AND s.project_id=j.project_id
-  WHERE s.archived_at IS NULL AND j.cancelled_at IS NULL AND j.status IN ('queued','running','waiting'))`;
+  WHERE s.project_id=b.project_id AND s.archived_at IS NULL AND j.cancelled_at IS NULL AND j.status IN ('queued','running','waiting'))`;
 
-// A delayed media poll or a writer on another runner also owns priority.
+// Serialize against the target project only.
 // Avoid polling R2 for the curated list on every idle writer claim.
 export async function renewalDue(req: FeatureServices, env: CheckerTrust) {
-  if (!configured(env)) return false;
+  if (env.PLAY_LEGACY_RENEWAL_ENABLED === "0" || !configured(env)) return false;
   return !!await req.repository.prepare(`SELECT 1 ${PUBLIC}
-    AND d.lease_owner IS NULL AND d.next_attempt_at<=?3 AND ${NO_WRITER} LIMIT 1`)
+    AND d.lease_owner IS NULL AND d.next_attempt_at<=?3 AND ${NO_PROJECT_WRITER} LIMIT 1`)
     .bind(env.STUDIO_CHECKER_ID, env.STUDIO_POLICY_VERSION, req.now().toISOString()).first();
 }
 
@@ -113,7 +117,7 @@ interface Target extends Due {
   declarations_json: string;
   cover_bytes: number;
   eligibility: string;
-  updated_at: string;
+  claimed_at: string;
   previous_purpose: string | null;
 }
 
@@ -162,27 +166,27 @@ async function validateArtifact({ctx, row, claim}: Awaited<ReturnType<typeof tar
 
 async function retry(ctx: Pick<FeatureServices, "repository" | "now">, lease: Fence, attempts: number, error: string): Promise<PlayRenewalResult> {
   const now = ctx.now();
-  const nextAttemptAt = retryTime(now, attempts);
+  const nextAttemptAt = attempts >= 3 ? null : retryTime(now, attempts);
   const changed = await ctx.repository.prepare(`UPDATE play_profile_checks SET lease_owner=NULL,lease_until=NULL,
     updated_at=?,next_attempt_at=?,last_renewal_error=?,renewal_attempts=MIN(2147483647,renewal_attempts+1),
     eligibility=CASE WHEN EXISTS (SELECT 1 FROM studio_checks c WHERE c.check_id=play_profile_checks.check_id
       AND julianday(c.expires_at)<=julianday(?)) THEN 'pending' ELSE eligibility END
     WHERE ${FENCE}`).bind(now.toISOString(), nextAttemptAt, error, now.toISOString(), ...fenceArgs(lease), now.toISOString()).run();
   requireStudio(changed.meta.changes, "STALE_LEASE", 409);
-  return {status: "retry", nextAttemptAt};
+  return nextAttemptAt ? {status: "retry", nextAttemptAt} : {status: "review"};
 }
 
 export async function claimRenewal(req: FeatureServices, env: CloudWorkerEnv) {
-  if (!configured(env)) return null;
+  if (env.PLAY_LEGACY_RENEWAL_ENABLED === "0" || !configured(env)) return null;
   const now = req.now();
   const leaseOwner = generateOpaqueId("renew");
   const leaseUntil = new Date(+now + 10 * MINUTE).toISOString();
   const row = await req.repository.prepare(`UPDATE play_profile_checks SET
-    lease_owner=?5,lease_until=?6,generation=generation+1,next_attempt_at=NULL,updated_at=?3,
+    lease_owner=?5,lease_until=?6,claimed_at=?3,generation=generation+1,next_attempt_at=NULL,updated_at=?3,
     eligibility=CASE WHEN EXISTS (SELECT 1 FROM studio_checks c WHERE c.check_id=play_profile_checks.check_id
       AND julianday(c.expires_at)<=julianday(?3)) THEN 'pending' ELSE eligibility END
     WHERE rowid=(SELECT d.rowid ${PUBLIC} AND d.lease_owner IS NULL AND d.next_attempt_at<=?3
-      AND ${NO_WRITER}
+      AND ${NO_PROJECT_WRITER}
       ORDER BY (b.project_id IN (SELECT value FROM json_each(?4))) DESC,
         d.next_attempt_at,d.release_id,d.device_profile LIMIT 1)
     RETURNING release_id,device_profile,generation,renewal_attempts`)
@@ -208,9 +212,13 @@ export async function heartbeatRenewal(req: FeatureServices, env: CloudWorkerEnv
   const {ctx, row} = await target(req, env, lease, lease.renewalKey);
   const now = ctx.now();
   const leaseUntil = new Date(+now + 10 * MINUTE).toISOString();
-  const changed = await ctx.repository.prepare(`UPDATE play_profile_checks SET lease_until=?,updated_at=?
+  const changed = await ctx.repository.prepare(`UPDATE play_profile_checks SET lease_until=?,updated_at=?,
+    eligibility=CASE WHEN ? OR (eligibility IN ('eligible','featured') AND NOT EXISTS (
+      SELECT 1 FROM play_valid_attestations a WHERE a.check_id=play_profile_checks.check_id
+        AND a.release_id=play_profile_checks.release_id AND a.device_profile=play_profile_checks.device_profile
+    )) THEN 'pending' ELSE eligibility END
     WHERE ${FENCE} AND artifact_digest=? AND check_id IS ?`)
-    .bind(leaseUntil, now.toISOString(), ...fenceArgs(lease), now.toISOString(), row.artifact_digest, row.check_id).run();
+    .bind(leaseUntil, now.toISOString(), Number(!!row.expires_at && Date.parse(row.expires_at) <= +now), ...fenceArgs(lease), now.toISOString(), row.artifact_digest, row.check_id).run();
   requireStudio(changed.meta.changes, "STALE_LEASE", 409);
   return { ...lease, leaseUntil };
 }
@@ -241,7 +249,7 @@ export async function completeRenewal(req: FeatureServices, env: CloudWorkerEnv,
   const start = Date.parse(c.checkedAt);
   const expiry = Date.parse(c.expiresAt);
   requireStudio(c.purpose === claim.purpose && c.deviceProfile === lease.deviceProfile &&
-    start >= Date.parse(row.updated_at) && start <= +ctx.now() && expiry > +ctx.now() &&
+    start >= Date.parse(row.claimed_at) && start <= +ctx.now() && expiry > +ctx.now() &&
     expiry - start <= 24 * 60 * MINUTE && c.challengeDigest === await sha256Hex(claim.challenge) &&
     await verifyReceipt(signed, env, claim.build, failed ? "failed" : "passed"), "CHECK_REQUIRED", 403);
   await validateArtifact(item);
@@ -261,11 +269,11 @@ export async function completeRenewal(req: FeatureServices, env: CloudWorkerEnv,
       c.challengeDigest,c.receiptDigest,c.checkedAt,c.expiresAt,c.result),
     sql(ctx, `UPDATE play_profile_checks SET check_id=?,eligibility=?,trust_digest=?,updated_at=?,
       renewal_attempts=0,last_renewal_error=?,lease_owner=NULL,lease_until=NULL,next_attempt_at=NULL
-      WHERE ${FENCE} AND check_id IS ? AND artifact_digest=?
+      WHERE ${FENCE} AND check_id IS ? AND artifact_digest=? AND claimed_at=?
         AND EXISTS (SELECT 1 FROM play_public_builds v JOIN play_profiles f USING(release_id,artifact_digest)
           WHERE v.release_id=? AND v.build_id=? AND v.policy_version=? AND v.checker_id=? AND f.manifest_digest=?)`,
       c.checkId, eligibility, trust, at, failed ? "SIGNED_REGRESSION" : null, ...fenceArgs(lease), at, row.check_id,
-      c.artifactDigest, lease.releaseId, c.buildId, c.policyVersion, c.checkerId, claim.manifestDigest),
+      c.artifactDigest, row.claimed_at, lease.releaseId, c.buildId, c.policyVersion, c.checkerId, claim.manifestDigest),
   ], [
     sql(ctx, `UPDATE play_profiles SET check_id=?,eligibility=? WHERE release_id=? AND device_profile=?`,
       // Withdrawing one device must not disable the other device or the

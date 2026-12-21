@@ -28,6 +28,8 @@ export interface CloudWorkerEnv {
   readonly STUDIO_CHECK_TOOLCHAIN?: string;
   readonly STUDIO_POLICY_VERSION?: string;
   readonly UGC_STATIC_PUBLISH_ENABLED?: string;
+  readonly UGC_TRIAL_PERCENT?: string;
+  readonly UGC_TRIAL_OUTAGE?: string;
   readonly UGC_TRIAL_FEED_ENABLED?: string;
   readonly UGC_SANDBOX_HOST_PATTERN?: string;
   readonly UGC_SIGNED_PROJECT_IDS?: string;
@@ -36,6 +38,14 @@ export interface CloudWorkerEnv {
   readonly UGC_BUILD_TOOLCHAIN?: string;
   readonly UGC_REVIEW_VERSION?: string;
   readonly UGC_MODERATION?: {fetch(request: Request): Promise<Response>};
+  readonly PLAY_OFFICIAL_PROJECTS?: string;
+  readonly PLAY_CERT_KEYS?: string;
+  readonly PLAY_PERMIT_KEYS?: string;
+  readonly PLAY_PERMIT_KID?: string;
+  readonly PLAY_PERMIT_PRIVATE_KEY?: string;
+  readonly PLAY_CERTIFIER_TOKEN?: string;
+  readonly PLAY_PERMIT_TOKEN?: string;
+  readonly PLAY_LEGACY_RENEWAL_ENABLED?: string;
   readonly PLAY_FEED_ENABLED?: string;
   readonly PREVIEW_DOMAIN?: string;
   readonly PREVIEW_ALLOW_SAME_SITE?: string;
@@ -161,11 +171,14 @@ export interface ResolvedCloudConfig {
   readonly studioEnabled: boolean;
   readonly studioEnabledProviders: readonly StudioTextProvider[];
   readonly ugcStaticEnabled: boolean;
+  readonly trialPercent: number;
+  readonly trialOutage: boolean;
   readonly ugcTrialEnabled: boolean;
   readonly ugcOrigins: NormalizedCloudOriginConfig | null;
   readonly staticTrust: {
     publicKey: string; issuer: string; compiler: string; policy: string; review: string;
   };
+  readonly official: { projects: string; certKeys: string; permitKeys: string };
   readonly playFeedEnabled: boolean;
   readonly previewDomain: string | null;
   readonly previewAllowSameSite: boolean;
@@ -312,6 +325,8 @@ export function resolveCloudConfig(env: CloudWorkerEnv): ResolvedCloudConfig {
     origins,
     ugcOrigins,
     ugcStaticEnabled: env.UGC_STATIC_PUBLISH_ENABLED === "1",
+    trialPercent: trialPercent(env.UGC_TRIAL_PERCENT),
+    trialOutage: env.UGC_TRIAL_OUTAGE === "1",
     ugcTrialEnabled: env.UGC_TRIAL_FEED_ENABLED === "1",
     staticTrust: {
       publicKey: env.UGC_STATIC_PUBLIC_KEY !== env.STUDIO_CHECK_PUBLIC_KEY ? env.UGC_STATIC_PUBLIC_KEY ?? "" : "",
@@ -320,6 +335,8 @@ export function resolveCloudConfig(env: CloudWorkerEnv): ResolvedCloudConfig {
     },
     studioEnabled: env.STUDIO_ENABLED === "1",
     studioEnabledProviders: studioTextProviders(env.STUDIO_ENABLED_PROVIDERS),
+    official: {projects: env.PLAY_OFFICIAL_PROJECTS ?? "{}", certKeys: env.PLAY_CERT_KEYS ?? "{}",
+      permitKeys: env.PLAY_PERMIT_KEYS ?? "{}"},
     playFeedEnabled: env.PLAY_FEED_ENABLED === "1",
     previewDomain: env.PREVIEW_DOMAIN ?? null,
     previewAllowSameSite: env.PREVIEW_ALLOW_SAME_SITE === "1",
@@ -359,4 +376,8 @@ export function utcDayKey(date: Date): string {
 
 export function utcHourKey(date: Date): string {
   return date.toISOString().slice(0, 13);
+}
+
+export function trialPercent(raw?: string) {
+  return raw && /^\d+$/.test(raw) ? Math.min(10, Number(raw)) : 0;
 }

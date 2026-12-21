@@ -4,6 +4,7 @@ import { extractClientIp, utcHourKey } from "../env.js";
 import type { PlayRequest } from "./authority.js";
 import { jsonFail, jsonOk, readJsonBody } from "../http-utils.js";
 import { SESSION_TTL, audience, validateTicket, type Observation } from "./authority.js";
+import { credit, requestBudget, trialViewer } from "./trials.js";
 import { candidateKey, eligible, revision } from "./catalog.js";
 
 // Only visible, active play from the trusted shell counts. A game signal, a
@@ -48,10 +49,12 @@ export async function observations(ctx: PlayRequest) {
   const parsed = PlayObservationBatchSchema.safeParse(body.value);
   if (!parsed.success) return jsonFail("INVALID_REQUEST", "Invalid observations");
   const { batchId, sessionId, observations: samples } = parsed.data;
+  if (!await requestBudget(ctx,"play_requests",2400)) return jsonFail("RATE_LIMITED","Too many play requests");
   const viewer = await audience(ctx, sessionId);
   if (!viewer) return jsonFail("FORBIDDEN", "Invalid play session");
   const { repository: db, config } = ctx;
   const { userId } = viewer;
+  const trial = await trialViewer(ctx,viewer);
   const now = ctx.now();
   const iso = now.toISOString();
   const hour = utcHourKey(now);
@@ -125,6 +128,10 @@ export async function observations(ctx: PlayRequest) {
     updates.push(writes.length);
     writes.push(db.prepare(UPSERT).bind(iso, expires, sessionHash, projectIdentity, releaseId,
       seq, activeMs, replayCount, Number(completed), current));
+    if (trial && item.ticket.startsWith("v2.") &&
+        candidates.get(candidateKey(releaseId,device))?.authorId !== userId) {
+      writes.push(credit(ctx,trial,projectIdentity,Number(item.ticket.split(".")[1])));
+    }
   }
   const results = await db.batch(writes);
   const count = (indexes: number[]) => indexes.filter(index => results[index]?.meta.changes).length;
