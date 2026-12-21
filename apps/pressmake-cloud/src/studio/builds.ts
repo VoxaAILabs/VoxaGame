@@ -1,17 +1,37 @@
 import {
-  StudioBuildSchema, StudioCheckSchema, validatePublishManifest,
+  PlayManifestSchema, StudioBuildSchema, StudioCheckSchema, validatePublishManifest,
   type CloudPublishManifest, type StudioBuild, type StudioCheck,
 } from "@pressmake/cloud-contract";
 import { generateOpaqueId } from "../auth/pkce.js";
 import { atomic, digest, encode, event, id, parse, project, record, requireStudio, revision, sql, type StudioContext } from "./core.js";
-import { activeLease, leaseArgs, leasedJob, type StudioLease } from "./leases.js";
+import { activeLease, jobTarget, leaseArgs, leasedJob, type StudioLease } from "./leases.js";
 import { loadSource, readJson, store, tenant, validateFile, validateOrigin } from "./sources.js";
 
 export async function build(ctx: StudioContext, buildId: string) {
   const row = await sql(ctx, `SELECT b.* FROM studio_builds b JOIN studio_projects p USING(project_id)
-    WHERE b.build_id=? AND p.owner_id=?`, buildId, ctx.ownerId).first();
+    WHERE b.build_id=? AND p.owner_id=? AND p.archived_at IS NULL`, buildId, ctx.ownerId).first();
   requireStudio(row, "PROJECT_FORBIDDEN", 404);
   return StudioBuildSchema.parse(record(row));
+}
+
+export async function sealedPlay(ctx: StudioContext, b: StudioBuild) {
+  const root = tenant(ctx) + "/build/" + b.buildId;
+  const pointer = await ctx.objects.get(root + "/play");
+  requireStudio(pointer?.size === 64);
+  const hash = await pointer.text();
+  requireStudio(/^[0-9a-f]{64}$/.test(hash));
+  const play = parse(PlayManifestSchema, await readJson(ctx, tenant(ctx) + "/cas/" + hash, hash));
+  const sealed = await readJson(ctx, root + "/manifest", b.artifactDigest);
+  const manifest = validatePublishManifest({...sealed as object, artifactDigestHex: b.artifactDigest});
+  const graph = new Map(play.files.map(f => [f.path, f]));
+  requireStudio(b.kind === "formal" && b.status !== "rejected" && manifest.ok &&
+    play.projectId === b.projectId && play.artifactDigest === b.artifactDigest &&
+    play.engine === manifest.value.engineId && play.runtimeVersion === b.runtimeVersion &&
+    graph.size === manifest.value.files.length && manifest.value.files.every(f => {
+      const item = graph.get(f.path);
+      return item?.digest === f.sha256Hex && item.bytes === f.bytes && item.mime === f.contentType;
+    }));
+  return play;
 }
 
 export function buildFileKey(owner: string, buildId: string, path: string) {
@@ -22,7 +42,7 @@ type Toolchain = Omit<StudioBuild, "buildId" | "projectId" | "revision" | "sourc
 
 async function reuse(ctx: StudioContext, b: StudioBuild) {
   const row = await sql(ctx, `SELECT b.* FROM studio_builds b JOIN studio_projects p USING(project_id)
-    WHERE p.owner_id=? AND b.project_id=? AND b.revision=? AND b.source_manifest_digest=? AND b.compiler_digest=?
+    WHERE p.archived_at IS NULL AND p.owner_id=? AND b.project_id=? AND b.revision=? AND b.source_manifest_digest=? AND b.compiler_digest=?
     AND b.dependency_lock=? AND b.runtime_version=? AND b.overlay_digest=? AND b.publish_config_digest=?
     AND b.policy_version=? AND b.kind=?`, ctx.ownerId, b.projectId, b.revision, b.sourceManifestDigest,
     b.compilerDigest, b.dependencyLock, b.runtimeVersion, b.overlayDigest, b.publishConfigDigest, b.policyVersion, b.kind).first();
@@ -35,7 +55,7 @@ async function reuse(ctx: StudioContext, b: StudioBuild) {
 export async function sealBuild(ctx: StudioContext, lease: StudioLease, tools: Toolchain,
   input: CloudPublishManifest, read: (path: string) => Promise<Uint8Array>) {
   const j = await leasedJob(ctx, lease);
-  requireStudio(j.kind === "build" || j.kind === "check", "STALE_LEASE", 409);
+  requireStudio(j.kind === "build" || (j.kind === "check" && !await jobTarget(ctx, j)), "STALE_LEASE", 409);
   const r = await revision(ctx, j.projectId, j.baseRevision);
   const {manifest} = await loadSource(ctx, tenant(ctx), r.sourceManifestDigest);
   requireStudio(manifest.dependencyLock === tools.dependencyLock && manifest.runtimeVersion === tools.runtimeVersion,
@@ -93,12 +113,12 @@ export async function appendTrustedCheck(ctx: StudioContext, receipt: unknown, v
         checker_id,authority,challenge_digest,receipt_digest,checked_at,expires_at,result)
       SELECT ?,b.build_id,b.artifact_digest,?,?,b.policy_version,?,'trusted_checker',?,?,?,?,?
       FROM studio_builds b JOIN studio_projects p USING(project_id)
-      WHERE p.owner_id=? AND b.build_id=? AND b.artifact_digest=? AND b.kind='formal' AND b.status<>'rejected'
+      WHERE p.archived_at IS NULL AND p.owner_id=? AND b.build_id=? AND b.artifact_digest=? AND b.kind='formal' AND b.status<>'rejected'
         AND b.policy_version=?`, c.checkId, c.purpose, c.deviceProfile, c.checkerId, c.challengeDigest,
       c.receiptDigest, c.checkedAt, c.expiresAt, c.result, ctx.ownerId, b.buildId, c.artifactDigest, c.policyVersion),
     ...c.purpose === "boot" && c.result !== "unverified" ? [
       sql(ctx, `UPDATE studio_builds SET status=? WHERE build_id=? AND kind='formal' AND status<>'rejected'
-        AND project_id IN (SELECT project_id FROM studio_projects WHERE owner_id=?)`,
+        AND project_id IN (SELECT project_id FROM studio_projects WHERE archived_at IS NULL AND owner_id=?)`,
         c.result === "passed" ? "verified" : "rejected", b.buildId, ctx.ownerId),
     ] : []);
   return c;
@@ -131,7 +151,7 @@ export async function validateManagedPublish(ctx: StudioContext, input: ManagedP
   if (p.source) await validateOrigin(ctx, p.source);
   const row = await sql(ctx, `SELECT b.* FROM studio_builds b
     JOIN studio_projects p USING(project_id) JOIN studio_checks c USING(build_id,artifact_digest)
-    WHERE p.owner_id=? AND b.project_id=? AND b.revision=? AND b.source_manifest_digest=? AND b.build_id=?
+    WHERE p.archived_at IS NULL AND p.owner_id=? AND b.project_id=? AND b.revision=? AND b.source_manifest_digest=? AND b.build_id=?
     AND b.kind='formal' AND b.status='verified' AND b.artifact_digest=? AND b.policy_version=?
     AND b.dependency_lock=? AND b.runtime_version=? AND c.check_id=? AND c.authority='trusted_checker'
     AND c.purpose='boot' AND c.result='passed' AND c.policy_version=b.policy_version

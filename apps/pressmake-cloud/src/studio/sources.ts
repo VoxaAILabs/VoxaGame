@@ -121,7 +121,7 @@ export async function sealRevision(ctx: StudioContext, source: StudioSource) {
 export function insertRevision(ctx: StudioContext, r: StudioRevision) {
   return sql(ctx, `INSERT INTO studio_revisions(project_id,revision,parent_revision,job_id,brief_digest,
     constraints_digest,source_manifest_digest,asset_manifest_digest,config_digest,created_at)
-    SELECT project_id,?,?,?,?,?,?,?,?,? FROM studio_projects WHERE project_id=? AND owner_id=?`,
+    SELECT project_id,?,?,?,?,?,?,?,?,? FROM studio_projects WHERE archived_at IS NULL AND project_id=? AND owner_id=?`,
     r.revision, r.parentRevision, r.jobId, r.briefDigest, r.constraintsDigest, r.sourceManifestDigest,
     r.assetManifestDigest, r.configDigest, r.createdAt, r.projectId, ctx.ownerId);
 }

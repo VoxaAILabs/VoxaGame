@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { StudioProjectSchema, StudioRevisionSchema } from "@pressmake/cloud-contract";
 import { failureFixtures, studioStarts } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import { claim, commit, heartbeat, reclaimExpired, restoreInputs } from "../../src/studio/index.js";
+import { digest } from "../../src/studio/core.js";
 import { StudioProgressSchema } from "../../src/studio/wire.js";
 import { api, context, data, harness, owner, portal, queued, source, template, viewer } from "./harness.js";
 
@@ -143,4 +144,92 @@ it("exposes only recognized Studio text providers on the creation shell", async 
   const restricted = await page();
   expect(restricted).toContain('data-studio-providers="deepseek,codex"');
   expect(restricted).not.toContain("unknown");
+});
+
+it("answers a waiting decision once, survives a lost lease and consumes resume on save", async () => {
+  const j = await queued(h);
+  const token = "r".repeat(40);
+  Object.assign(h.env, {STUDIO_RUNNER_TOKEN: token});
+  const rpc = (action: string, payload: object) => api(h, "/supervisor/" + action, payload, token);
+  const work = await data(rpc("claim", {}));
+  const checkpoint = {manifest: work.source, phase: {stage: "waiting_decision", question: "Which color?"}};
+  const save = (lease: object, expectedCheckpoint: string | null, update: object) =>
+    rpc("author", {lease, expectedCheckpoint, update});
+  const checkpointDigest = await digest(checkpoint);
+  await data(save(work.job, null, {checkpoint, checkpointDigest, status: "waiting"}));
+  const w = await data(api(h, "/projects/" + j.projectId, undefined, owner,
+    {headers: {accept: "application/vnd.voxa.studio.v2+json"}}));
+  expect(w.activeJob.question).toBe("Which color?");
+  const path = "/jobs/" + j.jobId + "/answer";
+  const answer = {commandId: "answer1", answer: "Blue."};
+  expect((await api(h, path, answer, viewer)).status).toBe(404);
+  expect((await api(h, path, {...answer, answer: "a".repeat(2001)})).status).toBe(400);
+  expect(await data(api(h, path, answer))).toMatchObject({jobId: j.jobId, status: "queued"});
+  expect((await api(h, path, {...answer, answer: "Red."})).status).toBe(409);
+  expect((await api(h, path, {...answer, commandId: "new"})).status).toBe(409);
+  const first = await data(rpc("claim", {}));
+  expect(first.resume).toEqual({kind: "decision", answer: answer.answer});
+  expect(first.job.checkpointDigest).toBe(checkpointDigest);
+  h.clock.advanceSeconds(61);
+  const fresh = await data(rpc("claim", {}));
+  expect(fresh.resume).toEqual(first.resume);
+  const next = {...checkpoint, phase: {stage: "editing"}};
+  await data(save(fresh.job, checkpointDigest, {checkpoint: next, checkpointDigest: await digest(next)}));
+  expect(await restoreInputs(context(h), fresh.job)).not.toHaveProperty("resume");
+  expect(await data(api(h, path, answer))).toMatchObject({status: "running"});
+  expect(h.db.sqlite.prepare("SELECT * FROM studio_messages WHERE body='Blue.'").all()).toHaveLength(1);
+  await data(api(h, "/jobs/" + j.jobId + "/cancel", {commandId: "stop"}));
+  expect((await api(h, path, {...answer, commandId: "another"})).status).toBe(409);
+});
+
+it("normalizes only bound repair evidence and replays without a second author", async () => {
+  const j = await queued(h);
+  const path = "/projects/" + j.projectId + "/commands";
+  const ctx = context(h);
+  const lease = await claim(ctx, j.jobId, "runner");
+  const diagnostic = {kind: "tsc" as const, diagnostics: [{file: "src/main.ts", line: 1,
+    col: 2, code: "TS2339", message: "Unknown property."}]};
+  await commit(ctx, lease, {errorCode: "REPAIR_EXHAUSTED", diagnostic});
+  const meta = JSON.parse(String(h.db.sqlite.prepare("SELECT meta_json FROM studio_messages WHERE kind='repair'").get()?.meta_json));
+  const modelChoice = {mode: "explicit", provider: "codex", model: "studio", effort: "xhigh"};
+  const change = {kind: "repair", diagnosticId: meta.error.diagnosticId, modelChoice};
+  const input = {commandId: "fix", baseRevision: 1, change};
+  expect((await api(h, path, {...input, change: {...change, prompt: "unbound"}})).status).toBe(400);
+  expect((await api(h, path, {...input, change: {...change, diagnosticId: "missing"}})).status).toBe(422);
+  const task = await data(api(h, path, input));
+  expect(task.kind).toBe("author");
+  expect(await data(api(h, path, input))).toEqual(task);
+  expect((await api(h, path, {...input, change: {...change, diagnosticId: "other"}})).status).toBe(409);
+  const {command} = await restoreInputs(ctx, await claim(ctx, task.jobId, "runner"));
+  expect(command).toMatchObject({change: {kind: "prompt", modelChoice, prompt: expect.stringContaining("TS2339")}});
+  expect(JSON.stringify(h.db.sqlite.prepare("SELECT * FROM studio_messages").all())).not.toContain("Unknown property");
+});
+
+it("promotes an author checkpoint and appends one stable diff before the build result", async () => {
+  const j = await queued(h);
+  const token = "s".repeat(40);
+  Object.assign(h.env, {STUDIO_RUNNER_TOKEN: token});
+  const rpc = (action: string, payload: object) => api(h, "/supervisor/" + action, payload, token);
+  const {job: lease, source: manifest} = await data(rpc("claim", {}));
+  const files = manifest.files.filter((f: {path: string}) => f.path !== "src/main.ts");
+  for (const path of ["src/z.ts", "src/a.ts", ...Array.from({length: 12}, (_, i) => "src/file" + i + ".ts")]) {
+    const content = "export const value = 1;";
+    const hash = await digest(content);
+    const bytes = JSON.stringify(content);
+    await data(rpc("put", {lease, digest: hash, bytes: btoa(bytes)}));
+    files.push({path, digest: hash, bytes: bytes.length, usage: "code"});
+  }
+  const next = {...manifest, files};
+  const checkpoint = {manifest: next, phase: {stage: "waiting_playtest", target: {sourceManifestDigest: await digest(next)}}};
+  const payload = {lease, expectedCheckpoint: null, update: {checkpoint, checkpointDigest: await digest(checkpoint)}};
+  await data(rpc("author", payload));
+  expect((await rpc("author", payload)).status).toBe(409);
+  const messages = h.db.sqlite.prepare("SELECT * FROM studio_messages WHERE kind='milestone'").all();
+  expect(messages).toHaveLength(1);
+  const meta = JSON.parse(String(messages[0]!.meta_json));
+  expect(meta).toMatchObject({beforeRevision: 1, afterRevision: 2, omitted: 3});
+  expect(meta.files).toHaveLength(12);
+  expect(meta.files[0]).toEqual({path: "src/a.ts", op: "add"});
+  await data(rpc("complete", {lease, errorCode: "ISOLATION_UNAVAILABLE"}));
+  expect(await data(api(h, "/projects/" + j.projectId))).toMatchObject({currentRevision: 2, bestRevision: null});
 });
