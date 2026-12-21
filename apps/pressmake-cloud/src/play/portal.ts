@@ -5,7 +5,9 @@ import {
 } from "@pressmake/cloud-contract";
 import { generateOpaqueId, generateRandomToken } from "../auth/pkce.js";
 import { unavailable, type FeatureRequest } from "../feature-routes.js";
-import { eligible, intact } from "./catalog.js";
+import { candidateKey, eligible, intact, revision } from "./catalog.js";
+import { audience, validateTicket, resolveProfile, SESSION_COOKIE, type PlayRequest } from "./authority.js";
+import { parseCookieHeader } from "../auth/pkce.js";
 import { feed } from "./feed.js";
 
 const RELAY = WEB_STUDIO_ROUTES.playApi + "/mount.js";
@@ -28,16 +30,13 @@ const feedLabels = {
   "en-US": {title: "Play", play: "Play", empty: "No more games for this device."},
 };
 
-export async function shell(ctx: FeatureRequest) {
+export async function shell(ctx: PlayRequest) {
   const result = await feed(ctx, true);
   if (result instanceof Response) return result;
   const { page, headers } = result;
   const locale = shellLocale(ctx.request);
   const labels = feedLabels[locale];
   const first = page.cards[0];
-  if (!first && !page.nextCursor && !await ctx.repository.prepare("SELECT 1 FROM play_profiles LIMIT 1").first()) {
-    return unavailable(ctx.request, 503);
-  }
   const poster = first ? buildPortalCoverUrl(first.releaseId, first.poster, ctx.config.origins) : "";
   const preload = poster ? `<link rel="preload" as="image" href="${escape(poster)}" fetchpriority="high">` : "";
   const card = first
@@ -59,14 +58,34 @@ export async function shell(ctx: FeatureRequest) {
     #app>article a{display:inline-block;background:#fff;color:#102118;font-weight:700;padding:.9rem 3rem;
       border-radius:2rem;text-decoration:none}
   </style>${shellStylesheet}</head><body>${renderShell("play", locale)}
-    <main id="app" data-anonymous="${result.anonymous?"1":"0"}" data-profile="${ctx.url.searchParams.get("profile") ?? "touch_portrait"}" data-play="1" data-sandbox="${escape(ctx.config.origins.sandboxHostPattern)}" data-session-id="${escape(headers["x-play-session-id"]!)}">${card}</main>
-    <script type="application/json" id="voxa-play-initial-feed">${JSON.stringify(page).replaceAll("<", "\\u003c")}</script>
+    <main id="app" data-anonymous="${result.anonymous?"1":"0"}" data-profile="${result.deviceProfile}" data-filters="${escape(result.filters)}" data-play="1" data-sandbox="${escape(ctx.config.origins.sandboxHostPattern)}" data-session-id="${escape(headers["x-play-session-id"]!)}">${card}</main>
+    <script type="application/json" id="voxa-play-initial-feed" data-session-id="${escape(headers["x-play-session-id"]!)}" data-profile="${result.deviceProfile}" data-filters="${escape(result.filters)}">${JSON.stringify(page).replaceAll("<", "\\u003c")}</script>
     <script type="module" src="/studio-assets/main.js"></script></body></html>`, undefined, headers);
 }
 
-export async function mount(ctx: FeatureRequest, releaseId: string) {
-  const item = (await eligible(ctx, [releaseId])).get(releaseId);
-  if (!item || !await intact(ctx, item)) return unavailable(ctx.request, 503);
+export async function presentation(ctx: PlayRequest, releaseId: string) {
+  const query = ctx.url.searchParams;
+  const device = resolveProfile(ctx);
+  const session = parseCookieHeader(ctx.request.headers.get("cookie")).get(SESSION_COOKIE);
+  if (!device || !session || !query.has("profile")) return null;
+  const viewer = await audience(ctx, session);
+  if (!viewer) return null;
+  if (["ticket", "batchId", "candidateId", "projectIdentity"].some(k => query.getAll(k).length !== 1)) return null;
+  const projectIdentity = query.get("projectIdentity") ?? "";
+  const ticket = await validateTicket(ctx.config.hashPepper, viewer.sessionHash, query.get("batchId") ?? "", {
+    releaseId, projectIdentity, candidateId: query.get("candidateId") ?? "", ticket: query.get("ticket") ?? "",
+  }, +ctx.now());
+  if (ticket?.device !== device) return null;
+  const current = await revision(ctx);
+  const item = (await eligible(ctx, device, [releaseId])).get(candidateKey(releaseId, device));
+  if (!item || item.projectIdentity !== projectIdentity || item.profile.manifestDigest !== ticket.digest ||
+      !await intact(ctx, item) || await revision(ctx) !== current) return null;
+  return item;
+}
+
+export async function mount(ctx: PlayRequest, releaseId: string) {
+  const item = await presentation(ctx, releaseId);
+  if (!item) return unavailable(ctx.request, 503);
   const { manifest } = item;
   const params = ctx.url.searchParams;
   const config = PlayMountConfigSchema.safeParse({

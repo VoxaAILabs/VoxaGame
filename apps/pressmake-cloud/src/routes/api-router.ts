@@ -4,6 +4,7 @@
  */
 
 import { featureRequest } from "../feature-routes.js";
+import { checkerTrust } from "../studio/receipts.js";
 import { handlePlayApi } from "../play/index.js";
 import { publish } from "../studio/publication.js";
 import { supervisor } from "../studio/supervisor.js";
@@ -116,7 +117,7 @@ export async function handleApiRequest(params: {
     return handleStudioApi(featureRequest(params), studioAdapters);
   }
   if (config.playFeedEnabled && pathname.startsWith(WEB_STUDIO_ROUTES.playApi + "/")) {
-    return handlePlayApi(featureRequest(params));
+    return handlePlayApi({...featureRequest(params), trust: checkerTrust(env)});
   }
 
   // 1. Health & contract discovery

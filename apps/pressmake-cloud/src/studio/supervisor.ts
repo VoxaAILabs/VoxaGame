@@ -4,6 +4,7 @@ import {
   ModelRouteRequestSchema,
   ModelRouteSchema,
   PlayManifestSchema,
+  PlayDeviceProfileSchema,
   SourceManifestSchema,
   StudioCheckTargetSchema,
   isValidSha256Hex,
@@ -55,6 +56,7 @@ import { draftDiff } from "./messages.js";
 import { ChecksSchema, DiagnosticSchema } from "./wire.js";
 import { build, buildFileKey, sealBuild, sealedPlay } from "./builds.js";
 import { reviewAction, reviewInput } from "./review.js";
+import { claimRenewal, readRenewalArtifact, completeRenewal } from "../play/renewal.js";
 import { recordReceipt } from "./receipts.js";
 
 type Body = Record<string, unknown>;
@@ -276,7 +278,30 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
   return true;
 }
 
+// The randomly assigned lease owner is the nonce. Retries on the same
+// generation are deterministic, but no other device or lease can reuse it.
+async function checkerChallenge(ctx: StudioContext, lease: StudioLease, input: Body) {
+  const b = await build(ctx, id(input.buildId));
+  const purpose = id(input.purpose);
+  requireStudio(["boot", "play", "featured"].includes(purpose));
+  const profile = parse(PlayDeviceProfileSchema, input.deviceProfile === undefined
+    ? (purpose === "play" ? "touch_portrait" : "desktop_pointer") : input.deviceProfile);
+  requireStudio(purpose !== "boot" || profile === "desktop_pointer");
+  const manifestDigest = await digest(await sealedPlay(ctx, b));
+  requireStudio((input.policyVersion === undefined || input.policyVersion === b.policyVersion) &&
+    (input.manifestDigest === undefined || input.manifestDigest === manifestDigest), "CHECK_REQUIRED", 403);
+  return digest([lease.jobId, lease.generation, lease.leaseOwner, b.buildId, purpose, profile, b.policyVersion, manifestDigest]);
+}
+
 async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string, body: Body) {
+  if (req.config.playFeedEnabled) {
+    if (action === "claimRenewal") {
+      requireStudio(!Object.keys(body).length);
+      return claimRenewal(req, env);
+    }
+    if (action === "readRenewalArtifact") return readRenewalArtifact(req, env, body);
+    if (action === "completeRenewal") return completeRenewal(req, env, body);
+  }
   if (action === "claim") return pull(req);
   if (action === "reconcile") return reconcileProvider(req, body);
   const input = object(body.lease);
@@ -396,11 +421,11 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
       const b = await build(ctx, id(body.buildId));
       requireStudio(b.projectId === j.projectId && (target
         ? b.revision === target.targetRevision && b.buildId === target.targetBuildId : b.revision === j.baseRevision));
-      return digest([lease, b.buildId, id(body.purpose)]);
+      return checkerChallenge(ctx, lease, body);
     }
     case "receipt": {
       const c = object(object(body.signed).check);
-      return recordReceipt(ctx, env, lease, body.signed, await digest([lease, id(c.buildId), id(c.purpose)]));
+      return recordReceipt(ctx, env, lease, body.signed, await checkerChallenge(ctx, lease, c));
     }
     case "published": {
       requireStudio(j.kind === "publish");

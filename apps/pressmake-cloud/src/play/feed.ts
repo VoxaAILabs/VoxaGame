@@ -3,12 +3,11 @@ import {
   type PlayFeedPage,
 } from "@pressmake/cloud-contract";
 import { sha256Hex } from "../auth/pkce.js";
-import type { FeatureRequest } from "../feature-routes.js";
 import { jsonFail } from "../http-utils.js";
 import {
-  SESSION_COOKIE, SESSION_TTL, audience, cursorSigner, issueTicket, verifyCursor, type Device,
+  SESSION_COOKIE, SESSION_TTL, resolveProfile, type PlayRequest, audience, cursorSigner, issueTicket, verifyCursor, type Device,
 } from "./authority.js";
-import { eligible, intact, loadSlate, revision, type Candidate } from "./catalog.js";
+import { candidateKey, eligible, intact, loadSlate, revision, type Candidate } from "./catalog.js";
 
 const FILTERS = ["featured", "width", "height", "touchPoints", "graphics", "features"];
 const PARAMS = new Set(["profile", "cursor", "limit", "sessionId", "batchId", ...FILTERS]);
@@ -19,6 +18,7 @@ const CHUNK_SIZE = 8;
 function validateQuery(query: URLSearchParams) {
   for (const [key, value] of query) {
     if (!PARAMS.has(key) || query.getAll(key).length !== 1 || !value) return false;
+    if (key === "touchPoints" && value === "0") continue;
     if (["width", "height", "touchPoints", "limit"].includes(key) && !/^[1-9]\d{0,4}$/.test(value)) return false;
     if (["features", "graphics"].includes(key) && (value.length > 512 || !ID_LIST.test(value))) return false;
     if (key === "featured" && value !== "0" && value !== "1") return false;
@@ -44,23 +44,26 @@ function supports(item: Candidate, device: Device, query: URLSearchParams) {
 }
 
 export interface FeedResult {
+  deviceProfile: Device;
+  filters: string;
   anonymous:boolean;
   page: PlayFeedPage;
   headers: Record<string, string>;
 }
 
-export async function feed(ctx: FeatureRequest, shell = false): Promise<FeedResult | Response> {
+export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult | Response> {
   const query = new URLSearchParams(ctx.url.searchParams);
   query.delete("lang");
   if (shell) {
     query.delete("releaseId");
     query.delete("sessionId");
   }
-  const requested = PlayDeviceProfileSchema.safeParse(query.get("profile") ?? (shell ? "touch_portrait" : null));
+  const requested = PlayDeviceProfileSchema.safeParse(shell ? resolveProfile(ctx) : query.get("profile"));
   if (!requested.success || !validateQuery(query)) return jsonFail("INVALID_REQUEST", "Invalid play filters");
-  const viewer = await audience(ctx);
+  const viewer = await audience(ctx, undefined, shell);
   if (!viewer) return jsonFail("FORBIDDEN", "Invalid play session");
   const deviceProfile = requested.data;
+  const seenSession = await sha256Hex(JSON.stringify([viewer.sessionHash, deviceProfile]));
   const limit = Number(query.get("limit") ?? (shell ? 3 : 8));
   const filterHash = await sha256Hex(JSON.stringify(FILTERS.map(key => query.get(key))));
   const binding = { sessionHash: viewer.sessionHash, filterHash, deviceProfile, contractVersion: 1 } as const;
@@ -81,14 +84,14 @@ export async function feed(ctx: FeatureRequest, shell = false): Promise<FeedResu
   const end = Math.min(ids.length, pos + MAX_SCANNED);
   while (pos < end && cards.length < limit) {
     const chunk = ids.slice(pos, Math.min(end, pos + CHUNK_SIZE));
-    const candidates = await eligible(ctx, chunk, viewer.sessionHash);
+    const candidates = await eligible(ctx, deviceProfile, chunk, seenSession);
     // Parallelize at most four metadata listings and never start one for
     // an item beyond the current page's remaining capacity.
     let offset = 0;
     while (offset < chunk.length && cards.length < limit) {
       const window = chunk.slice(offset, offset + Math.min(4, limit - cards.length));
       const checked = await Promise.all(window.map(async (releaseId, index) => {
-        const item = candidates.get(releaseId);
+        const item = candidates.get(candidateKey(releaseId, deviceProfile));
         if (!item || projects.has(item.projectIdentity) || !supports(item, deviceProfile, query)
           || !await intact(ctx, item)) return null;
         const { manifest, profile, projectIdentity, title } = item;
@@ -116,6 +119,8 @@ export async function feed(ctx: FeatureRequest, shell = false): Promise<FeedResu
     ...binding, batchId, lastScanned: pos, expiresAt: new Date(slate.expires).toISOString(),
   });
   return {
+    deviceProfile,
+    filters: new URLSearchParams(FILTERS.flatMap(k => query.has(k) ? [[k, query.get(k)!] as [string, string]] : [])).toString(),
     anonymous:viewer.userId===null,
     page: PlayFeedPageSchema.parse({ batchId, catalogRevision: current, cards, nextCursor }),
     headers: {

@@ -8,6 +8,7 @@ import { servePreviewRelay } from "../studio/preview.js";
  */
 
 import { featureRequest } from "../feature-routes.js";
+import { checkerTrust } from "../studio/receipts.js";
 import { handlePlayPortal } from "../play/index.js";
 import { handleCreatePortal, handlePreviewMount } from "../studio/index.js";
 import {
@@ -145,7 +146,7 @@ export async function handlePortalRequest(params: {
     const mount = pathname.startsWith(WEB_STUDIO_ROUTES.mountPrefix)
       ? pathname.slice(WEB_STUDIO_ROUTES.mountPrefix.length) : undefined;
     if (pathname === WEB_STUDIO_ROUTES.play || (mount !== undefined && isValidReleaseId(mount))) {
-      const response = await handlePlayPortal(featureRequest(params));
+      const response = await handlePlayPortal({...featureRequest(params), trust: checkerTrust(env)});
       if (!response.ok) return response;
       const headers = new Headers(response.headers);
       for (const [key, value] of Object.entries(buildPlayResponseHeaders(config.origins, mount))) {
@@ -154,7 +155,7 @@ export async function handlePortalRequest(params: {
       return new Response(response.body, { status: response.status, headers });
     }
     if (config.runtimeDomain === url.hostname && pathname.startsWith(WEB_STUDIO_ROUTES.runtimePrefix)) {
-      return handlePlayPortal(featureRequest(params));
+      return handlePlayPortal({...featureRequest(params), trust: checkerTrust(env)});
     }
   }
 

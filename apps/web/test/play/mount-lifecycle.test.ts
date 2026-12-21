@@ -4,7 +4,7 @@ import {
   lifecycleTrace,
   starterManifests,
 } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
-import { PlayFeedController } from "../../src/play/index.js";
+import { PlayFeedController, createMemoryStorageAdapter, loadRecoveryCheckpoint, recoveryStorage } from "../../src/play/index.js";
 import {
   FakePlayClock,
   FakePlayFeedClient,
@@ -15,6 +15,38 @@ import {
 } from "./fake-play-harness.js";
 
 describe("Single-active mount invariant, generation state machine, and forced teardown", () => {
+  it("fences old prefetch and telemetry and restores only the new device partition", async () => {
+    const clock = new FakePlayClock();
+    const storage = createMemoryStorageAdapter();
+    const next = makeFixtureCard(0,{deviceProfile:"desktop_pointer"});
+    const client = new FakePlayFeedClient({holdPrewarmUntilAbort:true,pages:[
+      {batchId:"touch",catalogRevision:1,nextCursor:null,cards:[makeFixtureCard(0), makeFixtureCard(1)]},
+      {batchId:"mouse",catalogRevision:2,nextCursor:null,cards:[next]},
+    ]});
+    const mountFactory = new FakePlayMountFactory(clock,{autoHandshake:true,autoReveal:true});
+    const controller = new PlayFeedController({client,mountFactory,clock,storage,sessionId:"test",filterKey:()=>"featured=1"});
+    await controller.start();
+    await flushMicrotasks();
+    const first = mountFactory.latestMount!;
+    expect(client.fetchedManifests[0]!.aborted()).toBe(false);
+    await controller.updateDeviceProfile("desktop_pointer");
+    await flushMicrotasks();
+    expect(first.receivedFromHost.map(m => m.type)).toEqual(expect.arrayContaining(["PAUSE","TEARDOWN"]));
+    expect(first.closed).toBe(true);
+    expect(client.fetchedManifests[0]!.aborted()).toBe(true);
+    expect(controller.getState().activeMount!.generation).toBeGreaterThan(first.identity.generation);
+    expect(controller.getState().activeCard).toEqual(next);
+    expect(client.fetchFeedCalls[1]).toEqual({profile:"desktop_pointer",cursor:null});
+    expect(mountFactory.maxConcurrentLiveMounts).toBe(1);
+    expect(loadRecoveryCheckpoint(recoveryStorage(storage,"test","desktop_pointer","featured=1"))?.batchId).toBe("mouse");
+    expect(loadRecoveryCheckpoint(recoveryStorage(storage,"test","touch_portrait","featured=1"))?.batchId).toBe("touch");
+    expect(loadRecoveryCheckpoint(recoveryStorage(storage,"test","touch_portrait","featured=0"))).toBeNull();
+    await clock.advanceAndFlush(2000);
+    await controller.flushTelemetry();
+    expect(client.postedObservations.every(b => b.batchId === "mouse")).toBe(true);
+    controller.destroy();
+  });
+
   it("enforces strictly <= 1 active mount across rapid 20-card forward and backward swipes with 0 stale frames and 0 orphan ports", async () => {
     const clock = new FakePlayClock();
     const cards = Array.from({ length: 22 }, (_, i) => makeFixtureCard(i));

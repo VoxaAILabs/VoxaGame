@@ -1,15 +1,15 @@
 import { WEB_STUDIO_ROUTES, isValidReleaseId } from "@pressmake/cloud-contract";
-import { unavailable, type FeatureHandler } from "../feature-routes.js";
+import type { PlayRequest } from "./authority.js";
+import { unavailable } from "../feature-routes.js";
 import { jsonFail, jsonOk } from "../http-utils.js";
-import { eligible, intact } from "./catalog.js";
 import { feed } from "./feed.js";
 import { observations } from "./observations.js";
-import { mount, MOUNT_RELAY, shell } from "./portal.js";
+import { presentation, mount, MOUNT_RELAY, shell } from "./portal.js";
 import { runtime } from "./runtime.js";
 
 export { refreshPlayCatalog } from "./catalog.js";
 
-export const handlePlayApi: FeatureHandler = async ctx => {
+export const handlePlayApi = async (ctx: PlayRequest) => {
   const { request, url } = ctx;
   const route = url.pathname.slice(WEB_STUDIO_ROUTES.playApi.length);
   if (request.method === "POST" && route === "/observations") return observations(ctx);
@@ -25,13 +25,13 @@ export const handlePlayApi: FeatureHandler = async ctx => {
   }
   const releaseId = /^\/releases\/([^/]+)\/manifest$/.exec(route)?.[1];
   if (request.method === "GET" && releaseId && isValidReleaseId(releaseId)) {
-    const candidate = (await eligible(ctx, [releaseId])).get(releaseId);
-    if (candidate && await intact(ctx, candidate)) return jsonOk(candidate.manifest, {headers: {"x-play-manifest-digest": candidate.profile.manifestDigest}});
+    const candidate = await presentation(ctx, releaseId);
+    if (candidate) return jsonOk(candidate.manifest, {headers: {"x-play-manifest-digest": candidate.profile.manifestDigest}});
   }
   return jsonFail("RELEASE_NOT_FOUND", "Play resource unavailable");
 };
 
-export const handlePlayPortal: FeatureHandler = async ctx => {
+export const handlePlayPortal = async (ctx: PlayRequest) => {
   const path = ctx.url.pathname;
   if (path === WEB_STUDIO_ROUTES.play) return shell(ctx);
   if (path.startsWith(WEB_STUDIO_ROUTES.runtimePrefix)) return runtime(ctx);

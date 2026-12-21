@@ -8,6 +8,8 @@
  */
 
 import { handleStudioPreview } from "./studio/index.js";
+import { checkerTrust } from "./studio/receipts.js";
+import { scheduleRenewals } from "./play/renewal.js";
 import { refreshPlayCatalog } from "./play/index.js";
 import { isStudioPreviewOrigin, buildStudioPreviewResponseHeaders, classifyCloudRequestHost } from "@pressmake/cloud-contract";
 import type { ExecutionContext, ExportedHandler, ScheduledEvent } from "./cf-types.js";
@@ -180,10 +182,12 @@ export function createCloudWorker(
       const r2 = new CloudR2Store(env.GAMES_BUCKET);
       await runScheduledCleanup({ repo, r2, now: deps.now() });
       if (env.PLAY_FEED_ENABLED === "1") {
-        await refreshPlayCatalog({
-          repository: repo.featureRepository(), objects: env.GAMES_BUCKET, config: resolveCloudConfig(env),
-          now: deps.now, cache: deps.cache, waitUntil: task => _ctx.waitUntil(task),
-        });
+        const services = {
+          repository: repo.featureRepository(), objects: env.GAMES_BUCKET, config: resolveCloudConfig(env), trust: checkerTrust(env),
+          now: deps.now, cache: deps.cache, waitUntil: _ctx.waitUntil.bind(_ctx),
+        };
+        if (services.config.studioEnabled) await scheduleRenewals(services, env);
+        await refreshPlayCatalog(services);
       }
     },
   };

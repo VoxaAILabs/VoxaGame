@@ -10,7 +10,12 @@ import {
   type PlayManifest,
   type PlayObservationBatch,
 } from "@pressmake/cloud-contract";
-import type { PlayFeedClient, PlayFeedFetchParams, PlayLikeResult } from "./types.js";
+import type { PlayFeedCard, PlayFeedClient, PlayFeedFetchParams, PlayLikeResult } from "./types.js";
+
+export function presentationQuery(card: PlayFeedCard, batchId: string) {
+  return new URLSearchParams({profile: card.deviceProfile, ticket: card.ticket,
+    projectIdentity: card.projectIdentity, candidateId: card.candidateId, batchId});
+}
 
 export const INITIAL_FEED_SCRIPT_ID = "voxa-play-initial-feed" as const;
 
@@ -73,11 +78,12 @@ export function createHttpPlayFeedClient(
       return PlayFeedPageSchema.parse(unwrapEnvelope(json));
     },
 
-    async fetchManifest(releaseId: string, signal: AbortSignal): Promise<PlayManifest | null> {
+    async fetchManifest(releaseId: string, signal: AbortSignal, presentation?: URLSearchParams): Promise<PlayManifest | null> {
       const url = new URL(
         `${WEB_STUDIO_ROUTES.playApi}/releases/${encodeURIComponent(releaseId)}/manifest`,
         origins.portalOrigin,
       );
+      if (presentation) url.search = presentation.toString();
       const response = await fetchFn(url.toString(), {
         method: "GET",
         credentials: "same-origin",

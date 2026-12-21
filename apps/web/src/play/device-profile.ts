@@ -5,6 +5,8 @@ export interface DeviceEnvironmentSnapshot {
   readonly width: number;
   readonly height: number;
   readonly coarsePointer: boolean;
+  readonly finePointer?: boolean;
+  readonly hover?: boolean;
   readonly maxTouchPoints: number;
 }
 
@@ -20,7 +22,8 @@ interface NavigatorWithConnection {
 }
 
 export function detectDeviceProfile(env: DeviceEnvironmentSnapshot): PlayDeviceProfile {
-  const isTouch = env.coarsePointer || env.maxTouchPoints > 0;
+  if (env.finePointer && env.hover) return "desktop_pointer";
+  const isTouch = env.coarsePointer || (env.maxTouchPoints > 0 && !env.hover);
   if (!isTouch) {
     return "desktop_pointer";
   }
@@ -34,7 +37,39 @@ export function readBrowserDeviceProfile(win: Window): PlayDeviceProfile {
     typeof win.matchMedia === "function" ? win.matchMedia("(pointer: coarse)").matches : false;
   const nav = win.navigator as NavigatorWithConnection | undefined;
   const maxTouchPoints = typeof nav?.maxTouchPoints === "number" ? nav.maxTouchPoints : 0;
-  return detectDeviceProfile({ width, height, coarsePointer, maxTouchPoints });
+  return detectDeviceProfile({ width, height, coarsePointer, maxTouchPoints,
+    finePointer: !!win.matchMedia?.("(pointer: fine)").matches,
+    hover: !!win.matchMedia?.("(hover: hover)").matches });
+}
+
+export function browserGraphics(doc: Document): string[] {
+  const supported = ["canvas2d"];
+  const canvas = doc.createElement("canvas");
+  try {
+    const gl = canvas.getContext?.("webgl2") ?? canvas.getContext?.("webgl");
+    if (gl) {
+      supported.push("webgl");
+      if ("texStorage2D" in gl) supported.push("webgl2");
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
+  } catch { /* GPU contexts may be disabled by the host. */ }
+  return supported;
+}
+
+// Only bind the actual playable area. Pin this exact string through pagination.
+export function browserFilters(win: Window, url: URL, graphics: string[], area?: DOMRect): string {
+  const query = url.searchParams;
+  const filters = new URLSearchParams();
+  if (query.has("featured")) filters.set("featured", query.get("featured")!);
+  for (const [key, value] of [["width", area?.width || win.innerWidth], ["height", area?.height || win.innerHeight],
+    ["touchPoints", win.navigator.maxTouchPoints || 0]] as const) {
+    const limit = Number(query.get(key) ?? value);
+    filters.set(key, String(Math.max(key === "touchPoints" ? 0 : 1, Math.floor(Math.min(limit, value)))));
+  }
+  const requested = query.get("graphics")?.split(",");
+  filters.set("graphics", graphics.filter(g => !requested || requested.includes(g)).join(",") || "none");
+  if (query.has("features")) filters.set("features", query.get("features")!);
+  return filters.toString();
 }
 
 export function readBrowserNetworkHealth(

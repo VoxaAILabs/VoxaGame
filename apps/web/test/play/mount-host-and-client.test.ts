@@ -246,6 +246,10 @@ describe("Mount host relay (/play/mount/{releaseId}), HTTP client bounds, device
       detectDeviceProfile({ width: 1440, height: 900, coarsePointer: false, maxTouchPoints: 0 }),
     ).toBe("desktop_pointer");
 
+    expect(detectDeviceProfile({width: 1280,height: 720,coarsePointer: false,finePointer: true,
+      hover: true,maxTouchPoints: 10})).toBe("desktop_pointer");
+    expect(detectDeviceProfile({width: 720,height: 1280,coarsePointer: false,finePointer: false,
+      hover: false,maxTouchPoints: 2})).toBe("touch_portrait");
     const framing = computeCardFraming(starterManifests[0]);
     expect(framing.objectPosition).toBe("50% 50%");
     expect(framing.fit).toBe("contain");

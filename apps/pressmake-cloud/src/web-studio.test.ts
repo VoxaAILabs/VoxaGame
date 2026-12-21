@@ -28,11 +28,11 @@ function seed() {
   `);
 }
 
-it("applies all eight migrations including the workspace message index", () => {
+it("applies all nine migrations including the workspace message index", () => {
   const db = h.db.sqlite;
-  expect(h.db.appliedMigrations).toHaveLength(8);
-  expect(h.db.appliedMigrations.at(-1)).toBe("0008_studio_project_workspace.sql");
-  expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(33);
+  expect(h.db.appliedMigrations).toHaveLength(9);
+  expect(h.db.appliedMigrations.at(-1)).toBe("0009_play_profile_checks_and_renewal.sql");
+  expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(34);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   for (const [name, columns] of [
     ["studio_messages_page", ["project_id", "message_id"]],
@@ -49,7 +49,7 @@ it("defaults off and separates feature flags, trusted hosts and origin checks", 
   }
   expect((await h.fetch(preview)).status).toBe(404);
   Object.assign(h.env, { PLAY_FEED_ENABLED: "1", STUDIO_ENABLED: "true" });
-  expect((await h.fetch(portal + "/play")).status).toBe(503);
+  expect((await h.fetch(portal + "/play")).status).toBe(200);
   expect((await h.fetch(portal + mount)).status).toBe(503);
   expect((await h.fetch(portal + mount + "/other")).status).toBe(404);
   expect((await h.fetch(portal + "/api/v1/play/feed")).status).toBe(400);

@@ -118,7 +118,7 @@ export interface PlayLikeResult {
 
 export interface PlayFeedClient {
   fetchFeed(params: PlayFeedFetchParams): Promise<PlayFeedPage>;
-  fetchManifest?(releaseId: string, signal: AbortSignal): Promise<PlayManifest | null>;
+  fetchManifest?(releaseId: string, signal: AbortSignal, presentation?: URLSearchParams): Promise<PlayManifest | null>;
   postObservations(batch: PlayObservationBatch, signal: AbortSignal, keepalive?: boolean): Promise<void>;
   toggleLike?(releaseId: string, liked: boolean, signal: AbortSignal): Promise<PlayLikeResult>;
   prewarmPoster?(url: string, signal: AbortSignal): Promise<void>;
@@ -239,6 +239,7 @@ export interface PlayFeedControllerOptions {
   readonly deviceProfile?: PlayDeviceProfile;
   readonly initialNetworkHealth?: Partial<PlayNetworkHealth>;
   readonly initialPage?: PlayFeedPage;
+  readonly filterKey?: () => string;
   readonly storage?: PlayStateStorage;
   readonly clock?: PlayClock;
   readonly sessionId?: string;

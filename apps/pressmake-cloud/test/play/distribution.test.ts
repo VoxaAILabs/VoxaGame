@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PlayFeedPageSchema, type PlayFeedPage, type PlayObservationBatch } from "@pressmake/cloud-contract";
@@ -21,6 +22,12 @@ async function page(query = "", session?: string) {
 }
 const revision = () => h.db.sqlite.prepare("SELECT play_catalog_revision FROM community_feed_revision")
   .get()!.play_catalog_revision;
+function resource(path: string, page: PlayFeedPage, profile = page.cards[0]!.deviceProfile, session = "test") {
+  const { ticket, candidateId, projectIdentity } = page.cards[0]!;
+  const query = new URLSearchParams({profile, batchId: page.batchId, ticket, candidateId, projectIdentity});
+  return h.fetch(path + "?" + query, { headers: {cookie: "__Host-pm_play=" + session} });
+}
+
 type Sample = PlayObservationBatch["observations"][number];
 function sample(page: PlayFeedPage, patch: Partial<Sample> = {}): Sample {
   const { candidateId, projectIdentity, releaseId, ticket } = page.cards[0]!;
@@ -33,6 +40,110 @@ function post(page: PlayFeedPage, observations: Sample[], sessionId = "test", or
     body: JSON.stringify({ batchId: page.batchId, sessionId, observations }),
   });
 }
+
+it("upgrades a live 0008 database without granting expired or mismatched attestations", async () => {
+  h.close();
+  h = createHarness("0008_studio_project_workspace.sql");
+  const first = await seed(h, 1);
+  const expires = Date.now() + 750;
+  await seed(h, 2, {expires: new Date(expires).toISOString()});
+  await seed(h, 3, {eligibility: "pending"});
+  const db = h.db.sqlite;
+  // Let a legitimate live row expire under SQLite's own UTC clock.
+  await new Promise(resolve => setTimeout(resolve, expires - Date.now() + 5));
+  db.exec(readFileSync(new URL("../../migrations/0009_play_profile_checks_and_renewal.sql", import.meta.url), "utf8"));
+  expect(db.prepare("SELECT eligibility FROM play_profile_checks ORDER BY release_id").all().map(r => r.eligibility))
+    .toEqual(["eligible","pending","pending"]);
+  expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  const update = db.prepare("UPDATE play_profile_checks SET eligibility='eligible',check_id=? WHERE release_id=?");
+  expect(() => update.run("check2","game00000002")).toThrow(/attestation/);
+  expect(() => update.run("boot1", first.id)).toThrow(/attestation/);
+  expect(() => update.run("check2", first.id)).toThrow(/attestation/);
+  for (const [suffix,checker,policy,device] of [["a","other","policy","touch_portrait"],
+    ["b","checker","other","touch_portrait"],["c","checker","policy","desktop_pointer"]]) {
+    db.prepare(`INSERT INTO studio_checks SELECT ?,build_id,artifact_digest,'play',?,?,?,authority,?,?,
+      checked_at,expires_at,result FROM studio_checks WHERE check_id='check1'`)
+      .run(suffix!,device!,policy!,checker!,suffix!,suffix!);
+    expect(() => update.run(suffix!, first.id)).toThrow(/attestation/);
+  }
+  expect(() => db.exec(`INSERT INTO play_profile_checks(release_id,device_profile,artifact_digest,check_id,eligibility,sort_key)
+    SELECT release_id,'desktop_pointer',artifact_digest,check_id,eligibility,sort_key
+    FROM play_profiles WHERE release_id='${first.id}'`)).toThrow(/attestation/);
+  expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+});
+
+it("resolves empty no-store shells in explicit, host cookie, mobile hint, UA and desktop order", async () => {
+  for (const [suffix, headers, expected] of [
+    ["", {}, "desktop_pointer"], ["", {"user-agent":"Mozilla/5.0 (Macintosh)"}, "desktop_pointer"],
+    ["", {"user-agent":"Mozilla/5.0 (iPhone)"}, "touch_portrait"],
+    ["", {"sec-ch-ua-mobile":"?1"}, "touch_portrait"],
+    ["", {"sec-ch-ua-mobile":"?1", cookie:"__Host-pm_play_profile=desktop_pointer"}, "desktop_pointer"],
+    ["", {cookie:"__Host-pm_play_profile=touch_landscape"}, "touch_landscape"],
+    ["&profile=touch_portrait", {cookie:"__Host-pm_play_profile=desktop_pointer"}, "touch_portrait"],
+  ] as const) {
+    const response = await h.fetch(portal + "/play?featured=1" + suffix, {headers});
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("set-cookie")).not.toContain("pm_play_profile");
+    expect(await response.text()).toContain(`data-profile="${expected}" data-filters="featured=1"`);
+  }
+  for (const suffix of ["bad","","desktop_pointer&profile=touch_portrait"])
+    expect((await h.fetch(portal + "/play?profile=" + suffix)).status).toBe(400);
+});
+
+it("partitions slates, presentations and seen state for two devices on one public head", async () => {
+  const {id} = await seed(h, 1);
+  const db = h.db.sqlite;
+  db.exec(`INSERT INTO studio_checks SELECT 'desktop',build_id,artifact_digest,'play','desktop_pointer',
+    policy_version,checker_id,authority,'${"a".repeat(64)}','${"b".repeat(64)}',checked_at,expires_at,result
+    FROM studio_checks WHERE check_id='check1';
+    INSERT INTO play_profile_checks(release_id,device_profile,artifact_digest,check_id,eligibility,sort_key,trust_digest)
+    SELECT release_id,'desktop_pointer',artifact_digest,'desktop',eligibility,sort_key,trust_digest FROM play_profile_checks;`);
+  const touch = await page();
+  const desktop = async () => (await (await h.fetch(api + "/feed?profile=desktop_pointer&sessionId=test"))
+    .json() as {data: PlayFeedPage}).data;
+  const other = await desktop();
+  expect(other.batchId).not.toEqual(touch.batchId);
+  expect(other.cards[0]?.releaseId).toBe(id);
+  for (const path of [api + "/releases/" + id + "/manifest", portal + "/play/mount/" + id]) {
+    expect((await resource(path, other)).status).toBe(200);
+    expect((await resource(path, touch)).status).toBe(200);
+    expect((await resource(path, touch, "desktop_pointer")).ok).toBe(false);
+    expect((await resource(path, other, "desktop_pointer","alien")).ok).toBe(false);
+  }
+  expect((await post(other, [sample(touch)])).status).toBe(403);
+  expect((await post(touch, [sample(touch)])).status).toBe(200);
+  expect((await page()).cards).toEqual([]);
+  expect((await desktop()).cards).toHaveLength(1);
+  expect((await post(other, [sample(other)])).status).toBe(200);
+  expect(db.prepare("SELECT * FROM play_sessions").all()).toHaveLength(2);
+  await seed(h, 2, {project:"project1"});
+  expect(db.prepare("SELECT eligibility FROM play_profile_checks WHERE release_id=?").all(id))
+    .toEqual([{eligibility:"revoked"},{eligibility:"revoked"}]);
+  db.exec("UPDATE users SET suspended_at='now' WHERE id='alice'");
+  expect(db.prepare("SELECT * FROM play_profile_checks WHERE eligibility<>'revoked'").all()).toEqual([]);
+});
+
+it("bounds scheduler work, prioritizes the managed allowlist and staggers pending rows deterministically", async () => {
+  Object.assign(h.env,{STUDIO_ENABLED:"1"});
+  for (let i=1; i<=10; i++) await seed(h,i,{eligibility:"pending"});
+  await h.bucket.put("platform/play/curated.json",JSON.stringify(["draft10"]));
+  const scheduled = () => h.db.sqlite.prepare(`SELECT release_id,next_attempt_at FROM play_profile_checks
+    WHERE next_attempt_at IS NOT NULL ORDER BY release_id`).all();
+  await h.runScheduled();
+  const first = scheduled();
+  expect(first).toHaveLength(8);
+  expect(first.map(r => r.release_id)).toContain("game00000010");
+  expect(new Set(first.map(r => r.next_attempt_at)).size).toBeGreaterThan(1);
+  for (const row of first) {
+    const delay = Date.parse(String(row.next_attempt_at)) - +h.clock.now();
+    expect(delay).toBeGreaterThanOrEqual(0);
+    expect(delay).toBeLessThan(900000);
+  }
+  await h.runScheduled();
+  expect(scheduled()).toHaveLength(10);
+  expect(scheduled()).toEqual(expect.arrayContaining(first));
+});
 
 it("distinguishes direct sharing, editorial selection and attested device capabilities", async () => {
   const shared = await seed(h, 1, { eligibility: "pending" });
@@ -134,7 +245,7 @@ it("refreshes the catalog on permission changes without exposing a revoked remix
   const after = await page();
   expect(after.catalogRevision).toBeGreaterThan(prior.catalogRevision);
   expect(after.cards[0]!.remix).toEqual({ allowed: false, editableSnapshot: false });
-  const { data } = await (await h.fetch(api + "/releases/" + game.id + "/manifest")).json() as { data: unknown };
+  const { data } = await (await resource(api + "/releases/" + game.id + "/manifest", after)).json() as { data: unknown };
   expect(await sha256Hex(JSON.stringify(data))).toBe(after.cards[0]!.manifestDigest);
   expect((await post(prior, [sample(prior)])).status).toBe(403);
 });
@@ -312,7 +423,8 @@ it("rejects forged, mismatched and stale presentation tickets before any partial
 
 it("returns escaped SSR metadata, a detached manifest and one exact same-origin mount relay", async () => {
   const { id, manifest, origin } = await seed(h, 1, { title: '</template><script>alert("bad")</script>' });
-  const response = await h.fetch(portal + "/play");
+  const response = await h.fetch(portal + "/play?profile=touch_portrait");
+  const first = await page();
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(response.headers.get("set-cookie")).toContain("__Host-pm_play=");
@@ -320,8 +432,8 @@ it("returns escaped SSR metadata, a detached manifest and one exact same-origin 
   expect(html).toContain('rel="preload" as="image"');
   expect(html).toContain(id + ".webp");
   expect(html).not.toMatch(/<iframe|<script>/);
-  expect(await (await h.fetch(api + "/releases/" + id + "/manifest")).json()).toEqual({ ok: true, data: manifest });
-  const mount = await h.fetch(portal + "/play/mount/" + id);
+  expect(await (await resource(api + "/releases/" + id + "/manifest", first)).json()).toEqual({ ok: true, data: manifest });
+  const mount = await resource(portal + "/play/mount/" + id, first);
   expect(mount.status).toBe(200);
   const csp = mount.headers.get("content-security-policy")!;
   expect(csp.split("; ")).toContain("frame-src " + origin);

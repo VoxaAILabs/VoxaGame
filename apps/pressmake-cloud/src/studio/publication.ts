@@ -7,8 +7,8 @@ import { handleCommitPublishSession, handleCreatePublishSession } from "../servi
 import { build, buildFileKey, sealedPlay, validateManagedPublish } from "./builds.js";
 import { id, parse, requireStudio, sql, StudioError, type StudioContext } from "./core.js";
 import { privateResponse, studioFailure, type StudioAdapters } from "./index.js";
-import { preparePublish, published, reusableReceipt } from "./publish-intent.js";
-import { latestReceipt } from "./receipts.js";
+import { preparePublish, published } from "./publish-intent.js";
+import { latestReceipt, trustDigest } from "./receipts.js";
 import { loadSource, readVerified, sealCatalogSource, tenant } from "./sources.js";
 
 type ParametersForPublish = Parameters<typeof featureRequest>[0] &
@@ -28,6 +28,19 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
   if (!body.ok) return body.response;
   let replayKey: string | undefined;
   const portal = req.config.origins.portalOrigin;
+  // The old publish-intent result is also used for replay. Always project
+  // live device states from the same release, including for a lost reply.
+  const deviceResult = async (result: NonNullable<Awaited<ReturnType<typeof published>>>) => {
+    const states = await sql(ctx, `SELECT d.device_profile AS deviceProfile,
+      CASE WHEN d.eligibility IN ('rejected','revoked') OR v.release_id IS NULL THEN 'blocked'
+        WHEN d.eligibility IN ('eligible','featured') AND julianday(c.expires_at)>julianday(?)
+          AND c.checker_id=? AND c.policy_version=? AND d.trust_digest=? THEN 'eligible' ELSE 'pending' END AS status
+      FROM play_profile_checks d LEFT JOIN play_public_builds v USING(release_id,artifact_digest)
+      LEFT JOIN studio_checks c ON c.check_id=d.check_id WHERE d.release_id=? ORDER BY d.device_profile`,
+      ctx.now().toISOString(),params.env.STUDIO_CHECKER_ID ?? "",params.env.STUDIO_POLICY_VERSION ?? "",
+      await trustDigest(params.env),result.releaseId).all();
+    return jsonOk({...result,feed: states.results});
+  };
   try {
     const v2: Publish | undefined = projectKey ? parse(PublishSchema, body.value) : undefined;
     const input = (v2 ?? body.value) as Record<string, unknown>;
@@ -35,7 +48,7 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
     const projectId = id(projectKey ?? input.projectId);
     const revision = Number(input.revision);
     const prepared = v2 ? await preparePublish(ctx, params.env, portal, projectId, v2) : undefined;
-    if (prepared?.replay) return jsonOk(prepared.replay);
+    if (prepared?.replay) return deviceResult(prepared.replay);
     if (prepared?.progress) return jsonOk(prepared.progress, {status: 202});
     replayKey = prepared?.key;
     const buildId = prepared?.b.buildId ?? input.buildId ?? await sql(ctx,
@@ -113,7 +126,7 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
     const response = async (result: Response, releaseId?: string) => {
       if (!replayKey) return result.ok ? jsonOk({releaseId}) : result;
       const release = await published(ctx, portal, projectId, replayKey);
-      if (release) return jsonOk(release);
+      if (release) return deviceResult(release);
       if (result.ok) throw new StudioError("CHECK_UNAVAILABLE", 503);
       const {error} = await result.json() as {error: {code: string; message: string; retryable: boolean}};
       return Response.json({ok: false, error: {code: error.code, message: error.message,
@@ -167,7 +180,23 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
       const source = await loadSource(ctx, tenant(ctx), b.sourceManifestDigest);
       requireStudio((await sealCatalogSource(ctx, { releaseId }, source)) === b.sourceManifestDigest);
     }
-    const receipt = cover ? await reusableReceipt(ctx, params.env, b, "play") : null;
+    const profiles = ["desktop_pointer", "touch_portrait", "touch_landscape"] as const;
+    const devices = [];
+    let receipt = null;
+    for (const profile of profiles) {
+      const supported = profile === "desktop_pointer" || (play.viewportMode !== "landscape" &&
+        profile === "touch_portrait" && play.inputCapabilities.some(g => g.devices.every(d => d === "touch")));
+      let check = null;
+      if (cover) {
+        try {
+          check = await latestReceipt(ctx, params.env, b, "play", undefined, profile);
+        } catch (error) {
+          if (!(error instanceof StudioError) || !["CHECK_REQUIRED", "INVALID_SOURCE"].includes(error.code)) throw error;
+        }
+      }
+      if (check || (cover && supported)) devices.push({profile, checkId: check?.checkId ?? null});
+      receipt ??= check;
+    }
     const m = parse(PlayManifestSchema, {
       ...play,
       projectId,
@@ -184,7 +213,7 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
       ...params,
       request: request({}),
       sessionId,
-      play: { manifest: m, manifestDigest: await sha256Hex(JSON.stringify(m)), receipt,
+      play: { manifest: m, manifestDigest: await sha256Hex(JSON.stringify(m)), receipt, devices, trustDigest: await trustDigest(params.env),
         workspace: {revision, ...(v2 && prepared ? {metadataVersion: v2.ifMetadataVersion,
           currentRevision: prepared.baseRevision, coverDigest: v2.coverId ?? null} : {})} },
       revalidateStudio: async () => {
@@ -198,7 +227,7 @@ async function execute(params: ParametersForPublish, projectKey: string | undefi
   } catch (error) {
     if (projectKey && replayKey) {
       const release = await published(ctx, portal, projectKey, replayKey);
-      if (release) return jsonOk(release);
+      if (release) return deviceResult(release);
     }
     if (error instanceof StudioError) return studioFailure(error);
     if (projectKey) return studioFailure(new StudioError("CHECK_UNAVAILABLE", 503, {action: "retry_check"}));
