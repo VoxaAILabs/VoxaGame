@@ -1,7 +1,7 @@
 import type { Frame, Page } from "playwright-core";
 import { checkPolicies, requireProbe, type ProbeInput, type ProbeTarget } from "./policy.js";
 import { probePlan, type Contact, type Stroke } from "./plans.js";
-import { withDeadline } from "./mount.js";
+import { renderTimeout, withDeadline } from "./mount.js";
 
 async function resolvePoint(child: Frame, start: boolean, contact: Contact, absolute?: ProbeTarget) {
   return child.evaluate(
@@ -54,12 +54,15 @@ async function resolvePoint(child: Frame, start: boolean, contact: Contact, abso
 
 export async function waitForStart(page: Page, child: Frame, input: ProbeInput) {
   const wait = async () => {
+    let advanced = 0;
     while (!(await resolvePoint(child, true, { from: input.start }))) {
+      advanced += 16;
+      requireProbe(advanced <= input.declarations.lifecycle.timeoutMs, "BLOCKED_INPUT");
       await page.clock.runFor(16);
       await page.waitForTimeout(16);
     }
   };
-  await withDeadline(wait(), input.declarations.lifecycle.timeoutMs, "BLOCKED_INPUT");
+  await withDeadline(wait(), renderTimeout(input), "BLOCKED_INPUT");
 }
 
 export async function deliver(

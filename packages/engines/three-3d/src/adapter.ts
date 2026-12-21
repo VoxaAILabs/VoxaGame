@@ -1511,6 +1511,9 @@ export class Three3DEngineAdapter implements EngineAdapter {
         outdir: ctx.assetsOut,
         bundle: true,
         write: false,
+        // EOF notices are grouped by physical node_modules paths. A workspace
+        // symlink and a deployed package must seal the same bytes and licenses.
+        legalComments: "inline",
         minify: options?.minify ?? true,
         metafile: true,
         format: "esm",

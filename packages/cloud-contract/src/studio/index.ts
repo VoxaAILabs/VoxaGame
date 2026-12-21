@@ -137,6 +137,7 @@ export type PlayRenewalResult = {status: "renewed" | "revoked"; checkId: string}
   | {status: "retry"; nextAttemptAt: string};
 export interface PlayRenewalSupervisor {
   claimRenewal(input: Record<string, never>): Promise<PlayRenewalClaim | null>;
+  heartbeatRenewal(lease: PlayRenewalLease): Promise<PlayRenewalLease>;
   readRenewalArtifact(input: ReadRenewalArtifact): Promise<Uint8Array>;
   completeRenewal(input: CompleteRenewal): Promise<PlayRenewalResult>;
 }

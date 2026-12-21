@@ -100,6 +100,28 @@ async function observe(name: string, stop: AbortSignal) {
   return observed;
 }
 
+export function checkLimits(env: NodeJS.ProcessEnv) {
+  function setting(name: string, fallback: number, min: number, max: number) {
+    const raw = env[name];
+    if (raw === undefined) return fallback;
+    const value = Number(raw);
+    if (!/^[1-9]\d*$/.test(raw) || value < min || value > max) throw Error("Invalid " + name);
+    return value;
+  }
+  return {
+    memoryMB: setting("STUDIO_CHECK_MEMORY_MB", 960, 600, 1536),
+    timeoutMs: setting("STUDIO_CHECK_TIMEOUT_MS", 1_500_000, 180_000, 1_800_000),
+  };
+}
+
+// Quota alone leaves Chromium sizing its pools for every host CPU. Restrict
+// affinity too, choosing a CPU actually delegated to the unprivileged runner.
+export function checkCpu(status: string) {
+  const first = /^Cpus_allowed_list:[ \t]*(\d+)(?:[-,]|$)/m.exec(status)?.[1];
+  if (!first) throw Error("ISOLATION_UNAVAILABLE");
+  return first;
+}
+
 export function containerArgs(
   task: "check" | "build",
   name: string,
@@ -109,7 +131,10 @@ export function containerArgs(
   out: string,
   command: string,
   artifact?: string,
+  limits = checkLimits({}),
+  cpu = "0",
 ) {
+  const memory = (task === "check" ? limits.memoryMB : 600) + "m";
   return [
     "run",
     "--pull=never",
@@ -126,8 +151,9 @@ export function containerArgs(
     ...(task === "check" ? ["--security-opt=seccomp=" + checkSeccomp] : []),
     "--http-proxy=false",
     "--pids-limit=160",
-    "--memory=600m",
-    "--memory-swap=600m",
+    "--memory=" + memory,
+    "--memory-swap=" + memory,
+    ...(task === "check" ? ["--cpuset-cpus=" + cpu] : []),
     "--cpus=1",
     "--cgroup-parent=voxa-build.slice",
     "--tmpfs=/tmp:rw,nosuid,nodev,size=256m",
@@ -186,7 +212,25 @@ export function containerFailure(code: unknown, timedOut: boolean, oomKilled: bo
   return "CRASH";
 }
 
+// The build and checker share one slice and its OOM counters. Do not allow
+// an overlapping launch, including during cancellation and forced removal.
+export function singleSlot() {
+  let occupied = false;
+  return async function run<T>(launch: () => Promise<T>) {
+    if (occupied) throw Error("ISOLATION_UNAVAILABLE");
+    occupied = true;
+    try {
+      return await launch();
+    } finally {
+      occupied = false;
+    }
+  };
+}
+
+const slot = singleSlot();
+
 async function container(
+  limits: ReturnType<typeof checkLimits>,
   task: "check" | "build",
   image: string,
   input: string,
@@ -206,12 +250,13 @@ async function container(
     throw Error("ISOLATION_UNAVAILABLE");
   const name = "voxa-" + randomUUID();
   const env = managerEnv();
-  const args = containerArgs(task, name, uid, image, input, out, command, artifact);
+  const cpu = task === "check" ? checkCpu(await readFile("/proc/self/status", "utf8")) : undefined;
+  const args = containerArgs(task, name, uid, image, input, out, command, artifact, limits, cpu);
   const before = await memoryEvents(uid);
   signal.throwIfAborted();
   const stopped = new AbortController();
   const observation = task === "check" ? observe(name, stopped.signal) : Promise.resolve(false);
-  const deadline = AbortSignal.timeout(180000);
+  const deadline = AbortSignal.timeout(task === "check" ? limits.timeoutMs : 180_000);
   let failure: ReturnType<typeof containerFailure> | undefined;
   try {
     // Podman proxies SIGTERM into the container, where PID 1 may ignore it.
@@ -232,7 +277,7 @@ async function container(
       .catch(() => { failure ??= "ISOLATION_UNAVAILABLE"; });
   }
   signal.throwIfAborted();
-  if (failure) throw Error(failure);
+  if (failure) throw Error(task === "check" && failure === "TIMEOUT" ? "TIMEOUT_CONTAINER" : failure);
   return observation;
 }
 
@@ -257,6 +302,7 @@ export function linuxWorkers(
 ): Pick<Runtime, "build" | "checker"> & {
   check(request: CheckRequest, signal: AbortSignal): ReturnType<NonNullable<Runtime["check"]>>;
 } {
+  const limits = checkLimits(process.env);
   const supervisor = createPrivateKey(supervisorKey);
   const receiptPrivateKey = createPrivateKey(receiptKey);
   const supervisorPublicKey = createPublicKey(supervisor);
@@ -269,7 +315,7 @@ export function linuxWorkers(
       const plan = launchPlan("build", input.request);
       if (!buildImage.endsWith("@sha256:" + plan.request.toolchainDigest)) throw Error("LOCK_MISMATCH");
       await writeFile(join(dir, "input/build.json"), JSON.stringify(input), { flag: "wx" });
-      await container("build", buildImage, join(dir, "input"), join(dir, "out"), plan.command, signal);
+      await slot(() => container(limits, "build", buildImage, join(dir, "input"), join(dir, "out"), plan.command, signal));
       signal.throwIfAborted();
       try {
         return await readBuildResult(join(dir, "out"), input);
@@ -308,7 +354,8 @@ export function linuxWorkers(
             },
             async launch(task, request) {
               if (task !== "check") throw Error("INVALID_REQUEST");
-              const browserSandboxActive = await container(
+              const browserSandboxActive = await slot(() => container(
+                limits,
                 task,
                 checkerImage,
                 input,
@@ -316,7 +363,7 @@ export function linuxWorkers(
                 launchPlan(task, request).command,
                 signal,
                 join(dir, "out/artifact"),
-              );
+              ));
               const bytes = await result(join(output, "check.json"), 65536);
               const attestation = {
                 task,

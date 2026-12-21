@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { link, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkRoute, containerArgs, containerFailure, observedKill, readBuildResult } from "../src/linux.js";
+import { checkCpu, checkLimits, checkRoute, containerArgs, containerFailure, observedKill, readBuildResult, singleSlot } from "../src/linux.js";
 import { scaffold } from "./author/support.js";
 import { digest } from "../src/author/index.js";
 import { checkFailure, CheckFailureSchema, checkRejection } from "../src/check/contract.js";
@@ -97,10 +97,12 @@ it("only switches the checker to the packaged profile and retains the common iso
       "--security-opt=no-new-privileges",
       ...(task === "check" ? ["--security-opt=seccomp=" + profile] : []),
     ]);
+    const memory = task === "check" ? "960m" : "600m";
+    expect(args.filter(arg => arg.startsWith("--cpuset-cpus="))).toEqual(task === "check" ? ["--cpuset-cpus=0"] : []);
     expect(args).toEqual(expect.arrayContaining([
       "--pull=never", "--network=none", "--read-only", "--read-only-tmpfs=false", "--userns=keep-id",
-      "--cap-drop=all", "--http-proxy=false", "--pids-limit=160", "--cpus=1", "--memory=600m",
-      "--memory-swap=600m", "--cgroup-parent=voxa-build.slice", "/src:/input:ro", "/dest:/out:rw",
+      "--cap-drop=all", "--http-proxy=false", "--pids-limit=160", "--cpus=1", "--memory=" + memory,
+      "--memory-swap=" + memory, "--cgroup-parent=voxa-build.slice", "/src:/input:ro", "/dest:/out:rw",
     ]));
     expect(args[args.indexOf("--user") + 1]).toBe("1000");
     expect(args.filter(arg => arg.includes(":/input/artifact"))).toEqual(task === "check" ? ["/artifact:/input/artifact:ro"] : []);
@@ -138,4 +140,41 @@ it("isolates boot, desktop play and portrait play and retains failure reasons", 
     const failure = { result: "failed", reason: "PAUSE_DRIFT" } as const;
     expect(checkFailure("play", failure, profile)).toEqual({ ...failure, purpose: "play", profile });
   }
+});
+
+it("bounds check resources at startup without passing environment or changing build limits", () => {
+  expect(checkLimits({})).toEqual({ memoryMB: 960, timeoutMs: 1_500_000 });
+  for (const value of ["599", "1537", "0", "", "600.5", "900m", " 900", "+960", "1e3"]) {
+    expect(() => checkLimits({ STUDIO_CHECK_MEMORY_MB: value })).toThrow("STUDIO_CHECK_MEMORY_MB");
+  }
+  for (const value of ["179999", "1800001", "0", "", "NaN", "5e5", "240000ms"]) {
+    expect(() => checkLimits({ STUDIO_CHECK_TIMEOUT_MS: value })).toThrow("STUDIO_CHECK_TIMEOUT_MS");
+  }
+  const cpu = checkCpu("Name: runner\nCpus_allowed_list:\t3-5,8\n");
+  expect(cpu).toBe("3");
+  expect(checkCpu("Cpus_allowed_list: 8\n")).toBe("8");
+  expect(() => checkCpu("Cpus_allowed: ff")).toThrow("ISOLATION_UNAVAILABLE");
+  for (const [memoryMB, timeoutMs] of [[600, 180_000], [1536, 1_800_000]] as const) {
+    const limits = checkLimits({ STUDIO_CHECK_MEMORY_MB: String(memoryMB), STUDIO_CHECK_TIMEOUT_MS: String(timeoutMs) });
+    expect(limits).toEqual({ memoryMB, timeoutMs });
+    for (const task of ["build", "check"] as const) {
+      const args = containerArgs(task, "job", 1000, "image", "/src", "/out", "cmd", undefined, limits, cpu);
+      const memory = (task === "build" ? 600 : memoryMB) + "m";
+      expect(args).toContain("--memory=" + memory);
+      expect(args).toContain("--memory-swap=" + memory);
+      expect(args.includes("--cpuset-cpus=3")).toBe(task === "check");
+      expect(args.some(arg => arg.includes("STUDIO_CHECK_"))).toBe(false);
+    }
+  }
+});
+
+it("keeps the shared slot occupied until cleanup finishes even on failure", async () => {
+  const run = singleSlot();
+  let finish!: () => void;
+  const cleanup = new Promise<void>(resolve => { finish = resolve; });
+  const active = run(async () => { await cleanup; throw Error("TIMEOUT_CONTAINER"); });
+  await expect(run(async () => true)).rejects.toThrow("ISOLATION_UNAVAILABLE");
+  finish();
+  await expect(active).rejects.toThrow("TIMEOUT_CONTAINER");
+  await expect(run(async () => true)).resolves.toBe(true);
 });

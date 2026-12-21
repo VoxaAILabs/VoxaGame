@@ -1044,6 +1044,9 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
         entryPoints: projectEntries(ctx.project, ctx.canonicalStaging),
         outdir: ctx.assetsOut,
         bundle: true,
+        // EOF notices are grouped by physical node_modules paths. A workspace
+        // symlink and a deployed package must seal the same bytes and licenses.
+        legalComments: "inline",
         minify: options?.minify ?? true,
         write: false,
         tsconfigRaw: {},

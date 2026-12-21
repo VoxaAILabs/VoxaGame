@@ -132,7 +132,7 @@ it.runIf(process.env.VOXA_CHECK_BROWSER_SMOKE === "1")("measures real Chromium t
   });
   const outDir = await mkdtemp(join(tmpdir(), "voxa-smoke-"));
   try {
-    async function observe(mode: string, policy: CheckPolicy = "feed_portrait") {
+    async function observe(mode: string, policy: CheckPolicy = "feed_portrait", softwareRendering = false) {
       const profile = mode === "multi" ? { ...declarations, inputCapabilities: starterManifests[1].inputCapabilities } : declarations;
       const html = game(mode, profile);
       await writeFile(join(outDir, "index.html"), mode === "tamper" ? html.replace("Start", "Bogus") : html);
@@ -147,6 +147,7 @@ it.runIf(process.env.VOXA_CHECK_BROWSER_SMOKE === "1")("measures real Chromium t
       }, {
         artifactDigest: identity.artifactDigestHex, challenge: "z".repeat(32), policyVersion: "test",
         deviceProfile: checkPolicies[policy].deviceProfile, declarations: profile, releaseId: template.releaseId, policy,
+        softwareRendering,
         ...(mode === "multi" ? { action: {
           x: 0.25, y: 0.4, dragTo: { x: 0.45, y: 0.6 }, second: { x: 0.75, y: 0.6 },
         } } : {}),
@@ -158,6 +159,8 @@ it.runIf(process.env.VOXA_CHECK_BROWSER_SMOKE === "1")("measures real Chromium t
     expect((await observe("good", "feed_desktop")).feed?.action.inputObserved).toBe(true);
     expect((await observe("multi", "feed_landscape")).feed?.action.inputObserved).toBe(true);
     await expect(observe("tamper")).rejects.toThrow(/SHA-256 mismatch/);
+    await expect(observe("timeout", "feed_portrait", true)).rejects.toThrow("TIMEOUT_DISPOSED");
+    await expect(observe("hud-drift", "feed_portrait", true)).rejects.toThrow("PAUSE_DRIFT");
     for (const [mode, reason] of Object.entries({
       wide: "VIEWPORT_MISMATCH", overlay: "BLOCKED_INPUT", blank: "BLANK_FRAME",
       fake: "NO_INPUT_DELTA", drift: "PAUSE_DRIFT", "hud-drift": "PAUSE_DRIFT", audio: "AUDIO_LEAK",

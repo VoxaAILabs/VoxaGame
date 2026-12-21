@@ -1,8 +1,24 @@
 import type { ProbeInput, ProbeTarget } from "./policy.js";
 
-// wave-c2-v1. Keys are sealed artifact digests, never project names, manifest
+// Keys are sealed artifact digests, never project names, manifest
 // instructions or script supplied by the game. Refresh from the adapter builds.
+export const flagshipDigests = {
+  "atelier-chronometer": "50b180e25c96624384ea4659167e8dcc4bafc64b1cd866253dc7c438cbe78552",
+  "brasswind-skyport": "ee63f660f6c5617ee3018e78f1858ed183fa17e5d7d5567f8510936b4551f25f",
+  "breakwater-ops": "7ac3d39b4d71bf99dddaae3b6293a0185cacb65efa7855dd0c573b1e91d2c865",
+  "gate-rush": "38e8569d71e28745aa1a62219c8643df74721ab5cf7e14a2a097424dd69707fb",
+  "pixel-dash": "ddc88de90551bc4e0615c1316dd2d0ddc77d9db9728522c61a8bc10e373341ce",
+  "reedlight-post": "c17f70d4ecb85bc51087aa4cde46e74b8b92472f065a9d90a17b20948105ea5f",
+  "toy-warehouse-night-race": "4f92c4a97c60aab3261d77026f088406f2ac79316c34753af88e7652b12a8279",
+} as const;
+
 const reviewed = new Map([
+  ...Object.entries(flagshipDigests).map(([id, digest]) => [digest, id] as const),
+  // Legacy deployed variants with the same executable prefix and regrouped
+  // vfx.lab notice. Rechecking an existing seal must still use its exact bytes.
+  ["667c9031b9e09facdeaf1719e07c8b8f09f5d3fb4395819c9d2c3d50abbf6ee2", "breakwater-ops"],
+  ["4b894a0f1fdc55ad34e98282699788bfccc37f5bf71e0a1dc1cc668d253f9f5b", "toy-warehouse-night-race"],
+  // Previously reviewed wave-c2-v1 artifacts still need their exact plans on renewal.
   ["dfb7334887c7b9c7260e99c8bbeaad17f2eb85c53419743990ddb031e57a01ea", "atelier-chronometer"],
   ["78e60ba8adcb58f7087f13c96f00794650c4c77fe9088cd5ae0b76a09fb6bc99", "brasswind-skyport"],
   ["94f28d54cc99a91de488809866b13b794ca69261e0b617a51a1bbcf4fc07c8bf", "breakwater-ops"],

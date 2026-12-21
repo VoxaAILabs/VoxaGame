@@ -38,7 +38,7 @@ for (const templateId of entries) {
   await writeFile(resolve(target, coverSha256 + ".webp"), bytes);
   manifest.push({
     templateId,
-    templateVersion: "wave-c2-v1",
+    templateVersion: templateId === "toy-warehouse-night-race" ? "wave-c2-v2" : "wave-c2-v1",
     engine: ["pixel-dash", "gate-rush"].includes(templateId) ? "phaser-2d" : "three-3d",
     titleKey: templateId + ".title",
     descriptionKey: templateId + ".description",

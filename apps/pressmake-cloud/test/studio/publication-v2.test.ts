@@ -222,6 +222,29 @@ it("rebinds fresh boot evidence on visibility expansion without rewriting the or
   expect(await cards("desktop_pointer")).toEqual([]);
 });
 
+it("fences renewal heartbeats by the exact unexpired device lease", async () => {
+  await releaseForRenewal();
+  h.clock.advanceSeconds(18 * 3600);
+  await h.runScheduled();
+  h.clock.advanceSeconds(901);
+  const {lease} = await claimRenewal();
+  const other = await claimRenewal();
+  h.clock.advanceSeconds(240);
+  const beat = (value: object) => rpc("heartbeatRenewal", value);
+  for (const patch of [{generation: lease.generation + 1}, {renewalKey: "a".repeat(64)}, {leaseOwner: "other"}])
+    expect((await beat({...lease, ...patch})).status).toBe(409);
+  const updated = await data(beat(lease));
+  expect(updated).toEqual({...lease, leaseUntil: new Date(+h.clock.now() + 600_000).toISOString()});
+  expect((await beat(lease)).status).toBe(409);
+  const live = await data(beat(other.lease));
+  h.clock.advanceSeconds(400);
+  const signed = await signRenewal(other, "afterHeartbeat");
+  expect((await rpc("completeRenewal", {lease: other.lease, signed})).status).toBe(409);
+  expect(await data(rpc("completeRenewal", {lease: live, signed}))).toMatchObject({status: "renewed"});
+  h.clock.advanceSeconds(201);
+  expect((await beat(updated)).status).toBe(409);
+});
+
 it("prioritizes authors, backs off transient faults, warns before expiry and fences a withdrawn release", async () => {
   const {path,release} = await releaseForRenewal();
   const db = h.db.sqlite;

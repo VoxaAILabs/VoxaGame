@@ -11,7 +11,10 @@ import {
   attestationBytes, canReuseReceipt, runCheck, type AttestedOutput, type CheckJob, type CheckOptions,
   type CheckOutput, type CheckSupervisor, type CheckBinding,
 } from "../../src/check/index.js";
-import { rendererIsSandboxed } from "../../src/check/isolated.js";
+import { browserRejection, rendererIsSandboxed } from "../../src/check/isolated.js";
+import { errors } from "playwright-core";
+import { ProbeFailure, Unverifiable } from "@pressmake/playtest/voxa-play";
+import { CheckReasonSchema } from "@pressmake/cloud-contract";
 import { sealedArtifact } from "../../src/check/contract.js";
 
 const supervisorKeys = generateKeyPairSync("ed25519");
@@ -219,4 +222,30 @@ it("refuses missing frames, blocked touch, hidden audio and fabricated activity 
   options.input.build = { ...build, projectId: landscape.projectId!, artifactDigest: landscape.artifactDigest };
   expect(await runCheck({ ...request, manifestDigest: sha256Hex(canonicalJson(landscape)) }, options))
     .toMatchObject({ result: "failed", reason: "INCOMPATIBLE_VIEWPORT" });
+});
+
+it("preserves bounded supervisor diagnostics without minting a receipt", async () => {
+  for (const reason of ["TIMEOUT", "TIMEOUT_CONTAINER", "OOM", "CRASH", "INVALID_OUTPUT", "ISOLATION_UNAVAILABLE"]) {
+    const options = harness();
+    options.supervisor.launch = async () => { throw Error(reason); };
+    expect(await runCheck(request, options)).toEqual({ result: "unverifiable", reason });
+    expect(CheckReasonSchema.parse(reason)).toBe(reason);
+  }
+});
+
+it("distinguishes Playwright timeouts and command deadlines without leaking exception text", () => {
+  for (const [api, reason] of [
+    ["page.screenshot", "TIMEOUT_CAPTURE"], ["browserType.launch", "TIMEOUT_LAUNCH"],
+    ["frame.waitForLoadState", "TIMEOUT_ASSETS"], ["page.goto", "TIMEOUT_BROWSER"],
+  ]) {
+    expect(browserRejection(new errors.TimeoutError(api + ": private"))).toEqual({ result: "unverifiable", reason });
+    expect(CheckReasonSchema.parse(reason)).toBe(reason);
+  }
+  for (const reason of ["TIMEOUT_TRANSITION", "TIMEOUT_START", "TIMEOUT_SET_MUTED", "TIMEOUT_PAUSE", "TIMEOUT_RESUME", "TIMEOUT_TEARDOWN"]) {
+    expect(browserRejection(new ProbeFailure(reason))).toEqual({ result: "failed", reason });
+    expect(CheckReasonSchema.parse(reason)).toBe(reason);
+  }
+  expect(browserRejection(new Unverifiable("TIMEOUT_HELLO")).reason).toBe("TIMEOUT_HELLO");
+  expect(browserRejection(new Error("Target page, context or browser has been closed")).reason).toBe("BROWSER_CLOSED");
+  expect(browserRejection(new Error("private"))).toEqual({ result: "unverifiable", reason: "EXECUTION_UNAVAILABLE" });
 });

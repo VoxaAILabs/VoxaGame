@@ -6,7 +6,9 @@ import { localizedTemplate, OFFICIAL_STUDIO_TEMPLATES, templateCovers } from "..
 
 it("binds the seven versioned cards and the 16:9 DT-4 cover to reviewed files", async () => {
   expect(OFFICIAL_STUDIO_TEMPLATES.map(t => t.templateId)).toEqual(WEB_FLAGSHIP_TEMPLATES);
-  expect(OFFICIAL_STUDIO_TEMPLATES.every(t => t.templateVersion === "wave-c2-v1")).toBe(true);
+  for (const {templateId, templateVersion} of OFFICIAL_STUDIO_TEMPLATES) {
+    expect(templateVersion).toBe(templateId === "toy-warehouse-night-race" ? "wave-c2-v2" : "wave-c2-v1");
+  }
   expect(Object.keys(templateCovers).sort()).toEqual([...WEB_FLAGSHIP_TEMPLATES].sort());
   const card = OFFICIAL_STUDIO_TEMPLATES.find(t => t.templateId === "breakwater-ops")!;
   expect(localizedTemplate(card, "zh-CN")).toMatchObject({ title: "断潮行动 · DT-4", engine: "three-3d" });

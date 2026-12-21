@@ -179,6 +179,11 @@ class FakeDocument extends FakeEventTarget {
     return new FakeElement(tag, this);
   }
 
+  createElementNS(namespace: string, tag: string): FakeElement {
+    expect(namespace).toBe("http://www.w3.org/2000/svg");
+    return this.createElement(tag);
+  }
+
   getElementById(): FakeElement | null {
     return null;
   }
@@ -259,6 +264,16 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     const audioPill = root.findOne((el) => el.className === "voxa-audio-pill")!;
     const playBtn = root.findOne((el) => el.dataset.action === "play")!;
     const nextBtn = root.findOne((el) => el.dataset.action === "next")!;
+    const muteBtn = rail.findOne(el => el.dataset.action === "mute")!;
+    const icon = muteBtn.findOne(el => el.className === "voxa-rail-icon")!;
+    const svg = icon.findOne(el => el.tagName === "SVG")!;
+    expect(icon.getAttribute("aria-hidden")).toBe("true");
+    expect(icon.textContent).toBe("");
+    expect(svg.getAttribute("stroke")).toBe("currentColor");
+    expect(svg.getAttribute("fill")).toBe("none");
+    const sound = svg.children[1]!;
+    const mutedPath = sound.getAttribute("d");
+    expect(mutedPath).toBeTruthy();
     const exitBtn = root.findOne((el) => el.dataset.action === "exit")!;
     const railRemixBtn = root.findOne(
       (el) => el.className.includes("voxa-rail-btn") && el.dataset.action === "remix",
@@ -297,7 +312,10 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     expect(controller.getState().currentIndex).toBe(0);
 
     // Enable audio preference then use external rail Next button to advance to blocked-audio Card 1
-    controller.toggleMute();
+    muteBtn.click();
+    await flushMicrotasks();
+    expect(sound.getAttribute("d")).not.toBe(mutedPath);
+    expect(muteBtn.getAttribute("aria-pressed")).toBe("true");
     nextBtn.click();
     await flushMicrotasks(12);
     expect(controller.getState().currentIndex).toBe(1);
@@ -306,6 +324,8 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     // Enter Play on Card 1 -> audio blocked -> "Tap for sound" pill appears
     playBtn.click();
     expect(audioPill.hidden).toBe(false);
+    expect(sound.getAttribute("d")).toBe(mutedPath);
+    expect(icon.textContent).toBe("");
 
     // Escape exits Play mode cleanly and restores Remix control on Pause sheet
     win.dispatchEvent("keydown", { key: "Escape" });
