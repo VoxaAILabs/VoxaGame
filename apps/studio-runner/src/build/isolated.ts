@@ -7,6 +7,7 @@ import { PlayIdSchema } from "@pressmake/protocol/play";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { canonicalJson } from "@pressmake/protocol";
 import { launchPlan, type LaunchRequest } from "../launcher.js";
+import { isProjectJson, projectJsonIssues, type ProjectIssue } from "../author/project-json.js";
 import { createEngineBuildExecutor } from "./executor.js";
 import { buildIsolatedChildEnv } from "./isolation.js";
 import { SingleSlotBuildCoordinator } from "./scheduler.js";
@@ -49,6 +50,7 @@ export async function compile(input: Compilation, inputDir: string, outDir: stri
   if (request.manifestDigest !== hash) throw Error("INVALID_SOURCE");
   const root = await realpath(inputDir);
   if (!(await lstat(inputDir)).isDirectory()) throw Error("INVALID_SOURCE");
+  const invalid = new Map<string, ProjectIssue[]>();
   for (const f of source.files) {
     signal.throwIfAborted();
     const path = join(root, f.path);
@@ -57,8 +59,13 @@ export async function compile(input: Compilation, inputDir: string, outDir: stri
       throw Error("INVALID_SOURCE");
     const bytes = await readFile(path);
     if (bytes.length !== f.bytes || sha256Hex(bytes) !== f.digest) throw Error("INVALID_SOURCE");
+    if (!input.preview && isProjectJson(f.path)) {
+      const issues = projectJsonIssues(f.path, bytes.toString("utf8"));
+      if (issues.length) invalid.set(f.path, issues);
+    }
   }
-  const executor = createEngineBuildExecutor();
+  signal.throwIfAborted();
+  const executor = createEngineBuildExecutor({ invalidProjectFiles: [...invalid.keys()] });
   const submission = {
     buildId: buildId(input),
     jobId: request.jobId,
@@ -88,7 +95,7 @@ export async function compile(input: Compilation, inputDir: string, outDir: stri
   signal.throwIfAborted();
   if (!outcome.ok) {
     if (outcome.status === "failed" && outcome.receipt && outcome.receipt.buildId === buildId(input)) {
-      const failure = officialFailure(outcome.receipt, input);
+      const failure = officialFailure(outcome.receipt, input, invalid, root);
       if (failure.code === "BUILD_DIAGNOSTICS") throw new BuildDiagnosticsError(failure);
       throw Error(failure.code);
     }

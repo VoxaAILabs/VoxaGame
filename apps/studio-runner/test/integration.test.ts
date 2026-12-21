@@ -19,6 +19,7 @@ import { scaffoldOfficial } from "../src/catalog.js";
 import { CloudRouter, digest, type AuthorTool } from "../src/author/index.js";
 import { attestationBytes, runCheck, type AttestedOutput } from "../src/check/index.js";
 import { deployment, pin, play, secret, stream } from "./author/support.js";
+import { brokenConstraints } from "./author/project-json.fixture.js";
 import { image, width, height } from "./author/pixels.js";
 import { auditWorkspace } from "./workspace-browser.js";
 import { projectVersionDecision } from "@pressmake/core/authoring";
@@ -675,6 +676,71 @@ it.each(repairCases)("repairs real $templateId compiler errors and uploads only 
       settled: charges, tokens: charges * 57, artifactDigest, buildId: snap.data.buildId }));
   } finally {
     h.close();
+  }
+}, 30000);
+
+it.each(["design-constraints.json", "src/voxa-play.json"])("repairs imported %s in one Three author job", async path => {
+  const { h, runtime, transport } = await setup();
+  const dir = await mkdtemp(join(tmpdir(), "imported-three-"));
+  try {
+    await openAccount(context(h), "tokens", 1000);
+    const template = { templateId: "blank-three-3d", templateVersion: "7a2fc94a" } as const;
+    const manifest = await scaffoldOfficial(template.templateId, dir);
+    const constraints = path === "design-constraints.json";
+    const original = await readFile(join(dir, path), "utf8");
+    const broken = Buffer.from(constraints ? brokenConstraints(original) : '{"viewportMode":');
+    const entry = manifest.files.find(f => f.path === path)!;
+    entry.bytes = broken.length;
+    entry.digest = sha256Hex(broken);
+    await sealCatalogSource(context(h), template, { manifest, read: async file =>
+      file === path ? broken : readFile(join(dir, file)) });
+    const create = transport(owner);
+    const job = await create.start({ kind: "template", ...template, commandId: "constraints",
+      prompt: "Call the game Star Rings", constraints: [], modelChoice: pin }, signal);
+    const commands: AuthorTool[] = [
+      { name: "edit_file", path: "index.html", find: "Untitled 3D Game", replace: "Star Rings", parentRevision: 1 },
+      play, { name: "read_file", path },
+      { name: "edit_file", path: "index.html", find: "Star Rings", replace: "Unrelated edit", parentRevision: 1 },
+      { name: "write_file", path, content: original, parentRevision: 1 }, play,
+    ];
+    const attempts: string[] = [];
+    const requests: string[] = [];
+    await runNext({
+      ...runtime, fastPreview: true,
+      providers(work) {
+        return { ...runtime.providers(work), router: new CloudRouter([deployment(async (_, init) => {
+          requests.push(JSON.parse(String(init!.body)).messages[1].content);
+          return stream("deepseek", commands.shift()!);
+        })]) };
+      },
+      async build(input, attempt, signal) {
+        expect(input.request.jobId).toBe(job.jobId);
+        attempts.push(input.preview ? "preview" : "formal");
+        if (attempts.length === 3) {
+          expect(await readFile(join(attempt, "input/source", path), "utf8")).toBe(original);
+          expect(await readFile(join(attempt, "input/source/index.html"), "utf8")).toContain("Star Rings");
+        }
+        return runtime.build(input, attempt, signal);
+      },
+    }, signal);
+    expect(attempts).toEqual(constraints ? ["preview", "formal", "formal"] : ["preview", "formal", "preview", "formal"]);
+    expect(requests).toHaveLength(6);
+    const failure = JSON.parse(requests[2]!).recent.find((item: {tool: string}) => item.tool === "build_diagnostics").result;
+    expect(failure).toMatchObject({ code: "BUILD_DIAGNOSTICS", kind: "schema", attempt: 1 });
+    expect(failure.diagnostics).toHaveLength(constraints ? 8 : 1);
+    for (const item of failure.diagnostics) expect(item).toMatchObject({ file: path, code: "SCHEMA_INVALID" });
+    const fields = constraints ? ["visualDirection", "lockedRules[0]", "artDirection", "experienceProbe.action",
+      "regressionProbes[0].action"] : ["Invalid JSON syntax"];
+    for (const field of fields)
+      expect(JSON.stringify(failure)).toContain(field);
+    expect(JSON.stringify(failure)).not.toMatch(/Users|privateFixture|hiddenValue|scenario/);
+    const revision = constraints ? 3 : 2;
+    expect((await create.fetchProgressSnapshot(job.jobId, signal)).data).toMatchObject({ status: "succeeded", revision });
+    expect(h.db.sqlite.prepare("SELECT revision,kind,status FROM studio_builds WHERE project_id=? ORDER BY rowid").all(job.projectId))
+      .toEqual([{ revision: 2, kind: "preview", status: "sealed" }, { revision, kind: "formal", status: "verified" }]);
+  } finally {
+    h.close();
+    await rm(dir, { recursive: true, force: true });
   }
 }, 30000);
 

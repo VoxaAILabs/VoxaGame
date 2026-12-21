@@ -36,6 +36,10 @@ describe("shared authoring policy", () => {
       expect(cloud.system).toContain("request_playtest");
       expect(cloud.system).toContain("request_decision");
       expect(cloud.system).toContain("First playable slice");
+      expect(cloud.system).toContain("Leave design-constraints.json intact");
+      expect(cloud.system).toContain("visualDirection, experienceProbe and regressionProbes");
+      expect(cloud.system).toContain('replace "Untitled 3D Game" and "Untitled 2D Game"');
+      expect(cloud.system).toContain("index.html, the HUD and existing title fields in config");
       expect(cloud.system).toContain("model3d, rig, animation, image, sfx, speech");
       for (const required of [brief, "One move per input", "Ink on linen", "#113355", "Stable wide view",
         "Warm bounce", "chrome", "AI generation is prohibited for: music"]) expect(cloud.context).toContain(required);

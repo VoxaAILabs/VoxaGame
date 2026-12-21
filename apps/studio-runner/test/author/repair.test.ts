@@ -110,7 +110,7 @@ it("does not repeat a paid repair submission or lose the counter on reconciliati
 });
 
 it.each(["OOM", "TIMEOUT", "LOCK_MISMATCH", "ISOLATION_UNAVAILABLE", "CRASH", "INVALID_OUTPUT",
-  "OFFICIAL_BUILD_FAILED", "CANCELLED", "BUILD_DIAGNOSTICS"])("does not pay to repair %s", async code => {
+  "OFFICIAL_BUILD_FAILED", "CANCELLED", "BUILD_DIAGNOSTICS", "MISSING_IMAGE", "LAUNCHER_FAILED", "INVALID_SUPERVISOR"])("does not pay to repair %s", async code => {
   const h = fixture();
   h.commands.push(write, play, fix(42));
   h.launch.mockRejectedValueOnce(Error(code));
@@ -131,4 +131,18 @@ it("gives cancellation precedence over diagnostics and rejects stale bindings", 
     await expect(h.run({ ...h.snapshot(), signal: controller.signal })).rejects.toThrow(abort ? "CANCELLED" : "INVALID_OUTPUT");
     expect(h.requests).toHaveLength(2);
   }
+});
+
+it("refuses invented schema errors on a valid config, even in a correctly bound envelope", async () => {
+  const h = fixture();
+  h.commands.push(write, play);
+  h.launch.mockImplementationOnce(async (_, request) => {
+    throw new BuildDiagnosticsError({ code: "BUILD_DIAGNOSTICS", ...request, detail: {
+      kind: "schema", diagnostics: [{ file: "src/config.json", line: 1, col: 1, code: "SCHEMA_INVALID",
+        message: "schemaVersion: Expected 1 (invalid_literal)" }],
+    } });
+  });
+  await expect(h.run()).rejects.toThrow("INVALID_OUTPUT");
+  expect(h.requests).toHaveLength(2);
+  expect(h.lease.checkpoint?.repairCycles).toBeUndefined();
 });

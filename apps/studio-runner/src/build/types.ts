@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   PlayManifestSchema,
   StudioBuildSchema,
+  type Diagnostic,
   type PlayManifest,
   type StudioBuild,
 } from "@pressmake/cloud-contract";
@@ -49,17 +50,20 @@ export type BuildDiagnosticCode = z.infer<typeof BuildDiagnosticCodeSchema>;
 const position = z.number().int().positive().safe();
 const diagnosticText = (bytes: number) => z.string().min(1).refine(s => Buffer.byteLength(s) <= bytes);
 export const BuildDiagnosticDetailSchema = z.object({
-  kind: z.enum(["tsc", "esbuild"]),
+  kind: z.enum(["tsc", "esbuild", "schema"]),
   diagnostics: z.array(z.object({
     file: diagnosticText(200),
     line: position,
     col: position,
-    code: z.string().regex(/^(?:TS[1-9]\d{0,7}|BUNDLE_ERROR)$/),
+    code: z.string().regex(/^(?:TS[1-9]\d{0,7}|BUNDLE_ERROR|SCHEMA_INVALID)$/),
     message: diagnosticText(320),
   }).strict()).min(1).max(8),
 }).strict().refine(({ kind, diagnostics }) =>
-  diagnostics.every(item => (item.code === "BUNDLE_ERROR") === (kind === "esbuild")));
-export type BuildDiagnosticDetail = z.infer<typeof BuildDiagnosticDetailSchema>;
+  diagnostics.every(item => (item.code === "BUNDLE_ERROR") === (kind === "esbuild") &&
+    (item.code === "SCHEMA_INVALID") === (kind === "schema")));
+// Completion is the public cloud wire shape. The isolated repair envelope
+// below additionally supports structured schema diagnostics.
+export type BuildDiagnosticDetail = Diagnostic;
 
 export const BuildDiagnosticsEnvelopeSchema = z.object({
   code: z.literal("BUILD_DIAGNOSTICS"),
@@ -70,16 +74,27 @@ export const BuildDiagnosticsEnvelopeSchema = z.object({
 }).strict().refine(value => Buffer.byteLength(JSON.stringify(value)) <= 4096);
 export type BuildDiagnosticsEnvelope = z.infer<typeof BuildDiagnosticsEnvelopeSchema>;
 
+// The supervisor completion API only accepts TS and bundle error codes.
+// Keep the exact schema code in the isolated envelope and repair checkpoint.
+function completionDetail(detail: BuildDiagnosticsEnvelope["detail"]): BuildDiagnosticDetail {
+  if (detail.kind !== "schema") return { ...detail, kind: detail.kind };
+  return { kind: "bundle", diagnostics: detail.diagnostics.map(item => ({
+    ...item, code: "BUNDLE_ERROR", message: "SCHEMA_INVALID " + item.message,
+  })) };
+}
+
 export class BuildDiagnosticsError extends Error {
   constructor(readonly envelope: BuildDiagnosticsEnvelope) {
     super("BUILD_DIAGNOSTICS");
   }
-  get detail() { return this.envelope.detail; }
+  get detail() { return completionDetail(this.envelope.detail); }
 }
 
 export class RepairExhausted extends Error {
-  constructor(readonly detail: BuildDiagnosticDetail) {
+  readonly detail: BuildDiagnosticDetail;
+  constructor(failure: BuildDiagnosticsEnvelope["detail"]) {
     super("REPAIR_EXHAUSTED");
+    this.detail = completionDetail(failure);
   }
 }
 

@@ -20,7 +20,8 @@ export interface TextDeployment {
   fetchImpl?: typeof fetch;
 }
 
-const authorTools = AuthorToolSchema.options.map(schema => {
+// Accept patch_file as an alias on input, but advertise a single replacement tool.
+const authorTools = AuthorToolSchema.options.filter(schema => schema.shape.name.value !== "patch_file").map(schema => {
   const name = schema.shape.name.value;
   // Double encoding a whole source file makes nested quotes and newlines
   // fragile. Keep the field set in sync with the strict execution schema.

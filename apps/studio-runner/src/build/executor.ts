@@ -37,6 +37,8 @@ export interface EngineBuildExecutorOptions {
   readonly tmpBaseDir?: string;
   readonly tmpMaxBytes?: number;
   readonly emitPlayManifest?: boolean;
+  /** Schema failures found in digest-verified source, including Play declarations. */
+  readonly invalidProjectFiles?: readonly string[];
 }
 
 function makeBuildLimits(submission: BuildSubmission, signal: AbortSignal, defaultTimeoutMs: number): RunLimits {
@@ -175,17 +177,25 @@ export function createEngineBuildExecutor(options: EngineBuildExecutorOptions = 
           throw new Error(`SANDBOX_VIOLATION: Bounded /tmp usage (${tmpBytes} B) exceeded limit (${tmpMaxBytes} B)`);
         }
 
-        if (!compiled.validation.ok || !compiled.artifact) {
-          const hasTypeError = compiled.validation.issues.some((i) => i.code === "TYPECHECK_ERROR");
-          const hasLockError = compiled.validation.issues.some((i) =>
+        // Play declarations are otherwise parsed only during packaging, where
+        // a thrown ZodError would look like a launcher crash. Keep adapter
+        // failures (especially dependency lock failures) authoritative.
+        const issues = compiled.validation.ok && compiled.artifact && options.invalidProjectFiles?.length
+          ? options.invalidProjectFiles.map(file => ({
+            severity: "error" as const, code: "SCHEMA_INVALID", file, message: "Invalid project JSON",
+          }))
+          : compiled.validation.issues;
+        if (!compiled.validation.ok || !compiled.artifact || options.invalidProjectFiles?.length) {
+          const hasTypeError = issues.some((i) => i.code === "TYPECHECK_ERROR");
+          const hasLockError = issues.some((i) =>
             /dependency lock|transitive lock|unapproved dependency/i.test(i.message),
           );
           const diagnostic: BuildDiagnostic = {
             code: hasLockError ? "LOCK_MISMATCH" : hasTypeError ? "TYPE_ERROR" : "VALIDATION_ERROR",
             message:
-              compiled.validation.issues[0]?.message ?? "Official build semantic verification failed",
+              issues[0]?.message ?? "Official build semantic verification failed",
             retryable: false,
-            issues: compiled.validation.issues,
+            issues,
           };
           const reconciliation = reconcilePreviewAndOfficialDigest({
             ...(context.previewReceipt
