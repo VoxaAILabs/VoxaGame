@@ -83,3 +83,5 @@ export const StudioDiagnosticReceiptSchema = z.object({
 }).strict().refine(d => d.result !== "observed" ||
   (d.frameDigests.length > 0 && d.foreground && d.inputObserved && d.hitTarget));
 export type StudioDiagnosticReceipt = z.infer<typeof StudioDiagnosticReceiptSchema>;
+
+export * from "./private-preview.js";

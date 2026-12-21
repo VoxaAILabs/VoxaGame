@@ -1467,3 +1467,16 @@ export function permitsStudioPreviewRead(grant: StudioPreviewGrant, read: Omit<S
     && grant.generation === read.generation && grant.buildId === read.buildId && grant.projectId === read.projectId
     && grant.userId === read.userId && grant.capabilityHash === read.capabilityHash;
 }
+
+export const STUDIO_PREVIEW_RELAY_PATH = "/create/preview-relay.js";
+
+export function buildStudioPreviewMountCsp(origin: string, config: NormalizedCloudOriginConfig,
+  policy: StudioPreviewOriginPolicy): string {
+  if (!policy.previewDomain || !policy.allowSameSite || !isStudioPreviewOrigin(origin, config, policy)) {
+    throw new Error("Invalid private preview origin");
+  }
+  return [
+    "default-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'self'",
+    "style-src 'unsafe-inline'", "frame-src " + origin, "script-src " + config.portalOrigin + STUDIO_PREVIEW_RELAY_PATH,
+  ].join("; ");
+}

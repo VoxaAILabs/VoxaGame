@@ -11,6 +11,7 @@ export type StrictPreviewOriginResult =
   | { readonly ok: false; readonly reason: string };
 
 export interface StrictPreviewOriginOptions extends StudioPreviewOriginPolicy {
+  readonly mountIdentity?: { readonly mountId: string; readonly generation: number; readonly buildId?: string };
   readonly allowDesktopLocal?: boolean;
   readonly allowCloudPrivatePreview?: boolean;
   readonly originConfig?: CloudOriginConfigInput;
@@ -99,5 +100,20 @@ export function extractOriginFromPreviewUrl(
   if (parsed.username || parsed.password || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
     return { ok: false, reason: "Preview URLs require HTTP or HTTPS without credentials" };
   }
-  return parseStrictPreviewTargetOrigin(parsed.origin, options);
+  const result = parseStrictPreviewTargetOrigin(parsed.origin, options);
+  if (result.ok && result.kind === "cloud_private_preview") {
+    const match = /^\/(mount_[\w-]+)\/([1-9]\d*)\/[\w-]{43}\/index\.html$/.exec(parsed.pathname);
+    const identity = options?.mountIdentity;
+    // Legacy adapters can name a build on a bare index. No grant path
+    // accepts a query, and the private control channel requires a grant path.
+    const legacy = parsed.pathname === "/index.html" && previewUrl === parsed.origin + parsed.pathname + parsed.search &&
+      (!parsed.search || (/^\?build=[a-zA-Z0-9][\w-]{0,127}$/.test(parsed.search) &&
+        (!identity || parsed.searchParams.get("build") === identity.buildId)));
+    if (parsed.href !== previewUrl || (!legacy && (!match || previewUrl !== parsed.origin + parsed.pathname ||
+        !Number.isSafeInteger(Number(match[2])) ||
+        (identity && (identity.mountId !== match[1] || identity.generation !== Number(match[2])))))) {
+      return {ok: false, reason: "Invalid private preview path"};
+    }
+  }
+  return result;
 }

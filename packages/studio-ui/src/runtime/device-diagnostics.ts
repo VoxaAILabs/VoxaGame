@@ -1,6 +1,10 @@
-import type { CloudOriginConfigInput, PlayMountConfig, StudioPreviewOriginPolicy } from "@pressmake/cloud-contract";
 import {
-  StudioDiagnosticReceiptSchema,
+  PlayMountConfigSchema, type CloudOriginConfigInput, type PlayMountConfig, type StudioPreviewOriginPolicy,
+} from "@pressmake/cloud-contract";
+import { PlayIdSchema } from "@pressmake/protocol/play";
+import {
+  MAX_RUNTIME_FAULTS, PrivatePreviewIdentitySchema, RuntimeFaultSchema, runtimeFaultKey, samePreviewIdentity,
+  type RuntimeFault, StudioDiagnosticReceiptSchema,
   StudioFrameCaptureSchema,
   type StudioDiagnosticReceipt,
   type StudioFrameCapture,
@@ -16,6 +20,7 @@ export type DiagnosticHookState =
   | "paused_hidden";
 
 export interface AuthorizedPreviewMount {
+  readonly projectId?: string;
   readonly jobId: string;
   readonly revision: number;
   readonly buildId: string;
@@ -93,6 +98,9 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 export class DeviceDiagnosticController {
   private state: DiagnosticHookState = "disabled";
   private activeMount: AuthorizedPreviewMount | null = null;
+  private readonly generations = new Map<string, {generation: number; expiresMs: number}>();
+  private readonly faults = new Set<string>();
+  private faultSeq = 0;
   private activeOrigin: string | null = null;
   private foreground = true;
   private lastUserInputAtMs = -Infinity;
@@ -105,11 +113,19 @@ export class DeviceDiagnosticController {
     this.cooldownMs = Math.max(0, options.userInputCooldownMs ?? 1500);
   }
 
+  private expireIfNeeded(): void {
+    if (this.activeMount && Date.parse(this.activeMount.expiresAt) <= this.now()) {
+      this.disarm("preview_grant_expired");
+    }
+  }
+
   getState(): DiagnosticHookState {
+    this.expireIfNeeded();
     return this.state;
   }
 
   getAuthorizedOrigin(): string | null {
+    this.expireIfNeeded();
     return this.activeOrigin;
   }
 
@@ -128,8 +144,16 @@ export class DeviceDiagnosticController {
    * and carries a non-expired private build identity. Public play mounts are strictly refused.
    */
   authorizeMount(mount: AuthorizedPreviewMount): { readonly enabled: boolean; readonly reason?: string } {
+    const now = this.now();
+    for (const [key, value] of this.generations) {
+      if (value.expiresMs <= now) this.generations.delete(key);
+    }
+    const previous = this.generations.get(mount.mountId);
+    if (previous !== undefined && mount.generation <= previous.generation) {
+      return {enabled: false, reason: "stale_generation"};
+    }
     this.disarm("reauthorizing");
-    if (mount.mountConfig && "releaseId" in mount.mountConfig.identity) {
+    if (mount.mountConfig?.identity && "releaseId" in mount.mountConfig.identity) {
       return { enabled: false, reason: "public_play_mount_forbidden" };
     }
     try {
@@ -143,6 +167,7 @@ export class DeviceDiagnosticController {
 
     const originCheck = extractOriginFromPreviewUrl(mount.previewUrl, {
       ...this.options.previewPolicy,
+      mountIdentity: mount,
       allowDesktopLocal: this.options.transport.mode === "desktop",
       allowCloudPrivatePreview: true,
       ...(this.options.originConfig ? { originConfig: this.options.originConfig } : {}),
@@ -156,7 +181,18 @@ export class DeviceDiagnosticController {
       return { enabled: false, reason: "preview_grant_expired" };
     }
 
-    this.activeMount = mount;
+    if (originCheck.kind === "cloud_private_preview") {
+      const config = PlayMountConfigSchema.safeParse(mount.mountConfig);
+      const identity = config.success && PrivatePreviewIdentitySchema.safeParse(config.data.identity);
+      if (!identity || !identity.success || !samePreviewIdentity(mount, identity.data) ||
+          !PlayIdSchema.safeParse(mount.jobId).success ||
+          (mount.projectId !== undefined && !PlayIdSchema.safeParse(mount.projectId).success) ||
+          !Number.isSafeInteger(mount.revision) || mount.revision < 1) {
+        return {enabled: false, reason: "private_identity_mismatch"};
+      }
+    }
+    this.generations.set(mount.mountId, {generation: mount.generation, expiresMs});
+    this.activeMount = {...mount};
     this.activeOrigin = originCheck.origin;
     if (!this.foreground) {
       this.setState("paused_hidden", "tab_hidden");
@@ -168,7 +204,27 @@ export class DeviceDiagnosticController {
     return { enabled: true };
   }
 
+  acceptRuntimeFault(input: unknown): RuntimeFault | null {
+    this.expireIfNeeded();
+    const mount = this.activeMount;
+    if (!mount?.projectId || this.options.transport.mode !== "cloud" || !this.activeOrigin ||
+        !mount.previewUrl.startsWith(this.activeOrigin + "/mount_") ||
+        this.faults.size >= MAX_RUNTIME_FAULTS) return null;
+    const parsed = RuntimeFaultSchema.safeParse(input);
+    if (!parsed.success) return null;
+    const fault = parsed.data;
+    if (fault.seq <= this.faultSeq || !samePreviewIdentity(mount, fault) || fault.projectId !== mount.projectId ||
+        fault.revision !== mount.revision || fault.jobId !== mount.jobId) return null;
+    this.faultSeq = fault.seq;
+    const key = runtimeFaultKey(fault);
+    if (this.faults.has(key)) return null;
+    this.faults.add(key);
+    return fault;
+  }
+
   disarm(reason = "disarmed"): void {
+    this.faultSeq = 0;
+    this.faults.clear();
     this.activeRunAbort?.abort();
     this.activeRunAbort = null;
     this.activeMount = null;
@@ -212,6 +268,7 @@ export class DeviceDiagnosticController {
   }
 
   resumeIfIdle(): boolean {
+    this.expireIfNeeded();
     if (!this.activeMount || !this.foreground) return false;
     if (this.now() - this.lastUserInputAtMs < this.cooldownMs) return false;
     this.setState("armed", "idle_resumed");
@@ -236,6 +293,7 @@ export class DeviceDiagnosticController {
     }
 
     const mount = this.activeMount;
+    this.activeRunAbort?.abort();
     const runController = new AbortController();
     this.activeRunAbort = runController;
     this.setState("capturing");
@@ -252,10 +310,16 @@ export class DeviceDiagnosticController {
           return { status: pausedStatus, reason: "yielded_during_capture", frames, receipt: null };
         }
         const captured = input.captureSameFrame(phase);
-        if (!captured || captured.source !== "same_render_frame" || captured.bytes.byteLength === 0) {
+        if (!captured || captured.phase !== phase || captured.source !== "same_render_frame" ||
+            captured.bytes.byteLength === 0 || captured.bytes.byteLength > 2 * 1024 * 1024) {
           continue;
         }
-        const frameDigest = await sha256Hex(captured.bytes);
+        const bytes = captured.bytes.slice();
+        const frameDigest = await sha256Hex(bytes);
+        if (Date.parse(mount.expiresAt) <= this.now() && this.activeMount === mount) {
+          this.disarm("preview_grant_expired");
+          return {status: "expired", frames, receipt: null};
+        }
         if (runController.signal.aborted || !this.foreground) {
           const pausedStatus = !this.foreground ? "paused_hidden" : "paused_user_input";
           return { status: pausedStatus, reason: "yielded_after_hash", frames, receipt: null };
@@ -277,7 +341,7 @@ export class DeviceDiagnosticController {
           frameDigest,
           source: "same_render_frame",
         });
-        await this.options.transport.capture(frameMeta, captured.bytes, runController.signal);
+        await this.options.transport.capture(frameMeta, bytes, runController.signal);
         frames.push(frameMeta);
         uploadedDigests.push(frameDigest);
       }
@@ -287,6 +351,10 @@ export class DeviceDiagnosticController {
         return { status: pausedStatus, reason: "yielded_before_receipt", frames, receipt: null };
       }
 
+      if (Date.parse(mount.expiresAt) <= this.now()) {
+        this.disarm("preview_grant_expired");
+        return {status: "expired", frames, receipt: null};
+      }
       const hitTarget = hitTest.hitTarget && hitTest.inSafeArea;
       const observed =
         this.foreground &&
@@ -314,6 +382,10 @@ export class DeviceDiagnosticController {
       });
 
       await this.options.transport.diagnose(receipt, runController.signal);
+      if (runController.signal.aborted || this.activeMount !== mount || Date.parse(mount.expiresAt) <= this.now()) {
+        if (this.activeRunAbort === runController) this.disarm("preview_grant_expired");
+        return {status: "inconclusive", frames, receipt: null};
+      }
       if (this.activeRunAbort === runController) {
         this.activeRunAbort = null;
         this.setState("armed");
