@@ -1029,3 +1029,23 @@ it("keeps the public picker on the runner defaults with the complete Studio effo
     });
   }
 });
+
+it("aborts a superseded workspace even when its response ignores the signal",async()=>{
+  const {WorkspaceSession,mergeMessages}=await import("../src/runtime/workspace.js");
+  const transport=createCloudStudioTransport();
+  type Workspace=import("@pressmake/cloud-contract").Workspace;
+  let resolve!:(w:Workspace)=>void;
+  const stale=new Promise<Workspace>(done=>{resolve=done});
+  const page=(projectId:string)=>({project:{projectId}} as Workspace);
+  transport.loadWorkspace=vi.fn().mockReturnValueOnce(stale).mockResolvedValueOnce(page("b"));
+  const session=new WorkspaceSession(transport);
+  const pending=session.navigate("a");
+  const oldSignal=session.signal;
+  await session.navigate("b");
+  resolve(page("a"));
+  expect(await pending).toBeNull();
+  expect(oldSignal.aborted).toBe(true);
+  expect(session.current?.project.projectId).toBe("b");
+  const msg={messageId:2} as Workspace["messages"]["items"][number];
+  expect(mergeMessages([msg],[{...msg},{...msg,messageId:1}])).toEqual([{messageId:1},msg]);
+});

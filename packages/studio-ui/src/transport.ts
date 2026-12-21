@@ -31,3 +31,6 @@ export interface StudioTransport {
   capture(frame: StudioFrameCapture, bytes: Uint8Array, signal: AbortSignal): Promise<void>;
   diagnose(receipt: StudioDiagnosticReceipt, signal: AbortSignal): Promise<void>;
 }
+
+// Host-specific capabilities stay out of the Desktop transport contract.
+export type { CloudStudioTransport } from "./runtime/cloud-transport.js";

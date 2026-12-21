@@ -1,3 +1,6 @@
+import { WorkspaceSession,workspacePatch,type WorkspaceCursor } from "./workspace.js";
+import type {CloudStudioTransport} from "./cloud-transport.js";
+import type {Workspace, MessageMeta} from "@pressmake/cloud-contract";
 import type {
   CloudOriginConfigInput,
   StudioPreviewOriginPolicy,
@@ -74,6 +77,8 @@ export interface PendingPreviewCandidate {
 }
 
 export interface StudioChatMessage {
+  readonly messageId?: number;
+  readonly meta?:MessageMeta;
   readonly id: string;
   readonly role: "user" | "assistant" | "system";
   readonly text: string;
@@ -118,6 +123,7 @@ export interface StudioRuntimeNotice {
 }
 
 export interface StudioRuntimeSnapshot {
+  readonly workspace?: Workspace;
   readonly mode: StudioTransport["mode"];
   readonly projectId: string | null;
   readonly engine: "phaser-2d" | "three-3d";
@@ -169,6 +175,7 @@ export interface StudioPublishResult {
 }
 
 export interface StudioRuntimeOptions {
+  readonly workspace?:boolean;
   readonly transport: StudioTransport;
   readonly initialEngine?: "phaser-2d" | "three-3d";
   readonly initialModelChoice?: StudioModelChoice;
@@ -252,8 +259,52 @@ export class StudioRuntimeController {
   private remixForkPromise: Promise<StudioForkResponse> | null = null;
   private seenUsageKeys = new Set<string>();
   private disposed = false;
+  readonly session?:WorkspaceSession;
+
+  async hydrate(projectId:string,cursors:WorkspaceCursor={}){
+    const session=this.session;
+    if(!session || this.disposed || (this.state.projectId && this.state.projectId!==projectId))return;
+    const page=await session.loadWorkspace(projectId,cursors);
+    if(!page || this.disposed)return;
+    const current=this.state.activeJob;
+    const writer=page.activeJob;
+    const resume=writer && (current?.jobId!==writer.jobId || writer.lastSeq>current.lastSeq ||
+      current.status!==writer.status || current.streamMode==="idle" && writer.status!=="waiting");
+    if(!writer && current)this.stopProgressStream();
+    this.update({...workspacePatch(page,this.state),...(!writer?{activeJob:null}:{})});
+    if(resume && writer){
+      void this.attachToJob({...writer,projectId,commandId:writer.jobId}).catch(()=>this.setNotice("warning","STREAM_FAILED","Reconnect to continue."));
+    }
+    const ref=page.preview;
+    const live=this.state.activePreview;
+    if(ref && (!live || Date.parse(live.expiresAt)<=this.now() ||
+      (live.build.buildId!==ref.buildId && live.revision<=ref.revision && this.state.pendingPreview?.buildId!==ref.buildId))){
+      await this.mountOrQueuePreview(ref.buildId,ref.revision,session.signal);
+    }
+  }
+
+  async refreshWorkspace(){
+    if(!this.session || !this.state.projectId || this.disposed)return;
+    try{await this.hydrate(this.state.projectId)}
+    catch(error){
+      if(this.disposed)return;
+      const status=(error as {status?:number}).status;
+      this.setNotice("error",status===401||status===403||status===404?"ACCESS_LOST":"WORKSPACE_FAILED","Workspace unavailable");
+    }
+  }
+
+  async saveTitle(title:string,version:number){
+    const session=this.session;
+    if(!session)return this.renameTitle(title);
+    const next=await session.renameProject(title,version);
+    if(next && session.current)this.update({title:next.title,titleSource:"manual",workspace:session.current});
+    return next;
+  }
 
   constructor(private readonly options: StudioRuntimeOptions) {
+    if(options.workspace && options.transport.mode==="cloud" && "loadWorkspace" in options.transport){
+      this.session=new WorkspaceSession(options.transport as CloudStudioTransport);
+    }
     this.now = options.now ?? (() => Date.now());
     this.generateId = options.generateId ?? createDefaultIdGenerator();
     this.reconnectDelayMs = Math.max(0, options.reconnectDelayMs ?? 120);
@@ -323,6 +374,7 @@ export class StudioRuntimeController {
   }
 
   private update(patch: Partial<StudioRuntimeSnapshot>): void {
+    if(this.disposed)return;
     this.state = { ...this.state, ...patch };
     for (const listener of this.listeners) {
       listener(this.state);
@@ -334,6 +386,7 @@ export class StudioRuntimeController {
     rawText: string,
     extra?: { revision?: number; jobId?: string },
   ): void {
+    if(this.session)return;
     const text = role === "user" ? rawText.trim() : sanitizeUserFacingText(rawText);
     if (!text) return;
     const entry: StudioChatMessage = {
@@ -620,7 +673,7 @@ export class StudioRuntimeController {
     this.update({ remixForkStatus: "forking", notice: null });
 
     const controller = new AbortController();
-    const signal = opts?.signal ?? controller.signal;
+    const signal = opts?.signal ?? this.session?.signal ?? controller.signal;
 
     const run = (async (): Promise<StudioForkResponse> => {
       try {
@@ -633,6 +686,11 @@ export class StudioRuntimeController {
           signal,
         );
 
+        if(this.session){
+          this.update({projectId:forked.projectId,originKind:"remix",remixForkStatus:"forked"});
+          await this.refreshWorkspace();
+          return forked;
+        }
         const nowIso = this.isoNow();
         let revisionMeta: StudioRevision | null = null;
         try {
@@ -769,18 +827,20 @@ export class StudioRuntimeController {
         baseRevision,
         change: { kind: "prompt", prompt: trimmed, modelChoice },
       },
-      opts?.signal ?? controller.signal,
+      opts?.signal ?? this.session?.signal ?? controller.signal,
     );
 
-    await this.attachToJob(job);
+    if(this.session)await this.refreshWorkspace();
+    else await this.attachToJob(job);
     return job;
   }
 
   private async executeStartCommand(input: StudioStart, signal?: AbortSignal): Promise<StudioJob> {
     const controller = new AbortController();
-    const job = await this.options.transport.start(input, signal ?? controller.signal);
+    const job = await this.options.transport.start(input, signal ?? this.session?.signal ?? controller.signal);
     this.update({ projectId: job.projectId });
-    await this.attachToJob(job);
+    if(this.session)await this.refreshWorkspace();
+    else await this.attachToJob(job);
     return job;
   }
 
@@ -788,7 +848,8 @@ export class StudioRuntimeController {
    * Attaches to a job's SSE progress stream with monotonic `seq` tracking,
    * automatic reconnect on drop, and HTTP snapshot fallback on cursor prune or stream failure.
    */
-  async attachToJob(job: StudioJob): Promise<void> {
+  async attachToJob(job: Pick<StudioJob,"jobId"|"projectId"|"commandId"|"kind"|"stage"|"lastSeq"|"status">): Promise<void> {
+    if(this.disposed || (this.session && job.projectId!==this.state.projectId))return;
     this.stopProgressStream();
     const nowIso = this.isoNow();
     const myGen = ++this.streamGeneration;
@@ -873,6 +934,7 @@ export class StudioRuntimeController {
       status: "cancelled",
       detail: `Explicit cancel command ${cancelCommandId} acknowledged`,
     });
+    if(this.session)await this.refreshWorkspace();
     this.appendMessage("system", "Generation cancelled. Your last playable version remains ready.", {
       jobId: active.jobId,
     });
@@ -1055,6 +1117,11 @@ export class StudioRuntimeController {
     if (!active || message.data.jobId !== active.jobId) return;
 
     const seq = message.data.seq;
+    if(signal.aborted || this.disposed)return;
+    if(this.session && (seq>active.lastSeq+1 || message.type==="snapshot" || pauseProgress(message.data))){
+      await this.refreshWorkspace();
+      if(this.disposed || signal.aborted || this.state.activeJob?.jobId!==active.jobId || pauseProgress(message.data))return;
+    }
     // Enforce strict monotonic seq on incremental events; snapshots may reset after cursor prune.
     if (message.type === "event" && seq <= active.lastSeq) {
       return;
@@ -1158,6 +1225,10 @@ export class StudioRuntimeController {
     const buildIdToMount = message.data.buildId;
     const revForMount = message.data.revision ?? nextJob.revision ?? this.state.draftRevision ?? 1;
 
+    if(this.session){
+      if(buildIdToMount && buildIdToMount!==this.state.activePreviewBuildId)await this.refreshWorkspace();
+      return;
+    }
     if (buildIdToMount && (message.type === "event" && message.data.kind === "mount")) {
       await this.mountOrQueuePreview(buildIdToMount, revForMount, signal);
     }
@@ -1244,7 +1315,10 @@ export class StudioRuntimeController {
     signal?: AbortSignal,
     opts?: { readonly forceSwap?: boolean },
   ): Promise<"mounted" | "queued" | "rejected"> {
-    if (!opts?.forceSwap && this.state.activePreview && this.isUserActivelyPlaying()) {
+    if(this.disposed)return "rejected";
+    const live=this.state.activePreview;
+
+    if (!opts?.forceSwap && live && Date.parse(live.expiresAt)>this.now() && this.isUserActivelyPlaying()) {
       this.update({
         pendingPreview: {
           buildId,
@@ -1258,9 +1332,12 @@ export class StudioRuntimeController {
 
     const controller = new AbortController();
     const request = ++this.previewGeneration;
-    const preview = await this.options.transport.preview(buildId, signal ?? controller.signal);
+    const preview = await this.options.transport.preview(buildId, signal ?? this.session?.signal ?? controller.signal);
+    const ref=this.state.workspace?.preview;
     const identity = preview.mount.identity;
     if (this.disposed || signal?.aborted || request !== this.previewGeneration ||
+        (this.session && (preview.build.status==="rejected" || !(Date.parse(preview.expiresAt)>this.now()) ||
+          (ref?.buildId===buildId && (ref.artifactDigest!==preview.build.artifactDigest || ref.revision!==preview.build.revision)))) ||
         preview.build.buildId !== buildId || !("buildId" in identity) ||
         identity.buildId !== buildId || identity.artifactDigest !== preview.build.artifactDigest ||
         (this.options.transport.job && (preview.build.projectId !== this.state.projectId || preview.build.revision !== revision))) {
@@ -1269,12 +1346,14 @@ export class StudioRuntimeController {
     }
     const originCheck = extractOriginFromPreviewUrl(preview.url, {
       ...this.options.previewPolicy,
+      ...(this.session?{mountIdentity:identity}:{}),
       allowDesktopLocal: this.state.mode === "desktop",
       allowCloudPrivatePreview: true,
       ...(this.options.originConfig ? { originConfig: this.options.originConfig } : {}),
     });
 
     if (!originCheck.ok) {
+      await this.options.transport.revoke(identity.mountId,identity.generation).catch(()=>{});
       this.setNotice("error", "PREVIEW_ORIGIN_REJECTED", originCheck.reason);
       return "rejected";
     }
@@ -1316,7 +1395,8 @@ export class StudioRuntimeController {
     });
 
     this.diagnostics.authorizeMount({
-      jobId: this.state.activeJob?.jobId ?? existingRev?.jobId ?? "preview",
+      projectId:preview.build.projectId,
+      jobId: existingRev?.jobId ?? this.state.activeJob?.jobId ?? "preview",
       revision: nextPreview.revision,
       buildId: preview.build.buildId,
       artifactDigest: preview.build.artifactDigest,
@@ -1418,7 +1498,7 @@ export class StudioRuntimeController {
         baseRevision: this.state.draftRevision ?? candidateRev,
         change: { kind: "keep", revision: candidateRev },
       },
-      opts?.signal ?? controller.signal,
+      opts?.signal ?? this.session?.signal ?? controller.signal,
     );
 
     this.update({
@@ -1456,7 +1536,7 @@ export class StudioRuntimeController {
         baseRevision: this.state.draftRevision ?? bestRev,
         change: { kind: "restore", revision: bestRev },
       },
-      opts?.signal ?? controller.signal,
+      opts?.signal ?? this.session?.signal ?? controller.signal,
     );
 
     const baselineBuildId =
@@ -1477,7 +1557,7 @@ export class StudioRuntimeController {
     if (this.options.transport.job) {
       // Cloud restoration appends an immutable copy. Future edits must use
       // that new head while the mounted best remains the original build.
-      await this.reconcileProjectAfterTerminal(job.projectId,job.jobId,job.status,opts?.signal ?? controller.signal);
+      await this.reconcileProjectAfterTerminal(job.projectId,job.jobId,job.status,opts?.signal ?? this.session?.signal ?? controller.signal);
     }
     this.appendMessage("system", `Kept best version v${bestRev}.`, {
       revision: bestRev,
@@ -1508,7 +1588,7 @@ export class StudioRuntimeController {
     if (revision === null) {
       throw new Error("No playable revision available to publish");
     }
-    const buildId = this.state.revisions[revision]?.buildId ?? this.state.activePreviewBuildId;
+    const buildId = this.state.revisions[revision]?.buildId ?? null;
     const controller = new AbortController();
     const result = await this.options.onPublish(
       {
@@ -1526,6 +1606,7 @@ export class StudioRuntimeController {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.session?.dispose();
     this.stopProgressStream();
     this.diagnostics.disarm("runtime_disposed");
     if (this.state.activePreview) {
