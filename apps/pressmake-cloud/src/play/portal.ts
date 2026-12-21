@@ -1,3 +1,4 @@
+import { renderShell, shellLocale } from "../web/shell.js";
 import {
   PlayMountConfigSchema, WEB_STUDIO_ROUTES, buildGameIframeAttributes, buildPlayResponseHeaders,
   buildPortalCoverUrl, buildSandboxOrigin,
@@ -26,6 +27,8 @@ export async function shell(ctx: FeatureRequest) {
   const result = await feed(ctx, true);
   if (result instanceof Response) return result;
   const { page, headers } = result;
+  const locale = shellLocale(ctx.request);
+  const zh = locale === "zh-CN";
   const first = page.cards[0];
   if (!first && !page.nextCursor && !await ctx.repository.prepare("SELECT 1 FROM play_profiles LIMIT 1").first()) {
     return unavailable(ctx.request, 503);
@@ -34,20 +37,20 @@ export async function shell(ctx: FeatureRequest) {
   const preload = poster ? `<link rel="preload" as="image" href="${escape(poster)}" fetchpriority="high">` : "";
   const card = first
     ? `<article><img src="${escape(poster)}" fetchpriority="high" alt=""><h1 dir="auto">${escape(first.title)}</h1>
-      <a href="/g/${first.releaseId}">Play</a></article>`
-    : "<p>No more games for this device.</p>";
+      <a href="/g/${first.releaseId}">${zh ? "试玩" : "Play"}</a></article>`
+    : zh ? "<p>暂无适合此设备的游戏。</p>" : "<p>No more games for this device.</p>";
   // The initial payload is inert. The web player owns focus and decides when
   // to mount. A cold page never runs a speculative game or records a view.
-  return html(ctx, `${head}<title>Play</title>${preload}<style>
+  return html(ctx, `${head.replace('lang="en"','lang="'+locale+'"')}<title>${zh ? "刷游戏" : "Play"}</title>${preload}<style>
     body{margin:0;background:#101116;color:#fff;font:16px system-ui,sans-serif}
-    #app{min-height:100svh;display:grid;place-items:center}
-    article{width:min(100%,50rem);text-align:center;padding-bottom:env(safe-area-inset-bottom)}
-    article img{display:block;width:100%;max-height:70svh;object-fit:contain}
-    article h1{font-size:clamp(1.25rem,5vw,2rem);overflow-wrap:anywhere;padding:0 1rem}
-    article a{display:inline-block;background:#affad7;color:#102118;font-weight:700;padding:.9rem 3rem;
+    #app{height:calc(100svh - var(--vg-nav-height));height:calc(100dvh - var(--vg-nav-height));overflow:hidden;display:grid;place-items:center}
+    #app>article{width:min(100%,50rem);text-align:center;padding-bottom:env(safe-area-inset-bottom)}
+    #app>article img{display:block;width:100%;max-height:calc(100svh - 240px);object-fit:contain}
+    #app>article h1{font-size:clamp(1.25rem,5vw,2rem);overflow-wrap:anywhere;padding:0 1rem}
+    #app>article a{display:inline-block;background:#fff;color:#102118;font-weight:700;padding:.9rem 3rem;
       border-radius:2rem;text-decoration:none}
-  </style></head><body>
-    <main id="app" data-play="1" data-sandbox="${escape(ctx.config.origins.sandboxHostPattern)}" data-session-id="${escape(headers["x-play-session-id"]!)}">${card}</main>
+  </style></head><body>${renderShell("play", locale)}
+    <main id="app" data-anonymous="${result.anonymous?"1":"0"}" data-profile="${ctx.url.searchParams.get("profile") ?? "touch_portrait"}" data-play="1" data-sandbox="${escape(ctx.config.origins.sandboxHostPattern)}" data-session-id="${escape(headers["x-play-session-id"]!)}">${card}</main>
     <script type="application/json" id="voxa-play-initial-feed">${JSON.stringify(page).replaceAll("<", "\\u003c")}</script>
     <script type="module" src="/studio-assets/main.js"></script></body></html>`, undefined, headers);
 }

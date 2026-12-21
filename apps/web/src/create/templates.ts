@@ -21,19 +21,28 @@ export const OFFICIAL_STUDIO_TEMPLATES: readonly OfficialStudioTemplate[] = Obje
     starterPrompt: "Add golden star routes with a live speedrun timer and bouncy rooftop spring pads.",
   },
   {
-    templateId: "gate-rush", templateVersion: "7a2fc94a", title: "Gate Rush", engine: "phaser-2d",
+    templateId: "gate-rush",
+    templateVersion: "7a2fc94a",
+    title: "Gate Rush",
+    engine: "phaser-2d",
     description: "Steer a marching squad through gates and take down the titan.",
     gradient: "linear-gradient(135deg,#152439,#177284)",
     starterPrompt: "Add a risky route with shield gates and a faster boss charge.",
   },
   {
-    templateId: "atelier-chronometer", templateVersion: "7a2fc94a", title: "Atelier Chronometer", engine: "three-3d",
+    templateId: "atelier-chronometer",
+    templateVersion: "7a2fc94a",
+    title: "Atelier Chronometer",
+    engine: "three-3d",
     description: "Wind a clockwork instrument and compose a tune with its pins.",
     gradient: "linear-gradient(135deg,#34211a,#93653d)",
     starterPrompt: "Add a second drum with a slower bass pattern.",
   },
   {
-    templateId: "reedlight-post", templateVersion: "7a2fc94a", title: "Reedlight Post", engine: "three-3d",
+    templateId: "reedlight-post",
+    templateVersion: "7a2fc94a",
+    title: "Reedlight Post",
+    engine: "three-3d",
     description: "Pilot a river skiff and deliver passengers through the reeds.",
     gradient: "linear-gradient(135deg,#112f37,#377460)",
     starterPrompt: "Add a moonlit delivery route with glowing buoys.",
@@ -75,4 +84,26 @@ export function resolveFallbackRemixProvenance(releaseId: string) {
       tpl?.starterPrompt ??
       `Keep ${title}'s core ${matched.experience.coreAction.toLowerCase()} loop and add a new scoring twist.`,
   };
+}
+
+export const templateCovers: Readonly<Record<string, string>> = {
+  "brasswind-skyport": "863a36f7f1a2a3c446fff67ae47aa7299a270295130252c75ffaa44d54377544",
+  "toy-warehouse-night-race": "62af74692f5e7c52f8483ec211a38bbc930502e692a48b86af6a159d36e97032",
+  "reedlight-post": "1678efc965d6a380d975eb1afe018efde3c9e4f70331e0fa22f5add552757af7",
+  "pixel-dash": "9d5fe44302ab56b2f7db530716781f299227ae3b3696a28e491eda72361c4be6",
+  "gate-rush": "71dc7b0a0445aa0e1a8f1b7b2b0132c8a86f80d88339f6bd49aca3248ed3262f",
+  "atelier-chronometer": "16884f58d913f262efa1eb03e05db83f39a40fca0ce39a0afe9e0f2383784760",
+};
+
+const chinese: Record<string, [string, string, string]> = {
+  "brasswind-skyport": ["铜风浮港", "3D 飞行竞速", "把浮港变成金色落日，加入可以连续加速的热气流。"],
+  "toy-warehouse-night-race": ["玩具仓库夜赛", "3D 卡丁车竞速", "在弯道增加漂移加速带和幽灵计时。"],
+  "reedlight-post": ["苇灯邮航", "3D 航海探索", "增加一条月下航线，用发光浮标指引方向。"],
+  "pixel-dash": ["像素跃迁", "2D 平台跳跃", "添加金星路线、竞速计时和屋顶弹簧。"],
+  "gate-rush": ["冲门小队", "2D 策略跑酷", "增加护盾门和更快的首领冲锋。"],
+  "atelier-chronometer": ["时光工坊", "3D 音乐解谜", "加入第二个滚筒，演奏慢节奏的低音。"],
+};
+export function localizedTemplate(t: OfficialStudioTemplate, locale: string) {
+  const labels = locale === "zh-CN" && chinese[t.templateId];
+  return labels ? { ...t, title: labels[0], description: labels[1], starterPrompt: labels[2] } : t;
 }
