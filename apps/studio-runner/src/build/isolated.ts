@@ -1,13 +1,15 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { SourceManifestSchema, type SourceManifest } from "@pressmake/cloud-contract";
+import { PlayManifestSchema, SourceManifestSchema, type PlayManifest, type SourceManifest } from "@pressmake/cloud-contract";
 import { PlayIdSchema } from "@pressmake/protocol/play";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { canonicalJson } from "@pressmake/protocol";
 import { launchPlan, type LaunchRequest } from "../launcher.js";
 import { createEngineBuildExecutor } from "./executor.js";
 import { SingleSlotBuildCoordinator } from "./scheduler.js";
+import { officialFailure, RejectionSchema } from "./diagnostics.js";
+import { BuildDiagnosticsError } from "./types.js";
 
 export interface Compilation {
   source: SourceManifest;
@@ -15,19 +17,11 @@ export interface Compilation {
   revision: number;
   policyVersion: string;
   request: LaunchRequest;
+  pinned?: readonly string[];
 }
 
-export async function compile(input: Compilation, inputDir: string, outDir: string, signal: AbortSignal) {
-  const { request, projectId, revision, policyVersion } = input;
-  const source = SourceManifestSchema.parse(input.source);
-  const hash = sha256Hex(canonicalJson(source));
-  if (request.manifestDigest !== hash) throw Error("INVALID_SOURCE");
-  for (const f of source.files) {
-    signal.throwIfAborted();
-    const bytes = await readFile(join(inputDir, f.path));
-    if (bytes.length !== f.bytes || sha256Hex(bytes) !== f.digest) throw Error("INVALID_SOURCE");
-  }
-  const tools = {
+function toolchain({ source, request, policyVersion }: Compilation) {
+  return {
     kind: "formal" as const,
     compilerDigest: request.toolchainDigest,
     dependencyLock: source.dependencyLock,
@@ -36,27 +30,64 @@ export async function compile(input: Compilation, inputDir: string, outDir: stri
     publishConfigDigest: sha256Hex("standard-static"),
     policyVersion,
   };
+}
+
+// Rechecks must resolve to the very same unpublished release identity.
+// The Worker assigns the public release ID at the managed commit.
+function buildId(input: Compilation) {
+  return sha256Hex(canonicalJson([input.projectId, input.revision, input.request.manifestDigest, toolchain(input)])).slice(0, 24);
+}
+
+export async function compile(input: Compilation, inputDir: string, outDir: string, signal: AbortSignal) {
+  const { request, projectId, revision } = input;
+  launchPlan("build", request);
+  const source = SourceManifestSchema.parse(input.source);
+  const hash = sha256Hex(canonicalJson(source));
+  if (request.manifestDigest !== hash) throw Error("INVALID_SOURCE");
+  const root = await realpath(inputDir);
+  if (!(await lstat(inputDir)).isDirectory()) throw Error("INVALID_SOURCE");
+  for (const f of source.files) {
+    signal.throwIfAborted();
+    const path = join(root, f.path);
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size !== f.bytes || await realpath(path) !== path)
+      throw Error("INVALID_SOURCE");
+    const bytes = await readFile(path);
+    if (bytes.length !== f.bytes || sha256Hex(bytes) !== f.digest) throw Error("INVALID_SOURCE");
+  }
   const coordinator = new SingleSlotBuildCoordinator(createEngineBuildExecutor());
   const outcome = await coordinator.enqueueOfficial({
-    // Rechecks must resolve to the very same unpublished release identity.
-    // The Worker assigns the public release ID at the managed commit.
-    buildId: sha256Hex(canonicalJson([projectId, revision, hash, tools])).slice(0, 24),
+    buildId: buildId(input),
     jobId: request.jobId,
     projectId: PlayIdSchema.parse(projectId),
     revision,
     engine: source.engine,
     sourceManifestDigest: hash,
     toolchainDigest: request.toolchainDigest,
-    ...tools,
+    ...toolchain(input),
     inputDir,
     outDir,
     officialOutDir: outDir,
     signal,
   });
-  if (!outcome.ok || !outcome.receipt.playManifest) throw Error("OFFICIAL_BUILD_FAILED");
-  const play = outcome.receipt.playManifest;
+  signal.throwIfAborted();
+  if (!outcome.ok) {
+    if (outcome.status === "failed" && outcome.receipt && outcome.receipt.buildId === buildId(input)) {
+      const failure = officialFailure(outcome.receipt, input);
+      if (failure.code === "BUILD_DIAGNOSTICS") throw new BuildDiagnosticsError(failure);
+      throw Error(failure.code);
+    }
+    if (outcome.diagnostic.code === "LOCK_MISMATCH") throw Error("LOCK_MISMATCH");
+    throw Error("OFFICIAL_BUILD_FAILED");
+  }
+  if (!outcome.receipt.playManifest) throw Error("OFFICIAL_BUILD_FAILED");
+  return bundle(input, outcome.receipt.playManifest);
+}
+
+function bundle(input: Compilation, play: PlayManifest) {
+  const { source } = input;
   return {
-    tools,
+    tools: toolchain(input),
     play,
     artifact: {
       schemaVersion: 1 as const,
@@ -68,6 +99,17 @@ export async function compile(input: Compilation, inputDir: string, outDir: stri
       files: play.files.map((f) => ({ path: f.path, sha256Hex: f.digest, contentType: f.mime, bytes: f.bytes })),
     },
   };
+}
+
+// Reconstruct all success metadata instead of trusting the container's file graph.
+export function verifyBundle(input: Compilation, raw: unknown) {
+  const play = PlayManifestSchema.safeParse((raw as { play?: unknown } | null)?.play);
+  if (!play.success || play.data.releaseId !== buildId(input) || play.data.projectId !== input.projectId ||
+      play.data.engine !== input.source.engine || play.data.runtimeVersion !== input.source.runtimeVersion)
+    throw Error("INVALID_OUTPUT");
+  const expected = bundle(input, play.data);
+  if (canonicalJson(raw) !== canonicalJson(expected)) throw Error("INVALID_OUTPUT");
+  return expected;
 }
 
 export async function isolatedBuild() {
@@ -82,6 +124,16 @@ export async function isolatedBuild() {
       .some((address) => address && !address.internal)
   )
     throw Error("ISOLATION_UNAVAILABLE");
-  const result = await compile(input, "/input/source", "/out/artifact", new AbortController().signal);
-  await writeFile("/out/build.json", JSON.stringify(result), { flag: "wx" });
+  const options = { flag: "wx", mode: 0o600 };
+  let result;
+  try {
+    result = await compile(input, "/input/source", "/out/artifact", new AbortController().signal);
+  } catch (error) {
+    const rejection = RejectionSchema.safeParse({ code: error instanceof Error ? error.message : null });
+    const failure = error instanceof BuildDiagnosticsError ? error.envelope : rejection.data;
+    if (!failure) throw error;
+    await writeFile("/out/diagnostics.json", JSON.stringify(failure), options);
+    return;
+  }
+  await writeFile("/out/build.json", JSON.stringify(result), options);
 }

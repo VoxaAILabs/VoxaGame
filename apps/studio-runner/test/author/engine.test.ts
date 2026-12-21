@@ -7,6 +7,21 @@ import { digest, mediaAdapter, runAuthor, runAuthorLease } from "../../src/autho
 import { deployment, harness, patch, pin, play, secret, stream, write } from "./support.js";
 
 describe("one author loop", () => {
+  it("resumes v1 checkpoints without adding defaults before hash verification", async () => {
+    const h = harness();
+    h.commands.push(write, play);
+    h.state.crashAfter = "building";
+    await expect(runAuthorLease(h.launcher, h.runtime(), h.snapshot())).rejects.toThrow("SIMULATED_CRASH");
+    const resume = h.reclaim();
+    const cp = resume.checkpoint!;
+    for (const key of ["repairCycles", "repairTextTurns", "lastDiagnosticHash", "failedManifest"]) {
+      expect(cp).not.toHaveProperty(key);
+    }
+    expect(digest(cp)).toEqual(resume.job.checkpointDigest);
+    expect((await runAuthorLease(h.launcher, h.runtime(), resume)).stage).toBe("waiting_playtest");
+    expect(h.requests).toHaveLength(2);
+  });
+
   for (const start of studioStarts) it("seals a private " + start.kind + " revision and waits for the client", async () => {
     const h = harness(start);
     h.commands.push(patch, write, play);

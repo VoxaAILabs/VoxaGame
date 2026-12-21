@@ -5,7 +5,7 @@ import { PlayDigestSchema } from "@pressmake/protocol/play";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { ProbeFailure, Unverifiable, checkCapabilities } from "@pressmake/playtest/voxa-play";
 import { launchPlan, type IsolatedLauncher, type LaunchRequest } from "../launcher.js";
-import { CheckJobSchema, probeInput, sealedArtifact, type CheckJob, type CheckEnvironment } from "./contract.js";
+import { CheckJobSchema, checkRejection, probeInput, sealedArtifact, type CheckJob, type CheckEnvironment, type CheckRejection } from "./contract.js";
 import { runIsolatedCheck } from "./isolated.js";
 import { validateOutput, type AttestedOutput, type CheckerTrust, type SignedStudioCheck } from "./receipt.js";
 
@@ -28,7 +28,7 @@ export interface CheckOptions {
 }
 
 export type CheckResult = { result: "passed"; receipt: SignedStudioCheck }
-  | { result: "failed" | "unverifiable"; reason: string; environment?: CheckEnvironment };
+  | (CheckRejection & { environment?: CheckEnvironment });
 
 // The incoming digest selects the sealed PlayManifest. The supervisor receives
 // a separate content address covering that manifest, policy and fresh challenge.
@@ -60,10 +60,10 @@ export async function runCheck(request: LaunchRequest, options?: CheckOptions,
     return validateOutput(job, plan.request, outputDigest, attested, trust);
   } catch (error) {
     signal.throwIfAborted();
-    if (error instanceof ProbeFailure) return { result: "failed", reason: error.message };
-    if (error instanceof Unverifiable) return { result: "unverifiable", reason: error.message };
-    if (error instanceof Error && error.message === "ISOLATION_UNAVAILABLE") {
-      return { result: "unverifiable", reason: error.message };
+    if (error instanceof ProbeFailure) return checkRejection("failed", error.message);
+    if (error instanceof Unverifiable) return checkRejection("unverifiable", error.message);
+    if (error instanceof Error && ["ISOLATION_UNAVAILABLE", "OOM", "TIMEOUT", "CRASH", "INVALID_OUTPUT"].includes(error.message)) {
+      return checkRejection("unverifiable", error.message);
     }
     throw error;
   }

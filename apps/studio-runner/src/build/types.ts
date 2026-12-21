@@ -46,6 +46,43 @@ export const BuildDiagnosticCodeSchema = z.enum([
 ]);
 export type BuildDiagnosticCode = z.infer<typeof BuildDiagnosticCodeSchema>;
 
+const position = z.number().int().positive().safe();
+const diagnosticText = (bytes: number) => z.string().min(1).refine(s => Buffer.byteLength(s) <= bytes);
+export const BuildDiagnosticDetailSchema = z.object({
+  kind: z.enum(["tsc", "esbuild"]),
+  diagnostics: z.array(z.object({
+    file: diagnosticText(200),
+    line: position,
+    col: position,
+    code: z.string().regex(/^(?:TS[1-9]\d{0,7}|BUNDLE_ERROR)$/),
+    message: diagnosticText(320),
+  }).strict()).min(1).max(8),
+}).strict().refine(({ kind, diagnostics }) =>
+  diagnostics.every(item => (item.code === "BUNDLE_ERROR") === (kind === "esbuild")));
+export type BuildDiagnosticDetail = z.infer<typeof BuildDiagnosticDetailSchema>;
+
+export const BuildDiagnosticsEnvelopeSchema = z.object({
+  code: z.literal("BUILD_DIAGNOSTICS"),
+  jobId: PlayIdSchema,
+  manifestDigest: PlayDigestSchema,
+  toolchainDigest: PlayDigestSchema,
+  detail: BuildDiagnosticDetailSchema,
+}).strict().refine(value => Buffer.byteLength(JSON.stringify(value)) <= 4096);
+export type BuildDiagnosticsEnvelope = z.infer<typeof BuildDiagnosticsEnvelopeSchema>;
+
+export class BuildDiagnosticsError extends Error {
+  constructor(readonly envelope: BuildDiagnosticsEnvelope) {
+    super("BUILD_DIAGNOSTICS");
+  }
+  get detail() { return this.envelope.detail; }
+}
+
+export class RepairExhausted extends Error {
+  constructor(readonly detail: BuildDiagnosticDetail) {
+    super("REPAIR_EXHAUSTED");
+  }
+}
+
 export interface BuildDiagnostic {
   readonly code: BuildDiagnosticCode;
   readonly message: string;
