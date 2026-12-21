@@ -101,14 +101,15 @@ export async function mount(ctx: PlayRequest, releaseId: string) {
   if (!config.success || (params.has("artifactDigest") && params.get("artifactDigest") !== manifest.artifactDigest)) {
     return unavailable(ctx.request, 503);
   }
+  const locale = shellLocale(ctx.request);
   const iframe = buildGameIframeAttributes({
-    releaseId, title: item.title, entryPath: manifest.entry, config: ctx.config.origins,
+    releaseId, title: item.title, entryPath: manifest.entry, config: ctx.config.origins, locale,
   });
   const origin = buildSandboxOrigin(releaseId, ctx.config.origins);
   const encoded = escape(JSON.stringify(config.data));
   const { releaseId: release, artifactDigest, projectId, schemaVersion, contractVersion, engine, runtimeVersion,
     entry, files, sharedRuntime, splash, remix, ...declarations } = manifest;
-  return html(ctx, `${head}<title>Play</title></head><body>
+  return html(ctx, `${head.replace('lang="en"', 'lang="' + locale + '"')}<title>Play</title></head><body>
     <iframe id="game" title="${escape(iframe.title)}" sandbox="${iframe.sandbox}" allow="${escape(iframe.allow)}"
       referrerpolicy="no-referrer" data-origin="${origin}" data-src="${escape(iframe.src)}" data-config="${encoded}"
       data-declarations="${escape(JSON.stringify(declarations))}"></iframe>

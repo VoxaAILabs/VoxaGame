@@ -472,6 +472,7 @@ describe("PressMake Cloud Phase 1.5 — Community Gallery & Sandboxed Player UI"
       backdrop: modalBackdrop as unknown as HTMLElement,
       bridge,
       t: i18n.t,
+      getLocale: () => i18n.getLocale(),
       copyText,
       openExternalUrl,
       showToast,
@@ -512,6 +513,7 @@ describe("PressMake Cloud Phase 1.5 — Community Gallery & Sandboxed Player UI"
     });
 
     return {
+      i18n,
       gallery,
       playerModal,
       overlay,
@@ -985,10 +987,10 @@ describe("PressMake Cloud Phase 1.5 — Community Gallery & Sandboxed Player UI"
     expect(h.modalBackdrop.classList.contains("open")).toBe(true);
     expect(h.modalBackdrop.getAttribute("aria-hidden")).toBe("false");
 
-    // Verify strict Stage 1 sandbox iframe attributes
+    // Verify strict Stage 1 sandbox iframe attributes with locale query propagation
     const iframe = h.modalBackdrop.querySelector("iframe")!;
     expect(iframe).not.toBeNull();
-    expect(iframe.src).toBe("https://play.bigsmart.cc/g/rel000000000001?embed=1");
+    expect(iframe.src).toBe("https://play.bigsmart.cc/g/rel000000000001?embed=1&lang=zh-CN");
     expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-same-origin");
     expect(iframe.getAttribute("allow")).toBe("fullscreen; autoplay; gamepad");
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
@@ -1062,13 +1064,64 @@ describe("PressMake Cloud Phase 1.5 — Community Gallery & Sandboxed Player UI"
 
     const iframe = h.modalBackdrop.querySelector("iframe")!;
     expect(iframe).not.toBeNull();
-    expect(iframe.src).toBe("http://localhost:8787/g/rellocal000001?embed=1");
+    expect(iframe.src).toBe("http://localhost:8787/g/rellocal000001?embed=1&lang=zh-CN");
 
     // Clicking directly on backdrop closes modal and unloads iframe
     h.modalBackdrop.dispatchEvent("click", { target: h.modalBackdrop }, false);
     expect(h.playerModal.isOpen()).toBe(false);
     expect(iframe.src).toBe("about:blank");
     expect(h.modalBackdrop.querySelector("iframe")).toBeNull();
+  });
+
+  it("propagates Desktop locale (&lang=en / &lang=zh-CN) on mount and forwards pressmake:set-locale live without reloading iframe", async () => {
+    const h = setupHarness({
+      locale: "en-US",
+      bridge: {
+        cloudGetPortalOrigin: vi.fn(async () => ({
+          portalOrigin: "https://play.bigsmart.cc",
+          sandboxHostPattern: "g-{releaseId}.bigsmart.cc",
+          allowLocalhostHttp: false,
+        })),
+      },
+    });
+
+    h.playerModal.open(makeCard({ releaseId: "rel000000000001", title: "Reedlight Post" }));
+    await flushMicrotasks();
+
+    const iframe = h.modalBackdrop.querySelector("iframe")!;
+    expect(iframe).not.toBeNull();
+    expect(iframe.src).toBe("https://play.bigsmart.cc/g/rel000000000001?embed=1&lang=en");
+
+    const postMessage = vi.fn();
+    (iframe as unknown as { contentWindow: { postMessage: typeof postMessage } }).contentWindow = {
+      postMessage,
+    };
+
+    // Initial load posts current Desktop locale to exact portal origin
+    iframe.dispatchEvent("load");
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: "pressmake:set-locale", locale: "en" },
+      "https://play.bigsmart.cc",
+    );
+
+    // Switching Desktop locale while open forwards pressmake:set-locale without reloading iframe
+    h.i18n.setLocale("zh-CN");
+    h.playerModal.render();
+    expect(h.modalBackdrop.querySelector("iframe")).toBe(iframe);
+    expect(iframe.src).toBe("https://play.bigsmart.cc/g/rel000000000001?embed=1&lang=en");
+    expect(postMessage).toHaveBeenLastCalledWith(
+      { type: "pressmake:set-locale", locale: "zh-CN" },
+      "https://play.bigsmart.cc",
+    );
+
+    // Switching back to English forwards "en" cleanly
+    h.i18n.setLocale("en-US");
+    h.playerModal.render();
+    expect(postMessage).toHaveBeenLastCalledWith(
+      { type: "pressmake:set-locale", locale: "en" },
+      "https://play.bigsmart.cc",
+    );
+    h.playerModal.close();
   });
 
   it("refuses to mount an iframe for an invalid releaseId and guards unsafe external URLs", () => {

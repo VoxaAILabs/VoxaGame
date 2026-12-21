@@ -35,6 +35,17 @@ export const PORTAL_CLIENT_JS = `(function () {
     }, 3200);
   }
 
+  function isZhLocale() {
+    return Boolean(document.documentElement && /^zh\b/i.test(document.documentElement.lang || ""));
+  }
+
+  function normalizeGameLocale(raw) {
+    var s = String(raw || "").trim().toLowerCase();
+    if (s.indexOf("zh") === 0) return "zh-CN";
+    if (s.indexOf("en") === 0) return "en";
+    return "";
+  }
+
   // 1. Copy buttons (play links & manual one-time desktop auth codes)
   document.addEventListener("click", function (ev) {
     var btn = ev.target && ev.target.closest ? ev.target.closest("[data-copy-target],[data-copy-text]") : null;
@@ -49,9 +60,12 @@ export const PORTAL_CLIENT_JS = `(function () {
     var labelEl = qs("[data-copy-label]", btn) || btn;
     var original = labelEl.textContent;
     var copyKind = btn.getAttribute("data-copy-kind");
-    var toastMsg = copyKind === "project" ? "已复制稳定链接" : copyKind === "version" ? "已复制版本链接" : "已复制链接";
+    var zh = isZhLocale();
+    var toastMsg = zh
+      ? (copyKind === "project" ? "已复制稳定链接" : copyKind === "version" ? "已复制版本链接" : "已复制链接")
+      : (copyKind === "project" ? "Stable link copied" : copyKind === "version" ? "Version link copied" : "Link copied");
     navigator.clipboard.writeText(text).then(function () {
-      labelEl.textContent = "已复制 \\u2713";
+      labelEl.textContent = zh ? "已复制 \\u2713" : "Copied \\u2713";
       showToast(toastMsg, false);
       setTimeout(function () { labelEl.textContent = original; }, 1600);
     }).catch(function () {});
@@ -163,7 +177,7 @@ export const PORTAL_CLIENT_JS = `(function () {
       })
       .catch(function () {
         logoutBtn.disabled = false;
-        showToast("退出登录失败，请稍后重试。", true);
+        showToast(isZhLocale() ? "退出登录失败，请稍后重试。" : "Could not sign out. Please try again.", true);
       });
   });
 
@@ -222,7 +236,7 @@ export const PORTAL_CLIENT_JS = `(function () {
     })
       .then(function (r) {
         if (r.status === 401) {
-          showToast("请先登录 VoxaGame 后再点赞。", true);
+          showToast(isZhLocale() ? "请先登录 VoxaGame 后再点赞。" : "Please sign in to VoxaGame to like games.", true);
           return null;
         }
         return r.json();
@@ -232,12 +246,12 @@ export const PORTAL_CLIENT_JS = `(function () {
         if (body.ok && body.data) {
           applyLikeState(releaseId, project, body.data);
         } else {
-          var errMsg = (body.error && body.error.message) || "点赞操作失败，请稍后重试。";
+          var errMsg = (body.error && body.error.message) || (isZhLocale() ? "点赞操作失败，请稍后重试。" : "Could not update like. Please try again.");
           showToast(errMsg, true);
         }
       })
       .catch(function () {
-        showToast("网络异常，点赞失败。", true);
+        showToast(isZhLocale() ? "网络异常，点赞失败。" : "Network error while updating like.", true);
       })
       .finally(function () {
         pendingLikes.delete(key);
@@ -413,7 +427,11 @@ export const PORTAL_CLIENT_JS = `(function () {
   function setFullscreenState(mode) {
     playShell.setAttribute("data-fullscreen-state", mode);
     fsBtn.setAttribute("aria-pressed", mode === "idle" ? "false" : "true");
-    var labelText = mode === "idle" ? "全屏" : "退出全屏";
+    var zh = isZhLocale();
+    var labelText = zh
+      ? (mode === "idle" ? "全屏" : "退出全屏")
+      : (mode === "idle" ? "Fullscreen" : "Exit fullscreen");
+    fsBtn.setAttribute("aria-label", labelText);
     var label = qs("[data-fullscreen-label]", fsBtn);
     if (label) label.textContent = labelText;
     qsa("[data-fullscreen-label]").forEach(function (el) { el.textContent = labelText; });
@@ -585,20 +603,29 @@ export const PORTAL_CLIENT_JS = `(function () {
         reportedGameOrientation = data.orientation;
       }
     });
+    function postGameLocale(rawLocale) {
+      if (!fsTargetEl || !fsTargetEl.contentWindow || typeof fsTargetEl.contentWindow.postMessage !== "function") return;
+      var loc = normalizeGameLocale(rawLocale);
+      if (!loc) return;
+      var targetOrigin = "*";
+      try {
+        if (fsTargetEl.src) targetOrigin = new URL(fsTargetEl.src).origin;
+      } catch (_err) {}
+      fsTargetEl.contentWindow.postMessage({ type: "pressmake:set-locale", locale: loc }, targetOrigin);
+    }
     if (fsTargetEl && typeof fsTargetEl.addEventListener === "function") {
       fsTargetEl.addEventListener("load", function () {
         try {
           var search = window.location && typeof window.location.search === "string" ? window.location.search : "";
           var m = /(?:^|[?&])lang=([^&]+)/i.exec(search);
-          if (fsTargetEl.contentWindow && typeof fsTargetEl.contentWindow.postMessage === "function") {
-            var locale = (m && m[1] ? decodeURIComponent(m[1]) : document.documentElement.lang).trim().toLowerCase();
-            if (locale.indexOf("zh") === 0 || locale.indexOf("en") === 0) {
-              fsTargetEl.contentWindow.postMessage({ type: "pressmake:set-locale", locale: locale.slice(0, 2) }, fsTargetEl.src ? new URL(fsTargetEl.src).origin : "*");
-            }
-          }
+          var raw = m && m[1] ? decodeURIComponent(m[1]) : (document.documentElement && document.documentElement.lang);
+          postGameLocale(raw);
         } catch (_err) {}
       });
     }
+    window.addEventListener("vg-locale", function (ev) {
+      if (ev && typeof ev.detail === "string") postGameLocale(ev.detail);
+    });
   }
 
   // 8. Report modal & submission on /g/{releaseId} (supports auto-open via #report)
@@ -912,5 +939,51 @@ export const GALLERY_EN_JS = `(function () {
       searchField.placeholder="Search games or creators";
       searchField.setAttribute("aria-label",searchField.placeholder);
     }
+  }
+})();`;
+
+// Minimal same-origin locale relay for chromeless desktop embed shells (`/g/:id?embed=1`).
+export const EMBED_LOCALE_JS = `(function () {
+  "use strict";
+  var frame = document.getElementById("pm-embed-iframe");
+  if (!frame) return;
+  function normalize(raw) {
+    var s = String(raw || "").trim().toLowerCase();
+    if (s.indexOf("zh") === 0) return "zh-CN";
+    if (s.indexOf("en") === 0) return "en";
+    return "";
+  }
+  function sandboxOrigin() {
+    try {
+      return frame.src ? new URL(frame.src).origin : "";
+    } catch (_err) {
+      return "";
+    }
+  }
+  function forward(loc) {
+    var origin = sandboxOrigin();
+    if (!loc || !origin || !frame.contentWindow || typeof frame.contentWindow.postMessage !== "function") return;
+    try {
+      frame.contentWindow.postMessage({ type: "pressmake:set-locale", locale: loc }, origin);
+    } catch (_err) {}
+  }
+  var m = /(?:^|[?&])lang=([^&]+)/i.exec((window.location && window.location.search) || "");
+  var current = normalize(m && m[1] ? decodeURIComponent(m[1]) : (document.documentElement && document.documentElement.lang));
+  if (typeof frame.addEventListener === "function") {
+    frame.addEventListener("load", function () { forward(current); });
+  }
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("message", function (ev) {
+      if (!ev || ev.source !== window.parent) return;
+      var data = ev.data;
+      if (!data || data.type !== "pressmake:set-locale" || typeof data.locale !== "string") return;
+      var next = normalize(data.locale);
+      if (!next) return;
+      current = next;
+      if (document.documentElement) {
+        document.documentElement.lang = next === "zh-CN" ? "zh-CN" : "en-US";
+      }
+      forward(next);
+    });
   }
 })();`;

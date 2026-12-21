@@ -19,7 +19,7 @@ import {
   type SharedStageTargetEvaluation,
 } from "./preview-stage.js";
 import { engineDisplayName, formatBytes } from "./state.js";
-import { isPortraitSkeleton } from "./template-catalog.js";
+import { isPortraitSkeleton, resolveDisplayedProjectName } from "./template-catalog.js";
 import { formatPlayableAdBudgetBadge, validatePlayableCtaUrlInput } from "./workshop-helpers.js";
 import {
   buildFallbackExportTargetsGrouped,
@@ -191,15 +191,20 @@ export function createExportPopover(
       : revision
         ? `v${revision}`
         : tr("未发布的项目源码", "Unpublished Project Source");
+    const displayName = resolveDisplayedProjectName(
+      snap.project,
+      detectLocaleFromTranslator(t),
+      projectState.engineCatalog,
+    );
     return {
       scope: { projectId: snap.project.projectId, projectSessionId: snap.projectSessionId },
       revision,
       casVersion: snap.pointers.casVersion,
       label,
-      projectName: snap.project.name,
+      projectName: displayName,
       abSide: ab?.active ? ab.showing : null,
       engineId: snap.project.engineId,
-      slug: snap.project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "pressmake-game",
+      slug: displayName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "pressmake-game",
     };
   }
 
@@ -248,7 +253,11 @@ export function createExportPopover(
     target: ReturnType<typeof getExportTarget>,
   ): void {
     const snap = projectState.snapshot;
-    const projectName = target?.projectName ?? snap?.project.name;
+    const projectName =
+      target?.projectName ??
+      (snap
+        ? resolveDisplayedProjectName(snap.project, detectLocaleFromTranslator(t), projectState.engineCatalog)
+        : undefined);
     const engineId = target?.engineId ?? snap?.project.engineId;
     if (!projectName || !engineId) {
       localizedText(metaEl, "cloud.intro");
@@ -793,12 +802,17 @@ export function createExportPopover(
       const managed = projectState.managedProjects.find((p) => p.projectId === evaluated.target.projectId);
       const revRecord = snap.revisions.find((r) => r.revision === evaluated.target.revision);
       const remixAttribution = resolveSnapshotRemixAttribution(evaluated.target.projectId, snap, managed);
+      const displayName = resolveDisplayedProjectName(
+        snap.project,
+        detectLocaleFromTranslator(t),
+        projectState.engineCatalog,
+      );
       return {
         kind: "ready",
         target: {
           projectId: evaluated.target.projectId,
           projectSessionId: evaluated.target.projectSessionId,
-          projectName: snap.project.name,
+          projectName: displayName,
           revision: evaluated.target.revision,
           casVersion: evaluated.target.casVersion,
           engineId: snap.project.engineId,
@@ -1024,10 +1038,15 @@ export function createExportPopover(
     if (!snap || projectState.projectSwitching) return null;
     const managed = projectState.managedProjects.find((p) => p.projectId === snap.project.projectId);
     const remixAttribution = resolveSnapshotRemixAttribution(snap.project.projectId, snap, managed);
+    const displayName = resolveDisplayedProjectName(
+      snap.project,
+      detectLocaleFromTranslator(t),
+      projectState.engineCatalog,
+    );
     return {
       projectId: snap.project.projectId,
       projectSessionId: snap.projectSessionId,
-      projectName: snap.project.name,
+      projectName: displayName,
       engineId: snap.project.engineId,
       revision: snap.pointers.previewRev ?? 0,
       ...(managed?.coverDataUrl ? { hasCover: true, coverDataUrl: managed.coverDataUrl } : {}),

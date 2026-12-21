@@ -491,15 +491,32 @@ export function buildPortalPlayUrl(
   return `${cfg.portalOrigin}/g/${id}`;
 }
 
+export type CloudGameRuntimeLocale = "en" | "zh-CN";
+
+export const PORTAL_EMBED_LOCALE_SCRIPT_PATH = "/assets/embed-locale-v1.js";
+
+const PORTAL_EMBED_QUERY_RE = /^\?embed=1(?:&lang=(?:en|zh-CN))?$/;
+
+export function normalizeCloudGameLocale(value?: string | null): CloudGameRuntimeLocale | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  if (/^zh(?:-[a-z0-9]+)*$/i.test(trimmed)) return "zh-CN";
+  if (/^en(?:-[a-z0-9]+)*$/i.test(trimmed)) return "en";
+  return undefined;
+}
+
 export function buildPortalEmbedPlayUrl(
   releaseId: string,
   config?: CloudOriginConfigInput | NormalizedCloudOriginConfig,
+  locale?: string,
 ): string {
-  return `${buildPortalPlayUrl(releaseId, config)}?embed=1`;
+  const base = `${buildPortalPlayUrl(releaseId, config)}?embed=1`;
+  const lang = normalizeCloudGameLocale(locale);
+  return lang ? `${base}&lang=${lang}` : base;
 }
 
 export function isPortalEmbedQuery(search: string): boolean {
-  return search === "?embed=1";
+  return PORTAL_EMBED_QUERY_RE.test(search);
 }
 
 export function buildSandboxCspWildcardOrigin(
@@ -629,9 +646,12 @@ export function buildGameIframeAttributes(params: {
   readonly entryPath?: string;
   readonly config?: CloudOriginConfigInput | NormalizedCloudOriginConfig;
   readonly loading?: "eager" | "lazy";
+  readonly locale?: string;
 }): GameIframeAttributes {
+  const baseSrc = buildSandboxAssetUrl(params.releaseId, params.entryPath ?? "index.html", params.config);
+  const lang = normalizeCloudGameLocale(params.locale);
   return {
-    src: buildSandboxAssetUrl(params.releaseId, params.entryPath ?? "index.html", params.config),
+    src: lang ? `${baseSrc}?lang=${lang}` : baseSrc,
     sandbox: GAME_IFRAME_SANDBOX_VALUE,
     allow: GAME_IFRAME_ALLOW_VALUE,
     referrerpolicy: "no-referrer",
@@ -645,9 +665,10 @@ export function buildPortalEmbedIframeAttributes(params: {
   readonly title: string;
   readonly config?: CloudOriginConfigInput | NormalizedCloudOriginConfig;
   readonly loading?: "eager" | "lazy";
+  readonly locale?: string;
 }): GameIframeAttributes {
   return {
-    src: buildPortalEmbedPlayUrl(params.releaseId, params.config),
+    src: buildPortalEmbedPlayUrl(params.releaseId, params.config, params.locale),
     sandbox: GAME_IFRAME_SANDBOX_VALUE,
     allow: GAME_IFRAME_ALLOW_VALUE,
     referrerpolicy: "no-referrer",
@@ -914,6 +935,18 @@ export function isAllowedDesktopCloudFrameUrl(
   return isSandboxUrlAllowed(parsed, cfg);
 }
 
+function isAllowedDesktopCloudEmbedScriptUrl(
+  parsed: URL,
+  cfg: NormalizedCloudOriginConfig,
+): boolean {
+  return (
+    parsed.origin === cfg.portalOrigin &&
+    parsed.pathname === PORTAL_EMBED_LOCALE_SCRIPT_PATH &&
+    !parsed.search &&
+    !parsed.hash
+  );
+}
+
 /**
  * Strict allowlist for Electron `session.webRequest.onBeforeRequest` inside PressMake Desktop's
  * locked Workbench session. Keeps every non-cloud external domain, non-sandbox `*.bigsmart.cc`
@@ -934,6 +967,10 @@ export function isAllowedDesktopCloudSubresourceUrl(
   }
   if (resourceType === "image") {
     if (isAllowedDesktopCloudCoverUrl(rawUrl, cfg)) return true;
+    return isSandboxUrlAllowed(parsed, cfg);
+  }
+  if (resourceType === "script") {
+    if (isAllowedDesktopCloudEmbedScriptUrl(parsed, cfg)) return true;
     return isSandboxUrlAllowed(parsed, cfg);
   }
   return isSandboxUrlAllowed(parsed, cfg);
@@ -966,9 +1003,16 @@ export function isAllowedDesktopCloudRequest(params: {
   if (params.method !== "GET" && params.method !== "HEAD") return false;
   if (!isAllowedDesktopCloudSubresourceUrl(params.url, params.resourceType, cfg)) return false;
 
-  const { origin } = new URL(params.url);
+  const parsed = new URL(params.url);
+  const { origin } = parsed;
   if (params.initiatorOrigin === params.workbenchOrigin) return true;
-  if (origin === cfg.portalOrigin) return false;
+  if (origin === cfg.portalOrigin) {
+    return (
+      params.initiatorOrigin === cfg.portalOrigin &&
+      params.resourceType === "script" &&
+      isAllowedDesktopCloudEmbedScriptUrl(parsed, cfg)
+    );
+  }
   if (params.initiatorOrigin === origin) return true;
   return params.initiatorOrigin === cfg.portalOrigin && params.resourceType === "subFrame";
 }

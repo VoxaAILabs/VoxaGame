@@ -123,7 +123,12 @@ async function openStudioUxWorkbench(opts: {
 
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
-    if (opts.communityFixture && url.href === `${COMMUNITY_PLAY_URL}?embed=1`) {
+    if (
+      opts.communityFixture &&
+      (url.href === `${COMMUNITY_PLAY_URL}?embed=1` ||
+        url.href === `${COMMUNITY_PLAY_URL}?embed=1&lang=en` ||
+        url.href === `${COMMUNITY_PLAY_URL}?embed=1&lang=zh-CN`)
+    ) {
       return route.fulfill({ contentType: "text/html", body: "<!doctype html><p>Community game fixture</p>" });
     }
     if (url.origin === GAME_ORIGIN) {
@@ -1836,8 +1841,8 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await modal.waitFor({ state: "visible" });
     expect(await close.evaluate((el) => document.activeElement === el)).toBe(true);
     await expect.poll(() => originalCard.evaluate((el) => el.isConnected)).toBe(false);
-    await expect.poll(() => p.frame({ url: `${COMMUNITY_PLAY_URL}?embed=1` }) !== null).toBe(true);
-    const gameFrame = p.frame({ url: `${COMMUNITY_PLAY_URL}?embed=1` })!;
+    await expect.poll(() => p.frame({ url: `${COMMUNITY_PLAY_URL}?embed=1&lang=zh-CN` }) !== null).toBe(true);
+    const gameFrame = p.frame({ url: `${COMMUNITY_PLAY_URL}?embed=1&lang=zh-CN` })!;
 
     await close.click();
     expect(await modal.locator("iframe").count()).toBe(0);

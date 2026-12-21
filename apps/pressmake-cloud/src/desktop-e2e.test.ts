@@ -1033,7 +1033,7 @@ describe("PressMake Cloud Phase 1 real HTTP cross-layer integration (2A <-> 2B)"
       `frame-src https://g-${releaseId3d}.bigsmart.cc`,
     );
     const playHtml3d = playPage3d.text();
-    expect(playHtml3d).toContain(`src="https://g-${releaseId3d}.bigsmart.cc/index.html"`);
+    expect(playHtml3d).toContain(`src="https://g-${releaseId3d}.bigsmart.cc/index.html?lang=en"`);
     expect(playHtml3d).toContain('sandbox="allow-scripts allow-same-origin"');
     expect(playHtml3d).toContain("Voxel Drift 3D");
 
@@ -1901,7 +1901,7 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
     expect(embedCsp).toContain("frame-ancestors pressmake:");
     expect(embedCsp).toContain(`frame-src https://g-${midId}.bigsmart.cc`);
     const embedHtml = embedRes.text();
-    expect(embedHtml).toContain(`src="https://g-${midId}.bigsmart.cc/index.html"`);
+    expect(embedHtml).toContain(`src="https://g-${midId}.bigsmart.cc/index.html?lang=en"`);
     expect(embedHtml).toContain('sandbox="allow-scripts allow-same-origin"');
     expect(embedHtml).toContain('referrerpolicy="no-referrer"');
 

@@ -2,6 +2,7 @@ import {
   AnswerSchema, KeepGuardSchema, RepairSchema, StudioForkResponseSchema, StudioModelChoiceSchema, validateEditableTitle,
   scanTextForSecrets, type CheckTarget, type StudioForkRequest, type StudioJob,
 } from "@pressmake/cloud-contract";
+import { findStudioTemplate } from "@pressmake/protocol";
 import { message, turn } from "./messages.js";
 import { generateOpaqueId, sha256Hex } from "../auth/pkce.js";
 import {
@@ -17,6 +18,16 @@ function insertJob(ctx: StudioContext, input: Pick<StudioJob, "jobId" | "project
     SELECT ?,project_id,owner_id,?,?,?,?,?,?,?,generation FROM studio_projects WHERE project_id=? AND owner_id=? AND archived_at IS NULL`,
     input.jobId, input.commandId, input.payloadDigest, input.baseRevision, input.kind, completedStage ?? "queued",
     completedStage ? "succeeded" : "queued", ctx.now().toISOString(), input.projectId, ctx.ownerId);
+}
+
+function formatDefaultTemplateTitle(templateId: string): string {
+  const canonical = findStudioTemplate(templateId)?.name?.trim();
+  if (canonical) return canonical;
+  return templateId
+    .split("-")
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
 }
 
 export function start(ctx: StudioContext, raw: unknown) {
@@ -37,7 +48,7 @@ export function start(ctx: StudioContext, raw: unknown) {
     } : {clause: "", values: []};
     const kind = input.prompt.trim() ? "author" : "build";
     const proposed = input.prompt.trim().split(/[.!?\r\n\u3002\uff01\uff1f]/, 1)[0]?.trim() ||
-      (input.kind === "template" ? input.templateId.replaceAll("-", " ") : "");
+      (input.kind === "template" ? formatDefaultTemplateTitle(input.templateId) : "");
     const checked = validateEditableTitle(proposed.slice(0, 80).replace(/[\ud800-\udbff]$/, ""));
     const title = checked.ok && !scanTextForSecrets(proposed).length ? checked.title : null;
     await atomic(ctx, origin ? "REMIX_REVOKED" : "COMMAND_CONFLICT",
