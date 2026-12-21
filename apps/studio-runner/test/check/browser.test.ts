@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import { PlayDeclarationsSchema } from "@pressmake/protocol/play";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
-import { checkPolicies, collectVoxaPlayEvidence, type CheckPolicy } from "@pressmake/playtest/voxa-play";
+import { checkPolicies, collectVoxaPlayEvidence, voxaPlayChromiumArgs, type CheckPolicy } from "@pressmake/playtest/voxa-play";
 import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
 import { digest } from "../../src/author/tools.js";
@@ -27,7 +27,7 @@ for (const templateId of ["blank-phaser-2d", "blank-three-3d"] as const) {
       const browser = await chromium.launch({
         ...(process.platform === "darwin" ? { channel: "chrome" } : {}),
         headless: true, chromiumSandbox: true, env: {},
-        args: ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
+        args: [...voxaPlayChromiumArgs, "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
       });
       try {
         const evidence = await collectVoxaPlayEvidence(browser, { ...sealedArtifact(play), outDir }, {
@@ -105,7 +105,9 @@ addEventListener("message", e => {
   port.onmessage = ({ data: {type, requestId} }) => {
     if (type === "START") startId = requestId;
     if (type === "SET_MUTED") port.postMessage(message("AUDIO_STATE", {state:"muted"}, requestId));
-    if (type === "PAUSE") { running = mode === "drift"; port.postMessage(message("PAUSED", {}, requestId)); }
+    if (type === "PAUSE") { running = mode === "drift";
+      if (mode === "hud-drift") setTimeout(() => { ctx.fillRect(90, 100, 20, 20); }, 480);
+      port.postMessage(message("PAUSED", {}, requestId)); }
     if (type === "RESUME") { running = true; port.postMessage(message("RESUMED", {}, requestId)); }
     if (type === "TEARDOWN" && mode !== "timeout") {
       disposed = mode !== "retained";
@@ -126,7 +128,7 @@ it.runIf(process.env.VOXA_CHECK_BROWSER_SMOKE === "1")("measures real Chromium t
   const browser = await chromium.launch({
     ...(process.platform === "darwin" ? { channel: "chrome" } : {}),
     headless: true, chromiumSandbox: true, env: {},
-    args: ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
+    args: [...voxaPlayChromiumArgs, "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
   const outDir = await mkdtemp(join(tmpdir(), "voxa-smoke-"));
   try {
@@ -158,7 +160,7 @@ it.runIf(process.env.VOXA_CHECK_BROWSER_SMOKE === "1")("measures real Chromium t
     await expect(observe("tamper")).rejects.toThrow(/SHA-256 mismatch/);
     for (const [mode, reason] of Object.entries({
       wide: "VIEWPORT_MISMATCH", overlay: "BLOCKED_INPUT", blank: "BLANK_FRAME",
-      fake: "NO_INPUT_DELTA", drift: "PAUSE_DRIFT", audio: "AUDIO_LEAK",
+      fake: "NO_INPUT_DELTA", drift: "PAUSE_DRIFT", "hud-drift": "PAUSE_DRIFT", audio: "AUDIO_LEAK",
       missing: "PAGE_OR_RESOURCE_ERROR", exception: "PAGE_OR_RESOURCE_ERROR",
       outbound: "PAGE_OR_RESOURCE_ERROR", "hidden-audio": "AUDIO_LEAK", retained: "TEARDOWN_FAILED",
       forged: "INVALID_HELLO", stale: "INVALID_ENVELOPE", duplicate: "INVALID_ENVELOPE",

@@ -32,7 +32,7 @@ export function hud(initialLocale:Locale='zh-CN'){
  layer.appendChild(canvas)
  const c=canvas.getContext('2d')!
  const pad=document.createElement('div')
- pad.innerHTML='<div id="stick"><i></i></div><div id="ads" class="btn"><i></i></div><div id="shoot" class="btn">◎</div><div id="reload" class="btn"></div><div id="use" class="btn"></div><div id="pause" class="btn">Ⅱ</div>'
+ pad.innerHTML='<div id="stick" data-voxa-action="stick"><i></i></div><div id="ads" class="btn"><i></i></div><div id="shoot" data-voxa-action="shoot" class="btn">◎</div><div id="reload" class="btn"></div><div id="use" class="btn"></div><div id="pause" class="btn">Ⅱ</div>'
  const result=document.createElement('div')
  result.id='result';result.hidden=true
  result.innerHTML='<section><small></small><h1></h1><p></p><button id="retry"></button><button id="new"></button></section>'

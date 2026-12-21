@@ -1223,6 +1223,8 @@ export class PixelDashScene extends Phaser.Scene {
     });
   }
 
+  get frameDeltaMs(): number { return this.lastFrameDtSec * 1000; }
+
   setExternalPaused(paused: boolean): void {
     this.externalPaused = paused;
     this.accumMs = 0;

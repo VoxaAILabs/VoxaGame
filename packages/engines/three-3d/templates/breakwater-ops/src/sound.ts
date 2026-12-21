@@ -2,6 +2,7 @@
 export function fieldAudio(){
  let ctx:AudioContext|undefined,noise:AudioBuffer,master:GainNode,air:BiquadFilterNode,bed:AudioBufferSourceNode
 
+ let hostMuted=false
  let meter:AnalyserNode|undefined,cues=0,peak=0,delta=0,muted=false
  const samples=new Float32Array(4096)
  function sample(){
@@ -14,9 +15,10 @@ export function fieldAudio(){
  }
  function telemetry(){
    sample()
-   return {audioMuted:muted,audioUnlocked:ctx?.state==='running',audioContextState:ctx?.state??'suspended',audioCueCount:cues,audioPeakDelta:delta,audioOutputPeak:peak}
+   return {audioMuted:hostMuted||muted,audioUnlocked:ctx?.state==='running',audioContextState:ctx?.state??'suspended',audioCueCount:cues,audioPeakDelta:delta,audioOutputPeak:peak}
  }
  function init(){
+  if(hostMuted)return
   if(ctx){if(ctx.state==='suspended')ctx.resume();return}
   if(!window.AudioContext)return
   ctx=new AudioContext()
@@ -68,5 +70,13 @@ export function fieldAudio(){
   else if(id==='win'||id==='next'){[555,831,1110].forEach((h,i)=>part(.09*i,id==='win'?1.9:.27,h,.108,0,h))}
   else if(id==='impact')part(0,.18,2500,1.2*a,pan,0,2)
  }
- return {init,play,sample,telemetry,reset(){cues=delta=peak=0;muted=false;if(ctx){bed.stop();master.disconnect();meter?.disconnect();ctx.close();ctx=undefined;meter=undefined}},room(inside:any,mute:any){muted=mute;if(ctx){master.gain.setTargetAtTime(mute?0:.57,ctx.currentTime,.04);air.frequency.setTargetAtTime(inside?360:4700,ctx.currentTime,.22)}},dispose(){ctx?.close()}}
+ return {init,play,sample,telemetry,context:()=>ctx,
+ setMuted(value:boolean){
+   hostMuted=value
+   if(!ctx)return
+   master.gain.cancelScheduledValues(ctx.currentTime)
+   master.gain.setValueAtTime(hostMuted||muted?0:.57,ctx.currentTime)
+   if(hostMuted)void ctx.suspend()
+ },
+ reset(){cues=delta=peak=0;muted=false;if(ctx){bed.stop();master.disconnect();meter?.disconnect();ctx.close();ctx=undefined;meter=undefined}},room(inside:any,mute:any){muted=mute;if(ctx){master.gain.setTargetAtTime(hostMuted||mute?0:.57,ctx.currentTime,.04);air.frequency.setTargetAtTime(inside?360:4700,ctx.currentTime,.22)}},dispose(){ctx?.close()}}
 }

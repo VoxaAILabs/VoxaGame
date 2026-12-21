@@ -52,12 +52,14 @@ const checkIdentity = z.object({
 }).strict();
 export const CheckFailureSchema = z.discriminatedUnion("result", [
   checkIdentity.extend(failed), checkIdentity.extend(unverifiable),
-]).refine(value => (value.purpose === "boot") === (value.profile === "desktop_pointer"));
+]).refine(value => value.purpose === "play" || value.profile === "desktop_pointer");
 export type CheckFailure = z.infer<typeof CheckFailureSchema>;
 export type CheckSummary = CheckFailure | (z.infer<typeof checkIdentity> & { result: "passed"; reason: null });
 
-export function checkFailure(purpose: CheckFailure["purpose"], result: CheckRejection): CheckFailure {
-  const profile = checkPolicies[purpose === "boot" ? "publish_boot" : "feed_portrait"].deviceProfile;
+export type CheckProfile = CheckFailure["profile"];
+
+export function checkFailure(purpose: CheckFailure["purpose"], result: CheckRejection,
+  profile: CheckProfile = purpose === "boot" ? "desktop_pointer" : "touch_portrait"): CheckFailure {
   return CheckFailureSchema.parse({ purpose, profile, result: result.result, reason: result.reason });
 }
 
@@ -67,7 +69,8 @@ export const CheckJobSchema = z.object({
   build: StudioBuildSchema, manifest: PlayManifestSchema,
   start: target.optional(),
   action: target.extend({
-    dragTo: target.optional(), second: target.optional(), key: PlayIdSchema.optional(),
+    dragTo: target.optional(), second: target.optional(), secondTo: target.optional(),
+    key: PlayIdSchema.optional(), holdMs: count.max(5000).optional(),
   }).strict().optional(),
 }).strict();
 export type CheckJob = z.infer<typeof CheckJobSchema>;

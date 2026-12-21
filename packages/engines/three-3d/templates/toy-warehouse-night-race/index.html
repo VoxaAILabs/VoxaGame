@@ -16,7 +16,7 @@
 
     <header class="top">
       <div class="identity">
-        <span class="check-mark" aria-hidden="true">▦</span>
+        <span class="check-mark" aria-hidden="true"></span>
         <span><span id="brand-main">玩具仓库</span><span class="edition" id="brand-edition">夜赛</span></span>
       </div>
 
@@ -39,7 +39,7 @@
 
       <div class="utility">
         <button id="btn-mute" aria-pressed="false" aria-label="静音" title="音效开关">♪</button>
-        <button id="btn-hud-restart" aria-label="重新比赛" title="重新比赛" hidden>↻</button>
+        <button id="btn-hud-restart" data-voxa-action="reset" aria-label="重新比赛" title="重新比赛" hidden>↻</button>
       </div>
     </header>
 
@@ -74,7 +74,7 @@
         <li><span>◆</span><b id="feature-1">霓虹加速带 · 氮气 / 脉冲弹 / 护盾道具</b></li>
         <li><span>🏁</span><b id="feature-2">3 圈缠斗竞速 · 最快圈速与个人纪录</b></li>
       </ul>
-      <button id="btn-start" class="primary"><span id="btn-start-label">开始比赛</span> <span aria-hidden="true">→</span></button>
+      <button id="btn-start" data-voxa-start class="primary"><span id="btn-start-label">开始比赛</span> <span aria-hidden="true">→</span></button>
     </section>
 
     <!-- Bottom HUD: Minimap (Left), Item Slot (Center), Speedometer & Drift Bar (Right) -->
@@ -114,14 +114,14 @@
     <div class="touch-controls" id="touch-controls" hidden>
       <div class="steering">
         <button id="touch-left" data-pm-action="left" data-control="ArrowLeft" aria-label="左转">‹</button>
-        <button id="touch-right" data-pm-action="right" data-control="ArrowRight" aria-label="右转">›</button>
+        <button id="touch-right" data-voxa-action="right" data-pm-action="right" data-control="ArrowRight" aria-label="右转">›</button>
         <button id="touch-brake" class="brake" data-pm-action="brake" data-control="ArrowDown">刹车</button>
       </div>
       <div class="pedals">
-        <button id="touch-item" class="item-btn" data-pm-action="item" data-control="Space" hidden>道具</button>
-        <button id="nitro" data-pm-action="nitro" data-control="KeyX" hidden>氮气</button>
-        <button id="touch-drift" class="drift" data-pm-action="drift" data-control="ShiftLeft">漂移</button>
-        <button id="touch-gas" class="gas" data-pm-action="move-forward" data-control="ArrowUp">油门</button>
+        <button id="touch-item" data-voxa-action="item" class="item-btn" data-pm-action="item" data-control="Space" hidden>道具</button>
+        <button id="nitro" data-voxa-action="nitro" data-pm-action="nitro" data-control="KeyX" hidden>氮气</button>
+        <button id="touch-drift" data-voxa-action="drift" class="drift" data-pm-action="drift" data-control="ShiftLeft">漂移</button>
+        <button id="touch-gas" data-voxa-action="gas" class="gas" data-pm-action="move-forward" data-control="ArrowUp">油门</button>
       </div>
     </div>
 

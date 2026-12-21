@@ -1,3 +1,4 @@
+import { createPausableTimer } from "@pressmake/game-sdk/voxa-play";
 import { getStrings, type Locale } from "../locale.ts";
 import {
   CALIBRATION_TRIALS,
@@ -33,6 +34,7 @@ export interface HudActions {
 export interface HudController {
   applyLocale(locale: Locale): void;
   sync(state: SimulationState, tuning: Tuning, soundOn: boolean, activePreset: CameraPresetId): void;
+  toastTimer: ReturnType<typeof createPausableTimer>;
   showToast(text: string): void;
   toggleHelp(force?: boolean): void;
   setCleanCover(hidden: boolean): void;
@@ -100,7 +102,7 @@ export function createHudController(actions: HudActions): HudController {
   const presetButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-preset]"));
 
   let locale: Locale = "en";
-  let toastTimer: number | null = null;
+  const toastTimer = createPausableTimer();
   let lastState: SimulationState | null = null;
 
   const setPresetLabels = () => {
@@ -247,10 +249,8 @@ export function createHudController(actions: HudActions): HudController {
   function showToast(text: string): void {
     hudToast.textContent = text;
     hudToast.classList.add("visible");
-    if (toastTimer !== null) window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => {
+    toastTimer.schedule(() => {
       hudToast.classList.remove("visible");
-      toastTimer = null;
     }, 2200);
   }
 
@@ -324,11 +324,12 @@ export function createHudController(actions: HudActions): HudController {
     applyLocale,
     sync,
     showToast,
+    toastTimer,
     toggleHelp,
     setCleanCover,
     setWindKnurlOffset,
     dispose() {
-      if (toastTimer !== null) window.clearTimeout(toastTimer);
+      toastTimer.cancel();
     },
   };
 }

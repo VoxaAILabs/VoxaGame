@@ -10,6 +10,7 @@ import {
 import {
   acceptsVoxaPlayMessage,
   createManagedLifecycleResources,
+  createPausableTimer,
   createSameFrameCaptureHelper,
   createVoxaPlayAudioManager,
   createVoxaPlayRuntime,
@@ -905,4 +906,62 @@ describe("private preview covers", () => {
     expect(await cancelled).toBeNull();
     expect(pending.events.at(-1)).toBe("pressmake:capture-clean-cover:restore:false");
   });
+});
+
+it("does not acknowledge a throwing or rejected pause hook", async () => {
+  const identity = { buildId: "build_1", artifactDigest: DIGEST_A, mountId: "bad_pause", generation: 1 };
+  for (const onPause of [() => { throw Error("failed"); }, async () => { throw Error("failed"); }]) {
+    const emitted: VoxaPlayEnvelope[] = [];
+    const runtime = createVoxaPlayRuntime({
+      declarations: SAMPLE_DECLARATIONS, identity, hooks: { onPause },
+      windowObject: null, documentObject: null, onEmit: e => emitted.push(e),
+    });
+    runtime.receive({ ...identity, version: 1, seq: 1, requestId: "p1", type: "PAUSE", payload: {} });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(emitted.map(e => e.type)).toEqual(["ERROR"]);
+    expect(emitted[0]?.payload).toMatchObject({ code: "PAUSE_FAILED" });
+    runtime.dispose();
+  }
+});
+
+it("keeps early INPUT_READY behind the first rendered frame", () => {
+  const emitted: string[] = [];
+  const runtime = createVoxaPlayRuntime({
+    declarations: SAMPLE_DECLARATIONS,
+    identity: { buildId: "build_1", artifactDigest: DIGEST_A, mountId: "assets", generation: 1 },
+    windowObject: null, documentObject: null, onEmit: e => emitted.push(e.type),
+  });
+  runtime.notifyInputReady();
+  expect(emitted).toEqual([]);
+  runtime.notifyFirstFrame(390, 844);
+  runtime.notifyInputReady();
+  expect(emitted).toEqual(["FIRST_FRAME", "INPUT_READY"]);
+  runtime.dispose();
+});
+
+it("preserves the remaining HUD timeout across pause, replacement and teardown", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("window", globalThis);
+  try {
+    const timer = createPausableTimer();
+    const expired = vi.fn();
+    timer.schedule(expired, 1400);
+    vi.advanceTimersByTime(500);
+    timer.pause();
+    vi.advanceTimersByTime(1024);
+    expect(expired).not.toHaveBeenCalled();
+    timer.resume();
+    vi.advanceTimersByTime(899);
+    expect(expired).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(expired).toHaveBeenCalledTimes(1);
+    timer.schedule(expired, 10);
+    timer.schedule(expired, 20);
+    timer.cancel();
+    vi.advanceTimersByTime(100);
+    expect(expired).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });

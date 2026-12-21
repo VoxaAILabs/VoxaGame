@@ -1,3 +1,4 @@
+import { createPausableTimer } from "@pressmake/game-sdk/voxa-play";
 import { getStrings, type Locale, type SkyportStrings } from "../locale.ts";
 import type { FlightMode, PierDef, RunState, VehicleMode } from "../types.ts";
 
@@ -68,7 +69,7 @@ export class SkyportHud {
 
   private locale: Locale = "en";
   private strings: SkyportStrings;
-  private bannerTimer: number | null = null;
+  readonly bannerTimer = createPausableTimer();
   private activeBannerProducer: ((s: SkyportStrings) => string) | null = null;
   private hintFaded = false;
 
@@ -290,19 +291,14 @@ export class SkyportHud {
     this.activeBannerProducer = producer;
     this.eventBanner.textContent = producer(this.strings);
     this.eventBanner.classList.add("visible");
-    if (this.bannerTimer !== null) window.clearTimeout(this.bannerTimer);
-    this.bannerTimer = window.setTimeout(() => {
+    this.bannerTimer.schedule(() => {
       this.eventBanner.classList.remove("visible");
       this.activeBannerProducer = null;
-      this.bannerTimer = null;
     }, durationMs);
   }
 
   public clearBanner(): void {
-    if (this.bannerTimer !== null) {
-      window.clearTimeout(this.bannerTimer);
-      this.bannerTimer = null;
-    }
+    this.bannerTimer.cancel();
     this.activeBannerProducer = null;
     this.eventBanner.classList.remove("visible");
     this.eventBanner.textContent = "";

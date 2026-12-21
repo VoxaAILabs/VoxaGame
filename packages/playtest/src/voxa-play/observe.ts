@@ -5,7 +5,10 @@ import {
 } from "./policy.js";
 
 interface Observer {
-  input(): { touch: number; mouse: number; key: number };
+  input(): {
+    touch: number; mouse: number; key: number; keyUp: number;
+    released: number; moved: number; dual: number;
+  };
   media(): { audible: boolean; playing: boolean };
 }
 
@@ -19,11 +22,28 @@ export function installObservers() {
   if (window === window.parent) return;
   let seed = 0x12345678;
   Math.random = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296);
-  const count = { touch: 0, mouse: 0, key: 0 };
+  const count = { touch: 0, mouse: 0, key: 0, keyUp: 0, released: 0, moved: 0, dual: 0 };
+  const held = new Map<number, boolean>();
   addEventListener("pointerdown", event => {
     if (!event.isTrusted) return;
     if (event.pointerType === "touch") count.touch++;
     if (event.pointerType === "mouse") count.mouse++;
+    held.set(event.pointerId, false);
+    if (event.pointerType === "touch" && held.size === 2) count.dual++;
+  }, true);
+  addEventListener("pointermove", event => {
+    if (!event.isTrusted || held.get(event.pointerId) !== false) return;
+    held.set(event.pointerId, true);
+    count.moved++;
+  }, true);
+  addEventListener("pointercancel", event => {
+    if (event.isTrusted) held.delete(event.pointerId);
+  }, true);
+  addEventListener("pointerup", event => {
+    if (event.isTrusted && held.delete(event.pointerId)) count.released++;
+  }, true);
+  addEventListener("keyup", event => {
+    if (event.isTrusted) count.keyUp++;
   }, true);
   addEventListener("keydown", event => {
     if (event.isTrusted && !event.repeat) count.key++;
@@ -105,7 +125,8 @@ export async function capture(page: Page, child: Frame, input: ProbeInput) {
   const viewport = await child.evaluate(() => ({ width: innerWidth, height: innerHeight }));
   requireProbe(box && box.x === 0 && box.y === 0 && box.width === width && box.height === height
     && viewport.width === width && viewport.height === height, "VIEWPORT_MISMATCH");
-  const { pixels, channels, ...size } = decodeStandardPngRgba(await page.screenshot({ scale: "css" }));
+  const png = await page.screenshot({ scale: "css" });
+  const { pixels, channels, ...size } = decodeStandardPngRgba(png);
   requireProbe(size.width === width && size.height === height, "CAPTURE_SIZE_MISMATCH");
   let lit = 0;
   let varied = 0;
@@ -115,7 +136,7 @@ export async function capture(page: Page, child: Frame, input: ProbeInput) {
       + Math.abs(pixels[i + 2]! - pixels[2]!) > 24) varied++;
   }
   requireProbe(lit > width * height * 0.001 && varied > 64, "BLANK_FRAME");
-  return { viewport, digest: sha256Hex(pixels), pixels, channels };
+  return { viewport, digest: sha256Hex(pixels), pngDigest: sha256Hex(png), pixels, channels };
 }
 
 export type Capture = Awaited<ReturnType<typeof capture>>;
@@ -166,4 +187,39 @@ export async function setHidden(child: Frame, hidden: boolean) {
     });
     document.dispatchEvent(new Event("visibilitychange"));
   }, hidden);
+}
+
+// Local diagnostics only. Never serialized into a checker output or receipt.
+export function diffBox(a: Capture, b: Capture) {
+  const { width, height } = a.viewport;
+  let left = width, top = height, right = -1, bottom = -1, count = 0;
+  for (let i=0; i<a.pixels.length; i++) {
+    if (a.pixels[i] === b.pixels[i]) continue;
+    const pixel = Math.floor(i / a.channels);
+    const x = pixel % width, y = Math.floor(pixel / width);
+    left = Math.min(left,x);
+    top = Math.min(top,y);
+    right = Math.max(right,x);
+    bottom = Math.max(bottom,y);
+    count++;
+    i += a.channels - i % a.channels - 1;
+  }
+  return count ? { left, top, right, bottom, count } : null;
+}
+
+export function describeFrame(child: Frame) {
+  return child.evaluate(() => {
+    const name = (el: Element) => el.tagName + "#" + el.id + "." + el.getAttribute("class");
+    return {
+      now: performance.now(),
+      visible: Array.from(document.querySelectorAll("body *"))
+        .filter(el => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))
+        .map(el => ({ name: name(el), rect: el.getBoundingClientRect().toJSON() })),
+      animations: document.getAnimations().map(a => ({
+        name: a instanceof CSSAnimation ? a.animationName : a instanceof CSSTransition ? a.transitionProperty : a.id,
+        target: a.effect instanceof KeyframeEffect && a.effect.target ? name(a.effect.target) : null,
+        state: a.playState, time: String(a.currentTime), pending: a.pending,
+      })),
+    };
+  });
 }

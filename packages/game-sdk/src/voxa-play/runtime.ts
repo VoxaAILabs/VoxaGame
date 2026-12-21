@@ -451,7 +451,7 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
       firstFrameSent = true;
       emitEnvelope("FIRST_FRAME", { width, height }, "first_frame");
     }
-    if (queuedInputReady && !inputReadySent) {
+    if (queuedInputReady && firstFrameSent && !inputReadySent) {
       queuedInputReady = false;
       inputReadySent = true;
       emitEnvelope("INPUT_READY", {}, "input_ready");
@@ -545,28 +545,33 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
         paused = true;
         inputOwner = false;
         clockLastMs = null;
-        try {
-          hooks.onClearInputs?.();
-        } catch {
-          // Ignore input clear errors.
-        }
-        privateCover.pause();
-        capture.pause();
-        for (const animation of doc?.getAnimations?.() ?? []) {
-          if (animation.playState === "running") {
-            animation.pause();
-            suspendedAnimations.add(animation);
-          }
-        }
         void (async () => {
-          await audio.pause();
           try {
-            await hooks.onPause?.();
+            privateCover.pause();
+            capture.pause();
+            const silence = audio.pause();
+            hooks.onClearInputs?.();
+            // Stop simulation and UI deadlines synchronously, before awaiting
+            // suspension. A failed hook must never become a cached PAUSED.
+            await Promise.all([silence, hooks.onPause?.()]);
+            if (disposed || !paused) return;
+            const pending: Promise<Animation>[] = [];
+            for (const animation of doc?.getAnimations?.() ?? []) {
+              if (animation.playState !== "running") continue;
+              // Commit the final style of input/hover transitions. Freezing a
+              // partially composited transition can repaint on iframe reveal.
+              if (typeof CSSTransition !== "undefined" && animation instanceof CSSTransition) {
+                animation.finish();
+              } else {
+                animation.pause();
+                suspendedAnimations.add(animation);
+                pending.push(animation.ready);
+              }
+            }
+            if (pending.length) await Promise.all(pending);
+            if (!disposed && paused) recordAndEmit("PAUSED", {}, envelope.requestId);
           } catch {
-            // Continue acknowledging PAUSED so host can safely freeze timers.
-          }
-          if (!disposed) {
-            recordAndEmit("PAUSED", {}, envelope.requestId);
+            if (!disposed) emitEnvelope("ERROR", { code: "PAUSE_FAILED", recoverable: true }, envelope.requestId);
           }
         })();
         break;
@@ -857,6 +862,7 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
       if (boundIdentity && (port || options.onEmit)) {
         firstFrameSent = true;
         emitEnvelope("FIRST_FRAME", { width: w, height: h }, "first_frame");
+        flushDeferredReadiness();
       } else {
         queuedFirstFrame = { width: w, height: h };
       }
@@ -870,7 +876,7 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
     },
     notifyInputReady(): void {
       if (disposed || inputReadySent) return;
-      if (boundIdentity && (port || options.onEmit)) {
+      if (firstFrameSent && boundIdentity && (port || options.onEmit)) {
         inputReadySent = true;
         emitEnvelope("INPUT_READY", {}, "input_ready");
       } else {

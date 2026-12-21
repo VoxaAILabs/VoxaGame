@@ -1,9 +1,10 @@
 import type { BuiltArtifact } from "@pressmake/protocol";
 import type { Browser, Page } from "playwright-core";
 import { startSealedArtifactServer } from "../server.js";
-import { deliver } from "./input.js";
+import { probePlan } from "./plans.js";
+import { deliver, waitForStart } from "./input.js";
 import { mount, prepareContext, withDeadline, type Mount } from "./mount.js";
-import { capture, compare, installObservers, monitorBrowser, setHidden, simulation, type Step } from "./observe.js";
+import { capture, compare, describeFrame, diffBox, installObservers, monitorBrowser, setHidden, simulation, type Step } from "./observe.js";
 import {
   checkCapabilities, checkPolicies, requireProbe, verifyEvidence,
   type FeedEvidence, type ProbeEvidence, type ProbeInput,
@@ -11,28 +12,59 @@ import {
 
 export * from "./policy.js";
 
+// Chromium's partial tile raster can round antialiased HUD edges differently
+// after an iframe is revealed. Rasterize whole tiles for exact pixel evidence.
+// This leaves the GPU, WebGL, page clocks and every comparison enabled.
+export const voxaPlayChromiumArgs = ["--disable-partial-raster"] as const;
+
 async function exercise(page: Page, game: Mount, input: ProbeInput, which: "start" | "action", act: boolean): Promise<Step> {
+  if (which === "start") await waitForStart(page, game.child, input);
+  else {
+    const { setup, countdown } = probePlan(input);
+    if (setup) {
+      const prepared = await deliver(page, game.child, input, "setup", true);
+      requireProbe(prepared.hitTarget && prepared.inputObserved, "BLOCKED_INPUT");
+    }
+    if (countdown) await page.clock.runFor(countdown);
+  }
+  // CSS transitions use the compositor clock, independently of page.clock.
+  // Wait only for finite entry transitions. Never alter animations or pause time.
+  await withDeadline(game.child.evaluate(async () => {
+    await document.fonts.ready;
+    const transitions = document.getAnimations().filter(a =>
+      a.playState === "running" && Number(a.effect?.getComputedTiming().endTime) <= 1000);
+    await Promise.allSettled(transitions.map(a => a.finished));
+  }), input.declarations.lifecycle.timeoutMs, "TIMEOUT");
   const before = await capture(page, game.child, input);
   const request = which === "start" ? await game.send("START", { mode: "title" }) : undefined;
   // Let START grant ownership without synthesizing a click or dismissing the title.
   await page.clock.runFor(32);
-  const delivery = act ? await deliver(page, game.child, input, which) : { inputObserved: false, hitTarget: false };
+  const delivery = await deliver(page, game.child, input, which, act);
   await page.clock.runFor(128);
   if (request && act) await game.receive("STARTED", request);
   const after = await capture(page, game.child, input);
   return { before, after, ...delivery };
 }
 
-async function lifecycle(page: Page, game: Mount, input: ProbeInput, audio: Awaited<ReturnType<typeof monitorBrowser>>) {
+type Diagnostics = (data: unknown) => Promise<void>;
+
+async function lifecycle(page: Page, game: Mount, input: ProbeInput, audio: Awaited<ReturnType<typeof monitorBrowser>>, diagnostics?: Diagnostics) {
   const child = game.child;
   const state = await game.receive("AUDIO_STATE", await game.send("SET_MUTED", { muted: true }));
   audio.observe();
   await game.receive("PAUSED", await game.send("PAUSE", {}));
   const snapshot = () => withDeadline(simulation(child), input.declarations.lifecycle.timeoutMs, "TIMEOUT_SNAPSHOT");
   const paused = await snapshot();
-  const pauseFrame = (await capture(page, child, input)).digest;
+  const initial = await capture(page, child, input);
+  const pauseFrame = initial.digest;
+  const samples: unknown[] = [];
+  const record = async (phase: string, state: typeof paused, frame: typeof initial) => {
+    samples.push({ phase, ...state, frameSha256: frame.digest, pngSha256: frame.pngDigest, diff: diffBox(initial, frame), ...await describeFrame(child) });
+  };
+  if (diagnostics) await record("paused", paused, initial);
   // Leave JS and clocks running. Freezing the browser would mask a broken PAUSE.
   await page.clock.runFor(256);
+  if (diagnostics) await record("pause-only", await snapshot(), await capture(page, child, input));
   const hidden = await page.locator("iframe").evaluate(element => {
     element.style.visibility = "hidden";
     return !element.checkVisibility({ checkVisibilityCSS: true });
@@ -44,10 +76,16 @@ async function lifecycle(page: Page, game: Mount, input: ProbeInput, audio: Awai
   await page.locator("iframe").evaluate(element => { element.style.visibility = "visible"; });
   await setHidden(child, false);
   const held = await snapshot();
-  const heldFrame = (await capture(page, child, input)).digest;
+  const heldCapture = await capture(page, child, input);
+  const heldFrame = heldCapture.digest;
+  if (diagnostics) await record("pause+hidden", held, heldCapture);
   await game.receive("RESUMED", await game.send("RESUME", {}));
   await page.clock.runFor(64);
   const resumed = await snapshot();
+  if (diagnostics) {
+    await record("resume", resumed, await capture(page, child, input));
+    await diagnostics(samples);
+  }
   await game.receive("DISPOSED", await game.send("TEARDOWN", {}));
   const retained = await child.evaluate(() => "__PRESSMAKE__" in window);
   const stopped = retained ? await snapshot() : undefined;
@@ -65,6 +103,7 @@ async function lifecycle(page: Page, game: Mount, input: ProbeInput, audio: Awai
 // isolation enforcement and receipt issuance belong to the independent runner.
 export async function collectVoxaPlayEvidence(
   browser: Browser, artifact: BuiltArtifact, input: ProbeInput, inspectRenderer?: () => Promise<void>,
+  diagnostics?: Diagnostics,
 ): Promise<ProbeEvidence> {
   checkCapabilities(input);
   requireProbe(input.artifactDigest === artifact.artifactDigestHex, "ARTIFACT_MISMATCH");
@@ -85,7 +124,7 @@ export async function collectVoxaPlayEvidence(
       const page = await context.newPage();
       const audio = await monitorBrowser(page, () => faults.blockedRequests++);
       await page.addInitScript(installObservers);
-      const game = await mount(page, input, parent, entry);
+      const game = await mount(page, input, parent, entry, artifact.manifest.files.length > 1);
       await inspectRenderer?.();
       requireProbe(game.reported.width === width && game.reported.height === height, "VIEWPORT_MISMATCH");
       const result = await run(page, game, audio);
@@ -101,8 +140,12 @@ export async function collectVoxaPlayEvidence(
   }
 
   try {
-    const startControl = purpose === "play" ? await visit((page, game) => exercise(page, game, input, "start", false)) : null;
+    const startControl = purpose === "play" ? await visit(async (page, game) => {
+      await capture(page, game.child, input);
+      return exercise(page, game, input, "start", false);
+    }) : null;
     const actionControl = purpose === "play" ? await visit(async (page, game) => {
+      await capture(page, game.child, input);
       await exercise(page, game, input, "start", true);
       return exercise(page, game, input, "action", false);
     }) : null;
@@ -110,9 +153,14 @@ export async function collectVoxaPlayEvidence(
     const boot = await visit(async (page, game, audio) => {
       const first = await capture(page, game.child, input);
       if (startControl && actionControl) {
-        const start = compare(await exercise(page, game, input, "start", true), startControl);
-        const action = compare(await exercise(page, game, input, "action", true), actionControl);
-        feed = { start, action, ...await lifecycle(page, game, input, audio) };
+        const title = await exercise(page, game, input, "start", true);
+        const start = compare(title, startControl);
+        const played = await exercise(page, game, input, "action", true);
+        const action = compare(played, actionControl);
+        feed = { start, action, ...await lifecycle(page, game, input, audio, diagnostics && (phases => diagnostics({
+          start, action, titleDiff: diffBox(title.before, startControl.before),
+          beforeDiff: diffBox(played.before, actionControl.before), phases,
+        }))) };
       } else {
         await page.clock.runFor(256);
         await capture(page, game.child, input);

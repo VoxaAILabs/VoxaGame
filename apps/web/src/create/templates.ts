@@ -13,7 +13,7 @@ export interface OfficialStudioTemplate {
 export const OFFICIAL_STUDIO_TEMPLATES: readonly OfficialStudioTemplate[] = Object.freeze([
   {
     templateId: "pixel-dash",
-    templateVersion: "7a2fc94a",
+    templateVersion: "wave-c2-v1",
     title: "Pixel Dash",
     engine: "phaser-2d",
     description: "Crisp rooftop platformer with coyote time, jump buffering, and air dash.",
@@ -22,7 +22,7 @@ export const OFFICIAL_STUDIO_TEMPLATES: readonly OfficialStudioTemplate[] = Obje
   },
   {
     templateId: "gate-rush",
-    templateVersion: "7a2fc94a",
+    templateVersion: "wave-c2-v1",
     title: "Gate Rush",
     engine: "phaser-2d",
     description: "Steer a marching squad through gates and take down the titan.",
@@ -31,7 +31,7 @@ export const OFFICIAL_STUDIO_TEMPLATES: readonly OfficialStudioTemplate[] = Obje
   },
   {
     templateId: "atelier-chronometer",
-    templateVersion: "7a2fc94a",
+    templateVersion: "wave-c2-v1",
     title: "Atelier Chronometer",
     engine: "three-3d",
     description: "Wind a clockwork instrument and compose a tune with its pins.",
@@ -40,7 +40,7 @@ export const OFFICIAL_STUDIO_TEMPLATES: readonly OfficialStudioTemplate[] = Obje
   },
   {
     templateId: "reedlight-post",
-    templateVersion: "7a2fc94a",
+    templateVersion: "wave-c2-v1",
     title: "Reedlight Post",
     engine: "three-3d",
     description: "Pilot a river skiff and deliver passengers through the reeds.",
@@ -49,7 +49,7 @@ export const OFFICIAL_STUDIO_TEMPLATES: readonly OfficialStudioTemplate[] = Obje
   },
   {
     templateId: "brasswind-skyport",
-    templateVersion: "7a2fc94a",
+    templateVersion: "wave-c2-v1",
     title: "Brasswind Skyport",
     engine: "three-3d",
     description: "Sunlit 3D glider flight through floating brass rings and wind updrafts.",
@@ -57,8 +57,17 @@ export const OFFICIAL_STUDIO_TEMPLATES: readonly OfficialStudioTemplate[] = Obje
     starterPrompt: "Shift the skyport to golden sunset and add thermal tailwind rings for speed chains.",
   },
   {
+    templateId: "breakwater-ops",
+    templateVersion: "wave-c2-v1",
+    title: "Operation Breakwater · DT-4",
+    engine: "three-3d",
+    description: "Move through a rain-soaked harbor, disable the jammer and reach the seawall.",
+    gradient: "linear-gradient(135deg,#0e2234,#41637d)",
+    starterPrompt: "Add an alternate route through the pump house with a timed extraction.",
+  },
+  {
     templateId: "toy-warehouse-night-race",
-    templateVersion: "7a2fc94a",
+    templateVersion: "wave-c2-v1",
     title: "Toy Warehouse Night Race",
     engine: "three-3d",
     description: "Miniature 3D arcade kart racing across glowing warehouse aisles.",
@@ -87,6 +96,7 @@ export function resolveFallbackRemixProvenance(releaseId: string) {
 }
 
 export const templateCovers: Readonly<Record<string, string>> = {
+  "breakwater-ops": "e26706eb0994d10c2b76eaa52d86df4d58c8afda5d00f6d928666374453a27be",
   "brasswind-skyport": "863a36f7f1a2a3c446fff67ae47aa7299a270295130252c75ffaa44d54377544",
   "toy-warehouse-night-race": "62af74692f5e7c52f8483ec211a38bbc930502e692a48b86af6a159d36e97032",
   "reedlight-post": "1678efc965d6a380d975eb1afe018efde3c9e4f70331e0fa22f5add552757af7",
@@ -96,6 +106,7 @@ export const templateCovers: Readonly<Record<string, string>> = {
 };
 
 const chinese: Record<string, [string, string, string]> = {
+  "breakwater-ops": ["断潮行动 · DT-4", "3D 战术射击", "在泵房增加一条备用路线，并加入限时撤离任务。"],
   "brasswind-skyport": ["铜风浮港", "3D 飞行竞速", "把浮港变成金色落日，加入可以连续加速的热气流。"],
   "toy-warehouse-night-race": ["玩具仓库夜赛", "3D 卡丁车竞速", "在弯道增加漂移加速带和幽灵计时。"],
   "reedlight-post": ["苇灯邮航", "3D 航海探索", "增加一条月下航线，用发光浮标指引方向。"],
