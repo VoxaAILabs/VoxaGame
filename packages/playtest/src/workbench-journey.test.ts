@@ -53,6 +53,7 @@ type CreateRequest = {
   engineId: string;
   skeletonId: string;
   autoBootstrapV1: boolean;
+  bootstrapMode?: "full" | "template_fast";
   initialPrompt?: string;
   preparationId?: string;
   originalRecovery?: { creationId: string; verifyOnly?: boolean; projectId?: string };
@@ -890,7 +891,9 @@ it.each(["blank", "template"] as const)("keeps the explicit %s starter and enter
     await expect.poll(() => activity.find(call => call.kind === "create")?.request).toEqual({
       name: mode === "blank" ? "我的 3D 游戏" : "像素跃迁",
       engineId: mode === "blank" ? "three-3d" : "phaser-2d",
-      skeletonId: mode === "blank" ? "blank" : "pixel-dash", autoBootstrapV1: false,
+      skeletonId: mode === "blank" ? "blank" : "pixel-dash",
+      autoBootstrapV1: false,
+      ...(mode === "template" ? { bootstrapMode: "template_fast" } : {}),
     });
     const composer = page.locator("#composer-input");
     await expect.poll(() => composer.inputValue()).toBe("");
