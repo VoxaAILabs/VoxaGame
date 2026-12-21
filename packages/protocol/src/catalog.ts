@@ -905,6 +905,12 @@ export interface SkillSelectionResult {
   readonly runtimePackages: readonly string[];
 }
 
+// These named archetypes have no starter. A conflicting prompt must not
+// turn them into an unrelated template. Generic custom runtimes still route by intent.
+const independentArchetypes: readonly ArchetypeId[] = [
+  "topdown-roguelike-2d", "sailing-race-2d", "cozy-sandbox-2d", "arena-defense-3d",
+];
+
 /**
  * Selects the exact set of Studio + Engine skills to inject for a given user prompt or skeleton,
  * while preserving any explicitly user-invoked skills (`/skill-slug`).
@@ -917,13 +923,15 @@ export function resolveArchetypeSkills(params: {
   lookPreset?: LookPresetId;
   explicitSkills?: readonly string[];
 }): SkillSelectionResult {
-  const matchedTemplate = params.skeletonId
-    ? CANONICAL_TEMPLATE_CATALOG.find((t) => t.skeletonId === params.skeletonId)
-    : undefined;
-
-  const runtimeArchetype = params.engineId === undefined || params.engineId === "three-3d"
+  const skeleton = CANONICAL_TEMPLATE_CATALOG.find(t => t.skeletonId === params.skeletonId);
+  const runtimeArchetype = !skeleton && (params.engineId === undefined || params.engineId === "three-3d")
     ? findThreeRuntimeArchetype(params.archetypeId)
     : undefined;
+  const matchedTemplate = skeleton ?? (!params.archetypeId?.startsWith("custom-")
+    ? CANONICAL_TEMPLATE_CATALOG.find(t => t.archetypeId === params.archetypeId &&
+        (!params.engineId || t.engineId === params.engineId))
+    : undefined);
+  const independent = !skeleton && independentArchetypes.find(id => id === params.archetypeId);
   const is3dTemplate = matchedTemplate
     ? matchedTemplate.engineId === "three-3d" || (matchedTemplate.engineId === "godot-4" && matchedTemplate.archetypeId.endsWith("3d"))
     : false;
@@ -948,9 +956,16 @@ export function resolveArchetypeSkills(params: {
         recommendedSkills: matchedTemplate.recommendedSkills,
         directorHint: `Follow ${matchedTemplate.name} (${matchedTemplate.archetypeId}) vertical-slice architecture.`,
       }
-    : routePromptToArchetype(params.prompt ?? "", {
-        ...(params.engineId ? { preferredEngineId: params.engineId } : {}),
+    : routePromptToArchetype(independent ? "" : params.prompt ?? "", {
+        ...(params.engineId ? { preferredEngineId: params.engineId }
+          : independent ? { preferredEngineId: independent.endsWith("3d") ? "three-3d" : "phaser-2d" } : {}),
       });
+  if (independent) route = { ...route, archetypeId: independent, confidence: 1, matchedCues: [independent] };
+  if (route.archetypeId === "topdown-roguelike-2d" ||
+      (route.archetypeId === "custom-2d-runtime" && extractPositiveRoutingClauses(params.prompt ?? "")
+        .some(clause => /\u8089\u9e3d|\brogue[- ]?(?:like|lite)\b/i.test(clause)))) {
+    route = { ...route, recommendedSkills: [...route.recommendedSkills, "roguelike-balance"] };
+  }
 
   const recommendedSkills = withUniversalUiSkill(withEngineCoreSkill(route.engineId, route.recommendedSkills));
   if (recommendedSkills !== route.recommendedSkills) route = { ...route, recommendedSkills };

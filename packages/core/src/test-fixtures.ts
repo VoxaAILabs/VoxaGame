@@ -1,3 +1,4 @@
+export { AUTHORING_PARITY_CASES } from "./authoring-parity.fixture.js";
 export * from "./humanoid-glb.fixture.js";
 export * from "./humanoid-rig/test-fixtures.js";
 

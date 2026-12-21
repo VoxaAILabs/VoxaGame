@@ -1,3 +1,4 @@
+export * from "./host-capabilities.js";
 export * from "./browser-dependencies.js";
 export * from "./creation-guidance.js";
 export * from "./review-failure.js";
