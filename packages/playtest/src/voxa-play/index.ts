@@ -3,7 +3,7 @@ import type { Browser, Page } from "playwright-core";
 import { startSealedArtifactServer } from "../server.js";
 import { probePlan } from "./plans.js";
 import { deliver, waitForStart } from "./input.js";
-import { mount, prepareContext, withDeadline, type Mount } from "./mount.js";
+import { mount, prepareContext, renderTimeout, withDeadline, type Mount } from "./mount.js";
 import { capture, compare, describeFrame, diffBox, installObservers, monitorBrowser, setHidden, simulation, type Step } from "./observe.js";
 import {
   checkCapabilities, checkPolicies, requireProbe, verifyEvidence,
@@ -35,7 +35,7 @@ async function exercise(page: Page, game: Mount, input: ProbeInput, which: "star
     const transitions = document.getAnimations().filter(a =>
       a.playState === "running" && Number(a.effect?.getComputedTiming().endTime) <= 1000);
     await Promise.allSettled(transitions.map(a => a.finished));
-  }), input.declarations.lifecycle.timeoutMs, "TIMEOUT");
+  }), renderTimeout(input), "TIMEOUT_TRANSITION");
   const before = await capture(page, game.child, input);
   const request = which === "start" ? await game.send("START", { mode: "title" }) : undefined;
   // Let START grant ownership without synthesizing a click or dismissing the title.
@@ -54,7 +54,7 @@ async function lifecycle(page: Page, game: Mount, input: ProbeInput, audio: Awai
   const state = await game.receive("AUDIO_STATE", await game.send("SET_MUTED", { muted: true }));
   audio.observe();
   await game.receive("PAUSED", await game.send("PAUSE", {}));
-  const snapshot = () => withDeadline(simulation(child), input.declarations.lifecycle.timeoutMs, "TIMEOUT_SNAPSHOT");
+  const snapshot = () => withDeadline(simulation(child), renderTimeout(input), "TIMEOUT_SNAPSHOT");
   const paused = await snapshot();
   const initial = await capture(page, child, input);
   const pauseFrame = initial.digest;
@@ -83,6 +83,9 @@ async function lifecycle(page: Page, game: Mount, input: ProbeInput, audio: Awai
   await game.receive("RESUMED", await game.send("RESUME", {}));
   await page.clock.runFor(64);
   const resumed = await snapshot();
+  // Drain the resumed software frame before measuring TEARDOWN. Otherwise
+  // queued GPU work can consume the entire disposal deadline.
+  if (input.softwareRendering && !diagnostics) await capture(page, child, input);
   if (diagnostics) {
     await record("resume", resumed, await capture(page, child, input));
     await diagnostics(samples);

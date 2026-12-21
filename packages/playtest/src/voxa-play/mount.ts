@@ -78,6 +78,26 @@ export async function withDeadline<T>(operation: Promise<T>, timeout: number, co
   }
 }
 
+// Software rendering can block the renderer thread for seconds per RAF.
+// Bound wall time independently of the game's declared simulation budget.
+export function renderTimeout(input: ProbeInput) {
+  return input.softwareRendering ? 60_000 : input.declarations.lifecycle.timeoutMs;
+}
+
+// Only startup and the first interactive render get cold-start headroom.
+// Control acknowledgements have at most 5 s of extra scheduling margin.
+export function protocolTimeout(input: ProbeInput, type: MessageType) {
+  const declared = input.declarations.lifecycle.timeoutMs;
+  if (!input.softwareRendering) return declared;
+  switch (type) {
+    case "HELLO": case "READY": case "FIRST_FRAME": case "INPUT_READY":
+    case "START": case "STARTED":
+      return Math.max(declared, 30_000);
+    default:
+      return Math.min(60_000, declared + Math.min(declared, 5_000));
+  }
+}
+
 export async function mount(page: Page, input: ProbeInput, parent: string, entry: string, waitForAssets = true) {
   const origin = new URL(entry).origin;
   const identity = {
@@ -88,8 +108,7 @@ export async function mount(page: Page, input: ProbeInput, parent: string, entry
   // The job challenge is never visible to the artifact.
   const challenge = randomBytes(32).toString("base64url");
   const config = { identity, challenge, contractVersion: VOXA_PLAY_VERSION, muted: true, inputOwner: false };
-  const timeout = input.declarations.lifecycle.timeoutMs;
-  page.setDefaultTimeout(timeout);
+  page.setDefaultTimeout(renderTimeout(input));
   const time = Date.UTC(2026, 0, 1);
   await page.clock.install({ time });
   await page.clock.pauseAt(time + 1000);
@@ -141,15 +160,16 @@ export async function mount(page: Page, input: ProbeInput, parent: string, entry
     const command = VoxaPlayEnvelopeSchema.parse({
       ...identity, version: VOXA_PLAY_VERSION, seq: ++outgoing, requestId, type, payload,
     });
-    await withDeadline(bridge.evaluate((host, value) => host.send(value), command), timeout, "TIMEOUT_" + type);
+    await withDeadline(bridge.evaluate((host, value) => host.send(value), command), protocolTimeout(input, type), "TIMEOUT_" + type);
     return requestId;
   }
 
   function receive<K extends MessageType>(type: K, requestId?: string): Promise<Message<K>> {
-    return withDeadline(read(type, requestId), timeout, "TIMEOUT_" + type);
+    return withDeadline(read(type, requestId), protocolTimeout(input, type), "TIMEOUT_" + type);
   }
   async function read<K extends MessageType>(type: K, requestId?: string): Promise<Message<K>> {
     let polls = 0;
+    let advanced = 0;
     for (;;) {
       const next = await bridge.evaluate(host => host.read());
       if (next) {
@@ -160,7 +180,12 @@ export async function mount(page: Page, input: ProbeInput, parent: string, entry
         return event as Message<K>;
       }
       // Most port responses are asynchronous but need no simulation time.
-      if (++polls > (type === "HELLO" ? 40 : 2)) await page.clock.runFor(16);
+      // A fast poll loop must not spend the entire cold-start wall budget in
+      // simulated time. Keep listening for real I/O once advances are capped.
+      if (++polls > (type === "HELLO" ? 40 : 2) && advanced + 16 <= input.declarations.lifecycle.timeoutMs) {
+        advanced += 16;
+        await page.clock.runFor(16);
+      }
       await page.waitForTimeout(8);
     }
   }
@@ -172,7 +197,7 @@ export async function mount(page: Page, input: ProbeInput, parent: string, entry
   // No-input and input visits must render the same number of title frames.
   if (input.policy !== "publish_boot" && waitForAssets) {
     const frame = page.mainFrame().childFrames()[0];
-    await frame?.waitForLoadState("networkidle", { timeout });
+    await frame?.waitForLoadState("networkidle", { timeout: protocolTimeout(input, "HELLO") });
   }
   await send("READY", { challenge }, hello.requestId);
   await page.clock.runFor(64);

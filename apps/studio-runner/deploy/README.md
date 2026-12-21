@@ -6,7 +6,7 @@ Leave both Worker flags at zero during provisioning. Deploy the Worker migration
 
 Upload the contents of `apps/web/dist` to the operator-only R2 prefix `studio/portal/`. The Worker serves the trusted entry and hashed chunks, injects the enabled route at request time and owns the single-release CSP. Route the API, SSR and mount paths to the Worker when using a static asset binding. For standalone development only, set the two corresponding Vite build flags explicitly.
 
-Run `node apps/studio-runner/dist/catalog.js /var/tmp/voxa-catalog` on a clean build host and review the seven immutable `wave-c2-v1` flagships and two separately versioned blank starters. Keep the existing `7a2fc94a` blank roots unchanged. Upload the resulting `studio/templates/` tree under the same prefix in R2, with root pointers last. Never replace an existing version in place. To explicitly permit an editable snapshot, review its license and content separately, place the license identifier in `studio/approved/<sourceManifestDigest>` and opt in when publishing. No runtime bundle implies permission to access private sources.
+Run `node apps/studio-runner/dist/catalog.js /var/tmp/voxa-catalog` on a clean build host and review six unchanged `wave-c2-v1` flagships, `toy-warehouse-night-race/wave-c2-v2` and two separately versioned blank starters. Stage the new Warehouse root before switching the portal. The old Warehouse seal retains its original CSS and must be rebuilt from v2 for the HUD fix. Keep the existing `7a2fc94a` blank roots unchanged. Upload the resulting `studio/templates/` tree under the same prefix in R2, with root pointers last. Never replace an existing version in place. To explicitly permit an editable snapshot, review its license and content separately, place the license identifier in `studio/approved/<sourceManifestDigest>` and opt in when publishing. No runtime bundle implies permission to access private sources.
 
 Configure the portal, sandbox hosts and a dedicated preview domain by default. For the opt-in shared-site setup, follow the [Studio preview configuration](../../pressmake-cloud/src/studio/README.md#worker-integration) and deploy the matching Web bundle and Worker together. Set the Worker secrets and bindings below.
 
@@ -30,7 +30,7 @@ Only the private preview prelude installs the optional render hooks. Call `windo
 
 ## Ubuntu 24.04
 
-Use a dedicated unprivileged account, a delegated cgroup v2 user manager with CPU, memory and pids controllers, and rootless Podman with the systemd cgroup manager. Install the built workspace at `/opt/voxa`. Pre-pull both audited Linux images and use full immutable references ending in `@sha256:<digest>`. Images must contain a clean runtime with /usr/bin/node, /usr/bin/env, the built workspace and dependencies resolving from /app/dist, read-only /toolchain and empty /input and /out mount points. The checker requires its matching Playwright Chromium under /toolchain/browsers, working nested renderer sandboxing and unprivileged user namespaces. Missing sandbox observations withhold certification.
+Use a dedicated unprivileged account, a delegated cgroup v2 user manager with CPU, cpuset, memory and pids controllers, and rootless Podman with the systemd cgroup manager. Install the built workspace at `/opt/voxa`. Pre-pull both audited Linux images and use full immutable references ending in `@sha256:<digest>`. Images must contain a clean runtime with /usr/bin/node, /usr/bin/env, the built workspace and dependencies resolving from /app/dist, read-only /toolchain and empty /input and /out mount points. The checker requires its matching Playwright Chromium under /toolchain/browsers, working nested renderer sandboxing and unprivileged user namespaces. Missing sandbox observations withhold certification.
 
 Install `check-seccomp.json` next to the deployed runner's `dist` directory at `/opt/voxa/apps/studio-runner/deploy/check-seccomp.json` (root-owned, mode 0640, readable by the service group). Keep the parent directories read-only for the service account. Only check jobs select this file. Builds inherit the stock Podman profile. A missing or invalid profile must fail the check.
 
@@ -45,11 +45,26 @@ Copy the three units to the dedicated account's `~/.config/systemd/user/` and th
 ```sh
 systemctl --user daemon-reload
 systemctl --user enable --now voxa-runner.service
-systemctl --user show voxa.slice voxa-build.slice voxa-runner.service -p ControlGroup -p MemoryMax -p CPUQuotaPerSecUSec
+systemctl --user show voxa.slice voxa-build.slice voxa-runner.service -p ControlGroup -p MemoryHigh -p MemoryMax -p CPUQuotaPerSecUSec
 journalctl --user -u voxa-runner.service
 ```
 
 The runner polls over HTTPS and never listens for inbound traffic. One disposable build or check runs at a time. Verify the effective cgroups, outbound-only networking, cancellation, OOM cleanup and independent renderer observations on a staging host before enabling production. Keep a separate disk quota for the account's scratch storage. The memory limits leave headroom on a 2 GiB host but cannot guarantee capacity for unrelated services.
+
+### CPU-only Chromium on a 2 vCPU, 2 GiB host
+
+Keep exactly one runner and one disposable slot. The supplied `voxa-build.slice` uses `MemoryHigh=960M`, `MemoryMax=1150M` and zero swap. Check effective limits on every ancestor and remove stale overrides during the maintenance window. A lower `MemoryHigh` can stall Chromium in direct reclaim even with free host RAM and zero OOM kills. Monitor the slot's `memory.pressure`, `memory.events` and `memory.peak` alongside host available memory. Leave room for the supervisor and unrelated services under the parent and host limits.
+
+| Runner setting | Default | Inclusive range |
+| --- | ---: | ---: |
+| `STUDIO_CHECK_MEMORY_MB` (MiB) | 960 | 600–1536 |
+| `STUDIO_CHECK_TIMEOUT_MS` | 1500000 | 180000–1800000 |
+
+Use unsigned decimal integers. Invalid settings stop startup. Reassess the host and slice budgets before increasing memory beyond 960 MiB. Podman sets memory and memory-plus-swap equal. The checker has a one-CPU quota and affinity to one allowed CPU so Chromium sizes its thread pools accordingly. Builds keep 600 MiB and 180 seconds.
+
+Each check has its own deadline. A complete 1280×720 SwiftShader run of Brasswind took about 19 minutes on a single Linux arm64 CPU in local testing. The 25-minute default includes headroom for that three-visit probe. Measure on the target host before tuning it. With a software renderer, cold startup, asset loading and the first interactive render have a 30-second floor. Raster captures, snapshot reads and transition waits allow up to 60 seconds. After resume the verifier captures the software frame before timing teardown. Mute, pause, resume and disposal commands and acknowledgements allow at most five extra seconds for scheduling. Polling never advances simulation beyond the declared lifecycle budget. The player still uses the original declarations. The viewport, control visits, real input, exact pause pixels, audio, resume and disposal checks all remain mandatory. A container deadline is `TIMEOUT_CONTAINER`. Distinguish it from `TIMEOUT_HELLO`, `TIMEOUT_CAPTURE`, `TIMEOUT_SNAPSHOT` and the individual command and acknowledgement timeouts. No raw exception text is published.
+
+Upgrade the Worker before the runner so it accepts the new reason codes and `heartbeatRenewal`. Update both image pins and the trusted checker digest together. Confirm independent sandbox evidence and real signed receipts on staging.
 
 ## Compiler diagnostics and repair
 
@@ -69,7 +84,7 @@ type CompilerReport = {
 
 Only an author job can use a report to return to editing. Checkpoint v1 persists the last rejected manifest, diagnostic hash, repair count and text request count. The entire job allows three repair cycles and nine repair text requests, including retries after confirmed non-execution. Each paid turn uses the original route policy and ledger. No new media submissions are allowed. An unchanged retry or exhausted allowance ends the job before promotion. Unknown submissions await reconciliation.
 
-Keep `voxa-build.slice` exclusively for the single disposable slot. The supervisor uses Podman OOM evidence or an increase in the kernel's `oom_kill` counter on that same slice during the attempt. Exit 137 alone is a crash. Abort takes precedence, followed by the 180-second deadline. A missing launch runtime or image, timeout, OOM, crash, invalid output or lock mismatch cannot trigger author spending.
+Keep `voxa-build.slice` exclusively for the single disposable slot. The supervisor uses Podman OOM evidence or an increase in the kernel's `oom_kill` counter on that same slice during the attempt. Exit 137 alone is a crash. Abort takes precedence, followed by the applicable container deadline. A missing launch runtime or image, timeout, OOM, crash, invalid output or lock mismatch cannot trigger author spending.
 
 ## Supervisor wire
 

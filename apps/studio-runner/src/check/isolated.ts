@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, errors, type Browser } from "playwright-core";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { collectVoxaPlayEvidence, voxaPlayChromiumArgs, ProbeFailure, Unverifiable } from "@pressmake/playtest/voxa-play";
 import { launchPlan } from "../launcher.js";
@@ -24,6 +24,24 @@ async function inspectBrowser(browser: Browser): Promise<CheckEnvironment> {
   } finally {
     await session.detach();
   }
+}
+
+// Playwright errors include URLs, console text and host paths. Emit only a
+// fixed diagnostic code, even for an unrecognized timeout or browser exit.
+export function browserRejection(error: unknown) {
+  if (error instanceof ProbeFailure) return checkRejection("failed", error.message);
+  if (error instanceof Unverifiable) return checkRejection("unverifiable", error.message);
+  if (error instanceof errors.TimeoutError) {
+    const reason = error.message.startsWith("page.screenshot:") ? "TIMEOUT_CAPTURE"
+      : error.message.startsWith("frame.waitForLoadState:") ? "TIMEOUT_ASSETS"
+      : error.message.startsWith("browserType.launch:") ? "TIMEOUT_LAUNCH" : "TIMEOUT_BROWSER";
+    return checkRejection("unverifiable", reason);
+  }
+  const message = error instanceof Error ? error.message : "";
+  const reason = /Chromium sandboxing failed|No usable sandbox/.test(message) ? "BROWSER_SANDBOX_INACTIVE"
+    : /Target page, context or browser has been closed|Browser closed/.test(message) ? "BROWSER_CLOSED"
+    : "EXECUTION_UNAVAILABLE";
+  return checkRejection("unverifiable", reason);
 }
 
 // Fixed image entry point only. The authenticated supervisor enforces the launch
@@ -62,16 +80,14 @@ export async function runIsolatedCheck() {
     environment = await inspectBrowser(browser);
     if (!environment.browserSandboxActive) throw new Unverifiable("BROWSER_SANDBOX_INACTIVE");
     await sentinel.close();
-    const evidence = await collectVoxaPlayEvidence(browser, artifact, input, async () => {
+    const probe = { ...input, softwareRendering: environment.gpuBackend === "software" };
+    const evidence = await collectVoxaPlayEvidence(browser, artifact, probe, async () => {
       environment = await inspectBrowser(browser!);
       if (!environment.browserSandboxActive) throw new Unverifiable("BROWSER_SANDBOX_INACTIVE");
     });
     output = { ...binding, environment, result: "passed", evidence };
   } catch (error) {
-    const reason = error instanceof ProbeFailure || error instanceof Unverifiable ? error.message
-      : error instanceof Error && /Chromium sandboxing failed|No usable sandbox/.test(error.message)
-        ? "BROWSER_SANDBOX_INACTIVE" : "EXECUTION_UNAVAILABLE";
-    output = { ...binding, environment, ...checkRejection(error instanceof ProbeFailure ? "failed" : "unverifiable", reason) };
+    output = { ...binding, environment, ...browserRejection(error) };
   } finally {
     await browser?.close();
   }

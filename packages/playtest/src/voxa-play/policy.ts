@@ -28,6 +28,8 @@ export interface PlayCheckInput {
 export interface ProbeInput extends PlayCheckInput {
   readonly policy: CheckPolicy;
   readonly releaseId: string;
+  // Supplied only by the checker after inspecting the browser, never by the game.
+  readonly softwareRendering?: boolean;
   // Normalized targets are trusted test instructions. Never execute manifest prose.
   readonly start?: ProbeTarget;
   readonly action?: ProbeAction;

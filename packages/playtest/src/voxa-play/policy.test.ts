@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { compare, type Step } from "./observe.js";
-import { withDeadline } from "./mount.js";
+import { protocolTimeout, renderTimeout, withDeadline } from "./mount.js";
+import { flagshipDigests, probePlan } from "./plans.js";
 import { checkCapabilities, checkPolicies, Unverifiable, type ProbeInput } from "./policy.js";
 
 const input: ProbeInput = {
@@ -74,4 +75,37 @@ it("requires actual hold duration and a changing two-finger span for pinch", () 
   const spread = { ...drag, secondTo: { x: .8, y: .5 } };
   expect(() => checkCapabilities({ ...multi, action: { ...spread, holdMs: 0 } })).toThrow(Unverifiable);
   expect(() => checkCapabilities({ ...multi, action: spread })).not.toThrow();
+});
+
+it("keeps the original lifecycle declaration while allowing software rendering wall time", () => {
+  expect(renderTimeout(input)).toBe(1000);
+  expect(renderTimeout({ ...input, softwareRendering: true })).toBe(60_000);
+  expect(input.declarations.lifecycle.timeoutMs).toBe(1000);
+  const software = { ...input, softwareRendering: true, declarations: {
+    ...input.declarations, lifecycle: { ...input.declarations.lifecycle, timeoutMs: 5000 },
+  } };
+  for (const type of ["HELLO", "READY", "FIRST_FRAME", "INPUT_READY", "STARTED"] as const) {
+    expect(protocolTimeout(input, type)).toBe(1000);
+    expect(protocolTimeout(software, type)).toBe(30_000);
+  }
+  for (const type of ["SET_MUTED", "AUDIO_STATE", "PAUSE", "PAUSED", "RESUME", "RESUMED", "TEARDOWN", "DISPOSED"] as const) {
+    expect(protocolTimeout(input, type)).toBe(1000);
+    expect(protocolTimeout(software, type)).toBe(10_000);
+  }
+  expect(software.declarations.lifecycle.timeoutMs).toBe(5000);
+});
+
+it("binds legacy Linux seals to reviewed plans only for the exact digest and policy", () => {
+  const plan = (artifactDigest: string, policyVersion = "v1") => probePlan({ ...input, artifactDigest, policyVersion });
+  for (const [id, legacy] of [
+    ["breakwater-ops", "667c9031b9e09facdeaf1719e07c8b8f09f5d3fb4395819c9d2c3d50abbf6ee2"],
+    ["toy-warehouse-night-race", "4b894a0f1fdc55ad34e98282699788bfccc37f5bf71e0a1dc1cc668d253f9f5b"],
+    ["pixel-dash", "095085c5208feb9bcb987baae481d62411b48ab2a4b9f8d3523544540c051667"],
+    ["gate-rush", "6acbc6202fb31f2f75143801e08b3d4886353d271b3676c258fcfc639c872185"],
+    ["reedlight-post", "9f0f8f2bbb197f698d4f9140d4d774aa26fe4ccb403ebee7cdb61850abbf924f"],
+  ] as const) {
+    expect(plan(legacy)).toEqual(plan(flagshipDigests[id]));
+    expect(plan(legacy)).not.toEqual(plan("f" + legacy.slice(1)));
+    expect(plan(legacy, "other")).toEqual(plan("f" + legacy.slice(1)));
+  }
 });
