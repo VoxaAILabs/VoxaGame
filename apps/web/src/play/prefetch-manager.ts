@@ -5,6 +5,7 @@ import {
   type PlayManifest,
 } from "@pressmake/cloud-contract";
 import { PlayDigestSchema } from "@pressmake/protocol/play";
+import { presentationQuery } from "./feed-client.js";
 import { isSlowConnection } from "./device-profile.js";
 import type { PlayFeedCard, PlayFeedClient, PlayNetworkHealth } from "./types.js";
 
@@ -21,6 +22,7 @@ export type PrefetchDisabledReason =
   | "recent_recovery";
 
 export interface PrefetchUpdateParams {
+  readonly batchId?: string;
   readonly cards: readonly PlayFeedCard[];
   readonly currentIndex: number;
   readonly swipeDirection: 1 | -1;
@@ -186,7 +188,7 @@ export class PlayPrefetchManager {
     // Tier 1 (N+1 or N-1): poster + optional metadata manifest + bounded approved runtime pre-warm.
     if (tier1Card) {
       this.schedulePosterPrewarm(tier1Card);
-      this.scheduleTier1MetadataAndRuntime(tier1Card);
+      this.scheduleTier1MetadataAndRuntime(tier1Card, params.batchId);
     }
 
     // Tier 2 (N+2 or N-2): lightweight poster only.
@@ -241,7 +243,7 @@ export class PlayPrefetchManager {
       });
   }
 
-  private scheduleTier1MetadataAndRuntime(card: PlayFeedCard): void {
+  private scheduleTier1MetadataAndRuntime(card: PlayFeedCard, batchId?: string): void {
     const cached = this.prewarmedManifests.get(card.releaseId);
     if (cached) {
       this.scheduleApprovedRuntimePrewarm(card.releaseId, cached);
@@ -254,7 +256,7 @@ export class PlayPrefetchManager {
     const controller = new AbortController();
     this.activeTasks.set(key, controller);
     void this.client
-      .fetchManifest(card.releaseId, controller.signal)
+      .fetchManifest(card.releaseId, controller.signal, batchId ? presentationQuery(card, batchId) : undefined)
       .then((manifest) => {
         if (controller.signal.aborted || this.destroyed || !manifest) return;
         this.prewarmedManifests.set(card.releaseId, manifest);

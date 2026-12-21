@@ -19,6 +19,7 @@ export interface PlayFeedViewOptions {
   readonly win: Window;
   readonly doc: Document;
   readonly controller: PlayFeedController;
+  readonly onProfileChange?: (profile: ReturnType<typeof readBrowserDeviceProfile>) => void;
 }
 
 interface NavigatorConnectionEventTarget {
@@ -667,8 +668,16 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   const onFocus = () => {
     controller.handleWindowFocus();
   };
+  const media = ["(pointer: fine)", "(pointer: coarse)", "(hover: hover)", "(orientation: portrait)"]
+    .map(query => win.matchMedia?.(query));
+  let resizeTimer: ReturnType<typeof setTimeout> | undefined;
   const onResize = () => {
-    controller.updateDeviceProfile(readBrowserDeviceProfile(win));
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      const profile = readBrowserDeviceProfile(win);
+      if (options.onProfileChange) options.onProfileChange(profile);
+      else void controller.updateDeviceProfile(profile);
+    }, 160);
   };
 
   const navConnection = (win.navigator as { readonly connection?: NavigatorConnectionEventTarget } | undefined)
@@ -688,6 +697,8 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   win.addEventListener("blur", onBlur);
   win.addEventListener("focus", onFocus);
   win.addEventListener("resize", onResize);
+  win.addEventListener("orientationchange", onResize);
+  for (const m of media) m?.addEventListener?.("change", onResize);
   navConnection?.addEventListener?.("change", onConnectionChange);
 
   localize();
@@ -733,7 +744,10 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       win.removeEventListener("pagehide", onPageHide);
       win.removeEventListener("blur", onBlur);
       win.removeEventListener("focus", onFocus);
+      clearTimeout(resizeTimer);
       win.removeEventListener("resize", onResize);
+      win.removeEventListener("orientationchange", onResize);
+      for (const m of media) m?.removeEventListener?.("change", onResize);
       navConnection?.removeEventListener?.("change", onConnectionChange);
       slotNodes.clear();
       shell.remove();

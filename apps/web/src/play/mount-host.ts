@@ -541,6 +541,7 @@ export function createBrowserIframeMountFactory(
 
       const target = new URL(mountUrl, options.portalOrigin);
       target.search = new URLSearchParams({
+        ...Object.fromEntries(target.searchParams),
         mountId: identity.mountId, generation: String(identity.generation),
         artifactDigest: identity.artifactDigest, challenge: config.challenge,
       }).toString();

@@ -9,7 +9,23 @@ import {
 import {
   bytesToBase64Url, generateOpaqueId, hashWithPepper, parseCookieHeader, sha256Bytes, timingSafeEqualText,
 } from "../auth/pkce.js";
+import type { CheckerTrust } from "../studio/receipts.js";
 import type { FeatureRequest } from "../feature-routes.js";
+
+export type PlayRequest = FeatureRequest & { trust: CheckerTrust };
+export const PROFILE_COOKIE = "__Host-pm_play_profile";
+
+export function resolveProfile(ctx: FeatureRequest): Device | null {
+  const values = ctx.url.searchParams.getAll("profile");
+  if (values.length) return values.length === 1 ? PlayDeviceProfileSchema.safeParse(values[0]).data ?? null : null;
+  const headers = ctx.request.headers;
+  const saved = PlayDeviceProfileSchema.safeParse(parseCookieHeader(headers.get("cookie")).get(PROFILE_COOKIE));
+  if (saved.success) return saved.data;
+  const mobile = headers.get("sec-ch-ua-mobile");
+  return mobile === "?1" || (mobile !== "?0" &&
+    /\b(?:iPhone|iPad|iPod|Android.+Mobile|Windows Phone)\b/i.test(headers.get("user-agent") ?? ""))
+    ? "touch_portrait" : "desktop_pointer";
+}
 
 export const SESSION_COOKIE = "__Host-pm_play";
 export const SESSION_TTL = 24 * 60 * 60;
@@ -36,9 +52,9 @@ export async function sign(secret: string, domain: string, fields: readonly unkn
   return bytesToBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", key, bytes)));
 }
 
-export async function audience(ctx: FeatureRequest, postedId?: string): Promise<Audience | null> {
+export async function audience(ctx: FeatureRequest, postedId?: string, shell = false): Promise<Audience | null> {
   const header = ctx.request.headers.get("x-play-session-id");
-  const query = ctx.url.searchParams.get("sessionId");
+  const query = shell ? null : ctx.url.searchParams.get("sessionId");
   const cookie = parseCookieHeader(ctx.request.headers.get("cookie")).get(SESSION_COOKIE);
   const sessionId = header ?? query ?? cookie ?? postedId ?? generateOpaqueId("play");
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(sessionId)
@@ -77,7 +93,7 @@ export async function issueTicket(secret: string, sessionHash: string, batchId: 
 }
 
 export async function validateTicket(secret: string, sessionHash: string, batchId: string,
-  observation: Observation, now: number) {
+  observation: Presentation & { ticket: string }, now: number) {
   const [time, device, digest] = observation.ticket.split(".");
   const profile = PlayDeviceProfileSchema.safeParse(device);
   const issued = Number(time);

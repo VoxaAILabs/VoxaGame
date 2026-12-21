@@ -299,6 +299,8 @@ export interface ManagedProfile {
   manifest: import("@pressmake/cloud-contract").PlayManifest;
   manifestDigest: string;
   receipt: import("@pressmake/cloud-contract").StudioCheck | null;
+  devices: { profile: import("@pressmake/cloud-contract").PlayProfile["deviceProfile"]; checkId: string | null }[];
+  trustDigest: string;
 }
 
 export interface DbPublishSessionRow {
@@ -1922,6 +1924,15 @@ export class CloudD1Repo {
         JSON.stringify(m.inputCapabilities), JSON.stringify(m.graphics), JSON.stringify(m), tier,
         s.remix_source_digest, receipt?.checkId ?? null, receipt ? "eligible" : "pending", Date.parse(params.nowIso)));
 
+      for (const {profile, checkId} of params.play.devices) {
+        stmts.push(this.db.prepare(`INSERT INTO play_profile_checks
+          (release_id,device_profile,artifact_digest,check_id,eligibility,sort_key,trust_digest)
+          VALUES (?,?,?,?,?,?,?)
+          ON CONFLICT(release_id,device_profile) DO UPDATE SET trust_digest=excluded.trust_digest`)
+          .bind(m.releaseId, profile, m.artifactDigest, checkId, checkId ? "eligible" : "pending",
+            Date.parse(params.nowIso), params.play.trustDigest));
+      }
+
       const {revision, metadataVersion, currentRevision, coverDigest} = params.play.workspace;
       const cover = coverDigest ?? null;
       // Roll back the entire release, including the public pointer, on a lost
@@ -2200,7 +2211,10 @@ export class CloudD1Repo {
         SELECT 'aud_' || lower(hex(randomblob(16))), 'author_unpublish', release_id, ?, ?, 'author',
           'Author unpublished release', ?, ? FROM (${targets})`)
         .bind(author, author, JSON.stringify({ scope }), nowIso, ...args),
-      // Migration 0007 bumps play_catalog_revision on profile and eligibility changes.
+      // The parent withdrawal also fences every child lease on older Workers.
+      this.db.prepare(`UPDATE play_profile_checks SET eligibility='revoked',generation=generation+1,
+        lease_owner=NULL,lease_until=NULL,next_attempt_at=NULL,updated_at=? WHERE release_id IN (${targets})`)
+        .bind(nowIso, ...args),
       this.db.prepare(`UPDATE play_profiles SET eligibility = 'revoked' WHERE release_id IN (${targets})`).bind(...args),
       this.db.prepare(`UPDATE projects SET status = 'unpublished_by_author', updated_at = ?
         WHERE author_id = ? AND latest_release_id IN (${targets})`).bind(nowIso, author, ...args),
