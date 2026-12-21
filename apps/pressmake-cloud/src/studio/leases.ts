@@ -1,6 +1,7 @@
 import { StudioJobSchema, type StudioJob } from "@pressmake/cloud-contract";
-import { atomic, event, id, job, project, record, requireStudio, revision, sql, type StudioContext } from "./core.js";
-import { PlayReleaseIdSchema } from "./wire.js";
+import { atomic, event, id, job, parse, project, record, requireStudio, revision, sql, type StudioContext } from "./core.js";
+import { completion, draftDiff, repairableFailure, type Feedback } from "./messages.js";
+import { CheckTargetSchema, ChecksSchema, DiagnosticSchema, PlayReleaseIdSchema } from "./wire.js";
 import { insertRevision, loadSource, readJson, sealRevision, storeJson, tenant, type StudioSource } from "./sources.js";
 
 export interface StudioLease {
@@ -12,7 +13,7 @@ export interface StudioLease {
 const ttl = 60_000;
 const currentWriter = `EXISTS (SELECT 1 FROM studio_projects p JOIN users u ON u.id=p.owner_id
   WHERE p.project_id=studio_jobs.project_id AND p.owner_id=studio_jobs.user_id AND u.suspended_at IS NULL
-    AND p.current_revision=studio_jobs.base_revision AND p.writer_job_id=studio_jobs.job_id
+    AND p.archived_at IS NULL AND p.current_revision=studio_jobs.base_revision AND p.writer_job_id=studio_jobs.job_id
     AND p.generation=studio_jobs.generation)`;
 export const activeLease = `job_id=? AND user_id=? AND lease_owner=? AND generation=?
   AND status='running' AND cancelled_at IS NULL AND lease_expires_at>? AND ` + currentWriter;
@@ -37,7 +38,7 @@ async function transfer(ctx: StudioContext, j: StudioJob, leaseOwner: string | n
       AND ${eligible} AND ${currentWriter}`, leaseOwner, leaseOwner ? new Date(+now + ttl).toISOString() : null,
       stage, stage, at, j.jobId, ctx.ownerId, j.generation, ...leaseOwner ? [at, at] : [at]),
     sql(ctx, `UPDATE studio_projects SET generation=generation+1 WHERE project_id=? AND owner_id=?
-      AND writer_job_id=? AND generation=? AND current_revision=?`,
+      AND archived_at IS NULL AND writer_job_id=? AND generation=? AND current_revision=?`,
       j.projectId, ctx.ownerId, j.jobId, j.generation, j.baseRevision),
     event(ctx, j.jobId, "stage", {revision: j.baseRevision}));
   const current = await job(ctx, j.jobId);
@@ -70,20 +71,42 @@ export async function heartbeat(ctx: StudioContext, lease: StudioLease, progress
   return leasedJob(ctx, lease);
 }
 
+export async function jobTarget(ctx: StudioContext, j: StudioJob) {
+  if (j.kind !== "check") return null;
+  const cmd = await readJson(ctx, tenant(ctx) + "/cas/" + j.payloadDigest, j.payloadDigest) as {checkTarget?: unknown};
+  return cmd.checkTarget ? parse(CheckTargetSchema, cmd.checkTarget) : null;
+}
+
 export async function restoreInputs(ctx: StudioContext, lease: StudioLease) {
   const j = await leasedJob(ctx, lease);
   const base = await revision(ctx, j.projectId, j.baseRevision);
   const json = (hash: string) => readJson(ctx, tenant(ctx) + "/cas/" + hash, hash);
   const source = await loadSource(ctx, tenant(ctx), base.sourceManifestDigest);
-  const command = await json(j.payloadDigest);
+  let command = await json(j.payloadDigest);
+  if ((command as {change?: {kind?: string}}).change?.kind === "repair") {
+    const pointer = await ctx.objects.get(tenant(ctx) + "/repair/" + j.jobId);
+    requireStudio(pointer?.size === 64);
+    command = await json(id(await pointer.text()));
+  }
   const brief = await json(base.briefDigest);
   const constraints = await json(base.constraintsDigest);
   const checkpoint = j.checkpointDigest ? await json(j.checkpointDigest) : null;
   await leasedJob(ctx, lease);
-  return {base, command, brief, constraints, checkpoint, manifest: source.manifest, async read(path: string) {
-    await leasedJob(ctx, lease);
-    return source.read(path);
-  }};
+  // Tie a decision to the exact immutable checkpoint. Lease recovery can redeliver
+  // it until the first successful save changes the checkpoint hash.
+  const decision = j.kind === "author" && j.checkpointDigest ? await sql(ctx,
+    `SELECT m.body FROM studio_messages m JOIN studio_projects p USING(project_id)
+      WHERE m.project_id=? AND m.job_id=? AND m.dedupe_key=? AND p.owner_id=? AND p.archived_at IS NULL`,
+    j.projectId, j.jobId, j.jobId + ":decision:" + j.checkpointDigest, ctx.ownerId).first<string>("body") : null;
+  return {
+    base, command, brief, constraints, checkpoint, manifest: source.manifest,
+    ...(decision ? {resume: {kind: "decision" as const, answer: decision}} : {}),
+    async read(path: string) {
+      const current = await leasedJob(ctx, lease);
+      requireStudio(!await jobTarget(ctx, current), "PROJECT_FORBIDDEN", 403);
+      return source.read(path);
+    },
+  };
 }
 
 type Outcome =
@@ -91,13 +114,16 @@ type Outcome =
   | {buildId: string; checkId?: string; publishedReleaseId?: string}
   | {errorCode: string};
 
-export async function commit(ctx: StudioContext, lease: StudioLease, outcome: Outcome) {
+export async function commit(ctx: StudioContext, lease: StudioLease, outcome: Outcome & Feedback) {
   const j = await leasedJob(ctx, lease);
   const {projectId, baseRevision, jobId} = j;
   const p = await project(ctx, projectId);
-  const base = await revision(ctx, projectId, baseRevision);
+  const target = await jobTarget(ctx, j);
+  const checkedRevision = target?.targetRevision ?? baseRevision;
+  const base = await revision(ctx, projectId, checkedRevision);
   const failed = "errorCode" in outcome;
   const buildId = "buildId" in outcome ? id(outcome.buildId) : null;
+  requireStudio(!target || failed || target.targetBuildId === buildId, "CHECK_REQUIRED", 403);
   const source = "source" in outcome ? outcome.source : null;
   requireStudio(Number(failed) + Number(!!source) + Number(!!buildId) === 1);
   requireStudio(failed || (j.kind === "author" ? source?.manifest.engine === p.engine : buildId));
@@ -109,13 +135,29 @@ export async function commit(ctx: StudioContext, lease: StudioLease, outcome: Ou
     && !!releaseId === (j.kind === "publish")), "CHECK_REQUIRED", 403);
   const sealed = source ? await sealRevision(ctx, source) : null;
   const details = {...buildId ? {buildId} : {}, ...failed ? {errorCode: id(outcome.errorCode)} : {}};
-  const checkpoint = buildId || failed ? await storeJson(ctx, {...details, checkId, releaseId}) : null;
+  const feedback: Feedback = {
+    ...(outcome.diagnostic !== undefined ? {diagnostic: parse(DiagnosticSchema, outcome.diagnostic)} : {}),
+    ...(outcome.checks !== undefined ? {checks: parse(ChecksSchema, outcome.checks)} : {}),
+  };
+  requireStudio(!feedback.diagnostic || failed);
+  for (const check of feedback.checks ?? []) {
+    if (check.result !== "passed") continue;
+    // Progress metadata cannot promote an unverified build or claim startup success.
+    requireStudio(buildId && await sql(ctx, `SELECT 1 FROM studio_checks c JOIN studio_builds b USING(build_id,artifact_digest)
+      WHERE b.build_id=? AND b.project_id=? AND b.revision=? AND b.status='verified'
+        AND c.purpose=? AND c.device_profile=? AND c.result='passed' AND c.authority='trusted_checker'
+        AND c.policy_version=b.policy_version AND julianday(c.expires_at)>julianday(?) LIMIT 1`,
+      buildId, projectId, checkedRevision, check.purpose, check.profile, ctx.now().toISOString()).first(), "CHECK_REQUIRED", 403);
+  }
+  const diagnosticId = repairableFailure(feedback) ? jobId : undefined;
+  const checkpoint = buildId || failed ? await storeJson(ctx, {...details, checkId, releaseId,
+    ...(target ? {checkedRevision} : {}), ...feedback}) : null;
   const now = ctx.now().toISOString();
   const next = sealed ? p.revisionCount + 1 : baseRevision;
   const status = failed ? "failed" : "succeeded";
   // Neither a preview nor a bare build can complete a verification or publication job.
   const checked = checkId ? ` AND b.kind='formal' AND b.status='verified' AND c.check_id=?
-    AND c.policy_version=b.policy_version AND c.result='passed' AND c.authority='trusted_checker'
+    AND c.purpose='boot' AND c.policy_version=b.policy_version AND c.result='passed' AND c.authority='trusted_checker'
     AND julianday(c.expires_at)>julianday(?)` : "";
   const published = releaseId ? ` AND c.purpose='boot' AND r.release_id=? AND r.author_id=studio_jobs.user_id
     AND r.studio_check_id=c.check_id AND r.status='active' AND r.artifact_digest_hex=b.artifact_digest
@@ -123,20 +165,23 @@ export async function commit(ctx: StudioContext, lease: StudioLease, outcome: Ou
   const receipt = buildId ? ` AND EXISTS (SELECT 1 FROM studio_builds b
     ${checkId ? "JOIN studio_checks c USING(build_id,artifact_digest)" : ""}
     ${releaseId ? "JOIN releases r ON r.studio_build_id=b.build_id" : ""}
-    WHERE b.build_id=? AND b.project_id=studio_jobs.project_id AND b.revision=studio_jobs.base_revision
+    WHERE b.build_id=? AND b.project_id=studio_jobs.project_id AND b.revision=?
     AND b.source_manifest_digest=? AND b.status<>'rejected' ${checked} ${published})` : "";
   await atomic(ctx, "STALE_LEASE",
     sql(ctx, `UPDATE studio_jobs SET stage=?,status=?,checkpoint_digest=?,lease_owner=NULL,lease_expires_at=NULL WHERE ` + activeLease + receipt,
       status, status, checkpoint, ...leaseArgs(ctx, lease),
-      ...(buildId ? [buildId, base.sourceManifestDigest] : []),
+      ...(buildId ? [buildId, checkedRevision, base.sourceManifestDigest] : []),
       ...(checkId ? [checkId, now] : []), ...(releaseId ? [releaseId] : [])),
     ...sealed ? [insertRevision(ctx, {...base, jobId, revision: next, parentRevision: baseRevision,
       ...sealed, createdAt: now})] : [],
-    sql(ctx, `UPDATE studio_projects SET current_revision=?,revision_count=?,best_revision=CASE WHEN ?=1
-      THEN ? ELSE best_revision END,writer_job_id=NULL,updated_at=? WHERE project_id=? AND owner_id=?
-      AND writer_job_id=? AND generation=? AND current_revision=? AND revision_count=?`,
-      next, sealed ? next : p.revisionCount, sealed && "keep" in outcome && outcome.keep ? 1 : 0, next,
+    sql(ctx, `UPDATE studio_projects SET ${sealed ? "current_revision=?,revision_count=?,best_revision=?," : ""}
+      writer_job_id=NULL,updated_at=? WHERE project_id=? AND owner_id=?
+      AND archived_at IS NULL AND writer_job_id=? AND generation=? AND current_revision=? AND revision_count=?`,
+      ...(sealed ? [next, next, "keep" in outcome && outcome.keep ? next : p.bestRevision] : []),
       now, projectId, ctx.ownerId, jobId, lease.generation, baseRevision, p.revisionCount),
-    event(ctx, jobId, "terminal", {revision: next, ...details}));
+    ...(source ? [draftDiff(ctx, projectId, jobId, baseRevision, next,
+      (await loadSource(ctx, tenant(ctx), base.sourceManifestDigest)).manifest, source.manifest)] : []),
+    completion(ctx, projectId, jobId, target ? checkedRevision : next, feedback, details.errorCode, diagnosticId),
+    event(ctx, jobId, "terminal", {revision: target ? checkedRevision : next, ...details}));
   return job(ctx, jobId);
 }

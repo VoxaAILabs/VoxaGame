@@ -3,7 +3,7 @@ import { bytesToBase64Url, sha256Hex } from "../auth/pkce.js";
 import type { CloudWorkerEnv } from "../env.js";
 import { appendTrustedCheck, build, validateManagedPublish } from "./builds.js";
 import { encode, parse, requireStudio, sql, type StudioContext } from "./core.js";
-import { leasedJob, type StudioLease } from "./leases.js";
+import { jobTarget, leasedJob, type StudioLease } from "./leases.js";
 import { readJson, storeJson, tenant } from "./sources.js";
 
 function decode(encoded: string) {
@@ -60,10 +60,11 @@ export async function recordReceipt(
   const j = await leasedJob(ctx, lease);
   const c = parse(StudioCheckSchema, (value as { check?: unknown })?.check);
   const b = await build(ctx, c.buildId);
+  const target = await jobTarget(ctx, j);
   requireStudio(
     ["build", "check"].includes(j.kind) &&
       j.projectId === b.projectId &&
-      j.baseRevision === b.revision &&
+      (target ? target.targetRevision === b.revision && target.targetBuildId === b.buildId : j.baseRevision === b.revision) &&
       c.challengeDigest === (await sha256Hex(challenge)) &&
       (await verifyReceipt(value, env, b)),
     "CHECK_REQUIRED",
@@ -87,7 +88,8 @@ export async function latestReceipt(
     ctx,
     `SELECT check_id,receipt_digest FROM studio_checks WHERE build_id=? AND purpose=? AND (? IS NULL OR check_id=?)
     AND result='passed' AND checker_id=? AND policy_version=? AND julianday(expires_at)>julianday(?)
-    ORDER BY checked_at DESC LIMIT 1`,
+    AND julianday(checked_at)<=julianday(?) AND artifact_digest=? AND authority='trusted_checker'
+    ORDER BY checked_at DESC, rowid DESC LIMIT 1`,
     b.buildId,
     purpose,
     checkId ?? null,
@@ -95,6 +97,8 @@ export async function latestReceipt(
     env.STUDIO_CHECKER_ID ?? "",
     env.STUDIO_POLICY_VERSION ?? "",
     ctx.now().toISOString(),
+    ctx.now().toISOString(),
+    b.artifactDigest,
   ).first<{ check_id: string; receipt_digest: string }>();
   if (!row) return null;
   const key = await ctx.objects.get(tenant(ctx) + "/receipt/" + row.check_id);
@@ -102,7 +106,7 @@ export async function latestReceipt(
   const hash = await key.text();
   const signed = (await readJson(ctx, tenant(ctx) + "/cas/" + hash, hash)) as { check: StudioCheck };
   requireStudio(
-    signed.check.receiptDigest === row.receipt_digest &&
+    signed?.check?.receiptDigest === row.receipt_digest &&
       signed.check.checkId === row.check_id &&
       signed.check.purpose === purpose &&
       (await verifyReceipt(signed, env, b)),

@@ -295,6 +295,7 @@ export interface StudioBinding {
 }
 
 export interface ManagedProfile {
+  workspace: {revision: number; metadataVersion?: number; currentRevision?: number; coverDigest?: string | null};
   manifest: import("@pressmake/cloud-contract").PlayManifest;
   manifestDigest: string;
   receipt: import("@pressmake/cloud-contract").StudioCheck | null;
@@ -1342,7 +1343,10 @@ export class CloudD1Repo {
              cover_uploaded, client_ip_hash, quota_window_day, quota_reserved,
              expires_at, created_at${params.managed ? ", studio_build_id, studio_check_id, remix_source_digest, remix_license_version" : ""}
            ) SELECT ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1, ?, ?${params.managed ? ", ?, ?, ?, ?" : ""}
-           WHERE ${counters.map(() => canReserveCounter).join(" AND ")}
+           WHERE ${params.managed ? `EXISTS (
+             SELECT 1 FROM studio_projects p JOIN studio_builds b USING(project_id)
+             WHERE p.owner_id=? AND p.project_id=? AND p.archived_at IS NULL AND b.build_id=?
+           ) AND` : ""} ${counters.map(() => canReserveCounter).join(" AND ")}
              AND (SELECT COUNT(*) FROM releases WHERE author_id = ? AND status IN ('active', 'hidden_under_review'))
                  + (SELECT COUNT(*) FROM publish_sessions WHERE user_id = ? AND status = 'open' AND expires_at > ?) < ?
              AND (SELECT COALESCE(SUM(total_bytes + cover_bytes), 0) FROM releases
@@ -1386,7 +1390,8 @@ export class CloudD1Repo {
           params.expiresAt,
           params.nowIso,
           ...params.managed ? [params.managed.buildId, params.managed.checkId,
-            params.managed.sourceDigest, params.managed.license] : [],
+            params.managed.sourceDigest, params.managed.license,
+            params.userId, params.projectKey ?? null, params.managed.buildId] : [],
           ...counters.flatMap(([scope, metric, delta, limit]) => [scope, metric, params.quotaWindowDay, limit - delta]),
           params.userId, params.userId, params.nowIso, q.activeReleasesPerAccount,
           params.userId, params.userId, params.nowIso, q.totalStorageBytesPerAccount - bytes,
@@ -1916,6 +1921,43 @@ export class CloudD1Repo {
         m.contractVersion, m.viewportMode, receipt?.deviceProfile ?? "desktop_pointer",
         JSON.stringify(m.inputCapabilities), JSON.stringify(m.graphics), JSON.stringify(m), tier,
         s.remix_source_digest, receipt?.checkId ?? null, receipt ? "eligible" : "pending", Date.parse(params.nowIso)));
+
+      const {revision, metadataVersion, currentRevision, coverDigest} = params.play.workspace;
+      const cover = coverDigest ?? null;
+      // Roll back the entire release, including the public pointer, on a lost
+      // workspace race. An assertion after batch() would be too late.
+      stmts.push(
+        this.db.prepare(`UPDATE studio_projects SET
+            metadata_version=metadata_version+CASE WHEN ? IS NOT NULL AND cover_blob_digest IS NOT ? THEN 1 ELSE 0 END,
+            cover_blob_digest=COALESCE(?,cover_blob_digest),updated_at=?
+          WHERE project_id=? AND owner_id=? AND archived_at IS NULL
+            AND (? IS NULL OR metadata_version=?) AND (? IS NULL OR current_revision=?)
+            AND EXISTS (SELECT 1 FROM users WHERE id=owner_id AND suspended_at IS NULL)
+            AND EXISTS (SELECT 1 FROM studio_builds b JOIN studio_checks c USING(build_id,artifact_digest)
+              WHERE b.project_id=studio_projects.project_id AND b.build_id=? AND b.revision=?
+              AND b.status='verified' AND b.kind='formal' AND b.artifact_digest=? AND c.check_id=?
+              AND c.purpose='boot' AND c.policy_version=b.policy_version AND c.result='passed'
+              AND julianday(c.expires_at)>julianday(?))
+            AND (source_release_id IS NULL OR EXISTS (
+              SELECT 1 FROM releases src JOIN users u ON u.id=src.author_id AND u.suspended_at IS NULL
+              LEFT JOIN projects parent ON parent.author_id=src.author_id AND parent.project_key=src.project_key
+              JOIN play_profiles f ON f.release_id=src.release_id AND f.artifact_digest=src.artifact_digest_hex
+                AND f.remix_source_digest=src.remix_source_digest
+              JOIN studio_builds sb ON sb.build_id=src.studio_build_id AND sb.status='verified' AND sb.kind='formal'
+                AND sb.artifact_digest=src.artifact_digest_hex
+              WHERE (parent.project_id IS NULL OR (parent.status='active' AND parent.visibility='public'))
+              AND src.release_id=studio_projects.source_release_id AND src.status='active' AND src.assets_purged=0
+              AND src.visibility='public' AND src.allow_remix=1 AND f.eligibility NOT IN ('rejected','revoked')
+              AND src.remix_source_digest=studio_projects.source_manifest_digest
+              AND src.remix_license_version=studio_projects.source_license_version))`).bind(
+          cover, cover, cover, params.nowIso, s.project_key, s.user_id, metadataVersion ?? null, metadataVersion ?? null,
+          currentRevision ?? null, currentRevision ?? null, s.studio_build_id, revision, s.artifact_digest_hex,
+          s.studio_check_id, params.nowIso),
+        this.db.prepare("SELECT CASE WHEN changes() <> 1 THEN abs(-9223372036854775808) END AS asserted"),
+        this.db.prepare(`INSERT INTO studio_messages(project_id,revision,kind,body,meta_json,dedupe_key,created_at)
+          VALUES (?,?,'publish','Published.',?,?,?)`).bind(s.project_key, revision,
+          JSON.stringify({v: 1, key: "release.published", releaseId: s.release_id}), "release:" + s.release_id, params.nowIso),
+      );
     }
     stmts.push(
       this.db
@@ -1929,6 +1971,9 @@ export class CloudD1Repo {
       await this.db.batch(stmts);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (params.play && /integer overflow|Invalid managed publish binding/i.test(msg)) {
+        throw new PublishCommitConflictError("REVISION_CONFLICT", "Studio project or verification changed during publish");
+      }
       if (msg.includes("Remix source is no longer available for remixing")) {
         throw new PublishCommitConflictError("REMIX_NOT_ALLOWED", "The source release is no longer available for remixing");
       }

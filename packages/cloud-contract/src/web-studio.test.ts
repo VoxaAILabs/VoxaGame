@@ -9,7 +9,8 @@ import {
   PlayFeedPageSchema, PlayMountConfigSchema, PlayObservationBatchSchema,
   SourceManifestSchema, StudioCheckSchema, StudioPreviewGrantSchema, StudioBuildSchema, StudioForkRequestSchema,
   StudioForkResponseSchema, StudioAccountSchema, StudioJobSchema, StudioLedgerEntrySchema, StudioOperationSchema,
-  StudioProjectSchema, StudioRevisionSchema,
+  StudioProjectSchema, StudioRevisionSchema, parseCreatePath, validateEditableTitle, MessageMetaSchema,
+  PublishSchema, EnvelopeSchema, DiagnosticSchema, CheckResultSchema, MeSchema, PatchSchema,
 } from "./index.js";
 
 const digest = "a".repeat(64);
@@ -202,4 +203,35 @@ it("preserves the reservation while usage is unknown and requires a settlement r
   expect(StudioLedgerEntrySchema.parse({ eventKey: "reserve1", operationId: operation.operationId,
     accountId: operation.accountId, kind: "reserve", availableDelta: -2, reservedDelta: 2,
     createdAt: "2026-12-20T00:00:00Z" }).reservedDelta).toBe(account.reserved);
+});
+
+it("shares exactly the create and private mount paths with the client", () => {
+  expect(parseCreatePath("/create")).toEqual({kind: "create"});
+  expect(parseCreatePath("/create/project_12-3")).toEqual({kind: "project", projectId: "project_12-3"});
+  expect(parseCreatePath("/create/preview/mount_1/2")).toEqual({kind: "preview", mountId: "mount_1", generation: 2});
+  for (const suffix of ["/", "/preview", "/preview/mount_1", "/preview/a/0", "/preview/a/01", "/preview/a/1/",
+    "/preview/a/9007199254740992", "/a/b", "/a%2Fb", "/a%5Cb", "/a\u0000b", "/../", "/a?b", "/%70review"])
+    expect(parseCreatePath("/create" + suffix)).toBeNull();
+});
+
+it("checks editable titles and rejects untrusted workspace fields", () => {
+  expect(validateEditableTitle("  Game  ")).toEqual({ok: true, title: "Game"});
+  expect(validateEditableTitle("x".repeat(80)).ok).toBe(true);
+  for (const title of [" ", "x".repeat(81), "a\nb", "a\x7fb", "a\ud800", "ghp_" + "A".repeat(36)])
+    expect(validateEditableTitle(title).ok, title).toBe(false);
+  expect(PatchSchema.safeParse({op: "opened", ownerId: "user1"}).success).toBe(false);
+  const publish = {revision: 1, commandId: "pub", title: "Game", ifMetadataVersion: 0, expectedLatestReleaseId: null};
+  expect(PublishSchema.parse(publish)).toEqual(publish);
+  expect(PublishSchema.safeParse({...publish, checkId: "spoof"}).success).toBe(false);
+  expect(EnvelopeSchema(MeSchema).safeParse({ok: true,
+    data: {authenticated: false, balances: [], user: null, loginUrl: "//bad.example"}}).success).toBe(false);
+  for (const extra of [{v: 2}, {raw: "log"}, {args: {url: "https://host"}}, {files: [{path: "../x", op: "add"}]},
+    {files: Array(13).fill({path: "src/game.ts", op: "edit"})}, {error: {code: "BAD", repairable: false, token: true}}])
+    expect(MessageMetaSchema.safeParse({v: 1, ...extra}).success).toBe(false);
+  const issue = {file: "src/main.ts", line: 1, col: 1, code: "TS2339", message: "Unknown property."};
+  expect(DiagnosticSchema.safeParse({kind: "tsc", diagnostics: [issue]}).success).toBe(true);
+  for (const change of [{line: 0}, {file: "../x.ts"}, {message: "https://secret"}, {stack: "hidden"}])
+    expect(DiagnosticSchema.safeParse({kind: "tsc", diagnostics: [{...issue, ...change}]}).success).toBe(false);
+  expect(CheckResultSchema.safeParse({purpose: "boot", profile: "desktop_pointer",
+    result: "failed", reason: "private log"}).success).toBe(false);
 });

@@ -28,13 +28,14 @@ function seed() {
   `);
 }
 
-it("applies all seven migrations and adds exactly twelve indexed tables", () => {
+it("applies all eight migrations including the workspace message index", () => {
   const db = h.db.sqlite;
-  expect(h.db.appliedMigrations).toHaveLength(7);
-  expect(h.db.appliedMigrations.at(-1)).toBe("0007_studio_and_play.sql");
-  expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(32);
+  expect(h.db.appliedMigrations).toHaveLength(8);
+  expect(h.db.appliedMigrations.at(-1)).toBe("0008_studio_project_workspace.sql");
+  expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(33);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   for (const [name, columns] of [
+    ["studio_messages_page", ["project_id", "message_id"]],
     ["studio_job_claim", ["status", "claimable_at", "job_id"]],
     ["play_candidates", ["eligibility", "device_profile", "sort_key", "release_id"]],
   ] as const) {
