@@ -463,6 +463,58 @@ it("never polls renewal ahead of a delayed, queued or running author", async () 
   } finally { h.close(); }
 });
 
+it("keeps slow checks fenced through multiple renewals and preserves the final timeout", async () => {
+  const { h, runtime, send } = await expiringRelease();
+  try {
+    await due(h);
+    const db = h.db.sqlite;
+    const initial = db.prepare("SELECT * FROM studio_checks ORDER BY rowid").all();
+    const beats: string[] = [];
+    const http = new ControlHttp(portal, token, async (url, init) => {
+      const response = await send(url, init);
+      if (String(url).endsWith("/heartbeatRenewal")) beats.push(JSON.parse(String(init!.body)).leaseUntil);
+      return response;
+    });
+    const check = async () => {
+      for (let i = 0; i < 3; i++) {
+        h.clock.advanceSeconds(241);
+        await vi.advanceTimersByTimeAsync(241_000);
+        await vi.waitFor(() => expect(beats).toHaveLength(i + 1));
+      }
+      throw Error("TIMEOUT_CONTAINER");
+    };
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    expect(await runNext({ ...runtime, http, check }, signal)).toBe(true);
+    expect(new Set(beats).size).toBe(3);
+    expect(db.prepare("SELECT last_renewal_error FROM play_profile_checks WHERE renewal_attempts=1").all())
+      .toEqual([{last_renewal_error: "TIMEOUT_CONTAINER"}]);
+    expect(db.prepare("SELECT * FROM studio_checks ORDER BY rowid").all()).toEqual(initial);
+  } finally { vi.useRealTimers(); h.close(); }
+});
+
+it("aborts an in-flight check without completing a lost renewal lease", async () => {
+  const { h, runtime, send } = await expiringRelease();
+  try {
+    await due(h);
+    const calls: string[] = [];
+    const http = new ControlHttp(portal, token, async (url, init) => {
+      const action = String(url).split("/").at(-1)!;
+      calls.push(action);
+      if (action === "heartbeatRenewal") throw Error("STALE_LEASE");
+      return send(url, init);
+    });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const check: NonNullable<Runtime["check"]> = async (_, active) => {
+      await vi.advanceTimersByTimeAsync(241_000);
+      active.throwIfAborted();
+      throw Error("expected cancellation");
+    };
+    await expect(runNext({ ...runtime, http, check }, signal)).rejects.toThrow("STALE_LEASE");
+    expect(calls).toContain("heartbeatRenewal");
+    expect(calls).not.toContain("completeRenewal");
+  } finally { vi.useRealTimers(); h.close(); }
+});
+
 it("reports corrupt artifact reads and missing sandbox evidence without issuing a renewal", async () => {
   const { h, runtime, send } = await expiringRelease();
   try {

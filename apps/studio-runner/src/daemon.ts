@@ -19,7 +19,7 @@ import { verifyAndSealOutputDirectory } from "./build/isolation.js";
 import { ControlHttp, HttpAuthorControl, type PulledJob } from "./control-http.js";
 import { BuildDiagnosticsError, RepairExhausted, type IsolatedLauncher } from "./launcher.js";
 import { verifyDiagnostics } from "./build/diagnostics.js";
-import { CheckFailureSchema, checkFailure, sealedArtifact, type CheckFailure, type CheckProfile, type CheckSummary } from "./check/contract.js";
+import { CheckFailureSchema, checkFailure, checkRejection, sealedArtifact, type CheckFailure, type CheckProfile, type CheckSummary } from "./check/contract.js";
 import type { SignedStudioCheck } from "./check/index.js";
 
 type Bundle = Awaited<ReturnType<typeof compile>>;
@@ -123,7 +123,8 @@ function matches(input: CheckRequest, signed: SignedStudioCheck, checker: Runtim
 // This path has no author control, provider, compiler, or billing methods.
 async function renew(control: PlayRenewalSupervisor, claim: PlayRenewalClaim, run: Checker,
   checker: Runtime["checker"], version: string, signal: AbortSignal): Promise<CompleteRenewal> {
-  const { lease, build, play, targetBuildId, targetRevision, purpose, challenge } = claim;
+  const { build, play, targetBuildId, targetRevision, purpose, challenge } = claim;
+  let lease = claim.lease;
   const profile = lease.deviceProfile;
   // The current checker has no Featured policy. Never substitute a weaker probe.
   if (purpose !== "play" || profile === "touch_landscape") return { lease, errorCode: "UNSUPPORTED_INPUT_PATH" };
@@ -132,6 +133,7 @@ async function renew(control: PlayRenewalSupervisor, claim: PlayRenewalClaim, ru
       !StudioCheckTargetSchema.safeParse({ build, play, targetBuildId, targetRevision }).success ||
       sha256Hex(JSON.stringify(play)) !== claim.manifestDigest)
     return { lease, errorCode: "CHECK_BINDING_MISMATCH" };
+  const lost = new AbortController();
   const dir = await mkdtemp(join(tmpdir(), "voxa-renew-" + profile + "-"));
   try {
     const read = (digest: string) => control.readRenewalArtifact({ lease, digest });
@@ -139,7 +141,29 @@ async function renew(control: PlayRenewalSupervisor, claim: PlayRenewalClaim, ru
     if (!play.files.some(f => f.digest === play.splash.poster.digest)) await read(play.splash.poster.digest);
     const input = { dir, jobId: lease.renewalKey, build, play, purpose, profile, challenge } as const;
     signal.throwIfAborted();
-    const result = await run(input, signal);
+    // A full SwiftShader check can span multiple ten-minute leases. Never
+    // race completion against a pending extension or accept a lost fence.
+    let heartbeat: Promise<void> | undefined;
+    const timer = setInterval(() => {
+      if (heartbeat || lost.signal.aborted) return;
+      heartbeat = control.heartbeatRenewal(lease)
+        .then(next => {
+          if (digest({ ...next, leaseUntil: lease.leaseUntil }) !== digest(lease) ||
+              Date.parse(next.leaseUntil) <= Date.parse(lease.leaseUntil)) throw Error("STALE_LEASE");
+          lease = next;
+        })
+        .catch(error => lost.abort(error))
+        .finally(() => { heartbeat = undefined; });
+    }, 4 * 60_000);
+    const checking = AbortSignal.any([signal, lost.signal]);
+    let result;
+    try {
+      result = await run(input, checking);
+    } finally {
+      clearInterval(timer);
+      await heartbeat;
+      checking.throwIfAborted();
+    }
     if (!result || "result" in result) {
       const failure = CheckFailureSchema.safeParse(result);
       return { lease, errorCode: failure.success && failure.data.purpose === purpose && failure.data.profile === profile
@@ -148,6 +172,11 @@ async function renew(control: PlayRenewalSupervisor, claim: PlayRenewalClaim, ru
     if (!matches(input, result, checker) || !["passed", "failed"].includes(result.check.result))
       return { lease, errorCode: "CHECK_BINDING_MISMATCH" };
     return { lease, signed: result };
+  } catch (error) {
+    signal.throwIfAborted();
+    const code = error instanceof Error ? error.message : "";
+    if (lost.signal.aborted || code === "STALE_LEASE") throw error;
+    return { lease, errorCode: code === "ARTIFACT_MISMATCH" ? code : checkRejection("unverifiable", code).reason };
   } finally {
     await rm(dir, { force: true, recursive: true });
   }
@@ -161,12 +190,7 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
     const control = runtime.http.renewals(parent);
     const claim = await control.claimRenewal({});
     if (!claim) return false;
-    const outcome = await renew(control, claim, runtime.check, runtime.checker, runtime.version, parent)
-      .catch((error: unknown) => ({
-        lease: claim.lease,
-        errorCode: error instanceof Error && ["ARTIFACT_MISMATCH", "INVALID_OUTPUT", "ISOLATION_UNAVAILABLE"].includes(error.message)
-          ? error.message : "EXECUTION_UNAVAILABLE",
-      }));
+    const outcome = await renew(control, claim, runtime.check, runtime.checker, runtime.version, parent);
     parent.throwIfAborted();
     // A lost completion reply is ambiguous. Never follow it with a retry verdict.
     await control.completeRenewal(outcome);
@@ -342,13 +366,13 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
       const result = await runtime.check(input, signal).catch(error => {
         signal.throwIfAborted();
         if (purpose === "boot") throw error;
-        return null;
+        return checkFailure(purpose, checkRejection("unverifiable", error instanceof Error ? error.message : ""), profile);
       });
       signal.throwIfAborted();
       if (!result || "result" in result || result.check.result !== "passed" || !matches(input, result, runtime.checker)) {
         const failure = CheckFailureSchema.safeParse(result);
         checks.push(checkFailure(purpose, failure.success && failure.data.purpose === purpose && failure.data.profile === profile
-          ? failure.data : { result: "unverifiable", reason: "EXECUTION_UNAVAILABLE" }, profile));
+          ? failure.data : { result: "unverifiable", reason: result ? "CHECK_BINDING_MISMATCH" : "EXECUTION_UNAVAILABLE" }, profile));
         if (purpose === "boot") break;
         continue;
       }
@@ -358,7 +382,7 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
         // An explicit rejection is local to this device. Propagate stale
         // leases, cancellations and ambiguous transport failures.
         if (purpose !== "play" || !(error instanceof Error) || error.message !== "CHECK_REQUIRED") throw error;
-        checks.push(checkFailure(purpose, { result: "unverifiable", reason: "EXECUTION_UNAVAILABLE" }, profile));
+        checks.push(checkFailure(purpose, { result: "unverifiable", reason: "CHECK_REQUIRED" }, profile));
         continue;
       }
       checks.push({ purpose, profile, result: "passed", reason: null });

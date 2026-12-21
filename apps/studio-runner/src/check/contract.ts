@@ -25,6 +25,7 @@ const failed = {
     "INVALID_HELLO", "MISSING_IFRAME", "TIMEOUT_READY", "TIMEOUT_FIRST_FRAME", "TIMEOUT_INPUT_READY",
     "TIMEOUT_STARTED", "TIMEOUT_AUDIO_STATE", "TIMEOUT_PAUSED", "TIMEOUT_SNAPSHOT", "TIMEOUT_RESUMED",
     "TIMEOUT_DISPOSED", "TIMEOUT",
+    "TIMEOUT_TRANSITION", "TIMEOUT_START", "TIMEOUT_SET_MUTED", "TIMEOUT_PAUSE", "TIMEOUT_RESUME", "TIMEOUT_TEARDOWN",
   ]),
 };
 const unverifiable = {
@@ -32,16 +33,15 @@ const unverifiable = {
   reason: z.enum([
     "TIMEOUT_HELLO", "UNSUPPORTED_INPUT_PATH", "UNMATCHED_CONTROL", "MISSING_SIMULATION_CLOCK",
     "BROWSER_SANDBOX_INACTIVE", "EXECUTION_UNAVAILABLE", "ISOLATION_UNAVAILABLE",
-    "TIMEOUT",
+    "TIMEOUT", "TIMEOUT_CONTAINER", "TIMEOUT_CAPTURE", "TIMEOUT_ASSETS", "TIMEOUT_LAUNCH", "TIMEOUT_BROWSER",
+    "BROWSER_CLOSED", "OOM", "CRASH", "INVALID_OUTPUT", "INVALID_SUPERVISOR_PROOF",
+    "CHECK_BINDING_MISMATCH", "CHECK_INPUT_MISMATCH", "CHECK_REQUEST_MISMATCH", "CHECK_REQUIRED",
   ]),
 };
 const rejection = z.discriminatedUnion("result", [z.object(failed).strict(), z.object(unverifiable).strict()]);
 export type CheckRejection = z.infer<typeof rejection>;
 
 export function checkRejection(result: CheckRejection["result"], reason: string): CheckRejection {
-  // The Worker distinguishes missing acknowledgements from a command-send deadline.
-  if (result === "failed" && /^TIMEOUT_(START|SET_MUTED|PAUSE|RESUME|TEARDOWN)$/.test(reason))
-    return { result, reason: "TIMEOUT" };
   const parsed = rejection.safeParse({ result, reason });
   return parsed.success ? parsed.data : { result: "unverifiable", reason: "EXECUTION_UNAVAILABLE" };
 }

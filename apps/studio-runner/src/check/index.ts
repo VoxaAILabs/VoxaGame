@@ -62,7 +62,7 @@ export async function runCheck(request: LaunchRequest, options?: CheckOptions,
     signal.throwIfAborted();
     if (error instanceof ProbeFailure) return checkRejection("failed", error.message);
     if (error instanceof Unverifiable) return checkRejection("unverifiable", error.message);
-    if (error instanceof Error && ["ISOLATION_UNAVAILABLE", "OOM", "TIMEOUT", "CRASH", "INVALID_OUTPUT"].includes(error.message)) {
+    if (error instanceof Error && ["ISOLATION_UNAVAILABLE", "OOM", "TIMEOUT", "TIMEOUT_CONTAINER", "CRASH", "INVALID_OUTPUT"].includes(error.message)) {
       return checkRejection("unverifiable", error.message);
     }
     throw error;

@@ -1,5 +1,5 @@
 import {
-  CompleteRenewalSchema, PlayManifestSchema, PlayRenewalClaimSchema, ReadRenewalArtifactSchema, StudioBuildSchema,
+  PlayRenewalLeaseSchema, CompleteRenewalSchema, PlayManifestSchema, PlayRenewalClaimSchema, ReadRenewalArtifactSchema, StudioBuildSchema,
   type PlayRenewalLease, type PlayRenewalResult,
 } from "@pressmake/cloud-contract";
 import { generateOpaqueId, sha256Hex } from "../auth/pkce.js";
@@ -199,6 +199,20 @@ export async function claimRenewal(req: FeatureServices, env: CloudWorkerEnv) {
     await retry(req, fence, row.renewal_attempts, "ARTIFACT_UNAVAILABLE");
     throw error;
   }
+}
+
+// Renew only a live lease on the same published graph. The challenge binds
+// its generation, owner and renewal key, independent of the rotating expiry.
+export async function heartbeatRenewal(req: FeatureServices, env: CloudWorkerEnv, body: unknown) {
+  const lease = parse(PlayRenewalLeaseSchema, body);
+  const {ctx, row} = await target(req, env, lease, lease.renewalKey);
+  const now = ctx.now();
+  const leaseUntil = new Date(+now + 10 * MINUTE).toISOString();
+  const changed = await ctx.repository.prepare(`UPDATE play_profile_checks SET lease_until=?,updated_at=?
+    WHERE ${FENCE} AND artifact_digest=? AND check_id IS ?`)
+    .bind(leaseUntil, now.toISOString(), ...fenceArgs(lease), now.toISOString(), row.artifact_digest, row.check_id).run();
+  requireStudio(changed.meta.changes, "STALE_LEASE", 409);
+  return { ...lease, leaseUntil };
 }
 
 export async function readRenewalArtifact(req: FeatureServices, env: CloudWorkerEnv, body: unknown): Promise<Response> {

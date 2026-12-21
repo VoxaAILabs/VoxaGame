@@ -1,6 +1,7 @@
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
   CompleteRenewalSchema,
+  PlayRenewalLeaseSchema,
   PlayRenewalClaimSchema,
   ReadRenewalArtifactSchema,
   type PlayRenewalSupervisor,
@@ -101,6 +102,8 @@ export class ControlHttp {
   renewals(signal: AbortSignal): PlayRenewalSupervisor {
     return {
       claimRenewal: async () => PlayRenewalClaimSchema.nullable().parse(await this.call("claimRenewal", {}, signal)),
+      heartbeatRenewal: async lease =>
+        PlayRenewalLeaseSchema.parse(await this.call("heartbeatRenewal", PlayRenewalLeaseSchema.parse(lease), signal)),
       readRenewalArtifact: async input => {
         const bytes = await this.call<Uint8Array>("readRenewalArtifact", ReadRenewalArtifactSchema.parse(input), signal);
         if (sha256Hex(bytes) !== input.digest) throw Error("ARTIFACT_MISMATCH");

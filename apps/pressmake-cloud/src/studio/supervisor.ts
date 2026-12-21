@@ -57,7 +57,7 @@ import { draftDiff } from "./messages.js";
 import { ChecksSchema, DiagnosticSchema } from "./wire.js";
 import { build, buildFileKey, sealBuild, sealedPlay } from "./builds.js";
 import { reviewAction, reviewInput } from "./review.js";
-import { claimRenewal, readRenewalArtifact, completeRenewal, renewalDue } from "../play/renewal.js";
+import { claimRenewal, heartbeatRenewal, readRenewalArtifact, completeRenewal, renewalDue } from "../play/renewal.js";
 import { recordReceipt } from "./receipts.js";
 
 type Body = Record<string, unknown>;
@@ -300,6 +300,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
       requireStudio(!Object.keys(body).length);
       return claimRenewal(req, env);
     }
+    if (action === "heartbeatRenewal") return heartbeatRenewal(req, env, body);
     if (action === "readRenewalArtifact") return readRenewalArtifact(req, env, body);
     if (action === "completeRenewal") return completeRenewal(req, env, body);
   }
