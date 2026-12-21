@@ -1,12 +1,19 @@
-import { StudioBuildSchema, type StudioBuild } from "@pressmake/cloud-contract";
+import { z } from "zod";
+import { buildVisualCriticContext } from "@pressmake/core/authoring";
+import { FRAME_PHASES, StudioBuildSchema, BlindVerdictSchema, FrameSetSchema, FRAME_LIMIT,
+  type DeviceFrame, type BlindVerdict, type StudioBuild } from "@pressmake/cloud-contract";
 import { analyzePngVisualMetrics, computeViewportFrameMotionStats } from "@pressmake/playtest/kernel";
 import { ActionEvidenceSchema, RuntimeEnvironmentInfoSchema, type ActionEvidence, type VisualCriticVerdict } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
+import { digest, type PlaytestTool } from "./tools.js";
+import { randomInt } from "node:crypto";
+import { prepareText } from "./providers.js";
+import { textCapabilities, type CloudRouter, type Operation } from "./router.js";
+import type { AuthorPolicy } from "./control.js";
 import { StudioDiagnosticReceiptSchema, StudioFrameCaptureSchema,
   type StudioDiagnosticReceipt, type StudioFrameCapture } from "@pressmake/protocol/studio";
 import { assessRefinementPerformance, matchedActionFrames, shouldAdoptRefinedCandidate,
   type CandidateAdoptionHardGates } from "@pressmake/studio-host/studio";
-import { digest, type PlaytestTool } from "./tools.js";
 
 type Performance = Parameters<typeof assessRefinementPerformance>[1];
 type Experience = Parameters<typeof matchedActionFrames>[0];
@@ -72,7 +79,7 @@ function experience(run: ActionRun, target: PlaytestTarget, baseline: boolean): 
       f.artifactDigest === d.artifactDigest && f.mountId === d.mountId && f.generation === d.generation &&
       f.seed === seed && f.actionId === actionId && digest(f.viewport) === digest(viewport) &&
       !images.has(f.phase) && d.frameDigests.includes(f.frameDigest) &&
-      png.byteLength <= 8 * 1024 * 1024 && sha256Hex(png) === f.frameDigest);
+      png.byteLength <= FRAME_LIMIT && sha256Hex(png) === f.frameDigest);
     const bytes = Buffer.from(png);
     const metrics = analyzePngVisualMetrics(bytes);
     requireMatch(metrics.width === action.width && metrics.height === action.height &&
@@ -100,7 +107,8 @@ function experience(run: ActionRun, target: PlaytestTarget, baseline: boolean): 
 }
 
 export type Decision = "first_playable" | "improved" | "private";
-export function reviewCandidate(target: PlaytestTarget, review: Review | undefined, constraints: string[]): Decision {
+// An advisory score only. Device diagnostics never authorize a best-pointer write.
+export function assessCandidate(target: PlaytestTarget, review: Review | undefined, constraints: string[]): Decision {
   if (!review) return "private";
   try {
     const { candidate, baseline, gates } = review;
@@ -134,4 +142,132 @@ export function reviewCandidate(target: PlaytestTarget, review: Review | undefin
   } catch {
     return "private";
   }
+}
+
+export function reviewCandidate(_target: PlaytestTarget, _review: Review | undefined, _constraints: string[]): Decision {
+  // No trusted hardware issuer is installed in this deployment.
+  return "private";
+}
+
+export interface ReviewPair { baseline: DeviceFrame[]; candidate: DeviceFrame[] }
+export interface BlindMeter {
+  reserve(operation: Operation, attempt: number, candidateSide: "A" | "B"): Promise<void>;
+  settle(operation: Operation, usage: number, verdict?: BlindVerdict): Promise<void>;
+  uncertain(operation: Operation): Promise<void>;
+}
+
+const critic = buildVisualCriticContext();
+const criticSystem = [
+  "Use the following single-side contract independently for left and right.",
+  critic.system,
+  "Use this comparison contract for the pair.",
+  critic.pairwiseSystem,
+  "Each side has Frame 1 through Frame 4 in this order: " + FRAME_PHASES.join(", ") + ".",
+  "Left is the first four images. Right is the last four. Restart frame numbering for each side.",
+  "Do not infer audio, performance, replay or hardware from images. Return a tie for insufficient evidence.",
+  "For transport, call visual_review once with payload encoding {left, right, pair}. Each field is the corresponding JSON object above.",
+  "Keep dimension rationales under 170 characters each and other text fields under 360 characters. Use no paths. Give actionable advice in the pair rationale.",
+].join("\n\n");
+const comparison = z.object({
+  left: critic.schema, right: critic.schema,
+  pair: z.object({
+    winner: z.enum(["left", "right", "tie"]), scoreDelta: z.number().finite().min(-100).max(100),
+    rationale: z.string(),
+  }).strict().refine(({ winner, scoreDelta }) => winner === (scoreDelta === 0 ? "tie" : scoreDelta > 0 ? "right" : "left")),
+}).strict();
+
+// The Worker stores only bounded, sanitized advice. It never accepts model
+// output as a host-bound verdict, a hardware observation or a check receipt.
+function diagnosticVerdict(value: unknown) {
+  const parsed = comparison.safeParse(value);
+  if (!parsed.success) return;
+  const { left, right, pair } = parsed.data;
+  const blockingDefects = [];
+  for (const side of ["A", "B"] as const) {
+    const response = side === "A" ? left : right;
+    if (response.lightingObservations?.some(o => !/^Frame [1-4]$/.test(o.frame))) return;
+    for (const defect of response.defects) {
+      if (defect.frameIds.some(id => !/^Frame [1-4]$/.test(id))) return;
+      if (defect.severity === "minor") continue;
+      const phase = FRAME_PHASES[Number(defect.frameIds[0]!.slice(6)) - 1];
+      blockingDefects.push({ side, phase, dimension: defect.dimension,
+        defect: defect.observedProblem, fix: defect.reproducibleCheck });
+    }
+  }
+  return BlindVerdictSchema.safeParse({
+    winner: pair.winner === "tie" ? "tie" : pair.winner === "left" ? "A" : "B",
+    dimensions: critic.dimensions.map(dimension => {
+      const a = left.dimensionScores.find(row => row.dimension === dimension)!;
+      const b = right.dimensionScores.find(row => row.dimension === dimension)!;
+      return { dimension, A: a.score, B: b.score, rationale: "A: " + a.rationale + " B: " + b.rationale };
+    }),
+    blockingDefects: blockingDefects.slice(0, 6), feedback: [pair.rationale],
+  }).data;
+}
+
+function anonymous(value: string) {
+  return value.replace(/(?:https?:\/\/|[\w.-]*[\\/])[^\s]+|\b[\w.-]+\.(?:png|jpg|glb|ts|js|json)\b/gi, "[asset]")
+    .replace(/\b(?:baseline|candidate|revision|build|version|v)\s*#?\d*\b|\u7b2c\s*\d+\s*\u7248/gi, "[item]");
+}
+
+export async function runBlindVisualReview(
+  context: { brief: string; locks: string[]; projectId: string; jobId: string; pair: ReviewPair },
+  runtime: { router: CloudRouter; policy: AuthorPolicy; signal: AbortSignal; meter: BlindMeter;
+    read(frame: DeviceFrame): Promise<Uint8Array> },
+) {
+  const { router, signal, policy, meter } = runtime;
+  const baseline = FrameSetSchema.parse(context.pair.baseline);
+  const candidate = FrameSetSchema.parse(context.pair.candidate);
+  if (candidate.some((frame, i) => {
+    const previous = baseline[i]!;
+    return frame.projectId !== context.projectId || previous.projectId !== context.projectId ||
+      frame.artifactDigest === previous.artifactDigest || frame.seed !== previous.seed ||
+      frame.actionId !== previous.actionId || frame.tick !== previous.tick || frame.atMs !== previous.atMs ||
+      digest(frame.viewport) !== digest(previous.viewport) || digest(frame.inputTrace) !== digest(previous.inputTrace);
+  })) throw Error("INVALID_SOURCE");
+  const candidateSide = randomInt(2) ? "A" : "B";
+  const images = [];
+  let peak: Buffer | undefined;
+  for (const frame of candidateSide === "A" ? [...candidate, ...baseline] : [...baseline, ...candidate]) {
+    signal.throwIfAborted();
+    const png = Buffer.from(await runtime.read(frame));
+    if (png.length < 45 || png.length > FRAME_LIMIT || sha256Hex(png) !== frame.frameDigest ||
+        png.readUInt32BE(16) !== frame.viewport.width || png.readUInt32BE(20) !== frame.viewport.height)
+      throw Error("INVALID_SOURCE");
+    const metrics = analyzePngVisualMetrics(png);
+    if (frame.phase === "peak") peak = png;
+    if (frame.phase === "no_input") {
+      const motion = computeViewportFrameMotionStats(peak!, png);
+      if (!(motion.meanDelta >= 0.012 || (motion.meanDelta >= 0.0012 && motion.changedPixelRatio >= 0.006)))
+        throw Error("INVALID_SOURCE");
+    }
+    if (!metrics.nonBlackRatio || metrics.distinctColorBins < 2) throw Error("INVALID_SOURCE");
+    images.push({ mime: "image/png" as const, base64: png.toString("base64") });
+  }
+  const { input, contextTokens, requestDigest } = prepareText({
+    system: criticSystem, prompt: JSON.stringify({ brief: anonymous(context.brief), locks: context.locks.map(anonymous),
+      order: ["left", "right"] }), images,
+  }, true);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const request = {
+      ...policy.text, jobId: context.jobId, projectId: context.projectId, requestDigest, contextTokens,
+      operationId: digest([context.jobId, "visual_review", attempt]), required: textCapabilities(true),
+      permittedProviders: policy.permittedProviders, allowExternalAssets: false,
+    };
+    const operation = { request, route: await router.resolve(request, signal) };
+    await meter.reserve(operation, attempt, candidateSide);
+    let response;
+    try {
+      response = await router.critic(operation, input, signal);
+    } catch {
+      await meter.uncertain(operation);
+      throw Error("RECONCILIATION_REQUIRED");
+    }
+    const verdict = diagnosticVerdict(response.verdict);
+    await meter.settle(operation, response.usage, verdict);
+    if (verdict) return { verdict, candidateSide,
+      preference: verdict.winner === "tie" ? "tie" : verdict.winner === candidateSide ? "candidate" : "baseline" };
+    if (response.rejected) break;
+  }
+  return null;
 }

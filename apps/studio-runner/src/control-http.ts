@@ -7,7 +7,7 @@ import {
   StudioErrorCodeSchema,
   type SourceManifest,
   type StudioJob,
-  type StudioProject,
+  type StudioProject, type ReviewTask,
 } from "@pressmake/cloud-contract";
 import type { StudioStart } from "@pressmake/protocol/studio";
 import type {
@@ -40,6 +40,8 @@ export interface PulledJob {
   checkpoint: Checkpoint | null;
   resume?: Resume;
   checkTarget?: StudioCheckTarget;
+  stagedPreview?: {revision: number; sourceManifestDigest: string};
+  review?: { task: ReviewTask; pair: import("./author/quality.js").ReviewPair; edit?: string; modelChoice?: StudioStart["modelChoice"] };
 }
 
 export class ControlHttp {
@@ -71,7 +73,7 @@ export class ControlHttp {
       const code = StudioErrorCodeSchema.safeParse(payload?.error?.code);
       throw Error(code.success ? code.data : "CONTROL_" + response.status);
     }
-    if (action === "read") return new Uint8Array(await response.arrayBuffer()) as T;
+    if (["read", "mediaPart", "reviewFrame"].includes(action)) return new Uint8Array(await response.arrayBuffer()) as T;
     const result = (await response.json()) as { ok: boolean; data: T };
     if (!result.ok) throw Error("CONTROL_UNAVAILABLE");
     return result.data;

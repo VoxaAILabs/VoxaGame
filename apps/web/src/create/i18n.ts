@@ -27,7 +27,7 @@ export const CREATE_EN_MESSAGES = {
   "title.editHint": "Click to rename",
   "revision.original": "Original v{rev}",
   "revision.draft": "Draft v{rev}",
-  "revision.best": "Best v{rev}",
+  "revision.best": "Active · v{rev}",
   "revision.preview": "Preview {build}",
   "revision.published": "Published {release}",
   "revision.unborn": "New workspace",
@@ -59,6 +59,8 @@ export const CREATE_EN_MESSAGES = {
   "progress.queued": "Waiting to start",
   "progress.building": "Building your game",
   "progress.testing": "Testing your game",
+  "progress.review": "Reviewing visuals",
+  "stage.draftPreview": "Draft preview · v{rev}",
   "progress.media": "Creating game assets",
   "progress.decision": "Waiting for your answer",
   "progress.reconciliation": "Paused while we verify model usage",
@@ -73,12 +75,12 @@ export const CREATE_EN_MESSAGES = {
   "logs.toggleHide": "Hide technical details",
   "logs.empty": "No technical events recorded yet.",
   "stage.emptyTitle": "Interactive Stage",
-  "stage.emptySubhead": "Your private live preview mounts here on an isolated preview origin.",
+  "stage.emptySubhead": "Your game will appear here when the preview is ready.",
   "stage.playingLabel": "Playing",
   "stage.pausedLabel": "Paused",
   "stage.pausePlay": "Pause",
   "stage.resumePlay": "Play",
-  "stage.pendingReady": "Candidate v{rev} is ready",
+  "stage.pendingReady": "New version · v{rev} is ready",
   "stage.pendingSubhead": "Current run stays uninterrupted until you switch.",
   "stage.switchNow": "Switch to v{rev}",
   "stage.compareNow": "Compare",
@@ -86,19 +88,19 @@ export const CREATE_EN_MESSAGES = {
   "stage.diagnosticsPausedHidden": "Diagnostics paused in background",
   "compare.title": "Before & After Replay",
   "compare.meta": "Seed {seed} · Action {action} · {width}x{height}",
-  "compare.baseline": "Best v{rev}",
-  "compare.candidate": "Candidate v{rev}",
-  "compare.keepCandidate": "Keep v{rev}",
-  "compare.keepBest": "Keep Best v{rev}",
+  "compare.baseline": "Active · v{rev}",
+  "compare.candidate": "New version · v{rev}",
+  "compare.keepCandidate": "Use v{rev}",
+  "compare.keepBest": "Restore v{rev}",
   "compare.close": "Close",
   "compare.verdict.improved": "Verified improvement",
-  "compare.verdict.regressed": "Regression detected — keep best recommended",
-  "compare.verdict.tied": "Matched best version",
-  "compare.verdict.inconclusive": "Not directly comparable — keep best recommended",
-  "compare.verdict.missing_evidence": "Incomplete evidence — keep best recommended",
+  "compare.verdict.regressed": "The previous version works better",
+  "compare.verdict.tied": "Both versions performed equally well",
+  "compare.verdict.inconclusive": "These versions are hard to compare",
+  "compare.verdict.missing_evidence": "More playtime is needed to compare these versions",
   "publish.title": "Publish & Share",
-  "publish.description": "Publish your verified best version to share a stable play link or enter the Play Feed.",
-  "publish.action": "Publish Best v{rev}",
+  "publish.description": "Publish this version to share a play link or enter the Play Feed.",
+  "publish.action": "Publish v{rev}",
   "publish.shareLink": "Share link",
   "publish.copy": "Copy link",
   "publish.copied": "Copied",
@@ -152,8 +154,10 @@ export const CREATE_EN_MESSAGES = {
   "stage.more": "and {count} more files",
   "stage.details": "Technical details",
   "stage.created": "Project created.",
-  "stage.private": "Private request hidden.",
+  "stage.private": "A request with sensitive details was hidden.",
   "stage.changed": "Updated {count} files for v{rev}.",
+  "stage.changedOne": "Updated 1 file for v{rev}.",
+  "stage.suggestion": "Suggestion",
   "stage.complete": "Update complete.",
   "stage.passed": "Startup check passed for v{rev}.",
   "stage.failed": "Could not verify this version.",
@@ -169,7 +173,7 @@ export const CREATE_EN_MESSAGES = {
   "publish.eligible": "Eligible for the Play feed",
   "publish.conflict": "The target changed. Reopen Publish and check the version.",
   "publish.resume": "Resume publication",
-  "publish.target": "Preview v{live} \u00b7 Best {best} \u00b7 Publish v{rev}",
+  "publish.target": "Preview v{live} \u00b7 Active {best} \u00b7 Publish v{rev}",
   "publish.failed": "Could not publish. Check this version and try again.",
   "publish.budget": "Insufficient credits.",
   "publish.remix": "Allow remixing",
@@ -192,7 +196,7 @@ const CREATE_ZH_MESSAGES: Record<CreateMessageKey, string> = {
   "title.editHint": "点击修改游戏名称",
   "revision.original": "原版 v{rev}",
   "revision.draft": "草稿 v{rev}",
-  "revision.best": "最佳 v{rev}",
+  "revision.best": "当前版本 · v{rev}",
   "revision.preview": "预览 {build}",
   "revision.published": "已发布 {release}",
   "revision.unborn": "新项目",
@@ -224,6 +228,8 @@ const CREATE_ZH_MESSAGES: Record<CreateMessageKey, string> = {
   "progress.queued": "正在排队",
   "progress.building": "正在构建游戏",
   "progress.testing": "正在检查游戏",
+  "progress.review": "画面评估中",
+  "stage.draftPreview": "草稿预览 · v{rev}",
   "progress.media": "正在制作游戏素材",
   "progress.decision": "等待你的回答",
   "progress.reconciliation": "正在核对模型用量",
@@ -252,9 +258,9 @@ const CREATE_ZH_MESSAGES: Record<CreateMessageKey, string> = {
   "compare.title": "对比回放",
   "compare.meta": "种子 {seed} · 动作 {action} · {width}×{height}",
   "compare.baseline": "原版 v{rev}",
-  "compare.candidate": "新版 v{rev}",
-  "compare.keepCandidate": "保留 v{rev}",
-  "compare.keepBest": "回退到 v{rev}",
+  "compare.candidate": "新版预览 · v{rev}",
+  "compare.keepCandidate": "采用 v{rev}",
+  "compare.keepBest": "恢复 v{rev}",
   "compare.close": "关闭",
   "compare.verdict.improved": "已验证改进",
   "compare.verdict.regressed": "效果回退，建议保留原版",
@@ -308,7 +314,7 @@ const CREATE_ZH_MESSAGES: Record<CreateMessageKey, string> = {
   "stage.noPair": "暂无可对比的旧版本。",
   "stage.before": "原版",
   "stage.after": "新版",
-  "stage.restore": "回退到 v{rev}",
+  "stage.restore": "恢复 v{rev}",
   "stage.fix": "一键 AI 修复",
   "stage.cost": "将按正常模型用量计费。",
   "stage.issue": "这一版遇到了问题。",
@@ -317,7 +323,9 @@ const CREATE_ZH_MESSAGES: Record<CreateMessageKey, string> = {
   "stage.details": "技术细节",
   "stage.created": "项目已创建。",
   "stage.private": "已隐藏含敏感信息的请求。",
-  "stage.changed": "已更新 {count} 个文件，生成 v{rev}。",
+  "stage.changed": "已更新 {count} 个文件（v{rev}）",
+  "stage.changedOne": "已更新 1 个文件（v{rev}）",
+  "stage.suggestion": "改进建议",
   "stage.complete": "已完成更新。",
   "stage.passed": "v{rev} 已通过启动检查。",
   "stage.failed": "暂时无法验证这一版。",
@@ -333,7 +341,7 @@ const CREATE_ZH_MESSAGES: Record<CreateMessageKey, string> = {
   "publish.eligible": "已获得试玩流资格",
   "publish.conflict": "目标已变更，请重新打开发布面板确认版本。",
   "publish.resume": "继续发布",
-  "publish.target": "试玩 v{live} · 最佳 {best} · 发布 v{rev}",
+  "publish.target": "试玩 v{live} · 当前版本 {best} · 发布 v{rev}",
   "publish.failed": "未能发布，请检查版本后重试。",
   "publish.budget": "额度不足，请先补充额度。",
   "publish.remix": "允许改编",
@@ -347,10 +355,7 @@ const customBundles: Record<StudioLocale, CreateMessageBundle> = {
 };
 
 export function normalizeStudioLocale(raw?: string | null): StudioLocale {
-  if (typeof raw === "string" && /^zh\b/i.test(raw.trim())) {
-    return "zh-CN";
-  }
-  return "en-US";
+  return raw && /^en\b/i.test(raw.trim()) ? "en-US" : "zh-CN";
 }
 
 export function resolveCreateLocale(opts?: {
@@ -363,17 +368,10 @@ export function resolveCreateLocale(opts?: {
 }): StudioLocale {
   const fromParam = opts?.url?.searchParams.get("lang");
   const saved = opts?.cookie?.match(/(?:^|;\s*)vg_lang=(zh-CN|en-US)(?:;|$)/)?.[1];
-  for (const choice of [
-    opts?.explicitLocale,
-    fromParam,
-    saved,
-    ...(opts?.languages ?? []),
-    opts?.navigatorLanguage,
-    opts?.documentLang,
-  ]) {
+  for (const choice of [opts?.explicitLocale, fromParam, saved]) {
     if (choice && /^(zh|en)(-[a-z0-9]+)*$/i.test(choice)) return normalizeStudioLocale(choice);
   }
-  return "en-US";
+  return "zh-CN";
 }
 
 /**
@@ -407,6 +405,7 @@ export function createCreateTranslator(
   return {
     locale,
     t(key, params) {
+      if (key === "stage.changed" && Number(params?.count) === 1) key = "stage.changedOne";
       const template =
         overrides?.[locale]?.[key] ??
         customBundles[locale][key] ??

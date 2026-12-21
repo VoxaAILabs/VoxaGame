@@ -9,10 +9,17 @@
     "directory": "packages/core"
   },
   "type": "module",
+  "imports": {
+    "#reviewed-skills": "./dist/authoring/reviewed.generated.json"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./authoring": {
+      "types": "./dist/authoring/index.d.ts",
+      "import": "./dist/authoring/index.js"
     },
     "./test-fixtures": {
       "types": "./dist/test-fixtures.d.ts",
@@ -20,8 +27,8 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/build-win-drive-helper.mjs && node scripts/build-slot-move.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "node scripts/build-authoring.mjs && tsc -p tsconfig.json && node scripts/build-win-drive-helper.mjs && node scripts/build-slot-move.mjs",
+    "typecheck": "node scripts/build-authoring.mjs && tsc -p tsconfig.json --noEmit",
     "clean": "rm -rf dist"
   },
   "dependencies": {

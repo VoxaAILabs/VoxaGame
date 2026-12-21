@@ -82,6 +82,7 @@ it("commits once across duplicate requests, lost replies and later metadata chan
   expect(h.db.sqlite.prepare("SELECT * FROM studio_messages WHERE kind='publish'").all()).toHaveLength(1);
   const snapshot = await data(api(h, path, undefined, owner, {headers: {accept: STUDIO_V2_ACCEPT}}));
   expect(snapshot.published).toMatchObject({revision: 1, releaseId: result.releaseId});
+  expect(snapshot.published.cover).toBeUndefined();
   await data(api(h, path, {op: "rename", title: "New name", ifMetadataVersion: 0}, owner, {method: "PATCH"}));
   expect(await data(send())).toEqual(result);
   expect((await api(h, path + "/publish", {...input, title: "Changed"})).status).toBe(409);
@@ -191,6 +192,10 @@ it("routes private faults, repairs and candidate covers through the Worker and p
   expect(await sha256Hex(new Uint8Array(await response.arrayBuffer()))).toBe(coverId);
   expect(h.db.sqlite.prepare("SELECT cover_blob_digest,metadata_version FROM studio_projects").get())
     .toEqual({cover_blob_digest: coverId, metadata_version: 1});
+  const workspace = () => data(api(h, path, undefined, owner, {headers: {accept: STUDIO_V2_ACCEPT}}));
+  expect((await workspace()).published.cover).toEqual({buildId: b.buildId, digest: coverId});
+  h.db.sqlite.prepare("UPDATE studio_projects SET cover_blob_digest=? WHERE project_id=?").run(hex("f"), b.projectId);
+  expect((await workspace()).published.cover).toBeUndefined();
 });
 
 it("keeps the original managed publish route and response shape", async () => {

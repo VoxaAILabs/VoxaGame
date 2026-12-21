@@ -223,7 +223,7 @@ describe("Web Studio UI — Apple Craft workbench & entrypoints", () => {
       },
     });
     let handle!: CreateWorkbenchHandle;
-    await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create"), {
+    await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create?lang=en"), {
       document: env.asDocument, transport, onMounted: h => { handle = h; },
     });
     await handle.runtime.attachToJob(makeJob());
@@ -240,7 +240,7 @@ describe("Web Studio UI — Apple Craft workbench & entrypoints", () => {
     const { transport, mocks } = createMockUiTransport();
     let handle!: CreateWorkbenchHandle;
 
-    const status = await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create"), {
+    const status = await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create?lang=en"), {
       document: env.asDocument,
       transport,
       onMounted: (h) => {
@@ -412,7 +412,7 @@ describe("Web Studio UI — Apple Craft workbench & entrypoints", () => {
     const navigated: string[] = [];
     let handle!: CreateWorkbenchHandle;
 
-    await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create"), {
+    await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create?lang=en"), {
       document: env.asDocument,
       transport,
       onNavigate: (href) => navigated.push(href),
@@ -573,7 +573,7 @@ it("disables unconfigured models, filters Auto and sends the exact selected mode
   env.root.setAttribute("data-studio-providers", "deepseek,gemini,codex");
   const { transport, mocks } = createMockUiTransport();
   let handle!: CreateWorkbenchHandle;
-  await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create"), {
+  await openCreate(env.asRoot, new URL("https://play.bigsmart.cc/create?lang=en"), {
     document: env.asDocument, transport, onMounted: h => { handle = h; },
   });
   const field = (id: string) => env.root.querySelector('[data-testid="' + id + '"]')!;
@@ -611,7 +611,7 @@ it("keeps the Chinese gallery and composer on a single home surface without moun
   const env=createMockDomEnvironment();
   const {transport,mocks}=createMockUiTransport();
   let handle!:CreateWorkbenchHandle;
-  await openCreate(env.asRoot,new URL("https://play.bigsmart.cc/create?lang=zh"),{transport,onMounted:h=>{handle=h}});
+  await openCreate(env.asRoot,new URL("https://play.bigsmart.cc/create"),{transport,onMounted:h=>{handle=h}});
   const { t } = createCreateTranslator("zh-CN");
   expect(env.root.textContent).toContain(t("entry.headline"));
   expect(env.root.textContent).toContain(t("entry.templatesHeading"));

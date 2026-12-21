@@ -1,3 +1,8 @@
+import { DEFECT_SEVERITY_RANK } from "@pressmake/core/authoring";
+export {
+  shouldAdoptRefinedCandidate, visualRegressionReason,
+  type CandidateAdoptionHardGates, type ShouldAdoptRefinedCandidateInput, type CandidateAdoptionDecision,
+} from "@pressmake/core/authoring";
 import { creationMediaPolicy, parseCreationConstraints, restrictCreationMediaPolicy, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -8,12 +13,9 @@ import {
   CreationJobReceiptSchema,
   DeepCreationBudgetSchema,
   LiveStageProgressSnapshotSchema,
-  MIN_VISUAL_CRITIC_CONFIDENCE,
-  VisualCriticDimensionIdSchema,
   StageExecutionReceiptSchema,
   StageShadowScoreRecordSchema,
   TargetedRefinementPlanSchema,
-  VisualCriticPairwiseResultSchema,
   VisualCriticVerdictSchema,
   assertHonestStageReceipts,
   truncateCreationDiagnostic,
@@ -37,7 +39,6 @@ import {
   type TargetedRefinementStopReason,
   type VisualCriticDefect,
   type VisualCriticDimensionId,
-  type VisualCriticPairwiseResult,
   type VisualCriticVerdict,
   type VisualDeliveryState,
   type VisualReviewBackend,
@@ -47,11 +48,6 @@ import {
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { inferCreationDepthMode } from "./stage-model-router.js";
-import {
-  assessCoverageRegression,
-  type CandidateActionEvidenceSummary,
-} from "../verification/visual-coverage.js";
-
 export const CREATION_JOB_RECEIPT_REL_PATH = ".pressmake/creation-job.json";
 export const DEFAULT_MAX_REFINEMENT_ROUNDS = 3;
 export const MAX_REFINEMENT_ROUNDS = 10;
@@ -160,30 +156,6 @@ export interface RecordVisualCriticVerdictOptions {
   readonly now?: string;
 }
 
-export interface CandidateAdoptionHardGates {
-  readonly gameplayHardGatePassed: boolean;
-  readonly performanceHardGatePassed: boolean;
-  readonly hardConstraintsRegressed: boolean;
-}
-
-export interface ShouldAdoptRefinedCandidateInput {
-  readonly baseline: VisualCriticVerdict;
-  readonly candidate: VisualCriticVerdict;
-  readonly pairwise?: VisualCriticPairwiseResult;
-  /** Required real hard-gate proof bound to the candidate artifact. */
-  readonly hardGates: CandidateAdoptionHardGates;
-  /** Optional host-verified replay/packet summary for candidate declared actions. */
-  readonly candidateActionEvidence?: CandidateActionEvidenceSummary;
-  readonly minOverallScore?: number;
-  readonly minCriticalScore?: number;
-}
-
-export interface CandidateAdoptionDecision {
-  readonly adopt: boolean;
-  readonly reason: string;
-  readonly scoreDelta: number;
-}
-
 export interface CreationJobStatusSummary {
   readonly stage: CreationStageId;
   readonly deliveryState: VisualDeliveryState;
@@ -222,12 +194,6 @@ function boundedStageNote(stage: StageExecutionReceipt): StageExecutionReceipt {
 function timestamp(now?: string): string {
   return now ?? new Date().toISOString();
 }
-
-const DEFECT_SEVERITY_RANK: Record<VisualCriticDefect["severity"], number> = {
-  blocker: 3,
-  major: 2,
-  minor: 1,
-};
 
 const DIMENSION_TO_REVIEW_CATEGORY: Record<VisualCriticDimensionId, VisualReviewDefectCategory> = {
   composition_spatial_depth: "composition_depth",
@@ -354,117 +320,6 @@ export function buildTargetedRefinementPlan(params: {
     baselineOverallScore: parsed.overallScore,
     ...(params.stopReason ? { stopReason: params.stopReason } : {}),
   });
-}
-
-/**
- * Switching the active draft requires both independent absolute scores and a real
- * A/B win. Only the separate release gate can sign a draft for delivery.
- */
-export function shouldAdoptRefinedCandidate(
-  input: ShouldAdoptRefinedCandidateInput,
-): CandidateAdoptionDecision {
-  const baseline = VisualCriticVerdictSchema.parse(input.baseline);
-  const candidate = VisualCriticVerdictSchema.parse(input.candidate);
-  const scoreDelta = Number((candidate.overallScore - baseline.overallScore).toFixed(2));
-  const hardGates = input.hardGates;
-
-  if (
-    !hardGates ||
-    typeof hardGates.gameplayHardGatePassed !== "boolean" ||
-    typeof hardGates.performanceHardGatePassed !== "boolean" ||
-    typeof hardGates.hardConstraintsRegressed !== "boolean"
-  ) {
-    return {
-      adopt: false,
-      reason: "Rejected refined candidate: explicit hard-gate attestation (gameplay, performance, hard constraints) is required.",
-      scoreDelta,
-    };
-  }
-  if (hardGates.gameplayHardGatePassed !== true) {
-    return {
-      adopt: false,
-      reason: "Rejected refined candidate: gameplay hard gate regressed.",
-      scoreDelta,
-    };
-  }
-  if (hardGates.performanceHardGatePassed !== true) {
-    return {
-      adopt: false,
-      reason: "Rejected refined candidate: performance hard gate regressed.",
-      scoreDelta,
-    };
-  }
-  if (hardGates.hardConstraintsRegressed !== false) {
-    return {
-      adopt: false,
-      reason: "Rejected refined candidate: user hard constraints regressed.",
-      scoreDelta,
-    };
-  }
-  const reject = (reason: string) => ({ adopt: false, reason: "Rejected refined candidate: " + reason, scoreDelta });
-  if ([baseline, candidate].some(v => !v.blindIsolationVerified || v.confidence < MIN_VISUAL_CRITIC_CONFIDENCE ||
-      v.decision === "pending_visual_review" || v.decision === "rejected_regression")) {
-    return reject("blind visual critique unavailable, uncertain or rejected.");
-  }
-  const comparison = VisualCriticPairwiseResultSchema.safeParse(input.pairwise ?? candidate.pairwise);
-  const pairwise = comparison.data;
-  if (candidate.artifactDigestHex === baseline.artifactDigestHex || !pairwise || pairwise.candidateAId === pairwise.candidateBId || pairwise.winner !== "B" ||
-      !(pairwise.scoreDelta > 0) || candidate.overallScore < baseline.overallScore) {
-    return reject("no blind A/B win with a non-decreasing score.");
-  }
-  const regression = visualRegressionReason(baseline, candidate, input.candidateActionEvidence, input.minCriticalScore);
-  if (regression) return reject(regression);
-  return { adopt: true, reason: "Blind A/B preferred B with verified hard gates and no critical regression.", scoreDelta };
-}
-
-/** Apply the same evidence and quality floors to the public anchor and the retained
- * source. A comparison against the public anchor is never a second A/B win over a draft. */
-export function visualRegressionReason(
-  baseline: VisualCriticVerdict,
-  candidate: VisualCriticVerdict,
-  actionEvidence?: CandidateActionEvidenceSummary,
-  floor = 70,
-): string | undefined {
-  const coverageCheck = assessCoverageRegression(baseline.coverage, candidate.coverage, actionEvidence);
-  if (coverageCheck.regressed) {
-    return coverageCheck.reason ?? "previously established visual requirement lost or regressed.";
-  }
-  // A legacy observation has no stable identity. Never infer equivalence from the number of lines.
-  const previous = new Set([
-    ...(baseline.unmetRequirementIds ?? []),
-    ...openVisualTargets(baseline.coverage).map(t => t.sourceId),
-  ]);
-  if (candidate.unmetUserRequirements.length && (!candidate.unmetRequirementIds ||
-      candidate.unmetRequirementIds.some(id => !previous.has(id)))) {
-    return "new or unverified unmet requirement ID.";
-  }
-  if (candidate.defects.filter(d => d.severity === "blocker").length >
-      baseline.defects.filter(d => d.severity === "blocker").length) {
-    return "blocker visual defects increased.";
-  }
-  // Review-local defect IDs can change. Compare the worst severity at the
-  // same named target in the same dimension, independent of ordering.
-  for (const issue of candidate.defects) {
-    const prior = baseline.defects.filter(d => d.dimension === issue.dimension &&
-      d.targetSlotOrModule === issue.targetSlotOrModule);
-    if (!prior.length) continue;
-    const severity = Math.max(...prior.map(d => DEFECT_SEVERITY_RANK[d.severity]));
-    const score = (v: VisualCriticVerdict) => v.dimensionScores.find(d => d.dimension === issue.dimension)?.score ?? 0;
-    const current = DEFECT_SEVERITY_RANK[issue.severity];
-    if (current > severity || (current === severity && score(candidate) < score(baseline))) {
-      return "Persistent visual defect worsened at " + issue.targetSlotOrModule + ".";
-    }
-  }
-  const regressed = (before: number, after: number) => before - after > 5 || (before >= floor && after < floor);
-  for (const dimension of VisualCriticDimensionIdSchema.options) {
-    const before = baseline.dimensionScores.find(d => d.dimension === dimension)?.score;
-    const after = candidate.dimensionScores.find(d => d.dimension === dimension)?.score;
-    if (before === undefined || after === undefined || regressed(before, after)) {
-      return dimension + " missing or regressed (" + before + " -> " + after + ").";
-    }
-  }
-  if (regressed(baseline.minCriticalScore, candidate.minCriticalScore)) return "critical minimum regressed.";
-  return undefined;
 }
 
 /**

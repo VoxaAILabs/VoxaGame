@@ -8,7 +8,7 @@ import {
   StudioTransportError,
 } from "@pressmake/studio-ui/runtime";
 import { type Workspace, type Summary } from "@pressmake/cloud-contract";
-import { mountCreateWorkbench, resolveCreateLocale } from "../../src/create/index.js";
+import { mountCreateWorkbench, resolveCreateLocale, CREATE_EN_MESSAGES, createCreateTranslator } from "../../src/create/index.js";
 import { createMockDomEnvironment } from "./dom-harness.js";
 
 const now = "2026-12-21T00:00:00Z";
@@ -125,13 +125,34 @@ it("refuses a publication if any mounted identity field differs", () => {
     ).toBeNull();
   }
 });
-it("uses URL, then cookie, then preferred supported browser language", () => {
+it("defaults to Chinese independently of browser language but honors URL and saved choices", () => {
+  expect(resolveCreateLocale()).toBe("zh-CN");
+  expect(resolveCreateLocale({languages: ["en-US"], navigatorLanguage: "en", documentLang: "en"})).toBe("zh-CN");
+  expect(resolveCreateLocale({url: new URL("https://example.com/create?lang=en")})).toBe("en-US");
   const opts = { documentLang: "en", languages: ["fr", "zh-Hant"] };
   expect(resolveCreateLocale(opts)).toBe("zh-CN");
   expect(resolveCreateLocale({ ...opts, cookie: "vg_lang=en-US" })).toBe("en-US");
   expect(
     resolveCreateLocale({ ...opts, cookie: "vg_lang=en-US", url: new URL("https://example.com/create?lang=zh") }),
   ).toBe("zh-CN");
+});
+
+it("uses creator-facing labels and handles one or many changed files", () => {
+  const { t } = createCreateTranslator("en-US");
+  expect(t("stage.changed", {count: 1, rev: 2})).toBe("Updated 1 file for v2.");
+  expect(t("stage.changed", {count: 4, rev: 2})).toBe("Updated 4 files for v2.");
+  expect(t("progress.review")).toBe("Reviewing visuals");
+  expect(t("revision.best", {rev: 2})).toBe("Active · v2");
+  expect(t("compare.candidate", {rev: 2})).toBe("New version · v2");
+  expect(t("compare.keepCandidate", {rev: 2})).toBe("Use v2");
+  expect(t("stage.restore", {rev: 1})).toBe("Restore v1");
+  for (const locale of ["en-US", "zh-CN"] as const) {
+    const translator = createCreateTranslator(locale);
+    for (const key of Object.keys(CREATE_EN_MESSAGES) as (keyof typeof CREATE_EN_MESSAGES)[]) {
+      const text = translator.t(key).replace(/\{\w+\}/g, "");
+      expect(text).not.toMatch(/\b(?:private|best|CAS|reconciliation|digest|lease|device_diagnostic)\b/i);
+    }
+  }
 });
 
 it("resumes only an explicitly confirmed intent, reusing command and cover after a check", async () => {

@@ -1,4 +1,4 @@
-import { STUDIO_V2_ACCEPT } from "@pressmake/cloud-contract";
+import { parseCreatePath, STUDIO_V2_ACCEPT } from "@pressmake/cloud-contract";
 
 type Locale = "zh-CN" | "en-US";
 function language(value?: string | null): Locale | undefined {
@@ -10,9 +10,12 @@ function language(value?: string | null): Locale | undefined {
 }
 
 export function shellLocale(request: Request): Locale {
-  const explicit = language(new URL(request.url).searchParams.get("lang"));
+  const url = new URL(request.url);
+  const explicit = language(url.searchParams.get("lang"));
   const cookie = language(request.headers.get("cookie")?.match(/(?:^|;\s*)vg_lang=([^;]+)/)?.[1]);
   if (explicit || cookie) return (explicit ?? cookie)!;
+  const create = parseCreatePath(url.pathname);
+  if (create && create.kind !== "preview") return "zh-CN";
   const choices = (request.headers.get("accept-language") ?? "").split(",").map((item) => {
     const [tag, weight] = item.trim().split(/\s*;\s*q=/i);
     return { locale: language(tag), q: Number(weight ?? 1) };

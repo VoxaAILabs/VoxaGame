@@ -8,10 +8,22 @@ import { AuthorToolSchema, digest, type MediaTool } from "./tools.js";
 
 export type Provider = ModelRoute["provider"];
 export type Capability = ModelAdapterCapabilities["capabilities"][number];
+export interface ImageInput { mime: "image/png" | "image/jpeg"; base64: string }
 export interface TextInput {
   prompt: string;
-  image?: { mime: "image/png" | "image/jpeg"; base64: string };
+  system?: string;
+  image?: ImageInput;
+  images?: ImageInput[];
+  toolsDigest?: string;
+  imageTokens?: number;
 }
+export function inputImages(input: TextInput) {
+  const images = [...(input.image ? [input.image] : []), ...(input.images ?? [])];
+  if (images.length > 8 || images.some(image => !image.base64 || image.base64.length > 2796204 ||
+      !["image/png", "image/jpeg"].includes(image.mime))) throw Error("INVALID_SOURCE");
+  return images;
+}
+export type CriticResult = { usage: number; verdict?: unknown; rejected?: string };
 const usage = z.number().int().safe().nonnegative();
 export const TextResultSchema = z.union([
   // Keep reading paid single-call checkpoints written by previous versions.
@@ -45,6 +57,7 @@ export interface CloudAdapter {
   // Quotes run locally. They must never start paid work or expose credentials.
   estimate(request: ModelRouteRequest): number;
   text?(route: ModelRoute, input: TextInput, signal: AbortSignal): Promise<TextResult>;
+  critic?(route: ModelRoute, input: TextInput, signal: AbortSignal): Promise<CriticResult>;
   submit?(operation: Operation, input: MediaInput, signal: AbortSignal): Promise<MediaSubmission>;
 }
 
@@ -59,14 +72,15 @@ export class CloudRouter implements StudioModelRouter {
   constructor(adapters: readonly CloudAdapter[]) {
     for (const adapter of adapters) {
       const caps = ModelAdapterCapabilitiesSchema.parse(adapter.capabilities);
-      if (caps.channel !== "cloud_api" || this.#find(caps)) throw Error("INVALID_ADAPTER");
+      if (caps.channel !== "cloud_api" || this.#find(caps, caps.billingUnit)) throw Error("INVALID_ADAPTER");
       this.#adapters.push({ capabilities: caps, estimate: adapter.estimate.bind(adapter),
         ...(adapter.text ? { text: adapter.text.bind(adapter) } : {}),
+        ...(adapter.critic ? { critic: adapter.critic.bind(adapter) } : {}),
         ...(adapter.submit ? { submit: adapter.submit.bind(adapter) } : {}) });
     }
   }
-  #find(key: Pick<ModelRoute, "provider" | "model">) {
-    return this.#adapters.find(a => a.capabilities.provider === key.provider && a.capabilities.model === key.model);
+  #find(key: Pick<ModelRoute, "provider" | "model">, unit: string) {
+    return this.#adapters.find(a => a.capabilities.provider === key.provider && a.capabilities.model === key.model && a.capabilities.billingUnit === unit);
   }
   capabilities() {
     return this.#adapters.map(a => structuredClone(a.capabilities));
@@ -99,7 +113,7 @@ export class CloudRouter implements StudioModelRouter {
   #bound(op: Operation, input: TextInput | MediaInput, required: readonly Capability[]) {
     const request = ModelRouteRequestSchema.parse(op.request);
     const route = ModelRouteSchema.parse(op.route);
-    const adapter = this.#find(route);
+    const adapter = this.#find(route, request.billingUnit);
     if (!adapter || !acceptsCloudModelRoute(request, adapter.capabilities, route) ||
       digest(input) !== request.requestDigest || required.some(c => !request.required.includes(c)) ||
       (adapter.capabilities.requiresReferenceImage && !("referenceDigest" in input && input.referenceDigest))) {
@@ -110,7 +124,7 @@ export class CloudRouter implements StudioModelRouter {
 
   // Invoke only after the control plane has fenced and persisted submission.
   async text(op: Operation, input: TextInput, signal: AbortSignal): Promise<TextResult> {
-    const adapter = this.#bound(op, input, textCapabilities(Boolean(input.image)));
+    const adapter = this.#bound(op, input, textCapabilities(inputImages(input).length > 0));
     if (!adapter.text) return { rejected: "INVALID_ADAPTER", usage: 0 };
     signal.throwIfAborted();
     try {
@@ -124,6 +138,19 @@ export class CloudRouter implements StudioModelRouter {
       // Never forward vendor messages, partial output, request bodies or headers.
       if (error instanceof AmbiguousSubmission) throw error;
       throw new AmbiguousSubmission("TRANSPORT");
+    }
+  }
+
+  async critic(op: Operation, input: TextInput, signal: AbortSignal): Promise<CriticResult> {
+    const adapter = this.#bound(op, input, textCapabilities(true));
+    if (!adapter.critic || inputImages(input).length !== 8) throw Error("ROUTE_UNAVAILABLE");
+    signal.throwIfAborted();
+    try {
+      const reply = await adapter.critic(op.route, input, signal);
+      if (!usage.safeParse(reply.usage).success) throw new AmbiguousSubmission("MISSING_USAGE");
+      return reply;
+    } catch (error) {
+      throw error instanceof AmbiguousSubmission ? error : new AmbiguousSubmission("TRANSPORT");
     }
   }
 

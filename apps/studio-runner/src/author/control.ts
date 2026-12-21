@@ -15,6 +15,7 @@ export interface AuthorPolicy {
   media: Partial<Record<Media["kind"], RoutePolicy>>;
   permittedProviders: Provider[];
   allowExternalAssets: boolean;
+  mediaLicense?: string;
   source: SourcePolicy;
   toolchainDigest: string;
 }
@@ -40,6 +41,10 @@ export interface Checkpoint {
   version: 1;
   identity: string;
   step: number;
+  policyDigest?: string;
+  deferredMedia?: number;
+  stagedAssets?: { path: string; digest: string; operationId: string; license: string | null }[];
+  preview?: { revision: number; sourceManifestDigest: string };
   malformedTurns?: number;
   repeatedReads?: number;
   repairCycles?: number;
@@ -112,7 +117,15 @@ export interface AuthorControl {
   // expectedCheckpoint and catalog authority at commit. False fences the runner.
   commit(fence: Fence, update: Commit, signal: AbortSignal): Promise<boolean>;
 }
+export type ComposeContext = (input: {
+  brief: string; edit: string | null; engine: SourceManifest["engine"]; locks: string[];
+  skeleton?: string; mediaLicense?: string;
+  mediaPolicy: AuthorPolicy["media"]; phase: "create" | "edit" | "repair"; capabilities: Provider[];
+}) => { system: string; context?: unknown; includesBrief?: boolean; policyDigest: string; availableMedia?: readonly string[] };
+
 export interface AuthorRuntime {
+  composeContext?: ComposeContext;
+  stagePreview?(manifestDigest: string): Promise<number | null>;
   control: AuthorControl;
   router: CloudRouter;
   signal: AbortSignal;

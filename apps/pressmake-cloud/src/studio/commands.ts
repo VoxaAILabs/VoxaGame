@@ -1,11 +1,11 @@
 import {
-  AnswerSchema, RepairSchema, StudioForkResponseSchema, StudioModelChoiceSchema, validateEditableTitle,
+  AnswerSchema, KeepGuardSchema, RepairSchema, StudioForkResponseSchema, StudioModelChoiceSchema, validateEditableTitle,
   scanTextForSecrets, type CheckTarget, type StudioForkRequest, type StudioJob,
 } from "@pressmake/cloud-contract";
 import { message, turn } from "./messages.js";
 import { generateOpaqueId, sha256Hex } from "../auth/pkce.js";
 import {
-  atomic, command, event, id, job, parse, project, requireStudio, revision, sql, type StudioContext,
+  atomic, conditionalBatch, command, event, id, job, parse, project, requireStudio, revision, sql, type StudioContext,
 } from "./core.js";
 import { insertRevision, remixQuery, rootSource, sealRevision, storeJson, store, tenant, readJson } from "./sources.js";
 import { StudioStartSchema, type StudioStart } from "./wire.js";
@@ -70,7 +70,8 @@ interface Edit {
   baseRevision: number;
   change: {kind: "prompt"; prompt: string; modelChoice?: StudioStart["modelChoice"]}
     | {kind: "repair"; diagnosticId: string; modelChoice?: StudioStart["modelChoice"]}
-    | {kind: "restore" | "keep"; revision: number} | {kind: "build" | "check" | "publish"};
+    | {kind: "restore"; revision: number}
+    | {kind: "keep"; revision: number; guard?: ReturnType<typeof KeepGuardSchema.parse>} | {kind: "build" | "check" | "publish"};
 }
 
 export function parseEdit(raw: unknown): Edit {
@@ -90,7 +91,9 @@ export function parseEdit(raw: unknown): Edit {
       requireStudio(keys === ("modelChoice" in change ? 3 : 2));
       break;
     case "restore": case "keep":
-      requireStudio(keys === 2 && Number.isSafeInteger(change.revision) && change.revision > 0);
+      if (change.kind === "keep" && "guard" in change) parse(KeepGuardSchema, change.guard);
+      requireStudio(keys === (change.kind === "keep" && change.guard ? 3 : 2) &&
+        Number.isSafeInteger(change.revision) && change.revision > 0);
       break;
     default:
       requireStudio(keys === 1 && ["build", "check", "publish"].includes(change.kind));
@@ -128,10 +131,18 @@ export function edit(ctx: StudioContext, raw: unknown, options: {checkTarget?: C
   const payload = {...input, ...options};
   return command(ctx, commandId, payload, async payloadDigest => {
     const p = await project(ctx, projectId);
-    requireStudio(p.currentRevision === baseRevision && !p.writerJobId, "REVISION_CONFLICT", 409);
+    const review = await sql(ctx, `SELECT job_id FROM studio_jobs WHERE project_id=? AND user_id=? AND
+      stage='review' AND generation=? AND base_revision=? AND status IN ('waiting','queued','running')`,
+      projectId, ctx.ownerId, p.generation, baseRevision).first<string>("job_id");
+    requireStudio(p.currentRevision === baseRevision && (!p.writerJobId || p.writerJobId === review), "REVISION_CONFLICT", 409);
     const jobId = generateOpaqueId("job");
     const now = ctx.now().toISOString();
     const target = "revision" in change ? await revision(ctx, projectId, change.revision) : null;
+    if (change.kind === "keep" && change.guard) {
+      const {expectedBest, generation, candidateDigest} = change.guard;
+      requireStudio(expectedBest === p.bestRevision && generation === p.generation &&
+        candidateDigest === target?.sourceManifestDigest, "REVISION_CONFLICT", 409);
+    }
     const restored = change.kind === "restore" && target ? {...target, revision: p.revisionCount + 1,
       parentRevision: baseRevision, jobId, createdAt: now} : null;
     await storeJson(ctx, payload);
@@ -145,21 +156,26 @@ export function edit(ctx: StudioContext, raw: unknown, options: {checkTarget?: C
       change.kind === "build" || change.kind === "check" || change.kind === "publish" ? change.kind : "author";
     const immediate = !!target && !options.buildRestored;
     const jobBase = options.buildRestored && restored ? restored.revision : baseRevision;
-    await atomic(ctx, "REVISION_CONFLICT",
+    await conditionalBatch(ctx, "REVISION_CONFLICT", [
+      ...(review ? [cancelWriter(ctx, review, now), event(ctx, review, "terminal")] : []),
       insertJob(ctx, {projectId, jobId, commandId, payloadDigest, kind, baseRevision: jobBase}, immediate ? change.kind : undefined),
       ...(restored ? [insertRevision(ctx, restored)] : []),
       sql(ctx, `UPDATE studio_projects SET writer_job_id=?,updated_at=?,
         ${restored ? "current_revision=?,revision_count=?," : ""}
         ${change.kind === "keep" ? "best_revision=?," : ""}
-        generation=generation+? WHERE project_id=? AND owner_id=? AND writer_job_id IS NULL
-        AND archived_at IS NULL AND current_revision=? AND generation=? AND revision_count=?`,
+        generation=generation+? WHERE project_id=? AND owner_id=? AND writer_job_id IS ?
+        AND archived_at IS NULL AND current_revision=? AND generation=? AND revision_count=? AND best_revision IS ?
+        ${change.kind === "keep" ? "AND EXISTS (SELECT 1 FROM studio_revisions WHERE project_id=? AND revision=? AND source_manifest_digest=?)" : ""}`,
         immediate ? null : jobId, now, ...(restored ? [restored.revision, restored.revision] : []),
         ...(change.kind === "keep" ? [change.revision] : []), immediate ? 1 : 0,
-        projectId, ctx.ownerId, baseRevision, p.generation, p.revisionCount),
+        projectId, ctx.ownerId, p.writerJobId, baseRevision, p.generation, p.revisionCount, p.bestRevision,
+        ...(change.kind === "keep" ? [projectId, change.revision, target!.sourceManifestDigest] : [])),
       ...(change.kind === "prompt" ? [turn(ctx, projectId, jobId, baseRevision, change.prompt)] : []),
       ...(change.kind === "repair" ? [message(ctx, projectId, jobId, baseRevision, "turn", "user",
         "Fix this version.", {v: 1, key: "repair.requested"})] : []),
-      event(ctx, jobId, immediate ? "terminal" : "stage", {revision: restored?.revision ?? baseRevision}));
+      event(ctx, jobId, immediate ? "terminal" : "stage", {revision: restored?.revision ?? baseRevision}),
+    ], review ? [sql(ctx, `UPDATE studio_operations SET status='reconciling'
+      WHERE job_id=? AND status IN ('reserved','submitted')`, review)] : []);
     return job(ctx, jobId);
   });
 }
@@ -180,11 +196,13 @@ export function cancel(ctx: StudioContext, jobId: string, commandId: string) {
     const now = ctx.now().toISOString();
     await storeJson(ctx, input);
     const terminal = ["cancelled", "succeeded", "failed"].includes(current.status);
+    const detached = current.stage === "review" && current.status === "waiting";
     await atomic(ctx, "REVISION_CONFLICT",
       ...terminal ? [] : [
         cancelWriter(ctx, jobId, now),
         sql(ctx, `UPDATE studio_projects SET writer_job_id=NULL,generation=generation+1,updated_at=?
-          WHERE project_id=? AND owner_id=? AND archived_at IS NULL AND writer_job_id=?`, now, projectId, ctx.ownerId, jobId),
+          WHERE project_id=? AND owner_id=? AND archived_at IS NULL AND writer_job_id IS ? AND generation=?`,
+          now, projectId, ctx.ownerId, detached ? null : jobId, current.generation),
         event(ctx, jobId, "terminal"),
       ],
       insertJob(ctx, {projectId, baseRevision, jobId: auditId, commandId, payloadDigest, kind: current.kind}, "cancel"),

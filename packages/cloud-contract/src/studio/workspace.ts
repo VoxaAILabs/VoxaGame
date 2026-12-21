@@ -108,7 +108,12 @@ export const MessageSchema = z.object({
   meta: MessageMetaSchema, createdAt: timestamp,
 }).strict();
 export type Message = z.infer<typeof MessageSchema>;
+export const KeepGuardSchema = z.object({
+  expectedBest: revision.nullable(), candidateDigest: digest, generation: count,
+}).strict();
+export type KeepGuard = z.infer<typeof KeepGuardSchema>;
 export const RevSchema = z.object({
+  keepGuard: KeepGuardSchema.optional(),
   revision, parentRevision: revision.nullable(), jobId: id, createdAt: timestamp,
   buildId: id.nullable(), summary: z.string().nullable(),
 }).strict();
@@ -129,12 +134,13 @@ export const WorkspaceSchema = z.object({
   project: SummarySchema.extend({revisionCount: count, lastOpenedAt: timestamp.nullable()}),
   messages: PageSchema(MessageSchema), revisions: PageSchema(RevSchema),
   activeJob: ActiveSchema.nullable(), preview: PreviewRefSchema.nullable(), best: RevSchema.nullable(),
-  published: z.object(published).strict().nullable(),
+  published: z.object({...published, cover: z.object({buildId: id, digest}).strict().optional()}).strict().nullable(),
 }).strict();
 export type Workspace = z.infer<typeof WorkspaceSchema>;
 export const PatchSchema = z.discriminatedUnion("op", [
   z.object({op: z.literal("rename"), title, ifMetadataVersion: count}).strict(),
-  z.object({op: z.enum(["restore", "keep"]), commandId: id, baseRevision: revision, revision}).strict(),
+  z.object({op: z.literal("restore"), commandId: id, baseRevision: revision, revision}).strict(),
+  z.object({op: z.literal("keep"), commandId: id, baseRevision: revision, revision, guard: KeepGuardSchema.optional()}).strict(),
   z.object({op: z.literal("opened")}).strict(),
 ]);
 export type Patch = z.infer<typeof PatchSchema>;

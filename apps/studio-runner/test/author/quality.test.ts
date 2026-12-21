@@ -1,40 +1,13 @@
-import { crc32, deflateSync } from "node:zlib";
-import { expect, it } from "vitest";
+import { buildVisualCriticContext } from "@pressmake/core/authoring";
+import { criticReply } from "./critic-fixture.js";
+import { width, height, image } from "./pixels.js";
+import { expect, it, vi } from "vitest";
 import { failureFixtures, starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import { VisualCriticDimensionIdSchema, type VisualCriticVerdict } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { digest, reviewCandidate, runAuthorLease, type ActionRun, type PlaytestTarget, type Review } from "../../src/author/index.js";
+import { CloudRouter, runBlindVisualReview, textCapabilities, digest, assessCandidate, reviewCandidate, runAuthorLease, type ActionRun, type PlaytestTarget, type Review } from "../../src/author/index.js";
 import { harness, now, play, write } from "./support.js";
 
-const width = 160, height = 90;
-function chunk(type: string, data: Buffer) {
-  const result = Buffer.alloc(12 + data.length);
-  result.writeUInt32BE(data.length);
-  result.write(type, 4);
-  data.copy(result, 8);
-  result.writeUInt32BE(crc32(result.subarray(4, -4)), result.length - 4);
-  return result;
-}
-// Real PNG pixels, including a no-input run with independent background motion.
-function image(y: number, tick: number, color: number) {
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(width);
-  header.writeUInt32BE(height, 4);
-  header[8] = 8;
-  header[9] = 2;
-  const raw = Buffer.alloc(height * (width * 3 + 1));
-  for (let row = 0; row < height; row++) {
-    for (let col = 0; col < width; col++) {
-      const i = row * (width * 3 + 1) + col * 3 + 1;
-      const inside = col >= 50 && col < 80 && row >= y && row < y + 24;
-      raw[i] = inside ? color : 40 + tick;
-      raw[i + 1] = inside ? 180 : 32 + row;
-      raw[i + 2] = inside ? 12 : 75 + col;
-    }
-  }
-  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", header),
-    chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
-}
 const hash = digest("artifact");
 const target: PlaytestTarget = { request: play, projectId: "draft1", jobId: "job1", revision: 2,
   sourceManifestDigest: digest("source"), bestRevisionId: 1 };
@@ -97,8 +70,8 @@ function review(): Review {
 }
 
 it("adopts only a blind win with verified paired actions and compatible hardware cadence", () => {
-  expect(reviewCandidate(target, review(), [])).toBe("improved");
-  expect(reviewCandidate({ ...target, bestRevisionId: null }, review(), [])).toBe("first_playable");
+  expect(assessCandidate(target, review(), [])).toBe("improved");
+  expect(assessCandidate({ ...target, bestRevisionId: null }, review(), [])).toBe("first_playable");
 });
 
 it("keeps menu-only, unchanged, failed replay and unverified first versions private", () => {
@@ -107,7 +80,7 @@ it("keeps menu-only, unchanged, failed replay and unverified first versions priv
     { replayed: false }, { gameplayHardGatePassed: false }, { contactPassed: false }, { audioPassed: false }]) {
     const input = review();
     Object.assign(input.gates, patch);
-    expect(reviewCandidate(initial, input, [])).toBe("private");
+    expect(assessCandidate(initial, input, [])).toBe("private");
   }
 });
 
@@ -142,15 +115,16 @@ for (const [name, mutate] of Object.entries(regressions)) it("retains bestRevisi
   const waiting = await runAuthorLease(h.launcher, h.runtime(), h.snapshot());
   if (waiting.stage !== "waiting_playtest") throw Error();
   original.candidate.build.sourceManifestDigest = waiting.target.sourceManifestDigest;
-  expect(reviewCandidate(waiting.target, original, [])).toBe("improved");
+  expect(assessCandidate(waiting.target, original, [])).toBe("improved");
   mutate(original);
+  expect(assessCandidate(waiting.target, original, [])).toBe("private");
   const result = await runAuthorLease(h.launcher, h.runtime(), h.reclaim({ kind: "review", review: original }));
   expect(result).toEqual({ stage: "done", decision: "private", bestRevisionId: 1 });
   expect(h.lease.project.bestRevision).toBe(1);
   expect(h.commits.some(c => c.adopt)).toBe(false);
 });
 
-for (const prior of [null, 1]) it("advances a verified private revision from " + (prior ?? "a fresh project"), async () => {
+for (const prior of [null, 1]) it("keeps even a winning browser diagnostic private from " + (prior ?? "a fresh project"), async () => {
   const h = harness(undefined, prior);
   h.commands.push(write, play);
   const waiting = await runAuthorLease(h.launcher, h.runtime(), h.snapshot());
@@ -159,6 +133,53 @@ for (const prior of [null, 1]) it("advances a verified private revision from " +
   if (prior === null) delete input.baseline;
   input.candidate.build.sourceManifestDigest = waiting.target.sourceManifestDigest;
   const result = await runAuthorLease(h.launcher, h.runtime(), h.reclaim({ kind: "review", review: input }));
-  expect(result).toEqual({ stage: "done", decision: prior === null ? "first_playable" : "improved", bestRevisionId: 2 });
-  expect(h.commits.at(-1)!.adopt).toEqual({ expectedBest: prior, revision: 2 });
+  expect(reviewCandidate(waiting.target, input, [])).toBe("private");
+  expect(result).toEqual({ stage: "done", decision: "private", bestRevisionId: prior });
+  expect(h.commits.at(-1)!.adopt).toBeUndefined();
+});
+
+it("blinds eight paired frames, meters malformed verdicts and retries only once", async () => {
+  const h = harness();
+  const pngs = new Map<string, Uint8Array>();
+  function samples(previous: boolean) {
+    return actionRun(previous).captures.map(({frame, png}) => {
+      pngs.set(frame.frameDigest, png);
+      return {...frame, projectId: "draft1", hitTarget: true, audible: false, inputTrace: frame.phase === "peak"
+        ? [{tick: 2, control: "jump", edge: "down" as const}] : []};
+    });
+  }
+  const pair = {baseline: samples(true), candidate: samples(false)};
+  const verdict = criticReply();
+  const invalid = criticReply();
+  invalid.left.dimensionScores[0] = invalid.left.dimensionScores[1]!;
+  const critic = vi.fn().mockResolvedValueOnce({usage: 57, verdict: invalid})
+    .mockResolvedValueOnce({usage: 63, verdict});
+  const {policy} = h.lease;
+  const router = new CloudRouter([{capabilities: {...h.runtime().router.capabilities()[0]!,
+    capabilities: textCapabilities(true)}, estimate: () => 100, text: vi.fn(), critic}]);
+  const meter = {reserve: vi.fn(), settle: vi.fn(), uncertain: vi.fn()};
+  const context = {brief: "Jump v23 src/main.ts", locks: ["Blue"], projectId: "draft1", jobId: "review1", pair};
+  const runtime = {router, policy, meter, signal: h.lease.signal, read: async (f: {frameDigest: string}) => pngs.get(f.frameDigest)!};
+  const result = await runBlindVisualReview(context, runtime);
+  expect(result?.preference).toBe(result?.candidateSide === "A" ? "candidate" : "baseline");
+  expect(meter.settle.mock.calls.map(c => c[1])).toEqual([57, 63]);
+  expect(new Set(meter.reserve.mock.calls.map(c => c[0].route.operationId)).size).toBe(2);
+  const [route, input] = critic.mock.calls[0]!;
+  expect(input.images).toHaveLength(8);
+  const shared = buildVisualCriticContext();
+  expect(input.system).toContain(shared.system);
+  expect(input.system).toContain(shared.pairwiseSystem);
+  expect(result?.verdict.dimensions.map(row => row.dimension)).toEqual(shared.dimensions);
+  expect(result?.verdict.dimensions[0]).toMatchObject({A: 88, B: 82});
+  expect(meter.settle.mock.calls[0]![2]).toBeUndefined();
+  expect(input.prompt).not.toMatch(/draft1|review1|v23|main.ts|candidate|baseline|recent|history|job1/);
+  expect(route.requestDigest).toBe(digest(input));
+  expect(meter.reserve.mock.calls[0]![0].request.contextTokens).toBeGreaterThan(8 * 4096);
+  critic.mockRejectedValueOnce(Error("timeout"));
+  await expect(runBlindVisualReview(context, runtime)).rejects.toThrow("RECONCILIATION_REQUIRED");
+  expect(critic).toHaveBeenCalledTimes(3);
+  expect(meter.uncertain).toHaveBeenCalledOnce();
+  pair.baseline[1]!.inputTrace[0]!.control = "left";
+  await expect(runBlindVisualReview(context, runtime)).rejects.toThrow("INVALID_SOURCE");
+  expect(critic).toHaveBeenCalledTimes(3);
 });

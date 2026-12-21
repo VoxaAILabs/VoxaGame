@@ -73,6 +73,9 @@ it("keeps an unknown result pending across cancellation, then settles without to
     change: {kind: "prompt", prompt: "Start over."}}));
   const nextLease = await claim(ctx, newer.jobId, "runner");
   await commit(ctx, nextLease, {source: await source(), keep: true});
+  expect(await data(api(h, "/projects/" + nextLease.projectId))).toMatchObject({bestRevision: null});
+  await data(api(h, "/projects/" + nextLease.projectId + "/commands", {commandId: "explicitKeep", baseRevision: 2,
+    change: {kind: "keep", revision: 2}}));
   const before = await data(api(h, project));
   expect(before).toMatchObject({currentRevision: 2, bestRevision: 2});
   await reconcile(ctx, operationId, {actual: 21, receiptDigest: hex("d")});

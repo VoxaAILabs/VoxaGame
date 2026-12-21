@@ -1,5 +1,6 @@
 import {
   CLOUD_LIMITS,
+  MilestoneSchema,
   ModelRouteRequestSchema,
   ModelRouteSchema,
   PlayManifestSchema,
@@ -9,6 +10,7 @@ import {
   type SourceManifest,
   type StudioJob,
 } from "@pressmake/cloud-contract";
+import { MediaJobCheckpointSchema } from "@pressmake/protocol";
 import { generateOpaqueId, sha256Hex, timingSafeEqualText } from "../auth/pkce.js";
 import type { CloudWorkerEnv } from "../env.js";
 import type { FeatureRequest } from "../feature-routes.js";
@@ -52,6 +54,7 @@ import {
 import { draftDiff } from "./messages.js";
 import { ChecksSchema, DiagnosticSchema } from "./wire.js";
 import { build, buildFileKey, sealBuild, sealedPlay } from "./builds.js";
+import { reviewAction, reviewInput } from "./review.js";
 import { recordReceipt } from "./receipts.js";
 
 type Body = Record<string, unknown>;
@@ -79,6 +82,11 @@ async function pull(req: FeatureRequest) {
   try {
     if (p.source) await validateOrigin(ctx, p.source);
     const inputs = await restoreInputs(ctx, j);
+    const staged = j.kind === "author" && p.revisionCount > j.baseRevision ?
+      await revision(ctx, j.projectId, p.revisionCount) : null;
+    const sealedPreview = staged?.jobId === j.jobId && await sql(ctx,
+      "SELECT 1 FROM studio_builds WHERE project_id=? AND revision=? AND kind='preview' AND status='sealed'",
+      j.projectId, staged.revision).first();
     const root = await revision(ctx, p.projectId, 1);
     const payload = await sql(
       ctx,
@@ -94,13 +102,15 @@ async function pull(req: FeatureRequest) {
     return {
       ...(inputs.resume ? {resume: inputs.resume} : {}),
       ...(checkTarget ? {checkTarget} : {}),
+      ...(sealedPreview && staged ? {stagedPreview: {revision: staged.revision, sourceManifestDigest: staged.sourceManifestDigest}} : {}),
       job: j,
       project: p,
       start,
       command: inputs.command,
       source: inputs.manifest,
       sourceManifestDigest: inputs.base.sourceManifestDigest,
-      checkpoint: inputs.checkpoint,
+      checkpoint: j.kind === "author" ? inputs.checkpoint : null,
+      ...(j.stage === "review" ? {review: await reviewInput(ctx, j)} : {}),
     };
   } catch (error) {
     await commit(ctx, j, { errorCode: error instanceof StudioError ? error.code : "INVALID_SOURCE" });
@@ -121,8 +131,8 @@ const cas = (ctx: StudioContext, hash: string) => {
 };
 
 // A successful private author candidate hands the same writer to the build
-// stage. Keep the previous best until the owner or independent review adopts it.
-async function promoteDraft(ctx: StudioContext, lease: StudioLease, j: StudioJob, manifest: SourceManifest) {
+// stage. Only the explicit owner keep command may change best.
+async function promoteDraft(ctx: StudioContext, lease: StudioLease, j: StudioJob, manifest: SourceManifest, cp: Body, phase: Body) {
   const p = await project(ctx, j.projectId);
   const base = await revision(ctx, p.projectId, j.baseRevision);
   const refs = await sealRevision(ctx, {
@@ -132,27 +142,43 @@ async function promoteDraft(ctx: StudioContext, lease: StudioLease, j: StudioJob
       return readVerified(ctx, cas(ctx, f.digest), f.digest, f.bytes);
     },
   });
-  const next = p.revisionCount + 1;
+  const staged = p.revisionCount > j.baseRevision ? await revision(ctx, p.projectId, p.revisionCount) : null;
+  const reuse = staged?.jobId === j.jobId && staged.sourceManifestDigest === refs.sourceManifestDigest;
+  const next = reuse ? p.revisionCount : p.revisionCount + 1;
   const now = ctx.now().toISOString();
+  const target = object(phase.target);
+  const request = target.request && object(target.request);
+  // Legacy checkpoints have no action plan and cannot authorize review.
+  const milestone = request && cp.policyDigest ? await storeJson(ctx, parse(MilestoneSchema, {
+    target: {projectId: target.projectId, jobId: target.jobId, revision: target.revision,
+      sourceManifestDigest: target.sourceManifestDigest},
+    briefDigest: base.briefDigest, constraintsDigest: base.constraintsDigest, commandDigest: j.payloadDigest,
+    policyDigest: cp.policyDigest, baseBest: p.bestRevision,
+    ...(cp.stagedAssets ? {stagedAssets: cp.stagedAssets} : {}),
+    actionPlan: {actionId: object(request).actionId, seed: object(request).seed},
+  })) : null;
+  if (milestone) requireStudio(target.jobId === j.jobId && target.projectId === p.projectId &&
+    target.bestRevisionId === p.bestRevision && target.revision === next &&
+    object(request).parentRevision === j.baseRevision, "STALE_LEASE", 409);
   await atomic(
     ctx,
     "STALE_LEASE",
     sql(
       ctx,
-      `UPDATE studio_jobs SET kind='build',stage='building',base_revision=?,checkpoint_digest=NULL
+      `UPDATE studio_jobs SET kind='build',stage='building',base_revision=?,checkpoint_digest=?
       WHERE ${activeLease} AND checkpoint_digest IS ?`,
-      next,
+      next, milestone,
       ...leaseArgs(ctx, lease),
       j.checkpointDigest,
     ),
-    insertRevision(ctx, {
+    ...(reuse ? [] : [insertRevision(ctx, {
       ...base,
       ...refs,
       revision: next,
       parentRevision: j.baseRevision,
       createdAt: now,
       jobId: j.jobId,
-    }),
+    })]),
     sql(
       ctx,
       `UPDATE studio_projects SET current_revision=?,revision_count=?,updated_at=?
@@ -188,7 +214,7 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
   if (p.source) await validateOrigin(ctx, p.source);
   if (phase.stage === "waiting_playtest") {
     requireStudio(object(phase.target).sourceManifestDigest === (await digest(manifest)));
-    await promoteDraft(ctx, lease, j, manifest);
+    await promoteDraft(ctx, lease, j, manifest, cp, phase);
     return true;
   }
   const hash = await storeJson(ctx, cp);
@@ -236,10 +262,11 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
     sql(
       ctx,
       `UPDATE studio_jobs SET checkpoint_digest=?,stage=?
-      ${waiting ? ` ,status='${waitStatus}',lease_owner=NULL,lease_expires_at=NULL` : ""}
+      ${waiting ? ` ,status='${waitStatus}',lease_owner=NULL,lease_expires_at=NULL,claimable_at=?` : ""}
       WHERE ${activeLease} AND checkpoint_digest IS ?`,
       hash,
       stage,
+      ...(waiting ? [new Date(+ctx.now() + (stage === "waiting_media" ? 5000 : 0)).toISOString()] : []),
       ...leaseArgs(ctx, lease),
       j.checkpointDigest,
     ),
@@ -261,6 +288,10 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
   requireStudio(ownerId, "STALE_LEASE", 409);
   const ctx: StudioContext = { ...req, ownerId };
   const j = await leasedJob(ctx, lease);
+  if (j.stage === "review") {
+    if (action === "heartbeat") return heartbeat(ctx, lease);
+    return reviewAction(ctx, lease, j, action, body);
+  }
   const target = await jobTarget(ctx, j);
   if (target) requireStudio(["read", "heartbeat", "challenge", "receipt", "complete"].includes(action),
     "PROJECT_FORBIDDEN", 403);
@@ -312,10 +343,38 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
       const tools = object(body.tools);
       requireStudio(
         tools.policyVersion === env.STUDIO_POLICY_VERSION &&
-          tools.kind === "formal" &&
+          (tools.kind === "formal" || (tools.kind === "preview" && j.kind === "author")) &&
           tools.runtimeVersion === play.runtimeVersion &&
           play.projectId === j.projectId,
       );
+      let previewRevision: number | undefined;
+      if (tools.kind === "preview") {
+        const inputs = await restoreInputs(ctx, lease);
+        const manifest = parse(SourceManifestSchema, object(inputs.checkpoint).manifest);
+        const base = inputs.base;
+        const p = await project(ctx, j.projectId);
+        const hash = await digest(manifest);
+        requireStudio(manifest.engine === inputs.manifest.engine &&
+          manifest.dependencyLock === inputs.manifest.dependencyLock && hash !== base.sourceManifestDigest);
+        const staged = p.revisionCount > j.baseRevision ? await revision(ctx, p.projectId, p.revisionCount) : null;
+        if (staged?.jobId === j.jobId) {
+          requireStudio(staged.sourceManifestDigest === hash, "REVISION_CONFLICT", 409);
+          previewRevision = staged.revision;
+        } else {
+          const refs = await sealRevision(ctx, {manifest, async read(path) {
+            const f = manifest.files.find(f => f.path === path)!;
+            return readVerified(ctx, cas(ctx, f.digest), f.digest, f.bytes);
+          }});
+          previewRevision = p.revisionCount + 1;
+          await atomic(ctx, "STALE_LEASE",
+            insertRevision(ctx, {...base, ...refs, revision: previewRevision, jobId: j.jobId,
+              parentRevision: j.baseRevision, createdAt: ctx.now().toISOString()}),
+            sql(ctx, `UPDATE studio_projects SET revision_count=? WHERE project_id=? AND owner_id=?
+              AND archived_at IS NULL AND writer_job_id=? AND revision_count=? AND EXISTS
+              (SELECT 1 FROM studio_jobs WHERE ${activeLease} AND checkpoint_digest=?)`,
+              previewRevision, p.projectId, ctx.ownerId, j.jobId, p.revisionCount, ...leaseArgs(ctx, lease), j.checkpointDigest));
+        }
+      }
       const sealed = await sealBuild(
         ctx,
         lease,
@@ -326,6 +385,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
           requireStudio(f);
           return readVerified(ctx, cas(ctx, f.digest), f.digest, f.bytes);
         },
+        previewRevision,
       );
       requireStudio(sealed.artifactDigest === play.artifactDigest);
       const hash = await storeJson(ctx, play);
@@ -374,11 +434,81 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
           ...(body.checks !== undefined ? {checks: parse(ChecksSchema, body.checks)} : {}),
         },
       );
+    case "mediaState":
+    case "mediaPart":
+    case "mediaModel":
     case "effect":
     case "mediaTask": {
       const op = await operation(ctx, id(body.operationId));
       requireStudio(op.jobId === j.jobId && op.status === "submitted", "OPERATION_CONFLICT", 409);
       const key = tenant(ctx) + "/operation/" + op.operationId;
+      const inputs = await restoreInputs(ctx, lease);
+      const cp = object(inputs.checkpoint);
+      const phase = object(cp.phase);
+      const route = object(object(phase.operation).route);
+      const mediaInput = object(phase.input);
+      requireStudio(j.kind === "author" && phase.stage === "waiting_media" &&
+        route.operationId === op.operationId && route.requestDigest === op.requestDigest &&
+        await digest(mediaInput) === op.requestDigest, "OPERATION_CONFLICT", 409);
+      const current = await project(ctx, j.projectId);
+      if (current.source) await validateOrigin(ctx, current.source);
+      const stateKey = key + "/state";
+      if (action === "mediaState" || action === "mediaPart") {
+        const saved = await ctx.objects.get(stateKey);
+        const state = saved ? parse(MediaJobCheckpointSchema, await saved.json()) : {};
+        if (action === "mediaPart") {
+          const hash = String(body.hash);
+          const part = [state.voxaRigArtifact, ...state.voxaAnimationSubtasks?.map(s => s.artifact) ?? []]
+            .find(p => p?.contentHash === hash);
+          requireStudio(part, "PROJECT_FORBIDDEN", 404);
+          const data = await readVerified(ctx, cas(ctx, hash), hash, part.bytes);
+          await leasedJob(ctx, lease);
+          return new Response(new Uint8Array(data), {headers: {"cache-control": "no-store"}});
+        }
+        if (!body.state) return {state, etag: saved?.etag ?? null};
+        const next = parse(MediaJobCheckpointSchema, body.state);
+        requireStudio((saved?.etag ?? null) === body.etag &&
+          (!state.rigTaskId || state.rigTaskId === next.rigTaskId) &&
+          (!state.voxaRemeshTaskId || state.voxaRemeshTaskId === next.voxaRemeshTaskId) &&
+          state.voxaAnimationSubtasks?.every((s, i) => !s.taskId ||
+            s.taskId === next.voxaAnimationSubtasks?.[i]?.taskId) !== false, "OPERATION_CONFLICT", 409);
+        await leasedJob(ctx, lease);
+        const written = await ctx.objects.put(stateKey, JSON.stringify(next), {
+          onlyIf: saved ? {etagMatches: saved.etag} : {etagDoesNotMatch: "*"},
+        });
+        requireStudio(written, "OPERATION_CONFLICT", 409);
+        return written.etag;
+      }
+      if (action === "mediaModel") {
+        const hash = String(body.hash);
+        requireStudio(isValidSha256Hex(hash) && op.provider === "voxa3d");
+        const modelKey = tenant(ctx) + "/models/" + j.projectId + "/" + hash;
+        if (body.register) {
+          const data = object(body.register);
+          const media = object(object(mediaInput.tool).media);
+          const taskId = id(data.taskId);
+          requireStudio((media.kind === "rig" || media.kind === "model3d") && data.budget === media.triangles &&
+            Number.isSafeInteger(data.triangles) && Number(data.triangles) > 0 && Number(data.triangles) <= Number(data.budget));
+          const rig = data.rig ? parse(MediaJobCheckpointSchema, data.rig) : null;
+          if (media.kind === "model3d") requireStudio(!rig && await (await ctx.objects.get(key + "/task"))?.text() === taskId);
+          else requireStudio(rig && rig.rigTaskId && rig.rigSettledResultHash === hash &&
+            await digest(await (await ctx.objects.get(stateKey))?.json()) === await digest(rig));
+          await readVerified(ctx, cas(ctx, hash), hash);
+          const entry = {operationId: op.operationId, requestDigest: op.requestDigest, hash, taskId,
+            triangles: data.triangles, budget: data.budget, ...(rig ? {rig} : {})};
+          const value = JSON.stringify(entry);
+          await store(ctx, modelKey, value, await sha256Hex(value));
+          return true;
+        }
+        requireStudio(hash === mediaInput.referenceDigest && parse(SourceManifestSchema, cp.manifest)
+          .files.some(f => f.usage === "model" && f.digest === hash), "PROJECT_FORBIDDEN", 404);
+        const model = object(await (await ctx.objects.get(modelKey))?.json());
+        const parent = await operation(ctx, id(model.operationId));
+        requireStudio(parent.status === "settled" && parent.provider === "voxa3d" &&
+          parent.requestDigest === model.requestDigest && model.hash === hash, "OPERATION_CONFLICT", 409);
+        await leasedJob(ctx, lease);
+        return model;
+      }
       if (action === "effect") {
         requireStudio(typeof body.requestDigest === "string" && isValidSha256Hex(body.requestDigest));
         return !!(await ctx.objects.put(key + "/effect/" + id(body.effectId), body.requestDigest, {

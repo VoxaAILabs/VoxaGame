@@ -9,7 +9,7 @@ import {
   StudioBuildSchema,
   type StudioBuild,
 } from "@pressmake/cloud-contract";
-import { digest, runAuthor, type AuthorPolicy, type CloudRouter } from "./author/index.js";
+import { digest, runAuthor, runBlindVisualReview, type AuthorPolicy, type ComposeContext, type CloudRouter } from "./author/index.js";
 import type { Compilation, compile } from "./build/isolated.js";
 import { verifyAndSealOutputDirectory } from "./build/isolation.js";
 import { ControlHttp, HttpAuthorControl, type PulledJob } from "./control-http.js";
@@ -26,8 +26,9 @@ export interface Runtime {
   http: ControlHttp;
   toolchain: string;
   version: string;
+  fastPreview?: boolean;
   media?(control: HttpAuthorControl, signal: AbortSignal): Promise<void>;
-  providers(work: PulledJob): { policy: AuthorPolicy; router: CloudRouter };
+  providers(work: PulledJob): { policy: AuthorPolicy; router: CloudRouter; composeContext?: ComposeContext };
   build(input: Compilation, dir: string, signal: AbortSignal): Promise<Bundle>;
   check?(
     input: {
@@ -90,7 +91,7 @@ async function upload(control: HttpAuthorControl, { bundle, attemptDir }: Winner
   }
   const build = StudioBuildSchema.parse(await control.rpc("build", bundle, signal));
   if (build.artifactDigest !== bundle.play.artifactDigest || build.projectId !== control.work.job.projectId ||
-      build.sourceManifestDigest !== digest(control.manifest) || build.kind !== "formal" || build.status === "rejected")
+      build.sourceManifestDigest !== digest(control.manifest) || build.kind !== bundle.tools.kind || build.status === "rejected")
     throw Error("INVALID_OUTPUT");
   return { build, play: bundle.play, attemptDir };
 }
@@ -121,6 +122,45 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
   }, 15_000);
   const dir = await mkdtemp(join(tmpdir(), "voxa-job-"));
   try {
+    if (job.stage === "review") {
+      const review = work.review;
+      if (!review || review.task.target.revision !== job.baseRevision ||
+          review.task.target.sourceManifestDigest !== work.sourceManifestDigest ||
+          review.task.baseBest !== work.project.bestRevision || digest(review.task) !== job.payloadDigest ||
+          review.task.briefDigest !== digest(work.start.prompt) ||
+          review.task.constraintsDigest !== digest(work.start.constraints)) throw Error("INVALID_SOURCE");
+      // A reclaimed attempt can finalize its stored verdict or reconcile an
+      // interrupted charge. It must not choose a new random order and resubmit.
+      let reason: string | undefined;
+      if (!job.checkpointDigest) {
+        const choice = review.modelChoice ?? work.start.modelChoice ?? policy.text.choice;
+        try {
+          const outcome = await runBlindVisualReview({
+            projectId: job.projectId, jobId: job.jobId, pair: review.pair, locks: work.start.constraints,
+            brief: [work.start.prompt, review.edit].filter(Boolean).join("\n"),
+          }, {
+            signal, router, policy: { ...policy, text: { ...policy.text, choice } },
+            read: frame => control.rpc("reviewFrame", { hash: frame.frameDigest }, signal),
+            meter: {
+              reserve: (operation, attempt, candidateSide) =>
+                control.rpc("reviewReserve", { ...operation, attempt, candidateSide }, signal),
+              settle: (operation, usage, verdict) =>
+                control.rpc("reviewSettle", { operationId: operation.route.operationId, usage, verdict }, signal),
+              // reviewDone reconciles the last submitted operation under the lease.
+              uncertain: async () => {},
+            },
+          });
+          if (!outcome) reason = "INVALID_VERDICT";
+        } catch (error) {
+          signal.throwIfAborted();
+          const code = error instanceof Error ? error.message : "";
+          reason = ["INVALID_SOURCE", "BUDGET_EXCEEDED", "RECONCILIATION_REQUIRED", "ROUTE_UNAVAILABLE"].includes(code)
+            ? code : "UNAVAILABLE";
+        }
+      }
+      await control.rpc("reviewDone", {reason}, signal);
+      return true;
+    }
     if (work.checkTarget !== undefined && job.kind !== "check") throw Error("CHECK_REQUIRED");
     const selected = work.command.checkTarget;
     if (selected && (selected.targetBuildId !== work.checkTarget?.targetBuildId ||
@@ -130,7 +170,7 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
       return true;
     }
     let winner: Winner | undefined;
-    const compileProject = async (manifestDigest: string) => {
+    const compileProject = async (manifestDigest: string, preview = false) => {
       winner = undefined;
       signal.throwIfAborted();
       const source = SourceManifestSchema.parse(control.manifest);
@@ -138,7 +178,9 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
       const request = { manifestDigest, jobId: job.jobId, toolchainDigest: runtime.toolchain };
       const input: Compilation = {
         source, request, projectId: job.projectId, policyVersion: runtime.version,
-        revision: job.kind === "author" ? work.project.revisionCount + 1 : job.baseRevision,
+        ...(preview ? { preview: true } : {}),
+        revision: job.kind === "author" ? (work.stagedPreview?.sourceManifestDigest === manifestDigest
+          ? work.stagedPreview.revision : work.project.revisionCount + 1) : job.baseRevision,
         pinned: policy.source.locks.filter(lock => lock.digest === source.dependencyLock)
           .flatMap(lock => lock.pinned.map(file => file.path)),
       };
@@ -151,6 +193,7 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
         }
         await mkdir(join(attemptDir, "out"));
         const bundle = await runtime.build(input, attemptDir, signal);
+        if (bundle.tools.kind !== (preview ? "preview" : "formal")) throw Error("INVALID_OUTPUT");
         const play = PlayManifestSchema.parse(bundle.play);
         if (play.engine !== source.engine || play.projectId !== job.projectId) throw Error("INVALID_OUTPUT");
         await verifyFiles(attemptDir, play, signal);
@@ -163,6 +206,23 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
       } finally {
         if (!winner) await rm(attemptDir, { recursive: true, force: true });
       }
+    };
+    const stagePreview = async (manifestDigest: string) => {
+      if (work.stagedPreview?.sourceManifestDigest === manifestDigest) return work.stagedPreview.revision;
+      try {
+        await compileProject(manifestDigest, true);
+      } catch (error) {
+        signal.throwIfAborted();
+        // The official compiler owns diagnostics and repair eligibility.
+        if (error instanceof Error && error.message === "OFFICIAL_BUILD_FAILED") return null;
+        throw error;
+      }
+      if (!winner) throw Error("INVALID_OUTPUT");
+      const { build } = await upload(control, winner, signal);
+      if (build.kind !== "preview" || build.status !== "sealed") throw Error("INVALID_OUTPUT");
+      work.stagedPreview = {revision: build.revision, sourceManifestDigest: build.sourceManifestDigest};
+      winner = undefined;
+      return build.revision;
     };
     const launcher: IsolatedLauncher = {
       async launch(kind, request) {
@@ -185,7 +245,7 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
             work.resume = { kind: "unknown", externalJobId, operationId: operation.route.operationId };
           }
         }
-        await runAuthor(launcher, { control, router, signal });
+        await runAuthor(launcher, { control, router, signal, ...(runtime.fastPreview ? {stagePreview} : {}), ...(deployment.composeContext ? { composeContext: deployment.composeContext } : {}) });
         if (!winner) return true;
       } else {
         await compileProject(work.sourceManifestDigest);

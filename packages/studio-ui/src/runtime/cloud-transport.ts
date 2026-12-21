@@ -15,6 +15,7 @@ import {
   type Page,
   type Summary,
   type Workspace,
+  type KeepGuard,
   type Publish,
   type Checking,
   type Published,
@@ -192,6 +193,7 @@ export interface CloudStudioTransport extends StudioTransport {
     revision: number,
     commandId: string,
     signal: AbortSignal,
+    guard?: KeepGuard,
   ): Promise<void>;
   buildRevision(
     projectId: string,
@@ -342,8 +344,10 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
       const value = await v2(projectPath(id), signal, "DELETE");
       if ((value as { archived: boolean })?.archived !== true) throw Error("Archive not confirmed");
     },
-    async selectRevision(id, op, baseRevision, revision, commandId, signal) {
-      await v2(projectPath(id), signal, "PATCH", PatchSchema.parse({ op, commandId, baseRevision, revision }));
+    async selectRevision(id, op, baseRevision, revision, commandId, signal, guard) {
+      await v2(projectPath(id), signal, "PATCH", PatchSchema.parse({
+        op, commandId, baseRevision, revision, ...(guard ? { guard } : {}),
+      }));
     },
     async buildRevision(id, baseRevision, commandId, signal) {
       return StudioJobSchema.parse(

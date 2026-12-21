@@ -14,7 +14,7 @@ export async function activeProject(repository: StudioContext["repository"]) {
 const limit = CLOUD_LIMITS.maxCoverBytes;
 const tag = (data: Uint8Array, start: number) => String.fromCharCode(...data.subarray(start, start + 4));
 
-async function readLimited(request: Request) {
+export async function readLimited(request: Request, limit: number = CLOUD_LIMITS.maxCoverBytes) {
   const length = request.headers.get("content-length");
   requireStudio(length === null || (/^[1-9]\d*$/.test(length) && Number(length) <= limit), "INVALID_SOURCE", 413);
   const reader = request.body?.getReader();
@@ -46,7 +46,7 @@ const crcTable = Uint32Array.from({length: 256}, (_, n) => {
 
 // Non-interlaced 8-bit RGB(A). Verify every chunk, the zlib stream and
 // scanline boundaries without allocating a decoded image.
-async function staticPng(b: Uint8Array, v: DataView, width: number, height: number) {
+export async function staticPng(b: Uint8Array, v: DataView, width: number, height: number, canvas = false) {
   requireStudio(b[4] === 13 && b[5] === 10 && b[6] === 26 && b[7] === 10);
   const blocks = new Uint8Array(b.length);
   let size = 0;
@@ -61,6 +61,8 @@ async function staticPng(b: Uint8Array, v: DataView, width: number, height: numb
     if (p === 8) {
       requireStudio(chunk === "IHDR" && length === 13 && b[24] === 8 && (b[25] === 2 || b[25] === 6) &&
         !b[26] && !b[27] && !b[28]);
+    } else if (canvas && chunk === "sRGB" && length === 1 && !size && b[p + 8]! <= 3) {
+      // Browser canvas encoders can tag the standard color space.
     } else if (chunk === "IDAT") {
       blocks.set(b.subarray(p + 8, end), size);
       size += length;

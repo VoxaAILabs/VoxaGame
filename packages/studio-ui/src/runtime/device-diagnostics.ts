@@ -1,4 +1,5 @@
 import {
+  FRAME_LIMIT, FrameSampleSchema, DeviceFrameSchema, type FrameSample, type DeviceFrame,
   PlayMountConfigSchema, type CloudOriginConfigInput, type PlayMountConfig, type StudioPreviewOriginPolicy,
 } from "@pressmake/cloud-contract";
 import { PlayIdSchema } from "@pressmake/protocol/play";
@@ -96,6 +97,46 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
  *    aborting any in-flight upload and refusing to claim `observed` or `audible` in the background.
  */
 export class DeviceDiagnosticController {
+  // The copy callback must run inside the child's render pass. Encoding,
+  // hashing and binary transport are serialized and can be cancelled later.
+  static frameQueue(binding: Pick<DeviceFrame, "mountId" | "generation" | "artifactDigest" | "buildId" |
+    "projectId" | "jobId" | "revision">, options: {
+    active(): boolean;
+    encode(sample: FrameSample, pixels: Uint8ClampedArray, signal: AbortSignal): Promise<Uint8Array>;
+    upload(frame: DeviceFrame, png: Uint8Array, signal: AbortSignal): Promise<void>;
+  }) {
+    const abort = new AbortController();
+    const {signal} = abort;
+    const seen = new Set<FrameSample["phase"]>();
+    const active = () => !signal.aborted && options.active();
+    let tail = Promise.resolve();
+    return {
+      cancel: () => abort.abort(),
+      drain: () => tail,
+      copy(raw: unknown, copyPixels: () => Uint8ClampedArray) {
+        const parsed = FrameSampleSchema.safeParse(raw);
+        if (!parsed.success || !active() || seen.has(parsed.data.phase)) return false;
+        const sample = parsed.data;
+        const {width, height, ...data} = sample;
+        const pixels = copyPixels();
+        if (!(pixels instanceof Uint8ClampedArray) || pixels.byteLength !== width * height * 4) return false;
+        // Take ownership before the renderer or the next frame can mutate it.
+        const snapshot = pixels.slice();
+        seen.add(data.phase);
+        tail = tail.then(async () => {
+          if (!active()) return;
+          const png = await options.encode(sample, snapshot, signal);
+          if (!active() || !png.length || png.length > FRAME_LIMIT) return;
+          const {buildId, artifactDigest, generation, mountId, projectId, jobId, revision} = binding;
+          const frame = DeviceFrameSchema.parse({buildId, artifactDigest, generation, mountId, projectId, jobId, revision, ...data, authority: "device_diagnostic",
+            source: "same_render_frame", viewport: {width, height}, frameDigest: await sha256Hex(png)});
+          if (active()) await options.upload(frame, png, signal);
+        }).catch(() => abort.abort());
+        return true;
+      },
+    };
+  }
+
   private state: DiagnosticHookState = "disabled";
   private activeMount: AuthorizedPreviewMount | null = null;
   private readonly generations = new Map<string, {generation: number; expiresMs: number}>();

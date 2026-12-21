@@ -1,5 +1,6 @@
 import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PlayManifestSchema, SourceManifestSchema, type PlayManifest, type SourceManifest } from "@pressmake/cloud-contract";
 import { PlayIdSchema } from "@pressmake/protocol/play";
@@ -7,6 +8,7 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import { canonicalJson } from "@pressmake/protocol";
 import { launchPlan, type LaunchRequest } from "../launcher.js";
 import { createEngineBuildExecutor } from "./executor.js";
+import { buildIsolatedChildEnv } from "./isolation.js";
 import { SingleSlotBuildCoordinator } from "./scheduler.js";
 import { officialFailure, RejectionSchema } from "./diagnostics.js";
 import { BuildDiagnosticsError } from "./types.js";
@@ -18,11 +20,12 @@ export interface Compilation {
   policyVersion: string;
   request: LaunchRequest;
   pinned?: readonly string[];
+  preview?: true;
 }
 
-function toolchain({ source, request, policyVersion }: Compilation) {
+function toolchain({ source, request, policyVersion, preview }: Compilation) {
   return {
-    kind: "formal" as const,
+    kind: preview ? "preview" as const : "formal" as const,
     compilerDigest: request.toolchainDigest,
     dependencyLock: source.dependencyLock,
     runtimeVersion: source.runtimeVersion,
@@ -55,8 +58,8 @@ export async function compile(input: Compilation, inputDir: string, outDir: stri
     const bytes = await readFile(path);
     if (bytes.length !== f.bytes || sha256Hex(bytes) !== f.digest) throw Error("INVALID_SOURCE");
   }
-  const coordinator = new SingleSlotBuildCoordinator(createEngineBuildExecutor());
-  const outcome = await coordinator.enqueueOfficial({
+  const executor = createEngineBuildExecutor();
+  const submission = {
     buildId: buildId(input),
     jobId: request.jobId,
     projectId: PlayIdSchema.parse(projectId),
@@ -69,7 +72,19 @@ export async function compile(input: Compilation, inputDir: string, outDir: stri
     outDir,
     officialOutDir: outDir,
     signal,
-  });
+  };
+  if (input.preview) {
+    // The supervisor queues the formal build in a separate clean container
+    // after publishing the sealed preview. Do not run it a second time here.
+    const receipt = await executor.runPreview(submission, {
+      taskKind: "preview", signal, env: buildIsolatedChildEnv({ tmpDir: tmpdir() }),
+    }).catch(() => null);
+    signal.throwIfAborted();
+    if (!receipt?.playManifest) throw Error("OFFICIAL_BUILD_FAILED");
+    return bundle(input, receipt.playManifest);
+  }
+  const coordinator = new SingleSlotBuildCoordinator(executor);
+  const outcome = await coordinator.enqueueOfficial(submission);
   signal.throwIfAborted();
   if (!outcome.ok) {
     if (outcome.status === "failed" && outcome.receipt && outcome.receipt.buildId === buildId(input)) {

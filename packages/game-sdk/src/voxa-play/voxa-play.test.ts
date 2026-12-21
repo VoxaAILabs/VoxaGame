@@ -805,7 +805,11 @@ describe("private preview covers", () => {
     });
     env.win.__VOXA_PRIVATE_PREVIEW__ = register;
     env.win.dispatchEvent = e => {
-      if (e.type.startsWith("pressmake:capture-clean-cover")) events.push(e.type + ":" + (e as CustomEvent).detail.hidden);
+      if (e.type.startsWith("pressmake:capture-clean-cover")) {
+        const detail = (e as CustomEvent).detail;
+        expect(detail.active).toBe(detail.hidden);
+        events.push(e.type + ":" + detail.hidden);
+      }
       return true;
     };
     const runtime = createVoxaPlayRuntime({windowObject: env.win, documentObject: env.doc,

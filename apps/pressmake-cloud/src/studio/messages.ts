@@ -16,7 +16,7 @@ export function turn(ctx: StudioContext, projectId: string, jobId: string, revis
   if (!prompt.trim()) return message(ctx, projectId, jobId, revision, "start", "milestone",
     "Project created.", {v: 1, key: "project.created"});
   if (scanTextForSecrets(prompt).length) return message(ctx, projectId, jobId, revision, "turn", "user",
-    "Private request hidden.", {v: 1, key: "request.hidden"});
+    "A request with sensitive details was hidden.", {v: 1, key: "request.hidden"});
   // encodeInto stops before a partial UTF-8 sequence. The private CAS retains the full brief.
   const buffer = new Uint8Array(16384);
   const {read} = new TextEncoder().encodeInto(prompt, buffer);
@@ -37,7 +37,7 @@ export function draftDiff(ctx: StudioContext, projectId: string, jobId: string, 
     if (!MessageMetaSchema.safeParse({...meta, omitted: paths.length}).success) files.pop();
   }
   return message(ctx, projectId, jobId, afterRevision, "diff", "milestone",
-    `Changed ${paths.length} files.`, {...meta, omitted: paths.length - files.length});
+    `Changed ${paths.length} ${paths.length === 1 ? "file" : "files"}.`, {...meta, omitted: paths.length - files.length});
 }
 
 export interface Feedback {diagnostic?: Diagnostic; checks?: CheckResult[]}

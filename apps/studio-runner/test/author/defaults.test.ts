@@ -72,3 +72,16 @@ it("binds every configured Studio effort to the provider wire level and reserves
     }
   }
 });
+
+it("keeps post-processing opt-in and disambiguates three billing units on the same Voxa model", () => {
+  const source = scaffold().manifest;
+  const setup = () => providers({source}, "a".repeat(64));
+  for (const key of ["VOXA3D_MODEL", "VOXA3D_RIG_MODEL", "VOXA3D_ANIMATION_MODEL"]) vi.stubEnv(key, "textured");
+  vi.stubEnv("VOXA3D_API_KEY", " ");
+  expect(setup().policy.media.rig).toBeUndefined();
+  vi.stubEnv("VOXA3D_API_KEY", secret);
+  expect(setup().router.capabilities().filter(c => c.provider === "voxa3d").map(c => c.billingUnit))
+    .toEqual(["model3d", "rig", "animation"]);
+  vi.stubEnv("VOXA3D_ANIMATION_MODEL", undefined);
+  expect(setup().policy.media.animation).toBeUndefined();
+});

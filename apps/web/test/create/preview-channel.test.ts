@@ -130,3 +130,61 @@ it("does not trust an unconfigured private domain, mismatched grant or expired c
     s.channel.dispose();
   }
 });
+
+it.each(["pointerdown", "blur", "visibilitychange", "device_yield", "hidden_stage"])("yields queued pixel copies on %s", async action => {
+  const s = setup();
+  const handlers = new Map<string, Function>();
+  const copy = vi.fn();
+  const doc = {hidden: false, getElementById: () => null, createElement: copy, addEventListener: (name: string, fn: Function) => handlers.set(name, fn)};
+  Object.assign(window, {document: doc});
+  // Reinstall with the visibility observer present.
+  s.channel.dispose();
+  const channel = attachPreviewChannel({iframe: s.iframe, grant: s.grant, onFault: vi.fn(), signal: s.abort.signal});
+  s.hello();
+  s.send({seq: 2, type: "ready"});
+  s.send({seq: 3, type: "device_pixels", pixels: new ArrayBuffer(4), sample: {
+    phase: "before", width: 1, height: 1, tick: 1, atMs: 0, seed: "s", actionId: "a",
+    inputTrace: [], hitTarget: true, audible: false}});
+  if (action === "visibilitychange") { doc.hidden = true; handlers.get(action)!(); }
+  else if (action === "hidden_stage") Object.assign(s.iframe, {checkVisibility: () => false});
+  else if (action === "device_yield") s.send({seq: 4, type: action});
+  else s.listeners.get(action)!();
+  await Promise.resolve();
+  expect(copy).not.toHaveBeenCalled();
+  channel.dispose();
+});
+
+it("uploads one PNG with grant identity, an immutable pixel copy and no author history", async () => {
+  const s = setup();
+  const pixels = new Uint8ClampedArray([10, 20, 30, 255]);
+  let copied: Uint8ClampedArray | undefined;
+  const encoded = Uint8Array.of(137, 80, 78, 71);
+  vi.stubGlobal("ImageData", class {
+    constructor(bytes: Uint8ClampedArray) { copied = bytes; }
+  });
+  vi.stubGlobal("document", {createElement: () => ({
+    getContext: () => ({putImageData: vi.fn()}),
+    toBlob: (cb: (b: Blob) => void) => cb(new Blob([encoded])),
+  })});
+  const upload = vi.fn(async () => new Response());
+  vi.stubGlobal("fetch", upload);
+  s.hello();
+  s.send({seq: 2, type: "ready"});
+  const sample = {phase: "peak", width: 1, height: 1, tick: 3, atMs: 40, seed: "s", actionId: "a",
+    inputTrace: [{tick: 2, control: "jump", edge: "down"}], hitTarget: true, audible: true};
+  s.send({seq: 3, type: "device_pixels", sample, pixels: pixels.buffer, challenge: "wrong"});
+  s.send({seq: 3, type: "device_pixels", sample, pixels: pixels.buffer});
+  s.send({seq: 4, type: "device_pixels", sample, pixels: pixels.buffer});
+  pixels[0] = 200;
+  vi.useRealTimers();
+  await vi.waitFor(() => expect(upload).toHaveBeenCalledOnce());
+  expect(copied?.[0]).toBe(10);
+  const [url, init] = upload.mock.calls[0] as unknown as [string, RequestInit];
+  expect(url).toBe("/api/v1/studio/frames");
+  expect(init.body).toEqual(encoded);
+  expect(JSON.parse(new Headers(init.headers).get("x-studio-frame")!)).toMatchObject({
+    ...identity, authority: "device_diagnostic", projectId: "project_X", jobId: "job_X",
+    revision: 3, inputTrace: sample.inputTrace, hitTarget: true, audible: true,
+  });
+  s.channel.dispose();
+});

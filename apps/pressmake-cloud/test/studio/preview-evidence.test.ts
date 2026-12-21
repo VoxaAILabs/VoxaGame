@@ -137,6 +137,33 @@ it("delivers early faults before SDK init, redacts secrets, verifies the port an
   expect(port.close).toHaveBeenCalledOnce();
 });
 
+it("restores the HUD for a sealed game using legacy cover events only during the requested capture", async () => {
+  const {grant} = await prepare();
+  const script = await (await h.fetch(new URL(PRELUDE_PATH, grant.url).href)).text();
+  const {parent, listeners, scope} = scriptScope();
+  const location = new URL(grant.url);
+  location.hash = "voxaPlay=" + encodeURIComponent(JSON.stringify({...grant.mount, parentOrigin: portal}));
+  const window = {} as {__VOXA_PRIVATE_PREVIEW__: (...args: unknown[]) => {frame(): void}};
+  runInNewContext(script, {...scope, window, location});
+  const [hello] = parent.postMessage.mock.calls[0]!;
+  const port = {postMessage: vi.fn(), close: vi.fn(), onmessage: vi.fn()};
+  listeners.get("message")!({origin: portal, source: parent, data: {...hello, type: "connect"}, ports: [port]});
+  const name = "pressmake:capture-clean-cover";
+  const flags: unknown[] = [];
+  window.__VOXA_PRIVATE_PREVIEW__(grant.mount.identity, grant.mount.challenge, portal, {
+    async capture(requestId: string) {
+      for (const hidden of [true, false]) {
+        const detail = {requestId, hidden, active: undefined};
+        listeners.get(name)!({detail});
+        flags.push(detail.active);
+      }
+    },
+  }).frame();
+  await port.onmessage({data: {...hello, seq: 2, type: "capture_cover", requestId: "frame"}, ports: []});
+  expect(flags).toEqual([true, false]);
+  expect(listeners.has(name)).toBe(false);
+});
+
 it("pins the wrapper to the only trusted script and authenticates both relay legs", async () => {
   const {grant} = await prepare(true);
   const {mountId, generation} = grant.mount.identity;

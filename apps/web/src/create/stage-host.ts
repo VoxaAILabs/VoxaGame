@@ -87,6 +87,7 @@ export function stageHost(
   const doc = wrap.ownerDocument,
     win = doc.defaultView;
   const empty = node(doc, "div", "vs-empty"),
+    status = node(doc, "div", "vs-stage-status"),
     pending = node(doc, "div", "vs-pending"),
     dock = node(doc, "div", "vs-dock");
   const hint = node(doc, "div", "vs-hint");
@@ -111,6 +112,7 @@ export function stageHost(
     return (cover ??= channel.captureCover().then((blob) => {
       if (disposed || key !== current) return null;
       if (blob) onCapture(p.revision, p.build.buildId, blob);
+      else cover = undefined;
       return blob;
     }));
   }
@@ -125,7 +127,7 @@ export function stageHost(
         .mountOrQueuePreview(p.build.buildId, p.revision, runtime.session?.signal, { forceSwap: true })
         .catch(report);
   });
-  const pair = button(doc, "", compare);
+  const pair = button(doc, "", () => compare());
   const full = button(doc, "", () => {
     const promise = doc.fullscreenElement ? doc.exitFullscreen() : wrap.requestFullscreen?.();
     if (promise) void promise.catch(report);
@@ -140,7 +142,7 @@ export function stageHost(
   );
   pending.appendChild(switchBtn);
   for (const el of [pause, restart, pair, full]) dock.appendChild(el);
-  for (const el of [empty, dock, pending, hint]) wrap.appendChild(el);
+  for (const el of [empty, dock, pending, hint, status]) wrap.appendChild(el);
   function localize() {
     const { t } = tr();
     empty.textContent = t("stage.emptySubhead");
@@ -172,6 +174,13 @@ export function stageHost(
   function update(s: StudioRuntimeSnapshot) {
     if (disposed) return;
     const p = s.activePreview;
+    const review = s.workspace?.activeJob;
+    const { t } = tr();
+    status.textContent = !p || !s.workspace ? "" :
+      p.build.kind === "preview" ? t("stage.draftPreview", { rev: p.revision }) :
+      review?.stage === "review" && review.baseRevision === p.revision ? t("progress.review") :
+      s.bestRevisionId === p.revision ? t("revision.best", { rev: p.revision }) :
+      t("compare.candidate", { rev: p.revision });
     visible(pending, !!s.pendingPreview);
     if (s.pendingPreview) switchBtn.textContent = tr().t("stage.switchNow", { rev: s.pendingPreview.revision });
     visible(dock, !!p);
@@ -218,7 +227,10 @@ export function stageHost(
             ready = true;
             clearTimeout(first);
             hint.textContent = "";
-            if (compareBuild === p.build.buildId) {
+            // Hydrating a completed edit can mount its new build without a manual switch.
+            const paired = runtime.getSnapshot().workspace?.messages.items.some(m =>
+              m.meta.afterRevision === p.revision && m.meta.beforeRevision !== undefined);
+            if (compareBuild === p.build.buildId || (paired && p.build.kind === "formal")) {
               compareBuild = undefined;
               void captureCover().catch(report);
             }
