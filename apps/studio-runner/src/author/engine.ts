@@ -13,8 +13,9 @@ import { BuildDiagnosticsError, RepairExhausted, type IsolatedLauncher } from ".
 import { verifyDiagnostics } from "../build/diagnostics.js";
 import { BuildDiagnosticDetailSchema } from "../build/types.js";
 import { AuthorVfs, EditRejected, type Change } from "./vfs.js";
-import { digest, instructions, type AuthorTool, type MediaTool } from "./tools.js";
-import { animationPlan } from "./media.js";
+import { digest, type AuthorTool, type MediaTool } from "./tools.js";
+import { defaultComposeContext, prepareText } from "./providers.js";
+import { animationPlan, animationQuote } from "./media.js";
 import { AmbiguousSubmission, authorCapabilities, TextResultSchema, type MediaInput, type TextInput, type TextResult, type Operation } from "./router.js";
 import { reviewCandidate, type PlaytestTarget } from "./quality.js";
 import type { AuthorLease, AuthorRuntime, Checkpoint, Commit, Fence, Phase, Resume, Submission } from "./control.js";
@@ -111,12 +112,20 @@ function revision(manifest: SourceManifest, lease: AuthorLease, createdAt: strin
 async function verifyAsset(change: Change, receipt: Extract<Resume, { kind: "media" }>, bytes: Uint8Array, signal: AbortSignal) {
   const { usage, path } = change.file!;
   if (usage === "model") {
+    if (Buffer.from(bytes.subarray(0, 4)).toString() !== "glTF") throw Error("INVALID_SOURCE");
     const maxTriangles = Math.min(300_000, receipt.triangles!);
     const glb = await inspectGlbBufferAsync(bytes, { strictGeometry: { maxTriangles, maxVertices: maxTriangles * 3 }, signal });
     if (!glb.valid || !glb.selfContained || glb.geometryVerified === false || glb.triangleCount !== receipt.triangles ||
-      (receipt.rigged && (!glb.hasSkinningAttributes || glb.invalidSkinningAttributes || !glb.jointCount)) ||
+      (receipt.rigged && (!glb.hasSkinningAttributes || glb.invalidSkinningAttributes || !glb.jointCount || !glb.skinCount || glb.unsupportedSkinningInfluences)) ||
       (receipt.clips && (glb.playableAnimationCount ?? 0) < new Set(Object.values(receipt.clips)).size)) {
       throw Error("INVALID_SOURCE");
+    }
+    if (receipt.clips) {
+      const file = Buffer.from(bytes);
+      const doc = JSON.parse(file.toString("utf8", 20, 20 + file.readUInt32LE(12)));
+      const names = z.array(z.object({ name: z.string().min(1) })).parse(doc.animations).map(a => a.name);
+      if (names.length !== glb.playableAnimationCount || new Set(names).size !== names.length ||
+          Object.values(receipt.clips).some(name => !names.includes(name))) throw Error("INVALID_SOURCE");
     }
     return;
   }
@@ -191,6 +200,15 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       }
     }
   };
+  const stagePreview = async () => {
+    if (!runtime.stagePreview || checkpoint.preview || !changedSource(lease.source, checkpoint.manifest)) return;
+    const sourceManifestDigest = digest(checkpoint.manifest);
+    const revision = await runtime.stagePreview(sourceManifestDigest);
+    if (revision) {
+      checkpoint.preview = { revision, sourceManifestDigest };
+      lease.project.revisionCount = revision;
+    }
+  };
   const baseFiles = new Map(lease.source.files.map(file => [file.path, file.digest]));
   const prompt = (): TextInput => {
     // Keep the original brief before the observations in canonical key order.
@@ -206,7 +224,17 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         : checkpoint.history.length
           ? "Continue from the latest results above. Implement the next change or request a playtest when ready."
           : "Begin the requested game.";
-    return { prompt: canonicalJson({
+    const composed = (runtime.composeContext ?? defaultComposeContext)({
+      brief: start.prompt, edit: edit?.prompt ?? null, engine: checkpoint.manifest.engine,
+      locks: start.constraints, mediaPolicy: checkpoint.repairCycles ? {} : policy.media,
+      phase: checkpoint.repairCycles ? "repair" : edit ? "edit" : "create", capabilities: policy.permittedProviders,
+    });
+    const policyDigest = PlayDigestSchema.parse(composed.policyDigest);
+    if (!composed.system.trim() || (checkpoint.policyDigest && checkpoint.policyDigest !== policyDigest))
+      throw Error("OPERATION_CONFLICT");
+    checkpoint.policyDigest = policyDigest;
+    return prepareText({ system: composed.system, prompt: canonicalJson({
+      ...(composed.context !== undefined ? { context: composed.context } : {}),
       brief, parentRevision: job.baseRevision, engine: checkpoint.manifest.engine, recent: checkpoint.history, task,
       ...(changedFiles.length ? { changedFiles } : {}),
       ...(checkpoint.manifest.engine === "three-3d" ? { runtime: [
@@ -224,27 +252,31 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       ] } : {}),
       availableMedia: policy.allowExternalAssets && !checkpoint.repairCycles ? Object.keys(policy.media) : [],
       tuningFiles: policy.source.tuningFiles,
-    }) };
+    }) }).input;
   };
   const prepare = async (input: TextInput | MediaInput): Promise<Operation> => {
     const media = "tool" in input ? input.tool.media : undefined;
     const routePolicy = media ? policy.media[media.kind] : policy.text;
     if (!routePolicy || (media && !policy.allowExternalAssets)) throw Error("ROUTE_UNAVAILABLE");
+    const animationUnits = media?.kind === "animation" ? animationQuote(media).units : undefined;
+    if (animationUnits && animationUnits > routePolicy.budget) throw Error("BUDGET_EXCEEDED");
     const request: ModelRouteRequest = ModelRouteRequestSchema.parse({
       jobId: job.jobId, projectId: project.projectId, requestDigest: digest(input),
       operationId: digest([project.projectId, job.jobId, checkpoint.step, media?.kind ?? "text"]),
       permittedProviders: policy.permittedProviders, allowExternalAssets: policy.allowExternalAssets,
       required: media ? [media.kind, "metering"] : authorCapabilities,
       contextTokens: media ? Buffer.byteLength(canonicalJson(media)) :
-        Buffer.byteLength(prompt().prompt) + Buffer.byteLength(instructions) + 2048,
-      billingUnit: routePolicy.billingUnit, budget: routePolicy.budget,
+        prepareText(input as TextInput).contextTokens,
+      billingUnit: routePolicy.billingUnit, budget: animationUnits ?? routePolicy.budget,
       choice: media ? routePolicy.choice : edit?.modelChoice ?? start.modelChoice ?? routePolicy.choice,
     });
     if (request.choice.mode === "auto" && (edit?.modelChoice ?? start.modelChoice)?.mode !== "auto") {
       throw Error("ROUTE_UNAVAILABLE");
     }
     const route = await router.resolve(request, signal);
-    const caps = router.capabilities().find(a => a.provider === route.provider && a.model === route.model)!;
+    if (animationUnits && route.estimate < animationUnits) throw Error("BUDGET_EXCEEDED");
+    const caps = router.capabilities().find(a => a.provider === route.provider && a.model === route.model &&
+      a.billingUnit === request.billingUnit)!;
     if (caps.requiresReferenceImage && !("referenceDigest" in input && input.referenceDigest)) throw Error("ROUTE_UNAVAILABLE");
     return { request, route };
   };
@@ -252,7 +284,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     const { provider, model } = route;
     console.error(JSON.stringify({ jobId: job.jobId, provider, model, reason, status }));
   };
-  const submit = async (submission: Submission) => {
+  const submit = async (submission: Submission, text?: TextInput) => {
     if (checkpoint.repairCycles) {
       if (submission.kind !== "text") throw Error("OPERATION_CONFLICT");
       const turns = checkpoint.repairTextTurns ?? 0;
@@ -265,7 +297,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     await guard();
     let result: TextResult | { externalJobId: string };
     try {
-      result = submission.kind === "text" ? await router.text(submission.operation, prompt(), signal)
+      result = submission.kind === "text" ? await router.text(submission.operation, text ?? prompt(), signal)
         : await router.submit(submission.operation, submission.input, signal);
     } catch (error) {
       if (submission.kind === "text" && error instanceof Error && error.message === "OPERATION_CONFLICT") {
@@ -302,7 +334,8 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       case "editing": {
         if ((checkpoint.repairTextTurns ?? 0) >= maxRepairTurns) throw lastFailure(checkpoint);
         if ((checkpoint.repeatedReads ?? 0) >= 3) throw Error("MODEL_NO_PROGRESS");
-        const result = await submit({ kind: "text", operation: await prepare(prompt()) });
+        const input = prompt();
+        const result = await submit({ kind: "text", operation: await prepare(input) }, input);
         if (result.stage !== "reply") return result;
         break;
       }
@@ -357,7 +390,23 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
           break;
         }
         if (tool.name === "request_media") {
+          const deferMedia = async (reason: string) => {
+            checkpoint.deferredMedia = (checkpoint.deferredMedia ?? 0) + 1;
+            if (checkpoint.deferredMedia > 2) throw Error("MODEL_NO_PROGRESS");
+            stop(reason);
+            await save({stage: "editing"});
+          };
+          if (runtime.stagePreview && job.baseRevision === 1 && !checkpoint.preview && !edit &&
+              !changedSource(lease.source, checkpoint.manifest)) {
+            await deferMedia("Implement the playable loop with local fallbacks first. Then request the asset.");
+            break;
+          }
           const input = mediaInput(tool, vfs);
+          await stagePreview();
+          if (runtime.stagePreview && !edit && job.baseRevision === 1 && !checkpoint.preview) {
+            await deferMedia("The preview failed. Request a playtest for compiler diagnostics before spending on media.");
+            break;
+          }
           stop({ requested: true });
           return submit({ kind: "media", operation: await prepare(input), input });
         }
@@ -370,7 +419,10 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
             break;
           }
           stop({ requested: true, actionId: tool.actionId, seed: tool.seed });
+          await stagePreview();
           const seal = revision(checkpoint.manifest, lease, now().toISOString());
+          if (checkpoint.preview?.sourceManifestDigest === seal.sourceManifestDigest)
+            seal.revision = checkpoint.preview.revision;
           const target: PlaytestTarget = { jobId: job.jobId, projectId: job.projectId, revision: seal.revision,
             sourceManifestDigest: seal.sourceManifestDigest, bestRevisionId: project.bestRevision, request: tool };
           await save({ stage: "building", target }, { seal });
@@ -437,7 +489,11 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         const bytes = await new AuthorVfs(checkpoint.manifest, job.baseRevision, policy.source, control.access({ ...fence }))
           .bytes(change.path, signal);
         await verifyAsset(change, resume, bytes, signal);
-        record("request_media", { path: change.path, clips: resume.clips ?? {} });
+        const stagedAssets = checkpoint.stagedAssets ??= [];
+        stagedAssets.push({path: change.path, digest: resume.digest, operationId: resume.operationId,
+          license: policy.mediaLicense ?? null});
+        record("request_media", { path: change.path, clips: resume.clips ?? {}, rigged: resume.rigged ?? false,
+          status: "staged", remaining: "Load it in the scene, preserve the fallback and verify consumption in a playtest." });
         const usage = z.number().int().safe().nonnegative().parse(resume.usage);
         await save({ stage: "editing" }, { change, settle: { operation, usage, receiptDigest: digest(resume) } });
         resume = undefined;
@@ -480,9 +536,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         const review = resume.review;
         const decision = review?.candidate?.build?.artifactDigest === phase.artifactDigest
           ? reviewCandidate(target, review, [start.prompt, ...start.constraints, edit?.prompt ?? ""]) : "private";
-        const adopt = decision !== "private";
-        return save({ stage: "done", decision, bestRevisionId: adopt ? target.revision : project.bestRevision },
-          adopt ? { adopt: { expectedBest: project.bestRevision, revision: target.revision } } : {});
+        return save({ stage: "done", decision, bestRevisionId: project.bestRevision });
       }
       case "done": return phase;
     }

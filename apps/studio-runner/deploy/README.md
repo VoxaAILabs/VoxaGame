@@ -14,7 +14,15 @@ Configure the portal, sandbox hosts and a dedicated preview domain by default. F
 - Give a separate accounting process the Worker secret `STUDIO_RECONCILE_TOKEN`. After a provider lookup, use `ControlHttp.reconcile` with that credential, the original operation ID and request digest, and a usage or refund receipt. An optional recovered text reply must hash to the receipt digest. Leave ambiguous operations pending.
 - Pin `STUDIO_CHECK_TOOLCHAIN` to the 64 lowercase hex digits of the checker image digest. Set matching `STUDIO_POLICY_VERSION` and `STUDIO_CHECKER_ID`.
 - Generate separate Ed25519 key pairs for the supervisor and receipt signer. Install the private PEM files read-only to the trusted service account. Set `STUDIO_CHECK_PUBLIC_KEY` to the base64url raw public key (the receipt key's public JWK x value). Neither key enters a container.
-- Provision balances via the trusted `openAccount` binding. Text uses tokens. Optional media uses one unit of its configured kind. Enable only models whose exact identifier and metering policy have been reviewed.
+- Provision balances via the trusted `openAccount` binding. Text uses tokens. Optional media uses one unit of its configured kind per generation or distinct animation action. Enable only models whose exact identifier and metering policy have been reviewed.
+
+## Private draft pipeline
+
+Enable Voxa3D only with a service key and a reviewed model identifier for each supported operation. Set `VOXA3D_MODEL`, `VOXA3D_RIG_MODEL` and `VOXA3D_ANIMATION_MODEL` independently. The three identifiers may match. Provision separate `model3d`, `rig` and `animation` accounts. Set `STUDIO_MEDIA_LICENSE_ID` only for an approved generated-asset license covering the enabled deployments. Without it, generated assets stay staged. Remix sources also require live source authorization.
+
+A sealed preview can precede paid media or the independent formal build. It has no checker privileges. Media polling yields the runner for five seconds between claims. Preserve tenant CAS, operation journals and part receipts across restarts. Never delete an effect marker to force a retry.
+
+Only the private preview prelude installs the optional render hooks. Call `window.__VOXA_REVIEW_FRAME__?.(canvas, sample)` immediately after rendering each deterministic sample. Use `FrameSampleSchema` metadata, excluding width, height and rendered paths which come from the prelude. Report an independent no-input replay at the peak tick. For loaded meshes call `window.__VOXA_REVIEW_DRAW__?.(path, mesh, scene, renderer)` in onAfterRender. Missing evidence stays inconclusive. The portal uploads one bounded PNG per phase. Only matching formal baseline and candidate evidence can schedule a metered, anonymous comparison using the authorized vision model. Its advice is private. Only an owner keep command changes best.
 
 ## Ubuntu 24.04
 

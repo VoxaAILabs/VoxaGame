@@ -1,10 +1,10 @@
-import { PlayMountConfigSchema, type StudioPreviewOriginPolicy } from "@pressmake/cloud-contract";
+import { PlayMountConfigSchema, WEB_STUDIO_ROUTES, type StudioPreviewOriginPolicy } from "@pressmake/cloud-contract";
 import { PlayIdSchema } from "@pressmake/protocol/play";
 import {
   MAX_RUNTIME_FAULTS, PreviewHelloSchema, PrivatePreviewIdentitySchema, PrivatePreviewMessageSchema,
   RuntimeFaultSchema, STUDIO_PREVIEW_CHANNEL, runtimeFaultKey, samePreviewIdentity, type RuntimeFault,
 } from "@pressmake/protocol/studio";
-import { extractOriginFromPreviewUrl, type ActivePreviewState } from "@pressmake/studio-ui/runtime";
+import { DeviceDiagnosticController, extractOriginFromPreviewUrl, type ActivePreviewState } from "@pressmake/studio-ui/runtime";
 
 export interface PreviewChannelGrant extends ActivePreviewState {
   readonly jobId: string;
@@ -83,6 +83,33 @@ export function attachPreviewChannel({iframe, grant, onFault, onReady, signal}: 
 
   const foreground = () => !window.document?.hidden && (window.document?.hasFocus?.() ?? true);
 
+  const queue = DeviceDiagnosticController.frameQueue({...session.identity, projectId, jobId, revision}, {
+    active: () => active() && foreground() && ready,
+    async encode({width, height}, pixels, signal) {
+      signal.throwIfAborted();
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d");
+      if (!context) throw Error("CAPTURE_UNAVAILABLE");
+      context.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/png"));
+      signal.throwIfAborted();
+      if (!blob) throw Error("CAPTURE_UNAVAILABLE");
+      return new Uint8Array(await blob.arrayBuffer());
+    },
+    async upload(frame, png, signal) {
+      const response = await fetch(WEB_STUDIO_ROUTES.studioApi + "/frames", {
+        method: "POST", redirect: "error", credentials: "same-origin", signal, body: new Uint8Array(png),
+        headers: {"content-type": "image/png", "x-studio-frame": JSON.stringify(frame)
+          .replace(/[^\x20-\x7e]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"))},
+      });
+      if (!response.ok) throw Error("CAPTURE_UNAVAILABLE");
+    },
+  });
+  const interrupts = ["pointerdown", "touchstart", "keydown", "wheel", "blur"] as const;
+  function visibility() { if (!foreground()) queue.cancel(); }
+
   function finish(blob: Blob | null) {
     if (!capture) return;
     clearTimeout(capture.timer);
@@ -93,6 +120,9 @@ export function attachPreviewChannel({iframe, grant, onFault, onReady, signal}: 
   function dispose() {
     if (closed) return;
     closed = true;
+    queue.cancel();
+    for (const name of interrupts) window.removeEventListener(name, queue.cancel, true);
+    window.document?.removeEventListener?.("visibilitychange", visibility);
     clearTimeout(expiry);
     signal.removeEventListener("abort", dispose);
     window.removeEventListener("message", hello);
@@ -110,6 +140,18 @@ export function attachPreviewChannel({iframe, grant, onFault, onReady, signal}: 
   function receive(event: MessageEvent) {
     if (!active()) return dispose();
     if (!port || event.ports.length) return;
+    const raw = event.data;
+    if (raw?.type === "device_pixels" || raw?.type === "device_yield") {
+      const identity = PrivatePreviewIdentitySchema.safeParse(raw.identity);
+      if (!identity.success || !samePreviewIdentity(identity.data, session.identity) || raw.channel !== session.channel ||
+          raw.challenge !== session.challenge || raw.expiresAt !== session.expiresAt ||
+          !Number.isSafeInteger(raw.seq) || raw.seq <= lastSeq) return;
+      if (raw.type === "device_yield") queue.cancel();
+      else if (!ready || !foreground() || !(raw.pixels instanceof ArrayBuffer) ||
+          !queue.copy(raw.sample, () => new Uint8ClampedArray(raw.pixels))) return;
+      lastSeq = raw.seq;
+      return;
+    }
     const parsed = PrivatePreviewMessageSchema.safeParse(event.data);
     if (!parsed.success) return;
     const msg = parsed.data;
@@ -155,6 +197,8 @@ export function attachPreviewChannel({iframe, grant, onFault, onReady, signal}: 
     }
   }
 
+  for (const name of interrupts) window.addEventListener(name, queue.cancel, true);
+  window.document?.addEventListener?.("visibilitychange", visibility);
   window.addEventListener("message", hello);
   window.addEventListener("pagehide", dispose);
   signal.addEventListener("abort", dispose, {once: true});

@@ -73,6 +73,59 @@ const install = String.raw`function install(binding) {
     else if (pending.length <= ${MAX_RUNTIME_FAULTS}) pending.push(message);
   }
 
+  // Only a game canvas can be copied. An authored deterministic action probe
+  // calls this hook immediately after drawing each real active/control frame.
+  const phases = new Set(["before", "peak", "after", "no_input"]);
+  const interrupts = ["pointerdown", "touchstart", "keydown", "wheel", "blur"];
+  let interrupted = false;
+  function yieldDevice() {
+    if (interrupted) return;
+    interrupted = true;
+    phases.clear();
+    emit({type:"device_yield"});
+  }
+  function interrupt(event) { if (event.isTrusted) yieldDevice(); }
+  function visibility() { if (document.hidden) yieldDevice(); }
+  for (const name of interrupts) addEventListener(name, interrupt, true);
+  if (typeof document !== "undefined") document.addEventListener?.("visibilitychange", visibility);
+  const draws = new Map();
+  // Diagnostic only. Require a completed same-mount resource load and a
+  // visible draw under the live scene root in this render turn.
+  window.__VOXA_REVIEW_DRAW__ = (path, mesh, scene, renderer) => {
+    if (!active() || !phases.size || !port || typeof path !== "string" || path.length > 256 ||
+        !mesh?.isMesh || !mesh.geometry?.attributes?.position?.count || !scene?.isScene ||
+        !renderer?.info?.render?.calls || draws.size >= 8) return;
+    let parent = mesh;
+    for (let i = 0; i < 64 && parent && parent !== scene; i++) {
+      if (!parent.visible) return;
+      parent = parent.parent;
+    }
+    if (parent !== scene || !scene.visible) return;
+    const url = new URL(path, root);
+    if (!url.href.startsWith(root) || !performance.getEntriesByName(url.href, "resource")
+        .some(entry => entry.responseEnd && entry.decodedBodySize > 0)) return;
+    draws.set(path, renderer.domElement);
+    queueMicrotask(() => draws.delete(path));
+  };
+  window.__VOXA_REVIEW_FRAME__ = (canvas, sample) => {
+    if (!active() || !ready || !port || !phases.has(sample?.phase) || document.hidden ||
+        !(canvas instanceof HTMLCanvasElement) || canvas.ownerDocument !== document || !canvas.isConnected) return false;
+    const {width,height} = canvas;
+    if (!width || !height || width > 4096 || height > 4096 || width * height > 2097152) return false;
+    try {
+      const copy = document.createElement("canvas");
+      copy.width = width;
+      copy.height = height;
+      const context = copy.getContext("2d");
+      context.drawImage(canvas, 0, 0);
+      const pixels = context.getImageData(0, 0, width, height).data.buffer;
+      phases.delete(sample.phase);
+      const rendered = Array.from(draws).filter(entry => entry[1] === canvas).map(entry => entry[0]);
+      emit({type:"device_pixels", sample:{...sample,width,height,rendered}, pixels}, [pixels]);
+      return true;
+    } catch { return false; }
+  };
+
   function report(kind, text, error, event) {
     if (!active() || seen.size >= ${MAX_RUNTIME_FAULTS}) return;
     const frames = [];
@@ -156,6 +209,11 @@ const install = String.raw`function install(binding) {
     removeEventListener("unhandledrejection", rejected);
     removeEventListener("webglcontextlost", lost, true);
     removeEventListener("pagehide", close);
+    for (const name of interrupts) removeEventListener(name, interrupt, true);
+    if (typeof document !== "undefined") document.removeEventListener?.("visibilitychange", visibility);
+    draws.clear();
+    delete window.__VOXA_REVIEW_DRAW__;
+    delete window.__VOXA_REVIEW_FRAME__;
     delete window.__VOXA_PRIVATE_PREVIEW__;
     pending.length = 0;
     port?.close();

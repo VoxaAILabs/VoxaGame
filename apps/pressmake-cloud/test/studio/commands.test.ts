@@ -76,6 +76,9 @@ it("reclaims an expired lease and fences the former generation even with the sam
   const path = "/projects/" + j.projectId;
   expect(await data(api(h, path))).toMatchObject({currentRevision: 1, bestRevision: null});
   await commit(ctx, fresh, {source: await source(), keep: true});
+  expect(await data(api(h, "/projects/" + fresh.projectId))).toMatchObject({bestRevision: null});
+  await data(api(h, "/projects/" + fresh.projectId + "/commands", {commandId: "explicitKeep", baseRevision: 2,
+    change: {kind: "keep", revision: 2}}));
   expect(await data(api(h, path))).toMatchObject({currentRevision: 2, bestRevision: 2});
   const root = await data(api(h, path + "/revisions/1"));
   const restored = await data(api(h, path + "/commands", {commandId: "restore", baseRevision: 2,
@@ -232,4 +235,23 @@ it("promotes an author checkpoint and appends one stable diff before the build r
   expect(meta.files[0]).toEqual({path: "src/a.ts", op: "add"});
   await data(rpc("complete", {lease, errorCode: "ISOLATION_UNAVAILABLE"}));
   expect(await data(api(h, "/projects/" + j.projectId))).toMatchObject({currentRevision: 2, bestRevision: null});
+});
+
+it("requires every supplied keep guard value and rejects stale Best, digest and generation", async () => {
+  const j = await queued(h);
+  const ctx = context(h);
+  const lease = await claim(ctx, j.jobId, "runner");
+  await commit(ctx, lease, {source: await source()});
+  const path = "/projects/" + j.projectId;
+  const project = await data(api(h, path));
+  const {sourceManifestDigest} = await data(api(h, path + "/revisions/2"));
+  const guard = {candidateDigest: sourceManifestDigest, generation: project.generation, expectedBest: null};
+  const keep = (patch: object) => api(h, path + "/commands", {commandId: "adopt", baseRevision: 2,
+    change: {kind: "keep", revision: 2, guard: {...guard, ...patch}}});
+  for (const stale of [{expectedBest: 1}, {generation: project.generation + 1}, {candidateDigest: "f".repeat(64)}]) {
+    expect((await keep(stale)).status).toBe(409);
+    expect((await data(api(h, path))).bestRevision).toBeNull();
+  }
+  await data(keep({}));
+  expect((await data(api(h, path))).bestRevision).toBe(2);
 });

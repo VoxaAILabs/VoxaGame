@@ -12,6 +12,7 @@ import { answer, cancel, edit, fork, start } from "./commands.js";
 import { build } from "./builds.js";
 import { issuePreview, previewGrant, previewOrigin, revoke, saveDiagnostic,
   saveRuntimeFault, readBoundDiagnostic, putCover, readBoundCover, serveCover } from "./preview.js";
+import { uploadDeviceFrame } from "./frames.js";
 import { account, ledger, operation } from "./ledger.js";
 
 export { handleStudioPreview, handlePreviewMount } from "./preview.js";
@@ -111,6 +112,7 @@ async function route(ctx: StudioContext, req: FeatureRequest) {
   if (request.method === "POST") {
     if (resource === "checks" || resource === "runner" || resource === "operations" || resource === "accounts")
       return jsonFail("FORBIDDEN", "A server binding is required");
+    if (path === "/frames") return jsonOk(await uploadDeviceFrame(ctx, request));
     const body = await readJsonBody(request, {allowEmpty: true, maxBytes: 4 * 1024 * 1024});
     if (!body.ok) return body.response;
     const input = binding(body.value);
