@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createPrivateKey, createPublicKey, randomUUID, sign } from "node:crypto";
-import { constants } from "node:fs";
-import { mkdir, open, readFile, readdir, writeFile } from "node:fs/promises";
+import { constants, lstatSync } from "node:fs";
+import { mkdir, open, readFile, readdir, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -26,26 +26,32 @@ function managerEnv() {
 }
 
 async function result(path: string, limit: number) {
-  // A FIFO must not block the supervisor before it can fstat the descriptor.
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    .catch(() => { throw Error("INVALID_OUTPUT"); });
+  let file: FileHandle | undefined;
   try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > limit) throw Error("INVALID_OUTPUT");
-    const bytes = Buffer.alloc(stat.size + 1);
+    // Windows may lack O_NOFOLLOW. Inspect the entry before opening it on every platform.
+    const entry = lstatSync(path, { bigint: true });
+    if (entry.isSymbolicLink() || !entry.isFile() || entry.nlink !== 1n) throw Error("INVALID_OUTPUT");
+    // Keep the POSIX flags in case a symlink or FIFO replaces the entry during open.
+    file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = await file.stat({ bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || stat.size < 1n || stat.size > limit ||
+        (entry.dev !== 0n && stat.dev !== 0n && entry.dev !== stat.dev) ||
+        (entry.ino !== 0n && stat.ino !== 0n && entry.ino !== stat.ino)) throw Error("INVALID_OUTPUT");
+    const size = Number(stat.size);
+    const bytes = Buffer.alloc(size + 1);
     let offset = 0;
     while (offset < bytes.length) {
       const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, null);
       if (!bytesRead) break;
       offset += bytesRead;
     }
-    if (offset !== stat.size) throw Error("INVALID_OUTPUT");
+    if (offset !== size) throw Error("INVALID_OUTPUT");
     new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, offset));
     return bytes.subarray(0, offset);
   } catch {
     throw Error("INVALID_OUTPUT");
   } finally {
-    await file.close();
+    await file?.close();
   }
 }
 
