@@ -1,5 +1,5 @@
 import { parseCreatePath, STUDIO_PREVIEW_RELAY_PATH } from "@pressmake/cloud-contract";
-import { renderShell, shellLocale, shellScript, coverHashes } from "../web/shell.js";
+import { renderShell, shellLocale, shellScript, shellCss, shellCssPath, shellStylesheet, coverHashes } from "../web/shell.js";
 import { servePreviewRelay } from "../studio/preview.js";
 /**
  * Portal HTML & static asset router (`https://play.bigsmart.cc`).
@@ -40,14 +40,23 @@ import {
   type CloudD1Repo,
 } from "../storage/d1-repo.js";
 import type { CloudR2Store } from "../storage/r2-store.js";
-import { PORTAL_CLIENT_JS } from "../web/portal-client.js";
+import { GALLERY_EN_JS, PORTAL_CLIENT_JS } from "../web/portal-client.js";
 import {
+  cinemaCss,
+  cinemaCssPath,
   renderCommunitySquareHtml,
   renderDesktopAuthHtml,
   renderPlayEmbedHtml,
   renderPlayShellHtml,
   renderReleaseUnavailableHtml,
 } from "../web/templates.js";
+
+// These versioned assets contain only static, deployment-owned bytes.
+const portalAssets = new Map([
+  [shellCssPath, shellCss],
+  [cinemaCssPath, cinemaCss],
+  ["/assets/gallery-en-v1.js", GALLERY_EN_JS],
+]);
 
 const COVER_ROUTE_RE = /^\/cdn\/covers\/([a-z0-9]{12,32})\.(png|jpg|webp)$/;
 const PLAY_ROUTE_RE = /^\/g\/([a-z0-9]{12,32})$/;
@@ -88,6 +97,14 @@ export async function handlePortalRequest(params: {
       "cache-control": "no-cache", "x-content-type-options": "nosniff",
     }});
   }
+  const asset = portalAssets.get(pathname);
+  if (asset !== undefined) {
+    return new Response(method === "HEAD" ? null : asset, {headers: {
+      "content-type": pathname.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
+      "cache-control": "public, max-age=300",
+      "x-content-type-options": "nosniff",
+    }});
+  }
   if (pathname === "/assets/vg-shell-v2.js") {
     return new Response(method === "HEAD" ? null : shellScript, {headers:{
       "content-type":"text/javascript; charset=utf-8", "cache-control":"no-cache","x-content-type-options":"nosniff",
@@ -108,8 +125,10 @@ export async function handlePortalRequest(params: {
       const locale = shellLocale(request);
       const response = await handleCreatePortal(featureRequest(params),renderShell("create", locale));
       if (!response.ok || method === "HEAD") return response;
-      const html = (await response.text()).replace(/<html(?: lang="[^"]*")?>/i, '<html lang="'+locale+'">');
-      return new Response(html,{headers:response.headers});
+      const html = (await response.text()).replace(/<html(?: lang="[^"]*")?>/i, '<html lang="' + locale + '">');
+      // Block the first paint on navigation styles, including on older shells without a head.
+      const styled = html.replace(/<\/head>|<body\b|<header class="vg-nav"/i, tag => shellStylesheet + tag);
+      return new Response(styled, { headers: response.headers });
     }
     const digest = /^\/studio-assets\/covers\/([a-f0-9]{64})\.webp$/.exec(pathname)?.[1];
     if (digest && coverHashes.has(digest)) {

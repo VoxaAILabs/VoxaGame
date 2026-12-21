@@ -20,7 +20,9 @@ export function shellLocale(request: Request): Locale {
   return choices.filter((x) => x.locale && x.q > 0 && x.q <= 1).sort((a, b) => b.q - a.q)[0]?.locale ?? "en-US";
 }
 
-const css = `
+export const shellCssPath = "/assets/vg-shell-v2.css";
+export const shellStylesheet = `<link rel="stylesheet" href="${shellCssPath}">`;
+export const shellCss = `
 :root{--vg-nav-height:52px;--vg-bg:#0D0E11;--vg-surface:#13151A;--vg-text:#f4f4f6;--vg-muted:#aaabb2;--vg-line:#ffffff14;--vg-focus:#a9d3ff;--vg-space:8px;--vg-safe:env(safe-area-inset-bottom,0px);--vg-motion:200ms cubic-bezier(.22,1,.36,1)}
 .vg-nav{position:sticky;top:0;z-index:40;background:var(--vg-bg);color:var(--vg-text);box-shadow:inset 0 -1px var(--vg-line);height:var(--vg-nav-height);display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;padding:0 24px;font:14px -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;font-variant-numeric:tabular-nums;box-sizing:border-box}
 .vg-nav a{color:inherit;text-decoration:none}
@@ -101,7 +103,7 @@ export function renderShell(active: "play" | "community" | "create", locale: Loc
         `<a href="${["/play", "/", "/create"][i]}" data-label="${i}"${id === active ? ' aria-current="page"' : ""}>${t[i]}</a>`,
     )
     .join("");
-  return `<style>${css}</style><header class="vg-nav" data-vg-shell="2" lang="${locale}" data-active="${active}">
+  return `<header class="vg-nav" data-vg-shell="2" lang="${locale}" data-active="${active}">
     <div class="vg-left"><a class="vg-brand" href="/" aria-label="VoxaGame"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2 4 8 1l14 8-6 3.5Z"/><path opacity=".8" d="M2 5.5 8 9v14l-6-3.5Z"/><path opacity=".58" d="M9.5 16.7 22 9.5V16L9.5 23Z"/></svg><span>VoxaGame</span></a><div class="vg-context" id="vg-context"></div></div>
     <nav class="vg-tabs">${tabs}</nav>
     <div class="vg-end"><div class="vg-actions" id="vg-actions"></div>

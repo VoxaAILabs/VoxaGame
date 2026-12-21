@@ -1,4 +1,4 @@
-import { renderShell, shellLocale } from "../web/shell.js";
+import { renderShell, shellLocale, shellStylesheet } from "../web/shell.js";
 import {
   PlayMountConfigSchema, WEB_STUDIO_ROUTES, buildGameIframeAttributes, buildPlayResponseHeaders,
   buildPortalCoverUrl, buildSandboxOrigin,
@@ -58,7 +58,7 @@ export async function shell(ctx: FeatureRequest) {
       border-radius:20px;max-width:calc(min(1440px,100%) - 132px);transform:translateX(-50px)}}
     #app>article a{display:inline-block;background:#fff;color:#102118;font-weight:700;padding:.9rem 3rem;
       border-radius:2rem;text-decoration:none}
-  </style></head><body>${renderShell("play", locale)}
+  </style>${shellStylesheet}</head><body>${renderShell("play", locale)}
     <main id="app" data-anonymous="${result.anonymous?"1":"0"}" data-profile="${ctx.url.searchParams.get("profile") ?? "touch_portrait"}" data-play="1" data-sandbox="${escape(ctx.config.origins.sandboxHostPattern)}" data-session-id="${escape(headers["x-play-session-id"]!)}">${card}</main>
     <script type="application/json" id="voxa-play-initial-feed">${JSON.stringify(page).replaceAll("<", "\\u003c")}</script>
     <script type="module" src="/studio-assets/main.js"></script></body></html>`, undefined, headers);

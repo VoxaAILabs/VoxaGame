@@ -1,4 +1,4 @@
-import { renderShell } from "./shell.js";
+import { renderShell, shellStylesheet } from "./shell.js";
 /**
  * Server-rendered HTML templates for PressMake Cloud Portal (`play.bigsmart.cc`):
  *   - `/` Apple Craft 4-column borderless 16:9 Community Gallery
@@ -1481,6 +1481,10 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
 }
 `;
 
+// Release and project pages use the cinema header instead of the shared navigation.
+export const cinemaCssPath = "/assets/portal-play-v1.css";
+export const cinemaCss = SHARED_STYLES + PLAY_SHELL_STYLES;
+
 const BRAND_PLAY_SVG = `<svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="17" height="17" rx="5.2" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.92"/><path d="M8.1 6.75L13.75 10L8.1 13.25V6.75Z" fill="currentColor"/></svg>`;
 
 const SEARCH_ICON_SVG = `<svg class="pm-search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="M10.8 10.8L14 14" stroke-linecap="round"/></svg>`;
@@ -1624,6 +1628,10 @@ function renderLayout(params: {
          </div>`
       : "";
 
+  const community = !params.renderHeader && params.activeNav !== "other";
+  const styles = params.playPage
+    ? `<link rel="stylesheet" href="${cinemaCssPath}">`
+    : `<style>${SHARED_STYLES}${GALLERY_STYLES}</style>${community ? shellStylesheet : ""}`;
   const headerHtml =
     params.renderHeader?.(authControlHtml) ??
     (params.activeNav === "other" ? "" : renderShell("community", params.english ? "en-US" : "zh-CN", authControlHtml));
@@ -1636,7 +1644,8 @@ function renderLayout(params: {
   ${robotsTag}${extraHeadMeta}
   <title>${escapeHtmlText(params.title)}</title>
   <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(BRAND_PLAY_SVG.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" color="#9098a9" '))}" />
-  <style>${SHARED_STYLES}${params.playPage ? PLAY_SHELL_STYLES : GALLERY_STYLES}</style>
+  ${styles}
+  ${community && params.english ? '<script defer src="/assets/gallery-en-v1.js"></script>' : ""}
   ${turnstileScript}
 </head>
 <body${params.playPage ? ' class="pm-page-play"' : ""}>
