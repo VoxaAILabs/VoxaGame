@@ -1,10 +1,27 @@
 import {
-  STUDIO_V2_ACCEPT, AnswerSchema, MeSchema, PageSchema, PatchSchema, SummarySchema, WorkspaceSchema, PublishSchema,
-  CheckingSchema, PublishedSchema, RepairSchema, WorkspaceErrorSchema,
-  type Me, type Page, type Summary, type Workspace, type Publish, type Checking, type Published, type WorkspaceError,
+  STUDIO_V2_ACCEPT,
+  AnswerSchema,
+  MeSchema,
+  PageSchema,
+  PatchSchema,
+  SummarySchema,
+  WorkspaceSchema,
+  PublishSchema,
+  CheckingSchema,
+  PublishedSchema,
+  RepairSchema,
+  WorkspaceErrorSchema,
+  type Me,
+  type Page,
+  type Summary,
+  type Workspace,
+  type Publish,
+  type Checking,
+  type Published,
+  type WorkspaceError,
 } from "@pressmake/cloud-contract";
-import {RuntimeFaultSchema,type RuntimeFault,type StudioModelChoice} from "@pressmake/protocol/studio";
-import type {WorkspaceCursor,CoverTarget} from "./workspace.js";
+import { RuntimeFaultSchema, type RuntimeFault, type StudioModelChoice } from "@pressmake/protocol/studio";
+import type { WorkspaceCursor, CoverTarget } from "./workspace.js";
 import {
   PlayManifestSchema,
   PlayMountConfigSchema,
@@ -42,7 +59,7 @@ export class StudioTransportError extends Error {
   readonly code: StudioErrorCode | string;
   readonly status: number;
   readonly retryable: boolean;
-  details?:WorkspaceError;
+  details?: WorkspaceError;
 
   constructor(message: string, options: { code: StudioErrorCode | string; status?: number; retryable?: boolean }) {
     super(message);
@@ -162,19 +179,39 @@ export async function* parseSseStream(
 
 export interface CloudStudioTransport extends StudioTransport {
   readonly mode: "cloud";
-  fetchMe(signal:AbortSignal,returnTo?:string):Promise<Me>;
-  listProjects(signal:AbortSignal,cursor?:string):Promise<Page<Summary>>;
-  loadWorkspace(projectId:string,signal:AbortSignal,cursors?:WorkspaceCursor):Promise<Workspace>;
-  renameProject(projectId:string,title:string,ifMetadataVersion:number,signal:AbortSignal):Promise<Summary>;
-  markOpened(projectId:string,signal:AbortSignal):Promise<Summary>;
-  archiveProject(projectId:string,signal:AbortSignal):Promise<void>;
-  selectRevision(projectId:string,op:"restore"|"keep",baseRevision:number,revision:number,commandId:string,signal:AbortSignal):Promise<void>;
-  submitRepair(projectId:string,baseRevision:number,diagnosticId:string,commandId:string,signal:AbortSignal,modelChoice?:StudioModelChoice):Promise<StudioJob>;
-  answerDecision(jobId:string,answer:string,commandId:string,signal:AbortSignal):Promise<StudioJob>;
-  saveRuntimeFault(fault:RuntimeFault,signal:AbortSignal):Promise<string>;
-  publishProject(projectId:string,input:Publish,signal:AbortSignal):Promise<Published|Checking>;
-  uploadCover(projectId:string,target:CoverTarget,blob:Blob,signal:AbortSignal):Promise<string>;
-  job(jobId:string, signal:AbortSignal):Promise<StudioJob>;
+  fetchMe(signal: AbortSignal, returnTo?: string): Promise<Me>;
+  listProjects(signal: AbortSignal, cursor?: string): Promise<Page<Summary>>;
+  loadWorkspace(projectId: string, signal: AbortSignal, cursors?: WorkspaceCursor): Promise<Workspace>;
+  renameProject(projectId: string, title: string, ifMetadataVersion: number, signal: AbortSignal): Promise<Summary>;
+  markOpened(projectId: string, signal: AbortSignal): Promise<Summary>;
+  archiveProject(projectId: string, signal: AbortSignal): Promise<void>;
+  selectRevision(
+    projectId: string,
+    op: "restore" | "keep",
+    baseRevision: number,
+    revision: number,
+    commandId: string,
+    signal: AbortSignal,
+  ): Promise<void>;
+  buildRevision(
+    projectId: string,
+    baseRevision: number,
+    commandId: string,
+    signal: AbortSignal,
+  ): Promise<StudioJob>;
+  submitRepair(
+    projectId: string,
+    baseRevision: number,
+    diagnosticId: string,
+    commandId: string,
+    signal: AbortSignal,
+    modelChoice?: StudioModelChoice,
+  ): Promise<StudioJob>;
+  answerDecision(jobId: string, answer: string, commandId: string, signal: AbortSignal): Promise<StudioJob>;
+  saveRuntimeFault(fault: RuntimeFault, signal: AbortSignal): Promise<string>;
+  publishProject(projectId: string, input: Publish, signal: AbortSignal): Promise<Published | Checking>;
+  uploadCover(projectId: string, target: CoverTarget, blob: Blob, signal: AbortSignal): Promise<string>;
+  job(jobId: string, signal: AbortSignal): Promise<StudioJob>;
   fetchProgressSnapshot(jobId: string, signal: AbortSignal): Promise<StudioProgress>;
   fetchRemixProvenance(releaseId: string, signal: AbortSignal): Promise<RemixProvenanceInfo | null>;
 }
@@ -189,24 +226,26 @@ function unwrap(payload: unknown): unknown {
 
 function buildErrorFromResponse(status: number, body: unknown): StudioTransportError {
   const rec = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
-  const rawCode = typeof rec?.code === "string"
-    ? rec.code
-    : typeof rec?.error === "string"
-      ? rec.error
-      : status === 410
-        ? "CURSOR_PRUNED"
-        : status === 503
-          ? "STUDIO_DISABLED"
-          : "TRANSPORT_ERROR";
+  const rawCode =
+    typeof rec?.code === "string"
+      ? rec.code
+      : typeof rec?.error === "string"
+        ? rec.error
+        : status === 410
+          ? "CURSOR_PRUNED"
+          : status === 503
+            ? "STUDIO_DISABLED"
+            : "TRANSPORT_ERROR";
   const parsedCode = StudioErrorCodeSchema.safeParse(rawCode);
   const code = parsedCode.success ? parsedCode.data : rawCode;
-  const message = typeof rec?.message === "string" && rec.message.trim()
-    ? rec.message
-    : `Studio request failed with status ${status} (${code})`;
+  const message =
+    typeof rec?.message === "string" && rec.message.trim()
+      ? rec.message
+      : `Studio request failed with status ${status} (${code})`;
   const retryable = status === 408 || status === 429 || status >= 500;
   const error = new StudioTransportError(message, { code, status, retryable });
-  const details=WorkspaceErrorSchema.safeParse(body);
-  if(details.success)error.details=details.data;
+  const details = WorkspaceErrorSchema.safeParse(body);
+  if (details.success) error.details = details.data;
   return error;
 }
 
@@ -224,10 +263,7 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
     ...(extra ?? {}),
   });
 
-  async function requestJson(
-    path: string,
-    init: RequestInit & { signal?: AbortSignal },
-  ): Promise<unknown> {
+  async function requestJson(path: string, init: RequestInit & { signal?: AbortSignal }): Promise<unknown> {
     if (typeof fetchFn !== "function") {
       throw new StudioTransportError("Fetch API is unavailable in this environment", {
         code: "STUDIO_DISABLED",
@@ -266,67 +302,107 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
     return StudioProgressSchema.parse({ type: "snapshot", data: raw });
   };
 
-  const projectPath=(id:string)=>"/projects/"+encodeURIComponent(id);
-  const v2=(path:string,signal:AbortSignal,method="GET",body?:unknown)=>{
-    const binary=body instanceof Blob;
-    return requestJson(apiPrefix+path,{signal,method,cache:"no-store",
-      headers:{accept:STUDIO_V2_ACCEPT,...(body===undefined?{}:{"content-type":binary?body.type:"application/json"})},
-      ...(body===undefined?{}:{body:binary?body:JSON.stringify(body)})});
+  const projectPath = (id: string) => "/projects/" + encodeURIComponent(id);
+  const v2 = (path: string, signal: AbortSignal, method = "GET", body?: unknown) => {
+    const binary = body instanceof Blob;
+    return requestJson(apiPrefix + path, {
+      signal,
+      method,
+      cache: "no-store",
+      headers: {
+        accept: STUDIO_V2_ACCEPT,
+        ...(body === undefined ? {} : { "content-type": binary ? body.type : "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: binary ? body : JSON.stringify(body) }),
+    });
   };
   return {
     mode: "cloud",
-    async fetchMe(signal,returnTo="/create"){
-      return MeSchema.parse(await v2("/me?return_to="+encodeURIComponent(returnTo),signal));
+    async fetchMe(signal, returnTo = "/create") {
+      return MeSchema.parse(await v2("/me?return_to=" + encodeURIComponent(returnTo), signal));
     },
-    async listProjects(signal,cursor){
-      return PageSchema(SummarySchema).parse(await v2("/projects?limit=20"+(cursor?"&cursor="+encodeURIComponent(cursor):""),signal));
+    async listProjects(signal, cursor) {
+      return PageSchema(SummarySchema).parse(
+        await v2("/projects?limit=20" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""), signal),
+      );
     },
-    async loadWorkspace(id,signal,cursors={}){
-      const query=new URLSearchParams({...cursors}).toString();
-      return WorkspaceSchema.parse(await v2(projectPath(id)+(query?"?"+query:""),signal));
+    async loadWorkspace(id, signal, cursors = {}) {
+      const query = new URLSearchParams({ ...cursors }).toString();
+      return WorkspaceSchema.parse(await v2(projectPath(id) + (query ? "?" + query : ""), signal));
     },
-    async renameProject(id,title,ifMetadataVersion,signal){
-      return SummarySchema.parse(await v2(projectPath(id),signal,"PATCH",PatchSchema.parse({op:"rename",title,ifMetadataVersion})));
+    async renameProject(id, title, ifMetadataVersion, signal) {
+      return SummarySchema.parse(
+        await v2(projectPath(id), signal, "PATCH", PatchSchema.parse({ op: "rename", title, ifMetadataVersion })),
+      );
     },
-    async markOpened(id,signal){
-      return SummarySchema.parse(await v2(projectPath(id),signal,"PATCH",{op:"opened"}));
+    async markOpened(id, signal) {
+      return SummarySchema.parse(await v2(projectPath(id), signal, "PATCH", { op: "opened" }));
     },
-    async archiveProject(id,signal){
-      const value=await v2(projectPath(id),signal,"DELETE");
-      if((value as {archived:boolean})?.archived!==true)throw Error("Archive not confirmed");
+    async archiveProject(id, signal) {
+      const value = await v2(projectPath(id), signal, "DELETE");
+      if ((value as { archived: boolean })?.archived !== true) throw Error("Archive not confirmed");
     },
-    async selectRevision(id,op,baseRevision,revision,commandId,signal){
-      await v2(projectPath(id),signal,"PATCH",PatchSchema.parse({op,commandId,baseRevision,revision}));
+    async selectRevision(id, op, baseRevision, revision, commandId, signal) {
+      await v2(projectPath(id), signal, "PATCH", PatchSchema.parse({ op, commandId, baseRevision, revision }));
     },
-    async submitRepair(id,baseRevision,diagnosticId,commandId,signal,modelChoice){
-      const change=RepairSchema.parse({kind:"repair",diagnosticId,modelChoice});
-      return StudioJobSchema.parse(await v2(projectPath(id)+"/commands",signal,"POST",{baseRevision,commandId,change}));
+    async buildRevision(id, baseRevision, commandId, signal) {
+      return StudioJobSchema.parse(
+        await v2(projectPath(id) + "/commands", signal, "POST", {
+          baseRevision,
+          commandId,
+          change: { kind: "build" },
+        }),
+      );
     },
-    async answerDecision(jobId,answer,commandId,signal){
-      return StudioJobSchema.parse(await v2("/jobs/"+encodeURIComponent(jobId)+"/answer",signal,"POST",AnswerSchema.parse({answer,commandId})));
+    async submitRepair(id, baseRevision, diagnosticId, commandId, signal, modelChoice) {
+      const change = RepairSchema.parse({ kind: "repair", diagnosticId, modelChoice });
+      return StudioJobSchema.parse(
+        await v2(projectPath(id) + "/commands", signal, "POST", { baseRevision, commandId, change }),
+      );
     },
-    async saveRuntimeFault(fault,signal){
-      const result=await v2(projectPath(fault.projectId)+"/diagnostics",signal,"POST",RuntimeFaultSchema.parse(fault)) as {diagnosticId:string};
-      if(!/^[a-zA-Z0-9_-]+$/.test(result?.diagnosticId??""))throw Error("Invalid diagnostic");
+    async answerDecision(jobId, answer, commandId, signal) {
+      return StudioJobSchema.parse(
+        await v2(
+          "/jobs/" + encodeURIComponent(jobId) + "/answer",
+          signal,
+          "POST",
+          AnswerSchema.parse({ answer, commandId }),
+        ),
+      );
+    },
+    async saveRuntimeFault(fault, signal) {
+      const result = (await v2(
+        projectPath(fault.projectId) + "/diagnostics",
+        signal,
+        "POST",
+        RuntimeFaultSchema.parse(fault),
+      )) as { diagnosticId: string };
+      if (!/^[a-zA-Z0-9_-]+$/.test(result?.diagnosticId ?? "")) throw Error("Invalid diagnostic");
       return result.diagnosticId;
     },
-    async publishProject(id,input,signal){
-      const value=await v2(projectPath(id)+"/publish",signal,"POST",PublishSchema.parse(input));
-      const result=PublishedSchema.or(CheckingSchema).parse(value);
-      if(result.revision!==input.revision)throw Error("Publication revision mismatch");
+    async publishProject(id, input, signal) {
+      const value = await v2(projectPath(id) + "/publish", signal, "POST", PublishSchema.parse(input));
+      const result = PublishedSchema.or(CheckingSchema).parse(value);
+      if (result.revision !== input.revision) throw Error("Publication revision mismatch");
       return result;
     },
-    async uploadCover(id,target,blob,signal){
-      if(!blob.size||blob.size>2097152||!["image/webp","image/jpeg","image/png"].includes(blob.type))throw Error("Invalid cover");
-      const query=new URLSearchParams({buildId:target.buildId,revision:String(target.revision)});
-      if(target.mountId && target.generation){query.set("mountId",target.mountId);query.set("generation",String(target.generation))}
-      const value=await v2(projectPath(id)+"/covers?"+query,signal,"POST",blob) as {coverId:string};
-      if(!/^[0-9a-f]{64}$/.test(value?.coverId??""))throw Error("Invalid cover digest");
+    async uploadCover(id, target, blob, signal) {
+      if (!blob.size || blob.size > 2097152 || !["image/webp", "image/jpeg", "image/png"].includes(blob.type))
+        throw Error("Invalid cover");
+      const query = new URLSearchParams({ buildId: target.buildId, revision: String(target.revision) });
+      if (target.mountId && target.generation) {
+        query.set("mountId", target.mountId);
+        query.set("generation", String(target.generation));
+      }
+      const value = (await v2(projectPath(id) + "/covers?" + query, signal, "POST", blob)) as { coverId: string };
+      if (!/^[0-9a-f]{64}$/.test(value?.coverId ?? "")) throw Error("Invalid cover digest");
       return value.coverId;
     },
 
-    async job(jobId,signal) {
-      return StudioJobSchema.parse(await requestJson(`${apiPrefix}/jobs/${encodeURIComponent(jobId)}`, {method:"GET",signal}));
+    async job(jobId, signal) {
+      return StudioJobSchema.parse(
+        await requestJson(`${apiPrefix}/jobs/${encodeURIComponent(jobId)}`, { method: "GET", signal }),
+      );
     },
 
     async start(input: StudioStart, signal: AbortSignal): Promise<StudioJob> {
@@ -377,7 +453,12 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
       return StudioJobSchema.parse(raw);
     },
 
-    async *progress(jobId: string, afterSeq: number, signal: AbortSignal, onRetry?: (ms: number) => void): AsyncIterable<StudioProgress> {
+    async *progress(
+      jobId: string,
+      afterSeq: number,
+      signal: AbortSignal,
+      onRetry?: (ms: number) => void,
+    ): AsyncIterable<StudioProgress> {
       if (signal.aborted) return;
       if (typeof fetchFn !== "function") {
         throw new StudioTransportError("Fetch API is unavailable in this environment", {
@@ -454,7 +535,10 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
       });
     },
 
-    async preview(buildId: string, signal: AbortSignal): Promise<{
+    async preview(
+      buildId: string,
+      signal: AbortSignal,
+    ): Promise<{
       build: StudioBuild;
       mount: PlayMountConfig;
       url: string;
@@ -488,8 +572,10 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
         binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
       }
       await requestJson(`${apiPrefix}/captures`, {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ frame: checked, bytes: btoa(binary) }), signal,
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ frame: checked, bytes: btoa(binary) }),
+        signal,
       });
     },
 
@@ -519,12 +605,13 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
       const manifestDigest =
         typeof rec?.manifestDigest === "string" && /^[0-9a-f]{64}$/.test(rec.manifestDigest)
           ? rec.manifestDigest
-          : await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(manifestRaw)))
-              .then(value => Array.from(new Uint8Array(value),b=>b.toString(16).padStart(2,"0")).join(""));
+          : await crypto.subtle
+              .digest("SHA-256", new TextEncoder().encode(JSON.stringify(manifestRaw)))
+              .then((value) => Array.from(new Uint8Array(value), (b) => b.toString(16).padStart(2, "0")).join(""));
       const title =
         typeof rec?.title === "string" && rec.title.trim()
           ? rec.title.trim()
-          : manifest.projectId ?? manifest.releaseId;
+          : (manifest.projectId ?? manifest.releaseId);
       return {
         releaseId: manifest.releaseId,
         title,

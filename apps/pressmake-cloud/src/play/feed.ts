@@ -44,6 +44,7 @@ function supports(item: Candidate, device: Device, query: URLSearchParams) {
 }
 
 export interface FeedResult {
+  anonymous:boolean;
   page: PlayFeedPage;
   headers: Record<string, string>;
 }
@@ -115,6 +116,7 @@ export async function feed(ctx: FeatureRequest, shell = false): Promise<FeedResu
     ...binding, batchId, lastScanned: pos, expiresAt: new Date(slate.expires).toISOString(),
   });
   return {
+    anonymous:viewer.userId===null,
     page: PlayFeedPageSchema.parse({ batchId, catalogRevision: current, cards, nextCursor }),
     headers: {
       "x-play-session-id": viewer.sessionId,

@@ -1720,7 +1720,7 @@ export function renderCommunitySquareHtml(params: {
   const activeSort = normalizeCloudFeedSort(query.sort);
   const activeRange = query.range ?? "all";
   const activeEngine = query.engineId ?? "";
-  const english = params.searchParams?.get("lang") === "en";
+  const english = /^en(-US)?$/i.test(params.searchParams?.get("lang") ?? "");
   const labels = english ? CREATOR_LABELS.en : CREATOR_LABELS.zh;
   const windowFilter = params.searchParams?.get("window");
   const history = query.mine && !shouldDedupeFeedProjects(query);

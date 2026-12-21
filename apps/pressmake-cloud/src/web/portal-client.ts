@@ -15,6 +15,34 @@ export const PORTAL_CLIENT_JS = `(function () {
     return Array.prototype.slice.call((root || document).querySelectorAll(sel));
   }
 
+  // Translate only fixed community chrome. Project titles, author names and
+  // descriptions are untrusted user text and are never traversed here.
+  if (document.documentElement && document.documentElement.lang === "en-US" && qs(".pm-gallery-stage")) {
+    var words = {
+      "登录":"Sign in","我的发布":"My releases","全部社区作品":"All games","退出登录":"Sign out",
+      "使用 GitHub 登录":"Continue with GitHub","登录 VoxaGame":"Sign in to VoxaGame",
+      "同步你的发布作品与点赞收藏":"Sync your games and likes",
+      "支持在 VoxaGame 桌面端一键发布 2D / 3D 作品":"Publish 2D and 3D games from VoxaGame Desktop",
+      "最新":"Latest","最多浏览":"Most viewed","最多点赞":"Most liked","全部时间":"All time","本周":"This week","本月":"This month",
+      "全部类型":"All types","仅看 3D":"3D only","仅看 2D":"2D only","试玩":"Play","可改编":"Remixable","加载更多":"Load more",
+      "仅看我的发布":"My releases","显示全部历史版本":"All versions","只看最新版":"Latest only",
+      "登录查看我的发布":"Sign in to view your games","登录 VoxaGame 账号后，可管理并预览你发布的所有公开与私密（Unlisted）作品。":"Manage your public and unlisted games after signing in.",
+      "返回全部社区作品":"Back to all games","还没有发布的作品":"No published games yet","没有找到符合条件的作品":"No matching games",
+      "在 VoxaGame 桌面端一键发布你的第一个 2D / 3D 网页游戏，即可在此浏览与分享。":"Publish your first game to see it here.",
+      "试试切换时间范围、作品类型或清空搜索关键词。":"Try another time range or game type, or clear your search.",
+      "查看全部社区作品":"Browse all games"
+    };
+    qsa(".pm-signin-btn,.pm-pop-cta span,.pm-pop-foot,#pm-login-pop .pm-pop-name,#pm-login-pop .pm-pop-sub,.pm-sort-tab,.pm-pop-item span,.pm-ghost-btn span,.pm-play-glass span,.pm-card-remixable span,.pm-load-more a,.pm-empty h2,.pm-empty p,.pm-empty a:not(.primary),.pm-empty a span,.pm-mine-controls a span,.pm-history").forEach(function(el){
+      var value=el.textContent.trim();
+      if(Object.prototype.hasOwnProperty.call(words,value))el.textContent=words[value];
+    });
+    var searchField=qs(".pm-search-input");
+    if(searchField){
+      searchField.placeholder="Search games or creators";
+      searchField.setAttribute("aria-label",searchField.placeholder);
+    }
+  }
+
   function showStatus(el, msg, isError) {
     if (!el) return;
     el.textContent = msg;
@@ -154,6 +182,11 @@ export const PORTAL_CLIENT_JS = `(function () {
     })
       .then(function (res) {
         if (!res.ok) throw new Error("Logout failed");
+        if (typeof BroadcastChannel === "function") {
+          var bus = new BroadcastChannel("vg-workspace");
+          bus.postMessage({logout:true});
+          bus.close();
+        }
         window.location.assign("/");
       })
       .catch(function () {

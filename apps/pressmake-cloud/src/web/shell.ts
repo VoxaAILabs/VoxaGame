@@ -2,19 +2,22 @@ import { STUDIO_V2_ACCEPT } from "@pressmake/cloud-contract";
 
 type Locale = "zh-CN" | "en-US";
 function language(value?: string | null): Locale | undefined {
-  return /^zh(?:-[a-z0-9]+)*$/i.test(value ?? "") ? "zh-CN"
-    : /^en(?:-[a-z0-9]+)*$/i.test(value ?? "") ? "en-US" : undefined;
+  return /^zh(?:-[a-z0-9]+)*$/i.test(value ?? "")
+    ? "zh-CN"
+    : /^en(?:-[a-z0-9]+)*$/i.test(value ?? "")
+      ? "en-US"
+      : undefined;
 }
 
 export function shellLocale(request: Request): Locale {
   const explicit = language(new URL(request.url).searchParams.get("lang"));
   const cookie = language(request.headers.get("cookie")?.match(/(?:^|;\s*)vg_lang=([^;]+)/)?.[1]);
   if (explicit || cookie) return (explicit ?? cookie)!;
-  const choices = (request.headers.get("accept-language") ?? "").split(",").map(item => {
+  const choices = (request.headers.get("accept-language") ?? "").split(",").map((item) => {
     const [tag, weight] = item.trim().split(/\s*;\s*q=/i);
-    return {locale:language(tag), q:Number(weight ?? 1)};
+    return { locale: language(tag), q: Number(weight ?? 1) };
   });
-  return choices.filter(x => x.locale && x.q > 0 && x.q <= 1).sort((a,b)=>b.q-a.q)[0]?.locale ?? "en-US";
+  return choices.filter((x) => x.locale && x.q > 0 && x.q <= 1).sort((a, b) => b.q - a.q)[0]?.locale ?? "en-US";
 }
 
 const css = `
@@ -40,29 +43,61 @@ const css = `
 .vg-nav .pm-signin-btn{padding:0 12px;background:#ffffff12}
 @media(max-width:1120px){.vg-end{gap:10px}.vg-balance{display:none}.vg-tabs{gap:18px}.vg-nav{padding:0 14px}}
 @media(max-width:900px){.vg-brand span{display:none}.vg-nav{font-size:13px}.vg-left,.vg-context,.vg-actions{gap:6px}}
-@media(max-width:700px){.vg-nav{padding:0 10px;gap:8px;grid-template-columns:auto 1fr auto}.vg-tabs{gap:12px;justify-content:center}.vg-end{gap:8px}.vg-nav .vg-avatar{height:28px;width:28px}.vg-left:has(.vg-context input) .vg-brand{display:none}.vg-nav .vg-locale{font-size:12px}.vg-nav .pm-signin-btn{padding:0 6px}}
-@media(prefers-color-scheme:light){:root{--vg-bg:#f7f7fa;--vg-surface:#fff;--vg-text:#18191c;--vg-muted:#585b64;--vg-line:#0002;--vg-focus:#226bb5}.vg-nav .vg-avatar{background:#0001}}
+@media(max-width:700px){.vg-nav{padding:0 10px;gap:8px;grid-template-columns:auto 1fr auto}.vg-tabs{gap:clamp(8px,3vw,12px);justify-content:center}.vg-end{gap:8px}.vg-nav .vg-avatar{height:28px;width:28px}.vg-left:has(.vg-context input:not([hidden])) .vg-brand{display:none}.vg-nav .vg-locale{font-size:12px}.vg-nav .pm-signin-btn{padding:0 6px}}
+@media(max-width:420px){.vg-nav{font-size:12px;gap:4px;padding-inline:8px}.vg-end{gap:6px}.vg-left{gap:4px}.vg-brand svg{width:20px}}
+@media(prefers-color-scheme:light){:root:has(.vg-nav[data-active="create"]){--vg-bg:#f7f7fa;--vg-surface:#fff;--vg-text:#18191c;--vg-muted:#585b64;--vg-line:#0002;--vg-focus:#226bb5}.vg-nav .vg-avatar{background:#0001}}
 @media(prefers-reduced-motion:reduce){:root{--vg-motion:0s}}
 `;
 
 const labels = {
-  "zh-CN":["刷游戏","发现社区","创作","EN","登录","我的发布","退出登录","额度","未开通","账户","切换语言"],
-  "en-US":["Play","Discover","Create","中文","Sign in","My releases","Sign out","credits","No credits set up","Account","Language"],
+  "zh-CN": [
+    "刷游戏",
+    "发现社区",
+    "创作",
+    "EN",
+    "登录",
+    "我的发布",
+    "退出登录",
+    "额度",
+    "未开通",
+    "账户",
+    "切换语言",
+  ],
+  "en-US": [
+    "Play",
+    "Discover",
+    "Create",
+    "中文",
+    "Sign in",
+    "My releases",
+    "Sign out",
+    "credits",
+    "No credits set up",
+    "Account",
+    "Language",
+  ],
 };
 
-export function renderShell(active:"play"|"community"|"create", locale:Locale, authHtml = "") {
+export function renderShell(active: "play" | "community" | "create", locale: Locale, authHtml = "") {
   const t = labels[locale];
-  const tabs = ["play","community","create"].map((id,i) =>
-    `<a href="${["/play","/","/create"][i]}" data-label="${i}"${id===active?' aria-current="page"':""}>${t[i]}</a>`).join("");
+  const tabs = ["play", "community", "create"]
+    .map(
+      (id, i) =>
+        `<a href="${["/play", "/", "/create"][i]}" data-label="${i}"${id === active ? ' aria-current="page"' : ""}>${t[i]}</a>`,
+    )
+    .join("");
   return `<style>${css}</style><header class="vg-nav" data-vg-shell="2" lang="${locale}" data-active="${active}">
     <div class="vg-left"><a class="vg-brand" href="/" aria-label="VoxaGame"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2 4 8 1l14 8-6 3.5Z"/><path opacity=".8" d="M2 5.5 8 9v14l-6-3.5Z"/><path opacity=".58" d="M9.5 16.7 22 9.5V16L9.5 23Z"/></svg><span>VoxaGame</span></a><div class="vg-context" id="vg-context"></div></div>
     <nav class="vg-tabs">${tabs}</nav>
     <div class="vg-end"><div class="vg-actions" id="vg-actions"></div>
       <button class="vg-locale" data-label="3" aria-label="${t[10]}">${t[3]}</button>
       <span class="vg-balance"></span>
-      ${authHtml || `<a class="vg-login" data-label="4" href="/">${t[4]}</a>
+      ${
+        authHtml ||
+        `<a class="vg-login" data-label="4" href="/">${t[4]}</a>
       <button class="vg-avatar" hidden aria-expanded="false" aria-controls="vg-account" aria-label="${t[9]}"></button>
-      <div class="vg-account" id="vg-account" role="menu" hidden><small></small><a href="/?mine=1" data-label="5">${t[5]}</a><button data-label="6">${t[6]}</button></div>`}
+      <div class="vg-account" id="vg-account" role="menu" hidden><small></small><a href="/?mine=1" data-label="5">${t[5]}</a><button data-label="6">${t[6]}</button></div>`
+      }
     </div></header><script defer src="/assets/vg-shell-v2.js"></script>`;
 }
 
@@ -80,7 +115,7 @@ export const shellScript = `(()=>{
    bar.querySelectorAll('[data-label]').forEach(el=>el.textContent=t[el.dataset.label]);
    find('.vg-locale').setAttribute('aria-label',t[10]);
    const balance=find('.vg-balance');
-   balance.textContent='';
+   balance.textContent='';balance.title='';
    if(avatar){
      avatar.setAttribute('aria-label',t[9]);
      avatar.hidden=!me?.authenticated;
@@ -102,7 +137,13 @@ export const shellScript = `(()=>{
    try{
      const response=await fetch('/api/v1/studio/me?return_to='+encodeURIComponent(location.pathname),{cache:'no-store',headers:{Accept:'${STUDIO_V2_ACCEPT}'}});
      const payload=await response.json();
-     if(id!==seq||!payload.ok)return;
+     if(id!==seq)return;
+     if(!payload.ok){
+       if(me?.authenticated&&(response.status===401||response.status===403)){
+         me=null;paint();window.dispatchEvent(new Event("vg-logout"));
+       }
+       return;
+     }
      if(me?.authenticated&&me.user.id!==payload.data.user?.id)window.dispatchEvent(new Event('vg-logout'));
      me=payload.data;paint();
    }catch{}
@@ -128,6 +169,7 @@ export const shellScript = `(()=>{
  }
  paint();refresh();
  addEventListener('vg-refresh',refresh);
+ addEventListener('pageshow',e=>{if(e.persisted)refresh()});
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
 })();`;
 
@@ -138,5 +180,5 @@ export const coverHashes = new Set([
   "1678efc965d6a380d975eb1afe018efde3c9e4f70331e0fa22f5add552757af7",
   "9d5fe44302ab56b2f7db530716781f299227ae3b3696a28e491eda72361c4be6",
   "71dc7b0a0445aa0e1a8f1b7b2b0132c8a86f80d88339f6bd49aca3248ed3262f",
-  "16884f58d913f262efa1eb03e05db83f39a40fca0ce39a0afe9e0f2383784760"
+  "16884f58d913f262efa1eb03e05db83f39a40fca0ce39a0afe9e0f2383784760",
 ]);

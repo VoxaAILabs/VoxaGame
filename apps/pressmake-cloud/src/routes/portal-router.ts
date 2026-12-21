@@ -94,7 +94,14 @@ export async function handlePortalRequest(params: {
     }});
   }
   if (config.studioEnabled) {
-    if (pathname === STUDIO_PREVIEW_RELAY_PATH) return servePreviewRelay(request);
+    if (pathname === STUDIO_PREVIEW_RELAY_PATH) {
+      const relay=servePreviewRelay(request);
+      if(!relay.ok || method==="HEAD")return relay;
+      // The SDK checks that READY came from its direct parent. Keep the private
+      // diagnostic relay unchanged and deliver the separately validated VoxaPlay
+      // handshake from the wrapper realm. No grant URL enters this script.
+      return new Response(await relay.text()+playHandshake,{headers:relay.headers});
+    }
     const route = parseCreatePath(pathname);
     if (route?.kind === "preview") return handlePreviewMount(featureRequest(params));
     if (route) {
@@ -648,3 +655,19 @@ async function handleCoverProxy(params: {
 
   return new Response(method === "HEAD" ? null : bytes, { status: 200, headers: responseHeaders });
 }
+
+// Only the trusted same-origin stage owner can call this one-shot function.
+// The actual gameplay messages travel directly on the transferred port.
+const playHandshake = `
+;(()=>{
+  const frame=document.querySelector("iframe[data-preview-origin]");
+  if(!frame || parent===window || parent!==top)return;
+  window.vgConnectGame=(ready,port)=>{
+    const id=frame.dataset;
+    if(ready.type!=="READY" || ready.buildId!==id.build || ready.mountId!==id.mount ||
+       ready.artifactDigest!==id.digest || ready.generation!==Number(id.generation) ||
+       !(Date.parse(id.expires)>Date.now()) || !(port instanceof parent.MessagePort))return;
+    delete window.vgConnectGame;
+    frame.contentWindow.postMessage(ready,id.previewOrigin,[port]);
+  };
+})();`;
