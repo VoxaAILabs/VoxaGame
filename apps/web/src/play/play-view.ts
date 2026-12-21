@@ -38,6 +38,25 @@ function createButton(doc: Document, className: string, label: string, ariaLabel
   return btn;
 }
 
+function createSoundIcon(doc: Document, icon: HTMLSpanElement) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = doc.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "20");
+  svg.setAttribute("height", "20");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const speaker = doc.createElementNS(ns, "path");
+  speaker.setAttribute("d", "M3 9h4l5-4v14l-5-4H3z");
+  const sound = doc.createElementNS(ns, "path");
+  svg.append(speaker, sound);
+  icon.append(svg);
+  return sound;
+}
+
 function createRailButton(
   doc: Document,
   action: string,
@@ -176,7 +195,8 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
 
   const exitBtn = createRailButton(doc, "exit", "✕", "Exit", "Exit active game");
   const replayBtn = createRailButton(doc, "replay", "↻", "Replay", "Replay current game");
-  const muteBtn = createRailButton(doc, "mute", "🔇", "Muted", "Toggle sound");
+  const muteBtn = createRailButton(doc, "mute", "", "Muted", "Toggle sound");
+  const soundIcon = createSoundIcon(doc, muteBtn.icon);
   const likeBtn = createRailButton(doc, "like", "♡", "Like", "Like this game");
   const shareBtn = createRailButton(doc, "share", "↗", "Share", "Share game link");
   const railRemixBtn = createRailButton(doc, "remix", "✦", "Remix", "Remix this game");
@@ -493,7 +513,9 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
 
     const soundActive = state.audioPreferredUnmuted && state.audioState !== "muted";
     muteBtn.button.setAttribute("aria-pressed", soundActive ? "true" : "false");
-    muteBtn.icon.textContent = state.audioState === "audible" ? "🔊" : state.audioState === "blocked" ? "🔈" : "🔇";
+    soundIcon.setAttribute("d", state.audioState === "audible"
+      ? "M16 9a4.5 4.5 0 0 1 0 6M19 6a8.5 8.5 0 0 1 0 12"
+      : "M16 10l5 5m0-5-5 5");
     muteBtn.label.textContent =
       state.audioState === "audible" ? t("Sound") : state.audioState === "blocked" ? t("Tap") : t("Muted");
 

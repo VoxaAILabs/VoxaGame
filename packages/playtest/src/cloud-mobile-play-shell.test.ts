@@ -932,6 +932,10 @@ describe("PressMake Cloud R6-C mobile play shell & same-iframe fullscreen E2E (d
       await page.goto(gateRushRelease.playUrl, { waitUntil: "domcontentloaded" });
       const frame = await waitForSandboxFrame(page, gateRushRelease.sandboxOrigin);
       await waitForGamePhase(frame, "menu");
+      // The menu can render before the parent receives the iframe's initial
+      // load. Start the zero-reloads assertion on a fully loaded document.
+      await frame.waitForLoadState("load");
+      await page.waitForLoadState("load");
       const unchanged = await trackLiveIframe(page);
       const before = await checkPortraitToolbar(page);
       await page.locator(".pm-play-nav-in").evaluate(actions => {
