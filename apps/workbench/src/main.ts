@@ -1350,6 +1350,8 @@ function startWorkbench(): void {
     }
 
     const nextRevNum = Math.max(0, ...(snap?.revisions.map((r) => r.revision) ?? [])) + 1;
+    const showQuickActions = hasDirty || syncPending || inAb || turnState.isBootstrapping;
+    dom.quickTuneStrip.classList.toggle("has-dirty-actions", showQuickActions);
     dom.btnQuickReset.disabled = !hasDirty || turnState.isMutatingTurn || stageState.aiPreviewPending || inAb || syncPending;
     dom.btnQuickReset.textContent = settings.t("tuning.reset");
     dom.btnQuickSave.disabled = !hasDirty || !canCommit;
@@ -1534,12 +1536,14 @@ function startWorkbench(): void {
       clearSelection: () => preview.clearSelectionUi(),
       mountPreview: async (previewInfo: PreviewSessionInfo, enableBridge = true) => {
         await ensureWorkspaceStageForTestMount();
-        return stage.mount(dom.stageFrame, {
+        const result = await stage.mount(dom.stageFrame, {
           preview: previewInfo,
           enableBridge,
           locale: settings.getLocale(),
           captureFreezeFrame: false,
         });
+        updateStatusChrome();
+        return result;
       },
       tuneLive: (patch: Record<string, number | boolean>) => stage.bridge.tune(patch),
       pickAtNormalized: (nx: number, ny: number) => preview.handlePickAtNormalized(nx, ny),

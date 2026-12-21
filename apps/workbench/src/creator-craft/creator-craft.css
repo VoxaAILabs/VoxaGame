@@ -1501,6 +1501,7 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header .pane-header-btn:disabled
 
 .stage-hud-actions {
   gap: 3px;
+  margin-left: auto;
   flex: 0 0 auto;
 }
 
@@ -1696,7 +1697,23 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header .pane-header-btn:disabled
 
 .quick-tune-strip {
   padding: 7px 14px;
+  min-height: 41px;
+  height: 41px;
   gap: 12px;
+}
+
+@media (max-width: 1180px) {
+  .quick-tune-strip {
+    padding: 7px 10px;
+    gap: 8px;
+  }
+  .quick-tune-actions {
+    gap: 5px;
+  }
+  .quick-tune-actions .outline-btn,
+  .quick-tune-actions .primary-btn {
+    padding: 0 8px;
+  }
 }
 
 .quick-tune-actions {
