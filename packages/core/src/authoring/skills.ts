@@ -2,7 +2,7 @@ import {
   ENGINE_CORE_SKILL, parseSkillMentions, resolveArchetypeSkills, scopeMediaGuidance,
   type CreatorMediaPolicy, type StudioEngineId,
 } from "@pressmake/protocol";
-import { reviewed } from "./reviewed.generated.js";
+import reviewed from "#reviewed-skills" with { type: "json" };
 import { measureUtf8Bytes } from "./prompt.js";
 import {
   MAX_INVOKED_SKILLS_PROMPT_CHARS, allocateFairQuotas, automaticBriefs, referenceMatchText, selectMatchingReferences,

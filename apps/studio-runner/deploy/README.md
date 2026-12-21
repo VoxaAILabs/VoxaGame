@@ -22,7 +22,7 @@ Enable Voxa3D only with a service key and a reviewed model identifier for each s
 
 Set `VOXA3D_API_KEY` and a valid model ID for each enabled route. Missing, blank or invalid model IDs disable only their own route. Without a key all three routes are disabled. An unavailable request fails with `ROUTE_UNAVAILABLE` before reservation. `ELEVENLABS_API_KEY` enables only configured `ELEVENLABS_SFX_MODEL` and `ELEVENLABS_MUSIC_MODEL` routes. An absent or invalid `STUDIO_MEDIA_LICENSE_ID` confers no license. Use a 1–128 character identifier starting with a letter or digit and containing only ASCII letters, digits, underscores or hyphens.
 
-Build core before the runner. The core build embeds the twelve approved skills and eleven references in `dist/authoring/reviewed.generated.js`. Ship the compiled runner with its production dependencies, including the core and protocol package manifests and entire dist directories. The authoring entry needs neither a source checkout nor a runtime Markdown scan.
+Build core before the runner. The core build embeds the twelve approved skills and eleven references in `dist/authoring/reviewed.generated.json`. Ship the compiled runner with its production dependencies, including the core and protocol package manifests and entire dist directories. The authoring entry needs neither a source checkout nor a runtime Markdown scan.
 
 A sealed preview can precede paid media or the independent formal build. It has no checker privileges. Media polling yields the runner for five seconds between claims. Preserve tenant CAS, operation journals and part receipts across restarts. Never delete an effect marker to force a retry.
 

@@ -5,8 +5,21 @@ import { build } from "esbuild";
 import ts from "typescript";
 import { expect, it } from "vitest";
 
+const cwd = dirname(fileURLToPath(import.meta.url));
+
+it("resolves one restored skill catalog for source tests and packaged authoring", async () => {
+  const { metafile } = await build({
+    absWorkingDir: cwd, entryPoints: { source: "../../core/src/authoring/index.ts", packaged: "@pressmake/core/authoring" },
+    platform: "browser", bundle: true, write: false, metafile: true, format: "esm", outdir: "out",
+  });
+  const catalog = resolve(cwd, "../../core/dist/authoring/reviewed.generated.json");
+  expect(Object.keys(metafile.outputs)).toHaveLength(2);
+  for (const [entry, output] of Object.entries(metafile.outputs)) {
+    expect(Object.keys(output.inputs).map(name => resolve(cwd, name)), entry).toContain(catalog);
+  }
+});
+
 it("bundles the public authoring export without host code, IO or dynamic loading", async () => {
-  const cwd = dirname(fileURLToPath(import.meta.url));
   const { metafile } = await build({
     absWorkingDir: cwd, stdin: { contents: 'export * from "@pressmake/core/authoring";', resolveDir: cwd },
     platform: "browser", bundle: true, write: false, metafile: true, format: "esm", treeShaking: false,

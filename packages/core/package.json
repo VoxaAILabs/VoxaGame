@@ -9,6 +9,9 @@
     "directory": "packages/core"
   },
   "type": "module",
+  "imports": {
+    "#reviewed-skills": "./dist/authoring/reviewed.generated.json"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
