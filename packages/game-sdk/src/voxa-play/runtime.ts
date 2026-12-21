@@ -5,6 +5,7 @@ import {
   type VoxaPlayUserGestureEventLike,
 } from "./audio.js";
 import {
+  createPrivateCoverCapture,
   createSameFrameCaptureHelper,
   type SameFrameCaptureHelper,
   type SameFrameCaptureHelperOptions,
@@ -13,6 +14,7 @@ import { createManagedLifecycleResources, type ManagedLifecycleResources } from 
 import {
   acceptsVoxaPlayMessage,
   createVoxaPlayEnvelope,
+  isSamePlayMountIdentity,
   isValidPlayChallenge,
   parseVoxaPlayEnvelope,
   sanitizePlayId,
@@ -40,11 +42,14 @@ export interface VoxaPlayMessagePortLike {
 
 export interface VoxaPlayWindowLike {
   readonly parent?: VoxaPlayWindowLike | null;
-  readonly location?: { readonly hash?: string; readonly search?: string; readonly origin?: string };
+  readonly location?: { readonly pathname?: string; readonly hash?: string; readonly search?: string; readonly origin?: string };
   postMessage?(message: unknown, targetOrigin: string, transfer?: unknown[]): void;
   addEventListener(type: string, listener: (event: unknown) => void, options?: boolean | AddEventListenerOptions): void;
   removeEventListener(type: string, listener: (event: unknown) => void, options?: boolean | AddEventListenerOptions): void;
   dispatchEvent?(event: Event): boolean;
+  __VOXA_PRIVATE_PREVIEW__?: (identity: PlayMountIdentity, challenge: string, parentOrigin: string,
+    hooks: Pick<ReturnType<typeof createPrivateCoverCapture>, "capture" | "cancel">) =>
+      {frame(): void; fault(code: string): void; close(): void} | undefined;
   __PRESSMAKE_SYNC_ORIENTATION_GUARD__?: () => void;
 }
 
@@ -333,6 +338,25 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
   let removeCanvasListeners: (() => void) | null = null;
   let suppressAudioStateEmit = false;
 
+  // A URL seed or public READY alone cannot authorize a private capture.
+  // Only the grant-scoped prelude can deliver requests over its private port.
+  const privateCover = createPrivateCoverCapture(
+    () => !paused && !disposed && !doc?.hidden && (options.capture?.isForeground?.() ?? true),
+    event => { win?.dispatchEvent?.(event); },
+  );
+  const location = win?.location;
+  const privatePreview = seeded && parentWin && parentWin === win?.parent && parentWin !== win &&
+    boundIdentity && "buildId" in boundIdentity && searchBootstrap.identity &&
+    isSamePlayMountIdentity(boundIdentity, searchBootstrap.identity) &&
+    expectedChallenge && expectedChallenge === searchBootstrap.challenge &&
+    primaryParentOrigin && primaryParentOrigin === searchBootstrap.parentOrigin &&
+    primaryParentOrigin.startsWith("https://") && !location?.search &&
+    /^https:\/\/(?!g-)[a-z][a-z0-9]{0,11}-[a-f0-9]{32}\.[a-z0-9.-]+$/.test(location?.origin ?? "") &&
+    location?.pathname?.startsWith(`/${boundIdentity.mountId}/${boundIdentity.generation}/`) &&
+    /^\/mount_[\w-]+\/[1-9]\d*\/[\w-]{43}\/index\.html$/.test(location.pathname)
+      ? win?.__VOXA_PRIVATE_PREVIEW__?.(boundIdentity, expectedChallenge, primaryParentOrigin, privateCover)
+      : undefined;
+
   // Idempotent command reply cache keyed by `${type}:${requestId}`.
   const completedReplies = new Map<string, { type: VoxaPlayMessageType; payload: VoxaPlayPayloadMap[VoxaPlayMessageType] }>();
 
@@ -448,6 +472,8 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
     } catch {
       // Ignore input cleanup failures.
     }
+    privateCover.cancel();
+    privatePreview?.close();
     capture.dispose();
     await audio.teardown();
     try {
@@ -524,6 +550,7 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
         } catch {
           // Ignore input clear errors.
         }
+        privateCover.pause();
         capture.pause();
         for (const animation of doc?.getAnimations?.() ?? []) {
           if (animation.playState === "running") {
@@ -741,6 +768,8 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
     } catch {
       // Ignore input clear errors.
     }
+    privateCover.pause();
+    privatePreview?.fault("CONTEXT_LOST");
     capture.pause();
     void audio.pause();
     try {
@@ -834,7 +863,10 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
     },
     afterRenderFrame(explicitCanvas?: HTMLCanvasElement | null): boolean {
       if (disposed || paused) return false;
-      return capture.captureAfterRender(resolveCanvas(explicitCanvas));
+      const canvas = resolveCanvas(explicitCanvas);
+      if (canvas && privatePreview) privatePreview.frame();
+      const copied = privatePreview && privateCover.afterRenderFrame(canvas);
+      return capture.captureAfterRender(canvas) || !!copied;
     },
     notifyInputReady(): void {
       if (disposed || inputReadySent) return;
@@ -868,6 +900,7 @@ export function createVoxaPlayRuntime(options: CreateVoxaPlayRuntimeOptions): Vo
     notifyError(code: string, recoverable: boolean): void {
       if (disposed) return;
       const safeCode = sanitizePlayId(code, "RUNTIME_ERROR");
+      privatePreview?.fault(safeCode);
       if (boundIdentity && (port || options.onEmit)) {
         emitEnvelope("ERROR", { code: safeCode, recoverable: Boolean(recoverable) }, `err_${outboundSeq + 1}`);
       }
