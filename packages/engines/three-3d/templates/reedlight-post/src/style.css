@@ -120,3 +120,6 @@ html[lang="en"] .welcome p { max-width: 345px; }
 }
 @media (max-width: 340px), (max-height: 340px) { #clock { display: none; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+
+/* Keep fractional HUD edges on a stable layer across iframe visibility changes. */
+.touch-pad { will-change: transform; }

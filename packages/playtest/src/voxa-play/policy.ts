@@ -1,3 +1,4 @@
+import { probePlan } from "./plans.js";
 import type { PlayDeclarations } from "@pressmake/protocol/play";
 
 export const checkPolicies = {
@@ -11,6 +12,8 @@ export type ProbeTarget = { x: number; y: number };
 export type ProbeAction = ProbeTarget & {
   dragTo?: ProbeTarget | undefined;
   second?: ProbeTarget | undefined;
+  secondTo?: ProbeTarget | undefined;
+  holdMs?: number | undefined;
   key?: string | undefined;
 };
 
@@ -51,12 +54,23 @@ export function checkCapabilities(input: ProbeInput) {
   const groups = d.inputCapabilities.filter(g => g.devices.every(device =>
     mobile ? device === "touch" : device === "pointer" || device === "keyboard"));
   requireProbe(groups.length, "INCOMPATIBLE_INPUT");
-  const gesture = input.action?.dragTo ? "drag" : "tap";
+  const { strokes } = probePlan(input);
+  const dual = strokes.some(s => s.second);
+  const keyboard = strokes.some(s => s.keys?.length);
+  const drag = strokes.some(s => s.primary?.to || s.primary?.offset);
+  const hold = strokes.some(s => s.primary && s.ms >= 160);
+  const pinch = strokes.some(({ primary: a, second: b }) => {
+    if (!a?.from || !b?.from || !a.to || !b.to) return false;
+    const distance = (u: ProbeTarget, v: ProbeTarget) =>
+      Math.hypot((u.x - v.x) * profile.width, (u.y - v.y) * profile.height);
+    return Math.abs(distance(a.from, b.from) - distance(a.to, b.to)) >= 16;
+  });
+  // START always uses a real primary contact, including hybrid desktop paths.
   if (!groups.some(g => mobile
-    ? g.touchPoints === (input.action?.second ? 2 : 1) && !input.action?.key
-      && g.gestures.every(value => value === "tap" || value === gesture)
-    : g.devices.includes("pointer") && g.devices.includes("keyboard") === !!input.action?.key
-      && !input.action?.second && !(input.action?.key && input.action.dragTo))) {
+    ? g.touchPoints === (dual ? 2 : 1) && !keyboard
+      && g.gestures.every(value => value === "tap" || (value === "drag" && drag)
+        || (value === "hold" && hold) || (value === "pinch" && pinch))
+    : g.devices.includes("pointer") && g.devices.includes("keyboard") === keyboard && !dual)) {
     throw new Unverifiable("UNSUPPORTED_INPUT_PATH");
   }
 }

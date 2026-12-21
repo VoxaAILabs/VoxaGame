@@ -34,7 +34,7 @@
         <div class="poster-rule" aria-hidden="true"><span class="poster-diamond"></span><span class="poster-hairline"></span></div>
         <p class="poster-subtitle" id="welcome-note">Pedal sunlit plazas, ride the canyon steam train, and soar above the clouds.</p>
         <div class="poster-actions">
-          <button id="btn-start" data-pressmake-start="true" class="poster-cta-primary" type="button">
+          <button id="btn-start" data-voxa-start data-pressmake-start="true" class="poster-cta-primary" type="button">
             <span id="btn-start-label">Play</span>
           </button>
           <button id="btn-mode-toggle" class="poster-mode-pill" type="button" aria-pressed="false">
@@ -97,7 +97,7 @@
           <svg class="veh-ico" viewBox="0 0 24 16" aria-hidden="true"><path d="M2 11h19v-5h-7V3H8v3H4v5z"/><path d="M16 6V2h2.5v4"/><circle cx="6.5" cy="12.5" r="2"/><circle cx="12" cy="12.5" r="2"/><circle cx="17.5" cy="12.5" r="2"/></svg>
           <span id="lbl-veh-train">2 Train</span>
         </button>
-        <button id="btn-veh-skiff" class="veh-pill" data-veh="skiff" type="button" aria-pressed="false">
+        <button id="btn-veh-skiff" data-voxa-action="skiff" class="veh-pill" data-veh="skiff" type="button" aria-pressed="false">
           <svg class="veh-ico" viewBox="0 0 24 16" aria-hidden="true"><ellipse cx="12" cy="6.5" rx="8.5" ry="4.2"/><path d="M3.5 6.5L1 4v5zM8 10.7l1 3h6l1-3"/></svg>
           <span id="lbl-veh-skiff">3 Skiff</span>
         </button>
@@ -114,12 +114,12 @@
       <!-- Slim Translucent Mobile Touch Stick + Context-Aware Tri-Mode Action Pills (0 overlaps!) -->
       <div class="touch-controls" id="touch-controls">
         <div class="touch-left-cluster">
-          <div class="virtual-stick" id="virtual-stick" data-pm-action="move-forward" role="slider" aria-label="Control stick">
+          <div class="virtual-stick" id="virtual-stick" data-voxa-action="stick" data-pm-action="move-forward" role="slider" aria-label="Control stick">
             <span class="stick-ring" aria-hidden="true"></span>
             <span class="stick-knob" id="stick-knob" aria-hidden="true"></span>
           </div>
           <div class="touch-alt-stack" id="touch-alt-stack">
-            <button id="touch-climb" class="touch-alt-btn" data-touch="climb" type="button" aria-label="Climb">▲</button>
+            <button id="touch-climb" data-voxa-action="climb" class="touch-alt-btn" data-touch="climb" type="button" aria-label="Climb">▲</button>
             <button id="touch-dive" class="touch-alt-btn" data-touch="dive" type="button" aria-label="Dive">▼</button>
           </div>
         </div>

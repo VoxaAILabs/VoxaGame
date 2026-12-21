@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CANONICAL_TEMPLATE_CATALOG,
   STUDIO_ENGINE_CATALOG,
+  WEB_FLAGSHIP_TEMPLATES,
   classifyPromptEngineAndDimension,
   findStudioTemplate,
   resolveArchetypeSkills,
@@ -346,5 +347,13 @@ describe("Unified 2D/3D engine routing — natural 3D genres/IPs vs explicit & c
     const routed = routePromptToArchetype("用 Godot 4 做一个火箭联盟车球游戏");
     expect(routed.engineId).toBe("godot-4");
     expect(resolvePromptStart("用 Godot 4 做一个火箭联盟车球游戏").engineId).toBe("godot-4");
+  });
+});
+
+it("exposes seven distinct web flagships with a real Breakwater catalog entry", () => {
+  expect(new Set(WEB_FLAGSHIP_TEMPLATES).size).toBe(7);
+  for (const id of WEB_FLAGSHIP_TEMPLATES) expect(findStudioTemplate(id)?.skeletonId).toBe(id);
+  expect(findStudioTemplate("breakwater-ops")).toMatchObject({
+    aspect: "16:9", engineId: "three-3d", coverImage: "./media/tpl-breakwater-ops.webp",
   });
 });

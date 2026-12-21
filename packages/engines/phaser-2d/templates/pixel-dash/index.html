@@ -9,14 +9,14 @@
 </head>
 <body>
   <main id="game-shell" class="game-shell" data-phase="menu">
-    <div id="phaser-root" class="phaser-root" aria-label="像素跃迁游戏画布"></div>
+    <div id="phaser-root" data-voxa-action="surface" class="phaser-root" aria-label="像素跃迁游戏画布"></div>
 
     <section id="overlay-menu" class="overlay overlay-menu" aria-label="开始菜单">
       <div class="title-card">
         <div id="menu-eyebrow" class="eyebrow">像素跃迁 · 霓虹天台</div>
         <h1 id="menu-title" class="game-title">像素跃迁</h1>
         <p id="menu-lead" class="game-lead">在雨夜霓虹天际线间飞跃冲刺——串联充能水晶、弹跳弹簧与蹬墙反跃，冲破终点漩涡传送门。</p>
-        <button id="btn-start" type="button" class="btn-primary" data-pressmake-start="true" data-pm-control="start">
+        <button id="btn-start" data-voxa-start type="button" class="btn-primary" data-pressmake-start="true" data-pm-control="start">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M7 4.5v15l12.5-7.5L7 4.5Z"/>
           </svg>
@@ -131,7 +131,7 @@
             <path d="M15 18l-6-6 6-6"/>
           </svg>
         </button>
-        <button id="touch-right" type="button" class="touch-btn" data-pm-control="move-right" data-pm-action="move-right" aria-label="向右">
+        <button id="touch-right" data-voxa-action="right" type="button" class="touch-btn" data-pm-control="move-right" data-pm-action="move-right" aria-label="向右">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M9 18l6-6-6-6"/>
           </svg>
@@ -144,7 +144,7 @@
           </svg>
           <span id="touch-dash-label">冲刺</span>
         </button>
-        <button id="touch-boost" type="button" class="touch-btn touch-boost" data-pm-control="jump" aria-label="跳跃">
+        <button id="touch-boost" data-voxa-action="jump" type="button" class="touch-btn touch-boost" data-pm-control="jump" aria-label="跳跃">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 15l-6-6-6 6"/>
           </svg>

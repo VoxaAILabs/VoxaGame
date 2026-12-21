@@ -1038,6 +1038,7 @@ const voxaPlay = createVoxaPlayRuntime({
       }
     },
     onPause: () => {
+      hud.toastTimer.pause();
       externalPaused = true;
       accumulator = 0;
       if (rafId) {
@@ -1047,6 +1048,7 @@ const voxaPlay = createVoxaPlayRuntime({
     },
     onResume: () => {
       if (isTornDown) return;
+      hud.toastTimer.resume();
       externalPaused = false;
       accumulator = 0;
       presentation.reset(captureRenderPose());

@@ -1904,6 +1904,7 @@ const voxaPlay = createVoxaPlayRuntime({
       }
     },
     onPause: () => {
+      hud.bannerTimer.pause();
       externalPaused = true;
       accum = 0;
       if (rafId) {
@@ -1913,6 +1914,7 @@ const voxaPlay = createVoxaPlayRuntime({
     },
     onResume: () => {
       if (isTornDown) return;
+      hud.bannerTimer.resume();
       externalPaused = false;
       accum = 0;
       presentation.reset(capturePresentationPose());
@@ -1932,6 +1934,7 @@ const voxaPlay = createVoxaPlayRuntime({
       }
       cleanupBridge();
       unsubLocale();
+      hud.clearBanner();
       sound.dispose();
       loseCanvasWebGLContext(canvas);
       skyRenderer.dispose();

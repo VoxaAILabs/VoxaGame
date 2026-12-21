@@ -2,6 +2,7 @@ import playDeclarations from "./voxa-play.json";
 import Phaser from "phaser";
 import {
   createVoxaPlayRuntime,
+  createPausableTimer,
   disposePhaserGame,
   type PlayDeclarations,
 } from "@pressmake/game-sdk/voxa-play";
@@ -209,22 +210,18 @@ function applyStaticLocaleChrome(): void {
   setText("touch-jump-label", copy.touchJumpLabel);
 }
 
-let toastTimer: number | undefined;
+const toastTimer = createPausableTimer();
 function showToast(msg: string): void {
   toastEl.textContent = msg;
   toastEl.hidden = false;
-  if (toastTimer) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => { toastEl.hidden = true; }, 1400);
+  toastTimer.schedule(() => { toastEl.hidden = true; }, 1400);
 }
 
-let touchHintTimer: number | undefined;
+const touchHintTimer = createPausableTimer();
 let touchHintDismissed = false;
 function dismissTouchHint(): void {
   touchHintDismissed = true;
-  if (touchHintTimer) {
-    window.clearTimeout(touchHintTimer);
-    touchHintTimer = undefined;
-  }
+  touchHintTimer.cancel();
   touchHintEl.hidden = true;
   touchHintEl.classList.remove("is-fading");
 }
@@ -235,10 +232,9 @@ function triggerTouchHint(): void {
   touchHintDismissed = false;
   touchHintEl.classList.remove("is-fading");
   touchHintEl.hidden = false;
-  if (touchHintTimer) window.clearTimeout(touchHintTimer);
-  touchHintTimer = window.setTimeout(() => {
+  touchHintTimer.schedule(() => {
     touchHintEl.classList.add("is-fading");
-    touchHintTimer = window.setTimeout(() => {
+    touchHintTimer.schedule(() => {
       touchHintEl.hidden = true;
       touchHintEl.classList.remove("is-fading");
     }, 320);
@@ -464,11 +460,15 @@ const voxaPlay = createVoxaPlayRuntime({
         window.cancelAnimationFrame(hudRafId);
         hudRafId = 0;
       }
+      toastTimer.pause();
+      touchHintTimer.pause();
       phaserScene.setExternalPaused(true);
     },
     onResume: () => {
       if (isTornDown) return;
       isExternallyPaused = false;
+      toastTimer.resume();
+      touchHintTimer.resume();
       phaserScene.setExternalPaused(false);
       if (!hudRafId) {
         hudRafId = window.requestAnimationFrame(hudRaf);
@@ -485,14 +485,8 @@ const voxaPlay = createVoxaPlayRuntime({
         window.cancelAnimationFrame(hudRafId);
         hudRafId = 0;
       }
-      if (toastTimer) {
-        window.clearTimeout(toastTimer);
-        toastTimer = undefined;
-      }
-      if (touchHintTimer) {
-        window.clearTimeout(touchHintTimer);
-        touchHintTimer = undefined;
-      }
+      toastTimer.cancel();
+      touchHintTimer.cancel();
       cleanupPreviewBridge?.();
       cleanupPreviewBridge = null;
       disposePhaserGame(game, { forceLoseContext: true, removeCanvas: true });
@@ -671,6 +665,7 @@ window.__PRESSMAKE__ = {
       seed: s.seed,
       metrics: {
         score: s.score,
+        dtMs: phaserScene.frameDeltaMs,
         ringsPassed: s.lanternsCollected,
         lanternsCollected: s.lanternsCollected,
         totalLanterns: s.totalLanterns,

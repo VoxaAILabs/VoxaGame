@@ -89,3 +89,4 @@ export {
   type VoxaPlayStartResult,
   type VoxaPlayWindowLike,
 } from "./runtime.js";
+export { createPausableTimer } from "./timer.js";

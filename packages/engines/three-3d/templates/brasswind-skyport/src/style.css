@@ -1082,3 +1082,6 @@ html[lang="zh-CN"] .poster-title {
     font-size: 12.5px;
   }
 }
+
+/* Keep fractional HUD edges on a stable layer across iframe visibility changes. */
+.hud-top, .event-banner, .vehicle-switcher { will-change: transform; }
