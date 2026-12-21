@@ -37,6 +37,7 @@ import {
   canonicalJson,
   evaluatePromotionGate,
   evaluateVisualCriticGate,
+  findStudioTemplate,
   isVisuallyDeliverable,
   assertSafeRelativePosixPath,
   resolveCanonicalUiCraftReport,
@@ -4064,6 +4065,304 @@ export class LocalLedger {
       this.db.prepare("INSERT INTO creation_progress(project_id, revision, game_title) VALUES (?,?,?)")
         .run(params.projectId, nextRev, candidateCommitDesign?.gameTitle.trim() || null);
       return { revision: candidateRecord, nextCasVersion: nextCas };
+    });
+  }
+
+  /**
+   * Atomically seals initial revision v1 for an untouched built-in official web template
+   * without running a browser playtest. Enforces DB-authoritative eligibility:
+   * - Project must be an official non-blank, non-Godot template in STUDIO_TEMPLATE_CATALOG
+   * - Revision must be the first revision (preview_rev IS NULL, nextRev === 1)
+   * - Candidate sourceRev must exactly equal the immutable baseline_source_rev from init
+   * - Stored evidence explicitly marks `promotable: false` and `needsFullShipCheck: true`
+   *   so subsequent edits run full verification and publish gates verify on demand.
+   */
+  commitTemplateBaselineV1(params: {
+    projectId: string;
+    attemptId: string;
+    commandId: string;
+    expectedCasVersion: number;
+    expectedWorkerEpoch: number;
+    sourceRev: string;
+    artifactDigestHex: string;
+    artifactDigestLabel: string;
+    sessionSnapshot: SessionSnapshot;
+    summary: string;
+    expectedTestSuiteVersion?: string;
+  }): { revision: RevisionRecord; nextCasVersion: number; evidence: PlaytestEvidence } {
+    const snapshot = SessionSnapshotSchema.parse(params.sessionSnapshot);
+
+    return this.runTransaction(() => {
+      const project = this.getProject(params.projectId);
+      if (!project) {
+        throw new Error(`Project not found: ${params.projectId}`);
+      }
+      const template = findStudioTemplate(project.skeletonId);
+      if (
+        !template ||
+        project.skeletonId === "blank" ||
+        project.engineId === "godot-4" ||
+        template.engineId !== project.engineId
+      ) {
+        throw new PromotionGateError(
+          `Project "${params.projectId}" (${project.engineId}/${project.skeletonId}) is not eligible for fast template baseline v1`,
+        );
+      }
+
+      const policy = this.getProjectPolicy(params.projectId);
+      if (!policy) {
+        throw new PromotionGateError(
+          `Project "${params.projectId}" has no trusted DB PlaytestPolicy registered; refusing template baseline commit`,
+        );
+      }
+      if (
+        params.expectedTestSuiteVersion &&
+        params.expectedTestSuiteVersion !== policy.expectedSuiteVersion
+      ) {
+        throw new PromotionGateError(
+          `Caller testSuiteVersion (${params.expectedTestSuiteVersion}) conflicts with DB-trusted policy (${policy.expectedSuiteVersion})`,
+        );
+      }
+
+      const sync = this.getProjectSyncState(params.projectId);
+      if (!sync) throw new Error(`Project not found: ${params.projectId}`);
+      if (sync.activeAttemptId !== params.attemptId) {
+        throw new LedgerConflictError(
+          `Attempt "${params.attemptId}" does not hold write authority for project "${params.projectId}" (holder=${String(sync.activeAttemptId)})`,
+        );
+      }
+      if (sync.workerEpoch !== params.expectedWorkerEpoch) {
+        throw new LedgerConflictError(
+          `Stale workerEpoch on template baseline commit: current=${sync.workerEpoch}, expected=${params.expectedWorkerEpoch}`,
+        );
+      }
+      if (sync.previewRev !== null || this.getNextRevision(params.projectId) !== 1) {
+        throw new LedgerConflictError(
+          `Fast template baseline can only seal initial v1 (current preview_rev=${String(sync.previewRev)})`,
+        );
+      }
+      if (sync.casVersion !== params.expectedCasVersion) {
+        throw new LedgerConflictError(
+          `Monotonic CAS conflict on template baseline commit: current=${sync.casVersion}, expected=${params.expectedCasVersion}`,
+        );
+      }
+      if (this.hasInterruptedAuthor(params.projectId)) {
+        throw new PromotionGateError("Cannot fast-seal template baseline when an interrupted author turn exists");
+      }
+      if (!sync.baselineSourceRev || params.sourceRev !== sync.baselineSourceRev) {
+        throw new PromotionGateError(
+          "Fast template baseline requires untouched scaffold sourceRev matching DB baseline",
+        );
+      }
+
+      const attRow = this.db
+        .prepare(
+          `SELECT candidate_source_rev, candidate_digest_hex, expected_seed, expected_scene_id, expected_gameplay_mode
+           FROM attempts
+           WHERE attempt_id = ? AND project_id = ? AND command_id = ? AND worker_epoch = ?`,
+        )
+        .get(
+          params.attemptId,
+          params.projectId,
+          params.commandId,
+          params.expectedWorkerEpoch,
+        ) as
+        | {
+            candidate_source_rev: string | null;
+            candidate_digest_hex: string | null;
+            expected_seed: number | null;
+            expected_scene_id: string | null;
+            expected_gameplay_mode: string | null;
+          }
+        | undefined;
+      if (
+        !attRow ||
+        !attRow.candidate_source_rev ||
+        !attRow.candidate_digest_hex ||
+        attRow.expected_seed === null ||
+        !attRow.expected_scene_id
+      ) {
+        throw new PromotionGateError(
+          `Attempt "${params.attemptId}" has no DB-bound build candidate; call recordAttemptBuildCandidate first`,
+        );
+      }
+      if (attRow.candidate_source_rev !== params.sourceRev) {
+        throw new PromotionGateError(
+          `sourceRev mismatch vs attempt build candidate: commit=${params.sourceRev}, built=${attRow.candidate_source_rev}`,
+        );
+      }
+      if (attRow.candidate_digest_hex !== params.artifactDigestHex) {
+        throw new PromotionGateError(
+          `artifactDigestHex mismatch vs attempt build candidate: commit=${params.artifactDigestHex}, built=${attRow.candidate_digest_hex}`,
+        );
+      }
+      const expectedGameplayMode = policy.profile.gameplayMode ?? "action";
+      if (attRow.expected_gameplay_mode !== expectedGameplayMode) {
+        throw new PromotionGateError("Attempt gameplay mode is missing or conflicts with DB-trusted policy");
+      }
+
+      const now = new Date().toISOString();
+      const smokeVp = resolveFastSmokeViewport(policy.profile);
+      const evidence: PlaytestEvidence = PlaytestEvidenceSchema.parse({
+        evidenceId: `tpl-baseline-${randomUUID().slice(0, 12)}`,
+        artifactDigestHex: params.artifactDigestHex,
+        testSuiteVersion: policy.expectedSuiteVersion,
+        seed: Number(attRow.expected_seed),
+        startSceneId: attRow.expected_scene_id,
+        gameplayMode: expectedGameplayMode,
+        hookDetected: false,
+        smokePromotionAuthorized: false,
+        verificationLevel: "boot_smoke_only",
+        needsFullShipCheck: true,
+        promotable: false,
+        environments: [
+          {
+            browserName: "template-baseline",
+            browserVersion: "0",
+            gpuBackend: "none",
+            renderMode: "unknown",
+            webgl2Available: false,
+            viewportId: smokeVp.id,
+            viewportWidth: smokeVp.width,
+            viewportHeight: smokeVp.height,
+          },
+        ],
+        assertions: [],
+        contactSheetPaths: [],
+        consoleErrors: [],
+        waivedConsoleErrors: [],
+        pageErrors: [],
+        durationMs: 0,
+        createdAt: now,
+      });
+
+      const casRoot = this.dbPath !== ":memory:" ? path.join(path.dirname(this.dbPath), "cas") : null;
+      const useSealedSources =
+        casRoot !== null &&
+        existsSync(path.join(casRoot, "sources", params.sourceRev, "sealed.json"));
+      const candidateCommitDesign = useSealedSources
+        ? readCommitDesign(openSourceSnapshotForCommit(casRoot, params.sourceRev))
+        : null;
+
+      const nextRev = 1;
+      const storedSnapshot = sanitizeSessionSnapshotVisibleText(
+        alignSnapshotRevision(snapshot, nextRev),
+        "storage",
+      );
+      const sanitizedSummary = sanitizeCreatorDisplayText(params.summary, true) || "Initial template baseline.";
+
+      const candidateRecord: RevisionRecord = RevisionRecordSchema.parse({
+        revision: nextRev,
+        projectId: params.projectId,
+        parentRevision: null,
+        commandId: params.commandId,
+        sourceRev: params.sourceRev,
+        artifactDigestHex: params.artifactDigestHex,
+        artifactDigestLabel: params.artifactDigestLabel,
+        evidenceId: evidence.evidenceId,
+        piActiveLeafId: storedSnapshot.activeLeafId,
+        summary: sanitizedSummary,
+        needsFullShipCheck: true,
+        createdAt: now,
+      });
+
+      this.insertEvidenceImmutable(params.projectId, params.attemptId, evidence);
+
+      this.db
+        .prepare(
+          `INSERT INTO revisions (
+            project_id, revision, parent_revision, command_id, source_rev, artifact_source_rev,
+            artifact_digest_hex, artifact_digest_label, evidence_id, pi_active_leaf_id, summary,
+            verification_track, needs_full_ship_check, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          candidateRecord.projectId,
+          candidateRecord.revision,
+          candidateRecord.parentRevision,
+          candidateRecord.commandId,
+          candidateRecord.sourceRev,
+          null,
+          candidateRecord.artifactDigestHex,
+          candidateRecord.artifactDigestLabel,
+          candidateRecord.evidenceId,
+          candidateRecord.piActiveLeafId,
+          candidateRecord.summary,
+          null,
+          1,
+          candidateRecord.createdAt,
+        );
+
+      this.db
+        .prepare(
+          `INSERT INTO session_snapshots (
+            project_id, revision, adapter_kind, provider, model_id,
+            active_leaf_id, snapshot_json, saved_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          params.projectId,
+          nextRev,
+          storedSnapshot.adapterKind,
+          storedSnapshot.provider,
+          storedSnapshot.modelId,
+          storedSnapshot.activeLeafId,
+          JSON.stringify(storedSnapshot),
+          storedSnapshot.savedAt,
+        );
+
+      const attUpd = this.db
+        .prepare(
+          `UPDATE attempts
+           SET status = 'committed', candidate_digest_hex = ?, evidence_id = ?,
+               committed_revision = ?, finished_at = ?
+           WHERE attempt_id = ?
+             AND project_id = ?
+             AND command_id = ?
+             AND status IN ('queued','running','building','playtesting')
+             AND base_revision = 0
+             AND base_cas_version = ?
+             AND worker_epoch = ?`,
+        )
+        .run(
+          params.artifactDigestHex,
+          evidence.evidenceId,
+          nextRev,
+          now,
+          params.attemptId,
+          params.projectId,
+          params.commandId,
+          params.expectedCasVersion,
+          params.expectedWorkerEpoch,
+        );
+      if (attUpd.changes !== 1) {
+        throw new LedgerConflictError(`Failed to commit template baseline attempt "${params.attemptId}" (state mismatch)`);
+      }
+
+      const nextCas = sync.casVersion + 1;
+      const projUpd = this.db
+        .prepare(
+          `UPDATE projects
+           SET preview_rev = ?, cas_version = ?, pending_sync_source_rev = ?, updated_at = ?
+           WHERE project_id = ? AND active_attempt_id = ? AND worker_epoch = ? AND cas_version = ?`,
+        )
+        .run(
+          nextRev,
+          nextCas,
+          params.sourceRev,
+          now,
+          params.projectId,
+          params.attemptId,
+          params.expectedWorkerEpoch,
+          params.expectedCasVersion,
+        );
+      if (projUpd.changes !== 1) {
+        throw new LedgerConflictError(`Failed to advance project pointers for template baseline "${params.projectId}"`);
+      }
+
+      this.db.prepare("INSERT INTO creation_progress(project_id, revision, game_title) VALUES (?,?,?)")
+        .run(params.projectId, nextRev, candidateCommitDesign?.gameTitle.trim() || null);
+      return { revision: candidateRecord, nextCasVersion: nextCas, evidence };
     });
   }
 

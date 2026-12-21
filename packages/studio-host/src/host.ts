@@ -34,6 +34,7 @@ import {
   type RevisionRecord,
   type ViewportId,
 } from "@pressmake/protocol";
+import { verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
 import {
   CREATOR_REPORTING_PROMPT_BLOCK,
   LocalCasStore,
@@ -160,10 +161,12 @@ import {
   createStudioEngineAdapter,
   duplicateStudioProject,
   initStudioProject,
+  makeInitialEmptySessionSnapshot,
   openStudioProject,
   readWorkspaceMetadataFiles,
   type StudioEnginesOptions,
 } from "./project-lifecycle.js";
+import { isFastTemplateBaselineEligible } from "./engine-catalog.js";
 import {
   AdoptVerifiedAssetToSessionRequestSchema,
   CancelActiveTurnRequestSchema,
@@ -1238,7 +1241,12 @@ export class StudioHost {
     return this.withLifecycleLock(async () => {
       let preparation = req.preparationId ? this.preparedIdeas.get(req.preparationId) : undefined;
       if (req.preparationId) {
-        if (req.skeletonId !== "blank" || req.autoBootstrapV1 || !req.initialPrompt) {
+        if (
+          req.skeletonId !== "blank" ||
+          req.autoBootstrapV1 ||
+          (req.bootstrapMode && req.bootstrapMode !== "none") ||
+          !req.initialPrompt
+        ) {
           throw preparedProjectError("PREPARED_PROJECT_MISMATCH", "建项请求与原创游戏方案不匹配。");
         }
         if (preparation && (preparation.brief.originalPrompt !== req.initialPrompt ||
@@ -1316,6 +1324,7 @@ export class StudioHost {
       const openedSnap = await this.openProjectUnlocked({
         projectDir: created.canonicalWorkspaceDir,
         autoBootstrapV1: req.autoBootstrapV1,
+        ...(req.bootstrapMode ? { bootstrapMode: req.bootstrapMode } : {}),
       });
       if (
         preparation &&
@@ -1415,6 +1424,18 @@ export class StudioHost {
         this.activeProject,
         this.mediaJobsDbPath ? { mediaJobsDbPath: this.mediaJobsDbPath } : undefined,
       );
+      const preOpenProjRow = opened.ledger.getProject(opened.project.projectId);
+      if (
+        req.bootstrapMode === "template_fast" &&
+        isFastTemplateBaselineEligible(opened.project) &&
+        !opened.needsRepair &&
+        !opened.busyByOtherProcess &&
+        preOpenProjRow &&
+        preOpenProjRow.pointers.previewRev === null &&
+        !opened.ledger.hasInterruptedAuthor(opened.project.projectId)
+      ) {
+        await this.sealTemplateBaselineV1Core(this.activeProject);
+      }
       const creatorIdentity = {
         projectId: opened.project.projectId,
         projectSessionId: this.activeProject.projectSessionId,
@@ -1454,8 +1475,10 @@ export class StudioHost {
         });
       }
       const projRow = opened.ledger.getProject(opened.project.projectId);
+      const shouldBackgroundFullBootstrap =
+        req.bootstrapMode === "full" || (!req.bootstrapMode && req.autoBootstrapV1);
       if (
-        req.autoBootstrapV1 &&
+        shouldBackgroundFullBootstrap &&
         opened.project.skeletonId !== "blank" &&
         !opened.needsRepair &&
         !opened.busyByOtherProcess &&
@@ -1753,6 +1776,427 @@ export class StudioHost {
     return settledPromise;
   }
 
+  /**
+   * Seals initial v1 directly from the fast engine build for an untouched built-in official
+   * web template without running browser playtest replay. Returns null if the project is not
+   * eligible, already has a revision, or has local edits diverging from its initial scaffold.
+   */
+  private async sealTemplateBaselineV1Core(
+    ctx: OpenProjectSession,
+    opts?: { signal?: AbortSignal },
+  ): Promise<TurnExecutionResult | null> {
+    this.assertNotClosing(ctx);
+    opts?.signal?.throwIfAborted();
+    if (ctx.needsRepair || this.refreshBusyFlag(ctx)) return null;
+    if (!isFastTemplateBaselineEligible(ctx.project)) return null;
+    if (this.activeTurnCtx) return null;
+
+    const projectId = ctx.project.projectId;
+    const preSync = ctx.ledger.getProjectSyncState(projectId);
+    if (
+      !preSync ||
+      preSync.previewRev !== null ||
+      !preSync.baselineSourceRev ||
+      preSync.activeAttemptId !== null ||
+      ctx.ledger.hasInterruptedAuthor(projectId)
+    ) {
+      return null;
+    }
+
+    return withExclusiveWorkspaceLock(
+      ctx.store.locksDir,
+      ctx.canonicalWorkspaceDir,
+      async () => {
+        this.assertNotClosing(ctx);
+        opts?.signal?.throwIfAborted();
+
+        const sync = ctx.ledger.getProjectSyncState(projectId);
+        if (
+          !sync ||
+          sync.previewRev !== null ||
+          !sync.baselineSourceRev ||
+          sync.activeAttemptId !== null ||
+          ctx.ledger.hasInterruptedAuthor(projectId)
+        ) {
+          return null;
+        }
+        const policy = ctx.ledger.getProjectPolicy(projectId);
+        if (!policy) return null;
+
+        // Cryptographically prove the live workspace is still the untouched built-in template.
+        const liveSnap = await ctx.store.snapshotSource(ctx.canonicalWorkspaceDir, opts?.signal);
+        if (liveSnap.sourceRev !== sync.baselineSourceRev) {
+          return null;
+        }
+        const sourceRev = sync.baselineSourceRev;
+
+        const commandId = `studio-template-v1-${randomUUID().slice(0, 8)}`;
+        const attemptId = `att-${randomUUID().slice(0, 12)}`;
+        const now = new Date().toISOString();
+        const attempt = ctx.ledger.beginAttempt(
+          {
+            commandId,
+            projectId,
+            expectedRevision: 0,
+            expectedCasVersion: sync.casVersion,
+            workerEpoch: sync.workerEpoch,
+            kind: "create",
+            prompt: `Seal initial template baseline v1 for ${ctx.project.name}`,
+            createdAt: now,
+            expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+          },
+          attemptId,
+        );
+
+        let committedRevision: RevisionRecord | null = null;
+        let committedArtifact: BuiltArtifact | null = null;
+        let committedEvidence: PlaytestEvidence | null = null;
+        let committedNextCasVersion: number | null = null;
+
+        try {
+          const buildStaging = await ctx.store.createIsolatedStagingFromSourceRev(
+            sourceRev,
+            opts?.signal ? { signal: opts.signal } : undefined,
+          );
+          let sealedArtifact: BuiltArtifact;
+          try {
+            const buildLimits = {
+              timeoutMs: 30_000,
+              maxOutputBytes: 64 * 1024 * 1024,
+              ...(opts?.signal ? { signal: opts.signal } : {}),
+            };
+            const rawBuilt = await ctx.engine.build(
+              buildStaging.stagingWorkspace,
+              buildStaging.stagingOutDir,
+              buildLimits,
+            );
+            if (
+              rawBuilt.builtFromSourceRev !== undefined &&
+              rawBuilt.builtFromSourceRev !== sourceRev
+            ) {
+              throw new Error(
+                `Template baseline sourceRev mismatch: built=${rawBuilt.builtFromSourceRev}, expected=${sourceRev}`,
+              );
+            }
+            await ctx.store.verifyWorkspaceMatchesSourceRev(buildStaging.stagingWorkspace, sourceRev);
+            sealedArtifact = await ctx.store.sealBuiltOutput({
+              rawOutDir: rawBuilt.outDir,
+              engineId: ctx.engine.id,
+              entry: rawBuilt.manifest.entry,
+              servingProfile: rawBuilt.manifest.servingProfile,
+              durationMs: rawBuilt.durationMs,
+              warnings: rawBuilt.warnings,
+              expectedArtifactDigestHex: rawBuilt.artifactDigestHex,
+            });
+            if (sealedArtifact.artifactDigestHex !== rawBuilt.artifactDigestHex) {
+              throw new Error(
+                `Template baseline artifact digest mismatch: sealed=${sealedArtifact.artifactDigestHex}, builder=${rawBuilt.artifactDigestHex}`,
+              );
+            }
+            await verifyBuiltArtifactOnDisk(sealedArtifact);
+          } finally {
+            await buildStaging.cleanup();
+          }
+
+          opts?.signal?.throwIfAborted();
+          ctx.ledger.recordAttemptBuildCandidate({
+            projectId,
+            attemptId: attempt.attemptId,
+            expectedWorkerEpoch: sync.workerEpoch,
+            baseSourceRev: sourceRev,
+            sourceRev,
+            artifactDigestHex: sealedArtifact.artifactDigestHex,
+            seed: policy.profile.defaultSeed,
+            startSceneId: policy.profile.defaultSceneId,
+          });
+          await ctx.store.assertSourceRecoverable(sourceRev);
+          opts?.signal?.throwIfAborted();
+
+          const committed = ctx.ledger.commitTemplateBaselineV1({
+            projectId,
+            attemptId: attempt.attemptId,
+            commandId,
+            expectedCasVersion: sync.casVersion,
+            expectedWorkerEpoch: sync.workerEpoch,
+            sourceRev,
+            artifactDigestHex: sealedArtifact.artifactDigestHex,
+            artifactDigestLabel: sealedArtifact.artifactDigestLabel,
+            sessionSnapshot: sync.baselineSessionSnapshot ?? makeInitialEmptySessionSnapshot(),
+            summary: `Initial template baseline (${ctx.project.name})`,
+            expectedTestSuiteVersion: this.playtest.suiteVersion,
+          });
+          committedRevision = committed.revision;
+          committedArtifact = sealedArtifact;
+          committedEvidence = committed.evidence;
+          committedNextCasVersion = committed.nextCasVersion;
+
+          await ctx.store.verifyWorkspaceMatchesSourceRev(ctx.canonicalWorkspaceDir, sourceRev);
+          ctx.ledger.completeWorkspaceSync({
+            projectId,
+            attemptId: attempt.attemptId,
+            expectedWorkerEpoch: sync.workerEpoch,
+            expectedCasVersion: committed.nextCasVersion,
+          });
+
+          // Warm the verified sealed artifact receipt so stage preview mounts v1 without rebuilding.
+          try {
+            const verified = await ctx.store.verifySealedArtifact(
+              sealedArtifact.artifactDigestHex,
+              opts?.signal,
+            );
+            const metaSig = await this.readSealedArtifactMetaSig(ctx, sealedArtifact.artifactDigestHex);
+            this.rememberVerifiedSealedArtifact(ctx, sealedArtifact.artifactDigestHex, verified, metaSig);
+          } catch {
+            // Best-effort cache warm; startPreview will verify from CAS if needed.
+          }
+
+          return {
+            attemptId: attempt.attemptId,
+            committed: true,
+            publication: {
+              baseSourceRev: sourceRev,
+              baseCasVersion: sync.casVersion,
+              casVersion: committed.nextCasVersion,
+              workerEpoch: sync.workerEpoch,
+            },
+            revision: committed.revision,
+            artifact: sealedArtifact,
+            evidence: committed.evidence,
+            needsFullShipCheck: true,
+            keptRevision: committed.revision.revision,
+          };
+        } catch (err) {
+          if (committedRevision && committedNextCasVersion !== null) {
+            try {
+              ctx.ledger.releaseCommittedAttemptLease({
+                projectId,
+                attemptId: attempt.attemptId,
+                expectedWorkerEpoch: sync.workerEpoch,
+              });
+            } catch {
+              // Lease already released or fenced.
+            }
+            const current = ctx.ledger.getProjectSyncState(projectId);
+            const pending =
+              !current ||
+              current.pendingSyncSourceRev !== null ||
+              current.syncedCasVersion < current.casVersion;
+            return {
+              attemptId: attempt.attemptId,
+              committed: true,
+              publication: {
+                baseSourceRev: sourceRev,
+                baseCasVersion: sync.casVersion,
+                casVersion: committedNextCasVersion,
+                workerEpoch: sync.workerEpoch,
+              },
+              workspaceSyncPending: pending,
+              errorMessage: err instanceof Error ? err.message : String(err),
+              revision: committedRevision,
+              ...(committedArtifact ? { artifact: committedArtifact } : {}),
+              ...(committedEvidence ? { evidence: committedEvidence } : {}),
+              needsFullShipCheck: true,
+              keptRevision: current ? current.previewRev : committedRevision.revision,
+            };
+          }
+
+          const isCancelled =
+            Boolean(opts?.signal?.aborted) ||
+            (err instanceof Error && err.name === "AbortError");
+          const message = err instanceof Error ? err.message : String(err);
+          try {
+            ctx.ledger.finishAttemptUnsuccessful({
+              projectId,
+              attemptId: attempt.attemptId,
+              commandId,
+              expectedRevision: 0,
+              expectedCasVersion: sync.casVersion,
+              expectedWorkerEpoch: sync.workerEpoch,
+              status: isCancelled ? "cancelled" : "failed",
+              errorCode: isCancelled ? "TURN_CANCELLED" : "TEMPLATE_BASELINE_FAILED",
+              errorMessage: message,
+            });
+          } catch {
+            // Lease already fenced or closed.
+          }
+          if (isCancelled) {
+            return {
+              attemptId: attempt.attemptId,
+              committed: false,
+              errorCode: "TURN_CANCELLED",
+              errorMessage: message,
+              keptRevision: null,
+            };
+          }
+          throw err;
+        }
+      },
+      opts?.signal ? { signal: opts.signal } : undefined,
+    );
+  }
+
+  private async handoffCreatorSessionAfterCommit(
+    ctx: OpenProjectSession,
+    previousSession: CreatorSession | null,
+    res: TurnExecutionResult,
+    commandKind: "create" | "edit" | "tune_apply" | "rollback",
+  ): Promise<void> {
+    if (
+      !res.committed ||
+      res.replayed ||
+      res.workspaceSyncPending ||
+      res.workspaceSyncSuperseded ||
+      this.activeProject !== ctx ||
+      this.closingProjects.has(ctx) ||
+      this.activeCreatorSession !== previousSession
+    ) {
+      return;
+    }
+    const stillOwnsSession = () =>
+      this.activeProject === ctx &&
+      !this.closingProjects.has(ctx) &&
+      this.activeCreatorSession === previousSession;
+    const { publication, revision } = res;
+    let handoffLease: string | undefined;
+    let handoffEpoch: number | undefined;
+    const releaseHandoffLeaseOnce = () => {
+      const leaseId = handoffLease;
+      if (!leaseId) return;
+      handoffLease = undefined;
+      this.safeReleaseMaintenanceLease(ctx, leaseId);
+    };
+    const assertPublication = () => {
+      if (!publication || !revision || !handoffLease) throw new Error("Missing creator handoff identity");
+      const projectId = ctx.project.projectId;
+      ctx.ledger.assertActiveLease(projectId, handoffLease, publication.workerEpoch);
+      const currentSync = ctx.ledger.getProjectSyncState(projectId)!;
+      if (
+        !stillOwnsSession() ||
+        currentSync.pendingSyncSourceRev ||
+        currentSync.syncedCasVersion !== publication.casVersion ||
+        currentSync.casVersion !== publication.casVersion ||
+        currentSync.previewRev !== revision.revision ||
+        ctx.ledger.getRevision(projectId, revision.revision)?.sourceRev !== revision.sourceRev
+      ) {
+        throw new Error("The committed project revision changed before creator draft handoff");
+      }
+    };
+    try {
+      const handoffResult = await runPostCommitDraftHandoff({
+        workspaceDir: ctx.canonicalWorkspaceDir,
+        projectId: ctx.project.projectId,
+        projectSessionId: ctx.projectSessionId,
+        engineId: ctx.project.engineId,
+        ...(ctx.project.skeletonId ? { skeletonId: ctx.project.skeletonId } : {}),
+        committedRevision: res.revision?.revision ?? null,
+        ...(res.revision?.sourceRev ? { newBaseRev: res.revision.sourceRev } : {}),
+        commandKind,
+        previousSession,
+        allocateNextEpoch: () => {
+          handoffEpoch = ++this.sessionEpochCounter;
+          return handoffEpoch;
+        },
+        ...(publication ? { publicationBase: publication } : {}),
+        assertPublication,
+        acquireWorkspaceLease: () => {
+          const projectId = ctx.project.projectId;
+          if (!publication) throw new Error("Missing creator handoff publication");
+          const lease = ctx.ledger.acquireMaintenanceLease(projectId, {
+            expectedWorkerEpoch: publication.workerEpoch,
+          });
+          handoffLease = lease.leaseId;
+          try {
+            assertPublication();
+            return releaseHandoffLeaseOnce;
+          } catch (error) {
+            releaseHandoffLeaseOnce();
+            throw error;
+          }
+        },
+        openNextSession: (epoch, startFromCommittedSource, expectedJournalVersion) =>
+          openHostCreatorSession({
+            workspaceDir: ctx.canonicalWorkspaceDir,
+            history: ctx,
+            projectId: ctx.project.projectId,
+            projectSessionId: ctx.projectSessionId,
+            projectSessionEpoch: epoch,
+            engineId: ctx.project.engineId,
+            skeletonId: ctx.project.skeletonId,
+            syncWorkspaceConfig: false,
+            readCommittedBase: () => {
+              if (handoffLease) assertPublication();
+              return this.resolveCurrentSourceRev(ctx);
+            },
+            isOriginalRevisionGeneration: (rev, sourceRev, casVersion) =>
+              this.isOriginalRevisionGeneration(ctx, rev, sourceRev, casVersion),
+            startFromCommittedSource,
+            ...(expectedJournalVersion !== undefined ? { expectedJournalVersion } : {}),
+            ...(res.revision?.sourceRev ? { expectedSourceRev: res.revision.sourceRev } : {}),
+            mediaContext: this.activeMediaContext,
+          }),
+        isStillActive: stillOwnsSession,
+      });
+      if (!handoffResult.abortedByClose && stillOwnsSession()) {
+        if (handoffResult.nextSession) {
+          this.activeCreatorSession = handoffResult.nextSession;
+          this.degradedCreatorSessionSnapshot = null;
+        } else {
+          if (this.activeCreatorSession === previousSession) this.activeCreatorSession = null;
+          this.degradedCreatorSessionSnapshot = handoffResult.degradedSnapshot;
+        }
+      } else {
+        handoffResult.nextSession?.close();
+      }
+    } catch (handoffErr) {
+      const rawMessage = handoffErr instanceof Error ? handoffErr.message : String(handoffErr);
+      console.warn("[studio-host] post-commit template baseline CreatorSession handoff failed; v1 remains playable", {
+        projectId: ctx.project.projectId,
+        committedRevision: revision?.revision ?? null,
+        error: rawMessage,
+      });
+      if (stillOwnsSession()) {
+        try {
+          previousSession?.close();
+        } catch {
+          // Ignore close errors while degrading session
+        }
+        if (this.activeCreatorSession === previousSession) {
+          this.activeCreatorSession = null;
+        }
+        const epoch = handoffEpoch ?? ++this.sessionEpochCounter;
+        this.degradedCreatorSessionSnapshot = buildUnavailableCreatorSessionSnapshot(
+          {
+            projectId: ctx.project.projectId,
+            projectSessionId: ctx.projectSessionId,
+            engineId: ctx.project.engineId,
+            ...(ctx.project.skeletonId ? { skeletonId: ctx.project.skeletonId } : {}),
+          },
+          epoch,
+          {
+            status: "reopen_failed",
+            committedRevision: revision?.revision ?? null,
+            ...(revision?.sourceRev ? { newBaseRev: revision.sourceRev } : {}),
+            conflicts: [],
+            replayedParamKeys: [],
+            replayedStepCount: 0,
+            reason: `Creator session recovery failed during post-commit handoff. ${rawMessage}`.slice(0, 500),
+            recordedAt: new Date().toISOString(),
+          },
+        );
+      }
+    } finally {
+      releaseHandoffLeaseOnce();
+    }
+  }
+
+  async sealTemplateBaselineV1(
+    rawReq: EnsureV1BootstrappedRequest,
+    turnOpts?: { turnToken?: string },
+  ): Promise<TurnExecutionResult | null> {
+    const req = EnsureV1BootstrappedRequestSchema.parse(rawReq);
+    return this.ensureV1Bootstrapped({ ...req, mode: "template_fast" }, turnOpts);
+  }
+
   async ensureV1Bootstrapped(
     rawReq: EnsureV1BootstrappedRequest,
     turnOpts?: { turnToken?: string },
@@ -1774,23 +2218,56 @@ export class StudioHost {
     }
 
     const turnToken = req.turnToken ?? turnOpts?.turnToken;
-    const promise = this.trackProjectWrite(ctx, turnToken, (abortController) => this.runOrchestratedTurn({
-      ctx,
-      kind: "create",
-      turnToken,
-      abortController,
-      command: {
-        commandId: `studio-bootstrap-v1-${randomUUID().slice(0, 8)}`,
-        projectId: ctx.project.projectId,
-        expectedRevision: 0,
-        expectedCasVersion: proj.pointers.casVersion,
-        workerEpoch: proj.pointers.workerEpoch,
+    const useTemplateFast =
+      req.mode === "template_fast" && isFastTemplateBaselineEligible(ctx.project);
+    const promise = this.trackProjectWrite(ctx, turnToken, async (abortController) => {
+      if (useTemplateFast) {
+        const previousSession = this.activeCreatorSession;
+        const sealed = await this.sealTemplateBaselineV1Core(ctx, {
+          signal: abortController.signal,
+        });
+        if (sealed) {
+          if (sealed.committed) {
+            await this.handoffCreatorSessionAfterCommit(ctx, previousSession, sealed, "create");
+            const latest = ctx.ledger.getProject(ctx.project.projectId);
+            if (latest && this.activeProject === ctx && !this.closingProjects.has(ctx)) {
+              this.emit(
+                {
+                  type: "project_state_changed",
+                  bootstrapState: this.computeBootstrapState(ctx),
+                  previewRev: latest.pointers.previewRev,
+                  casVersion: latest.pointers.casVersion,
+                },
+                undefined,
+                undefined,
+                ctx,
+              );
+            }
+          }
+          return sealed;
+        }
+      }
+
+      const liveProj = ctx.ledger.getProject(ctx.project.projectId);
+      if (!liveProj) throw new Error("Project missing from ledger");
+      return this.runOrchestratedTurn({
+        ctx,
         kind: "create",
-        prompt: `Initialize verified v1 for ${ctx.project.name}`,
-        createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
-      },
-    })).finally(() => {
+        turnToken,
+        abortController,
+        command: {
+          commandId: `studio-bootstrap-v1-${randomUUID().slice(0, 8)}`,
+          projectId: ctx.project.projectId,
+          expectedRevision: 0,
+          expectedCasVersion: liveProj.pointers.casVersion,
+          workerEpoch: liveProj.pointers.workerEpoch,
+          kind: "create",
+          prompt: `Initialize verified v1 for ${ctx.project.name}`,
+          createdAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+        },
+      });
+    }).finally(() => {
       if (this.bootstrapPromise === promise) {
         this.bootstrapPromise = null;
       }

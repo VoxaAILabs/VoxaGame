@@ -862,6 +862,7 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
       expectedWorkspaceDir?: string;
     };
     autoBootstrapV1?: boolean;
+    bootstrapMode?: "none" | "full" | "template_fast";
   }): Promise<StudioProjectSnapshot>;
   createProjectAtAuthorizedDir(req: {
     targetDir: string;
@@ -870,16 +871,19 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     skeletonId?: string;
     initialPrompt?: string;
     autoBootstrapV1?: boolean;
+    bootstrapMode?: "none" | "full" | "template_fast";
   }): Promise<StudioProjectSnapshot>;
   openProject(req: {
     projectDir: string;
     autoBootstrapV1?: boolean;
+    bootstrapMode?: "none" | "full" | "template_fast";
   }): Promise<StudioProjectSnapshot>;
   closeProject(): Promise<{ ok: boolean }>;
   ensureV1Bootstrapped(req: {
     projectId: string;
     projectSessionId: string;
     turnToken?: string;
+    mode?: "full" | "template_fast";
   }): Promise<TurnExecutionResult | null>;
   startPreview(req: {
     projectId: string;

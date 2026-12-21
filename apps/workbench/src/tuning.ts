@@ -782,7 +782,7 @@ export function createTuningPanel(context: TuningPanelContext) {
     if (preparingSave) return emptyReceipt("blocked", tr("正在整理未保存修改，请稍候", "Preparing unsaved changes, please wait"));
     const snap = projectState.snapshot;
     if (!snap) return emptyReceipt("blocked", tr("当前未打开项目", "No project is currently open"));
-    if (snap.pointers.previewRev === null && (snap.project.skeletonId === "blank" || !stage.getCurrentPreview())) {
+    if (snap.pointers.previewRev === null && snap.project.skeletonId === "blank") {
       return emptyReceipt("blocked", tr("当前没有可保存的游戏预览", "No playable preview available to save"));
     }
     if (snap.needsRepair) return emptyReceipt("blocked", tr("当前项目工作区需要修复", "Project workspace needs repair"));

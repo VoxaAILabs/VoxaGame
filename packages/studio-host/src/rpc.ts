@@ -146,6 +146,12 @@ export const ProjectDisplayNameSchema = z
     "Project name cannot contain control characters, line breaks, or incomplete surrogates",
   );
 
+export const CreateProjectBootstrapModeSchema = z.enum(["none", "full", "template_fast"]);
+export type CreateProjectBootstrapMode = z.infer<typeof CreateProjectBootstrapModeSchema>;
+
+export const EnsureV1BootstrapModeSchema = z.enum(["full", "template_fast"]);
+export type EnsureV1BootstrapMode = z.infer<typeof EnsureV1BootstrapModeSchema>;
+
 export const CreateProjectRequestSchema = z
   .object({
     targetDir: z.string().min(1).max(1024),
@@ -155,6 +161,7 @@ export const CreateProjectRequestSchema = z
     initialPrompt: z.string().trim().min(1).optional(),
     preparationId: z.string().uuid().optional(),
     autoBootstrapV1: z.boolean().default(false),
+    bootstrapMode: CreateProjectBootstrapModeSchema.optional(),
   })
   .strict();
 export type CreateProjectRequest = z.infer<typeof CreateProjectRequestSchema>;
@@ -209,6 +216,7 @@ export const OpenProjectRequestSchema = z
   .object({
     projectDir: z.string().min(1).max(1024),
     autoBootstrapV1: z.boolean().default(false),
+    bootstrapMode: CreateProjectBootstrapModeSchema.optional(),
   })
   .strict();
 export type OpenProjectRequest = z.infer<typeof OpenProjectRequestSchema>;
@@ -217,6 +225,7 @@ export const EnsureV1BootstrappedRequestSchema = z
   .object({
     ...ProjectSessionFields,
     turnToken: z.string().min(1).max(128).optional(),
+    mode: EnsureV1BootstrapModeSchema.optional(),
   })
   .strict();
 export type EnsureV1BootstrappedRequest = z.infer<typeof EnsureV1BootstrappedRequestSchema>;

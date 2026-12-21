@@ -379,15 +379,26 @@ export function canMutateSlotAdoption(params: {
   readonly isAnyWriteRunning: boolean;
   readonly isAbCompareActive: boolean;
   readonly isSyncPending: boolean;
+  readonly canAutoEnsureV1?: boolean;
 }): { readonly ok: true } | { readonly ok: false; readonly reason: "busy" | "unavailable" } {
-  const { snapshot, projectSwitching, isAnyWriteRunning, isAbCompareActive, isSyncPending } = params;
+  const {
+    snapshot,
+    projectSwitching,
+    isAnyWriteRunning,
+    isAbCompareActive,
+    isSyncPending,
+    canAutoEnsureV1 = false,
+  } = params;
   if (isAnyWriteRunning) return { ok: false, reason: "busy" };
+  const missingRevision =
+    snapshot?.pointers.previewRev === null &&
+    (!canAutoEnsureV1 || snapshot.project.skeletonId === "blank");
   if (
     !snapshot ||
     projectSwitching ||
     snapshot.needsRepair ||
     snapshot.busyByOtherProcess ||
-    snapshot.pointers.previewRev === null ||
+    missingRevision ||
     isAbCompareActive ||
     isSyncPending
   ) {

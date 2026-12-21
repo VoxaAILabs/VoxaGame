@@ -555,6 +555,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     showToast: (msg, durationMs) => shell.showToast(msg, durationMs),
     updateStatusChrome: () => shell.updateStatusChrome(),
     refreshSnapshot: (projectSessionId) => context.projects.refreshSnapshot(projectSessionId),
+    ensureTemplateV1ForAction: (snap) => context.projects.ensureTemplateV1ForAction(snap),
     mountPreviewRevision: (mountOpts) => mountPreviewRevision(mountOpts),
     onOpenAssetsWorkshop: () => jumpToSelectedObject("assets"),
     onAfterMutationSync: () => {

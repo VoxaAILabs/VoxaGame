@@ -834,6 +834,7 @@ export const CreateManagedProjectRequestSchema = z
     preparationId: z.string().uuid().optional(),
     instantOriginal: InstantOriginalRequestSchema.optional(),
     autoBootstrapV1: z.boolean().default(false),
+    bootstrapMode: z.enum(["none", "full", "template_fast"]).optional(),
   })
   .strict();
 export type CreateManagedProjectRequest = z.infer<typeof CreateManagedProjectRequestSchema>;

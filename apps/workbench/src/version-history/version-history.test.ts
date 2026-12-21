@@ -316,7 +316,39 @@ describe("version-history pure helpers", () => {
       }),
     ).toMatchObject({ label: "v3 · 未保存", disabled: false, tone: "unsaved", showDot: true });
 
-    // Template draft before v1 -> MUST NOT BE DISABLED!
+    // Freshly sealed official template v1 -> calm neutral pill, no dot
+    expect(
+      deriveVersionPillState({
+        hasProject: true,
+        mountedRev: 1,
+        latestRev: 1,
+        hasDirty: false,
+        isBlankPreV1: false,
+        revisionCount: 1,
+        syncPending: false,
+        needsRepair: false,
+        locale: "zh-CN",
+        t: zh.t,
+      }),
+    ).toMatchObject({ label: "v1", disabled: false, tone: "clean", showDot: false });
+
+    // Dirty edits on v1 -> amber Unsaved pill
+    expect(
+      deriveVersionPillState({
+        hasProject: true,
+        mountedRev: 1,
+        latestRev: 1,
+        hasDirty: true,
+        isBlankPreV1: false,
+        revisionCount: 1,
+        syncPending: false,
+        needsRepair: false,
+        locale: "en-US",
+        t: en.t,
+      }),
+    ).toMatchObject({ label: "v1 · Unsaved", disabled: false, tone: "unsaved", showDot: true, dotClass: "status-dot amber" });
+
+    // Untouched pre-v1 template (legacy/Godot) -> calm neutral pill, NO amber dot, stays clickable
     expect(
       deriveVersionPillState({
         hasProject: true,
@@ -329,7 +361,7 @@ describe("version-history pure helpers", () => {
         locale: "zh-CN",
         t: zh.t,
       }),
-    ).toMatchObject({ label: "草稿 · 未保存", disabled: false, tone: "unsaved", showDot: true });
+    ).toMatchObject({ label: "模板原版", disabled: false, tone: "clean", showDot: false });
 
     expect(
       deriveVersionPillState({
@@ -343,7 +375,51 @@ describe("version-history pure helpers", () => {
         locale: "en-US",
         t: en.t,
       }),
-    ).toMatchObject({ label: "Draft · Unsaved", disabled: false, tone: "unsaved" });
+    ).toMatchObject({ label: "Template", disabled: false, tone: "clean", showDot: false });
+
+    // Dirty edits on pre-v1 template -> amber Template · Unsaved pill
+    expect(
+      deriveVersionPillState({
+        hasProject: true,
+        mountedRev: null,
+        hasDirty: true,
+        isBlankPreV1: false,
+        revisionCount: 0,
+        syncPending: false,
+        needsRepair: false,
+        locale: "zh-CN",
+        t: zh.t,
+      }),
+    ).toMatchObject({ label: "模板 · 未保存", disabled: false, tone: "unsaved", showDot: true, dotClass: "status-dot amber" });
+
+    expect(
+      deriveVersionPillState({
+        hasProject: true,
+        mountedRev: null,
+        hasDirty: true,
+        isBlankPreV1: false,
+        revisionCount: 0,
+        syncPending: false,
+        needsRepair: false,
+        locale: "en-US",
+        t: en.t,
+      }),
+    ).toMatchObject({ label: "Template · Unsaved", disabled: false, tone: "unsaved", showDot: true, dotClass: "status-dot amber" });
+
+    // Draft preview over an existing saved revision -> amber Draft · Unsaved pill
+    expect(
+      deriveVersionPillState({
+        hasProject: true,
+        mountedRev: null,
+        hasDirty: false,
+        isBlankPreV1: false,
+        revisionCount: 1,
+        syncPending: false,
+        needsRepair: false,
+        locale: "en-US",
+        t: en.t,
+      }),
+    ).toMatchObject({ label: "Draft · Unsaved", disabled: false, tone: "unsaved", showDot: true });
 
     // Blank project
     expect(
@@ -701,10 +777,10 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
 
     controller.syncPill();
     expect(h.verBtn.disabled).toBe(false);
-    expect(h.verBtnLabel.textContent).toBe("草稿 · 未保存");
+    expect(h.verBtnLabel.textContent).toBe("模板 · 未保存");
 
     controller.openPopover();
-    expect(h.statusSub.textContent).toContain("模板试玩草稿");
+    expect(h.statusSub.textContent).toContain("保存即可生成首个版本 v1");
     const saveV1Btn = h.verPopover.querySelector('[data-ver-action="save-template-v1"]');
     expect(saveV1Btn).not.toBeNull();
     expect(saveV1Btn!.textContent).toContain("立即保存为 v1");
