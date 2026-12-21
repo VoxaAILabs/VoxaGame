@@ -788,3 +788,117 @@ describe("VoxaPlay teardown disposal and same-frame capture", () => {
     helper.dispose();
   });
 });
+
+describe("private preview covers", () => {
+  const identity = {buildId: "build_1", mountId: "mount_X", generation: 1, artifactDigest: DIGEST_A};
+  function setup(isPublic = false, pathGeneration = 1) {
+    const seed = {identity: isPublic ? {releaseId: "public000001", mountId: "mount_X", generation: 1,
+      artifactDigest: DIGEST_A} : identity, challenge: CHALLENGE_1, contractVersion: 1, muted: true,
+      inputOwner: false, parentOrigin: "https://play.bigsmart.cc"};
+    const env = makeMockWindow({hash: "#voxaPlay=" + encodeURIComponent(JSON.stringify(seed))});
+    const events: string[] = [];
+    const frame = vi.fn(), fault = vi.fn(), close = vi.fn();
+    const register = vi.fn((_id, _challenge, _origin, _hooks) => ({frame, fault, close}));
+    Object.assign(env.win.location!, {
+      origin: "https://d-" + "a".repeat(32) + ".preview.example",
+      pathname: "/mount_X/" + pathGeneration + "/" + "c".repeat(43) + "/index.html",
+    });
+    env.win.__VOXA_PRIVATE_PREVIEW__ = register;
+    env.win.dispatchEvent = e => {
+      if (e.type.startsWith("pressmake:capture-clean-cover")) events.push(e.type + ":" + (e as CustomEvent).detail.hidden);
+      return true;
+    };
+    const runtime = createVoxaPlayRuntime({windowObject: env.win, documentObject: env.doc,
+      declarations: SAMPLE_DECLARATIONS});
+    return {runtime, register, events, frame, hooks: register.mock.calls[0]?.[3]};
+  }
+
+  it("never registers a release or a mismatched capability path", () => {
+    for (const s of [setup(true), setup(false, 2)]) {
+      expect(s.register).not.toHaveBeenCalled();
+      s.runtime.dispose();
+    }
+  });
+
+  it("copies portrait pixels in the render callback and restores the HUD before encoding finishes", async () => {
+    const s = setup();
+    const drawImage = vi.fn();
+    let encode!: (b: Blob) => void;
+    const target = {getContext: () => ({drawImage,
+      getImageData: () => ({data: new Uint8ClampedArray([120, 120, 120, 255, 80, 120, 120, 255])})}),
+      toBlob: (cb: typeof encode) => { encode = cb; }};
+    vi.stubGlobal("document", {createElement: () => target});
+    try {
+      const canvas = {width: 360, height: 640} as HTMLCanvasElement;
+      const result = s.hooks.capture("shot");
+      expect(drawImage).not.toHaveBeenCalled();
+      expect(s.runtime.afterRenderFrame(canvas)).toBe(true);
+      expect(drawImage).toHaveBeenCalledTimes(2);
+      expect(drawImage).toHaveBeenLastCalledWith(canvas, 437, 0, 405, 720);
+      await Promise.resolve();
+      expect(s.events).toEqual(["pressmake:capture-clean-cover:true", "pressmake:capture-clean-cover:ready:true",
+        "pressmake:capture-clean-cover:false", "pressmake:capture-clean-cover:restore:false"]);
+      // Chromium wraps opaque sRGB frames with an ICC profile. Keep the
+      // original VP8 bytes and recompute the RIFF length after removing it.
+      const extended = new Uint8Array(52);
+      const view = new DataView(extended.buffer);
+      const write = (pos: number, value: string) => extended.set(new TextEncoder().encode(value), pos);
+      write(0, "RIFF");
+      view.setUint32(4, 44, true);
+      write(8, "WEBPVP8X");
+      view.setUint32(16, 10, true);
+      extended[20] = 0x20;
+      write(30, "ICCP");
+      view.setUint32(34, 2, true);
+      write(38, "xxVP8 ");
+      view.setUint32(44, 4, true);
+      write(48, "data");
+      encode(new Blob([extended], {type: "image/webp"}));
+      const stripped = new Uint8Array(await (await result).arrayBuffer());
+      expect(new DataView(stripped.buffer).getUint32(4, true)).toBe(16);
+      expect(stripped.slice(12)).toEqual(extended.slice(40));
+      expect(await s.hooks.capture("second")).toBeNull();
+      expect(s.runtime.capture.authorized).toBe(false);
+    } finally {
+      s.runtime.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("fills a widescreen cover from a 4:3 stage without black side bars", async () => {
+    const s = setup();
+    const drawImage = vi.fn();
+    const getImageData = vi.fn(() => ({data: new Uint8ClampedArray([120, 120, 120, 255, 80, 120, 120, 255])}));
+    vi.stubGlobal("document", {createElement: () => ({
+      getContext: () => ({drawImage, getImageData}),
+      toBlob: (cb: (b: Blob) => void) => cb(new Blob(["image"], {type: "image/png"})),
+    })});
+    try {
+      const canvas = {width: 960, height: 720} as HTMLCanvasElement;
+      const result = s.hooks.capture("landscape");
+      expect(s.runtime.afterRenderFrame(canvas)).toBe(true);
+      expect(drawImage).toHaveBeenCalledWith(canvas, 0, -120, 1280, 960);
+      expect(getImageData).toHaveBeenCalledWith(0, 0, 1280, 720);
+      expect(await result).toBeInstanceOf(Blob);
+    } finally {
+      s.runtime.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retries a bad frame once and cleans up a pending request on teardown", async () => {
+    const s = setup();
+    const result = s.hooks.capture("bad");
+    s.runtime.afterRenderFrame(null);
+    expect(s.events).toHaveLength(1);
+    s.runtime.afterRenderFrame(null);
+    expect(await result).toBeNull();
+    expect(s.events.at(-1)).toBe("pressmake:capture-clean-cover:restore:false");
+    s.runtime.dispose();
+    const pending = setup();
+    const cancelled = pending.hooks.capture("cancel");
+    pending.runtime.dispose();
+    expect(await cancelled).toBeNull();
+    expect(pending.events.at(-1)).toBe("pressmake:capture-clean-cover:restore:false");
+  });
+});

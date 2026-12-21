@@ -1,9 +1,91 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { containerArgs } from "../src/linux.js";
+import { link, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { containerArgs, containerFailure, observedKill, readBuildResult } from "../src/linux.js";
+import { scaffold } from "./author/support.js";
+import { digest } from "../src/author/index.js";
+import { CheckFailureSchema, checkRejection } from "../src/check/contract.js";
 
 const profile = fileURLToPath(new URL("../deploy/check-seccomp.json", import.meta.url));
+
+it("requires positive evidence for OOM and separates timeouts and launch failures from crashes", () => {
+  const before = { inode: 42n, kills: 1n };
+  expect(observedKill(before, before)).toBe(false);
+  expect(observedKill(undefined, before)).toBe(false);
+  expect(observedKill(before, { inode: 50n, kills: 2n })).toBe(false);
+  expect(observedKill(before, { inode: 42n, kills: 2n })).toBe(true);
+  expect(containerFailure(137, false, false)).toBe("CRASH");
+  expect(containerFailure(137, true, true)).toBe("TIMEOUT");
+  expect(containerFailure(137, false, true)).toBe("OOM");
+  for (const code of ["ENOENT", 125, 126, 127]) expect(containerFailure(code, false, false)).toBe("ISOLATION_UNAVAILABLE");
+});
+
+it("accepts only mutually exclusive, bounded, regular and request-bound build outputs", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "protocol-"));
+  const source = scaffold().manifest;
+  const request = { jobId: "job1", toolchainDigest: digest("tool"), manifestDigest: digest(source) };
+  const input = { source, request, projectId: "project", revision: 1, policyVersion: "v1" };
+  const diagnostic = { file: "src/main.ts", line: 2, col: 4, code: "TS2339", message: "Property 'speed' /private/foo" };
+  const detail = { kind: "tsc", diagnostics: [diagnostic] };
+  const report = { code: "BUILD_DIAGNOSTICS", ...request, detail };
+  const path = join(dir, "diagnostics.json");
+  const build = join(dir, "build.json");
+  const target = join(dir, "target");
+  const read = () => readBuildResult(dir, input);
+  try {
+    await expect(read()).rejects.toThrow("INVALID_OUTPUT");
+    await writeFile(target, JSON.stringify(report));
+    for (const make of [link, symlink]) {
+      for (const output of [build, path]) {
+        await make(target, output);
+        await expect(read()).rejects.toThrow("INVALID_OUTPUT");
+        await rm(output);
+      }
+    }
+    await writeFile(path, JSON.stringify(report));
+    await expect(read()).rejects.toMatchObject({ message: "BUILD_DIAGNOSTICS",
+      detail: { diagnostics: [{ ...diagnostic, message: "Property 'speed' [redacted]" }] } });
+    await writeFile(build, "{}");
+    await expect(read()).rejects.toThrow("INVALID_OUTPUT");
+    await rm(build);
+    for (const raw of [
+      { ...report, jobId: "other" }, { ...report, manifestDigest: digest(9) }, { ...report, toolchainDigest: digest(8) },
+      { ...report, extra: true }, { ...report, detail: { ...detail, text: "untrusted" } },
+      { ...report, detail: { ...detail, diagnostics: [{ ...diagnostic, file: "/input/source/src/main.ts" }] } },
+      { ...report, detail: { ...detail, diagnostics: [{ ...diagnostic, extra: true }] } },
+      { ...report, detail: { ...detail, diagnostics: [{ ...diagnostic, message: "é".repeat(161) }] } },
+      { ...report, detail: { ...detail, diagnostics: Array(9).fill(diagnostic) } },
+      { code: "LOCK_MISMATCH", stderr: "private" }, { code: "OOM" },
+    ]) {
+      await writeFile(path, JSON.stringify(raw));
+      await expect(read()).rejects.toThrow("INVALID_OUTPUT");
+    }
+    await writeFile(path, JSON.stringify(report).padEnd(4097));
+    await expect(read()).rejects.toThrow("INVALID_OUTPUT");
+    const corrupt = Buffer.from(JSON.stringify(report));
+    corrupt[corrupt.indexOf("speed")] = 0xff;
+    await writeFile(path, corrupt);
+    await expect(read()).rejects.toThrow("INVALID_OUTPUT");
+    for (const code of ["LOCK_MISMATCH", "OFFICIAL_BUILD_FAILED"]) {
+      await writeFile(path, JSON.stringify({ code }));
+      await expect(read()).rejects.toThrow(code);
+    }
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
+
+it("never accepts a policy failure as an infrastructure reason or echoes a browser exception", () => {
+  const report = { purpose: "play", profile: "touch_portrait", result: "failed", reason: "PAUSE_DRIFT" };
+  expect(CheckFailureSchema.parse(report)).toEqual(report);
+  for (const invalid of [{ ...report, result: "unverifiable" }, { ...report, reason: "TIMEOUT_HELLO" },
+    { ...report, profile: "desktop_pointer" }, { ...report, log: "private" }, { ...report, reason: "UNKNOWN" }])
+    expect(CheckFailureSchema.safeParse(invalid).success).toBe(false);
+  expect(checkRejection("failed", "Private message")).toEqual({ result: "unverifiable", reason: "EXECUTION_UNAVAILABLE" });
+});
 
 it("only switches the checker to the packaged profile and retains the common isolation flags", () => {
   for (const task of ["build", "check"] as const) {

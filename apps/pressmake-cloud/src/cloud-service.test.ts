@@ -6,6 +6,7 @@
 
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { gzipSync } from "node:zlib";
 import {
   CLOUD_COOKIE_NAMES,
   CLOUD_UPLOAD_HEADERS,
@@ -36,6 +37,16 @@ import {
 import { PORTAL_CLIENT_JS } from "./web/portal-client.js";
 
 const PORTAL = "https://play.bigsmart.cc";
+
+async function cinemaStyles(h: TestCloudHarness, html: string) {
+  const links = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)];
+  expect(links.map(link => link[1])).toEqual(["/assets/portal-play-v1.css"]);
+  expect(links[0]!.index).toBeLessThan(html.indexOf("</head>"));
+  const response = await h.fetch(PORTAL + links[0]![1]);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toBe("text/css; charset=utf-8");
+  return response.text();
+}
 
 /** Builds a valid minimal PNG binary with exact header dimensions (passes `validateCoverImageBytes`). */
 function makeValidPngBytes(width = 320, height = 180): Uint8Array {
@@ -2879,8 +2890,9 @@ describe("external portal client", () => {
       expect(playHtml).toContain('id="pm-play-menu"');
       expect(playHtml).toContain('data-menu-action="fullscreen"');
       expect(playHtml).toContain('data-menu-action="report"');
-      expect(playHtml).toContain("@media (orientation:landscape) and (max-height:520px)");
-      expect(playHtml).toContain("@media (max-width:640px) and (orientation:portrait)");
+      const css = await cinemaStyles(h, playHtml);
+      expect(css).toContain("@media (orientation:landscape) and (max-height:520px)");
+      expect(css).toContain("@media (max-width:640px) and (orientation:portrait)");
       expect(playHtml.match(/<script\b(?![^>]*\bsrc=)/gi)).toBeNull();
       expect(playHtml.match(/\son[a-z]+\s*=/gi)).toBeNull();
     } finally {
@@ -4536,6 +4548,12 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
       revisionNumber: 1,
     });
 
+    // Count the external CSS on a cold visit as well as the original R6-C HTML + script metric.
+    // The mobile-shell test pins the pre-R6-C baselines at 8,876 and 5,061 gzip bytes.
+    const baseline = 8876 + 5061;
+    const client = await h.fetch(PORTAL + "/assets/portal-client.js?v=4");
+    expect(client.status).toBe(200);
+    const clientBytes = gzipSync(await client.text()).byteLength;
     // Both fixed /g/:releaseId and stable /p/:slug share the R6-C mobile play shell
     for (const playPath of [`/g/${pub.releaseId}`, `/p/r6c-mobile-ssr`, `/g/${unlisted.releaseId}`]) {
       const res = await h.fetch(`${PORTAL}${playPath}`);
@@ -4551,12 +4569,20 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
       expect(html).toContain('loading="eager"');
       expect(html).toContain('sandbox="allow-scripts allow-same-origin"');
       expect(html).toContain('referrerpolicy="no-referrer"');
-      expect(html).toContain("100dvh");
-      expect(html).toContain("100svh");
-      expect(html).toContain("env(safe-area-inset-top)");
-      expect(html).toContain("env(safe-area-inset-bottom)");
-      expect(html).toContain("min-height:44px");
-      // Strict zero inline scripts, zero inline event handlers, zero external stylesheet/script links
+      expect(res.headers.get("content-security-policy")).toContain("style-src 'self'");
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(html).not.toContain("<style>");
+      const htmlBytes = gzipSync(html).byteLength;
+      expect(htmlBytes).toBeLessThanOrEqual(5 * 1024);
+      const css = await cinemaStyles(h, html);
+      const coldBytes = htmlBytes + gzipSync(css).byteLength + clientBytes;
+      expect(coldBytes - baseline).toBeLessThanOrEqual(5 * 1024);
+      expect(css).toContain("100dvh");
+      expect(css).toContain("100svh");
+      expect(css).toContain("env(safe-area-inset-top)");
+      expect(css).toContain("env(safe-area-inset-bottom)");
+      expect(css).toContain("min-height:44px");
+      // Only the pinned same-origin stylesheet and script are allowed.
       expect(html.match(/<script\b(?![^>]*\bsrc=)/gi)).toBeNull();
       expect(html.match(/\son[a-z]+\s*=/gi)).toBeNull();
       const scriptSrcs = Array.from(html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/gi), (m) => m[1]);

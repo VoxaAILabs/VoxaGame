@@ -1,8 +1,8 @@
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { checkPolicies, type ProbeEvidence } from "@pressmake/playtest/voxa-play";
 import { PlayFeedPageSchema } from "@pressmake/cloud-contract";
@@ -14,7 +14,10 @@ import {
 import { api, context, data, harness, owner, portal, viewer } from "../../pressmake-cloud/test/studio/harness.js";
 import { openAccount, sealCatalogSource } from "../../pressmake-cloud/src/studio/index.js";
 import { verifyReceipt } from "../../pressmake-cloud/src/studio/receipts.js";
+import { buildFileKey } from "../../pressmake-cloud/src/studio/builds.js";
 import { compile } from "../src/build/isolated.js";
+import { BuildDiagnosticsError } from "../src/launcher.js";
+import { linuxWorkers } from "../src/linux.js";
 import { ControlHttp } from "../src/control-http.js";
 import { runNext, type Runtime } from "../src/daemon.js";
 import { scaffoldOfficial } from "../src/catalog.js";
@@ -166,6 +169,7 @@ async function setup(live = false) {
     if (!res.ok) throw Error(String(url) + " " + res.status + " " + (await res.text()));
     return res;
   };
+  let initial!: Parameters<NonNullable<Runtime["check"]>>[0];
   const runtime: Runtime = {
     http: new ControlHttp(portal, token, send),
     toolchain,
@@ -192,6 +196,7 @@ async function setup(live = false) {
     },
     build: (input, dir, signal) => compile(input, join(dir, "input/source"), join(dir, "out/artifact"), signal),
     async check(input) {
+      initial ??= input;
       let evidence: ProbeEvidence | undefined;
       if (live) {
         const { chromium } = await import("playwright-core");
@@ -258,7 +263,7 @@ async function setup(live = false) {
   expect((await api(h, "/publish", input, viewer)).status).toBe(404);
   const { releaseId } = await data(api(h, "/publish", input));
   expect(await data(api(h, "/publish", input))).toEqual({ releaseId });
-  return { h, runtime, releaseId, transport };
+  return { h, runtime, releaseId, transport, queue, send, initial };
 }
 
 it("serves a managed release without the runner and rejects hot assets immediately after takedown", async () => {
@@ -408,14 +413,28 @@ if (process.env.VOXA_WEB_SMOKE)
       await h.bucket.put("studio/portal/index.html", await readFile(new URL("../index.html", dir)));
       for (const file of await readdir(dir))
         await h.bucket.put("studio/portal/studio-assets/" + file, await readFile(new URL(file, dir)));
+      const { execFileSync } = await import("node:child_process");
+      const { fileURLToPath } = await import("node:url");
+      const staging = await mkdtemp(join(tmpdir(), "studio-portal-"));
+      try {
+        const exporter = new URL("../../../scripts/web-studio/template-covers.mjs", import.meta.url);
+        execFileSync(process.execPath, [fileURLToPath(exporter), staging]);
+        const covers = join(staging, "template-covers");
+        for (const file of await readdir(covers)) {
+          await h.bucket.put("studio/portal/template-covers/" + file, await readFile(join(covers, file)));
+        }
+      } finally {
+        await rm(staging, { recursive: true, force: true });
+      }
       const page = await browser.newPage({
         viewport: { width: 390, height: 844 },
         isMobile: true,
         hasTouch: true,
       });
-      page.on("pageerror", (err) => console.error(err.message));
+      const errors: string[] = [];
+      page.on("pageerror", (err) => errors.push(err.message));
       page.on("console", (message) => {
-        if (message.type() === "error") console.error(message.text().slice(0, 250));
+        if (message.type() === "error") errors.push(message.text().slice(0, 250));
       });
       await page.route("**/*", async (route) => {
         const req = route.request();
@@ -428,10 +447,14 @@ if (process.env.VOXA_WEB_SMOKE)
         await route.fulfill({ status: response.status, headers, body: Buffer.from(await response.arrayBuffer()) });
       });
       await page.goto(portal + "/play");
+      const play = page.locator('.voxa-play-shell[data-cold="true"] [data-action="play"]');
+      await play.waitFor({ timeout: 3000 });
+      expect(await page.locator("iframe").count()).toBe(0);
+      await play.click({ timeout: 3000 });
       await page
         .locator('iframe[data-release-id="' + releaseId + '"][data-revealed="true"]')
         .waitFor({ timeout: 12000 });
-      await page.locator('[data-action="play"]').click({ timeout: 3000 });
+      await page.locator('.voxa-play-shell[data-mode="play"]').waitFor({ timeout: 3000 });
       const frame = page.frames().find((f) => f.url().startsWith("https://g-" + releaseId + "."))!;
       await frame.locator("#btn-start").click({ timeout: 3000 });
       await frame.waitForFunction(() => window.__PRESSMAKE__.getSnapshot().tick > 0, undefined, { timeout: 4000 });
@@ -442,6 +465,8 @@ if (process.env.VOXA_WEB_SMOKE)
       expect(await page.locator('[data-action="remix"]:visible').count()).toBe(0);
       await page.goto(portal + "/create?remix=" + releaseId);
       await page.locator('[data-testid="remix-fork-btn"]').waitFor({ timeout: 3000 });
+      await page.locator(".vs-grid img").first().evaluate(image => (image as HTMLImageElement).decode());
+      expect(errors).toEqual([]);
       expect(h.db.sqlite.prepare("SELECT count(*) AS n FROM studio_projects").get()!.n).toBe(1);
     } finally {
       await browser.close();
@@ -541,6 +566,348 @@ it("fences expired workers and reconciles a lost provider reply without a second
     h.close();
   }
 }, 30000);
+
+// The opt-in Linux test exercises the production launch path with a pinned
+// image. The default local test uses the real compiler in the test process.
+function testCompiler(fallback: Runtime["build"]) {
+  const image = process.env.VOXA_TEST_PODMAN_IMAGE;
+  if (!image) return { build: fallback, digest: toolchain };
+  const pem = (key: typeof signer.privateKey) => key.export({ format: "pem", type: "pkcs8" }).toString();
+  const { build } = linuxWorkers(image, "checker@sha256:" + toolchain, "checker", pem(signer.privateKey), pem(keys.privateKey));
+  return { build, image, digest: image.split("@sha256:")[1]! };
+}
+const repairCases = [
+  { templateId: "blank-three-3d", anchor: "export const initialConfig = config;",
+    broken: ["({ hp: 1 }).speed;", "5 as string;"], fixed: "export const repairedSpeed = 5;",
+    expected: ["TS2339", "TS2352"] },
+  ...process.env.VOXA_TEST_PODMAN_IMAGE ? [
+    { templateId: "gate-rush", anchor: 'import Phaser from "phaser";', broken: ["const speed = ;"],
+      fixed: "export const repairedSpeed = 5;", expected: ["BUNDLE_ERROR"] },
+  ] : [],
+];
+
+it.each(repairCases)("repairs real $templateId compiler errors and uploads only the winning attempt", async test => {
+  const { h, runtime, queue, transport } = await setup();
+  try {
+    const create = transport(owner);
+    const compiler = testCompiler(runtime.build);
+    const account = await openAccount(context(h), "tokens", 1000);
+    const template = { templateId: test.templateId, templateVersion: "7a2fc94a" };
+    if (test.templateId === "blank-three-3d") {
+      const dir = await mkdtemp(join(tmpdir(), "three-"));
+      try {
+        const manifest = await scaffoldOfficial("blank-three-3d", dir);
+        await sealCatalogSource(context(h), template, { manifest, read: path => readFile(join(dir, path)) });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+    const job = await create.start({ kind: "template", ...template, commandId: "repair", prompt: "Add speed",
+      constraints: [], modelChoice: pin }, signal);
+    queue.length = 0;
+    let find = test.anchor;
+    for (const fragment of [...test.broken, test.fixed]) {
+      const replace = test.anchor + "\n" + fragment;
+      queue.push({ name: "edit_file", path: "src/main.ts", find, replace, parentRevision: 1 }, play);
+      find = replace;
+    }
+    const attempts: string[] = [];
+    const codes: string[] = [];
+    const checked: string[] = [];
+    let artifactDigest: string | undefined;
+    await runNext({
+      ...runtime, toolchain: compiler.digest,
+      providers(work) {
+        const deployment = runtime.providers(work);
+        deployment.policy.toolchainDigest = compiler.digest;
+        return deployment;
+      },
+      async build(input, dir, signal) {
+        expect(input.request.jobId).toBe(job.jobId);
+        for (const previous of attempts) await expect(stat(previous)).rejects.toMatchObject({ code: "ENOENT" });
+        attempts.push(dir);
+        try {
+          const out = await compiler.build(input, dir, signal);
+          artifactDigest = out.play.artifactDigest;
+          return out;
+        } catch (error) {
+          if (error instanceof BuildDiagnosticsError) {
+            codes.push(error.detail.diagnostics[0]!.code);
+            if (compiler.image) expect((await stat(join(dir, "out/diagnostics.json"))).mode & 0o777).toBe(0o600);
+          }
+          throw error;
+        }
+      },
+      async check(input, signal) {
+        expect(input.dir).toBe(attempts.at(-1));
+        expect(input.build.artifactDigest).toBe(artifactDigest);
+        checked.push(input.purpose);
+        if (input.purpose === "play") return { purpose: "play", profile: "touch_portrait",
+          result: "unverifiable", reason: "UNSUPPORTED_INPUT_PATH" };
+        return runtime.check!(input, signal);
+      },
+    }, signal);
+    expect(codes).toEqual(test.expected);
+    expect(checked).toEqual(["boot", "play"]);
+    expect(new Set(attempts).size).toBe(codes.length + 1);
+    for (const dir of attempts) await expect(stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+    const snap = await create.fetchProgressSnapshot(job.jobId, signal);
+    expect(snap.data).toMatchObject({ status: "succeeded", revision: 2 });
+    expect(h.db.sqlite.prepare("SELECT artifact_digest FROM studio_builds WHERE project_id=?").all(job.projectId))
+      .toEqual([{ artifact_digest: artifactDigest }]);
+    const charges = 2 * attempts.length;
+    expect(h.db.sqlite.prepare("SELECT count(*) AS n FROM studio_operations WHERE job_id=? AND status='settled'")
+      .get(job.jobId)!.n).toBe(charges);
+    expect(await data(api(h, "/accounts/" + account.accountId))).toMatchObject({ available: 1000 - charges * 57, reserved: 0 });
+    if (compiler.image) console.info(JSON.stringify({ jobId: job.jobId, codes, attempts: attempts.length,
+      settled: charges, tokens: charges * 57, artifactDigest, buildId: snap.data.buildId }));
+  } finally {
+    h.close();
+  }
+}, 30000);
+
+function expectRepairCard(h: Awaited<ReturnType<typeof harness>>, jobId: string, code: string) {
+  const rows = h.db.sqlite.prepare("SELECT body,meta_json FROM studio_messages WHERE job_id=? AND kind='repair'").all(jobId);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.body).toBe("This version needs a fix.");
+  expect(JSON.parse(String(rows[0]!.meta_json))).toEqual({
+    v: 1, key: "repair.available", error: { code, repairable: true, diagnosticId: jobId },
+  });
+}
+
+it("claims a historical publication check through HTTP and returns the runner's structured boot result", async () => {
+  const { h, runtime, initial, releaseId, transport } = await setup();
+  try {
+    const { projectId, buildId, artifactDigest } = initial.build;
+    const create = transport(owner);
+    await create.edit({ projectId, commandId: "restore", baseRevision: 1,
+      change: { kind: "restore", revision: 1 } }, signal);
+    // Rotating the checker invalidates the old receipt without changing the sealed build.
+    Object.assign(h.env, { STUDIO_CHECKER_ID: "new-checker" });
+    const path = "/projects/" + projectId + "/publish";
+    const report = { purpose: "boot", profile: "desktop_pointer", result: "failed", reason: "BLANK_FRAME" } as const;
+    const publish = (commandId = "checkPast") => api(h, path, { commandId, revision: 1, title: "Gate Rush",
+      buildId, artifactDigest, expectedLatestReleaseId: releaseId, ifMetadataVersion: 0 });
+    const queued = await publish();
+    expect(queued.status, await queued.clone().text()).toBe(202);
+    const { data: { jobId } } = await queued.json();
+    const build = vi.fn(async () => { throw Error("Unexpected compilation"); });
+    const check = vi.fn(async (input: Parameters<NonNullable<Runtime["check"]>>[0]) => {
+      expect(input.build).toMatchObject({ projectId, buildId, artifactDigest, revision: 1 });
+      expect(input.play).toEqual(initial.play);
+      return report;
+    });
+    await runNext({ ...runtime, build, check }, signal);
+    expect(build).not.toHaveBeenCalled();
+    expect(check).toHaveBeenCalledOnce();
+    const failed = await publish();
+    expect(failed.status).toBe(422);
+    expect(await failed.json()).toMatchObject({ error: {
+      code: "BLANK_FRAME", action: "repair", diagnosticId: jobId, check: report,
+    } });
+    expect(await create.project(projectId, signal)).toMatchObject({ currentRevision: 2, writerJobId: null });
+    expect(h.db.sqlite.prepare("SELECT revision FROM studio_messages WHERE job_id=? AND kind='repair'").get(jobId))
+      .toEqual({ revision: 1 });
+
+    // A new explicit intent can retry the same sealed bytes. Restore the trusted
+    // checker before claim so its proof must pass the normal signature path.
+    expect((await publish("retryPast")).status).toBe(202);
+    Object.assign(h.env, { STUDIO_CHECKER_ID: "checker" });
+    await runNext({ ...runtime, build }, signal);
+    expect(build).not.toHaveBeenCalled();
+    const released = await data(publish("retryPast"));
+    expect(released).toMatchObject({ state: "published", revision: 1 });
+    expect(await data(publish("retryPast"))).toEqual(released);
+    expect(await create.project(projectId, signal)).toMatchObject({ currentRevision: 2, writerJobId: null });
+  } finally {
+    h.close();
+  }
+});
+
+it("completes exhausted repairs once without uploading failed artifacts or moving current or best", async () => {
+  const { h, runtime, transport, send } = await setup();
+  try {
+    const create = transport(owner);
+    await openAccount(context(h), "tokens", 1000);
+    const projectId = String(h.db.sqlite.prepare("SELECT project_id FROM studio_builds").get()!.project_id);
+    await create.edit({ projectId, commandId: "keep1", baseRevision: 1, change: { kind: "keep", revision: 1 } }, signal);
+    const job = await create.edit({ projectId, commandId: "fail", baseRevision: 1,
+      change: { kind: "prompt", prompt: "Increase speed", modelChoice: pin } }, signal);
+    const commands: AuthorTool[] = [];
+    for (let i = 0; i < 4; i++) commands.push({
+      name: "write_file", path: "src/main.ts", content: "export const x = " + i + ";", parentRevision: 1,
+    }, play);
+    const calls: string[] = [];
+    const complete: unknown[] = [];
+    const dirs: string[] = [];
+    const http = new ControlHttp(portal, token, async (url, init) => {
+      const action = String(url).split("/").at(-1)!;
+      calls.push(action);
+      if (action === "complete") complete.push(JSON.parse(String(init!.body)));
+      return send(url, init);
+    });
+    await expect(runNext({
+      ...runtime, http, providers(work) {
+        return { ...runtime.providers(work), router: new CloudRouter([deployment(async () => stream("deepseek", commands.shift()!))]) };
+      },
+      async build({ request }, dir) {
+        dirs.push(dir);
+        await writeFile(join(dir, "out/build.json"), "poison");
+        throw new BuildDiagnosticsError({ ...request, code: "BUILD_DIAGNOSTICS", detail: { kind: "tsc",
+          diagnostics: [{ file: "src/main.ts", line: 1, col: 2, code: "TS2339", message: "Missing /private/foo" }] } });
+      },
+    }, signal)).rejects.toThrow("REPAIR_EXHAUSTED");
+    expectRepairCard(h, job.jobId, "REPAIR_EXHAUSTED");
+    expect(new Set(dirs).size).toBe(4);
+    for (const dir of dirs) await expect(stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(complete).toMatchObject([{ errorCode: "REPAIR_EXHAUSTED", lease: { jobId: job.jobId },
+      diagnostic: { kind: "tsc", diagnostics: [{ message: "Missing [redacted]" }] } }]);
+    expect(calls.filter(action => ["build", "challenge", "receipt"].includes(action))).toEqual([]);
+    expect(await create.project(projectId, signal)).toMatchObject({ currentRevision: 1, bestRevision: 1, writerJobId: null });
+    expect((await create.fetchProgressSnapshot(job.jobId, signal)).data).toMatchObject({ status: "failed", errorCode: "REPAIR_EXHAUSTED" });
+  } finally {
+    h.close();
+  }
+});
+
+it("checks historical sealed files without building, uploading or changing the writer's current revision", async () => {
+  const { h, runtime, initial, transport } = await setup();
+  try {
+    const create = transport(owner);
+    const { build, play } = initial;
+    const { projectId, buildId } = build;
+    await openAccount(context(h), "tokens", 1000);
+    await create.edit({ projectId, commandId: "next", baseRevision: 1,
+      change: { kind: "prompt", prompt: "Increase speed", modelChoice: pin } }, signal);
+    await runNext(runtime, signal);
+    await create.edit({ projectId, commandId: "historical", baseRevision: 2, change: { kind: "check" } }, signal);
+    const current = (await runtime.http.claim(signal))!;
+    expect(current.sourceManifestDigest).not.toBe(build.sourceManifestDigest);
+    const target = { targetRevision: 1, targetBuildId: buildId, build, play };
+    const compile = vi.fn(async () => { throw Error("Unexpected compilation"); });
+    const { jobId, generation, leaseOwner } = current.job;
+    const lease = { jobId, generation, leaseOwner };
+    const calls: string[] = [];
+    const completions: unknown[] = [];
+    let checkId: string | undefined;
+    let checkTarget: typeof current.checkTarget = target;
+    let corrupt = false;
+    const http = new ControlHttp(portal, token, async (url, init) => {
+      // This fixture models the new Worker endpoints on the frozen v1 base.
+      const action = String(url).split("/").at(-1)!;
+      const body = JSON.parse(String(init!.body));
+      const reply = (data: unknown) => Response.json({ ok: true, data });
+      calls.push(action);
+      if (action === "claim") return reply({ ...current, checkTarget });
+      expect(body.lease).toEqual(lease);
+      switch (action) {
+        case "read": {
+          expect(body).toEqual({ lease, digest: expect.any(String) });
+          const file = play.files.find(file => file.digest === body.digest)!;
+          const obj = await h.bucket.get(buildFileKey(owner, buildId, file.path));
+          return new Response(corrupt ? "wrong artifact" : await obj!.arrayBuffer());
+        }
+        case "challenge":
+          expect(body.buildId).toBe(buildId);
+          return reply(digest([lease, buildId, body.purpose]));
+        case "receipt":
+          expect(await verifyReceipt(body.signed, h.env, build)).toBe(true);
+          expect(body.signed.check.purpose).toBe("boot");
+          checkId = body.signed.check.checkId;
+          return reply(true);
+        case "complete":
+          completions.push(body);
+          return reply(true);
+        default:
+          throw Error("Unexpected action " + action);
+      }
+    });
+    const checkRuntime: Runtime = {
+      ...runtime, http, build: compile,
+      async check(input, signal) {
+        expect(input.build).toEqual(build);
+        expect(input.play).toEqual(play);
+        if (input.purpose === "play") return { purpose: "play", profile: "touch_portrait",
+          result: "failed", reason: "PAUSE_DRIFT" };
+        return runtime.check!(input, signal);
+      },
+    };
+    for (const bad of [{ ...target, targetBuildId: "wrong" }, { ...target, targetRevision: 2 },
+      { ...target, build: { ...build, projectId: "other" } },
+      { ...target, play: { ...play, artifactDigest: digest("wrong") } }]) {
+      checkTarget = bad;
+      await expect(runNext(checkRuntime, signal)).rejects.toThrow("CHECK_REQUIRED");
+    }
+    expect(calls).not.toContain("read");
+    checkTarget = target;
+    corrupt = true;
+    await expect(runNext(checkRuntime, signal)).rejects.toThrow("INVALID_SOURCE");
+    expect(calls).not.toContain("challenge");
+    corrupt = false;
+    await runNext(checkRuntime, signal);
+    expect(checkId).toBeTruthy();
+    expect(completions.at(-1)).toEqual({ lease, buildId, checkId, checks: [
+      { purpose: "boot", profile: "desktop_pointer", result: "passed", reason: null },
+      { purpose: "play", profile: "touch_portrait", result: "failed", reason: "PAUSE_DRIFT" },
+    ] });
+    expect(calls.filter(action => action === "receipt")).toHaveLength(1);
+    expect(compile).not.toHaveBeenCalled();
+    expect((await create.project(projectId, signal)).currentRevision).toBe(2);
+  } finally {
+    h.close();
+  }
+});
+
+it.each([
+  ["failed", "BLANK_FRAME"], ["unverifiable", "BROWSER_SANDBOX_INACTIVE"],
+] as const)("passes the %s boot reason to complete and withholds certification", async (result, reason) => {
+  const { h, runtime, send, initial } = await setup();
+  try {
+    const job = await data(api(h, "/commands", { projectId: initial.build.projectId, baseRevision: 1,
+      commandId: "noReceipt", change: { kind: "check" } }));
+    const report = { purpose: "boot", profile: "desktop_pointer", result, reason } as const;
+    const complete: unknown[] = [];
+    const http = new ControlHttp(portal, token, async (url, init) => {
+      const action = String(url).split("/").at(-1);
+      expect(action).not.toBe("receipt");
+      if (action === "complete") complete.push(JSON.parse(String(init!.body)));
+      return send(url, init);
+    });
+    await runNext({ ...runtime, http, check: async () => report }, signal);
+    expect(complete).toEqual([{ lease: expect.objectContaining({ jobId: job.jobId }), errorCode: "CHECK_REQUIRED",
+      checks: [report] }]);
+  } finally {
+    h.close();
+  }
+});
+
+it("reports a build-only compiler rejection without starting an author operation", async () => {
+  const { h, runtime, initial, send } = await setup();
+  try {
+    const job = await data(api(h, "/commands", { projectId: initial.build.projectId, baseRevision: 1,
+      commandId: "noAuthor", change: { kind: "build" } }));
+    const complete: unknown[] = [];
+    const http = new ControlHttp(portal, token, async (url, init) => {
+      const action = String(url).split("/").at(-1)!;
+      expect(["build", "put", "receipt", "challenge", "author"]).not.toContain(action);
+      if (action === "complete") complete.push(JSON.parse(String(init!.body)));
+      return send(url, init);
+    });
+    const detail = { kind: "esbuild", diagnostics: [
+      { file: "src/main.ts", line: 5, col: 3, code: "BUNDLE_ERROR", message: "Unexpected token" },
+    ] } as const;
+    await expect(runNext({ ...runtime, http, async build({ request }) {
+      throw new BuildDiagnosticsError({ ...request, code: "BUILD_DIAGNOSTICS",
+        detail: { ...detail, diagnostics: [...detail.diagnostics] } });
+    } }, signal)).rejects.toThrow("BUILD_DIAGNOSTICS");
+    expectRepairCard(h, job.jobId, "BUILD_DIAGNOSTICS");
+    expect(complete).toEqual([{ lease: expect.objectContaining({ jobId: job.jobId }),
+      errorCode: "BUILD_DIAGNOSTICS", diagnostic: detail }]);
+    expect(h.db.sqlite.prepare("SELECT count(*) AS n FROM studio_operations").get()!.n).toBe(0);
+  } finally {
+    h.close();
+  }
+});
 
 it("rechecks an unchanged revision without replacing its immutable PlayManifest", async () => {
   const { h, runtime } = await setup();

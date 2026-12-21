@@ -2,7 +2,6 @@ export const MAX_INSTANT_TITLE_UTF16 = 48;
 export const MAX_EDITABLE_TITLE_UTF16 = 80;
 
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
-const LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const WHITESPACE_CONTROL_RE = /[\r\n\t\u2028\u2029]+/g;
 
 const EXPLICIT_QUOTED_TITLE_RE =
@@ -145,18 +144,7 @@ export function deriveInstantStudioTitle(
   return truncateUtf16Safe(formatted, maxUtf16) || fallback;
 }
 
-export function validateEditableTitle(
-  rawTitle: string,
-): { readonly ok: true; readonly title: string } | { readonly ok: false; readonly code: TitleValidationError } {
-  if (typeof rawTitle !== "string") return { ok: false, code: "empty" };
-  const trimmed = rawTitle.trim();
-  if (!trimmed) return { ok: false, code: "empty" };
-  if (trimmed.length > MAX_EDITABLE_TITLE_UTF16) return { ok: false, code: "too_long" };
-  if (LINE_CONTROL_RE.test(trimmed) || hasLoneSurrogate(trimmed)) {
-    return { ok: false, code: "invalid_chars" };
-  }
-  return { ok: true, title: trimmed };
-}
+export {validateEditableTitle} from "@pressmake/cloud-contract";
 
 export function containsLeakedInternalPath(text: string): boolean {
   if (!text) return false;

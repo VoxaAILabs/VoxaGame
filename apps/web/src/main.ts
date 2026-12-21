@@ -3,6 +3,18 @@ import { routeWebShell } from "./router.js";
 
 const root = document.getElementById("app");
 if (root) {
+  if (!document.documentElement.lang) {
+    const pref = document.cookie.match(/(?:^|;\s*)vg_lang=(zh-CN|en-US)(?:;|$)/)?.[1];
+    const lang = new URL(location.href).searchParams.get("lang");
+    document.documentElement.lang = /^zh(?:-|$)/i.test(
+      (lang && /^(zh|en)(-|$)/i.test(lang) ? lang : null) ??
+        pref ??
+        navigator.languages.find((l) => /^(zh|en)(-|$)/i.test(l)) ??
+        "en",
+    )
+      ? "zh-CN"
+      : "en-US";
+  }
   // Both the static Create page and the server-rendered Play feed load this entry.
   const favicon = document.createElement("link");
   favicon.rel = "icon";

@@ -420,3 +420,109 @@ export function createSameFrameCaptureHelper(
     },
   };
 }
+
+const hudEvent = "pressmake:capture-clean-cover";
+const maxCoverBytes = 2 * 1024 * 1024;
+
+// Chrome can emit an extended WebP with an ICC profile even for the
+// default sRGB canvas. Keep only its single encoded frame, without a second
+// lossy encode. Unsupported containers never reach the private upload.
+async function withoutColorProfile(blob: Blob): Promise<Blob | null> {
+  if (blob.type !== "image/webp") return blob;
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
+  if (tag(12) !== "VP8X") return blob;
+  const view = new DataView(bytes.buffer);
+  if (bytes.length < 46 || view.getUint32(16, true) !== 10 || bytes[20] !== 0x20 || tag(30) !== "ICCP") return null;
+  const size = view.getUint32(34, true);
+  const frame = 38 + size + (size & 1);
+  if (frame + 8 > bytes.length || !["VP8 ", "VP8L"].includes(tag(frame))) return null;
+  const payload = view.getUint32(frame + 4, true);
+  if (frame + 8 + payload + (payload & 1) !== bytes.length) return null;
+  view.setUint32(4, 4 + bytes.length - frame, true);
+  return new Blob([bytes.subarray(0, 12), bytes.subarray(frame)], {type: blob.type});
+}
+
+/** Owned by one authenticated prelude. There is no public queue or opt-in flag. */
+export function createPrivateCoverCapture(
+  active: () => boolean,
+  dispatch: (event: Event) => void,
+) {
+  let consumed = false;
+  let cancelled = false;
+  let resolveFrame: ((canvas: HTMLCanvasElement | null) => void) | null = null;
+  let requestId = "";
+  let attempts = 0;
+  const notify = (suffix: string, hidden: boolean) =>
+    dispatch(new CustomEvent(hudEvent + suffix, {detail: {requestId, hidden, hudHidden: hidden}}));
+
+  function cancel() {
+    cancelled = true;
+    resolveFrame?.(null);
+    resolveFrame = null;
+  }
+
+  function afterRenderFrame(canvas: HTMLCanvasElement | null): boolean {
+    if (!resolveFrame) return false;
+    const complete = resolveFrame;
+    resolveFrame = null;
+    try {
+      if (cancelled || !active() || !canvas || !canvas.width || !canvas.height) throw new Error();
+      notify(":ready", true);
+      const copy = document.createElement("canvas");
+      copy.width = 1280;
+      copy.height = 720;
+      const ctx = copy.getContext("2d", {alpha: false, willReadFrequently: true});
+      if (!ctx) throw new Error();
+      // Fill the landscape frame. Keep portrait gameplay intact over a softened
+      // extension of this exact frame, without reading WebGL after the callback.
+      const portrait = canvas.width < canvas.height;
+      const scale = (portrait ? Math.min : Math.max)(copy.width / canvas.width, copy.height / canvas.height);
+      const width = Math.round(canvas.width * scale), height = Math.round(canvas.height * scale);
+      const x = Math.floor((copy.width - width) / 2), y = Math.floor((copy.height - height) / 2);
+      if (portrait) {
+        const crop = canvas.width * copy.height / copy.width;
+        ctx.filter = "blur(28px) brightness(.65)";
+        ctx.drawImage(canvas, 0, (canvas.height - crop) / 2, canvas.width, crop, -84, -84, 1448, 888);
+        ctx.filter = "none";
+      }
+      ctx.drawImage(canvas, x, y, width, height);
+      const pixels = ctx.getImageData(Math.max(0, x), Math.max(0, y),
+        Math.min(copy.width, width), Math.min(copy.height, height)).data;
+      const stats = computePixelLumaStats(pixels);
+      if (stats.nonBlackRatio < 0.01 || stats.meanLuma < 0.005 ||
+          !pixels.some((v, index) => index % 4 !== 3 && v !== pixels[index % 4])) throw new Error();
+      complete(copy);
+      return true;
+    } catch {
+      if (++attempts < 2 && !cancelled) resolveFrame = complete;
+      else complete(null);
+      return false;
+    }
+  }
+
+  async function capture(id: string): Promise<Blob | null> {
+    if (consumed || cancelled || !active()) return null;
+    consumed = true;
+    requestId = id;
+    const timer = setTimeout(cancel, 2200);
+    let copy: HTMLCanvasElement | null;
+    try {
+      notify("", true);
+      if (cancelled) return null;
+      copy = await new Promise(resolve => { resolveFrame = resolve; });
+    } finally {
+      clearTimeout(timer);
+      try { notify("", false); } finally { notify(":restore", false); }
+    }
+    if (!copy || cancelled || !active()) return null;
+    const blob = await new Promise<Blob | null>(resolve => copy.toBlob(resolve, "image/webp", 0.88));
+    if (!blob || !blob.size || blob.size > maxCoverBytes) return null;
+    const clean = await withoutColorProfile(blob);
+    return !cancelled && active() ? clean : null;
+  }
+  function pause() {
+    if (consumed) cancel();
+  }
+  return {capture, afterRenderFrame, cancel, pause};
+}

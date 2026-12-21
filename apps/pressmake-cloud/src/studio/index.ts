@@ -1,15 +1,17 @@
 import {
-  StudioAccountSchema, StudioForkRequestSchema, WEB_STUDIO_ROUTES, buildPortalResponseHeaders,
+  STUDIO_V2_ACCEPT, StudioAccountSchema, type WorkspaceAdapters, StudioForkRequestSchema, WEB_STUDIO_ROUTES, buildPortalResponseHeaders,
 } from "@pressmake/cloud-contract";
 import { jsonFail, jsonOk, readJsonBody } from "../http-utils.js";
-import { unavailable, type FeatureHandler, type FeatureRequest } from "../feature-routes.js";
+import { unavailable, type FeatureRequest } from "../feature-routes.js";
 import { StudioDiagnosticReceiptSchema, StudioFrameCaptureSchema } from "./wire.js";
-import { id, job, parse, project, projectRow, record, requireStudio, revision, sql, StudioError,
+import { archiveFilter, id, job, parse, project, projectColumns, projectRow, record, requireStudio, revision, sql, StudioError,
   type StudioContext } from "./core.js";
 import { progress } from "./progress.js";
-import { cancel, edit, fork, start } from "./commands.js";
+import { anonymous, archive, me, patch, projects, workspace } from "./workspace.js";
+import { answer, cancel, edit, fork, start } from "./commands.js";
 import { build } from "./builds.js";
-import { issuePreview, previewGrant, previewOrigin, revoke, saveDiagnostic } from "./preview.js";
+import { issuePreview, previewGrant, previewOrigin, revoke, saveDiagnostic,
+  saveRuntimeFault, readBoundDiagnostic, putCover, readBoundCover, serveCover } from "./preview.js";
 import { account, ledger, operation } from "./ledger.js";
 
 export { handleStudioPreview, handlePreviewMount } from "./preview.js";
@@ -47,10 +49,30 @@ async function route(ctx: StudioContext, req: FeatureRequest) {
   const {request, url} = req;
   const path = url.pathname.slice(WEB_STUDIO_ROUTES.studioApi.length);
   const [, resource, key, sub, item] = path.split("/");
-  if (path.split("/").length > 5 || path.endsWith("/")) throw new StudioError("ROUTE_UNAVAILABLE", 404);
+  if (path.split("/").length > 5 || path.endsWith("/") || path.includes("//")) throw new StudioError("ROUTE_UNAVAILABLE", 404);
+  const v2 = request.headers.get("accept")?.split(",").some(item => {
+    const [mime, ...params] = item.toLowerCase().split(";").map(part => part.trim());
+    return mime === STUDIO_V2_ACCEPT && !params.some(p => /^q=0(?:\.0*)?$/.test(p));
+  });
+  if (resource === "projects" && key && !item) {
+    if (!sub && request.method === "DELETE") return jsonOk(await archive(ctx, id(key)));
+    if (!sub && request.method === "PATCH") {
+      const body = await readJsonBody(request);
+      return body.ok ? jsonOk(await patch(ctx, id(key), body.value)) : body.response;
+    }
+    if (sub === "covers" && request.method === "POST" && ctx.adapters?.putCover) {
+      await project(ctx, id(key));
+      return jsonOk(await ctx.adapters.putCover(ctx, key, request));
+    }
+    if (sub === "cover" && request.method === "GET" && ctx.adapters?.serveCover) {
+      await project(ctx, id(key));
+      return ctx.adapters.serveCover(ctx, key, request);
+    }
+  }
   if (request.method === "GET") {
     if (path === "/projects") {
-      const rows = await sql(ctx, `SELECT * FROM studio_projects WHERE owner_id=?
+      if (v2) return jsonOk(await projects(ctx, url.searchParams));
+      const rows = await sql(ctx, `SELECT ${projectColumns} FROM studio_projects WHERE owner_id=?${await archiveFilter(ctx)}
         ORDER BY updated_at DESC,project_id LIMIT 100`, ctx.ownerId).all();
       return jsonOk(rows.results.map(projectRow));
     }
@@ -59,6 +81,7 @@ async function route(ctx: StudioContext, req: FeatureRequest) {
       return jsonOk(rows.results.map(r => StudioAccountSchema.parse(record(r))));
     }
     if (key && resource === "projects") {
+      if (!sub && v2) return jsonOk(await workspace(ctx, id(key), url.searchParams, req.config.origins.portalOrigin));
       if (!sub) return jsonOk(await project(ctx, id(key)));
       if (sub === "revisions" && item) return jsonOk(await revision(ctx, id(key), number(item)));
     }
@@ -75,7 +98,11 @@ async function route(ctx: StudioContext, req: FeatureRequest) {
     if (key && resource === "operations" && !sub) return jsonOk(await operation(ctx, id(key)));
   }
   if (resource === "previews" && key && sub && !item) {
-    if (request.method === "GET") return jsonOk(await previewGrant(ctx, id(key), number(sub)));
+    if (request.method === "GET") {
+      const grant = await previewGrant(ctx, id(key), number(sub));
+      await project(ctx, grant.projectId);
+      return jsonOk(grant);
+    }
     if (request.method === "DELETE") {
       await revoke(ctx, id(key), number(sub));
       return jsonOk({revoked: true});
@@ -94,6 +121,11 @@ async function route(ctx: StudioContext, req: FeatureRequest) {
       requireStudio(input.projectId === undefined || input.projectId === key);
       return jsonOk(await edit(ctx, {...input, projectId: key}));
     }
+    if (resource === "projects" && key && sub === "diagnostics" && !item && ctx.adapters?.saveRuntimeFault) {
+      await project(ctx, id(key));
+      return jsonOk(await ctx.adapters.saveRuntimeFault(ctx, key, input));
+    }
+    if (resource === "jobs" && key && sub === "answer" && !item) return jsonOk(await answer(ctx, id(key), input));
     if (resource === "jobs" && key && sub === "cancel" && !item) {
       requireStudio(Object.keys(input).length === 1);
       await cancel(ctx, id(key), id(input.commandId));
@@ -121,35 +153,80 @@ async function route(ctx: StudioContext, req: FeatureRequest) {
   throw new StudioError("ROUTE_UNAVAILABLE", 404);
 }
 
-export const handleStudioApi: FeatureHandler = async req => {
+export type StudioAdapters = WorkspaceAdapters<StudioContext>;
+
+// The router uses one set of bindings for private evidence and managed publication.
+export const studioAdapters: Required<StudioAdapters> = {
+  saveRuntimeFault, putCover, serveCover,
+  async readBoundDiagnostic(ctx, {projectId, revision, diagnosticId}) {
+    if (!/^[a-f0-9]{64}$/.test(diagnosticId)) return null;
+    try {
+      const {message, phase, kind, frames} = await readBoundDiagnostic(ctx, projectId, revision, diagnosticId);
+      return {message: JSON.stringify({phase, kind, message, frames})};
+    } catch (error) {
+      if (error instanceof StudioError && [404, 410].includes(error.status)) return null;
+      throw error;
+    }
+  },
+  async readBoundCover(ctx, {projectId, revision, buildId, coverId}) {
+    try {
+      return (await readBoundCover(ctx, projectId, revision, buildId, coverId)).bytes;
+    } catch (error) {
+      if (error instanceof StudioError && error.status === 410) return null;
+      throw error;
+    }
+  },
+};
+
+export function privateResponse(response: Response) {
+  response.headers.set("cache-control", "private, no-store");
+  response.headers.set("vary", "Accept, Cookie, Authorization");
+  return response;
+}
+
+export function studioFailure(err: StudioError): Response {
+  const action = err.code === "BUDGET_EXCEEDED" ? "top_up" : err.status === 409 ? "reload" : undefined;
+  return Response.json({ok: false, error: {code: err.code, message: err.message, retryable: err.status >= 500,
+    action, ...err.details}}, {status: err.status, headers: {"x-content-type-options": "nosniff"}});
+}
+
+export async function handleStudioApi(req: FeatureRequest, adapters: StudioAdapters = {}) {
+  return privateResponse(await dispatch(req, adapters));
+}
+
+async function dispatch(req: FeatureRequest, adapters: StudioAdapters) {
   const auth = await req.authenticate();
+  const isMe = req.request.method === "GET" && req.url.pathname === WEB_STUDIO_ROUTES.studioApi + "/me";
+  if (isMe && auth.kind === "unauthenticated") return jsonOk(anonymous(req.url, req.config.githubConfigured));
   if (auth.kind === "unauthenticated") return jsonFail("UNAUTHORIZED", "Sign in to Studio");
   if (auth.kind === "suspended") return jsonFail("ACCOUNT_SUSPENDED", "Account suspended");
   try {
-    const ctx: StudioContext = {ownerId: auth.session.user.id, repository: req.repository, objects: req.objects, now: req.now};
+    const ctx: StudioContext = {adapters, ownerId: auth.session.user.id, repository: req.repository, objects: req.objects, now: req.now};
+    if (isMe) return jsonOk(await me(ctx, auth.session.user));
     return await route(ctx, req);
   } catch (err) {
-    if (!(err instanceof StudioError)) throw err;
-    return Response.json({ok: false, error: {code: err.code, message: err.message, retryable: err.status >= 500}},
-      {status: err.status, headers: {"cache-control": "no-store", "x-content-type-options": "nosniff"}});
+    return err instanceof StudioError ? studioFailure(err) : jsonFail("INTERNAL_ERROR", "Internal server error");
   }
-};
+}
 
 // Only deployment writes this shell. No user or release path can select it.
-export const handleCreatePortal: FeatureHandler = async ({request, objects, config}) => {
+export async function handleCreatePortal({request, objects, config}: FeatureRequest, trustedShell = "") {
   const preview = config.previewDomain;
   if (preview && !previewOrigin(config, "0".repeat(32))) return unavailable(request, 503);
   const key = "studio/portal/index.html";
   const shell = request.method === "HEAD" ? await objects.head(key) : await objects.get(key);
   if (!shell) return unavailable(request, 503);
-  const body = "text" in shell && typeof shell.text === "function" ? await shell.text() : null;
+  const body = request.method !== "HEAD" && "text" in shell && typeof shell.text === "function"
+    ? String(await shell.text()) : null;
   const attributes = preview ? ' data-preview-domain="' + preview + '" data-preview-host-prefix="' +
     config.previewHostPrefix + '" data-preview-same-site="' + (config.previewAllowSameSite ? "1" : "0") +
     '" data-sandbox="' + config.origins.sandboxHostPattern + '"' : "";
   const providers = ' data-studio-providers="' + config.studioEnabledProviders.join(",") + '"';
   const sandboxOrigin = config.previewAllowSameSite
     ? config.origins.portalOrigin + WEB_STUDIO_ROUTES.previewMountPrefix : "https://*." + preview;
-  return new Response(body?.replace('id="app"', 'id="app" data-studio="1"' + providers + attributes) ?? null, {
+  const html = body?.replace('id="app"', 'id="app" data-studio="1"' + providers + attributes)
+    .replace(/<[^<>]*\bid="app"[^<>]*>/, tag => trustedShell + tag);
+  return new Response(html ?? null, {
     headers: buildPortalResponseHeaders({noindex: true, ...preview ? {sandboxOrigin} : {}}),
   });
-};
+}

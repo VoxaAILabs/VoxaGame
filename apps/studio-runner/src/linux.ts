@@ -1,14 +1,18 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createPrivateKey, createPublicKey, randomUUID, sign } from "node:crypto";
-import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { constants, lstatSync } from "node:fs";
+import { mkdir, open, readFile, readdir, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { digest } from "./author/index.js";
 import { launchPlan } from "./launcher.js";
+import { verifyBundle, type Compilation } from "./build/isolated.js";
+import { RejectionSchema, verifyDiagnostics } from "./build/diagnostics.js";
 import { rendererIsSandboxed } from "./check/isolated.js";
+import { checkFailure } from "./check/contract.js";
 import { attestationBytes, runCheck, type AttestedOutput } from "./check/index.js";
 import type { Runtime } from "./daemon.js";
 
@@ -22,9 +26,51 @@ function managerEnv() {
 }
 
 async function result(path: string, limit: number) {
-  const stat = await lstat(path);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit) throw Error("INVALID_OUTPUT");
-  return readFile(path);
+  let file: FileHandle | undefined;
+  try {
+    // Windows may lack O_NOFOLLOW. Inspect the entry before opening it on every platform.
+    const entry = lstatSync(path, { bigint: true });
+    if (entry.isSymbolicLink() || !entry.isFile() || entry.nlink !== 1n) throw Error("INVALID_OUTPUT");
+    // Keep the POSIX flags in case a symlink or FIFO replaces the entry during open.
+    file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = await file.stat({ bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || stat.size < 1n || stat.size > limit ||
+        (entry.dev !== 0n && stat.dev !== 0n && entry.dev !== stat.dev) ||
+        (entry.ino !== 0n && stat.ino !== 0n && entry.ino !== stat.ino)) throw Error("INVALID_OUTPUT");
+    const size = Number(stat.size);
+    const bytes = Buffer.alloc(size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, null);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== size) throw Error("INVALID_OUTPUT");
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, offset));
+    return bytes.subarray(0, offset);
+  } catch {
+    throw Error("INVALID_OUTPUT");
+  } finally {
+    await file?.close();
+  }
+}
+
+export async function readBuildResult(out: string, input: Compilation) {
+  if (digest(input.source) !== input.request.manifestDigest) throw Error("INVALID_SOURCE");
+  const names = await readdir(out);
+  const success = names.includes("build.json");
+  if (success === names.includes("diagnostics.json")) throw Error("INVALID_OUTPUT");
+  const path = join(out, success ? "build.json" : "diagnostics.json");
+  let raw: unknown;
+  try {
+    raw = JSON.parse((await result(path, success ? 1024 * 1024 : 4096)).toString("utf8"));
+    if (success) return verifyBundle(input, raw);
+  } catch {
+    throw Error("INVALID_OUTPUT");
+  }
+  const rejection = RejectionSchema.safeParse(raw);
+  if (rejection.success) throw Error(rejection.data.code);
+  throw verifyDiagnostics(raw, input);
 }
 
 // Observe the renderer from outside the container. The report inside the
@@ -104,6 +150,41 @@ export function containerArgs(
   ];
 }
 
+// Some rootless Podman versions report OOMKilled=false even when the kernel
+// killed the process. The service keeps this dedicated single-slot slice alive
+// across container removal. Never compare counters from different slice instances.
+type MemoryEvents = { inode: bigint; kills: bigint };
+async function memoryEvents(uid: number): Promise<MemoryEvents | undefined> {
+  const path = "/sys/fs/cgroup/user.slice/user-" + uid + ".slice/user@" + uid +
+    ".service/voxa.slice/voxa-build.slice/memory.events";
+  try {
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const inode = (await file.stat({ bigint: true })).ino;
+      const count = /^oom_kill\s+(\d+)$/m.exec(await file.readFile("utf8"))?.[1];
+      if (count) return { inode, kills: BigInt(count) };
+    } finally {
+      await file.close();
+    }
+  } catch {
+    // A missing or inaccessible counter provides no evidence.
+  }
+  return undefined;
+}
+
+export function observedKill(before?: MemoryEvents, after?: MemoryEvents) {
+  return !!before && !!after && before.inode === after.inode && after.kills > before.kills;
+}
+
+export function containerFailure(code: unknown, timedOut: boolean, oomKilled: boolean) {
+  if (timedOut) return "TIMEOUT";
+  if (oomKilled) return "OOM";
+  if (code === 125 || code === 126 || code === 127 ||
+      (typeof code === "string" && ["ENOENT", "EACCES", "EPERM", "EAGAIN"].includes(code)))
+    return "ISOLATION_UNAVAILABLE";
+  return "CRASH";
+}
+
 async function container(
   task: "check" | "build",
   image: string,
@@ -113,30 +194,44 @@ async function container(
   signal: AbortSignal,
   artifact?: string,
 ) {
+  signal.throwIfAborted();
   const uid = process.getuid?.();
   if (
     process.platform !== "linux" ||
     !uid ||
     !/^[-a-z0-9./:]+@sha256:[a-f0-9]{64}$/.test(image) ||
-    !(await readFile("/sys/fs/cgroup/cgroup.controllers", "utf8")).includes("memory")
+    !(await readFile("/sys/fs/cgroup/cgroup.controllers", "utf8").catch(() => "")).includes("memory")
   )
     throw Error("ISOLATION_UNAVAILABLE");
   const name = "voxa-" + randomUUID();
   const env = managerEnv();
   const args = containerArgs(task, name, uid, image, input, out, command, artifact);
+  const before = await memoryEvents(uid);
+  signal.throwIfAborted();
   const stopped = new AbortController();
   const observation = task === "check" ? observe(name, stopped.signal) : Promise.resolve(false);
+  const deadline = AbortSignal.timeout(180000);
+  let failure: ReturnType<typeof containerFailure> | undefined;
   try {
     // Podman proxies SIGTERM into the container, where PID 1 may ignore it.
     // Always regain control on timeout or cancellation for the forced removal below.
-    await exec(podman, args, { env, signal, timeout: 180000, killSignal: "SIGKILL", maxBuffer: 65536 });
-  } catch {
-    signal.throwIfAborted();
-    throw Error("ISOLATION_UNAVAILABLE");
+    await exec(podman, args, { env, signal: AbortSignal.any([signal, deadline]), killSignal: "SIGKILL", maxBuffer: 65536 });
+    if (before && observedKill(before, await memoryEvents(uid))) failure = "OOM";
+  } catch (error) {
+    const timedOut = deadline.aborted;
+    const code = (error as { code?: unknown }).code;
+    // SIGKILL / 137 alone cannot distinguish OOM from an external kill.
+    const killed = !signal.aborted && !timedOut && (observedKill(before, await memoryEvents(uid)) || await exec(podman,
+      ["inspect", "--type", "container", "--format", "{{.State.OOMKilled}}", name],
+      { env, timeout: 1500, maxBuffer: 1024 }).then(({ stdout }) => stdout.trim() === "true", () => false));
+    failure = containerFailure(code, timedOut, killed);
   } finally {
     stopped.abort();
-    await exec(podman, ["rm", "--force", "--ignore", name], { env, timeout: 15000 });
+    await exec(podman, ["rm", "--force", "--ignore", name], { env, timeout: 15000 })
+      .catch(() => { failure ??= "ISOLATION_UNAVAILABLE"; });
   }
+  signal.throwIfAborted();
+  if (failure) throw Error(failure);
   return observation;
 }
 
@@ -154,11 +249,17 @@ export function linuxWorkers(
   const toolchainDigest = checkerImage.split("@sha256:")[1]!;
   return {
     async build(input, dir, signal) {
+      signal.throwIfAborted();
       const plan = launchPlan("build", input.request);
       if (!buildImage.endsWith("@sha256:" + plan.request.toolchainDigest)) throw Error("LOCK_MISMATCH");
       await writeFile(join(dir, "input/build.json"), JSON.stringify(input), { flag: "wx" });
       await container("build", buildImage, join(dir, "input"), join(dir, "out"), plan.command, signal);
-      return JSON.parse((await result(join(dir, "out/build.json"), 1024 * 1024)).toString());
+      signal.throwIfAborted();
+      try {
+        return await readBuildResult(join(dir, "out"), input);
+      } finally {
+        signal.throwIfAborted();
+      }
     },
     async check({ jobId, dir, play, build, purpose, challenge }, signal) {
       const input = join(dir, "check-" + purpose);
@@ -226,10 +327,7 @@ export function linuxWorkers(
         },
         signal,
       );
-      if (checked.result !== "passed") {
-        console.warn("Independent verification withheld", policy, checked.result);
-        return null;
-      }
+      if (checked.result !== "passed") return checkFailure(purpose, checked);
       return checked.receipt;
     },
   };

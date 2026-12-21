@@ -88,7 +88,12 @@ it("pins each shared-site mount to a live owner's grant and a single first-level
   expect(policy).not.toContain("*");
   const body = await mount.text();
   expect(body).not.toContain(url.pathname.split("/")[3]!);
-  expect(body).not.toContain("<script");
+  expect(policy.split("; ").filter(rule => rule.startsWith("script-src"))).toEqual([
+    "script-src " + portal + "/create/preview-relay.js",
+  ]);
+  const relay = '<script src="/create/preview-relay.js"></script>';
+  expect(body).toContain(relay);
+  expect(body.replace(relay, "")).not.toMatch(/<script\b/i);
   const read = await h.fetch(preview.url);
   expect(read.status).toBe(200);
   expect(await read.text()).toContain("Sealed game");
@@ -266,4 +271,45 @@ it("does not return a preview revoked while the private object is loading", asyn
     return result;
   });
   expect((await h.fetch(preview.url)).status).toBe(404);
+});
+
+it("fences grant issuance when an archive lands after the issuer read the build", async () => {
+  const {lease, src} = await template(h);
+  const b = await sealed(h, lease, src);
+  const batch = h.db.batch.bind(h.db);
+  vi.spyOn(h.db, "batch").mockImplementationOnce(async statements => {
+    await data(api(h, "/projects/" + b.projectId, undefined, owner, {method: "DELETE"}));
+    return batch(statements);
+  });
+  expect((await api(h, "/builds/" + b.buildId + "/preview", {})).status).toBe(409);
+  expect(h.db.sqlite.prepare("SELECT * FROM studio_preview_grants").all()).toEqual([]);
+  await expect(commit(context(h), lease, {buildId: b.buildId})).rejects.toMatchObject({code: "STALE_LEASE"});
+});
+
+it("restores and acquires the new build writer in one batch", async () => {
+  const {lease, src} = await template(h);
+  const b = await sealed(h, lease, src);
+  await commit(context(h), lease, {buildId: b.buildId});
+  const path = "/projects/" + b.projectId;
+  const batch = vi.spyOn(h.db, "batch");
+  const task = await data(api(h, path, {op: "restore", revision: 1, commandId: "build-copy", baseRevision: 1},
+    owner, {method: "PATCH"}));
+  expect(batch).toHaveBeenCalledTimes(1);
+  const writer = await claim(context(h), task.jobId, "builder");
+  expect(writer).toMatchObject({kind: "build", baseRevision: 2});
+  await expect(commit(context(h), writer, {buildId: b.buildId})).rejects.toMatchObject({code: "STALE_LEASE"});
+  const copy = await sealed(h, writer, src);
+  expect(copy.revision).toBe(2);
+  expect(copy.buildId).not.toEqual(b.buildId);
+  await commit(context(h), writer, {buildId: copy.buildId});
+});
+
+it("rejects an unsigned success reported through completion metadata", async () => {
+  const {lease, src} = await template(h);
+  const b = await sealed(h, lease, src);
+  await expect(commit(context(h), lease, {buildId: b.buildId,
+    checks: [{purpose: "boot", profile: "desktop_pointer", result: "passed"}]}))
+    .rejects.toMatchObject({code: "CHECK_REQUIRED"});
+  expect(h.db.sqlite.prepare("SELECT * FROM studio_messages WHERE kind='assistant'").all()).toEqual([]);
+  expect(h.db.sqlite.prepare("SELECT status FROM studio_builds").get()?.status).toBe("sealed");
 });

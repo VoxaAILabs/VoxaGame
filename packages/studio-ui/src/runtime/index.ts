@@ -82,3 +82,4 @@ export {
   type StudioRuntimeSnapshot,
   type StudioTechnicalLogEntry,
 } from "./studio-runtime.js";
+export * from "./workspace.js";

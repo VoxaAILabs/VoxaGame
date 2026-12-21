@@ -1,3 +1,6 @@
+import { parseCreatePath, STUDIO_PREVIEW_RELAY_PATH } from "@pressmake/cloud-contract";
+import { renderShell, shellLocale, shellScript, shellCss, shellCssPath, shellStylesheet, coverHashes } from "../web/shell.js";
+import { servePreviewRelay } from "../studio/preview.js";
 /**
  * Portal HTML & static asset router (`https://play.bigsmart.cc`).
  * Serves `/`, `/g/{releaseId}`, `/auth/desktop`, `/cdn/feed/snapshot.json`,
@@ -37,14 +40,23 @@ import {
   type CloudD1Repo,
 } from "../storage/d1-repo.js";
 import type { CloudR2Store } from "../storage/r2-store.js";
-import { PORTAL_CLIENT_JS } from "../web/portal-client.js";
+import { GALLERY_EN_JS, PORTAL_CLIENT_JS } from "../web/portal-client.js";
 import {
+  cinemaCss,
+  cinemaCssPath,
   renderCommunitySquareHtml,
   renderDesktopAuthHtml,
   renderPlayEmbedHtml,
   renderPlayShellHtml,
   renderReleaseUnavailableHtml,
 } from "../web/templates.js";
+
+// These versioned assets contain only static, deployment-owned bytes.
+const portalAssets = new Map([
+  [shellCssPath, shellCss],
+  [cinemaCssPath, cinemaCss],
+  ["/assets/gallery-en-v1.js", GALLERY_EN_JS],
+]);
 
 const COVER_ROUTE_RE = /^\/cdn\/covers\/([a-z0-9]{12,32})\.(png|jpg|webp)$/;
 const PLAY_ROUTE_RE = /^\/g\/([a-z0-9]{12,32})$/;
@@ -85,11 +97,49 @@ export async function handlePortalRequest(params: {
       "cache-control": "no-cache", "x-content-type-options": "nosniff",
     }});
   }
-  if (config.studioEnabled && pathname === WEB_STUDIO_ROUTES.create) {
-    return handleCreatePortal(featureRequest(params));
+  const asset = portalAssets.get(pathname);
+  if (asset !== undefined) {
+    return new Response(method === "HEAD" ? null : asset, {headers: {
+      "content-type": pathname.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
+      "cache-control": "public, max-age=300",
+      "x-content-type-options": "nosniff",
+    }});
   }
-  if (config.studioEnabled && pathname.startsWith(WEB_STUDIO_ROUTES.previewMountPrefix)) {
-    return handlePreviewMount(featureRequest(params));
+  if (pathname === "/assets/vg-shell-v2.js") {
+    return new Response(method === "HEAD" ? null : shellScript, {headers:{
+      "content-type":"text/javascript; charset=utf-8", "cache-control":"no-cache","x-content-type-options":"nosniff",
+    }});
+  }
+  if (config.studioEnabled) {
+    if (pathname === STUDIO_PREVIEW_RELAY_PATH) {
+      const relay=servePreviewRelay(request);
+      if(!relay.ok || method==="HEAD")return relay;
+      // The SDK checks that READY came from its direct parent. Keep the private
+      // diagnostic relay unchanged and deliver the separately validated VoxaPlay
+      // handshake from the wrapper realm. No grant URL enters this script.
+      return new Response(await relay.text()+playHandshake,{headers:relay.headers});
+    }
+    const route = parseCreatePath(pathname);
+    if (route?.kind === "preview") return handlePreviewMount(featureRequest(params));
+    if (route) {
+      const locale = shellLocale(request);
+      const response = await handleCreatePortal(featureRequest(params),renderShell("create", locale));
+      if (!response.ok || method === "HEAD") return response;
+      const html = (await response.text()).replace(/<html(?: lang="[^"]*")?>/i, '<html lang="' + locale + '">');
+      // Block the first paint on navigation styles, including on older shells without a head.
+      const styled = html.replace(/<\/head>|<body\b|<header class="vg-nav"/i, tag => shellStylesheet + tag);
+      return new Response(styled, { headers: response.headers });
+    }
+    const digest = /^\/studio-assets\/covers\/([a-f0-9]{64})\.webp$/.exec(pathname)?.[1];
+    if (digest && coverHashes.has(digest)) {
+      const obj = await env.GAMES_BUCKET.get("studio/portal/template-covers/"+digest+".webp");
+      if (!obj || obj.size > 2*1024*1024) return new Response(null,{status:404});
+      const bytes = await obj.arrayBuffer();
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+      if (Array.from(hash,b=>b.toString(16).padStart(2,"0")).join("") !== digest) return new Response(null,{status:404});
+      return new Response(method === "HEAD"?null:bytes,{headers:{"content-type":"image/webp",
+        "cache-control":"public,max-age=31536000,immutable","x-content-type-options":"nosniff"}});
+    }
   }
   if (config.playFeedEnabled) {
     const mount = pathname.startsWith(WEB_STUDIO_ROUTES.mountPrefix)
@@ -157,6 +207,7 @@ export async function handlePortalRequest(params: {
 
     if (effectiveQuery.mine && !viewer) {
       const html = renderCommunitySquareHtml({
+      locale:shellLocale(request),
         items: [],
         nextCursor: null,
         query: effectiveQuery,
@@ -186,6 +237,7 @@ export async function handlePortalRequest(params: {
     const source = feedRes.ok ? feedRes.data.source : "d1";
 
     const html = renderCommunitySquareHtml({
+      locale:shellLocale(request),
       items,
       nextCursor,
       query: effectiveQuery,
@@ -390,7 +442,7 @@ async function handlePlayShellPage(params: {
   const html = renderPlayShellHtml({
     release,
     activeVersionCount,
-    english: new URL(request.url).searchParams.get("lang") === "en",
+    english: shellLocale(request) === "en-US",
     canonicalUrl: buildPortalPlayUrl(release.releaseId, config.origins),
     iframe,
     noindex,
@@ -528,7 +580,7 @@ async function handleProjectPlayShellPage(params: {
   const html = renderPlayShellHtml({
     release,
     activeVersionCount,
-    english: new URL(request.url).searchParams.get("lang") === "en",
+    english: shellLocale(request) === "en-US",
     project: projectPointer,
     canonicalUrl: buildPortalProjectUrl(project.slug, config.origins),
     iframe,
@@ -622,3 +674,19 @@ async function handleCoverProxy(params: {
 
   return new Response(method === "HEAD" ? null : bytes, { status: 200, headers: responseHeaders });
 }
+
+// Only the trusted same-origin stage owner can call this one-shot function.
+// The actual gameplay messages travel directly on the transferred port.
+const playHandshake = `
+;(()=>{
+  const frame=document.querySelector("iframe[data-preview-origin]");
+  if(!frame || parent===window || parent!==top)return;
+  window.vgConnectGame=(ready,port)=>{
+    const id=frame.dataset;
+    if(ready.type!=="READY" || ready.buildId!==id.build || ready.mountId!==id.mount ||
+       ready.artifactDigest!==id.digest || ready.generation!==Number(id.generation) ||
+       !(Date.parse(id.expires)>Date.now()) || !(port instanceof parent.MessagePort))return;
+    delete window.vgConnectGame;
+    frame.contentWindow.postMessage(ready,id.previewOrigin,[port]);
+  };
+})();`;

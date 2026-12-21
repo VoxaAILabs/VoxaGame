@@ -1,3 +1,4 @@
+import { renderShell, shellStylesheet } from "./shell.js";
 /**
  * Server-rendered HTML templates for PressMake Cloud Portal (`play.bigsmart.cc`):
  *   - `/` Apple Craft 4-column borderless 16:9 Community Gallery
@@ -33,7 +34,7 @@ import type { PortalCard } from "../services/feed-service.js";
 const BASE_STYLES = `
 :root{
   --c-bg:#0B0C0F;
-  --c-surface:#13151B;
+  --c-surface:var(--vg-surface,#13151A);
   --c-bar:rgba(14,15,19,0.86);
   --c-glass:rgba(28,30,38,0.86);
   --c-text:rgba(255,255,255,0.93);
@@ -47,11 +48,11 @@ const BASE_STYLES = `
   --c-ease:cubic-bezier(0.22,1,0.36,1);
 }
 *,*::before,*::after{box-sizing:border-box}
-html{color-scheme:dark;background:var(--c-bg)}
+html{color-scheme:dark;background:var(--vg-bg,var(--c-bg))}
 body{
   margin:0;
   min-height:100vh;
-  background:var(--c-bg);
+  background:var(--vg-bg,var(--c-bg));
   color:var(--c-text);
   font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","PingFang SC",sans-serif;
   -webkit-font-smoothing:antialiased;
@@ -276,7 +277,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 const GALLERY_STYLES = `
 /* Gallery Stage: Generous Breathing Room, ZERO Nested Borders */
 .pm-gallery-stage{
-  padding:22px 0 56px;
+  padding:22px 0 18px;
   display:flex;
   flex-direction:column;
   gap:26px;
@@ -697,12 +698,12 @@ const SHARED_STYLES = BASE_STYLES + `
 /* Pagination / Quiet Action Button */
 .pm-load-more{display:flex;justify-content:center;padding-top:6px}
 .pm-gallery-footer{
-  margin-top:20px;
+  margin-top:auto;
   padding:20px 0 6px;
   border-top:1px solid var(--c-line);
   text-align:center;
   font-size:12px;
-  color:var(--c-text-3);
+  color:var(--vg-muted);
 }
 .pm-gallery-footer-link{
   color:var(--c-text-2);
@@ -1480,6 +1481,10 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
 }
 `;
 
+// Release and project pages use the cinema header instead of the shared navigation.
+export const cinemaCssPath = "/assets/portal-play-v1.css";
+export const cinemaCss = SHARED_STYLES + PLAY_SHELL_STYLES;
+
 const BRAND_PLAY_SVG = `<svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="17" height="17" rx="5.2" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.92"/><path d="M8.1 6.75L13.75 10L8.1 13.25V6.75Z" fill="currentColor"/></svg>`;
 
 const SEARCH_ICON_SVG = `<svg class="pm-search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="M10.8 10.8L14 14" stroke-linecap="round"/></svg>`;
@@ -1580,6 +1585,7 @@ function renderLayout(params: {
   readonly githubAvailable?: boolean;
   readonly activeNav?: "square" | "mine" | "play" | "other";
   readonly loginReturnTo?: string;
+  readonly english?: boolean;
   readonly renderHeader?: (authControlHtml: string) => string;
   readonly mainClass?: string;
   readonly playPage?: boolean;
@@ -1622,27 +1628,24 @@ function renderLayout(params: {
          </div>`
       : "";
 
+  const community = !params.renderHeader && params.activeNav !== "other";
+  const styles = params.playPage
+    ? `<link rel="stylesheet" href="${cinemaCssPath}">`
+    : `<style>${SHARED_STYLES}${GALLERY_STYLES}</style>${community ? shellStylesheet : ""}`;
   const headerHtml =
     params.renderHeader?.(authControlHtml) ??
-    `<header class="pm-nav">
-      <div class="pm-wrap pm-nav-in">
-        <a class="pm-brand" href="/" aria-label="VoxaGame 首页">
-          <span class="pm-brand-mark">${BRAND_PLAY_SVG}</span>
-          <span>VoxaGame</span>
-        </a>
-        <div class="pm-nav-end">${authControlHtml}</div>
-      </div>
-    </header>`;
+    (params.activeNav === "other" ? "" : renderShell("community", params.english ? "en-US" : "zh-CN", authControlHtml));
 
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${params.english ? "en-US" : "zh-CN"}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="${params.playPage ? "width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" : "width=device-width, initial-scale=1"}" />
   ${robotsTag}${extraHeadMeta}
   <title>${escapeHtmlText(params.title)}</title>
   <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(BRAND_PLAY_SVG.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" color="#9098a9" '))}" />
-  <style>${SHARED_STYLES}${params.playPage ? PLAY_SHELL_STYLES : GALLERY_STYLES}</style>
+  ${styles}
+  ${community && params.english ? '<script defer src="/assets/gallery-en-v1.js"></script>' : ""}
   ${turnstileScript}
 </head>
 <body${params.playPage ? ' class="pm-page-play"' : ""}>
@@ -1665,6 +1668,7 @@ const CREATOR_LABELS = {
     project: "所有版本的链接和作品稳定链接都将失效，无法撤销。",
     failed: "下架失败，请刷新页面后重试。", changed: "发布记录已变化，请刷新后重新确认。",
     expired: "登录已过期，请重新登录。",
+    footer: "使用 VoxaGame 创作 · 3D 技术支持 ",
   },
   en: {
     mine: "My releases", all: "All versions", latest: "Latest only", count: (n: number) => `${n} versions`,
@@ -1675,6 +1679,7 @@ const CREATOR_LABELS = {
     project: "All version links and the stable project link will stop working. This cannot be undone.",
     failed: "Could not unpublish. Refresh the page and try again.", changed: "Versions have changed. Refresh and confirm again.",
     expired: "Your session expired. Sign in again.",
+    footer: "Made with VoxaGame · 3D powered by ",
   },
 };
 
@@ -1711,6 +1716,7 @@ function unpublishDialog(labels: CreatorLabels, defaultProject = false) {
 }
 
 export function renderCommunitySquareHtml(params: {
+  readonly locale?: "zh-CN" | "en-US";
   readonly items: readonly PortalCard[];
   readonly searchParams?: URLSearchParams;
   readonly nextCursor: string | null;
@@ -1725,7 +1731,8 @@ export function renderCommunitySquareHtml(params: {
   const activeSort = normalizeCloudFeedSort(query.sort);
   const activeRange = query.range ?? "all";
   const activeEngine = query.engineId ?? "";
-  const english = params.searchParams?.get("lang") === "en";
+  const english = /^en(-US)?$/i.test(params.searchParams?.get("lang") ?? "");
+  const localeEnglish = params.locale ? params.locale === "en-US" : english;
   const labels = english ? CREATOR_LABELS.en : CREATOR_LABELS.zh;
   const windowFilter = params.searchParams?.get("window");
   const history = query.mine && !shouldDedupeFeedProjects(query);
@@ -1813,7 +1820,7 @@ export function renderCommunitySquareHtml(params: {
         const coverHtml =
           item.coverUrl && isAllowedDesktopCloudCoverUrl(item.coverUrl, origins)
             ? `<img src="${escapeHtmlText(item.coverUrl)}" alt="${escapeHtmlText(item.title)}" loading="lazy" />`
-            : `<div class="pm-art-fallback"><span class="pm-art-fallback-title">${escapeHtmlText(item.title)}</span><span class="pm-art-fallback-dim">${engineLabel}</span></div>`;
+            : `<div class="pm-art-fallback"><span class="pm-art-fallback-title">${escapeHtmlText(item.title)}</span></div>`;
         const avatarUrl = item.authorAvatarUrl ?? item.author.avatarUrl;
         const viewCount = (projectCard ? item.projectTotalViewCount : undefined) ?? item.viewCount ?? 0;
         const likeCount = (projectCard ? item.projectTotalLikeCount : undefined) ?? item.likeCount ?? 0;
@@ -1836,7 +1843,7 @@ export function renderCommunitySquareHtml(params: {
       ${hoverDescHtml}
       <div class="pm-hover-foot">
         <span class="pm-play-glass">${PLAY_TRIANGLE_SVG}<span>试玩</span></span>
-        <span class="pm-hover-engine">${engineLabel}</span>
+
       </div>
     </div>
   </a>
@@ -1941,12 +1948,13 @@ export function renderCommunitySquareHtml(params: {
       ${nextPageHtml}
       ${items.some(owns) ? unpublishDialog(labels, Boolean(query.mine && !history)) : ""}
       <footer class="pm-gallery-footer" data-voxa-ecosystem-footer="true">
-        <span>Made with VoxaGame · 3D powered by </span><a class="pm-gallery-footer-link" href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=cloud_portal" target="_blank" rel="noopener noreferrer">Voxa3D ↗</a>
+        <span>${localeEnglish ? CREATOR_LABELS.en.footer : CREATOR_LABELS.zh.footer}</span><a class="pm-gallery-footer-link" href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=cloud_portal" target="_blank" rel="noopener noreferrer">Voxa3D ↗</a>
       </footer>
     </section>
   `;
 
   return renderLayout({
+    english: localeEnglish,
     title: query.mine ? "我的发布 — VoxaGame" : "VoxaGame — 社区画廊",
     viewer: viewer ?? null,
     ...(origins !== undefined ? { origins } : {}),
@@ -2217,6 +2225,7 @@ export function renderPlayShellHtml(params: {
       : CLOUD_API_ROUTES.portalPlay(release.releaseId),
     renderHeader: renderCinemaHeader,
     mainClass: "pm-wrap pm-play-page-main",
+    english: Boolean(params.english),
     playPage: true,
     bodyHtml,
   });

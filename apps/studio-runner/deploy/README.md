@@ -38,3 +38,58 @@ journalctl --user -u voxa-runner.service
 ```
 
 The runner polls over HTTPS and never listens for inbound traffic. One disposable build or check runs at a time. Verify the effective cgroups, outbound-only networking, cancellation, OOM cleanup and independent renderer observations on a staging host before enabling production. Keep a separate disk quota for the account's scratch storage. The memory limits leave headroom on a 2 GiB host but cannot guarantee capacity for unrelated services.
+
+## Compiler diagnostics and repair
+
+Upgrade the supervisor and pinned build image together after the Worker accepts the fields below. Each attempt uses a fresh directory. A clean build container exit hands off exactly one regular, single-link file created exclusively with mode 0600. Only `/out/build.json` can lead to a sealed artifact. The supervisor checks its toolchain, project, release identity and file graph before uploading. It discards the entire attempt on rejection.
+
+`/out/diagnostics.json` contains either a single `code` field (`OFFICIAL_BUILD_FAILED` or `LOCK_MISMATCH`) or a request-bound compiler report. The latter is limited to 4096 UTF-8 bytes, eight sorted unique positions, 200 bytes per file and 320 per message. Positions are one-based. Both sides restrict paths to editable manifest entries and sanitize compiler text. Never use stderr as a repair prompt.
+
+```ts
+type Diagnostic = {
+  kind: "tsc" | "esbuild"
+  diagnostics: { file: string, line: number, col: number, code: string, message: string }[]
+}
+type CompilerReport = {
+  code: "BUILD_DIAGNOSTICS", jobId: string, manifestDigest: string, toolchainDigest: string, detail: Diagnostic
+}
+```
+
+Only an author job can use a report to return to editing. Checkpoint v1 persists the last rejected manifest, diagnostic hash, repair count and text request count. The entire job allows three repair cycles and nine repair text requests, including retries after confirmed non-execution. Each paid turn uses the original route policy and ledger. No new media submissions are allowed. An unchanged retry or exhausted allowance ends the job before promotion. Unknown submissions await reconciliation.
+
+Keep `voxa-build.slice` exclusively for the single disposable slot. The supervisor uses Podman OOM evidence or an increase in the kernel's `oom_kill` counter on that same slice during the attempt. Exit 137 alone is a crash. Abort takes precedence, followed by the 180-second deadline. A missing launch runtime or image, timeout, OOM, crash, invalid output or lock mismatch cannot trigger author spending.
+
+## Supervisor wire
+
+All actions use the existing authenticated POST endpoints. JSON responses use the existing `{ok:true,data}` wrapper. The `read` response is binary.
+
+```ts
+type Lease = { jobId: string, generation: number, leaseOwner: string }
+type Target = { targetRevision: number, targetBuildId: string }
+type Sealed = { build: StudioBuild, play: PlayManifest }
+type Claim = null | {
+  job: StudioJob, project: StudioProject, command: object, start: StudioStart,
+  source: SourceManifest, sourceManifestDigest: string, checkpoint: Checkpoint | null,
+  resume?: Resume, checkTarget?: Target & Sealed
+}
+type CheckSummary = {
+  purpose: "boot" | "play", profile: "desktop_pointer" | "touch_portrait",
+  result: "passed" | "failed" | "unverifiable", reason: string | null
+}
+type Complete = { lease: Lease, checks?: CheckSummary[] } & (
+  | { buildId: string, checkId?: string }
+  | { errorCode: string, diagnostic?: Diagnostic }
+)
+```
+
+- `claim({})` returns `Claim`. For targeted check-only jobs the Worker resolves the private command's `checkTarget` pair and inlines both sealed records in the top-level `checkTarget`. The Worker must authorize the target against the claimed job, owner and project, and bind the play manifest to the sealed build.
+- `read({lease,digest})` returns one verified file. On a targeted check the Worker restricts access to that exact sealed graph. Selected checks never compile, upload or replace the current revision. The lease remains bound to the current writer. Challenge, receipt and completion validate against the selected revision and build.
+- `challenge({lease,buildId,purpose})` and `receipt({lease,signed})` retain their original shapes. Only independently verified passes produce signed check receipts. `complete` includes `checkId` only for a successful check-only job, using the boot receipt. Missing boot certification on such a job returns `CHECK_REQUIRED` with the failure in `checks`. A play failure can coexist with a passed boot. A regular build can finish sealed without certification.
+- A `passed` summary has `reason:null` and is added only after the Worker accepts the signed receipt. For example, `{purpose:"boot",profile:"desktop_pointer",result:"failed",reason:"BLANK_FRAME"}` indicates an observed defect. `{purpose:"play",profile:"touch_portrait",result:"unverifiable",reason:"UNSUPPORTED_INPUT_PATH"}` indicates missing evidence. See `src/check/contract.ts` for the reason lists. Project codes to localized messages on the Worker. Never infer a pass from absence of a failure.
+- Offer explicit repair for `BUILD_DIAGNOSTICS` and `REPAIR_EXHAUSTED` with a sanitized `diagnostic`, or for a confirmed gameplay failure such as `BLANK_FRAME`. For example, the first diagnostic can carry `{file:"src/main.ts",line:42,col:17,code:"TS2339",message:"Property 'speed' does not exist on type 'Player'."}`. Infrastructure codes `ISOLATION_UNAVAILABLE`, `TIMEOUT`, `OOM`, `CRASH`, `INVALID_OUTPUT`, `LOCK_MISMATCH` and generic `OFFICIAL_BUILD_FAILED` carry no compiler text. Retry or investigate these separately.
+
+On a disposable Linux runner with the delegated slice and an audited local image, run the following from a built checkout. This uses the production rootless launcher for the candidate attempts, a scripted text provider, a local Worker ledger and simulated browser evidence. It prints job IDs, diagnostic codes, attempt counts, settled test usage and artifact digests. The tests exercise Three TS2339 followed by TS2352 and a Phaser esbuild syntax error. They do not certify browser isolation or real provider billing.
+
+```sh
+VOXA_TEST_PODMAN_IMAGE="$PINNED_BUILD_IMAGE" pnpm exec vitest run apps/studio-runner/test/integration.test.ts -t 'repairs real' --reporter=verbose
+```

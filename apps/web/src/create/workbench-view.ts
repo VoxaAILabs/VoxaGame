@@ -1,4 +1,9 @@
-import { WEB_STUDIO_ROUTES } from "@pressmake/cloud-contract";
+import { validateEditableTitle } from "@pressmake/cloud-contract";
+import { StudioTransportError } from "@pressmake/studio-ui/runtime";
+import { button, node, workspaceView, visible } from "./workspace-view.js";
+import { stageHost } from "./stage-host.js";
+import { messageList } from "./message-list.js";
+import { publishFlow } from "./publish-flow.js";
 import {
   STUDIO_MODEL_PRESETS,
   describeModelChoice,
@@ -7,6 +12,9 @@ import {
 } from "@pressmake/studio-ui/runtime";
 import {
   createCreateTranslator,
+  effortLabels,
+  providerLabels,
+  usageLabels,
   shouldSubmitCreateComposerKeydown,
   type CreateMessageBundle,
   type CreateMessageKey,
@@ -18,6 +26,11 @@ import { OFFICIAL_STUDIO_TEMPLATES, type OfficialStudioTemplate } from "./templa
 
 export interface MountCreateWorkbenchOptions {
   readonly root: HTMLElement;
+  readonly projectId?: string;
+  readonly templateId?: string;
+  readonly loginTo?: string;
+  readonly onCreated?: (projectId: string) => void;
+  readonly onAccessLost?: () => void;
   readonly runtime: StudioRuntimeController;
   readonly usePreviewMount?: boolean;
   readonly document?: Document;
@@ -39,16 +52,26 @@ export interface CreateWorkbenchHandle {
 
 function progressLabel(job: NonNullable<StudioRuntimeSnapshot["activeJob"]>): CreateMessageKey {
   switch (job.status) {
-    case "succeeded": return "progress.succeeded";
-    case "failed": return "progress.failed";
-    case "cancelled": return "progress.cancelled";
+    case "succeeded":
+      return "progress.succeeded";
+    case "failed":
+      return "progress.failed";
+    case "cancelled":
+      return "progress.cancelled";
   }
   switch (job.stage) {
-    case "pending_reconciliation": return "progress.reconciliation";
-    case "waiting_decision": return "progress.decision";
-    case "waiting_media": return "progress.media";
-    case "build": case "building": return "progress.building";
-    case "checking": case "waiting_playtest": return "progress.testing";
+    case "pending_reconciliation":
+      return "progress.reconciliation";
+    case "waiting_decision":
+      return "progress.decision";
+    case "waiting_media":
+      return "progress.media";
+    case "build":
+    case "building":
+      return "progress.building";
+    case "checking":
+    case "waiting_playtest":
+      return "progress.testing";
   }
   if (job.status === "waiting") return "progress.waiting";
   if (job.streamMode === "reconnecting") return "progress.reconnecting";
@@ -103,306 +126,482 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
   let locale: StudioLocale = options.locale ?? "en-US";
   let translator: CreateTranslator = createCreateTranslator(locale, options.localeOverrides);
   let selectedEngine: "phaser-2d" | "three-3d" = runtime.getSnapshot().engine;
-  let modelPopoverOpen = false;
-  let publishPopoverOpen = false;
-  let imeComposing = false;
-  let mountedIframeKey: string | null = null;
-  let disposed = false;
-
+  let modelPopoverOpen = false,
+    disposed = false,
+    imeComposing = false,
+    writing = false;
+  const session = runtime.session,
+    win = doc.defaultView;
+  const tr = () => translator;
+  const navigate = options.onNavigate ?? ((href) => win?.location.assign(href));
   ensureStylesheetInjected(doc, root);
   clearElement(root);
-
-  const shell = createEl(doc, "div", {
-    class: "vs-shell",
-    "data-testid": "studio-workbench",
-    "data-locale": locale,
-    lang: locale,
-  });
-
-  // Top bar
-  const topbar = createEl(doc, "header", { class: "vs-topbar" });
-  const topbarLeft = createEl(doc, "div", { class: "vs-topbar-left" });
+  const shell = node(doc, "div", "vs-shell");
+  shell.setAttribute("data-testid", "studio-workbench");
+  const workspace = node(doc, "div", "vs-workspace"),
+    chat = node(doc, "section", "vs-chat"),
+    stream = node(doc, "div", "vs-stream");
+  stream.setAttribute("data-testid", "studio-stream");
+  const slot = doc.getElementById?.("vg-context"),
+    end = doc.getElementById?.("vg-actions");
+  const left = node(doc, "div", "vs-left"),
+    actions = node(doc, "div", "vs-actions");
+  const fallback = node(doc, "header", "vs-fallback");
+  const localeBtn = button(
+    doc,
+    "",
+    () => setLocale(locale === "en-US" ? "zh-CN" : "en-US"),
+    "vs-btn",
+    "locale-toggle-btn",
+  );
+  const playFeedLink = createEl(doc, "a", { "data-testid": "play-feed-link", href: playFeedHref });
+  if (slot && end) {
+    slot.appendChild(left);
+    end.appendChild(actions);
+  } else {
+    for (const el of [left, playFeedLink, localeBtn, actions]) fallback.appendChild(el);
+    shell.appendChild(fallback);
+  }
   const titleInput = createEl(doc, "input", {
     class: "vs-title-input",
-    type: "text",
     "data-testid": "studio-title-input",
-    "aria-label": translator.t("title.editHint"),
+    type: "text",
+    maxlength: "80",
   });
-  const revisionStrip = createEl(doc, "div", {
-    class: "vs-meta-strip",
-    "data-testid": "revision-strip",
-  });
-  topbarLeft.appendChild(titleInput);
-  topbarLeft.appendChild(revisionStrip);
-
-  const topbarRight = createEl(doc, "div", { class: "vs-topbar-right" });
-  const modelBtn = createEl(doc, "button", {
-    class: "vs-btn",
-    type: "button",
-    "data-testid": "model-selector-btn",
-    "aria-expanded": "false",
-  });
-  const localeBtn = createEl(doc, "button", {
-    class: "vs-btn vs-btn-ghost",
-    type: "button",
-    "data-testid": "locale-toggle-btn",
-  });
-  const playFeedLink = createEl(doc, "a", {
-    class: "vs-btn vs-btn-ghost",
-    href: playFeedHref,
-    "data-testid": "play-feed-link",
-  });
-  const publishBtn = createEl(doc, "button", {
-    class: "vs-btn vs-btn-primary",
-    type: "button",
-    "data-testid": "publish-btn",
-    "aria-expanded": "false",
-  });
-  topbarRight.appendChild(modelBtn);
-  topbarRight.appendChild(localeBtn);
-  topbarRight.appendChild(playFeedLink);
-  topbarRight.appendChild(publishBtn);
-  topbar.appendChild(topbarLeft);
-  topbar.appendChild(topbarRight);
-
-  // Popovers (anchored cleanly outside nested card boxes)
-  const modelPopover = createEl(doc, "div", {
-    class: "vs-popover",
-    "data-testid": "model-popover",
-    hidden: "",
-  });
-  const publishPopover = createEl(doc, "div", {
-    class: "vs-popover",
-    "data-testid": "publish-popover",
-    hidden: "",
-  });
-
-  // Main split workspace: left creation stream / right interactive stage
-  const workspace = createEl(doc, "div", { class: "vs-workspace" });
-  const chatPane = createEl(doc, "section", { class: "vs-chat-pane", "data-testid": "studio-chat-pane" });
-  const stream = createEl(doc, "div", { class: "vs-stream", "data-testid": "studio-stream" });
-
-  const remixBannerSlot = createEl(doc, "div", { "data-testid": "remix-banner-slot" });
-  const entryHeroSlot = createEl(doc, "div", { "data-testid": "entry-hero-slot" });
-  const noticeSlot = createEl(doc, "div", { "data-testid": "notice-slot" });
-  const messagesSlot = createEl(doc, "div", { "data-testid": "chat-messages" });
-  const progressSlot = createEl(doc, "div", { "data-testid": "progress-slot" });
-
-  // Technical logs disclosure — strictly collapsed by default!
-  const logsWrap = createEl(doc, "div", { class: "vs-logs-wrap" });
-  const logsToggleBtn = createEl(doc, "button", {
-    class: "vs-btn vs-btn-ghost",
-    type: "button",
-    "data-testid": "technical-logs-toggle",
-    "aria-expanded": "false",
-  });
-  const logsPanel = createEl(doc, "pre", {
-    class: "vs-logs-panel",
-    "data-testid": "technical-logs-panel",
-    hidden: "",
-  });
-  logsWrap.appendChild(logsToggleBtn);
-  logsWrap.appendChild(logsPanel);
-
-  stream.appendChild(remixBannerSlot);
-  stream.appendChild(entryHeroSlot);
-  stream.appendChild(noticeSlot);
-  stream.appendChild(messagesSlot);
-  stream.appendChild(progressSlot);
-  stream.appendChild(logsWrap);
-
-  // Composer
-  const composer = createEl(doc, "form", { class: "vs-composer", "data-testid": "studio-composer" });
-  const composerInput = createEl(doc, "textarea", {
-    class: "vs-composer-input",
-    "data-testid": "composer-input",
-    rows: "3",
-  });
-  if (options.initialPrompt) {
-    composerInput.value = options.initialPrompt;
+  const version = node(doc, "span", "vs-meta");
+  const headline = node(doc, "h1"),
+    remixBannerSlot = node(doc, "div"),
+    notice = node(doc, "p", "vs-notice");
+  const messages = node(doc, "div", "vs-messages"),
+    progress = node(doc, "div", "vs-progress");
+  const stageLabel = createEl(doc, "span", { "data-testid": "progress-stage" });
+  const usage = createEl(doc, "span", { "data-testid": "usage-readout" });
+  const cancel = button(doc, "", () => void runtime.cancelActiveJob().catch(report), "vs-stop", "cancel-job-btn");
+  for (const el of [stageLabel, usage, cancel]) progress.appendChild(el);
+  const logsToggleBtn = button(doc, "", () => runtime.toggleTechnicalLogs(), "vs-muted", "technical-logs-toggle");
+  const logsPanel = createEl(doc, "pre", { "data-testid": "technical-logs-panel" });
+  const composer = node(doc, "form", "vs-composer");
+  composer.setAttribute("data-testid", "studio-composer");
+  const composerInput = createEl(doc, "textarea", { rows: "3", "data-testid": "composer-input" });
+  composerInput.value = options.initialPrompt ?? "";
+  const composerBar = node(doc, "div", "vs-bar"),
+    engines = node(doc, "div", "vs-engines");
+  const engine3d = button(doc, "3D", () => engine("three-3d"), "vs-btn", "engine-3d-btn");
+  const engine2d = button(doc, "2D", () => engine("phaser-2d"), "vs-btn", "engine-2d-btn");
+  engines.appendChild(engine3d);
+  engines.appendChild(engine2d);
+  function engine(id: typeof selectedEngine) {
+    selectedEngine = id;
+    engine3d.setAttribute("aria-pressed", String(id === "three-3d"));
+    engine2d.setAttribute("aria-pressed", String(id === "phaser-2d"));
   }
-  const composerBar = createEl(doc, "div", { class: "vs-composer-bar" });
-  const engineSwitchSlot = createEl(doc, "div", { "data-testid": "engine-switch-slot" });
+  engine(templates.find((t) => t.templateId === options.templateId)?.engine ?? "three-3d");
+  const modelPopover = node(doc, "div", "vs-popover");
+  modelPopover.setAttribute("data-testid", "model-popover");
+  const modelBtn = button(
+    doc,
+    "",
+    () => {
+      modelPopoverOpen = !modelPopoverOpen;
+      renderModelPopover(runtime.getSnapshot());
+    },
+    "vs-model-btn",
+    "model-selector-btn",
+  );
   const sendBtn = createEl(doc, "button", {
-    class: "vs-btn vs-btn-primary",
     type: "submit",
+    class: "vs-primary",
     "data-testid": "composer-submit",
   });
-  composerBar.appendChild(engineSwitchSlot);
-  composerBar.appendChild(sendBtn);
+  for (const el of [engines, modelBtn, sendBtn]) composerBar.appendChild(el);
   composer.appendChild(composerInput);
   composer.appendChild(composerBar);
-
-  chatPane.appendChild(stream);
-  chatPane.appendChild(composer);
-
-  // Right stage pane (persistent iframe container so active gameplay never reloads!)
-  const stagePane = createEl(doc, "section", { class: "vs-stage-pane", "data-testid": "studio-stage-pane" });
-  const stageFrameWrap = createEl(doc, "div", { class: "vs-stage-frame-wrap", "data-testid": "stage-frame-wrap" });
-  const pendingBarSlot = createEl(doc, "div", { "data-testid": "pending-candidate-slot" });
-  const stageEmpty = createEl(doc, "div", { class: "vs-stage-empty", "data-testid": "stage-empty" });
-  const stageIframe = createEl(doc, "iframe", {
-    class: "vs-stage-iframe",
-    "data-testid": "stage-iframe",
-    sandbox: "allow-scripts allow-same-origin",
-    referrerpolicy: "no-referrer",
-    hidden: "",
-  });
-  const stageControlsSlot = createEl(doc, "div", { "data-testid": "stage-controls-slot" });
-  const compareSlot = createEl(doc, "div", { "data-testid": "comparison-slot" });
-
-  stageFrameWrap.appendChild(pendingBarSlot);
-  stageFrameWrap.appendChild(stageEmpty);
-  stageFrameWrap.appendChild(stageIframe);
-  stagePane.appendChild(stageFrameWrap);
-  stagePane.appendChild(stageControlsSlot);
-  stagePane.appendChild(compareSlot);
-
-  workspace.appendChild(chatPane);
-  workspace.appendChild(stagePane);
-  shell.appendChild(topbar);
+  const stageWrap = createEl(doc, "section", { class: "vs-stage", "data-testid": "stage-frame-wrap" });
+  const compareSlot = node(doc, "div", "vs-compare");
+  stageWrap.appendChild(compareSlot);
+  const problem = node(doc, "div", "vs-problem");
+  for (const el of [remixBannerSlot, messages, problem, progress, logsToggleBtn, logsPanel]) stream.appendChild(el);
+  for (const el of [headline, stream, notice, composer]) chat.appendChild(el);
+  workspace.appendChild(chat);
+  workspace.appendChild(stageWrap);
   shell.appendChild(workspace);
   shell.appendChild(modelPopover);
-  shell.appendChild(publishPopover);
   root.appendChild(shell);
-
-  // Wire stable UI interactions
-  const commitTitle = () => {
-    const res = runtime.renameTitle(titleInput.value);
-    if (!res.ok) {
-      titleInput.value = runtime.getSnapshot().title;
-    }
+  const accessLost = () => {
+    if (disposed) return;
+    dispose();
+    if (options.onAccessLost) options.onAccessLost();
+    else root.textContent = translator.t("home.access");
   };
-  titleInput.addEventListener("blur", commitTitle);
-  titleInput.addEventListener("keydown", (ev) => {
-    if ((ev as KeyboardEvent).key === "Enter") {
-      commitTitle();
+  function report(e: unknown) {
+    if (disposed) return;
+    if (e instanceof StudioTransportError && [401, 403].includes(e.status)) {
+      accessLost();
+      return;
+    }
+    notice.textContent = translator.t(
+      e instanceof StudioTransportError && e.status === 409 ? "publish.conflict" : "home.error",
+    );
+  }
+  const loginTo = options.loginTo ?? "/create";
+  const views = workspaceView({
+    shell,
+    workspace,
+    left,
+    actions,
+    runtime,
+    tr,
+    templates,
+    compose: composerInput,
+    navigate,
+    loginTo,
+    ...(options.projectId ? { projectId: options.projectId } : {}),
+    onAccessLost: accessLost,
+    report,
+    start: (tpl) => {
+      engine(tpl.engine);
+      void run(() => runtime.startTemplate(tpl));
+    },
+  });
+  left.appendChild(titleInput);
+  left.appendChild(version);
+  chat.appendChild(views.gallery);
+  async function run(fn: () => Promise<unknown>) {
+    if (writing || disposed || !views.allow()) return false;
+    if (root.getAttribute("data-models-unavailable") === "1") {
+      notice.textContent = translator.t("model.unavailableTitle");
+      return false;
+    }
+    writing = true;
+    notice.textContent = "";
+    sendBtn.disabled = true;
+    try {
+      await fn();
+      return true;
+    } catch (error) {
+      report(error);
+      return false;
+    } finally {
+      writing = false;
+      render();
+    }
+  }
+  function repair(id: string, revision: number) {
+    const s = runtime.getSnapshot();
+    if (!session || !s.projectId || revision !== s.draftRevision || s.activeJob) {
+      notice.textContent = translator.t("publish.conflict");
+      return;
+    }
+    void run(async () => {
+      await session.transport.submitRepair(
+        s.projectId!,
+        revision,
+        id,
+        crypto.randomUUID(),
+        session.signal,
+        s.modelChoice,
+      );
+      problem.textContent = "";
+      await runtime.refreshWorkspace();
+    });
+  }
+  let previewEpoch = 0;
+  async function preview(rev: number) {
+    const record = runtime.getSnapshot().revisions[rev];
+    if (!record?.buildId) {
+      notice.textContent = translator.t("stage.noPair");
+      return;
+    }
+    const requested = ++previewEpoch;
+    views.play();
+    await stage.captureCover().catch(report);
+    if (disposed || requested !== previewEpoch || record.buildId === runtime.getSnapshot().activePreviewBuildId)
+      return;
+    if (!timeline.hasCapture(rev)) stage.captureOnReady(record.buildId);
+    await runtime.mountOrQueuePreview(record.buildId, rev, session?.signal, { forceSwap: true }).catch(report);
+  }
+  function select(op: "restore" | "keep", rev: number) {
+    const s = runtime.getSnapshot();
+    if (!session || !s.projectId || !s.draftRevision) return;
+    void run(async () => {
+      await session.transport.selectRevision(
+        s.projectId!,
+        op,
+        s.draftRevision!,
+        rev,
+        crypto.randomUUID(),
+        session.signal,
+      );
+      compareSlot.textContent = "";
+      await runtime.refreshWorkspace();
+    });
+  }
+  function compare(before?: number, after?: number) {
+    const s = runtime.getSnapshot(),
+      b = after ?? s.draftRevision,
+      a = before ?? (b ? s.revisions[b]?.parentRevision : null);
+    compareSlot.textContent = "";
+    if (!a || !b || !s.revisions[a]?.buildId || !s.revisions[b]?.buildId) {
+      compareSlot.textContent = translator.t("stage.noPair");
+    } else {
+      for (const rev of [a, b]) compareSlot.appendChild(button(doc, "v" + rev, () => preview(rev)));
+      compareSlot.appendChild(
+        button(doc, translator.t("compare.keepCandidate", { rev: b }), () => select("keep", b)),
+      );
+      compareSlot.appendChild(button(doc, translator.t("stage.restore", { rev: a }), () => select("restore", a)));
+      preview(a);
+    }
+    compareSlot.appendChild(
+      button(doc, "×", () => {
+        compareSlot.textContent = "";
+      }),
+    );
+  }
+  const stage = stageHost(
+    stageWrap,
+    runtime,
+    !!options.usePreviewMount,
+    tr,
+    compare,
+    report,
+    async (fault) => {
+      const checked = runtime.diagnostics.acceptRuntimeFault(fault);
+      if (!session || !checked) return;
+      problem.textContent = translator.t("stage.issue");
+      try {
+        const id = await session.transport.saveRuntimeFault(checked, session.signal);
+        if (disposed || runtime.getSnapshot().activePreview?.mount.identity.mountId !== fault.mountId) return;
+        problem.appendChild(node(doc, "small", "", translator.t("stage.cost")));
+        problem.appendChild(button(doc, translator.t("stage.fix"), () => repair(id, fault.revision), "vs-primary"));
+      } catch (e) {
+        report(e);
+      }
+    },
+    (rev, buildId, blob) => timeline.capture(rev, buildId, blob),
+  );
+  const timeline = messageList(messages, stream, tr, {
+    preview,
+    restore: (rev) => select("restore", rev),
+    repair,
+    compare,
+    more: () => {
+      const s = runtime.getSnapshot(),
+        beforeMessageId = s.workspace?.messages.nextCursor;
+      if (s.projectId && beforeMessageId) void runtime.hydrate(s.projectId, { beforeMessageId }).catch(report);
+    },
+  });
+  const publish = publishFlow(shell, runtime, tr, stage.captureCover, repair, navigate);
+  const publishBtn = button(doc, "", publish.open, "vs-publish-btn", "publish-btn");
+  actions.appendChild(publishBtn);
+  let dirty = false,
+    saving = false,
+    composing = false,
+    editVersion = 0;
+  function beginTitle() {
+    if (!dirty) editVersion = runtime.getSnapshot().workspace?.project.metadataVersion ?? 0;
+    dirty = true;
+  }
+  titleInput.addEventListener("input", beginTitle);
+  titleInput.addEventListener("compositionstart", () => {
+    composing = true;
+    beginTitle();
+  });
+  titleInput.addEventListener("compositionend", () => {
+    composing = false;
+  });
+  async function commitTitle() {
+    if (saving || composing || !dirty) return;
+    const checked = validateEditableTitle(titleInput.value);
+    if (!checked.ok) {
+      notice.textContent = translator.t("home.invalid");
+      return;
+    }
+    saving = true;
+    notice.textContent = translator.t("home.saving");
+    try {
+      await runtime.saveTitle(checked.title, editVersion);
+      if (disposed) return;
+      dirty = titleInput.value.trim() !== checked.title;
+      if (!dirty) titleInput.value = checked.title;
+      editVersion = runtime.getSnapshot().workspace?.project.metadataVersion ?? 0;
+      notice.textContent = "";
+    } catch (e) {
+      if (e instanceof StudioTransportError && e.status === 409) {
+        await runtime.refreshWorkspace();
+        const s = runtime.getSnapshot();
+        editVersion = s.workspace?.project.metadataVersion ?? 0;
+        notice.textContent = translator.t("home.conflict", { title: s.title });
+      } else report(e);
+    } finally {
+      saving = false;
+    }
+  }
+  titleInput.addEventListener("blur", () => void commitTitle());
+  titleInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) void commitTitle();
+    if (e.key === "Escape") {
+      dirty = false;
+      titleInput.value = runtime.getSnapshot().title;
+      notice.textContent = "";
     }
   });
-
-  modelBtn.addEventListener("click", () => {
-    modelPopoverOpen = !modelPopoverOpen;
-    if (modelPopoverOpen) publishPopoverOpen = false;
-    render();
-  });
-
-  publishBtn.addEventListener("click", () => {
-    publishPopoverOpen = !publishPopoverOpen;
-    if (publishPopoverOpen) modelPopoverOpen = false;
-    render();
-  });
-
-  localeBtn.addEventListener("click", () => {
-    locale = locale === "en-US" ? "zh-CN" : "en-US";
-    translator = createCreateTranslator(locale, options.localeOverrides);
-    shell.setAttribute("data-locale", locale);
-    shell.setAttribute("lang", locale);
-    render();
-  });
-
-  playFeedLink.addEventListener("click", (ev) => {
-    if (options.onNavigate) {
-      ev.preventDefault();
-      options.onNavigate(playFeedHref);
+  async function handleSubmitPrompt() {
+    const prompt = composerInput.value.trim();
+    if (!prompt) return;
+    const success = await run(async () => {
+      const s = runtime.getSnapshot();
+      if (s.workspace?.activeJob?.stage === "waiting_decision" && session) {
+        await session.transport.answerDecision(
+          s.workspace.activeJob.jobId,
+          prompt,
+          crypto.randomUUID(),
+          session.signal,
+        );
+        return runtime.refreshWorkspace();
+      }
+      if (s.activeJob && ["queued", "running", "waiting"].includes(s.activeJob.status)) throw Error("Busy");
+      if (!s.projectId && s.remixForkStatus === "ready") await runtime.confirmRemixFork();
+      if (runtime.getSnapshot().projectId) return runtime.submitPrompt(prompt);
+      const tpl = templates.find((t) => t.templateId === options.templateId && t.engine === selectedEngine);
+      if (tpl) return runtime.startTemplate({ ...tpl, prompt });
+      return runtime.startBlank({ prompt, engine: selectedEngine });
+    });
+    if (success && composerInput.value.trim() === prompt) {
+      composerInput.value = "";
+      try {
+        win?.sessionStorage.removeItem("vg-draft:" + loginTo);
+      } catch {}
     }
+  }
+  composer.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void handleSubmitPrompt();
   });
-
-  logsToggleBtn.addEventListener("click", () => {
-    runtime.toggleTechnicalLogs();
-  });
-
   composerInput.addEventListener("compositionstart", () => {
     imeComposing = true;
   });
   composerInput.addEventListener("compositionend", () => {
     imeComposing = false;
   });
-
-  const handleSubmitPrompt = async () => {
-    const prompt = composerInput.value.trim();
-    if (!prompt) return;
-    composerInput.value = "";
-    const snap = runtime.getSnapshot();
-    if (!snap.projectId && snap.remixForkStatus === "ready") {
-      await runtime.confirmRemixFork();
-    }
-    if (!runtime.getSnapshot().projectId) {
-      await runtime.startBlank({ prompt, engine: selectedEngine });
-    } else {
-      await runtime.submitPrompt(prompt);
-    }
-  };
-
-  composer.addEventListener("submit", (ev) => {
-    ev.preventDefault();
-    void handleSubmitPrompt();
-  });
-  composerInput.addEventListener("keydown", (ev) => {
-    const keyEv = ev as KeyboardEvent;
+  composerInput.addEventListener("keydown", (e) => {
     if (
       shouldSubmitCreateComposerKeydown({
-        key: keyEv.key,
-        shiftKey: keyEv.shiftKey,
-        isComposing: keyEv.isComposing,
-        keyCode: keyEv.keyCode,
+        key: e.key,
+        shiftKey: e.shiftKey,
+        isComposing: e.isComposing,
+        keyCode: e.keyCode,
         imeComposing,
       })
     ) {
-      ev.preventDefault();
+      e.preventDefault();
       void handleSubmitPrompt();
     }
   });
+  function renderComparison(snap: StudioRuntimeSnapshot) {
+    // Paired before/after comparison panel
+    clearElement(compareSlot);
+    const cmp = snap.comparison;
+    if (cmp) {
+      const panel = createEl(doc, "div", {
+        class: "vs-compare-panel",
+        "data-testid": "comparison-panel",
+      });
+      const header = createEl(doc, "div", { class: "vs-compare-header" });
+      const titleWrap = createEl(doc, "div");
+      titleWrap.appendChild(createEl(doc, "strong", {}, translator.t("compare.title")));
+      const metaText =
+        cmp.evaluation.sharedSeed && cmp.evaluation.sharedActionId && cmp.evaluation.sharedViewport
+          ? translator.t("compare.meta", {
+              seed: cmp.evaluation.sharedSeed,
+              action: cmp.evaluation.sharedActionId,
+              width: cmp.evaluation.sharedViewport.width,
+              height: cmp.evaluation.sharedViewport.height,
+            })
+          : translator.t("compare.verdict.inconclusive");
+      titleWrap.appendChild(createEl(doc, "div", { class: "vs-meta-strip" }, metaText));
+      header.appendChild(titleWrap);
 
-  // Real user input priority listeners on stage + document visibility hook
-  const onStageUserInput = () => {
-    if (runtime.getSnapshot().activePreview) {
-      runtime.notifyUserInput();
-    }
-  };
-  stageFrameWrap.addEventListener("pointerdown", onStageUserInput);
-  stageFrameWrap.addEventListener("touchstart", onStageUserInput);
-  stageFrameWrap.addEventListener("keydown", onStageUserInput);
-
-  const onVisibilityChange = () => {
-    const hidden = Boolean((doc as unknown as { hidden?: boolean }).hidden);
-    runtime.setDocumentVisible(!hidden);
-  };
-  if (typeof doc.addEventListener === "function") {
-    doc.addEventListener("visibilitychange", onVisibilityChange);
-  }
-
-  function renderRevisionStrip(snap: StudioRuntimeSnapshot): void {
-    clearElement(revisionStrip);
-    const items: string[] = [];
-    if (snap.originalRevision !== null) {
-      items.push(translator.t("revision.original", { rev: snap.originalRevision }));
-    }
-    if (snap.draftRevision !== null && snap.draftRevision !== snap.originalRevision) {
-      items.push(translator.t("revision.draft", { rev: snap.draftRevision }));
-    }
-    if (snap.bestRevisionId !== null) {
-      items.push(translator.t("revision.best", { rev: snap.bestRevisionId }));
-    }
-    if (snap.activePreviewBuildId) {
-      items.push(translator.t("revision.preview", { build: snap.activePreviewBuildId }));
-    }
-    if (snap.publishedReleaseId) {
-      items.push(translator.t("revision.published", { release: snap.publishedReleaseId }));
-    }
-    if (items.length === 0) {
-      revisionStrip.appendChild(createEl(doc, "span", {}, translator.t("revision.unborn")));
-      return;
-    }
-    items.forEach((label, index) => {
-      revisionStrip.appendChild(
-        createEl(doc, "span", index > 0 ? { class: "vs-meta-dot" } : undefined, label),
+      const actionWrap = createEl(doc, "div", { class: "vs-remix-actions" });
+      const keepCandBtn = createEl(
+        doc,
+        "button",
+        {
+          class: "vs-btn vs-btn-primary",
+          type: "button",
+          "data-testid": "compare-keep-candidate-btn",
+        },
+        translator.t("compare.keepCandidate", { rev: cmp.candidate.revision }),
       );
-    });
+      keepCandBtn.addEventListener("click", () => {
+        void run(() => runtime.keepCandidate());
+      });
+      const keepBestBtn = createEl(
+        doc,
+        "button",
+        {
+          class: "vs-btn",
+          type: "button",
+          "data-testid": "compare-keep-best-btn",
+        },
+        translator.t("compare.keepBest", { rev: cmp.baseline.revision }),
+      );
+      keepBestBtn.addEventListener("click", () => {
+        void run(() => runtime.restoreBest());
+      });
+      actionWrap.appendChild(keepBestBtn);
+      actionWrap.appendChild(keepCandBtn);
+      header.appendChild(actionWrap);
+      panel.appendChild(header);
+
+      const verdictKey = `compare.verdict.${cmp.evaluation.verdict}` as const;
+      panel.appendChild(
+        createEl(
+          doc,
+          "div",
+          { class: "vs-meta-strip", "data-testid": "compare-verdict" },
+          translator.t(verdictKey),
+        ),
+      );
+
+      const grid = createEl(doc, "div", { class: "vs-compare-grid" });
+      for (const side of [cmp.baseline, cmp.candidate]) {
+        const col = createEl(doc, "div", {
+          class: "vs-compare-side",
+          "data-testid": `compare-side-${side.label}`,
+        });
+        col.appendChild(
+          createEl(
+            doc,
+            "strong",
+            {},
+            side.label === "baseline"
+              ? translator.t("compare.baseline", { rev: side.revision })
+              : translator.t("compare.candidate", { rev: side.revision }),
+          ),
+        );
+        col.appendChild(
+          createEl(
+            doc,
+            "span",
+            { class: "vs-template-desc" },
+            translator.t("compare.frameCount", { count: side.frames.length }),
+          ),
+        );
+        grid.appendChild(col);
+      }
+      panel.appendChild(grid);
+      compareSlot.appendChild(panel);
+    }
   }
 
   function renderModelPopover(snap: StudioRuntimeSnapshot): void {
     const described = describeModelChoice(snap.modelChoice);
-    modelBtn.textContent = `${described.title} · ${snap.modelChoice.effort}`;
+    const effortName = (value: string) => (locale === "zh-CN" ? (effortLabels[value] ?? value) : value);
+    modelBtn.textContent =
+      (snap.modelChoice.mode === "auto" ? translator.t("model.auto") : described.title) +
+      " · " +
+      effortName(snap.modelChoice.effort) +
+      "  ⌄";
     modelBtn.setAttribute("aria-expanded", String(modelPopoverOpen));
     if (!modelPopoverOpen) {
       modelPopover.setAttribute("hidden", "");
@@ -429,30 +628,47 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
         "data-testid": `model-option-${preset.id}`,
       });
       optBtn.appendChild(
-        createEl(
-          doc,
-          "strong",
-          {},
-          preset.label,
-        ),
+        createEl(doc, "strong", {}, preset.provider === "auto" ? translator.t("model.auto") : preset.label),
       );
       optBtn.disabled = !available;
-      optBtn.appendChild(createEl(doc, "span", { class: "vs-template-desc" },
-        available ? preset.summary : translator.t("model.unavailableTitle")));
+      optBtn.appendChild(
+        createEl(
+          doc,
+          "span",
+          { class: "vs-template-desc" },
+          available
+            ? locale === "zh-CN"
+              ? (providerLabels[preset.provider] ?? preset.summary)
+              : preset.summary
+            : translator.t("model.unavailableTitle"),
+        ),
+      );
       optBtn.addEventListener("click", () => {
         if (!available) return;
         if (!selected) runtime.setModelChoice(preset.choice);
         modelPopoverOpen = false;
-        render();
+        renderModelPopover(runtime.getSnapshot());
       });
       modelPopover.appendChild(optBtn);
     }
-    const row = createEl(doc, "div", { class: "vs-model-efforts", role: "group",
-      "aria-label": translator.t("model.effortLabel") });
+    const row = createEl(doc, "div", {
+      class: "vs-model-efforts",
+      role: "group",
+      "aria-label": translator.t("model.effortLabel"),
+    });
     for (const effort of efforts) {
       const choice = { ...snap.modelChoice, effort };
-      const button = createEl(doc, "button", { class: "vs-btn", type: "button",
-        "aria-pressed": String(effort === snap.modelChoice.effort), "data-testid": `model-effort-${effort}` }, effort);
+      const button = createEl(
+        doc,
+        "button",
+        {
+          class: "vs-btn",
+          type: "button",
+          "aria-pressed": String(effort === snap.modelChoice.effort),
+          "data-testid": `model-effort-${effort}`,
+        },
+        effortName(effort),
+      );
       button.disabled = !runtime.checkModelChoice(choice).ok;
       button.addEventListener("click", () => {
         if (button.disabled) return;
@@ -462,78 +678,18 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       row.appendChild(button);
     }
     modelPopover.appendChild(row);
-  }
-
-  function renderPublishPopover(snap: StudioRuntimeSnapshot): void {
-    publishBtn.textContent = snap.publishedReleaseId
-      ? translator.t("nav.published")
-      : translator.t("nav.publish");
-    publishBtn.setAttribute("aria-expanded", String(publishPopoverOpen));
-    if (!publishPopoverOpen) {
-      publishPopover.setAttribute("hidden", "");
-      return;
+    const rect = modelBtn.getBoundingClientRect?.();
+    if (rect && win) {
+      modelPopover.style.left =
+        Math.max(8, Math.min(rect.left, win.innerWidth - modelPopover.offsetWidth - 8)) + "px";
+      modelPopover.style.top =
+        Math.max(
+          56,
+          rect.top + modelPopover.offsetHeight + 56 < win.innerHeight
+            ? rect.bottom + 6
+            : rect.top - modelPopover.offsetHeight - 6,
+        ) + "px";
     }
-    publishPopover.removeAttribute("hidden");
-    clearElement(publishPopover);
-
-    publishPopover.appendChild(createEl(doc, "strong", {}, translator.t("publish.title")));
-    publishPopover.appendChild(
-      createEl(doc, "p", { class: "vs-entry-subhead" }, translator.t("publish.description")),
-    );
-
-    const bestRev = snap.bestRevisionId ?? snap.draftRevision ?? snap.originalRevision;
-    if (bestRev !== null) {
-      const publishActionBtn = createEl(
-        doc,
-        "button",
-        {
-          class: "vs-btn vs-btn-primary",
-          type: "button",
-          "data-testid": "publish-confirm-btn",
-        },
-        translator.t("publish.action", { rev: bestRev }),
-      );
-      publishActionBtn.addEventListener("click", () => {
-        void runtime.publishBest();
-      });
-      publishPopover.appendChild(publishActionBtn);
-    } else {
-      publishPopover.appendChild(
-        createEl(doc, "span", { class: "vs-template-desc" }, translator.t("publish.noRevision")),
-      );
-    }
-
-    if (snap.publishedShareUrl) {
-      const shareLink = createEl(
-        doc,
-        "a",
-        {
-          class: "vs-btn",
-          href: snap.publishedShareUrl,
-          "data-testid": "published-share-link",
-        },
-        `${translator.t("publish.shareLink")}: ${snap.publishedShareUrl}`,
-      );
-      publishPopover.appendChild(shareLink);
-    }
-
-    const feedBtn = createEl(
-      doc,
-      "a",
-      {
-        class: "vs-btn vs-btn-ghost",
-        href: playFeedHref,
-        "data-testid": "publish-enter-feed-link",
-      },
-      translator.t("publish.openFeed"),
-    );
-    feedBtn.addEventListener("click", (ev) => {
-      if (options.onNavigate) {
-        ev.preventDefault();
-        options.onNavigate(playFeedHref);
-      }
-    });
-    publishPopover.appendChild(feedBtn);
   }
 
   function renderRemixBanner(snap: StudioRuntimeSnapshot): void {
@@ -546,13 +702,13 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     const sourceLine = prov.attribution
       ? translator.t("remix.attribution", { title: prov.title, author: prov.attribution })
       : translator.t("remix.attributionAnonymous", { title: prov.title });
-    banner.appendChild(createEl(doc, "div", { class: "vs-remix-source", "data-testid": "remix-attribution" }, sourceLine));
+    banner.appendChild(
+      createEl(doc, "div", { class: "vs-remix-source", "data-testid": "remix-attribution" }, sourceLine),
+    );
 
     const actions = createEl(doc, "div", { class: "vs-remix-actions" });
     if (snap.remixForkStatus === "ready" || snap.remixForkStatus === "failed") {
-      banner.appendChild(
-        createEl(doc, "span", { class: "vs-template-desc" }, translator.t("remix.readOnlyHint")),
-      );
+      banner.appendChild(createEl(doc, "span", { class: "vs-template-desc" }, translator.t("remix.readOnlyHint")));
       const forkBtn = createEl(
         doc,
         "button",
@@ -564,17 +720,13 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
         translator.t("remix.startCopy"),
       );
       forkBtn.addEventListener("click", () => {
-        void runtime.confirmRemixFork();
+        void run(() => runtime.confirmRemixFork());
       });
       actions.appendChild(forkBtn);
     } else if (snap.remixForkStatus === "forking") {
-      banner.appendChild(
-        createEl(doc, "span", { class: "vs-template-desc" }, translator.t("remix.startingCopy")),
-      );
+      banner.appendChild(createEl(doc, "span", { class: "vs-template-desc" }, translator.t("remix.startingCopy")));
     } else if (snap.remixForkStatus === "forked") {
-      banner.appendChild(
-        createEl(doc, "span", { class: "vs-template-desc" }, translator.t("remix.forkedReady")),
-      );
+      banner.appendChild(createEl(doc, "span", { class: "vs-template-desc" }, translator.t("remix.forkedReady")));
       const starterBtn = createEl(
         doc,
         "button",
@@ -583,7 +735,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
           type: "button",
           "data-testid": "remix-starter-btn",
         },
-        `${translator.t("remix.tryStarter")}: ${prov.contextualPromptStarter}`,
+        translator.t("remix.tryStarter"),
       );
       starterBtn.addEventListener("click", () => {
         composerInput.value = prov.contextualPromptStarter;
@@ -591,9 +743,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       });
       actions.appendChild(starterBtn);
     } else if (snap.remixForkStatus === "unavailable") {
-      banner.appendChild(
-        createEl(doc, "span", { class: "vs-template-desc" }, translator.t("remix.unavailable")),
-      );
+      banner.appendChild(createEl(doc, "span", { class: "vs-template-desc" }, translator.t("remix.unavailable")));
     }
     if (actions.childNodes.length > 0) {
       banner.appendChild(actions);
@@ -601,396 +751,169 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     remixBannerSlot.appendChild(banner);
   }
 
-  function renderEntryHero(snap: StudioRuntimeSnapshot): void {
-    clearElement(entryHeroSlot);
-    if (snap.projectId || snap.messages.length > 0 || snap.remixProvenance) return;
-
-    const hero = createEl(doc, "div", { class: "vs-entry-hero", "data-testid": "entry-hero" });
-    hero.appendChild(createEl(doc, "h1", { class: "vs-entry-title" }, translator.t("entry.headline")));
-    hero.appendChild(createEl(doc, "p", { class: "vs-entry-subhead" }, translator.t("entry.subhead")));
-    hero.appendChild(
-      createEl(doc, "span", { class: "vs-remix-heading" }, translator.t("entry.templatesHeading")),
-    );
-
-    const grid = createEl(doc, "div", { class: "vs-template-grid", "data-testid": "template-grid" });
-    for (const tpl of templates) {
-      const tile = createEl(doc, "button", {
-        class: "vs-template-tile",
-        type: "button",
-        "data-testid": `template-card-${tpl.templateId}`,
-      });
-      const art = createEl(doc, "div", { class: "vs-template-art" });
-      art.style.background = tpl.gradient;
-      tile.appendChild(art);
-      tile.appendChild(createEl(doc, "span", { class: "vs-template-name" }, tpl.title));
-      tile.appendChild(createEl(doc, "span", { class: "vs-template-desc" }, tpl.description));
-      tile.addEventListener("click", () => {
-        selectedEngine = tpl.engine;
-        void runtime.startTemplate({
-          templateId: tpl.templateId,
-          templateVersion: tpl.templateVersion,
-          title: tpl.title,
-          engine: tpl.engine,
-        });
-      });
-      grid.appendChild(tile);
-    }
-    hero.appendChild(grid);
-    entryHeroSlot.appendChild(hero);
+  const question = node(doc, "p", "vs-question");
+  progress.appendChild(question);
+  let previous: StudioRuntimeSnapshot | undefined, oldLocale: StudioLocale | undefined;
+  function setLocale(next: StudioLocale) {
+    locale = next;
+    translator = createCreateTranslator(locale, options.localeOverrides);
+    render();
   }
-
-  function renderNotice(snap: StudioRuntimeSnapshot): void {
-    clearElement(noticeSlot);
-    if (!snap.notice) return;
-    noticeSlot.appendChild(
-      createEl(
-        doc,
-        "div",
-        {
-          class: "vs-notice",
-          "data-testid": "runtime-notice",
-          "data-kind": snap.notice.kind,
-          "data-code": snap.notice.code,
-        },
-        snap.notice.message,
-      ),
-    );
-  }
-
-  function renderMessages(snap: StudioRuntimeSnapshot): void {
-    clearElement(messagesSlot);
-    for (const msg of snap.messages) {
-      const cls =
-        msg.role === "user"
-          ? "vs-msg-user"
-          : msg.role === "assistant"
-            ? "vs-msg-assistant"
-            : "vs-msg-system";
-      messagesSlot.appendChild(
-        createEl(doc, "div", { class: cls, "data-role": msg.role, "data-testid": `msg-${msg.role}` }, msg.text),
-      );
-    }
-  }
-
-  function renderProgressAndUsage(snap: StudioRuntimeSnapshot): void {
-    clearElement(progressSlot);
-    const job = snap.activeJob;
-    const usageEntries = Object.entries(snap.usageByUnit);
-    if (!job && usageEntries.length === 0) return;
-
-    const row = createEl(doc, "div", { class: "vs-progress-row", "data-testid": "progress-row" });
-    const left = createEl(doc, "div", { class: "vs-meta-strip" });
-    if (job) {
-      const stageLabel = translator.t(progressLabel(job));
-      left.appendChild(createEl(doc, "span", { "data-testid": "progress-stage" }, stageLabel));
-    }
-    if (usageEntries.length > 0) {
-      const usageText = usageEntries
-        .map(([unit, amount]) => `${translator.formatNumber(amount)} ${unit}`)
-        .join(" · ");
-      left.appendChild(
-        createEl(
-          doc,
-          "span",
-          {
-            class: job ? "vs-meta-dot" : "",
-            "data-testid": "usage-readout",
-          },
-          `${translator.t("progress.usageLabel")}: ${usageText}`,
-        ),
-      );
-    }
-    row.appendChild(left);
-
-    if (job && (job.status === "queued" || job.status === "running" || job.status === "waiting")) {
-      const cancelBtn = createEl(
-        doc,
-        "button",
-        {
-          class: "vs-btn vs-btn-danger-ghost",
-          type: "button",
-          "data-testid": "cancel-job-btn",
-        },
-        translator.t("progress.cancel"),
-      );
-      cancelBtn.addEventListener("click", () => {
-        void runtime.cancelActiveJob();
-      });
-      row.appendChild(cancelBtn);
-    }
-    progressSlot.appendChild(row);
-  }
-
-  function renderTechnicalLogs(snap: StudioRuntimeSnapshot): void {
-    logsToggleBtn.textContent = snap.logsExpanded
-      ? translator.t("logs.toggleHide")
-      : translator.t("logs.toggleShow", { count: snap.technicalLogs.length });
-    logsToggleBtn.setAttribute("aria-expanded", String(snap.logsExpanded));
-
-    if (!snap.logsExpanded) {
-      logsPanel.setAttribute("hidden", "");
-    } else {
-      logsPanel.removeAttribute("hidden");
-    }
-
-    logsPanel.textContent =
-      snap.technicalLogs.length === 0
-        ? translator.t("logs.empty")
-        : snap.technicalLogs
-            .map((entry) => `[seq ${entry.seq}] ${entry.jobId} ${entry.stage} ${entry.status} — ${entry.detail}`)
-            .join("\n");
-  }
-
-  function renderEngineSwitcher(snap: StudioRuntimeSnapshot): void {
-    clearElement(engineSwitchSlot);
-    if (snap.projectId) return;
-    const btn2d = createEl(
-      doc,
-      "button",
-      {
-        class: "vs-btn",
-        type: "button",
-        "data-testid": "engine-2d-btn",
-        "aria-pressed": String(selectedEngine === "phaser-2d"),
-      },
-      translator.t("entry.engine2d"),
-    );
-    const btn3d = createEl(
-      doc,
-      "button",
-      {
-        class: "vs-btn",
-        type: "button",
-        "data-testid": "engine-3d-btn",
-        "aria-pressed": String(selectedEngine === "three-3d"),
-      },
-      translator.t("entry.engine3d"),
-    );
-    btn2d.addEventListener("click", () => {
-      selectedEngine = "phaser-2d";
-      render();
-    });
-    btn3d.addEventListener("click", () => {
-      selectedEngine = "three-3d";
-      render();
-    });
-    engineSwitchSlot.appendChild(btn2d);
-    engineSwitchSlot.appendChild(btn3d);
-  }
-
-  function renderStage(snap: StudioRuntimeSnapshot): void {
-    // Persistent iframe mount: NEVER reload src unless build/url changed.
-    if (snap.activePreview) {
-      stageEmpty.setAttribute("hidden", "");
-      stageIframe.removeAttribute("hidden");
-      const nextKey = `${snap.activePreview.build.buildId}:${snap.activePreview.url}`;
-      if (mountedIframeKey !== nextKey) {
-        mountedIframeKey = nextKey;
-        const preview = snap.activePreview;
-        if (options.usePreviewMount) {
-          const { mountId, generation } = preview.mount.identity;
-          const path = WEB_STUDIO_ROUTES.previewMountPrefix + encodeURIComponent(mountId) + "/" + generation;
-          // The portal mount contains no game code or capability. Set the private URL
-          // only on the nested, cross-origin frame after checking the grant's origin.
-          stageIframe.onload = () => {
-            if (disposed || mountedIframeKey !== nextKey) return;
-            const frame = stageIframe.contentDocument?.querySelector<HTMLIFrameElement>("iframe[data-preview-origin]");
-            if (frame?.getAttribute("data-preview-origin") === preview.origin) frame.src = preview.url;
-          };
-          stageIframe.setAttribute("src", path);
-        } else {
-          stageIframe.setAttribute("src", preview.url);
-        }
-        stageIframe.setAttribute("data-preview-origin", snap.activePreview.origin);
-        stageIframe.setAttribute("data-build-id", snap.activePreview.build.buildId);
-      }
-    } else {
-      mountedIframeKey = null;
-      stageIframe.onload = null;
-      stageIframe.setAttribute("hidden", "");
-      stageEmpty.removeAttribute("hidden");
-      clearElement(stageEmpty);
-      stageEmpty.appendChild(createEl(doc, "h2", {}, translator.t("stage.emptyTitle")));
-      stageEmpty.appendChild(createEl(doc, "p", {}, translator.t("stage.emptySubhead")));
-    }
-
-    // Pending candidate bar (non-intrusive when player is actively playing!)
-    clearElement(pendingBarSlot);
-    if (snap.pendingPreview) {
-      const pending = snap.pendingPreview;
-      const bar = createEl(doc, "div", {
-        class: "vs-glass-bar",
-        "data-testid": "pending-candidate-bar",
-      });
-      bar.appendChild(
-        createEl(doc, "span", {}, translator.t("stage.pendingReady", { rev: pending.revision })),
-      );
-      const switchBtn = createEl(
-        doc,
-        "button",
-        {
-          class: "vs-btn vs-btn-primary",
-          type: "button",
-          "data-testid": "pending-switch-btn",
-        },
-        translator.t("stage.switchNow", { rev: pending.revision }),
-      );
-      switchBtn.addEventListener("click", () => {
-        void runtime.applyPendingPreview();
-      });
-      bar.appendChild(switchBtn);
-      pendingBarSlot.appendChild(bar);
-    }
-
-    // Paired before/after comparison panel
-    clearElement(compareSlot);
-    const cmp = snap.comparison;
-    if (cmp) {
-      const panel = createEl(doc, "div", {
-        class: "vs-compare-panel",
-        "data-testid": "comparison-panel",
-      });
-      const header = createEl(doc, "div", { class: "vs-compare-header" });
-      const titleWrap = createEl(doc, "div");
-      titleWrap.appendChild(createEl(doc, "strong", {}, translator.t("compare.title")));
-      const metaText = cmp.evaluation.sharedSeed && cmp.evaluation.sharedActionId && cmp.evaluation.sharedViewport
-        ? translator.t("compare.meta", {
-            seed: cmp.evaluation.sharedSeed,
-            action: cmp.evaluation.sharedActionId,
-            width: cmp.evaluation.sharedViewport.width,
-            height: cmp.evaluation.sharedViewport.height,
-          })
-        : cmp.evaluation.reasons.join(" · ");
-      titleWrap.appendChild(createEl(doc, "div", { class: "vs-meta-strip" }, metaText));
-      header.appendChild(titleWrap);
-
-      const actionWrap = createEl(doc, "div", { class: "vs-remix-actions" });
-      const keepCandBtn = createEl(
-        doc,
-        "button",
-        {
-          class: "vs-btn vs-btn-primary",
-          type: "button",
-          "data-testid": "compare-keep-candidate-btn",
-        },
-        translator.t("compare.keepCandidate", { rev: cmp.candidate.revision }),
-      );
-      keepCandBtn.addEventListener("click", () => {
-        void runtime.keepCandidate();
-      });
-      const keepBestBtn = createEl(
-        doc,
-        "button",
-        {
-          class: "vs-btn",
-          type: "button",
-          "data-testid": "compare-keep-best-btn",
-        },
-        translator.t("compare.keepBest", { rev: cmp.baseline.revision }),
-      );
-      keepBestBtn.addEventListener("click", () => {
-        void runtime.restoreBest();
-      });
-      actionWrap.appendChild(keepBestBtn);
-      actionWrap.appendChild(keepCandBtn);
-      header.appendChild(actionWrap);
-      panel.appendChild(header);
-
-      const verdictKey = `compare.verdict.${cmp.evaluation.verdict}` as const;
-      panel.appendChild(
-        createEl(doc, "div", { class: "vs-meta-strip", "data-testid": "compare-verdict" }, translator.t(verdictKey)),
-      );
-
-      const grid = createEl(doc, "div", { class: "vs-compare-grid" });
-      for (const side of [cmp.baseline, cmp.candidate]) {
-        const col = createEl(doc, "div", {
-          class: "vs-compare-side",
-          "data-testid": `compare-side-${side.label}`,
-        });
-        col.appendChild(
-          createEl(
-            doc,
-            "strong",
-            {},
-            side.label === "baseline"
-              ? translator.t("compare.baseline", { rev: side.revision })
-              : translator.t("compare.candidate", { rev: side.revision }),
-          ),
-        );
-        col.appendChild(
-          createEl(
-            doc,
-            "span",
-            { class: "vs-template-desc" },
-            `Frames: ${side.frames.map((f) => f.phase).join(" -> ") || "none"}`,
-          ),
-        );
-        grid.appendChild(col);
-      }
-      panel.appendChild(grid);
-      compareSlot.appendChild(panel);
-    }
-  }
-
-  function render(): void {
+  function render() {
     if (disposed) return;
-    const snap = runtime.getSnapshot();
-    if (titleInput.value !== snap.title) {
-      titleInput.value = snap.title;
+    const s = runtime.getSnapshot(),
+      prev = previous,
+      changed = oldLocale !== locale;
+    previous = s;
+    oldLocale = locale;
+    const { t } = translator;
+    const project = !!(s.projectId || options.projectId);
+    if (s.notice?.code === "ACCESS_LOST") {
+      accessLost();
+      return;
     }
-    titleInput.setAttribute("placeholder", translator.t("title.placeholder"));
-    localeBtn.textContent = locale === "en-US" ? "EN / ZH" : "ZH / EN";
-    localeBtn.setAttribute("aria-label", translator.t("nav.localeSwitch"));
-    playFeedLink.textContent = translator.t("nav.playFeed");
-    composerInput.setAttribute("placeholder", translator.t("composer.placeholder"));
-    const busy = Boolean(
-      snap.activeJob && (snap.activeJob.status === "queued" || snap.activeJob.status === "running"),
-    );
-    sendBtn.textContent = busy
-      ? translator.t("composer.sending")
-      : snap.projectId
-        ? translator.t("composer.send")
-        : translator.t("entry.startButton");
-    sendBtn.disabled = busy;
-
-    renderRevisionStrip(snap);
-    renderModelPopover(snap);
-    renderPublishPopover(snap);
-    renderRemixBanner(snap);
-    renderEntryHero(snap);
-    renderNotice(snap);
-    renderMessages(snap);
-    renderProgressAndUsage(snap);
-    renderTechnicalLogs(snap);
-    renderEngineSwitcher(snap);
-    renderStage(snap);
-  }
-
-  const unsubscribe = runtime.subscribe(() => render());
-  render();
-
-  return {
-    runtime,
-    getLocale: () => locale,
-    setLocale(nextLocale: StudioLocale) {
-      locale = nextLocale;
-      translator = createCreateTranslator(locale, options.localeOverrides);
-      shell.setAttribute("data-locale", locale);
+    if (s.notice && prev?.notice !== s.notice) {
+      notice.textContent = t("home.error");
+      notice.appendChild(
+        button(doc, t("home.recover"), () => {
+          runtime.clearNotice();
+          notice.textContent = "";
+          void runtime.refreshWorkspace();
+        }),
+      );
+    }
+    if (
+      s.workspace !== prev?.workspace &&
+      s.workspace &&
+      prev?.workspace &&
+      (s.workspace.project.updatedAt !== prev.workspace.project.updatedAt || (prev.activeJob && !s.activeJob))
+    ) {
+      void views.refresh();
+      win?.dispatchEvent(new Event("vg-refresh"));
+    }
+    if (prev?.projectId !== s.projectId && s.projectId && !options.projectId) options.onCreated?.(s.projectId);
+    if (changed || prev?.workspace !== s.workspace || prev?.projectId !== s.projectId) {
+      views.sync();
+      visible(headline, !project && !s.remixProvenance);
+      visible(engines, !project);
+      visible(titleInput, project);
+      visible(version, project);
+      visible(publishBtn, project);
+      titleInput.disabled = !!session && !s.workspace;
+      composerInput.setAttribute("placeholder", t(project ? "composer.placeholder" : "home.prompt"));
+      sendBtn.textContent = project ? "↑" : t("entry.startButton");
+      sendBtn.setAttribute("aria-label", t(project ? "composer.send" : "entry.startButton"));
+      publishBtn.textContent = t("nav.publish");
+    }
+    if (changed) {
       shell.setAttribute("lang", locale);
-      render();
-    },
-    render,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      stageIframe.onload = null;
-      unsubscribe();
-      stageFrameWrap.removeEventListener("pointerdown", onStageUserInput);
-      stageFrameWrap.removeEventListener("touchstart", onStageUserInput);
-      stageFrameWrap.removeEventListener("keydown", onStageUserInput);
-      if (typeof doc.removeEventListener === "function") {
-        doc.removeEventListener("visibilitychange", onVisibilityChange);
-      }
-    },
+      shell.setAttribute("data-locale", locale);
+      localeBtn.textContent = translator.t("nav.otherLanguage");
+      playFeedLink.textContent = t("nav.playFeed");
+      headline.textContent = t("entry.headline");
+      titleInput.setAttribute("aria-label", t("title.editHint"));
+      cancel.textContent = t("progress.cancel");
+      if (prev) views.translate();
+      stage.localize();
+      publish.update();
+    }
+    visible(titleInput, project || (writing && s.titleSource === "auto"));
+    if (!dirty && !composing && doc.activeElement !== titleInput && prev?.title !== s.title)
+      titleInput.value = s.title;
+    titleInput.placeholder = t("title.placeholder");
+    const current = s.activePreview?.revision ?? s.draftRevision;
+    if (
+      changed ||
+      prev?.activePreview !== s.activePreview ||
+      prev?.draftRevision !== s.draftRevision ||
+      prev?.engine !== s.engine
+    )
+      version.textContent = (current ? "v" + current + " · " : "") + (s.engine === "three-3d" ? "3D" : "2D");
+    if (changed || prev?.modelChoice !== s.modelChoice) renderModelPopover(s);
+    if (changed || prev?.remixForkStatus !== s.remixForkStatus || prev?.remixProvenance !== s.remixProvenance)
+      renderRemixBanner(s);
+    if (changed || prev?.messages !== s.messages) timeline.update(s);
+    const job = s.activeJob;
+    const busy = !!job && ["queued", "running", "waiting"].includes(job.status);
+    sendBtn.disabled =
+      writing || (busy && job?.stage !== "waiting_decision") || (!!options.projectId && !s.projectId);
+    if (
+      changed ||
+      prev?.activeJob?.stage !== job?.stage ||
+      prev?.activeJob?.status !== job?.status ||
+      prev?.activeJob?.streamMode !== job?.streamMode ||
+      prev?.workspace !== s.workspace
+    ) {
+      stageLabel.textContent = job ? t(progressLabel(job)) : "";
+      visible(cancel, busy);
+      question.textContent = s.workspace?.activeJob?.question ?? "";
+    }
+    if (changed || prev?.usageByUnit !== s.usageByUnit) {
+      usage.textContent = Object.entries(s.usageByUnit)
+        .map(
+          ([k, v]) =>
+            translator.formatNumber(v) + " " + (locale === "zh-CN" ? (usageLabels[k] ?? t("progress.usageLabel")) : k),
+        )
+        .join(" · ");
+    }
+    if (changed || prev?.technicalLogs !== s.technicalLogs || prev?.logsExpanded !== s.logsExpanded) {
+      visible(logsToggleBtn, s.technicalLogs.length > 0);
+      logsToggleBtn.textContent = s.logsExpanded
+        ? t("logs.toggleHide")
+        : t("logs.toggleShow", { count: s.technicalLogs.length });
+      logsToggleBtn.setAttribute("aria-expanded", String(s.logsExpanded));
+      visible(logsPanel, s.logsExpanded);
+      if (s.logsExpanded)
+        logsPanel.textContent =
+          s.technicalLogs.map((l) => "[seq " + l.seq + "] " + l.jobId + " " + l.detail).join("\n") ||
+          t("logs.empty");
+    }
+    if (changed || prev?.activePreview !== s.activePreview || prev?.pendingPreview !== s.pendingPreview) {
+      if (prev?.activePreview !== s.activePreview) problem.textContent = "";
+      stage.update(s);
+    }
+    if (s.comparison !== prev?.comparison || (changed && s.comparison)) renderComparison(s);
+  }
+  const onVisibility = () => {
+    runtime.setDocumentVisible(!doc.hidden);
+    if (!doc.hidden && session) {
+      void runtime.refreshWorkspace();
+      void views.refresh();
+    }
   };
+  const onLanguage = (e: Event) => setLocale((e as CustomEvent).detail);
+  const dismiss = (e: Event) => {
+    if (
+      modelPopoverOpen &&
+      (e.type === "keydown"
+        ? (e as KeyboardEvent).key === "Escape"
+        : e.target !== modelBtn && !modelPopover.contains(e.target as Node))
+    ) {
+      modelPopoverOpen = false;
+      visible(modelPopover, false);
+      modelBtn.setAttribute("aria-expanded", "false");
+    }
+  };
+  doc.addEventListener("visibilitychange", onVisibility);
+  doc.addEventListener("click", dismiss);
+  doc.addEventListener("keydown", dismiss);
+  win?.addEventListener("vg-locale", onLanguage);
+  const unsubscribe = runtime.subscribe(render);
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    unsubscribe();
+    views.dispose();
+    stage.dispose();
+    timeline.dispose();
+    publish.dispose();
+    win?.removeEventListener("vg-locale", onLanguage);
+    doc.removeEventListener("visibilitychange", onVisibility);
+    doc.removeEventListener("click", dismiss);
+    doc.removeEventListener("keydown", dismiss);
+    for (const el of [left, actions, shell]) el.parentNode?.removeChild(el);
+    runtime.dispose();
+  }
+  render();
+  return { runtime, getLocale: () => locale, setLocale, render, dispose };
 }

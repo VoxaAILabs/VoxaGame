@@ -1,5 +1,5 @@
 import {
-  StudioProjectSchema, StudioRevisionSchema, StudioJobSchema, type StudioErrorCode,
+  StudioProjectSchema, StudioRevisionSchema, StudioJobSchema, type StudioErrorCode, type WorkspaceError, type WorkspaceAdapters,
   type StudioJob, type StudioProject, type StudioEvent,
 } from "@pressmake/cloud-contract";
 import type { FeatureServices } from "../feature-routes.js";
@@ -10,10 +10,12 @@ import { sha256Hex } from "../auth/pkce.js";
 export interface StudioContext extends Pick<FeatureServices, "repository" | "objects" | "now"> {
   // Supplied by authenticated Worker code, never taken from a command body.
   readonly ownerId: string;
+  readonly adapters?: WorkspaceAdapters<StudioContext>;
 }
 
 export class StudioError extends Error {
-  constructor(readonly code: StudioErrorCode, readonly status = 409) {
+  constructor(readonly code: StudioErrorCode, readonly status = 409,
+    readonly details: Partial<Pick<WorkspaceError, "action" | "jobId" | "diagnosticId" | "check">> = {}) {
     super(code);
   }
 }
@@ -47,27 +49,45 @@ export function sql(ctx: StudioContext, query: string, ...params: unknown[]) {
 // CASE is lazy. The overflow aborts the transaction if a conditional write
 // missed its target. Inspecting D1 metadata after batch() would be too late.
 export async function atomic(ctx: StudioContext, code: StudioErrorCode, ...writes: D1PreparedStatement[]) {
+  return conditionalBatch(ctx, code, writes);
+}
+
+export async function conditionalBatch(ctx: StudioContext, code: StudioErrorCode,
+  singles: D1PreparedStatement[], many: D1PreparedStatement[] = []) {
   try {
-    const result = await ctx.repository.batch(writes.flatMap(write =>
-      [write, ctx.repository.prepare("SELECT CASE WHEN changes() <> 1 THEN abs(-9223372036854775808) END AS asserted")]));
-    if (result.length !== writes.length * 2 || result.some(r => !r.success)) throw new Error("Studio batch failed");
+    const statements = singles.flatMap(write =>
+      [write, ctx.repository.prepare("SELECT CASE WHEN changes() <> 1 THEN abs(-9223372036854775808) END AS asserted")]);
+    const result = await ctx.repository.batch([...statements, ...many]);
+    if (result.length !== statements.length + many.length || result.some(r => !r.success)) throw new Error("Studio batch failed");
   } catch (error) {
-    if (/integer overflow|UNIQUE constraint failed|Duplicate operation binding|append-only/i.test(String(error))) {
+    if (/integer overflow|UNIQUE constraint failed|Duplicate operation binding|append-only|Archived studio project/i.test(String(error))) {
       throw new StudioError(code, code === "REMIX_REVOKED" ? 410 : 409);
     }
     throw error;
   }
 }
 
+// Keep the original wire shape throughout the additive workspace migration.
+export const projectColumns = `project_id,owner_id,engine,current_revision,best_revision,revision_count,
+  writer_job_id,generation,source_release_id,source_manifest_digest,source_license_version,created_at,updated_at`;
+
 export function projectRow(row: Record<string, unknown>): StudioProject {
-  const {sourceReleaseId, sourceManifestDigest, sourceLicenseVersion, ...fields} = record(row);
-  return StudioProjectSchema.parse({ ...fields, source: sourceReleaseId === null ? null : {
+  const {sourceReleaseId, sourceManifestDigest, sourceLicenseVersion, projectId, ownerId, engine,
+    currentRevision, bestRevision, revisionCount, writerJobId, generation, createdAt, updatedAt} = record(row);
+  return StudioProjectSchema.parse({ projectId, ownerId, engine, currentRevision, bestRevision, revisionCount,
+    writerJobId, generation, createdAt, updatedAt, source: sourceReleaseId === null ? null : {
     releaseId: sourceReleaseId, manifestDigest: sourceManifestDigest, licenseVersion: sourceLicenseVersion,
   } });
 }
 
+// v1 reads also run during the interval between the compatibility release and 0008.
+export async function archiveFilter(ctx: StudioContext) {
+  const installed = await sql(ctx, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio_messages'").first();
+  return installed ? " AND archived_at IS NULL" : "";
+}
+
 export async function project(ctx: StudioContext, projectId: string) {
-  const row = await sql(ctx, "SELECT * FROM studio_projects WHERE owner_id=? AND project_id=?",
+  const row = await sql(ctx, `SELECT ${projectColumns} FROM studio_projects WHERE owner_id=? AND project_id=?` + await archiveFilter(ctx),
     ctx.ownerId, projectId).first();
   requireStudio(row, "PROJECT_FORBIDDEN", 404);
   return projectRow(row);
@@ -75,13 +95,14 @@ export async function project(ctx: StudioContext, projectId: string) {
 
 export async function revision(ctx: StudioContext, projectId: string, number: number) {
   const row = await sql(ctx, `SELECT r.* FROM studio_revisions r JOIN studio_projects p USING(project_id)
-    WHERE p.owner_id=? AND r.project_id=? AND r.revision=?`, ctx.ownerId, projectId, number).first();
+    WHERE p.archived_at IS NULL AND p.owner_id=? AND r.project_id=? AND r.revision=?`, ctx.ownerId, projectId, number).first();
   requireStudio(row, "PROJECT_FORBIDDEN", 404);
   return StudioRevisionSchema.parse(record(row));
 }
 
 export async function job(ctx: StudioContext, jobId: string): Promise<StudioJob> {
-  const row = await sql(ctx, "SELECT * FROM studio_jobs WHERE job_id=? AND user_id=?", jobId, ctx.ownerId).first();
+  const row = await sql(ctx, `SELECT j.* FROM studio_jobs j JOIN studio_projects p USING(project_id)
+    WHERE j.job_id=? AND j.user_id=? AND p.archived_at IS NULL`, jobId, ctx.ownerId).first();
   requireStudio(row, "PROJECT_FORBIDDEN", 404);
   return StudioJobSchema.parse(record(row));
 }
@@ -94,6 +115,7 @@ export async function command(ctx: StudioContext, commandId: string, payload: un
       ctx.ownerId, id(commandId)).first();
     if (!row) return null;
     const existing = StudioJobSchema.parse(record(row));
+    await project(ctx, existing.projectId);
     requireStudio(existing.payloadDigest === hash, "COMMAND_CONFLICT", 409);
     return existing;
   }

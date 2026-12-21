@@ -1,3 +1,4 @@
+import { createCreateTranslator } from "../../src/create/i18n.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   StudioBuildSchema,
@@ -603,5 +604,19 @@ it("disables unconfigured models, filters Auto and sends the exact selected mode
   expect(mocks.start).toHaveBeenCalledWith(expect.objectContaining({
     modelChoice: { mode: "auto", allowedProviders: providers, effort: "xhigh" },
   }), expect.any(AbortSignal));
+  handle.dispose();
+});
+
+it("keeps the Chinese gallery and composer on a single home surface without mounting a game",async()=>{
+  const env=createMockDomEnvironment();
+  const {transport,mocks}=createMockUiTransport();
+  let handle!:CreateWorkbenchHandle;
+  await openCreate(env.asRoot,new URL("https://play.bigsmart.cc/create?lang=zh"),{transport,onMounted:h=>{handle=h}});
+  const { t } = createCreateTranslator("zh-CN");
+  expect(env.root.textContent).toContain(t("entry.headline"));
+  expect(env.root.textContent).toContain(t("entry.templatesHeading"));
+  expect(env.root.querySelectorAll(".vs-tile")).toHaveLength(6);
+  expect(env.root.querySelector("iframe")).toBeNull();
+  expect(mocks.start).not.toHaveBeenCalled();
   handle.dispose();
 });

@@ -42,6 +42,10 @@ export interface Checkpoint {
   step: number;
   malformedTurns?: number;
   repeatedReads?: number;
+  repairCycles?: number;
+  repairTextTurns?: number;
+  failedManifest?: string;
+  lastDiagnosticHash?: string;
   manifest: SourceManifest;
   history: { tool: string; result: unknown; turn?: number; path?: string; offset?: number; query?: string }[];
   decisions: string[];
