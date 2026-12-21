@@ -11,6 +11,7 @@ import {
 } from "./policy.js";
 
 export * from "./policy.js";
+export { flagshipDigests } from "./plans.js";
 
 // Chromium's partial tile raster can round antialiased HUD edges differently
 // after an iframe is revealed. Rasterize whole tiles for exact pixel evidence.

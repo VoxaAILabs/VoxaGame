@@ -565,6 +565,8 @@ html[lang="en"] .eyebrow {
 #hint:empty { display: none; }
 
 .item-slot {
+  /* Keep the translucent slot and its shadow on a stable layer across iframe hides. */
+  will-change: transform;
   display: inline-flex;
   align-items: center;
   gap: 10px;

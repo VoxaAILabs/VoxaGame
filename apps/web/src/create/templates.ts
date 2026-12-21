@@ -67,7 +67,7 @@ export const OFFICIAL_STUDIO_TEMPLATES: readonly OfficialStudioTemplate[] = Obje
   },
   {
     templateId: "toy-warehouse-night-race",
-    templateVersion: "wave-c2-v1",
+    templateVersion: "wave-c2-v2",
     title: "Toy Warehouse Night Race",
     engine: "three-3d",
     description: "Miniature 3D arcade kart racing across glowing warehouse aisles.",

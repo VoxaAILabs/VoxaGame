@@ -4,17 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Phaser2DEngineAdapter } from "@pressmake/engine-phaser-2d";
 import { Three3DEngineAdapter } from "@pressmake/engine-three-3d";
-import { checkPolicies, collectVoxaPlayEvidence, voxaPlayChromiumArgs } from "@pressmake/playtest/voxa-play";
+import { flagshipDigests, checkPolicies, collectVoxaPlayEvidence, voxaPlayChromiumArgs } from "@pressmake/playtest/voxa-play";
 import { findStudioTemplate, WEB_FLAGSHIP_TEMPLATES } from "@pressmake/protocol";
 import { PlayDeclarationsSchema } from "@pressmake/protocol/play";
 import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
 
-// Run with VOXA_CHECK_FLAGSHIPS=1 after building the workspace dependencies.
+// Always compile and verify every pin. VOXA_CHECK_FLAGSHIPS=1 also exercises both browser profiles.
 // These local measurements never mint a receipt or claim Linux sandbox evidence.
 for (const id of WEB_FLAGSHIP_TEMPLATES) {
-  it.runIf(process.env.VOXA_CHECK_FLAGSHIPS === "1")(
-    "measures both sealed feed profiles for " + id,
+  it(
+    "pins the compiled artifact to the reviewed plan for " + id,
     async () => {
       const dir = await mkdtemp(join(tmpdir(), "voxa-flagship-"));
       const adapter =
@@ -35,6 +35,9 @@ for (const id of WEB_FLAGSHIP_TEMPLATES) {
         expect(result.validation.issues).toEqual([]);
         const artifact = result.artifact!;
         const { manifest, budget } = result.playManifestPackage!;
+        expect(artifact.artifactDigestHex).toBe(flagshipDigests[id]);
+        expect(manifest.artifactDigest).toBe(flagshipDigests[id]);
+        if (process.env.VOXA_CHECK_FLAGSHIPS !== "1") return;
         const declarations = PlayDeclarationsSchema.strip().parse(manifest);
         const count = id === "pixel-dash" && process.env.VOXA_CHECK_PAUSE_STABILITY === "1" ? 10 : 1;
         for (const policy of ["feed_portrait", "feed_desktop"] as const) {
