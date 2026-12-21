@@ -35,6 +35,7 @@ import {
   commit,
   heartbeat,
   jobTarget,
+  publishedTarget,
   leaseArgs,
   leasedJob,
   restoreInputs,
@@ -56,7 +57,7 @@ import { draftDiff } from "./messages.js";
 import { ChecksSchema, DiagnosticSchema } from "./wire.js";
 import { build, buildFileKey, sealBuild, sealedPlay } from "./builds.js";
 import { reviewAction, reviewInput } from "./review.js";
-import { claimRenewal, readRenewalArtifact, completeRenewal } from "../play/renewal.js";
+import { claimRenewal, readRenewalArtifact, completeRenewal, renewalDue } from "../play/renewal.js";
 import { recordReceipt } from "./receipts.js";
 
 type Body = Record<string, unknown>;
@@ -302,7 +303,12 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
     if (action === "readRenewalArtifact") return readRenewalArtifact(req, env, body);
     if (action === "completeRenewal") return completeRenewal(req, env, body);
   }
-  if (action === "claim") return pull(req);
+  if (action === "claim") {
+    const work = await pull(req);
+    if (!work && body.includeRenewal === true && req.config.playFeedEnabled && await renewalDue(req, env))
+      return {renewalDue: true};
+    return work;
+  }
   if (action === "reconcile") return reconcileProvider(req, body);
   const input = object(body.lease);
   const lease = { jobId: id(input.jobId), generation: Number(input.generation), leaseOwner: id(input.leaseOwner) };
@@ -318,7 +324,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
     return reviewAction(ctx, lease, j, action, body);
   }
   const target = await jobTarget(ctx, j);
-  if (target) requireStudio(["read", "heartbeat", "challenge", "receipt", "complete"].includes(action),
+  if (target || j.kind === "publish") requireStudio(["read", "heartbeat", "challenge", "receipt", "complete", "published"].includes(action),
     "PROJECT_FORBIDDEN", 403);
   if (action === "read" || action === "build" || (target && action !== "complete" && action !== "heartbeat")) {
     const current = await project(ctx, j.projectId);
@@ -330,6 +336,7 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
     case "author":
       return author(ctx, lease, j, body);
     case "read": {
+      requireStudio(j.kind !== "publish" || target, "CHECK_REQUIRED", 403);
       const hash = String(body.digest);
       if (target) {
         const {play} = await resolveTarget(ctx, j, target);
@@ -429,21 +436,14 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
     }
     case "published": {
       requireStudio(j.kind === "publish");
-      const row = await sql(
-        ctx,
-        `SELECT b.build_id,r.release_id,r.studio_check_id FROM studio_builds b
-        JOIN releases r ON r.studio_build_id=b.build_id AND r.author_id=?
-        WHERE b.project_id=? AND b.revision=? AND r.status='active' AND r.assets_purged=0
-        ORDER BY r.published_at DESC LIMIT 1`,
-        ctx.ownerId,
-        j.projectId,
-        j.baseRevision,
-      ).first();
+      const row = await publishedTarget(ctx, j);
+      requireStudio(!row || !body.buildId || body.buildId === row.build_id, "CHECK_REQUIRED", 403);
       return commit(
         ctx,
         lease,
         row
-          ? { buildId: id(row.build_id), publishedReleaseId: id(row.release_id), checkId: id(row.studio_check_id) }
+          ? { buildId: id(row.build_id), publishedReleaseId: id(row.release_id), checkId: id(row.studio_check_id),
+              ...(body.checks !== undefined ? {checks: parse(ChecksSchema, body.checks)} : {}) }
           : { errorCode: "CHECK_REQUIRED" },
       );
     }

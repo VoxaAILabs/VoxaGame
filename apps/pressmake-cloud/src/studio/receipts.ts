@@ -83,7 +83,7 @@ export async function recordReceipt(
   const b = await build(ctx, c.buildId);
   const target = await jobTarget(ctx, j);
   requireStudio(
-    ["build", "check"].includes(j.kind) &&
+    (["build", "check"].includes(j.kind) || (j.kind === "publish" && !!target)) &&
       j.projectId === b.projectId &&
       (target ? target.targetRevision === b.revision && target.targetBuildId === b.buildId : j.baseRevision === b.revision) &&
       c.challengeDigest === (await sha256Hex(challenge)) &&

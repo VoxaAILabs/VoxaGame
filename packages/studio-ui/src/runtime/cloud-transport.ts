@@ -24,7 +24,7 @@ import {
 import { RuntimeFaultSchema, type RuntimeFault, type StudioModelChoice } from "@pressmake/protocol/studio";
 import type { WorkspaceCursor, CoverTarget } from "./workspace.js";
 import {
-  PlayManifestSchema,
+  RemixProvenanceSchema,
   PlayMountConfigSchema,
   StudioBuildSchema,
   StudioErrorCodeSchema,
@@ -34,7 +34,6 @@ import {
   StudioProjectSchema,
   StudioRevisionSchema,
   WEB_STUDIO_ROUTES,
-  type PlayManifest,
   type PlayMountConfig,
   type StudioBuild,
   type StudioErrorCode,
@@ -597,35 +596,18 @@ export function createCloudStudioTransport(options: CloudStudioTransportOptions 
 
     async fetchRemixProvenance(releaseId: string, signal: AbortSignal): Promise<RemixProvenanceInfo | null> {
       // Strictly read-only GET request: never mutates state or charges credits.
-      const raw = await requestJson(`${playApiPrefix}/releases/${encodeURIComponent(releaseId)}/manifest`, {
+      const raw = await requestJson(`${playApiPrefix}/releases/${encodeURIComponent(releaseId)}/remix`, {
         method: "GET",
         signal,
       });
-      const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
-      const manifestRaw = rec?.manifest ?? raw;
-      const parsed = PlayManifestSchema.safeParse(manifestRaw);
-      if (!parsed.success) return null;
-      const manifest: PlayManifest = parsed.data;
-      const manifestDigest =
-        typeof rec?.manifestDigest === "string" && /^[0-9a-f]{64}$/.test(rec.manifestDigest)
-          ? rec.manifestDigest
-          : await crypto.subtle
-              .digest("SHA-256", new TextEncoder().encode(JSON.stringify(manifestRaw)))
-              .then((value) => Array.from(new Uint8Array(value), (b) => b.toString(16).padStart(2, "0")).join(""));
-      const title =
-        typeof rec?.title === "string" && rec.title.trim()
-          ? rec.title.trim()
-          : (manifest.projectId ?? manifest.releaseId);
+      const parsed = RemixProvenanceSchema.safeParse(raw);
+      if (!parsed.success || parsed.data.releaseId !== releaseId) return null;
+      const { coreAction, attribution, sourceReleaseId, ...provenance } = parsed.data;
       return {
-        releaseId: manifest.releaseId,
-        title,
-        ...(manifest.remix.attribution ? { attribution: manifest.remix.attribution } : {}),
-        engine: manifest.engine,
-        expectedManifestDigest: manifestDigest,
-        allowed: manifest.remix.allowed,
-        editableSnapshot: manifest.remix.editableSnapshot,
-        ...(manifest.remix.sourceReleaseId ? { sourceReleaseId: manifest.remix.sourceReleaseId } : {}),
-        contextualPromptStarter: `Keep ${title}'s core ${manifest.experience.coreAction.toLowerCase()} loop and add a timed bonus challenge.`,
+        ...provenance,
+        ...(attribution ? { attribution } : {}),
+        ...(sourceReleaseId ? { sourceReleaseId } : {}),
+        contextualPromptStarter: `Keep ${provenance.title}'s core ${coreAction.toLowerCase()} loop and add a timed bonus challenge.`,
       };
     },
   };

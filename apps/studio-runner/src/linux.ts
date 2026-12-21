@@ -236,7 +236,7 @@ async function container(
   return observation;
 }
 
-type CheckRequest = Parameters<NonNullable<Runtime["check"]>>[0] & { profile?: CheckProfile };
+type CheckRequest = Parameters<NonNullable<Runtime["check"]>>[0];
 
 export function checkRoute(purpose: CheckRequest["purpose"], profile: CheckProfile =
   purpose === "boot" ? "desktop_pointer" : "touch_portrait") {
@@ -254,7 +254,7 @@ export function linuxWorkers(
   checkerIdentity: string,
   supervisorKey: string,
   receiptKey: string,
-): Pick<Runtime, "build"> & {
+): Pick<Runtime, "build" | "checker"> & {
   check(request: CheckRequest, signal: AbortSignal): ReturnType<NonNullable<Runtime["check"]>>;
 } {
   const supervisor = createPrivateKey(supervisorKey);
@@ -263,6 +263,7 @@ export function linuxWorkers(
   if (createPublicKey(receiptPrivateKey).equals(supervisorPublicKey)) throw Error("SEPARATE_KEYS_REQUIRED");
   const toolchainDigest = checkerImage.split("@sha256:")[1]!;
   return {
+    checker: { id: checkerIdentity, toolchain: toolchainDigest },
     async build(input, dir, signal) {
       signal.throwIfAborted();
       const plan = launchPlan("build", input.request);

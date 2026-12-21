@@ -94,8 +94,16 @@ export async function scheduleRenewals(ctx: FeatureServices, env: CheckerTrust) 
 const NO_WRITER = `NOT EXISTS (SELECT 1 FROM studio_jobs j
   JOIN users u ON u.id=j.user_id AND u.suspended_at IS NULL
   JOIN studio_projects s ON s.writer_job_id=j.job_id AND s.project_id=j.project_id
-  WHERE s.archived_at IS NULL AND j.cancelled_at IS NULL AND
-    ((j.status='queued' AND j.claimable_at<=?3) OR (j.status='running' AND j.lease_expires_at<=?3)))`;
+  WHERE s.archived_at IS NULL AND j.cancelled_at IS NULL AND j.status IN ('queued','running','waiting'))`;
+
+// A delayed media poll or a writer on another runner also owns priority.
+// Avoid polling R2 for the curated list on every idle writer claim.
+export async function renewalDue(req: FeatureServices, env: CheckerTrust) {
+  if (!configured(env)) return false;
+  return !!await req.repository.prepare(`SELECT 1 ${PUBLIC}
+    AND d.lease_owner IS NULL AND d.next_attempt_at<=?3 AND ${NO_WRITER} LIMIT 1`)
+    .bind(env.STUDIO_CHECKER_ID, env.STUDIO_POLICY_VERSION, req.now().toISOString()).first();
+}
 
 interface Target extends Due {
   author_id: string;

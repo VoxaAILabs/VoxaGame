@@ -72,7 +72,21 @@ export async function heartbeat(ctx: StudioContext, lease: StudioLease, progress
   return leasedJob(ctx, lease);
 }
 
+export function publishedTarget(ctx: StudioContext, j: StudioJob) {
+  return sql(ctx, `SELECT b.build_id,r.release_id,r.studio_check_id FROM studio_builds b
+      JOIN releases r ON r.studio_build_id=b.build_id AND r.author_id=? AND r.artifact_digest_hex=b.artifact_digest
+      WHERE b.project_id=? AND b.revision=? AND b.kind='formal' AND b.status='verified'
+        AND r.status='active' AND r.assets_purged=0 ORDER BY r.published_at DESC,r.release_id LIMIT 1`,
+      ctx.ownerId, j.projectId, j.baseRevision).first();
+}
+
 export async function jobTarget(ctx: StudioContext, j: StudioJob) {
+  // A legacy publish job acknowledges an existing managed release. Check its
+  // exact seal without compiling another build or changing its publication.
+  if (j.kind === "publish") {
+    const row = await publishedTarget(ctx, j);
+    return row ? {targetBuildId: id(row.build_id), targetRevision: j.baseRevision} : null;
+  }
   if (j.kind !== "check") return null;
   const cmd = await readJson(ctx, tenant(ctx) + "/cas/" + j.payloadDigest, j.payloadDigest) as {checkTarget?: unknown};
   return cmd.checkTarget ? parse(CheckTargetSchema, cmd.checkTarget) : null;

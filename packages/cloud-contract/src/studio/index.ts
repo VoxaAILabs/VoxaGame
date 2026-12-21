@@ -19,6 +19,13 @@ const count = z.number().int().safe().nonnegative();
 const positive = count.positive();
 const engine = z.enum(CLOUD_PHASE1_SUPPORTED_ENGINES);
 const version = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,159}$/);
+// Public attribution for the read-only remix landing page. The fork endpoint
+// independently revalidates the release and private snapshot authorization.
+export const RemixProvenanceSchema = z.object({
+  releaseId: PlayReleaseIdSchema, title: z.string().min(1), engine, expectedManifestDigest: digest,
+  allowed: z.boolean(), editableSnapshot: z.boolean(), coreAction: z.string().min(1),
+  attribution: z.string().optional(), sourceReleaseId: PlayReleaseIdSchema.optional(),
+}).strict();
 export const StudioErrorCodeSchema = z.enum([
   "STUDIO_DISABLED", "PROJECT_FORBIDDEN", "REVISION_CONFLICT", "STALE_LEASE",
   "COMMAND_CONFLICT", "OPERATION_CONFLICT", "CANCELLED", "INVALID_SOURCE", "LOCK_MISMATCH",

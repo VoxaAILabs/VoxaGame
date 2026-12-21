@@ -1,5 +1,9 @@
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
+  CompleteRenewalSchema,
+  PlayRenewalClaimSchema,
+  ReadRenewalArtifactSchema,
+  type PlayRenewalSupervisor,
   StudioCheckTargetSchema,
   type StudioCheckTarget,
   type CheckTarget,
@@ -73,7 +77,8 @@ export class ControlHttp {
       const code = StudioErrorCodeSchema.safeParse(payload?.error?.code);
       throw Error(code.success ? code.data : "CONTROL_" + response.status);
     }
-    if (["read", "mediaPart", "reviewFrame"].includes(action)) return new Uint8Array(await response.arrayBuffer()) as T;
+    if (["read", "mediaPart", "reviewFrame", "readRenewalArtifact"].includes(action))
+      return new Uint8Array(await response.arrayBuffer()) as T;
     const result = (await response.json()) as { ok: boolean; data: T };
     if (!result.ok) throw Error("CONTROL_UNAVAILABLE");
     return result.data;
@@ -89,6 +94,20 @@ export class ControlHttp {
   }
   claim(signal: AbortSignal) {
     return this.call<PulledJob | null>("claim", {}, signal);
+  }
+  claimNext(signal: AbortSignal) {
+    return this.call<PulledJob | {renewalDue: true} | null>("claim", {includeRenewal: true}, signal);
+  }
+  renewals(signal: AbortSignal): PlayRenewalSupervisor {
+    return {
+      claimRenewal: async () => PlayRenewalClaimSchema.nullable().parse(await this.call("claimRenewal", {}, signal)),
+      readRenewalArtifact: async input => {
+        const bytes = await this.call<Uint8Array>("readRenewalArtifact", ReadRenewalArtifactSchema.parse(input), signal);
+        if (sha256Hex(bytes) !== input.digest) throw Error("ARTIFACT_MISMATCH");
+        return bytes;
+      },
+      completeRenewal: input => this.call("completeRenewal", CompleteRenewalSchema.parse(input), signal),
+    };
   }
 }
 
@@ -114,7 +133,7 @@ export class HttpAuthorControl implements AuthorControl {
   }
   checkTarget() {
     const parsed = StudioCheckTargetSchema.safeParse(this.work.checkTarget);
-    if (this.work.job.kind !== "check" || !parsed.success) throw Error("CHECK_REQUIRED");
+    if (!["check", "publish"].includes(this.work.job.kind) || !parsed.success) throw Error("CHECK_REQUIRED");
     return parsed.data;
   }
   async claim(signal: AbortSignal): Promise<AuthorLease | null> {
