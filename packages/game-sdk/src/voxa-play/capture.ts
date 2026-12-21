@@ -474,13 +474,21 @@ export function createPrivateCoverCapture(
       copy.height = 720;
       const ctx = copy.getContext("2d", {alpha: false, willReadFrequently: true});
       if (!ctx) throw new Error();
-      const scale = Math.min(copy.width / canvas.width, copy.height / canvas.height);
+      // Fill the landscape frame. Keep portrait gameplay intact over a softened
+      // extension of this exact frame, without reading WebGL after the callback.
+      const portrait = canvas.width < canvas.height;
+      const scale = (portrait ? Math.min : Math.max)(copy.width / canvas.width, copy.height / canvas.height);
       const width = Math.round(canvas.width * scale), height = Math.round(canvas.height * scale);
       const x = Math.floor((copy.width - width) / 2), y = Math.floor((copy.height - height) / 2);
-      // Preserve the entire portrait playfield. Never ask the compositor for
-      // the live WebGL canvas again after returning from this render callback.
+      if (portrait) {
+        const crop = canvas.width * copy.height / copy.width;
+        ctx.filter = "blur(28px) brightness(.65)";
+        ctx.drawImage(canvas, 0, (canvas.height - crop) / 2, canvas.width, crop, -84, -84, 1448, 888);
+        ctx.filter = "none";
+      }
       ctx.drawImage(canvas, x, y, width, height);
-      const pixels = ctx.getImageData(x, y, width, height).data;
+      const pixels = ctx.getImageData(Math.max(0, x), Math.max(0, y),
+        Math.min(copy.width, width), Math.min(copy.height, height)).data;
       const stats = computePixelLumaStats(pixels);
       if (stats.nonBlackRatio < 0.01 || stats.meanLuma < 0.005 ||
           !pixels.some((v, index) => index % 4 !== 3 && v !== pixels[index % 4])) throw new Error();

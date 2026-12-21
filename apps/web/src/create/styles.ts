@@ -71,6 +71,12 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 .vs-engines{display:flex;background:var(--vs-hover);padding:3px;border-radius:10px}
 .vs-engines .vs-btn{width:44px;padding:6px;border-radius:7px;color:var(--vs-muted)}
 .vs-engines .vs-btn[aria-pressed=true],.vs-tabs [aria-pressed=true],.vs-model-efforts [aria-pressed=true]{background:var(--vs-highlight);color:var(--vs-text)}
+@media(prefers-color-scheme:light){
+  .vs-workspace[data-home=true] .vs-composer{background:#fff;box-shadow:0 3px 8px #151c2d08,0 12px 36px #151c2d0d}
+  .vs-workspace[data-home=true] .vs-composer:focus-within{box-shadow:0 0 0 1px #151c2d24,0 12px 36px #151c2d14}
+  .vs-engines{background:#eff0f3}
+  .vs-engines .vs-btn[aria-pressed=true]{background:#fff;box-shadow:0 1px 3px #151c2d1a,0 2px 6px #151c2d0a}
+}
 .vs-gallery{margin-top:clamp(50px,8vh,84px)}
 .vs-gallery h2{font-size:17px;font-weight:550;color:var(--vs-muted);margin-bottom:16px}
 .vs-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:32px 24px}
@@ -102,13 +108,15 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 .vs-problem:not(:empty),.vs-remix-banner{padding:16px 0}
 .vs-notice:not(:empty){color:var(--vs-muted);padding:12px 20px;text-align:center}
 .vs-stage{min-height:0;min-width:0;background:var(--vs-rail);color:#f4f4f6;position:relative;display:grid;place-items:center;overflow:hidden;isolation:isolate}
-.vs-stage-iframe{position:absolute;inset:0;width:100%;height:calc(100% - 68px - var(--vg-safe,0px));border:0;z-index:0}
+.vs-stage-iframe{position:absolute;inset:0;width:100%;height:calc(100% - 52px - var(--vg-safe,0px));border:0;z-index:0}
+.vs-stage .vs-stage-iframe:focus{outline:none}
+.vs-stage .vs-stage-iframe:focus-visible{outline:1px solid #ffffff42;outline-offset:-1px}
 .vs-dock,.vs-compare:not(:empty),.vs-hint:not(:empty),.vs-pending{position:absolute;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;bottom:calc(12px + var(--vg-safe,0px));padding:0 8px;background:#1c1e24ae;backdrop-filter:blur(24px) saturate(180%);box-shadow:inset 0 0 0 1px #ffffff26,0 4px 24px #0002;border-radius:24px;z-index:2;max-width:96%}
 .vs-dock button{font-size:13px;height:44px;padding:0 12px;color:#fffd}
 .vs-dock button:hover{color:#fff}
 .vs-compare:not(:empty),.vs-pending,.vs-hint:not(:empty){bottom:auto;top:24px;border-radius:14px;padding:8px 14px}
 .vs-hint:not(:empty){top:auto;bottom:92px}
-.vs-stage .vs-dock{background:rgba(52,54,62,.84)}
+.vs-stage .vs-dock{bottom:calc(8px + var(--vg-safe,0px));background:rgba(40,42,49,.8);box-shadow:inset 0 1px #ffffff20,0 4px 18px #0003}
 .vs-expanded{position:fixed;inset:0;z-index:80}
 .vs-empty{color:var(--vs-muted)}
 .vs-popover,.vs-dialog{background:var(--vs-glass);color:var(--vs-text);backdrop-filter:blur(24px) saturate(180%);box-shadow:inset 0 0 0 1px var(--vs-highlight),0 18px 60px #0004;border-radius:18px;border:0}
@@ -122,8 +130,19 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 .vs-dialog{padding:28px;width:min(420px,calc(100vw - 32px));max-height:90dvh}
 .vs-dialog::backdrop{background:#0007;backdrop-filter:blur(5px)}
 .vs-dialog p,.vs-share{display:block;margin:12px 0;color:var(--vs-muted);overflow-wrap:anywhere}
-.vs-dialog .vs-close{position:absolute;right:18px;top:14px;font-size:24px;color:var(--vs-muted)}
-.vs-publish img{width:100%;aspect-ratio:16/9;display:block;border-radius:10px}
+.vs-dialog h2{font-size:20px;line-height:1.3;padding-right:40px}
+.vs-dialog .vs-close{position:absolute;right:12px;top:16px;font-size:24px;line-height:1;width:44px;height:44px;color:var(--vs-muted);border-radius:50%}
+.vs-dialog .vs-close:hover{color:var(--vs-text);background:var(--vs-hover)}
+.vs-dialog .vs-btn{background:var(--vs-highlight)}
+.vs-dialog-actions,.vs-share-row{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-top:20px}
+.vs-dialog .vs-share-row{justify-content:space-between;margin:0 0 16px}
+.vs-dialog .vs-share{font-size:13px;line-height:1.5;color:var(--vs-text);user-select:all}
+.vs-dialog .vs-share:focus-visible,.vs-dialog .vs-share:hover{text-decoration:underline}
+.vs-share-row .vs-btn{flex:none;font-size:13px}
+.vs-dialog .vs-link-btn{color:var(--vs-text);min-height:40px;padding-inline:0;font-weight:500}
+.vs-dialog .vs-link-btn:hover{text-decoration:underline}
+.vs-dialog .vs-primary:focus-visible,.vs-dialog .vs-close:focus-visible{outline:2px solid var(--vs-muted)}
+.vs-publish img{width:100%;object-fit:cover;aspect-ratio:16/9;display:block;border-radius:10px}
 .vs-publish .vs-primary{width:100%;margin-top:12px}
 @media(max-width:1100px){
   .vs-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -144,7 +163,7 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 @media(max-width:700px){
   .vs-workspace[data-home=false]{display:flex;flex-direction:column}
   .vs-chat,.vs-stage{flex:1}
-  .vs-tabs{display:flex;justify-content:center;gap:4px;height:48px;flex:none;order:-1}
+  .vs-tabs{display:flex;justify-content:center;gap:4px;height:44px;flex:none;order:-1}
   .vs-tabs .vs-btn{font-size:13px;padding:7px 13px}
   .vs-actions .vs-history-btn{display:none}
   .vs-shell[data-tab=chat] .vs-stage,.vs-shell[data-tab=play] .vs-chat{display:none}
@@ -163,7 +182,11 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
   .vs-tile strong{font-size:14px}
   .vs-tile small{font-size:12px}
   .vs-art{border-radius:10px}
-  .vs-dock button{padding-inline:6px;font-size:12px}
+  .vs-stage .vs-dock{bottom:calc(4px + var(--vg-safe,0px));padding-inline:4px;flex-wrap:nowrap}
+  .vs-dock button{padding-inline:8px;font-size:12px;min-width:44px;white-space:nowrap}
+  .vs-dialog{padding:24px 20px}
+  .vs-dialog .vs-close{top:14px;right:8px}
+  .vs-dialog .vs-btn,.vs-dialog .vs-primary{min-height:44px}
 
   .vs-actions .vs-publish-btn{padding:6px 8px;font-size:12px}
   .vs-left:has(input:not([hidden])) .vs-toggle{display:none}
@@ -172,9 +195,18 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
   .vs-left .vs-title-input:focus{position:fixed;inset:4px 8px auto;background:var(--vs-rail);border-radius:8px;z-index:50;max-width:none;width:calc(100vw - 16px)!important;padding:10px 16px;font-size:16px}
   .vs-stream{padding:14px 18px}
 }
+@media(max-width:640px){
+  .vg-nav[data-compact] .vs-left{flex:1;gap:4px}
+  .vg-nav[data-compact] .vs-left .vs-toggle{display:grid;width:44px}
+  .vg-nav[data-compact] .vs-toggle:before{width:18px;height:14px;box-shadow:none;border-radius:0;background:linear-gradient(currentColor 0 1.5px,transparent 1.5px 6px,currentColor 6px 7.5px,transparent 7.5px 12px,currentColor 12px)}
+  .vg-nav[data-compact] .vs-title-input:not(:focus){flex:1;min-width:0;max-width:none;width:100%;height:44px;font-size:15px}
+  .vg-nav[data-compact] .vs-publish-btn{min-width:48px;min-height:44px;background:none;padding:0 10px;font-size:14px;font-weight:600}
+  .vs-tabs .vs-btn{min-height:44px;background:none;font-size:14px;color:var(--vs-muted);padding:0 16px}
+  .vs-tabs [aria-pressed=true]{color:var(--vs-text);box-shadow:inset 0 -2px;border-radius:0}
+  body:has(.vg-nav[data-compact]) .vs-tabs button:first-child{display:none}
+}
 @media(max-width:420px){
   .vs-actions .vs-history-btn{display:none}
-  .vs-left .vs-title-input{width:clamp(42px,calc(100vw - 333px),68px)}
   .vs-rail{padding:18px}
 }
 @media(prefers-reduced-motion:reduce){.vs-shell *{transition:none!important}}

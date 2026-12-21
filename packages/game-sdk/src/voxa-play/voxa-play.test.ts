@@ -833,7 +833,8 @@ describe("private preview covers", () => {
       const result = s.hooks.capture("shot");
       expect(drawImage).not.toHaveBeenCalled();
       expect(s.runtime.afterRenderFrame(canvas)).toBe(true);
-      expect(drawImage).toHaveBeenCalledWith(canvas, 437, 0, 405, 720);
+      expect(drawImage).toHaveBeenCalledTimes(2);
+      expect(drawImage).toHaveBeenLastCalledWith(canvas, 437, 0, 405, 720);
       await Promise.resolve();
       expect(s.events).toEqual(["pressmake:capture-clean-cover:true", "pressmake:capture-clean-cover:ready:true",
         "pressmake:capture-clean-cover:false", "pressmake:capture-clean-cover:restore:false"]);
@@ -858,6 +859,27 @@ describe("private preview covers", () => {
       expect(stripped.slice(12)).toEqual(extended.slice(40));
       expect(await s.hooks.capture("second")).toBeNull();
       expect(s.runtime.capture.authorized).toBe(false);
+    } finally {
+      s.runtime.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("fills a widescreen cover from a 4:3 stage without black side bars", async () => {
+    const s = setup();
+    const drawImage = vi.fn();
+    const getImageData = vi.fn(() => ({data: new Uint8ClampedArray([120, 120, 120, 255, 80, 120, 120, 255])}));
+    vi.stubGlobal("document", {createElement: () => ({
+      getContext: () => ({drawImage, getImageData}),
+      toBlob: (cb: (b: Blob) => void) => cb(new Blob(["image"], {type: "image/png"})),
+    })});
+    try {
+      const canvas = {width: 960, height: 720} as HTMLCanvasElement;
+      const result = s.hooks.capture("landscape");
+      expect(s.runtime.afterRenderFrame(canvas)).toBe(true);
+      expect(drawImage).toHaveBeenCalledWith(canvas, 0, -120, 1280, 960);
+      expect(getImageData).toHaveBeenCalledWith(0, 0, 1280, 720);
+      expect(await result).toBeInstanceOf(Blob);
     } finally {
       s.runtime.dispose();
       vi.unstubAllGlobals();

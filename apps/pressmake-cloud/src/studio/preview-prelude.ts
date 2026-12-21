@@ -49,6 +49,14 @@ const install = String.raw`function install(binding) {
       config.contractVersion !== 1 || config.inputOwner !== false || config.muted !== true ||
       config.parentOrigin !== parentOrigin || config.challenge !== challenge) return;
 
+  // The canvas is in the private frame's document. A parent iframe rule cannot
+  // style its UA focus indicator. Leave authored controls and public builds alone.
+  if (typeof document !== "undefined" && document.head) {
+    const style = document.createElement("style");
+    style.textContent = ":where(canvas):focus{outline:none}:where(canvas):focus-visible{outline:1px solid #ffffff40;outline-offset:-1px}";
+    document.head.appendChild(style);
+  }
+
   const channel = "${STUDIO_PREVIEW_CHANNEL}";
   const root = new URL(".", location.href).href;
   const pending = [];

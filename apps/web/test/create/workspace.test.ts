@@ -27,7 +27,7 @@ function workspace(id: number): Workspace {
   const msg = {
     messageId: id,
     kind: "user" as const,
-    body: "想法 " + id,
+    body: "Idea " + id,
     meta: { v: 1 as const },
     revision: id,
     jobId: "job",
@@ -75,25 +75,25 @@ it("retains uncommitted title across metadata conflicts and refreshes the CAS ve
   transport.listProjects = vi.fn().mockResolvedValue({ items: [item], nextCursor: null });
   transport.markOpened = vi.fn().mockResolvedValue(item);
   const updated = workspace(3);
-  updated.project.title = "远端标题";
+  updated.project.title = "Remote title";
   updated.project.metadataVersion = 2;
   transport.loadWorkspace = vi.fn().mockResolvedValueOnce(workspace(3)).mockResolvedValue(updated);
   transport.renameProject = vi
     .fn()
     .mockRejectedValueOnce(new StudioTransportError("conflict", { code: "METADATA_CONFLICT", status: 409 }))
-    .mockResolvedValue({ ...item, title: "本地标题", metadataVersion: 3 });
+    .mockResolvedValue({ ...item, title: "Local title", metadataVersion: 3 });
   const runtime = createStudioRuntime({ transport, workspace: true });
   const handle = mountCreateWorkbench({ root: env.asRoot, runtime, projectId: "draft", locale: "zh-CN" });
   const title = env.root.querySelector(".vs-title-input")!;
   await vi.waitFor(() => expect(title.value).toBe(item.title));
-  title.value = "本地标题";
+  title.value = "Local title";
   title.dispatchEvent("input");
   title.dispatchEvent("keydown", { key: "Enter" });
-  await vi.waitFor(() => expect(env.root.textContent).toContain("远端标题"));
-  expect(title.value).toBe("本地标题");
+  await vi.waitFor(() => expect(env.root.textContent).toContain("Remote title"));
+  expect(title.value).toBe("Local title");
   title.dispatchEvent("keydown", { key: "Enter" });
-  await vi.waitFor(() => expect(runtime.getSnapshot().title).toBe("本地标题"));
-  expect(transport.renameProject).toHaveBeenLastCalledWith("draft", "本地标题", 2, expect.any(AbortSignal));
+  await vi.waitFor(() => expect(runtime.getSnapshot().title).toBe("Local title"));
+  expect(transport.renameProject).toHaveBeenLastCalledWith("draft", "Local title", 2, expect.any(AbortSignal));
   handle.dispose();
 });
 it("refuses a publication if any mounted identity field differs", () => {
@@ -152,9 +152,11 @@ it("resumes only an explicitly confirmed intent, reusing command and cover after
     repairPolicy: "ask",
     allowRemix: false,
   };
+  const writeText = vi.fn().mockResolvedValue(undefined);
   const storage = new Map([["vg-publish:draft", JSON.stringify({ ref, expires: Date.now() + 30000 })]]);
   Object.assign(env.doc, {
     defaultView: {
+      navigator: { clipboard: { writeText } },
       sessionStorage: {
         getItem: (k: string) => storage.get(k),
         setItem: (k: string, v: string) => storage.set(k, v),
@@ -206,11 +208,40 @@ it("resumes only an explicitly confirmed intent, reusing command and cover after
   const confirm = env.root.querySelector('[data-testid="publish-confirm-btn"]')!;
   confirm.click();
   confirm.click();
-  await vi.waitFor(() => expect(env.root.textContent).toContain("已发布，尚未进入试玩流"));
+  await vi.waitFor(() => expect(env.root.textContent).toContain(createCreateTranslator("zh-CN").t("publish.pending")));
   expect(publish).toHaveBeenCalledTimes(2);
   expect(publish.mock.calls[0]![1]).toEqual({ ...ref, title: "Private project" });
   expect(publish.mock.calls[1]![1]).toEqual(publish.mock.calls[0]![1]);
   expect(storage.size).toBe(0);
+  const copy = env.root.querySelector('[data-testid="published-copy-link"]')!;
+  copy.click();
+  await vi.waitFor(() => expect(copy.textContent).toBe(createCreateTranslator("zh-CN").t("publish.copied")));
+  expect(writeText).toHaveBeenCalledWith("https://play.bigsmart.cc/g/release00001");
+  expect(publish).toHaveBeenCalledTimes(2);
   flow.dispose();
   runtime.dispose();
+});
+
+it("removes the browser's canvas color profile without accepting animation or trailing data", async () => {
+  const { staticCanvasCover } = await import("../../src/create/publish-flow.js");
+  const bytes = Buffer.alloc(54);
+  bytes.write("RIFF");
+  bytes.writeUInt32LE(46, 4);
+  bytes.write("WEBPVP8X", 8);
+  bytes.writeUInt32LE(10, 16);
+  bytes[20] = 0x20;
+  bytes.write("ICCP", 30);
+  bytes.writeUInt32LE(3, 34);
+  bytes.write("rgb", 38);
+  bytes.write("VP8 ", 42);
+  bytes.writeUInt32LE(4, 46);
+  bytes.write("data", 50);
+  const encode = (b: Uint8Array) => staticCanvasCover(new Blob([new Uint8Array(b)], { type: "image/webp" }));
+  const blob = await encode(bytes);
+  const clean = Buffer.from(await blob!.arrayBuffer());
+  expect(clean.readUInt32LE(4)).toBe(clean.length - 8);
+  expect(clean.subarray(12)).toEqual(bytes.subarray(42));
+  expect(await encode(Buffer.concat([bytes, Buffer.of(0)]))).toBeNull();
+  bytes[20] = 0x22;
+  expect(await encode(bytes)).toBeNull();
 });

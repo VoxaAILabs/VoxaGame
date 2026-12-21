@@ -4,6 +4,7 @@ import {
   createStudioRuntime,
   type StudioRuntimeSnapshot,
 } from "@pressmake/studio-ui/runtime";
+import { createCreateTranslator } from "../../src/create/i18n.js";
 import { mountCreateWorkbench } from "../../src/create/workbench-view.js";
 import { createMockDomEnvironment, MockElement } from "./dom-harness.js";
 
@@ -53,7 +54,8 @@ it("keeps all 200 messages, cancel focus, draft title and exact iframe across 10
     frame = find("stage-iframe"),
     input = find("studio-title-input");
   const focus = Object.assign(env.doc, { activeElement: cancel });
-  input.value = "正在输入";
+  const imeDraft = createCreateTranslator("zh-CN").t("title.placeholder");
+  input.value = imeDraft;
   input.dispatchEvent("compositionstart");
   input.dispatchEvent("input");
   const logs = vi.spyOn(snap.technicalLogs, "map");
@@ -65,7 +67,7 @@ it("keeps all 200 messages, cancel focus, draft title and exact iframe across 10
       state = { ...state, activeJob: { ...state.activeJob!, lastSeq: seq } };
       internals.update({ activeJob: state.activeJob });
       expect(find("cancel-job-btn")).toBe(focus.activeElement);
-      expect(input.value).toBe("正在输入");
+      expect(input.value).toBe(imeDraft);
     }
     expect(create).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
@@ -75,7 +77,7 @@ it("keeps all 200 messages, cancel focus, draft title and exact iframe across 10
     handle.setLocale("zh-CN");
     expect(find("stage-iframe")).toBe(frame);
     expect(writes.mock.calls.filter(([key]) => key === "src")).toHaveLength(0);
-    expect(input.value).toBe("正在输入");
+    expect(input.value).toBe(imeDraft);
     handle.dispose();
     expect(frame.parentNode).toBeNull();
     expect(frame.hasAttribute("src")).toBe(false);

@@ -7,6 +7,26 @@ import {
 import type { CreateMessageKey, CreateTranslator } from "./i18n.js";
 import { button, closeDialog, node, showDialog, visible } from "./workspace-view.js";
 
+// Chrome can wrap a freshly re-encoded opaque sRGB canvas in VP8X + ICCP.
+// Send just its one static frame. The Worker independently validates every byte.
+export async function staticCanvasCover(blob: Blob | null) {
+  if (!blob || !blob.size || blob.size > 2 * 1024 * 1024) return null;
+  if (blob.type !== "image/webp") return blob;
+  const data = new Uint8Array(await blob.arrayBuffer());
+  const tag = (offset: number) => String.fromCharCode(...data.subarray(offset, offset + 4));
+  if (tag(12) === "VP8 " || tag(12) === "VP8L") return blob;
+  const view = new DataView(data.buffer);
+  if (data.length < 46 || tag(12) !== "VP8X" || view.getUint32(16, true) !== 10 ||
+      data[20] !== 0x20 || tag(30) !== "ICCP") return null;
+  const size = view.getUint32(34, true);
+  const frame = 38 + size + (size & 1);
+  if (frame + 8 > data.length || !["VP8 ", "VP8L"].includes(tag(frame))) return null;
+  const length = view.getUint32(frame + 4, true);
+  if (frame + 8 + length + (length & 1) !== data.length) return null;
+  view.setUint32(4, 4 + data.length - frame, true);
+  return new Blob([data.subarray(0, 12), data.subarray(frame)], { type: blob.type });
+}
+
 async function normalizeCover(doc: Document, source: Blob) {
   if (!["image/webp", "image/png", "image/jpeg"].includes(source.type) || source.size > 16 * 1024 * 1024)
     return null;
@@ -20,8 +40,12 @@ async function normalizeCover(doc: Document, source: Blob) {
     const scale = (bitmap.width < bitmap.height ? Math.min : Math.max)(1280 / bitmap.width, 720 / bitmap.height);
     const width = bitmap.width * scale,
       height = bitmap.height * scale;
-    ctx.fillStyle = "#0d0e11";
-    ctx.fillRect(0, 0, 1280, 720);
+    if (bitmap.width < bitmap.height) {
+      const crop = bitmap.width * 9 / 16;
+      ctx.filter = "blur(28px) brightness(.65)";
+      ctx.drawImage(bitmap, 0, (bitmap.height - crop) / 2, bitmap.width, crop, -84, -84, 1448, 888);
+      ctx.filter = "none";
+    }
     ctx.drawImage(bitmap, (1280 - width) / 2, (720 - height) / 2, width, height);
     const { data } = ctx.getImageData(0, 0, 1280, 720);
     let min = 765,
@@ -32,9 +56,9 @@ async function normalizeCover(doc: Document, source: Blob) {
       max = Math.max(l, max);
     }
     if (max - min < 16 || max < 60) return null;
-    return await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b && b.size <= 2097152 ? b : null), "image/webp", 0.9),
-    );
+    return staticCanvasCover(await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/webp", 0.9),
+    ));
   } finally {
     bitmap.close();
   }
@@ -61,7 +85,7 @@ export function publishFlow(
   const input = node(doc, "input");
   input.type = "file";
   input.accept = "image/png,image/jpeg,image/webp";
-  const replace = button(doc, "", () => input.click()),
+  const replace = button(doc, "", () => input.click(), "vs-link-btn"),
     close = button(doc, "", () => closeDialog(dialog), "vs-close");
   const confirm = button(doc, "", () => void submit(), "vs-primary", "publish-confirm-btn");
   const build = button(
@@ -89,7 +113,33 @@ export function publishFlow(
   );
   const share = node(doc, "a", "vs-share");
   share.setAttribute("data-testid", "published-share-link");
-  const feed = node(doc, "a", "vs-btn");
+  const shareRow = node(doc, "div", "vs-share-row");
+  let copyState: CreateMessageKey = "publish.copy";
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  const copy = button(doc, "", async () => {
+    const link = share.href;
+    if (!link) return;
+    const turn = epoch;
+    let copied = false;
+    try {
+      await win!.navigator.clipboard.writeText(link);
+      copied = true;
+    } catch {
+      // Keep the selectable URL visible if browser clipboard access is denied.
+    }
+    if (disposed || turn !== epoch || share.href !== link) return;
+    copyState = copied ? "publish.copied" : "publish.copyFailed";
+    copy.textContent = tr().t(copyState);
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copyState = "publish.copy";
+      copy.textContent = tr().t(copyState);
+    }, 2400);
+  }, "vs-btn", "published-copy-link");
+  copy.setAttribute("aria-live", "polite");
+  shareRow.appendChild(share);
+  shareRow.appendChild(copy);
+  const feed = node(doc, "a", "vs-link-btn");
   feed.href = "/play";
   feed.setAttribute("data-testid", "publish-enter-feed-link");
   feed.addEventListener("click", (ev) => {
@@ -113,7 +163,7 @@ export function publishFlow(
     status,
     fix,
     charge,
-    share,
+    shareRow,
     feed,
     build,
     confirm,
@@ -137,6 +187,8 @@ export function publishFlow(
     phase: CreateMessageKey = "publish.description";
   const win = doc.defaultView;
   function clear() {
+    clearTimeout(copyTimer);
+    copyState = "publish.copy";
     if (url) URL.revokeObjectURL(url);
     url = "";
     upload = null;
@@ -173,7 +225,8 @@ export function publishFlow(
     build.textContent = t("publish.construct", { rev: buildRevision ?? "–" });
     build.disabled = busy || !!s.activeJob;
     visible(build, !!buildRevision && !target && !result);
-    title.textContent = t("publish.title");
+    title.textContent = t(result ? "nav.published" : "publish.title");
+    dialog.setAttribute("aria-label", title.textContent);
     close.textContent = "×";
     close.setAttribute("aria-label", t("compare.close"));
     versions.textContent = rev
@@ -188,11 +241,13 @@ export function publishFlow(
     visible(image, !!url);
     visible(replace, !!target && !result && !busy && !intent);
     const link = result?.shareUrl ?? s.publishedShareUrl;
-    visible(share, !!link);
+    visible(shareRow, !!link);
+    copy.textContent = t(copyState);
     visible(feed, !!link);
     if (link) {
       share.href = link;
-      share.textContent = t("publish.shareLink") + " ↗  " + link;
+      share.setAttribute("aria-label", t("publish.shareLink") + " " + link);
+      share.textContent = link;
     }
     feed.textContent = t("publish.openFeed");
     confirm.textContent = intent ? t("publish.resume") : t("publish.action", { rev: rev ?? "–" });

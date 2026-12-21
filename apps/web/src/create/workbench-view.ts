@@ -12,6 +12,9 @@ import {
 } from "@pressmake/studio-ui/runtime";
 import {
   createCreateTranslator,
+  effortLabels,
+  providerLabels,
+  usageLabels,
   shouldSubmitCreateComposerKeydown,
   type CreateMessageBundle,
   type CreateMessageKey,
@@ -581,7 +584,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
             doc,
             "span",
             { class: "vs-template-desc" },
-            locale === "zh-CN" ? side.frames.length + " 帧" : side.frames.length + " frames",
+            translator.t("compare.frameCount", { count: side.frames.length }),
           ),
         );
         grid.appendChild(col);
@@ -593,14 +596,6 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
 
   function renderModelPopover(snap: StudioRuntimeSnapshot): void {
     const described = describeModelChoice(snap.modelChoice);
-    const effortLabels: Record<string, string> = {
-      low: "低",
-      medium: "中",
-      high: "高",
-      xhigh: "极高",
-      minimal: "最低",
-      max: "最高",
-    };
     const effortName = (value: string) => (locale === "zh-CN" ? (effortLabels[value] ?? value) : value);
     modelBtn.textContent =
       (snap.modelChoice.mode === "auto" ? translator.t("model.auto") : described.title) +
@@ -643,15 +638,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
           { class: "vs-template-desc" },
           available
             ? locale === "zh-CN"
-              ? (
-                  {
-                    auto: "从已开通的模型中选择",
-                    gemini: "多模态设计与场景调整",
-                    deepseek: "快速调整玩法",
-                    codex: "玩法编程与物理模拟",
-                    claude: "剧情与系统设计",
-                  } as Record<string, string>
-                )[preset.provider]
+              ? (providerLabels[preset.provider] ?? preset.summary)
               : preset.summary
             : translator.t("model.unavailableTitle"),
         ),
@@ -821,7 +808,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     if (changed) {
       shell.setAttribute("lang", locale);
       shell.setAttribute("data-locale", locale);
-      localeBtn.textContent = locale === "zh-CN" ? "EN" : "中文";
+      localeBtn.textContent = translator.t("nav.otherLanguage");
       playFeedLink.textContent = t("nav.playFeed");
       headline.textContent = t("entry.headline");
       titleInput.setAttribute("aria-label", t("title.editHint"));
@@ -862,19 +849,10 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       question.textContent = s.workspace?.activeJob?.question ?? "";
     }
     if (changed || prev?.usageByUnit !== s.usageByUnit) {
-      const units: Record<string, string> = {
-        tokens: "文字",
-        credits: "额度",
-        image: "图像",
-        model3d: "模型",
-        music: "音乐",
-        sfx: "音效",
-        speech: "语音",
-      };
       usage.textContent = Object.entries(s.usageByUnit)
         .map(
           ([k, v]) =>
-            translator.formatNumber(v) + " " + (locale === "zh-CN" ? (units[k] ?? t("progress.usageLabel")) : k),
+            translator.formatNumber(v) + " " + (locale === "zh-CN" ? (usageLabels[k] ?? t("progress.usageLabel")) : k),
         )
         .join(" · ");
     }

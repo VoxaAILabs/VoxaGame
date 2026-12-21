@@ -48,10 +48,11 @@ function relative(date: string, tr: CreateTranslator) {
   const mins = Math.floor((Date.now() - Date.parse(date)) / 60000);
   if (mins < 1) return tr.t("home.now");
   const unit = mins < 60 ? "minute" : mins < 1440 ? "hour" : "day";
-  return new Intl.RelativeTimeFormat(tr.locale, { numeric: "auto" }).format(
+  const value = new Intl.RelativeTimeFormat(tr.locale, { numeric: "auto" }).format(
     -Math.floor(mins / (unit === "day" ? 1440 : unit === "hour" ? 60 : 1)),
     unit,
   );
+  return value.replace(/^[a-z]/, first => first.toUpperCase());
 }
 
 export function workspaceView(options: {
@@ -122,16 +123,30 @@ export function workspaceView(options: {
       else if (ev.data?.archived) void refresh();
       if (ev.data?.logout) options.onAccessLost();
     };
+  function dialogHeader(title: string) {
+    modal.textContent = "";
+    const heading = node(doc, "h2", "", title);
+    const close = button(doc, "×", () => closeDialog(modal), "vs-close");
+    close.setAttribute("aria-label", tr().t("compare.close"));
+    modal.setAttribute("aria-label", title);
+    modal.appendChild(heading);
+    modal.appendChild(close);
+  }
+  function dialogActions(action: HTMLElement) {
+    const footer = node(doc, "div", "vs-dialog-actions");
+    footer.appendChild(button(doc, tr().t("home.cancel"), () => closeDialog(modal)));
+    footer.appendChild(action);
+    modal.appendChild(footer);
+  }
   const login = () => {
     if (me?.authenticated || !me || disposed) return;
-    modal.textContent = "";
+    dialogHeader(tr().t("home.loginTitle"));
     const link = node(doc, "a", "vs-primary", tr().t("home.signIn"));
     link.href = me.loginUrl;
     saveDraft();
     link.addEventListener("click", saveDraft);
     modal.appendChild(node(doc, "p", "", tr().t("home.signInHint")));
-    modal.appendChild(button(doc, tr().t("home.cancel"), () => closeDialog(modal)));
-    modal.appendChild(link);
+    dialogActions(link);
     showDialog(modal);
   };
   function saveDraft() {
@@ -188,9 +203,8 @@ export function workspaceView(options: {
     }
   }
   function archive(p: Summary) {
-    modal.textContent = "";
+    dialogHeader(tr().t("home.archive"));
     modal.appendChild(node(doc, "p", "", tr().t("home.confirm", { title: p.title })));
-    modal.appendChild(button(doc, tr().t("home.cancel"), () => closeDialog(modal)));
     const confirm = button(
       doc,
       tr().t("home.archive"),
@@ -212,7 +226,7 @@ export function workspaceView(options: {
       },
       "vs-danger",
     );
-    modal.appendChild(confirm);
+    dialogActions(confirm);
     showDialog(modal);
   }
   function setRail(open: boolean) {

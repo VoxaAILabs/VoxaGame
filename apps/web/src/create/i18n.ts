@@ -1,5 +1,20 @@
 export type StudioLocale = "en-US" | "zh-CN";
 
+// Dynamic model and billing identifiers come from the server, outside the fixed message keys.
+export const effortLabels: Readonly<Record<string, string>> = {
+  low: "低", medium: "中", high: "高", xhigh: "极高", minimal: "最低", max: "最高",
+};
+export const providerLabels: Readonly<Record<string, string>> = {
+  auto: "从已开通的模型中选择",
+  gemini: "多模态设计与场景调整",
+  deepseek: "快速调整玩法",
+  codex: "玩法编程与物理模拟",
+  claude: "剧情与系统设计",
+};
+export const usageLabels: Readonly<Record<string, string>> = {
+  tokens: "文字", credits: "额度", image: "图像", model3d: "模型", music: "音乐", sfx: "音效", speech: "语音",
+};
+
 export const CREATE_EN_MESSAGES = {
   "app.name": "VoxaGame",
   "app.unavailable": "Create is unavailable",
@@ -85,6 +100,12 @@ export const CREATE_EN_MESSAGES = {
   "publish.description": "Publish your verified best version to share a stable play link or enter the Play Feed.",
   "publish.action": "Publish Best v{rev}",
   "publish.shareLink": "Share link",
+  "publish.copy": "Copy link",
+  "publish.copied": "Copied",
+  "publish.copyFailed": "Select link to copy",
+  "home.loginTitle": "Sign in to VoxaGame",
+  "compare.frameCount": "{count} frames",
+  "nav.otherLanguage": "中文",
   "publish.openFeed": "Enter Play Feed",
   "publish.noRevision": "Build a playable version before publishing.",
   "home.prompt": "Describe the game you want to play\u2026",
@@ -244,6 +265,12 @@ const CREATE_ZH_MESSAGES: Record<CreateMessageKey, string> = {
   "publish.description": "检查通过后，你会获得一个公开的试玩链接。",
   "publish.action": "发布 v{rev}",
   "publish.shareLink": "分享链接",
+  "publish.copy": "复制链接",
+  "publish.copied": "已复制",
+  "publish.copyFailed": "请选中链接复制",
+  "home.loginTitle": "登录 VoxaGame",
+  "compare.frameCount": "{count} 帧",
+  "nav.otherLanguage": "EN",
   "publish.openFeed": "进入试玩流",
   "publish.noRevision": "请先选择已构建的正式版本。",
   "home.prompt": "描述你想做的游戏，例如：做一个可以氮气加速的 3D 霓虹漂移赛车…",

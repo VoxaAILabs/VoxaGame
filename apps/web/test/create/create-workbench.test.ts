@@ -1,3 +1,4 @@
+import { createCreateTranslator } from "../../src/create/i18n.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   StudioBuildSchema,
@@ -611,8 +612,9 @@ it("keeps the Chinese gallery and composer on a single home surface without moun
   const {transport,mocks}=createMockUiTransport();
   let handle!:CreateWorkbenchHandle;
   await openCreate(env.asRoot,new URL("https://play.bigsmart.cc/create?lang=zh"),{transport,onMounted:h=>{handle=h}});
-  expect(env.root.textContent).toContain("一句话，做出可玩的游戏");
-  expect(env.root.textContent).toContain("官方旗舰模板");
+  const { t } = createCreateTranslator("zh-CN");
+  expect(env.root.textContent).toContain(t("entry.headline"));
+  expect(env.root.textContent).toContain(t("entry.templatesHeading"));
   expect(env.root.querySelectorAll(".vs-tile")).toHaveLength(6);
   expect(env.root.querySelector("iframe")).toBeNull();
   expect(mocks.start).not.toHaveBeenCalled();
