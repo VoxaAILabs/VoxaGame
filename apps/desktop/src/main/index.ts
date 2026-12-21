@@ -672,7 +672,7 @@ async function bootstrapDesktopApp(): Promise<void> {
   });
 
   const autoUpdater = new DesktopAutoUpdater({
-    currentVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.2.8",
+    currentVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.3.0",
     isPackaged: paths.isPackaged,
     settingsFilePath: path.join(app.getPath("userData"), UPDATER_SETTINGS_FILENAME),
     offlineVerification: Boolean(noviceOutboundGuard),
