@@ -31,10 +31,13 @@ export interface MediaQueue {
   enqueue(operation: Operation, input: MediaInput, signal: AbortSignal): Promise<MediaSubmission>;
 }
 export function animationPlan(media: Extract<Media, { kind: "animation" }>) {
+  return { animationActions: animationQuote(media).animationActions };
+}
+export function animationQuote(media: Extract<Media, { kind: "animation" }>) {
   const animationActions = Object.fromEntries(media.actions.map(a => [a.slot, a.motion]));
   const { plan } = resolveVoxaRequestedAnimations({ animationActions });
   if (!plan || plan.warning || plan.entries.length !== media.actions.length) throw Error("INVALID_ANIMATION");
-  return { animationActions };
+  return { animationActions, units: plan.uniqueActions.length };
 }
 function capabilities(config: MediaDeployment): ModelAdapterCapabilities {
   const { provider, model, kinds, billingUnit, contextTokens } = config;
@@ -63,7 +66,8 @@ export interface MediaScope {
   model?(digest: string): Promise<{ taskId: string; triangles: number; budget: number; rig?: RigOptions["resumeState"] }>;
   taskId?: string;
   resume?: RigOptions["resumeState"];
-  partStore?: RigOptions["voxaPartStore"];
+  partStore?: Pick<NonNullable<RigOptions["voxaPartStore"]>, "read" | "put">;
+  flush?(): Promise<void>;
   checkpoint(patch: Partial<MediaJobCheckpoint>): void;
   // The trusted downloader enforces approved destinations and byte limits.
   download(url: string, signal: AbortSignal): Promise<Uint8Array>;
@@ -90,6 +94,7 @@ export async function performMedia(op: Operation, input: MediaInput, scope: Medi
     (caps.requiresReferenceImage && !("reference" in media && media.reference)) ||
     op.route.requestDigest !== digest(input)) throw Error("OPERATION_CONFLICT");
   signal.throwIfAborted();
+  let yielded = false;
   try {
     const apiKey = (await worker.credential(provider)).trim();
     if (apiKey.length < 4) throw Error();
@@ -107,6 +112,7 @@ export async function performMedia(op: Operation, input: MediaInput, scope: Medi
     const attempted = new Set<string>();
     const fetchImpl: typeof fetch = async (url, init) => {
       signal.throwIfAborted();
+      await scope.flush?.();
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body));
         const rpc = provider === "voxa3d" ? body.params : undefined;
@@ -179,14 +185,29 @@ export async function performMedia(op: Operation, input: MediaInput, scope: Medi
       (!source.rig.voxaRiggedModelId && !source.rig.voxaRigVersionId) ||
       source.triangles > source.budget)) throw Error();
     const budget = media.kind === "rig" ? Math.min(media.triangles, source.budget) : source.budget;
-    const resumeState = scope.resume ?? source.rig;
+    // A new animation operation reuses only the source rig identity. Its
+    // parts, final hash and action receipts belong to the previous operation.
+    const inherited = source.rig ? {
+      rigTaskId: source.rig.rigTaskId, voxaRiggedModelId: source.rig.voxaRiggedModelId,
+      voxaRigVersionId: source.rig.voxaRigVersionId, voxaModelId: source.rig.voxaModelId,
+      voxaRigSourceModelId: source.rig.voxaRigSourceModelId,
+      voxaRigIdempotencyKey: source.rig.voxaRigIdempotencyKey,
+    } : undefined;
+    const resumeState = { ...inherited, ...scope.resume };
     const result = await rigVoxaModel3dTask(config, source.taskId, async (_, url) => {
       const bytes = await scope.download(url, signal);
       return { bytes, mediaType: "model/gltf-binary", contentHash: sha256Hex(bytes) };
     }, {
       ...(media.kind === "rig" ? { animationPreset: "rig-only" } : { animationActions: animationPlan(media).animationActions }),
-      ...(resumeState ? { resumeState } : {}), ...(scope.partStore ? { voxaPartStore: scope.partStore } : {}),
+      ...(resumeState ? { resumeState } : {}), ...(scope.partStore ? { voxaPartStore: scope.partStore as NonNullable<RigOptions["voxaPartStore"]> } : {}),
       onCheckpoint: patch => { safe(JSON.stringify(patch)); scope.checkpoint(patch); },
+      // Never sleep in drain. An ambiguous mutation is still fenced by
+      // claimEffect even if the shared client requests a transient retry.
+      sleepImpl: async () => {
+        await scope.flush?.();
+        yielded = true;
+        throw new DOMException("Yield", "AbortError");
+      },
       signal, jobId: operationId, sourceTriangleCount: source.triangles, targetPolycount: budget,
       maxGameTriangles: budget, rethrowTransientAfterSubmit: true, lockHorizontalRootMotion: true,
     });
@@ -194,6 +215,9 @@ export async function performMedia(op: Operation, input: MediaInput, scope: Medi
       (media.kind === "animation" && media.actions.some(a => !result.animationClipMap?.[a.slot]))) throw Error();
     return complete(result.artifact.bytes, result.artifact.mediaType, result.animationClipMap);
   } catch {
+    if (yielded && !signal.aborted) return { status: "pending", taskId: operationId };
     throw Error("RECONCILIATION_REQUIRED");
+  } finally {
+    await scope.flush?.();
   }
 }

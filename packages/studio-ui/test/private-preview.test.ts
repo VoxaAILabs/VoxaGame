@@ -88,3 +88,31 @@ it("does not claim an uploaded receipt after an asynchronous generation change",
   expect(c.getState()).toBe("armed");
   expect(c.acceptRuntimeFault(fault)).toBeNull();
 });
+
+it("copies synchronously, serializes asynchronous encoders and aborts pending uploads", async () => {
+  const source = new Uint8ClampedArray([1, 2, 3, 4]);
+  const encoded: number[] = [];
+  const upload = vi.fn();
+  const queue = DeviceDiagnosticController.frameQueue(mount, {
+    active: () => true,
+    async encode(sample, pixels) {
+      encoded.push(pixels[0]!);
+      if (sample.phase === "peak") queue.cancel();
+      return new Uint8Array(pixels);
+    },
+    upload,
+  });
+  const sample = {phase: "before", width: 1, height: 1, tick: 1, atMs: 20, seed: "s", actionId: "tap",
+    inputTrace: [], hitTarget: true, audible: false};
+  expect(queue.copy(sample, () => source)).toBe(true);
+  source[0] = 8;
+  expect(queue.copy(sample, () => source)).toBe(false);
+  expect(queue.copy({...sample, phase: "peak"}, () => source)).toBe(true);
+  expect(queue.copy({...sample, phase: "after"}, () => source)).toBe(true);
+  expect(encoded).toEqual([]);
+  await queue.drain();
+  expect(encoded).toEqual([1, 8]);
+  expect(upload).toHaveBeenCalledOnce();
+  expect(upload.mock.calls[0]![0]).toMatchObject({...identity, authority: "device_diagnostic", phase: "before"});
+  expect(upload.mock.calls[0]![2].aborted).toBe(true);
+});

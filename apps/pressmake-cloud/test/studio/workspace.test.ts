@@ -98,6 +98,9 @@ it("keeps the full private prompt, paginates messages and revisions, and restore
   const lease = await claim(ctx, j.jobId, "author");
   expect((await restoreInputs(ctx, lease)).brief).toBe(prompt);
   await commit(ctx, lease, {source: await source(), keep: true});
+  expect(await data(api(h, "/projects/" + lease.projectId))).toMatchObject({bestRevision: null});
+  await data(api(h, "/projects/" + lease.projectId + "/commands", {commandId: "explicitKeep", baseRevision: 2,
+    change: {kind: "keep", revision: 2}}));
   const w = WorkspaceSchema.parse(await data(get(path)));
   expect(w.messages.items[0]).toMatchObject({body: "a".repeat(16383), meta: {args: {truncated: true}}});
   expect(w.messages.items[1]?.meta).toMatchObject({beforeRevision: 1, afterRevision: 2,

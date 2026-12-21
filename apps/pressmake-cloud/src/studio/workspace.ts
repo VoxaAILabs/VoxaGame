@@ -120,7 +120,8 @@ export async function workspace(ctx: StudioContext, projectId: string, query: UR
     select(`SELECT b.revision,r.job_id,b.build_id,b.artifact_digest,b.kind,b.status FROM studio_builds b
       JOIN studio_revisions r USING(project_id,revision) JOIN studio_projects p USING(project_id)
       WHERE p.owner_id=? AND p.project_id=? AND p.archived_at IS NULL AND b.status<>'rejected'
-      ORDER BY CASE b.revision WHEN p.current_revision THEN 0 WHEN p.best_revision THEN 1 ELSE 2 END,
+      ORDER BY CASE WHEN b.kind='preview' AND r.job_id=p.writer_job_id AND b.revision>p.current_revision
+        AND p.best_revision IS NULL THEN -1 ELSE 0 END, CASE b.revision WHEN p.current_revision THEN 0 WHEN p.best_revision THEN 1 ELSE 2 END,
         b.revision DESC,b.kind='formal' DESC,b.rowid DESC LIMIT 1`),
     select(`SELECT b.revision,r.release_id FROM studio_projects p JOIN studio_builds b USING(project_id)
       JOIN releases r ON r.studio_build_id=b.build_id AND r.author_id=p.owner_id AND r.project_key=p.project_id
@@ -182,7 +183,8 @@ export async function patch(ctx: StudioContext, projectId: string, input: unknow
     return updated;
   }
   const {commandId, baseRevision, revision, op: kind} = change;
-  const task = await edit(ctx, {projectId, commandId, baseRevision, change: {kind, revision}},
+  const task = await edit(ctx, {projectId, commandId, baseRevision, change: {kind, revision,
+    ...(change.op === "keep" && change.guard ? {guard: change.guard} : {})}},
     kind === "restore" ? {buildRestored: true} : {});
   return kind === "keep" ? current() : {project: await current(), jobId: task.jobId};
 }
@@ -206,7 +208,9 @@ export async function archive(ctx: StudioContext, projectId: string) {
         sql(ctx, `UPDATE studio_projects SET archived_at=?,writer_job_id=NULL,generation=generation+1
           WHERE owner_id=? AND project_id=? AND generation=? AND writer_job_id IS ? AND archived_at IS NULL`,
           now, ctx.ownerId, projectId, row.generation, writer),
-      ], [sql(ctx, `UPDATE studio_preview_grants SET revoked_at=?
+      ], [sql(ctx, `UPDATE studio_jobs SET status='cancelled',stage='cancelled',cancelled_at=?,generation=generation+1
+        WHERE user_id=? AND project_id=? AND stage='review' AND status='waiting'`, now, ctx.ownerId, projectId),
+        sql(ctx, `UPDATE studio_preview_grants SET revoked_at=?
         WHERE user_id=? AND project_id=? AND revoked_at IS NULL`, now, ctx.ownerId, projectId)]);
       return {archived: true, cancelledJobId: writer};
     } catch (error) {

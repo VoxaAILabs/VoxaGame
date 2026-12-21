@@ -53,10 +53,12 @@ async function reuse(ctx: StudioContext, b: StudioBuild) {
 }
 
 export async function sealBuild(ctx: StudioContext, lease: StudioLease, tools: Toolchain,
-  input: CloudPublishManifest, read: (path: string) => Promise<Uint8Array>) {
+  input: CloudPublishManifest, read: (path: string) => Promise<Uint8Array>, previewRevision?: number) {
   const j = await leasedJob(ctx, lease);
-  requireStudio(j.kind === "build" || (j.kind === "check" && !await jobTarget(ctx, j)), "STALE_LEASE", 409);
-  const r = await revision(ctx, j.projectId, j.baseRevision);
+  requireStudio(previewRevision ? j.kind === "author" && tools.kind === "preview" :
+    (j.kind === "build" && j.stage !== "review") || (j.kind === "check" && !await jobTarget(ctx, j)), "STALE_LEASE", 409);
+  const r = await revision(ctx, j.projectId, previewRevision ?? j.baseRevision);
+  if (previewRevision) requireStudio(r.jobId === j.jobId && r.parentRevision === j.baseRevision);
   const {manifest} = await loadSource(ctx, tenant(ctx), r.sourceManifestDigest);
   requireStudio(manifest.dependencyLock === tools.dependencyLock && manifest.runtimeVersion === tools.runtimeVersion,
     "LOCK_MISMATCH", 409);
@@ -67,7 +69,7 @@ export async function sealBuild(ctx: StudioContext, lease: StudioLease, tools: T
   const files = [...artifact.files].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   requireStudio(await digest({...artifact, files}) === artifactDigestHex);
   const b = parse(StudioBuildSchema, {...tools, buildId: generateOpaqueId("build"),
-    projectId: j.projectId, revision: j.baseRevision, sourceManifestDigest: r.sourceManifestDigest,
+    projectId: j.projectId, revision: r.revision, sourceManifestDigest: r.sourceManifestDigest,
     artifactDigest: artifactDigestHex, status: "sealed"});
   const existing = await reuse(ctx, b);
   if (existing) return existing;
@@ -81,10 +83,10 @@ export async function sealBuild(ctx: StudioContext, lease: StudioLease, tools: T
     await atomic(ctx, "STALE_LEASE",
       sql(ctx, `INSERT INTO studio_builds(build_id,project_id,revision,source_manifest_digest,compiler_digest,
         dependency_lock,runtime_version,overlay_digest,publish_config_digest,policy_version,artifact_digest,kind,status)
-        SELECT ?,project_id,base_revision,?,?,?,?,?,?,?,?,?,'sealed' FROM studio_jobs WHERE ` + activeLease,
-        b.buildId, b.sourceManifestDigest, b.compilerDigest, b.dependencyLock, b.runtimeVersion, b.overlayDigest,
+        SELECT ?,project_id,?,?,?,?,?,?,?,?,?,?,'sealed' FROM studio_jobs WHERE ` + activeLease,
+        b.buildId, b.revision, b.sourceManifestDigest, b.compilerDigest, b.dependencyLock, b.runtimeVersion, b.overlayDigest,
         b.publishConfigDigest, b.policyVersion, b.artifactDigest, b.kind, ...leaseArgs(ctx, lease)),
-      event(ctx, j.jobId, "stage", {revision: j.baseRevision, buildId: b.buildId}));
+      event(ctx, j.jobId, previewRevision ? "mount" : "stage", {revision: r.revision, buildId: b.buildId}));
     return b;
   } catch (error) {
     await leasedJob(ctx, lease);

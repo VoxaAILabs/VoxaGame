@@ -132,9 +132,13 @@ export const WorkspaceSchema = z.object({
   published: z.object(published).strict().nullable(),
 }).strict();
 export type Workspace = z.infer<typeof WorkspaceSchema>;
+export const KeepGuardSchema = z.object({
+  expectedBest: revision.nullable(), candidateDigest: digest, generation: count,
+}).strict();
 export const PatchSchema = z.discriminatedUnion("op", [
   z.object({op: z.literal("rename"), title, ifMetadataVersion: count}).strict(),
-  z.object({op: z.enum(["restore", "keep"]), commandId: id, baseRevision: revision, revision}).strict(),
+  z.object({op: z.literal("restore"), commandId: id, baseRevision: revision, revision}).strict(),
+  z.object({op: z.literal("keep"), commandId: id, baseRevision: revision, revision, guard: KeepGuardSchema.optional()}).strict(),
   z.object({op: z.literal("opened")}).strict(),
 ]);
 export type Patch = z.infer<typeof PatchSchema>;

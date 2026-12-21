@@ -1,5 +1,6 @@
-import { StudioJobSchema, type StudioJob } from "@pressmake/cloud-contract";
-import { atomic, event, id, job, parse, project, record, requireStudio, revision, sql, type StudioContext } from "./core.js";
+import { MilestoneSchema, ReviewTaskSchema, StudioJobSchema, type StudioJob } from "@pressmake/cloud-contract";
+import { wakeReview } from "./frames.js";
+import { atomic, digest, event, id, job, parse, project, record, requireStudio, revision, sql, type StudioContext } from "./core.js";
 import { completion, draftDiff, repairableFailure, type Feedback } from "./messages.js";
 import { CheckTargetSchema, ChecksSchema, DiagnosticSchema, PlayReleaseIdSchema } from "./wire.js";
 import { insertRevision, loadSource, readJson, sealRevision, storeJson, tenant, type StudioSource } from "./sources.js";
@@ -33,7 +34,7 @@ async function transfer(ctx: StudioContext, j: StudioJob, leaseOwner: string | n
   const eligible = leaseOwner ? `((status='queued' AND claimable_at<=?) OR
     (status='running' AND lease_expires_at<=?))` : "(status='running' AND lease_expires_at<=?)";
   await atomic(ctx, "STALE_LEASE",
-    sql(ctx, `UPDATE studio_jobs SET lease_owner=?,lease_expires_at=?,status=?,stage=?,generation=generation+1,
+    sql(ctx, `UPDATE studio_jobs SET lease_owner=?,lease_expires_at=?,status=?,stage=CASE WHEN stage='review' THEN stage ELSE ? END,generation=generation+1,
       claimable_at=? WHERE job_id=? AND user_id=? AND generation=? AND cancelled_at IS NULL
       AND ${eligible} AND ${currentWriter}`, leaseOwner, leaseOwner ? new Date(+now + ttl).toISOString() : null,
       stage, stage, at, j.jobId, ctx.ownerId, j.generation, ...leaseOwner ? [at, at] : [at]),
@@ -150,7 +151,26 @@ export async function commit(ctx: StudioContext, lease: StudioLease, outcome: Ou
       buildId, projectId, checkedRevision, check.purpose, check.profile, ctx.now().toISOString()).first(), "CHECK_REQUIRED", 403);
   }
   const diagnosticId = repairableFailure(feedback) ? jobId : undefined;
+  const milestone = j.kind === "build" && j.stage !== "review" && j.checkpointDigest ?
+    MilestoneSchema.safeParse(await readJson(ctx, tenant(ctx) + "/cas/" + j.checkpointDigest, j.checkpointDigest)).data : null;
+  const review = [];
+  if (milestone && buildId && !failed) {
+    const artifactDigest = await sql(ctx, `SELECT artifact_digest FROM studio_builds WHERE project_id=? AND revision=?
+      AND build_id=? AND kind='formal' AND status<>'rejected' AND source_manifest_digest=?`,
+      projectId, baseRevision, buildId, base.sourceManifestDigest).first<string>("artifact_digest");
+    requireStudio(artifactDigest && milestone.target.sourceManifestDigest === base.sourceManifestDigest &&
+      milestone.baseBest === p.bestRevision && milestone.target.revision === baseRevision &&
+      milestone.commandDigest === j.payloadDigest && milestone.target.jobId === jobId, "STALE_LEASE", 409);
+    const task = parse(ReviewTaskSchema, {...milestone, buildId, artifactDigest});
+    const hash = await storeJson(ctx, task);
+    const child = "review_" + await digest([jobId, hash]);
+    review.push(sql(ctx, `INSERT INTO studio_jobs(job_id,project_id,user_id,command_id,payload_digest,
+      base_revision,kind,stage,status,claimable_at,generation) VALUES(?,?,?,?,?,?,'build','review','waiting',?,?)`,
+      child, projectId, ctx.ownerId, child, hash, baseRevision, ctx.now().toISOString(), j.generation),
+      event(ctx, child, "stage", {revision: baseRevision, buildId}));
+  }
   const checkpoint = buildId || failed ? await storeJson(ctx, {...details, checkId, releaseId,
+    ...(milestone ? {milestone} : {}),
     ...(target ? {checkedRevision} : {}), ...feedback}) : null;
   const now = ctx.now().toISOString();
   const next = sealed ? p.revisionCount + 1 : baseRevision;
@@ -172,16 +192,18 @@ export async function commit(ctx: StudioContext, lease: StudioLease, outcome: Ou
       status, status, checkpoint, ...leaseArgs(ctx, lease),
       ...(buildId ? [buildId, checkedRevision, base.sourceManifestDigest] : []),
       ...(checkId ? [checkId, now] : []), ...(releaseId ? [releaseId] : [])),
+    ...review,
     ...sealed ? [insertRevision(ctx, {...base, jobId, revision: next, parentRevision: baseRevision,
       ...sealed, createdAt: now})] : [],
-    sql(ctx, `UPDATE studio_projects SET ${sealed ? "current_revision=?,revision_count=?,best_revision=?," : ""}
+    sql(ctx, `UPDATE studio_projects SET ${sealed ? "current_revision=?,revision_count=?," : ""}
       writer_job_id=NULL,updated_at=? WHERE project_id=? AND owner_id=?
       AND archived_at IS NULL AND writer_job_id=? AND generation=? AND current_revision=? AND revision_count=?`,
-      ...(sealed ? [next, next, "keep" in outcome && outcome.keep ? next : p.bestRevision] : []),
+      ...(sealed ? [next, next] : []),
       now, projectId, ctx.ownerId, jobId, lease.generation, baseRevision, p.revisionCount),
     ...(source ? [draftDiff(ctx, projectId, jobId, baseRevision, next,
       (await loadSource(ctx, tenant(ctx), base.sourceManifestDigest)).manifest, source.manifest)] : []),
     completion(ctx, projectId, jobId, target ? checkedRevision : next, feedback, details.errorCode, diagnosticId),
     event(ctx, jobId, "terminal", {revision: target ? checkedRevision : next, ...details}));
+  if (review.length) await wakeReview(ctx, projectId);
   return job(ctx, jobId);
 }

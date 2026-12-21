@@ -2,8 +2,9 @@ import { getBuiltinProviderDefinition, resolveProviderStageCapabilities } from "
 import { scanTextForSecrets } from "@pressmake/cloud-contract";
 import { z } from "zod";
 import { STUDIO_TEXT_MODELS } from "@pressmake/protocol/studio";
-import { AuthorToolSchema, instructions } from "./tools.js";
-import { AmbiguousSubmission, textCapabilities, type CloudAdapter, type TextInput, type TextResult } from "./router.js";
+import type { ComposeContext } from "./control.js";
+import { AuthorToolSchema, instructions, digest } from "./tools.js";
+import { AmbiguousSubmission, TextResultSchema, inputImages, textCapabilities, type CriticResult, type CloudAdapter, type TextInput, type TextResult } from "./router.js";
 
 const providers = { deepseek: "deepseek", gemini: "google", codex: "openai", claude: "anthropic" } as const;
 type TextProvider = keyof typeof providers;
@@ -19,7 +20,7 @@ export interface TextDeployment {
   fetchImpl?: typeof fetch;
 }
 
-const tools = AuthorToolSchema.options.map(schema => {
+const authorTools = AuthorToolSchema.options.map(schema => {
   const name = schema.shape.name.value;
   // Double encoding a whole source file makes nested quotes and newlines
   // fragile. Keep the field set in sync with the strict execution schema.
@@ -34,6 +35,23 @@ const tools = AuthorToolSchema.options.map(schema => {
   return { name, description: "Run " + name + " with one JSON-encoded argument object.",
     parameters: { type: "object", properties: { payload: { type: "string" } }, required: ["payload"] } };
 });
+const criticTools = [{
+  name: "visual_review", description: "Return the required anonymous comparison as a JSON string in payload.",
+  parameters: { type: "object", properties: { payload: { type: "string" } }, required: ["payload"] },
+}];
+
+export const defaultComposeContext: ComposeContext = () => ({system: instructions, policyDigest: digest(instructions)});
+
+// Account for the actual serialized instructions, declarations and every frame.
+// The upper image allowance covers the bounded 2 MP diagnostic viewport.
+export function prepareText(input: TextInput, critic = false) {
+  const system = input.system ?? instructions;
+  const tools = critic ? criticTools : authorTools;
+  const imageTokens = inputImages(input).length * 4096;
+  const bound = { ...input, system, toolsDigest: digest(tools), imageTokens };
+  return { input: bound, requestDigest: digest(bound), contextTokens: imageTokens +
+    Buffer.byteLength(system) + Buffer.byteLength(input.prompt) + Buffer.byteLength(JSON.stringify(tools)) + 1024 };
+}
 const dataUrl = (image: NonNullable<TextInput["image"]>) => "data:" + image.mime + ";base64," + image.base64;
 
 // Diagnostic redaction treats ordinary game code such as "key === ..." as
@@ -45,47 +63,49 @@ function ensureSafe(text: string, key: string) {
   if (variants.some(v => text.includes(v)) || scanTextForSecrets(text).length) throw Error("UNSAFE_PAYLOAD");
 }
 
-function wire(config: TextDeployment, input: TextInput, effort: string, key: string) {
+function wire(config: TextDeployment, input: TextInput, effort: string, key: string, critic: boolean) {
   const { model, provider, maxOutputTokens } = config;
   const base = getBuiltinProviderDefinition(providers[provider])?.baseUrl;
   if (!base?.startsWith("https://")) throw Error("ROUTE_UNAVAILABLE");
   const preset = STUDIO_TEXT_MODELS.find(item => item.provider === provider && item.model === model);
   const levels: Readonly<Record<string, string>> | undefined = preset?.efforts;
   const wireEffort = levels && Object.hasOwn(levels, effort) ? levels[effort] : undefined;
-  const { prompt, image } = input;
+  const { prompt, system = instructions } = input;
+  const tools = critic ? criticTools : authorTools;
+  const images = inputImages(input);
   const headers = new Headers({ "content-type": "application/json", accept: "text/event-stream" });
   switch (provider) {
     case "deepseek":
       headers.set("authorization", "Bearer " + key);
       return { headers, url: base + "/chat/completions", body: { model, stream: true,
         stream_options: { include_usage: true }, max_tokens: maxOutputTokens, reasoning_effort: wireEffort ?? effort, tool_choice: "required",
-        messages: [{ role: "system", content: instructions }, { role: "user", content: image ? [
-          { type: "text", text: prompt }, { type: "image_url", image_url: { url: dataUrl(image) } },
+        messages: [{ role: "system", content: system }, { role: "user", content: images.length ? [
+          { type: "text", text: prompt }, ...images.map(image => ({ type: "image_url", image_url: { url: dataUrl(image) } })),
         ] : prompt }],
         tools: tools.map(fn => ({ type: "function", function: fn })) } };
     case "codex":
       headers.set("authorization", "Bearer " + key);
-      return { headers, url: base + "/responses", body: { model, instructions, stream: true, store: false,
+      return { headers, url: base + "/responses", body: { model, instructions: system, stream: true, store: false,
         max_output_tokens: maxOutputTokens, reasoning: { effort: wireEffort ?? effort }, parallel_tool_calls: true,
         tools: tools.map(fn => ({ type: "function", ...fn, strict: true,
           parameters: { ...fn.parameters, additionalProperties: false } })), tool_choice: "required",
         input: [{ role: "user", content: [{ type: "input_text", text: prompt },
-          ...(image ? [{ type: "input_image", image_url: dataUrl(image) }] : [])] }] } };
+          ...images.map(image => ({ type: "input_image", image_url: dataUrl(image) }))] }] } };
     case "claude":
       headers.set("x-api-key", key);
       headers.set("anthropic-version", "2023-06-01");
-      return { headers, url: base + "/v1/messages", body: { model, system: instructions, stream: true,
+      return { headers, url: base + "/v1/messages", body: { model, system, stream: true,
         max_tokens: maxOutputTokens, output_config: { effort: wireEffort ?? effort },
         tools: tools.map(({ name, description, parameters }) => ({ name, description, input_schema: parameters })),
         messages: [{ role: "user", content: [{ type: "text", text: prompt },
-          ...(image ? [{ type: "image", source: { type: "base64", media_type: image.mime, data: image.base64 } }] : [])] }] } };
+          ...images.map(image => ({ type: "image", source: { type: "base64", media_type: image.mime, data: image.base64 } }))] }] } };
     case "gemini":
       headers.set("x-goog-api-key", key);
       return { headers, url: base + "/models/" + encodeURIComponent(model) + ":streamGenerateContent?alt=sse",
-        body: { systemInstruction: { parts: [{ text: instructions }] },
+        body: { systemInstruction: { parts: [{ text: system }] },
           generationConfig: { maxOutputTokens, thinkingConfig: { thinkingLevel: wireEffort ?? effort.toUpperCase() } },
           contents: [{ role: "user", parts: [{ text: prompt },
-            ...(image ? [{ inlineData: { mimeType: image.mime, data: image.base64 } }] : [])] }],
+            ...images.map(image => ({ inlineData: { mimeType: image.mime, data: image.base64 } }))] }],
           tools: [{ functionDeclarations: tools }], toolConfig: { functionCallingConfig: { mode: "ANY" } } } };
   }
 }
@@ -175,7 +195,7 @@ function parseCall({ name, args }: Call, key: string) {
 
 // Metering and tool validation are independent. Drain malformed frames so a
 // later usage-only event can still settle the original paid submission.
-async function decode({ provider, maxOutputTokens }: TextDeployment, response: Response, key: string, signal: AbortSignal): Promise<TextResult> {
+async function decode({ provider, maxOutputTokens }: TextDeployment, response: Response, key: string, signal: AbortSignal, critic: boolean): Promise<TextResult | CriticResult> {
   const calls = new Map<number, Call>();
   let usage: number | undefined;
   let inputTokens: number | undefined;
@@ -290,6 +310,14 @@ async function decode({ provider, maxOutputTokens }: TextDeployment, response: R
     if (provider === "deepseek" && ordered.some(([index], position) => index !== position)) {
       return { repair: "INVALID_STREAM", usage };
     }
+    if (critic) {
+      const call = ordered[0]![1];
+      if (ordered.length !== 1 || call.name !== "visual_review") return { usage };
+      const { payload } = z.object({ payload: z.string().max(16384) }).strict().parse(JSON.parse(call.args));
+      const verdict: unknown = JSON.parse(payload);
+      ensureSafe(JSON.stringify(verdict), key);
+      return { usage, verdict };
+    }
     const tools = ordered.map(([, call]) => parseCall(call, key));
     return tools.length === 1 ? { tool: tools[0]!, usage } : { tools, usage };
   } catch (error) {
@@ -306,40 +334,49 @@ export function textAdapter(config: TextDeployment): CloudAdapter {
   }
   const pinned = Object.freeze({ ...config });
   const vision = resolveProviderStageCapabilities(providers[provider], model).multimodalVision;
+  async function send(route: Parameters<NonNullable<CloudAdapter["text"]>>[0], input: TextInput,
+      signal: AbortSignal, critic: boolean): Promise<TextResult | CriticResult> {
+    if (inputImages(input).length && !vision) throw Error("ROUTE_UNAVAILABLE");
+    if (input.toolsDigest && (input.toolsDigest !== digest(critic ? criticTools : authorTools) ||
+        input.imageTokens !== inputImages(input).length * 4096))
+      return { rejected: "INVALID_ADAPTER", usage: 0 };
+    let key: string, url: string, headers: Headers, data: string;
+    try {
+      key = (await pinned.credential()).trim();
+      if (key.length < 4 || route.provider !== provider || route.model !== model ||
+        !efforts.includes(route.effort)) return { rejected: "INVALID_ADAPTER", usage: 0 };
+      const request = wire(pinned, input, route.effort, key, critic);
+      ({ url, headers } = request);
+      headers.set("x-client-request-id", route.operationId);
+      data = JSON.stringify(request.body);
+      ensureSafe(data, key);
+    } catch (error) {
+      return { rejected: error instanceof Error && error.message === "UNSAFE_PAYLOAD"
+        ? "PROVIDER_REQUEST_BLOCKED" : "INVALID_ADAPTER", usage: 0 };
+    }
+    signal.throwIfAborted();
+    const response = await (pinned.fetchImpl ?? fetch)(url, {
+      method: "POST", headers, body: data, signal, redirect: "error", credentials: "omit",
+    });
+    if (!response.ok) {
+      const { status } = response;
+      void response.body?.cancel().catch(() => {});
+      if (status >= 400 && status < 500 && status !== 408 && status !== 499) {
+        return { rejected: "PROVIDER_REQUEST_REJECTED", status, usage: 0 };
+      }
+      throw new AmbiguousSubmission("HTTP", status);
+    }
+    return decode(pinned, response, key, signal, critic);
+  }
   return {
     capabilities: { provider, model, efforts: [...efforts], contextTokens: contextTokens - pinned.maxOutputTokens, channel: "cloud_api",
-      requiresReferenceImage: false, billingUnit: "tokens",
-      capabilities: textCapabilities(vision) },
+      requiresReferenceImage: false, billingUnit: "tokens", capabilities: textCapabilities(vision) },
     estimate: config.estimate,
     async text(route, input, signal) {
-      if (input.image && !vision) throw Error("ROUTE_UNAVAILABLE");
-      let key: string, url: string, headers: Headers, data: string;
-      try {
-        key = (await pinned.credential()).trim();
-        if (key.length < 4 || route.provider !== provider || route.model !== model ||
-          !efforts.includes(route.effort)) return { rejected: "INVALID_ADAPTER", usage: 0 };
-        const request = wire(pinned, input, route.effort, key);
-        ({ url, headers } = request);
-        headers.set("x-client-request-id", route.operationId);
-        data = JSON.stringify(request.body);
-        ensureSafe(data, key);
-      } catch (error) {
-        return { rejected: error instanceof Error && error.message === "UNSAFE_PAYLOAD"
-          ? "PROVIDER_REQUEST_BLOCKED" : "INVALID_ADAPTER", usage: 0 };
-      }
-      signal.throwIfAborted();
-      const response = await (pinned.fetchImpl ?? fetch)(url, {
-        method: "POST", headers, body: data, signal, redirect: "error", credentials: "omit",
-      });
-      if (!response.ok) {
-        const { status } = response;
-        void response.body?.cancel().catch(() => {});
-        if (status >= 400 && status < 500 && status !== 408 && status !== 499) {
-          return { rejected: "PROVIDER_REQUEST_REJECTED", status, usage: 0 };
-        }
-        throw new AmbiguousSubmission("HTTP", status);
-      }
-      return decode(pinned, response, key, signal);
+      return TextResultSchema.parse(await send(route, input, signal, false));
+    },
+    async critic(route, input, signal) {
+      return send(route, input, signal, true);
     },
   };
 }

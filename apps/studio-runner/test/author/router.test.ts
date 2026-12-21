@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { ModelRouteRequest } from "@pressmake/cloud-contract";
 import { failureFixtures } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import {
-  animationPlan, authorCapabilities, CloudRouter, digest, mediaAdapter, performMedia,
+  prepareText, animationPlan, authorCapabilities, CloudRouter, digest, mediaAdapter, performMedia,
   textAdapter, type MediaInput, type TextInput,
 } from "../../src/author/index.js";
 import { deployment, pin, secret, signal, stream, write } from "./support.js";
@@ -182,4 +182,28 @@ it("pins Gemini TTS even when the desktop helper tries a fallback model", async 
   expect(fetchImpl).toHaveBeenCalledTimes(1);
   expect(fetchImpl.mock.calls[0]![0]).toContain(model);
   expect(String(fetchImpl.mock.calls[0]![1]!.body)).not.toContain(secret);
+});
+
+it.each(["deepseek", "gemini", "codex", "claude"] as const)("meters eight images with isolated %s tools", async provider => {
+  const fetchImpl = vi.fn<typeof fetch>(async () =>
+    stream(provider, { name: "visual_review", winner: "tie" } as never));
+  const adapter = deployment(fetchImpl, provider);
+  const router = new CloudRouter([adapter]);
+  const images = Array.from({length: 8}, (_, i) => ({mime: "image/png" as const, base64: Buffer.from("frame" + i).toString("base64")}));
+  const body = {system: "Test isolated system", prompt: "Compare", images};
+  const prepared = prepareText(body, true);
+  const {requestDigest, contextTokens} = prepared;
+  const req = {...request, requestDigest, contextTokens, choice: {...pin, provider, model: adapter.capabilities.model},
+    required: [...authorCapabilities, "vision" as const]};
+  const route = await router.resolve(req, signal);
+  const reply = await router.critic({request: req, route}, prepared.input, signal);
+  expect(reply).toEqual({usage: 57, verdict: {winner: "tie"}});
+  const data = String(fetchImpl.mock.calls[0]![1]!.body);
+  for (const image of images) expect(data).toContain(image.base64);
+  expect(data).toContain(body.system);
+  expect(data).not.toMatch(/write_file|request_media|read_file/);
+  expect(prepareText({...body, system: "other"}, true).requestDigest).not.toBe(requestDigest);
+  await expect(router.critic({request: req, route}, {...prepared.input, system: "other"}, signal))
+    .rejects.toThrow("OPERATION_CONFLICT");
+  expect(fetchImpl).toHaveBeenCalledOnce();
 });

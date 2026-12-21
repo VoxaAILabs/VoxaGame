@@ -8,6 +8,7 @@ import { CheckTargetSchema } from "./workspace.js";
 import { StudioProviderSchema } from "./router.js";
 
 export * from "./router.js";
+export * from "./review.js";
 export * from "./workspace.js";
 export { StudioEventSchema, type StudioEvent } from "@pressmake/protocol/studio";
 export { StudioForkRequestSchema };

@@ -61,7 +61,7 @@ export const instructions = [
   "Inspect src/main.ts and src/voxa-play.json together. Keep working lifecycle code intact. Prefer small TypeScript modules imported by the entry.",
   "Write one compact module at a time. Aim for under 150 lines per file. Connect modules with focused edit_file patches and request a playtest promptly.",
   "Refine privately. Preserve hero detail, contact, pivots, collision, materials, timing, sound and music.",
-  "Use Voxa3D model3d with a neutral reference pose for humanoids, then rig and animation. Use temporary proxies only for early tests.",
+  "Only request availableMedia. Never promise rigging or animation unless explicitly available. Use a neutral T-pose for humanoids. Keep playable proxies until assets load and render in the scene.",
   "Implement VoxaPlay v1. Declare viewportMode, minViewport, safeArea, fit, inputCapabilities, graphics, audio, lifecycle, replay and experience.",
   "Support responsive touch and desktop start, control and restart. Handle resize, pointer cancellation and lost focus.",
   "Use HELLO/READY, FIRST_FRAME, INPUT_READY, START/STARTED, PAUSE/PAUSED, RESUME/RESUMED, GAME_OVER, REQUEST_REPLAY/REPLAYED and TEARDOWN/DISPOSED.",
@@ -76,5 +76,9 @@ export const instructions = [
   "request_media(path, media, parentRevision) writes a new asset. media has kind and fields as follows.",
   "image(prompt, reference?), speech(prompt, voice), music or sfx(prompt, seconds), model3d(prompt, humanoid, triangles, reference?),",
   "rig(source, triangles), animation(source, actions of {slot, motion}). Source and reference are existing project asset paths.",
+  "For loaded GLBs, call (window as any).__VOXA_REVIEW_DRAW__?.(relativeAssetPath,mesh,scene,renderer) inside the mesh onAfterRender callback. Keep the actual loader and visible scene connection.",
+  "For private review, after drawing each real action frame call (window as any).__VOXA_REVIEW_FRAME__?.(canvas, sample).",
+  "Use {actionId,seed,phase,tick,atMs,inputTrace:[{tick,control,edge}],hitTarget,audible}. Use actual game ticks, measured UI hits and audio, and down/up/move edges.",
+  "Use before, peak, after and a separate deterministic no_input replay at peak tick/time with empty trace. Keep seed and actionId stable across edits and request_playtest. Never fake missing evidence or interrupt the player.",
   "Use request_decision(question) for missing user choices. Finish edits with request_playtest(actionId: string, seed: string, parentRevision) for same-frame verification.",
 ].join("\n");

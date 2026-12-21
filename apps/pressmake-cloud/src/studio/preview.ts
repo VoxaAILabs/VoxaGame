@@ -166,7 +166,7 @@ export const handleStudioPreview: PreviewHandler = async ({url, request, reposit
 
 type Receipt = StudioDiagnosticReceipt | StudioFrameCapture | RuntimeFault;
 
-async function evidenceGrant(ctx: StudioContext, receipt: Receipt) {
+export async function evidenceGrant(ctx: StudioContext, receipt: Receipt) {
   const bound = await sql(ctx, `SELECT g.project_id,g.expires_at FROM studio_preview_grants g
     JOIN studio_projects p ON p.owner_id=g.user_id AND p.project_id=g.project_id
     JOIN users u ON u.id=p.owner_id AND u.suspended_at IS NULL
@@ -175,7 +175,8 @@ async function evidenceGrant(ctx: StudioContext, receipt: Receipt) {
     JOIN studio_jobs j ON j.project_id=b.project_id AND j.user_id=g.user_id
     WHERE g.user_id=? AND g.mount_id=? AND g.generation=? AND g.revoked_at IS NULL AND g.expires_at>?
       AND b.build_id=? AND b.revision=? AND b.artifact_digest=? AND b.status<>'rejected' AND j.job_id=?
-      AND (j.job_id=r.job_id OR (j.kind='build' AND j.base_revision=r.revision))${await activeProject(ctx.repository)}`,
+      AND (j.job_id=r.job_id OR (j.kind='build' AND j.stage<>'review' AND j.base_revision=r.revision))
+      ${"inputTrace" in receipt ? "AND j.job_id=r.job_id AND j.cancelled_at IS NULL" : ""}${await activeProject(ctx.repository)}`,
     ctx.ownerId, receipt.mountId, receipt.generation, ctx.now().toISOString(), receipt.buildId,
     receipt.revision, receipt.artifactDigest, receipt.jobId).first<{project_id: string; expires_at: string}>();
   requireStudio(bound && Date.parse(bound.expires_at) > +ctx.now() &&
@@ -187,6 +188,7 @@ async function evidenceGrant(ctx: StudioContext, receipt: Receipt) {
 export async function saveDiagnostic(ctx: StudioContext, receipt: StudioDiagnosticReceipt | StudioFrameCapture,
   frame?: Uint8Array) {
   requireStudio(receipt.authority === "device_diagnostic");
+  requireStudio(!frame || frame.length <= 2 * 1024 * 1024, "INVALID_SOURCE", 413);
   await evidenceGrant(ctx, receipt);
   const root = `${tenant(ctx)}/evidence/${receipt.jobId}/${receipt.revision}/${receipt.mountId}/${receipt.generation}/`;
   if ("frameDigest" in receipt) {

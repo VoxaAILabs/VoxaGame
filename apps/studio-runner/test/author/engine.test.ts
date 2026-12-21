@@ -177,3 +177,20 @@ describe("one author loop", () => {
     }
   });
 });
+
+it("binds the injected policy and actual prompt into each reservation exactly once", async () => {
+  const run = async (system: string) => {
+    const h = harness();
+    h.commands.push(write, play);
+    const composeContext = vi.fn(() => ({system, context: {skill: "motion"}, policyDigest: digest("policy")}));
+    await runAuthorLease(h.launcher, {...h.runtime(), composeContext}, h.snapshot());
+    expect(composeContext).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(h.requests[0]!.body).messages[0].content).toBe(system);
+    expect(h.lease.checkpoint?.policyDigest).toBe(digest("policy"));
+    return h.commits[0]!.reserve!.request;
+  };
+  const short = await run("First");
+  const long = await run("First plus details");
+  expect(short.requestDigest).not.toBe(long.requestDigest);
+  expect(long.contextTokens - short.contextTokens).toBe(13);
+});
