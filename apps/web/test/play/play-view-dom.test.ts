@@ -269,15 +269,15 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     expect(exitBtn.hidden).toBe(true);
 
     const before = view.stageElement;
-    win.dispatchEvent("vg-locale", {detail:"zh-CN"});
+    win.dispatchEvent("vg-locale", { detail: "zh-CN" });
     expect(playBtn.textContent).toBe("试玩");
     expect(view.stageElement).toBe(before);
-    for(const target of [{tagName:"INPUT"},{isContentEditable:true},{closest:()=>({})}]) {
-      win.dispatchEvent("keydown",{key:"ArrowDown",target});
+    for (const target of [{ tagName: "INPUT" }, { isContentEditable: true }, { closest: () => ({}) }]) {
+      win.dispatchEvent("keydown", { key: "ArrowDown", target });
     }
     await flushMicrotasks();
     expect(controller.getState().currentIndex).toBe(0);
-    win.dispatchEvent("vg-locale", {detail:"en-US"});
+    win.dispatchEvent("vg-locale", { detail: "en-US" });
     // Click Play -> locks navigation, hides browse overlay AND hides Remix control during play, shows Exit!
     playBtn.click();
     expect(shell.dataset.navigationLocked).toBe("true");
@@ -324,6 +324,28 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     controller.destroy();
   });
 
+  it("keeps an anonymous first page inert until the visitor explicitly plays", async () => {
+    const { root } = createFakeDom();
+    root.dataset.anonymous = "1";
+    const clock = new FakePlayClock();
+    const cards = [makeFixtureCard(0)];
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "batch_cold", catalogRevision: 1, nextCursor: null, cards }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock, { autoHandshake: true, autoReveal: true });
+    const status = await openPlay(root, new URL("https://play.bigsmart.cc/play"), {
+      client,
+      mountFactory,
+      storage: createMemoryStorageAdapter(),
+    });
+    expect(status).toBe(200);
+    expect(mountFactory.liveMounts.size).toBe(0);
+    root.findOne((el) => el.dataset.action === "play")!.click();
+    await flushMicrotasks(20);
+    expect(mountFactory.liveMounts.size).toBe(1);
+    await openPlay(root, new URL("https://play.bigsmart.cc/play/mount/bad!"));
+  });
+
   it("wires openPlay cleanly for /play (200), /play/mount/{releaseId} (200), and invalid mount routes (404)", async () => {
     const { root } = createFakeDom();
     const clock = new FakePlayClock();
@@ -351,10 +373,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     expect(mountStatus).toBe(200);
     expect(root.className).toBe("voxa-mount-host");
 
-    const invalidStatus = await openPlay(
-      root,
-      new URL("https://play.bigsmart.cc/play/mount/bad!"),
-    );
+    const invalidStatus = await openPlay(root, new URL("https://play.bigsmart.cc/play/mount/bad!"));
     expect(invalidStatus).toBe(404);
   });
 });

@@ -605,3 +605,16 @@ it("disables unconfigured models, filters Auto and sends the exact selected mode
   }), expect.any(AbortSignal));
   handle.dispose();
 });
+
+it("keeps the Chinese gallery and composer on a single home surface without mounting a game",async()=>{
+  const env=createMockDomEnvironment();
+  const {transport,mocks}=createMockUiTransport();
+  let handle!:CreateWorkbenchHandle;
+  await openCreate(env.asRoot,new URL("https://play.bigsmart.cc/create?lang=zh"),{transport,onMounted:h=>{handle=h}});
+  expect(env.root.textContent).toContain("一句话，做出可玩的游戏");
+  expect(env.root.textContent).toContain("官方旗舰模板");
+  expect(env.root.querySelectorAll(".vs-tile")).toHaveLength(6);
+  expect(env.root.querySelector("iframe")).toBeNull();
+  expect(mocks.start).not.toHaveBeenCalled();
+  handle.dispose();
+});
