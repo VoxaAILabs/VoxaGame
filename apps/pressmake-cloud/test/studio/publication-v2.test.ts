@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import type { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
-  CheckingSchema, PublishedSchema, STUDIO_V2_ACCEPT, type StudioBuild,
+  CheckingSchema, PublishedSchema, PlayRenewalClaimSchema, type PlayRenewalClaim, STUDIO_V2_ACCEPT, type StudioBuild,
 } from "@pressmake/cloud-contract";
 import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import { bytesToBase64Url, sha256Hex } from "../../src/auth/pkce.js";
@@ -17,6 +17,7 @@ const token = "s".repeat(40);
 let keys: webcrypto.CryptoKeyPair;
 beforeEach(async () => {
   h = await harness();
+  h.clock.set(new Date(Date.now() - 23 * 3600000));
   keys = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]) as webcrypto.CryptoKeyPair;
   Object.assign(h.env, {STUDIO_POLICY_VERSION: "p1", STUDIO_CHECKER_ID: "checker1",
     STUDIO_CHECK_TOOLCHAIN: hex("a"), STUDIO_RUNNER_TOKEN: token,
@@ -29,19 +30,25 @@ afterEach(() => {
 });
 const rpc = (name: string, input: object) => api(h, "/supervisor/" + name, input, token);
 
-async function receipt(b: StudioBuild, lease: object, checkId: string, purpose: "boot" | "play" = "boot") {
-  const challenge = await data(rpc("challenge", {lease, buildId: b.buildId, purpose}));
+async function signedCheck(b: StudioBuild, checkId: string, purpose: string, deviceProfile: string,
+  challenge: string, result = "passed", hours = 24) {
   const {receiptDigest: _, ...fields} = check(h, b);
-  const claims = {...fields, purpose, checkId, challengeDigest: await sha256Hex(challenge)};
+  const claims = {...fields, purpose, checkId, deviceProfile, result, challengeDigest: await sha256Hex(challenge),
+    expiresAt: new Date(+h.clock.now() + hours * 3600000).toISOString()};
   const proof = {check: claims, toolchainDigest: hex("a"), outputDigest: hex("b"),
     environment: {environmentClass: "headless_chromium", browserSandboxActive: true, gpuBackend: "software"}};
   const message = encoder.encode("studio-check-receipt-v1\n" + encode(proof));
-  const signed = {...proof, check: {...claims, receiptDigest: await sha256Hex(message)},
+  return {...proof, check: {...claims, receiptDigest: await sha256Hex(message)},
     signature: bytesToBase64Url(new Uint8Array(await crypto.subtle.sign("Ed25519", keys.privateKey, message)))};
+}
+async function receipt(b: StudioBuild, lease: object, checkId: string, purpose: "boot" | "play" = "boot",
+  deviceProfile = "desktop_pointer") {
+  const challenge = await data(rpc("challenge", {lease, buildId: b.buildId, purpose, deviceProfile}));
+  const signed = await signedCheck(b, checkId, purpose, deviceProfile, challenge);
   return data(rpc("receipt", {lease, signed}));
 }
 
-async function project(verified = true, feed = false) {
+async function project(verified = true, feed = false, dual = false) {
   const ctx = context(h);
   const {lease, src} = await template(h);
   const b = await sealed(h, lease, src);
@@ -53,12 +60,209 @@ async function project(verified = true, feed = false) {
   await store(ctx, tenant(ctx) + "/build/" + b.buildId + "/play", hash, await sha256Hex(hash));
   if (verified) await receipt(b, lease, "boot1");
   if (feed) await receipt(b, lease, "play1", "play");
+  if (dual) {
+    const challenge = await data(rpc("challenge", {lease, buildId: b.buildId, purpose: "play"}));
+    const desktop = await data(rpc("challenge", {lease, buildId: b.buildId, purpose: "play", deviceProfile: "desktop_pointer"}));
+    expect(challenge).not.toBe(desktop);
+    const wrong = await signedCheck(b, "cross", "play", "desktop_pointer", challenge);
+    expect((await rpc("receipt", {lease, signed: wrong})).status).toBe(403);
+    await receipt(b, lease, "play2", "play", "touch_portrait");
+  }
   await commit(ctx, lease, {buildId: b.buildId});
   const path = "/projects/" + b.projectId;
   const input = {commandId: "publish1", revision: b.revision, buildId: b.buildId, artifactDigest: b.artifactDigest,
     title: "Little Fox", ifMetadataVersion: 0, expectedLatestReleaseId: null};
   return {path, input, b, play, bytes, jobId: lease.jobId, send: () => api(h, path + "/publish", input)};
 }
+
+async function releaseForRenewal() {
+  Object.assign(h.env, {PLAY_FEED_ENABLED: "1"});
+  const {path, input, bytes, b} = await project(true, true, true);
+  const {mount: {identity}} = await data(api(h, "/builds/" + b.buildId + "/preview", {}));
+  const cover = new Uint8Array(readFileSync(new URL("../../../../website/assets/covers/pixel-dash.webp", import.meta.url)));
+  const query = new URLSearchParams({revision: "1", buildId: b.buildId,
+    mountId: identity.mountId, generation: String(identity.generation)});
+  const {coverId} = await data(api(h, path + "/covers?" + query, undefined, owner, {
+    method: "POST", body: cover, headers: {"content-type": "image/webp"},
+  }));
+  const release = await data(api(h, path + "/publish", {...input, coverId}));
+  expect(release.feed).toEqual([{deviceProfile:"desktop_pointer",status:"eligible"},
+    {deviceProfile:"touch_portrait",status:"eligible"}]);
+  expect(h.db.sqlite.prepare("SELECT * FROM play_profiles").all()).toHaveLength(1);
+  expect(h.db.sqlite.prepare("SELECT * FROM projects").all()).toHaveLength(1);
+  return {path, bytes, b, cover, coverId, release};
+}
+
+const claimRenewal = async () => PlayRenewalClaimSchema.parse(await data(rpc("claimRenewal", {})));
+const signRenewal = (item: PlayRenewalClaim, checkId: string, result = "passed", hours = 24) =>
+  signedCheck(item.build, checkId, item.purpose, item.lease.deviceProfile, item.challenge, result, hours);
+const cards = async (profile: string) =>
+  (await (await h.fetch(portal + "/api/v1/play/feed?profile=" + profile)).json() as {data: {cards: unknown[]}}).data.cards;
+
+it("renews a sealed archived public head with independently signed, single-use device leases", async () => {
+  const {path, b, bytes, cover, coverId, release} = await releaseForRenewal();
+  const db = h.db.sqlite;
+  await data(api(h, path, undefined, owner, {method:"DELETE"}));
+  expect((await api(h, path)).status).toBe(404);
+  const snapshot = () => db.prepare("SELECT * FROM studio_projects").all();
+  const previous = snapshot();
+  const old = db.prepare("SELECT * FROM studio_checks ORDER BY rowid").all();
+  expect(old).toHaveLength(3);
+  expect(await cards("desktop_pointer")).toHaveLength(1);
+  expect(await cards("touch_portrait")).toHaveLength(1);
+  h.clock.advanceSeconds(18 * 3600 - 1);
+  await h.runScheduled();
+  expect(await data(rpc("claimRenewal", {}))).toBeNull();
+  expect(db.prepare("SELECT * FROM play_profile_checks WHERE next_attempt_at IS NOT NULL").all()).toHaveLength(0);
+  h.clock.advanceSeconds(1);
+  await h.runScheduled();
+  expect(db.prepare("SELECT * FROM play_profile_checks WHERE next_attempt_at IS NOT NULL").all()).toHaveLength(2);
+  h.clock.advanceSeconds(900);
+  const [a,b2] = await Promise.all([claimRenewal(),claimRenewal()]);
+  expect(a.lease.deviceProfile).not.toBe(b2.lease.deviceProfile);
+  expect(a.lease.releaseId).toBe(release.releaseId);
+  expect(a.targetBuildId).toBe(b.buildId);
+  expect(a.play.splash.poster.digest).toBe(coverId);
+  expect(await data(rpc("claimRenewal", {}))).toBeNull();
+  const {lease} = a;
+  const read = (digest: string) => rpc("readRenewalArtifact", {lease,digest});
+  expect(new Uint8Array(await (await read(a.play.files[0]!.digest)).arrayBuffer())).toEqual(bytes);
+  expect(new Uint8Array(await (await read(coverId)).arrayBuffer())).toEqual(cover);
+  expect((await read(b.sourceManifestDigest)).status).toBe(404);
+  for (const action of ["put","read","author","build","complete","operation","heartbeat"]) {
+    expect((await rpc(action, {lease})).ok).toBe(false);
+  }
+  const signed = await signRenewal(a, "renewed");
+  expect((await rpc("completeRenewal", {lease:b2.lease,signed})).status).toBe(403);
+  expect((await rpc("completeRenewal", {lease,signed:{...signed, signature:"A".repeat(86)}})).status).toBe(403);
+  expect((await rpc("completeRenewal", {lease,signed:await signRenewal(a,"long","passed",25)})).status).toBe(403);
+  const revision = () => Number(db.prepare("SELECT play_catalog_revision AS n FROM community_feed_revision").get()!.n);
+  const before = revision();
+  const responses = await Promise.all([rpc("completeRenewal",{lease,signed}),rpc("completeRenewal",{lease,signed})]);
+  expect(responses.map(r => r.status).sort()).toEqual([200,409]);
+  expect(revision()).toBeGreaterThan(before);
+  expect((await read(coverId)).status).toBe(409);
+  expect(db.prepare("SELECT * FROM studio_checks ORDER BY rowid").all().slice(0,3)).toEqual(old);
+  expect(db.prepare("SELECT * FROM studio_checks").all()).toHaveLength(4);
+  expect(db.prepare("SELECT check_id FROM play_profile_checks WHERE device_profile=?").get(lease.deviceProfile))
+    .toEqual({check_id:"renewed"});
+  const failed = await signRenewal(b2,"regression","failed");
+  expect(await data(rpc("completeRenewal",{lease:b2.lease,signed:failed}))).toMatchObject({status:"revoked"});
+  expect(await cards(b2.lease.deviceProfile)).toEqual([]);
+  expect(await cards(lease.deviceProfile)).toHaveLength(1);
+  expect(snapshot()).toEqual(previous);
+  expect(db.prepare("SELECT * FROM studio_operations").all()).toHaveLength(0);
+  Object.assign(h.env,{STUDIO_CHECK_PUBLIC_KEY:"B".repeat(43)});
+  expect(await cards(lease.deviceProfile)).toEqual([]);
+});
+
+it("rolls back both devices on an interrupted unpublish and fences both leases on success", async () => {
+  const {release} = await releaseForRenewal();
+  const db = h.db.sqlite;
+  h.clock.advanceSeconds(18*3600);
+  await h.runScheduled();
+  h.clock.advanceSeconds(900);
+  const first = await claimRenewal();
+  const second = await claimRenewal();
+  const remove = () => h.fetch(portal + "/api/v1/releases/" + release.releaseId,{
+    method:"DELETE",headers:{authorization:"Bearer "+owner,"content-type":"application/json"},
+    body:JSON.stringify({scope:"project"}),
+  });
+  db.exec("CREATE TRIGGER fail_end BEFORE UPDATE OF status ON releases BEGIN SELECT RAISE(ABORT,'test'); END;");
+  expect((await remove()).status).toBe(500);
+  expect(db.prepare("SELECT * FROM play_profile_checks WHERE eligibility='eligible' AND lease_owner IS NOT NULL").all())
+    .toHaveLength(2);
+  db.exec("DROP TRIGGER fail_end");
+  expect((await remove()).status).toBe(200);
+  expect(db.prepare("SELECT * FROM play_profile_checks WHERE eligibility='revoked' AND lease_owner IS NULL").all())
+    .toHaveLength(2);
+  for (const {lease,play} of [first,second])
+    expect((await rpc("readRenewalArtifact",{lease,digest:play.files[0]!.digest})).status).toBe(409);
+});
+
+it("fails closed on real expiry, then recovers from the original seal without renewing boot", async () => {
+  const expires = Date.now()+1400;
+  h.clock.set(new Date(expires - 86400000));
+  const {release} = await releaseForRenewal();
+  expect(await cards("touch_portrait")).toHaveLength(1);
+  await new Promise(resolve => setTimeout(resolve, expires - Date.now() + 10));
+  h.clock.set(new Date());
+  expect(await cards("touch_portrait")).toHaveLength(0);
+  expect(await cards("desktop_pointer")).toHaveLength(0);
+  await h.runScheduled();
+  const claim = await claimRenewal();
+  expect(h.db.sqlite.prepare("SELECT eligibility FROM play_profile_checks WHERE device_profile=?")
+    .get(claim.lease.deviceProfile)).toEqual({eligibility:"pending"});
+  const response = await data(rpc("completeRenewal",{lease:claim.lease,signed:await signRenewal(claim,"recovered")}));
+  expect(response).toEqual({status:"renewed",checkId:"recovered"});
+  expect(await cards(claim.lease.deviceProfile)).toHaveLength(1);
+  expect(h.db.sqlite.prepare("SELECT studio_check_id FROM releases WHERE release_id=?").get(release.releaseId))
+    .toEqual({studio_check_id:"boot1"});
+  expect(h.db.sqlite.prepare("SELECT expires_at FROM studio_checks WHERE check_id='boot1'").get())
+    .toEqual({expires_at:new Date(expires).toISOString()});
+});
+
+it("rebinds fresh boot evidence on visibility expansion without rewriting the original publication", async () => {
+  const {release,b,path} = await releaseForRenewal();
+  const visibility = (value: string) => h.fetch(portal + "/api/v1/releases/" + release.releaseId, {
+    method:"PATCH",headers:{authorization:"Bearer "+owner,"content-type":"application/json"},
+    body:JSON.stringify({visibility:value}),
+  });
+  expect((await visibility("unlisted")).status).toBe(200);
+  h.clock.advanceSeconds(24*3600+1);
+  expect((await visibility("public")).status).toBe(403);
+  await data(api(h,path+"/commands",{commandId:"recheck",baseRevision:1,change:{kind:"check"}}));
+  const {job:lease} = await data(rpc("claim",{}));
+  await receipt(b,lease,"fresh_boot");
+  await data(rpc("complete",{lease,buildId:b.buildId,checkId:"fresh_boot"}));
+  expect((await visibility("public")).status).toBe(200);
+  expect(h.db.sqlite.prepare(`SELECT r.studio_check_id,s.studio_check_id AS session,s.original_studio_check_id AS prior
+    FROM releases r JOIN publish_sessions s USING(release_id)`).get())
+    .toEqual({studio_check_id:"fresh_boot",session:"fresh_boot",prior:"boot1"});
+  expect(await cards("desktop_pointer")).toEqual([]);
+});
+
+it("prioritizes authors, backs off transient faults, warns before expiry and fences a withdrawn release", async () => {
+  const {path,release} = await releaseForRenewal();
+  const db = h.db.sqlite;
+  h.clock.advanceSeconds(18 * 3600);
+  await h.runScheduled();
+  h.clock.advanceSeconds(900);
+  const job = await data(api(h, path + "/commands", {commandId: "edit", baseRevision: 1,
+    change:{kind:"prompt",prompt:"Make the fox blue"}}));
+  expect(await data(rpc("claimRenewal",{}))).toBeNull();
+  await data(api(h, "/jobs/" + job.jobId + "/cancel", {commandId:"stop"}));
+  let claim = await claimRenewal();
+  const {lease} = await claimRenewal();
+  const other = lease.deviceProfile;
+  const refund = async (item: PlayRenewalClaim) =>
+    data(rpc("completeRenewal", {lease:item.lease,errorCode:"ISOLATION_UNAVAILABLE"}));
+  for (const minutes of [15,30,60,60]) {
+    const result = await refund(claim);
+    expect(Date.parse(result.nextAttemptAt) - +h.clock.now()).toBe(minutes*60000);
+    expect(await cards(claim.lease.deviceProfile)).toHaveLength(1);
+    expect(await data(rpc("claimRenewal",{}))).toBeNull();
+    h.clock.advanceSeconds(minutes*60);
+    const next = await claimRenewal();
+    expect(next.lease.renewalKey).not.toBe(claim.lease.renewalKey);
+    expect(next.lease.generation).toBeGreaterThan(claim.lease.generation);
+    claim = next;
+  }
+  expect((await rpc("completeRenewal", {lease,errorCode:"STALE"})).status).toBe(409);
+  const warn = vi.spyOn(console,"warn").mockImplementation(() => {});
+  h.clock.advanceSeconds(2*3600+120);
+  await h.runScheduled();
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("play_receipt_expiring"));
+  expect(db.prepare("SELECT last_renewal_error FROM play_profile_checks WHERE device_profile=?").get(other))
+    .toEqual({last_renewal_error:"LEASE_EXPIRED"});
+  h.clock.advanceSeconds(3600);
+  expect(await cards(other)).toEqual([]);
+  const stale = await claimRenewal();
+  db.prepare("UPDATE releases SET status='taken_down' WHERE release_id=?").run(release.releaseId);
+  expect((await rpc("completeRenewal",{lease:stale.lease,signed:await signRenewal(stale,"late")})).status).toBe(409);
+  expect(db.prepare("SELECT * FROM play_profile_checks WHERE eligibility='revoked' AND lease_owner IS NULL").all())
+    .toHaveLength(2);
+});
 
 it("commits once across duplicate requests, lost replies and later metadata changes", async () => {
   const {path, input, send, b} = await project();
@@ -182,7 +386,8 @@ it("routes private faults, repairs and candidate covers through the Worker and p
   const read = (user: string) => api(h, path + "/cover?digest=" + coverId, undefined, user);
   expect((await read(owner)).status).toBe(404);
   const release = await data(send());
-  expect(release.feed).toEqual([{deviceProfile: "desktop_pointer", status: "eligible"}]);
+  expect(release.feed).toEqual([{deviceProfile: "desktop_pointer", status: "eligible"},
+    {deviceProfile: "touch_portrait", status: "pending"}]);
   expect(await data(send())).toEqual(release);
   expect((await read(viewer)).status).toBe(404);
   const response = await read(owner);

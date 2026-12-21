@@ -12,15 +12,16 @@ import { verifyReceipt } from "../../pressmake-cloud/src/studio/receipts.js";
 import { buildFileKey } from "../../pressmake-cloud/src/studio/builds.js";
 import { compile } from "../src/build/isolated.js";
 import { BuildDiagnosticsError } from "../src/launcher.js";
-import { linuxWorkers } from "../src/linux.js";
+import { checkRoute, linuxWorkers } from "../src/linux.js";
 import { ControlHttp } from "../src/control-http.js";
 import { runNext, type Runtime } from "../src/daemon.js";
-import { scaffoldOfficial } from "../src/catalog.js";
+import { catalog, scaffoldOfficial, templateVersion } from "../src/catalog.js";
 import { CloudRouter, digest, type AuthorTool } from "../src/author/index.js";
 import { attestationBytes, runCheck, type AttestedOutput } from "../src/check/index.js";
 import { deployment, pin, play, secret, stream } from "./author/support.js";
 import { brokenConstraints } from "./author/project-json.fixture.js";
 import { image, width, height } from "./author/pixels.js";
+import { auditWaveC } from "./wave-c-browser.js";
 import { auditWorkspace } from "./workspace-browser.js";
 import { projectVersionDecision } from "@pressmake/core/authoring";
 import { criticReply } from "./author/critic-fixture.js";
@@ -42,10 +43,10 @@ const signal = new AbortController().signal;
 // Deterministic isolated process double. The real verifier binds every claim,
 // validates evidence and signs it. The Worker verifies with a public key only.
 async function check(
-  { build, play: manifest, jobId, purpose, challenge }: Parameters<NonNullable<Runtime["check"]>>[0],
+  { build, play: manifest, jobId, purpose, profile, challenge }: Parameters<NonNullable<Runtime["check"]>>[0],
   observed?: ProbeEvidence,
 ) {
-  const policy = purpose === "boot" ? "publish_boot" : "feed_portrait";
+  const { policy } = checkRoute(purpose, profile);
   const { width, height } = checkPolicies[policy];
   const step = {
     hitTarget: true,
@@ -67,14 +68,13 @@ async function check(
         manifest,
         policy,
         policyVersion: "v1",
-        action: { x: 0.4, y: 0.55, dragTo: { x: 0.7, y: 0.55 } },
       },
       trust: {
         toolchainDigest: toolchain,
         checkerIdentity: "checker",
         supervisorPublicKey: signer.publicKey,
         receiptPrivateKey: keys.privateKey,
-        validityMs: 3600000,
+        validityMs: 86_400_000,
       },
       supervisor: {
         async stageCheck(plan, bytes) {
@@ -145,9 +145,9 @@ async function check(
   return report.receipt;
 }
 
-async function setup(live = false, captureCover = false) {
+async function setup(live = false, captureCover = false, failProfile?: "touch_portrait" | "desktop_pointer") {
   const h = await harness();
-  h.clock.set(new Date());
+  h.clock.set(new Date(Date.now()));
   Object.assign(h.env, {
     PLAY_FEED_ENABLED: "1",
     STUDIO_RUNNER_TOKEN: token,
@@ -157,7 +157,7 @@ async function setup(live = false, captureCover = false) {
     STUDIO_CHECK_PUBLIC_KEY: keys.publicKey.export({ format: "jwk" }).x,
   });
   const dir = await mkdtemp(join(tmpdir(), "official-"));
-  const template = { templateId: "gate-rush", templateVersion: "7a2fc94a" };
+  const template = { templateId: "gate-rush", templateVersion: templateVersion("gate-rush") };
   try {
     const manifest = await scaffoldOfficial(template.templateId as "gate-rush", dir);
     const hash = await sealCatalogSource(context(h), template, {
@@ -181,6 +181,7 @@ async function setup(live = false, captureCover = false) {
   const runtime: Runtime = {
     http: new ControlHttp(portal, token, send),
     toolchain,
+    checker: { id: "checker", toolchain },
     version: "v1",
     providers({ source }) {
       const { engine, engineVersion, runtimeVersion, dependencyLock } = source;
@@ -205,14 +206,17 @@ async function setup(live = false, captureCover = false) {
     build: (input, dir, signal) => compile(input, join(dir, "input/source"), join(dir, "out/artifact"), signal),
     async check(input) {
       initial ??= input;
+      if (input.purpose === "play" && input.profile === failProfile)
+        return { purpose: input.purpose, profile: input.profile, result: "failed", reason: "PAUSE_DRIFT" };
       let evidence: ProbeEvidence | undefined;
       if (live) {
         const { chromium } = await import("playwright-core");
-        const { collectVoxaPlayEvidence } = await import("@pressmake/playtest/voxa-play");
+        const { collectVoxaPlayEvidence, voxaPlayChromiumArgs } = await import("@pressmake/playtest/voxa-play");
         const { sealedArtifact, probeInput } = await import("../src/check/contract.js");
         const browser = await chromium.launch({
           headless: true,
           chromiumSandbox: true,
+          args: [...voxaPlayChromiumArgs],
           executablePath: process.env.VOXA_WEB_SMOKE,
         });
         try {
@@ -220,12 +224,11 @@ async function setup(live = false, captureCover = false) {
             jobId: input.jobId,
             build: input.build,
             manifest: input.play,
-            policy: input.purpose === "boot" ? "publish_boot" : "feed_portrait",
+            policy: checkRoute(input.purpose, input.profile).policy,
             policyVersion: "v1",
             checkerIdentity: "checker",
             challenge: input.challenge,
             toolchainDigest: toolchain,
-            action: { x: 0.4, y: 0.55, dragTo: { x: 0.7, y: 0.55 } },
           });
           evidence = await collectVoxaPlayEvidence(
             browser,
@@ -279,6 +282,218 @@ async function setup(live = false, captureCover = false) {
   return { h, runtime, releaseId, transport, queue, send, initial };
 }
 
+it("binds three challenges to one release, serves each profile and rejects a valid signature for the wrong challenge", async () => {
+  const { h, runtime, initial, releaseId, transport } = await setup();
+  try {
+    const db = h.db.sqlite;
+    const checks = db.prepare("SELECT * FROM studio_checks ORDER BY rowid").all();
+    expect(checks.map(c => [c.purpose, c.device_profile])).toEqual([
+      ["boot", "desktop_pointer"], ["play", "touch_portrait"], ["play", "desktop_pointer"],
+    ]);
+    expect(new Set(checks.map(c => c.challenge_digest)).size).toBe(3);
+    expect(db.prepare("SELECT release_id,studio_check_id FROM releases").all())
+      .toEqual([{release_id: releaseId, studio_check_id: checks[0]!.check_id}]);
+    expect(db.prepare("SELECT release_id,device_profile,check_id,eligibility FROM play_profile_checks ORDER BY device_profile")
+      .all()).toEqual([checks[2]!, checks[1]!].map(c => ({ release_id: releaseId, device_profile: c.device_profile,
+        check_id: c.check_id, eligibility: "eligible" })));
+    for (const [profile, ua] of [["desktop_pointer", "Mozilla/5.0 (Macintosh)"], ["touch_portrait", "Mozilla/5.0 (iPhone)"]]) {
+      for (const query of ["", "?profile=" + profile]) {
+        const response = await h.fetch(portal + "/play" + query, { headers: { "user-agent": ua! } });
+        expect(response.status).toBe(200);
+        const html = await response.text();
+        expect(html).toContain('data-profile="' + profile + '"');
+        expect(html).toContain(releaseId);
+      }
+    }
+    const base = portal + "/api/v1/play/releases/" + releaseId;
+    expect((await h.fetch(base + "/manifest")).status).toBe(404);
+    const info = await data(h.fetch(base + "/remix"));
+    expect(info).toMatchObject({releaseId, title: "Gate Rush", allowed: true, editableSnapshot: true});
+    expect(info).not.toHaveProperty("files");
+    expect(JSON.stringify(info)).not.toContain(initial.build.sourceManifestDigest);
+    await data(api(h, "/commands", {projectId: initial.build.projectId, commandId: "crossDevice",
+      baseRevision: 1, change: {kind: "check"}}));
+    const { job } = (await runtime.http.claim(signal))!;
+    const { jobId, generation, leaseOwner } = job;
+    const lease = { jobId, generation, leaseOwner };
+    const challenge = await data(api(h, "/supervisor/challenge", { lease, buildId: initial.build.buildId,
+      purpose: "play", deviceProfile: "touch_portrait" }, token));
+    const signed = await check({ ...initial, jobId, purpose: "play", profile: "desktop_pointer", challenge });
+    expect(await verifyReceipt(signed, h.env, initial.build)).toBe(true);
+    expect((await api(h, "/supervisor/receipt", {lease, signed}, token)).status).toBe(403);
+    expect(db.prepare("SELECT * FROM studio_checks ORDER BY rowid").all()).toEqual(checks);
+    db.exec("UPDATE releases SET allow_remix=0");
+    expect(await transport(viewer).fetchRemixProvenance(releaseId, signal)).toMatchObject({allowed: false, editableSnapshot: false});
+  } finally {
+    h.close();
+  }
+});
+
+it("checks the exact published seal on both devices before acknowledging a legacy publish job", async () => {
+  const { h, runtime, initial, releaseId } = await setup();
+  try {
+    const job = await data(api(h, "/commands", {projectId: initial.build.projectId, commandId: "ack",
+      baseRevision: 1, change: {kind: "publish"}}));
+    const build = vi.fn(runtime.build);
+    const run = vi.fn(runtime.check!);
+    await runNext({...runtime, build, check: run}, signal);
+    expect(build).not.toHaveBeenCalled();
+    expect(run.mock.calls.map(([c]) => [c.build.buildId, c.purpose, c.profile])).toEqual([
+      [initial.build.buildId, "boot", "desktop_pointer"],
+      [initial.build.buildId, "play", "touch_portrait"],
+      [initial.build.buildId, "play", "desktop_pointer"],
+    ]);
+    expect(await data(api(h, "/jobs/" + job.jobId + "/snapshot"))).toMatchObject({data: {status: "succeeded"}});
+    expect(h.db.sqlite.prepare("SELECT release_id FROM releases").all()).toEqual([{release_id: releaseId}]);
+    expect(h.db.sqlite.prepare("SELECT DISTINCT challenge_digest FROM studio_checks").all()).toHaveLength(6);
+  } finally { h.close(); }
+});
+
+it.each(["desktop_pointer", "touch_portrait"] as const)("keeps the other device eligible when %s fails", async failed => {
+  const { h, releaseId } = await setup(false, false, failed);
+  try {
+    for (const profile of ["touch_portrait", "desktop_pointer"]) {
+      const result = await data(h.fetch(portal + "/api/v1/play/feed?profile=" + profile));
+      expect(result.cards).toEqual(profile === failed ? [] : [expect.objectContaining({releaseId, deviceProfile: profile})]);
+      expect(h.db.sqlite.prepare("SELECT eligibility FROM play_profile_checks WHERE release_id=? AND device_profile=?")
+        .get(releaseId, profile)).toEqual({eligibility: profile === failed ? "pending" : "eligible"});
+    }
+  } finally {
+    h.close();
+  }
+});
+
+// D1 validates timestamps against SQLite's real clock. Start in the past so
+// the simulated renewal is due without minting future-dated evidence.
+async function expiringRelease() {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(+new Date() - 20 * 3600_000);
+  try { return await setup(); } finally { clock.mockRestore(); }
+}
+
+async function due(h: Awaited<ReturnType<typeof harness>>) {
+  h.clock.advanceSeconds(18 * 3600);
+  await h.runScheduled();
+  expect(h.db.sqlite.prepare("SELECT * FROM play_profile_checks WHERE next_attempt_at IS NOT NULL").all()).toHaveLength(2);
+  h.clock.advanceSeconds(901);
+}
+
+it("renews sealed bytes over HTTP, appends signed receipts and swaps only the leased device without a writer", async () => {
+  const {h, runtime, send, initial, releaseId} = await expiringRelease();
+  const db = h.db.sqlite;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => +h.clock.now() + 10);
+  try {
+    const originals = db.prepare("SELECT * FROM studio_checks ORDER BY rowid").all();
+    const snapshot = () => ["studio_projects", "studio_jobs", "studio_operations", "studio_accounts", "releases"]
+      .map(table => db.prepare("SELECT * FROM " + table).all());
+    const revision = () => Number(db.prepare("SELECT play_catalog_revision AS rev FROM community_feed_revision").get()!.rev);
+    const protectedState = snapshot();
+    await due(h);
+    const paths: string[] = [];
+    const profiles = new Set<string>();
+    const http = new ControlHttp(portal, token, async (url, init) => {
+      const action = String(url).split("/").at(-1)!;
+      paths.push(action);
+      if (action === "claimRenewal") expect(JSON.parse(String(init!.body))).toEqual({});
+      return send(url, init);
+    });
+    const worker = { ...runtime, http, providers: vi.fn(runtime.providers), build: vi.fn(runtime.build),
+      check: vi.fn(runtime.check!) };
+    for (let i = 0; i < 2; i++) {
+      const rows = () => db.prepare("SELECT device_profile,check_id FROM play_profile_checks ORDER BY device_profile").all();
+      const before = rows();
+      const rev = revision();
+      paths.length = 0;
+      expect(await runNext(worker, signal)).toBe(true);
+      const input = worker.check.mock.calls[i]![0];
+      profiles.add(input.profile);
+      expect(input.play.releaseId).toBe(releaseId);
+      expect(input.build.buildId).toBe(initial.build.buildId);
+      expect(paths).toEqual(["claim", "claimRenewal", ...input.play.files.map(() => "readRenewalArtifact"),
+        ...input.play.files.some(f => f.digest === input.play.splash.poster.digest) ? [] : ["readRenewalArtifact"],
+        "completeRenewal"]);
+      const latest = db.prepare("SELECT * FROM studio_checks ORDER BY rowid DESC LIMIT 1").get()!;
+      expect(latest).toMatchObject({device_profile: input.profile, challenge_digest: sha256Hex(input.challenge),
+        result: "passed", purpose: "play", build_id: initial.build.buildId});
+      expect(Date.parse(String(latest.expires_at)) - Date.parse(String(latest.checked_at))).toBe(86_400_000);
+      expect(rows()).toEqual(before.map(row => row.device_profile === input.profile ? {...row, check_id: latest.check_id} : row));
+      expect(revision()).toBeGreaterThan(rev);
+      await expect(stat(input.dir)).rejects.toMatchObject({code: "ENOENT"});
+    }
+    expect(profiles.size).toBe(2);
+    expect(await runNext(worker, signal)).toBe(false);
+    const checks = db.prepare("SELECT * FROM studio_checks ORDER BY rowid").all();
+    expect(checks).toHaveLength(5);
+    expect(checks.slice(0, 3)).toEqual(originals);
+    expect(snapshot()).toEqual(protectedState);
+    expect(worker.providers).not.toHaveBeenCalled();
+    expect(worker.build).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
+    h.close();
+  }
+});
+
+it("never polls renewal ahead of a delayed, queued or running author", async () => {
+  const { h, runtime, initial, send, transport } = await expiringRelease();
+  try {
+    await h.bucket.put("platform/play/curated.json", JSON.stringify([initial.build.projectId]));
+    await due(h);
+    h.clock.set(new Date());
+    await openAccount(context(h), "tokens", 1000);
+    const edit = await transport(owner).edit({ projectId: initial.build.projectId, commandId: "priority",
+      baseRevision: 1, change: { kind: "prompt", prompt: "Increase speed", modelChoice: pin } }, signal);
+    const paths: string[] = [];
+    const http = new ControlHttp(portal, token, async (url, init) => {
+      paths.push(String(url).split("/").at(-1)!);
+      return send(url, init);
+    });
+    h.db.sqlite.prepare("UPDATE studio_jobs SET claimable_at=? WHERE job_id=?")
+      .run(new Date(+h.clock.now() + 5000).toISOString(), edit.jobId);
+    expect(await runNext({...runtime, http}, signal)).toBe(false);
+    h.clock.advanceSeconds(6);
+    const build = vi.fn<Runtime["build"]>(async (...args) => {
+      expect(await runNext({...runtime, http}, signal)).toBe(false);
+      expect(await runtime.http.renewals(signal).claimRenewal({})).toBeNull();
+      return runtime.build(...args);
+    });
+    expect(await runNext({...runtime, http, build}, signal)).toBe(true);
+    expect(build).toHaveBeenCalledOnce();
+    expect(paths).not.toContain("claimRenewal");
+    expect(await http.claimNext(signal)).toEqual({renewalDue: true});
+  } finally { h.close(); }
+});
+
+it("reports corrupt artifact reads and missing sandbox evidence without issuing a renewal", async () => {
+  const { h, runtime, send } = await expiringRelease();
+  try {
+    await h.bucket.put("platform/play/curated.json", "[]");
+    await due(h);
+    const before = h.db.sqlite.prepare("SELECT * FROM studio_checks ORDER BY rowid").all();
+    let corrupt = true;
+    const http = new ControlHttp(portal, token, async (url, init) => {
+      const response = await send(url, init);
+      if (corrupt && String(url).endsWith("/readRenewalArtifact")) {
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        bytes[0] = bytes[0]! ^ 1;
+        return new Response(bytes);
+      }
+      return response;
+    });
+    const run = vi.fn<NonNullable<Runtime["check"]>>(async input => {
+      const signed = await check(input);
+      return {...signed, environment: {...signed.environment, browserSandboxActive: false}};
+    });
+    await runNext({...runtime, http, check: run}, signal);
+    expect(run).not.toHaveBeenCalled();
+    corrupt = false;
+    await runNext({...runtime, http, check: run}, signal);
+    expect(run).toHaveBeenCalledOnce();
+    expect(h.db.sqlite.prepare("SELECT last_renewal_error FROM play_profile_checks WHERE lease_owner IS NULL AND renewal_attempts=1 ORDER BY 1").all())
+      .toEqual([{last_renewal_error: "ARTIFACT_MISMATCH"}, {last_renewal_error: "CHECK_BINDING_MISMATCH"}]);
+    expect(h.db.sqlite.prepare("SELECT * FROM studio_checks ORDER BY rowid").all()).toEqual(before);
+  } finally { h.close(); }
+});
+
 it("serves a managed release without the runner and rejects hot assets immediately after takedown", async () => {
   const { h, releaseId } = await setup();
   try {
@@ -293,7 +508,11 @@ it("serves a managed release without the runner and rejects hot assets immediate
     const sessionId = response.headers.get("x-play-session-id");
     const { cards, batchId } = PlayFeedPageSchema.parse((await response.json()).data);
     const { ticket, projectIdentity, candidateId } = cards[0]!;
-    const mount = await h.fetch(portal + "/play/mount/" + releaseId);
+    const query = new URLSearchParams({ profile: "touch_portrait", ticket, projectIdentity, candidateId, batchId });
+    const mount = await h.fetch(portal + "/play/mount/" + releaseId + "?" + query, {
+      headers: { cookie: "__Host-pm_play=" + sessionId },
+    });
+    expect(mount.status).toBe(200);
     const origin = "https://g-" + releaseId + ".bigsmart.cc";
     expect(mount.headers.get("content-security-policy")!.split("; ")).toContain("frame-src " + origin);
     expect((await h.fetch(origin + "/")).status).toBe(200);
@@ -439,11 +658,18 @@ if (process.env.VOXA_WEB_SMOKE)
       } finally {
         await rm(staging, { recursive: true, force: true });
       }
+      if (process.env.VOXA_WAVE_C_SCREENSHOTS)
+        await auditWaveC(h, browser, releaseId, process.env.VOXA_WAVE_C_SCREENSHOTS);
       const page = await browser.newPage({
         viewport: { width: 390, height: 844 },
         isMobile: true,
         hasTouch: true,
       });
+      // Emulate a phone returning with a stale desktop SSR hint.
+      await page.context().addCookies([{ name: "__Host-pm_play_profile", value: "desktop_pointer",
+        url: portal, secure: true, sameSite: "Strict" }]);
+      const feeds: URL[] = [];
+      const mounts: URL[] = [];
       const errors: string[] = [];
       page.on("pageerror", (err) => errors.push(err.message));
       page.on("console", (message) => {
@@ -451,23 +677,32 @@ if (process.env.VOXA_WEB_SMOKE)
       });
       await page.route("**/*", async (route) => {
         const req = route.request();
+        const url = new URL(req.url());
+        if (url.pathname.endsWith("/play/feed")) feeds.push(url);
+        if (url.pathname.startsWith("/play/mount/")) mounts.push(url);
         const response = await h.fetch(req.url(), {
           method: req.method(),
-          headers: req.headers(),
+          headers: await req.allHeaders(),
           body: req.postData(),
         });
         const headers = Object.fromEntries(response.headers);
         await route.fulfill({ status: response.status, headers, body: Buffer.from(await response.arrayBuffer()) });
       });
-      await page.goto(portal + "/play");
+      const shell = await page.goto(portal + "/play");
+      expect(await shell!.text()).toContain('data-profile="desktop_pointer"');
       const play = page.locator('.voxa-play-shell[data-cold="true"] [data-action="play"]');
       await play.waitFor({ timeout: 3000 });
       expect(await page.locator("iframe").count()).toBe(0);
+      expect(feeds[0]!.searchParams.get("profile")).toBe("touch_portrait");
+      expect(feeds[0]!.searchParams.has("cursor")).toBe(false);
+      expect(feeds[0]!.searchParams.has("batchId")).toBe(false);
+      expect(await page.locator("#voxa-play-initial-feed").count()).toBe(0);
       await play.click({ timeout: 3000 });
       await page
         .locator('iframe[data-release-id="' + releaseId + '"][data-revealed="true"]')
         .waitFor({ timeout: 12000 });
       await page.locator('.voxa-play-shell[data-mode="play"]').waitFor({ timeout: 3000 });
+      expect(mounts.map(url => url.searchParams.get("profile"))).toEqual(["touch_portrait"]);
       const frame = page.frames().find((f) => f.url().startsWith("https://g-" + releaseId + "."))!;
       await frame.locator("#btn-start").click({ timeout: 3000 });
       await frame.waitForFunction(() => window.__PRESSMAKE__.getSnapshot().tick > 0, undefined, { timeout: 4000 });
@@ -605,7 +840,7 @@ it.each(repairCases)("repairs real $templateId compiler errors and uploads only 
     const create = transport(owner);
     const compiler = testCompiler(runtime.build);
     const account = await openAccount(context(h), "tokens", 1000);
-    const template = { templateId: test.templateId, templateVersion: "7a2fc94a" };
+    const template = { templateId: test.templateId, templateVersion: templateVersion(test.templateId as keyof typeof catalog) };
     if (test.templateId === "blank-three-3d") {
       const dir = await mkdtemp(join(tmpdir(), "three-"));
       try {
@@ -654,14 +889,14 @@ it.each(repairCases)("repairs real $templateId compiler errors and uploads only 
       async check(input, signal) {
         expect(input.dir).toBe(attempts.at(-1));
         expect(input.build.artifactDigest).toBe(artifactDigest);
-        checked.push(input.purpose);
-        if (input.purpose === "play") return { purpose: "play", profile: "touch_portrait",
+        checked.push(input.purpose + "/" + input.profile);
+        if (input.purpose === "play") return { purpose: "play", profile: input.profile,
           result: "unverifiable", reason: "UNSUPPORTED_INPUT_PATH" };
         return runtime.check!(input, signal);
       },
     }, signal);
     expect(codes).toEqual(test.expected);
-    expect(checked).toEqual(["boot", "play"]);
+    expect(checked).toEqual(["boot/desktop_pointer", "play/touch_portrait", "play/desktop_pointer"]);
     expect(new Set(attempts).size).toBe(codes.length + 1);
     for (const dir of attempts) await expect(stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
     const snap = await create.fetchProgressSnapshot(job.jobId, signal);
@@ -887,7 +1122,7 @@ it("checks historical sealed files without building, uploading or changing the w
         }
         case "challenge":
           expect(body.buildId).toBe(buildId);
-          return reply(digest([lease, buildId, body.purpose]));
+          return reply(digest([lease, buildId, body.purpose, body.deviceProfile]));
         case "receipt":
           expect(await verifyReceipt(body.signed, h.env, build)).toBe(true);
           expect(body.signed.check.purpose).toBe("boot");
@@ -905,7 +1140,7 @@ it("checks historical sealed files without building, uploading or changing the w
       async check(input, signal) {
         expect(input.build).toEqual(build);
         expect(input.play).toEqual(play);
-        if (input.purpose === "play") return { purpose: "play", profile: "touch_portrait",
+        if (input.purpose === "play") return { purpose: "play", profile: input.profile,
           result: "failed", reason: "PAUSE_DRIFT" };
         return runtime.check!(input, signal);
       },
@@ -927,6 +1162,7 @@ it("checks historical sealed files without building, uploading or changing the w
     expect(completions.at(-1)).toEqual({ lease, buildId, checkId, checks: [
       { purpose: "boot", profile: "desktop_pointer", result: "passed", reason: null },
       { purpose: "play", profile: "touch_portrait", result: "failed", reason: "PAUSE_DRIFT" },
+      { purpose: "play", profile: "desktop_pointer", result: "failed", reason: "PAUSE_DRIFT" },
     ] });
     expect(calls.filter(action => action === "receipt")).toHaveLength(1);
     expect(compile).not.toHaveBeenCalled();
@@ -1171,7 +1407,7 @@ it("yields the queue between Voxa tasks, resumes rig and animation parts, and se
       .toEqual({revision: 2, kind: "preview", status: "sealed"});
     expect(await runNext(worker, signal)).toBe(false);
     await auditWorkspace(h, projectId, "preview");
-    const other = await transport(viewer).start({kind: "template", templateId: "gate-rush", templateVersion: "7a2fc94a",
+    const other = await transport(viewer).start({kind: "template", templateId: "gate-rush", templateVersion: templateVersion("gate-rush"),
       commandId: "another", prompt: "", constraints: []}, signal);
     expect((await runtime.http.claim(signal))!.job.jobId).toBe(other.jobId);
     for (let i = 0; i < 16 && job().status === "queued"; i++) {

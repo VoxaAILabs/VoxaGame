@@ -531,6 +531,8 @@
     max-width: 1440px;
     margin: 0 auto;
     padding: 16px;
+    /* Give the game its 640px minimum on short desktop displays before adding gutters. */
+    padding-block: clamp(0px, (100dvh - var(--vg-nav-height, 52px) - 640px) / 2, 16px);
     gap: 16px;
   }
 

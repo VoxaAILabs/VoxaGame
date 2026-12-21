@@ -7,6 +7,7 @@ import {
   PLAY_CHECKPOINT_STORAGE_KEY,
   PlayFeedController,
   saveRecoveryCheckpoint,
+  recoveryStorage,
   type PlayRemixIntent,
 } from "../../src/play/index.js";
 import {
@@ -240,7 +241,7 @@ describe("Browse-vs-Play ownership, audio unlock, 1-tap Remix, and content-proce
     const card2 = makeFixtureCard(2, { releaseId: starterManifests[2].releaseId });
 
     // Seed stored checkpoint simulating state saved outside a terminated WKWebView / Android WebView process
-    saveRecoveryCheckpoint(storage, {
+    saveRecoveryCheckpoint(recoveryStorage(storage, "recovery", "touch_portrait", ""), {
       version: 1,
       releaseId: failureFixtures.webViewTermination.releaseId,
       projectIdentity: card0.projectIdentity,
@@ -275,7 +276,7 @@ describe("Browse-vs-Play ownership, audio unlock, 1-tap Remix, and content-proce
       autoHandshake: true,
       autoReveal: true,
     });
-    const controller = new PlayFeedController({ client, mountFactory, clock, storage });
+    const controller = new PlayFeedController({ client, mountFactory, clock, storage, sessionId: "recovery" });
 
     const plan = await controller.recoverFromContentProcessTermination(
       failureFixtures.webViewTermination.cause,

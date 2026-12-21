@@ -1,13 +1,17 @@
 import { type PlayManifest, type PlayProfile } from "@pressmake/cloud-contract";
 import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
+import { trustDigest } from "../../src/studio/receipts.js";
 import { sha256Hex } from "../../src/auth/pkce.js";
 import { releaseCoverKey, releaseFileKey } from "../../src/storage/r2-store.js";
 import { createTestCloudHarness, type TestCloudHarness } from "../../src/test-harness/in-memory-bindings.js";
 
 export const portal = "https://play.bigsmart.cc";
 export const api = portal + "/api/v1/play";
-export const createHarness = () => createTestCloudHarness({
-  envOverrides: { PLAY_FEED_ENABLED: "1", RUNTIME_DOMAIN: "play.bigsmart.cc" },
+export const createHarness = (throughMigration?: string) => createTestCloudHarness({
+  ...(throughMigration ? {throughMigration} : {}),
+  envOverrides: { PLAY_FEED_ENABLED: "1", RUNTIME_DOMAIN: "play.bigsmart.cc",
+    STUDIO_CHECKER_ID: "checker", STUDIO_POLICY_VERSION: "policy",
+    STUDIO_CHECK_TOOLCHAIN: "a".repeat(64), STUDIO_CHECK_PUBLIC_KEY: "A".repeat(43) },
 });
 
 export async function seed(h: TestCloudHarness, n: number, options: {
@@ -59,13 +63,16 @@ export async function seed(h: TestCloudHarness, n: number, options: {
     '2026-01-01T00:00:00Z',?,'passed')`).run("check" + n, "build" + n, manifest.artifactDigest,
     eligibility === "featured" ? "featured" : "play", device, await sha256Hex("challenge" + n),
     await sha256Hex("receipt" + n), options.expires ?? "2099-01-01T00:00:00Z");
+  db.prepare(`INSERT INTO studio_checks VALUES (?,?,?,'boot','desktop_pointer','policy','checker',
+    'trusted_checker',?,?,'2026-01-01T00:00:00Z','2099-01-01T00:00:00Z','passed')`)
+    .run("boot" + n, "build" + n, manifest.artifactDigest, await sha256Hex("boot-challenge" + n), await sha256Hex("boot-receipt" + n));
   db.prepare("UPDATE releases SET is_project_latest=0 WHERE project_key=?").run(project);
   db.prepare(`INSERT INTO releases (release_id,author_id,title,title_lower,description,description_lower,tags_json,
     engine_id,serving_profile,visibility,status,entry,total_bytes,file_count,artifact_digest_hex,cover_extension,
-    cover_bytes,published_at,updated_at,project_key)
+    cover_bytes,published_at,updated_at,project_key,studio_build_id,studio_check_id)
     VALUES (?,'alice',?,'play','','','[]','phaser-2d','standard-static','public','active',
-      'index.html',?,2,?,'webp',6,'2026-02-02','now',?)`)
-    .run(id, options.title ?? "Game " + n, html.length + bytes.length, manifest.artifactDigest, project);
+      'index.html',?,2,?,'webp',6,'2026-02-02','now',?,?,?)`)
+    .run(id, options.title ?? "Game " + n, html.length + bytes.length, manifest.artifactDigest, project, "build" + n, "boot" + n);
   if (project) {
     db.prepare(`INSERT INTO projects(project_id,author_id,project_key,slug,latest_release_id,created_at,updated_at,visibility)
       VALUES (?,'alice',?,?,?,'now','now','public')
@@ -82,5 +89,7 @@ export async function seed(h: TestCloudHarness, n: number, options: {
     .run(id, manifest.artifactDigest, digest, manifest.viewportMode, device,
       JSON.stringify(manifest.inputCapabilities), JSON.stringify(manifest.graphics), serialized,
       "check" + n, eligibility, 100 - n);
+  if (h.db.appliedMigrations.length >= 9) db.prepare("UPDATE play_profile_checks SET trust_digest=? WHERE release_id=?")
+    .run(await trustDigest(h.env), id);
   return { id, manifest, digest, bytes, origin: "https://g-" + id + ".bigsmart.cc" };
 }

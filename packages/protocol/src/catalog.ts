@@ -998,6 +998,13 @@ export interface StudioEngineCatalogItem {
   templates: readonly StudioTemplateCatalogItem[];
 }
 
+/** Immutable, reviewed Web Studio releases. The desktop catalog also includes
+ * experimental and offline-only projects outside this feed collection. */
+export const WEB_FLAGSHIP_TEMPLATES = Object.freeze([
+  "pixel-dash", "gate-rush", "atelier-chronometer", "reedlight-post",
+  "brasswind-skyport", "breakwater-ops", "toy-warehouse-night-race",
+] as const);
+
 export const STUDIO_TEMPLATE_CATALOG: readonly StudioTemplateCatalogItem[] = CANONICAL_TEMPLATE_CATALOG;
 
 export function findStudioTemplate(skeletonId?: string): StudioTemplateCatalogItem | undefined {

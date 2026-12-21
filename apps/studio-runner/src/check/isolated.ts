@@ -2,17 +2,11 @@ import { readFile, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { chromium, type Browser } from "playwright-core";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { collectVoxaPlayEvidence, ProbeFailure, Unverifiable } from "@pressmake/playtest/voxa-play";
+import { collectVoxaPlayEvidence, voxaPlayChromiumArgs, ProbeFailure, Unverifiable } from "@pressmake/playtest/voxa-play";
 import { launchPlan } from "../launcher.js";
 import { CheckJobSchema, OutputSchema, checkRejection, probeInput, sealedArtifact, type CheckEnvironment } from "./contract.js";
-
-export function rendererIsSandboxed(status: string, parent: string): boolean {
-  const filters = (value: string) => Number(/^Seccomp_filters:\s+(\d+)$/m.exec(value)?.[1]);
-  // The container can already have a seccomp filter. Require another filter
-  // installed by Chromium in the renderer, not just the inherited host policy.
-  return /^NoNewPrivs:\s+1$/m.test(status) && /^Seccomp:\s+2$/m.test(status)
-    && filters(status) > filters(parent);
-}
+import { confirmRenderer, unsafeFlags } from "./sandbox.js";
+export { rendererIsSandboxed } from "./sandbox.js";
 
 async function inspectBrowser(browser: Browser): Promise<CheckEnvironment> {
   const session = await browser.newBrowserCDPSession();
@@ -21,9 +15,8 @@ async function inspectBrowser(browser: Browser): Promise<CheckEnvironment> {
     const { processInfo } = await session.send("SystemInfo.getProcessInfo");
     const renderers = processInfo.filter(info => info.type === "renderer");
     const parent = await readFile("/proc/self/status", "utf8");
-    const statuses = await Promise.all(renderers.map(info => readFile("/proc/" + info.id + "/status", "utf8")));
-    const browserSandboxActive = !flags.some(flag => /^--(?:no-sandbox|disable-.*sandbox|single-process)(?:=|$)/.test(flag))
-      && statuses.length > 0 && statuses.every(status => rendererIsSandboxed(status, parent));
+    const verified = await Promise.all(renderers.map(info => confirmRenderer(String(info.id), parent)));
+    const browserSandboxActive = !unsafeFlags(flags) && verified.length > 0 && verified.every(Boolean);
     const { gpu } = await session.send("SystemInfo.getInfo");
     const software = /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(JSON.stringify(gpu.devices)
       + String(gpu.auxAttributes?.["glRenderer"]));
@@ -62,7 +55,7 @@ export async function runIsolatedCheck() {
     // Playwright creates a disposable profile for each non-persistent launch.
     browser = await chromium.launch({
       headless: true, chromiumSandbox: true, env: { HOME: "/tmp", TMPDIR: "/tmp" },
-      args: ["--enable-automation", "--disable-background-networking",
+      args: [...voxaPlayChromiumArgs, "--enable-automation", "--disable-background-networking",
         "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
     });
     const sentinel = await browser.newPage();

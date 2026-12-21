@@ -1,22 +1,31 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { GameConfigSchema } from "@pressmake/protocol";
+import { GameConfigSchema, WEB_FLAGSHIP_TEMPLATES } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { digest, runAuthorLease } from "../../src/author/index.js";
+import { catalog, templateVersion } from "../../src/catalog.js";
 import { harness, patch, play } from "./support.js";
+import { OFFICIAL_STUDIO_TEMPLATES } from "../../../web/src/create/templates.js";
 
-const templates = [
-  ["phaser-2d", "pixel-dash"], ["phaser-2d", "gate-rush"],
-  ["three-3d", "brasswind-skyport"], ["three-3d", "atelier-chronometer"],
-  ["three-3d", "reedlight-post"], ["three-3d", "toy-warehouse-night-race"],
-] as const;
-for (const [engine, templateId] of templates) it("uses declared tuning or source edits for " + templateId, async () => {
+it("exports the same seven versioned flagships as Create and preserves the blank roots", () => {
+  expect(Object.keys(catalog).filter(id => !id.startsWith("blank-")).sort()).toEqual([...WEB_FLAGSHIP_TEMPLATES].sort());
+  for (const templateId of WEB_FLAGSHIP_TEMPLATES) {
+    expect(OFFICIAL_STUDIO_TEMPLATES).toContainEqual(expect.objectContaining({
+      templateId, engine: catalog[templateId], templateVersion: templateVersion(templateId),
+    }));
+  }
+  expect(templateVersion("blank-three-3d")).toBe("7a2fc94a");
+  expect(templateVersion("blank-phaser-2d")).toBe("7a2fc94a");
+});
+
+for (const templateId of WEB_FLAGSHIP_TEMPLATES) it("uses declared tuning or source edits for " + templateId, async () => {
+  const engine = catalog[templateId];
   // Fixed repository fixtures only. The author receives a scoped digest reader.
   const base = new URL("../../../../packages/engines/" + engine + "/templates/" + templateId + "/src/", import.meta.url);
   const bytes = readFileSync(new URL("config.json", base));
   const main = readFileSync(new URL("main.ts", base));
   const config = GameConfigSchema.parse(JSON.parse(bytes.toString()));
-  const h = harness({ kind: "template", templateId, templateVersion: "7a2fc94a", commandId: "template",
+  const h = harness({ kind: "template", templateId, templateVersion: templateVersion(templateId), commandId: "template",
     prompt: "Change the gameplay.", constraints: [] });
   const { project, policy, source } = h.lease;
   project.engine = source.engine = policy.source.locks[0]!.engine = engine;

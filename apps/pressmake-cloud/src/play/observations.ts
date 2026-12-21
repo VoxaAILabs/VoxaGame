@@ -1,10 +1,10 @@
 import { CLOUD_LIMITS, PlayObservationBatchSchema } from "@pressmake/cloud-contract";
-import { hashWithPepper } from "../auth/pkce.js";
+import { hashWithPepper, sha256Hex } from "../auth/pkce.js";
 import { extractClientIp, utcHourKey } from "../env.js";
-import type { FeatureRequest } from "../feature-routes.js";
+import type { PlayRequest } from "./authority.js";
 import { jsonFail, jsonOk, readJsonBody } from "../http-utils.js";
 import { SESSION_TTL, audience, validateTicket, type Observation } from "./authority.js";
-import { eligible, revision } from "./catalog.js";
+import { candidateKey, eligible, revision } from "./catalog.js";
 
 // Only visible, active play from the trusted shell counts. A game signal, a
 // completed flag or a replay counter cannot establish a first play on its own.
@@ -39,7 +39,7 @@ const UPSERT = `
     last_seq=excluded.last_seq,active_ms=excluded.active_ms,replay_count=excluded.replay_count,
     completed=excluded.completed,expires_at=excluded.expires_at`;
 
-export async function observations(ctx: FeatureRequest) {
+export async function observations(ctx: PlayRequest) {
   if (ctx.request.headers.get("origin") !== ctx.config.origins.portalOrigin) {
     return jsonFail("FORBIDDEN", "Expected a portal observation");
   }
@@ -51,7 +51,7 @@ export async function observations(ctx: FeatureRequest) {
   const viewer = await audience(ctx, sessionId);
   if (!viewer) return jsonFail("FORBIDDEN", "Invalid play session");
   const { repository: db, config } = ctx;
-  const { sessionHash, userId } = viewer;
+  const { userId } = viewer;
   const now = ctx.now();
   const iso = now.toISOString();
   const hour = utcHourKey(now);
@@ -64,14 +64,19 @@ export async function observations(ctx: FeatureRequest) {
   const expires = new Date(now.getTime() + SESSION_TTL * 1000).toISOString();
 
   const tickets = await Promise.all(samples.map(item =>
-    validateTicket(config.hashPepper, sessionHash, batchId, item, now.getTime())));
+    validateTicket(config.hashPepper, viewer.sessionHash, batchId, item, now.getTime())));
   if (tickets.some(ticket => !ticket)) return jsonFail("FORBIDDEN", "Invalid or expired play ticket");
   const current = await revision(ctx);
-  const candidates = await eligible(ctx, [...new Set(samples.map(item => item.releaseId))]);
+  // A signed batch belongs to one device slate. Never share sequence or
+  // seen state across devices, even for the same viewer and project.
+  const device = tickets[0]!.device;
+  if (tickets.some(t => t?.device !== device)) return jsonFail("FORBIDDEN", "Mixed device batch");
+  const sessionHash = await sha256Hex(JSON.stringify([viewer.sessionHash, device]));
+  const candidates = await eligible(ctx, device, [...new Set(samples.map(item => item.releaseId))]);
   const pending = new Map<string, Observation>();
   for (const [index, item] of samples.entries()) {
     const ticket = tickets[index]!;
-    const candidate = candidates.get(item.releaseId);
+    const candidate = candidates.get(candidateKey(item.releaseId, ticket.device));
     if (candidate?.projectIdentity !== item.projectIdentity || candidate.profile.deviceProfile !== ticket.device
       || candidate.profile.manifestDigest !== ticket.digest) {
       return jsonFail("FORBIDDEN", "This presentation is no longer eligible");

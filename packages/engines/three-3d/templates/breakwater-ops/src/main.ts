@@ -1,3 +1,5 @@
+import {createVoxaPlayRuntime,type PlayDeclarations,type VoxaPlayClientRuntime} from '@pressmake/game-sdk/voxa-play'
+import declarations from './voxa-play.json'
 import {mountOriginalThreeGame} from '@pressmake/three-runtime'
 import {createStageDirectEditBridge,type StageTuningParamSpec} from '@pressmake/game-sdk'
 import * as T from 'three'
@@ -21,11 +23,20 @@ async function boot(root:HTMLElement){
  root.setAttribute('aria-label',copy.canvasAria)
 
  const ui=hud(locale),audio=fieldAudio()
+ let play:VoxaPlayClientRuntime|undefined
+ const embedded=globalThis.location?.hash?.startsWith('#voxaPlay=')
+ function bindCanvas(element:HTMLCanvasElement){
+   canvas=element
+   canvas.dataset.voxaAction='surface'
+   play?.attachCanvas(canvas)
+ }
  let s:any={},world:ReturnType<typeof port>,gun:ReturnType<typeof rifle>,fight:ReturnType<typeof combat>,ctx:any,light:T.PointLight,keyLight:T.DirectionalLight,canvas:HTMLCanvasElement,seed=1,checkpoint=false,attempt=0,first=true
  let keys=new Set<string>(),pointers=new Map(),buttons=0,queue=false,ads=false,autos=false
  let begin:HTMLButtonElement|null=null
  const signal=new AbortController()
- function listen(o:any,event:string,fn:(e:any)=>void){o.addEventListener(event,fn,{signal:signal.signal})}
+ function listen(o:any,event:string,fn:(e:any)=>void){
+   o.addEventListener(event,(e:Event)=>{if(!play?.paused)fn(e)},{signal:signal.signal})
+ }
  const blend=(a:any,b:any,k:any,dt:any)=>a+(b-a)*(1-Math.exp(-dt*k))
  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
  const resetInputs=()=>{
@@ -69,7 +80,10 @@ async function boot(root:HTMLElement){
  }
  function init(c:any){
    ctx=c;const {scene,camera,renderer}=c
-   canvas=renderer.domElement
+   bindCanvas(renderer.domElement)
+   scene.onAfterRender=(r:T.WebGLRenderer,_scene:T.Scene,cam:T.Camera)=>{
+     if(cam===camera&&!r.getRenderTarget())play?.afterRenderFrame(r.domElement)
+   }
    camera.near=.009;camera.far=240;camera.rotation.order='YXZ';scene.add(camera)
    renderer.toneMapping=T.NoToneMapping
    scene.fog=new T.FogExp2(0x486883,.026)
@@ -84,7 +98,7 @@ async function boot(root:HTMLElement){
    reset(c,1)
  }
  function frame(c:any,dt:number){
-   if(first)return
+   if(first||play?.paused)return
    const cam=c.camera,reduce=c.tuning?.reducedMotion||reduced
    const rainScale=typeof c.tuning?.rainIntensity==='number'?c.tuning.rainIntensity:1
    const narrow=cam.aspect<.85
@@ -102,6 +116,7 @@ async function boot(root:HTMLElement){
  function toast(key:string,str:string,t=1.65){s.toastKey=key;s.toast=str;s.toastTime=t}
  function finish(end:any){
    if(s.end)return
+   play?.notifyGameOver()
    s.end=end;resetInputs();if(document.pointerLockElement)document.exitPointerLock()
    if(end==='cleared')audio.play('win')
    ui.dialog(s);ctx.setPhase(end,{title:end==='cleared'?copy.outcomeClearedTitle:copy.outcomeFailedTitle,summary:copy.outcomeSummary(s.kills)})
@@ -210,15 +225,29 @@ async function boot(root:HTMLElement){
   container:root,title:copy.docTitle,requestedBackend:'webgl2',selfManagedWorld:true,config,simulationHz:60,
   cleanCoverHudElements:[ui.layer],outcomePresentation:'custom',
   customOutcome:{getRootElement:()=>ui.result,getRestartButton:()=>ui.result.querySelector('button')},
-  onBackendRecovered(b){root.setAttribute('data-backend',b.activeBackend)},
+  onBackendLost(){
+    // Recovery can replace the canvas before its remaining DOM listeners run.
+    // Route the loss through the backend once, then bind its replacement.
+    play?.attachCanvas(null)
+    play?.notifyContextLost(true)
+  },
+  onBackendRecovered(b){
+    root.setAttribute('data-backend',b.activeBackend)
+    if(b.canvas)bindCanvas(b.canvas)
+  },
+  onStart(c){
+    if(play?.audio.muted)void c.audioContext?.suspend()
+    play?.notifyStarted()
+  },
+  onAudioUnlock(context){if(play?.audio.muted)void context?.suspend()},
   audioTelemetry:audio.telemetry,onInit:init,onReset:reset,onFixedStep:step,onFrame:frame,getState:state
  })
  root.setAttribute('data-backend',game.activeBackend)
  begin=root.querySelector("#btn-start") as HTMLButtonElement|null
- if(begin){begin.textContent=copy.startBtn;begin.parentElement?.classList.add("launch")}
+ if(begin){begin.dataset.voxaStart='';begin.textContent=copy.startBtn;begin.parentElement?.classList.add("launch")}
  syncShellLocale()
  const start=()=>{
-    audio.init()
+    if(!play?.audio.muted)audio.init()
     if(!s.active)audio.play('radio')
     s.active=true
  }
@@ -276,7 +305,7 @@ async function boot(root:HTMLElement){
    
    if(e.pointerType==='mouse'&&!id){
     start();mouse(e.buttons)
-    if(!document.pointerLockElement&&canvas.requestPointerLock){
+    if(!embedded&&!document.pointerLockElement&&canvas.requestPointerLock){
       try{canvas.requestPointerLock()?.catch(()=>{})}catch{}
     }
    }else{
@@ -341,12 +370,60 @@ async function boot(root:HTMLElement){
     depthOrder: "lower-first",
   });
   const disposeBridge = stageBridge.mountPreviewBridge();
-  const onPageHide = (event: PageTransitionEvent) => {
-    if (event.persisted) return;
+  let readyFrame = 0;
+  const teardown = () => {
+    cancelAnimationFrame(readyFrame);
+    resetInputs();
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
     window.removeEventListener("pagehide", onPageHide);
     dispose();
     disposeBridge();
     game.dispose();
   };
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (event.persisted) return;
+    if (play) play.dispose();
+    else teardown();
+  };
   window.addEventListener("pagehide", onPageHide);
+  if (embedded) {
+    play = createVoxaPlayRuntime({
+      declarations: declarations as PlayDeclarations,
+      canvas: () => game.renderer.domElement,
+      audio: {
+        hasAudio: true,
+        initialMuted: true,
+        getAudioContexts: () => [game.context.audioContext, audio.context()],
+        onMuteChange(muted) {
+          if (muted) void game.context.audioContext?.suspend();
+          game.setMuted(muted);
+          audio.setMuted(muted);
+        },
+        onUnlockInGesture() {
+          audio.init();
+          return audio.context()?.state === "running";
+        },
+      },
+      hooks: {
+        onStart(mode) { if (mode === "instant") game.start(); },
+        onClearInputs: resetInputs,
+        onPause: () => game.pause(),
+        onResume: () => game.resume(),
+        onContextLost: () => game.pause(),
+        onReplay: () => restart(false),
+        onTeardown: teardown,
+      },
+    });
+    bindCanvas(game.renderer.domElement);
+    const ready = () => {
+      if (!play || play.disposed || game.getFrameError()) return;
+      if (!game.isReady()) {
+        readyFrame = requestAnimationFrame(ready);
+        return;
+      }
+      play.notifyFirstFrame(canvas.clientWidth, canvas.clientHeight, canvas);
+      play.notifyInputReady();
+    };
+    readyFrame = requestAnimationFrame(ready);
+  }
 }

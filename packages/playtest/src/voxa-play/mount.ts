@@ -78,7 +78,7 @@ export async function withDeadline<T>(operation: Promise<T>, timeout: number, co
   }
 }
 
-export async function mount(page: Page, input: ProbeInput, parent: string, entry: string) {
+export async function mount(page: Page, input: ProbeInput, parent: string, entry: string, waitForAssets = true) {
   const origin = new URL(entry).origin;
   const identity = {
     releaseId: input.releaseId, artifactDigest: input.artifactDigest,
@@ -94,6 +94,11 @@ export async function mount(page: Page, input: ProbeInput, parent: string, entry
   await page.clock.install({ time });
   await page.clock.pauseAt(time + 1000);
   await page.goto(parent + "/");
+  // A new frame replays the wall time between clock.install and pauseAt.
+  // Normalize both the RAF phase and Date before any game code can run.
+  const ticks = await page.evaluate(() => performance.now());
+  await page.clock.runFor(Math.ceil((ticks + 1) / 64) * 64 - ticks);
+  await page.clock.setSystemTime(time + 1000);
   const bridge = await page.evaluateHandle(({ origin, src }) => {
     const frame = document.createElement("iframe");
     frame.sandbox.add("allow-scripts", "allow-same-origin");
@@ -144,6 +149,7 @@ export async function mount(page: Page, input: ProbeInput, parent: string, entry
     return withDeadline(read(type, requestId), timeout, "TIMEOUT_" + type);
   }
   async function read<K extends MessageType>(type: K, requestId?: string): Promise<Message<K>> {
+    let polls = 0;
     for (;;) {
       const next = await bridge.evaluate(host => host.read());
       if (next) {
@@ -153,7 +159,8 @@ export async function mount(page: Page, input: ProbeInput, parent: string, entry
         incoming = event.seq;
         return event as Message<K>;
       }
-      await page.clock.runFor(16);
+      // Most port responses are asynchronous but need no simulation time.
+      if (++polls > (type === "HELLO" ? 40 : 2)) await page.clock.runFor(16);
       await page.waitForTimeout(8);
     }
   }
@@ -161,7 +168,14 @@ export async function mount(page: Page, input: ProbeInput, parent: string, entry
   const hello = await receive("HELLO");
   requireProbe(hello.payload.challenge === challenge
     && canonicalJson(hello.payload.declarations) === canonicalJson(input.declarations), "INVALID_HELLO");
+  // Settle outstanding assets with the simulation clock still at the start.
+  // No-input and input visits must render the same number of title frames.
+  if (input.policy !== "publish_boot" && waitForAssets) {
+    const frame = page.mainFrame().childFrames()[0];
+    await frame?.waitForLoadState("networkidle", { timeout });
+  }
   await send("READY", { challenge }, hello.requestId);
+  await page.clock.runFor(64);
   const first = await receive("FIRST_FRAME");
   await receive("INPUT_READY");
   const child = page.mainFrame().childFrames()[0];

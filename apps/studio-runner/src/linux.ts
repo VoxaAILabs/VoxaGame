@@ -11,8 +11,8 @@ import { digest } from "./author/index.js";
 import { launchPlan } from "./launcher.js";
 import { verifyBundle, type Compilation } from "./build/isolated.js";
 import { RejectionSchema, verifyDiagnostics } from "./build/diagnostics.js";
-import { rendererIsSandboxed } from "./check/isolated.js";
-import { checkFailure } from "./check/contract.js";
+import { confirmRenderer, unsafeFlags } from "./check/sandbox.js";
+import { checkFailure, type CheckProfile } from "./check/contract.js";
 import { attestationBytes, runCheck, type AttestedOutput } from "./check/index.js";
 import type { Runtime } from "./daemon.js";
 
@@ -83,11 +83,12 @@ async function observe(name: string, stop: AbortSignal) {
       const entries = [...stdout.matchAll(/^\s*(\d+)\s+(.+)$/gm)];
       const main = entries.find(([, , cmd]) => cmd?.includes("--enable-automation") && !cmd.includes("--type="));
       if (main) {
-        const status = (pid: string) => readFile("/proc/" + pid + "/status", "utf8");
-        const parent = await status(main[1]!);
+        if (unsafeFlags(main[2]!.split(/\s+/))) return false;
+        const parent = await readFile("/proc/" + main[1]! + "/status", "utf8");
         for (const [, pid, cmd] of entries) {
-          if (!cmd?.includes("--type=renderer")) continue;
-          if (cmd.includes("--no-sandbox") || !rendererIsSandboxed(await status(pid!), parent)) return false;
+          const flags = cmd?.split(/\s+/);
+          if (!flags?.includes("--type=renderer")) continue;
+          if (unsafeFlags(flags) || !await confirmRenderer(pid!, parent)) return false;
           observed = true;
         }
       }
@@ -235,19 +236,34 @@ async function container(
   return observation;
 }
 
+type CheckRequest = Parameters<NonNullable<Runtime["check"]>>[0];
+
+export function checkRoute(purpose: CheckRequest["purpose"], profile: CheckProfile =
+  purpose === "boot" ? "desktop_pointer" : "touch_portrait") {
+  if (profile !== "desktop_pointer" && profile !== "touch_portrait" ||
+      purpose === "boot" && profile !== "desktop_pointer") throw Error("PROFILE_MISMATCH");
+  const policy = purpose === "boot" ? "publish_boot" :
+    profile === "desktop_pointer" ? "feed_desktop" : "feed_portrait";
+  const scope = purpose + "-" + profile;
+  return { profile, policy, input: "check-" + scope, output: "result-" + scope } as const;
+}
+
 export function linuxWorkers(
   buildImage: string,
   checkerImage: string,
   checkerIdentity: string,
   supervisorKey: string,
   receiptKey: string,
-): Pick<Runtime, "build" | "check"> {
+): Pick<Runtime, "build" | "checker"> & {
+  check(request: CheckRequest, signal: AbortSignal): ReturnType<NonNullable<Runtime["check"]>>;
+} {
   const supervisor = createPrivateKey(supervisorKey);
   const receiptPrivateKey = createPrivateKey(receiptKey);
   const supervisorPublicKey = createPublicKey(supervisor);
   if (createPublicKey(receiptPrivateKey).equals(supervisorPublicKey)) throw Error("SEPARATE_KEYS_REQUIRED");
   const toolchainDigest = checkerImage.split("@sha256:")[1]!;
   return {
+    checker: { id: checkerIdentity, toolchain: toolchainDigest },
     async build(input, dir, signal) {
       signal.throwIfAborted();
       const plan = launchPlan("build", input.request);
@@ -261,16 +277,13 @@ export function linuxWorkers(
         signal.throwIfAborted();
       }
     },
-    async check({ jobId, dir, play, build, purpose, challenge }, signal) {
-      const input = join(dir, "check-" + purpose);
-      const output = join(dir, "result-" + purpose);
+    async check({ jobId, dir, play, build, purpose, challenge, profile }, signal) {
+      const route = checkRoute(purpose, profile);
+      const input = join(dir, route.input);
+      const output = join(dir, route.output);
       await mkdir(join(input, "artifact"), { recursive: true });
       await mkdir(output);
       let proof: AttestedOutput;
-      const policy = purpose === "boot" ? "publish_boot" : "feed_portrait";
-      const drag = play.inputCapabilities.some(
-        (group) => group.devices.includes("touch") && group.gestures.includes("drag"),
-      );
       const checked = await runCheck(
         { jobId, toolchainDigest, manifestDigest: digest(play) },
         {
@@ -285,9 +298,8 @@ export function linuxWorkers(
           input: {
             build,
             manifest: play,
-            policy,
+            policy: route.policy,
             policyVersion: build.policyVersion,
-            ...(drag ? { action: { x: 0.4, y: 0.55, dragTo: { x: 0.7, y: 0.55 } } } : {}),
           },
           supervisor: {
             async stageCheck(plan, bytes) {
@@ -327,7 +339,7 @@ export function linuxWorkers(
         },
         signal,
       );
-      if (checked.result !== "passed") return checkFailure(purpose, checked);
+      if (checked.result !== "passed") return checkFailure(purpose, checked, route.profile);
       return checked.receipt;
     },
   };

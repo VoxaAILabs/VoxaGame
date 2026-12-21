@@ -3,7 +3,7 @@ import { PlayDigestSchema as digest, PlayIdSchema as id, PlayReleaseIdSchema } f
 import { StudioForkRequestSchema, StudioJobStatusSchema } from "@pressmake/protocol/studio";
 import { CLOUD_PHASE1_SUPPORTED_ENGINES } from "../constants.js";
 import { validateSafeRelativeArtifactPath } from "../manifest-security.js";
-import { PlayManifestSchema } from "../play/index.js";
+import { PlayDeviceProfileSchema, PlayManifestSchema } from "../play/index.js";
 import { CheckTargetSchema } from "./workspace.js";
 import { StudioProviderSchema } from "./router.js";
 
@@ -19,6 +19,13 @@ const count = z.number().int().safe().nonnegative();
 const positive = count.positive();
 const engine = z.enum(CLOUD_PHASE1_SUPPORTED_ENGINES);
 const version = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,159}$/);
+// Public attribution for the read-only remix landing page. The fork endpoint
+// independently revalidates the release and private snapshot authorization.
+export const RemixProvenanceSchema = z.object({
+  releaseId: PlayReleaseIdSchema, title: z.string().min(1), engine, expectedManifestDigest: digest,
+  allowed: z.boolean(), editableSnapshot: z.boolean(), coreAction: z.string().min(1),
+  attribution: z.string().optional(), sourceReleaseId: PlayReleaseIdSchema.optional(),
+}).strict();
 export const StudioErrorCodeSchema = z.enum([
   "STUDIO_DISABLED", "PROJECT_FORBIDDEN", "REVISION_CONFLICT", "STALE_LEASE",
   "COMMAND_CONFLICT", "OPERATION_CONFLICT", "CANCELLED", "INVALID_SOURCE", "LOCK_MISMATCH",
@@ -102,6 +109,37 @@ export const StudioCheckSchema = z.object({
   authority: z.literal("trusted_checker"),
 }).strict().refine(c => Date.parse(c.expiresAt) > Date.parse(c.checkedAt));
 export type StudioCheck = z.infer<typeof StudioCheckSchema>;
+
+// Internal POST /api/v1/studio/supervisor/{action}. A renewal never
+// conveys a writer job, source reference capability or account handle.
+export const PlayRenewalLeaseSchema = z.object({
+  releaseId: PlayReleaseIdSchema, deviceProfile: PlayDeviceProfileSchema,
+  generation: positive, leaseOwner: id, leaseUntil: timestamp, renewalKey: digest,
+}).strict();
+export type PlayRenewalLease = z.infer<typeof PlayRenewalLeaseSchema>;
+export const PlayRenewalClaimSchema = z.object({
+  lease: PlayRenewalLeaseSchema, targetBuildId: id, targetRevision: positive,
+  build: StudioBuildSchema, play: PlayManifestSchema, purpose: z.enum(["play", "featured"]),
+  manifestDigest: digest, challenge: digest, checkerId: id, toolchainDigest: digest,
+}).strict();
+export type PlayRenewalClaim = z.infer<typeof PlayRenewalClaimSchema>;
+export const ReadRenewalArtifactSchema = z.object({lease: PlayRenewalLeaseSchema, digest}).strict();
+export const CompleteRenewalSchema = z.union([
+  z.object({lease: PlayRenewalLeaseSchema, signed: z.object({
+    check: StudioCheckSchema, environment: z.record(z.unknown()), toolchainDigest: digest,
+    outputDigest: digest, signature: z.string().length(86),
+  }).strict()}).strict(),
+  z.object({lease: PlayRenewalLeaseSchema, errorCode: id}).strict(),
+]);
+export type ReadRenewalArtifact = z.infer<typeof ReadRenewalArtifactSchema>;
+export type CompleteRenewal = z.infer<typeof CompleteRenewalSchema>;
+export type PlayRenewalResult = {status: "renewed" | "revoked"; checkId: string}
+  | {status: "retry"; nextAttemptAt: string};
+export interface PlayRenewalSupervisor {
+  claimRenewal(input: Record<string, never>): Promise<PlayRenewalClaim | null>;
+  readRenewalArtifact(input: ReadRenewalArtifact): Promise<Uint8Array>;
+  completeRenewal(input: CompleteRenewal): Promise<PlayRenewalResult>;
+}
 
 export const StudioAccountSchema = z.object({
   accountId: id, tenantId: id, unit: id, available: count, reserved: count, version: count,

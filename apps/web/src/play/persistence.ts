@@ -2,6 +2,7 @@ import { PlayFeedCursorSchema, type PlayFeedCursor } from "@pressmake/cloud-cont
 import { PlayIdSchema, PlayReleaseIdSchema } from "@pressmake/protocol/play";
 import type {
   PlayRecoveryCheckpoint,
+  PlayDeviceProfile,
   PlayRemixReturnAnchor,
   PlayStateStorage,
   PlayTerminationCause,
@@ -153,6 +154,17 @@ export interface PlayRecoveryPlan {
   readonly prefetchEnabled: false;
   readonly recentlyRecovered: true;
   readonly seenProjectIds: readonly string[];
+}
+
+export function recoveryStorage(storage: PlayStateStorage | undefined, session: string,
+  profile: PlayDeviceProfile, filters: string): PlayStateStorage | undefined {
+  if (!storage) return;
+  const suffix = JSON.stringify([session, profile, filters]);
+  return {
+    getItem: key => storage.getItem(key + suffix),
+    setItem: (key, value) => storage.setItem(key + suffix, value),
+    removeItem: key => storage.removeItem(key + suffix),
+  };
 }
 
 export function createMemoryStorageAdapter(initial?: Record<string, string>): PlayStateStorage {

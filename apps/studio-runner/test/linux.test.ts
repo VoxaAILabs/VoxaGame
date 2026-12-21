@@ -4,10 +4,10 @@ import { expect, it } from "vitest";
 import { link, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { containerArgs, containerFailure, observedKill, readBuildResult } from "../src/linux.js";
+import { checkRoute, containerArgs, containerFailure, observedKill, readBuildResult } from "../src/linux.js";
 import { scaffold } from "./author/support.js";
 import { digest } from "../src/author/index.js";
-import { CheckFailureSchema, checkRejection } from "../src/check/contract.js";
+import { checkFailure, CheckFailureSchema, checkRejection } from "../src/check/contract.js";
 
 const profile = fileURLToPath(new URL("../deploy/check-seccomp.json", import.meta.url));
 
@@ -82,7 +82,7 @@ it("never accepts a policy failure as an infrastructure reason or echoes a brows
   const report = { purpose: "play", profile: "touch_portrait", result: "failed", reason: "PAUSE_DRIFT" };
   expect(CheckFailureSchema.parse(report)).toEqual(report);
   for (const invalid of [{ ...report, result: "unverifiable" }, { ...report, reason: "TIMEOUT_HELLO" },
-    { ...report, profile: "desktop_pointer" }, { ...report, log: "private" }, { ...report, reason: "UNKNOWN" }])
+    { ...report, purpose: "boot" }, { ...report, log: "private" }, { ...report, reason: "UNKNOWN" }])
     expect(CheckFailureSchema.safeParse(invalid).success).toBe(false);
   expect(checkRejection("failed", "Private message")).toEqual({ result: "unverifiable", reason: "EXECUTION_UNAVAILABLE" });
 });
@@ -126,5 +126,16 @@ it("keeps the x86-64 checker default-deny and limits namespace creation to the s
   }]);
   for (const name of ["clone3", "pivot_root", "mount", "setns", "ptrace", "bpf", "keyctl"]) {
     expect(rules(name)).toEqual([]);
+  }
+});
+
+it("isolates boot, desktop play and portrait play and retains failure reasons", () => {
+  const routes = [checkRoute("boot"), checkRoute("play", "desktop_pointer"), checkRoute("play", "touch_portrait")];
+  expect(routes.map(route => route.policy)).toEqual(["publish_boot", "feed_desktop", "feed_portrait"]);
+  expect(new Set(routes.flatMap(route => [route.input, route.output])).size).toBe(6);
+  expect(() => checkRoute("boot", "touch_portrait")).toThrow("PROFILE_MISMATCH");
+  for (const profile of ["desktop_pointer", "touch_portrait"] as const) {
+    const failure = { result: "failed", reason: "PAUSE_DRIFT" } as const;
+    expect(checkFailure("play", failure, profile)).toEqual({ ...failure, purpose: "play", profile });
   }
 });

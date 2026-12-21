@@ -776,3 +776,6 @@ body.clean-cover .hud-layer {
     text-overflow: ellipsis;
   }
 }
+
+/* Keep fractional HUD edges on a stable layer across iframe visibility changes. */
+.horology-dock, .knurl-barrel, .dock-ratio { will-change: transform; }

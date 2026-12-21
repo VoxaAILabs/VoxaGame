@@ -13,11 +13,14 @@ export const catalog = {
   "gate-rush": "phaser-2d",
   "blank-phaser-2d": "phaser-2d",
   "brasswind-skyport": "three-3d",
+  "breakwater-ops": "three-3d",
   "atelier-chronometer": "three-3d",
   "reedlight-post": "three-3d",
   "toy-warehouse-night-race": "three-3d",
   "blank-three-3d": "three-3d",
 } as const;
+
+export const templateVersion = (id: keyof typeof catalog) => id.startsWith("blank-") ? "7a2fc94a" : "wave-c2-v1";
 
 function usage(path: string): SourceManifest["files"][number]["usage"] {
   if (path === "studio.lock") return "lock";
@@ -59,9 +62,10 @@ export async function scaffoldOfficial(id: keyof typeof catalog, dir: string) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (!process.argv[2]) throw Error("Specify an empty catalog output directory");
   for (const id of Object.keys(catalog) as (keyof typeof catalog)[]) {
-    const root = join(process.argv[2], "studio/templates", id, "7a2fc94a");
+    const root = join(process.argv[2], "studio/templates", id, templateVersion(id));
     const tmp = await mkdtemp(join(tmpdir(), "studio-catalog-"));
     try {
+      if (!await mkdir(root, { recursive: true })) throw Error("Catalog version already exists: " + root);
       const m = await scaffoldOfficial(id, tmp);
       await mkdir(join(root, "cas"), { recursive: true });
       await mkdir(join(root, "manifest"), { recursive: true });

@@ -83,6 +83,11 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 .vs-gallery{margin-top:clamp(50px,8vh,84px)}
 .vs-gallery h2{font-size:17px;font-weight:550;color:var(--vs-muted);margin-bottom:16px}
 .vs-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:32px 24px}
+@media(min-width:1280px){
+  .vs-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .vs-workspace[data-home=true] .vs-chat{padding-block:clamp(36px,5vh,84px)}
+  .vs-gallery{margin-top:clamp(40px,5vh,72px)}
+}
 .vs-grid .vs-tile{text-align:left;display:block;min-width:0;align-self:start}
 .vs-art,.vs-version{display:block;aspect-ratio:16/9;position:relative;overflow:hidden;border-radius:13px}
 .vs-art img{width:100%;height:100%;object-fit:cover;display:block;transition:transform var(--vg-motion,200ms ease)}
@@ -184,7 +189,7 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
   .vs-tabs .vs-btn{font-size:13px;padding:7px 13px}
   .vs-actions .vs-history-btn{display:none}
   .vs-shell[data-tab=chat] .vs-stage,.vs-shell[data-tab=play] .vs-chat{visibility:hidden;pointer-events:none}
-  .vs-workspace[data-home=true] .vs-chat{padding:52px 18px 36px}
+  .vs-workspace[data-home=true] .vs-chat{padding:52px 18px 64px}
   .vs-workspace h1{font-size:clamp(23px,6.6vw,30px);margin-bottom:24px}
   .vs-workspace[data-home=true] .vs-composer{padding:14px}
   .vs-workspace[data-home=true] textarea{height:94px}

@@ -7,6 +7,10 @@ import {
   PlayManifestSchema,
   SourceManifestSchema,
   StudioBuildSchema,
+  StudioCheckTargetSchema,
+  type CompleteRenewal,
+  type PlayRenewalClaim,
+  type PlayRenewalSupervisor,
   type StudioBuild,
 } from "@pressmake/cloud-contract";
 import { digest, runAuthor, runBlindVisualReview, type AuthorPolicy, type ComposeContext, type CloudRouter } from "./author/index.js";
@@ -15,7 +19,7 @@ import { verifyAndSealOutputDirectory } from "./build/isolation.js";
 import { ControlHttp, HttpAuthorControl, type PulledJob } from "./control-http.js";
 import { BuildDiagnosticsError, RepairExhausted, type IsolatedLauncher } from "./launcher.js";
 import { verifyDiagnostics } from "./build/diagnostics.js";
-import { CheckFailureSchema, checkFailure, sealedArtifact, type CheckFailure, type CheckSummary } from "./check/contract.js";
+import { CheckFailureSchema, checkFailure, sealedArtifact, type CheckFailure, type CheckProfile, type CheckSummary } from "./check/contract.js";
 import type { SignedStudioCheck } from "./check/index.js";
 
 type Bundle = Awaited<ReturnType<typeof compile>>;
@@ -25,6 +29,7 @@ type CheckInput = { build: StudioBuild; play: Bundle["play"]; attemptDir: string
 export interface Runtime {
   http: ControlHttp;
   toolchain: string;
+  checker: { id: string; toolchain: string };
   version: string;
   fastPreview?: boolean;
   media?(control: HttpAuthorControl, signal: AbortSignal): Promise<void>;
@@ -37,6 +42,7 @@ export interface Runtime {
       build: StudioBuild;
       play: Bundle["play"];
       purpose: "boot" | "play";
+      profile: CheckProfile;
       challenge: string;
     },
     signal: AbortSignal,
@@ -69,17 +75,23 @@ async function stageTarget(control: HttpAuthorControl, dir: string, signal: Abor
       play.engine !== project.engine || play.artifactDigest !== build.artifactDigest ||
       play.runtimeVersion !== build.runtimeVersion) throw Error("CHECK_REQUIRED");
   const attemptDir = await mkdtemp(join(dir, "target-"));
+  await stageFiles(attemptDir, play, hash => control.read(hash, signal), signal);
+  return { attemptDir, play, build };
+}
+
+async function stageFiles(attemptDir: string, play: Bundle["play"],
+  read: (digest: string) => Promise<Uint8Array>, signal: AbortSignal) {
+  sealedArtifact(play);
   for (const file of play.files) {
     signal.throwIfAborted();
     const dst = join(attemptDir, "out/artifact", file.path);
     // The Worker resolves this digest only inside the lease's sealed graph.
-    const bytes = await control.read(file.digest, signal);
+    const bytes = await read(file.digest);
     if (bytes.length !== file.bytes) throw Error("INVALID_OUTPUT");
     await mkdir(dirname(dst), { recursive: true });
-    await writeFile(dst, bytes, { flag: "wx" });
+    await writeFile(dst, bytes, { flag: "wx", mode: 0o400 });
   }
   await verifyFiles(attemptDir, play, signal);
-  return { attemptDir, play, build };
 }
 
 async function upload(control: HttpAuthorControl, { bundle, attemptDir }: Winner, signal: AbortSignal): Promise<CheckInput> {
@@ -96,9 +108,70 @@ async function upload(control: HttpAuthorControl, { bundle, attemptDir }: Winner
   return { build, play: bundle.play, attemptDir };
 }
 
+type Checker = NonNullable<Runtime["check"]>;
+type CheckRequest = Parameters<Checker>[0];
+
+function matches(input: CheckRequest, signed: SignedStudioCheck, checker: Runtime["checker"]) {
+  const { check } = signed;
+  return signed.environment.browserSandboxActive === true && signed.toolchainDigest === checker.toolchain &&
+    check.checkerId === checker.id && check.buildId === input.build.buildId &&
+    check.artifactDigest === input.build.artifactDigest && check.policyVersion === input.build.policyVersion &&
+    check.purpose === input.purpose && check.deviceProfile === input.profile &&
+    check.challengeDigest === sha256Hex(input.challenge);
+}
+
+// This path has no author control, provider, compiler, or billing methods.
+async function renew(control: PlayRenewalSupervisor, claim: PlayRenewalClaim, run: Checker,
+  checker: Runtime["checker"], version: string, signal: AbortSignal): Promise<CompleteRenewal> {
+  const { lease, build, play, targetBuildId, targetRevision, purpose, challenge } = claim;
+  const profile = lease.deviceProfile;
+  // The current checker has no Featured policy. Never substitute a weaker probe.
+  if (purpose !== "play" || profile === "touch_landscape") return { lease, errorCode: "UNSUPPORTED_INPUT_PATH" };
+  if (claim.checkerId !== checker.id || claim.toolchainDigest !== checker.toolchain ||
+      build.policyVersion !== version || build.status !== "verified" || play.releaseId !== lease.releaseId ||
+      !StudioCheckTargetSchema.safeParse({ build, play, targetBuildId, targetRevision }).success ||
+      sha256Hex(JSON.stringify(play)) !== claim.manifestDigest)
+    return { lease, errorCode: "CHECK_BINDING_MISMATCH" };
+  const dir = await mkdtemp(join(tmpdir(), "voxa-renew-" + profile + "-"));
+  try {
+    const read = (digest: string) => control.readRenewalArtifact({ lease, digest });
+    await stageFiles(dir, play, read, signal);
+    if (!play.files.some(f => f.digest === play.splash.poster.digest)) await read(play.splash.poster.digest);
+    const input = { dir, jobId: lease.renewalKey, build, play, purpose, profile, challenge } as const;
+    signal.throwIfAborted();
+    const result = await run(input, signal);
+    if (!result || "result" in result) {
+      const failure = CheckFailureSchema.safeParse(result);
+      return { lease, errorCode: failure.success && failure.data.purpose === purpose && failure.data.profile === profile
+        ? failure.data.reason : "EXECUTION_UNAVAILABLE" };
+    }
+    if (!matches(input, result, checker) || !["passed", "failed"].includes(result.check.result))
+      return { lease, errorCode: "CHECK_BINDING_MISMATCH" };
+    return { lease, signed: result };
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+}
+
 export async function runNext(runtime: Runtime, parent: AbortSignal) {
-  const work = await runtime.http.claim(parent);
+  const work = await runtime.http.claimNext(parent);
   if (!work) return false;
+  if ("renewalDue" in work) {
+    if (!runtime.check || work.renewalDue !== true) return false;
+    const control = runtime.http.renewals(parent);
+    const claim = await control.claimRenewal({});
+    if (!claim) return false;
+    const outcome = await renew(control, claim, runtime.check, runtime.checker, runtime.version, parent)
+      .catch((error: unknown) => ({
+        lease: claim.lease,
+        errorCode: error instanceof Error && ["ARTIFACT_MISMATCH", "INVALID_OUTPUT", "ISOLATION_UNAVAILABLE"].includes(error.message)
+          ? error.message : "EXECUTION_UNAVAILABLE",
+      }));
+    parent.throwIfAborted();
+    // A lost completion reply is ambiguous. Never follow it with a retry verdict.
+    await control.completeRenewal(outcome);
+    return true;
+  }
   const { job } = work;
   let deployment: ReturnType<Runtime["providers"]>;
   try {
@@ -161,12 +234,12 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
       await control.rpc("reviewDone", {reason}, signal);
       return true;
     }
-    if (work.checkTarget !== undefined && job.kind !== "check") throw Error("CHECK_REQUIRED");
+    if (work.checkTarget !== undefined && job.kind !== "check" && job.kind !== "publish") throw Error("CHECK_REQUIRED");
     const selected = work.command.checkTarget;
     if (selected && (selected.targetBuildId !== work.checkTarget?.targetBuildId ||
         selected.targetRevision !== work.checkTarget?.targetRevision)) throw Error("CHECK_REQUIRED");
-    if (job.kind === "publish") {
-      await control.rpc("published", {}, signal);
+    if (job.kind === "publish" && !work.checkTarget) {
+      await control.complete({ errorCode: "CHECK_REQUIRED" }, signal);
       return true;
     }
     let winner: Winner | undefined;
@@ -256,32 +329,47 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
     const { build, play, attemptDir } = target;
     let checkId: string | undefined;
     const checks: CheckSummary[] = [];
-    for (const purpose of ["boot", "play"] as const) {
+    for (const [purpose, profile] of [
+      ["boot", "desktop_pointer"], ["play", "touch_portrait"], ["play", "desktop_pointer"],
+    ] as const) {
       signal.throwIfAborted();
       if (!runtime.check) {
-        checks.push(checkFailure(purpose, { result: "unverifiable", reason: "ISOLATION_UNAVAILABLE" }));
+        checks.push(checkFailure(purpose, { result: "unverifiable", reason: "ISOLATION_UNAVAILABLE" }, profile));
         break;
       }
-      const challenge = await control.rpc<string>("challenge", { buildId: build.buildId, purpose }, signal);
-      const result = await runtime.check({ dir: attemptDir, jobId: job.jobId, build, play, purpose, challenge }, signal);
+      const challenge = await control.rpc<string>("challenge", { buildId: build.buildId, purpose, deviceProfile: profile }, signal);
+      const input = { dir: attemptDir, jobId: job.jobId, build, play, purpose, profile, challenge };
+      const result = await runtime.check(input, signal).catch(error => {
+        signal.throwIfAborted();
+        if (purpose === "boot") throw error;
+        return null;
+      });
       signal.throwIfAborted();
-      if (!result || "result" in result) {
+      if (!result || "result" in result || result.check.result !== "passed" || !matches(input, result, runtime.checker)) {
         const failure = CheckFailureSchema.safeParse(result);
-        checks.push(failure.success && failure.data.purpose === purpose ? failure.data :
-          checkFailure(purpose, { result: "unverifiable", reason: "EXECUTION_UNAVAILABLE" }));
-        break;
+        checks.push(checkFailure(purpose, failure.success && failure.data.purpose === purpose && failure.data.profile === profile
+          ? failure.data : { result: "unverifiable", reason: "EXECUTION_UNAVAILABLE" }, profile));
+        if (purpose === "boot") break;
+        continue;
       }
-      const profile = purpose === "boot" ? "desktop_pointer" : "touch_portrait";
-      if (result.check.result !== "passed" || result.check.buildId !== build.buildId ||
-          result.check.artifactDigest !== build.artifactDigest || result.check.purpose !== purpose ||
-          result.check.deviceProfile !== profile)
-        throw Error("CHECK_REQUIRED");
-      await control.rpc("receipt", { signed: result }, signal);
+      try {
+        await control.rpc("receipt", { signed: result }, signal);
+      } catch (error) {
+        // An explicit rejection is local to this device. Propagate stale
+        // leases, cancellations and ambiguous transport failures.
+        if (purpose !== "play" || !(error instanceof Error) || error.message !== "CHECK_REQUIRED") throw error;
+        checks.push(checkFailure(purpose, { result: "unverifiable", reason: "EXECUTION_UNAVAILABLE" }, profile));
+        continue;
+      }
       checks.push({ purpose, profile, result: "passed", reason: null });
       if (purpose === "boot") checkId = result.check.checkId;
     }
-    if (job.kind === "check" && !checkId) {
+    if ((job.kind === "check" || job.kind === "publish") && !checkId) {
       await control.complete({ errorCode: "CHECK_REQUIRED", checks }, signal);
+      return true;
+    }
+    if (job.kind === "publish") {
+      await control.rpc("published", { buildId: build.buildId, checks }, signal);
       return true;
     }
     await control.complete({

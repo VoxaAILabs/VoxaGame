@@ -16,7 +16,7 @@
       <h1 id="title">苇灯邮航</h1>
       <div class="subtitle" id="subtitle">河湾水豚邮递</div>
       <p id="welcome-note">沿河湾接上八只水豚，再到上游邮站靠泊。浅滩绕行，转弯前松桨能稳住堆叠。</p>
-      <button class="primary" id="btn-start" type="button" disabled><span id="btn-start-label">开始邮航</span> <span aria-hidden="true">↗</span></button>
+      <button class="primary" id="btn-start" data-voxa-start type="button" disabled><span id="btn-start-label">开始邮航</span> <span aria-hidden="true">↗</span></button>
     </section>
     <div class="game-ui" id="playing-ui" hidden>
       <header class="dash">
@@ -28,7 +28,7 @@
         <time id="clock" datetime="PT0S">0:00.0</time>
       </header>
       <div class="actions">
-        <button id="glow" type="button" aria-label="水底焦散" aria-pressed="true">焦散</button>
+        <button id="glow" data-voxa-action="glow" type="button" aria-label="水底焦散" aria-pressed="true">焦散</button>
         <button id="pause" type="button" aria-label="暂停">Ⅱ</button>
         <button id="restart" data-pm-action="restart" type="button" aria-label="重开邮航">↻</button>
       </div>
@@ -36,12 +36,12 @@
       <p class="keys" id="keys-hint">↑／空格　划桨 <span>← →　转向</span> ↓　倒划</p>
       <div class="touch-pad" id="touch-pad">
         <div class="paddles" id="touch-paddles" role="group" aria-label="前进和后退">
-          <button id="touch-forward" data-pm-action="move-forward" data-move="gas" type="button">前进</button>
+          <button id="touch-forward" data-voxa-action="forward" data-pm-action="move-forward" data-move="gas" type="button">前进</button>
           <button id="touch-reverse" data-move="reverse" type="button">后退</button>
         </div>
         <div class="rudder" id="touch-rudder" role="group" aria-label="转向">
           <button id="touch-left" data-move="left" type="button">左转</button>
-          <button id="touch-right" data-move="right" type="button">右转</button>
+          <button id="touch-right" data-voxa-action="right" data-move="right" type="button">右转</button>
         </div>
       </div>
     </div>

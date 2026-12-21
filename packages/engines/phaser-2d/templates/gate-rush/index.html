@@ -9,7 +9,7 @@
 </head>
 <body>
   <main id="game-shell" class="game-shell" data-phase="menu">
-    <div id="phaser-root" class="phaser-root" aria-label="星门战团 9:16 游戏画布"></div>
+    <div id="phaser-root" data-voxa-action="surface" class="phaser-root" aria-label="星门战团 9:16 游戏画布"></div>
 
     <!-- Subtle atmospheric scrims for crisp frameless legibility (zero boxes!) -->
     <div id="scrim-top" class="gr-scrim-top" data-pm-decorative="true" aria-hidden="true" hidden></div>
@@ -25,7 +25,7 @@
       <div class="title-footer">
         <div id="stage-selector" class="gr-stage-selector" role="group" aria-label="战役关卡选择"></div>
         <button
-          id="btn-start"
+          id="btn-start" data-voxa-start
           type="button"
           class="btn-primary"
           data-pressmake-start="true"

@@ -1,8 +1,12 @@
 import { PLAY_ZH } from "../../src/play/play-view.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import {
+  browserFilters,
   createMemoryStorageAdapter,
+  recoveryStorage,
+  saveRecoveryCheckpoint,
+  teardownPreviousSession,
   mountPlayFeedView,
   openPlay,
   PlayFeedController,
@@ -14,6 +18,7 @@ import {
   FakePlayMountFactory,
   flushMicrotasks,
   makeFixtureCard,
+  makeSignedCursor,
 } from "./fake-play-harness.js";
 
 class FakeEventTarget {
@@ -323,6 +328,66 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
 
     view.destroy();
     controller.destroy();
+  });
+
+  it.each(["profile", "session", "filters", "cards"])("discards mismatched SSR %s and old recovery before mounting", async mismatch => {
+    const {root, doc, win} = createFakeDom();
+    const url = new URL("https://play.bigsmart.cc/play?featured=1");
+    const filters = browserFilters(win, url, ["canvas2d"]);
+    const storage = createMemoryStorageAdapter();
+    const session = "session123";
+    const cursor = await makeSignedCursor("stale", 1);
+    const stale = makeFixtureCard(1, {deviceProfile: mismatch === "cards" ? "desktop_pointer" : "touch_portrait"});
+    const current = makeFixtureCard(0);
+    const script = doc.createElement("script");
+    Object.assign(root.dataset, {sessionId:session, profile:"touch_portrait", filters});
+    Object.assign(script.dataset, root.dataset);
+    if (mismatch === "profile") script.dataset.profile = root.dataset.profile = "desktop_pointer";
+    if (mismatch === "session") script.dataset.sessionId = "expired";
+    if (mismatch === "filters") script.dataset.filters = root.dataset.filters = "featured=0";
+    script.textContent = JSON.stringify({batchId:"unsafe",catalogRevision:1,nextCursor:cursor,cards:[stale]});
+    vi.spyOn(doc, "getElementById").mockReturnValue(script);
+    saveRecoveryCheckpoint(recoveryStorage(storage,session,"touch_portrait",filters), {
+      version:1,releaseId:stale.releaseId,cursor,batchId:"unsafe",catalogRevision:1,index:0,generation:40,
+      audioPreferredUnmuted:false,seenProjectIds:["bad"],updatedAtMs:1,
+    });
+    const client = new FakePlayFeedClient({pages:[{batchId:"safe",catalogRevision:2,nextCursor:null,cards:[current]}]});
+    const mountFactory = new FakePlayMountFactory(new FakePlayClock(), {autoHandshake:true,autoReveal:true});
+    expect(await openPlay(root,url,{client,mountFactory,storage})).toBe(200);
+    expect(client.fetchFeedCalls).toEqual([{profile:"touch_portrait",cursor:null}]);
+    expect(mountFactory.latestMount!.identity.releaseId).toBe(current.releaseId);
+    expect(mountFactory.latestMount!.mountUrl).toContain("batchId=safe");
+    expect(mountFactory.latestMount!.mountUrl).toContain("profile=touch_portrait");
+    expect(doc.cookie).toContain("__Host-pm_play_profile=touch_portrait; Path=/; Secure;");
+    expect(client.postedObservations).toEqual([]);
+    teardownPreviousSession(root);
+  });
+
+  it("debounces rotations and respects an explicit profile on a touch screen", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const pinned of [true,false]) {
+        const {root,win} = createFakeDom();
+        const profile = pinned ? "desktop_pointer" : "touch_portrait";
+        const client = new FakePlayFeedClient({pages:[
+          {batchId:"portrait",catalogRevision:1,nextCursor:null,cards:[makeFixtureCard(0,{deviceProfile:profile})]},
+          {batchId:"landscape",catalogRevision:1,nextCursor:null,cards:[makeFixtureCard(0,{deviceProfile:"touch_landscape"})]},
+        ]});
+        const mountFactory = new FakePlayMountFactory(new FakePlayClock(), {autoHandshake:true,autoReveal:true});
+        const url = new URL("https://play.bigsmart.cc/play" + (pinned ? "?profile=desktop_pointer" : ""));
+        expect(await openPlay(root,url,{client,mountFactory})).toBe(200);
+        const first = mountFactory.latestMount!;
+        Object.assign(win,{innerWidth:844,innerHeight:390});
+        win.dispatchEvent("resize");
+        win.dispatchEvent("orientationchange");
+        await vi.advanceTimersByTimeAsync(100);
+        expect(client.fetchFeedCalls).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(150);
+        expect(first.closed).toBe(!pinned);
+        expect(client.fetchFeedCalls.map(x => x.profile)).toEqual(pinned ? [profile] : [profile,"touch_landscape"]);
+        teardownPreviousSession(root);
+      }
+    } finally { vi.useRealTimers(); }
   });
 
   it("keeps an anonymous first page inert until the visitor explicitly plays", async () => {

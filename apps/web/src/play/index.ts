@@ -1,6 +1,7 @@
 import "./play.css";
 import {
   isValidReleaseId,
+  PlayDeviceProfileSchema,
   buildPortalCoverUrl,
   type PlayFeedPage,
   normalizeCloudOriginConfig,
@@ -8,11 +9,11 @@ import {
   type CloudOriginConfigInput,
 } from "@pressmake/cloud-contract";
 import { PlayReleaseIdSchema } from "@pressmake/protocol/play";
-import { readBrowserDeviceProfile, readBrowserNetworkHealth } from "./device-profile.js";
-import { createHttpPlayFeedClient, readInitialFeedFromDocument } from "./feed-client.js";
+import { browserFilters, browserGraphics, readBrowserDeviceProfile, readBrowserNetworkHealth } from "./device-profile.js";
+import { INITIAL_FEED_SCRIPT_ID, createHttpPlayFeedClient, readInitialFeedFromDocument } from "./feed-client.js";
 import { PlayFeedController } from "./feed-controller.js";
 import { createBrowserIframeMountFactory, mountPlayHostDocument } from "./mount-host.js";
-import { createBrowserStorageAdapter, loadRecoveryCheckpoint } from "./persistence.js";
+import { createBrowserStorageAdapter, clearRecoveryCheckpoint, recoveryStorage, loadRecoveryCheckpoint } from "./persistence.js";
 import { mountPlayFeedView, PLAY_ZH } from "./play-view.js";
 import type { PlayFeedClient, PlayMountFactory, PlayRemixIntent, PlayStateStorage } from "./types.js";
 
@@ -85,33 +86,52 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
     return 404;
   }
 
-  const sessionId = root.dataset?.sessionId || crypto.randomUUID();
-  let viewportSize: { width: number; height: number } | undefined;
-  const client =
-    options.client ??
-    createHttpPlayFeedClient({
-      origins,
-      sessionId,
-      fetchImpl(input, init) {
-        const request = new URL(String(input));
-        if (request.pathname === WEB_STUDIO_ROUTES.playApi + "/feed") {
-          const rect = stageRef?.parentElement?.getBoundingClientRect();
-          if (rect?.width && rect.height && !request.searchParams.has("cursor")) {
-            viewportSize = { width: Math.floor(rect.width), height: Math.floor(rect.height) };
-          }
-          // The server binds cursors to the first page filters.
-          if (viewportSize)
-            for (const [key, value] of Object.entries(viewportSize)) request.searchParams.set(key, String(value));
-        }
-        return win.fetch(request, init);
-      },
-    });
+  const explicit = url.searchParams.getAll("profile");
+  const fixed = PlayDeviceProfileSchema.safeParse(explicit[0]).data;
+  if (explicit.length > 1 || (explicit.length && !fixed)) return 400;
+  const remember = (profile: string) => {
+    if (!win.matchMedia && typeof win.navigator?.maxTouchPoints !== "number") return;
+    try {
+      doc.cookie = "__Host-pm_play_profile=" + profile + "; Path=/; Secure; SameSite=Strict; Max-Age=900";
+    } catch { /* A blocked cookie only affects SSR hints on the next navigation. */ }
+  };
+  const actual = readBrowserDeviceProfile(win);
+  remember(actual);
+  const deviceProfile = fixed ?? actual;
+  const sessionId = root.dataset.sessionId || crypto.randomUUID();
   const storage = options.storage ?? createBrowserStorageAdapter(win);
-  const initialPage = readInitialFeedFromDocument(doc);
-  const deviceProfile = readBrowserDeviceProfile(win);
-  const initialNetworkHealth = readBrowserNetworkHealth(win, doc);
-
+  const graphics = browserGraphics(doc);
   let stageRef: HTMLElement | null = null;
+  const measure = () => browserFilters(win, url, graphics, stageRef?.parentElement?.getBoundingClientRect?.());
+  let filters = measure();
+  const script = doc.getElementById(INITIAL_FEED_SCRIPT_ID);
+  const initial = readInitialFeedFromDocument(doc);
+  const aligned = !!initial && root.dataset.profile === deviceProfile && script?.dataset?.profile === deviceProfile &&
+    script.dataset.sessionId === sessionId && root.dataset.sessionId === sessionId &&
+    (!url.searchParams.has("sessionId") || url.searchParams.get("sessionId") === sessionId) &&
+    root.dataset.filters === filters && script.dataset.filters === filters &&
+    initial.cards.every(card => card.deviceProfile === deviceProfile);
+  // Consume the inert payload only once. A second activation needs fresh tickets.
+  script?.remove?.();
+  const checkpoint = () => recoveryStorage(storage, sessionId, deviceProfile, filters);
+  clearRecoveryCheckpoint(storage);
+  if (script && !aligned) {
+    clearRecoveryCheckpoint(checkpoint());
+    const stale = PlayDeviceProfileSchema.safeParse(script.dataset?.profile).data;
+    if (stale) clearRecoveryCheckpoint(recoveryStorage(storage, script.dataset.sessionId ?? sessionId,
+      stale, script.dataset.filters ?? ""));
+  }
+  const client = options.client ?? createHttpPlayFeedClient({
+    origins, sessionId,
+    fetchImpl(input, init) {
+      const request = new URL(String(input));
+      if (request.pathname === WEB_STUDIO_ROUTES.playApi + "/feed") {
+        for (const [key, value] of new URLSearchParams(filters)) request.searchParams.set(key, value);
+      }
+      return win.fetch(request, init);
+    },
+  });
+  const initialNetworkHealth = readBrowserNetworkHealth(win, doc);
   let browserMountFactory: PlayMountFactory | null = null;
 
   const mountFactory: PlayMountFactory = options.mountFactory ?? {
@@ -131,32 +151,17 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
     },
   };
 
-  const cold = root.dataset?.anonymous === "1" && !loadRecoveryCheckpoint(storage);
-  let firstPage: PlayFeedPage | undefined;
+  let firstPage: PlayFeedPage | undefined = aligned ? initial : undefined;
   const controller = new PlayFeedController({
-    client: cold
-      ? {
-          ...client,
-          fetchFeed(params) {
-            if (firstPage && !params.cursor && params.profile === deviceProfile) {
-              const page = firstPage;
-              firstPage = undefined;
-              return Promise.resolve(page);
-            }
-            return client.fetchFeed(params);
-          },
-        }
-      : client,
+    client,
     sessionId,
     mountFactory,
     origins,
     storage,
+    filterKey: () => filters,
     deviceProfile,
     initialNetworkHealth,
     portalPath: `${url.pathname}${url.search}`,
-    ...(initialPage && !cold && root.dataset.profile === deviceProfile && !initialPage.nextCursor
-      ? { initialPage }
-      : {}),
     onNavigateRemix:
       options.onNavigateRemix ??
       ((intent) => {
@@ -175,8 +180,27 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
     },
   });
 
-  const view = mountPlayFeedView({ root, win, doc, controller });
+  let inert = false;
+  const view = mountPlayFeedView({ root, win, doc, controller, onProfileChange(profile) {
+    remember(profile);
+    if (fixed || profile === controller.getState().deviceProfile) return;
+    if (inert) {
+      // An anonymous poster remains inert across rotation, even during a fetch.
+      void openPlay(root, url, options);
+      return;
+    }
+    filters = measure();
+    firstPage = undefined;
+    void controller.updateDeviceProfile(profile);
+  }});
   stageRef = view.stageElement;
+  const measured = measure();
+  if (measured !== filters) {
+    filters = measured;
+    firstPage = undefined;
+    if (script) clearRecoveryCheckpoint(checkpoint());
+  }
+  inert = root.dataset.anonymous === "1" && !loadRecoveryCheckpoint(checkpoint());
 
   const lifetime = new AbortController();
   activeSessions.set(root, () => {
@@ -186,17 +210,21 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
   });
 
   const targetReleaseId = url.searchParams.get("releaseId") ?? undefined;
-  const start = () =>
-    controller.start({
+  const start = () => {
+    inert = false;
+    return controller.start({
+      ...(firstPage ? {page: firstPage} : {}),
       resumeFromStorage: true,
       ...(targetReleaseId ? { targetReleaseId } : {}),
     });
+  };
   // The inert SSR first card may be for another device. Resolve the measured
   // viewport once, but never start a game or a dwell timer on an anonymous visit.
-  if (cold) {
+  if (inert) {
     try {
-      firstPage = await client.fetchFeed({ profile: deviceProfile, cursor: null, signal: lifetime.signal });
+      firstPage ??= await client.fetchFeed({ profile: deviceProfile, cursor: null, signal: lifetime.signal });
       if (lifetime.signal.aborted) return 404;
+      if (firstPage.cards.some(card => card.deviceProfile !== deviceProfile)) return 503;
       const card = firstPage.cards.find((c) => c.releaseId === targetReleaseId) ?? firstPage.cards[0];
       if (card) {
         view.showPoster(
@@ -229,7 +257,7 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
         return 200;
       }
     } catch {
-      if (lifetime.signal.aborted) return 404;
+      return lifetime.signal.aborted ? 404 : 503;
     }
   }
   return (await start()) ? 200 : 503;

@@ -48,7 +48,7 @@ it("refuses to count one tap as a simultaneous drag and second contact", () => {
 it("subtracts no-input animation and ignores subthreshold pixel noise", () => {
   function frame(value: number) {
     const pixels = new Uint8Array(12 * 12 * 3).fill(value);
-    return { viewport: { width: 12, height: 12 }, pixels, channels: 3, digest: sha256Hex(pixels) };
+    return { viewport: { width: 12, height: 12 }, pixels, channels: 3, digest: sha256Hex(pixels), pngDigest: sha256Hex(pixels) };
   }
   const step: Step = { before: frame(10), after: frame(130), hitTarget: true, inputObserved: true };
   expect(compare(step, step).changedPixels).toBe(0);
@@ -60,4 +60,18 @@ it("uses an independent deadline even when the game stops answering", async () =
   const stalled = new Promise<never>(() => {});
   await expect(withDeadline(stalled, 5, "TIMEOUT_HELLO")).rejects.toBeInstanceOf(Unverifiable);
   await expect(withDeadline(stalled, 5, "TIMEOUT_DISPOSED")).rejects.toThrow("TIMEOUT_DISPOSED");
+});
+
+it("requires actual hold duration and a changing two-finger span for pinch", () => {
+  const multi: ProbeInput = {
+    ...input, declarations: { ...input.declarations, inputCapabilities: [
+      { devices: ["touch"], touchPoints: 2, gestures: ["hold", "pinch", "drag"] },
+    ] },
+  };
+  const drag = { x: .4, y: .5, dragTo: { x: .2, y: .5 }, second: { x: .6, y: .5 }, holdMs: 320 };
+  expect(() => checkCapabilities({ ...multi, action: drag })).toThrow(Unverifiable);
+  expect(() => checkCapabilities({ ...multi, action: { ...drag, secondTo: { x: .4, y: .5 } } })).toThrow(Unverifiable);
+  const spread = { ...drag, secondTo: { x: .8, y: .5 } };
+  expect(() => checkCapabilities({ ...multi, action: { ...spread, holdMs: 0 } })).toThrow(Unverifiable);
+  expect(() => checkCapabilities({ ...multi, action: spread })).not.toThrow();
 });

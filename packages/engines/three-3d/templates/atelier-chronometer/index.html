@@ -10,7 +10,7 @@
 </head>
 <body data-mood="gallery" data-phase="menu">
   <main id="game-shell" data-phase="menu" aria-label="Atelier Chronometer 3D horological stage">
-    <canvas id="stage-canvas" tabindex="0" aria-label="Interactive 3D chronometer sculpture"></canvas>
+    <canvas id="stage-canvas" data-voxa-action="surface" tabindex="0" aria-label="Interactive 3D chronometer sculpture"></canvas>
 
     <!-- Editorial Museum Title Overlay (Menu Phase: airy left typography, zero opaque box!) -->
     <section id="welcome-overlay" class="welcome-editorial" aria-labelledby="title-heading">
@@ -19,7 +19,7 @@
       <h1 id="title-heading">Atelier Chronometer</h1>
       <p class="editorial-note" id="welcome-note"></p>
       <div class="editorial-actions">
-        <button id="btn-start-perform" data-pressmake-start="true" class="pill-cta" type="button">
+        <button id="btn-start-perform" data-voxa-start data-pressmake-start="true" class="pill-cta" type="button">
           <span id="btn-start-perform-label">Free Performance</span>
           <span class="cta-arrow" aria-hidden="true">&#8599;</span>
         </button>
@@ -135,7 +135,7 @@
 
         <button id="btn-ratio" class="dock-ratio" type="button" aria-label="Cycle ratio">1:1</button>
 
-        <button id="btn-wind" data-pm-action="move-forward" class="wind-roller" type="button" aria-label="Drag brass roller to wind">
+        <button id="btn-wind" data-voxa-action="wind" data-pm-action="move-forward" class="wind-roller" type="button" aria-label="Drag brass roller to wind">
           <i class="knurl-barrel" aria-hidden="true"></i>
           <span id="wind-label">WIND</span>
         </button>
