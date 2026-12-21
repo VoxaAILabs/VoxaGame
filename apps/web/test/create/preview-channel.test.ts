@@ -1,0 +1,132 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { attachPreviewChannel, privatePreviewUrl, type PreviewChannelGrant } from "../../src/create/preview-channel.js";
+
+const portal = "https://play.bigsmart.cc";
+const identity = {mountId: "mount_X", generation: 3, buildId: "build_X", artifactDigest: "a".repeat(64)};
+const challenge = "e".repeat(43);
+const expiresAt = new Date(Date.now() + 260_000).toISOString();
+const session = {identity, challenge, expiresAt, channel: "studio-preview-v1"};
+const fault = {type: "fault", phase: "boot", kind: "error", message: "Missing asset", frames: [], seq: 2};
+const secret = "s".repeat(43);
+
+class FakeChannel {
+  static last: FakeChannel;
+  port1 = {onmessage: null as null | ((e: unknown) => void), postMessage: vi.fn(), close: vi.fn()};
+  port2 = {close: vi.fn()};
+  constructor() { FakeChannel.last = this; }
+}
+
+function setup(wrapper = false, patch: Partial<PreviewChannelGrant> = {}) {
+  vi.useFakeTimers();
+  const previewDomain = wrapper ? "bigsmart.cc" : "preview.example";
+  const origin = "https://d-" + "b".repeat(32) + "." + previewDomain;
+  const listeners = new Map<string, Function>();
+  vi.stubGlobal("window", {location: {origin: portal},
+    addEventListener: (name: string, fn: Function) => listeners.set(name, fn),
+    removeEventListener: (name: string) => listeners.delete(name)});
+  vi.stubGlobal("MessageChannel", FakeChannel);
+  const child = {postMessage: vi.fn()};
+  const iframe = {contentWindow: child} as unknown as HTMLIFrameElement;
+  const grant = {origin, originKind: "cloud_private_preview", jobId: "job_X", revision: 3,
+    mount: {identity, challenge, contractVersion: 1, muted: true, inputOwner: false},
+    build: {projectId: "project_X", revision: 3, buildId: identity.buildId, artifactDigest: identity.artifactDigest,
+      status: "sealed"}, url: origin + "/mount_X/3/" + secret + "/index.html",
+    previewPolicy: {previewDomain, allowSameSite: wrapper}, expiresAt, ...patch} as PreviewChannelGrant;
+  const abort = new AbortController();
+  const onFault = vi.fn(), onReady = vi.fn();
+  const channel = attachPreviewChannel({iframe, grant, signal: abort.signal, onFault, onReady});
+  const target = wrapper ? portal : origin;
+  const hello = (props = {}, msg = {}) => listeners.get("message")?.({origin: target,
+    source: child, data: {...session, seq: 1, type: "hello", ...msg}, ports: [], ...props});
+  const send = (msg: object) => FakeChannel.last.port1.onmessage?.({ports: [], data: {...session, ...msg}});
+  return {abort, child, iframe, channel, hello, send, onFault, onReady, grant, listeners, target};
+}
+
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+it.each([false, true])("authenticates the source before navigation, wrapper=%s", wrapper => {
+  const s = setup(wrapper);
+  expect(s.iframe).not.toHaveProperty("src");
+  const url = new URL(privatePreviewUrl(s.grant));
+  expect(url.search).toBe("");
+  expect(JSON.parse(decodeURIComponent(url.hash.slice(10)))).toEqual({...s.grant.mount, parentOrigin: portal});
+  s.hello({origin: "https://wrong.example"});
+  s.hello({source: {}});
+  s.hello({}, {challenge: "m".repeat(43)});
+  s.hello({}, {identity: {...identity, generation: 2}});
+  s.hello({}, {type: "READY"});
+  expect(s.child.postMessage).not.toHaveBeenCalled();
+  s.hello();
+  s.hello();
+  expect(s.child.postMessage).toHaveBeenCalledExactlyOnceWith({...session, seq: 1, type: "connect"},
+    s.target, [FakeChannel.last.port2]);
+  expect(JSON.stringify(s.child.postMessage.mock.calls)).not.toContain(secret);
+  s.send({...fault, identity: {...identity, generation: 2}});
+  s.send({...fault, challenge: "f".repeat(43)});
+  s.send({...fault, message: s.grant.url});
+  s.send({...fault, jobId: "other"});
+  expect(s.onFault).not.toHaveBeenCalled();
+  s.send(fault);
+  s.send({...fault, message: "Replay"});
+  s.send({...fault, seq: 3});
+  expect(s.onFault).toHaveBeenCalledExactlyOnceWith({...identity, ...fault, type: "runtime_fault", v: 1,
+    projectId: "project_X", jobId: "job_X", revision: 3});
+  for (const seq of [4, 5, 6]) s.send({...fault, seq, message: "Error " + seq});
+  expect(s.onFault).toHaveBeenCalledTimes(3);
+  s.channel.dispose();
+  expect(s.listeners.size).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("rejects unsolicited and oversized responses, captures once, and binds the request ID", async () => {
+  const s = setup();
+  s.hello();
+  s.send({seq: 2, type: "ready"});
+  expect(s.onReady).toHaveBeenCalledOnce();
+  const result = s.channel.captureCover();
+  const {requestId} = FakeChannel.last.port1.postMessage.mock.calls[0]![0];
+  const msg = {type: "cover", requestId, seq: 3, mimeType: "image/webp", bytes: new ArrayBuffer(4)};
+  s.send({...msg, requestId: "wrong"});
+  s.send({...msg, bytes: new ArrayBuffer(2097153)});
+  s.send(msg);
+  expect((await result)?.size).toBe(4);
+  expect(await s.channel.captureCover()).toBeNull();
+  s.abort.abort();
+});
+
+it.each(["abort", "dispose", "expire"])("drops queued messages and pending capture on %s", async action => {
+  const s = setup();
+  s.hello();
+  s.send({seq: 2, type: "ready"});
+  const late = FakeChannel.last.port1.onmessage!;
+  const request = s.channel.captureCover();
+  if (action === "abort") s.abort.abort();
+  if (action === "dispose") s.channel.dispose();
+  if (action === "expire") vi.advanceTimersByTime(300_001);
+  late({ports: [], data: {...session, ...fault, seq: 3}});
+  expect(s.onFault).not.toHaveBeenCalled();
+  expect(await request).toBeNull();
+  expect(FakeChannel.last.port1.close).toHaveBeenCalledOnce();
+  expect(s.listeners.size).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("degrades to manual capture for older SDKs, without inventing a frame or fault", async () => {
+  const s = setup();
+  s.hello();
+  vi.advanceTimersByTime(5000);
+  expect(await s.channel.captureCover()).toBeNull();
+  expect(s.onFault).not.toHaveBeenCalled();
+  expect(s.onReady).not.toHaveBeenCalled();
+  s.channel.dispose();
+});
+
+it("does not trust an unconfigured private domain, mismatched grant or expired capability", () => {
+  for (const patch of [{previewPolicy: {previewDomain: "wrong.example"}}, {revision: 4},
+    {expiresAt: new Date(0).toISOString()}, {origin: "https://g-public000001.bigsmart.cc"}]) {
+    const s = setup(false, patch);
+    expect(s.listeners.size).toBe(0);
+    expect(() => privatePreviewUrl(s.grant)).toThrow("Invalid private preview grant");
+    s.channel.dispose();
+  }
+});
