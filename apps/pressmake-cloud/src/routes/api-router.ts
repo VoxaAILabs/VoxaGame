@@ -366,7 +366,7 @@ async function handleGetReleasePlay(params: {
     return jsonFail("RELEASE_NOT_FOUND", "Release not found");
   }
   const row = await repo.getReleaseWithAuthor(releaseId);
-  if (!row) {
+  if (!row || row.channel === "static") {
     return jsonFail("RELEASE_NOT_FOUND", "Release not found");
   }
 
@@ -457,6 +457,7 @@ async function handleGetProjectDetail(params: {
     });
   }
   const { project, release: latestRow } = resolved;
+  if (latestRow.channel === "static") return jsonFail("PROJECT_NOT_FOUND", "Project unavailable");
 
   const access = resolveStableProjectAccess({
     projectStatus: project.status,

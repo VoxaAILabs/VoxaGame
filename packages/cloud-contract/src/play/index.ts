@@ -84,14 +84,20 @@ export interface PlayCursorSigner {
 }
 
 const presentation = { candidateId: id, releaseId, projectIdentity: id, ticket: z.string().regex(/^[a-zA-Z0-9._-]{22,2048}$/) };
-export const PlayFeedPageSchema = z.object({
-  batchId: id, catalogRevision: count, nextCursor: PlayFeedCursorSchema.nullable(),
-  cards: z.array(z.object({
+const card = z.object({
     ...presentation, title: z.string().min(1).max(CLOUD_LIMITS.maxTitleLength),
-    artifactDigest: digest, manifestDigest: digest, entry: path, deviceProfile: PlayDeviceProfileSchema,
+    artifactDigest: digest, manifestDigest: digest, deviceProfile: PlayDeviceProfileSchema,
     poster: z.enum(["jpg", "webp", "png"]), remix,
-  }).strict()).max(CLOUD_LIMITS.maxFeedPageSize),
-}).strict().refine(p => new Set(p.cards.map(c => c.projectIdentity)).size === p.cards.length);
+}).strict();
+export const PlayFeedPageSchema = z.object({
+  version: z.literal(2).optional(), batchId: id, catalogRevision: count, nextCursor: PlayFeedCursorSchema.nullable(),
+  cards: z.array(z.union([
+    card.extend({kind: z.literal("signed_autoplay").optional(), entry: path}),
+    card.extend({kind: z.literal("ugc_poster_click"), author: z.string().min(1).max(128),
+      entry: z.never().optional(), remix: remix.refine(v => !v.allowed && !v.editableSnapshot)}),
+  ])).max(CLOUD_LIMITS.maxFeedPageSize),
+}).strict().refine(p => new Set(p.cards.map(c => c.projectIdentity)).size === p.cards.length &&
+  p.cards.every(c => (c.kind !== undefined) === (p.version === 2)));
 export type PlayFeedPage = z.infer<typeof PlayFeedPageSchema>;
 export const PlayObservationBatchSchema = z.object({
   batchId: id, sessionId: id, observations: z.array(z.object({

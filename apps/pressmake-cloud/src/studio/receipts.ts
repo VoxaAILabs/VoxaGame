@@ -1,10 +1,13 @@
 import { StudioCheckSchema, type StudioBuild, type StudioCheck } from "@pressmake/cloud-contract";
 import { bytesToBase64Url, sha256Hex } from "../auth/pkce.js";
-import type { CloudWorkerEnv } from "../env.js";
+import { staticProof, reviewStatic } from "./static.js";
+import { releaseCoverKey } from "../storage/r2-store.js";
+import { inspect } from "./covers.js";
+import { resolveCloudConfig, type CloudWorkerEnv } from "../env.js";
 import { appendTrustedCheck, build, validateManagedPublish } from "./builds.js";
 import { atomic, digest, encode, parse, requireStudio, sql, type StudioContext } from "./core.js";
 import { jobTarget, leasedJob, type StudioLease } from "./leases.js";
-import { readJson, storeJson, tenant } from "./sources.js";
+import { readJson, readVerified, storeJson, tenant } from "./sources.js";
 
 function decode(encoded: string) {
   const bytes = Uint8Array.from(atob(encoded.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
@@ -158,6 +161,24 @@ export async function mayRestoreManaged(params: {
   const ctx = { repository, objects: params.env.GAMES_BUCKET, now: params.deps.now, ownerId: String(r.author_id) };
   try {
     const b = await build(ctx, String(r.studio_build_id));
+    if (r.channel === "static") {
+      if (r.status === "active" || r.is_project_latest !== 1 || r.assets_purged || r.description || r.tags_json !== "[]")
+        return false;
+      const attestation = await staticProof(ctx, resolveCloudConfig(params.env), b, String(r.static_attestation_id));
+      await validateManagedPublish(ctx, {...b, checkId: null, staticAttestationId: attestation});
+      const u = await sql(ctx, "SELECT * FROM ugc_publications WHERE release_id=? AND review_state='pending'",
+        params.releaseId).first();
+      if (!u) return false;
+      const hash = String(u.cover_digest);
+      const data = await readVerified(ctx, releaseCoverKey(params.releaseId, r.cover_extension as "webp"|"jpg"|"png"), hash);
+      await inspect(data);
+      const review = await reviewStatic(ctx, params.env, b, String(r.title), {hash, data});
+      const result = await sql(ctx, `UPDATE ugc_publications SET title=?,author_name=?,review_version=?,opted_in=0,review_state='approved'
+        WHERE release_id=? AND review_state='pending' AND generation=? AND attestation_id=?
+        AND EXISTS (SELECT 1 FROM users WHERE id=? AND suspended_at IS NULL AND display_name=?)`,
+        r.title, review.author, review.version, params.releaseId, u.generation, attestation, ctx.ownerId, review.author).run();
+      return (result.meta.changes ?? 0) > 0;
+    }
     // Use the latest verified boot on this exact seal. The original
     // evidence remains immutable and the publication session must agree.
     const signed = await latestReceipt(ctx, params.env, b, "boot", undefined, "desktop_pointer");

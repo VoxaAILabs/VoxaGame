@@ -153,7 +153,10 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   browseRemixButton.hidden = true;
 
   ctaRow.append(playButton, browseRemixButton);
-  metaFooter.append(titleEl, ctaRow);
+  const author = doc.createElement("span");
+  author.className = "voxa-poster-author";
+  author.dir = titleEl.dir = "auto";
+  metaFooter.append(titleEl, author, ctaRow);
   browseOverlay.append(topBar, metaFooter);
 
   // Audio unlock pill (only visible when browser blocks audio)
@@ -504,6 +507,20 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       statusPill.textContent = poster && posterHasMore ? t("Ready · Swipe for next") : "";
     }
 
+    const experimental = card?.kind === "ugc_poster_click";
+    shell.dataset.experimental = String(experimental);
+    author.hidden = !experimental;
+    author.textContent = experimental ? card.author : "";
+    rail.hidden = experimental;
+    if (experimental) {
+      statusPill.textContent = t("Experimental");
+      playButton.textContent = zh ? PLAY_ZH["Play now"] : "Play";
+      playButton.setAttribute("aria-label", playButton.textContent);
+      browseRemixButton.hidden = true;
+    } else {
+      playButton.textContent = t("Play");
+      playButton.setAttribute("aria-label", t("Play this game"));
+    }
     audioPill.hidden = !state.showAudioUnlockPill;
     renderSheet(state);
 
@@ -536,6 +553,24 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
 
   // Button handlers
   const onPlayClick = () => {
+    const card = latestState.activeCard;
+    if (card?.kind === "ugc_poster_click") {
+      const form = doc.createElement("form");
+      form.method = "post";
+      form.action = "/ugc/launch/" + card.releaseId + "?lang=" + (zh ? "zh-CN" : "en-US");
+      form.target = "_blank";
+      form.setAttribute("rel", "noopener");
+      for (const [name, value] of Object.entries({candidateId: card.candidateId, ticket: card.ticket})) {
+        const field = doc.createElement("input");
+        field.type = "hidden";
+        field.name = name;
+        field.value = value;
+        form.append(field);
+      }
+      shell.append(form);
+      try { form.submit(); } finally { form.remove(); }
+      return;
+    }
     if (!startCold("play")) controller.enterPlay();
   };
   const onRemixClick = () => {
@@ -778,6 +813,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
 }
 
 export const PLAY_ZH = {
+  "Experimental": "实验作品", "Play now": "点击试玩",
   "Play is unavailable": "暂时无法试玩",
   "VoxaGame Instant Play Feed": "VoxaGame 刷游戏",
   Loading: "加载中",

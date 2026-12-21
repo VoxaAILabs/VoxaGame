@@ -34,7 +34,9 @@ export async function shell(ctx: PlayRequest) {
   const result = await feed(ctx, true);
   if (result instanceof Response) return result;
   const { page, headers } = result;
-  const locale = shellLocale(ctx.request);
+  const locale = ctx.config.ugcTrialEnabled && !ctx.request.headers.has("accept-language")
+    && !ctx.url.searchParams.has("lang") && !ctx.request.headers.get("cookie")?.includes("vg_lang=")
+    ? "zh-CN" : shellLocale(ctx.request);
   const labels = feedLabels[locale];
   const first = page.cards[0];
   const poster = first ? buildPortalCoverUrl(first.releaseId, first.poster, ctx.config.origins) : "";
@@ -58,7 +60,7 @@ export async function shell(ctx: PlayRequest) {
     #app>article a{display:inline-block;background:#fff;color:#102118;font-weight:700;padding:.9rem 3rem;
       border-radius:2rem;text-decoration:none}
   </style>${shellStylesheet}</head><body>${renderShell("play", locale)}
-    <main id="app" data-anonymous="${result.anonymous?"1":"0"}" data-profile="${result.deviceProfile}" data-filters="${escape(result.filters)}" data-play="1" data-sandbox="${escape(ctx.config.origins.sandboxHostPattern)}" data-session-id="${escape(headers["x-play-session-id"]!)}">${card}</main>
+    <main id="app" data-anonymous="${result.anonymous?"1":"0"}" data-profile="${result.deviceProfile}" data-filters="${escape(result.filters)}" data-play="1" data-posters="${ctx.config.ugcTrialEnabled && ctx.config.ugcStaticEnabled ? 1 : 0}" data-sandbox="${escape(ctx.config.origins.sandboxHostPattern)}" data-session-id="${escape(headers["x-play-session-id"]!)}">${card}</main>
     <script type="application/json" id="voxa-play-initial-feed" data-session-id="${escape(headers["x-play-session-id"]!)}" data-profile="${result.deviceProfile}" data-filters="${escape(result.filters)}">${JSON.stringify(page).replaceAll("<", "\\u003c")}</script>
     <script type="module" src="/studio-assets/main.js"></script></body></html>`, undefined, headers);
 }

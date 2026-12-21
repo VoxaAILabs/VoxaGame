@@ -473,3 +473,22 @@ it("returns escaped SSR metadata, a detached manifest and one exact same-origin 
   expect(child.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "READY" }), origin, [port]);
   expect(listeners.has("message")).toBe(false);
 });
+
+it("separates signed v1 and v2 cursors and finishes already issued signed tickets across a trial rollback", async () => {
+  await seed(h, 1);
+  await seed(h, 2);
+  const v1 = await page("&limit=1");
+  expect(v1.cards[0]).not.toHaveProperty("kind");
+  Object.assign(h.env,{UGC_STATIC_PUBLISH_ENABLED:"1", UGC_TRIAL_FEED_ENABLED:"1"});
+  const v2 = await page("&limit=1&v=2");
+  expect(v2.version).toBe(2);
+  expect(v2.cards[0]!.kind).toBe("signed_autoplay");
+  expect(v2.cards[0]!.ticket).not.toBe(v1.cards[0]!.ticket);
+  expect((await feed("&cursor=" + v2.nextCursor)).status).toBe(400);
+  expect((await feed("&v=2&cursor=" + v1.nextCursor)).status).toBe(400);
+  expect((await page("&v=2&cursor=" + v2.nextCursor)).cards).toHaveLength(1);
+  Object.assign(h.env,{UGC_TRIAL_FEED_ENABLED:"0"});
+  for (const issued of [v1,v2]) {
+    expect((await resource(api + "/releases/" + issued.cards[0]!.releaseId + "/manifest", issued)).status).toBe(200);
+  }
+});

@@ -289,12 +289,14 @@ export interface DbProjectRow {
 
 export interface StudioBinding {
   buildId: string;
-  checkId: string;
+  checkId: string | null;
+  staticAttestationId?: string;
   sourceDigest: string | null;
   license: string | null;
 }
 
 export interface ManagedProfile {
+  staticReview?: {author: string; version: string; recommend: boolean};
   workspace: {revision: number; metadataVersion?: number; currentRevision?: number; coverDigest?: string | null};
   manifest: import("@pressmake/cloud-contract").PlayManifest;
   manifestDigest: string;
@@ -304,6 +306,8 @@ export interface ManagedProfile {
 }
 
 export interface DbPublishSessionRow {
+  readonly static_attestation_id: string | null;
+  readonly channel: "static" | "signed" | "legacy";
   readonly studio_build_id: string | null;
   readonly studio_check_id: string | null;
   readonly remix_source_digest: string | null;
@@ -364,6 +368,7 @@ export interface DbPublishSessionFileRow {
 }
 
 export interface DbReleaseWithAuthorRow {
+  readonly channel?: "static" | "signed" | "legacy";
   readonly release_id: string;
   readonly author_id: string;
   readonly title: string;
@@ -645,6 +650,20 @@ const RELEASE_SELECT_COLUMNS = `
   p.total_view_count AS project_total_view_count,
   p.total_like_count AS project_total_like_count,
   r.published_at, r.updated_at,
+  u.handle AS author_handle, u.display_name AS author_display_name, u.avatar_url AS author_avatar_url
+`;
+
+// r.* also projects the generated channel on 0010. Older database
+// snapshots omit it. Only detail readers need the immutable channel.
+const RELEASE_DETAIL_COLUMNS = `
+  r.*,
+  COALESCE(r.project_slug, p.slug) AS project_slug,
+  CASE WHEN src.status = 'active' AND src.visibility = 'public' AND src.assets_purged = 0
+    THEN r.remixed_from_title END AS remixed_from_title,
+  CASE WHEN src.status = 'active' AND src.visibility = 'public' AND src.assets_purged = 0
+    THEN r.remixed_from_author_handle END AS remixed_from_author_handle,
+  p.total_view_count AS project_total_view_count,
+  p.total_like_count AS project_total_like_count,
   u.handle AS author_handle, u.display_name AS author_display_name, u.avatar_url AS author_avatar_url
 `;
 
@@ -1234,7 +1253,7 @@ export class CloudD1Repo {
     // Read the pointer and its release in one D1 snapshot, even during an in-place publish.
     const [projects, releases] = await this.db.batch<DbProjectRow | DbReleaseWithAuthorRow>([
       this.db.prepare("SELECT * FROM projects WHERE slug = ?").bind(slug),
-      this.db.prepare(`SELECT ${RELEASE_SELECT_COLUMNS} ${RELEASE_JOIN_CLAUSE}
+      this.db.prepare(`SELECT ${RELEASE_DETAIL_COLUMNS} ${RELEASE_JOIN_CLAUSE}
         WHERE p.slug = ? AND r.release_id = p.latest_release_id AND r.is_project_latest = 1`).bind(slug),
     ]);
     const project = projects?.results[0] as DbProjectRow | undefined;
@@ -1343,8 +1362,8 @@ export class CloudD1Repo {
              allow_remix, remixed_from_release_id, remixed_from_title, remixed_from_author_handle,
              cover_required, cover_expected_bytes, cover_expected_sha256, cover_expected_mime,
              cover_uploaded, client_ip_hash, quota_window_day, quota_reserved,
-             expires_at, created_at${params.managed ? ", studio_build_id, studio_check_id, remix_source_digest, remix_license_version" : ""}
-           ) SELECT ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1, ?, ?${params.managed ? ", ?, ?, ?, ?" : ""}
+             expires_at, created_at${params.managed ? ", studio_build_id, studio_check_id, remix_source_digest, remix_license_version, static_attestation_id" : ""}
+           ) SELECT ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1, ?, ?${params.managed ? ", ?, ?, ?, ?, ?" : ""}
            WHERE ${params.managed ? `EXISTS (
              SELECT 1 FROM studio_projects p JOIN studio_builds b USING(project_id)
              WHERE p.owner_id=? AND p.project_id=? AND p.archived_at IS NULL AND b.build_id=?
@@ -1392,7 +1411,7 @@ export class CloudD1Repo {
           params.expiresAt,
           params.nowIso,
           ...params.managed ? [params.managed.buildId, params.managed.checkId,
-            params.managed.sourceDigest, params.managed.license,
+            params.managed.sourceDigest, params.managed.license, params.managed.staticAttestationId ?? null,
             params.userId, params.projectKey ?? null, params.managed.buildId] : [],
           ...counters.flatMap(([scope, metric, delta, limit]) => [scope, metric, params.quotaWindowDay, limit - delta]),
           params.userId, params.userId, params.nowIso, q.activeReleasesPerAccount,
@@ -1804,7 +1823,7 @@ export class CloudD1Repo {
              parent_release_id, previous_release_id, project_key, project_slug,
              revision_number, is_project_latest,
              allow_remix, remixed_from_release_id, remixed_from_title, remixed_from_author_handle, remix_count,
-             published_at, updated_at${params.play ? ", studio_build_id, studio_check_id, remix_source_digest, remix_license_version" : ""}
+             published_at, updated_at${params.play ? ", studio_build_id, studio_check_id, remix_source_digest, remix_license_version, static_attestation_id" : ""}
            ) VALUES (?, ${authorGuardSql},
              ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0,
              ?, ?, ?, ?, ?,
@@ -1812,7 +1831,7 @@ export class CloudD1Repo {
              ?, ?, ?, ?,
              ?, 1,
              ?, ?, ?, ?, 0,
-             ?, ?${params.play ? ", ?, ?, ?, ?" : ""})`,
+             ?, ?${params.play ? ", ?, ?, ?, ?, ?" : ""})`,
         )
         .bind(
           s.release_id,
@@ -1845,7 +1864,7 @@ export class CloudD1Repo {
           s.remixed_from_author_handle,
           params.nowIso,
           params.nowIso,
-          ...params.play ? [s.studio_build_id, s.studio_check_id, s.remix_source_digest, s.remix_license_version] : [],
+          ...params.play ? [s.studio_build_id, s.studio_check_id, s.remix_source_digest, s.remix_license_version, s.static_attestation_id] : [],
         ),
     );
 
@@ -1916,23 +1935,36 @@ export class CloudD1Repo {
       const tier = size <= 768*1024 ? "fast" : size <= 1536*1024 ? "enhanced" : "heavy";
       if (!s.studio_build_id || m.artifactDigest !== s.artifact_digest_hex || m.releaseId !== s.release_id ||
           (receipt && receipt.buildId !== s.studio_build_id)) throw new Error("Invalid managed profile");
-      stmts.push(this.db.prepare(`INSERT INTO play_profiles
-        (release_id,artifact_digest,manifest_digest,contract_version,viewport_mode,device_profile,
-        input_capabilities_json,graphics_json,declarations_json,transfer_tier,remix_source_digest,check_id,eligibility,sort_key)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(m.releaseId, m.artifactDigest, manifestDigest,
-        m.contractVersion, m.viewportMode, receipt?.deviceProfile ?? "desktop_pointer",
-        JSON.stringify(m.inputCapabilities), JSON.stringify(m.graphics), JSON.stringify(m), tier,
-        s.remix_source_digest, receipt?.checkId ?? null, receipt ? "eligible" : "pending", Date.parse(params.nowIso)));
+      const review = params.play.staticReview;
+      if (review) {
+        if (receipt || !s.static_attestation_id || s.studio_check_id || s.visibility !== "unlisted" ||
+            !s.cover_expected_sha256 || m.remix.allowed) throw new Error("Invalid static profile");
+        stmts.push(this.db.prepare(`INSERT INTO ugc_publications
+          (release_id,attestation_id,manifest_digest,manifest_json,cover_digest,title,author_name,review_version,opted_in,review_state)
+          VALUES (?,?,?,?,?,?,?,?,?,'approved')`).bind(s.release_id, s.static_attestation_id, manifestDigest,
+          JSON.stringify(m), s.cover_expected_sha256, s.title, review.author, review.version, Number(review.recommend)));
+        for (const {profile} of params.play.devices) {
+          stmts.push(this.db.prepare("INSERT INTO ugc_distribution(release_id,device_profile) VALUES (?,?)")
+            .bind(s.release_id, profile));
+        }
+      } else {
+        stmts.push(this.db.prepare(`INSERT INTO play_profiles
+          (release_id,artifact_digest,manifest_digest,contract_version,viewport_mode,device_profile,
+          input_capabilities_json,graphics_json,declarations_json,transfer_tier,remix_source_digest,check_id,eligibility,sort_key)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(m.releaseId, m.artifactDigest, manifestDigest,
+          m.contractVersion, m.viewportMode, receipt?.deviceProfile ?? "desktop_pointer",
+          JSON.stringify(m.inputCapabilities), JSON.stringify(m.graphics), JSON.stringify(m), tier,
+          s.remix_source_digest, receipt?.checkId ?? null, receipt ? "eligible" : "pending", Date.parse(params.nowIso)));
 
-      for (const {profile, checkId} of params.play.devices) {
-        stmts.push(this.db.prepare(`INSERT INTO play_profile_checks
-          (release_id,device_profile,artifact_digest,check_id,eligibility,sort_key,trust_digest)
-          VALUES (?,?,?,?,?,?,?)
-          ON CONFLICT(release_id,device_profile) DO UPDATE SET trust_digest=excluded.trust_digest`)
-          .bind(m.releaseId, profile, m.artifactDigest, checkId, checkId ? "eligible" : "pending",
-            Date.parse(params.nowIso), params.play.trustDigest));
+        for (const {profile, checkId} of params.play.devices) {
+          stmts.push(this.db.prepare(`INSERT INTO play_profile_checks
+            (release_id,device_profile,artifact_digest,check_id,eligibility,sort_key,trust_digest)
+            VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(release_id,device_profile) DO UPDATE SET trust_digest=excluded.trust_digest`)
+            .bind(m.releaseId, profile, m.artifactDigest, checkId, checkId ? "eligible" : "pending",
+              Date.parse(params.nowIso), params.play.trustDigest));
+        }
       }
-
       const {revision, metadataVersion, currentRevision, coverDigest} = params.play.workspace;
       const cover = coverDigest ?? null;
       // Roll back the entire release, including the public pointer, on a lost
@@ -1944,11 +1976,13 @@ export class CloudD1Repo {
           WHERE project_id=? AND owner_id=? AND archived_at IS NULL
             AND (? IS NULL OR metadata_version=?) AND (? IS NULL OR current_revision=?)
             AND EXISTS (SELECT 1 FROM users WHERE id=owner_id AND suspended_at IS NULL)
-            AND EXISTS (SELECT 1 FROM studio_builds b JOIN studio_checks c USING(build_id,artifact_digest)
+            AND ${review ? `EXISTS (SELECT 1 FROM studio_valid_static a WHERE a.project_id=studio_projects.project_id
+              AND a.studio_build_id=? AND a.revision=? AND a.artifact_digest=? AND a.attestation_id=?)` :
+              `EXISTS (SELECT 1 FROM studio_builds b JOIN studio_checks c USING(build_id,artifact_digest)
               WHERE b.project_id=studio_projects.project_id AND b.build_id=? AND b.revision=?
               AND b.status='verified' AND b.kind='formal' AND b.artifact_digest=? AND c.check_id=?
               AND c.purpose='boot' AND c.policy_version=b.policy_version AND c.result='passed'
-              AND julianday(c.expires_at)>julianday(?))
+              AND julianday(c.expires_at)>julianday(?))`}
             AND (source_release_id IS NULL OR EXISTS (
               SELECT 1 FROM releases src JOIN users u ON u.id=src.author_id AND u.suspended_at IS NULL
               LEFT JOIN projects parent ON parent.author_id=src.author_id AND parent.project_key=src.project_key
@@ -1963,7 +1997,7 @@ export class CloudD1Repo {
               AND src.remix_license_version=studio_projects.source_license_version))`).bind(
           cover, cover, cover, params.nowIso, s.project_key, s.user_id, metadataVersion ?? null, metadataVersion ?? null,
           currentRevision ?? null, currentRevision ?? null, s.studio_build_id, revision, s.artifact_digest_hex,
-          s.studio_check_id, params.nowIso),
+          ...(review ? [s.static_attestation_id] : [s.studio_check_id, params.nowIso])),
         this.db.prepare("SELECT CASE WHEN changes() <> 1 THEN abs(-9223372036854775808) END AS asserted"),
         this.db.prepare(`INSERT INTO studio_messages(project_id,revision,kind,body,meta_json,dedupe_key,created_at)
           VALUES (?,?,'publish','Published.',?,?,?)`).bind(s.project_key, revision,
@@ -2041,7 +2075,7 @@ export class CloudD1Repo {
   public async getReleaseWithAuthor(releaseId: string): Promise<DbReleaseWithAuthorRow | null> {
     return this.db
       .prepare(
-        `SELECT ${RELEASE_SELECT_COLUMNS}
+        `SELECT ${RELEASE_DETAIL_COLUMNS}
          ${RELEASE_JOIN_CLAUSE}
          WHERE r.release_id = ?`,
       )
@@ -2202,7 +2236,7 @@ export class CloudD1Repo {
     const args = wholeProject
       ? [author, key, id, author, key, expectedCount ?? null, expectedCount ?? null, author, key]
       : [id, author, release.status, release.is_project_latest];
-    const promote = !wholeProject && key !== null && release.is_project_latest === 1 && release.status === "active";
+    const promote = release.channel !== "static" && !wholeProject && key !== null && release.is_project_latest === 1 && release.status === "active";
     const statements = [
       this.db.prepare(`SELECT release_id, cover_extension, visibility FROM releases
         WHERE release_id IN (${targets})`).bind(...args),

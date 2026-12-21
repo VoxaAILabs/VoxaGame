@@ -17,7 +17,7 @@ export const encoder = new TextEncoder();
 
 export async function harness() {
   const h = createTestCloudHarness({envOverrides: {STUDIO_ENABLED: "1", PREVIEW_DOMAIN: "preview.example"}});
-  expect(h.db.appliedMigrations.at(-1)).toBe("0009_play_profile_checks_and_renewal.sql");
+  expect(h.db.appliedMigrations.at(-1)).toBe("0010_ugc_static_publish_and_distribution.sql");
   for (const user of [owner, viewer]) {
     const now = h.clock.now().toISOString();
     h.db.sqlite.prepare("INSERT INTO users(id,handle,display_name,created_at,updated_at) VALUES (?,?,?,?,?)")

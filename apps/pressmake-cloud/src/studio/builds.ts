@@ -131,7 +131,8 @@ export interface ManagedPublish {
   revision: number;
   sourceManifestDigest: string;
   buildId: string;
-  checkId: string;
+  checkId: string | null;
+  staticAttestationId?: string;
   artifactDigest: string;
   policyVersion: string;
 }
@@ -145,12 +146,20 @@ export async function validateManagedPublish(ctx: StudioContext, input: ManagedP
   const {manifest} = await loadSource(ctx, tenant(ctx), r.sourceManifestDigest);
   const b = await build(ctx, input.buildId);
   requireStudio(b.projectId === p.projectId && b.revision === r.revision && b.kind === "formal"
-    && b.artifactDigest === input.artifactDigest && b.status === "verified", "CHECK_REQUIRED", 403);
+    && b.artifactDigest === input.artifactDigest && (input.staticAttestationId ? b.status !== "rejected" : b.status === "verified"), "CHECK_REQUIRED", 403);
   const sealed = await readJson(ctx, tenant(ctx) + "/build/" + b.buildId + "/manifest", b.artifactDigest);
   requireStudio(sealed && typeof sealed === "object", "CHECK_REQUIRED", 403);
   const upload = validatePublishManifest({...sealed, artifactDigestHex: b.artifactDigest});
   requireStudio(upload.ok && upload.value.engineId === p.engine, "CHECK_REQUIRED", 403);
   if (p.source) await validateOrigin(ctx, p.source);
+  if (input.staticAttestationId) {
+    requireStudio(input.checkId === null && manifest.engine === p.engine && b.policyVersion === input.policyVersion &&
+      b.runtimeVersion === manifest.runtimeVersion && b.dependencyLock === manifest.dependencyLock &&
+      await sql(ctx, "SELECT 1 FROM studio_valid_static WHERE attestation_id=? AND studio_build_id=? AND owner_id=?",
+        input.staticAttestationId, b.buildId, ctx.ownerId).first(), "CHECK_REQUIRED", 403);
+    return {studioBuildId: b.buildId, studioCheckId: null,
+      remixedFromReleaseId: p.source?.releaseId ?? null, manifest: upload.value};
+  }
   const row = await sql(ctx, `SELECT b.* FROM studio_builds b
     JOIN studio_projects p USING(project_id) JOIN studio_checks c USING(build_id,artifact_digest)
     WHERE p.archived_at IS NULL AND p.owner_id=? AND b.project_id=? AND b.revision=? AND b.source_manifest_digest=? AND b.build_id=?

@@ -21,6 +21,9 @@ import { attestationBytes, runCheck, type AttestedOutput } from "../src/check/in
 import { deployment, pin, play, secret, stream } from "./author/support.js";
 import { brokenConstraints } from "./author/project-json.fixture.js";
 import { image, width, height } from "./author/pixels.js";
+import { auditStatic } from "./static-browser.js";
+import { CloudD1Repo } from "../../pressmake-cloud/src/storage/d1-repo.js";
+import { hashWithPepper } from "../../pressmake-cloud/src/auth/pkce.js";
 import { auditWaveC } from "./wave-c-browser.js";
 import { auditWorkspace } from "./workspace-browser.js";
 import { projectVersionDecision } from "@pressmake/core/authoring";
@@ -281,6 +284,210 @@ async function setup(live = false, captureCover = false, failProfile?: "touch_po
   expect(await data(api(h, "/publish", input))).toEqual({ releaseId });
   return { h, runtime, releaseId, transport, queue, send, initial };
 }
+
+it("publishes a sealed formal build through static-only scope with zero browser checks", async () => {
+  const { h, runtime, transport } = await setup();
+  const db = h.db.sqlite;
+  const staticKeys = generateKeyPairSync("ed25519");
+  const check = vi.fn(runtime.check!);
+  try {
+    const before = db.prepare("SELECT * FROM studio_checks ORDER BY rowid").all();
+    Object.assign(h.env, {UGC_STATIC_PUBLISH_ENABLED: "1", UGC_TRIAL_FEED_ENABLED: "1",
+      UGC_SANDBOX_HOST_PATTERN: "g-{releaseId}.ugc.example", UGC_STATIC_KID: "scanner",
+      UGC_STATIC_PUBLIC_KEY: staticKeys.publicKey.export({format:"jwk"}).x,
+      UGC_BUILD_TOOLCHAIN: toolchain, UGC_REVIEW_VERSION: "moderation1"});
+    const j = await transport(owner).start({kind:"template", templateId:"gate-rush",
+      templateVersion: templateVersion("gate-rush"), commandId:"static1", prompt:"", constraints:[]}, signal);
+    expect(await runtime.http.claim(signal)).toBeNull();
+    const signStatic = vi.fn((bytes: Uint8Array) => {
+      h.clock.set(new Date(Date.now() + 1000));
+      return sign(null, bytes, staticKeys.privateKey).toString("base64url");
+    });
+    const http = new ControlHttp(portal, token, async (url, init) => {
+      if (String(url).endsWith("/staticChallenge")) {
+        const {lease,buildId} = JSON.parse(String(init?.body));
+        for (const purpose of ["boot","play"]) {
+          expect((await api(h, "/supervisor/challenge", {lease,buildId,purpose,checkScope:"full_signed"}, token)).status).toBe(403);
+        }
+        expect((await api(h, "/supervisor/complete", {lease,buildId}, token)).status).toBe(403);
+      }
+      if (String(url).endsWith("/staticAttestation")) {
+        const {lease,signed} = JSON.parse(String(init?.body));
+        const invalid = {...signed,signature:"A".repeat(86)};
+        expect((await api(h, "/supervisor/staticAttestation", {lease,signed:invalid}, token)).status).toBe(403);
+      }
+      return h.fetch(String(url),init);
+    });
+    await runNext({...runtime, http, check, staticSigner:{issuer:"scanner", sign:signStatic}}, signal);
+    expect(check).not.toHaveBeenCalled();
+    expect(signStatic).toHaveBeenCalledOnce();
+    expect(db.prepare("SELECT result FROM studio_static_attestations").all()).toEqual([{result:"passed"}]);
+    const snap = await transport(owner).fetchProgressSnapshot(j.jobId, signal);
+    expect(snap.data.status).toBe("succeeded");
+    const buildId = snap.data.buildId!;
+    const path = "/projects/" + j.projectId;
+    const cover = await readFile(new URL("../../../website/assets/covers/gate-rush.webp", import.meta.url));
+    const {coverId} = await data(api(h, path + "/covers?revision=1&buildId=" + buildId, undefined, owner, {
+      method:"POST", body:cover, headers:{"content-type":"image/webp"},
+    }));
+    const payload = {recommend:true, commandId:"publishStatic", revision:1, buildId, title:"Gate Rush", coverId,
+      ifMetadataVersion:0, expectedLatestReleaseId:null};
+    const publish = () => api(h, path + "/publish", payload);
+    expect((await publish()).status).toBe(503);
+    Object.assign(h.env, {UGC_MODERATION:{fetch:async () => {throw Error("offline");}}});
+    expect(await (await publish()).json()).toMatchObject({error:{code:"REVIEW_PENDING", retryable:true}});
+    expect(db.prepare("SELECT 1 FROM releases WHERE channel='static'").get()).toBeUndefined();
+    Object.assign(h.env, {UGC_MODERATION: {async fetch(request: Request) {
+      const input = Buffer.from(request.headers.get("x-review-input")!, "base64url");
+      expect(sha256Hex(new Uint8Array(await request.arrayBuffer()))).toBe(coverId);
+      return Response.json({state:"approved", digest:sha256Hex(input)});
+    }}});
+    const commit = CloudD1Repo.prototype.commitPublishSessionAtomic;
+    const race = vi.spyOn(CloudD1Repo.prototype, "commitPublishSessionAtomic").mockImplementationOnce(async function(
+      this: CloudD1Repo, args) {
+      db.prepare("UPDATE studio_projects SET metadata_version=metadata_version+1 WHERE project_id=?").run(j.projectId);
+      return commit.call(this, args);
+    });
+    try {
+      expect((await publish()).status).toBe(409);
+      const staged = db.prepare("SELECT release_id FROM publish_sessions WHERE channel='static'").get()!;
+      expect((await h.bucket.list({prefix:"releases/" + staged.release_id + "/"})).objects).toHaveLength(0);
+      expect(db.prepare("SELECT * FROM ugc_publications").all()).toEqual([]);
+    } finally { race.mockRestore(); }
+    payload.ifMetadataVersion++;
+    payload.commandId = "retryDifferentMetadata";
+    const published = await data(publish());
+    expect(published).toMatchObject({channel:"static", feed: []});
+    expect(await data(publish())).toEqual(published);
+    const id = published.releaseId;
+    expect(db.prepare("SELECT * FROM studio_checks ORDER BY rowid").all()).toEqual(before);
+    expect(db.prepare("SELECT status FROM studio_builds WHERE build_id=?").get(buildId)).toEqual({status:"sealed"});
+    expect(db.prepare("SELECT * FROM play_profiles WHERE release_id=?").get(id)).toBeUndefined();
+    expect(db.prepare("SELECT visibility,studio_check_id FROM releases WHERE release_id=?").get(id))
+      .toEqual({visibility:"unlisted",studio_check_id:null});
+    Object.assign(h.env,{PLAY_FEED_ENABLED:"0"});
+    expect((await h.fetch(portal + "/play")).status).toBe(404);
+    const page = await h.fetch(published.shareUrl);
+    Object.assign(h.env,{PLAY_FEED_ENABLED:"1"});
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).not.toContain("<iframe");
+    expect((await h.fetch(published.shareUrl + "?embed=1")).status).toBe(404);
+    expect((await h.fetch(portal + "/api/v1/releases/" + id)).status).toBe(404);
+    expect((await h.fetch("https://g-" + id + ".ugc.example/")).status).toBe(403);
+    expect((await h.fetch("https://g-" + id + ".bigsmart.cc/")).status).toBe(404);
+    const p = db.prepare("SELECT project_slug AS slug FROM releases WHERE release_id=?").get(id)!;
+    const urls = [published.shareUrl, portal + "/p/" + p.slug, portal + "/cdn/covers/" + id + ".webp"];
+    for (const url of urls) expect((await h.fetch(url)).status, url).toBe(200);
+    const bootId = before.find(row => row.purpose === "boot")!.check_id;
+    for (const change of ["channel='signed'","static_attestation_id=NULL","studio_build_id=NULL",
+      "studio_check_id='" + bootId + "'","allow_remix=1","visibility='public'","author_id='" + viewer + "'",
+      "project_key='another'", "artifact_digest_hex='other'"]) {
+      expect(() => db.exec("UPDATE releases SET " + change + " WHERE channel='static'"), change).toThrow();
+    }
+    expect((await h.fetch(portal + "/api/v1/projects/" + p.slug)).status).toBe(404);
+    expect((await h.fetch(urls[1] + "?embed=1")).status).toBe(404);
+    expect((await h.fetch(portal + "/api/v1/releases/" + id + "/reports", {method:"POST",
+      headers:{"content-type":"application/json", origin:portal},
+      body:JSON.stringify({reason:"other", details:"Report flow test",turnstileToken:"valid-turnstile-token"})})).ok).toBe(true);
+    const launch = (body: string, origin = portal) => h.fetch(portal + "/ugc/launch/" + id, {
+      method:"POST", body, headers:{origin, "sec-fetch-site":"same-origin", "sec-fetch-dest":"document",
+        "sec-fetch-user":"?1", "content-type":"application/x-www-form-urlencoded", "content-length":String(body.length),
+        cookie:"__Host-pm_play=posterSession"},
+    });
+    const form = new URLSearchParams({until:html.match(/name="until" value="([^"]+)"/)![1]!,
+      share:html.match(/name="share" value="([^"]+)"/)![1]!}).toString();
+    expect((await launch(form,"https://other.example")).ok).toBe(false);
+    const grant = await launch(form);
+    expect(grant.status).toBe(200);
+    const url = (await grant.text()).match(/data-src="([^"]+)"/)![1]!;
+    const enter = () => h.fetch(url, {headers:{"sec-fetch-dest":"iframe"}});
+    const entry = await enter();
+    expect(entry.status).toBe(200);
+    expect(entry.headers.get("permissions-policy")).toContain("autoplay=()");
+    expect(entry.headers.get("content-security-policy")).not.toContain("pressmake:");
+    expect((await enter()).status).toBe(403);
+    for (const [key,value] of Object.entries({UGC_STATIC_PUBLISH_ENABLED:"0", UGC_STATIC_KID:"disabled",
+      UGC_STATIC_PUBLIC_KEY:h.env.STUDIO_CHECK_PUBLIC_KEY, UGC_REVIEW_VERSION:"next", STUDIO_POLICY_VERSION:"next"})) {
+      const old = h.env[key as keyof typeof h.env];
+      Object.assign(h.env,{[key]:value});
+      for (const url of urls) expect((await h.fetch(url)).ok,key).toBe(false);
+      Object.assign(h.env,{[key]:old});
+    }
+    const revision = () => db.prepare("SELECT play_catalog_revision FROM community_feed_revision").get();
+    db.exec("UPDATE releases SET visibility='unlisted' WHERE channel='signed'");
+    const rev = revision();
+    expect(db.prepare("SELECT opted_in FROM ugc_publications").get()).toEqual({opted_in:1});
+    db.exec("UPDATE ugc_distribution SET state='trial',generation=generation+1");
+    for (const profile of ["touch_portrait", "desktop_pointer"]) {
+      const feedUrl = portal + "/api/v1/play/feed?profile=" + profile;
+      const headers = {cookie:"__Host-pm_play=posterSession"};
+      const page = await data(h.fetch(feedUrl, {headers}));
+      const session = await hashWithPepper(h.env.SECRET_HASH_PEPPER!, "play_session", JSON.stringify(["posterSession",null]));
+      const now = +h.clock.now();
+      db.prepare(`INSERT INTO trial_allocations SELECT ?,?,release_id,device_profile,generation,?,?,?,'issued'
+        FROM ugc_distribution WHERE device_profile=?`).run("slot_" + profile, page.batchId, session,
+        new Date(now-1000).toISOString(), new Date(now+60000).toISOString(), profile);
+      expect((await data(h.fetch(feedUrl, {headers}))).cards).toEqual([]);
+      const response = await data(h.fetch(feedUrl + "&v=2", {headers}));
+      expect(response.cards).toMatchObject([{kind:"ugc_poster_click",releaseId:id}]);
+      expect(response.cards[0]).not.toHaveProperty("entry");
+      expect(response.cards[0]).not.toHaveProperty("eligibility");
+      Object.assign(h.env, {UGC_TRIAL_FEED_ENABLED:"0"});
+      expect((await data(h.fetch(feedUrl + "&v=2", {headers}))).cards).toEqual([]);
+      Object.assign(h.env, {UGC_TRIAL_FEED_ENABLED:"1"});
+    }
+    if (process.env.VOXA_STATIC_AUDIT) await auditStatic(h, process.env.VOXA_STATIC_AUDIT);
+    const {cards} = await data(h.fetch(portal + "/api/v1/play/feed?profile=touch_portrait&v=2", {
+      headers:{cookie:"__Host-pm_play=posterSession"},
+    }));
+    const ticket = new URLSearchParams({candidateId:cards[0].candidateId, ticket:cards[0].ticket}).toString();
+    expect((await launch(ticket + "x")).ok).toBe(false);
+    const opened = await launch(ticket);
+    expect(opened.status).toBe(200);
+    expect((await launch(ticket)).ok).toBe(false);
+    expect(revision()).toEqual(rev);
+    for (const invalidation of [
+      "UPDATE users SET suspended_at='now' WHERE id='" + owner + "'",
+      "UPDATE releases SET title='Another name' WHERE channel='static'",
+      "UPDATE releases SET is_project_latest=0 WHERE channel='static'",
+      "UPDATE releases SET status='hidden_under_review' WHERE channel='static'",
+      "UPDATE studio_builds SET status='rejected' WHERE build_id='" + buildId + "'",
+    ]) {
+      db.exec("SAVEPOINT invalidate");
+      db.exec(invalidation);
+      expect(db.prepare("SELECT generation FROM ugc_publications").get()!.generation).toBeGreaterThan(1);
+      expect(db.prepare("SELECT * FROM ugc_live_publications").all()).toEqual([]);
+      expect(() => db.exec("UPDATE ugc_distribution SET state='trial', generation=generation+1")).toThrow();
+      expect((await h.fetch(published.shareUrl)).ok).toBe(false);
+      db.exec("ROLLBACK TO invalidate; RELEASE invalidate");
+    }
+    db.exec("UPDATE releases SET status='hidden_under_review' WHERE channel='static'");
+    const restore = () => h.fetch(portal + "/api/v1/admin/releases/" + id + "/restore", {
+      method:"POST", headers:{"content-type":"application/json", authorization:"Bearer " + h.env.ADMIN_TOKEN},
+      body:JSON.stringify({reason:"Reviewed the flagged release"}),
+    });
+    Object.assign(h.env,{UGC_STATIC_KID:"wrong"});
+    expect((await restore()).status).toBe(403);
+    Object.assign(h.env,{UGC_STATIC_KID:"scanner"});
+    expect((await restore()).status).toBe(200);
+    expect((await h.fetch(published.shareUrl)).ok).toBe(true);
+    expect(db.prepare("SELECT * FROM ugc_live_distribution").all()).toEqual([]);
+    expect((await launch(form)).ok).toBe(false);
+    expect(db.prepare("SELECT opted_in FROM ugc_publications").get()).toEqual({opted_in:0});
+    db.exec("INSERT INTO studio_static_revocations SELECT attestation_id,datetime('now'),'policy' FROM studio_static_attestations");
+    for (const url of urls) expect((await h.fetch(url)).status, url).toBe(404);
+    const revoked = (await opened.text()).match(/data-src="([^"]+)"/)![1]!;
+    expect((await h.fetch(revoked, {headers:{"sec-fetch-dest":"iframe"}})).ok).toBe(false);
+    expect(() => db.exec("DELETE FROM studio_static_revocations")).toThrow();
+    expect(() => db.exec("UPDATE studio_static_revocations SET reason='ok'")).toThrow();
+    db.exec("UPDATE releases SET title='After revoke', status='taken_down' WHERE channel='static'");
+    expect(() => db.exec("UPDATE releases SET status='active' WHERE channel='static'")).toThrow(/binding/);
+    expect((await restore()).ok).toBe(false);
+    expect((await publish()).ok).toBe(false);
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  } finally { h.close(); }
+}, 30000);
 
 it("binds three challenges to one release, serves each profile and rejects a valid signature for the wrong challenge", async () => {
   const { h, runtime, initial, releaseId, transport } = await setup();

@@ -146,7 +146,11 @@ export class PlayFeedController {
   private activeError: PlayCardErrorState | null = null;
   private feedErrorMessage: string | null = null;
   private readonly retryCountsByRelease = new Map<string, number>();
-  private readonly contextLostRecoveriesByRelease = new Map<string, number>();
+  private consecutiveFailures = 0;
+  private interrupted = false;
+  private readonly pendingKey = "voxa:play:unfinished";
+  private readonly failureKey = "voxa:play:failures";
+  private readonly blockedKey = "voxa:play:blocked";
   private readonly engagementByRelease = new Map<string, PlayCardEngagementState>();
   private shareFeedback: string | null = null;
   private shareFeedbackTimer: unknown = null;
@@ -170,6 +174,10 @@ export class PlayFeedController {
       options.maxRetriesPerRelease ?? DEFAULT_MAX_RETRIES_PER_RELEASE,
     );
     this.deviceProfile = options.deviceProfile ?? "touch_portrait";
+    this.interrupted = !!options.storage?.getItem(this.pendingKey);
+    this.consecutiveFailures = Number(options.storage?.getItem(this.failureKey) ?? 0);
+    if (this.interrupted) this.recordFailure();
+    this.interrupted ||= !!options.storage?.getItem(this.blockedKey);
     this.audioPreferredUnmuted = loadAudioPreference(options.storage);
     this.networkHealth = {
       saveData: options.initialNetworkHealth?.saveData ?? false,
@@ -382,6 +390,8 @@ export class PlayFeedController {
   ): Promise<PlayRecoveryPlan | null> {
     if (this.destroyed) return null;
 
+    if (this.phase === "context_lost" || this.activeError?.cause === "load_timeout"
+      || (this.activeIdentity && !this.iframeRevealed)) this.interrupted = true;
     // Immediately dispose any dead/orphaned handles outside JS heap trust.
     this.forceFinishPendingTeardown?.(cause);
     if (this.activeMountHandle) {
@@ -659,7 +669,7 @@ export class PlayFeedController {
   async requestReplay(): Promise<boolean> {
     if (this.destroyed) return false;
     const card = this.cards[this.currentIndex];
-    if (!card) return false;
+    if (!card || card.kind === "ugc_poster_click") return false;
 
     this.telemetry.markFirstInput(card);
     const replayMode = this.declarations?.replay.mode ?? "cold_restart";
@@ -867,7 +877,6 @@ export class PlayFeedController {
     this.firstFrameReceived = this.inputReadyReceived = this.pendingColdRestartStart = this.pendingReplayConfirmation = false;
     this.activeRoundId = this.activeError = this.declarations = null;
     this.retryCountsByRelease.clear();
-    this.contextLostRecoveriesByRelease.clear();
     this.prefetch = this.makePrefetch();
     this.telemetry = this.makeTelemetry();
     this.telemetry.setForegroundState(this.windowFocused && !this.networkHealth.hidden);
@@ -1007,6 +1016,7 @@ export class PlayFeedController {
 
   destroy(): void {
     if (this.destroyed) return;
+    this.options.storage?.removeItem(this.pendingKey);
     this.destroyed = true;
     this.generation += 1;
     this.clearBootTimer();
@@ -1056,7 +1066,7 @@ export class PlayFeedController {
     this.activeError = null;
     this.clearBootTimer();
 
-    this.telemetry.stopActivePlay();
+    this.telemetry.leaveCard();
     void this.flushTelemetry();
 
     if (!this.activeMountHandle && this.activeMountAbort) {
@@ -1079,6 +1089,26 @@ export class PlayFeedController {
       this.hardDisposeActiveHandle("swipe_commit");
     }
 
+    this.options.storage?.removeItem(this.pendingKey);
+    if (card.kind === "ugc_poster_click") {
+      this.phase = "idle";
+      this.pendingColdRestartStart = this.pendingReplayConfirmation = false;
+      this.prefetch.abortAll();
+      this.persistCheckpoint();
+      this.maybeTriggerNextPageFetch();
+      this.emit();
+      return;
+    }
+    if (this.interrupted || this.consecutiveFailures >= 3) {
+      this.interrupted = false;
+      this.phase = "error";
+      this.activeError = {code: "BOOT_INTERRUPTED", message: "Game launch paused.", cause: "load_timeout",
+        retryCount: this.consecutiveFailures, recoverable: this.consecutiveFailures < 3};
+      this.prefetch.abortAll();
+      this.emit();
+      return;
+    }
+    this.options.storage?.setItem(this.pendingKey, card.releaseId);
     const identity: PlayReleaseMountIdentity = {
       releaseId: card.releaseId,
       artifactDigest: card.artifactDigest,
@@ -1250,6 +1280,9 @@ export class PlayFeedController {
 
   private hardDisposeActiveHandle(cause: PlayTerminationCause): void {
     const handle = this.activeMountHandle;
+    handle?.setRevealState(false, false);
+    this.activeMountAbort?.abort();
+    this.activeMountAbort = null;
     this.activeMountHandle = null;
     this.activeSession = null;
     this.activeIdentity = null;
@@ -1482,6 +1515,10 @@ export class PlayFeedController {
     if (this.iframeRevealed) return;
     if (!this.firstFrameReceived || !this.inputReadyReceived) return;
     this.clearBootTimer();
+    this.options.storage?.removeItem(this.pendingKey);
+    this.options.storage?.removeItem(this.failureKey);
+    this.options.storage?.removeItem(this.blockedKey);
+    this.consecutiveFailures = 0;
     this.iframeRevealed = true;
     this.retryCountsByRelease.delete(this.activeIdentity?.releaseId ?? "");
     if (this.phase !== "playing" && this.phase !== "paused" && this.phase !== "game_over") {
@@ -1495,6 +1532,13 @@ export class PlayFeedController {
     }
   }
 
+  private recordFailure() {
+    this.options.storage?.removeItem(this.pendingKey);
+    this.consecutiveFailures++;
+    this.options.storage?.setItem(this.blockedKey, "1");
+    this.options.storage?.setItem(this.failureKey, String(this.consecutiveFailures));
+  }
+
   private handleContextLost(identity: PlayReleaseMountIdentity, recoverable: boolean): void {
     if (!matchesMountIdentity(this.activeIdentity, identity)) return;
     this.clearBootTimer();
@@ -1503,22 +1547,16 @@ export class PlayFeedController {
     this.iframeRevealed = false;
     this.hardDisposeActiveHandle("context_lost");
 
-    const recoveries = this.contextLostRecoveriesByRelease.get(identity.releaseId) ?? 0;
-    if (recoverable && recoveries < 1) {
-      this.contextLostRecoveriesByRelease.set(identity.releaseId, recoveries + 1);
-      this.phase = "context_lost";
-      this.emit();
-      void this.activateCardAt(this.currentIndex, "context_lost");
-      return;
-    }
+    this.recordFailure();
+    this.telemetry.stopActivePlay();
 
     this.phase = "context_lost";
     this.activeError = {
       code: "CONTEXT_LOST",
       message: "Graphics context was lost on this device.",
-      recoverable: false,
+      recoverable: recoverable && this.consecutiveFailures < 3,
       cause: "context_lost",
-      retryCount: recoveries,
+      retryCount: this.consecutiveFailures,
     };
     this.refreshPrefetchWindow();
     this.emit();
@@ -1556,6 +1594,7 @@ export class PlayFeedController {
     cause: PlayTerminationCause,
   ): void {
     const releaseId = this.cards[this.currentIndex]?.releaseId ?? "";
+    this.recordFailure();
     const retryCount = (this.retryCountsByRelease.get(releaseId) ?? 0) + 1;
     if (releaseId) {
       this.retryCountsByRelease.set(releaseId, retryCount);
@@ -1566,7 +1605,7 @@ export class PlayFeedController {
     this.activeError = {
       code,
       message,
-      recoverable: recoverable && retryCount <= this.maxRetriesPerRelease,
+      recoverable: recoverable && this.consecutiveFailures < 3 && retryCount <= this.maxRetriesPerRelease,
       cause,
       retryCount,
     };

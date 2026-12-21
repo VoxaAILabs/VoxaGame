@@ -216,6 +216,7 @@ export async function eligible(ctx: Catalog, device: Device, ids: string[], sess
 export async function intact(ctx: Pick<FeatureServices, "objects">, { manifest, coverBytes }: Pick<Candidate, "manifest" | "coverBytes">) {
   const id = manifest.releaseId;
   const list = await ctx.objects.list({ prefix: releasePrefix(id), include: ["customMetadata"], limit: 1000 });
+  if (list.truncated) return false;
   const entries = new Map(list.objects.map(o => [o.key, o]));
   const poster = manifest.splash.poster;
   function matches(key: string, bytes: number, digest: string) {

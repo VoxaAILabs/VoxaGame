@@ -27,6 +27,15 @@ export interface CloudWorkerEnv {
   readonly STUDIO_CHECKER_ID?: string;
   readonly STUDIO_CHECK_TOOLCHAIN?: string;
   readonly STUDIO_POLICY_VERSION?: string;
+  readonly UGC_STATIC_PUBLISH_ENABLED?: string;
+  readonly UGC_TRIAL_FEED_ENABLED?: string;
+  readonly UGC_SANDBOX_HOST_PATTERN?: string;
+  readonly UGC_SIGNED_PROJECT_IDS?: string;
+  readonly UGC_STATIC_PUBLIC_KEY?: string;
+  readonly UGC_STATIC_KID?: string;
+  readonly UGC_BUILD_TOOLCHAIN?: string;
+  readonly UGC_REVIEW_VERSION?: string;
+  readonly UGC_MODERATION?: {fetch(request: Request): Promise<Response>};
   readonly PLAY_FEED_ENABLED?: string;
   readonly PREVIEW_DOMAIN?: string;
   readonly PREVIEW_ALLOW_SAME_SITE?: string;
@@ -151,6 +160,12 @@ export interface CloudRuntimeDeps {
 export interface ResolvedCloudConfig {
   readonly studioEnabled: boolean;
   readonly studioEnabledProviders: readonly StudioTextProvider[];
+  readonly ugcStaticEnabled: boolean;
+  readonly ugcTrialEnabled: boolean;
+  readonly ugcOrigins: NormalizedCloudOriginConfig | null;
+  readonly staticTrust: {
+    publicKey: string; issuer: string; compiler: string; policy: string; review: string;
+  };
   readonly playFeedEnabled: boolean;
   readonly previewDomain: string | null;
   readonly previewAllowSameSite: boolean;
@@ -280,8 +295,29 @@ export function resolveCloudConfig(env: CloudWorkerEnv): ResolvedCloudConfig {
     throw new Error("SECRET_HASH_PEPPER is required for a production portal");
   }
 
+  // Keep malformed opt-in configuration isolated from the signed portal.
+  let ugcOrigins: NormalizedCloudOriginConfig | null = null;
+  if (env.UGC_STATIC_PUBLISH_ENABLED === "1" && env.UGC_SANDBOX_HOST_PATTERN) {
+    try {
+      const candidate = resolveCloudOriginConfigFromEnv({
+        [CLOUD_ENV_VARS.portalOrigin]: origins.portalOrigin,
+        [CLOUD_ENV_VARS.sandboxHostPattern]: env.UGC_SANDBOX_HOST_PATTERN,
+      });
+      const site = (host: string) => host.split(".").slice(-2).join(".");
+      if (site(candidate.sandboxParentDomain) !== site(origins.portalHostname) &&
+        candidate.sandboxParentDomain !== origins.sandboxParentDomain) ugcOrigins = candidate;
+    } catch { /* Disable static shares only. */ }
+  }
   return {
     origins,
+    ugcOrigins,
+    ugcStaticEnabled: env.UGC_STATIC_PUBLISH_ENABLED === "1",
+    ugcTrialEnabled: env.UGC_TRIAL_FEED_ENABLED === "1",
+    staticTrust: {
+      publicKey: env.UGC_STATIC_PUBLIC_KEY !== env.STUDIO_CHECK_PUBLIC_KEY ? env.UGC_STATIC_PUBLIC_KEY ?? "" : "",
+      issuer: env.UGC_STATIC_KID ?? "", compiler: env.UGC_BUILD_TOOLCHAIN ?? "",
+      policy: env.STUDIO_POLICY_VERSION ?? "", review: env.UGC_REVIEW_VERSION ?? "",
+    },
     studioEnabled: env.STUDIO_ENABLED === "1",
     studioEnabledProviders: studioTextProviders(env.STUDIO_ENABLED_PROVIDERS),
     playFeedEnabled: env.PLAY_FEED_ENABLED === "1",

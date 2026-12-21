@@ -27,7 +27,7 @@ export const RemixProvenanceSchema = z.object({
   attribution: z.string().optional(), sourceReleaseId: PlayReleaseIdSchema.optional(),
 }).strict();
 export const StudioErrorCodeSchema = z.enum([
-  "STUDIO_DISABLED", "PROJECT_FORBIDDEN", "REVISION_CONFLICT", "STALE_LEASE",
+  "REVIEW_PENDING", "STUDIO_DISABLED", "PROJECT_FORBIDDEN", "REVISION_CONFLICT", "STALE_LEASE",
   "COMMAND_CONFLICT", "OPERATION_CONFLICT", "CANCELLED", "INVALID_SOURCE", "LOCK_MISMATCH",
   "PREVIEW_EXPIRED", "PREVIEW_REVOKED", "CHECK_REQUIRED", "REMIX_REVOKED", "ROUTE_UNAVAILABLE",
   "BUDGET_EXCEEDED", "RECONCILIATION_REQUIRED", "ISOLATION_UNAVAILABLE",
@@ -101,6 +101,21 @@ export const StudioPreviewGrantSchema = z.object({
   expiresAt: timestamp, revokedAt: timestamp.nullable(),
 }).strict();
 export type StudioPreviewGrant = z.infer<typeof StudioPreviewGrantSchema>;
+
+export type StudioCheckScope = "static_only" | "full_signed" | "boot_only";
+export const STATIC_DOMAIN = "voxa/studio/static/v1\n";
+export const STATIC_SCANNER = "static-v1";
+export const StaticClaimsSchema = z.object({
+  ownerId: id, projectId: id, revision: positive, studioBuildId: id, sourceDigest: digest,
+  artifactDigest: digest, manifestDigest: digest, compilerDigest: digest, dependencyLock: digest,
+  overlayDigest: digest, publishConfigDigest: digest, sdkVersion: version, scannerVersion: z.literal(STATIC_SCANNER),
+  policyVersion: version, issuerKid: id, checkedAt: timestamp, challengeDigest: digest,
+  result: z.enum(["passed", "rejected"]),
+}).strict();
+export type StaticClaims = z.infer<typeof StaticClaimsSchema>;
+export const StaticEnvelopeSchema = z.object({
+  claims: StaticClaimsSchema, signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/), signatureDigest: digest,
+}).strict();
 
 export const StudioCheckSchema = z.object({
   checkId: id, buildId: id, artifactDigest: digest, purpose: z.enum(["boot", "play", "featured"]),

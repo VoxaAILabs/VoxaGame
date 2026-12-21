@@ -28,11 +28,11 @@ function seed() {
   `);
 }
 
-it("applies all nine migrations including the workspace message index", () => {
+it("applies all ten migrations including the workspace message index", () => {
   const db = h.db.sqlite;
-  expect(h.db.appliedMigrations).toHaveLength(9);
-  expect(h.db.appliedMigrations.at(-1)).toBe("0009_play_profile_checks_and_renewal.sql");
-  expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(34);
+  expect(h.db.appliedMigrations).toHaveLength(10);
+  expect(h.db.appliedMigrations.at(-1)).toBe("0010_ugc_static_publish_and_distribution.sql");
+  expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(41);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   for (const [name, columns] of [
     ["studio_messages_page", ["project_id", "message_id"]],
@@ -129,7 +129,13 @@ it("binds the independent check, owner and build to an immutable artifact", () =
   check.run("artifact", "trusted_checker");
   expect(() => db.exec("DELETE FROM studio_checks")).toThrow(/append-only/);
   expect(() => db.exec("UPDATE releases SET studio_build_id='build1'")).toThrow(/binding/);
-  db.exec("UPDATE releases SET studio_build_id='build1', studio_check_id='proof'");
+  expect(() => db.exec("UPDATE releases SET studio_build_id='build1', studio_check_id='proof'")).toThrow(/binding/);
+  db.exec(`DELETE FROM releases;
+    INSERT INTO releases (release_id,author_id,title,title_lower,description,description_lower,tags_json,
+      engine_id,serving_profile,visibility,status,entry,total_bytes,file_count,artifact_digest_hex,
+      published_at,updated_at,studio_build_id,studio_check_id)
+    VALUES ('${releaseId}','user1','Dash','dash','','','[]','phaser-2d','standard-static','public','active',
+      'index.html',3,1,'artifact','now','now','build1','proof')`);
   expect(() => db.exec(`INSERT INTO play_profiles VALUES ('${releaseId}','artifact','manifest',1,'portrait',
     'desktop_pointer','[]','{}','{}','heavy',NULL,'proof','eligible',1)`)).toThrow(/attestation/);
   db.exec("UPDATE releases SET status='taken_down'");

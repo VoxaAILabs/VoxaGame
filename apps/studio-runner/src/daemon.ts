@@ -2,10 +2,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
+import { canonicalJson } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
   PlayManifestSchema,
-  SourceManifestSchema,
+  SourceManifestSchema, STATIC_DOMAIN, STATIC_SCANNER, StaticClaimsSchema, isScannableTextPath, scanTextForSecrets,
   StudioBuildSchema,
   StudioCheckTargetSchema,
   type CompleteRenewal,
@@ -32,6 +33,7 @@ export interface Runtime {
   checker: { id: string; toolchain: string };
   version: string;
   fastPreview?: boolean;
+  staticSigner?: {issuer: string; sign(bytes: Uint8Array): string};
   media?(control: HttpAuthorControl, signal: AbortSignal): Promise<void>;
   providers(work: PulledJob): { policy: AuthorPolicy; router: CloudRouter; composeContext?: ComposeContext };
   build(input: Compilation, dir: string, signal: AbortSignal): Promise<Bundle>;
@@ -183,7 +185,7 @@ async function renew(control: PlayRenewalSupervisor, claim: PlayRenewalClaim, ru
 }
 
 export async function runNext(runtime: Runtime, parent: AbortSignal) {
-  const work = await runtime.http.claimNext(parent);
+  const work = await runtime.http.claimNext(parent, !!runtime.staticSigner);
   if (!work) return false;
   if ("renewalDue" in work) {
     if (!runtime.check || work.renewalDue !== true) return false;
@@ -351,12 +353,47 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
       target = await upload(control, winner, signal);
     }
     const { build, play, attemptDir } = target;
+    if (work.checkScope === "static_only") {
+      const signer = runtime.staticSigner;
+      if (!signer || work.checkTarget || (job.kind !== "author" && job.kind !== "build") ||
+          build.kind !== "formal" || build.compilerDigest !== runtime.toolchain ||
+          build.dependencyLock !== control.manifest.dependencyLock || build.runtimeVersion !== control.manifest.runtimeVersion ||
+          build.policyVersion !== runtime.version || build.overlayDigest !== sha256Hex("") ||
+          build.publishConfigDigest !== sha256Hex("standard-static")) throw Error("CHECK_REQUIRED");
+      const challenge = await control.rpc<string>("staticChallenge", {buildId: build.buildId}, signal);
+      let passed = true;
+      for (const f of play.files) {
+        signal.throwIfAborted();
+        if (!isScannableTextPath(f.path)) continue;
+        const bytes = await readFile(join(attemptDir, "out/artifact", f.path));
+        if (sha256Hex(bytes) !== f.digest) throw Error("INVALID_OUTPUT");
+        const text = new TextDecoder("utf-8", {fatal: true}).decode(bytes);
+        if (scanTextForSecrets(text, f.path).length ||
+          /\b(?:eval|importScripts|WebSocket|EventSource|SharedWorker|Worker|RTCPeerConnection)\s*\(|navigator\.serviceWorker|(?:src|href)\s*=\s*["'](?:https?:)?\/\/|(?:fetch|import)\s*\(\s*["'`](?:https?:)?\/\//i.test(text)) passed = false;
+      }
+      const claims = StaticClaimsSchema.parse({
+        ownerId: work.project.ownerId, projectId: build.projectId, revision: build.revision,
+        studioBuildId: build.buildId, sourceDigest: build.sourceManifestDigest, artifactDigest: build.artifactDigest,
+        manifestDigest: digest(play), compilerDigest: build.compilerDigest, dependencyLock: build.dependencyLock,
+        overlayDigest: build.overlayDigest, publishConfigDigest: build.publishConfigDigest,
+        sdkVersion: build.runtimeVersion, scannerVersion: STATIC_SCANNER, policyVersion: runtime.version,
+        issuerKid: signer.issuer, checkedAt: new Date().toISOString(), challengeDigest: sha256Hex(challenge),
+        result: passed ? "passed" : "rejected",
+      });
+      const bytes = new TextEncoder().encode(STATIC_DOMAIN + canonicalJson(claims));
+      await control.rpc("staticAttestation", {signed: {
+        claims, signature: signer.sign(bytes), signatureDigest: sha256Hex(bytes),
+      }}, signal);
+      await control.complete(passed ? {buildId: build.buildId} : {errorCode: "INVALID_SOURCE"}, signal);
+      return true;
+    }
     let checkId: string | undefined;
     const checks: CheckSummary[] = [];
     for (const [purpose, profile] of [
       ["boot", "desktop_pointer"], ["play", "touch_portrait"], ["play", "desktop_pointer"],
     ] as const) {
       signal.throwIfAborted();
+      if (work.checkScope === "boot_only" && purpose !== "boot") break;
       if (!runtime.check) {
         checks.push(checkFailure(purpose, { result: "unverifiable", reason: "ISOLATION_UNAVAILABLE" }, profile));
         break;

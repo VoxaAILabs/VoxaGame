@@ -108,19 +108,15 @@ describe("Two-tier prefetch window, paging threshold, session dedupe, and active
         .some((p) => p.url.includes(cards[0]!.releaseId)),
     ).toBe(true);
 
-    // CONTEXT_LOST immediately disables prefetch and performs bounded recovery
+    // CONTEXT_LOST immediately disables prefetch and leaves the poster in place
     const activeBeforeLoss = mountFactory.latestMount!;
     activeBeforeLoss.emitToHost("CONTEXT_LOST", { recoverable: true });
     await flushMicrotasks(12);
     expect(controller.getState().prefetchDisabledReason).toBe("context_lost");
     expect(controller.getState().networkHealth.contextLostCount).toBe(1);
     expect(activeBeforeLoss.closed).toBe(true);
-    // Automatic single recovery created a fresh mount at next generation
-    expect(mountFactory.latestMount).not.toBe(activeBeforeLoss);
-
-    // Second CONTEXT_LOST on same release falls back to context_lost poster/error without infinite loop
-    mountFactory.latestMount!.emitToHost("CONTEXT_LOST", { recoverable: true });
-    await flushMicrotasks(12);
+    // Even recoverable context loss must never remount automatically.
+    expect(mountFactory.latestMount).toBe(activeBeforeLoss);
     expect(controller.getState().phase).toBe("context_lost");
     expect(controller.getState().activeError?.code).toBe("CONTEXT_LOST");
     expect(mountFactory.liveMounts.size).toBe(0);

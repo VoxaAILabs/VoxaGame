@@ -243,7 +243,7 @@ export function publishFlow(
     const link = result?.shareUrl ?? s.publishedShareUrl;
     visible(shareRow, !!link);
     copy.textContent = t(copyState);
-    visible(feed, !!link);
+    visible(feed, !!link && result?.channel !== "static");
     if (link) {
       share.href = link;
       share.setAttribute("aria-label", t("publish.shareLink") + " " + link);
@@ -392,7 +392,7 @@ export function publishFlow(
           intent = undefined;
           store();
           runtime.recordPublishedRelease(response);
-          phase = response.feed.some((x) => x.status === "eligible")
+          phase = response.channel === "static" ? "publish.shareOnly" : response.feed.some((x) => x.status === "eligible")
             ? "publish.eligible"
             : response.feed.length && response.feed.every((x) => x.status === "blocked")
               ? "publish.blocked"
@@ -420,6 +420,7 @@ export function publishFlow(
     } catch (e) {
       phase = "publish.failed";
       if (e instanceof StudioTransportError) {
+        if (e.code === "REVIEW_PENDING") phase = "publish.review";
         if (e.status === 409) phase = "publish.conflict";
         if (e.details?.action === "top_up") phase = "publish.budget";
         if (e.details?.action === "repair") {

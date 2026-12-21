@@ -106,7 +106,7 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
   let filters = measure();
   const script = doc.getElementById(INITIAL_FEED_SCRIPT_ID);
   const initial = readInitialFeedFromDocument(doc);
-  const aligned = !!initial && root.dataset.profile === deviceProfile && script?.dataset?.profile === deviceProfile &&
+  const aligned = root.dataset.posters !== "1" && !!initial && root.dataset.profile === deviceProfile && script?.dataset?.profile === deviceProfile &&
     script.dataset.sessionId === sessionId && root.dataset.sessionId === sessionId &&
     (!url.searchParams.has("sessionId") || url.searchParams.get("sessionId") === sessionId) &&
     root.dataset.filters === filters && script.dataset.filters === filters &&
