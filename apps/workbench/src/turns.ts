@@ -822,8 +822,7 @@ export function createTurnController(context: TurnControllerContext) {
     if (
       stage.getAbState()?.active ||
       shell.isSyncPendingSnapshot(snap) ||
-      snap.needsRepair ||
-      (snap.pointers.previewRev === null && snap.project.skeletonId !== "blank")
+      snap.needsRepair
     ) {
       return;
     }
@@ -877,7 +876,6 @@ export function createTurnController(context: TurnControllerContext) {
         stage.getAbState()?.active ||
         shell.isSyncPendingSnapshot(live) ||
         live.needsRepair ||
-        (live.pointers.previewRev === null && live.project.skeletonId !== "blank") ||
         !context.settings.isAiReady()
       ) {
         return;
@@ -2309,13 +2307,20 @@ export function createTurnController(context: TurnControllerContext) {
     if (!attachments || !hasPointEditAttachments(attachments)) return true;
     const committedDigest = snap.revisions.find((r) => r.revision === snap.pointers.previewRev)?.artifactDigestHex ?? null;
     const mounted = stage.getCurrentPreview();
+    const preV1SampleDigest =
+      snap.pointers.previewRev === null &&
+      snap.project.skeletonId !== "blank" &&
+      mounted?.projectSessionId === snap.projectSessionId &&
+      mounted.isPrebuiltSample
+        ? mounted.artifactDigestHex
+        : null;
     for (const attachment of attachments) {
       if (!attachment.id.startsWith(pointEditAttachmentPrefix)) continue;
       const bound = pointEditSamples.get(attachment.id);
       const canQueueFromCandidate = allowPendingPreview && bound?.sample.candidateId &&
         mounted?.projectSessionId === snap.projectSessionId && mounted.candidateId === bound.sample.candidateId &&
         context.liveGrowth?.hasMilestoneCandidate(mounted.candidateId);
-      const currentDigestHex = canQueueFromCandidate ? mounted.artifactDigestHex : committedDigest;
+      const currentDigestHex = canQueueFromCandidate ? mounted.artifactDigestHex : (committedDigest ?? preV1SampleDigest);
       const stale = bound && isPointEditSampleStale(bound.sample, { projectSessionId: snap.projectSessionId, currentDigestHex });
       if (projectState.projectSwitching || !bound || stale?.stale) {
         shell.showToast(stale?.stale ? stale.reason : "圈选的画面已失效，请重新选取。", 4200);
@@ -2781,12 +2786,170 @@ export function createTurnController(context: TurnControllerContext) {
       shell.showToast(tr("工作区正在等待同步，请在同步完成后再发送。", "Workspace sync is pending. Wait for recovery before sending."));
     } else if (snap.needsRepair) {
       shell.showToast(tr("项目需要修复，请在恢复后再发送。", "Project needs repair before sending."));
-    } else if (snap.pointers.previewRev === null && snap.project.skeletonId !== "blank" && !snap.interruptedBeforeV1) {
-      shell.showToast(tr("请等待初始版本 v1 准备完成后再发送。", "Wait for initial version v1 to finish preparing."));
     } else {
       return snap;
     }
     return null;
+  }
+
+  /**
+   * Ensures a legacy or pre-v1 non-blank template project has an initial v1 baseline inline as
+   * Step 1 of a live turn so users can send prompts immediately without manual "Save as v1".
+   */
+  async function ensureInitialTemplateV1Inline(
+    snap: StudioProjectSnapshot,
+    turnToken: string,
+    origSessionId: string,
+    resumeLabel: string,
+    onRetry: () => void,
+  ): Promise<
+    | { ok: true; snapshot: StudioProjectSnapshot }
+    | { ok: false; cancelled: boolean }
+  > {
+    if (
+      snap.pointers.previewRev !== null ||
+      snap.project.skeletonId === "blank" ||
+      snap.interruptedBeforeV1
+    ) {
+      return { ok: true, snapshot: snap };
+    }
+
+    const prepLabel = tr("准备初始版本 v1", "Preparing initial version v1");
+    turnState.activeTurnPhase = prepLabel;
+    const stepNow = Date.now();
+    turnState.liveStreamSteps = [...turnState.liveStreamSteps, prepLabel];
+    turnState.liveTimeline = [
+      ...turnState.liveTimeline.map((s) => (s.status === "running" ? { ...s, status: "done" as const } : s)),
+      {
+        id: `step-${stepNow}-v1`,
+        kind: "phase",
+        label: prepLabel,
+        status: "running",
+        startedAtMs: stepNow,
+      },
+    ];
+    shell.updateStatusChrome();
+    context.stream.renderStream();
+
+    const ensured =
+      typeof context.projects.ensureTemplateV1ForAction === "function"
+        ? await context.projects.ensureTemplateV1ForAction(snap, {
+            inlineTurnToken: turnToken,
+            silentToast: true,
+          })
+        : typeof desktop.ensureV1Bootstrapped === "function"
+          ? await (async () => {
+              try {
+                const res = await desktop.ensureV1Bootstrapped({
+                  projectId: snap.project.projectId,
+                  projectSessionId: origSessionId,
+                  mode: snap.project.engineId !== "godot-4" ? "template_fast" : "full",
+                  turnToken,
+                });
+                if (
+                  turnState.activeTurnCancelledLocally ||
+                  turnState.activeTurnToken !== turnToken ||
+                  projectState.snapshot?.projectSessionId !== origSessionId
+                ) {
+                  return {
+                    ok: false as const,
+                    cancelled: true,
+                    reason: tr("已取消初始版本 v1 准备。", "Cancelled initial version v1 preparation."),
+                  };
+                }
+                const refreshed = await context.projects.refreshSnapshot(origSessionId);
+                if (res?.errorCode === "TURN_CANCELLED") {
+                  return {
+                    ok: false as const,
+                    cancelled: true,
+                    reason: tr("已取消初始版本 v1 准备。", "Cancelled initial version v1 preparation."),
+                  };
+                }
+                if (res?.workspaceSyncPending || shell.isSyncPendingSnapshot(refreshed)) {
+                  projectState.workspaceSyncPending = true;
+                  return {
+                    ok: false as const,
+                    syncPending: true,
+                    reason: tr("初始版本 v1 已提交，但工作区等待同步恢复。", "Initial version v1 was committed, but workspace sync is pending."),
+                    snapshot: refreshed,
+                  };
+                }
+                if (!refreshed || refreshed.pointers.previewRev === null) {
+                  return {
+                    ok: false as const,
+                    reason: res?.errorMessage || tr("初始版本 v1 准备未完成，请重试。", "Initial version v1 could not be prepared. Please retry."),
+                    snapshot: refreshed,
+                  };
+                }
+                return { ok: true as const, snapshot: refreshed };
+              } catch (err) {
+                const cancelled =
+                  turnState.activeTurnCancelledLocally ||
+                  (err instanceof Error && err.name === "AbortError");
+                return {
+                  ok: false as const,
+                  cancelled,
+                  reason: err instanceof Error ? err.message : String(err),
+                };
+              }
+            })()
+          : {
+              ok: false as const,
+              reason: tr("当前宿主暂不支持自动准备初始版本 v1。", "Current host cannot automatically prepare initial version v1."),
+            };
+
+    if (projectState.snapshot?.projectSessionId !== origSessionId || turnState.activeTurnToken !== turnToken) {
+      return { ok: false, cancelled: true };
+    }
+    if (!ensured.ok) {
+      if (ensured.cancelled || turnState.activeTurnCancelledLocally) {
+        context.stream.addNote(
+          "agent",
+          tr("已取消初始版本 v1 准备，你的输入已保留。", "Cancelled initial version v1 preparation; your prompt is preserved."),
+          captureTimelineSnapshot("cancelled"),
+        );
+        return { ok: false, cancelled: true };
+      }
+      if (ensured.syncPending) {
+        const targetSnap = ensured.snapshot ?? projectState.snapshot;
+        context.stream.addNote("agent", ensured.reason, {
+          ...captureTimelineSnapshot("error"),
+          actionLabel: tr("重新打开并恢复同步", "Reopen and sync"),
+          onAction: () => {
+            if (targetSnap) void context.projects.openProjectByPath(targetSnap.workspaceDir);
+          },
+        });
+        return { ok: false, cancelled: false };
+      }
+      context.stream.addNote(
+        "agent",
+        tr("未能准备初始版本 v1，请重试。", "Could not prepare initial version v1. Please retry."),
+        {
+          ...captureTimelineSnapshot("error"),
+          subtext: ensured.reason,
+          actionLabel: tr("重试发送", "Retry"),
+          onAction: onRetry,
+        },
+      );
+      return { ok: false, cancelled: false };
+    }
+
+    const doneNow = Date.now();
+    turnState.activeTurnPhase = resumeLabel;
+    turnState.liveStreamSteps = [...turnState.liveStreamSteps, resumeLabel];
+    turnState.liveTimeline = [
+      ...turnState.liveTimeline.map((s) => (s.status === "running" ? { ...s, status: "done" as const } : s)),
+      {
+        id: `step-${doneNow}-resume`,
+        kind: "phase",
+        label: resumeLabel,
+        status: "running",
+        startedAtMs: doneNow,
+      },
+    ];
+    shell.updateStatusChrome();
+    context.stream.renderStream();
+    return { ok: true, snapshot: ensured.snapshot };
   }
 
   let pendingComposerTurn: {
@@ -2843,6 +3006,7 @@ export function createTurnController(context: TurnControllerContext) {
     context.stream.renderStream();
 
     try {
+      let workingSnap = snap;
       const screenshot =
         !hasPointEditAttachments(opts?.userAttachments) && context.preview.hasUsableStageBox() && Boolean(stage.getCurrentPreview())
           ? await context.preview.captureStageFreezeUrl().catch(() => null)
@@ -2856,22 +3020,42 @@ export function createTurnController(context: TurnControllerContext) {
         context.stream.addNote("agent", "已取消本轮规划。", captureTimelineSnapshot("cancelled"));
         return false;
       }
-      if (!shell.isCurrentWorkspaceRevision(snap) || shell.isSyncPendingSnapshot(projectState.snapshot) || !context.settings.isAiReady()) {
+      if (!shell.isCurrentWorkspaceRevision(workingSnap) || shell.isSyncPendingSnapshot(projectState.snapshot) || !context.settings.isAiReady()) {
         shell.showToast("项目或 AI 连接状态已变更，请重试。");
         return false;
       }
+      if (
+        workingSnap.pointers.previewRev === null &&
+        workingSnap.project.skeletonId !== "blank" &&
+        !workingSnap.interruptedBeforeV1
+      ) {
+        const prepared = await ensureInitialTemplateV1Inline(
+          workingSnap,
+          turnToken,
+          origSessionId,
+          tr("只读规划中", "Planning (read-only)"),
+          () => void runAiPlanTurn(prompt, opts),
+        );
+        if (!prepared.ok) {
+          if (prepared.cancelled) turnCancelled = true;
+          return false;
+        }
+        workingSnap = prepared.snapshot;
+      }
       const latestSnapshot = projectState.snapshot;
       if (!latestSnapshot || latestSnapshot.projectSessionId !== origSessionId || projectState.projectSwitching ||
+          !shell.isCurrentWorkspaceRevision(workingSnap) || shell.isSyncPendingSnapshot(latestSnapshot) ||
+          !context.settings.isAiReady() ||
           !validatePointEditAttachments(opts?.userAttachments, latestSnapshot)) return false;
       if (opts?.retryAttempt === undefined && opts?.beforeSubmit && !opts.beforeSubmit()) return false;
       if (opts?.onStarted) pendingComposerTurn = { turnToken, onStarted: opts.onStarted };
       const res = await desktop.submitPlanTurn({
-        projectId: snap.project.projectId,
-        projectSessionId: snap.projectSessionId,
+        projectId: workingSnap.project.projectId,
+        projectSessionId: workingSnap.projectSessionId,
         prompt: pointEditPrompt(prompt, opts?.userAttachments),
         ...(opts?.originalIntent ? { originalPrompt: opts.originalIntent } : {}),
-        expectedRevision: snap.pointers.previewRev ?? 0,
-        expectedCasVersion: snap.pointers.casVersion,
+        expectedRevision: workingSnap.pointers.previewRev ?? 0,
+        expectedCasVersion: workingSnap.pointers.casVersion,
         ...(opts?.selectedObject ? { selectedObject: opts.selectedObject } : {}),
         ...(screenshot ? { stageScreenshotDataUrl: screenshot } : {}),
         ...(opts?.userAttachments?.length ? { userAttachments: opts.userAttachments } : {}),
@@ -3073,6 +3257,7 @@ export function createTurnController(context: TurnControllerContext) {
     context.stream.renderStream();
 
     try {
+      let workingSnap = snap;
       // Capture current stage screenshot so multimodal models & Codex can visually inspect the game!
       const screenshot =
         !hasPointEditAttachments(opts?.userAttachments) && !approvingLockedRules && context.preview.hasUsableStageBox() && Boolean(stage.getCurrentPreview())
@@ -3090,10 +3275,35 @@ export function createTurnController(context: TurnControllerContext) {
         context.stream.addNote("agent", cancelledNoPlayableCopy, captureTimelineSnapshot("cancelled"));
         return;
       }
-      if (!shell.isCurrentWorkspaceRevision(snap) || shell.isSyncPendingSnapshot(projectState.snapshot) ||
+      if (!shell.isCurrentWorkspaceRevision(workingSnap) || shell.isSyncPendingSnapshot(projectState.snapshot) ||
           (!approvingLockedRules && !context.settings.isAiReady())) {
         shell.showToast("项目或 AI 连接状态已变更，请重试。");
         return;
+      }
+      if (
+        workingSnap.pointers.previewRev === null &&
+        workingSnap.project.skeletonId !== "blank" &&
+        !workingSnap.interruptedBeforeV1
+      ) {
+        const resumePhase = opts?.initialPhaseLabel ?? (
+          approvingLockedRules ? tr("继续验收已有候选", "Continuing verification") :
+            opts?.resumeFromCandidateSourceRev ? tr("定向续修候选版本", "Resuming targeted repair") : tr("思考与修改代码", "Thinking & editing code")
+        );
+        const prepared = await ensureInitialTemplateV1Inline(
+          workingSnap,
+          turnToken,
+          origSessionId,
+          resumePhase,
+          () => void runAiAgentTurn(prompt, opts),
+        );
+        if (!prepared.ok) {
+          if (prepared.cancelled) {
+            turnCancelled = true;
+            turnOutcome = "cancelled";
+          }
+          return;
+        }
+        workingSnap = prepared.snapshot;
       }
       const creatorPolicies = getCreatorPolicies();
       if (
@@ -3103,26 +3313,26 @@ export function createTurnController(context: TurnControllerContext) {
       ) {
         try {
           const compactRes = await desktop.compactChatSession({
-            projectId: snap.project.projectId,
-            projectSessionId: snap.projectSessionId,
+            projectId: workingSnap.project.projectId,
+            projectSessionId: workingSnap.projectSessionId,
           });
           if (compactRes?.ok) {
             resetContextPressure();
           } else {
             console.warn("[workbench] silent auto-compaction returned non-ok response", {
-              projectId: snap.project.projectId,
-              projectSessionId: snap.projectSessionId,
+              projectId: workingSnap.project.projectId,
+              projectSessionId: workingSnap.projectSessionId,
             });
           }
         } catch (err) {
           // Best-effort silent background compaction in Creator Mode; log and surface notice without blocking the turn.
           const message = err instanceof Error ? err.message : String(err);
           console.warn("[workbench] silent auto-compaction failed; continuing turn without compaction", {
-            projectId: snap.project.projectId,
-            projectSessionId: snap.projectSessionId,
+            projectId: workingSnap.project.projectId,
+            projectSessionId: workingSnap.projectSessionId,
             error: message,
           });
-          if (turnState.activeTurnToken === turnToken && shell.isCurrentWorkspaceRevision(snap) && !turnState.activeTurnCancelledLocally) {
+          if (turnState.activeTurnToken === turnToken && shell.isCurrentWorkspaceRevision(workingSnap) && !turnState.activeTurnCancelledLocally) {
             shell.showToast("上下文自动整理失败，本轮将继续执行", 3000);
           }
         }
@@ -3139,11 +3349,13 @@ export function createTurnController(context: TurnControllerContext) {
       }
       const latestSnapshot = projectState.snapshot;
       if (!latestSnapshot || latestSnapshot.projectSessionId !== origSessionId || projectState.projectSwitching ||
+          !shell.isCurrentWorkspaceRevision(workingSnap) || shell.isSyncPendingSnapshot(latestSnapshot) ||
+          (!approvingLockedRules && !context.settings.isAiReady()) ||
           !validatePointEditAttachments(opts?.userAttachments, latestSnapshot)) return;
       const soleAttachment = opts?.userAttachments?.length === 1 ? opts.userAttachments[0] : undefined;
       const pointSample = soleAttachment && pointEditSamples.get(soleAttachment.id);
       if (pointSample?.verifiedEntityBinding && context.creatorSession?.isSupported()) {
-        const fresh = await verifyPointEditLiveFrame(snap, pointSample, pointSample.verifiedEntityBinding, { requireLiveEdit: false });
+        const fresh = await verifyPointEditLiveFrame(workingSnap, pointSample, pointSample.verifiedEntityBinding, { requireLiveEdit: false });
         if (turnState.activeTurnCancelledLocally || turnState.activeTurnToken !== turnToken ||
             projectState.snapshot?.projectSessionId !== origSessionId) {
           turnOutcome = "cancelled";
@@ -3181,13 +3393,13 @@ export function createTurnController(context: TurnControllerContext) {
       const submitReq: Parameters<typeof desktop.submitAgentTurn>[0] & {
         depthMode?: CreationDepthMode;
       } = {
-        projectId: snap.project.projectId,
-        projectSessionId: snap.projectSessionId,
+        projectId: workingSnap.project.projectId,
+        projectSessionId: workingSnap.projectSessionId,
         ...(opts?.titlePosterCandidateId ? { titlePosterCandidateId: opts.titlePosterCandidateId } : {}),
         prompt: pointEditPrompt(prompt, opts?.userAttachments),
         ...(opts?.originalIntent ? { originalPrompt: opts.originalIntent } : {}),
-        expectedRevision: snap.pointers.previewRev ?? 0,
-        expectedCasVersion: snap.pointers.casVersion,
+        expectedRevision: workingSnap.pointers.previewRev ?? 0,
+        expectedCasVersion: workingSnap.pointers.casVersion,
         ...(opts?.selectedObject ? { selectedObject: opts.selectedObject } : {}),
         ...(screenshot ? { stageScreenshotDataUrl: screenshot } : {}),
         ...(opts?.userAttachments?.length ? { userAttachments: opts.userAttachments } : {}),
@@ -3768,7 +3980,6 @@ export function createTurnController(context: TurnControllerContext) {
       activeSnap &&
       !activeSnap.activeTurn &&
       !activeSnap.busyByOtherProcess &&
-      !(activeSnap.pointers.previewRev === null && activeSnap.project.skeletonId !== "blank") &&
       (dispatchingQueuedPrompt || ((recoveredFromBusy || queueBusyRecovery) && promptQueue.size(activeSnap.projectSessionId) > 0)),
     );
 

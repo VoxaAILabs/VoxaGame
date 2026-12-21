@@ -346,9 +346,9 @@ export function createLightboxAndArtBibleController(
     >,
     actionLabel: string,
   ): Promise<void> {
-    const snap = projectState.snapshot;
-    if (!snap || snap.pointers.previewRev === null) {
-      shell.showToast(tr("请等待项目初始化完成后再处理图片", "Wait for project initialization to finish before processing images"));
+    const initialSnap = projectState.snapshot;
+    if (!initialSnap) {
+      shell.showToast(tr("请先打开或创建一个项目", "Open or create a project first"));
       return;
     }
     if (typeof desktop.processWorkspaceImage !== "function") {
@@ -359,6 +359,23 @@ export function createLightboxAndArtBibleController(
       shell.showToast(tr("当前有其他写入任务正在运行，请稍候", "Another write operation is running. Please wait."));
       return;
     }
+    let snap = initialSnap;
+    if (snap.pointers.previewRev === null) {
+      if (snap.project.skeletonId === "blank") {
+        shell.showToast(tr("请先生成首版游戏后再处理图片", "Create an initial version of your game before processing images"));
+        return;
+      }
+      const ensured = typeof context.projects.ensureTemplateV1ForAction === "function"
+        ? await context.projects.ensureTemplateV1ForAction(snap)
+        : null;
+      if (!ensured?.ok || ensured.snapshot.pointers.previewRev === null) return;
+      snap = ensured.snapshot;
+      if (projectState.snapshot?.projectSessionId !== initialSnap.projectSessionId || projectState.projectSwitching || shell.isAnyWriteRunning()) {
+        return;
+      }
+    }
+    const targetRev = snap.pointers.previewRev;
+    if (targetRev === null) return;
     const origSessionId = snap.projectSessionId;
     const turnToken = makeTurnToken("img-op");
     turnState.isMutatingTurn = true;
@@ -373,7 +390,7 @@ export function createLightboxAndArtBibleController(
         projectSessionId: origSessionId,
         inputPath,
         ...params,
-        expectedRevision: snap.pointers.previewRev,
+        expectedRevision: targetRev,
         expectedCasVersion: snap.pointers.casVersion,
         turnToken,
       });

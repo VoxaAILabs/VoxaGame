@@ -3,6 +3,7 @@ import {
   LOCAL_PLAYABLE_PILOTS,
   STUDIO_ENGINE_CATALOG,
   findLocalPlayablePilot,
+  findStudioTemplate,
   isLocalPlayablePilotSkeleton,
   meetsGodotMinimumVersion,
   minimumGodotVersionForTemplate,
@@ -111,6 +112,16 @@ const FAST_PLAN_MAX_PROMPT_CHARS = 4000;
 
 export function isLocalPlayablePilotProject(snap: StudioProjectSnapshot | null): boolean {
   return Boolean(snap && isLocalPlayablePilotSkeleton(snap.project.skeletonId));
+}
+
+export function isFastTemplateBaselineSkeleton(
+  engineId: string | undefined,
+  skeletonId: string | undefined,
+): boolean {
+  if (!skeletonId || skeletonId === "blank" || engineId === "godot-4") return false;
+  if (isLocalPlayablePilotSkeleton(skeletonId)) return false;
+  const tpl = findStudioTemplate(skeletonId);
+  return Boolean(tpl && tpl.engineId !== "godot-4" && (!engineId || tpl.engineId === engineId));
 }
 
 export function formatBlankStageCreatingPhase(
@@ -3019,14 +3030,19 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         },
       });
     };
+    const useFastTemplateSeal =
+      !isPilot && isFastTemplateBaselineSkeleton(snap.project.engineId, snap.project.skeletonId);
     turnState.isBootstrapping = true;
     turnState.activeTurnToken = token;
-    turnState.activeTurnPhase = "构建与验收 v1";
+    turnState.activeTurnPhase = useFastTemplateSeal
+      ? tr("准备初始版本 v1", "Preparing initial version v1")
+      : tr("构建与验收 v1", "Building & verifying v1");
     shell.updateStatusChrome();
     try {
       const res = await desktop.ensureV1Bootstrapped({
         projectId: snap.project.projectId,
         projectSessionId: origSessionId,
+        ...(useFastTemplateSeal ? { mode: "template_fast" as const } : {}),
         turnToken: token,
       });
       if (!isCurrent()) return;
@@ -3064,12 +3080,21 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
             },
           });
         } else {
-          context.stream.addNote("agent", `已锁定首个可回退版本 v${res.revision.revision}（双视口试玩验收全部通过）。`, {
-            subtext:
-              tuningState.dirtyKeys.size > 0
-                ? "你当前的滑条草稿已保留，点击「保存为 v2」即可生成你的专属版本。"
-                : "你可以继续微调手感、点击「点选」图标框选舞台对象，或导出 itch.io HTML5 ZIP。",
-          });
+          context.stream.addNote(
+            "agent",
+            res.needsFullShipCheck
+              ? tr(
+                  `已将当前模板保存为初始版本 v${res.revision.revision}。`,
+                  `Saved the official template baseline as v${res.revision.revision}.`,
+                )
+              : `已锁定首个可回退版本 v${res.revision.revision}（双视口试玩验收全部通过）。`,
+            {
+              subtext:
+                tuningState.dirtyKeys.size > 0
+                  ? "你当前的滑条草稿已保留，点击「保存为 v2」即可生成你的专属版本。"
+                  : "你可以继续微调手感、点击「点选」图标框选舞台对象，或导出 itch.io HTML5 ZIP。",
+            },
+          );
           if (
             !stage.getCurrentPreview() ||
             (tuningState.dirtyKeys.size === 0 && stage.getCurrentPreview()?.isPrebuiltSample)
@@ -3145,6 +3170,145 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         context.assets.renderAssetsPanel();
         context.revisions.renderVersionPopover();
         context.stream.renderStream();
+      }
+    }
+  }
+
+  /**
+   * Transparently seals initial v1 for legacy or pre-v1 non-blank projects before a user action
+   * (chat send, plan, asset generation/import, slot adoption, or image processing) runs.
+   * When `inlineTurnToken` is provided, reuses the caller's active turn lifecycle without
+   * mutating `turnState.isBootstrapping` or clearing the caller's active turn token.
+   */
+  async function ensureTemplateV1ForAction(
+    snap: StudioProjectSnapshot,
+    opts?: { inlineTurnToken?: string; silentToast?: boolean },
+  ): Promise<
+    | { ok: true; snapshot: StudioProjectSnapshot }
+    | {
+        ok: false;
+        reason: string;
+        cancelled?: boolean;
+        syncPending?: boolean;
+        snapshot?: StudioProjectSnapshot | null;
+      }
+  > {
+    if (snap.pointers.previewRev !== null) {
+      return { ok: true, snapshot: snap };
+    }
+    if (snap.project.skeletonId === "blank") {
+      return { ok: false, reason: tr("空白项目尚未创建首个版本。", "Blank project has no initial version yet.") };
+    }
+    if (
+      projectState.projectSwitching ||
+      projectState.snapshot?.projectSessionId !== snap.projectSessionId ||
+      snap.needsRepair ||
+      snap.busyByOtherProcess ||
+      shell.isSyncPendingSnapshot(snap) ||
+      stage.getAbState()?.active
+    ) {
+      return { ok: false, reason: tr("当前项目状态暂不可准备初始版本 v1。", "Project state cannot prepare initial version v1 right now.") };
+    }
+    if (typeof desktop.ensureV1Bootstrapped !== "function") {
+      return { ok: false, reason: tr("当前宿主暂不支持自动准备初始版本 v1。", "Current host cannot automatically prepare initial version v1.") };
+    }
+
+    const inlineToken = opts?.inlineTurnToken;
+    if (!inlineToken && shell.isAnyWriteRunning()) {
+      return { ok: false, reason: tr("项目正在处理其他任务，请稍候再试。", "Project is busy — please try again shortly.") };
+    }
+
+    const origSessionId = snap.projectSessionId;
+    const token = inlineToken ?? makeTurnToken("v1-act");
+    const useFastSeal =
+      !isLocalPlayablePilotProject(snap) &&
+      isFastTemplateBaselineSkeleton(snap.project.engineId, snap.project.skeletonId);
+    const isCurrent = () =>
+      !projectState.projectSwitching &&
+      projectState.snapshot?.projectSessionId === origSessionId &&
+      turnState.activeTurnToken === token;
+
+    if (!inlineToken) {
+      turnState.isBootstrapping = true;
+      turnState.activeTurnToken = token;
+      turnState.activeTurnPhase = tr("准备初始版本 v1", "Preparing initial version v1");
+      shell.updateStatusChrome();
+    }
+
+    try {
+      const res = await desktop.ensureV1Bootstrapped({
+        projectId: snap.project.projectId,
+        projectSessionId: origSessionId,
+        ...(useFastSeal ? { mode: "template_fast" as const } : {}),
+        turnToken: token,
+      });
+      if (!isCurrent() || (inlineToken && turnState.activeTurnCancelledLocally)) {
+        return {
+          ok: false,
+          cancelled: true,
+          reason: tr("已取消初始版本 v1 准备。", "Cancelled initial version v1 preparation."),
+        };
+      }
+      const latestSnap = await refreshSnapshot(origSessionId);
+      if (!isCurrent() || (inlineToken && turnState.activeTurnCancelledLocally)) {
+        return {
+          ok: false,
+          cancelled: true,
+          reason: tr("已取消初始版本 v1 准备。", "Cancelled initial version v1 preparation."),
+        };
+      }
+      if (res?.errorCode === "TURN_CANCELLED") {
+        return {
+          ok: false,
+          cancelled: true,
+          reason: tr("已取消初始版本 v1 准备。", "Cancelled initial version v1 preparation."),
+          snapshot: latestSnap,
+        };
+      }
+      if (res?.workspaceSyncPending || shell.isSyncPendingSnapshot(latestSnap)) {
+        projectState.workspaceSyncPending = true;
+        return {
+          ok: false,
+          syncPending: true,
+          reason: tr("初始版本 v1 已提交，但工作区等待同步恢复。", "Initial version v1 was committed, but workspace sync is pending."),
+          snapshot: latestSnap,
+        };
+      }
+      if (!latestSnap || latestSnap.pointers.previewRev === null) {
+        const errMsg = res?.errorMessage || tr("初始版本 v1 准备未完成，请重试。", "Initial version v1 could not be prepared. Please retry.");
+        if (!opts?.silentToast && !inlineToken) shell.showToast(errMsg, 4200);
+        return { ok: false, reason: errMsg, snapshot: latestSnap };
+      }
+
+      context.tuning.syncDraftFromSnapshot(context.tuning.getDirtyPatch());
+      context.revisions.renderVersionPopover();
+      context.tuning.renderTuningPanel();
+      context.assets.renderAssetsPanel();
+      shell.updateStatusChrome();
+      void refreshStorageUsage();
+      void refreshManagedProjects({ mode: "rail" });
+      return { ok: true, snapshot: latestSnap };
+    } catch (err) {
+      const isAbort =
+        Boolean(inlineToken && turnState.activeTurnCancelledLocally) ||
+        (err instanceof Error && err.name === "AbortError");
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!isAbort && !opts?.silentToast && !inlineToken && projectState.snapshot?.projectSessionId === origSessionId) {
+        shell.showToast(tr(`初始版本 v1 准备失败：${msg}`, `Failed to prepare initial version v1: ${msg}`), 4200);
+      }
+      return {
+        ok: false,
+        ...(isAbort ? { cancelled: true } : {}),
+        reason: isAbort
+          ? tr("已取消初始版本 v1 准备。", "Cancelled initial version v1 preparation.")
+          : msg,
+      };
+    } finally {
+      if (!inlineToken && turnState.activeTurnToken === token) {
+        turnState.isBootstrapping = false;
+        turnState.activeTurnToken = null;
+        turnState.activeTurnPhase = null;
+        shell.updateStatusChrome();
       }
     }
   }
@@ -3638,9 +3802,13 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                     ? `${displayedName}（${tplMeta?.nameZh ?? "Three.js 3D 项目"}）已启动！你可以立刻试玩，或拖动下方滑条实时调 3D 手感。`
                     : `${displayedName} 试玩草稿已启动！你可以立刻试玩，或直接拖动下方滑条实时调手感。`);
     context.stream.addNote("agent", label, {
-      subtext: isEnLocale
-        ? "Playable immediately. Automated verification runs when you save changes or build a publishable version."
-        : "可直接试玩。保存改动或主动生成可发布版本时才会运行自动验收。",
+      subtext: snap.pointers.previewRev !== null
+        ? isEnLocale
+          ? `Ready as v${snap.pointers.previewRev} — play now, chat to edit, or tune live with sliders.`
+          : `已就绪为 v${snap.pointers.previewRev}，可直接试玩、对话修改或拖动下方滑条调手感。`
+        : isEnLocale
+          ? "Playable immediately. Automated verification runs when you save changes or build a publishable version."
+          : "可直接试玩。保存改动或主动生成可发布版本时才会运行自动验收。",
     });
     await context.preview.mountPreviewRevision({ projectSessionId: snap.projectSessionId, captureFreeze: false });
     if (!isCurrent()) return;
@@ -3677,12 +3845,14 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         ? (opts?.initialPrompt?.trim() || getHarborPilotInitialPrompt(currentLocale()))
         : undefined;
       const defaultName = getDefaultNewProjectName(engineId, "template", skeletonId);
+      const useFastTemplateV1 = isFastTemplateBaselineSkeleton(engineId, skeletonId);
       const snap = await desktop.createManagedProject({
         name: opts?.name ?? defaultName,
         engineId,
         skeletonId,
         ...(pilotInitialPrompt ? { initialPrompt: pilotInitialPrompt } : {}),
         autoBootstrapV1: false,
+        ...(useFastTemplateV1 ? { bootstrapMode: "template_fast" as const } : {}),
       });
       projectState.projectSwitching = false;
       const claimForeground = shell.getSurfaceNavGen?.() === navGen;
@@ -3747,17 +3917,20 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       turnState.activeTurnPhase = "创建项目";
       shell.updateStatusChrome();
 
+      const useFastTemplateV1 = isFastTemplateBaselineSkeleton(engineId, skeletonId);
       const snap = useCustomDir
         ? await desktop.createProjectAtAuthorizedDir({
             targetDir: localState.newProjCustomDir,
             name,
             ...selection,
             autoBootstrapV1: false,
+            ...(useFastTemplateV1 ? { bootstrapMode: "template_fast" as const } : {}),
           })
         : await desktop.createManagedProject({
             name,
             ...selection,
             autoBootstrapV1: false,
+            ...(useFastTemplateV1 ? { bootstrapMode: "template_fast" as const } : {}),
           });
       created = true;
       setNewProjectCreatePending(false);
@@ -5130,6 +5303,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     renderRail,
     hideRailHoverCard: () => {},
     runBackgroundV1Bootstrap,
+    ensureTemplateV1ForAction,
     ensureLocalPilotReady,
     isLocalPlayablePilot: isLocalPlayablePilotProject,
     resumeWorkspaceStage,

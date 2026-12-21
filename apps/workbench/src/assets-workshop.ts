@@ -487,12 +487,14 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     const snap = projectState.snapshot;
     const syncPending = shell.isSyncPendingSnapshot(snap);
     const inAb = Boolean(stage.getAbState()?.active);
+    const canAutoEnsureV1 =
+      Boolean(snap && snap.project.skeletonId !== "blank" && typeof desktop.ensureV1Bootstrapped === "function");
     const actionsDisabled =
       shell.isAnyWriteRunning() ||
       inAb ||
       syncPending ||
       !snap ||
-      snap.pointers.previewRev === null;
+      (snap.pointers.previewRev === null && !canAutoEnsureV1);
 
     renderVisualAssetsStage(
       context,
@@ -652,7 +654,8 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
           replace.textContent = tr("替换本地 GLB", "Replace Local GLB");
           replace.title = tr("适用于已接入的静态模型。会检查尺寸和原点，替换后请到游戏中确认朝向、碰撞和互动。", "For wired static models. Checks size & origin—verify facing, collisions & interactions in-game after replacing.");
           replace.disabled =
-            snap.pointers.previewRev === null ||
+            (snap.pointers.previewRev === null &&
+              (snap.project.skeletonId === "blank" || typeof desktop.ensureV1Bootstrapped !== "function")) ||
             snap.needsRepair ||
             shell.isAnyWriteRunning() ||
             Boolean(stage.getAbState()?.active) ||
@@ -773,14 +776,47 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     }
   }
 
+  async function ensureAssetActionSnapshot(
+    snap: StudioProjectSnapshot,
+  ): Promise<StudioProjectSnapshot | null> {
+    if (snap.pointers.previewRev !== null) return snap;
+    if (snap.project.skeletonId === "blank") return null;
+    if (typeof context.projects.ensureTemplateV1ForAction === "function") {
+      const ensured = await context.projects.ensureTemplateV1ForAction(snap);
+      return ensured.ok ? ensured.snapshot : null;
+    }
+    if (typeof desktop.ensureV1Bootstrapped === "function") {
+      await desktop.ensureV1Bootstrapped({
+        projectId: snap.project.projectId,
+        projectSessionId: snap.projectSessionId,
+        ...(snap.project.engineId !== "godot-4" ? { mode: "template_fast" as const } : {}),
+      });
+      const latest = await context.projects.refreshSnapshot(snap.projectSessionId);
+      return latest && latest.pointers.previewRev !== null ? latest : null;
+    }
+    return null;
+  }
+
   async function handleImportAsset(slotId: string, kind: "image" | "model3d" = "image"): Promise<void> {
-    const snap = projectState.snapshot;
+    const initialSnap = projectState.snapshot;
     if (
-      !snap ||
-      snap.needsRepair ||
-      snap.pointers.previewRev === null ||
+      !initialSnap ||
+      initialSnap.needsRepair ||
+      (initialSnap.pointers.previewRev === null && initialSnap.project.skeletonId === "blank") ||
       shell.isAnyWriteRunning() ||
       stage.getAbState()?.active ||
+      shell.isSyncPendingSnapshot(initialSnap)
+    ) {
+      return;
+    }
+    const snap = await ensureAssetActionSnapshot(initialSnap);
+    if (
+      !snap ||
+      snap.pointers.previewRev === null ||
+      projectState.projectSwitching ||
+      projectState.snapshot?.projectSessionId !== initialSnap.projectSessionId ||
+      shell.isAnyWriteRunning() ||
+      Boolean(stage.getAbState()?.active) ||
       shell.isSyncPendingSnapshot(snap)
     ) {
       return;
@@ -868,13 +904,14 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
   }
 
   async function handleGenerateAssetForSlot(slotId: string, draft: SlotImageDraft, action: "preview" | "adopt"): Promise<void> {
-    const snap = projectState.snapshot;
-    if (!snap || snap.pointers.previewRev === null || shell.isAnyWriteRunning() || projectState.projectSwitching ||
-        snap.needsRepair || shell.isSyncPendingSnapshot(snap) || stage.getAbState()?.active) {
+    const initialSnap = projectState.snapshot;
+    if (!initialSnap || (initialSnap.pointers.previewRev === null && initialSnap.project.skeletonId === "blank") ||
+        shell.isAnyWriteRunning() || projectState.projectSwitching ||
+        initialSnap.needsRepair || shell.isSyncPendingSnapshot(initialSnap) || stage.getAbState()?.active) {
       if (action === "adopt") {
         const reason = stage.getAbState()?.active
           ? tr("请先退出版本对比，再采用图片。", "Exit version comparison before adopting images.")
-          : shell.isSyncPendingSnapshot(snap)
+          : shell.isSyncPendingSnapshot(initialSnap)
             ? tr("当前项目工作区同步尚未完成，请先重新打开项目恢复同步。", "Workspace sync is still pending. Reopen the project to restore sync.")
             : shell.isAnyWriteRunning()
               ? tr("当前已有任务正在执行，请稍候再试。", "Another task is running. Please try again shortly.")
@@ -883,6 +920,12 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
         shell.showToast(reason, 4200);
         renderAssetsPanel();
       }
+      return;
+    }
+    const snap = await ensureAssetActionSnapshot(initialSnap);
+    if (!snap || snap.pointers.previewRev === null || shell.isAnyWriteRunning() || projectState.projectSwitching ||
+        snap.needsRepair || shell.isSyncPendingSnapshot(snap) || stage.getAbState()?.active ||
+        projectState.snapshot?.projectSessionId !== initialSnap.projectSessionId) {
       return;
     }
     const candidate = draft.candidate;
@@ -1003,8 +1046,11 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     slotId: string,
     img: GeneratedTurnImage,
   ): Promise<void> {
-    const snap = projectState.snapshot;
-    if (!snap || snap.pointers.previewRev === null || shell.isAnyWriteRunning()) return;
+    const initialSnap = projectState.snapshot;
+    if (!initialSnap || (initialSnap.pointers.previewRev === null && initialSnap.project.skeletonId === "blank") || shell.isAnyWriteRunning()) return;
+    const snap = await ensureAssetActionSnapshot(initialSnap);
+    if (!snap || snap.pointers.previewRev === null || shell.isAnyWriteRunning() ||
+        projectState.projectSwitching || projectState.snapshot?.projectSessionId !== initialSnap.projectSessionId) return;
     const turnToken = makeTurnToken("adopt-inline");
     const origSessionId = snap.projectSessionId;
     const isCurrent = () =>

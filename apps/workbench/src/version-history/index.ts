@@ -100,9 +100,14 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
     }
   } else if (isBlankPreV1) {
     label = t("ver.pill.blank");
-  } else {
+  } else if (input.revisionCount > 0) {
     label = t("ver.pill.draftUnsaved");
     isUnsavedSurface = true;
+  } else if (hasDirty) {
+    label = t("ver.pill.templateUnsaved");
+    isUnsavedSurface = true;
+  } else {
+    label = t("ver.pill.template");
   }
 
   if (syncPending || needsRepair) {
@@ -558,9 +563,12 @@ export function createVersionHistoryController(
         if (isBlankPreV1) {
           titleEl.textContent = t("ver.pop.statusBlankTitle");
           subEl.textContent = t("ver.pop.statusBlankSub");
+        } else if (hasDirty) {
+          titleEl.textContent = t("ver.pop.statusTemplateUnsavedTitle");
+          subEl.textContent = t("ver.pop.statusTemplateUnsavedSub");
         } else {
-          titleEl.textContent = t("ver.pop.statusTemplateDraftTitle");
-          subEl.textContent = t("ver.pop.statusTemplateDraftSub");
+          titleEl.textContent = t("ver.pop.statusTemplateCleanTitle");
+          subEl.textContent = t("ver.pop.statusTemplateCleanSub");
         }
       } else if (hasDirty && activeRev !== null) {
         titleEl.textContent = t("ver.pop.statusUnsavedTitle", { version: activeRev });

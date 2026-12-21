@@ -31,4 +31,18 @@ export function defaultSkeletonForEngine(engineId: string): string {
   return (STUDIO_ENGINE_CATALOG.find(item => item.engineId === engineId) ?? STUDIO_ENGINE_CATALOG[0]!).defaultSkeletonId;
 }
 
+/**
+ * Returns true iff the project uses an official built-in web (2D/Three.js) template
+ * eligible for fast build-only v1 baseline sealing without browser playtest replay.
+ */
+export function isFastTemplateBaselineEligible(project: {
+  engineId: string;
+  skeletonId?: string;
+}): boolean {
+  if (!project.skeletonId || project.skeletonId === "blank") return false;
+  if (project.engineId === "godot-4") return false;
+  const template = findStudioTemplate(project.skeletonId);
+  return Boolean(template && template.engineId === project.engineId && template.engineId !== "godot-4");
+}
+
 export * from "./engine-plugins.js";

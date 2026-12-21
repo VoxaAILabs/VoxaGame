@@ -362,7 +362,8 @@ export function createStudio3dStageController(
       btnReplace.disabled =
         !canShowReplace ||
         !snap ||
-        snap.pointers.previewRev === null ||
+        (snap.pointers.previewRev === null &&
+          (snap.project.skeletonId === "blank" || typeof desktop.ensureV1Bootstrapped !== "function")) ||
         snap.needsRepair ||
         shell.isAnyWriteRunning() ||
         Boolean(stage.getAbState()?.active) ||

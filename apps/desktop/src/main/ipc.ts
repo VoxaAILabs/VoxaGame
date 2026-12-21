@@ -973,7 +973,12 @@ export function registerDesktopIpc(params: {
       : defaultSkeletonForEngine(resolvedEngine);
 
     if (req.instantOriginal) {
-      if (req.skeletonId !== "blank" || req.autoBootstrapV1 !== false || !req.initialPrompt) {
+      if (
+        req.skeletonId !== "blank" ||
+        req.autoBootstrapV1 !== false ||
+        (req.bootstrapMode && req.bootstrapMode !== "none") ||
+        !req.initialPrompt
+      ) {
         throw instantOriginalError(
           "INSTANT_PROJECT_MISMATCH",
           "即时原创建项仅适用于空白原创且带初始创意的工程。",
@@ -1148,6 +1153,7 @@ export function registerDesktopIpc(params: {
         ? { initialPrompt: req.initialPrompt, ...(req.engineId ? { engineId: req.engineId } : {}) }
         : { engineId: resolvedEngine, skeletonId: resolvedSkeleton, ...(req.initialPrompt ? { initialPrompt: req.initialPrompt } : {}) }),
       autoBootstrapV1: resolvedSkeleton === "blank" ? false : req.autoBootstrapV1,
+      ...(resolvedSkeleton !== "blank" && req.bootstrapMode ? { bootstrapMode: req.bootstrapMode } : {}),
     }));
   }));
 

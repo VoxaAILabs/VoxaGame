@@ -1170,7 +1170,7 @@ function startWorkbench(): void {
     const hasProject = Boolean(snap);
     const canCommit = Boolean(
       snap &&
-        (snap.pointers.previewRev !== null || (snap.project.skeletonId !== "blank" && currentPreview)) &&
+        (snap.pointers.previewRev !== null || snap.project.skeletonId !== "blank") &&
         !snap.busyByOtherProcess &&
         !projectState.projectSwitching &&
         !isAnyWriteRunning() &&
@@ -1285,14 +1285,16 @@ function startWorkbench(): void {
         `v${snap.pointers.previewRev} 可试玩${mountedRev === null ? "" : ` · 当前 v${mountedRev}`}`,
         `v${snap.pointers.previewRev} Ready${mountedRev === null ? "" : ` · Viewing v${mountedRev}`}`,
       );
-    } else if (hasDirty || currentPreview?.isPrebuiltSample || mountedRev === null) {
+    } else if (hasDirty || (mountedRev === null && (snap.pointers.previewRev !== null || currentPreview?.isDraft))) {
       dom.stageStateDot.classList.add("amber");
       dom.stageStateText.textContent =
         mountedRev === null
           ? snap.pointers.previewRev !== null
             ? tr(`试玩草稿（v${snap.pointers.previewRev} 已就绪）`, `Playable Draft (v${snap.pointers.previewRev} ready)`)
-            : tr("试玩草稿", "Playable Draft")
+            : tr("模板 · 未保存", "Template · Unsaved")
           : tr(`试玩草稿（基于 v${mountedRev}）`, `Draft (based on v${mountedRev})`);
+    } else if (mountedRev === null) {
+      dom.stageStateText.textContent = tr("模板原版", "Template");
     } else {
       dom.stageStateText.textContent = tr(`已保存 v${mountedRev}`, `Saved v${mountedRev}`);
     }
@@ -1349,15 +1351,18 @@ function startWorkbench(): void {
     }
 
     const nextRevNum = Math.max(0, ...(snap?.revisions.map((r) => r.revision) ?? [])) + 1;
+    const showQuickActions = hasDirty || syncPending || inAb || turnState.isBootstrapping;
+    dom.quickTuneStrip.classList.toggle("has-dirty-actions", showQuickActions);
     dom.btnQuickReset.disabled = !hasDirty || turnState.isMutatingTurn || stageState.aiPreviewPending || inAb || syncPending;
     dom.btnQuickReset.textContent = settings.t("tuning.reset");
     dom.btnQuickSave.disabled = !hasDirty || !canCommit;
+    dom.btnQuickSave.classList.toggle("is-dirty", hasDirty && canCommit);
     dom.btnQuickSave.textContent = syncPending
       ? settings.t("tuning.statusPending")
       : inAb
         ? settings.t("tuning.statusComparing")
         : canCommit
-          ? settings.t("tuning.saveAsVersion", { version: nextRevNum })
+          ? (hasDirty ? settings.t("tuning.saveAsVersion", { version: nextRevNum }) : settings.t("tuning.saveParams"))
           : turnState.isBootstrapping
             ? settings.t("tuning.statusInitializing")
             : settings.t("tuning.statusWaiting");
@@ -1365,6 +1370,7 @@ function startWorkbench(): void {
     dom.btnFullReset.disabled = dom.btnQuickReset.disabled;
     dom.btnFullReset.textContent = settings.t("tuning.reset");
     dom.btnFullSave.disabled = dom.btnQuickSave.disabled;
+    dom.btnFullSave.classList.toggle("is-dirty", hasDirty && canCommit);
     dom.btnFullSave.textContent = syncPending
       ? settings.t("tuning.statusPending")
       : inAb
@@ -1531,12 +1537,14 @@ function startWorkbench(): void {
       clearSelection: () => preview.clearSelectionUi(),
       mountPreview: async (previewInfo: PreviewSessionInfo, enableBridge = true) => {
         await ensureWorkspaceStageForTestMount();
-        return stage.mount(dom.stageFrame, {
+        const result = await stage.mount(dom.stageFrame, {
           preview: previewInfo,
           enableBridge,
           locale: settings.getLocale(),
           captureFreezeFrame: false,
         });
+        updateStatusChrome();
+        return result;
       },
       tuneLive: (patch: Record<string, number | boolean>) => stage.bridge.tune(patch),
       pickAtNormalized: (nx: number, ny: number) => preview.handlePickAtNormalized(nx, ny),

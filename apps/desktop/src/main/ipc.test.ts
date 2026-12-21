@@ -4638,3 +4638,93 @@ it("PR3 (GPT 2.2): serializeModel3d passes frozen assetTier and targetPolycount 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("forwards bootstrapMode template_fast for official templates, strips it for blank, and forwards ensureV1Bootstrapped mode", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-template-fast-ipc-"));
+  const frame = { url: WORKBENCH_ORIGIN + "/index.html" };
+  const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  const projectSessionId = "33333333-3333-4333-8333-333333333333";
+  const call = vi.fn(async (method: string, req?: Record<string, unknown>) => {
+    if (method === "createProject") {
+      return {
+        project: {
+          projectId: "proj-tpl-ipc",
+          name: String(req?.name ?? "Brasswind Skyport"),
+          engineId: req?.engineId ?? "three-3d",
+          skeletonId: req?.skeletonId ?? "brasswind-skyport",
+          createdAt: "2026-12-22T00:00:00.000Z",
+        },
+        projectSessionId,
+        workspaceDir: String(req?.targetDir ?? root),
+        pointers: { previewRev: req?.bootstrapMode === "template_fast" ? 1 : null, casVersion: 1 },
+      };
+    }
+    if (method === "ensureV1Bootstrapped") {
+      return { attemptId: "att-fast-1", committed: true, keptRevision: 1 };
+    }
+    throw new Error(`Unexpected method ${method}`);
+  });
+  const controller = registerDesktopIpc({
+    mainWindow: { isDestroyed: () => false, webContents: sender } as unknown as BrowserWindow,
+    worker: { call, onEvent: () => () => {} } as unknown as StudioWorkerBridge,
+    secretStore: new InMemorySecretStore(),
+    isPackaged: false,
+    managedProjectsRoot: root,
+  });
+  try {
+    await handlers.get(IPC_CHANNELS.createManagedProject)!({ sender, senderFrame: frame }, {
+      name: "Brasswind Skyport",
+      engineId: "three-3d",
+      skeletonId: "brasswind-skyport",
+      autoBootstrapV1: false,
+      bootstrapMode: "template_fast",
+    });
+    expect(call).toHaveBeenCalledWith(
+      "createProject",
+      expect.objectContaining({
+        engineId: "three-3d",
+        skeletonId: "brasswind-skyport",
+        autoBootstrapV1: false,
+        bootstrapMode: "template_fast",
+      }),
+    );
+
+    call.mockClear();
+    await handlers.get(IPC_CHANNELS.createManagedProject)!({ sender, senderFrame: frame }, {
+      name: "Blank Game",
+      engineId: "three-3d",
+      skeletonId: "blank",
+      autoBootstrapV1: false,
+      bootstrapMode: "template_fast",
+    });
+    const blankCreatePayload = call.mock.calls.find(([m]) => m === "createProject")?.[1] as Record<string, unknown>;
+    expect(blankCreatePayload.skeletonId).toBe("blank");
+    expect(blankCreatePayload.bootstrapMode).toBeUndefined();
+
+    await expect(
+      handlers.get(IPC_CHANNELS.createManagedProject)!({ sender, senderFrame: frame }, {
+        name: "Instant Original",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        initialPrompt: "Build a flying airship race",
+        autoBootstrapV1: false,
+        bootstrapMode: "template_fast",
+        instantOriginal: { creationId: "44444444-4444-4444-8444-444444444444" },
+      }),
+    ).rejects.toThrow();
+
+    await handlers.get(IPC_CHANNELS.ensureV1Bootstrapped)!({ sender, senderFrame: frame }, {
+      projectId: "proj-tpl-ipc",
+      projectSessionId,
+      mode: "template_fast",
+    });
+    expect(call).toHaveBeenCalledWith(
+      "ensureV1Bootstrapped",
+      { projectId: "proj-tpl-ipc", projectSessionId, mode: "template_fast" },
+      ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS,
+    );
+  } finally {
+    controller.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});

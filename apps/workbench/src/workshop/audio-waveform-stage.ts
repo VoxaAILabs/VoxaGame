@@ -1800,7 +1800,9 @@ export function createAudioWaveformStageController(
         !inAb &&
         !syncPending &&
         !snap.needsRepair &&
-        (snap.pointers.previewRev !== null || snap.project.skeletonId === "blank"),
+        (snap.pointers.previewRev !== null ||
+          snap.project.skeletonId === "blank" ||
+          typeof desktop.ensureV1Bootstrapped === "function"),
     );
     dom.btnSfxPreview.disabled = !canPreview;
     dom.btnSfxAdopt.disabled = !canAdopt;
@@ -1826,7 +1828,18 @@ export function createAudioWaveformStageController(
       shell.showToast(tr("当前有其他写入任务正在运行，请稍候", "Another write operation is running. Please wait."));
       return;
     }
-    const origSessionId = snap.projectSessionId;
+    let workingSnap = snap;
+    if (adoptIntoProject && workingSnap.pointers.previewRev === null && workingSnap.project.skeletonId !== "blank") {
+      if (typeof context.projects.ensureTemplateV1ForAction === "function") {
+        const ensured = await context.projects.ensureTemplateV1ForAction(workingSnap);
+        if (!ensured.ok) return;
+        workingSnap = ensured.snapshot;
+        if (projectState.projectSwitching || projectState.snapshot?.projectSessionId !== snap.projectSessionId || shell.isAnyWriteRunning()) {
+          return;
+        }
+      }
+    }
+    const origSessionId = workingSnap.projectSessionId;
     const seq = ++localState.sfxRequestSeq;
     const isCurrent = () => !projectState.projectSwitching && projectState.snapshot?.projectSessionId === origSessionId &&
       localState.sfxRequest?.seq === seq;
@@ -1856,7 +1869,7 @@ export function createAudioWaveformStageController(
 
     try {
       const res = await desktop.synthesizeProceduralAudio({
-        projectId: snap.project.projectId,
+        projectId: workingSnap.project.projectId,
         projectSessionId: origSessionId,
         preset: localState.sfxPreset,
         durationSec,
@@ -1867,8 +1880,8 @@ export function createAudioWaveformStageController(
           ? {
               outputPath,
               adoptIntoProject: true,
-              expectedRevision: snap.pointers.previewRev ?? 0,
-              expectedCasVersion: snap.pointers.casVersion,
+              expectedRevision: workingSnap.pointers.previewRev ?? 0,
+              expectedCasVersion: workingSnap.pointers.casVersion,
               ...(turnToken ? { turnToken } : {}),
             }
           : { adoptIntoProject: false }),

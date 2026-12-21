@@ -75,6 +75,9 @@ export interface SlotAdoptionControllerOptions {
   readonly showToast: (message: string, durationMs?: number) => void;
   readonly updateStatusChrome: () => void;
   readonly refreshSnapshot: (projectSessionId?: string) => Promise<StudioProjectSnapshot | null>;
+  readonly ensureTemplateV1ForAction?: (
+    snap: StudioProjectSnapshot,
+  ) => Promise<{ ok: true; snapshot: StudioProjectSnapshot } | { ok: false; reason: string }>;
   readonly mountPreviewRevision: (opts: {
     projectSessionId: string;
     revision: number;
@@ -1090,7 +1093,7 @@ export function createSlotAdoptionController(opts: SlotAdoptionControllerOptions
     renderPopover();
   }
 
-  function assertMutationAllowed(): StudioProjectSnapshot | null {
+  function assertMutationAllowed(allowAutoEnsureV1 = false): StudioProjectSnapshot | null {
     const snap = projectState.snapshot;
     const guard = canMutateSlotAdoption({
       snapshot: snap,
@@ -1098,6 +1101,9 @@ export function createSlotAdoptionController(opts: SlotAdoptionControllerOptions
       isAnyWriteRunning: opts.isAnyWriteRunning(),
       isAbCompareActive: Boolean(stage.getAbState()?.active),
       isSyncPending: opts.isSyncPendingSnapshot(snap),
+      canAutoEnsureV1:
+        allowAutoEnsureV1 &&
+        Boolean(opts.ensureTemplateV1ForAction || typeof desktop.ensureV1Bootstrapped === "function"),
     });
     if (!guard.ok) {
       errorMessage = guard.reason === "busy" ? t("slotAdopt.errWriteBusy") : t("slotAdopt.errProjectUnavailable");
@@ -1107,9 +1113,39 @@ export function createSlotAdoptionController(opts: SlotAdoptionControllerOptions
     return snap;
   }
 
+  async function ensureSlotActionSnapshot(
+    initialSnap: StudioProjectSnapshot,
+  ): Promise<StudioProjectSnapshot | null> {
+    if (initialSnap.pointers.previewRev !== null) return initialSnap;
+    if (initialSnap.project.skeletonId === "blank") return null;
+    if (opts.ensureTemplateV1ForAction) {
+      const ensured = await opts.ensureTemplateV1ForAction(initialSnap);
+      if (!ensured.ok) {
+        errorMessage = ensured.reason;
+        renderPopover();
+        return null;
+      }
+      return ensured.snapshot;
+    }
+    if (typeof desktop.ensureV1Bootstrapped === "function") {
+      await desktop.ensureV1Bootstrapped({
+        projectId: initialSnap.project.projectId,
+        projectSessionId: initialSnap.projectSessionId,
+        ...(initialSnap.project.engineId !== "godot-4" ? { mode: "template_fast" as const } : {}),
+      });
+      const latest = await opts.refreshSnapshot(initialSnap.projectSessionId);
+      if (latest && latest.pointers.previewRev !== null) return latest;
+    }
+    errorMessage = t("slotAdopt.errProjectUnavailable");
+    renderPopover();
+    return null;
+  }
+
   async function pickAndPreviewLocalAsset(): Promise<void> {
     if (localBusy || !activeSlot || !activeEntity) return;
-    const snap = assertMutationAllowed();
+    const initialSnap = assertMutationAllowed(true);
+    if (!initialSnap) return;
+    const snap = await ensureSlotActionSnapshot(initialSnap);
     if (!snap || snap.pointers.previewRev === null) return;
 
     const slot = activeSlot;
@@ -1270,7 +1306,9 @@ export function createSlotAdoptionController(opts: SlotAdoptionControllerOptions
 
   async function applySessionReferenceImage(ref: SessionReferenceImage): Promise<void> {
     if (localBusy || !activeSlot || !activeEntity) return;
-    const snap = assertMutationAllowed();
+    const initialSnap = assertMutationAllowed(true);
+    if (!initialSnap) return;
+    const snap = await ensureSlotActionSnapshot(initialSnap);
     if (!snap || snap.pointers.previewRev === null) return;
 
     const slot = activeSlot;
@@ -1451,7 +1489,9 @@ export function createSlotAdoptionController(opts: SlotAdoptionControllerOptions
 
   async function generatePreviewFromReference(ref: SessionReferenceImage): Promise<void> {
     if (localBusy || !activeSlot || !activeEntity || typeof desktop.generateAndAdoptAsset !== "function") return;
-    const snap = assertMutationAllowed();
+    const initialSnap = assertMutationAllowed(true);
+    if (!initialSnap) return;
+    const snap = await ensureSlotActionSnapshot(initialSnap);
     if (!snap || snap.pointers.previewRev === null) return;
 
     const validated = validateReferenceImageDataUrlForSlot(ref.dataUrl, activeSlot);

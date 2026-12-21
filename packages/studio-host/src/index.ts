@@ -4,6 +4,7 @@ export * from "./single-file-export.js";
 export * from "./credentials.js";
 export * from "./rpc.js";
 export * from "./project-lifecycle.js";
+export { isFastTemplateBaselineEligible } from "./engine-catalog.js";
 export * from "./revision-diff.js";
 export * from "./dev-preview.js";
 export * from "./deploy/index.js";

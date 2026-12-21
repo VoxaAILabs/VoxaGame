@@ -1290,11 +1290,12 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await page.goto(WORKBENCH_ORIGIN);
     await page.evaluate(() => (window as unknown as UxFixtureWindow).__PM_WORKBENCH_TEST__.waitForInit());
 
-    // 1. The draft pill opens the unsaved draft menu below the version button.
+    // 1. The clean pre-v1 template pill opens the version menu below the version button.
     const verBtn = page.locator("#verBtn");
     await expect.poll(() => verBtn.isEnabled()).toBe(true);
-    expect(await page.locator("#verBtnLabel").textContent()).toBe("\u8349\u7a3f · \u672a\u4fdd\u5b58");
-    expect(await page.locator("#verBtnDot").evaluate((el) => el.classList.contains("amber"))).toBe(true);
+    expect(await page.locator("#verBtnLabel").textContent()).toBe("\u6a21\u677f\u539f\u7248");
+    expect(await page.locator("#verBtnDot").evaluate((el) => el.classList.contains("amber"))).toBe(false);
+    expect(await page.locator("#verBtnDot").evaluate((el) => el.classList.contains("hidden"))).toBe(true);
 
     await verBtn.click();
     const verPop = page.locator("#verPopover");
@@ -1309,7 +1310,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(popBox!.x).toBeLessThan(400);
     expect(popBox!.y).toBeGreaterThanOrEqual(btnBox!.y + btnBox!.height);
     expect(popBox!.y).toBeLessThanOrEqual(btnBox!.y + btnBox!.height + 24);
-    expect(await verPop.textContent()).toContain("\u5f53\u524d\u4e3a\u6a21\u677f\u8bd5\u73a9\u8349\u7a3f");
+    expect(await verPop.textContent()).toContain("\u5f53\u524d\u4e3a\u5185\u7f6e\u6a21\u677f\u539f\u7248");
 
     // Save the first version and check the updated pill.
     await verPop.locator('[data-ver-action="save-template-v1"]').click();
