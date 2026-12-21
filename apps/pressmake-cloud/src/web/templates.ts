@@ -1,3 +1,4 @@
+import { renderShell } from "./shell.js";
 /**
  * Server-rendered HTML templates for PressMake Cloud Portal (`play.bigsmart.cc`):
  *   - `/` Apple Craft 4-column borderless 16:9 Community Gallery
@@ -33,7 +34,7 @@ import type { PortalCard } from "../services/feed-service.js";
 const BASE_STYLES = `
 :root{
   --c-bg:#0B0C0F;
-  --c-surface:#13151B;
+  --c-surface:var(--vg-surface,#13151A);
   --c-bar:rgba(14,15,19,0.86);
   --c-glass:rgba(28,30,38,0.86);
   --c-text:rgba(255,255,255,0.93);
@@ -47,11 +48,11 @@ const BASE_STYLES = `
   --c-ease:cubic-bezier(0.22,1,0.36,1);
 }
 *,*::before,*::after{box-sizing:border-box}
-html{color-scheme:dark;background:var(--c-bg)}
+html{color-scheme:dark;background:var(--vg-bg,var(--c-bg))}
 body{
   margin:0;
   min-height:100vh;
-  background:var(--c-bg);
+  background:var(--vg-bg,var(--c-bg));
   color:var(--c-text);
   font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","PingFang SC",sans-serif;
   -webkit-font-smoothing:antialiased;
@@ -1580,6 +1581,7 @@ function renderLayout(params: {
   readonly githubAvailable?: boolean;
   readonly activeNav?: "square" | "mine" | "play" | "other";
   readonly loginReturnTo?: string;
+  readonly english?: boolean;
   readonly renderHeader?: (authControlHtml: string) => string;
   readonly mainClass?: string;
   readonly playPage?: boolean;
@@ -1624,18 +1626,10 @@ function renderLayout(params: {
 
   const headerHtml =
     params.renderHeader?.(authControlHtml) ??
-    `<header class="pm-nav">
-      <div class="pm-wrap pm-nav-in">
-        <a class="pm-brand" href="/" aria-label="VoxaGame 首页">
-          <span class="pm-brand-mark">${BRAND_PLAY_SVG}</span>
-          <span>VoxaGame</span>
-        </a>
-        <div class="pm-nav-end">${authControlHtml}</div>
-      </div>
-    </header>`;
+    (params.activeNav === "other" ? "" : renderShell("community", params.english ? "en-US" : "zh-CN", authControlHtml));
 
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${params.english ? "en-US" : "zh-CN"}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="${params.playPage ? "width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" : "width=device-width, initial-scale=1"}" />
@@ -1711,6 +1705,7 @@ function unpublishDialog(labels: CreatorLabels, defaultProject = false) {
 }
 
 export function renderCommunitySquareHtml(params: {
+  readonly locale?: "zh-CN" | "en-US";
   readonly items: readonly PortalCard[];
   readonly searchParams?: URLSearchParams;
   readonly nextCursor: string | null;
@@ -1813,7 +1808,7 @@ export function renderCommunitySquareHtml(params: {
         const coverHtml =
           item.coverUrl && isAllowedDesktopCloudCoverUrl(item.coverUrl, origins)
             ? `<img src="${escapeHtmlText(item.coverUrl)}" alt="${escapeHtmlText(item.title)}" loading="lazy" />`
-            : `<div class="pm-art-fallback"><span class="pm-art-fallback-title">${escapeHtmlText(item.title)}</span><span class="pm-art-fallback-dim">${engineLabel}</span></div>`;
+            : `<div class="pm-art-fallback"><span class="pm-art-fallback-title">${escapeHtmlText(item.title)}</span></div>`;
         const avatarUrl = item.authorAvatarUrl ?? item.author.avatarUrl;
         const viewCount = (projectCard ? item.projectTotalViewCount : undefined) ?? item.viewCount ?? 0;
         const likeCount = (projectCard ? item.projectTotalLikeCount : undefined) ?? item.likeCount ?? 0;
@@ -1836,7 +1831,7 @@ export function renderCommunitySquareHtml(params: {
       ${hoverDescHtml}
       <div class="pm-hover-foot">
         <span class="pm-play-glass">${PLAY_TRIANGLE_SVG}<span>试玩</span></span>
-        <span class="pm-hover-engine">${engineLabel}</span>
+
       </div>
     </div>
   </a>
@@ -1947,6 +1942,7 @@ export function renderCommunitySquareHtml(params: {
   `;
 
   return renderLayout({
+    english: params.locale ? params.locale === "en-US" : english,
     title: query.mine ? "我的发布 — VoxaGame" : "VoxaGame — 社区画廊",
     viewer: viewer ?? null,
     ...(origins !== undefined ? { origins } : {}),
@@ -2217,6 +2213,7 @@ export function renderPlayShellHtml(params: {
       : CLOUD_API_ROUTES.portalPlay(release.releaseId),
     renderHeader: renderCinemaHeader,
     mainClass: "pm-wrap pm-play-page-main",
+    english: Boolean(params.english),
     playPage: true,
     bodyHtml,
   });

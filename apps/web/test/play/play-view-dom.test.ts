@@ -268,6 +268,16 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     expect(railRemixBtn.hidden).toBe(false);
     expect(exitBtn.hidden).toBe(true);
 
+    const before = view.stageElement;
+    win.dispatchEvent("vg-locale", {detail:"zh-CN"});
+    expect(playBtn.textContent).toBe("试玩");
+    expect(view.stageElement).toBe(before);
+    for(const target of [{tagName:"INPUT"},{isContentEditable:true},{closest:()=>({})}]) {
+      win.dispatchEvent("keydown",{key:"ArrowDown",target});
+    }
+    await flushMicrotasks();
+    expect(controller.getState().currentIndex).toBe(0);
+    win.dispatchEvent("vg-locale", {detail:"en-US"});
     // Click Play -> locks navigation, hides browse overlay AND hides Remix control during play, shows Exit!
     playBtn.click();
     expect(shell.dataset.navigationLocked).toBe("true");

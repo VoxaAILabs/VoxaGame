@@ -1,3 +1,6 @@
+import { parseCreatePath, STUDIO_PREVIEW_RELAY_PATH } from "@pressmake/cloud-contract";
+import { renderShell, shellLocale, shellScript, coverHashes } from "../web/shell.js";
+import { servePreviewRelay } from "../studio/preview.js";
 /**
  * Portal HTML & static asset router (`https://play.bigsmart.cc`).
  * Serves `/`, `/g/{releaseId}`, `/auth/desktop`, `/cdn/feed/snapshot.json`,
@@ -85,11 +88,32 @@ export async function handlePortalRequest(params: {
       "cache-control": "no-cache", "x-content-type-options": "nosniff",
     }});
   }
-  if (config.studioEnabled && pathname === WEB_STUDIO_ROUTES.create) {
-    return handleCreatePortal(featureRequest(params));
+  if (pathname === "/assets/vg-shell-v2.js") {
+    return new Response(method === "HEAD" ? null : shellScript, {headers:{
+      "content-type":"text/javascript; charset=utf-8", "cache-control":"no-cache","x-content-type-options":"nosniff",
+    }});
   }
-  if (config.studioEnabled && pathname.startsWith(WEB_STUDIO_ROUTES.previewMountPrefix)) {
-    return handlePreviewMount(featureRequest(params));
+  if (config.studioEnabled) {
+    if (pathname === STUDIO_PREVIEW_RELAY_PATH) return servePreviewRelay(request);
+    const route = parseCreatePath(pathname);
+    if (route?.kind === "preview") return handlePreviewMount(featureRequest(params));
+    if (route) {
+      const locale = shellLocale(request);
+      const response = await handleCreatePortal(featureRequest(params),renderShell("create", locale));
+      if (!response.ok || method === "HEAD") return response;
+      const html = (await response.text()).replace(/<html(?: lang="[^"]*")?>/i, '<html lang="'+locale+'">');
+      return new Response(html,{headers:response.headers});
+    }
+    const digest = /^\/studio-assets\/covers\/([a-f0-9]{64})\.webp$/.exec(pathname)?.[1];
+    if (digest && coverHashes.has(digest)) {
+      const obj = await env.GAMES_BUCKET.get("studio/portal/template-covers/"+digest+".webp");
+      if (!obj || obj.size > 2*1024*1024) return new Response(null,{status:404});
+      const bytes = await obj.arrayBuffer();
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+      if (Array.from(hash,b=>b.toString(16).padStart(2,"0")).join("") !== digest) return new Response(null,{status:404});
+      return new Response(method === "HEAD"?null:bytes,{headers:{"content-type":"image/webp",
+        "cache-control":"public,max-age=31536000,immutable","x-content-type-options":"nosniff"}});
+    }
   }
   if (config.playFeedEnabled) {
     const mount = pathname.startsWith(WEB_STUDIO_ROUTES.mountPrefix)
@@ -157,6 +181,7 @@ export async function handlePortalRequest(params: {
 
     if (effectiveQuery.mine && !viewer) {
       const html = renderCommunitySquareHtml({
+      locale:shellLocale(request),
         items: [],
         nextCursor: null,
         query: effectiveQuery,
@@ -186,6 +211,7 @@ export async function handlePortalRequest(params: {
     const source = feedRes.ok ? feedRes.data.source : "d1";
 
     const html = renderCommunitySquareHtml({
+      locale:shellLocale(request),
       items,
       nextCursor,
       query: effectiveQuery,
@@ -390,7 +416,7 @@ async function handlePlayShellPage(params: {
   const html = renderPlayShellHtml({
     release,
     activeVersionCount,
-    english: new URL(request.url).searchParams.get("lang") === "en",
+    english: shellLocale(request) === "en-US",
     canonicalUrl: buildPortalPlayUrl(release.releaseId, config.origins),
     iframe,
     noindex,
@@ -528,7 +554,7 @@ async function handleProjectPlayShellPage(params: {
   const html = renderPlayShellHtml({
     release,
     activeVersionCount,
-    english: new URL(request.url).searchParams.get("lang") === "en",
+    english: shellLocale(request) === "en-US",
     project: projectPointer,
     canonicalUrl: buildPortalProjectUrl(project.slug, config.origins),
     iframe,

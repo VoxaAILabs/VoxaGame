@@ -50,6 +50,7 @@ export interface FeedResult {
 
 export async function feed(ctx: FeatureRequest, shell = false): Promise<FeedResult | Response> {
   const query = new URLSearchParams(ctx.url.searchParams);
+  query.delete("lang");
   if (shell) {
     query.delete("releaseId");
     query.delete("sessionId");

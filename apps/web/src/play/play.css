@@ -3,7 +3,7 @@
  */
 
 :root {
-  --voxa-bg: #08090c;
+  --voxa-bg: var(--vg-bg, #0d0e11);
   --voxa-surface: rgba(20, 22, 28, 0.78);
   --voxa-surface-strong: rgba(24, 27, 35, 0.92);
   --voxa-border: rgba(255, 255, 255, 0.12);
@@ -49,7 +49,9 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: 100dvh;
+  top: var(--vg-nav-height, 0px);
+  height: calc(100svh - var(--vg-nav-height, 0px));
+  height: calc(100dvh - var(--vg-nav-height, 0px));
   overflow: hidden;
   background: radial-gradient(circle at 50% 0%, #151822 0%, var(--voxa-bg) 68%);
   color: var(--voxa-text);

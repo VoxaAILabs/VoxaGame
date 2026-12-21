@@ -57,7 +57,7 @@ export async function openPlay(
 
   if (!root || !doc || !win || typeof root.appendChild !== "function") {
     if (root) {
-      root.textContent = "Play is unavailable";
+      root.textContent = doc?.documentElement?.lang?.startsWith("zh") ? "暂时无法试玩" : "Play is unavailable";
     }
     return 503;
   }
@@ -73,7 +73,7 @@ export async function openPlay(
   if (url.pathname.startsWith(WEB_STUDIO_ROUTES.mountPrefix)) {
     const releaseId = url.pathname.slice(WEB_STUDIO_ROUTES.mountPrefix.length);
     if (!isValidReleaseId(releaseId) || !PlayReleaseIdSchema.safeParse(releaseId).success) {
-      root.textContent = "Play is unavailable";
+      root.textContent = doc?.documentElement?.lang?.startsWith("zh") ? "暂时无法试玩" : "Play is unavailable";
       return 404;
     }
     const hostSession = mountPlayHostDocument(root, win, releaseId, origins);
@@ -83,12 +83,26 @@ export async function openPlay(
 
   // Route 2: Vertical instant-play feed shell (`/play`)
   if (url.pathname !== WEB_STUDIO_ROUTES.play) {
-    root.textContent = "Play is unavailable";
+    root.textContent = doc?.documentElement?.lang?.startsWith("zh") ? "暂时无法试玩" : "Play is unavailable";
     return 404;
   }
 
   const sessionId = root.dataset?.sessionId || crypto.randomUUID();
-  const client = options.client ?? createHttpPlayFeedClient({ origins, sessionId });
+  let viewportSize: {width:number;height:number}|undefined;
+  const client = options.client ?? createHttpPlayFeedClient({ origins, sessionId,
+    fetchImpl(input, init) {
+      const request = new URL(String(input));
+      if (request.pathname === WEB_STUDIO_ROUTES.playApi + "/feed") {
+        const rect = stageRef?.parentElement?.getBoundingClientRect();
+        if (rect?.width && rect.height && !request.searchParams.has("cursor")) {
+          viewportSize = {width:Math.floor(rect.width),height:Math.floor(rect.height)};
+        }
+        // The server binds cursors to the first page filters.
+        if(viewportSize) for(const [key,value] of Object.entries(viewportSize)) request.searchParams.set(key,String(value));
+      }
+      return win.fetch(request,init);
+    },
+  });
   const storage = options.storage ?? createBrowserStorageAdapter(win);
   const initialPage = readInitialFeedFromDocument(doc);
   const deviceProfile = readBrowserDeviceProfile(win);
@@ -123,7 +137,7 @@ export async function openPlay(
     deviceProfile,
     initialNetworkHealth,
     portalPath: `${url.pathname}${url.search}`,
-    ...(initialPage ? { initialPage } : {}),
+    ...(initialPage && root.dataset.profile === deviceProfile && !initialPage.nextCursor ? { initialPage } : {}),
     onNavigateRemix:
       options.onNavigateRemix ??
       ((intent) => {

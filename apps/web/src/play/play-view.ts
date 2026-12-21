@@ -102,7 +102,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
 
   const brand = doc.createElement("span");
   brand.className = "voxa-play-brand";
-  brand.textContent = "VoxaGame Play";
+  brand.hidden = true;
 
   const statusPill = doc.createElement("span");
   statusPill.className = "voxa-play-status-pill";
@@ -277,37 +277,55 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     entry.posterLayer.dataset.hidden = shouldHidePoster ? "true" : "false";
   };
 
+  let zh = doc.documentElement?.lang?.startsWith("zh") ?? false;
+  const t = (label: keyof typeof PLAY_ZH) => zh ? PLAY_ZH[label] : label;
+  const localize = () => {
+    shell.setAttribute("aria-label",t("VoxaGame Instant Play Feed"));
+    rail.setAttribute("aria-label",t("Game controls"));
+    playButton.setAttribute("aria-label",t("Play this game"));
+    playButton.textContent = t("Play");
+    browseRemixButton.setAttribute("aria-label", t("Remix this game in Studio"));
+    browseRemixButton.textContent = t("Remix this game");
+    audioPill.textContent = t("Tap for sound");
+    statusPill.textContent = t("Loading");
+    for (const [control,name,hint] of [[exitBtn,"Exit","Exit active game"],[replayBtn,"Replay","Replay current game"],
+      [muteBtn,"Muted","Toggle sound"],[likeBtn,"Like","Like this game"],[shareBtn,"Share","Share game link"],
+      [railRemixBtn,"Remix","Remix this game"],[nextBtn,"Next","Next game"]] as const) {
+      control.label.textContent = t(name);
+      control.button.setAttribute("aria-label",t(hint));
+    }
+  };
   const renderSheet = (state: PlayFeedControllerState) => {
     let title = "";
     let desc = "";
     const buttons: Array<{ label: string; primary?: boolean; action: () => void }> = [];
 
     if (state.status === "error") {
-      title = "Feed unavailable";
-      desc = state.feedErrorMessage ?? "Could not load instant play games.";
+      title = t("Feed unavailable");
+      desc = (!zh && state.feedErrorMessage) || t("Could not load instant play games.");
       buttons.push({
-        label: "Retry",
+        label: t("Retry"),
         primary: true,
         action: () => {
           void controller.refreshFeed();
         },
       });
     } else if (state.status === "empty") {
-      title = "No more games right now";
-      desc = "You reached the end of this feed batch.";
+      title = t("No more games right now");
+      desc = t("You reached the end of this feed batch.");
       buttons.push({
-        label: "Refresh Feed",
+        label: t("Refresh Feed"),
         primary: true,
         action: () => {
           void controller.refreshFeed();
         },
       });
     } else if (state.phase === "error" || state.phase === "context_lost") {
-      title = state.phase === "context_lost" ? "Graphics context lost" : "Game could not start";
-      desc = state.activeError?.message ?? "Try again or skip to the next game.";
+      title = state.phase === "context_lost" ? t("Graphics context lost") : t("Game could not start");
+      desc = (!zh && state.activeError?.message) || t("Try again or skip to the next game.");
       if (state.activeError?.recoverable) {
         buttons.push({
-          label: "Retry",
+          label: t("Retry"),
           primary: true,
           action: () => {
             void controller.retryCurrentCard();
@@ -315,47 +333,47 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
         });
       }
       buttons.push({
-        label: "Next Game",
+        label: t("Next Game"),
         primary: !state.activeError?.recoverable,
         action: () => {
           void controller.swipeNext("external_rail");
         },
       });
     } else if (state.phase === "paused") {
-      title = state.activeCard?.title ?? "Paused";
-      desc = "Game paused. Resume anytime or swipe to another game.";
+      title = state.activeCard?.title ?? t("Paused");
+      desc = t("Game paused. Resume anytime or swipe to another game.");
       buttons.push({
-        label: "Resume",
+        label: t("Resume"),
         primary: true,
         action: () => {
           controller.resumePlay();
         },
       });
       buttons.push({
-        label: "Replay",
+        label: t("Replay"),
         action: () => {
           void controller.requestReplay();
         },
       });
       if (state.showRemixControl) {
         buttons.push({
-          label: "Remix this game",
+          label: t("Remix this game"),
           action: () => {
             void controller.triggerRemix();
           },
         });
       }
       buttons.push({
-        label: "Next Game",
+        label: t("Next Game"),
         action: () => {
           void controller.swipeNext("external_rail");
         },
       });
     } else if (state.phase === "game_over") {
-      title = "Round complete";
-      desc = state.activeCard?.title ?? "Ready for another run?";
+      title = t("Round complete");
+      desc = state.activeCard?.title ?? t("Ready for another run?");
       buttons.push({
-        label: "Replay",
+        label: t("Replay"),
         primary: true,
         action: () => {
           void controller.requestReplay();
@@ -363,14 +381,14 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       });
       if (state.showRemixControl) {
         buttons.push({
-          label: "Remix this game",
+          label: t("Remix this game"),
           action: () => {
             void controller.triggerRemix();
           },
         });
       }
       buttons.push({
-        label: "Next Game",
+        label: t("Next Game"),
         action: () => {
           void controller.swipeNext("external_rail");
         },
@@ -416,7 +434,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       titleEl.textContent = card.title;
       if (card.releaseId !== lastAnnouncedReleaseId) {
         lastAnnouncedReleaseId = card.releaseId;
-        liveRegion.textContent = `Now viewing ${card.title}`;
+        liveRegion.textContent = zh ? `正在浏览 ${card.title}` : `Now viewing ${card.title}`;
       }
     } else {
       titleEl.textContent = "";
@@ -434,11 +452,11 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     browseRemixButton.hidden = !state.showRemixControl;
 
     if (state.phase === "booting" || state.phase === "handshaking" || state.phase === "waiting_ready") {
-      statusPill.textContent = "Preparing…";
-      playButton.textContent = "Play";
+      statusPill.textContent = t("Preparing…");
+      playButton.textContent = t("Play");
     } else if (state.phase === "revealed") {
-      statusPill.textContent = "Ready · Swipe for next";
-      playButton.textContent = "Play";
+      statusPill.textContent = t("Ready · Swipe for next");
+      playButton.textContent = t("Play");
     } else {
       statusPill.textContent = "";
     }
@@ -454,20 +472,20 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     muteBtn.button.setAttribute("aria-pressed", soundActive ? "true" : "false");
     muteBtn.icon.textContent = state.audioState === "audible" ? "🔊" : state.audioState === "blocked" ? "🔈" : "🔇";
     muteBtn.label.textContent =
-      state.audioState === "audible" ? "Sound" : state.audioState === "blocked" ? "Tap" : "Muted";
+      state.audioState === "audible" ? t("Sound") : state.audioState === "blocked" ? t("Tap") : t("Muted");
 
     const engagement = card ? state.engagementByRelease[card.releaseId] : undefined;
     const liked = engagement?.liked ?? false;
     likeBtn.button.setAttribute("aria-pressed", liked ? "true" : "false");
     likeBtn.icon.textContent = liked ? "♥" : "♡";
     likeBtn.label.textContent =
-      engagement?.likeCount !== undefined ? String(engagement.likeCount) : "Like";
+      engagement?.likeCount !== undefined ? String(engagement.likeCount) : t("Like");
 
     const canAdvance = state.currentIndex < state.cards.length - 1 || state.hasMore;
     nextBtn.button.disabled = !canAdvance;
 
     shareToast.hidden = !state.shareFeedback;
-    shareToast.textContent = state.shareFeedback ?? "";
+    shareToast.textContent = state.shareFeedback ? t(state.shareFeedback === "Link ready" ? "Link ready" : "Unable to share") : "";
   };
 
   // Button handlers
@@ -571,7 +589,10 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   // Keyboard navigation & accessibility shortcuts
   const onKeyDown = (event: KeyboardEvent) => {
     const target = event.target as HTMLElement | null;
-    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
+        target?.isContentEditable || ["INPUT","TEXTAREA","SELECT","BUTTON","A"].includes(target?.tagName ?? "") ||
+        target?.closest?.('dialog,[role="dialog"],[role="menu"],[contenteditable],.vg-nav') ||
+        doc.querySelector?.('dialog[open],[role="dialog"]:not([hidden]),[role="menu"]:not([hidden])')) return;
 
     if (event.key === "Escape" && latestState.navigationLocked) {
       event.preventDefault();
@@ -635,6 +656,14 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   win.addEventListener("resize", onResize);
   navConnection?.addEventListener?.("change", onConnectionChange);
 
+  localize();
+  const changeLocale = (event:Event) => {
+    zh = (event as CustomEvent).detail === "zh-CN";
+    localize();
+    lastAnnouncedReleaseId = "";
+    render(latestState);
+  };
+  win.addEventListener("vg-locale", changeLocale);
   const unsubscribe = controller.subscribe(render);
 
   return {
@@ -642,6 +671,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     stageElement,
     destroy() {
       unsubscribe();
+      win.removeEventListener("vg-locale", changeLocale);
       playButton.removeEventListener("click", onPlayClick);
       browseRemixButton.removeEventListener("click", onRemixClick);
       audioPill.removeEventListener("click", onAudioPillClick);
@@ -669,3 +699,48 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     },
   };
 }
+
+const PLAY_ZH = {
+  "VoxaGame Instant Play Feed": "VoxaGame 刷游戏",
+  "Loading": "加载中",
+  "Play": "试玩",
+  "Play this game": "试玩这款游戏",
+  "Remix this game": "改编游戏",
+  "Remix this game in Studio": "在创作台改编这款游戏",
+  "Tap for sound": "轻点开启声音",
+  "Game controls": "游戏控制",
+  "Exit": "退出",
+  "Exit active game": "退出游戏",
+  "Replay": "重玩",
+  "Replay current game": "重玩当前游戏",
+  "Muted": "静音",
+  "Toggle sound": "切换声音",
+  "Like": "点赞",
+  "Like this game": "给游戏点赞",
+  "Share": "分享",
+  "Share game link": "分享游戏链接",
+  "Remix": "改编",
+  "Next": "下一个",
+  "Next game": "下一款游戏",
+  "Feed unavailable": "游戏列表暂不可用",
+  "Could not load instant play games.": "未能加载游戏，请稍后再试。",
+  "Retry": "重试",
+  "No more games right now": "暂时没有更多游戏",
+  "You reached the end of this feed batch.": "这一组游戏已看完。",
+  "Refresh Feed": "换一组",
+  "Graphics context lost": "图形连接中断",
+  "Game could not start": "游戏启动失败",
+  "Try again or skip to the next game.": "请重试，或跳到下一款游戏。",
+  "Next Game": "下一款游戏",
+  "Paused": "已暂停",
+  "Game paused. Resume anytime or swipe to another game.": "游戏已暂停，可以继续或滑到下一款。",
+  "Resume": "继续",
+  "Round complete": "本局结束",
+  "Ready for another run?": "再来一局吗？",
+  "Preparing…": "准备中…",
+  "Ready · Swipe for next": "准备好了 · 上滑切换",
+  "Sound": "声音",
+  "Tap": "开启",
+  "Link ready": "链接已就绪",
+  "Unable to share": "分享失败"
+};

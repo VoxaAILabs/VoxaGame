@@ -76,3 +76,12 @@ export function resolveFallbackRemixProvenance(releaseId: string) {
       `Keep ${title}'s core ${matched.experience.coreAction.toLowerCase()} loop and add a new scoring twist.`,
   };
 }
+
+export const templateCovers: Readonly<Record<string,string>> = {
+  "brasswind-skyport": "863a36f7f1a2a3c446fff67ae47aa7299a270295130252c75ffaa44d54377544",
+  "toy-warehouse-night-race": "62af74692f5e7c52f8483ec211a38bbc930502e692a48b86af6a159d36e97032",
+  "reedlight-post": "1678efc965d6a380d975eb1afe018efde3c9e4f70331e0fa22f5add552757af7",
+  "pixel-dash": "9d5fe44302ab56b2f7db530716781f299227ae3b3696a28e491eda72361c4be6",
+  "gate-rush": "71dc7b0a0445aa0e1a8f1b7b2b0132c8a86f80d88339f6bd49aca3248ed3262f",
+  "atelier-chronometer": "16884f58d913f262efa1eb03e05db83f39a40fca0ce39a0afe9e0f2383784760"
+};

@@ -585,10 +585,10 @@ export const PORTAL_CLIENT_JS = `(function () {
         try {
           var search = window.location && typeof window.location.search === "string" ? window.location.search : "";
           var m = /(?:^|[?&])lang=([^&]+)/i.exec(search);
-          if (m && m[1] && fsTargetEl.contentWindow && typeof fsTargetEl.contentWindow.postMessage === "function") {
-            var locale = decodeURIComponent(m[1]).trim().toLowerCase();
+          if (fsTargetEl.contentWindow && typeof fsTargetEl.contentWindow.postMessage === "function") {
+            var locale = (m && m[1] ? decodeURIComponent(m[1]) : document.documentElement.lang).trim().toLowerCase();
             if (locale.indexOf("zh") === 0 || locale.indexOf("en") === 0) {
-              fsTargetEl.contentWindow.postMessage({ type: "pressmake:set-locale", locale: locale.slice(0, 2) }, "*");
+              fsTargetEl.contentWindow.postMessage({ type: "pressmake:set-locale", locale: locale.slice(0, 2) }, fsTargetEl.src ? new URL(fsTargetEl.src).origin : "*");
             }
           }
         } catch (_err) {}
