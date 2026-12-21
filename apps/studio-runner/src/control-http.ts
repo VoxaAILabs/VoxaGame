@@ -1,5 +1,9 @@
 import { sha256Hex } from "@pressmake/protocol/node";
+import { z } from "zod";
+import { PlayIdSchema } from "@pressmake/protocol/play";
 import {
+  PlayManifestSchema,
+  StudioBuildSchema,
   StudioJobSchema,
   StudioErrorCodeSchema,
   type SourceManifest,
@@ -16,16 +20,36 @@ import type {
   Fence,
   Resume,
 } from "./author/control.js";
+import type { BuildDiagnosticDetail } from "./build/types.js";
+import type { CheckSummary } from "./check/contract.js";
+
+const TargetRefSchema = z.object({
+  targetRevision: z.number().int().positive().safe(),
+  targetBuildId: PlayIdSchema,
+}).strict();
+const CheckTargetSchema = TargetRefSchema.extend({
+  build: StudioBuildSchema,
+  play: PlayManifestSchema,
+}).strict();
+
+type Completion = (
+  | { buildId: string; checkId?: string }
+  | { errorCode: string; diagnostic?: BuildDiagnosticDetail }
+) & { checks?: CheckSummary[] };
 
 export interface PulledJob {
   job: StudioJob;
   project: StudioProject;
-  command: { change?: { prompt: string; modelChoice?: StudioStart["modelChoice"] } };
+  command: {
+    change?: { prompt: string; modelChoice?: StudioStart["modelChoice"] } | { kind: "check" };
+    checkTarget?: z.infer<typeof TargetRefSchema>;
+  };
   start: StudioStart;
   source: SourceManifest;
   sourceManifestDigest: string;
   checkpoint: Checkpoint | null;
   resume?: Resume;
+  checkTarget?: z.infer<typeof CheckTargetSchema>;
 }
 
 export class ControlHttp {
@@ -93,6 +117,14 @@ export class HttpAuthorControl implements AuthorControl {
   rpc<T>(action: string, payload: object, signal: AbortSignal) {
     return this.http.call<T>(action, { ...payload, lease: this.lease }, signal);
   }
+  complete(payload: Completion, signal: AbortSignal) {
+    return this.rpc("complete", payload, signal);
+  }
+  checkTarget() {
+    const parsed = CheckTargetSchema.safeParse(this.work.checkTarget);
+    if (this.work.job.kind !== "check" || !parsed.success) throw Error("CHECK_REQUIRED");
+    return parsed.data;
+  }
   async claim(signal: AbortSignal): Promise<AuthorLease | null> {
     if (this.#claimed || this.work.job.kind !== "author") return null;
     this.#claimed = true;
@@ -101,7 +133,7 @@ export class HttpAuthorControl implements AuthorControl {
       start.kind === "remix"
         ? { ...start, authorized: true, editableDigest: project.source!.manifestDigest }
         : start;
-    const change = command.change;
+    const change = command.change && "prompt" in command.change ? command.change : undefined;
     return {
       job,
       project,

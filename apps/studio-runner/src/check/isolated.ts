@@ -4,7 +4,7 @@ import { chromium, type Browser } from "playwright-core";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { collectVoxaPlayEvidence, ProbeFailure, Unverifiable } from "@pressmake/playtest/voxa-play";
 import { launchPlan } from "../launcher.js";
-import { CheckJobSchema, OutputSchema, probeInput, sealedArtifact, type CheckEnvironment } from "./contract.js";
+import { CheckJobSchema, OutputSchema, checkRejection, probeInput, sealedArtifact, type CheckEnvironment } from "./contract.js";
 
 export function rendererIsSandboxed(status: string, parent: string): boolean {
   const filters = (value: string) => Number(/^Seccomp_filters:\s+(\d+)$/m.exec(value)?.[1]);
@@ -75,12 +75,10 @@ export async function runIsolatedCheck() {
     });
     output = { ...binding, environment, result: "passed", evidence };
   } catch (error) {
-    output = {
-      ...binding, environment, result: error instanceof ProbeFailure ? "failed" : "unverifiable",
-      reason: error instanceof ProbeFailure || error instanceof Unverifiable ? error.message
-        : error instanceof Error && /Chromium sandboxing failed|No usable sandbox/.test(error.message)
-          ? "BROWSER_SANDBOX_INACTIVE" : "EXECUTION_UNAVAILABLE",
-    };
+    const reason = error instanceof ProbeFailure || error instanceof Unverifiable ? error.message
+      : error instanceof Error && /Chromium sandboxing failed|No usable sandbox/.test(error.message)
+        ? "BROWSER_SANDBOX_INACTIVE" : "EXECUTION_UNAVAILABLE";
+    output = { ...binding, environment, ...checkRejection(error instanceof ProbeFailure ? "failed" : "unverifiable", reason) };
   } finally {
     await browser?.close();
   }

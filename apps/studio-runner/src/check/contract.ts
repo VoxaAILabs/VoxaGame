@@ -13,6 +13,54 @@ const target = z.object({ x: fraction, y: fraction }).strict();
 const count = z.number().int().safe().nonnegative();
 const policy = z.enum(["publish_boot", "feed_portrait", "feed_landscape", "feed_desktop"]);
 
+// Keep probe failures and missing evidence disjoint. Never forward an
+// exception string, arbitrary PlayId or a browser log as a public reason.
+const failed = {
+  result: z.literal("failed"),
+  reason: z.enum([
+    "PROFILE_MISMATCH", "MISSING_LIFECYCLE", "INCOMPATIBLE_VIEWPORT", "INCOMPATIBLE_INPUT",
+    "VIEWPORT_MISMATCH", "BLANK_FRAME", "PAGE_OR_RESOURCE_ERROR", "MISSING_FEED_PROBES",
+    "BLOCKED_INPUT", "NO_INPUT_DELTA", "AUDIO_LEAK", "PAUSE_DRIFT", "RESUME_DRIFT", "TEARDOWN_FAILED",
+    "CAPTURE_SIZE_MISMATCH", "ARTIFACT_MISMATCH", "INVALID_ENVELOPE", "UNEXPECTED_MESSAGE",
+    "INVALID_HELLO", "MISSING_IFRAME", "TIMEOUT_READY", "TIMEOUT_FIRST_FRAME", "TIMEOUT_INPUT_READY",
+    "TIMEOUT_STARTED", "TIMEOUT_AUDIO_STATE", "TIMEOUT_PAUSED", "TIMEOUT_SNAPSHOT", "TIMEOUT_RESUMED",
+    "TIMEOUT_DISPOSED", "TIMEOUT",
+  ]),
+};
+const unverifiable = {
+  result: z.literal("unverifiable"),
+  reason: z.enum([
+    "TIMEOUT_HELLO", "UNSUPPORTED_INPUT_PATH", "UNMATCHED_CONTROL", "MISSING_SIMULATION_CLOCK",
+    "BROWSER_SANDBOX_INACTIVE", "EXECUTION_UNAVAILABLE", "ISOLATION_UNAVAILABLE",
+    "TIMEOUT",
+  ]),
+};
+const rejection = z.discriminatedUnion("result", [z.object(failed).strict(), z.object(unverifiable).strict()]);
+export type CheckRejection = z.infer<typeof rejection>;
+
+export function checkRejection(result: CheckRejection["result"], reason: string): CheckRejection {
+  // The Worker distinguishes missing acknowledgements from a command-send deadline.
+  if (result === "failed" && /^TIMEOUT_(START|SET_MUTED|PAUSE|RESUME|TEARDOWN)$/.test(reason))
+    return { result, reason: "TIMEOUT" };
+  const parsed = rejection.safeParse({ result, reason });
+  return parsed.success ? parsed.data : { result: "unverifiable", reason: "EXECUTION_UNAVAILABLE" };
+}
+
+const checkIdentity = z.object({
+  purpose: z.enum(["boot", "play"]),
+  profile: z.enum(["desktop_pointer", "touch_portrait"]),
+}).strict();
+export const CheckFailureSchema = z.discriminatedUnion("result", [
+  checkIdentity.extend(failed), checkIdentity.extend(unverifiable),
+]).refine(value => (value.purpose === "boot") === (value.profile === "desktop_pointer"));
+export type CheckFailure = z.infer<typeof CheckFailureSchema>;
+export type CheckSummary = CheckFailure | (z.infer<typeof checkIdentity> & { result: "passed"; reason: null });
+
+export function checkFailure(purpose: CheckFailure["purpose"], result: CheckRejection): CheckFailure {
+  const profile = checkPolicies[purpose === "boot" ? "publish_boot" : "feed_portrait"].deviceProfile;
+  return CheckFailureSchema.parse({ purpose, profile, result: result.result, reason: result.reason });
+}
+
 export const CheckJobSchema = z.object({
   jobId: PlayIdSchema, toolchainDigest: PlayDigestSchema,
   checkerIdentity: PlayIdSchema, challenge: PlayChallengeSchema, policy, policyVersion: StudioModelIdSchema,
@@ -82,6 +130,7 @@ const binding = z.object({
 }).strict();
 export const OutputSchema = z.discriminatedUnion("result", [
   binding.extend({ result: z.literal("passed"), evidence }),
-  binding.extend({ result: z.enum(["failed", "unverifiable"]), reason: PlayIdSchema }),
+  binding.extend(failed),
+  binding.extend(unverifiable),
 ]);
 export type CheckOutput = z.infer<typeof OutputSchema>;

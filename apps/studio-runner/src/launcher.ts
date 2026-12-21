@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PlayDigestSchema, PlayIdSchema } from "@pressmake/protocol/play";
+export { BuildDiagnosticsError, RepairExhausted, type BuildDiagnosticsEnvelope } from "./build/types.js";
 
 // Only the privileged supervisor resolves these identifiers into pinned tools
 // and sealed input. No caller-provided environment, argv, paths or mount flags.
@@ -24,6 +25,8 @@ export function launchPlan(task: IsolatedTask, request: unknown) {
 }
 
 export interface IsolatedLauncher {
+  // Only a validated, request-bound BuildDiagnosticsError authorizes a repair.
+  // A rejected build never returns a digest, even after a clean protocol exit.
   launch(task: IsolatedTask, request: LaunchRequest, signal: AbortSignal): Promise<{ outputDigest: string }>;
 }
 
