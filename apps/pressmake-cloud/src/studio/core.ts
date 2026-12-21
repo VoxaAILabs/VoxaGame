@@ -59,15 +59,21 @@ export async function atomic(ctx: StudioContext, code: StudioErrorCode, ...write
   }
 }
 
+// Keep the original wire shape throughout the additive workspace migration.
+export const projectColumns = `project_id,owner_id,engine,current_revision,best_revision,revision_count,
+  writer_job_id,generation,source_release_id,source_manifest_digest,source_license_version,created_at,updated_at`;
+
 export function projectRow(row: Record<string, unknown>): StudioProject {
-  const {sourceReleaseId, sourceManifestDigest, sourceLicenseVersion, ...fields} = record(row);
-  return StudioProjectSchema.parse({ ...fields, source: sourceReleaseId === null ? null : {
+  const {sourceReleaseId, sourceManifestDigest, sourceLicenseVersion, projectId, ownerId, engine,
+    currentRevision, bestRevision, revisionCount, writerJobId, generation, createdAt, updatedAt} = record(row);
+  return StudioProjectSchema.parse({ projectId, ownerId, engine, currentRevision, bestRevision, revisionCount,
+    writerJobId, generation, createdAt, updatedAt, source: sourceReleaseId === null ? null : {
     releaseId: sourceReleaseId, manifestDigest: sourceManifestDigest, licenseVersion: sourceLicenseVersion,
   } });
 }
 
 export async function project(ctx: StudioContext, projectId: string) {
-  const row = await sql(ctx, "SELECT * FROM studio_projects WHERE owner_id=? AND project_id=?",
+  const row = await sql(ctx, `SELECT ${projectColumns} FROM studio_projects WHERE owner_id=? AND project_id=?`,
     ctx.ownerId, projectId).first();
   requireStudio(row, "PROJECT_FORBIDDEN", 404);
   return projectRow(row);

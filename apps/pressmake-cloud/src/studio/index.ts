@@ -4,7 +4,7 @@ import {
 import { jsonFail, jsonOk, readJsonBody } from "../http-utils.js";
 import { unavailable, type FeatureHandler, type FeatureRequest } from "../feature-routes.js";
 import { StudioDiagnosticReceiptSchema, StudioFrameCaptureSchema } from "./wire.js";
-import { id, job, parse, project, projectRow, record, requireStudio, revision, sql, StudioError,
+import { id, job, parse, project, projectColumns, projectRow, record, requireStudio, revision, sql, StudioError,
   type StudioContext } from "./core.js";
 import { progress } from "./progress.js";
 import { cancel, edit, fork, start } from "./commands.js";
@@ -50,7 +50,7 @@ async function route(ctx: StudioContext, req: FeatureRequest) {
   if (path.split("/").length > 5 || path.endsWith("/")) throw new StudioError("ROUTE_UNAVAILABLE", 404);
   if (request.method === "GET") {
     if (path === "/projects") {
-      const rows = await sql(ctx, `SELECT * FROM studio_projects WHERE owner_id=?
+      const rows = await sql(ctx, `SELECT ${projectColumns} FROM studio_projects WHERE owner_id=?
         ORDER BY updated_at DESC,project_id LIMIT 100`, ctx.ownerId).all();
       return jsonOk(rows.results.map(projectRow));
     }
