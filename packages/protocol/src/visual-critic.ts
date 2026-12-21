@@ -71,7 +71,7 @@ export const VisualCriticDecisionSchema = z.enum([
 export const SingleVisualCriticDecisionSchema = VisualCriticDecisionSchema.exclude(["rejected_regression"]);
 export type VisualCriticDecision = z.infer<typeof VisualCriticDecisionSchema>;
 
-export const VisualCriticVerdictSchema = z
+const verdictFields = z
   .object({
     reviewVersion: z.literal(1),
     artifactDigestHex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
@@ -102,7 +102,25 @@ export const VisualCriticVerdictSchema = z
     pairwise: VisualCriticPairwiseResultSchema.optional(),
     reviewedAtIso: z.string().datetime(),
   })
-  .strict()
+  .strict();
+
+/** Only the model-authored fields. Evidence hashes and reviewer identity belong to the host. */
+export const VisualCriticResponseSchema = verdictFields.pick({
+  overallScore: true, minCriticalScore: true, defects: true,
+  unmetUserRequirements: true, unmetRequirementIds: true, confidence: true,
+}).extend({
+  dimensionScores: verdictFields.shape.dimensionScores.length(VisualCriticDimensionIdSchema.options.length)
+    .refine(scores => new Set(scores.map(score => score.dimension)).size === scores.length, "Duplicate dimension"),
+  lightingObservations: z.array(verdictFields.shape.lightingObservations.unwrap().element.omit({ sha256Hex: true })).optional(),
+  decision: SingleVisualCriticDecisionSchema,
+}).superRefine((reply, ctx) => {
+  if ((reply.unmetRequirementIds?.length ?? 0) !== reply.unmetUserRequirements.length) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Each unmet observation must reference a requirement" });
+  }
+});
+export type VisualCriticResponse = z.infer<typeof VisualCriticResponseSchema>;
+
+export const VisualCriticVerdictSchema = verdictFields
   .superRefine((verdict, ctx) => {
     if (verdict.unmetRequirementIds && verdict.unmetRequirementIds.length !== verdict.unmetUserRequirements.length) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Each unmet observation must reference a requirement" });

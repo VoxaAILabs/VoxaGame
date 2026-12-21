@@ -1,3 +1,5 @@
+import { visualTargetIdentity as target, type ActionDeclaration, type CandidateActionEvidenceSummary } from "@pressmake/core/authoring";
+export { assessCoverageRegression, type CandidateActionEvidenceSummary, type CoverageRegressionCheckResult } from "@pressmake/core/authoring";
 import {
   VisualCoverageSchema, VisualObservationSchema, canonicalJson,
   type VisualCoverage, type VisualObservation, type VisualTarget,
@@ -37,9 +39,6 @@ export function reviewSources(prompt: string, approved?: readonly string[]) {
   return sources;
 }
 
-function target({ sourceId, quote, kind, during, aspect }: VisualTarget): VisualTarget {
-  return { sourceId, quote, kind, ...(during ? { during } : {}), ...(aspect ? { aspect } : {}) };
-}
 const targetId = (value: VisualTarget) => "goal-" + sha256Hex(canonicalJson(target(value))).slice(0, 20);
 
 export const COVERAGE_RULES = [
@@ -476,20 +475,6 @@ export function recheckCoverage(context: CoverageContext, saved?: VisualCoverage
   return coverage;
 }
 
-type ActionDeclaration = { quote: string; views: readonly string[]; mode?: string | undefined };
-
-export interface CandidateActionEvidenceSummary {
-  readonly catalog?: readonly ActionDeclaration[];
-  /** Verified failures after resolving retries on exactly the same device and mode. */
-  readonly failedBindings?: readonly ActionDeclaration[];
-  readonly declaredQuotes?: readonly string[];
-  readonly observedQuotes?: readonly string[];
-  readonly observedViewportsByQuote?: Readonly<Record<string, readonly string[]>>;
-  readonly failedQuotes?: readonly string[];
-  readonly failedViewportsByQuote?: Readonly<Record<string, readonly string[]>>;
-  readonly reviewedQuotes?: readonly string[];
-}
-
 export function summarizeCandidateActionEvidence(
   experience?: CheckedExperience,
   catalog?: readonly ActionDeclaration[],
@@ -539,101 +524,6 @@ export function summarizeCandidateActionEvidence(
     ...(failedViews.size ? { failedViewportsByQuote: toRecord(failedViews) } : {}),
     ...(reviewedQuotes ? { reviewedQuotes: [...new Set(reviewedQuotes)] } : {}),
   };
-}
-
-export interface CoverageRegressionCheckResult {
-  readonly regressed: boolean;
-  readonly reason?: string;
-}
-
-const DUPLICATE_KEY_IMAGE_OBSERVATION = "The same key image was used for distinct actions.";
-
-/**
- * Distinguishes real visual/action regressions and coverage integrity breaks from
- * non-regressive sampling variance across independently reviewed frame packets:
- * - Always rejects missing coverage, intentDigestHex drift, or dropped baseline targets.
- * - Always rejects any previously `seen` target that becomes a confirmed `defect` (or `irrelevant`).
- * - Always rejects previously `seen` actions that become `unverifiable`, fail replay, were
- *   dropped from declared action probes, were reviewed in-packet yet remained `unobserved`,
- *   or failed duplicate-frame validation.
- * - Always rejects total observability collapse (baseline had `seen` items/actions, candidate has 0).
- * - Permits unsampled fine-grained `seen -> unobserved/unverifiable` fluctuations (and unsampled
- *   actions outside the current packet/playtest budget when not failed or dropped) so a blind
- *   A/B winner with passing hard gates and non-regressing scores is not vetoed by packet variance.
- */
-export function assessCoverageRegression(
-  baseline?: VisualCoverage,
-  candidate?: VisualCoverage,
-  actionEvidence?: CandidateActionEvidenceSummary,
-): CoverageRegressionCheckResult {
-  if (!baseline) return { regressed: false };
-  if (!candidate || baseline.intentDigestHex !== candidate.intentDigestHex) {
-    return { regressed: true, reason: "previously established visual requirement lost or regressed." };
-  }
-  const candidateById = new Map(candidate.items.map(item => [item.id, item]));
-  const candidateDuringSequenceQuotes = new Set(
-    candidate.items.filter(item => item.during && item.sequence).map(item => item.during!),
-  );
-  const declaredSet = actionEvidence?.declaredQuotes ? new Set(actionEvidence.declaredQuotes) : undefined;
-  const observedSet = new Set(actionEvidence?.observedQuotes ?? []);
-  const failedSet = new Set(actionEvidence?.failedQuotes ?? []);
-  const reviewedSet = actionEvidence?.reviewedQuotes ? new Set(actionEvidence.reviewedQuotes) : undefined;
-
-  let baselineSeenCount = 0;
-  let baselineSeenActions = 0;
-  for (const old of baseline.items) {
-    if (old.kind === "context") continue;
-    const next = candidateById.get(old.id);
-    if (!next || canonicalJson(target(old)) !== canonicalJson(target(next))) {
-      return { regressed: true, reason: "previously established visual requirement lost or regressed." };
-    }
-    if (old.status !== "seen") continue;
-    baselineSeenCount += 1;
-    if (old.kind === "action") baselineSeenActions += 1;
-    if (next.status === "defect" || next.status === "irrelevant") {
-      return { regressed: true, reason: `previously established visual requirement regressed to ${next.status} (${old.quote}).` };
-    }
-    if (old.kind === "action") {
-      if (next.status === "unverifiable") {
-        return { regressed: true, reason: `previously verified action became unverifiable (${old.quote}).` };
-      }
-      // A fresh observation may come from another device. Check the original
-      // declaration and replay independently of which image won packet space.
-      const original = old.sequence;
-      const matches = (entry: ActionDeclaration) => entry.quote === old.quote && (!original ||
-        (entry.views.includes(original.viewport) && (!entry.mode || entry.mode === original.mode)));
-      if ((declaredSet && !declaredSet.has(old.quote)) ||
-          (actionEvidence?.catalog && !actionEvidence.catalog.some(matches))) {
-        return { regressed: true, reason: `previously verified action probe removed (${old.quote}).` };
-      }
-      if (actionEvidence?.failedBindings?.some(matches) ||
-          (failedSet.has(old.quote) && !observedSet.has(old.quote))) {
-        return { regressed: true, reason: `previously verified action failed replay (${old.quote}).` };
-      }
-      const priorViewport = old.sequence?.viewport;
-      const failedViews = priorViewport ? actionEvidence?.failedViewportsByQuote?.[old.quote] : undefined;
-      const observedViews = priorViewport ? actionEvidence?.observedViewportsByQuote?.[old.quote] : undefined;
-      if (priorViewport && Array.isArray(failedViews) && failedViews.includes(priorViewport) &&
-          !(Array.isArray(observedViews) && observedViews.includes(priorViewport))) {
-        return { regressed: true, reason: `previously verified action failed on ${priorViewport} (${old.quote}).` };
-      }
-      if (next.status === "seen") continue;
-      if (!declaredSet || next.observation.includes(DUPLICATE_KEY_IMAGE_OBSERVATION) || candidateDuringSequenceQuotes.has(old.quote)) {
-        return { regressed: true, reason: `previously verified action lost valid observation (${old.quote}).` };
-      }
-      if (reviewedSet?.has(old.quote)) {
-        return { regressed: true, reason: `previously verified action was not observed in reviewed frames (${old.quote}).` };
-      }
-    }
-  }
-
-  const candidateSeenCount = candidate.items.filter(item => item.kind !== "context" && item.status === "seen").length;
-  const candidateSeenActions = candidate.items.filter(item => item.kind === "action" && item.status === "seen").length;
-  if ((baselineSeenCount > 0 && candidateSeenCount === 0) ||
-      (baselineSeenActions > 0 && candidateSeenActions === 0)) {
-    return { regressed: true, reason: "previously established visual requirement lost or regressed." };
-  }
-  return { regressed: false };
 }
 
 /**

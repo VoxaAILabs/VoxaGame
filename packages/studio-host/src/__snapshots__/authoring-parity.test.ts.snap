@@ -1,0 +1,121 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`desktop authoring compatibility > 'kart' / 'en' matches staged skills and shared review 1`] = `
+[
+  [
+    "create",
+    "game-studio three-3d-creator 3d-asset-pipeline visual-juice-vfx game-ui-frontend game-playtest-qa",
+    "85fc0e75be3bb1513754a923780d882f52ecf8a79350b673173a06f228f04048",
+  ],
+  [
+    "edit",
+    "game-studio three-3d-creator 3d-asset-pipeline visual-juice-vfx game-ui-frontend game-playtest-qa",
+    "dda2186014b481d566f160b2b8999ce29bc16728f2b43bef3763775e5307b8be",
+  ],
+]
+`;
+
+exports[`desktop authoring compatibility > 'kart' / 'zh' matches staged skills and shared review 1`] = `
+[
+  [
+    "create",
+    "game-studio three-3d-creator 3d-asset-pipeline visual-juice-vfx game-ui-frontend game-playtest-qa",
+    "2707efd3d2ec0e87641f6215a047b0a2b4e75f100f4339abed739278fe371fec",
+  ],
+  [
+    "edit",
+    "game-studio three-3d-creator 3d-asset-pipeline visual-juice-vfx game-ui-frontend game-playtest-qa",
+    "db371fbe782fee210e4ec83d981576263919880f81e9e15779b8dac0003211f0",
+  ],
+]
+`;
+
+exports[`desktop authoring compatibility > 'original' / 'en' matches staged skills and shared review 1`] = `
+[
+  [
+    "create",
+    "game-studio three-3d-creator 3d-asset-pipeline game-ui-frontend game-playtest-qa",
+    "97c6ce539a0ea5c49eac3c1443ae47d2955710e7a7503ca68f4ce7f076f5cc10",
+  ],
+  [
+    "edit",
+    "game-studio three-3d-creator 3d-asset-pipeline game-ui-frontend game-playtest-qa",
+    "612de7640d07d594b3c360a1956e42206d95e9e50143dc86aa881b0249ef8675",
+  ],
+]
+`;
+
+exports[`desktop authoring compatibility > 'original' / 'zh' matches staged skills and shared review 1`] = `
+[
+  [
+    "create",
+    "game-studio three-3d-creator 3d-asset-pipeline game-ui-frontend game-playtest-qa",
+    "419c59c5c6166ec11d0d74f136bec8b945e2a4429ca75290a0f896e8ea3529b8",
+  ],
+  [
+    "edit",
+    "game-studio three-3d-creator 3d-asset-pipeline game-ui-frontend game-playtest-qa",
+    "4bab47d0f55e9b9675bd83e33d733dbfb9ef0ed9fdf55be73ffa7c468e52a477",
+  ],
+]
+`;
+
+exports[`desktop authoring compatibility > 'platformer' / 'en' matches staged skills and shared review 1`] = `
+[
+  [
+    "create",
+    "game-studio phaser-2d platformer-3c sprite-2d-pipeline game-ui-frontend game-playtest-qa",
+    "b1e7eaee8c9e44f7aab2e556bd5e312124f8a5cbd818423cba287d19d51877d5",
+  ],
+  [
+    "edit",
+    "game-studio phaser-2d platformer-3c sprite-2d-pipeline game-ui-frontend game-playtest-qa",
+    "e7b19bd85fca107f12e836a6d8ce1f204b0070150939661f992be7e9a2f37624",
+  ],
+]
+`;
+
+exports[`desktop authoring compatibility > 'platformer' / 'zh' matches staged skills and shared review 1`] = `
+[
+  [
+    "create",
+    "game-studio phaser-2d platformer-3c sprite-2d-pipeline game-ui-frontend game-playtest-qa",
+    "71427d98ba04d312583fbd6b2ec547e54957ba2fe87a166529e284d994628dc4",
+  ],
+  [
+    "edit",
+    "game-studio phaser-2d platformer-3c sprite-2d-pipeline game-ui-frontend game-playtest-qa",
+    "cabdfb7da94b672ffd674e4bd1f9d7db9ff2d3d9b4b0cecdc810f1f560e93204",
+  ],
+]
+`;
+
+exports[`desktop authoring compatibility > 'puzzle' / 'en' matches staged skills and shared review 1`] = `
+[
+  [
+    "create",
+    "game-studio phaser-2d sprite-2d-pipeline game-juice-tuning game-ui-frontend game-playtest-qa",
+    "a517792519da23c3aed2460de737c82a73e712d4c273f6796507d256ce77ab64",
+  ],
+  [
+    "edit",
+    "game-studio phaser-2d sprite-2d-pipeline game-juice-tuning game-ui-frontend game-playtest-qa",
+    "352494de3e5e21bf62de0c82f8f2e88e0574207a044e75e4e1002bae1789f716",
+  ],
+]
+`;
+
+exports[`desktop authoring compatibility > 'puzzle' / 'zh' matches staged skills and shared review 1`] = `
+[
+  [
+    "create",
+    "game-studio phaser-2d sprite-2d-pipeline game-juice-tuning game-ui-frontend game-playtest-qa",
+    "a2f3c03d7c90e935278724cfae0d41e254e0d9d442234f611a0fdf34f42b0b00",
+  ],
+  [
+    "edit",
+    "game-studio phaser-2d sprite-2d-pipeline game-juice-tuning game-ui-frontend game-playtest-qa",
+    "4abf2a064caa35ff208bee65ca42b5ceb025f2471984e8c5445056ff5c961579",
+  ],
+]
+`;

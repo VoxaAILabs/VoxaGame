@@ -1,4 +1,9 @@
 import {
+  referenceMatchText, MAX_INVOKED_SKILLS_PROMPT_CHARS,
+  allocateFairQuotas, automaticBriefs, selectMatchingReferences,
+} from "./authoring/skill-policy.js";
+export { MAX_ATTACHED_REFERENCES_PER_SKILL, MAX_INVOKED_SKILLS_PROMPT_CHARS } from "./authoring/skill-policy.js";
+import {
   closeSync,
   constants as fsConstants,
   existsSync,
@@ -35,7 +40,7 @@ import {
   type ProjectSkillSummary,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { parseDocument } from "yaml";
+import { clipText, parseReferenceMarkdown, parseSkillMarkdown } from "./skill-markdown.js";
 import { resolvePromptToolSurface, type PromptToolSurface } from "./prompt-budget.js";
 import {
   SandboxViolationError,
@@ -47,12 +52,9 @@ import {
 
 export { MAX_SKILL_FILE_BYTES };
 export const MAX_DISCOVERED_SKILLS = 64;
-/** Total prompt budget for invoked skill bodies plus attached on-demand references. */
-export const MAX_INVOKED_SKILLS_PROMPT_CHARS = 34_000;
 /** Every invoked skill keeps at least this many body characters, even when many skills compete. */
 export const MIN_INVOKED_SKILL_SHARE_CHARS = 1_200;
 export const MAX_SKILL_REFERENCES = 8;
-export const MAX_ATTACHED_REFERENCES_PER_SKILL = 2;
 /** References at or below this length inline directly; larger references emit a concise non-truncated Reference Index. */
 export const INLINE_SMALL_REFERENCE_MAX_CHARS = 1_200;
 
@@ -104,38 +106,6 @@ function isMissingFileError(err: unknown): boolean {
   return (err as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 }
 
-function clipText(text: string, limit: number): string {
-  return text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "");
-}
-
-function parseSkillMarkdown(raw: string, slug: string) {
-  const lines = raw.replace(/\r\n/g, "\n").split("\n");
-  let fields: Record<string, unknown> = {};
-  let body = lines.join("\n").trim();
-  if (lines[0] === "---") {
-    const closeIndex = lines.indexOf("---", 1);
-    if (closeIndex === -1) throw new Error("Skill frontmatter is missing its closing delimiter");
-    const doc = parseDocument(lines.slice(1, closeIndex).join("\n"), { schema: "core" });
-    if (doc.errors.length) throw doc.errors[0];
-    const parsed: unknown = doc.toJS({ maxAliasCount: 0 });
-    if (parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed))) {
-      throw new Error("Skill frontmatter must be a YAML mapping");
-    }
-    if (parsed) fields = parsed as Record<string, unknown>;
-    body = lines.slice(closeIndex + 1).join("\n").trim();
-  }
-  if (!body) throw new Error("Skill markdown instructions cannot be empty");
-  const name = typeof fields.name === "string" ? fields.name.trim() : "";
-  const description = typeof fields.description === "string" ? fields.description.trim() : "";
-  const firstBodyLine = body.split("\n").map((line) => line.trim()).find((line) => line && !line.startsWith("#"));
-  return {
-    name: clipText(name || slug, 80),
-    description: description ? clipText(description, 400) : clipText(firstBodyLine?.replace(/^[-*]\s*/, "") ?? "", 220),
-    body,
-    disableModelInvocation: fields["disable-model-invocation"] === true,
-  };
-}
-
 function loadSkill(
   bytes: Buffer,
   filePath: string,
@@ -156,32 +126,6 @@ function loadSkill(
     content,
     sha256Hex: sha256Hex(bytes),
     bodyPreview: clipText(parsed.body.replace(/^#+\s*/gm, "").replace(/\s+/g, " ").trim(), 260),
-  };
-}
-
-function parseReferenceMarkdown(raw: string, slug: string) {
-  const lines = raw.replace(/\r\n/g, "\n").split("\n");
-  let fields: Record<string, unknown> = {};
-  let body = lines.join("\n").trim();
-  if (lines[0] === "---") {
-    const closeIndex = lines.indexOf("---", 1);
-    if (closeIndex === -1) throw new Error("Reference frontmatter is missing its closing delimiter");
-    const doc = parseDocument(lines.slice(1, closeIndex).join("\n"), { schema: "core" });
-    if (doc.errors.length) throw doc.errors[0];
-    const parsed: unknown = doc.toJS({ maxAliasCount: 0 });
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) fields = parsed as Record<string, unknown>;
-    body = lines.slice(closeIndex + 1).join("\n").trim();
-  }
-  if (!body) throw new Error("Reference markdown cannot be empty");
-  const triggers = Array.isArray(fields.triggers)
-    ? fields.triggers.flatMap((t) => (typeof t === "string" || typeof t === "number") && String(t).trim()
-      ? [clipText(String(t).trim().toLowerCase(), 48)] : []).slice(0, 64)
-    : [];
-  return {
-    name: clipText(typeof fields.name === "string" && fields.name.trim() ? fields.name.trim() : slug, 80),
-    description: clipText(typeof fields.description === "string" ? fields.description.trim() : "", 300),
-    triggers: [...new Set([slug, ...triggers])],
-    body,
   };
 }
 
@@ -587,8 +531,6 @@ export interface ResolveInvokedSkillsOptions {
   stagedSkillsRoot?: string;
 }
 
-const GENERIC_MATCH_TOKENS = new Set(["custom-3d-runtime", "custom-2d-runtime", "blank"]);
-
 const OPTIONAL_EDIT_SKILL_DOMAIN_PATTERNS: Readonly<Record<string, RegExp>> = {
   "3d-asset-pipeline":
     /\b(?:3d|glb|gltf|model|mesh|rig|rigging|bone|skeleton|socket|animation|anim|clip|avatar|character|hero|humanoid|vehicle|kart|car|prop|blender|blend|texture|pbr|material|lighting|shadow|shader|art[- ]?kit|voxa|asset|manifest)\b|模型|骨骼|绑定|动画|角色|载具|材质|贴图|光照|阴影|美术|资产/i,
@@ -639,43 +581,6 @@ function renderReferenceIndexBody(ref: SkillReferenceEntry, stagedPath: string):
     .join("\n");
 }
 
-// Automatic guidance is self-contained on every turn, including a cold resume.
-// Keep the complete current files in the staged directory. Never infer that a
-// provider retained developer instructions, paths or permissions from a fork.
-const bundledEssentials = new Map([
-  ["studio/game-studio", "Read the brief, design-constraints.json and existing play first. Respect sources and permissions. Show consequences, recovery and restart. Report unverified work."],
-  ["engine/three-3d-creator", "Use one Three core. For native WebGPU, registerSceneProbe with the real renderer, scene and camera, await renderSceneFrame around each draw and unregister on teardown. Verify the active backend. See three-3d-creator/references/three-runtime-api.md for APIs and offline loaders. For close-view forms, articulated joints, grips and local surfaces see three-3d-creator/references/live-growth-workflow.md for createProfileGeometry, createProceduralSculptBuilder (addChain), createHingeChain, measureMeshClearance, syncSkinnedMeshWorld, createTwoBoneContact, createSocketFollower, createSurfaceStudy, retargetMotionClip and createAssetStudy."],
-  ["engine/phaser-2d", "Separate seeded simulation from rendering. Keep window.__PRESSMAKE__ observable, align sprites with collisions and reset transient state. Optional createAudioDirector and createJuice2D handle cues. For sprite contact, createMotionTimeline and pinAnchor2D see phaser-2d/references/live-growth-workflow.md."],
-  ["engine/godot-4-creator", "Keep .uid files, Web gl_compatibility, thread_support=false and the snapshot bridge. Never edit .godot/ or use JavaScriptBridge.eval. Run headless checks and Web export through host tools only. Check native frames and touch controls."],
-  ["studio/game-ui-frontend", "Match the creator’s style, including monochrome. Check contrast, safe areas and reachable 44×44 CSS px targets at 390×844 and 1280×720. Release on cancellation, blur and restart. Respect reduced motion and flash."],
-  ["studio/game-playtest-qa", "Where available use play_session to open, act, capture and close. Check failedStep, firstError and real frames. Recheck the same seed and inputs after edits. Screenshots alone cannot prove playability."],
-  ["studio/sprite-2d-pipeline", "Check alpha, pivots and hitboxes at play scale. Preserve assetSlotId, licensed originals and reversible swaps."],
-  ["studio/3d-asset-pipeline", "For strict-original use only original offline work. Check permissions, license and provenance before sourcing. Keep masters in art-source/. Check blender_capabilities first. Only run_blender_asset_job through the host, sandboxed-script only after os-sandbox-verified. Never launch Python or Blender directly. Inspect GLBs, scale, joints and pivots with inspect_glb and process_3d_actor (legacy pressmake_process_3d_actor)."],
-  ["studio/visual-juice-vfx", "Drive cues once per event. Keep feedback legible with reduced motion and flash. Dispose resources on reset."],
-  ["studio/game-juice-tuning", "Compare timing at matched inputs and frames. Preserve cancellation, reduced motion and mute. Unlock audio on input."],
-]);
-
-function automaticBriefs(
-  invoked: readonly LoadedSkillEntry[],
-  explicit: readonly string[],
-  turn: SkillTurnKind,
-  indexed: ReadonlySet<string>,
-): Map<string, string> {
-  const briefs = new Map<string, string>();
-  for (const skill of invoked) {
-    if (skill.scope === "project" || explicit.includes(skill.slug)) continue;
-    if (indexed.has(skill.slug)) continue;
-    const key = skill.scope + "/" + skill.slug;
-    const brief = turn !== "create" && key === "studio/game-studio"
-      ? "Check the current game, design-constraints.json, permissions and restart."
-      : turn !== "create" && key === "engine/three-3d-creator"
-        ? "One Three core; bind via registerSceneProbe and await renderSceneFrame for WebGPU. For close views, joints or grips see three-3d-creator/references/live-growth-workflow.md (createProfileGeometry, addChain, createHingeChain, measureMeshClearance, syncSkinnedMeshWorld, createSocketFollower, createSurfaceStudy)."
-        : bundledEssentials.get(key);
-    if (brief && brief.length < skill.body.length) briefs.set(skill.slug, brief);
-  }
-  return briefs;
-}
-
 function resolveIndexedSkillSlugsForTurn(
   invoked: readonly LoadedSkillEntry[],
   prompt: string,
@@ -695,32 +600,6 @@ function resolveIndexedSkillSlugsForTurn(
     }
   }
   return indexed;
-}
-
-function allocateFairQuotas(lengths: readonly number[], budget: number): number[] {
-  const n = lengths.length;
-  const quotas = new Array<number>(n).fill(0);
-  if (n === 0 || budget <= 0) return quotas;
-  const order = lengths.map((len, idx) => ({ len, idx })).sort((a, b) => a.len - b.len || a.idx - b.idx);
-  let remainingBudget = budget;
-  let remainingCount = n;
-  for (let i = 0; i < n; i++) {
-    const item = order[i]!;
-    const share = Math.floor(remainingBudget / remainingCount);
-    if (item.len <= share) {
-      quotas[item.idx] = item.len;
-      remainingBudget -= item.len;
-      remainingCount -= 1;
-    } else {
-      const rem = remainingBudget % remainingCount;
-      for (let j = i; j < n; j++) {
-        const rest = order[j]!;
-        quotas[rest.idx] = share + (j - i < rem ? 1 : 0);
-      }
-      break;
-    }
-  }
-  return quotas;
 }
 
 function renderAllocatedBody(fullBody: string, quota: number, slug: string, stagedPath?: string): {
@@ -751,59 +630,6 @@ function renderAllocatedBody(fullBody: string, quota: number, slug: string, stag
   };
 }
 
-const NEGATED_CJK_PREFIX_RE = /(?:无|没有|没|无需|不需要?|不要用|不要|不用|不含|非|勿用)\s*$/;
-const NEGATED_ASCII_PREFIX_RE = /(?:^|[\s,.;:()[\]/-])(?:no|without|non|not|never)(?:\s+(?:any|a|an))?(?:\s+|-)$/i;
-
-function isNegatedTriggerMatch(matchText: string, index: number): boolean {
-  const before = matchText.slice(Math.max(0, index - 24), index);
-  return NEGATED_ASCII_PREFIX_RE.test(before) || NEGATED_CJK_PREFIX_RE.test(before);
-}
-
-function matchesReferenceTrigger(matchText: string, trigger: string): boolean {
-  const normalized = trigger.trim().toLowerCase();
-  if (!normalized) return false;
-  if (/^[a-z0-9]+(?:[ -][a-z0-9]+)*$/.test(normalized)) {
-    const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = new RegExp(`\\b${escaped}\\b`, "gi");
-    for (const match of matchText.matchAll(re)) {
-      if (match.index !== undefined && !isNegatedTriggerMatch(matchText, match.index)) return true;
-    }
-    return false;
-  }
-  let pos = matchText.indexOf(normalized);
-  while (pos !== -1) {
-    if (!isNegatedTriggerMatch(matchText, pos)) return true;
-    pos = matchText.indexOf(normalized, pos + normalized.length);
-  }
-  return false;
-}
-
-function selectMatchingReferences(
-  skills: readonly LoadedSkillEntry[],
-  options?: FormatInvokedSkillsOptions,
-): Array<{ skillIndex: number; skillSlug: string; ref: SkillReferenceEntry }> {
-  const matchText = options?.matchText?.toLowerCase();
-  const maxPerSkill = options?.maxReferencesPerSkill ?? MAX_ATTACHED_REFERENCES_PER_SKILL;
-  if (!matchText?.trim() || maxPerSkill <= 0) return [];
-  const picked: Array<{ skillIndex: number; skillSlug: string; ref: SkillReferenceEntry }> = [];
-  for (let skillIndex = 0; skillIndex < skills.length; skillIndex++) {
-    const skill = skills[skillIndex]!;
-    if (!skill.references?.length) continue;
-    const scored = skill.references
-      .map((ref) => ({
-        ref,
-        score: ref.triggers.reduce((sum, trigger) => sum + (matchesReferenceTrigger(matchText, trigger) ? 1 : 0), 0),
-      }))
-      .filter((entry) => entry.score > 0)
-      .sort((a, b) => b.score - a.score || a.ref.slug.localeCompare(b.ref.slug))
-      .slice(0, maxPerSkill);
-    for (const entry of scored) {
-      picked.push({ skillIndex, skillSlug: skill.slug, ref: entry.ref });
-    }
-  }
-  return picked;
-}
-
 /**
  * Formats invoked skills using max-min fair quota allocation across all selected skills so long
  * earlier skills can never starve or drop later skills. Large matched `references/*.md` entries
@@ -818,7 +644,7 @@ export function formatInvokedSkillsPromptResult(
 
 function renderInvokedSkillsPrompt(
   skills: readonly LoadedSkillEntry[],
-  matchedReferences: ReturnType<typeof selectMatchingReferences>,
+  matchedReferences: ReturnType<typeof selectMatchingReferences<SkillReferenceEntry>>,
   options?: FormatInvokedSkillsOptions,
   briefs?: ReadonlyMap<string, string>,
 ): FormattedInvokedSkillsPrompt {
@@ -1076,20 +902,10 @@ export function resolveInvokedSkills(
         "</pressmake-look-spec>",
       ].filter(Boolean).join("\n")
     : formatLookSpecPromptBlock(lookSpec, toolSurface);
-  const nonGenericToken = (value?: string): string | undefined => {
-    const trimmed = value?.trim();
-    if (!trimmed || GENERIC_MATCH_TOKENS.has(trimmed.toLowerCase())) return undefined;
-    return trimmed;
-  };
-  const matchText = [
-    prompt,
-    nonGenericToken(project.archetypeId),
-    nonGenericToken(project.skeletonId),
-    project.lookPreset,
-    project.worldTheme,
-    nonGenericToken(route.archetypeId),
-    artDirectionHint,
-  ].filter(Boolean).join(" ");
+  const matchText = referenceMatchText({
+    prompt, archetypeId: project.archetypeId, skeletonId: project.skeletonId,
+    lookPreset: project.lookPreset, worldTheme: project.worldTheme, routeId: route.archetypeId, artDirectionHint,
+  });
   const context = [archetypeBlock, lookSpecBlock].filter(Boolean).join("\n\n");
   const turnKind: SkillTurnKind = opts?.turnKind ?? "create";
   const indexedSkillSlugs = resolveIndexedSkillSlugsForTurn(invoked, prompt, explicitSkills, turnKind);
