@@ -392,8 +392,8 @@ export function linuxWorkers(
         },
         signal,
       );
-      if (checked.result !== "passed") return checkFailure(purpose, checked, route.profile);
-      return checked.receipt;
+      if (checked.result !== "passed" && !checked.receipt) return checkFailure(purpose, checked, route.profile);
+      return checked.receipt ?? null;
     },
   };
 }

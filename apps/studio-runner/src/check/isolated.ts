@@ -2,7 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { chromium, errors, type Browser } from "playwright-core";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { collectVoxaPlayEvidence, voxaPlayChromiumArgs, ProbeFailure, Unverifiable } from "@pressmake/playtest/voxa-play";
+import { checkCapabilities, collectVoxaPlayEvidence, voxaPlayChromiumArgs, ProbeFailure, Unverifiable } from "@pressmake/playtest/voxa-play";
 import { launchPlan } from "../launcher.js";
 import { CheckJobSchema, OutputSchema, checkRejection, probeInput, sealedArtifact, type CheckEnvironment } from "./contract.js";
 import { confirmRenderer, unsafeFlags } from "./sandbox.js";
@@ -20,7 +20,7 @@ async function inspectBrowser(browser: Browser): Promise<CheckEnvironment> {
     const { gpu } = await session.send("SystemInfo.getInfo");
     const software = /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(JSON.stringify(gpu.devices)
       + String(gpu.auxAttributes?.["glRenderer"]));
-    return { environmentClass: "headless_chromium", gpuBackend: software ? "software" : "unknown", browserSandboxActive };
+    return { browserVersion: browser.version(), environmentClass: "headless_chromium", gpuBackend: software ? "software" : "unknown", browserSandboxActive };
   } finally {
     await session.detach();
   }
@@ -80,6 +80,7 @@ export async function runIsolatedCheck() {
     environment = await inspectBrowser(browser);
     if (!environment.browserSandboxActive) throw new Unverifiable("BROWSER_SANDBOX_INACTIVE");
     await sentinel.close();
+    checkCapabilities(input);
     const probe = { ...input, softwareRendering: environment.gpuBackend === "software" };
     const evidence = await collectVoxaPlayEvidence(browser, artifact, probe, async () => {
       environment = await inspectBrowser(browser!);

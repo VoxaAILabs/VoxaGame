@@ -4,9 +4,9 @@ import { StudioCheckSchema, type StudioCheck } from "@pressmake/cloud-contract";
 import { canonicalJson } from "@pressmake/protocol";
 import { PlayDigestSchema, PlayIdSchema } from "@pressmake/protocol/play";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { checkPolicies, verifyEvidence } from "@pressmake/playtest/voxa-play";
+import { checkPolicies, verifyEvidence, ProbeFailure } from "@pressmake/playtest/voxa-play";
 import { LaunchRequestSchema, type LaunchRequest } from "../launcher.js";
-import { EnvironmentSchema, OutputSchema, probeInput, type CheckJob } from "./contract.js";
+import { EnvironmentSchema, OutputSchema, checkRejection, probeInput, type CheckJob } from "./contract.js";
 
 const signature = z.string().regex(/^[A-Za-z0-9_-]{86}$/);
 const attestation = z.object({
@@ -78,19 +78,24 @@ export function validateOutput(job: CheckJob, request: LaunchRequest, digest: st
     return { result: "unverifiable", reason: "BROWSER_SANDBOX_INACTIVE",
       environment: { ...report.environment, browserSandboxActive: false } } as const;
   }
-  if (report.result !== "passed") {
-    return { result: report.result, reason: report.reason, environment: report.environment };
+  let failure = report.result === "failed" ? checkRejection("failed", report.reason) : null;
+  if (report.result === "passed") {
+    try { verifyEvidence(probeInput(job), report.evidence); }
+    catch (error) {
+      if (!(error instanceof ProbeFailure)) throw error;
+      failure = checkRejection("failed", error.message);
+    }
   }
-  verifyEvidence(probeInput(job), report.evidence);
+  if (failure && (failure.result !== "failed" || failure.reason.startsWith("TIMEOUT"))) return failure;
   const { purpose, deviceProfile } = checkPolicies[job.policy];
   const now = Date.now();
   const claims = {
     checkId: randomUUID(), buildId: job.build.buildId, artifactDigest: job.build.artifactDigest,
     purpose, deviceProfile, policyVersion: job.policyVersion, checkerId: trust.checkerIdentity,
     checkedAt: new Date(now).toISOString(), expiresAt: new Date(now + trust.validityMs).toISOString(),
-    authority: "trusted_checker", result: "passed", challengeDigest: sha256Hex(job.challenge),
+    authority: "trusted_checker", result: failure ? "failed" : "passed", challengeDigest: sha256Hex(job.challenge),
   } as const;
-  const evidence = { outputDigest: digest, environment: report.environment, toolchainDigest: request.toolchainDigest };
+  const evidence = { outputDigest: digest, environment: {...report.environment, ...(failure ? {failureReason: failure.reason} : {})}, toolchainDigest: request.toolchainDigest };
   const bytes = receiptBytes(claims, evidence);
   const check = StudioCheckSchema.parse({ ...claims, receiptDigest: sha256Hex(bytes) });
   if (trust.receiptPrivateKey.asymmetricKeyType !== "ed25519" || trust.receiptPrivateKey.type !== "private") {
@@ -99,7 +104,7 @@ export function validateOutput(job: CheckJob, request: LaunchRequest, digest: st
   const signed = receipt.parse({
     check, ...evidence, signature: sign(null, bytes, trust.receiptPrivateKey).toString("base64url"),
   });
-  return { result: "passed", receipt: signed } as const;
+  return failure ? {...failure, receipt: signed} : { result: "passed", receipt: signed } as const;
 }
 
 export type CheckBinding = Pick<StudioCheck, "artifactDigest" | "purpose" | "deviceProfile" | "policyVersion" | "checkerId">

@@ -9,6 +9,8 @@
 
 import { handleStudioPreview } from "./studio/index.js";
 import { checkerTrust } from "./studio/receipts.js";
+import { expireTrials } from "./play/trials.js";
+import { refreshOfficial } from "./play/official.js";
 import { scheduleRenewals } from "./play/renewal.js";
 import { refreshPlayCatalog } from "./play/index.js";
 import { isStudioPreviewOrigin, buildStudioPreviewResponseHeaders, classifyCloudRequestHost } from "@pressmake/cloud-contract";
@@ -192,6 +194,8 @@ export function createCloudWorker(
           now: deps.now, cache: deps.cache, waitUntil: _ctx.waitUntil.bind(_ctx),
         };
         if (services.config.studioEnabled) await scheduleRenewals(services, env);
+        if (services.config.ugcStaticEnabled) await expireTrials(services);
+        await refreshOfficial(services, env);
         await refreshPlayCatalog(services);
       }
     },

@@ -105,6 +105,8 @@ export const EnvironmentSchema = z.object({
   environmentClass: z.literal("headless_chromium"),
   gpuBackend: z.enum(["software", "unknown"]),
   browserSandboxActive: z.boolean(),
+  browserVersion: z.string().regex(/^[0-9.]{1,40}$/).optional(),
+  failureReason: failed.reason.optional(),
 }).strict();
 export type CheckEnvironment = z.infer<typeof EnvironmentSchema>;
 

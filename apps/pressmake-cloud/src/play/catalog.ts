@@ -6,6 +6,7 @@ import { bytesToHex, generateOpaqueId, sha256Hex } from "../auth/pkce.js";
 import type { FeatureServices } from "../feature-routes.js";
 import { releaseCoverKey, releaseFileKey, releasePrefix } from "../storage/r2-store.js";
 import { latestReceipt, trustDigest, type CheckerTrust } from "../studio/receipts.js";
+import { verifyOfficial } from "./official-proof.js";
 import type { Device } from "./authority.js";
 
 const MAX_CANDIDATES = 512;
@@ -34,14 +35,37 @@ const FROM_ELIGIBLE = `
   JOIN play_public_builds v USING(release_id,artifact_digest)
   JOIN releases r ON r.release_id=f.release_id
   LEFT JOIN projects p ON p.author_id=r.author_id AND p.project_key=r.project_key
-  JOIN studio_checks c ON c.check_id=d.check_id AND c.artifact_digest=d.artifact_digest AND c.build_id=v.build_id
   JOIN studio_builds b ON b.build_id=v.build_id
-  WHERE d.eligibility IN ('eligible','featured') AND d.device_profile=?2
+  LEFT JOIN studio_checks c ON c.check_id=d.check_id AND c.artifact_digest=d.artifact_digest AND c.build_id=v.build_id
+    AND d.eligibility IN ('eligible','featured')
     AND c.authority='trusted_checker' AND c.result='passed' AND c.device_profile=d.device_profile
     AND c.purpose=CASE WHEN d.eligibility='featured' THEN 'featured' ELSE 'play' END
     AND c.policy_version=v.policy_version AND c.checker_id=v.checker_id
     AND c.policy_version=?3 AND c.checker_id=?4 AND (d.trust_digest=?5 OR d.trust_digest IS NULL)
-    AND julianday(c.checked_at)<=julianday(?1) AND julianday(c.expires_at)>julianday(?1)`;
+    AND julianday(c.checked_at)<=julianday(?1) AND julianday(c.expires_at)>julianday(?1)
+    AND NOT EXISTS (SELECT 1 FROM studio_checks x WHERE x.build_id=v.build_id AND x.device_profile=d.device_profile
+      AND x.purpose IN ('play','featured') AND x.result='failed' AND julianday(x.checked_at)>=julianday(c.checked_at))
+    AND NOT EXISTS (SELECT 1 FROM official_certifications_v2 x WHERE x.release_id=d.release_id
+      AND x.device_profile=d.device_profile AND x.verdict='failed' AND julianday(x.checked_at)>=julianday(c.checked_at))
+  LEFT JOIN official_certifications_v2 o ON o.rowid=(
+    SELECT x.rowid FROM official_certifications_v2 x WHERE x.release_id=d.release_id
+      AND x.device_profile=d.device_profile ORDER BY julianday(x.checked_at) DESC,x.rowid DESC LIMIT 1)
+    AND o.verdict='passed' AND o.project_id=p.project_id AND o.build_id=b.build_id
+    AND o.artifact_digest=f.artifact_digest AND o.manifest_digest=f.manifest_digest AND o.policy_version=?3
+    AND julianday(o.checked_at)<=julianday(?1) AND julianday(o.expires_at)>julianday(?1)
+    AND NOT EXISTS (SELECT 1 FROM studio_checks x WHERE x.build_id=v.build_id AND x.device_profile=d.device_profile
+      AND x.purpose IN ('play','featured') AND x.result='failed' AND julianday(x.checked_at)>=julianday(o.checked_at))
+    AND NOT EXISTS (SELECT 1 FROM official_certifications_v2 x WHERE x.release_id=d.release_id
+      AND x.device_profile=d.device_profile AND x.verdict='failed' AND julianday(x.checked_at)>=julianday(o.checked_at))
+  LEFT JOIN official_distribution_permits_v2 grant2 ON grant2.rowid=(
+    SELECT g.rowid FROM official_distribution_permits_v2 g WHERE g.certification_id=o.certification_id
+      AND julianday(g.issued_at)<=julianday(?1) AND julianday(g.expires_at)>julianday(?1)
+      ORDER BY julianday(g.issued_at) DESC,g.rowid DESC LIMIT 1)
+  WHERE d.device_profile=?2 AND d.eligibility NOT IN ('rejected','revoked')
+    AND f.eligibility NOT IN ('rejected','revoked')
+    AND (c.check_id IS NOT NULL OR grant2.permit_id IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM official_revocations_v2 WHERE scope='release' AND target=d.release_id)
+    AND NOT EXISTS (SELECT 1 FROM official_blocked_v2 x WHERE x.release_id=d.release_id AND x.device_profile=d.device_profile)`;
 
 type Catalog = FeatureServices & { trust: CheckerTrust };
 async function bindings(ctx: Catalog, profile: Device) {
@@ -120,9 +144,14 @@ interface Row {
   allow_remix: number;
   editable: number;
   receipt: string;
+  proof: string;
+  proof_signature: string;
+  grant_claims: string | null;
+  grant_signature: string;
 }
 
 export interface Candidate {
+  authorId: string;
   manifest: PlayManifest;
   profile: PlayProfile;
   title: string;
@@ -137,11 +166,22 @@ async function candidate(ctx: Catalog, row: Row): Promise<Candidate | null> {
   const raw = JSON.parse(row.declarations_json) as PlayManifest;
   const parsed = PlayManifestSchema.safeParse(raw);
   const receipt = StudioCheckSchema.safeParse(JSON.parse(row.receipt));
-  if (!parsed.success || !receipt.success) return null;
-  // Migrated 0008 receipts have no recorded key fingerprint. Revalidate
-  // their retained envelope under today's trust root before serving.
-  if (!row.trust_digest) {
+  if (!parsed.success) return null;
+  const cert = row.grant_claims && await verifyOfficial(ctx.config.official,
+    {claims: row.proof, signature: row.proof_signature},
+    {claims: row.grant_claims, signature: row.grant_signature}, +ctx.now());
+  let checkId: string;
+  let eligibility = row.eligibility;
+  if (cert && cert.title === row.title && cert.releaseId === row.release_id &&
+      cert.deviceProfile === row.device_profile && cert.manifestDigest === row.manifest_digest &&
+      cert.artifactDigest === row.artifact_digest && cert.projectId === row.project_id) {
+    checkId = cert.certificationId;
+    eligibility = "eligible";
+  } else if (!receipt.success) return null;
+  else if (row.trust_digest) checkId = receipt.data.checkId;
+  else {
     const check = receipt.data;
+    checkId = check.checkId;
     const signed = await latestReceipt({...ctx, ownerId: row.author_id}, ctx.trust, check, check.purpose,
       check.checkId, row.device_profile).catch(() => null);
     if (!signed || signed.receiptDigest !== check.receiptDigest) return null;
@@ -163,13 +203,13 @@ async function candidate(ctx: Catalog, row: Row): Promise<Candidate | null> {
     manifestDigest = await sha256Hex(JSON.stringify(manifest));
   }
   const profile = PlayProfileSchema.safeParse({
-    ...declarations, remix: manifest.remix, manifestDigest, checkId: receipt.data.checkId,
-    deviceProfile: row.device_profile, eligibility: row.eligibility, sortKey: row.sort_key, transferTier: row.transfer_tier,
+    ...declarations, remix: manifest.remix, manifestDigest, checkId,
+    deviceProfile: row.device_profile, eligibility, sortKey: row.sort_key, transferTier: row.transfer_tier,
   });
   if (!profile.success) return null;
   if (row.device_profile === "desktop_pointer" && !raw.inputCapabilities.some(group =>
     group.devices.every(device => ["keyboard", "pointer", "relative_pointer"].includes(device)))) return null;
-  return { manifest, profile: profile.data, title: row.title, projectIdentity: projectId ?? raw.releaseId,
+  return { authorId: row.author_id, manifest, profile: profile.data, title: row.title, projectIdentity: projectId ?? raw.releaseId,
     coverBytes: row.cover_bytes };
 }
 
@@ -190,6 +230,7 @@ export async function eligible(ctx: Catalog, device: Device, ids: string[], sess
   const rows = await ctx.repository.prepare(`
     SELECT r.author_id,d.trust_digest,f.release_id, f.artifact_digest, f.manifest_digest, f.declarations_json, f.viewport_mode,
       f.input_capabilities_json, f.graphics_json, d.device_profile, f.transfer_tier, d.eligibility, d.sort_key,
+      o.claims AS proof,o.signature AS proof_signature,grant2.claims AS grant_claims,grant2.signature AS grant_signature,
       r.title, r.entry, r.engine_id, r.cover_extension, r.cover_bytes, r.allow_remix,
       b.runtime_version, p.project_id,
       (length(r.remix_license_version)>0 AND length(r.remix_source_digest)=64
@@ -211,19 +252,33 @@ export async function eligible(ctx: Catalog, device: Device, ids: string[], sess
   return result;
 }
 
-// A single bounded listing covers the entire sealed graph and poster without
-// opening any game body or doing one R2 request per file.
-export async function intact(ctx: Pick<FeatureServices, "objects">, { manifest, coverBytes }: Pick<Candidate, "manifest" | "coverBytes">) {
+// Metadata can truncate well below R2's key limit. Reject missing or looping cursors.
+export async function intact(ctx: Pick<FeatureServices, "objects">, { manifest, coverBytes }: Pick<Candidate, "manifest" | "coverBytes">, onMismatch?: () => Promise<void>) {
   const id = manifest.releaseId;
-  const list = await ctx.objects.list({ prefix: releasePrefix(id), include: ["customMetadata"], limit: 1000 });
-  if (list.truncated) return false;
-  const entries = new Map(list.objects.map(o => [o.key, o]));
+  const entries = new Map<string, import("../cf-types.js").R2Object>();
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await ctx.objects.list({ prefix: releasePrefix(id), include: ["customMetadata"], limit: 1000,
+      ...(cursor ? {cursor} : {}) });
+    for (const o of page.objects) entries.set(o.key, o);
+    if (!page.truncated) break;
+    if (!page.cursor || cursors.has(page.cursor) || cursors.size >= manifest.files.length + 2) return false;
+    cursor = page.cursor;
+    cursors.add(cursor);
+  }
   const poster = manifest.splash.poster;
+  let mismatch = false;
   function matches(key: string, bytes: number, digest: string) {
     const entry = entries.get(key);
-    return entry?.size === bytes && entry.customMetadata?.sha256Hex === digest &&
-      (!entry.checksums?.sha256 || bytesToHex(new Uint8Array(entry.checksums.sha256)) === digest);
+    if (!entry) return false;
+    mismatch ||= entry.size !== bytes || (!!entry.checksums?.sha256 &&
+      bytesToHex(new Uint8Array(entry.checksums.sha256)) !== digest) ||
+      (!!entry.customMetadata?.sha256Hex && entry.customMetadata.sha256Hex !== digest);
+    return !mismatch && entry.customMetadata?.sha256Hex === digest;
   }
-  return coverBytes > 0 && matches(releaseCoverKey(id, poster.extension), coverBytes, poster.digest) &&
+  const ok = coverBytes > 0 && matches(releaseCoverKey(id, poster.extension), coverBytes, poster.digest) &&
     manifest.files.every(file => matches(releaseFileKey(id, file.path), file.bytes, file.digest));
+  if (mismatch) await onMismatch?.();
+  return ok;
 }

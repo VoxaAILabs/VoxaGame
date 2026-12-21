@@ -149,7 +149,7 @@ export const CompleteRenewalSchema = z.union([
 export type ReadRenewalArtifact = z.infer<typeof ReadRenewalArtifactSchema>;
 export type CompleteRenewal = z.infer<typeof CompleteRenewalSchema>;
 export type PlayRenewalResult = {status: "renewed" | "revoked"; checkId: string}
-  | {status: "retry"; nextAttemptAt: string};
+  | {status: "retry"; nextAttemptAt: string} | {status: "review"};
 export interface PlayRenewalSupervisor {
   claimRenewal(input: Record<string, never>): Promise<PlayRenewalClaim | null>;
   heartbeatRenewal(lease: PlayRenewalLease): Promise<PlayRenewalLease>;
@@ -180,3 +180,18 @@ export const StudioForkResponseSchema = z.object({
   projectId: id, revision: z.literal(1), sourceReleaseId: PlayReleaseIdSchema, sourceManifestDigest: digest,
 }).strict();
 export type StudioForkResponse = z.infer<typeof StudioForkResponseSchema>;
+
+export const OFFICIAL_CERT_DOMAIN = "voxaplay/official-execution/v2\n";
+export const OFFICIAL_PERMIT_DOMAIN = "voxaplay/official-permit/v2\n";
+export const OfficialExecutionSchema = z.object({
+  certificationId: id, projectId: id, releaseId: PlayReleaseIdSchema, buildId: id,
+  artifactDigest: digest, manifestDigest: digest, title: z.string().regex(/^[ -~·]{1,160}$/),
+  deviceProfile: z.enum(["desktop_pointer","touch_portrait"]), purpose: z.literal("play"),
+  policyVersion: version, probePlanVersion: version, runnerEnvironment: z.enum(["ci_linux","vps_linux"]),
+  browserVersion: z.string().regex(/^\d+(?:\.\d+){1,4}$/), toolchainDigest: digest, outputDigest: digest,
+  kid: id, trustGeneration: positive, checkedAt: timestamp, expiresAt: timestamp, verdict: z.enum(["passed","failed"]),
+}).strict();
+export type OfficialExecution = z.infer<typeof OfficialExecutionSchema>;
+export const OfficialPermitSchema = z.object({
+  permitId: id, certificationId: id, certificationDigest: digest, kid: id, issuedAt: timestamp, expiresAt: timestamp,
+}).strict();

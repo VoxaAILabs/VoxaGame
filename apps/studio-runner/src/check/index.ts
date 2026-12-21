@@ -28,7 +28,7 @@ export interface CheckOptions {
 }
 
 export type CheckResult = { result: "passed"; receipt: SignedStudioCheck }
-  | (CheckRejection & { environment?: CheckEnvironment });
+  | (CheckRejection & { environment?: CheckEnvironment; receipt?: SignedStudioCheck });
 
 // The incoming digest selects the sealed PlayManifest. The supervisor receives
 // a separate content address covering that manifest, policy and fresh challenge.
@@ -48,7 +48,10 @@ export async function runCheck(request: LaunchRequest, options?: CheckOptions,
   sealedArtifact(job.manifest);
   const input = probeInput(job);
   try {
-    checkCapabilities(input);
+    // Keep unverifiable plans out of the queue. A deterministic capability
+    // failure must also be observed in the sandbox before it can be signed.
+    try { checkCapabilities(input); }
+    catch (error) { if (!(error instanceof ProbeFailure)) throw error; }
     const bytes = Buffer.from(canonicalJson(job));
     const plan = launchPlan("check", { jobId, toolchainDigest, manifestDigest: sha256Hex(bytes) });
     await supervisor.stageCheck(plan, bytes, signal);

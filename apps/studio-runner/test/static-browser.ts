@@ -3,6 +3,7 @@ import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { hashWithPepper, sha256Hex } from "../../pressmake-cloud/src/auth/pkce.js";
 import { chromium, devices } from "playwright-core";
 import { expect } from "vitest";
 import { portal, type harness } from "../../pressmake-cloud/test/studio/harness.js";
@@ -43,7 +44,15 @@ export async function auditStatic(h: Awaited<ReturnType<typeof harness>>, output
       const context = await browser.newContext({viewport, ignoreHTTPSErrors:true, locale:"zh-CN", isMobile:mobile, hasTouch:mobile,
         ...(mobile ? {userAgent: devices["Pixel 7"]!.userAgent} : {})});
       errors = []; requests = [];
-      await context.addCookies([{url:portal, name:"__Host-pm_play", value:"posterSession", secure:true, sameSite:"Strict"}]);
+      const name = mobile ? "mobileAudit" : "desktopAudit";
+      const db = h.db.sqlite;
+      db.prepare("INSERT INTO users(id,handle,display_name,created_at,updated_at) VALUES(?,?,?,'now','now')").run(name,name,name);
+      db.prepare(`INSERT INTO sessions(token_hash,user_id,session_type,expires_at,created_at,last_seen_at)
+        VALUES (?,?,'web','2099-01-01T00:00:00Z','now','now')`).run(await sha256Hex(name),name);
+      const viewer = await hashWithPepper(h.env.SECRET_HASH_PEPPER!, "trial_viewer",name);
+      for (let i=0;i<9;i++) db.prepare("INSERT INTO trial_credits VALUES(?,?,?,0)").run(viewer,"seen"+i,h.clock.now().toISOString());
+      await context.addCookies([{url:portal, name:"__Host-pm_play", value:name, secure:true, sameSite:"Strict"},
+        {url:portal,name:"__Host-pm_session",value:name,secure:true,sameSite:"Lax"}]);
       context.setDefaultTimeout(7000);
       context.on("page", p => {
         p.on("pageerror", e => errors.push(e.message));
@@ -62,7 +71,7 @@ export async function auditStatic(h: Awaited<ReturnType<typeof harness>>, output
         expect(requests.some(path => /\/mount\/|\/runtime\/|\/manifest|\.ugc\.example/.test(path))).toBe(false);
         expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
         await page.screenshot({path:join(output, mobile ? "play-mobile-poster-card.png" : "play-desktop-poster-card.png")});
-        if (!mobile) {
+        {
           const [popup] = await Promise.all([context.waitForEvent("page"), play.click()]);
           await popup.waitForLoadState("domcontentloaded");
           expect(await popup.evaluate(() => window.opener)).toBeNull();
@@ -70,7 +79,11 @@ export async function auditStatic(h: Awaited<ReturnType<typeof harness>>, output
           await popup.frameLocator("iframe").locator("canvas").first().waitFor();
           await popup.waitForLoadState("networkidle");
           expect(await popup.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
-          await popup.screenshot({path:join(output,"play-desktop-standalone-launch.png")});
+          expect(await popup.locator("header").evaluate(el=>getComputedStyle(el).borderBottom))
+            .toBe("1px solid rgba(255, 255, 255, 0.08)");
+          expect(await popup.locator("[data-open-report]").evaluate(el=>getComputedStyle(el).backgroundColor))
+            .toBe("rgba(0, 0, 0, 0)");
+          await popup.screenshot({path:join(output,"play-"+(mobile?"mobile":"desktop")+"-standalone-launch-v2.png")});
           // The external Turnstile widget is outside this loopback-only launch audit.
           expect(await popup.locator("[data-open-report]").isVisible()).toBe(true);
           await popup.locator("#exit").click();

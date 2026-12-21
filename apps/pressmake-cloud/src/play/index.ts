@@ -5,6 +5,7 @@ import type { PlayRequest } from "./authority.js";
 import { unavailable } from "../feature-routes.js";
 import { jsonFail, jsonOk } from "../http-utils.js";
 import { feed } from "./feed.js";
+import { trialEvent } from "./poster.js";
 import { observations } from "./observations.js";
 import { presentation, mount, MOUNT_RELAY, shell } from "./portal.js";
 import { runtime } from "./runtime.js";
@@ -14,6 +15,7 @@ export { refreshPlayCatalog } from "./catalog.js";
 export const handlePlayApi = async (ctx: PlayRequest) => {
   const { request, url } = ctx;
   const route = url.pathname.slice(WEB_STUDIO_ROUTES.playApi.length);
+  if (request.method === "POST" && route === "/trial-event") return trialEvent(ctx);
   if (request.method === "POST" && route === "/observations") return observations(ctx);
   if (request.method === "GET" && route === "/feed") {
     const result = await feed(ctx);

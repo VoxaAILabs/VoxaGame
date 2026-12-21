@@ -28,11 +28,11 @@ function seed() {
   `);
 }
 
-it("applies all ten migrations including the workspace message index", () => {
+it("applies all eleven migrations including the workspace message index", () => {
   const db = h.db.sqlite;
-  expect(h.db.appliedMigrations).toHaveLength(10);
-  expect(h.db.appliedMigrations.at(-1)).toBe("0010_ugc_static_publish_and_distribution.sql");
-  expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(41);
+  expect(h.db.appliedMigrations).toHaveLength(11);
+  expect(h.db.appliedMigrations.at(-1)).toBe("0011_play_trials_official.sql");
+  expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toHaveLength(48);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   for (const [name, columns] of [
     ["studio_messages_page", ["project_id", "message_id"]],

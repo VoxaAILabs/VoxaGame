@@ -340,7 +340,7 @@ it("publishes a sealed formal build through static-only scope with zero browser 
     Object.assign(h.env, {UGC_MODERATION: {async fetch(request: Request) {
       const input = Buffer.from(request.headers.get("x-review-input")!, "base64url");
       expect(sha256Hex(new Uint8Array(await request.arrayBuffer()))).toBe(coverId);
-      return Response.json({state:"approved", digest:sha256Hex(input)});
+      return Response.json({state:"approved", digest:sha256Hex(input), coverCluster:"image",templateCluster:"base",authorCluster:"artist"});
     }}});
     const commit = CloudD1Repo.prototype.commitPublishSessionAtomic;
     const race = vi.spyOn(CloudD1Repo.prototype, "commitPublishSessionAtomic").mockImplementationOnce(async function(
@@ -390,10 +390,13 @@ it("publishes a sealed formal build through static-only scope with zero browser 
     expect((await h.fetch(portal + "/api/v1/releases/" + id + "/reports", {method:"POST",
       headers:{"content-type":"application/json", origin:portal},
       body:JSON.stringify({reason:"other", details:"Report flow test",turnstileToken:"valid-turnstile-token"})})).ok).toBe(true);
+    db.prepare(`INSERT INTO sessions(token_hash,user_id,session_type,expires_at,created_at,last_seen_at)
+      VALUES (?,?,'web','2099-01-01T00:00:00Z','now','now')`).run(sha256Hex("viewerSession"),viewer);
+    const headers = {cookie:"__Host-pm_play=posterSession; __Host-pm_session=viewerSession"};
     const launch = (body: string, origin = portal) => h.fetch(portal + "/ugc/launch/" + id, {
       method:"POST", body, headers:{origin, "sec-fetch-site":"same-origin", "sec-fetch-dest":"document",
         "sec-fetch-user":"?1", "content-type":"application/x-www-form-urlencoded", "content-length":String(body.length),
-        cookie:"__Host-pm_play=posterSession"},
+        ...headers},
     });
     const form = new URLSearchParams({until:html.match(/name="until" value="([^"]+)"/)![1]!,
       share:html.match(/name="share" value="([^"]+)"/)![1]!}).toString();
@@ -418,33 +421,42 @@ it("publishes a sealed formal build through static-only scope with zero browser 
     db.exec("UPDATE releases SET visibility='unlisted' WHERE channel='signed'");
     const rev = revision();
     expect(db.prepare("SELECT opted_in FROM ugc_publications").get()).toEqual({opted_in:1});
-    db.exec("UPDATE ugc_distribution SET state='trial',generation=generation+1");
-    for (const profile of ["touch_portrait", "desktop_pointer"]) {
-      const feedUrl = portal + "/api/v1/play/feed?profile=" + profile;
-      const headers = {cookie:"__Host-pm_play=posterSession"};
-      const page = await data(h.fetch(feedUrl, {headers}));
-      const session = await hashWithPepper(h.env.SECRET_HASH_PEPPER!, "play_session", JSON.stringify(["posterSession",null]));
-      const now = +h.clock.now();
-      db.prepare(`INSERT INTO trial_allocations SELECT ?,?,release_id,device_profile,generation,?,?,?,'issued'
-        FROM ugc_distribution WHERE device_profile=?`).run("slot_" + profile, page.batchId, session,
-        new Date(now-1000).toISOString(), new Date(now+60000).toISOString(), profile);
-      expect((await data(h.fetch(feedUrl, {headers}))).cards).toEqual([]);
-      const response = await data(h.fetch(feedUrl + "&v=2", {headers}));
-      expect(response.cards).toMatchObject([{kind:"ugc_poster_click",releaseId:id}]);
-      expect(response.cards[0]).not.toHaveProperty("entry");
-      expect(response.cards[0]).not.toHaveProperty("eligibility");
-      Object.assign(h.env, {UGC_TRIAL_FEED_ENABLED:"0"});
-      expect((await data(h.fetch(feedUrl + "&v=2", {headers}))).cards).toEqual([]);
-      Object.assign(h.env, {UGC_TRIAL_FEED_ENABLED:"1"});
-    }
+    const feedUrl = portal + "/api/v1/play/feed?profile=touch_portrait&v=2";
+    const browse = () => data(h.fetch(feedUrl,{headers}));
+    const identity = await hashWithPepper(h.env.SECRET_HASH_PEPPER!, "trial_viewer",viewer);
+    const credit = db.prepare("INSERT INTO trial_credits VALUES(?,?,?,0)");
+    for (let i=0;i<8;i++) credit.run(identity,"seen"+i,h.clock.now().toISOString());
+    Object.assign(h.env,{UGC_TRIAL_PERCENT:"10"});
+    expect((await browse()).cards).toEqual([]);
+    credit.run(identity,"seen8",h.clock.now().toISOString());
+    Object.assign(h.env,{UGC_TRIAL_PERCENT:"0"});
+    expect((await browse()).cards).toEqual([]);
+    Object.assign(h.env,{UGC_TRIAL_PERCENT:"10"});
+    expect((await data(h.fetch(feedUrl,{headers:{cookie:"__Host-pm_play=posterSession"}}))).cards).toEqual([]);
     if (process.env.VOXA_STATIC_AUDIT) await auditStatic(h, process.env.VOXA_STATIC_AUDIT);
-    const {cards} = await data(h.fetch(portal + "/api/v1/play/feed?profile=touch_portrait&v=2", {
-      headers:{cookie:"__Host-pm_play=posterSession"},
-    }));
+    const [{cards}, duplicate] = await Promise.all([browse(),browse()]);
+    expect(duplicate.cards).toEqual([]);
+    expect(cards).toMatchObject([{kind:"ugc_poster_click",releaseId:id}]);
+    expect(cards[0]).not.toHaveProperty("entry");
+    expect(cards[0]).not.toHaveProperty("eligibility");
+    expect(db.prepare("SELECT state FROM trial_slots WHERE viewer_hash=?").get(identity)).toEqual({state:"issued"});
     const ticket = new URLSearchParams({candidateId:cards[0].candidateId, ticket:cards[0].ticket}).toString();
     expect((await launch(ticket + "x")).ok).toBe(false);
     const opened = await launch(ticket);
     expect(opened.status).toBe(200);
+    const launchHtml = await opened.clone().text();
+    const attemptId = launchHtml.match(/data-attempt="([^"]+)"/)![1];
+    expect(db.prepare("SELECT state FROM trial_slots WHERE attempt_id=?").get(attemptId)).toEqual({state:"clicked"});
+    const entryUrl = launchHtml.match(/data-src="([^"]+)"/)![1]!;
+    expect(entryUrl).not.toContain(attemptId);
+    expect((await h.fetch(entryUrl,{headers:{"sec-fetch-dest":"iframe"}})).ok).toBe(true);
+    expect(db.prepare("SELECT state FROM trial_slots WHERE attempt_id=?").get(attemptId)).toEqual({state:"launch_consumed"});
+    const end = (state:string) => h.fetch(portal+"/api/v1/play/trial-event",{method:"POST",
+      headers:{...headers,origin:portal,"content-type":"application/json"},body:JSON.stringify({attemptId,state})});
+    expect((await end("abandoned")).ok).toBe(true);
+    expect((await end("abandoned")).ok).toBe(true);
+    expect((await end("settled")).ok).toBe(false);
+    expect(db.prepare("SELECT state FROM trial_slots WHERE attempt_id=?").get(attemptId)).toEqual({state:"abandoned"});
     expect((await launch(ticket)).ok).toBe(false);
     expect(revision()).toEqual(rev);
     for (const invalidation of [
@@ -676,14 +688,21 @@ it("keeps slow checks fenced through multiple renewals and preserves the final t
     await due(h);
     const db = h.db.sqlite;
     const initial = db.prepare("SELECT * FROM studio_checks ORDER BY rowid").all();
+    let downloading = false;
     const beats: string[] = [];
     const http = new ControlHttp(portal, token, async (url, init) => {
       const response = await send(url, init);
+      if (!downloading && String(url).endsWith("/readRenewalArtifact")) {
+        downloading = true;
+        h.clock.advanceSeconds(241);
+        await vi.advanceTimersByTimeAsync(241_000);
+      }
       if (String(url).endsWith("/heartbeatRenewal")) beats.push(JSON.parse(String(init!.body)).leaseUntil);
       return response;
     });
     const check = async () => {
-      for (let i = 0; i < 3; i++) {
+      expect(beats).toHaveLength(1);
+      for (let i = 1; i < 4; i++) {
         h.clock.advanceSeconds(241);
         await vi.advanceTimersByTimeAsync(241_000);
         await vi.waitFor(() => expect(beats).toHaveLength(i + 1));
@@ -692,7 +711,7 @@ it("keeps slow checks fenced through multiple renewals and preserves the final t
     };
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     expect(await runNext({ ...runtime, http, check }, signal)).toBe(true);
-    expect(new Set(beats).size).toBe(3);
+    expect(new Set(beats).size).toBe(4);
     expect(db.prepare("SELECT last_renewal_error FROM play_profile_checks WHERE renewal_attempts=1").all())
       .toEqual([{last_renewal_error: "TIMEOUT_CONTAINER"}]);
     expect(db.prepare("SELECT * FROM studio_checks ORDER BY rowid").all()).toEqual(initial);

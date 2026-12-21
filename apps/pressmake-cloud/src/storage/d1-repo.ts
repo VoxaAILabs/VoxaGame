@@ -296,7 +296,8 @@ export interface StudioBinding {
 }
 
 export interface ManagedProfile {
-  staticReview?: {author: string; version: string; recommend: boolean};
+  staticReview?: {author: string; version: string; recommend: boolean;
+    clusters?: {coverCluster:string; templateCluster:string; authorCluster:string} | null};
   workspace: {revision: number; metadataVersion?: number; currentRevision?: number; coverDigest?: string | null};
   manifest: import("@pressmake/cloud-contract").PlayManifest;
   manifestDigest: string;
@@ -1943,6 +1944,11 @@ export class CloudD1Repo {
           (release_id,attestation_id,manifest_digest,manifest_json,cover_digest,title,author_name,review_version,opted_in,review_state)
           VALUES (?,?,?,?,?,?,?,?,?,'approved')`).bind(s.release_id, s.static_attestation_id, manifestDigest,
           JSON.stringify(m), s.cover_expected_sha256, s.title, review.author, review.version, Number(review.recommend)));
+        if (review.clusters) {
+          const {coverCluster,templateCluster,authorCluster} = review.clusters;
+          stmts.push(this.db.prepare(`INSERT INTO trial_groups(release_id,cover_cluster,template_cluster,author_cluster)
+            VALUES (?,?,?,?)`).bind(s.release_id,coverCluster,templateCluster,authorCluster));
+        }
         for (const {profile} of params.play.devices) {
           stmts.push(this.db.prepare("INSERT INTO ugc_distribution(release_id,device_profile) VALUES (?,?)")
             .bind(s.release_id, profile));

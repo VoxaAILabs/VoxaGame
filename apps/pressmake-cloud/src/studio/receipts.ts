@@ -18,7 +18,7 @@ function decode(encoded: string) {
 // The Worker holds only the public key. Sign exactly Lane G's domain-separated
 // canonical bytes, excluding receiptDigest and the outer signature.
 export type CheckerTrust = Pick<CloudWorkerEnv, "STUDIO_CHECK_PUBLIC_KEY" | "STUDIO_CHECKER_ID" |
-  "STUDIO_POLICY_VERSION" | "STUDIO_CHECK_TOOLCHAIN">;
+  "STUDIO_POLICY_VERSION" | "STUDIO_CHECK_TOOLCHAIN" | "PLAY_LEGACY_RENEWAL_ENABLED">;
 
 // Play handlers receive only verification material, never the supervisor
 // credential or the rest of the Worker environment.
@@ -90,7 +90,7 @@ export async function recordReceipt(
       j.projectId === b.projectId &&
       (target ? target.targetRevision === b.revision && target.targetBuildId === b.buildId : j.baseRevision === b.revision) &&
       c.challengeDigest === (await sha256Hex(challenge)) &&
-      (await verifyReceipt(value, env, b)),
+      (await verifyReceipt(value, env, b, c.result === "failed" ? "failed" : "passed")),
     "CHECK_REQUIRED",
     403,
   );
@@ -98,7 +98,7 @@ export async function recordReceipt(
   await leasedJob(ctx, lease);
   // Retain the signed envelope for key and policy revalidation on publication.
   await ctx.objects.put(tenant(ctx) + "/receipt/" + c.checkId, hash, { onlyIf: { etagDoesNotMatch: "*" } });
-  return appendTrustedCheck(ctx, c, async (_receipt, current) => verifyReceipt(value, env, current), lease);
+  return appendTrustedCheck(ctx, c, async (_receipt, current) => verifyReceipt(value, env, current, c.result === "failed" ? "failed" : "passed"), lease);
 }
 
 export async function latestReceipt(

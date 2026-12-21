@@ -19,6 +19,7 @@ import {
   validateSafeRelativeArtifactPath,
 } from "@pressmake/cloud-contract";
 import type { R2Object } from "../cf-types.js";
+import { revokeIntegrity } from "../play/trials.js";
 import { liveStatic } from "../studio/static.js";
 import { restrictedPermissions } from "../play/standalone.js";
 import { bytesToHex, sha256Hex } from "../auth/pkce.js";
@@ -121,7 +122,7 @@ export async function handleSandboxRequest(params: {
           WHERE t.attempt_id=ugc_launch_permits.attempt_id AND a.generation=d.device_generation
             AND a.release_id=ugc_launch_permits.release_id AND t.state='issued')))`)
         .bind(await sha256Hex(token), releaseId, live.generation, deps.now().toISOString(),
-          Number(config.ugcTrialEnabled && config.playFeedEnabled)).run();
+          Number(config.ugcTrialEnabled && config.trialPercent > 0 && config.playFeedEnabled)).run();
       if (!consumed.meta.changes) return error(403, "Launch required");
     }
   }
@@ -179,6 +180,10 @@ export async function handleSandboxRequest(params: {
 
   const object = await r2.getReleaseFile(releaseId, file.rel_path, range);
   if (!object || !matchesFile(object, file, range)) {
+    if (experimental && object && (object.size!==file.bytes ||
+        (object.checksums?.sha256 && bytesToHex(new Uint8Array(object.checksums.sha256))!==file.sha256_hex))) {
+      await revokeIntegrity(repo.featureRepository(),releaseId,deps.now());
+    }
     await object?.body.cancel().catch(() => {});
     return error(404, "Asset unavailable");
   }

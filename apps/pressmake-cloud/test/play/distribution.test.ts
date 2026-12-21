@@ -492,3 +492,14 @@ it("separates signed v1 and v2 cursors and finishes already issued signed ticket
     expect((await resource(api + "/releases/" + issued.cards[0]!.releaseId + "/manifest", issued)).status).toBe(200);
   }
 });
+
+it("denies a newer signed regression even if a legacy projection still references the passing check",async()=>{
+  await seed(h,1);
+  expect((await page()).cards).toHaveLength(1);
+  const db=h.db.sqlite;
+  db.prepare(`INSERT INTO studio_checks SELECT 'failed',build_id,artifact_digest,purpose,device_profile,
+    policy_version,checker_id,authority,?,?,?,expires_at,'failed' FROM studio_checks WHERE check_id='check1'`)
+    .run(await sha256Hex("new challenge"),await sha256Hex("new receipt"),h.clock.now().toISOString());
+  expect(db.prepare("SELECT eligibility FROM play_profile_checks").get()).toEqual({eligibility:"eligible"});
+  expect((await page()).cards).toEqual([]);
+});

@@ -123,11 +123,17 @@ export async function reviewStatic(ctx: StudioContext, env: CloudWorkerEnv, b: S
       headers: {"x-review-input": bytesToBase64Url(new TextEncoder().encode(encode(input)))},
     }));
     if (!response.ok) throw Error();
-    const decision = await response.json() as {state: string; digest: string};
+    const decision = await response.json() as {state: string; digest: string; coverCluster?: string; templateCluster?: string; authorCluster?: string};
     if (decision.digest !== await digest(input)) throw Error();
     if (decision.state === "rejected") throw new StudioError("INVALID_SOURCE", 422);
     if (decision.state !== "approved") throw Error();
-    return {author, version, recommend};
+    // Only the trusted reviewer can assign perceptual, clone and abuse clusters.
+    // Older reviewers can still approve shares, without opening trial inventory.
+    const {coverCluster,templateCluster,authorCluster} = decision;
+    const clusters = recommend && coverCluster && templateCluster && authorCluster &&
+      [coverCluster,templateCluster,authorCluster].every(x=>/^[a-zA-Z0-9_-]{1,128}$/.test(x))
+      ? {coverCluster,templateCluster,authorCluster} : null;
+    return {author, version, recommend, clusters};
   } catch (error) {
     if (error instanceof StudioError) throw error;
     throw new StudioError("REVIEW_PENDING", 503);
