@@ -6,6 +6,7 @@ export interface WebFeatures {
   readonly play: boolean;
 }
 
+const unavailable = { "zh-CN": "暂不可用", "en-US": "Unavailable" };
 const routes = new WeakMap<HTMLElement, () => void>();
 export async function routeWebShell(root: HTMLElement, url: URL, flags: WebFeatures): Promise<number> {
   routes.get(root)?.();
@@ -86,6 +87,6 @@ export async function routeWebShell(root: HTMLElement, url: URL, flags: WebFeatu
       },
     });
   }
-  root.textContent = root.ownerDocument?.documentElement?.lang === "zh-CN" ? "暂不可用" : "Unavailable";
+  root.textContent = unavailable[root.ownerDocument?.documentElement?.lang === "zh-CN" ? "zh-CN" : "en-US"];
   return 404;
 }

@@ -23,12 +23,17 @@ function html(ctx: FeatureRequest, body: string, releaseId?: string, headers?: R
   });
 }
 
+const feedLabels = {
+  "zh-CN": {title: "刷游戏", play: "试玩", empty: "暂无适合此设备的游戏。"},
+  "en-US": {title: "Play", play: "Play", empty: "No more games for this device."},
+};
+
 export async function shell(ctx: FeatureRequest) {
   const result = await feed(ctx, true);
   if (result instanceof Response) return result;
   const { page, headers } = result;
   const locale = shellLocale(ctx.request);
-  const zh = locale === "zh-CN";
+  const labels = feedLabels[locale];
   const first = page.cards[0];
   if (!first && !page.nextCursor && !await ctx.repository.prepare("SELECT 1 FROM play_profiles LIMIT 1").first()) {
     return unavailable(ctx.request, 503);
@@ -37,16 +42,20 @@ export async function shell(ctx: FeatureRequest) {
   const preload = poster ? `<link rel="preload" as="image" href="${escape(poster)}" fetchpriority="high">` : "";
   const card = first
     ? `<article><img src="${escape(poster)}" fetchpriority="high" alt=""><h1 dir="auto">${escape(first.title)}</h1>
-      <a href="/g/${first.releaseId}">${zh ? "试玩" : "Play"}</a></article>`
-    : zh ? "<p>暂无适合此设备的游戏。</p>" : "<p>No more games for this device.</p>";
+      <a href="/g/${first.releaseId}">${labels.play}</a></article>`
+    : `<p>${labels.empty}</p>`;
   // The initial payload is inert. The web player owns focus and decides when
   // to mount. A cold page never runs a speculative game or records a view.
-  return html(ctx, `${head.replace('lang="en"','lang="'+locale+'"')}<title>${zh ? "刷游戏" : "Play"}</title>${preload}<style>
+  return html(ctx, `${head.replace('lang="en"','lang="'+locale+'"')}<title>${labels.title}</title>${preload}<style>
     body{margin:0;background:#101116;color:#fff;font:16px system-ui,sans-serif}
-    #app{height:calc(100svh - var(--vg-nav-height));height:calc(100dvh - var(--vg-nav-height));overflow:hidden;display:grid;place-items:center}
-    #app>article{width:min(100%,50rem);text-align:center;padding-bottom:env(safe-area-inset-bottom)}
-    #app>article img{display:block;width:100%;max-height:calc(100svh - 240px);object-fit:contain}
-    #app>article h1{font-size:clamp(1.25rem,5vw,2rem);overflow-wrap:anywhere;padding:0 1rem}
+    #app{height:calc(100svh - var(--vg-nav-height, 52px));height:calc(100dvh - var(--vg-nav-height, 52px));overflow:hidden;display:grid;place-items:center}
+    #app>article{position:relative;isolation:isolate;display:flex;flex-direction:column;align-items:flex-start;justify-content:end;
+      box-sizing:border-box;width:100%;height:100%;padding:24px 20px;overflow:hidden}
+    #app>article img,#app>article:after{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1}
+    #app>article:after{content:"";background:linear-gradient(transparent 55%,#08090ceb)}
+    #app>article h1{font-size:24px;overflow-wrap:anywhere;margin:0 0 12px}
+    @media(min-width:900px){#app>article{width:min(1440px,100%);height:calc(100% - 32px);padding:32px;
+      border-radius:20px;max-width:calc(min(1440px,100%) - 132px);transform:translateX(-50px)}}
     #app>article a{display:inline-block;background:#fff;color:#102118;font-weight:700;padding:.9rem 3rem;
       border-radius:2rem;text-decoration:none}
   </style></head><body>${renderShell("play", locale)}

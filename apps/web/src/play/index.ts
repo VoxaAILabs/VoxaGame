@@ -13,7 +13,7 @@ import { createHttpPlayFeedClient, readInitialFeedFromDocument } from "./feed-cl
 import { PlayFeedController } from "./feed-controller.js";
 import { createBrowserIframeMountFactory, mountPlayHostDocument } from "./mount-host.js";
 import { createBrowserStorageAdapter, loadRecoveryCheckpoint } from "./persistence.js";
-import { mountPlayFeedView } from "./play-view.js";
+import { mountPlayFeedView, PLAY_ZH } from "./play-view.js";
 import type { PlayFeedClient, PlayMountFactory, PlayRemixIntent, PlayStateStorage } from "./types.js";
 
 export * from "./types.js";
@@ -55,7 +55,7 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
 
   if (!root || !doc || !win || typeof root.appendChild !== "function") {
     if (root) {
-      root.textContent = doc?.documentElement?.lang?.startsWith("zh") ? "暂时无法试玩" : "Play is unavailable";
+      root.textContent = doc?.documentElement?.lang?.startsWith("zh") ? PLAY_ZH["Play is unavailable"] : "Play is unavailable";
     }
     return 503;
   }
@@ -71,7 +71,7 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
   if (url.pathname.startsWith(WEB_STUDIO_ROUTES.mountPrefix)) {
     const releaseId = url.pathname.slice(WEB_STUDIO_ROUTES.mountPrefix.length);
     if (!isValidReleaseId(releaseId) || !PlayReleaseIdSchema.safeParse(releaseId).success) {
-      root.textContent = doc?.documentElement?.lang?.startsWith("zh") ? "暂时无法试玩" : "Play is unavailable";
+      root.textContent = doc?.documentElement?.lang?.startsWith("zh") ? PLAY_ZH["Play is unavailable"] : "Play is unavailable";
       return 404;
     }
     const hostSession = mountPlayHostDocument(root, win, releaseId, origins);
@@ -81,7 +81,7 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
 
   // Route 2: Vertical instant-play feed shell (`/play`)
   if (url.pathname !== WEB_STUDIO_ROUTES.play) {
-    root.textContent = doc?.documentElement?.lang?.startsWith("zh") ? "暂时无法试玩" : "Play is unavailable";
+    root.textContent = doc?.documentElement?.lang?.startsWith("zh") ? PLAY_ZH["Play is unavailable"] : "Play is unavailable";
     return 404;
   }
 

@@ -277,7 +277,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 const GALLERY_STYLES = `
 /* Gallery Stage: Generous Breathing Room, ZERO Nested Borders */
 .pm-gallery-stage{
-  padding:22px 0 56px;
+  padding:22px 0 18px;
   display:flex;
   flex-direction:column;
   gap:26px;
@@ -698,12 +698,12 @@ const SHARED_STYLES = BASE_STYLES + `
 /* Pagination / Quiet Action Button */
 .pm-load-more{display:flex;justify-content:center;padding-top:6px}
 .pm-gallery-footer{
-  margin-top:20px;
+  margin-top:auto;
   padding:20px 0 6px;
   border-top:1px solid var(--c-line);
   text-align:center;
   font-size:12px;
-  color:var(--c-text-3);
+  color:var(--vg-muted);
 }
 .pm-gallery-footer-link{
   color:var(--c-text-2);
@@ -1659,6 +1659,7 @@ const CREATOR_LABELS = {
     project: "所有版本的链接和作品稳定链接都将失效，无法撤销。",
     failed: "下架失败，请刷新页面后重试。", changed: "发布记录已变化，请刷新后重新确认。",
     expired: "登录已过期，请重新登录。",
+    footer: "使用 VoxaGame 创作 · 3D 技术支持 ",
   },
   en: {
     mine: "My releases", all: "All versions", latest: "Latest only", count: (n: number) => `${n} versions`,
@@ -1669,6 +1670,7 @@ const CREATOR_LABELS = {
     project: "All version links and the stable project link will stop working. This cannot be undone.",
     failed: "Could not unpublish. Refresh the page and try again.", changed: "Versions have changed. Refresh and confirm again.",
     expired: "Your session expired. Sign in again.",
+    footer: "Made with VoxaGame · 3D powered by ",
   },
 };
 
@@ -1721,6 +1723,7 @@ export function renderCommunitySquareHtml(params: {
   const activeRange = query.range ?? "all";
   const activeEngine = query.engineId ?? "";
   const english = /^en(-US)?$/i.test(params.searchParams?.get("lang") ?? "");
+  const localeEnglish = params.locale ? params.locale === "en-US" : english;
   const labels = english ? CREATOR_LABELS.en : CREATOR_LABELS.zh;
   const windowFilter = params.searchParams?.get("window");
   const history = query.mine && !shouldDedupeFeedProjects(query);
@@ -1936,13 +1939,13 @@ export function renderCommunitySquareHtml(params: {
       ${nextPageHtml}
       ${items.some(owns) ? unpublishDialog(labels, Boolean(query.mine && !history)) : ""}
       <footer class="pm-gallery-footer" data-voxa-ecosystem-footer="true">
-        <span>Made with VoxaGame · 3D powered by </span><a class="pm-gallery-footer-link" href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=cloud_portal" target="_blank" rel="noopener noreferrer">Voxa3D ↗</a>
+        <span>${localeEnglish ? CREATOR_LABELS.en.footer : CREATOR_LABELS.zh.footer}</span><a class="pm-gallery-footer-link" href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=cloud_portal" target="_blank" rel="noopener noreferrer">Voxa3D ↗</a>
       </footer>
     </section>
   `;
 
   return renderLayout({
-    english: params.locale ? params.locale === "en-US" : english,
+    english: localeEnglish,
     title: query.mine ? "我的发布 — VoxaGame" : "VoxaGame — 社区画廊",
     viewer: viewer ?? null,
     ...(origins !== undefined ? { origins } : {}),

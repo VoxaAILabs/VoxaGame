@@ -1,3 +1,4 @@
+import { PLAY_ZH } from "../../src/play/play-view.js";
 import { describe, expect, it } from "vitest";
 import { starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
 import {
@@ -270,7 +271,7 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
 
     const before = view.stageElement;
     win.dispatchEvent("vg-locale", { detail: "zh-CN" });
-    expect(playBtn.textContent).toBe("试玩");
+    expect(playBtn.textContent).toBe(PLAY_ZH.Play);
     expect(view.stageElement).toBe(before);
     for (const target of [{ tagName: "INPUT" }, { isContentEditable: true }, { closest: () => ({}) }]) {
       win.dispatchEvent("keydown", { key: "ArrowDown", target });

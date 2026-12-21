@@ -413,14 +413,28 @@ if (process.env.VOXA_WEB_SMOKE)
       await h.bucket.put("studio/portal/index.html", await readFile(new URL("../index.html", dir)));
       for (const file of await readdir(dir))
         await h.bucket.put("studio/portal/studio-assets/" + file, await readFile(new URL(file, dir)));
+      const { execFileSync } = await import("node:child_process");
+      const { fileURLToPath } = await import("node:url");
+      const staging = await mkdtemp(join(tmpdir(), "studio-portal-"));
+      try {
+        const exporter = new URL("../../../scripts/web-studio/template-covers.mjs", import.meta.url);
+        execFileSync(process.execPath, [fileURLToPath(exporter), staging]);
+        const covers = join(staging, "template-covers");
+        for (const file of await readdir(covers)) {
+          await h.bucket.put("studio/portal/template-covers/" + file, await readFile(join(covers, file)));
+        }
+      } finally {
+        await rm(staging, { recursive: true, force: true });
+      }
       const page = await browser.newPage({
         viewport: { width: 390, height: 844 },
         isMobile: true,
         hasTouch: true,
       });
-      page.on("pageerror", (err) => console.error(err.message));
+      const errors: string[] = [];
+      page.on("pageerror", (err) => errors.push(err.message));
       page.on("console", (message) => {
-        if (message.type() === "error") console.error(message.text().slice(0, 250));
+        if (message.type() === "error") errors.push(message.text().slice(0, 250));
       });
       await page.route("**/*", async (route) => {
         const req = route.request();
@@ -433,10 +447,14 @@ if (process.env.VOXA_WEB_SMOKE)
         await route.fulfill({ status: response.status, headers, body: Buffer.from(await response.arrayBuffer()) });
       });
       await page.goto(portal + "/play");
+      const play = page.locator('.voxa-play-shell[data-cold="true"] [data-action="play"]');
+      await play.waitFor({ timeout: 3000 });
+      expect(await page.locator("iframe").count()).toBe(0);
+      await play.click({ timeout: 3000 });
       await page
         .locator('iframe[data-release-id="' + releaseId + '"][data-revealed="true"]')
         .waitFor({ timeout: 12000 });
-      await page.locator('[data-action="play"]').click({ timeout: 3000 });
+      await page.locator('.voxa-play-shell[data-mode="play"]').waitFor({ timeout: 3000 });
       const frame = page.frames().find((f) => f.url().startsWith("https://g-" + releaseId + "."))!;
       await frame.locator("#btn-start").click({ timeout: 3000 });
       await frame.waitForFunction(() => window.__PRESSMAKE__.getSnapshot().tick > 0, undefined, { timeout: 4000 });
@@ -447,6 +465,8 @@ if (process.env.VOXA_WEB_SMOKE)
       expect(await page.locator('[data-action="remix"]:visible').count()).toBe(0);
       await page.goto(portal + "/create?remix=" + releaseId);
       await page.locator('[data-testid="remix-fork-btn"]').waitFor({ timeout: 3000 });
+      await page.locator(".vs-grid img").first().evaluate(image => (image as HTMLImageElement).decode());
+      expect(errors).toEqual([]);
       expect(h.db.sqlite.prepare("SELECT count(*) AS n FROM studio_projects").get()!.n).toBe(1);
     } finally {
       await browser.close();
@@ -666,7 +686,7 @@ it("claims a historical publication check through HTTP and returns the runner's 
     Object.assign(h.env, { STUDIO_CHECKER_ID: "new-checker" });
     const path = "/projects/" + projectId + "/publish";
     const report = { purpose: "boot", profile: "desktop_pointer", result: "failed", reason: "BLANK_FRAME" } as const;
-    const publish = () => api(h, path, { commandId: "checkPast", revision: 1, title: "Gate Rush",
+    const publish = (commandId = "checkPast") => api(h, path, { commandId, revision: 1, title: "Gate Rush",
       buildId, artifactDigest, expectedLatestReleaseId: releaseId, ifMetadataVersion: 0 });
     const queued = await publish();
     expect(queued.status, await queued.clone().text()).toBe(202);
@@ -688,6 +708,17 @@ it("claims a historical publication check through HTTP and returns the runner's 
     expect(await create.project(projectId, signal)).toMatchObject({ currentRevision: 2, writerJobId: null });
     expect(h.db.sqlite.prepare("SELECT revision FROM studio_messages WHERE job_id=? AND kind='repair'").get(jobId))
       .toEqual({ revision: 1 });
+
+    // A new explicit intent can retry the same sealed bytes. Restore the trusted
+    // checker before claim so its proof must pass the normal signature path.
+    expect((await publish("retryPast")).status).toBe(202);
+    Object.assign(h.env, { STUDIO_CHECKER_ID: "checker" });
+    await runNext({ ...runtime, build }, signal);
+    expect(build).not.toHaveBeenCalled();
+    const released = await data(publish("retryPast"));
+    expect(released).toMatchObject({ state: "published", revision: 1 });
+    expect(await data(publish("retryPast"))).toEqual(released);
+    expect(await create.project(projectId, signal)).toMatchObject({ currentRevision: 2, writerJobId: null });
   } finally {
     h.close();
   }

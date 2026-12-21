@@ -10,8 +10,8 @@ it("chooses one language and renders exactly one active destination without a ca
   for (const page of ["play", "community", "create"] as const) {
     const bar = renderShell(page, "zh-CN");
     expect(bar.match(/aria-current="page"/g)).toHaveLength(1);
-    expect(bar).toContain("发现社区");
-    expect(bar).not.toContain("500万");
+    expect(bar).toMatch(/href="\/" data-label="1"[^>]*>\p{Script=Han}+/u);
+    expect(bar).toContain('<span class="vg-balance"></span>');
   }
   expect(shellScript).toContain("SameSite=Lax; Secure");
   expect(() => new Function(shellScript)).not.toThrow();

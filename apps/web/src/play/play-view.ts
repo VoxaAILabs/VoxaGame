@@ -254,6 +254,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       posterImg.decoding = "async";
       posterImg.src = slot.posterUrl;
 
+      posterLayer.style.backgroundImage = `url("${slot.posterUrl}")`;
       posterLayer.append(posterImg);
       cardEl.append(posterLayer);
       track.append(cardEl);
@@ -444,6 +445,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       };
     latestState = state;
     shell.dataset.navigationLocked = state.navigationLocked ? "true" : "false";
+    shell.dataset.cold = String(!!poster);
     shell.dataset.phase = state.phase;
     shell.dataset.mode = state.mode;
 
@@ -454,7 +456,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       titleEl.textContent = card.title;
       if (card.releaseId !== lastAnnouncedReleaseId) {
         lastAnnouncedReleaseId = card.releaseId;
-        liveRegion.textContent = zh ? `正在浏览 ${card.title}` : `Now viewing ${card.title}`;
+        liveRegion.textContent = t("Now viewing") + " " + card.title;
       }
     } else {
       titleEl.textContent = "";
@@ -739,9 +741,11 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
   };
 }
 
-const PLAY_ZH = {
+export const PLAY_ZH = {
+  "Play is unavailable": "暂时无法试玩",
   "VoxaGame Instant Play Feed": "VoxaGame 刷游戏",
   Loading: "加载中",
+  "Now viewing": "正在浏览",
   Play: "试玩",
   "Play this game": "试玩这款游戏",
   "Remix this game": "改编游戏",
