@@ -64,6 +64,8 @@ function progressLabel(job: NonNullable<StudioRuntimeSnapshot["activeJob"]>): Cr
       return "progress.reconciliation";
     case "waiting_decision":
       return "progress.decision";
+    case "review":
+      return "progress.review";
     case "waiting_media":
       return "progress.media";
     case "build":
@@ -320,9 +322,14 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     if (!timeline.hasCapture(rev)) stage.captureOnReady(record.buildId);
     await runtime.mountOrQueuePreview(record.buildId, rev, session?.signal, { forceSwap: true }).catch(report);
   }
-  function select(op: "restore" | "keep", rev: number) {
-    const s = runtime.getSnapshot();
+  function select(op: "restore" | "keep", rev: number, s = runtime.getSnapshot()) {
     if (!session || !s.projectId || !s.draftRevision) return;
+    // Keep against the snapshot the owner compared, even if a later edit has already arrived.
+    const guard = op === "keep" ? s.workspace?.revisions.items.find(item => item.revision === rev)?.keepGuard : undefined;
+    if (op === "keep" && !guard) {
+      notice.textContent = translator.t("publish.conflict");
+      return;
+    }
     void run(async () => {
       await session.transport.selectRevision(
         s.projectId!,
@@ -331,6 +338,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
         rev,
         crypto.randomUUID(),
         session.signal,
+        guard,
       );
       compareSlot.textContent = "";
       await runtime.refreshWorkspace();
@@ -345,11 +353,11 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       compareSlot.textContent = translator.t("stage.noPair");
     } else {
       for (const rev of [a, b]) compareSlot.appendChild(button(doc, "v" + rev, () => preview(rev)));
-      compareSlot.appendChild(
-        button(doc, translator.t("compare.keepCandidate", { rev: b }), () => select("keep", b)),
-      );
+      const keep = button(doc, translator.t("compare.keepCandidate", { rev: b }), () => select("keep", b, s));
+      keep.setAttribute("data-keep", "");
+      compareSlot.appendChild(keep);
       compareSlot.appendChild(button(doc, translator.t("stage.restore", { rev: a }), () => select("restore", a)));
-      preview(a);
+      if (s.activePreview?.revision !== b) void preview(b);
     }
     compareSlot.appendChild(
       button(doc, "×", () => {
@@ -459,7 +467,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
         );
         return runtime.refreshWorkspace();
       }
-      if (s.activeJob && ["queued", "running", "waiting"].includes(s.activeJob.status)) throw Error("Busy");
+      if (s.activeJob && s.activeJob.stage !== "review" && ["queued", "running", "waiting"].includes(s.activeJob.status)) throw Error("Busy");
       if (!s.projectId && s.remixForkStatus === "ready") await runtime.confirmRemixFork();
       if (runtime.getSnapshot().projectId) return runtime.submitPrompt(prompt);
       const tpl = templates.find((t) => t.templateId === options.templateId && t.engine === selectedEngine);
@@ -836,7 +844,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     const job = s.activeJob;
     const busy = !!job && ["queued", "running", "waiting"].includes(job.status);
     sendBtn.disabled =
-      writing || (busy && job?.stage !== "waiting_decision") || (!!options.projectId && !s.projectId);
+      writing || (busy && job?.stage !== "waiting_decision" && job?.stage !== "review") || (!!options.projectId && !s.projectId);
     if (
       changed ||
       prev?.activeJob?.stage !== job?.stage ||
@@ -868,7 +876,8 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
           s.technicalLogs.map((l) => "[seq " + l.seq + "] " + l.jobId + " " + l.detail).join("\n") ||
           t("logs.empty");
     }
-    if (changed || prev?.activePreview !== s.activePreview || prev?.pendingPreview !== s.pendingPreview) {
+    if (changed || prev?.activePreview !== s.activePreview || prev?.pendingPreview !== s.pendingPreview ||
+        prev?.workspace !== s.workspace) {
       if (prev?.activePreview !== s.activePreview) problem.textContent = "";
       stage.update(s);
     }

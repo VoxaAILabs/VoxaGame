@@ -93,7 +93,8 @@ export async function projects(ctx: StudioContext, query: URLSearchParams): Prom
   return {items, nextCursor: last && rows.results.length > limit ? encodeCursor([last.updatedAt, last.projectId]) : null};
 }
 
-const revisions = `SELECT r.revision,r.parent_revision,r.job_id,r.created_at,
+const revisions = `SELECT p.generation,p.best_revision AS expected_best,r.source_manifest_digest AS candidate_digest,
+  r.revision,r.parent_revision,r.job_id,r.created_at,
   (SELECT b.build_id FROM studio_builds b WHERE b.project_id=p.project_id AND b.revision=r.revision
     AND b.status<>'rejected' ORDER BY b.kind='formal' DESC,b.rowid DESC LIMIT 1) AS build_id,
   (SELECT m.body FROM studio_messages m WHERE m.project_id=p.project_id AND m.revision=r.revision
@@ -134,8 +135,11 @@ export async function workspace(ctx: StudioContext, projectId: string, query: UR
     const {metaJson, ...fields} = record(m);
     return MessageSchema.parse({...fields, meta: JSON.parse(String(metaJson))});
   });
-  const rev = (r: Row) => RevSchema.parse(record(r));
-  const items = history.results.slice(0, 20).map(rev);
+  const rev = (r: Row, includeGuard = false) => {
+    const {generation, expectedBest, candidateDigest, ...fields} = record(r);
+    return RevSchema.parse(includeGuard ? {...fields, keepGuard: {generation, expectedBest, candidateDigest}} : fields);
+  };
+  const items = history.results.slice(0, 20).map(row => rev(row, true));
   const active = writer.results[0];
   let activeJob = null;
   if (active) {

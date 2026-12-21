@@ -131,7 +131,7 @@ it("does not trust an unconfigured private domain, mismatched grant or expired c
   }
 });
 
-it.each(["pointerdown", "blur", "visibilitychange", "device_yield"])("yields queued pixel copies on %s", async action => {
+it.each(["pointerdown", "blur", "visibilitychange", "device_yield", "hidden_stage"])("yields queued pixel copies on %s", async action => {
   const s = setup();
   const handlers = new Map<string, Function>();
   const copy = vi.fn();
@@ -146,6 +146,7 @@ it.each(["pointerdown", "blur", "visibilitychange", "device_yield"])("yields que
     phase: "before", width: 1, height: 1, tick: 1, atMs: 0, seed: "s", actionId: "a",
     inputTrace: [], hitTarget: true, audible: false}});
   if (action === "visibilitychange") { doc.hidden = true; handlers.get(action)!(); }
+  else if (action === "hidden_stage") Object.assign(s.iframe, {checkVisibility: () => false});
   else if (action === "device_yield") s.send({seq: 4, type: action});
   else s.listeners.get(action)!();
   await Promise.resolve();

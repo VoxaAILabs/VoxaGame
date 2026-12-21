@@ -1,3 +1,5 @@
+import { buildVisualCriticContext } from "@pressmake/core/authoring";
+import { criticReply } from "./critic-fixture.js";
 import { width, height, image } from "./pixels.js";
 import { expect, it, vi } from "vitest";
 import { failureFixtures, starterManifests } from "@pressmake/cloud-contract/fixtures/web-studio-fixtures";
@@ -147,9 +149,10 @@ it("blinds eight paired frames, meters malformed verdicts and retries only once"
     });
   }
   const pair = {baseline: samples(true), candidate: samples(false)};
-  const dimensions = VisualCriticDimensionIdSchema.options.map(dimension => ({dimension, A: 81, B: 77, rationale: "Depth"}));
-  const verdict = {winner: "A", dimensions, feedback: ["Separate the hero from the floor."], blockingDefects: []};
-  const critic = vi.fn().mockResolvedValueOnce({usage: 57, verdict: {...verdict, extra: 1}})
+  const verdict = criticReply();
+  const invalid = criticReply();
+  invalid.left.dimensionScores[0] = invalid.left.dimensionScores[1]!;
+  const critic = vi.fn().mockResolvedValueOnce({usage: 57, verdict: invalid})
     .mockResolvedValueOnce({usage: 63, verdict});
   const {policy} = h.lease;
   const router = new CloudRouter([{capabilities: {...h.runtime().router.capabilities()[0]!,
@@ -163,6 +166,12 @@ it("blinds eight paired frames, meters malformed verdicts and retries only once"
   expect(new Set(meter.reserve.mock.calls.map(c => c[0].route.operationId)).size).toBe(2);
   const [route, input] = critic.mock.calls[0]!;
   expect(input.images).toHaveLength(8);
+  const shared = buildVisualCriticContext();
+  expect(input.system).toContain(shared.system);
+  expect(input.system).toContain(shared.pairwiseSystem);
+  expect(result?.verdict.dimensions.map(row => row.dimension)).toEqual(shared.dimensions);
+  expect(result?.verdict.dimensions[0]).toMatchObject({A: 88, B: 82});
+  expect(meter.settle.mock.calls[0]![2]).toBeUndefined();
   expect(input.prompt).not.toMatch(/draft1|review1|v23|main.ts|candidate|baseline|recent|history|job1/);
   expect(route.requestDigest).toBe(digest(input));
   expect(meter.reserve.mock.calls[0]![0].request.contextTokens).toBeGreaterThan(8 * 4096);

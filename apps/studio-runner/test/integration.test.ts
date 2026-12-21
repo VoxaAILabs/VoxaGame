@@ -20,7 +20,9 @@ import { CloudRouter, digest, type AuthorTool } from "../src/author/index.js";
 import { attestationBytes, runCheck, type AttestedOutput } from "../src/check/index.js";
 import { deployment, pin, play, secret, stream } from "./author/support.js";
 import { image, width, height } from "./author/pixels.js";
-import { VisualCriticDimensionIdSchema } from "@pressmake/protocol";
+import { auditWorkspace } from "./workspace-browser.js";
+import { projectVersionDecision } from "@pressmake/core/authoring";
+import { criticReply } from "./author/critic-fixture.js";
 import { buildStaticHumanoidGlb } from "@pressmake/core/test-fixtures";
 import { createConfiguredNodeIO, readOptimizationDocument, runLocalHumanoidAutoRig } from "@pressmake/core";
 import { media, providers } from "../src/main.js";
@@ -952,6 +954,7 @@ it.each([false, true])("yields review until paired binary evidence and fences ed
     expect(child).toMatchObject({status: "waiting", base_revision: 2, lease_owner: null});
     expect(await runNext(runtime, signal)).toBe(false);
     const second = await t.fetchProgressSnapshot(edit.jobId, signal);
+    const beforeFrames = h.db.sqlite.prepare("SELECT * FROM studio_checks ORDER BY rowid").all();
     for (const buildId of [initial.build.buildId, second.data.buildId!]) {
       const grant = await t.preview(buildId, signal);
       const revision = grant.build.revision;
@@ -968,6 +971,10 @@ it.each([false, true])("yields review until paired binary evidence and fences ed
         });
         if (!i) {
           expect((await upload({...meta, authority: "trusted_checker"})).status).toBe(400);
+          for (const purpose of ["publish_boot", "play"]) {
+            expect((await upload({...meta, purpose, result: "passed"})).status).toBe(400);
+            expect(await verifyReceipt({check: {...meta, purpose, result: "passed"}}, h.env, grant.build)).toBe(false);
+          }
           expect((await upload(meta, viewer)).status).toBe(404);
           expect((await upload({...meta, generation: 9})).status).toBe(404);
           expect((await upload({...meta, viewport: {width: 4000, height: 4000}})).status).toBe(400);
@@ -977,6 +984,7 @@ it.each([false, true])("yields review until paired binary evidence and fences ed
         expect((await upload({...meta, tick: tick + 1})).status).toBe(409);
       }
     }
+    expect(h.db.sqlite.prepare("SELECT * FROM studio_checks ORDER BY rowid").all()).toEqual(beforeFrames);
     const receipts = () => h.db.sqlite.prepare("SELECT count(*) AS n FROM studio_checks").get()!.n;
     const count = receipts();
     if (preempt) {
@@ -987,9 +995,10 @@ it.each([false, true])("yields review until paired binary evidence and fences ed
       expect((await api(h, "/supervisor/reviewDone", {lease: stale!.job}, token)).status).toBe(409);
       expect(h.db.sqlite.prepare("SELECT status FROM studio_jobs WHERE job_id=?").get(child.job_id)!.status).toBe("cancelled");
     } else {
-      const critic = vi.fn(async () => ({usage: 90, verdict: {winner: "B", blockingDefects: [],
-        feedback: ["Increase contrast on the finish line."], dimensions: VisualCriticDimensionIdSchema.options.map(
-          dimension => ({dimension, A: 60, B: 80, rationale: "Clearer silhouettes"}))}}));
+      const reviewing = await t.loadWorkspace(projectId, signal);
+      expect(reviewing.activeJob?.stage).toBe("review");
+      await auditWorkspace(h, projectId, "review");
+      const critic = vi.fn(async () => ({usage: 90, verdict: criticReply()}));
       await runNext({...runtime, providers(work) {
         return {...runtime.providers(work), router: new CloudRouter([{...deployment(vi.fn()), critic}])};
       }}, signal);
@@ -1002,6 +1011,29 @@ it.each([false, true])("yields review until paired binary evidence and fences ed
     }
     expect(receipts()).toBe(count);
     expect((await t.project(projectId, signal)).bestRevision).toBe(1);
+    if (!preempt) {
+      const page = await t.loadWorkspace(projectId, signal);
+      const guard = page.revisions.items.find(item => item.revision === 2)!.keepGuard!;
+      const candidate = page.preview!.buildId;
+      const playing = page.best!.buildId;
+      expect(projectVersionDecision({
+        active: candidate, candidate, best: playing, mounted: playing, acknowledged: playing,
+        published: String(page.published?.revision), archived: false, inputBusy: true, generation: guard.generation,
+      })).toMatchObject({ playing, waitingForSwitch: true, canContinuePlaying: true, canAdopt: false });
+      const patch = {op: "keep", commandId: "keepNew", baseRevision: 2, revision: 2, guard};
+      const keep = (user: string, fields = guard) =>
+        api(h, "/projects/" + projectId, {...patch, guard: fields}, user, {method: "PATCH"});
+      expect((await keep(viewer)).status).toBe(404);
+      expect((await keep(owner, {...guard, expectedBest: null})).status).toBe(409);
+      expect((await keep(owner, {...guard, candidateDigest: digest("wrong")})).status).toBe(409);
+      expect((await keep(owner, {...guard, generation: guard.generation - 1})).status).toBe(409);
+      if (!await auditWorkspace(h, projectId, "keep"))
+        await t.selectRevision(projectId, "keep", 2, 2, "keepNew", signal, guard);
+      const kept = await t.loadWorkspace(projectId, signal);
+      expect(kept.best?.revision).toBe(2);
+      expect(kept.published).toEqual(page.published);
+      expect(h.db.sqlite.prepare("SELECT * FROM studio_checks ORDER BY rowid").all()).toEqual(beforeFrames);
+    }
   } finally { h.close(); }
 }, 30000);
 
@@ -1019,6 +1051,7 @@ it("yields the queue between Voxa tasks, resumes rig and animation parts, and se
     const assets = new Map([["base", base], ["rig", await part()], ["walk", await part("walk")], ["idle", await part("idle")]]);
     const posts: string[] = [], downloads: string[] = [];
     const polls = new Set<string>();
+    vi.stubEnv("STUDIO_MEDIA_LICENSE_ID", undefined);
     vi.stubEnv("VOXA3D_API_KEY", secret);
     for (const key of ["VOXA3D_MODEL", "VOXA3D_RIG_MODEL", "VOXA3D_ANIMATION_MODEL"]) vi.stubEnv(key, "textured");
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
@@ -1058,20 +1091,28 @@ it("yields the queue between Voxa tasks, resumes rig and animation parts, and se
         capabilities, estimate: (r: {budget: number}) => r.budget,
         submit: async (op: {route: {operationId: string}}) => ({externalJobId: op.route.operationId}),
       }));
-      return {policy: configured.policy, router: new CloudRouter([text, ...adapters])};
+      return {...configured, router: new CloudRouter([text, ...adapters])};
     }};
-    const job = () => h.db.sqlite.prepare("SELECT status,stage,checkpoint_digest FROM studio_jobs WHERE job_id=?").get(j.jobId)!;
+    const job = () => h.db.sqlite.prepare("SELECT status,stage,checkpoint_digest,claimable_at,lease_owner FROM studio_jobs WHERE job_id=?").get(j.jobId)!;
     await runNext(worker, signal);
     expect(job()).toMatchObject({status: "queued", stage: "waiting_media"});
     expect(h.db.sqlite.prepare("SELECT revision,kind,status FROM studio_builds WHERE project_id=? AND revision=2").get(projectId))
       .toEqual({revision: 2, kind: "preview", status: "sealed"});
     expect(await runNext(worker, signal)).toBe(false);
+    await auditWorkspace(h, projectId, "preview");
     const other = await transport(viewer).start({kind: "template", templateId: "gate-rush", templateVersion: "7a2fc94a",
       commandId: "another", prompt: "", constraints: []}, signal);
     expect((await runtime.http.claim(signal))!.job.jobId).toBe(other.jobId);
     for (let i = 0; i < 16 && job().status === "queued"; i++) {
-      h.clock.advanceSeconds(6);
-      await runNext(worker, signal);
+      const pending = job();
+      expect(pending).toMatchObject({stage: "waiting_media", lease_owner: null});
+      expect(Date.parse(String(pending.claimable_at)) - +h.clock.now()).toBe(5000);
+      const saved = await h.bucket.get("tenant/" + owner + "/cas/" + pending.checkpoint_digest);
+      expect(await saved!.json()).toMatchObject({phase: {stage: "waiting_media"}});
+      h.clock.advanceSeconds(4);
+      expect(await runNext(worker, signal)).toBe(false);
+      h.clock.advanceSeconds(1);
+      expect(await runNext(worker, signal)).toBe(true);
       expect(await runNext(worker, signal)).toBe(false);
     }
     expect(job()).toMatchObject({status: "waiting", stage: "waiting_decision"});
@@ -1082,5 +1123,13 @@ it("yields the queue between Voxa tasks, resumes rig and animation parts, and se
     expect(account).toEqual([{unit: "model3d", actual: 1}, {unit: "rig", actual: 1}, {unit: "animation", actual: 2}]);
     const cp = await (await h.bucket.get("tenant/" + owner + "/cas/" + job().checkpoint_digest))!.json<any>();
     expect(cp.history.some((entry: any) => entry.result?.clips?.walk && entry.result.clips.idle && entry.result.rigged)).toBe(true);
+    expect(cp.stagedAssets.map((asset: {license: string | null}) => asset.license)).toEqual([null, null, null]);
+    await t.answerDecision(j.jobId, "Keep the fallback and build.", "approved", signal);
+    expect(await runNext(worker, signal)).toBe(true);
+    expect(job().status).toBe("succeeded");
+    const page = await t.loadWorkspace(projectId, signal);
+    expect(page.preview).toMatchObject({kind: "formal", revision: 3, status: "verified"});
+    expect(page.best).toBeNull();
+    expect(posts).toEqual(["base", "rig", "walk", "idle"]);
   } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); h.close(); }
 }, 30000);

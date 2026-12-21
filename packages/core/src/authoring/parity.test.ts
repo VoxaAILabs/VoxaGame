@@ -5,7 +5,7 @@ import {
   cloudHostCapabilities, desktopHostCapabilities, getArtRecipePreset, projectArtRecipeToLookSpec,
   type LockedRule,
 } from "@pressmake/protocol";
-import { AUTHORING_PARITY_CASES } from "../authoring-parity.fixture.js";
+import { AUTHORING_PARITY_CASES, NO_AI_MUSIC } from "../authoring-parity.fixture.js";
 import { AUTHORING_SKILL_INDEX, buildVisualCriticContext, composeAuthorContext } from "./index.js";
 
 const capabilities = cloudHostCapabilities();
@@ -19,7 +19,7 @@ const sha = (bytes: string | Buffer) => createHash("sha256").update(bytes).diges
 
 describe("shared authoring policy", () => {
   it.each(AUTHORING_PARITY_CASES)("$genre / $language preserves the brief through edits and repairs", sample => {
-    const brief = sample.brief + (sample.language === "zh" ? "不要 AI 音乐。" : " No AI music.");
+    const brief = sample.brief + NO_AI_MUSIC[sample.language];
     const snapshots = [];
     for (const phase of ["create", "edit", "repair"] as const) {
       const input = { brief, engine: sample.engine, skeleton: sample.skeleton, artDirection, locks, phase,

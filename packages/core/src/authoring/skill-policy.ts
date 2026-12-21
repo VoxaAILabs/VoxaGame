@@ -92,7 +92,7 @@ export function referenceMatchText(input: {
   ].filter(Boolean).join(" ");
 }
 
-const NEGATED_CJK_PREFIX_RE = /(?:无|没有|没|无需|不需要?|不要用|不要|不用|不含|非|勿用)\s*$/;
+const NEGATED_CJK_PREFIX_RE = /(?:\u65e0|\u6ca1\u6709|\u6ca1|\u65e0\u9700|\u4e0d\u9700\u8981?|\u4e0d\u8981\u7528|\u4e0d\u8981|\u4e0d\u7528|\u4e0d\u542b|\u975e|\u52ff\u7528)\s*$/;
 const NEGATED_ASCII_PREFIX_RE = /(?:^|[\s,.;:()[\]/-])(?:no|without|non|not|never)(?:\s+(?:any|a|an))?(?:\s+|-)$/i;
 
 function isNegatedTriggerMatch(matchText: string, index: number): boolean {

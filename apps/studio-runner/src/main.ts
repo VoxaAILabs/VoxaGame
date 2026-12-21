@@ -1,10 +1,12 @@
-import { STUDIO_TEXT_MODELS } from "@pressmake/protocol/studio";
+import { getBuiltinProviderDefinition } from "@pressmake/agent/studio";
+import { PlayIdSchema } from "@pressmake/protocol/play";
+import { STUDIO_TEXT_MODELS, StudioModelIdSchema } from "@pressmake/protocol/studio";
 import { readFile } from "node:fs/promises";
 import { MediaJobCheckpointSchema, VoxaPartReceiptSchema, type MediaJobCheckpoint } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { inspectGlbBufferAsync, probeImageBytes } from "@pressmake/core";
 import {
-  CloudRouter, animationQuote, digest, type MediaScope,
+  CloudRouter, defaultComposeContext, animationQuote, digest, type MediaScope,
   mediaAdapter,
   performMedia,
   textAdapter,
@@ -43,10 +45,12 @@ function mediaConfig(): MediaDeployment[] {
     ["gemini", "GEMINI_IMAGE_MODEL", "image"],
     ["gemini", "GEMINI_SPEECH_MODEL", "speech"],
   ] as const) {
-    if (process.env[keyNames[provider]]?.trim() && process.env[envName]?.trim())
+    const model = process.env[envName]?.trim();
+    if (model && process.env[keyNames[provider]]?.trim() && StudioModelIdSchema.safeParse(model).success &&
+        (provider !== "voxa3d" || getBuiltinProviderDefinition(provider)?.model3dModels?.includes(model)))
       deployments.push({
         provider,
-        model: required(envName),
+        model,
         kinds: [kind],
         billingUnit: kind,
         estimate: request => kind === "animation" ? request.budget : 1,
@@ -110,8 +114,8 @@ export function providers(work: Pick<PulledJob, "source">, toolchainDigest: stri
     },
   };
   const license = process.env.STUDIO_MEDIA_LICENSE_ID?.trim();
-  if (license && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(license)) policy.mediaLicense = license;
-  return { router: new CloudRouter(adapters), policy, ...(composeContext ? { composeContext } : {}) };
+  if (license && PlayIdSchema.safeParse(license).success) policy.mediaLicense = license;
+  return { router: new CloudRouter(adapters), policy, composeContext: composeContext ?? defaultComposeContext };
 }
 
 export async function media(control: HttpAuthorControl, signal: AbortSignal) {

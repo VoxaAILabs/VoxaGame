@@ -1,3 +1,4 @@
+export const NO_AI_MUSIC = { zh: "不要 AI 音乐。", en: " No AI music." };
 export const AUTHORING_PARITY_CASES = ([
   ["platformer", "phaser-2d", "pixel-dash",
     "A rooftop platformer with two jumps and a safe landing.", "Add a trail on the second jump.",
@@ -12,6 +13,6 @@ export const AUTHORING_PARITY_CASES = ([
     "Tune the 3D shadows of paper birds to weave weather into a calendar.", "Make the wind leave a trace.",
     "调节立体纸鸟的影子，把天气织进日历。", "让风留下痕迹。"],
 ] as const).flatMap(([genre, engine, skeleton, en, enEdit, zh, zhEdit]) => [
-  { genre, engine, skeleton, language: "en", brief: en, edit: enEdit },
-  { genre, engine, skeleton, language: "zh", brief: zh, edit: zhEdit },
+  { genre, engine, skeleton, language: "en" as const, brief: en, edit: enEdit },
+  { genre, engine, skeleton, language: "zh" as const, brief: zh, edit: zhEdit },
 ]);

@@ -2,7 +2,7 @@ import { getBuiltinProviderDefinition, resolveProviderStageCapabilities } from "
 import { scanTextForSecrets } from "@pressmake/cloud-contract";
 import { z } from "zod";
 import { STUDIO_TEXT_MODELS } from "@pressmake/protocol/studio";
-import type { ComposeContext } from "./control.js";
+export { defaultComposeContext } from "./context.js";
 import { AuthorToolSchema, instructions, digest } from "./tools.js";
 import { AmbiguousSubmission, TextResultSchema, inputImages, textCapabilities, type CriticResult, type CloudAdapter, type TextInput, type TextResult } from "./router.js";
 
@@ -39,8 +39,6 @@ const criticTools = [{
   name: "visual_review", description: "Return the required anonymous comparison as a JSON string in payload.",
   parameters: { type: "object", properties: { payload: { type: "string" } }, required: ["payload"] },
 }];
-
-export const defaultComposeContext: ComposeContext = () => ({system: instructions, policyDigest: digest(instructions)});
 
 // Account for the actual serialized instructions, declarations and every frame.
 // The upper image allowance covers the bounded 2 MP diagnostic viewport.

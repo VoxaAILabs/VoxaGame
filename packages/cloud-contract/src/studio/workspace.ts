@@ -108,7 +108,12 @@ export const MessageSchema = z.object({
   meta: MessageMetaSchema, createdAt: timestamp,
 }).strict();
 export type Message = z.infer<typeof MessageSchema>;
+export const KeepGuardSchema = z.object({
+  expectedBest: revision.nullable(), candidateDigest: digest, generation: count,
+}).strict();
+export type KeepGuard = z.infer<typeof KeepGuardSchema>;
 export const RevSchema = z.object({
+  keepGuard: KeepGuardSchema.optional(),
   revision, parentRevision: revision.nullable(), jobId: id, createdAt: timestamp,
   buildId: id.nullable(), summary: z.string().nullable(),
 }).strict();
@@ -132,9 +137,6 @@ export const WorkspaceSchema = z.object({
   published: z.object(published).strict().nullable(),
 }).strict();
 export type Workspace = z.infer<typeof WorkspaceSchema>;
-export const KeepGuardSchema = z.object({
-  expectedBest: revision.nullable(), candidateDigest: digest, generation: count,
-}).strict();
 export const PatchSchema = z.discriminatedUnion("op", [
   z.object({op: z.literal("rename"), title, ifMetadataVersion: count}).strict(),
   z.object({op: z.literal("restore"), commandId: id, baseRevision: revision, revision}).strict(),

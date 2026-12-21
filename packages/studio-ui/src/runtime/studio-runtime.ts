@@ -1240,7 +1240,8 @@ export class StudioRuntimeController {
     let draftRevision = this.state.draftRevision;
     let bestRevisionId = this.state.bestRevisionId;
 
-    if (message.data.revision !== undefined && message.data.revision > 0) {
+    // Workspace progress can describe a preview or a historical check. Only the snapshot owns version pointers.
+    if (!this.session && message.data.revision !== undefined && message.data.revision > 0) {
       const revNum = message.data.revision;
       if (originalRevision === null) originalRevision = revNum;
       draftRevision = revNum;
@@ -1474,7 +1475,7 @@ export class StudioRuntimeController {
       pendingPreview: pendingMatches ? null : this.state.pendingPreview,
       revisions: nextRevisions,
       ...(this.state.originalRevision === null ? { originalRevision: nextPreview.revision } : {}),
-      ...(this.state.bestRevisionId === null ? { bestRevisionId: nextPreview.revision } : {}),
+      ...(!this.session && this.state.bestRevisionId === null ? { bestRevisionId: nextPreview.revision } : {}),
     });
 
     this.diagnostics.authorizeMount({
@@ -1576,6 +1577,16 @@ export class StudioRuntimeController {
     if (!this.state.projectId || candidateRev === null) return null;
 
     const commandId = opts?.commandId ?? this.generateId("keep");
+    if (this.session) {
+      const page = this.state.workspace;
+      const guard = page?.revisions.items.find(item => item.revision === candidateRev)?.keepGuard;
+      if (!guard || !page?.project.currentRevision) throw Error("REVISION_CONFLICT");
+      await this.session.transport.selectRevision(this.state.projectId, "keep", page.project.currentRevision,
+        candidateRev, commandId, opts?.signal ?? this.session.signal, guard);
+      this.update({ comparison: null });
+      await this.refreshWorkspace();
+      return null;
+    }
     const controller = new AbortController();
     const job = await this.options.transport.edit(
       {
@@ -1584,7 +1595,7 @@ export class StudioRuntimeController {
         baseRevision: this.state.draftRevision ?? candidateRev,
         change: { kind: "keep", revision: candidateRev },
       },
-      opts?.signal ?? this.session?.signal ?? controller.signal,
+      opts?.signal ?? controller.signal,
     );
 
     this.update({

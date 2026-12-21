@@ -26,6 +26,8 @@ export interface AuthorContextInput {
   locks?: readonly LockedRule[];
   skills?: readonly string[];
   mediaPolicy?: CreatorMediaPolicy;
+  /** Restrict cloud tool discovery to deployed, authorized routes. */
+  availableMedia?: readonly string[];
   phase?: "create" | "first-playable" | "edit" | "repair" | "refine" | "review";
   evidence?: readonly Pick<VisualCriticDefect, "dimension" | "severity" | "observedProblem" | "reproducibleCheck">[];
   capabilities: HostCapabilities;
@@ -35,14 +37,15 @@ export interface AuthorContextInput {
   maxTokens?: number;
 }
 
-function cloudTools(media: CreatorMediaPolicy) {
+function cloudTools(media: CreatorMediaPolicy, available?: readonly string[]) {
   const kinds = ["model3d", "rig", "animation", "image", "sfx", "music", "speech"] as const;
-  const allowed = kinds.filter(kind => !mediaBlocked(media, kind === "rig" || kind === "animation" ? "model3d" : kind));
-  return [
+  const allowed = kinds.filter(kind => (!available || available.includes(kind)) && !mediaBlocked(media, kind === "rig" || kind === "animation" ? "model3d" : kind));
+  const text = [
     "Use only the Cloud VFS and the tools offered for this job. Use approved modules and relative project paths.",
     allowed.length ? "Use request_media only when authorized and available. Eligible kinds: " + allowed.join(", ") + "." : "",
     "Use request_playtest for real desktop and touch checks. Use request_decision for conflicts or missing authorization.",
   ].filter(Boolean).join("\n");
+  return { allowed, text };
 }
 
 function desktopTools(surface: PromptToolSurface, three: boolean, media: CreatorMediaPolicy) {
@@ -69,6 +72,19 @@ function visualPolicy(input: AuthorContextInput, three: boolean) {
   }
   if (recipe) parts.push("ArtRecipe: " + canonicalJson(recipe));
   if (look) parts.push("LookSpec: " + canonicalJson(look));
+  if (!direction && input.engine !== "godot") {
+    // A brief can specify an original style without naming a preset.
+    parts.push(formatDesignCommitments({ lockedRules: [], artDirection: ArtDirectionSchema.parse({
+      stylePrompt: "Derive one coherent style from the brief and edits. Preserve its palette, silhouettes and framing across play states.",
+    }) }).artBible);
+    if (!three && !look) {
+      // Phaser can use color and atmosphere cues without a 3D rendering pipeline.
+      const suggested = resolveDecoupledLookSpecForPrompt(input.brief, { engineId: input.engine });
+      parts.push("Optional LookSpec: " + canonicalJson({
+        atmosphereIntent: suggested.atmosphereIntent, outlines: suggested.outlines,
+      }));
+    }
+  }
   if (!look && three) {
     // A default recipe may encode genre-specific props, roles, audio and camera moves.
     // Project only portable craft parameters until the creator binds a recipe.
@@ -175,7 +191,7 @@ export function composeAuthorContext(input: AuthorContextInput, surface: HostSur
     ...edits.map((edit, i) => "\n\nCreator edit " + (i + 1) + ":\n" + edit),
   ].join(""));
   const context = instructions + userPrompt;
-  const cloud = cloudTools(media);
+  const { text: cloud, allowed: availableMedia } = cloudTools(media, input.availableMedia);
   const desktop = desktopTools(input.toolSurface ?? "unified", three, media);
   // Reserve the larger tool layer on both surfaces so quotas cannot drift.
   const maxTokens = input.maxTokens ?? 16_384;
@@ -191,5 +207,5 @@ export function composeAuthorContext(input: AuthorContextInput, surface: HostSur
   const policyDigest = policyFingerprint(canonicalJson({
     contract, context, text, media, skills: docs.map(({ id, hash }) => [id, hash]),
   }));
-  return { system, context, skillIds, policyDigest, budget: { ...budget, maxTokens, indexed } };
+  return { system, context, skillIds, policyDigest, availableMedia, budget: { ...budget, maxTokens, indexed } };
 }

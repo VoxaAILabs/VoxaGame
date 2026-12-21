@@ -114,7 +114,14 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
 .vs-dock,.vs-compare:not(:empty),.vs-hint:not(:empty),.vs-pending{position:absolute;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;bottom:calc(12px + var(--vg-safe,0px));padding:0 8px;background:#1c1e24ae;backdrop-filter:blur(24px) saturate(180%);box-shadow:inset 0 0 0 1px #ffffff26,0 4px 24px #0002;border-radius:24px;z-index:2;max-width:96%}
 .vs-dock button{font-size:13px;height:44px;padding:0 12px;color:#fffd}
 .vs-dock button:hover{color:#fff}
-.vs-compare:not(:empty),.vs-pending,.vs-hint:not(:empty){bottom:auto;top:24px;border-radius:14px;padding:8px 14px}
+.vs-pending,.vs-hint:not(:empty){bottom:auto;top:24px;border-radius:14px;padding:8px 14px}
+.vs-stage-status:not(:empty){position:absolute;top:12px;left:12px;max-width:90%;padding:6px 11px;border-radius:20px;background:#191c24db;color:#fff;font-size:12px;font-weight:500;pointer-events:none;z-index:1}
+.vs-compare:not(:empty)~.vs-dock,.vs-pending:not([hidden])~.vs-stage-status{display:none}
+.vs-stage .vs-compare:not(:empty){bottom:calc(4px + var(--vg-safe,0px));padding-inline:4px;background:#292c34ed;font-size:13px}
+.vs-stage .vs-compare .vs-btn{color:#fff;min-height:44px;min-width:44px;padding-inline:10px;border-radius:22px}
+.vs-stage .vs-compare .vs-btn:hover{color:#fff;background:#ffffff1f}
+.vs-stage .vs-compare .vs-btn[data-keep]{color:#16171b;background:#fff;min-height:36px;font-weight:600}
+.vs-stage .vs-dock button:hover{color:#fff;background:#ffffff1f;border-radius:22px}
 .vs-hint:not(:empty){top:auto;bottom:92px}
 .vs-stage .vs-dock{bottom:calc(8px + var(--vg-safe,0px));background:rgba(40,42,49,.8);box-shadow:inset 0 1px #ffffff20,0 4px 18px #0003}
 .vs-expanded{position:fixed;inset:0;z-index:80}
@@ -161,12 +168,13 @@ body{margin:0;background:var(--vs-bg);color:var(--vs-text);font:14px var(--vs-fo
   .vs-meta{display:none}
 }
 @media(max-width:700px){
-  .vs-workspace[data-home=false]{display:flex;flex-direction:column}
-  .vs-chat,.vs-stage{flex:1}
+  /* A hidden iframe must keep its viewport while the game initializes behind Chat. */
+  .vs-workspace[data-home=false]{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+  .vs-workspace[data-home=false] :is(.vs-chat,.vs-stage){grid-area:1/1}
   .vs-tabs{display:flex;justify-content:center;gap:4px;height:44px;flex:none;order:-1}
   .vs-tabs .vs-btn{font-size:13px;padding:7px 13px}
   .vs-actions .vs-history-btn{display:none}
-  .vs-shell[data-tab=chat] .vs-stage,.vs-shell[data-tab=play] .vs-chat{display:none}
+  .vs-shell[data-tab=chat] .vs-stage,.vs-shell[data-tab=play] .vs-chat{visibility:hidden;pointer-events:none}
   .vs-workspace[data-home=true] .vs-chat{padding:52px 18px 36px}
   .vs-workspace h1{font-size:clamp(23px,6.6vw,30px);margin-bottom:24px}
   .vs-workspace[data-home=true] .vs-composer{padding:14px}

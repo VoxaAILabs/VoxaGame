@@ -119,8 +119,9 @@ export interface AuthorControl {
 }
 export type ComposeContext = (input: {
   brief: string; edit: string | null; engine: SourceManifest["engine"]; locks: string[];
+  skeleton?: string; mediaLicense?: string;
   mediaPolicy: AuthorPolicy["media"]; phase: "create" | "edit" | "repair"; capabilities: Provider[];
-}) => { system: string; context?: unknown; policyDigest: string };
+}) => { system: string; context?: unknown; includesBrief?: boolean; policyDigest: string; availableMedia?: readonly string[] };
 
 export interface AuthorRuntime {
   composeContext?: ComposeContext;

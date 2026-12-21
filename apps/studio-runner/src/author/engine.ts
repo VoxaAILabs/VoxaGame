@@ -210,11 +210,21 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     }
   };
   const baseFiles = new Map(lease.source.files.map(file => [file.path, file.digest]));
+  const compose = () => (runtime.composeContext ?? defaultComposeContext)({
+    brief: start.prompt, edit: edit?.prompt ?? null, engine: checkpoint.manifest.engine,
+    ...(start.kind === "template" ? { skeleton: start.templateId } : {}),
+    ...(policy.mediaLicense ? { mediaLicense: policy.mediaLicense } : {}),
+    locks: start.constraints, mediaPolicy: policy.allowExternalAssets ? policy.media : {},
+    phase: checkpoint.repairCycles ? "repair" : edit ? "edit" : "create", capabilities: policy.permittedProviders,
+  });
   const prompt = (): TextInput => {
     // Keep the original brief before the observations in canonical key order.
     // Otherwise a stateless model can mistake the brief for a new instruction
     // to repeat its first steps on every turn.
-    const brief = { start, edit: edit ?? null, decisions: checkpoint.decisions };
+    const composed = compose();
+    // Never restore host paths via a duplicate raw copy of the portable brief.
+    const brief = composed.includesBrief ? { decisions: checkpoint.decisions } :
+      { start, edit: edit ?? null, decisions: checkpoint.decisions };
     const changedFiles = checkpoint.manifest.files.filter(f => baseFiles.get(f.path) !== f.digest).slice(0, 64).map(f => f.path);
     const inspecting = checkpoint.history.length >= 12 && checkpoint.history.slice(-12).every(item => isRead(item.tool));
     const task = checkpoint.repeatedReads
@@ -224,11 +234,6 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         : checkpoint.history.length
           ? "Continue from the latest results above. Implement the next change or request a playtest when ready."
           : "Begin the requested game.";
-    const composed = (runtime.composeContext ?? defaultComposeContext)({
-      brief: start.prompt, edit: edit?.prompt ?? null, engine: checkpoint.manifest.engine,
-      locks: start.constraints, mediaPolicy: checkpoint.repairCycles ? {} : policy.media,
-      phase: checkpoint.repairCycles ? "repair" : edit ? "edit" : "create", capabilities: policy.permittedProviders,
-    });
     const policyDigest = PlayDigestSchema.parse(composed.policyDigest);
     if (!composed.system.trim() || (checkpoint.policyDigest && checkpoint.policyDigest !== policyDigest))
       throw Error("OPERATION_CONFLICT");
@@ -250,7 +255,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         "VoxaPlayClientRuntime.notifyStarted(roundId?: string) and notifyGameOver(roundId?: string) take only an optional string. Omit it for the current round.",
         "Use ctx.isMuted() for scene audio and play.audio.muted for VoxaPlayClientRuntime.",
       ] } : {}),
-      availableMedia: policy.allowExternalAssets && !checkpoint.repairCycles ? Object.keys(policy.media) : [],
+      availableMedia: policy.allowExternalAssets && !checkpoint.repairCycles ? composed.availableMedia ?? Object.keys(policy.media) : [],
       tuningFiles: policy.source.tuningFiles,
     }) }).input;
   };
@@ -390,6 +395,8 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
           break;
         }
         if (tool.name === "request_media") {
+          if (!policy.allowExternalAssets || !policy.media[tool.media.kind] ||
+              compose().availableMedia?.includes(tool.media.kind) === false) throw Error("ROUTE_UNAVAILABLE");
           const deferMedia = async (reason: string) => {
             checkpoint.deferredMedia = (checkpoint.deferredMedia ?? 0) + 1;
             if (checkpoint.deferredMedia > 2) throw Error("MODEL_NO_PROGRESS");

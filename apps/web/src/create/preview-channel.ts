@@ -84,7 +84,8 @@ export function attachPreviewChannel({iframe, grant, onFault, onReady, signal}: 
   const foreground = () => !window.document?.hidden && (window.document?.hasFocus?.() ?? true);
 
   const queue = DeviceDiagnosticController.frameQueue({...session.identity, projectId, jobId, revision}, {
-    active: () => active() && foreground() && ready,
+    active: () => active() && foreground() && ready &&
+      (iframe.checkVisibility?.({visibilityProperty: true}) ?? true),
     async encode({width, height}, pixels, signal) {
       signal.throwIfAborted();
       const canvas = document.createElement("canvas");
