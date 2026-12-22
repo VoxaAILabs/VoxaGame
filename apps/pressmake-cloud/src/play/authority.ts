@@ -86,20 +86,41 @@ export async function verifyCursor(ctx: FeatureRequest, token: string,
 }
 
 export async function issueTicket(secret: string, sessionHash: string, batchId: string,
-  card: Presentation, device: Device, manifestDigest: string, issued: number, v2 = false): Promise<string> {
-  const signature = await sign(secret, v2 ? "signed_autoplay/v2" : "impression", [sessionHash, batchId, card.candidateId,
+  card: Presentation, device: Device, manifestDigest: string, issued: number, v2 = false, recycled = false): Promise<string> {
+  const domain = v2
+    ? (recycled ? "signed_autoplay/v2/recycled" : "signed_autoplay/v2")
+    : (recycled ? "impression/recycled" : "impression");
+  const prefix = v2
+    ? (recycled ? "v2r." : "v2.")
+    : (recycled ? "r1." : "");
+  const signature = await sign(secret, domain, [sessionHash, batchId, card.candidateId,
     card.projectIdentity, card.releaseId, device, manifestDigest, issued]);
-  return (v2 ? "v2." : "") + [issued, device, manifestDigest, signature].join(".");
+  return prefix + [issued, device, manifestDigest, signature].join(".");
 }
 
 export async function validateTicket(secret: string, sessionHash: string, batchId: string,
   observation: Presentation & { ticket: string }, now: number) {
-  const v2 = observation.ticket.startsWith("v2.");
-  const [time, device, digest] = observation.ticket.slice(v2 ? 3 : 0).split(".");
+  let v2 = false;
+  let recycled = false;
+  let body = observation.ticket;
+  if (body.startsWith("v2r.")) {
+    v2 = true;
+    recycled = true;
+    body = body.slice(4);
+  } else if (body.startsWith("v2.")) {
+    v2 = true;
+    body = body.slice(3);
+  } else if (body.startsWith("r1.")) {
+    recycled = true;
+    body = body.slice(3);
+  }
+  const [time, device, digest] = body.split(".");
   const profile = PlayDeviceProfileSchema.safeParse(device);
   const issued = Number(time);
   if (!profile.success || !digest || !/^[a-f0-9]{64}$/.test(digest) ||
     !Number.isSafeInteger(issued) || issued > now || now - issued >= TICKET_MS) return null;
-  const expected = await issueTicket(secret, sessionHash, batchId, observation, profile.data, digest, issued, v2);
-  return timingSafeEqualText(expected, observation.ticket) ? { issued, device: profile.data, digest } : null;
+  const expected = await issueTicket(secret, sessionHash, batchId, observation, profile.data, digest, issued, v2, recycled);
+  return timingSafeEqualText(expected, observation.ticket)
+    ? { issued, device: profile.data, digest, v2, recycled }
+    : null;
 }

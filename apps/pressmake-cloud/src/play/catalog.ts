@@ -148,6 +148,7 @@ interface Row {
   proof_signature: string;
   grant_claims: string | null;
   grant_signature: string;
+  last_seq?: number | null;
 }
 
 export interface Candidate {
@@ -157,6 +158,7 @@ export interface Candidate {
   title: string;
   projectIdentity: string;
   coverBytes: number;
+  lastSeq: number;
 }
 
 // declarations_json holds the complete detached public PlayManifest. Hash
@@ -210,7 +212,7 @@ async function candidate(ctx: Catalog, row: Row): Promise<Candidate | null> {
   if (row.device_profile === "desktop_pointer" && !raw.inputCapabilities.some(group =>
     group.devices.every(device => ["keyboard", "pointer", "relative_pointer"].includes(device)))) return null;
   return { authorId: row.author_id, manifest, profile: profile.data, title: row.title, projectIdentity: projectId ?? raw.releaseId,
-    coverBytes: row.cover_bytes };
+    coverBytes: row.cover_bytes, lastSeq: typeof row.last_seq === "number" && row.last_seq > 0 ? row.last_seq : 0 };
 }
 
 export const FILE_GRAPH = `r.file_count=json_array_length(f.declarations_json,'$.files')
@@ -226,7 +228,40 @@ export const FILE_GRAPH = `r.file_count=json_array_length(f.declarations_json,'$
 
 export const candidateKey = (releaseId: string, device: Device) => device + ":" + releaseId;
 
-export async function eligible(ctx: Catalog, device: Device, ids: string[], sessionHash: string | null = null) {
+// Recycled pagination keeps the immutable slate order fixed across cursor pages,
+// only rotating an explicit afterProject stably to the tail so mid-pass observations
+// can never shift indices, duplicate cards, or drop entries between pages.
+export async function orderSlateForRecycle(
+  ctx: Catalog,
+  ids: string[],
+  afterProject: string | null = null,
+): Promise<string[]> {
+  if (!afterProject || ids.length <= 1) return ids;
+  const rows = await ctx.repository.prepare(`
+    SELECT f.release_id, COALESCE(p.project_id, r.release_id) AS project_identity
+    FROM play_profiles f
+    JOIN releases r ON r.release_id=f.release_id
+    LEFT JOIN projects p ON p.author_id=r.author_id AND p.project_key=r.project_key
+    WHERE f.release_id IN (SELECT value FROM json_each(?1))`)
+    .bind(JSON.stringify(ids))
+    .all<{ release_id: string; project_identity: string }>();
+  const projectByRelease = new Map(rows.results.map(row => [row.release_id, row.project_identity]));
+  const head: string[] = [];
+  const tail: string[] = [];
+  for (const id of ids) {
+    if (projectByRelease.get(id) === afterProject) tail.push(id);
+    else head.push(id);
+  }
+  return tail.length ? [...head, ...tail] : ids;
+}
+
+export async function eligible(
+  ctx: Catalog,
+  device: Device,
+  ids: string[],
+  sessionHash: string | null = null,
+  includeSeen = false,
+) {
   const rows = await ctx.repository.prepare(`
     SELECT r.author_id,d.trust_digest,f.release_id, f.artifact_digest, f.manifest_digest, f.declarations_json, f.viewport_mode,
       f.input_capabilities_json, f.graphics_json, d.device_profile, f.transfer_tier, d.eligibility, d.sort_key,
@@ -238,12 +273,16 @@ export async function eligible(ctx: Catalog, device: Device, ids: string[], sess
       json_object('checkId',c.check_id,'buildId',c.build_id,'artifactDigest',c.artifact_digest,
         'purpose',c.purpose,'deviceProfile',c.device_profile,'policyVersion',c.policy_version,
         'checkerId',c.checker_id,'authority',c.authority,'challengeDigest',c.challenge_digest,
-        'receiptDigest',c.receipt_digest,'checkedAt',c.checked_at,'expiresAt',c.expires_at,'result',c.result) AS receipt
+        'receiptDigest',c.receipt_digest,'checkedAt',c.checked_at,'expiresAt',c.expires_at,'result',c.result) AS receipt,
+      CASE WHEN ?8=1 AND ?7 IS NOT NULL THEN (
+        SELECT v.last_seq FROM play_sessions v WHERE v.session_hash=?7
+          AND v.project_identity=COALESCE(p.project_id,r.release_id) AND v.expires_at>?1
+      ) END AS last_seq
     ${FROM_ELIGIBLE}
       AND f.release_id IN (SELECT value FROM json_each(?6))
-      AND NOT EXISTS (SELECT 1 FROM play_sessions v WHERE v.session_hash=?7
-        AND v.project_identity=COALESCE(p.project_id,r.release_id) AND v.expires_at>?1)
-      AND ${FILE_GRAPH}`).bind(...await bindings(ctx, device), JSON.stringify(ids), sessionHash).all<Row>();
+      AND (?8=1 OR NOT EXISTS (SELECT 1 FROM play_sessions v WHERE v.session_hash=?7
+        AND v.project_identity=COALESCE(p.project_id,r.release_id) AND v.expires_at>?1))
+      AND ${FILE_GRAPH}`).bind(...await bindings(ctx, device), JSON.stringify(ids), sessionHash, includeSeen ? 1 : 0).all<Row>();
   const result = new Map<string, Candidate>();
   for (const row of rows.results) {
     const item = await candidate(ctx, row);

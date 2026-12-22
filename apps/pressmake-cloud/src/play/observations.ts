@@ -77,6 +77,7 @@ export async function observations(ctx: PlayRequest) {
   const sessionHash = await sha256Hex(JSON.stringify([viewer.sessionHash, device]));
   const candidates = await eligible(ctx, device, [...new Set(samples.map(item => item.releaseId))]);
   const pending = new Map<string, Observation>();
+  const pendingTickets = new Map<string, NonNullable<Awaited<ReturnType<typeof validateTicket>>>>();
   for (const [index, item] of samples.entries()) {
     const ticket = tickets[index]!;
     const candidate = candidates.get(candidateKey(item.releaseId, ticket.device));
@@ -88,6 +89,7 @@ export async function observations(ctx: PlayRequest) {
     const previous = pending.get(item.projectIdentity);
     if (previous && previous.seq >= item.seq) continue;
     const activeMs = Math.max(previous?.activeMs ?? 0, Math.min(item.activeMs, now.getTime() - ticket.issued));
+    pendingTickets.set(item.projectIdentity, ticket);
     pending.set(item.projectIdentity, {
       ...item, activeMs,
       replayCount: Math.max(previous?.replayCount ?? 0, Math.min(item.replayCount, Math.floor(activeMs / VALID_PLAY_MS))),
@@ -128,9 +130,10 @@ export async function observations(ctx: PlayRequest) {
     updates.push(writes.length);
     writes.push(db.prepare(UPSERT).bind(iso, expires, sessionHash, projectIdentity, releaseId,
       seq, activeMs, replayCount, Number(completed), current));
-    if (trial && item.ticket.startsWith("v2.") &&
+    const ticket = pendingTickets.get(projectIdentity)!;
+    if (trial && ticket.v2 && !ticket.recycled &&
         candidates.get(candidateKey(releaseId,device))?.authorId !== userId) {
-      writes.push(credit(ctx,trial,projectIdentity,Number(item.ticket.split(".")[1])));
+      writes.push(credit(ctx,trial,projectIdentity,ticket.issued));
     }
   }
   const results = await db.batch(writes);

@@ -7,6 +7,7 @@ import type {
   PlayFeedCard,
   PlayFeedClient,
   PlayObservationItem,
+  PlayStateStorage,
 } from "./types.js";
 
 export const DEFAULT_SEEN_DWELL_MS = 600;
@@ -15,8 +16,10 @@ export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 const MAX_OBSERVATIONS_PER_BATCH = 64;
 const MAX_RETRY_QUEUE_SIZE = 8;
 const MAX_RETRY_ATTEMPTS = 3;
+const MAX_PERSISTED_SEQ_ENTRIES = 512;
 
 interface CandidateRecord {
+  readonly batchId: string | null;
   readonly candidateId: string;
   readonly releaseId: string;
   readonly projectIdentity: string;
@@ -39,6 +42,8 @@ export interface PlayTelemetryTrackerOptions {
   readonly sessionId: string;
   readonly client: PlayFeedClient;
   readonly clock: PlayClock;
+  readonly storage?: PlayStateStorage;
+  readonly seqStorageKey?: string;
   readonly seenDwellMs?: number;
   readonly periodicFlushMs?: number;
   readonly idleTimeoutMs?: number;
@@ -59,11 +64,14 @@ export class PlayTelemetryTracker {
   private readonly sessionId: string;
   private readonly client: PlayFeedClient;
   private readonly clock: PlayClock;
+  private readonly storage: PlayStateStorage | undefined;
+  private readonly seqStorageKey: string | undefined;
   private readonly seenDwellMs: number;
   private readonly idleTimeoutMs: number;
 
   private readonly queuedProjects = new Set<string>();
   private readonly seenProjects = new Set<string>();
+  private readonly lastSeqByProject = new Map<string, number>();
   private readonly records = new Map<string, CandidateRecord>();
   private readonly retryQueue: QueuedBatch[] = [];
 
@@ -86,8 +94,11 @@ export class PlayTelemetryTracker {
     this.sessionId = options.sessionId;
     this.client = options.client;
     this.clock = options.clock;
+    this.storage = options.storage;
+    this.seqStorageKey = options.seqStorageKey;
     this.seenDwellMs = Math.max(0, options.seenDwellMs ?? DEFAULT_SEEN_DWELL_MS);
     this.idleTimeoutMs = Math.max(1_000, options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS);
+    this.loadPersistedSeqs();
 
     const periodicMs = options.periodicFlushMs ?? DEFAULT_PERIODIC_FLUSH_MS;
     if (periodicMs > 0) {
@@ -103,6 +114,17 @@ export class PlayTelemetryTracker {
     this.currentBatchId = batchId;
   }
 
+  /**
+   * Clears only the current pass's queued-project dedupe set and active candidate
+   * records. Preserves monotonic per-project sequence counters and already-sealed
+   * retry batches across recycled/refreshed passes.
+   */
+  resetForFeedPass(): void {
+    this.leaveCard();
+    this.queuedProjects.clear();
+    this.records.clear();
+  }
+
   hydrateSeenProjects(projectIds: readonly string[]): void {
     for (const id of projectIds) {
       this.seenProjects.add(id);
@@ -113,10 +135,10 @@ export class PlayTelemetryTracker {
    * Registers cards into the queued dedupe set. Prefetching or queueing a card NEVER
    * marks it as seen or counts as a view.
    */
-  registerQueuedCards(cards: readonly PlayFeedCard[]): void {
+  registerQueuedCards(cards: readonly PlayFeedCard[], batchId: string | null = this.currentBatchId): void {
     for (const card of cards) {
       this.queuedProjects.add(card.projectIdentity);
-      this.ensureRecord(card);
+      this.ensureRecord(card, batchId);
     }
   }
 
@@ -261,31 +283,19 @@ export class PlayTelemetryTracker {
     record.dirty = true;
   }
 
-  async flush(
-    batchId: string | null = this.currentBatchId,
-    options: { readonly keepalive?: boolean } = {},
-  ): Promise<boolean> {
-    if (!batchId) return true;
-    this.currentBatchId = batchId;
+  /**
+   * Synchronously snapshots all dirty observations into immutable PlayObservationBatch
+   * payloads bound to each record's batchId with strictly monotonic per-project seq.
+   * Callers can safely swap passes and trigger flush() asynchronously without blocking UI.
+   */
+  sealPendingBatches(fallbackBatchId: string | null = this.currentBatchId): void {
+    if (fallbackBatchId) {
+      this.currentBatchId = fallbackBatchId;
+    }
     this.commitRunningPlaySlice();
 
-    // First drain any previously failed batches in FIFO order.
-    let allSucceeded = true;
-    if (this.retryQueue.length > 0) {
-      const pending = this.retryQueue.splice(0, this.retryQueue.length);
-      for (const entry of pending) {
-        const ok = await this.sendBatch(entry.batch, options.keepalive);
-        if (!ok) {
-          allSucceeded = false;
-          entry.attempts += 1;
-          if (entry.attempts < MAX_RETRY_ATTEMPTS) {
-            this.enqueueRetry(entry);
-          }
-        }
-      }
-    }
-
-    const dirtyItems: PlayObservationItem[] = [];
+    const byBatch = new Map<string, PlayObservationItem[]>();
+    let persistedSeqDirty = false;
     for (const record of this.records.values()) {
       if (!record.dirty) continue;
       // Never emit an unseen, zero-activity prefetched card without a fault signal.
@@ -293,14 +303,27 @@ export class PlayTelemetryTracker {
         record.dirty = false;
         continue;
       }
-      record.lastEmittedSeq += 1;
+      const batchId = record.batchId ?? fallbackBatchId ?? this.currentBatchId;
+      if (!batchId) continue;
+
+      const nextSeq =
+        Math.max(record.lastEmittedSeq, this.lastSeqByProject.get(record.projectIdentity) ?? 0) + 1;
+      record.lastEmittedSeq = nextSeq;
+      this.lastSeqByProject.set(record.projectIdentity, nextSeq);
+      persistedSeqDirty = true;
       record.dirty = false;
-      dirtyItems.push({
+
+      let list = byBatch.get(batchId);
+      if (!list) {
+        list = [];
+        byBatch.set(batchId, list);
+      }
+      list.push({
         candidateId: record.candidateId,
         releaseId: record.releaseId,
         projectIdentity: record.projectIdentity,
         ticket: record.ticket,
-        seq: record.lastEmittedSeq,
+        seq: nextSeq,
         seen: record.seen,
         activeMs: record.activeMs,
         replayCount: record.replayCount,
@@ -309,24 +332,44 @@ export class PlayTelemetryTracker {
       });
     }
 
-    if (dirtyItems.length === 0) {
-      return allSucceeded;
+    if (persistedSeqDirty) {
+      this.savePersistedSeqs();
     }
 
-    for (let offset = 0; offset < dirtyItems.length; offset += MAX_OBSERVATIONS_PER_BATCH) {
-      const chunk = dirtyItems.slice(offset, offset + MAX_OBSERVATIONS_PER_BATCH);
-      const batch = PlayObservationBatchSchema.parse({
-        batchId,
-        sessionId: this.sessionId,
-        observations: chunk,
-      });
-      const ok = await this.sendBatch(batch, options.keepalive);
-      if (!ok) {
-        allSucceeded = false;
-        this.enqueueRetry({ batch, attempts: 1 });
+    for (const [batchId, items] of byBatch.entries()) {
+      for (let offset = 0; offset < items.length; offset += MAX_OBSERVATIONS_PER_BATCH) {
+        const chunk = items.slice(offset, offset + MAX_OBSERVATIONS_PER_BATCH);
+        const batch = PlayObservationBatchSchema.parse({
+          batchId,
+          sessionId: this.sessionId,
+          observations: chunk,
+        });
+        this.enqueueRetry({ batch, attempts: 0 });
       }
     }
+  }
 
+  async flush(
+    batchId: string | null = this.currentBatchId,
+    options: { readonly keepalive?: boolean } = {},
+  ): Promise<boolean> {
+    this.sealPendingBatches(batchId);
+    if (this.retryQueue.length === 0) {
+      return true;
+    }
+
+    let allSucceeded = true;
+    const pending = this.retryQueue.splice(0, this.retryQueue.length);
+    for (const entry of pending) {
+      const ok = await this.sendBatch(entry.batch, options.keepalive);
+      if (!ok) {
+        allSucceeded = false;
+        entry.attempts += 1;
+        if (entry.attempts < MAX_RETRY_ATTEMPTS) {
+          this.enqueueRetry(entry);
+        }
+      }
+    }
     return allSucceeded;
   }
 
@@ -349,15 +392,25 @@ export class PlayTelemetryTracker {
     }
   }
 
-  private ensureRecord(card: PlayFeedCard): CandidateRecord {
+  private ensureRecord(card: PlayFeedCard, batchId: string | null = this.currentBatchId): CandidateRecord {
+    const serverFloor = card.seqFloor ?? 0;
+    if (serverFloor > (this.lastSeqByProject.get(card.projectIdentity) ?? 0)) {
+      this.lastSeqByProject.set(card.projectIdentity, serverFloor);
+    }
     const existing = this.records.get(card.candidateId);
-    if (existing) return existing;
+    if (existing) {
+      if (serverFloor > existing.lastEmittedSeq) {
+        existing.lastEmittedSeq = serverFloor;
+      }
+      return existing;
+    }
     const created: CandidateRecord = {
+      batchId,
       candidateId: card.candidateId,
       releaseId: card.releaseId,
       projectIdentity: card.projectIdentity,
       ticket: card.ticket,
-      lastEmittedSeq: 0,
+      lastEmittedSeq: this.lastSeqByProject.get(card.projectIdentity) ?? 0,
       seen: false,
       activeMs: 0,
       replayCount: 0,
@@ -366,6 +419,36 @@ export class PlayTelemetryTracker {
     };
     this.records.set(card.candidateId, created);
     return created;
+  }
+
+  private loadPersistedSeqs(): void {
+    if (!this.storage || !this.seqStorageKey) return;
+    try {
+      const raw = this.storage.getItem(this.seqStorageKey);
+      if (!raw) return;
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      let count = 0;
+      for (const [projectId, seq] of Object.entries(parsed as Record<string, unknown>)) {
+        if (count >= MAX_PERSISTED_SEQ_ENTRIES) break;
+        if (typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0) {
+          this.lastSeqByProject.set(projectId, seq);
+          count += 1;
+        }
+      }
+    } catch {
+      // Ignore malformed storage entries.
+    }
+  }
+
+  private savePersistedSeqs(): void {
+    if (!this.storage || !this.seqStorageKey) return;
+    try {
+      const entries = [...this.lastSeqByProject.entries()].slice(-MAX_PERSISTED_SEQ_ENTRIES);
+      this.storage.setItem(this.seqStorageKey, JSON.stringify(Object.fromEntries(entries)));
+    } catch {
+      // Best-effort persistence only.
+    }
   }
 
   private markRecordSeen(record: CandidateRecord): void {

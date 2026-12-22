@@ -186,3 +186,99 @@ it("rejects a rate-limited launch before static proof or object reads",async()=>
   expect(sql.mock.calls.some(([q])=>q.includes("ugc_live_publications"))).toBe(false);
   expect(reads).not.toHaveBeenCalled();
 });
+
+it("never allocates trial poster impressions on recycled includeSeen=1 feed requests", async () => {
+  await publish(1);
+  await seed(h, 2, { device: "desktop_pointer", manifest: {
+    inputCapabilities: [{ devices: ["keyboard" as const, "pointer" as const], touchPoints: 0, gestures: [] }],
+  } });
+  const db = h.db.sqlite;
+  db.exec("INSERT INTO users(id,handle,display_name,created_at,updated_at) VALUES('player9','player9','Player 9','now','now')");
+  db.prepare(`INSERT INTO sessions(token_hash,user_id,session_type,expires_at,created_at,last_seen_at)
+    VALUES (?,'player9','web','2099-01-01T00:00:00Z','now','now')`).run(await sha256Hex("web9"));
+  const config = resolveCloudConfig(h.env);
+  const viewerHash = await hashWithPepper(config.hashPepper, "trial_viewer", "player9");
+  for (let i = 0; i < 10; i += 1) {
+    db.prepare("INSERT OR IGNORE INTO trial_credits VALUES(?,?,?,0)")
+      .run(viewerHash, "credit_proj_" + i, h.clock.now().toISOString());
+  }
+  const headers = { cookie: "__Host-pm_play=recycled_sess; __Host-pm_session=web9" };
+  const res = await h.fetch(api + "/feed?profile=desktop_pointer&v=2&includeSeen=1", { headers });
+  expect(res.status).toBe(200);
+  const { data } = await res.json() as { data: PlayFeedPage };
+  expect(data.cards.length).toBeGreaterThan(0);
+  expect(data.cards.every(c => c.kind === "signed_autoplay")).toBe(true);
+  expect(db.prepare("SELECT count(*) AS n FROM trial_allocations").get()).toEqual({ n: 0 });
+  expect(db.prepare("SELECT count(*) AS n FROM trial_slots").get()).toEqual({ n: 0 });
+});
+
+it("awards zero trial-spacing credits from recycled v2 observations and rejects downgraded tickets", async () => {
+  const desktopManifest = {
+    inputCapabilities: [{ devices: ["keyboard" as const, "pointer" as const], touchPoints: 0, gestures: [] }],
+  };
+  await publish(1);
+  for (let i = 2; i <= 10; i += 1) {
+    await seed(h, i, { device: "desktop_pointer", manifest: desktopManifest });
+  }
+  const db = h.db.sqlite;
+  db.exec("INSERT INTO users(id,handle,display_name,created_at,updated_at) VALUES('player10','player10','Player 10','now','now')");
+  db.prepare(`INSERT INTO sessions(token_hash,user_id,session_type,expires_at,created_at,last_seen_at)
+    VALUES (?,'player10','web','2099-01-01T00:00:00Z','now','now')`).run(await sha256Hex("web10"));
+  const headers = {
+    origin: portal,
+    cookie: "__Host-pm_play=recycled_credits; __Host-pm_session=web10",
+    "content-type": "application/json",
+  };
+
+  // Mark all 9 games seen under v1 (0 trial credits).
+  const v1Res = await h.fetch(api + "/feed?profile=desktop_pointer&limit=9", { headers });
+  const v1Page = (await v1Res.json() as { data: PlayFeedPage }).data;
+  expect(v1Page.cards).toHaveLength(9);
+  const v1Obs = v1Page.cards.map(({ candidateId, ticket, projectIdentity, releaseId }) => ({
+    candidateId, ticket, projectIdentity, releaseId, seq: 1, seen: true, activeMs: 0, replayCount: 0, completed: false,
+  }));
+  expect((await h.fetch(api + "/observations", {
+    headers, method: "POST", body: JSON.stringify({ batchId: v1Page.batchId, sessionId: "recycled_credits", observations: v1Obs }),
+  })).status).toBe(200);
+  expect(db.prepare("SELECT count(*) AS n FROM trial_credits").get()).toEqual({ n: 0 });
+
+  // Replay all 9 games via v=2&includeSeen=1: tickets are cryptographically marked "v2r.".
+  const recycledRes = await h.fetch(api + "/feed?profile=desktop_pointer&v=2&includeSeen=1&limit=9", { headers });
+  const recycledPage = (await recycledRes.json() as { data: PlayFeedPage }).data;
+  expect(recycledPage.cards).toHaveLength(9);
+  expect(recycledPage.cards.every(c => c.ticket.startsWith("v2r."))).toBe(true);
+
+  // Attempting to strip the recycled domain marker ("v2r." -> "v2.") MUST fail HMAC verification with 403.
+  const tamperedTicket = "v2." + recycledPage.cards[0]!.ticket.slice(4);
+  expect((await h.fetch(api + "/observations", {
+    headers, method: "POST",
+    body: JSON.stringify({
+      batchId: recycledPage.batchId,
+      sessionId: "recycled_credits",
+      observations: [{
+        candidateId: recycledPage.cards[0]!.candidateId,
+        releaseId: recycledPage.cards[0]!.releaseId,
+        projectIdentity: recycledPage.cards[0]!.projectIdentity,
+        ticket: tamperedTicket,
+        seq: 2, seen: true, activeMs: 0, replayCount: 0, completed: false,
+      }],
+    }),
+  })).status).toBe(403);
+
+  // Valid recycled v2 observations (seq=2) are accepted by play_sessions but award ZERO trial_credits!
+  const recycledObs = recycledPage.cards.map(({ candidateId, ticket, projectIdentity, releaseId }) => ({
+    candidateId, ticket, projectIdentity, releaseId, seq: 2, seen: true, activeMs: 0, replayCount: 0, completed: false,
+  }));
+  expect(await (await h.fetch(api + "/observations", {
+    headers, method: "POST",
+    body: JSON.stringify({ batchId: recycledPage.batchId, sessionId: "recycled_credits", observations: recycledObs }),
+  })).json()).toMatchObject({ data: { accepted: 9, views: 0 } });
+  expect(db.prepare("SELECT count(*) AS n FROM trial_credits").get()).toEqual({ n: 0 });
+
+  // A subsequent normal v=2 feed request MUST NOT allocate any trial slot from recycled impressions.
+  await seed(h, 11, { device: "desktop_pointer", manifest: desktopManifest });
+  const nextNormal = await h.fetch(api + "/feed?profile=desktop_pointer&v=2", { headers });
+  expect(nextNormal.status).toBe(200);
+  expect(db.prepare("SELECT count(*) AS n FROM trial_slots").get()).toEqual({ n: 0 });
+  expect(db.prepare("SELECT count(*) AS n FROM trial_allocations").get()).toEqual({ n: 0 });
+});

@@ -61,7 +61,7 @@ export async function shell(ctx: PlayRequest) {
       border-radius:2rem;text-decoration:none}
   </style>${shellStylesheet}</head><body>${renderShell("play", locale)}
     <main id="app" data-anonymous="${result.anonymous?"1":"0"}" data-profile="${result.deviceProfile}" data-filters="${escape(result.filters)}" data-play="1" data-posters="${ctx.config.ugcTrialEnabled && ctx.config.ugcStaticEnabled ? 1 : 0}" data-sandbox="${escape(ctx.config.origins.sandboxHostPattern)}" data-session-id="${escape(headers["x-play-session-id"]!)}">${card}</main>
-    <script type="application/json" id="voxa-play-initial-feed" data-session-id="${escape(headers["x-play-session-id"]!)}" data-profile="${result.deviceProfile}" data-filters="${escape(result.filters)}">${JSON.stringify(page).replaceAll("<", "\\u003c")}</script>
+    <script type="application/json" id="voxa-play-initial-feed" data-session-id="${escape(headers["x-play-session-id"]!)}" data-profile="${result.deviceProfile}" data-filters="${escape(result.filters)}"${result.includeSeen ? ' data-include-seen="1"' : ""}>${JSON.stringify(page).replaceAll("<", "\\u003c")}</script>
     <script type="module" src="/studio-assets/main.js"></script></body></html>`, undefined, headers);
 }
 

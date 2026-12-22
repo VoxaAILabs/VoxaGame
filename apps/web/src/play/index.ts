@@ -10,7 +10,12 @@ import {
 } from "@pressmake/cloud-contract";
 import { PlayReleaseIdSchema } from "@pressmake/protocol/play";
 import { browserFilters, browserGraphics, readBrowserDeviceProfile, readBrowserNetworkHealth } from "./device-profile.js";
-import { INITIAL_FEED_SCRIPT_ID, createHttpPlayFeedClient, readInitialFeedFromDocument } from "./feed-client.js";
+import {
+  INITIAL_FEED_SCRIPT_ID,
+  createHttpPlayFeedClient,
+  fetchNonEmptyFeedPage,
+  readInitialFeedFromDocument,
+} from "./feed-client.js";
 import { PlayFeedController } from "./feed-controller.js";
 import { createBrowserIframeMountFactory, mountPlayHostDocument } from "./mount-host.js";
 import { createBrowserStorageAdapter, clearRecoveryCheckpoint, recoveryStorage, loadRecoveryCheckpoint } from "./persistence.js";
@@ -152,6 +157,7 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
   };
 
   let firstPage: PlayFeedPage | undefined = aligned ? initial : undefined;
+  let firstPageIncludeSeen = aligned && script?.dataset?.includeSeen === "1";
   const controller = new PlayFeedController({
     client,
     sessionId,
@@ -191,6 +197,7 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
     }
     filters = measure();
     firstPage = undefined;
+    firstPageIncludeSeen = false;
     void controller.updateDeviceProfile(profile);
   }});
   stageRef = view.stageElement;
@@ -198,6 +205,7 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
   if (measured !== filters) {
     filters = measured;
     firstPage = undefined;
+    firstPageIncludeSeen = false;
     if (script) clearRecoveryCheckpoint(checkpoint());
   }
   inert = root.dataset.anonymous === "1" && !loadRecoveryCheckpoint(checkpoint());
@@ -214,23 +222,47 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
     inert = false;
     return controller.start({
       ...(firstPage ? {page: firstPage} : {}),
+      ...(firstPageIncludeSeen ? { includeSeen: true } : {}),
       resumeFromStorage: true,
       ...(targetReleaseId ? { targetReleaseId } : {}),
     });
   };
-  // The inert SSR first card may be for another device. Resolve the measured
-  // viewport once, but never start a game or a dwell timer on an anonymous visit.
+  // The inert SSR first card may be for another device or an empty cursor window.
+  // Resolve through the unified page scanner, and NEVER mount a live iframe before interaction.
   if (inert) {
     try {
-      firstPage ??= await client.fetchFeed({ profile: deviceProfile, cursor: null, signal: lifetime.signal });
+      const resolved = await fetchNonEmptyFeedPage({
+        fetchPage: async (cursor, includeSeen, afterProject) => {
+          const fetched = await client.fetchFeed({
+            profile: deviceProfile,
+            cursor,
+            signal: lifetime.signal,
+            ...(includeSeen ? { includeSeen: true } : {}),
+            ...(includeSeen && afterProject ? { afterProject } : {}),
+          });
+          if (fetched.cards.some(card => card.deviceProfile !== deviceProfile)) {
+            throw new Error("Unexpected play device");
+          }
+          return fetched;
+        },
+        ...(firstPage ? { initialPage: firstPage } : {}),
+        startCursor: null,
+        includeSeen: firstPageIncludeSeen,
+        afterProject: null,
+        allowRecycleFallback: true,
+      });
       if (lifetime.signal.aborted) return 404;
+      firstPage = resolved.page;
+      firstPageIncludeSeen = resolved.includeSeen;
       if (firstPage.cards.some(card => card.deviceProfile !== deviceProfile)) return 503;
       const card = firstPage.cards.find((c) => c.releaseId === targetReleaseId) ?? firstPage.cards[0];
       if (card) {
+        const hasNextCard = firstPage.cards.indexOf(card) < firstPage.cards.length - 1 || !!firstPage.nextCursor;
+        const canRecycleMore = !firstPageIncludeSeen || firstPage.cards.length >= 2 || !!firstPage.nextCursor;
         view.showPoster(
           card,
           buildPortalCoverUrl(card.releaseId, card.poster, origins),
-          firstPage.cards.indexOf(card) < firstPage.cards.length - 1 || !!firstPage.nextCursor,
+          hasNextCard || canRecycleMore,
           async (action) => {
             if (!(await start()) || lifetime.signal.aborted) return;
             if (action === "next") {

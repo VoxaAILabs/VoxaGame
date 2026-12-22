@@ -88,6 +88,7 @@ const card = z.object({
     ...presentation, title: z.string().min(1).max(CLOUD_LIMITS.maxTitleLength),
     artifactDigest: digest, manifestDigest: digest, deviceProfile: PlayDeviceProfileSchema,
     poster: z.enum(["jpg", "webp", "png"]), remix,
+    seqFloor: count.positive().optional(),
 }).strict();
 export const PlayFeedPageSchema = z.object({
   version: z.literal(2).optional(), batchId: id, catalogRevision: count, nextCursor: PlayFeedCursorSchema.nullable(),
