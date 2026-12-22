@@ -1,4 +1,4 @@
-import { parseCreatePath, STUDIO_V2_ACCEPT } from "@pressmake/cloud-contract";
+import { officialCoverHashes, parseCreatePath, STUDIO_V2_ACCEPT } from "@pressmake/cloud-contract";
 
 type Locale = "zh-CN" | "en-US";
 function language(value?: string | null): Locale | undefined {
@@ -204,14 +204,5 @@ export const shellScript = `(()=>{
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
 })();`;
 
-// Pinned public artwork. template-covers.mjs verifies both indexes before export.
-export const coverHashes = new Set([
-  "a16f0cae6677e2133d19149d31534068da7ee531fb4c61088ab2c416c1e0eba0",
-  "8f8a4ee2249a379d77cdc70bec113990f247c42adce1f6e5c92c0405658ae8cc",
-  "d6c29f76bff50f7b125226648a157af8e53174b484910ac3df9b6e507369cf02",
-  "863a36f7f1a2a3c446fff67ae47aa7299a270295130252c75ffaa44d54377544",
-  "16884f58d913f262efa1eb03e05db83f39a40fca0ce39a0afe9e0f2383784760",
-  "1678efc965d6a380d975eb1afe018efde3c9e4f70331e0fa22f5add552757af7",
-  "71dc7b0a0445aa0e1a8f1b7b2b0132c8a86f80d88339f6bd49aca3248ed3262f",
-  "9d5fe44302ab56b2f7db530716781f299227ae3b3696a28e491eda72361c4be6",
-]);
+// Only content addresses verified by the offline cover sync are public.
+export const coverHashes = new Set<string>(Object.values(officialCoverHashes));

@@ -1,25 +1,11 @@
+import { KNOWN_TEMPLATE_COVER_FILES } from "@pressmake/protocol";
 import type { StudioTemplateCatalogItem } from "../types.js";
 
 /**
  * Canonical mapping from built-in template skeletonId to bundled 16:9 cover filename
  * under `./media/` (assembled by `apps/workbench/scripts/build.mjs`).
  */
-export const KNOWN_TEMPLATE_COVER_FILES: Readonly<Record<string, string>> = {
-  "harbor-post-pilot": "tpl-harbor-post-pilot.webp",
-  "pixel-dash": "tpl-pixel-dash.webp",
-  "gate-rush": "tpl-gate-rush.webp",
-  "reedlight-post": "tpl-reedlight-post.webp",
-  "alpine-drift": "tpl-alpine-drift.webp",
-  "unbound-nightline": "tpl-unbound-nightline.webp",
-  "runespire-vale": "tpl-runespire-vale.webp",
-  "brasswind-skyport": "tpl-brasswind-skyport.webp",
-  "atelier-chronometer": "tpl-atelier-chronometer.webp",
-  "breakwater-ops": "tpl-breakwater-ops.webp",
-  "open-world-racing": "tpl-open-world-racing.webp",
-  "lantern-hopper": "tpl-lantern-hopper.webp",
-  "puzzle-room-3d": "tpl-puzzle-room-3d.webp",
-  "forward-plus-3d": "tpl-forward-plus-3d.webp",
-};
+export { KNOWN_TEMPLATE_COVER_FILES };
 
 export const KNOWN_TEMPLATE_COVER_IMAGES: Readonly<Record<string, string>> = Object.freeze(
   Object.fromEntries(

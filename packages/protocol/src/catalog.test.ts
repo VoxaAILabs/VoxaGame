@@ -3,6 +3,8 @@ import {
   CANONICAL_TEMPLATE_CATALOG,
   STUDIO_ENGINE_CATALOG,
   WEB_FLAGSHIP_TEMPLATES,
+  OFFICIAL_WEB_TEMPLATES,
+  KNOWN_TEMPLATE_COVER_FILES,
   classifyPromptEngineAndDimension,
   findStudioTemplate,
   resolveArchetypeSkills,
@@ -352,7 +354,13 @@ describe("Unified 2D/3D engine routing — natural 3D genres/IPs vs explicit & c
 
 it("exposes eight distinct web flagships with Breakwater, Aegis of Glory, and Open-World Racing entries", () => {
   expect(new Set(WEB_FLAGSHIP_TEMPLATES).size).toBe(8);
-  for (const id of WEB_FLAGSHIP_TEMPLATES) expect(findStudioTemplate(id)?.skeletonId).toBe(id);
+  expect(new Set(OFFICIAL_WEB_TEMPLATES.map(t => t.featuredRank)).size).toBe(OFFICIAL_WEB_TEMPLATES.length);
+  for (const { templateId, engine, title } of OFFICIAL_WEB_TEMPLATES) {
+    expect(findStudioTemplate(templateId)).toMatchObject({
+      skeletonId: templateId, engineId: engine, name: templateId === "gate-rush" ? "Gatefront Legion" : title,
+    });
+    expect(KNOWN_TEMPLATE_COVER_FILES[templateId]).toBe(`tpl-${templateId}.webp`);
+  }
   expect(findStudioTemplate("breakwater-ops")).toMatchObject({
     aspect: "16:9", engineId: "three-3d", coverImage: "./media/tpl-breakwater-ops.webp",
   });

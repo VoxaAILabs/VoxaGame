@@ -4,29 +4,21 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Phaser2DEngineAdapter } from "@pressmake/engine-phaser-2d";
 import { Three3DEngineAdapter } from "@pressmake/engine-three-3d";
-import { canonicalJson } from "@pressmake/protocol";
+import { canonicalJson, OFFICIAL_WEB_TEMPLATES, type WebFlagshipId } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { SourceManifestSchema, type SourceManifest } from "@pressmake/cloud-contract";
 
+const flagships = Object.fromEntries(OFFICIAL_WEB_TEMPLATES.map(t => [t.templateId, t.engine])) as
+  Record<WebFlagshipId, typeof OFFICIAL_WEB_TEMPLATES[number]["engine"]>;
+
 export const catalog = {
-  "pixel-dash": "phaser-2d",
-  "gate-rush": "phaser-2d",
+  ...flagships,
   "blank-phaser-2d": "phaser-2d",
-  "brasswind-skyport": "three-3d",
-  "breakwater-ops": "three-3d",
-  "atelier-chronometer": "three-3d",
-  "reedlight-post": "three-3d",
-  "runespire-vale": "three-3d",
-  "open-world-racing": "three-3d",
   "blank-three-3d": "three-3d",
 } as const;
 
 export const templateVersion = (id: keyof typeof catalog) =>
-  id.startsWith("blank-")
-    ? "7a2fc94a"
-    : id === "breakwater-ops"
-      ? "wave-c2-v2"
-      : "wave-c2-v1";
+  id.startsWith("blank-") ? "7a2fc94a" : OFFICIAL_WEB_TEMPLATES.find(t => t.templateId === id)!.templateVersion;
 
 function usage(path: string): SourceManifest["files"][number]["usage"] {
   if (path === "studio.lock") return "lock";
