@@ -142,19 +142,55 @@ export async function capture(page: Page, child: Frame, input: ProbeInput) {
 export type Capture = Awaited<ReturnType<typeof capture>>;
 export type Step = { before: Capture; after: Capture; inputObserved: boolean; hitTarget: boolean };
 
-export function compare(step: Step, control: Step): InputEvidence {
-  const { pixels, channels } = step.after;
-  const reference = control.after.pixels;
-  requireProbe(reference.length === pixels.length && channels === control.after.channels, "CAPTURE_SIZE_MISMATCH");
-  let changedPixels = 0;
-  for (let i = 0; i < pixels.length; i += channels) {
-    if (Math.abs(pixels[i]! - reference[i]!) + Math.abs(pixels[i + 1]! - reference[i + 1]!)
-      + Math.abs(pixels[i + 2]! - reference[i + 2]!) > 32) changedPixels++;
+// Count by RGB pixel, ignoring alpha and low-bit raster noise. For input
+// evidence keep the stronger original contrast requirement as well.
+function difference(a: Capture, b: Capture, input = false) {
+  const { width, height } = a.viewport;
+  const { pixels, channels } = a;
+  const reference = b.pixels;
+  requireProbe(width === b.viewport.width && height === b.viewport.height
+    && channels === b.channels && reference.length === pixels.length
+    && pixels.length === width * height * channels, "CAPTURE_SIZE_MISMATCH");
+  if (a.digest === b.digest) return null;
+  // A small, solid HUD update can fit below the sparse-noise budget.
+  // Track consecutive rows with an eight-pixel horizontal run at each x.
+  const rows = new Uint16Array(width);
+  let run = 0, solidPatch = false;
+  let left = width, top = height, right = -1, bottom = -1, count = 0;
+  for (let i = 0, pixel = 0; i < pixels.length; i += channels, pixel++) {
+    const r = Math.abs(pixels[i]! - reference[i]!);
+    const g = Math.abs(pixels[i + 1]! - reference[i + 1]!);
+    const blue = Math.abs(pixels[i + 2]! - reference[i + 2]!);
+    const strong = r + g + blue > 32;
+    const x = pixel % width;
+    if (!input && !solidPatch) {
+      run = strong ? (x === 0 ? 1 : run + 1) : 0;
+      rows[x] = run >= 8 ? rows[x]! + 1 : 0;
+      solidPatch = rows[x]! >= 8;
+    }
+    if (input ? !strong : Math.max(r, g, blue) <= 4) continue;
+    const y = Math.floor(pixel / width);
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x);
+    bottom = Math.max(bottom, y);
+    count++;
   }
+  return count ? { left, top, right, bottom, count, solidPatch } : null;
+}
+
+export function diffBox(a: Capture, b: Capture) {
+  return difference(a, b);
+}
+
+export function compare(step: Step, control: Step): InputEvidence {
   return {
     before: step.before.digest, controlBefore: control.before.digest,
     after: step.after.digest, controlAfter: control.after.digest,
-    hitTarget: step.hitTarget, inputObserved: step.inputObserved, changedPixels,
+    hitTarget: step.hitTarget, inputObserved: step.inputObserved,
+    baselinePixels: diffBox(step.before, control.before)?.count ?? 0,
+    changedPixels: difference(step.after, control.after, true)?.count ?? 0,
+    motionPixels: difference(step.before, step.after, true)?.count ?? 0,
   };
 }
 
@@ -190,23 +226,6 @@ export async function setHidden(child: Frame, hidden: boolean) {
 }
 
 // Local diagnostics only. Never serialized into a checker output or receipt.
-export function diffBox(a: Capture, b: Capture) {
-  const { width, height } = a.viewport;
-  let left = width, top = height, right = -1, bottom = -1, count = 0;
-  for (let i=0; i<a.pixels.length; i++) {
-    if (a.pixels[i] === b.pixels[i]) continue;
-    const pixel = Math.floor(i / a.channels);
-    const x = pixel % width, y = Math.floor(pixel / width);
-    left = Math.min(left,x);
-    top = Math.min(top,y);
-    right = Math.max(right,x);
-    bottom = Math.max(bottom,y);
-    count++;
-    i += a.channels - i % a.channels - 1;
-  }
-  return count ? { left, top, right, bottom, count } : null;
-}
-
 export function describeFrame(child: Frame) {
   return child.evaluate(() => {
     const name = (el: Element) => el.tagName + "#" + el.id + "." + el.getAttribute("class");

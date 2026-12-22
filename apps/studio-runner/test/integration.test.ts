@@ -59,6 +59,8 @@ async function check(
     after: digest(1),
     controlAfter: digest(2),
     changedPixels: 100,
+    baselinePixels: 0,
+    motionPixels: 100,
   };
   const paused = { tick: 8, score: 0, dtMs: 16 };
   let result: AttestedOutput;
@@ -119,6 +121,8 @@ async function check(
                   resumed: { ...paused, tick: 12 },
                   pauseFrame: digest(4),
                   heldFrame: digest(4),
+                  pauseChangedPixels: 0,
+                  pauseSolidPatch: false,
                   disposed: true,
                 },
               },

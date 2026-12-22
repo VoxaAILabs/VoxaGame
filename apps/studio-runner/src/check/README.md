@@ -23,10 +23,11 @@ VOXA_CHECK_BROWSER_SMOKE=1 pnpm exec vitest run apps/studio-runner/test/check/br
 
 ## Reviewed feed plans
 
-Policy `v1` resolves the six active flagship plans by sealed artifact SHA-256 and device profile. The current Operation Breakwater source is `wave-c2-v2`. Legacy reviewed digests remain available for rechecks.
-A new artifact requires review of its controls and an updated digest in
-`packages/playtest/src/voxa-play/plans.ts`. Generic inputs remain available for
-supported capabilities. The checker never interprets manifest prose as code.
+Policy `v1` selects a plan by sealed artifact SHA-256 and device profile. Review the controls before refreshing pins with [the official template runbook](../../../../scripts/web-studio/official-templates.md). Generic inputs remain available for supported capabilities. The checker never interprets manifest prose as code.
+
+Keep three cold feed visits. The first withholds Start, the second starts but withholds the action, and the third delivers both inputs and runs the lifecycle. Boot alone takes one visit. Comparing unrelated visits after a different input history would hide no-op controls.
+
+The checker retains the raw frame digests. Baseline and pause comparisons skip pixels with no RGB channel change above four. The baseline must stay below 0.5% of the viewport. Both the treatment motion and its difference from the no-input control must exceed an RGB sum of 32 per counted pixel, beat baseline by at least 16 pixels and reach twice its size. Pause requires unchanged tick and score, fewer than 0.25% changed pixels and no solid 8 by 8 high-contrast patch. The latter catches small HUD updates. The attested evidence schema requires all measurements. Upgrade checker and runner together with a fresh toolchain pin.
 
 Use distinct challenges for boot on desktop and play on each of desktop and
 portrait. Pass `profile` alongside `purpose` to the Linux worker. Only a

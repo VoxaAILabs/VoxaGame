@@ -1,4 +1,8 @@
+import { LOCAL_HARBOR_POST_SKELETON_ID } from "./local-playable-pilots.js";
+import { OFFICIAL_WEB_TEMPLATES, templateCoverFile, type WebFlagshipId } from "./official-templates.js";
 import { resolveLookSpecForPrompt, type LookPresetId } from "./look-spec.js";
+
+export * from "./official-templates.js";
 
 export type StudioEngineId = "phaser-2d" | "three-3d" | "godot-4";
 
@@ -50,6 +54,16 @@ export interface CanonicalTemplateSpec {
   readonly minimumGodotVersion?: string;
 }
 
+function flagshipSpec(skeletonId: WebFlagshipId) {
+  const { engine, title } = OFFICIAL_WEB_TEMPLATES.find(t => t.templateId === skeletonId)!;
+  return {
+    skeletonId,
+    engineId: engine,
+    name: title,
+    ...(engine === "three-3d" ? { coverImage: "./media/" + templateCoverFile(skeletonId) } : {}),
+  };
+}
+
 /**
  * Single authoritative catalog consumed by BOTH Studio Host (`engine-catalog.ts`)
  * and Quiet Workbench (`template-catalog.ts`), plus the One-Sentence Prompt Router
@@ -57,10 +71,8 @@ export interface CanonicalTemplateSpec {
  */
 export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
   {
-    skeletonId: "pixel-dash",
-    engineId: "phaser-2d",
+    ...flagshipSpec("pixel-dash"),
     archetypeId: "platformer-3c-2d",
-    name: "Pixel Dash",
     nameZh: "像素跃迁",
     genre: "横版跳跃",
     genreEn: "Side-Scrolling Platformer",
@@ -87,8 +99,7 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     cameraStyle: "side-scrolling parallax",
   },
   {
-    skeletonId: "gate-rush",
-    engineId: "phaser-2d",
+    ...flagshipSpec("gate-rush"),
     archetypeId: "vertical-runner-9x16",
     name: "Gatefront Legion",
     nameZh: "星门战团",
@@ -117,10 +128,8 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     cameraStyle: "9:16 vertical runner",
   },
   {
-    skeletonId: "reedlight-post",
-    engineId: "three-3d",
+    ...flagshipSpec("reedlight-post"),
     archetypeId: "cozy-ferry-3d",
-    name: "Reedlight Post",
     nameZh: "苇灯邮航",
     genre: "3D 休闲摆渡",
     genreEn: "Cozy River Ferry",
@@ -128,7 +137,6 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     tagline: "划船接上八只水豚，稳住摇晃的堆叠，把它们送到上游邮站",
     taglineEn: "Row eight balancing capybaras upriver to the reedlight mail post.",
     defaultSceneId: "main",
-    coverImage: "./media/tpl-reedlight-post.webp",
     palette: ["#246F98", "#49A9C5", "#DBC49A"],
     highlights: ["水豚惯性堆叠与落水救援", "浅滩折射、倒影与柔光焦散", "键盘与触屏划船"],
     highlightsEn: ["Capybara Inertia Stacking & Rescue", "Shallow Water Caustics & Reflections", "Keyboard & Touch Rowing"],
@@ -212,10 +220,8 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     cameraStyle: "third-person street racing chase",
   },
   {
-    skeletonId: "runespire-vale",
-    engineId: "three-3d",
+    ...flagshipSpec("runespire-vale"),
     archetypeId: "moba-arena-3d",
-    name: "Aegis of Glory",
     nameZh: "圣符峡谷",
     genre: "3D 5v5 峡谷竞技",
     genreEn: "5v5 High-Fantasy MOBA",
@@ -223,7 +229,6 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     tagline: "西方暗黑史诗高魔 5v5 峡谷竞技，十五位传奇英雄、双流派构筑、五十件圣物装备与河道古龙推塔决胜",
     taglineEn: "Dark-epic high-fantasy 5v5 MOBA with 15 champions, dual build paths, 50 relics, and river Elder Wyrm sieges.",
     defaultSceneId: "runespire-vale",
-    coverImage: "./media/tpl-runespire-vale.webp",
     palette: ["#1F272B", "#2B79C2", "#D9A74A"],
     highlights: ["15 位传奇英雄 · 30 种流派构筑", "50 件圣物合成 · 四阶双天赋树", "双拇指技能轮盘 · 河道古龙争夺"],
     highlightsEn: ["15 Champions & 30 Build Paths", "50 Craftable Relics & 4-Tier Talents", "Dual-Thumb Skill Wheel & Elder Wyrm"],
@@ -243,10 +248,8 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     cameraStyle: "tactical 3D top-down MOBA follow",
   },
   {
-    skeletonId: "brasswind-skyport",
-    engineId: "three-3d",
+    ...flagshipSpec("brasswind-skyport"),
     archetypeId: "sky-flight-3d",
-    name: "Brasswind Skyport",
     nameZh: "铜风浮港",
     genre: "3D 单车·小火车·飞艇",
     genreEn: "3D Bike, Train & Skyship",
@@ -254,7 +257,6 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     tagline: "单车逛城 · 城内蒸汽小火车观景投邮 · 极简自由飞艇，在手绘水彩三层浮空机械港间 1/2/3 无缝秒切",
     taglineEn: "Wing-Bike city roaming, scenic city-center steam train mail delivery, and pure free-flight brass skiff across a hand-inked three-tier floating skyport.",
     defaultSceneId: "main",
-    coverImage: "./media/tpl-brasswind-skyport.webp",
     palette: ["#EFE6D2", "#C93B28", "#2F8B8A"],
     highlights: ["陆·轨·空三层手绘水彩浮空机械港", "折叠翼单车逛城 · 城内蒸汽小火车观景投邮 · 极简自由飞艇", "三段接力大满贯、自动巡航观景窗与自由漫游"],
     highlightsEn: ["Three-Tier Hand-Inked Watercolor Skyport", "Wing-Bike City Roaming, Steam Train Mail Loop & Free-Flight Skiff", "Tri-Mode Relay Express, Auto-Cruise Cabin View & Free Explore"],
@@ -274,10 +276,8 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     cameraStyle: "3rd-person tri-mode chase, train cabin window & scenic orbit",
   },
   {
-    skeletonId: "atelier-chronometer",
-    engineId: "three-3d",
+    ...flagshipSpec("atelier-chronometer"),
     archetypeId: "clockwork-puzzle-3d",
-    name: "Atelier Chronometer",
     nameZh: "星晷工坊",
     genre: "3D 精密机械雕塑",
     genreEn: "3D Horological Sculpture",
@@ -285,7 +285,6 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     tagline: "开放式五层精密机械雕塑 · 实体离合变速、128 齿独立颤动钢音梳、滚筒编曲与大师谐振调校",
     taglineEn: "Open-architecture 5-layer horological sculpture with physical ratio clutches, a 128-tine strummed steel comb, rotary drum pins, and Master Calibration.",
     defaultSceneId: "main",
-    coverImage: "./media/tpl-atelier-chronometer.webp",
     palette: ["#D9B66F", "#262C35", "#D61F4B"],
     highlights: ["开放式五层精密机械雕塑与双展厅光影", "实体离合杆实时变速与 128 齿独立颤动八音梳", "16 枚滚筒黄铜音钉编曲与四重大师谐振调校"],
     highlightsEn: ["Open 5-Layer Macro Sculpture & Dual Gallery Lighting", "Physical Ratio Clutches & 128-Tine Steel Carillon", "16 Rotary Drum Pins & 4 Master Calibration Trials"],
@@ -305,10 +304,8 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     cameraStyle: "orthographic macro gallery orbit",
   },
   {
-    skeletonId: "breakwater-ops",
-    engineId: "three-3d",
+    ...flagshipSpec("breakwater-ops"),
     archetypeId: "tactical-fps-3d",
-    name: "Operation Breakwater",
     nameZh: "断潮行动",
     genre: "3D 战术射击",
     genreEn: "3D Tactical FPS",
@@ -316,7 +313,6 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     tagline: "潮汐湾 3V3 战术竞技与雨夜海港突入双模式 · 操控 DT-4 突击步枪全息瞄准、滑铲对枪、盾血协同与移动端专属触控体验",
     taglineEn: "Sunlit Tidal Bay 3v3 tactical deathmatch plus the five-stage rain-night harbor assault with the DT-4 carbine, reflex ADS, tactical slides, and mobile touch controls.",
     defaultSceneId: "main",
-    coverImage: "./media/tpl-breakwater-ops.webp",
     palette: ["#BE271B", "#FFCF50", "#3BE6FF"],
     highlights: ["默认 3V3 潮汐湾团队竞技 · 可一键切换雨夜海港战役", "Apex 风格三人小队封面 · 高对比度战术光影与材质重制", "DT-4 突击步枪全息举枪、滑铲机动与三项移动端体验优化"],
     highlightsEn: ["Default 3v3 Tidal Bay Team Deathmatch + Rain-Night Campaign", "Apex-Style Tactical Squad Poster & Remastered 3D Rendering", "DT-4 Carbine, Reflex ADS, Tactical Slide & Mobile Touch Polish"],
@@ -336,10 +332,8 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     cameraStyle: "1st-person tactical FPS with smooth ADS transition",
   },
   {
-    skeletonId: "open-world-racing",
-    engineId: "three-3d",
+    ...flagshipSpec("open-world-racing"),
     archetypeId: "custom-3d-runtime",
-    name: "Open-World Racing",
     nameZh: "开放世界赛车",
     genre: "3D 街头赛车",
     genreEn: "3D Street Racing",
@@ -347,7 +341,6 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     tagline: "霓虹雨夜新町开放世界街头竞速，自由巡航、三车切换、雨晴动态天气与新町环线街头赛",
     taglineEn: "Neon rain-soaked Shinmachi open-world street racing with free roam, three drivable cars, dynamic weather, and the Shinmachi Loop circuit.",
     defaultSceneId: "main",
-    coverImage: "./media/tpl-open-world-racing.webp",
     palette: ["#121A2A", "#E64663", "#4FD1FF"],
     highlights: ["日本新町开放街道 · 湿滑沥青实时反射", "三辆原创 3D 超跑自由切换 · 漂移计分", "自由漫游与新町环线街头竞速 · 动态雨晴天气"],
     highlightsEn: ["Open Shinmachi Streets & Wet-Asphalt Reflections", "Three Original 3D Sports Cars & Drift Scoring", "Free Roam, Shinmachi Loop Race & Dynamic Weather"],
@@ -997,12 +990,10 @@ export interface StudioEngineCatalogItem {
   templates: readonly StudioTemplateCatalogItem[];
 }
 
-/** Immutable, reviewed Web Studio releases. The desktop catalog also includes
- * experimental and offline-only projects outside this feed collection. */
-export const WEB_FLAGSHIP_TEMPLATES = Object.freeze([
-  "pixel-dash", "gate-rush", "atelier-chronometer", "reedlight-post",
-  "brasswind-skyport", "breakwater-ops", "runespire-vale", "open-world-racing",
-] as const);
+export const KNOWN_TEMPLATE_COVER_FILES: Readonly<Record<string, string>> = Object.freeze(
+  Object.fromEntries([...CANONICAL_TEMPLATE_CATALOG.map(t => t.skeletonId), LOCAL_HARBOR_POST_SKELETON_ID]
+    .map(id => [id, templateCoverFile(id)])),
+);
 
 export const STUDIO_TEMPLATE_CATALOG: readonly StudioTemplateCatalogItem[] = CANONICAL_TEMPLATE_CATALOG;
 

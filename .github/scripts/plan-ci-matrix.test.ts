@@ -190,12 +190,12 @@ describe("plan-ci-matrix", () => {
     expect(sdkGuidePlan.tier).toBe("full");
   });
 
-  it("Tier 2: runs only Windows x64 Build/Unit for static media, covers, i18n, and css changes", () => {
+  it("Tier 2: runs only Windows x64 Build/Unit for static media, i18n, and css changes", () => {
     const plan = planCiMatrix({
       eventName: "pull_request",
       changedFiles: [
-        "apps/workbench/src/rail-templates-craft/covers/tpl-breakwater-ops.webp",
-        "apps/workbench/src/rail-templates-craft/covers/tpl-reedlight-post.webp",
+        "website/index.html",
+        "website/assets/brand/voxagame-favicon.svg",
         "apps/workbench/src/media/home-hero-cove.jpg",
         "apps/workbench/src/i18n.ts",
         "apps/workbench/src/styles.css",
@@ -227,6 +227,36 @@ describe("plan-ci-matrix", () => {
     ]);
   });
 
+  it.each([
+    "website/assets/covers/pixel-dash.webp",
+    "apps/workbench/src/rail-templates-craft/covers/tpl-breakwater-ops.webp",
+    "apps/workbench/src/media/tpl-reedlight-post.webp",
+    "packages/cloud-contract/src/official-cover-hashes.ts",
+    "packages/engines/three-3d/templates/runespire-vale/src/style.css",
+    "packages/engines/three-3d/templates/open-world-racing/src/main.ts",
+  ])("keeps template and mobile checks for %s", file => {
+    const plan = planCiMatrix({ eventName: "pull_request", changedFiles: [file, "README.md"] });
+    expect(plan.run_unit_and_typecheck).toBe(true);
+    expect(plan.run_package_and_smoke).toBe(false);
+    expect(plan.browser_shards).toEqual([
+      browserShard(MACOS_ARM64, "host-templates"),
+      browserShard(MACOS_ARM64, "mobile-shell"),
+    ]);
+    expect(sharedBuildPlatforms(plan)).toEqual([MACOS_ARM64]);
+  });
+
+  it("unions workbench and cover checks without expanding unrelated shards", () => {
+    const plan = planCiMatrix({ eventName: "pull_request", changedFiles: [
+      "apps/workbench/src/welcome-remix.ts", "packages/cloud-contract/src/official-cover-hashes.ts",
+      "website/assets/covers/pixel-dash.webp", "website/app.js",
+    ] });
+    expect(plan.browser_shards).toEqual([
+      browserShard(WINDOWS_X64, "workbench-cli"),
+      browserShard(MACOS_ARM64, "host-templates"),
+      browserShard(MACOS_ARM64, "mobile-shell"),
+    ]);
+  });
+
   it("Tier 3: prunes template changes accurately (catalog vs curated art-recipe vs pilot)", () => {
     const catalogTemplate = planCiMatrix({
       eventName: "pull_request",
@@ -237,7 +267,10 @@ describe("plan-ci-matrix", () => {
     });
     expect(catalogTemplate.tier).toBe("targeted");
     expect(catalogTemplate.platforms).toEqual([WINDOWS_X64]);
-    expect(catalogTemplate.browser_shards).toEqual([browserShard(MACOS_ARM64, "host-templates")]);
+    expect(catalogTemplate.browser_shards).toEqual([
+      browserShard(MACOS_ARM64, "host-templates"),
+      browserShard(MACOS_ARM64, "mobile-shell"),
+    ]);
     expect(catalogTemplate.run_package_and_smoke).toBe(false);
 
     const curatedArtTemplate = planCiMatrix({
@@ -248,6 +281,7 @@ describe("plan-ci-matrix", () => {
     expect(curatedArtTemplate.browser_shards).toEqual([
       browserShard(MACOS_ARM64, "host-templates"),
       browserShard(MACOS_ARM64, "host-e2e"),
+      browserShard(MACOS_ARM64, "mobile-shell"),
     ]);
 
     const pilotTemplate = planCiMatrix({
@@ -257,6 +291,7 @@ describe("plan-ci-matrix", () => {
     expect(pilotTemplate.tier).toBe("targeted");
     expect(pilotTemplate.browser_shards).toEqual([
       browserShard(MACOS_ARM64, "host-templates"),
+      browserShard(MACOS_ARM64, "mobile-shell"),
     ]);
   });
 
@@ -289,7 +324,7 @@ describe("plan-ci-matrix", () => {
     expect(heavyEvalPlan.browser_shards).toEqual([]);
   });
 
-  it("Tier 3: routes playtest, studio-host, cloud, agent, and cli changes to minimal shards", () => {
+  it("Tier 3: routes playtest, cloud contract, agent, and cli changes to minimal shards", () => {
     const playtestPlan = planCiMatrix({
       eventName: "pull_request",
       changedFiles: ["packages/playtest/src/runner.ts"],
@@ -297,27 +332,9 @@ describe("plan-ci-matrix", () => {
     expect(playtestPlan.tier).toBe("targeted");
     expect(playtestPlan.browser_shards).toEqual([browserShard(WINDOWS_X64, "playtest-core")]);
 
-    const hostPlan = planCiMatrix({
-      eventName: "pull_request",
-      changedFiles: ["packages/studio-host/src/host.ts"],
-    });
-    expect(hostPlan.tier).toBe("targeted");
-    expect(hostPlan.browser_shards).toEqual(windowsHostCoreShards());
-    expect(sharedBuildPlatforms(hostPlan)).toEqual([WINDOWS_X64]);
-
-    const linuxHostPush = planCiMatrix({
-      eventName: "push",
-      ref: "refs/heads/main",
-      changedFiles: ["packages/studio-host/src/host.ts"],
-    });
-    expect(linuxHostPush.tier).toBe("targeted");
-    expect(linuxHostPush.browser_shards).toEqual([browserShard(LINUX_X64, "host-core")]);
-    expect(linuxHostPush.browser_shards[0]?.hostPart).toBeNull();
-    expect(linuxHostPush.browser_shards[0]?.runIsolatedStudioHost).toBe(true);
-
     const cloudPlan = planCiMatrix({
       eventName: "pull_request",
-      changedFiles: ["apps/pressmake-cloud/src/index.ts", "packages/cloud-contract/src/index.ts"],
+      changedFiles: ["packages/cloud-contract/src/index.ts"],
     });
     expect(cloudPlan.tier).toBe("targeted");
     expect(cloudPlan.run_unit_and_typecheck).toBe(true);
@@ -332,6 +349,16 @@ describe("plan-ci-matrix", () => {
     });
     expect(agentCliPlan.tier).toBe("targeted");
     expect(agentCliPlan.browser_shards).toEqual([browserShard(WINDOWS_X64, "workbench-cli")]);
+  });
+
+  it("retains the full host matrix and isolated checks for a push touching studio-host", () => {
+    const plan = planCiMatrix({
+      eventName: "push", ref: "refs/heads/main", changedFiles: ["packages/studio-host/src/host.ts"],
+    });
+    expect(plan.tier).toBe("full");
+    expect(plan.browser_shards.map(s => s.shard)).toEqual(fullPrBrowserShards.map(s => s.shard));
+    expect(plan.browser_shards[0]).toMatchObject({ ...WINDOWS_X64, hostPart: 1 });
+    expect(plan.browser_shards[1]?.runIsolatedStudioHost).toBe(true);
   });
 
   it("Tier 3: combines core and heavy shards once each without adding a package job", () => {
@@ -356,6 +383,7 @@ describe("plan-ci-matrix", () => {
       browserShard(WINDOWS_X64, "playtest-core"),
       browserShard(MACOS_ARM64, "host-templates"),
       browserShard(MACOS_ARM64, "host-e2e"),
+      browserShard(MACOS_ARM64, "mobile-shell"),
     ]);
   });
 
@@ -365,9 +393,12 @@ describe("plan-ci-matrix", () => {
       ref: "refs/heads/main",
       changedFiles: ["apps/workbench/src/rail-templates-craft/covers/tpl-reedlight-post.webp"],
     });
-    expect(pushCoverPlan.tier).toBe("light-unit");
+    expect(pushCoverPlan.tier).toBe("targeted");
     expect(pushCoverPlan.run_unit_and_typecheck).toBe(true);
-    expect(pushCoverPlan.run_browser_gates).toBe(false);
+    expect(pushCoverPlan.browser_shards).toEqual([
+      browserShard(LINUX_X64, "host-templates"),
+      browserShard(LINUX_X64, "mobile-shell"),
+    ]);
     expect(pushCoverPlan.run_package_and_smoke).toBe(false);
     expect(pushCoverPlan.platforms).toEqual([LINUX_X64]);
   });
@@ -397,6 +428,9 @@ describe("plan-ci-matrix", () => {
     "apps/desktop/src/main/ipc.test.ts",
     "packages/core/src/index.ts",
     "packages/protocol/src/index.ts",
+    "packages/studio-host/src/host.ts",
+    "apps/pressmake-cloud/src/index.ts",
+    ".github/README.md",
     "packages/three-runtime/src/index.ts",
     "packages/game-sdk/src/index.ts",
     "package.json",
@@ -405,7 +439,7 @@ describe("plan-ci-matrix", () => {
   ])("Tier 4: runs full PR core shards without desktop package smoke when non-packaging %s changes", (criticalFile) => {
     const plan = planCiMatrix({
       eventName: "pull_request",
-      changedFiles: ["README.md", criticalFile],
+      changedFiles: ["website/assets/covers/gate-rush.webp", criticalFile],
     });
 
     expect(plan.tier).toBe("full");
@@ -609,7 +643,7 @@ describe("plan-ci-matrix", () => {
         EVENT_NAME: "pull_request",
         GITHUB_REF_STR: "refs/pull/12/merge",
         CHANGED_FILES_JSON: JSON.stringify([
-          "apps/workbench/src/rail-templates-craft/covers/tpl-unbound-nightline.webp",
+          "website/app.js",
         ]),
         GITHUB_OUTPUT: outputFile,
         GITHUB_STEP_SUMMARY: summaryFile,

@@ -78,11 +78,6 @@ const HEAVY_EVAL_TEST_FILES = new Set([
   "evals/src/stage1-eval.test.ts",
 ]);
 
-const HOST_E2E_TEST_FILES = new Set([
-  "packages/studio-host/src/session/phase1-e2e-real.test.ts",
-  "packages/studio-host/src/curated-3d-art-recipe.test.ts",
-]);
-
 const ROOT_FULL_CI_FILES = new Set([
   "package.json",
   "pnpm-lock.yaml",
@@ -101,7 +96,6 @@ const DOCS_ONLY_ROOT_FILES = new Set([
   "CHANGELOG",
   "AUTHORS",
   "CODEOWNERS",
-  ".github/CODEOWNERS",
 ]);
 
 const TIER_RANK = Object.freeze({
@@ -146,11 +140,10 @@ export function isDesktopPackagingTriggerPath(rawPath) {
 
 function isFullCiTriggerPath(file) {
   if (ROOT_FULL_CI_FILES.has(file)) return true;
-  if (file.startsWith(".github/workflows/") || file.startsWith(".github/scripts/")) return true;
-  if (file.startsWith(".github/") && !/\.(md|mdx)$/i.test(file) && file !== ".github/CODEOWNERS") {
-    return true;
-  }
   if (
+    file.startsWith(".github/") ||
+    file.startsWith("apps/pressmake-cloud/") ||
+    file.startsWith("packages/studio-host/") ||
     file.startsWith("apps/desktop/") ||
     file.startsWith("packages/core/") ||
     file.startsWith("packages/protocol/") ||
@@ -173,7 +166,10 @@ function isDocsOnlyPath(file) {
 
 function isLightUnitPath(file) {
   if (file.startsWith("apps/workbench/src/media/")) return true;
-  if (file.startsWith("apps/workbench/src/rail-templates-craft/covers/")) return true;
+  // Marketing pages and static media have no desktop runtime. Keep unit
+  // checks for shared assets such as the favicon imported by the web build.
+  if (/^website\/(?:index\.html|developers\.html|app\.js|config\.js|styles\.css)$/.test(file)) return true;
+  if (/^website\/assets\/(?:brand|icons|images|hero)\/.+\.(?:webp|png|svg|jpe?g|ico|avif)$/i.test(file)) return true;
   if (file.startsWith("apps/workbench/src/i18n")) return true;
   if (/\.css$/i.test(file)) return true;
   return false;
@@ -199,6 +195,27 @@ export function classifyChangedFile(rawPath) {
     };
   }
 
+  const templateMatch = /^packages\/engines\/(?:three-3d|phaser-2d|godot-4)\/templates\/([^/]+)\//.exec(file);
+  if (templateMatch) {
+    const templateName = templateMatch[1];
+    const shards = ["host-templates", "mobile-shell"];
+    if (templateName === "reedlight-post") {
+      shards.push("host-e2e");
+    }
+    return { tier: "targeted", shards, triggersPackageSmoke: false, reason: `engine template ${templateName} (${file})` };
+  }
+
+  if (
+    /^apps\/workbench\/src\/(?:rail-templates-craft\/covers|media)\/tpl-[\w-]+\.webp$/.test(file) ||
+    /^website\/assets\/covers\/[\w-]+\.webp$/.test(file) ||
+    file === "packages/cloud-contract/src/official-cover-hashes.ts"
+  ) {
+    return {
+      tier: "targeted", shards: ["host-templates", "mobile-shell"], triggersPackageSmoke: false,
+      reason: `template cover (${file})`,
+    };
+  }
+
   if (isDocsOnlyPath(file)) {
     return { tier: "docs-only", shards: [], triggersPackageSmoke: false, reason: `docs/brand metadata (${file})` };
   }
@@ -209,16 +226,6 @@ export function classifyChangedFile(rawPath) {
 
   if (file.startsWith("apps/workbench/")) {
     return { tier: "targeted", shards: ["workbench-cli"], triggersPackageSmoke: false, reason: `workbench (${file})` };
-  }
-
-  const templateMatch = /^packages\/engines\/(?:three-3d|phaser-2d|godot-4)\/templates\/([^/]+)\//.exec(file);
-  if (templateMatch) {
-    const templateName = templateMatch[1];
-    const shards = ["host-templates"];
-    if (templateName === "reedlight-post") {
-      shards.push("host-e2e");
-    }
-    return { tier: "targeted", shards, triggersPackageSmoke: false, reason: `engine template ${templateName} (${file})` };
   }
 
   if (file === "packages/engines/wave3-template-projections.test.ts") {
@@ -254,17 +261,7 @@ export function classifyChangedFile(rawPath) {
     return { tier: "targeted", shards: ["playtest-core"], triggersPackageSmoke: false, reason: `playtest core (${file})` };
   }
 
-  if (file.startsWith("packages/studio-host/")) {
-    if (file === "packages/studio-host/src/m9-templates.test.ts") {
-      return { tier: "targeted", shards: ["host-templates"], triggersPackageSmoke: false, reason: `studio-host template spec (${file})` };
-    }
-    if (HOST_E2E_TEST_FILES.has(file)) {
-      return { tier: "targeted", shards: ["host-e2e"], triggersPackageSmoke: false, reason: `studio-host e2e spec (${file})` };
-    }
-    return { tier: "targeted", shards: ["host-core"], triggersPackageSmoke: false, reason: `studio-host (${file})` };
-  }
-
-  if (file.startsWith("apps/pressmake-cloud/") || file.startsWith("packages/cloud-contract/")) {
+  if (file.startsWith("packages/cloud-contract/")) {
     return { tier: "targeted", shards: [], triggersPackageSmoke: false, reason: `cloud/contract unit (${file})` };
   }
 

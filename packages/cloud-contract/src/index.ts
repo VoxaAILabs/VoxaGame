@@ -7,3 +7,4 @@ export * from "./api-contract.js";
 export * from "./desktop-bridge.js";
 export * from "./play/index.js";
 export * from "./studio/index.js";
+export { officialCoverHashes } from "./official-cover-hashes.js";

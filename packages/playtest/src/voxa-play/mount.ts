@@ -18,6 +18,9 @@ export async function prepareContext(context: BrowserContext, parent: string, en
   const host = parent + "/";
   let loaded = false;
   context.on("page", page => {
+    page.on("console", message => {
+      if (message.type() === "error") faults.pageErrors++;
+    });
     page.on("pageerror", () => faults.pageErrors++);
     page.on("crash", () => faults.pageErrors++);
   });

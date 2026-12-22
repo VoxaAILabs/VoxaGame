@@ -78,6 +78,7 @@ if (mode === "overlay") document.body.insertAdjacentHTML("beforeend", '<div styl
 if (mode === "missing") fetch("absent.png");
 if (mode === "outbound") fetch("https://example.invalid/").catch(() => {});
 if (mode === "stale") identity.artifactDigest = "a".repeat(64);
+if (mode === "console-error") console.error("fixture failure");
 if (mode === "exception") setTimeout(() => { throw Error("failure"); }, 5);
 if (mode === "blank") { canvas.hidden = button.hidden = true; ctx.clearRect(0, 0, 390, 844); }
 button.onclick = () => {
@@ -164,7 +165,7 @@ it.runIf(process.env.VOXA_CHECK_BROWSER_SMOKE === "1")("measures real Chromium t
     for (const [mode, reason] of Object.entries({
       wide: "VIEWPORT_MISMATCH", overlay: "BLOCKED_INPUT", blank: "BLANK_FRAME",
       fake: "NO_INPUT_DELTA", drift: "PAUSE_DRIFT", "hud-drift": "PAUSE_DRIFT", audio: "AUDIO_LEAK",
-      missing: "PAGE_OR_RESOURCE_ERROR", exception: "PAGE_OR_RESOURCE_ERROR",
+      missing: "PAGE_OR_RESOURCE_ERROR", "console-error": "PAGE_OR_RESOURCE_ERROR", exception: "PAGE_OR_RESOURCE_ERROR",
       outbound: "PAGE_OR_RESOURCE_ERROR", "hidden-audio": "AUDIO_LEAK", retained: "TEARDOWN_FAILED",
       forged: "INVALID_HELLO", stale: "INVALID_ENVELOPE", duplicate: "INVALID_ENVELOPE",
       "no-frame": "UNEXPECTED_MESSAGE", timeout: "TIMEOUT_DISPOSED",

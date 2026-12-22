@@ -1,5 +1,7 @@
 import {
   CANONICAL_TEMPLATE_CATALOG,
+  FEATURED_WEB_TEMPLATES,
+  OFFICIAL_WEB_TEMPLATES,
   LOCAL_HARBOR_POST_SKELETON_ID,
   type CanonicalTemplateSpec,
 } from "@pressmake/protocol";
@@ -53,16 +55,10 @@ export interface RenderWelcomeRemixCallbacks {
 }
 
 const FEATURED_SKELETON_ORDER: readonly string[] = [
-  "breakwater-ops",
-  "open-world-racing",
-  "runespire-vale",
-  "brasswind-skyport",
-  "atelier-chronometer",
-  "reedlight-post",
+  ...FEATURED_WEB_TEMPLATES.filter(t => t.engine === "three-3d").map(t => t.templateId),
   "unbound-nightline",
   "alpine-drift",
-  "pixel-dash",
-  "gate-rush",
+  ...OFFICIAL_WEB_TEMPLATES.filter(t => t.engine === "phaser-2d").map(t => t.templateId),
   "lantern-hopper",
   "puzzle-room-3d",
   "forward-plus-3d",

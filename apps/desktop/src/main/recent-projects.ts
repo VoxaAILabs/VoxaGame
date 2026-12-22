@@ -21,7 +21,7 @@ import {
   type ProbedImageInfo,
 } from "@pressmake/core";
 import { CLOUD_LIMITS } from "@pressmake/cloud-contract";
-import { PlaytestEvidenceSchema, type PlaytestEvidence } from "@pressmake/protocol";
+import { KNOWN_TEMPLATE_COVER_FILES, PlaytestEvidenceSchema, type PlaytestEvidence } from "@pressmake/protocol";
 import {
   CANONICAL_COVER_PATHS,
   CANONICAL_COVER_RASTER_EXTENSIONS,
@@ -52,22 +52,7 @@ import {
   type RecentProjectsCache,
 } from "./recent-projects-cache.js";
 
-export const KNOWN_TEMPLATE_COVER_FILES: Readonly<Record<string, string>> = {
-  "harbor-post-pilot": "tpl-harbor-post-pilot.webp",
-  "pixel-dash": "tpl-pixel-dash.webp",
-  "gate-rush": "tpl-gate-rush.webp",
-  "reedlight-post": "tpl-reedlight-post.webp",
-  "alpine-drift": "tpl-alpine-drift.webp",
-  "unbound-nightline": "tpl-unbound-nightline.webp",
-  "runespire-vale": "tpl-runespire-vale.webp",
-  "brasswind-skyport": "tpl-brasswind-skyport.webp",
-  "atelier-chronometer": "tpl-atelier-chronometer.webp",
-  "breakwater-ops": "tpl-breakwater-ops.webp",
-  "open-world-racing": "tpl-open-world-racing.webp",
-  "lantern-hopper": "tpl-lantern-hopper.webp",
-  "puzzle-room-3d": "tpl-puzzle-room-3d.webp",
-  "forward-plus-3d": "tpl-forward-plus-3d.webp",
-};
+export { KNOWN_TEMPLATE_COVER_FILES };
 
 const MAX_INLINE_COVER_BYTES = 192 * 1024;
 const MAX_PERSISTED_PNG_BYTES = 190 * 1024;
