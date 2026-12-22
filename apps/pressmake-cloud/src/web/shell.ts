@@ -206,7 +206,7 @@ export const shellScript = `(()=>{
 
 // Pinned public artwork. template-covers.mjs verifies both indexes before export.
 export const coverHashes = new Set([
-  "e26706eb0994d10c2b76eaa52d86df4d58c8afda5d00f6d928666374453a27be",
+  "a16f0cae6677e2133d19149d31534068da7ee531fb4c61088ab2c416c1e0eba0",
   "863a36f7f1a2a3c446fff67ae47aa7299a270295130252c75ffaa44d54377544",
   "62af74692f5e7c52f8483ec211a38bbc930502e692a48b86af6a159d36e97032",
   "1678efc965d6a380d975eb1afe018efde3c9e4f70331e0fa22f5add552757af7",

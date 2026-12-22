@@ -58,12 +58,12 @@ export const OFFICIAL_STUDIO_TEMPLATES: readonly OfficialStudioTemplate[] = Obje
   },
   {
     templateId: "breakwater-ops",
-    templateVersion: "wave-c2-v1",
-    title: "Operation Breakwater · DT-4",
+    templateVersion: "wave-c2-v2",
+    title: "Operation Breakwater",
     engine: "three-3d",
-    description: "Move through a rain-soaked harbor, disable the jammer and reach the seawall.",
-    gradient: "linear-gradient(135deg,#0e2234,#41637d)",
-    starterPrompt: "Add an alternate route through the pump house with a timed extraction.",
+    description: "3v3 tactical deathmatch in sunlit Tidal Bay plus a five-stage rain-night harbor campaign.",
+    gradient: "linear-gradient(135deg,#8d1c15,#be271b 55%,#14283c)",
+    starterPrompt: "Add a rooftop zipline flanking route and a capture-the-beacon overtime round.",
   },
   {
     templateId: "toy-warehouse-night-race",
@@ -96,7 +96,7 @@ export function resolveFallbackRemixProvenance(releaseId: string) {
 }
 
 export const templateCovers: Readonly<Record<string, string>> = {
-  "breakwater-ops": "e26706eb0994d10c2b76eaa52d86df4d58c8afda5d00f6d928666374453a27be",
+  "breakwater-ops": "a16f0cae6677e2133d19149d31534068da7ee531fb4c61088ab2c416c1e0eba0",
   "brasswind-skyport": "863a36f7f1a2a3c446fff67ae47aa7299a270295130252c75ffaa44d54377544",
   "toy-warehouse-night-race": "62af74692f5e7c52f8483ec211a38bbc930502e692a48b86af6a159d36e97032",
   "reedlight-post": "1678efc965d6a380d975eb1afe018efde3c9e4f70331e0fa22f5add552757af7",
@@ -106,7 +106,7 @@ export const templateCovers: Readonly<Record<string, string>> = {
 };
 
 const chinese: Record<string, [string, string, string]> = {
-  "breakwater-ops": ["断潮行动 · DT-4", "3D 战术射击", "在泵房增加一条备用路线，并加入限时撤离任务。"],
+  "breakwater-ops": ["断潮行动", "3D 战术射击", "增加屋顶滑索绕后路线，并加入夺点加时回合。"],
   "brasswind-skyport": ["铜风浮港", "3D 飞行竞速", "把浮港变成金色落日，加入可以连续加速的热气流。"],
   "toy-warehouse-night-race": ["玩具仓库夜赛", "3D 卡丁车竞速", "在弯道增加漂移加速带和幽灵计时。"],
   "reedlight-post": ["苇灯邮航", "3D 航海探索", "增加一条月下航线，用发光浮标指引方向。"],

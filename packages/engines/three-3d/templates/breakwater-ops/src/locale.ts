@@ -29,7 +29,7 @@ export function resolveInitialLocale(): Locale {
     if (fromNavigator) return fromNavigator;
   }
 
-  return "zh-CN";
+  return "en";
 }
 
 export function subscribeLocaleChange(onChange: (locale: Locale) => void): () => void {

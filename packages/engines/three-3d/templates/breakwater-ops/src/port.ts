@@ -82,6 +82,7 @@ export function port(scene:T.Scene){
    }
    for(let k=-2.96;k<3;k+=.27)
     box(c,across?x+k:x+s*(w/2-.05),h+1.41,across?d+s*(l/2-.05):d+k,across?.151:.106,2.5,across?.106:.151)
+   for(const y of [.29,2.51])for(let t of [-1,1])box(yellow,x+s*w*.5,h+y,d+t*(l*.5-.34),.042,.098,.41)
    if(!across){
     box(iron,x+s*.6,h+1.42,d-l/2,1.182,2.53,.035)
     box(c,x+s*.6,h+1.42,d-l/2-.029,1.146,2.46,.04)
@@ -100,6 +101,21 @@ export function port(scene:T.Scene){
    sign(x+.58,h+1.63,d-l/2-.065,.54,.123,'MAX GR    30 480 KG')
   }
  }
+ // Painted supply stencils and retroreflective safety tape.
+ const stencil=paint(512,192,c=>{
+    c.fillStyle='#243336';c.fillRect(0,0,512,192)
+    c.fillStyle='#d5b350';c.fillRect(0,0,512,22)
+    c.fillStyle='#e3d6a9';c.font='900 64px Arial';c.fillText('SUPPLY',24,102)
+    c.font='bold 28px monospace';c.fillText('DT-4    /   5.56',30,157)
+    for(let k=0;k<3;k++){
+     const x=345+49*k
+     c.fillStyle='#dfc684';c.fillRect(x,93,27,47);c.fillRect(x,146,27,9)
+     c.beginPath();c.moveTo(x+4,85);c.lineTo(x+14,44);c.lineTo(x+23,85);c.fill()
+    }
+    const f=rng(110)
+    for(let i=0;i<2000;i++)c.clearRect(f()*512,f()*192,f()*6,1+f())
+ })
+ const label=new T.MeshBasicMaterial({map:stencil,color:0xb6bcbd,alphaTest:.33,side:T.DoubleSide})
  const supplies:{x:number,d:number}[]=[]
  function cases(x:number,d:any,count=2,height=2){
   supplies.push({x,d});block(null,x,d,1.19*count,height*.61,.95)
@@ -126,6 +142,21 @@ export function port(scene:T.Scene){
     }
     box(0x9b997c,X+side*.421,Y+.119,d-.5,.075,.037,.018)
    }
+   if(j===height-1){
+     const badge=new T.Mesh(new T.PlaneGeometry(.398,.143),label)
+     badge.position.set(X,Y-.079,.487-d);scene.add(badge)
+   }
+   for(const k of [-1,1]){
+    box(0xc88c3d,X+k*.424,Y+.215,d,.084,.043,.957)
+    box(0x87a6a2,X+k*.42,Y+.132,d-.504,.035,.089,.037)
+    box(iron,X+k*.42,Y-.021,d-.485,.107,.134,.024)
+    for(let a=0;a<4;a++)box(0xb5b5a6,X+k*.42,Y-.064+.025*a,d-.505,.069,.008,.017)
+    box(steel,X+k*.59,Y+.033,d,.028,.216,.41)
+    box(iron,X+k*.613,Y+.042,d,.018,.156,.319)
+    rod(0x949481,[X+k*.631,Y+.075,d-.117],[X+k*.631,Y+.075,d+.117],.021)
+    for(let a=0;a<3;a++)box(0xd39c49,X+k*.59,Y-.172,d+.108*a-.109,.037,.064,.056)
+   }
+   for(let a=-3;a<4;a++)box(0x354449,X+a*.102,Y+.279,d,.059,.025,.67)
    if(!j)sign(X-.26,Y-.079,d-.463,.208,.129,'E - 09','#111820',0,'#a69d84')
   }
  }
@@ -189,7 +220,14 @@ export function port(scene:T.Scene){
  for(const [x,d,y,hot] of [[-4.15,5,4,1],[4.5,10.6,3.8,0],[-4,18,5,0],[-6,48,5,0],[4.6,54,5,1],[3.6,-1,6,0],[-11,13,8,0],[11,16,8,1]]){
    block(steel,x,d,.19,y,.19)
    box(iron,x,y-.33,d,.29,.45,.28);lamp(x,y,d,!!hot,1.14)
-   if(y>=6)lamp(x,y+.41,d,!!hot,1.14)
+   box(iron,x,.37,d,.32,.72,.33)
+  for(let j=0;j<4;j++)box(yellow,x,.15+.154*j,d,.34,.053,.343)
+  for(let j=0;j<4;j++)box(iron,x,.88+j*.83,d,.246,.097,.236)
+  box(steel,x,.96,d-.185,.283,.374,.146)
+  box(iron,x,.99,d-.26,.211,.187,.023)
+  box(hot?light:cyan,x,1.02,d-.275,.113,.041,.018)
+  for(let j of [-1,1])rod(steel,[x,y-.62,d],[x+j*.39,y-.152,d],.031)
+  if(y>=6)lamp(x,y+.41,d,!!hot,1.14)
  }
  
  // Front loader legs, machinery and foundations
@@ -231,6 +269,35 @@ export function port(scene:T.Scene){
    for(let j=0;j<8;j++)box(steel,i*5.554,.23+j*.16,d,.066,.079,1.37)
    rod(steel,[i*4.84,5.18,d],[i*4.84,5.18,d+4.55],.25)
   }
+ }
+ // Pump-house conduits and relief valves carry the industrial detail into
+ // the sheltered space without adding collision to the approach.
+ for(const side of [-1,1]){
+  for(const d of [29.4,34.7,39.9]){
+   const x=side*7.15
+   for(let j=0;j<5;j++){
+     const X=x-side*(.2+j*.24),H=5.94-j*.087
+     rod(j===0?rust:steel,[X,H,d-1.6],[X,H,d+3.73],.077)
+     rod(iron,[X,H,d],[X,H,d+.14],.1)
+   }
+   box(iron,x-side*.72,5.44,d,1.88,.084,.17)
+   for(const z of [-.3,.13])rod(z<0?rust:steel,[x,0,d+z],[x,6.14,d+z],.154)
+   for(let i=0;i<7;i++)box(i===2?yellow:iron,x,.6+i*.762,d,.414,.094,1.07)
+   box(steel,side*7.42,2.38,d+1.9,.207,2.42,1.78)
+   for(let j=0;j<14;j++)box(iron,side*7.27,1.41+j*.137,d+1.9,.124,.076,1.49)
+  }
+  for(let j=0;j<3;j++){
+   const x=side*(2.85+j*1.84)
+   box(iron,x,6.92,29.45,1.68,1.24,1.61)
+   for(let k=0;k<5;k++)box(steel,x,6.56+k*.19,28.59,1.53,.067,.124)
+   for(let k of [-1,1])box(white,x+k*.74,6.92,28.56,.04,1.18,.11)
+  }
+  for(let j=0;j<4;j++)rod(j===1?yellow:steel,[side*7,2.1+j*.118,27.58],[side*2.41,2.1+j*.118,27.58],.052)
+  for(let k=0;k<6;k++)box(iron,side*(2.58+k*.84),2.278,27.52,.085,.696,.14)
+ }
+ for(let k=0;k<3;k++){
+  const f=(t:number)=>[.7+6.2*t,5.89-1.27*Math.sin(t*pi)-k*.088,29.2+.44*t]
+  for(let i=0;i<14;i++)rod(iron,f(i/14),f((i+1)/14),.024)
  }
  box(steel,0,5.06,28,4.31,2.53,.51);box(steel,0,5.06,43,4.31,2.53,.51)
  box(steel,0,6.42,35.5,16,.4,16.2);rail(-8,27.46,16,6.53)
