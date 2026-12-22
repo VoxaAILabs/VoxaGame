@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 524 308" preserveAspectRatio="none">
+  <filter id="paper" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency=".16 .28" numOctaves="3" seed="12"/>
+    <feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  8 0 0 0 -1.45"/>
+  </filter>
+  <mask id="scuffs">
+    <rect width="524" height="308" fill="#fff"/>
+    <path d="M-2 129L87 80 16 122 37 113-2 138ZM76 119L63 125 126 90ZM423 72L495 29 452 56 461 54 416 78ZM468 308L504 281 472 308ZM0 240L75 200 0 243ZM217 308L291 268 267 283 311 261 227 308Z"/>
+    <path stroke="#424242" fill="none" d="M13 112L99 65M130 199L251 136M27 286L91 247M340 72L376 52M474 214L527 183M432 77L493 40"/>
+  </mask>
+  <rect width="524" height="308" filter="url(#paper)" mask="url(#scuffs)"/>
+</svg>

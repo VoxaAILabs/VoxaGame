@@ -21,7 +21,11 @@ export const catalog = {
 } as const;
 
 export const templateVersion = (id: keyof typeof catalog) =>
-  id.startsWith("blank-") ? "7a2fc94a" : id === "toy-warehouse-night-race" ? "wave-c2-v2" : "wave-c2-v1";
+  id.startsWith("blank-")
+    ? "7a2fc94a"
+    : id === "toy-warehouse-night-race" || id === "breakwater-ops"
+      ? "wave-c2-v2"
+      : "wave-c2-v1";
 
 function usage(path: string): SourceManifest["files"][number]["usage"] {
   if (path === "studio.lock") return "lock";

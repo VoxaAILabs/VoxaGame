@@ -47,9 +47,9 @@
     "mode": "native"
   },
   "experience": {
-    "start": "Tap Start to enter the harbor",
+    "start": "Tap Deploy to enter Tidal Bay",
     "coreAction": "Move, aim and fire the DT-4",
     "observableResult": "Distance, ammunition and targets change",
-    "restart": "Restart the operation from the HUD"
+    "restart": "Restart the match from the HUD"
   }
 }

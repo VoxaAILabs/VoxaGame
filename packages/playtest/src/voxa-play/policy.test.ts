@@ -99,6 +99,7 @@ it("binds legacy Linux seals to reviewed plans only for the exact digest and pol
   const plan = (artifactDigest: string, policyVersion = "v1") => probePlan({ ...input, artifactDigest, policyVersion });
   for (const [id, legacy] of [
     ["breakwater-ops", "667c9031b9e09facdeaf1719e07c8b8f09f5d3fb4395819c9d2c3d50abbf6ee2"],
+    ["breakwater-ops", "7ac3d39b4d71bf99dddaae3b6293a0185cacb65efa7855dd0c573b1e91d2c865"],
     ["toy-warehouse-night-race", "4b894a0f1fdc55ad34e98282699788bfccc37f5bf71e0a1dc1cc668d253f9f5b"],
     ["pixel-dash", "095085c5208feb9bcb987baae481d62411b48ab2a4b9f8d3523544540c051667"],
     ["gate-rush", "6acbc6202fb31f2f75143801e08b3d4886353d271b3676c258fcfc639c872185"],

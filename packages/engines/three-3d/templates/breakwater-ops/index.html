@@ -1,15 +1,54 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>断潮行动 · DT-4</title>
+  <title>Operation Breakwater</title>
+  <meta property="og:title" content="Operation Breakwater" />
+  <meta property="og:image" content="./assets/images/cover.jpg" />
+  <meta property="og:image:width" content="1672" />
+  <meta property="og:image:height" content="941" />
+  <link rel="image_src" href="./assets/images/cover.jpg" />
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="./assets/style.css" />
 </head>
 <body>
   <main id="game-shell" class="game-shell">
-    <div id="three-root" class="three-root" aria-label="断潮行动 雨夜突入"></div>
+    <div id="three-root" class="three-root" aria-label="Operation Breakwater"></div>
+    <div id="bay-cover" lang="en">
+      <div class="wordmark" role="img" aria-label="Operation Breakwater">
+        <svg class="operation" viewBox="0 0 524 28" aria-hidden="true">
+          <path d="M0 12H87L83 16H0ZM524 16H437L441 12H524Z"/>
+          <path d="M105 0H118L122 4V24L118 28H105L101 24V4ZM107 5V23H116V5Z
+                   M141 0H158L162 4V14L158 18H147V28H141ZM147 5V13H156V5Z
+                   M181 0H200V5H187V11H198V16H187V23H200V28H181Z
+                   M219 0H236L240 4V14L236 18L242 28H235L229 18H225V28H219ZM225 5V13H234V5Z
+                   M257 28L265 0H273L281 28H275L273 22H265L263 28ZM266 17H272L269 5Z
+                   M294 0H316V5H308V28H302V5H294Z M335 0H341V28H335Z
+                   M365 0H378L382 4V24L378 28H365L361 24V4ZM367 5V23H376V5Z
+                   M401 28V0H407L417 17V0H423V28H417L407 11V28Z"/>
+        </svg>
+        <div class="breakwater">
+          <svg viewBox="0 0 524 150" aria-hidden="true">
+            <path d="M0 0H78L95 17V61L82 74L96 86V132L78 150H0Z
+                     M32 27V61H59L63 57V31L59 27ZM32 87V123H60L64 119V91L60 87Z"/>
+            <path id="bw-r" d="M105 150V0H184L201 17V76L184 93L205 150H171L151 94H138V150Z
+                               M138 27V67H164L168 63V31L164 27Z"/>
+            <path id="bw-e" d="M213 0H297V28H246V59H290L282 87H246V122H297V150H213Z"/>
+            <path id="bw-a" d="M302 150L333 0H383L414 150H380L376 124H340L336 150Z
+                               M344 97H372L358 20Z"/>
+            <path d="M421 0H454V62L488 0H524L484 70L524 150H486L461 97L454 109V150H421Z"/>
+          </svg>
+          <svg viewBox="0 0 524 150" aria-hidden="true">
+            <path d="M0 0H33L44 101L58 0H86L99 101L110 0H143L120 150H82L72 77L60 150H22Z"/>
+            <use href="#bw-a" x="-173"/>
+            <path d="M230 0H325V28H294V150H261V28H230Z"/>
+            <use href="#bw-e" x="118"/>
+            <use href="#bw-r" x="319"/>
+          </svg>
+        </div>
+      </div>
+    </div>
   </main>
   <script type="module" src="./assets/main.js"></script>
 </body>

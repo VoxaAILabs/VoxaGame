@@ -26,7 +26,7 @@ describe("@pressmake/engine-three-3d — staged PlayManifest packaging and feed 
       skeletonId: "breakwater-ops",
       releaseId: "breakwater01",
       title: "Operation Breakwater",
-      expectedTier: "fast" as const,
+      expectedTier: "heavy" as const,
     },
     {
       skeletonId: "brasswind-skyport",

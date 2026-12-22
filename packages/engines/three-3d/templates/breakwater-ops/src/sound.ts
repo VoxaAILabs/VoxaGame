@@ -51,8 +51,8 @@ export function fieldAudio(){
     part(0,.24,165,1.12*a,pan,42);part(0,.18,290,3.3*a,pan)
     part(0,.086,3100,2.4*a,pan);part(.016,.33,980,1.33*a,pan)
     for(let i=1;i<5;i++)part(i*(inside?.029:.083),inside?.27:.52,1480/i,.63*a/i,i%2?-.6:.64)
-    
-  }else if(id==='bolt'){part(0,.082,4100,.64,.4);part(.017,.066,1355,.39,.25)}
+  }else if(id==='break'){part(0,.16,4700,.92*a,pan);part(.02,.24,2300,.24*a,pan,530);part(.05,.27,320,.42*a,pan,97)}
+  else if(id==='bolt'){part(0,.082,4100,.64,.4);part(.017,.066,1355,.39,.25)}
   else if(id==='hit'||id==='kill'){
     part(.008,.11,1250,.9,pan);part(.018,.09,749,.18,0,410)
     if(id==='kill'){part(.068,.25,1421,.19,0,870);part(.04,.135,190,.4,0,131)}

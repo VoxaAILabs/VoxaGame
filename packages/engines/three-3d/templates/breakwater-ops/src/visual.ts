@@ -3,7 +3,8 @@ import {Reflector} from 'three/addons/objects/Reflector.js'
 export const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),pi=Math.PI
 export function rng(seed=87){return ()=> ((seed=Math.imul(1664525,seed)+1013904223>>>0)/4294967296)}
 export function paint(w:number,h:number,fn:(c:CanvasRenderingContext2D,w:number,h:number)=>void,linear=false){
- const c=document.createElement('canvas');c.width=w;c.height=h;fn(c.getContext('2d')!,w,h)
+ // Use CPU rasterization so large procedural textures bake deterministically across GPU contexts.
+ const c=document.createElement('canvas');c.width=w;c.height=h;fn(c.getContext('2d',{willReadFrequently:true})!,w,h)
  const t=new T.CanvasTexture(c);if(!linear)t.colorSpace=T.SRGBColorSpace
  return t
 }
@@ -92,7 +93,13 @@ export function surfaces(scene:T.Scene,map:any,aoMap:any){
   vec3 b=texture2D(noiseMap,uv*vec2(.88,.068)).rgb;
   float grime=.205+.77*a.r+.53*b.g+.21*(a.g-.4);
   vec3 base=mix(c,vec3(.22,.12,.071),.42*smoothstep(.59,.81,b.r)*step(.62,a.g));
-  vec3 col=c.r>1.1?c:lightAt(p,normalize(N+.065*(a-.5)),normalize(v),base*grime,.36+.45*b.r);
+  float streak=smoothstep(.56,.72,b.g)*max(0.,1.-abs(N.y));
+  float beads=smoothstep(.72,.92,texture2D(noiseMap,uv*2.61).r);
+  vec3 col=c.r>1.1?c:lightAt(p,normalize(N+.084*(a-.5)),normalize(v),base*grime*(1.-streak*.23),.36+.48*b.r+.37*streak+.26*beads);
+  float fresnel=pow(1.-clamp(dot(normalize(v),N),0.,1.),3.);
+  vec3 sky=vec3(.15,.33,.52);
+  col+=sky*(.53*fresnel+.17*beads+.17*max(0.,N.y))*(1.-smoothstep(27.,29.,-p.z)+smoothstep(41.,44.,-p.z));
+  col+=vec3(.039,.058,.065)*smoothstep(.5,1.6,p.y);
   gl_FragColor=vec4(pow(max(vec3(0.),haze(col,p,dist)),vec3(2.2)),1.);
   #include <colorspace_fragment>
  }`})

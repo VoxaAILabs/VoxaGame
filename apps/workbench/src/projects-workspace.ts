@@ -3775,7 +3775,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                       : snap.project.skeletonId === "atelier-chronometer"
                         ? `${displayedName} (3D Horological Sculpture) is live! Click the 3 brass-and-blued clutch levers to shift ratios, strum the 128-tine steel comb, toggle 16 rotary drum pins, drag the WIND roller to surge torque, and explore macro views.`
                         : snap.project.skeletonId === "breakwater-ops"
-                          ? `${displayedName} (3D Tactical FPS) is live! Move with WASD, Shift sprint, C crouch, Left-click fire, Right-click ADS, R reload, E disable the Pump House 07 jammer, and extract at the seawall.`
+                          ? `${displayedName} (3D Tactical FPS) is live! Starts in 3v3 Tidal Bay Team Deathmatch with Rain-Night Campaign available from the cover or pause menu — move with WASD, Shift sprint, C crouch/slide, Left-click fire, Right-click ADS, and R reload.`
                           : snap.project.engineId === "three-3d"
                     ? `${displayedName} (${tplMeta?.name ?? "Three.js 3D Project"}) is live! Play now or drag sliders below to live-tune 3D feel.`
                     : `${displayedName} playable draft is live! Play now or drag sliders below to live-tune gameplay feel.`)
@@ -3798,7 +3798,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                       : snap.project.skeletonId === "atelier-chronometer"
                         ? `${displayedName}（星晷工坊 · 开放式五层精密机械雕塑）已启动！点击画布上 3 组黄铜烤蓝离合杆实时变速、划拨 128 齿钢音梳演奏、点按 16 枚滚筒黄铜音钉编曲，拖拽上弦滚轮驱动机芯或步入大师谐振调校。`
                         : snap.project.skeletonId === "breakwater-ops"
-                          ? `${displayedName}（断潮行动 · 雨夜海港 3D 战术射击）已启动！WASD 移动、Shift 冲刺、C 蹲伏、左键开火、右键全息举枪瞄准、R 换弹、E 切断 07 号泵房干扰器，顶住反击赶赴海堤撤离。`
+                          ? `${displayedName}（断潮行动 · 3V3 潮汐湾团队竞技 + 雨夜海港战役）已启动！默认进入 3V3 团队竞技，可在封面或暂停菜单随时切换雨夜战役；WASD 移动、Shift 冲刺、C 蹲伏/滑铲、左键开火、右键全息举枪瞄准、R 换弹。`
                           : snap.project.engineId === "three-3d"
                     ? `${displayedName}（${tplMeta?.nameZh ?? "Three.js 3D 项目"}）已启动！你可以立刻试玩，或拖动下方滑条实时调 3D 手感。`
                     : `${displayedName} 试玩草稿已启动！你可以立刻试玩，或直接拖动下方滑条实时调手感。`);
