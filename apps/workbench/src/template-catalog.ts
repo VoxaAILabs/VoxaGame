@@ -8,6 +8,7 @@ export const FALLBACK_TEMPLATE_CATALOG: readonly StudioTemplateCatalogItem[] = C
 
 const LEGACY_TEMPLATE_NAME_ALIASES: Readonly<Record<string, readonly string[]>> = {
   "unbound-nightline": ["霓虹雨夜"],
+  "runespire-vale": ["Runespire Vale"],
 };
 
 export function resolveLocalizedTemplateName(

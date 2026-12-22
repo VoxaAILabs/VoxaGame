@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "specs": [
+    {
+      "key": "reducedMotion",
+      "label": "Reduced Motion",
+      "type": "boolean",
+      "defaultValue": false,
+      "category": "accessibility"
+    }
+  ],
+  "values": {
+    "reducedMotion": false
+  },
+  "playtestMode": "generic-interactive"
+}

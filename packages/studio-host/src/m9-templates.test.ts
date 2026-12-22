@@ -110,7 +110,7 @@ async function exercisePixelDashControls(artifact: Parameters<typeof startSealed
 }
 
 describe("M9 — Multi-Genre Curated Playable Template Gallery", () => {
-  it("exposes the 9 curated flagship playable templates (plus Godot 4) across Phaser 2D, Three.js 3D, and Godot 4", () => {
+  it("exposes the 10 curated flagship playable templates (plus Godot 4) across Phaser 2D, Three.js 3D, and Godot 4", () => {
     const ids = STUDIO_TEMPLATE_CATALOG.map((t) => t.skeletonId);
     expect(ids).toEqual([
       "pixel-dash",
@@ -122,6 +122,7 @@ describe("M9 — Multi-Genre Curated Playable Template Gallery", () => {
       "brasswind-skyport",
       "atelier-chronometer",
       "breakwater-ops",
+      "open-world-racing",
       "lantern-hopper",
       "puzzle-room-3d",
       "forward-plus-3d",
@@ -136,6 +137,7 @@ describe("M9 — Multi-Genre Curated Playable Template Gallery", () => {
     expect(inferEngineIdForSkeleton("brasswind-skyport")).toBe("three-3d");
     expect(inferEngineIdForSkeleton("atelier-chronometer")).toBe("three-3d");
     expect(inferEngineIdForSkeleton("breakwater-ops")).toBe("three-3d");
+    expect(inferEngineIdForSkeleton("open-world-racing")).toBe("three-3d");
     expect(inferEngineIdForSkeleton("lantern-hopper")).toBe("godot-4");
     expect(inferEngineIdForSkeleton("puzzle-room-3d")).toBe("godot-4");
     expect(inferEngineIdForSkeleton("forward-plus-3d")).toBe("godot-4");
@@ -171,12 +173,19 @@ describe("M9 — Multi-Genre Curated Playable Template Gallery", () => {
       archetypeId: "tactical-fps-3d",
       coverImage: "./media/tpl-breakwater-ops.webp",
     });
+    expect(findStudioTemplate("open-world-racing")).toMatchObject({
+      name: "Open-World Racing",
+      nameZh: "开放世界赛车",
+      defaultSceneId: "main",
+      archetypeId: "custom-3d-runtime",
+      coverImage: "./media/tpl-open-world-racing.webp",
+    });
 
     const phaserCatalog = STUDIO_ENGINE_CATALOG.find((e) => e.engineId === "phaser-2d");
     const threeCatalog = STUDIO_ENGINE_CATALOG.find((e) => e.engineId === "three-3d");
     const godotCatalog = STUDIO_ENGINE_CATALOG.find((e) => e.engineId === "godot-4");
     expect(phaserCatalog?.templates.length).toBe(2);
-    expect(threeCatalog?.templates.length).toBe(7);
+    expect(threeCatalog?.templates.length).toBe(8);
     expect(godotCatalog?.templates.map(template => template.skeletonId)).toEqual(["lantern-hopper", "puzzle-room-3d", "forward-plus-3d"]);
     for (const tpl of STUDIO_TEMPLATE_CATALOG) {
       expect(tpl.starterPromptRecipes.length).toBeGreaterThanOrEqual(3);

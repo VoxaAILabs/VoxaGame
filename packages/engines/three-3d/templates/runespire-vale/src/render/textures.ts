@@ -127,7 +127,7 @@ export function getFoliageAtlasTexture(): THREE.CanvasTexture | null {
   const canvas = document.createElement("canvas");
   canvas.width = 1024;
   canvas.height = 1024;
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return null;
 
   const rand = createSeededRng(133739);
@@ -343,7 +343,7 @@ export function getContactShadowTexture(): THREE.CanvasTexture | null {
   const canvas = document.createElement("canvas");
   canvas.width = 64;
   canvas.height = 64;
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return null;
   const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
   grad.addColorStop(0, "rgba(0,0,0,0.93)");
@@ -415,7 +415,7 @@ function buildDecalTexture(key: VfxDecalKey): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
   canvas.width = 384;
   canvas.height = 384;
-  const ctx = canvas.getContext("2d")!;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
   ctx.translate(192, 192);
   ctx.fillStyle = "white";
   ctx.strokeStyle = "white";

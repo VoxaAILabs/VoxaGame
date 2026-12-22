@@ -615,8 +615,10 @@ it("keeps the Chinese gallery and composer on a single home surface without moun
   const { t } = createCreateTranslator("zh-CN");
   expect(env.root.textContent).toContain(t("entry.headline"));
   expect(env.root.textContent).toContain(t("entry.templatesHeading"));
-  expect(env.root.querySelectorAll(".vs-tile")).toHaveLength(6);
+  expect(env.root.querySelectorAll(".vs-tile")).toHaveLength(8);
   expect(env.root.textContent).toContain("断潮行动");
+  expect(env.root.textContent).toContain("开放世界赛车");
+  expect(env.root.textContent).toContain("圣符峡谷");
   expect(env.root.querySelector("iframe")).toBeNull();
   expect(mocks.start).not.toHaveBeenCalled();
   handle.dispose();

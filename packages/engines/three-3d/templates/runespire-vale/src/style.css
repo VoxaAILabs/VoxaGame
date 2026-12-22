@@ -827,10 +827,12 @@ button:disabled {
 }
 
 .rs-minimap-frame {
+  /* Keep the minimap frame and scaled 2D canvas on a stable layer across iframe hides. */
+  will-change: transform;
   position: relative;
   width: 152px;
   height: 152px;
-  border: 2.5px solid var(--rs-bronze-mid);
+  border: 2px solid var(--rs-bronze-mid);
   border-radius: 5px;
   background: #0d1414;
   box-shadow:
@@ -846,6 +848,7 @@ button:disabled {
   height: 100%;
   touch-action: none;
   cursor: crosshair;
+  will-change: transform;
 }
 
 .rs-minimap-recenter {
@@ -901,6 +904,7 @@ button:disabled {
 }
 
 .rs-quickbuy-icon {
+  will-change: transform;
   flex: 0 0 auto;
   width: 28px;
   height: 28px;
@@ -919,10 +923,10 @@ button:disabled {
 
 .rs-quickbuy-name {
   font-size: 11px;
+  line-height: 1.2;
   color: var(--rs-ivory);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .rs-quickbuy-cost {
@@ -979,6 +983,7 @@ button:disabled {
   top: 8px;
   left: 50%;
   transform: translateX(-50%);
+  will-change: transform;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1380,7 +1385,6 @@ button:disabled {
   border-radius: 50%;
   background-color: rgba(58, 136, 207, 0.45);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65);
-  will-change: transform;
 }
 
 /* ==========================================================================
@@ -1454,6 +1458,7 @@ button:disabled {
 }
 
 .rs-status-portrait {
+  will-change: transform;
   width: 48px;
   height: 48px;
   border-radius: 50%;

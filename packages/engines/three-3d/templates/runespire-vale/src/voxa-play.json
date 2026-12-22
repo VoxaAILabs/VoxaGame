@@ -1,0 +1,55 @@
+{
+  "viewportMode": "responsive",
+  "minViewport": {
+    "width": 360,
+    "height": 640
+  },
+  "safeArea": true,
+  "fit": "contain",
+  "inputCapabilities": [
+    {
+      "devices": [
+        "touch"
+      ],
+      "touchPoints": 2,
+      "gestures": [
+        "tap",
+        "drag",
+        "hold"
+      ]
+    },
+    {
+      "devices": [
+        "keyboard",
+        "pointer"
+      ],
+      "touchPoints": 0,
+      "gestures": []
+    }
+  ],
+  "graphics": {
+    "backend": "webgl2",
+    "memoryRisk": "medium"
+  },
+  "audio": {
+    "required": false,
+    "supportsMute": true
+  },
+  "requiredFeatures": [],
+  "lifecycle": {
+    "version": 1,
+    "pause": true,
+    "resume": true,
+    "teardown": true,
+    "timeoutMs": 5000
+  },
+  "replay": {
+    "mode": "native"
+  },
+  "experience": {
+    "start": "Tap Enter the Vale on the champion select lobby",
+    "coreAction": "Move across the battlefield, cast abilities, and strike enemy units",
+    "observableResult": "Champion position, abilities, combat targets, and arena telemetry update dynamically",
+    "restart": "Restart the match from the pause menu or result screen"
+  }
+}

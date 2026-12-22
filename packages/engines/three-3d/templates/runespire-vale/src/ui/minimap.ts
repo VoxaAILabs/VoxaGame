@@ -669,7 +669,7 @@ export class RunespireMinimapRenderer {
       canvas.width = this.size;
       canvas.height = this.size;
     }
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
 
     this.ensureBaked();

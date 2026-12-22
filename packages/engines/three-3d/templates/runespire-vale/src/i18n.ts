@@ -45,16 +45,6 @@ export function resolveInitialLocale(): Locale {
     if (fromGlobal) return fromGlobal;
   }
 
-  if (typeof document !== "undefined" && document.documentElement) {
-    const fromDoc = normalizeLocale(document.documentElement.lang);
-    if (fromDoc) return fromDoc;
-  }
-
-  if (typeof navigator !== "undefined") {
-    const fromNavigator = normalizeLocale(navigator.language);
-    if (fromNavigator) return fromNavigator;
-  }
-
   return "en";
 }
 
@@ -545,12 +535,12 @@ export const UI_STRINGS: Readonly<Record<Locale, UiStrings>> = {
 
   en: {
     meta: {
-      docTitle: "Runespire Vale",
-      title: "Runespire Vale",
+      docTitle: "Aegis of Glory",
+      title: "Aegis of Glory",
       subtitle: "Epic High-Fantasy 5v5 Arcane Arena",
       tagline: "15 Legendary Champions · 30 Arcane Builds · 50 Relics & Artifacts",
-      stageAria: "Runespire Vale battle stage",
-      canvasAria: "Runespire Vale 3D battlefield",
+      stageAria: "Aegis of Glory battle stage",
+      canvasAria: "Aegis of Glory 3D battlefield",
     },
     factions: {
       azure: "Order Spire",
@@ -665,7 +655,7 @@ export const UI_STRINGS: Readonly<Record<Locale, UiStrings>> = {
       audioOffLabel: "OFF",
     },
     shop: {
-      title: "Runespire Armory",
+      title: "Aegis Armory",
       goldBalance: "Gold",
       buy: "Buy",
       craft: "Craft",
@@ -723,13 +713,13 @@ export const UI_STRINGS: Readonly<Record<Locale, UiStrings>> = {
       closeButton: "Close",
     },
     announcements: {
-      matchStart: "The gates of Runespire Vale open — march to battle!",
+      matchStart: "The gates of Aegis of Glory open — march to battle!",
       firstBlood: (killer, victim) => `First Blood! ${killer} has slain ${victim}`,
       heroSlain: (killer, victim) => `${killer} has slain ${victim}`,
       shutdown: (killer, victim, gold) => `Shutdown! ${killer} ended ${victim}'s spree (+${gold}g)`,
       streakMulti: (killer, streak) => `${killer} is unstoppable on a ${streak}-kill streak!`,
       towerDestroyed: (teamName) => `${teamName} destroyed an enemy spire tower!`,
-      coreUnderAttack: (teamName) => `${teamName}'s Runespire Core is under attack!`,
+      coreUnderAttack: (teamName) => `${teamName}'s Aegis Core is under attack!`,
       bossAwakened: "The Arcane Elder Wyrm has awakened in the northern sanctum!",
       bossSlain: (teamName) => `${teamName} slew the Arcane Elder Wyrm, claiming siege power and rebirth!`,
       runeSpawned: "New arcane runes have manifested on the river shrines!",
@@ -740,8 +730,8 @@ export const UI_STRINGS: Readonly<Record<Locale, UiStrings>> = {
     result: {
       victoryTitle: "Victory",
       defeatTitle: "Defeat",
-      victorySubtitle: "The enemy Runespire Core lies shattered — glory to Order Spire!",
-      defeatSubtitle: "Our Runespire Core has fallen — rally and fight again!",
+      victorySubtitle: "The enemy Aegis Core lies shattered — glory to Order Spire!",
+      defeatSubtitle: "Our Aegis Core has fallen — rally and fight again!",
       matchDuration: "Duration",
       finalScore: "Final Score",
       playerStats: "Your Performance",
@@ -759,7 +749,7 @@ export const UI_STRINGS: Readonly<Record<Locale, UiStrings>> = {
       smartCastLabel: "Quick Cast",
     },
     guide: {
-      title: "Runespire Vale Controls & Tactics",
+      title: "Aegis of Glory Controls & Tactics",
       desktopControlsTitle: "Keyboard & Mouse",
       desktopMove: "Move with the left virtual joystick or WASD / Arrow keys",
       desktopAttack: "Main Attack (Space / J) prioritizes enemy heroes; Z for Creep, X for Tower, or click an enemy to lock on",

@@ -1555,6 +1555,7 @@ describe("@pressmake/workbench M5R — Capability-driven Providers Registry, Def
       "brasswind-skyport",
       "atelier-chronometer",
       "breakwater-ops",
+      "open-world-racing",
     ]);
     const godotTemplates = resolveTemplatesForEngine([], "godot-4");
     expect(godotTemplates.map((t) => t.skeletonId)).toEqual(["lantern-hopper", "puzzle-room-3d", "forward-plus-3d"]);
@@ -1588,6 +1589,10 @@ describe("@pressmake/workbench M5R — Capability-driven Providers Registry, Def
     expect(findCatalogTemplateBySkeleton([], "breakwater-ops")).toMatchObject({
       defaultSceneId: "main",
       coverImage: "./media/tpl-breakwater-ops.webp",
+    });
+    expect(findCatalogTemplateBySkeleton([], "open-world-racing")).toMatchObject({
+      defaultSceneId: "main",
+      coverImage: "./media/tpl-open-world-racing.webp",
     });
     expect(resolveStarterPromptRecipes([], "pixel-dash").length).toBeGreaterThanOrEqual(3);
     expect(resolveStarterPromptRecipes([], "blank").length).toBeGreaterThanOrEqual(3);

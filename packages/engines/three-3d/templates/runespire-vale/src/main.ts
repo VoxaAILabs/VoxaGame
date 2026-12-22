@@ -11,7 +11,14 @@
  */
 
 import { samplePlaytestSimulationTick } from "@pressmake/game-sdk";
+import {
+  createVoxaPlayRuntime,
+  loseCanvasWebGLContext,
+  type PlayDeclarations,
+  type VoxaPlayClientRuntime,
+} from "@pressmake/game-sdk/voxa-play";
 import configJson from "./config.json";
+import playDeclarations from "./voxa-play.json";
 import { createRunespireSoundDirector } from "./audio/sound-director.ts";
 import {
   mountPressMakeBridge,
@@ -42,7 +49,7 @@ import type {
   TargetPriorityStrategy,
   VfxEvent,
 } from "./types.ts";
-import { preloadAllUiAtlases } from "./ui/atlas-style.ts";
+import { awaitPreloadedUiAtlases, preloadAllUiAtlases } from "./ui/atlas-style.ts";
 import { createRunespireHudView } from "./ui/hud-view.ts";
 import { createLobbyView } from "./ui/lobby-view.ts";
 
@@ -128,6 +135,7 @@ function buildInterpolatedRenderSnapshot(
 
 async function bootstrap(): Promise<void> {
   preloadAllUiAtlases();
+  const atlasesDecodedPromise = awaitPreloadedUiAtlases();
   const urlOpts = parseUrlOptions();
   const shellEl = findRequiredElement<HTMLElement>("game-shell");
   const stageRootEl = findRequiredElement<HTMLElement>("stage-root");
@@ -157,6 +165,18 @@ async function bootstrap(): Promise<void> {
     smartCast: configJson.values.smartCast,
   };
 
+  const launchParams =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search)
+      : new URLSearchParams();
+  const hasVoxaPlayBootstrap =
+    typeof window !== "undefined" &&
+    (window.location.hash.startsWith("#voxaPlay=") ||
+      launchParams.has("voxa_mount_id") ||
+      launchParams.has("voxa_challenge") ||
+      launchParams.has("voxa_release_id") ||
+      launchParams.has("voxa_build_id"));
+
   let locale: Locale = urlOpts.locale;
   let mode: GameMode = "lobby";
   let seed = urlOpts.seed;
@@ -164,9 +184,12 @@ async function bootstrap(): Promise<void> {
   let ready = false;
   let automaticStep = !urlOpts.captureMode;
   let frozen = false;
+  let externalPaused = false;
+  let disposed = false;
   let accumulator = 0;
   let lastFrameNow = 0;
   let rafId = 0;
+  let voxaPlay: VoxaPlayClientRuntime | null = null;
 
   let overrideAimPreview: ActiveAimPreview | null = null;
   let lastAimPreview: ActiveAimPreview | null = null;
@@ -194,11 +217,19 @@ async function bootstrap(): Promise<void> {
   };
 
   // Instantiate core subsystems
-  const audioSynth = createRunespireSoundDirector({ locale });
-  void audioSynth.preloadCore();
+  const audioSynth = createRunespireSoundDirector({
+    locale,
+    ...(hasVoxaPlayBootstrap
+      ? { initialMuted: true, storage: null, autoAttachUnlock: false }
+      : {}),
+  });
   if (typeof window !== "undefined") {
     (window as unknown as Record<string, unknown>).__RUNESPIRE_AUDIO__ = audioSynth;
   }
+  const unlockAudioIfAllowed = () => {
+    if (voxaPlay ? voxaPlay.audio.muted : hasVoxaPlayBootstrap) return;
+    audioSynth.unlock();
+  };
   const sim = createRunespireSim(activeMatchOptions, MAP_TOPOLOGY);
   let prevSnapshot: RenderSnapshot = sim.getRenderSnapshot();
   let currSnapshot: RenderSnapshot = prevSnapshot;
@@ -259,7 +290,8 @@ async function bootstrap(): Promise<void> {
   };
 
   const dispatchCommand = (cmd: SimCommand) => {
-    audioSynth.unlock();
+    if (disposed || externalPaused) return;
+    unlockAudioIfAllowed();
     if (mode !== "playing") return;
     if (hud.getActivePanel() === "pause") return;
 
@@ -305,10 +337,14 @@ async function bootstrap(): Promise<void> {
     return input.getActiveAimPreview();
   };
 
-  const startMatchFromOptions = (opts: MatchInitOptions, learnInitialSkill = true) => {
+  const startMatchFromOptions = (
+    opts: MatchInitOptions,
+    learnInitialSkill = true,
+    notifyVoxaStart = false,
+  ) => {
     overrideAimPreview = null;
     lastAimPreview = null;
-    input.cancelAiming();
+    input.clearInputs();
     hud.openPanel(null);
     hud.clearToasts();
 
@@ -331,6 +367,7 @@ async function bootstrap(): Promise<void> {
 
     tick = 0;
     accumulator = 0;
+    lastFrameNow = 0;
     prevSnapshot = sim.getRenderSnapshot();
     currSnapshot = prevSnapshot;
 
@@ -340,13 +377,16 @@ async function bootstrap(): Promise<void> {
     renderer.resetInterpolation();
     hud.resetMatchState();
 
+    hud.update(sim.getHudSnapshot(), null);
     updateShellMode("playing");
     audioSynth.onMatchStart();
-    hud.update(sim.getHudSnapshot(), null);
     renderer.renderWithInterpolation(currSnapshot, 0, null, 1);
+    if (notifyVoxaStart) {
+      voxaPlay?.notifyStarted();
+    }
   };
 
-  const startMatchWithHero = (heroId?: string) => {
+  const startMatchWithHero = (heroId?: string, notifyVoxaStart = false) => {
     const baseOpts = lobby.getMatchOptions();
     const chosenHeroId = heroId && HEROES_BY_ID.has(heroId) ? heroId : baseOpts.playerHeroId;
     startMatchFromOptions(
@@ -357,6 +397,7 @@ async function bootstrap(): Promise<void> {
         locale,
       },
       true,
+      notifyVoxaStart,
     );
   };
 
@@ -374,14 +415,16 @@ async function bootstrap(): Promise<void> {
   // Mount Lobby View
   const lobby = createLobbyView({
     onStartMatch: (opts) => {
-      audioSynth.unlock();
-      startMatchFromOptions({ ...opts, seed, locale }, true);
+      if (disposed || externalPaused) return;
+      unlockAudioIfAllowed();
+      startMatchFromOptions({ ...opts, seed, locale }, true, true);
     },
     onSelectionChange: (opts) => {
       activeMatchOptions = { ...opts, seed, locale };
     },
     onUiClick: () => {
-      audioSynth.unlock();
+      if (disposed || externalPaused) return;
+      unlockAudioIfAllowed();
       audioSynth.playKind("ui_click", 0.55, 0);
     },
   });
@@ -391,38 +434,50 @@ async function bootstrap(): Promise<void> {
   const hud = createRunespireHudView({
     onCommand: dispatchCommand,
     onAimPreviewChange: (preview) => {
+      if (disposed || externalPaused) return;
       lastAimPreview = preview;
       if (mode === "playing") {
         hud.update(sim.getHudSnapshot(), getEffectiveAimPreview());
       }
     },
     onPlayAgain: () => {
-      audioSynth.unlock();
-      startMatchFromOptions({ ...activeMatchOptions, seed: seed + 1 }, true);
+      if (disposed || externalPaused) return;
+      unlockAudioIfAllowed();
+      startMatchFromOptions({ ...activeMatchOptions, seed: seed + 1 }, true, false);
     },
     onRestartMatch: () => {
-      audioSynth.unlock();
-      startMatchFromOptions({ ...activeMatchOptions, seed }, true);
+      if (disposed || externalPaused) return;
+      unlockAudioIfAllowed();
+      startMatchFromOptions({ ...activeMatchOptions, seed }, true, false);
     },
     onBackToLobby: () => {
+      if (disposed || externalPaused) return;
       returnToLobby();
     },
     onToggleMute: (muted) => {
-      audioSynth.setMuted(muted);
-      hud.syncAudioSettings(audioSynth.getSettings());
+      if (voxaPlay && voxaPlay.connected) {
+        void voxaPlay.audio.setMuted(muted).then(() => {
+          hud.syncAudioSettings(audioSynth.getSettings());
+        });
+      } else {
+        audioSynth.setMuted(muted);
+        hud.syncAudioSettings(audioSynth.getSettings());
+      }
     },
     getAudioSettings: () => audioSynth.getSettings(),
     onSetAudioBusEnabled: (bus, enabled) => {
-      audioSynth.unlock();
+      unlockAudioIfAllowed();
       audioSynth.setBusEnabled(bus, enabled);
       hud.syncAudioSettings(audioSynth.getSettings());
     },
     onSetAudioBusVolume: (bus, volume) => {
-      audioSynth.unlock();
+      unlockAudioIfAllowed();
       audioSynth.setBusVolume(bus, volume);
       hud.syncAudioSettings(audioSynth.getSettings());
     },
     onUiClick: () => {
+      if (disposed || externalPaused) return;
+      if (voxaPlay ? voxaPlay.audio.muted : hasVoxaPlayBootstrap) return;
       audioSynth.playUiClick();
     },
     onToggleSmartCast: (enabled) => {
@@ -464,6 +519,7 @@ async function bootstrap(): Promise<void> {
   input.attach(stageRootEl, renderer, sim, {
     onCommand: dispatchCommand,
     onAimPreviewChange: (preview) => {
+      if (disposed || externalPaused) return;
       lastAimPreview = preview;
       if (mode === "playing") {
         hud.update(sim.getHudSnapshot(), getEffectiveAimPreview());
@@ -557,6 +613,7 @@ async function bootstrap(): Promise<void> {
       mode = "ended";
       shellEl.dataset.mode = "ended";
       audioSynth.onMatchEnd(currSnapshot.winner === "azure");
+      voxaPlay?.notifyGameOver();
     }
   };
 
@@ -932,11 +989,13 @@ async function bootstrap(): Promise<void> {
     enterCleanCover,
     restoreCleanCover,
     clearInputs: () => {
-      input.cancelAiming();
-      sim.clearMoveVector();
+      overrideAimPreview = null;
+      lastAimPreview = null;
+      input.clearInputs();
     },
     suspendAudio: () => {
       audioSynth.setMuted(true);
+      void audioSynth.suspend();
     },
     isCleanCoverActive: () => cleanCoverActive,
     getRenderedHeroModels: () => renderer.getRenderedHeroModels(),
@@ -945,6 +1004,7 @@ async function bootstrap(): Promise<void> {
 
   // Responsive viewport resize handling
   const handleResize = () => {
+    if (disposed) return;
     const w = Math.max(1, stageRootEl.clientWidth || window.innerWidth || 1280);
     const h = Math.max(1, stageRootEl.clientHeight || window.innerHeight || 720);
     renderer.resize(w, h);
@@ -952,21 +1012,161 @@ async function bootstrap(): Promise<void> {
   window.addEventListener("resize", handleResize);
   handleResize();
 
+  const clearAllInputs = () => {
+    overrideAimPreview = null;
+    lastAimPreview = null;
+    input.clearInputs();
+  };
+
+  const pauseRuntime = () => {
+    externalPaused = true;
+    frozen = true;
+    accumulator = 0;
+    lastFrameNow = 0;
+    input.setInputDisabled(true);
+    clearAllInputs();
+    hud.setPaused(true);
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  };
+
+  const resumeRuntime = () => {
+    if (disposed) return;
+    externalPaused = false;
+    frozen = cleanCoverActive;
+    accumulator = 0;
+    lastFrameNow = 0;
+    input.setInputDisabled(false);
+    hud.setPaused(false);
+    if (!rafId) {
+      rafId = requestAnimationFrame(frameLoop);
+    }
+  };
+
+  const performTeardown = () => {
+    if (disposed) return;
+    disposed = true;
+    externalPaused = true;
+    frozen = true;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    window.removeEventListener("resize", handleResize);
+    window.removeEventListener("pagehide", handlePageHide);
+    voxaPlay?.attachCanvas(null);
+    renderer.setAfterRenderCallback(null);
+    clearAllInputs();
+    cleanupBridge();
+    input.detach();
+    hud.dispose();
+    lobby.dispose();
+    const canvas = renderer.getCanvas();
+    renderer.dispose();
+    loseCanvasWebGLContext(canvas);
+    audioSynth.dispose();
+    if (typeof window !== "undefined") {
+      delete (window as unknown as Record<string, unknown>).__RUNESPIRE_AUDIO__;
+    }
+  };
+
+  const handlePageHide = (ev: PageTransitionEvent) => {
+    if (ev.persisted) return;
+    if (voxaPlay) {
+      voxaPlay.dispose();
+    } else {
+      performTeardown();
+    }
+  };
+  window.addEventListener("pagehide", handlePageHide, { once: true });
+
+  await atlasesDecodedPromise;
+  if (disposed) return;
+
+  // Defer audio preloading until UI atlases finish decoding so HTTP/1.1 connections never starve sprites.
+  void audioSynth.preloadCore();
+
+  voxaPlay = createVoxaPlayRuntime({
+    declarations: playDeclarations as PlayDeclarations,
+    canvas: () => renderer.getCanvas(),
+    audio: {
+      hasAudio: true,
+      initialMuted: hasVoxaPlayBootstrap,
+      getAudioContexts: () => audioSynth.getAudioContexts(),
+      onMuteChange(muted) {
+        audioSynth.setMuted(muted);
+        if (muted) {
+          void audioSynth.suspend();
+        }
+        hud.syncAudioSettings(audioSynth.getSettings());
+      },
+      onUnlockInGesture() {
+        audioSynth.unlock();
+        return audioSynth.getAudioContexts().some((c) => c.state === "running");
+      },
+      onSuspend: () => audioSynth.suspend(),
+      onClose: () => audioSynth.dispose(),
+    },
+    hooks: {
+      onStart(startMode) {
+        if (startMode === "instant" && mode === "lobby") {
+          startMatchWithHero(undefined, true);
+          return { started: true };
+        }
+      },
+      onClearInputs: clearAllInputs,
+      onPause: pauseRuntime,
+      onResume: resumeRuntime,
+      onContextLost: pauseRuntime,
+      onReplay: () => {
+        if (disposed) return;
+        externalPaused = false;
+        frozen = false;
+        input.setInputDisabled(false);
+        hud.setPaused(false);
+        startMatchFromOptions({ ...activeMatchOptions, seed }, true, false);
+        lastFrameNow = 0;
+        if (!rafId) {
+          rafId = requestAnimationFrame(frameLoop);
+        }
+      },
+      onTeardown: performTeardown,
+    },
+  });
+
+  voxaPlay.attachCanvas(renderer.getCanvas());
+  renderer.setAfterRenderCallback((canvas) => {
+    voxaPlay?.afterRenderFrame(canvas);
+  });
+  hud.syncAudioSettings(audioSynth.getSettings());
+
   // Render an initial warm canyon preview frame behind the lobby
   renderer.snapCameraTo(0, 0);
   renderer.renderWithInterpolation(currSnapshot, 0, null, 1);
 
   if (urlOpts.autoStart) {
-    startMatchWithHero(urlOpts.heroId ?? undefined);
+    startMatchWithHero(urlOpts.heroId ?? undefined, false);
   }
 
   ready = true;
+  voxaPlay.notifyFirstFrame(
+    stageRootEl.clientWidth || window.innerWidth || 1280,
+    stageRootEl.clientHeight || window.innerHeight || 720,
+    renderer.getCanvas(),
+  );
+  voxaPlay.notifyInputReady();
 
   // Main Fixed-Step Accumulator + Render Interpolation Loop (60-120Hz smooth)
   const frameLoop = (now: number) => {
+    if (disposed || externalPaused) {
+      rafId = 0;
+      return;
+    }
     const rawDt = lastFrameNow > 0 ? (now - lastFrameNow) / 1000 : 1 / 60;
     lastFrameNow = now;
-    const dt = clamp(rawDt, 0, 0.1);
+    const dt = clamp(rawDt, 0, 0.05);
 
     const isPaused = hud.getActivePanel() === "pause";
     if (mode === "playing" && !frozen && !isPaused) {
@@ -1012,22 +1212,6 @@ async function bootstrap(): Promise<void> {
   };
 
   rafId = requestAnimationFrame(frameLoop);
-
-  window.addEventListener(
-    "pagehide",
-    (ev) => {
-      if (ev.persisted) return;
-      cancelAnimationFrame(rafId);
-      window.removeEventListener("resize", handleResize);
-      cleanupBridge();
-      input.detach();
-      hud.dispose();
-      lobby.dispose();
-      renderer.dispose();
-      audioSynth.dispose();
-    },
-    { once: true },
-  );
 }
 
 void bootstrap();

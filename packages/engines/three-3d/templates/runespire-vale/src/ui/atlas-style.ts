@@ -69,7 +69,7 @@ export function preloadAllUiAtlases(): readonly HTMLImageElement[] {
   atlasesPreloaded = true;
   for (const url of ALL_UI_ATLAS_URLS) {
     const img = new Image();
-    img.decoding = "async";
+    img.decoding = "sync";
     img.src = url;
     preloadedAtlasImages.push(img);
     const portraitIdx = PORTRAIT_ATLAS_URLS.indexOf(url);
@@ -78,6 +78,47 @@ export function preloadAllUiAtlases(): readonly HTMLImageElement[] {
     }
   }
   return preloadedAtlasImages;
+}
+
+/**
+ * Awaits full pixel decode of all preloaded UI atlases before reporting
+ * readiness so hidden-to-visible HUD transitions never race async WebP decode.
+ */
+export async function awaitPreloadedUiAtlases(timeoutMs = 3000): Promise<void> {
+  const images = preloadAllUiAtlases();
+  if (images.length === 0) return;
+  const decodeAll = Promise.allSettled(
+    images.map((img) => {
+      if (img.complete && img.naturalWidth > 0) {
+        return typeof img.decode === "function" ? img.decode().catch(() => {}) : Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          img.removeEventListener("load", onLoad);
+          img.removeEventListener("error", finish);
+          resolve();
+        };
+        const onLoad = () => {
+          if (typeof img.decode === "function") {
+            void img.decode().catch(() => {}).finally(finish);
+          } else {
+            finish();
+          }
+        };
+        img.addEventListener("load", onLoad, { once: true });
+        img.addEventListener("error", finish, { once: true });
+      });
+    }),
+  );
+  await Promise.race([
+    decodeAll,
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, timeoutMs);
+    }),
+  ]);
 }
 
 /**
@@ -91,7 +132,7 @@ export function getPortraitAtlasImage(atlas: 0 | 1 | 2): HTMLImageElement | null
   let img = preloadedPortraitImages[safeAtlas] ?? null;
   if (!img) {
     img = new Image();
-    img.decoding = "async";
+    img.decoding = "sync";
     img.src = PORTRAIT_ATLAS_URLS[safeAtlas];
     preloadedPortraitImages[safeAtlas] = img;
   }

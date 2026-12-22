@@ -110,6 +110,7 @@ export class RunespireInputController implements IInputController {
   private readonly onDocMultiTouchBound: (ev: TouchEvent) => void;
   private readonly onDocTouchEndBound: (ev: TouchEvent) => void;
   private readonly onDocDblClickBound: (ev: MouseEvent) => void;
+  private inputDisabled = false;
 
   constructor(options: RunespireInputControllerOptions = {}) {
     this.smartCast = options.smartCast ?? true;
@@ -208,6 +209,28 @@ export class RunespireInputController implements IInputController {
 
   public setSmartCast(enabled: boolean): void {
     this.smartCast = enabled;
+  }
+
+  public setInputDisabled(disabled: boolean): void {
+    this.inputDisabled = Boolean(disabled);
+    this.joystick?.setDisabled(this.inputDisabled);
+    this.skillWheel?.setDisabled(this.inputDisabled);
+    if (this.inputDisabled) {
+      this.clearInputs();
+    }
+  }
+
+  public clearInputs(): void {
+    this.heldMoveKeys.clear();
+    this.keyboardAttackHeld = null;
+    this.keyboardAttackTimer = 0;
+    this.keyboardMoveActive = false;
+    this.clearFloatingJoystick();
+    this.joystick?.reset();
+    this.skillWheel?.clearInputs();
+    this.cancelAiming();
+    this.sim?.clearMoveVector();
+    this.minimapPointerId = null;
   }
 
   public setPanelStateGetter(
@@ -392,6 +415,7 @@ export class RunespireInputController implements IInputController {
   }
 
   private setActivePreview(preview: ActiveAimPreview | null): void {
+    if (this.activePreview === null && preview === null) return;
     this.activePreview = preview;
     this.callbacks?.onAimPreviewChange(preview);
   }
@@ -450,7 +474,7 @@ export class RunespireInputController implements IInputController {
   }
 
   private handleKeyDown(ev: KeyboardEvent): void {
-    if (!this.attached || !this.sim || !this.callbacks) return;
+    if (!this.attached || this.inputDisabled || !this.sim || !this.callbacks) return;
     if (this.isTypingTarget(ev.target)) return;
 
     const code = ev.code;
@@ -701,15 +725,21 @@ export class RunespireInputController implements IInputController {
   }
 
   private handleWindowBlur(): void {
+    if (this.inputDisabled) return;
     this.heldMoveKeys.clear();
     this.keyboardAttackHeld = null;
+    this.keyboardAttackTimer = 0;
     this.clearFloatingJoystick();
+    this.joystick?.reset();
+    this.skillWheel?.clearInputs();
     this.syncKeyboardMovement();
     this.cancelAiming();
     if (this.minimapPointerId !== null) {
       this.minimapPointerId = null;
-      this.renderer?.setCameraFollow(true);
-      this.callbacks?.onCameraRecenter();
+      if (!this.inputDisabled) {
+        this.renderer?.setCameraFollow(true);
+        this.callbacks?.onCameraRecenter();
+      }
     }
   }
 
@@ -1013,7 +1043,7 @@ export class RunespireInputController implements IInputController {
   }
 
   private handleViewportPointerDown(ev: PointerEvent): void {
-    if (!this.attached || !this.renderer || !this.sim || !this.callbacks) return;
+    if (!this.attached || this.inputDisabled || !this.renderer || !this.sim || !this.callbacks) return;
     this.cursorClientX = ev.clientX;
     this.cursorClientY = ev.clientY;
     this.hasCursor = true;
@@ -1143,7 +1173,7 @@ export class RunespireInputController implements IInputController {
   }
 
   private handleViewportWheel(ev: WheelEvent): void {
-    if (!this.attached || !this.callbacks) return;
+    if (!this.attached || this.inputDisabled || !this.callbacks) return;
     ev.preventDefault();
     const delta = Math.sign(ev.deltaY);
     if (delta !== 0) {
@@ -1154,7 +1184,7 @@ export class RunespireInputController implements IInputController {
   // ---- Minimap Drag-to-Pan with Spring-Back on Release ----
 
   private handleMinimapPointerDown(ev: PointerEvent): void {
-    if (!this.minimapCanvas || !this.renderer || !this.sim) return;
+    if (this.inputDisabled || !this.minimapCanvas || !this.renderer || !this.sim) return;
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();

@@ -460,13 +460,13 @@ export class GameAudioMixer {
   }
 
   public unlock(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.settings.masterMuted) return;
     const audio = this.ensureContext();
     if (!audio) return;
     this.flushRawBytesToBuffers();
     if (audio.state === "suspended") {
       void audio.resume().then(() => {
-        if (this.disposed) return;
+        if (this.disposed || this.settings.masterMuted) return;
         this.flushRawBytesToBuffers();
         this.tryStartDesiredBgm();
         this.pumpVoiceQueue();
@@ -476,6 +476,18 @@ export class GameAudioMixer {
     } else if (audio.state === "running") {
       this.tryStartDesiredBgm();
       this.pumpVoiceQueue();
+    }
+  }
+
+  public async suspend(): Promise<void> {
+    if (this.bgmDuckTimer !== null) {
+      clearTimeout(this.bgmDuckTimer);
+      this.bgmDuckTimer = null;
+    }
+    this.stopCurrentVoice(false);
+    this.stopBgm(false);
+    if (this.ctx && this.ctx.state === "running" && typeof this.ctx.suspend === "function") {
+      await this.ctx.suspend().catch(() => {});
     }
   }
 
@@ -573,7 +585,14 @@ export class GameAudioMixer {
   }
 
   public setMuted(muted: boolean): void {
-    this.updateSettings({ masterMuted: Boolean(muted) });
+    const nextMuted = Boolean(muted);
+    this.updateSettings({ masterMuted: nextMuted });
+    if (nextMuted) {
+      this.stopBgm(false);
+      if (this.ctx && this.ctx.state === "running" && typeof this.ctx.suspend === "function") {
+        void this.ctx.suspend().catch(() => {});
+      }
+    }
   }
 
   public isMuted(): boolean {

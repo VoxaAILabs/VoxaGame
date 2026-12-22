@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "gameTitle": "Open-World Racing",
+  "engineId": "three-3d",
+  "creatorRequest": "Build a photorealistic AAA open-world racing game inspired by Forza Horizon, using Blender, Three.js and WebGPU. Create a densely detailed Japanese metropolis with realistic architecture, animated crowds, dynamic traffic, Japanese storefronts, and fully modeled, drivable sports cars. Implement realistic vehicle physics, drifting, suspension, collisions, engine audio, racing AI, dynamic weather, wet asphalt, physically accurate reflections, volumetric clouds, cinematic lighting, and rain particles. Include a smooth third-person chase camera, minimap, speedometer, racing objectives, and free-roam exploration. Prioritize breathtaking visual fidelity, immersive environmental detail, responsive controls, and smooth 60+ FPS performance. Build everything from scratch without external assets, and continuously test and refine until it looks and feels like a genuine AAA racing game.",
+  "coreFantasy": "Build a photorealistic AAA open-world racing game inspired by Forza Horizon, using Blender, Three.js and WebGPU. Create a densely detailed Japanese metropolis with realistic architecture, animated crowds, dynamic traffic, Japanese storefronts, and fully modeled, drivable sports cars. Implement realistic vehicle physics, drifting, suspension, collisions, engine audio, racing AI, dynamic weather, wet asphalt, physically accurate reflections, volumetric clouds, cinematic lighting, and rain particles. Include a smooth third-person chase camera, minimap, speedometer, racing objectives, and free-roam exploration. Prioritize breathtaking visual fidelity, immersive environmental detail, responsive controls, and smooth 60+ FPS performance. Build everything from scratch without external assets, and continuously test and refine until it looks and feels like a genuine AAA racing game.",
+  "coreLoop": "To be defined by the creator or AI plan.",
+  "keyChoices": [
+    "Creator-defined 3D mechanics and progression"
+  ],
+  "lockedRules": [],
+  "visualDirection": {
+    "palette": [
+      "#0D1117",
+      "#E6EDF3"
+    ],
+    "camera": "3D camera defined per game genre",
+    "readabilityHierarchy": [
+      "Creator-defined interactive targets"
+    ],
+    "uiSafeZones": "Keep essential actions visible and reachable across viewports.",
+    "referenceAssetHashes": []
+  },
+  "audioDirection": {
+    "mood": "To be defined",
+    "eventCues": []
+  },
+  "accessibility": {
+    "reducedMotionDefault": false,
+    "reducedFlashDefault": false
+  },
+  "experienceProbe": {
+    "action": "Accelerate down the street",
+    "expected": "Travel forward along the boulevard",
+    "metric": {
+      "name": "driving",
+      "equals": true
+    },
+    "desktop": [
+      {
+        "type": "key",
+        "code": "KeyW",
+        "holdMs": 1200
+      }
+    ],
+    "mobile": [
+      {
+        "type": "tap",
+        "at": {
+          "target": "gas"
+        },
+        "holdMs": 1200
+      }
+    ]
+  },
+  "uiSkinRequired": false,
+  "directEditRequired": false
+}

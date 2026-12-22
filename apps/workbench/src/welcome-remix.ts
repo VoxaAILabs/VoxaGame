@@ -54,10 +54,11 @@ export interface RenderWelcomeRemixCallbacks {
 
 const FEATURED_SKELETON_ORDER: readonly string[] = [
   "breakwater-ops",
+  "open-world-racing",
+  "runespire-vale",
   "brasswind-skyport",
   "atelier-chronometer",
   "reedlight-post",
-  "runespire-vale",
   "unbound-nightline",
   "alpine-drift",
   "pixel-dash",

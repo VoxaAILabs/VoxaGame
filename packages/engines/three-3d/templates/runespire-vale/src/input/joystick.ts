@@ -123,6 +123,7 @@ export class VirtualJoystick {
   private keyboardScreenY = 0;
   private wasEmitting = false;
   private lastWorldVec: Vec2 = { x: 0, z: 0 };
+  private disabled = false;
   private disposed = false;
 
   private readonly handlePointerDownBound: (ev: PointerEvent) => void;
@@ -139,6 +140,7 @@ export class VirtualJoystick {
 
     this.zoneEl.innerHTML = "";
     this.zoneEl.classList.add("rs-joystick-zone");
+    this.zoneEl.setAttribute("data-voxa-action", "stick");
 
     this.baseEl = document.createElement("div");
     this.baseEl.className = "rs-joystick-base";
@@ -218,6 +220,13 @@ export class VirtualJoystick {
     return this.lastWorldVec;
   }
 
+  public setDisabled(disabled: boolean): void {
+    this.disabled = Boolean(disabled);
+    if (this.disabled) {
+      this.reset();
+    }
+  }
+
   public reset(): void {
     this.activePointerId = null;
     this.pointerScreenX = 0;
@@ -255,7 +264,7 @@ export class VirtualJoystick {
   }
 
   private onPointerDown(ev: PointerEvent): void {
-    if (this.disposed) return;
+    if (this.disposed || this.disabled) return;
     if (this.activePointerId !== null) return;
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
 
@@ -340,7 +349,10 @@ export class VirtualJoystick {
     const travel = this.getEffectiveTravelPx();
     const px = nx * travel;
     const py = ny * travel;
-    this.knobEl.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0)`;
+    this.knobEl.style.transform =
+      active || Math.abs(px) > 0.05 || Math.abs(py) > 0.05
+        ? `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0)`
+        : "";
     this.baseEl.classList.toggle("is-active", active);
   }
 

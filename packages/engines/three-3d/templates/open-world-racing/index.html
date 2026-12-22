@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Open-World Racing</title>
+  <meta property="og:title" content="Open-World Racing" />
+  <meta property="og:image" content="./assets/title-backdrop.webp" />
+  <meta property="og:image:width" content="1672" />
+  <meta property="og:image:height" content="941" />
+  <link rel="image_src" href="./assets/title-backdrop.webp" />
+  <link rel="icon" href="data:," />
+  <link rel="preload" as="image" href="./assets/title-backdrop.webp" media="(aspect-ratio > 8/5)" fetchpriority="high" />
+  <link rel="preload" as="image" href="./assets/shinmachi-square.webp" media="(4/5 < aspect-ratio <= 8/5)" fetchpriority="high" />
+  <link rel="preload" as="image" href="./assets/shinmachi-portrait.webp" media="(aspect-ratio <= 4/5)" fetchpriority="high" />
+  <link rel="stylesheet" href="./assets/style.css" />
+</head>
+<body>
+  <main id="game-shell" class="game-shell">
+    <div id="three-root" class="three-root" aria-label="Open-World Racing 3D street canvas"></div>
+  </main>
+  <section id="warming" aria-label="Start game"></section>
+  <script type="module" src="./assets/main.js"></script>
+</body>
+</html>

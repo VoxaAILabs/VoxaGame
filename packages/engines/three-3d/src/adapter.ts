@@ -492,6 +492,7 @@ const ALLOWED_SKELETONS = new Set<string>([
   "brasswind-skyport",
   "atelier-chronometer",
   "breakwater-ops",
+  "open-world-racing",
   ...LOCAL_PLAYABLE_PILOT_SKELETON_IDS,
 ]);
 
@@ -547,6 +548,7 @@ const DEFAULT_SCENE_BY_SKELETON: Record<string, string> = {
   "brasswind-skyport": "main",
   "atelier-chronometer": "main",
   "breakwater-ops": "main",
+  "open-world-racing": "main",
   ...Object.fromEntries(
     LOCAL_PLAYABLE_PILOT_SKELETON_IDS.map((skeletonId) => [
       skeletonId,
@@ -1773,7 +1775,8 @@ export class Three3DEngineAdapter implements EngineAdapter {
     const isFlagshipInteractive3D =
       project.skeletonId === "brasswind-skyport" ||
       project.skeletonId === "atelier-chronometer" ||
-      project.skeletonId === "breakwater-ops";
+      project.skeletonId === "breakwater-ops" ||
+      project.skeletonId === "open-world-racing";
     return {
       engineId: this.id,
       skeletonId: project.skeletonId,

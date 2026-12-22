@@ -16,6 +16,8 @@ export const catalog = {
   "breakwater-ops": "three-3d",
   "atelier-chronometer": "three-3d",
   "reedlight-post": "three-3d",
+  "runespire-vale": "three-3d",
+  "open-world-racing": "three-3d",
   "blank-three-3d": "three-3d",
 } as const;
 

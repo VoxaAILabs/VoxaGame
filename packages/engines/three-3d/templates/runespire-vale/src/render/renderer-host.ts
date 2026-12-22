@@ -158,11 +158,12 @@ export class RunespireRenderer implements IRendererHost {
   private readonly tmpShadowBuf: Array<{ x: number; y: number; z: number; radius: number }> = [];
   private ownsCanvas = true;
   private worldOverlayVisible = true;
+  private afterRenderCallback: ((canvas: HTMLCanvasElement) => void) | null = null;
 
   private contextLostHandler: ((ev: Event) => void) | null = null;
 
   constructor(options?: RunespireRendererOptions) {
-    this.locale = options?.locale ?? "zh-CN";
+    this.locale = options?.locale ?? "en";
     const initDist = clamp(options?.cameraDistance ?? DEFAULT_CAM_DIST, 18.5, 34);
     this.camZoom = clamp(initDist / DEFAULT_CAM_DIST, 0.72, 1.38);
     // Keep pitch anchored around the golden 0.91 rad (~52.1°) angle while honoring user tuning
@@ -263,6 +264,11 @@ export class RunespireRenderer implements IRendererHost {
     this.updateOrthoFrustum();
     this.updateCameraTransform(this.camFocusX, this.camFocusZ);
     renderer.render(scene, camera);
+    this.afterRenderCallback?.(renderer.domElement);
+  }
+
+  public setAfterRenderCallback(cb: ((canvas: HTMLCanvasElement) => void) | null): void {
+    this.afterRenderCallback = cb;
   }
 
   public setLocale(locale: Locale): void {
@@ -398,6 +404,8 @@ export class RunespireRenderer implements IRendererHost {
   }
 
   public resetInterpolation(): void {
+    this.elapsedSec = 0;
+    this.frameCounter = 0;
     this.lastSimTimeSec = -1;
     this.interpAccumSec = 0;
     this.indicatorsVfx?.clearActiveEffects();
@@ -631,6 +639,7 @@ export class RunespireRenderer implements IRendererHost {
 
     // 4. Render WebGL2 scene & world-space slender 2D overlay (`dm` + `hm` + plates + popups)
     this.renderer.render(this.scene, this.camera);
+    this.afterRenderCallback?.(this.renderer.domElement);
 
     const orthoSpan = Math.max(0.1, this.camera.top - this.camera.bottom);
     const pxPerMeter = this.viewHeight / orthoSpan;
@@ -1058,6 +1067,7 @@ export class RunespireRenderer implements IRendererHost {
       }
     }
 
+    this.afterRenderCallback = null;
     this.renderer = null;
     this.scene = null;
     this.camera = null;

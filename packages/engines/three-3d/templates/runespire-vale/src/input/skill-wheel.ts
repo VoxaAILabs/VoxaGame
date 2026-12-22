@@ -406,6 +406,7 @@ export class SkillWheel {
   private activeDrag: ActiveWheelDrag | null = null;
   private repeatAttackTimer: number | null = null;
   private repeatAttackPointerId: number | null = null;
+  private disabled = false;
   private disposed = false;
 
   private readonly cancelZoneEl: HTMLDivElement;
@@ -575,6 +576,9 @@ export class SkillWheel {
       btn.type = "button";
       btn.className = `rs-skill-btn${slot === 3 ? " rs-skill-btn--ult" : ""}`;
       btn.dataset.skillSlot = String(slot);
+      if (slot === 0) {
+        btn.setAttribute("data-voxa-action", "skill0");
+      }
 
       const iconEl = document.createElement("div");
       iconEl.className = "rs-skill-icon";
@@ -670,6 +674,7 @@ export class SkillWheel {
     this.attackBtn = document.createElement("button");
     this.attackBtn.type = "button";
     this.attackBtn.className = "rs-attack-btn";
+    this.attackBtn.setAttribute("data-voxa-action", "attack");
     this.attackBtn.setAttribute("data-pm-control", "attack");
     applyAtlasStyle(this.attackBtn, getHudControlStyle("attack_button"));
     this.attackLabelEl = document.createElement("span");
@@ -696,6 +701,18 @@ export class SkillWheel {
 
   public isDraggingAim(): boolean {
     return this.activeDrag !== null;
+  }
+
+  public setDisabled(disabled: boolean): void {
+    this.disabled = Boolean(disabled);
+    if (this.disabled) {
+      this.clearInputs();
+    }
+  }
+
+  public clearInputs(): void {
+    this.cancelActiveDrag();
+    this.stopRepeatAttack();
   }
 
   public cancelActiveDrag(): void {
@@ -926,7 +943,7 @@ export class SkillWheel {
     };
 
     btn.addEventListener("pointerdown", (ev) => {
-      if (this.disposed) return;
+      if (this.disposed || this.disabled) return;
       if (ev.pointerType === "mouse" && ev.button !== 0) return;
       ev.preventDefault();
       ev.stopPropagation();
@@ -970,7 +987,7 @@ export class SkillWheel {
     slot: SkillSlotIndex,
     btnEl: HTMLButtonElement,
   ): void {
-    if (this.disposed) return;
+    if (this.disposed || this.disabled) return;
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
@@ -1020,7 +1037,7 @@ export class SkillWheel {
     kind: UtilityKind,
     btnEl: HTMLButtonElement,
   ): void {
-    if (this.disposed) return;
+    if (this.disposed || this.disabled) return;
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
@@ -1070,7 +1087,7 @@ export class SkillWheel {
     ev: PointerEvent,
     ref: ActiveItemBtnRefs,
   ): void {
-    if (this.disposed || ref.invSlot < 0) return;
+    if (this.disposed || this.disabled || ref.invSlot < 0) return;
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
