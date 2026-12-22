@@ -613,6 +613,60 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
   });
 
+  it.each(["en-US", "zh-CN"] as const)(
+    "preserves actionable cover-unavailable copy, auto-expands More options, and avoids duplicate alerts in %s",
+    async (locale) => {
+      const target = makeTarget({ revision: 7, artifactDigestHex: "e".repeat(64) });
+      const capture = vi.fn(async () => {
+        throw new Error("Active project changed while saving cloud cover");
+      });
+      const h = setupHarness({
+        target,
+        locale,
+        bridge: {
+          cloudResolveCloudCover: async () => null,
+          cloudSaveCloudCover: vi.fn(),
+        },
+        onCaptureCleanCover: capture,
+      });
+      await h.panel.refreshAll();
+
+      const expectedCoverMessage = I18N_DICTIONARIES[locale]["pmCloud.cover.unavailable"];
+      const genericFallback =
+        locale === "zh-CN"
+          ? "操作未能完成，请稍后重试。"
+          : "The operation could not be completed. Please try again.";
+
+      // Before clicking Publish, More options stays collapsed and coverCaptureError renders inside More options.
+      const detailsBefore = h.container.querySelector('[data-cloud-more-options="true"]');
+      expect(detailsBefore?.open).toBe(false);
+      expect(h.container.querySelector('[data-cloud-alert="form-error"]')).toBeNull();
+      expect(h.container.querySelector('[data-cloud-alert="cover-error"]')?.textContent).toBe(expectedCoverMessage);
+
+      // Clicking Publish with unavailable cover surfaces the real cover message, expands More options,
+      // and avoids repeating the exact same banner twice.
+      expect(await h.panel.publish()).toBeNull();
+      expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
+
+      const formAlert = h.container.querySelector('[data-cloud-alert="form-error"]');
+      expect(formAlert?.textContent).toBe(expectedCoverMessage);
+      expect(formAlert?.textContent).not.toBe(genericFallback);
+
+      const detailsAfter = h.container.querySelector('[data-cloud-more-options="true"]');
+      expect(detailsAfter?.open).toBe(true);
+      expect(h.container.querySelector('[data-cloud-input="include-cover"]')).not.toBeNull();
+      expect(h.container.querySelector('[data-cloud-action="upload-cover"]')).not.toBeNull();
+      expect(h.container.querySelector('[data-cloud-action="capture-clean-cover"]')).not.toBeNull();
+      expect(h.container.querySelector('[data-cloud-alert="cover-error"]')).toBeNull();
+
+      // Turning off "Include cover" clears the cover-unavailable form error immediately.
+      const coverCheck = h.container.querySelector('[data-cloud-input="include-cover"]')!;
+      coverCheck.checked = false;
+      coverCheck.dispatchEvent("change");
+      expect(h.container.querySelector('[data-cloud-alert="form-error"]')).toBeNull();
+    },
+  );
+
   it("switches cleanly between Share Link (default) and Export (with self-host legacy disclosure) and supports LAN quick jump", async () => {
     const onExportSingleHtml = vi.fn();
     const onExportZip = vi.fn();
