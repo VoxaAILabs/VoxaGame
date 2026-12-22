@@ -31,7 +31,10 @@ const templates = {
       mobile: [{type:"tap",at:{target:"move-right"},holdMs:420}] },
     alternative: { action: "Use the dash", expected: "Consume the dash and move",
       desktop: [{type:"key",code:"KeyX"}], mobile: [{type:"tap",at:{target:"boost"}}] } },
-  race: { skeletonId: "toy-warehouse-night-race", dimension: "3D", mode: "real-time" },
+  race: { skeletonId: "unbound-nightline", dimension: "3D", mode: "real-time",
+    probe: { action: "Accelerate off the neon starting line", expected: "Advance along the closed circuit",
+      desktop: [{type:"key",code:"ArrowUp",holdMs:850}],
+      mobile: [{type:"multiTap",points:[{target:"move-forward"}],holdMs:850}] } },
   strategy: { skeletonId: "clockwork-puzzle-pilot", dimension: "3D", mode: "turn decision" },
   ...(values.sealed ? { sealed: { dimension: "3D", mode: "real-time" } } : {}),
 };

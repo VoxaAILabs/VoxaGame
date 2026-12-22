@@ -104,10 +104,10 @@ class FakeElement {
 function makeProject(overrides: Partial<ManagedProjectSummary>): ManagedProjectSummary {
   return {
     projectId: "proj-1",
-    name: "Toy Warehouse Night Race",
+    name: "Operation Breakwater",
     engineId: "three-3d",
-    skeletonId: "toy-warehouse-night-race",
-    workspaceDir: "/tmp/pm/toy-warehouse",
+    skeletonId: "breakwater-ops",
+    workspaceDir: "/tmp/pm/breakwater-ops",
     updatedAt: "2026-12-11T10:00:00.000Z",
     previewRev: null,
     revisionCount: 0,
@@ -155,7 +155,7 @@ describe("home-lobby recents cover validation and cache refresh", () => {
     const sectionEl = new FakeElement("section");
     const listEl = new FakeElement("div");
     const projects: ManagedProjectSummary[] = [
-      makeProject({ projectId: "p-toy", name: "Toy Warehouse", skeletonId: "toy-warehouse-night-race", workspaceDir: "/tmp/toy" }),
+      makeProject({ projectId: "p-bw", name: "Operation Breakwater", skeletonId: "breakwater-ops", workspaceDir: "/tmp/bw" }),
       makeProject({ projectId: "p-harbor", name: "Harbor Post", skeletonId: "harbor-post-pilot", workspaceDir: "/tmp/harbor" }),
       makeProject({ projectId: "p-blank", name: "Blank Game", engineId: "phaser-2d", skeletonId: "blank", workspaceDir: "/tmp/blank" }),
     ];

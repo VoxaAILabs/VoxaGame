@@ -65,15 +65,6 @@ export const OFFICIAL_STUDIO_TEMPLATES: readonly OfficialStudioTemplate[] = Obje
     gradient: "linear-gradient(135deg,#8d1c15,#be271b 55%,#14283c)",
     starterPrompt: "Add a rooftop zipline flanking route and a capture-the-beacon overtime round.",
   },
-  {
-    templateId: "toy-warehouse-night-race",
-    templateVersion: "wave-c2-v2",
-    title: "Toy Warehouse Night Race",
-    engine: "three-3d",
-    description: "Miniature 3D arcade kart racing across glowing warehouse aisles.",
-    gradient: "linear-gradient(135deg, #171b28 0%, #2d3550 55%, #4a4566 100%)",
-    starterPrompt: "Add drift boost pads on the warehouse corners and a ghost lap timer.",
-  },
 ]);
 
 export function resolveFallbackRemixProvenance(releaseId: string) {
@@ -98,7 +89,6 @@ export function resolveFallbackRemixProvenance(releaseId: string) {
 export const templateCovers: Readonly<Record<string, string>> = {
   "breakwater-ops": "a16f0cae6677e2133d19149d31534068da7ee531fb4c61088ab2c416c1e0eba0",
   "brasswind-skyport": "863a36f7f1a2a3c446fff67ae47aa7299a270295130252c75ffaa44d54377544",
-  "toy-warehouse-night-race": "62af74692f5e7c52f8483ec211a38bbc930502e692a48b86af6a159d36e97032",
   "reedlight-post": "1678efc965d6a380d975eb1afe018efde3c9e4f70331e0fa22f5add552757af7",
   "pixel-dash": "9d5fe44302ab56b2f7db530716781f299227ae3b3696a28e491eda72361c4be6",
   "gate-rush": "71dc7b0a0445aa0e1a8f1b7b2b0132c8a86f80d88339f6bd49aca3248ed3262f",
@@ -108,7 +98,6 @@ export const templateCovers: Readonly<Record<string, string>> = {
 const chinese: Record<string, [string, string, string]> = {
   "breakwater-ops": ["断潮行动", "3D 战术射击", "增加屋顶滑索绕后路线，并加入夺点加时回合。"],
   "brasswind-skyport": ["铜风浮港", "3D 飞行竞速", "把浮港变成金色落日，加入可以连续加速的热气流。"],
-  "toy-warehouse-night-race": ["玩具仓库夜赛", "3D 卡丁车竞速", "在弯道增加漂移加速带和幽灵计时。"],
   "reedlight-post": ["苇灯邮航", "3D 航海探索", "增加一条月下航线，用发光浮标指引方向。"],
   "pixel-dash": ["像素跃迁", "2D 平台跳跃", "添加金星路线、竞速计时和屋顶弹簧。"],
   "gate-rush": ["冲门小队", "2D 策略跑酷", "增加护盾门和更快的首领冲锋。"],

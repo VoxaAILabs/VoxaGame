@@ -95,17 +95,38 @@ it("keeps the original lifecycle declaration while allowing software rendering w
   expect(software.declarations.lifecycle.timeoutMs).toBe(5000);
 });
 
-it("binds legacy Linux seals to reviewed plans only for the exact digest and policy", () => {
+it("tracks the six active official flagships and binds legacy Linux seals to reviewed plans only for the exact digest and policy", () => {
+  expect(Object.keys(flagshipDigests).sort()).toEqual([
+    "atelier-chronometer",
+    "brasswind-skyport",
+    "breakwater-ops",
+    "gate-rush",
+    "pixel-dash",
+    "reedlight-post",
+  ]);
   const plan = (artifactDigest: string, policyVersion = "v1") => probePlan({ ...input, artifactDigest, policyVersion });
   for (const [id, legacy] of [
     ["breakwater-ops", "667c9031b9e09facdeaf1719e07c8b8f09f5d3fb4395819c9d2c3d50abbf6ee2"],
     ["breakwater-ops", "7ac3d39b4d71bf99dddaae3b6293a0185cacb65efa7855dd0c573b1e91d2c865"],
-    ["toy-warehouse-night-race", "4b894a0f1fdc55ad34e98282699788bfccc37f5bf71e0a1dc1cc668d253f9f5b"],
     ["pixel-dash", "095085c5208feb9bcb987baae481d62411b48ab2a4b9f8d3523544540c051667"],
     ["gate-rush", "6acbc6202fb31f2f75143801e08b3d4886353d271b3676c258fcfc639c872185"],
     ["reedlight-post", "9f0f8f2bbb197f698d4f9140d4d774aa26fe4ccb403ebee7cdb61850abbf924f"],
   ] as const) {
     expect(plan(legacy)).toEqual(plan(flagshipDigests[id]));
+    expect(plan(legacy)).not.toEqual(plan("f" + legacy.slice(1)));
+    expect(plan(legacy, "other")).toEqual(plan("f" + legacy.slice(1)));
+  }
+
+  // Retired toy-warehouse-night-race historical seals remain verifiable for custody rechecks.
+  const retiredDigests = [
+    "4f92c4a97c60aab3261d77026f088406f2ac79316c34753af88e7652b12a8279",
+    "4b894a0f1fdc55ad34e98282699788bfccc37f5bf71e0a1dc1cc668d253f9f5b",
+    "a19f2206f9427f9c53e025b038208c5f311947bd2d38ec9732984359ed85e22f",
+  ] as const;
+  const retiredPlan = plan(retiredDigests[0]);
+  expect(retiredPlan.countdown).toBe(2656);
+  for (const legacy of retiredDigests) {
+    expect(plan(legacy)).toEqual(retiredPlan);
     expect(plan(legacy)).not.toEqual(plan("f" + legacy.slice(1)));
     expect(plan(legacy, "other")).toEqual(plan("f" + legacy.slice(1)));
   }

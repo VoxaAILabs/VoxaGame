@@ -1550,7 +1550,6 @@ describe("@pressmake/workbench M5R — Capability-driven Providers Registry, Def
     expect(threeTemplates.map((t) => t.skeletonId)).toEqual([
       "reedlight-post",
       "alpine-drift",
-      "toy-warehouse-night-race",
       "unbound-nightline",
       "runespire-vale",
       "brasswind-skyport",

@@ -181,38 +181,6 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     requiresAnimatedRig: true,
   },
   {
-    skeletonId: "toy-warehouse-night-race",
-    engineId: "three-3d",
-    archetypeId: "street-racer-3d",
-    name: "Toy Warehouse Night Race",
-    nameZh: "玩具仓库夜赛",
-    genre: "3D 卡丁车漂移竞速",
-    genreEn: "Kart Drift Racing",
-    aspect: "16:9",
-    tagline: "在夜间玩具仓库挑战三辆对手车，出弯漂移加速，一圈定胜负",
-    taglineEn: "Challenge three rival karts inside an after-hours toy warehouse with drift boosts and tight corners.",
-    defaultSceneId: "main",
-    coverImage: "./media/tpl-toy-warehouse-night-race.webp",
-    palette: ["#192536", "#FFCC58", "#62EFCE"],
-    highlights: ["可换车身与车手", "漂移蓄力、加速带与完赛排名", "键盘与触屏竞速"],
-    highlightsEn: ["Swappable Karts & Drivers", "Drift Boosts, Speed Pads & Live Rankings", "Keyboard & Touch Racing"],
-    starterPromptRecipes: [
-      "把玩具仓库改成热带海岛赛道，保持漂移手感、检查点和真实排名",
-      "为不同级别的车手调难度，增加新手驾驶提示和漂移训练",
-      "换成新的原创车身与车手，保留四轮转向、座位挂点和追尾可见性",
-    ],
-    starterPromptRecipesEn: [
-      "Transform the toy warehouse into a tropical island circuit while keeping drift feel, checkpoints, and rankings",
-      "Tune rival difficulty tiers and add beginner driving cues with a drift practice mode",
-      "Swap in a new original kart chassis and driver while preserving four-wheel steering and chase visibility",
-    ],
-    runtimePackages: ["three", "@pressmake/game-sdk", "@pressmake/three-runtime"],
-    recommendedSkills: ["game-studio", "three-3d-creator", "3d-asset-pipeline", "game-playtest-qa"],
-    coreVerbs: ["steer", "accelerate", "drift", "boost"],
-    cameraStyle: "3rd-person kart chase",
-    requiresSurfaceTrails: true,
-  },
-  {
     skeletonId: "unbound-nightline",
     engineId: "three-3d",
     archetypeId: "custom-3d-runtime",
@@ -1002,7 +970,7 @@ export interface StudioEngineCatalogItem {
  * experimental and offline-only projects outside this feed collection. */
 export const WEB_FLAGSHIP_TEMPLATES = Object.freeze([
   "pixel-dash", "gate-rush", "atelier-chronometer", "reedlight-post",
-  "brasswind-skyport", "breakwater-ops", "toy-warehouse-night-race",
+  "brasswind-skyport", "breakwater-ops",
 ] as const);
 
 export const STUDIO_TEMPLATE_CATALOG: readonly StudioTemplateCatalogItem[] = CANONICAL_TEMPLATE_CATALOG;
@@ -1039,7 +1007,7 @@ export const STUDIO_ENGINE_CATALOG: readonly StudioEngineCatalogItem[] = [
   {
     engineId: "three-3d",
     displayName: "Three.js 3D",
-    tagline: "内置 8 款 3D 旗舰可玩模板（断潮行动 / 铜风浮港 / 星晷工坊 / 圣符峡谷 / 苇灯邮航 / 午夜赛线 / 玩具仓库夜赛 / 极雪御行），支持 @pressmake/three-runtime 底座与实时调参",
+    tagline: "内置 7 款 3D 旗舰可玩模板（断潮行动 / 铜风浮港 / 星晷工坊 / 圣符峡谷 / 苇灯邮航 / 午夜赛线 / 极雪御行），支持 @pressmake/three-runtime 底座与实时调参",
     defaultSkeletonId: "reedlight-post",
     defaultProjectName: "Reedlight Post",
     blankSkeletonId: "blank",

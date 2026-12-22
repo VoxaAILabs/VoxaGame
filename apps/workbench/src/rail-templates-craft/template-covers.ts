@@ -10,7 +10,6 @@ export const KNOWN_TEMPLATE_COVER_FILES: Readonly<Record<string, string>> = {
   "gate-rush": "tpl-gate-rush.webp",
   "reedlight-post": "tpl-reedlight-post.webp",
   "alpine-drift": "tpl-alpine-drift.webp",
-  "toy-warehouse-night-race": "tpl-toy-warehouse-night-race.webp",
   "unbound-nightline": "tpl-unbound-nightline.webp",
   "runespire-vale": "tpl-runespire-vale.webp",
   "brasswind-skyport": "tpl-brasswind-skyport.webp",

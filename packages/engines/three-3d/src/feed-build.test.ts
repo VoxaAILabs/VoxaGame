@@ -46,12 +46,6 @@ describe("@pressmake/engine-three-3d — staged PlayManifest packaging and feed 
       title: "Reedlight Post Feed",
       expectedTier: "enhanced" as const,
     },
-    {
-      skeletonId: "toy-warehouse-night-race",
-      releaseId: "nightrace104",
-      title: "Toy Warehouse Night Race Feed",
-      expectedTier: "heavy" as const,
-    },
   ])(
     "builds $skeletonId and emits a valid staged PlayManifest ($expectedTier tier) with exact sealed files and zero build() regression",
     async ({ skeletonId, releaseId, title, expectedTier }) => {
@@ -134,20 +128,6 @@ describe("@pressmake/engine-three-3d — staged PlayManifest packaging and feed 
             "first_interactive",
           );
           expect(pkg.budget.exceedsInstantPlayBudget).toBe(false);
-        }
-
-        if (skeletonId === "toy-warehouse-night-race") {
-          expect(pkg.budget.exceedsInstantPlayBudget).toBe(true);
-          expect(pkg.budget.warnings.length).toBeGreaterThan(0);
-          expect(parsed.files.find((f) => f.path === "assets/models/voxa_kart.glb")?.stage).toBe(
-            "first_interactive",
-          );
-          expect(parsed.files.find((f) => f.path === "assets/art-kit/models/kart-fleet/kart_manta.glb")?.stage).toBe(
-            "next_segment",
-          );
-          expect(parsed.files.find((f) => f.path === "assets/art-kit/hdri/night-city.hdr")?.stage).toBe(
-            "high_detail",
-          );
         }
 
         const publishResult = validatePublishManifest({

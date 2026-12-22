@@ -534,7 +534,7 @@ it.each(["ready", "timeout", "restarted"] as const)("respects the mobile probe's
   context.window = context;
   const run = await collectViewportQuality({
     viewport: "mobile", seed: 42, profile: {
-      ...BLANK_PROFILE, skeletonId: "toy-warehouse-night-race", experienceProbe: {
+      ...BLANK_PROFILE, skeletonId: "reedlight-post", experienceProbe: {
         action: "Start moving", expected: "Leaves the start", desktop: [{ type: "key", code: "ArrowUp" }],
         mobile: [
           { type: "wait", until: { condition: { metric: "ready", operator: "eq", value: true }, timeoutMs: 500 } },

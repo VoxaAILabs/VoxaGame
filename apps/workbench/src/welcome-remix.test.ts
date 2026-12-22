@@ -111,7 +111,7 @@ describe("Welcome Remix-First Playable Gallery", () => {
     expect(featured4[0]!.coverImage).toBe("./media/tpl-breakwater-ops.webp");
 
     const defaultAll = buildWelcomeRemixCards({ godotEnabled: false, filter: "all", maxFeaturedAll: 20 });
-    expect(defaultAll.length).toBe(10);
+    expect(defaultAll.length).toBe(9);
     expect(defaultAll.map((c) => c.skeletonId)).toEqual([
       "breakwater-ops",
       "brasswind-skyport",
@@ -119,15 +119,15 @@ describe("Welcome Remix-First Playable Gallery", () => {
       "reedlight-post",
       "runespire-vale",
       "unbound-nightline",
-      "toy-warehouse-night-race",
       "alpine-drift",
       "pixel-dash",
       "gate-rush",
     ]);
     expect(defaultAll.some((c) => c.skeletonId === "harbor-post-pilot")).toBe(false);
+    expect(defaultAll.some((c) => c.skeletonId === "toy-warehouse-night-race")).toBe(false);
     expect(defaultAll.every((c) => c.engineId !== "godot-4")).toBe(true);
-    expect(countSelectableTemplates(undefined, false)).toBe(10);
-    expect(countSelectableTemplates(undefined, true)).toBe(13);
+    expect(countSelectableTemplates(undefined, false)).toBe(9);
+    expect(countSelectableTemplates(undefined, true)).toBe(12);
     expect(
       buildWelcomeRemixCards({
         catalog: [
@@ -184,7 +184,7 @@ describe("Welcome Remix-First Playable Gallery", () => {
 
   it("pairs ALL built-in Web 2D/3D and Godot templates with real 16:9 cover thumbnails and curated remix prompts", () => {
     const allCards = buildWelcomeRemixCards({ godotEnabled: true, filter: "all", maxFeaturedAll: 20 });
-    expect(allCards.length).toBe(13);
+    expect(allCards.length).toBe(12);
     expect(allCards.some((c) => c.engineId === "three-3d")).toBe(true);
     expect(allCards.some((c) => c.engineId === "phaser-2d")).toBe(true);
     for (const card of allCards) {
@@ -252,13 +252,13 @@ describe("Welcome Remix-First Playable Gallery", () => {
     expect(remixed[0]!.remixPrompt).toBe(cards[1]!.remixPrompt);
   });
 
-  it("renders 100% pure English titles and subtitles for all 10 flagship templates in en-US and keeps Chinese in zh-CN", () => {
+  it("renders 100% pure English titles and subtitles for all 9 flagship templates in en-US and keeps Chinese in zh-CN", () => {
     vi.stubGlobal("document", {
       createElement: (tag: string) => new FakeNode(tag),
     });
 
     const cards = buildWelcomeRemixCards({ godotEnabled: false, filter: "all", maxFeaturedAll: 12 });
-    expect(cards).toHaveLength(10);
+    expect(cards).toHaveLength(9);
 
     const enContainer = new FakeNode("div");
     renderWelcomeRemixGallery(enContainer as unknown as HTMLElement, cards, {
@@ -267,7 +267,7 @@ describe("Welcome Remix-First Playable Gallery", () => {
       onRemix: () => {},
     });
     const enArticles = enContainer.findAll((n) => n.tagName === "ARTICLE");
-    expect(enArticles).toHaveLength(10);
+    expect(enArticles).toHaveLength(9);
     const enSubtitles = enArticles.map((article) => article.querySelector(".welcome-remix-tag")?.textContent ?? "");
     const enTitles = enArticles.map((article) => article.querySelector(".welcome-remix-title")?.textContent ?? "");
     for (const text of [...enTitles, ...enSubtitles]) {
@@ -281,7 +281,6 @@ describe("Welcome Remix-First Playable Gallery", () => {
       "3D · Cozy River Ferry",
       "3D · 5v5 High-Fantasy MOBA",
       "3D · Street Racing · Closed Circuit",
-      "3D · Kart Drift Racing",
       "3D · Alpine Ski Action",
       "2D · Side-Scrolling Platformer",
       "2D · 9:16 Legion Campaign",
@@ -303,7 +302,6 @@ describe("Welcome Remix-First Playable Gallery", () => {
       "3D · 休闲摆渡",
       "3D · 5v5 峡谷竞技",
       "3D · 街头竞速 · 闭合赛道",
-      "3D · 卡丁车漂移竞速",
       "3D · 雪山滑雪动作",
       "2D · 横版跳跃",
       "2D · 9:16 战团战役",
@@ -319,7 +317,6 @@ describe("Welcome Remix-First Playable Gallery", () => {
       "苇灯邮航",
       "圣符峡谷",
       "午夜赛线",
-      "玩具仓库夜赛",
       "极雪御行",
       "像素跃迁",
       "星门战团",
@@ -343,14 +340,13 @@ describe("Welcome Remix-First Playable Gallery", () => {
       "Reedlight Post",
       "Runespire Vale",
       "Unbound Nightline",
-      "Toy Warehouse Night Race",
       "Alpine Drift",
       "Pixel Dash",
       "Gatefront Legion",
     ]);
   });
 
-  it("localizes default template project names in topbar/cards while strictly preserving custom names and translating all 10 templates' tuning labels", () => {
+  it("localizes default template project names in topbar/cards while strictly preserving custom names and translating all 9 templates' tuning labels", () => {
     expect(resolveDisplayedProjectName({ name: "Operation Breakwater", skeletonId: "breakwater-ops" }, "zh-CN")).toBe("断潮行动");
     expect(resolveDisplayedProjectName({ name: "断潮行动", skeletonId: "breakwater-ops" }, "en-US")).toBe("Operation Breakwater");
     expect(resolveDisplayedProjectName({ name: "Brasswind Skyport", skeletonId: "brasswind-skyport" }, "zh-CN")).toBe("铜风浮港");

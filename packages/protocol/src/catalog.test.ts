@@ -19,7 +19,6 @@ describe("Layer 3 — Unified Archetype Catalog & One-Sentence Prompt Router", (
       "gate-rush",
       "reedlight-post",
       "alpine-drift",
-      "toy-warehouse-night-race",
       "unbound-nightline",
       "runespire-vale",
       "brasswind-skyport",
@@ -45,10 +44,7 @@ describe("Layer 3 — Unified Archetype Catalog & One-Sentence Prompt Router", (
 
     expect(findStudioTemplate("reedlight-post")).toMatchObject({ name: "Reedlight Post", nameZh: "苇灯邮航" });
     expect(findStudioTemplate("alpine-drift")).toMatchObject({ name: "Alpine Drift", nameZh: "极雪御行" });
-    expect(findStudioTemplate("toy-warehouse-night-race")).toMatchObject({
-      name: "Toy Warehouse Night Race",
-      nameZh: "玩具仓库夜赛",
-    });
+    expect(findStudioTemplate("toy-warehouse-night-race")).toBeUndefined();
     expect(findStudioTemplate("unbound-nightline")).toMatchObject({ name: "Unbound Nightline", nameZh: "午夜赛线" });
     expect(findStudioTemplate("runespire-vale")).toMatchObject({ name: "Runespire Vale", nameZh: "圣符峡谷", defaultSceneId: "runespire-vale" });
     expect(findStudioTemplate("brasswind-skyport")).toMatchObject({ name: "Brasswind Skyport", nameZh: "铜风浮港", defaultSceneId: "main" });
@@ -350,8 +346,8 @@ describe("Unified 2D/3D engine routing — natural 3D genres/IPs vs explicit & c
   });
 });
 
-it("exposes seven distinct web flagships with a real Breakwater catalog entry", () => {
-  expect(new Set(WEB_FLAGSHIP_TEMPLATES).size).toBe(7);
+it("exposes six distinct web flagships with a real Breakwater catalog entry", () => {
+  expect(new Set(WEB_FLAGSHIP_TEMPLATES).size).toBe(6);
   for (const id of WEB_FLAGSHIP_TEMPLATES) expect(findStudioTemplate(id)?.skeletonId).toBe(id);
   expect(findStudioTemplate("breakwater-ops")).toMatchObject({
     aspect: "16:9", engineId: "three-3d", coverImage: "./media/tpl-breakwater-ops.webp",

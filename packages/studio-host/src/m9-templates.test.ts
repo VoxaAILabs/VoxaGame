@@ -110,14 +110,13 @@ async function exercisePixelDashControls(artifact: Parameters<typeof startSealed
 }
 
 describe("M9 — Multi-Genre Curated Playable Template Gallery", () => {
-  it("exposes the 10 curated flagship playable templates (plus Godot 4) across Phaser 2D, Three.js 3D, and Godot 4", () => {
+  it("exposes the 9 curated flagship playable templates (plus Godot 4) across Phaser 2D, Three.js 3D, and Godot 4", () => {
     const ids = STUDIO_TEMPLATE_CATALOG.map((t) => t.skeletonId);
     expect(ids).toEqual([
       "pixel-dash",
       "gate-rush",
       "reedlight-post",
       "alpine-drift",
-      "toy-warehouse-night-race",
       "unbound-nightline",
       "runespire-vale",
       "brasswind-skyport",
@@ -132,7 +131,6 @@ describe("M9 — Multi-Genre Curated Playable Template Gallery", () => {
     expect(inferEngineIdForSkeleton("gate-rush")).toBe("phaser-2d");
     expect(inferEngineIdForSkeleton("reedlight-post")).toBe("three-3d");
     expect(inferEngineIdForSkeleton("alpine-drift")).toBe("three-3d");
-    expect(inferEngineIdForSkeleton("toy-warehouse-night-race")).toBe("three-3d");
     expect(inferEngineIdForSkeleton("unbound-nightline")).toBe("three-3d");
     expect(inferEngineIdForSkeleton("runespire-vale")).toBe("three-3d");
     expect(inferEngineIdForSkeleton("brasswind-skyport")).toBe("three-3d");
@@ -178,7 +176,7 @@ describe("M9 — Multi-Genre Curated Playable Template Gallery", () => {
     const threeCatalog = STUDIO_ENGINE_CATALOG.find((e) => e.engineId === "three-3d");
     const godotCatalog = STUDIO_ENGINE_CATALOG.find((e) => e.engineId === "godot-4");
     expect(phaserCatalog?.templates.length).toBe(2);
-    expect(threeCatalog?.templates.length).toBe(8);
+    expect(threeCatalog?.templates.length).toBe(7);
     expect(godotCatalog?.templates.map(template => template.skeletonId)).toEqual(["lantern-hopper", "puzzle-room-3d", "forward-plus-3d"]);
     for (const tpl of STUDIO_TEMPLATE_CATALOG) {
       expect(tpl.starterPromptRecipes.length).toBeGreaterThanOrEqual(3);

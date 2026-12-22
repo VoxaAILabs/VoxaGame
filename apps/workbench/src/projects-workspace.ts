@@ -3764,9 +3764,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
             ? `${displayedName} is live. Row with ↑ or Space, steer with ← / →, reverse with ↓, or use the on-screen touch buttons.`
             : snap.project.skeletonId === "alpine-drift"
               ? `${displayedName} (3D Alpine Ski Action) is live! Carve with A/D or Left/Right, boost with Shift, switch between 6 original riders with 1–6 or Tab, and tune physics live with sliders.`
-              : snap.project.skeletonId === "toy-warehouse-night-race"
-                ? `${displayedName} is live. Accelerate with ↑, brake with ↓, steer with ← / →, drift with Space or Shift, or use touch controls.`
-                : snap.project.skeletonId === "unbound-nightline"
+              : snap.project.skeletonId === "unbound-nightline"
                   ? `${displayedName} is live. After the 3-2-1-GO launch, drive with WASD / arrows, hold Space to drift-charge nitro, press Shift to boost, C for camera, and V for free cruise.`
                   : snap.project.skeletonId === "runespire-vale"
                     ? `${displayedName} (5v5 High-Fantasy MOBA) is live! Pick a champion and lane to enter the vale — move with WASD / right-click, cast Q/W/E/R abilities, and open Armory (P) or Talents (T) anytime.`
@@ -3787,9 +3785,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
             ? `${displayedName}（苇灯邮航）已启动。按 ↑ 或空格划桨，← / → 转向，↓ 倒划。触屏可用画面下方的按钮。`
             : snap.project.skeletonId === "alpine-drift"
               ? `${displayedName}（极雪御行 · 6 英雄 3D 滑雪模板）已启动！A/D 或左右方向键粉雪切弯、Shift 喷气冲刺、1–6 或 Tab 随时切换 6 位原创英雄与专属载具，拖动下方滑条可实时调参。`
-              : snap.project.skeletonId === "toy-warehouse-night-race"
-                ? `${displayedName}（玩具仓库夜赛）已启动。↑ 油门、↓ 刹车、左右键转向，空格或 Shift 漂移；触屏用画面下方的按键。`
-                : snap.project.skeletonId === "unbound-nightline"
+              : snap.project.skeletonId === "unbound-nightline"
                   ? `${displayedName}（午夜赛线）已启动。3-2-1-GO 发车后用 WASD / 方向键驾驶、空格漂移蓄氮气、Shift 爆裂氮气、C 切视角、V 切自由巡航。`
                   : snap.project.skeletonId === "runespire-vale"
                     ? `${displayedName}（西方暗黑高魔 5v5 峡谷竞技）已启动！选定英雄与分路即可开战，WASD / 右键走位、Q/W/E/R 施放技能，随时按 P 开装备库或 T 选天赋。`

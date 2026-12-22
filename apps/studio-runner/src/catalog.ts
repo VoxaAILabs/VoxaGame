@@ -16,14 +16,13 @@ export const catalog = {
   "breakwater-ops": "three-3d",
   "atelier-chronometer": "three-3d",
   "reedlight-post": "three-3d",
-  "toy-warehouse-night-race": "three-3d",
   "blank-three-3d": "three-3d",
 } as const;
 
 export const templateVersion = (id: keyof typeof catalog) =>
   id.startsWith("blank-")
     ? "7a2fc94a"
-    : id === "toy-warehouse-night-race" || id === "breakwater-ops"
+    : id === "breakwater-ops"
       ? "wave-c2-v2"
       : "wave-c2-v1";
 
