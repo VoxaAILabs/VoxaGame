@@ -109,6 +109,8 @@ export interface PlayFeedFetchParams {
   readonly cursor: PlayFeedCursor | null;
   readonly signal: AbortSignal;
   readonly resumeReleaseId?: string;
+  readonly includeSeen?: boolean;
+  readonly afterProject?: string;
 }
 
 export interface PlayLikeResult {
@@ -205,6 +207,7 @@ export interface PlayFeedControllerState {
   readonly catalogRevision: number;
   readonly nextCursor: PlayFeedCursor | null;
   readonly hasMore: boolean;
+  readonly canRecycle: boolean;
   readonly loadingNextPage: boolean;
   readonly swipeDirection: 1 | -1;
   readonly dragOffsetPx: number;

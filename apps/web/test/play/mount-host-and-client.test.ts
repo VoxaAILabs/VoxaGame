@@ -300,6 +300,18 @@ describe("Mount host relay (/play/mount/{releaseId}), HTTP client bounds, device
       signal: controller.signal,
     });
     expect(page.cards).toHaveLength(1);
+    expect(fetchedUrls[0]).not.toContain("includeSeen=");
+    expect(fetchedUrls[0]).not.toContain("afterProject=");
+
+    await client.fetchFeed({
+      profile: "touch_portrait",
+      cursor: null,
+      includeSeen: true,
+      afterProject: "proj_0",
+      signal: controller.signal,
+    });
+    expect(fetchedUrls[1]).toContain("includeSeen=1");
+    expect(fetchedUrls[1]).toContain("afterProject=proj_0");
 
     // Rejects arbitrary external URLs or non-/_runtime/ paths for runtime prewarm
     expect(

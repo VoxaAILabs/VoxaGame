@@ -462,4 +462,203 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     const invalidStatus = await openPlay(root, new URL("https://play.bigsmart.cc/play/mount/bad!"));
     expect(invalidStatus).toBe(404);
   });
+
+  it("auto-recycles when unseen feed is exhausted, supports continuous Next swiping, and makes Refresh Feed always recover", async () => {
+    const { win, doc, root } = createFakeDom();
+    const clock = new FakePlayClock();
+    const storage = createMemoryStorageAdapter();
+    let passCounter = 0;
+    let unseenExhausted = true;
+    const allCards = [makeFixtureCard(0), makeFixtureCard(1), makeFixtureCard(2)];
+
+    const client = new FakePlayFeedClient({
+      pages: [],
+      onFetchFeed: (params) => {
+        passCounter += 1;
+        if (!params.includeSeen && unseenExhausted) {
+          return {
+            batchId: `batch_empty_${passCounter}`,
+            catalogRevision: 1,
+            nextCursor: null,
+            cards: [],
+          };
+        }
+        const ordered =
+          params.afterProject
+            ? [
+                ...allCards.filter((c) => c.projectIdentity !== params.afterProject),
+                ...allCards.filter((c) => c.projectIdentity === params.afterProject),
+              ]
+            : allCards;
+        return {
+          batchId: `batch_recycled_${passCounter}`,
+          catalogRevision: 1,
+          nextCursor: null,
+          cards: ordered.map((c, idx) => ({
+            ...c,
+            candidateId: `cand_p${passCounter}_${idx}`,
+          })),
+        };
+      },
+    });
+    const mountFactory = new FakePlayMountFactory(clock, { autoHandshake: true, autoReveal: true });
+    const controller = new PlayFeedController({
+      client,
+      mountFactory,
+      clock,
+      storage,
+      seenDwellMs: 100,
+    });
+    const view = mountPlayFeedView({ root, win, doc, controller });
+
+    // 1. Initial load when unseen pool is empty automatically falls back ONCE to includeSeen=true instead of trapping on empty.
+    expect(await controller.start()).toBe(true);
+    await flushMicrotasks(12);
+    expect(controller.getState().status).toBe("ready");
+    expect(controller.getState().activeCard?.projectIdentity).toBe("proj_0");
+    expect(client.fetchFeedCalls).toEqual([
+      { profile: "touch_portrait", cursor: null },
+      { profile: "touch_portrait", cursor: null, includeSeen: true },
+    ]);
+
+    // 2. Swipe through all 3 cards -> Next button stays enabled on the last card (index 2).
+    const nextBtn = root.findOne((el) => el.dataset.action === "next")!;
+    await controller.swipeNext("external_rail");
+    await flushMicrotasks(8);
+    expect(controller.getState().activeCard?.projectIdentity).toBe("proj_1");
+    await controller.swipeNext("external_rail");
+    await flushMicrotasks(8);
+    expect(controller.getState().activeCard?.projectIdentity).toBe("proj_2");
+    expect(nextBtn.disabled).toBe(false);
+
+    // Dwell on proj_2 so telemetry has dirty data, then click Next at end of pool -> seamlessly recycles to a DIFFERENT game!
+    await clock.advanceAndFlush(150);
+    nextBtn.click();
+    await flushMicrotasks(20);
+    expect(controller.getState().status).toBe("ready");
+    expect(controller.getState().currentIndex).toBe(0);
+    expect(controller.getState().activeCard?.projectIdentity).toBe("proj_0");
+    expect(controller.getState().activeCard?.projectIdentity).not.toBe("proj_2");
+    expect(mountFactory.liveMounts.size).toBe(1);
+    expect(client.fetchFeedCalls.at(-1)).toEqual({
+      profile: "touch_portrait",
+      cursor: null,
+      includeSeen: true,
+      afterProject: "proj_2",
+    });
+
+    // 3. Refresh Feed clears stored checkpoint, resets telemetry dedupe, and visibly rotates to a different game!
+    await clock.advanceAndFlush(150);
+    const activeBeforeRefresh = controller.getState().activeCard!.projectIdentity;
+    expect(activeBeforeRefresh).toBe("proj_0");
+    expect(await controller.refreshFeed()).toBe(true);
+    await flushMicrotasks(20);
+    expect(controller.getState().status).toBe("ready");
+    expect(controller.getState().activeCard?.projectIdentity).not.toBe(activeBeforeRefresh);
+    expect(controller.getState().activeCard?.projectIdentity).toBe("proj_1");
+    expect(mountFactory.liveMounts.size).toBe(1);
+
+    // 4. Anonymous /play inert poster also auto-recycles when unseen pool is exhausted instead of falling into empty state.
+    const anonDom = createFakeDom();
+    anonDom.root.dataset.anonymous = "1";
+    const anonClient = new FakePlayFeedClient({
+      pages: [],
+      onFetchFeed: (params) => ({
+        batchId: params.includeSeen ? "batch_anon_recycled" : "batch_anon_empty",
+        catalogRevision: 1,
+        nextCursor: null,
+        cards: params.includeSeen ? allCards : [],
+      }),
+    });
+    const anonMounts = new FakePlayMountFactory(clock, { autoHandshake: true, autoReveal: true });
+    const anonStatus = await openPlay(anonDom.root, new URL("https://play.bigsmart.cc/play"), {
+      client: anonClient,
+      mountFactory: anonMounts,
+      storage: createMemoryStorageAdapter(),
+    });
+    expect(anonStatus).toBe(200);
+    expect(anonMounts.liveMounts.size).toBe(0);
+    expect(anonDom.root.findOne((el) => el.dataset.action === "next")!.disabled).toBe(false);
+    expect(anonClient.fetchFeedCalls).toEqual([
+      { profile: "touch_portrait", cursor: null },
+      { profile: "touch_portrait", cursor: null, includeSeen: true },
+    ]);
+    teardownPreviousSession(anonDom.root);
+
+    unseenExhausted = false;
+    view.destroy();
+    controller.destroy();
+  });
+
+  it("cleanly renders empty state for a 0-game catalog and caps recycling for a 1-game catalog without infinite loops", async () => {
+    const { win, doc, root } = createFakeDom();
+    const clock = new FakePlayClock();
+
+    // Case A: 0 eligible games in total -> strictly 2 requests (unseen + 1 includeSeen fallback), then empty sheet.
+    const emptyClient = new FakePlayFeedClient({
+      pages: [],
+      onFetchFeed: () => ({ batchId: "batch_zero", catalogRevision: 1, nextCursor: null, cards: [] }),
+    });
+    const emptyMounts = new FakePlayMountFactory(clock, { autoHandshake: true, autoReveal: true });
+    const emptyController = new PlayFeedController({
+      client: emptyClient,
+      mountFactory: emptyMounts,
+      clock,
+      storage: createMemoryStorageAdapter(),
+    });
+    const emptyView = mountPlayFeedView({ root, win, doc, controller: emptyController });
+
+    expect(await emptyController.start()).toBe(true);
+    await flushMicrotasks(12);
+    expect(emptyController.getState().status).toBe("empty");
+    expect(emptyController.getState().canRecycle).toBe(false);
+    expect(emptyClient.fetchFeedCalls).toHaveLength(2);
+    expect(root.findOne((el) => el.className === "voxa-play-sheet")!.hidden).toBe(false);
+    expect(root.findOne((el) => el.dataset.action === "next")!.disabled).toBe(true);
+    expect(await emptyController.swipeNext("external_rail")).toBe(false);
+    expect(emptyClient.fetchFeedCalls).toHaveLength(2);
+
+    emptyView.destroy();
+    emptyController.destroy();
+
+    // Case B: 1 eligible game in total -> swiping Next tries recycle ONCE, detects only the same card exists, then stops cleanly.
+    const singleCard = makeFixtureCard(0);
+    const singleClient = new FakePlayFeedClient({
+      pages: [],
+      onFetchFeed: (params) => ({
+        batchId: params.includeSeen ? "batch_single_recycle" : "batch_single",
+        catalogRevision: 1,
+        nextCursor: null,
+        cards: [singleCard],
+      }),
+    });
+    const singleMounts = new FakePlayMountFactory(clock, { autoHandshake: true, autoReveal: true });
+    const singleController = new PlayFeedController({
+      client: singleClient,
+      mountFactory: singleMounts,
+      clock,
+      storage: createMemoryStorageAdapter(),
+    });
+    const singleDom = createFakeDom();
+    const singleView = mountPlayFeedView({
+      root: singleDom.root,
+      win: singleDom.win,
+      doc: singleDom.doc,
+      controller: singleController,
+    });
+
+    expect(await singleController.start()).toBe(true);
+    await flushMicrotasks(12);
+    expect(singleClient.fetchFeedCalls).toHaveLength(1);
+    expect(await singleController.swipeNext("external_rail")).toBe(false);
+    expect(singleClient.fetchFeedCalls).toHaveLength(2);
+    expect(singleController.getState().canRecycle).toBe(false);
+    expect(singleDom.root.findOne((el) => el.dataset.action === "next")!.disabled).toBe(true);
+    // Subsequent swipe attempts make 0 extra network requests.
+    expect(await singleController.swipeNext("external_rail")).toBe(false);
+    expect(singleClient.fetchFeedCalls).toHaveLength(2);
+
+    singleView.destroy();
+    singleController.destroy();
+  });
 });

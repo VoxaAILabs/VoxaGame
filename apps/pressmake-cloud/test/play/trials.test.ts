@@ -186,3 +186,28 @@ it("rejects a rate-limited launch before static proof or object reads",async()=>
   expect(sql.mock.calls.some(([q])=>q.includes("ugc_live_publications"))).toBe(false);
   expect(reads).not.toHaveBeenCalled();
 });
+
+it("never allocates trial poster impressions on recycled includeSeen=1 feed requests", async () => {
+  await publish(1);
+  await seed(h, 2, { device: "desktop_pointer", manifest: {
+    inputCapabilities: [{ devices: ["keyboard" as const, "pointer" as const], touchPoints: 0, gestures: [] }],
+  } });
+  const db = h.db.sqlite;
+  db.exec("INSERT INTO users(id,handle,display_name,created_at,updated_at) VALUES('player9','player9','Player 9','now','now')");
+  db.prepare(`INSERT INTO sessions(token_hash,user_id,session_type,expires_at,created_at,last_seen_at)
+    VALUES (?,'player9','web','2099-01-01T00:00:00Z','now','now')`).run(await sha256Hex("web9"));
+  const config = resolveCloudConfig(h.env);
+  const viewerHash = await hashWithPepper(config.hashPepper, "trial_viewer", "player9");
+  for (let i = 0; i < 10; i += 1) {
+    db.prepare("INSERT OR IGNORE INTO trial_credits VALUES(?,?,?,0)")
+      .run(viewerHash, "credit_proj_" + i, h.clock.now().toISOString());
+  }
+  const headers = { cookie: "__Host-pm_play=recycled_sess; __Host-pm_session=web9" };
+  const res = await h.fetch(api + "/feed?profile=desktop_pointer&v=2&includeSeen=1", { headers });
+  expect(res.status).toBe(200);
+  const { data } = await res.json() as { data: PlayFeedPage };
+  expect(data.cards.length).toBeGreaterThan(0);
+  expect(data.cards.every(c => c.kind === "signed_autoplay")).toBe(true);
+  expect(db.prepare("SELECT count(*) AS n FROM trial_allocations").get()).toEqual({ n: 0 });
+  expect(db.prepare("SELECT count(*) AS n FROM trial_slots").get()).toEqual({ n: 0 });
+});

@@ -467,6 +467,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
         activeCard: poster.card,
         virtualWindow: [poster],
         hasMore: posterHasMore,
+        canRecycle: posterHasMore,
       };
     latestState = state;
     shell.dataset.navigationLocked = state.navigationLocked ? "true" : "false";
@@ -548,7 +549,10 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     likeBtn.icon.textContent = liked ? "♥" : "♡";
     likeBtn.label.textContent = engagement?.likeCount !== undefined ? String(engagement.likeCount) : t("Like");
 
-    const canAdvance = state.currentIndex < state.cards.length - 1 || state.hasMore;
+    const canAdvance =
+      state.currentIndex < state.cards.length - 1 ||
+      state.hasMore ||
+      (state.cards.length > 0 && state.canRecycle);
     nextBtn.button.disabled = !canAdvance;
 
     shareToast.hidden = !state.shareFeedback;

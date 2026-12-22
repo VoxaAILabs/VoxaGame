@@ -226,7 +226,45 @@ export const FILE_GRAPH = `r.file_count=json_array_length(f.declarations_json,'$
 
 export const candidateKey = (releaseId: string, device: Device) => device + ":" + releaseId;
 
-export async function eligible(ctx: Catalog, device: Device, ids: string[], sessionHash: string | null = null) {
+export async function orderSlateForRecycle(
+  ctx: Catalog,
+  ids: string[],
+  sessionHash: string,
+  afterProject: string | null = null,
+): Promise<string[]> {
+  if (ids.length <= 1) return ids;
+  const rows = await ctx.repository.prepare(`
+    SELECT f.release_id, COALESCE(p.project_id, r.release_id) AS project_identity, v.seen_at
+    FROM play_profiles f
+    JOIN releases r ON r.release_id=f.release_id
+    LEFT JOIN projects p ON p.author_id=r.author_id AND p.project_key=r.project_key
+    LEFT JOIN play_sessions v ON v.session_hash=?1
+      AND v.project_identity=COALESCE(p.project_id, r.release_id) AND v.expires_at>?2
+    WHERE f.release_id IN (SELECT value FROM json_each(?3))`)
+    .bind(sessionHash, ctx.now().toISOString(), JSON.stringify(ids))
+    .all<{ release_id: string; project_identity: string; seen_at: string | null }>();
+  const slateIndex = new Map(ids.map((id, index) => [id, index]));
+  const meta = new Map(rows.results.map(row => [row.release_id, row]));
+  return [...ids].sort((a, b) => {
+    const ma = meta.get(a);
+    const mb = meta.get(b);
+    const afterA = afterProject !== null && ma?.project_identity === afterProject ? 1 : 0;
+    const afterB = afterProject !== null && mb?.project_identity === afterProject ? 1 : 0;
+    if (afterA !== afterB) return afterA - afterB;
+    const seenA = ma?.seen_at ?? "";
+    const seenB = mb?.seen_at ?? "";
+    if (seenA !== seenB) return seenA < seenB ? -1 : 1;
+    return (slateIndex.get(a) ?? 0) - (slateIndex.get(b) ?? 0);
+  });
+}
+
+export async function eligible(
+  ctx: Catalog,
+  device: Device,
+  ids: string[],
+  sessionHash: string | null = null,
+  includeSeen = false,
+) {
   const rows = await ctx.repository.prepare(`
     SELECT r.author_id,d.trust_digest,f.release_id, f.artifact_digest, f.manifest_digest, f.declarations_json, f.viewport_mode,
       f.input_capabilities_json, f.graphics_json, d.device_profile, f.transfer_tier, d.eligibility, d.sort_key,
@@ -241,9 +279,9 @@ export async function eligible(ctx: Catalog, device: Device, ids: string[], sess
         'receiptDigest',c.receipt_digest,'checkedAt',c.checked_at,'expiresAt',c.expires_at,'result',c.result) AS receipt
     ${FROM_ELIGIBLE}
       AND f.release_id IN (SELECT value FROM json_each(?6))
-      AND NOT EXISTS (SELECT 1 FROM play_sessions v WHERE v.session_hash=?7
-        AND v.project_identity=COALESCE(p.project_id,r.release_id) AND v.expires_at>?1)
-      AND ${FILE_GRAPH}`).bind(...await bindings(ctx, device), JSON.stringify(ids), sessionHash).all<Row>();
+      AND (?8=1 OR NOT EXISTS (SELECT 1 FROM play_sessions v WHERE v.session_hash=?7
+        AND v.project_identity=COALESCE(p.project_id,r.release_id) AND v.expires_at>?1))
+      AND ${FILE_GRAPH}`).bind(...await bindings(ctx, device), JSON.stringify(ids), sessionHash, includeSeen ? 1 : 0).all<Row>();
   const result = new Map<string, Candidate>();
   for (const row of rows.results) {
     const item = await candidate(ctx, row);

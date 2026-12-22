@@ -103,6 +103,17 @@ export class PlayTelemetryTracker {
     this.currentBatchId = batchId;
   }
 
+  /**
+   * Resets per-pass queued, seen, and active candidate records when starting a refreshed
+   * or recycled feed pass. Already queued retry batches keep their own signed batchId.
+   */
+  resetForFeedPass(): void {
+    this.leaveCard();
+    this.queuedProjects.clear();
+    this.seenProjects.clear();
+    this.records.clear();
+  }
+
   hydrateSeenProjects(projectIds: readonly string[]): void {
     for (const id of projectIds) {
       this.seenProjects.add(id);

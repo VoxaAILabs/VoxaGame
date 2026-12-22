@@ -64,6 +64,12 @@ export function createHttpPlayFeedClient(
       if (params.cursor) {
         url.searchParams.set("cursor", params.cursor);
       }
+      if (params.includeSeen) {
+        url.searchParams.set("includeSeen", "1");
+        if (params.afterProject) {
+          url.searchParams.set("afterProject", params.afterProject);
+        }
+      }
       if (options.sessionId) url.searchParams.set("sessionId", options.sessionId);
 
       const response = await fetchFn(url.toString(), {

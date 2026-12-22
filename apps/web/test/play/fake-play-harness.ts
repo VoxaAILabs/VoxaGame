@@ -426,6 +426,7 @@ export interface FakeFeedClientOptions {
   readonly failNextObservationCount?: number;
   readonly holdPrewarmUntilAbort?: boolean;
   readonly runtimeBytes?: number;
+  readonly onFetchFeed?: (params: PlayFeedFetchParams) => PlayFeedPage;
 }
 
 export class FakePlayFeedClient implements PlayFeedClient {
@@ -433,6 +434,8 @@ export class FakePlayFeedClient implements PlayFeedClient {
     readonly profile: PlayDeviceProfile;
     readonly cursor: PlayFeedCursor | null;
     readonly resumeReleaseId?: string;
+    readonly includeSeen?: boolean;
+    readonly afterProject?: string;
   }> = [];
   readonly postedObservations: PlayObservationBatch[] = [];
   readonly prewarmedPosters: Array<{ readonly url: string; readonly aborted: () => boolean }> = [];
@@ -446,6 +449,7 @@ export class FakePlayFeedClient implements PlayFeedClient {
 
   private readonly pages: readonly PlayFeedPage[];
   private readonly manifests: Readonly<Record<string, PlayManifest>>;
+  private readonly onFetchFeed?: (params: PlayFeedFetchParams) => PlayFeedPage;
   private failObservationsRemaining: number;
   private holdPrewarmUntilAbort: boolean;
   private readonly runtimeBytes: number;
@@ -454,6 +458,7 @@ export class FakePlayFeedClient implements PlayFeedClient {
   constructor(options: FakeFeedClientOptions) {
     this.pages = options.pages;
     this.manifests = options.manifests ?? {};
+    this.onFetchFeed = options.onFetchFeed;
     this.failObservationsRemaining = options.failNextObservationCount ?? 0;
     this.holdPrewarmUntilAbort = options.holdPrewarmUntilAbort ?? false;
     this.runtimeBytes = options.runtimeBytes ?? 128 * 1024;
@@ -468,7 +473,13 @@ export class FakePlayFeedClient implements PlayFeedClient {
       profile: params.profile,
       cursor: params.cursor,
       ...(params.resumeReleaseId !== undefined ? { resumeReleaseId: params.resumeReleaseId } : {}),
+      ...(params.includeSeen ? { includeSeen: true } : {}),
+      ...(params.afterProject !== undefined ? { afterProject: params.afterProject } : {}),
     });
+
+    if (this.onFetchFeed) {
+      return this.onFetchFeed(params);
+    }
 
     if (params.cursor !== null) {
       const idxByCursor = this.pages.findIndex(
