@@ -76,9 +76,9 @@ Six built-in starter worlds ready to play, tune, and remix out of the box (plus 
       <sub><code>Three.js 3D · Neon Street Racing</code></sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="./docs/assets/readme/templates/toy-warehouse-night-race.webp" alt="Toy Warehouse Night Race" width="100%" /><br />
-      <strong>Toy Warehouse Night Race</strong><br />
-      <sub><code>Three.js 3D · Kart Drift Racing</code></sub>
+      <img src="./docs/assets/readme/templates/breakwater-ops.webp" alt="Operation Breakwater" width="100%" /><br />
+      <strong>Operation Breakwater</strong><br />
+      <sub><code>Three.js 3D · 3D Tactical FPS</code></sub>
     </td>
   </tr>
   <tr>

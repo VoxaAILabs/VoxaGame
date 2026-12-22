@@ -23,7 +23,7 @@ VOXA_CHECK_BROWSER_SMOKE=1 pnpm exec vitest run apps/studio-runner/test/check/br
 
 ## Reviewed feed plans
 
-Policy `v1` resolves the seven flagship plans by sealed artifact SHA-256 and device profile. The current Warehouse source is `wave-c2-v2`. Legacy reviewed digests remain available for rechecks.
+Policy `v1` resolves the six active flagship plans by sealed artifact SHA-256 and device profile. The current Operation Breakwater source is `wave-c2-v2`. Legacy reviewed digests remain available for rechecks.
 A new artifact requires review of its controls and an updated digest in
 `packages/playtest/src/voxa-play/plans.ts`. Generic inputs remain available for
 supported capabilities. The checker never interprets manifest prose as code.

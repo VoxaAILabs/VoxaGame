@@ -370,7 +370,7 @@ jobs:
       playtest: ${{ matrix.shard == 'playtest-core' && matrix.label == 'Windows x64' && steps.shard.outcome || '' }}
       workbench: ${{ matrix.shard == 'workbench-cli' && matrix.label == 'Windows x64' && steps.shard.outcome || '' }}
       templates: ${{ matrix.shard == 'host-templates' && steps.shard.outcome || '' }}
-      warehouse: ${{ matrix.shard == 'host-warehouse' && steps.shard.outcome || '' }}
+      e2e: ${{ matrix.shard == 'host-e2e' && steps.shard.outcome || '' }}
       mobile: ${{ matrix.shard == 'mobile-shell' && steps.shard.outcome || '' }}
     strategy:
       fail-fast: false

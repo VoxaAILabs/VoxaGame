@@ -38,7 +38,7 @@ export const PLATFORM_SHARDS = Object.freeze([
 
 export const CORE_MAC_BROWSER_SHARDS = Object.freeze([
   { shard: "host-templates", script: "test:ci:host-templates" },
-  { shard: "host-warehouse", script: "test:ci:host-warehouse" },
+  { shard: "host-e2e", script: "test:ci:host-e2e" },
   { shard: "mobile-shell", script: "test:ci:mobile-shell" },
 ]);
 
@@ -78,8 +78,7 @@ const HEAVY_EVAL_TEST_FILES = new Set([
   "evals/src/stage1-eval.test.ts",
 ]);
 
-const HOST_WAREHOUSE_TEST_FILES = new Set([
-  "packages/studio-host/src/m9-toy-warehouse-night-race.test.ts",
+const HOST_E2E_TEST_FILES = new Set([
   "packages/studio-host/src/session/phase1-e2e-real.test.ts",
   "packages/studio-host/src/curated-3d-art-recipe.test.ts",
 ]);
@@ -216,8 +215,8 @@ export function classifyChangedFile(rawPath) {
   if (templateMatch) {
     const templateName = templateMatch[1];
     const shards = ["host-templates"];
-    if (templateName === "toy-warehouse-night-race") {
-      shards.push("host-warehouse");
+    if (templateName === "reedlight-post") {
+      shards.push("host-e2e");
     }
     return { tier: "targeted", shards, triggersPackageSmoke: false, reason: `engine template ${templateName} (${file})` };
   }
@@ -259,8 +258,8 @@ export function classifyChangedFile(rawPath) {
     if (file === "packages/studio-host/src/m9-templates.test.ts") {
       return { tier: "targeted", shards: ["host-templates"], triggersPackageSmoke: false, reason: `studio-host template spec (${file})` };
     }
-    if (HOST_WAREHOUSE_TEST_FILES.has(file)) {
-      return { tier: "targeted", shards: ["host-warehouse"], triggersPackageSmoke: false, reason: `studio-host warehouse spec (${file})` };
+    if (HOST_E2E_TEST_FILES.has(file)) {
+      return { tier: "targeted", shards: ["host-e2e"], triggersPackageSmoke: false, reason: `studio-host e2e spec (${file})` };
     }
     return { tier: "targeted", shards: ["host-core"], triggersPackageSmoke: false, reason: `studio-host (${file})` };
   }

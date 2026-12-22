@@ -7,7 +7,7 @@ import { catalog, templateVersion } from "../../src/catalog.js";
 import { harness, patch, play } from "./support.js";
 import { OFFICIAL_STUDIO_TEMPLATES } from "../../../web/src/create/templates.js";
 
-it("exports the same seven versioned flagships as Create and preserves the blank roots", () => {
+it("exports the same six versioned flagships as Create and preserves the blank roots", () => {
   expect(Object.keys(catalog).filter(id => !id.startsWith("blank-")).sort()).toEqual([...WEB_FLAGSHIP_TEMPLATES].sort());
   for (const templateId of WEB_FLAGSHIP_TEMPLATES) {
     expect(OFFICIAL_STUDIO_TEMPLATES).toContainEqual(expect.objectContaining({

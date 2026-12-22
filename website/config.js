@@ -115,10 +115,10 @@ window.VOXAGAME_CONFIG = {
       playableOnHero: true,
     },
     {
-      id: "toy-warehouse-night-race",
-      name: "Toy Warehouse Night Race",
-      cover: "./assets/covers/toy-warehouse-night-race.webp",
-      summary: "Drift a toy kart between towering midnight shelves, hit boost pads, and fight for first.",
+      id: "breakwater-ops",
+      name: "Operation Breakwater",
+      cover: "./assets/covers/breakwater-ops.webp",
+      summary: "Drop into sunlit Tidal Bay 3v3 tactical deathmatch or a five-stage rain-night harbor assault.",
     },
     {
       id: "reedlight-post",

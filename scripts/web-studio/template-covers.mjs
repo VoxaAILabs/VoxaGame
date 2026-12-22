@@ -11,7 +11,6 @@ const catalog = (await read("apps/web/src/create/templates.ts")).toString();
 const entries = [
   "breakwater-ops",
   "brasswind-skyport",
-  "toy-warehouse-night-race",
   "reedlight-post",
   "pixel-dash",
   "gate-rush",
@@ -38,7 +37,7 @@ for (const templateId of entries) {
   await writeFile(resolve(target, coverSha256 + ".webp"), bytes);
   manifest.push({
     templateId,
-    templateVersion: ["toy-warehouse-night-race", "breakwater-ops"].includes(templateId) ? "wave-c2-v2" : "wave-c2-v1",
+    templateVersion: templateId === "breakwater-ops" ? "wave-c2-v2" : "wave-c2-v1",
     engine: ["pixel-dash", "gate-rush"].includes(templateId) ? "phaser-2d" : "three-3d",
     titleKey: templateId + ".title",
     descriptionKey: templateId + ".description",

@@ -129,7 +129,7 @@ describe("Wave 1A: rail-templates-craft unit contracts", () => {
   });
 
   it("maps every canonical template to an existing bundled cover image file", () => {
-    expect(CANONICAL_TEMPLATE_CATALOG.length).toBe(13);
+    expect(CANONICAL_TEMPLATE_CATALOG.length).toBe(12);
     for (const tpl of CANONICAL_TEMPLATE_CATALOG) {
       const filename = KNOWN_TEMPLATE_COVER_FILES[tpl.skeletonId];
       expect(filename, `Missing cover mapping for ${tpl.skeletonId}`).toMatch(/^tpl-[a-z0-9-]+\.(png|webp)$/);
@@ -155,9 +155,21 @@ describe("Wave 1A: rail-templates-craft unit contracts", () => {
     expect(
       resolveProjectCoverUrl({
         coverDataUrl: null,
+        skeletonId: "reedlight-post",
+      }),
+    ).toBe("./media/tpl-reedlight-post.webp");
+    expect(
+      resolveProjectCoverUrl({
+        coverDataUrl: null,
         skeletonId: "toy-warehouse-night-race",
       }),
-    ).toBe("./media/tpl-toy-warehouse-night-race.webp");
+    ).toBeNull();
+    expect(
+      resolveProjectCoverUrl({
+        coverDataUrl: "data:image/webp;base64,UklGRh4AAABXRUJQ",
+        skeletonId: "toy-warehouse-night-race",
+      }),
+    ).toBe("data:image/webp;base64,UklGRh4AAABXRUJQ");
     expect(
       resolveProjectCoverUrl({
         coverDataUrl: null,
@@ -182,7 +194,7 @@ describe("Wave 1A: rail-templates-craft unit contracts", () => {
     vi.stubGlobal("document", { createElement: (tag: string) => new FakeEl(tag) });
 
     expect(formatRailMonogram("深夜修表铺")).toBe("深");
-    expect(formatRailMonogram("Toy Warehouse")).toBe("TW");
+    expect(formatRailMonogram("Brasswind Skyport")).toBe("BS");
     expect(formatRailMonogram("Asteroids")).toBe("AS");
     expect(formatRailMonogram("   ")).toBe("PM");
 
@@ -252,7 +264,7 @@ describe("Wave 1A: rail-templates-craft unit contracts", () => {
 
     controller.attach(btn as unknown as HTMLButtonElement, {
       projectId: "p1",
-      name: "Toy Warehouse Night Race",
+      name: "Operation Breakwater",
       engineId: "three-3d",
       updatedAt: nowIso,
       isActive: true,
@@ -264,7 +276,7 @@ describe("Wave 1A: rail-templates-craft unit contracts", () => {
     expect(card!.classList.contains("is-visible")).toBe(true);
     expect(card!.getAttribute("aria-hidden")).toBe("false");
     expect(card!.findAll((n) => n.className.includes("pm-rail-hover-title"))[0]?.textContent).toBe(
-      "Toy Warehouse Night Race",
+      "Operation Breakwater",
     );
     expect(card!.findAll((n) => n.className.includes("pm-rail-hover-active"))[0]?.textContent).toBe("当前");
     expect(card!.findAll((n) => n.className.includes("pm-rail-hover-engine"))[0]?.textContent).toBe(

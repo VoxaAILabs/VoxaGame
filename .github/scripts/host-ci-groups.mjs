@@ -11,7 +11,6 @@ const HOST_TEST_SUFFIX = ".test.ts";
 
 export const HOST_CORE_EXCLUDED_TEST_FILES = Object.freeze([
   "packages/studio-host/src/m9-templates.test.ts",
-  "packages/studio-host/src/m9-toy-warehouse-night-race.test.ts",
   "packages/studio-host/src/session/phase1-e2e-real.test.ts",
   "packages/studio-host/src/curated-3d-art-recipe.test.ts",
 ]);

@@ -9,7 +9,6 @@ export const flagshipDigests = {
   "gate-rush": "38e8569d71e28745aa1a62219c8643df74721ab5cf7e14a2a097424dd69707fb",
   "pixel-dash": "ddc88de90551bc4e0615c1316dd2d0ddc77d9db9728522c61a8bc10e373341ce",
   "reedlight-post": "c17f70d4ecb85bc51087aa4cde46e74b8b92472f065a9d90a17b20948105ea5f",
-  "toy-warehouse-night-race": "4f92c4a97c60aab3261d77026f088406f2ac79316c34753af88e7652b12a8279",
 } as const;
 
 const reviewed = new Map([
@@ -18,6 +17,8 @@ const reviewed = new Map([
   // vfx.lab notice. Rechecking an existing seal must still use its exact bytes.
   ["667c9031b9e09facdeaf1719e07c8b8f09f5d3fb4395819c9d2c3d50abbf6ee2", "breakwater-ops"],
   ["7ac3d39b4d71bf99dddaae3b6293a0185cacb65efa7855dd0c573b1e91d2c865", "breakwater-ops"],
+  // Retired toy-warehouse-night-race seals retained for historical custody rechecks.
+  ["4f92c4a97c60aab3261d77026f088406f2ac79316c34753af88e7652b12a8279", "toy-warehouse-night-race"],
   ["4b894a0f1fdc55ad34e98282699788bfccc37f5bf71e0a1dc1cc668d253f9f5b", "toy-warehouse-night-race"],
   // Previously reviewed wave-c2-v1 artifacts still need their exact plans on renewal.
   ["dfb7334887c7b9c7260e99c8bbeaad17f2eb85c53419743990ddb031e57a01ea", "atelier-chronometer"],

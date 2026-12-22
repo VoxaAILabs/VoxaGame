@@ -44,7 +44,7 @@ const VALID_ARTIFACT = `dist-${VALID_SHA}-Windows-X64-node22.23.3-pnpm10.33.0-de
 const WINDOWS_BUILD = { label: "Windows x64", platform: "windows", os: "windows-latest" };
 const BROWSER_RESULTS = {
   host_1: "success", host_2: "success", host_3: "success", host_4: "success", isolated: "success",
-  playtest: "success", workbench: "success", templates: "success", warehouse: "success", mobile: "success",
+  playtest: "success", workbench: "success", templates: "success", e2e: "success", mobile: "success",
 };
 const JOB_RESULTS = ["success", "failure", "cancelled", "skipped"] as const;
 type JobResult = (typeof JOB_RESULTS)[number];

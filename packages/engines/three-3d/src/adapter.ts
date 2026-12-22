@@ -487,7 +487,6 @@ const ALLOWED_SKELETONS = new Set<string>([
   "blank",
   "reedlight-post",
   "alpine-drift",
-  "toy-warehouse-night-race",
   "unbound-nightline",
   "runespire-vale",
   "brasswind-skyport",
@@ -543,7 +542,6 @@ const DEFAULT_SCENE_BY_SKELETON: Record<string, string> = {
   blank: "main",
   "reedlight-post": "main",
   "alpine-drift": "alpine-ridge",
-  "toy-warehouse-night-race": "main",
   "unbound-nightline": "nightline",
   "runespire-vale": "runespire-vale",
   "brasswind-skyport": "main",
@@ -1790,7 +1788,6 @@ export class Three3DEngineAdapter implements EngineAdapter {
       bootTimeoutMs: 30_000,
       requiresWebGL:
         project.skeletonId === "blank" ||
-        project.skeletonId === "toy-warehouse-night-race" ||
         isDrivingDemo ||
         isRunespire ||
         isFlagshipInteractive3D ||
@@ -1806,27 +1803,12 @@ export class Three3DEngineAdapter implements EngineAdapter {
         "no_horizontal_overflow",
       ],
       ...((project.skeletonId === "blank" && project.archetypeId) ||
-      project.skeletonId === "toy-warehouse-night-race" ||
       isDrivingDemo ||
       isRunespire ||
       isFlagshipInteractive3D ||
       isLocalPlayablePilotSkeleton(project.skeletonId)
         ? { gameplayMode: "generic-interactive" as const }
         : {}),
-      ...(project.skeletonId === "toy-warehouse-night-race" ? { experienceProbe: {
-        action: "3-2-1-GO \u53d1\u8f66\u540e\u8e29\u6cb9\u95e8\u51b2\u51fa\u8d77\u8dd1\u683c",
-        expected: "\u53d1\u8f66\u7eff\u706f\u4eae\u8d77\u540e\u73a9\u5bb6\u5361\u4e01\u8f66\u79bb\u5f00\u53d1\u8f66\u683c，3 \u5708\u6bd4\u8d5b\u5f00\u59cb\u8ba1\u65f6",
-        desktop: [
-          { type: "wait" as const, until: { condition: { metric: "countdownDone", operator: "eq" as const, value: true }, timeoutMs: 3600 } },
-          { type: "key" as const, code: "ArrowUp", holdMs: 850 },
-        ],
-        mobile: [
-          { type: "wait" as const, until: { condition: { metric: "countdownDone", operator: "eq" as const, value: true }, timeoutMs: 3600 } },
-          { type: "multiTap" as const, points: [{ target: "move-forward" }], holdMs: 850 },
-        ],
-        metric: { name: "raceStarted", equals: true },
-        settleMs: 100,
-      } } : {}),
       defaultSeed: 42,
       defaultSceneId: DEFAULT_SCENE_BY_SKELETON[project.skeletonId] ?? "main",
     };

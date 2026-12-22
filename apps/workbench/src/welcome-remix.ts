@@ -59,7 +59,6 @@ const FEATURED_SKELETON_ORDER: readonly string[] = [
   "reedlight-post",
   "runespire-vale",
   "unbound-nightline",
-  "toy-warehouse-night-race",
   "alpine-drift",
   "pixel-dash",
   "gate-rush",

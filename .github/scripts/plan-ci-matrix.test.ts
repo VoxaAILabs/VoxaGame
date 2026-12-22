@@ -46,7 +46,7 @@ const fullPrBrowserShards = [
   browserShard(WINDOWS_X64, "playtest-core"),
   browserShard(WINDOWS_X64, "workbench-cli"),
   browserShard(MACOS_ARM64, "host-templates"),
-  browserShard(MACOS_ARM64, "host-warehouse"),
+  browserShard(MACOS_ARM64, "host-e2e"),
   browserShard(MACOS_ARM64, "mobile-shell"),
 ];
 
@@ -194,7 +194,7 @@ describe("plan-ci-matrix", () => {
     const plan = planCiMatrix({
       eventName: "pull_request",
       changedFiles: [
-        "apps/workbench/src/rail-templates-craft/covers/tpl-toy-warehouse-night-race.webp",
+        "apps/workbench/src/rail-templates-craft/covers/tpl-breakwater-ops.webp",
         "apps/workbench/src/rail-templates-craft/covers/tpl-reedlight-post.webp",
         "apps/workbench/src/media/home-hero-cove.jpg",
         "apps/workbench/src/i18n.ts",
@@ -227,7 +227,7 @@ describe("plan-ci-matrix", () => {
     ]);
   });
 
-  it("Tier 3: prunes template changes accurately (catalog vs warehouse vs pilot)", () => {
+  it("Tier 3: prunes template changes accurately (catalog vs curated art-recipe vs pilot)", () => {
     const catalogTemplate = planCiMatrix({
       eventName: "pull_request",
       changedFiles: [
@@ -240,14 +240,14 @@ describe("plan-ci-matrix", () => {
     expect(catalogTemplate.browser_shards).toEqual([browserShard(MACOS_ARM64, "host-templates")]);
     expect(catalogTemplate.run_package_and_smoke).toBe(false);
 
-    const warehouseTemplate = planCiMatrix({
+    const curatedArtTemplate = planCiMatrix({
       eventName: "pull_request",
-      changedFiles: ["packages/engines/three-3d/templates/toy-warehouse-night-race/src/main.ts"],
+      changedFiles: ["packages/engines/three-3d/templates/reedlight-post/src/main.ts"],
     });
-    expect(warehouseTemplate.tier).toBe("targeted");
-    expect(warehouseTemplate.browser_shards).toEqual([
+    expect(curatedArtTemplate.tier).toBe("targeted");
+    expect(curatedArtTemplate.browser_shards).toEqual([
       browserShard(MACOS_ARM64, "host-templates"),
-      browserShard(MACOS_ARM64, "host-warehouse"),
+      browserShard(MACOS_ARM64, "host-e2e"),
     ]);
 
     const pilotTemplate = planCiMatrix({
@@ -340,7 +340,7 @@ describe("plan-ci-matrix", () => {
       ref: "refs/pull/42/merge",
       changedFiles: [
         "packages/engines/three-3d/src/index.ts",
-        "packages/engines/three-3d/templates/toy-warehouse-night-race/src/main.ts",
+        "packages/engines/three-3d/templates/reedlight-post/src/main.ts",
       ],
     });
 
@@ -355,7 +355,7 @@ describe("plan-ci-matrix", () => {
       ...windowsHostCoreShards(),
       browserShard(WINDOWS_X64, "playtest-core"),
       browserShard(MACOS_ARM64, "host-templates"),
-      browserShard(MACOS_ARM64, "host-warehouse"),
+      browserShard(MACOS_ARM64, "host-e2e"),
     ]);
   });
 
@@ -429,7 +429,7 @@ describe("plan-ci-matrix", () => {
       browserShard(WINDOWS_X64, "playtest-core"),
       browserShard(WINDOWS_X64, "workbench-cli"),
       browserShard(LINUX_X64, "host-templates"),
-      browserShard(LINUX_X64, "host-warehouse"),
+      browserShard(LINUX_X64, "host-e2e"),
       browserShard(LINUX_X64, "mobile-shell"),
       browserShard(LINUX_X64, "playtest-pilots"),
       browserShard(LINUX_X64, "heavy-evals"),

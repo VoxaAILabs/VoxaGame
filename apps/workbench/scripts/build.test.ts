@@ -40,7 +40,6 @@ it("builds production Workbench without sourcemaps, removes prior dev maps, and 
     "tpl-puzzle-room-3d.webp",
     "tpl-reedlight-post.webp",
     "tpl-runespire-vale.webp",
-    "tpl-toy-warehouse-night-race.webp",
     "tpl-unbound-nightline.webp",
   ]) {
     expect(mediaFiles).toContain(cover);
@@ -52,6 +51,7 @@ it("builds production Workbench without sourcemaps, removes prior dev maps, and 
     "tpl-skyward-drift.webp",
     "tpl-voxel-arena.png",
     "tpl-sand-kite-rescue.webp",
+    "tpl-toy-warehouse-night-race.webp",
   ]) {
     expect(mediaFiles).not.toContain(removed);
   }

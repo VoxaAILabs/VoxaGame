@@ -17,7 +17,6 @@ const three = new Three3DEngineAdapter();
 const softwareWebgl = process.env.CI === "true";
 
 const CURATED_THREE_TEMPLATES = [
-  "toy-warehouse-night-race",
   "reedlight-post",
 ] as const;
 

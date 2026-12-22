@@ -76,9 +76,9 @@
       <sub><code>Three.js 3D · 霓虹街头竞速</code></sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="./docs/assets/readme/templates/toy-warehouse-night-race.webp" alt="玩具仓库夜赛 · Toy Warehouse Night Race" width="100%" /><br />
-      <strong>玩具仓库夜赛 · Toy Warehouse Night Race</strong><br />
-      <sub><code>Three.js 3D · 卡丁车漂移竞速</code></sub>
+      <img src="./docs/assets/readme/templates/breakwater-ops.webp" alt="断潮行动 · Operation Breakwater" width="100%" /><br />
+      <strong>断潮行动 · Operation Breakwater</strong><br />
+      <sub><code>Three.js 3D · 3D 战术射击</code></sub>
     </td>
   </tr>
   <tr>

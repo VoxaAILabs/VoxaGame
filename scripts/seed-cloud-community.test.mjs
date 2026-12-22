@@ -238,15 +238,15 @@ async function startMockSeedCloudServer({ expectedToken, failUnauthorizedWithEch
   };
 }
 
-test("selects exactly 6 cloud-publishable flagship templates (2 Phaser + 4 Three.js), retains 7 in-app flagships including alpine-drift, excludes blank/godot-4/alpine-drift from web seeding, and validates metadata", () => {
+test("selects exactly 5 cloud-publishable flagship templates (2 Phaser + 3 Three.js), retains 9 in-app static flagships including alpine-drift, excludes blank/godot-4/alpine-drift from web seeding, and validates metadata", () => {
   const templates = selectOfficialSeedTemplates();
-  assert.equal(templates.length, 6);
+  assert.equal(templates.length, 5);
   assert.deepEqual(
     templates.map((t) => t.skeletonId),
     [...OFFICIAL_SEED_SKELETON_IDS],
   );
   assert.equal(templates.filter((t) => t.engineId === "phaser-2d").length, 2);
-  assert.equal(templates.filter((t) => t.engineId === "three-3d").length, 4);
+  assert.equal(templates.filter((t) => t.engineId === "three-3d").length, 3);
   assert.equal(
     templates.some(
       (t) =>
@@ -257,12 +257,12 @@ test("selects exactly 6 cloud-publishable flagship templates (2 Phaser + 4 Three
     false,
   );
 
-  // `CANONICAL_TEMPLATE_CATALOG` must still keep all 10 in-app static 2D/3D flagship templates,
+  // `CANONICAL_TEMPLATE_CATALOG` must still keep all 9 in-app static 2D/3D flagship templates,
   // including the desktop large 3D flagship `alpine-drift`.
   const inAppStaticFlagships = CANONICAL_TEMPLATE_CATALOG.filter(
     (t) => t.engineId === "phaser-2d" || t.engineId === "three-3d",
   );
-  assert.equal(inAppStaticFlagships.length, 10);
+  assert.equal(inAppStaticFlagships.length, 9);
   assert.deepEqual(
     inAppStaticFlagships.map((t) => t.skeletonId),
     [
@@ -270,7 +270,6 @@ test("selects exactly 6 cloud-publishable flagship templates (2 Phaser + 4 Three
       "gate-rush",
       "reedlight-post",
       "alpine-drift",
-      "toy-warehouse-night-race",
       "unbound-nightline",
       "runespire-vale",
       "brasswind-skyport",
@@ -324,7 +323,7 @@ test("parseSeedArgs parses flags cleanly and rejects unsupported templates, inva
   assert.throws(() => parseSeedArgs(["--token", "secret"]), /Unknown option/i);
 });
 
-test("resolves and validates compliant 16:9 covers for ALL 6 cloud-publishable official flagship templates", async (t) => {
+test("resolves and validates compliant 16:9 covers for ALL 5 cloud-publishable official flagship templates", async (t) => {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "pm-seed-covers-"));
   t.after(() => rm(tempDir, { recursive: true, force: true }));
 

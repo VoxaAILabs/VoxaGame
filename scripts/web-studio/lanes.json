@@ -24,7 +24,7 @@
     "packages/engines/three-3d/templates/brasswind-skyport/src/**",
     "packages/engines/three-3d/templates/atelier-chronometer/src/**",
     "packages/engines/three-3d/templates/reedlight-post/src/**",
-    "packages/engines/three-3d/templates/toy-warehouse-night-race/src/**",
+    "packages/engines/three-3d/templates/breakwater-ops/src/**",
     "packages/three-runtime/src/actor-loader.ts",
     "packages/three-runtime/src/actor-loader.test.ts",
     "packages/three-runtime/src/kart-fleet-art.ts",

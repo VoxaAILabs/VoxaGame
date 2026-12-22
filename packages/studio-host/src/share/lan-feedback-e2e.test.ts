@@ -1291,7 +1291,7 @@ describe("Real HTTP LAN Feedback Server & Mobile Playwright E2E Closed Loop", ()
   );
 
   it(
-    "starts instant LAN QR immediately after opening any of the 7 official web templates",
+    "starts instant LAN QR immediately after opening any of the 6 official web templates",
     async () => {
       const hasLanIpv4 = Object.values(os.networkInterfaces()).some((entries) =>
         (entries ?? []).some(
@@ -1321,10 +1321,9 @@ describe("Real HTTP LAN Feedback Server & Mobile Playwright E2E Closed Loop", ()
         { engineId: "phaser-2d", skeletonId: "pixel-dash" },
         { engineId: "phaser-2d", skeletonId: "gate-rush" },
         { engineId: "three-3d", skeletonId: "reedlight-post" },
-        { engineId: "three-3d", skeletonId: "alpine-drift" },
-        { engineId: "three-3d", skeletonId: "toy-warehouse-night-race" },
-        { engineId: "three-3d", skeletonId: "unbound-nightline" },
-        { engineId: "three-3d", skeletonId: "runespire-vale" },
+        { engineId: "three-3d", skeletonId: "brasswind-skyport" },
+        { engineId: "three-3d", skeletonId: "atelier-chronometer" },
+        { engineId: "three-3d", skeletonId: "breakwater-ops" },
       ] as const;
 
       const neverRunPlaytest: PlaytestExecutor = {

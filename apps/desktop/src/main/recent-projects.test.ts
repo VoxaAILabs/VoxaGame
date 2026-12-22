@@ -36,7 +36,7 @@ function makeSolidPng(width: number, height: number, r: number, g: number, b: nu
   return encodePngRgba({ width, height, rgba });
 }
 
-const REAL_WEBP_COVER = new URL("../../../workbench/src/media/tpl-toy-warehouse-night-race.webp", import.meta.url);
+const REAL_WEBP_COVER = new URL("../../../workbench/src/media/tpl-reedlight-post.webp", import.meta.url);
 
 function padWebpToBytes(source: Buffer, bytes: number): Buffer {
   const padding = Buffer.alloc(bytes - source.length);
@@ -686,7 +686,7 @@ describe("recent-projects cover resolution & thumbnail persistence", () => {
     const managedRoot = path.join(root, "managed-home");
     await mkdir(managedRoot, { recursive: true });
     const fixtureSpecs = [
-      { slug: "toy-warehouse", projectId: "p-toy", name: "Toy Warehouse Night Race", engineId: "three-3d", skeletonId: "toy-warehouse-night-race", updatedAt: "2026-12-11T10:04:00.000Z" },
+      { slug: "breakwater-ops", projectId: "p-bw", name: "Operation Breakwater", engineId: "three-3d", skeletonId: "breakwater-ops", updatedAt: "2026-12-11T10:04:00.000Z" },
       { slug: "unbound-nightline", projectId: "p-unbound", name: "Unbound Nightline", engineId: "three-3d", skeletonId: "unbound-nightline", updatedAt: "2026-12-11T10:03:00.000Z" },
       { slug: "gate-rush", projectId: "p-gate", name: "Gate Rush", engineId: "phaser-2d", skeletonId: "gate-rush", updatedAt: "2026-12-11T10:02:00.000Z", lowResBackdrop: true },
       { slug: "harbor-post", projectId: "p-harbor", name: "Harbor Post", engineId: "three-3d", skeletonId: "harbor-post-pilot", updatedAt: "2026-12-11T10:01:00.000Z" },
@@ -756,6 +756,80 @@ describe("recent-projects cover resolution & thumbnail persistence", () => {
     expect(withBlank.projects[1]?.coverDataUrl).toMatch(/^data:image\/webp;base64,/);
     expect(withBlank.projects[2]?.coverDataUrl).toMatch(/^data:image\/webp;base64,/);
     expect(withBlank.projects[3]?.coverDataUrl).toMatch(/^data:image\/webp;base64,/);
+  });
+
+  it("lists and resolves existing local projects with retired toy-warehouse-night-race skeletonId without throwing", async () => {
+    expect(Object.hasOwn(KNOWN_TEMPLATE_COVER_FILES, "toy-warehouse-night-race")).toBe(false);
+
+    const managedRoot = path.join(root, "managed-legacy-retired");
+    await mkdir(managedRoot, { recursive: true });
+
+    const bareLegacyDir = path.join(managedRoot, "legacy-warehouse-bare");
+    await mkdir(path.join(bareLegacyDir, ".pressmake"), { recursive: true });
+    await writeFile(
+      path.join(bareLegacyDir, ".pressmake", "project.json"),
+      JSON.stringify({
+        projectId: "p-legacy-bare",
+        name: "Toy Warehouse Night Race",
+        engineId: "three-3d",
+        skeletonId: "toy-warehouse-night-race",
+        updatedAt: "2026-12-11T10:04:00.000Z",
+      }),
+    );
+
+    const coveredLegacyDir = path.join(managedRoot, "legacy-warehouse-covered");
+    await mkdir(path.join(coveredLegacyDir, ".pressmake"), { recursive: true });
+    await writeFile(
+      path.join(coveredLegacyDir, ".pressmake", "project.json"),
+      JSON.stringify({
+        projectId: "p-legacy-covered",
+        name: "My Custom Warehouse Remix",
+        engineId: "three-3d",
+        skeletonId: "toy-warehouse-night-race",
+        updatedAt: "2026-12-11T10:05:00.000Z",
+      }),
+    );
+    await writeProjectCoverFile(coveredLegacyDir, ".webp", await readFile(REAL_WEBP_COVER));
+
+    const bareCover = await resolveProjectCoverDataUrl(bareLegacyDir, {
+      skeletonId: "toy-warehouse-night-race",
+      persistThumbnail: false,
+    });
+    expect(bareCover).toBeNull();
+
+    const coveredCover = await resolveProjectCoverDataUrl(coveredLegacyDir, {
+      skeletonId: "toy-warehouse-night-race",
+      persistThumbnail: false,
+    });
+    expect(coveredCover).toMatch(/^data:image\/webp;base64,/);
+
+    const listed = await listAllProjects({
+      canonicalManagedRoot: managedRoot,
+      recentStore: new RecentProjectsStore(path.join(root, "recent-legacy.json")),
+      coverPurpose: "home",
+      coverLimit: 4,
+      includeDiskBytes: false,
+      cache: new RecentProjectsCache(),
+    });
+    expect(listed.projects.map((p) => ({
+      projectId: p.projectId,
+      name: p.name,
+      skeletonId: p.skeletonId,
+      hasCover: p.coverDataUrl !== null,
+    }))).toEqual([
+      {
+        projectId: "p-legacy-covered",
+        name: "My Custom Warehouse Remix",
+        skeletonId: "toy-warehouse-night-race",
+        hasCover: true,
+      },
+      {
+        projectId: "p-legacy-bare",
+        name: "Toy Warehouse Night Race",
+        skeletonId: "toy-warehouse-night-race",
+        hasCover: false,
+      },
+    ]);
   });
 
   it("detects packaged app.asar archive paths across nested main layouts and resolves bundled renderer media dirs", () => {

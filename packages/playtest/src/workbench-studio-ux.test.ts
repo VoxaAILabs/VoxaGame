@@ -2022,10 +2022,10 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       managedProjects: [
         {
           projectId: "proj-rail-tpl",
-          name: "Toy Warehouse Night Race",
+          name: "Operation Breakwater",
           engineId: "three-3d",
-          skeletonId: "toy-warehouse-night-race",
-          workspaceDir: "/tmp/pm-toy-warehouse",
+          skeletonId: "breakwater-ops",
+          workspaceDir: "/tmp/pm-breakwater-ops",
           updatedAt: new Date(now - 5 * 60_000).toISOString(),
           previewRev: 2,
           revisionCount: 2,

@@ -149,7 +149,7 @@ async function verify(app, BrowserWindow, session) {
     const project = await run(`d.createManagedProject({ name: "Studio QA", engineId: "three-3d",
       skeletonId: "reedlight-post", autoBootstrapV1: false })`);
     await mkdir(path.join(project.workspaceDir, "assets/models"), { recursive: true });
-    await copyFile(path.resolve(apps, "../packages/engines/three-3d/templates/toy-warehouse-night-race/assets/art-kit/models/kart-fleet/kart_manta.glb"),
+    await copyFile(path.resolve(apps, "../packages/engines/three-3d/templates/reedlight-post/assets/models/capybara.glb"),
       path.join(project.workspaceDir, "assets/models/shiro_gt.glb"));
     await run(`api.setLocale("zh-CN"); api.setTheme("dark");
       api.syncFromHost().then(() => { api.enterWorkspace("assets"); q("[data-assets-cat=model3d]").click(); })`);
