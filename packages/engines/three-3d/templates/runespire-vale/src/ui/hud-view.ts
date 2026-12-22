@@ -139,6 +139,14 @@ export class RunespireHudView implements IHudView {
   private pauseBtn: HTMLButtonElement | null = null;
   private killFeedEl: HTMLDivElement | null = null;
   private toastStackEl: HTMLDivElement | null = null;
+  private toastsPaused = false;
+  private activeToasts = new Set<{
+    item: HTMLDivElement;
+    phase: "show" | "leave";
+    remainingMs: number;
+    startedAtMs: number;
+    timerId: number | null;
+  }>();
 
   private statusPortraitEl: HTMLDivElement | null = null;
   private statusLevelEl: HTMLSpanElement | null = null;
@@ -584,6 +592,7 @@ export class RunespireHudView implements IHudView {
   }
 
   public update(snapshot: HudSnapshot, aimPreview: ActiveAimPreview | null): void {
+    if (this.toastsPaused) return;
     this.lastSnapshot = snapshot;
     const ui = getUiStrings(this.locale);
     const player = snapshot.player;
@@ -715,6 +724,48 @@ export class RunespireHudView implements IHudView {
     this.overlays?.update(snapshot);
   }
 
+  public setPaused(paused: boolean): void {
+    const next = Boolean(paused);
+    if (this.toastsPaused === next) return;
+    this.toastsPaused = next;
+    const now = performance.now();
+    for (const entry of this.activeToasts) {
+      if (next) {
+        if (entry.timerId !== null) {
+          window.clearTimeout(entry.timerId);
+          entry.timerId = null;
+          entry.remainingMs = Math.max(0, entry.remainingMs - (now - entry.startedAtMs));
+        }
+      } else {
+        this.scheduleToastStep(entry);
+      }
+    }
+  }
+
+  private scheduleToastStep(entry: {
+    item: HTMLDivElement;
+    phase: "show" | "leave";
+    remainingMs: number;
+    startedAtMs: number;
+    timerId: number | null;
+  }): void {
+    if (this.toastsPaused) return;
+    entry.startedAtMs = performance.now();
+    entry.timerId = window.setTimeout(() => {
+      entry.timerId = null;
+      if (this.toastsPaused) return;
+      if (entry.phase === "show") {
+        entry.item.classList.add("is-leaving");
+        entry.phase = "leave";
+        entry.remainingMs = 220;
+        this.scheduleToastStep(entry);
+      } else {
+        entry.item.remove();
+        this.activeToasts.delete(entry);
+      }
+    }, Math.max(0, entry.remainingMs));
+  }
+
   public showToast(message: string, tone: ToastTone = "info"): void {
     if (!this.toastStackEl) return;
     const item = document.createElement("div");
@@ -723,16 +774,35 @@ export class RunespireHudView implements IHudView {
     this.toastStackEl.appendChild(item);
 
     while (this.toastStackEl.children.length > 3) {
-      this.toastStackEl.firstElementChild?.remove();
+      const oldest = this.toastStackEl.firstElementChild;
+      if (oldest) {
+        for (const entry of this.activeToasts) {
+          if (entry.item === oldest) {
+            if (entry.timerId !== null) window.clearTimeout(entry.timerId);
+            this.activeToasts.delete(entry);
+            break;
+          }
+        }
+        oldest.remove();
+      }
     }
 
-    window.setTimeout(() => {
-      item.classList.add("is-leaving");
-      window.setTimeout(() => item.remove(), 220);
-    }, 2400);
+    const entry = {
+      item,
+      phase: "show" as const,
+      remainingMs: 2400,
+      startedAtMs: performance.now(),
+      timerId: null as number | null,
+    };
+    this.activeToasts.add(entry);
+    this.scheduleToastStep(entry);
   }
 
   public clearToasts(): void {
+    for (const entry of this.activeToasts) {
+      if (entry.timerId !== null) window.clearTimeout(entry.timerId);
+    }
+    this.activeToasts.clear();
     if (this.toastStackEl) {
       this.toastStackEl.innerHTML = "";
     }
@@ -779,6 +849,7 @@ export class RunespireHudView implements IHudView {
   }
 
   public dispose(): void {
+    this.clearToasts();
     if (this.outsideAudioClickHandler) {
       window.removeEventListener("pointerdown", this.outsideAudioClickHandler, true);
       this.outsideAudioClickHandler = null;

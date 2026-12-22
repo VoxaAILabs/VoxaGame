@@ -249,7 +249,7 @@ export function createWorldOverlay(
   container: HTMLElement,
   theme: RunespireTheme,
   existingCanvas?: HTMLCanvasElement | null,
-  initialLocale: Locale = "zh-CN",
+  initialLocale: Locale = "en",
 ): WorldOverlayHandle {
   const ownsCanvas = !existingCanvas;
   const canvas = existingCanvas ?? document.createElement("canvas");

@@ -23,6 +23,8 @@ export interface RunespireAudioTelemetry {
 
 export interface RunespireAudioSynth {
   unlock(): void;
+  getContext?(): AudioContext | null;
+  suspend?(): Promise<void>;
   setMuted(muted: boolean): void;
   isMuted(): boolean;
   setMasterVolume(volume: number): void;
@@ -123,13 +125,19 @@ export function createRunespireAudioSynth(options?: {
   }
 
   function unlock(): void {
-    if (disposed) return;
+    if (disposed || muted) return;
     const audio = ensureContext();
     if (!audio) return;
     if (audio.state === "suspended") {
       void audio.resume().catch(() => {
         // Ignore browser autoplay rejection before a true user gesture
       });
+    }
+  }
+
+  async function suspend(): Promise<void> {
+    if (ctx && ctx.state === "running" && typeof ctx.suspend === "function") {
+      await ctx.suspend().catch(() => {});
     }
   }
 
@@ -612,6 +620,10 @@ export function createRunespireAudioSynth(options?: {
 
   return {
     unlock,
+    getContext(): AudioContext | null {
+      return ctx;
+    },
+    suspend,
     resetEventHistory(): void {
       lastEventIdSeen.clear();
       lastPlayedAt.clear();
@@ -620,6 +632,9 @@ export function createRunespireAudioSynth(options?: {
       muted = Boolean(nextMuted);
       if (masterGain && ctx && ctx.state !== "closed") {
         masterGain.gain.setValueAtTime(muted ? 0 : masterVolume, ctx.currentTime);
+      }
+      if (muted && ctx && ctx.state === "running" && typeof ctx.suspend === "function") {
+        void ctx.suspend().catch(() => {});
       }
     },
     isMuted(): boolean {

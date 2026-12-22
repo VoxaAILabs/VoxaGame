@@ -869,5 +869,11 @@ export function mountPressMakeBridge(deps: PressMakeBridgeDeps): () => void {
     window.removeEventListener(CLEAN_COVER_EVENTS.requestHideHud, onCleanCoverCustomHide);
     window.removeEventListener(CLEAN_COVER_EVENTS.restoreHud, onCleanCoverCustomRestore);
     window.removeEventListener("message", onCleanCoverMessage);
+    if (win.__PRESSMAKE__ === pressmakeHook) {
+      delete win.__PRESSMAKE__;
+    }
+    if (win.capture === captureHook) {
+      delete win.capture;
+    }
   };
 }

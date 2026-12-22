@@ -98,6 +98,8 @@ export const RUNESPIRE_VOICE_CATALOG: readonly VoiceCueConfig[] = [
 
 export interface RunespireSoundDirector extends RunespireAudioSynth {
   readonly mixer: GameAudioMixer;
+  getAudioContexts(): AudioContext[];
+  suspend(): Promise<void>;
   setLocale(locale: Locale): void;
   getLocale(): Locale;
   getSettings(): AudioMixerSettings;
@@ -258,13 +260,14 @@ export function resolveItemOrUtilitySfx(itemEffectKey: string | undefined): stri
 
 export function createRunespireSoundDirector(options?: {
   readonly locale?: Locale;
+  readonly initialMuted?: boolean;
   readonly storage?: AudioStorageLike | null;
   readonly storageKey?: string | null;
   readonly autoAttachUnlock?: boolean;
   readonly audioContextFactory?: () => AudioContext | null;
   readonly fetchImpl?: typeof fetch;
 }): RunespireSoundDirector {
-  let locale: Locale = options?.locale ?? "zh-CN";
+  let locale: Locale = options?.locale ?? "en";
   const seenEventIds = new Set<number>();
 
   // Multi-kill & First Blood tracker per match
@@ -275,6 +278,7 @@ export function createRunespireSoundDirector(options?: {
   // Short, dry cues while a sample is unavailable.
   const fallbackSynth = createRunespireAudioSynth({
     masterVolume: 0.72,
+    muted: Boolean(options?.initialMuted),
     autoAttachUnlock: false,
   });
 
@@ -283,6 +287,7 @@ export function createRunespireSoundDirector(options?: {
     bgmCatalog: RUNESPIRE_BGM_CATALOG,
     voiceCatalog: RUNESPIRE_VOICE_CATALOG,
     initialLocale: locale,
+    ...(options?.initialMuted !== undefined ? { initialSettings: { masterMuted: options.initialMuted } } : {}),
     maxConcurrentSfx: 12,
     defaultMaxDistance: 36,
     duckLevel: 0.35,
@@ -525,11 +530,28 @@ export function createRunespireSoundDirector(options?: {
   return {
     mixer,
     unlock(): void {
+      if (mixer.getSettings().masterMuted) return;
       mixer.unlock();
-      fallbackSynth.unlock();
+    },
+    getContext(): AudioContext | null {
+      return mixer.getContext();
+    },
+    getAudioContexts(): AudioContext[] {
+      const out: AudioContext[] = [];
+      const mixerCtx = mixer.getContext();
+      if (mixerCtx && mixerCtx.state !== "closed") out.push(mixerCtx);
+      const synthCtx = fallbackSynth.getContext?.() ?? null;
+      if (synthCtx && synthCtx.state !== "closed" && synthCtx !== mixerCtx) out.push(synthCtx);
+      return out;
+    },
+    async suspend(): Promise<void> {
+      await Promise.all([mixer.suspend(), fallbackSynth.suspend?.() ?? Promise.resolve()]);
     },
     setMuted(muted: boolean): void {
       mixer.setMuted(muted);
+      if (muted) {
+        fallbackSynth.setMuted(true);
+      }
     },
     isMuted(): boolean {
       return mixer.isMuted();
@@ -576,6 +598,7 @@ export function createRunespireSoundDirector(options?: {
       mixer.stopBgm(true);
     },
     playUiClick(): boolean {
+      if (mixer.getSettings().masterMuted) return false;
       mixer.unlock();
       return mixer.playSfx("ui-click", { isGlobal: true, volume: 0.65 });
     },

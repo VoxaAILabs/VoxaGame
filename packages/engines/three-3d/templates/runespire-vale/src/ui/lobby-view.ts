@@ -574,6 +574,7 @@ export class LobbyView {
     startBtn.id = "btn-start";
     startBtn.type = "button";
     startBtn.className = "rs-start-cta";
+    startBtn.setAttribute("data-voxa-start", "true");
     startBtn.setAttribute("data-pressmake-start", "true");
     startBtn.setAttribute("data-pm-control", "start");
     startBtn.textContent = ui.lobby.startMatch;
