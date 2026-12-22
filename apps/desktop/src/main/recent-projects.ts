@@ -11,6 +11,7 @@ import {
   encodeCoverWebp,
   extractEvidenceRetentionTopDir,
   isOutsideRoot,
+  LocalCasStore,
   MAX_IMAGE_BYTES,
   probeImageBytes,
   readRegularFileBounded,
@@ -21,6 +22,20 @@ import {
 } from "@pressmake/core";
 import { CLOUD_LIMITS } from "@pressmake/cloud-contract";
 import { PlaytestEvidenceSchema, type PlaytestEvidence } from "@pressmake/protocol";
+import {
+  CANONICAL_COVER_PATHS,
+  CANONICAL_COVER_RASTER_EXTENSIONS,
+  MAX_ASSETS_MANIFEST_BYTES,
+  MAX_COVER_HTML_BYTES,
+  classifyCloudCoverMetadata,
+  extractDeclaredPosterPaths,
+  extractMetaImageCandidates,
+  isCanonicalTitleBackdropPath,
+  normalizeSafePosterCandidate,
+  parseCloudCoverMetadata,
+  type CloudCoverFreshness,
+  type CloudCoverMetadata,
+} from "@pressmake/studio-host/main";
 import type { ManagedProjectSummary } from "../shared/ipc-contract.js";
 import { PROJECT_COVER_EXTENSIONS, writeProjectCoverFile } from "./project-cover-files.js";
 import {
@@ -60,12 +75,13 @@ const MAX_EVIDENCE_COVER_SOURCE_BYTES = 4 * 1024 * 1024;
 const MAX_EVIDENCE_COVER_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_RECENT_PROJECTS = 64;
 const MIN_CUSTOM_BACKDROP_WIDTH = 240;
-const COVER_PROBE_OPTIONS = { maxDimension: 4096, maxPixels: 4 * 1024 * 1024, stillOnly: true };
-const PERSISTED_COVER_FILENAMES = [
-  "cloud-cover.png",
-  "cloud-cover.jpg",
-  ...PROJECT_COVER_EXTENSIONS.map((extension) => `cover${extension}`),
-] as const;
+const MAX_CLOUD_COVER_META_BYTES = 4096;
+const STALE_COVER_MIRROR_WINDOW_MS = 10_000;
+const COVER_PROBE_OPTIONS = { maxDimension: 4096, maxPixels: 16 * 1024 * 1024, stillOnly: true };
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+const LEGACY_DESKTOP_ASSET_STEMS = ["backdrop", "thumbnail", "key-art"] as const;
+const CLOUD_COVER_FILENAMES = ["cloud-cover.webp", "cloud-cover.png", "cloud-cover.jpg"] as const;
+const PROJECT_COVER_FILENAMES = PROJECT_COVER_EXTENSIONS.map((extension) => `cover${extension}`);
 
 interface CoverCandidate {
   extension: ProbedImageInfo["extension"];
@@ -80,6 +96,7 @@ interface ReadSafeImageOptions {
   coverCacheUserDataDir?: string;
   minSourceWidth?: number;
   needBuffer?: boolean;
+  expectedSha256Hex?: string;
 }
 
 function decodeDataUrlBuffer(dataUrl: string): Buffer {
@@ -323,16 +340,53 @@ function readLedgerQuickStats(
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(ledgerPath, { readOnly: true });
+    db.exec("PRAGMA trusted_schema = OFF");
     const proj = db.prepare(`
       SELECT name, preview_rev, updated_at,
         (SELECT COUNT(*) FROM revisions WHERE project_id = projects.project_id) AS revision_count
       FROM projects WHERE project_id = ?
     `).get(projectId) as { name?: string; preview_rev: number | null; updated_at?: string; revision_count: number } | undefined;
+    const previewRev = proj?.preview_rev ?? null;
+    let previewArtifactDigestHex: string | undefined;
+    let previewSourceRev: string | undefined;
+    if (typeof previewRev === "number" && Number.isSafeInteger(previewRev) && previewRev >= 1) {
+      try {
+        const revRow = db.prepare(`
+          SELECT artifact_digest_hex, source_rev
+          FROM revisions
+          WHERE project_id = ? AND revision = ?
+          LIMIT 1
+        `).get(projectId, previewRev) as { artifact_digest_hex?: string; source_rev?: string } | undefined;
+        if (typeof revRow?.artifact_digest_hex === "string" && revRow.artifact_digest_hex.trim()) {
+          previewArtifactDigestHex = revRow.artifact_digest_hex.trim().toLowerCase();
+        }
+        if (typeof revRow?.source_rev === "string" && revRow.source_rev.trim()) {
+          previewSourceRev = revRow.source_rev.trim();
+        }
+      } catch {
+        // Minimal test fixtures may omit source_rev or artifact_digest_hex columns.
+        try {
+          const revRow = db.prepare(`
+            SELECT artifact_digest_hex
+            FROM revisions
+            WHERE project_id = ? AND revision = ?
+            LIMIT 1
+          `).get(projectId, previewRev) as { artifact_digest_hex?: string } | undefined;
+          if (typeof revRow?.artifact_digest_hex === "string" && revRow.artifact_digest_hex.trim()) {
+            previewArtifactDigestHex = revRow.artifact_digest_hex.trim().toLowerCase();
+          }
+        } catch {
+          // ignore minimal schema
+        }
+      }
+    }
     return {
       ...(typeof proj?.name === "string" && proj.name.trim().length > 0 ? { name: proj.name } : {}),
-      previewRev: proj?.preview_rev ?? null,
+      previewRev,
       revisionCount: Number(proj?.revision_count ?? 0),
       ...(typeof proj?.updated_at === "string" ? { updatedAt: proj.updated_at } : {}),
+      ...(previewArtifactDigestHex ? { previewArtifactDigestHex } : {}),
+      ...(previewSourceRev ? { previewSourceRev } : {}),
     };
   } finally {
     try {
@@ -372,9 +426,9 @@ async function tryEncodeCoverThumbnail(buf: Buffer, meta: ProbedImageInfo): Prom
     const thumbnail = encodeCoverThumbnail(image);
     if (thumbnail) return thumbnail;
   } catch {
-    // Interlaced or 16-bit PNGs require Electron's raster decoder.
+    // Interlaced/16-bit PNGs or non-baseline rasters may require Electron's raster decoder.
   }
-  return meta.extension === ".png" ? tryResizeCoverWithElectron(buf) : null;
+  return tryResizeCoverWithElectron(buf);
 }
 
 async function statSafeCoverFile(
@@ -420,9 +474,13 @@ async function readSafeImageCandidate(
   const bundledInAsar = options.bundledInAsar === true;
   const cache = options.cache ?? sharedRecentProjectsCache;
   const minWidth = options.minSourceWidth ?? 0;
+  const expectedSha = options.expectedSha256Hex?.trim().toLowerCase();
   try {
-    const fileStat = await statSafeCoverFile(file, MAX_IMAGE_BYTES, bundledInAsar);
-    if (!fileStat) return null;
+    const baseStat = await statSafeCoverFile(file, MAX_IMAGE_BYTES, bundledInAsar);
+    if (!baseStat) return null;
+    const fileStat: CoverFileStat = expectedSha
+      ? { ...baseStat, verifiedSourceSha256Hex: expectedSha }
+      : baseStat;
 
     const memHit = cache.getMemoryCover(fileStat, bundledInAsar);
     if (memHit && memHit.width >= minWidth) {
@@ -457,24 +515,56 @@ async function readSafeImageCandidate(
     } else {
       buf = await readRegularFileBounded(file, MAX_IMAGE_BYTES);
       const current = await statSafeCoverFile(file, MAX_IMAGE_BYTES);
-      if (!current || computeCoverCacheKey(current) !== computeCoverCacheKey(fileStat) || buf.length !== fileStat.size) {
+      const currentStat = current && expectedSha ? { ...current, verifiedSourceSha256Hex: expectedSha } : current;
+      if (!currentStat || computeCoverCacheKey(currentStat) !== computeCoverCacheKey(fileStat) || buf.length !== fileStat.size) {
         return null;
       }
+    }
+    if (expectedSha && createHash("sha256").update(buf).digest("hex") !== expectedSha) {
+      return null;
     }
     const meta = probeImageBytes(buf, COVER_PROBE_OPTIONS);
     if (meta.width < minWidth) return null;
     let { extension, mediaType } = meta;
     let wasResized = false;
     if (buf.byteLength > (extension === ".png" ? MAX_PERSISTED_PNG_BYTES : MAX_INLINE_COVER_BYTES)) {
-      const thumbnail = await tryEncodeCoverThumbnail(buf, meta);
-      if (!thumbnail) return null;
-      buf = thumbnail;
-      extension = ".png";
-      mediaType = "image/png";
-      wasResized = true;
+      if (extension === ".webp" || extension === ".jpg") {
+        try {
+          buf = await encodeCoverWebp(buf, 480, 270, MAX_INLINE_COVER_BYTES);
+          extension = ".webp";
+          mediaType = "image/webp";
+          wasResized = true;
+        } catch {
+          const thumbnail = await tryEncodeCoverThumbnail(buf, meta);
+          if (!thumbnail) return null;
+          buf = thumbnail;
+          extension = ".png";
+          mediaType = "image/png";
+          wasResized = true;
+        }
+      } else {
+        const thumbnail = await tryEncodeCoverThumbnail(buf, meta);
+        if (!thumbnail) return null;
+        buf = thumbnail;
+        extension = ".png";
+        mediaType = "image/png";
+        wasResized = true;
+      }
     } else if (extension === ".jpg") {
-      // The JPEG probe checks the container. The decoder also checks the scan data.
-      decodeImageRgba(buf);
+      // The JPEG probe checks the container. Validate scan data via decoder, falling back to sharp for valid non-baseline JPEGs.
+      try {
+        decodeImageRgba(buf);
+      } catch {
+        buf = await encodeCoverWebp(
+          buf,
+          Math.min(meta.width, 480),
+          Math.min(meta.height, 270),
+          MAX_INLINE_COVER_BYTES,
+        );
+        extension = ".webp";
+        mediaType = "image/webp";
+        wasResized = true;
+      }
     }
     const entry: CachedCoverEntry = {
       extension,
@@ -482,7 +572,7 @@ async function readSafeImageCandidate(
       width: meta.width,
     };
     cache.setMemoryCover(fileStat, entry, bundledInAsar);
-    if (wasResized && !bundledInAsar && options.coverCacheUserDataDir) {
+    if (wasResized && extension === ".png" && !bundledInAsar && options.coverCacheUserDataDir) {
       await cache.writeDiskThumbnail(options.coverCacheUserDataDir, fileStat, buf);
     }
     return { ...entry, ...(options.needBuffer ? { buffer: buf } : {}) };
@@ -495,15 +585,24 @@ async function readInlineCloudWebp(
   filePath: string,
   maxBytes: number,
   cache: RecentProjectsCache = sharedRecentProjectsCache,
+  expectedSha256Hex?: string,
 ): Promise<string | null> {
   try {
-    const fileStat = await statSafeCoverFile(filePath, maxBytes, false);
-    if (!fileStat) return null;
+    const expectedSha = expectedSha256Hex?.trim().toLowerCase();
+    const baseStat = await statSafeCoverFile(filePath, maxBytes, false);
+    if (!baseStat) return null;
+    const fileStat: CoverFileStat = expectedSha
+      ? { ...baseStat, verifiedSourceSha256Hex: expectedSha }
+      : baseStat;
     const memHit = cache.getMemoryCover(fileStat, false);
     if (memHit && memHit.extension === ".webp") return memHit.dataUrl;
     const buffer = await readRegularFileBounded(filePath, maxBytes);
     const current = await statSafeCoverFile(filePath, maxBytes);
-    if (!current || computeCoverCacheKey(current) !== computeCoverCacheKey(fileStat) || buffer.length !== fileStat.size) {
+    const currentStat = current && expectedSha ? { ...current, verifiedSourceSha256Hex: expectedSha } : current;
+    if (!currentStat || computeCoverCacheKey(currentStat) !== computeCoverCacheKey(fileStat) || buffer.length !== fileStat.size) {
+      return null;
+    }
+    if (expectedSha && createHash("sha256").update(buffer).digest("hex") !== expectedSha) {
       return null;
     }
     if (buffer.toString("latin1", 0, 4) !== "RIFF" || buffer.toString("latin1", 8, 12) !== "WEBP") return null;
@@ -615,6 +714,394 @@ export interface ResolveProjectCoverOptions {
   coverPurpose?: "home";
   projectId?: string;
   previewRev?: number | null;
+  hasLedger?: boolean;
+  previewArtifactDigestHex?: string;
+  previewSourceRev?: string;
+}
+
+interface ActiveRevisionContext {
+  readonly hasLedger: boolean;
+  readonly projectId?: string;
+  readonly previewRev: number | null;
+  readonly artifactDigestHex?: string;
+  readonly sourceRev?: string;
+}
+
+interface ParsedCloudCoverMetaInfo {
+  readonly meta: CloudCoverMetadata;
+  readonly anchorMs: number;
+}
+
+function matchesCanonicalRelativePath(rootDir: string, realFile: string, expectedPosixRel: string): boolean {
+  const actualRel = path.relative(rootDir, realFile).split(path.sep).join("/");
+  if (process.platform === "win32" || process.platform === "darwin") {
+    return actualRel.toLowerCase() === expectedPosixRel.toLowerCase();
+  }
+  return actualRel === expectedPosixRel;
+}
+
+async function readSafeOptionalTextFile(
+  canonicalRootDir: string,
+  relativePosixPath: string,
+  maxBytes: number,
+): Promise<string | null> {
+  try {
+    const targetPath = path.join(canonicalRootDir, ...relativePosixPath.split("/"));
+    await assertNoSymlinkPath(targetPath, { leaf: "file" });
+    const st = await lstat(targetPath);
+    if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > maxBytes) return null;
+    const realFile = await realpath(targetPath);
+    if (!matchesCanonicalRelativePath(canonicalRootDir, realFile, relativePosixPath)) return null;
+    const bytes = await readRegularFileBounded(targetPath, maxBytes);
+    return bytes.toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+async function readCloudCoverMetaInfo(
+  canonicalProjectDir: string,
+  metaDir: string,
+  metaListing: DirectoryRegularFiles | null,
+): Promise<ParsedCloudCoverMetaInfo | null> {
+  const sidecarName = resolveExistingFilename(metaListing, "cloud-cover.meta.json");
+  if (!sidecarName) return null;
+  const sidecarPath = path.join(metaDir, sidecarName);
+  try {
+    await assertNoSymlinkPath(sidecarPath, { leaf: "file" });
+    const st = await lstat(sidecarPath);
+    if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > MAX_CLOUD_COVER_META_BYTES) {
+      return null;
+    }
+    const realFile = await realpath(sidecarPath);
+    if (!matchesCanonicalRelativePath(canonicalProjectDir, realFile, `.pressmake/${sidecarName}`)) {
+      return null;
+    }
+    const raw = await readRegularFileBounded(sidecarPath, MAX_CLOUD_COVER_META_BYTES);
+    const meta = parseCloudCoverMetadata(raw.toString("utf8"));
+    if (!meta) return null;
+    const parsedUpdatedMs = Date.parse(meta.updatedAt);
+    const anchorMs = Math.max(st.mtimeMs, Number.isFinite(parsedUpdatedMs) ? parsedUpdatedMs : 0);
+    return { meta, anchorMs };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveActiveRevisionContext(
+  canonicalProjectDir: string,
+  metaDir: string,
+  metaListing: DirectoryRegularFiles | null,
+  options: ResolveProjectCoverOptions,
+  cache: RecentProjectsCache,
+): Promise<ActiveRevisionContext> {
+  if (options.hasLedger !== undefined) {
+    return {
+      hasLedger: options.hasLedger,
+      ...(options.projectId ? { projectId: options.projectId } : {}),
+      previewRev: options.previewRev ?? null,
+      ...(options.previewArtifactDigestHex ? { artifactDigestHex: options.previewArtifactDigestHex } : {}),
+      ...(options.previewSourceRev ? { sourceRev: options.previewSourceRev } : {}),
+    };
+  }
+  const ledgerName = resolveExistingFilename(metaListing, "ledger.sqlite");
+  if (!ledgerName) {
+    return {
+      hasLedger: false,
+      ...(options.projectId ? { projectId: options.projectId } : {}),
+      previewRev: options.previewRev ?? null,
+      ...(options.previewArtifactDigestHex ? { artifactDigestHex: options.previewArtifactDigestHex } : {}),
+      ...(options.previewSourceRev ? { sourceRev: options.previewSourceRev } : {}),
+    };
+  }
+
+  let projectId = typeof options.projectId === "string" && options.projectId.trim() ? options.projectId.trim() : undefined;
+  if (!projectId && resolveExistingFilename(metaListing, "project.json")) {
+    const rawProj = await readSafeOptionalTextFile(canonicalProjectDir, ".pressmake/project.json", 256 * 1024);
+    if (rawProj) {
+      try {
+        const parsed = JSON.parse(rawProj) as { projectId?: unknown };
+        if (typeof parsed.projectId === "string" && parsed.projectId.trim()) {
+          projectId = parsed.projectId.trim();
+        }
+      } catch {
+        // ignore malformed project.json
+      }
+    }
+  }
+  const ledgerPath = path.join(metaDir, ledgerName);
+  if (!projectId) {
+    let db: DatabaseSync | null = null;
+    try {
+      ledgerSignature(ledgerPath);
+      db = new DatabaseSync(ledgerPath, { readOnly: true });
+      db.exec("PRAGMA trusted_schema = OFF");
+      const row = db.prepare("SELECT project_id FROM projects LIMIT 1").get() as { project_id?: unknown } | undefined;
+      if (typeof row?.project_id === "string" && row.project_id.trim()) {
+        projectId = row.project_id.trim();
+      }
+    } catch {
+      // ignore unreadable ledger
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (!projectId) {
+    return {
+      hasLedger: true,
+      previewRev: options.previewRev ?? null,
+      ...(options.previewArtifactDigestHex ? { artifactDigestHex: options.previewArtifactDigestHex } : {}),
+      ...(options.previewSourceRev ? { sourceRev: options.previewSourceRev } : {}),
+    };
+  }
+  try {
+    const stats = cache.readLedgerStatsCached(ledgerPath, projectId, readLedgerQuickStats);
+    const previewRev = options.previewRev !== undefined ? options.previewRev : stats.previewRev;
+    const matchesLedgerRev = previewRev !== null && previewRev === stats.previewRev;
+    return {
+      hasLedger: true,
+      projectId,
+      previewRev,
+      ...(options.previewArtifactDigestHex
+        ? { artifactDigestHex: options.previewArtifactDigestHex }
+        : matchesLedgerRev && stats.previewArtifactDigestHex
+          ? { artifactDigestHex: stats.previewArtifactDigestHex }
+          : {}),
+      ...(options.previewSourceRev
+        ? { sourceRev: options.previewSourceRev }
+        : matchesLedgerRev && stats.previewSourceRev
+          ? { sourceRev: stats.previewSourceRev }
+          : {}),
+    };
+  } catch {
+    return {
+      hasLedger: false,
+      projectId,
+      previewRev: options.previewRev ?? null,
+      ...(options.previewArtifactDigestHex ? { artifactDigestHex: options.previewArtifactDigestHex } : {}),
+      ...(options.previewSourceRev ? { sourceRev: options.previewSourceRev } : {}),
+    };
+  }
+}
+
+async function readCloudCoverEntry(
+  metaDir: string,
+  metaListing: DirectoryRegularFiles,
+  extension: "webp" | "png" | "jpg",
+  maxWebpBytes: number,
+  readOpts: Omit<ReadSafeImageOptions, "bundledInAsar">,
+  cache: RecentProjectsCache,
+  expectedSha256Hex?: string,
+): Promise<string | null> {
+  const filename = resolveExistingFilename(metaListing, `cloud-cover.${extension}`);
+  if (!filename) return null;
+  const filePath = path.join(metaDir, filename);
+  if (extension === "webp") {
+    return readInlineCloudWebp(filePath, maxWebpBytes, cache, expectedSha256Hex);
+  }
+  const found = await readSafeImageCandidate(filePath, {
+    ...readOpts,
+    needBuffer: false,
+    ...(expectedSha256Hex ? { expectedSha256Hex } : {}),
+  });
+  return found?.dataUrl ?? null;
+}
+
+async function readAnyPersistedCloudCover(
+  metaDir: string,
+  metaListing: DirectoryRegularFiles,
+  maxWebpBytes: number,
+  readOpts: Omit<ReadSafeImageOptions, "bundledInAsar">,
+  cache: RecentProjectsCache,
+): Promise<string | null> {
+  for (const filename of CLOUD_COVER_FILENAMES) {
+    const ext = filename.endsWith(".webp") ? "webp" : filename.endsWith(".png") ? "png" : "jpg";
+    const found = await readCloudCoverEntry(metaDir, metaListing, ext, maxWebpBytes, readOpts, cache);
+    if (found) return found;
+  }
+  return null;
+}
+
+async function readSafeWorkspaceRelativeCover(
+  canonicalProjectDir: string,
+  rawCandidate: string,
+  knownTemplateKey: boolean,
+  readOpts: Omit<ReadSafeImageOptions, "bundledInAsar">,
+): Promise<CoverCandidate | null> {
+  const normalized = normalizeSafePosterCandidate(rawCandidate);
+  if (!normalized) return null;
+  const fullPath = path.join(canonicalProjectDir, ...normalized.split("/"));
+  try {
+    await assertNoSymlinkPath(fullPath, { leaf: "file" });
+    const realFile = await realpath(fullPath);
+    if (!matchesCanonicalRelativePath(canonicalProjectDir, realFile, normalized)) return null;
+  } catch {
+    return null;
+  }
+  return readSafeImageCandidate(fullPath, {
+    ...readOpts,
+    ...(knownTemplateKey && isCanonicalTitleBackdropPath(normalized)
+      ? { minSourceWidth: MIN_CUSTOM_BACKDROP_WIDTH }
+      : {}),
+  });
+}
+
+async function discoverWorkspaceCanonicalCover(
+  canonicalProjectDir: string,
+  assetsDir: string,
+  assetsListing: DirectoryRegularFiles | null,
+  knownTemplateKey: boolean,
+  readOpts: Omit<ReadSafeImageOptions, "bundledInAsar">,
+): Promise<CoverCandidate | null> {
+  // 1. Manifest-declared poster slot in `src/assets.manifest.json`.
+  const rawManifest = await readSafeOptionalTextFile(
+    canonicalProjectDir,
+    "src/assets.manifest.json",
+    MAX_ASSETS_MANIFEST_BYTES,
+  );
+  for (const declared of extractDeclaredPosterPaths(rawManifest)) {
+    const found = await readSafeWorkspaceRelativeCover(canonicalProjectDir, declared, knownTemplateKey, readOpts);
+    if (found) return found;
+  }
+
+  // 2. Canonical cover paths shared with cloud-cover.ts (`assets/title-backdrop.*`, `assets/images/cover.*`,
+  //    `assets/cover.*`, `assets/images/poster.*`, `assets/poster.*`).
+  const assetsImagesDir = path.join(assetsDir, "images");
+  const assetsImagesListing = assetsListing ? await listRegularFilesInVerifiedDir(assetsImagesDir) : null;
+  for (const relPath of CANONICAL_COVER_PATHS) {
+    let candidatePath: string | null = null;
+    if (relPath.startsWith("assets/images/")) {
+      const actual = resolveExistingFilename(assetsImagesListing, relPath.slice("assets/images/".length));
+      if (actual) candidatePath = path.join(assetsImagesDir, actual);
+    } else if (relPath.startsWith("assets/")) {
+      const actual = resolveExistingFilename(assetsListing, relPath.slice("assets/".length));
+      if (actual) candidatePath = path.join(assetsDir, actual);
+    }
+    if (!candidatePath) continue;
+    const found = await readSafeImageCandidate(candidatePath, {
+      ...readOpts,
+      ...(knownTemplateKey && isCanonicalTitleBackdropPath(relPath)
+        ? { minSourceWidth: MIN_CUSTOM_BACKDROP_WIDTH }
+        : {}),
+    });
+    if (found) return found;
+  }
+
+  // 3. Safe relative `og:image` / `twitter:image` declared in workspace `index.html`.
+  const indexHtml = await readSafeOptionalTextFile(canonicalProjectDir, "index.html", MAX_COVER_HTML_BYTES);
+  if (indexHtml) {
+    for (const metaCandidate of extractMetaImageCandidates(indexHtml)) {
+      const found = await readSafeWorkspaceRelativeCover(
+        canonicalProjectDir,
+        metaCandidate,
+        knownTemplateKey,
+        readOpts,
+      );
+      if (found) return found;
+    }
+  }
+
+  return null;
+}
+
+async function discoverSealedRevisionCanonicalCover(
+  canonicalProjectDir: string,
+  activeRev: ActiveRevisionContext,
+  knownTemplateKey: boolean,
+  readOpts: Omit<ReadSafeImageOptions, "bundledInAsar">,
+): Promise<CoverCandidate | null> {
+  const digest = activeRev.artifactDigestHex?.trim().toLowerCase();
+  if (activeRev.previewRev === null || !digest || !SHA256_HEX_RE.test(digest)) return null;
+  const casDir = path.join(canonicalProjectDir, ".pressmake", "cas");
+  try {
+    await assertNoSymlinkPath(casDir, { leaf: "directory" });
+    const store = new LocalCasStore(casDir);
+    const [artifact, manifestSource] = await Promise.all([
+      store.readSealedArtifactManifest(digest),
+      activeRev.sourceRev && SHA256_HEX_RE.test(activeRev.sourceRev)
+        ? store.readSourceFile(activeRev.sourceRev, "src/assets.manifest.json").catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const canonicalFilesDir = await realpath(artifact.filesDir);
+    if (!isInsideDir(canonicalProjectDir, canonicalFilesDir)) return null;
+    const files = new Map(artifact.manifest.files.map((file) => [file.path, file]));
+
+    const trySealedCandidates = async (candidates: readonly string[]): Promise<CoverCandidate | null> => {
+      for (const candidate of candidates) {
+        const relative = normalizeSafePosterCandidate(candidate);
+        if (!relative) continue;
+        const file = files.get(relative);
+        if (!file) continue;
+        const absFile = path.join(artifact.filesDir, ...file.path.split("/"));
+        try {
+          await assertNoSymlinkPath(absFile, { leaf: "file" });
+          const realFile = await realpath(absFile);
+          if (!matchesCanonicalRelativePath(canonicalFilesDir, realFile, file.path)) continue;
+        } catch {
+          continue;
+        }
+        const found = await readSafeImageCandidate(absFile, {
+          ...readOpts,
+          expectedSha256Hex: file.sha256Hex,
+          ...(knownTemplateKey && isCanonicalTitleBackdropPath(file.path)
+            ? { minSourceWidth: MIN_CUSTOM_BACKDROP_WIDTH }
+            : {}),
+        });
+        if (found) return found;
+      }
+      return null;
+    };
+
+    const direct = await trySealedCandidates([
+      ...extractDeclaredPosterPaths(manifestSource),
+      ...CANONICAL_COVER_PATHS,
+    ]);
+    if (direct) return direct;
+
+    const htmlFile =
+      files.get("index.html") ??
+      (artifact.manifest.entry.toLowerCase().endsWith(".html")
+        ? files.get(artifact.manifest.entry)
+        : undefined);
+    if (htmlFile && htmlFile.bytes > 0 && htmlFile.bytes <= MAX_COVER_HTML_BYTES) {
+      const htmlPath = path.join(artifact.filesDir, ...htmlFile.path.split("/"));
+      await assertNoSymlinkPath(htmlPath, { leaf: "file" });
+      const realHtml = await realpath(htmlPath);
+      if (matchesCanonicalRelativePath(canonicalFilesDir, realHtml, htmlFile.path)) {
+        const htmlBytes = await readRegularFileBounded(htmlPath, MAX_COVER_HTML_BYTES);
+        if (
+          htmlBytes.length === htmlFile.bytes &&
+          createHash("sha256").update(htmlBytes).digest("hex") === htmlFile.sha256Hex.toLowerCase()
+        ) {
+          return trySealedCandidates(extractMetaImageCandidates(htmlBytes.toString("utf8")));
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function discoverLegacyDesktopAssetCover(
+  assetsDir: string,
+  assetsListing: DirectoryRegularFiles | null,
+  readOpts: Omit<ReadSafeImageOptions, "bundledInAsar">,
+): Promise<CoverCandidate | null> {
+  if (!assetsListing) return null;
+  for (const stem of LEGACY_DESKTOP_ASSET_STEMS) {
+    for (const ext of CANONICAL_COVER_RASTER_EXTENSIONS) {
+      const actual = resolveExistingFilename(assetsListing, `${stem}.${ext}`);
+      if (!actual) continue;
+      const found = await readSafeImageCandidate(path.join(assetsDir, actual), readOpts);
+      if (found) return found;
+    }
+  }
+  return null;
 }
 
 interface VerifiedEvidenceFrameRef {
@@ -944,61 +1431,209 @@ export async function resolveProjectCoverDataUrl(
     needBuffer: persist,
   };
 
-  // 1. Persisted cover inside `.pressmake/` always takes absolute priority (single `readdir`).
-  // Prefer `.pressmake/cloud-cover.webp` first so compact (<= 192 KiB) HD WebP covers
-  // inline directly without decoding/resizing a larger `.pressmake/cover.png`.
+  // 1. Inspect persisted covers inside `.pressmake/` and validate `.pressmake/cloud-cover.meta.json`
+  //    against the active revision so stale revision captures never shadow newer project artwork.
   const metaDir = path.join(canonicalProjectDir, ".pressmake");
   const metaListing = await listRegularFilesInVerifiedDir(metaDir);
-  if (metaListing) {
-    const cloudWebpName = resolveExistingFilename(metaListing, "cloud-cover.webp");
-    if (cloudWebpName) {
-      const maxBytes = resolveExistingFilename(metaListing, "cloud-cover.meta.json")
-        ? CLOUD_LIMITS.maxCoverBytes : MAX_INLINE_COVER_BYTES;
-      const cloudWebp = await readInlineCloudWebp(path.join(metaDir, cloudWebpName), maxBytes, cache);
-      if (cloudWebp) return cloudWebp;
+  const activeRev = await resolveActiveRevisionContext(
+    canonicalProjectDir,
+    metaDir,
+    metaListing,
+    options,
+    cache,
+  );
+  const cloudMetaInfo = await readCloudCoverMetaInfo(canonicalProjectDir, metaDir, metaListing);
+
+  let cloudFreshness: CloudCoverFreshness | null = cloudMetaInfo
+    ? classifyCloudCoverMetadata(cloudMetaInfo.meta, activeRev)
+    : null;
+  if (cloudMetaInfo && cloudFreshness === "fresh" && cloudMetaInfo.meta.source === "poster" && cloudMetaInfo.meta.posterPath) {
+    const safePoster = normalizeSafePosterCandidate(cloudMetaInfo.meta.posterPath);
+    if (safePoster) {
+      const posterPath = path.join(canonicalProjectDir, ...safePoster.split("/"));
+      const posterStat = await lstat(posterPath).catch(() => null);
+      if (posterStat?.isFile() && !posterStat.isSymbolicLink() && posterStat.mtimeMs > cloudMetaInfo.anchorMs + 1_000) {
+        cloudFreshness = "stale";
+      }
     }
-    for (const filename of PERSISTED_COVER_FILENAMES) {
-      const actual = resolveExistingFilename(metaListing, filename);
-      if (!actual) continue;
-      const found = await readSafeImageCandidate(path.join(metaDir, actual), {
-        ...readOpts,
-        needBuffer: false,
-      });
-      if (found) return found.dataUrl;
+  }
+
+  let staleCloudCoverFallback: (() => Promise<string | null>) | null = null;
+  let freshStageAutoFallback: (() => Promise<string | null>) | null = null;
+  let staleMirrorCoverFallback: (() => Promise<string | null>) | null = null;
+
+  if (metaListing) {
+    if (cloudMetaInfo) {
+      const { meta, anchorMs } = cloudMetaInfo;
+      const readMetaCloudCover = () =>
+        readCloudCoverEntry(
+          metaDir,
+          metaListing,
+          meta.extension,
+          CLOUD_LIMITS.maxCoverBytes,
+          readOpts,
+          cache,
+          meta.coverSha256Hex,
+        );
+      if (cloudFreshness === "authoritative" || cloudFreshness === "fresh") {
+        const currentCloud = await readMetaCloudCover();
+        if (currentCloud) return currentCloud;
+      } else if (cloudFreshness === "fresh_stage_auto") {
+        freshStageAutoFallback = readMetaCloudCover;
+      } else {
+        staleCloudCoverFallback = readMetaCloudCover;
+      }
+
+      // If `.pressmake/cover.*` was written by an explicit capture significantly after the stale/auto
+      // cloud-cover sidecar, honor it immediately; otherwise treat it as a stale thumbnail mirror.
+      const mirrorCutoffMs = anchorMs + STALE_COVER_MIRROR_WINDOW_MS;
+      const demotedCoverPaths: string[] = [];
+      for (const filename of PROJECT_COVER_FILENAMES) {
+        const actual = resolveExistingFilename(metaListing, filename);
+        if (!actual) continue;
+        const fullPath = path.join(metaDir, actual);
+        const st = await lstat(fullPath).catch(() => null);
+        if (!st?.isFile() || st.isSymbolicLink()) continue;
+        if (st.mtimeMs > mirrorCutoffMs) {
+          const found = await readSafeImageCandidate(fullPath, { ...readOpts, needBuffer: false });
+          if (found) return found.dataUrl;
+        } else {
+          demotedCoverPaths.push(fullPath);
+        }
+      }
+      if (demotedCoverPaths.length > 0) {
+        staleMirrorCoverFallback = async () => {
+          for (const fullPath of demotedCoverPaths) {
+            const found = await readSafeImageCandidate(fullPath, { ...readOpts, needBuffer: false });
+            if (found) return found.dataUrl;
+          }
+          return null;
+        };
+      }
+    } else {
+      // Missing or malformed `cloud-cover.meta.json`: unbound legacy cloud-cover files remain
+      // immediate priority on draft/ledger-less fixtures, but yield to discovered canonical posters
+      // once a project has a sealed active revision (matching `cloud-cover-files.ts`).
+      const hasUnboundCloudCover = CLOUD_COVER_FILENAMES.some((name) =>
+        Boolean(resolveExistingFilename(metaListing, name)),
+      );
+      if (!activeRev.hasLedger || activeRev.previewRev === null) {
+        const unbound = await readAnyPersistedCloudCover(
+          metaDir,
+          metaListing,
+          MAX_INLINE_COVER_BYTES,
+          readOpts,
+          cache,
+        );
+        if (unbound) return unbound;
+        for (const filename of PROJECT_COVER_FILENAMES) {
+          const actual = resolveExistingFilename(metaListing, filename);
+          if (!actual) continue;
+          const found = await readSafeImageCandidate(path.join(metaDir, actual), {
+            ...readOpts,
+            needBuffer: false,
+          });
+          if (found) return found.dataUrl;
+        }
+      } else {
+        if (hasUnboundCloudCover) {
+          staleCloudCoverFallback = () =>
+            readAnyPersistedCloudCover(metaDir, metaListing, MAX_INLINE_COVER_BYTES, readOpts, cache);
+        }
+        // Without a cloud-cover sidecar, explicit `.pressmake/cover.*` (e.g. `saveProjectCover`)
+        // stays priority unless paired with an unbound cloud-cover from the same write window.
+        let unboundAnchorMs: number | null = null;
+        if (hasUnboundCloudCover) {
+          for (const name of CLOUD_COVER_FILENAMES) {
+            const actual = resolveExistingFilename(metaListing, name);
+            if (!actual) continue;
+            const st = await lstat(path.join(metaDir, actual)).catch(() => null);
+            if (st?.isFile() && !st.isSymbolicLink()) {
+              unboundAnchorMs = Math.max(unboundAnchorMs ?? 0, st.mtimeMs);
+            }
+          }
+        }
+        const demotedCoverPaths: string[] = [];
+        for (const filename of PROJECT_COVER_FILENAMES) {
+          const actual = resolveExistingFilename(metaListing, filename);
+          if (!actual) continue;
+          const fullPath = path.join(metaDir, actual);
+          const st = await lstat(fullPath).catch(() => null);
+          if (!st?.isFile() || st.isSymbolicLink()) continue;
+          if (unboundAnchorMs !== null && st.mtimeMs <= unboundAnchorMs + STALE_COVER_MIRROR_WINDOW_MS) {
+            demotedCoverPaths.push(fullPath);
+            continue;
+          }
+          const found = await readSafeImageCandidate(fullPath, { ...readOpts, needBuffer: false });
+          if (found) return found.dataUrl;
+        }
+        if (demotedCoverPaths.length > 0) {
+          staleMirrorCoverFallback = async () => {
+            for (const fullPath of demotedCoverPaths) {
+              const found = await readSafeImageCandidate(fullPath, { ...readOpts, needBuffer: false });
+              if (found) return found.dataUrl;
+            }
+            return null;
+          };
+        }
+      }
     }
   }
 
   const knownTemplateKey = Object.hasOwn(KNOWN_TEMPLATE_COVER_FILES, options.skeletonId?.trim() ?? "");
   const assetsDir = path.join(canonicalProjectDir, "assets");
-  // Single `readdir(assets)` reused for both priority stems and generic fallback.
+  // Single `readdir(assets)` reused for canonical discovery, legacy stems, and generic fallback.
   const assetsListing = await listRegularFilesInVerifiedDir(assetsDir);
 
-  // 2. Custom / high-res cover or title backdrop artwork inside `assets/`.
-  if (assetsListing) {
-    for (const stem of ["cover", "poster", "title-backdrop", "backdrop", "thumbnail", "key-art"]) {
-      for (const extension of PROJECT_COVER_EXTENSIONS) {
-        const actual = resolveExistingFilename(assetsListing, stem + extension);
-        if (!actual) continue;
-        const found = await readSafeImageCandidate(path.join(assetsDir, actual), {
-          ...readOpts,
-          // Give bundled art (or real evidence frames in Home mode) priority over low-res engine placeholders.
-          ...(knownTemplateKey && stem === "title-backdrop" ? { minSourceWidth: MIN_CUSTOM_BACKDROP_WIDTH } : {}),
-        });
-        if (!found) continue;
-        if (persist) await persistCoverThumbnail(canonicalProjectDir, found);
-        return found.dataUrl;
-      }
-    }
+  // 2. Canonical cover / poster artwork shared with `cloud-cover.ts`:
+  //    workspace (`assets.manifest.json` -> `assets/title-backdrop.*` -> `assets/images/cover.*` ->
+  //    `assets/cover.*` -> `assets/images/poster.*` -> `assets/poster.*` -> safe `og:image`/`twitter:image`),
+  //    then active sealed revision fallback, then legacy desktop asset stems.
+  const discoveredCover =
+    (await discoverWorkspaceCanonicalCover(
+      canonicalProjectDir,
+      assetsDir,
+      assetsListing,
+      knownTemplateKey,
+      readOpts,
+    )) ??
+    (await discoverSealedRevisionCanonicalCover(
+      canonicalProjectDir,
+      activeRev,
+      knownTemplateKey,
+      readOpts,
+    )) ??
+    (await discoverLegacyDesktopAssetCover(assetsDir, assetsListing, readOpts));
+  if (discoveredCover) {
+    if (persist) await persistCoverThumbnail(canonicalProjectDir, discoveredCover);
+    return discoveredCover.dataUrl;
+  }
+
+  // 2.5. Fresh current-revision `stage_auto` cloud cover when the revision has no game poster.
+  if (freshStageAutoFallback) {
+    const stageAutoCover = await freshStageAutoFallback();
+    if (stageAutoCover) return stageAutoCover;
   }
 
   // 3. In Home mode, prefer verified desktop playtest evidence for the active `previewRev`
-  //    before falling back to built-in template artwork. Never write project files in Home mode.
+  //    before falling back to stale covers or built-in template artwork. Never write project files in Home mode.
   if (isHomePurpose) {
     const evidenceCover = await resolveHomeEvidenceCoverDataUrl(canonicalProjectDir, options, readOpts);
     if (evidenceCover) return evidenceCover;
   }
 
-  // 4. Built-in known template 16:9 artwork matched by `skeletonId` (never applied to blank projects).
+  // 4. Graceful fallback to stale/unbound persisted covers when the newer revision has neither
+  //    a discovered poster/cover nor verified gameplay evidence (never regress to blank gradient).
+  if (staleCloudCoverFallback) {
+    const staleCloud = await staleCloudCoverFallback();
+    if (staleCloud) return staleCloud;
+  }
+  if (staleMirrorCoverFallback) {
+    const staleMirror = await staleMirrorCoverFallback();
+    if (staleMirror) return staleMirror;
+  }
+
+  // 5. Built-in known template 16:9 artwork matched by `skeletonId` (never applied to blank projects).
   const mediaDirs = options.templateMediaDirs ?? getDefaultTemplateMediaDirs();
   const templateCover = await findTemplateCoverCandidate(options.skeletonId, mediaDirs, readOpts);
   if (templateCover) {
@@ -1012,7 +1647,7 @@ export async function resolveProjectCoverDataUrl(
     return null;
   }
 
-  // 5. Fallback to any remaining project hero/asset cover image inside `assets/` (non-Home modes).
+  // 6. Fallback to any remaining project hero/asset cover image inside `assets/` (non-Home modes).
   const assetFallback = assetsListing ? await findGenericAssetCover(assetsDir, assetsListing, readOpts) : null;
   if (assetFallback) {
     if (persist) await persistCoverThumbnail(canonicalProjectDir, assetFallback);
@@ -1025,6 +1660,9 @@ export async function resolveProjectCoverDataUrl(
 interface InspectedProjectRecord {
   summary: ManagedProjectSummary;
   explicitSkeletonId?: string;
+  hasLedger?: boolean;
+  previewArtifactDigestHex?: string;
+  previewSourceRev?: string;
 }
 
 async function inspectProjectDir(
@@ -1053,9 +1691,11 @@ async function inspectProjectDir(
     if (typeof parsed.projectId !== "string" || typeof parsed.name !== "string") return null;
     const ledgerPath = path.join(canonicalDir, ".pressmake", "ledger.sqlite");
     let ledgerStats: LedgerQuickStats | undefined;
+    let hasLedger = false;
     if (!metadataOnly) {
       try {
         ledgerStats = cache.readLedgerStatsCached(ledgerPath, parsed.projectId, readLedgerQuickStats);
+        hasLedger = true;
       } catch {
         ledgerStats = { previewRev: null, revisionCount: 0 };
       }
@@ -1079,6 +1719,9 @@ async function inspectProjectDir(
         coverDataUrl: null,
       },
       ...(explicitSkeletonId ? { explicitSkeletonId } : {}),
+      ...(!metadataOnly ? { hasLedger } : {}),
+      ...(ledgerStats?.previewArtifactDigestHex ? { previewArtifactDigestHex: ledgerStats.previewArtifactDigestHex } : {}),
+      ...(ledgerStats?.previewSourceRev ? { previewSourceRev: ledgerStats.previewSourceRev } : {}),
     };
   } catch {
     return null;
@@ -1200,13 +1843,12 @@ export async function listAllProjects(
       ...(record.explicitSkeletonId ? { skeletonId: record.explicitSkeletonId } : {}),
       ...(params.templateMediaDirs ? { templateMediaDirs: params.templateMediaDirs } : {}),
       persistThumbnail: persistCoverThumbnails,
-      ...(isHomePurpose
-        ? {
-            coverPurpose: "home" as const,
-            projectId: summary.projectId,
-            previewRev: summary.previewRev ?? null,
-          }
-        : {}),
+      projectId: summary.projectId,
+      previewRev: summary.previewRev ?? null,
+      ...(record.hasLedger !== undefined ? { hasLedger: record.hasLedger } : {}),
+      ...(record.previewArtifactDigestHex ? { previewArtifactDigestHex: record.previewArtifactDigestHex } : {}),
+      ...(record.previewSourceRev ? { previewSourceRev: record.previewSourceRev } : {}),
+      ...(isHomePurpose ? { coverPurpose: "home" as const } : {}),
       ...(userDataDir && !cacheIsInsideProject ? { coverCacheUserDataDir: userDataDir } : {}),
       cache,
     }) : null;

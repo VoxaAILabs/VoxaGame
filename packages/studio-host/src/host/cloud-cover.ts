@@ -1,7 +1,7 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import {
-  CLOUD_COVER_CAPTURE_SPEC, CLOUD_LIMITS, validateCoverImageBytes, validateSafeRelativeArtifactPath,
+  CLOUD_COVER_CAPTURE_SPEC, CLOUD_LIMITS, validateCoverImageBytes,
   type CloudDesktopCoverPreview, type CloudDesktopResolveCoverRequest,
 } from "@pressmake/cloud-contract";
 import {
@@ -9,104 +9,19 @@ import {
 } from "@pressmake/core";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { readProjectCloudCover, writeProjectCloudCover } from "../cloud-cover-files.js";
+import {
+  CANONICAL_COVER_PATHS,
+  MAX_COVER_HTML_BYTES,
+  extractDeclaredPosterPaths,
+  extractMetaImageCandidates,
+  normalizeSafePosterCandidate,
+} from "../cover-discovery.js";
 import type { OpenProjectSession, StudioHostOpsContext } from "./types.js";
 
 type Revision = { revision: number; artifactDigestHex: string; sourceRev: string };
 type Verified = Awaited<ReturnType<OpenProjectSession["store"]["verifySealedArtifact"]>>;
 type Poster = { path: string; bytes: number; sha256Hex: string; filesDir: string };
 type Cover = Awaited<ReturnType<typeof readProjectCloudCover>>;
-
-const raster = /\.(?:webp|png|jpe?g)$/i;
-const posterSlot = /^(?:title[-_ ]?(?:backdrop|poster)|poster)$/i;
-const rasterExtensions = ["webp", "png", "jpg", "jpeg"] as const;
-const canonicalBasenames = [
-  "assets/title-backdrop",
-  "assets/images/cover",
-  "assets/cover",
-  "assets/images/poster",
-  "assets/poster",
-] as const;
-const canonical = canonicalBasenames.flatMap(base => rasterExtensions.map(ext => `${base}.${ext}`));
-const MAX_SEALED_HTML_BYTES = 2 * 1024 * 1024;
-const PROTOCOL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
-const META_TAG_RE = /<meta\b([^>]{1,2048})>/gi;
-const HTML_ATTR_RE = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
-
-function stripHtmlComments(html: string): string {
-  let out = "";
-  let cursor = 0;
-  while (cursor < html.length) {
-    const start = html.indexOf("<!--", cursor);
-    if (start < 0) {
-      out += html.slice(cursor);
-      break;
-    }
-    out += html.slice(cursor, start);
-    const end = html.indexOf("-->", start + 4);
-    if (end < 0) break;
-    cursor = end + 3;
-  }
-  return out;
-}
-
-function extractMetaImageCandidates(html: string): string[] {
-  const cleaned = stripHtmlComments(html);
-  const ogImages: string[] = [];
-  const twitterImages: string[] = [];
-  META_TAG_RE.lastIndex = 0;
-  let tagMatch: RegExpExecArray | null;
-  while ((tagMatch = META_TAG_RE.exec(cleaned)) !== null) {
-    const attrsRaw = tagMatch[1] ?? "";
-    let propertyValue = "";
-    let nameValue = "";
-    let contentValue = "";
-    HTML_ATTR_RE.lastIndex = 0;
-    let attrMatch: RegExpExecArray | null;
-    while ((attrMatch = HTML_ATTR_RE.exec(attrsRaw)) !== null) {
-      const attrName = (attrMatch[1] ?? "").toLowerCase();
-      const attrValue = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? "";
-      if (attrName === "property") propertyValue = attrValue.trim().toLowerCase();
-      else if (attrName === "name") nameValue = attrValue.trim().toLowerCase();
-      else if (attrName === "content") contentValue = attrValue;
-    }
-    if (!contentValue) continue;
-    if (propertyValue === "og:image") ogImages.push(contentValue);
-    else if (nameValue === "twitter:image") twitterImages.push(contentValue);
-  }
-  return [...ogImages, ...twitterImages];
-}
-
-function normalizeSafePosterCandidate(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed || PROTOCOL_SCHEME_RE.test(trimmed)) return null;
-  if (trimmed.startsWith("//") || trimmed.startsWith("/") || trimmed.includes("\\")) return null;
-  if (trimmed.includes("?") || trimmed.includes("#") || trimmed.includes("%")) return null;
-  const relative = trimmed.replace(/^\.\//, "");
-  if (!relative || relative.split("/").some(seg => seg === "." || seg === "..")) return null;
-  if (!raster.test(relative) || !validateSafeRelativeArtifactPath(relative).ok) return null;
-  return relative;
-}
-
-function declaredPaths(raw: string | null): string[] {
-  if (!raw) return [];
-  let manifest: unknown;
-  try { manifest = JSON.parse(raw); } catch { return []; }
-  const paths: string[] = [];
-  const visit = (value: unknown, key: string, depth: number) => {
-    if (depth > 4 || !value) return;
-    if (typeof value === "string" && posterSlot.test(key)) paths.push(value);
-    if (typeof value !== "object") return;
-    const entry = value as Record<string, unknown>;
-    if ([key, entry.slotId, entry.slot, entry.role, entry.kind, entry.id]
-      .some(tag => typeof tag === "string" && posterSlot.test(tag))) {
-      const file = entry.adoptedPath ?? entry.path;
-      if (typeof file === "string") paths.push(file);
-    }
-    for (const [name, child] of Object.entries(entry)) visit(child, name, depth + 1);
-  };
-  visit(manifest, "", 0);
-  return paths;
-}
 
 // An open session may reuse the last verified descriptor. Publish always supplies a fresh
 // verification. Source identity matters even when two builds produced identical files.
@@ -132,16 +47,16 @@ async function sealedPoster(ctx: OpenProjectSession, rev: Revision, signal: Abor
     }
     return null;
   };
-  let poster = matchCandidate([...declaredPaths(source), ...canonical]);
+  let poster = matchCandidate([...extractDeclaredPosterPaths(source), ...CANONICAL_COVER_PATHS]);
   if (!poster) {
     const htmlFile =
       files.get("index.html") ??
       (artifact.manifest.entry.toLowerCase().endsWith(".html")
         ? files.get(artifact.manifest.entry)
         : undefined);
-    if (htmlFile && htmlFile.bytes > 0 && htmlFile.bytes <= MAX_SEALED_HTML_BYTES) {
+    if (htmlFile && htmlFile.bytes > 0 && htmlFile.bytes <= MAX_COVER_HTML_BYTES) {
       const htmlPath = await checkedSealedPath(artifact.filesDir, htmlFile.path);
-      const htmlBytes = await readRegularFileBounded(htmlPath, MAX_SEALED_HTML_BYTES, signal);
+      const htmlBytes = await readRegularFileBounded(htmlPath, MAX_COVER_HTML_BYTES, signal);
       if (htmlBytes.length === htmlFile.bytes && sha256Hex(htmlBytes) === htmlFile.sha256Hex) {
         poster = matchCandidate(extractMetaImageCandidates(htmlBytes.toString("utf8")));
       }

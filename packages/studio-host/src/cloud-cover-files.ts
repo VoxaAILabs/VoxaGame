@@ -12,7 +12,7 @@ import { sha256Hex } from "@pressmake/protocol/node";
 const EXTENSIONS = ["webp", "png", "jpg"] as const;
 const SIDECAR = "cloud-cover.meta.json";
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
-const metadataSchema = z.object({
+export const CloudCoverMetadataSchema = z.object({
   schemaVersion: z.literal(1),
   source: z.enum(["poster", "stage_auto", "stage_manual", "upload"]),
   revision: z.number().int().positive().nullable(),
@@ -25,8 +25,19 @@ const metadataSchema = z.object({
   extension: z.enum(EXTENSIONS).default("webp"),
 });
 
-export type CloudCoverMetadata = z.infer<typeof metadataSchema>;
+export type CloudCoverMetadata = z.infer<typeof CloudCoverMetadataSchema>;
 type Origin = Omit<CloudCoverMetadata, "schemaVersion" | "updatedAt" | "extension" | "coverSha256Hex">;
+
+export function parseCloudCoverMetadata(raw: string): CloudCoverMetadata | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const result = CloudCoverMetadataSchema.safeParse(parsed);
+  return result.success ? result.data : null;
+}
 
 async function coverDirectory(workspace: string) {
   const dir = path.join(workspace, ".pressmake");
@@ -58,11 +69,8 @@ export async function readProjectCloudCover(workspace: string) {
   const dir = await coverDirectory(workspace);
   const raw = await readOptional(dir, SIDECAR, 4096);
   if (!raw) return null;
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw.toString("utf8")); } catch { return null; }
-  const result = metadataSchema.safeParse(parsed);
-  if (!result.success) return null;
-  const meta = result.data;
+  const meta = parseCloudCoverMetadata(raw.toString("utf8"));
+  if (!meta) return null;
   const name = `cloud-cover.${meta.extension}`;
   const bytes = await readOptional(dir, name, CLOUD_LIMITS.maxCoverBytes);
   if (!bytes) return null;
@@ -83,7 +91,7 @@ export async function writeProjectCloudCover(
 ) {
   const realMetaDir = await coverDirectory(canonicalWorkspaceDir);
   const workspaceIdentity = lstatSync(canonicalWorkspaceDir, { bigint: true });
-  const metadata = metadataSchema.parse({
+  const metadata = CloudCoverMetadataSchema.parse({
     ...origin, schemaVersion: 1, extension, coverSha256Hex: sha256Hex(bytes), updatedAt: new Date().toISOString(),
   });
   const metaPath = path.join(realMetaDir, SIDECAR);

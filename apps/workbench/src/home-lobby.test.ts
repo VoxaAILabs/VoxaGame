@@ -265,4 +265,64 @@ describe("home-lobby recents cover validation and cache refresh", () => {
 
     controller.dispose();
   });
+
+  it("refetches and replaces a cached cover after invalidateProjectCover when returning to Home even if previewRev and updatedAt are unchanged", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("document", { createElement: (tag: string) => new FakeElement(tag) });
+    vi.stubGlobal("window", {});
+
+    const sectionEl = new FakeElement("section");
+    const listEl = new FakeElement("div");
+    let surface: WorkbenchSurface = "home";
+    const projects: ManagedProjectSummary[] = [
+      makeProject({
+        projectId: "p-bw",
+        name: "Operation Breakwater",
+        skeletonId: "breakwater-ops",
+        workspaceDir: "/tmp/breakwater",
+        previewRev: 7,
+        updatedAt: "2026-12-22T11:31:01.000Z",
+      }),
+    ];
+
+    const oldCover = "data:image/webp;base64,UklGRh4AAABXRUJQ";
+    const newCover = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+    let activeCover = oldCover;
+    const listHomeCovers = vi.fn(async (_opts: ListManagedProjectsOptions) => [
+      { ...projects[0]!, coverDataUrl: activeCover },
+    ]);
+
+    const controller = createHomeRecentsController({
+      sectionEl: sectionEl as unknown as HTMLElement,
+      listEl: listEl as unknown as HTMLElement,
+      getSurface: () => surface,
+      getLocale: () => "en-US",
+      getManagedProjects: () => projects,
+      canLoadCovers: () => true,
+      listHomeCovers,
+      onOpenProject: vi.fn(),
+    });
+
+    controller.render();
+    await vi.advanceTimersByTimeAsync(50);
+    await flushMicrotasks();
+    expect(listHomeCovers).toHaveBeenCalledTimes(1);
+    expect(listEl.children[0]!.findAll((el) => el.tagName === "IMG")[0]?.src).toBe(oldCover);
+
+    // Simulate entering workspace, generating a new cover on disk, invalidating the project cover, and returning < Home.
+    surface = "workspace";
+    controller.onSurfaceChange("workspace");
+    activeCover = newCover;
+    controller.invalidateProjectCover("/tmp/breakwater", "p-bw");
+    expect(listHomeCovers).toHaveBeenCalledTimes(1);
+
+    surface = "home";
+    controller.onSurfaceChange("home");
+    await vi.advanceTimersByTimeAsync(50);
+    await flushMicrotasks();
+    expect(listHomeCovers).toHaveBeenCalledTimes(2);
+    expect(listEl.children[0]!.findAll((el) => el.tagName === "IMG")[0]?.src).toBe(newCover);
+
+    controller.dispose();
+  });
 });

@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { linkSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { encodeCoverWebp, encodePngRgba } from "@pressmake/core";
+import { encodeCoverWebp, encodePngRgba, LocalCasStore } from "@pressmake/core";
 import { CANONICAL_TEMPLATE_CATALOG, PlaytestEvidenceSchema } from "@pressmake/protocol";
 import {
   KNOWN_TEMPLATE_COVER_FILES,
@@ -933,5 +933,370 @@ describe("recent-projects cover resolution & thumbnail persistence", () => {
         cache,
       }),
     ).toBeNull();
+  });
+
+  it("replaces stale v5 stage_auto/poster/stage_manual cloud-cover.webp and synced cover.png with v7 assets/images/cover.jpg", async () => {
+    const managedRoot = path.join(root, "managed-breakwater");
+    const projectDir = path.join(managedRoot, "operation-breakwater");
+    const metaDir = path.join(projectDir, ".pressmake");
+    const imagesDir = path.join(projectDir, "assets", "images");
+    await mkdir(metaDir, { recursive: true });
+    await mkdir(imagesDir, { recursive: true });
+
+    const v5Webp = await readFile(REAL_WEBP_COVER);
+    const v5MirrorPng = makeSolidPng(64, 36, 180, 20, 20);
+    const v7Cover = makeSolidPng(320, 180, 25, 165, 230);
+    const v7Standard = makeSolidPng(320, 180, 100, 100, 100);
+    const v7Portrait = makeSolidPng(180, 320, 200, 140, 40);
+    const v5Digest = "5".repeat(64);
+    const v7Digest = "7".repeat(64);
+    const v5CoverSha = createHash("sha256").update(v5Webp).digest("hex");
+
+    await writeFile(
+      path.join(metaDir, "project.json"),
+      JSON.stringify({
+        projectId: "proj-breakwater",
+        name: "Operation Breakwater",
+        engineId: "three-3d",
+        skeletonId: "breakwater-ops",
+        updatedAt: "2026-12-22T11:31:01.000Z",
+      }),
+    );
+    await writeFile(path.join(metaDir, "cloud-cover.webp"), v5Webp);
+    await writeFile(
+      path.join(metaDir, "cloud-cover.meta.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        source: "stage_auto",
+        revision: 5,
+        artifactDigestHex: v5Digest,
+        updatedAt: "2026-12-21T17:33:17.000Z",
+        coverSha256Hex: v5CoverSha,
+        extension: "webp",
+      }),
+    );
+    // Simulate bestEffortSyncProjectHubCoverThumbnail writing .pressmake/cover.png alongside v5 cloud-cover.webp.
+    await writeFile(path.join(metaDir, "cover.png"), v5MirrorPng);
+    await writeFile(path.join(imagesDir, "cover.jpg"), v7Cover);
+    await writeFile(path.join(imagesDir, "cover-standard.jpg"), v7Standard);
+    await writeFile(path.join(imagesDir, "cover-portrait.jpg"), v7Portrait);
+    await writeFile(
+      path.join(projectDir, "index.html"),
+      `<!doctype html><html><head><meta property="og:image" content="./assets/images/cover.jpg" /></head></html>`,
+    );
+
+    createEvidenceLedger(path.join(metaDir, "ledger.sqlite"), {
+      projectId: "proj-breakwater",
+      previewRev: 7,
+      revisions: [
+        {
+          revision: 5,
+          artifactDigestHex: v5Digest,
+          evidenceId: "ev-5",
+          evidenceJson: makeValidEvidenceJson({ evidenceId: "ev-5", artifactDigestHex: v5Digest }),
+        },
+        {
+          revision: 7,
+          artifactDigestHex: v7Digest,
+          evidenceId: "ev-7",
+          evidenceJson: makeValidEvidenceJson({ evidenceId: "ev-7", artifactDigestHex: v7Digest }),
+        },
+      ],
+    });
+
+    const expectedV7Url = `data:image/png;base64,${v7Cover.toString("base64")}`;
+    const cache = new RecentProjectsCache();
+
+    // 1. Desktop Home listAllProjects resolves v7 assets/images/cover.jpg instead of stale v5 cloud-cover.webp or cover.png.
+    const listedHome = await listAllProjects({
+      canonicalManagedRoot: managedRoot,
+      recentStore: new RecentProjectsStore(path.join(root, "recent-bw.json")),
+      coverPurpose: "home",
+      coverLimit: 4,
+      includeDiskBytes: false,
+      cache,
+    });
+    expect(listedHome.projects[0]?.coverDataUrl).toBe(expectedV7Url);
+
+    // 2. Non-Home / Hub listing stays 100% consistent with Desktop Home.
+    const listedHub = await listAllProjects({
+      canonicalManagedRoot: managedRoot,
+      recentStore: new RecentProjectsStore(path.join(root, "recent-bw.json")),
+      includeDiskBytes: false,
+      cache,
+    });
+    expect(listedHub.projects[0]?.coverDataUrl).toBe(expectedV7Url);
+
+    // 3. Stale v5 source="poster", stale v5 source="stage_manual", and same-rev v7 source="stage_auto" all yield to v7 cover.jpg.
+    for (const staleMeta of [
+      { source: "poster", revision: 5, artifactDigestHex: v5Digest },
+      { source: "stage_manual", revision: 5, artifactDigestHex: v5Digest },
+      { source: "stage_auto", revision: 7, artifactDigestHex: v7Digest },
+    ] as const) {
+      await writeFile(
+        path.join(metaDir, "cloud-cover.meta.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          ...staleMeta,
+          updatedAt: "2026-12-21T17:33:17.000Z",
+          coverSha256Hex: v5CoverSha,
+          extension: "webp",
+        }),
+      );
+      expect(
+        await resolveProjectCoverDataUrl(projectDir, {
+          skeletonId: "breakwater-ops",
+          coverPurpose: "home",
+          projectId: "proj-breakwater",
+          previewRev: 7,
+          cache: new RecentProjectsCache(),
+        }),
+      ).toBe(expectedV7Url);
+    }
+
+    // 4. Fresh current-revision source="stage_manual" stays respected (consistent with cloud-cover.ts).
+    await writeFile(
+      path.join(metaDir, "cloud-cover.meta.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        source: "stage_manual",
+        revision: 7,
+        artifactDigestHex: v7Digest,
+        updatedAt: "2026-12-22T12:00:00.000Z",
+        coverSha256Hex: v5CoverSha,
+        extension: "webp",
+      }),
+    );
+    expect(
+      await resolveProjectCoverDataUrl(projectDir, {
+        skeletonId: "breakwater-ops",
+        coverPurpose: "home",
+        projectId: "proj-breakwater",
+        previewRev: 7,
+        cache: new RecentProjectsCache(),
+      }),
+    ).toBe(`data:image/webp;base64,${v5Webp.toString("base64")}`);
+
+    // 5. Overwriting assets/images/cover.jpg in place immediately reflects fresh bytes through the shared cache.
+    await writeFile(
+      path.join(metaDir, "cloud-cover.meta.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        source: "stage_auto",
+        revision: 5,
+        artifactDigestHex: v5Digest,
+        updatedAt: "2026-12-21T17:33:17.000Z",
+        coverSha256Hex: v5CoverSha,
+        extension: "webp",
+      }),
+    );
+    const v8Cover = makeSolidPng(320, 180, 90, 220, 110);
+    const coverPath = path.join(imagesDir, "cover.jpg");
+    await writeFile(coverPath, v8Cover);
+    const future = new Date(Date.now() + 15_000);
+    await utimes(coverPath, future, future);
+    expect(
+      await resolveProjectCoverDataUrl(projectDir, {
+        skeletonId: "breakwater-ops",
+        coverPurpose: "home",
+        projectId: "proj-breakwater",
+        previewRev: 7,
+        cache,
+      }),
+    ).toBe(`data:image/png;base64,${v8Cover.toString("base64")}`);
+  });
+
+  it("preserves user-uploaded source='upload' cloud cover across revisions consistently with cloud-cover.ts", async () => {
+    const projectDir = path.join(root, "proj-user-upload");
+    const metaDir = path.join(projectDir, ".pressmake");
+    const imagesDir = path.join(projectDir, "assets", "images");
+    await mkdir(metaDir, { recursive: true });
+    await mkdir(imagesDir, { recursive: true });
+
+    const uploadedWebp = await readFile(REAL_WEBP_COVER);
+    const uploadedSha = createHash("sha256").update(uploadedWebp).digest("hex");
+    await writeFile(path.join(metaDir, "cloud-cover.webp"), uploadedWebp);
+    await writeFile(
+      path.join(metaDir, "cloud-cover.meta.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        source: "upload",
+        revision: null,
+        artifactDigestHex: null,
+        updatedAt: "2026-12-21T17:33:17.000Z",
+        coverSha256Hex: uploadedSha,
+        extension: "webp",
+      }),
+    );
+    await writeFile(path.join(imagesDir, "cover.jpg"), makeSolidPng(320, 180, 10, 200, 240));
+    createEvidenceLedger(path.join(metaDir, "ledger.sqlite"), {
+      projectId: "proj-upload",
+      previewRev: 7,
+      revisions: [
+        {
+          revision: 7,
+          artifactDigestHex: "7".repeat(64),
+          evidenceId: "ev-7",
+          evidenceJson: makeValidEvidenceJson({ evidenceId: "ev-7", artifactDigestHex: "7".repeat(64) }),
+        },
+      ],
+    });
+
+    const resolved = await resolveProjectCoverDataUrl(projectDir, {
+      skeletonId: "blank",
+      coverPurpose: "home",
+      projectId: "proj-upload",
+      previewRev: 7,
+      cache: new RecentProjectsCache(),
+    });
+    expect(resolved).toBe(`data:image/webp;base64,${uploadedWebp.toString("base64")}`);
+  });
+
+  it("gracefully falls back to stale v5 stage_auto cloud-cover.webp when v7 has no newer poster or evidence", async () => {
+    const projectDir = path.join(root, "proj-stale-fallback");
+    const metaDir = path.join(projectDir, ".pressmake");
+    await mkdir(metaDir, { recursive: true });
+
+    const v5Webp = await readFile(REAL_WEBP_COVER);
+    const v5Digest = "5".repeat(64);
+    const v7Digest = "7".repeat(64);
+    await writeFile(path.join(metaDir, "cloud-cover.webp"), v5Webp);
+    await writeFile(
+      path.join(metaDir, "cloud-cover.meta.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        source: "stage_auto",
+        revision: 5,
+        artifactDigestHex: v5Digest,
+        updatedAt: "2026-12-21T17:33:17.000Z",
+        coverSha256Hex: createHash("sha256").update(v5Webp).digest("hex"),
+        extension: "webp",
+      }),
+    );
+    createEvidenceLedger(path.join(metaDir, "ledger.sqlite"), {
+      projectId: "proj-stale-only",
+      previewRev: 7,
+      revisions: [
+        {
+          revision: 7,
+          artifactDigestHex: v7Digest,
+          evidenceId: "ev-7",
+          evidenceJson: makeValidEvidenceJson({ evidenceId: "ev-7", artifactDigestHex: v7Digest }),
+        },
+      ],
+    });
+
+    const resolved = await resolveProjectCoverDataUrl(projectDir, {
+      skeletonId: "blank",
+      coverPurpose: "home",
+      projectId: "proj-stale-only",
+      previewRev: 7,
+      cache: new RecentProjectsCache(),
+    });
+    expect(resolved).toBe(`data:image/webp;base64,${v5Webp.toString("base64")}`);
+  });
+
+  it("discovers sealed-revision covers and safe relative og:image/twitter:image while strictly rejecting unsafe URLs, traversal, symlinks, and SVGs", async () => {
+    const projectDir = path.join(root, "proj-og-security");
+    const metaDir = path.join(projectDir, ".pressmake");
+    const customDir = path.join(projectDir, "assets", "custom");
+    await mkdir(metaDir, { recursive: true });
+    await mkdir(customDir, { recursive: true });
+
+    const outsideSecret = makeSolidPng(80, 45, 255, 0, 0);
+    const outsidePath = path.join(root, "outside-og-secret.png");
+    await writeFile(outsidePath, outsideSecret);
+    await symlink(outsidePath, path.join(customDir, "linked-cover.png"));
+    await writeFile(path.join(customDir, "vector-cover.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>", "utf8");
+    const safeTwitterCover = makeSolidPng(160, 90, 45, 195, 120);
+    await writeFile(path.join(customDir, "safe-twitter.png"), safeTwitterCover);
+
+    // 1. Unsafe og:image values (remote URL, data URL, traversal, root path, query/hash, SVG, symlink) must all be skipped.
+    await writeFile(
+      path.join(projectDir, "index.html"),
+      `<!doctype html><html><head>
+        <!-- <meta property="og:image" content="./assets/custom/linked-cover.png" /> -->
+        <meta property="og:image" content="https://evil.example/cover.jpg" />
+        <meta property="og:image" content="http://evil.example/cover.jpg" />
+        <meta property="og:image" content="//cdn.example/cover.jpg" />
+        <meta property="og:image" content="data:image/png;base64,AAAA" />
+        <meta property="og:image" content="../outside-og-secret.png" />
+        <meta property="og:image" content="/assets/custom/safe-twitter.png" />
+        <meta property="og:image" content="./assets/custom/safe-twitter.png?cache=1" />
+        <meta property="og:image" content="./assets/custom/vector-cover.svg" />
+        <meta property="og:image" content="./assets/custom/linked-cover.png" />
+        <meta name="twitter:image" content="./assets/custom/safe-twitter.png" />
+      </head></html>`,
+    );
+    expect(
+      await resolveProjectCoverDataUrl(projectDir, {
+        skeletonId: "blank",
+        coverPurpose: "home",
+        cache: new RecentProjectsCache(),
+      }),
+    ).toBe(`data:image/png;base64,${safeTwitterCover.toString("base64")}`);
+
+    // 2. When only unsafe og:image candidates remain, Home returns null (never leaks symlink/SVG/outside file).
+    await writeFile(
+      path.join(projectDir, "index.html"),
+      `<!doctype html><html><head>
+        <meta property="og:image" content="https://evil.example/cover.jpg" />
+        <meta property="og:image" content="../outside-og-secret.png" />
+        <meta property="og:image" content="./assets/custom/vector-cover.svg" />
+        <meta property="og:image" content="./assets/custom/linked-cover.png" />
+      </head></html>`,
+    );
+    expect(
+      await resolveProjectCoverDataUrl(projectDir, {
+        skeletonId: "blank",
+        coverPurpose: "home",
+        cache: new RecentProjectsCache(),
+      }),
+    ).toBeNull();
+
+    // 3. When a cover exists only inside the active sealed CAS revision (e.g. built from public/), Desktop Home discovers it.
+    const sealedProjDir = path.join(root, "proj-sealed-only");
+    const sealedMetaDir = path.join(sealedProjDir, ".pressmake");
+    const store = new LocalCasStore(path.join(sealedMetaDir, "cas"));
+    await store.init();
+    const rawOutDir = path.join(root, "raw-sealed-v7");
+    const sealedCover = makeSolidPng(240, 135, 30, 120, 240);
+    await mkdir(path.join(rawOutDir, "assets", "images"), { recursive: true });
+    await writeFile(
+      path.join(rawOutDir, "index.html"),
+      `<!doctype html><html><head><meta property="og:image" content="./assets/images/cover.jpg" /></head></html>`,
+    );
+    await writeFile(path.join(rawOutDir, "assets", "images", "cover.jpg"), sealedCover);
+    const sealed = await store.sealBuiltOutput({
+      rawOutDir,
+      engineId: "three-3d",
+      entry: "index.html",
+      servingProfile: "standard-static",
+      durationMs: 0,
+    });
+    createEvidenceLedger(path.join(sealedMetaDir, "ledger.sqlite"), {
+      projectId: "proj-sealed",
+      previewRev: 7,
+      revisions: [
+        {
+          revision: 7,
+          artifactDigestHex: sealed.artifactDigestHex,
+          evidenceId: "ev-sealed-7",
+          evidenceJson: makeValidEvidenceJson({
+            evidenceId: "ev-sealed-7",
+            artifactDigestHex: sealed.artifactDigestHex,
+          }),
+        },
+      ],
+    });
+    expect(
+      await resolveProjectCoverDataUrl(sealedProjDir, {
+        skeletonId: "blank",
+        coverPurpose: "home",
+        projectId: "proj-sealed",
+        previewRev: 7,
+        cache: new RecentProjectsCache(),
+      }),
+    ).toBe(`data:image/png;base64,${sealedCover.toString("base64")}`);
   });
 });

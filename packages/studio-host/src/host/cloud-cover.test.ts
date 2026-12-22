@@ -2,9 +2,10 @@ import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { encodePngRgba, LocalCasStore } from "@pressmake/core";
+import { encodeCoverWebp, encodePngRgba, LocalCasStore } from "@pressmake/core";
+import { CLOUD_LIMITS } from "@pressmake/cloud-contract";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { writeProjectCloudCover } from "../cloud-cover-files.js";
+import { readProjectCloudCover, writeProjectCloudCover } from "../cloud-cover-files.js";
 import { resolveCloudCoverOp, synchronizeCloudCover } from "./cloud-cover.js";
 import type { OpenProjectSession, StudioHostOpsContext } from "./types.js";
 
@@ -297,5 +298,81 @@ describe("sealed release cover", () => {
       </head><body></body></html>`,
     );
     expect(await synchronizeCloudCover(ctx, vOnlyUnsafe, signal)).toEqual({ cover: null, hasPoster: false });
+  });
+
+  it("replaces stale v5 stage_auto cloud-cover.webp with v7 assets/images/cover.jpg while keeping user uploads intact", async () => {
+    const { root, ctx, seal } = await fixture();
+    const v5 = await seal(5, {});
+    const staleAutoWebp = await encodeCoverWebp(png(25), 1280, 720, CLOUD_LIMITS.maxCoverBytes);
+    const staleSha = await writeProjectCloudCover(root, staleAutoWebp, "webp", {
+      source: "stage_auto",
+      revision: 5,
+      artifactDigestHex: v5.artifactDigestHex,
+    });
+    expect((await readProjectCloudCover(root))?.meta).toMatchObject({
+      source: "stage_auto",
+      revision: 5,
+      artifactDigestHex: v5.artifactDigestHex,
+      extension: "webp",
+    });
+
+    const v7Cover = png(195);
+    const v7Standard = png(110);
+    const v7Portrait = png(60);
+    const v7 = await seal(
+      7,
+      {
+        "assets/images/cover.jpg": v7Cover,
+        "assets/images/cover-standard.jpg": v7Standard,
+        "assets/images/cover-portrait.jpg": v7Portrait,
+      },
+      [],
+      `<!doctype html><html><head>
+        <meta property="og:image" content="./assets/images/cover.jpg" />
+      </head><body></body></html>`,
+    );
+
+    Object.assign(ctx, { ledger: { getRevision: (_projectId: string, revision: number) => (revision === 7 ? v7 : null) } });
+    const host = {
+      requireProject: () => ctx,
+      assertMatchingProjectId: vi.fn(),
+      assertNotClosing: vi.fn(),
+      trackMaintenanceOp: vi.fn((_ctx, run) => run(new AbortController())),
+    } as unknown as StudioHostOpsContext;
+
+    const preview = await resolveCloudCoverOp(host, {
+      projectId: "proj-breakwater",
+      projectSessionId: "sess-1",
+      revision: 7,
+      artifactDigestHex: v7.artifactDigestHex,
+    });
+    expect(preview).not.toBeNull();
+    expect(preview?.source).toBe("poster");
+    expect(preview?.hasPoster).toBe(true);
+    expect(preview?.coverSha256Hex).not.toBe(staleSha);
+
+    const synced = await synchronizeCloudCover(ctx, v7, signal);
+    expect(synced.cover?.meta).toMatchObject({
+      source: "poster",
+      revision: 7,
+      artifactDigestHex: v7.artifactDigestHex,
+      posterPath: "assets/images/cover.jpg",
+      posterSha256Hex: sha256Hex(v7Cover),
+    });
+
+    // User-uploaded custom cover continues to take priority across revisions until useGamePoster is requested.
+    const uploadedSha = await writeProjectCloudCover(root, png(240), "png", {
+      source: "upload",
+      revision: null,
+      artifactDigestHex: null,
+    });
+    const uploadPreview = await resolveCloudCoverOp(host, {
+      projectId: "proj-breakwater",
+      projectSessionId: "sess-1",
+      revision: 7,
+      artifactDigestHex: v7.artifactDigestHex,
+    });
+    expect(uploadPreview?.source).toBe("upload");
+    expect(uploadPreview?.coverSha256Hex).toBe(uploadedSha);
   });
 });
