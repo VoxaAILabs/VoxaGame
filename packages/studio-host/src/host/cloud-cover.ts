@@ -18,7 +18,74 @@ type Cover = Awaited<ReturnType<typeof readProjectCloudCover>>;
 
 const raster = /\.(?:webp|png|jpe?g)$/i;
 const posterSlot = /^(?:title[-_ ]?(?:backdrop|poster)|poster)$/i;
-const canonical = ["webp", "png", "jpg", "jpeg"].map(ext => `assets/title-backdrop.${ext}`);
+const rasterExtensions = ["webp", "png", "jpg", "jpeg"] as const;
+const canonicalBasenames = [
+  "assets/title-backdrop",
+  "assets/images/cover",
+  "assets/cover",
+  "assets/images/poster",
+  "assets/poster",
+] as const;
+const canonical = canonicalBasenames.flatMap(base => rasterExtensions.map(ext => `${base}.${ext}`));
+const MAX_SEALED_HTML_BYTES = 2 * 1024 * 1024;
+const PROTOCOL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+const META_TAG_RE = /<meta\b([^>]{1,2048})>/gi;
+const HTML_ATTR_RE = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+
+function stripHtmlComments(html: string): string {
+  let out = "";
+  let cursor = 0;
+  while (cursor < html.length) {
+    const start = html.indexOf("<!--", cursor);
+    if (start < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    out += html.slice(cursor, start);
+    const end = html.indexOf("-->", start + 4);
+    if (end < 0) break;
+    cursor = end + 3;
+  }
+  return out;
+}
+
+function extractMetaImageCandidates(html: string): string[] {
+  const cleaned = stripHtmlComments(html);
+  const ogImages: string[] = [];
+  const twitterImages: string[] = [];
+  META_TAG_RE.lastIndex = 0;
+  let tagMatch: RegExpExecArray | null;
+  while ((tagMatch = META_TAG_RE.exec(cleaned)) !== null) {
+    const attrsRaw = tagMatch[1] ?? "";
+    let propertyValue = "";
+    let nameValue = "";
+    let contentValue = "";
+    HTML_ATTR_RE.lastIndex = 0;
+    let attrMatch: RegExpExecArray | null;
+    while ((attrMatch = HTML_ATTR_RE.exec(attrsRaw)) !== null) {
+      const attrName = (attrMatch[1] ?? "").toLowerCase();
+      const attrValue = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? "";
+      if (attrName === "property") propertyValue = attrValue.trim().toLowerCase();
+      else if (attrName === "name") nameValue = attrValue.trim().toLowerCase();
+      else if (attrName === "content") contentValue = attrValue;
+    }
+    if (!contentValue) continue;
+    if (propertyValue === "og:image") ogImages.push(contentValue);
+    else if (nameValue === "twitter:image") twitterImages.push(contentValue);
+  }
+  return [...ogImages, ...twitterImages];
+}
+
+function normalizeSafePosterCandidate(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || PROTOCOL_SCHEME_RE.test(trimmed)) return null;
+  if (trimmed.startsWith("//") || trimmed.startsWith("/") || trimmed.includes("\\")) return null;
+  if (trimmed.includes("?") || trimmed.includes("#") || trimmed.includes("%")) return null;
+  const relative = trimmed.replace(/^\.\//, "");
+  if (!relative || relative.split("/").some(seg => seg === "." || seg === "..")) return null;
+  if (!raster.test(relative) || !validateSafeRelativeArtifactPath(relative).ok) return null;
+  return relative;
+}
 
 function declaredPaths(raw: string | null): string[] {
   if (!raw) return [];
@@ -56,18 +123,40 @@ async function sealedPoster(ctx: OpenProjectSession, rev: Revision, signal: Abor
     ctx.store.readSourceFile(rev.sourceRev, "src/assets.manifest.json"),
   ]);
   const files = new Map(artifact.manifest.files.map(file => [file.path, file]));
-  let poster: Poster | null = null;
-  for (const candidate of [...declaredPaths(source), ...canonical]) {
-    const relative = candidate.replace(/^\.\//, "");
-    if (!raster.test(relative) || !validateSafeRelativeArtifactPath(relative).ok) continue;
-    const file = files.get(relative);
-    if (file) {
-      poster = { ...file, filesDir: artifact.filesDir };
-      break;
+  const matchCandidate = (candidates: readonly string[]): Poster | null => {
+    for (const candidate of candidates) {
+      const relative = normalizeSafePosterCandidate(candidate);
+      if (!relative) continue;
+      const file = files.get(relative);
+      if (file) return { ...file, filesDir: artifact.filesDir };
+    }
+    return null;
+  };
+  let poster = matchCandidate([...declaredPaths(source), ...canonical]);
+  if (!poster) {
+    const htmlFile =
+      files.get("index.html") ??
+      (artifact.manifest.entry.toLowerCase().endsWith(".html")
+        ? files.get(artifact.manifest.entry)
+        : undefined);
+    if (htmlFile && htmlFile.bytes > 0 && htmlFile.bytes <= MAX_SEALED_HTML_BYTES) {
+      const htmlPath = await checkedSealedPath(artifact.filesDir, htmlFile.path);
+      const htmlBytes = await readRegularFileBounded(htmlPath, MAX_SEALED_HTML_BYTES, signal);
+      if (htmlBytes.length === htmlFile.bytes && sha256Hex(htmlBytes) === htmlFile.sha256Hex) {
+        poster = matchCandidate(extractMetaImageCandidates(htmlBytes.toString("utf8")));
+      }
     }
   }
   lastPoster.set(ctx, { key, poster });
   return poster;
+}
+
+async function checkedSealedPath(filesDir: string, relPath: string) {
+  const file = path.join(filesDir, relPath);
+  await assertNoSymlinkPath(file, { leaf: "file" });
+  const relative = path.relative(await realpath(filesDir), await realpath(file)).split(path.sep).join("/");
+  if (relative !== relPath) throw new Error("[PATH_UNSAFE] Sealed file escaped the sealed revision");
+  return file;
 }
 
 async function checkedPosterPath(poster: Poster) {

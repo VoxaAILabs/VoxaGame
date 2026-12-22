@@ -2098,7 +2098,11 @@ export class CloudPublishPanel {
         ...(attribution ? { remixedFromReleaseId: attribution.remixedFromReleaseId } : {}),
       });
       if (validated.ok) return validated.value;
-      this.formError = this.opts.t("pmCloud.form.validationGeneric", { error: validated.error.message });
+      this.formError = this.opts.t("pmCloud.form.validationGeneric", {
+        error: formatPublishErrorReason(validated.error, {
+          locale: detectLocaleFromTranslator(this.opts.t),
+        }),
+      });
     }
     this.render();
     return null;
@@ -2338,6 +2342,7 @@ export class CloudPublishPanel {
           !isSameCloudPublishTarget(this.getReadyTarget(), target)) return null;
       if (!this.coverPreview || !isSameCloudPublishTarget(this.coverTarget, target)) {
         this.formError = this.opts.t("pmCloud.cover.unavailable");
+        this.moreOptionsOpen = true;
         this.render();
         return null;
       }
@@ -3735,14 +3740,17 @@ export class CloudPublishPanel {
     ctaStack.appendChild(btnPublish);
 
     const rawCombinedError = this.formError || this.publishError || this.stageGuardActionError;
-    if (rawCombinedError) {
+    const renderedCombinedError = rawCombinedError
+      ? sanitizeRenderedPublishError(rawCombinedError, {
+          locale: detectLocaleFromTranslator(this.opts.t),
+        })
+      : "";
+    if (renderedCombinedError) {
       const errEl = document.createElement("p");
       errEl.className = "pm-pub-error-text";
       errEl.setAttribute("role", "alert");
       errEl.dataset.cloudAlert = "form-error";
-      errEl.textContent = sanitizeRenderedPublishError(rawCombinedError, {
-        locale: detectLocaleFromTranslator(this.opts.t),
-      });
+      errEl.textContent = renderedCombinedError;
       ctaStack.appendChild(errEl);
     }
 
@@ -3761,6 +3769,7 @@ export class CloudPublishPanel {
         existingStable,
         remixAttribution,
         effectiveCoverSrc,
+        renderedCombinedError,
       }),
     );
 
@@ -3792,9 +3801,17 @@ export class CloudPublishPanel {
     readonly existingStable: ExistingStableProjectContext | null;
     readonly remixAttribution: ResolvedRemixAttributionSummary | null;
     readonly effectiveCoverSrc: string | null;
+    readonly renderedCombinedError: string;
   }): HTMLElement {
     const t = this.opts.t;
-    const { formDisabled, draftSource, existingStable, remixAttribution, effectiveCoverSrc } = ctx;
+    const {
+      formDisabled,
+      draftSource,
+      existingStable,
+      remixAttribution,
+      effectiveCoverSrc,
+      renderedCombinedError,
+    } = ctx;
 
     const details = document.createElement("details");
     details.className = "pm-pub-disclosure";
@@ -3978,6 +3995,10 @@ export class CloudPublishPanel {
     coverCheck.addEventListener("change", () => {
       this.includeCover = coverCheck.checked;
       this.persistActiveDraft();
+      if (!this.includeCover && this.formError === t("pmCloud.cover.unavailable")) {
+        this.formError = "";
+        this.render();
+      }
     });
     const coverSpan = document.createElement("span");
     coverSpan.textContent = t("pmCloud.form.coverToggle");
@@ -4062,7 +4083,7 @@ export class CloudPublishPanel {
       body.appendChild(metaLine);
     }
 
-    if (this.coverCaptureError) {
+    if (this.coverCaptureError && this.coverCaptureError !== renderedCombinedError) {
       const coverErr = document.createElement("p");
       coverErr.className = "pm-pub-error-text";
       coverErr.dataset.cloudAlert = "cover-error";

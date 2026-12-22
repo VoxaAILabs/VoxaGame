@@ -32,13 +32,22 @@ async function fixture() {
   const ctx = { canonicalWorkspaceDir: root, store } as OpenProjectSession;
   await mkdir(path.join(root, "src"));
   const manifest = path.join(root, "src/assets.manifest.json");
-  async function seal(revision: number, files: Record<string, Buffer>, slots: unknown = []) {
+  async function seal(
+    revision: number,
+    files: Record<string, Buffer>,
+    slots: unknown = [],
+    indexHtml?: string,
+  ) {
     await writeFile(manifest, JSON.stringify({ slots }));
     const { sourceRev } = await store.snapshotSource(root);
     const rawOutDir = path.join(meta, `raw-${revision}`);
     await mkdir(path.join(rawOutDir, "assets"), { recursive: true });
-    await writeFile(path.join(rawOutDir, "index.html"), String(revision));
-    for (const [name, bytes] of Object.entries(files)) await writeFile(path.join(rawOutDir, name), bytes);
+    await writeFile(path.join(rawOutDir, "index.html"), indexHtml ?? String(revision));
+    for (const [name, bytes] of Object.entries(files)) {
+      const fullPath = path.join(rawOutDir, name);
+      await mkdir(path.dirname(fullPath), { recursive: true });
+      await writeFile(fullPath, bytes);
+    }
     const { artifactDigestHex, outDir } = await store.sealBuiltOutput({
       rawOutDir, engineId: "three-3d", entry: "index.html", servingProfile: "standard-static", durationMs: 0,
     });
@@ -168,5 +177,125 @@ describe("sealed release cover", () => {
       source: "poster", hasPoster: true, coverSha256Hex: cover!.sha,
       coverDataUrl: "data:image/webp;base64," + cover!.bytes.toString("base64"),
     });
+  });
+
+  it("discovers assets/images/cover.* and assets/cover.* while preserving manifest and title-backdrop precedence", async () => {
+    const { ctx, seal } = await fixture();
+    const imagesCover = png(33);
+    const rootCover = png(66);
+    const backdrop = png(99);
+    const manifestPoster = png(132);
+
+    const vImages = await seal(1, { "assets/images/cover.jpg": imagesCover, "assets/cover.png": rootCover });
+    const resImages = await synchronizeCloudCover(ctx, vImages, signal);
+    expect(resImages.hasPoster).toBe(true);
+    expect(resImages.cover?.meta).toMatchObject({
+      source: "poster",
+      revision: 1,
+      artifactDigestHex: vImages.artifactDigestHex,
+      posterPath: "assets/images/cover.jpg",
+      posterSha256Hex: sha256Hex(imagesCover),
+    });
+
+    const vRoot = await seal(2, { "assets/cover.png": rootCover, "assets/poster.png": png(44) });
+    const resRoot = await synchronizeCloudCover(ctx, vRoot, signal);
+    expect(resRoot.hasPoster).toBe(true);
+    expect(resRoot.cover?.meta).toMatchObject({
+      source: "poster",
+      revision: 2,
+      artifactDigestHex: vRoot.artifactDigestHex,
+      posterPath: "assets/cover.png",
+      posterSha256Hex: sha256Hex(rootCover),
+    });
+
+    const vBackdrop = await seal(3, {
+      [fallback]: backdrop,
+      "assets/images/cover.jpg": imagesCover,
+      "assets/cover.png": rootCover,
+    });
+    const resBackdrop = await synchronizeCloudCover(ctx, vBackdrop, signal);
+    expect(resBackdrop.cover?.meta).toMatchObject({
+      source: "poster",
+      posterPath: fallback,
+      posterSha256Hex: sha256Hex(backdrop),
+    });
+
+    const vManifest = await seal(
+      4,
+      { [custom]: manifestPoster, [fallback]: backdrop, "assets/images/cover.jpg": imagesCover },
+      [{ slotId: "poster", path: custom }],
+    );
+    const resManifest = await synchronizeCloudCover(ctx, vManifest, signal);
+    expect(resManifest.cover?.meta).toMatchObject({
+      source: "poster",
+      posterPath: custom,
+      posterSha256Hex: sha256Hex(manifestPoster),
+    });
+  });
+
+  it("discovers safe relative og:image and twitter:image from sealed index.html while rejecting unsafe meta values", async () => {
+    const { ctx, seal } = await fixture();
+    const hero = png(77);
+    const twitterHero = png(88);
+
+    const vOg = await seal(
+      1,
+      { "assets/custom/hero-cover.jpg": hero, "assets/custom/twitter-cover.png": twitterHero },
+      [],
+      `<!doctype html><html><head>
+        <!-- <meta property="og:image" content="./assets/custom/twitter-cover.png" /> -->
+        <meta content="./assets/custom/hero-cover.jpg" property="og:image" />
+        <meta name="twitter:image" content="./assets/custom/twitter-cover.png" />
+      </head><body></body></html>`,
+    );
+    const resOg = await synchronizeCloudCover(ctx, vOg, signal);
+    expect(resOg.hasPoster).toBe(true);
+    expect(resOg.cover?.meta).toMatchObject({
+      source: "poster",
+      revision: 1,
+      posterPath: "assets/custom/hero-cover.jpg",
+      posterSha256Hex: sha256Hex(hero),
+    });
+
+    const vUnsafeWithTwitterFallback = await seal(
+      2,
+      {
+        "assets/custom/hero-cover.svg": Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>"),
+        "assets/custom/twitter-cover.png": twitterHero,
+      },
+      [],
+      `<!doctype html><html><head>
+        <meta property="og:image" content="https://evil.example/cover.jpg" />
+        <meta property="og:image" content="http://evil.example/cover.jpg" />
+        <meta property="og:image" content="//cdn.example/cover.jpg" />
+        <meta property="og:image" content="data:image/png;base64,AAAA" />
+        <meta property="og:image" content="../secret.png" />
+        <meta property="og:image" content="/assets/custom/twitter-cover.png" />
+        <meta property="og:image" content="./assets/custom/twitter-cover.png?v=1" />
+        <meta property="og:image" content="./assets/custom/twitter-cover.png#frag" />
+        <meta property="og:image" content="./assets/custom/hero-cover.svg" />
+        <meta name="twitter:image" content="./assets/custom/twitter-cover.png" />
+      </head><body></body></html>`,
+    );
+    const resTwitter = await synchronizeCloudCover(ctx, vUnsafeWithTwitterFallback, signal);
+    expect(resTwitter.hasPoster).toBe(true);
+    expect(resTwitter.cover?.meta).toMatchObject({
+      source: "poster",
+      revision: 2,
+      posterPath: "assets/custom/twitter-cover.png",
+      posterSha256Hex: sha256Hex(twitterHero),
+    });
+
+    const vOnlyUnsafe = await seal(
+      3,
+      { "assets/custom/hero-cover.svg": Buffer.from("<svg/>") },
+      [],
+      `<!doctype html><html><head>
+        <meta property="og:image" content="https://evil.example/cover.jpg" />
+        <meta property="og:image" content="../secret.png" />
+        <meta property="og:image" content="./assets/custom/hero-cover.svg" />
+      </head><body></body></html>`,
+    );
+    expect(await synchronizeCloudCover(ctx, vOnlyUnsafe, signal)).toEqual({ cover: null, hasPoster: false });
   });
 });

@@ -368,6 +368,10 @@ export interface RegisterCloudPublishIpcParams {
   ) => void;
   readonly getActiveProject: () => StudioProjectSnapshot | null;
   readonly setActiveProject: (snapshot: StudioProjectSnapshot) => void;
+  readonly refreshActiveProject?: (expected?: {
+    readonly projectId?: string;
+    readonly projectSessionId?: string;
+  }) => Promise<StudioProjectSnapshot | null>;
   readonly currentSessionFor: (req: {
     projectId: string;
     projectSessionId?: string | undefined;
@@ -445,6 +449,21 @@ export function registerCloudPublishIpc(
     }
   };
 
+  const hasMatchingRevision = (
+    project: StudioProjectSnapshot | null,
+    target: { readonly revision: number; readonly artifactDigestHex?: string } | undefined,
+  ): boolean => {
+    if (!target) return true;
+    const expectedDigest = target.artifactDigestHex?.toLowerCase();
+    return Boolean(
+      project?.revisions?.some(
+        (rev) =>
+          rev.revision === target.revision &&
+          (!expectedDigest || rev.artifactDigestHex.toLowerCase() === expectedDigest),
+      ),
+    );
+  };
+
   const resolveSyncWorkspaceDir = (req: {
     readonly projectId?: string;
     readonly projectSessionId?: string;
@@ -509,9 +528,23 @@ export function registerCloudPublishIpc(
       if (req.expectedArtifactDigestHex) context.digest = req.expectedArtifactDigestHex;
       context.stage = "recheck";
       const projectSessionId = params.currentSessionFor(req);
-      const activeProject = params.getActiveProject();
+      let activeProject = params.getActiveProject();
       if (!activeProject) {
         throw new Error("No active VoxaGame project");
+      }
+      const needsSnapshotRefresh =
+        req.expectedCasVersion === undefined ||
+        !hasMatchingRevision(activeProject, {
+          revision: req.revision,
+          ...(req.expectedArtifactDigestHex ? { artifactDigestHex: req.expectedArtifactDigestHex } : {}),
+        });
+      if (needsSnapshotRefresh && params.refreshActiveProject) {
+        await params.refreshActiveProject({ projectId: req.projectId, projectSessionId }).catch(() => null);
+        params.currentSessionFor({ projectId: req.projectId, projectSessionId });
+        activeProject = params.getActiveProject();
+        if (!activeProject) {
+          throw new Error("No active VoxaGame project");
+        }
       }
       const targetWorkspaceDir = activeProject.workspaceDir;
       const expectedCasVersion = req.expectedCasVersion ?? activeProject.pointers.casVersion;
@@ -1121,13 +1154,23 @@ export function registerCloudPublishIpc(
     async (_ev, rawReq): Promise<CloudDesktopSaveCoverResult> => {
       const req = CloudSaveCloudCoverRequestSchema.parse(rawReq);
       const projectSessionId = params.currentSessionFor(req);
-      const targetProject = params.getActiveProject();
+      let targetProject = params.getActiveProject();
       if (!targetProject) {
         throw new Error("No active VoxaGame project");
       }
       try {
+        if (req.target && !hasMatchingRevision(targetProject, req.target) && params.refreshActiveProject) {
+          await params.refreshActiveProject({ projectId: req.projectId, projectSessionId }).catch(() => null);
+          params.currentSessionFor({ projectId: req.projectId, projectSessionId });
+          const refreshedProject = params.getActiveProject();
+          if (!refreshedProject || refreshedProject.workspaceDir !== targetProject.workspaceDir) {
+            throw new Error("Active project changed while saving cloud cover");
+          }
+          targetProject = refreshedProject;
+        }
+        const expectedWorkspaceDir = targetProject.workspaceDir;
         return await saveProjectCloudCoverAtomic({
-          workspaceDir: targetProject.workspaceDir,
+          workspaceDir: expectedWorkspaceDir,
           imageDataUrl: req.imageDataUrl,
           ...(req.target ? { target: req.target } : {}),
           ...(req.automatic ? { automatic: true } : {}),
@@ -1137,9 +1180,8 @@ export function registerCloudPublishIpc(
             params.currentSessionFor({ projectId: req.projectId, projectSessionId });
             const active = params.getActiveProject();
             const target = req.target;
-            if (active?.workspaceDir !== targetProject.workspaceDir ||
-                (target && !active.revisions.some(rev => rev.revision === target.revision &&
-                  rev.artifactDigestHex === target.artifactDigestHex)) ||
+            if (active?.workspaceDir !== expectedWorkspaceDir ||
+                !hasMatchingRevision(active, target) ||
                 (req.automatic && !target)) {
               throw new Error("Active project changed while saving cloud cover");
             }

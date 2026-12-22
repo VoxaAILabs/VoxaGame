@@ -651,6 +651,7 @@ export function registerDesktopIpc(params: {
   };
   let activeProject: StudioProjectSnapshot | null = null;
   let closingProjectSessionId: string | undefined;
+  let activeProjectEpoch = 0;
   let projectRequestSequence = 0;
   let lifecycleGeneration = 0;
   let previewStopGeneration = 0;
@@ -799,11 +800,61 @@ export function registerDesktopIpc(params: {
     return next;
   };
 
+  const setActiveProjectLifecycle = (next: StudioProjectSnapshot | null): void => {
+    activeProjectEpoch += 1;
+    activeProject = next;
+  };
+
+  const syncActiveProjectSnapshot = (
+    snap: StudioProjectSnapshot | null | undefined,
+    expected?: {
+      readonly epoch?: number;
+      readonly projectId?: string;
+      readonly projectSessionId?: string;
+    },
+  ): StudioProjectSnapshot | null => {
+    if (!snap || typeof snap !== "object") return activeProject;
+    if (expected?.epoch !== undefined && expected.epoch !== activeProjectEpoch) return activeProject;
+    if (!activeProject) return null;
+    const current = activeProject;
+    if (closingProjectSessionId === current.projectSessionId) return activeProject;
+    if (expected?.projectSessionId !== undefined && current.projectSessionId !== expected.projectSessionId) {
+      return activeProject;
+    }
+    if (expected?.projectId !== undefined && current.project?.projectId !== expected.projectId) {
+      return activeProject;
+    }
+    if (
+      snap.projectSessionId !== current.projectSessionId ||
+      snap.project?.projectId !== current.project?.projectId ||
+      snap.workspaceDir !== current.workspaceDir
+    ) {
+      return activeProject;
+    }
+    const curCas = current.pointers?.casVersion;
+    const inCas = snap.pointers?.casVersion;
+    if (typeof curCas === "number" && typeof inCas === "number") {
+      if (inCas < curCas) return activeProject;
+      if (inCas === curCas) {
+        const curRevCount = Array.isArray(current.revisions) ? current.revisions.length : 0;
+        const inRevCount = Array.isArray(snap.revisions) ? snap.revisions.length : 0;
+        if (inRevCount < curRevCount) return activeProject;
+        const curUpdated = current.pointers?.updatedAt;
+        const inUpdated = snap.pointers?.updatedAt;
+        if (typeof curUpdated === "string" && typeof inUpdated === "string" && inUpdated < curUpdated) {
+          return activeProject;
+        }
+      }
+    }
+    activeProject = snap;
+    return activeProject;
+  };
+
   const switchProject = async (load: () => Promise<StudioProjectSnapshot>) => {
     const prevOrigin = activePreviewOrigin;
     const prevWasDraft = activePreviewIsDraft;
     const previous = activeProject;
-    activeProject = null;
+    setActiveProjectLifecycle(null);
     authorizedExportPaths.clear();
     clearPreview();
     try {
@@ -815,7 +866,7 @@ export function registerDesktopIpc(params: {
         normalizePathKey(snap.workspaceDir),
       );
       authorizedProjectDirs.add(canonicalWorkspace);
-      activeProject = snap;
+      setActiveProjectLifecycle(snap);
       params.aiRuntime?.bindCreatorMediaPolicy?.(snap.project.projectId,
         projectMediaPolicy(snap.constraints?.creatorRequest, snap.project.mediaPolicy));
       void recentStore
@@ -842,13 +893,13 @@ export function registerDesktopIpc(params: {
         return null;
       });
       if (stillOpen) {
-        activeProject = stillOpen;
+        setActiveProjectLifecycle(stillOpen);
         setPreviewOrigin(
           stillOpen.preview?.origin ?? (stillOpen.projectSessionId === previous?.projectSessionId ? prevOrigin : null),
           !stillOpen.preview && prevWasDraft && stillOpen.projectSessionId === previous?.projectSessionId,
         );
       } else {
-        activeProject = null;
+        setActiveProjectLifecycle(null);
         clearPreview();
       }
       throw err;
@@ -942,9 +993,44 @@ export function registerDesktopIpc(params: {
     };
   });
 
-  handle(IPC_CHANNELS.getProjectState, () =>
-    params.worker.call<StudioProjectSnapshot>("getProjectState"),
-  );
+  const refreshActiveProjectSnapshot = async (expected?: {
+    readonly projectId?: string;
+    readonly projectSessionId?: string;
+  }): Promise<StudioProjectSnapshot | null> => {
+    const startEpoch = activeProjectEpoch;
+    const startSessionId = expected?.projectSessionId ?? activeProject?.projectSessionId;
+    const startProjectId = expected?.projectId ?? activeProject?.project?.projectId;
+    if (!startSessionId || !startProjectId || closingProjectSessionId === startSessionId) {
+      return activeProject;
+    }
+    if (expected?.projectId !== undefined && expected?.projectSessionId !== undefined) {
+      currentSessionFor({
+        projectId: expected.projectId,
+        projectSessionId: expected.projectSessionId,
+      });
+    }
+    const snap = await params.worker.call<StudioProjectSnapshot>("getProjectState");
+    return syncActiveProjectSnapshot(snap, {
+      epoch: startEpoch,
+      projectId: startProjectId,
+      projectSessionId: startSessionId,
+    });
+  };
+
+  handle(IPC_CHANNELS.getProjectState, async () => {
+    const startEpoch = activeProjectEpoch;
+    const startSessionId = activeProject?.projectSessionId;
+    const startProjectId = activeProject?.project?.projectId;
+    const snap = await params.worker.call<StudioProjectSnapshot>("getProjectState");
+    if (startSessionId && startProjectId) {
+      syncActiveProjectSnapshot(snap, {
+        epoch: startEpoch,
+        projectId: startProjectId,
+        projectSessionId: startSessionId,
+      });
+    }
+    return snap;
+  });
 
   handle(IPC_CHANNELS.createManagedProject, (_ev, rawReq) => runLifecycleSerialized(async () => {
     const req = CreateManagedProjectRequestSchema.extend({
@@ -1118,7 +1204,7 @@ export function registerDesktopIpc(params: {
       } catch (err) {
         if (activeProject && activeProject.workspaceDir !== previousActiveDir) {
           await params.worker.call("closeProject").catch(() => {});
-          activeProject = null;
+          setActiveProjectLifecycle(null);
           clearPreview();
         }
         if (!activeProject && previousActiveDir) {
@@ -1195,6 +1281,7 @@ export function registerDesktopIpc(params: {
     runLifecycleSerialized(async () => {
       const closingDir = activeProject?.workspaceDir;
       const closingProjectId = activeProject?.project.projectId;
+      activeProjectEpoch += 1;
       closingProjectSessionId = activeProject?.projectSessionId;
       const draftWasActive = activePreviewIsDraft || draftStartsInFlight > 0;
       clearPreview();
@@ -1219,7 +1306,7 @@ export function registerDesktopIpc(params: {
             });
           });
         }
-        activeProject = null;
+        setActiveProjectLifecycle(null);
         authorizedExportPaths.clear();
         await previewStopped;
         return await params.worker.call("closeProject");
@@ -2156,7 +2243,7 @@ export function registerDesktopIpc(params: {
         const fresh = await params.worker.call<StudioProjectSnapshot>("getProjectState");
         if (activeProject?.projectSessionId === projectSessionId && fresh.projectSessionId === projectSessionId &&
             fresh.project.projectId === req.projectId && fresh.project.mediaPolicy) {
-          activeProject = fresh;
+          syncActiveProjectSnapshot(fresh, { projectId: req.projectId, projectSessionId });
           params.aiRuntime?.bindCreatorMediaPolicy?.(req.projectId, fresh.project.mediaPolicy);
         }
       }
@@ -2262,9 +2349,7 @@ export function registerDesktopIpc(params: {
       ),
     );
     const snap = res.snapshot as StudioProjectSnapshot | undefined;
-    if (snap && activeProject?.projectSessionId === snap.projectSessionId) {
-      activeProject = snap;
-    }
+    syncActiveProjectSnapshot(snap, { projectId: req.projectId, projectSessionId });
     return res;
   });
 
@@ -2567,7 +2652,7 @@ export function registerDesktopIpc(params: {
             expectedTargetKey: targetKey,
             expectedCasVersion,
           });
-          if (activeProject?.projectSessionId === updated.projectSessionId) activeProject = updated;
+          syncActiveProjectSnapshot(updated, { projectId: req.projectId, projectSessionId });
         } catch (err) {
           receipt.warnings.push(`Deployment verified live but the local release status could not be updated: ${redactSecrets(String(err), secretsToRedact)}`);
         }
@@ -3004,9 +3089,7 @@ export function registerDesktopIpc(params: {
         turnResult?: unknown;
         snapshot?: StudioProjectSnapshot;
       }>("resolveExternalWorkspaceChanges", { ...req, projectSessionId, turnToken }, 300_000);
-      if (res.snapshot && activeProject?.projectSessionId === res.snapshot.projectSessionId) {
-        activeProject = res.snapshot;
-      }
+      syncActiveProjectSnapshot(res.snapshot, { projectId: req.projectId, projectSessionId });
       return res;
     });
   });
@@ -3052,6 +3135,7 @@ export function registerDesktopIpc(params: {
 
   const mergeActiveRenamedSnapshot = (snap: StudioProjectSnapshot): void => {
     if (activeProject?.projectSessionId !== snap.projectSessionId) return;
+    if (closingProjectSessionId === activeProject.projectSessionId) return;
     if (snap.pointers.casVersion > activeProject.pointers.casVersion) {
       activeProject = snap;
     } else {
@@ -3210,18 +3294,19 @@ export function registerDesktopIpc(params: {
         const prevActive = activeProject;
         const prevOrigin = activePreviewOrigin;
         const prevWasDraft = activePreviewIsDraft;
+        activeProjectEpoch += 1;
         closingProjectSessionId = prevActive?.projectSessionId;
         clearPreview();
         try {
           await params.godotService?.stopEditorsForProject(targetFsPath);
           await params.worker.call("closeProject");
-          activeProject = null;
+          setActiveProjectLifecycle(null);
           authorizedExportPaths.clear();
         } catch (err) {
           const stillOpen = await params.worker
             .call<StudioProjectSnapshot>("getProjectState")
             .catch(() => null);
-          activeProject = stillOpen ?? prevActive;
+          setActiveProjectLifecycle(stillOpen ?? prevActive);
           if (stillOpen?.preview?.origin) {
             setPreviewOrigin(stillOpen.preview.origin);
           } else if (prevOrigin) {
@@ -4087,7 +4172,8 @@ export function registerDesktopIpc(params: {
     cloudSecretStore: params.cloudSecretStore ?? new InMemorySecretStore(),
     handle,
     getActiveProject: () => activeProject,
-    setActiveProject: (snapshot) => { activeProject = snapshot; },
+    setActiveProject: (snapshot) => { syncActiveProjectSnapshot(snapshot); },
+    refreshActiveProject: refreshActiveProjectSnapshot,
     currentSessionFor,
     managedProjectsRoot: params.managedProjectsRoot,
     recentProjects: recentStore,

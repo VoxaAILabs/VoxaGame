@@ -2462,4 +2462,391 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
       manager.dispose();
     }
   });
+
+  it("refreshes main-process activeProject on getProjectState and on-demand during saveCloudCover / publishRevision while preserving TOCTOU switch protection", async () => {
+    const userDataDir = await makeTempDir("pm-cloud-sync-userdata-");
+    const managedRoot = await makeTempDir("pm-cloud-sync-managed-");
+    const wsA = await makeTempDir("pm-cloud-sync-ws-a-");
+    const wsB = await makeTempDir("pm-cloud-sync-ws-b-");
+    const filesDir = await makeTempDir("pm-cloud-sync-files-");
+    getAppPathMock.mockReturnValue(userDataDir);
+
+    const htmlBuf = Buffer.from("<!doctype html><html><body>sync-test</body></html>");
+    await writeFile(path.join(filesDir, "index.html"), htmlBuf);
+
+    const projectAId = "proj-sync-a";
+    const projectBId = "proj-sync-b";
+    const sessionA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const sessionB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const rev1Digest = "1".repeat(64);
+    const rev2Digest = "2".repeat(64);
+    const rev3Digest = "3".repeat(64);
+    const rev4Digest = "4".repeat(64);
+    const revB1Digest = "9".repeat(64);
+
+    const makeSnapshot = (params: {
+      projectId: string;
+      sessionId: string;
+      workspaceDir: string;
+      casVersion: number;
+      revisions: Array<{ revision: number; artifactDigestHex: string }>;
+      updatedAt: string;
+    }) => ({
+      project: {
+        projectId: params.projectId,
+        name: params.projectId,
+        engineId: "three-3d",
+        skeletonId: "blank",
+        createdAt: "2026-12-22T01:00:00.000Z",
+      },
+      projectSessionId: params.sessionId,
+      workspaceDir: params.workspaceDir,
+      pointers: {
+        casVersion: params.casVersion,
+        previewRev: params.revisions.at(-1)?.revision ?? null,
+        publishedRev: null,
+        updatedAt: params.updatedAt,
+      },
+      revisions: params.revisions,
+      bootstrapState: "ready",
+    });
+
+    let currentWorkerState = makeSnapshot({
+      projectId: projectAId,
+      sessionId: sessionA,
+      workspaceDir: wsA,
+      casVersion: 1,
+      revisions: [{ revision: 1, artifactDigestHex: rev1Digest }],
+      updatedAt: "2026-12-22T01:00:00.000Z",
+    });
+
+    let nextGetStateHook: (() => Promise<ReturnType<typeof makeSnapshot>>) | null = null;
+    const preparedCasVersions: number[] = [];
+
+    const accessToken = "pm_sync_test_bearer_token_abcdef1234567890";
+    const portal = await startMockCloudPortal({ accessToken });
+
+    const frame = { url: `${WORKBENCH_ORIGIN}/index.html` };
+    const sender = Object.assign(new EventEmitter(), {
+      mainFrame: frame,
+      isDestroyed: () => false,
+      send: vi.fn(),
+    });
+
+    const workerCall = vi.fn(async (method: string, rawParams?: unknown) => {
+      if (method === "openProject") {
+        const p = rawParams as { projectDir: string };
+        if (p.projectDir === wsB) {
+          currentWorkerState = makeSnapshot({
+            projectId: projectBId,
+            sessionId: sessionB,
+            workspaceDir: wsB,
+            casVersion: 1,
+            revisions: [{ revision: 1, artifactDigestHex: revB1Digest }],
+            updatedAt: "2026-12-22T02:00:00.000Z",
+          });
+        } else {
+          currentWorkerState = makeSnapshot({
+            projectId: projectAId,
+            sessionId: sessionA,
+            workspaceDir: wsA,
+            casVersion: 1,
+            revisions: [{ revision: 1, artifactDigestHex: rev1Digest }],
+            updatedAt: "2026-12-22T01:00:00.000Z",
+          });
+        }
+        return currentWorkerState;
+      }
+      if (method === "closeProject") {
+        return { ok: true };
+      }
+      if (method === "getProjectState") {
+        if (nextGetStateHook) {
+          const hook = nextGetStateHook;
+          nextGetStateHook = null;
+          return hook();
+        }
+        return currentWorkerState;
+      }
+      if (method === "getShareSummary") {
+        const latestRev = currentWorkerState.revisions.at(-1)!;
+        return {
+          revision: latestRev.revision,
+          casVersion: currentWorkerState.pointers.casVersion,
+          projectSessionId: currentWorkerState.projectSessionId,
+          targetKey: "current",
+          artifactDigestHex: latestRev.artifactDigestHex,
+          readiness: { readyForInstantShare: true, status: "gameplay_verified" },
+        };
+      }
+      if (method === "prepareSealedArtifactForCloudPublish") {
+        const p = rawParams as { revision: number; expectedCasVersion?: number };
+        if (typeof p.expectedCasVersion === "number") preparedCasVersions.push(p.expectedCasVersion);
+        const revEntry = currentWorkerState.revisions.find((r) => r.revision === p.revision)!;
+        const prepared: PrepareSealedArtifactForCloudPublishResult = {
+          casVersion: currentWorkerState.pointers.casVersion,
+          targetKey: "current",
+          revision: p.revision,
+          projectId: currentWorkerState.project.projectId,
+          projectName: currentWorkerState.project.name,
+          workspaceDir: currentWorkerState.workspaceDir,
+          engineId: "three-3d",
+          servingProfile: "standard-static",
+          sourceRev: "a".repeat(64),
+          entry: "index.html",
+          artifactDigestHex: revEntry.artifactDigestHex,
+          artifactDigestLabel: revEntry.artifactDigestHex.slice(0, 16),
+          filesDir,
+          totalBytes: htmlBuf.byteLength,
+          files: [
+            {
+              path: "index.html",
+              bytes: htmlBuf.byteLength,
+              sha256Hex: sha256(htmlBuf),
+              contentType: "text/html; charset=utf-8",
+            },
+          ],
+        };
+        return prepared;
+      }
+      if (method === "markRevisionPublished") {
+        return currentWorkerState;
+      }
+      throw new Error(`Unexpected worker RPC: ${method}`);
+    });
+
+    const cloudSecretStore = new InMemorySecretStore();
+    await cloudSecretStore.setSecret(
+      "pressmake-cloud-session",
+      JSON.stringify({
+        schemaVersion: 1,
+        portalOrigin: portal.origin,
+        accessToken,
+        expiresAt: "2027-12-22T00:00:00.000Z",
+        user: SAMPLE_USER,
+        quotas: SAMPLE_QUOTAS,
+        updatedAt: "2026-12-22T01:00:00.000Z",
+      }),
+    );
+
+    const controller = registerDesktopIpc({
+      mainWindow: { isDestroyed: () => false, webContents: sender } as unknown as BrowserWindow,
+      worker: { call: workerCall, onEvent: () => () => {} } as unknown as StudioWorkerBridge,
+      secretStore: new InMemorySecretStore(),
+      cloudSecretStore,
+      cloudEnv: { PRESSMAKE_CLOUD_PORTAL_ORIGIN: portal.origin },
+      cloudOpenExternal: openExternalMock,
+      isPackaged: false,
+      managedProjectsRoot: managedRoot,
+      recentProjectsFilePath: path.join(userDataDir, "recent-projects.json"),
+    });
+
+    const invoke = (channel: string, args?: unknown) =>
+      handlers.get(channel)!({ sender, senderFrame: frame }, args);
+
+    try {
+      await controller.authorizeProjectDir(wsA);
+      await controller.authorizeProjectDir(wsB);
+      await invoke(IPC_CHANNELS.openProject, { projectDir: wsA });
+
+      const webpDataUrl = `data:image/webp;base64,${makeValidCoverWebp(1280, 720).toString("base64")}`;
+      const sidecarA = path.join(wsA, ".pressmake", "cloud-cover.meta.json");
+      const sidecarB = path.join(wsB, ".pressmake", "cloud-cover.meta.json");
+
+      // 1) Worker commits v2 -> getProjectState refreshes activeProject -> stage_auto, stage_manual, custom_upload all succeed.
+      currentWorkerState = makeSnapshot({
+        projectId: projectAId,
+        sessionId: sessionA,
+        workspaceDir: wsA,
+        casVersion: 2,
+        revisions: [
+          { revision: 1, artifactDigestHex: rev1Digest },
+          { revision: 2, artifactDigestHex: rev2Digest },
+        ],
+        updatedAt: "2026-12-22T01:10:00.000Z",
+      });
+      await invoke(IPC_CHANNELS.getProjectState);
+
+      const targetV2 = { revision: 2, artifactDigestHex: rev2Digest };
+      await invoke(CLOUD_IPC_CHANNELS.saveCloudCover, {
+        projectId: projectAId,
+        projectSessionId: sessionA,
+        target: targetV2,
+        imageDataUrl: webpDataUrl,
+        captureMode: "stage_fallback",
+        automatic: true,
+      });
+      expect(JSON.parse(await readFile(sidecarA, "utf8"))).toMatchObject({ ...targetV2, source: "stage_auto" });
+
+      await invoke(CLOUD_IPC_CHANNELS.saveCloudCover, {
+        projectId: projectAId,
+        projectSessionId: sessionA,
+        target: targetV2,
+        imageDataUrl: webpDataUrl,
+        captureMode: "clean_hudless",
+      });
+      expect(JSON.parse(await readFile(sidecarA, "utf8"))).toMatchObject({ ...targetV2, source: "stage_manual" });
+
+      await invoke(CLOUD_IPC_CHANNELS.saveCloudCover, {
+        projectId: projectAId,
+        projectSessionId: sessionA,
+        target: targetV2,
+        imageDataUrl: webpDataUrl,
+        captureMode: "custom_upload",
+      });
+      expect(JSON.parse(await readFile(sidecarA, "utf8"))).toMatchObject({ ...targetV2, source: "upload" });
+
+      // 2) Worker commits v3 WITHOUT any getProjectState call -> saveCloudCover refreshes activeProject on-demand and succeeds.
+      currentWorkerState = makeSnapshot({
+        projectId: projectAId,
+        sessionId: sessionA,
+        workspaceDir: wsA,
+        casVersion: 3,
+        revisions: [
+          { revision: 1, artifactDigestHex: rev1Digest },
+          { revision: 2, artifactDigestHex: rev2Digest },
+          { revision: 3, artifactDigestHex: rev3Digest },
+        ],
+        updatedAt: "2026-12-22T01:20:00.000Z",
+      });
+      const targetV3 = { revision: 3, artifactDigestHex: rev3Digest };
+      await invoke(CLOUD_IPC_CHANNELS.saveCloudCover, {
+        projectId: projectAId,
+        projectSessionId: sessionA,
+        target: targetV3,
+        imageDataUrl: webpDataUrl,
+        captureMode: "clean_hudless",
+      });
+      expect(JSON.parse(await readFile(sidecarA, "utf8"))).toMatchObject({ ...targetV3, source: "stage_manual" });
+
+      // 3) Out-of-order stale getProjectState (casVersion 1) MUST NOT regress activeProject.
+      nextGetStateHook = async () =>
+        makeSnapshot({
+          projectId: projectAId,
+          sessionId: sessionA,
+          workspaceDir: wsA,
+          casVersion: 1,
+          revisions: [{ revision: 1, artifactDigestHex: rev1Digest }],
+          updatedAt: "2026-12-22T01:00:00.000Z",
+        });
+      await invoke(IPC_CHANNELS.getProjectState);
+      // Saving for v3 still works without failing or losing v3 from activeProject.
+      await invoke(CLOUD_IPC_CHANNELS.saveCloudCover, {
+        projectId: projectAId,
+        projectSessionId: sessionA,
+        target: targetV3,
+        imageDataUrl: webpDataUrl,
+        captureMode: "custom_upload",
+      });
+      expect(JSON.parse(await readFile(sidecarA, "utf8"))).toMatchObject({ ...targetV3, source: "upload" });
+
+      // 4) publishRevision omitting expectedCasVersion refreshes stale activeProject before prepareSealedArtifactForCloudPublish.
+      currentWorkerState = makeSnapshot({
+        projectId: projectAId,
+        sessionId: sessionA,
+        workspaceDir: wsA,
+        casVersion: 4,
+        revisions: [
+          { revision: 1, artifactDigestHex: rev1Digest },
+          { revision: 2, artifactDigestHex: rev2Digest },
+          { revision: 3, artifactDigestHex: rev3Digest },
+          { revision: 4, artifactDigestHex: rev4Digest },
+        ],
+        updatedAt: "2026-12-22T01:30:00.000Z",
+      });
+      const publishRes = (await invoke(CLOUD_IPC_CHANNELS.publishRevision, {
+        publishOpId: "op-sync-fresh-cas-01",
+        projectId: projectAId,
+        projectSessionId: sessionA,
+        revision: 4,
+        expectedArtifactDigestHex: rev4Digest,
+        title: "Fresh Revision Publish",
+        visibility: "unlisted",
+        includeCover: false,
+      })) as CloudDesktopPublishResult;
+      expect(publishRes.ok).toBe(true);
+      expect(preparedCasVersions).toEqual([4]);
+
+      // 5) Genuine mid-save project switch MUST abort saveCloudCover without touching the new project's workspace.
+      const rev5Digest = "5".repeat(64);
+      const snapshotAWithV5 = makeSnapshot({
+        projectId: projectAId,
+        sessionId: sessionA,
+        workspaceDir: wsA,
+        casVersion: 5,
+        revisions: [
+          ...currentWorkerState.revisions,
+          { revision: 5, artifactDigestHex: rev5Digest },
+        ],
+        updatedAt: "2026-12-22T01:40:00.000Z",
+      });
+      const enteredRefresh = Promise.withResolvers<void>();
+      const releaseRefresh = Promise.withResolvers<void>();
+      nextGetStateHook = async () => {
+        enteredRefresh.resolve();
+        await releaseRefresh.promise;
+        return snapshotAWithV5;
+      };
+
+      const sidecarABeforeSwitch = await readFile(sidecarA, "utf8");
+      const midSwitchSave = invoke(CLOUD_IPC_CHANNELS.saveCloudCover, {
+        projectId: projectAId,
+        projectSessionId: sessionA,
+        target: { revision: 5, artifactDigestHex: rev5Digest },
+        imageDataUrl: webpDataUrl,
+        captureMode: "clean_hudless",
+      });
+      const midSwitchRejection = expect(midSwitchSave).rejects.toThrow(/Project handle mismatch|Active project changed/);
+      await enteredRefresh.promise;
+
+      // Switch to Project B while Project A's refresh is in flight.
+      await invoke(IPC_CHANNELS.openProject, { projectDir: wsB });
+      releaseRefresh.resolve();
+      await midSwitchRejection;
+
+      // Project B has zero cloud-cover writes, Project A sidecar is unchanged, and Project B remains active.
+      await expect(lstat(sidecarB)).rejects.toThrow();
+      expect(await readFile(sidecarA, "utf8")).toBe(sidecarABeforeSwitch);
+      await invoke(CLOUD_IPC_CHANNELS.saveCloudCover, {
+        projectId: projectBId,
+        projectSessionId: sessionB,
+        target: { revision: 1, artifactDigestHex: revB1Digest },
+        imageDataUrl: webpDataUrl,
+        captureMode: "stage_fallback",
+        automatic: true,
+      });
+      expect(JSON.parse(await readFile(sidecarB, "utf8"))).toMatchObject({
+        revision: 1,
+        artifactDigestHex: revB1Digest,
+        source: "stage_auto",
+      });
+
+      // 6) In-flight getProjectState MUST NEVER resurrect activeProject after closeProject.
+      const enteredCloseRace = Promise.withResolvers<void>();
+      const releaseCloseRace = Promise.withResolvers<void>();
+      const snapshotBStale = currentWorkerState;
+      nextGetStateHook = async () => {
+        enteredCloseRace.resolve();
+        await releaseCloseRace.promise;
+        return snapshotBStale;
+      };
+      const racingGetState = invoke(IPC_CHANNELS.getProjectState);
+      await enteredCloseRace.promise;
+      await invoke(IPC_CHANNELS.closeProject);
+      releaseCloseRace.resolve();
+      await racingGetState;
+
+      await expect(
+        invoke(CLOUD_IPC_CHANNELS.saveCloudCover, {
+          projectId: projectBId,
+          projectSessionId: sessionB,
+          target: { revision: 1, artifactDigestHex: revB1Digest },
+          imageDataUrl: webpDataUrl,
+          captureMode: "clean_hudless",
+        }),
+      ).rejects.toThrow(/not the active project/i);
+    } finally {
+      controller.dispose();
+    }
+  });
 });

@@ -3,6 +3,7 @@ import {
   CLOUD_ERROR_CODES, PUBLISH_FAILURE_STAGES, parsePublishFailure, serializePublishFailure,
   type PublishFailure,
 } from "@pressmake/cloud-contract";
+import { I18N_DICTIONARIES, type I18nKey } from "../i18n.js";
 import { formatPublishErrorReason, sanitizeRenderedPublishError } from "./publish-errors.js";
 
 const failure: PublishFailure = {
@@ -70,4 +71,40 @@ it("rejects forged fields and never infers counts from free text or malformed va
   expect(formatPublishErrorReason("[BUNDLE_TOO_LARGE] 123 MiB")).not.toContain("MiB");
   expect(formatPublishErrorReason(serializePublishFailure({ ...failure, maxTotalBytes: 0 }))).not.toContain("MiB");
   expect(formatPublishErrorReason(serializePublishFailure({ ...failure, maxTotalBytes: failure.totalBytes! - 1 }))).toContain("35363814 B");
+});
+
+it.each(["zh-CN", "en-US"] as const)("preserves cover, preflight, guard, and wrapped validation messages in %s", locale => {
+  const dict = I18N_DICTIONARIES[locale];
+  const generic = locale === "zh-CN"
+    ? "操作未能完成，请稍后重试。"
+    : "The operation could not be completed. Please try again.";
+  const safeKeys: readonly I18nKey[] = [
+    "pmCloud.cover.unavailable",
+    "pmCloud.cover.uploadError",
+    "pmCloud.preflight.noRevision",
+    "pmCloud.preflight.godotUnsupported",
+    "pmCloud.guard.switchingDesc",
+    "pmCloud.guard.needsRepairDesc",
+    "pmCloud.guard.busyDesc",
+    "pmCloud.guard.draftPreviewDesc",
+    "pmCloud.guard.degradedSessionDesc",
+    "pmCloud.guard.blankDesc",
+    "pmCloud.guard.presetDesc",
+  ];
+  for (const key of safeKeys) {
+    const message = dict[key];
+    expect(sanitizeRenderedPublishError(message, { locale })).toBe(message);
+    expect(sanitizeRenderedPublishError(message, { locale })).not.toBe(generic);
+  }
+
+  const innerInvalid = formatPublishErrorReason({ code: "INVALID_REQUEST" }, { locale });
+  const wrappedValidation = dict["pmCloud.form.validationGeneric"].replace("{error}", innerInvalid);
+  expect(sanitizeRenderedPublishError(wrappedValidation, { locale })).toBe(wrappedValidation);
+
+  const forgedValidation = dict["pmCloud.form.validationGeneric"].replace("{error}", secret);
+  expect(sanitizeRenderedPublishError(forgedValidation, { locale })).toBe(generic);
+
+  const innerCoverInvalid = formatPublishErrorReason({ code: "COVER_INVALID" }, { locale });
+  const wrappedCapture = dict["pmCloud.cover.captureError"].replace("{error}", innerCoverInvalid);
+  expect(sanitizeRenderedPublishError(wrappedCapture, { locale })).toBe(wrappedCapture);
 });
