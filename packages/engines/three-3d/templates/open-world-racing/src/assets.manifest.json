@@ -1,0 +1,164 @@
+{
+  "schemaVersion": 1,
+  "slots": [
+    {
+      "id": "shiro",
+      "slotId": "shiro",
+      "kind": "model3d",
+      "role": "vehicle_prop",
+      "label": "Shiro GT",
+      "originMode": "strict-original",
+      "license": "original",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-sandboxed-script:strict-original"
+      },
+      "adoptedPath": "assets/blender/shiro/shiro_lod0.glb",
+      "adoptedHash": "01877451cd20e725b52cda61777a905fc6c992d8bfd1892c4c4fc8a74e4b0412"
+    },
+    {
+      "id": "kasai",
+      "slotId": "kasai",
+      "kind": "model3d",
+      "role": "vehicle_prop",
+      "label": "Kasai RS",
+      "originMode": "strict-original",
+      "license": "original",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-sandboxed-script:strict-original"
+      },
+      "adoptedPath": "assets/blender/kasai/kasai_lod0.glb",
+      "adoptedHash": "e9bd3d7c56f5883e2608da73ae55a9c7e38e1c7b4edd2d237d3a217507b3f24f"
+    },
+    {
+      "id": "ryujin",
+      "slotId": "ryujin",
+      "kind": "model3d",
+      "role": "creature_actor",
+      "label": "Ryujin • articulated storm dragon",
+      "originMode": "strict-original",
+      "license": "original",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-sandboxed-script:strict-original"
+      },
+      "adoptedPath": "assets/blender/ryujin/ryujin_lod0.glb",
+      "adoptedHash": "73d37db50cea38c8b4480d967e08df82fb7a08995909ca3675e1597d8e521127"
+    },
+    {
+      "id": "transit",
+      "slotId": "transit",
+      "kind": "model3d",
+      "role": "environment_prop",
+      "label": "Shinmachi • vehicles, residents, couriers and cranes",
+      "originMode": "strict-original",
+      "license": "original",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-sandboxed-script:strict-original"
+      },
+      "adoptedPath": "assets/blender/transit/transit_lod0.glb",
+      "adoptedHash": "ab405acf3e2e9df7cf23e9d2e4670a2b5d8e39232f9e2744d9c079f7fdf0b20e"
+    },
+    {
+      "id": "garden",
+      "slotId": "garden",
+      "kind": "model3d",
+      "role": "environment_prop",
+      "label": "Vertical gardens • structures, utility hardware and basalt",
+      "originMode": "strict-original",
+      "license": "original",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-sandboxed-script:strict-original"
+      },
+      "adoptedPath": "assets/blender/garden/garden_lod0.glb",
+      "adoptedHash": "1dcaed98e125f640a3d60d997d9dc03c152b7c3f6f6aff5768872d30eecdf8f5"
+    },
+    {
+      "id": "hikari",
+      "slotId": "hikari",
+      "kind": "model3d",
+      "role": "environment_prop",
+      "label": "Hikari • terraced arcology and glass skywalk",
+      "originMode": "strict-original",
+      "license": "original",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-sandboxed-script:strict-original"
+      },
+      "adoptedPath": "assets/blender/hikari/hikari_lod0.glb",
+      "adoptedHash": "d07e0af26833e7c324903a77969d937ecdeff8b4846514e440743e9a7140ce96"
+    },
+    {
+      "id": "vesper",
+      "slotId": "vesper",
+      "kind": "model3d",
+      "role": "vehicle_prop",
+      "label": "Vesper",
+      "originMode": "strict-original",
+      "license": "original",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-sandboxed-script:strict-original"
+      },
+      "adoptedPath": "assets/models/vesper.glb",
+      "adoptedHash": "2d1fc3883f5c82c1557af34aa6080a69ff32d60760b7bef40fbd01af23639bdc"
+    },
+    {
+      "id": "title-backdrop",
+      "slotId": "title-backdrop",
+      "kind": "poster",
+      "label": "Shinmachi • Storm chase",
+      "originMode": "strict-original",
+      "license": "original",
+      "provenance": {
+        "source": "generated",
+        "license": "original",
+        "provider": "codex-cli",
+        "model": "codex-image"
+      },
+      "adoptedPath": "assets/title-backdrop.webp",
+      "width": 1672,
+      "height": 941,
+      "adoptedHash": "dd436b57d94b8af3b3bfcb1b3b1dae81d3374763c209a71964890950d3202634"
+    },
+    {
+      "id": "title-portrait",
+      "slotId": "title-portrait",
+      "kind": "poster",
+      "label": "Shinmachi • Storm chase (portrait)",
+      "originMode": "strict-original",
+      "license": "original",
+      "provenance": {
+        "source": "generated",
+        "license": "original",
+        "provider": "codex-cli",
+        "model": "codex-image"
+      },
+      "adoptedPath": "assets/shinmachi-portrait.webp",
+      "width": 941,
+      "height": 1672,
+      "adoptedHash": "644f6c16006e945a82c523be4209f4b9cf3dd2ef9bc121c7b4a0e701921b6b41"
+    },
+    {
+      "id": "title-square",
+      "slotId": "title-square",
+      "kind": "poster",
+      "label": "Shinmachi • Storm chase (square)",
+      "originMode": "strict-original",
+      "license": "original",
+      "provenance": {
+        "source": "generated",
+        "license": "original",
+        "provider": "codex-cli",
+        "model": "codex-image"
+      },
+      "adoptedPath": "assets/shinmachi-square.webp",
+      "width": 1254,
+      "height": 1254,
+      "adoptedHash": "095e321915811a664358121ecea56f58fc8448bf89f9211e63d1f743512d139a"
+    }
+  ]
+}

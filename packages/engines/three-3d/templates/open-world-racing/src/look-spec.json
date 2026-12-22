@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "presetId": "standard-pbr",
+  "iblPreset": "night-city",
+  "worldTheme": "urban-neon",
+  "lighting": "daylight",
+  "setting": "land",
+  "postProcess": {
+    "bloom": true,
+    "grade": "aces-clean"
+  },
+  "outlines": "none",
+  "wetReflections": "ssr-hybrid",
+  "reflectionMode": "auto",
+  "atmosphereIntent": "overcast-rain",
+  "dynamicWeather": true,
+  "backendPreference": "webgpu",
+  "strictLegacyLookLock": false,
+  "directorBrief": "Use await mountOriginalThreeGame with the bound lookSpec and one shell-owned lighting, sky, fog and IBL controller. Retain the requested lighting, surfaces and silhouette instead of warm cel grading or preset vehicle/road/city assets. Build coherent scale, physically grounded material response and motivated key/fill lighting. Use original or suitable detailed meshes for what the player sees up close. Honor real surface reflections (ssr-hybrid) with roughness-varied puddles/wetness rather than flat IBL-only fallback. Decouple lighting/weather mood (overcast-rain) from static preset defaults and support requested transitions. Spend the budget on one polished playable loop: build a clear focal point, reveal the objective through the environment, and show the same craft during movement and action rather than only on the title screen."
+}
