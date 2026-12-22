@@ -115,7 +115,7 @@ const simulation = z.object({
 }).strict();
 const step = z.object({
   hitTarget: z.boolean(), inputObserved: z.boolean(), before: PlayDigestSchema, controlBefore: PlayDigestSchema,
-  after: PlayDigestSchema, controlAfter: PlayDigestSchema, changedPixels: count,
+  after: PlayDigestSchema, controlAfter: PlayDigestSchema, changedPixels: count, baselinePixels: count, motionPixels: count,
 }).strict();
 const evidence = z.object({
   boot: z.object({
@@ -124,7 +124,8 @@ const evidence = z.object({
   feed: z.object({
     start: step, action: step, audioState: z.enum(["muted", "none", "audible", "blocked"]),
     hidden: z.boolean(), audible: z.boolean(), paused: simulation, held: simulation, resumed: simulation,
-    pauseFrame: PlayDigestSchema, heldFrame: PlayDigestSchema, disposed: z.boolean(),
+    pauseFrame: PlayDigestSchema, heldFrame: PlayDigestSchema,
+    pauseChangedPixels: count, pauseSolidPatch: z.boolean(), disposed: z.boolean(),
   }).strict().optional(),
   pageErrors: count, missingAssets: count, blockedRequests: count,
 }).strict();

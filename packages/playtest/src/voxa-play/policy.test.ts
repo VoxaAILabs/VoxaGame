@@ -1,9 +1,10 @@
+import { WEB_FLAGSHIP_TEMPLATES } from "@pressmake/protocol";
 import { expect, it } from "vitest";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { compare, type Step } from "./observe.js";
+import { compare, diffBox, type Step } from "./observe.js";
 import { protocolTimeout, renderTimeout, withDeadline } from "./mount.js";
 import { flagshipDigests, probePlan } from "./plans.js";
-import { checkCapabilities, checkPolicies, Unverifiable, type ProbeInput } from "./policy.js";
+import { checkCapabilities, checkPolicies, Unverifiable, verifyEvidence, type ProbeInput } from "./policy.js";
 
 const input: ProbeInput = {
   policy: "feed_portrait", policyVersion: "test1", challenge: "c".repeat(32), deviceProfile: "touch_portrait",
@@ -57,6 +58,107 @@ it("subtracts no-input animation and ignores subthreshold pixel noise", () => {
   expect(compare(step, { ...step, after: frame(0) }).changedPixels).toBe(144);
 });
 
+const { width, height } = checkPolicies[input.policy];
+const area = width * height;
+function raster(noise: number, changed = 0) {
+  const pixels = new Uint8Array(area * 4).fill(80 + noise);
+  for (let i = 0; i < changed; i++) pixels[i * 4] = 160;
+  const digest = sha256Hex(pixels);
+  return { viewport: { width, height }, pixels, channels: 4, digest, pngDigest: digest };
+}
+
+function evidence(baseline = 100, drift = 100, noise = 2) {
+  const before = raster(0);
+  const after = raster(0, 10000);
+  const step = { before, after, hitTarget: true, inputObserved: true };
+  const control = { ...step, before: raster(noise, baseline), after: raster(-noise, baseline) };
+  const held = raster(-noise, drift);
+  const pauseDiff = diffBox(before, held);
+  const paused = { tick: 10, score: 1, dtMs: 16 };
+  return {
+    boot: { viewport: before.viewport, reported: before.viewport, frameDigest: before.digest, nonBlank: true },
+    pageErrors: 0, missingAssets: 0, blockedRequests: 0,
+    feed: {
+      start: compare(step, control), action: compare(step, control),
+      audioState: "muted" as const, audible: false, hidden: true, disposed: true,
+      paused, held: { ...paused }, resumed: { ...paused, tick: 14 },
+      pauseFrame: before.digest, heldFrame: held.digest,
+      pauseChangedPixels: pauseDiff?.count ?? 0, pauseSolidPatch: pauseDiff?.solidPatch ?? false,
+    },
+  };
+}
+
+it("ignores low-bit RGB noise and sparse raster jitter while retaining raw frame digests", () => {
+  for (const noise of [2, 4]) {
+    const sample = evidence(0, 0, noise);
+    expect(sample.feed.action.before).not.toBe(sample.feed.action.controlBefore);
+    expect(sample.feed.action.baselinePixels).toBe(0);
+    expect(sample.feed.pauseFrame).not.toBe(sample.feed.heldFrame);
+    expect(sample.feed.pauseChangedPixels).toBe(0);
+    verifyEvidence(input, sample);
+  }
+  const sample = evidence(Math.ceil(area / 200) - 1, Math.ceil(area / 400) - 1);
+  expect(sample.feed.action.baselinePixels).toBe(1645);
+  expect(sample.feed.pauseChangedPixels).toBe(822);
+  verifyEvidence(input, sample);
+  expect(diffBox(raster(0), raster(5))?.count).toBe(area);
+});
+
+it("rejects a mismatched control, visible pause drift and independent tick or score changes", () => {
+  expect(() => verifyEvidence(input, evidence(Math.ceil(area / 200)))).toThrow("UNMATCHED_CONTROL");
+  for (const drift of [Math.ceil(area / 400), Math.ceil(area * 0.02)]) {
+    expect(() => verifyEvidence(input, evidence(0, drift))).toThrow("PAUSE_DRIFT");
+  }
+  for (const field of ["tick", "score"] as const) {
+    const sample = evidence();
+    sample.feed.held[field]++;
+    expect(() => verifyEvidence(input, sample)).toThrow("PAUSE_DRIFT");
+  }
+});
+
+it("rejects a solid HUD change even below the sparse jitter budget", () => {
+  const before = raster(0);
+  const held = raster(0);
+  for (let y = 7; y < 27; y++) {
+    const offset = 4 * (y * width + 13);
+    held.pixels.fill(220, offset, offset + 4 * 20);
+  }
+  held.digest = sha256Hex(held.pixels);
+  const diff = diffBox(before, held)!;
+  expect(diff).toMatchObject({ count: 400, solidPatch: true });
+  const sample = evidence();
+  sample.feed.pauseChangedPixels = diff.count;
+  sample.feed.pauseSolidPatch = diff.solidPatch;
+  sample.feed.heldFrame = held.digest;
+  expect(() => verifyEvidence(input, sample)).toThrow("PAUSE_DRIFT");
+});
+
+it("rejects a no-op, an auto-playing movie and motion within the measured baseline", () => {
+  const sample = evidence();
+  const movie = { before: raster(0), after: raster(0, 5000), hitTarget: true, inputObserved: true };
+  sample.feed.action = compare(movie, { ...movie, after: raster(2, 5000) });
+  expect(sample.feed.action.motionPixels).toBe(5000);
+  expect(() => verifyEvidence(input, sample)).toThrow("NO_INPUT_DELTA");
+  sample.feed.action = compare({ ...movie, after: raster(2) }, movie);
+  expect(() => verifyEvidence(input, sample)).toThrow("NO_INPUT_DELTA");
+  sample.feed.action = { ...sample.feed.start, changedPixels: 199 };
+  expect(() => verifyEvidence(input, sample)).toThrow("NO_INPUT_DELTA");
+});
+
+it("keeps resource, boot, input, audio, resume and teardown failures strict", () => {
+  const sample = evidence();
+  for (const field of ["pageErrors", "missingAssets", "blockedRequests"]) {
+    expect(() => verifyEvidence(input, { ...sample, [field]: 1 })).toThrow("PAGE_OR_RESOURCE_ERROR");
+  }
+  expect(() => verifyEvidence(input, { ...sample, boot: { ...sample.boot, nonBlank: false } })).toThrow("BLANK_FRAME");
+  const check = (patch: Partial<typeof sample.feed>) => () =>
+    verifyEvidence(input, { ...sample, feed: { ...sample.feed, ...patch } });
+  expect(check({ action: { ...sample.feed.action, inputObserved: false } })).toThrow("BLOCKED_INPUT");
+  expect(check({ audible: true })).toThrow("AUDIO_LEAK");
+  expect(check({ resumed: sample.feed.paused })).toThrow("RESUME_DRIFT");
+  expect(check({ disposed: false })).toThrow("TEARDOWN_FAILED");
+});
+
 it("uses an independent deadline even when the game stops answering", async () => {
   const stalled = new Promise<never>(() => {});
   await expect(withDeadline(stalled, 5, "TIMEOUT_HELLO")).rejects.toBeInstanceOf(Unverifiable);
@@ -95,17 +197,8 @@ it("keeps the original lifecycle declaration while allowing software rendering w
   expect(software.declarations.lifecycle.timeoutMs).toBe(5000);
 });
 
-it("tracks the eight active official flagships and binds legacy Linux seals to reviewed plans only for the exact digest and policy", () => {
-  expect(Object.keys(flagshipDigests).sort()).toEqual([
-    "atelier-chronometer",
-    "brasswind-skyport",
-    "breakwater-ops",
-    "gate-rush",
-    "open-world-racing",
-    "pixel-dash",
-    "reedlight-post",
-    "runespire-vale",
-  ]);
+it("tracks the active official flagships and binds legacy Linux seals to reviewed plans only for the exact digest and policy", () => {
+  expect(Object.keys(flagshipDigests).sort()).toEqual([...WEB_FLAGSHIP_TEMPLATES].sort());
   const plan = (artifactDigest: string, policyVersion = "v1") => probePlan({ ...input, artifactDigest, policyVersion });
   for (const [id, legacy] of [
     ["breakwater-ops", "667c9031b9e09facdeaf1719e07c8b8f09f5d3fb4395819c9d2c3d50abbf6ee2"],
@@ -117,6 +210,11 @@ it("tracks the eight active official flagships and binds legacy Linux seals to r
     expect(plan(legacy)).toEqual(plan(flagshipDigests[id]));
     expect(plan(legacy)).not.toEqual(plan("f" + legacy.slice(1)));
     expect(plan(legacy, "other")).toEqual(plan("f" + legacy.slice(1)));
+  }
+
+  for (const digest of Object.values(flagshipDigests)) {
+    expect(plan(digest)).not.toEqual(plan("0".repeat(64)));
+    expect(plan(digest, "other")).toEqual(plan("0".repeat(64)));
   }
 
   // Retired toy-warehouse-night-race historical seals remain verifiable for custody rechecks.

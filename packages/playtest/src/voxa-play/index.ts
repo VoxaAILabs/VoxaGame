@@ -79,6 +79,7 @@ async function lifecycle(page: Page, game: Mount, input: ProbeInput, audio: Awai
   const held = await snapshot();
   const heldCapture = await capture(page, child, input);
   const heldFrame = heldCapture.digest;
+  const pauseDiff = diffBox(initial, heldCapture);
   if (diagnostics) await record("pause+hidden", held, heldCapture);
   await game.receive("RESUMED", await game.send("RESUME", {}));
   await page.clock.runFor(64);
@@ -99,6 +100,7 @@ async function lifecycle(page: Page, game: Mount, input: ProbeInput, audio: Awai
   return {
     audioState: state.payload.state, hidden, audible: silence.audible || final.audible,
     paused, held, resumed, pauseFrame, heldFrame,
+    pauseChangedPixels: pauseDiff?.count ?? 0, pauseSolidPatch: pauseDiff?.solidPatch ?? false,
     disposed: final.disposed && stopped?.tick === later?.tick && stopped?.score === later?.score,
   };
 }

@@ -91,7 +91,9 @@ export interface InputEvidence {
   controlBefore: string;
   after: string;
   controlAfter: string;
+  baselinePixels: number;
   changedPixels: number;
+  motionPixels: number;
 }
 
 export interface Simulation {
@@ -111,6 +113,8 @@ export interface FeedEvidence {
   resumed: Simulation;
   pauseFrame: string;
   heldFrame: string;
+  pauseChangedPixels: number;
+  pauseSolidPatch: boolean;
   disposed: boolean;
 }
 
@@ -134,16 +138,27 @@ export function verifyEvidence(input: ProbeInput, evidence: ProbeEvidence) {
     "PAGE_OR_RESOURCE_ERROR");
   if (profile.purpose === "boot") return;
   requireProbe(feed, "MISSING_FEED_PROBES");
+  const area = profile.width * profile.height;
+  const validCount = (n: number) => Number.isSafeInteger(n) && n >= 0 && n <= area;
   for (const step of [feed.start, feed.action]) {
     requireProbe(step.hitTarget && step.inputObserved, "BLOCKED_INPUT");
-    if (step.before !== step.controlBefore) throw new Unverifiable("UNMATCHED_CONTROL");
-    requireProbe(step.after !== step.controlAfter && step.before !== step.after && step.changedPixels >= 16,
+    const baseline = step.baselinePixels;
+    if (!validCount(baseline) || baseline * 200 >= area || (step.before === step.controlBefore && baseline !== 0)) {
+      throw new Unverifiable("UNMATCHED_CONTROL");
+    }
+    // Both the paired delta and the treatment's own motion must clear the
+    // measured noise floor. A movie can move without responding to input.
+    const minimum = Math.max(baseline + 16, baseline * 2);
+    requireProbe(step.after !== step.controlAfter && step.before !== step.after
+      && validCount(step.changedPixels) && step.changedPixels >= minimum
+      && validCount(step.motionPixels) && step.motionPixels >= minimum,
       "NO_INPUT_DELTA");
   }
   requireProbe(feed.hidden && !feed.audible && (feed.audioState === "muted"
     || (feed.audioState === "none" && !input.declarations.audio.required)), "AUDIO_LEAK");
   requireProbe(feed.paused.tick === feed.held.tick && feed.paused.score === feed.held.score
-    && feed.pauseFrame === feed.heldFrame, "PAUSE_DRIFT");
+    && feed.pauseSolidPatch === false && validCount(feed.pauseChangedPixels) && feed.pauseChangedPixels * 400 < area
+    && (feed.pauseFrame !== feed.heldFrame || feed.pauseChangedPixels === 0), "PAUSE_DRIFT");
   // Run exactly 64 ms after resuming. Allow up to 240 Hz plus one display frame.
   const ticks = feed.resumed.tick - feed.held.tick;
   requireProbe(ticks > 0 && ticks <= 17 && (feed.resumed.dtMs === null || feed.resumed.dtMs <= 64),

@@ -41,12 +41,13 @@ function feed(): FeedEvidence {
   const audio = lifecycleTrace(manifest).find(event => event.type === "AUDIO_STATE")!;
   const step = {
     hitTarget: true, inputObserved: true, before: "a".repeat(64), controlBefore: "a".repeat(64),
-    after: "b".repeat(64), controlAfter: "c".repeat(64), changedPixels: 500,
+    after: "b".repeat(64), controlAfter: "c".repeat(64), changedPixels: 500, baselinePixels: 0, motionPixels: 500,
   };
   return {
     start: { ...step }, action: { ...step }, audioState: audio.payload.state, hidden: true, audible: false,
     paused: { tick: 50, score: 2, dtMs: 16 }, held: { tick: 50, score: 2, dtMs: 16 },
     resumed: { tick: 54, score: 3, dtMs: 16 }, pauseFrame: "d".repeat(64), heldFrame: "d".repeat(64),
+    pauseChangedPixels: 0, pauseSolidPatch: false,
     disposed: true,
   };
 }
@@ -209,6 +210,11 @@ it("refuses missing frames, blocked touch, hidden audio and fabricated activity 
     r => { r.evidence.boot.reported.width = 980; },
     r => { r.evidence.boot.viewport.width = 980; },
     r => { r.evidence.feed!.held.score = 10; },
+    r => { r.evidence.feed!.pauseChangedPixels = 823; r.evidence.feed!.heldFrame = "e".repeat(64); },
+    r => { r.evidence.feed!.pauseSolidPatch = true; },
+    r => { r.evidence.feed!.action.motionPixels = 0; },
+    r => { r.evidence.feed!.action.changedPixels = 1; },
+    r => { r.evidence.blockedRequests = 1; },
     r => { r.evidence.feed!.resumed.dtMs = 1056; },
     r => { r.evidence.feed!.disposed = false; },
     r => { r.evidence.missingAssets = 1; },
@@ -216,6 +222,12 @@ it("refuses missing frames, blocked touch, hidden audio and fabricated activity 
   ];
   for (const change of changes) expect(await runCheck(request, harness(change))).toMatchObject({ result: "failed" });
   await expect(runCheck(request, harness(r => { r.evidence.boot.frameDigest = ""; }))).rejects.toThrow();
+  await expect(runCheck(request, harness(r => { Reflect.deleteProperty(r.evidence.feed!, "pauseChangedPixels"); })))
+    .rejects.toThrow();
+  await expect(runCheck(request, harness(r => {
+    r.evidence.feed!.action.controlBefore = "f".repeat(64);
+    r.evidence.feed!.action.baselinePixels = 1646;
+  }))).resolves.toEqual({ result: "unverifiable", reason: "UNMATCHED_CONTROL" });
   const landscape = failureFixtures.landscapeTrap.manifest;
   const options = harness();
   options.input.manifest = landscape;
