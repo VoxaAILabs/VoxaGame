@@ -610,9 +610,16 @@ export function createHomeRecentsController(options: HomeRecentsControllerOption
   }
 
   function invalidateProjectCover(workspaceDir: string, projectId?: string): void {
+    const matchesKey = (key: string) =>
+      projectId ? key === `${workspaceDir}::${projectId}` : key.startsWith(`${workspaceDir}::`);
     for (const key of homeCoverCache.keys()) {
-      if (projectId ? key === `${workspaceDir}::${projectId}` : key.startsWith(`${workspaceDir}::`)) {
+      if (matchesKey(key)) {
         homeCoverCache.delete(key);
+      }
+    }
+    for (const key of lastOrdinaryCoverByKey.keys()) {
+      if (matchesKey(key)) {
+        lastOrdinaryCoverByKey.delete(key);
       }
     }
     backfillGen += 1;

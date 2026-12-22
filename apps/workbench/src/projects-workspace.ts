@@ -2690,6 +2690,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       context.turns.resetComposerAttachments();
       if (!projectState.projectSwitching) void context.skills.refreshProjectSkills(snap);
     } else if (revisionChanged || syncChanged) {
+      if (snap) invalidateHomeCover(snap.workspaceDir, snap.project.projectId);
       if (revisionChanged) context.assets.invalidateImageCandidates();
       context.revisions.resetWorkspaceCode({ keepDirtyDrafts: true });
       context.assets.resetWorkspaceMedia();
@@ -5213,8 +5214,21 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     welcomeOriginal.refreshRecoveryView();
   }
 
+  function invalidateHomeCover(workspaceDir: string, projectId?: string): void {
+    projectState.managedProjects = projectState.managedProjects.map((proj) => {
+      if (proj.workspaceDir !== workspaceDir) return proj;
+      if (projectId && proj.projectId !== projectId) return proj;
+      return proj.coverDataUrl === null ? proj : { ...proj, coverDataUrl: null };
+    });
+    homeRecents.invalidateProjectCover(workspaceDir, projectId);
+  }
+
   function enterHomeSurface(): void {
     if (dom.welcomeOverlay) dom.welcomeOverlay.scrollTop = 0;
+    const activeSnap = projectState.snapshot;
+    if (activeSnap) {
+      invalidateHomeCover(activeSnap.workspaceDir, activeSnap.project.projectId);
+    }
     renderWelcomeRemixGalleryView();
     welcomeOriginal.refreshRecoveryView();
     syncWelcomeHeroIdeaPlaceholder();
@@ -5232,7 +5246,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     closeWelcome,
     enterHomeSurface,
     onHomeSurfaceChange: (surface: WorkbenchSurface) => homeRecents.onSurfaceChange(surface),
-    invalidateHomeCover: (workspaceDir: string, projectId?: string) => homeRecents.invalidateProjectCover(workspaceDir, projectId),
+    invalidateHomeCover,
     closeNewProjectModal,
     refreshNewProjectModalLocale,
     handleWelcomeOriginalEnhanceDelta: (requestId: string, delta: string, totalChars: number) =>

@@ -19,6 +19,8 @@ export interface LedgerQuickStats {
   previewRev: number | null;
   revisionCount: number;
   updatedAt?: string;
+  previewArtifactDigestHex?: string;
+  previewSourceRev?: string;
 }
 
 export interface CachedCoverEntry {
