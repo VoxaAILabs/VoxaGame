@@ -148,6 +148,7 @@ interface Row {
   proof_signature: string;
   grant_claims: string | null;
   grant_signature: string;
+  last_seq?: number | null;
 }
 
 export interface Candidate {
@@ -157,6 +158,7 @@ export interface Candidate {
   title: string;
   projectIdentity: string;
   coverBytes: number;
+  lastSeq: number;
 }
 
 // declarations_json holds the complete detached public PlayManifest. Hash
@@ -210,7 +212,7 @@ async function candidate(ctx: Catalog, row: Row): Promise<Candidate | null> {
   if (row.device_profile === "desktop_pointer" && !raw.inputCapabilities.some(group =>
     group.devices.every(device => ["keyboard", "pointer", "relative_pointer"].includes(device)))) return null;
   return { authorId: row.author_id, manifest, profile: profile.data, title: row.title, projectIdentity: projectId ?? raw.releaseId,
-    coverBytes: row.cover_bytes };
+    coverBytes: row.cover_bytes, lastSeq: typeof row.last_seq === "number" && row.last_seq > 0 ? row.last_seq : 0 };
 }
 
 export const FILE_GRAPH = `r.file_count=json_array_length(f.declarations_json,'$.files')
@@ -271,7 +273,11 @@ export async function eligible(
       json_object('checkId',c.check_id,'buildId',c.build_id,'artifactDigest',c.artifact_digest,
         'purpose',c.purpose,'deviceProfile',c.device_profile,'policyVersion',c.policy_version,
         'checkerId',c.checker_id,'authority',c.authority,'challengeDigest',c.challenge_digest,
-        'receiptDigest',c.receipt_digest,'checkedAt',c.checked_at,'expiresAt',c.expires_at,'result',c.result) AS receipt
+        'receiptDigest',c.receipt_digest,'checkedAt',c.checked_at,'expiresAt',c.expires_at,'result',c.result) AS receipt,
+      CASE WHEN ?8=1 AND ?7 IS NOT NULL THEN (
+        SELECT v.last_seq FROM play_sessions v WHERE v.session_hash=?7
+          AND v.project_identity=COALESCE(p.project_id,r.release_id) AND v.expires_at>?1
+      ) END AS last_seq
     ${FROM_ELIGIBLE}
       AND f.release_id IN (SELECT value FROM json_each(?6))
       AND (?8=1 OR NOT EXISTS (SELECT 1 FROM play_sessions v WHERE v.session_hash=?7

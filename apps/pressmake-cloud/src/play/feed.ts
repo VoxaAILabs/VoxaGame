@@ -124,7 +124,7 @@ export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult 
           const item = candidates.get(candidateKey(releaseId, deviceProfile));
           if (!item || projects.has(item.projectIdentity) || !supports(item, deviceProfile, query)
             || !await intact(ctx, item)) return null;
-          const { manifest, profile, projectIdentity, title } = item;
+          const { manifest, profile, projectIdentity, title, lastSeq } = item;
           const presentation = { candidateId: candidatePrefix + (pos + index), releaseId, projectIdentity };
           const ticket = await issueTicket(ctx.config.hashPepper, viewer.sessionHash, batchId, presentation,
             deviceProfile, profile.manifestDigest, ctx.now().getTime(), v2, useIncludeSeen);
@@ -132,6 +132,7 @@ export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult 
             ...presentation, ...(v2 ? {kind: "signed_autoplay" as const} : {}), ticket, title, deviceProfile, manifestDigest: profile.manifestDigest,
             entry: manifest.entry, artifactDigest: manifest.artifactDigest, remix: manifest.remix,
             poster: manifest.splash.poster.extension,
+            ...(useIncludeSeen && lastSeq > 0 ? { seqFloor: lastSeq } : {}),
           };
         }));
         for (const card of checked) {

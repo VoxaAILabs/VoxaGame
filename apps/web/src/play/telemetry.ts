@@ -393,8 +393,17 @@ export class PlayTelemetryTracker {
   }
 
   private ensureRecord(card: PlayFeedCard, batchId: string | null = this.currentBatchId): CandidateRecord {
+    const serverFloor = card.seqFloor ?? 0;
+    if (serverFloor > (this.lastSeqByProject.get(card.projectIdentity) ?? 0)) {
+      this.lastSeqByProject.set(card.projectIdentity, serverFloor);
+    }
     const existing = this.records.get(card.candidateId);
-    if (existing) return existing;
+    if (existing) {
+      if (serverFloor > existing.lastEmittedSeq) {
+        existing.lastEmittedSeq = serverFloor;
+      }
+      return existing;
+    }
     const created: CandidateRecord = {
       batchId,
       candidateId: card.candidateId,

@@ -670,23 +670,26 @@ it("counts a first valid play on pass 2 when monotonic seq advances, and never d
   const parsePage = async (res: Response) =>
     PlayFeedPageSchema.parse((await res.json() as { data: unknown }).data);
 
-  // Pass 1: impression only (seq=1, activeMs=0 -> 0 views).
+  // Pass 1: impression only (seq=1, activeMs=0 -> 0 views); unseen card omits seqFloor.
   const pass1 = await parsePage(await fetchDesktop());
+  expect(pass1.cards[0]).not.toHaveProperty("seqFloor");
   h.clock.advanceSeconds(2);
   expect(await (await post(pass1, [sample(pass1, { seq: 1, activeMs: 0 })], "seqpromo")).json())
     .toMatchObject({ data: { accepted: 1, views: 0 } });
   expect(h.db.sqlite.prepare("SELECT view_count FROM releases WHERE release_id=?").get(g1.id)).toEqual({ view_count: 0 });
 
-  // Pass 2 (recycled): user actually plays 5s with monotonic seq=2 -> counts legitimate first view!
+  // Pass 2 (recycled): server advertises seqFloor=1 so even a fresh tab with empty storage emits seq=2!
   const pass2 = await parsePage(await fetchDesktop("&includeSeen=1"));
+  expect(pass2.cards[0]!.seqFloor).toBe(1);
   h.clock.advanceSeconds(6);
   expect(await (await post(pass2, [sample(pass2, { seq: 2, activeMs: 5000 })], "seqpromo")).json())
     .toMatchObject({ data: { accepted: 1, views: 1 } });
   expect(h.db.sqlite.prepare("SELECT view_count FROM releases WHERE release_id=?").get(g1.id)).toEqual({ view_count: 1 });
   expect(h.db.sqlite.prepare("SELECT count(*) AS n FROM release_view_dedupe").get()).toEqual({ n: 1 });
 
-  // Pass 3 (recycled again): user plays 6s with seq=3 -> accepted, 0 extra views!
+  // Pass 3 (recycled again): server advertises seqFloor=2; user plays 6s with seq=3 -> accepted, 0 extra views!
   const pass3 = await parsePage(await fetchDesktop("&includeSeen=1"));
+  expect(pass3.cards[0]!.seqFloor).toBe(2);
   h.clock.advanceSeconds(7);
   expect(await (await post(pass3, [sample(pass3, { seq: 3, activeMs: 6000 })], "seqpromo")).json())
     .toMatchObject({ data: { accepted: 1, views: 0 } });

@@ -586,20 +586,40 @@ export class PlayFeedController {
     if (this.mode === "play" && source !== "external_rail" && source !== "programmatic") {
       return false;
     }
+    const startProfileEpoch = this.profileEpoch;
+    const startNavEpoch = this.navigationEpoch;
+    const startGeneration = this.generation;
+    const startMode = this.mode;
+    const startProject = this.cards[this.currentIndex]?.projectIdentity ?? null;
+    const isStaleAdvance = () =>
+      this.destroyed ||
+      this.profileEpoch !== startProfileEpoch ||
+      this.navigationEpoch !== startNavEpoch ||
+      this.generation !== startGeneration ||
+      this.cards[this.currentIndex]?.projectIdentity !== startProject ||
+      (startMode !== "play" && this.mode === "play");
+
     if (this.currentIndex >= this.cards.length - 1) {
       if (this.pendingNextPagePromise) {
         await this.pendingNextPagePromise;
       } else if (this.hasMore && !this.loadingNextPage) {
         await this.fetchNextPage();
       }
-      if (this.destroyed) return false;
+      if (isStaleAdvance()) return false;
       if (this.currentIndex >= this.cards.length - 1) {
         if (!this.hasMore && !this.loadingNextPage && this.canRecycle && this.cards.length > 0) {
-          return this.fetchRecycledPass(source);
+          return this.fetchRecycledPass(source, {
+            startProfileEpoch,
+            startNavEpoch,
+            startGeneration,
+            startMode,
+            startProject,
+          });
         }
         return false;
       }
     }
+    if (isStaleAdvance()) return false;
     return this.goToIndex(this.currentIndex + 1, source);
   }
 
@@ -1790,13 +1810,23 @@ export class PlayFeedController {
     return this.activeMountHandle.send(envelope);
   }
 
-  private async fetchRecycledPass(source: PlaySwipeSource): Promise<boolean> {
+  private async fetchRecycledPass(
+    source: PlaySwipeSource,
+    guard?: {
+      readonly startProfileEpoch: number;
+      readonly startNavEpoch: number;
+      readonly startGeneration: number;
+      readonly startMode: PlayInteractionMode;
+      readonly startProject: string | null;
+    },
+  ): Promise<boolean> {
     if (this.destroyed || this.loadingNextPage || !this.canRecycle) return false;
-    const epoch = this.profileEpoch;
-    const startNavEpoch = this.navigationEpoch;
-    const startGeneration = this.generation;
-    const startMode = this.mode;
-    const currentProject = this.cards[this.currentIndex]?.projectIdentity ?? null;
+    const epoch = guard?.startProfileEpoch ?? this.profileEpoch;
+    const startNavEpoch = guard?.startNavEpoch ?? this.navigationEpoch;
+    const startGeneration = guard?.startGeneration ?? this.generation;
+    const startMode = guard?.startMode ?? this.mode;
+    const currentProject =
+      guard !== undefined ? guard.startProject : (this.cards[this.currentIndex]?.projectIdentity ?? null);
     const isStaleRecycle = () =>
       this.destroyed ||
       epoch !== this.profileEpoch ||
@@ -1804,6 +1834,8 @@ export class PlayFeedController {
       startGeneration !== this.generation ||
       this.cards[this.currentIndex]?.projectIdentity !== currentProject ||
       (startMode !== "play" && this.mode === "play");
+
+    if (isStaleRecycle()) return false;
 
     this.loadingNextPage = true;
     this.emit();

@@ -961,4 +961,105 @@ describe("DOM virtualization, external control rail separation, and openPlay rou
     expect(hangController.getState().activeCard?.projectIdentity).toBe("proj_1");
     hangController.destroy();
   });
+
+  it("aborts swipeNext when user enters Play during a delayed ordinary empty tail fetch, and honors server seqFloor in a fresh tab with empty storage", async () => {
+    const clock = new FakePlayClock();
+
+    // 1. Delayed ordinary empty tail page + click Play during wait (for BOTH gesture and external_rail!).
+    const tailCursor = await makeSignedCursor("tail8", 8);
+    const cards8 = Array.from({ length: 8 }, (_, i) => makeFixtureCard(i));
+    for (const source of ["gesture", "external_rail"] as const) {
+      let resolveTail: ((page: { batchId: string; catalogRevision: number; nextCursor: null; cards: never[] }) => void) | null = null;
+      const tailClient = new FakePlayFeedClient({
+        pages: [],
+        onFetchFeed: (params) => {
+          if (params.includeSeen) {
+            return {
+              batchId: "batch_tail_recycle",
+              catalogRevision: 1,
+              nextCursor: null,
+              cards: cards8.map((c, idx) => ({ ...c, candidateId: `cand_tr_${idx}` })),
+            };
+          }
+          if (params.cursor === tailCursor) {
+            return new Promise((resolve) => {
+              resolveTail = resolve;
+            });
+          }
+          return {
+            batchId: "batch_tail8",
+            catalogRevision: 1,
+            nextCursor: tailCursor,
+            cards: cards8,
+          };
+        },
+      });
+      const tailMounts = new FakePlayMountFactory(clock, { autoHandshake: true, autoReveal: true });
+      const tailController = new PlayFeedController({
+        client: tailClient,
+        mountFactory: tailMounts,
+        clock,
+        initialNetworkHealth: { hidden: true },
+        storage: createMemoryStorageAdapter(),
+      });
+      await tailController.start();
+      await flushMicrotasks(8);
+      for (let i = 0; i < 7; i += 1) {
+        await tailController.swipeNext("external_rail");
+      }
+      tailController.updateNetworkHealth({ hidden: false });
+      expect(tailController.getState().activeCard?.projectIdentity).toBe("proj_7");
+
+      // Trigger swipeNext on card #8 -> awaits delayed ordinary empty tail page; user clicks Play during wait!
+      const pendingAdvance = tailController.swipeNext(source);
+      await flushMicrotasks(4);
+      expect(resolveTail).not.toBeNull();
+      expect(tailController.enterPlay()).toBe(true);
+      expect(tailController.getState().mode).toBe("play");
+      expect(tailController.getState().phase).toBe("playing");
+
+      resolveTail!({ batchId: "batch_tail8", catalogRevision: 1, nextCursor: null, cards: [] });
+      expect(await pendingAdvance).toBe(false);
+      await flushMicrotasks(8);
+      expect(tailController.getState().activeCard?.projectIdentity).toBe("proj_7");
+      expect(tailController.getState().mode).toBe("play");
+      expect(tailController.getState().phase).toBe("playing");
+      expect(tailClient.fetchFeedCalls.some((c) => c.includeSeen)).toBe(false);
+      tailController.destroy();
+    }
+
+    // 2. Fresh tab with empty storage + same cookie: server seqFloor advances emitted seq above prior impression!
+    const freshTabClient = new FakePlayFeedClient({
+      pages: [],
+      onFetchFeed: (params) => {
+        if (!params.includeSeen) {
+          return { batchId: "batch_fresh_empty", catalogRevision: 1, nextCursor: null, cards: [] };
+        }
+        return {
+          batchId: "batch_fresh_recycled",
+          catalogRevision: 1,
+          nextCursor: null,
+          cards: [makeFixtureCard(0, { seqFloor: 1 }), makeFixtureCard(1, { seqFloor: 1 })],
+        };
+      },
+    });
+    const freshTabMounts = new FakePlayMountFactory(clock, { autoHandshake: true, autoReveal: true });
+    const freshTabController = new PlayFeedController({
+      client: freshTabClient,
+      mountFactory: freshTabMounts,
+      clock,
+      storage: createMemoryStorageAdapter(),
+      sessionId: "same_cookie_session",
+    });
+    await freshTabController.start();
+    await flushMicrotasks(8);
+    freshTabController.enterPlay();
+    await clock.advanceAndFlush(5_000);
+    await freshTabController.flushTelemetry();
+
+    const freshObs = freshTabClient.postedObservations.flatMap((b) => b.observations);
+    expect(freshObs).toHaveLength(1);
+    expect(freshObs[0]).toMatchObject({ projectIdentity: "proj_0", seq: 2, activeMs: 5_000, seen: true });
+    freshTabController.destroy();
+  });
 });

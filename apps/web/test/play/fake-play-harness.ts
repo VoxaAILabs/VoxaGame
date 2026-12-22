@@ -164,6 +164,7 @@ export function makeFixtureCard(
     deviceProfile: overrides.deviceProfile ?? "touch_portrait",
     poster: overrides.poster ?? starter.splash.poster.extension,
     remix: overrides.remix ?? { allowed: true, editableSnapshot: true },
+    ...(overrides.seqFloor !== undefined ? { seqFloor: overrides.seqFloor } : {}),
   };
 }
 
