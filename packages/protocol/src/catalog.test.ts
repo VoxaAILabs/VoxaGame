@@ -24,6 +24,7 @@ describe("Layer 3 — Unified Archetype Catalog & One-Sentence Prompt Router", (
       "brasswind-skyport",
       "atelier-chronometer",
       "breakwater-ops",
+      "open-world-racing",
       "lantern-hopper",
       "puzzle-room-3d",
       "forward-plus-3d",
@@ -46,10 +47,11 @@ describe("Layer 3 — Unified Archetype Catalog & One-Sentence Prompt Router", (
     expect(findStudioTemplate("alpine-drift")).toMatchObject({ name: "Alpine Drift", nameZh: "极雪御行" });
     expect(findStudioTemplate("toy-warehouse-night-race")).toBeUndefined();
     expect(findStudioTemplate("unbound-nightline")).toMatchObject({ name: "Unbound Nightline", nameZh: "午夜赛线" });
-    expect(findStudioTemplate("runespire-vale")).toMatchObject({ name: "Runespire Vale", nameZh: "圣符峡谷", defaultSceneId: "runespire-vale" });
+    expect(findStudioTemplate("runespire-vale")).toMatchObject({ name: "Aegis of Glory", nameZh: "圣符峡谷", defaultSceneId: "runespire-vale" });
     expect(findStudioTemplate("brasswind-skyport")).toMatchObject({ name: "Brasswind Skyport", nameZh: "铜风浮港", defaultSceneId: "main" });
     expect(findStudioTemplate("atelier-chronometer")).toMatchObject({ name: "Atelier Chronometer", nameZh: "星晷工坊", defaultSceneId: "main" });
     expect(findStudioTemplate("breakwater-ops")).toMatchObject({ name: "Operation Breakwater", nameZh: "断潮行动", defaultSceneId: "main" });
+    expect(findStudioTemplate("open-world-racing")).toMatchObject({ name: "Open-World Racing", nameZh: "开放世界赛车", defaultSceneId: "main" });
     expect(findStudioTemplate("pixel-dash")).toMatchObject({ name: "Pixel Dash", nameZh: "像素跃迁" });
     expect(findStudioTemplate("gate-rush")).toMatchObject({ name: "Gatefront Legion", nameZh: "星门战团" });
   });
@@ -88,7 +90,7 @@ describe("Layer 3 — Unified Archetype Catalog & One-Sentence Prompt Router", (
     expect(mobaZh.skeletonId).toBe("runespire-vale");
     expect(mobaZh.archetypeId).toBe("moba-arena-3d");
 
-    const mobaEn = routePromptToArchetype("Build a 3D 5v5 MOBA battle arena in Runespire Vale");
+    const mobaEn = routePromptToArchetype("Build a 3D 5v5 MOBA battle arena in Aegis of Glory");
     expect(mobaEn.engineId).toBe("three-3d");
     expect(mobaEn.skeletonId).toBe("runespire-vale");
     expect(mobaEn.archetypeId).toBe("moba-arena-3d");
@@ -154,11 +156,13 @@ it("starts originals in their chosen medium and respects intentional named remix
   expect(resolvePromptStart("请使用《极雪御行》模板改成夜景").skeletonId).toBe("alpine-drift");
   expect(resolvePromptStart("Remix Alpine Drift into a night race").skeletonId).toBe("alpine-drift");
   expect(resolvePromptStart("请使用《圣符峡谷》模板改成熔岩主题").skeletonId).toBe("runespire-vale");
-  expect(resolvePromptStart("Remix Runespire Vale with a frost champion").skeletonId).toBe("runespire-vale");
+  expect(resolvePromptStart("Remix Aegis of Glory with a frost champion").skeletonId).toBe("runespire-vale");
   expect(resolvePromptStart("请使用《铜风浮港》模板改成极光暮色").skeletonId).toBe("brasswind-skyport");
   expect(resolvePromptStart("Remix Atelier Chronometer into a moonphase vault").skeletonId).toBe("atelier-chronometer");
   expect(resolvePromptStart("请使用《断潮行动》模板改成雪夜油田突袭").skeletonId).toBe("breakwater-ops");
   expect(resolvePromptStart("Remix Operation Breakwater into a dawn shipyard raid").skeletonId).toBe("breakwater-ops");
+  expect(resolvePromptStart("请使用《开放世界赛车》模板改成海岸隧道夜景").skeletonId).toBe("open-world-racing");
+  expect(resolvePromptStart("Remix Open-World Racing into a coastal tunnel night tour").skeletonId).toBe("open-world-racing");
   expect(resolvePromptStart("a 3D pottery game", "godot-4").engineId).toBe("godot-4");
 });
 
@@ -346,10 +350,16 @@ describe("Unified 2D/3D engine routing — natural 3D genres/IPs vs explicit & c
   });
 });
 
-it("exposes six distinct web flagships with a real Breakwater catalog entry", () => {
-  expect(new Set(WEB_FLAGSHIP_TEMPLATES).size).toBe(6);
+it("exposes eight distinct web flagships with Breakwater, Aegis of Glory, and Open-World Racing entries", () => {
+  expect(new Set(WEB_FLAGSHIP_TEMPLATES).size).toBe(8);
   for (const id of WEB_FLAGSHIP_TEMPLATES) expect(findStudioTemplate(id)?.skeletonId).toBe(id);
   expect(findStudioTemplate("breakwater-ops")).toMatchObject({
     aspect: "16:9", engineId: "three-3d", coverImage: "./media/tpl-breakwater-ops.webp",
+  });
+  expect(findStudioTemplate("runespire-vale")).toMatchObject({
+    name: "Aegis of Glory", aspect: "16:9", engineId: "three-3d", coverImage: "./media/tpl-runespire-vale.webp",
+  });
+  expect(findStudioTemplate("open-world-racing")).toMatchObject({
+    name: "Open-World Racing", aspect: "16:9", engineId: "three-3d", coverImage: "./media/tpl-open-world-racing.webp",
   });
 });

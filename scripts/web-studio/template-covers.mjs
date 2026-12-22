@@ -10,15 +10,23 @@ const shell = (await read("apps/pressmake-cloud/src/web/shell.ts")).toString();
 const catalog = (await read("apps/web/src/create/templates.ts")).toString();
 const entries = [
   "breakwater-ops",
+  "open-world-racing",
+  "runespire-vale",
   "brasswind-skyport",
-  "reedlight-post",
-  "pixel-dash",
-  "gate-rush",
   "atelier-chronometer",
+  "reedlight-post",
+  "gate-rush",
+  "pixel-dash",
 ];
 const manifest = [];
 for (const templateId of entries) {
-  const path = ["brasswind-skyport", "atelier-chronometer", "breakwater-ops"].includes(templateId)
+  const path = [
+    "brasswind-skyport",
+    "atelier-chronometer",
+    "breakwater-ops",
+    "runespire-vale",
+    "open-world-racing",
+  ].includes(templateId)
     ? "apps/workbench/src/rail-templates-craft/covers/tpl-"
     : "website/assets/covers/";
   const bytes = await read(path + templateId + ".webp");

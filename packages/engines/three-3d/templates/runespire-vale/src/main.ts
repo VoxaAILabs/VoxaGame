@@ -367,7 +367,7 @@ async function bootstrap(): Promise<void> {
 
     tick = 0;
     accumulator = 0;
-    lastFrameNow = performance.now();
+    lastFrameNow = 0;
     prevSnapshot = sim.getRenderSnapshot();
     currSnapshot = prevSnapshot;
 
@@ -1037,7 +1037,7 @@ async function bootstrap(): Promise<void> {
     externalPaused = false;
     frozen = cleanCoverActive;
     accumulator = 0;
-    lastFrameNow = performance.now();
+    lastFrameNow = 0;
     input.setInputDisabled(false);
     hud.setPaused(false);
     if (!rafId) {
@@ -1127,7 +1127,7 @@ async function bootstrap(): Promise<void> {
         input.setInputDisabled(false);
         hud.setPaused(false);
         startMatchFromOptions({ ...activeMatchOptions, seed }, true, false);
-        lastFrameNow = performance.now();
+        lastFrameNow = 0;
         if (!rafId) {
           rafId = requestAnimationFrame(frameLoop);
         }

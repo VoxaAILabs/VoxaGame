@@ -215,7 +215,7 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     skeletonId: "runespire-vale",
     engineId: "three-3d",
     archetypeId: "moba-arena-3d",
-    name: "Runespire Vale",
+    name: "Aegis of Glory",
     nameZh: "圣符峡谷",
     genre: "3D 5v5 峡谷竞技",
     genreEn: "5v5 High-Fantasy MOBA",
@@ -334,6 +334,37 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     recommendedSkills: ["game-studio", "three-3d-creator", "visual-juice-vfx", "game-playtest-qa"],
     coreVerbs: ["aim", "shoot", "reload", "extract"],
     cameraStyle: "1st-person tactical FPS with smooth ADS transition",
+  },
+  {
+    skeletonId: "open-world-racing",
+    engineId: "three-3d",
+    archetypeId: "custom-3d-runtime",
+    name: "Open-World Racing",
+    nameZh: "开放世界赛车",
+    genre: "3D 街头赛车",
+    genreEn: "3D Street Racing",
+    aspect: "16:9",
+    tagline: "霓虹雨夜新町开放世界街头竞速，自由巡航、三车切换、雨晴动态天气与新町环线街头赛",
+    taglineEn: "Neon rain-soaked Shinmachi open-world street racing with free roam, three drivable cars, dynamic weather, and the Shinmachi Loop circuit.",
+    defaultSceneId: "main",
+    coverImage: "./media/tpl-open-world-racing.webp",
+    palette: ["#121A2A", "#E64663", "#4FD1FF"],
+    highlights: ["日本新町开放街道 · 湿滑沥青实时反射", "三辆原创 3D 超跑自由切换 · 漂移计分", "自由漫游与新町环线街头竞速 · 动态雨晴天气"],
+    highlightsEn: ["Open Shinmachi Streets & Wet-Asphalt Reflections", "Three Original 3D Sports Cars & Drift Scoring", "Free Roam, Shinmachi Loop Race & Dynamic Weather"],
+    starterPromptRecipes: [
+      "新增一条午夜海岸高速隧道与霓虹检查点赛道，并加入第四辆宽体漂移跑车",
+      "增加夜晚雨雾氛围与路口霓虹樱花飘落特效，并在环线竞速中加入三圈计时排行榜",
+      "为三辆超跑加入氮气加速条、尾焰粒子与漂移连击倍率结算面板",
+    ],
+    starterPromptRecipesEn: [
+      "Add a midnight coastal highway tunnel with neon checkpoint gates and a fourth widebody drift coupe",
+      "Enhance rainy-night atmosphere with drifting sakura petals and add a 3-lap time-trial leaderboard to the loop race",
+      "Add a nitro boost meter, exhaust flame particles, and a drift-combo multiplier panel for all three cars",
+    ],
+    runtimePackages: ["three", "@pressmake/game-sdk", "@pressmake/three-runtime"],
+    recommendedSkills: ["game-studio", "three-3d-creator", "3d-asset-pipeline", "visual-juice-vfx", "game-playtest-qa"],
+    coreVerbs: ["drive", "drift", "explore", "race"],
+    cameraStyle: "third-person open-world street racing chase",
   },
   {
     skeletonId: "lantern-hopper",
@@ -497,7 +528,7 @@ function makeRuntimeRoute(
 const PROMPT_ROUTE_RULES: readonly RouteRule[] = [
   {
     skeletonId: "runespire-vale",
-    patterns: [/圣符峡谷|推塔.*兵线|兵线.*推塔|三路.*竞技|五对五.*峡谷|5v5.*(?:峡谷|推塔|moba)|王者荣耀|英雄联盟|刀塔|\brunespire\s*vale\b|\bmoba\b|\bleague\s+of\s+legends\b|\bdota\s*2?\b|\bhonor\s+of\s+kings\b|\barena\s+of\s+valor\b/i],
+    patterns: [/圣符峡谷|推塔.*兵线|兵线.*推塔|三路.*竞技|五对五.*峡谷|5v5.*(?:峡谷|推塔|moba)|王者荣耀|英雄联盟|刀塔|\baegis\s+of\s+glory\b|\brunespire\s*vale\b|\bmoba\b|\bleague\s+of\s+legends\b|\bdota\s*2?\b|\bhonor\s+of\s+kings\b|\barena\s+of\s+valor\b/i],
     bonusPatterns: [/英雄|技能|防御塔|古龙|打野|\b3d\b|\bchampion\b|\bturret\b|\blane\b/i],
     directorHint:
       "Use the 3D 5v5 MOBA arena archetype with fixed-step simulation, three-lane towers/minions, skill-wheel aiming, and forged-bronze diegetic HUD.",
@@ -970,7 +1001,7 @@ export interface StudioEngineCatalogItem {
  * experimental and offline-only projects outside this feed collection. */
 export const WEB_FLAGSHIP_TEMPLATES = Object.freeze([
   "pixel-dash", "gate-rush", "atelier-chronometer", "reedlight-post",
-  "brasswind-skyport", "breakwater-ops",
+  "brasswind-skyport", "breakwater-ops", "runespire-vale", "open-world-racing",
 ] as const);
 
 export const STUDIO_TEMPLATE_CATALOG: readonly StudioTemplateCatalogItem[] = CANONICAL_TEMPLATE_CATALOG;
@@ -1007,7 +1038,7 @@ export const STUDIO_ENGINE_CATALOG: readonly StudioEngineCatalogItem[] = [
   {
     engineId: "three-3d",
     displayName: "Three.js 3D",
-    tagline: "内置 7 款 3D 旗舰可玩模板（断潮行动 / 铜风浮港 / 星晷工坊 / 圣符峡谷 / 苇灯邮航 / 午夜赛线 / 极雪御行），支持 @pressmake/three-runtime 底座与实时调参",
+    tagline: "内置 8 款 3D 旗舰可玩模板（断潮行动 / 开放世界赛车 / 圣符峡谷 / 铜风浮港 / 星晷工坊 / 苇灯邮航 / 午夜赛线 / 极雪御行），支持 @pressmake/three-runtime 底座与实时调参",
     defaultSkeletonId: "reedlight-post",
     defaultProjectName: "Reedlight Post",
     blankSkeletonId: "blank",

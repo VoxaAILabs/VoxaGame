@@ -293,10 +293,14 @@ describe("Official template instant v1 baseline seal", () => {
     }
   }, 60_000);
 
-  it("fast-seals 3D official template brasswind-skyport v1 without Playwright and mounts without double-building", async () => {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), "pm-fast-v1-3d-"));
+  it.each([
+    { skeletonId: "brasswind-skyport", name: "Brasswind Skyport" },
+    { skeletonId: "runespire-vale", name: "Aegis of Glory" },
+    { skeletonId: "open-world-racing", name: "Open-World Racing" },
+  ] as const)("fast-seals 3D official template $skeletonId v1 without Playwright and mounts without double-building", async ({ skeletonId, name }) => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), `pm-fast-v1-3d-${skeletonId}-`));
     tempDirs.push(tmp);
-    const projectDir = path.join(tmp, "brasswind-fast");
+    const projectDir = path.join(tmp, `${skeletonId}-fast`);
 
     let playtestRuns = 0;
     const buildSpy = vi.spyOn(Three3DEngineAdapter.prototype, "build");
@@ -311,9 +315,9 @@ describe("Official template instant v1 baseline seal", () => {
     try {
       const created = await host.createProject({
         targetDir: projectDir,
-        name: "Brasswind Skyport",
+        name,
         engineId: "three-3d",
-        skeletonId: "brasswind-skyport",
+        skeletonId,
         autoBootstrapV1: false,
         bootstrapMode: "template_fast",
       });
@@ -334,7 +338,7 @@ describe("Official template instant v1 baseline seal", () => {
     } finally {
       await host.close();
     }
-  }, 60_000);
+  }, 90_000);
 
   it("preserves legacy autoBootstrapV1: false semantics, fast-seals untouched legacy templates on demand, falls back to full playtest if modified, and never fast-seals blank projects", async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "pm-fast-v1-compat-"));

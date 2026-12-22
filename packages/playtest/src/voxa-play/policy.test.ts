@@ -95,14 +95,16 @@ it("keeps the original lifecycle declaration while allowing software rendering w
   expect(software.declarations.lifecycle.timeoutMs).toBe(5000);
 });
 
-it("tracks the six active official flagships and binds legacy Linux seals to reviewed plans only for the exact digest and policy", () => {
+it("tracks the eight active official flagships and binds legacy Linux seals to reviewed plans only for the exact digest and policy", () => {
   expect(Object.keys(flagshipDigests).sort()).toEqual([
     "atelier-chronometer",
     "brasswind-skyport",
     "breakwater-ops",
     "gate-rush",
+    "open-world-racing",
     "pixel-dash",
     "reedlight-post",
+    "runespire-vale",
   ]);
   const plan = (artifactDigest: string, policyVersion = "v1") => probePlan({ ...input, artifactDigest, policyVersion });
   for (const [id, legacy] of [

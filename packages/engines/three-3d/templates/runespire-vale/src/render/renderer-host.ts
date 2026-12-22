@@ -404,6 +404,8 @@ export class RunespireRenderer implements IRendererHost {
   }
 
   public resetInterpolation(): void {
+    this.elapsedSec = 0;
+    this.frameCounter = 0;
     this.lastSimTimeSec = -1;
     this.interpAccumSec = 0;
     this.indicatorsVfx?.clearActiveEffects();

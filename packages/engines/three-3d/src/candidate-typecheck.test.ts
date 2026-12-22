@@ -24,6 +24,7 @@ const PHYSICAL_THREE_TEMPLATES = [
   "breakwater-ops",
   "clockwork-puzzle-pilot",
   "harbor-post-pilot",
+  "open-world-racing",
   "reedlight-post",
   "runespire-vale",
   "unbound-nightline",

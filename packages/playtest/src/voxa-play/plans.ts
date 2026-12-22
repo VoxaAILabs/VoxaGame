@@ -7,8 +7,10 @@ export const flagshipDigests = {
   "brasswind-skyport": "ee63f660f6c5617ee3018e78f1858ed183fa17e5d7d5567f8510936b4551f25f",
   "breakwater-ops": "0eb459828f96a33d8aaee0e1cc2f3f69361336d10a3c55a5c48cf61a56c78ef0",
   "gate-rush": "38e8569d71e28745aa1a62219c8643df74721ab5cf7e14a2a097424dd69707fb",
+  "open-world-racing": "2066aaa0a3b0e83c367517bc5681cfe6628fc838221590c2e7352759abd41483",
   "pixel-dash": "ddc88de90551bc4e0615c1316dd2d0ddc77d9db9728522c61a8bc10e373341ce",
   "reedlight-post": "c17f70d4ecb85bc51087aa4cde46e74b8b92472f065a9d90a17b20948105ea5f",
+  "runespire-vale": "2f326a664e7f7fc6e656e3de83522814fa7217d2904ff3fe7dcc7fcff5949f67",
 } as const;
 
 const reviewed = new Map([
@@ -115,6 +117,25 @@ export function probePlan(input: ProbeInput): ProbePlan {
               ms: 480,
             }
           : { primary: { control: "surface", offset: point(52, -16) }, keys: ["KeyW"], ms: 480 },
+      );
+    case "runespire-vale":
+      return sequence(
+        mobile
+          ? {
+              primary: { control: "stick", offset: point(28, -24) },
+              second: { control: "attack" },
+              ms: 480,
+            }
+          : { primary: { control: "surface", offset: point(40, -24) }, keys: ["KeyW", "KeyD"], ms: 480 },
+      );
+    case "open-world-racing":
+      return sequence(
+        ...(mobile
+          ? [
+              { primary: { control: "gas", offset: point(24, 0) }, ms: 640 },
+              { primary: { control: "gas", offset: point(32, 0) }, second: { control: "drift" }, ms: 480 },
+            ]
+          : [keys(640, "KeyW", "KeyD")]),
       );
   }
   // Unreviewed builds get only generic capability paths. A control layout

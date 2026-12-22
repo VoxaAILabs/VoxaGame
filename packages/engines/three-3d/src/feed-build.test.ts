@@ -46,6 +46,18 @@ describe("@pressmake/engine-three-3d — staged PlayManifest packaging and feed 
       title: "Reedlight Post Feed",
       expectedTier: "enhanced" as const,
     },
+    {
+      skeletonId: "runespire-vale",
+      releaseId: "aegis0000104",
+      title: "Aegis of Glory",
+      expectedTier: "heavy" as const,
+    },
+    {
+      skeletonId: "open-world-racing",
+      releaseId: "racing000105",
+      title: "Open-World Racing",
+      expectedTier: "heavy" as const,
+    },
   ])(
     "builds $skeletonId and emits a valid staged PlayManifest ($expectedTier tier) with exact sealed files and zero build() regression",
     async ({ skeletonId, releaseId, title, expectedTier }) => {

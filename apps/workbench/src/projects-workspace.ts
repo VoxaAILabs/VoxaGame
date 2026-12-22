@@ -3774,7 +3774,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                         ? `${displayedName} (3D Horological Sculpture) is live! Click the 3 brass-and-blued clutch levers to shift ratios, strum the 128-tine steel comb, toggle 16 rotary drum pins, drag the WIND roller to surge torque, and explore macro views.`
                         : snap.project.skeletonId === "breakwater-ops"
                           ? `${displayedName} (3D Tactical FPS) is live! Starts in 3v3 Tidal Bay Team Deathmatch with Rain-Night Campaign available from the cover or pause menu — move with WASD, Shift sprint, C crouch/slide, Left-click fire, Right-click ADS, and R reload.`
-                          : snap.project.engineId === "three-3d"
+                          : snap.project.skeletonId === "open-world-racing"
+                            ? `${displayedName} (3D Street Racing) is live! Cruise Shinmachi or launch the Shinmachi Loop race — drive with WASD / arrows, drift with Space, switch cars with C, cycle weather with T, and recover with R.`
+                            : snap.project.engineId === "three-3d"
                     ? `${displayedName} (${tplMeta?.name ?? "Three.js 3D Project"}) is live! Play now or drag sliders below to live-tune 3D feel.`
                     : `${displayedName} playable draft is live! Play now or drag sliders below to live-tune gameplay feel.`)
       : (snap.project.skeletonId === "pixel-dash"
@@ -3795,7 +3797,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                         ? `${displayedName}（星晷工坊 · 开放式五层精密机械雕塑）已启动！点击画布上 3 组黄铜烤蓝离合杆实时变速、划拨 128 齿钢音梳演奏、点按 16 枚滚筒黄铜音钉编曲，拖拽上弦滚轮驱动机芯或步入大师谐振调校。`
                         : snap.project.skeletonId === "breakwater-ops"
                           ? `${displayedName}（断潮行动 · 3V3 潮汐湾团队竞技 + 雨夜海港战役）已启动！默认进入 3V3 团队竞技，可在封面或暂停菜单随时切换雨夜战役；WASD 移动、Shift 冲刺、C 蹲伏/滑铲、左键开火、右键全息举枪瞄准、R 换弹。`
-                          : snap.project.engineId === "three-3d"
+                          : snap.project.skeletonId === "open-world-racing"
+                            ? `${displayedName}（开放世界赛车 · 日本新町街头竞速）已启动！可自由巡航或发起新町环线赛——WASD / 方向键驾驶、空格漂移、C 切换车辆、T 切换雨晴天气、R 回到赛道。`
+                            : snap.project.engineId === "three-3d"
                     ? `${displayedName}（${tplMeta?.nameZh ?? "Three.js 3D 项目"}）已启动！你可以立刻试玩，或拖动下方滑条实时调 3D 手感。`
                     : `${displayedName} 试玩草稿已启动！你可以立刻试玩，或直接拖动下方滑条实时调手感。`);
     context.stream.addNote("agent", label, {

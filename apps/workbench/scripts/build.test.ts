@@ -36,6 +36,7 @@ it("builds production Workbench without sourcemaps, removes prior dev maps, and 
     "tpl-forward-plus-3d.webp",
     "tpl-gate-rush.webp",
     "tpl-lantern-hopper.webp",
+    "tpl-open-world-racing.webp",
     "tpl-pixel-dash.webp",
     "tpl-puzzle-room-3d.webp",
     "tpl-reedlight-post.webp",

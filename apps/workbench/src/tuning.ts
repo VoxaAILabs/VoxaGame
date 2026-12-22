@@ -43,7 +43,7 @@ export const TEMPLATE_TUNING_SPEC_LABELS: Readonly<
   driftAssist: { zh: "弯道漂移辅助", en: "Drift Assist" },
   nitroPower: { zh: "氮气推进倍率", en: "Nitro Boost Power" },
   roadWetness: { zh: "雨夜路面湿润度", en: "Wet Road Reflection" },
-  // Runespire Vale
+  // Aegis of Glory (runespire-vale)
   cameraPitchDeg: { zh: "镜头俯角", en: "Camera Pitch" },
   cameraDistance: { zh: "镜头距离", en: "Camera Distance" },
   paceIndex: { zh: "默认节奏（0极速/1疾战/2标准）", en: "Match Pace (0 Blitz / 1 Rapid / 2 Standard)" },
