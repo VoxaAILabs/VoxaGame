@@ -426,7 +426,8 @@ export interface FakeFeedClientOptions {
   readonly failNextObservationCount?: number;
   readonly holdPrewarmUntilAbort?: boolean;
   readonly runtimeBytes?: number;
-  readonly onFetchFeed?: (params: PlayFeedFetchParams) => PlayFeedPage;
+  readonly onFetchFeed?: (params: PlayFeedFetchParams) => PlayFeedPage | Promise<PlayFeedPage>;
+  readonly onPostObservations?: (batch: PlayObservationBatch) => void | Promise<void>;
 }
 
 export class FakePlayFeedClient implements PlayFeedClient {
@@ -449,7 +450,8 @@ export class FakePlayFeedClient implements PlayFeedClient {
 
   private readonly pages: readonly PlayFeedPage[];
   private readonly manifests: Readonly<Record<string, PlayManifest>>;
-  private readonly onFetchFeed?: (params: PlayFeedFetchParams) => PlayFeedPage;
+  private readonly onFetchFeed?: (params: PlayFeedFetchParams) => PlayFeedPage | Promise<PlayFeedPage>;
+  private readonly onPostObservations?: (batch: PlayObservationBatch) => void | Promise<void>;
   private failObservationsRemaining: number;
   private holdPrewarmUntilAbort: boolean;
   private readonly runtimeBytes: number;
@@ -459,6 +461,7 @@ export class FakePlayFeedClient implements PlayFeedClient {
     this.pages = options.pages;
     this.manifests = options.manifests ?? {};
     this.onFetchFeed = options.onFetchFeed;
+    this.onPostObservations = options.onPostObservations;
     this.failObservationsRemaining = options.failNextObservationCount ?? 0;
     this.holdPrewarmUntilAbort = options.holdPrewarmUntilAbort ?? false;
     this.runtimeBytes = options.runtimeBytes ?? 128 * 1024;
@@ -514,6 +517,9 @@ export class FakePlayFeedClient implements PlayFeedClient {
   }
 
   async postObservations(batch: PlayObservationBatch): Promise<void> {
+    if (this.onPostObservations) {
+      await this.onPostObservations(batch);
+    }
     if (this.failObservationsRemaining > 0) {
       this.failObservationsRemaining -= 1;
       throw new Error("Transient observation failure");

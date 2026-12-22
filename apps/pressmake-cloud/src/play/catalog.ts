@@ -226,36 +226,31 @@ export const FILE_GRAPH = `r.file_count=json_array_length(f.declarations_json,'$
 
 export const candidateKey = (releaseId: string, device: Device) => device + ":" + releaseId;
 
+// Recycled pagination keeps the immutable slate order fixed across cursor pages,
+// only rotating an explicit afterProject stably to the tail so mid-pass observations
+// can never shift indices, duplicate cards, or drop entries between pages.
 export async function orderSlateForRecycle(
   ctx: Catalog,
   ids: string[],
-  sessionHash: string,
   afterProject: string | null = null,
 ): Promise<string[]> {
-  if (ids.length <= 1) return ids;
+  if (!afterProject || ids.length <= 1) return ids;
   const rows = await ctx.repository.prepare(`
-    SELECT f.release_id, COALESCE(p.project_id, r.release_id) AS project_identity, v.seen_at
+    SELECT f.release_id, COALESCE(p.project_id, r.release_id) AS project_identity
     FROM play_profiles f
     JOIN releases r ON r.release_id=f.release_id
     LEFT JOIN projects p ON p.author_id=r.author_id AND p.project_key=r.project_key
-    LEFT JOIN play_sessions v ON v.session_hash=?1
-      AND v.project_identity=COALESCE(p.project_id, r.release_id) AND v.expires_at>?2
-    WHERE f.release_id IN (SELECT value FROM json_each(?3))`)
-    .bind(sessionHash, ctx.now().toISOString(), JSON.stringify(ids))
-    .all<{ release_id: string; project_identity: string; seen_at: string | null }>();
-  const slateIndex = new Map(ids.map((id, index) => [id, index]));
-  const meta = new Map(rows.results.map(row => [row.release_id, row]));
-  return [...ids].sort((a, b) => {
-    const ma = meta.get(a);
-    const mb = meta.get(b);
-    const afterA = afterProject !== null && ma?.project_identity === afterProject ? 1 : 0;
-    const afterB = afterProject !== null && mb?.project_identity === afterProject ? 1 : 0;
-    if (afterA !== afterB) return afterA - afterB;
-    const seenA = ma?.seen_at ?? "";
-    const seenB = mb?.seen_at ?? "";
-    if (seenA !== seenB) return seenA < seenB ? -1 : 1;
-    return (slateIndex.get(a) ?? 0) - (slateIndex.get(b) ?? 0);
-  });
+    WHERE f.release_id IN (SELECT value FROM json_each(?1))`)
+    .bind(JSON.stringify(ids))
+    .all<{ release_id: string; project_identity: string }>();
+  const projectByRelease = new Map(rows.results.map(row => [row.release_id, row.project_identity]));
+  const head: string[] = [];
+  const tail: string[] = [];
+  for (const id of ids) {
+    if (projectByRelease.get(id) === afterProject) tail.push(id);
+    else head.push(id);
+  }
+  return tail.length ? [...head, ...tail] : ids;
 }
 
 export async function eligible(

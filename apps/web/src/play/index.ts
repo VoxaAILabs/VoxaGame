@@ -10,7 +10,12 @@ import {
 } from "@pressmake/cloud-contract";
 import { PlayReleaseIdSchema } from "@pressmake/protocol/play";
 import { browserFilters, browserGraphics, readBrowserDeviceProfile, readBrowserNetworkHealth } from "./device-profile.js";
-import { INITIAL_FEED_SCRIPT_ID, createHttpPlayFeedClient, readInitialFeedFromDocument } from "./feed-client.js";
+import {
+  INITIAL_FEED_SCRIPT_ID,
+  createHttpPlayFeedClient,
+  fetchNonEmptyFeedPage,
+  readInitialFeedFromDocument,
+} from "./feed-client.js";
 import { PlayFeedController } from "./feed-controller.js";
 import { createBrowserIframeMountFactory, mountPlayHostDocument } from "./mount-host.js";
 import { createBrowserStorageAdapter, clearRecoveryCheckpoint, recoveryStorage, loadRecoveryCheckpoint } from "./persistence.js";
@@ -222,24 +227,33 @@ export async function openPlay(root: HTMLElement, url: URL, options: OpenPlayOpt
       ...(targetReleaseId ? { targetReleaseId } : {}),
     });
   };
-  // The inert SSR first card may be for another device. Resolve the measured
-  // viewport once, but never start a game or a dwell timer on an anonymous visit.
+  // The inert SSR first card may be for another device or an empty cursor window.
+  // Resolve through the unified page scanner, and NEVER mount a live iframe before interaction.
   if (inert) {
     try {
-      if (!firstPage) {
-        firstPage = await client.fetchFeed({ profile: deviceProfile, cursor: null, signal: lifetime.signal });
-        if (lifetime.signal.aborted) return 404;
-        if (firstPage.cards.length === 0 && firstPage.nextCursor === null) {
-          firstPageIncludeSeen = true;
-          firstPage = await client.fetchFeed({
+      const resolved = await fetchNonEmptyFeedPage({
+        fetchPage: async (cursor, includeSeen, afterProject) => {
+          const fetched = await client.fetchFeed({
             profile: deviceProfile,
-            cursor: null,
-            includeSeen: true,
+            cursor,
             signal: lifetime.signal,
+            ...(includeSeen ? { includeSeen: true } : {}),
+            ...(includeSeen && afterProject ? { afterProject } : {}),
           });
-          if (lifetime.signal.aborted) return 404;
-        }
-      }
+          if (fetched.cards.some(card => card.deviceProfile !== deviceProfile)) {
+            throw new Error("Unexpected play device");
+          }
+          return fetched;
+        },
+        ...(firstPage ? { initialPage: firstPage } : {}),
+        startCursor: null,
+        includeSeen: firstPageIncludeSeen,
+        afterProject: null,
+        allowRecycleFallback: true,
+      });
+      if (lifetime.signal.aborted) return 404;
+      firstPage = resolved.page;
+      firstPageIncludeSeen = resolved.includeSeen;
       if (firstPage.cards.some(card => card.deviceProfile !== deviceProfile)) return 503;
       const card = firstPage.cards.find((c) => c.releaseId === targetReleaseId) ?? firstPage.cards[0];
       if (card) {

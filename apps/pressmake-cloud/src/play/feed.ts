@@ -98,7 +98,7 @@ export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult 
   const { batchId } = slate;
   const scanPass = async (useIncludeSeen: boolean, passStartPos: number, filterHash: string) => {
     const ids = useIncludeSeen
-      ? await orderSlateForRecycle(ctx, slate.ids, seenSession, afterProject)
+      ? await orderSlateForRecycle(ctx, slate.ids, afterProject)
       : slate.ids;
     const candidatePrefix = useIncludeSeen
       ? `${batchId}_r${generateOpaqueId("p").slice(2, 10)}_`
@@ -127,7 +127,7 @@ export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult 
           const { manifest, profile, projectIdentity, title } = item;
           const presentation = { candidateId: candidatePrefix + (pos + index), releaseId, projectIdentity };
           const ticket = await issueTicket(ctx.config.hashPepper, viewer.sessionHash, batchId, presentation,
-            deviceProfile, profile.manifestDigest, ctx.now().getTime(), v2);
+            deviceProfile, profile.manifestDigest, ctx.now().getTime(), v2, useIncludeSeen);
           return {
             ...presentation, ...(v2 ? {kind: "signed_autoplay" as const} : {}), ticket, title, deviceProfile, manifestDigest: profile.manifestDigest,
             entry: manifest.entry, artifactDigest: manifest.artifactDigest, remix: manifest.remix,
@@ -153,7 +153,7 @@ export async function feed(ctx: PlayRequest, shell = false): Promise<FeedResult 
   };
 
   let pass = await scanPass(requestedIncludeSeen, startPos, initialFilterHash);
-  // Zero-empty SSR fallback: when all eligible games are already seen, fall back to least-recently-seen order.
+  // Zero-empty SSR fallback: when all eligible games are already seen, fall back to the fixed recycled slate.
   if (
     shell &&
     cursor === null &&

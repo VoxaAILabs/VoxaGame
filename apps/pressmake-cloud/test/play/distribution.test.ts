@@ -519,7 +519,7 @@ it("denies a newer signed regression even if a legacy projection still reference
   expect((await page()).cards).toEqual([]);
 });
 
-it("falls back to least-recently-seen cards on /play SSR and recycles cleanly via includeSeen=1 without inflating views", async () => {
+it("falls back to fixed recycled slate on /play SSR and recycles cleanly via includeSeen=1 without inflating views", async () => {
   const desktopManifest = {
     inputCapabilities: [{ devices: ["keyboard" as const, "pointer" as const], touchPoints: 0, gestures: [] }],
   };
@@ -537,7 +537,7 @@ it("falls back to least-recently-seen cards on /play SSR and recycles cleanly vi
   const initial = await parsePage(await fetchDesktop());
   expect(initial.cards.map(c => c.releaseId)).toEqual([g1.id, g2.id, g3.id]);
 
-  // Observe all 3 games with staggered timestamps so least-recently-seen order is strictly [g2, g3, g1].
+  // Observe all 3 games with valid active play so each earns exactly 1 legitimate view.
   const byId = new Map(initial.cards.map(c => [c.releaseId, c]));
   for (const id of [g2.id, g3.id, g1.id]) {
     h.clock.advanceSeconds(10);
@@ -557,27 +557,28 @@ it("falls back to least-recently-seen cards on /play SSR and recycles cleanly vi
   // Plain unseen API call still preserves the unseen-first contract and returns empty once all are seen.
   expect((await parsePage(await fetchDesktop())).cards).toEqual([]);
 
-  // /play SSR with the same 24h cookie automatically falls back to least-recently-seen playable cards instead of empty.
+  // /play SSR with the same 24h cookie automatically falls back to playable cards in fixed slate order instead of empty.
   const ssrRes = await h.fetch(portal + "/play?profile=desktop_pointer", {
     headers: { cookie: "__Host-pm_play=seen24h" },
   });
   expect(ssrRes.status).toBe(200);
   const ssrHtml = await ssrRes.text();
   expect(ssrHtml).toContain(`data-include-seen="1"`);
-  expect(ssrHtml).toContain(g2.id + ".webp");
+  expect(ssrHtml).toContain(g1.id + ".webp");
   expect(ssrHtml).not.toContain("No more games for this device.");
   const embeddedMatch = ssrHtml.match(/<script type="application\/json" id="voxa-play-initial-feed"[^>]*>([^<]+)<\/script>/);
   expect(embeddedMatch).not.toBeNull();
   const ssrPage = PlayFeedPageSchema.parse(JSON.parse(embeddedMatch![1]!));
-  expect(ssrPage.cards.map(c => c.releaseId)).toEqual([g2.id, g3.id, g1.id]);
+  expect(ssrPage.cards.map(c => c.releaseId)).toEqual([g1.id, g2.id, g3.id]);
 
-  // Explicit includeSeen=1 returns least-recently-seen order; afterProject demotes the active project to the end.
+  // Explicit includeSeen=1 keeps fixed slate order; afterProject stably rotates the active project to the tail.
   const recycled = await parsePage(await fetchDesktop("&includeSeen=1"));
-  expect(recycled.cards.map(c => c.releaseId)).toEqual([g2.id, g3.id, g1.id]);
-  expect(recycled.cards[0]!.candidateId).not.toBe(byId.get(g2.id)!.candidateId);
+  expect(recycled.cards.map(c => c.releaseId)).toEqual([g1.id, g2.id, g3.id]);
+  expect(recycled.cards[0]!.candidateId).not.toBe(byId.get(g1.id)!.candidateId);
+  expect(recycled.cards[0]!.ticket.startsWith("r1.")).toBe(true);
 
-  const rotated = await parsePage(await fetchDesktop("&includeSeen=1&afterProject=project2"));
-  expect(rotated.cards.map(c => c.releaseId)).toEqual([g3.id, g1.id, g2.id]);
+  const rotated = await parsePage(await fetchDesktop("&includeSeen=1&afterProject=project1"));
+  expect(rotated.cards.map(c => c.releaseId)).toEqual([g2.id, g3.id, g1.id]);
 
   // Strict query validation and cryptographic filterHash cursor binding for includeSeen & afterProject.
   for (const invalid of [
@@ -590,19 +591,19 @@ it("falls back to least-recently-seen cards on /play SSR and recycles cleanly vi
     expect((await fetchDesktop(invalid)).status).toBe(400);
   }
   const paged1 = await parsePage(await fetchDesktop("&limit=1&includeSeen=1"));
-  expect(paged1.cards.map(c => c.releaseId)).toEqual([g2.id]);
+  expect(paged1.cards.map(c => c.releaseId)).toEqual([g1.id]);
   expect(paged1.nextCursor).toBeTruthy();
   for (const tampered of [
     "&limit=1&cursor=" + paged1.nextCursor,
     "&limit=1&includeSeen=0&cursor=" + paged1.nextCursor,
-    "&limit=1&includeSeen=1&afterProject=project2&cursor=" + paged1.nextCursor,
+    "&limit=1&includeSeen=1&afterProject=project1&cursor=" + paged1.nextCursor,
   ]) {
     expect((await fetchDesktop(tampered)).status).toBe(400);
   }
   const paged2 = await parsePage(await fetchDesktop("&limit=1&includeSeen=1&cursor=" + paged1.nextCursor));
-  expect(paged2.cards.map(c => c.releaseId)).toEqual([g3.id]);
+  expect(paged2.cards.map(c => c.releaseId)).toEqual([g2.id]);
   const paged3 = await parsePage(await fetchDesktop("&limit=1&includeSeen=1&cursor=" + paged2.nextCursor));
-  expect(paged3.cards.map(c => c.releaseId)).toEqual([g1.id]);
+  expect(paged3.cards.map(c => c.releaseId)).toEqual([g3.id]);
   expect(paged3.nextCursor).toBeNull();
 
   // Replaying recycled cards never inflates release_view_dedupe, view_count, total_view_count, or seen_at.
@@ -627,11 +628,70 @@ it("falls back to least-recently-seen cards on /play SSR and recycles cleanly vi
     { project_id: "project3", total_view_count: 1 },
   ]);
   expect(db.prepare("SELECT project_identity, seen_at FROM play_sessions ORDER BY project_identity").all()).toEqual(originalSeenAt);
+});
 
-  // Adding a fresh unseen game puts it ahead of all previously seen games under includeSeen=1.
-  const g4 = await seed(h, 4, { device: "desktop_pointer", manifest: desktopManifest });
-  const mixed = await parsePage(await fetchDesktop("&includeSeen=1"));
-  expect(mixed.cards.map(c => c.releaseId)).toEqual([g4.id, g2.id, g3.id, g1.id]);
+it("keeps 2-page recycled pagination stable without dropping card #9 when page 1 is observed mid-pass", async () => {
+  const desktopManifest = {
+    inputCapabilities: [{ devices: ["keyboard" as const, "pointer" as const], touchPoints: 0, gestures: [] }],
+  };
+  const seeded: string[] = [];
+  for (let i = 1; i <= 10; i += 1) {
+    seeded.push((await seed(h, i, { device: "desktop_pointer", manifest: desktopManifest })).id);
+  }
+  const fetchDesktop = (query: string) =>
+    h.fetch(api + "/feed?profile=desktop_pointer&sessionId=stable10" + query);
+  const parsePage = async (res: Response) => {
+    expect(res.status).toBe(200);
+    return PlayFeedPageSchema.parse((await res.json() as { data: unknown }).data);
+  };
+
+  // Page 1 of recycled pass with afterProject=project10 returns cards 1..8.
+  const page1 = await parsePage(await fetchDesktop("&includeSeen=1&afterProject=project10&limit=8"));
+  expect(page1.cards.map(c => c.releaseId)).toEqual(seeded.slice(0, 8));
+  expect(page1.nextCursor).toBeTruthy();
+
+  // Mutate play_sessions by observing card #1 between page 1 and page 2.
+  h.clock.advanceSeconds(5);
+  expect((await post(page1, [sample({ ...page1, cards: [page1.cards[0]!] }, { activeMs: 5000 })], "stable10")).status).toBe(200);
+
+  // Page 2 MUST still return [card #9, card #10] with zero duplicates and zero dropped cards!
+  const page2 = await parsePage(await fetchDesktop("&includeSeen=1&afterProject=project10&limit=8&cursor=" + page1.nextCursor));
+  expect(page2.cards.map(c => c.releaseId)).toEqual(seeded.slice(8, 10));
+  expect(page2.nextCursor).toBeNull();
+});
+
+it("counts a first valid play on pass 2 when monotonic seq advances, and never double-counts on pass 3", async () => {
+  const desktopManifest = {
+    inputCapabilities: [{ devices: ["keyboard" as const, "pointer" as const], touchPoints: 0, gestures: [] }],
+  };
+  const g1 = await seed(h, 1, { device: "desktop_pointer", manifest: desktopManifest });
+  const fetchDesktop = (query = "") =>
+    h.fetch(api + "/feed?profile=desktop_pointer&sessionId=seqpromo" + query);
+  const parsePage = async (res: Response) =>
+    PlayFeedPageSchema.parse((await res.json() as { data: unknown }).data);
+
+  // Pass 1: impression only (seq=1, activeMs=0 -> 0 views).
+  const pass1 = await parsePage(await fetchDesktop());
+  h.clock.advanceSeconds(2);
+  expect(await (await post(pass1, [sample(pass1, { seq: 1, activeMs: 0 })], "seqpromo")).json())
+    .toMatchObject({ data: { accepted: 1, views: 0 } });
+  expect(h.db.sqlite.prepare("SELECT view_count FROM releases WHERE release_id=?").get(g1.id)).toEqual({ view_count: 0 });
+
+  // Pass 2 (recycled): user actually plays 5s with monotonic seq=2 -> counts legitimate first view!
+  const pass2 = await parsePage(await fetchDesktop("&includeSeen=1"));
+  h.clock.advanceSeconds(6);
+  expect(await (await post(pass2, [sample(pass2, { seq: 2, activeMs: 5000 })], "seqpromo")).json())
+    .toMatchObject({ data: { accepted: 1, views: 1 } });
+  expect(h.db.sqlite.prepare("SELECT view_count FROM releases WHERE release_id=?").get(g1.id)).toEqual({ view_count: 1 });
+  expect(h.db.sqlite.prepare("SELECT count(*) AS n FROM release_view_dedupe").get()).toEqual({ n: 1 });
+
+  // Pass 3 (recycled again): user plays 6s with seq=3 -> accepted, 0 extra views!
+  const pass3 = await parsePage(await fetchDesktop("&includeSeen=1"));
+  h.clock.advanceSeconds(7);
+  expect(await (await post(pass3, [sample(pass3, { seq: 3, activeMs: 6000 })], "seqpromo")).json())
+    .toMatchObject({ data: { accepted: 1, views: 0 } });
+  expect(h.db.sqlite.prepare("SELECT view_count FROM releases WHERE release_id=?").get(g1.id)).toEqual({ view_count: 1 });
+  expect(h.db.sqlite.prepare("SELECT count(*) AS n FROM release_view_dedupe").get()).toEqual({ n: 1 });
 });
 
 it("keeps /play SSR and includeSeen=1 cleanly empty when the catalog has zero eligible games", async () => {

@@ -10,7 +10,11 @@ import {
   type PlayFeedPage,
 } from "@pressmake/cloud-contract";
 import type { PlayDeclarations, VoxaPlayMessageType } from "@pressmake/protocol/play";
-import { presentationQuery } from "./feed-client.js";
+import {
+  MAX_EMPTY_FEED_CURSOR_HOPS,
+  fetchNonEmptyFeedPage,
+  presentationQuery,
+} from "./feed-client.js";
 import { computeCardFraming } from "./device-profile.js";
 import {
   clearRecoveryCheckpoint,
@@ -88,12 +92,14 @@ export class PlayFeedController {
   private prefetch: PlayPrefetchManager;
   private telemetry: PlayTelemetryTracker;
   private profileEpoch = 0;
+  private navigationEpoch = 0;
   private initialPage: PlayFeedPage | undefined;
   private readonly listeners = new Set<StateListener>();
 
   private status: PlayFeedControllerState["status"] = "idle";
   private deviceProfile: PlayDeviceProfile;
   private cards: PlayFeedCard[] = [];
+  private readonly batchIdByCandidate = new Map<string, string>();
   private currentIndex = 0;
   private batchId: string | null = null;
   private catalogRevision = 0;
@@ -104,7 +110,7 @@ export class PlayFeedController {
   private recycleAfterProject: string | null = null;
   private canRecycle = true;
   private loadingNextPage = false;
-  private consecutiveEmptyPages = 0;
+  private pendingNextPagePromise: Promise<boolean> | null = null;
 
   private swipeDirection: 1 | -1 = 1;
   private dragOffsetPx = 0;
@@ -225,6 +231,12 @@ export class PlayFeedController {
       sessionId: this.sessionId,
       client: options.client,
       clock: this.clock,
+      ...(options.storage
+        ? {
+            storage: options.storage,
+            seqStorageKey: `voxa:play:seq:${this.sessionId}:${this.deviceProfile}`,
+          }
+        : {}),
       ...(options.seenDwellMs !== undefined ? { seenDwellMs: options.seenDwellMs } : {}),
       ...(options.periodicFlushMs !== undefined
         ? { periodicFlushMs: options.periodicFlushMs }
@@ -346,59 +358,30 @@ export class PlayFeedController {
     const initialCursor = storedCheckpoint?.cursor ?? null;
 
     try {
-      let page: PlayFeedPage;
-      if (pageHint && !mismatched && !storedCheckpoint) {
-        page = PlayFeedPageSchema.parse(pageHint);
-      } else {
-        this.lastRequestCursor = initialCursor;
-        try {
-          page = await this.fetchFeedPage(
-            initialCursor,
-            desiredReleaseId,
-            this.includeSeen,
-            this.recycleAfterProject,
-          );
-        } catch (err) {
-          if (!initialCursor || this.destroyed || epoch !== this.profileEpoch) throw err;
-          clearRecoveryCheckpoint(this.checkpoints);
-          this.lastRequestCursor = null;
-          page = await this.fetchFeedPage(
-            null,
-            undefined,
-            this.includeSeen,
-            this.recycleAfterProject,
-          );
-        }
-      }
+      const parsedHint =
+        pageHint && !mismatched && !storedCheckpoint ? PlayFeedPageSchema.parse(pageHint) : undefined;
+      const resolved = await fetchNonEmptyFeedPage({
+        fetchPage: (cursor, includeSeen, afterProject) =>
+          this.fetchFeedPage(cursor, cursor === initialCursor ? desiredReleaseId : undefined, includeSeen, afterProject),
+        ...(parsedHint ? { initialPage: parsedHint } : {}),
+        startCursor: initialCursor,
+        includeSeen: this.includeSeen,
+        afterProject: params.afterProject ?? this.recycleAfterProject,
+        allowRecycleFallback: true,
+        onCursorReset: () => clearRecoveryCheckpoint(this.checkpoints),
+      });
       if (this.destroyed || epoch !== this.profileEpoch) return false;
 
-      let emptyCursorHops = 0;
-      while (page.cards.length === 0 && page.nextCursor !== null && emptyCursorHops < 2) {
-        emptyCursorHops += 1;
-        this.lastRequestCursor = page.nextCursor;
-        page = await this.fetchFeedPage(
-          page.nextCursor,
-          desiredReleaseId,
-          this.includeSeen,
-          this.recycleAfterProject,
-        );
-        if (this.destroyed || epoch !== this.profileEpoch) return false;
-      }
+      this.includeSeen = resolved.includeSeen;
+      this.recycleAfterProject = resolved.includeSeen ? resolved.afterProject : null;
+      this.lastRequestCursor = resolved.lastRequestCursor;
 
-      if (page.cards.length === 0 && !this.includeSeen) {
-        clearRecoveryCheckpoint(this.checkpoints);
-        this.includeSeen = true;
-        this.recycleAfterProject = params.afterProject ?? null;
-        this.lastRequestCursor = null;
-        page = await this.fetchFeedPage(null, desiredReleaseId, true, this.recycleAfterProject);
-        if (this.destroyed || epoch !== this.profileEpoch) return false;
-      }
-
+      let page = resolved.page;
+      const avoidProject = params.afterProject ?? this.recycleAfterProject;
       if (
-        this.includeSeen &&
-        this.recycleAfterProject &&
+        avoidProject &&
         page.cards.length >= 2 &&
-        page.cards[0]!.projectIdentity === this.recycleAfterProject
+        page.cards[0]!.projectIdentity === avoidProject
       ) {
         page = { ...page, cards: [...page.cards.slice(1), page.cards[0]!] };
       }
@@ -478,6 +461,7 @@ export class PlayFeedController {
     if (!checkpoint) return null;
 
     const plan = createRecoveryPlanFromCheckpoint(checkpoint, cause);
+    this.navigationEpoch += 1;
     this.generation = Math.max(this.generation, plan.previousGeneration);
     this.mode = "browse";
     this.audioState = "muted";
@@ -492,23 +476,21 @@ export class PlayFeedController {
     this.emit();
 
     try {
-      this.lastRequestCursor = plan.cursor;
-      let page = await this.fetchFeedPage(
-        plan.cursor,
-        plan.releaseId,
-        this.includeSeen,
-        this.includeSeen ? this.recycleAfterProject : null,
-      );
+      const resolved = await fetchNonEmptyFeedPage({
+        fetchPage: (cursor, includeSeen, afterProject) =>
+          this.fetchFeedPage(cursor, plan.releaseId, includeSeen, afterProject),
+        startCursor: plan.cursor,
+        includeSeen: this.includeSeen,
+        afterProject: this.includeSeen ? this.recycleAfterProject : null,
+        allowRecycleFallback: true,
+        onCursorReset: () => clearRecoveryCheckpoint(this.checkpoints),
+      });
       if (epoch !== this.profileEpoch || this.destroyed) return null;
-      if (page.cards.length === 0 && page.nextCursor === null && !this.includeSeen) {
-        this.includeSeen = true;
-        this.recycleAfterProject = null;
-        this.lastRequestCursor = null;
-        page = await this.fetchFeedPage(null, plan.releaseId, true, null);
-        if (epoch !== this.profileEpoch || this.destroyed) return null;
-      }
+      this.includeSeen = resolved.includeSeen;
+      this.recycleAfterProject = resolved.includeSeen ? resolved.afterProject : null;
+      this.lastRequestCursor = resolved.lastRequestCursor;
       this.cards = [];
-      this.ingestFeedPage(page, true);
+      this.ingestFeedPage(resolved.page, true);
       if (this.cards.length === 0) {
         this.canRecycle = false;
         this.status = "empty";
@@ -605,9 +587,12 @@ export class PlayFeedController {
       return false;
     }
     if (this.currentIndex >= this.cards.length - 1) {
-      if (this.hasMore && !this.loadingNextPage) {
+      if (this.pendingNextPagePromise) {
+        await this.pendingNextPagePromise;
+      } else if (this.hasMore && !this.loadingNextPage) {
         await this.fetchNextPage();
       }
+      if (this.destroyed) return false;
       if (this.currentIndex >= this.cards.length - 1) {
         if (!this.hasMore && !this.loadingNextPage && this.canRecycle && this.cards.length > 0) {
           return this.fetchRecycledPass(source);
@@ -637,6 +622,7 @@ export class PlayFeedController {
       return false;
     }
 
+    this.navigationEpoch += 1;
     this.swipeDirection = targetIndex >= this.currentIndex ? 1 : -1;
     this.isDragging = false;
     this.dragOffsetPx = 0;
@@ -663,6 +649,7 @@ export class PlayFeedController {
       return false;
     }
 
+    this.navigationEpoch += 1;
     this.telemetry.markFirstInput(card);
     this.mode = "play";
     this.isDragging = false;
@@ -732,6 +719,7 @@ export class PlayFeedController {
     if (!card || !this.activeMountHandle || !this.activeSession) return false;
     if (this.phase !== "paused" && this.phase !== "revealed") return false;
 
+    this.navigationEpoch += 1;
     this.telemetry.markFirstInput(card);
     this.mode = "play";
     this.refreshPrefetchWindow();
@@ -758,6 +746,7 @@ export class PlayFeedController {
     const card = this.cards[this.currentIndex];
     if (!card || card.kind === "ugc_poster_click") return false;
 
+    this.navigationEpoch += 1;
     this.telemetry.markFirstInput(card);
     const replayMode = this.declarations?.replay.mode ?? "cold_restart";
 
@@ -939,12 +928,14 @@ export class PlayFeedController {
   async updateDeviceProfile(profile: PlayDeviceProfile): Promise<void> {
     if (this.destroyed || this.deviceProfile === profile) return;
     const epoch = ++this.profileEpoch;
+    this.navigationEpoch += 1;
     this.generation += 1;
     this.initialPage = undefined;
     this.clearBootTimer();
     this.feedFetchAbort?.abort();
     this.prefetch.destroy();
     this.telemetry.stopActivePlay();
+    this.telemetry.sealPendingBatches(this.batchId);
     void this.flushTelemetry(true);
     this.telemetry.destroy();
     this.forceFinishPendingTeardown?.("swipe_commit");
@@ -953,7 +944,8 @@ export class PlayFeedController {
     this.activeMountAbort = null;
     this.deviceProfile = profile;
     this.cards = [];
-    this.currentIndex = this.dragOffsetPx = this.catalogRevision = this.consecutiveEmptyPages = 0;
+    this.batchIdByCandidate.clear();
+    this.currentIndex = this.dragOffsetPx = this.catalogRevision = 0;
     this.batchId = this.nextCursor = this.lastRequestCursor = null;
     this.mode = "browse";
     this.phase = "idle";
@@ -962,6 +954,7 @@ export class PlayFeedController {
     this.muteEnforced = this.hasMore = this.canRecycle = true;
     this.includeSeen = false;
     this.recycleAfterProject = null;
+    this.pendingNextPagePromise = null;
     this.loadingNextPage = this.iframeRevealed = this.isDragging = this.showAudioUnlockPill = false;
     this.firstFrameReceived = this.inputReadyReceived = this.pendingColdRestartStart = this.pendingReplayConfirmation = false;
     this.activeRoundId = this.activeError = this.declarations = null;
@@ -1062,28 +1055,59 @@ export class PlayFeedController {
   }
 
   async fetchNextPage(): Promise<boolean> {
+    if (this.destroyed || !this.hasMore) return false;
+    if (this.pendingNextPagePromise) return this.pendingNextPagePromise;
+    const promise = this.runFetchNextPage();
+    this.pendingNextPagePromise = promise;
+    try {
+      return await promise;
+    } finally {
+      if (this.pendingNextPagePromise === promise) {
+        this.pendingNextPagePromise = null;
+      }
+    }
+  }
+
+  private async runFetchNextPage(): Promise<boolean> {
     if (this.destroyed || this.loadingNextPage || !this.hasMore) return false;
     const epoch = this.profileEpoch;
     this.loadingNextPage = true;
     this.emit();
     try {
-      this.lastRequestCursor = this.nextCursor;
-      const page = await this.fetchFeedPage(
-        this.nextCursor,
-        undefined,
-        this.includeSeen,
-        this.includeSeen ? this.recycleAfterProject : null,
-      );
-      if (this.destroyed || epoch !== this.profileEpoch) return false;
-      if (page.batchId !== this.batchId) throw new Error("Unexpected play batch");
-      const added = this.ingestFeedPage(page, false);
-      if (added === 0 && page.nextCursor !== null) {
-        this.consecutiveEmptyPages += 1;
-        if (this.consecutiveEmptyPages >= 2) {
+      let totalAdded = 0;
+      let hops = 0;
+      const seenCursors = new Set<string>();
+      while (this.hasMore && totalAdded === 0 && hops <= MAX_EMPTY_FEED_CURSOR_HOPS) {
+        const cursorBefore = this.nextCursor;
+        if (cursorBefore && seenCursors.has(cursorBefore)) {
+          this.nextCursor = null;
           this.hasMore = false;
+          break;
         }
-      } else {
-        this.consecutiveEmptyPages = 0;
+        if (cursorBefore) seenCursors.add(cursorBefore);
+        hops += 1;
+        const resolved = await fetchNonEmptyFeedPage({
+          fetchPage: (cursor, includeSeen, afterProject) =>
+            this.fetchFeedPage(cursor, undefined, includeSeen, afterProject),
+          startCursor: cursorBefore,
+          includeSeen: this.includeSeen,
+          afterProject: this.includeSeen ? this.recycleAfterProject : null,
+          allowRecycleFallback: false,
+          expectedBatchId: this.batchId,
+          onCursorReset: () => clearRecoveryCheckpoint(this.checkpoints),
+        });
+        if (this.destroyed || epoch !== this.profileEpoch) return false;
+        this.lastRequestCursor = resolved.lastRequestCursor;
+        if (resolved.restartedFromFresh && resolved.page.batchId !== this.batchId) {
+          this.telemetry.sealPendingBatches(this.batchId);
+          void this.flushTelemetry();
+        }
+        totalAdded += this.ingestFeedPage(resolved.page, false);
+        if (resolved.page.nextCursor === null) break;
+      }
+      if (totalAdded === 0 && this.hasMore && hops > MAX_EMPTY_FEED_CURSOR_HOPS) {
+        this.nextCursor = null;
+        this.hasMore = false;
       }
       if (this.includeSeen && !this.hasMore && this.cards.length <= 1) {
         this.canRecycle = false;
@@ -1091,7 +1115,7 @@ export class PlayFeedController {
       this.loadingNextPage = false;
       this.refreshPrefetchWindow();
       this.emit();
-      return added > 0;
+      return totalAdded > 0;
     } catch {
       if (epoch !== this.profileEpoch || this.destroyed) return false;
       this.loadingNextPage = false;
@@ -1103,13 +1127,14 @@ export class PlayFeedController {
   async refreshFeed(): Promise<boolean> {
     if (this.destroyed) return false;
     const previousProject = this.cards[this.currentIndex]?.projectIdentity;
+    this.navigationEpoch += 1;
     this.clearBootTimer();
     this.feedFetchAbort?.abort();
     this.prefetch.abortAll();
     this.telemetry.leaveCard();
-    await this.flushTelemetry();
-    if (this.destroyed) return false;
+    this.telemetry.sealPendingBatches(this.batchId);
     this.telemetry.resetForFeedPass();
+    void this.flushTelemetry();
     clearRecoveryCheckpoint(this.checkpoints);
     this.forceFinishPendingTeardown?.("swipe_commit");
     await this.teardownActiveMount("swipe_commit");
@@ -1120,8 +1145,10 @@ export class PlayFeedController {
     this.includeSeen = false;
     this.recycleAfterProject = null;
     this.canRecycle = true;
-    this.consecutiveEmptyPages = 0;
+    this.loadingNextPage = false;
+    this.pendingNextPagePromise = null;
     this.cards = [];
+    this.batchIdByCandidate.clear();
     this.currentIndex = 0;
     this.mode = "browse";
     this.phase = "idle";
@@ -1252,7 +1279,8 @@ export class PlayFeedController {
     this.emit();
 
     const framing = computeCardFraming(this.prefetch.getManifest(card.releaseId));
-    const mountUrl = `${WEB_STUDIO_ROUTES.mountPrefix}${card.releaseId}?${presentationQuery(card, this.batchId!)}`;
+    const cardBatchId = this.batchIdByCandidate.get(card.candidateId) ?? this.batchId!;
+    const mountUrl = `${WEB_STUDIO_ROUTES.mountPrefix}${card.releaseId}?${presentationQuery(card, cardBatchId)}`;
     const sandboxOrigin = buildSandboxOrigin(card.releaseId, this.origins);
 
     let handle: PlayMountHandle;
@@ -1765,18 +1793,37 @@ export class PlayFeedController {
   private async fetchRecycledPass(source: PlaySwipeSource): Promise<boolean> {
     if (this.destroyed || this.loadingNextPage || !this.canRecycle) return false;
     const epoch = this.profileEpoch;
+    const startNavEpoch = this.navigationEpoch;
+    const startGeneration = this.generation;
+    const startMode = this.mode;
     const currentProject = this.cards[this.currentIndex]?.projectIdentity ?? null;
+    const isStaleRecycle = () =>
+      this.destroyed ||
+      epoch !== this.profileEpoch ||
+      startNavEpoch !== this.navigationEpoch ||
+      startGeneration !== this.generation ||
+      this.cards[this.currentIndex]?.projectIdentity !== currentProject ||
+      (startMode !== "play" && this.mode === "play");
+
     this.loadingNextPage = true;
     this.emit();
     try {
-      let page = await this.fetchFeedPage(null, undefined, true, currentProject);
-      if (this.destroyed || epoch !== this.profileEpoch) return false;
-      let emptyCursorHops = 0;
-      while (page.cards.length === 0 && page.nextCursor !== null && emptyCursorHops < 2) {
-        emptyCursorHops += 1;
-        page = await this.fetchFeedPage(page.nextCursor, undefined, true, currentProject);
-        if (this.destroyed || epoch !== this.profileEpoch) return false;
+      const resolved = await fetchNonEmptyFeedPage({
+        fetchPage: (cursor, includeSeen, afterProject) =>
+          this.fetchFeedPage(cursor, undefined, includeSeen, afterProject),
+        startCursor: null,
+        includeSeen: true,
+        afterProject: currentProject,
+        allowRecycleFallback: false,
+      });
+      if (isStaleRecycle()) {
+        if (!this.destroyed && epoch === this.profileEpoch) {
+          this.loadingNextPage = false;
+          this.emit();
+        }
+        return false;
       }
+      const page = resolved.page;
       const orderedCards =
         currentProject &&
         page.cards.length >= 2 &&
@@ -1795,15 +1842,15 @@ export class PlayFeedController {
         this.emit();
         return false;
       }
+      // Synchronously seal outgoing batch observations before switching passes and flush in the background.
       this.telemetry.leaveCard();
-      await this.flushTelemetry();
-      if (this.destroyed || epoch !== this.profileEpoch) return false;
+      this.telemetry.sealPendingBatches(this.batchId);
       this.telemetry.resetForFeedPass();
+      void this.flushTelemetry();
       clearRecoveryCheckpoint(this.checkpoints);
       this.includeSeen = true;
       this.recycleAfterProject = currentProject;
-      this.consecutiveEmptyPages = 0;
-      this.lastRequestCursor = null;
+      this.lastRequestCursor = resolved.lastRequestCursor;
       this.ingestFeedPage({ ...page, cards: orderedCards }, true);
       if (this.cards.length === 0) {
         this.canRecycle = false;
@@ -1813,6 +1860,7 @@ export class PlayFeedController {
       }
       this.canRecycle = this.hasMore || this.cards.length >= 2;
       this.loadingNextPage = false;
+      this.navigationEpoch += 1;
       this.swipeDirection = 1;
       this.isDragging = false;
       this.dragOffsetPx = 0;
@@ -1863,6 +1911,7 @@ export class PlayFeedController {
 
     if (replace) {
       this.cards = [];
+      this.batchIdByCandidate.clear();
     }
 
     const existingProjects = new Set(this.cards.map((c) => c.projectIdentity));
@@ -1875,12 +1924,13 @@ export class PlayFeedController {
       if (card.kind === "ugc_poster_click" && (newlyAccepted.some(c => c.kind === "ugc_poster_click") ||
         [...this.cards.slice(-9), ...newlyAccepted].slice(-9).some(c => c.kind === "ugc_poster_click"))) continue;
       existingProjects.add(card.projectIdentity);
+      this.batchIdByCandidate.set(card.candidateId, page.batchId);
       newlyAccepted.push(card);
     }
 
     if (newlyAccepted.length > 0) {
       this.cards = [...this.cards, ...newlyAccepted];
-      this.telemetry.registerQueuedCards(newlyAccepted);
+      this.telemetry.registerQueuedCards(newlyAccepted, page.batchId);
     }
     return newlyAccepted.length;
   }
