@@ -17,6 +17,7 @@ export interface ProbedImageInfo {
 }
 
 interface ImageProbeOptions {
+  maxBytes?: number;
   maxDimension?: number;
   maxPixels?: number;
   stillOnly?: boolean;
@@ -430,9 +431,10 @@ function validateStillWebp(bytes: Uint8Array, riffEnd: number, width: number, he
  * - WebP: validates RIFF container length + VP8/VP8L/VP8X payload bounds & dimensions
  */
 export function probeImageBytes(bytes: Uint8Array, options: ImageProbeOptions = {}): ProbedImageInfo {
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_IMAGE_BYTES) {
+  const maxBytes = options.maxBytes ?? MAX_IMAGE_BYTES;
+  if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
     throw new ImageProbeError(
-      `Image size (${bytes.byteLength}B) out of allowed bounds (1..${MAX_IMAGE_BYTES}B)`,
+      `Image size (${bytes.byteLength}B) out of allowed bounds (1..${maxBytes}B)`,
     );
   }
 

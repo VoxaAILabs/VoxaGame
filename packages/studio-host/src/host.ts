@@ -471,7 +471,7 @@ export type {
  * - Local image import (`user-upload` provenance) & itch.io HTML5 ZIP export
  * - Narrow encrypted SecretStore boundary (settings never read raw API keys)
  */
-const MAX_IN_TURN_ARTIFACT_BYTES = 192 * 1024 * 1024;
+export const MAX_IN_TURN_ARTIFACT_BYTES = 1024 * 1024 * 1024;
 
 const CreateProjectWithRecoverySchema = CreateProjectRequestSchema.extend({
   preparedRecovery: z.object({
@@ -1862,7 +1862,6 @@ export class StudioHost {
           try {
             const buildLimits = {
               timeoutMs: 30_000,
-              maxOutputBytes: 64 * 1024 * 1024,
               ...(opts?.signal ? { signal: opts.signal } : {}),
             };
             const rawBuilt = await ctx.engine.build(
@@ -2547,7 +2546,7 @@ export class StudioHost {
         const builtDraft = await ctx.engine.build(
           ctx.canonicalWorkspaceDir,
           draftOutDir,
-          { timeoutMs: 25_000, maxOutputBytes: 32 * 1024 * 1024 },
+          { timeoutMs: 25_000 },
         );
         ctx.draftPreview = { artifact: builtDraft, outDir: draftOutDir };
       } catch (err) {

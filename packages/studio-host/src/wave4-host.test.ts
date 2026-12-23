@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import { PlaytestEvidenceSchema } from "@pressmake/protocol";
 import {
   ExportGodotDesktopRequestSchema,
+  MAX_SEALED_ARTIFACT_ENTRY_TOTAL_BYTES,
   SetDeploySecretRequestSchema,
   SetProviderSecretRequestSchema,
   StudioHost,
@@ -303,6 +304,83 @@ describe("Wave 4 StudioHost RPCs — exportTargetPackage, readSealedArtifactEntr
           exportDir,
         ),
       ).rejects.toThrow(/only supported for godot-4/i);
+    } finally {
+      await host.closeProject();
+    }
+  }, 120_000);
+
+  it("builds, previews, and reads sealed artifact entries exceeding 100 MiB total and 15 MiB single-file caps locally", async () => {
+    expect(MAX_SEALED_ARTIFACT_ENTRY_TOTAL_BYTES).toBe(Number.MAX_SAFE_INTEGER);
+
+    const root = await mkdtemp(path.join(os.tmpdir(), "pm-large-sealed-"));
+    dirs.push(root);
+    const projectDir = path.join(root, "large-3d");
+    const host = new StudioHost({ playtest: makePassingPlaytest() });
+
+    try {
+      const created = await host.createProject({
+        targetDir: projectDir,
+        name: "Large Local 3D",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        autoBootstrapV1: false,
+      });
+      const modelsDir = path.join(projectDir, "assets", "models");
+      await mkdir(modelsDir, { recursive: true });
+      const fileSize = 18 * 1024 * 1024;
+      for (let i = 0; i < 6; i++) {
+        const meshPath = path.join(modelsDir, `mesh-${i}.glb`);
+        await writeFile(meshPath, "glTF");
+        await truncate(meshPath, fileSize);
+      }
+
+      const adopted = await host.resolveExternalWorkspaceChanges({
+        projectId: created.project.projectId,
+        projectSessionId: created.projectSessionId,
+        expectedCasVersion: created.syncState.casVersion,
+        mode: "adopt",
+        summary: "Adopt >100 MiB flagship 3D assets",
+      });
+      expect(adopted.ok, adopted.turnResult?.errorMessage).toBe(true);
+
+      // Draft preview before v1 also works above 32 MiB / 100 MiB caps.
+      const draftPreview = await host.startPreview({
+        projectId: created.project.projectId,
+        projectSessionId: created.projectSessionId,
+        frameAncestorsOrigin: "http://127.0.0.1:5173",
+      });
+      const draftRes = await fetch(`${draftPreview.baseUrl}/assets/models/mesh-0.glb`, { method: "HEAD" });
+      expect(draftRes.ok).toBe(true);
+      expect(Number(draftRes.headers.get("content-length"))).toBe(fileSize);
+
+      // Bootstrapping v1 seals >100 MiB artifacts without hitting legacy 64 MiB / 100 MiB caps.
+      const v1 = await host.ensureV1Bootstrapped({
+        projectId: created.project.projectId,
+        projectSessionId: created.projectSessionId,
+      });
+      expect(v1?.committed).toBe(true);
+      const revNum = v1!.revision!.revision;
+      expect(revNum).toBeGreaterThanOrEqual(1);
+
+      const preview = await host.startPreview({
+        projectId: created.project.projectId,
+        projectSessionId: created.projectSessionId,
+        revision: revNum,
+        frameAncestorsOrigin: "http://127.0.0.1:5173",
+      });
+      const res = await fetch(`${preview.baseUrl}/assets/models/mesh-0.glb`, { method: "HEAD" });
+      expect(res.ok).toBe(true);
+      expect(Number(res.headers.get("content-length"))).toBe(fileSize);
+
+      const sealedEntries = await host.readSealedArtifactEntries({
+        projectId: created.project.projectId,
+        projectSessionId: created.projectSessionId,
+        revision: revNum,
+      });
+      expect(sealedEntries.totalBytes).toBeGreaterThan(100 * 1024 * 1024);
+      const meshEntry = sealedEntries.files.find((f) => f.relPath === "assets/models/mesh-0.glb");
+      expect(meshEntry).toBeDefined();
+      expect(Buffer.from(meshEntry!.bytesBase64, "base64").byteLength).toBe(fileSize);
     } finally {
       await host.closeProject();
     }

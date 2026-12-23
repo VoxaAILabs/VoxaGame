@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -239,6 +239,44 @@ describe("@pressmake/engine-phaser-2d — staged PlayManifest packaging and feed
       expect(PlayManifestSchema.parse(compiled.playManifestPackage!.manifest).artifactDigest).toBe(
         compiled.artifact!.artifactDigestHex,
       );
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("allows local desktop builds exceeding 15 MiB single-file and 100 MiB total caps while keeping cloud limits intact", async () => {
+    expect(PLAY_TRANSFER_BUDGET_BYTES.maxSingleFileBytes).toBe(Number.MAX_SAFE_INTEGER);
+    expect(PLAY_TRANSFER_BUDGET_BYTES.maxTotalBytes).toBe(Number.MAX_SAFE_INTEGER);
+
+    const base = await mkdtemp(path.join(tmpdir(), "voxa-phaser-large-local-"));
+    const srcDir = path.join(base, "project");
+    const outDir = path.join(base, "out");
+    const adapter = new Phaser2DEngineAdapter();
+
+    try {
+      await adapter.scaffold(srcDir, "blank", "High Fidelity 2D Local");
+      const mediaDir = path.join(srcDir, "assets", "media");
+      await mkdir(mediaDir, { recursive: true });
+      const fileSize = 18 * 1024 * 1024;
+      for (let i = 0; i < 6; i++) {
+        const packPath = path.join(mediaDir, `atlas-${i}.png`);
+        await writeFile(packPath, "PNG");
+        await truncate(packPath, fileSize);
+      }
+
+      const compiled = await adapter.buildWithPlayManifest(srcDir, outDir, LIMITS, {
+        releaseId: "large2dlocal01",
+        projectId: "high-fidelity-2d",
+      });
+      expect(compiled.validation.ok).toBe(true);
+      expect(compiled.artifact).toBeDefined();
+      expect(compiled.artifact!.manifest.totalBytes).toBeGreaterThan(100 * 1024 * 1024);
+      expect(compiled.playManifestPackage).toBeDefined();
+      expect(
+        compiled.playManifestPackage!.manifest.files.some((item) => item.bytes === fileSize),
+      ).toBe(true);
+      // Cloud web publishing schema still enforces 15 MiB single-file and 100 MiB total caps.
+      expect(PlayManifestSchema.safeParse(compiled.playManifestPackage!.manifest).success).toBe(false);
     } finally {
       await rm(base, { recursive: true, force: true });
     }

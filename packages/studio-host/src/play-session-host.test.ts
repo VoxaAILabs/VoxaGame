@@ -7,7 +7,7 @@ import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import { PlaytestSessionLifecycle, PlaytestSessionManager } from "@pressmake/playtest";
 import { PlaytestEvidenceSchema, type CodingRunRequest, type CodingSession, type SessionSnapshot } from "@pressmake/protocol";
 import type { InteractiveCandidate, OpenProjectSession, BuiltInteractiveCandidate } from "./host/types.js";
-import { StudioHost, type StudioPlaySessionActionResult } from "./host.js";
+import { MAX_IN_TURN_ARTIFACT_BYTES, StudioHost, type StudioPlaySessionActionResult } from "./host.js";
 import {
   enrichPlaySessionUiLayoutAudit,
   extractCandidatePlaytestUiLayoutHints,
@@ -414,9 +414,12 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
       const reissued = await retain(first.seed + 1, first.sceneId);
       expect(reissued).toBeTruthy();
       expect(reissued).not.toBe(second);
-      expect(await retain(99, "large", 192 * 1024 * 1024)).toBeNull();
+      const flagshipCandidate = await retain(98, "flagship-large", 128 * 1024 * 1024);
+      expect(flagshipCandidate).toBeTruthy();
+      expect(await retain(99, "large", MAX_IN_TURN_ARTIFACT_BYTES)).toBeNull();
       expect(retention.interactiveCandidates.has(first.id)).toBe(true);
       expect(retention.interactiveCandidates.has(reissued!)).toBe(true);
+      expect(retention.interactiveCandidates.has(flagshipCandidate!)).toBe(true);
       // Even if a tracked file is absent from the bundle, a different source
       // snapshot cannot inherit the first candidate's verification badge.
       const other = retention.retainInteractiveCandidate(first.ctx, {

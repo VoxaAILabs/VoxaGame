@@ -1248,8 +1248,8 @@ function readGlbChunks(buf: Buffer, signal?: AbortSignal) {
   };
 }
 
-export function readGlbDocument(bytes: Buffer) {
-  checkGlbSize(bytes.length);
+export function readGlbDocument(bytes: Buffer, maxFileBytes = DEFAULT_MAX_GLB_FILE_BYTES) {
+  checkGlbSize(bytes.length, maxFileBytes);
   const { json, binary } = readGlbChunks(bytes);
   return { doc: parseGlbDocumentJson(json), binary };
 }

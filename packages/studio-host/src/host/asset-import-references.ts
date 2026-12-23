@@ -4,7 +4,6 @@ import * as acorn from "acorn";
 import { ancestor as walkAcornAncestor } from "acorn-walk";
 import { parse as parseHtml, type DefaultTreeAdapterTypes } from "parse5";
 import { readGlbDocument } from "@pressmake/core";
-import { CLOUD_LIMITS } from "@pressmake/cloud-contract";
 import { assertTrackedSourcePath, isOfflineArtSourcePath } from "@pressmake/protocol";
 import { decodeUtf8, isOfflineBlendMaster } from "@pressmake/protocol/node";
 import {
@@ -16,6 +15,7 @@ import {
 } from "@pressmake/engine-three-3d";
 import {
   AssetImportPathError,
+  LOCAL_ASSET_IMPORT_LIMITS,
   isWebAssetImportEngine,
   planAssetImport,
   readWorkspaceFileBeforeHash,
@@ -1578,10 +1578,10 @@ export async function prepareWorkspaceAssetImport(params: {
   }
   if (candidatePaths.size === 0) return null;
 
-  const maxSingleFileBytes = limits?.maxSingleFileBytes ?? CLOUD_LIMITS.maxSingleFileBytes;
-  const maxTotalBytes = limits?.maxTotalBytes ?? CLOUD_LIMITS.maxTotalBytes;
+  const maxSingleFileBytes = limits?.maxSingleFileBytes ?? LOCAL_ASSET_IMPORT_LIMITS.maxSingleFileBytes;
+  const maxTotalBytes = limits?.maxTotalBytes ?? LOCAL_ASSET_IMPORT_LIMITS.maxTotalBytes;
   const runtimeFiles = scanned.allTrackedFiles.filter(rel => !isOfflineArtSourcePath(rel) && !isOfflineBlendMaster(rel));
-  if (runtimeFiles.length > (limits?.maxFiles ?? CLOUD_LIMITS.maxFilesPerRelease)) {
+  if (runtimeFiles.length > (limits?.maxFiles ?? LOCAL_ASSET_IMPORT_LIMITS.maxFiles)) {
     throw new AssetImportPathError("LIMIT_EXCEEDED", "Too many workspace files for asset import");
   }
   for (const rel of runtimeFiles) {
@@ -1624,7 +1624,7 @@ export async function prepareWorkspaceAssetImport(params: {
   for (const rel of scanned.safeAssetFiles) {
     if (rel.toLowerCase().endsWith(".glb")) {
       const { bytes } = await readWorkspaceFileBeforeHash(scanned.canonicalRoot, rel, maxSingleFileBytes, signal);
-      const { doc } = readGlbDocument(bytes);
+      const { doc } = readGlbDocument(bytes, maxSingleFileBytes);
       for (const list of [doc.buffers, doc.images]) {
         if (Array.isArray(list) && list.some(item => typeof item?.uri === "string" && !/^data:/i.test(item.uri))) {
           throw new AssetImportPathError("EXTERNAL_GLB_DEPENDENCY", `Re-export "${rel}" as a self-contained GLB before importing`);

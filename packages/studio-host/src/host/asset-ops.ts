@@ -744,7 +744,7 @@ async function importLocalModelForSlotOp(
       if (manifest.slots.filter((s) => s.adoptedPath.toLowerCase() === targetPath.toLowerCase()).length !== 1) {
         throw new Error("此模型文件被多个素材槽位共用，不能从单个槽位替换");
       }
-      const maxFileBytes = MAX_LOCAL_IMPORT_BYTES;
+      const maxFileBytes = MAX_MODEL3D_FILE_BYTES;
       validateExternalSourceName(req.sourceFilePath, "model3d");
       const bytes = await readRegularFileBounded(path.resolve(req.sourceFilePath), maxFileBytes, signal);
       signal.throwIfAborted();
@@ -3084,7 +3084,7 @@ async function adoptSessionAsset(
         slot: { ...declaredSlot, adoptedPath: targetPath },
         beforeBytes: old,
         afterBytes: bytes,
-        maxFileBytes: MAX_LOCAL_IMPORT_BYTES,
+        maxFileBytes: MAX_MODEL3D_FILE_BYTES,
         previousContract,
         signal,
       });
@@ -3137,7 +3137,8 @@ async function adoptSessionAsset(
     if (declaredSlot && job && job.projectId === ctx.project.projectId && job.status === "completed" && job.contentHash) {
       const bytes = await mediaContext.readVerifiedSlotBytes(effectivePath, expectedHash).catch(async (error) => {
         if (!job.localPath) throw error;
-        return readRegularFileBounded(path.resolve(job.localPath), MAX_LOCAL_IMPORT_BYTES, signal);
+        const limit = declaredSlot.kind === "model3d" ? MAX_MODEL3D_FILE_BYTES : MAX_LOCAL_IMPORT_BYTES;
+        return readRegularFileBounded(path.resolve(job.localPath), limit, signal);
       });
       if (sha256Hex(bytes) !== expectedHash) throw new Error("Media job asset SHA-256 does not match its receipt");
       if (declaredSlot.kind === "model3d" && job.kind !== "model3d") throw new Error("请选择一个已生成的 3D 模型");
@@ -3178,8 +3179,9 @@ async function adoptSessionAsset(
 
   if (req.sourceFilePath || synth) {
     if (synth && !eventCue) throw new Error("游戏音效槽已变化");
+    const importLimit = declaredSlot?.kind === "model3d" ? MAX_MODEL3D_FILE_BYTES : MAX_LOCAL_IMPORT_BYTES;
     const rawBytes = synth?.wavBuffer ?? (declaredSlot
-      ? await readRegularFileBounded(path.resolve(req.sourceFilePath!), MAX_LOCAL_IMPORT_BYTES, signal) : Buffer.alloc(0));
+      ? await readRegularFileBounded(path.resolve(req.sourceFilePath!), importLimit, signal) : Buffer.alloc(0));
     const { bytes, contract } = await prepareBytes(rawBytes, defaultTargetPath);
     const contentHash = sha256Hex(bytes);
     const targetPath = eventCue && !synth ? eventSamplePath(eventCue, contentHash) : defaultTargetPath;
