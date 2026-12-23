@@ -79,12 +79,14 @@ export interface Phaser2DEngineOptions {
 export type PlayManifestStage = "first_paint" | "first_interactive" | "next_segment" | "high_detail";
 export type PlayTransferTier = "fast" | "enhanced" | "heavy";
 
+// Local/desktop builds do not enforce artificial 15 MiB single-file or 100 MiB total caps.
+// Cloud web publishing enforces its own transport limits separately via @pressmake/cloud-contract.
 export const PLAY_TRANSFER_BUDGET_BYTES = Object.freeze({
   entryTargetBytes: 400 * 1024,
   fastTierMaxBytes: 768 * 1024,
   enhancedTierMaxBytes: 1536 * 1024,
-  maxSingleFileBytes: 15 * 1024 * 1024,
-  maxTotalBytes: 100 * 1024 * 1024,
+  maxSingleFileBytes: Number.MAX_SAFE_INTEGER,
+  maxTotalBytes: Number.MAX_SAFE_INTEGER,
   maxFilesPerRelease: 512,
 } as const);
 
@@ -1692,6 +1694,7 @@ const PlayManifestOutputSchema = z.object({
   return (
     pathSet.size === manifest.files.length &&
     lowerSet.size === manifest.files.length &&
+    Number.isSafeInteger(totalBytes) &&
     totalBytes > 0 &&
     totalBytes <= PLAY_TRANSFER_BUDGET_BYTES.maxTotalBytes &&
     manifest.files.every((item) => item.bytes <= PLAY_TRANSFER_BUDGET_BYTES.maxSingleFileBytes) &&

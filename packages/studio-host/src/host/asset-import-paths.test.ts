@@ -16,6 +16,7 @@ import { StudioHost } from "../host.js";
 import { extractZipEntries } from "../zip-export.js";
 import {
   AssetImportPathError,
+  LOCAL_ASSET_IMPORT_LIMITS,
   applyWorkspaceAssetImportTransaction,
   computeDeterministicImportedAssetPath,
   isAlreadySafeAsciiAssetPath,
@@ -1278,4 +1279,38 @@ describe("item339 asset import ASCII normalization & reference rewriting", () =>
       await host.closeProject();
     }
   }, 120_000);
+
+  it("allows local workspace asset import above cloud 15 MiB single-file and 100 MiB total caps by default", async () => {
+    expect(LOCAL_ASSET_IMPORT_LIMITS.maxSingleFileBytes).toBe(Number.MAX_SAFE_INTEGER);
+    expect(LOCAL_ASSET_IMPORT_LIMITS.maxTotalBytes).toBe(Number.MAX_SAFE_INTEGER);
+
+    const baseGlb = buildMinimalValidGlb({ name: "FlagshipHero", triangles: 2 });
+    const extensionChunk = Buffer.alloc(16 * 1024 * 1024);
+    extensionChunk.writeUInt32LE(extensionChunk.length - 8, 0);
+    extensionChunk.writeUInt32LE(0x4e4b4e55, 4);
+    const largeGlb = Buffer.concat([baseGlb, extensionChunk]);
+    largeGlb.writeUInt32LE(largeGlb.length, 8);
+    expect(largeGlb.byteLength).toBeGreaterThan(15 * 1024 * 1024);
+
+    const verified = await verifyImportedMediaBytes({
+      rawRelPath: "assets/高精度赛车.glb",
+      declaredExt: ".glb",
+      bytes: largeGlb,
+    });
+    expect(verified).toMatchObject({ verifiedExt: "glb", mediaType: "model/gltf-binary" });
+
+    const plan = await planAssetImport(
+      [{ rawRelPath: "assets/高精度赛车.glb", bytes: largeGlb }],
+      { existingWorkspaceBytes: 100 * 1024 * 1024 },
+    );
+    expect(plan.entries).toHaveLength(1);
+    expect(plan.entries[0]!.bytes).toBe(largeGlb.byteLength);
+
+    await expect(
+      planAssetImport(
+        [{ rawRelPath: "assets/高精度赛车.glb", bytes: largeGlb }],
+        { limits: { maxSingleFileBytes: 15 * 1024 * 1024 } },
+      ),
+    ).rejects.toMatchObject({ code: "LIMIT_EXCEEDED" });
+  });
 });

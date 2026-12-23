@@ -465,7 +465,10 @@ export async function readSealedArtifactEntriesOp(
           `Sealed artifact file count (${verified.manifest.files.length}) exceeds limit (${MAX_SEALED_ARTIFACT_ENTRY_FILES})`,
         );
       }
-      if (verified.manifest.totalBytes > MAX_SEALED_ARTIFACT_ENTRY_TOTAL_BYTES) {
+      if (
+        !Number.isSafeInteger(verified.manifest.totalBytes) ||
+        verified.manifest.totalBytes > MAX_SEALED_ARTIFACT_ENTRY_TOTAL_BYTES
+      ) {
         throw new Error(
           `Sealed artifact total size (${verified.manifest.totalBytes} bytes) exceeds limit (${MAX_SEALED_ARTIFACT_ENTRY_TOTAL_BYTES} bytes)`,
         );
@@ -479,7 +482,7 @@ export async function readSealedArtifactEntriesOp(
         await assertNoSymlinkPath(absPath, { leaf: "file" });
         const data = await readFile(absPath);
         totalBytes += data.byteLength;
-        if (totalBytes > MAX_SEALED_ARTIFACT_ENTRY_TOTAL_BYTES) {
+        if (!Number.isSafeInteger(totalBytes) || totalBytes > MAX_SEALED_ARTIFACT_ENTRY_TOTAL_BYTES) {
           throw new Error(
             `Sealed artifact bytes read exceeded limit (${MAX_SEALED_ARTIFACT_ENTRY_TOTAL_BYTES} bytes)`,
           );

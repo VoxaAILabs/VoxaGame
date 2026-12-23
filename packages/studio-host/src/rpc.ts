@@ -1212,7 +1212,9 @@ export interface ExportGodotDesktopRpcResult {
 }
 
 export const MAX_SEALED_ARTIFACT_ENTRY_FILES = 1024;
-export const MAX_SEALED_ARTIFACT_ENTRY_TOTAL_BYTES = 100 * 1024 * 1024;
+// Local desktop exports (BYO-ZIP / self-hosted targets) are not capped at 100 MiB;
+// Cloudflare / PressMake Cloud publish gates enforce their own transport ceilings.
+export const MAX_SEALED_ARTIFACT_ENTRY_TOTAL_BYTES = Number.MAX_SAFE_INTEGER;
 
 export const ReadSealedArtifactEntriesRequestSchema = z
   .object({

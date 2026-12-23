@@ -132,6 +132,7 @@ function createMediaContext(
     verifiedIntakeRegistry,
     assetRootDir: ctx.canonicalWorkspaceDir,
     stagingAssetRootDir,
+    maxAssetBytes: MAX_STAGED_ASSET_BYTES,
   });
 
   const provenanceFile = (safePath: string, hash: string): string =>

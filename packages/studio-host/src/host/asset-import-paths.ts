@@ -164,6 +164,16 @@ export interface AssetImportPlanLimits {
   readonly maxPathDepth?: number;
 }
 
+// Local desktop workspaces allow high-fidelity assets beyond cloud 15 MiB / 100 MiB caps;
+// cloud publishing enforces CLOUD_LIMITS separately at the publish boundary.
+export const LOCAL_ASSET_IMPORT_LIMITS = Object.freeze({
+  maxSingleFileBytes: Number.MAX_SAFE_INTEGER,
+  maxTotalBytes: Number.MAX_SAFE_INTEGER,
+  maxFiles: CLOUD_LIMITS.maxFilesPerRelease,
+  maxPathLength: CLOUD_LIMITS.maxPathLength,
+  maxPathDepth: CLOUD_LIMITS.maxPathDepth,
+} as const);
+
 export interface PlannedConsumerFileRewrite {
   readonly relPath: string;
   readonly finalRelPath: string;
@@ -522,7 +532,7 @@ export async function verifyImportedMediaBytes(params: {
   readonly signal?: AbortSignal;
 }): Promise<VerifiedMediaInfo> {
   const { rawRelPath, declaredExt, bytes, signal } = params;
-  const maxBytes = params.maxSingleFileBytes ?? CLOUD_LIMITS.maxSingleFileBytes;
+  const maxBytes = params.maxSingleFileBytes ?? LOCAL_ASSET_IMPORT_LIMITS.maxSingleFileBytes;
   if (bytes.byteLength <= 0) {
     throw new AssetImportPathError("MEDIA_FORMAT_MISMATCH", `Asset file is empty: ${rawRelPath}`, { path: rawRelPath });
   }
@@ -567,7 +577,7 @@ export async function verifyImportedMediaBytes(params: {
   if (ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".webp") {
     let probed;
     try {
-      probed = probeImageBytes(bytes);
+      probed = probeImageBytes(bytes, { maxBytes });
     } catch (err) {
       throw new AssetImportPathError(
         "MEDIA_FORMAT_MISMATCH",
@@ -675,7 +685,7 @@ export async function verifyImportedMediaBytes(params: {
 
   if (ext === ".glb") {
     try {
-      readGlbDocument(bytes);
+      readGlbDocument(bytes, maxBytes);
     } catch (err) {
       throw new AssetImportPathError(
         "MEDIA_FORMAT_MISMATCH",
@@ -876,11 +886,11 @@ export async function planAssetImport(
     readonly signal?: AbortSignal;
   } = {},
 ): Promise<AssetImportPlan> {
-  const maxSingleFileBytes = options.limits?.maxSingleFileBytes ?? CLOUD_LIMITS.maxSingleFileBytes;
-  const maxTotalBytes = options.limits?.maxTotalBytes ?? CLOUD_LIMITS.maxTotalBytes;
-  const maxFiles = options.limits?.maxFiles ?? CLOUD_LIMITS.maxFilesPerRelease;
-  const maxPathLength = options.limits?.maxPathLength ?? CLOUD_LIMITS.maxPathLength;
-  const maxPathDepth = options.limits?.maxPathDepth ?? CLOUD_LIMITS.maxPathDepth;
+  const maxSingleFileBytes = options.limits?.maxSingleFileBytes ?? LOCAL_ASSET_IMPORT_LIMITS.maxSingleFileBytes;
+  const maxTotalBytes = options.limits?.maxTotalBytes ?? LOCAL_ASSET_IMPORT_LIMITS.maxTotalBytes;
+  const maxFiles = options.limits?.maxFiles ?? LOCAL_ASSET_IMPORT_LIMITS.maxFiles;
+  const maxPathLength = options.limits?.maxPathLength ?? LOCAL_ASSET_IMPORT_LIMITS.maxPathLength;
+  const maxPathDepth = options.limits?.maxPathDepth ?? LOCAL_ASSET_IMPORT_LIMITS.maxPathDepth;
 
   const existingPaths = options.existingWorkspacePaths ?? [];
   const existingNfcSet = new Map<string, string>();
@@ -1402,7 +1412,7 @@ export async function applyWorkspaceAssetImportTransaction(params: {
   readonly onStep?: (step: AssetImportApplyStep) => Promise<void> | void;
 }): Promise<AppliedAssetImportTransaction> {
   const { canonicalWorkspaceDir, plan, rewrites, signal, onStep } = params;
-  const maxBytes = params.maxSingleFileBytes ?? CLOUD_LIMITS.maxSingleFileBytes;
+  const maxBytes = params.maxSingleFileBytes ?? LOCAL_ASSET_IMPORT_LIMITS.maxSingleFileBytes;
   signal?.throwIfAborted();
 
   // Revalidate destinations before ever joining them to the private backup root.

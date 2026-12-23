@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -263,6 +263,44 @@ describe("@pressmake/engine-three-3d — staged PlayManifest packaging and feed 
       expect(PlayManifestSchema.parse(compiled.playManifestPackage!.manifest).artifactDigest).toBe(
         compiled.artifact!.artifactDigestHex,
       );
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  it("allows local desktop builds exceeding 15 MiB single-file and 100 MiB total caps while keeping cloud limits intact", async () => {
+    expect(PLAY_TRANSFER_BUDGET_BYTES.maxSingleFileBytes).toBe(Number.MAX_SAFE_INTEGER);
+    expect(PLAY_TRANSFER_BUDGET_BYTES.maxTotalBytes).toBe(Number.MAX_SAFE_INTEGER);
+
+    const base = await mkdtemp(path.join(tmpdir(), "voxa-three-large-local-"));
+    const srcDir = path.join(base, "project");
+    const outDir = path.join(base, "out");
+    const adapter = new Three3DEngineAdapter();
+
+    try {
+      await adapter.scaffold(srcDir, "blank", "High Fidelity 3D Local");
+      const modelsDir = path.join(srcDir, "assets", "models");
+      await mkdir(modelsDir, { recursive: true });
+      const fileSize = 18 * 1024 * 1024;
+      for (let i = 0; i < 6; i++) {
+        const meshPath = path.join(modelsDir, `sector-${i}.glb`);
+        await writeFile(meshPath, "glTF");
+        await truncate(meshPath, fileSize);
+      }
+
+      const compiled = await adapter.buildWithPlayManifest(srcDir, outDir, LIMITS, {
+        releaseId: "large3dlocal01",
+        projectId: "high-fidelity-local",
+      });
+      expect(compiled.validation.ok).toBe(true);
+      expect(compiled.artifact).toBeDefined();
+      expect(compiled.artifact!.manifest.totalBytes).toBeGreaterThan(100 * 1024 * 1024);
+      expect(compiled.playManifestPackage).toBeDefined();
+      expect(
+        compiled.playManifestPackage!.manifest.files.some((item) => item.bytes === fileSize),
+      ).toBe(true);
+      // Cloud web publishing schema still enforces 15 MiB single-file and 100 MiB total caps.
+      expect(PlayManifestSchema.safeParse(compiled.playManifestPackage!.manifest).success).toBe(false);
     } finally {
       await rm(base, { recursive: true, force: true });
     }
