@@ -331,6 +331,7 @@ export class PlayFeedController {
       readonly targetReleaseId?: string;
       readonly includeSeen?: boolean;
       readonly afterProject?: string;
+      readonly userRefresh?: boolean;
     } = {},
   ): Promise<boolean> {
     if (this.destroyed) return false;
@@ -411,7 +412,7 @@ export class PlayFeedController {
       this.currentIndex = targetIdx;
       this.status = "ready";
       this.emit();
-      await this.activateCardAt(targetIdx, "boot");
+      await this.activateCardAt(targetIdx, "boot", { userRequested: params.userRefresh === true });
       return true;
     } catch (err) {
       if (this.destroyed || epoch !== this.profileEpoch) return false;
@@ -504,7 +505,7 @@ export class PlayFeedController {
       this.currentIndex = matchIdx >= 0 ? matchIdx : Math.min(plan.index, this.cards.length - 1);
       this.status = "ready";
       this.emit();
-      await this.activateCardAt(this.currentIndex, cause, plan.restoredGeneration);
+      await this.activateCardAt(this.currentIndex, cause, { restoredGeneration: plan.restoredGeneration });
       return plan;
     } catch {
       if (epoch !== this.profileEpoch || this.destroyed) return null;
@@ -646,6 +647,7 @@ export class PlayFeedController {
     this.swipeDirection = targetIndex >= this.currentIndex ? 1 : -1;
     this.isDragging = false;
     this.dragOffsetPx = 0;
+    const changedRelease = this.cards[targetIndex]?.releaseId !== this.cards[this.currentIndex]?.releaseId;
     this.currentIndex = targetIndex;
 
     // User manually navigated forward/backward after recovery: re-allow conservative prefetch.
@@ -653,7 +655,9 @@ export class PlayFeedController {
       this.networkHealth = { ...this.networkHealth, recentlyRecovered: false };
     }
 
-    await this.activateCardAt(targetIndex, "swipe_commit");
+    await this.activateCardAt(targetIndex, "swipe_commit", {
+      userRequested: changedRelease && source !== "programmatic",
+    });
     return true;
   }
 
@@ -1175,6 +1179,7 @@ export class PlayFeedController {
     this.activeError = null;
     return this.start({
       resumeFromStorage: false,
+      userRefresh: true,
       ...(previousProject ? { afterProject: previousProject } : {}),
     });
   }
@@ -1206,15 +1211,15 @@ export class PlayFeedController {
   private async activateCardAt(
     targetIndex: number,
     cause: PlayTerminationCause,
-    forcedGeneration?: number,
+    options: { readonly restoredGeneration?: number; readonly userRequested?: boolean } = {},
   ): Promise<void> {
     const card = this.cards[targetIndex];
     if (!card || this.destroyed) return;
 
     // 1. Immediately bump generation, revoke input & audio, abort in-flight work, flush prior telemetry.
     this.generation =
-      forcedGeneration !== undefined
-        ? Math.max(this.generation + 1, forcedGeneration)
+      options.restoredGeneration !== undefined
+        ? Math.max(this.generation + 1, options.restoredGeneration)
         : this.generation + 1;
     const myGeneration = this.generation;
     const myMountId = createPlayId("mount");
@@ -1229,6 +1234,10 @@ export class PlayFeedController {
     this.inputReadyReceived = false;
     this.iframeRevealed = false;
     this.activeError = null;
+    if (options.userRequested) {
+      // A replay requested on the previous card must not start the newly selected game.
+      this.pendingColdRestartStart = this.pendingReplayConfirmation = false;
+    }
     this.clearBootTimer();
 
     this.telemetry.leaveCard();
@@ -1264,8 +1273,11 @@ export class PlayFeedController {
       this.emit();
       return;
     }
-    if (this.interrupted || this.consecutiveFailures >= 3) {
-      this.interrupted = false;
+    // Fence automatic restarts and exhausted retries. A user choosing another game or
+    // refreshing the feed can try one mount. Only a fully revealed game clears the guard.
+    const paused = this.interrupted || this.consecutiveFailures >= 3;
+    this.interrupted = false;
+    if (paused && !options.userRequested) {
       this.phase = "error";
       this.activeError = {code: "BOOT_INTERRUPTED", message: "Game launch paused.", cause: "load_timeout",
         retryCount: this.consecutiveFailures, recoverable: this.consecutiveFailures < 3};
@@ -1901,7 +1913,7 @@ export class PlayFeedController {
       if (this.networkHealth.recentlyRecovered && source !== "programmatic") {
         this.networkHealth = { ...this.networkHealth, recentlyRecovered: false };
       }
-      await this.activateCardAt(0, "swipe_commit");
+      await this.activateCardAt(0, "swipe_commit", { userRequested: source !== "programmatic" });
       return true;
     } catch {
       if (epoch !== this.profileEpoch || this.destroyed) return false;

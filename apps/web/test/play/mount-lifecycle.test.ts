@@ -15,6 +15,66 @@ import {
 } from "./fake-play-harness.js";
 
 describe("Single-active mount invariant, generation state machine, and forced teardown", () => {
+  it("keeps repeated timeouts fenced but lets a user advance to a healthy release", async () => {
+    const clock = new FakePlayClock();
+    const storage = createMemoryStorageAdapter();
+    const cards = [makeFixtureCard(0), makeFixtureCard(1)];
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "timeouts", catalogRevision: 1, nextCursor: null, cards }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock, { autoHandshake: false });
+    const controller = new PlayFeedController({ client, mountFactory, clock, storage });
+    await controller.start();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await controller.retryCurrentCard();
+      await clock.advanceAndFlush(9_000);
+      expect(controller.getState().activeError?.code).toBe("BOOT_TIMEOUT");
+    }
+    expect(controller.getState().activeError?.recoverable).toBe(false);
+    await controller.retryCurrentCard();
+    await controller.requestReplay();
+    expect(mountFactory.createdMounts).toHaveLength(3);
+    expect(mountFactory.liveMounts.size).toBe(0);
+
+    await controller.swipeNext("external_rail");
+    expect(mountFactory.latestMount?.identity.releaseId).toBe(cards[1]!.releaseId);
+    expect(storage.getItem("voxa:play:failures")).toBe("3");
+    expect(storage.getItem("voxa:play:unfinished")).toBe(cards[1]!.releaseId);
+    mountFactory.latestMount!.completeBoot();
+    expect(controller.getState().iframeRevealed).toBe(true);
+    expect(controller.getState().mode).toBe("browse");
+    expect(mountFactory.latestMount!.receivedFromHost.some((message) => message.type === "START")).toBe(false);
+    expect(mountFactory.maxConcurrentLiveMounts).toBe(1);
+    for (const key of ["failures", "blocked", "unfinished"]) {
+      expect(storage.getItem(`voxa:play:${key}`)).toBeNull();
+    }
+    controller.destroy();
+  });
+
+  it("allows a manual next pass after reload without re-enabling automatic mounts", async () => {
+    const clock = new FakePlayClock();
+    const storage = createMemoryStorageAdapter({ "voxa:play:failures": "3", "voxa:play:blocked": "1" });
+    const cards = [makeFixtureCard(0), makeFixtureCard(1)];
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "reload", catalogRevision: 1, nextCursor: null, cards }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock, { autoHandshake: false });
+    const controller = new PlayFeedController({ client, mountFactory, clock, storage });
+    await controller.start();
+    expect(controller.getState().activeError?.code).toBe("BOOT_INTERRUPTED");
+    await controller.swipeNext("programmatic");
+    expect(mountFactory.createdMounts).toHaveLength(0);
+    await controller.swipeNext("gesture");
+    expect(client.fetchFeedCalls.at(-1)?.includeSeen).toBe(true);
+    expect(mountFactory.createdMounts).toHaveLength(1);
+    expect(mountFactory.latestMount?.identity.releaseId).toBe(cards[0]!.releaseId);
+    await clock.advanceAndFlush(9_000);
+    expect(controller.getState().activeError?.recoverable).toBe(false);
+    await controller.requestReplay();
+    expect(mountFactory.createdMounts).toHaveLength(1);
+    controller.destroy();
+  });
+
   it("fences old prefetch and telemetry and restores only the new device partition", async () => {
     const clock = new FakePlayClock();
     const storage = createMemoryStorageAdapter();
