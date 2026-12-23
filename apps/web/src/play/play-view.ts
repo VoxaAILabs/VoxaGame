@@ -320,7 +320,7 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       control.button.setAttribute("aria-label", t(hint));
     }
   };
-  const renderSheet = (state: PlayFeedControllerState) => {
+  const renderSheet = (state: PlayFeedControllerState, canAdvance: boolean) => {
     let title = "";
     let desc = "";
     const buttons: Array<{ label: string; primary?: boolean; action: () => void }> = [];
@@ -356,14 +356,24 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
             void controller.retryCurrentCard();
           },
         });
+      } else {
+        buttons.push({
+          label: t("Refresh Feed"),
+          primary: !canAdvance,
+          action: () => {
+            void controller.refreshFeed();
+          },
+        });
       }
-      buttons.push({
-        label: t("Next Game"),
-        primary: !state.activeError?.recoverable,
-        action: () => {
-          if (!startCold("next")) void controller.swipeNext("external_rail");
-        },
-      });
+      if (canAdvance) {
+        buttons.push({
+          label: t("Next Game"),
+          primary: !state.activeError?.recoverable,
+          action: () => {
+            if (!startCold("next")) void controller.swipeNext("external_rail");
+          },
+        });
+      }
     } else if (state.phase === "paused") {
       title = state.activeCard?.title ?? t("Paused");
       desc = t("Game paused. Resume anytime or swipe to another game.");
@@ -529,7 +539,11 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
       playButton.setAttribute("aria-label", t("Play this game"));
     }
     audioPill.hidden = !state.showAudioUnlockPill;
-    renderSheet(state);
+    const canAdvance =
+      state.currentIndex < state.cards.length - 1 ||
+      state.hasMore ||
+      (state.cards.length > 0 && state.canRecycle);
+    renderSheet(state, canAdvance);
 
     // Update external rail controls
     exitBtn.button.hidden = state.mode !== "play";
@@ -549,10 +563,6 @@ export function mountPlayFeedView(options: PlayFeedViewOptions): PlayFeedViewHan
     likeBtn.icon.textContent = liked ? "♥" : "♡";
     likeBtn.label.textContent = engagement?.likeCount !== undefined ? String(engagement.likeCount) : t("Like");
 
-    const canAdvance =
-      state.currentIndex < state.cards.length - 1 ||
-      state.hasMore ||
-      (state.cards.length > 0 && state.canRecycle);
     nextBtn.button.disabled = !canAdvance;
 
     shareToast.hidden = !state.shareFeedback;

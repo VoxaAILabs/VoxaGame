@@ -226,6 +226,30 @@ function createFakeDom() {
 }
 
 describe("DOM virtualization, external control rail separation, and openPlay routing", () => {
+  it("offers a fresh feed when a blocked single-card feed has no next game", async () => {
+    const { win, doc, root } = createFakeDom();
+    const clock = new FakePlayClock();
+    const storage = createMemoryStorageAdapter({ "voxa:play:failures": "3", "voxa:play:blocked": "1" });
+    const client = new FakePlayFeedClient({
+      pages: [{ batchId: "single", catalogRevision: 1, nextCursor: null, cards: [makeFixtureCard(0)] }],
+    });
+    const mountFactory = new FakePlayMountFactory(clock, { autoHandshake: true, autoReveal: true });
+    const controller = new PlayFeedController({ client, mountFactory, clock, storage });
+    const view = mountPlayFeedView({ root, win, doc, controller });
+    await controller.start({ includeSeen: true });
+    const actions = root.findOne((el) => el.className === "voxa-play-sheet-actions")!;
+    expect(mountFactory.createdMounts).toHaveLength(0);
+    expect(actions.children.map((el) => el.textContent)).toEqual(["Refresh Feed"]);
+    actions.children[0]!.click();
+    await flushMicrotasks(30);
+    expect(client.fetchFeedCalls).toHaveLength(2);
+    expect(mountFactory.createdMounts).toHaveLength(1);
+    expect(controller.getState().iframeRevealed).toBe(true);
+    expect(storage.getItem("voxa:play:blocked")).toBeNull();
+    view.destroy();
+    controller.destroy();
+  });
+
   it("caps virtualized poster DOM nodes to <= 4 across 12 swipes and keeps control rail strictly outside game viewport", async () => {
     const { win, doc, root } = createFakeDom();
     const clock = new FakePlayClock();
