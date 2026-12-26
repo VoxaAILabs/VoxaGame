@@ -1,0 +1,115 @@
+import type { UserPromptImageAttachment } from "@pressmake/protocol";
+import type { CloudDesktopAuthStatus } from "@pressmake/cloud-contract";
+import type { PressMakeDesktopBridge, StudioProjectSnapshot } from "./types.js";
+import { MAX_ATTACHMENT_DATA_URL_LENGTH, MAX_COMPOSER_ATTACHMENTS } from "./composer-attachments.js";
+
+function newReadBatch() {
+  return { pending: 0, started: 0, removed: new Map<string, number>() };
+}
+
+class ComposerDraft {
+  text = "";
+  attachments: UserPromptImageAttachment[] = [];
+  // Retiring this object invalidates pending decodes without keeping a map of old session IDs.
+  reads = newReadBatch();
+
+  replace(items: readonly UserPromptImageAttachment[]) {
+    this.reads.removed.clear();
+    this.reads = newReadBatch();
+    this.attachments = items.slice(0, MAX_COMPOSER_ATTACHMENTS);
+  }
+
+  remove(item: UserPromptImageAttachment) {
+    // Ignore an older duplicate still decoding, without cancelling a different incoming file.
+    if (this.reads.pending) this.reads.removed.set(item.dataUrl, this.reads.started);
+    this.attachments = this.attachments.filter(current => current !== item);
+  }
+
+  clear() {
+    this.text = "";
+    this.replace([]);
+  }
+}
+
+const key = (id: string, dir: string) => JSON.stringify([id, dir]);
+const projectKey = (snap: StudioProjectSnapshot) => key(snap.project.projectId, snap.workspaceDir);
+
+/** One window, one account. The home handoff and project composers are separate owners. */
+export class ComposerDrafts {
+  home = new ComposerDraft();
+  workspace = new ComposerDraft();
+  private readonly inactive = new Map<string, ComposerDraft>();
+
+  switchProject(previous: StudioProjectSnapshot | null, next: StudioProjectSnapshot | null, text: string) {
+    const draft = this.workspace;
+    if (previous && (text || draft.attachments.length || draft.reads.pending)) {
+      draft.text = text;
+      this.inactive.set(projectKey(previous), draft);
+    } else {
+      draft.clear();
+    }
+    const id = next && projectKey(next);
+    this.workspace = (id && this.inactive.get(id)) || new ComposerDraft();
+    if (id) this.inactive.delete(id);
+    const restored = this.workspace.text;
+    this.workspace.text = "";
+    return restored;
+  }
+
+  forget(projectId: string, workspaceDir: string) {
+    const id = key(projectId, workspaceDir);
+    this.inactive.get(id)?.clear();
+    this.inactive.delete(id);
+  }
+
+  clear() {
+    for (const draft of this.inactive.values()) draft.clear();
+    this.inactive.clear();
+    this.home.clear();
+    this.workspace.clear();
+    this.home = new ComposerDraft();
+    this.workspace = new ComposerDraft();
+  }
+
+  // Keep existing drafts intact. Limit retained data URLs to the size of one maximum-size submission.
+  canAdd(image: UserPromptImageAttachment) {
+    let remaining = MAX_ATTACHMENT_DATA_URL_LENGTH * MAX_COMPOSER_ATTACHMENTS - image.dataUrl.length;
+    for (const draft of [this.home, this.workspace, ...this.inactive.values()]) {
+      for (const item of draft.attachments) remaining -= item.dataUrl.length;
+    }
+    return remaining >= 0;
+  }
+}
+
+// Observe the existing community and publish calls. Do not poll the account service for local drafts.
+type AccountBridge = Pick<PressMakeDesktopBridge, "cloudGetAuthStatus" | "cloudCompleteDesktopLogin" | "cloudLogout">;
+
+export function observeDraftAccount(bridge: AccountBridge, clear: () => void): AccountBridge {
+  let account: string | null | undefined;
+  let generation = 0;
+  function update(status: CloudDesktopAuthStatus | null, explicit: boolean) {
+    const next = status?.signedIn && status.user ? JSON.stringify([status.portalOrigin, status.user.id]) : null;
+    if (account !== next && (explicit || account !== undefined)) clear();
+    account = next;
+  }
+  return {
+    ...(bridge.cloudGetAuthStatus && { cloudGetAuthStatus: async () => {
+      const request = ++generation;
+      const status = await bridge.cloudGetAuthStatus!();
+      if (request === generation) update(status, false);
+      return status;
+    } }),
+    ...(bridge.cloudCompleteDesktopLogin && { cloudCompleteDesktopLogin: async (req) => {
+      const status = await bridge.cloudCompleteDesktopLogin!(req);
+      ++generation;
+      update(status, true);
+      return status;
+    } }),
+    ...(bridge.cloudLogout && { cloudLogout: async () => {
+      const result = await bridge.cloudLogout!();
+      ++generation;
+      update(null, true);
+      return result;
+    } }),
+  };
+}

@@ -538,6 +538,42 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
     return { verBtn, verBtnDot, verBtnLabel, verPopover, verList, rollbackLatencyBadge, statusTitle, statusSub, quickActions };
   }
 
+  it("distinguishes checks from the mounted and editing pointers, including after rollback", () => {
+    const h = createHarness();
+    const i18n = createWorkbenchI18n({ initialLocale: "en-US", storage: null });
+    const snap = makeSnapshot({ revisions: [
+      { revision: 1, parentRevision: null, summary: "Initial template baseline (Demo)" },
+      { revision: 2, parentRevision: 1, summary: "Apply tuning: runSpeed=300" },
+      { revision: 3, parentRevision: 2, summary: "Apply tuning: my actual request" },
+    ], previewRev: 2 });
+    for (const rev of snap.revisions) rev.projectId = snap.project.projectId;
+    Object.assign(snap.revisions[0]!, { commandId: "studio-template-v1-f123abcd", evidenceId: "tpl-baseline-1", needsFullShipCheck: true });
+    Object.assign(snap.revisions[1]!, { commandId: "studio-doc-promote-1234abcd", verificationTrack: "full_gate", needsFullShipCheck: false });
+    const controller = createVersionHistoryController({
+      verBtn: h.verBtn as unknown as HTMLButtonElement, verBtnDot: h.verBtnDot as unknown as HTMLElement,
+      verBtnLabel: h.verBtnLabel as unknown as HTMLElement, verPopover: h.verPopover as unknown as HTMLElement,
+      verList: h.verList as unknown as HTMLElement, rollbackLatencyBadge: h.rollbackLatencyBadge as unknown as HTMLElement,
+      getSnapshot: () => snap, getMountedRevision: () => snap.pointers.previewRev,
+      hasUnsavedDraft: () => false, isBlankPreV1: () => false, isSyncPending: () => false, isWriteRunning: () => false,
+      isProjectSwitching: () => false, isInAbCompare: () => false, canSaveTemplateV1: () => false,
+      getLastRollbackBadge: () => "", getLocale: i18n.getLocale, t: i18n.t, showToast: vi.fn(),
+      onDiscardUnsavedDraft: vi.fn(), onRollbackToRevision: vi.fn(), onMountRevision: vi.fn(),
+      onStartAbCompare: vi.fn(), onSaveTemplateAsV1: vi.fn(),
+    });
+    controller.openPopover();
+    const row = (n: number) => h.verList.children.find(el => el.dataset.revision === String(n))!.textContent;
+    expect(row(1)).toContain("Not verified");
+    expect(row(2)).toContain("Playtest passed");
+    expect(row(3)).toContain("Check status unknown");
+    expect(row(3)).toContain("Apply tuning: my actual request");
+    expect(h.verList.textContent).not.toMatch(/Initial template baseline|runSpeed=300|digest-v/);
+    snap.pointers.previewRev = 1;
+    controller.renderPopover();
+    expect(row(1)).toContain("Not verified");
+    expect(row(2)).toContain("Playtest passed");
+    controller.dispose();
+  });
+
   it("separates mounted and editing versions, shows binary changes and blocks stale or busy turn actions", async () => {
     const h = createHarness();
     const i18n = createWorkbenchI18n({ initialLocale: "en-US", storage: null });

@@ -270,6 +270,12 @@ export function isUncheckedTemplate(evidence: RevisionEvidenceResponse["evidence
     !evidence.pageErrors?.length && !evidence.consoleErrors?.length;
 }
 
+/** Call after distinguishing the template seal, which deliberately has no checks. */
+export function failedPlaytest(ev: RevisionEvidenceResponse["evidence"]): boolean {
+  return ev.verificationLevel === "failed" || ev.promotable === false || resolvePlayabilityStatus(ev) === "failed" ||
+    Boolean(ev.assertions?.some(a => a.mandatory && !a.passed) || ev.pageErrors?.length || ev.consoleErrors?.length);
+}
+
 /** Boot checks, gameplay, and measured quality are different claims. */
 export function summarizeRevisionEvidence(
   evidence: RevisionEvidenceResponse["evidence"] | undefined,

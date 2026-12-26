@@ -2700,7 +2700,7 @@ describe("AI Enhance Prompt UI & Plan Mode DirectorSpec rendering", () => {
       } as never,
       turns: {
         clearPromptQueueAndRetry: vi.fn(),
-        resetComposerAttachments: vi.fn(),
+        onProjectDraftChanged: vi.fn(),
         drainPromptQueueIfIdle: vi.fn(),
         handleComposerSubmit,
       } as never,
@@ -6274,6 +6274,133 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       } finally {
         h.cleanup();
       }
+    });
+
+    it("routes a late image decode to its draft, never to a new session or a removed project", async () => {
+      const h = createTurnRecoveryHarness();
+      try {
+        const complete: Array<() => void> = [];
+        vi.stubGlobal("FileReader", class {
+          result = "data:image/png;base64,AAAA";
+          onload?: () => void;
+          readAsDataURL() { complete.push(() => this.onload?.()); }
+        });
+        vi.stubGlobal("Image", class {
+          naturalWidth = 1;
+          naturalHeight = 1;
+          onload?: () => void;
+          set src(_src: string) { this.onload?.(); }
+        });
+        const { project } = h.state;
+        const a = project.snapshot!;
+        const b = { ...a, projectSessionId: "other", workspaceDir: "/tmp/other" };
+        const choose = () => {
+          Object.assign(h.dom.inpComposerFile, { files: [{ name: "test.png", type: "image/png" }] });
+          h.dom.inpComposerFile.dispatchEvent({ type: "change" });
+        };
+        const activate = (next: StudioProjectSnapshot) => {
+          const text = project.drafts.switchProject(project.snapshot, next, h.dom.composerInput.value);
+          project.snapshot = next;
+          h.turns.setComposerPromptText(text, false);
+          h.turns.onProjectDraftChanged();
+        };
+        h.dom.composerInput.value = "use this";
+        choose();
+        await h.turns.handleComposerSubmit();
+        expect(h.submitAgentTurn).not.toHaveBeenCalled();
+        activate(b);
+        complete.shift()!();
+        await vi.waitFor(() => expect(project.drafts.workspace.reads.pending).toBe(0));
+        expect(h.turns.getDraftAttachments("other")).toEqual([]);
+        activate({ ...a, projectSessionId: "returned" });
+        await vi.waitFor(() => expect(h.turns.getDraftAttachments("returned")).toHaveLength(1));
+        expect(h.dom.composerInput.value).toBe("use this");
+        expect(h.turns.getDraftAttachments(a.projectSessionId)).toEqual([]);
+        choose();
+        h.dom.composerAttachmentsRow.querySelector(".composer-att-remove")!.click();
+        complete.shift()!();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(h.turns.getDraftAttachments("returned")).toEqual([]);
+        // Removing an unrelated picture must not discard a separate file being decoded.
+        h.turns.setDraftAttachments("returned", [{ id: "other", mediaType: "image/png", dataUrl: "data:image/png;base64,BBBB" }]);
+        choose();
+        h.dom.composerAttachmentsRow.querySelector(".composer-att-remove")!.click();
+        complete.shift()!();
+        await vi.waitFor(() => expect(h.turns.getDraftAttachments("returned")[0]?.dataUrl).toBe("data:image/png;base64,AAAA"));
+        h.turns.clearDraftAttachments("returned");
+        choose();
+        activate(b);
+        project.drafts.forget(a.project.projectId, a.workspaceDir);
+        complete.shift()!();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        activate(a);
+        expect(h.dom.composerInput.value).toBe("");
+        expect(h.turns.getDraftAttachments(a.projectSessionId)).toEqual([]);
+        expect(h.submitAgentTurn).not.toHaveBeenCalled();
+      } finally { h.cleanup(); }
+    });
+
+    it("consumes an accepted workspace draft without touching the home composer or a later account", async () => {
+      const h = createTurnRecoveryHarness();
+      try {
+        const image = { id: "a", mediaType: "image/png" as const, dataUrl: "data:image/png;base64,AAAA" };
+        const homeImage = { ...image, id: "home" };
+        h.turns.setDraftAttachments(h.sessionId, [image]);
+        h.turns.setComposerPromptText("please update", false);
+        h.turns.setDraftAttachments("home", [homeImage]);
+        const receipt = { attemptId: "ok", committed: true, keptRevision: 2, revision: { revision: 2 } };
+        const first = makeDeferred<typeof receipt>();
+        h.submitAgentTurn.mockReturnValueOnce(first.promise);
+        const pending = h.turns.handleComposerSubmit();
+        await vi.waitFor(() => expect(h.submitAgentTurn).toHaveBeenCalledTimes(1));
+        h.turns.setAttachmentOwner("home");
+        first.resolve(receipt);
+        await pending;
+        expect(h.turns.getDraftAttachments("home")).toEqual([homeImage]);
+        expect(h.turns.getDraftAttachments(h.sessionId)).toEqual([]);
+        expect(h.dom.composerInput.value).toBe("");
+        h.turns.setAttachmentOwner(h.sessionId);
+        h.turns.setComposerPromptText("same text", false);
+        const second = makeDeferred<typeof receipt>();
+        h.submitAgentTurn.mockReturnValueOnce(second.promise);
+        const next = h.turns.handleComposerSubmit();
+        await vi.waitFor(() => expect(h.submitAgentTurn).toHaveBeenCalledTimes(2));
+        h.state.project.drafts.clear();
+        h.turns.setDraftAttachments(h.sessionId, [image]);
+        second.resolve(receipt);
+        await next;
+        expect(h.turns.getDraftAttachments(h.sessionId)).toEqual([image]);
+        expect(h.dom.composerInput.value).toBe("same text");
+      } finally { h.cleanup(); }
+    });
+
+    it("keeps a rejected image draft and consumes only acknowledged input, including identical retyped text", async () => {
+      const h = createTurnRecoveryHarness();
+      try {
+        const image = { id: "first", mediaType: "image/png" as const, dataUrl: "data:image/png;base64,AAAA" };
+        const text = "Use this reference";
+        h.turns.setDraftAttachments(h.sessionId, [image]);
+        h.turns.setComposerPromptText(text, false);
+        h.submitAgentTurn.mockRejectedValueOnce(new Error("offline"));
+        await h.turns.handleComposerSubmit();
+        expect(h.dom.composerInput.value).toBe(text);
+        expect(h.turns.getDraftAttachments(h.sessionId)).toEqual([image]);
+        const pending = makeDeferred<Awaited<ReturnType<typeof h.submitAgentTurn>>>();
+        h.submitAgentTurn.mockReturnValueOnce(pending.promise);
+        const submit = h.turns.handleComposerSubmit();
+        await vi.waitFor(() => expect(h.submitAgentTurn).toHaveBeenCalledTimes(2));
+        h.dom.composerInput.dispatchEvent({ type: "input" });
+        const replacement = { ...image, id: "second" };
+        h.turns.setDraftAttachments(h.sessionId, [replacement]);
+        pending.resolve({ attemptId: "ok", committed: true, keptRevision: 2, revision: { revision: 2 } });
+        await submit;
+        expect(h.turns.getDraftAttachments(h.sessionId)).toEqual([replacement]);
+        expect(h.dom.composerInput.value).toBe(text);
+        await h.turns.handleComposerSubmit();
+        expect(h.submitAgentTurn).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: text, userAttachments: [replacement] }));
+        expect(h.turns.getDraftAttachments(h.sessionId)).toEqual([]);
+        expect(h.dom.composerInput.value).toBe("");
+      } finally { h.cleanup(); }
     });
 
     it("heals stale busy snapshot once on submit, guards double-click, preserves real locks and IPC errors, and revalidates draft/attachments", async () => {

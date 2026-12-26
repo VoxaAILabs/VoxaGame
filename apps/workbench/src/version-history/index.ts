@@ -1,8 +1,9 @@
 import type { I18nKey, I18nParams, WorkbenchLocale } from "../i18n.js";
-import type { PressMakeDesktopBridge, StudioProjectSnapshot, TurnRestoreConflict } from "../types.js";
+import type { PressMakeDesktopBridge, RevisionEvidenceResponse, StudioProjectSnapshot, TurnRestoreConflict } from "../types.js";
 import { isSafeImageDataUrl } from "../live-growth/types.js";
 import { tr } from "../i18n/runtime-locale.js";
 import { createTurnRedo, readTurnChanges, sameWorkspace, type ReviewedInverse, type TurnChanges, type TurnRestore } from "./turn-changes.js";
+import { revisionCheckLabel, revisionTitle } from "./presentation.js";
 import { describeRestoreConflict, renderChangeList } from "./turn-review.js";
 
 export interface RectLike {
@@ -184,6 +185,7 @@ export interface VersionHistoryControllerDeps {
     blockedReason(): string | null;
     restore(target: number, turn: TurnRestore): Promise<void>;
   };
+  getCachedEvidence?(snap: StudioProjectSnapshot, rev: StudioProjectSnapshot["revisions"][number]): RevisionEvidenceResponse | undefined;
   getRevisionThumbnail?(revision: number, artifactDigestHex: string | undefined): string | undefined;
   hasUnsavedDraft(): boolean;
   isBlankPreV1(): boolean;
@@ -690,7 +692,8 @@ export function createVersionHistoryController(
       const titleLine = document.createElement("div");
       titleLine.className = "pm-ver-row-title-line";
       const strong = document.createElement("strong");
-      strong.textContent = `v${rev.revision} · ${rev.summary}`;
+      strong.textContent = `v${rev.revision} · ${revisionTitle(rev, deps.getLocale())}`;
+      strong.title = strong.textContent;
       titleLine.appendChild(strong);
 
       if (isMounted || (mountedRev === null && isCurrentPointer)) {
@@ -702,12 +705,9 @@ export function createVersionHistoryController(
 
       const sub = document.createElement("span");
       sub.className = "pm-ver-row-sub";
-      const digest = rev.artifactDigestLabel ? ` · ${rev.artifactDigestLabel}` : "";
-      sub.textContent = isCurrentPointer
-        ? mountedRev === null && deps.isDraftPreview?.()
-          ? `${t("ver.pop.readyWhileDraft")}${digest}`
-          : `${t("ver.pop.liveRevision")}${digest}`
-        : `${t("ver.pop.verifiedRevision")}${digest}`;
+      const check = revisionCheckLabel(rev, deps.getCachedEvidence?.(snap, rev), deps.getLocale());
+      sub.textContent = isCurrentPointer && mountedRev === null && deps.isDraftPreview?.()
+        ? `${check} · ${t("ver.pop.readyWhileDraft")}` : check;
       main.append(titleLine, sub);
       if (deps.changes) {
         const inspect = document.createElement("button");

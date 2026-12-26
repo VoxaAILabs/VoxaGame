@@ -1,8 +1,10 @@
 import type { RevisionCodeDiff } from "@pressmake/protocol";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { CodeEditorController } from "./code-editor.js";
-import { RevisionEvidenceCache, evidenceFrameLabel, evidenceFrameViewport, isUncheckedTemplate, summarizeRevisionEvidence } from "./evidence.js";
-import { tr } from "./i18n/runtime-locale.js";
+import { revisionCheckLabel, revisionDiagnostics, revisionTitle } from "./version-history/presentation.js";
+import { RevisionEvidenceCache, evidenceFrameLabel, evidenceFrameViewport, failedPlaytest, isUncheckedTemplate } from "./evidence.js";
+import { getActiveWorkbenchLocale, tr } from "./i18n/runtime-locale.js";
+import { localizeTuningSpecLabel } from "./tuning.js";
 import { formatBytes, makeTurnToken } from "./state.js";
 import type {
   RevisionDiffSummary,
@@ -658,9 +660,9 @@ export function createCodeDiff(context: CodeDiffContext) {
 
     if (!snap || defaultRev === null) {
       dom.diffHeading.textContent = tr("改动明细", "Change Details");
-      dom.diffMeta.textContent = tr("对比任意两个已验证版本的代码、参数和素材变化", "Compare code, tuning, and asset changes between any two verified versions");
+      dom.diffMeta.textContent = tr("对比两个已保存版本的代码、参数和素材变化", "Compare code, tuning, and assets between saved versions");
       dom.diffStatsPill.textContent = "";
-      dom.diffBody.textContent = tr("尚未挂载已验证版本，等待 v1 验收完成并挂载后即可查看差异。", "No verified version mounted yet. Diff will appear once v1 is verified and mounted.");
+      dom.diffBody.textContent = tr("打开已保存版本后即可查看差异。", "Open a saved version to see its changes.");
       return;
     }
 
@@ -678,6 +680,7 @@ export function createCodeDiff(context: CodeDiffContext) {
     dom.diffHeading.textContent = compareToRev
       ? tr(`v${compareToRev} → v${revNum} 代码与参数变更`, `v${compareToRev} → v${revNum} Code & Parameter Changes`)
       : tr(`v${revNum} 变更明细`, `v${revNum} Change Details`);
+    dom.diffMeta.textContent = "";
     dom.diffBody.textContent = tr("正在对比两个版本的画面、参数与代码变化…", "Comparing visuals, parameters, and code between versions…");
     try {
       const summary = await fetchRevisionSummaryCached(revNum, compareToRev);
@@ -690,15 +693,17 @@ export function createCodeDiff(context: CodeDiffContext) {
         return;
       }
 
-      dom.diffMeta.textContent = summary.previousRevision
-        ? tr(
-            `对比 v${summary.previousRevision.revision} → v${summary.revision.revision} · 产物 ${summary.revision.artifactDigestLabel} · ${summary.revision.summary}`,
-            `Compare v${summary.previousRevision.revision} → v${summary.revision.revision} · Artifact ${summary.revision.artifactDigestLabel} · ${summary.revision.summary}`,
-          )
-        : tr(
-            `初始版本 v${summary.revision.revision} · 产物 ${summary.revision.artifactDigestLabel} · ${summary.revision.summary}`,
-            `Initial version v${summary.revision.revision} · Artifact ${summary.revision.artifactDigestLabel} · ${summary.revision.summary}`,
-          );
+      const range = summary.previousRevision
+        ? `v${summary.previousRevision.revision} → v${summary.revision.revision}`
+        : `v${summary.revision.revision}`;
+      const changed = summary.origin?.kind === "tune_apply" && summary.previousConfigValues
+        ? Object.keys(summary.configValues).filter(key => summary.configValues[key] !== summary.previousConfigValues![key])
+        : [];
+      const spec = changed.length === 1 && snap.config?.specs.find(item => item.key === changed[0]);
+      const title = spec && summary.previousConfigValues?.[spec.key] !== undefined
+        ? `${localizeTuningSpecLabel(spec, getActiveWorkbenchLocale())} ${summary.previousConfigValues[spec.key]} → ${summary.configValues[spec.key]}`
+        : revisionTitle(summary.revision);
+      dom.diffMeta.textContent = `${range} · ${title}`;
 
       void refreshDiffEvidenceFilmstrip(
         snap,
@@ -734,7 +739,7 @@ export function createCodeDiff(context: CodeDiffContext) {
 
       const header = document.createElement("div");
       header.style.color = "var(--pm-text-3)";
-      header.textContent = `src/config.json · ${summary.revision.summary}`;
+      header.textContent = "src/config.json";
       metaDetails.appendChild(header);
 
       const keys = new Set([
@@ -791,6 +796,9 @@ export function createCodeDiff(context: CodeDiffContext) {
         metaDetails.appendChild(note);
       }
       dom.diffBody.appendChild(metaDetails);
+      const diagnostics = revisionDiagnostics(summary.revision);
+      diagnostics.className = "diff-meta-details";
+      dom.diffBody.appendChild(diagnostics);
     } catch (err) {
       if (reqSeq !== localState.diffRequestSeq) return;
       clearDiffEvidenceFilmstrip();
@@ -875,21 +883,23 @@ export function createCodeDiff(context: CodeDiffContext) {
       const title = document.createElement("strong");
       title.textContent = item.roleLabel;
       const pill = document.createElement("span");
-      const ev = item.evidence?.evidence;
-      if (ev && isUncheckedTemplate(ev)) {
-        pill.className = "diff-filmstrip-pill";
-        pill.textContent = summarizeRevisionEvidence(ev).label;
-      } else if (ev) {
+      const data = item.evidence;
+      pill.className = "diff-filmstrip-pill";
+      if (data) {
+        const ev = data.evidence;
         const assertions = ev.assertions ?? [];
-        const passed = assertions.filter((a) => a.passed).length;
-        pill.className = `diff-filmstrip-pill ${ev.promotable ? "ok" : "fail"}`;
-        pill.textContent = `${ev.promotable ? tr("验收通过", "Passed") : tr("门禁未通过", "Gate Failed")} ${passed}/${assertions.length}`;
-        if (ev.promotable && assertions.some((a) => !a.mandatory && !a.passed)) {
-          pill.title = tr("含未通过的可选检查", "Includes failed optional checks");
+        const passed = assertions.filter(a => a.passed).length;
+        const status = revisionCheckLabel(data.revision, data);
+        pill.textContent = assertions.length ? `${status} ${passed}/${assertions.length}` : status;
+        if (!isUncheckedTemplate(ev)) {
+          const failed = failedPlaytest(ev);
+          pill.classList.add(failed ? "fail" : "ok");
+          if (!failed && assertions.some(a => !a.mandatory && !a.passed)) {
+            pill.title = tr("含未通过的可选检查", "Includes failed optional checks");
+          }
         }
       } else {
-        pill.className = "diff-filmstrip-pill";
-        pill.textContent = tr("无验收摘要", "No summary");
+        pill.textContent = tr("暂无检查结果", "Check status unknown");
       }
       head.append(title, pill);
       col.appendChild(head);

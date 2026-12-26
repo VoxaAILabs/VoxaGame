@@ -1,5 +1,4 @@
 import {
-  resolvePlayabilityStatus,
   resolveVisualDeliveryStatus,
   resolveVisualGateMode,
   scrubCredentialPatterns,
@@ -12,6 +11,7 @@ import {
   type UserPromptImageAttachment,
   type WorkspaceEditConflict,
 } from "@pressmake/protocol";
+import { revisionTitle } from "./version-history/presentation.js";
 import type { WorkbenchAppContext } from "./app-context.js";
 import type { I18nKey } from "./i18n.js";
 import { getActiveWorkbenchLocale, tr, tt } from "./i18n/runtime-locale.js";
@@ -27,6 +27,7 @@ import {
   buildPlaytestPolishPrompt,
   evidenceFrameLabel,
   isUncheckedTemplate,
+  failedPlaytest,
   selectPlayableEvidenceFrames,
   summarizeRevisionEvidence,
   type SummarizeRevisionEvidenceOptions,
@@ -189,16 +190,7 @@ export function resolveVerifyPillState(
   if (ev) {
     const proof = summarizeRevisionEvidence(ev, options);
     if (isUncheckedTemplate(ev)) return { label: proof.label, status: "unchecked" };
-    const hasMandatoryFailure = Array.isArray(ev.assertions) && ev.assertions.some((a) => a.mandatory && !a.passed);
-    const hasRuntimeError = (ev.pageErrors?.length ?? 0) > 0 || (ev.consoleErrors?.length ?? 0) > 0;
-    const playabilityStatus = resolvePlayabilityStatus(ev);
-    if (
-      ev.verificationLevel === "failed" ||
-      ev.promotable === false ||
-      playabilityStatus === "failed" ||
-      hasMandatoryFailure ||
-      hasRuntimeError
-    ) {
+    if (failedPlaytest(ev)) {
       return { label: tr("自动检查未通过", "Auto-check failed"), status: "failed" };
     }
     if (ev.verificationLevel === "boot_smoke_only") {
@@ -1618,7 +1610,8 @@ export function createStreamView(context: StreamViewContext) {
     const displayed = playableFrames.length
       ? playableFrames.map((f) => ({ label: evidenceFrameLabel(f.name), dataUrl: f.dataUrl }))
       : context.revisions.selectFourEvidenceFrames(cached.frames);
-    for (const frame of [...displayed, ...auditedActionEvidenceFrames(cached)]) {
+    const inspectable = [...displayed, ...auditedActionEvidenceFrames(cached)];
+    for (const frame of inspectable) {
       const box = document.createElement("button");
       box.type = "button";
       box.className = "pthumb";
@@ -1659,18 +1652,18 @@ export function createStreamView(context: StreamViewContext) {
       });
       thumbs.appendChild(box);
     }
-    drawer.appendChild(thumbs);
+    if (inspectable.length) drawer.appendChild(thumbs);
 
     const meta = document.createElement("div");
     meta.className = "proof-meta";
     const passed = cached.evidence.assertions.filter((a) => a.passed).length;
     const total = cached.evidence.assertions.length;
     const leftTxt = document.createElement("span");
-    leftTxt.textContent = tr(
-      `自动断言 ${passed}/${total} · ${cached.frames.length} 帧 · 点击看原图`,
-      `Checks ${passed}/${total} · ${cached.frames.length} frames · Click to inspect`,
-    );
-    meta.append(leftTxt);
+    const checks = total ? tr(`自动断言 ${passed}/${total}`, `Checks ${passed}/${total}`) : "";
+    const frames = inspectable.length
+      ? tr(`${inspectable.length} 帧 · 点击看原图`, `${inspectable.length} frames · Click to inspect`) : "";
+    leftTxt.textContent = [checks, frames].filter(Boolean).join(" · ");
+    if (leftTxt.textContent) meta.append(leftTxt);
     const statusLine = document.createElement("p");
     statusLine.className = "proof-visual-status";
     statusLine.textContent = proof.label;
@@ -1760,7 +1753,7 @@ export function createStreamView(context: StreamViewContext) {
       });
       meta.append(polish);
     }
-    drawer.appendChild(meta);
+    if (meta.childElementCount) drawer.appendChild(meta);
   }
 
   function clearSettledProgress(): void {
@@ -1937,6 +1930,9 @@ export function createStreamView(context: StreamViewContext) {
     }).then(async data => {
       if (!data || !current()) return;
       renderStream();
+      if (dom.verPopover?.classList.contains("open") && dom.verList.querySelector(".pm-ver-row-sub")) {
+        context.revisions.renderVersionPopover();
+      }
       // Share eligibility is independent of optional review frames and the critic verdict.
       if (!desktop.getShareSummary) return;
       const result = await desktop.getShareSummary(scope);
@@ -2297,7 +2293,7 @@ export function createStreamView(context: StreamViewContext) {
       const id = "revision-" + rev.revision;
       card.dataset.streamKey = id;
       appendReply(card, revisionReply(rev, {
-        id, role: "agent", text: displayedSummaries.has(rev.summary.trim()) ? "" : safeDetail(rev.summary),
+        id, role: "agent", text: displayedSummaries.has(rev.summary.trim()) ? "" : revisionTitle(rev),
       }));
       appendResult(card, snap, rev);
       dom.chatScroll.appendChild(card);
@@ -3104,6 +3100,12 @@ export function createStreamView(context: StreamViewContext) {
   }
 
   return {
+    getCachedEvidence(snap: StudioProjectSnapshot, rev: Revision) {
+      const proof = context.revisions.readRevisionDrawers(snap.projectSessionId, rev.revision).evidence;
+      if (matchesEvidence(rev, proof)) return proof;
+      const data = localState.evidence.get(evidenceKey(snap, rev), rev.revision);
+      return matchesEvidence(rev, data) ? data : undefined;
+    },
     retainFailureNotesAfterRollback,
     markResumed,
     settleRevision,

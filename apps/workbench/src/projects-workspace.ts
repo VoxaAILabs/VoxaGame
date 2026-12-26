@@ -1699,7 +1699,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           if (res.closedActive) {
             await resetToNoProjectState();
           }
-          textDrafts.delete(draftKey(curProj.projectId, curProj.workspaceDir));
+          projectState.drafts.forget(curProj.projectId, curProj.workspaceDir);
           await refreshManagedProjects({ mode: "full", includeDiskBytes: true });
           shell.showToast(
             curProj.missing
@@ -2647,11 +2647,6 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     context.revisions.updateCodeEditorChrome();
   }
 
-  // Only keep unsent, standalone text in this window. Never detach a prompt
-  // from its reference images, point selections or first-build recovery.
-  const textDrafts = new Map<string, string>();
-  const draftKey = (id: string, dir: string) => JSON.stringify([id, dir]);
-
   function setProjectSnapshot(snap: StudioProjectSnapshot | null): void {
     const previous = projectState.snapshot;
     const wasSyncPending = shell.isSyncPendingSnapshot(previous);
@@ -2662,7 +2657,8 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     projectState.snapshot = snap;
     projectState.workspaceSyncPending = Boolean(snap && (snap.syncState.pendingSyncSourceRev ||
       snap.syncState.syncedCasVersion < snap.pointers.casVersion));
-    const sessionChanged = previous?.projectSessionId !== snap?.projectSessionId;
+    const sessionChanged = previous?.projectSessionId !== snap?.projectSessionId ||
+      previous?.project.projectId !== snap?.project.projectId || previous?.workspaceDir !== snap?.workspaceDir;
     const revisionChanged = previous?.pointers.casVersion !== snap?.pointers.casVersion ||
       previous?.pointers.previewRev !== snap?.pointers.previewRev;
     const syncChanged = wasSyncPending !== projectState.workspaceSyncPending;
@@ -2692,16 +2688,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       context.revisions.resetRevisionEvidence();
       context.skills.clearProjectSkillDrafts();
       resetWorkspacePanels();
-      if (previous?.pointers.previewRev && dom.composerInput.value.trim() &&
-          !context.turns.getDraftAttachments?.(previous.projectSessionId).length &&
-          !context.turns.isReadingDraftAttachments?.(previous.projectSessionId)) {
-        textDrafts.set(draftKey(previous.project.projectId, previous.workspaceDir), dom.composerInput.value);
-      }
-      const key = snap && draftKey(snap.project.projectId, snap.workspaceDir);
-      const text = key && snap?.pointers.previewRev ? textDrafts.get(key) : undefined;
-      if (key) textDrafts.delete(key);
-      context.turns.setComposerPromptText?.(text ?? "", false);
-      context.turns.resetComposerAttachments();
+      const text = projectState.drafts.switchProject(previous, snap, dom.composerInput.value);
+      context.turns.setComposerPromptText?.(text, false);
+      context.turns.onProjectDraftChanged();
       if (!projectState.projectSwitching) void context.skills.refreshProjectSkills(snap);
     } else if (revisionChanged || syncChanged) {
       if (snap) invalidateHomeCover(snap.workspaceDir, snap.project.projectId);
@@ -4060,8 +4049,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           projectId: snap.project.projectId,
           workspaceDir: snap.workspaceDir,
         });
-        if (instantDraft && !dom.composerInput.value.trim()) {
-          context.turns.setComposerPromptText?.(instantDraft.rawPrompt, false);
+        const draft = projectState.drafts.workspace;
+        const emptyComposer = !dom.composerInput.value.trim() && !draft.attachments.length && !draft.reads.pending;
+        if (instantDraft && (emptyComposer || dom.composerInput.value.trim() === instantDraft.rawPrompt.trim())) {
+          if (emptyComposer) context.turns.setComposerPromptText?.(instantDraft.rawPrompt, false);
           const pendingDraft = {
             projectSessionId: snap.projectSessionId,
             rawPrompt: instantDraft.rawPrompt,
@@ -4081,12 +4072,19 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
             });
             shell.showToast(msg, 4200);
           };
-          if (instantDraft.attachmentDraftKey && instantDraft.attachmentState !== "failed") {
+          if (draft.attachments.length || draft.reads.pending) {
+            context.turns.setPendingInstantFirstDraft?.(pendingDraft);
+          } else if (emptyComposer && instantDraft.attachmentDraftKey && instantDraft.attachmentState !== "failed") {
             context.turns.setPendingInstantFirstDraft?.({ ...pendingDraft, attachmentsLoading: true });
+            const reads = draft.reads;
             void loadWelcomeDraftAttachments(instantDraft.attachmentDraftKey, {
               ...(instantDraft.attachmentCount ? { expectedCount: instantDraft.attachmentCount } : {}),
             }).then((loaded) => {
-              if (!isCurrentSwitch(snap.projectSessionId)) return;
+              if (!isCurrentSwitch(snap.projectSessionId) || projectState.drafts.workspace !== draft) return;
+              if (draft.reads !== reads || reads.pending || draft.attachments.length || dom.composerInput.value !== instantDraft.rawPrompt) {
+                context.turns.setPendingInstantFirstDraft?.(null);
+                return;
+              }
               if (loaded.ok) {
                 context.turns.setPendingInstantFirstDraft?.(pendingDraft);
                 if ((context.turns.getDraftAttachments?.(snap.projectSessionId)?.length ?? 0) === 0) {
@@ -4122,7 +4120,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
               }
             })
             .catch(() => {});
-        } else if (snap.project.preparedOriginal && snap.constraints?.creatorRequest && !dom.composerInput.value.trim()) {
+        } else if (snap.project.preparedOriginal && snap.constraints?.creatorRequest && emptyComposer) {
           context.turns.setComposerPromptText?.(snap.constraints.creatorRequest, true);
         }
         if (snap.project.engineId === "godot-4") {

@@ -8,6 +8,7 @@ import {
   createCloudCommunityPlayerModal,
 } from "./cloud-community/index.js";
 import { createCodeDiff } from "./code-diff.js";
+import { observeDraftAccount } from "./composer-drafts.js";
 import { bindWorkbenchDom, el } from "./dom.js";
 import { createExportPopover } from "./exports.js";
 import { createHomeSharedToolsController } from "./home-lobby.js";
@@ -105,7 +106,15 @@ export {
 
 function startWorkbench(): void {
   const dom = bindWorkbenchDom();
-  const desktop = window.pressmakeDesktop;
+  const account = observeDraftAccount(window.pressmakeDesktop, () => {
+    projects.cancelWelcomePreparation();
+    turns.clearPromptQueueAndRetry("account_change");
+    state.project.drafts.clear();
+    turns.setComposerPromptText("", false);
+    dom.inpWelcomeHeroIdea.value = "";
+    turns.onProjectDraftChanged();
+  });
+  const desktop = { ...window.pressmakeDesktop, ...account };
   const stage = new SingleStageController();
   const state = createWorkbenchState();
 
@@ -440,6 +449,7 @@ function startWorkbench(): void {
     },
   );
   const versionHistory = createVersionHistoryController({
+    getCachedEvidence: (snap, rev) => stream.getCachedEvidence(snap, rev),
     getRevisionThumbnail: (revision, digest) => controllersReady ? liveGrowth.getCommittedThumbnail(revision, digest) : undefined,
     verBtn: dom.verBtn,
     verBtnDot: dom.verBtnDot,

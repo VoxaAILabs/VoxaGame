@@ -387,11 +387,8 @@
 
 #verPopover #ver-list .pop-main .pm-ver-row-sub {
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.44);
-  font-variant-numeric: tabular-nums;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--pm-text-2);
+  overflow-wrap: anywhere;
 }
 
 #verPopover #ver-list .pop-actions {
@@ -541,10 +538,6 @@
 [data-theme="light"] .pm-ver-current-badge {
   background: rgba(15, 20, 28, 0.075);
   color: rgba(22, 22, 24, 0.76);
-}
-
-[data-theme="light"] #verPopover #ver-list .pop-main .pm-ver-row-sub {
-  color: rgba(22, 22, 24, 0.48);
 }
 
 [data-theme="light"] .pm-ver-row-btn {
