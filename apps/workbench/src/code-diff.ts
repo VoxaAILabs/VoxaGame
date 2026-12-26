@@ -893,9 +893,12 @@ export function createCodeDiff(context: CodeDiffContext) {
         pill.textContent = assertions.length ? `${status} ${passed}/${assertions.length}` : status;
         if (!isUncheckedTemplate(ev)) {
           const failed = failedPlaytest(ev);
-          pill.classList.add(failed ? "fail" : "ok");
-          if (!failed && assertions.some(a => !a.mandatory && !a.passed)) {
-            pill.title = tr("含未通过的可选检查", "Includes failed optional checks");
+          if (failed) pill.classList.add("fail");
+          else if (ev.verificationLevel === "gameplay_verified" && ev.promotable) {
+            pill.classList.add("ok");
+            if (assertions.some(a => !a.mandatory && !a.passed)) {
+              pill.title = tr("含未通过的可选检查", "Includes failed optional checks");
+            }
           }
         }
       } else {
