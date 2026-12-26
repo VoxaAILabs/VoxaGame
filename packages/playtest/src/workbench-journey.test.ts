@@ -1,4 +1,4 @@
-import { STUDIO_ENGINE_CATALOG } from "@pressmake/protocol";
+import { FEATURED_WEB_TEMPLATES, STUDIO_ENGINE_CATALOG } from "@pressmake/protocol";
 import type {
   AiSettings,
   FailedCandidateBaseline,
@@ -475,8 +475,10 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     const firstQuickCard = welcome.locator("#welcome-quick-templates .welcome-quick-card").first();
     await heading.waitFor();
     await firstQuickCard.waitFor();
-    expect(await firstQuickCard.getAttribute("data-quick-skeleton")).toBe("breakwater-ops");
-    expect(await welcome.locator('article[data-quick-skeleton="reedlight-post"]').count()).toBe(1);
+    const featured = FEATURED_WEB_TEMPLATES.filter(t => t.engine === "three-3d").slice(0, 4);
+    expect(await welcome.locator("#welcome-quick-templates article[data-quick-skeleton]")
+      .evaluateAll(cards => cards.map(card => card.getAttribute("data-quick-skeleton"))))
+      .toEqual(featured.map(t => t.templateId));
     expect(await welcome.locator('article[data-quick-skeleton="harbor-post-pilot"]').count()).toBe(0);
     expect(await welcome.locator("#welcome-quick-templates .welcome-quick-card").count()).toBe(4);
     const [welcomeBounds, titleBounds, quickBounds] = await Promise.all(
@@ -490,7 +492,7 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     const templateCount = (id?: string) => STUDIO_ENGINE_CATALOG
       .filter(engine => !id || engine.engineId === id)
       .reduce((n, engine) => n + engine.templates.length, 0);
-    // In Creator Mode (default), Godot 4 is hidden as an optional plugin; Web 2D + 3D templates (with Operation Breakwater first) are shown.
+    // In Creator Mode (default), Godot 4 is hidden as an optional plugin.
     await welcome.getByRole("button", { name: `全部 ${webTemplateCount()} 套 ›` }).waitFor();
     // Enable Godot 4 optional plugin + switch to Developer Mode via real Settings to exercise the full journey (incl. Godot & Code Explorer).
     await page.locator("#btn-rail-ai-settings").click();
@@ -503,6 +505,7 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     await gallery.click();
     const templates = page.locator("#new-proj-template-grid .template-card");
     await expect.poll(() => templates.count()).toBe(templateCount());
+    expect(await templates.and(page.locator('[data-skeleton-id="reedlight-post"]')).count()).toBe(1);
     await page.getByRole("button", { name: `Godot 4 (${templateCount("godot-4")})`, exact: true }).click();
     await expect.poll(() => templates.count()).toBe(templateCount("godot-4"));
     await templates.filter({ hasText: "符文密室 3D" }).waitFor();
