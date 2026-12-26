@@ -113,17 +113,21 @@ export async function beginSubmission(ctx: StudioContext, lease: StudioLease, op
       operationId, ctx.ownerId, ...leaseArgs(ctx, lease)));
 }
 
-export async function pendingReconciliation(ctx: StudioContext, operationId: string, externalJobId?: string) {
+export async function pendingReconciliation(ctx: StudioContext, operationId: string, externalJobId?: string,
+  checkpoint: D1PreparedStatement[] = []) {
   const o = await operation(ctx, operationId);
   const external = externalJobId === undefined ? o.externalJobId : id(externalJobId);
-  if (o.status === "reconciling" && external === o.externalJobId) return o;
+  if (o.status === "reconciling" && external === o.externalJobId) {
+    if (checkpoint.length) await atomic(ctx, "STALE_LEASE", ...checkpoint);
+    return o;
+  }
   await atomic(ctx, "OPERATION_CONFLICT",
     sql(ctx, `UPDATE studio_operations SET status='reconciling',external_job_id=?
       WHERE operation_id=? AND status IN ('reserved','submitted','reconciling')
         AND (external_job_id IS NULL OR external_job_id=?)
         AND account_id IN (SELECT account_id FROM studio_accounts WHERE tenant_id=?)`,
       external, operationId, external, ctx.ownerId),
-    event(ctx, o.jobId, "usage", {operationId, errorCode: "RECONCILIATION_REQUIRED"}));
+    event(ctx, o.jobId, "usage", {operationId, errorCode: "RECONCILIATION_REQUIRED"}), ...checkpoint);
   return operation(ctx, operationId);
 }
 

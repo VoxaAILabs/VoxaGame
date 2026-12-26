@@ -265,11 +265,6 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
     const { estimate, ...binding } = route;
     await reserve(ctx, lease, { ...binding, accountId, reserved: estimate });
   }
-  if (stage === "pending_reconciliation") {
-    const op = await operation(ctx, id(object(object(object(phase.submission).operation).route).operationId));
-    requireStudio(op.jobId === j.jobId);
-    await pendingReconciliation(ctx, op.operationId);
-  }
   const waiting = update.status === "waiting";
   const waitStatus = stage === "waiting_media" ? "queued" : "waiting";
   const checkpoint = [
@@ -286,7 +281,17 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
     ),
     event(ctx, j.jobId, "checkpoint"),
   ];
-  if (update.settle) {
+  if (stage === "pending_reconciliation") {
+    const op = await operation(ctx, id(object(object(object(phase.submission).operation).route).operationId));
+    requireStudio(op.jobId === j.jobId && waiting && !update.settle);
+    // A usage-only receipt can settle a live submission before its transport
+    // fails. There is no reply to apply and no outstanding lookup to wait for.
+    if (op.status === "settled" || op.status === "refunded") {
+      await commit(ctx, lease, { errorCode: "RECONCILIATION_REQUIRED" });
+    } else {
+      await pendingReconciliation(ctx, op.operationId, undefined, checkpoint);
+    }
+  } else if (update.settle) {
     const settlement = object(update.settle);
     const op = await operation(ctx, id(object(object(settlement.operation).route).operationId));
     requireStudio(
@@ -653,7 +658,7 @@ export async function supervisor(req: FeatureRequest, env: CloudWorkerEnv, actio
 // The accounting process can finish after cancellation or lease expiry. It
 // holds a separate credential, resolves the original operation and supplies a
 // verified provider outcome. This endpoint never authorizes resubmission.
-async function reconcileProvider(req: FeatureRequest, body: Body) {
+async function reconcileProvider(req: FeatureRequest, body: Body, recheck = true): Promise<Awaited<ReturnType<typeof operation>>> {
   const operationId = id(body.operationId);
   const row = await req.repository
     .prepare(
@@ -675,6 +680,12 @@ async function reconcileProvider(req: FeatureRequest, body: Body) {
   // even when another call in the same job is now awaiting reconciliation.
   const expired = row.status === "running" && typeof row.lease_expires_at === "string" &&
     row.lease_expires_at <= ctx.now().toISOString();
+  if (row.kind === "author" && row.status === "running" && !expired && !body.reply) {
+    // Leave a live worker free to deliver the matching result. If it parked
+    // while accounting was committing, finish that waiting job too.
+    const settled = await independent();
+    return recheck ? reconcileProvider(req, body, false) : settled;
+  }
   if (row.kind === "author" && row.checkpoint_digest &&
       ((row.status === "waiting" && row.stage === "pending_reconciliation") || expired ||
         (row.status === "running" && body.reply))) {
@@ -686,6 +697,17 @@ async function reconcileProvider(req: FeatureRequest, body: Body) {
     const submission = object(phase.submission);
     if (object(object(submission.operation).route).operationId !== operationId) return independent();
     const op = await operation(ctx, operationId);
+    const settle = async (writes: Parameters<typeof commitSettlement>[3]) => {
+      try {
+        return await commitSettlement(ctx, op, outcome, writes);
+      } catch (error) {
+        // Another delivery or cancellation can win the checkpoint CAS.
+        // Re-read once and validate the same receipt against the new state.
+        if (recheck && error instanceof StudioError && error.code === "STALE_LEASE")
+          return reconcileProvider(req, body, false);
+        throw error;
+      }
+    };
     const current = `job_id=? AND user_id=? AND status=? AND generation=? AND checkpoint_digest=?
       AND EXISTS (SELECT 1 FROM studio_projects p WHERE p.writer_job_id=studio_jobs.job_id AND p.archived_at IS NULL)`;
     const args = [jobId, ctx.ownerId, row.status, row.generation, checkpoint];
@@ -695,7 +717,7 @@ async function reconcileProvider(req: FeatureRequest, body: Body) {
         submission.kind === "text" && reply.usage === outcome.actual && (await digest(reply)) === receiptDigest,
       );
       const hash = await storeJson(ctx, { ...cp, phase: { stage: "reply", reply } });
-      return commitSettlement(ctx, op, outcome, [
+      return settle([
         sql(
           ctx,
           `UPDATE studio_jobs SET checkpoint_digest=?,status='queued',stage='reply',claimable_at=?,
@@ -705,7 +727,7 @@ async function reconcileProvider(req: FeatureRequest, body: Body) {
         event(ctx, jobId, "checkpoint"),
       ]);
     } else {
-      return commitSettlement(ctx, op, outcome, [
+      return settle([
         sql(
           ctx,
           `UPDATE studio_jobs SET status='failed',stage='reconciled',checkpoint_digest=NULL,

@@ -1172,12 +1172,39 @@ it.each([true, false])("rolls back settlement with a failed reply checkpoint (re
     Object.assign(h.env, { STUDIO_RECONCILE_TOKEN: service });
     const body = { operationId: op.operation_id, requestDigest: op.request_digest, reply,
       outcome: {actual: 57, receiptDigest: digest(reply)} };
-    for (let i = 0; i < 2; i++) await data(api(h, "/supervisor/reconcile", body, service));
+    await Promise.all([1, 2].map(() => data(api(h, "/supervisor/reconcile", body, service))));
+    await data(api(h, "/supervisor/reconcile", body, service));
     await runNext(runtime, signal);
     expect((await t.fetchProgressSnapshot(job.jobId, signal)).data).toMatchObject({status: "succeeded", revision: 2});
     expect(db.prepare("SELECT available,reserved FROM studio_accounts").get()).toMatchObject({available: 886, reserved: 0});
     expect(db.prepare("SELECT count(*) AS n FROM studio_ledger WHERE kind='settle' AND operation_id=?")
       .get(op.operation_id)!.n).toBe(1);
+  } finally { h.close(); }
+}, 30000);
+
+it("releases the writer when accounting confirms usage before a provider disconnect", async () => {
+  const { h, runtime, transport, initial } = await setup();
+  const t = transport(owner);
+  const service = "accounting-service-token".repeat(2);
+  Object.assign(h.env, { STUDIO_RECONCILE_TOKEN: service });
+  try {
+    await openAccount(context(h), "tokens", 1000);
+    const job = await t.edit({ projectId: initial.build.projectId, commandId: "early", baseRevision: 1,
+      change: {kind: "prompt", prompt: "Speed up", modelChoice: pin} }, signal);
+    const send = vi.fn(async () => {
+      const op = h.db.sqlite.prepare("SELECT * FROM studio_operations").get()!;
+      await data(api(h, "/supervisor/reconcile", {
+        operationId: op.operation_id, requestDigest: op.request_digest,
+        outcome: { actual: 18, receiptDigest: digest("usage") },
+      }, service));
+      throw Error("Disconnected before reply");
+    });
+    await runNext({ ...runtime, providers: work => ({ ...runtime.providers(work),
+      router: new CloudRouter([deployment(send)]) }) }, signal);
+    expect(send).toHaveBeenCalledOnce();
+    expect((await t.fetchProgressSnapshot(job.jobId, signal)).data.status).toBe("failed");
+    expect((await t.project(job.projectId, signal)).writerJobId).toBeNull();
+    expect(h.db.sqlite.prepare("SELECT available,reserved FROM studio_accounts").get()).toMatchObject({available: 982, reserved: 0});
   } finally { h.close(); }
 }, 30000);
 
