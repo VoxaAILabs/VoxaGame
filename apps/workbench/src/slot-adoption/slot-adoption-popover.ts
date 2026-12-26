@@ -512,8 +512,6 @@ export function createSlotAdoptionController(opts: SlotAdoptionControllerOptions
     const statusWrap = document.createElement("div");
     statusWrap.className = "pm-slot-preview-bar-status";
 
-    const dot = document.createElement("span");
-    dot.className = `pm-slot-dot ${status === "saving" ? "is-busy" : "is-previewing"}`;
     const statusText = document.createElement("strong");
     statusText.textContent =
       status === "saving"
@@ -525,7 +523,7 @@ export function createSlotAdoptionController(opts: SlotAdoptionControllerOptions
     metaText.className = "pm-slot-preview-bar-meta";
     const dimLabel = activePreview.width && activePreview.height ? `${activePreview.width}×${activePreview.height}` : "";
     metaText.textContent = [activeSlot?.label ?? activePreview.slotId, dimLabel].filter(Boolean).join(" · ");
-    statusWrap.append(dot, statusText, metaText);
+    statusWrap.append(statusText, metaText);
 
     const actions = document.createElement("div");
     actions.className = "pm-slot-preview-bar-actions";
@@ -749,31 +747,24 @@ export function createSlotAdoptionController(opts: SlotAdoptionControllerOptions
 
     const statusPill = document.createElement("span");
     statusPill.className = "pm-slot-status-pill";
-    const dot = document.createElement("span");
-    dot.className = "pm-slot-dot";
     const statusText = document.createElement("span");
     if (status === "previewing") {
       statusPill.classList.add("is-previewing");
-      dot.classList.add("is-previewing");
       statusText.textContent = t("slotAdopt.statusPreviewing");
     } else if (status === "reference_only") {
       statusPill.classList.add("is-previewing");
-      dot.classList.add("is-previewing");
       statusText.textContent = t("slotAdopt.statusReferenceOnly");
     } else if (status === "validating") {
-      dot.classList.add("is-busy");
       statusText.textContent = t("slotAdopt.statusValidating");
     } else if (status === "saving") {
-      dot.classList.add("is-busy");
       statusText.textContent = t("slotAdopt.statusSaving");
     } else if (status === "saved" && savedInfo) {
       statusPill.classList.add("is-saved");
-      dot.classList.add("is-saved");
       statusText.textContent = t("slotAdopt.statusSaved", { version: savedInfo.revision });
     } else {
       statusText.textContent = t("slotAdopt.statusIdle");
     }
-    statusPill.append(dot, statusText);
+    statusPill.append(statusText);
     titleRow.append(titleEl, statusPill);
 
     const subEl = document.createElement("div");

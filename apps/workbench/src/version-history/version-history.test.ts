@@ -245,7 +245,7 @@ describe("version-history pure helpers", () => {
       deriveVersionPillState({
         hasProject: true,
         mountedRev: 3,
-        latestRev: 3,
+        editingRev: 3,
         hasDirty: false,
         isBlankPreV1: false,
         revisionCount: 3,
@@ -254,14 +254,14 @@ describe("version-history pure helpers", () => {
         locale: "zh-CN",
         t: zh.t,
       }),
-    ).toMatchObject({ label: "v3", disabled: false, tone: "clean", showDot: false });
+    ).toMatchObject({ label: "v3", disabled: false, tone: "clean", indicator: "" });
 
-    // Historical preview (viewing v1 while v3 exists) -> subtle sky dot, no noisy label
+    // Compact preview labels identify the mounted version without relying on color.
     expect(
       deriveVersionPillState({
         hasProject: true,
         mountedRev: 1,
-        latestRev: 3,
+        editingRev: 3,
         hasDirty: false,
         isBlankPreV1: false,
         revisionCount: 3,
@@ -274,16 +274,15 @@ describe("version-history pure helpers", () => {
       label: "v1",
       disabled: false,
       tone: "history",
-      showDot: true,
-      dotClass: "status-dot sky",
-      title: "当前正在查看历史版本 v1（最新为 v3），点击切换或恢复",
+      indicator: "预览",
+      title: "预览 v1，正在编辑 v3，点击切换或恢复版本",
     });
 
     expect(
       deriveVersionPillState({
         hasProject: true,
         mountedRev: 1,
-        latestRev: 3,
+        editingRev: 3,
         hasDirty: false,
         isBlankPreV1: false,
         revisionCount: 3,
@@ -296,9 +295,8 @@ describe("version-history pure helpers", () => {
       label: "v1",
       disabled: false,
       tone: "history",
-      showDot: true,
-      dotClass: "status-dot sky",
-      title: "Viewing earlier version v1 (latest is v3) — click to switch or restore",
+      indicator: "Preview",
+      title: "Preview v1 · Editing v3 · Switch or restore versions",
     });
 
     // Unsaved live edits on v3
@@ -314,14 +312,14 @@ describe("version-history pure helpers", () => {
         locale: "zh-CN",
         t: zh.t,
       }),
-    ).toMatchObject({ label: "v3 · 未保存", disabled: false, tone: "unsaved", showDot: true });
+    ).toMatchObject({ label: "v3 · 未保存", disabled: false, tone: "unsaved", indicator: "" });
 
     // Freshly sealed official template v1 -> calm neutral pill, no dot
     expect(
       deriveVersionPillState({
         hasProject: true,
         mountedRev: 1,
-        latestRev: 1,
+        editingRev: 1,
         hasDirty: false,
         isBlankPreV1: false,
         revisionCount: 1,
@@ -330,14 +328,14 @@ describe("version-history pure helpers", () => {
         locale: "zh-CN",
         t: zh.t,
       }),
-    ).toMatchObject({ label: "v1", disabled: false, tone: "clean", showDot: false });
+    ).toMatchObject({ label: "v1", disabled: false, tone: "clean", indicator: "" });
 
-    // Dirty edits on v1 -> amber Unsaved pill
+    // Dirty edits on v1 carry an explicit Unsaved label.
     expect(
       deriveVersionPillState({
         hasProject: true,
         mountedRev: 1,
-        latestRev: 1,
+        editingRev: 1,
         hasDirty: true,
         isBlankPreV1: false,
         revisionCount: 1,
@@ -346,7 +344,7 @@ describe("version-history pure helpers", () => {
         locale: "en-US",
         t: en.t,
       }),
-    ).toMatchObject({ label: "v1 · Unsaved", disabled: false, tone: "unsaved", showDot: true, dotClass: "status-dot amber" });
+    ).toMatchObject({ label: "v1 · Unsaved", disabled: false, tone: "unsaved", indicator: "" });
 
     // Untouched pre-v1 template (legacy/Godot) -> calm neutral pill, NO amber dot, stays clickable
     expect(
@@ -361,7 +359,7 @@ describe("version-history pure helpers", () => {
         locale: "zh-CN",
         t: zh.t,
       }),
-    ).toMatchObject({ label: "模板原版", disabled: false, tone: "clean", showDot: false });
+    ).toMatchObject({ label: "模板原版", disabled: false, tone: "clean", indicator: "" });
 
     expect(
       deriveVersionPillState({
@@ -375,9 +373,9 @@ describe("version-history pure helpers", () => {
         locale: "en-US",
         t: en.t,
       }),
-    ).toMatchObject({ label: "Template", disabled: false, tone: "clean", showDot: false });
+    ).toMatchObject({ label: "Template", disabled: false, tone: "clean", indicator: "" });
 
-    // Dirty edits on pre-v1 template -> amber Template · Unsaved pill
+    // Dirty edits on a pre-v1 template
     expect(
       deriveVersionPillState({
         hasProject: true,
@@ -390,7 +388,7 @@ describe("version-history pure helpers", () => {
         locale: "zh-CN",
         t: zh.t,
       }),
-    ).toMatchObject({ label: "模板 · 未保存", disabled: false, tone: "unsaved", showDot: true, dotClass: "status-dot amber" });
+    ).toMatchObject({ label: "模板 · 未保存", disabled: false, tone: "unsaved", indicator: "" });
 
     expect(
       deriveVersionPillState({
@@ -404,9 +402,9 @@ describe("version-history pure helpers", () => {
         locale: "en-US",
         t: en.t,
       }),
-    ).toMatchObject({ label: "Template · Unsaved", disabled: false, tone: "unsaved", showDot: true, dotClass: "status-dot amber" });
+    ).toMatchObject({ label: "Template · Unsaved", disabled: false, tone: "unsaved", indicator: "" });
 
-    // Draft preview over an existing saved revision -> amber Draft · Unsaved pill
+    // Draft preview over an existing saved revision
     expect(
       deriveVersionPillState({
         hasProject: true,
@@ -419,7 +417,7 @@ describe("version-history pure helpers", () => {
         locale: "en-US",
         t: en.t,
       }),
-    ).toMatchObject({ label: "Draft · Unsaved", disabled: false, tone: "unsaved", showDot: true });
+    ).toMatchObject({ label: "Draft · Unsaved", disabled: false, tone: "unsaved", indicator: "" });
 
     // Blank project
     expect(
@@ -450,6 +448,26 @@ describe("version-history pure helpers", () => {
         t: en.t,
       }),
     ).toMatchObject({ label: "History", disabled: true, tone: "empty" });
+  });
+
+  it("marks a newer preview after rollback and keeps recovery notices explicit", () => {
+    const { t } = createWorkbenchI18n({ initialLocale: "en-US", storage: null });
+    const input = {
+      hasProject: true, mountedRev: 3, editingRev: 2, hasDirty: false, isBlankPreV1: false,
+      revisionCount: 3, syncPending: false, needsRepair: false, locale: "en-US" as const, t,
+    };
+    expect(deriveVersionPillState(input)).toMatchObject({
+      label: "v3", indicator: "Preview", title: "Preview v3 · Editing v2 · Switch or restore versions",
+    });
+    expect(deriveVersionPillState({ ...input, mountedRev: 2 })).toMatchObject({
+      label: "v2", indicator: "", tone: "clean",
+    });
+    expect(deriveVersionPillState({ ...input, needsRepair: true })).toMatchObject({
+      indicator: "!", tone: "repair", title: "Needs repair · Version history",
+    });
+    expect(deriveVersionPillState({ ...input, syncPending: true })).toMatchObject({
+      indicator: "!", tone: "repair", title: "Sync pending · Version history",
+    });
   });
 
   it("resolves quick rollback via the saved parent revision", () => {
@@ -713,6 +731,8 @@ describe("createVersionHistoryController DOM behavior (zero innerHTML)", () => {
     controller.syncPill();
     expect(h.verBtn.disabled).toBe(false);
     expect(h.verBtnLabel.textContent).toBe("v3");
+    expect(h.verBtnDot.classList.contains("hidden")).toBe(true);
+    expect(h.verBtn.getAttribute("aria-label")).toBe("v3 · 版本历史与一键撤销");
 
     controller.openPopover();
     expect(h.verPopover.classList.contains("open")).toBe(true);

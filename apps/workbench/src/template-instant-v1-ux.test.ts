@@ -683,7 +683,7 @@ describe("Desktop official template instant v1 & zero send-blocking UX", () => {
     ).toEqual({ ok: false, reason: "unavailable" });
   });
 
-  it("shows calm neutral v1/Template pill when clean and amber Unsaved pill only when dirty", () => {
+  it("shows a text-only version or template and labels unsaved changes explicitly", () => {
     const en = createWorkbenchI18n({ initialLocale: "en-US", storage: null });
     const zh = createWorkbenchI18n({ initialLocale: "zh-CN", storage: null });
 
@@ -691,7 +691,7 @@ describe("Desktop official template instant v1 & zero send-blocking UX", () => {
       deriveVersionPillState({
         hasProject: true,
         mountedRev: 1,
-        latestRev: 1,
+        editingRev: 1,
         hasDirty: false,
         isBlankPreV1: false,
         revisionCount: 1,
@@ -700,13 +700,13 @@ describe("Desktop official template instant v1 & zero send-blocking UX", () => {
         locale: "en-US",
         t: en.t,
       }),
-    ).toMatchObject({ label: "v1", tone: "clean", showDot: false });
+    ).toMatchObject({ label: "v1", tone: "clean", indicator: "" });
 
     expect(
       deriveVersionPillState({
         hasProject: true,
         mountedRev: 1,
-        latestRev: 1,
+        editingRev: 1,
         hasDirty: true,
         isBlankPreV1: false,
         revisionCount: 1,
@@ -715,7 +715,7 @@ describe("Desktop official template instant v1 & zero send-blocking UX", () => {
         locale: "en-US",
         t: en.t,
       }),
-    ).toMatchObject({ label: "v1 · Unsaved", tone: "unsaved", showDot: true, dotClass: "status-dot amber" });
+    ).toMatchObject({ label: "v1 · Unsaved", tone: "unsaved", indicator: "" });
 
     expect(
       deriveVersionPillState({
@@ -729,7 +729,7 @@ describe("Desktop official template instant v1 & zero send-blocking UX", () => {
         locale: "zh-CN",
         t: zh.t,
       }),
-    ).toMatchObject({ label: "模板原版", tone: "clean", showDot: false });
+    ).toMatchObject({ label: "模板原版", tone: "clean", indicator: "" });
 
     expect(
       deriveVersionPillState({
@@ -743,6 +743,6 @@ describe("Desktop official template instant v1 & zero send-blocking UX", () => {
         locale: "zh-CN",
         t: zh.t,
       }),
-    ).toMatchObject({ label: "模板 · 未保存", tone: "unsaved", showDot: true, dotClass: "status-dot amber" });
+    ).toMatchObject({ label: "模板 · 未保存", tone: "unsaved", indicator: "" });
   });
 });
