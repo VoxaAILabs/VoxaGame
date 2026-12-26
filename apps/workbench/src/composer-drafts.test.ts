@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CloudDesktopAuthStatus } from "@pressmake/cloud-contract";
 import { ComposerDrafts, observeDraftAccount } from "./composer-drafts.js";
+import { MAX_ATTACHMENT_DATA_URL_LENGTH, MAX_COMPOSER_ATTACHMENTS } from "./composer-attachments.js";
 import type { StudioProjectSnapshot } from "./types.js";
 
 const snap = (id: string, dir: string) => ({
@@ -25,6 +26,32 @@ describe("window-local project drafts", () => {
     expect(store.switchProject(b, a, "")).toBe("");
     expect(store.workspace.attachments).toEqual([]);
     expect(store.switchProject(a, copy, "")).toBe("copy");
+  });
+
+  it("bounds retained data across projects and frees capacity on forget, replacement and sign-out", () => {
+    const store = new ComposerDrafts();
+    const a = snap("a", "/one");
+    const b = snap("b", "/two");
+    const c = snap("c", "/three");
+    const full = () => Array.from({ length: MAX_COMPOSER_ATTACHMENTS }, (_, i) => ({
+      ...image, id: String(i), dataUrl: "A".repeat(MAX_ATTACHMENT_DATA_URL_LENGTH),
+    }));
+    const first = full();
+    store.workspace.replace(first);
+    store.switchProject(a, b, "");
+    const second = full();
+    expect(store.canStore(store.workspace, second)).toBe(true);
+    store.workspace.replace(second);
+    expect(store.canStore(store.workspace, full())).toBe(true);
+    expect(store.canStore(store.home, second)).toBe(true);
+    store.switchProject(b, c, "");
+    expect(store.canStore(store.workspace, full())).toBe(false);
+    store.forget(a.project.projectId, a.workspaceDir);
+    expect(store.canStore(store.workspace, full())).toBe(true);
+    store.switchProject(c, b, "");
+    expect(store.workspace.attachments[0]).toBe(second[0]);
+    store.clear();
+    expect(store.canStore(store.workspace, full())).toBe(true);
   });
 
   it("drops all owners on account changes and ignores a late observation from before logout", async () => {

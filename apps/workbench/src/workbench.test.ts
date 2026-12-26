@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioProjectSnapshot } from "./types.js";
 import {
   AiSettingsSchema,
+  MAX_REFERENCE_IMAGE_BASE64_CHARS,
   GEMINI_TTS_VOICES,
   MINIMAX_SPEECH_VOICES,
   OPENAI_SPEECH_VOICES,
@@ -6276,6 +6277,33 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       }
     });
 
+    it("allows a full project and another reference draft without evicting either", () => {
+      const h = createTurnRecoveryHarness();
+      try {
+        const { project } = h.state;
+        const a = project.snapshot!;
+        const b = { ...a, projectSessionId: "second", workspaceDir: "/second" };
+        // Synthetic base64 payloads exercise retained lengths without allocating decoded pixels.
+        const payload = "A".repeat(MAX_REFERENCE_IMAGE_BASE64_CHARS - 4);
+        const refs = Array.from({ length: MAX_COMPOSER_ATTACHMENTS }, (_, index) => ({
+          id: String(index), mediaType: "image/png" as const,
+          dataUrl: "data:image/png;base64," + index + payload + "A==",
+        }));
+        h.turns.setDraftAttachments(a.projectSessionId, refs);
+        const next = "data:image/png;base64," + "B".repeat(32768);
+        expect(h.turns.addComposerDataUrlAttachment(next).ok).toBe(false);
+        project.drafts.switchProject(a, b, "first");
+        project.snapshot = b;
+        h.turns.onProjectDraftChanged();
+        expect(h.turns.addComposerDataUrlAttachment(next).ok).toBe(true);
+        expect(h.turns.getDraftAttachments("second")[0]?.dataUrl).toBe(next);
+        expect(project.drafts.switchProject(b, a, "second")).toBe("first");
+        expect(project.drafts.workspace.attachments).toEqual(refs);
+        expect(project.drafts.switchProject(a, b, "first")).toBe("second");
+        expect(project.drafts.workspace.attachments[0]?.dataUrl).toBe(next);
+      } finally { h.cleanup(); }
+    });
+
     it("routes a late image decode to its draft, never to a new session or a removed project", async () => {
       const h = createTurnRecoveryHarness();
       try {
@@ -6340,6 +6368,36 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       } finally { h.cleanup(); }
     });
 
+    it("reports a late image failure only when returning to the original composer", async () => {
+      const h = createTurnRecoveryHarness();
+      try {
+        let fail!: () => void;
+        vi.stubGlobal("FileReader", class {
+          onerror?: () => void;
+          readAsDataURL() { fail = () => this.onerror?.(); }
+        });
+        const { project } = h.state;
+        const a = project.snapshot!;
+        const b = { ...a, projectSessionId: "other", workspaceDir: "/other" };
+        const original = project.drafts.workspace;
+        Object.assign(h.dom.inpComposerFile, { files: [{ name: "bad.png", type: "image/png" }] });
+        h.dom.inpComposerFile.dispatchEvent({ type: "change" });
+        project.drafts.switchProject(a, b, "");
+        project.snapshot = b;
+        h.turns.onProjectDraftChanged();
+        h.showToast.mockClear();
+        fail();
+        await vi.waitFor(() => expect(original.reads.pending).toBe(0));
+        expect(h.showToast).not.toHaveBeenCalled();
+        project.drafts.switchProject(b, a, "");
+        project.snapshot = a;
+        h.turns.onProjectDraftChanged();
+        h.turns.onProjectDraftChanged();
+        expect(h.showToast).toHaveBeenCalledTimes(1);
+        expect(h.showToast).toHaveBeenCalledWith(expect.stringMatching(/添加图片失败|Failed to attach image/i));
+      } finally { h.cleanup(); }
+    });
+
     it("consumes an accepted workspace draft without touching the home composer or a later account", async () => {
       const h = createTurnRecoveryHarness();
       try {
@@ -6371,6 +6429,30 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
         await next;
         expect(h.turns.getDraftAttachments(h.sessionId)).toEqual([image]);
         expect(h.dom.composerInput.value).toBe("same text");
+      } finally { h.cleanup(); }
+    });
+
+    it("keeps replacement images and retyped text on a delayed first-build acknowledgement", async () => {
+      const h = createTurnRecoveryHarness();
+      try {
+        const snap = h.state.project.snapshot!;
+        const original = { id: "ref", mediaType: "image/png" as const, dataUrl: "data:image/png;base64,AAAA" };
+        const text = "Make a game";
+        h.turns.setComposerPromptText(text, false);
+        h.turns.setDraftAttachments(h.sessionId, [original]);
+        const pending = makeDeferred<Awaited<ReturnType<typeof h.submitAgentTurn>>>();
+        h.submitAgentTurn.mockReturnValueOnce(pending.promise);
+        const submit = h.turns.submitWelcomeOriginalFirstTurn({
+          ...snap, pointers: { ...snap.pointers, previewRev: null },
+        }, () => true, { mode: "instant", rawPrompt: text, decoratedPrompt: text, userAttachments: [original] });
+        await vi.waitFor(() => expect(h.submitAgentTurn).toHaveBeenCalledTimes(1));
+        h.dom.composerInput.dispatchEvent({ type: "input" });
+        const replacement = { ...original, dataUrl: "data:image/png;base64,BBBB" };
+        h.turns.setDraftAttachments(h.sessionId, [replacement]);
+        pending.resolve({ attemptId: "ok", committed: true, keptRevision: 1, revision: { revision: 1 } });
+        await submit;
+        expect(h.turns.getDraftAttachments(h.sessionId)).toEqual([replacement]);
+        expect(h.dom.composerInput.value).toBe(text);
       } finally { h.cleanup(); }
     });
 

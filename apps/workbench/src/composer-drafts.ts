@@ -1,7 +1,11 @@
 import type { UserPromptImageAttachment } from "@pressmake/protocol";
 import type { CloudDesktopAuthStatus } from "@pressmake/cloud-contract";
 import type { PressMakeDesktopBridge, StudioProjectSnapshot } from "./types.js";
-import { MAX_ATTACHMENT_DATA_URL_LENGTH, MAX_COMPOSER_ATTACHMENTS } from "./composer-attachments.js";
+import { MAX_COMPOSER_ATTACHMENTS } from "./composer-attachments.js";
+
+// A renderer retention budget, independent of a single prompt's protocol limits.
+// Leaves room for two full-size projects (~128 MiB of ASCII per set) plus smaller drafts.
+const WINDOW_IMAGE_CHARS = 320 * 1024 * 1024;
 
 function newReadBatch() {
   return { pending: 0, started: 0, removed: new Map<string, number>() };
@@ -9,11 +13,13 @@ function newReadBatch() {
 
 class ComposerDraft {
   text = "";
+  pendingNotice = "";
   attachments: UserPromptImageAttachment[] = [];
   // Retiring this object invalidates pending decodes without keeping a map of old session IDs.
   reads = newReadBatch();
 
   replace(items: readonly UserPromptImageAttachment[]) {
+    this.pendingNotice = "";
     this.reads.removed.clear();
     this.reads = newReadBatch();
     this.attachments = items.slice(0, MAX_COMPOSER_ATTACHMENTS);
@@ -42,7 +48,7 @@ export class ComposerDrafts {
 
   switchProject(previous: StudioProjectSnapshot | null, next: StudioProjectSnapshot | null, text: string) {
     const draft = this.workspace;
-    if (previous && (text || draft.attachments.length || draft.reads.pending)) {
+    if (previous && (text || draft.attachments.length || draft.reads.pending || draft.pendingNotice)) {
       draft.text = text;
       this.inactive.set(projectKey(previous), draft);
     } else {
@@ -71,13 +77,21 @@ export class ComposerDrafts {
     this.workspace = new ComposerDraft();
   }
 
-  // Keep existing drafts intact. Limit retained data URLs to the size of one maximum-size submission.
-  canAdd(image: UserPromptImageAttachment) {
-    let remaining = MAX_ATTACHMENT_DATA_URL_LENGTH * MAX_COMPOSER_ATTACHMENTS - image.dataUrl.length;
+  canStore(target: ComposerDraft, images: readonly UserPromptImageAttachment[]) {
+    if (images.length > MAX_COMPOSER_ATTACHMENTS) return false;
+    // Replacing a draft releases its old references. A home handoff can share the
+    // very same attachment objects with the newly created project.
+    const counted = new Set<UserPromptImageAttachment>();
+    let remaining = WINDOW_IMAGE_CHARS;
     for (const draft of [this.home, this.workspace, ...this.inactive.values()]) {
-      for (const item of draft.attachments) remaining -= item.dataUrl.length;
+      for (const item of draft === target ? images : draft.attachments) {
+        if (counted.has(item)) continue;
+        counted.add(item);
+        remaining -= item.dataUrl.length;
+        if (remaining < 0) return false;
+      }
     }
-    return remaining >= 0;
+    return true;
   }
 }
 

@@ -2375,11 +2375,16 @@ export function createTurnController(context: TurnControllerContext) {
     return [...(draftFor(owner)?.attachments ?? [])];
   }
 
-  function setDraftAttachments(owner: string, items: readonly UserPromptImageAttachment[]): void {
+  function setDraftAttachments(owner: string, items: readonly UserPromptImageAttachment[]): boolean {
     const draft = draftFor(owner);
-    if (!draft) return;
+    if (!draft) return false;
+    if (items.length && !drafts.canStore(draft, items)) {
+      shell.showToast(draftLimitMessage());
+      return false;
+    }
     draft.replace(items);
     if (draft === activeDraft()) renderComposerAttachments();
+    return true;
   }
 
   function clearDraftAttachments(owner: string): void {
@@ -2413,6 +2418,11 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   function renderComposerAttachments(): void {
+    const draft = activeDraft();
+    if (draft.pendingNotice) {
+      shell.showToast(draft.pendingNotice);
+      draft.pendingNotice = "";
+    }
     syncComposerPlaceholder();
     dom.composerAttachmentsRow.innerHTML = "";
     const items = localState.composerAttachments;
@@ -2528,13 +2538,17 @@ export function createTurnController(context: TurnControllerContext) {
     };
   }
 
-  const draftLimitMessage = () => tr("草稿图片已占满可用空间，请先移除不需要的参考图。", "Remove unused draft images to make room for more references.");
+  const draftLimitMessage = () => tr("当前窗口的草稿图片已占满可用空间，请从项目或首页移除不需要的参考图后重试。", "This window's draft image storage is full. Remove unused images from projects or Home and retry.");
 
   async function addComposerImageFiles(files: readonly File[], draft = activeDraft()): Promise<void> {
     const reads = draft.reads;
     const current = () => reads === draft.reads;
+    let warned = false;
     const notify = (message: string) => {
-      if (current() && draft === activeDraft()) shell.showToast(message);
+      if (!current()) return;
+      warned = true;
+      if (draft === activeDraft()) shell.showToast(message);
+      else draft.pendingNotice = message;
     };
     if (draft === drafts.home && files.some((file) =>
       ALLOWED_ATTACHMENT_MIME_TYPES.has(file.type.toLowerCase() as UserPromptImageAttachment["mediaType"])) &&
@@ -2568,7 +2582,7 @@ export function createTurnController(context: TurnControllerContext) {
             notify(res.reason);
             continue;
           }
-          if (!drafts.canAdd(att)) {
+          if (!drafts.canStore(draft, res.next)) {
             notify(draftLimitMessage());
             break;
           }
@@ -2583,7 +2597,7 @@ export function createTurnController(context: TurnControllerContext) {
     }
     if (added > 0 && current() && draft === activeDraft()) {
       renderComposerAttachments();
-      notify(tr(`已添加 ${added} 张参考图`, `Added ${added} reference image${added === 1 ? "" : "s"}`));
+      if (!warned) shell.showToast(tr(`已添加 ${added} 张参考图`, `Added ${added} reference image${added === 1 ? "" : "s"}`));
     }
   }
 
@@ -3810,6 +3824,25 @@ export function createTurnController(context: TurnControllerContext) {
 
   let enhancedHandoff: (() => boolean) | null = null;
 
+  // A receipt may arrive while a new file is decoding, after retyping the same
+  // text, or after returning home. Consume only the original submission.
+  function trackSubmission(text: string, attachments: readonly UserPromptImageAttachment[]) {
+    const submitted = drafts.workspace;
+    const textVersion = localState.composerDraftVersion;
+    const ownsDraft = () => submitted === drafts.workspace &&
+      attachments.every(item => submitted.attachments.includes(item));
+    const consumeSubmitted = () => {
+      if (submitted !== drafts.workspace) return;
+      if (localState.composerDraftVersion === textVersion && dom.composerInput.value === text) {
+        setComposerPromptText("", false);
+        context.skills.closeSkillMentionPopover();
+      }
+      submitted.attachments = submitted.attachments.filter(item => !attachments.includes(item));
+      if (activeDraft() === submitted) renderComposerAttachments();
+    };
+    return { submitted, ownsDraft, consumeSubmitted };
+  }
+
   async function handleComposerSubmit(): Promise<void> {
     if (pendingHandoffCancel || waitingToSubmit || localEditPending || localState.enhancingPrompt || enhancedHandoff?.()) return;
     if (activeDraft() !== drafts.workspace || projectState.projectSwitching) return;
@@ -3821,20 +3854,7 @@ export function createTurnController(context: TurnControllerContext) {
     const rawInput = draft.trim();
     const attachments = [...localState.composerAttachments];
     const draftIsCurrent = captureComposerDraft(draft, attachments);
-    const submitted = drafts.workspace;
-    const textVersion = localState.composerDraftVersion;
-    const ownsDraft = () => submitted === drafts.workspace &&
-      attachments.every(item => submitted.attachments.includes(item));
-    // Acknowledgements may arrive after a new edit, file selection or navigation home.
-    const consumeSubmitted = () => {
-      if (submitted !== drafts.workspace) return;
-      if (localState.composerDraftVersion === textVersion && dom.composerInput.value === draft) {
-        setComposerPromptText("", false);
-        context.skills.closeSkillMentionPopover();
-      }
-      submitted.attachments = submitted.attachments.filter(item => !attachments.includes(item));
-      if (activeDraft() === submitted) renderComposerAttachments();
-    };
+    const { submitted, ownsDraft, consumeSubmitted } = trackSubmission(draft, attachments);
     if (!rawInput && attachments.length === 0) return;
     if (pendingInstantFirstDraft?.projectSessionId === projectState.snapshot?.projectSessionId) {
       if (pendingInstantFirstDraft?.attachmentsLoading) {
@@ -4081,13 +4101,13 @@ export function createTurnController(context: TurnControllerContext) {
           if (!dom.composerInput.value.trim()) {
             setComposerPromptText(rawInput, false);
           }
-          if (attachments.length && getDraftAttachments(snap.projectSessionId).length === 0) {
-            setDraftAttachments(snap.projectSessionId, attachments);
-          }
+          const missingImages = attachments.length && !submitted.attachments.length &&
+            !setDraftAttachments(snap.projectSessionId, attachments);
           pendingInstantFirstDraft = {
             projectSessionId: snap.projectSessionId,
             rawPrompt: rawInput,
             creationId: instantCreationId,
+            ...(missingImages ? { confirmMissingAttachments: true } : {}),
           };
         },
       });
@@ -5372,7 +5392,7 @@ export function createTurnController(context: TurnControllerContext) {
     if (!res.ok) {
       return { ok: false, reason: res.reason };
     }
-    if (!drafts.canAdd(att)) return { ok: false, reason: draftLimitMessage() };
+    if (!drafts.canStore(activeDraft(), res.next)) return { ok: false, reason: draftLimitMessage() };
     localState.composerAttachments = res.next;
     return { ok: true, attachmentId: att.id };
   }
@@ -5524,6 +5544,7 @@ export function createTurnController(context: TurnControllerContext) {
         return;
       }
       const submittedAttachments = opts.userAttachments?.length ? [...opts.userAttachments] : undefined;
+      const submission = trackSubmission(rawPrompt, submittedAttachments ?? []);
       const submissionKey = opts.submissionKey || `instant-${opts.creationId ?? snap.project.projectId}`;
       await runAiAgentTurn(decoratedPrompt, {
         originalIntent: rawPrompt,
@@ -5538,13 +5559,8 @@ export function createTurnController(context: TurnControllerContext) {
           : {}),
         beforeSubmit: isCurrent,
         onStarted: () => {
-          if (projectState.snapshot?.projectSessionId !== snap.projectSessionId) return;
-          if (dom.composerInput.value === rawPrompt) setComposerPromptText("", false);
-          if (submittedAttachments) {
-            const submittedIds = new Set(submittedAttachments.map((item) => item.id));
-            const remaining = getDraftAttachments(snap.projectSessionId).filter((item) => !submittedIds.has(item.id));
-            setDraftAttachments(snap.projectSessionId, remaining);
-          }
+          if (projectState.snapshot?.projectSessionId !== snap.projectSessionId || submission.submitted !== drafts.workspace) return;
+          submission.consumeSubmitted();
           context.stream.addNote("user", rawPrompt, {
             submissionKey,
             ...(submittedAttachments ? { userAttachments: submittedAttachments } : {}),
@@ -5558,19 +5574,15 @@ export function createTurnController(context: TurnControllerContext) {
     const prompt = snap.constraints?.firstPlayablePrompt;
     if (!request || !prompt || !snap.project.preparedOriginal || snap.pointers.previewRev !== null || !isCurrent()) return;
     const submittedAttachments = opts?.userAttachments?.length ? [...opts.userAttachments] : undefined;
+    const submission = trackSubmission(request, submittedAttachments ?? []);
     await runAiAgentTurn(prompt, {
       originalIntent: request,
       ...(submittedAttachments ? { userAttachments: submittedAttachments } : {}),
       ...(opts?.onAttemptStarted ? { onAttemptStarted: opts.onAttemptStarted } : {}),
       beforeSubmit: isCurrent,
       onStarted: () => {
-        if (projectState.snapshot?.projectSessionId !== snap.projectSessionId) return;
-        if (dom.composerInput.value === request) setComposerPromptText("", false);
-        if (submittedAttachments) {
-          const submittedIds = new Set(submittedAttachments.map((item) => item.id));
-          const remaining = getDraftAttachments(snap.projectSessionId).filter((item) => !submittedIds.has(item.id));
-          setDraftAttachments(snap.projectSessionId, remaining);
-        }
+        if (projectState.snapshot?.projectSessionId !== snap.projectSessionId || submission.submitted !== drafts.workspace) return;
+        submission.consumeSubmitted();
         context.stream.addNote("user", request, {
           ...(submittedAttachments ? { userAttachments: submittedAttachments } : {}),
         });

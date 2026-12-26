@@ -2647,10 +2647,10 @@ export function createStreamView(context: StreamViewContext) {
             if (dom.composerInput.value !== originalText || images.length !== originalImages.length ||
                 images.some((image, index) => image !== originalImages[index]) ||
                 context.turns.isReadingDraftAttachments?.(snap.projectSessionId)) return;
+            if (result.ok && result.attachments?.length &&
+                context.turns.setDraftAttachments?.(snap.projectSessionId, result.attachments) === false) return;
             context.turns.setComposerPromptText(interrupted.prompt);
-            if (result.ok && result.attachments?.length) {
-              context.turns.setDraftAttachments?.(snap.projectSessionId, result.attachments);
-            } else if (!result.ok) {
+            if (!result.ok) {
               shell.showToast(tr("文字已填入。若要沿用上次参考图，请重新添加。", "Prompt filled. Re-attach previous reference images if needed."), 4200);
             }
             dismissInterrupted();

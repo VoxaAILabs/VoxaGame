@@ -1075,11 +1075,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       if (action === "restore_input") {
         restoringWelcomeDraft = true;
         try {
+          if (context.turns.setDraftAttachments?.("home", restoredAttachments) === false) return;
           if (dom.inpWelcomeHeroIdea) {
             dom.inpWelcomeHeroIdea.value = draft.rawPrompt;
             autoResizeWelcomeHeroInput();
           }
-          context.turns.setDraftAttachments?.("home", restoredAttachments);
         } finally {
           restoringWelcomeDraft = false;
         }
@@ -1141,11 +1141,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       if (!canApplyRecovery()) return;
       restoringWelcomeDraft = true;
       try {
+        if (context.turns.setDraftAttachments?.("home", restoredAttachments) === false) return;
         if (dom.inpWelcomeHeroIdea) {
           dom.inpWelcomeHeroIdea.value = draft.rawPrompt;
           autoResizeWelcomeHeroInput();
         }
-        context.turns.setDraftAttachments?.("home", restoredAttachments);
       } finally {
         restoringWelcomeDraft = false;
       }
@@ -3386,6 +3386,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       projectState.snapshot?.projectSessionId === snap.projectSessionId &&
       projectState.snapshot.project.projectId === snap.project.projectId;
     setProjectSnapshot(snap);
+    const initialDraft = projectState.drafts.workspace;
     const activationEpoch = welcomeOriginal.getEpoch();
     if (shell.enterWorkspace && claimForeground) {
       shell.enterWorkspace({ tab: "game", preserveWelcomePrep: true });
@@ -3504,19 +3505,19 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         aiFingerprintNow === original.initialAiFingerprint;
 
       const restorePendingDraftInComposer = (opts?: { focus?: boolean; cancelled?: boolean }) => {
-        if (!isCurrent()) return;
+        if (!isCurrent() || projectState.drafts.workspace !== initialDraft) return;
         if (!dom.composerInput.value.trim()) {
           context.turns.setComposerPromptText?.(original.rawPrompt, opts?.focus ?? false);
         } else if (opts?.focus) {
           dom.composerInput.focus?.();
         }
-        if (initialAttachments?.length && (context.turns.getDraftAttachments?.(snap.projectSessionId)?.length ?? 0) === 0) {
-          context.turns.setDraftAttachments?.(snap.projectSessionId, initialAttachments);
-        }
+        const missingImages = initialAttachments?.length && !initialDraft.attachments.length && !initialDraft.reads.pending &&
+          context.turns.setDraftAttachments?.(snap.projectSessionId, initialAttachments) === false;
         context.turns.setPendingInstantFirstDraft?.({
           projectSessionId: snap.projectSessionId,
           rawPrompt: original.rawPrompt,
           creationId: original.creationId,
+          ...(missingImages ? { confirmMissingAttachments: true } : {}),
         });
         welcomeOriginal.updateInstantDraft(original.creationId, (prev) => ({
           ...prev,
@@ -4086,10 +4087,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                 return;
               }
               if (loaded.ok) {
-                context.turns.setPendingInstantFirstDraft?.(pendingDraft);
-                if ((context.turns.getDraftAttachments?.(snap.projectSessionId)?.length ?? 0) === 0) {
-                  context.turns.setDraftAttachments?.(snap.projectSessionId, loaded.attachments);
-                }
+                if (context.turns.setDraftAttachments?.(snap.projectSessionId, loaded.attachments) === false) {
+                  reportMissingAttachments();
+                } else context.turns.setPendingInstantFirstDraft?.(pendingDraft);
               } else reportMissingAttachments();
             });
           } else if (instantDraft.attachmentCount) {
