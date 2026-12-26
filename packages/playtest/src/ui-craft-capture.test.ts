@@ -162,9 +162,11 @@ describe("Browser-bound game UI evidence", () => {
       expect(evaluateUiLayoutAudit(raw, { ...policy, gameplayTouchProbe: { x: 5, y: 5, gameplayTarget: true } })?.dimensions?.touchErgonomics).toBe("unverified");
     }
     const guardHold = await runMobileGestureProbe({ gestureType: "hold", from: { x: 0.25, y: 0.74 }, expectMetricName: "guards" }, MOBILE_LANDSCAPE_VIEWPORT_PRESET, driver);
-    const heavySwipe = await runMobileGestureProbe({ gestureType: "swipe", from: { x: 0.70, y: 0.74 }, to: { x: 0.81, y: 0.74 }, expectMetricName: "heavy" }, MOBILE_LANDSCAPE_VIEWPORT_PRESET, driver);
+    // Cross the 22 px swipe threshold on the first move. Waiting for a
+    // second CDP round trip can turn this into a 160 ms charge on slow hosts.
+    const heavySwipe = await runMobileGestureProbe({ gestureType: "swipe", steps: 4, from: { x: 0.70, y: 0.74 }, to: { x: 0.81, y: 0.74 }, expectMetricName: "heavy" }, MOBILE_LANDSCAPE_VIEWPORT_PRESET, driver);
     const beforeCancel = await readSnapshot(page);
-    const cancelled = await runMobileGestureProbe({ gestureType: "cancel", from: { x: 0.7, y: 0.74 }, to: { x: 0.81, y: 0.74 }, expectMetricName: "heavy", expectNoCommit: true,
+    const cancelled = await runMobileGestureProbe({ gestureType: "cancel", steps: 4, from: { x: 0.7, y: 0.74 }, to: { x: 0.81, y: 0.74 }, expectMetricName: "heavy", expectNoCommit: true,
       readIdleSnapshot: tick => ({ ...beforeCancel, tick }) }, MOBILE_LANDSCAPE_VIEWPORT_PRESET, driver);
     expect(guardHold.stateChanged).toBe(true);
     expect(heavySwipe.stateChanged).toBe(true);
