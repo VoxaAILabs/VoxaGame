@@ -196,7 +196,7 @@ export async function replaySequence(
           }
           // A real virtual stick stays deflected until the finger comes up.
           // Hold the end of the same native gesture, without re-sending events.
-          if (input.until) await waitForReplayCondition(input.until, driver, stepStart, tick);
+          if (input.until) await waitForReplayCondition(input.until, driver, stepStart, tick, true);
           else if (input.holdMs) await driver.pause(input.holdMs);
         } else if (input.holdMs && input.holdMs > 0) {
           await driver.pause(input.holdMs);

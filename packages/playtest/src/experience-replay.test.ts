@@ -1,11 +1,11 @@
-import { observeIdlePlayback } from "./replay-condition.js";
+import { observeIdlePlayback, readWithin, waitForReplayCondition } from "./replay-condition.js";
 import { describe, expect, it } from "vitest";
 import { ExperienceProbeSchema, type GameSnapshot, type InputTraceStep, type ViewportPreset } from "@pressmake/protocol";
 import { compareBehavior } from "./frame-cadence.js";
 import { replayControlDuration, replayExperience, summarizeBehavior } from "./experience-replay.js";
 
 const view: ViewportPreset = { id: "desktop", width: 1280, height: 720, hasTouch: false, isMobile: false };
-const until = { condition: { operator: "gte", metric: "gates", value: 1 }, timeoutMs: 250 };
+const until = { condition: { operator: "gte", metric: "gates", value: 1 }, timeoutMs: 250 } as const;
 const probe = ExperienceProbeSchema.parse({
   action: "accelerate through the first gate",
   expected: "the gate counter increases",
@@ -229,5 +229,48 @@ describe("progress on slow software renderers", () => {
     await observeIdlePlayback(input, await input.readSnapshot(), 250);
     expect(input.elapsed()).toBe(500);
     expect(input.sent).toEqual([]);
+  });
+
+  it("starts the software hold budget at the drag endpoint without repeating a touch", async () => {
+    const input = slow("progress");
+    const drag = { type: "drag", from: { x: 0.1, y: 0.5 }, to: { x: 0.8, y: 0.5 },
+      steps: 4, durationMs: 400, until: { ...until, timeoutMs: 100 } };
+    const action = ExperienceProbeSchema.parse({ ...probe, mobile: [drag] });
+    await expect(replayExperience(action, { ...view, id: "mobile", hasTouch: true }, input, []))
+      .resolves.toContain("Observed gates");
+    expect(input.sent).toEqual(["touchStart", ...Array(4).fill("touchMove"), "touchEnd"]);
+  });
+
+  it("charges elapsed time even when the tick stalls", async () => {
+    const input = slow("progress");
+    const initial = await input.readSnapshot();
+    const result = waitForReplayCondition({ ...until, timeoutMs: 100 }, {
+      ...input, readSnapshot: async () => ({
+        ...initial, tick: 2, elapsedSec: input.elapsed() >= 50 ? 0.15 : 0.05,
+        metrics: { gates: input.elapsed() >= 50 ? 1 : 0 },
+      }),
+    }, initial, 0);
+    await expect(result).rejects.toThrow(/timed out/);
+  });
+
+  it("looks inside the final poll interval without accepting a late transition", async () => {
+    for (const at of [80, 101]) {
+      const input = slow("progress", false);
+      const initial = await input.readSnapshot();
+      const result = waitForReplayCondition({ ...until, timeoutMs: 100 }, {
+        ...input, readSnapshot: async () => ({ ...initial, tick: 1, metrics: { gates: Number(input.elapsed() >= at) } }),
+      }, initial, 0);
+      if (at < 100) await expect(result).resolves.toMatchObject({ tick: 1 });
+      else await expect(result).rejects.toThrow(/timed out/);
+    }
+  });
+
+  it("bounds an optional host checkpoint read and propagates cancellation", async () => {
+    const readSnapshot = () => new Promise<never>(() => {});
+    await expect(readWithin({ readSnapshot }, 10)).resolves.toBeUndefined();
+    const abort = new AbortController();
+    const check = readWithin({ readSnapshot, signal: abort.signal }, 5000);
+    abort.abort(Error("stopped"));
+    await expect(check).rejects.toThrow(/stopped/);
   });
 });

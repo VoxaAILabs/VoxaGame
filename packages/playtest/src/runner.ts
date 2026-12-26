@@ -9,7 +9,7 @@ import {
   armRepresentativeCadence, measurePlayingAnimationFrames, type BehaviorSummary,
   summarizeFrameCadence, summarizeRepresentativeCadence,
 } from "./frame-cadence.js";
-import { observeIdlePlayback } from "./replay-condition.js";
+import { observeIdlePlayback, readWithin } from "./replay-condition.js";
 import { resolveExperienceProbeSequence, summarizeBehavior, assessExperienceResult, findDeclaredMobileGesture, replayControlDuration, replayExperience, runMobileGestureProbe } from "./experience-replay.js";
 import {
   applyRepresentativeAudioFallback,
@@ -1124,6 +1124,9 @@ export class PlaywrightPlaytestRunner {
     const effectiveBootTimeoutMs = params.softwareWebgl
       ? Math.max(params.profile.bootTimeoutMs, 45_000)
       : params.profile.bootTimeoutMs;
+    const readCheckpoint = async (page: Page) =>
+      await readWithin({ readSnapshot: () => readSnapshotSafe(page), signal: params.signal }, 5000) ??
+      { ok: false as const, error: "Snapshot read timed out" };
     const screenshotTimeoutMs = params.softwareWebgl ? 60_000 : 30_000;
     const screenshotOpts = params.softwareWebgl
       ? { timeout: screenshotTimeoutMs, animations: "disabled" as const }
@@ -1221,13 +1224,13 @@ export class PlaywrightPlaytestRunner {
           if (params.signal?.aborted) throw err;
           startInteractionError = err instanceof Error ? err.message : String(err);
         }
-        return hasHook ? readSnapshotSafe(page) : null;
+        return hasHook ? readCheckpoint(page) : null;
       };
       // A software WebGL query and the boot screenshot can consume several
       // gameplay seconds. For auto-starting games deliver the same real start
       // gesture as the input arm before those costs shift the audio baseline.
       const earlySnapshot = !navigationError && params.softwareWebgl && hasExtendedProbes &&
-        gameplayMode === "generic-interactive" ? await readSnapshotSafe(page) : null;
+        gameplayMode === "generic-interactive" ? await readCheckpoint(page) : null;
       const autoStart = earlySnapshot?.ok && earlySnapshot.snapshot.phase === "playing";
       const earlyControl = autoStart ? await startControl(true) : null;
 
@@ -1371,7 +1374,7 @@ export class PlaywrightPlaytestRunner {
       });
 
       const menuSnapRes = autoStart ? earlySnapshot : !navigationError && probe.hasHook
-        ? await readSnapshotSafe(page)
+        ? await readCheckpoint(page)
         : { ok: false as const, error: "Hook missing" };
       if (!menuSnapRes.ok && !navigationError && probe.hasHook) {
         pageErrors.push(`[${vp.id}] Malformed __PRESSMAKE__ snapshot on boot: ${menuSnapRes.error}`);
@@ -1909,12 +1912,35 @@ export class PlaywrightPlaytestRunner {
         await page.evaluate(IN_PAGE_FINISH_ACTION_TIMING_FN);
       }
 
+      const frameRestart = path.join(params.framesDir, `04-${vp.id}-restarted.png`);
+      let restartAttempted = false;
+      let capturedRestart = false;
+      let restartFrame: { png: Buffer; before: GameSnapshot; snapshot: GameSnapshot } | undefined;
+      const captureRestart = async () => {
+        restartAttempted = true;
+        try {
+          const canReuse = env.renderMode === "software" && params.profile.experienceProbe && params.profile.engineId === "three-3d";
+          const before = canReuse ? await readCheckpoint(page) : null;
+          const png = await page.screenshot({ path: frameRestart, ...screenshotOpts });
+          const after = before?.ok ? await readCheckpoint(page) : null;
+          decodeStandardPngRgba(png);
+          if (before?.ok && after?.ok) restartFrame = { png, before: before.snapshot, snapshot: after.snapshot };
+          capturedRestart = true;
+          frames.push(frameRestart);
+        } catch (err) {
+          if (params.signal?.aborted) throw err;
+          pageErrors.push(
+            `[${vp.id}] Failed to capture restarted evidence screenshot: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      };
+
       // Phase C: Trigger REAL restart after non-trivial progress & verify clean reset + post-restart determinism!
       let snapBeforeRestart = snapInputEnd;
       let preResetEnd: GameSnapshot | null = null;
       if (startOk && hookDetected && !inputInteractionError) {
         try {
-          const before = await readSnapshotSafe(page);
+          const before = await readCheckpoint(page);
           if (before.ok) {
             snapBeforeRestart = before.snapshot;
             preResetEnd = before.snapshot;
@@ -1963,7 +1989,7 @@ export class PlaywrightPlaytestRunner {
           await waitForPlaytestBootReady(page, true, effectiveBootTimeoutMs);
           await page.evaluate(IN_PAGE_CLEAR_RECORDER_FN);
           await page.waitForTimeout(80);
-          const snapAfterRes = await readSnapshotSafe(page);
+          const snapAfterRes = await readCheckpoint(page);
           snapAfterRestart = snapAfterRes.ok ? snapAfterRes.snapshot : null;
           if (!snapAfterRes.ok) {
             postRestartDrained.violations.push(`post-restart snapshot malformed: ${snapAfterRes.error}`);
@@ -1985,8 +2011,10 @@ export class PlaywrightPlaytestRunner {
               }, controlTicks);
             }
             if (env.renderMode === "software" && controlTicks.length && restart.elapsedSec !== undefined) {
-              // Observe an actual shared restart endpoint even if a single
-              // paint spans multiple fixed ticks. The recorder stops on that tick.
+              // Keep recording through the required restart screenshot. A slow
+              // compositor can spend the first paint at tick zero after reset.
+              // The recorder still stops exactly at the first shared endpoint.
+              await captureRestart();
               await observeIdlePlayback({
                 softwareRendering: true, signal: params.signal,
                 readSnapshot: async () => {
@@ -2005,7 +2033,7 @@ export class PlaywrightPlaytestRunner {
           if (snapAfterRestart && snapAfterRestart.phase === "menu") {
             await page.evaluate(IN_PAGE_CLEAR_RECORDER_FN);
             await triggerRealStart(inputContext, page, vp, trace);
-            const afterMenuStartRes = await readSnapshotSafe(page);
+            const afterMenuStartRes = await readCheckpoint(page);
             if (!afterMenuStartRes.ok) {
               postRestartDrained.violations.push(
                 `post-restart start snapshot malformed: ${afterMenuStartRes.error}`,
@@ -2034,24 +2062,7 @@ export class PlaywrightPlaytestRunner {
         }
       }
 
-      const frameRestart = path.join(params.framesDir, `04-${vp.id}-restarted.png`);
-      let capturedRestart = false;
-      let restartFrame: { png: Buffer; snapshot: GameSnapshot } | undefined;
-      try {
-        const png = await page.screenshot({ path: frameRestart, ...screenshotOpts });
-        decodeStandardPngRgba(png);
-        if (env.renderMode === "software" && params.profile.experienceProbe && params.profile.engineId === "three-3d") {
-          const shot = await readSnapshotSafe(page);
-          if (shot.ok) restartFrame = { png, snapshot: shot.snapshot };
-        }
-        capturedRestart = true;
-        frames.push(frameRestart);
-      } catch (err) {
-        if (params.signal?.aborted) throw err;
-        pageErrors.push(
-          `[${vp.id}] Failed to capture restarted evidence screenshot: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
+      if (!restartAttempted) await captureRestart();
 
       // Assertion 6: restart_resets_state_cleanly (state reset + seed/scene preserved + zero telemetry drops + matches cold-start zero-input baseline!)
       const restartCheck = finalRestartError

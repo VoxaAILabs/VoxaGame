@@ -2518,7 +2518,7 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
     }
   });
 
-  it.each(["same", "built-in", "no scene", "during audit", "advanced", "scene", "new reset", "seed"] as const)(
+  it.each(["same", "built-in", "no scene", "during capture", "during audit", "advanced", "scene", "new reset", "seed"] as const)(
     "reuses only a matching host restart frame before a fresh action (%s)", async condition => {
       const before = makeFlatGrayboxPng(), after = makeRichScenePng(12);
       let tick = 22;
@@ -2533,7 +2533,7 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
           action: "Open", expected: "Door opens", desktop: [{ type: "key", code: "KeyQ" }],
           mobile: [{ type: "tap", at: { target: "door" } }], metric: { name: "activated", equals: true },
         } },
-        restartFrame: { png: before, snapshot: { ...snapshot(),
+        restartFrame: { png: before, before: { ...snapshot(), tick: condition === "during capture" ? 21 : 22 }, snapshot: { ...snapshot(),
           ...(condition === "advanced" ? { tick: 21 } : {}),
           ...(condition === "scene" ? { sceneId: "other" } : {}),
           ...(condition === "seed" ? { seed: 8 } : {}),

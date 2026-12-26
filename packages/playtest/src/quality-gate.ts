@@ -22,7 +22,7 @@ import {
 } from "@pressmake/protocol";
 import type { InputDeliveryBoundary } from "./assertion-primitives.js";
 import { decodeStandardPngRgba } from "./png.js";
-import { waitForReplayCondition } from "./replay-condition.js";
+import { readWithin, waitForReplayCondition } from "./replay-condition.js";
 import {
   HOST_AUDIO_SILENCE_PEAK,
   IN_PAGE_READ_HOST_AUDIO_PROBE_FN,
@@ -1735,7 +1735,7 @@ export async function collectViewportQuality(options: {
   evaluate: (script: string) => Promise<unknown>;
   capture: (label: "playing" | "action") => Promise<Buffer | undefined>;
   /** A just-captured viewport frame from the same runner after a verified restart. */
-  restartFrame?: { png: Buffer; snapshot: GameSnapshot };
+  restartFrame?: { png: Buffer; before: GameSnapshot; snapshot: GameSnapshot };
   observeGameplayCanvas?: () => Promise<void>;
   withGameplayInput?: (observe: () => Promise<void>) => Promise<void>;
   replayRepresentativeAction?: (probe: ExperienceProbe) => Promise<void>;
@@ -1751,7 +1751,10 @@ export async function collectViewportQuality(options: {
   const isCustom2DOrGodot = !template && (profile.engineId === "phaser-2d" || profile.engineId === "godot-4");
   if (!template && !isCustom3D && !isCustom2DOrGodot) return { viewport, frames, runtime };
   const hook = "window.__PRESSMAKE__";
-  const read = async () => GameSnapshotSchema.safeParse(await evaluate(hook + "?.getSnapshot?.()")).data;
+  const read = () => readWithin({
+    signal: options.signal,
+    readSnapshot: async () => GameSnapshotSchema.safeParse(await evaluate(hook + "?.getSnapshot?.()")).data,
+  }, profile.bootTimeoutMs ?? 5000);
   const tuningTemplate = template?.archetypeId === "slope-glide-3d" ? template : undefined;
   const probe = profile.experienceProbe;
   const v2 = profile.visualGateMode === "visual-review-v2";
@@ -1835,7 +1838,8 @@ export async function collectViewportQuality(options: {
     const prior = options.restartFrame?.snapshot;
     const matchesRestart = (state?: GameSnapshot) => prior?.phase === "playing" && state?.phase === "playing" &&
       prior.seed === state.seed && prior.sceneId === state.sceneId && prior.tick === state.tick;
-    const reuseRestart = profile.engineId === "three-3d" && representative && matchesRestart(playing) &&
+    const reuseRestart = profile.engineId === "three-3d" && representative &&
+      matchesRestart(options.restartFrame?.before) && matchesRestart(playing) &&
       (!isCustom3D || await evaluate("typeof " + hook + "?.restart !== 'function'") === true);
     if (!reuseRestart && isCustom3D && (representative || !playing || playing.phase !== "playing" || playing.tick >= 16)) {
       await evaluate(hook + "?.restart?.(" + seed + ",true)");

@@ -9,7 +9,9 @@ type Playback = Pick<ReplayDriver, "readSnapshot" | "pause" | "signal" | "softwa
 
 // A compositor read may itself block. Bound it and remove cancellation
 // listeners on every path, including a renderer which never responds.
-export async function readWithin(driver: Playback, timeoutMs: number) {
+export async function readWithin<T>(
+  driver: { readSnapshot: () => Promise<T>; signal?: AbortSignal | undefined }, timeoutMs: number,
+) {
   driver.signal?.throwIfAborted();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let remove: () => void = () => {};
@@ -33,9 +35,10 @@ export async function readWithin(driver: Playback, timeoutMs: number) {
 // The independent wall cap also covers continually trickling telemetry.
 async function* playback(
   driver: Playback, initial: GameSnapshot, timeoutMs: number, allowSlow: boolean, interval: number,
+  afterDrag = false,
 ) {
   const started = performance.now();
-  const origin = allowSlow && driver.softwareRendering ? initial.elapsedSec : undefined;
+  let origin = allowSlow && driver.softwareRendering ? initial.elapsedSec : undefined;
   // Reuse the runner's 65 s software idle ceiling. At most 16 wall
   // milliseconds per simulated millisecond, including readback overhead.
   const wallLimit = origin === undefined ? timeoutMs : Math.min(65_000, timeoutMs * 16);
@@ -51,22 +54,33 @@ async function* playback(
     const wall = Math.max(paused, performance.now() - started);
     if (state === undefined || wall > wallLimit) return;
     if (state && state.seed !== initial.seed) throw new Error("Replay switched to a different game run");
+    // A drag's motion is budgeted separately. Its first endpoint observation
+    // is eligible, while the pre-gesture tick still gates input attribution.
+    if (afterDrag && origin !== undefined && state?.sceneId === initial.sceneId && state.elapsedSec !== undefined) {
+      origin = seconds = state.elapsedSec;
+      tick = state.tick;
+    }
+    afterDrag = false;
     let remaining = timeoutMs - wall;
     if (origin !== undefined && seconds !== undefined && state?.sceneId === initial.sceneId) {
       const elapsed = state.elapsedSec;
-      if (elapsed !== undefined && state.tick >= tick && elapsed >= seconds) {
-        if (state.tick > tick && elapsed > seconds) {
-          tick = state.tick;
-          seconds = elapsed;
-          advancedAt = wall;
-        }
+      if (elapsed !== undefined) {
+        if (state.tick < tick || elapsed < seconds) return;
+        if (state.tick > tick && elapsed > seconds) advancedAt = wall;
+        // A timestamp can advance without a new physics step. Charge it to
+        // the simulation budget without renewing the wall-clock allowance.
+        tick = state.tick;
+        seconds = elapsed;
         remaining = Math.min(wallLimit - wall, timeoutMs - (wall - advancedAt), timeoutMs - (seconds - origin) * 1000);
       }
     }
     if (remaining < 0) return;
     yield state;
-    const delay = Math.min(interval, remaining);
-    if (delay < 1) return;
+    // Leave room for a final bounded read. Sleeping through the deadline
+    // misses transitions during the last poll interval on ordinary hardware.
+    const delay = origin === undefined && remaining < interval * 2
+      ? Math.max(1, Math.floor(remaining / 2)) : Math.min(interval, remaining);
+    if (remaining < 1) return;
     await driver.pause(delay);
     paused += delay;
   }
@@ -87,9 +101,10 @@ export async function waitForReplayCondition(
   driver: Playback,
   initial: GameSnapshot,
   afterInputTick?: number,
+  afterDrag = false,
 ): Promise<GameSnapshot> {
   const { condition, timeoutMs } = until;
-  for await (const state of playback(driver, initial, timeoutMs, afterInputTick !== undefined, 50)) {
+  for await (const state of playback(driver, initial, timeoutMs, afterInputTick !== undefined, 50, afterDrag)) {
     if (state && (afterInputTick === undefined || state.tick > afterInputTick)) {
       if (condition.operator === "phase") {
         if (state.phase === condition.value) return state;

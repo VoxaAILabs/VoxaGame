@@ -1054,6 +1054,13 @@ export function evaluateRestartCleanliness(
         reason: `Post-restart metrics diverged from clean baseline at tick ${postEnd.tick} (baselineTick=${baselineRef.tick}): ${formatSnapshotDiffSummary(metricDiffs)}`,
       };
     }
+    // A frozen restart can still share an early sample with the idle run.
+    // Require the same endpoint requested by the recorder for ticking games.
+    const controlEnd = ctrlPoints.at(-1)!.tick;
+    const target = postRestartRecordingEndTick(afterRestart.phase === "menu" ? 0 : afterRestart.tick, controlEnd);
+    if (controlEnd >= target && postEnd.tick < target) {
+      return { ok: false, reason: `Insufficient restart evidence: reached tick ${postEnd.tick}, expected at least ${target}` };
+    }
     return { ok: true, detail: `matchedEndTick=${postEnd.tick}` };
   }
   const missingStart = missingRequiredMetrics(inStart);
