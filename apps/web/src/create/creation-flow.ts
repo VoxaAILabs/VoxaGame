@@ -1,0 +1,304 @@
+import { STUDIO_MODEL_PRESETS, StudioTransportError, type StudioRuntimeController } from "@pressmake/studio-ui/runtime";
+import type { StudioModelChoice } from "@pressmake/protocol/studio";
+import type { OfficialStudioTemplate } from "./templates.js";
+import { creationDrafts, type Engine, type Pending } from "./creation-drafts.js";
+import { node, button } from "./workspace-view.js";
+import type { CreateTranslator } from "./i18n.js";
+
+export function creationFlow(options: {
+  root: HTMLElement;
+  runtime: StudioRuntimeController;
+  input: HTMLTextAreaElement;
+  banner: HTMLElement;
+  notice: HTMLElement;
+  templates: readonly OfficialStudioTemplate[];
+  loginTo: string;
+  tr: () => CreateTranslator;
+  templateId?: string;
+  remixReleaseId?: string;
+  projectId?: string;
+  engine: () => Engine;
+  select: (engine: Engine) => void;
+  sync: () => void;
+  run: (op: () => Promise<unknown>) => Promise<boolean>;
+  beforeEdit: () => void;
+  report: (error: unknown) => void;
+  refresh: () => Promise<void>;
+}) {
+  const { root, input, runtime, banner, tr } = options;
+  const session = runtime.session;
+  const doc = root.ownerDocument;
+  const drafts = creationDrafts(root, doc.defaultView);
+  let owner: string | null | undefined;
+  let project = options.projectId;
+  let slot: ReturnType<typeof drafts.open> | undefined;
+  let pending: Pending | null = null;
+  let template = options.templateId ?? null;
+  let unavailable: StudioModelChoice | undefined;
+  let generation: string = crypto.randomUUID();
+  let touched = false, checking = false, submitting = false, stale = false;
+  const active = () => !session?.signal.aborted;
+  const source = () => runtime.getSnapshot().remixProvenance;
+  const isRemix = () => !project && !!(options.remixReleaseId || source());
+  const templateFor = (id: string | null) => options.templates.find(item => item.templateId === id);
+  const scope = () => project ? "/create/" + project : options.loginTo;
+
+  function save(login = false) {
+    if (!slot || !active()) return;
+    if (!slot.save({ text: input.value, engine: options.engine(), generation, templateId: template,
+      model: unavailable ?? runtime.getSnapshot().modelChoice, pending }, login)) stale = true;
+  }
+  function changed() {
+    touched = true;
+    generation = crypto.randomUUID();
+    save();
+    render();
+  }
+  function allowed(model: StudioModelChoice) {
+    const preset = STUDIO_MODEL_PRESETS.find(item => model.mode === "explicit"
+      ? item.provider === model.provider && item.model === model.model : item.id === "auto");
+    const check = runtime.checkModelChoice(model);
+    return preset?.supportedEfforts.includes(model.effort) && check.ok &&
+      (model.mode === "explicit" || (check.choice.mode === "auto" &&
+        check.choice.allowedProviders.join() === model.allowedProviders.join()));
+  }
+  function identify(id: string | null) {
+    if (owner === id || !active()) return;
+    if (owner !== undefined && owner !== null) return;
+    owner = id;
+    slot = drafts.open(owner, scope(), project);
+    const prior = slot.draft;
+    if (prior) {
+      pending = prior.pending;
+      if (!touched) {
+        input.value = prior.text;
+        generation = prior.generation;
+        template = prior.templateId;
+        options.select(prior.engine);
+        if (allowed(prior.model)) runtime.setModelChoice(prior.model);
+        else unavailable = prior.model;
+      }
+    }
+    if (touched || slot.transfer) save();
+    options.sync();
+    render();
+    if (id && pending) void reconcile(pending).catch(options.report);
+  }
+  function render() {
+    const { t } = tr();
+    banner.textContent = "";
+    if (stale) banner.appendChild(node(doc, "span", "", t("draft.stale")));
+    if (unavailable) banner.appendChild(node(doc, "span", "", t("draft.model")));
+    if (pending && (!submitting || checking)) {
+      if (checking || !options.notice.textContent)
+        banner.appendChild(node(doc, "span", "", t(checking ? "draft.checking" : "draft.uncertain")));
+      if (!checking) {
+        const item = pending;
+        banner.appendChild(button(doc, t("draft.replay"), () => {
+          if (pending === item) void send(item);
+        }, "vs-btn", "retry-command"));
+        banner.appendChild(button(doc, t(project ? "draft.edit" : "draft.separate"), () => {
+          if (pending !== item || submitting || checking) return;
+          pending = null;
+          options.notice.textContent = "";
+          changed();
+          options.sync();
+        }, "vs-muted", "new-command"));
+      }
+    } else if (!project && template) {
+      const tpl = templateFor(template);
+      banner.appendChild(node(doc, "span", "", tpl ? t("draft.template", { title: tpl.title }) : t("draft.source")));
+      banner.appendChild(button(doc, t("draft.clear"), () => {
+        template = null;
+        changed();
+        options.sync();
+      }, "vs-muted"));
+    } else if (isRemix() && !source()) banner.appendChild(node(doc, "span", "", t("remix.unavailable")));
+  }
+  function complete(item: Pending, projectId: string) {
+    if (!active() || pending !== item) return;
+    pending = null;
+    if (item.submitted === generation) input.value = "";
+    if (!project && projectId) {
+      slot?.save(null);
+      project = projectId;
+      template = null;
+      if (owner) {
+        slot = drafts.open(owner, scope(), project);
+        // A different tab may already have recovered and edited this project.
+        if (slot.draft) {
+          stale = true;
+          render();
+          options.sync();
+          return;
+        }
+      }
+    }
+    save();
+    render();
+    options.sync();
+  }
+  async function reconcile(item: Pending) {
+    if (!session?.transport.findCommand || !owner || checking || !active()) return false;
+    checking = true;
+    options.sync();
+    render();
+    try {
+      const cmd = item.command;
+      const job = await session.transport.findCommand(cmd.commandId,
+        AbortSignal.any([session.signal, AbortSignal.timeout(8000)]));
+      if (!job || !active() || item !== pending) return false;
+      if (job.userId !== owner || job.commandId !== cmd.commandId || (project && project !== job.projectId))
+        throw Error("Command scope mismatch");
+      complete(item, job.projectId);
+      await runtime.recoverCommand(job.projectId, cmd.kind === "remix" || cmd.kind === "fork");
+      return true;
+    } finally {
+      checking = false;
+      if (active()) { render(); options.sync(); }
+    }
+  }
+
+  async function dispatch(item: Pending) {
+    const c = item.command;
+    if ("modelChoice" in c && c.modelChoice && !allowed(c.modelChoice)) {
+      unavailable = c.modelChoice;
+      return;
+    }
+    if (c.kind === "fork" || c.kind === "remix") {
+      const p = source();
+      if (!p?.allowed || !p.editableSnapshot || p.releaseId !== c.releaseId ||
+          p.expectedManifestDigest !== c.expectedManifestDigest) throw Error("Source changed");
+    }
+    if ("projectId" in c && runtime.getSnapshot().projectId !== c.projectId) throw Error("Project changed");
+    switch (c.kind) {
+      case "answer":
+        await session!.transport.answerDecision(c.jobId, c.answer, c.commandId, session!.signal);
+        await runtime.refreshWorkspace();
+        return c.projectId;
+      case "edit":
+        options.beforeEdit();
+        await runtime.submitPrompt(c.prompt, c);
+        return c.projectId;
+      case "fork":
+        return (await runtime.confirmRemixFork({ commandId: c.commandId })).projectId;
+      case "remix":
+        return (await runtime.startRemix(c)).projectId;
+      case "template":
+        return (await runtime.startTemplate({ ...templateFor(c.templateId), ...c })).projectId;
+      case "blank":
+        return (await runtime.startBlank(c)).projectId;
+    }
+  }
+
+  async function send(item: Pending) {
+    if (submitting || checking || stale || unavailable || !active()) return;
+    await options.run(async () => {
+      submitting = true;
+      try {
+        if (pending) {
+          if (item !== pending) return;
+          try { if (await reconcile(item)) return; }
+          catch (e) {
+            if (e instanceof StudioTransportError && [401, 403].includes(e.status)) throw e;
+            // An explicit retry remains safe even when the lookup is unavailable.
+          }
+          if (!active() || item !== pending) return;
+        } else {
+          pending = item;
+          save();
+          if (stale) return;
+        }
+        try {
+          const selected = runtime.getSnapshot().modelChoice;
+          const dispatched = dispatch(item);
+          // Replaying a frozen request must not change the next draft's model.
+          if (item.submitted !== generation && runtime.getSnapshot().modelChoice !== selected)
+            runtime.setModelChoice(selected);
+          const projectId = await dispatched;
+          if (projectId) complete(item, projectId);
+        } catch (error) {
+          if (!active()) return;
+          if (error instanceof StudioTransportError && error.status < 500 &&
+              ![408, 429].includes(error.status)) {
+            pending = null;
+            save();
+            throw error;
+          }
+          // A dropped response may already have committed. Never infer success
+          // from the title, list position or current revision.
+          try {
+            if (await reconcile(item)) return;
+          } catch (lookupError) {
+            if (lookupError instanceof StudioTransportError && [401, 403].includes(lookupError.status)) throw lookupError;
+          }
+          if (active()) void options.refresh();
+          throw error;
+        }
+      } finally {
+        submitting = false;
+        if (active()) { render(); options.sync(); }
+      }
+    });
+  }
+  function submit(action: "prompt" | "template" | "fork" = "prompt") {
+    if (pending) {
+      if (pending.submitted === generation || (pending.submitted === null && (action !== "prompt" || !input.value.trim())))
+        void send(pending);
+      else render();
+      return;
+    }
+    const s = runtime.getSnapshot();
+    const commandId = crypto.randomUUID(), modelChoice = s.modelChoice;
+    const prompt = action === "prompt" ? input.value.trim() : "";
+    const submitted = prompt ? generation : null;
+    const common = { commandId, modelChoice, prompt, constraints: [] };
+    if (s.projectId) {
+      const job = s.workspace?.activeJob;
+      if (job?.stage === "waiting_decision" && session) {
+        void send({ submitted, command: { kind: "answer", projectId: s.projectId, jobId: job.jobId, commandId, answer: prompt } });
+      } else {
+        void send({ submitted, command: { kind: "edit", projectId: s.projectId,
+          baseRevision: s.draftRevision ?? s.bestRevisionId ?? 1, prompt, commandId, modelChoice } });
+      }
+    } else if (isRemix()) {
+      const p = source();
+      if (!p?.allowed || !p.editableSnapshot) return;
+      const origin = { releaseId: p.releaseId, expectedManifestDigest: p.expectedManifestDigest };
+      void send({ submitted, command: action === "fork" ? { kind: "fork", commandId, ...origin }
+        : { kind: "remix", ...common, ...origin } });
+    } else if (template) {
+      const tpl = templateFor(template);
+      if (tpl) void send({ submitted, command: { kind: "template", ...common,
+        templateId: tpl.templateId, templateVersion: tpl.templateVersion } });
+    } else void send({ submitted, command: { kind: "blank", engine: options.engine(), ...common } });
+  }
+  return {
+    submit, identify, render, changed,
+    get uncertain() { return !!pending; },
+    get choosingModel() { return !!unavailable; },
+    accepted(projectId: string) {
+      if (pending && !project) complete(pending, projectId);
+    },
+    get template() { return !!template && !runtime.getSnapshot().projectId; },
+    get remix() { return isRemix(); },
+    get locked() { return checking || !!unavailable || stale ||
+      (!!pending && pending.submitted !== generation && !!input.value.trim()) ||
+      (!!template && !templateFor(template)) ||
+      (!!session && owner === undefined) || (isRemix() && (!source()?.allowed || !source()?.editableSnapshot)); },
+    saveLogin() { if (owner === null) save(true); },
+    modelSelected() { unavailable = undefined; changed(); },
+    selectTemplate(tpl: OfficialStudioTemplate) {
+      if (isRemix() || submitting || checking) return;
+      if (pending) {
+        if (pending.command.kind === "template" && pending.command.templateId === tpl.templateId) void send(pending);
+        return;
+      }
+      template = tpl.templateId;
+      options.select(tpl.engine);
+      changed();
+      submit("template");
+    },
+    forget(id: string) { if (owner) drafts.forget(owner, id); },
+  };
+}

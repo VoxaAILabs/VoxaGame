@@ -1085,6 +1085,7 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     selectedObject?: StableObjectRef;
     stageScreenshotDataUrl?: string;
     userAttachments?: UserPromptImageAttachment[];
+    gameplayRepairSourceRev?: string;
     resumeFromCandidateSourceRev?: string;
     resumeCandidateBaseline?: FailedCandidateBaseline;
     resumeFailureContext?: {

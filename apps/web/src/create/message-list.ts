@@ -2,6 +2,8 @@ import type { StudioChatMessage, StudioRuntimeSnapshot } from "@pressmake/studio
 import type { CreateTranslator, CreateMessageKey } from "./i18n.js";
 import { node, button, visible } from "./workspace-view.js";
 
+import { checkDetails, checkFeedback, currentRepair, diagnosticLifetime } from "./check-feedback.js";
+
 const milestones: Record<string, CreateMessageKey> = {
   "project.created": "stage.created",
   "request.hidden": "stage.private",
@@ -22,7 +24,7 @@ export function messageList(
   actions: {
     preview: (revision: number) => void;
     restore: (revision: number) => void;
-    repair: (id: string, revision: number) => void;
+    repair: (id: string, revision: number) => void | Promise<void>;
     compare: (before: number, after: number) => void;
     more: () => void;
   },
@@ -30,6 +32,9 @@ export function messageList(
   const doc = root.ownerDocument;
   const captures = new Map<number, { url: string; buildId: string }>();
   let published: { revision: number; url: string } | undefined;
+  let repairable: StudioChatMessage | undefined;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+  let current: StudioRuntimeSnapshot;
   const rows = new Map<string, { el: HTMLElement; message: StudioChatMessage; locale: string }>();
   const latest = button(
     doc,
@@ -55,19 +60,24 @@ export function messageList(
       after = meta?.afterRevision;
     const key = meta?.releaseId ? "stage.published" : meta?.key ? milestones[meta.key] : undefined;
     const count = Number(meta?.args?.count ?? meta?.files?.length ?? 0);
-    const text = key
+    const text = checkFeedback(m, tr()) ?? (key
       ? t(key, { rev: m.revision ?? after ?? "–", count })
-      : m.text;
+      : m.text);
     el.textContent = "";
     const suggestion = meta?.key === "review.suggestion" || (m.role === "assistant" && m.jobId?.startsWith("review_"));
     const body = node(doc, "div", "vs-body");
+    if (meta?.error || meta?.checks?.some(c => c.result === "failed") ||
+        meta?.ruleChecks?.some(c => c.result === "mismatch")) body.setAttribute("data-result", "warning");
+    else if (meta?.checks?.some(c => c.result === "unverifiable") ||
+        meta?.ruleChecks?.some(c => c.result === "unverified")) body.setAttribute("data-result", "unknown");
     if (suggestion) {
       body.setAttribute("data-suggestion", "");
       body.appendChild(node(doc, "span", "vs-suggestion-label", t("stage.suggestion")));
     }
     body.appendChild(node(doc, "span", "", text));
     el.appendChild(body);
-    if (meta?.files?.length || meta?.error) {
+    const check = checkDetails(m, tr());
+    if (meta && (meta.files?.length || meta.error || check)) {
       const details = node(doc, "details");
       if (expanded) details.open = true;
       details.appendChild(
@@ -85,14 +95,19 @@ export function messageList(
           node(doc, "div", "vs-file", { add: "+", edit: "~", delete: "−" }[file.op] + " " + file.path),
         );
       if (meta.omitted) details.appendChild(node(doc, "small", "", t("stage.more", { count: meta.omitted })));
+      if (check) details.appendChild(node(doc, "small", "vs-check-details", check));
       if (meta.error) details.appendChild(node(doc, "code", "", meta.error.code));
       el.appendChild(details);
-      if (meta.error?.repairable && meta.error.diagnosticId && m.revision) {
+      if (m === repairable && meta.error?.diagnosticId && m.revision) {
         const id = meta.error.diagnosticId;
+        const confirm = button(doc, t("stage.confirmRepair", { rev: m.revision }), async () => {
+          if (confirm.disabled || currentRepair(current) !== m) return;
+          confirm.disabled = true;
+          try { await actions.repair(id, m.revision!); }
+          finally { confirm.disabled = currentRepair(current) !== m; }
+        }, "vs-primary", "repair-btn");
         el.appendChild(node(doc, "small", "", t("stage.cost")));
-        el.appendChild(
-          button(doc, t("stage.fix"), () => actions.repair(id, m.revision!), "vs-primary", "repair-btn"),
-        );
+        el.appendChild(confirm);
       }
     }
     if (before && after && before !== after) {
@@ -150,6 +165,12 @@ export function messageList(
     onScroll();
   }
   function update(s: StudioRuntimeSnapshot, follow: boolean) {
+    current = s;
+    const previousRepair = repairable;
+    repairable = currentRepair(s);
+    clearTimeout(expiry);
+    if (repairable) expiry = setTimeout(() => update(current, false),
+      Math.max(1, Math.min(diagnosticLifetime, Date.parse(repairable.createdAt) + diagnosticLifetime - Date.now())));
     const { locale, t } = tr();
     more.textContent = t("home.earlier");
     latest.textContent = "↓  " + t("home.latest");
@@ -165,7 +186,7 @@ export function messageList(
       }
     for (const [i, m] of s.messages.entries()) {
       const prior = rows.get(m.id);
-      if (prior?.message === m && prior.locale === locale) continue;
+      if (prior?.message === m && prior.locale === locale && (previousRepair === m) === (repairable === m)) continue;
       const el = prior?.el ?? node(doc, "article", "vs-message vs-" + m.role);
       el.setAttribute("data-testid", "msg-" + m.role);
       el.setAttribute("data-message-id", String(m.messageId ?? m.id));
@@ -199,6 +220,7 @@ export function messageList(
     capture,
     hasCapture: (rev: number) => captures.has(rev),
     dispose() {
+      clearTimeout(expiry);
       stream.removeEventListener("scroll", onScroll);
       rows.clear();
       published = undefined;
