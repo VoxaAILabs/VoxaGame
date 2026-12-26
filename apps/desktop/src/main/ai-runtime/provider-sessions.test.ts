@@ -293,6 +293,8 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         modelId: "blind-critic", requiresDualViewport: true,
         async evaluateBlindFrames(packet) {
           expect(packet.frames).toHaveLength(8);
+          expect(new Set(packet.frames.filter(f => f.phase === "action").map(f => f.viewport)))
+            .toEqual(new Set(["desktop", "mobile"]));
           const passed = ++reviews === 2;
           const score = passed ? 94 : 30;
           return {
@@ -330,7 +332,9 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
               const image = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(
                 Number.parseInt(digest.slice(0, 2), 16) + i + (vp.id === "desktop" ? 10 : 0)) });
               await writeFile(file, image);
-              return { id, kind, cameraLabel: "gameplay", tick: i, timestampMs: i * 16,
+              const cameraLabel = ["gameplay-action", "hud-playing", "hud-action", "gameplay-before-input"][i]!;
+              const tick = [20, 1, 21, 5][i]!;
+              return { id, kind, cameraLabel, tick, timestampMs: tick * 16,
                 relPath: path.relative(p.evidenceBaseDir!, file).split(path.sep).join("/"), sha256Hex: sha256Hex(image) };
             })),
           })));

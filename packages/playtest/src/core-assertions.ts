@@ -2272,7 +2272,7 @@ export const IN_PAGE_ARM_INPUT_DELIVERY_FN = `(() => {
   const events = ["keydown", "touchstart", "pointerdown", "mousedown"];
   const disarm = () => {
     window.__pmControlTrace?.onDelivery(undefined);
-    for (const type of events) window.removeEventListener(type, record, true);
+    for (const type of events) window.removeEventListener(type, record, { capture: true });
     delete window.__pmDisarmInputDelivery;
   };
   const record = (event) => {
@@ -2355,7 +2355,7 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
     // Do not discard errors or a single gameplay observation once input is armed.
     const begin = event => {
       if (!event.isTrusted) return;
-      for (const name of startEvents) window.removeEventListener(name, begin, true);
+      for (const name of startEvents) window.removeEventListener(name, begin, { capture: true });
       if (window.__pmDisarmInputDelivery || window.__pmInputDelivery) return;
       if (window.__pmSawPlaying) {
         window.__pmSamples = [];

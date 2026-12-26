@@ -129,6 +129,8 @@ export interface RuntimeQualitySignal {
   readonly audioCueCount?: number;
   readonly audioPeakDelta?: number;
   readonly audioRepresentativeMatchedTicks?: number;
+  /** The visual replay unlocked audio again after a restart. It has no independent idle control. */
+  readonly replayedAudioUnlock?: boolean;
   readonly audioRepresentativeProvenance?: import("./representative-audio.js").RepresentativeAudioProvenance;
   readonly tuningDeltas?: Record<string, number>;
   readonly surfaceTrailPoints?: number;
@@ -467,7 +469,7 @@ export function applyRepresentativeAudioFallback(
       (runtime.audioMuted === true && !(runtimeRelocked && audio.gestureUnlockProof?.initialMuted === true))) {
     return;
   }
-  if ((runtime.audioCueCount ?? 0) > 0 && (runtime.audioPeakDelta ?? 0) > 0 &&
+  if (!isVerifiedPreRestartGestureUnlock && (runtime.audioCueCount ?? 0) > 0 && (runtime.audioPeakDelta ?? 0) > 0 &&
       runtime.audioUnlocked && runtime.audioMuted === false && runtime.audioContextState === "running") {
     if (audio.hostAudioPeak !== undefined && runtime.hostAudioPeak === undefined) {
       runtime.hostAudioPeak = audio.hostAudioPeak;
@@ -1013,7 +1015,8 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
   } else {
     check("audio_responsiveness", "Running audio responds to gameplay input", true,
       typeof rt.audioMuted === "boolean" && typeof rt.audioUnlocked === "boolean" && !!rt.audioContextState && finite(rt.audioCueCount) && finite(rt.audioPeakDelta),
-      rt.hostAudioVerified !== false && rt.audioMuted === false && rt.audioUnlocked === true &&
+      (!rt.replayedAudioUnlock || rt.audioRepresentativeProvenance === "pre_restart_gesture_unlock") &&
+        rt.hostAudioVerified !== false && rt.audioMuted === false && rt.audioUnlocked === true &&
         rt.audioContextState === "running" && (rt.audioCueCount ?? 0) > 0 && (rt.audioPeakDelta ?? 0) > 0,
       "context=" + rt.audioContextState + ", muted=" + rt.audioMuted + ", new cues=" + rt.audioCueCount + ", peak change=" + rt.audioPeakDelta +
         (rt.audioRepresentativeMatchedTicks
@@ -2078,6 +2081,11 @@ export async function collectViewportQuality(options: {
       const observations = await evaluate("window.__pmStopQualityWindow?.() ?? []");
       if (Array.isArray(observations)) samples.push(...observations as QualitySample[]);
       Object.assign(runtime, summarizeQualityWindow(baseline, lastPlaying, samples, profile.lookPreset));
+      // Repeating the gesture for a new screenshot may unlock a reset context.
+      // Keep that sample diagnostic. Only the original action has an idle arm.
+      if (representative && probe?.metric && baseline.metrics.audioUnlocked === false &&
+          (baseline.metrics.audioContextState === "locked" || baseline.metrics.audioContextState === "suspended") &&
+          runtime.audioUnlocked === true) runtime.replayedAudioUnlock = true;
       const audioExemptForRun =
         profile.requireAudioResponse === false ||
         (profile.requireAudioResponse !== true && isSilentAudioDeclared(runtime));

@@ -3142,6 +3142,26 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
     expect(relockAudioCheck?.passed).toBe(true);
     expect(relockAudioCheck?.detail).toContain("verified pre-restart gesture unlock vs independent idle, 3 matched ticks");
 
+    // Replaying a visual gesture can start the audio graph again, with a
+    // higher cumulative peak. It does not provide a new idle comparison.
+    const replayed = {
+      ...relockRun.runtime, replayedAudioUnlock: true, audioContextState: "running",
+      audioUnlocked: true, audioMuted: false, audioCueCount: 7, audioPeakDelta: 0.91,
+      hostAudioPeak: 0.91, hostAudioActiveTriggers: 7,
+    };
+    delete replayed.audioRepresentativeProvenance;
+    delete replayed.audioRepresentativeMatchedTicks;
+    const assessReplay = () => assessViewportQuality(
+      DIGEST, "2.0.0", custom2dProfile,
+      [{ ...environments[0]!, gameplayCanvasBackend: "canvas2d", renderMode: "software" }],
+      [{ ...relockRun, runtime: replayed }], true,
+    ).checks.find(c => c.id === "audio_responsiveness");
+    expect(assessReplay()?.passed).toBe(false);
+    applyRepresentativeAudioFallback(replayed, verifiedGestureAudio);
+    expect(assessReplay()?.passed).toBe(true);
+    expect(replayed.hostAudioPeak).toBe(0.34);
+    expect(replayed.postResetHostAudio?.peak).toBe(0.91);
+
     // 2. Relock WITHOUT verified gesture unlock (even with audioMuted=false and cumulative non-running hostAudio) -> fails honestly!
     const unprovedRelockCtx = buildRelockedPage(
       { audioUnlocked: false, audioContextState: "locked", audioMuted: false, audioCueCount: 0, audioOutputPeak: 0 },
