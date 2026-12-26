@@ -23,6 +23,7 @@ import type { AuthorLease, AuthorRuntime, Checkpoint, Commit, Fence, Phase, Resu
 
 const maxRepairCycles = 3;
 const maxRepairTurns = 9;
+const decisionSchema = z.object({ question: z.string().min(1).max(8000), answer: z.string().min(1).max(128_000) }).strict();
 function repairGuidance(kind: BuildDiagnosticsEnvelope["detail"]["kind"]) {
   const inspect = kind === "schema" ? schemaHint +
     " Repair only the reported JSON files, fixing all affected array entries in one edit per file."
@@ -83,6 +84,13 @@ function verifyLease(lease: AuthorLease) {
     digest(lease.checkpoint) !== job.checkpointDigest)) throw Error("OPERATION_CONFLICT");
   // Hash the original v1 bytes before interpreting absent counters as zero.
   const cp = lease.checkpoint;
+  // Resuming a paid v1 checkpoint must reproduce its exact original input.
+  // Bind new jobs to the selected branch, including across a lease reclaim.
+  const priorEdits = cp && !cp.priorEditsDigest ? [] :
+    z.array(z.union([z.string().min(1).max(128_000), decisionSchema])).parse(lease.priorEdits ?? []);
+  const priorEditsDigest = priorEdits.length ? digest(priorEdits) : undefined;
+  if (cp && cp.priorEditsDigest !== priorEditsDigest) throw Error("OPERATION_CONFLICT");
+  if (priorEdits.some(edit => scanTextForSecrets(JSON.stringify(edit)).length)) throw Error("INVALID_SOURCE");
   if (cp && (!z.number().int().min(0).max(maxRepairCycles).safeParse(cp.repairCycles ?? 0).success ||
       !z.number().int().min(0).max(maxRepairTurns).safeParse(cp.repairTextTurns ?? 0).success ||
       (cp.repairCycles && (!PlayDigestSchema.safeParse(cp.failedManifest).success ||
@@ -91,8 +99,9 @@ function verifyLease(lease: AuthorLease) {
     baseRevision: job.baseRevision, generation: job.generation, leaseOwner: job.leaseOwner,
     expectedCheckpoint: job.checkpointDigest };
   const initial: Checkpoint = { version: 1, identity, step: 0, manifest: source,
+    ...(priorEditsDigest ? { priorEditsDigest } : {}),
     history: [], decisions: [], phase: { stage: "editing" } };
-  return { fence, start, edit, job, project, checkpoint: structuredClone(lease.checkpoint ?? initial) };
+  return { fence, start, edit, priorEdits, job, project, checkpoint: structuredClone(lease.checkpoint ?? initial) };
 }
 
 function mediaInput(tool: MediaTool, vfs: AuthorVfs): MediaInput {
@@ -163,7 +172,7 @@ function changedSource(root: SourceManifest, manifest: SourceManifest) {
 }
 
 export async function runAuthorLease(launcher: IsolatedLauncher, runtime: AuthorRuntime, lease: AuthorLease): Promise<Phase> {
-  const { start, edit, job, project, fence, checkpoint } = verifyLease(lease);
+  const { start, edit, priorEdits, job, project, fence, checkpoint } = verifyLease(lease);
   const { control, router } = runtime;
   const { policy } = lease;
   const signal = AbortSignal.any([runtime.signal, lease.signal]);
@@ -229,21 +238,41 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     }
   };
   const baseFiles = new Map(lease.source.files.map(file => [file.path, file.digest]));
-  const compose = () => (runtime.composeContext ?? defaultComposeContext)({
+  const composer = runtime.composeContext ?? defaultComposeContext;
+  const composePhase = () => composer({
     brief: start.prompt, edit: edit?.prompt ?? null, engine: checkpoint.manifest.engine,
+    ...(priorEdits.length ? { priorEdits } : {}),
+    ...(checkpoint.decisions.length ? { decisions: checkpoint.decisions.map(raw => decisionSchema.parse(JSON.parse(raw))) } : {}),
     ...(start.kind === "template" ? { skeleton: start.templateId } : {}),
     ...(policy.mediaLicense ? { mediaLicense: policy.mediaLicense } : {}),
     locks: start.constraints, mediaPolicy: policy.allowExternalAssets ? policy.media : {},
     phase: checkpoint.repairCycles ? "repair" : edit ? "edit" : "create", capabilities: policy.permittedProviders,
   });
-  const prompt = (): TextInput => {
+  // The built-in shared composer depends on immutable lease inputs, the
+  // current phase and the append-only decisions. Tool results belong to
+  // the separate observation layer. Custom composers can be dynamic.
+  let composedPhase: { key: string; value: ReturnType<typeof composePhase> } | undefined;
+  const compose = () => {
+    if (composer !== defaultComposeContext) return composePhase();
+    const key = [!!checkpoint.repairCycles, checkpoint.decisions.length].join("/");
+    if (composedPhase?.key !== key) composedPhase = { key, value: composePhase() };
+    return composedPhase.value;
+  };
+  const textChoice = edit?.modelChoice ?? start.modelChoice ?? policy.text.choice;
+  const contextLimit = Math.max(0, ...router.capabilities().filter(c =>
+    policy.permittedProviders.includes(c.provider) && c.billingUnit === policy.text.billingUnit &&
+    c.efforts.includes(textChoice.effort) && authorCapabilities.every(cap => c.capabilities.includes(cap)) &&
+    (textChoice.mode === "auto" ? textChoice.allowedProviders.includes(c.provider) :
+      textChoice.provider === c.provider && textChoice.model === c.model)).map(c => c.contextTokens));
+  const prompt = () => {
     // Keep the original brief before the observations in canonical key order.
     // Otherwise a stateless model can mistake the brief for a new instruction
     // to repeat its first steps on every turn.
     const composed = compose();
     // Never restore host paths via a duplicate raw copy of the portable brief.
-    const brief = composed.includesBrief ? { decisions: checkpoint.decisions } :
-      { start, edit: edit ?? null, decisions: checkpoint.decisions };
+    const projected = composer === defaultComposeContext && checkpoint.decisions.length > 0;
+    const brief = composed.includesBrief ? { decisions: projected ? [] : checkpoint.decisions } :
+      { start, ...(priorEdits.length ? { priorEdits } : {}), edit: edit ?? null, decisions: checkpoint.decisions };
     const changedFiles = checkpoint.manifest.files.filter(f => baseFiles.get(f.path) !== f.digest).slice(0, 64).map(f => f.path);
     const inspecting = checkpoint.history.length >= 12 && checkpoint.history.slice(-12).every(item => isRead(item.tool));
     const task = checkpoint.repeatedReads
@@ -257,9 +286,11 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     if (!composed.system.trim() || (checkpoint.policyDigest && checkpoint.policyDigest !== policyDigest))
       throw Error("OPERATION_CONFLICT");
     checkpoint.policyDigest = policyDigest;
-    return prepareText({ system: composed.system, prompt: canonicalJson({
+    const recent = checkpoint.history.map(entry => projected && entry.tool === "request_decision"
+      && typeof entry.result === "string" ? { ...entry, result: { answered: true } } : entry);
+    const encode = () => prepareText({ system: composed.system, prompt: canonicalJson({
       ...(composed.context !== undefined ? { context: composed.context } : {}),
-      brief, parentRevision: job.baseRevision, engine: checkpoint.manifest.engine, recent: checkpoint.history, task,
+      brief, parentRevision: job.baseRevision, engine: checkpoint.manifest.engine, recent, task,
       ...(changedFiles.length ? { changedFiles } : {}),
       ...(checkpoint.manifest.engine === "three-3d" ? { runtime: [
         "If the starter uses mountOriginalThreeGame, retain its VoxaPlay hooks, bridge and start flow. Set the HUD title via document.title in index.html.",
@@ -276,23 +307,38 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
       ] } : {}),
       availableMedia: policy.allowExternalAssets && !checkpoint.repairCycles ? composed.availableMedia ?? Object.keys(policy.media) : [],
       tuningFiles: policy.source.tuningFiles,
-    }) }).input;
+    }) });
+    const prepared = encode();
+    if (!contextLimit || prepared.contextTokens <= contextLimit) return prepared;
+    // A single batch of reads can exceed the selected model's context even
+    // after checkpoint eviction. Compact only the wire projection, oldest
+    // observations first. Keep the brief, ordered edits and diagnostics intact.
+    let excess = prepared.contextTokens - contextLimit;
+    const omitted = { omittedForContext: true, hint: "Read the relevant range if needed." };
+    const markerBytes = Buffer.byteLength(canonicalJson(omitted));
+    for (const [index, entry] of recent.entries()) {
+      if (!isRead(entry.tool)) continue;
+      const saved = Buffer.byteLength(canonicalJson(entry.result)) - markerBytes;
+      if (saved <= 0) continue;
+      recent[index] = { ...entry, result: omitted };
+      if ((excess -= saved) <= 0) break;
+    }
+    return encode();
   };
-  const prepare = async (input: TextInput | MediaInput): Promise<Operation> => {
+  const prepare = async (input: ReturnType<typeof prepareText> | MediaInput): Promise<Operation> => {
     const media = "tool" in input ? input.tool.media : undefined;
     const routePolicy = media ? policy.media[media.kind] : policy.text;
     if (!routePolicy || (media && !policy.allowExternalAssets)) throw Error("ROUTE_UNAVAILABLE");
     const animationUnits = media?.kind === "animation" ? animationQuote(media).units : undefined;
     if (animationUnits && animationUnits > routePolicy.budget) throw Error("BUDGET_EXCEEDED");
     const request: ModelRouteRequest = ModelRouteRequestSchema.parse({
-      jobId: job.jobId, projectId: project.projectId, requestDigest: digest(input),
+      jobId: job.jobId, projectId: project.projectId, requestDigest: "tool" in input ? digest(input) : input.requestDigest,
       operationId: digest([project.projectId, job.jobId, checkpoint.step, media?.kind ?? "text"]),
       permittedProviders: policy.permittedProviders, allowExternalAssets: policy.allowExternalAssets,
       required: media ? [media.kind, "metering"] : authorCapabilities,
-      contextTokens: media ? Buffer.byteLength(canonicalJson(media)) :
-        prepareText(input as TextInput).contextTokens,
+      contextTokens: "tool" in input ? Buffer.byteLength(canonicalJson(input.tool.media)) : input.contextTokens,
       billingUnit: routePolicy.billingUnit, budget: animationUnits ?? routePolicy.budget,
-      choice: media ? routePolicy.choice : edit?.modelChoice ?? start.modelChoice ?? routePolicy.choice,
+      choice: media ? routePolicy.choice : textChoice,
     });
     if (request.choice.mode === "auto" && (edit?.modelChoice ?? start.modelChoice)?.mode !== "auto") {
       throw Error("ROUTE_UNAVAILABLE");
@@ -321,7 +367,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
     await guard();
     let result: TextResult | { externalJobId: string };
     try {
-      result = submission.kind === "text" ? await router.text(submission.operation, text ?? prompt(), signal)
+      result = submission.kind === "text" ? await router.text(submission.operation, text ?? prompt().input, signal)
         : await router.submit(submission.operation, submission.input, signal);
     } catch (error) {
       if (submission.kind === "text" && error instanceof Error && error.message === "OPERATION_CONFLICT") {
@@ -359,7 +405,7 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         if ((checkpoint.repairTextTurns ?? 0) >= maxRepairTurns) throw lastFailure(checkpoint);
         if ((checkpoint.repeatedReads ?? 0) >= 3) throw Error("MODEL_NO_PROGRESS");
         const input = prompt();
-        const result = await submit({ kind: "text", operation: await prepare(input) }, input);
+        const result = await submit({ kind: "text", operation: await prepare(input) }, input.input);
         if (result.stage !== "reply") return result;
         break;
       }
@@ -561,7 +607,8 @@ export async function runAuthorLease(launcher: IsolatedLauncher, runtime: Author
         const { target } = phase;
         const review = resume.review;
         const decision = review?.candidate?.build?.artifactDigest === phase.artifactDigest
-          ? reviewCandidate(target, review, [start.prompt, ...start.constraints, edit?.prompt ?? ""]) : "private";
+          ? reviewCandidate(target, review, [start.prompt, ...start.constraints,
+            ...priorEdits.map(item => typeof item === "string" ? item : item.answer), edit?.prompt ?? ""]) : "private";
         return save({ stage: "done", decision, bestRevisionId: project.bestRevision });
       }
       case "done": return phase;

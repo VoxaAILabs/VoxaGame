@@ -1408,6 +1408,7 @@ export class AcpCodingSession implements CodingSession {
           );
           if (Array.isArray(answer?.configOptions)) {
             currentChoices = { ...currentChoices, ...parseAcpChoices(answer) };
+            if (currentChoices[key]?.current !== value) return false;
           } else if (currentChoices[key]) {
             currentChoices[key]!.current = value;
           }
@@ -1427,11 +1428,12 @@ export class AcpCodingSession implements CodingSession {
 
       if (configuredModel) {
         const selected = await applyChoice("model", configuredModel, "session/set_model", "modelId");
-        if (blind && !selected) throw new Error("Requested review model is unavailable");
+        if (!selected) throw new Error(blind ? "Requested review model is unavailable" : "Requested model is unavailable");
       }
 
-      if (this.options.isolatedText && this.options.effort) {
-        if (!await applyChoice("thought", this.options.effort)) throw new Error("Requested reasoning effort is unavailable");
+      const configuredEffort = this.options.effort?.trim();
+      if (configuredEffort) {
+        if (!await applyChoice("thought", configuredEffort)) throw new Error("Requested reasoning effort is unavailable");
       } else if (effectiveEffort && currentChoices.thought && !this.options.isolatedText) {
         await applyChoice("thought", effectiveEffort);
       }
@@ -1452,6 +1454,13 @@ export class AcpCodingSession implements CodingSession {
       }
 
       attemptAbort.signal.throwIfAborted();
+
+      // Some servers replace the option set when changing modes. Never pay
+      // for a different model or reasoning tier after an explicit selection.
+      if (configuredModel && currentChoices.model?.current !== configuredModel) throw new Error("Requested model is unavailable");
+      if (configuredEffort && currentChoices.thought?.current !== configuredEffort) {
+        throw new Error("Requested reasoning effort is unavailable");
+      }
 
       // 4. Assemble prompt blocks (bounded instructions + handoff + user request + inline/staged images)
       const promptBlocks: Array<Record<string, unknown>> = [];

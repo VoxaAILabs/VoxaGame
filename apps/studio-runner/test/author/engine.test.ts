@@ -168,6 +168,22 @@ describe("one author loop", () => {
     expect(enqueue).toHaveBeenCalledTimes(1);
   });
 
+  it("honors a creator's media exclusion in a resumed answer before reserving an image", async () => {
+    const h = harness();
+    const enqueue = vi.fn(async () => ({ externalJobId: "media1" }));
+    h.adapters.push(mediaAdapter({ provider: "gemini", model: "image-1", kinds: ["image"],
+      contextTokens: 8192, estimate: () => 1, billingUnit: "images" }, { enqueue }));
+    h.commands.push({ name: "request_decision", question: "Generate a portrait?" },
+      { name: "request_media", parentRevision: 1, path: "assets/hero.png", media: { kind: "image", prompt: "A fox" } });
+    expect((await runAuthorLease(h.launcher, h.runtime(), h.snapshot())).stage).toBe("waiting_decision");
+    await expect(runAuthorLease(h.launcher, h.runtime(),
+      h.reclaim({kind: "decision", answer: "No AI images. Use local shapes."}))).rejects.toThrow("ROUTE_UNAVAILABLE");
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(h.commits.flatMap(c => c.reserve ? [c.reserve.request.billingUnit] : [])).toEqual(["tokens", "tokens"]);
+    const next = JSON.parse(JSON.parse(h.requests.at(-1)!.body).messages[1].content);
+    expect(next.availableMedia).not.toContain("image");
+  });
+
   it("does not infer auto routing when a model is omitted or pinned to an unavailable tier", async () => {
     for (const start of [studioStarts[0], { ...studioStarts[0], modelChoice: { ...pin, effort: "xhigh" } }]) {
       const h = harness(start);

@@ -33,6 +33,7 @@ import {
   activeLease,
   claim,
   commit,
+  creatorEdits,
   heartbeat,
   jobTarget,
   publishedTarget,
@@ -111,8 +112,10 @@ async function pull(req: FeatureRequest, env: CloudWorkerEnv, capable: boolean) 
     const start = await readJson(ctx, tenant(ctx) + "/cas/" + payload, payload);
     const target = await jobTarget(ctx, j);
     const checkTarget = target ? await resolveTarget(ctx, j, target) : null;
+    const priorEdits = j.kind === "author" || j.stage === "review" ? await creatorEdits(ctx, j, root.jobId) : [];
     await leasedJob(ctx, j);
     return {
+      ...(priorEdits.length ? { priorEdits } : {}),
       ...(inputs.resume ? {resume: inputs.resume} : {}),
       ...(checkTarget ? {checkTarget} : {}),
       ...(sealedPreview && staged ? {stagedPreview: {revision: staged.revision, sourceManifestDigest: staged.sourceManifestDigest}} : {}),
@@ -126,7 +129,14 @@ async function pull(req: FeatureRequest, env: CloudWorkerEnv, capable: boolean) 
       ...(j.stage === "review" ? {review: await reviewInput(ctx, j)} : {}),
     };
   } catch (error) {
-    await commit(ctx, j, { errorCode: error instanceof StudioError ? error.code : "INVALID_SOURCE" });
+    // A storage or transport failure is not evidence that the creator's
+    // source is invalid. A terminal commit would overwrite the only durable
+    // reply. Let the current lease expire and resume the same checkpoint.
+    if (error instanceof StudioError && error.code !== "STALE_LEASE" && error.status < 500) {
+      await commit(ctx, j, { errorCode: error.code });
+    } else if (error instanceof SyntaxError) {
+      await commit(ctx, j, { errorCode: "INVALID_SOURCE" });
+    }
     throw error;
   }
 }
@@ -216,7 +226,8 @@ async function author(ctx: StudioContext, lease: StudioLease, j: StudioJob, body
   const cp = object(update.checkpoint);
   const phase = object(cp.phase);
   const manifest = parse(SourceManifestSchema, cp.manifest);
-  const base = await restoreInputs(ctx, lease);
+  const revisionBase = await revision(ctx, j.projectId, j.baseRevision);
+  const base = await loadSource(ctx, tenant(ctx), revisionBase.sourceManifestDigest);
   requireStudio(
     manifest.engine === base.manifest.engine &&
       manifest.dependencyLock === base.manifest.dependencyLock &&
@@ -377,15 +388,18 @@ async function dispatch(req: FeatureRequest, env: CloudWorkerEnv, action: string
           headers: {"cache-control": "no-store", "content-type": "application/octet-stream"},
         });
       }
-      const inputs = await restoreInputs(ctx, lease);
-      const current = inputs.checkpoint && object(inputs.checkpoint).manifest;
-      const next = current ? parse(SourceManifestSchema, current) : inputs.manifest;
-      requireStudio(
-        next.files.some((f) => f.digest === hash),
-        "PROJECT_FORBIDDEN",
-        404,
-      );
-      return new Response(new Uint8Array(await readVerified(ctx, cas(ctx, hash), hash)), {
+      // A source read only needs the current manifest. Do not reload the
+      // original prompt, constraints, decisions and full command per file.
+      const next = j.kind === "author" && j.checkpointDigest
+        ? parse(SourceManifestSchema, object(await readJson(ctx, cas(ctx, j.checkpointDigest), j.checkpointDigest)).manifest)
+        : (await loadSource(ctx, tenant(ctx), (await revision(ctx, j.projectId, j.baseRevision)).sourceManifestDigest)).manifest;
+      const file = next.files.find(f => f.digest === hash);
+      requireStudio(file, "PROJECT_FORBIDDEN", 404);
+      const data = await readVerified(ctx, cas(ctx, hash), hash, file.bytes);
+      const current = await leasedJob(ctx, lease);
+      requireStudio(current.checkpointDigest === j.checkpointDigest && current.baseRevision === j.baseRevision,
+        "STALE_LEASE", 409);
+      return new Response(new Uint8Array(data), {
         headers: { "cache-control": "no-store", "content-type": "application/octet-stream" },
       });
     }

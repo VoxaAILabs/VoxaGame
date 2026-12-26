@@ -46,6 +46,33 @@ it("decodes Gemini parts within and across frames, preserving final metering", a
     usageMetadata: { totalTokenCount: 9000 } }))).toEqual({ repair: "MAX_TOKENS", usage: 9000 });
 });
 
+it("parks clean EOF after interim Gemini metering instead of settling and paying for a retry", async () => {
+  await expect(decode("gemini", sse({
+    candidates: [{ content: { parts: [{ text: "still generating" }] } }],
+    usageMetadata: { totalTokenCount: 12 },
+  }))).rejects.toThrow("RECONCILIATION_REQUIRED");
+});
+
+it("fits a multi-file observation burst without dropping the brief or replaying the reads", async () => {
+  const h = harness();
+  const brief = "Build a garden. " + "a".repeat(70_000) + " Keep all 37 lanterns.";
+  h.lease.start.prompt = brief;
+  h.lease.policy.source.maxBytes = h.lease.policy.source.maxTextBytes = 512_000;
+  const large = { ...write, content: "export const value = '" + "风".repeat(70_000) + "';" };
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(batch(large))
+    .mockResolvedValueOnce(batch(read, { ...read, offset: 32768 }, { ...read, offset: 65536 }))
+    .mockResolvedValueOnce(batch(play));
+  expect((await runAuthorLease(h.launcher, h.runtime(send), h.snapshot())).stage).toBe("waiting_playtest");
+  expect(send).toHaveBeenCalledTimes(3);
+  const prompt = JSON.parse(JSON.parse(String(send.mock.calls[2]![1]!.body)).messages[1].content);
+  expect(prompt.context.includes(brief)).toBe(true);
+  expect(prompt.recent.at(-1).offset).toBe(65536);
+  expect(prompt.recent.at(-1).result.content).toContain("风");
+  const last = h.commits.filter(c => c.reserve).at(-1)!;
+  expect(last.checkpoint.history.filter(e => e.tool === "read_file")).toHaveLength(3);
+  expect(last.reserve!.request.contextTokens).toBeLessThanOrEqual(200_000 - 16_384);
+});
+
 it("reads all Responses API calls once and bills incomplete outputs", async () => {
   const usage = { total_tokens: 71 };
   const output = [{ type: "reasoning" }, { type: "function_call", name: read.name,

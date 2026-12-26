@@ -124,6 +124,74 @@ export async function restoreInputs(ctx: StudioContext, lease: StudioLease) {
   };
 }
 
+// The parent of a restore records the displaced head for undo. The restored
+// content and creator constraints instead continue from the selected revision.
+// Follow only sealed revisions, never unrelated, cancelled or failed chat turns.
+export async function creatorEdits(ctx: StudioContext, j: StudioJob, rootJobId: string) {
+  if (j.baseRevision <= 1) return [];
+  const rows = await sql(ctx, `SELECT r.revision,r.parent_revision,r.job_id,j.payload_digest,
+      m.body,m.dedupe_key,m.meta_json
+    FROM studio_revisions r JOIN studio_jobs j USING(project_id,job_id)
+    LEFT JOIN studio_messages m ON m.project_id=r.project_id AND m.job_id=r.job_id AND m.kind='user'
+      AND m.created_at<=r.created_at
+    WHERE r.project_id=? AND j.user_id=? AND r.revision BETWEEN 2 AND ?
+    ORDER BY r.revision DESC,m.message_id`, j.projectId, ctx.ownerId, j.baseRevision).all<{
+      revision: number; parent_revision: number; job_id: string; payload_digest: string;
+      body: string | null; dedupe_key: string | null; meta_json: string | null;
+    }>();
+  type Entry = string | {question: string; answer: string};
+  const groups: Entry[][] = [];
+  let cursor = j.baseRevision;
+  let selected = 0;
+  for (const row of rows.results) {
+    if (row.revision === selected) {
+      const prefix = row.job_id + ":decision:";
+      if (row.dedupe_key?.startsWith(prefix) && row.body) {
+        const hash = row.dedupe_key.slice(prefix.length);
+        requireStudio(/^[a-f0-9]{64}$/.test(hash));
+        const cp = await readJson(ctx, tenant(ctx) + "/cas/" + hash, hash) as {
+          phase?: {stage?: string; question?: string};
+        };
+        requireStudio(cp.phase?.stage === "waiting_decision" && cp.phase.question);
+        groups.at(-1)!.push({question: cp.phase.question, answer: row.body});
+      }
+      continue;
+    }
+    if (row.revision !== cursor) continue;
+    selected = row.revision;
+    const edits: Entry[] = [];
+    groups.push(edits);
+    cursor = row.parent_revision;
+    if (row.job_id === rootJobId) continue; // Already present as start.prompt.
+    if (row.dedupe_key === row.job_id + ":turn" && row.body && row.meta_json) {
+      const meta = JSON.parse(row.meta_json);
+      requireStudio(meta.key !== "request.hidden");
+      if (meta.key === "repair.requested") continue;
+      if (!meta.args?.truncated && !meta.key) {
+        edits.push(row.body);
+        continue;
+      }
+    }
+    // Truncated chat is presentation only. Read the original command once
+    // for long edits, legacy revisions and restore pointers.
+    const hash = row.payload_digest;
+    const command = await readJson(ctx, tenant(ctx) + "/cas/" + hash, hash) as {
+      projectId: string; change: {kind: string; prompt?: string; revision?: number};
+    };
+    requireStudio(command.projectId === j.projectId && command.change);
+    if (command.change.kind === "restore") {
+      const target = command.change.revision;
+      requireStudio(target && Number.isSafeInteger(target) && target > 0 && target < row.revision);
+      cursor = target;
+    } else if (command.change.kind === "prompt") {
+      requireStudio(typeof command.change.prompt === "string");
+      edits.push(command.change.prompt);
+    }
+  }
+  requireStudio(cursor === 1);
+  return groups.reverse().flat();
+}
+
 type Outcome =
   | {source: StudioSource; keep?: boolean}
   | {buildId: string; checkId?: string; publishedReleaseId?: string}

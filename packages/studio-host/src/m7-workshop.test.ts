@@ -14,6 +14,7 @@ import {
   PlaytestEvidenceSchema,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
+import { serialCases } from "./test-support/serial-case.js";
 import { StudioHost } from "./host.js";
 import type { CreatorSession } from "./session/creator-session.js";
 import { ProcessWorkspaceImageRequestSchema } from "./rpc.js";
@@ -71,8 +72,10 @@ function makePassingPlaytest(): PlaytestExecutor {
 }
 
 describe("@pressmake/studio-host M7 Asset Workshop", () => {
+  const cases = serialCases();
   const dirs: string[] = [];
   afterEach(async () => {
+    await cases.drain();
     for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
   });
 
@@ -93,7 +96,7 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
     return { snap, scope, base: { ...scope, expectedRevision: 1, expectedCasVersion: snap.pointers.casVersion } };
   }
 
-  it("binds a workshop WAV to the declared event and rejects broken audio without changing the revision", async () => {
+  it("binds a workshop WAV to the declared event and rejects broken audio without changing the revision", cases.run(async () => {
     const host = new StudioHost({ playtest: makePassingPlaytest() });
     try {
       const { snap, scope, base } = await setup(host);
@@ -118,9 +121,9 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
     } finally {
       await host.closeProject();
     }
-  });
+  }));
 
-  it("rejects an occupied event path without changing a draft, its redo or the stage journal", async () => {
+  it("rejects an occupied event path without changing a draft, its redo or the stage journal", cases.run(async () => {
     const host = new StudioHost({ playtest: makePassingPlaytest() });
     try {
       const { snap, scope, base } = await setup(host);
@@ -161,9 +164,9 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
       await host.undoEditCommand(next);
       expect(await selected()).toBe(a);
     } finally { await host.closeProject(); }
-  });
+  }));
 
-  it.each(["upload", "synth"] as const)("restores the receipt of each same-byte edit after cold undo and redo (%s first)", async first => {
+  it.each(["upload", "synth"] as const)("restores the receipt of each same-byte edit after cold undo and redo (%s first)", cases.run(async first => {
     const host = new StudioHost({ playtest: makePassingPlaytest() });
     try {
       const { snap, scope } = await setup(host);
@@ -220,10 +223,10 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
         expect(Object.fromEntries([...fields.matchAll(/(\w+):"([^"]*)"/g)].map(m => [m[1], m[2]]))).toEqual(expected);
       }
     } finally { await host.closeProject(); }
-  });
+  }));
 
   it.each(["pending", "proven", "unknown"] as const)(
-    "recovers a legacy audio take across two undos without an intermediate save (%s)", async mode => {
+    "recovers a legacy audio take across two undos without an intermediate save (%s)", cases.run(async mode => {
       const host = new StudioHost({ playtest: makePassingPlaytest() });
       try {
         const { scope, snap } = await setup(host);
@@ -284,11 +287,11 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
           source: "procedural", license: "cc0-procedural", provider: "pressmake-synth", prompt: "preset:hit",
         });
       } finally { await host.closeProject(); }
-    },
+    }),
   );
 
   it.each(["stale", "promoting", "journal", "reselect"] as const)(
-    "keeps the original event receipt through direct intake, cold undo and export (%s)", async scenario => {
+    "keeps the original event receipt through direct intake, cold undo and export (%s)", cases.run(async scenario => {
       const playtest = makePassingPlaytest();
       const host = new StudioHost({ playtest });
       try {
@@ -362,10 +365,10 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
         await host.exportRevisionZip({ ...live, revision: 4, outZipPath });
         expect(extractZipEntries(await readFile(outZipPath)).get(original.outputPath!)?.equals(bytes)).toBe(true);
       } finally { await host.closeProject(); }
-    },
+    }),
   );
 
-  it("does not erase a same-byte winner after a direct proposal has finished verification", async () => {
+  it("does not erase a same-byte winner after a direct proposal has finished verification", cases.run(async () => {
     const host = new StudioHost({ playtest: makePassingPlaytest() });
     try {
       const { scope, snap } = await setup(host);
@@ -404,9 +407,9 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
         adoptedPath: outputPath, adoptedHash: hash, provenance: { source: "user-upload", license: "user-supplied" },
       });
     } finally { await host.closeProject(); }
-  });
+  }));
 
-  it("drops only a stale event proposal when another verified edit wins before promotion", async () => {
+  it("drops only a stale event proposal when another verified edit wins before promotion", cases.run(async () => {
     const host = new StudioHost({ playtest: makePassingPlaytest() });
     try {
       const { snap, scope, base } = await setup(host);
@@ -443,12 +446,12 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
       await host.exportRevisionZip({ ...live, revision: 2, outZipPath });
       expect(extractZipEntries(await readFile(outZipPath)).get(slot.adoptedPath)?.equals(bytes)).toBe(true);
     } finally { await host.closeProject(); }
-  });
+  }));
 
   it.each([
     ["phaser-2d", "pixel-dash", "hero-fox"],
     ["three-3d", "unbound-nightline", "wet-road-albedo"],
-  ] as const)("keeps workshop audio through an unrelated image save and a cold undo in %s", async (engineId, skeletonId, imageSlot) => {
+  ] as const)("keeps workshop audio through an unrelated image save and a cold undo in %s", cases.run(async (engineId, skeletonId, imageSlot) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "pm-workshop-event-"));
     dirs.push(root);
     const dir = path.join(root, "project");
@@ -506,9 +509,9 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
     } finally {
       await host.closeProject();
     }
-  });
+  }));
 
-  it("inspects pixel art read-only, commits processed sprites with synced assets.manifest.json, and previews/adopts procedural WAV SFX", async () => {
+  it("inspects pixel art read-only, commits processed sprites with synced assets.manifest.json, and previews/adopts procedural WAV SFX", cases.run(async () => {
     const host = new StudioHost({ playtest: makePassingPlaytest() });
 
     try {
@@ -619,9 +622,9 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
     } finally {
       await host.closeProject();
     }
-  });
+  }));
 
-  it.each(["image", "audio"] as const)("preserves external edits and added files before and during %s turns", async (kind) => {
+  it.each(["image", "audio"] as const)("preserves external edits and added files before and during %s turns", cases.run(async (kind) => {
     const playtest = makePassingPlaytest();
     const pass = playtest.run.bind(playtest);
     const run = vi.spyOn(playtest, "run");
@@ -664,9 +667,9 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
     } finally {
       await host.closeProject();
     }
-  });
+  }));
 
-  it("reports an audio commit awaiting disk sync and refuses to reconcile it on the next workshop write", async () => {
+  it("reports an audio commit awaiting disk sync and refuses to reconcile it on the next workshop write", cases.run(async () => {
     const host = new StudioHost({ playtest: makePassingPlaytest() });
     try {
       const { snap, base, scope } = await setup(host);
@@ -708,9 +711,9 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
     } finally {
       await host.closeProject();
     }
-  });
+  }));
 
-  it("reconciles every grid frame that overwrites a registered slot by file identity", async () => {
+  it("reconciles every grid frame that overwrites a registered slot by file identity", cases.run(async () => {
     const host = new StudioHost({ playtest: makePassingPlaytest() });
     try {
       const { snap, scope, base } = await setup(host);
@@ -755,9 +758,9 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
     } finally {
       await host.closeProject();
     }
-  });
+  }));
 
-  it("rejects untracked paths, out-of-range dimensions, and invalid audio concurrency or slot references", async () => {
+  it("rejects untracked paths, out-of-range dimensions, and invalid audio concurrency or slot references", cases.run(async () => {
     const host = new StudioHost({ playtest: makePassingPlaytest() });
     try {
       const { snap, base, scope } = await setup(host);
@@ -790,5 +793,5 @@ describe("@pressmake/studio-host M7 Asset Workshop", () => {
     } finally {
       await host.closeProject();
     }
-  });
+  }));
 });

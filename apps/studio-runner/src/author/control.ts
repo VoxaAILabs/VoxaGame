@@ -40,6 +40,7 @@ export type Phase =
 export interface Checkpoint {
   version: 1;
   identity: string;
+  priorEditsDigest?: string;
   step: number;
   policyDigest?: string;
   deferredMedia?: number;
@@ -70,6 +71,7 @@ export interface AuthorLease {
   job: StudioJob;
   project: StudioProject;
   start: StudioStart;
+  priorEdits?: (string | {question: string; answer: string})[];
   edit?: { commandId: string; prompt: string; modelChoice?: StudioModelChoice };
   // Approved scaffold, template snapshot or independent authorized fork.
   origin: Origin;
@@ -118,8 +120,8 @@ export interface AuthorControl {
   commit(fence: Fence, update: Commit, signal: AbortSignal): Promise<boolean>;
 }
 export type ComposeContext = (input: {
-  brief: string; edit: string | null; engine: SourceManifest["engine"]; locks: string[];
-  skeleton?: string; mediaLicense?: string;
+  brief: string; priorEdits?: NonNullable<AuthorLease["priorEdits"]>; edit: string | null; engine: SourceManifest["engine"]; locks: string[];
+  skeleton?: string; mediaLicense?: string; decisions?: {question: string; answer: string}[];
   mediaPolicy: AuthorPolicy["media"]; phase: "create" | "edit" | "repair"; capabilities: Provider[];
 }) => { system: string; context?: unknown; includesBrief?: boolean; policyDigest: string; availableMedia?: readonly string[] };
 

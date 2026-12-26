@@ -200,6 +200,35 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
     await rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it.each(["producer", "director"] as const)("releases the ledger even when %s shutdown fails", async fault => {
+    const host = new StudioHost({ playtest: makePassingPlaytestExecutor() });
+    const targetDir = path.join(tmpRoot, "close-failure");
+    await host.createProject({ targetDir, name: "Close failure", skeletonId: "pixel-dash", autoBootstrapV1: false });
+    const internal = host as unknown as { activeProject: {
+      ledger: LocalLedger;
+      directorMediaBridge?: { close(): Promise<void> };
+      assetProductionJobs?: { drainAndClose(): Promise<void> };
+    } };
+    const ctx = internal.activeProject;
+    const journal = host.getMediaJobJournal()!;
+    const director = vi.fn(async () => { if (fault === "director") throw Error("director shutdown"); });
+    ctx.directorMediaBridge = { close: director };
+    ctx.assetProductionJobs = { async drainAndClose() { if (fault === "producer") throw Error("producer shutdown"); } };
+    try {
+      await expect(host.closeProject()).rejects.toThrow(fault + " shutdown");
+      expect(ctx.ledger.isOpen()).toBe(false);
+      expect(journal.isOpen()).toBe(false);
+      expect(director).toHaveBeenCalledOnce();
+      expect(internal.activeProject).toBeNull();
+      await host.openProject({ projectDir: targetDir, autoBootstrapV1: false });
+    } finally {
+      delete ctx.assetProductionJobs;
+      delete ctx.directorMediaBridge;
+      await host.close();
+      if (ctx.ledger.isOpen()) ctx.ledger.close();
+    }
+  });
+
   it("opens and reopens a template without QA, but verifies the first deliberate tuning save", async () => {
     const targetDir = path.join(tmpRoot, "template-play-only");
     const playtest = makePassingPlaytestExecutor();

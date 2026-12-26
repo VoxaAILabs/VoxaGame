@@ -67,6 +67,34 @@ it("rejects undeployed rigging before touching an asset or reserving media", asy
   expect(h.commits.filter(c => c.reserve).map(c => c.reserve!.request.billingUnit)).toEqual(["tokens"]);
 });
 
+it("keeps prior media exclusions through edits and paid checkpoint recovery", async () => {
+  const h = harness();
+  h.lease.priorEdits = ["No AI images. Keep four lanterns."];
+  h.lease.edit = {commandId: h.lease.job.commandId, prompt: "Give them a warmer glow."};
+  h.commands.push({ name: "request_decision", question: "Change the palette?" });
+  await runAuthorLease(h.launcher, h.runtime(), h.snapshot());
+  const prompt = JSON.parse(JSON.parse(h.requests[0]!.body).messages[1].content);
+  expect(prompt.availableMedia).not.toContain("image");
+  expect(prompt.context).toContain("Keep four lanterns.");
+  const changed = h.reclaim({kind: "decision", answer: "Yes"});
+  changed.priorEdits = ["Allow generated images."];
+  await expect(runAuthorLease(h.launcher, h.runtime(), changed)).rejects.toThrow("OPERATION_CONFLICT");
+  expect(h.requests).toHaveLength(1);
+});
+
+it("keeps portable decisions on the wire without reintroducing the creator's local paths", async () => {
+  const h = harness();
+  h.commands.push({ name: "request_decision", question: "Which palette?" },
+    { name: "request_decision", question: "Which difficulty?" });
+  await runAuthorLease(h.launcher, h.runtime(), h.snapshot());
+  const answer = "Use coral. See /Users/example/notes.txt";
+  await runAuthorLease(h.launcher, h.runtime(), h.reclaim({ kind: "decision", answer }));
+  const request = h.requests.at(-1)!.body;
+  expect(request.includes("/Users/example")).toBe(false);
+  expect(request.match(/Use coral\./g)).toHaveLength(1);
+  expect(h.lease.checkpoint!.decisions[0]).toContain(answer);
+});
+
 it("uses the portable brief on the provider wire without a second raw command", async () => {
   const h = harness({ kind: "blank", engine: "phaser-2d", commandId: "make",
     prompt: "Build a platformer. Use /Users/example/source.ts", constraints: ["Keep one jump"] });

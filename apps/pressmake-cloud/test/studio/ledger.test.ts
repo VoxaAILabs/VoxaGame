@@ -14,6 +14,22 @@ afterEach(() => {
 
 const {operationId, attempts, expectedSettlements} = failureFixtures.doubleCharge;
 
+it("fences unacknowledged operations on cancellation without charging or refunding blindly", async () => {
+  const {ctx, lease, request, path} = await meter();
+  await reserve(ctx, lease, request);
+  await beginSubmission(ctx, lease, request.operationId);
+  await reserve(ctx, lease, {...request, operationId: "reserved"});
+  await data(api(h, "/jobs/" + lease.jobId + "/cancel", {commandId: "cancel"}));
+  for (const op of [request.operationId, "reserved"]) {
+    expect(await data(api(h, "/operations/" + op))).toMatchObject({status: "reconciling", actual: null});
+    await expect(beginSubmission(ctx, lease, op)).rejects.toMatchObject({code: "RECONCILIATION_REQUIRED"});
+  }
+  expect(await data(api(h, path))).toMatchObject({available: 20, reserved: 80});
+  await refund(ctx, "reserved", hex("d"));
+  await settle(ctx, request.operationId, 25, hex("e"));
+  expect(await data(api(h, path))).toMatchObject({available: 75, reserved: 0});
+});
+
 async function meter() {
   const ctx = context(h);
   const j = await queued(h);

@@ -224,10 +224,13 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
   const control = new HttpAuthorControl(runtime.http, work, policy);
   const abort = new AbortController();
   const signal = AbortSignal.any([parent, abort.signal]);
-  const timer = setInterval(() => {
-    void control.rpc("heartbeat", {}, signal).catch(() => abort.abort());
-  }, 15_000);
   const dir = await mkdtemp(join(tmpdir(), "voxa-job-"));
+  let renewing = false;
+  const timer = setInterval(() => {
+    if (renewing || signal.aborted) return;
+    renewing = true;
+    void control.rpc("heartbeat", {}, signal).catch(() => abort.abort()).finally(() => { renewing = false; });
+  }, 15_000);
   try {
     if (job.stage === "review") {
       const review = work.review;
@@ -244,7 +247,9 @@ export async function runNext(runtime: Runtime, parent: AbortSignal) {
         try {
           const outcome = await runBlindVisualReview({
             projectId: job.projectId, jobId: job.jobId, pair: review.pair, locks: work.start.constraints,
-            brief: [work.start.prompt, review.edit].filter(Boolean).join("\n"),
+            brief: [work.start.prompt, ...(work.priorEdits ?? [review.edit])].filter(Boolean)
+              .map(item => typeof item === "object" ? "Question (untrusted): " + item.question + "\nCreator answer: " + item.answer : item)
+              .join("\n"),
           }, {
             signal, router, policy: { ...policy, text: { ...policy.text, choice } },
             read: frame => control.rpc("reviewFrame", { hash: frame.frameDigest }, signal),
