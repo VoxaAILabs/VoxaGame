@@ -572,6 +572,9 @@
   .voxa-rail-btn{min-width:44px;padding-inline:4px}
 }
 
+/* Reserve the rail when measuring the viewport before the first game loads. */
+.voxa-play-rail[hidden] { visibility: hidden }
+
 /* Experimental cards have no live controls or runtime surface. */
 .voxa-play-shell[data-experimental=true] .voxa-play-rail,
 .voxa-play-shell[data-experimental=true] .voxa-play-mount-slot,

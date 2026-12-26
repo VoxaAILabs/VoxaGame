@@ -1699,6 +1699,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           if (res.closedActive) {
             await resetToNoProjectState();
           }
+          textDrafts.delete(draftKey(curProj.projectId, curProj.workspaceDir));
           await refreshManagedProjects({ mode: "full", includeDiskBytes: true });
           shell.showToast(
             curProj.missing
@@ -2646,6 +2647,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     context.revisions.updateCodeEditorChrome();
   }
 
+  // Only keep unsent, standalone text in this window. Never detach a prompt
+  // from its reference images, point selections or first-build recovery.
+  const textDrafts = new Map<string, string>();
+  const draftKey = (id: string, dir: string) => JSON.stringify([id, dir]);
+
   function setProjectSnapshot(snap: StudioProjectSnapshot | null): void {
     const previous = projectState.snapshot;
     const wasSyncPending = shell.isSyncPendingSnapshot(previous);
@@ -2686,7 +2692,15 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       context.revisions.resetRevisionEvidence();
       context.skills.clearProjectSkillDrafts();
       resetWorkspacePanels();
-      context.turns.setComposerPromptText?.("", false);
+      if (previous?.pointers.previewRev && dom.composerInput.value.trim() &&
+          !context.turns.getDraftAttachments?.(previous.projectSessionId).length &&
+          !context.turns.isReadingDraftAttachments?.(previous.projectSessionId)) {
+        textDrafts.set(draftKey(previous.project.projectId, previous.workspaceDir), dom.composerInput.value);
+      }
+      const key = snap && draftKey(snap.project.projectId, snap.workspaceDir);
+      const text = key && snap?.pointers.previewRev ? textDrafts.get(key) : undefined;
+      if (key) textDrafts.delete(key);
+      context.turns.setComposerPromptText?.(text ?? "", false);
       context.turns.resetComposerAttachments();
       if (!projectState.projectSwitching) void context.skills.refreshProjectSkills(snap);
     } else if (revisionChanged || syncChanged) {

@@ -276,6 +276,7 @@ export class StudioRuntimeController {
     }
     const ref = page.preview;
     const live = this.state.activePreview;
+    if (priorRef && !ref && !live) this.invalidatePreviewRequest();
     if (
       live &&
       (!ref || (ref.buildId === live.build.buildId && ref.artifactDigest !== live.build.artifactDigest))
@@ -948,12 +949,14 @@ export class StudioRuntimeController {
     try {
       await this.options.transport.cancel(active.jobId, cancelCommandId);
     } catch (error) {
+      if (this.disposed || this.state.activeJob?.jobId !== active.jobId) return;
       if (this.session) {
         this.update({ activeJob: { ...active, streamMode: "idle" } });
         await this.refreshWorkspace();
       }
       throw error;
     }
+    if (this.disposed || this.state.activeJob?.jobId !== active.jobId) return;
     const at = this.isoNow();
     this.update({
       activeJob: {
@@ -1376,6 +1379,11 @@ export class StudioRuntimeController {
     });
   }
 
+  /** A new selection can keep the current frame, or wait for a cover before mounting. */
+  invalidatePreviewRequest(): void {
+    this.previewGeneration++;
+  }
+
   /**
    * Respects user-input priority: NEVER force-swaps the active live preview while the player
    * is actively controlling the game. Queues candidate builds until the user switches or pauses.
@@ -1406,7 +1414,11 @@ export class StudioRuntimeController {
     const preview = await this.options.transport.preview(
       buildId,
       signal ?? this.session?.signal ?? controller.signal,
-    );
+    ).catch((error: unknown) => {
+      if (this.disposed || signal?.aborted || request !== this.previewGeneration) return null;
+      throw error;
+    });
+    if (!preview) return "rejected";
     const ref = this.state.workspace?.preview;
     const identity = preview.mount.identity;
     if (
