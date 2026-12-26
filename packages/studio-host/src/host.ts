@@ -1652,19 +1652,26 @@ export class StudioHost {
 
   private async closeProjectUnlocked(): Promise<void> {
     const ctx = this.activeProject;
+    // One failed shutdown must not strand the other journals or leave a
+    // half-closed session installed. Observe failures as soon as work starts,
+    // then report them after all writers have settled and the ledger closes.
+    const failures: unknown[] = [];
+    const drain = async (close: () => unknown) => {
+      try { await close(); } catch (error) { failures.push(error); }
+    };
     if (ctx) this.closingProjects.add(ctx);
     this.fenceActiveTurnCallbacks();
-    const previewStopped = this.stopPreview();
-    const lanStopped = this.stopLanPreview();
+    const previewsStopped = Promise.allSettled([this.stopPreview(), this.stopLanPreview()]);
     this.pendingPlans.clear();
     this.ttsPreviewCandidates.clear();
     this.imagePreviewCandidates.clear();
-    this.activeCreatorSession?.close();
-    await this.activeCreatorSession?.drain();
+    const creator = this.activeCreatorSession;
+    await drain(() => creator?.close());
+    await drain(() => creator?.drain());
     this.activeCreatorSession = null;
     this.degradedCreatorSessionSnapshot = null;
     if (ctx) {
-      const drainAssets = ctx.assetProductionJobs?.drainAndClose();
+      const drainAssets = drain(() => ctx.assetProductionJobs?.drainAndClose());
       const active = this.activeTurnCtx;
       const pending = [...this.pendingWrites].filter((write) => write.ctx === ctx);
       for (const write of pending) {
@@ -1680,10 +1687,10 @@ export class StudioHost {
       await drainAssets;
       delete ctx.assetProductionJobs;
       delete ctx.activeCreationJob;
-      await clearUiSkinPreviews(this.opsCtx, ctx);
+      await drain(() => clearUiSkinPreviews(this.opsCtx, ctx));
     }
-    await this.local3d.close();
-    this.activeMediaContext?.close();
+    await drain(() => this.local3d.close());
+    await drain(() => this.activeMediaContext?.close());
     this.activeMediaContext = null;
     this.turnMedia = null;
     this.latestSharedVerificationByRev.clear();
@@ -1691,8 +1698,7 @@ export class StudioHost {
 
     try {
       await Promise.allSettled([
-        previewStopped,
-        lanStopped,
+        previewsStopped,
         this.discardInteractiveCandidateAsync(),
         this.closeAllPlaySessions(),
         this.compilationCache.dispose(),
@@ -1704,14 +1710,13 @@ export class StudioHost {
           await rm(ctx.draftPreview.outDir, { recursive: true, force: true }).catch(() => {});
           delete ctx.draftPreview;
         }
-        try {
-          await ctx.directorMediaBridge?.close();
-          ctx.ledger.close();
-        } finally {
-          this.activeProject = null;
-        }
+        await drain(() => ctx.directorMediaBridge?.close());
+        await drain(() => ctx.ledger.close());
+        this.activeProject = null;
       }
     }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length) throw new AggregateError(failures, "Project shutdown failed");
   }
 
   private trackMaintenanceOp<T>(

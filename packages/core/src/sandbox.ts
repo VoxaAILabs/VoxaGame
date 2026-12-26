@@ -170,7 +170,7 @@ function* pathSegments(targetPath: string): Generator<string> {
 
 function assertPathEntry(
   segment: string,
-  stats: Stats,
+  stats: Stats | import("node:fs").BigIntStats,
   isLeaf: boolean,
   kind?: PathCheckOptions["leaf"],
 ): void {
@@ -187,17 +187,41 @@ function isDarwinRootAlias(segment: string, isLeaf: boolean): boolean {
   return process.platform === "darwin" && !isLeaf && DARWIN_SYSTEM_ROOT_LINKS.has(segment);
 }
 
+// Batch sibling checks requested in the same synchronous turn. Delete the
+// entry BEFORE dispatching lstat so no caller can join an in-flight check or
+// reuse a result, including the identity check after opening a file.
+const scheduledAncestors = new Map<string, Promise<Stats>>();
+function probeAncestor(segment: string) {
+  const scheduled = scheduledAncestors.get(segment);
+  if (scheduled) return scheduled;
+  const probe = Promise.resolve().then(() => {
+    scheduledAncestors.delete(segment);
+    return lstat(segment);
+  });
+  scheduledAncestors.set(segment, probe);
+  return probe;
+}
+
 /** Checks existing segments top-down so a symlink/junction is rejected before its children are accessed. */
 export async function assertNoSymlinkPath(
   targetPath: string,
   options?: PathCheckOptions,
 ): Promise<void> {
+  await checkedPathStat(targetPath, options);
+}
+
+async function checkedPathStat(targetPath: string, options?: PathCheckOptions) {
   const leaf = path.resolve(targetPath);
   for (const segment of pathSegments(targetPath)) {
     const isLeaf = segment === leaf;
     if (isDarwinRootAlias(segment, isLeaf)) continue;
     try {
-      assertPathEntry(segment, await lstat(segment), isLeaf, isLeaf ? options?.leaf : "directory");
+      if (isLeaf) {
+        const entry = await lstat(segment, { bigint: true });
+        assertPathEntry(segment, entry, true, options?.leaf);
+        return entry;
+      }
+      assertPathEntry(segment, await probeAncestor(segment), false, "directory");
     } catch (err) {
       if (options?.allowMissing && (err as NodeJS.ErrnoException).code === "ENOENT") return;
       throw err;
@@ -367,14 +391,12 @@ export async function resolveWorkspacePath(
 
 /** Recheck the canonical path and compare its identity with the opened handle before reading. */
 export async function openVerifiedRegularFile(filePath: string): Promise<FileHandle> {
-  await assertNoSymlinkPath(filePath, { leaf: "file" });
-  const expected = await lstat(filePath, { bigint: true });
+  const expected = await checkedPathStat(filePath, { leaf: "file" });
   const handle = await open(filePath, fsConstants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   try {
     const opened = await handle.stat({ bigint: true });
-    await assertNoSymlinkPath(filePath, { leaf: "file" });
-    const current = await lstat(filePath, { bigint: true });
-    if (!opened.isFile() || !expected.isFile() || !current.isFile() ||
+    const current = await checkedPathStat(filePath, { leaf: "file" });
+    if (!opened.isFile() || !expected || !current ||
         opened.dev !== expected.dev || opened.ino !== expected.ino ||
         opened.dev !== current.dev || opened.ino !== current.ino) {
       throw new SandboxViolationError(`File changed while opening: ${filePath}`);
