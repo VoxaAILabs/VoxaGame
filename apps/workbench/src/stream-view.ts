@@ -872,7 +872,7 @@ export function createStreamView(context: StreamViewContext) {
     headline: string;
     metrics: string;
     overallStatus: "running" | "done" | "error" | "cancelled" | "limit_reached";
-    onToggle: () => void;
+    noteId: string;
   }): HTMLDivElement {
     const card = document.createElement("div");
     card.className = `timeline-card pm-craft-step-capsule ${resolveTimelineToneClass(opts.overallStatus)}`;
@@ -911,10 +911,9 @@ export function createStreamView(context: StreamViewContext) {
     right.appendChild(chev);
     head.title = tr("技术详情", "Technical details");
     head.append(left, right);
-    head.addEventListener("click", opts.onToggle);
     card.appendChild(head);
 
-    if (opts.expanded) {
+    const renderBody = () => {
       const body = document.createElement("div");
       body.className = "timeline-body";
       if (!opts.steps.length && !opts.trace) {
@@ -925,7 +924,24 @@ export function createStreamView(context: StreamViewContext) {
       }
       if (opts.trace) body.appendChild(traceBlock(opts.trace));
       card.appendChild(body);
-    }
+    };
+    if (opts.expanded) renderBody();
+    head.addEventListener("click", () => {
+      // A long disclosure should open under its button, even at the end of the chat.
+      const top = head.getBoundingClientRect?.().top;
+      const expanded = !localState.expandedTimelineNoteIds.has(opts.noteId);
+      head.setAttribute("aria-expanded", String(expanded));
+      chev.textContent = expanded ? "▾" : "▸";
+      if (expanded) {
+        localState.expandedTimelineNoteIds.add(opts.noteId);
+        renderBody();
+      } else {
+        localState.expandedTimelineNoteIds.delete(opts.noteId);
+        card.querySelector(".timeline-body")?.remove();
+      }
+      if (top !== undefined) dom.chatScroll.scrollTop += head.getBoundingClientRect().top - top;
+      navigation.update();
+    });
 
     return card;
   }
@@ -946,11 +962,7 @@ export function createStreamView(context: StreamViewContext) {
         steps: note.timeline ?? [],
         trace: note.resumed ? [note.text, note.subtext, note.traceText].filter(Boolean).join("\n") : details,
         expanded, headline, metrics, overallStatus: status,
-        onToggle: () => {
-          if (expanded) localState.expandedTimelineNoteIds.delete(note.id);
-          else localState.expandedTimelineNoteIds.add(note.id);
-          renderStream();
-        },
+        noteId: note.id,
       });
       if (note.resumed) timeline.classList.add("is-resumed");
       wrap.appendChild(timeline);
@@ -2268,16 +2280,21 @@ export function createStreamView(context: StreamViewContext) {
     const restoredResults = pairReplies(snap.revisions, localState.restoredChatHistory);
     const paired = new Set(restoredResults.values());
     const unpaired = snap.revisions.filter(rev => !completions.has(rev.revision) && !paired.has(rev));
-    const hasRestoredReplies = localState.restoredChatHistory.some(item => item.role === "assistant");
+    // The host uses the first 140 characters of an assistant's first line
+    // or 120 characters of the prompt as the summary. Suppress duplicate
+    // text only. Revision controls still require an unambiguous leaf ID.
+    const displayedSummaries = new Set<string>();
+    for (const item of localState.restoredChatHistory) {
+      if (item.role === "assistant") displayedSummaries.add(item.text.trim().slice(0, 140).split("\n")[0]!.trim());
+      if (item.role === "user") displayedSummaries.add(item.text.slice(0, 120).trim());
+    }
     const appendRevision = (rev: Revision) => {
       const card = document.createElement("div");
       card.className = "msg-agent";
       const id = "revision-" + rev.revision;
       card.dataset.streamKey = id;
-      // Restored chat already shows the full replies. A standalone version
-      // keeps its own trace and controls, outside any unverified reply.
       appendReply(card, revisionReply(rev, {
-        id, role: "agent", text: hasRestoredReplies ? "" : rev.summary,
+        id, role: "agent", text: displayedSummaries.has(rev.summary.trim()) ? "" : safeDetail(rev.summary),
       }));
       appendResult(card, snap, rev);
       dom.chatScroll.appendChild(card);

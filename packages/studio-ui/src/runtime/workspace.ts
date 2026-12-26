@@ -1,5 +1,5 @@
 import type { Page, Summary, Workspace, Rev, Message } from "@pressmake/cloud-contract";
-import type { CloudStudioTransport } from "./cloud-transport.js";
+import { StudioTransportError, type CloudStudioTransport } from "./cloud-transport.js";
 import type { StudioRuntimeSnapshot, StudioRevisionRecord, StudioChatMessage } from "./studio-runtime.js";
 
 export interface WorkspaceCursor {
@@ -78,7 +78,13 @@ export class WorkspaceSession {
   }
   async loadWorkspace(projectId: string, cursors: WorkspaceCursor = {}) {
     const epoch = ++this.request;
-    const page = await this.transport.loadWorkspace(projectId, this.signal, cursors);
+    let page: Workspace;
+    try {
+      page = await this.transport.loadWorkspace(projectId, this.signal, cursors);
+    } catch (error) {
+      if (this.signal.aborted || epoch !== this.request) return null;
+      throw error;
+    }
     if (this.signal.aborted || epoch !== this.request) return null;
     if (page.project.projectId !== projectId) throw Error("Workspace identity mismatch");
     this.snapshot = mergeWorkspace(this.snapshot, page, cursors);
@@ -90,6 +96,8 @@ export class WorkspaceSession {
     const signal = this.signal;
     const next = await this.transport.renameProject(project.projectId, title, ifMetadataVersion, signal);
     if (signal.aborted || !this.snapshot || next.projectId !== project.projectId) return null;
+    if (next.metadataVersion < this.snapshot.project.metadataVersion)
+      throw new StudioTransportError("Newer title already loaded", { code: "METADATA_CONFLICT", status: 409 });
     this.snapshot = { ...this.snapshot, project: { ...this.snapshot.project, ...next } };
     return next;
   }

@@ -145,13 +145,16 @@ export function messageList(
     captures.set(rev, { url: URL.createObjectURL(blob), buildId });
     paint(rev);
   }
-  function update(s: StudioRuntimeSnapshot) {
+  function followTail(follow: boolean) {
+    if (follow) stream.scrollTop = stream.scrollHeight;
+    onScroll();
+  }
+  function update(s: StudioRuntimeSnapshot, follow: boolean) {
     const { locale, t } = tr();
     more.textContent = t("home.earlier");
     latest.textContent = "↓  " + t("home.latest");
     const oldHeight = stream.scrollHeight,
-      oldTop = stream.scrollTop,
-      follow = nearBottom();
+      oldTop = stream.scrollTop;
     const first = root.querySelector("article")?.getAttribute("data-message-id");
     visible(more, !!s.workspace?.messages.nextCursor);
     const keep = new Set(s.messages.map((m) => m.id));
@@ -184,13 +187,15 @@ export function messageList(
       if (s.revisions[rev]?.buildId !== shot.buildId) drop(rev);
       else paint(rev);
     }
-    if (first && first !== s.messages[0]?.id && keep.has(first))
+    if (first && first !== s.messages[0]?.id && keep.has(first)) {
       stream.scrollTop = oldTop + stream.scrollHeight - oldHeight;
-    else if (follow && !s.userInputActive) stream.scrollTop = stream.scrollHeight;
-    onScroll();
+      onScroll();
+    } else followTail(follow);
   }
   return {
     update,
+    nearBottom,
+    followTail,
     capture,
     hasCapture: (rev: number) => captures.has(rev),
     dispose() {

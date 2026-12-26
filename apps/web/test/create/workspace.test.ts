@@ -68,6 +68,147 @@ it("merges projects by stable ID and pages messages independently from revisions
     mergeProjects([item], { items: [item, { ...item, projectId: "other" }], nextCursor: null }).items,
   ).toHaveLength(2);
 });
+it("ignores a late failed read and rejects stale title writes after a newer refresh", async () => {
+  const transport = createCloudStudioTransport();
+  const session = new WorkspaceSession(transport);
+  let fail!: () => void;
+  const latest = workspace(3);
+  latest.project.title = "Newer";
+  latest.project.metadataVersion = 3;
+  transport.loadWorkspace = vi.fn().mockResolvedValueOnce(workspace(2))
+    .mockImplementationOnce(() => new Promise((_, reject) => {
+      fail = () => reject(new StudioTransportError("expired", { status: 403, code: "FORBIDDEN" }));
+    })).mockResolvedValueOnce(latest);
+  await session.navigate("draft");
+  const stale = session.loadWorkspace("draft");
+  await session.loadWorkspace("draft");
+  fail();
+  expect(await stale).toBeNull();
+  transport.renameProject = vi.fn().mockResolvedValue({ ...item, title: "Older", metadataVersion: 2 });
+  await expect(session.renameProject("Older", 1)).rejects.toMatchObject({ status: 409 });
+  expect(session.current?.project.title).toBe("Newer");
+  session.dispose();
+});
+
+function projectFixture() {
+  const env = createMockDomEnvironment();
+  const transport = createCloudStudioTransport();
+  const user = { id: "owner" };
+  transport.fetchMe = vi.fn().mockImplementation(async () => ({ authenticated: true, user: { ...user }, balances: [] }));
+  transport.listProjects = vi.fn().mockResolvedValue({ items: [item], nextCursor: null });
+  transport.markOpened = vi.fn().mockResolvedValue(item);
+  transport.loadWorkspace = vi.fn().mockImplementation(async (projectId) => {
+    const page = workspace(3);
+    page.project.projectId = projectId;
+    return page;
+  });
+  const mount = (projectId = "draft") => {
+    const runtime = createStudioRuntime({ transport, workspace: true });
+    return mountCreateWorkbench({ root: env.asRoot, runtime, projectId, locale: "zh-CN" });
+  };
+  const open = async (id = "draft") => {
+    const view = mount(id);
+    await vi.waitFor(() => expect(view.runtime.getSnapshot().projectId).toBe(id));
+    return view;
+  };
+  const input = () => env.root.querySelector("textarea")!;
+  const type = (text: string) => {
+    input().value = text;
+    input().dispatchEvent("input");
+  };
+  const send = () => env.root.querySelector("form")!.dispatchEvent("submit");
+  return { env, transport, user, mount, open, input, type, send };
+}
+
+it("isolates in-memory drafts across navigation and account changes and clears a successful edit", async () => {
+  const { env, open, input, type, send, user } = projectFixture();
+  let view = await open();
+  type("Unsent A");
+  view.dispose();
+  view = await open("other");
+  expect(input().value).toBe("");
+  type("Unsent B");
+  view.dispose();
+  view = await open();
+  expect(input().value).toBe("Unsent A");
+  const edit = vi.spyOn(view.runtime, "submitPrompt").mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue({} as never);
+  send();
+  await vi.waitFor(() => expect(env.root.querySelector(".vs-notice")!.textContent).toContain("重试"));
+  expect(edit).toHaveBeenCalledOnce();
+  expect(input().value).toBe("Unsent A");
+  send();
+  await vi.waitFor(() => expect(input().value).toBe(""));
+  view.dispose();
+  view = await open();
+  expect(input().value).toBe("");
+  view.dispose();
+  user.id = "different-owner";
+  view = await open("other");
+  expect(input().value).toBe("");
+  view.dispose();
+});
+
+it("preserves retyped text and ignores a late completion after switching projects", async () => {
+  const { open, input, type, send } = projectFixture();
+  const view = await open();
+  let finish!: () => void;
+  vi.spyOn(view.runtime, "submitPrompt").mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({} as never);
+  }));
+  type("Same idea");
+  send();
+  type("");
+  type("Same idea");
+  finish();
+  await vi.waitFor(() => expect(input().ownerDocument.body.querySelector('[data-testid="composer-submit"]')!.disabled).toBe(false));
+  expect(input().value).toBe("Same idea");
+  send();
+  view.dispose();
+  const other = await open("other");
+  type("Same idea");
+  finish();
+  await Promise.resolve();
+  expect(input().value).toBe("Same idea");
+  other.dispose();
+});
+
+it("retries a failed initial load in the chat without discarding typing or issuing writes", async () => {
+  const { env, transport, mount, input, type } = projectFixture();
+  vi.mocked(transport.loadWorkspace).mockRejectedValueOnce(new Error("offline"));
+  const view = mount();
+  type("Draft during load");
+  const retry = () => env.root.querySelector(".vs-notice")!.querySelector("button");
+  await vi.waitFor(() => expect(retry()).toBeTruthy());
+  retry()!.click();
+  await vi.waitFor(() => expect(view.runtime.getSnapshot().projectId).toBe("draft"));
+  expect(input().value).toBe("Draft during load");
+  expect(transport.loadWorkspace).toHaveBeenCalledTimes(2);
+  expect(retry()).toBeNull();
+  view.dispose();
+});
+
+it("serializes a second confirmed rename with the first response's metadata version", async () => {
+  const { env, transport, open } = projectFixture();
+  let finish!: () => void;
+  transport.renameProject = vi.fn().mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ ...item, title: "First", metadataVersion: 2 });
+  })).mockResolvedValue({ ...item, title: "Last", metadataVersion: 3 });
+  const view = await open();
+  const title = env.root.querySelector(".vs-title-input")!;
+  title.value = "First";
+  title.dispatchEvent("input");
+  title.dispatchEvent("keydown", { key: "Enter" });
+  title.value = "Last";
+  title.dispatchEvent("input");
+  title.dispatchEvent("blur");
+  expect(transport.renameProject).toHaveBeenCalledOnce();
+  finish();
+  await vi.waitFor(() => expect(view.runtime.getSnapshot().title).toBe("Last"));
+  expect(transport.renameProject).toHaveBeenLastCalledWith("draft", "Last", 2, expect.any(AbortSignal));
+  view.dispose();
+});
+
 it("retains uncommitted title across metadata conflicts and refreshes the CAS version", async () => {
   const env = createMockDomEnvironment(),
     transport = createCloudStudioTransport();

@@ -135,13 +135,16 @@
               <span class="launch-plate-label">Headless CLI &amp; MCP server</span>
               <button type="button" class="copy-cmd-btn" data-copy-target="cliSnippet">Copy</button>
             </div>
-            <pre id="cliSnippet"><span class="cmd-accent">node</span> cli/dist/index.js init ./my-game --skeleton unbound-nightline
+            <pre id="cliSnippet"><span class="cmd-accent">node</span> cli/dist/index.js init ./my-game --skeleton pixel-dash
 <span class="cmd-accent">node</span> cli/dist/index.js build ./my-game
 <span class="cmd-accent">node</span> cli/dist/index.js playtest ./my-game --seed 42
-<span class="cmd-accent">node</span> cli/dist/index.js rollback ./my-game rev-002
+<span class="cmd-accent">node</span> cli/dist/index.js commit ./my-game --message "First playable"
+<span class="cmd-accent">node</span> cli/dist/index.js tune ./my-game runSpeed=320
+<span class="cmd-accent">node</span> cli/dist/index.js rollback ./my-game 1
 <span class="cmd-accent">node</span> cli/dist/index.js mcp --workspace ./my-game</pre>
             <div class="launch-plate-foot">
-              <span>Inspect all flags: node cli/dist/index.js --help</span>
+              <span>After pnpm build, use a new game folder. The last command waits for an MCP client.</span>
+              <span>Inspect all flags with node cli/dist/index.js --help</span>
             </div>
           </div>
         </div>

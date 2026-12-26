@@ -171,6 +171,7 @@
       const isSelected = btn.getAttribute("data-demo-id") === activeDemo;
       btn.classList.toggle("is-active", isSelected);
       btn.setAttribute("aria-selected", String(isSelected));
+      btn.tabIndex = isSelected ? 0 : -1;
     });
 
     const remixDockWrap = document.getElementById("remixDockWrap");
@@ -455,7 +456,9 @@
       }
     });
 
+    const heldKeys = new Map();
     const mountActiveDemo = (deferUntilIdle) => {
+      heldKeys.clear();
       const gen = ++demoGeneration;
       gameReady = false;
       lowFpsStreak = 0;
@@ -515,9 +518,19 @@
     };
     switchHeroDemoFn = switchHeroDemo;
 
-    document.querySelectorAll("[data-demo-id]").forEach((btn) => {
+    const tabs = Array.from(document.querySelectorAll("[data-demo-id]"));
+    tabs.forEach((btn, index) => {
       btn.addEventListener("click", () => {
         switchHeroDemo(btn.getAttribute("data-demo-id"));
+      });
+      btn.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+        const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1 }[event.key];
+        if (typeof next !== "number") return;
+        event.preventDefault();
+        const tab = tabs[(next + tabs.length) % tabs.length];
+        tab.click();
+        tab.focus();
       });
     });
 
@@ -647,7 +660,7 @@
     const isTypingTarget = (el) => {
       if (!el) return false;
       const tag = (el.tagName || "").toLowerCase();
-      return tag === "input" || tag === "textarea" || el.isContentEditable;
+      return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
     };
 
     const isHeroVisible = () => window.scrollY < stage.offsetHeight * 0.65;
@@ -655,6 +668,8 @@
     window.addEventListener("keydown", (e) => {
       const frame = document.getElementById("heroGameFrame");
       if (mode !== "webgl" || !frame?.contentWindow) return;
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === " " && document.activeElement?.closest("button,a,[role=button]")) return;
       if (isTypingTarget(document.activeElement)) return;
       if (!isHeroVisible()) return;
       const k = e.key.toLowerCase();
@@ -663,22 +678,27 @@
       if (k.startsWith("arrow") || k === " ") {
         e.preventDefault();
       }
+      heldKeys.set(e.code, k);
       frame.contentWindow.postMessage(
         { type: "voxa:key", event: "down", code: e.code, key: k },
         "*"
       );
     });
 
-    window.addEventListener("keyup", (e) => {
+    const releaseKey = (code) => {
+      const k = heldKeys.get(code);
+      if (!k) return;
+      heldKeys.delete(code);
       const frame = document.getElementById("heroGameFrame");
       if (mode !== "webgl" || !frame?.contentWindow) return;
-      const k = e.key.toLowerCase();
-      const allowed = activeDemo === "runespire" ? RUNESPIRE_KEYS : DRIVE_KEYS;
-      if (!allowed.has(k)) return;
       frame.contentWindow.postMessage(
-        { type: "voxa:key", event: "up", code: e.code, key: k },
+        { type: "voxa:key", event: "up", code, key: k },
         "*"
       );
+    };
+    window.addEventListener("keyup", (e) => releaseKey(e.code));
+    window.addEventListener("blur", () => {
+      for (const code of heldKeys.keys()) releaseKey(code);
     });
 
     window.addEventListener("resize", () => {

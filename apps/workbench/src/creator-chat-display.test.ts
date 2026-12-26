@@ -960,12 +960,16 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     const restored = createResultFixture();
     restored.snap.projectSessionId = "another-session";
     restored.snap.revisions[0]!.summary = full.slice(0, 140);
+    restored.snap.revisions[1]!.summary = "Distinct checkpoint /Users/alice/staging/game.ts";
     restored.getRevisionEvidence.mockRejectedValue(new Error("offline"));
     restored.getChatHistory.mockResolvedValue({
       revision: 1, items: [{ id: "unrelated-history-id", role: "assistant", text: full, adapterKind: "mock" }],
     });
     await restored.stream.refreshChatHistory(restored.snap);
     expect(restored.chatScroll.textContent.split(full.slice(0, 140))).toHaveLength(2);
+    expect(restored.chatScroll.textContent).toContain("Distinct checkpoint");
+    expect(restored.chatScroll.textContent).not.toContain("/Users/alice");
+    expect(restored.chatScroll.querySelector(".msg-agent.is-restored")!.textContent).not.toContain("Distinct checkpoint");
     expect(restored.chatScroll.textContent).toContain("reaches the harbor.");
     const head = restored.chatScroll.querySelector(".timeline-head")!;
     expect(head.textContent).toContain("32m 8s · 126 steps · 13.6M tokens");
@@ -973,6 +977,11 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     head.click();
     expect(restored.chatScroll.querySelectorAll(".timeline-step")).toHaveLength(126);
     expect(restored.chatScroll.textContent).not.toContain("private");
+    expect(restored.chatScroll.querySelector(".timeline-head")).toBe(head);
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    head.click();
+    expect(restored.chatScroll.querySelectorAll(".timeline-step")).toHaveLength(0);
+    expect(head.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("separates a blocked author from permission to publish and binds retry to the failed run", async () => {

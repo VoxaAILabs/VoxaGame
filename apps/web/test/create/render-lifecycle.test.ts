@@ -8,6 +8,25 @@ import { createCreateTranslator } from "../../src/create/i18n.js";
 import { mountCreateWorkbench } from "../../src/create/workbench-view.js";
 import { createMockDomEnvironment, MockElement } from "./dom-harness.js";
 
+it("keeps Stop in view when a job attaches after hydration without pulling readers down", () => {
+  const env = createMockDomEnvironment();
+  const runtime = createStudioRuntime({ transport: createCloudStudioTransport() });
+  const view = mountCreateWorkbench({ root: env.asRoot, runtime });
+  const cancel = env.root.querySelector(".vs-stop")!;
+  const stream = Object.assign(env.root.querySelector(".vs-stream")!, { scrollTop: 600, clientHeight: 400 });
+  Object.defineProperty(stream, "scrollHeight", { get: () => cancel.hasAttribute("hidden") ? 1000 : 1080 });
+  const internals = runtime as unknown as { update(patch: Partial<StudioRuntimeSnapshot>): void };
+  const job = { status: "running", stage: "build" } as StudioRuntimeSnapshot["activeJob"];
+  internals.update({ activeJob: job });
+  expect(stream.scrollTop).toBe(1080);
+  stream.scrollTop = 320;
+  internals.update({ activeJob: null });
+  internals.update({ activeJob: job });
+  expect(stream.scrollTop).toBe(320);
+  expect(env.root.querySelector(".vs-latest")!.hasAttribute("hidden")).toBe(false);
+  view.dispose();
+});
+
 it("keeps all 200 messages, cancel focus, draft title and exact iframe across 100 progress ticks", () => {
   const env = createMockDomEnvironment(),
     transport = createCloudStudioTransport();

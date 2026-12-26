@@ -303,6 +303,7 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
 
     const openCalls: string[] = [];
     const openQueue = [snapA1, snapB, snapA2];
+    const getDraftAttachments = vi.fn(() => [] as { id: string }[]);
     const eventsOrder: string[] = [];
     const chatA1Deferred = deferred<void>();
     const chatBDeferred = deferred<void>();
@@ -417,8 +418,9 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
       } as never,
       turns: {
         restoreCreationJobProgress: async () => { restoreDuringSwitch.push(state.project.projectSwitching); },
+        getDraftAttachments,
         clearPromptQueueAndRetry: vi.fn(),
-        setComposerPromptText: vi.fn(),
+        setComposerPromptText: (text: string) => { dom.composerInput.value = text; },
         resetComposerAttachments: vi.fn(),
         drainPromptQueueIfIdle: vi.fn(),
       } as never,
@@ -434,9 +436,12 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
     expect(clearHistoryCalls[0]).toBeUndefined();
 
     // 2. Rapidly switch to Project B while chatA1 is STILL in flight!
+    dom.composerInput.value = "Unsent A\nsecond line ";
     const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
     await workspace.openProjectByPath("/tmp/proj-b");
     expect(state.project.snapshot?.projectSessionId).toBe("sess-b-1");
+    expect(dom.composerInput.value).toBe("");
+    dom.composerInput.value = "Unsent B";
     chatBDeferred.resolve();
     await flush();
 
@@ -449,13 +454,25 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
 
     expect(renderStreamCalls.length).toBe(streamCallsBeforeStaleA1);
     expect(state.project.snapshot?.projectSessionId).toBe("sess-b-1");
+    expect(dom.composerInput.value).toBe("Unsent B");
 
     // 4. Switch B -> A again (fresh session sess-a-2): active session is sess-a-2 cleanly
     await workspace.openProjectByPath("/tmp/proj-a");
     expect(state.project.snapshot?.projectSessionId).toBe("sess-a-2");
+    expect(dom.composerInput.value).toBe("Unsent A\nsecond line ");
     chatA2Deferred.resolve();
     await flush();
     expect(openCalls).toEqual(["/tmp/proj-a", "/tmp/proj-b", "/tmp/proj-a"]);
+
+    // A prompt referencing an old session's image must not be separated from it.
+    dom.composerInput.value = "Use the attached reference";
+    getDraftAttachments.mockReturnValueOnce([{ id: "old-image" }]);
+    openQueue.push({ ...snapB, projectSessionId: "sess-b-2" }, { ...snapA2, projectSessionId: "sess-a-3" });
+    await workspace.openProjectByPath("/tmp/proj-b");
+    expect(dom.composerInput.value).toBe("Unsent B");
+    dom.composerInput.value = "";
+    await workspace.openProjectByPath("/tmp/proj-a");
+    expect(dom.composerInput.value).toBe("");
   });
 
   it("Cut #2B: opens Projects Hub instantly, keeps background rail refreshes lightweight, and updates cards incrementally without rebuilding the grid DOM", async () => {

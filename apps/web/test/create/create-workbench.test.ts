@@ -212,6 +212,61 @@ afterEach(() => {
 });
 
 describe("Web Studio UI — Apple Craft workbench & entrypoints", () => {
+  it("retains the current frame when the owner reselects it during a slow history switch", async () => {
+    const env = createMockDomEnvironment();
+    const { transport, mocks } = createMockUiTransport();
+    let handle!: CreateWorkbenchHandle;
+    await openCreate(env.asRoot, new URL("https://play.example/create"), {
+      transport, onMounted: h => { handle = h; },
+    });
+    await handle.runtime.startBlank({ prompt: "Make an exploration game" });
+    await handle.runtime.mountOrQueuePreview("build_2", 2);
+    const current = handle.runtime.getSnapshot().activePreview;
+    let release!: () => void;
+    const delayed = await mocks.preview("build_1");
+    mocks.preview.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve(delayed);
+    }));
+    const select = (rev: number) => {
+      const history = env.root.querySelector(".vs-history-btn")!;
+      history.click();
+      env.root.querySelector(".vs-history")!.querySelectorAll("button")
+        .find(b => b.textContent.startsWith("v" + rev))!.click();
+      expect(history.getAttribute("aria-expanded")).toBe("false");
+    };
+    select(1);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    select(2);
+    release();
+    const stale = delayed.mount.identity;
+    await vi.waitFor(() => expect(mocks.revoke).toHaveBeenCalledWith(stale.mountId, stale.generation));
+    expect(handle.runtime.getSnapshot().activePreview).toBe(current);
+    handle.dispose();
+  });
+
+  it("deduplicates stop and never overwrites the next job on late cancellation", async () => {
+    const env = createMockDomEnvironment();
+    const { transport, mocks } = createMockUiTransport();
+    let handle!: CreateWorkbenchHandle;
+    await openCreate(env.asRoot, new URL("https://play.example/create"), {
+      transport, onMounted: h => { handle = h; },
+    });
+    const job = makeJob({ status: "waiting", stage: "waiting_decision" });
+    await handle.runtime.attachToJob(job);
+    const cancel = env.root.querySelector(".vs-stop")!;
+    let release!: () => void;
+    mocks.cancel.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    cancel.click();
+    cancel.click();
+    expect(mocks.cancel).toHaveBeenCalledOnce();
+    await handle.runtime.attachToJob({ ...job, jobId: "next" });
+    release();
+    await Promise.resolve();
+    expect(handle.runtime.getSnapshot().activeJob).toMatchObject({ jobId: "next", status: "waiting" });
+    expect(cancel.disabled).toBe(false);
+    handle.dispose();
+  });
+
   it.each([
     ["waiting_decision", "Waiting for your answer"],
     ["pending_reconciliation", "Paused while we verify model usage"],

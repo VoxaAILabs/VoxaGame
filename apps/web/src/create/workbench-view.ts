@@ -174,11 +174,26 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
   const headline = node(doc, "h1"),
     remixBannerSlot = node(doc, "div"),
     notice = node(doc, "p", "vs-notice");
+  notice.setAttribute("role", "status");
   const messages = node(doc, "div", "vs-messages"),
     progress = node(doc, "div", "vs-progress");
   const stageLabel = createEl(doc, "span", { "data-testid": "progress-stage" });
   const usage = createEl(doc, "span", { "data-testid": "usage-readout" });
-  const cancel = button(doc, "", () => void runtime.cancelActiveJob().catch(report), "vs-stop", "cancel-job-btn");
+  let cancelling: string | undefined;
+  const cancel = button(doc, "", async () => {
+    const id = runtime.getSnapshot().activeJob?.jobId;
+    if (!id || cancelling === id) return;
+    cancelling = id;
+    syncControls();
+    try {
+      await runtime.cancelActiveJob();
+    } catch (error) {
+      if (runtime.getSnapshot().activeJob?.jobId === id) report(error);
+    } finally {
+      if (cancelling === id) cancelling = undefined;
+      if (!disposed) syncControls();
+    }
+  }, "vs-stop", "cancel-job-btn");
   for (const el of [stageLabel, usage, cancel]) progress.appendChild(el);
   const logsToggleBtn = button(doc, "", () => runtime.toggleTechnicalLogs(), "vs-muted", "technical-logs-toggle");
   const logsPanel = createEl(doc, "pre", { "data-testid": "technical-logs-panel" });
@@ -229,8 +244,10 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
   shell.appendChild(workspace);
   shell.appendChild(modelPopover);
   root.appendChild(shell);
+  let lostAccess = false;
   const accessLost = () => {
     if (disposed) return;
+    lostAccess = true;
     dispose();
     if (options.onAccessLost) options.onAccessLost();
     else root.textContent = translator.t("home.access");
@@ -244,9 +261,20 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     notice.textContent = translator.t(
       e instanceof StudioTransportError && e.status === 409 ? "publish.conflict" : "home.error",
     );
+    const s = runtime.getSnapshot();
+    const initialLoad = options.projectId && !s.workspace;
+    if (initialLoad || (s.workspace?.preview && !s.activePreview)) {
+      notice.appendChild(button(doc, translator.t("home.retry"), () => {
+        notice.textContent = "";
+        if (initialLoad) void views.refresh();
+        else void runtime.refreshWorkspace();
+      }));
+    }
   }
   const loginTo = options.loginTo ?? "/create";
   const views = workspaceView({
+    root,
+    preview,
     shell,
     workspace,
     left,
@@ -308,19 +336,29 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     });
   }
   let previewEpoch = 0;
+  function beginPreviewAction() {
+    runtime.invalidatePreviewRequest();
+    return ++previewEpoch;
+  }
   async function preview(rev: number) {
     const record = runtime.getSnapshot().revisions[rev];
     if (!record?.buildId) {
       notice.textContent = translator.t("stage.noPair");
       return;
     }
-    const requested = ++previewEpoch;
+    const requested = beginPreviewAction();
     views.play();
-    await stage.captureCover().catch(report);
-    if (disposed || requested !== previewEpoch || record.buildId === runtime.getSnapshot().activePreviewBuildId)
-      return;
+    const current = () => {
+      const live = runtime.getSnapshot().activePreview;
+      return live && live.build.buildId === record.buildId && Date.parse(live.expiresAt) > Date.now();
+    };
+    if (current()) return;
+    await stage.captureCover().catch(() => {});
+    if (disposed || requested !== previewEpoch || current()) return;
     if (!timeline.hasCapture(rev)) stage.captureOnReady(record.buildId);
-    await runtime.mountOrQueuePreview(record.buildId, rev, session?.signal, { forceSwap: true }).catch(report);
+    await runtime.mountOrQueuePreview(record.buildId, rev, session?.signal, { forceSwap: true }).catch((error) => {
+      if (requested === previewEpoch) report(error);
+    });
   }
   function select(op: "restore" | "keep", rev: number, s = runtime.getSnapshot()) {
     if (!session || !s.projectId || !s.draftRevision) return;
@@ -331,6 +369,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       return;
     }
     void run(async () => {
+      beginPreviewAction();
       await session.transport.selectRevision(
         s.projectId!,
         op,
@@ -386,8 +425,8 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     const prior = before ?? snapshot.revisions[next]?.parentRevision ?? 0;
     dock = { snapshot, before: prior, after: next };
     renderDock();
-    if (snapshot.revisions[prior]?.buildId && snapshot.revisions[next]?.buildId &&
-        snapshot.activePreview?.revision !== next) void preview(next);
+    if (snapshot.revisions[prior]?.buildId && snapshot.revisions[next]?.buildId) void preview(next);
+    else views.play();
   }
   const stage = stageHost(
     stageWrap,
@@ -427,6 +466,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
   actions.appendChild(publishBtn);
   let dirty = false,
     saving = false,
+    queuedTitle: string | undefined,
     composing = false,
     editVersion = 0;
   function beginTitle() {
@@ -441,8 +481,12 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
   titleInput.addEventListener("compositionend", () => {
     composing = false;
   });
-  async function commitTitle() {
-    if (saving || composing || !dirty) return;
+  async function commitTitle(): Promise<void> {
+    if (disposed || composing || !dirty) return;
+    if (saving) {
+      queuedTitle = titleInput.value;
+      return;
+    }
     const checked = validateEditableTitle(titleInput.value);
     if (!checked.ok) {
       notice.textContent = translator.t("home.invalid");
@@ -450,14 +494,21 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     }
     saving = true;
     notice.textContent = translator.t("home.saving");
+    let saved = false;
     try {
       await runtime.saveTitle(checked.title, editVersion);
       if (disposed) return;
+      saved = true;
+      if (!dirty) {
+        titleInput.value = runtime.getSnapshot().title;
+        return;
+      }
       dirty = titleInput.value.trim() !== checked.title;
       if (!dirty) titleInput.value = checked.title;
       editVersion = runtime.getSnapshot().workspace?.project.metadataVersion ?? 0;
       notice.textContent = "";
     } catch (e) {
+      if (disposed) return;
       if (e instanceof StudioTransportError && e.status === 409) {
         await runtime.refreshWorkspace();
         const s = runtime.getSnapshot();
@@ -465,12 +516,16 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
         notice.textContent = translator.t("home.conflict", { title: s.title });
       } else report(e);
     } finally {
+      const retry = saved && dirty && queuedTitle === titleInput.value;
       saving = false;
+      queuedTitle = undefined;
+      if (retry) void commitTitle();
     }
   }
   titleInput.addEventListener("blur", () => void commitTitle());
   titleInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) void commitTitle();
+    if (e.isComposing || composing || e.keyCode === 229) return;
+    if (e.key === "Enter") void commitTitle();
     if (e.key === "Escape") {
       dirty = false;
       titleInput.value = runtime.getSnapshot().title;
@@ -481,16 +536,22 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     const s = runtime.getSnapshot();
     const job = s.activeJob ?? s.workspace?.activeJob;
     const busy = !!job && ["queued", "running", "waiting"].includes(job.status);
-    const locked = writing || (!!options.projectId && !s.projectId);
+    const locked = writing || (!!options.projectId && !s.projectId) || (!!session && !!s.projectId && !s.workspace);
     // A paused question needs an answer through this same composer.
     const answering = job?.status === "waiting" && job.stage === "waiting_decision";
-    sendBtn.disabled = locked || !composerInput.value.trim() || (busy && !answering);
+    cancel.disabled = !!cancelling && job?.jobId === cancelling;
+    sendBtn.disabled = locked || cancel.disabled || !composerInput.value.trim() || (busy && !answering);
     publishBtn.disabled = locked || busy;
   }
-  composerInput.addEventListener("input", syncControls);
+  let inputVersion = 0;
+  composerInput.addEventListener("input", () => {
+    inputVersion++;
+    syncControls();
+  });
   async function handleSubmitPrompt() {
     syncControls();
     if (sendBtn.disabled) return;
+    const version = inputVersion;
     const prompt = composerInput.value.trim();
     const success = await run(async () => {
       const s = runtime.getSnapshot();
@@ -513,7 +574,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       if (tpl) return runtime.startTemplate({ ...tpl, prompt });
       return runtime.startBlank({ prompt, engine: selectedEngine });
     });
-    if (success && composerInput.value.trim() === prompt) {
+    if (success && !disposed && version === inputVersion && composerInput.value.trim() === prompt) {
       composerInput.value = "";
       syncControls();
       try {
@@ -845,7 +906,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
       visible(headline, !project && !s.remixProvenance);
       visible(engines, !project);
       visible(titleInput, project);
-      visible(version, project);
+      visible(version, project && (!session || !!s.workspace));
       visible(publishBtn, project);
       titleInput.disabled = !!session && !s.workspace;
       composerInput.setAttribute("placeholder", t(project ? "composer.placeholder" : "home.prompt"));
@@ -880,19 +941,21 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     if (changed || prev?.modelChoice !== s.modelChoice) renderModelPopover(s);
     if (changed || prev?.remixForkStatus !== s.remixForkStatus || prev?.remixProvenance !== s.remixProvenance)
       renderRemixBanner(s);
-    if (changed || prev?.messages !== s.messages || prev?.workspace !== s.workspace) timeline.update(s);
     const job = s.activeJob;
     const busy = !!job && ["queued", "running", "waiting"].includes(job.status);
+    const messagesChanged = changed || prev?.messages !== s.messages || prev?.workspace !== s.workspace;
+    const progressChanged = changed || prev?.activeJob?.stage !== job?.stage ||
+      prev?.activeJob?.status !== job?.status || prev?.activeJob?.streamMode !== job?.streamMode ||
+      prev?.workspace !== s.workspace;
+    // A job can attach after its messages have rendered. Measure before the
+    // progress row and log toggle push Stop below the visible area.
+    const tailChanged = progressChanged || !!prev?.technicalLogs.length !== !!s.technicalLogs.length ||
+      prev?.usageByUnit !== s.usageByUnit;
+    const follow = (messagesChanged || tailChanged) && !s.userInputActive && timeline.nearBottom();
     syncControls();
     if (dock && changed) renderDock();
     else if (dock && prev?.activePreview !== s.activePreview) syncComparison();
-    if (
-      changed ||
-      prev?.activeJob?.stage !== job?.stage ||
-      prev?.activeJob?.status !== job?.status ||
-      prev?.activeJob?.streamMode !== job?.streamMode ||
-      prev?.workspace !== s.workspace
-    ) {
+    if (progressChanged) {
       stageLabel.textContent = job ? t(progressLabel(job)) : "";
       visible(cancel, busy);
       question.textContent = s.workspace?.activeJob?.question ?? "";
@@ -917,6 +980,8 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
           s.technicalLogs.map((l) => "[seq " + l.seq + "] " + l.jobId + " " + l.detail).join("\n") ||
           t("logs.empty");
     }
+    if (messagesChanged) timeline.update(s, follow);
+    else if (tailChanged) timeline.followTail(follow);
     if (changed || prev?.activePreview !== s.activePreview || prev?.pendingPreview !== s.pendingPreview ||
         prev?.workspace !== s.workspace) {
       if (prev?.activePreview !== s.activePreview) problem.textContent = "";
@@ -956,7 +1021,7 @@ export function mountCreateWorkbench(options: MountCreateWorkbenchOptions): Crea
     if (disposed) return;
     disposed = true;
     unsubscribe();
-    views.dispose();
+    views.dispose(lostAccess);
     stage.dispose();
     timeline.dispose();
     publish.dispose();
