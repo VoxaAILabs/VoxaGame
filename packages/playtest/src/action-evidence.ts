@@ -9,7 +9,7 @@ import { isClockMetricKey, isFrameTimingKey, isNonDeterministicAudioAmplitudeKey
 import type { ReviewSource } from "./experience-review.js";
 import type { StoreMedia } from "./review-audio.js";
 import {
-  compareDifferentialPixels, compareReviewPixels, cropOriginal, transientRegion, type DifferentialPixels, type Region,
+  compareDifferentialPixels, compareReviewPixels, cropOriginal, settledResultPatch, transientRegion, type DifferentialPixels, type Region,
 } from "./review-media.js";
 
 function gameplayMetric(key: string) {
@@ -226,9 +226,9 @@ async function compareIdle(source: ReviewSource, ctx: Binding, plan: ActionPlan,
   // would add another half screenshot of latency to every idle bracket.
   const idle = await runAction(source, ctx, plan, selected.rows.slice(1).map(r => r.shot.start));
   const initial = selected.rows[0]!.shot.snapshot;
-  const idleMatchedContact = Boolean(probe.contact && idle.shots.some(s =>
+  let idleMatchedContact = Boolean(probe.contact && idle.shots.some(s =>
     satisfies(s.snapshot, probe.contact) || satisfies(s.endSnapshot, probe.contact)));
-  const idleMatchedOutcome = idle.shots.some(s =>
+  let idleMatchedOutcome = idle.shots.some(s =>
     satisfies(s.snapshot, probe.outcome) !== satisfies(initial, probe.outcome) ||
     satisfies(s.endSnapshot, probe.outcome) !== satisfies(initial, probe.outcome));
   const a0 = decode(selected.rows[0]!.shot, source);
@@ -236,7 +236,36 @@ async function compareIdle(source: ReviewSource, ctx: Binding, plan: ActionPlan,
   const i0 = decode(idle.shots[0]!, source);
   const iEnd = decode(idle.shots.at(-1)!, source);
   const passiveEnd = compareReviewPixels(i0, iEnd)!;
-  const resultDiff = compareDifferentialPixels(a0, aEnd, i0, iEnd)!;
+  let resultDiff = compareDifferentialPixels(a0, aEnd, i0, iEnd)!;
+  let count = idle.shots.length;
+  const first = { before: a0, after: aEnd, idleBefore: i0, idleAfter: iEnd };
+  const observation = probe.observeMs ?? 900;
+  // Only a local result masked by nearby animation gets a second pair.
+  // Keep the declared control, the original terminal frame and the host deadline.
+  if (!resultDiff.distinct && !idleMatchedContact && !idleMatchedOutcome && observation >= 200 &&
+      settledResultPatch(first)) {
+    // Separate the brackets even on slow compositors. An overlapping or
+    // unfinished sample cannot corroborate the declared settled result.
+    const earlier = { ...plan, probe: { ...probe, observeMs: Math.floor(observation / 2) } };
+    const repeat = await runAction(source, ctx, earlier);
+    const last = repeat.shots.at(-1)!;
+    count += repeat.shots.length;
+    if (last.end < selected.rows.at(-1)!.shot.start && satisfies(last.snapshot, probe.outcome) &&
+        satisfies(last.endSnapshot, probe.outcome) && !satisfies(repeat.shots[0]!.snapshot, probe.outcome)) {
+      const passive = await runAction(source, ctx, earlier, [last.start]);
+      count += passive.shots.length;
+      const checks = passive.shots.flatMap(s => [s.snapshot, s.endSnapshot]);
+      idleMatchedContact = Boolean(probe.contact && checks.some(s => satisfies(s, probe.contact)));
+      idleMatchedOutcome = checks.some(s => satisfies(s, probe.outcome));
+      if (!idleMatchedOutcome && !idleMatchedContact) {
+        const confirmed = settledResultPatch(first, {
+          before: decode(repeat.shots[0]!, source), after: decode(last, source),
+          idleBefore: decode(passive.shots[0]!, source), idleAfter: decode(passive.shots.at(-1)!, source),
+        });
+        if (confirmed) resultDiff = confirmed;
+      }
+    }
+  }
   const resultMetrics = buildDiffMetrics(resultDiff, selected.after.peak, passiveEnd.peak);
   let transitionMetrics: ActionDifferentialMetrics | undefined;
   if (selected.rows.length === 3) {
@@ -250,7 +279,7 @@ async function compareIdle(source: ReviewSource, ctx: Binding, plan: ActionPlan,
       fromStart.excessEnergy <= fromEnd.excessEnergy ? fromStart : fromEnd;
     transitionMetrics = buildDiffMetrics(limiting, selected.strongest.peak, passivePeak.peak, distinct);
   }
-  return { count: idle.shots.length, idleMatchedContact, idleMatchedOutcome, resultMetrics, transitionMetrics };
+  return { count, idleMatchedContact, idleMatchedOutcome, resultMetrics, transitionMetrics };
 }
 
 function buildSelectionMetrics(selected: Selected, probe: ActionProbe): ActionDiagnostics["selection"] {

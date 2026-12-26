@@ -1528,7 +1528,9 @@ function profileTemplate(profile: PlaytestProfile) {
 }
 
 export function assessViewportQuality(digest: string, suite: string, profile: PlaytestProfile,
-  environments: RuntimeEnvironmentInfo[], runs: ViewportQuality[], gameplayVerified: boolean): QualityAssessment {
+  environments: RuntimeEnvironmentInfo[], runs: ViewportQuality[],
+  gameplay: boolean | { complete: boolean; failed: ReadonlySet<ViewportId>; interrupted: ReadonlySet<ViewportId> },
+): QualityAssessment {
   const template = profileTemplate(profile);
   const runtimeArchetype = profile.engineId === "three-3d" ? findThreeRuntimeArchetype(profile.archetypeId) : undefined;
   const customFallbackArchetype =
@@ -1560,6 +1562,8 @@ export function assessViewportQuality(digest: string, suite: string, profile: Pl
   const requirements = resolveQualityRequirements(contract, viewportRuns);
   const assessments = profile.viewports.map(vp => {
     const run = runs.find(r => r.viewport === vp.id), env = environments.find(e => e.viewportId === vp.id);
+    // A session-level error blocks certification, but cannot implicate every device.
+    const gameplayVerified = typeof gameplay === "boolean" ? gameplay : !gameplay.failed.has(vp.id);
     const a = evaluateQuality({ ...contract, artifactDigestHex: digest, suiteVersion: suite, gameplayVerified,
       frames: run?.frames.playingViewport === vp.id && run.frames.actionViewport === vp.id ? run.frames : {},
       runtime: { degraded: false, ...run?.runtime,
@@ -1568,6 +1572,14 @@ export function assessViewportQuality(digest: string, suite: string, profile: Pl
         renderMode: env?.renderMode ?? "unknown",
         gpuRenderer: env?.gpuRenderer ?? env?.gpuBackend ?? "unknown" },
     }, requirements);
+    if (typeof gameplay !== "boolean" && gameplay.interrupted.has(vp.id)) {
+      // Keep the check inventory and fail closed. The navigation assertion already
+      // owns the cause. Do not turn absent measurements into game defects.
+      return {
+        ...a, tier: "unverified" as const, score0to10: 0, rejectionReasons: [],
+        checks: a.checks.map(c => ({ ...c, passed: false, score: 0, detail: vp.id + ": Not measured (navigation failed)" })),
+      };
+    }
     return { ...a, rejectionReasons: a.rejectionReasons.map(reason => vp.id + ": " + reason) };
   });
   if (!assessments.length) {
@@ -1591,6 +1603,7 @@ export function assessViewportQuality(digest: string, suite: string, profile: Pl
   const combinedHints = rankAndCapUiLayoutFixHints(assessments.flatMap((a) => a.uiLayoutFixHints ?? []));
   return {
     ...worst,
+    ...(typeof gameplay !== "boolean" && !gameplay.complete ? { tier: "unverified" as const } : {}),
     checks,
     score0to10,
     rejectionReasons: assessments.flatMap(a => a.rejectionReasons),

@@ -5,7 +5,7 @@ import os from "node:os";
 import { encodePngRgba } from "@pressmake/core";
 import type { ActionEvidence } from "@pressmake/protocol";
 import {
-  compareDifferentialPixels, compareReviewPixels, createReviewStore, readActionMedia, readReviewMedia, transientRegion,
+  compareDifferentialPixels, compareReviewPixels, settledResultPatch, createReviewStore, readActionMedia, readReviewMedia, transientRegion,
 } from "./review-media.js";
 import { storeGameAudio } from "./review-audio.js";
 
@@ -59,6 +59,34 @@ it("refuses stale content, parent traversal and symlink substitution", async () 
     }
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("corroborates a settled switch beside a sweeping light only at matching positions across two sample pairs", () => {
+  const frame = (beam: number, enabled: boolean, offset = 0) => {
+    const width = 320, height = 240, pixels = new Uint8Array(width * height * 3);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const panel = x >= 268 && x < 312 && y >= 204 && y < 232;
+      const lamp = panel && x >= 276 && x < 304 && y >= 212 + offset && y < 224 + offset;
+      const light = Math.max(0, 1 - Math.abs(x - beam - 35) / 35) * 0.85;
+      const k = (y * width + x) * 3;
+      if (lamp) pixels.set(enabled ? [46, 242, 138] : [119, 136, 153], k);
+      else if (panel) pixels.set([11, 17, 24], k);
+      else pixels.fill(20 + Math.round(210 * light), k, k + 3);
+    }
+    return { width, height, channels: 3, pixels };
+  };
+  const before = frame(-10, false);
+  const pair = (beam: number, enabled = true, offset = 0) => ({
+    before, idleBefore: before, after: frame(beam, enabled, offset), idleAfter: frame(beam, false),
+  });
+  for (const beam of [200,220,230,240,250,260,270,280,290,300,310]) {
+    const first = pair(beam);
+    expect(settledResultPatch(first)?.distinct).toBe(false);
+    expect(settledResultPatch(first, pair(beam - 22))?.distinct).toBe(true);
+    expect(settledResultPatch(first, pair(beam - 22, false))).toBeUndefined(); // transient flash
+    expect(settledResultPatch(first, pair(beam - 22, true, 12))).toBeUndefined(); // moving sprite
+    expect(settledResultPatch(pair(beam, false), pair(beam - 22, false))).toBeUndefined();
   }
 });
 

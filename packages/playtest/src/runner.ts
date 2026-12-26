@@ -62,6 +62,7 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import { chromiumPlatformArgs, resolveChromiumBinary, resolveRunnerWebglPolicy } from "./browser.js";
 import {
   ACTION_CONTROL_END_TICK,
+  navigationFailure,
   SANDBOX_CONTROL_END_TICK,
   canvasTouchDragTrace,
   type CanvasTouchDrag,
@@ -377,7 +378,8 @@ export class PlaywrightPlaytestRunner {
           ...(params.signal ? { signal: params.signal } : {}),
         });
 
-        if (params.measureFrameCadence && vpResult.hookDetected && vpResult.assertions.some(
+        if (params.measureFrameCadence && vpResult.hookDetected &&
+          !vpResult.assertions.some(a => a.id === "playtest_navigation") && vpResult.assertions.some(
           result => result.id === "start_transitions_to_playing" && result.passed,
         )) {
           const frameCadence = await this.measureViewportCadence(params, browser, vp, server.baseUrl, softwareWebgl);
@@ -1154,6 +1156,11 @@ export class PlaywrightPlaytestRunner {
       viewportHeight: vp.height,
     };
     let hookDetected = false;
+    const navigationStopped = (phase: "control" | "input", error: unknown) => {
+      params.signal?.throwIfAborted();
+      assertions.push(navigationFailure(vp.id, phase, error));
+      return { env, assertions, frames, consoleErrors, waivedConsoleErrors, pageErrors, trace, hookDetected };
+    };
     let startOk = false;
     let earlySelfTestsAssertion: AssertionResult | undefined;
     let snapCtrlStart: GameSnapshot | null = null;
@@ -1200,21 +1207,18 @@ export class PlaywrightPlaytestRunner {
       try {
         await page.goto(url, { waitUntil: "domcontentloaded", timeout: effectiveBootTimeoutMs });
       } catch (err) {
-        navigationError = err instanceof Error ? err.message : String(err);
-        pageErrors.push(`[${vp.id}] Navigation failed: ${navigationError}`);
+        return navigationStopped("control", err);
       }
 
       const startup: ReadySnapshotCapture = { signal: params.signal };
-      if (!navigationError) {
-        try {
-          await waitForPlaytestBootReady(page, params.profile.requiresPressMakeHook, effectiveBootTimeoutMs,
-            observeStartup ? startup : undefined);
-          if (startup.snapshot?.phase !== "playing") await page.waitForTimeout(180);
-        } catch (err) {
-          if (params.signal?.aborted) throw err;
-          navigationError = String(err);
-          pageErrors.push(`[${vp.id}] ${navigationError}`);
-        }
+      try {
+        await waitForPlaytestBootReady(page, params.profile.requiresPressMakeHook, effectiveBootTimeoutMs,
+          observeStartup ? startup : undefined);
+        if (startup.snapshot?.phase !== "playing") await page.waitForTimeout(180);
+      } catch (err) {
+        if (params.signal?.aborted) throw err;
+        navigationError = String(err);
+        pageErrors.push(`[${vp.id}] ${navigationError}`);
       }
 
       let startInteractionError: string | undefined;
@@ -1575,6 +1579,10 @@ export class PlaywrightPlaytestRunner {
       if (startOk && hookDetected) {
         try {
           await page.goto(url, { waitUntil: "domcontentloaded", timeout: effectiveBootTimeoutMs });
+        } catch (err) {
+          return navigationStopped("input", err);
+        }
+        try {
           const startup: ReadySnapshotCapture = { signal: params.signal };
           await waitForPlaytestBootReady(page, true, effectiveBootTimeoutMs, observeStartup ? startup : undefined);
           if (!startup.snapshot) await page.waitForTimeout(160);

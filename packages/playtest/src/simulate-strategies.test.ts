@@ -115,7 +115,7 @@ describe("multi-strategy simulation & rhythm/balance diagnostics", () => {
     });
   });
 
-  async function buildStrategyTestArtifact(mode: "balanced" | "auto-win"): Promise<BuiltArtifact> {
+  async function buildStrategyTestArtifact(mode: "balanced" | "auto-win" | "sparse"): Promise<BuiltArtifact> {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), `pm-sim-strat-${mode}-`));
     tempDirs.push(tmpDir);
     const distDir = path.join(tmpDir, "dist");
@@ -194,6 +194,8 @@ describe("multi-strategy simulation & rhythm/balance diagnostics", () => {
     };
     function loop() {
       if (state.phase === "playing") {
+        // A measurable response that stops short of two matched post-input ticks.
+        if (${mode === "sparse"} && state.tick >= 8) { requestAnimationFrame(loop); return; }
         state.tick += 1;
         if (autoWin) {
           state.score += 10;
@@ -246,7 +248,9 @@ describe("multi-strategy simulation & rhythm/balance diagnostics", () => {
       artifact: balanced,
       seeds: [1, 7],
       sceneId: "arena",
-      durationMsPerSeed: 450,
+      // Idle failure needs 16 actual frames. Use the product default to
+      // leave enough time for a slow compositor.
+      durationMsPerSeed: DEFAULT_DURATION_MS_PER_SEED,
       gameplayMode: "action",
       strategies: ["reference", "weak", "idle"],
     });
@@ -293,6 +297,15 @@ describe("multi-strategy simulation & rhythm/balance diagnostics", () => {
     expect(autoWinReport.balance?.idleDegradedOrFailed).toBe(false);
     expect(autoWinReport.balance?.referenceOutperformsIdle).toBe(false);
   }, 60_000);
+
+  it("reports insufficient evidence instead of declaring a short, sparse sample unresponsive", async () => {
+    const report = await runMultiSeedSimulation({
+      artifact: await buildStrategyTestArtifact("sparse"), seeds: [1], sceneId: "arena",
+      durationMsPerSeed: 450, gameplayMode: "action", strategies: ["reference", "idle"],
+    });
+    expect(report.ok).toBe(false);
+    expect(report.perSeed[0]?.divergenceReason).toMatch(/Insufficient evidence.*matchedDistinct=[01].*budget/);
+  });
 
   it("Y17: defaults multi-seed simulation duration to 1500ms per seed while honoring shorter caller overrides and bounds", () => {
     expect(DEFAULT_DURATION_MS_PER_SEED).toBe(1_500);
