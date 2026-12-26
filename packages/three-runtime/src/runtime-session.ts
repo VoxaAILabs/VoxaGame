@@ -2153,16 +2153,27 @@ export class RuntimeSession {
 
   // --- Snapshot / Restore / Restart ---
 
+  /** A detached view for live inspection, without invoking module serializers,
+   * copying undo history, or including pending restart edits. */
+  getActiveBindings() {
+    this.assertLoaded();
+    const entityProps: RuntimeSessionSnapshot["entityProps"] = Object.create(null);
+    for (const [eid, map] of this.activeEntityProps) {
+      entityProps[eid] = Object.fromEntries(map);
+    }
+    return {
+      paramValues: Object.fromEntries(this.activeParams),
+      entityProps,
+      assetSlots: deepCloneJson([...this.assetSlots.values()]),
+    };
+  }
+
   snapshot(): RuntimeSessionSnapshot {
     this.assertLoaded();
     const moduleSnapshots: Record<string, RuntimeVersionedModuleState> = Object.create(null);
     for (const modId of this.moduleOrder) {
       const mod = this.modules.get(modId)!;
       moduleSnapshots[modId] = deepCloneJson(mod.snapshot(deepCloneJson(this.moduleStates.get(modId))));
-    }
-    const entityProps: Record<string, Record<string, RuntimeEditablePropValue>> = Object.create(null);
-    for (const [eid, map] of this.activeEntityProps) {
-      entityProps[eid] = Object.fromEntries(map.entries());
     }
     const pendingRestartEntities: Record<string, Record<string, RuntimeEditablePropValue>> = Object.create(null);
     for (const [eid, map] of this.pendingRestartEntities) {
@@ -2181,8 +2192,7 @@ export class RuntimeSession {
       documentRevision: this.documentRevision,
       activeRuntimeRevision: this.activeRuntimeRevision,
       ...(this.artRecipe ? { artRecipeId: this.artRecipe.id } : {}),
-      paramValues: Object.fromEntries(this.activeParams.entries()),
-      entityProps,
+      ...this.getActiveBindings(),
       pendingRestartParams: Object.fromEntries(this.pendingRestartParams.entries()),
       pendingRestartEntities,
       bufferedActions: this.input.captureBuffer(),
@@ -2194,7 +2204,6 @@ export class RuntimeSession {
       },
       documentParams: Object.fromEntries(this.documentParams),
       documentEntityProps: Object.fromEntries([...this.documentEntityProps].map(([id, props]) => [id, Object.fromEntries(props)])),
-      assetSlots: deepCloneJson([...this.assetSlots.values()]),
       pendingRestartAssetSlots: deepCloneJson([...this.pendingRestartAssetSlots.values()]),
       moduleContracts: deepCloneJson(this.moduleOrder.map((id) => this.modules.get(id)!.contract)),
       pendingModuleContracts: deepCloneJson([...this.pendingRestartModules.values()].map((mod) => mod.contract)),

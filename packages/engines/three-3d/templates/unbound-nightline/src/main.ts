@@ -565,6 +565,7 @@ async function boot() {
   };
 
   const setPlayMode = (nextMode: PlayMode) => {
+    audio.resetRun();
     finishShown = false;
     finishOverlayEl.hidden = true;
     vfx.setWingsVisible(cameraView !== 'hood' && nextMode !== 'showroom' ? true : nextMode === 'showroom');
@@ -664,7 +665,14 @@ async function boot() {
   });
   window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
   window.addEventListener('pointerdown', unlockAudioOnce, { passive: true });
-  window.addEventListener('blur', clearInput);
+  const suspendGame = () => {
+    clearInput();
+    audio.suspend();
+  };
+  window.addEventListener('blur', suspendGame);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) suspendGame();
+  });
 
   btnCamEl.addEventListener('click', cycleCameraView);
   btnModeEl.addEventListener('click', cyclePlayMode);
@@ -991,7 +999,7 @@ async function boot() {
   };
 
   const restart = (nextSeed = seed) => {
-    audio.suspend();
+    audio.resetRun();
     seed = nextSeed;
     tick = 0;
     simTime = 0;
@@ -1054,7 +1062,9 @@ async function boot() {
   });
   const disposeBridge = bridge.mountPreviewBridge();
   window.addEventListener('pagehide', (event) => {
+    suspendGame();
     if (!event.persisted) {
+      audio.dispose();
       cleanupLocale();
       disposeBridge();
     }
@@ -1082,6 +1092,8 @@ async function boot() {
           progress: Number((p.totalProgress / (track.totalLength * tuning.laps)).toFixed(4)),
           rivalsCount: raceSim.rivals.length,
           finished: raceSim.phase === 'finished',
+          launchRev: raceSim.launchRev,
+          leftStartingGrid: raceSim.leftStartingGrid,
           countdownRemaining: Number(Math.max(0, raceSim.countdownTimer).toFixed(2)),
           cameraMode: cameraView,
           boostPadHits: raceSim.boostPadHitCount,

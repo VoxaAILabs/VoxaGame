@@ -30,12 +30,24 @@ interface VerifiedModel {
 
 interface AuditReader {
   get(obj: Object3D): SurfaceSourceRecord | undefined;
-  verifiedModel(geometry: BufferGeometry): VerifiedModel | undefined;
+  verifiedModel(geometry: BufferGeometry, object?: Object3D): VerifiedModel | undefined;
 }
 
 const objects = new WeakMap<Object3D, StoredObjectSurface>();
 const geometries = new WeakMap<BufferGeometry, GeometrySurfaceBucket>();
 const verified = new WeakMap<BufferGeometry, VerifiedModel>();
+const instanceBindings = new WeakMap<Object3D, { geometry: BufferGeometry; model: VerifiedModel }>();
+
+/** Shared geometry proves bytes. Only a loader-issued instance proves its slot. */
+export function bindVerifiedInstance(scene: Object3D, slotId: string): void {
+  scene.traverse(node => {
+    const mesh = node as Mesh;
+    const source = mesh.isMesh && verified.get(mesh.geometry);
+    if (source) instanceBindings.set(mesh, {
+      geometry: mesh.geometry, model: Object.freeze({ hash: source.hash, slotId }),
+    });
+  });
+}
 
 const SURFACE_MAP_CHANNELS: readonly SurfaceMapChannel[] = [
   "map",
@@ -72,7 +84,11 @@ function installAuditReader() {
     const prior = host[SURFACE_SOURCE_REGISTRY_SYMBOL];
     host[SURFACE_SOURCE_REGISTRY_SYMBOL] = Object.freeze({
       get: (obj: Object3D) => getSurfaceSourceMetadata(obj) ?? prior?.get?.(obj),
-      verifiedModel: (geometry: BufferGeometry) => verified.get(geometry) ?? prior?.verifiedModel?.(geometry),
+      verifiedModel: (geometry: BufferGeometry, object?: Object3D) => {
+        const binding = object && instanceBindings.get(object);
+        if (binding?.geometry === geometry) return binding.model;
+        return verified.get(geometry) ?? prior?.verifiedModel?.(geometry, object);
+      },
     });
     installed = true;
   } catch {

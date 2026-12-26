@@ -132,6 +132,12 @@ describe("ref-counted PlayAssetCache & actor-loader deduplication", () => {
     expect(parseSpy).toHaveBeenCalledTimes(1);
     expect(cache.getStats().activeLeases).toBe(2);
 
+    // Invalid integrity requirements must never alias this hash-less cache entry.
+    const blank = loadActorWithContract({ glbUrl: "assets/driver_nova.glb", assetCache: cache, expectedSha256: "" });
+    expect(await blank.ready).toMatchObject({ status: "fallback", error: expect.stringMatching(/digest mismatch/) });
+    blank.dispose();
+    expect(cache.getStats().activeLeases).toBe(2);
+
     // Both instances share immutable BufferGeometry & Texture GPU buffers...
     let meshA!: THREE.SkinnedMesh;
     let meshB!: THREE.SkinnedMesh;
@@ -168,6 +174,44 @@ describe("ref-counted PlayAssetCache & actor-loader deduplication", () => {
     expect(cache.getStats().entryCount).toBe(0);
     expect(geoDisposeSpy).toHaveBeenCalledTimes(1);
     expect(texDisposeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears in-flight work without disposing resources held by existing actors", async () => {
+    const cache = createPlayAssetCache();
+    const old = buildSkinnedActorFixture("Old");
+    const released = vi.spyOn(old.geo, "dispose");
+    const lease = await cache.acquireGlb({ url: "a.glb", load: async () => old.gltf });
+    const stuck = cache.acquireGlb({ url: "b.glb", load: () => new Promise(() => {}) });
+    cache.clear();
+    expect(released).not.toHaveBeenCalled();
+    await expect(stuck).rejects.toThrow(/abort/i);
+    const fresh = await cache.acquireGlb({ url: "a.glb", load: async () => buildSkinnedActorFixture("Fresh").gltf });
+    expect(fresh.fromCache).toBe(false);
+    lease.release();
+    expect(released).toHaveBeenCalledTimes(1);
+    expect(cache.getStats().activeLeases).toBe(1);
+    fresh.release();
+    expect(cache.getStats().entryCount).toBe(0);
+  });
+
+  it("does not leak phantom references when clone or synchronous loading fails", async () => {
+    const cache = createPlayAssetCache();
+    const { gltf, geo } = buildSkinnedActorFixture("Fail");
+    const released = vi.spyOn(geo, "dispose");
+    vi.spyOn(gltf.scene, "clone").mockImplementationOnce(() => { throw new Error("clone failed"); });
+    await expect(cache.acquireGlb({ url: "a", load: async () => gltf })).rejects.toThrow("clone failed");
+    expect(cache.getStats().entryCount).toBe(0);
+    expect(released).toHaveBeenCalledTimes(1);
+    await expect(cache.acquireGlb({ url: "a", load: () => { throw new Error("load failed"); } })).rejects.toThrow("load failed");
+    expect(cache.getStats().entryCount).toBe(0);
+    const failed = vi.fn(async () => { throw new Error("decode failed"); });
+    const attempts = await Promise.allSettled([1, 2].map(() => cache.acquireGlb({ url: "a", load: failed })));
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(attempts.every(result => result.status === "rejected")).toBe(true);
+    const retried = await cache.acquireGlb({ url: "a", load: async () => buildSkinnedActorFixture("Retry").gltf });
+    expect(retried.fromCache).toBe(false);
+    retried.release();
+    expect(cache.getStats().entryCount).toBe(0);
   });
 
   it("isolates per-caller AbortSignal cancellation without aborting sibling waiters", async () => {

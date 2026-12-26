@@ -22,6 +22,8 @@ export interface RacingAudioEngine {
   playCollision: (strength: number) => void;
   playGearShift: () => void;
   suspend: () => void;
+  resetRun: () => void;
+  dispose: () => void;
   getTelemetry: () => {
     audioMuted: boolean;
     audioUnlocked: boolean;
@@ -48,7 +50,9 @@ export function createRacingAudioEngine(): RacingAudioEngine {
   let noiseBuffer: AudioBuffer | null = null;
 
   let muted = false;
-  let unlocked = false;
+  let suspended = false;
+  let disposed = false;
+  let pendingGridTone = false;
   let cueCount = 0;
   let peakDelta = 0;
   const effects = new Set<AudioScheduledSourceNode>();
@@ -65,7 +69,7 @@ export function createRacingAudioEngine(): RacingAudioEngine {
   };
 
   const ensureNodes = () => {
-    if (ctx) return;
+    if (ctx || disposed) return;
     const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtor) return;
 
@@ -154,18 +158,23 @@ export function createRacingAudioEngine(): RacingAudioEngine {
   const checkpoint = bindAudioEvent(director, manifest.slots, "checkpoint");
 
   const unlock = async () => {
+    if (disposed || document.hidden) return;
+    suspended = false;
     ensureNodes();
     if (!ctx) return;
     if (checkpoint) await checkpoint.unlock();
     if (ctx.state === 'suspended') {
       await ctx.resume().catch(() => {});
     }
-    unlocked = ctx.state === 'running';
+    if (pendingGridTone && !suspended && ctx.state === 'running') {
+      pendingGridTone = false;
+      playGridTone();
+    }
   };
 
   const setMuted = (next: boolean) => {
     muted = next;
-    if (next) stopEffects();
+    if (next) { pendingGridTone = false; stopEffects(); }
     if (checkpoint) {
       if (next) checkpoint.cancelPending();
       director.setMuted(next);
@@ -176,7 +185,7 @@ export function createRacingAudioEngine(): RacingAudioEngine {
   };
 
   const triggerTone = (freq: number, endFreq: number, dur: number, type: OscillatorType, vol: number, delay = 0) => {
-    if (!ctx || !masterGain || muted || ctx.state !== 'running') return;
+    if (!ctx || !masterGain || suspended || muted || ctx.state !== 'running') return;
     const t = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
@@ -196,7 +205,7 @@ export function createRacingAudioEngine(): RacingAudioEngine {
   };
 
   const triggerNoiseBurst = (dur: number, filterFreq: number, q: number, vol: number) => {
-    if (!ctx || !masterGain || !noiseBuffer || muted || ctx.state !== 'running') return;
+    if (!ctx || !masterGain || !noiseBuffer || suspended || muted || ctx.state !== 'running') return;
     const t = ctx.currentTime;
     const src = ctx.createBufferSource();
     src.buffer = noiseBuffer;
@@ -229,7 +238,7 @@ export function createRacingAudioEngine(): RacingAudioEngine {
     if (!ctx || !engineOsc1 || !engineOsc2 || !engineFilter || !engineGain || !screechGain || !screechFilter || !nitroGain || !nitroFilter) {
       return;
     }
-    if (ctx.state === 'running') unlocked = true;
+    if (suspended) return;
     if (ctx.state !== 'running' || muted) {
       engineGain.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
       screechGain.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
@@ -265,17 +274,39 @@ export function createRacingAudioEngine(): RacingAudioEngine {
     if (engVol > peakDelta) peakDelta = Number(engVol.toFixed(4));
   };
 
+  const playGridTone = () => triggerTone(440, 420, 0.16, 'triangle', 0.20, 0);
+  const silence = (reset: boolean) => {
+    pendingGridTone = false;
+    stopEffects();
+    checkpoint?.cancelPending();
+    director.stopAll({ resetMetrics: reset });
+    if (reset) {
+      cueCount = 0;
+      peakDelta = 0;
+    }
+    if (!ctx) return;
+    for (const node of [engineGain, screechGain, nitroGain]) {
+      if (!node) continue;
+      node.gain.cancelScheduledValues(ctx.currentTime);
+      node.gain.setValueAtTime(0, ctx.currentTime);
+    }
+  };
+
   return {
     unlock,
     setMuted,
     isMuted: () => muted,
     updateContinuous,
     playCountdownBeep(isGo) {
+      // Only the current countdown signal may follow a first gesture.
+      pendingGridTone = false;
+      if (suspended || muted) return;
       if (isGo) {
         triggerTone(880, 1320, 0.34, 'triangle', 0.26, 0);
         triggerTone(587, 880, 0.28, 'sawtooth', 0.14, 0);
       } else {
-        triggerTone(440, 420, 0.16, 'triangle', 0.20, 0);
+        if (ctx?.state === 'running') playGridTone();
+        else pendingGridTone = true;
       }
     },
     playBoostPad() {
@@ -283,6 +314,7 @@ export function createRacingAudioEngine(): RacingAudioEngine {
       triggerTone(640, 1480, 0.26, 'triangle', 0.16, 0.04);
     },
     playCheckpoint() {
+      if (suspended || muted) return;
       const playDefault = () => {
         triggerTone(523.25, 659.25, 0.14, 'triangle', 0.16, 0);
         triggerTone(659.25, 783.99, 0.18, 'triangle', 0.16, 0.08);
@@ -316,19 +348,25 @@ export function createRacingAudioEngine(): RacingAudioEngine {
       triggerNoiseBurst(0.07, 190, 1.6, 0.12);
     },
     suspend() {
-      stopEffects();
-      checkpoint?.cancelPending();
-      if (checkpoint) director.stopAll();
-      if (!ctx || !engineGain || !screechGain || !nitroGain) return;
-      const t = ctx.currentTime;
-      engineGain.gain.setTargetAtTime(0, t, 0.02);
-      screechGain.gain.setTargetAtTime(0, t, 0.02);
-      nitroGain.gain.setTargetAtTime(0, t, 0.02);
+      suspended = true;
+      silence(false);
+    },
+    resetRun() {
+      silence(true);
+      suspended = disposed || document.hidden;
+    },
+    dispose() {
+      if (disposed) return;
+      suspended = disposed = true;
+      silence(false);
+      void director.dispose().then(() => {
+        if (ctx && ctx.state !== 'closed') return ctx.close();
+      }).catch(() => {});
     },
     getTelemetry() {
       return {
         audioMuted: muted,
-        audioUnlocked: unlocked,
+        audioUnlocked: ctx?.state === 'running',
         audioContextState: ctx?.state ?? 'unavailable',
         audioCueCount: cueCount + (checkpoint?.provenance()?.assetPlayCount ?? 0),
         audioPeakDelta: peakDelta,

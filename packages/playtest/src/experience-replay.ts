@@ -467,6 +467,9 @@ export async function assessExperienceResult(params: {
   if (!params.before || !params.after || params.deliveryTick === undefined) {
     return { passed: false, message: "A real input and two frames from the same playthrough are required" };
   }
+  if (params.control.violations.length || params.active.violations.length) {
+    return { passed: false, message: "Invalid gameplay telemetry during representative replay" };
+  }
   const metric = params.probe.metric;
   if (metric) {
     if (isFrameTimingKey(metric.name)) return { passed: false, message: "Frame timing cannot establish a gameplay response" };

@@ -552,7 +552,7 @@ export function loadActorWithContract(opts: LoadActorWithContractOptions): {
         const cache = opts.assetCache ?? getDefaultPlayAssetCache();
         acquiredLease = await cache.acquireGlb({
           url: opts.glbUrl,
-          ...(opts.expectedSha256 ? { expectedSha256: opts.expectedSha256 } : {}),
+          ...(opts.expectedSha256 !== undefined ? { expectedSha256: opts.expectedSha256 } : {}),
           meshopt,
           draco,
           surfaceEvidence: true,

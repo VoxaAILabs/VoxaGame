@@ -93,6 +93,47 @@ describe("role-based model binding", () => {
     return new Uint8Array(Buffer.concat([header, jsonHeader, jsonChunk, binHeader, binChunk]));
   }
 
+  it.each([1, 4])("coalesces repeated verified models, keeping independent bindings and disposal (workers %i)", async concurrency => {
+    const bytes = makeMinimalGlb("Hull", "Paint");
+    const hash = sha256HexBytes(bytes);
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(bytes));
+    try {
+      const slots = ["left", "right", "wrong"].map(slotId => ({
+        kind: "model3d", slotId, adoptedPath: "assets/body.glb", adoptedHash: slotId === "wrong" ? "0".repeat(64) : hash,
+      }));
+      const batch = await preloadManifestModels({ slots }, null, {
+        concurrency,
+        fitOptionsBySlot: { left: { targetHeight: 3 }, right: { targetHeight: 6 } },
+      });
+      expect(batch.loadedSlotIds).toEqual(["left", "right"]);
+      expect(batch.failedSlotIds).toEqual(["wrong"]);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      const parent = new THREE.Scene();
+      const meshes = ["left", "right"].map((id, i) => {
+        const root = batch.getScene(id)!;
+        parent.add(root);
+        expect(batch.get(id)?.fitted?.fittedBounds.size[1]).toBe(3 * (i + 1));
+        const mesh = root.getObjectByName("Hull") as THREE.Mesh;
+        const audit = (globalThis as Record<symbol, {
+          verifiedModel(g: THREE.BufferGeometry, obj?: THREE.Mesh): unknown;
+        }>)[Symbol.for("pressmake.surfaceSourceRegistry")]!;
+        expect(audit.verifiedModel(mesh.geometry, mesh)).toEqual({ hash, slotId: id });
+        expect(audit.verifiedModel(mesh.geometry.clone(), mesh)).toBeUndefined();
+        expect(audit.verifiedModel(mesh.geometry)).toEqual({ hash });
+        return mesh;
+      });
+      expect(meshes[0]!.geometry).toBe(meshes[1]!.geometry);
+      expect(meshes[0]!.material).not.toBe(meshes[1]!.material);
+      const disposed = vi.spyOn(meshes[0]!.geometry, "dispose");
+      batch.dispose();
+      batch.dispose();
+      expect(parent.children).toHaveLength(0);
+      expect(disposed).toHaveBeenCalledTimes(1);
+    } finally {
+      fetcher.mockRestore();
+    }
+  });
+
   it("verifies manifest digests via default preload without Web Crypto and marks custom loaders unverified", async () => {
     const glbBytes = makeMinimalGlb("VesselHull", "CeramicGlaze");
     const exactDigest = sha256HexBytes(glbBytes);

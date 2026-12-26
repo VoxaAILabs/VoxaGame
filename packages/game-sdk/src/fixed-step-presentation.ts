@@ -34,6 +34,10 @@ export function createFixedStepPresentation<T>(
       const captured = snapshot(source);
       previous = latest;
       latest = captured;
+      // The host opts in for action trajectories. A paint may contain several
+      // complete steps, each with a different input result. Never sample on reset or blend.
+      const sample = (globalThis as { __pmSampleFixedStep?: () => void }).__pmSampleFixedStep;
+      if (typeof sample === "function") sample();
     },
     reset(source) {
       latest = snapshot(source);
