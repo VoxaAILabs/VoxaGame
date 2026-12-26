@@ -342,6 +342,23 @@ it("applies the stdio argument schema to direct dispatch before reading project 
   expect(getSnapshot).not.toHaveBeenCalled();
 });
 
+it("keeps the submitted edits stable while direct dispatch awaits the project snapshot", async () => {
+  const submitManualFileEdit = vi.fn().mockResolvedValue({ committed: true });
+  const session = {
+    getSnapshot: async () => ({ project: { projectId: "demo" }, projectSessionId: "session",
+      pointers: { previewRev: 1, casVersion: 1 } }),
+    host: { submitManualFileEdit },
+  } as unknown as McpStudioSession;
+  const edits = [{ path: "src/main.ts", content: "first" }];
+  const request = dispatchMcpStudioTool(session, "pressmake_write_and_verify", { edits });
+  edits[0]!.content = "next draft";
+  edits.push({ path: "src/next.ts", content: "second" });
+  expect((await request).isError).toBe(false);
+  expect(submitManualFileEdit).toHaveBeenCalledWith(expect.objectContaining({
+    edits: [{ path: "src/main.ts", content: "first" }],
+  }));
+});
+
 it("validates envelopes and every advertised tool shape before opening the host, and preserves split UTF-8", async () => {
   const { input, lines, getSnapshot, readWorkspaceFile, close, server } = fakeStdio();
   const request = (id: unknown, method = "ping", params?: unknown) =>

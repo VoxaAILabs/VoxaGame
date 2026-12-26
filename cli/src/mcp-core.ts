@@ -395,13 +395,13 @@ export async function dispatchMcpStudioTool(
   signalOrOpts?: AbortSignal | DispatchMcpStudioToolOptions,
 ): Promise<McpToolCallResult> {
   const tool = PRESSMAKE_MCP_TOOLS.find(candidate => candidate.name === name);
-  // Keep the validated revision stable while awaiting the host snapshot.
-  const input = { ...args };
-  if (!tool || !isRecord(args) || !matchesToolSchema(input, tool.inputSchema)) {
+  if (!tool || !isRecord(args) || !matchesToolSchema(args, tool.inputSchema)) {
     const error = tool ? "Invalid tool arguments" : `Unknown Press Make MCP tool: ${name}`;
     return { content: [{ type: "text", text: JSON.stringify({ error }) }], isError: true };
   }
-  return dispatchValidatedTool(session, name, input, signalOrOpts);
+  // Direct callers may reuse edit objects and seed arrays for the next
+  // request while this one waits for a snapshot. Stdio already owns its JSON.
+  return dispatchValidatedTool(session, name, structuredClone(args), signalOrOpts);
 }
 
 async function dispatchValidatedTool(
