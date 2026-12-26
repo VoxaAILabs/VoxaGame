@@ -49,8 +49,12 @@ function makePassingPlaytest(): PlaytestExecutor {
           viewportWidth: vp.width,
           viewportHeight: vp.height,
         })),
+        experienceProbe: params.profile.experienceProbe,
         assertions: params.profile.viewports.flatMap((vp) =>
-          params.profile.mandatoryAssertions.map((id) => ({
+          [
+            ...params.profile.mandatoryAssertions,
+            ...(params.profile.experienceProbe ? ["representative_action_replayed"] : []),
+          ].map((id) => ({
             id,
             viewportId: vp.id,
             name: id,
